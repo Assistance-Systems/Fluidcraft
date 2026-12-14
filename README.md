@@ -2,10 +2,12 @@
 
 # FluidCraft
 
-**Open-source CFD that is a little easier to get right.**
+**Open-source CFD that is easy to get started with: your AI agent can set it up for you.**
 
 A desktop CFD workbench with a lattice Boltzmann solver and a finite-volume RANS solver,
 written in Rust, checked against published benchmarks, and guided by a best-practice advisor.
+Connect Claude, Codex or Cursor over MCP and ask in plain words; it imports the part, sets up
+the case, runs it and reads the result, while the advisor checks every step.
 
 [![Download for Windows](https://img.shields.io/badge/download-Windows%20x64-0078D6?logo=windows)](https://github.com/Assistance-Systems/fluidcraft/releases/latest)
 [![Docs](https://img.shields.io/badge/docs-fluidcraft.io-2b7489)](https://fluidcraft.io)
@@ -147,7 +149,9 @@ by how much.
 You need a 64-bit Windows 10 or 11 PC with a DirectX 12 or Vulkan graphics card for the GPU
 solver; without one, the CPU solver runs instead (slower).
 
-**Linux and macOS:** packages are built by the release workflow, or see
+**Linux and macOS:** the release page also has a Linux AppImage (make it executable and run it)
+and a `tar.gz` for Linux, plus macOS builds for Apple silicon and Intel. They are built by the
+release workflow and are less tested than the Windows package. Or see
 [Building from source](#building-from-source). macOS builds are not notarised yet: the first
 time, try to open the app, then allow it under System Settings → Privacy & Security → Open
 Anyway.
