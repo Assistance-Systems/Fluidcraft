@@ -5,7 +5,7 @@ All notable changes to FluidCraft are listed here. Versions follow
 format or the command layer. The Windows package carries the newest version's notes as
 `WHATS_NEW.txt`.
 
-## [0.10.0] – unreleased (first public alpha)
+## [0.10.0] – 2026-12-14 (first public alpha)
 
 ### Added
 - **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
