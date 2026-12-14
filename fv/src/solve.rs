@@ -124,9 +124,12 @@ pub enum SymSolver {
     Dic,
     /// Aggregation algebraic multigrid (falls back to DIC for a matrix it does not suit).
     Amg,
-    /// Jacobi-preconditioned CG on the GPU, in 64-bit numbers (see [`crate::gpu`]). When the build
-    /// has no GPU backend, no device exists, or the device has no 64-bit floats, [`pcg`] takes the
-    /// CPU path that `Auto` would, without an error. `Auto` never chooses it.
+    /// CG on the GPU, in 64-bit numbers (see [`crate::gpu`]): with the AMG cycle on the device from
+    /// [`AmgSettings::auto_min_cells`] unknowns upwards (the set-up of the hierarchy stays on the
+    /// CPU and is kept like the CPU's), with the Jacobi preconditioner below. When the build has no
+    /// GPU backend, no device exists, the device has no 64-bit floats, or the system does not fit
+    /// the device (or AMG does not suit the matrix), [`pcg`] takes the CPU path that `Auto` would,
+    /// without an error. `Auto` never chooses it.
     #[cfg(feature = "gpu")]
     Gpu,
 }

@@ -11,10 +11,17 @@ format or the command layer. The Windows package carries the newest version's no
 - **Finite-volume linear solvers on the GPU (experimental).** The `gpu` feature of
   `fluidcraft-fv` puts the LDU matrix and its Krylov solvers on a wgpu device: a matrix product by
   gather over each cell's faces (no atomics), dot products by two-pass reductions, and
-  Jacobi-preconditioned CG and BiCGStab whose scalars and stopping rule live on the device, in
-  32- or 64-bit numbers (64-bit where the device has `SHADER_F64`). `solve::SymSolver::Gpu` makes
-  `solve::pcg` use it and fall back to the CPU without a device; `Auto` never picks it. Checked
-  against the CPU solvers on a software Vulkan device; speed is not yet measured on a real GPU.
+  CG and BiCGStab whose scalars and stopping rule live on the device, in 32- or 64-bit numbers
+  (64-bit where the device has `SHADER_F64`). CG takes the Jacobi preconditioner or the
+  aggregation multigrid cycle: the hierarchy is the CPU's (set-up, caching and Galerkin sums stay
+  on the CPU), and the V, W or F cycle (multicolour Gauss–Seidel sweeps, restriction by summing
+  over aggregates, prolongation, a dense coarsest solve) runs on the device in the same command
+  buffer as the iterations, with no read-back between levels; its iteration counts are the CPU
+  AMG-PCG's and its answers agree to 1e-10 in 64-bit numbers (about 1e-6 in 32). Hierarchy levels
+  and meshes larger than one storage binding are cut into chunks. `solve::SymSolver::Gpu` makes
+  `solve::pcg` use it (AMG from `AmgSettings::auto_min_cells` unknowns, Jacobi below) and fall
+  back to the CPU on any error or without a device; `Auto` never picks it. Checked against the
+  CPU solvers on a software Vulkan device; speed is not yet measured on a real GPU.
   Example: `gpu_solve_bench`.
 - **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
   now gives the log law on the inlet and in the starting field, on the CPU and the GPU; before,

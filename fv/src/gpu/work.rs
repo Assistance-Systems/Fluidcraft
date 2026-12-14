@@ -46,6 +46,24 @@ pub struct Op {
     _params: wgpu::Buffer,
 }
 
+/// Seconds the last AMG solve of a workspace spent on its parts (the CPU's work is the hierarchy
+/// the device copies; the device's is the rest, `solve`, which includes the wait for it).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AmgTimes {
+    /// The CPU hierarchy: is the structure still right, is a new one made (aggregation, colouring).
+    pub setup: f64,
+    /// The CPU's Galerkin sums and factorisation of the coarsest matrix for the new values.
+    pub fill: f64,
+    /// The structure to the device (zero when the device already has this one).
+    pub structure: f64,
+    /// The values to the device, without the inverse.
+    pub values: f64,
+    /// The inverse of the coarsest matrix, on the CPU.
+    pub inverse: f64,
+    /// The CG iterations on the device, with the matrix and vectors to it and the answer back.
+    pub solve: f64,
+}
+
 pub struct Work {
     pub ctx: Arc<GpuContext>,
     pub kernels: Arc<Kernels>,
@@ -82,6 +100,8 @@ pub struct Work {
     /// The most bytes of one window of a hierarchy level's entries (the device's binding limit
     /// unless a test sets it lower to make chunks).
     pub amg_budget: u64,
+    /// Where the last AMG solve spent its time.
+    pub amg_times: AmgTimes,
 }
 
 fn nz(bytes: u64) -> Option<NonZeroU64> {
@@ -177,6 +197,7 @@ impl Work {
             stage_x: None,
             amg: None,
             amg_budget: limit,
+            amg_times: AmgTimes::default(),
         })
     }
 

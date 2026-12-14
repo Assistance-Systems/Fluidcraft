@@ -52,13 +52,14 @@ use super::context::Precision;
 use super::kernels::{slot, AMG_STORAGE_BUFFERS};
 use super::krylov::Prog;
 use super::mesh::mesh_key;
-use super::work::{Op, Params, Work};
+use super::work::{AmgTimes, Op, Params, Work};
 use crate::amg::{self, Amg, AmgSettings, Cycle, LevelS, Numeric, Real, Structure};
 use crate::matrix::LduMatrix;
 use crate::solve::{Controls, SolveInfo};
 use crate::FvMesh;
 use rayon::prelude::*;
 use std::collections::HashMap;
+use std::time::Instant;
 
 /// Symmetric sweeps (this many forward, then as many backward) when the coarsest level has no
 /// factorisation: the CPU's `COARSE_SWEEPS`.
@@ -233,6 +234,9 @@ impl Work {
         if mesh_key(m) != self.mesh.key {
             return Err("the mesh is not the one uploaded to this workspace".into());
         }
+        if self.n == 0 && x.is_empty() {
+            return Ok(SolveInfo { iterations: 0, initial_residual: 0.0, final_residual: 0.0, converged: true });
+        }
         if self.ctx.limits.max_storage_buffers_per_shader_stage < AMG_STORAGE_BUFFERS {
             return Err(format!(
                 "{} allows {} storage buffers per shader stage; the AMG kernels need {AMG_STORAGE_BUFFERS}",
@@ -243,14 +247,19 @@ impl Work {
             return Err(format!("{} unknowns and {} source entries for a mesh of {} cells", x.len(), a.source.len(), self.n));
         }
         let st = st.clamped();
+        let mut times = AmgTimes::default();
+        let t = Instant::now();
         if !h.update(a, m, &st) {
             amg::note(|t| t.fallbacks += 1);
             return Err("AMG does not suit this matrix (a row with a negative diagonal, a non-finite value, or a mesh too big for 32-bit indices)".into());
         }
+        times.setup = t.elapsed().as_secs_f64();
+        let t = Instant::now();
         let ok = match self.prec {
             Precision::F64 => h.prepare64(a),
             Precision::F32 => h.prepare32(a),
         };
+        times.fill = t.elapsed().as_secs_f64();
         if !ok {
             amg::note(|t| t.fallbacks += 1);
             return Err("AMG does not suit this matrix (a coarse level without a positive diagonal)".into());
@@ -258,26 +267,33 @@ impl Work {
         amg::note(|t| t.solves += 1);
         let (s, set) = h.structure().ok_or("no AMG structure")?;
         // the structure, once per hierarchy
+        let t = Instant::now();
         let mut g = match self.amg.take() {
             Some(g) if g.id == s.id => g,
             _ => self.upload_amg(s)?,
         };
+        times.structure = t.elapsed().as_secs_f64();
         let have_chol = match self.prec {
             Precision::F64 => h.values64().chol.is_some(),
             Precision::F32 => h.values32().chol.is_some(),
         };
         let dense = s.direct && have_chol;
         // the values, every solve
-        match self.prec {
+        let t = Instant::now();
+        times.inverse = match self.prec {
             Precision::F64 => self.write_amg_values(&mut g, s, h.values64())?,
             Precision::F32 => self.write_amg_values(&mut g, s, h.values32())?,
-        }
+        };
+        times.values = t.elapsed().as_secs_f64() - times.inverse;
         let key: ProgKey = (set.cycle, set.pre_sweeps, set.post_sweeps, dense);
         let prog = match g.prog.take() {
             Some((k, p)) if k == key => p,
             _ => self.build_pcg_amg(&g, &set, dense),
         };
+        let t = Instant::now();
         let r = self.run_prog(&prog, a, x, c);
+        times.solve = t.elapsed().as_secs_f64();
+        self.amg_times = times;
         g.prog = Some((key, prog));
         self.amg = Some(g);
         r
@@ -288,6 +304,11 @@ impl Work {
     /// change the values), and changes when the CPU builds the hierarchy again.
     pub fn amg_structure(&self) -> Option<u64> {
         self.amg.as_ref().map(|g| g.id)
+    }
+
+    /// Dispatches in one CG iteration of the last AMG solve (the cycle's and the CG's; 0 before the first).
+    pub fn amg_dispatches(&self) -> usize {
+        self.amg.as_ref().and_then(|g| g.prog.as_ref()).map_or(0, |(_, p)| p.dispatches_per_iteration())
     }
 
     /// Bytes of device memory the hierarchy of the last AMG solve takes (0 before the first).
@@ -427,12 +448,14 @@ impl Work {
         Ok(AmgGpu { id: s.id, levels, dense: None, plain, prog: None, bytes })
     }
 
-    /// Write the values of the CPU hierarchy `num` (and the coarsest inverse) to the device.
-    fn write_amg_values<T: Real + bytemuck::Pod>(&self, g: &mut AmgGpu, s: &Structure, num: &Numeric<T>) -> Result<(), String> {
+    /// Write the values of the CPU hierarchy `num` (and the coarsest inverse) to the device; the
+    /// seconds the inverse took.
+    fn write_amg_values<T: Real + bytemuck::Pod>(&self, g: &mut AmgGpu, s: &Structure, num: &Numeric<T>) -> Result<f64, String> {
         if num.levels.len() != g.levels.len() {
             return Err("the AMG values do not match the structure on the device".into());
         }
         let q = &self.ctx.queue;
+        let mut inverse_time = 0.0;
         for (lv, ln) in g.levels.iter().zip(&num.levels) {
             q.write_buffer(&lv.val, 0, bytemuck::cast_slice(&ln.val));
             let mut ei = vec![T::default(); 2 * lv.n];
@@ -449,8 +472,10 @@ impl Work {
             if bytes > limit {
                 return Err(format!("the inverse of the {nl} coarsest unknowns takes {} MiB, over the {} MiB a binding holds", bytes >> 20, limit >> 20));
             }
+            let t = Instant::now();
             let inv = dense_inverse(nl, chol);
             let inv: Vec<T> = inv.par_iter().map(|&v| T::from_f64(v)).collect();
+            inverse_time = t.elapsed().as_secs_f64();
             if g.dense.is_none() {
                 let buf = self.ctx.storage("amg-dense", bytes);
                 let layouts = self.kernels.amg_layouts();
@@ -472,7 +497,7 @@ impl Work {
             }
             q.write_buffer(&g.dense.as_ref().unwrap().0, 0, bytemuck::cast_slice(&inv));
         }
-        Ok(())
+        Ok(inverse_time)
     }
 }
 
@@ -620,7 +645,8 @@ impl<'a> Emit<'a> {
             self.emit(key, |e| {
                 let n = e.g.levels[l].n;
                 let bind = &e.g.dense.as_ref().expect("dense inverse").1;
-                e.w.amg_op("a_dense", Some(e.buf(l, b)), None, Some(e.buf(l, x)), Params { n: n as u32, guard: 1, ..Default::default() }, n, bind)
+                // a workgroup (256 items) per row
+                e.w.amg_op("a_dense", Some(e.buf(l, b)), None, Some(e.buf(l, x)), Params { n: n as u32, guard: 1, ..Default::default() }, n * 256, bind)
             });
         } else {
             self.zero(l, x);

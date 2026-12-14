@@ -144,14 +144,26 @@ fn a_prolong(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
 }
 
 // The coarsest level: w = M u with the dense symmetric matrix M (the inverse of the level's matrix)
-// of p.n rows in `val`.
+// of p.n rows in `val`. One workgroup per row: M is symmetric, so row i of M is column i and the
+// workgroup reads it contiguously, 256 numbers at a time, and adds the partial sums in shared memory.
+// The dispatch has p.n workgroups (in a grid when the device's row of workgroups is shorter).
+var<workgroup> sh: array<real, 256>;
+
 @compute @workgroup_size(256)
-fn a_dense(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-    let i = gid(g, nw);
-    if (i >= p.n || off()) { return; }
+fn a_dense(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>,
+           @builtin(num_workgroups) nw: vec3<u32>) {
+    let row = wid.x + wid.y * nw.x;
     var s = real(0);
-    for (var j = 0u; j < p.n; j = j + 1u) {
-        s = s + val[j * p.n + i] * u[j];
+    if (row < p.n && !off()) {
+        for (var j = l.x; j < p.n; j = j + WG) {
+            s = s + val[row * p.n + j] * u[j];
+        }
     }
-    w[i] = s;
+    sh[l.x] = s;
+    workgroupBarrier();
+    for (var h = 128u; h > 0u; h = h >> 1u) {
+        if (l.x < h) { sh[l.x] = sh[l.x] + sh[l.x + h]; }
+        workgroupBarrier();
+    }
+    if (l.x == 0u && row < p.n && !off()) { w[row] = sh[0]; }
 }

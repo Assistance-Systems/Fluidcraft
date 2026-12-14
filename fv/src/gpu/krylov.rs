@@ -40,6 +40,13 @@ pub struct Prog {
     adaptive: bool,
 }
 
+impl Prog {
+    /// Dispatches of one iteration.
+    pub(super) fn dispatches_per_iteration(&self) -> usize {
+        self.iter.len()
+    }
+}
+
 /// Iterations in the first block of an adaptive program.
 const FIRST_BLOCK: usize = 5;
 

@@ -69,7 +69,7 @@ use std::cell::{Cell, RefCell};
 pub use cycle::Ws;
 // the hierarchy's pieces, for the copy of the cycle on the GPU (feature `gpu`)
 #[cfg(feature = "gpu")]
-pub(crate) use setup::LevelS;
+pub(crate) use setup::{suitable, LevelS};
 
 /// The shape of the multigrid cycle.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

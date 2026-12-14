@@ -1,7 +1,8 @@
 //! The finite-volume linear solvers on the GPU (cargo feature `gpu`).
 //!
-//! Work package 1 of running the solver on the device: the foundation (context, mesh topology,
-//! matrix and vector kernels) and the Krylov solvers built on it. Nothing here is used unless asked
+//! Work packages 1 and 2 of running the solver on the device: the foundation (context, mesh topology,
+//! matrix and vector kernels), the Krylov solvers built on it, and the aggregation multigrid
+//! cycle as the conjugate-gradient preconditioner. Nothing here is used unless asked
 //! for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`] never picks the GPU.
 //!
 //! * [`GpuContext`]: the device. The wgpu instance is made from the environment, so
@@ -12,32 +13,63 @@
 //!   gather over each cell's faces in increasing face order (no atomics, the order of the serial
 //!   face loop), residual, `axpy`, `xpay`, scale, copy, and dot products by a two-pass workgroup
 //!   reduction. The kernels are WGSL with `alias real = f32 | f64`.
-//! * [`pcg`], [`bicgstab`], [`solve`]: Jacobi-preconditioned conjugate gradients and BiCGStab with
-//!   the scalars of the recurrences on the device and one read-back of the convergence scalars per
-//!   block of iterations (see the `krylov` module), with the stopping rule and residual normalisation of
-//!   [`crate::solve`].
+//! * [`pcg`], [`bicgstab`], [`solve`], [`pcg_with`], [`solve_with`], [`pcg_amg`]: preconditioned
+//!   conjugate gradients and BiCGStab with the scalars of the recurrences on the device and one
+//!   read-back of the convergence scalars per block of iterations (see the `krylov` module), with
+//!   the stopping rule and residual normalisation of [`crate::solve`]. The preconditioner of CG is
+//!   [`Preconditioner::Jacobi`] (the inverse diagonal) or [`Preconditioner::Amg`].
+//!
+//! # The AMG preconditioner
+//!
+//! The set-up of the hierarchy (aggregation, coarse patterns, colouring, the Galerkin sums and the
+//! coarsest factorisation) is the CPU's ([`crate::amg`]), with its caching by mesh: a solve on a
+//! mesh it has seen makes only the Galerkin sums again. The device gets the structure once per
+//! hierarchy (compressed rows, rows by colour, aggregate maps and member lists) and the values on
+//! every solve, and runs the cycle itself: multicolour symmetric Gauss–Seidel sweeps (one dispatch
+//! per colour, forward then backward), restriction (each aggregate sums the residuals of its
+//! members, no atomics), prolongation by the aggregate map, V, W or F cycles, and a coarsest-level
+//! solve as one dense matrix-vector product with the inverse the host makes from the CPU's Cholesky
+//! factor (see the `amg` module for why not a read-back). The whole cycle is part of the same
+//! command encoder as the CG iterations: no read-back between levels. With unequal pre- and
+//! post-sweeps the CG is the flexible one, as on the CPU. The cycle is the CPU's, operation for operation:
+//! the iteration counts agree with [`crate::solve::pcg`] under [`crate::solve::SymSolver::Amg`] and the answers
+//! to round-off (the tests compare them to 1e-10 relative in 64-bit numbers).
 //!
 //! # Precision
 //!
 //! [`Precision::F64`] needs a device with `SHADER_F64` and gives the CPU solver's answer to
-//! round-off (up to the difference in preconditioner: the GPU uses Jacobi, the CPU DIC). With
+//! round-off (up to the difference in preconditioner: the Jacobi solver's iteration counts are not
+//! the CPU DIC's, the AMG solver's are the CPU AMG's). With
 //! [`Precision::F32`] the device works in 32-bit numbers, which reaches a normalised residual of
-//! about 1e-6 and no further; ask for more and the solve runs to `max_iter`.
+//! about 1e-6 and no further; ask for more and the solve runs to `max_iter`. The 32-bit AMG solver
+//! uses the hierarchy in 32-bit numbers and a matrix product in the form of the residual
+//! (`e_i x_i + Σ a_ij (x_j − x_i)`, as the CPU's 32-bit cycle does), so that the constants of a
+//! singular pressure matrix stay exact; its answers agree with the CPU's to about 1e-6 on the
+//! test problems, stiff ones included. (The Jacobi solver's 32-bit matrix product is the plain
+//! one, and stalls on stiff problems.)
 //!
 //! # The CPU solver's hook
 //!
 //! `solve::set_sym_solver(SymSolver::Gpu)` makes [`crate::solve::pcg`] solve on the GPU when a
-//! device with 64-bit floats exists, and run the CPU path as `Auto` would otherwise, without an
-//! error. The GPU context, the mesh upload and the work vectors are kept from solve to solve
-//! (per mesh and precision), so only the matrix values and the vectors travel each time.
+//! device with 64-bit floats exists: with the AMG cycle for systems of at least
+//! [`AmgSettings::auto_min_cells`](crate::solve::AmgSettings) unknowns (that of this thread's
+//! [`crate::solve::amg_settings`]), with the Jacobi preconditioner below, and on any error (no
+//! device, the hierarchy or mesh does not fit, AMG does not suit the matrix) it runs the CPU path as `Auto`
+//! would, without an error. The GPU context, the mesh upload, the work vectors and the hierarchy are
+//! kept from solve to solve (per mesh and precision), so only the matrix values and the vectors
+//! travel each time.
 //!
 //! # Limits
 //!
 //! The vectors are bound whole, so a mesh has at most as many cells as fit one storage buffer
 //! binding (about 16 M cells in 64-bit numbers on a device with 128 MiB bindings, 4 times that on
 //! Vulkan drivers that bind 2 GiB); the matrix product's entries and faces' coefficients are bound
-//! in windows (see [`GpuMesh`]). Overset extra couplings ([`crate::solve::bicgstab_with`]) are not
-//! supported on the device.
+//! in windows (see [`GpuMesh`]), and so are the entries of each level of the hierarchy (a level
+//! over the limit is cut into chunks of rows, and the cycle runs one dispatch per colour and chunk).
+//! The dense inverse of the coarsest matrix is bound whole (at most about 4000 unknowns in 64-bit
+//! numbers at 128 MiB; the default coarsest level has 500). The AMG kernels bind 11 storage buffers
+//! per stage. Overset extra couplings ([`crate::solve::bicgstab_with`]) are not supported on the
+//! device.
 
 mod amg;
 mod context;
@@ -50,7 +82,7 @@ pub use context::{shared_instance, GpuContext, Precision};
 pub use amg::RowChunk;
 pub use kernels::{slot, Kernels, N_SCALARS};
 pub use mesh::{mesh_key, Chunk, GpuMesh, MeshKey};
-pub use work::{dispatch_dims, Op, Params, Work};
+pub use work::{dispatch_dims, AmgTimes, Op, Params, Work};
 
 use crate::amg::AmgSettings;
 use crate::matrix::LduMatrix;
@@ -165,6 +197,8 @@ fn with_work_in<R>(ctx: &Arc<GpuContext>, c: &mut Cache, m: &FvMesh, prec: Preci
     f(&mut c.works[last].1)
 }
 
+pub(crate) const AMG_UNSUITABLE: &str = "AMG does not suit this matrix (a row with a negative diagonal or a non-finite value)";
+
 /// The preconditioner of the GPU's conjugate gradients.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Preconditioner {
@@ -208,6 +242,11 @@ pub fn pcg_with(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, prec: Pr
     let info = match pre {
         Preconditioner::Jacobi => with_work(m, prec, |w| w.pcg(a, x, c))?,
         Preconditioner::Amg(s) => {
+            // a matrix AMG refuses is not a device error: leave the uploads alone
+            if !crate::amg::suitable(a) {
+                crate::amg::note(|t| t.fallbacks += 1);
+                return Err(AMG_UNSUITABLE.into());
+            }
             let info = with_work(m, prec, |w| w.pcg_amg(a, m, x, c, &s))?;
             AMG_SOLVES.with(|c| c.set(c.get() + 1));
             info
