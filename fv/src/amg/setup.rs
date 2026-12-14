@@ -92,6 +92,7 @@ pub(crate) struct Structure {
     key: Key,
     /// A number no other structure built in this process has: lets a copy of the structure on
     /// another device (see the `gpu` module) tell whether it is still this one.
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
     pub id: u64,
     pub levels: Vec<LevelS>,
     /// The face (with [`LOWER`]) each level-0 entry takes its value from.

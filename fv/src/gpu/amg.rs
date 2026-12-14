@@ -30,8 +30,8 @@
 //! host makes from the Cholesky factor each time the values change (a triangular inverse and a
 //! product, `n³/3` multiply-adds for `n` unknowns, in a fixed order, in parallel over rows: a few
 //! ms at the default 500 unknowns). The reason is the W cycle: it visits the coarsest level
-//! `2^(L-1)` times per cycle (32 times for 6 levels), so a read-back to the host for each visit
-//! would cost a device sync (some 0.1 to 1 ms on a discrete GPU) 32 times per CG iteration, and a
+//! `2^(L-2)` times per cycle (16 times for 6 levels), so a read-back to the host for each visit
+//! would cost a device sync (some 0.1 to 1 ms on a discrete GPU) 16 times per CG iteration, and a
 //! single-workgroup forward and backward substitution needs `2n` barriers (about `n` steps of
 //! some 0.1 µs each) where the product is one dispatch that reads `n²` numbers, a few µs. When the
 //! factorisation breaks down (a singular pure-Neumann matrix), the CPU takes four forward and four
