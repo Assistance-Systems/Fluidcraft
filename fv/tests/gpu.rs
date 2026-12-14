@@ -166,6 +166,53 @@ fn kernels_match_cpu() {
     }
 }
 
+/// Dispatches that do not fit one row of workgroups (meshes of over 16 M cells) run as grids; here
+/// the device's row is cut to 3 workgroups so that a small mesh needs a grid, for the kernels, the
+/// reductions and the solvers.
+#[test]
+fn grids_of_workgroups() {
+    let Some(ctx) = device() else { return };
+    assert_eq!(gpu::dispatch_dims(65535, 1000), (4, 1));
+    assert_eq!(gpu::dispatch_dims(3, 10 * 256), (3, 4));
+    assert_eq!(gpu::dispatch_dims(3, 1), (1, 1));
+    for p in precisions(&ctx) {
+        let m = mesh([13, 12, 11], [1.0, 3.0, 1.0], CellShape::Hex, 0.1);
+        let kernels = Arc::new(Kernels::new(&ctx, p).unwrap());
+        let mesh_gpu = Arc::new(GpuMesh::upload_with_budget(&ctx, &m, 8192).unwrap());
+        let mut w = Work::with_max_groups(&ctx, &kernels, &mesh_gpu, 3).unwrap();
+        assert!(m.n_cells() > 3 * 256, "a grid of more than one row is needed: {} cells", m.n_cells());
+        check_kernels(&w, &m, &convection_diffusion(&m), "grid", p);
+        let a = poisson(&m);
+        let mut xg = vec![0.0; m.n_cells()];
+        let ig = w.pcg(&a, &mut xg, &tight(p)).unwrap();
+        let mut xc = vec![0.0; m.n_cells()];
+        solve::with_sym_solver(SymSolver::Dic, || solve::pcg(&a, &m, &mut xc, &Controls { tolerance: 1e-14, rel_tol: 0.0, max_iter: 5000 }));
+        assert!(ig.converged && rel_diff(&xg, &xc) < sol_tol(p), "{p:?}: {ig:?} {:e}", rel_diff(&xg, &xc));
+    }
+}
+
+/// One cell, two cells (no internal face to speak of): nothing special happens.
+#[test]
+fn tiny_meshes() {
+    let Some(ctx) = device() else { return };
+    let p = if ctx.f64 { Precision::F64 } else { Precision::F32 };
+    for n in [[1, 1, 1], [2, 1, 1], [1, 1, 3]] {
+        let m = mesh(n, [1.0; 3], CellShape::Hex, 0.0);
+        let mut phi = ScalarField::uniform(&m, "phi", 0.0, Bc::Fixed);
+        phi.fix_all(&m, exact3);
+        let mut a = ops::laplacian(&m, &ops::uniform_gamma(&m, 1.0), &phi, None);
+        ops::add_source(&m, &mut a, |x| exact3(x) + 1.0);
+        let mut xc = vec![0.0; m.n_cells()];
+        solve::with_sym_solver(SymSolver::Dic, || solve::pcg(&a, &m, &mut xc, &Controls { tolerance: 1e-14, rel_tol: 0.0, max_iter: 100 }));
+        for solver in 0..2 {
+            let mut xg = vec![0.0; m.n_cells()];
+            let c = tight(p);
+            let info = if solver == 0 { gpu::pcg(&a, &m, &mut xg, &c, p) } else { gpu::bicgstab(&a, &m, &mut xg, &c, p) }.unwrap();
+            assert!(info.converged && rel_diff(&xg, &xc) < sol_tol(p), "{n:?} solver {solver}: {info:?} {:e}", rel_diff(&xg, &xc));
+        }
+    }
+}
+
 /// A mesh whose entries and faces do not fit one binding is split into chunks of rows; the product
 /// is the same, to the last bit in 64-bit numbers (each row's sum is in the same order).
 #[test]
@@ -262,6 +309,33 @@ fn bicgstab_matches_cpu() {
     }
 }
 
+/// The stopping rule: for any tolerance both methods stop with a residual below it, the residual they
+/// report is the true one (BiCGStab may stop on its half step), and a tighter tolerance never takes
+/// fewer iterations.
+#[test]
+fn stops_at_the_tolerance() {
+    let Some(ctx) = device() else { return };
+    if !ctx.f64 {
+        println!("needs f64: skipped");
+        return;
+    }
+    let m = mesh([9, 9, 9], [3.0, 1.0, 1.0], CellShape::Hex, 0.1);
+    for (a, cg) in [(poisson(&m), true), (convection_diffusion(&m), false)] {
+        let mut last = 0;
+        for tol in [1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-8, 1e-10, 1e-12] {
+            let c = Controls { tolerance: tol, rel_tol: 0.0, max_iter: 2000 };
+            let mut x = vec![0.0; m.n_cells()];
+            let info = if cg { gpu::pcg(&a, &m, &mut x, &c, Precision::F64) } else { gpu::bicgstab(&a, &m, &mut x, &c, Precision::F64) }.unwrap();
+            let t = true_residual(&a, &m, &x);
+            println!("CG {cg} tol {tol:e}: {} iterations, residual {:e} (true {t:e})", info.iterations, info.final_residual);
+            assert!(info.converged && info.final_residual < tol, "{info:?}");
+            assert!((t - info.final_residual).abs() <= 1e-3 * info.final_residual + 1e-14, "reported {:e}, true {t:e}", info.final_residual);
+            assert!(info.iterations >= last);
+            last = info.iterations;
+        }
+    }
+}
+
 /// `gpu::solve` picks CG for a symmetric matrix and BiCGStab for the rest, and starts from `x`.
 #[test]
 fn solve_picks_the_method_and_honours_the_start() {
@@ -354,7 +428,7 @@ fn sym_solver_gpu_hook() {
     }
     assert!(i_gpu.converged, "{i_gpu:?}");
     let d = rel_diff(&x_gpu, &x_dic);
-    println!("hook: GPU {} iterations, DIC {}, AMG {}, solutions differ by {d:.2e}", i_gpu.iterations, i_auto.iterations, d);
+    println!("hook: GPU {} iterations, CPU (Auto) {}, solutions differ by {d:.2e}", i_gpu.iterations, i_auto.iterations);
     assert!(d < 1e-9, "{d:e}");
     assert!(rel_diff(&x_gpu, &x_amg) < 1e-9);
 
@@ -381,4 +455,22 @@ fn unsupported_precision_is_an_error() {
     let m2 = mesh([5, 4, 4], [1.0; 3], CellShape::Hex, 0.0);
     let mut x2 = vec![0.0; m2.n_cells()];
     assert!(gpu::pcg(&a, &m2, &mut x2, &Controls::default(), Precision::F32).is_err());
+}
+
+/// Whether there is a device or not, `SymSolver::Gpu` gives a converged answer and no error, and the
+/// default setting never uses the GPU. (Without an adapter this is the fallback to the CPU path.)
+#[test]
+fn hook_falls_back_without_a_device() {
+    let m = mesh([9, 9, 9], [2.0, 1.0, 1.0], CellShape::Hex, 0.0);
+    let a = pressure_like(&m);
+    let c = Controls { tolerance: 1e-12, rel_tol: 0.0, max_iter: 3000 };
+    let before = gpu::solves_run();
+    let mut x_cpu = vec![0.0; m.n_cells()];
+    let i_cpu = solve::pcg(&a, &m, &mut x_cpu, &c);
+    assert_eq!(gpu::solves_run(), before, "the default never uses the GPU");
+    let mut x = vec![0.0; m.n_cells()];
+    let info = solve::with_sym_solver(SymSolver::Gpu, || solve::pcg(&a, &m, &mut x, &c));
+    assert!(i_cpu.converged && info.converged, "{i_cpu:?} {info:?}");
+    assert!(rel_diff(&x, &x_cpu) < 1e-9, "{:e}", rel_diff(&x, &x_cpu));
+    println!("hook without a device needed: {} GPU solves", gpu::solves_run() - before);
 }

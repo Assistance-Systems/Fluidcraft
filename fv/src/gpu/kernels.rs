@@ -80,11 +80,7 @@ fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
+        ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None },
         count: None,
     }
 }
@@ -105,16 +101,9 @@ impl Kernels {
             Precision::F32 => ("1e-30", "f32"),
             Precision::F64 => ("1e-300", "f64"),
         };
-        let src = format!(
-            "alias real = {real};\nconst TINY: real = {tiny};\n{}{}",
-            slot_consts(),
-            include_str!("kernels.wgsl")
-        );
+        let src = format!("alias real = {real};\nconst TINY: real = {tiny};\n{}{}", slot_consts(), include_str!("kernels.wgsl"));
         let device = &ctx.device;
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("fv-kernels"),
-            source: wgpu::ShaderSource::Wgsl(src.into()),
-        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("fv-kernels"), source: wgpu::ShaderSource::Wgsl(src.into()) });
         let bgl0 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("fv-vectors"),
             entries: &[
@@ -126,29 +115,16 @@ impl Kernels {
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
                     visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                     count: None,
                 },
             ],
         });
-        let bgl1 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("fv-matrix"),
-            entries: &(0..5).map(|i| storage_entry(i, true)).collect::<Vec<_>>(),
-        });
-        let pl_vec = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("fv-vector-kernels"),
-            bind_group_layouts: &[Some(&bgl0)],
-            immediate_size: 0,
-        });
-        let pl_mat = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("fv-matrix-kernels"),
-            bind_group_layouts: &[Some(&bgl0), Some(&bgl1)],
-            immediate_size: 0,
-        });
+        let bgl1 =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("fv-matrix"), entries: &(0..5).map(|i| storage_entry(i, true)).collect::<Vec<_>>() });
+        let pl_vec = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fv-vector-kernels"), bind_group_layouts: &[Some(&bgl0)], immediate_size: 0 });
+        let pl_mat =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fv-matrix-kernels"), bind_group_layouts: &[Some(&bgl0), Some(&bgl1)], immediate_size: 0 });
         Ok(Kernels { prec, ctx: ctx.clone(), module, bgl0, bgl1, pl_vec, pl_mat, pipes: Mutex::new(HashMap::new()) })
     }
 

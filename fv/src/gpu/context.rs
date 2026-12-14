@@ -57,13 +57,19 @@ impl GpuContext {
     }
 
     async fn open() -> Result<GpuContext, String> {
-        let adapter = shared_instance()
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance),
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| format!("no GPU adapter: {e}"))?;
+        let instance = shared_instance();
+        // `WGPU_ADAPTER_NAME` picks an adapter by name; otherwise the high-performance one (or what
+        // `WGPU_POWER_PREF` says)
+        let adapter = match wgpu::util::initialize_adapter_from_env(instance, None).await {
+            Ok(a) => a,
+            Err(_) => instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance),
+                    ..Default::default()
+                })
+                .await
+                .map_err(|e| format!("no GPU adapter: {e}"))?,
+        };
         let info = adapter.get_info();
         let limits = adapter.limits();
         let f64 = adapter.features().contains(wgpu::Features::SHADER_F64);
@@ -76,14 +82,7 @@ impl GpuContext {
             })
             .await
             .map_err(|e| format!("could not open the GPU device: {e}"))?;
-        Ok(GpuContext {
-            device,
-            queue,
-            limits,
-            adapter_name: format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type),
-            backend: info.backend,
-            f64,
-        })
+        Ok(GpuContext { device, queue, limits, adapter_name: format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type), backend: info.backend, f64 })
     }
 
     /// The process-wide context, opened on first use. Failure is remembered too, so a machine
@@ -142,6 +141,22 @@ impl GpuContext {
         })
     }
 
+    /// Run `f` with the device's validation and out-of-memory errors caught instead of raised (wgpu
+    /// panics on them otherwise): if there was one, the result is that error, whatever `f` returned.
+    /// Errors of the work `f` submitted arrive once it has run, so `f` should wait for its results.
+    pub fn guarded<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let oom = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let result = f();
+        let v = pollster::block_on(validation.pop());
+        let o = pollster::block_on(oom.pop());
+        match (v, o) {
+            (Some(e), _) => Err(format!("GPU validation error: {e}")),
+            (_, Some(e)) => Err(format!("GPU out of memory: {e}")),
+            _ => result,
+        }
+    }
+
     /// Wait for everything submitted so far.
     pub fn wait(&self) {
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
@@ -164,9 +179,7 @@ pub(crate) fn read_staging(ctx: &GpuContext, stage: &wgpu::Buffer, bytes: usize)
         let _ = tx.send(r);
     });
     ctx.wait();
-    rx.recv()
-        .map_err(|_| "GPU read-back: map callback lost".to_string())?
-        .map_err(|e| format!("GPU read-back failed: {e}"))?;
+    rx.recv().map_err(|_| "GPU read-back: map callback lost".to_string())?.map_err(|e| format!("GPU read-back failed: {e}"))?;
     let out = {
         let view = stage.slice(..).get_mapped_range().map_err(|e| format!("GPU read-back: {e}"))?;
         view[..bytes].to_vec()

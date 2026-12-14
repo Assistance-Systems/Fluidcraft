@@ -158,9 +158,7 @@ fn problem(m: &FvMesh, jump: f64) -> LduMatrix {
     let mut a = ops::laplacian(m, &gamma, &phi, None);
     let cc = m.mesh.cell_centres();
     let vol = m.mesh.cell_volumes();
-    let s: Vec<f64> = (0..m.n_cells())
-        .map(|c| (3.0 * cc[c][0]).sin() * (2.0 * cc[c][1]).cos() * (cc[c][2] * 5.0).cos() * vol[c])
-        .collect();
+    let s: Vec<f64> = (0..m.n_cells()).map(|c| (3.0 * cc[c][0]).sin() * (2.0 * cc[c][1]).cos() * (cc[c][2] * 5.0).cos() * vol[c]).collect();
     let mean = s.iter().sum::<f64>() / s.len() as f64;
     for (b, v) in a.source.iter_mut().zip(&s) {
         *b += v - mean;

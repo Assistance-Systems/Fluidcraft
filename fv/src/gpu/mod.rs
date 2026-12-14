@@ -14,7 +14,7 @@
 //!   reduction. The kernels are WGSL with `alias real = f32 | f64`.
 //! * [`pcg`], [`bicgstab`], [`solve`]: Jacobi-preconditioned conjugate gradients and BiCGStab with
 //!   the scalars of the recurrences on the device and one read-back of the convergence scalars per
-//!   block of iterations (see [`krylov`]), with the stopping rule and residual normalisation of
+//!   block of iterations (see the `krylov` module), with the stopping rule and residual normalisation of
 //!   [`crate::solve`].
 //!
 //! # Precision
@@ -36,7 +36,7 @@
 //! The vectors are bound whole, so a mesh has at most as many cells as fit one storage buffer
 //! binding (about 16 M cells in 64-bit numbers on a device with 128 MiB bindings, 4 times that on
 //! Vulkan drivers that bind 2 GiB); the matrix product's entries and faces' coefficients are bound
-//! in windows (see [`mesh`]). Overset extra couplings ([`crate::solve::bicgstab_with`]) are not
+//! in windows (see [`GpuMesh`]). Overset extra couplings ([`crate::solve::bicgstab_with`]) are not
 //! supported on the device.
 
 mod context;
@@ -99,21 +99,33 @@ pub fn clear_cache() {
     c.meshes.clear();
 }
 
-/// Run `f` on the workspace of `m` in precision `prec`, made (and kept) on first use.
+/// Run `f` on the workspace of `m` in precision `prec`, made (and kept) on first use. A device error
+/// (validation, out of memory) during the work is returned as an error, and the cached uploads are
+/// dropped.
 pub fn with_work<R>(m: &FvMesh, prec: Precision, f: impl FnOnce(&mut Work) -> Result<R, String>) -> Result<R, String> {
     let ctx = context()?;
     if !ctx.supports(prec) {
         return Err(format!("{} has no 64-bit floats in shaders (SHADER_F64): use Precision::F32", ctx.adapter_name));
     }
-    let key = mesh_key(m);
     let mut c = cache();
+    let r = ctx.guarded(|| with_work_in(&ctx, &mut c, m, prec, f));
+    if r.is_err() {
+        c.works.clear();
+        c.meshes.clear();
+        c.kernels.clear();
+    }
+    r
+}
+
+fn with_work_in<R>(ctx: &Arc<GpuContext>, c: &mut Cache, m: &FvMesh, prec: Precision, f: impl FnOnce(&mut Work) -> Result<R, String>) -> Result<R, String> {
+    let key = mesh_key(m);
     let at = match c.works.iter().position(|(k, _)| *k == (key, prec)) {
         Some(i) => i,
         None => {
             let kernels = match c.kernels.iter().find(|(p, _)| *p == prec) {
                 Some((_, k)) => k.clone(),
                 None => {
-                    let k = Arc::new(Kernels::new(&ctx, prec)?);
+                    let k = Arc::new(Kernels::new(ctx, prec)?);
                     c.kernels.push((prec, k.clone()));
                     k
                 }
@@ -121,7 +133,7 @@ pub fn with_work<R>(m: &FvMesh, prec: Precision, f: impl FnOnce(&mut Work) -> Re
             let mesh = match c.meshes.iter().position(|(k, _)| *k == key) {
                 Some(i) => c.meshes[i].1.clone(),
                 None => {
-                    let g = Arc::new(GpuMesh::upload(&ctx, m)?);
+                    let g = Arc::new(GpuMesh::upload(ctx, m)?);
                     c.meshes.push((key, g.clone()));
                     if c.meshes.len() > KEEP_MESH {
                         c.meshes.remove(0);
@@ -129,7 +141,7 @@ pub fn with_work<R>(m: &FvMesh, prec: Precision, f: impl FnOnce(&mut Work) -> Re
                     g
                 }
             };
-            let w = Work::new(&ctx, &kernels, &mesh)?;
+            let w = Work::new(ctx, &kernels, &mesh)?;
             c.works.push(((key, prec), w));
             if c.works.len() > KEEP_WORK {
                 c.works.remove(0);

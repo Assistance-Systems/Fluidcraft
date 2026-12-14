@@ -68,6 +68,7 @@ pub struct Work {
     pub dinv: wgpu::Buffer,
     /// Kernels' dispatch size for a vector of `n`, and the partial sums it makes.
     dims: (u32, u32),
+    max_groups: u32,
     pub(super) pcg: Option<super::krylov::Prog>,
     pub(super) bicg: Option<super::krylov::Prog>,
     /// Iterations between read-backs of the convergence scalars (8 to 16 is a good range).
@@ -94,6 +95,14 @@ fn entry(binding: u32, buf: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
 
 impl Work {
     pub fn new(ctx: &Arc<GpuContext>, kernels: &Arc<Kernels>, mesh: &Arc<GpuMesh>) -> Result<Work, String> {
+        Self::with_max_groups(ctx, kernels, mesh, ctx.limits.max_compute_workgroups_per_dimension)
+    }
+
+    /// A workspace whose dispatches have at most `max_groups` workgroups along one dimension (the
+    /// device's limit in [`Work::new`]; a smaller one makes grids of workgroups, for testing the
+    /// indexing meshes of over 16 M cells need).
+    pub fn with_max_groups(ctx: &Arc<GpuContext>, kernels: &Arc<Kernels>, mesh: &Arc<GpuMesh>, max_groups: u32) -> Result<Work, String> {
+        let max_groups = max_groups.min(ctx.limits.max_compute_workgroups_per_dimension);
         let prec = kernels.prec;
         let rs = prec.bytes() as u64;
         let n = mesh.n_cells;
@@ -111,13 +120,9 @@ impl Work {
         let gf = (ctx.limits.min_storage_buffer_offset_alignment as usize / 4).max(1);
         let face_bytes = (ni + gf + 4) as u64 * rs;
         if face_bytes > max_buffer {
-            return Err(format!(
-                "the faces' coefficients take {} MiB, more than the {} MiB of the device's largest buffer",
-                face_bytes >> 20,
-                max_buffer >> 20
-            ));
+            return Err(format!("the faces' coefficients take {} MiB, more than the {} MiB of the device's largest buffer", face_bytes >> 20, max_buffer >> 20));
         }
-        let dims = dispatch_dims(&ctx.limits, n);
+        let dims = dispatch_dims(max_groups, n);
         let np = dims.0 as u64 * dims.1 as u64;
         let diag = ctx.storage("diag", (n as u64 + 1) * rs);
         let upper = ctx.storage("upper", face_bytes);
@@ -129,22 +134,10 @@ impl Work {
                 layout: &kernels.bgl1,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(whole(&diag, n as u64 * rs)) },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Buffer(win(&upper, c.f_base, c.f_len, rs)),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Buffer(win(&lower, c.f_base, c.f_len, rs)),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::Buffer(win(&mesh.entries, c.e_base, c.e_len, 8)),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::Buffer(whole(&mesh.row_start, (n as u64 + 1) * 4)),
-                    },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Buffer(win(&upper, c.f_base, c.f_len, rs)) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Buffer(win(&lower, c.f_base, c.f_len, rs)) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Buffer(win(&mesh.entries, c.e_base, c.e_len, 8)) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Buffer(whole(&mesh.row_start, (n as u64 + 1) * 4)) },
                 ],
             }));
         }
@@ -169,6 +162,7 @@ impl Work {
             r: vec("r"),
             dinv: vec("dinv"),
             dims,
+            max_groups,
             pcg: None,
             bicg: None,
             check_every: 12,
@@ -302,16 +296,8 @@ impl Work {
     }
 
     /// An op of kernel `kernel` on `u`, `v` (read) and `w` (write), unused ones `None`.
-    pub fn op(
-        &self,
-        kernel: &'static str,
-        u: Option<&wgpu::Buffer>,
-        v: Option<&wgpu::Buffer>,
-        w: Option<&wgpu::Buffer>,
-        p: Params,
-        groups: (u32, u32),
-        mat: Option<usize>,
-    ) -> Op {
+    #[allow(clippy::too_many_arguments)]
+    pub fn op(&self, kernel: &'static str, u: Option<&wgpu::Buffer>, v: Option<&wgpu::Buffer>, w: Option<&wgpu::Buffer>, p: Params, groups: (u32, u32), mat: Option<usize>) -> Op {
         let prm = self.ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(kernel),
             contents: bytemuck::cast_slice(&p.words()),
@@ -322,43 +308,17 @@ impl Work {
 
     /// An element-wise op over the `n` cells: `w = f(u, v, w; sc[i0], sc[i1], sgn)`.
     #[allow(clippy::too_many_arguments)]
-    pub fn vec_op(
-        &self,
-        kernel: &'static str,
-        u: Option<&wgpu::Buffer>,
-        v: Option<&wgpu::Buffer>,
-        w: Option<&wgpu::Buffer>,
-        i0: u32,
-        i1: u32,
-        sgn: i32,
-        guard: bool,
-    ) -> Op {
+    pub fn vec_op(&self, kernel: &'static str, u: Option<&wgpu::Buffer>, v: Option<&wgpu::Buffer>, w: Option<&wgpu::Buffer>, i0: u32, i1: u32, sgn: i32, guard: bool) -> Op {
         let p = Params { n: self.n as u32, i0, i1, sgn, guard: guard as u32, ..Default::default() };
         self.op(kernel, u, v, w, p, self.dims, None)
     }
 
     /// A reduction over the `n` cells into `sc[out]`: `kernel` is `k_dot` (u . v), `k_l1` (sum |u|)
     /// or `k_norm`, followed by the pass that adds the partial sums.
-    pub fn reduce_ops(
-        &self,
-        kernel: &'static str,
-        u: Option<&wgpu::Buffer>,
-        v: Option<&wgpu::Buffer>,
-        w: Option<&wgpu::Buffer>,
-        out: u32,
-        guard: bool,
-    ) -> [Op; 2] {
+    pub fn reduce_ops(&self, kernel: &'static str, u: Option<&wgpu::Buffer>, v: Option<&wgpu::Buffer>, w: Option<&wgpu::Buffer>, out: u32, guard: bool) -> [Op; 2] {
         let first = self.vec_op(kernel, u, v, w, 0, 0, 1, guard);
         let np = self.dims.0 * self.dims.1;
-        let fin = self.op(
-            "k_final",
-            None,
-            None,
-            None,
-            Params { n: np, i0: out, guard: guard as u32, ..Default::default() },
-            (1, 1),
-            None,
-        );
+        let fin = self.op("k_final", None, None, None, Params { n: np, i0: out, guard: guard as u32, ..Default::default() }, (1, 1), None);
         [first, fin]
     }
 
@@ -374,17 +334,8 @@ impl Work {
             .iter()
             .enumerate()
             .map(|(k, c)| {
-                let p = Params {
-                    n: c.c1 - c.c0,
-                    i0: c.c0,
-                    i1: c.e_base,
-                    i2: c.f_base,
-                    sgn: 1,
-                    guard: guard as u32,
-                    b0: residual_b.is_some() as u32,
-                    b1: 0,
-                };
-                self.op("k_spmv", Some(x), residual_b, Some(y), p, dispatch_dims(&self.ctx.limits, (c.c1 - c.c0) as usize), Some(k))
+                let p = Params { n: c.c1 - c.c0, i0: c.c0, i1: c.e_base, i2: c.f_base, sgn: 1, guard: guard as u32, b0: residual_b.is_some() as u32, b1: 0 };
+                self.op("k_spmv", Some(x), residual_b, Some(y), p, dispatch_dims(self.max_groups, (c.c1 - c.c0) as usize), Some(k))
             })
             .collect()
     }
@@ -490,9 +441,9 @@ impl Work {
 
 /// The dispatch size for `n` items: a row of workgroups, or a grid when the row would be longer than
 /// the device allows. Kernels index with `x + y * num_workgroups.x * WG`.
-pub fn dispatch_dims(limits: &wgpu::Limits, n: usize) -> (u32, u32) {
+pub fn dispatch_dims(max_groups: u32, n: usize) -> (u32, u32) {
     let groups = n.div_ceil(WG).max(1) as u64;
-    let max = limits.max_compute_workgroups_per_dimension.max(1) as u64;
+    let max = max_groups.max(1) as u64;
     let gx = groups.min(max);
     (gx as u32, groups.div_ceil(gx) as u32)
 }

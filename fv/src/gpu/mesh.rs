@@ -136,11 +136,7 @@ impl GpuMesh {
         let max_buffer = ctx.limits.max_buffer_size;
         let sized = |name: &str, bytes: usize| -> Result<(), String> {
             if bytes as u64 > max_buffer {
-                Err(format!(
-                    "{name} needs {} MiB but the device allows buffers of {} MiB",
-                    bytes >> 20,
-                    max_buffer >> 20
-                ))
+                Err(format!("{name} needs {} MiB but the device allows buffers of {} MiB", bytes >> 20, max_buffer >> 20))
             } else {
                 Ok(())
             }
@@ -193,14 +189,7 @@ fn make_chunks(row_start: &[u32], entries: &[u32], ni: usize, ge: usize, gf: usi
     let close = |c0: usize, c1: usize, fmin: usize, fmax: usize| -> Chunk {
         let e_base = align_down(row_start[c0] as usize, ge);
         let (f_base, f_end) = if fmin == usize::MAX { (0, 0) } else { (align_down(fmin, gf), fmax) };
-        Chunk {
-            c0: c0 as u32,
-            c1: c1 as u32,
-            e_base: e_base as u32,
-            e_len: (row_start[c1] as usize - e_base) as u32,
-            f_base: f_base as u32,
-            f_len: (f_end - f_base) as u32,
-        }
+        Chunk { c0: c0 as u32, c1: c1 as u32, e_base: e_base as u32, e_len: (row_start[c1] as usize - e_base) as u32, f_base: f_base as u32, f_len: (f_end - f_base) as u32 }
     };
     let mut c = 0usize;
     while c < n {

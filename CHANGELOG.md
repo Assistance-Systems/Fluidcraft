@@ -8,6 +8,14 @@ format or the command layer. The Windows package carries the newest version's no
 ## [0.10.0] – unreleased (first public alpha)
 
 ### Added
+- **Finite-volume linear solvers on the GPU (experimental).** The `gpu` feature of
+  `fluidcraft-fv` puts the LDU matrix and its Krylov solvers on a wgpu device: a matrix product by
+  gather over each cell's faces (no atomics), dot products by two-pass reductions, and
+  Jacobi-preconditioned CG and BiCGStab whose scalars and stopping rule live on the device, in
+  32- or 64-bit numbers (64-bit where the device has `SHADER_F64`). `solve::SymSolver::Gpu` makes
+  `solve::pcg` use it and fall back to the CPU without a device; `Auto` never picks it. Checked
+  against the CPU solvers on a software Vulkan device; speed is not yet measured on a real GPU.
+  Example: `gpu_solve_bench`.
 - **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
   now gives the log law on the inlet and in the starting field, on the CPU and the GPU; before,
   the whole inlet took the speed at the reference height. A profile whose speed high up would
