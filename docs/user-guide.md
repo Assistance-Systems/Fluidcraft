@@ -10,7 +10,7 @@ command-line tool (see [parts](parts.md)).
 
 ## FluidCraft Studio (desktop app)
 
-![FluidCraft Studio running a case live](../results/studio_live_run.png)
+![FluidCraft Studio running a case live](images/studio-run-dark.png)
 
 FluidCraft Studio is the desktop front end, laid out like an engineering simulation workbench:
 a ribbon along the top, a simulation tree (geometry, regions and boundaries, physics, mesh, solver,
@@ -189,8 +189,8 @@ samples with their definitions as they are now. Clearing the solution starts the
 Agents read the same run, or any stored run with `run`, in `report_get`, `report_history`,
 `report_export`, `export_forces` and the plot commands; `from_run` in the answer says which.
 
-![A field scene: vortices in the wake of a sphere (a Q-criterion isosurface coloured by velocity)](../results/studio_vortices.png)
-![A monitor plot of the drag coefficient, with the advisor's next step above the tree](../results/studio_monitor_plot.png)
+![A field scene: vortices in the wake of a sphere (a Q-criterion isosurface coloured by velocity)](images/studio-vortices-dark.png)
+![A monitor plot of the drag coefficient, with the advisor's next step above the tree](images/studio-drag-plot-dark.png)
 
 The finite-volume solver (steady or transient, on an automated mesh with prism layers, a block
 mesh or an imported one) runs from Studio and from agents, with k-ω SST, Spalart–Allmaras,
