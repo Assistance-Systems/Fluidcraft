@@ -98,7 +98,7 @@ fn main() {
     let chk: f64 = y.iter().sum();
 
     let ctx = pollster::block_on(async {
-        let inst = wgpu::Instance::default();
+        let inst = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let ad = inst.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() }).await.expect("no adapter");
         println!("GPU: {:?}", ad.get_info());
         let f64ok = ad.features().contains(wgpu::Features::SHADER_F64);
@@ -110,6 +110,8 @@ fn main() {
     let (dev, queue, f64ok) = ctx;
     for dbl in [false, true] {
         if dbl && !f64ok { println!("GPU f64: SHADER_F64 not available"); continue; }
+        let maxb = dev.limits().max_storage_buffer_binding_size as usize;
+        if nnz * rs > maxb { println!("GPU {}: matrix values {} MB exceed the {} MB binding limit; split into chunks (skipped)", if dbl { "f64" } else { "f32" }, nnz * rs >> 20, maxb >> 20); continue; }
         let src = format!("alias real = {};\n{}", if dbl { "f64" } else { "f32" }, WGSL);
         let module = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(src.into()) });
         let rs = if dbl { 8 } else { 4 };
@@ -157,6 +159,11 @@ fn main() {
         let _ = dev.poll(wgpu::PollType::wait_indefinitely());
         let data = b_rd.slice(..).get_mapped_range().expect("map");
         let gsum: f64 = if dbl { data.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).sum() } else { data.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap()) as f64).sum() };
+        let at = |i: usize| -> f64 { if dbl { f64::from_le_bytes(data[i * 8..i * 8 + 8].try_into().unwrap()) } else { f32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap()) as f64 } };
+        let (mut worst, mut wi) = (0.0f64, 0usize);
+        for i in 0..n { let e = (at(i) - y[i]).abs(); if e > worst || e.is_nan() { worst = e; wi = i; } }
+        println!("  check: sum gpu {gsum:.6e} cpu {chk:.6e}; first y gpu [{:.5} {:.5} {:.5}] cpu [{:.5} {:.5} {:.5}]; max abs err {worst:.3e} at cell {wi} (gpu {:.5} cpu {:.5})",
+            at(0), at(1), at(2), y[0], y[1], y[2], at(wi), y[wi]);
         drop(data);
         b_rd.unmap();
         let ta = run(&p_axpy, reps);
