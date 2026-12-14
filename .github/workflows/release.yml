@@ -1,7 +1,11 @@
 # Builds ready-to-run packages for Windows, macOS and Linux. Runs only when started by hand
-# (Actions tab → Release → Run workflow for a branch; `gh workflow run release.yml --ref
-# v0.10.0 -f platforms=all` for a tag). Pushing a tag does not start it. When started on a
-# tag, the packages are attached to a draft GitHub release that the maintainer reviews and publishes.
+# (Actions tab → Release → Run workflow). Pushing a tag does not start it.
+#
+# * Started on a branch with an empty `tag`: builds the packages and keeps them as the run's
+#   artifacts.
+# * Started with a `tag` such as v0.10.0, or on a tag: also makes a DRAFT GitHub release with the
+#   packages attached. Read the notes and the files, then publish it; the tag is created at that
+#   moment, on the commit the workflow ran on.
 name: Release
 
 on:
@@ -14,6 +18,10 @@ on:
         options:
           - all
           - windows-linux
+      tag:
+        description: "Version tag to make a draft release for, for example v0.10.0 (empty: only build the packages)"
+        type: string
+        default: ""
 
 env:
   CARGO_TERM_COLOR: always
@@ -68,9 +76,12 @@ jobs:
         run: cargo build --release --workspace --features fluidcraft/gpu --target ${{ matrix.target }}
       - name: Package
         shell: bash
+        env:
+          TAG_INPUT: ${{ inputs.tag }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          [ "$GITHUB_REF_TYPE" = tag ] || VERSION="dev-${GITHUB_SHA::7}"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then VERSION="${GITHUB_REF_NAME#v}"
+          elif [ -n "$TAG_INPUT" ]; then VERSION="${TAG_INPUT#v}"
+          else VERSION="dev-${GITHUB_SHA::7}"; fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           OUT="fluidcraft-$VERSION-${{ matrix.name }}"
           BIN="target/${{ matrix.target }}/release"
@@ -124,7 +135,7 @@ jobs:
 
   release:
     needs: build
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' || inputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -136,6 +147,13 @@ jobs:
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG_INPUT: ${{ inputs.tag }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
-            --title "FluidCraft $GITHUB_REF_NAME" --generate-notes --draft
+          TAG="$GITHUB_REF_NAME"
+          [ "$GITHUB_REF_TYPE" = tag ] || TAG="$TAG_INPUT"
+          case "$TAG" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "The tag must look like v0.10.0, not '$TAG'" >&2; exit 1 ;;
+          esac
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "FluidCraft $TAG" --generate-notes --draft

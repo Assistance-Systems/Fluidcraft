@@ -9,16 +9,15 @@ to build and set **Platforms to package**:
 * `windows-linux` builds Windows x64 and Linux x64 only, for releases that need to
   ship while macOS runners are unavailable.
 
-Run on a branch to check that the packages build and download the artifacts from
-the workflow run. After creating the release tag, dispatch it with the GitHub CLI:
+Run on a branch with the **tag** field empty to check that the packages build and download the
+artifacts from the workflow run. To make a release, fill in **tag** with the version, for example
+`v0.10.0`: after every selected build has succeeded, the workflow makes a **draft** GitHub release
+with the packages attached. Read the notes and the files, then publish it; the tag is created
+when you publish, on the commit the workflow ran on. (Running the workflow on an existing tag
+does the same, for example `gh workflow run release.yml --ref v0.10.0 -f platforms=all`.)
 
-```sh
-gh workflow run release.yml --ref v0.10.0 -f platforms=all
-```
-
-Use `-f platforms=windows-linux` for the fallback. A tag run also publishes the selected
-packages to GitHub Releases, after every selected build succeeds. Both the branch and the
-tag must contain the updated workflow with the platform input.
+Use `platforms` = `windows-linux` for the fallback. The Linux package comes both as a `tar.gz`
+and as an AppImage.
 
 A release made with `windows-linux` has no macOS packages, and README.md and
 docs/user-guide.md (the Download section) say that packages for all three systems are attached
