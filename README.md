@@ -119,10 +119,12 @@ checked in an example, not yet a case that `cargo xtask validate` reruns.
 ## How it is built
 
 FluidCraft is written by AI coding agents (Claude Code) working under the direction of one
-engineer. Work started on 27 November 2026, and the whole history is public: most changes are
-pull requests from agent sessions, merged by the maintainer after the quality gates and the
-quick validation tier have passed ([validation/README.md](validation/README.md)). The agents
-write the solvers, the app, the tests and the validation cases.
+engineer. Work started on 27 November 2026; most changes were pull requests from agent sessions,
+merged by the maintainer after the quality gates and the quick validation tier had passed
+([validation/README.md](validation/README.md)). The agents write the solvers, the app, the tests
+and the validation cases. This repository starts at the first public alpha: the development
+history of the first two weeks stayed in a private repository, so the history here begins at
+version 0.10.0.
 
 So do not take the code's word for it: rerun the validation (`cargo xtask validate`) and compare
 with the published data yourself. Where FluidCraft misses, [VALIDATION.md](VALIDATION.md) says
@@ -221,6 +223,10 @@ described in [SECURITY.md](SECURITY.md).
 No source code is taken from OpenFOAM or other CFD codes, not even translated: methods come
 from papers, textbooks and public documents, which are cited. The rule is the same for people
 and for AI agents (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+
+## Support the project
+
+FluidCraft is free and open. If it saves you time, you can [buy me a coffee on Ko-fi](https://ko-fi.com/thomasblarsen), or help with a Claude subscription, which is what builds most of it. A commercial licence for companies is available on request: contact@fluidcraft.io.
 
 ## Licence
 
