@@ -48,6 +48,10 @@ required-features = ["gpu"]
 name = "bench_gpu"
 required-features = ["gpu"]
 
+[[example]]
+name = "gpu_spmv"
+required-features = ["gpu"]
+
 [profile.release]
 opt-level = 3
 lto = "fat"
