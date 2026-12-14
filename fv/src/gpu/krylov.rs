@@ -14,6 +14,7 @@
 //! [`Controls::max_iter`] iterations. The preconditioner is Jacobi (the inverse diagonal), which
 //! runs in parallel; the iteration counts are those of that preconditioner, not of the CPU's DIC.
 
+use super::context::Precision;
 use super::kernels::{slot, N_SCALARS};
 use super::work::{Op, Work};
 use crate::matrix::LduMatrix;
@@ -32,6 +33,28 @@ pub struct Prog {
     iter: Vec<Op>,
     /// `rho` of the iteration before the first: 0 for CG (its first `beta` is 0), 1 for BiCGStab.
     rho_old: f64,
+    /// The iteration is long (an AMG cycle): read back after a first short block, then after
+    /// about as many iterations as the convergence so far says are left, instead of after a fixed
+    /// number. The answer does not change (the stop is exact on the device), only how many
+    /// guarded, do-nothing iterations are queued behind the last real one.
+    adaptive: bool,
+}
+
+/// Iterations in the first block of an adaptive program.
+const FIRST_BLOCK: usize = 5;
+
+/// The iterations to queue after a read-back that found `res` after `it` iterations from `r0`:
+/// what the geometric mean rate so far says is left, plus one, at most `max`.
+fn next_block(c: &Controls, r0: f64, it: f64, res: f64, max: usize) -> usize {
+    let target = c.tolerance.max(c.rel_tol * r0);
+    if it >= 1.0 && res > 0.0 && res < r0 && target > 0.0 && target < res {
+        let rate = (res / r0).powf(1.0 / it);
+        let left = (target / res).ln() / rate.ln();
+        if left.is_finite() {
+            return (left.ceil() as usize + 1).clamp(1, max);
+        }
+    }
+    max
 }
 
 fn done(c: &Controls, r0: f64, r: f64) -> bool {
@@ -61,7 +84,57 @@ impl Work {
         iter.push(self.vec_op("k_axpy", Some(&q), None, Some(r), slot::ALPHA, 0, -1, true));
         iter.extend(self.reduce_ops("k_l1", Some(r), None, None, slot::RAW, true));
         iter.push(self.scalar_op("s_pcg_check"));
-        Prog { clear: vec![p.clone()], _vectors: vec![z, p, q], setup, init: Vec::new(), iter, rho_old: 0.0 }
+        Prog { clear: vec![p.clone()], _vectors: vec![z, p, q], setup, init: Vec::new(), iter, rho_old: 0.0, adaptive: false }
+    }
+
+    /// CG preconditioned with the AMG cycle of the hierarchy `g`. With unequal numbers of pre- and
+    /// post-sweeps the cycle is not symmetric and the CG is the flexible (Polak–Ribière) one, as on
+    /// the CPU.
+    pub(super) fn build_pcg_amg(&self, g: &super::amg::AmgGpu, st: &crate::amg::AmgSettings, dense: bool) -> Prog {
+        let flexible = st.pre_sweeps != st.post_sweeps;
+        let (z, p, q) = (self.vector("z"), self.vector("p"), self.vector("q"));
+        let zo = flexible.then(|| self.vector("zo"));
+        let (x, b, r) = (&self.x, &self.b, &self.r);
+        // In 32-bit numbers the matrix product is the hierarchy's form of the residual, which keeps
+        // the constants of a singular pressure matrix exact; the 64-bit solver uses the CPU's (and
+        // the Jacobi solver's) plain product.
+        let spmv = |u: &wgpu::Buffer, y: &wgpu::Buffer, guard: bool| {
+            if self.prec == Precision::F32 {
+                self.diff_spmv_ops(g, u, y, guard)
+            } else {
+                self.spmv_ops(u, y, None, guard)
+            }
+        };
+        let mut setup = vec![self.vec_op("k_fill", None, None, Some(&z), slot::MEAN, 0, 1, false)];
+        setup.extend(spmv(x, &q, false));
+        setup.extend(spmv(&z, &p, false));
+        setup.extend(self.reduce_ops("k_norm", Some(&q), Some(&p), Some(b), slot::NRAW, false));
+        setup.push(self.vec_op("k_waxpy", Some(b), Some(&q), Some(r), slot::ONE, 0, -1, false));
+        setup.extend(self.reduce_ops("k_l1", Some(r), None, None, slot::RAW, false));
+
+        let mut iter = Vec::new();
+        if let Some(zo) = &zo {
+            iter.push(self.vec_op("k_copy", Some(&z), None, Some(zo), 0, 0, 1, true));
+        }
+        iter.extend(self.amg_cycle_ops(g, &z, st, dense));
+        iter.extend(self.reduce_ops("k_dot", Some(r), Some(&z), None, slot::RHO, true));
+        if let Some(zo) = &zo {
+            iter.extend(self.reduce_ops("k_dot", Some(r), Some(zo), None, slot::RZO, true));
+            iter.push(self.scalar_op("s_pcg_beta_flex"));
+        } else {
+            iter.push(self.scalar_op("s_pcg_beta"));
+        }
+        iter.push(self.vec_op("k_xpay", Some(&z), None, Some(&p), slot::BETA, 0, 1, true));
+        iter.extend(spmv(&p, &q, true));
+        iter.extend(self.reduce_ops("k_dot", Some(&p), Some(&q), None, slot::PQ, true));
+        iter.push(self.scalar_op("s_pcg_alpha"));
+        iter.push(self.vec_op("k_axpy", Some(&p), None, Some(x), slot::ALPHA, 0, 1, true));
+        iter.push(self.vec_op("k_axpy", Some(&q), None, Some(r), slot::ALPHA, 0, -1, true));
+        iter.extend(self.reduce_ops("k_l1", Some(r), None, None, slot::RAW, true));
+        iter.push(self.scalar_op("s_pcg_check"));
+        let mut vectors = vec![z, p.clone(), q];
+        vectors.extend(zo);
+        Prog { clear: vec![p], _vectors: vectors, setup, init: Vec::new(), iter, rho_old: 0.0, adaptive: true }
     }
 
     fn build_bicgstab(&self) -> Prog {
@@ -96,7 +169,7 @@ impl Work {
         iter.push(self.vec_op("k_waxpy", Some(&s), Some(&t), Some(r), slot::OMEGA, 0, -1, true));
         iter.extend(self.reduce_ops("k_l1", Some(r), None, None, slot::RAW, true));
         iter.push(self.scalar_op("s_bi_check"));
-        Prog { clear: vec![p.clone(), v.clone()], _vectors: vec![rhat, p, v, y, s, zz, t], setup, init, iter, rho_old: 1.0 }
+        Prog { clear: vec![p.clone(), v.clone()], _vectors: vec![rhat, p, v, y, s, zz, t], setup, init, iter, rho_old: 1.0, adaptive: false }
     }
 
     /// Solve `A x = source` for the symmetric `a` by Jacobi-preconditioned conjugate gradients, from
@@ -122,7 +195,7 @@ impl Work {
         r
     }
 
-    fn run_prog(&mut self, prog: &Prog, a: &LduMatrix, x: &mut [f64], c: &Controls) -> Result<SolveInfo, String> {
+    pub(super) fn run_prog(&mut self, prog: &Prog, a: &LduMatrix, x: &mut [f64], c: &Controls) -> Result<SolveInfo, String> {
         let n = self.n;
         if x.len() != n || a.source.len() != n {
             return Err(format!("{} unknowns and {} source entries for a mesh of {n} cells", x.len(), a.source.len()));
@@ -173,9 +246,10 @@ impl Work {
         }
 
         // blocks of iterations, one read-back each
-        let block = self.check_every.max(1);
+        let max_block = self.check_every.max(1);
+        let mut block = if prog.adaptive { max_block.min(FIRST_BLOCK) } else { max_block };
         let mut last = sc;
-        for _ in 0..c.max_iter.div_ceil(block) + 2 {
+        for _ in 0..if prog.adaptive { c.max_iter + 2 } else { c.max_iter.div_ceil(block) + 2 } {
             let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("iterations") });
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
@@ -188,6 +262,9 @@ impl Work {
             last = self.take_scalars()?;
             if last[slot::ACTIVE as usize] == 0.0 {
                 break;
+            }
+            if prog.adaptive {
+                block = next_block(c, r0, last[slot::ITER as usize], last[slot::RES as usize], max_block);
             }
         }
         info.iterations = last[slot::ITER as usize] as usize;

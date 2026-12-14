@@ -62,11 +62,14 @@ mod setup;
 
 use crate::matrix::LduMatrix;
 use crate::FvMesh;
-use numeric::Numeric;
-use setup::Structure;
+pub(crate) use numeric::Numeric;
+pub(crate) use setup::Structure;
 use std::cell::{Cell, RefCell};
 
 pub use cycle::Ws;
+// the hierarchy's pieces, for the copy of the cycle on the GPU (feature `gpu`)
+#[cfg(feature = "gpu")]
+pub(crate) use setup::LevelS;
 
 /// The shape of the multigrid cycle.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -273,6 +276,24 @@ impl Amg {
     /// Whether the cycle is not symmetric (unequal sweeps), so CG must be flexible.
     pub fn flexible(&self) -> bool {
         self.st.is_some_and(|s| s.pre_sweeps != s.post_sweeps)
+    }
+
+    /// The structure made by [`Amg::update`], and the settings it was made for.
+    #[cfg(feature = "gpu")]
+    pub fn structure(&self) -> Option<(&Structure, AmgSettings)> {
+        Some((self.s.as_ref()?, self.st?))
+    }
+
+    /// The 64-bit values (after [`Amg::prepare64`]).
+    #[cfg(feature = "gpu")]
+    pub fn values64(&self) -> &Numeric<f64> {
+        &self.n64
+    }
+
+    /// The 32-bit values (after [`Amg::prepare32`]).
+    #[cfg(feature = "gpu")]
+    pub fn values32(&self) -> &Numeric<f32> {
+        &self.n32
     }
 }
 

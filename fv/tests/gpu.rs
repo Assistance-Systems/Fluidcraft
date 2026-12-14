@@ -6,10 +6,11 @@
 #![cfg(feature = "gpu")]
 
 use fluidcraft_fv::field::{Bc, ScalarField};
-use fluidcraft_fv::gpu::{self, GpuContext, GpuMesh, Kernels, Precision, Work};
+use fluidcraft_fv::amg;
+use fluidcraft_fv::gpu::{self, GpuContext, GpuMesh, Kernels, Precision, Preconditioner, Work};
 use fluidcraft_fv::grad;
 use fluidcraft_fv::ops::{self, Convection};
-use fluidcraft_fv::solve::{self, Controls, SolveInfo, SymSolver};
+use fluidcraft_fv::solve::{self, AmgSettings, Controls, Cycle, SolveInfo, SymSolver};
 use fluidcraft_fv::{FvMesh, LduMatrix, V3};
 use fluidcraft_mesh::block::{BlockMesh, CellShape};
 use std::sync::Arc;
@@ -473,4 +474,458 @@ fn hook_falls_back_without_a_device() {
     assert!(i_cpu.converged && info.converged, "{i_cpu:?} {info:?}");
     assert!(rel_diff(&x, &x_cpu) < 1e-9, "{:e}", rel_diff(&x, &x_cpu));
     println!("hook without a device needed: {} GPU solves", gpu::solves_run() - before);
+}
+
+// ---- the AMG cycle on the device ----------------------------------------------------------------
+
+/// A pressure-like equation on a box: zero-gradient walls, coefficient 1 below half the height and
+/// `jump` above, a source of zero sum, the level pinned in cell 0 (when `pin`).
+fn pressure_jump(m: &FvMesh, jump: f64, pin: bool) -> LduMatrix {
+    let phi = ScalarField::uniform(m, "p", 0.0, Bc::ZeroGradient);
+    let top = m.mesh.points().iter().fold(0.0f64, |s, p| s.max(p[2]));
+    let cf = m.mesh.face_centres();
+    let gamma: Vec<f64> = (0..cf.len()).map(|f| if cf[f][2] > 0.5 * top { jump } else { 1.0 }).collect();
+    let mut a = ops::laplacian(m, &gamma, &phi, None);
+    let vol = m.mesh.cell_volumes();
+    let cc = m.mesh.cell_centres();
+    let s: Vec<f64> = (0..m.n_cells()).map(|c| exact3(cc[c]) * vol[c]).collect();
+    let mean = s.iter().sum::<f64>() / s.len() as f64;
+    for (b, v) in a.source.iter_mut().zip(&s) {
+        *b += v - mean;
+    }
+    if pin {
+        a.diag[0] *= 2.0;
+    }
+    a
+}
+
+/// A coarsest level of at most `max_coarse` unknowns: the small test meshes get several levels.
+fn amg_with(cycle: Cycle, max_coarse: usize) -> AmgSettings {
+    AmgSettings { cycle, max_coarse, ..AmgSettings::default() }
+}
+
+/// The CPU's AMG-PCG (64-bit) with the settings `s`.
+fn cpu_amg(a: &LduMatrix, m: &FvMesh, c: &Controls, s: AmgSettings) -> (Vec<f64>, SolveInfo) {
+    let old = solve::amg_settings();
+    solve::set_amg_settings(s);
+    let mut x = vec![0.0; m.n_cells()];
+    let info = solve::with_sym_solver(SymSolver::Amg, || solve::pcg(a, m, &mut x, c));
+    solve::set_amg_settings(old);
+    (x, info)
+}
+
+/// Controls of the AMG comparisons: tight in 64 bits; 32-bit numbers stop converging near 1e-6.
+fn amg_controls(p: Precision) -> Controls {
+    match p {
+        Precision::F64 => Controls { tolerance: 1e-13, rel_tol: 0.0, max_iter: 500 },
+        Precision::F32 => Controls { tolerance: 1e-6, rel_tol: 0.0, max_iter: 500 },
+    }
+}
+
+/// The meshes of the AMG tests with their matrices: those of the other tests (Poisson and a pinned
+/// Neumann pressure equation), and 4:1 flat cells with a coefficient jump of 1000.
+fn amg_cases() -> Vec<(String, FvMesh, LduMatrix)> {
+    let mut v = Vec::new();
+    for kind in 0..2 {
+        for (name, m) in meshes() {
+            let a = if kind == 0 { poisson(&m) } else { pressure_like(&m) };
+            v.push((format!("{name} {}", if kind == 0 { "Poisson" } else { "pinned Neumann" }), m, a));
+        }
+    }
+    let flat = FvMesh::new(BlockMesh::new([18; 3], [0.0; 3], [4.0, 4.0, 1.0]).shape(CellShape::Hex).build().unwrap());
+    let a = pressure_jump(&flat, 1000.0, true);
+    v.push(("4:1 flat cells 18³, jump 1000".into(), flat, a));
+    v
+}
+
+#[test]
+fn amg_pcg_matches_cpu_amg() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for (name, m, a) in amg_cases() {
+            let c = amg_controls(p);
+            let s = amg_with(Cycle::W, 40);
+            let (xc, ic) = cpu_amg(&a, &m, &c, s);
+            let mut xg = vec![0.0; m.n_cells()];
+            let ig = gpu::pcg_amg(&a, &m, &mut xg, &c, p, &s).unwrap();
+            let d = rel_diff(&xg, &xc);
+            let (tg, tc) = (true_residual(&a, &m, &xg), true_residual(&a, &m, &xc));
+            println!("{name} {p:?}: CPU AMG {} iters, GPU AMG {} iters, solutions differ by {d:.2e}, true residuals {tg:.1e} (GPU) {tc:.1e} (CPU)", ic.iterations, ig.iterations);
+            assert!(ic.converged && ig.converged, "{name} {p:?}: {ic:?} {ig:?}");
+            assert!(ig.iterations.abs_diff(ic.iterations) <= 2, "{name} {p:?}: {} vs {} iterations", ig.iterations, ic.iterations);
+            assert!(d < sol_tol(p), "{name} {p:?}: {d:e}");
+            // the recurrence's residual drifts from the true one alike on both; in 32 bits the matrix
+            // itself is rounded (by 6e-8 of each coefficient, which a jump of 1000 and flat cells
+            // magnify in the residual of the 64-bit matrix), so only a sanity bound holds there
+            if p == Precision::F64 {
+                assert!(tg < 3.0 * tc + residual_tol(p), "{name} {p:?}: true residual {tg:e} (CPU {tc:e})");
+            } else {
+                assert!(tg < 1e-2, "{name} {p:?}: true residual {tg:e} (CPU {tc:e})");
+            }
+            assert!((ig.initial_residual - ic.initial_residual).abs() < 1e-5 * ic.initial_residual);
+        }
+    }
+}
+
+/// V, W and F cycles, more sweeps, and unequal sweeps (a cycle that is not symmetric: flexible CG):
+/// the same iterations and answer as the CPU's.
+#[test]
+fn amg_cycles_and_sweeps_match_cpu() {
+    let Some(ctx) = device() else { return };
+    let p = Precision::F64;
+    if !ctx.f64 {
+        println!("needs f64: skipped");
+        return;
+    }
+    let m = FvMesh::new(BlockMesh::new([16, 16, 16], [0.0; 3], [4.0, 4.0, 1.0]).shape(CellShape::Hex).build().unwrap());
+    let a = pressure_jump(&m, 1000.0, true);
+    let c = amg_controls(p);
+    for (cycle, pre, post) in [(Cycle::V, 1, 1), (Cycle::W, 1, 1), (Cycle::F, 1, 1), (Cycle::V, 2, 2), (Cycle::W, 2, 2), (Cycle::V, 1, 2), (Cycle::F, 2, 1), (Cycle::W, 3, 1)] {
+        let s = AmgSettings { cycle, pre_sweeps: pre, post_sweeps: post, max_coarse: 40, ..AmgSettings::default() };
+        let (xc, ic) = cpu_amg(&a, &m, &c, s);
+        let mut xg = vec![0.0; m.n_cells()];
+        let ig = gpu::pcg_amg(&a, &m, &mut xg, &c, p, &s).unwrap();
+        let d = rel_diff(&xg, &xc);
+        println!("{cycle:?} {pre}+{post}: CPU {} iters, GPU {} iters, differ by {d:.2e}", ic.iterations, ig.iterations);
+        assert!(ic.converged && ig.converged, "{cycle:?} {pre}+{post}: {ic:?} {ig:?}");
+        assert!(ig.iterations.abs_diff(ic.iterations) <= 2, "{cycle:?} {pre}+{post}: {} vs {}", ig.iterations, ic.iterations);
+        assert!(d < 1e-10, "{cycle:?} {pre}+{post}: {d:e}");
+    }
+}
+
+/// Without the pin the matrix is singular, the coarsest factorisation breaks down on the CPU and
+/// four forward and four backward sweeps stand in for it; the device does the same.
+#[test]
+fn amg_singular_neumann_uses_coarsest_sweeps() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        let m = mesh([16, 16, 16], [1.0; 3], CellShape::Hex, 0.0);
+        let a = pressure_jump(&m, 1.0, false);
+        let c = amg_controls(p);
+        let s = amg_with(Cycle::W, 100);
+        let (xc, ic) = cpu_amg(&a, &m, &c, s);
+        let mut xg = vec![0.0; m.n_cells()];
+        let ig = gpu::pcg_amg(&a, &m, &mut xg, &c, p, &s).unwrap();
+        println!("pure Neumann {p:?}: CPU {} iters, GPU {} iters", ic.iterations, ig.iterations);
+        assert!(ic.converged && ig.converged, "{p:?}: {ic:?} {ig:?}");
+        assert!(ig.iterations.abs_diff(ic.iterations) <= 2, "{p:?}: {} vs {}", ig.iterations, ic.iterations);
+        // the answer is the same up to a constant
+        let level = |x: &[f64]| x.iter().sum::<f64>() / x.len() as f64;
+        let (lg, lc) = (level(&xg), level(&xc));
+        let xg: Vec<f64> = xg.iter().map(|v| v - lg).collect();
+        let xc: Vec<f64> = xc.iter().map(|v| v - lc).collect();
+        assert!(rel_diff(&xg, &xc) < sol_tol(p) * 10.0, "{p:?}: {:e}", rel_diff(&xg, &xc));
+    }
+}
+
+/// Frozen cells (overset holes and fringe) are rows with only a diagonal. They keep their values and
+/// the rest of the answer is the CPU's. The device keeps the copy of the structure while the CPU
+/// keeps its aggregation (new coefficients, same frozen cells) and makes a new one when the CPU does.
+#[test]
+fn amg_frozen_rows() {
+    let Some(ctx) = device() else { return };
+    let m = mesh([20, 20, 20], [1.0; 3], CellShape::Hex, 0.0);
+    let cc = m.mesh.cell_centres();
+    let n = m.n_cells();
+    let hole = |lo: f64, hi: f64| -> Vec<bool> { (0..n).map(|c| (lo..hi).contains(&cc[c][0]) && (0.3..0.7).contains(&cc[c][1]) && (0.3..0.7).contains(&cc[c][2])).collect() };
+    let make = |frozen: &[bool], scale: f64| {
+        let mut a = pressure_jump(&m, 1.0, true);
+        for d in a.diag.iter_mut() {
+            *d *= scale;
+        }
+        for u in a.upper.iter_mut().chain(a.lower.iter_mut()) {
+            *u *= scale;
+        }
+        let x0: Vec<f64> = (0..n).map(|c| 1.0 + cc[c][0]).collect();
+        a.freeze(&m, frozen, &x0);
+        (a, x0)
+    };
+    let (fa, fb) = (hole(0.3, 0.6), hole(0.45, 0.75));
+    let mut most = vec![true; n];
+    most[0] = false;
+    most[1] = false;
+    assert!(fa.iter().filter(|&&f| f).count() > 100);
+    let s = amg_with(Cycle::W, 100);
+    for p in precisions(&ctx) {
+        let c = amg_controls(p);
+        amg::clear_cache();
+        let mut w = work_for(&ctx, &m, p, None);
+        let mut last_id = None;
+        // (frozen cells, scale, structure expected to stay)
+        for (k, (frozen, scale, same)) in [(&fa, 1.0, false), (&fa, 3.0, true), (&fb, 3.0, false), (&most, 1.0, false)].into_iter().enumerate() {
+            let (a, x0) = make(frozen, scale);
+            let mut xg = vec![0.0; n];
+            amg::take_stats();
+            let ig = w.pcg_amg(&a, &m, &mut xg, &c, &s).unwrap();
+            let st = amg::take_stats();
+            let id = w.amg_structure();
+            assert_eq!(st.setups + st.refills, 1, "{st:?}");
+            assert_eq!(st.setups == 0, same, "step {k}: {st:?}");
+            assert_eq!(id == last_id, same, "step {k}: the device's structure {id:?} after {last_id:?}");
+            last_id = id;
+            let (xc, ic) = cpu_amg(&a, &m, &c, s);
+            amg::take_stats();
+            println!("frozen {} cells {p:?}: CPU {} iters, GPU {} iters", frozen.iter().filter(|&&f| f).count(), ic.iterations, ig.iterations);
+            assert!(ic.converged && ig.converged, "{ic:?} {ig:?}");
+            assert!(ig.iterations.abs_diff(ic.iterations) <= 2, "{} vs {}", ig.iterations, ic.iterations);
+            assert!(rel_diff(&xg, &xc) < sol_tol(p), "{:e}", rel_diff(&xg, &xc));
+            for c in 0..n {
+                if frozen[c] {
+                    // held cells keep their values (to the precision of the numbers; values are 1 to 2)
+                    assert!((xg[c] - x0[c]).abs() < 2.0 * sol_tol(p), "cell {c}: {} vs {}", xg[c], x0[c]);
+                }
+            }
+        }
+    }
+}
+
+/// The hierarchy's entries in several windows (the budget of one binding made small), per level:
+/// the same iterations and answer as with one window each.
+#[test]
+fn amg_chunked_levels_match_unchunked() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for (name, m, a) in amg_cases().into_iter().filter(|(n, _, _)| n.starts_with("tetra") || n.starts_with("4:1")) {
+            let c = amg_controls(p);
+            for cycle in [Cycle::W, Cycle::V] {
+                let s = amg_with(cycle, 40);
+                let mut whole = work_for(&ctx, &m, p, None);
+                let mut cut = work_for(&ctx, &m, p, None);
+                cut.amg_budget = 400 * p.bytes() as u64; // 400 entries a window
+                let (mut x1, mut x2) = (vec![0.0; m.n_cells()], vec![0.0; m.n_cells()]);
+                let i1 = whole.pcg_amg(&a, &m, &mut x1, &c, &s).unwrap();
+                let i2 = cut.pcg_amg(&a, &m, &mut x2, &c, &s).unwrap();
+                let (c1, c2) = (whole.amg_chunks(), cut.amg_chunks());
+                println!("{name} {cycle:?} {p:?}: chunks per level {c2:?} (one window: {c1:?}); {} and {} iterations", i1.iterations, i2.iterations);
+                assert!(c1.iter().all(|&k| k == 1), "{c1:?}");
+                assert!(c2.iter().filter(|&&k| k > 1).count() >= 2 && c2[0] > 2, "expected chunked levels: {c2:?}");
+                assert!(i1.converged && i2.converged);
+                assert!(i1.iterations.abs_diff(i2.iterations) <= 1, "{} vs {}", i1.iterations, i2.iterations);
+                let tol = if p == Precision::F64 { 1e-11 } else { 1e-5 };
+                assert!(rel_diff(&x1, &x2) < tol, "{name} {cycle:?} {p:?}: {:e}", rel_diff(&x1, &x2));
+            }
+        }
+    }
+}
+
+/// Dispatches that need a grid of workgroups (the row cut to 3 workgroups) and chunked levels at once.
+#[test]
+fn amg_in_grids_of_workgroups() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        let m = mesh([13, 12, 11], [1.0, 3.0, 1.0], CellShape::Hex, 0.1);
+        let a = pressure_jump(&m, 100.0, true);
+        let kernels = Arc::new(Kernels::new(&ctx, p).unwrap());
+        let mesh_gpu = Arc::new(GpuMesh::upload_with_budget(&ctx, &m, 8192).unwrap());
+        let mut w = Work::with_max_groups(&ctx, &kernels, &mesh_gpu, 3).unwrap();
+        w.amg_budget = 8192;
+        let c = amg_controls(p);
+        let s = amg_with(Cycle::W, 30);
+        let (xc, ic) = cpu_amg(&a, &m, &c, s);
+        let mut xg = vec![0.0; m.n_cells()];
+        let ig = w.pcg_amg(&a, &m, &mut xg, &c, &s).unwrap();
+        println!("grid {p:?}: CPU {} iters, GPU {} iters, chunks {:?}", ic.iterations, ig.iterations, w.amg_chunks());
+        assert!(m.n_cells() > 3 * 256);
+        assert!(ig.converged && ig.iterations.abs_diff(ic.iterations) <= 2, "{ig:?} {ic:?}");
+        assert!(rel_diff(&xg, &xc) < sol_tol(p), "{:e}", rel_diff(&xg, &xc));
+    }
+}
+
+/// The read-back interval changes nothing (the stop is exact on the device), and neither does the
+/// adaptive block the AMG solve starts with.
+#[test]
+fn amg_read_back_interval_does_not_change_the_answer() {
+    let Some(ctx) = device() else { return };
+    let p = if ctx.f64 { Precision::F64 } else { Precision::F32 };
+    let m = mesh([11, 8, 7], [6.0, 1.0, 0.25], CellShape::Hex, 0.2);
+    let a = pressure_jump(&m, 10.0, true);
+    let c = amg_controls(p);
+    let s = amg_with(Cycle::W, 30);
+    let mut results: Vec<(Vec<f64>, SolveInfo)> = Vec::new();
+    for every in [1usize, 3, 12, 64] {
+        let r = gpu::with_work(&m, p, |w| {
+            w.check_every = every;
+            let mut x = vec![0.0; m.n_cells()];
+            let i = w.pcg_amg(&a, &m, &mut x, &c, &s)?;
+            w.check_every = 12;
+            Ok((x, i))
+        })
+        .unwrap();
+        results.push(r);
+    }
+    for r in &results[1..] {
+        assert_eq!(r.1.iterations, results[0].1.iterations);
+        assert_eq!(r.0, results[0].0, "the answer depends on the read-back interval");
+        assert_eq!(r.1.final_residual, results[0].1.final_residual);
+    }
+    println!("AMG: {} iterations for every interval", results[0].1.iterations);
+}
+
+/// Several solves on one workspace, with new coefficients and starting values each time, are the CPU's.
+#[test]
+fn amg_repeated_solves_reuse_the_device_copy() {
+    let Some(ctx) = device() else { return };
+    let p = if ctx.f64 { Precision::F64 } else { Precision::F32 };
+    let m = mesh([14, 14, 14], [4.0, 4.0, 1.0], CellShape::Hex, 0.0);
+    let c = amg_controls(p);
+    let s = amg_with(Cycle::W, 60);
+    let mut w = work_for(&ctx, &m, p, None);
+    let mut id = None;
+    for (k, scale) in [1.0, 2.5, 0.3, 1.05].into_iter().enumerate() {
+        let mut a = pressure_jump(&m, 50.0, true);
+        for (u, l) in a.upper.iter_mut().zip(a.lower.iter_mut()) {
+            *u *= scale;
+            *l *= scale;
+        }
+        for d in a.diag.iter_mut() {
+            *d *= scale;
+        }
+        // a start vector that is not zero
+        let x0: Vec<f64> = (0..m.n_cells()).map(|i| ((i * 7 % 13) as f64) * 1e-3).collect();
+        let (mut xg, mut xc) = (x0.clone(), x0.clone());
+        let ig = w.pcg_amg(&a, &m, &mut xg, &c, &s).unwrap();
+        let old = solve::amg_settings();
+        solve::set_amg_settings(s);
+        let ic = solve::with_sym_solver(SymSolver::Amg, || solve::pcg(&a, &m, &mut xc, &c));
+        solve::set_amg_settings(old);
+        println!("solve {k}: CPU {} iters, GPU {} iters, differ by {:.1e}", ic.iterations, ig.iterations, rel_diff(&xg, &xc));
+        assert!(ig.converged && ig.iterations.abs_diff(ic.iterations) <= 2);
+        assert!(rel_diff(&xg, &xc) < sol_tol(p));
+        let now = w.amg_structure();
+        assert!(k == 0 || now == id, "the structure was uploaded again");
+        id = now;
+    }
+    assert!(w.amg_bytes() > 0);
+}
+
+/// A mesh with fewer unknowns than the coarsest limit has one level: the dense solve of the whole matrix.
+#[test]
+fn amg_one_level_is_a_dense_solve() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        let m = mesh([6, 6, 6], [1.0; 3], CellShape::Hex, 0.0);
+        let a = pressure_jump(&m, 10.0, true);
+        let c = amg_controls(p);
+        let s = AmgSettings { max_coarse: 1000, ..AmgSettings::default() };
+        let mut x = vec![0.0; m.n_cells()];
+        let info = gpu::pcg_amg(&a, &m, &mut x, &c, p, &s).unwrap();
+        let (xc, ic) = cpu_amg(&a, &m, &c, s);
+        println!("one level {p:?}: GPU {} iters, CPU {}", info.iterations, ic.iterations);
+        assert!(info.converged && info.iterations <= 2, "{info:?}");
+        assert!(rel_diff(&x, &xc) < sol_tol(p));
+    }
+}
+
+/// The default settings (a coarsest level of 500 unknowns) on a mesh of a few thousand cells.
+#[test]
+fn amg_with_the_default_settings() {
+    let Some(ctx) = device() else { return };
+    let p = if ctx.f64 { Precision::F64 } else { Precision::F32 };
+    let m = mesh([22, 22, 22], [1.0; 3], CellShape::Hex, 0.1);
+    let a = pressure_jump(&m, 20.0, true);
+    let c = amg_controls(p);
+    let s = AmgSettings::default();
+    let (xc, ic) = cpu_amg(&a, &m, &c, s);
+    let mut x = vec![0.0; m.n_cells()];
+    let info = gpu::pcg_amg(&a, &m, &mut x, &c, p, &s).unwrap();
+    println!("default settings, {} cells: CPU {} iters, GPU {} iters", m.n_cells(), ic.iterations, info.iterations);
+    assert!(info.converged && info.iterations.abs_diff(ic.iterations) <= 2);
+    assert!(rel_diff(&x, &xc) < sol_tol(p));
+}
+
+/// `gpu::solve_with` and the preconditioner switch: Jacobi and AMG give the same answer, AMG in far
+/// fewer iterations; a matrix that is not symmetric goes to BiCGStab whatever is asked.
+#[test]
+fn preconditioner_switch_and_solve_with() {
+    let Some(ctx) = device() else { return };
+    let p = if ctx.f64 { Precision::F64 } else { Precision::F32 };
+    let m = mesh([16, 16, 16], [4.0, 4.0, 1.0], CellShape::Hex, 0.0);
+    let a = pressure_jump(&m, 100.0, true);
+    let c = amg_controls(p);
+    let before = gpu::amg_solves_run();
+    let mut xj = vec![0.0; m.n_cells()];
+    let ij = gpu::solve_with(&a, &m, &mut xj, &c, p, Preconditioner::Jacobi).unwrap();
+    assert_eq!(gpu::amg_solves_run(), before);
+    let mut xa = vec![0.0; m.n_cells()];
+    let ia = gpu::solve_with(&a, &m, &mut xa, &c, p, Preconditioner::Amg(amg_with(Cycle::W, 60))).unwrap();
+    assert_eq!(gpu::amg_solves_run(), before + 1);
+    println!("Jacobi {} iterations, AMG {} iterations", ij.iterations, ia.iterations);
+    assert!(ij.converged && ia.converged);
+    assert!(ia.iterations * 4 < ij.iterations, "AMG {} vs Jacobi {}", ia.iterations, ij.iterations);
+    let tol = if p == Precision::F64 { 1e-9 } else { 1e-3 };
+    assert!(rel_diff(&xa, &xj) < tol, "{:e}", rel_diff(&xa, &xj));
+    // not symmetric: BiCGStab with Jacobi, not an error
+    let cd = convection_diffusion(&m);
+    let mut x = vec![0.0; m.n_cells()];
+    let info = gpu::solve_with(&cd, &m, &mut x, &tight(p), p, Preconditioner::amg()).unwrap();
+    assert!(info.converged);
+    assert_eq!(gpu::amg_solves_run(), before + 1, "a non-symmetric matrix does not use AMG");
+}
+
+/// AMG on a matrix it does not suit (a negative diagonal) is an error from the GPU solve; the hook
+/// leaves the solve to the CPU.
+#[test]
+fn amg_refuses_a_matrix_it_does_not_suit() {
+    let Some(ctx) = device() else { return };
+    let p = if ctx.f64 { Precision::F64 } else { Precision::F32 };
+    let m = mesh([8, 8, 8], [1.0; 3], CellShape::Hex, 0.0);
+    let mut a = pressure_jump(&m, 1.0, true);
+    a.diag[3] = -1.0;
+    let mut x = vec![0.0; m.n_cells()];
+    let r = gpu::pcg_amg(&a, &m, &mut x, &Controls::default(), p, &amg_with(Cycle::W, 40));
+    println!("{r:?}");
+    assert!(r.unwrap_err().contains("AMG does not suit"));
+    // a good matrix right after: the failure leaves nothing behind
+    let a = pressure_jump(&m, 1.0, true);
+    let info = gpu::pcg_amg(&a, &m, &mut x, &amg_controls(p), p, &amg_with(Cycle::W, 40)).unwrap();
+    assert!(info.converged);
+}
+
+/// The hook of `solve::pcg`: with `SymSolver::Gpu`, the AMG cycle on the device from
+/// `auto_min_cells` cells, Jacobi below; the answer is the CPU AMG's.
+#[test]
+fn sym_solver_gpu_hook_uses_amg_from_auto_min_cells() {
+    let Some(ctx) = device() else { return };
+    let m = mesh([16, 16, 16], [4.0, 4.0, 1.0], CellShape::Hex, 0.0);
+    let a = pressure_jump(&m, 100.0, true);
+    let c = Controls { tolerance: 1e-13, rel_tol: 0.0, max_iter: 3000 };
+    let n = m.n_cells();
+    let old = solve::amg_settings();
+    let small = AmgSettings { auto_min_cells: n, max_coarse: 60, ..AmgSettings::default() };
+    let (x_cpu, i_cpu) = cpu_amg(&a, &m, &c, small);
+
+    solve::set_amg_settings(small);
+    let (s0, a0) = (gpu::solves_run(), gpu::amg_solves_run());
+    let mut x_gpu = vec![0.0; n];
+    let i_gpu = solve::with_sym_solver(SymSolver::Gpu, || solve::pcg(&a, &m, &mut x_gpu, &c));
+    let (s1, a1) = (gpu::solves_run(), gpu::amg_solves_run());
+    // one cell less than the limit: Jacobi
+    solve::set_amg_settings(AmgSettings { auto_min_cells: n + 1, ..small });
+    let mut x_jac = vec![0.0; n];
+    let i_jac = solve::with_sym_solver(SymSolver::Gpu, || solve::pcg(&a, &m, &mut x_jac, &c));
+    let (s2, a2) = (gpu::solves_run(), gpu::amg_solves_run());
+    solve::set_amg_settings(old);
+    println!("hook: GPU AMG {} iterations (CPU AMG {}), GPU Jacobi {}", i_gpu.iterations, i_cpu.iterations, i_jac.iterations);
+    assert!(i_gpu.converged && i_jac.converged);
+    if ctx.f64 {
+        assert_eq!((s1 - s0, a1 - a0), (1, 1), "AMG on the device from auto_min_cells");
+        assert_eq!((s2 - s1, a2 - a1), (1, 0), "Jacobi on the device below it");
+        assert!(i_gpu.iterations.abs_diff(i_cpu.iterations) <= 2);
+        assert!(i_gpu.iterations * 4 < i_jac.iterations);
+    } else {
+        assert_eq!((s2 - s0, a2 - a0), (0, 0));
+    }
+    assert!(rel_diff(&x_gpu, &x_cpu) < 1e-10, "{:e}", rel_diff(&x_gpu, &x_cpu));
+    assert!(rel_diff(&x_jac, &x_cpu) < 1e-8, "{:e}", rel_diff(&x_jac, &x_cpu));
+    assert_eq!(solve::amg_settings(), old);
+
+    // a matrix AMG does not suit: the hook runs the CPU path (no GPU solve counted), without a panic
+    let mut bad = a.clone();
+    bad.diag[3] = -1.0;
+    solve::set_amg_settings(small);
+    let (s3, a3) = (gpu::solves_run(), gpu::amg_solves_run());
+    let mut x = vec![0.0; n];
+    solve::with_sym_solver(SymSolver::Gpu, || solve::pcg(&bad, &m, &mut x, &Controls { max_iter: 20, ..c }));
+    solve::set_amg_settings(old);
+    assert_eq!((gpu::solves_run(), gpu::amg_solves_run()), (s3, a3));
 }

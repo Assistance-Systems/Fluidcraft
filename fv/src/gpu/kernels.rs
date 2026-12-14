@@ -2,7 +2,7 @@
 
 use super::context::{GpuContext, Precision};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 macro_rules! slots {
     ($($name:ident = $v:expr),* $(,)?) => {
@@ -53,6 +53,8 @@ slots! {
     // user scalars for stand-alone operations
     S0 = 25,
     S1 = 26,
+    // flexible CG: r . z_old
+    RZO = 27,
     COUNT = 32,
 }
 
@@ -73,8 +75,24 @@ pub struct Kernels {
     pub bgl1: wgpu::BindGroupLayout,
     pl_vec: wgpu::PipelineLayout,
     pl_mat: wgpu::PipelineLayout,
+    /// The shader source's generated head (precision, constants), shared by both modules.
+    head: String,
+    /// The AMG kernels' module and layouts, made when the first AMG kernel is asked for (a device
+    /// with few storage buffers per stage can still run everything else).
+    amg: OnceLock<AmgLayouts>,
     pipes: Mutex<HashMap<&'static str, wgpu::ComputePipeline>>,
 }
+
+/// What the AMG kernels (amg.wgsl) need besides the vector group.
+pub struct AmgLayouts {
+    module: wgpu::ShaderModule,
+    /// Group 1: one level of the hierarchy.
+    pub bgl: wgpu::BindGroupLayout,
+    pl: wgpu::PipelineLayout,
+}
+
+/// Storage buffers per shader stage the AMG kernels bind (group 0: 5, group 1: 6).
+pub const AMG_STORAGE_BUFFERS: u32 = 11;
 
 fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
@@ -101,7 +119,8 @@ impl Kernels {
             Precision::F32 => ("1e-30", "f32"),
             Precision::F64 => ("1e-300", "f64"),
         };
-        let src = format!("alias real = {real};\nconst TINY: real = {tiny};\n{}{}", slot_consts(), include_str!("kernels.wgsl"));
+        let head = format!("alias real = {real};\nconst TINY: real = {tiny};\n{}", slot_consts());
+        let src = format!("{head}{}", include_str!("kernels.wgsl"));
         let device = &ctx.device;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("fv-kernels"), source: wgpu::ShaderSource::Wgsl(src.into()) });
         let bgl0 = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -125,19 +144,39 @@ impl Kernels {
         let pl_vec = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fv-vector-kernels"), bind_group_layouts: &[Some(&bgl0)], immediate_size: 0 });
         let pl_mat =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fv-matrix-kernels"), bind_group_layouts: &[Some(&bgl0), Some(&bgl1)], immediate_size: 0 });
-        Ok(Kernels { prec, ctx: ctx.clone(), module, bgl0, bgl1, pl_vec, pl_mat, pipes: Mutex::new(HashMap::new()) })
+        Ok(Kernels { prec, ctx: ctx.clone(), module, bgl0, bgl1, pl_vec, pl_mat, head, amg: OnceLock::new(), pipes: Mutex::new(HashMap::new()) })
     }
 
-    /// The pipeline of the entry point `name` of kernels.wgsl.
+    /// The AMG kernels' shader module and layouts (compiled on the first call).
+    pub fn amg_layouts(&self) -> &AmgLayouts {
+        self.amg.get_or_init(|| {
+            let device = &self.ctx.device;
+            let src = format!("{}{}", self.head, include_str!("amg.wgsl"));
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("fv-amg-kernels"), source: wgpu::ShaderSource::Wgsl(src.into()) });
+            let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("fv-amg-level"), entries: &(0..6).map(|i| storage_entry(i, true)).collect::<Vec<_>>() });
+            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fv-amg-kernels"), bind_group_layouts: &[Some(&self.bgl0), Some(&bgl)], immediate_size: 0 });
+            AmgLayouts { module, bgl, pl }
+        })
+    }
+
+    /// The pipeline of the entry point `name` of kernels.wgsl, or of amg.wgsl for the names that
+    /// start with `a_`.
     pub fn pipe(&self, name: &'static str) -> wgpu::ComputePipeline {
+        let amg = name.starts_with("a_");
         let mut pipes = self.pipes.lock().unwrap();
         pipes
             .entry(name)
             .or_insert_with(|| {
+                let (layout, module) = if amg {
+                    let l = self.amg_layouts();
+                    (&l.pl, &l.module)
+                } else {
+                    (if name == "k_spmv" { &self.pl_mat } else { &self.pl_vec }, &self.module)
+                };
                 self.ctx.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some(name),
-                    layout: Some(if name == "k_spmv" { &self.pl_mat } else { &self.pl_vec }),
-                    module: &self.module,
+                    layout: Some(layout),
+                    module,
                     entry_point: Some(name),
                     compilation_options: Default::default(),
                     cache: None,

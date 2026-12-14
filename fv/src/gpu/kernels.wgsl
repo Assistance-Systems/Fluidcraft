@@ -230,6 +230,17 @@ fn s_pcg_beta() {
     if (rho != rho) { stop(); }
 }
 
+// flexible PCG (Polak-Ribiere): beta = (rho - r . z_old) / rho_old, 0 in the first iteration
+@compute @workgroup_size(1)
+fn s_pcg_beta_flex() {
+    if (off()) { return; }
+    let rho = sc[RHO];
+    let ro = sc[RHO_OLD];
+    sc[BETA] = select((rho - sc[RZO]) / ro, real(0), ro == real(0));
+    sc[RHO_OLD] = rho;
+    if (rho != rho) { stop(); }
+}
+
 // PCG: alpha = rho / (p . q)
 @compute @workgroup_size(1)
 fn s_pcg_alpha() {

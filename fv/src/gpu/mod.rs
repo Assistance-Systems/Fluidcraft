@@ -39,6 +39,7 @@
 //! in windows (see [`GpuMesh`]). Overset extra couplings ([`crate::solve::bicgstab_with`]) are not
 //! supported on the device.
 
+mod amg;
 mod context;
 mod kernels;
 mod krylov;
@@ -46,10 +47,12 @@ mod mesh;
 mod work;
 
 pub use context::{shared_instance, GpuContext, Precision};
+pub use amg::RowChunk;
 pub use kernels::{slot, Kernels, N_SCALARS};
 pub use mesh::{mesh_key, Chunk, GpuMesh, MeshKey};
 pub use work::{dispatch_dims, Op, Params, Work};
 
+use crate::amg::AmgSettings;
 use crate::matrix::LduMatrix;
 use crate::solve::{Controls, SolveInfo};
 use crate::FvMesh;
@@ -70,6 +73,7 @@ static CACHE: Mutex<Cache> = Mutex::new(Cache { kernels: Vec::new(), meshes: Vec
 
 thread_local! {
     static SOLVES: Cell<usize> = const { Cell::new(0) };
+    static AMG_SOLVES: Cell<usize> = const { Cell::new(0) };
 }
 
 fn cache() -> MutexGuard<'static, Cache> {
@@ -90,6 +94,11 @@ pub fn try_context() -> Option<Arc<GpuContext>> {
 /// [`solve`] or the [`SymSolver::Gpu`](crate::solve::SymSolver::Gpu) hook).
 pub fn solves_run() -> usize {
     SOLVES.with(|c| c.get())
+}
+
+/// How many of those solves ran with the AMG preconditioner (see [`Preconditioner`]).
+pub fn amg_solves_run() -> usize {
+    AMG_SOLVES.with(|c| c.get())
 }
 
 /// Forget the cached uploads and work vectors (frees the device memory; the context stays).
@@ -156,12 +165,61 @@ fn with_work_in<R>(ctx: &Arc<GpuContext>, c: &mut Cache, m: &FvMesh, prec: Preci
     f(&mut c.works[last].1)
 }
 
+/// The preconditioner of the GPU's conjugate gradients.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Preconditioner {
+    /// The inverse diagonal: every cell on its own, no set-up, many iterations on a big or
+    /// stretched mesh.
+    Jacobi,
+    /// The aggregation multigrid cycle of [`crate::amg`] with these settings: the set-up on the CPU
+    /// (shared with, and cached like, the CPU's), the cycle on the device.
+    Amg(AmgSettings),
+}
+
+impl Preconditioner {
+    /// AMG with the multigrid settings of this thread ([`crate::solve::amg_settings`]).
+    pub fn amg() -> Preconditioner {
+        Preconditioner::Amg(crate::solve::amg_settings())
+    }
+
+    /// What [`SymSolver::Gpu`](crate::solve::SymSolver::Gpu) takes for a system of `n_cells`
+    /// unknowns: AMG from [`AmgSettings::auto_min_cells`] of this thread's settings upwards (as the
+    /// CPU's `Auto`), Jacobi below.
+    pub fn auto(n_cells: usize) -> Preconditioner {
+        let s = crate::solve::amg_settings();
+        if n_cells >= s.auto_min_cells {
+            Preconditioner::Amg(s)
+        } else {
+            Preconditioner::Jacobi
+        }
+    }
+}
+
 /// Solve the symmetric system `a x = a.source` on the GPU by Jacobi-preconditioned CG, from the
 /// start vector `x`. The same controls and residual as [`crate::solve::pcg`].
 pub fn pcg(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, prec: Precision) -> Result<SolveInfo, String> {
-    let info = with_work(m, prec, |w| w.pcg(a, x, c))?;
+    pcg_with(a, m, x, c, prec, Preconditioner::Jacobi)
+}
+
+/// Solve the symmetric system `a x = a.source` on the GPU by conjugate gradients with the
+/// preconditioner `pre`, from the start vector `x`: the same controls, residual and stopping rule as
+/// [`crate::solve::pcg`], and with [`Preconditioner::Amg`] the same hierarchy as its AMG.
+pub fn pcg_with(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, prec: Precision, pre: Preconditioner) -> Result<SolveInfo, String> {
+    let info = match pre {
+        Preconditioner::Jacobi => with_work(m, prec, |w| w.pcg(a, x, c))?,
+        Preconditioner::Amg(s) => {
+            let info = with_work(m, prec, |w| w.pcg_amg(a, m, x, c, &s))?;
+            AMG_SOLVES.with(|c| c.set(c.get() + 1));
+            info
+        }
+    };
     SOLVES.with(|c| c.set(c.get() + 1));
     Ok(info)
+}
+
+/// [`pcg_with`] with AMG and the given settings.
+pub fn pcg_amg(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, prec: Precision, settings: &AmgSettings) -> Result<SolveInfo, String> {
+    pcg_with(a, m, x, c, prec, Preconditioner::Amg(*settings))
 }
 
 /// Solve `a x = a.source` on the GPU by BiCGStab with the Jacobi preconditioner (any matrix). The
@@ -173,22 +231,30 @@ pub fn bicgstab(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, prec: Pr
 }
 
 /// Solve `a x = a.source` on the GPU: CG for a symmetric matrix and BiCGStab otherwise, as
-/// [`crate::solve::solve`] picks.
+/// [`crate::solve::solve`] picks, both with the Jacobi preconditioner (see [`solve_with`]).
 pub fn solve(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, prec: Precision) -> Result<SolveInfo, String> {
+    solve_with(a, m, x, c, prec, Preconditioner::Jacobi)
+}
+
+/// [`solve`] with the preconditioner `pre` for a symmetric matrix. A matrix that is not symmetric
+/// goes to BiCGStab, which has the Jacobi preconditioner only (the multigrid cycle is made for the
+/// symmetric pressure-type matrices).
+pub fn solve_with(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, prec: Precision, pre: Preconditioner) -> Result<SolveInfo, String> {
     if a.is_symmetric() {
-        pcg(a, m, x, c, prec)
+        pcg_with(a, m, x, c, prec, pre)
     } else {
         bicgstab(a, m, x, c, prec)
     }
 }
 
-/// The hook of [`crate::solve::pcg`] for `SymSolver::Gpu`: a GPU solve in 64-bit numbers, or `None`
-/// (nothing done, no error) when there is no device, it has no 64-bit floats, or the mesh does not
-/// fit it, and the CPU path runs instead.
+/// The hook of [`crate::solve::pcg`] for `SymSolver::Gpu`: a GPU solve in 64-bit numbers with the
+/// AMG cycle for systems of [`AmgSettings::auto_min_cells`] unknowns or more and Jacobi below, or
+/// `None` (nothing done, no error) when there is no device, it has no 64-bit floats, the mesh or
+/// the hierarchy does not fit it, or AMG does not suit the matrix, and the CPU path runs instead.
 pub(crate) fn pcg_hook(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls) -> Option<SolveInfo> {
     let ctx = try_context()?;
     if !ctx.f64 {
         return None;
     }
-    pcg(a, m, x, c, Precision::F64).ok()
+    pcg_with(a, m, x, c, Precision::F64, Preconditioner::auto(x.len())).ok()
 }

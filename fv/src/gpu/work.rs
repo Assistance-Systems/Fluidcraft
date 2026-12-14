@@ -33,12 +33,15 @@ impl Params {
     }
 }
 
-/// One dispatch, ready to encode.
+/// One dispatch, ready to encode (cheap to clone: it holds handles).
+#[derive(Clone)]
 pub struct Op {
     pipe: wgpu::ComputePipeline,
     bg0: wgpu::BindGroup,
     /// The matrix chunk (group 1) of a matrix product.
     mat: Option<usize>,
+    /// Group 1 of an AMG kernel: a level of the hierarchy.
+    bg1: Option<wgpu::BindGroup>,
     groups: (u32, u32),
     _params: wgpu::Buffer,
 }
@@ -59,7 +62,7 @@ pub struct Work {
     pub sc: wgpu::Buffer,
     part: wgpu::Buffer,
     stage_sc: wgpu::Buffer,
-    dummy_ro: wgpu::Buffer,
+    pub(super) dummy_ro: wgpu::Buffer,
     dummy_rw: wgpu::Buffer,
     /// Vectors every method uses: solution, source, residual, the Jacobi preconditioner.
     pub x: wgpu::Buffer,
@@ -67,13 +70,18 @@ pub struct Work {
     pub r: wgpu::Buffer,
     pub dinv: wgpu::Buffer,
     /// Kernels' dispatch size for a vector of `n`, and the partial sums it makes.
-    dims: (u32, u32),
-    max_groups: u32,
+    pub(super) dims: (u32, u32),
+    pub(super) max_groups: u32,
     pub(super) pcg: Option<super::krylov::Prog>,
     pub(super) bicg: Option<super::krylov::Prog>,
     /// Iterations between read-backs of the convergence scalars (8 to 16 is a good range).
     pub check_every: usize,
     stage_x: Option<wgpu::Buffer>,
+    /// The AMG hierarchy on the device (see the `amg` module), made by the first AMG solve.
+    pub(super) amg: Option<super::amg::AmgGpu>,
+    /// The most bytes of one window of a hierarchy level's entries (the device's binding limit
+    /// unless a test sets it lower to make chunks).
+    pub amg_budget: u64,
 }
 
 fn nz(bytes: u64) -> Option<NonZeroU64> {
@@ -167,6 +175,8 @@ impl Work {
             bicg: None,
             check_every: 12,
             stage_x: None,
+            amg: None,
+            amg_budget: limit,
         })
     }
 
@@ -303,7 +313,15 @@ impl Work {
             contents: bytemuck::cast_slice(&p.words()),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        Op { pipe: self.kernels.pipe(kernel), bg0: self.bind(u, v, w, &prm), mat, groups, _params: prm }
+        Op { pipe: self.kernels.pipe(kernel), bg0: self.bind(u, v, w, &prm), mat, bg1: None, groups, _params: prm }
+    }
+
+    /// An op of an AMG kernel (amg.wgsl): group 1 is `level`, a bind group of one level of the hierarchy.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn amg_op(&self, kernel: &'static str, u: Option<&wgpu::Buffer>, v: Option<&wgpu::Buffer>, w: Option<&wgpu::Buffer>, p: Params, n_groups: usize, level: &wgpu::BindGroup) -> Op {
+        let mut op = self.op(kernel, u, v, w, p, dispatch_dims(self.max_groups, n_groups), None);
+        op.bg1 = Some(level.clone());
+        op
     }
 
     /// An element-wise op over the `n` cells: `w = f(u, v, w; sc[i0], sc[i1], sgn)`.
@@ -347,6 +365,8 @@ impl Work {
             pass.set_bind_group(0, &op.bg0, &[]);
             if let Some(k) = op.mat {
                 pass.set_bind_group(1, &self.mats[k], &[]);
+            } else if let Some(g) = &op.bg1 {
+                pass.set_bind_group(1, g, &[]);
             }
             pass.dispatch_workgroups(op.groups.0, op.groups.1, 1);
         }
