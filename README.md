@@ -160,11 +160,20 @@ Anyway.
 
 ## Screenshots
 
-![FluidCraft Studio running a case live](results/studio_live_run.png)
+Studio is dark by default; View → Theme switches to light. These are the sphere example at the
+Draft fidelity on four CPU cores, so the numbers are indicative.
+
+![FluidCraft Studio running the sphere example, sped up](docs/images/sphere-run.gif)
+
+![The finished run in Studio: velocity on a plane through the wake, the results ribbon and the simulation tree](docs/images/studio-run-dark.png)
 
 | | |
 |---|---|
-| ![Vortices in the wake of a sphere: a Q-criterion isosurface coloured by velocity](results/studio_vortices.png) | ![A monitor plot of the drag coefficient](results/studio_monitor_plot.png) |
+| ![Vortices in the wake of the sphere: a Q-criterion isosurface coloured by velocity](docs/images/studio-vortices-dark.png) | ![A monitor plot of the drag coefficient](docs/images/studio-drag-plot-dark.png) |
+
+Before a run, Studio says what it will do and how long it should take, and checks the setup:
+
+![The Before you run dialog: grid size, memory, time, and the advisor's warning that the grid is coarse for this flow](docs/images/studio-before-you-run-dark.png)
 
 ## AI agents (MCP)
 
