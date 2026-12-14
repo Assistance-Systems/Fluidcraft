@@ -111,7 +111,7 @@ fn main() {
     for dbl in [false, true] {
         if dbl && !f64ok { println!("GPU f64: SHADER_F64 not available"); continue; }
         let maxb = dev.limits().max_storage_buffer_binding_size as usize;
-        if nnz * rs > maxb { println!("GPU {}: matrix values {} MB exceed the {} MB binding limit; split into chunks (skipped)", if dbl { "f64" } else { "f32" }, nnz * rs >> 20, maxb >> 20); continue; }
+        if nnz * (if dbl { 8 } else { 4 }) > maxb { println!("GPU {}: matrix values {} MB exceed the {} MB binding limit; split into chunks (skipped)", if dbl { "f64" } else { "f32" }, nnz * (if dbl { 8 } else { 4 }) >> 20, maxb >> 20); continue; }
         let src = format!("alias real = {};\n{}", if dbl { "f64" } else { "f32" }, WGSL);
         let module = dev.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(src.into()) });
         let rs = if dbl { 8 } else { 4 };
