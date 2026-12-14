@@ -149,8 +149,6 @@ fn main() {
             let t = Instant::now(); go(k); t.elapsed().as_secs_f64() / k as f64
         };
         let ts = run(&p_spmv, reps);
-        let ta = run(&p_axpy, reps);
-        let td = run(&p_dot, reps);
         // check SpMV result
         let mut e = dev.create_command_encoder(&Default::default());
         e.copy_buffer_to_buffer(&b_y, 0, &b_rd, 0, (n * rs) as u64);
@@ -159,6 +157,10 @@ fn main() {
         let _ = dev.poll(wgpu::PollType::wait_indefinitely());
         let data = b_rd.slice(..).get_mapped_range().expect("map");
         let gsum: f64 = if dbl { data.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).sum() } else { data.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap()) as f64).sum() };
+        drop(data);
+        b_rd.unmap();
+        let ta = run(&p_axpy, reps);
+        let td = run(&p_dot, reps);
         let bytes = (nnz * (rs + 4 + rs) + n * (4 + rs)) as f64;
         println!("GPU {}: SpMV {:.3} ms ({:.0} GB/s counted, speed-up x{:.1} vs CPU f64) | axpy {:.3} ms ({:.0} GB/s) | dot {:.3} ms ({:.0} GB/s) | sum check rel diff {:.2e}",
             if dbl { "f64" } else { "f32" }, ts * 1e3, bytes / ts / 1e9, s / ts, ta * 1e3, (3 * n * rs) as f64 / ta / 1e9, td * 1e3, (2 * n * rs) as f64 / td / 1e9, ((gsum - chk) / chk).abs());
