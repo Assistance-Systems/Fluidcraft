@@ -1,7 +1,7 @@
 # Builds ready-to-run packages for Windows, macOS and Linux. Runs only when started by hand
 # (Actions tab → Release → Run workflow for a branch; `gh workflow run release.yml --ref
 # v0.10.0 -f platforms=all` for a tag). Pushing a tag does not start it. When started on a
-# tag, the packages are attached to a GitHub release.
+# tag, the packages are attached to a draft GitHub release that the maintainer reviews and publishes.
 name: Release
 
 on:
@@ -103,6 +103,18 @@ jobs:
               cargo run -q -p xtask -- licenses --target ${{ matrix.target }} --out "dist/$OUT/THIRD_PARTY_LICENSES.txt"
               cp "$BIN/fluidcraft" "$BIN/fluidcraft-studio" "$BIN/fluidcraft-mcp" "dist/$OUT/"
               (cd dist && tar czf "$OUT.tar.gz" "$OUT")
+              # AppImage: one file that starts Studio; the command-line programs and the MCP server
+              # sit beside it in ./usr/bin of the extracted image (--appimage-extract)
+              APPDIR="$RUNNER_TEMP/FluidCraft.AppDir"
+              mkdir -p "$APPDIR/usr/bin"
+              cp "$BIN/fluidcraft" "$BIN/fluidcraft-studio" "$BIN/fluidcraft-mcp" "$APPDIR/usr/bin/"
+              cp LICENSE "$APPDIR/LICENSE"
+              cp site/favicon.svg "$APPDIR/fluidcraft.svg"
+              printf '[Desktop Entry]\nType=Application\nName=FluidCraft Studio\nComment=Open-source CFD workbench\nExec=fluidcraft-studio\nIcon=fluidcraft\nCategories=Science;Education;\nTerminal=false\n' > "$APPDIR/fluidcraft.desktop"
+              ln -s usr/bin/fluidcraft-studio "$APPDIR/AppRun"
+              curl -fsSL -o "$RUNNER_TEMP/appimagetool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+              chmod +x "$RUNNER_TEMP/appimagetool"
+              ARCH=x86_64 "$RUNNER_TEMP/appimagetool" --appimage-extract-and-run "$APPDIR" "dist/FluidCraft-$VERSION-x86_64.AppImage"
               ;;
           esac
       - uses: actions/upload-artifact@v4
@@ -126,4 +138,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
-            --title "FluidCraft $GITHUB_REF_NAME" --generate-notes
+            --title "FluidCraft $GITHUB_REF_NAME" --generate-notes --draft
