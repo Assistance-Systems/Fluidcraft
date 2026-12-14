@@ -171,6 +171,12 @@ Draft fidelity on four CPU cores, so the numbers are indicative.
 |---|---|
 | ![Vortices in the wake of the sphere: a Q-criterion isosurface coloured by velocity](docs/images/studio-vortices-dark.png) | ![A monitor plot of the drag coefficient](docs/images/studio-drag-plot-dark.png) |
 
+A new case starts from a template, and the start page lists your recent cases:
+
+| | |
+|---|---|
+| ![Studio's start page](docs/images/studio-start-page-dark.png) | ![The New case dialog with the wind tunnel and free-fall lifeboat templates](docs/images/studio-new-case-dark.png) |
+
 Before a run, Studio says what it will do and how long it should take, and checks the setup:
 
 ![The Before you run dialog: grid size, memory, time, and the advisor's warning that the grid is coarse for this flow](docs/images/studio-before-you-run-dark.png)
@@ -180,6 +186,11 @@ Before a run, Studio says what it will do and how long it should take, and check
 <p align="center"><img src="docs/images/agent-chat.png" width="560" alt="A recorded chat with an AI agent, shortened: it imports a ball, sets up a case, the FluidCraft advisor says the grid is too coarse and gives a fix, the agent applies it, runs the case and reports a drag coefficient 9 % above the textbook value."></p>
 
 <p align="center"><sub>A recorded session, shortened. The tool calls and the advisor's answers are FluidCraft's own output; the agent's first and last lines were written by a script.</sub></p>
+
+When Studio is open, the agent drives that window. Here a script plays the agent over MCP, at the
+Draft fidelity on four CPU cores, sped up and cut before the run ends:
+
+![An agent imports a ball, sets up the case and starts the run in Studio, with each command shown under Output, Agent](docs/images/agent-in-studio.gif)
 
 `fluidcraft-mcp`, in every package, is a [Model Context Protocol](https://modelcontextprotocol.io)
 server. Connect Claude Code, Claude Desktop, Codex, Cursor, VS Code or another MCP client to it
