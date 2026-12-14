@@ -1,4 +1,4 @@
-FluidCraft 0.10.0  (first public alpha; the date is set at release)
+FluidCraft 0.10.0  (first public alpha, 14 December 2026)
 ===================================================================
 
 New name: FluidCraft
