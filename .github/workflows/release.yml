@@ -6,6 +6,8 @@
 # * Started with a `tag` such as v0.10.0, or on a tag: also makes a DRAFT GitHub release with the
 #   packages attached. Read the notes and the files, then publish it; the tag is created at that
 #   moment, on the commit the workflow ran on.
+# * The job sign-windows code-signs the Windows programs with Azure Artifact Signing when the six
+#   AZURE_* secrets exist (packaging/README.md, "Code signing"). Without them they stay unsigned.
 name: Release
 
 on:
@@ -22,6 +24,13 @@ on:
         description: "Version tag to make a draft release for, for example v0.10.0 (empty: only build the packages)"
         type: string
         default: ""
+      sign:
+        description: "Windows code signing: auto signs when the Azure secrets exist, off never signs"
+        type: choice
+        default: auto
+        options:
+          - auto
+          - "off"
 
 env:
   CARGO_TERM_COLOR: always
@@ -133,9 +142,117 @@ jobs:
           name: ${{ matrix.name }}
           path: dist/*.*
 
-  release:
+  # Signs the Windows programs with Azure Artifact Signing (formerly Trusted Signing). It is a job of
+  # its own: it builds nothing, so the build jobs do not get the permission to sign in to Azure, and
+  # when the signing fails, "Re-run failed jobs" signs again without building again. It does
+  # nothing unless all six AZURE_* values exist as repository secrets (variables work too).
+  # Setup: packaging/README.md, "Code signing".
+  sign-windows:
     needs: build
-    if: github.ref_type == 'tag' || inputs.tag != ''
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Is Azure code signing set up?
+        id: signing
+        shell: bash
+        env:
+          SIGN: ${{ inputs.sign }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID || vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID || vars.AZURE_SUBSCRIPTION_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT || vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT || vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE || vars.AZURE_SIGNING_PROFILE }}
+        run: |
+          present=""; missing=""
+          for name in AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_SUBSCRIPTION_ID AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT AZURE_SIGNING_PROFILE; do
+            if [ -n "${!name}" ]; then present="$present $name"; else missing="$missing $name"; fi
+          done
+          if [ "$SIGN" = off ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Windows programs are not signed::The run was started with sign = off."
+          elif [ -z "$present" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Windows programs are not signed::The Azure signing secrets do not exist (packaging/README.md, Code signing)."
+          elif [ -n "$missing" ]; then
+            echo "::error title=Azure signing is only half set up::Missing:$missing. Add them, or start the run with sign = off."
+            exit 1
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Get the Windows package
+        if: steps.signing.outputs.enabled == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: dist
+      - name: Unpack the Windows package
+        if: steps.signing.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          mkdir unpacked
+          # 7z reports its errors on stdout: show them when it fails
+          LOG=$(7z x dist/*-windows-x64.zip -ounpacked 2>&1) || { echo "$LOG" >&2; exit 1; }
+          ls unpacked
+      - name: Sign in to Azure
+        if: steps.signing.outputs.enabled == 'true'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID || vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID || vars.AZURE_SUBSCRIPTION_ID }}
+      # signs every .exe in the package: the three programs, the quick-test program and the reference-case programs
+      - name: Sign the Windows programs
+        if: steps.signing.outputs.enabled == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT || vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT || vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE || vars.AZURE_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\unpacked
+          files-folder-filter: exe
+          files-folder-recurse: true
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: FluidCraft
+          description-url: https://fluidcraft.io
+      - name: Check that every program is signed
+        if: steps.signing.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $bad = 0
+          Get-ChildItem -Path unpacked -Recurse -Filter *.exe | ForEach-Object {
+            $sig = Get-AuthenticodeSignature -FilePath $_.FullName
+            "{0,-10} {1}  {2}" -f $sig.Status, $_.Name, $sig.SignerCertificate.Subject
+            if ($sig.Status -ne 'Valid') { $bad++ }
+          }
+          if ($bad -gt 0) { throw "$bad program(s) are not validly signed" }
+      - name: Pack the signed Windows package
+        if: steps.signing.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          ZIP=$(ls dist/*-windows-x64.zip)
+          NAME=$(basename "$ZIP" .zip)
+          rm "$ZIP"
+          # same layout as the unsigned zip: one folder, named like the zip, at the top
+          LOG=$(cd unpacked && 7z a "../dist/$NAME.zip" "$NAME" 2>&1) || { echo "$LOG" >&2; exit 1; }
+          ls -l "dist/$NAME.zip"
+      # replaces the unsigned zip in this run's artifact called windows-x64
+      - name: Keep the signed package
+        if: steps.signing.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: dist/*.zip
+          overwrite: true
+
+  release:
+    needs: [build, sign-windows]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.sign-windows.result == 'success' && (github.ref_type == 'tag' || inputs.tag != '') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -155,5 +272,15 @@ jobs:
             v[0-9]*.[0-9]*.[0-9]*) ;;
             *) echo "The tag must look like v0.10.0, not '$TAG'" >&2; exit 1 ;;
           esac
+          # a short how-to-start text; GitHub adds the list of changes below it
+          cat > notes.md <<'EOF'
+          **Windows:** unzip the `windows-x64` zip anywhere and run `fluidcraft-studio.exe`. Windows SmartScreen can say "Windows protected your PC" about a program that few people have downloaded yet: choose *More info*, then *Run anyway*.
+
+          **Linux:** make the AppImage executable and run it, or unpack the `linux-x64` tar.gz.
+
+          **macOS:** unpack the tar.gz for your Mac (`arm64` is Apple silicon). The app is not notarised yet: try to open it, then allow it under System Settings → Privacy & Security → Open Anyway.
+
+          The [README](https://github.com/Assistance-Systems/Fluidcraft#download-and-quick-start-windows) has the quick start. This is an alpha: the Windows package is the one that has been tested most.
+          EOF
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "FluidCraft $TAG" --generate-notes --draft
+            --title "FluidCraft $TAG" --notes-file notes.md --generate-notes --draft
