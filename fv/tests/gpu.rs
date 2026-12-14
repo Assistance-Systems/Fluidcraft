@@ -5,8 +5,8 @@
 //! `WGPU_BACKEND=vulkan cargo test -p fluidcraft-fv --features gpu --test gpu`.
 #![cfg(feature = "gpu")]
 
-use fluidcraft_fv::field::{Bc, ScalarField};
 use fluidcraft_fv::amg;
+use fluidcraft_fv::field::{Bc, ScalarField};
 use fluidcraft_fv::gpu::{self, GpuContext, GpuMesh, Kernels, Precision, Preconditioner, Work};
 use fluidcraft_fv::grad;
 use fluidcraft_fv::ops::{self, Convection};

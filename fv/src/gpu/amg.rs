@@ -148,9 +148,7 @@ fn row_chunks(start: &[u32], ge: usize, cap: usize) -> Result<Vec<RowChunk>, Str
         let len = start[c + 1] as usize - base;
         if len + ge > cap {
             if c == c0 {
-                return Err(format!(
-                    "row {c} of an AMG level alone needs a window of {len} entries, over the {cap} the device binds"
-                ));
+                return Err(format!("row {c} of an AMG level alone needs a window of {len} entries, over the {cap} the device binds"));
             }
             chunks.push(close(c0, c));
             c0 = c;

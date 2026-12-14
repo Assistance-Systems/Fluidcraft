@@ -78,8 +78,8 @@ mod krylov;
 mod mesh;
 mod work;
 
-pub use context::{shared_instance, GpuContext, Precision};
 pub use amg::RowChunk;
+pub use context::{shared_instance, GpuContext, Precision};
 pub use kernels::{slot, Kernels, N_SCALARS};
 pub use mesh::{mesh_key, Chunk, GpuMesh, MeshKey};
 pub use work::{dispatch_dims, AmgTimes, Op, Params, Work};

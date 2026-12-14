@@ -153,8 +153,13 @@ impl Kernels {
             let device = &self.ctx.device;
             let src = format!("{}{}", self.head, include_str!("amg.wgsl"));
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("fv-amg-kernels"), source: wgpu::ShaderSource::Wgsl(src.into()) });
-            let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("fv-amg-level"), entries: &(0..6).map(|i| storage_entry(i, true)).collect::<Vec<_>>() });
-            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fv-amg-kernels"), bind_group_layouts: &[Some(&self.bgl0), Some(&bgl)], immediate_size: 0 });
+            let bgl = device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("fv-amg-level"), entries: &(0..6).map(|i| storage_entry(i, true)).collect::<Vec<_>>() });
+            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("fv-amg-kernels"),
+                bind_group_layouts: &[Some(&self.bgl0), Some(&bgl)],
+                immediate_size: 0,
+            });
             AmgLayouts { module, bgl, pl }
         })
     }

@@ -339,7 +339,16 @@ impl Work {
 
     /// An op of an AMG kernel (amg.wgsl): group 1 is `level`, a bind group of one level of the hierarchy.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn amg_op(&self, kernel: &'static str, u: Option<&wgpu::Buffer>, v: Option<&wgpu::Buffer>, w: Option<&wgpu::Buffer>, p: Params, n_groups: usize, level: &wgpu::BindGroup) -> Op {
+    pub(super) fn amg_op(
+        &self,
+        kernel: &'static str,
+        u: Option<&wgpu::Buffer>,
+        v: Option<&wgpu::Buffer>,
+        w: Option<&wgpu::Buffer>,
+        p: Params,
+        n_groups: usize,
+        level: &wgpu::BindGroup,
+    ) -> Op {
         let mut op = self.op(kernel, u, v, w, p, dispatch_dims(self.max_groups, n_groups), None);
         op.bg1 = Some(level.clone());
         op
