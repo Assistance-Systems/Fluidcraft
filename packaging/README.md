@@ -19,6 +19,9 @@ does the same, for example `gh workflow run release.yml --ref v0.10.0 -f platfor
 Use `platforms` = `windows-linux` for the fallback. The Linux package comes both as a `tar.gz`
 and as an AppImage.
 
+**sign** (default `auto`) is about the Windows programs: `auto` signs them when the Azure signing
+secrets exist, `off` builds them unsigned. See [Code signing](#code-signing-windows).
+
 A release made with `windows-linux` has no macOS packages, and README.md and
 docs/user-guide.md (the Download section) say that packages for all three systems are attached
 to each release: change them before you publish such a release.
@@ -96,6 +99,56 @@ The details are in `tests/quick-test.log`.
    workflow write it; without that file the script takes the newest `<test>-<hash>.exe` under `deps/`
    or `build/*/*/out/` of the bin dir (cargo 1.100 puts test programs in `build/<package>/<hash>/out/`).
 6. Run the standing tests first (see validation/README.md, "When validations run").
+
+## Code signing (Windows)
+
+The Release workflow signs the Windows programs with
+[Azure Artifact Signing](https://learn.microsoft.com/azure/artifact-signing/) (formerly Trusted
+Signing) when it is set up, and leaves them unsigned when it is not. The job `sign-windows` runs
+after the builds: it takes the Windows zip, signs every `.exe` in it (the three programs, the
+quick-test program and the reference-case programs) with a trusted timestamp, checks the
+signatures with PowerShell, packs the zip again and replaces the `windows-x64` artifact of the run;
+the release job takes the signed zip. The job builds nothing, so the build jobs never get the
+permission to sign in to Azure, and when the signing fails, **Re-run failed jobs** signs again
+without building again. The job signs in with OpenID Connect, so no password is stored in GitHub.
+
+Add these six as repository secrets (Settings → Secrets and variables → Actions; repository
+variables work too). With none of them, the Windows programs stay unsigned. With some of them,
+the job fails and names the missing ones; start the run with **sign** = `off` to skip the
+signing for that run. A failed signing job also stops the release job: no unsigned release is made
+by accident.
+
+| Name | Value |
+|---|---|
+| `AZURE_TENANT_ID` | Directory (tenant) ID of the Microsoft Entra tenant |
+| `AZURE_CLIENT_ID` | Application (client) ID of the app registration that the workflow signs in as |
+| `AZURE_SUBSCRIPTION_ID` | ID of the Azure subscription that holds the signing account |
+| `AZURE_SIGNING_ENDPOINT` | endpoint of the signing account's region, for example `https://weu.codesigning.azure.net/` (West Europe) |
+| `AZURE_SIGNING_ACCOUNT` | name of the Artifact Signing account |
+| `AZURE_SIGNING_PROFILE` | name of its Public Trust certificate profile |
+
+Set up in Azure, once:
+
+1. In an Azure subscription, register the resource provider `Microsoft.CodeSigning` and create an
+   Artifact Signing account (the Basic tier allows 5,000 signatures a month). Billing for the tier
+   starts when the account is created.
+2. In the account, under **Identity validations**, create a **Public** validation for the
+   **Organization**. Norway is among the countries where Microsoft accepts organisations. Write
+   the company name and address exactly as in the business register; Microsoft may ask for
+   documents and takes 1 to 30 business days.
+3. When it is completed, create a **Public Trust** certificate profile that uses it.
+4. In Microsoft Entra ID, register an app (no client secret) and add a **federated credential**
+   for GitHub Actions: organisation `Assistance-Systems`, repository `Fluidcraft`, entity type
+   **Branch**, branch `main`. Runs started from the Actions tab on `main` match it. A run on a tag
+   has another subject (`repo:Assistance-Systems/Fluidcraft:ref:refs/tags/<tag>`) and needs its own
+   credential.
+5. Give that app the role **Artifact Signing Certificate Profile Signer** on the signing account
+   (or on the certificate profile).
+
+A signature names the publisher, and Windows trusts it, but Microsoft says SmartScreen's
+reputation for a file still builds up with downloads, so a warning can remain for a while. When
+the first signed release is out, change the paragraphs that say the builds are unsigned: README.md
+(Download, step 2), docs/user-guide.md (Download) and packaging/windows/README.txt.
 
 ## macOS and Linux
 
