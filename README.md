@@ -166,6 +166,10 @@ Anyway.
 
 ## AI agents (MCP)
 
+<p align="center"><img src="docs/images/agent-chat.png" width="560" alt="A recorded chat with an AI agent, shortened: it imports a ball, sets up a case, the FluidCraft advisor says the grid is too coarse and gives a fix, the agent applies it, runs the case and reports a drag coefficient 9 % above the textbook value."></p>
+
+<p align="center"><sub>A recorded session, shortened. The tool calls and the advisor's answers are FluidCraft's own output; the agent's first and last lines were written by a script.</sub></p>
+
 `fluidcraft-mcp`, in every package, is a [Model Context Protocol](https://modelcontextprotocol.io)
 server. Connect Claude Code, Claude Desktop, Codex, Cursor, VS Code or another MCP client to it
 and ask in plain words: *"What is the drag on this bracket at 30 m/s?"* When Studio is open the

@@ -63,23 +63,30 @@
   .small { font-size: .92rem; color: var(--muted); }
   @media (max-width: 900px) { .hero { grid-template-columns: 1fr; gap: 32px; padding-block-start: 40px; } }
 
-  /* the agent session */
-  figure { margin: 0; }
-  .session { background: var(--term); color: var(--term-ink); border-radius: 10px; padding: 18px 20px 16px; font: 14px/1.55 var(--mono); box-shadow: 0 1px 0 var(--rule); overflow-x: auto; }
-  .session .line { white-space: pre-wrap; margin: 0 0 9px; }
-  .session .you { color: #ffffff; }
-  .session .you::before { content: "you  "; color: var(--term-dim); }
-  .session .call { color: var(--term-tool); }
-  .session .call::before { content: "\2192  "; color: var(--term-dim); }
-  .session .back { color: var(--term-ink); }
-  .session .back::before { content: "\2190  "; color: var(--term-dim); }
-  .session .warn { color: var(--term-warn); }
-  .session .good { color: var(--term-ok); }
-  .session .say { color: #ffffff; font-family: var(--body); font-size: 15px; }
-  .session .say::before { content: "agent  "; color: var(--term-dim); font-family: var(--mono); font-size: 14px; }
+  /* the agent session, drawn as a chat */
+  .chat { background: var(--panel); border: 1px solid var(--rule); border-radius: 14px; overflow: hidden; box-shadow: 0 6px 28px rgba(8, 20, 28, .10); font-family: var(--body); }
+  .chat-head { display: flex; align-items: center; gap: 10px; padding: 11px 16px; border-bottom: 1px solid var(--rule); font-size: .86rem; color: var(--muted); }
+  .chat-head .dots { display: flex; gap: 6px; } .chat-head .dots i { width: 10px; height: 10px; border-radius: 50%; background: var(--rule); display: block; }
+  .chat-head .ttl { margin-left: 4px; color: var(--ink); font-weight: 600; }
+  .chat-head .pill { margin-left: auto; font-size: .76rem; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--rule); }
+  .chat-body { padding: 18px 16px 14px; display: flex; flex-direction: column; gap: 14px; }
+  .msg { display: flex; gap: 10px; max-width: 100%; }
+  .msg.me { justify-content: flex-end; }
+  .msg.me .bubble { background: var(--accent); color: var(--accent-ink); border-radius: 16px 16px 4px 16px; padding: 10px 14px; max-width: 86%; font-size: .96rem; line-height: 1.5; }
+  .avatar { flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--paper); border: 1px solid var(--rule); color: var(--accent); display: grid; place-items: center; font-size: 15px; margin-top: 2px; }
+  .reply { min-width: 0; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+  .tool { width: fit-content; max-width: 100%; box-sizing: border-box; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font: 12.5px/1.45 var(--mono); background: var(--paper); border: 1px solid var(--rule); border-radius: 8px; padding: 6px 10px; color: var(--muted); }
+  .tool b { color: var(--accent); font-weight: 600; }
+  .tool::before { content: "\2699"; color: var(--muted); }
+  .card { border: 1px solid var(--rule); border-left: 4px solid var(--rule); border-radius: 8px; padding: 9px 12px; font-size: .9rem; line-height: 1.5; background: var(--paper); }
+  .card .who { display: block; font-size: .72rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: 2px; }
+  .card.warn { border-left-color: var(--part); } .card.good { border-left-color: var(--ok); }
+  .say { font-size: .96rem; line-height: 1.55; }
+  .say p { margin: 0 0 8px; } .say p:last-child { margin: 0; }
+  .chat-input { margin: 0 14px 14px; border: 1px solid var(--rule); border-radius: 12px; padding: 10px 14px; color: var(--muted); font-size: .9rem; display: flex; justify-content: space-between; }
   figcaption { font-size: .88rem; color: var(--muted); margin-top: 10px; }
   @media (prefers-reduced-motion: no-preference) {
-    .session .line { animation: show .01s linear backwards; }
+    .chat .step { animation: show .01s linear backwards; }
     @keyframes show { from { opacity: 0; } to { opacity: 0; } }
   }
 
@@ -155,21 +162,27 @@
     </div>
 
     <figure>
-      <div class="session" role="img" aria-label="A recorded agent session, shortened: asked for the drag on a 10 mm ball, the agent sets up a coarse case; the advisor says it is against best practice, with its source and a fix; the agent applies the fix, runs the case, and reports a drag coefficient of 1.18, 9 % above the textbook value, with a grid study as the next step.">
+      <div class="chat" role="img" aria-label="A recorded chat with an AI agent, shortened: asked for the drag on a 10 mm ball, the agent sets up a coarse case; the advisor says it is against best practice, with its source and a fix; the agent applies the fix, runs the case, and reports a drag coefficient of 1.18, 9 % above the textbook value, with a grid study as the next step.">
+        <div class="chat-head"><span class="dots"><i></i><i></i><i></i></span><span class="ttl">AI agent</span><span class="pill">FluidCraft connected (MCP)</span></div>
+        <div class="chat-body">
         <!-- DEMO-START: from the recorded session (launch/mcp-demo/transcript.md), shortened -->
-        <p class="line you" style="animation-delay:0.2s">What is the drag on a 10 mm ball in air at 0.15 m/s? Check the setup with the advisor before you run it.</p>
-        <p class="line call" style="animation-delay:0.8s">geometry_import {"path": "sphere.stl", "unit": "cm"}</p>
-        <p class="line call" style="animation-delay:1.4s">case_set {"speed": 0.15, "cells": 12, "flow_throughs": 1.5}</p>
-        <p class="line call" style="animation-delay:2.0s">advice_list</p>
-        <p class="line back warn" style="animation-delay:2.6s">Against best practice. 12 cells across the body is too coarse for forces: drag can be off by 5–10 % (Krüger et al. 2017). Fix: case.level {"level": "standard"}</p>
-        <p class="line call" style="animation-delay:3.2s">case_level {"level": "standard"}</p>
-        <p class="line back good" style="animation-delay:3.8s">Ready to run. 32 cells across, 3 flow-throughs</p>
-        <p class="line call" style="animation-delay:4.4s">run_start</p>
-        <p class="line back" style="animation-delay:5.0s">finished, step 15420/15420, elapsed 548.2 s, CPU: 8 threads</p>
-        <p class="line call" style="animation-delay:5.6s">advice_list</p>
-        <p class="line back good" style="animation-delay:6.2s">Valid simulation. For numbers to hand over, run a grid study (three grids, each about 1.4× finer)</p>
-        <p class="line say" style="animation-delay:6.8s">Drag coefficient 1.18, the mean over the last quarter of the run. The textbook value at this Reynolds number (103) is 1.08, so this is 9 % high, and the advisor noted that the tunnel is tight: expect drag a few per cent high. Run the grid study before you use the number.</p>
+          <div class="msg me step" style="animation-delay:0.2s"><div class="bubble">What is the drag on a 10 mm ball in air at 0.15 m/s? Check the setup with the advisor before you run it.</div></div>
+          <div class="msg"><span class="avatar">&#10022;</span><div class="reply">
+            <div class="tool step" style="animation-delay:0.8s"><b>geometry_import</b> {"path": "sphere.stl", "unit": "cm"}</div>
+            <div class="tool step" style="animation-delay:1.4s"><b>case_set</b> {"speed": 0.15, "cells": 12, "flow_throughs": 1.5}</div>
+            <div class="tool step" style="animation-delay:2.0s"><b>advice_list</b></div>
+            <div class="card warn step" style="animation-delay:2.6s"><span class="who">FluidCraft advisor</span>Against best practice. 12 cells across the body is too coarse for forces: drag can be off by 5–10 % (Krüger et al. 2017). Fix: case.level {"level": "standard"}</div>
+            <div class="tool step" style="animation-delay:3.2s"><b>case_level</b> {"level": "standard"}</div>
+            <div class="card good step" style="animation-delay:3.8s"><span class="who">FluidCraft advisor</span>Ready to run. 32 cells across, 3 flow-throughs</div>
+            <div class="tool step" style="animation-delay:4.4s"><b>run_start</b></div>
+            <div class="card step" style="animation-delay:5.0s"><span class="who">Run</span>finished, step 15420/15420, elapsed 548.2 s, CPU: 8 threads</div>
+            <div class="tool step" style="animation-delay:5.6s"><b>advice_list</b></div>
+            <div class="card good step" style="animation-delay:6.2s"><span class="who">FluidCraft advisor</span>Valid simulation. For numbers to hand over, run a grid study (three grids, each about 1.4× finer)</div>
+            <div class="say step" style="animation-delay:6.8s"><p>Drag coefficient 1.18, the mean over the last quarter of the run. The textbook value at this Reynolds number (103) is 1.08, so this is 9 % high, and the advisor noted that the tunnel is tight: expect drag a few per cent high. Run the grid study before you use the number.</p></div>
+          </div></div>
         <!-- DEMO-END -->
+        </div>
+        <div class="chat-input"><span>Ask your agent to set up a simulation…</span><span>&#8593;</span></div>
       </div>
       <figcaption>A recorded session, shortened. A script played the agent and wrote the first and the last line; the tool calls and FluidCraft's answers, the advisor's words included, are the program's own output. The textbook value is Schiller and Naumann's.</figcaption>
     </figure>
