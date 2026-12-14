@@ -1,0 +1,6 @@
+# Runs as `cargo test -p fluidcraft-fv --test periodic a_periodic_pair_is_an_ordinary_face_in_disguise`
+# (quick): a smoke test of the periodic machinery, not the hill. It asserts that a skewed channel
+# of one period, closed by a periodic pair and held at bulk velocity 1, gives the discrete
+# solution of two periods to 1e-8 and the same pressure gradient to 1e-9.
+# No checks against the hill's reference yet (reference.csv has no values); the case is not
+# validated.

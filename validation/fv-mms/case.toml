@@ -1,0 +1,19 @@
+id = "fv-mms"
+title = "Manufactured solutions: diffusion and convection-diffusion"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "fv"
+status = "verified"
+work_package = "VAL-02"
+tests = "Second-order discretisation on hexahedra, tetrahedra, prisms and polyhedra, distorted and not"
+doc = "VALIDATION.md#finite-volume-solver-verification-of-the-discretisation"
+runner = "cargo-test"
+
+# The tests assert the observed order themselves (see fv/tests/mms.rs).
+[[harness.run]]
+grid = "family"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "mms"

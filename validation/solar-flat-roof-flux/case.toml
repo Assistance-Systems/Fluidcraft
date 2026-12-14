@@ -1,0 +1,39 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "solar-flat-roof-flux"
+title = "Solar loads: a flat roof open to the sky takes the direct sun and the sky's light (exact)"
+
+[harness]
+solver = "fv"
+# the quick runs check the exact flux and the ASHRAE table; the planned measured comparison
+# (README) is not done yet
+status = "not-validated"
+work_package = "PHYS solar loads"
+tests = "The solar heat flux of a flat roof open to the whole sky: alpha (E_bn sin(beta) + E_dh) on every face, against the irradiance given (exact), the ASHRAE clear sky of Atlanta in July at solar noon (the Handbook's table, within its rounding), and Oslo's moving midsummer sun in a transient run (exact)"
+doc = ""
+runner = "cargo-test"
+
+# A 4 x 4 x 2 m box of air whose floor is the roof (16 faces) and whose other sides are open;
+# up +Z (against gravity), north +Y.
+[[harness.run]]
+grid = "roof-4x4-ashrae"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "solar"
+filter = "a_flat_roof_takes_the_ashrae_sunshine_and_the_irradiance_given"
+
+# The same roof under Oslo's sun on 21 June 2026 at 13:30 (UTC+2), absorptivity 0.6, in a
+# transient run of two 60 s steps: the flux to 1e-9 of alpha (E_bn sin(beta) + E_dh) at each
+# moment, the heat into the air, the reports and the run notes.
+[[harness.run]]
+grid = "roof-4x4-oslo"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "solar"
+filter = "a_flat_roof_takes_exactly_the_direct_sun_and_the_sky"
+
+[setup]
+geometry = "a horizontal no-slip wall 4 m x 4 m (4 x 4 faces) under a 2 m box of air open on its other five sides; nothing else casts a shadow"
+given = "the sun 30 deg up in the south (direction [0, -sqrt(3), 1]), direct normal 800 W/m2, diffuse horizontal 100 W/m2, absorptivity 0.6"
+ashrae = "Atlanta Hartsfield-Jackson (WMO 722190), 33.630 deg N, 84.442 deg W, UTC-5, 21 July 2021 at solar noon; ASHRAE 2013 clear sky with July's tau_b = 0.515, tau_d = 2.065; black roof (absorptivity 1)"
+oslo = "59.913 deg N, 10.739 deg E, 21 June 2026 at 13:30 UTC+2, default ASHRAE clear sky, absorptivity 0.6, transient (the sun follows the run's time)"
+measured = "Solar heat flux (W/m2) and Sunlit on every roof face; the reports of the roof's mean flux (W/m2) and heat flow (W)"

@@ -1,0 +1,27 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-cht-composite-wall"
+title = "Composite wall: still fluid, solid and convection in series (exact)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS-CHT"
+tests = "Conjugate heat transfer: a fluid layer, a solid meshed from its own surface and convection behind it in series; the series-resistance result, exact for the discrete solution"
+doc = ""
+runner = "cargo-test"
+
+# The quick run is the end-to-end smoke test of this very arrangement: it asserts the exact
+# heat flow and interface temperature itself (fv/tests/cht.rs).
+[[harness.run]]
+grid = "smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "cht"
+filter = "a_solid_part_meshed_from_its_surface_conducts_the_exact_heat"
+
+[setup]
+geometry = "fluid gap 0.1 m (x = 0 to 0.1), solid block 0.05 m behind it (x = 0.1 to 0.15), cross-section 0.06 m x 0.04 m"
+fluid = "still fluid, k = 1 W/(m·K), held at 400 K at x = 0; the gap's other sides adiabatic"
+solid = "k = 5 W/(m·K), rho c_p = 2e6 J/(m³·K); its back cooled by h = 50 W/(m²·K) to 290 K; its sides adiabatic"
+mesh = "fluid 10 x 3 x 2 cells; solid meshed from its surface (smoke test) or 7 x 2 x 3 cells: the shared faces do not match"
+solver = "steady SIMPLE with the energy equation, the solid solved and coupled in every outer iteration, 500 iterations"

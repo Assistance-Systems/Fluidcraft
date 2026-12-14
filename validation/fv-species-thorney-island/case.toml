@@ -1,0 +1,24 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-species-thorney-island"
+title = "Thorney Island heavy-gas trial 8 (McQuaid & Roebuck 1985)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-SPECIES-04"
+tests = "Heavy-gas dispersion with variable density: an instantaneous release twice as dense as air slumps, spreads along the ground and is carried downwind (arrival times and peak concentrations at the sensors)"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only: a column of CO2 slumps along the floor as a gravity current (README).
+[[harness.run]]
+grid = "smoke-2d"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "species"
+filter = "carbon_dioxide_slumps_along_the_floor"
+
+[setup]
+release = "instantaneous release of about 2000 m3 of a Freon-12 and nitrogen mixture from a collapsing cylindrical tent on flat grass (Phase I); trial 8's conditions from the data report"
+model = "variable density (ideal-gas mixture), transient, k-omega SST, atmospheric wind profile at the inlet, gravity on"
+measured = "gas concentration against time at the sensor masts downwind: arrival time, peak concentration, duration"

@@ -1,0 +1,30 @@
+id = "acoustics-monopole-dipole"
+title = "Far-field noise: a monopole and a dipole through a permeable FW-H surface (exact solution)"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS acoustics"
+tests = "Permeable FW-H (Farassat 1A, advanced time) against the exact fields of a monopole and a point force at rest"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "exact"
+tier = "quick"
+package = "fluidcraft-acoustics"
+test = "exact"
+filter = "permeable_sphere_gives_back_a_monopole_and_a_dipole"
+# Runs as `cargo test --release -p fluidcraft-acoustics --test exact permeable_sphere_gives_back_a_monopole_and_a_dipole`;
+# the test asserts the tolerance itself (acoustics/tests/exact.rs) and prints the errors.
+
+[setup]
+medium = "still air: c0 = 340 m/s, rho0 = 1.2 kg/m³"
+monopole = "volume flow q(t) = q0 sin(ωt) at the origin, q0 = 4π/(ρ0 ω), f = 100 Hz"
+dipole = "point force F(t) = (0.3, 1.0, -0.5) sin(ωt) N on the fluid at the origin, f = 100 Hz"
+surface = "permeable sphere, radius 1 m, centred at (0.1, -0.05, 0.08) m (off the sources), panels of about 0.1 m"
+record = "density, velocity and pressure of the exact field on the panels, 32 samples a period, 128 samples"
+receivers = "(10, 0, 0), (0, -7, 7), (-3, 2, -8) m"
+compared = "pressure through time at each receiver: largest difference from the exact pressure over the largest exact pressure"

@@ -1,0 +1,6 @@
+case,metric,value,lo,hi,source
+# Shabbir & George (1992), "Experiments on a round turbulent buoyant plume", NASA TM 105955 (ICOMP-92-25), open on NTRS (19930007195); J. Fluid Mech. 275 (1994) 1-32. Gaussian fits eqs. (20), (21) and section 4.3.
+plume,centreline_buoyancy_B,9.4,8.8,11.0,"Shabbir & George: g beta dT_c = 9.4 F^(2/3) z^(-5/3); band: earlier experiments quoted there, Kotsovinos 8.8, George et al. 1977 9.1, Chen & Rodi 9.35, Rouse et al. 1952 11.0"
+plume,centreline_velocity_A,3.4,3.4,3.85,"Shabbir & George: W_c = 3.4 F^(1/3) z^(-1/3); George et al. 1977 3.4, Papanicolaou & List 3.85"
+plume,buoyancy_half_width,0.101,,,"Shabbir & George section 4.3: half-width of the buoyancy profile 0.101 z"
+plume,velocity_half_width,0.1075,,,"Shabbir & George section 4.3: half-width of the velocity profile 0.1075 z"

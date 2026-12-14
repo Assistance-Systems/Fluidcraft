@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# Still to be digitised: the critical generalised Reynolds numbers of the symmetry-breaking
+# bifurcation (and the recirculation lengths past it) for the power-law and Casson fluids of
+# Neofytou, P. & Drikakis, D. (2003), Non-Newtonian flow instability in a channel with a sudden
+# expansion, J. Non-Newtonian Fluid Mech. 111(2-3), 127-150, doi:10.1016/S0377-0257(03)00041-7
+# (from its tables where it has them, otherwise digitised from its figures, naming the figure
+# and the tool).

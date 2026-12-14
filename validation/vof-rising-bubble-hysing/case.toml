@@ -1,0 +1,33 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-rising-bubble-hysing"
+title = "Rising bubble benchmark of Hysing et al. (2009), test cases 1 and 2"
+
+# Physical set-up (free-form; README.md says how to build it). The numbers are the
+# benchmark's own definition (Hysing et al. 2009, Table I); fluid 1 is the liquid around the
+# bubble, fluid 2 the bubble.
+[flow]
+domain = "2D box [0, 1] x [0, 2] m; no-slip floor and roof, free-slip sides"
+bubble = "circle of radius 0.25 m centred at (0.5, 0.5), at rest at t = 0"
+gravity = 0.98  # m/s^2, along -y
+end_time = 3.0  # s
+tc1 = { rho1 = 1000.0, rho2 = 100.0, mu1 = 10.0, mu2 = 1.0, sigma = 24.5, reynolds = 35.0, eotvos = 10.0 }
+tc2 = { rho1 = 1000.0, rho2 = 1.0, mu1 = 10.0, mu2 = 0.1, sigma = 1.96, reynolds = 35.0, eotvos = 125.0 }
+grids = [40, 80, 160]  # cells across the unit width (h = 1/40, 1/80, 1/160)
+compare = "centre of mass y_c(t), rise velocity v_c(t) and circularity (perimeter of the circle of equal area over the bubble's perimeter) over 0 <= t <= 3 s; their extrema and times"
+
+[harness]
+solver = "vof"
+status = "not-validated"
+work_package = "VAL-SURFACE-TENSION"
+tests = "Surface tension with buoyancy: a bubble rises and deforms at density ratios 10 (TC1) and 1000 (TC2) against the benchmark's centre of mass, rise velocity and circularity; the quick tier runs a coarse TC1 smoke test"
+doc = ""
+runner = "cargo-test"
+
+# The quick tier: test case 1 on 20 x 40 cells for 0.5 s (5 cells across the radius); the test
+# asserts that the bubble rises (mean speed between 0.05 and 0.3 m/s) and keeps its area.
+[[harness.run]]
+grid = "tc1-coarse-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_surface_tension"
+filter = "a_bubble_of_hysing_s_first_test_case_rises"

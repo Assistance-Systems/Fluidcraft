@@ -1,0 +1,6 @@
+[n20]
+calm_max_speed = 1e-3          # m/s, the brief's spurious-current limit
+settled_level_error = 0.02     # m, after 4 s with the damping zone
+damped_reflection_ratio = 0.4  # RMS wave height left with / without the damping zone
+volume_change = 1e-9
+exact_fill_total_error = 1e-12

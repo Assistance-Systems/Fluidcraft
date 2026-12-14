@@ -1,0 +1,16 @@
+case,metric,value,lo,hi,source
+# Rankine-Froude momentum theory of a uniformly loaded actuator disk in unbounded flow (exact within the theory: inviscid, no swirl, no blockage).
+# Far wake u_w/U = sqrt(1 + C_T); at the disk u_d/U = (1 + sqrt(1 + C_T))/2; pressure jump Δp / (½ ρ U²) = C_T.
+ct=0.5,wake_velocity_ratio,1.224744871,,,"Rankine (1865), Trans. INA 6, 13-39; Froude (1889), Trans. INA 30, 390-405: u_w/U = sqrt(1 + C_T)"
+ct=0.5,disk_velocity_ratio,1.112372436,,,"Momentum theory (Froude's theorem: the disk sees the mean of free stream and far wake), u_d/U = (1 + sqrt(1 + C_T))/2"
+ct=0.5,pressure_jump_coefficient,0.5,,,"Momentum theory: Δp = T/A, so Δp / (½ ρ U²) = C_T"
+ct=1,wake_velocity_ratio,1.414213562,,,"Momentum theory, u_w/U = sqrt(1 + C_T)"
+ct=1,disk_velocity_ratio,1.207106781,,,"Momentum theory, u_d/U = (1 + sqrt(1 + C_T))/2"
+ct=1,pressure_jump_coefficient,1.0,,,"Momentum theory, Δp / (½ ρ U²) = C_T"
+ct=2,wake_velocity_ratio,1.732050808,,,"Momentum theory, u_w/U = sqrt(1 + C_T)"
+ct=2,disk_velocity_ratio,1.366025404,,,"Momentum theory, u_d/U = (1 + sqrt(1 + C_T))/2"
+ct=2,pressure_jump_coefficient,2.0,,,"Momentum theory, Δp / (½ ρ U²) = C_T"
+ct=-0.5,wake_velocity_ratio,0.707106781,,,"Momentum theory of a braking disk (C_T = 4a(1 - a), u_w/U = 1 - 2a = sqrt(1 - |C_T|)); Burton et al. (2011), Wind Energy Handbook, 2nd ed., ch. 3"
+ct=-0.5,disk_velocity_ratio,0.853553391,,,"Momentum theory, u_d/U = 1 - a = (1 + sqrt(1 - |C_T|))/2"
+ct=-0.889,wake_velocity_ratio,0.333333333,,,"Momentum theory at the Betz optimum a = 1/3 (C_T = 8/9): u_w/U = 1/3"
+ct=-0.889,disk_velocity_ratio,0.666666667,,,"Momentum theory at a = 1/3: u_d/U = 2/3"

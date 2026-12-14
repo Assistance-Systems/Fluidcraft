@@ -1,0 +1,8 @@
+# Exact answers: the stream-function wave satisfies the free-surface conditions to its
+# truncation; a theory of order n differs from it by O(eps^(n+1)) in k*eta, i.e. O(eps^n)
+# relative to the height. Breaking limit after Fenton (1990), fit to Williams (1981).
+quantity,value
+stokes5_order,5
+stokes2_order,2
+deep_water_breaking_steepness,0.141063
+solitary_breaking_height_over_depth,0.833

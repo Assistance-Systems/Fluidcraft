@@ -1,0 +1,28 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-gallium-melting-gau-viskanta"
+title = "Melting of gallium in a side-heated cavity (Gau & Viskanta 1986)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "Solidification and melting"
+tests = "Melting driven by natural convection in a low-Prandtl liquid metal: the melt front's shape and position against the experiment of Gau & Viskanta (1986); the quick tier is a smoke test"
+doc = ""
+runner = "cargo-test"
+
+# A smoke test: 10 x 8 cells, three steps of 2 s. The column at the hot wall melts, the cold
+# side stays solid, the run reports the melted mass, and a restart continues exactly. It does
+# not compare with the experiment (reference.csv is still to be digitised).
+[[harness.run]]
+grid = "10x8-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "phase_change"
+filter = "gallium_melts_from_the_hot_wall_and_reports_it"
+
+[setup]
+cavity = "88.9 mm wide, 63.5 mm high (Gau & Viskanta 1986; Brent, Voller & Reid 1988), 2D; heated from the left, cooled from the right, top and bottom insulated"
+material = "gallium, Brent, Voller & Reid (1988) Table 1: T_m = 302.78 K, L = 80160 J/kg, rho = 6093 kg/m³, mu = 1.81e-3 Pa·s, c = 381.5 J/(kg·K), k = 32 W/(m·K), beta = 1.2e-4 1/K (fluidcraft_case::phase_change::gallium)"
+temperatures = "hot wall 38 °C (311.15 K), cold wall and start 28.3 °C (301.45 K)"
+numbers = "Ra = 6e5, Pr = 0.0216, Ste = 0.039 (Brent, Voller & Reid 1988)"
+compare = "melt-front positions over the height at the times of the experiment's melt-front figure (2 to 19 min)"

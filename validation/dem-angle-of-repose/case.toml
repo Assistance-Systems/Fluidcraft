@@ -1,0 +1,41 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "dem-angle-of-repose"
+title = "Angle of repose of a heap of glass spheres (Zhou, Xu, Yu & Zulli 2002)"
+
+# The experiment (see README.md; take the container, the sphere sizes, the materials and the
+# way the heap is poured from the paper before running the full case). Not run yet: the quick
+# run checks the mechanism the case rests on, rough spheres settling into a heap.
+[experiment]
+geometry = "glass spheres poured into a container to form a heap; the container's thickness is one of the paper's variables (values from the paper)"
+particles = "coarse glass spheres of the paper's diameters, density and friction"
+compare = "angle of repose against sliding friction, rolling friction, sphere diameter and container thickness, measured and simulated in the paper"
+
+[planned]
+physics = "DEM, dry (gravity and contacts only); Hertz-Mindlin contacts, sliding friction and rolling friction (Ai et al. 2011, model A) of glass on glass and glass on the container, restitution from the paper"
+injector = "spheres poured from the paper's opening at its rate (point or surface injector with a mass flow), or a fill of the container released at once, as the paper does it"
+measure = "the angle of the heap's free surface: a straight line fitted to the outermost spheres on each side, the two sides averaged, after the heap has come to rest"
+
+# The quick run: 120 spheres of 8 mm (2500 kg/m3) filled into a 60 x 60 x 50 mm box over the
+# middle of a 0.2 x 0.2 m floor and settled under gravity; soft rough spheres (E = 1e7 Pa,
+# nu = 0.25, e = 0.3, mu = 0.5, mu_r = 0.1) on the same walls.
+[quick]
+mesh = "a 0.2 x 0.2 x 0.15 m box of 4 x 4 x 2 hexahedra"
+spheres = 120
+diameter = 0.008
+fill_box = [[0.07, 0.07, 0.0], [0.13, 0.13, 0.05]]
+checks = "the fill settles (run note), every sphere at rest, the highest centre above 3 radii, the spheres within 20 mm of the axis higher on average than those further out by a quarter radius or more, ten or more spheres above the first layer, ten or more come to rest outside the box they fell from"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PART-03 DEM"
+tests = "DEM heaps: sliding and rolling friction, packing under gravity, settling a fill; quick run: a fill settles into a heap (the angle is not measured yet)"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "box-4x4x2"
+tier = "quick"
+package = "fluidcraft-particles"
+test = "dem"
+filter = "a_fill_settles_into_a_heap"

@@ -1,0 +1,5 @@
+[theory]
+stream_function_surface_residual = 1e-6   # kinematic (by c kH) and Bernoulli (by g H)
+stokes5_order = 4.7                        # observed order of the difference, expected 5
+stokes2_order = 1.8                        # expected 2
+return_current_s5_vs_sf = 0.01             # relative, mass-transport criterion

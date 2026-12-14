@@ -1,0 +1,6 @@
+# Runs as `cargo test -p fluidcraft-fv --test non_newtonian bingham_channel`; the test asserts
+# (fv/tests/non_newtonian.rs), over the cells of the middle half of the channel:
+#   velocity within 1 % of the plug speed (measured 0.31 %, 16 x 32 cells)
+#   pressure gradient within 2 % of the exact one (measured -0.68 %)
+#   plug width, from the cells of one column whose stress mu gamma_dot is below the yield
+#   stress, within one cell of the exact 2 y0 (measured exact: 0.5 m)

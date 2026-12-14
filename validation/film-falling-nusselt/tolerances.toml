@@ -1,0 +1,6 @@
+# The quick run asserts its own checks (cargo-test runner; the harness reads no [[check]] here):
+# * film thickness, mean velocity and surface velocity on every floor face within 1e-5 of
+#   Nusselt's (the settled film's equation is the exact one; 1e-5 is the settling tolerance of
+#   the steady run, which steps the film until its liquid changes by less than 1e-6 of what
+#   passes through it per step);
+# * the liquid that leaves at the drain within 1e-5 of what is fed in.

@@ -1,0 +1,7 @@
+# Targets for the ship, our own choice (not yet asserted; the case does not run yet):
+# first-harmonic heave and pitch within 10 % of EFD, mean C_T in waves within 15 %. EFD: the
+# three values cited in reference.csv (C3), and the workshop's workbook for the other conditions.
+[kcs-waves]
+heave_1st_rel_target = 0.10
+pitch_1st_rel_target = 0.10
+ct_mean_rel_target = 0.15

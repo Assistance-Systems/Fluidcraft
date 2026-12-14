@@ -1,0 +1,99 @@
+id = "fv-backstep"
+title = "k-ω SST on the 2D backward-facing step of Driver & Seegmiller (NASA TMR)"
+
+# Physical set-up. The test fv/tests/backstep.rs builds the mesh and the case with
+# fv/tests/common/backstep.rs and asserts its checks itself. Lengths in step heights H.
+[flow]
+reynolds_step_height = 36000.0
+step_height = 1.0
+nu = 2.7778e-5
+u_inlet = 0.95
+u_ref = "speed at the centre of the channel at x/H = -4 (0.999 with u_inlet 0.95); C_f, C_p and u are on it"
+compressibility = "incompressible (TMR runs M = 0.128)"
+# TMR's free stream in units of the speed of sound a = U_ref / 0.128: k = 9e-9 a², ω = 1e-6 a²/ν
+# (Tu = 0.061 %, ν_t/ν = 0.009)
+k_inf = 5.493e-7
+omega_inf = 2.197
+model = "k-ω SST (Menter et al. 2003); wall treatments LowYPlus and AllYPlus"
+convection_momentum = "linearUpwind"
+convection_k_omega = "limitedLinear (TVD)"
+alpha_u = 0.8
+alpha_p = 1.0
+alpha_turbulence = 0.7
+# Stop when every residual is below 1e-6, or when over the last 300 iterations the reattachment
+# point stayed within 0.01 H and the mean wall shear on the floor at 16 < x/H < 36 within
+# 0.5 %; the second counts as converged if every residual is below 1e-3.
+residual_tolerance = 1.0e-6
+settle_x_r = 0.01
+settle_recovery_shear = 0.005
+settle_window = 300
+residual_limit = 1.0e-3
+max_iterations = 4000
+
+[geometry]
+inlet_x = -130.0
+walls_from_x = -110.0          # symmetry planes ahead of the walls, floor and roof
+step_x = 0.0
+outlet_x = 50.0
+floor_y_upstream = 1.0
+floor_y_downstream = 0.0
+roof_y = 9.0                   # straight roof (the experiment's zero-deflection case)
+inlet = "uniform u_inlet, k_inf, omega_inf"
+outlet = "fixed pressure"
+
+# Columns: ahead of the walls, inflow channel to x = -4, approach -4..0, bubble 0..8, recovery
+# 8..50. The bubble's columns grow from step_column at the step by step_growth per column to a
+# uniform spacing; the approach grows upstream from step_column too. Rows: step face 0..1,
+# channel 1..9, both clustered at their ends to first_cell. The fine grid doubles every count,
+# halves first_cell, leading_edge_cell and step_column, and takes the square root of step_growth.
+[[run]]
+name = "coarse"
+cells = 11744
+columns = [4, 40, 24, 82, 24]
+rows = [32, 48]
+first_cell = 1.5e-3
+leading_edge_cell = 1.0
+step_column = 2.0e-3
+step_growth = 1.2
+bubble_spacing = 0.124
+y_plus_mean = 0.96
+
+[[run]]
+name = "fine"
+cells = 46976
+columns = [8, 80, 48, 164, 48]
+rows = [64, 96]
+first_cell = 7.5e-4
+leading_edge_cell = 0.5
+step_column = 1.0e-3
+step_growth = 1.0954
+bubble_spacing = 0.062
+y_plus_mean = 0.49
+# Each iteration moves the solution less on this grid: the recovery's wall shear has to stay
+# within half the band over twice the window.
+settle_window = 600
+settle_recovery_shear = 0.0025
+max_iterations = 12000
+note = "#[ignore] test backstep_sst_low_y_plus_fine; run by hand (cargo test --release -p fluidcraft-fv --test backstep -- --ignored)"
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-03"
+tests = "Separated turbulent flow with k-ω SST: reattachment length, C_f and C_p on the lower wall, velocity profiles"
+doc = "VALIDATION.md#k-ω-sst-backward-facing-step-driver--seegmiller"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "coarse"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "backstep"
+filter = "backstep_sst_low_y_plus"
+
+[[harness.run]]
+grid = "coarse-all-y-plus"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "backstep"
+filter = "backstep_sst_all_y_plus"

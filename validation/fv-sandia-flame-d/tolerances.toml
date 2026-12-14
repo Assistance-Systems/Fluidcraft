@@ -1,0 +1,4 @@
+# Runs as `cargo test -p fluidcraft-fv --test combustion eddy_dissipation_jet_flame_runs_on_a_tiny_mesh`; the smoke test asserts
+# itself (finite temperatures and heat release, the hottest gas between 1500 and 2400 K, more than 5 kW released, more CO2 leaving than
+# the pilot brings, the mixture fraction within [0, 1], run notes with the heat release and the fuel burned). No check against flame D
+# yet: the 3D run does not exist (README).

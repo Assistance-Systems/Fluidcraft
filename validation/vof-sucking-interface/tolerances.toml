@@ -1,0 +1,4 @@
+# Not run yet: the quick run is the Stefan problem's smoke test (see case.toml), which asserts
+# its own tolerances. No [[check]] entries. Targets, our own choice, for when this case runs:
+# the layer thickness at t = 0.5 s within 5 % of the growth on 640 cells, the error falling with
+# the mesh; the vapour's mass and the energy kept to 1e-9 as in the Stefan problem.

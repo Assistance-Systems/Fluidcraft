@@ -1,0 +1,39 @@
+id = "fv-rsm-naca0012"
+title = "SSG/LRR-ω Reynolds stress model on the NACA 0012 at 0, 10 and 15 degrees (NASA TMR)"
+
+# Physical set-up (free-form), NASA TMR's 2D NACA 0012 airfoil validation case. Planned, not
+# built yet: the airfoil mesh family has to be imported (TMR's structured C-grids) or rebuilt.
+[flow]
+mach = 0.15                    # "essentially incompressible"; run incompressible
+reynolds_per_chord = 6.0e6
+chord = 1.0
+angles_of_attack_deg = [0.0, 10.0, 15.0]
+model = "SSG/LRR-RSM-w2012 with simple diffusion (Eisfeld, Rumsey & Togiti 2016), experimental"
+wall_treatment = "low y+ (first cell at y+ below 1, as TMR's grids)"
+time_scheme = "steady (SIMPLEC)"
+free_stream = "TMR's: the stresses isotropic from a low free-stream turbulence (as the flat plate)"
+
+[[run]]
+name = "tmr-897x257"
+grid = "TMR's 2D NACA 0012 C-grid of 897 x 257 points (the grid of the reference table)"
+
+[[run]]
+name = "tmr-449x129"
+grid = "the next coarser grid of TMR's family"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-03"
+tests = "Lift and drag of the NACA 0012 at 0, 10 and 15 degrees with the SSG/LRR-omega Reynolds stress model against the same model in CFL3D, FUN3D and TAU on TMR's 897 x 257 grid; planned. The quick tier runs the model's smoke test from a case"
+doc = "docs/models/reynolds-stress-models.md"
+runner = "cargo-test"
+
+# Not built yet: the quick tier runs the Reynolds stress models' smoke test from a case (all
+# wall treatments, steady and transient).
+[[harness.run]]
+grid = "smoke-from-a-case"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "reynolds_stress_case"
+filter = "the_reynolds_stress_models_run_from_a_case"

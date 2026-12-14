@@ -1,0 +1,29 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-ventilation-annex20"
+title = "IEA Annex 20 two-dimensional ventilated room (Nielsen 1990)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-VENT-02"
+tests = "Isothermal mixing ventilation by a wall jet under the ceiling at Re = 5000: velocity profiles against the measurements of Restivo (1979), and the age of air, air change effectiveness and air exchange efficiency the flow gives; the quick tier is a small 2D room with the same supply and exhaust layout"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only: a 3 m by 2.5 m 2D room with a supply slot under the ceiling and the exhaust
+# low on the opposite wall lets its air out tau_n old and reports a released gas (README).
+[[harness.run]]
+grid = "smoke-room-12x10"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "ventilation"
+filter = "a_room_lets_its_air_out_as_old_as_its_time_constant"
+
+[setup]
+geometry = "2D room, length L = 3H, height H = 3.0 m (L = 9.0 m); supply slot h = 0.056 H = 0.168 m at the top of the left wall; exhaust t = 0.16 H = 0.48 m at the bottom of the right wall (Nielsen 1990)"
+flow = "isothermal air, Re = U0 h / nu = 5000: U0 = 0.455 m/s for nu = 1.53e-5 m2/s; inlet turbulence as the specification gives it"
+model = "steady RANS, 2D (k-omega SST, realizable k-epsilon), low y+ at the walls; age of air on"
+measured = "u/U0 along x = H and x = 2H (vertical lines) and along y = h/2 and y = H - h/2 (near the floor and the ceiling); mean age, age in the air leaving against tau_n, air change effectiveness and air exchange efficiency reported"
+# The smoke test runs as `cargo test --release -p fluidcraft-fv --test ventilation
+# a_room_lets_its_air_out_as_old_as_its_time_constant` and asserts itself. No check against the
+# measurements yet (README).

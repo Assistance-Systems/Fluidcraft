@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Liquid films on walls through the case contract ([`fluidcraft_fv::film`]): a film fed at the
+//! top of an inclined plate settles at the Nusselt thickness in a steady run, a film in a
+//! transient run conserves its liquid, and runs without films are unchanged bit for bit.
+
+mod golden;
+
+use fluidcraft_case::setup::Setup;
+use fluidcraft_case::solver::{step_coupled, Solver};
+use fluidcraft_fv::solver::FvSolver;
+use fluidcraft_mesh::block::BlockMesh;
+use fluidcraft_mesh::{PatchKind, PolyMesh};
+use serde_json::{json, Value};
+
+/// A 2D box: inlet on the left, outlet on the right, walls below and above.
+fn channel_mesh() -> PolyMesh {
+    BlockMesh::new_2d(12, 6, [0.0, 0.0], [1.2, 0.3], 0.1)
+        .side(0, "xmin", PatchKind::Patch)
+        .side(1, "xmax", PatchKind::Patch)
+        .side(2, "bottom", PatchKind::Wall)
+        .side(3, "top", PatchKind::Wall)
+        .build()
+        .unwrap()
+}
+
+/// Air through the channel at 1 m/s, with `extra` merged into the physics.
+fn channel(time: &str, turbulence: &str, extra: Value) -> Setup {
+    let mut physics = json!({"name": "Air", "phases": {"type": "single", "material": "Air"}, "time": time, "turbulence": turbulence,
+                             "gravity": [0.0, -9.81, 0.0], "initial": {"type": "uniform", "velocity": [1.0, 0.0, 0.0]}});
+    for (k, v) in extra.as_object().unwrap() {
+        physics[k] = v.clone();
+    }
+    let mut s: Setup = serde_json::from_value(json!({
+        "physics": [physics],
+        "regions": [{"name": "Channel", "physics": "Air",
+                     "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
+                     "boundaries": [
+                        {"name": "Inlet", "surfaces": ["xmin"], "type": "inlet", "speed": 1.0, "direction": [1.0, 0.0, 0.0]},
+                        {"name": "Outlet", "surfaces": ["xmax"], "type": "outlet", "pressure": 0.0},
+                        {"name": "Floor", "surfaces": ["bottom"], "type": "wall"},
+                        {"name": "Roof", "surfaces": ["top"], "type": "wall"}]}]
+    }))
+    .unwrap();
+    s.resolve();
+    s
+}
+
+/// FNV-1a over the bits of every cell and boundary field the solver shows.
+fn fingerprint(s: &FvSolver) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |v: &[f64]| {
+        for x in v {
+            for b in x.to_bits().to_le_bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+    };
+    let f = s.fields();
+    // the Courant number every run in time shows, and the wall shear stress in the wall cells
+    // (for the skin friction coefficient), shown since these fingerprints were taken (#229), are
+    // left out: the solver works them out from the same state
+    for info in f.names(0).into_iter().filter(|i| i.name != "Courant number" && i.name != "Wall shear stress") {
+        eat(&f.cell_values(0, &info.name).unwrap());
+    }
+    // the flow on every boundary face (velocity, pressure, mass flux), shown for surface reports
+    // since these fingerprints were taken (#228), is left out: the solver works it out from the same state
+    for info in f.boundary_names(0).into_iter().filter(|i| !REPORT_FACE_FIELDS.contains(&i.name.as_str())) {
+        eat(&f.boundary_values(0, &info.name).unwrap());
+    }
+    h
+}
+
+/// The boundary-face fields the solver shows for surface reports.
+const REPORT_FACE_FIELDS: [&str; 3] = ["Velocity", "Pressure", "Mass flux"];
+
+fn run(setup: &Setup, steps: usize, dt: f64, outer: usize) -> FvSolver {
+    let mut s = FvSolver::new(setup, "Channel", channel_mesh()).unwrap();
+    for _ in 0..steps {
+        step_coupled(&mut s, &mut [], dt, outer, 0.0).unwrap();
+    }
+    s
+}
+
+/// Steady laminar, transient laminar with heat, and steady k-ω SST, without a film.
+fn fingerprints_without_films() -> [u64; 3] {
+    let laminar = channel("steady", "laminar", json!({}));
+    let heat = channel("transient", "laminar", json!({"energy": {"initial_temperature": 293.15}}));
+    let sst = channel("steady", "k_omega_sst", json!({}));
+    [fingerprint(&run(&laminar, 15, 1.0, 1)), fingerprint(&run(&heat, 3, 0.05, 6)), fingerprint(&run(&sst, 10, 1.0, 1))]
+}
+
+/// The fingerprints of these runs before liquid films went in (computed with the code of
+/// fbc96cb on the reference machine's floating point, see `golden/mod.rs`).
+const WITHOUT_FILMS: [u64; 3] = [9379349742044341369, 5731753959551455263, 12253404262651516849];
+
+/// Runs without a liquid film give the same results as before, bit for bit.
+#[test]
+fn runs_without_films_are_unchanged_bit_for_bit() {
+    let now = fingerprints_without_films();
+    println!("fingerprints: {now:?}");
+    golden::check("runs without films", now, WITHOUT_FILMS, fingerprints_without_films);
+}
+
+/// A closed 2D room with still air: a feeder wall on the left, a drain on the right, the floor
+/// below, with `film` as the physics' liquid film and gravity `gravity`.
+fn room(time: &str, gravity: [f64; 3], film: Value) -> Setup {
+    let mut s: Setup = serde_json::from_value(json!({
+        "physics": [{"name": "Air", "phases": {"type": "single", "material": "Air"}, "time": time, "turbulence": "laminar",
+                     "gravity": gravity, "initial": {"type": "uniform", "velocity": [0.0, 0.0, 0.0]}, "film": film}],
+        "regions": [{"name": "Channel", "physics": "Air",
+                     "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
+                     "boundaries": [
+                        {"name": "Feeder", "surfaces": ["xmin"], "type": "wall"},
+                        {"name": "Drain", "surfaces": ["xmax"], "type": "outlet", "pressure": 0.0},
+                        {"name": "Floor", "surfaces": ["bottom"], "type": "wall"},
+                        {"name": "Roof", "surfaces": ["top"], "type": "wall"}]}]
+    }))
+    .unwrap();
+    s.resolve();
+    s
+}
+
+/// The film fed at the top of a floor tilted by 30° (gravity turned) settles at Nusselt's
+/// thickness in a steady run through the case contract, and shows its fields on the floor.
+#[test]
+fn falling_film_through_the_case_contract() {
+    let theta = 30f64.to_radians();
+    let (q, width) = (1e-5, 0.1);
+    let rho = fluidcraft_case::film::WATER_DENSITY;
+    let film = json!({"walls": [{"boundary": "Floor"}], "feeds": [{"boundary": "Feeder", "mass_flow": rho * q * width}]});
+    let setup = room("steady", [9.81 * theta.sin(), -9.81 * theta.cos(), 0.0], film);
+    assert!(fluidcraft_case::film::issues(&setup).is_empty(), "{:?}", fluidcraft_case::film::issues(&setup));
+    let mut s = run(&setup, 3, 1.0, 1);
+    let link = s.film().expect("a film").clone();
+    assert!(link.lock().settle());
+    let h_n = (3.0 * 1e-3 * q / (rho * 9.81 * theta.sin())).cbrt();
+    let f = s.fields();
+    let names: Vec<String> = f.boundary_names(0).into_iter().map(|i| i.name).collect();
+    for n in ["Film thickness", "Film velocity", "Film mass per area", "Film deposition rate"] {
+        assert!(names.iter().any(|x| x == n), "{n} in {names:?}");
+    }
+    let h = f.boundary_values(0, "Film thickness").unwrap();
+    let on: Vec<f64> = h.iter().copied().filter(|v| !v.is_nan()).collect();
+    assert_eq!(on.len(), 12, "one value per floor face");
+    for v in on {
+        assert!((v / h_n - 1.0).abs() < 1e-5, "{v} against Nusselt {h_n}");
+    }
+    // and in the cells next to the floor, which scenes colour the walls with
+    let cells: Vec<String> = f.names(0).into_iter().map(|i| i.name).collect();
+    assert!(cells.iter().any(|x| x == "Film thickness"), "{cells:?}");
+    let hc = f.cell_values(0, "Film thickness").unwrap();
+    let on: Vec<f64> = hc.iter().copied().filter(|v| !v.is_nan()).collect();
+    assert_eq!(on.len(), 12, "one value per cell on the floor");
+    assert!(on.iter().all(|v| (v / h_n - 1.0).abs() < 1e-5));
+    let u = f.cell_values(0, "Film velocity").unwrap();
+    assert_eq!(u.len(), 3 * hc.len());
+    // the run's notes: the film on the floor, what was fed and what left at the drain
+    let lines = s.report_lines();
+    assert!(lines.iter().any(|l| l.starts_with("liquid film on Floor")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("left at the edges: Drain")), "{lines:?}");
+    let r = link.lock().results(0.0);
+    assert!((r.left_total() / r.fed - 1.0).abs() < 1e-5);
+    assert!(s.warnings().is_empty(), "{:?}", s.warnings());
+    step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap();
+}
+
+/// In time the film runs down the tilted floor with every step of the flow: its liquid is what
+/// was fed in less what left, to round-off, and a restart continues it exactly.
+#[test]
+fn transient_film_conserves_its_liquid_and_restarts() {
+    use fluidcraft_case::checkpoint::{Checkpointable, Reader, Writer};
+    let theta = 10f64.to_radians();
+    let film = json!({"walls": [{"boundary": "Floor", "initial_thickness": 2e-4}], "feeds": [{"boundary": "Feeder", "mass_flow": 1e-3}]});
+    let setup = room("transient", [9.81 * theta.sin(), -9.81 * theta.cos(), 0.0], film);
+    let mut s = run(&setup, 4, 0.05, 4);
+    let link = s.film().unwrap().clone();
+    {
+        let f = link.lock();
+        let b = &f.budget;
+        assert!(b.fed > 0.0 && b.initial > 0.0);
+        assert!((b.expected() - f.mass()).abs() <= 1e-12 * f.mass(), "{b:?} against {}", f.mass());
+        assert!((f.time - 0.2).abs() < 1e-12);
+    }
+    let mut w = Writer::new();
+    s.save(&mut w);
+    let mut b = FvSolver::new(&setup, "Channel", channel_mesh()).unwrap();
+    b.load(&mut Reader::new(w.finish()).unwrap()).unwrap();
+    for x in [&mut s, &mut b] {
+        step_coupled(x, &mut [], 0.05, 4, 0.0).unwrap();
+    }
+    let (ha, hb) = (s.film().unwrap().lock().thickness(), b.film().unwrap().lock().thickness());
+    assert_eq!(ha, hb);
+}
+
+/// The gas's shear drives the film along the wall: with no gravity, the film's mean velocity is
+/// the Couette film's τ h / (2μ) with the wall shear stress the flow shows, face by face (to a
+/// part in a thousand: the gas's pressure falling along the channel pushes the film a little
+/// too).
+#[test]
+fn gas_shear_drives_the_film() {
+    let mut setup = channel("steady", "laminar", json!({"film": {"walls": [{"boundary": "Floor", "initial_thickness": 1e-4}]}}));
+    setup.physics.0[0].gravity = None;
+    let mut s = run(&setup, 20, 1.0, 1);
+    let f = s.fields();
+    let (h, u, tau) = (f.boundary_values(0, "Film thickness").unwrap(), f.boundary_values(0, "Film velocity").unwrap(), f.boundary_values(0, "Wall shear stress").unwrap());
+    let mut faces = 0;
+    for b in 0..h.len() {
+        if h[b].is_nan() {
+            continue;
+        }
+        faces += 1;
+        assert!(tau[3 * b] > 0.0, "the air drags the film downstream");
+        let couette = tau[3 * b] * h[b] / (2.0 * 1e-3);
+        assert!((u[3 * b] / couette - 1.0).abs() < 1e-3, "face {b}: {} against {couette}", u[3 * b]);
+        assert!(u[3 * b + 1].abs() < 1e-12 * couette.abs());
+    }
+    assert_eq!(faces, 12);
+    // settled, the film is pushed off the floor at the outlet
+    let link = s.film().unwrap().clone();
+    link.lock().settle();
+    let r = link.lock().results(0.0);
+    assert!(r.left.iter().any(|(b, m)| b == "Outlet" && *m > 0.0), "{r:?}");
+    let _ = s.report_lines();
+    step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap();
+}
+
+/// A 2D channel over a backward-facing step, one cell (1 cm) thick, on cells of 1 cm: the plate
+/// at y = 2 cm from the inlet (x = 0) to its sharp edge at x = 10 cm, the step's face below the
+/// edge, the floor behind it at y = 0 to the outlet at x = 30 cm, the roof at y = 6 cm.
+fn step_mesh() -> PolyMesh {
+    use fluidcraft_mesh::block::hex_faces;
+    use fluidcraft_mesh::build::{build, PatchSpec};
+    let (nx, ny, d, depth) = (30, 6, 0.01, 0.01);
+    let (edge, step) = (10, 2);
+    let mut pts = vec![];
+    for k in 0..2 {
+        for j in 0..=ny {
+            for i in 0..=nx {
+                pts.push([i as f64 * d, j as f64 * d, k as f64 * depth]);
+            }
+        }
+    }
+    let pid = |i: usize, j: usize, k: usize| i + (nx + 1) * (j + (ny + 1) * k);
+    let mut cells = vec![];
+    for j in 0..ny {
+        for i in 0..nx {
+            if i < edge && j < step {
+                continue;
+            }
+            let c = [pid(i, j, 0), pid(i + 1, j, 0), pid(i + 1, j + 1, 0), pid(i, j + 1, 0), pid(i, j, 1), pid(i + 1, j, 1), pid(i + 1, j + 1, 1), pid(i, j + 1, 1)];
+            cells.push(hex_faces(&c));
+        }
+    }
+    let specs = [
+        PatchSpec::new("inlet", PatchKind::Patch),
+        PatchSpec::new("outlet", PatchKind::Patch),
+        PatchSpec::new("plate", PatchKind::Wall),
+        PatchSpec::new("step", PatchKind::Wall),
+        PatchSpec::new("floor", PatchKind::Wall),
+        PatchSpec::new("top", PatchKind::Wall),
+        PatchSpec::new("frontAndBack", PatchKind::Empty),
+    ];
+    let (x_edge, y_step, tol) = (edge as f64 * d, step as f64 * d, 1e-9);
+    build(pts, &cells, &specs, |_, p| {
+        let all = |f: &dyn Fn(&[f64; 3]) -> bool| p.iter().all(f);
+        if all(&|q| q[2].abs() < tol) || all(&|q| (q[2] - depth).abs() < tol) {
+            6
+        } else if all(&|q| q[0].abs() < tol) {
+            0
+        } else if all(&|q| (q[0] - nx as f64 * d).abs() < tol) {
+            1
+        } else if all(&|q| (q[1] - ny as f64 * d).abs() < tol) {
+            5
+        } else if all(&|q| (q[0] - x_edge).abs() < tol) {
+            3
+        } else if all(&|q| (q[1] - y_step).abs() < tol) {
+            2
+        } else {
+            4
+        }
+    })
+    .unwrap()
+}
+
+/// Friedrich et al. (2008) drove a film along a plate to a sharp edge with the gas over it and
+/// measured how much of it separated there. FluidCraft has no separation: the film runs round
+/// the edge onto the step's face and down it to the floor, and all of its liquid stays on the
+/// walls or leaves at the film's open edges (the smoke test of `film-edge-separation`).
+#[test]
+fn a_film_runs_round_a_sharp_edge_without_separating() {
+    let mut setup: Setup = serde_json::from_value(json!({
+        "physics": [{"name": "Air", "phases": {"type": "single", "material": "Air"}, "time": "transient", "turbulence": "laminar",
+                     "gravity": [0.0, -9.81, 0.0], "initial": {"type": "uniform", "velocity": [5.0, 0.0, 0.0]},
+                     "film": {"walls": [{"boundary": "Plate", "initial_thickness": 2e-4}, {"boundary": "Step"}, {"boundary": "Floor"}]}}],
+        "regions": [{"name": "Channel", "physics": "Air",
+                     "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
+                     "boundaries": [
+                        {"name": "Inlet", "surfaces": ["inlet"], "type": "inlet", "speed": 5.0, "direction": [1.0, 0.0, 0.0]},
+                        {"name": "Outlet", "surfaces": ["outlet"], "type": "outlet", "pressure": 0.0},
+                        {"name": "Plate", "surfaces": ["plate"], "type": "wall"},
+                        {"name": "Step", "surfaces": ["step"], "type": "wall"},
+                        {"name": "Floor", "surfaces": ["floor"], "type": "wall"},
+                        {"name": "Roof", "surfaces": ["top"], "type": "wall"}]}]
+    }))
+    .unwrap();
+    setup.resolve();
+    assert!(fluidcraft_case::film::issues(&setup).is_empty(), "{:?}", fluidcraft_case::film::issues(&setup));
+    let mut s = FvSolver::new(&setup, "Channel", step_mesh()).unwrap();
+    assert!(s.warnings().is_empty(), "{:?}", s.warnings());
+    for _ in 0..10 {
+        step_coupled(&mut s, &mut [], 0.05, 4, 0.0).unwrap();
+    }
+    let link = s.film().unwrap().clone();
+    let f = link.lock();
+    // the film reached the step's face over the edge, and ran down it
+    let r = f.results(0.5);
+    let wall = |name: &str| r.walls.iter().find(|w| w.boundary == name).unwrap();
+    assert!(wall("Step").mass > 0.0, "{r:?}");
+    assert!(wall("Plate").mass < r.initial, "{r:?}");
+    // nothing separated: the liquid on the walls and what left at the open edges is what was there
+    let b = &f.budget;
+    assert!((b.expected() - f.mass()).abs() <= 1e-12 * b.initial, "{b:?} against {}", f.mass());
+    assert!((r.mass() + r.left_total() - r.initial).abs() <= 1e-12 * r.initial, "{r:?}");
+}

@@ -1,0 +1,7 @@
+# Files shipped as-is in the Windows package keep Windows line ends.
+*.bat text eol=crlf
+packaging/windows/*.txt text eol=crlf
+packaging/windows/**/*.txt text eol=crlf
+packaging/windows/**/*.stl binary
+# SolidCraft designs are zip packages.
+*.sc binary

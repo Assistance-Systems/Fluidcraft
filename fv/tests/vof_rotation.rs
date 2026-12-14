@@ -1,0 +1,411 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Rotating zones in free-surface runs ([`fluidcraft_fv::vof::rotation`],
+//! [`fluidcraft_fv::vof::sliding`]).
+//!
+//! * A free-surface run without rotating zones is bit for bit what it was before they came in
+//!   (a sloshing box tank, hashed field by field; the hash was taken on the solver before
+//!   rotating zones were added, FluidCraft fbc96cb).
+//! * A closed annular tank turning as a solid body takes the paraboloid surface
+//!   h(r) = h₀ + Ω² r²/(2g), with the whole tank a frozen rotor and with its inner ring a sliding
+//!   mesh (the surface crossing the sliding interface), on a tiny mesh.
+//! * Through the sliding interface every fluid's volume is conserved to round-off and α stays
+//!   bounded.
+//! * A rotating zone at rest (0 rpm) gives bit for bit the run without it, built from the case.
+#![allow(clippy::needless_range_loop)]
+
+mod golden;
+
+use fluidcraft_case::rotation::Spin;
+use fluidcraft_case::setup::Setup;
+use fluidcraft_fv::interface::{region_of, SlidingMesh};
+use fluidcraft_fv::vof::case::free_surface_run;
+use fluidcraft_fv::vof::inter::{FreeSurfaceBc, Phases, Settings, TwoPhase};
+use fluidcraft_fv::vof::rotation::VofRotation;
+use fluidcraft_fv::vof::sliding;
+use fluidcraft_fv::FvMesh;
+use fluidcraft_mesh::block::{hex_faces, BlockMesh};
+use fluidcraft_mesh::build::{build, PatchSpec};
+use fluidcraft_mesh::interface::InterfaceSpec;
+use fluidcraft_mesh::{PatchKind, PolyMesh};
+use serde_json::json;
+
+/// FNV-1a over the bits of every value.
+fn hash(values: &[&[f64]]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for v in values {
+        for x in v.iter() {
+            for b in x.to_bits().to_le_bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
+    h
+}
+
+/// The hash of the sloshing tank after 20 steps, taken before rotating zones existed, on the reference
+/// machine's floating point (see `golden/mod.rs`).
+const GOLDEN_SLOSH: u64 = 0x0ae2_f572_3e32_a237;
+
+/// The hash of the sloshing box tank after 20 steps.
+fn sloshing_tank() -> u64 {
+    let mesh = BlockMesh::new([8, 6, 6], [0.0; 3], [0.2, 0.15, 0.15])
+        .side(0, "walls", PatchKind::Wall)
+        .side(1, "walls", PatchKind::Wall)
+        .side(2, "walls", PatchKind::Wall)
+        .side(3, "walls", PatchKind::Wall)
+        .side(4, "walls", PatchKind::Wall)
+        .side(5, "top", PatchKind::Patch)
+        .build()
+        .unwrap();
+    let bcs = [("walls", FreeSurfaceBc::Wall([0.0; 3])), ("top", FreeSurfaceBc::Atmosphere(0.0))];
+    let settings = Settings { gravity: [0.0, 0.0, -9.81], ..Default::default() };
+    let mut s = TwoPhase::new(FvMesh::new(mesh), &bcs, settings).unwrap();
+    // a tilted surface: it sloshes
+    s.set_water(|x| x[2] < 0.07 + 0.1 * (x[0] - 0.1));
+    let mut steps = vec![];
+    for _ in 0..20 {
+        let r = s.step(2e-3);
+        steps.push(r.courant);
+    }
+    let h = hash(&[&steps, &s.alpha.cells, &s.u[0].cells, &s.u[1].cells, &s.u[2].cells, &s.p_rgh.cells, &s.flux]);
+    println!("hash of the sloshing tank: {h:#018x}");
+    h
+}
+
+#[test]
+fn a_sloshing_tank_without_rotating_zones_is_unchanged_bit_for_bit() {
+    let h = sloshing_tank();
+    golden::check(&format!("the sloshing tank ({h:#018x})"), h, GOLDEN_SLOSH, sloshing_tank);
+}
+
+/// The tank: an annulus about z from r = R1 to R2, H high, closed by walls.
+const R1: f64 = 0.04;
+const RM: f64 = 0.07;
+const R2: f64 = 0.1;
+const H: f64 = 0.08;
+const NZ: usize = 8;
+/// Water up to this height at rest.
+const DEPTH: f64 = 0.04;
+/// Rate of turn, rad/s, and gravity, m/s².
+const OMEGA: f64 = 9.0;
+const G: f64 = 9.81;
+
+/// The tank meshed in `rings` (inner radius, outer radius, cells across, cells round), each
+/// ring NZ cells high; neighbouring rings touch without sharing points, the inner one's surface
+/// there is patch "rotor_out", the outer one's "stator_in".
+fn tank(rings: &[(f64, f64, usize, usize)]) -> PolyMesh {
+    let mut points = Vec::new();
+    let mut cells = Vec::new();
+    let mut first = Vec::new();
+    for &(r0, r1, nr, nt) in rings {
+        let base = points.len();
+        first.push(base);
+        let id = |i: usize, j: usize, k: usize| base + i + (nr + 1) * (j % nt + nt * k);
+        for k in 0..=NZ {
+            for j in 0..nt {
+                for i in 0..=nr {
+                    let (r, t) = (r0 + (r1 - r0) * i as f64 / nr as f64, std::f64::consts::TAU * j as f64 / nt as f64);
+                    points.push([r * t.cos(), r * t.sin(), H * k as f64 / NZ as f64]);
+                }
+            }
+        }
+        for k in 0..NZ {
+            for j in 0..nt {
+                for i in 0..nr {
+                    let c =
+                        [id(i, j, k), id(i + 1, j, k), id(i + 1, j + 1, k), id(i, j + 1, k), id(i, j, k + 1), id(i + 1, j, k + 1), id(i + 1, j + 1, k + 1), id(i, j + 1, k + 1)];
+                    cells.push(hex_faces(&c));
+                }
+            }
+        }
+    }
+    let mut specs =
+        vec![PatchSpec::new("inner", PatchKind::Wall), PatchSpec::new("outer", PatchKind::Wall), PatchSpec::new("bottom", PatchKind::Wall), PatchSpec::new("top", PatchKind::Wall)];
+    if rings.len() > 1 {
+        specs.push(PatchSpec::new("rotor_out", PatchKind::Patch));
+        specs.push(PatchSpec::new("stator_in", PatchKind::Patch));
+    }
+    let outer_first = first.get(1).copied().unwrap_or(usize::MAX);
+    build(points, &cells, &specs, |f, p| {
+        let r = |q: &[f64; 3]| (q[0] * q[0] + q[1] * q[1]).sqrt();
+        let at = |v: f64| p.iter().all(|q| (r(q) - v).abs() < 1e-9);
+        if p.iter().all(|q| q[2].abs() < 1e-12) {
+            2
+        } else if p.iter().all(|q| (q[2] - H).abs() < 1e-12) {
+            3
+        } else if at(R1) {
+            0
+        } else if at(R2) {
+            1
+        } else if f[0] < outer_first {
+            4
+        } else {
+            5
+        }
+    })
+    .unwrap()
+}
+
+/// A viscous liquid (ν = 0.002 m²/s), so that the surface settles within a few tenths of a
+/// second, under air.
+fn settings() -> Settings {
+    Settings { phases: Phases { rho_water: 1000.0, rho_air: 1.0, mu_water: 2.0, mu_air: 1.8e-5 }, gravity: [0.0, 0.0, -G], ..Default::default() }
+}
+
+fn spin() -> Spin {
+    Spin { origin: [0.0; 3], axis: [0.0, 0.0, 1.0], omega: OMEGA }
+}
+
+/// Every wall of `s` turning with the tank: Ω × r at its faces, and the flux through them.
+fn turn_walls(s: &mut TwoPhase) {
+    let ni = s.m.n_internal();
+    let (fc, sf) = (s.m.mesh.face_centres().to_vec(), s.m.mesh.face_areas().to_vec());
+    for k in s.wall_patches().to_vec() {
+        let faces: Vec<usize> = s.m.mesh.patches()[k].faces().collect();
+        for f in faces {
+            let v = spin().velocity(fc[f]);
+            for i in 0..3 {
+                s.u[i].boundary[f - ni] = v[i];
+            }
+            s.flux[f] = v[0] * sf[f][0] + v[1] * sf[f][1] + v[2] * sf[f][2];
+        }
+    }
+}
+
+/// The tank on `mesh` with flat water DEPTH deep, turning as a solid body.
+fn start(mesh: PolyMesh) -> TwoPhase {
+    let names: Vec<String> = mesh.patches().iter().map(|p| p.name.clone()).collect();
+    let bcs: Vec<(&str, FreeSurfaceBc)> = names.iter().map(|n| (n.as_str(), FreeSurfaceBc::Wall([0.0; 3]))).collect();
+    let mut s = TwoPhase::new(FvMesh::new(mesh), &bcs, settings()).unwrap();
+    s.set_water(|x| x[2] < DEPTH);
+    s.set_velocity(|x| spin().velocity(x));
+    turn_walls(&mut s);
+    s.reset_mass_monitor();
+    s
+}
+
+/// The water height of each ring of columns (cells whose centres lie between the radii
+/// `edges[k]` and `edges[k + 1]`) against the exact paraboloid's mean over the ring, as the
+/// largest difference over the paraboloid's rise from R1 to R2.
+fn paraboloid_error(s: &TwoPhase, edges: &[f64]) -> (f64, Vec<(f64, f64)>) {
+    let (cc, vol) = (s.m.mesh.cell_centres(), s.m.mesh.cell_volumes());
+    let k = G / (OMEGA * OMEGA);
+    let mut rings = vec![];
+    for w in edges.windows(2) {
+        let cells: Vec<usize> = (0..s.m.n_cells()).filter(|&c| (cc[c][0].hypot(cc[c][1]) - 0.5 * (w[0] + w[1])).abs() < 0.5 * (w[1] - w[0])).collect();
+        let area: f64 = cells.iter().map(|&c| vol[c]).sum::<f64>() / H;
+        let water: f64 = cells.iter().map(|&c| s.alpha.cells[c] * vol[c]).sum();
+        // the paraboloid's mean of r² over the ring
+        rings.push((water / area, area, 0.5 * (w[0] * w[0] + w[1] * w[1])));
+    }
+    // h₀ from the water there is
+    let (water, area): (f64, f64) = rings.iter().fold((0.0, 0.0), |(w, a), r| (w + r.0 * r.1, a + r.1));
+    let mean_r2: f64 = rings.iter().map(|r| r.2 * r.1).sum::<f64>() / area;
+    let h0 = water / area - mean_r2 / (2.0 * k);
+    let rise = (R2 * R2 - R1 * R1) / (2.0 * k);
+    let pairs: Vec<(f64, f64)> = rings.iter().map(|r| (r.0, h0 + r.2 / (2.0 * k))).collect();
+    let worst = pairs.iter().map(|(h, e)| (h - e).abs()).fold(0.0, f64::max) / rise;
+    (worst, pairs)
+}
+
+/// The angular momentum of the liquid about the axis against the solid body's.
+fn spin_up(s: &TwoPhase) -> f64 {
+    let (cc, vol) = (s.m.mesh.cell_centres(), s.m.mesh.cell_volumes());
+    let (mut l, mut rigid) = (0.0, 0.0);
+    for c in 0..s.m.n_cells() {
+        let m = s.alpha.cells[c] * vol[c];
+        l += m * (cc[c][0] * s.u[1].cells[c] - cc[c][1] * s.u[0].cells[c]);
+        rigid += m * OMEGA * (cc[c][0].powi(2) + cc[c][1].powi(2));
+    }
+    l / rigid
+}
+
+#[test]
+fn a_tank_turning_as_a_frozen_rotor_takes_the_paraboloid_surface() {
+    let mut s = start(tank(&[(R1, R2, 4, 24)]));
+    let n = s.m.n_cells();
+    let nb = s.m.mesh.n_faces() - s.m.n_internal();
+    // the whole tank is the zone, and all its walls turn with it
+    s.rotation = Some(VofRotation::frozen(&s.m, vec![("Tank".into(), spin(), (0..n).collect(), vec![true; nb])]));
+    let v0 = s.water_volume();
+    let dt = 5e-3;
+    for _ in 0..100 {
+        let r = s.step(dt);
+        assert!(r.max_speed.is_finite());
+    }
+    // the liquid turns with the tank: nothing in it moves relative to the tank (the light gas,
+    // pushed round as the surface rose and fell, settles over seconds)
+    let rel = s.rotation.as_ref().unwrap().relative_velocity(&s.m, &s.u);
+    let slip = (0..n).filter(|&c| s.alpha.cells[c] > 0.5).map(|c| (rel[c][0].powi(2) + rel[c][1].powi(2) + rel[c][2].powi(2)).sqrt()).fold(0.0, f64::max);
+    let (worst, rings) = paraboloid_error(&s, &[R1, 0.055, 0.07, 0.085, R2]);
+    println!("frozen rotor: water heights against the paraboloid {rings:?}, worst {worst:.4} of the rise, largest speed in the liquid relative to the tank {slip:.4} m/s");
+    assert!(worst < 0.03, "{worst}: {rings:?}");
+    assert!(slip < 0.01 * OMEGA * R2, "{slip}");
+    assert!((spin_up(&s) - 1.0).abs() < 0.002, "{}", spin_up(&s));
+    assert!(((s.water_volume() - v0) / v0).abs() < 1e-12);
+}
+
+/// The tank in two rings, the inner one a sliding mesh joined to the outer one at r = RM.
+fn sliding_tank() -> (TwoPhase, SlidingMesh, Vec<bool>) {
+    let base = tank(&[(R1, RM, 2, 16), (RM, R2, 2, 20)]);
+    let zone = region_of(&base, "inner");
+    let spec = InterfaceSpec { name: "gap".into(), side_a: vec!["rotor_out".into()], side_b: vec!["stator_in".into()] };
+    let (sliding, glued) = SlidingMesh::new(base, &zone, [0.0; 3], [0.0, 0.0, 1.0], OMEGA, vec![spec]).unwrap();
+    let mut inside = vec![false; glued.n_cells()];
+    for &c in &zone {
+        inside[c] = true;
+    }
+    let mut s = start(glued);
+    // the inner ring is a rotating zone of the run (the momentum equation then takes the whole
+    // viscous stress)
+    let mut rotation = VofRotation::frozen(&s.m, vec![]);
+    rotation.add_sliding("Rotor", spin(), zone);
+    s.rotation = Some(rotation);
+    (s, sliding, inside)
+}
+
+/// Every wall turns with the tank (the inner ring's with its cells, the outer ring's along
+/// themselves).
+fn walls(_patch: usize, x: [f64; 3], _on_zone: bool) -> [f64; 3] {
+    spin().velocity(x)
+}
+
+#[test]
+fn a_tank_with_a_sliding_inner_ring_takes_the_paraboloid_surface() {
+    let (mut s, mut mesh, inside) = sliding_tank();
+    let dt = 3e-3;
+    for _ in 0..100 {
+        sliding::advance(&mut mesh, &mut s, dt, &inside, &walls).unwrap();
+        let r = s.step(dt);
+        assert!(r.max_speed.is_finite());
+    }
+    let (worst, rings) = paraboloid_error(&s, &[R1, 0.055, RM, 0.085, R2]);
+    let l = spin_up(&s);
+    println!(
+        "sliding mesh: turned {:.1}°, water heights against the paraboloid {rings:?}, worst {worst:.4} of the rise, angular momentum of the liquid {l:.4} of the solid body's",
+        mesh.angle().to_degrees()
+    );
+    assert!(worst < 0.05, "{worst}: {rings:?}");
+    // here the fluid turns through the fixed outer ring, and the cells next to its wall miss
+    // part of the pressure gradient that turns it (see the module documentation)
+    assert!((l - 1.0).abs() < 0.06, "{l}");
+}
+
+#[test]
+fn every_fluid_crosses_the_sliding_interface_without_loss_and_alpha_stays_bounded() {
+    let (mut s, mut mesh, inside) = sliding_tank();
+    let total: f64 = s.m.mesh.cell_volumes().iter().sum();
+    let water0 = s.water_volume();
+    let air0 = total - water0;
+    let dt = 3e-3;
+    for step in 0..30 {
+        sliding::advance(&mut mesh, &mut s, dt, &inside, &walls).unwrap();
+        s.step(dt);
+        let vol = s.m.mesh.cell_volumes();
+        let now: f64 = vol.iter().sum();
+        let water = s.water_volume();
+        let air: f64 = (0..s.m.n_cells()).map(|c| (1.0 - s.alpha.cells[c]) * vol[c]).sum();
+        assert!(((now - total) / total).abs() < 1e-12, "step {step}: the cells' volume changed by {}", now - total);
+        assert!(((water - water0) / water0).abs() < 1e-12, "step {step}: water {water} against {water0}");
+        assert!(((air - air0) / air0).abs() < 1e-12, "step {step}: air {air} against {air0}");
+        let (lo, hi) = s.alpha.cells.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &x| (a.min(x), b.max(x)));
+        assert!(lo > -1e-9 && hi < 1.0 + 1e-9, "step {step}: α from {lo} to {hi}");
+    }
+    // the surface did cross the interface: cells on both sides of it hold both fluids
+    let report = &mesh.reports()[0];
+    let (own, nb) = (s.m.mesh.owner(), s.m.mesh.neighbour());
+    let cut = report.new_faces.iter().flat_map(|&(f, _)| [own[f], nb[f]]).filter(|&c| s.alpha.cells[c] > 0.01 && s.alpha.cells[c] < 0.99).count();
+    assert!(cut > 0);
+}
+
+/// A closed box tank with calm water, the rotating zones `zones` and a floor that moves as
+/// `floor` (a wall motion, or none), built from the case.
+fn box_case(zones: serde_json::Value, floor: serde_json::Value) -> Setup {
+    serde_json::from_value(json!({
+        "physics": [{"name": "Tank", "phases": {"type": "free_surface", "liquid": "Water", "gas": "Air"}, "time": "transient",
+                     "turbulence": "laminar", "gravity": [0.0, 0.0, -9.81], "initial": {"type": "calm_water", "level": 0.07}}],
+        "regions": [{"name": "Tank", "physics": "Tank",
+                     "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
+                     "zones": zones,
+                     "boundaries": [
+                        {"name": "Walls", "surfaces": ["walls"], "type": "wall"},
+                        {"name": "Floor", "surfaces": ["floor"], "type": "wall", "motion": floor},
+                        {"name": "Top", "surfaces": ["top"], "type": "outlet", "pressure": 0.0}]}]
+    }))
+    .unwrap()
+}
+
+fn box_mesh() -> PolyMesh {
+    BlockMesh::new([8, 6, 6], [0.0; 3], [0.2, 0.15, 0.15])
+        .side(0, "walls", PatchKind::Wall)
+        .side(1, "walls", PatchKind::Wall)
+        .side(2, "walls", PatchKind::Wall)
+        .side(3, "walls", PatchKind::Wall)
+        .side(4, "floor", PatchKind::Wall)
+        .side(5, "top", PatchKind::Patch)
+        .build()
+        .unwrap()
+}
+
+/// A rotor zone round the middle of the box, below the calm water, at `rpm`.
+fn rotor(rpm: f64) -> serde_json::Value {
+    json!([{"name": "Rotor", "shape": {"type": "cylinder", "centre": [0.1, 0.075, 0.03], "axis": [0.0, 0.0, 1.0], "radius": 0.05, "length": 0.04},
+            "model": {"type": "rotating", "rpm": rpm}}])
+}
+
+#[test]
+fn a_rotating_zone_at_rest_gives_the_run_without_it_bit_for_bit() {
+    let run = |zones: serde_json::Value| {
+        let (mut r, _) = free_surface_run(&box_case(zones, serde_json::Value::Null), "Tank", box_mesh()).unwrap();
+        // a push, so that the water moves
+        r.solver.set_velocity(|x| [0.1 * (x[2] / 0.15), 0.0, 0.0]);
+        let mut co = vec![];
+        for _ in 0..12 {
+            co.push(r.solver.step(2e-3).courant);
+        }
+        let s = &r.solver;
+        (hash(&[&co, &s.alpha.cells, &s.u[0].cells, &s.u[1].cells, &s.u[2].cells, &s.p_rgh.cells, &s.flux]), s.rotation.is_some())
+    };
+    let (without, none) = run(json!([]));
+    assert!(!none);
+    let (with, some) = run(rotor(0.0));
+    assert!(some, "the zone is built");
+    assert_eq!(with, without, "{with:#018x} against {without:#018x}");
+}
+
+#[test]
+fn a_frozen_rotor_is_built_from_the_case_with_its_walls_and_reports() {
+    use fluidcraft_case::solver::Solver;
+    // without blades a frame turns nothing: the calm water stays at rest
+    let (mut r, _) = free_surface_run(&box_case(rotor(60.0), serde_json::Value::Null), "Tank", box_mesh()).unwrap();
+    assert!(r.solver.rotation.as_ref().is_some_and(|rot| rot.has_frames()));
+    for _ in 0..5 {
+        r.solver.step(2e-3);
+    }
+    let still = (0..r.solver.m.n_cells()).map(|c| (0..3).map(|i| r.solver.u[i].cells[c].abs()).fold(0.0, f64::max)).fold(0.0, f64::max);
+    assert!(still < 1e-6, "{still}");
+    // the floor turns with the zone, as a stirrer's disc would
+    let (mut r, _) = free_surface_run(&box_case(rotor(60.0), json!({"type": "with_zone", "zone": "Rotor"})), "Tank", box_mesh()).unwrap();
+    let rot = r.solver.rotation.as_ref().expect("a rotating zone");
+    assert!(rot.has_frames());
+    assert_eq!(rot.zones.len(), 1);
+    assert_eq!(rot.rotors.len(), 1);
+    // the zone lies under the calm water at 0.07 m: no warning about the surface
+    assert!(rot.warnings.is_empty(), "{:?}", rot.warnings);
+    for _ in 0..5 {
+        assert!(r.solver.step(2e-3).max_speed.is_finite());
+    }
+    let notes = r.report_lines();
+    assert!(notes.iter().any(|n| n.starts_with("rotating zone Rotor at 60 rpm, frozen rotor")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.starts_with("rotating zone Rotor at 60 rpm: torque")), "{notes:?}");
+    assert!(r.name().ends_with("rotating zones: Rotor (frozen rotor (rotating frame))"), "{}", r.name());
+    // the floor swirls the water above it, which drags on the floor: torque against the turn,
+    // power into the water, all of it in the liquid
+    let cc = r.solver.m.mesh.cell_centres();
+    let c = (0..r.solver.m.n_cells()).find(|&c| (cc[c][0] - 0.13).abs() < 0.02 && (cc[c][1] - 0.075).abs() < 0.02 && cc[c][2] < 0.02).unwrap();
+    assert!(r.solver.u[1].cells[c] > 0.0, "{}", r.solver.u[1].cells[c]);
+    let load = &r.solver.rotor_loads()[0];
+    assert!(load.torque < 0.0 && load.power > 0.0 && load.torque_gas.abs() < 1e-9 * load.torque.abs(), "{load:?}");
+    assert!((load.wetted - 1.0).abs() < 1e-9);
+}

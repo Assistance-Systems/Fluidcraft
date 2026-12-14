@@ -1,0 +1,5 @@
+# Runs as `cargo test -p fluidcraft-fv --test simple lid_driven_cavity_matches_ghia_at_re_100`.
+# The test asserts the largest |u - u_Ghia| over Ghia's 15 interior points:
+#   < 0.01 on 64 x 64 quadrilaterals (measured 0.0046)
+#   < 0.01 on 48 x 48 polygons       (measured 0.0049)
+#   < 0.03 on 48 x 48 triangles      (measured 0.0199; pressure-gradient limitation, see fv-poiseuille)

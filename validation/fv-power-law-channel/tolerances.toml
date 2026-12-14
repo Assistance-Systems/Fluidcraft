@@ -1,0 +1,6 @@
+# Runs as `cargo test -p fluidcraft-fv --test non_newtonian power_law_channel`; the test asserts
+# (fv/tests/non_newtonian.rs), over the cells of the middle half of the channel:
+#   velocity within 1.5 % of the centreline speed of the exact profile (measured 0.92 % at
+#   n = 0.5, 0.47 % at n = 1.5, 8 x 16 cells)
+#   pressure gradient within 2 % of the exact one (measured +0.33 % and +0.24 %)
+#   no cell at a viscosity bound

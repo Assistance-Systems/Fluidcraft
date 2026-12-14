@@ -1,0 +1,5 @@
+[n50]
+wave_height_error = 0.10     # |H_measured / H − 1| over one λ in the working section (got −6.5 %)
+reflection = 0.05            # (Hmax − Hmin)/(Hmax + Hmin) over one λ (got 2.3 %)
+surface_rms = 0.06           # RMS of η − η_exact over the last 3 periods, by H (got 3.5 %)
+volume_balance = 1e-9        # mass error, zone volume booked (got 4e-14)

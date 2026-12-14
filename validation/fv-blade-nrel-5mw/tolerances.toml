@@ -1,0 +1,7 @@
+# Not run yet (README.md). Target once the reference is digitised: rotor power and thrust within
+# 10 % of the report's blade-element momentum values below rated (a CFD disk and BEM differ by
+# the induction model and the tip loss; code-to-code comparisons of the same rotor spread about
+# that much).
+[performance-target]
+power_rel_max = 0.10
+thrust_rel_max = 0.10

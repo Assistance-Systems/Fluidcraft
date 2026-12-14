@@ -1,0 +1,11 @@
+case,metric,value,lo,hi,source
+# A flat roof open to the whole sky takes alpha (E_bn sin(beta) + E_dh): the direct sun on a
+# horizontal surface and the isotropic sky's diffuse light, which it sees whole (Duffie &
+# Beckman 2013, Solar Engineering of Thermal Processes, 4th ed., sections 1.6 and 2.15-2.16).
+given_800_100_sun30_alpha06,roof_flux_W_m2,300.0,,,"exact: 0.6 (800 sin 30 deg + 100)"
+# ASHRAE Handbook-Fundamentals (2021), ch. 14, Climatic Design Information, the table of
+# Atlanta Hartsfield-Jackson Intl AP (WMO 722190): July, clear-sky irradiance at solar noon on
+# the 21st, for tau_b = 0.515 and tau_d = 2.065 (1 Btu/(h ft2) = 3.154591 W/m2). Printed to the
+# unit: lo and hi are the rounding.
+atlanta_2021_07_21_noon,beam_normal_Btu_h_ft2,248,247.5,248.5,"ASHRAE Handbook-Fundamentals (2021), ch. 14, Atlanta (WMO 722190), July: E_bn,noon"
+atlanta_2021_07_21_noon,diffuse_horizontal_Btu_h_ft2,53,52.5,53.5,"same: E_dh,noon"

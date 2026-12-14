@@ -1,0 +1,35 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "solar-heated-room"
+title = "Solar loads: a room heated by the sun through a window"
+
+[harness]
+solver = "fv"
+# skeleton: the measured room is still to be chosen and its data digitised (README); the quick
+# runs check the sunlit patch's geometry and the energy balance
+status = "not-validated"
+work_package = "PHYS solar loads"
+tests = "A room heated by the sun through a window: the patch of floor the window lights (exact geometry), the glazing's transmissivity and absorptivity, and the air's warming against the power the walls absorb (energy balance); planned: measured air and surface temperatures of a full-scale test room"
+doc = ""
+runner = "cargo-test"
+
+# Smoke tests only. A closed 2D room 3 m x 2.5 m (12 x 10 cells) with a window in its east wall
+# from 1 m up (transmissivity 0.8, absorptivity 0.1); the sun 30 deg up in the east, direct
+# normal 800 W/m2, diffuse horizontal 100 W/m2.
+[[harness.run]]
+grid = "room-2d-12x10-patch"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "solar"
+filter = "the_sun_through_a_window_lights_a_patch_of_the_floor"
+
+[[harness.run]]
+grid = "room-2d-12x10-warming"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "solar"
+filter = "the_sun_warms_a_closed_room_by_what_its_walls_absorb"
+
+[setup]
+quick = "2D room 3 m wide, 2.5 m high, adiabatic walls, window in the east wall from 1 m to the ceiling; sun 30 deg up in the east; E_bn = 800 W/m2, E_dh = 100 W/m2; air, laminar, buoyancy on"
+planned = "a full-scale test room with a south window under measured sun (README): its geometry, glazing, wall absorptivities and the measured direct normal and diffuse horizontal irradiance as the solar load's values given, hour by hour"
+measured = "the floor faces the direct sun reaches (Sunlit), their Solar heat flux; the room's heat content against the power the walls absorb; planned: air temperature at several heights and floor surface temperature against the measurements"

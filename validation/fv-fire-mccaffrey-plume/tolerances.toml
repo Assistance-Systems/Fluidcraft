@@ -1,0 +1,5 @@
+# Runs as `cargo test -p fluidcraft-fv --test fire smoke_rises_over_the_fire_and_gathers_under_the_ceiling`;
+# the smoke test asserts itself (the warmest gas outside the fire within 0.35 m of the fire's
+# axis, the ceiling row at least 3 K warmer than the floor row, a Janssens-Tran smoke layer
+# between floor and ceiling). No check against McCaffrey's plume yet: the 3D run does not exist
+# (README).

@@ -1,0 +1,473 @@
+//! Implicit finite-volume operators.
+//!
+//! Each returns an [`LduMatrix`] for one term, written so that terms can be summed into one
+//! equation `A φ = source`. Non-linear and higher-order parts are explicit ("deferred
+//! corrections") and use the cell gradient passed in; the outer iteration of the solver
+//! (or a few non-orthogonal correctors) brings them up to date.
+#![allow(clippy::needless_range_loop)]
+
+use crate::field::{Bc, ScalarField};
+use crate::matrix::LduMatrix;
+use crate::{FvMesh, V3};
+use fluidcraft_mesh::geom::{dot, scale, sub};
+use rayon::prelude::*;
+
+/// One face's share of a matrix: `[upper, lower, diag of owner, diag of neighbour, source of
+/// owner, source of neighbour]` (boundary faces use the owner entries only).
+type FaceTerm = [f64; 6];
+
+/// Faces per parallel task.
+const FACES: usize = 2048;
+
+/// Assemble a matrix from per-face terms: the faces in parallel, then every cell gathers its
+/// faces' shares (in parallel, no races), so the result does not depend on the thread count.
+fn assemble(m: &FvMesh, term: impl Fn(usize) -> FaceTerm + Sync + Send) -> LduMatrix {
+    let ni = m.n_internal();
+    let own = m.mesh.owner();
+    let terms: Vec<FaceTerm> = (0..m.mesh.n_faces()).into_par_iter().with_min_len(FACES).map(term).collect();
+    let mut a = LduMatrix::zeros(m);
+    a.upper.par_iter_mut().zip(a.lower.par_iter_mut()).enumerate().with_min_len(FACES).for_each(|(f, (u, l))| {
+        (*u, *l) = (terms[f][0], terms[f][1]);
+    });
+    a.diag.par_iter_mut().zip(a.source.par_iter_mut()).enumerate().with_min_len(FACES).for_each(|(c, (d, s))| {
+        for &f in m.mesh.cell_faces(c) {
+            let t = &terms[f];
+            if own[f] == c {
+                *d += t[2];
+                *s += t[4];
+            } else if f < ni {
+                *d += t[3];
+                *s += t[5];
+            }
+        }
+    });
+    a
+}
+
+/// The explicit non-orthogonal correction of a diffusive face flux. On a poor mesh
+/// ([`FvMesh::poor`]) it is limited to at most [`NON_ORTH_LIMIT`] times the orthogonal part
+/// (Jasak 1996): around a snapped wall and its prism layers (faces at 80°+) the unlimited
+/// correction, built from poor gradients, outgrows the implicit part and drives the outer
+/// iterations unstable. Limiting only the faces of the worst cells was not enough on the
+/// default sphere. Better meshes keep the full correction and second-order accuracy.
+///
+/// Written with `max` and `min` rather than `clamp`: in a diverging run the orthogonal part
+/// turns NaN, and `clamp` with a NaN bound panics before the solver's finiteness check can
+/// report the divergence.
+pub(crate) fn limited(correction: f64, orthogonal: f64, poor: bool) -> f64 {
+    if !poor {
+        return correction;
+    }
+    let cap = NON_ORTH_LIMIT * orthogonal.abs();
+    correction.max(-cap).min(cap)
+}
+
+/// Largest non-orthogonal correction relative to the orthogonal part of a face flux, on a
+/// poor mesh.
+pub const NON_ORTH_LIMIT: f64 = 1.0;
+/// Non-orthogonality (degrees) above which a face makes its cells rough and its mesh poor.
+pub const LIMIT_ABOVE_DEG: f64 = 70.0;
+
+/// Whether a face (owner-to-neighbour or owner-to-face-centre `d`, area vector `s`) is more
+/// than [`LIMIT_ABOVE_DEG`] off orthogonal.
+pub fn strongly_non_orthogonal(s: V3, d: V3) -> bool {
+    let ds = dot(d, s);
+    let c = LIMIT_ABOVE_DEG.to_radians().cos();
+    ds <= 0.0 || ds * ds < c * c * dot(d, d) * dot(s, s)
+}
+
+/// −∇·(Γ ∇φ), with Γ given per face.
+///
+/// The face gradient is split into an implicit part along the owner–neighbour line and an
+/// explicit non-orthogonal correction (the "over-relaxed" split, robust up to large
+/// non-orthogonality). Pass `grad = None` to drop the correction.
+pub fn laplacian(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option<&[V3]>) -> LduMatrix {
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    let sf = m.mesh.face_areas();
+    let ni = m.n_internal();
+    assemble(m, |f| {
+        let p = own[f];
+        let s = sf[f];
+        if f < ni {
+            let n = nb[f];
+            let d = m.delta[f];
+            let ds = dot(d, s);
+            let coef = gamma[f] * dot(s, s) / ds;
+            let mut corr = 0.0;
+            if let Some(g) = grad {
+                let k = sub(s, scale(d, dot(s, s) / ds));
+                let w = m.weight[f];
+                let gn = m.from_neighbour(f, g[n]);
+                let gf = [0, 1, 2].map(|i| w * g[p][i] + (1.0 - w) * gn[i]);
+                corr = limited(gamma[f] * dot(k, gf), coef * (phi.cells[n] - phi.cells[p]), m.poor);
+            }
+            return [-coef, -coef, coef, coef, corr, -corr];
+        }
+        match phi.bc_of(m, f) {
+            Bc::Fixed => {
+                let d = m.delta[f];
+                let ds = dot(d, s);
+                let coef = gamma[f] * dot(s, s) / ds;
+                let mut src = coef * phi.boundary[f - ni];
+                if let Some(g) = grad {
+                    let k = sub(s, scale(d, dot(s, s) / ds));
+                    src += limited(gamma[f] * dot(k, g[p]), coef * (phi.boundary[f - ni] - phi.cells[p]), m.poor);
+                }
+                [0.0, 0.0, coef, 0.0, src, 0.0]
+            }
+            Bc::Gradient(gn) => [0.0, 0.0, 0.0, 0.0, gamma[f] * gn * dot(s, s).sqrt(), 0.0],
+            Bc::ZeroGradient | Bc::Empty => [0.0; 6],
+        }
+    })
+}
+
+/// How convected face values are formed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Convection {
+    /// First order, bounded, very robust.
+    Upwind,
+    /// Second order: upwind value extrapolated with the upwind cell's gradient.
+    LinearUpwind,
+    /// Second order: linear interpolation. Unbounded on coarse meshes.
+    Central,
+    /// TVD blend of upwind and linear interpolation (OpenFOAM's limitedLinear 1): linear where
+    /// the field is smooth, upwind at extrema and steep changes. Keeps turbulence fields, which
+    /// change by orders of magnitude near walls, positive and smooth.
+    LimitedLinear,
+    /// Bounded central differencing for scale-resolving runs (LES): central differencing,
+    /// which does not damp resolved eddies, bounded by the convection boundedness criterion in
+    /// normalised-variable form (Gaskell & Lau 1988; Leonard 1991). With the normalised
+    /// upwind value φ̃_C = 1 − (φ_D − φ_C)/(2 d·∇φ_C) on an unstructured mesh (d from the upwind
+    /// to the downwind cell centre), the face value is central for β_m ≤ φ̃_C < 1, a blend
+    /// γ = φ̃_C/β_m of central and upwind for 0 < φ̃_C < β_m, and upwind outside 0 < φ̃_C < 1
+    /// (at local extrema): the Gamma scheme of Jasak, Weller & Gosman (1999), with
+    /// β_m = [`BOUNDED_CENTRAL_BETA`], their least diffusive value.
+    BoundedCentral,
+    /// The hybrid central/upwind scheme of detached-eddy simulation (Travin, Shur, Strelets &
+    /// Spalart 2000): per face a blend of central differencing and linear upwind with the upwind
+    /// weight σ that the turbulence model computes ([`convection_hybrid`]). Without a σ it is
+    /// [`Convection::BoundedCentral`].
+    Hybrid,
+}
+
+/// β_m of [`Convection::BoundedCentral`]: below this normalised upwind value the face value
+/// moves from central towards upwind (Jasak, Weller & Gosman 1999, "High resolution NVD
+/// differencing scheme for arbitrarily unstructured meshes", Int. J. Numer. Meth. Fluids 31,
+/// 431–449; B. P. Leonard, "The ULTIMATE conservative difference scheme applied to unsteady
+/// one-dimensional advection", Comput. Methods Appl. Mech. Eng. 88 (1991) 17–74;
+/// P. H. Gaskell & A. K. C. Lau, "Curvature-compensated convective transport: SMART, a new
+/// boundedness-preserving transport algorithm", Int. J. Numer. Meth. Fluids 8 (1988) 617–641).
+pub const BOUNDED_CENTRAL_BETA: f64 = 0.1;
+
+/// The weight of central differencing in [`Convection::BoundedCentral`] at a face, from the
+/// upwind cell's value `up`, the downwind one `dn`, and the upwind gradient projected on the
+/// vector between the two cell centres, `g_d` = d·∇φ_C. 1: central; 0: upwind.
+pub fn bounded_central_weight(up: f64, dn: f64, g_d: f64) -> f64 {
+    let jump = dn - up;
+    if jump.abs() <= 1e-300 {
+        return 1.0;
+    }
+    let den = 2.0 * g_d;
+    if den.abs() <= 1e-300 {
+        return 0.0;
+    }
+    let phi = 1.0 - jump / den;
+    if !(phi > 0.0 && phi < 1.0) {
+        0.0
+    } else if phi >= BOUNDED_CENTRAL_BETA {
+        1.0
+    } else {
+        phi / BOUNDED_CENTRAL_BETA
+    }
+}
+
+/// ∇·(F φ), with `flux` the volume flux S_f·u through each face (positive out of the owner).
+///
+/// The implicit part is always upwind, which keeps the matrix diagonally dominant; the
+/// higher-order schemes add their difference to upwind as an explicit correction.
+pub fn convection(m: &FvMesh, flux: &[f64], phi: &ScalarField, scheme: Convection, grad: Option<&[V3]>) -> LduMatrix {
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    let fc = m.mesh.face_centres();
+    let cc = m.mesh.cell_centres();
+    let ni = m.n_internal();
+    assemble(m, |f| {
+        let p = own[f];
+        let fl = flux[f];
+        if f >= ni {
+            return match phi.bc_of(m, f) {
+                Bc::Empty => [0.0; 6],
+                Bc::Fixed => [0.0, 0.0, 0.0, 0.0, -fl * phi.boundary[f - ni], 0.0],
+                _ => {
+                    if fl >= 0.0 {
+                        // Outflow: implicit in the owner value, corrected to the extrapolated boundary value.
+                        [0.0, 0.0, fl, 0.0, -fl * (phi.boundary[f - ni] - phi.cells[p]), 0.0]
+                    } else {
+                        [0.0, 0.0, 0.0, 0.0, -fl * phi.boundary[f - ni], 0.0]
+                    }
+                }
+            };
+        }
+        let n = nb[f];
+        let mut t = if fl >= 0.0 { [0.0, -fl, fl, 0.0, 0.0, 0.0] } else { [fl, 0.0, 0.0, -fl, 0.0, 0.0] };
+        let up = if fl >= 0.0 { p } else { n };
+        let corr = match scheme {
+            Convection::Upwind => 0.0,
+            Convection::LinearUpwind => match grad {
+                // (a periodic face seen from its neighbour lies across the period)
+                Some(g) if up == n && m.mesh.coupled_face(f).is_some() => dot(g[up], sub(m.mesh.face_centre_seen_by(f, up), cc[up])),
+                Some(g) => dot(g[up], sub(fc[f], cc[up])),
+                None => 0.0,
+            },
+            Convection::Central => {
+                let w = m.weight[f];
+                w * phi.cells[p] + (1.0 - w) * phi.cells[n] - phi.cells[up]
+            }
+            Convection::BoundedCentral | Convection::Hybrid => {
+                let w = m.weight[f];
+                let central = w * phi.cells[p] + (1.0 - w) * phi.cells[n] - phi.cells[up];
+                match grad {
+                    Some(g) => {
+                        let dn = if fl >= 0.0 { n } else { p };
+                        // (across a periodic face, the downwind centre as the upwind cell sees it)
+                        let d = if m.mesh.coupled_face(f).is_some() { m.delta_from(f, up) } else { sub(cc[dn], cc[up]) };
+                        bounded_central_weight(phi.cells[up], phi.cells[dn], dot(g[up], d)) * central
+                    }
+                    None => central,
+                }
+            }
+            Convection::LimitedLinear => match grad {
+                Some(g) => {
+                    let dn = if fl >= 0.0 { n } else { p };
+                    let jump = phi.cells[dn] - phi.cells[up];
+                    if jump.abs() <= 1e-300 {
+                        0.0
+                    } else {
+                        let d = if m.mesh.coupled_face(f).is_some() { m.delta_from(f, up) } else { sub(cc[dn], cc[up]) };
+                        let r = 2.0 * dot(g[up], d) / jump - 1.0;
+                        let psi = (2.0 * r).clamp(0.0, 1.0);
+                        let w = m.weight[f];
+                        psi * (w * phi.cells[p] + (1.0 - w) * phi.cells[n] - phi.cells[up])
+                    }
+                }
+                None => 0.0,
+            },
+        };
+        t[4] = -fl * corr;
+        t[5] = fl * corr;
+        t
+    })
+}
+
+/// ∇·(F φ) with the hybrid scheme of Travin et al. (2000) ([`Convection::Hybrid`]): at each
+/// internal face the explicit correction to upwind is (1 − σ_f) × that of
+/// [`Convection::BoundedCentral`] plus σ_f × that of [`Convection::LinearUpwind`], with σ_f the
+/// larger of the upwind weights `sigma` of the face's two cells. Boundary faces as in
+/// [`convection`].
+pub fn convection_hybrid(m: &FvMesh, flux: &[f64], phi: &ScalarField, grad: &[V3], sigma: &[f64]) -> LduMatrix {
+    // upwind, implicit, with the boundary faces; then the blended explicit corrections
+    let mut a = convection(m, flux, phi, Convection::Upwind, None);
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    let fc = m.mesh.face_centres();
+    let cc = m.mesh.cell_centres();
+    let ni = m.n_internal();
+    let mut src = vec![0.0; m.n_cells()];
+    for f in 0..ni {
+        let (p, n) = (own[f], nb[f]);
+        let fl = flux[f];
+        let (up, dn) = if fl >= 0.0 { (p, n) } else { (n, p) };
+        let w = m.weight[f];
+        // across a periodic face, the other cell and the face as the upwind cell sees them
+        let coupled = m.mesh.coupled_face(f).is_some();
+        let d = if coupled { m.delta_from(f, up) } else { sub(cc[dn], cc[up]) };
+        let face = if coupled && up == n { m.mesh.face_centre_seen_by(f, up) } else { fc[f] };
+        let c_corr = bounded_central_weight(phi.cells[up], phi.cells[dn], dot(grad[up], d)) * (w * phi.cells[p] + (1.0 - w) * phi.cells[n] - phi.cells[up]);
+        let u_corr = dot(grad[up], sub(face, cc[up]));
+        let s = sigma[p].max(sigma[n]).clamp(0.0, 1.0);
+        let corr = (1.0 - s) * c_corr + s * u_corr;
+        src[p] -= fl * corr;
+        src[n] += fl * corr;
+    }
+    for c in 0..m.n_cells() {
+        a.source[c] += src[c];
+    }
+    a
+}
+
+/// Add a volumetric source density `s` (per unit volume) to the right-hand side.
+pub fn add_source(m: &FvMesh, a: &mut LduMatrix, s: impl Fn(V3) -> f64) {
+    let cc = m.mesh.cell_centres();
+    let vol = m.mesh.cell_volumes();
+    for c in 0..m.n_cells() {
+        a.source[c] += s(cc[c]) * vol[c];
+    }
+}
+
+/// Face values of a uniform Γ.
+pub fn uniform_gamma(m: &FvMesh, g: f64) -> Vec<f64> {
+    vec![g; m.mesh.n_faces()]
+}
+
+/// Volume fluxes S_f·u of a velocity field given as a function of position.
+pub fn flux_of(m: &FvMesh, u: impl Fn(V3) -> V3) -> Vec<f64> {
+    let fc = m.mesh.face_centres();
+    let sf = m.mesh.face_areas();
+    (0..m.mesh.n_faces()).map(|f| dot(sf[f], u(fc[f]))).collect()
+}
+
+/// The face fluxes Γ ∇φ·S_f that [`laplacian`] uses, for the current φ. Positive out of the
+/// owner. Used to correct face fluxes after a pressure solve so that they match the pressure
+/// equation exactly.
+pub fn laplacian_flux(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option<&[V3]>) -> Vec<f64> {
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    let sf = m.mesh.face_areas();
+    let ni = m.n_internal();
+    (0..m.mesh.n_faces())
+        .into_par_iter()
+        .with_min_len(FACES)
+        .map(|f| {
+            let p = own[f];
+            let s = sf[f];
+            let d = m.delta[f];
+            let ds = dot(d, s);
+            let coef = gamma[f] * dot(s, s) / ds;
+            let k = sub(s, scale(d, dot(s, s) / ds));
+            if f < ni {
+                let n = nb[f];
+                let mut fl = coef * (phi.cells[n] - phi.cells[p]);
+                if let Some(g) = grad {
+                    let w = m.weight[f];
+                    let gn = m.from_neighbour(f, g[n]);
+                    let gf = [0, 1, 2].map(|i| w * g[p][i] + (1.0 - w) * gn[i]);
+                    fl += limited(gamma[f] * dot(k, gf), fl, m.poor);
+                }
+                fl
+            } else {
+                match phi.bc_of(m, f) {
+                    Bc::Fixed => {
+                        let mut fl = coef * (phi.boundary[f - ni] - phi.cells[p]);
+                        if let Some(g) = grad {
+                            fl += limited(gamma[f] * dot(k, g[p]), fl, m.poor);
+                        }
+                        fl
+                    }
+                    Bc::Gradient(gn) => gamma[f] * gn * dot(s, s).sqrt(),
+                    Bc::ZeroGradient | Bc::Empty => 0.0,
+                }
+            }
+        })
+        .collect()
+}
+
+/// Net outflow of a face flux from every cell: Σ_f ±F_f (the discrete divergence times volume).
+pub fn divergence(m: &FvMesh, flux: &[f64]) -> Vec<f64> {
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    let ni = m.n_internal();
+    let _ = nb;
+    (0..m.n_cells())
+        .into_par_iter()
+        .with_min_len(FACES)
+        .map(|c| {
+            let mut d = 0.0;
+            for &f in m.mesh.cell_faces(c) {
+                if own[f] == c {
+                    d += flux[f];
+                } else if f < ni {
+                    d -= flux[f];
+                }
+            }
+            d
+        })
+        .collect()
+}
+
+/// Interpolate a cell field to the faces linearly (boundary faces take the owner value).
+pub fn interpolate(m: &FvMesh, v: &[f64]) -> Vec<f64> {
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    (0..m.mesh.n_faces())
+        .into_par_iter()
+        .with_min_len(FACES)
+        .map(|f| {
+            if f < m.n_internal() {
+                m.weight[f] * v[own[f]] + (1.0 - m.weight[f]) * v[nb[f]]
+            } else {
+                v[own[f]]
+            }
+        })
+        .collect()
+}
+
+/// Time discretisation of ∂φ/∂t.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeScheme {
+    /// First order, implicit (backward) Euler.
+    Euler,
+    /// Second order, three-level backward differences (falls back to Euler on the first step,
+    /// while there is no second old level). Assumes a constant time step.
+    Bdf2,
+}
+
+/// Coefficients (c0, c1, c2) of ∂φ/∂t ≈ (c0 φ − c1 φ_old + c2 φ_oldold) / Δt for `scheme`,
+/// given whether two old levels are available.
+pub fn ddt_coefficients(scheme: TimeScheme, have_old_old: bool) -> (f64, f64, f64) {
+    match (scheme, have_old_old) {
+        (TimeScheme::Bdf2, true) => (1.5, 2.0, 0.5),
+        _ => (1.0, 1.0, 0.0),
+    }
+}
+
+/// Matrix of ∂/∂t ∫ φ dV on a moving mesh: like [`ddt`], with the old levels weighted by the
+/// old cell volumes (`None` = the current volumes). With the mesh flux of
+/// [`crate::simple::Simple::move_mesh`] this satisfies the space conservation law exactly.
+pub fn ddt_moving(m: &FvMesh, phi: &ScalarField, dt: f64, scheme: TimeScheme, coef: f64, vol_old: Option<&[f64]>, vol_old_old: Option<&[f64]>) -> LduMatrix {
+    let old = phi.old.as_ref().expect("ddt needs an old time level: call store_old first");
+    let (c0, c1, c2) = ddt_coefficients(scheme, phi.old_old.is_some());
+    let vol = m.mesh.cell_volumes();
+    let v1 = vol_old.unwrap_or(vol);
+    let v2 = vol_old_old.unwrap_or(v1);
+    let mut a = LduMatrix::zeros(m);
+    for c in 0..m.n_cells() {
+        a.diag[c] = c0 * coef * vol[c] / dt;
+        a.source[c] = c1 * coef * v1[c] / dt * old[c];
+        if let Some(oo) = &phi.old_old {
+            a.source[c] -= c2 * coef * v2[c] / dt * oo[c];
+        }
+    }
+    a
+}
+
+/// Matrix of ∫ ∂φ/∂t dV, using the old levels stored in `phi` ([`ScalarField::store_old`]).
+/// `coef` multiplies the term (density, or 1). Add it to the rest of the equation.
+pub fn ddt(m: &FvMesh, phi: &ScalarField, dt: f64, scheme: TimeScheme, coef: f64) -> LduMatrix {
+    let old = phi
+        .old
+        .as_ref()
+        .expect("ddt needs an old time level: call store_old first");
+    let (c0, c1, c2) = ddt_coefficients(scheme, phi.old_old.is_some());
+    let vol = m.mesh.cell_volumes();
+    let mut a = LduMatrix::zeros(m);
+    for c in 0..m.n_cells() {
+        let k = coef * vol[c] / dt;
+        a.diag[c] = c0 * k;
+        a.source[c] = c1 * k * old[c];
+        if let Some(oo) = &phi.old_old {
+            a.source[c] -= c2 * k * oo[c];
+        }
+    }
+    a
+}
+
+#[cfg(test)]
+mod tests {
+    use super::limited;
+
+    #[test]
+    fn the_non_orthogonal_limit_caps_and_survives_nan() {
+        assert_eq!(limited(5.0, 2.0, false), 5.0);
+        assert_eq!(limited(5.0, -2.0, true), 2.0);
+        assert_eq!(limited(-5.0, 2.0, true), -2.0);
+        assert_eq!(limited(0.5, 2.0, true), 0.5);
+        // a diverging run: NaN must pass through to the solver's finiteness check, not panic
+        assert!(limited(f64::NAN, f64::NAN, true).is_nan());
+        assert_eq!(limited(1.0, f64::NAN, true), 1.0);
+    }
+}

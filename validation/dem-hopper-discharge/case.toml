@@ -1,0 +1,56 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "dem-hopper-discharge"
+title = "Discharge of a flat-bottomed silo through its orifice against Beverloo's correlation (1961)"
+
+# The reference: Beverloo, Leniger & van de Velde (1961) measured the mass flow of granular
+# solids (seeds, sand) out of flat-bottomed containers through circular orifices and fitted
+# W = C rho_b sqrt(g) (D_o - k d)^(5/2) (see README.md). The quick run checks that a silo drains
+# through its orifice; the full run compares the rate with the correlation.
+[experiment]
+geometry = "flat-bottomed container with a circular orifice in the middle of its floor, filled well above the orifice"
+particles = "granular materials of particle diameter d and bulk density rho_b"
+compare = "mass flow rate W against orifice diameter D_o: the fitted C and k, and W against the correlation"
+
+[full]
+mesh = "a square silo of 0.4 x 0.4 x 0.55 m, its floor's orifice patches on cells of 5 mm"
+spheres = 55125
+diameter = "10 mm +-10 %"
+material = "soft glass: E = 1e7 Pa, nu = 0.25, rho = 2500, e = 0.9, mu = 0.3, mu_r = 0.01"
+orifices = "circles of 6, 8, 10 and 12 sphere diameters, opened after the bed has settled for 0.7 s"
+measure = "mass out from 0.4 to 1.4 s after opening; C and k fitted to the four rates"
+checks = "every rate and the fitted C and k inside 0.55 < C < 0.65, 1 < k < 2"
+
+# The quick run: a 2D silo (one sphere deep) of 80 x 120 mm with an orifice of 40 mm (8 sphere
+# diameters) in the middle of its floor; 120 spheres of 5 mm (2500 kg/m3) filled loosely into it
+# fall, pack and drain under gravity for 0.4 s; E = 1e7 Pa, nu = 0.25, e = 0.5, mu = 0.5,
+# mu_r = 0.05, dry.
+[quick]
+mesh = "2D, 8 x 12 cells over 0.08 x 0.12 m, 5 mm deep; the floor's middle 40 mm its own patch, Orifice"
+spheres = 120
+diameter = 0.005
+time = 0.4
+time_step = 0.01
+checks = "all 120 injected; spheres leave through the orifice only; more than 95 leave in 0.4 s (the rest stay in the dead zones beside the orifice); none lost by the tracking, none through a wall; spheres leave in every tenth of a second until the silo is nearly empty"
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "PART-03 DEM"
+tests = "DEM granular flow: a silo draining under gravity through an orifice (escape boundaries, sphere-wall contacts, dense flow); quick run: a 2D silo drains through its orifice only, without jamming; full run: the discharge rate of a 3D silo against Beverloo's correlation"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "2d-8x12"
+tier = "quick"
+package = "fluidcraft-particles"
+test = "dem"
+filter = "a_silo_drains_through_its_orifice"
+
+[[harness.run]]
+grid = "silo-40d"
+tier = "full"
+package = "fluidcraft-particles"
+test = "dem_silo"
+filter = "silo_discharge_follows_beverloo"
+ignored = true

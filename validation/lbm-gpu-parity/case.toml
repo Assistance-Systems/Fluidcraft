@@ -1,0 +1,37 @@
+id = "lbm-gpu-parity"
+title = "GPU backend against CPU"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "lbm"
+status = "verified"
+work_package = "VAL-01"
+tests = "The wgpu backend gives the CPU result to single-precision round-off"
+doc = "VALIDATION.md#5-gpu-backend"
+runner = "fluidcraft"
+
+[[harness.run]]
+grid = "cpu"
+tier = "quick"
+gpu = false
+args = ["validate", "cylinder", "--case", "1", "--n", "10"]
+
+[[harness.run]]
+grid = "gpu"
+tier = "quick"
+gpu = true
+args = ["validate", "cylinder", "--case", "1", "--n", "10"]
+
+# Runs offered in the Windows package (validation/lbm-gpu-parity/), see packaging/README.md.
+[[user]]
+label = "1 Start on CPU"
+args = ["validate", "cylinder", "--case", "1", "--n", "10"]
+minutes = 1
+expect = "C_D, C_L and delta_p; compare with the GPU run"
+
+[[user]]
+label = "2 Start on GPU"
+args = ["validate", "cylinder", "--case", "1", "--n", "10", "--gpu"]
+minutes = 1
+expect = "the CPU numbers to single-precision round-off (about 1e-6 relative)"

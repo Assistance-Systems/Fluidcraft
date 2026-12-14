@@ -1,0 +1,12 @@
+case,metric,value,lo,hi,source
+# Sea spray icing of a vessel: to be digitised from Kulyakhtin, A. & Tsarau, A. (2014), A
+# time-dependent model of marine icing with application of computational fluid dynamics, Cold
+# Regions Science and Technology 104-105, 33-44 (the ice on the vessel against time, with their
+# figure numbers and conditions), with the spray of Zakrzewski, W.P. (1987), Splashing a ship
+# with collision-generated spray, Cold Regions Science and Technology 14, 65-83, and the marine
+# icing model of Lozowski, E.P., Szilder, K. & Makkonen, L. (2000), Computer simulation of
+# marine ice accretion, Phil. Trans. R. Soc. Lond. A 358, 2811-2845. ISO 19906:2019 (Arctic
+# offshore structures) asks for the sea spray ice load in design. No values are entered until
+# they are read off the papers.
+# Quick run (fv/tests/film_heat.rs asserts its own checks; the harness reads no [[check]]):
+sea_water_35,freezing_point_depression_K,1.9223,1.9213,1.9233,"Fofonoff, N.P. & Millard, R.C. (1983), Algorithms for computation of fundamental properties of seawater, UNESCO Tech. Pap. Mar. Sci. 44: the freezing point at the sea surface, -0.0575 S + 1.710523e-3 S^1.5 - 2.154996e-4 S^2 C at S = 35 (the band is the test's tolerance of 1e-3 K)"

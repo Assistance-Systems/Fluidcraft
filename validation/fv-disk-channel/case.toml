@@ -1,0 +1,25 @@
+id = "fv-disk-channel"
+title = "Propeller disk filling a slip channel: exact pressure jump"
+
+# Physical set-up (fv/tests/actuator_disk.rs builds it through the case contract):
+[setup]
+geometry = "square channel 1 m long, 0.1 m × 0.1 m, slip walls; 40 × 2 × 2 hexahedra"
+flow = "water (ρ = 1000 kg/m³, μ = 1e-3 Pa·s) at 1 m/s from a velocity inlet; outlet at 0 Pa; laminar, steady"
+disk = "cylinder at x = 0.5 m with the channel's area (radius 0.1/√π m), 0.1 m thick (4 cells); thrust 5 N (C_T = 1), torque 0.05 N·m; uniform load"
+exact = "continuity keeps the plug flow (u = 1 m/s everywhere); the momentum balance gives a pressure jump T/A = 500 Pa across the disk, so −500 Pa upstream of it"
+
+[harness]
+solver = "fv"
+# an exact solution; status stays not-validated until the full write-up and grid family are in
+status = "not-validated"
+work_package = "VAL-DISK"
+tests = "Propeller disk (body-force propeller) as a momentum source: its thrust integrates to the input and takes the momentum balance's pressure jump"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "40x2x2"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "actuator_disk"
+filter = "a_propeller_disk_in_the_case_pushes_shows_and_reports"

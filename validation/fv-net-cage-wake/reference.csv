@@ -1,0 +1,6 @@
+case,metric,value,lo,hi,source
+# Measured speeds inside and behind a net cage (and its drag): still to be digitised. Candidate
+# source with open full text: Patursson (2008), Flow through and around fish farming nets, PhD
+# dissertation, University of New Hampshire (scholars.unh.edu/dissertation/434), which compares
+# the velocity reduction in a cage wake with tow-tank measurements. No open data set of a cage
+# wake was found; see README.md.

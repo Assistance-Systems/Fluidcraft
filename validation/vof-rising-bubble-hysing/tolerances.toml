@@ -1,0 +1,12 @@
+# The cargo-test runner: fv/tests/vof_surface_tension.rs asserts these itself
+# (a_bubble_of_hysing_s_first_test_case_rises, TC1 on 20 x 40 cells, 50 steps of 10 ms):
+#   the bubble's mean rise speed over the first 0.5 s between 0.05 and 0.3 m/s (measured
+#   0.104 m/s; the benchmark's bubble reaches about 0.24 m/s near t = 0.9 s);
+#   the bubble's area kept to 1e-3.
+# No [[check]] entries: the case has no full run and no transcribed reference yet (status
+# not-validated). Targets, our own choice, to assert once both exist:
+#   TC1 on h = 1/80: maximum rise velocity within 2 % and its time within 5 %, minimum
+#   circularity within 1 %, centre of mass at t = 3 s within 1 % of the benchmark;
+#   TC2 on h = 1/160: the same for the first rise-velocity maximum and the centre of mass;
+#   the thin trailing filaments of TC2 late in the run, where the benchmark's groups
+#   disagree, are not checked.

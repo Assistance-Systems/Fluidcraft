@@ -1,0 +1,24 @@
+id = "fv-radiation-slab"
+title = "Radiation through a gray slab: isothermal emission and radiative equilibrium (exact; Heaslet & Warming 1965)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-RAD-01"
+tests = "Gray absorbing medium in 1D: wall flux of an isothermal slab by discrete ordinates (S4, S8) against the exact σT⁴(1 − 2E₃(τ)); radiative equilibrium between a hot and a cold wall"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "n40"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "radiation"
+filter = "gray_slab_against_the_exact_solution"
+
+[setup]
+geometry = "slab 0 < x < L, L = 1 m, between two walls; infinite in y (symmetry planes) and z (2D, one cell)"
+medium = "gray, absorbing and emitting, not scattering, n = 1; κ L = τ = 0.1, 1, 2"
+isothermal = "gas at T = 1000 K, walls black at 0 K: measured q/(σT⁴) at a wall"
+equilibrium = "no conduction or flow: the gas takes 4σT⁴ = G; black walls at 1000 K and 500 K, τ = 1: measured Ψ = q/(σ(T₁⁴ − T₂⁴))"
+mesh = "40 cells across the slab"

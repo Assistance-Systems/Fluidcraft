@@ -1,0 +1,4 @@
+# Runs as `cargo test -p fluidcraft-fv --test combustion one_cell_is_a_perfectly_stirred_reactor`; the test asserts itself:
+# the cell's temperature within 0.5 % and its CH4 mass fraction within 5 % of the exact reactor solution, the elements that leave
+# within 1e-3 of those that come in (the gases' diffusion at the inlet face moves some 1e-4), and run notes with the heat release
+# and the fuel burned. No [[check]] yet (README).

@@ -1,0 +1,50 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "mooring-oc4-deepcwind-free-decay"
+title = "Mooring: OC4-DeepCwind semi-submersible, moored free decay"
+
+# Set-up (Robertson et al. 2014, NREL/TP-5000-60601): the OC4-DeepCwind semi-submersible in 200 m
+# of water on its three catenary chains, let go from an offset in surge, heave or pitch in calm
+# water; the periods and the decay of the motion against the reference (still to be digitised,
+# see reference.csv).
+[platform]                              # table 3-3
+mass = 1.3473e7                         # kg, with ballast
+cg_below_water = 13.46                  # m
+inertia = [6.827e9, 6.827e9, 1.226e10]  # kg m², roll, pitch, yaw about the CM
+geometry = "main column, three offset columns with base columns, pontoons and braces (section 3 of the report)"
+turbine = "the NREL 5-MW turbine and tower on top for the whole system: their mass and inertia are to be added from the report"
+
+[mooring]                               # table 5-1
+lines = 3
+angle_between_lines_deg = 120.0
+anchor_depth = 200.0                    # m below the still water
+fairlead_depth = 14.0                   # m below the still water
+anchor_radius = 837.6                   # m from the platform's centre line
+fairlead_radius = 40.868                # m from the platform's centre line
+length = 835.5                          # m, unstretched
+diameter = 0.0766                       # m
+mass_per_length = 113.35                # kg/m
+mass_in_water_per_length = 108.63       # kg/m
+ea = 7.536e8                            # N
+
+[sea]
+depth = 200.0                           # m (table 4-6)
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS mooring"
+tests = "A floating platform on three catenary chains: free-decay periods in surge, heave and pitch (CFD run to be set up; quick tier: the lines' surge period)"
+doc = ""
+runner = "cargo-test"
+
+# Not run as the benchmark yet. The quick tier holds the platform's mass on the three OC4 lines
+# alone, without water, and checks that its surge free decay has the period 2π √(m/K) of the
+# lines' stiffness (motion/tests/mooring.rs asserts it itself): the mooring as the run will use
+# it, not the benchmark's numbers.
+[[harness.run]]
+grid = "lines"
+tier = "quick"
+package = "fluidcraft-motion"
+test = "mooring"
+filter = "oc4_platform_swings_in_surge_with_the_period_of_its_lines"
+# Runs as `cargo test --release -p fluidcraft-motion --test mooring oc4_platform_swings_in_surge_with_the_period_of_its_lines`.

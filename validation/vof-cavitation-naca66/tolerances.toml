@@ -1,0 +1,5 @@
+# No checks yet: the case has no run of the foil and no digitised reference
+# (status not-validated). Targets, our own choice, to assert once both exist:
+#   C_p within 0.1 of the reference on the suction side outside the cavity's closure;
+#   cavity length within 15 % of the chord's share the reference shows;
+#   lift coefficient within 5 % of the reference.

@@ -1,0 +1,15 @@
+# Brief: peak pressure within 10 % on a three-grid family.
+[n60]
+max_relative_cp_max_error = 0.10
+max_eta_max_error = 0.10
+volume_change = 1e-9
+
+[n90]
+max_relative_cp_max_error = 0.10
+max_eta_max_error = 0.10
+volume_change = 1e-9
+
+[n120]
+max_relative_cp_max_error = 0.10
+max_eta_max_error = 0.10
+volume_change = 1e-9

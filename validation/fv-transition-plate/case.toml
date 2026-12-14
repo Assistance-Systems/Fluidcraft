@@ -1,0 +1,83 @@
+id = "fv-transition-plate"
+title = "k-ω SST with Menter's γ transition model on the ERCOFTAC T3A and T3A− flat plates"
+
+# Physical set-up. The test fv/tests/transition.rs builds the mesh and the case and asserts its
+# checks itself against reference.csv (a few cited ERCOFTAC values) and flat-plate
+# correlations. The inflow follows the AIAA
+# transition modeling workshop (2022): the free stream is set at an inlet ahead of the plate,
+# with a symmetry plane between, and decays on its way to the leading edge.
+[flow]
+model = "k-ω SST (Menter et al. 2003) with the one-equation γ transition model (Menter, Smirnov, Liu & Avancha 2015), low-y+ wall treatment"
+convection_k_omega_gamma = "limitedLinear (TVD)"
+alpha_u = 0.7
+alpha_p = 0.3
+residual_tolerance = 1.0e-7
+max_iterations = 4000
+
+[[case]]
+name = "T3A"
+velocity = 5.4
+nu = 1.5e-5
+inlet_turbulence_intensity = 0.035
+inlet_eddy_viscosity_ratio = 11.9
+inlet_ahead_of_leading_edge = 0.04
+leading_edge_tu_measured = 0.0304   # at x = 0.045 m
+
+[[case]]
+name = "T3A-"
+velocity = 19.8
+reynolds_per_metre = 1.328e6
+inlet_turbulence_intensity = 0.01
+inlet_eddy_viscosity_ratio = 9.0
+inlet_ahead_of_leading_edge = 0.15
+leading_edge_tu_measured = 0.00874  # at x = 0.095 m
+
+[geometry]
+plate_length = 2.0
+domain_height = 0.5
+top = "symmetry"
+ahead_of_plate = "symmetry"
+outlet = "fixed pressure"
+first_cell = 1.5e-5                 # y+ below 0.5 on the turbulent part of both plates
+
+# The test mesh: 10 columns ahead of the plate; along it 1 mm at the leading edge growing by
+# 1.1 up to Re_x 20 000 wide (5.6 cm on T3A, 1.5 cm on T3A-), then even; 60 rows to 0.5 m.
+# T3_MESH=nx_up,nx,ny gives nx columns growing geometrically from 1 mm instead (refinement
+# study in VALIDATION.md), T3_ROWS=ny other rows.
+[[run]]
+name = "test"
+columns_t3a = 69
+columns_t3a_minus = 152
+rows = 60
+leading_edge_column = 1.0e-3
+column_growth = 1.1
+widest_column_re_x = 2.0e4
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-03"
+tests = "Laminar-turbulent transition with the γ model: where the boundary layer turns turbulent under free-stream turbulence, the measured start and end on the ERCOFTAC T3 plates (cited values), laminar and turbulent skin friction against flat-plate correlations"
+doc = "VALIDATION.md#k-ω-sst-with-γ-transition-ercoftac-t3a-and-t3a-flat-plates"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "laminar"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "transition"
+filter = "the_laminar_plate_follows_blasius"
+
+[[harness.run]]
+grid = "t3a"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "transition"
+filter = "t3a_turns_turbulent_on_the_plate"
+
+[[harness.run]]
+grid = "t3a-minus"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "transition"
+filter = "t3a_minus_turns_turbulent_on_the_plate"

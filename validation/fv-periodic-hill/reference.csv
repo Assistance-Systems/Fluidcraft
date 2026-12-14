@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# No values typed in yet. To compare with (README.md, Reference): the separation and the
+# reattachment point on the lower wall (x/h), the skin friction along the lower wall, and the
+# profiles of mean u, v and the Reynolds stresses at the stations of the ERCOFTAC data
+# (x/h = 0.05 to 8), from the LES of Breuer, Peller, Rapp & Manhart (2009), Computers & Fluids
+# 38(2), 433-457, as given in the ERCOFTAC Knowledge Base, UFR 3-30 (2D periodic hill flow).
+# Type each value from the paper's tables or the database's files with its table/file name;
+# read the database's terms first (validation/references.md).

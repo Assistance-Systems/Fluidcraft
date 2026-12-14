@@ -1,0 +1,38 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-stirred-tank-rushton"
+title = "Baffled stirred tank with a Rushton turbine (Wu and Patterson 1989)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-MRF"
+tests = "Frozen-rotor zone and sliding mesh around a Rushton turbine in a baffled tank: the impeller stream's mean velocities and turbulence, and the power number; the quick tier checks the rotating frame and the sliding mesh on circular Couette flow"
+doc = ""
+runner = "cargo-test"
+
+# Not set up yet: the tank runs. Meanwhile the quick tier runs the rotating-frame check the
+# tank builds on.
+[[harness.run]]
+grid = "couette-frame-32x8"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "rotating"
+filter = "a_rotating_frame_around_the_cylinder_gives_the_same_flow"
+
+# and the sliding mesh, set up from a case, that the sliding-mesh variant builds on
+[[harness.run]]
+grid = "couette-sliding-4x96-4x80"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "sliding_case"
+filter = "couette_flow_stays_exact_while_the_rotor_zone_slides_and_its_torque_is_reported"
+
+[setup]
+geometry = "flat-bottomed cylindrical tank with four baffles, a six-blade Rushton (disk) turbine on a central shaft; dimensions, liquid height, clearance and speed as in Wu & Patterson (1989)"
+fluid = "water"
+zones = "rotating zone (frozen rotor): a cylinder about the shaft around the turbine, its surface in the gap between blade tips and baffles; blades, disk and the shaft inside it turn with the zone"
+walls = "tank, bottom and baffles at rest; the shaft outside the zone turns on its own (wall motion 'rotating' at the impeller's rate); free surface as a slip wall or symmetry plane"
+turbulence = "k-ω SST (or realizable k-ε), wall functions"
+reports = "torque on the turbine (power number Np = P / (ρ N³ D⁵)); radial profiles of mean radial and tangential velocity and of k across the impeller stream"
+mixing_plane = "variant (sensitivity study): the turbine's surroundings meshed apart; the zone's cylinder between blade tips and baffles a mixing plane (axial bands, turbine side upstream, set by hand: a closed tank has no inlet), its end discs mixing planes with the tank side upstream; frozen rotor, steady; area averaging where bands turn back"
+sliding = "variant: the turbine's surroundings meshed apart (imported mesh), joined to the tank by a mesh interface on the zone's cylinder and end discs; rotor motion 'sliding_mesh', transient, automatic time step (1 degree per step); started from the converged frozen-rotor run (run.resume), at least 5 revolutions, then averages over whole revolutions"

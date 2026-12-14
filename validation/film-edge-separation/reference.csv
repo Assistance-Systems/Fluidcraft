@@ -1,0 +1,10 @@
+case,metric,value,lo,hi,source
+# Separation of a shear-driven film at a sharp edge: to be digitised from Friedrich, M.A., Lan, H.,
+# Wegener, J.L., Drallmeier, J.A. and Armaly, B.F. (2008), A separation criterion with
+# experimental validation for shear-driven films in separated flows, Journal of Fluids
+# Engineering 130(5), 051301 (the separated share of the film's mass against the force ratio,
+# and the onset of separation, with the paper's figure numbers and test conditions). No values
+# are entered until they are read off the paper.
+# The quick run is `cargo test -p fluidcraft-fv --test film
+# a_film_runs_round_a_sharp_edge_without_separating`, which asserts its own checks
+# (fv/tests/film.rs). The harness reads no [[check]] here.

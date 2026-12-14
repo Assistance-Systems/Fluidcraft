@@ -1,0 +1,31 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-porous-channel"
+title = "Darcy and Forchheimer pressure drop of a porous zone in a slip channel (exact)"
+
+# Physical set-up (fv/tests/porous.rs builds it): plug flow of water through a porous zone that
+# fills the cross-section of a slip channel. Exact: dp = (mu/K u + 1/2 rho C2 u^2) L.
+[setup]
+channel_m = [1.0, 0.1]        # length along x, height (2D, 0.1 m deep)
+zone_x_m = [0.25, 0.75]       # the porous zone, L = 0.5 m
+cells = [40, 2]
+speed_m_s = 1.0
+density = 1000.0
+viscosity_pa_s = 1.0e-3
+viscous_resistance = 2.0e4    # 1/K, 1/m^2
+inertial_resistance = 0.04    # C2, 1/m
+boundaries = "velocity inlet (x-), pressure outlet (x+), slip walls"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-POROUS"
+tests = "Porous zone (Darcy-Forchheimer momentum source): pressure drop and force against the exact plug-flow values"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "n40"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "porous"
+filter = "a_porous_zone_from_the_case_takes_its_pressure_drop"

@@ -1,0 +1,9 @@
+case,metric,value,lo,hi,source
+# OC4-DeepCwind semi-submersible, moored free decay. To be digitised: the free-decay periods (and
+# the decay per cycle) in surge, heave and pitch from the DeepCwind 1/50-scale tank tests (Coulling,
+# Goupee, Robertson, Jonkman & Dagher 2013, J. Renewable Sustainable Energy 5, 023116,
+# doi:10.1063/1.4796197) or from the OC4 Phase II code comparison, with the set-up each belongs to
+# (platform alone or with the turbine and tower). The definition report (Robertson et al. 2014,
+# NREL/TP-5000-60601) gives no table of periods; its section 6 names the whole system's
+# platform-pitch natural frequency, 0.037 Hz, which includes the turbine and tower.
+# No row is entered until a value is read off a source that matches the run's set-up.

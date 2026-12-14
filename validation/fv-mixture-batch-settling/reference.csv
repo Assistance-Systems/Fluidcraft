@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# Exact (analytic), not measured. Kynch's (1952) theory of batch sedimentation with the
+# Richardson & Zaki (1954) hindered settling law u = u_t (1 - alpha)^n: the top of a uniform
+# suspension of fraction alpha_0 is a shock that falls at u_t (1 - alpha_0)^n into clear liquid,
+# until it meets the sediment rising from the floor. Dimensionless values of the quick run
+# (alpha_0 = 0.1, Stokes regime); u_t itself follows from the drag law and the fluid properties.
+column,richardson_zaki_exponent,4.65,,,"Richardson & Zaki (1954), Trans. Instn Chem. Engrs 32, 35-53: n = 4.65 for Re_t < 0.2 in a wide vessel (d/D -> 0)"
+column,interface_speed_over_terminal,0.61267,,,"Kynch (1952), Trans. Faraday Soc. 48, 166-176, with n = 4.65 and alpha_0 = 0.1: (1 - 0.1)^4.65 = 0.61267 (computed)"

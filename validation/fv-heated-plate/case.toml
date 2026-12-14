@@ -1,0 +1,32 @@
+id = "fv-heated-plate"
+title = "Turbulent heat transfer from an isothermal flat plate (Kays & Crawford, Reynolds' analogy)"
+
+[harness]
+solver = "fv"
+status = "validated"
+work_package = "VAL-HEAT-02"
+tests = "Energy equation with k-ω SST: turbulent heat flux through a resolved sublayer and through the thermal wall function (Kader 1981)"
+doc = "VALIDATION.md#heat-turbulent-flat-plate-kays--crawford"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "resolved-wall"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "heat_plate"
+filter = "heated_plate_resolved_wall"
+
+[[harness.run]]
+grid = "wall-functions"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "heat_plate"
+filter = "heated_plate_wall_functions"
+
+[setup]
+geometry = "NASA TMR zero-pressure-gradient flat plate layout, 2D (one cell thick): 1/3 ahead of the plate (symmetry), plate x = 0 to 2, height 1"
+flow = "U = 1, Re = 5e6 per unit length, k-ω SST with TMR's free stream"
+heat = "plate at T = 1, inflow T = 0, Pr = 0.71, Pr_t = 0.85"
+mesh_resolved = "16 + 60 x 80 cells, first cell y+ ≈ 1, low-y+ wall treatment"
+mesh_wall_functions = "16 + 60 x 30 cells, first cell y+ ≈ 40, all-y+ wall treatment (Kader 1981 thermal wall law)"
+solver = "steady SIMPLEC, 5000 iterations, α_T = 0.9, limitedLinear (TVD) for temperature"

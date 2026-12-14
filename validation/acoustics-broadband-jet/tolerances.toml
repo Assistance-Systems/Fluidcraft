@@ -1,0 +1,4 @@
+# Acceptance criteria: none yet (skeleton). The quick run is a smoke test that asserts its own
+# checks (fv/tests/broadband_noise.rs). Planned (README): the dB increase from set point 3 to 7
+# within 3 dB of the measured one; the total acoustic power within the usual 5-10 dB spread of
+# RANS source estimates, reported only.

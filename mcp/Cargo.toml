@@ -1,0 +1,23 @@
+[package]
+name = "fluidcraft-mcp"
+description = "FluidCraft MCP server: lets AI agents set up, run and read FluidCraft simulations"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "fluidcraft-mcp"
+path = "src/main.rs"
+
+[dependencies]
+fluidcraft-api = { path = "../api" }
+rmcp = { version = "3.12.0", features = ["server", "transport-io", "macros"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std", "sync", "time"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+schemars = "1.2.3"
+base64 = "0.22"
+
+[dev-dependencies]
+fluidcraft = { path = ".." }

@@ -1,0 +1,7 @@
+# Asserted by fv/tests/euler.rs (sod_shock_tube_matches_the_exact_solution), t = 0.2, 200 cells:
+#   L1 error of density against the exact solution < 0.008 for HLLC, HLLE and Rusanov with the
+#   Venkatakrishnan limiter, and for HLLC with Barth-Jespersen
+#   (measured 0.0034, 0.0035, 0.0043; Barth-Jespersen 0.0028)
+#   mean pressure of the star region (x 0.62-0.80) within 1 % of p* (measured +0.01 % or better)
+#   second order below 0.7 x the first-order error (first order 0.0141)
+#   400 cells below 0.75 x the 200-cell error (measured 0.0018 vs 0.0034)

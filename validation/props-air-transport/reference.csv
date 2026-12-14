@@ -1,0 +1,11 @@
+case,metric,value,lo,hi,source
+# Lemmon, E. W. & Jacobsen, R. T. (2004), Viscosity and thermal conductivity equations for nitrogen, oxygen, argon, and air,
+# Int. J. Thermophys. 25, 21-69, Table V (check values for computer verification; air). Viscosity in uPa s, conductivity in
+# mW/(m K); the metric names give T (K) and the molar density (mol/dm3). Copied from the published table.
+*,viscosity_100K_0mol,7.09559,,,"Lemmon & Jacobsen (2004), Int. J. Thermophys. 25, 21-69, Table V"
+*,viscosity_300K_0mol,18.5230,,,"Lemmon & Jacobsen (2004), Int. J. Thermophys. 25, 21-69, Table V"
+*,viscosity_100K_28mol,107.923,,,"Lemmon & Jacobsen (2004), Int. J. Thermophys. 25, 21-69, Table V"
+*,viscosity_200K_10mol,21.1392,,,"Lemmon & Jacobsen (2004), Int. J. Thermophys. 25, 21-69, Table V"
+*,viscosity_300K_5mol,21.3241,,,"Lemmon & Jacobsen (2004), Int. J. Thermophys. 25, 21-69, Table V"
+*,conductivity_100K_0mol,9.35902,,,"Lemmon & Jacobsen (2004), Int. J. Thermophys. 25, 21-69, Table V"
+*,conductivity_300K_0mol,26.3529,,,"Lemmon & Jacobsen (2004), Int. J. Thermophys. 25, 21-69, Table V"

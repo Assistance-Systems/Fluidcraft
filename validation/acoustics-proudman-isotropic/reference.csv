@@ -1,0 +1,17 @@
+case,metric,value,lo,hi,source
+# Exact values of Proudman's formula in the form of the ANSYS FLUENT 12.0 Theory Guide (2009),
+# section 14.2.2: P_A = alpha_eps rho0 eps M_t^5, M_t = sqrt(2k)/a0, alpha_eps = 0.1 (Sarkar &
+# Hussaini 1993, ICASE Report 93-74), L = 10 log10(P_A/1e-12 W/m3); rho0 = 1.2 kg/m3,
+# a0 = 340 m/s. k in m2/s2 and eps in m2/s3 in the case name. The compressibility correction
+# multiplies by 1 + M_t^2 (FluidCraft's reading, see README).
+k6_eps50,turbulent_mach,0.01018853416,,,"exact: sqrt(12)/340"
+k6_eps50,acoustic_power_W_m3,6.587335458e-10,,,"exact: Proudman (1952) with alpha_eps = 0.1 (Sarkar & Hussaini 1993)"
+k6_eps50,acoustic_power_level_dB,28.187098,,,"exact: 10 log10(P_A/1e-12)"
+k1_eps1,acoustic_power_W_m3,1.494038022e-13,,,"exact (below the reference: FluidCraft shows 0 dB)"
+k100_eps1000,turbulent_mach,0.04159451654,,,"exact: sqrt(200)/340"
+k100_eps1000,acoustic_power_W_m3,1.494038022e-05,,,"exact"
+k100_eps1000,acoustic_power_level_dB,71.743616,,,"exact"
+k100_eps1000_compressible,acoustic_power_W_m3,1.496622863e-05,,,"exact: times 1 + M_t^2 (dilatational dissipation, Sarkar et al. 1991, alpha_1 = 1)"
+k100_eps1000_compressible,acoustic_power_level_dB,71.751124,,,"exact"
+k1000_eps1e5,acoustic_power_W_m3,0.472456306,,,"exact (M_t = 0.13)"
+k1000_eps1e5,acoustic_power_level_dB,116.743616,,,"exact"

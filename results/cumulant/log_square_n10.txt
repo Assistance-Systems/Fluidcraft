@@ -1,0 +1,28 @@
+   square n=10: settling   8 %  C_D = 2.777
+   square n=10: settling  17 %  C_D = 0.544
+   square n=10: settling  25 %  C_D = 1.385
+   square n=10: settling  33 %  C_D = 1.428
+   square n=10: settling  42 %  C_D = 0.946
+   square n=10: settling  50 %  C_D = 0.922
+   square n=10: settling  58 %  C_D = 1.026
+   square n=10: settling  67 %  C_D = 0.946
+   square n=10: settling  75 %  C_D = 0.793
+   square n=10: settling  83 %  C_D = 0.884
+   square n=10: settling  92 %  C_D = 0.943
+   square n=10: settling 100 %  C_D = 1.076
+   square n=10: averaging   0 %  mean C_D = 1.363
+   square n=10: averaging  10 %  mean C_D = 1.656
+   square n=10: averaging  20 %  mean C_D = 1.711
+   square n=10: averaging  30 %  mean C_D = 1.764
+   square n=10: averaging  40 %  mean C_D = 1.798
+   square n=10: averaging  50 %  mean C_D = 1.831
+   square n=10: averaging  60 %  mean C_D = 1.838
+   square n=10: averaging  70 %  mean C_D = 1.847
+   square n=10: averaging  80 %  mean C_D = 1.857
+   square n=10: averaging  90 %  mean C_D = 1.861
+── square_cylinder (CPU)  [cells_per_D=10, Re=22000, span_D=4, smagorinsky=0.12, u_lattice=0.05, tau=0.500068187713623]
+   C_D_mean           1.869591   ref   2.100000  (-10.97 %, outside reference band [2, 2.2])
+   Strouhal           0.159760   ref   0.133000  (+20.12 %, outside reference band [0.129, 0.137])
+   C_L_rms            1.079902
+   C_D_rms            0.245416
+   1120000 cells × 32000 steps in 2208.4 s  (16.2 MLUPS)

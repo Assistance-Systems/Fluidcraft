@@ -1,0 +1,4 @@
+case,metric,value,lo,hi,source
+# Luikov, A.V. (1974), "Conjugate convective heat transfer problems", Int. J. Heat Mass Transfer 17(2), 257-265, doi:10.1016/0017-9310(74)90087-8.
+# Interface temperature and local Nusselt number along the plate for several values of the conjugation parameter:
+# still to be digitised from the paper's figures (record the figure number and the tool with each value).

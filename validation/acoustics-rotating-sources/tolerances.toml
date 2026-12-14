@@ -1,0 +1,8 @@
+# Runs as `cargo test --release -p fluidcraft-acoustics --test exact rotating_sources_are_heard_through_fixed_and_turning_surfaces`.
+# The test asserts, at each of the three receivers, the largest difference between the computed
+# and the exact pressure through time over the largest exact pressure:
+#   rotating monopole, fixed sphere    < 0.5 %   (measured 2026-12-04: 0.10 %, 0.08 %, 0.06 %)
+#   rotating dipole, fixed sphere      < 0.5 %   (measured 2026-12-04: 0.10 %, 0.10 %, 0.09 %)
+#   rotating monopole, turning sphere  < 0.5 %   (measured 2026-12-04: 0.03 %, 0.03 %, 0.02 %)
+# 0.5 % is five times the largest error measured; a wrong Doppler factor or a missing
+# acceleration term gives errors of tens of per cent.

@@ -1,0 +1,9 @@
+case,metric,value,lo,hi,source
+# Ice accretion on a cylinder: to be digitised from Makkonen, L. (1984), Modeling of ice
+# accretion on wires, Journal of Climate and Applied Meteorology 23, 929-938 (measured and
+# modelled ice loads on wires against time, with the paper's wind speeds, air temperatures,
+# liquid water contents and droplet sizes and its figure numbers), and set against ISO
+# 12494:2017, Atmospheric icing of structures (ice classes and densities of rime and glaze).
+# No values are entered until they are read off the paper and the standard.
+# The quick run is `cargo test -p fluidcraft-fv --test film_icing steady_icing_in_a_cold_channel`,
+# which asserts its own checks; the harness reads no [[check]] here.

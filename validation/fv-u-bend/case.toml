@@ -1,0 +1,42 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-u-bend"
+title = "Two-dimensional U-duct: a 180° bend with the flow separating behind its inner wall"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-CURV"
+tests = "The curvature correction of k-ω SST and Spalart–Allmaras on curved streamlines: turbulence damped along the convex inner wall and raised along the concave outer wall of a sharp bend, and the separation behind it"
+doc = "docs/models/curvature-correction.md"
+runner = "cargo-test"
+
+# The quick tier stands in with curved streamlines whose answer is known: circular Couette
+# flow. First the discrete factor against its closed form (256 × 12 cells), seen from a frame
+# at rest and from one that turns; then turbulent Taylor–Couette flow on 32 × 8 cells, where
+# the correction raises the eddy viscosity when the inner cylinder turns (angular momentum
+# falling outwards, as along a concave wall) and damps it when the outer one turns (rising
+# outwards, as along a convex wall), for SST and Spalart–Allmaras.
+[[harness.run]]
+grid = "couette-exact-256x12"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "curvature"
+filter = "couette_flow_has_the_factor_of_the_exact_solution_in_any_frame"
+
+[[harness.run]]
+grid = "taylor-couette-32x8"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "curvature"
+filter = "turning_the_inner_cylinder_stirs_turbulence_up_and_turning_the_outer_one_damps_it"
+
+[setup]
+geometry = "the two-dimensional U-duct of Monson, Seegmiller & McConnaughey (1990): a straight channel, a 180° bend and a straight channel back; dimensions from the paper when the case is built"
+parameters = "the experiment's Reynolds number (high, fully turbulent) and inflow boundary layers, from the paper"
+walls = "no-slip, smooth; inlet profile developed upstream (or a long straight inflow channel)"
+mesh = "wall-resolved (y+ ≈ 1) on the inner and outer walls of the bend, refinement by 1.4 in each direction (three grids)"
+models = "k-ω SST and Spalart–Allmaras, with and without the curvature correction"
+# Targets once the case runs on its own (not yet asserted):
+#   wall pressure coefficient along the inner and the outer wall
+#   skin friction along the inner wall, and where the flow separates and reattaches after the bend
+#   velocity profiles across the duct in the bend and downstream of it

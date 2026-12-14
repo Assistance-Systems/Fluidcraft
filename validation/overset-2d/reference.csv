@@ -1,0 +1,7 @@
+case,mesh,metric,reference,fluidcraft
+poisson-mms,40/80/160,L2 error,0 (exact),1.04e-4/2.60e-5/6.5e-6 (order 2.00)
+poiseuille-patch,64x32,L2 u error,4.23e-4 (single mesh),4.81e-4
+dfg-2d1,h=0.01 n_theta=96 (9884 cells),C_D,5.5795,5.5491
+dfg-2d1,h=0.005 n_theta=160 (38800 cells),C_D,5.5795,5.5645
+dfg-2d1,h=0.005 n_theta=160 (38800 cells),C_L,0.0106,0.0101
+dfg-2d1,h=0.005 n_theta=160 (38800 cells),delta_p,0.1174,0.1172

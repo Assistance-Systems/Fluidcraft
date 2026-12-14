@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# Barlow, R. S. & Frank, J. H. (1998), Effects of turbulence on species mass fractions in methane/air jet flames, Proc. Combust. Inst. 27,
+# 1087-1095; data of the TNF Workshop (International Workshop on Measurement and Computation of Turbulent Nonpremixed Flames), Sandia/TUD
+# piloted CH4/air jet flames, flame D: https://tnfworkshop.org (data archives, piloted jet flames).
+# Still to be transcribed: the Favre-averaged mixture fraction, temperature and Y of CH4, O2, CO2, H2O, CO (and their rms) along the axis
+# (x/D = 5 to 80) and at the radial stations x/D = 1, 2, 3, 7.5, 15, 30, 45, 60, 75, from the archive's data files, with the file name
+# and version of each value. No values until then.

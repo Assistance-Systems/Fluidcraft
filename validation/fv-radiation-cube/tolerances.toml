@@ -1,0 +1,7 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test radiation cubic_enclosure_of_hot_gas`;
+# the test asserts itself (fv/tests/radiation.rs), for P-1, S4 and S8 on 7³ cells:
+#   the six walls take the same mean flux, and their centres the same flux, to 1e-9;
+#   what the walls take equals what the gas emits net (−∫ κ (G − 4σT⁴) dV) to 1e-5;
+#   0.4 < q/σT⁴ at a wall's centre < 0.78062 (the isothermal slab at τ = 1, which bounds it).
+# The benchmark's centreline profile is still to be digitised (reference.csv); then this case
+# gets a refinement study and a tolerance on it.

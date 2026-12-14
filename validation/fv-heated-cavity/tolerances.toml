@@ -1,0 +1,7 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test scalar heated_cavity`; the test asserts
+# itself (fv/tests/scalar.rs, set-up in fv/tests/common/cavity.rs):
+#   Ra 1e3, 32² hexahedra:   |Nu − ref| < 1 %,   u_max, v_max < 1 %    (measured 0.16 %, 0.83 %, 0.73 %)
+#   Ra 1e4, 40² hexahedra:   |Nu − ref| < 1 %,   u_max, v_max < 1.5 %  (measured 0.68 %, 0.40 %, 0.61 %)
+#   Ra 1e4, 64² polyhedra:   |Nu − ref| < 1.5 %, u_max, v_max < 2 %    (measured 0.97 %, 1.07 %, 0.83 %)
+#   Ra 1e5, 64² clustered:   |Nu − ref| < 1.5 %, u_max, v_max < 2 %    (measured 0.18 %, 0.37 %, 0.17 %)
+# de Vahl Davis quotes his benchmark to about 0.1 % (Nu) and 0.2 % (velocities).

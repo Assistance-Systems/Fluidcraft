@@ -1,0 +1,5 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test mixture batch_settling_follows_kynch_and_conserves_the_sand`;
+# the test asserts itself (README, Tolerances): the top of the suspension within 1.5 cells of
+# Kynch's exact height, the solids conserved to 1e-12 at every step, 0 <= fraction <= packing
+# limit + 1e-3, the slip inside the suspension within 2 % of u_t (1 - alpha_0)^(n - 1).
+# No [[check]]: the harness has no metrics to read from a cargo-test run.

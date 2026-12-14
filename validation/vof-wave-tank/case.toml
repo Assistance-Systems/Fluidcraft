@@ -1,0 +1,35 @@
+id = "vof-wave-tank"
+name = "Numerical wave tank: Stokes 5th-order regular waves made and absorbed by forcing zones"
+solver = "fv"
+model = "vof"
+# 2D tank: 1 λ generation zone (wave boundary + forcing towards the wave), 2 λ working
+# section, 1.5 λ absorbing zone (forcing towards calm water) in front of a slip wall.
+wave_height = 0.04
+wave_period = 1.0
+depth = 0.5
+wave_length = 1.518
+theory = "stokes5"
+cells_per_wave_length = 50
+cells_per_wave_height = 8
+zone_strength = "2 omega"
+max_courant = 0.5
+max_interface_courant = 0.25
+periods = 8
+gravity_term = "level potential (default)"
+time_scheme = "bdf2"
+
+[harness]
+solver = "vof"
+status = "verified"
+work_package = "WAV-02"
+tests = "Regular waves cross the tank with the right height and phase, little reflection from the absorbing zone, volume balance closed"
+doc = "VALIDATION.md#waves-theories-and-numerical-wave-tank"
+runner = "cargo-test"
+grid_family = ["n50"]
+
+[[harness.run]]
+grid = "n50"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_waves"
+filter = "regular_waves_cross_the_tank_and_are_absorbed"

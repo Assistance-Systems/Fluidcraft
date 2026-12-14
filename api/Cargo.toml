@@ -1,0 +1,29 @@
+[package]
+name = "fluidcraft-api"
+description = "FluidCraft command layer: one session and one set of commands shared by Studio, scripts and AI agents (MCP)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fluidcraft = { path = "..", features = ["gpu", "schema"] }
+fluidcraft-case = { path = "../case", features = ["schema"] }
+fluidcraft-acoustics = { path = "../acoustics" }
+fluidcraft-advisor = { path = "../advisor", features = ["schema"] }
+fluidcraft-fv = { path = "../fv" }
+fluidcraft-fsi = { path = "../fsi" }
+fluidcraft-mesh = { path = "../mesh" }
+fluidcraft-overset = { path = "../overset" }
+fluidcraft-particles = { path = "../particles" }
+fluidcraft-post = { path = "../post" }
+fluidcraft-motion = { path = "../motion" }
+fluidcraft-report = { path = "../report", features = ["schema"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+rayon = "1.12.0"
+schemars = "1.2.3"
+base64 = "0.22"
+png = "0.18.1"
+getrandom = "0.4.3"
+toml = "1.2.3"

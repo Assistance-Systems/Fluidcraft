@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# Heskestad (1983), Luminous heights of turbulent diffusion flames, Fire Safety Journal 5, 103-108: L = 0.235 Q^(2/5) - 1.02 D (m; Q in kW).
+# Values of the correlation (computed here, exact for the correlation; not measured flame heights).
+q100kw_d0.3m,flame_height_m,1.1767,,,"Heskestad (1983), 0.235 * 100^0.4 - 1.02 * 0.3, computed"
+q500kw_d0.5m,flame_height_m,2.3126,,,"Heskestad (1983), 0.235 * 500^0.4 - 1.02 * 0.5, computed"
+q1mw_d1.0m,flame_height_m,2.7045,,,"Heskestad (1983), 0.235 * 1000^0.4 - 1.02 * 1.0, computed"
+q2mw_d1.2m,flame_height_m,3.6905,,,"Heskestad (1983), 0.235 * 2000^0.4 - 1.02 * 1.2, computed"
+# The flame tip's temperature rise for the validation check (2) is still to be taken from the literature, with its source.

@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# Milgram, J. H. (1983), Mean flow in round bubble plumes, J. Fluid Mech. 133, 345-376.
+# Still to be digitised: the centreline mean water velocity and the plume width against height
+# for each run, each row with the paper's figure or table number and the digitising tool in the
+# source column. No numbers are entered until they are taken from the paper itself.
+# Not run against the experiment yet (README.md). The quick run is a smoke test that asserts
+# itself (`cargo test -p fluidcraft-fv --test eulerian a_turbulent_column_with_an_outlet_runs_and_keeps_its_gas`).

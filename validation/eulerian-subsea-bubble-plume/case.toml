@@ -1,0 +1,27 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "eulerian-subsea-bubble-plume"
+title = "Round bubble plume from a subsea gas release (Milgram 1983)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-EULERIAN-03"
+tests = "Eulerian two-fluid model for gas released at the floor of deep water: bubble slip, entrainment of the water, turbulent dispersion of the bubbles, degassing at the surface; centreline velocity and plume width against height"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only (README): a small turbulent 2-D column (k-omega SST with Burns turbulent
+# dispersion and Sato bubble-induced turbulence, automatic) with an outlet on top keeps its gas
+# balance to round-off and holds up the gas the drift-flux balance gives.
+[[harness.run]]
+grid = "smoke-2d"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "eulerian"
+filter = "a_turbulent_column_with_an_outlet_runs_and_keeps_its_gas"
+
+[setup]
+source = "air released from a small source on the floor of a deep body of still water (round plume); gas flow rates 0.0002 to 0.59 normal m³/s over the combined data set"
+depth = "plume heights 3.66 to 50 m over the combined data set (take each run's depth and gas flow from the paper)"
+model = "Eulerian multiphase, air bubbles in water, automatic interaction (Tomiyama drag and lift, virtual mass 0.5, Burns turbulent dispersion), Sato bubble-induced turbulence, transient, k-epsilon or SST, gravity on; source an inlet of gas fraction 1, water surface a degassing slip wall"
+measured = "mean vertical water velocity on the plume's centreline and the plume width against height; entrainment"

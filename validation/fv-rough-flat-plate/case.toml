@@ -1,0 +1,27 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-rough-flat-plate"
+title = "Fully rough flat plate: skin friction (Mills and Hang 1983)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-ROUGH"
+tests = "The skin friction along a flat plate covered with sand, fully rough from near its leading edge, against the published correlation; the quick tier checks the rough-wall law it builds on in a channel"
+doc = "docs/models/wall-roughness.md"
+runner = "cargo-test"
+
+# Not set up yet: the plate runs. Meanwhile the quick tier runs the fully rough channel, whose
+# wall law the plate uses.
+[[harness.run]]
+grid = "channel-20"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "roughness"
+filter = "a_fully_rough_channel_follows_the_rough_wall_law"
+
+[setup]
+geometry = "flat plate of length L at zero incidence, 2D, as the NASA TMR flat plate (fv-flat-plate) with the plate rough"
+parameters = "x/k_s from about 1e2 to 1e6 along the plate (e.g. L = 1 m, k_s = 1e-5 to 1e-3 m), Re_L = 1e7"
+walls = "plate: sand grain k_s; upstream slip floor"
+mesh = "the flat-plate family, wall functions (y+ 30–100) and all y+"
+report = "local skin friction C_f(x) = τ_w/(½ ρ U²) and the plate's average C_F, against x/k_s and L/k_s"

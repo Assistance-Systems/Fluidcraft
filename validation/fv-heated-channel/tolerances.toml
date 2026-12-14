@@ -1,0 +1,9 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test heat_channel`; the test asserts itself
+# (fv/tests/heat_channel.rs), at x = 50 D_h:
+#   all: mass conserved to 1e-6, Nu and f within 1 % of their values at 40 D_h (developed)
+#   Re 2e4, resolved (#[ignore]): f vs Dean < 8 %,  Nu vs Gnielinski (own f) < 7 %, vs Dittus–Boelter < 7 %
+#                              (measured −5.1 %, +4.5 %, +4.1 %)
+#   Re 1e5, resolved (#[ignore]): < 7 %, < 9 %, < 5 %  (measured −4.5 %, +6.5 %, −0.5 %)
+#   Re 1e5, wall function:     < 6 %, < 3 %, < 4 %   (measured +3.1 %, 0.0 %, +1.4 %)
+#   Re 5e5, wall function:     < 10 %, < 5 %, < 5 %  (measured +7.2 %, +2.5 %, −1.9 %)
+# Gnielinski is good to about 10 %, Dittus–Boelter to 15–25 %, Dean to about 5 %.

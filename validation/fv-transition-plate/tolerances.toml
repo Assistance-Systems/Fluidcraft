@@ -1,0 +1,35 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test transition`. The tests assert these
+# themselves. Transition starts at the least C_f and ends where C_f first reaches 90 % of the
+# turbulent law 0.0592 Re_x^(-1/5); the measured start and end, found the same way among the
+# stations, are cited in reference.csv. C_f ahead of transition is held against Blasius (wall
+# faces from Re_x 2e4 to 0.8 x the measured start) and after it against the turbulent law (from
+# 1.3 x the measured end). Measured on the test meshes (60 rows; columns from 1 mm at the
+# leading edge growing by 1.1 to Re_x 20 000 wide: 69 on T3A, 152 on T3A-):
+#   T3A   start 1.519e5 vs 1.348e5 (+12.7 %, limit 20 %); end 2.620e5 vs 2.735e5 (-4.2 %, limit 10 %)
+#         C_f before 0.8 x the measured start: +10.2 to +16.6 % from Blasius (limits 0 to +25 %)
+#         C_f after 1.3 x the measured end: -1.6 to -0.4 % from the turbulent law (limit 6 %)
+#   T3A-  start 1.347e6 vs 1.443e6 (-6.7 %, limit 15 %); the run turns turbulent on the plate
+#         C_f before 0.8 x the measured start: +0.6 to +3.7 % from Blasius (limits -3 to +10 %)
+#   Laminar plate (no model, T3A mesh): +2.1 to +3.9 % from Blasius at Re_x 5e4 to 6e5 (limit 5 %)
+# With measurements.local.csv (README.md) the two T3 tests also hold C_f against the station
+# measurements at the same Re_x:
+#   T3A   before 0.8 x the start: +7.4 to +11.6 % (limit 15 %); after 1.3 x the end: -1.9 to +3.1 % (limit 6 %)
+#   T3A-  before 0.8 x the start: +2.5 to +8.8 % (limit 12 %)
+# Not asserted: the T3A- transition length. The run is turbulent by Re_x 1.43e6, where the
+# measured transition is still under way at 2.0e6.
+[t3a]
+start_rel = 0.20
+end_rel = 0.10
+cf_laminar_above_blasius_max = 0.25
+cf_turbulent_law_rel = 0.06
+cf_laminar_measured_rel = 0.15     # these two need measurements.local.csv
+cf_turbulent_measured_rel = 0.06
+
+[t3a-minus]
+start_rel = 0.15
+cf_laminar_blasius_min = -0.03
+cf_laminar_blasius_max = 0.10
+cf_laminar_measured_rel = 0.12     # needs measurements.local.csv
+
+[laminar]
+cf_blasius_rel = 0.05

@@ -1,0 +1,27 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-stefan-melting"
+title = "One-dimensional melting, Stefan problem (Neumann's exact solution)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "Solidification and melting"
+tests = "Enthalpy-porosity melting of a slab from a hot face: the melt front against Neumann's exact solution s(t) = 2 lambda sqrt(alpha t) at Ste = 0.1, through the case and the finite-volume solver"
+doc = ""
+runner = "cargo-test"
+
+# 50 cells, Ste = 0.1, BDF2 with dt = 0.01 s, 128 steps: the front within 1 % of Neumann's at
+# t = 0.32, 0.64, 0.96 and 1.28 s (a few seconds in debug).
+[[harness.run]]
+grid = "50-cells"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "phase_change"
+filter = "a_slab_melts_as_neumann_says"
+
+[setup]
+geometry = "slab 1 m long, 50 x 1 cells (2D, 0.05 m high and deep); the left face heated, the others insulated"
+material = "pure substance melting at T_m = 300 K: rho = 1000 kg/m³, c = 1000 J/(kg·K), k = 1e6 W/(m·K) (alpha = 1 m²/s), L = 1e5 J/kg; the solid has the liquid's properties"
+start = "solid at T_m; the left face at T_m + 10 K from t = 0"
+numbers = "Ste = c dT / L = 0.1; lambda = 0.2200163 from lambda exp(lambda²) erf(lambda) = Ste / sqrt(pi)"
+numerics = "second-order backward time stepping (BDF2), dt = 0.01 s, 128 steps; no gravity, laminar"

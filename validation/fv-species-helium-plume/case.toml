@@ -1,0 +1,25 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-species-helium-plume"
+title = "Sandia 1 m helium plume (O'Hern et al. 2005)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-SPECIES-03"
+tests = "Variable-density species transport in a strongly buoyant transient plume (density ratio about 1:7): puffing frequency, then mean and fluctuating velocity and concentration"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only: a small 2D helium plume stays bounded and rises (README).
+[[harness.run]]
+grid = "smoke-2d"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "species"
+filter = "helium_plume_is_bounded_and_rises"
+
+[setup]
+source = "1 m diameter round inlet in a ground plane, helium with a little acetone and oxygen (about 5.45 g/mol), about 0.325 m/s; air co-flow ring about 0.5 m wide"
+ambient = "still air at about 0.8 bar (FLAME facility, Albuquerque)"
+model = "variable density (ideal-gas mixture), transient, LES or RANS with buoyancy, gravity on"
+measured = "puffing frequency from the axial velocity on the axis; mean and rms velocity and helium mass fraction profiles"

@@ -1,0 +1,6 @@
+# Acceptance criteria. None yet (status not-validated): the quick run is a smoke test that
+# asserts itself (README.md), and the harness reads no metrics from a cargo-test run.
+#
+# Target once the profiles are digitised: the centreline velocity within the scatter of the
+# measurements at each height, away from the source region (first few source diameters) and
+# the surface layer (last plume radius below the surface); the plume width within 20 %.

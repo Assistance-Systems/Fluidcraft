@@ -1,0 +1,101 @@
+id = "fv-flat-plate-kw"
+title = "Wilcox 2006 k-ω on the zero-pressure-gradient flat plate (NASA TMR)"
+
+# Physical set-up. The test fv/tests/turbulence_kw.rs builds the meshes and asserts C_f itself.
+[flow]
+reynolds_per_unit_length = 5.0e6
+velocity = 1.0
+nu = 2.0e-7
+compressibility = "incompressible (TMR runs M = 0.2; TMR has no incompressible Wilcox2006 set, the reference is CFL3D's compressible one)"
+# TMR's free stream in units of the speed of sound a = U / 0.2: k = 9e-9 a², ω = 1e-6 a²/ν
+k_inf = 2.25e-7
+omega_inf = 125.0
+model = "Wilcox 2006 k-ω (stress limiter, cross diffusion, no production limiter)"
+convection_k_omega = "limitedLinear (TVD)"
+
+[[run]]
+name = "plate-from-inlet"
+domain = [[0.0, 0.0], [2.0, 1.0]]
+cells = [60, 80]
+grading = [10.0, 1.0e4]
+first_cell_y_plus = 1.0
+wall_treatment = "low y+"
+top = "symmetry"
+
+[[run]]
+name = "tmr-layout"
+domain = [[-0.333333, 0.0], [2.0, 1.0]]
+cells = [76, 80]
+cells_ahead_of_plate = 16
+leading_edge_spacing = 0.002
+first_cell_y_plus = [1.0, 0.25]
+wall_treatment = ["low y+", "all y+ (y+ 1)"]
+free_stream_omega = ["TMR", "10 × TMR", "TMR / 100"]
+ahead_of_plate = "symmetry"
+top = "symmetry"
+
+[[run]]
+name = "tmr-layout-coarse"
+domain = [[-0.333333, 0.0], [2.0, 1.0]]
+cells = [[76, 50], [76, 30], [76, 25]]
+cells_ahead_of_plate = 16
+first_cell_y_plus = [10.0, 40.0, 100.0]
+wall_treatment = ["all y+ (y+ 10, 40)", "wall functions (y+ 40, 100)"]
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-03"
+tests = "Turbulent boundary layer with Wilcox 2006 k-ω: skin friction at x = 0.97 with low y+, all y+ and wall functions; free-stream ω sensitivity"
+# the write-up is this case's README until VALIDATION.md has its section
+doc = "VALIDATION.md#wilcox-2006-k-ω-zero-pressure-gradient-flat-plate"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "60x80"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "turbulence_kw"
+filter = "flat_plate_skin_friction"
+
+[[harness.run]]
+grid = "tmr-coarse-all-y+"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "turbulence_kw"
+filter = "all_y_plus_on_coarse_meshes"
+
+[[harness.run]]
+grid = "tmr-coarse-wall-functions"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "turbulence_kw"
+filter = "wall_functions"
+
+[[harness.run]]
+grid = "tmr-76x80"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "turbulence_kw"
+filter = "free_leading_edge_turns_turbulent_whatever_the_free_stream_omega"
+
+[[harness.run]]
+grid = "tmr-76x80-low-free-stream-omega"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "turbulence_kw"
+filter = "low_free_stream_omega"
+
+[[harness.run]]
+grid = "tmr-76x80-all-y+"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "turbulence_kw"
+filter = "all_y_plus_resolves_the_sublayer_on_a_fine_mesh"
+
+[[harness.run]]
+grid = "tmr-76x80-y+0.25"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "turbulence_kw"
+filter = "fine_first_cell"

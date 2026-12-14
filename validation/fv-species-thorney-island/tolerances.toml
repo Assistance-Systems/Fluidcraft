@@ -1,0 +1,3 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test species carbon_dioxide_slumps_along_the_floor`;
+# the smoke test asserts itself (bounded, mass kept, sinking centre, front speed of a gravity
+# current). No check against the trial yet (README).

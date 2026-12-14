@@ -1,0 +1,42 @@
+id = "fv-qcr-square-duct"
+title = "QCR: secondary flow in a straight square duct (DNS of Gavrilakis 1992, Pinelli et al. 2010)"
+
+# Physical set-up (free-form; read by the test that will run this case). Lengths in the side D
+# of the duct, speeds in the bulk velocity U_b. Planned, not built yet: the Reynolds number is
+# to be matched to the DNS chosen from the references.
+[flow]
+side = 1.0
+u_bulk = 1.0
+drive = "streamwise periodic pair with a mass-flow drive (fully developed flow)"
+models = ["Spalart-Allmaras", "k-omega SST", "each without QCR and with QCR2000"]
+time_scheme = "steady (SIMPLEC)"
+
+[domain]
+length = 0.25                  # one short periodic slab is enough for fully developed RANS
+boundaries = "periodic ends, no-slip walls on all four sides"
+
+[[run]]
+name = "coarse"
+cells_across = 32
+first_cell_y_plus = 1.0
+
+[[run]]
+name = "medium"
+cells_across = 64
+first_cell_y_plus = 0.5
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-03"
+tests = "QCR's corner vortices (secondary flow of the second kind) in fully developed square-duct flow: secondary velocity along the bisectors and wall bisectors, the bulge of the streamwise velocity into the corners, the wall shear stress along a wall; the quick tier checks that a linear model gives no secondary flow and QCR2000 gives the corner vortices in the right sense"
+doc = ""
+runner = "cargo-test"
+
+# Not built yet as a refinement study against the DNS: the quick tier runs the duct smoke test.
+[[harness.run]]
+grid = "smoke-2x16x16-re1e4"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "turbulence_zoo_case"
+filter = "qcr_drives_the_corner_vortices_of_a_square_duct"

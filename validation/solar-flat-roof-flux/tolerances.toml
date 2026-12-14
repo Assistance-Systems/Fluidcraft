@@ -1,0 +1,6 @@
+# Acceptance criteria. None here: the quick runs are tests that assert their own bounds
+# (fv/tests/solar.rs): the roof under the irradiance given within 1e-9 W/m2 of 300 W/m2; the
+# black roof in Atlanta within the ASHRAE table's rounding, 3.154591 (0.5 sin(beta) + 0.5) W/m2,
+# of 3.154591 (248 sin(beta) + 53) W/m2; Oslo's roof within 1e-9 (relative) of
+# alpha (E_bn sin(beta) + E_dh) at each moment of the run, its total within 1e-6, and the heat
+# into the air within 5 % of what the roof absorbs (the air's rho c_p is the solver's).

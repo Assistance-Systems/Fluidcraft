@@ -1,0 +1,27 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "kcs-hull-roughness"
+title = "KCS at full scale with a painted hull: rough hull against the ITTC 1978 roughness allowance"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-ROUGH"
+tests = "The frictional resistance of the KRISO Container Ship at full scale with its hull rough (new antifouling paint as a sand-grain height) against the smooth hull plus the ITTC 1978 roughness allowance; no measured data, a code-to-method comparison"
+doc = "docs/models/wall-roughness.md"
+runner = "cargo-test"
+
+# Not set up yet: needs the KCS hull (not in the repository, see kcs-resistance) at full
+# scale, double body. Meanwhile the quick tier runs the rough-wall law it builds on.
+[[harness.run]]
+grid = "channel-20"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "roughness"
+filter = "a_fully_rough_channel_follows_the_rough_wall_law"
+
+[ship]
+lpp_m = 230.0
+speed_knots = 24.0
+# full scale, double body (no free surface: the free-surface solver has no rough walls)
+hull_roughness = "sand grain k_s = 30 μm (typical as-applied antifouling, AHR 150 μm; Schultz 2007, Table 2)"
+compare = "C_F(rough hull) − C_F(smooth hull) against ΔC_F = 0.044 [(AHR/L)^(1/3) − 10 Re^(−1/3)] + 0.000125 with AHR = 150 μm"

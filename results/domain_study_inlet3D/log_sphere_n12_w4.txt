@@ -1,0 +1,31 @@
+   sphere n=12: step    500  C_D = 2.14246  Δ(2000 steps) = 1.00e0
+   sphere n=12: step   1000  C_D = 1.03711  Δ(2000 steps) = 1.00e0
+   sphere n=12: step   1500  C_D = 1.36328  Δ(2000 steps) = 1.00e0
+   sphere n=12: step   2000  C_D = 1.27875  Δ(2000 steps) = 1.00e0
+   sphere n=12: step   2500  C_D = 1.21453  Δ(2000 steps) = 7.64e-1
+   sphere n=12: step   3000  C_D = 1.15207  Δ(2000 steps) = 9.98e-2
+   sphere n=12: step   3500  C_D = 1.19956  Δ(2000 steps) = 1.36e-1
+   sphere n=12: step   4000  C_D = 1.17010  Δ(2000 steps) = 9.29e-2
+   sphere n=12: step   4500  C_D = 1.15118  Δ(2000 steps) = 5.50e-2
+   sphere n=12: step   5000  C_D = 1.16290  Δ(2000 steps) = 9.31e-3
+   sphere n=12: step   5500  C_D = 1.15874  Δ(2000 steps) = 3.52e-2
+   sphere n=12: step   6000  C_D = 1.16615  Δ(2000 steps) = 3.39e-3
+   sphere n=12: step   6500  C_D = 1.16405  Δ(2000 steps) = 1.11e-2
+   sphere n=12: step   7000  C_D = 1.17529  Δ(2000 steps) = 1.05e-2
+   sphere n=12: step   7500  C_D = 1.16549  Δ(2000 steps) = 5.79e-3
+   sphere n=12: step   8000  C_D = 1.16971  Δ(2000 steps) = 3.05e-3
+   sphere n=12: step   8500  C_D = 1.16762  Δ(2000 steps) = 3.06e-3
+   sphere n=12: step   9000  C_D = 1.16703  Δ(2000 steps) = 7.08e-3
+   sphere n=12: step   9500  C_D = 1.16444  Δ(2000 steps) = 9.08e-4
+   sphere n=12: step  10000  C_D = 1.16711  Δ(2000 steps) = 2.22e-3
+   sphere n=12: step  10500  C_D = 1.16475  Δ(2000 steps) = 2.46e-3
+   sphere n=12: step  11000  C_D = 1.16555  Δ(2000 steps) = 1.27e-3
+   sphere n=12: step  11500  C_D = 1.16624  Δ(2000 steps) = 1.55e-3
+   sphere n=12: step  12000  C_D = 1.16627  Δ(2000 steps) = 7.27e-4
+   sphere n=12: step  12500  C_D = 1.16614  Δ(2000 steps) = 1.19e-3
+   sphere n=12: step  13000  C_D = 1.16642  Δ(2000 steps) = 7.48e-4
+   sphere n=12: step  13500  C_D = 1.16658  Δ(2000 steps) = 2.86e-4
+   sphere n=12: step  14000  C_D = 1.16606  Δ(2000 steps) = 1.79e-4
+── sphere_analytic  [cells_per_D=12, Re=100, half_width_D=4, u_lattice=0.05, tau=0.5180000066757202, body_cells_quarter=222]
+   C_D                1.166058   ref   1.091731  (+6.81 %, outside reference band [1.058979158362027, 1.1244830238277195])
+   306432 cells × 14000 steps in 167.1 s  (25.7 MLUPS)

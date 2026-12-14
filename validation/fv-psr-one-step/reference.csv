@@ -1,0 +1,6 @@
+case,metric,value,lo,hi,source
+# The reference is exact: the steady state of a perfectly stirred reactor of volume V fed with mass flow mdot (Turns 2012, An Introduction
+# to Combustion, 3rd ed., section 6.4): mdot (Y_k - Y_k,in) = W_k sum_j nu_kj q_j V for every gas and sum_k Y_k h_k(T) = sum_k Y_k,in h_k(T_in),
+# with q the one-step rate of Westbrook & Dryer (1981) at the reactor's own state. The test solves these balances for the cell's V and mdot
+# (`psr` in fv/tests/combustion.rs, on the burning branch) and compares; no tabulated values. In the quick run the reactor burns about
+# 93 % of its methane and the cell's temperature is within 0.5 % of the exact one (about 2233 K).

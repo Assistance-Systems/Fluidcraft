@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Restart files: the solver state saved now and then while a run goes, so a run that dies (a
+//! machine that restarts, a power cut, a crash) continues from the last save instead of from
+//! the start, and a finished run can be continued for longer.
+//!
+//! A [`RestartDir`] holds the files of one run, `restart-<step>.fcck` in the
+//! [`crate::checkpoint`] format, written atomically: to a temporary file that is flushed to the
+//! disk and then renamed over, so a crash while saving leaves the previous file whole. Only the
+//! newest [`RestartDir::keep`] files stay. [`RestartDir::latest`] skips files that do not read
+//! back whole (checksum), so a damaged newest file falls back to the one before.
+//!
+//! [`Autosave`] says when the next save is due: every so many minutes of wall-clock time
+//! (what matters when a machine can go away) and/or every so many steps.
+//!
+//! Each file carries `restart/step`, `restart/time` and `restart/saved_ms` next to the
+//! solver's own entries, so a reader knows where it continues from without the solver.
+
+use crate::checkpoint::{CheckpointError, Reader, Writer};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// How often to save and how many saves to keep.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct AutosaveSettings {
+    /// Save every this many minutes of wall-clock time (0: not by time).
+    pub every_minutes: f64,
+    /// Save every this many time steps or iterations (0: not by steps).
+    pub every_steps: u64,
+    /// Keep the newest this many files (at least 1).
+    pub keep: usize,
+}
+
+impl Default for AutosaveSettings {
+    /// Every 15 minutes, keeping two: at most a quarter of an hour lost, and a spare file if the
+    /// newest is damaged.
+    fn default() -> Self {
+        AutosaveSettings { every_minutes: 15.0, every_steps: 0, keep: 2 }
+    }
+}
+
+impl AutosaveSettings {
+    /// No automatic saves.
+    pub const OFF: AutosaveSettings = AutosaveSettings { every_minutes: 0.0, every_steps: 0, keep: 2 };
+
+    pub fn enabled(&self) -> bool {
+        self.every_minutes > 0.0 || self.every_steps > 0
+    }
+
+    /// In words, for logs and the GUI.
+    pub fn describe(&self) -> String {
+        let mut when = vec![];
+        if self.every_minutes > 0.0 {
+            when.push(format!("every {} min", fmt_num(self.every_minutes)));
+        }
+        if self.every_steps > 0 {
+            when.push(format!("every {} steps", self.every_steps));
+        }
+        if when.is_empty() {
+            return "off".into();
+        }
+        format!("{}, keeping the last {}", when.join(" and "), self.keep.max(1))
+    }
+}
+
+fn fmt_num(x: f64) -> String {
+    if x == x.round() {
+        format!("{x:.0}")
+    } else {
+        format!("{x}")
+    }
+}
+
+/// When the next automatic save is due.
+pub struct Autosave {
+    pub settings: AutosaveSettings,
+    last: Instant,
+    last_step: u64,
+}
+
+impl Autosave {
+    /// Count from now and from `step` (the step the run starts or continues at).
+    pub fn new(settings: AutosaveSettings, step: u64) -> Autosave {
+        Autosave { settings, last: Instant::now(), last_step: step }
+    }
+
+    /// Whether a save is due after `step`.
+    pub fn due(&self, step: u64) -> bool {
+        let s = &self.settings;
+        (s.every_steps > 0 && step >= self.last_step + s.every_steps)
+            || (s.every_minutes > 0.0 && self.last.elapsed() >= Duration::from_secs_f64(s.every_minutes * 60.0))
+    }
+
+    /// A save was made after `step`.
+    pub fn saved(&mut self, step: u64) {
+        self.last = Instant::now();
+        self.last_step = step;
+    }
+}
+
+/// One restart file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RestartFile {
+    pub path: PathBuf,
+    pub step: u64,
+}
+
+/// What a restart file says about itself.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RestartInfo {
+    pub path: PathBuf,
+    pub step: u64,
+    /// Physical time (or iteration count of a steady run), as the solver reports it.
+    pub time: f64,
+    /// When it was written, ms since 1970.
+    pub saved_ms: u64,
+    pub bytes: u64,
+}
+
+/// The restart files of one run.
+#[derive(Clone, Debug)]
+pub struct RestartDir {
+    pub dir: PathBuf,
+    /// Newest files kept (at least 1).
+    pub keep: usize,
+}
+
+const PREFIX: &str = "restart-";
+const EXT: &str = ".fcck";
+
+/// Start a checkpoint with the restart header: the step and time it continues from.
+pub fn writer(step: u64, time: f64) -> Writer {
+    let mut w = Writer::new();
+    w.scope("restart", |w| {
+        w.u64("step", step);
+        w.f64("time", time);
+        w.u64("saved_ms", crate::results::now_ms());
+    });
+    w
+}
+
+/// Write `bytes` to `path` so that `path` is either the old file or the whole new one, never
+/// half of it: write a temporary file next to it, flush it to the disk, rename it over.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = path.with_file_name(format!(".{name}.partial"));
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)?;
+    // the rename itself reaches the disk with the folder (not possible on Windows, where
+    // rename is already durable enough for this)
+    #[cfg(unix)]
+    if let Some(d) = path.parent() {
+        if let Ok(d) = std::fs::File::open(if d.as_os_str().is_empty() { Path::new(".") } else { d }) {
+            let _ = d.sync_all();
+        }
+    }
+    Ok(())
+}
+
+impl RestartDir {
+    pub fn new(dir: impl Into<PathBuf>, keep: usize) -> RestartDir {
+        RestartDir { dir: dir.into(), keep: keep.max(1) }
+    }
+
+    pub fn path_for(&self, step: u64) -> PathBuf {
+        self.dir.join(format!("{PREFIX}{step:010}{EXT}"))
+    }
+
+    /// Save the checkpoint `w` (started with [`writer`]) as the file of `step`, then delete all
+    /// but the newest [`RestartDir::keep`] files. Returns the file written.
+    pub fn save(&self, step: u64, w: Writer) -> std::io::Result<PathBuf> {
+        std::fs::create_dir_all(&self.dir)?;
+        let path = self.path_for(step);
+        write_atomic(&path, &w.finish())?;
+        let files = self.list();
+        if files.len() > self.keep {
+            for f in &files[..files.len() - self.keep] {
+                let _ = std::fs::remove_file(&f.path);
+            }
+        }
+        Ok(path)
+    }
+
+    /// The restart files, oldest first. Leftover temporary files of an interrupted save are not
+    /// listed.
+    pub fn list(&self) -> Vec<RestartFile> {
+        let mut v: Vec<RestartFile> = std::fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                let step = name.strip_prefix(PREFIX)?.strip_suffix(EXT)?.parse().ok()?;
+                Some(RestartFile { path: e.path(), step })
+            })
+            .collect();
+        v.sort_by_key(|f| f.step);
+        v
+    }
+
+    /// The newest file that reads back whole, opened; damaged newer files are skipped, with
+    /// what was wrong in the returned list.
+    pub fn latest(&self) -> Option<(RestartInfo, Reader, Vec<String>)> {
+        let mut skipped = vec![];
+        for f in self.list().into_iter().rev() {
+            match open(&f.path) {
+                Ok((info, r)) => return Some((info, r, skipped)),
+                Err(e) => skipped.push(format!("{}: {e}", f.path.display())),
+            }
+        }
+        None
+    }
+}
+
+/// Open a restart file and read its header. Refuses files without a matching checksum.
+pub fn open(path: &Path) -> Result<(RestartInfo, Reader), CheckpointError> {
+    let data = std::fs::read(path).map_err(|e| CheckpointError::Corrupt(format!("cannot read {}: {e}", path.display())))?;
+    let bytes = data.len() as u64;
+    let r = Reader::new(data)?;
+    if !r.verified {
+        return Err(CheckpointError::Corrupt("the file has no checksum (cut short?)".into()));
+    }
+    let info = RestartInfo {
+        path: path.to_path_buf(),
+        step: r.u64("restart/step")?,
+        time: r.f64("restart/time")?,
+        saved_ms: r.u64("restart/saved_ms")?,
+        bytes,
+    };
+    Ok((info, r))
+}
+
+/// Seconds since the file was saved.
+pub fn age_s(info: &RestartInfo) -> u64 {
+    crate::results::now_ms().saturating_sub(info.saved_ms) / 1000
+}
+
+/// Where a run continues from, as asked on a command line: `None` (start afresh),
+/// the newest file of a restart folder, or one file.
+pub fn resolve(asked: &str, default_dir: &Path) -> Result<(RestartInfo, Reader), String> {
+    let p = if asked.is_empty() || asked == "latest" { default_dir.to_path_buf() } else { PathBuf::from(asked) };
+    if p.is_dir() {
+        let dir = RestartDir::new(&p, 1);
+        match dir.latest() {
+            Some((info, r, skipped)) => {
+                for s in skipped {
+                    eprintln!("skipped a damaged restart file: {s}");
+                }
+                Ok((info, r))
+            }
+            None => Err(format!("no restart file in {}", p.display())),
+        }
+    } else {
+        open(&p).map_err(|e| format!("{}: {e}", p.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("fluidcraft-restart-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn keeps_the_newest_and_skips_damaged_files() {
+        let d = RestartDir::new(tmp("keep"), 2);
+        for step in [10, 20, 30] {
+            let mut w = writer(step, step as f64 * 0.5);
+            w.f64s("u", &[step as f64; 4]);
+            d.save(step, w).unwrap();
+        }
+        let steps: Vec<u64> = d.list().iter().map(|f| f.step).collect();
+        assert_eq!(steps, vec![20, 30]);
+        let (info, r, skipped) = d.latest().unwrap();
+        assert_eq!((info.step, info.time), (30, 15.0));
+        assert!(skipped.is_empty());
+        assert_eq!(r.f64s("u").unwrap(), vec![30.0; 4]);
+
+        // the newest damaged (a bit flipped, as a bad disk would): fall back to the one before
+        let p = d.path_for(30);
+        let mut b = std::fs::read(&p).unwrap();
+        b[30] ^= 4;
+        std::fs::write(&p, b).unwrap();
+        let (info, _, skipped) = d.latest().unwrap();
+        assert_eq!(info.step, 20);
+        assert_eq!(skipped.len(), 1);
+        // cut short at an entry boundary: no checksum, refused
+        let p = d.path_for(20);
+        let b = std::fs::read(&p).unwrap();
+        std::fs::write(&p, &b[..b.len() - 28]).unwrap();
+        assert!(d.latest().is_none());
+        assert!(resolve("latest", &d.dir).is_err());
+        // a save interrupted before the rename leaves a temporary file that is not listed
+        std::fs::write(d.dir.join(".restart-0000000040.fcck.partial"), b"FCCK").unwrap();
+        assert_eq!(d.list().len(), 2);
+        let _ = std::fs::remove_dir_all(&d.dir);
+    }
+
+    #[test]
+    fn autosave_by_steps_and_time() {
+        let mut a = Autosave::new(AutosaveSettings { every_minutes: 0.0, every_steps: 5, keep: 1 }, 100);
+        assert!(!a.due(104) && a.due(105));
+        a.saved(105);
+        assert!(!a.due(109));
+        let t = Autosave::new(AutosaveSettings { every_minutes: 1e-9, every_steps: 0, keep: 1 }, 0);
+        std::thread::sleep(Duration::from_millis(1));
+        assert!(t.due(0));
+        assert!(!Autosave::new(AutosaveSettings::OFF, 0).due(1_000_000));
+        assert_eq!(AutosaveSettings::default().describe(), "every 15 min, keeping the last 2");
+    }
+}

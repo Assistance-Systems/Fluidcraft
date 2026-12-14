@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# Exact circular Couette flow between a cylinder of radius R1 = 0.5 m turning at Ω = 2π rad/s (60 rpm) and a cylinder of radius R2 = 1 m at rest, μ = 100 Pa·s, 0.1 m deep: u_θ = A r + B / r with A = −Ω R1² / (R2² − R1²) = −2.0944 1/s and B = Ω R1² R2² / (R2² − R1²) = 2.0944 m²/s; u_r = 0.
+couette,u_theta_at_r=0.625_m_s,2.0420352248,,,"Exact (e.g. Batchelor 1967, An Introduction to Fluid Dynamics, ch. 4; Schlichting & Gersten 2017, Boundary-Layer Theory, 9th ed., ch. 5)"
+couette,u_theta_at_r=0.75_m_s,1.2217304764,,,"Exact, as above"
+couette,u_theta_at_r=0.875_m_s,0.5609986881,,,"Exact, as above"
+couette,torque_on_inner_wall_N_m,-263.18945070,,,"Exact: T = −4π μ Ω R1² R2² / (R2² − R1²) × depth (the fluid's torque on the inner cylinder, against its rotation)"
+couette,shaft_power_W,1653.6680896,,,"Exact: P = −T Ω, the power that keeps the inner cylinder turning"

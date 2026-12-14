@@ -1,0 +1,8 @@
+# Runs as `cargo test --release -p fluidcraft-acoustics --test exact permeable_sphere_gives_back_a_monopole_and_a_dipole`.
+# The test asserts, at each of the three receivers, the largest difference between the computed
+# and the exact pressure through time over the largest exact pressure:
+#   monopole < 0.5 %   (measured 2026-12-04: 0.06 %, 0.03 %, 0.09 %)
+#   dipole   < 0.5 %   (measured 2026-12-04: 0.04 %, < 0.01 %, 0.03 %)
+# and that a record too short for the sound to cross the sphere is refused.
+# 0.5 % is five times the largest error measured: room for panelling and sampling changes,
+# tight enough that a wrong sign or a missing term (errors of order one) fails.

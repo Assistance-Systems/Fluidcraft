@@ -1,0 +1,29 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-three-phase-dam-break"
+title = "Three-fluid dam break: silicone oil and salt water side by side under air, Furuya et al. (2014)"
+
+# Physical set-up (free-form; README.md says how to build it). Take the liquids' densities
+# and viscosities from the reference's Table 1 before the case is run for real.
+[flow]
+vessel = "closed rectangular vessel 96 mm wide x 71 mm deep x 102 mm high, gravity down"
+start = "silicone oil in the left half (48 mm), salt water in the right half (48 mm), both 45 mm deep, air above; a vertical partition at mid-width withdrawn at t = 0"
+liquids = ["silicone oil (PDMS), 200, 1000 or 5000 mm^2/s", "NaCl solution, 10 or 20 wt%"]
+compare = "leading-edge positions of the salt water along the bottom and of the oil along the top against time; interface shapes at 2, 4, 6, 8, 10 and 30 s"
+
+[harness]
+solver = "vof"
+status = "not-validated"
+work_package = "VAL-MULTIPHASE"
+tests = "More fluids in motion: two liquids released side by side under air (a lock exchange under a free surface); the quick tier runs the three-fluid dam-break smoke test"
+doc = ""
+runner = "cargo-test"
+
+# The quick tier: a water column and an oil column released side by side in air on 24 x 16
+# cells (every fraction bounded, the fractions summing to one, every fluid kept). The vessel
+# of the reference itself has no run yet.
+[[harness.run]]
+grid = "dam-break-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_multiphase"
+filter = "three_fluid_dam_break"

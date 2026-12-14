@@ -1,0 +1,32 @@
+# Measured 2026-11-28 (TRT): +5.81 % (n12), +3.94 % (n16), +3.84 % (n16 STL), +2.86 % (n20).
+
+[[check]]
+grid = "n12"
+metric = "C_D"
+max_abs_error_pct = 6.5
+[[check]]
+grid = "n16"
+metric = "C_D"
+max_abs_error_pct = 4.5
+[[check]]
+grid = "n16-stl"
+metric = "C_D"
+max_abs_error_pct = 4.5
+[[check]]
+grid = "n20"
+metric = "C_D"
+in_reference_band = true
+note = "the finest grid must land inside the ±3 % accuracy of the correlation"
+
+[[parity]]
+metric = "C_D"
+grids = ["n16", "n16-stl"]
+max_rel_diff = 0.003
+note = "STL sphere and analytic sphere must give the same drag (0.1 % measured)"
+
+[[order]]
+metric = "C_D"
+grids = ["n12", "n16", "n20"]
+ratio = 1.3333333333
+min_order = 0.8
+note = "observed about first order on these coarse grids"

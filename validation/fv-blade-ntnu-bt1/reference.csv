@@ -1,0 +1,6 @@
+case,metric,value,lo,hi,source
+# Krogstad & Eriksen (2013), "Blind test" calculations of the performance and wake development for a model wind turbine,
+# Renewable Energy 50, 325-333, doi:10.1016/j.renene.2012.06.044: the NTNU model turbine (D = 0.894 m) at U_ref = 10 m/s.
+# still to be digitised: the measured power coefficient C_P and thrust coefficient C_T against tip speed ratio (the paper's
+# performance figures), one row per tip speed ratio, with the digitising tool named in the source column. The workshop's
+# invitation (Krogstad, Eriksen & Melheim 2011) tabulates the rotor, not the measurements.

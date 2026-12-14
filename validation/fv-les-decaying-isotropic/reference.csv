@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# Still to be digitised: the three-dimensional energy spectrum E(k) at t U0/M = 42, 98 and 171 from
+# Comte-Bellot, G. and Corrsin, S. (1971), J. Fluid Mech. 48(2), 273-337 (the paper tabulates the
+# corrected spectra). Type them in with their table number and units (k in 1/cm, E in cm^3/s^2), and
+# the kinetic energy of each station from the integral of the spectrum.

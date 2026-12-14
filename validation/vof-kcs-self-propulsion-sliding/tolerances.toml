@@ -1,0 +1,10 @@
+# The quick tier runs `cargo test -p fluidcraft-fv --profile fast --test vof_rotation
+# every_fluid_crosses_the_sliding_interface_without_loss_and_alpha_stays_bounded`, which
+# asserts each fluid's volume to round-off and 0 <= alpha <= 1 through a sliding interface.
+# Targets once the measured values are in reference.csv (not asserted yet): n within 2 %, KT and
+# KQ within 5 %, as for the body-force propeller (kcs-self-propulsion-body-force), to be checked
+# against the spread of the discretised-propeller submissions assessed in Hino et al. (2021).
+[self-propulsion-target]
+n_rel_max = 0.02
+kt_rel_max = 0.05
+kq_rel_max = 0.05

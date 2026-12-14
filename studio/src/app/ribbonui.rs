@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The ribbon in the window: the big Run button, the tabs and their groups (`crate::ribbon`),
+//! what their buttons do, why one is grey, and the quick buttons beside the menu.
+
+use super::{field, upper_first, Studio};
+use crate::ribbon::{self, Act, Go, Tab};
+use crate::ribbon_icons::Icon;
+use crate::tree::{Command, NodeId};
+use eframe::egui::{self, Color32, RichText};
+use fluidcraft::case::{Kind, SolverMethod};
+
+/// The node a ribbon button goes to: the first of its kind the tree has.
+pub(super) fn go_target(case: &fluidcraft::case::Case, has_part: bool, go: Go) -> Option<NodeId> {
+    crate::treefilter::tree_nodes(case, has_part).into_iter().map(|f| f.node).find(|n| {
+        let p = n.path();
+        match go {
+            Go::Geometry => p.starts_with("geometry/"),
+            Go::Material => p.starts_with("materials/"),
+            Go::Boundaries => p.starts_with("regions/") && p.matches('/').count() == 2,
+            Go::Initial => p.starts_with("physics/") && p.ends_with("/initial"),
+        }
+    })
+}
+
+/// What the ribbon needs to know about the case to grey its buttons.
+struct Now {
+    solution: crate::solution::State,
+    restart: Option<(u32, u64)>,
+    can_mesh: bool,
+    has_run: bool,
+    has_physics: bool,
+}
+
+impl Now {
+    /// Why the button that asks for `act` cannot be used now.
+    fn why(&self, act: &Act) -> Option<String> {
+        use crate::palette::Act as Pal;
+        let st = &self.solution;
+        let can = !st.running && st.blocker.is_none();
+        let locked = || st.running.then(|| "The set-up is locked while a run is going".to_string());
+        match act {
+            Act::Palette(Pal::ImportPart | Pal::ImportMesh | Pal::ClearMesh) | Act::CheckMesh => locked(),
+            Act::Palette(Pal::GenerateMesh) => (!self.can_mesh).then(|| "No mesh can be made now: a run is going, a mesh is being made, or the part is missing".into()),
+            Act::Palette(Pal::Initialize) => (!can || st.goes_on()).then(|| st.initialize_tip()),
+            Act::Palette(Pal::Step) => (!can).then(|| st.step_tip()),
+            Act::Palette(Pal::StartOver) => (!can || !st.live).then(|| "No solution to clear: Run starts from the initial conditions".into()),
+            Act::Palette(Pal::ClearSolution) => (st.running || !self.has_run).then(|| "There is no solution to clear".into()),
+            Act::Continue => (!can || self.restart.is_none()).then(|| self.restart_tip()),
+            Act::SelectModels => (!self.has_physics).then(|| "The case has no physics continuum".into()),
+            _ => None,
+        }
+    }
+
+    fn restart_tip(&self) -> String {
+        match self.restart {
+            Some((run, step)) => format!("Continue run {run} from its restart file at step {step}: after a crash, or to run it longer (raise the stopping criteria first). The continuation is a new run."),
+            None => "No restart file yet: runs save one as Autosave (Solver) says, and when they end".into(),
+        }
+    }
+}
+
+impl Studio {
+    /// The tab shown: the one picked, else Geometry while the case still needs a part.
+    fn ribbon_tab(&self) -> Tab {
+        self.ribbon_tab.unwrap_or_else(|| if self.part.is_none() && self.session.missing_for_run().is_some() { Tab::Geometry } else { Tab::Solve })
+    }
+
+    pub(super) fn ribbon(&mut self, ui: &mut egui::Ui) {
+        let busy = self.running();
+        if !busy && self.restart_hint.0.elapsed().as_secs_f64() > 3.0 {
+            self.restart_hint = (std::time::Instant::now(), fluidcraft_api::session::newest_restart(&self.session.output_dir()));
+        }
+        let now = Now {
+            solution: self.solution_state(self.run_blocker()),
+            restart: self.restart_hint.1,
+            can_mesh: self.can_mesh(&self.mesh_target()),
+            has_run: self.session.run.is_some(),
+            has_physics: self.session.case.setup.physics.iter().next().is_some(),
+        };
+        let issues = self.session.issues();
+        let plots: Vec<String> = self.session.case.monitors.iter().map(|m| m.name.clone()).collect();
+        let mut tab = self.ribbon_tab();
+        let shown = tab;
+        let mut asked = None;
+        ui.horizontal(|ui| {
+            self.run_button(ui, &now.solution);
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ribbon::tabs(ui, &mut tab, &issues);
+                    self.saved_state_note(ui);
+                });
+                egui::ScrollArea::horizontal().id_salt("ribbon_groups").show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        asked = ribbon::show_groups(ui, &ribbon::groups(tab, &plots), &|a| now.why(a));
+                        if tab == Tab::Solve {
+                            self.run_settings(ui, &now.solution);
+                        }
+                    });
+                });
+            });
+        });
+        if tab != shown {
+            self.ribbon_tab = Some(tab);
+        }
+        if let Some(a) = asked {
+            let ctx = ui.ctx().clone();
+            self.ribbon_act(&ctx, a, now.restart);
+        }
+    }
+
+    /// Run, or Stop while a run goes: at the left of every tab.
+    fn run_button(&mut self, ui: &mut egui::Ui, st: &crate::solution::State) {
+        use crate::solution::Act as Sol;
+        let red = Color32::from_rgb(228, 92, 84);
+        if st.running {
+            let tip = "Stop the run after the step it is in; Run goes on from there";
+            if ribbon::big_button(ui, "Stop", Icon::Stop, tip, None, Some(red)).clicked() {
+                self.solution_act(ui.ctx(), Sol::Stop);
+            }
+        } else {
+            let tip = st.run_tip();
+            let green = crate::theme::run_green(ui.visuals());
+            if ribbon::big_button(ui, "Run", Icon::Play, &tip, st.blocker.is_some().then_some(tip.as_str()), Some(green)).clicked() {
+                self.solution_act(ui.ctx(), Sol::Run);
+            }
+        }
+    }
+
+    /// Solve's own fields: the Step count, the Fidelity and where the run goes.
+    fn run_settings(&mut self, ui: &mut egui::Ui, st: &crate::solution::State) {
+        let busy = st.running;
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.label("Each Step");
+                if let Some(n) = crate::solution::step_count(ui, st) {
+                    self.exec_command("value.set", serde_json::json!({"node": "solvers/solver", "field": "step_size", "value": n}), false);
+                }
+                let est = self.session.estimate();
+                // Fidelity sets the lattice grid and run length; a finite-volume run is sized on its
+                // mesh node (base size) and its stopping criteria, so it has no picker
+                if !self.session.case.solver.method.is_fv() {
+                    ui.separator();
+                    if let Some(a) = crate::preflight::level_picker(ui, &self.session, est.as_ref(), !busy) {
+                        self.action(ui.ctx(), a);
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                field(ui, "Run on").on_hover_text("GPU or CPU for the lattice solver; the finite-volume solvers run on the CPU, on as many threads as the solver's CPU threads says (STAR-CCM+: GPGPU usage; Fluent: Native GPU Solver)");
+                let mut device = None;
+                ui.add_enabled_ui(!busy, |ui| match &self.session.case.solver.method {
+                    SolverMethod::Lbm { gpu, .. } => {
+                        let mut g = *gpu;
+                        ui.selectable_value(&mut g, true, "GPU");
+                        ui.selectable_value(&mut g, false, "CPU");
+                        if g != *gpu {
+                            device = Some(g);
+                        }
+                    }
+                    SolverMethod::FvRans { .. } | SolverMethod::FvDensity { .. } => {
+                        ui.weak(format!("CPU, {} threads", self.session.case.solver.numerics.threads_row().value));
+                    }
+                });
+                if let Some(g) = device {
+                    self.set_device(g);
+                }
+                // the device of a run that is going (or that fell back to the CPU last time)
+                let running_on = self.run.as_ref().filter(|r| !r.device.is_empty() && (r.finished.is_none() || r.device.contains("GPU not used"))).map(|r| (r.device.clone(), r.finished.is_none()));
+                let est = self.session.estimate();
+                crate::preflight::device_chip(ui, est.as_ref(), running_on.as_ref().map(|(d, a)| (d.as_str(), *a)));
+            });
+        });
+    }
+
+    /// Say that a saved state is shown instead of the run's own fields, and close it.
+    fn saved_state_note(&mut self, ui: &mut egui::Ui) {
+        if let Some(o) = &self.session.opened {
+            ui.separator();
+            let text = format!("Showing saved state: t = {:.4} s", o.state.time);
+            let tip = format!("{} (read-only), from {}. Click to close it and show the run's own fields.", o.state.describe(), o.state.file.display());
+            if ui.button(RichText::new(text).color(crate::preflight::WARN)).on_hover_text(tip).clicked() {
+                self.session.opened = None;
+                self.show_own_fields();
+                self.info("closed the saved state");
+            }
+        } else if self.states.busy() {
+            ui.separator();
+            ui.spinner();
+            ui.weak("opening saved state…");
+        }
+    }
+
+    fn ribbon_act(&mut self, ctx: &egui::Context, a: Act, restart: Option<(u32, u64)>) {
+        match a {
+            Act::Palette(p) => self.palette_act(ctx, p),
+            Act::Go(go) => match go_target(&self.session.case, self.part.is_some(), go) {
+                Some(n) => {
+                    self.reveal = true;
+                    self.command(ctx, Command::Select(n));
+                }
+                None if go == Go::Geometry => self.show_geometry(),
+                None => self.note("This case has no such node yet"),
+            },
+            Act::CheckMesh => {
+                let m = self.mesh_target();
+                self.command(ctx, Command::CheckMesh(m));
+            }
+            Act::SelectModels => {
+                if let Some(name) = self.session.case.setup.physics.iter().next().map(|p| p.name.clone()) {
+                    self.command(ctx, Command::Models(name));
+                }
+            }
+            Act::FieldFunctions => self.field_functions.open = true,
+            Act::Continue => self.resume(restart.map(|r| r.0)),
+            Act::Animation => {
+                let scene = match &self.selected {
+                    NodeId::Obj(Kind::Scene, n) => Some(n.clone()),
+                    _ => None,
+                };
+                self.animation.open_for(scene.as_deref());
+            }
+        }
+    }
+
+    /// The buttons at the right end of the menu row: search, redo, undo, save, back and forward.
+    pub(super) fn quick_buttons(&mut self, ui: &mut egui::Ui) {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let search = crate::keys::text(ui.ctx(), crate::keys::Do::Search);
+            if ui.button(RichText::new(format!("Search commands   {search}")).weak()).on_hover_text("Find any action, tree node or word").clicked() {
+                self.palette.toggle();
+            }
+            ui.separator();
+            let busy = self.running();
+            for redo in [true, false] {
+                let (word, key, icon) = if redo { ("Redo", crate::keys::Do::Redo, Icon::Redo) } else { ("Undo", crate::keys::Do::Undo, Icon::Undo) };
+                let key = crate::keys::text(ui.ctx(), key);
+                let has = self.session.history.next(redo).is_some();
+                let waits = busy && has && !self.session.undo_is_live(redo);
+                let r = ribbon::icon_button(ui, icon, word, has && !waits);
+                let s = &self.session;
+                // the label only when asked for: telling a field edit's takes a look at the whole case
+                let tip = |ui: &mut egui::Ui| {
+                    let l = s.history.label(redo, &s.case).unwrap_or_default();
+                    ui.label(if waits { format!("{word} {l}: waits until the run stops") } else { format!("{word}: {l} ({key})") });
+                };
+                let r = if has { r.on_hover_ui(tip) } else { r.on_hover_text(format!("Nothing to {}", word.to_lowercase())) };
+                if r.clicked() && has && !waits {
+                    self.undo(redo);
+                }
+            }
+            if ribbon::icon_button(ui, Icon::Save, "Save", true).on_hover_text(format!("Save the case ({})", crate::keys::text(ui.ctx(), crate::keys::Do::Save))).clicked() {
+                self.save();
+            }
+            ui.separator();
+            let (b, f) = (crate::keys::plain(crate::keys::Do::Back), crate::keys::plain(crate::keys::Do::Forward));
+            let can = self.can_go_forward();
+            if ribbon::icon_button(ui, Icon::Forward, "Forward", can).on_hover_text(format!("Forward to the next selection ({f})")).clicked() && can {
+                self.selection_forward();
+            }
+            let can = self.can_go_back();
+            if ribbon::icon_button(ui, Icon::Back, "Back", can).on_hover_text(format!("Back to the previous selection ({b})")).clicked() && can {
+                self.selection_back();
+            }
+        });
+    }
+
+    /// The case's name in the menu row, with a dot while it has unsaved changes.
+    pub(super) fn case_chip(&mut self, ui: &mut egui::Ui) {
+        let path = self.session.case_path.clone();
+        let name = path.as_ref().and_then(|p| p.file_stem()).map(|s| upper_first(&s.to_string_lossy())).unwrap_or_else(|| "Untitled".into());
+        let text = if self.session.dirty() { format!("{name}  •") } else { name };
+        let hover = path.map_or_else(|| "Not saved yet: File > Save case".to_string(), |p| p.display().to_string());
+        ui.separator();
+        ui.label(RichText::new(text).strong()).on_hover_text(hover);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each text drawn, with its height on the screen.
+    fn texts(s: &egui::Shape, out: &mut std::collections::HashMap<String, f32>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+            egui::Shape::Text(t) => {
+                out.insert(t.galley.text().to_string(), t.pos.y);
+            }
+            _ => {}
+        }
+    }
+
+    /// A plot's properties are two grids, one after the other: their rows must not share a place.
+    #[test]
+    fn the_rows_of_a_plots_properties_do_not_overlap() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut studio = Studio::new(&cc, None);
+        let mut frame = eframe::Frame::_new_kittest();
+        studio.start_page = false;
+        studio.selected = NodeId::obj(Kind::Monitor, "Drag coefficient monitor");
+        let size = egui::vec2(1400.0, 900.0);
+        let mut drawn = std::collections::HashMap::new();
+        for _ in 0..5 {
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+            let out = ctx.run_ui(raw, |ui| eframe::App::ui(&mut studio, ui, &mut frame));
+            drawn.clear();
+            out.shapes.iter().for_each(|s| texts(&s.shape, &mut drawn));
+            out.drop_without_applying_deltas();
+        }
+        let rows = ["Horizontal axis", "Sample every", "Start at", "Show running mean"];
+        let tops: Vec<f32> = rows.iter().map(|r| *drawn.get(*r).unwrap_or_else(|| panic!("no row \"{r}\" in {:?}", drawn.keys()))).collect();
+        assert!(tops.windows(2).all(|w| w[1] >= w[0] + 14.0), "{rows:?} at {tops:?}");
+    }
+
+    /// Draw the whole window, without one, in every tab, on a small and on a wide screen.
+    #[test]
+    fn the_window_draws_every_tab_narrow_and_wide() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut studio = Studio::new(&cc, None);
+        let mut frame = eframe::Frame::_new_kittest();
+        studio.start_page = false;
+        for width in [900.0, 1400.0] {
+            for tab in Tab::ALL {
+                studio.ribbon_tab = Some(tab);
+                studio.prefs.output_open = tab == Tab::View;
+                let size = egui::vec2(width, 560.0);
+                let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+                ctx.run_ui(raw, |ui| eframe::App::ui(&mut studio, ui, &mut frame)).drop_without_applying_deltas();
+            }
+        }
+    }
+
+    #[test]
+    fn the_set_up_buttons_find_their_nodes() {
+        let case = fluidcraft::case::Case::default();
+        for go in [Go::Geometry, Go::Material, Go::Boundaries, Go::Initial] {
+            assert!(go_target(&case, true, go).is_some(), "{go:?}");
+        }
+    }
+
+    #[test]
+    fn a_run_greys_what_would_change_the_set_up() {
+        use crate::palette::Act as Pal;
+        let solution = crate::solution::State { running: true, live: false, outdated: None, step: 3, what: "step", blocker: None, step_size: 1, run: 1 };
+        let now = Now { solution, restart: None, can_mesh: false, has_run: true, has_physics: true };
+        for a in [Act::Palette(Pal::ImportPart), Act::Palette(Pal::GenerateMesh), Act::Palette(Pal::Step), Act::Palette(Pal::ClearSolution), Act::CheckMesh, Act::Continue] {
+            assert!(now.why(&a).is_some(), "{a:?}");
+        }
+        assert!(now.why(&Act::Palette(Pal::Report)).is_none());
+    }
+}

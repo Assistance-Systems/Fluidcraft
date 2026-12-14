@@ -1,0 +1,5 @@
+# The quick tier runs `cargo test -p fluidcraft-fv --test porous a_net_across_the_channel_reports_its_drag`,
+# which asserts its own tolerance (fv/tests/porous.rs): a net of solidity 0.25 straight across a
+# slip channel takes Loland's drag 1/2 rho C_D U^2 A = 2.081 N within 0.05 N (measured 2.065 N),
+# with no lift. Checks against the measured coefficients come with the full case, once
+# reference.csv holds them.

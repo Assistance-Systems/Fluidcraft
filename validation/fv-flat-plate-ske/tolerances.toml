@@ -1,0 +1,9 @@
+# No harness checks yet: the case is not validated (runner = "cargo-test"; the quick tier's test
+# asserts its own checks). What fv/tests/turbulence_zoo.rs `standard_k_epsilon_on_the_plate`
+# asserts on the coarse TMR layout (76 x 30, y+ 40-50):
+#   |C_f(0.97) / C_f,TMR SST - 1| < 8 % (the tolerance of SST's own coarse-mesh tests; measured
+#   +3.9 % with wall functions, +3.4 % with all y+ and Kato-Launder production),
+#   C_f(0.05) > 2.5 x laminar (turbulent from the leading edge), converged (velocity residual
+#   < 1e-6, pressure < 1e-5), nu_t finite and >= 0, max nu_t/nu > 100.
+# Planned once the resolved-sublayer runs exist, as for fv-flat-plate-rke: C_f within 5 % of
+# TMR's SST and SA, within 10 % of White, the log law within 1.0 in u+ for 30 < y+ < 300.

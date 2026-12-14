@@ -1,0 +1,24 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "props-air-transport"
+title = "Viscosity and thermal conductivity of air (Lemmon & Jacobsen 2004)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-PROP-01"
+tests = "Air's reference correlation of the material properties (viscosity and thermal conductivity of Lemmon & Jacobsen 2004) against the paper's check values"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test: the correlation against the check values of Table V (README).
+[[harness.run]]
+grid = "check-values"
+tier = "quick"
+package = "fluidcraft-case"
+test = "property_correlations"
+filter = "air_transport_against_lemmon_and_jacobsen"
+
+[setup]
+fluid = "dry air (N2 0.7812, O2 0.2096, Ar 0.0092 by moles)"
+points = "Table V: (T, rho) = (100 K, 0), (300 K, 0), (100 K, 28 mol/dm3), (200 K, 10 mol/dm3), (300 K, 5 mol/dm3); and 1 atm as the solver takes it"
+measured = "viscosity (uPa s) at every point, thermal conductivity (mW/(m K)) of the dilute gas"

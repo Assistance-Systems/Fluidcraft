@@ -1,0 +1,129 @@
+# Builds ready-to-run packages for Windows, macOS and Linux. Runs only when started by hand
+# (Actions tab → Release → Run workflow for a branch; `gh workflow run release.yml --ref
+# v0.10.0 -f platforms=all` for a tag). Pushing a tag does not start it. When started on a
+# tag, the packages are attached to a GitHub release.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: Platforms to package
+        type: choice
+        default: all
+        options:
+          - all
+          - windows-linux
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      matrix: ${{ steps.platforms.outputs.matrix }}
+    steps:
+      - name: Select platforms
+        id: platforms
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+        shell: python
+        run: |
+          import json
+          import os
+
+          platforms = os.environ["PLATFORMS"]
+          targets = [
+              {"name": "windows-x64", "os": "windows-latest", "target": "x86_64-pc-windows-msvc"},
+              {"name": "linux-x64", "os": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu"},
+          ]
+          if platforms == "all":
+              targets.extend([
+                  {"name": "macos-arm64", "os": "macos-latest", "target": "aarch64-apple-darwin"},
+                  {"name": "macos-x64", "os": "macos-latest", "target": "x86_64-apple-darwin"},
+              ])
+          elif platforms != "windows-linux":
+              raise SystemExit(f"Unknown platform selection: {platforms}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print("matrix=" + json.dumps({"include": targets}), file=output)
+
+  build:
+    needs: prepare
+    name: build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --workspace --features fluidcraft/gpu --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          [ "$GITHUB_REF_TYPE" = tag ] || VERSION="dev-${GITHUB_SHA::7}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          OUT="fluidcraft-$VERSION-${{ matrix.name }}"
+          BIN="target/${{ matrix.target }}/release"
+          mkdir -p "dist/$OUT"
+          case "${{ matrix.name }}" in
+            windows-*)
+              # same layout as local builds (packaging/README.md)
+              rmdir "dist/$OUT"
+              cargo build --release --features gpu --example bench_gpu --target ${{ matrix.target }}
+              # the reference cases' programs (scripts/package-windows.sh, REF_EXAMPLES and REF_TESTS)
+              cargo build --release -p fluidcraft-fv --example kcs --example taltech_wedge --target ${{ matrix.target }}
+              # cargo says where it put the test programs (JSON on stdout, into reference-tests.txt, which the script reads); the build output stays on stderr
+              cargo test --release --no-run -p fluidcraft-fv --test vof_flow --test vof_wedge --test turbulence --test backstep --test simple --test dfg --test scalar --test gamma_re_theta --test transition --target ${{ matrix.target }} --message-format=json-render-diagnostics | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' > "$BIN/reference-tests.txt"
+              scripts/package-windows.sh --no-build --bin-dir "$BIN" --version "$VERSION" --out dist
+              ;;
+            macos-*)
+              cp README.md LICENSE VALIDATION.md "dist/$OUT/"
+              cargo run -q -p xtask -- licenses --target ${{ matrix.target }} --out "dist/$OUT/THIRD_PARTY_LICENSES.txt"
+              APP="dist/$OUT/FluidCraft Studio.app"
+              mkdir -p "$APP/Contents/MacOS"
+              cp "$BIN/fluidcraft-studio" "$APP/Contents/MacOS/"
+              sed "s/@VERSION@/$VERSION/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
+              cp "$BIN/fluidcraft" "$BIN/fluidcraft-mcp" "dist/$OUT/"
+              # ad-hoc signature so Apple silicon will run it (not notarised yet)
+              codesign --force --deep -s - "$APP"
+              (cd dist && tar czf "$OUT.tar.gz" "$OUT")
+              ;;
+            linux-*)
+              cp README.md LICENSE VALIDATION.md "dist/$OUT/"
+              cargo run -q -p xtask -- licenses --target ${{ matrix.target }} --out "dist/$OUT/THIRD_PARTY_LICENSES.txt"
+              cp "$BIN/fluidcraft" "$BIN/fluidcraft-studio" "$BIN/fluidcraft-mcp" "dist/$OUT/"
+              (cd dist && tar czf "$OUT.tar.gz" "$OUT")
+              ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*.*
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "FluidCraft $GITHUB_REF_NAME" --generate-notes

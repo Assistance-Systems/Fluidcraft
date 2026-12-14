@@ -1,0 +1,33 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-sucking-interface"
+title = "Sucking interface: evaporation into superheated liquid (Welch & Wilson 2000, exact)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS-VOF-HEAT"
+tests = "Lee-model evaporation drawing its heat from superheated liquid: a steam layer at saturation next to a wall at saturation grows into water 5 K superheated, against the exact similarity solution with the liquid pushed away"
+doc = ""
+runner = "cargo-test"
+
+# No smoke test of this set-up yet. The quick run is the Stefan problem's smoke test
+# (vof-stefan-evaporation), which runs the same coupling of the Lee model (latent heat, mass
+# and volume sources, the liquid pushed out of an open end) with the heat coming from the
+# vapour side. A run of this case itself (a fine mesh: the liquid's thermal layer is a few
+# tenths of a millimetre) is the follow-up that would let it be judged.
+[[harness.run]]
+grid = "stefan-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_heat"
+filter = "a_vapour_layer_grows_on_a_superheated_wall_as_the_stefan_problem_says"
+
+[setup]
+geometry = "1D channel 8 mm long (2D, one cell across); a wall at x = 0, an open end (pressure outlet) at x = 8 mm"
+fluids = "built-in Water at 100 °C and Steam at 100 °C (saturated at 1 atm): water rho = 958.37 kg/m³, c_p = 4216 J/(kg K), k = 0.679 W/(m K); steam rho = 0.5976 kg/m³; T_sat = 373.124 K, L = 2.2567 MJ/kg (automatic, IAPWS)"
+walls = "wall at x = 0 held at T_sat; channel sides slip and adiabatic"
+start = "the exact solution at t0 = 0.1 s: steam at T_sat for x < s0 = 2.2044 mm, the liquid's erf profile beyond, 5 K superheated far away"
+end = "t = 0.5 s, when the exact layer is 4.929 mm thick"
+numbers = "Jakob number rho_l c_l dT / (rho_v L) = 14.980; beta = 8.50233 from beta exp(eps² beta²) erfc(eps beta) = Ja / sqrt(pi), eps = rho_v / rho_l = 6.2356e-4; alpha_l = 1.68049e-7 m²/s"
+mesh = "uniform cells of 25, 12.5 and 6.25 micrometres (320, 640 and 1280 cells): about 10 to 40 cells across the liquid's thermal layer 2 sqrt(alpha_l t0) = 0.26 mm"
+numerics = "free-surface solver with heat and evaporation (automatic Lee coefficients for the mesh), adaptive time step"

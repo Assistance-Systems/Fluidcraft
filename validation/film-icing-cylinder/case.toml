@@ -1,0 +1,38 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "film-icing-cylinder"
+title = "Ice accretion on a cylinder in an icing wind: Makkonen (1984) and ISO 12494"
+
+# A cylinder (a wire, a cable, a mast member) in a wind carrying supercooled droplets gathers
+# ice: the droplets that hit it (collision efficiency), stick and freeze (Messinger's balance:
+# the accretion efficiency) build rime in cold air and glaze near freezing. Makkonen (1984)
+# modelled the ice load on wires against measurements, with dM/dt = a1 a2 a3 w A v; ISO
+# 12494:2017 classes the icing of structures by the same quantities. Not run yet: the
+# measurements are to be digitised.
+[experiment]
+geometry = "a cylinder across the wind (the paper's wire diameters), in cross-flow"
+conditions = "the paper's wind speeds, air temperatures, liquid water contents and droplet sizes (taken from the paper when the case is set up; none are assumed here)"
+compare = "the ice mass per length against time; rime or glaze; where on the cylinder the ice grows"
+
+[planned]
+mesh = "2D, a cylinder in a channel of air, cells refined towards the cylinder (y+ about 1)"
+physics = "air, RANS, energy on; droplets from an injector upstream with the paper's size and liquid water content (two-way off); the cylinder a film wall with Film icing on; transient for the ice in time, or steady with the icing time"
+measure = "the ice mass per length (run notes: ice per wall) and its distribution round the cylinder (Ice mass per area), the freezing fraction"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS-FILM-ICE Heat, evaporation and icing of liquid films"
+tests = "Film icing in a gas flow through the case contract: water fed into a film on a cold wall freezes by the Messinger balance with the wall treatment's heat transfer, steady with the icing time; quick run: steady icing in a cold channel (the measured ice loads are not compared yet)"
+doc = ""
+runner = "cargo-test"
+
+# The quick run (fv/tests/film_icing.rs): air at -20 C over a floor fed with water at 274 K at
+# its inlet edge, steady: ice forms, the freezing fraction stays in [0, 1], no more freezes than
+# was fed, the heat budget closes to 1e-4 of what came in, and the notes give the ice after an
+# hour of icing.
+[[harness.run]]
+grid = "2d-channel"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "film_icing"
+filter = "steady_icing_in_a_cold_channel"

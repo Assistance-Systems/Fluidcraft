@@ -1,0 +1,4 @@
+case,metric,value,lo,hi,source
+# Exact solution, no tabulated data: u(y) = 4 U y (h - y) / h^2, dp/dx = -8 mu U / h^2.
+# The solver computes the errors itself (profile_*_err, shape_max_err, dpdx_rel_err).
+poiseuille,u_profile,0,,,"Exact solution of the Navier-Stokes equations for fully developed laminar channel flow (any fluid-mechanics textbook, e.g. White, Viscous Fluid Flow, 3rd ed., sec. 3-3)"

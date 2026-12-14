@@ -1,0 +1,16 @@
+case,metric,value,lo,hi,source
+# Quick run (fv/tests/film_heat.rs asserts its own checks; the harness reads no [[check]]):
+# Messinger's balance by hand for water 0.01 kg/(m2 s) at -10 C landing at 15 m/s in air at
+# -10 C with h = 50 W/(m2 K), c_w = 4218 J/(kg K), L_f = 3.344e5 J/kg:
+# n = (h (T_m - T_a) + m c_w (T_m - T_d) - m V^2/2) / (m L_f) = 920.675 / 3344.
+glaze_hand,freezing_fraction,0.275321471,,,"Messinger, B.L. (1953), Equilibrium temperature of an unheated icing surface as a function of air speed, J. Aeronaut. Sci. 20(1), 29-42: the balance, computed by hand for the quick run's set-up"
+# Full case: Myers, T.G. (2001), Extension to the Messinger model for aircraft icing, AIAA
+# Journal 39(2), 211-218, worked example (the paper's Table 1: airspeed 90 m/s, liquid water
+# content 1e-3 kg/m3, collection efficiency 0.55, h = 500 W/(m2 K), pressure 6.3e4 Pa; the
+# wall at the air's temperature): the time t_g and ice thickness B_g at which rime turns to
+# glaze, quoted in the paper's text.
+myers_263K,glaze_onset_time_s,45.86,,,"Myers (2001), AIAA J. 39(2), 211-218: T_a = 263.15 K, quoted in the text"
+myers_263K,glaze_onset_thickness_mm,2.58,,,"Myers (2001): T_a = 263.15 K, quoted in the text"
+myers_270K,glaze_onset_time_s,7.95,,,"Myers (2001): T_a = 270 K, quoted in the text"
+myers_270K,glaze_onset_thickness_mm,0.45,,,"Myers (2001): T_a = 270 K, quoted in the text"
+myers,rime_only_below_K,254.76,,,"Myers (2001): below this air temperature no glaze forms in the example, quoted in the text"

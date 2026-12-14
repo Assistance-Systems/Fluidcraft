@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# Correlations, not tabulated data: the test computes the reference at each x.
+# Kays & Crawford, Convective Heat and Mass Transfer (3rd ed., 1993), §13: isothermal turbulent plate, St Pr^0.4 = 0.0287 Re_x^-0.2, for 5e5 < Re_x < 5e6, within a few per cent of the measurements.
+plate,st_at_x=0.5,1.7290e-3,,,"Kays & Crawford (1993), St Pr^0.4 = 0.0287 Re_x^-0.2, Re_x = 2.5e6, Pr = 0.71"
+plate,st_at_x=0.97,1.5143e-3,,,"Kays & Crawford (1993), same correlation, Re_x = 4.85e6"
+plate,st_at_x=1.5,1.3879e-3,,,"Kays & Crawford (1993), same correlation, Re_x = 7.5e6 (just beyond the stated range)"
+# Reynolds' analogy St Pr^0.4 = C_f/2 uses each run's own skin friction, so it has no fixed value.

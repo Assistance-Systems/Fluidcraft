@@ -1,0 +1,3 @@
+# Acceptance criteria. None yet: the case is not-validated and its quick tier runs a smoke test
+# of the coupled solver (runner = "cargo-test"), which asserts its own checks. The checks against
+# reference.csv (with the reason for each tolerance) come with the case's first full run.

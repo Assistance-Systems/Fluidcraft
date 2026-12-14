@@ -1,0 +1,30 @@
+id = "lbm-refinement"
+title = "Local grid refinement: sphere at Re = 20 on two levels against one uniform grid"
+geometry = "sphere, diameter 1, centre at the origin"
+domain = [[-3.0, -3.0, -3.0], [6.0, 3.0, 3.0]]
+reynolds = 20.0
+u_lat = 0.05
+fine_box = [[-1.5, -1.25, -1.25], [3.0, 1.25, 1.25]]
+cells_across = [8, 16]
+
+[harness]
+solver = "lbm"
+status = "verified"
+work_package = "VAL-01"
+tests = "Nested grid levels with their own time steps: drag equals the uniform fine grid, uniform stream crosses the level boundaries unchanged"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "n8"
+tier = "quick"
+package = "fluidcraft"
+test = "refine"
+
+[[harness.run]]
+grid = "gpu"
+tier = "quick"
+gpu = true
+package = "fluidcraft"
+test = "refine"
+filter = "gpu_refined_matches_cpu"

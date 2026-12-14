@@ -1,0 +1,6 @@
+# Not run yet (README.md). Target once the curves are digitised: C_P and C_T within the spread
+# of the workshop's blade-element and actuator-disc predictions around the design tip speed
+# ratio 6 (Krogstad & Eriksen 2013), checked on the measured points from 3 to 10.
+[performance-target]
+cp_abs_max = 0.05
+ct_abs_max = 0.08

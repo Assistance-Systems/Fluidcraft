@@ -1,0 +1,17 @@
+# The quick run asserts its own checks (cargo-test runner; the harness reads no [[check]] here):
+# fluidised, the drag the liquid gives the beads (what it loses, summed over the cells), averaged
+# over the last 0.1 s of 0.3 s, within 10 % of the beads' weight less buoyancy, and the walls'
+# share under 10 %: the loose fill is still expanding into its floating state, and a little of it
+# still rests on the floor (0.935 of the weight when the test was written, the walls 0.066,
+# together 1.00). Packed, the drag
+# under 20 % of the buoyant weight (0.003 when written: the flow is far below fluidisation), and
+# drag and walls together within 5 % (1.000 when written): a static balance, missed only by the
+# beads' remaining motion.
+#
+# The full run (api/tests/dem_fluidised_bed.rs) asserts that the pressure drop and the walls'
+# load add up to the bed's buoyant weight within 0.5 % (the coupling conserves momentum), and
+# that every layer's mean cell velocity is the superficial velocity within 10 % (continuity).
+# Its two targets are printed, not asserted: a fluidised pressure drop within 5 % of the buoyant
+# weight per unit area (met: 0.985 to 0.997) and a minimum fluidisation velocity near Ergun's and
+# Wen & Yu's (missed: 3.0 and 4.5 times, so the case is "not-validated"). Bed expansion
+# against Richardson & Zaki and measurements is not compared yet.

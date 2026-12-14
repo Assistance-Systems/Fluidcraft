@@ -1,0 +1,4 @@
+# Runs as `cargo test -p fluidcraft-fv --test fire transient_fire_in_a_room_puts_in_its_smoke_mass_and_heat`;
+# the smoke test asserts itself (products and heat to 1e-5 and 1 %, the room's mass gain plus the
+# vent's outflow equal to the fuel burned within 2 %, an exact restart). No check against the
+# experiment yet (README).

@@ -1,0 +1,26 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-cht-heated-cylinder"
+title = "Cylinder with internal heat generation in cross flow (Churchill & Bernstein; exact conduction inside)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS-CHT"
+tests = "Conjugate heat transfer with a heat source: a PVC cylinder making 1e5 W/m³ in a 1 m/s air cross flow; energy balance and centre temperature (exact), mean surface temperature (correlation)"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only: a solid making heat, run in time with a restart (fv/tests/cht.rs). The
+# cylinder in cross flow is still to be set up as a run of its own.
+[[harness.run]]
+grid = "smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "cht"
+filter = "a_heated_solid_restarts_exactly_from_a_checkpoint"
+
+[setup]
+geometry = "circular cylinder D = 20 mm in cross flow, 2D (one cell thick), domain about 10 D upstream and 20 D downstream, 20 D wide"
+fluid = "built-in air at 15 °C: rho 1.225 kg/m³, mu 1.789e-5 Pa·s, c_p 1005 J/(kg·K), k 0.0253 W/(m·K) (Pr 0.711), U = 1 m/s, T_inf = 293.15 K: Re_D = 1369"
+solid = "built-in PVC: rho 1400 kg/m³, c_p 1000 J/(kg·K), k 0.16 W/(m·K); q''' = 1e5 W/m³ (31.4 W per metre)"
+numerics = "transient (the wake sheds vortices at this Re), laminar, averages over at least 20 shedding periods after the solid has settled"

@@ -1,0 +1,7 @@
+# The quick tier runs `cargo test -p fluidcraft-fv --test rotating a_rotating_frame_around_the_cylinder_gives_the_same_flow`,
+# which asserts the rotating frame's velocity (3 % of the wall speed) and torque (2 %) against
+# exact circular Couette flow.
+# Targets for the tank once it is set up (not yet asserted): the power number within 10 % of the
+# measured one; the peak mean radial velocity of the impeller stream within 10 % of the
+# tip speed; k in the stream within a factor of 1.5 (frozen-rotor RANS is known to underpredict
+# it near the impeller, Brucato et al. 1998).

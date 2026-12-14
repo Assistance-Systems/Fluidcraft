@@ -1,0 +1,9 @@
+case,metric,value,lo,hi,source
+# Exact values for the quick run's set-up (theta = 30 deg, q = 1e-5 m2/s, rho = 998.2 kg/m3,
+# mu = 1.0e-3 Pa s, g = 9.81 m/s2), from Nusselt, W. (1916), Die Oberflaechenkondensation des
+# Wasserdampfes, Z. VDI 60, 541-546 and 569-575: h = (3 mu q / (rho g sin theta))^(1/3),
+# mean velocity q/h, surface velocity rho g sin theta h^2 / (2 mu) = 3/2 of the mean.
+# The quick run asserts its own checks (fv/tests/film.rs); the harness reads no [[check]].
+nusselt_30deg,film_thickness_m,1.82988e-4,,,"Nusselt (1916), exact for the smooth laminar film; computed for the quick run's set-up"
+nusselt_30deg,mean_velocity_m_s,5.46485e-2,,,"Nusselt (1916): q/h"
+nusselt_30deg,surface_velocity_m_s,8.19728e-2,,,"Nusselt (1916): rho g sin(theta) h^2 / (2 mu)"

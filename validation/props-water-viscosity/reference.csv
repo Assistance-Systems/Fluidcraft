@@ -1,0 +1,15 @@
+case,metric,value,lo,hi,source
+# IAPWS R12-08 (2008), Release on the IAPWS Formulation 2008 for the Viscosity of Ordinary Water Substance, Table 4: sample
+# points for computer-program verification, without the critical enhancement (mu_2 = 1). Viscosity in uPa s; the metric names
+# give T (K) and the density (kg/m3). Copied from the published table.
+*,viscosity_298.15K_998kgm3,889.735100,,,"IAPWS R12-08 (2008), Table 4"
+*,viscosity_298.15K_1200kgm3,1437.649467,,,"IAPWS R12-08 (2008), Table 4"
+*,viscosity_373.15K_1000kgm3,307.883622,,,"IAPWS R12-08 (2008), Table 4"
+*,viscosity_433.15K_1kgm3,14.538324,,,"IAPWS R12-08 (2008), Table 4"
+*,viscosity_433.15K_1000kgm3,217.685358,,,"IAPWS R12-08 (2008), Table 4"
+*,viscosity_873.15K_1kgm3,32.619287,,,"IAPWS R12-08 (2008), Table 4"
+*,viscosity_873.15K_100kgm3,35.802262,,,"IAPWS R12-08 (2008), Table 4"
+*,viscosity_873.15K_600kgm3,77.430195,,,"IAPWS R12-08 (2008), Table 4"
+*,viscosity_1173.15K_1kgm3,44.217245,,,"IAPWS R12-08 (2008), Table 4"
+*,viscosity_1173.15K_100kgm3,47.640433,,,"IAPWS R12-08 (2008), Table 4"
+*,viscosity_1173.15K_400kgm3,64.154608,,,"IAPWS R12-08 (2008), Table 4"

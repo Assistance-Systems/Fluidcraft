@@ -1,0 +1,5 @@
+# Runs as `cargo test -p fluidcraft-fv --test combustion premixed_flame_runs_down_a_tube`; the test asserts itself: the front moves
+# more than 10 cells into the fresh gas at a burning velocity between 0.05 and 0.3 m/s (it prints the value: 0.085 m/s), the burnt
+# gas 1.5 mm behind the front within 1 % of the adiabatic flame temperature of complete burning, its C, H and O within 2e-3 of the
+# fresh gas's, and the closed end still cold and unburnt. No check against the measurements yet: the burning velocity is about a
+# quarter of the measured one (README).

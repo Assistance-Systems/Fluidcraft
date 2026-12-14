@@ -1,0 +1,9 @@
+case,metric,value,lo,hi,source
+# The quick run asserts its own checks (particles/tests/spray.rs); the harness reads no [[check]].
+wet_bulb_20C_50pct,droplet_temperature_C,13.7,13.2,14.2,"Stull, R. (2011), Wet-bulb temperature from relative humidity and air temperature, J. Appl. Meteor. Climatol. 50(11), 2267-2269, Eq. 1 at T = 20 C, RH = 50 % (13.71 C; the band is the test's tolerance of 0.5 C)"
+# d2 law: the slope of d^2 against time of a droplet at its equilibrium temperature equals
+# K = 8 rho_g D ln(1 + B_M) / rho_l (exact for the quasi-steady model at rest, Sh = 2; Kuo 2005,
+# Principles of Combustion, Ch. 6). Checked to 1 % in the quick run; no tabulated number.
+# Ranz & Marshall (1952), Chem. Eng. Prog. 48, 141-146 and 173-180: the measured heat and mass
+# transfer of evaporating drops (Nu and Sh against Re^1/2 Pr^1/3): to be digitised with the
+# figure numbers before a convective series is added.

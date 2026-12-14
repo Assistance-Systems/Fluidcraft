@@ -1,0 +1,9 @@
+# The quick run asserts its own checks (cargo-test runner): with TAB from rest a 1 mm water drop
+# does not break at We = 10 within 10 oscillation periods and breaks within its first period at
+# We = 14 (TAB's critical Weber number from rest is 12: the steady distortion is We/24 and the
+# undamped overshoot doubles it; the liquid's viscous damping raises the threshold only
+# slightly for a 1 mm water drop); KH stripping makes a child smaller than the parent.
+#
+# Planned once the references are entered: the onset of breakup within We 10-14 of the
+# measured critical Weber number at low Oh, and breakup times within the scatter of the
+# correlations (to be set from the first runs).

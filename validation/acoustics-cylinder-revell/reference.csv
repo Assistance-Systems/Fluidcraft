@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# To be digitised: the far-field sound pressure level spectrum at the observer (128 D, 90 degrees
+# to the stream) and the drag coefficient of Revell, J. D., Prydz, R. A. & Hays, A. P. (1977),
+# "Experimental study of airframe noise vs. drag relationship for circular cylinders", Lockheed
+# Report 28074, final report for NASA contract NAS1-14403 (Re = 89 000, M = 0.2, as quoted by
+# Cox, Rumsey, Brentner & Younis, NASA Langley, NTRS 20040110243, which plots the measured
+# spectrum in its Fig. 6). No value is entered until it is read from the report with its figure
+# number and the tool used.

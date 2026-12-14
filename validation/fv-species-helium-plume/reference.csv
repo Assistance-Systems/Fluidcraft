@@ -1,0 +1,3 @@
+case,metric,value,lo,hi,source
+# O'Hern, Weckman, Gerhart, Tieszen & Schefer (2005), Experimental study of a turbulent buoyant helium plume, J. Fluid Mech. 544, 143-171, doi:10.1017/S0022112005006567.
+plume,puffing_frequency_hz,1.37,1.27,1.47,"O'Hern et al. (2005), measured puffing frequency 1.37 +/- 0.1 Hz, as quoted with its uncertainty by arXiv:1901.10554 (2019) and (1.37 Hz) by Burton (2009), CTR Annual Research Briefs"

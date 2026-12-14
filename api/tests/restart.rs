@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Restart files through the commands: runs save them as run.autosave says and when they end,
+//! and run.resume continues a run from the newest one, as a new run that picks up at the saved
+//! step, giving the same numbers as a run that never stopped.
+
+use fluidcraft_api::{execute, Session};
+use serde_json::{json, Value};
+
+fn ball(dir: &std::path::Path, steps: u64) -> Session {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
+    let stl = dir.join("ball.stl");
+    fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 2)).unwrap();
+    let mut s = Session::default();
+    execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
+    execute(&mut s, "case.set", json!({"speed": 1.0, "out": dir.join("out")})).unwrap();
+    execute(&mut s, "mesh.add", json!({"mesh": {"name": "Block", "type": "polyhedral", "source": "block", "cells": [10, 5, 5]}})).unwrap();
+    execute(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})).unwrap();
+    execute(&mut s, "solver.use_mesh", json!({"mesh": "Block"})).unwrap();
+    execute(&mut s, "physics.set", json!({"name": "Fluid", "time": "steady", "turbulence": "k_omega_sst"})).unwrap();
+    execute(&mut s, "stopping.add", json!({"criterion": {"name": "Limit", "type": "steps", "steps": steps}})).unwrap();
+    s
+}
+
+fn run(s: &mut Session, cmd: &str, p: Value) -> Value {
+    execute(s, cmd, p).unwrap();
+    let st = execute(s, "run.status", json!({"wait_s": 300, "until_end": true})).unwrap().json;
+    assert!(st["state"] == "finished" || st["state"] == "stopped", "{st}");
+    execute(s, "results.get", json!({"samples": true, "max_rows": 1000})).unwrap().json
+}
+
+/// The solver's fields in a run's restart file of `step`.
+fn fields(g: &Value, step: u64) -> Vec<Vec<f64>> {
+    let dir = std::path::PathBuf::from(g["folder"].as_str().unwrap()).join("restart");
+    let (info, r) = fluidcraft_case::restart::open(&fluidcraft_case::restart::RestartDir::new(dir, 1).path_for(step)).unwrap();
+    assert_eq!(info.step, step);
+    ["flow/u0", "flow/u1", "flow/p", "flow/k", "flow/omega", "flow/nut", "flow/flux"].iter().map(|n| r.f64s(n).unwrap_or_else(|e| panic!("{n}: {e}"))).collect()
+}
+
+#[test]
+fn a_finite_volume_run_continues_from_its_restart_file_as_if_it_had_not_stopped() {
+    let base = std::env::temp_dir().join(format!("fluidcraft-api-restart-{}", std::process::id()));
+    // the run that never stops: 16 iterations
+    let mut a = ball(&base.join("a"), 16);
+    let r = execute(&mut a, "run.autosave", json!({"every_steps": 4, "every_minutes": 0, "keep": 2})).unwrap().json;
+    assert_eq!(r["in_words"], "every 4 steps, keeping the last 2", "{r}");
+    let ga = run(&mut a, "run.start", json!({}));
+    let restarts = ga["manifest"]["restarts"].as_array().unwrap();
+    // saved as it went and at the end; the newest two kept
+    assert_eq!(restarts.len(), 2, "{ga}");
+    assert_eq!(restarts[1]["step"], 16, "{ga}");
+
+    // the same case stopped after 8 iterations, then continued to 16
+    let mut b = ball(&base.join("b"), 8);
+    execute(&mut b, "run.autosave", json!({"every_steps": 4, "every_minutes": 0, "keep": 2})).unwrap();
+    run(&mut b, "run.start", json!({}));
+    assert!(execute(&mut b, "run.resume", json!({"run": 7})).is_err());
+    // run it for longer: a later step limit in place of the first
+    execute(&mut b, "stopping.enable", json!({"name": "Limit", "enabled": false})).unwrap();
+    execute(&mut b, "stopping.add", json!({"criterion": {"name": "Longer", "type": "steps", "steps": 16}})).unwrap();
+    let r = execute(&mut b, "run.resume", json!({})).unwrap().json;
+    assert_eq!(r["step"], 8, "{r}");
+    execute(&mut b, "run.status", json!({"wait_s": 300, "until_end": true})).unwrap();
+    let gb = execute(&mut b, "results.get", json!({"samples": true, "max_rows": 1000})).unwrap().json;
+    assert_eq!(gb["manifest"]["run"], 2);
+    assert_eq!(gb["manifest"]["steps"], 16);
+    assert!(gb["manifest"]["resumed_from"].as_str().unwrap().contains("restart-0000000008"), "{gb}");
+    let first = gb["rows"][0][0].as_f64().unwrap();
+    assert!(first > 8.0, "the continuation starts after the saved step: {gb}");
+    // after 16 iterations: the same flow, to the last bit
+    let (fa, fb) = (fields(&ga, 16), fields(&gb, 16));
+    for (k, (x, y)) in fa.iter().zip(&fb).enumerate() {
+        assert!(x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits()), "field {k} differs after the restart");
+    }
+    // and the same residuals, normalised by the first run's first 5 iterations: the curves go on
+    let residuals = |g: &Value| fluidcraft_case::results::read_residuals(std::path::Path::new(g["folder"].as_str().unwrap())).unwrap();
+    let (ra, rb) = (residuals(&ga), residuals(&gb));
+    assert_eq!(rb.first().map(|l| l.step), Some(9), "{rb:?}");
+    assert_eq!(rb, ra[8..], "the continued run's residuals, in each normalisation, are the unbroken run's");
+    std::fs::remove_dir_all(&base).ok();
+}
+
+#[test]
+fn a_lattice_run_continues_from_its_restart_file() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-api-restart-lbm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let stl = dir.join("ball.stl");
+    fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 2)).unwrap();
+    let mut s = Session::default();
+    execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
+    execute(&mut s, "case.set", json!({"cells": 8, "flow_throughs": 0.2, "device": "cpu", "out": dir.join("out")})).unwrap();
+    execute(&mut s, "run.autosave", json!({"every_steps": 20, "every_minutes": 0})).unwrap();
+    let g1 = run(&mut s, "run.start", json!({}));
+    let saved = g1["manifest"]["restarts"].as_array().unwrap().last().unwrap()["step"].as_u64().unwrap();
+    assert_eq!(saved, g1["manifest"]["steps"].as_u64().unwrap(), "the end state is saved: {g1}");
+    execute(&mut s, "case.set", json!({"flow_throughs": 0.4})).unwrap();
+    let r = execute(&mut s, "run.resume", json!({"run": 1})).unwrap().json;
+    assert_eq!(r["step"].as_u64(), Some(saved), "{r}");
+    execute(&mut s, "run.status", json!({"wait_s": 300, "until_end": true})).unwrap();
+    let g2 = execute(&mut s, "results.get", json!({"samples": true, "max_rows": 1000})).unwrap().json;
+    assert!(g2["manifest"]["resumed_from"].is_string(), "{g2}");
+    assert!(g2["rows"][0][0].as_f64().unwrap() > saved as f64, "{g2}");
+    assert!(g2["manifest"]["steps"].as_u64().unwrap() > saved, "{g2}");
+    let st = execute(&mut s, "run.status", json!({})).unwrap().json;
+    assert!(st.to_string().contains("continued from"), "{st}");
+    std::fs::remove_dir_all(&dir).ok();
+}

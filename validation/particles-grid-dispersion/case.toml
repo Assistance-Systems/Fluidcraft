@@ -1,0 +1,40 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "particles-grid-dispersion"
+title = "Particle dispersion in decaying grid turbulence (Snyder & Lumley 1971)"
+
+# Physical set-up of the published experiment (see README.md; take the exact values from the
+# paper before running the full case). Not run yet: the quick run is the random-walk check
+# below, the mechanism the case rests on.
+[experiment]
+geometry = "vertical wind tunnel, upward flow behind a turbulence grid"
+particles = "four kinds, from light hollow glass beads to copper beads, falling through the eddies"
+compare = "mean-square lateral displacement against time (distance) behind the grid, per particle kind"
+
+[planned]
+mesh = "the test section downstream of the grid, hexahedra"
+physics = "steady FV with a RANS model, k and epsilon decaying downstream as measured behind the grid; gravity against the flow"
+injector = "point injector on the axis at the paper's first measuring station, thousands of parcels per particle kind"
+
+# The quick run: homogeneous turbulence k = 0.5 m2/s2, eps = 2 m3/s3 in a uniform 5 m/s stream
+# with gravity against it, 2000 parcels per kind, spread after 8 eddy lifetimes.
+[quick]
+k = 0.5
+epsilon = 2.0
+stream = 5.0
+eddy_lifetimes = 8
+parcels = 2000
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PART-01 Lagrangian particles"
+tests = "Turbulent dispersion by the discrete random walk; quick run: spread of fluid particles against the random walk's exact variance, heavy particles spreading less (crossing trajectories); the grid turbulence itself is not run yet"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "box-16x4x4"
+tier = "quick"
+package = "fluidcraft-particles"
+test = "validation"
+filter = "random_walk_dispersion"

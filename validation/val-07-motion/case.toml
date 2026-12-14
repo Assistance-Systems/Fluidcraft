@@ -1,0 +1,43 @@
+# VAL-07 part 1: verification of the rigid-body motion (no flow).
+# Run: cargo test -p fluidcraft-motion --test val07
+id = "val-07-motion"
+title = "Rigid-body motion: free fall in vacuum, heave decay, torque-free rotation"
+work_packages = ["WP-MOT-02", "WP-MOT-03", "WP-VAL-07"]
+
+[free_fall]
+mass = 1000.0            # kg
+cg_position = [0.0, 0.0, 20.0]
+velocity = [2.0, 0.0, 0.0]
+dt = 0.01                # s
+duration = 2.0
+
+[heave_decay]
+# linear spring + damper standing in for hydrostatics and wave damping, passed as fluid loads
+# through the implicit coupling (loads depend on the trial motion)
+mass = 1000.0            # kg
+stiffness = 40000.0      # N/m
+damping = 2000.0         # N·s/m  (ζ = 0.158)
+z0 = 0.1                 # m above equilibrium
+dt_family = [0.02, 0.01, 0.005]
+duration = 3.0
+
+[torque_free]
+inertia = [1.0, 2.0, 3.0]          # kg·m²
+omega0 = [0.01, 2.0, 0.01]         # rad/s, near the unstable intermediate axis
+dt = 0.002
+duration = 2.0
+
+# How `cargo xtask validate` runs this case (added by S7; the rest of this file is the case data).
+[harness]
+solver = "motion"
+status = "verified"
+work_package = "VAL-07"
+tests = "6-DOF rigid-body integrator: free fall in vacuum, heave decay order over a dt family, torque-free rotation"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "dt-family"
+tier = "quick"
+package = "fluidcraft-motion"
+test = "val07"

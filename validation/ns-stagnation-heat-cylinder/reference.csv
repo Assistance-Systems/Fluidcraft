@@ -1,0 +1,6 @@
+case,metric,value,lo,hi,source
+stagnation,heat_transfer_parameter_s,0.4708,,,"Laminar two-dimensional stagnation-point boundary layer with variable properties, similarity solution in Levy-Lees variables (White, Viscous Fluid Flow, 3rd ed., ch. 7): s = C g'/Pr at the wall for T_e = T0 = 907.87 K, T_w = 300 K, Sutherland's law for air, Pr = 0.72; solved by shooting in fv/tests/navier_stokes.rs. The heat flux into the wall is q = c_p T0 s sqrt(rho_e mu_e a) with the run's own stagnation pressure and velocity gradient a"
+stagnation,hiemenz_wall_shear,1.2326,,,"Hiemenz (1911) f''(0) at constant properties: the test's shooting solver reproduces it within 1e-3"
+nose,heat_flux_newton_kW_m2,75.7,,,"For orientation (not asserted): the similarity solution with Newton's velocity gradient a = sqrt(2 (p0 - p_inf)/rho_e)/R at the Rayleigh pitot pressure 16 242 Pa, R = 0.055 m"
+body,heat_flux_newton_kW_m2,23.9,,,"The same for R = 0.55 m (not asserted: the run does not settle, VALIDATION.md)"
+nose_over_body,heat_flux_ratio,3.1623,,,"For orientation (not asserted): sqrt(10), since at a stagnation point the velocity gradient goes as 1/R and the heat flux as sqrt(a)"

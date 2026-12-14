@@ -1,0 +1,45 @@
+id = "fv-flat-plate-rng"
+title = "RNG k-ε (two-layer) on the zero-pressure-gradient flat plate (NASA TMR)"
+
+# Physical set-up: TMR's 2DZP flat plate as in fv-flat-plate-rke (same layout, free stream and
+# reference). The test fv/tests/turbulence_zoo.rs builds the mesh and asserts C_f itself.
+[flow]
+reynolds_per_unit_length = 5.0e6
+velocity = 1.0
+nu = 2.0e-7
+compressibility = "incompressible (TMR runs M = 0.2; the reference is TMR's incompressible set)"
+# TMR's free stream in units of the speed of sound a = U / 0.2: k = 9e-9 a², ω = 1e-6 a²/ν,
+# ε = C_μ k ω with the model's C_μ = 0.0845
+k_inf = 2.25e-7
+epsilon_inf = 2.3765625e-6
+model = "RNG k-ε (Yakhot et al. 1992; C_μ 0.0845, C1 1.42, C2 1.68, σ_k = σ_ε = 1/1.39, η0 4.38, β 0.012), high-Reynolds-number form, with the two-layer form of the other k-ε models (Wolfstein 1969, Re_y* = 60, ΔRe_y = 10)"
+convection_k_epsilon = "limitedLinear (TVD)"
+
+[[run]]
+name = "tmr-layout-coarse"
+domain = [[-0.333333, 0.0], [2.0, 1.0]]
+cells = [76, 30]
+cells_ahead_of_plate = 16
+leading_edge_spacing = 0.002
+first_cell_y_plus = [50.0, 40.0]
+wall_treatment = ["WallFunctions (y+ 50)", "AllYPlus (y+ 40)"]
+ahead_of_plate = "symmetry"
+top = "symmetry"
+
+# Planned, not run yet: the sublayer resolved (y+ 1, 80 rows, LowYPlus and AllYPlus) and the
+# plate from the inlet, as in fv-flat-plate-rke.
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-03"
+tests = "Turbulent boundary layer with the RNG k-ε two-layer model: skin friction at x = 0.97 against TMR's SST and SA, turbulent onset, wall functions and all y+"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "tmr-76x30-wall-functions-and-all-y-plus"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "turbulence_zoo"
+filter = "rng_k_epsilon_on_the_plate"

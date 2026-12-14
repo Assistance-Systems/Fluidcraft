@@ -1,0 +1,61 @@
+initialisation: simplified run: laminar, Re capped at 120 (full case Re = 667), starting from the free stream
+part: 0.0010 × 0.0010 × 0.0010 m, Re = 120 (based on 0.0010 m)
+grid: 65 × 33 × 33 = 0.07 M cells, dx = 1.250e-4 m, tau = 0.51000
+  init  10.0 %  C_D = 2.6875
+  init  20.0 %  C_D = 1.2930
+  init  30.0 %  C_D = 1.2695
+  init  40.0 %  C_D = 1.2507
+  init  50.0 %  C_D = 1.2498
+  init  60.0 %  C_D = 1.2502
+  init  70.0 %  C_D = 1.2446
+  init  80.0 %  C_D = 1.2405
+  init  90.0 %  C_D = 1.2401
+  init 100.0 %  C_D = 1.2403
+initialisation took 2.5 s
+case: initialised from a simplified run: TRT (D3Q19), laminar, Re = 120, 8 cells across, 1.00 flow-throughs
+part: 0.0010 × 0.0010 × 0.0010 m, Re = 667 (based on 0.0010 m)
+grid: 129 × 65 × 65 = 0.55 M cells, dx = 6.250e-5 m, tau = 0.50360  → under-resolved, Smagorinsky LES switched on (results are indicative only)
+frontal area 7.8446e-7 m², running 7740 steps
+    2.5 %  C_D = 0.9725  (15.7 MLUPS, 262 s left)
+    5.0 %  C_D = 0.7699  (15.3 MLUPS, 262 s left)
+    7.5 %  C_D = 0.7636  (15.1 MLUPS, 258 s left)
+   10.0 %  C_D = 0.7532  (15.2 MLUPS, 250 s left)
+   12.5 %  C_D = 0.7349  (15.2 MLUPS, 242 s left)
+   15.0 %  C_D = 0.7393  (15.4 MLUPS, 233 s left)
+   17.5 %  C_D = 0.7336  (15.5 MLUPS, 225 s left)
+   19.9 %  C_D = 0.7209  (15.5 MLUPS, 218 s left)
+   22.4 %  C_D = 0.7144  (15.6 MLUPS, 210 s left)
+   24.9 %  C_D = 0.7077  (15.5 MLUPS, 204 s left)
+   27.4 %  C_D = 0.7083  (15.4 MLUPS, 199 s left)
+   29.9 %  C_D = 0.7071  (15.3 MLUPS, 194 s left)
+   32.4 %  C_D = 0.7023  (15.2 MLUPS, 187 s left)
+   34.9 %  C_D = 0.6994  (15.2 MLUPS, 181 s left)
+   37.4 %  C_D = 0.6977  (15.2 MLUPS, 174 s left)
+   39.9 %  C_D = 0.6979  (15.2 MLUPS, 167 s left)
+   42.4 %  C_D = 0.6973  (15.2 MLUPS, 160 s left)
+   44.9 %  C_D = 0.6949  (15.2 MLUPS, 153 s left)
+   47.4 %  C_D = 0.6931  (15.2 MLUPS, 146 s left)
+   49.9 %  C_D = 0.6925  (15.1 MLUPS, 140 s left)
+   52.4 %  C_D = 0.6933  (15.2 MLUPS, 132 s left)
+   54.9 %  C_D = 0.6945  (15.2 MLUPS, 125 s left)
+   57.4 %  C_D = 0.6955  (15.2 MLUPS, 119 s left)
+   59.8 %  C_D = 0.6972  (15.1 MLUPS, 112 s left)
+   62.3 %  C_D = 0.7004  (15.1 MLUPS, 105 s left)
+   64.8 %  C_D = 0.7056  (15.0 MLUPS, 99 s left)
+   67.3 %  C_D = 0.7117  (15.0 MLUPS, 92 s left)
+   69.8 %  C_D = 0.7168  (14.9 MLUPS, 85 s left)
+   72.3 %  C_D = 0.7199  (14.9 MLUPS, 78 s left)
+   74.8 %  C_D = 0.7209  (14.9 MLUPS, 71 s left)
+   77.3 %  C_D = 0.7206  (15.0 MLUPS, 64 s left)
+   79.8 %  C_D = 0.7196  (15.0 MLUPS, 57 s left)
+   82.3 %  C_D = 0.7201  (15.0 MLUPS, 50 s left)
+   84.8 %  C_D = 0.7244  (15.0 MLUPS, 43 s left)
+   87.3 %  C_D = 0.7322  (15.0 MLUPS, 36 s left)
+   89.8 %  C_D = 0.7402  (14.9 MLUPS, 29 s left)
+   92.3 %  C_D = 0.7448  (14.9 MLUPS, 22 s left)
+   94.8 %  C_D = 0.7463  (14.9 MLUPS, 15 s left)
+   97.2 %  C_D = 0.7461  (14.9 MLUPS, 8 s left)
+   99.7 %  C_D = 0.7438  (14.9 MLUPS, 1 s left)
+  100.0 %  C_D = 0.7412  (14.9 MLUPS, 0 s left)
+mean over last quarter: drag 3.4542e-5 N, side 8.6192e-7 N, lift 8.6545e-7 N, C_D = 0.7339
+wrote forces.csv, speed_xy.png, speed_xz.png, flow.vtk to precursor

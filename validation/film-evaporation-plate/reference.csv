@@ -1,0 +1,11 @@
+case,metric,value,lo,hi,source
+# The rate of the quick run is the analogy itself: m'' = h_m rho_v,s(T_s), h_m = h_g / (rho c_p
+# Le^(2/3)), at the surface temperature the run settles at (Chilton, T.H. & Colburn, A.P.
+# (1934), Mass transfer (absorption) coefficients: prediction from data on heat transfer and
+# fluid friction, Ind. Eng. Chem. 26, 1183-1187; Incropera, DeWitt, Bergman & Lavine (2007),
+# Fundamentals of Heat and Mass Transfer, 6th ed., eq. 6.92). The quick run asserts its own
+# checks (fv/tests/film_heat.rs); the harness reads no [[check]].
+# The full case compares the local evaporation rate along a plate with the laminar flat-plate
+# correlation (Incropera et al. 2007, ch. 7) at the channel's Reynolds number: the values are
+# computed when the set-up is fixed, and measured rates (to be digitised) are added with their
+# source.

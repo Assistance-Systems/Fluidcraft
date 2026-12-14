@@ -1,0 +1,25 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-adiabatic-flame-methane"
+title = "Adiabatic flame temperature of stoichiometric methane-air (NIST-JANAF tables)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-COMB-01"
+tests = "Thermodynamics of reacting flow: the mixture's enthalpy with c_p(T, Y) and the heat of reaction from heats of formation, through the adiabatic flame temperature of complete burning against the NIST-JANAF tables"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test: a hot premixed cell burns at constant pressure to its adiabatic flame temperature with its elements kept (README).
+[[harness.run]]
+grid = "one-cell"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "combustion"
+filter = "hot_premixed_cell_burns_to_its_adiabatic_flame_temperature"
+
+[setup]
+mixture = "stoichiometric methane-air, CH4 + 2 (O2 + 3.76 N2), reactants at 298.15 K and 1 atm"
+products = "complete burning, no dissociation: CO2 + 2 H2O + 7.52 N2"
+model = "methane_1step, finite rate; a closed adiabatic volume at constant pressure (a short tube with an outlet for the expansion), transient, lit by a small ignition zone"
+measured = "the burnt gas temperature away from the ignition zone against the temperature at which the products have the reactants' enthalpy"

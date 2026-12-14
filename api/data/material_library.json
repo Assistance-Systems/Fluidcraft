@@ -1,0 +1,430 @@
+[
+ {
+  "name": "Air 0 C",
+  "state": "gas",
+  "temperature_k": 273.15,
+  "density": 1.292,
+  "viscosity": 1.729e-05,
+  "specific_heat": 1006,
+  "conductivity": 0.02364,
+  "expansion": 0.003661,
+  "source": "Cengel & Cimbala, Fluid Mechanics, 4th ed., Table A-15 (dry air at 1 atm), rounded to 4 significant figures",
+  "sutherland_constant": 110.4
+ },
+ {
+  "name": "Air 15 C",
+  "state": "gas",
+  "temperature_k": 288.15,
+  "density": 1.225,
+  "viscosity": 1.802e-05,
+  "specific_heat": 1007,
+  "conductivity": 0.02476,
+  "expansion": 0.00347,
+  "source": "Cengel & Cimbala, Fluid Mechanics, 4th ed., Table A-15 (dry air at 1 atm), rounded to 4 significant figures",
+  "sutherland_constant": 110.4
+ },
+ {
+  "name": "Air 20 C",
+  "state": "gas",
+  "temperature_k": 293.15,
+  "density": 1.204,
+  "viscosity": 1.825e-05,
+  "specific_heat": 1007,
+  "conductivity": 0.02514,
+  "expansion": 0.003411,
+  "source": "Cengel & Cimbala, Fluid Mechanics, 4th ed., Table A-15 (dry air at 1 atm), rounded to 4 significant figures",
+  "sutherland_constant": 110.4
+ },
+ {
+  "name": "Air 25 C",
+  "state": "gas",
+  "temperature_k": 298.15,
+  "density": 1.184,
+  "viscosity": 1.849e-05,
+  "specific_heat": 1007,
+  "conductivity": 0.02551,
+  "expansion": 0.003354,
+  "source": "Cengel & Cimbala, Fluid Mechanics, 4th ed., Table A-15 (dry air at 1 atm), rounded to 4 significant figures",
+  "sutherland_constant": 110.4
+ },
+ {
+  "name": "Air 40 C",
+  "state": "gas",
+  "temperature_k": 313.15,
+  "density": 1.127,
+  "viscosity": 1.918e-05,
+  "specific_heat": 1007,
+  "conductivity": 0.02662,
+  "expansion": 0.003193,
+  "source": "Cengel & Cimbala, Fluid Mechanics, 4th ed., Table A-15 (dry air at 1 atm), rounded to 4 significant figures",
+  "sutherland_constant": 110.4
+ },
+ {
+  "name": "Water 4 C",
+  "state": "liquid",
+  "temperature_k": 277.15,
+  "density": 999.97,
+  "viscosity": 0.001567,
+  "specific_heat": 4205,
+  "conductivity": 0.569,
+  "expansion": 0.0,
+  "vapour_pressure": 813.0,
+  "source": "IAPWS-95 / NIST Chemistry WebBook fluid properties (saturated liquid, rounded; maximum-density point, so expansion is 0)"
+ },
+ {
+  "name": "Water 20 C",
+  "state": "liquid",
+  "temperature_k": 293.15,
+  "density": 998.0,
+  "viscosity": 0.001002,
+  "specific_heat": 4182,
+  "conductivity": 0.598,
+  "expansion": 0.000207,
+  "vapour_pressure": 2339,
+  "source": "Cengel & Cimbala, Fluid Mechanics, 4th ed., Table A-9 (saturated liquid water)"
+ },
+ {
+  "name": "Water 40 C",
+  "state": "liquid",
+  "temperature_k": 313.15,
+  "density": 992.1,
+  "viscosity": 0.000653,
+  "specific_heat": 4179,
+  "conductivity": 0.631,
+  "expansion": 0.000379,
+  "vapour_pressure": 7385,
+  "source": "Cengel & Cimbala, Fluid Mechanics, 4th ed., Table A-9 (saturated liquid water)"
+ },
+ {
+  "name": "Water 80 C",
+  "state": "liquid",
+  "temperature_k": 353.15,
+  "density": 971.8,
+  "viscosity": 0.000355,
+  "specific_heat": 4197,
+  "conductivity": 0.67,
+  "expansion": 0.00054,
+  "vapour_pressure": 47416,
+  "source": "Cengel & Cimbala, Fluid Mechanics, 4th ed., Table A-9 (saturated liquid water)"
+ },
+ {
+  "name": "Sea water 15 C",
+  "state": "liquid",
+  "temperature_k": 288.15,
+  "density": 1025.9,
+  "viscosity": 0.00122,
+  "specific_heat": 3993,
+  "conductivity": 0.594,
+  "expansion": 0.0002,
+  "vapour_pressure": 1674.4,
+  "source": "ITTC 7.5-02-01-03 fresh and sea water tables (35 g/kg); heat properties Sharqawy, Lienhard & Zubair (2010)"
+ },
+ {
+  "name": "Glycerol 20 C",
+  "state": "liquid",
+  "temperature_k": 293.15,
+  "density": 1261,
+  "viscosity": 1.412,
+  "specific_heat": 2430,
+  "conductivity": 0.286,
+  "expansion": 0.000485,
+  "source": "Pure glycerol: density and viscosity CRC Handbook of Chemistry and Physics (glycerol, aqueous solutions table, 100 %); cp, k, beta Incropera & DeWitt Table A.5 (glycerin). Viscosity falls steeply with temperature: add a table in T"
+ },
+ {
+  "name": "Engine oil 27 C",
+  "state": "liquid",
+  "temperature_k": 300.0,
+  "density": 884.1,
+  "viscosity": 0.486,
+  "specific_heat": 1909,
+  "conductivity": 0.145,
+  "expansion": 0.0007,
+  "source": "Incropera & DeWitt, 7th ed., Table A.5 (engine oil, unused) at 300 K. Viscosity falls steeply with temperature: add a table in T"
+ },
+ {
+  "name": "Ethanol 20 C",
+  "state": "liquid",
+  "temperature_k": 293.15,
+  "density": 789.3,
+  "viscosity": 0.0012,
+  "specific_heat": 2440,
+  "conductivity": 0.167,
+  "expansion": 0.00112,
+  "vapour_pressure": 5950,
+  "source": "CRC Handbook of Chemistry and Physics (ethanol: density, viscosity, vapour pressure at 20 C); cp and k from NIST Chemistry WebBook, rounded"
+ },
+ {
+  "name": "Carbon dioxide 27 C",
+  "state": "gas",
+  "temperature_k": 300.0,
+  "density": 1.773,
+  "viscosity": 1.49e-05,
+  "specific_heat": 851,
+  "conductivity": 0.01655,
+  "expansion": 0.003333,
+  "source": "Incropera & DeWitt, Fundamentals of Heat and Mass Transfer, 7th ed., Table A.4 (gases at 1 atm), rounded (CO2 at 300 K)",
+  "sutherland_constant": 240.0
+ },
+ {
+  "name": "Helium 27 C",
+  "state": "gas",
+  "temperature_k": 300.0,
+  "density": 0.1625,
+  "viscosity": 1.99e-05,
+  "specific_heat": 5193,
+  "conductivity": 0.152,
+  "expansion": 0.003333,
+  "source": "Incropera & DeWitt, Fundamentals of Heat and Mass Transfer, 7th ed., Table A.4 (gases at 1 atm), rounded (He at 300 K)"
+ },
+ {
+  "name": "Hydrogen 27 C",
+  "state": "gas",
+  "temperature_k": 300.0,
+  "density": 0.08078,
+  "viscosity": 8.96e-06,
+  "specific_heat": 14314,
+  "conductivity": 0.183,
+  "expansion": 0.003333,
+  "source": "Incropera & DeWitt, Fundamentals of Heat and Mass Transfer, 7th ed., Table A.4 (gases at 1 atm), rounded (H2 at 300 K)",
+  "sutherland_constant": 72.0
+ },
+ {
+  "name": "Nitrogen 27 C",
+  "state": "gas",
+  "temperature_k": 300.0,
+  "density": 1.1421,
+  "viscosity": 1.782e-05,
+  "specific_heat": 1041,
+  "conductivity": 0.0259,
+  "expansion": 0.003333,
+  "source": "Incropera & DeWitt, Fundamentals of Heat and Mass Transfer, 7th ed., Table A.4 (gases at 1 atm), rounded (N2 at 300 K)",
+  "sutherland_constant": 111.0
+ },
+ {
+  "name": "R134a liquid 25 C",
+  "state": "liquid (saturated)",
+  "temperature_k": 298.15,
+  "density": 1206.7,
+  "viscosity": 0.000195,
+  "specific_heat": 1425,
+  "conductivity": 0.0824,
+  "expansion": 0.0022,
+  "vapour_pressure": 665800,
+  "source": "NIST Chemistry WebBook, R134a saturated liquid at 25 C, rounded to 3 significant figures (liquid, not vapour; the vapour pressure is the saturation pressure)"
+ },
+ {
+  "name": "Air (Lemmon & Jacobsen)",
+  "state": "gas",
+  "temperature_k": 300.0,
+  "density": 1.176,
+  "viscosity": 1.854e-05,
+  "specific_heat": 1004.0,
+  "conductivity": 0.02638,
+  "expansion": 0.003333,
+  "source": "Viscosity and conductivity: Lemmon & Jacobsen (2004), Int. J. Thermophys. 25, 21-69, at 1 atm; specific heat: ideal-gas N2, O2 and Ar (NASA polynomials, McBride, Gordon & Reno 1993) in the air of Lemmon et al. (2000), J. Phys. Chem. Ref. Data 29, 331-385. Values at 300 K from these laws, which the material keeps (temperature-dependent)",
+  "laws": {
+   "conductivity": {
+    "fluid": "air",
+    "method": "reference"
+   },
+   "specific_heat": {
+    "fluid": "air",
+    "method": "reference"
+   },
+   "viscosity": {
+    "fluid": "air",
+    "method": "reference"
+   }
+  }
+ },
+ {
+  "name": "Water (IAPWS)",
+  "state": "liquid",
+  "temperature_k": 293.15,
+  "density": 998.2,
+  "viscosity": 0.001002,
+  "specific_heat": 4182.0,
+  "conductivity": 0.598,
+  "expansion": 0.000207,
+  "vapour_pressure": 2339.0,
+  "source": "Density: Kell (1975), J. Chem. Eng. Data 20, 97-105; viscosity: IAPWS R12-08 (Huber et al. 2009, J. Phys. Chem. Ref. Data 38, 101-125); conductivity: IAPWS R15-11 (Huber et al. 2012, J. Phys. Chem. Ref. Data 41, 033102); specific heat: Incropera & DeWitt, Table A.6. Values at 20 C from these laws, which the material keeps (temperature-dependent, 0-150 C)",
+  "laws": {
+   "conductivity": {
+    "fluid": "water",
+    "method": "reference"
+   },
+   "density": {
+    "fluid": "water",
+    "method": "reference"
+   },
+   "specific_heat": {
+    "fluid": "water",
+    "method": "reference"
+   },
+   "viscosity": {
+    "fluid": "water",
+    "method": "reference"
+   }
+  }
+ },
+ {
+  "name": "Water vapour (IAPWS)",
+  "state": "gas",
+  "temperature_k": 373.15,
+  "density": 0.5884,
+  "viscosity": 1.223e-05,
+  "specific_heat": 1890.0,
+  "conductivity": 0.02456,
+  "expansion": 0.00268,
+  "source": "Viscosity: IAPWS R12-08 and conductivity: IAPWS R15-11 at the ideal-gas density at 1 atm; specific heat: NASA polynomial of H2O (McBride, Gordon & Reno 1993), ideal gas. Values at 100 C from these laws, which the material keeps (temperature-dependent, 100-900 C)",
+  "laws": {
+   "conductivity": {
+    "fluid": "water_vapour",
+    "method": "reference"
+   },
+   "specific_heat": {
+    "fluid": "water_vapour",
+    "method": "reference"
+   },
+   "viscosity": {
+    "fluid": "water_vapour",
+    "method": "reference"
+   }
+  }
+ },
+ {
+  "name": "Nitrogen (kinetic theory)",
+  "state": "gas",
+  "temperature_k": 300.0,
+  "density": 1.138,
+  "viscosity": 1.752e-05,
+  "specific_heat": 1038.0,
+  "conductivity": 0.02634,
+  "expansion": 0.003333,
+  "source": "Viscosity: Chapman-Enskog kinetic theory with the Lennard-Jones parameters of Bird, Stewart & Lightfoot (2002), Transport Phenomena, Table E.1; conductivity: modified Eucken relation (Poling, Prausnitz & O'Connell 2001, eq. 10-3.3); specific heat: NASA polynomials (McBride, Gordon & Reno 1993). Values at 300 K and 1 atm from these laws, which the material keeps (temperature-dependent)",
+  "laws": {
+   "conductivity": {
+    "method": "eucken",
+    "molar_mass": 0.0280134
+   },
+   "specific_heat": {
+    "gas": "n2",
+    "method": "nasa"
+   },
+   "viscosity": {
+    "epsilon": 99.8,
+    "method": "kinetic_theory",
+    "molar_mass": 0.0280134,
+    "sigma": 3.667
+   }
+  }
+ },
+ {
+  "name": "Oxygen (kinetic theory)",
+  "state": "gas",
+  "temperature_k": 300.0,
+  "density": 1.3,
+  "viscosity": 2.064e-05,
+  "specific_heat": 918.4,
+  "conductivity": 0.02743,
+  "expansion": 0.003333,
+  "source": "Viscosity: Chapman-Enskog kinetic theory with the Lennard-Jones parameters of Bird, Stewart & Lightfoot (2002), Transport Phenomena, Table E.1; conductivity: modified Eucken relation (Poling, Prausnitz & O'Connell 2001, eq. 10-3.3); specific heat: NASA polynomials (McBride, Gordon & Reno 1993). Values at 300 K and 1 atm from these laws, which the material keeps (temperature-dependent)",
+  "laws": {
+   "conductivity": {
+    "method": "eucken",
+    "molar_mass": 0.0319988
+   },
+   "specific_heat": {
+    "gas": "o2",
+    "method": "nasa"
+   },
+   "viscosity": {
+    "epsilon": 113.0,
+    "method": "kinetic_theory",
+    "molar_mass": 0.0319988,
+    "sigma": 3.433
+   }
+  }
+ },
+ {
+  "name": "Carbon dioxide (kinetic theory)",
+  "state": "gas",
+  "temperature_k": 300.0,
+  "density": 1.788,
+  "viscosity": 1.494e-05,
+  "specific_heat": 845.7,
+  "conductivity": 0.01794,
+  "expansion": 0.003333,
+  "source": "Viscosity: Chapman-Enskog kinetic theory with the Lennard-Jones parameters of Bird, Stewart & Lightfoot (2002), Transport Phenomena, Table E.1; conductivity: modified Eucken relation (Poling, Prausnitz & O'Connell 2001, eq. 10-3.3); specific heat: NASA polynomials (McBride, Gordon & Reno 1993). Values at 300 K and 1 atm from these laws, which the material keeps (temperature-dependent)",
+  "laws": {
+   "conductivity": {
+    "method": "eucken",
+    "molar_mass": 0.0440095
+   },
+   "specific_heat": {
+    "gas": "co2",
+    "method": "nasa"
+   },
+   "viscosity": {
+    "epsilon": 190.0,
+    "method": "kinetic_theory",
+    "molar_mass": 0.0440095,
+    "sigma": 3.996
+   }
+  }
+ },
+ {
+  "name": "Methane (kinetic theory)",
+  "state": "gas",
+  "temperature_k": 300.0,
+  "density": 0.6517,
+  "viscosity": 1.092e-05,
+  "specific_heat": 2229.0,
+  "conductivity": 0.03468,
+  "expansion": 0.003333,
+  "source": "Viscosity: Chapman-Enskog kinetic theory with the Lennard-Jones parameters of Bird, Stewart & Lightfoot (2002), Transport Phenomena, Table E.1; conductivity: modified Eucken relation (Poling, Prausnitz & O'Connell 2001, eq. 10-3.3); specific heat: NASA polynomials (McBride, Gordon & Reno 1993). Values at 300 K and 1 atm from these laws, which the material keeps (temperature-dependent)",
+  "laws": {
+   "conductivity": {
+    "method": "eucken",
+    "molar_mass": 0.0160425
+   },
+   "specific_heat": {
+    "gas": "ch4",
+    "method": "nasa"
+   },
+   "viscosity": {
+    "epsilon": 154.0,
+    "method": "kinetic_theory",
+    "molar_mass": 0.0160425,
+    "sigma": 3.78
+   }
+  }
+ },
+ {
+  "name": "Hydrogen (kinetic theory)",
+  "state": "gas",
+  "temperature_k": 300.0,
+  "density": 0.08189,
+  "viscosity": 9.032e-06,
+  "specific_heat": 14310.0,
+  "conductivity": 0.1874,
+  "expansion": 0.003333,
+  "source": "Viscosity: Chapman-Enskog kinetic theory with the Lennard-Jones parameters of Bird, Stewart & Lightfoot (2002), Transport Phenomena, Table E.1; conductivity: modified Eucken relation (Poling, Prausnitz & O'Connell 2001, eq. 10-3.3); specific heat: NASA polynomials (McBride, Gordon & Reno 1993). Values at 300 K and 1 atm from these laws, which the material keeps (temperature-dependent)",
+  "laws": {
+   "conductivity": {
+    "method": "eucken",
+    "molar_mass": 0.00201588
+   },
+   "specific_heat": {
+    "gas": "h2",
+    "method": "nasa"
+   },
+   "viscosity": {
+    "epsilon": 38.0,
+    "method": "kinetic_theory",
+    "molar_mass": 0.00201588,
+    "sigma": 2.915
+   }
+  }
+ }
+]

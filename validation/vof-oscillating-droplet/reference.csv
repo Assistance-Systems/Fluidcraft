@@ -1,0 +1,13 @@
+case,metric,value,lo,hi,source
+# Exact for small amplitudes of an inviscid drop (linear theory; H. Lamb, Hydrodynamics, 6th
+# ed., Cambridge University Press, 1932, after Lord Rayleigh, Proc. R. Soc. Lond. 29 (1879)
+# 71-97), mode n of a drop of density rho_i and radius R in a fluid of density rho_o:
+#   2D (a cylinder):  omega^2 = n (n^2 - 1) sigma / ((rho_i + rho_o) R^3)
+#   3D (a sphere):    omega^2 = n (n - 1) (n + 1) (n + 2) sigma / (((n + 1) rho_i + n rho_o) R^3)
+# Values for n = 2, sigma = 0.0728 N/m, rho_i = 998.2 kg/m^3 (water), rho_o = 1.225 kg/m^3
+# (air), R = 2 mm. Viscosity and a finite amplitude shift the frequency a little: the
+# reference is the inviscid linear value.
+2d,angular_frequency_rad_s,233.7336,,,"Exact (linear, inviscid): 2D mode 2, omega^2 = 6 sigma / ((rho_i + rho_o) R^3)"
+2d,period_s,0.02688182,,,"Exact (linear, inviscid): 2 pi / omega, 2D mode 2"
+3d,angular_frequency_rad_s,269.9475,,,"Exact (linear, inviscid): 3D mode 2, omega^2 = 24 sigma / ((3 rho_i + 2 rho_o) R^3)"
+3d,period_s,0.02327558,,,"Exact (linear, inviscid): 2 pi / omega, 3D mode 2"

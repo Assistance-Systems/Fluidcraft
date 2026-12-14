@@ -1,0 +1,4 @@
+case,metric,value,lo,hi,source
+# Exact values for the case's particle: d = 100e-6 m, rho_p = 1000 kg/m3 in air mu = 1.8e-5 Pa s, Stokes drag.
+relaxation,relaxation_time,3.086420e-2,,,"Exact: tau = rho_p d^2 / (18 mu) for Stokes drag (Stokes 1851); v(t) = U + (v0 - U) exp(-t/tau)"
+relaxation,stopping_distance,1.543210e-2,,,"Exact: v0 tau for v0 = 0.5 m/s into still fluid, the limit of x(t) - x0 = v0 tau (1 - exp(-t/tau))"

@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# Deen, N. G., Solberg, T. & Hjertager, B. H. (2001), Large eddy simulation of the gas-liquid flow
+# in a square cross-sectioned bubble column, Chem. Eng. Sci. 56, 6341-6349.
+# Still to be digitised: the measured time-averaged vertical liquid and gas velocities and the rms
+# liquid velocity fluctuations (vertical and horizontal) across the column's mid-plane at the two
+# measuring heights, each row with the paper's figure number and the digitising tool in the
+# source column.

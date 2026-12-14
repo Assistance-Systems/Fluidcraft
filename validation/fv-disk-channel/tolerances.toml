@@ -1,0 +1,12 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test actuator_disk`; the test asserts itself
+# (fv/tests/actuator_disk.rs, a_propeller_disk_in_the_case_pushes_shows_and_reports):
+#   upstream pressure within 5 Pa (1 %) of −500 Pa
+#   the "Propeller force" field integrates to the thrust within 1e-9 N
+#   the output-window report gives the thrust and torque as set
+# The unit test fluidcraft_fv::actuator_disk::tests::a_disk_filling_a_slip_channel_takes_its_pressure_jump
+# checks the same flow at C_T = 1 in kinematic units: upstream pressure within 1 %, face fluxes
+# within 1e-4 of plug flow, cell velocities within 3 % (they wiggle next to the disk's faces).
+[channel]
+upstream_pressure_rel_max = 0.01
+thrust_abs_max_n = 1e-9
+cell_velocity_wiggle_max = 0.03

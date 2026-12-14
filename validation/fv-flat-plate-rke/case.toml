@@ -1,0 +1,93 @@
+id = "fv-flat-plate-rke"
+title = "Realizable k-ε (two-layer) on the zero-pressure-gradient flat plate (NASA TMR)"
+
+# Physical set-up. The test fv/tests/turbulence_rke.rs builds the meshes and asserts C_f itself.
+[flow]
+reynolds_per_unit_length = 5.0e6
+velocity = 1.0
+nu = 2.0e-7
+compressibility = "incompressible (TMR runs M = 0.2; the reference is TMR's incompressible set)"
+# TMR's free stream in units of the speed of sound a = U / 0.2: k = 9e-9 a², ω = 1e-6 a²/ν,
+# ε = β* k ω (ν_t/ν = 0.009, k²/(νε) = 0.1)
+k_inf = 2.25e-7
+epsilon_inf = 2.53125e-6
+# the second free stream: 1 % intensity, ν_t/ν = 10 (k²/(νε) = 111)
+k_inf_one_percent = 1.5e-4
+epsilon_inf_one_percent = 1.0125e-3
+model = "realizable k-ε (Shih et al. 1995, A0 = 4.0) with the two-layer form of STAR-CCM+'s Realizable K-Epsilon Two-Layer (Wolfstein 1969, Re_y* = 60, ΔRe_y = 10)"
+convection_k_epsilon = "limitedLinear (TVD)"
+
+[[run]]
+name = "plate-from-inlet"
+domain = [[0.0, 0.0], [2.0, 1.0]]
+cells = [60, 80]
+grading_x = 10.0
+grading_y = [1.0e4, 4.7e4]  # last / first cell: y+ 1 (block_plate) and y+ 0.25
+first_cell_y_plus = [1.0, 0.25]
+wall_treatment = "LowYPlus"
+top = "symmetry"
+
+[[run]]
+name = "tmr-layout"
+domain = [[-0.333333, 0.0], [2.0, 1.0]]
+cells = [76, 80]
+cells_ahead_of_plate = 16
+leading_edge_spacing = 0.002
+first_cell_y_plus = 1.0
+wall_treatment = ["LowYPlus (both free streams)", "AllYPlus"]
+ahead_of_plate = "symmetry"
+top = "symmetry"
+
+[[run]]
+name = "tmr-layout-coarse"
+domain = [[-0.333333, 0.0], [2.0, 1.0]]
+cells = [76, 30]
+cells_ahead_of_plate = 16
+leading_edge_spacing = 0.002
+first_cell_y_plus = [40.0, 50.0, 100.0]
+wall_treatment = ["AllYPlus (y+ 40)", "WallFunctions (y+ 50, 100)"]
+ahead_of_plate = "symmetry"
+top = "symmetry"
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-03"
+tests = "Turbulent boundary layer with the realizable k-ε two-layer model: skin friction at x = 0.97 and the log law, all three wall treatments, two free streams, turbulent onset behind a symmetry plane"
+doc = "VALIDATION.md#realizable-k-ε-two-layer-zero-pressure-gradient-flat-plate"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "tmr-76x30-wall-functions"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "turbulence_rke"
+filter = "tmr_layout_wall_functions"
+
+[[harness.run]]
+grid = "tmr-76x80-and-76x30-all-y-plus"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "turbulence_rke"
+filter = "tmr_layout_all_y_plus_fine_and_coarse"
+
+[[harness.run]]
+grid = "tmr-76x80-tmr-free-stream"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "turbulence_rke"
+filter = "tmr_layout_resolved_wall_with_tmr_free_stream"
+
+[[harness.run]]
+grid = "tmr-76x80-one-percent"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "turbulence_rke"
+filter = "tmr_layout_resolved_wall_with_one_percent_free_stream"
+
+[[harness.run]]
+grid = "60x80-y1-and-y0.25"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "turbulence_rke"
+filter = "plate_from_inlet_resolved_wall"

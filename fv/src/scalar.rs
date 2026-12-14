@@ -1,0 +1,813 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Transported scalars: temperature (the energy equation of an incompressible flow), passive
+//! scalars and dilute species, and the Boussinesq buoyancy they can drive.
+//!
+//! Every scalar φ obeys the same equation,
+//!
+//! ```text
+//! ∂φ/∂t + ∇·(u φ) = ∇·((D + ν_t/Sc_t) ∇φ) + S
+//! ```
+//!
+//! with a molecular diffusivity D (m²/s: the thermal diffusivity α = ν/Pr for temperature,
+//! the mass diffusivity for a species) and, in a RANS run, the turbulent diffusivity ν_t/Sc_t
+//! (Sc_t is the turbulent Prandtl number Pr_t for temperature, 0.85 by default; the turbulent
+//! Schmidt number for a species, 0.7). Everything is kinematic, like the rest of the solver: a
+//! heat flux enters as q/(ρ c_p) (K·m/s) and a heat source as q'''/(ρ c_p) (K/s).
+//!
+//! Next to walls where the mesh does not resolve the viscous sublayer (wall functions, or the
+//! "all y+" treatment on a coarse mesh) the wall flux follows a thermal law of the wall:
+//! Kader's (1981) single formula for the temperature profile T+(y+, Pr) from the conductive
+//! sublayer (T+ = Pr y+) to the log layer (T+ = (Pr_t/κ) ln y+ + β(Pr)), just as Spalding's
+//! law does for the velocity.
+//!
+//! Buoyancy uses the Boussinesq approximation: the density changes only in the gravity term,
+//! ρ/ρ₀ = 1 − Σ β_i (φ_i − φ_i,ref), so the momentum equation gains the body force
+//! −g Σ β_i (φ_i − φ_i,ref) per unit mass (β is the thermal expansion coefficient 1/T for an
+//! ideal gas, or an expansion coefficient for a species or salinity). The constant part ρ₀ g
+//! goes into the pressure, so the solver's pressure is the kinematic pressure minus the
+//! hydrostatic pressure of the reference state. Valid while β ΔT ≪ 1 (about 0.1 or below).
+
+use crate::field::{Bc, ScalarField};
+use crate::ops::{self, Convection};
+use crate::simple::Simple;
+use crate::solve::{self, Controls};
+use crate::turbulence::TurbBc;
+use crate::{grad, V3};
+use fluidcraft_mesh::geom::{dot, norm};
+use std::sync::Arc;
+
+/// Turbulent Prandtl number of air and water in boundary layers (Kays 1994).
+pub const PRANDTL_T: f64 = 0.85;
+/// Turbulent Schmidt number of a dilute species, a common default for free shear flows and
+/// dispersion (Tominaga & Stathopoulos 2007 review values from 0.2 to 1.3; 0.7 is typical).
+pub const SCHMIDT_T: f64 = 0.7;
+
+/// Condition on one patch for one scalar.
+#[derive(Clone)]
+pub enum ScalarBc {
+    /// Given value (an inlet's temperature, a heated wall's temperature).
+    Value(f64),
+    /// Given value as a function of the face centre.
+    Profile(Arc<dyn Fn(V3) -> f64 + Send + Sync>),
+    /// Given flux into the fluid per unit area (kinematic: q/(ρ c_p) for temperature), the
+    /// same on every face. Zero is an adiabatic wall or an impermeable one.
+    Flux(f64),
+    /// Convection to the surroundings: flux into the fluid h (φ_ambient − φ_wall), with `h`
+    /// the transfer coefficient outside (kinematic: h/(ρ c_p) in m/s for temperature, series
+    /// resistances already included) and `ambient` the value outside. The wall value is the
+    /// fluid's next to it; the condition is implicit in the boundary coefficients.
+    Convection { h: f64, ambient: f64 },
+    /// Zero normal gradient (outlets, symmetry planes; also the default for walls).
+    ZeroGradient,
+}
+
+impl std::fmt::Debug for ScalarBc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ScalarBc::Value(v) => write!(f, "Value({v})"),
+            ScalarBc::Profile(_) => f.write_str("Profile"),
+            ScalarBc::Flux(q) => write!(f, "Flux({q})"),
+            ScalarBc::Convection { h, ambient } => write!(f, "Convection({h}, {ambient})"),
+            ScalarBc::ZeroGradient => f.write_str("ZeroGradient"),
+        }
+    }
+}
+
+/// What a scalar stands for: it decides the defaults of the turbulent Prandtl or Schmidt
+/// number and the thermal wall law.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScalarKind {
+    /// Temperature (K or °C), the energy equation.
+    Temperature,
+    /// Passive scalar or dilute species (mass fraction, concentration, age of air, dye).
+    Passive,
+}
+
+/// Definition of one transported scalar.
+#[derive(Clone)]
+pub struct ScalarSpec {
+    pub name: String,
+    pub kind: ScalarKind,
+    /// Molecular diffusivity, m²/s (α = ν/Pr for temperature).
+    pub diffusivity: f64,
+    /// Turbulent Prandtl or Schmidt number (used only with a turbulence model).
+    pub turbulent_number: f64,
+    /// Starting value everywhere.
+    pub initial: f64,
+    /// Conditions by patch name. Inlets without one get `initial`, everything else zero
+    /// gradient.
+    pub bcs: Vec<(String, ScalarBc)>,
+    /// Volumetric source (per unit volume and time, kinematic) as a function of position.
+    pub source: Option<Arc<dyn Fn(V3) -> f64 + Send + Sync>>,
+    /// Keep the values within these bounds (a mass fraction in [0, 1]).
+    pub bounds: Option<(f64, f64)>,
+}
+
+impl std::fmt::Debug for ScalarSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScalarSpec")
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("diffusivity", &self.diffusivity)
+            .field("turbulent_number", &self.turbulent_number)
+            .field("initial", &self.initial)
+            .field("bcs", &self.bcs)
+            .field("source", &self.source.is_some())
+            .field("bounds", &self.bounds)
+            .finish()
+    }
+}
+
+impl ScalarSpec {
+    /// Temperature with Prandtl number `pr` for a fluid of kinematic viscosity `nu`.
+    pub fn temperature(nu: f64, pr: f64, initial: f64) -> ScalarSpec {
+        ScalarSpec {
+            name: "T".into(),
+            kind: ScalarKind::Temperature,
+            diffusivity: nu / pr,
+            turbulent_number: PRANDTL_T,
+            initial,
+            bcs: vec![],
+            source: None,
+            bounds: None,
+        }
+    }
+
+    /// A passive scalar with diffusivity `d` (m²/s).
+    pub fn passive(name: &str, d: f64, initial: f64) -> ScalarSpec {
+        ScalarSpec {
+            name: name.into(),
+            kind: ScalarKind::Passive,
+            diffusivity: d,
+            turbulent_number: SCHMIDT_T,
+            initial,
+            bcs: vec![],
+            source: None,
+            bounds: None,
+        }
+    }
+
+    pub fn bc(mut self, patch: &str, bc: ScalarBc) -> ScalarSpec {
+        self.bcs.retain(|(p, _)| p != patch);
+        self.bcs.push((patch.into(), bc));
+        self
+    }
+}
+
+/// A scalar being solved, with its field.
+#[derive(Clone, Debug)]
+pub struct Transported {
+    pub spec: ScalarSpec,
+    pub field: ScalarField,
+    /// Flux into the fluid per unit area on `Flux` patches, by patch (None elsewhere).
+    pub(crate) flux_in: Vec<Option<f64>>,
+    /// `(h, ambient)` on `Convection` patches, by patch (None elsewhere): the face value is
+    /// the ambient one in the matrix, with the conductance of the wall layer and the outside
+    /// in series, and the wall value is worked out after each solve.
+    pub(crate) robin: Vec<Option<(f64, f64)>>,
+    /// Initial residual of the last solve.
+    pub residual: f64,
+    /// The value that flows back in through each patch's faces where the flow turns inwards
+    /// (None: zero gradient, what is in the cell), by patch ([`Simple::set_scalar_backflow`]).
+    pub backflow: Vec<Option<f64>>,
+    /// A source per unit volume and time in every cell (kinematic, like the spec's), set from
+    /// outside between iterations (a gas release that starts and stops); None: no such source.
+    pub cell_source: Option<Vec<f64>>,
+    /// Solved by a model of its own rather than with the other scalars: the mixture model's
+    /// dispersed volume fraction ([`crate::mixture`]), which `solve_scalars` leaves alone.
+    pub solved_elsewhere: bool,
+    /// A source linear in the scalar, set from outside between iterations (the reactions of
+    /// [`crate::combustion`]); None: no such source.
+    pub linear_source: Option<LinearSource>,
+    /// Step in time with backward Euler whatever the run's scheme: a reacting run's gases and
+    /// temperature, which BDF2 would carry beyond [0, 1] after a flame crossed a cell in a step.
+    pub first_order_time: bool,
+}
+
+/// A source per unit volume and time that is linear in the scalar φ (kinematic, like the
+/// spec's): S = explicit + implicit φ in every cell, with implicit ≤ 0 going into the matrix
+/// (what consumes φ in proportion to it cannot drive it below zero).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LinearSource {
+    pub explicit: Vec<f64>,
+    pub implicit: Vec<f64>,
+}
+
+/// One scalar's share of the Boussinesq buoyancy: ρ/ρ₀ − 1 = −β (φ − φ_ref).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BuoyancyTerm {
+    pub scalar: usize,
+    /// Expansion coefficient, 1/(unit of the scalar): 1/T for an ideal gas (K), about 2e-4 1/K
+    /// for water at 20 °C; negative for a scalar that makes the fluid heavier.
+    pub beta: f64,
+    /// Reference value at which the density is ρ₀.
+    pub reference: f64,
+}
+
+/// Boussinesq buoyancy.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Buoyancy {
+    pub gravity: V3,
+    pub terms: Vec<BuoyancyTerm>,
+}
+
+impl Buoyancy {
+    /// Body force per unit mass in every cell, −g Σ β (φ − φ_ref).
+    pub fn force(&self, scalars: &[Transported], n: usize) -> Vec<V3> {
+        let mut out = vec![[0.0; 3]; n];
+        for t in &self.terms {
+            let phi = &scalars[t.scalar].field.cells;
+            for c in 0..n {
+                let b = -t.beta * (phi[c] - t.reference);
+                for (o, g) in out[c].iter_mut().zip(self.gravity) {
+                    *o += b * g;
+                }
+            }
+        }
+        out
+    }
+
+    /// Body force on every boundary face, from the scalars' boundary values.
+    pub fn boundary_force(&self, scalars: &[Transported], m: &crate::FvMesh) -> Vec<V3> {
+        let nb = m.mesh.n_faces() - m.n_internal();
+        let mut out = vec![[0.0; 3]; nb];
+        for t in &self.terms {
+            let phi = &scalars[t.scalar].field.boundary;
+            for f in 0..nb {
+                let b = -t.beta * (phi[f] - t.reference);
+                for (o, g) in out[f].iter_mut().zip(self.gravity) {
+                    *o += b * g;
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Kader's (1981) temperature law of the wall: T+ at `y_plus` for molecular Prandtl number
+/// `pr`, from the conductive sublayer (Pr y+) to the log layer (2.12 ln y+ + β(Pr)), blended
+/// with Kader's weight Γ.
+pub fn kader_t_plus(y_plus: f64, pr: f64) -> f64 {
+    if y_plus <= 0.0 {
+        return 0.0;
+    }
+    let beta = (3.85 * pr.cbrt() - 1.3).powi(2) + 2.12 * pr.ln();
+    let gamma = 0.01 * (pr * y_plus).powi(4) / (1.0 + 5.0 * pr.powi(3) * y_plus);
+    pr * y_plus * (-gamma).exp() + (2.12 * (1.0 + y_plus).ln() + beta) * (-1.0 / gamma.max(1e-300)).exp()
+}
+
+impl Simple {
+    /// Add a transported scalar; returns its index. Every patch condition must name a patch of
+    /// the mesh.
+    pub fn add_scalar(&mut self, spec: ScalarSpec) -> Result<usize, String> {
+        if self.scalars.iter().any(|s| s.spec.name == spec.name) {
+            return Err(format!("scalar {} is already defined", spec.name));
+        }
+        if spec.diffusivity.is_nan() || spec.diffusivity < 0.0 {
+            return Err(format!("scalar {}: diffusivity must be zero or positive", spec.name));
+        }
+        let m = &self.m;
+        for (p, _) in &spec.bcs {
+            if m.mesh.patch(p).is_none() {
+                return Err(format!("scalar {}: no patch {p}", spec.name));
+            }
+        }
+        let mut field = ScalarField::uniform(m, &spec.name, spec.initial, Bc::ZeroGradient);
+        let ni = m.n_internal();
+        let mut flux_in = vec![None; m.mesh.patches().len()];
+        let mut robin = vec![None; m.mesh.patches().len()];
+        for (k, patch) in m.mesh.patches().iter().enumerate() {
+            if field.bcs[k] == Bc::Empty {
+                continue;
+            }
+            let given = spec.bcs.iter().find(|(p, _)| *p == patch.name).map(|b| b.1.clone());
+            let bc = match given {
+                Some(b) => b,
+                None if matches!(self.kinds[k], TurbBc::Inlet(_)) => ScalarBc::Value(spec.initial),
+                None => ScalarBc::ZeroGradient,
+            };
+            match bc {
+                ScalarBc::Value(v) => {
+                    field.bcs[k] = Bc::Fixed;
+                    for f in patch.faces() {
+                        field.boundary[f - ni] = v;
+                    }
+                }
+                ScalarBc::Profile(g) => {
+                    field.bcs[k] = Bc::Fixed;
+                    for f in patch.faces() {
+                        field.boundary[f - ni] = g(m.mesh.face_centres()[f]);
+                    }
+                }
+                ScalarBc::Flux(q) => {
+                    field.bcs[k] = Bc::Gradient(q);
+                    flux_in[k] = Some(q);
+                }
+                ScalarBc::Convection { h, ambient } => {
+                    if !(h > 0.0 && h.is_finite()) {
+                        return Err(format!("scalar {}: convection on patch {} needs a transfer coefficient above zero", spec.name, patch.name));
+                    }
+                    field.bcs[k] = Bc::Fixed;
+                    robin[k] = Some((h, ambient));
+                    for f in patch.faces() {
+                        field.boundary[f - ni] = ambient;
+                    }
+                }
+                ScalarBc::ZeroGradient => field.bcs[k] = Bc::ZeroGradient,
+            }
+        }
+        let backflow = vec![None; m.mesh.patches().len()];
+        self.scalars.push(Transported {
+            spec,
+            field,
+            flux_in,
+            robin,
+            residual: 0.0,
+            backflow,
+            cell_source: None,
+            solved_elsewhere: false,
+            linear_source: None,
+            first_order_time: false,
+        });
+        Ok(self.scalars.len() - 1)
+    }
+
+    /// Index of the scalar called `name`.
+    pub fn scalar_index(&self, name: &str) -> Option<usize> {
+        self.scalars.iter().position(|s| s.spec.name == name)
+    }
+
+    /// The field of the scalar called `name`.
+    pub fn scalar(&self, name: &str) -> Option<&ScalarField> {
+        self.scalars.iter().find(|s| s.spec.name == name).map(|s| &s.field)
+    }
+
+    /// Set the cell values of scalar `i` (an initial field), boundary values follow.
+    pub fn set_scalar(&mut self, i: usize, f: impl Fn(V3) -> f64) {
+        let cc = self.m.mesh.cell_centres().to_vec();
+        let s = &mut self.scalars[i];
+        for (c, x) in cc.iter().enumerate() {
+            s.field.cells[c] = f(*x);
+        }
+        s.field.update_boundary(&self.m, None);
+    }
+
+    /// Hold scalar `i` at given values on the faces of patch `k` from now on, whatever its
+    /// condition was: values set from outside between iterations (the liquid film's surface
+    /// temperature on its walls, [`crate::film::case::to_gas`]).
+    pub(crate) fn fix_scalar_patch(&mut self, i: usize, k: usize) {
+        let s = &mut self.scalars[i];
+        s.field.bcs[k] = Bc::Fixed;
+        s.flux_in[k] = None;
+    }
+
+    /// Let the value `value` of scalar `i` flow back in through the faces of `patch` where the
+    /// flow turns inwards (an outlet's backflow: fresh air, not what left), keeping zero gradient
+    /// where it leaves.
+    pub fn set_scalar_backflow(&mut self, i: usize, patch: &str, value: f64) -> Result<(), String> {
+        let k = self.m.mesh.patches().iter().position(|p| p.name == patch).ok_or_else(|| format!("no patch {patch}"))?;
+        let s = self.scalars.get_mut(i).ok_or_else(|| format!("no scalar {i}"))?;
+        s.backflow[k] = Some(value);
+        Ok(())
+    }
+
+    /// Switch on Boussinesq buoyancy.
+    pub fn set_buoyancy(&mut self, b: Buoyancy) -> Result<(), String> {
+        for t in &b.terms {
+            if t.scalar >= self.scalars.len() {
+                return Err(format!("buoyancy: no scalar {}", t.scalar));
+            }
+        }
+        self.buoyancy = Some(b);
+        Ok(())
+    }
+
+    /// Diffusivity on each face for scalar `i`: D + ν_t/Sc_t inside, the wall law's effective
+    /// diffusivity on fixed-value walls, and 1 on given-flux patches (where the flux itself is
+    /// the boundary term).
+    pub fn scalar_face_diffusivity(&self, i: usize) -> Vec<f64> {
+        // a conductivity or diffusivity that follows the temperature ([`crate::properties`])
+        if let Some(g) = self.properties.as_deref().and_then(|p| p.face_diffusivity(self, i)) {
+            return g;
+        }
+        let m = &self.m;
+        let s = &self.scalars[i];
+        let d = s.spec.diffusivity;
+        let mut g = match &self.turbulence {
+            Some(t) => {
+                let sc = s.spec.turbulent_number;
+                ops::interpolate(m, &t.nut().iter().map(|v| d + v / sc).collect::<Vec<f64>>())
+            }
+            None => ops::uniform_gamma(m, d),
+        };
+        let ni = m.n_internal();
+        for (k, patch) in m.mesh.patches().iter().enumerate() {
+            if let Some((h, _)) = s.robin[k] {
+                // the wall layer (D_w over the half cell) and the outside (h) in series
+                for f in patch.faces() {
+                    let dw = if self.kinds[k] == TurbBc::Wall { self.wall_diffusivity(i, f - ni) } else { d };
+                    let dn = self.face_normal_distance(f);
+                    g[f] = dn / (dn / dw.max(1e-300) + 1.0 / h);
+                }
+            } else if s.flux_in[k].is_some() {
+                for f in patch.faces() {
+                    g[f] = 1.0;
+                }
+            } else if self.kinds[k] == TurbBc::Wall {
+                for f in patch.faces() {
+                    g[f] = self.wall_diffusivity(i, f - ni);
+                }
+            }
+        }
+        // variable density: ρ D/ρ_ref for a species; the conductivity k/(ρ_ref c_p) stays for
+        // temperature, whose turbulent part ρ ν_t/Pr_t scales with the density
+        if let Some(vd) = &self.density {
+            for (f, gf) in g.iter_mut().enumerate() {
+                if f >= ni && (s.flux_in[m.face_patch[f - ni]].is_some() || s.robin[m.face_patch[f - ni]].is_some()) {
+                    continue;
+                }
+                let r = vd.faces[f];
+                *gf = match s.spec.kind {
+                    ScalarKind::Temperature => d + r * (*gf - d),
+                    ScalarKind::Passive => r * *gf,
+                };
+            }
+        }
+        // a melting and solidifying fluid conducts like its phases ([`crate::phase_change`])
+        if let Some(p) = self.phase_change.as_deref().filter(|p| p.scalar == i) {
+            p.scale_diffusivity(m, d, &s.flux_in, &mut g);
+        }
+        g
+    }
+
+    /// Distance from the cell centre to boundary face `f` along its normal.
+    pub(crate) fn face_normal_distance(&self, f: usize) -> f64 {
+        let m = &self.m;
+        let sf = m.mesh.face_areas()[f];
+        let a = norm(sf);
+        dot(m.delta[f], [sf[0] / a, sf[1] / a, sf[2] / a])
+    }
+
+    /// Put the ambient value on the faces of `Convection` patches of scalar `i`, which is what
+    /// the matrix is built with (the wall value stays in the field between solves).
+    fn convection_faces_to_ambient(&mut self, i: usize) {
+        let ni = self.m.n_internal();
+        let s = &mut self.scalars[i];
+        for (k, patch) in self.m.mesh.patches().iter().enumerate() {
+            if let Some((_, amb)) = s.robin[k] {
+                for f in patch.faces() {
+                    s.field.boundary[f - ni] = amb;
+                }
+            }
+        }
+    }
+
+    /// Effective diffusivity of the wall flux through boundary face `b` of a wall: the
+    /// molecular one where the sublayer is resolved, u_τ d / φ+ from Kader's law otherwise.
+    pub(crate) fn wall_diffusivity(&self, i: usize, b: usize) -> f64 {
+        let s = &self.scalars[i];
+        // the wall's own diffusivity and viscosity when they follow the temperature
+        let own = self.properties.as_deref().and_then(|p| p.wall_laminar(self, i, b));
+        let d = own.map_or(s.spec.diffusivity, |o| o.0);
+        let Some(t) = &self.turbulence else { return d };
+        let w = &t.wall;
+        let Some(j) = w.position(b) else { return d };
+        // a rough wall always takes the wall law (its u_τ carries the roughness)
+        if (w.treatment == crate::turbulence::WallTreatment::LowYPlus && !w.is_rough(j)) || d <= 0.0 {
+            return d;
+        }
+        let nu = own.map_or(self.settings.nu, |o| o.1);
+        let pr = nu / d;
+        let (yp, ut, dist) = (w.y_plus[j], w.u_tau[j], w.faces[j].d);
+        if yp <= 0.0 {
+            return d;
+        }
+        let tp = kader_t_plus(yp, pr);
+        if tp <= 0.0 {
+            return d;
+        }
+        (ut * dist / tp).max(d)
+    }
+
+    /// Bring the boundary values of scalar `i` up to date: extrapolated on zero-gradient
+    /// patches, and T_P + q d_n / D_w on given-flux patches (D_w from the wall law on walls).
+    fn update_scalar_boundary(&mut self, i: usize) {
+        let g = grad::least_squares(&self.m, &self.scalars[i].field);
+        let m = &self.m;
+        let ni = m.n_internal();
+        let sf = m.mesh.face_areas();
+        let own = m.mesh.owner();
+        // (face, given flux, wall diffusivity, convection (h, ambient))
+        type Given = (usize, f64, f64, Option<(f64, f64)>);
+        let mut given: Vec<Given> = Vec::new();
+        for (k, patch) in m.mesh.patches().iter().enumerate() {
+            let robin = self.scalars[i].robin[k];
+            let Some(q) = self.scalars[i].flux_in[k].or(robin.map(|_| 0.0)) else { continue };
+            for f in patch.faces() {
+                let dw = if self.kinds[k] == TurbBc::Wall {
+                    self.wall_diffusivity(i, f - ni)
+                } else {
+                    self.scalars[i].spec.diffusivity
+                };
+                let dw = self.phase_change_wall(i, f, dw);
+                given.push((f, q, dw.max(1e-300), robin));
+            }
+        }
+        let s = &mut self.scalars[i];
+        s.field.update_boundary(m, Some(&g));
+        for (k, patch) in m.mesh.patches().iter().enumerate() {
+            let Some(v) = s.backflow[k] else { continue };
+            for f in patch.faces() {
+                if self.flux[f] < 0.0 {
+                    s.field.boundary[f - ni] = v;
+                }
+            }
+        }
+        for (f, q, dw, robin) in given {
+            let c = own[f];
+            let a = norm(sf[f]);
+            let n = [sf[f][0] / a, sf[f][1] / a, sf[f][2] / a];
+            let dn = dot(m.delta[f], n);
+            let tang = [0, 1, 2].map(|j| m.delta[f][j] - dn * n[j]);
+            let tp = s.field.cells[c] + dot(g[c], tang);
+            // convection: the flux through the wall layer and the outside in series
+            let q = match robin {
+                Some((h, amb)) => (amb - tp) / (dn / dw + 1.0 / h),
+                None => q,
+            };
+            s.field.boundary[f - ni] = tp + q * dn / dw;
+        }
+    }
+
+    /// Solve every scalar once with the current fluxes (one outer iteration's share); `alpha`
+    /// under-relaxes steady runs. Returns the largest initial residual.
+    pub(crate) fn solve_scalars(&mut self, flux: &[f64], alpha: f64) -> f64 {
+        let mut worst: f64 = 0.0;
+        self.update_radiation();
+        for i in 0..self.scalars.len() {
+            if self.scalars[i].solved_elsewhere {
+                continue;
+            }
+            self.update_scalar_boundary(i);
+            self.convection_faces_to_ambient(i);
+            let gamma = self.scalar_face_diffusivity(i);
+            let m = &self.m;
+            let vol = m.mesh.cell_volumes();
+            let s = &self.scalars[i];
+            let g = grad::least_squares(m, &s.field);
+            let gl = grad::cell_limited(m, &s.field, &g);
+            let mut a = ops::convection(m, flux, &s.field, Convection::LimitedLinear, Some(&gl));
+            a.add(&ops::laplacian(m, &gamma, &s.field, Some(&g)));
+            let scheme = |t: &crate::simple::Transient| if s.first_order_time { ops::TimeScheme::Euler } else { t.scheme };
+            if let Some(t) = &self.transient {
+                match &self.motion {
+                    Some(mm) => a.add(&ops::ddt_moving(
+                        m,
+                        &s.field,
+                        t.dt,
+                        scheme(t),
+                        1.0,
+                        mm.vol_old.as_deref(),
+                        mm.vol_old_old.as_deref(),
+                    )),
+                    None => a.add(&ops::ddt(m, &s.field, t.dt, scheme(t), 1.0)),
+                }
+            }
+            if let Some(vd) = &self.density {
+                // the density in the time term, and the continuity error taken out; the released
+                // gas brings no heat of its own (it comes in at the cell's temperature)
+                let time = self.transient.as_ref().map(|t| (t.dt, scheme(t)));
+                let cont = vd.continuity_error(m, flux, time, s.spec.kind != ScalarKind::Temperature);
+                vd.add_terms(m, &mut a, &s.field, time, &cont);
+            }
+            if let Some(src) = &s.spec.source {
+                let cc = m.mesh.cell_centres();
+                for c in 0..m.n_cells() {
+                    a.source[c] += src(cc[c]) * vol[c];
+                }
+            }
+            self.add_radiation_source(i, &mut a);
+            if let Some(cs) = &s.cell_source {
+                for c in 0..m.n_cells() {
+                    a.source[c] += cs[c] * vol[c];
+                }
+            }
+            if let Some(ls) = &s.linear_source {
+                for (c, v) in vol.iter().enumerate() {
+                    a.source[c] += ls.explicit[c] * v;
+                    a.diag[c] -= ls.implicit[c].min(0.0) * v;
+                }
+            }
+            if self.transient.is_none() {
+                a.relax(m, &s.field.cells, alpha);
+            }
+            let mut x = s.field.cells.clone();
+            if let Some(k) = &self.constraint {
+                a.freeze(m, k.frozen(), &x);
+            }
+            let ctl = Controls {
+                tolerance: 1e-14,
+                rel_tol: 0.05,
+                max_iter: 300,
+            };
+            // a melting and solidifying fluid iterates its latent heat with the temperature
+            let info = match self.phase_change.as_deref_mut().filter(|p| p.scalar == i) {
+                Some(p) => p.solve(&a, m, &s.field, self.transient.as_ref(), &mut x, &ctl),
+                None => solve::bicgstab(&a, m, &mut x, &ctl),
+            };
+            let s = &mut self.scalars[i];
+            if let Some((lo, hi)) = s.spec.bounds {
+                x.iter_mut().for_each(|v| *v = v.max(lo).min(hi));
+            }
+            s.field.cells = x;
+            s.residual = info.initial_residual;
+            worst = worst.max(info.initial_residual);
+            self.update_scalar_boundary(i);
+        }
+        worst
+    }
+
+    /// Flux of scalar `i` into the fluid through every face of the wall patches in `patches`,
+    /// per unit area (kinematic: q/(ρ c_p) for temperature), as (face, flux). Positive when the
+    /// wall heats (or feeds) the fluid.
+    pub fn scalar_wall_flux(&self, i: usize, patches: &[&str]) -> Vec<(usize, f64)> {
+        let m = &self.m;
+        let ni = m.n_internal();
+        let s = &self.scalars[i];
+        let own = m.mesh.owner();
+        let sf = m.mesh.face_areas();
+        let g = grad::least_squares(m, &s.field);
+        let mut out = Vec::new();
+        for (k, patch) in m.mesh.patches().iter().enumerate() {
+            if !patches.contains(&patch.name.as_str()) {
+                continue;
+            }
+            for f in patch.faces() {
+                if let Some(q) = s.flux_in[k] {
+                    out.push((f, q));
+                    continue;
+                }
+                if let Some((h, amb)) = s.robin[k] {
+                    let dn = self.face_normal_distance(f);
+                    let dw = if self.kinds[k] == TurbBc::Wall { self.wall_diffusivity(i, f - ni) } else { s.spec.diffusivity };
+                    let c = own[f];
+                    let a = norm(sf[f]);
+                    let n = [sf[f][0] / a, sf[f][1] / a, sf[f][2] / a];
+                    let tang = [0, 1, 2].map(|j| m.delta[f][j] - dn * n[j]);
+                    let tp = s.field.cells[c] + dot(g[c], tang);
+                    out.push((f, (amb - tp) / (dn / dw.max(1e-300) + 1.0 / h)));
+                    continue;
+                }
+                // a zero-gradient boundary lets nothing through by definition
+                if s.field.bcs[k] == Bc::ZeroGradient {
+                    out.push((f, 0.0));
+                    continue;
+                }
+                let dw = if self.kinds[k] == TurbBc::Wall {
+                    self.wall_diffusivity(i, f - ni)
+                } else {
+                    s.spec.diffusivity
+                };
+                let dw = self.phase_change_wall(i, f, dw);
+                let c = own[f];
+                let a = norm(sf[f]);
+                let n = [sf[f][0] / a, sf[f][1] / a, sf[f][2] / a];
+                let dn = dot(m.delta[f], n);
+                let tang = [0, 1, 2].map(|j| m.delta[f][j] - dn * n[j]);
+                let tp = s.field.cells[c] + dot(g[c], tang);
+                out.push((f, dw * (s.field.boundary[f - ni] - tp) / dn));
+            }
+        }
+        out
+    }
+
+    /// Net flow of scalar `i` out of the domain through `patches` (convection plus
+    /// diffusion), per unit time: Σ F φ_f − D ∂φ/∂n A. For a heat balance or a species budget.
+    pub fn scalar_outflow(&self, i: usize, patches: &[&str]) -> f64 {
+        let m = &self.m;
+        let ni = m.n_internal();
+        let s = &self.scalars[i];
+        let gamma = self.scalar_face_diffusivity(i);
+        // convection patches: the flux is gamma (ambient − cell) / d, the face value is the wall's
+        let mut ambient = s.field.clone();
+        for (k, patch) in m.mesh.patches().iter().enumerate() {
+            if let Some((_, amb)) = s.robin[k] {
+                for f in patch.faces() {
+                    ambient.boundary[f - ni] = amb;
+                }
+            }
+        }
+        let diff = ops::laplacian_flux(m, &gamma, &ambient, None);
+        let mut total = 0.0;
+        for patch in m.mesh.patches().iter().filter(|p| patches.contains(&p.name.as_str())) {
+            for f in patch.faces() {
+                let flux = self.density.as_ref().map_or(self.flux[f], |d| d.mass_flux[f]);
+                total += flux * s.field.boundary[f - ni] - diff[f];
+            }
+        }
+        total
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kader_t_plus;
+
+    /// Convection to the surroundings and thin walls on a slab of fluid at rest between a
+    /// wall held at `HOT` and a wall with a series resistance outside: in one dimension the heat
+    /// flux is exactly ΔT / (L/k + 1/h + t/k_wall), and the wall temperature follows.
+    mod series_resistance {
+        use crate::scalar::{ScalarBc, ScalarSpec};
+        use crate::simple::{FlowBc, Settings, Simple};
+        use crate::FvMesh;
+        use fluidcraft_case::setup::{ThermalBc, ThinWall};
+        use fluidcraft_mesh::block::BlockMesh;
+        use fluidcraft_mesh::PatchKind;
+
+        const RHO_CP: f64 = 1000.0;
+        const ALPHA: f64 = 1e-3; // k = 1 W/(m·K)
+        const L: f64 = 0.1;
+        const HOT: f64 = 350.0;
+        const AMBIENT: f64 = 290.0;
+        const AREA: f64 = 0.06 * 0.04;
+
+        /// The slab with `cold` as the condition on its X-max wall; returns the heat into the
+        /// fluid through it (W/m²) and the temperature of that wall.
+        fn solve(cold: ScalarBc) -> (f64, f64) {
+            let mut b = BlockMesh::new([20, 2, 2], [0.0; 3], [L, 0.06, 0.04]).side(0, "hot", PatchKind::Wall).side(1, "cold", PatchKind::Wall);
+            for k in 2..6 {
+                b = b.side(k, "sides", PatchKind::Wall);
+            }
+            let bcs = [("hot", FlowBc::Wall([0.0; 3])), ("cold", FlowBc::Wall([0.0; 3])), ("sides", FlowBc::Wall([0.0; 3]))];
+            let mut f = Simple::new(FvMesh::new(b.build().unwrap()), &bcs, Settings { nu: ALPHA, ..Default::default() }).unwrap();
+            f.add_scalar(ScalarSpec::temperature(ALPHA, 1.0, AMBIENT).bc("hot", ScalarBc::Value(HOT)).bc("cold", cold)).unwrap();
+            for _ in 0..400 {
+                f.iterate();
+            }
+            let ni = f.m.n_internal();
+            let sf = f.m.mesh.face_areas();
+            let q: Vec<(usize, f64)> = f.scalar_wall_flux(0, &["cold"]);
+            let heat: f64 = q.iter().map(|(fc, q)| RHO_CP * q * fluidcraft_mesh::geom::norm(sf[*fc])).sum();
+            let tw = f.scalars[0].field.boundary[q[0].0 - ni];
+            (heat / AREA, tw)
+        }
+
+        fn kinematic(t: ThermalBc, thin: Option<ThinWall>) -> ScalarBc {
+            let (h, ambient) = t.outside_resistance(thin).unwrap();
+            ScalarBc::Convection { h: h / RHO_CP, ambient }
+        }
+
+        fn close(a: f64, b: f64) {
+            assert!((a / b - 1.0).abs() < 0.02, "{a} against {b}");
+        }
+
+        #[test]
+        fn convection_gives_the_series_value() {
+            let h = 10.0;
+            let (q, tw) = solve(kinematic(ThermalBc::Convection { htc: h, ambient: AMBIENT }, None));
+            // the heat flows from the hot wall through L of fluid to the cold wall and out to the
+            // surroundings: into the fluid through the cold wall it is negative
+            let expect = -(HOT - AMBIENT) / (L / 1.0 + 1.0 / h);
+            close(q, expect);
+            close(tw - AMBIENT, -expect / h);
+        }
+
+        #[test]
+        fn a_thin_wall_adds_its_resistance() {
+            let h = 10.0;
+            let thin = ThinWall { thickness: 0.02, conductivity: 0.2 }; // t/k = 0.1 m²K/W
+            let (q, _) = solve(kinematic(ThermalBc::Convection { htc: h, ambient: AMBIENT }, Some(thin)));
+            close(q, -(HOT - AMBIENT) / (L + 1.0 / h + 0.1));
+            // a temperature behind a thin wall: only the layer is left outside the fluid
+            let (q, tw) = solve(kinematic(ThermalBc::Temperature { value: AMBIENT }, Some(thin)));
+            let expect = -(HOT - AMBIENT) / (L + 0.1);
+            close(q, expect);
+            close(tw - AMBIENT, -expect * 0.1);
+        }
+
+        #[test]
+        fn a_stiff_convection_is_the_fixed_temperature() {
+            let (q, tw) = solve(kinematic(ThermalBc::Convection { htc: 1e7, ambient: AMBIENT }, None));
+            close(q, -(HOT - AMBIENT) / L);
+            assert!((tw - AMBIENT).abs() < 0.01, "{tw}");
+        }
+    }
+
+    #[test]
+    fn kader_law_has_the_sublayer_and_the_log_layer() {
+        // conductive sublayer: T+ = Pr y+
+        assert!((kader_t_plus(0.5, 0.71) - 0.355).abs() < 1e-3);
+        // log layer: 2.12 ln y+ + β(Pr)
+        let pr: f64 = 0.71;
+        let beta = (3.85 * pr.cbrt() - 1.3).powi(2) + 2.12 * pr.ln();
+        let y: f64 = 300.0;
+        assert!((kader_t_plus(y, pr) / (2.12 * (1.0 + y).ln() + beta) - 1.0).abs() < 1e-4);
+        // monotonic through the buffer layer
+        let mut last = 0.0;
+        for k in 1..400 {
+            let t = kader_t_plus(k as f64 * 0.5, pr);
+            assert!(t > last, "y+ {}", k as f64 * 0.5);
+            last = t;
+        }
+    }
+}

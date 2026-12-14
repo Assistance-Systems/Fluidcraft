@@ -1,0 +1,42 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "film-spray-impingement-plate"
+title = "Droplets impinging on a plate: deposition into the wall film and splashing against Mundo, Sommerfeld & Tropea (1995)"
+
+# The reference: Mundo, Sommerfeld & Tropea (1995) sprayed streams of monodisperse droplets onto a
+# smooth and a rough wall at several sizes, speeds and angles and measured what deposits and what
+# splashes off: the splashing threshold K = Oh Re^1.25 (about 57.7) and the size and velocity of
+# the secondary droplets (see README.md). Not run yet: the measurements are to be digitised.
+[experiment]
+geometry = "a stream of monodisperse droplets onto a flat plate at an impact angle; the paper's wall roughnesses (smooth and rough)"
+droplets = "the paper's liquids, droplet diameters, speeds and impact angles (taken from the paper when the case is set up; none are assumed here)"
+compare = "deposited and splashed share of the impinging mass against K = Oh Re^1.25; the onset of splashing; the size and speed of the secondary droplets"
+
+[planned]
+mesh = "a box of still air over the plate, the plate a film wall (particle condition Film, the default there); cells of a few millimetres"
+physics = "particles one-way, the injector a point or narrow cone with the paper's droplet size, speed and angle, liquid with the paper's properties; impingement regimes Bai-Gosman on"
+measure = "the fates' film mass and splashed mass (particles_fates: impacts per regime, splashed mass), the secondary droplets' sizes from the parcels that leave the plate"
+
+# The quick run: 200 parcels of water droplets (Rosin-Rammler about 100 um) sprayed down onto the
+# floor of a 0.2 m box of still air at 30 m/s (We about 1200, above the dry splash threshold of
+# about 520) and at 2 m/s (adhesion), with the Bai-Gosman regimes on: some splash at 30 m/s;
+# the film gets what did not splash off, to round-off; the floor's film mass, what escaped and
+# what is still in flight add up to the mass injected; at 2 m/s every impact adheres.
+[quick]
+mesh = "box 0.2 m on 4 x 4 x 4 cells; the floor (zmin) the film wall, the sides let droplets out"
+spray = "cone at (0.1, 0.1, 0.15) m pointing down, half angle 0.2 rad, 0.01 kg/s, 200 parcels, Rosin-Rammler size 100 um spread 3"
+checks = "splashes at 30 m/s; film mass = what stayed of the impinging mass; floor + escaped + in flight = injected; adhesion only at 2 m/s"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS-FILM Liquid films on walls"
+tests = "Spray on a film wall: droplets that reach a plate hand their liquid to the film (the Film particle condition), with Bai-Gosman's stick, rebound, spread, splash and adhesion; quick run: mass accounting and regimes (the measured deposition is not compared yet)"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "box-4x4x4"
+tier = "quick"
+package = "fluidcraft-particles"
+test = "film_walls"
+filter = "splashing_droplets_give_the_film_what_stays"

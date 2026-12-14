@@ -1,0 +1,11 @@
+# fv/tests/vof_turbulence.rs asserts (one fluid in the two-phase solver, TMR flat plate, SST):
+#   low y+:              |C_f / C_f,TMR - 1| < 5 %   (measured -2.52 %)
+#   all y+, y+ about 40: |C_f / C_f,TMR - 1| < 8 %   (measured -0.60 %)
+# Target for the ship (not yet asserted): C_T within 3 % of EFD, the usual spread of the
+# Tokyo 2015 submissions on medium grids being 1-2 %.
+[flat-plate]
+cf_rel_max_low_y_plus = 0.05
+cf_rel_max_all_y_plus = 0.08
+
+[kcs]
+ct_rel_target = 0.03

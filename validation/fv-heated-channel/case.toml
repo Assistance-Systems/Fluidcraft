@@ -1,0 +1,39 @@
+id = "fv-heated-channel"
+title = "Turbulent heat transfer in a heated plane channel (Gnielinski, Dittus–Boelter, Dean)"
+
+[harness]
+solver = "fv"
+status = "validated"
+work_package = "VAL-HEAT-03"
+tests = "Developing and fully developed turbulent channel flow with the energy equation: friction factor and Nusselt number, resolved sublayer and thermal wall function"
+doc = "VALIDATION.md#heat-heated-plane-channel-gnielinski-dittusboelter"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "wall-functions-re1e5"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "heat_channel"
+filter = "heated_channel_wall_functions_re_1e5"
+
+[[harness.run]]
+grid = "wall-functions-re5e5"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "heat_channel"
+filter = "heated_channel_wall_functions_re_5e5"
+
+[[harness.run]]
+grid = "resolved-re2e4"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "heat_channel"
+filter = "heated_channel_resolved_wall_re_2e4"
+ignored = true
+
+[setup]
+geometry = "plane channel of height 2h (h = 1), half of it with a symmetry plane on the centreline, length 60 D_h (D_h = 4h), 2D"
+flow = "uniform inflow U_b = 1 at T = 0 with 5 % turbulence intensity, Re = U_b D_h / ν = 2·10⁴, 10⁵, 5·10⁵; k-ω SST"
+heat = "both walls at T = 1 from the inlet, Pr = 0.71, Pr_t = 0.85"
+mesh = "150 columns graded from the inlet; 60 rows to y+ ≈ 1 (low y+) or 25 rows to y+ ≈ 40 (all y+, Kader thermal wall law)"
+measured = "at x = 50 D_h, where Nu and f change by less than 1 % from 40 D_h: Nu = q D_h / (α (T_w − T_b)) with the mixing-cup T_b, f = 8 τ_w / (ρ U_b²)"

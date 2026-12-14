@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# Jonkman, Butterfield, Musial & Scott (2009), Definition of a 5-MW reference wind turbine for offshore system development,
+# NREL/TP-500-38060: code-to-code reference (blade-element momentum, FAST with AeroDyn), not a measurement.
+# still to be digitised: the steady rotor power and rotor thrust against wind speed below rated, one row per wind speed,
+# with the figure and the digitising tool named in the source column.

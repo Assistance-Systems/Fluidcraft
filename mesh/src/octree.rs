@@ -1,0 +1,1000 @@
+//! Hex-dominant octree mesher: the castellated stage.
+//!
+//! The domain box is split into a regular grid of root cells of about the base size. Cells are
+//! then halved, independently along each axis, until they meet the sizes asked for near the
+//! surfaces, inside refinement boxes, balls and cylinders and in the free-surface band. Every size grows outwards
+//! from where it is asked for: `buffer_layers` cells of each size come before the next doubling,
+//! and neighbouring cells differ by at most one level along each axis (2:1 balance). Cells whose
+//! centre lies inside a closed body are removed, which leaves a stair-stepped ("castellated")
+//! body surface. Snapping that surface onto the geometry and adding prism layers are later steps.
+//!
+//! All cells are axis-aligned boxes on an integer lattice, so the mesh is exact: a face between a
+//! large and two small cells is split into two faces, and the corners of the small cells become
+//! extra (hanging) points on the large cell's edges. The solver sees these cells as polyhedra.
+//!
+//! **Free-surface band.** For water entry and waves the water surface must be resolved
+//! everywhere it can move. [`FreeSurfaceBand`] asks for a vertical size `dz` and a horizontal
+//! size `dx` within `z ± half_thickness`; above and below the band the cells coarsen in steps,
+//! keeping `buffer_layers` cells of each size. The band cells are plain boxes of one size, with
+//! no snapping or smoothing, which is what a sharp interface scheme wants. [`band_warnings`]
+//! is the preflight check for a band that is too thin or irregular.
+//!
+//! Boundary patches: the six domain sides are `domain/x-`, `domain/x+`, … (in 2D the z sides
+//! form one `frontAndBack` patch of kind `Empty`), and the body faces take the name of the
+//! nearest surface.
+
+#![allow(clippy::needless_range_loop)]
+
+use crate::build::PatchSpec;
+use crate::geom::{add, cross, dot, norm, scale, sub};
+use crate::progress::{Progress, Stage};
+use crate::search::{Aabb, Bvh, SurfaceIndex};
+use crate::{build, MeshError, PatchKind, PolyMesh, V3};
+use std::collections::{HashMap, HashSet};
+
+/// Finest level along an axis: a root cell can be halved this many times.
+const L: u32 = 20;
+
+/// A triangulated surface (an STL solid, a CAD body).
+#[derive(Clone, Debug)]
+pub struct Surface {
+    /// Patch name for the body faces cut out along this surface.
+    pub name: String,
+    pub triangles: Vec<[V3; 3]>,
+    /// Cell size wanted on the surface; `None` leaves the surface unrefined.
+    pub size: Option<f64>,
+    /// Remove the cells inside (a solid body). False for a surface used only for refinement.
+    pub remove_inside: bool,
+}
+
+/// Refine everything inside an axis-aligned box to `size`.
+#[derive(Clone, Debug)]
+pub struct RefinementBox {
+    pub min: V3,
+    pub max: V3,
+    pub size: f64,
+}
+
+/// Refine everything within `radius` of `centre` to `size` (cubic cells), for example where a
+/// body crosses the free surface, where splash makes the surface steep in every direction.
+#[derive(Clone, Debug)]
+pub struct RefinementSphere {
+    pub centre: V3,
+    pub radius: f64,
+    pub size: f64,
+}
+
+/// Refine everything inside a cylinder to `size` (cubic cells): a disk or a tube around an axis,
+/// such as a propeller's or a rotor's zone or a jet. Cells are refined by their distance to the
+/// cylinder itself, not to its bounding box, so a long tilted cylinder gets no more cells than
+/// it needs.
+#[derive(Clone, Debug)]
+pub struct RefinementCylinder {
+    /// The middle of its axis.
+    pub centre: V3,
+    /// The direction of its axis (any length but zero).
+    pub axis: V3,
+    pub radius: f64,
+    /// Its whole length along the axis, half on each side of the centre.
+    pub length: f64,
+    pub size: f64,
+}
+
+impl RefinementCylinder {
+    /// The axis as a unit vector (+X for a zero one).
+    fn unit_axis(&self) -> V3 {
+        let n = norm(self.axis);
+        if n > 0.0 && n.is_finite() {
+            scale(self.axis, 1.0 / n)
+        } else {
+            [1.0, 0.0, 0.0]
+        }
+    }
+
+    /// The distance from point `p` to the cylinder: 0 inside it (the point-in-cylinder test).
+    pub fn distance(&self, p: V3) -> f64 {
+        let a = self.unit_axis();
+        let d = sub(p, self.centre);
+        let along = dot(d, a);
+        let radial = (dot(d, d) - along * along).max(0.0).sqrt();
+        let (x, r) = ((along.abs() - 0.5 * self.length).max(0.0), (radial - self.radius).max(0.0));
+        (x * x + r * r).sqrt()
+    }
+
+    /// The cylinder's bounding box.
+    pub fn bounds(&self) -> (V3, V3) {
+        let a = self.unit_axis();
+        let h: V3 = [0, 1, 2].map(|k| 0.5 * self.length * a[k].abs() + self.radius * (1.0 - a[k] * a[k]).max(0.0).sqrt());
+        (sub(self.centre, h), add(self.centre, h))
+    }
+
+    /// A lower bound of the distance from the box `lo`..`hi` to the cylinder, exact to within
+    /// half the box's diagonal: the distance from its centre less that, or the gap to the
+    /// cylinder's bounding box when that is more.
+    fn gap(&self, lo: V3, hi: V3) -> f64 {
+        let mid = scale(add(lo, hi), 0.5);
+        let by_centre = self.distance(mid) - 0.5 * norm(sub(hi, lo));
+        let (blo, bhi) = self.bounds();
+        let by_box = (0..3).map(|a| gap(lo[a], hi[a], blo[a], bhi[a])).fold(0.0, f64::max);
+        by_centre.max(by_box).max(0.0)
+    }
+}
+
+/// A layer of regular cells around the still water level, coarsening above and below.
+#[derive(Clone, Debug)]
+pub struct FreeSurfaceBand {
+    /// Height of the still water surface.
+    pub z: f64,
+    /// The band is `z − half_thickness … z + half_thickness`. With waves it must cover the
+    /// crests and troughs with room to spare.
+    pub half_thickness: f64,
+    /// Vertical cell size in the band.
+    pub dz: f64,
+    /// Horizontal cell size in the band.
+    pub dx: f64,
+    /// Horizontal extent `[xmin, ymin, xmax, ymax]`; `None` is the whole domain. Outside it the
+    /// cells also coarsen horizontally.
+    pub horizontal: Option<[f64; 4]>,
+    /// Wave height (crest to trough), 0 for calm water. Only used by [`band_warnings`].
+    pub wave_height: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct OctreeSpec {
+    pub min: V3,
+    pub max: V3,
+    /// Root cell size. Root cells are as close to it as the domain allows.
+    pub base_size: f64,
+    pub surfaces: Vec<Surface>,
+    pub boxes: Vec<RefinementBox>,
+    pub spheres: Vec<RefinementSphere>,
+    pub cylinders: Vec<RefinementCylinder>,
+    pub band: Option<FreeSurfaceBand>,
+    /// Outside the band's horizontal extent, coarsen the band only horizontally: the cells keep
+    /// the band's vertical size (flat cells, fine in z and coarse in x and y) all the way to the
+    /// domain sides, so the water surface stays resolved over the whole tank at a small cost.
+    /// `false` coarsens in all directions alike.
+    pub band_flat_outside: bool,
+    /// Cells of each size before the size doubles (at least 1).
+    pub buffer_layers: usize,
+    /// One cell layer between z = min and z = max, never refined in z.
+    pub two_d: bool,
+    /// Stop with an error above this many cells.
+    pub max_cells: usize,
+    /// Surfaces (indices into `surfaces`) that close one solid only together: a part split
+    /// into named faces, each its own patch. A body surface in no group closes a solid alone.
+    pub joined: Vec<Vec<usize>>,
+}
+
+/// The most cells an octree mesh may have: above it meshing stops with an error.
+pub const MAX_CELLS: usize = 20_000_000;
+
+impl OctreeSpec {
+    pub fn new(min: V3, max: V3, base_size: f64) -> OctreeSpec {
+        OctreeSpec {
+            min,
+            max,
+            base_size,
+            surfaces: vec![],
+            boxes: vec![],
+            spheres: vec![],
+            cylinders: vec![],
+            band: None,
+            band_flat_outside: false,
+            buffer_layers: 3,
+            two_d: false,
+            max_cells: MAX_CELLS,
+            joined: vec![],
+        }
+    }
+
+    /// A free-fall water-entry setup for a body (a lifeboat): a domain of about 100 m across
+    /// for a 10 m body (150 m with waves), at least ten body lengths either way, reaching half
+    /// as deep below the water and a quarter above the body; a regular band around the water
+    /// surface; and the body refined to `body_length / 100`.
+    pub fn water_entry(body: Surface, water_z: f64, wave_height: f64) -> OctreeSpec {
+        let b = Aabb::of_points(body.triangles.iter().flatten());
+        let len: f64 = (0..3).map(|a| b.hi[a] - b.lo[a]).fold(0.0, f64::max);
+        let across = if wave_height > 0.0 { 15.0 * len } else { 10.0 * len };
+        let c = b.centre();
+        let base = across / 32.0;
+        let min = [c[0] - across / 2.0, c[1] - across / 2.0, water_z - across / 2.0];
+        let max = [
+            c[0] + across / 2.0,
+            c[1] + across / 2.0,
+            (b.hi[2] + 0.25 * across).max(water_z + across / 4.0),
+        ];
+        let dz = len / 50.0;
+        let band = FreeSurfaceBand {
+            z: water_z,
+            half_thickness: (wave_height / 2.0 + 4.0 * dz).max(0.05 * len),
+            dz,
+            dx: 4.0 * dz,
+            horizontal: None,
+            wave_height,
+        };
+        let body = Surface {
+            size: body.size.or(Some(len / 100.0)),
+            remove_inside: true,
+            ..body
+        };
+        OctreeSpec {
+            surfaces: vec![body],
+            band: Some(band),
+            ..OctreeSpec::new(min, max, base)
+        }
+    }
+}
+
+/// The triangles of each solid whose inside is removed: a body surface alone, or the
+/// surfaces of a joined group together.
+fn solid_triangles(spec: &OctreeSpec) -> Vec<Vec<[V3; 3]>> {
+    let group_of = |i: usize| spec.joined.iter().position(|g| g.contains(&i));
+    let mut out = vec![];
+    let mut done = vec![false; spec.joined.len()];
+    for (i, s) in spec.surfaces.iter().enumerate().filter(|(_, s)| s.remove_inside) {
+        match group_of(i) {
+            Some(g) if done[g] => {}
+            Some(g) => {
+                done[g] = true;
+                let tris = spec.joined[g]
+                    .iter()
+                    .filter_map(|&k| spec.surfaces.get(k))
+                    .filter(|s| s.remove_inside)
+                    .flat_map(|s| s.triangles.iter().copied())
+                    .collect();
+                out.push(tris);
+            }
+            None => out.push(s.triangles.clone()),
+        }
+    }
+    out
+}
+
+/// What was made.
+#[derive(Debug)]
+pub struct OctreeMesh {
+    pub mesh: PolyMesh,
+    /// Number of cells of each size, as (cell size [dx, dy, dz], count), finest first.
+    pub sizes: Vec<(V3, usize)>,
+    pub warnings: Vec<String>,
+}
+
+/// Preflight check of the free-surface band. Each warning says what to change.
+pub fn band_warnings(spec: &OctreeSpec) -> Vec<String> {
+    let mut w = Vec::new();
+    let Some(b) = &spec.band else { return w };
+    if b.dz <= 0.0 || b.dx <= 0.0 || b.half_thickness <= 0.0 {
+        w.push("The free-surface band needs positive sizes and thickness.".into());
+        return w;
+    }
+    let lattice = Lattice::new(spec);
+    let dz = lattice.size_for(2, b.dz);
+    let dx = lattice.size_for(0, b.dx).max(lattice.size_for(1, b.dx));
+    let n = 2.0 * b.half_thickness / dz;
+    if n < 8.0 {
+        w.push(format!(
+            "The free-surface band is only {n:.0} cells thick (cells of {dz:.3} m in {:.3} m). Make it at least 8 cells \
+             thick, so the water surface stays inside cells of one size as it moves.",
+            2.0 * b.half_thickness
+        ));
+    }
+    if b.wave_height > 0.0 && b.half_thickness < b.wave_height / 2.0 + 2.0 * dz {
+        w.push(format!(
+            "The free-surface band (±{:.2} m) does not cover the waves ({:.2} m crest to trough) with two cells to spare. \
+             Make the half thickness at least {:.2} m.",
+            b.half_thickness,
+            b.wave_height,
+            b.wave_height / 2.0 + 2.0 * dz
+        ));
+    }
+    if dx / dz > 16.0 {
+        w.push(format!(
+            "The cells in the free-surface band are {:.0} times wider than high, which smears the surface where it tilts. \
+             Keep the horizontal size below 16 × the vertical size ({:.3} m).",
+            dx / dz,
+            16.0 * dz
+        ));
+    }
+    if (b.z - b.half_thickness) < spec.min[2] || (b.z + b.half_thickness) > spec.max[2] {
+        w.push("The free-surface band reaches outside the domain; move the water level or enlarge the domain.".into());
+    }
+    for s in &spec.surfaces {
+        if let Some(h) = s.size {
+            let bb = Aabb::of_points(s.triangles.iter().flatten());
+            let crosses = bb.lo[2] < b.z + b.half_thickness && bb.hi[2] > b.z - b.half_thickness;
+            if crosses && h > dz * 1.01 && h < dx * 0.99 {
+                w.push(format!(
+                    "Near {} the band cells are refined to {h:.3} m, between the band's vertical ({dz:.3} m) and horizontal \
+                     ({dx:.3} m) sizes, so the band is irregular there. Use a surface size of at most {dz:.3} m.",
+                    s.name
+                ));
+            }
+        }
+    }
+    if !spec.surfaces.is_empty() {
+        let mut bb = Aabb::of_points(spec.surfaces[0].triangles.iter().flatten());
+        for s in &spec.surfaces[1..] {
+            bb = bb.union(&Aabb::of_points(s.triangles.iter().flatten()));
+        }
+        let len = (0..2).map(|a| bb.hi[a] - bb.lo[a]).fold(0.0, f64::max);
+        let across = (0..2).map(|a| spec.max[a] - spec.min[a]).fold(f64::INFINITY, f64::min);
+        let want = if b.wave_height > 0.0 { 15.0 } else { 10.0 };
+        if len > 0.0 && across < want * len {
+            w.push(format!(
+                "The domain is {across:.0} m across, {:.1} body lengths. For water entry use about {want:.0} body lengths \
+                 ({:.0} m), so reflections from the sides stay away from the body.",
+                across / len,
+                want * len
+            ));
+        }
+    }
+    w
+}
+
+/// The integer lattice: root grid and the finest spacing per axis.
+struct Lattice {
+    min: V3,
+    n0: [u64; 3],
+    h0: V3,
+    max_level: [u8; 3],
+}
+
+impl Lattice {
+    fn new(spec: &OctreeSpec) -> Lattice {
+        let mut n0 = [1u64; 3];
+        let mut h0 = [0.0; 3];
+        for a in 0..3 {
+            let len = spec.max[a] - spec.min[a];
+            if !(spec.two_d && a == 2) {
+                n0[a] = ((len / spec.base_size).round() as u64).max(1);
+            }
+            h0[a] = len / n0[a] as f64;
+        }
+        let max_level = if spec.two_d {
+            [L as u8, L as u8, 0]
+        } else {
+            [L as u8; 3]
+        };
+        Lattice {
+            min: spec.min,
+            n0,
+            h0,
+            max_level,
+        }
+    }
+    fn end(&self, a: usize) -> u64 {
+        self.n0[a] << L
+    }
+    fn coord(&self, a: usize, x: u64) -> f64 {
+        self.min[a] + self.h0[a] * (x as f64) / ((1u64 << L) as f64)
+    }
+    /// The lattice size (root size halved) at or just below `h` along axis `a`.
+    fn size_for(&self, a: usize, h: f64) -> f64 {
+        let mut s = self.h0[a];
+        let mut l = 0;
+        while s > h * (1.0 + 1e-9) && l < self.max_level[a] {
+            s /= 2.0;
+            l += 1;
+        }
+        s
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Leaf {
+    l: [u8; 3],
+    i: [u64; 3],
+}
+
+impl Leaf {
+    fn span(&self, a: usize) -> u64 {
+        1u64 << (L - self.l[a] as u32)
+    }
+    fn lo(&self, a: usize) -> u64 {
+        self.i[a] * self.span(a)
+    }
+    fn hi(&self, a: usize) -> u64 {
+        (self.i[a] + 1) * self.span(a)
+    }
+    /// Children after halving along the axes marked in `axes`.
+    fn split(&self, axes: [bool; 3]) -> Vec<Leaf> {
+        let mut out = vec![*self];
+        for a in 0..3 {
+            if axes[a] {
+                out = out
+                    .into_iter()
+                    .flat_map(|c| {
+                        (0..2).map(move |k| {
+                            let mut d = c;
+                            d.l[a] += 1;
+                            d.i[a] = 2 * c.i[a] + k;
+                            d
+                        })
+                    })
+                    .collect();
+            }
+        }
+        out
+    }
+}
+
+/// The set of leaves, with point location on the lattice.
+struct Tree {
+    leaves: HashSet<Leaf>,
+    levels: HashSet<[u8; 3]>,
+}
+
+impl Tree {
+    fn insert(&mut self, c: Leaf) {
+        self.levels.insert(c.l);
+        self.leaves.insert(c);
+    }
+    /// The leaf whose half-open box contains lattice point `x`.
+    fn locate(&self, x: [u64; 3]) -> Option<Leaf> {
+        for l in &self.levels {
+            let c = Leaf {
+                l: *l,
+                i: [0, 1, 2].map(|a| x[a] >> (L - l[a] as u32)),
+            };
+            if self.leaves.contains(&c) {
+                return Some(c);
+            }
+        }
+        None
+    }
+    /// The leaves across side (`axis`, `plus`) of `c`, each with the shared rectangle
+    /// `[b0, b1, c0, c1]` in the two other axes (`(axis+1)%3`, `(axis+2)%3`). Empty at the
+    /// domain boundary.
+    fn across(&self, lat: &Lattice, c: &Leaf, axis: usize, plus: bool) -> Vec<(Leaf, [u64; 4])> {
+        let (b, cc) = ((axis + 1) % 3, (axis + 2) % 3);
+        let probe = if plus {
+            if c.hi(axis) == lat.end(axis) {
+                return vec![];
+            }
+            c.hi(axis)
+        } else {
+            if c.lo(axis) == 0 {
+                return vec![];
+            }
+            c.lo(axis) - 1
+        };
+        let mut out = Vec::new();
+        let mut stack = vec![[c.lo(b), c.hi(b), c.lo(cc), c.hi(cc)]];
+        while let Some(r) = stack.pop() {
+            let mut x = [0u64; 3];
+            x[axis] = probe;
+            x[b] = r[0];
+            x[cc] = r[2];
+            let n = self.locate(x).expect("the leaves cover the domain");
+            let pb1 = r[1].min(n.hi(b));
+            let pc1 = r[3].min(n.hi(cc));
+            out.push((n, [r[0], pb1, r[2], pc1]));
+            if pb1 < r[1] {
+                stack.push([pb1, r[1], r[2], r[3]]);
+            }
+            if pc1 < r[3] {
+                stack.push([r[0], pb1, pc1, r[3]]);
+            }
+        }
+        out
+    }
+}
+
+/// Distance of the integer `[lo, hi)` interval, in physical units, from `[z0, z1]`.
+fn gap(lo: f64, hi: f64, z0: f64, z1: f64) -> f64 {
+    (z0 - hi).max(lo - z1).max(0.0)
+}
+
+/// Doublings `m` of a size `h` at distance `d` from where `h` is asked for, keeping `n` cells of
+/// each size: the region of sizes up to `h·2^m` reaches `n·h·(2^(m+1) − 2)`.
+/// Widest flat band cell outside the band's horizontal extent, as width over height.
+const FLAT_MAX_ASPECT: f64 = 16.0;
+
+fn doublings(d: f64, h: f64, n: f64) -> i32 {
+    if d <= 0.0 {
+        return 0;
+    }
+    ((d / (n * h) + 2.0).log2().ceil() as i32 - 1).max(0)
+}
+
+/// Reach of sizes up to `h·2^m`.
+fn reach(m: i32, h: f64, n: f64) -> f64 {
+    n * h * (2f64.powi(m + 1) - 2.0)
+}
+
+struct Sources<'a> {
+    spec: &'a OctreeSpec,
+    surf: Vec<(f64, Bvh, &'a [[V3; 3]])>,
+}
+
+impl Sources<'_> {
+    /// Axes along which leaf `c` is larger than wanted.
+    fn split_axes(&self, lat: &Lattice, c: &Leaf) -> [bool; 3] {
+        let n = self.spec.buffer_layers.max(1) as f64;
+        let lo: V3 = [0, 1, 2].map(|a| lat.coord(a, c.lo(a)));
+        let hi: V3 = [0, 1, 2].map(|a| lat.coord(a, c.hi(a)));
+        let size: V3 = [0, 1, 2].map(|a| hi[a] - lo[a]);
+        let mut want = [f64::INFINITY; 3];
+        if let Some(b) = &self.spec.band {
+            let dzg = gap(lo[2], hi[2], b.z - b.half_thickness, b.z + b.half_thickness);
+            let [x0, y0, x1, y1] =
+                b.horizontal
+                    .unwrap_or([self.spec.min[0], self.spec.min[1], self.spec.max[0], self.spec.max[1]]);
+            let dh = gap(lo[0], hi[0], x0, x1).max(gap(lo[1], hi[1], y0, y1));
+            let mz = doublings(dzg, b.dz, n);
+            let m = mz.max(doublings(dh, b.dx, n));
+            let f = 2f64.powi(m);
+            want = if self.spec.band_flat_outside {
+                // Flat outside: the vertical size stays and the cells widen, up to 16 times
+                // their height.
+                let hz = b.dz * 2f64.powi(mz);
+                let h = (b.dx * f).min(FLAT_MAX_ASPECT * hz).max(b.dx);
+                [h, h, hz]
+            } else {
+                [b.dx * f, b.dx * f, b.dz * f]
+            };
+        }
+        for bx in &self.spec.boxes {
+            let d = (0..3)
+                .map(|a| gap(lo[a], hi[a], bx.min[a], bx.max[a]))
+                .fold(0.0, f64::max);
+            let h = bx.size * 2f64.powi(doublings(d, bx.size, n));
+            for w in &mut want {
+                *w = w.min(h);
+            }
+        }
+        for sp in &self.spec.spheres {
+            let q: V3 = [0, 1, 2].map(|a| sp.centre[a].clamp(lo[a], hi[a]));
+            let d = (norm(sub(q, sp.centre)) - sp.radius).max(0.0);
+            let h = sp.size * 2f64.powi(doublings(d, sp.size, n));
+            for w in &mut want {
+                *w = w.min(h);
+            }
+        }
+        for cy in &self.spec.cylinders {
+            let h = cy.size * 2f64.powi(doublings(cy.gap(lo, hi), cy.size, n));
+            for w in &mut want {
+                *w = w.min(h);
+            }
+        }
+        let mut axes = [0, 1, 2].map(|a| size[a] > want[a] * (1.0 + 1e-9));
+        for (h, bvh, tris) in &self.surf {
+            for a in 0..3 {
+                if axes[a] || size[a] <= h * (1.0 + 1e-9) {
+                    continue;
+                }
+                // the largest m with h·2^m < size: is the surface within reach of that size?
+                let m = ((size[a] / h).log2() - 1e-9).ceil() as i32 - 1;
+                let q = Aabb { lo, hi }.inflate(reach(m, *h, n));
+                let mut hit = false;
+                bvh.query_box(&q, |t| {
+                    if !hit && tri_box(&tris[t], &q) {
+                        hit = true;
+                    }
+                });
+                axes[a] = hit;
+            }
+        }
+        for (a, ax) in axes.iter_mut().enumerate() {
+            *ax &= c.l[a] < lat.max_level[a];
+        }
+        axes
+    }
+}
+
+/// Make the castellated mesh.
+pub fn generate(spec: &OctreeSpec) -> Result<OctreeMesh, MeshError> {
+    generate_with(spec, &Progress::NONE)
+}
+
+/// Make the castellated mesh, reporting the refine stage to `progress` and stopping when it is
+/// cancelled (it looks every few thousand cells).
+pub fn generate_with(spec: &OctreeSpec, progress: &Progress) -> Result<OctreeMesh, MeshError> {
+    progress.at(Stage::Refine, 0.0);
+    for a in 0..3 {
+        if spec.max[a].is_nan() || spec.min[a].is_nan() || spec.max[a] <= spec.min[a] {
+            return Err(MeshError::Topology("the domain box is empty".into()));
+        }
+    }
+    if spec.base_size.is_nan() || spec.base_size <= 0.0 {
+        return Err(MeshError::Topology("the base size must be positive".into()));
+    }
+    let lat = Lattice::new(spec);
+    let sources = Sources {
+        spec,
+        surf: spec
+            .surfaces
+            .iter()
+            .filter_map(|s| {
+                let h = s.size?;
+                let bvh = Bvh::new(s.triangles.iter().map(|t| Aabb::of_points(t.iter())).collect());
+                Some((h, bvh, s.triangles.as_slice()))
+            })
+            .collect(),
+    };
+
+    // refine
+    let mut tree = Tree {
+        leaves: HashSet::new(),
+        levels: HashSet::new(),
+    };
+    let mut work = Vec::new();
+    for i in 0..lat.n0[0] {
+        for j in 0..lat.n0[1] {
+            for k in 0..lat.n0[2] {
+                work.push(Leaf {
+                    l: [0; 3],
+                    i: [i, j, k],
+                });
+            }
+        }
+    }
+    let too_many = |n: usize| {
+        let n = spec.max_cells.min(n);
+        let limit = if n >= 1_000_000 && n.is_multiple_of(1_000_000) { format!("{} million", n / 1_000_000) } else { n.to_string() };
+        MeshError::Topology(format!("the mesh would have more than {limit} cells, the mesher's limit: a larger base size or larger refinement sizes keep it under"))
+    };
+    // how far refining is, against the cells expected (when they are known)
+    let expected = progress.expected();
+    let mut popped = 0usize;
+    while let Some(c) = work.pop() {
+        popped += 1;
+        if popped.is_multiple_of(4096) {
+            progress.check()?;
+            if expected > 0 {
+                progress.at(Stage::Refine, 0.6 * (tree.leaves.len() as f64 / expected as f64).min(1.0));
+            }
+        }
+        let axes = sources.split_axes(&lat, &c);
+        if axes.iter().any(|&x| x) {
+            work.extend(c.split(axes));
+        } else {
+            tree.insert(c);
+            if tree.leaves.len() > spec.max_cells {
+                return Err(too_many(spec.max_cells));
+            }
+        }
+    }
+
+    // 2:1 balance across faces, along every axis
+    progress.at(Stage::Refine, 0.6);
+    loop {
+        progress.check()?;
+        let mut to_split: HashMap<Leaf, [bool; 3]> = HashMap::new();
+        for c in &tree.leaves {
+            for axis in 0..3 {
+                for plus in [false, true] {
+                    for (n, _) in tree.across(&lat, c, axis, plus) {
+                        for a in 0..3 {
+                            if n.l[a] + 1 < c.l[a] {
+                                to_split.entry(n).or_default()[a] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if to_split.is_empty() {
+            break;
+        }
+        for (c, axes) in to_split {
+            tree.leaves.remove(&c);
+            for d in c.split(axes) {
+                tree.insert(d);
+            }
+        }
+        if tree.leaves.len() > spec.max_cells {
+            return Err(too_many(spec.max_cells));
+        }
+    }
+    tree.levels.retain(|l| tree.leaves.iter().any(|c| c.l == *l));
+
+    // remove cells inside bodies
+    progress.check()?;
+    progress.at(Stage::Refine, 0.75);
+    let plane = spec.two_d.then_some([0.0, 0.0, 1.0]);
+    let solids: Vec<SurfaceIndex> = solid_triangles(spec)
+        .into_iter()
+        .map(|t| SurfaceIndex::from_triangles(t, plane))
+        .collect();
+    let mut leaves: Vec<Leaf> = tree.leaves.iter().copied().collect();
+    leaves.sort_by_key(|c| (c.lo(2), c.lo(1), c.lo(0)));
+    let centre = |c: &Leaf| -> V3 { [0, 1, 2].map(|a| lat.coord(a, c.lo(a) + c.span(a) / 2)) };
+    let kept: Vec<bool> = {
+        use rayon::prelude::*;
+        leaves
+            .par_iter()
+            .map(|c| !solids.iter().any(|s| s.inside(centre(c))))
+            .collect()
+    };
+    let id: HashMap<Leaf, usize> = {
+        let mut k = 0;
+        let mut m = HashMap::new();
+        for (c, keep) in leaves.iter().zip(&kept) {
+            if *keep {
+                m.insert(*c, k);
+                k += 1;
+            }
+        }
+        m
+    };
+    if id.is_empty() {
+        return Err(MeshError::Topology("every cell is inside a body".into()));
+    }
+
+    // faces: (axis, plane, rectangle) with the kept cells on either side
+    progress.check()?;
+    progress.at(Stage::Refine, 0.85);
+    struct Face {
+        axis: usize,
+        at: u64,
+        r: [u64; 4],
+        cells: Vec<usize>,
+    }
+    let mut faces = Vec::new();
+    for c in &leaves {
+        let me = id.get(c).copied();
+        for axis in 0..3 {
+            let (b, cc) = ((axis + 1) % 3, (axis + 2) % 3);
+            let full = [c.lo(b), c.hi(b), c.lo(cc), c.hi(cc)];
+            if c.lo(axis) == 0 {
+                if let Some(m) = me {
+                    faces.push(Face {
+                        axis,
+                        at: 0,
+                        r: full,
+                        cells: vec![m],
+                    });
+                }
+            }
+            if c.hi(axis) == lat.end(axis) {
+                if let Some(m) = me {
+                    faces.push(Face {
+                        axis,
+                        at: c.hi(axis),
+                        r: full,
+                        cells: vec![m],
+                    });
+                }
+                continue;
+            }
+            for (n, r) in tree.across(&lat, c, axis, true) {
+                let cells: Vec<usize> = me.into_iter().chain(id.get(&n).copied()).collect();
+                if !cells.is_empty() {
+                    faces.push(Face {
+                        axis,
+                        at: c.hi(axis),
+                        r,
+                        cells,
+                    });
+                }
+            }
+        }
+    }
+
+    // points, and the points on every lattice line for the hanging nodes
+    let corner = |f: &Face, u: u64, v: u64| -> [u64; 3] {
+        let mut x = [0; 3];
+        x[f.axis] = f.at;
+        x[(f.axis + 1) % 3] = u;
+        x[(f.axis + 2) % 3] = v;
+        x
+    };
+    let mut seen: HashSet<[u64; 3]> = HashSet::new();
+    let mut lines: HashMap<(usize, u64, u64), Vec<u64>> = HashMap::new();
+    for f in &faces {
+        for (u, v) in [(f.r[0], f.r[2]), (f.r[1], f.r[2]), (f.r[1], f.r[3]), (f.r[0], f.r[3])] {
+            let x = corner(f, u, v);
+            if seen.insert(x) {
+                for a in 0..3 {
+                    lines.entry((a, x[(a + 1) % 3], x[(a + 2) % 3])).or_default().push(x[a]);
+                }
+            }
+        }
+    }
+    let mut pid: HashMap<[u64; 3], usize> = HashMap::new();
+    let mut points = Vec::new();
+    for l in lines.values_mut() {
+        l.sort_unstable();
+        l.dedup();
+    }
+    for f in &faces {
+        for (u, v) in [(f.r[0], f.r[2]), (f.r[1], f.r[2]), (f.r[1], f.r[3]), (f.r[0], f.r[3])] {
+            let x = corner(f, u, v);
+            pid.entry(x).or_insert_with(|| {
+                points.push([0, 1, 2].map(|a| lat.coord(a, x[a])));
+                points.len() - 1
+            });
+        }
+    }
+    let on_line = |a: usize, x: [u64; 3], from: u64, to: u64, out: &mut Vec<usize>| {
+        // points on the line through x along axis a, from `from` (included) towards `to` (excluded)
+        let l = &lines[&(a, x[(a + 1) % 3], x[(a + 2) % 3])];
+        let mut y = x;
+        if from < to {
+            let s = l.partition_point(|&v| v < from);
+            for &v in l[s..].iter().take_while(|&&v| v < to) {
+                y[a] = v;
+                out.push(pid[&y]);
+            }
+        } else {
+            let s = l.partition_point(|&v| v <= from);
+            for &v in l[..s].iter().rev().take_while(|&&v| v > to) {
+                y[a] = v;
+                out.push(pid[&y]);
+            }
+        }
+    };
+    let mut cells: Vec<Vec<Vec<usize>>> = vec![Vec::new(); id.len()];
+    for f in &faces {
+        let (b, cc) = ((f.axis + 1) % 3, (f.axis + 2) % 3);
+        let [b0, b1, c0, c1] = f.r;
+        let mut poly = Vec::new();
+        on_line(b, corner(f, b0, c0), b0, b1, &mut poly);
+        on_line(cc, corner(f, b1, c0), c0, c1, &mut poly);
+        on_line(b, corner(f, b1, c1), b1, b0, &mut poly);
+        on_line(cc, corner(f, b0, c1), c1, c0, &mut poly);
+        for &c in &f.cells {
+            cells[c].push(poly.clone());
+        }
+    }
+
+    // patches
+    progress.check()?;
+    progress.at(Stage::Refine, 0.95);
+    let mut patches: Vec<PatchSpec> = Vec::new();
+    let sides = [
+        "domain/x-",
+        "domain/x+",
+        "domain/y-",
+        "domain/y+",
+        "domain/z-",
+        "domain/z+",
+    ];
+    let n_sides = if spec.two_d { 4 } else { 6 };
+    for s in &sides[..n_sides] {
+        patches.push(PatchSpec::new(*s, PatchKind::Patch));
+    }
+    if spec.two_d {
+        patches.push(PatchSpec::new("frontAndBack", PatchKind::Empty));
+    }
+    let first_body = patches.len();
+    let bodies: Vec<&Surface> = spec.surfaces.iter().filter(|s| s.remove_inside).collect();
+    for s in &bodies {
+        patches.push(PatchSpec::new(s.name.clone(), PatchKind::Wall));
+    }
+    let all_tris: Vec<([V3; 3], usize)> = bodies
+        .iter()
+        .enumerate()
+        .flat_map(|(k, s)| s.triangles.iter().map(move |t| (*t, k)))
+        .collect();
+    let body_bvh = Bvh::new(all_tris.iter().map(|(t, _)| Aabb::of_points(t.iter())).collect());
+    let tol: V3 = [0, 1, 2].map(|a| 1e-9 * (spec.max[a] - spec.min[a]));
+    let mesh = build(points, &cells, &patches, |_, pts| {
+        let c = scale(pts.iter().fold([0.0; 3], |s, &p| add(s, p)), 1.0 / pts.len() as f64);
+        for a in 0..3 {
+            let on_min = (c[a] - spec.min[a]).abs() < tol[a];
+            let on_max = (c[a] - spec.max[a]).abs() < tol[a];
+            if on_min || on_max {
+                // a body face can lie on the domain boundary only if the body reaches it
+                let all_on = pts
+                    .iter()
+                    .all(|p| (p[a] - if on_min { spec.min[a] } else { spec.max[a] }).abs() < tol[a]);
+                if all_on {
+                    if spec.two_d && a == 2 {
+                        return 4;
+                    }
+                    return 2 * a + usize::from(on_max);
+                }
+            }
+        }
+        if bodies.len() <= 1 {
+            return first_body;
+        }
+        let r0 = pts.iter().map(|&p| norm(sub(p, c))).fold(0.0, f64::max).max(1e-12);
+        let mut r = 2.0 * r0;
+        loop {
+            let mut best = (f64::INFINITY, 0);
+            body_bvh.query_box(&Aabb { lo: c, hi: c }.inflate(r), |t| {
+                let d = point_triangle(c, &all_tris[t].0);
+                if d < best.0 {
+                    best = (d, all_tris[t].1);
+                }
+            });
+            if best.0.is_finite() || r > 1e3 * r0 * (1 << 20) as f64 {
+                return first_body + best.1;
+            }
+            r *= 4.0;
+        }
+    })?;
+
+    let mut count: HashMap<[u8; 3], usize> = HashMap::new();
+    for c in id.keys() {
+        *count.entry(c.l).or_default() += 1;
+    }
+    let mut sizes: Vec<(V3, usize)> = count
+        .into_iter()
+        .map(|(l, n)| ([0, 1, 2].map(|a| lat.h0[a] / 2f64.powi(l[a] as i32)), n))
+        .collect();
+    sizes.sort_by(|a, b| (a.0[0] * a.0[1] * a.0[2]).total_cmp(&(b.0[0] * b.0[1] * b.0[2])));
+    Ok(OctreeMesh {
+        mesh,
+        sizes,
+        warnings: band_warnings(spec),
+    })
+}
+
+/// Separating-axis test of a triangle against a box (Akenine-Möller).
+fn tri_box(t: &[V3; 3], b: &Aabb) -> bool {
+    let c = b.centre();
+    let h: V3 = [0, 1, 2].map(|a| 0.5 * (b.hi[a] - b.lo[a]));
+    let v = [sub(t[0], c), sub(t[1], c), sub(t[2], c)];
+    for a in 0..3 {
+        let (lo, hi) = (v[0][a].min(v[1][a]).min(v[2][a]), v[0][a].max(v[1][a]).max(v[2][a]));
+        if lo > h[a] || hi < -h[a] {
+            return false;
+        }
+    }
+    let e = [sub(v[1], v[0]), sub(v[2], v[1]), sub(v[0], v[2])];
+    let sep = |ax: V3| -> bool {
+        if norm(ax) < 1e-300 {
+            return false;
+        }
+        let p = [dot(v[0], ax), dot(v[1], ax), dot(v[2], ax)];
+        let r = h[0] * ax[0].abs() + h[1] * ax[1].abs() + h[2] * ax[2].abs();
+        p[0].min(p[1]).min(p[2]) > r || p[0].max(p[1]).max(p[2]) < -r
+    };
+    let n = cross(e[0], e[1]);
+    if sep(n) {
+        return false;
+    }
+    for ei in &e {
+        for a in 0..3 {
+            let mut u = [0.0; 3];
+            u[a] = 1.0;
+            if sep(cross(u, *ei)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Distance from `p` to triangle `t` (Ericson, closest point on triangle).
+fn point_triangle(p: V3, t: &[V3; 3]) -> f64 {
+    let (a, b, c) = (t[0], t[1], t[2]);
+    let ab = sub(b, a);
+    let ac = sub(c, a);
+    let ap = sub(p, a);
+    let d1 = dot(ab, ap);
+    let d2 = dot(ac, ap);
+    let q = if d1 <= 0.0 && d2 <= 0.0 {
+        a
+    } else {
+        let bp = sub(p, b);
+        let d3 = dot(ab, bp);
+        let d4 = dot(ac, bp);
+        let cp = sub(p, c);
+        let d5 = dot(ab, cp);
+        let d6 = dot(ac, cp);
+        let vc = d1 * d4 - d3 * d2;
+        let vb = d5 * d2 - d1 * d6;
+        let va = d3 * d6 - d5 * d4;
+        if d3 >= 0.0 && d4 <= d3 {
+            b
+        } else if d6 >= 0.0 && d5 <= d6 {
+            c
+        } else if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+            add(a, scale(ab, d1 / (d1 - d3)))
+        } else if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+            add(a, scale(ac, d2 / (d2 - d6)))
+        } else if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+            add(b, scale(sub(c, b), (d4 - d3) / ((d4 - d3) + (d5 - d6))))
+        } else {
+            let den = 1.0 / (va + vb + vc);
+            add(a, add(scale(ab, vb * den), scale(ac, vc * den)))
+        }
+    };
+    norm(sub(p, q))
+}

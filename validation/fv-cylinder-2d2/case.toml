@@ -1,0 +1,21 @@
+id = "fv-cylinder-2d2"
+title = "Cylinder in a channel, Re = 100 (DFG 2D-2), finite volume"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "fv"
+status = "validated"
+work_package = "VAL-02"
+tests = "Unsteady vortex shedding with the transient solver (BDF2, SIMPLEC outer iterations): Strouhal number, peak drag and lift"
+doc = "VALIDATION.md#finite-volume-solver-laminar-flow-with-simplec"
+runner = "cargo-test"
+
+# 800 time steps: about 4 minutes on 12 threads
+[[harness.run]]
+grid = "h010"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "dfg"
+filter = "dfg_2d2_vortex_shedding_on_the_coarse_mesh"
+ignored = true

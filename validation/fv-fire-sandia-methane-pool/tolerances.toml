@@ -1,0 +1,3 @@
+# Runs as `cargo test -p fluidcraft-fv --test combustion eddy_dissipation_jet_flame_runs_on_a_tiny_mesh`; the smoke test asserts
+# itself (a flame that holds, finite fields, heat released, CO2 made, the mixture fraction within [0, 1]). It is a jet flame, not the
+# pool fire: no check against the experiment yet (README).

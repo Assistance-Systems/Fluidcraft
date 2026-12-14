@@ -1,0 +1,43 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-couette-rotating"
+title = "Circular Couette flow: a rotating inner cylinder, and a rotating frame around it"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-MRF"
+tests = "Rotating walls, rotating frames (frozen rotor) and the rotor torque report against the exact circular Couette flow"
+doc = ""
+runner = "cargo-test"
+
+# the inner cylinder turns on its own (wall motion 'rotating')
+[[harness.run]]
+grid = "wall-32x8"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "rotating"
+filter = "a_rotating_inner_cylinder_drives_circular_couette_flow"
+
+# a rotating zone out to r = 0.75 m turns with the inner cylinder (frozen rotor)
+[[harness.run]]
+grid = "frame-32x8"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "rotating"
+filter = "a_rotating_frame_around_the_cylinder_gives_the_same_flow"
+
+# the zone holds the whole gap, the casing at rest inside it
+[[harness.run]]
+grid = "frame-casing-inside-32x8"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "rotating"
+filter = "a_casing_at_rest_inside_the_zone_is_no_problem_but_a_sliding_mesh_is_refused"
+
+[setup]
+geometry = "annulus R1 = 0.5 m < r < R2 = 1 m about z, 0.1 m deep, one cell deep (2D: empty front and back)"
+walls = "inner cylinder ('Rotor') no-slip, turning at 60 rpm about +z; outer cylinder ('Casing') no-slip at rest"
+fluid = "ρ = 1000 kg/m³, μ = 100 Pa·s: laminar, Ω R1 (R2 − R1) / ν = 16"
+zones = "frame run: rotating zone, cylinder about z of radius 0.75 m, 60 rpm, frozen rotor, the inner wall turning with it; casing-inside run: radius 2 m"
+mesh = "32 cells round, 8 across"
+solver = "steady SIMPLEC (pressure-based finite volume), 250 iterations"

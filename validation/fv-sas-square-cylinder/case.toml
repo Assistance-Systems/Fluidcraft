@@ -1,0 +1,50 @@
+id = "fv-sas-square-cylinder"
+title = "SST-SAS in the wake of a square cylinder, Re = 22 000 (Lyn et al. 1995)"
+
+# Physical set-up (free-form; read by the test that will run this case). Lengths in the side D
+# of the cylinder, speeds in the inflow speed U: Re = U D / nu = 22 000. Planned, not built yet.
+[flow]
+reynolds = 22000.0
+side = 1.0
+u_inf = 1.0
+nu = 4.5455e-5                 # 1 / 22 000
+inflow_turbulence_intensity = 0.02
+model = "SST-SAS (Menter & Egorov 2010), all y+ wall treatment; k-omega SST (unsteady RANS) for comparison"
+convection_momentum = "bounded central differencing"
+time_scheme = "BDF2 (PIMPLE), automatic time step at Courant 1 in the cells away from walls"
+statistics = "mean and RMS velocity, mean pressure; start after 2 flow-throughs (automatic), average over at least 30 shedding periods"
+
+[domain]
+x = [-5.0, 15.0]               # inlet 5 D ahead of the axis, outlet 15 D behind
+y = [-7.0, 7.0]                # 14 D across: about 7 % blockage, as in the experiment
+span = 4.0                     # 4 D, periodic
+boundaries = "uniform inflow U with 2 % turbulence, pressure outlet, slip sides, periodic span, no-slip cylinder"
+
+[[run]]
+name = "coarse"
+cells_along_each_side = 24
+spanwise_cells = 16
+first_cell_y_plus = 1.0
+
+[[run]]
+name = "medium"
+cells_along_each_side = 48
+spanwise_cells = 32
+first_cell_y_plus = 1.0
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-SRS"
+tests = "SST-SAS behind a bluff body: Strouhal number, mean recirculation length and the mean and RMS velocity on the wake's centreline against LDV; the quick tier runs a few transient SST-SAS steps from a case and checks its source field"
+doc = ""
+runner = "cargo-test"
+
+# Not built yet (needs a spanwise-periodic mesh around the cylinder and hours on a workstation):
+# the quick tier runs the SST-SAS smoke test instead.
+[[harness.run]]
+grid = "smoke-sst-sas-from-a-case"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "turbulence_zoo_case"
+filter = "sst_sas"

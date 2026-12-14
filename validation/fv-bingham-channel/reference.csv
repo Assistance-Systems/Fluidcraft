@@ -1,0 +1,4 @@
+case,metric,value,lo,hi,source
+bingham,pressure_gradient_Pa_m,4.0,,,"Set by the exact solution chosen: G = tau_y / y0 with tau_y = 1 Pa and a plug half the channel wide, y0 = H/2 = 0.25 m (Bird, Armstrong & Hassager 1987, Dynamics of Polymeric Liquids vol. 1, ch. 4; Chhabra & Richardson 2008, ch. 3)"
+bingham,plug_speed_m_s,0.25,,,"Exact: U_p = G (H - y0)^2 / (2 mu_p) with mu_p = 0.5 Pa s"
+bingham,plug_width_m,0.5,,,"Exact: 2 y0 = 2 tau_y / G"

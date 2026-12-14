@@ -1,0 +1,8 @@
+# No checks yet: the experimental melt fronts are still to be digitised (reference.csv).
+# The quick-tier smoke test (fv/tests/phase_change.rs,
+# gallium_melts_from_the_hot_wall_and_reports_it) asserts that on 10 x 8 cells, after three
+# steps of 2 s, the column at the hot wall has melted more than half a cell, the cold side is
+# solid, the fractions add up to one, the run reports the liquid volume and the melted mass,
+# and a run continued from a checkpoint is the same as one that never stopped.
+# Planned: the melt front within a few per cent of the cavity's width of the measured one at
+# each time, on a grid family fine enough for the convection rolls (see README).

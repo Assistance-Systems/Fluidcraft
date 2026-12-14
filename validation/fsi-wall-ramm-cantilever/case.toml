@@ -1,0 +1,44 @@
+id = "fsi-wall-ramm-cantilever"
+title = "Wall & Ramm: flexible cantilever in the wake of a square cylinder (Re 333)"
+
+# Set-up as given by Wall & Ramm (1998) and used by later studies (CGS units converted to SI).
+# Check the domain against the paper before the full run.
+[geometry]
+square_side = 0.01                 # m, D
+cantilever_length = 0.04           # m, fixed to the middle of the square's back face
+cantilever_thickness = 0.0006      # m
+inlet = "uniform 0.513 m/s"
+outlet = "zero gauge pressure"
+sides = "slip walls, far from the body (domain: to be taken from the paper)"
+
+[flow]
+density = 1.18                     # kg/m3 (1.18e-3 g/cm3)
+dynamic_viscosity = 1.82e-5        # Pa s (1.82e-4 g/(cm s))
+inflow = 0.513                     # m/s (51.3 cm/s)
+reynolds = 333                     # on the square's side
+
+[structure]
+density = 100.0                    # kg/m3 (0.1 g/cm3)
+youngs_modulus = 2.5e5             # Pa (2.5e6 g/(cm s2))
+poisson_ratio = 0.35
+first_natural_frequency = 3.03     # Hz, of the cantilever in vacuum (Euler-Bernoulli, 1.875^2 / (2 pi L^2) sqrt(E I / (rho A)))
+fluidcraft_model = "cantilever beam along the flow, normal across it; 2D mesh one cell deep: area = 0.0006 x depth, second moment = depth x 0.0006^3 / 12"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "FSI"
+tests = "Vortex shedding from a square cylinder exciting a thin cantilever behind it (tip displacement amplitude and frequency)"
+doc = ""
+runner = "cargo-test"
+
+# Not run as the benchmark yet. The quick tier runs a smoke test of the coupled solver:
+# Aitken and explicit coupling of a panel in a channel.
+# It asserts its own checks (fsi/tests/coupled.rs), so the run says the coupling machinery works,
+# not that the benchmark's numbers are met.
+[[harness.run]]
+grid = "smoke"
+tier = "quick"
+package = "fluidcraft-fsi"
+test = "coupled"
+filter = "aitken_and_explicit_coupling_stay_finite"

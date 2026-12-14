@@ -1,0 +1,10 @@
+# The quick tier runs `cargo test -p fluidcraft-fv --profile fast --test vof_rotation
+# a_frozen_rotor_is_built_from_the_case_with_its_walls_and_reports`, which asserts that a
+# frozen rotor without blades leaves still water still (below 1e-6 m/s), that a rotor turning
+# the floor under it stirs the water the way it turns, and that the run notes give the zone's
+# liquid share and the rotor's torque and power split into liquid and gas.
+# Targets for the tank once it runs (not asserted yet): the vortex depth within 10 % of the
+# measured one, the surface profile within 10 % of the depth.
+[vortex-target]
+depth_rel_max = 0.10
+profile_rel_depth_max = 0.10

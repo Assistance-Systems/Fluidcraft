@@ -1,0 +1,86 @@
+id = "fv-flat-plate-sst"
+title = "k-ω SST on the zero-pressure-gradient flat plate (NASA TMR)"
+
+# Physical set-up. The test fv/tests/turbulence.rs builds both meshes and asserts C_f itself.
+[flow]
+reynolds_per_unit_length = 5.0e6
+velocity = 1.0
+nu = 2.0e-7
+compressibility = "incompressible (TMR runs M = 0.2; the reference is TMR's incompressible set)"
+# TMR's free stream in units of the speed of sound a = U / 0.2: k = 9e-9 a², ω = 1e-6 a²/ν
+k_inf = 2.25e-7
+omega_inf = 125.0
+model = "k-ω SST (Menter et al. 2003); wall treatments low y+ (ω = 6ν/(β₁y²) in wall cells), all y+ (blend) and wall functions (Spalding's law)"
+convection_k_omega = "limitedLinear (TVD)"
+
+[[run]]
+name = "plate-from-inlet"
+domain = [[0.0, 0.0], [2.0, 1.0]]
+cells = [60, 80]
+grading = [10.0, 1.0e4]
+first_cell_y_plus = 1.0
+top = "symmetry"
+
+[[run]]
+name = "tmr-layout"
+domain = [[-0.333333, 0.0], [2.0, 1.0]]
+cells = [76, 80]
+cells_ahead_of_plate = 16
+leading_edge_spacing = 0.002
+first_cell_y_plus = 1.0
+ahead_of_plate = "symmetry"
+top = "symmetry"
+
+[[run]]
+name = "tmr-layout-coarse"
+domain = [[-0.333333, 0.0], [2.0, 1.0]]
+cells = [76, 30]
+cells_ahead_of_plate = 16
+leading_edge_spacing = 0.002
+first_cell_y_plus = 40.0
+ahead_of_plate = "symmetry"
+top = "symmetry"
+wall_treatments = ["all_y_plus", "wall_functions"]
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-03"
+tests = "Turbulent boundary layer with k-ω SST: skin friction at x = 0.97, natural turbulent onset behind a symmetry plane"
+doc = "VALIDATION.md#k-ω-sst-zero-pressure-gradient-flat-plate"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "60x80"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "turbulence"
+filter = "flat_plate_skin_friction"
+
+[[harness.run]]
+grid = "tmr-76x80"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "turbulence"
+filter = "flat_plate_with_a_free_leading_edge_turns_turbulent"
+
+[[harness.run]]
+grid = "tmr-76x80-all-y-plus"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "wall_treatment"
+filter = "all_y_plus_matches_the_resolved_wall_on_a_fine_mesh"
+
+[[harness.run]]
+grid = "tmr-76x30-all-y-plus"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "wall_treatment"
+filter = "all_y_plus_on_a_coarse_mesh"
+
+[[harness.run]]
+grid = "tmr-76x30-wall-functions"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "wall_treatment"
+filter = "wall_functions_at_high_y_plus"

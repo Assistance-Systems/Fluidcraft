@@ -1,0 +1,27 @@
+id = "fv-cavity-re100"
+title = "Lid-driven cavity, Re = 100"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "fv"
+status = "validated"
+work_package = "VAL-02"
+tests = "Recirculating flow with SIMPLEC on quadrilaterals, polygons and triangles"
+doc = "VALIDATION.md#finite-volume-solver-laminar-flow-with-simplec"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "n64-n48"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "simple"
+filter = "lid_driven_cavity_matches_ghia_at_re_100"
+
+# Open the same portable project that users run in Studio.
+[[harness.run]]
+grid = "studio-project"
+tier = "quick"
+package = "fluidcraft-api"
+test = "reference_projects"
+filter = "fv_cavity_re100_project"

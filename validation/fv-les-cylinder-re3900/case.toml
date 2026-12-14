@@ -1,0 +1,49 @@
+id = "fv-les-cylinder-re3900"
+title = "LES of the circular cylinder wake, Re = 3900 (Parnaudeau et al. 2008)"
+
+# Physical set-up (free-form; read by the test that will run this case). Lengths in diameters D,
+# speeds in the free-stream speed U: Re = U D / nu = 3900.
+[flow]
+reynolds = 3900.0
+diameter = 1.0
+u_inf = 1.0
+nu = 2.5641e-4                 # 1 / 3900
+model = "LES: WALE (default); dynamic Smagorinsky for comparison"
+convection_momentum = "bounded central differencing"
+time_scheme = "BDF2 (PIMPLE), automatic time step at Courant 0.5 (about 0.003 D/U on the medium grid)"
+statistics = "mean and RMS velocity, mean pressure; start after 2 flow-throughs (automatic), average over at least 50 shedding periods"
+
+[domain]
+x = [-10.0, 20.0]              # inlet 10 D ahead of the axis, outlet 20 D behind
+y = [-10.0, 10.0]
+span = 3.14159265              # pi D, periodic (as the reference LES)
+boundaries = "uniform inflow U, pressure outlet, slip (or free-stream) sides, periodic span, no-slip cylinder"
+
+[[run]]
+name = "coarse"
+cells_around = 128
+spanwise_cells = 32
+first_cell_y_plus = 1.0
+
+[[run]]
+name = "medium"
+cells_around = 256
+spanwise_cells = 48
+first_cell_y_plus = 0.5
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-LES"
+tests = "LES of laminar separation and shear-layer transition behind a circular cylinder: recirculation length, mean and RMS velocity in the wake, Strouhal number, drag; the quick tier runs a few LES steps on a tiny channel"
+doc = ""
+runner = "cargo-test"
+
+# Not built yet (needs a spanwise-periodic O-mesh around the cylinder and hours on a workstation):
+# the quick tier runs the LES smoke test instead.
+[[harness.run]]
+grid = "smoke-subgrid-models"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "les_des"
+filter = "les_subgrid_models_run_a_few_finite_steps"

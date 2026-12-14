@@ -1,0 +1,2243 @@
+# Validation
+
+FluidCraft is checked against exact solutions and published benchmarks, solver by solver:
+the lattice Boltzmann solver (sections 1–7), then the finite-volume solver (laminar flow,
+RANS turbulence, heat, free surface, waves, moving and overset meshes) and the motion module.
+Each case has a status: **validated** (within its tolerance of the published reference),
+**partial** (some quantities match; the section says which do not), **verified** (against an
+exact, manufactured or analytic solution) or **not validated yet** (it runs, but misses the
+reference). Where a case misses, its section says by how much.
+
+The cases are defined in [`validation/`](validation/README.md), one folder per case with its
+reference data, sources and tolerances; `cargo xtask validate` runs them and checks every metric
+against its tolerance (`--tier full` for the published grids, `--record` to append the results
+to `results/validation.jsonl`). Some numbers come from finer grids or from examples; the
+sections name them.
+
+Sections 1–7 cover the lattice Boltzmann solver: D3Q19 with TRT collision (Λ = 3/16) and the
+incompressible equilibrium, in single precision, unless a section says otherwise. Curved walls
+use interpolated bounce-back with exact wall distances. Forces come from momentum exchange.
+Those runs were done on a 2-core cloud machine without a GPU, at 20–30 million lattice updates
+per second, so the grids are kept modest. Their numbers come from `results/validation.jsonl`;
+`python3 scripts/tables.py` regenerates those tables, and `python3 scripts/plot_validation.py`
+redraws the charts.
+
+![Grid convergence](results/convergence.png)
+
+*Blue: FluidCraft. Dashed line: reference value. Grey band: the benchmark's accepted range for the cylinders, and ±3 % around the correlation for the sphere.*
+
+## Summary
+
+| Case | What it tests | Result on the finest grid |
+|---|---|---|
+| Plane Poiseuille flow | Wall placement, viscosity, pressure gradient | Exact to round-off with half-way walls. Arbitrary wall positions converge at second order |
+| Cylinder, Re = 20 (DFG 2D-1) | Steady drag and lift on a curved body | C_D **+0.02 %**, C_L −0.41 % (40 cells per diameter) |
+| Cylinder, Re = 100 (DFG 2D-2) | Unsteady vortex shedding | Strouhal number within **0.7 %**, peak C_D within 1.5 % |
+| Sphere, Re = 100 | 3D drag, symmetry planes, STL import | C_D +2.9 % at 20 cells per diameter, converging toward the reference. STL mesh matches the analytic sphere within 0.1 % |
+| GPU backend | Same results as the CPU | CPU and GPU agree to single-precision round-off (about 1e-7) |
+| Square cylinder, Re = 22 000 (turbulent) | LES, vortex shedding | **Not validated yet.** The cumulant collision removes the grid-scale noise of TRT; on 10 cells per side C_D is −11 % and Strouhal +20 %, so the next step is a finer grid (see section 6) |
+| Cumulant collision (D3Q27) | Same solver, collision for low viscosity | Cylinder Re = 20: C_D +2.1 % (10 cells), +0.37 % (20 cells). GPU and CPU agree to 3e-7 |
+| Cylinder, Re = 20, finite-volume solver | SIMPLEC on Gmsh quadrilaterals | C_D −0.12 %, Δp −0.09 %, C_L −2.8 % (D/40 at the surface) |
+| Cylinder, Re = 100, finite-volume solver | Transient (PIMPLE, BDF2) | max C_D 3.2218 and St 0.3006, both inside the benchmark band; max C_L −1.2 % below it (D/20) |
+| Lid-driven cavity, Re = 100, finite-volume solver | SIMPLEC against Ghia et al. | Centreline velocity within 0.005 of the reference on quads and polygons |
+| Flat plate, finite-volume RANS (NASA TMR) | Turbulent skin friction with four RANS models and three wall treatments, against NASA's codes (k-ε, which TMR lacks, against TMR's SST and SA) | C_f at x = 0.97 with the sublayer resolved: k-ω SST −2.2 to −4.3 %, Spalart–Allmaras +0.3 to +2.3 %, realizable k-ε −1.3 to −3.4 %, Wilcox k-ω −0.6 to −2.8 %. First cell in the log layer (all y+, wall functions): SST −0.7 and −0.1 %, k-ε 0.0 to −2.4 %, k-ω +0.6 to +2.8 %, Spalart–Allmaras +0.7 to +0.9 %. In the buffer layer (first cell at y+ 3–10) up to +8 % for Spalart–Allmaras. All four partial (sections below) |
+| Backward-facing step, Re_H = 36 000, finite-volume solver | k-ω SST on separated flow: reattachment, C_f, C_p, velocity profiles (TMR case) | x_r/H 6.43: 1.7 % short of CFL3D SST, 2.8 % past the experiment (SST reattaches late in CFL3D too); C_f 3–7 % below CFL3D on the attached walls (y+ 0.5) |
+| Flat plate transition, ERCOFTAC T3A and T3A− (finite-volume RANS) | k-ω SST with Menter's γ transition model under decaying free-stream turbulence: transition against the measured places, skin friction against the station data (not shipped; the user fetches them) | T3A: transition ends at Re_x 2.6e5 (measured 2.7e5), starts 13 % late; turbulent C_f within 3 %, laminar C_f up to 12 % high. T3A−: starts 7 % early, then turns turbulent far quicker than measured. Partial |
+| Heated cavity, Ra 10³–10⁶ (de Vahl Davis), finite-volume solver | Energy equation and Boussinesq buoyancy in natural convection | Mean Nusselt number +0.01 % (Ra 10³), +0.23 % (10⁴), +0.08 % (10⁵), +0.36 % (10⁶; +0.07 % against Le Quéré's spectral solution) |
+| Heated flat plate, turbulent (Kays & Crawford), finite-volume solver | Turbulent heat transfer with k-ω SST, resolved sublayer and thermal wall function | Stanton number −0.5 to +5.7 % (resolved) and −0.9 to +3.8 % (wall function) against Kays & Crawford, Re_x 2.5·10⁶–7.5·10⁶; wall function within 0.7 % of Reynolds' analogy |
+| Heated plane channel, Re_Dh 2·10⁴–5·10⁵ (Gnielinski, Dittus–Boelter, Dean), finite-volume solver | Turbulent internal heat transfer and friction, resolved sublayer and thermal wall function | Fully developed Nu 0.0 to +6.5 % against Gnielinski (with the run's own f), −1.9 to +4.1 % against Dittus–Boelter; f −5.1 to +7.2 % against Dean |
+| Round turbulent buoyant plume (Shabbir & George), finite-volume solver | Boussinesq buoyancy driving a free turbulent flow with k-ω SST | **Partial.** Self-similar, but too narrow: half-widths 14–22 % small, centreline buoyancy +45 to +51 %; finer mesh further off (SST lacks buoyancy terms) |
+| Sod shock tube, density-based compressible solver | Shock, contact and rarefaction against the exact Riemann solution; four fluxes, three limiters | L1 error of ρ 0.0034 (HLLC, 200 cells) and 0.0018 (400 cells); star-region pressure within 0.01 % |
+| Oblique shock on a 10° ramp at Mach 2, density-based solver | A steady attached shock against the θ-β-M relation | Wall pressure behind the shock +0.01 % (HLLC) and +0.02 % (HLLE) |
+| Bow shock on a cylinder at Mach 3, density-based solver | A blunt body: detached shock and stagnation point | Stagnation pressure within 0.6 % and temperature within 0.2 % (HLLE, HLLC, AUSM+-up); stand-off +7.5 % from Billig's correlation on both grids. **Partial** |
+| Heat flux at the stagnation point of a cylinder at Mach 3.5, density-based solver | Laminar thermal boundary layer against the stagnation-point similarity solution (Rudolph's nose, R = 5.5 cm) | −0.3 % with HLLC (−0.5 % on a finer mesh), +14 % with HLLE. A body ten times as large does not settle: its heat flux wanders ±3 % around the theory. **Partial** |
+| Initial conditions | Free stream and simplified-run initialisation | Same final C_D as starting from rest (within 1 %); the start-up transient drops from about 1 flow-through to about 0.15 with a simplified run costing about 1 % (section 7) |
+
+## 1. Plane Poiseuille flow (exact solution)
+
+This case is flow between two flat walls, driven by a velocity inlet and a pressure outlet. The
+walls are placed either half-way between grid nodes (offset 0.5) or at arbitrary positions
+(0.25 and 0.8), which exercises the interpolated bounce-back. The exact solution is
+u(y) = 4U y(h − y)/h², with dp/dx = −8μU/h².
+
+| channel width (cells) | wall offset | profile shape error | dp/dx error | raw profile error |
+|---|---|---|---|---|
+| 10 | 0.25 | 1.0796 % | -0.1879 % | 1.041 % |
+| 10 | 0.5 | 0.0000 % | -0.0001 % | 0.492 % |
+| 10 | 0.8 | 1.2583 % | -0.1504 % | 1.194 % |
+| 20 | 0.25 | 0.2790 % | -0.0481 % | 0.269 % |
+| 20 | 0.5 | 0.0001 % | -0.0002 % | 0.124 % |
+| 20 | 0.8 | 0.3226 % | -0.0381 % | 0.314 % |
+
+* **Half-way walls are exact.** The profile shape and the pressure gradient agree to
+  single-precision round-off, as TRT with Λ = 3/16 promises.
+* **Off-grid walls converge at second order.** The error drops by a factor of about 4 when
+  the resolution doubles, which is the expected behaviour of linear interpolated bounce-back.
+* The "raw profile" column includes the flow rate. The velocity inlet imposes its value on
+  the lattice links, which gives a small flow-rate offset of order 1/h² (0.5 % at 10 cells,
+  0.1 % at 20). It is negligible in the other cases.
+
+## 2. Flow around a cylinder, Re = 20 (DFG benchmark 2D-1)
+
+This is the steady case from Schäfer & Turek (1996): a cylinder of diameter 0.1 sitting
+slightly off-centre in a 2.2 × 0.41 channel with a parabolic inflow. The reference values are
+the high-accuracy results published with the FEATFLOW benchmark pages.
+
+| cells per D | τ | C_D | error | C_L | error | Δp | error |
+|---|---|---|---|---|---|---|---|
+| 10 | 0.575 | 5.6150 | +0.63 % | 0.01029 | -3.05 % | 0.1106 | -5.91 % |
+| 20 | 0.650 | 5.5909 | +0.20 % | 0.01031 | -2.88 % | 0.1142 | -2.83 % |
+| 40 | 0.800 | 5.5809 | +0.02 % | 0.01058 | -0.41 % | 0.1158 | -1.47 % |
+| reference | | 5.5795 | | 0.010619 | | 0.11752 | |
+
+* **Drag converges to the reference.** The error is +0.63 % → +0.20 % → +0.02 % as the grid is
+  refined.
+* **Lift is very small** (0.0106) and sensitive. It lands 0.41 % low at 40 cells per diameter.
+* **Δp is sampled at the fluid nodes next to the surface**, not exactly on it, so it reads
+  slightly low. The error halves with each refinement.
+
+![Cylinder, Re = 20](results/cylinder_2d1_n40_speed.png)
+
+## 3. Flow around a cylinder, Re = 100 (DFG benchmark 2D-2)
+
+This is the same geometry with a faster inflow, which gives periodic vortex shedding. The
+forces are recorded at every time step for 4 s, after 6 s of settling. The reference values
+are the finest-level FEATFLOW results.
+
+| cells per D | lattice u_max | τ | max C_D | error | max C_L | error | St | error |
+|---|---|---|---|---|---|---|---|---|
+| 20 | 0.075 | 0.530 | 3.3582 | +4.29 % | 1.0092 | +2.36 % | 0.2981 | -1.25 % |
+| 40 | 0.075 | 0.560 | 3.2685 | +1.51 % | 1.0078 | +2.22 % | 0.2999 | -0.66 % |
+| 20 | 0.0375 | 0.515 | 3.3396 | +3.72 % | 0.9904 | +0.46 % | 0.2994 | -0.82 % |
+| reference | | | 3.2200 | | 0.9859 | | 0.3019 | |
+
+* **The shedding frequency is right.** The Strouhal number is inside the benchmark band on
+  every grid.
+* **Peak drag converges** (+4.3 % → +1.5 %), but more slowly than in the steady case. At
+  20 cells per diameter the result also depends on where the cylinder sits relative to the
+  grid nodes: shifting the grid by half a cell changed peak C_D by about 2 %. Unsteady Re = 100 flow
+  needs 40+ cells per diameter for 1–2 % accuracy.
+* **Halving the lattice velocity (Mach number) changes little**, so compressibility is not
+  the limiting error.
+
+![Vortex street, Re = 100](results/cylinder_2d2_n40_vorticity.png)
+![Forces, Re = 100](results/cylinder_2d2_forces.png)
+
+## 4. Sphere, Re = 100
+
+This case is a sphere in uniform flow, the first fully 3D test. The wake is steady and
+axisymmetric below Re ≈ 210, so the runs use a quarter of the domain with two symmetry
+planes. The reference is the standard drag correlation of Schiller & Naumann (1933),
+C_D = 24/Re · (1 + 0.15 Re^0.687) = 1.0917. Empirical correlations like this one are
+accurate to a few percent.
+
+| geometry | cells per D | inlet distance (D) | half-width (D) | τ | C_D | vs Schiller–Naumann |
+|---|---|---|---|---|---|---|
+| analytic | 12 | 6 | 4 | 0.518 | 1.1552 | +5.81 % |
+| analytic | 12 | 9 | 4 | 0.518 | 1.1539 | +5.69 % |
+| analytic | 16 | 6 | 4 | 0.524 | 1.1347 | +3.94 % |
+| analytic | 20 | 6 | 4 | 0.530 | 1.1229 | +2.86 % |
+| STL mesh | 16 | 6 | 4 | 0.524 | 1.1336 | +3.84 % |
+
+Additional checks:
+
+* **STL pipeline:** the sphere was written to a binary STL file (5120 triangles), read back,
+  voxelised by ray parity and given wall distances by segment–triangle intersection. Its drag
+  is within 0.1 % of the analytic sphere at the same resolution.
+* **Symmetry planes:** a quarter domain and the full domain give the same drag to five digits
+  (8 cells per diameter, Re = 50; `examples/symmetry_check.rs`).
+* **Domain size:** moving the inlet from 3 to 6 diameters upstream lowered C_D by 1 %. Moving
+  it from 6 to 9 diameters changed C_D by 0.1 %, so 6 is used. Widening the domain from 4 to
+  6 diameters (half-width) changed C_D by 0.3 % (measured with the inlet at 3 diameters; see `results/domain_study_inlet3D/`).
+* **Convergence:** the error falls from +5.8 % (12 cells per diameter) to +3.9 % (16) and +2.9 % (20),
+  close to first order on these coarse grids. Richardson extrapolation from the three grids gives
+  1.08–1.10, depending on whether order 1.1 (the observed rate) or 2 (the formal order) is assumed.
+  That is within 1 % of the reference.
+
+![Sphere, Re = 100](results/sphere_analytic_n20_up6_w4_speed.png)
+
+## 5. GPU backend
+
+The GPU kernel (`src/lbm.wgsl`) implements the same algorithm as the CPU solver. Two checks
+were run on a software Vulkan driver (llvmpipe), since the build machine has no graphics card:
+
+* **Step-by-step comparison** (`cargo run --release --features gpu --example gpu_check`): two
+  small 3D cases run 400 steps on both backends. One case is laminar, with a sphere, symmetry
+  planes, velocity faces, a pressure outlet and a start-up ramp. The other is LES, with a square
+  prism, periodic span, free-slip walls and a sponge layer. Velocities agree to 4e-8 and 1e-7,
+  and mean drag to 3e-7, which is single-precision round-off.
+* **Benchmarks on the GPU path** (`validate … --gpu`):
+
+| case | CPU | GPU |
+|---|---|---|
+| cylinder_2d1 (10 cells) C_D | 5.61496 | 5.61494 |
+| cylinder_2d1 (10 cells) C_L | 0.0102949 | 0.0102955 |
+| cylinder_2d1 (10 cells) delta_p | 0.110574 | 0.110574 |
+| sphere_analytic (12 cells) C_D | 1.15516 | 1.15516 |
+
+On the GPU, forces are summed per workgroup and accumulated over time steps with Kahan
+summation. The constant 2w term of the momentum exchange is left out there, because it sums to
+zero over a closed body and only costs precision. Speed on real graphics cards has not been
+measured yet: run `cargo run --release --features gpu --example bench_gpu -- 128`.
+
+## 6. Turbulent flow: square cylinder at Re = 22 000 (not validated yet)
+
+This is the classic LES test case from Lyn et al. (1995) and the Rottach-Egern workshop
+(Rodi et al. 1997). The experiment gives St = 0.133 ± 0.004 and C_D ≈ 2.1, where the drag was
+inferred from the wake, with 7.1 % blockage. The run uses the workshop domain (inlet 4.5 D
+upstream, outlet 14.5 D downstream, free-slip walls 6.5 D to each side, periodic span), with
+Smagorinsky LES (C_s = 0.12), regularised collision and a sponge layer at the inlet and outlet.
+To keep it affordable on 2 CPU cores, it uses 10 cells per side and a span of 1 D.
+
+| cells per side | span (D) | C_s | τ | mean C_D | error | St | error | rms C_L |
+|---|---|---|---|---|---|---|---|---|
+| 10 | 1 | 0.12 | 0.50007 | 1.921 | -8.52 % | 0.166 | +24.90 % | 1.17 |
+| experiment (Lyn et al.) | | | | ≈ 2.1 | | 0.133 ± 0.004 | | |
+
+![Square cylinder, Re = 22 000](results/square_n10_vorticity.png)
+
+**This result is not good enough yet.** Mean drag is 8.5 % low and the shedding frequency
+25 % high. The vorticity picture shows why: besides the vortex street, the whole field carries
+grid-scale (odd–even) velocity noise. `examples/noise_probe.rs` shows that this noise starts at
+the body, spreads upstream and grows over time. With no body in the domain it does not appear.
+
+The relaxation time here is τ = 0.50007, so grid-scale modes are almost undamped, and the
+Smagorinsky model adds too little viscosity at small amplitudes to stop them. These variants
+reduced the noise but did not remove it: TRT collision with Λ = 3/16, 1/4, 1/12 and
+(τ − ½)/2, extra damping of the bulk stress, C_s up to 0.3, and a small viscosity floor.
+
+### 6b. With the cumulant collision (D3Q27)
+
+The cumulant collision of Geier et al. (2015) is available (`--cumulant`, or *Collision model*
+under *Details* in the Solver panel of FluidCraft Studio). The deviatoric second-order cumulants
+relax with the shear viscosity, the trace relaxes in one step, and every cumulant of order three
+and higher is set to its equilibrium (zero). It runs on the CPU in double precision and on the
+GPU in single precision, using deviations from the weights' central moments so that no step
+subtracts two numbers close to 1.
+
+**Grid-scale noise.** `examples/noise_probe.rs` measures the odd–even amplitude of u_y upstream
+of the body (same set-up as above, C_s = 0.12):
+
+| step | TRT | cumulant | cumulant, no LES model |
+|---|---|---|---|
+| 1000 | 3.9e-5 | 5.9e-6 | 5.8e-6 |
+| 3000 | 4.9e-3 | 2.7e-6 | 3.2e-6 |
+| 6000 | 1.7e-2 | 1.3e-6 | 1.2e-6 |
+
+With TRT the noise grows by three orders of magnitude; with the cumulant collision it decays,
+even without the Smagorinsky model.
+
+![TRT vs cumulant, square cylinder at Re = 22 000](results/cumulant/square_trt_vs_cumulant.png)
+
+**Forces** (10 cells per side, 4 D span, C_s = 0.12, τ = 0.50007):
+
+| collision | mean C_D | error | St | error | rms C_L |
+|---|---|---|---|---|---|
+| TRT (1 D span) | 1.921 | −8.5 % | 0.166 | +24.9 % | 1.17 |
+| cumulant | 1.870 | −11.0 % | 0.160 | +20.1 % | 1.08 |
+| experiment (Lyn et al.) | ≈ 2.1 | | 0.133 ± 0.004 | | |
+
+The flow field is now clean, but 10 cells per side is too coarse for the thin shear layers that
+separate at the front corners, and the vortex street stays almost two-dimensional. That is a
+resolution problem, not a stability one. Next:
+
+1. **More cells:** 20–40 per side. On a CPU with 4 cores that takes about 10 hours; on a
+   desktop GPU it should take minutes, so this run moves to a real GPU.
+2. **A wall model**, so the boundary layer need not be resolved.
+3. **Local grid refinement** around the body, which these runs do not use.
+
+Laminar cases with the cumulant collision: the cylinder at Re = 20 gives C_D +2.06 % on 10 cells
+and +0.37 % on 20 cells per diameter (TRT: +0.63 % and +0.20 %), and the sphere at Re = 100 on
+12 cells gives +7.6 % (TRT: +5.8 %). TRT with its "magic" parameter places walls more exactly on
+coarse grids, so it stays the default for laminar flow.
+
+## 7. Initial conditions: start-up transient
+
+Not a validation against reference data but a check of what the initial field buys. The
+sphere from `examples/demo/sphere.stl` (scale 0.001, 10 m/s air, Re = 667) runs with the
+cumulant collision, 16 cells across, 3 flow-throughs, once for each initial-condition mode:
+
+```sh
+fluidcraft tunnel examples/demo/sphere.stl --scale 0.001 --cells 16 --passes 3 --cumulant --init rest
+fluidcraft tunnel examples/demo/sphere.stl --scale 0.001 --cells 16 --passes 3 --cumulant --init freestream
+fluidcraft tunnel examples/demo/sphere.stl --scale 0.001 --cells 16 --passes 3 --cumulant --init precursor
+```
+
+![C_D start-up for the three modes](results/init/sphere_init_cd.png)
+
+| Mode | Start-up of C_D | C_D, mean of last quarter | Extra cost |
+|---|---|---|---|
+| At rest, inlet ramped (before 0.3) | Overshoots to 1.58, within 5 % of the final level after about 1 flow-through | 0.734 | none |
+| Free stream | One impulsive spike (2.7) in the first report, within 5 % after about 0.3 flow-throughs | 0.740 | none |
+| Simplified run first (TRT, laminar, Re capped at 120, 8 cells across, 1 flow-through) | No spike; within 5 % from the second report (0.15 flow-throughs) | 0.734 | 2.5 s (about 1 % of the full run) |
+
+All three end at the same C_D within 1 %, so the initial field changes how fast the run
+settles, not where it settles. The slow drift from 0.69 to 0.75 over the second half is the
+wake developing and shows in all three. CSV files and logs: `results/init/`. Run on a 4-core
+cloud machine without a GPU.
+
+## Known limitations
+
+* **3D bodies need resolution.** At Re = 100, the sphere needs 20+ cells per diameter to get
+  within a few percent, so detailed parts need many cells. Local grid refinement and the GPU
+  backend (section 5) are there to bring the cost down; their speed-up is not measured here.
+* **Turbulent flow is not validated yet** (section 6). The LES mode switches on automatically
+  in `tunnel` when the grid is too coarse for the Reynolds number. It runs without blowing up,
+  but it develops grid-scale noise near bodies. A sphere at Re = 1000 on 16 cells per diameter
+  gives C_D ≈ 0.75, against about 0.44 from standard correlations. Treat high-Re numbers as
+  qualitative. The cumulant collision (section 6b) removes the grid-scale noise, but its
+  turbulent results are not validated yet either. The next validation targets are the Ahmed
+  body and the lift curve of the NACA 0012 airfoil.
+* **The boundaries reflect sound.** Velocity inlets and the pressure outlet reflect pressure
+  waves, so forces carry a slowly decaying acoustic ripple after start-up. The sphere runs
+  therefore average C_D over 500-step blocks before testing for convergence.
+
+## References
+
+* G. Chesshire, W. D. Henshaw (1990), *Composite overlapping meshes for the solution of partial
+  differential equations*, J. Comput. Phys. 90, 1–64 (interpolation order on overset grids).
+* Y. Lee, J. D. Baeder (2003), *Implicit hole cutting – a new approach to overset grid
+  connectivity*, AIAA 2003-4128 (cell priority by resolution).
+* M. Schäfer, S. Turek (1996), *Benchmark computations of laminar flow around a cylinder*,
+  Notes on Numerical Fluid Mechanics 52.
+* FEATFLOW benchmark pages (TU Dortmund): DFG flow around cylinder, 2D-1 and 2D-2 reference
+  values.
+* L. Schiller, A. Naumann (1933), standard sphere drag correlation.
+* D. A. Lyn, S. Einav, W. Rodi, J.-H. Park (1995), square cylinder at Re = 22 000; ERCOFTAC
+  knowledge base, test case UFR 2-02.
+* W. Rodi, J. H. Ferziger, M. Breuer, M. Pourquié (1997), LES workshop test cases.
+* M. Bouzidi, M. Firdaouss, P. Lallemand (2001), interpolated bounce-back.
+* I. Ginzburg et al., two-relaxation-time (TRT) collision and the Λ = 3/16 "magic" parameter.
+* M. Geier, M. Schönherr, A. Pasquali, M. Krafczyk (2015), *The cumulant lattice Boltzmann
+  equation in three dimensions: theory and validation*, Computers & Mathematics with
+  Applications 70.
+* X. He, L.-S. Luo (1997), incompressible lattice Boltzmann model.
+* J. Latt et al. (2008), regularised boundary conditions.
+
+
+## Finite-volume solver: verification of the discretisation
+
+The finite-volume solver is first verified with manufactured solutions:
+an exact solution φ = sin(2x + 0.5)·cos(1.5y + 0.3)·e^(0.7z) is chosen, the matching source
+term is added, and the L2 error is measured on three meshes, each with twice the cells per
+direction of the one before. `cargo test --release -p fluidcraft-fv -- --nocapture` prints this table.
+
+| Equation | Mesh | Error, coarse → medium → fine | Order (finest pair) |
+|---|---|---|---|
+| Diffusion | hexahedra | 4.54e-3 → 1.15e-3 → 2.90e-4 | 1.99 |
+| Diffusion | hexahedra, distorted 30 % | 4.74e-3 → 1.21e-3 → 3.05e-4 | 1.98 |
+| Diffusion | tetrahedra | 3.39e-3 → 9.68e-4 → 2.56e-4 | 1.92 |
+| Diffusion | tetrahedra, distorted 30 % | 3.39e-3 → 1.03e-3 → 2.73e-4 | 1.91 |
+| Diffusion | triangular prisms, distorted 30 % | 2.66e-3 → 7.32e-4 → 2.02e-4 | 1.86 |
+| Diffusion | polyhedra (10 faces) | 6.50e-3 → 2.15e-3 → 5.61e-4 | 1.94 |
+| Diffusion | polyhedra, distorted 30 % | 6.48e-3 → 2.20e-3 → 5.77e-4 | 1.93 |
+| Convection–diffusion, linear upwind | hexahedra | 5.80e-3 → 1.05e-3 → 2.39e-4 | 2.13 |
+| Convection–diffusion, linear upwind | hexahedra, distorted 30 % | 6.07e-3 → 1.11e-3 → 2.75e-4 | 2.02 |
+| Convection–diffusion, linear upwind | tetrahedra | 3.46e-3 → 8.23e-4 → 2.07e-4 | 1.99 |
+| Convection–diffusion, linear upwind | triangular prisms | 3.01e-3 → 5.75e-4 → 1.58e-4 | 1.86 |
+| Convection–diffusion, linear upwind | polyhedra, distorted 30 % | 1.97e-2 → 5.30e-3 → 1.07e-3 | 2.31 |
+| Diffusion, 2D (empty front and back) | quadrilaterals, distorted 30 % | 6.68e-4 → 1.70e-4 (16 → 32 cells) | 1.97 |
+| Diffusion, zero-gradient wall | hexahedra, distorted 20 % | 2.57e-3 → 8.23e-4 → 2.24e-4 | 1.88 |
+
+Coarse meshes: hexahedra and polyhedra 6³ cells (polyhedra are pairs of those), tetrahedra
+6 × 5³. The diffusion term uses the over-relaxed non-orthogonal correction, gradients are
+weighted least squares (exact for linear fields on every mesh tested), and convection uses
+linear upwind as a deferred correction on an upwind matrix.
+
+## Finite-volume solver: laminar flow with SIMPLEC
+
+SIMPLEC with Rhie–Chow face fluxes, linear upwind convection, least-squares gradients and
+skewness-corrected face interpolation (exact for linear fields on any mesh).
+`cargo test --release -p fluidcraft-fv --test simple -- --nocapture` prints these numbers.
+
+**Plane Poiseuille flow**, 2D channel L = 2, H = 1, parabolic inlet, ν = 0.1 (Re = 10), mesh
+16 × 8 and 32 × 16 cells. The pressure gradient is fitted in the middle half of the channel.
+
+| Mesh | L2 velocity error | Order | dp/dx error |
+|---|---|---|---|
+| quadrilaterals | 6.53e-3 → 1.71e-3 | 1.94 | −2.2 % → −0.59 % |
+| quadrilaterals, distorted 30 % | 6.46e-3 → 1.75e-3 | 1.88 | −2.2 % → −0.61 % |
+| polygons (joined pairs) | 7.33e-3 → 1.90e-3 | 1.95 | −4.4 % → −0.55 % |
+| polygons, distorted 30 % | 7.30e-3 → 1.95e-3 | 1.90 | −4.3 % → −0.58 % |
+| triangles (prisms in 2D) | 1.03e-2 → 2.89e-3 | 1.84 | −0.7 % → +1.5 % |
+
+**Lid-driven cavity, Re = 100**, compared with Ghia, Ghia & Shin (1982), u on the vertical
+centreline at their 15 interior points:
+
+| Mesh | Largest deviation from Ghia (lid speed = 1) |
+|---|---|
+| 64 × 64 quadrilaterals | 0.0046 |
+| 48 × 48 polygons | 0.0049 |
+| 48 × 48 cells split into triangles | 0.0199 |
+
+Ghia's own values are given to about 1 %, so the quadrilateral and polygon results agree
+within the accuracy of the reference.
+
+**Known limitation:** on triangular cells the velocity converges at second order, but the
+pressure gradient in the core of the channel is off by 1–2 % and does not converge with the
+mesh. The wall shear force does converge (0.1577 → 0.1600 → 0.1604, exact 0.16), so the
+error sits in the pressure gradient that the momentum equation sees. Imported tetrahedral
+meshes are affected until this is fixed; the hex-dominant mesher produces mostly hexahedra and
+prism layers, which are not affected.
+
+**Cylinder, Re = 20 (DFG 2D-1)**, the same case as section 2, now with the finite-volume
+solver on quadrilateral meshes from `scripts/dfg_mesh.py` (Gmsh, with structured layers of
+quadrilaterals on the cylinder). `cargo run --release -p fluidcraft-fv --example dfg -- mesh.msh`
+prints these numbers; the coarse mesh is checked in, and the suite reruns it as the case
+`fv-cylinder-2d1` (quick tier: C_D and Δp within 0.5 %).
+
+| Size at the cylinder | Cells | Cells around the cylinder | C_D | error | C_L | error | Δp | error |
+|---|---|---|---|---|---|---|---|---|
+| 0.01 (D/10) | 2 808 | 31 | 5.5790 | −0.01 % | 0.00608 | −43 % | 0.11768 | +0.14 % |
+| 0.005 (D/20) | 11 119 | 62 | 5.5610 | −0.33 % | 0.01081 | +1.8 % | 0.11732 | −0.17 % |
+| 0.0025 (D/40) | 42 576 | 125 | 5.5730 | −0.12 % | 0.01032 | −2.8 % | 0.11741 | −0.09 % |
+| reference | | | 5.5795 | | 0.010619 | | 0.11752 | |
+
+The D/10 row was measured again on 2026-12-03 (it read C_D 5.5472, −0.58 %, when the table was
+made on 2026-11-28); the finer rows are the example runs of 2026-11-28.
+
+Compared with the lattice Boltzmann solver at the same resolution near the cylinder (section
+2, 10 and 20 cells per diameter), drag is about equally accurate (FV −0.12 %, LBM +0.02 % at
+D/40), and Δp is ten times closer to the reference with FV because the probes sit on the
+true surface rather than on lattice nodes. The lift is a tiny number (0.2 % of the drag) and
+needs a smooth surface mesh: on unstructured quadrilaterals without surface layers it scatters
+by tens of percent, with the layers it lands within 2 %. Wall forces use the pressure
+extrapolated to the wall with its gradient and a wall shear corrected for skewed near-wall
+cells.
+
+**Cylinder, Re = 100 (DFG 2D-2)** with the transient solver: BDF2 in time, SIMPLEC outer
+iterations inside each step until the residuals drop below 1e-5 (about 10 per step), started
+from rest and run to t = 8 s. Values are taken over the last third of the run.
+`cargo run --release -p fluidcraft-fv --example dfg2d2 -- mesh.msh dt t_end forces.csv`. The
+suite reruns the coarse mesh as the case `fv-cylinder-2d2` (standard tier, about 4 minutes:
+peak drag within 1 %, peak lift within 5 %, Strouhal number within 3 %).
+
+| Size at the cylinder | Δt | Courant number (max) | max C_D | max C_L | St |
+|---|---|---|---|---|---|
+| 0.01 (D/10), 2 808 cells | 0.01 | 4.8 | 3.2209 | 0.9511 | 0.2951 |
+| 0.005 (D/20), 11 119 cells | 0.005 | about 5 | 3.2218 | 0.9782 | 0.3006 |
+| Schäfer & Turek (1996) band | | | 3.22–3.24 | 0.99–1.01 | 0.295–0.305 |
+
+The D/10 row was measured again on 2026-12-03 (max C_D read 3.2065 and max C_L 0.9502 on
+2026-11-28); the D/20 row is the example run of 2026-11-28.
+
+At D/20 the peak drag and the Strouhal number are inside the benchmark band and the peak
+lift is 1.2 % below it, on a mesh with a quarter of the cells per diameter the LBM solver
+needs for similar accuracy (section 3). The outer iterations make Courant numbers around 5
+stable, so the time step is set by accuracy (about 60 steps per shedding period here), not
+by stability.
+
+The time schemes are checked on their own with the heat equation (test
+`time_schemes_have_their_order`): Euler converges at order 1.07 and BDF2 at 2.09. A further
+test starts the transient solver from the steady 2D-1 solution and checks that it stays
+there (drag changes by 2.5e-4 at Courant numbers up to 4.8).
+
+### k-ω SST: zero-pressure-gradient flat plate
+
+The NASA Turbulence Modeling Resource (TMR) flat plate at Re = 5 million per unit length,
+run incompressible with TMR's free stream (k = 9e-9 a², ω = 1e-6 a²/ν at M = 0.2, so
+ν_t/ν = 0.009). The model is SST-2003 in low-Reynolds form (ω = 6ν/(β₁y²) in the wall cells).
+The reference is TMR's incompressible SST set: C_f = 0.0027174 at x = 0.97 from FUN3D on the
+finest grid (545 × 385 points), with SC/Tetra and GHOST within 0.4 % of it on the same grid.
+Two layouts: the plate starting at the inlet (a block mesh), and TMR's own, with a symmetry
+plane for −1/3 < x < 0 ahead of the plate, where the boundary layer has to turn turbulent by
+itself from the low free-stream turbulence. Case files:
+[`validation/fv-flat-plate-sst/`](validation/fv-flat-plate-sst/), test code
+`fv/tests/turbulence.rs` (both layouts at y+ 1) and `fv/tests/wall_treatment.rs` (the wall
+treatments).
+
+| Mesh | Cells | y+ of the first cell at x = 1 | C_f at x = 0.97 | vs TMR |
+|---|---|---|---|---|
+| plate from the inlet, 60 × 80 | 4 800 | 1 | 0.002645 | −2.7 % |
+| TMR layout, (16 + 60) × 80 | 6 080 | 2 | 0.002578 | −5.1 % |
+| TMR layout, (16 + 60) × 80 | 6 080 | 1 | 0.002601 | −4.3 % |
+| TMR layout, (32 + 120) × 80 | 12 160 | 1 | 0.002599 | −4.4 % |
+| TMR layout, (16 + 60) × 80 | 6 080 | 0.25 | 0.002659 | −2.2 % |
+| TMR layout, (16 + 60) × 100 | 7 600 | 0.05 | 0.002694 | −0.8 % |
+| FUN3D on TMR's 69 × 49 grid | 3 264 | | 0.002653 | −2.4 % |
+| FUN3D on TMR's 137 × 97 grid | 13 056 | | 0.002691 | −1.0 % |
+
+Two changes brought the model here. **Bounded convection of k and ω.** The unbounded
+linear-upwind correction overshot at the leading edge, where ω falls by orders of magnitude
+over a few cells; k and ω hit their floors, the production limiter (10 β* k ω) then switched
+production off, and on TMR's layout the boundary layer stayed laminar over the whole plate
+(C_f 89 % low). k and ω now use a TVD scheme, a limited blend of upwind and linear
+interpolation (OpenFOAM users know it as limitedLinear). **The ω flux
+next to walls.** Between the wall cell and its neighbour ω follows its 1/y² profile, not a
+straight line, so its diffusion flux there uses that profile (bounded by the purely geometric
+factor). This halved the sensitivity to the first cell's height: on the plate from the inlet
+at y+ 1 the error went from about −5 % to −2.7 %, on TMR's layout from −6.5 % to −4.3 %.
+
+What remains is a dependence on the first cell's height on TMR's layout, the same at twice
+the resolution along the plate. The profiles at x = 0.97 against TMR's show where it comes
+from: in the buffer layer (y+ 1 to 10) ω is 10–20 % high and k 20–45 % low, ν_t is about
+30 % low at y+ 5, and u+ carries the resulting offset into the log layer. At y+ 0.25 the
+result is as close to the reference as FUN3D at a similar cell count.
+
+**Positive k and ω on rough meshes.** On the automated mesh of a sphere, where the snapped
+prism layers thin to 15 % next to some wall cells, k and ω still went negative within three
+iterations. The wall cells hold ω ∝ 1/d², up to 10⁶ times the value in the cell beside them,
+and where the flow runs into such a cell the TVD face value lies near the mean of the two, so
+the explicit correction takes far more out of the upwind cell than flows in. ω then sat at its
+floor, the cross-diffusion term (∝ 1/ω) drove its neighbours to 10⁴⁰, and ν_t vanished around
+the body: the run was in effect laminar. The explicit parts of the scheme (the TVD correction
+and the non-orthogonal part of the diffusion) are now linearised in the cell value wherever
+they are a net loss, Patankar's rule for negative source terms. The matrix stays an M-matrix,
+k and ω stay positive, and a converged solution is that of the explicit scheme. This holds for
+all four models, and no flat-plate or backward-facing-step result changed in any printed digit.
+
+**Wall treatments.** With wall functions the momentum flux at the wall follows Spalding's
+law of the wall (κ = 0.41, B = 5.2) and the wall cell takes the log-layer values
+ω = u_τ/(√β* κ y) and production u_τ³/(κ y). All y+ (the default) blends the low-Reynolds and
+log-layer values: ω in quadrature, the production and the k wall value with the weight
+1/(1 + (11.06/y+)⁴), so it is the low-y+ model in the sublayer and wall functions in the log
+layer, as STAR-CCM+'s and Fluent's all-y+ treatments are.
+
+| Mesh | Wall treatment | Wall y+ (range) | C_f at x = 0.97 | vs TMR |
+|---|---|---|---|---|
+| TMR layout, (16 + 60) × 80, y+ 1 | low y+ | 1.0 (0.9–2.2) | 0.002601 | −4.3 % |
+| TMR layout, (16 + 60) × 80, y+ 1 | all y+ | 1.0 (0.9–2.2) | 0.002600 | −4.3 % |
+| TMR layout, (16 + 60) × 30, y+ 40 | all y+ | 41 (38–69) | 0.002699 | −0.7 % |
+| TMR layout, (16 + 60) × 30, y+ 40 | wall functions | 41 (38–69) | 0.002713 | −0.1 % |
+
+On 30 rows instead of 80 the wall functions land closer to the reference than the resolved
+wall. That is the flat plate being the flow the law of the wall describes (an equilibrium
+boundary layer, no pressure gradient), not a general result: with pressure gradients and
+separation, wall functions lose accuracy (see the backward-facing step). All y+ does not
+change the y+ 1 result, since its weight is close to zero there. Expect turbulent skin
+friction 4–5 % low at y+ 1–2 and within about 2 % at y+ 0.25 or below with a resolved wall,
+and within 1 % at y+ 30–70 on attached flow with wall functions or all y+. A RANS run reports
+the wall y+ it ended with and says when the mesh does not suit the wall treatment. Status:
+partial.
+
+### Spalart–Allmaras: zero-pressure-gradient flat plate
+
+The TMR flat plate of the previous section (Re = 5 million per unit length, run
+incompressible), now with the Spalart–Allmaras model in TMR's "SA-noft2" form: no trip term,
+and S̃ kept positive as in Allmaras, Johnson & Spalart (2012). The free stream is TMR's
+ν̃ = 3ν (ν_t/ν = 0.21). The reference is TMR's incompressible SA set: C_f = 0.0027291 at
+x = 0.97 from FUN3D on the finest grid (545 × 385 points), with SC/Tetra within 0.01 % of it on
+the same grid. All three wall treatments are checked. Low y+ resolves the sublayer with ν̃ = 0
+on the wall. All y+ and wall functions keep ν̃ = 0 on the wall and hold the wall cell at
+ν̃ = κ u_τ d, with u_τ from SA's own law of the wall, which also gives the momentum wall flux:
+SA's ν̃ follows κ u_τ y from the wall through the buffer layer into the log layer, so one
+formula serves every y+ and the two treatments coincide for this model. Case files:
+[`validation/fv-flat-plate-sa/`](validation/fv-flat-plate-sa/), test code
+`fv/tests/turbulence_sa.rs`.
+
+| Mesh | Cells | y+ of the first cell at x = 1 | Wall treatment | C_f at x = 0.97 | vs TMR |
+|---|---|---|---|---|---|
+| plate from the inlet, 60 × 80 | 4 800 | 1 | low y+ | 0.002792 | +2.3 % |
+| TMR layout, (16 + 60) × 80 | 6 080 | 2 | low y+ | 0.002768 | +1.4 % |
+| TMR layout, (16 + 60) × 80 | 6 080 | 1 | low y+ | 0.002745 | +0.6 % |
+| TMR layout, (32 + 120) × 80 | 12 160 | 1 | low y+ | 0.002745 | +0.6 % |
+| TMR layout, (16 + 60) × 80 | 6 080 | 0.25 | low y+ | 0.002736 | +0.25 % |
+| TMR layout, (16 + 60) × 80 | 6 080 | 1 | all y+ | 0.002745 | +0.6 % |
+| TMR layout, (16 + 60) × 50 | 3 800 | 10 | all y+ | 0.002861 | +4.9 % |
+| TMR layout, (16 + 60) × 40 | 3 040 | 20 | all y+ | 0.002771 | +1.5 % |
+| TMR layout, (16 + 60) × 30 | 2 280 | 40 | all y+ | 0.002749 | +0.7 % |
+| TMR layout, (16 + 60) × 30 | 2 280 | 30 | wall functions | 0.002752 | +0.85 % |
+| TMR layout, (16 + 60) × 30 | 2 280 | 60 | wall functions | 0.002748 | +0.7 % |
+| TMR layout, (16 + 60) × 30 | 2 280 | 100 | wall functions | 0.002754 | +0.9 % |
+| FUN3D on TMR's 69 × 49 grid | 3 264 | | | 0.002720 | −0.3 % |
+| SC/Tetra on TMR's 137 × 97 grid | 13 056 | | | 0.002666 | −2.3 % |
+
+C_f along the plate at y+ 0.25 on TMR's layout, against CFL3D on the finest grid. CFL3D runs
+compressible at M = 0.2 and sits 0.87 % below the incompressible codes at x = 0.97, so about
++0.9 % here means agreement:
+
+| x | 0.05 | 0.1 | 0.25 | 0.5 | 1.0 | 1.5 | 1.9 |
+|---|---|---|---|---|---|---|---|
+| FluidCraft | 0.004271 | 0.003853 | 0.003345 | 0.003013 | 0.002724 | 0.002573 | 0.002483 |
+| CFL3D, M = 0.2 | 0.004182 | 0.003795 | 0.003304 | 0.002978 | 0.002694 | 0.002546 | 0.002467 |
+| difference | +2.1 % | +1.5 % | +1.25 % | +1.2 % | +1.1 % | +1.1 % | +0.6 % |
+
+On TMR's layout the boundary layer turns turbulent by itself right behind the leading edge: at
+x = 0.05 C_f is already three times the laminar value, and once the 0.87 % compressibility
+offset is taken off, the difference along the plate is +1.2 % at x = 0.05 and within 0.7 % from
+x = 0.1 on. C_f depends much less on the first cell's height than with SST (+0.25 %, +0.6 % and
++1.4 % at y+ 0.25, 1 and 2, against −2.2 %, −4.3 % and −5.1 % for SST): next to the wall ν̃
+grows linearly (κ u_τ y), which the cells represent exactly, where SST's ω grows like 1/y².
+
+Two parts of the model make it accurate with the first cell in the buffer layer and beyond.
+**The eddy viscosity on the faces of the momentum equation.** The momentum equation takes
+ν + ν_t on a face from the cells, interpolated; next to a wall ν_t = ν̃ f_v1 grows like y⁴ while
+ν̃ grows like y, so that overstates the viscosity between the wall cell and its neighbour. SA
+supplies its own face values instead (`RansModel::face_nut`; the other models keep the
+interpolated ones): the harmonic mean of ν + ν_t along the line between the two cell centres,
+with ν̃ varying linearly along it, ν (χ_N − χ_P)/(Φ(χ_N) − Φ(χ_P)) with
+Φ(χ) = ∫₀^χ dt/(1 + t f_v1(t)) in closed form. This is the interface diffusivity that gives the
+exact flux through a layer of constant flux (Patankar 1980, §4.2-3). In SA's inner layer the
+shear stress is constant and ν̃ = κ u_τ y is linear, so the discrete velocity differences there
+are those of the model's own solution; away from walls ν̃ changes little from one cell to the
+next and the mean is the face value. **SA's own law of the wall.** With constant stress and
+ν̃ = κ u_τ y the velocity follows u+ = Φ(κ y+)/κ: u+ = y+ in the sublayer and
+ln(y+)/κ + 5.03 in the log layer. TMR's SA solution follows it within 0.05 % up to y+ 50 and
+0.2 % up to y+ 100. Spalding's law (κ = 0.41, B = 5.2), which the wall treatments used before
+and the other models keep, lies up to 0.86 below it in the buffer layer:
+
+| y+ | 1.02 | 4.96 | 9.98 | 19.8 | 49.8 | 100 | 203 |
+|---|---|---|---|---|---|---|---|
+| TMR's SA solution at x = 0.97, u+ | 1.021 | 4.916 | 8.943 | 12.160 | 14.654 | 16.359 | 18.120 |
+| SA's law of the wall | 1.021 | 4.917 | 8.945 | 12.164 | 14.649 | 16.332 | 18.017 |
+| Spalding's law | 1.021 | 4.841 | 8.354 | 11.349 | 14.335 | 16.271 | 18.085 |
+
+With all y+ and wall functions, u_τ, y+ and the momentum wall flux now come from SA's law
+(`RansModel::wall_law`, Spalding's by default), as Kalitzin, Medic, Iaccarino & Durbin (2005)
+build wall functions from each model's own inner-layer solution. What each change does, alone
+and together (TMR's layout, C_f at x = 0.97 against TMR; with low y+ the wall law plays no
+part):
+
+| First cell | Wall treatment | Before (cells' ν_t, Spalding) | ν_t of the face's ν̃, Spalding | ν_t of the face's ν̃, SA's law | Harmonic mean, Spalding | Harmonic mean, SA's law (now) |
+|---|---|---|---|---|---|---|
+| y+ 0.25 | low y+ | +0.26 % | +0.05 % | +0.05 % | +0.25 % | +0.25 % |
+| y+ 1 | low y+ | +1.0 % | +0.3 % | +0.3 % | +0.6 % | +0.6 % |
+| y+ 2 | low y+ | +2.9 % | +0.9 % | +0.9 % | +1.4 % | +1.4 % |
+| y+ 5 | all y+ | +17.3 % | +10.3 % | +9.7 % | +8.9 % | +8.3 % |
+| y+ 10 | all y+ | +14.3 % | +13.8 % | +9.5 % | +8.8 % | +4.9 % |
+| y+ 20 | all y+ | +7.7 % | +8.4 % | +3.2 % | +6.6 % | +1.5 % |
+| y+ 40 | all y+ | +3.9 % | +4.1 % | +1.45 % | +3.4 % | +0.7 % |
+| y+ 30 | wall functions | +5.1 % | +5.4 % | +1.7 % | +4.5 % | +0.85 % |
+| y+ 100 | wall functions | +1.9 % | +1.9 % | +1.5 % | +1.3 % | +0.9 % |
+
+The ν_t of the face's interpolated ν̃ (the trial of an earlier version of this section) comes
+closer at y+ ≤ 2 but is worse from y+ 5 up. For SA's exact profile it lies below the harmonic
+mean where the cells are thin and ν_t rises steeply (by 1–2 % at y+ 4–9 with the first cell at
+y+ 2), and above it where two cells span much of the buffer layer: by 5 % at y+ 22 with the
+first cell at y+ 5, and by 27 % at y+ 20 with the first cell at y+ 10, which puts C_f 9.5 % high
+there. Its better result at y+ 1–2 is a cancellation: with the first cell at y+ 2, ν̃ itself is
+about 3 % high at y+ 11–16 with either face rule, and the low face viscosities below happen to
+offset it. The harmonic mean is exact for the model's inner layer and is the one kept.
+
+Two parts of the implementation mattered as well. **The source terms are linearised with their
+exact slopes.** Near the leading edge the destruction term grows like a high power of ν̃ in the
+wall cells (S̃ falls as ν̃ grows there, so r and f_w rise steeply). Treating only c_w1 f_w ν̃/d²
+implicitly, with f_w from the previous iteration, made those cells alternate by 40 % from one
+iteration to the next, and the run never converged. With the slopes of production and
+destruction on the diagonal, and only non-negative parts left explicit, every case converges
+fully. **With the wall laws the wall cell is held at ν̃ = κ u_τ d** instead of solving its
+equation: at y+ 50 the wall cell's own velocity gradient is about three times the log-law
+u_τ/(κ d), and so would be its production. Holding ν_t at κ u_τ d instead of ν̃ would put the
+wall cell's ν_t 19 % above SA's own profile at y+ 30. With the wall laws, C_f is within 1 % of
+TMR at y+ 30–100 and 1.5 % at y+ 20, and all y+ gives the low-y+ result at y+ 1.
+
+**Known limitation: the first cell at y+ 3–8.** Between the resolved sublayer and y+ 10, C_f
+is still high:
+
+| Mesh | Cells | y+ of the first cell at x = 1 | Wall treatment | C_f at x = 0.97 | vs TMR |
+|---|---|---|---|---|---|
+| TMR layout, (16 + 60) × 80 | 6 080 | 2 | all y+ | 0.002769 | +1.45 % |
+| TMR layout, (16 + 60) × 70 | 5 320 | 3 | all y+ | 0.002786 | +2.1 % |
+| TMR layout, (16 + 60) × 60 | 4 560 | 5 | all y+ | 0.002956 | +8.3 % |
+| TMR layout, (16 + 60) × 60 | 4 560 | 5 | low y+ | 0.002930 | +7.4 % |
+| TMR layout, (16 + 60) × 55 | 4 180 | 7 | all y+ | 0.002937 | +7.6 % |
+| TMR layout, (16 + 60) × 50 | 3 800 | 10 | all y+ | 0.002861 | +4.9 % |
+
+The error sits in the second cell from the wall (with all y+ the first is held at
+ν̃ = κ u_τ d). Its velocity gradient comes from least squares, which on these meshes is the
+mean of the slopes below and above the cell, and the profile bends sharply there: for SA's
+exact profile that mean is 44 % too high with the first cell at y+ 5 and 62 % at y+ 10 (22 %
+and 42 % in the converged solutions). S̃ passes on a relative error of the vorticity multiplied
+by χ/(1 + χ f_v1), 1.65 at y+ 16 where f_v2 < 0, so the second cell's ν̃ comes out 18–20 % high
+and the velocity above it too low. We know of no documented remedy, so keep the first cell at
+y+ ≤ 2 or y+ ≥ 10 with this model. With low y+ a run says at the end when more than a tenth of
+its wall lies above y+ 2; with all y+ it does not flag this range yet. Status: partial (within
+1.5 % of TMR with the first cell at y+ ≤ 2 and at y+ 20–100, 4.9 % at y+ 10, 2–8 % high at
+y+ 3–8).
+
+### Realizable k-ε (two-layer): zero-pressure-gradient flat plate
+
+The TMR flat plate of the SST section (Re = 5 million per unit length, incompressible) with
+the realizable k-ε model of Shih et al. (1995) in the two-layer form of STAR-CCM+'s
+"Realizable K-Epsilon Two-Layer" model: near walls, where Re_y = √k y/ν is below about 60,
+ε and ν_t come from k and the wall distance (Wolfstein's length scales), blended into the
+transported ε and the k-ε ν_t with λ = ½[1 + tanh((Re_y − 60)/A)]. AllYPlus adds the wall law
+(Spalding's) for the wall shear and the production in the cells next to walls; WallFunctions
+are standard wall functions. TMR has no realizable k-ε results, so the references are TMR's
+incompressible SST and SA (C_f = 0.0027174 and 0.0027291 at x = 0.97 from FUN3D on the
+finest grid, SC/Tetra and GHOST within 0.4 %), White's correlation (0.0028745) and
+Kármán–Schoenherr at the computed Re_θ, and the log law in the profile at x = 0.97. Case files:
+[`validation/fv-flat-plate-rke/`](validation/fv-flat-plate-rke/), test code
+`fv/tests/turbulence_rke.rs`.
+
+| Mesh | y+ | Wall treatment | Free stream | C_f at x = 0.97 | vs SST | vs SA |
+|---|---|---|---|---|---|---|
+| plate from the inlet, 60 × 80 | 1 | LowYPlus | TMR | 0.002681 | −1.3 % | −1.8 % |
+| plate from the inlet, 60 × 80 | 0.25 | LowYPlus | TMR | 0.002665 | −1.9 % | −2.4 % |
+| TMR layout, (16 + 60) × 80 | 1 | LowYPlus | TMR | 0.002635 | −3.0 % | −3.4 % |
+| TMR layout, (16 + 60) × 80 | 1 | LowYPlus | 1 %, ν_t/ν = 10 | 0.002637 | −3.0 % | −3.4 % |
+| TMR layout, (16 + 60) × 80 | 0.25 | LowYPlus | TMR | 0.002622 (not converged) | −3.5 % | −3.9 % |
+| TMR layout, (16 + 60) × 80 | 1 | AllYPlus | TMR | 0.002635 | −3.0 % | −3.4 % |
+| TMR layout, (16 + 60) × 50 | 10 | AllYPlus | TMR | 0.002860 | +5.2 % | +4.8 % |
+| TMR layout, (16 + 60) × 30 | 40 | AllYPlus | TMR | 0.002664 | −2.0 % | −2.4 % |
+| TMR layout, (16 + 60) × 30 | 100 | AllYPlus | TMR | 0.002701 | −0.6 % | −1.0 % |
+| TMR layout, (16 + 60) × 30 | 50 | WallFunctions | TMR | 0.002706 | −0.4 % | −0.9 % |
+| TMR layout, (16 + 60) × 30 | 100 | WallFunctions | TMR | 0.002717 | −0.0 % | −0.5 % |
+
+The boundary layer is turbulent from the leading edge with either free stream (C_f(0.05) is
+3.2 times the laminar value; turbulent is 3.7). With the sublayer resolved C_f is 1.3–3.5 %
+below TMR's SST (FluidCraft's own SST is 1.3 % lower still on the same meshes), and u+ lies
+above the log law by 0.25 at y+ 30 to 0.78 at y+ 300 (TMR's SA: +0.08 to +0.25). Both come
+from the model's ε sink C2 ε²/(k + √(νε)): √(νε)/k = √C_μ/√(κ y+), 5 % at y+ 100, lowers the
+effective κ of the log layer to about 0.37. With the first cell in the log layer, AllYPlus
+takes the production from the wall law, P = (u*/u_τ)(u_τ² − ν ∂U/∂y) ∂U/∂y with
+u* = C_μ^(1/4)√k (the wall-function production in the log layer, zero in the sublayer), and
+lands 0.6–2.5 % below SST and 0.5–2.5 % above the resolved result; the production
+ν_t (∂U/∂y)² with the wall law's gradient had left k 45 % above equilibrium in the wall cell,
+C_f 5 % low and the iteration unconverged on the 30-row meshes at y+ 30–40. Wall functions are
+within 0.5 % of SST. First cells in the buffer layer (y+ 5–10) give C_f 4–5 % high.
+
+TMR's free stream (k²/(νε) = 0.1) is outside what the model is built for: √(νε) dominates the
+ε sink, ε hardly decays, and k falls to zero 0.1 behind the inlet; the two-layer blend then
+holds k where Re_y ≈ 20–60, and the near-wall ν_t = C_μ √k l_μ gives ν_t/ν ≈ 1–5 in the free
+stream instead of 0.009. The boundary layer is unaffected (C_f within 0.1 % of the 1 % free
+stream), but on TMR's layout at y+ 0.25 that ν_t ahead of the plate excites an odd-even mode of
+the pressure–velocity coupling in the flat cells of the symmetry plane, and the residuals stall
+at 6e-5 (SST shows the same with the 1 % free stream). The y+ 0.25 check therefore uses the
+plate from the inlet. AllYPlus at y+ 3–5 with TMR's free stream also stalls; at y+ 5 with the
+1 % free stream it converges. Status: partial (every converged run within 5 % of SST and SA; TMR's
+layout at y+ 0.25 and AllYPlus at y+ 3–5 with TMR's free stream do not converge).
+
+### Wilcox 2006 k-ω: zero-pressure-gradient flat plate
+
+The same TMR flat plate (Re = 5 million per unit length, incompressible, TMR's free stream
+k = 9e-9 a², ω = 1e-6 a²/ν, so ν_t/ν = 0.009) with Wilcox's 2006 k-ω model as published: stress
+limiter (C_lim = 7/8), cross diffusion (σ_d = 1/8 where ∇k·∇ω > 0), P = ν_t S², and Pope's
+correction, which vanishes in 2D. TMR has no incompressible Wilcox2006 set, so the reference is
+CFL3D's compressible (M = 0.2) C_f = 0.0027151 at x = 0.97 on the finest grid (545 × 385
+points; FUN3D 0.0027177). For SST and Spalart–Allmaras the incompressible codes give about 1 %
+more than CFL3D, so the like-for-like value is probably near 0.00274 and every error below is
+about 1 % more negative against it. TMR ran the model with the k production limited to
+20 β* k ω ("Wilcox2006-klim"); `KOmega2006::production_limit` switches that on, and here it
+changes C_f by less than 1e-6. Case files:
+[`validation/fv-flat-plate-kw/`](validation/fv-flat-plate-kw/), test code
+`fv/tests/turbulence_kw.rs`.
+
+| Mesh | Wall treatment | y+ of the first cell at x = 1 | C_f at x = 0.97 | vs CFL3D |
+|---|---|---|---|---|
+| plate from the inlet, 60 × 80 | low y+ | 1 | 0.002663 | −1.90 % |
+| TMR layout, (16 + 60) × 80 | low y+ | 1 | 0.002640 | −2.76 % |
+| TMR layout, (16 + 60) × 80 | low y+ | 0.25 | 0.002698 | −0.63 % |
+| TMR layout, (16 + 60) × 80 | all y+ | 1 | 0.002640 | −2.76 % |
+| TMR layout, (16 + 60) × 70 | all y+ | 2 | 0.002608 | −3.95 % |
+| TMR layout, (16 + 60) × 60 | all y+ | 5 | 0.002691 | −0.90 % |
+| TMR layout, (16 + 60) × 50 | all y+ | 10 | 0.002642 | −2.70 % |
+| TMR layout, (16 + 60) × 40 | all y+ | 20 | 0.002700 | −0.54 % |
+| TMR layout, (16 + 60) × 30 | all y+ | 40 | 0.002732 | +0.62 % |
+| TMR layout, (16 + 60) × 25 | all y+ | 100 | 0.002789 | +2.73 % |
+| TMR layout, (16 + 60) × 80 | wall functions | 1 | 0.002640 | −2.76 % |
+| TMR layout, (16 + 60) × 70 | wall functions | 2 | 0.002609 | −3.90 % |
+| TMR layout, (16 + 60) × 60 | wall functions | 5 | 0.002866 | +5.55 % |
+| TMR layout, (16 + 60) × 50 | wall functions | 10 | 0.002714 | −0.03 % |
+| TMR layout, (16 + 60) × 40 | wall functions | 20 | 0.002713 | −0.09 % |
+| TMR layout, (16 + 60) × 30 | wall functions | 40 | 0.002741 | +0.94 % |
+| TMR layout, (16 + 60) × 25 | wall functions | 100 | 0.002791 | +2.79 % |
+| CFL3D on TMR's 69 × 49 grid | | | 0.002651 | −2.35 % |
+| CFL3D on TMR's 137 × 97 grid | | | 0.002691 | −0.87 % |
+
+On TMR's layout the boundary layer turns turbulent at the leading edge by itself, and the offset
+to CFL3D is the same all along the plate (−2.8 ± 0.1 % from x = 0.25 to 1.5 at y+ 1). It comes
+from the buffer layer, as for SST: with the first cell at y+ 1 (four cells below y+ 10), ω is
+13–30 % high and ν_t 11–29 % low at y+ 5–10 against CFL3D; at y+ 0.25 the k, ω and ν_t profiles
+agree with CFL3D's within 2 % from y+ 30 outwards and within 2–4 % at y+ 10.
+
+**Free stream.** The cross diffusion of the 2006 model removes most of the 1988 model's
+dependence on the free-stream ω. A hundredfold lower free-stream ω (ν_t/ν = 0.9 at the inlet)
+raises C_f by 1.4 %; the same code with the 1988 constants (a temporary change) raises it by
+7.0 %, to 7.9 % above CFL3D. A tenfold higher ω changes either by less than 0.5 %.
+
+**Wall treatments.** Wall functions and all y+ put the wall cell in local equilibrium with
+Spalding's law, the law the momentum wall flux already follows: ω = (1/√β*) dU/dy, production
+τ_t dU/dy with τ_t = u_τ² − ν dU/dy, and no k flux into the wall, with dU/dy from Spalding's law
+at the cell's u+. In the log layer these are the classic u_τ/(√β* κ y) and u_τ³/(κ y); nearer
+the wall they follow the resolved model, whose velocity profile keeps within 1 % of Spalding's
+law up to y+ ≈ 60. With the classic log-law form instead (a temporary change), C_f comes out
+4–5 % high at y+ 40 and 100 and 16 % high at y+ 10. Wall functions take ω = max(ω_vis, ω_log);
+all y+ takes ω = √(ω_vis² + ω_log²) and moves the k equation to the wall-law form with the
+weight 1/(1 + (11.06/y+)⁴), as for SST. Both give the low-y+ result at y+ 1. Wall functions
+miss with the first cell at y+ 5 (+5.5 %), where ω_vis and ω_log cross and their maximum is
+25 % below the blend; at y+ 10–20 they come within 0.1 % of CFL3D. At y+ 40 and 100 both come
+out high by about twice the gap between Spalding's u+ and the resolved model's at that height
+(0.5 % and 1.4 %): C_f +0.6 to +0.9 % at y+ 40 and +2.7 to +2.8 % at y+ 100. With the first
+cell at y+ 40, low y+ gives C_f 40 % low: it needs a resolved sublayer.
+
+Expect turbulent skin friction 3–4 % low at y+ 1–2 with a resolved wall on meshes like TMR's
+(12 % growth), within 1 % at y+ 0.25, within 3 % at y+ 5–100 with all y+ (the default), and
+with wall functions within 3 % at y+ 10–100 but 5–6 % high at y+ ≈ 5, on attached flow.
+Status: partial.
+
+### k-ω SST: backward-facing step (Driver & Seegmiller)
+
+The backward-facing step of Driver & Seegmiller (1985) at Re_H = 36 000, set up as in the NASA
+Turbulence Modeling Resource (TMR, case 2DBFS): a boundary layer grown from a leading edge at
+x/H = −110 leaves the step, the shear layer reattaches on the floor of a channel 9/8 as tall
+as the inflow channel, and the flow recovers to the outlet at x/H = 50. Incompressible, TMR's
+free stream (Tu = 0.061 %, ν_t/ν = 0.009), SST-2003 in low-Reynolds form, y+ ≈ 1 on every
+wall (0.5 on the fine grid). References: the experiment (x_r/H = 6.26 ± 0.10; C_f and C_p on
+the lower wall; u profiles at x/H = −4, 1, 4, 6 and 10) and TMR's CFL3D SST results on its
+second-finest grid (x_r/H = 6.54). Case files:
+[`validation/fv-backstep/`](validation/fv-backstep/), test code `fv/tests/backstep.rs`; the
+mesh, the set-up and the post-processing are in `fv/tests/common/backstep.rs` and take any
+model and wall treatment.
+
+| Mesh | Cells | y+ | Wall treatment | x_r/H | vs experiment | vs CFL3D SST | C_f vs CFL3D ahead of the step |
+|---|---|---|---|---|---|---|---|
+| coarse | 11 744 | 0.96 | LowYPlus | 6.453 | +0.19 (+3.1 %) | −0.09 (−1.4 %) | −6.1 to −6.4 % |
+| coarse | 11 744 | 0.96 | AllYPlus | 6.453 | +0.19 (+3.1 %) | −0.09 (−1.4 %) | −6.1 to −6.4 % |
+| fine | 46 976 | 0.49 | LowYPlus | 6.434 | +0.17 (+2.8 %) | −0.11 (−1.7 %) | −3.0 to −3.4 % |
+| CFL3D SSTm, TMR's second-finest grid | ≈ 320 000 | | | 6.543 | +0.28 (+4.5 %) | | |
+
+Against CFL3D the reattachment is 1.4–1.7 % short, C_p agrees within 0.015 and the velocity
+profiles within 0.011 rms. C_f is low on the attached walls before and after the bubble: 6 %
+ahead of the step and 8–10 % in the recovery at y+ ≈ 1, 3 % and 4–7 % at y+ ≈ 0.5, the flat
+plate's dependence on the height of the wall cells (above). Against the experiment SST
+reattaches late in both codes (FluidCraft +0.17 to +0.19 H, CFL3D +0.28 H, the measured band
+±0.10 H) and gives a backflow a third stronger than measured; the velocity profiles differ
+from the measured ones by as much as CFL3D's do.
+
+SIMPLEC with α_u = 0.8, α_p = 1.0 settles the coarse grid in about 1 800 iterations and the
+fine grid in about 6 300; the run stops once the reattachment point and the recovery's wall
+shear have stopped changing, with every residual below 4e-4. The recovery settles last, and
+more slowly the finer the grid: the coarse run leaves about 2 % in C_f at x/H = 36, the fine
+run 2–5 % at x/H = 30–40. The mesh needs a thin first column at the step: with columns as wide
+as the bubble's spacing (0.125 H), two or three cells at the step's edge run through a limit
+cycle and the residuals level off at 1e-2, and no relaxation short of α_u = 0.5, α_p = 0.2
+removes it. With a 0.002 H column the limit cycle is gone. On TMR's second-finest grid SST does
+not converge readily to a steady state in CFL3D or FUN3D either; TMR's results come from a
+time-accurate run. Status: partial.
+
+### k-ω SST with γ transition: ERCOFTAC T3A and T3A− flat plates
+
+Zero-pressure-gradient flat plates under decaying free-stream turbulence, from the ERCOFTAC T3
+series (Classic Collection case 020; Roach & Brierley): T3A with 3 % turbulence at the leading
+edge, where the boundary layer is bypassed into turbulence early, and T3A− with 0.9 %, where it
+stays laminar far down the plate. The measured places of transition are cited in
+[`validation/fv-transition-plate/reference.csv`](validation/fv-transition-plate/reference.csv);
+the station-by-station measurements are not in the repository (their wiki is licensed for
+non-commercial use only). The tests assert transition against the cited values and C_f against
+Blasius and the turbulent law; with the station data put in place by the user (the
+[case README](validation/fv-transition-plate/README.md) says how) they compare and assert C_f
+station by station too. The C_f differences from the measurements below are from such a
+comparison.
+The set-up follows the AIAA transition modeling workshop: the free stream is set at an inlet
+ahead of the plate and decays on its way (T3A: 5.4 m/s, Tu 3.5 %, ν_t/ν 11.9, 0.04 m ahead;
+T3A−: 19.8 m/s, 1.328 million per metre, Tu 1 %, ν_t/ν 9, 0.15 m ahead), with a symmetry
+plane ahead of the plate and 0.5 m above it, and a 2 m plate. Model: k-ω SST with Menter's
+one-equation γ transition model (Menter, Smirnov, Liu & Avancha 2015, as given on the NASA TMR
+model page), low-y+ wall treatment, first cell 15 µm (y+ below 0.5). Runs and measurements are
+compared at the same Re_x, since the measured free stream is 2–6 % slower than the nominal one
+and not constant. Transition starts at the least C_f and ends where C_f first reaches 90 % of
+the turbulent law 0.0592 Re_x^(−1/5), found the same way among the measured stations. Test
+code: `fv/tests/transition.rs`.
+
+| Case | Mesh along × across | Start of transition, Re_x | Measured | End, Re_x | Measured | Laminar C_f vs measured | Turbulent C_f vs measured |
+|---|---|---|---|---|---|---|---|
+| T3A | 69 × 60 | 1.52e5 | 1.35e5 (+13 %) | 2.62e5 | 2.74e5 (−4 %) | +8 to +12 % (+3 % just before transition) | −2 to +3 % (−6 % at the peak) |
+| T3A− | 152 × 60 | 1.35e6 | 1.44e6 (−7 %) | 1.43e6 | after 2.0e6 | +3 to +9 % | |
+
+The free stream decays as measured: Tu within 0.1 of a percentage point on both plates
+(T3A 2.9 % at x = 0.06 m to 1.3 % at 1.1 m, T3A− 0.87 % to 0.52 %). On T3A the run turns
+turbulent where the experiment does and then follows the measured C_f within 2–3 %; its rise
+starts a little late and is a little quicker (Re_x 1.1e5 from start to end, measured 1.4e5).
+The laminar part lies 8–12 % above the measurements near the leading edge: the model lets the
+free-stream k into the laminar layer, where its eddy viscosity lifts C_f 10–20 % above Blasius
+from the leading edge on, while the measured C_f stays within 3 % of Blasius up to x = 0.2 m
+and rises above it only in the 0.2 m before transition. On T3A− the laminar C_f is 3–9 % above the measurements, which
+lie 1–4 % below Blasius; the same solver without a turbulence model is 2–4 % above Blasius
+on this mesh (`the_laminar_plate_follows_blasius`: the boundary layer's displacement narrows
+the 0.5 m channel). Transition starts 7 % early, but the run is then turbulent within Re_x 1e5,
+while the measured C_f has only reached 45 % of the turbulent value 6e5 later, where the
+measurements end. The model's natural transition at low free-stream turbulence is too abrupt.
+
+The onset on T3A− needs fine columns along the plate. With columns growing geometrically from
+1 mm over a 3 m plate it moves from Re_x 1.14e6 on 100 columns (6 cm wide where it turns) to
+1.35e6 on 250 (1.7 cm); the test mesh grows its columns by 1.1 from 1 mm to a width of
+Re_x 2e4 (1.5 cm) and gets 1.35e6 with 152. On T3A, 100 and 200 geometric columns (with 60 and
+100 rows) give C_f within 1.5 % of each other outside the transition region and its end within
+2 %. SIMPLE with α_u 0.7 and α_p 0.3 converges every residual to 1e-7
+in about 2 200 (T3A) and 2 800 (T3A−) iterations, 2 and 5 minutes on four cores. Status:
+partial (T3A− transition length; laminar C_f near T3A's leading edge).
+
+**The default sphere.** Studio's finite-volume sphere (1 m at 10 m/s in air, Re 6.7e5, inlet
+Tu 1 %) now gets the transition model by itself. On its automated mesh (233 000 cells, 12 prism
+layers from y+ 1) a steady run with γ stays bounded through 600 iterations: |u| peaks at
+1.51 U, the pressure stays between −1.35 and 1.03 times ½ρU², and the residuals level off.
+C_D wanders between 0.12 and 0.16 over the last 200 iterations (mean 0.13), where k-ω SST
+alone gives 0.165–0.178 and the measured value is about 0.09 (Achenbach 1972). A steady run
+cannot settle the unsteady wake, so this is a robustness check, not a validation
+(`cargo run --release -p fluidcraft-api --example sphere_fv -- gamma 600`, 0.94 s per iteration
+on four cores).
+
+## Heat: transported scalars and Boussinesq buoyancy
+
+The finite-volume solver carries temperature (the energy equation of an incompressible flow)
+and any number of passive scalars (a gas, smoke, a tracer) with the flow
+(`fv/src/scalar.rs`): convection with the bounded TVD scheme (limitedLinear), molecular plus
+turbulent diffusion (ν_t/Pr_t, Pr_t = 0.85; ν_t/Sc_t, Sc_t = 0.7), given values, given fluxes or
+zero gradient at boundaries, and Kader's (1981) thermal law of the wall where a RANS wall
+treatment puts the first cell above the conductive sublayer. Temperature and scalars can drive
+buoyancy through the Boussinesq approximation, −g Σ β (φ − φ_ref), inside the SIMPLEC outer
+iteration; at walls the pressure gets the hydrostatic gradient the body force needs, so a
+stratified fluid at rest stays at rest. Tests in `fv/tests/scalar.rs`:
+
+| Check | Result |
+|---|---|
+| Conduction through a slab, both faces held | exact to round-off |
+| Heat flux into one face, the other held | exact to round-off; wall temperature from the flux, heat in = heat out |
+| Convection–diffusion along a channel, Pe = 10, against the exact exponential profile | second order: 1.97 (hexahedra), 1.85 (polyhedra) |
+| Stable linear stratification under gravity in a closed box | spurious velocity 1.7·10⁻⁴ of the buoyancy velocity scale on 12², 4.6·10⁻⁵ on 24² (second order; from the one-sided pressure gradient next to the top and bottom walls) |
+| Heated cylinder in the DFG channel through the solver contract, with a tracer | heat from the cylinder equals the heat carried out within 10⁻⁹; restart from a checkpoint exact (`fv/tests/contract.rs`) |
+
+### Heat: differentially heated cavity (de Vahl Davis 1983)
+
+Air (Pr = 0.71) in a closed square, the left wall hot, the right wall cold, top and bottom
+adiabatic, gravity downwards, Rayleigh numbers 10³ to 10⁶: the classic benchmark of natural
+convection, with de Vahl Davis's extrapolated solution as reference (mean Nusselt number of the
+hot wall, largest velocities on the two mid-planes in units of α/L). Steady SIMPLEC, uniform
+meshes up to Ra 10⁴, meshes clustered towards the walls (tanh, strength 1.2) above. Case files:
+[`validation/fv-heated-cavity/`](validation/fv-heated-cavity/); mesh study
+`cargo run --release -p fluidcraft-fv --example heated_cavity`.
+
+| Ra | Mesh | Iterations | Nu (ref) | Nu error | u_max error | v_max error |
+|---|---|---|---|---|---|---|
+| 10³ | 20² | 145 | 1.1230 (1.118) | +0.44 % | +1.67 % | +1.37 % |
+| 10³ | 40² | 483 | 1.1191 | +0.10 % | +0.22 % | +0.53 % |
+| 10³ | 80² | 1 710 | 1.1181 | +0.01 % | +0.13 % | +0.12 % |
+| 10⁴ | 20² | 120 | 2.2983 (2.243) | +2.47 % | +0.68 % | +4.82 % |
+| 10⁴ | 40² | 361 | 2.2583 | +0.68 % | +0.40 % | +0.61 % |
+| 10⁴ | 80² | 1 197 | 2.2482 | +0.23 % | +0.12 % | +0.11 % |
+| 10⁵ | 40² | 279 | 4.5359 (4.519) | +0.37 % | +0.73 % | +0.85 % |
+| 10⁵ | 80² | 922 | 4.5253 | +0.14 % | +0.22 % | +0.23 % |
+| 10⁵ | 160² | 3 141 | 4.5226 | +0.08 % | +0.09 % | +0.17 % |
+| 10⁶ | 40² | 221 | 8.9258 (8.800) | +1.43 % | +2.34 % | +3.93 % |
+| 10⁶ | 80² | 684 | 8.8495 | +0.56 % | +0.67 % | +1.26 % |
+| 10⁶ | 160² | 2 254 | 8.8314 | +0.36 % | +0.39 % | +0.74 % |
+
+Every quantity converges towards the benchmark at about second order; up to Ra 10⁵ the
+finest meshes are within de Vahl Davis's own accuracy (about 0.1 %). At Ra 10⁶ the remaining
++0.36 % is mostly the benchmark's: de Vahl Davis extrapolated from 81² at most, and the later
+pseudo-spectral solution of Le Quéré (1991), Comput. Fluids 20, gives Nu = 8.825, u_max = 64.83
+and v_max = 220.6, from which FluidCraft's 160² result differs by +0.07 %, +0.08 % and +0.17 %. The hot and cold walls'
+Nusselt numbers agree to four digits (energy is conserved). Status: validated.
+
+### Heat: turbulent flat plate (Kays & Crawford)
+
+Turbulent heat transfer from a plate at uniform temperature: the NASA TMR flat plate (k-ω SST,
+Re = 5·10⁶ per unit length, the same set-up as the skin-friction case above) with the plate
+held at T = 1, the inflow at T = 0, and air (Pr = 0.71, Pr_t = 0.85). Two references, both open
+textbook results:
+
+* Kays & Crawford, *Convective Heat and Mass Transfer* (3rd ed., 1993), §13: St Pr^0.4 =
+  0.0287 Re_x^−0.2 for the isothermal turbulent plate, 5·10⁵ < Re_x < 5·10⁶, within a few
+  per cent of the measurements.
+* Reynolds' analogy in the same form, St Pr^0.4 = C_f/2, with the run's own skin friction. It
+  checks the heat transfer against the momentum transfer of the same solution.
+
+This case replaces the Vogel & Eaton heated step, whose measurements are not openly available.
+Case files: [`validation/fv-heated-plate/`](validation/fv-heated-plate/), test
+`fv/tests/heat_plate.rs`.
+
+Stanton number St = q/(U ΔT) on the plate:
+
+| Wall | x (Re_x) | St | Kays & Crawford | Reynolds' analogy |
+|---|---|---|---|---|
+| Resolved sublayer, y+ ≈ 1 (80 cells) | 0.5 (2.5·10⁶) | 1.7195·10⁻³ | −0.5 % | +4.8 % |
+| | 0.97 (4.85·10⁶) | 1.5606·10⁻³ | +3.1 % | +4.7 % |
+| | 1.5 (7.5·10⁶) | 1.4674·10⁻³ | +5.7 % | +4.5 % |
+| Wall function, y+ ≈ 40 (30 cells) | 0.5 | 1.7130·10⁻³ | −0.9 % | −0.7 % |
+| | 0.97 | 1.5377·10⁻³ | +1.5 % | −0.6 % |
+| | 1.5 | 1.4403·10⁻³ | +3.8 % | −0.6 % |
+
+Both wall treatments are within the correlation's own accuracy up to its stated range
+(Re_x 5·10⁶). The growing difference downstream follows the Re_x^−0.2 power law, which is a
+fit to the middle of the range; at x = 1.5 the plate is past it. With the wall function the
+heat flux follows Reynolds' analogy to 0.7 %. With the sublayer resolved it is 4.5–4.8 %
+above the analogy: the molecular Prandtl number then sets the conductive sublayer, which the
+Pr^0.4 factor only approximates. The flow converges to round-off; the temperature residual
+levels off near 10⁻⁵ from a few dozen cells at the edge of the thermal layer (T < 10⁻³, the
+TVD limiter switching), and the wall heat flux moves by less than 10⁻⁷ (relative) over 50 further
+iterations. Status: validated against the correlation.
+
+### Heat: heated plane channel (Gnielinski, Dittus–Boelter)
+
+Turbulent heat transfer inside a duct: air (Pr = 0.71) enters a plane channel of height 2h with
+uniform velocity at T = 0 and 5 % turbulence intensity; both walls are held at T = 1 from the
+inlet. Half the channel is computed, with a symmetry plane on the centreline, 60 hydraulic
+diameters long (D_h = 4h), k-ω SST. At 50 D_h the friction factor f = 8τ_w/(ρU_b²) and the
+Nusselt number Nu = q D_h/(α(T_w − T_b)), with the mixing-cup temperature T_b, have stopped
+changing (less than 1 % from 40 D_h). References, all open textbook correlations:
+
+* Gnielinski (1976), Int. Chem. Eng. 16, 359: Nu = (f/8)(Re − 1000) Pr / (1 + 12.7 √(f/8)
+  (Pr^(2/3) − 1)), good to about 10 %. Evaluated with the run's own f, it checks the heat
+  transfer against the momentum transfer of the same solution.
+* Dittus & Boelter (1930), as given by McAdams: Nu = 0.023 Re^0.8 Pr^0.4, good to 15–25 %.
+* Dean (1978), J. Fluids Eng. 100, 215: the plane channel's own friction, C_f = 0.073
+  Re_m^−0.25 with Re_m = U_b 2h/ν, about ±5 %.
+
+The pipe correlations are used on the hydraulic diameter, which holds for a plane channel to
+about 10 % in turbulent flow. Over this range Dean's channel friction is 0–12 % above
+Petukhov's pipe friction at the same Re_Dh, f = (0.790 ln Re − 1.64)⁻², and Gnielinski with
+the pipe's f gives a Nu 9–12 % below the computed values. This case replaces the Vattenfall T-junction, whose data are not
+openly available. Case files: [`validation/fv-heated-channel/`](validation/fv-heated-channel/),
+test `fv/tests/heat_channel.rs`.
+
+| Re_Dh | Wall (rows) | f | vs Dean | Nu | vs Gnielinski (own f) | vs Dittus–Boelter |
+|---|---|---|---|---|---|---|
+| 2·10⁴ | resolved, y+ ≈ 1 (60) | 0.02770 | −5.1 % | 57.6 | +4.5 % | +4.1 % |
+| 10⁵ | resolved, y+ ≈ 1 (60) | 0.01865 | −4.5 % | 199.5 | +6.5 % | −0.5 % |
+| 10⁵ | wall function, y+ ≈ 40 (25) | 0.02013 | +3.1 % | 203.4 | 0.0 % | +1.4 % |
+| 5·10⁵ | wall function, y+ ≈ 40 (25) | 0.01400 | +7.2 % | 712.7 | +2.5 % | −1.9 % |
+
+Every Nusselt number is within the correlations' accuracy. The pattern matches the heated flat
+plate: with the sublayer resolved, SST's friction is 4–5 % low (as on the TMR plate) and the
+heat transfer 4–7 % above the analogy with that friction; with the wall function, the heat
+transfer follows the analogy to 2.5 %. Status: validated against the correlations.
+
+Building this case found a bug: on a patch of kind `Symmetry` (a symmetry plane from Gmsh or
+an OpenFOAM-format mesh, or built in code), the normal velocity was extrapolated from the
+cells, so flow left through the plane: 7 % of the inflow at Re 10⁵ here, 34 % in a laminar
+developing channel. The plane is now closed to flow (`fv/tests/simple.rs`,
+`symmetry_plane_carries_no_flow`). Symmetry planes and slip walls set through the case
+layer (Studio, octree meshes) were not affected, and the published RANS results (flat plates,
+backward-facing step) are unchanged.
+
+### Heat: round turbulent buoyant plume (Shabbir & George)
+
+Warm fluid leaves a small disc in the floor slowly (radius 0.05, w₀ = 0.2, g β ΔT = 1),
+rises under Boussinesq buoyancy and entrains the still surroundings. Far above the source the
+plume depends only on its buoyancy flux F, and similarity (Morton, Taylor & Turner 1956) gives
+
+  g β ΔT_c = B F^(2/3) (z − z₀)^(−5/3),   W_c = A F^(1/3) (z − z₀)^(−1/3),
+
+with half-widths growing linearly with height. A quarter of the plume is computed with two
+symmetry planes, open sides and top, k-ω SST; the measurements are taken 12 to 28 source
+diameters up, with the virtual origin z₀ from the straight line of ΔT_c^(−3/5) against z.
+Reference: Shabbir & George (1992), *Experiments on a round turbulent buoyant plume*, NASA TM
+105955, openly available on NTRS (J. Fluid Mech. 275, 1994): B = 9.4, A = 3.4, half-widths
+0.101 z (buoyancy) and 0.1075 z (velocity). Earlier experiments quoted there give B = 8.8 to
+11.0 and A = 3.4 to 3.85. This case is relevant to exhaust plumes such as the helideck
+demonstration. Case files: [`validation/fv-buoyant-plume/`](validation/fv-buoyant-plume/),
+test `fv/tests/heat_plume.rs` (`--ignored`, about 10 minutes).
+
+| Mesh | B (9.4) | A (3.4) | b_T/(z − z₀) (0.101) | b_W/(z − z₀) (0.1075) | z₀ |
+|---|---|---|---|---|---|
+| 30² × 60 | 13.6 (+45 %) | 4.35 (+28 %) | 0.083 (−18 %) | 0.092 (−14 %) | −0.05 |
+| 40² × 80 | 14.2 (+51 %) | 4.38 (+29 %) | 0.078 (−22 %) | 0.086 (−20 %) | −0.07 |
+
+The computed plume is self-similar: B is constant to 4 % over the heights, the half-widths grow
+linearly from a virtual origin just below the source, and the velocity profile is wider than
+the temperature profile, as measured. But it spreads too slowly. It is 14–22 % too narrow, so
+it entrains too little, and its centreline buoyancy is about 50 % too high. The finer mesh moves
+further from the data, so this is the turbulence model, not the grid: SST has no buoyancy terms
+in its k and ω equations yet, and its turbulent Prandtl number is the boundary-layer value 0.85,
+where analysis of plume data gives about 0.6 (Craske, Salizzoni & van Reeuwijk 2017, *The
+turbulent Prandtl number in a pure plume is 3/5*, J. Fluid Mech.). Both are next steps.
+Status: partial.
+
+For the helideck demonstration this means the computed plume is likely too concentrated:
+too warm where it reaches the deck, over too small an area.
+
+## Compressible flow: the density-based solver
+
+The density-based solver (`fluidcraft_fv::compressible`) solves the Euler equations of an ideal
+gas for mass, momentum and total energy together, explicitly in time, on the same polyhedral
+meshes as the pressure-based solver. With viscosity and heat conduction it solves the laminar
+Navier–Stokes equations (the last two cases below); it has no turbulence model yet. The face fluxes come from an
+approximate Riemann solver: HLLC (Toro, Spruce & Speares 1994; Batten et al. 1997), HLLE
+(Einfeldt 1988), Rusanov, or AUSM+-up (Liou 2006). Second order comes from least-squares
+gradients of ρ, u and p with the Venkatakrishnan (1995) or Barth–Jespersen (1989) limiter, and
+time from three-stage SSP Runge–Kutta (Shu & Osher 1988), with a local time step per cell for
+steady runs. Two choices were made from the cases below:
+
+* Every flux dissipates the total enthalpy ρH where the textbook HLL family dissipates the total
+  energy ρE, and the HLLC energy flux is the mass flux times the upwind H. A steady flow then
+  keeps H = c_p T₀ along its streamlines. With ρE the stagnation point of the Mach 3 cylinder
+  below ran 3 to 5 % hot in temperature, which matters for the nose temperature of the Santa
+  example.
+* HLLC and AUSM+-up switch to HLLE in the cells of a strong shock and their neighbours (a face
+  pressure ratio below 0.7), after Quirk (1994). Pure HLLC grows a carbuncle on the Mach 3
+  cylinder, the known failure of the sharpest Riemann solvers at strong shocks that lie along
+  the grid: on the first mesh its stagnation pressure came out 11 % low.
+
+The references here are exact: the Riemann problem and the normal- and oblique-shock relations,
+computed by `fluidcraft_case::gas`, whose unit tests check them against Toro's and Anderson's
+tables. Test file `fv/tests/euler.rs`.
+
+### Compressible: Sod shock tube
+
+The shock tube of Sod (Toro 2009, test 1 of table 4.3): left (ρ, u, p) = (1, 0, 1), right
+(0.125, 0, 0.1), γ = 1.4, membrane at x = 0.5, one row of cells from 0 to 1, Courant number 0.5,
+compared at t = 0.2 with the exact solution: a rarefaction, a contact surface and a shock.
+Case files: [`validation/euler-sod-shock-tube/`](validation/euler-sod-shock-tube/).
+
+| Flux | Limiter | Cells | L1 error of ρ | Star-region pressure |
+|---|---|---|---|---|
+| HLLC | Venkatakrishnan | 200 | 0.0034 | +0.010 % |
+| HLLE | Venkatakrishnan | 200 | 0.0035 | 0.000 % |
+| Rusanov | Venkatakrishnan | 200 | 0.0043 | −0.003 % |
+| HLLC | Barth–Jespersen | 200 | 0.0028 | |
+| HLLC | none (first order) | 200 | 0.0141 | |
+| HLLC | Venkatakrishnan | 400 | 0.0018 | |
+
+Doubling the cells cuts the error by 1.9; with a shock and a contact in the solution the L1
+error falls at best in proportion to the cell size. Rusanov, the most diffusive flux, has a
+quarter more error than HLLC and HLLE, and the Barth–Jespersen limiter, which never smooths an
+extremum, is sharper than Venkatakrishnan's. Status: verified.
+
+### Compressible: oblique shock on a ramp
+
+Air at Mach 2 (1 bar, 300 K) meets a 10° ramp: the exact answer is an attached oblique shock at
+β = 39.31° with p₂/p₁ = 1.7066 behind it (Anderson, *Modern Compressible Flow*, ch. 4). The
+channel is 1.5 × 1 m with the ramp from x = 0.5 m, 90 × 60 cells, slip walls, supersonic
+outflow, local time steps at Courant number 0.8. The pressure is averaged along the ramp wall
+behind the shock (x 0.8–1.4 m). Case files:
+[`validation/euler-oblique-shock-ramp/`](validation/euler-oblique-shock-ramp/).
+
+| Flux | p₂/p₁ on the ramp | Error | Iterations to a residual drop of 10⁻⁴ |
+|---|---|---|---|
+| HLLC | 1.7067 | +0.01 % | 505 |
+| HLLE | 1.7068 | +0.02 % | 503 |
+
+Status: verified.
+
+### Compressible: bow shock in front of a cylinder at Mach 3
+
+Air at Mach 3 (1 bar, 250 K, total temperature 700 K) flows onto a circular cylinder of radius
+R = 1 m. A detached bow shock stands in front of it, and the air comes to rest at the stagnation
+point behind the normal part of the shock. The front half is meshed in polar cells out to
+r/R = 3 + 3.5 (1 − cos θ), θ measured from the stagnation line: 3 R in front and 6.5 R at the
+shoulders, where the flow leaves supersonic. Slip wall on the body, local time steps at Courant
+number 0.6, Venkatakrishnan limiter, 12 000 iterations. References:
+
+* the stand-off distance from Billig's correlation for cylinders, Δ/R = 0.386 exp(4.67/M²) =
+  0.6485 at Mach 3 (Billig 1967, *J. Spacecraft Rockets* 4(6)), a fit to wind-tunnel
+  measurements;
+* the stagnation pressure from the Rayleigh pitot formula, p₀/p∞ = 12.061 (exact);
+* the stagnation temperature, 700 K (exact: the total enthalpy is constant in steady inviscid
+  flow).
+
+Case files: [`validation/euler-cylinder-bow-shock/`](validation/euler-cylinder-bow-shock/), test
+`bow_shock_in_front_of_a_cylinder_at_mach_3` (`--ignored`, about 4 minutes).
+
+| Flux | Cells | Stand-off Δ/R | Stagnation p/p∞ | Stagnation T | Residual drop |
+|---|---|---|---|---|---|
+| HLLE | 120 × 80 | 0.6991 (+7.8 %) | 12.011 (−0.42 %) | 698.6 K (−0.21 %) | 2.5·10⁻⁴ |
+| HLLE | 240 × 160 | 0.6973 (+7.5 %) | 11.996 (−0.54 %) | 698.7 K (−0.19 %) | 4.9·10⁻³ |
+| HLLC with the switch | 120 × 80 | 0.6990 (+7.8 %) | 12.012 (−0.41 %) | 699.5 K (−0.07 %) | 5.7·10⁻⁴ |
+| HLLC with the switch | 240 × 160 | 0.6974 (+7.5 %) | 12.056 (−0.04 %) | 700.3 K (+0.04 %) | 5.6·10⁻³ |
+| AUSM+-up with the switch | 120 × 80 | 0.6993 (+7.8 %) | 11.995 (−0.55 %) | 699.7 K (−0.04 %) | 4.5·10⁻³ |
+| HLLC without the switch | 120 × 80 | 0.7016 (+8.2 %) | 11.874 (−1.55 %) | 697.9 K (−0.30 %) | 3.3·10⁻² |
+
+The residual levels off at these values, so the test runs a fixed 12 000 iterations. The same
+check at other Mach numbers, HLLE on 120 × 80 cells:
+
+| Mach | Stand-off Δ/R (Billig) | Stagnation p/p∞ (pitot) | Stagnation T (exact) |
+|---|---|---|---|
+| 2 | 1.3264 (1.2406, +6.9 %) | 5.627 (5.640, −0.23 %) | 449.1 K (450.0 K, −0.20 %) |
+| 3 | 0.6991 (0.6485, +7.8 %) | 12.011 (12.061, −0.42 %) | 698.6 K (700.0 K, −0.21 %) |
+| 6 | 0.4458 (0.4395, +1.4 %) | 46.088 (46.815, −1.55 %) | 2037 K (2050 K, −0.62 %) |
+
+**Stand-off.** The shock stands 7.5 to 8 % further out than Billig's correlation gives, with
+every flux, and the two grids differ by 0.3 %, so it is not a grid error. The difference is 7 %
+at Mach 2 and 1.4 % at Mach 6. Billig's formula is a fit to measurements; whether the 7 to 8 %
+at Mach 2 and 3 belongs to the solver or to the fit needs an exact inviscid reference, which
+this case does not have yet.
+
+**Stagnation pressure, and a lesson about the mesh.** Every flux with the switch comes within
+0.6 % of the pitot value, HLLC within 0.04 % on the fine grid. Along the stagnation line the
+total pressure behind the captured shock is 0.14 to 0.18 % below the normal-shock value (HLLE
+and HLLC, 120 × 80; at Mach 6 it wanders by ±1.5 %). The first version of this mesh had its
+outer boundary at 3 + 3.5 |sin θ|, which has a corner on the stagnation line: every row of cells
+bent there, so the bow shock crossed the cells at ±33° just where the stagnation streamline
+passes through it. On that mesh the total pressure right behind the shock was 5 to 6 % too
+high on both grids and the stagnation pressure 1 to 5 % high, more with the fluxes that
+dissipate less (HLLE +0.9 to +1.2 %, HLLC +3.6 to +4.6 %). The same corner made a false jet along
+the stagnation line in the heat-flux case below. A mesh around a blunt body should run smoothly
+across the stagnation streamline.
+
+**Stagnation temperature.** Within 0.2 % at Mach 2 and 3 and 0.6 % at Mach 6, because every flux
+keeps the total enthalpy. With the textbook ρE dissipation the same HLLE run gave 720.9 K at the
+wall (+3.0 %, on the first mesh) and 6 % too much right behind the shock at first order.
+
+Without the switch to HLLE at strong shocks HLLC does not settle: the residual stalls at
+3·10⁻² and the total pressure behind the shock wanders by ±3 % along the stagnation line, the
+start of the carbuncle (on the first mesh it grew into a full one, with the stagnation pressure
+11 % low). The Santa example uses HLLE, the most robust of the four on blunt bodies. Status:
+partial (the stand-off misses Billig's correlation by 7.5 %).
+
+### Compressible: laminar flow, viscosity and heat conduction
+
+With viscosity the solver adds the viscous fluxes of the Navier–Stokes equations to the
+convective ones: the Stokes stress τ = μ(∇u + ∇uᵀ) − ⅔μ(∇·u)I and the heat conduction k∇T, with
+μ(T) from the material (Sutherland's law for air) and k = μ c_p/Pr. The gradients at a face are
+the mean of the two cells' least-squares gradients, with the component along the line between
+the cell centres replaced by the difference of the two values (Blazek 2015, ch. 5, viscous
+fluxes on unstructured meshes), so that the two cells couple directly. A wall holds the gas
+(no slip; it may slide) and is held at a temperature, lets a given heat flux in, or none
+(adiabatic); the local time step also respects the viscous limit. Test file `fv/tests/navier_stokes.rs`.
+
+#### Compressible: Couette flow heated by friction
+
+Air between a wall at rest and one sliding at U = 300 m/s, gap h = 20 μm, both walls at
+300 K, constant μ = 1.8·10⁻⁵ Pa·s and Pr = 0.72. The exact steady flow (White, *Viscous Fluid
+Flow*, 3rd ed., ch. 3): the velocity grows linearly across the gap, friction heats the gas to the
+parabola T = T_w + Pr U²/(2 c_p) η(1 − η) (8.06 K at mid-gap), the shear is μU/h = 270 Pa on both
+walls and each wall takes away μU²/(2h) = 40.5 kW/m², half the friction work. The flow runs along
+z, out of the plane of a 2D mesh one cell wide and 16 cells across, so this checks the viscous
+fluxes, the moving wall and the wall temperature without any inflow. Case files:
+[`validation/ns-couette-heating/`](validation/ns-couette-heating/).
+
+| Quantity | Computed | Exact |
+|---|---|---|
+| Velocity, worst cell | 2.7·10⁻¹⁰ U off | linear |
+| Temperature, worst cell | 0.39 % of the rise off | parabola, 8.062 K rise |
+| Wall shear, both walls | ±270.0000 Pa | ±270.0000 Pa |
+| Heat flux into the gas, both walls | −40 500.0 W/m² | −40 500.0 W/m² |
+
+Status: verified.
+
+#### Compressible: laminar flat plate at Mach 2
+
+Air at Mach 2 and 300 K along an insulated flat plate 1 m long at a Reynolds number of 10⁵, with
+Sutherland's law and Pr = 0.72. The reference is the compressible similarity solution of the
+laminar boundary layer in Howarth–Dorodnitsyn variables (White, *Viscous Fluid Flow*, 3rd ed.,
+ch. 7), which the test solves from its two ordinary differential equations by shooting: it
+gives c_f √Re_x = 0.6305 and an adiabatic wall at T_w/T_e = 1.6761 (recovery factor 0.845, near
+the √Pr = 0.849 of the usual estimate), and Blasius' 0.664 in the incompressible limit, which
+the test checks too. The mesh is 2D, 110 × 56 cells, the rows growing 1:40 from the plate (first
+cell 0.5 mm, about fifty times thinner than the boundary layer at the plate's end) to the top at
+0.3 m, which is high enough that what the free-stream top reflects of the Mach wave from the
+leading edge lands behind the plate. The plate starts 0.1 m behind the inlet (slip wall ahead of
+it); free stream at the inlet and the top, supersonic outflow, HLLC, until the density residual
+has fallen eight orders. The values are means over x = 0.2 to 0.8 m. Case files:
+[`validation/ns-flat-plate-mach2/`](validation/ns-flat-plate-mach2/), test
+`laminar_flat_plate_at_mach_2_matches_the_similarity_solution` (`--ignored`, about 70 s).
+
+| Quantity | Computed | Similarity solution | Error |
+|---|---|---|---|
+| Skin friction c_f √Re_x | 0.6309 | 0.6305 | +0.06 % |
+| Adiabatic wall temperature T_w/T_e | 1.6730 | 1.6761 | −0.19 % |
+
+The residual fell eight orders in 11 986 iterations (69 s on 4 cores). Behind x = 0.8 m the
+reflection from the top arrives: c_f √Re_x is 3 % high at x = 0.9 m. With a top at 0.15 m it
+came down at x ≈ 0.45 m instead, where c_f rose 2.6 % above the rest. The same similarity
+solution with a constant viscosity gives c_f √Re_x = 0.550 at Mach 2 and 0.435 at Mach 3.5
+(−13 % and −26 % against Sutherland's law), which is the advisor's reason to warn about a
+constant viscosity in hot compressible flow.
+Status: verified.
+
+#### Compressible: heat flux at the stagnation point of a cylinder at Mach 3.5
+
+Air at Mach 3.5 and −10 °C, as in the Santa example, but at 1 kPa (about 30 km up), flows onto
+the front half of a circular cylinder held at 300 K: Rudolph's nose, R = 5.5 cm (Reynolds number
+5·10⁴ on the radius), with Sutherland's law and Pr = 0.72. The reference is the laminar boundary
+layer at a two-dimensional stagnation point with properties that change with temperature: the
+similarity solution in Levy–Lees variables (White, *Viscous Fluid Flow*, 3rd ed., ch. 7), which
+the test solves by shooting. At constant properties it gives Hiemenz's wall shear
+f″(0) = 1.2326, which the test checks. The heat flux into the wall is q = c_p T₀ s √(ρ_e μ_e a):
+the edge is the gas at rest at the total temperature T₀ = 907.9 K and the stagnation pressure,
+a = du_e/dx is the velocity gradient along the wall at the stagnation point, and
+s = C g′/Pr at the wall is 0.4708 for this wall (T_w/T₀ = 0.330). Fay & Riddell's (1958) formula
+for a sphere is the axisymmetric counterpart of the same solution; both give the heat flux as
+1/√R, since a goes as 1/R, which is why the nose is the hottest part of the team.
+
+The test takes p_s and a from the run itself, from a fit of p = p_s − c sin²θ + d sin⁴θ to the
+wall pressure within 20° of the stagnation line (a = √(2c/ρ_e)/R), so it checks the boundary
+layer and leaves the shock layer to the inviscid case above. Newton's estimate,
+a = √(2(p_s − p∞)/ρ_e)/R, gives 75.7 kW/m² at the pitot pressure. The mesh is polar, as for the
+inviscid cylinder: 96 cells around the half, twice as fine at the stagnation line as on
+average, the rows growing by 10 % from 10 μm at the wall (74 rows) out to
+r/R = 3 + 3.5 (1 − cos θ). Free stream on the outer arc, supersonic outflow at the shoulders,
+HLLC with the switch to HLLE at strong shocks, until the density residual has fallen six
+orders. The heat flux at the stagnation point is the mean of the two wall faces next to the
+line. Case files:
+[`validation/ns-stagnation-heat-cylinder/`](validation/ns-stagnation-heat-cylinder/), test
+`stagnation_point_heat_flux_on_a_cylinder_at_mach_3_5_matches_the_similarity_solution`
+(`--ignored`, about 6 minutes).
+
+| Flux | Mesh | q at the stagnation point | Similarity, the run's edge | Error | a / Newton | p_s / pitot | Iterations to 10⁻⁶ |
+|---|---|---|---|---|---|---|---|
+| HLLC | 96 × 74 | 74.5 kW/m² | 74.7 kW/m² | **−0.3 %** | 0.985 | 0.990 | 17 536 |
+| HLLC | 96 × 144: 5 μm, rows growing 5 % | 74.7 kW/m² | 75.1 kW/m² | **−0.5 %** | 0.989 | 0.995 | 29 841 |
+| HLLE | 96 × 74 | 85.0 kW/m² | 74.5 kW/m² | +14.0 % | 0.982 | 0.989 | 14 164 |
+| AUSM+-up | 96 × 74 | | | | | | stalls at a third of the start |
+
+The heat flux is highest at the line and falls smoothly along the wall: on the finer mesh
+74.7 kW/m² at 0.5°, 73.2 at 10° and 64.4 at 26°.
+
+**The flux.** HLLE smears the thermal boundary layer. Its dissipation does not vanish across a
+contact surface: where the gas is slow it adds about (c/2)Δρ to the mass flux, and the density
+changes steeply across a boundary layer cooled by the wall. That puts the heat flux 14 % too
+high on the nose, and about 40 % on a body ten times as large (32.8 kW/m² after 42 000
+iterations against about 23.6). HLLC keeps contact surfaces and shear layers sharp. The split is
+the one Xie, Zhang, Tian & Li (2021, arXiv:2103.06374) describe for hypersonic heating: the
+dissipative fluxes (HLL, HLLE, Rusanov) resist shock instabilities but smear boundary layers,
+the sharp ones (HLLC, Roe) are more prone to shock instabilities. The advisor warns about HLLE
+and Rusanov in laminar compressible flow (`bp.physics.laminar_gas_flux`).
+
+**The mesh at the stagnation line.** The first mesh for this case had the corner of the Mach 3
+cylinder's first mesh (outer boundary 3 + 3.5 |sin θ|), which bends every row at the line. With
+HLLC the total pressure then rose along the stagnation line towards the wall instead of keeping
+its value behind the shock, the wall pressure had a narrow peak at the line that grew taller and
+narrower as the mesh was refined, and the heat flux there came out 87.3 kW/m², 17 % above the
+smooth mesh's (every flux showed some of it). Errors of this kind are known from the
+irregular grids of hypersonic codes: on a cylinder at Mach 17.6, Mazaheri & Kleb (2007, AIAA
+2007-4462) found the heat flux up to 18 % off from irregularities in the grid and its alignment
+with the bow shock, while the surface pressure hardly changed.
+
+**A larger body does not settle.** At R = 0.55 m (Reynolds number 5·10⁵; first cell 31.6 μm, the
+same cells across a boundary layer that grows as √R) HLLC does not converge. On the nose's mesh,
+whose cells at the bow shock are about twice as deep across the shock as they are wide along
+it, the shock bulges forward at the line (stand-off 0.62 R against the nose's 0.60 R) and a jet
+runs down the line: after 60 000 iterations the heat flux at the stagnation point still swings
+between 27 and 39 kW/m², against 23.6 from the similarity solution. With the rows' growth stopped
+where the cells at the shock are as deep as they are wide (131 rows), the jet is gone and the
+wall pressure falls from the line as Newton's estimate has it (a within 2 %), but the residual
+stalls at 10⁻³ and the heat flux wanders between 23.0 and 24.3 kW/m² (mean 23.7, within 1 % of
+the similarity solution). The nose on that mesh wanders by ±2 % around 74.6 kW/m², and the ratio
+of the two means, 3.15, is the √10 = 3.16 of the 1/√R law. A blend of HLLE and HLLC tried for
+this case (HLLE across compressions, HLLC across shear layers) did not settle the large body
+either. Status: verified for the nose (the heat flux against the similarity solution, on two
+meshes); partial for the larger body, where the run has to be averaged.
+
+## Free surface (VOF): transport of the phase fraction
+
+The volume-of-fluid model carries the water fraction α (1 = water, 0 = air) with the flow.
+The scheme has to keep the surface sharp, keep α between 0 and 1 and conserve the water
+volume exactly. These tests use prescribed velocity fields, so they measure the α scheme
+alone; the fluxes come from a stream function and are exactly divergence free. Case files:
+[`validation/vof-advection/`](validation/vof-advection/), test code:
+`fv/tests/vof_advection.rs` (`VOF_SURVEY=1` prints every number).
+
+The error is E = Σ |α − α_exact| V / Σ α_exact V (Rider & Kothe 1998). "Surface cells" are
+the cells with 0.01 < α < 0.99, a measure of how many cells the surface is smeared over.
+The Courant number of each α sub-step is at most 0.25, which is also the limit the time-step
+control keeps the interface Courant number to during water impact.
+
+| Case | Mesh | Upwind | HRIC | CICSAM (default) |
+|---|---|---|---|---|
+| Zalesak slotted disk, 1 revolution | 50 × 50 | 1.38 | 0.356 | 0.119 |
+| Zalesak slotted disk, 1 revolution | 100 × 100 | 1.17 | 0.149 | **0.051** (174 surface cells) |
+| Single vortex, T = 4, out and back | 64 × 64 | – | 0.360 | **0.055** (99 surface cells) |
+| Translation of a circle on triangles | 60 × 60 × 2 triangles | 0.358 | 0.135 | 0.135 |
+
+In every run the water volume balance (change in volume plus outflow through the boundary)
+holds to round-off (below 1e-14 relative), and α stays in [0, 1] to within 1e-16.
+
+* **CICSAM is the default.** It keeps the disk's slot and corners and the vortex's thin
+  filament far better than HRIC on these meshes. HRIC is kept as an option because STAR-CCM+
+  uses it and users may want to compare.
+* **Boundedness comes from a flux limiter**, not from a Courant-number condition on the
+  scheme: the high-order part of each face flux is limited cell by cell (Zalesak 1979), so
+  α cannot leave [0, 1] or the range of its neighbours even on polyhedra and triangles.
+* **Upwind is not usable for free surfaces:** after one revolution the disk is smeared over
+  4 000 cells and E > 1.
+* **On triangles** both compressive schemes lose some sharpness (E = 0.135). The mesher makes
+  hexahedra and prism layers, so this matters mainly for imported tetrahedral meshes.
+
+The tolerances in `tolerances.toml` are regression bounds a little above these values. The
+next section checks the two-phase flow solver built on this scheme (density and viscosity from
+α, gravity with the p_rgh formulation) with a hydrostatic tank and a dam break.
+
+Sources: Ubbink (1997, CICSAM), Muzaferija et al. (1998, HRIC), Jasak (1996, virtual upwind
+value on unstructured meshes), Zalesak (1979, limiter and slotted disk), Rider & Kothe
+(1998, single vortex).
+
+## Free surface (VOF): two-phase flow
+
+The two-phase solver (`fv::vof::TwoPhase`) solves one set of equations for the water–air
+mixture, with density and viscosity from α, implicit Euler in time and PISO pressure
+correctors on p_rgh = p − ρ g·x. Gravity enters as a face flux built with the same face
+difference as the pressure Laplacian ("balanced force"), and the mass flux is built from the α
+fluxes so momentum and mass travel together.
+
+**Hydrostatic tank** ([`validation/vof-hydrostatic/`](validation/vof-hydrostatic/)): water at
+rest in a 1 m tank, 20 × 20 cells, 50 steps of 0.01 s.
+
+| Mesh | Surface | Largest velocity after 0.5 s |
+|---|---|---|
+| quadrilaterals | on a cell face / inside a cell row | 5e-8 / 3e-9 m/s |
+| polygons | on a cell face / inside a cell row | 8e-6 / 1e-9 m/s |
+| quadrilaterals, points moved 5 % at random | inside a cell row | 3e-2 m/s |
+| quadrilaterals, points moved 10 % at random | inside a cell row | 7e-2 m/s |
+
+The water volume is constant to 1e-15, and the pressure is hydrostatic to within 0.06 % of
+ρ g h outside the cells the surface cuts.
+
+**Known limitation (distorted cells at the surface):** when the points are moved at random, the
+cell-averaged density of a perfectly flat surface is no longer a function of height alone, so
+the surface is in effect wrinkled by the point displacement and sloshes with that amplitude
+(velocities of order δ√(gk); with the surface exactly on a wrinkled face row it reaches
+0.7–0.9 m/s). This is a property of the mesh, not of the time step, and it is the reason the
+octree mesher makes a regular, layered refinement band at the free surface (WP-MSH-07, below).
+There is no preflight rule yet that warns when the cells in the surface band are irregular.
+
+### Dam break, Martin & Moyce (1952)
+
+[`validation/vof-dam-break/`](validation/vof-dam-break/): a water column a × 2a (a = 2¼ in.)
+collapses onto a dry floor. Two measurements are compared: the surge front Z = x/a against the
+mean of their Table 2 (to T = 9.4, in a tank 15 a long so the front never reaches the far
+wall), and the height of the residual column at the wall H = h/2a against their Table 6. Their
+time origin is not known exactly, so (as in the paper) the computed front is shifted to pass
+Z = 1.44 at T = 1.19, and the computed height is aligned at H = 0.67.
+
+![Dam break against Martin & Moyce](results/dam-break/dam_break.png)
+
+| Cells per a | Time shift | Largest deviation in Z, T ≤ 3.4 | Largest deviation in Z, T ≤ 9.4 | Largest deviation in H (H ≥ 0.2) |
+|---|---|---|---|---|
+| 8 | 0.25 | 3.7 % | 3.7 % | 0.053 |
+| 16 | 0.29 | **4.1 %** | **4.1 %** | **0.064** |
+| 32 | 0.32 | 4.7 % | 5.4 % | 0.069 |
+
+| Z | 1.44 | 2.00 | 2.56 | 3.00 | 3.44 | 4.00 |
+|---|---|---|---|---|---|---|
+| Martin & Moyce, T | 1.19 | ≈1.73 | 2.20 | 2.51 | 2.83 | ≈3.22 |
+| FluidCraft 16/a, T (shifted) | 1.19 | 1.76 | 2.24 | 2.58 | 2.90 | 3.28 |
+
+The gated grid (16 cells per a) stays within 5 % on the front and 0.08 of the initial height on
+the column; the finest grid runs 5.4 % ahead at the last records (Z = 13–14).
+The front follows the record closely to Z ≈ 9; after that the 16 and 32 cell grids run up to
+5 % ahead (the 8 cell grid falls behind). The column follows the measurement to H ≈ 0.5 and
+then drains a little more slowly than measured (up to 0.07 of the initial height at τ ≈ 3).
+No wall friction or surface tension is modelled, the 2¼ in. channel's side walls slow the real
+front, and the experiment's release was not instantaneous, so a few per cent is the expected
+level of agreement. The water volume is kept to 1e-14; about 0.1 % of
+the water leaves through the open top when the surge hits the far wall late in the long tank,
+and the balance includes it.
+
+Sources: Martin & Moyce (1952), Phil. Trans. R. Soc. A 244, 312–324, Tables 2 and 6;
+Rusche (2002); Choi (1999).
+
+### Open sides to calm sea and damping zones
+
+[`validation/vof-open-boundaries/`](validation/vof-open-boundaries/):
+the boundary conditions and start-up for a lifeboat domain, checked against exact answers.
+
+| Check | Result | Gate |
+|---|---|---|
+| Calm water start, tilted plane through distorted / polygonal cells: wet volume | exact to 1e-12 | 1e-12 |
+| Basin with one side open to calm sea at the same level (on a cell face / in a cell row): largest velocity after 0.5 s | 2e-7 / 4e-9 m/s | 1e-3 m/s |
+| Basin started at 0.6 m, sea at 0.4 m / basin at 0.4 m, sea at 0.6 m: depth from the floor pressure after 4 s | 0.399 / 0.600 m | ±0.02 m |
+| Water volume balance (inside change + net outflow) | 1e-15 | 1e-9 |
+| Wave pulse in a 4 m channel, wave height left after 4–5 s, 1.5 m damping zone vs wall | 33 % | 40 % |
+
+The outside pressure is the calm sea seen as a ghost cell in balance with it: the air value
+plus the cell's own level potential for the sea level (see the rotated-cells check below), so
+the boundary face is balanced exactly when the cell holds the sea's level. Filling through the
+open side pours water in over the basin's surface and mixes air into it, which VOF (one
+velocity for both phases) keeps in the basin for a long time; the water volume then reads
+0.573 m while the floor pressure, which is what balances the sea, reads 0.600 m. With the exact pressure at the face centre instead, calm water at a
+level inside a cell row flowed at 0.7 m/s. A pressure boundary reflects surface waves, so an open
+side needs a damping zone in front of it; without one the basin and the sea form an undamped
+manometer (period about 2 s). Preflight warns about that.
+
+### Still water on rotated cells, standing wave
+
+[`validation/vof-rotated/`](validation/vof-rotated/):
+with whole-domain motion the lifeboat's mesh pitches with the boat, so a level surface lies on
+cells at an angle to gravity. Tank of 24 × 24 cells rotated about z, calm water filled exactly,
+50 steps of 0.01 s; standing wave 2 m long, 0.5 m deep, 2 cm high on 40 × 24 cells.
+
+| Check | Face-centre mixture term | Level-potential term (default) | Gate |
+|---|---|---|---|
+| Tank aligned: largest velocity | 2e-13 m/s | 2e-15 m/s | 1e-6 m/s |
+| Tank rotated 0.4 rad | **1.5 m/s** | 2e-8 m/s | 1e-6 m/s |
+| Tank rotated π/4 | 9e-11 m/s | 5e-9 m/s | 1e-6 m/s |
+| Standing wave period (theory 1.182 s) | 1.165 s | 1.162 s (−1.7 %) | ±3 % |
+| Crest after three periods / initial | 0.96 | 0.95 | > 0.85 |
+
+The mixture term −(g·x_f)(ρ_N − ρ_P) puts the density jump at the face centre. Where a level
+surface cuts cells at an angle, the face terms around a vertex no longer add up to zero, so no
+pressure field balances them and still water flows. The level-potential term
+(`Settings::level_gravity`) uses the difference of a cell potential instead: Φ_c is the
+hydrostatic p_rgh that a level surface at the local level l gives cell c from its own α and
+centre height h_c, Φ_c = (ρ_c − ρ_side) g h_c + (ρ_side − ρ_air) g l, where ρ_side is the density
+on the side of the surface at h_c. A face uses the mean local level of the cut cells next to it.
+A cell's local level is the plane that holds the water of the cell and its neighbours above
+and below (faces that look up or down by more than 60°), found exactly by clipping, with
+boundary faces and side faces counted as mirror cells. (Side neighbours were counted at first;
+on a wave's flank they hold the surface at another height and took about 6 % of a wave's height
+per wave length, see the numerical wave tank below.) On a level surface
+every face then uses the same l, the face terms are differences of one potential, and the
+balance is exact on any cells. A surface smeared over two or three cells gets the level a
+column of cells would give, so waves keep their period. A first try with a sharp
+(ghost-fluid) jump at α = ½ also held the tank at rest, but it made the wave 11 % slow and
+damped it out within three periods, because waves lower than one cell need the sub-cell
+response of α. Overset meshes keep the mixture term for now, because the hand-over of α and
+p_rgh between the meshes is built on its column model.
+
+### Wedge water entry, Zhao & Faltinsen (1993)
+
+**Wedge water entry, Zhao & Faltinsen (1993)** ([`validation/vof-wedge/`](validation/vof-wedge/)):
+a 30° wedge entering calm water at a constant 1 m/s, no gravity, computed in the wedge's frame.
+The pressure on the wedge is self-similar in η = z/(V t) − 1; the peak of the profile averaged
+over t = 0.02–0.04 s is compared with the similarity solution, Cp_max = 6.927 at η = 0.4243.
+
+| Cells | Averaged Cp_max | Error | η at the peak | Instantaneous peak, range | Water volume error |
+|---|---|---|---|---|---|
+| 60 × 60 | 6.43 | −7.1 % | 0.34 | 5.2–7.4 | 5e-16 |
+| 90 × 90 | 7.05 | **+1.7 %** | 0.34 | 5.4–8.0 | 4e-16 |
+| 120 × 120 | 7.30 | +5.4 % | 0.42 | 6.3–8.6 | 7e-16 |
+
+All three grids are within the 10 % tolerance, and the position of the peak moves towards the
+similarity value as the mesh is refined. The mesh grading matters more than the time step: with
+the cells next to the wedge ten times thinner than they are long, the peak comes out 7–11 %
+high on the finer grids, while halving the interface Courant number (0.25 to 0.1) or adding
+non-orthogonal correctors changes it by less than 1 %. The run uses one non-orthogonal
+corrector, limited to half the orthogonal pressure flux on each face, and starts from a
+potential-flow velocity field (weighted by 1/ρ) so the first steps do not produce a pressure
+spike.
+
+The vertical force of the averaged 60 × 60 profile on the whole wedge is F/(ρV³t) = 15.6 per
+unit length (∫Cp dη / tan β). Wagner's theory gives π³/(4 tan²β) = 23.3, which is known to be
+far too high at this deadrise.
+
+Sources: Zhao & Faltinsen (1993), J. Fluid Mech. 246, 593–612; values as tabulated by Iafrati
+(arXiv:1212.6699) and de Divitiis & de Socio (arXiv:0901.3444).
+
+### Wedge drop test on a moving mesh (Zhao, Faltinsen & Aarsnes 1996)
+
+[`validation/vof-wedge-drop/`](validation/vof-wedge-drop/) (VAL-08). The MARINTEK drop test of
+a 30° wedge 0.5 m wide: it enters calm water at 6.15 m/s, slows to 4.9 m/s in 25 ms, and the
+vertical force on a 0.2 m measuring section in the middle of the 1 m long model is measured.
+FluidCraft moves the whole mesh down along the measured speed (whole-domain motion through the
+solver contract) into water at rest. The wedge has its knuckle and vertical sides, with air
+beside them, so the flow leaves the knuckle as in the test. Half model, 2D, no gravity.
+
+![Wedge drop test](results/wedge-drop/wedge_drop.png)
+
+| Cells along the wedge | Cells | Impact phase (1–10 ms), computed / measured | Peak, computed / measured | Peak time | Water volume error |
+|---|---|---|---|---|---|
+| 30 | 2 250 | 1.24 | 2.17 | −0.5 ms | 2e-15 |
+| 45 | 5 040 | 1.29 | 2.06 | −0.5 ms | 3e-15 |
+| 60 | 9 000 | 1.28 | 2.12 | −0.4 ms | 3e-15 |
+
+Status **partial**. The force rises with the measured shape and timing, the flow leaves the
+knuckle at about 14 ms and the force falls after it, all mesh-independent. Two gaps remain:
+
+- *Impact phase 25 % high.* The flow is self-similar here, and the constant-speed case above
+  gives F/(ρV³t) = 15.6; the measurement corresponds to about 12.4 at 4 ms. It was made on a
+  3D model with water escaping past the rig's ends, which the paper names as one reason
+  2D theory is high; the data cannot say how much of the 25 % that is.
+- *Peak twice the measurement.* From about 10 ms, when the jet tip passes the knuckle (all grids
+  show a short dip), the computed force rises to about 10.5 kN at 14.5 ms while the measured force levels
+  off at 5 kN. A 2D Fluent study of the same test (Rahaman et al. 2013) levels off at 5.7 kN.
+  Carrying the wedge line on as an open boundary instead of the knuckle and sides gave 8.2 kN,
+  so the result depends on how the flow is allowed to leave the body. Lifeboat hulls have
+  knuckles and spray rails, so this is an open item before the lifeboat drop: look at the α
+  scheme and the pressure in the thin jet as it leaves a sharp edge.
+
+The measured curves are digitised from the vector paths of their redrawing in Rahaman, Akimoto
+& Ali (2013), Figs. 5 and 21 (open access). Sources: Zhao, Faltinsen & Aarsnes (1996), Proc.
+21st Symp. Naval Hydrodynamics, 408–423; Rahaman, Akimoto & Ali (2013), J. Naval Arch. Marine
+Eng. 10(1), 49–58.
+
+## Waves: theories and numerical wave tank
+
+**Wave theories** ([`validation/waves-theory/`](validation/waves-theory/)): the `fluidcraft-waves`
+library gives linear (Airy), Stokes 2nd and 5th order (Fenton 1985) and stream-function
+(Rienecker & Fenton 1981, Fenton 1988) regular waves, irregular seas from JONSWAP,
+Pierson–Moskowitz or a tabulated spectrum (with directional spreading and focused waves), and
+the automatic choice of theory. Checked against exact answers:
+
+| Check | Result | Gate |
+|---|---|---|
+| Stream function: kinematic and Bernoulli conditions between the collocation points, kd 0.31 to deep water | < 1e-6 | 1e-6 |
+| Stokes 5th order vs stream function, observed order of the difference (surface, velocity, λ) | 5.0, 5.0, 5.1 | > 4.7 |
+| Stokes 2nd order, observed order | 2.0 | > 1.8 |
+| Return current, Stokes 5 vs stream function | 0.02 % | 1 % |
+| Breaking limit, deep water H/λ and shallow H/d | 0.1411, 0.833 | Fenton 1990 fit |
+
+**Numerical wave tank** ([`validation/vof-wave-tank/`](validation/vof-wave-tank/)): a Stokes
+5th-order wave (H = 0.04 m, T = 1 s, d = 0.5 m) made by the wave boundary and a 1 λ forcing
+zone, absorbed by a 1.5 λ forcing zone towards calm water (Perić & Abdel-Maksoud 2016), with a
+2 λ working section between.
+
+| Cells per λ / per H | Courant | Time | Wave height | Reflection | RMS of η − η_exact |
+|---|---|---|---|---|---|
+| 50 / 8 (test) | 0.5 | BDF2 | −6.5 % | 2.3 % | 3.5 % of H |
+| 50 / 8 | 0.15 | BDF2 | −4.4 % | 2.5 % | 2.4 % |
+| 80 / 12 | 0.5 | BDF2 | −3.3 % | 1.8 % | 1.7 % |
+| 50 / 8 | 0.5 | Euler | −7.3 % | 2.4 % | 3.4 % |
+| 50 / 8, local level with side neighbours (before the fix) | 0.5 | Euler | −12.1 % | 4.1 % | 5.0 % |
+
+The volume balance closes to 4e-14 with the water the zones add or take booked, and the height
+loss shrinks with the cells and the time step. Two fixes came out of the tank: the local level
+of the level-potential gravity term no longer averages in side neighbours (that alone took
+about 6 % of the height per wave length), and momentum is now second order in time (BDF2 with
+variable-step coefficients, the default of `Settings::time_scheme`) with the α step carrying
+the flux extrapolated to the middle of the step. Without that extrapolation BDF2 made waves
+grow by about 2π²/N per period at N steps per period, as much as backward Euler damped them.
+The best-practice advisor asks for at least 60 cells per λ and 8 per H, an absorbing zone of
+at least 1.5 λ (1 λ at a wave inlet) and 80 time steps per period.
+
+### TalTech wedge free-fall slamming
+
+[`validation/vof-taltech-wedge/`](validation/vof-taltech-wedge/): the open model test for the
+free-fall lifeboat. A 1.5 m long aluminium wedge with a chine and a deadrise from 20° to 30°
+along its length, dropped into calm water (TalTech, Data in Brief 56, 110818; data CC BY 4.0).
+2D sections at the two pressure lines on a moving mesh along the measured drop speed (55 kg,
+1 m drop, 4.02 m/s at impact), then the whole wedge in 3D.
+
+![TalTech wedge](results/taltech-wedge/taltech_wedge.png)
+
+| Cells along the bottom | P1 (27°, 83 mm) | P2 (167 mm) | P5 (23.5°, 83 mm) | P6 (167 mm) |
+|---|---|---|---|---|
+| 40 | 0.84 | 1.26 | 1.08 | 1.48 |
+| 60 | 0.96 | 1.37 | 1.01 | 1.63 |
+| 80 | 1.04 | 1.45 | 1.11 | 1.80 |
+
+(computed peak over measured.) Next to the keel the section gives the measured slamming
+pressure, and the wetted width grows at the measured rate. Farther out it is 1.3–5 × too high,
+and the strip estimate of the total force is 2.5 × the m (a + g) from the drop's IMU.
+
+The whole wedge in 3D (`fv/examples/taltech_wedge.rs`, octree mesh with 12.5 mm cells, 365 000
+cells) moves along the measured speed or falls freely in heave:
+
+![TalTech wedge in 3D](results/taltech-wedge/3d/taltech_wedge_3d.png)
+
+| 3D, 12.5 mm | P1 | P2 | P5 | P6 | Peak force | Impulse 0–30 ms |
+|---|---|---|---|---|---|---|
+| Measured speed | 0.72 | 0.87 | 0.78 | 1.12 | 12.6 kN | 201 N s |
+| Free fall, 55 kg | 0.53 | 0.50 | 0.59 | 0.69 | 8.3 kN | 145 N s |
+| Measured | 57.1 kPa | 30.6 kPa | 66.8 kPa | 35.6 kPa | 6.5 kN | 135 N s |
+
+The 3D flow removes most of the 2D excess away from the keel (P6 1.12 against 1.80) and a part
+of the force (12.6 against 16.6 kN). With the measured speed the computed impulse is 1.5 × the
+55 kg × change of speed, on both grids; the 82.5 kg drop gives 1.3 ×. Both match a falling mass
+about 25 kg above the stated one, the same for both drops, which points to a part of the rig
+falling with the wedge rather than to the flow. In free fall with the stated 55 kg the wedge
+slows too fast (1.66 against 1.86 m/s at 30 ms) and the pressures drop with it. The keel
+pressure still rises with the grid (0.62 → 0.72 at P1). Status **partial**: the rig mass, the
+late measured peaks at the outer sensors (40–60 ms, wetted earlier in the computation) and a
+finer grid are open. Details in the case README.
+
+### KCS in regular head waves (Tokyo 2015 Case 2.10)
+
+[`validation/kcs-waves/`](validation/kcs-waves/): the KCS towed in regular head waves, free in
+heave and pitch, against the FORCE Technology measurements of the workshop (model 2,
+Fr = 0.261, five waves with λ/Lpp from 0.65 to 1.95). `reference.csv` cites the first-harmonic
+heave and pitch and the mean C_T at λ/Lpp = 1.15; the measured harmonics of all conditions are
+in the workshop's workbook, which states no terms of use and is not in the repository.
+**Not validated yet**: the case runs on top of the calm-water
+KCS, which does not yet give a trusted C_T, and the wave tank above.
+
+## Finite-volume solver: moving meshes (WP-FV-08)
+
+PIMPLE runs on moving meshes in ALE form: the convective flux is the flow flux minus the mesh
+flux, and ∂/∂t uses the old cell volumes. The mesh flux is the volume each face sweeps
+(`fluidcraft_motion::swept_volume`), combined like the time scheme (BDF2:
+`(1.5 δV^{n+1} − 0.5 δV^n)/Δt`), so the space conservation law (GCL) holds to round-off for
+rigid and deforming meshes. Whole-domain rigid motion comes in through the motion contract
+(`Simple::apply(MeshUpdate::Rigid)`), a deforming mesh as `MeshUpdate::Deform` or
+`Simple::move_mesh(points)`. Walls with `FlowBc::MovingWall` move with the mesh. Tests:
+`fv/tests/moving.rs`.
+
+| Test | Result |
+|---|---|
+| Uniform flow on a distorted 16² mesh whose interior points wobble (boundary fixed), 15 steps, Euler | max \|u − U\| 1.9e-14 |
+| Same with BDF2 | 2.2e-14 |
+| Uniform flow, whole domain rotating and translating through `MeshUpdate::Rigid`, BDF2 | 6.0e-15; cell volumes unchanged to 1e-14 |
+| Piston: left wall moves at V, mesh squeezed, start from rest | outlet flux V·A to 1e-9 every step; cell velocity error decays to 1.2e-8 after 40 steps |
+
+Without the GCL-consistent mesh flux the uniform-flow tests fail at the size of the mesh
+velocity. The cell-velocity mode after the impulsive piston start decays by about 0.6 per
+step: the transient Rhie–Chow term carries the start from rest; the fluxes themselves are exact
+from the first step.
+
+**Moving mesh (whole-domain rigid motion) and fluid–body coupling**: the same 30° wedge, 60 × 60,
+computed in the earth frame with the whole mesh moving down at 1 m/s through the solver contract
+(`FreeSurfaceRun::with_whole_domain_motion`, `step_coupled` with a prescribed body, two outer
+iterations per step so every step is also redone once from its start). The averaged pressure peak
+is 6.49 against 6.41 in the wedge's frame (+1.3 %, at the same η = 0.34); the water volume error
+is 2e-15. Freely falling (25 kg/m for the half model, no gravity, entering at 1 m/s, 6-DOF body
+with Aitken coupling), the wedge slows to 0.81 m/s at t = 0.04 s; von Kármán's momentum estimate
+with Wagner's wetted width gives 0.77 m/s, and the two stay within 5.3 % after the first quarter of
+the run. That is a check of the coupling, not a validation; the drop test (VAL-08, partial) is the wedge
+drop on a moving mesh above.
+
+## Overset meshes (2D, lagged coupling)
+
+A body gets its own mesh, laid on top of a fixed background. FluidCraft cuts out the background
+cells the body mesh covers near the body, marks two layers of *interpolated* (fringe) cells at
+each hand-over and finds a solved *donor* cell for each on the other mesh. The overlap is
+chosen automatically (the smallest that gives every interpolated cell a solved donor, plus one
+layer) and reported with its rule. The solver holds interpolated and cut-out cells fixed during
+each linear solve and refreshes them after every outer iteration. Case files:
+[`validation/overset-2d/`](validation/overset-2d/), code: `overset/`.
+
+![Overset cell types around the DFG cylinder](results/overset_cell_types.png)
+
+*Left: the background channel; right: the cylinder's O-grid. Blue cells are solved, orange cells
+are interpolated from the other mesh, grey background cells are cut out. Made with
+`cargo run --release -p fluidcraft-overset --example overset_picture -- out.png out.vtu` (the VTU
+has the cell types for ParaView).*
+
+In Studio, `fluidcraft_api::overset_view::OversetView` (from `OversetSea::view()` for a
+lifeboat drop) draws the overset meshes in the mesh scene with the same colours: solved,
+interpolated, cut out (hidden like solid cells) and no donor (red), and the hover read-out
+names the mesh and the kind. The solvers' cell mask (`FieldSource::cell_mask`) follows the
+assembly too, so result views and colour scales skip cut-out cells. Tests:
+`api/src/overset_view.rs`, `overset/tests/vof.rs::cell_mask_shows_the_overset_kinds`.
+
+**Interpolation must be quadratic.** With an overlap of a fixed number of cells, the error made
+at the interpolated cells is amplified by about one over the overlap width, i.e. by 1/h. Linear
+interpolation (error h²) therefore made the Poisson solution only first order (orders 0.5 → 1.0
+in our first run); quadratic least squares over two rings of donor cells (error h³, measured
+order 2.9) gives second order, as Chesshire & Henshaw (1990) predict.
+
+| Test | Result |
+|---|---|
+| Poisson, manufactured solution, background 40² → 80² → 160² with a rotated patch | L2 error 1.04e-4 → 2.60e-5 → 6.5e-6, order **2.00** |
+| Poiseuille flow, 64 × 32 channel with a rotated patch in the middle | L2 velocity error 4.81e-4, single mesh 4.23e-4 |
+| Poisson in 3D, unit-cube background 16³ → 32³ with a cube patch rotated about a skew axis | L2 error 6.51e-4 → 1.63e-4, order **2.00** |
+| Hand-over mass imbalance, Poiseuille with patch (64 × 32) | 3.5e-5 of the throughflow (background), 4e-14 (patch) |
+| Volume integral without double counting (cylinder case) | 1.58038 vs 1.58037 for a round wall (the wall is a polygon); was 1.5811 with sampled coverage |
+| DFG 2D-1, Re = 20, h = 0.01, 96 cells around (9 884 cells), lagged | C_D 5.549 (−0.5 %), 546 iterations |
+| Same, implicit momentum coupling (default) | C_D 5.562 (−0.3 %), 563 iterations, 28 s |
+| DFG 2D-1, Re = 20, h = 0.005, 160 cells around (38 800 cells) | C_D **5.5645** (−0.27 %), C_L 0.0101 (−5 %), Δp 0.1172 (in range 0.1172–0.1176) |
+
+The cylinder's O-grid reaches out to r = D (one diameter from the centre) and its outer cells match the background
+size (ratio 1.6); the overlap check reports a ratio above 3 as a warning. C_L is a small
+difference of two large numbers and sensitive to the pressure interpolation at the hand-over;
+the benchmark gives 0.0104–0.0110. In this single-phase solver mass is not yet corrected
+across the hand-over: the solved cells are divergence free to 1e-12, but the net flux into the
+cut-out region is not forced to zero. The free-surface solver does that now (WP-FV-16, under
+"Moving overset body with a free surface"); the same group-potential step can go into the
+single-phase pressure correction.
+
+**Implicit coupling.** By default (`Coupling::Implicit`) the interpolated cells are extra rows
+`φ_r − Σ w φ_donor = 0` of the momentum systems, solved together with the flow cells by
+BiCGStab, so the hand-over has no lag. Poiseuille with a patch converges in 408 outer
+iterations instead of 778 (single mesh: 412). The pressure equation stays lagged: with implicit
+rows there, continuity drifted upwards on DFG 2D-1 while the pressure solves reported converged,
+so this needs the mass correction (FV-16) first. `Coupling::Lagged` is the fully lagged option.
+
+### Overset with a free surface (VOF)
+
+`TwoPhase::set_constraint` couples the free-surface solver to an overset assembly. The outer
+boundary of a body mesh is `FreeSurfaceBc::Overset`, with no flux through it. The water volume
+counts each point once, and the hydrostatic start iterates the hand-over between the meshes,
+so set the constraint before `set_water`. The free surface is handed over as a surface rather
+than as a field:
+
+- **α** is not interpolated: a quadratic, or even a bounded, interpolation smears the surface
+  over the stencil and puts mixture density into air cells next to it. Instead, the donors give
+  the local surface level l_s (cut donors give their own level; pure donors bracket it), and the
+  receptor is filled up to that level: α = (l_s − lo)/(hi − lo), where lo and hi are the cell's
+  lowest and highest points against gravity.
+- **Pressure**: neither p_rgh (it jumps at the surface) nor p (it has a kink there) is
+  interpolated as it is. Each cell is read as a hydrostatic column, with
+  p_rgh = p(l) + ρ_w g l − g lo (ρ_w − ρ_a)(1 − α) and l its own surface level. This is the
+  column form the VOF stream uses at its hydrostatic outlet. Every donor gives the pressure at
+  l_s through its own column; these values are interpolated, and the receptor's p_rgh follows
+  from its own column.
+
+Tests are in `overset/tests/vof.rs` (tank, patch of side 0.4 rotated by 0 or 0.4 rad):
+
+| Case | Result |
+|---|---|
+| Still water, patch fully under water | max \|u\| 1.1e-8 m/s, mass error 2e-12 |
+| Still water, patch in the air above it | max \|u\| 3e-10 m/s, mass error 4e-16 |
+| Surface through the patch, aligned cells, 24² and 48² | max \|u\| 1.8e-7 m/s (water 6.5e-10), mass error 5e-14 (level gravity) |
+| Surface through the patch rotated by 0.4 rad, 24² | **2.3e-7 m/s** (water 2e-9), mass error 8e-12 (level gravity); 1.43 m/s with the mixture term |
+
+On aligned cells, the first version (which interpolated α and p) gave 0.7–1.2 m/s on 24² and
+was unstable on 48². The rotated case is now as good as the VOF scheme is on its own: a single
+mesh cut obliquely by the surface has the same air currents. Those currents come from
+balanced-force VOF on oblique cells, not from the overset coupling.
+
+**On the level gravity term** (VOF's `Settings::level_gravity`, the default). Receptors whose
+stencil is cut, or holds both phases, follow one plane. α is the fraction of the cell below the
+plane that holds the water of donors and receptor (`init::group_level`, `cell_fraction_below`),
+and p_rgh = Σ w (p_d − Φ_d(l)) + Φ_r(l), where Φ is each cell's level potential. One-phase
+stencils interpolate. In the level gravity flux, held neighbours count as mirrors. Still water
+then stays still across the hand-over at any cell angle; the rotated case had 1.4 m/s before.
+One pitfall: when a stencil spans a surface lying on a cell face, so that no cell is cut,
+plain interpolation mixed the water and air p_rgh and gave 12 m/s. It must be treated as a
+two-phase stencil. The tests start from `set_calm_water`, an exact plane fill. A sampled fill
+(`set_water`) leaves 2e-3 m/s, because its cut cells are not quite plane-consistent.
+
+### Moving overset body (VAL-07 part 2)
+
+`MovingOverset::place(flow, k, placement)` moves a body mesh within a PIMPLE time step: the
+assembly is redone, the flow mesh moves with swept-volume fluxes (GCL), cells that the body
+uncovers are filled from their neighbours (in every time level), and the new interpolation
+takes over. Check: a cylinder oscillating in line in fluid at rest (KC = π, Re = 31), against
+the same flow on one body-fitted mesh moving as a whole (whole-domain motion, MOT-04). Case
+files: [`validation/overset-moving/`](validation/overset-moving/).
+
+| Mesh | Peak F_x, overset vs whole domain | RMS difference of the histories |
+|---|---|---|
+| 24 cells around, 16 steps per period (test) | −0.81 % | 2.9 % |
+| 48 cells around, 20 steps per period | **+0.08 %** | 0.63 % |
+
+The requirement (VAL-07) is a peak within 3 %. History:
+`results/overset_oscillating_cylinder.csv`.
+
+**Through the solver contract.** `FvSolver::new_overset(setup, region, mesh, overset_patches,
+assembly, motion)` runs the same thing as the run engine drives a solver: the body state given
+to `outer_iter` places the body mesh at the first outer iteration of each step, and the
+bodies' no-slip walls move with the mesh. Test `overset/tests/moving.rs::oscillating_cylinder_through_the_solver_contract`:
+the force history equals the direct run's (0.00 % peak, 0.00 % RMS). It is loosely coupled: a
+free body's pose is taken once per step, because the single-phase solver has no start-of-step
+snapshot to redo the step from (the free-surface run has one and redoes every outer iteration).
+
+**Moving overset body with a free surface.** `FreeSurfaceRun::with_overset_motion` lets the
+run engine move an overset body mesh in a VOF run (the `BodyMeshMotion` interface in fv, which
+`MovingOverset` implements): every outer iteration goes back to the start of the step, places
+the body mesh at the latest pose, redoes the assembly, moves the mesh, fills the uncovered
+cells and hands the new interpolation over. Three things were needed for this to stay stable:
+
+- Cells inside the solid (holes without donors) keep their values, and faces between two held
+  cells carry no flux. Before, they drifted on their own stale fluxes and reached 30 m/s.
+- After the mesh moves, the face fluxes are made divergence free again (`TwoPhase::correct_flux`,
+  a flux-only projection with φ = 0 in held cells). When a body starts or accelerates, its wall
+  fluxes jump to the new face speed while the fluid beside it still carries the old one. The α
+  transport then put α up to 1 + Δv Δt / h (1.4 at the start of the towed cylinder).
+- The surface level that fills α in interpolated cells is taken only from donors that show both
+  phases. A submerged cell at α = 0.999 would otherwise put a "surface" at its own top and empty
+  the cells above it.
+
+Tests in `overset/tests/vof.rs`, run through the solver interface as the run engine drives it:
+
+| Case | Result |
+|---|---|
+| Patch sliding through the surface at 0.2 m/s, 24², 2 outer iterations | max \|u\| 1.6e-5 m/s, mass error **1.4e-9** (was 1.6e-3) |
+| Cylinder (D = 0.1, body mesh to r = 0.2) under water at rest, 40² | max \|u\| 2.3e-3 m/s, mass error **6e-16** (was 1e-3) |
+| Same cylinder towed from rest at 0.3 m/s, 30 steps | max \|u\| 0.48 m/s (potential flow: 0.6), mass error **3e-16** (was −5.8e-3), surface correction 2.1e-4 of the volume |
+
+The mass numbers are after the mass conservation work (FV-16, below). The first version of the cylinder
+test (24² background, body mesh to r = 0.15) diverged. The preflight had already warned about
+it ("34 interpolated cells take their values from other interpolated cells", size ratio 6.1),
+so the test now asserts that its mesh passes the preflight without warnings.
+
+**Second-order time steps across a hand-over.** With BDF2 the α step moves the water with the
+flux extrapolated to the middle of the step, φⁿ + ω/2 (φⁿ − φⁿ⁻¹). `correct_flux` balances φⁿ
+on the cells solved now, but φⁿ⁻¹ was balanced on the cells solved one step earlier. When a
+moving body mesh handed cells over, φⁿ⁻¹ did not balance on the cells solved now, and the
+extrapolated flux carried water into them: the sliding patch stirred the water up to 3.9 m/s.
+Now φⁿ⁻¹ first goes through the same projection for the cells held now
+(`TwoPhase::project_flux`), and the patch is back at 1.6e-5 m/s. An Euler step after each
+hand-over, or no extrapolation after it, also stopped the currents but put the free-fall drop
+below over its 4 % RMS tolerance (4.31 % and 4.00 %). With the projection its numbers at 32
+around are unchanged.
+
+**Mass conservation across a moving hand-over (WP-FV-16).** Before, the towed cylinder lost
+0.6 % of its water in 30 steps and the sliding patch swung by ±2e-3. Two separate causes, found
+by splitting the water volume into the deep water, the water near the surface and the counted
+volume:
+
+- *The volume was measured wrongly.* Each point of the domain must count once, by the mesh that
+  solves it. The coverage of a solved cell under a body mesh came from 25 sample points along
+  the lines from its centre to its corners. Those lean to the centre, so the counted fluid
+  volume swung by ±6e-4 (cylinder) and ±1e-3 (patch with aligned edges) as the body moved by
+  fractions of a cell. Denser samples of the same kind did not help. Now the part of a solved
+  cell under solved cells of a higher mesh is computed exactly, by clipping the cell polyhedron
+  with those cells' face planes (`overset::clip`). The counted volume is exact to 1e-14 for
+  every position. Interpolated cells fill gaps that no solved cell covers, sampled evenly
+  through their volume. Test: `overset/tests/assembly.rs::covered_volume_stays_put_as_the_body_slides`.
+- *Water really drained into the hand-over.* The interpolated pressures do not make the net
+  flux from the background's solved cells into its cut-out region zero. In a tank that region
+  holds a fixed volume, so the difference left through the free surface and the surface sank:
+  1.2e-4 m³/s, growing, measured face by face. Now `TwoPhase::correct_flux`, before every α
+  step on overset meshes, gives each connected group of held cells one constant potential on
+  top of φ = 0. The constants are chosen so that every group's net flux, relative to the moving
+  faces, vanishes. This costs one Poisson solve per group (usually two).
+- *Whatever is left* (interpolated α where the surface crosses an overlap is not conservative)
+  goes back into the solved surface cells, in proportion to α(1 − α), at most 0.1 in α per
+  cell per pass (`conserve_water`). The amount is booked in `overset_volume_correction`, so the
+  mass monitor stays honest. In the towed cylinder that is 2.3e-4 of the volume over 30 steps.
+
+The 3D lifeboat smoke test also got faster (40 s instead of 52 s).
+
+**Overlap at the waterline.** With a free surface set, the automatic overlap now starts from
+2 × fringe layers + 4 layers, so there is room for 4 cells between the hand-overs at the
+waterline (`overset.surface_overlap`). Where the body mesh is too thin for that, the warning
+gives the extra distance in metres: *"Let the body mesh reach about 0.28 m further from the
+hull at the waterline (a larger hull zone margin) …"*. On the coarse smoke-test plan the gap
+went from 2.1 to 3.3 cells. The remaining gap is the 3.2 m hull zone, which is only 4 outer
+cells.
+
+**In the run engine.** When a sea's `body_mesh_motion` is `overset`, the run meshes the sea
+(`fv::sea_mesh::background`) and the hull zone (`hull_zone`) from the sea plan. The hull zone's
+outer sides become its hand-over (`overset/x-` …), and the two meshes are assembled with the
+waterline checks of the plan. The hull zone follows the free body through
+`free_surface_run_overset`. Assembly errors stop the run with their fix; warnings go into the
+run summary. Smoke test (`api/tests/overset_drop.rs`): an 8 m ellipsoid hull dropped from the
+lifeboat template on a coarse plan (hull cell 0.4 m, band cell 0.4 m, hull zone 3.2 m). That
+gives 148k cells (130k sea, 18k hull zone) in 3D. Meshing and assembly take 5 s, the calm-water
+start 22 s, and each step about 10 s (2–3 outer iterations). Three steps run with finite loads.
+This coarse plan is also where the preflight speaks up: only 3.3 cells lie between the
+hand-overs at the waterline (the size-ratio warning went with the mesher fix in PR #85). A first try with a
+1.6 m hull zone was stopped by `overset.orphans`.
+
+**Waterline checks.** Lifeboat practice is a fine body mesh with matching background cells in
+a band around the water surface that grows outwards. With `Settings::free_surface` set (calm
+level and band half-width), the overset check warns about two things, each with a place and a
+fix:
+- `overset.surface_size_ratio`: cell sizes at a hand-over in the band differ by more than a
+  factor 2. With the sea mesh plan (`FreeSurfaceBand::from_sea_mesh`), the limit is 1.1 × its
+  band cell / hull cell (L/80 against L/150), so the plan's own defaults pass;
+- `overset.surface_overlap`: the hand-overs of the two meshes are fewer than 4 body cells apart
+  in the band.
+
+Both are tested in `overset/tests/vof.rs::waterline_preflight`.
+
+**Motion preview.** Before a run, the bodies can be moved along their path with no flow and the
+assembly checked at every sample (`overset::preview::check_motion`). A cylinder moved towards
+the edge of the background is reported at the first sample where its mesh sticks out: *"At
+t = 1.2000 s: 18 cells at the outer edge of mesh "Cylinder" have no other mesh behind them …
+(near x = 2.016, y = 0.027)"*. The α mass monitor uses the same assembly: `Assembly::integrate`
+counts each point of the domain once (by the highest-priority mesh that solves it), and
+`Assembly::interface_flux` gives each mesh's net flux into its interpolated region.
+
+**Overlap check in plain language.** Every problem names the mesh, the number of cells, a point
+to look at and what to do, e.g. *"32 cells at the outer edge of mesh "Cylinder" have no other
+mesh behind them to take values from (near x = 2.34, y = 0.05). Make sure the body mesh lies
+completely inside the background mesh: enlarge the background, or move the body away from the
+domain boundary."* Rules: `overset.orphans` (error), `overset.overlap` (interpolated cells that
+depend on other interpolated cells), `overset.size_ratio`, `overset.no_overlap`,
+`overset.2d_plane`.
+
+### Free fall into water: overset against whole-domain motion
+
+This shows that a moving overset body mesh (MOT-06) gives the same physics as moving the whole
+mesh (MOT-04) when the body is free and enters water. A 2D cylinder (D = 0.1 m, half the
+density of water) starts at 1 m/s a fifth of its radius above calm water. It falls in under
+gravity, and its heave comes from the fluid force (6-DOF, `step_coupled`, implicit coupling). It
+is computed twice:
+
+- overset: a body ring to r = 0.2 over a fixed uniform box (half width 0.6) whose cells match
+  the ring's outer cells;
+- whole domain: one ring to r = 0.6 that moves with the body. It has the same wall cell and
+  10 % growth.
+
+Case files: [`validation/overset-vs-wdm-drop/`](validation/overset-vs-wdm-drop/). The force is
+compared from t = 5 ms on, because the start itself (body at V0, fluid at rest) gives each mesh
+its own spike in air.
+
+| Cells around | Peak force | RMS force difference / peak | Speed difference / V0 | Position difference / fall |
+|---|---|---|---|---|
+| 32 (test, overset 4576 cells, 26 s) | −0.45 % | 3.90 % | 2.17 % | 0.84 % |
+| 64 (overset 6673 cells, 90 s) | **+8.2 %** | **5.38 %** | 1.75 % | 0.60 % |
+
+The tolerances are a peak within 6 %, an RMS difference within 4 % of the peak, speed within
+2.5 % of V0 and position within 1 % of the fall. 32 around, the test, meets all four. 64 around
+misses the peak and the RMS difference: just after contact, at 10.5 ms, the overset force spikes
+to 176 N/m, where the whole-domain force peaks at 162 N/m. With first-order time steps (Euler)
+64 around gives +4.8 % and 2.46 %, as before the second-order steps (BDF2) became the default;
+why the overset run agrees less with BDF2 is not found yet. The impact force is noisy in both
+runs (VOF slamming), so its single peak is the weakest measure. The speed, the integral of the
+force, agrees within 2.2 % of V0 and the position within 0.9 % of the fall. The overset force
+rises 0.1–0.2 ms earlier at contact. The preflight warns at the waterline with 2.2 cells (32)
+and 2.8 cells (64) between the hand-overs, against 4 wanted. A finer background (0.7 and 0.5 of
+the ring cell) did not bring the runs closer. The hand-over correction puts back 1.1e-3 (32) and
+3.3e-5 (64) of the water. The 64-cell histories are in `results/overset_cylinder_drop.csv`.
+
+**What this found: a cell moving vertically through the surface.** The first cross-check had
+11 % in speed, and the hand-over correction put back 2.8 % of the water. A patch sinking
+through the surface in still water showed the cause: 34 m/s in the air beside it at
+0.2 m/s, and 4 m/s even at 2 mm/s. With gravity off, or with horizontal motion, it stayed still.
+p_rgh = p − ρ g·x carries each cell's mixture density. It is not constant on the hydrostatic
+line in a cut cell, so two values were stale when the hand-over read them before the next
+pressure solve:
+
+- *After a mesh move.* A cell kept its p_rgh, which moves its p by ρ_mix g Δh. The hydrostatic
+  change is ρ_side g Δh, where ρ_side is water below the cell's own level and air above it. Now
+  `TwoPhase::move_mesh` keeps each cell on the hydrostatic line through its own surface level
+  (−g∫ρ dh from the old to the new centre height), so pure cells keep p_rgh.
+- *After the α step.* A donor that the surface had just reached handed over the air p_rgh it
+  had under the new mixture density. Now the α step keeps p in the solved cells on overset
+  meshes before the hand-over.
+
+Also: the overset plane for α and p is fitted to the donors alone when they show the surface,
+so the receptor's own old α no longer holds its plane back. Overset patch faces now carry
+the mesh flux (nothing relative to the moving faces) rather than none.
+
+`overset/tests/vof.rs::patch_sinking_through_the_surface`, 24² tank, patch of side 0.4, 25
+steps:
+
+| Speed | Before | Now |
+|---|---|---|
+| 2 mm/s | 3.6 m/s, mass error −9e-3 | 1.4e-5 m/s (still water: 1.7e-5), mass error 2e-9 |
+| 0.2 m/s | 34 m/s, mass error 9e-3 | 3.5e-2 m/s, mass error 7e-10 |
+
+Spatial search (shared by overset, probes and the mesher): a BVH over cell boxes and an exact
+point-in-cell test that splits each cell into tetrahedra around its centre (watertight on warped
+faces). On one core, 216 000 distorted hexahedra: index 0.4 s, 2.9 µs per located point;
+1.3 M tetrahedra: 1.9 s, 6.6 µs per point; inside/outside of a closed surface 5–7 µs per point
+(`cargo run --release -p fluidcraft-mesh --example bench_search`).
+
+## Octree mesher, castellated stage (WP-MSH-03, MSH-07)
+
+`fluidcraft_mesh::octree` splits the domain into root cells of the base size and halves them per
+axis towards the sizes asked for at surfaces, in boxes and in the free-surface band, keeping
+`buffer_layers` cells of each size and 2:1 balance across faces; cells whose centre lies inside a
+body are removed. `fluidcraft_fv::sea_mesh` builds the lifeboat sea and hull-zone specs from the
+case's `SeaMesh` plan (growth 1.2 per layer → 4 cells before each doubling). Tests:
+`mesh/tests/octree.rs`, `fv/tests/octree.rs`.
+
+| Test | Result |
+|---|---|
+| Uniform box, refinement box, sphere cut out, 2D cylinder | closed cells (open ratio < 1e-6), positive volumes; domain sides covered exactly; sphere volume within 15 % at h = R/8 |
+| Free-surface band ±0.5 m, dz 0.125, dx 0.5 | every cell in the band has exactly that size; sizes only grow above it |
+| Poiseuille, 2D, two refinement levels with hanging nodes in the channel | L2 velocity error within 10 % of the uniform base grid's |
+| DFG 2D-1, Re = 20, castellated cylinder (no snapping), surface cells D/25, D/50, D/100 (7–10k cells) | C_D 5.534, **5.576** (−0.07 %), 5.593 |
+| Lifeboat sea from the plan (L = 8 m, H = 32 m, Draft): 144 × 115 m, with the entry sphere (r = L/2, cubic band cells) | 488 k cells in 8.6 s; hull zone 85 k cells in 1.3 s |
+| Sphere region inside the band | every cell within the sphere is a cube of the band cell size |
+
+The castellated drag needed one solver fix: `Simple::face_forces` used only the tangential part of
+the wall velocity difference. On a stair-stepped wall the normal part carries the shear of the
+real, tilted wall, and dropping it lost 25 % of the viscous drag (C_D 5.0). The force now uses
+the whole difference, as the momentum equation's wall flux does; on smooth walls nothing changes.
+
+### Snapping and the automated external-flow mesh (WP-MSH-04)
+
+`fluidcraft_mesh::snap` moves every point of a stepped wall to the nearest point of its surface,
+spreads the move over 3 point layers into the fluid, halves the move of any cell that turns
+invalid (a negative face-centre tetrahedron, or a face above 70° non-orthogonality), then wins
+back as much of it as stays valid by bisection. `fluidcraft_fv::auto_mesh` plans and meshes an
+external-flow case (base L/4, surface base/16, wake base/4, growth 1.2) and snaps it. Tests:
+`mesh/tests/snap.rs`, `fv/tests/octree.rs::dfg_2d1_snapped`, `api/tests/fv_run.rs`.
+
+| Test | Result |
+|---|---|
+| Sphere R = 0.5, wall cells R/8 | no invalid cells; every wall point within 6.4 % of a wall cell of the sphere (castellated: up to ~87 %); fluid volume error 0.0077 → 0.0042 m³ |
+| DFG 2D-1, wall cells D/16, castellated vs snapped | C_D 5.534 vs 5.536 (both −0.8 %): the step errors largely cancel in the cylinder's drag |
+| Sphere part through the commands (automated mesh, laminar run) | no bad cells; the run finishes with finite reports |
+
+Prism layers (`fluidcraft_mesh::layers`, WP-MSH-05) are extruded from the snapped wall along
+point normals: the wall points move out by the stack's thickness and the layers fill the gap,
+thinned in proportion where the stack would take more than half the wall cell. The mesh is
+accepted when every cell has a positive volume, is closed and every internal face is crossed
+forwards (non-orthogonality < 89°); the top prism inherits the snapped face's tilt, so the
+quality summary can show faces between 70° and 89° there.
+
+| Test | Result |
+|---|---|
+| Snapped sphere, 5 layers, first 1 mm to 1 µm, ratio 1.2 | 5 prisms per wall face, patch sizes unchanged, fluid volume unchanged to 1e-9, all valid |
+| DFG 2D-1, D/16 snapped + 4 layers (D/400, ratio 1.3) | C_D 5.516 (−1.1 %); the front and back gain two faces per prism |
+| Sphere part through the commands with 3 layers | prisms on every wall face; the run finishes |
+
+Not yet: sharp feature edges are not captured (a cube's edges round off by up to a wall cell's
+projection); layers do not yet collapse where the stack meets a domain side.
+
+### The default sphere end to end on the finite-volume solver
+
+`api/tests/sphere_fv.rs` meshes the Studio's default sphere (1 m) with the automated mesh
+(base size coarsened to 0.5 m for test time; snapped wall, automatic prism layers) and runs it
+steady. It runs before every merge and every Windows build:
+`cargo test --release -p fluidcraft-api --test sphere_fv -- --nocapture`.
+
+| Test | Result |
+|---|---|
+| Re 100, laminar, 250 iterations | C_D within 12 % of 1.087 (Johnson & Patel 1999); measured 1.152 on the full 0.34 M-cell default mesh, the domain's blockage gives about +3 % |
+| Re 6.7e5, k-ω SST (the default case), 60 iterations | bounded: \|u\| < 2.5 U, p within the stagnation range, C_D finite |
+| Re 1.1e6 (17.1 m/s), k-ω SST, 100 iterations | bounded past the limited start (iteration 60); with linear-upwind momentum it diverged on iteration 61 |
+
+Before 0.8.2 the default case diverged to C_D 1e77 within 20 iterations (laminar too). Three
+causes, all fixed: the non-orthogonal part of the diffusion flux was unbounded on the snapped
+wall cells (now limited to the orthogonal part, Jasak 1996, in the matrix and in the
+flux alike, on any mesh with a face more than 70° off orthogonal; better meshes keep the
+unlimited second-order schemes); the linear-upwind convection gradient was unlimited (now Barth–Jespersen 1989);
+steady momentum relaxed at 0.8 (now 0.6; the snapped mesh diverges at 0.7); and the uniform
+start put the whole mismatch around the body into the first pressure correction (p at 60 times
+the stagnation pressure on the coarse test mesh, which then diverged). Steady runs now start
+from potential flow: u − ∇φ with ∇²φ = ∇·u, tangent to the walls. Prism stacks are
+now smoothed along the wall so neighbouring points differ by at most 30 % in thickness.
+
+Before PR #120 the default case gave C_D 0.047 at Re 6.7e5, with the bubble behind the sphere
+closing 0.12 D downstream and the wall pressure there recovering to C_p +0.24. The cause was the
+Barth–Jespersen limit on the convection gradient, which acted on the whole mesh because the snapped
+wall cells had faces above 70°. The wall mesh now has none, so steady runs limit only their first
+60 iterations (`LIMITED_START`). Released after that, linear-upwind momentum diverged at Re 1.1e6
+(17.1 m/s, where the automated mesh moves the first cell to y⁺ 30): on the first unlimited
+iteration |u| rose from 1.5 U to 7 U in thinned prism cells on the front half, then tenfold per
+iteration, and a transient run on the test mesh diverged within five steps. In thin cells on a
+curved wall, the extrapolation along a cell's long side multiplies the gradient's error from the
+steep near-wall profile. Runs with a turbulence model therefore convect momentum with the per-face
+TVD scheme (limitedLinear, as k and ω), which keeps each face value between the upwind and the
+linearly interpolated one. It runs both cases, steady and transient, and on the backward-facing
+step it moves reattachment by 0.25 % (see that case's README). Limiting with Barth–Jespersen
+throughout also runs, but it closes the wake again: C_D 0.056 and base C_p +0.19 at Re 1.1e6.
+Laminar runs keep linear upwind.
+
+The drag on the default mesh (0.23 M cells), SST:
+
+| Re | Momentum | Iterations | C_D (friction) | Separation | Wall C_p behind 130° | Side force |
+|---|---|---|---|---|---|---|
+| 6.7e5 | linear upwind (before) | 225–500 | 0.155–0.166 (0.013) | 105–110° | −0.13 to −0.07 | grows to 0.10 |
+| 6.7e5 | TVD (now) | 300–400 | 0.165–0.178 (0.0175) | 115–120° | −0.14 to +0.01 | peaks at 0.04, 0.006 at 400 |
+| 1.1e6 | TVD (now) | 200–300 | 0.155–0.179, still rising (0.025) | 115° | −0.14 to −0.04 | 0.01–0.05 |
+
+The two schemes differ by 7 to 13 % in C_D and by a third in friction on this mesh (cells of D/16
+in the wake box), a measure of its discretisation error. Measured just above the drag crisis is C_D
+about 0.09 (Schlichting, as cited by Chang et al., AIAA 2011-3204), with separation at 114° at Re
+4.2e5 and 120° at 1.1e6 (Achenbach 1972). Part of the gap is the model: the RANS models here are
+fully turbulent from the stagnation point, while in the experiment the layer stays laminar over the
+front and is thin when it turns turbulent. At Re 1.14e6 the measured value is 0.120 (Achenbach
+1974), and fully turbulent simulations that resolve the wake give 0.10 to 0.14 (DES, Constantinescu
+& Squires 2004; LES, Kim & Choi 2001; PANS k-ε on 1.8 M cells, 0.138 to 0.141), all as quoted by
+Saroha, Sinha & Lakshmipathy (J. Appl. Fluid Mech. 11(5), 2018). The steady run there, 0.155 to
+0.179 and still rising, lies 10 to 30 % above them, and the first cell at y⁺ 30 accounts for about
+0.009 of that: it raises the friction to 0.025, against 0.0175 at Re 6.7e5 with y⁺ 1, where it
+should be a little lower. Wall functions put the first cell centre across most of the thin,
+accelerating layer on the front half. Open: a transition model for the drag crisis, the automated
+mesh's y⁺ 30 fallback at higher speeds, and a finer wake.
+
+## New physics models: cases set up, not run yet
+
+The physics models added in December 2026 (scale-resolving turbulence, non-Newtonian fluids,
+radiation, physics zones and the others below) were built first and are validated next. Each has
+its reference cases set up under `validation/` with the status *not validated yet*: the README
+names the reference and what to compare, `reference.csv` holds only values that are exact or
+copied from the source (the rest is still to be digitised), and the quick tier runs a smoke test
+of the model. This table is the list of runs still to do; a row that gives results has been run
+since.
+
+| Model | Case | Reference | Compare | Status |
+|---|---|---|---|---|
+| LES (subgrid models) | `fv-les-decaying-isotropic` | Comte-Bellot & Corrsin (1971), J. Fluid Mech. 48 | Decay of the energy spectrum | Not validated yet: needs a spectrum initialiser (periodic pairs exist) |
+| LES | `fv-les-channel-retau395` | Moser, Kim & Mansour (1999), Phys. Fluids 11 | Mean velocity and Reynolds stresses at Re_τ 395 | Not validated yet: to set up with periodic pairs and the flow drive |
+| LES | `fv-les-cylinder-re3900` | Parnaudeau et al. (2008), Phys. Fluids 20 | Recirculation length, wake profiles | Not validated yet |
+| DES (DDES) | `fv-ddes-backstep` | Driver & Seegmiller (1985), AIAA J. 23; NASA TMR | Reattachment length x_r/H 6.26 ± 0.10 | Not validated yet |
+| Non-Newtonian: power law | `fv-power-law-channel` | Exact plane Poiseuille profile of a power-law fluid | Velocity profile and pressure gradient, n = 0.5 and 1.5 | Not validated yet (smoke test within 1 % of exact) |
+| Non-Newtonian: Bingham | `fv-bingham-channel` | Exact Bingham plane Poiseuille flow with a plug | Plug width, velocity, pressure gradient | Not validated yet (smoke test within 1 % of exact) |
+| Non-Newtonian: power law | `fv-power-law-cavity` | Neofytou (2005), Adv. Eng. Softw. 36 | Centreline velocities of the lid-driven cavity | Not validated yet: reference to be digitised |
+| Non-Newtonian: shear thinning | `fv-shear-thinning-expansion` | Neofytou & Drikakis (2003), J. Non-Newtonian Fluid Mech. 111 | Flow through a sudden expansion | Not validated yet: reference to be digitised, geometry to build |
+| Radiation (discrete ordinates, P-1) | `fv-radiation-slab` | Exact grey slab 1 − 2E₃(τ); Heaslet & Warming (1965), Int. J. Heat Mass Transfer 8 | Wall heat flux against optical thickness | Not validated yet (S8 within 2 % of exact on 40 cells; radiative equilibrium to be digitised) |
+| Radiation (P-1, S4, S8) | `fv-radiation-cube` | Fiveland (1984), J. Heat Transfer 106; Kim & Huh (2000), Int. J. Heat Mass Transfer 43 | Wall heat flux of a cube of hot gas | Not validated yet: reference to be digitised |
+| Radiation with natural convection | `fv-radiation-cavity` | Wang, Xin & Le Quéré (2006), C. R. Mécanique 334, Table 1 | Hot-wall convective, radiative and total Nusselt numbers | Not validated yet |
+| Periodic pair with a held flow | `fv-periodic-poiseuille` | Exact plane Poiseuille flow, Δp/L = 12 μ U / H² | Bulk velocity and pressure gradient along the period | Not validated yet (the quick tier runs the driven channel) |
+| Mesh interface (non-matching faces) | `fv-interface-mms` | Manufactured solution (Roache 2002, J. Fluids Eng. 124) | Error and its order across the interface | Not validated yet |
+| Sliding mesh | `fv-sliding-couette` | Exact circular Couette flow (Landau & Lifshitz 1987, sec. 18; Batchelor 1967) | Velocity profile and torque with the inner cells turning | Not validated yet (quick runs pass) |
+| Periodic hill, Re_H = 10 595 (LES, RANS) | `fv-periodic-hill` | Breuer, Peller, Rapp & Manhart (2009), Computers & Fluids 38; ERCOFTAC UFR 3-30 | Separation and reattachment, skin friction, velocity and Reynolds-stress profiles | Not validated yet: hill to be meshed, reference to be typed in |
+| Porous zone (Darcy–Forchheimer) | `fv-porous-channel` | Exact plug flow, Δp = (μ/K u + ½ ρ C2 u²) L | Pressure drop and velocity through the zone | Not validated yet (the quick tier runs the channel) |
+| Porous zone from Ergun | `fv-packed-bed-ergun` | Ergun (1952), Chem. Eng. Prog. 48 | Pressure drop through a packed bed against speed | Not validated yet |
+| Net panel (screen model) | `fv-net-panel-angle` | Patursson et al. (2010), Ocean Eng. 37; Patursson (2008), PhD thesis, UNH | Drag and lift against the angle of attack | Not validated yet: reference to be digitised |
+| Net cage wake | `fv-net-cage-wake` | Patursson (2008), PhD thesis, UNH (candidate) | Speed inside and behind a cage | Not validated yet: reference to be chosen |
+| Porous plate | `fv-porous-plate` | Steiros & Hultmark (2018), J. Fluid Mech. 853, R3 | Drag coefficient against the plate's resistance | Not validated yet |
+| Rotating zone and turning walls | `fv-mrf-solid-body` | Exact solid-body rotation, u = Ω × r | Velocity in a closed drum | Not validated yet (2.5 % with walls turning on their own, 0.23 % with the zone) |
+| Rotating zone and turning walls | `fv-couette-rotating` | Exact circular Couette flow and torque | Velocity profile and torque, rotating wall and rotating frame | Not validated yet (within 3 % and 2 % on 32 × 8 cells) |
+| Turning walls | `fv-rotating-disk-enclosed` | Daily & Nece (1960), J. Basic Eng. 82 | Moment coefficient against Reynolds number and gap | Not validated yet: only the regime-I limit typed in |
+| Rotating zone (frozen rotor, sliding mesh) | `fv-stirred-tank-rushton` | Wu & Patterson (1989), Chem. Eng. Sci. 44 | Impeller stream velocities and power number | Not validated yet: set-up skeleton, data to be typed in |
+| Rotating zone (frozen rotor, sliding mesh) | `fv-centrifugal-pump` | Ubaldi, Zunino, Barigozzi & Cattanei (1996), J. Turbomach. 118 (ERCOFTAC) | Impeller outlet flow, head | Not validated yet: set-up skeleton, data to be typed in |
+| Conjugate heat transfer | `fv-cht-composite-wall` | Exact 1D conduction through a composite wall, Incropera & DeWitt (2007) §3.1.2 | Interface temperatures and heat flux | Not validated yet |
+| Conjugate heat transfer | `fv-cht-lumped-cooling` | Exact lumped-capacitance cooling, Incropera & DeWitt (2007) §5.1–5.2 | Solid temperature against time | Not validated yet |
+| Conjugate heat transfer | `fv-cht-heated-cylinder` | Exact conduction inside a heated cylinder; Churchill & Bernstein (1977) outside | Centre and surface temperature, Nusselt number | Not validated yet |
+| Conjugate heat transfer | `fv-cht-luikov-plate` | Luikov (1974), Int. J. Heat Mass Transfer 17(2) 257–265 | Interface temperature along a heated plate in laminar flow | Not validated yet |
+| Fluid–structure interaction | `fsi-turek-hron-fsi1` | Turek & Hron (2006), FSI benchmark (code-to-code) | Steady tip displacement of the flag, drag and lift | Not validated yet |
+| Fluid–structure interaction | `fsi-turek-hron-fsi2` | Turek & Hron (2006), FSI benchmark (code-to-code) | Flapping amplitude and frequency at density ratio 10 | Not validated yet: needs a nonlinear structure (external solver) |
+| Fluid–structure interaction | `fsi-turek-hron-fsi3` | Turek & Hron (2006), FSI benchmark (code-to-code) | Flapping amplitude and frequency at density ratio 1 (implicit coupling) | Not validated yet: needs a nonlinear structure (external solver) |
+| Fluid–structure interaction | `fsi-wall-ramm-cantilever` | Wall & Ramm (1998), cantilever behind a square cylinder (code-to-code) | Tip displacement amplitude and frequency | Not validated yet: data to be digitised |
+| Fluid–structure interaction | `fsi-khalak-williamson-viv` | Khalak & Williamson (1997), J. Fluids Struct. 11 | Amplitude and frequency against reduced velocity | Not validated yet: data to be digitised |
+| Lagrangian particles | `particles-stokes-settling` | Exact Stokes settling (Stokes 1851) | Settling speed and distance against time | Not validated yet (unit test passes) |
+| Lagrangian particles | `particles-relaxation` | Exact relaxation to a uniform stream | Particle velocity and position against time | Not validated yet (unit test passes) |
+| Lagrangian particles | `particles-bend-deposition` | Pui, Romay-Novas & Liu (1987), Aerosol Sci. Technol. 7(3) | Deposition efficiency in a 90° bend against Stokes number | Not validated yet |
+| Lagrangian particles | `particles-grid-dispersion` | Snyder & Lumley (1971), J. Fluid Mech. 48(1) | Particle dispersion in decaying grid turbulence | Not validated yet |
+| Lagrangian particles | `particles-channel-two-way` | Kulick, Fessler & Eaton (1994), J. Fluid Mech. 277 | Particle and gas velocity profiles in a vertical channel, two-way coupling | Not validated yet |
+| Far-field noise | `acoustics-monopole-dipole` | Exact monopole and dipole fields (code verification; Curle 1955) | Far-field pressure through a permeable FW-H surface | Not validated yet (exact test passes) |
+| Far-field noise | `acoustics-rotating-sources` | Exact rotating monopole and dipole (Dowling & Ffowcs Williams 1983) | Pressure signals through fixed and turning FW-H surfaces | Not validated yet (exact test passes) |
+| Far-field noise | `acoustics-cylinder-revell` | Revell, Prydz & Hays (1977), Lockheed Report 28074 (NASA NAS1-14403) | Far-field spectrum and level of a cylinder at Re 89 000, M 0.2 | Not validated yet: data to be digitised |
+| Far-field noise | `acoustics-tandem-cylinders` | Lockard et al. (2007), AIAA 2007-3450 (NASA BART/QFF, BANC-I) | Far-field spectra of tandem cylinders | Not validated yet: data to be digitised |
+| Propeller disk | `fv-disk-channel` | Exact momentum balance (Rankine 1865, Froude 1889; Glauert 1947) | Pressure jump T/A and thrust of a disk filling a slip channel | Not validated yet (exact test passes) |
+| Propeller disk | `fv-disk-momentum-theory` | Momentum theory (Rankine 1865, Froude 1889, Glauert 1926; Burton et al. 2011) | Slipstream speed, pressure jump and induced speed of accelerating and braking disks | Not validated yet |
+| Propeller disk | `fv-disk-wake-lignarolo` | Lignarolo et al. (2016), stereo-PIV of a porous actuator disc | Wake deficit and spreading over the first 2.2 diameters | Not validated yet: data to be digitised |
+| Propeller disk | `kcs-self-propulsion-body-force` | Tokyo 2015 Workshop case 2.5 (Hino et al. 2021), KP505 curve (Çınar et al. 2025) | Self-propulsion rotation rate, KT, KQ, sinkage and trim of KCS | Not validated yet (free-surface runs now take the propeller disk) |
+| Cavitation | `vof-cavitation-head-form` | Rouse & McNown (1948), Iowa Studies in Engineering Bulletin 32 | Surface pressure coefficient and cavity length on a hemispherical head form at several σ | Not validated yet: data to be digitised |
+| Cavitation | `vof-cavitation-naca66` | Shen & Dimotakis (1989), 22nd ATTC | Suction-side pressure coefficient on a NACA 66(MOD) foil at α = 4°, σ = 0.84–1.0 | Not validated yet: data to be digitised |
+| Cavitation | `vof-cavitation-twist11` | Foeth (2008), PhD thesis TU Delft; SMP'11 workshop case 1 | Cavity shape, shedding frequency and lift of the Delft Twist-11 foil | Not validated yet: data to be digitised |
+| More fluids | `vof-three-layer-column` | Exact hydrostatics (Batchelor 1967, sec. 1.4) | Pressure at the interfaces and the bottom of water, oil and air at rest | Not validated yet (exact test passes) |
+| More fluids | `vof-three-phase-dam-break` | Furuya et al. (2014), WIT Trans. Eng. Sci. 83 | Front positions of silicone oil and salt water released together under air | Not validated yet: data to be digitised |
+| Gas mixtures | `fv-species-binary-diffusion` | Exact (Bird, Stewart & Lightfoot 2002, §17.7, §19.1) | Helium–air interdiffusion in a closed tube | Not validated yet (exact test passes) |
+| Gas mixtures | `fv-species-stefan-tube` | Exact (Bird, Stewart & Lightfoot 2002, §18.2) | Evaporation flux and profile through a stagnant gas | Not validated yet |
+| Gas mixtures | `fv-species-helium-plume` | O'Hern et al. (2005), J. Fluid Mech. 544 | Puffing frequency, velocity and helium concentration of a 1 m helium plume | Not validated yet: profiles to be digitised |
+| Gas mixtures | `fv-species-thorney-island` | McQuaid & Roebuck (1985), EUR 10029 EN (Thorney Island trial 8) | Heavy-gas cloud concentrations downwind of an instantaneous release | Not validated yet: data to be digitised |
+| Blade-element disk | `fv-blade-ntnu-bt1` | Krogstad & Eriksen (2013), Renewable Energy 50 (NTNU Blind test 1) | Power and thrust coefficients against tip speed ratio | Not validated yet: data to be digitised, polars to type in |
+| Blade-element disk | `fv-blade-nrel-5mw` | Jonkman, Butterfield, Musial & Scott (2009), NREL/TP-500-38060 (code-to-code) | Power, thrust and spanwise loads of the NREL 5-MW rotor | Not validated yet: polars to type in |
+| Actuator line | `fv-line-ntnu-bt1` | Krogstad & Eriksen (2013), Renewable Energy 50 (NTNU Blind test 1) | Power and thrust coefficients, wake deficit | Not validated yet: data to be digitised, polars to type in |
+| Solidification and melting | `fv-stefan-melting` | Exact (Neumann's solution of the Stefan problem; Carslaw & Jaeger 1959, §11.2) | Melt front against time at Ste = 0.1 | Not validated yet (exact test passes: front within 0.12 %) |
+| Solidification and melting | `fv-gallium-melting-gau-viskanta` | Gau & Viskanta (1986), J. Heat Transfer 108 | Melt front positions in a side-heated gallium cavity | Not validated yet: fronts to be digitised |
+| Solidification and melting | `fv-tin-melting-bertrand` | Bertrand et al. (1999), Int. J. Therm. Sci. 38, case 2; Alexiades, Hannoun & Mai (2003) | Melt front and liquid fraction of tin in a side-heated cavity | Not validated yet: curves to be digitised |
+| Wall roughness | `fv-rough-channel` | Nikuradse (1933), VDI-Forschungsheft 361; Colebrook (1939) | Fully rough log law above the wall and the friction factor | Not validated yet (law values recorded) |
+| Wall roughness | `fv-rough-flat-plate` | Mills & Hang (1983), J. Fluids Eng. 105(3) | Skin friction of a fully rough plate against x/k_s | Not validated yet: correlation coefficients to transcribe |
+| Wall roughness | `fv-abl-homogeneity` | Richards & Hoxey (1993), J. Wind Eng. Ind. Aerodyn. 46–47 (analytic) | The wind profile over rough ground kept from inlet to outlet | Not validated yet (profile values recorded) |
+| Wall roughness | `kcs-hull-roughness` | ITTC 7.5-02-03-01.4 roughness allowance; Schultz (2007), Biofouling 23(5) | Full-scale KCS friction with a painted hull against the ITTC allowance | Not validated yet: full-scale set-up to fix |
+| Curvature correction | `fv-rotating-channel` | Kristoffersen & Andersson (1993), J. Fluid Mech. 256 (DNS); Johnston, Halleen & Lezius (1972) | Asymmetric profile and wall friction of a spanwise-rotating channel | Not validated yet: data to be digitised; needs a rotating-frame channel |
+| Curvature correction | `fv-u-bend` | Monson, Seegmiller & McConnaughey (1990), AIAA 90-1484 | Wall pressure, skin friction and separation behind a 180° bend | Not validated yet: data to be digitised |
+| Fire source | `fv-fire-mccaffrey-plume` | McCaffrey (1979), NBSIR 79-1910 | Centreline temperature and velocity of a buoyant fire plume | Not validated yet: correlation values recorded, measured points to be digitised |
+| Fire source | `fv-fire-heskestad-flame-height` | Heskestad (1983), Fire Safety J. 5 | Mean flame height against heat release rate and burner size | Not validated yet (correlation values recorded) |
+| Fire source | `fv-fire-steckler-doorway` | Steckler, Quintiere & Rinkinen (1982), NBSIR 82-2520 | Doorway velocity and temperature profiles, neutral plane | Not validated yet: data to be digitised |
+| Fire source | `fv-fire-vtt-hall` | Hostikka, Kokkala & Vaari (2001), VTT Research Notes 2104 | Smoke filling of a 27 × 13 × 19 m hall | Not validated yet: data to be digitised |
+| Particle erosion | `erosion-elbow-sand` | Mazumder, Shirazi & McLaury (2008), J. Pressure Vessel Technol. 130; Chen, McLaury & Shirazi (2004) | Erosion rate and its location in a 90° elbow with sand | Not validated yet: data to be digitised |
+| Droplet evaporation | `droplet-evaporation-single` | d² law (exact); wet-bulb temperature (Stull 2011, J. Appl. Meteor. Climatol. 50) | Diameter squared against time and the droplet's temperature | Not validated yet (exact test passes: d² slope within 0.8 %) |
+| Droplet breakup | `droplet-breakup-regimes` | Pilch & Erdman (1987), Int. J. Multiphase Flow 13; Hsiang & Faeth (1992) | Breakup regimes and times against the Weber number | Not validated yet: values to be entered |
+| Ventilation (age of air) | `fv-ventilation-tracer-decay` | Exact (piston flow and full mixing; Sandberg 1981, Etheridge & Sandberg 1996) | Age of air and the nominal time constant in a duct | Not validated yet (exact test passes: τn 3.99990 s against 4 s) |
+| Ventilation | `fv-ventilation-annex20` | Nielsen (1990), IEA Annex 20; Restivo (1979) | Velocity profiles in a mechanically ventilated room | Not validated yet: data to be digitised |
+| Ventilation and comfort | `fv-ventilation-displacement-office` | Yuan, Chen, Glicksman, Hu & Yang (1999), ASHRAE Transactions 105(1) | Temperature, velocity and contaminant profiles in a displacement-ventilated office | Not validated yet: data to be digitised |
+| Mixing plane | `fv-mixing-plane-annulus` | Exact (Denton 1992, ASME J. Turbomach. 114) | Swirling flow passed unchanged, every band's mass kept, mixing loss | Not validated yet (exact tests pass: band mass to 1e-13) |
+| Mixing plane | `fv-utrc-turbine-stage` | Dring, Joslyn & Blair (1987), NASA CR-179469 (UTRC rotating rig) | Midspan pressure coefficients of a 1½-stage turbine | Not validated yet: data to be transcribed |
+| Mixture (drift-flux) | `fv-mixture-batch-settling` | Exact: Kynch (1952) with Richardson & Zaki (1954) hindered settling | Height of the suspension's top against time, solids conserved, bed at the packing limit | Not validated yet (fast test: 0.07333 m against 0.07336 m) |
+| Mixture (drift-flux) | `fv-mixture-bubble-plume` | Milgram (1983), J. Fluid Mech. 133 | Centreline water velocity and gas fraction of round bubble plumes | Not validated yet: data to be digitised |
+| Mixture (drift-flux) | `fv-mixture-bubble-column` | Deen, Solberg & Hjertager (2001), Chem. Eng. Sci. 56 | Time-averaged velocity and gas fraction profiles in a square bubble column | Not validated yet: data to be digitised |
+| Mixture (drift-flux) | `fv-mixture-slurry-pipe` | Kaushal et al. (2005), Int. J. Multiphase Flow 31 | Concentration profile and pressure drop of a glass-bead slurry in a horizontal pipe | Not validated yet: data to be digitised |
+| Surface tension | `vof-laplace-droplet` | Exact: the Young–Laplace jump σ/R (2D) | Pressure jump across a drop at rest, spurious currents | Not validated yet (fast test: 3.94 Pa against 4 Pa) |
+| Surface tension | `vof-rising-bubble-hysing` | Hysing et al. (2009), Int. J. Numer. Meth. Fluids 60 (test cases 1 and 2) | Rise velocity, centre of mass and circularity of a rising bubble | Not validated yet: benchmark tables to be transcribed |
+| Surface tension and contact angle | `vof-capillary-rise` | Exact: Jurin's law, h = 2σ cos θ/(ρ g w) between plates | Height of the meniscus between two wetted plates | Not validated yet |
+| Surface tension | `vof-oscillating-droplet` | Exact: Lamb (1932) and Rayleigh (1879) frequencies | Period of a drop's shape oscillation in 2D and 3D | Not validated yet |
+| Mooring lines | `mooring-static-catenary` | Exact: the elastic catenary with seabed contact (Irvine 1981; Faltinsen 1990; Jonkman 2007 for friction) | Horizontal and vertical fairlead force, tension, length on the seabed, anchor tension | Not validated yet (fast test: errors at most 6.3e-12) |
+| Mooring lines | `mooring-oc4-deepcwind-free-decay` | Robertson et al. (2014), NREL/TP-5000-60601; Coulling et al. (2013) | Free-decay periods and damping of the OC4 DeepCwind semi-submersible in surge, heave and pitch | Not validated yet: periods to be digitised (fast test: surge period 87.04 s against 87.09 s on the lines alone) |
+| Standard k-ε | `fv-flat-plate-ske` | NASA TMR 2D zero-pressure-gradient flat plate (SST and SA C_f at x = 0.97), White (2006) | Skin friction at x = 0.97 | Not validated yet (fast test: +3.9 % with wall functions, +3.4 % all y+) |
+| RNG k-ε | `fv-flat-plate-rng` | NASA TMR 2D zero-pressure-gradient flat plate, White (2006) | Skin friction at x = 0.97 | Not validated yet (fast test: +0.5 % with wall functions, −0.2 % all y+) |
+| SST-SAS | `fv-sas-square-cylinder` | Lyn et al. (1995), J. Fluid Mech. 304 | Strouhal number and wake profiles behind a square cylinder at Re 22 000 | Not validated yet: profiles to be typed in, the case to be built |
+| QCR | `fv-qcr-square-duct` | DNS: Gavrilakis (1992), Huser & Biringen (1993), Pinelli et al. (2010) | Secondary flow in a square duct | Not validated yet: DNS values to be typed in (fast test: corner vortices of 2.7 % of the bulk velocity) |
+| Heat in free-surface runs | `vof-heat-stratified-conduction` | Exact: series thermal resistance of a water layer under air (Incropera et al. 2007, §3.1.2) | Heat flux through the layers, temperature at the surface | Not validated yet (fast test: the series resistance) |
+| Evaporation (Lee model) | `vof-stefan-evaporation` | Exact: the one-dimensional Stefan problem of a vapour layer on a superheated wall (Alexiades & Solomon 1993; Welch & Wilson 2000) | Vapour layer thickness against time, wall heat flux | Not validated yet (fast test: 4.6 % of the growth on 20 cells, 1.9 % on 40) |
+| Evaporation (Lee model) | `vof-sucking-interface` | Welch & Wilson (2000), J. Comput. Phys. 160; exact similarity solution | Interface position against time for water and steam at 5 K superheat | Not validated yet: their values to be digitised |
+| Condensation (Lee model) | `vof-film-condensation` | Exact: Nusselt's film condensation on a vertical plate (Nusselt 1916; Rohsenow 1956) | Film thickness δ(x), local Nusselt number, condensate flow | Not validated yet: no run set up beyond the case |
+| Evaporation (Lee model) | `vof-bubble-growth-superheated` | Scriven (1959), exact; Florschuetz, Henry & Rashid Khan (1969); Dergarabedian (1953) | Bubble radius against time in superheated water at 2 K and 5 K | Not validated yet: measurements to be digitised |
+| DEM (colliding spheres) | `dem-chung-ooi-benchmarks` | Chung & Ooi (2011), Granular Matter 13: benchmark tests of DEM contact models | Tests 1–2 exact (Hertz contact duration, largest overlap and force); tests 3–8 (restitution, oblique and spinning impacts) to copy from the paper | **Partial**: tests 1–2 within 0.01 % of Hertz for four materials; restitution and gross-sliding impacts within 0.1 % of exact values (unit tests, not the paper's inputs); tests 3–8 as the paper sets them not run |
+| DEM (colliding spheres) | `dem-angle-of-repose` | Zhou, Xu, Yu & Zulli (2002), Powder Technol. 125 | Angle of repose against sliding and rolling friction, sphere size and container thickness | Not validated yet: data to be digitised (fast test: a heap forms, no angle compared) |
+| DEM (colliding spheres) | `dem-hopper-discharge` | Beverloo, Leniger & van de Velde (1961), Chem. Eng. Sci. 15 | Discharge rate against orifice diameter (C, k of Beverloo's law) | **Partial**: 3D silo of 55 125 spheres, fitted C = 0.591 and k = 1.83 inside the literature's 0.55–0.65 and 1–2; rates 7–19 % below C = 0.58, k = 1.4 (planned 10 % met by one orifice of four) |
+| DEM with flow (two-way) | `dem-fluidised-bed` | Ergun (1952); Wen & Yu (1966); Richardson & Zaki (1954) | Minimum fluidisation velocity, bed expansion, momentum balance of the bed | Not validated: minimum fluidisation 15.8 mm/s, 3.0 times Ergun's and 4.5 times Wen & Yu's (mostly because the drag carries the whole buoyant weight: the flow has no volume fraction); fluidised pressure drop 0.985–0.997 of the buoyant weight per area (within the 5 % planned); momentum conserved to 0.2 % |
+| EARSM k-ω | `fv-flat-plate-earsm` | NASA TMR 2-D zero-pressure-gradient flat plate; Rumsey, Smith & Huang (AIAA 2010-4742) | C_f at x = 0.97 against TMR's SST and SA values; the model's exact log-layer −a₁₂ = 0.2953 | Not validated yet (fast test: −0.9 % against TMR's SST at y⁺ 40) |
+| Reynolds stress (SSG/LRR-ω) | `fv-flat-plate-rsm` | NASA TMR flat plate, SSG/LRR-RSM-w2012 results | C_f at x = 0.97, velocity profile | Not validated yet: TMR's SSG/LRR plate results to be typed in (fast test: −6.5 % against TMR's SST on a small mesh) |
+| EARSM k-ω | `fv-earsm-square-duct` | Gavrilakis (1992); Huser & Biringen (1993); Pinelli et al. (2010) | Secondary flow in a square duct: corner vortices, their strength against the bulk velocity | Not validated yet (fast test: 1.7 % of the bulk velocity, mirror-symmetric) |
+| Reynolds stress (SSG/LRR-ω) | `fv-rsm-square-duct` | Gavrilakis (1992); Huser & Biringen (1993); Pinelli et al. (2010) | Secondary flow in a square duct | Not validated yet (fast test: 2.6 % of the bulk velocity) |
+| Reynolds stress (SSG/LRR-ω) | `fv-rsm-naca0012` | NASA TMR 2-D NACA 0012 (M 0.15, Re 6 million): CFL3D, FUN3D and TAU results for this model | C_L and C_D at the TMR angles of attack on the 897×257 grid | Not validated yet: TMR values in reference.csv; case to be run on the TMR grid |
+| Broadband noise sources | `acoustics-proudman-isotropic` | Exact: Proudman (1952) acoustic power of isotropic turbulence | Acoustic power per volume and its level in dB | Not validated yet (fast test: hand calculation) |
+| Broadband noise sources | `acoustics-broadband-jet` | Brown & Bridges (2006), NASA/TM-2006-214234 (SHJAR, set points 3 and 7) | Where the jet's noise sources sit and how they scale with the jet speed | Not validated yet: data to be digitised |
+| Broadband noise sources | `acoustics-curle-plate` | Farabee & Casarella (1991), Phys. Fluids A 3 | Wall pressure fluctuations and surface acoustic power of a flat-plate boundary layer | Not validated yet: skeleton; FluidCraft's own closure of the surface power |
+| Solar load | `solar-position-noaa` | Exact: NREL SPA (Reda & Andreas 2004) and Meeus (1998) example 25.a | Solar zenith and azimuth, declination | Not validated yet (fast test: within 0.01°) |
+| Solar load | `solar-flat-roof-flux` | Exact with given irradiance; ASHRAE Handbook – Fundamentals (2021), ch. 14, Atlanta in July | Absorbed solar flux on a flat roof | Not validated yet (fast test: 927.6 against 928.5 ± 3.1 W/m²) |
+| Solar load | `solar-heated-room` | Candidate: IEA EBC Annex 58 twin houses (Strachan et al. 2016) | Air and surface temperatures of a sunlit room | Not validated yet: skeleton, measurement still to be chosen |
+| Reacting flow | `fv-adiabatic-flame-methane` | Exact: NIST-JANAF tables (Chase 1998), 2327.2 K for complete burning | Adiabatic flame temperature of stoichiometric methane–air | Not validated yet (fast test: hot premixed cell) |
+| Reacting flow | `fv-psr-one-step` | Exact: stirred-reactor balances (Turns 2012, §6.4) with Westbrook & Dryer (1981) | Steady temperature and composition of a perfectly stirred reactor | Not validated yet (fast test: 2233.5 against 2233.3 K) |
+| Reacting flow | `fv-premixed-flame-speed-methane` | Vagelopoulos & Egolfopoulos (1998), Proc. Combust. Inst. 27 | Laminar burning velocity of methane–air against the equivalence ratio | Not validated yet: data to be digitised; one-step chemistry runs 3–4× too slow today |
+| Reacting flow | `fv-sandia-flame-d` | Barlow & Frank (1998), Proc. Combust. Inst. 27; TNF workshop archive | Mixture fraction, temperature and major species on the axis and radially | Not validated yet: data to be transcribed |
+| Reacting flow | `fv-fire-sandia-methane-pool` | Tieszen et al. (2002), Combust. Flame 129; MaCFP (Brown et al. 2018) | Mean and rms velocities above a 1 m methane pool fire | Not validated yet: MaCFP data to be fetched |
+| Liquid film | `film-falling-nusselt` | Exact: Nusselt (1916) | Thickness, mean velocity and surface velocity of a film falling down an inclined plate | Not validated yet (fast test: through the case contract) |
+| Liquid film | `film-shear-driven` | Exact: the Couette lubrication film, h = √(2μq/τ) | Thickness and velocities of a film driven by the gas's shear | Not validated yet (fast test: gas shear drives the film) |
+| Liquid film | `film-spray-impingement-plate` | Mundo, Sommerfeld & Tropea (1995), Int. J. Multiphase Flow 21 | Splash onset, the deposited share and the secondary droplets of droplets hitting a plate | Not validated yet: data to be digitised |
+| Liquid film | `film-edge-separation` | Friedrich et al. (2008), J. Fluids Eng. 130 | Share of a shear-driven film that separates at a sharp edge | Not validated yet: data to be digitised; the film has no separation model yet |
+| Free-surface rotating zones | `vof-rotating-tank-paraboloid` | Exact: the solid-body paraboloid h = h₀ + ω²r²/(2g) | Surface heights across a closed tank turning as a solid body | Not validated yet (fast tests: frozen rotor worst ring 1.4 % of the rise, sliding mesh 2.5 %) |
+| Free-surface rotating zones | `vof-stirred-tank-vortex` | Rieger, Ditl & Novák (1979); Nagata (1975); set-up after Glover & Fitzpatrick (2007) | Depth of the central vortex of an unbaffled stirred tank | Not validated yet: data to be transcribed |
+| Free-surface rotating zones | `vof-kcs-self-propulsion-sliding` | Hino et al. (eds., 2021), Tokyo 2015 workshop (case number to be checked) | KCS self-propulsion with a sliding-mesh KP505 propeller in calm water | Not validated yet: skeleton, data to be digitised |
+| γ-Re_θ transition | `fv-t3a-gamma-retheta` | ERCOFTAC T3A (Roach & Brierley 1992) | Start and end of transition against the cited values; skin friction against flat-plate laws | Not validated yet (fast test: onset Re_x −0.7 %, end +7.4 %) |
+| γ-Re_θ transition | `fv-t3b-gamma-retheta` | ERCOFTAC T3B (Roach & Brierley 1992) | Start and end of transition against the cited values; skin friction against flat-plate laws | Not validated yet (fast test: transition ahead of T3A) |
+| γ-Re_θ transition | `fv-nlf0416-gamma-retheta` | Somers (1981), NASA TP-1861; 1st AIAA Transition Modeling and Prediction Workshop, case 2 | Lift, drag and transition places on the NLF(1)-0416 airfoil | Not validated yet: skeleton, no airfoil grid yet, data to be digitised |
+| Elliptic-blending k-ε | `fv-channel-ebke` | Moser, Kim & Mansour (1999), Re_τ 395 and 590; Dean (1978) | Skin friction and the log-law constant; DNS profiles | Not validated yet (fast test: C_f +0.9 % and +2.4 % against Dean); profiles to be digitised |
+| Elliptic-blending k-ε | `fv-flat-plate-ebke` | NASA TMR zero-pressure-gradient plate (Rumsey et al. 2010); White | Skin friction at x = 0.97 against TMR's SST and SA | Not validated yet (fast test: +19.5 % against SST, a known gap) |
+| Eulerian multiphase | `eulerian-terminal-slip` | Exact for the drag law (Tomiyama et al. 1998) | Slip velocity of a uniform bubble swarm, net flux, hydrostatic balance | Not validated yet (fast test: slip 0.24896 m/s to 1e-13) |
+| Eulerian multiphase | `eulerian-bubble-column-deen` | Deen, Solberg & Hjertager (2001), Chem. Eng. Sci. 56 | PIV mean gas and liquid velocities and liquid rms in a square bubble column | Not validated yet: data to be digitised |
+| Eulerian multiphase | `eulerian-subsea-bubble-plume` | Milgram (1983), J. Fluid Mech. 133 | Centreline water velocity and plume width against height above a subsea gas release | Not validated yet: data to be digitised; gas expansion with depth not modelled yet |
+| Eulerian multiphase | `eulerian-bubbly-pipe-flow` | Wang, Lee, Jones & Lahey (1987), Int. J. Multiphase Flow 13 | Radial void fraction (wall peak) and liquid velocity in bubbly pipe upflow | Not validated yet: data to be digitised |
+| Liquid film heat | `film-heated-wall` | Exact: conduction through the film in series with the gas (Incropera et al. 2007, ch. 3) | Film temperature, surface temperature and heat flux of a still film on a heated wall | Not validated yet (fast test: the exact steady solution) |
+| Liquid film heat | `film-evaporation-plate` | Chilton & Colburn (1934); laminar flat-plate Sherwood number (Incropera et al. 2007, ch. 7) | Evaporation rate of a water film into dry air, mass and heat budgets | Not validated yet (fast test: the Chilton–Colburn rate to 1e-7) |
+| Film icing | `film-icing-messinger` | Messinger (1953) by hand; Myers (2001), AIAA J. 39 | Freezing fraction and surface temperature; the time and ice thickness at which rime turns to glaze | Not validated yet (fast test: n = 0.2753 to 1e-9 and the rime temperature) |
+| Film icing | `film-icing-cylinder` | Makkonen (1984), J. Climate Appl. Meteor. 23; ISO 12494:2017 | Ice mass per length on a cylinder in an icing wind against time | Not validated yet: data to be digitised |
+| Film icing | `film-sea-spray-icing-vessel` | Kulyakhtin & Tsarau (2014), Cold Reg. Sci. Technol. 104–105; Zakrzewski (1987) | Ice thickness and mass on a vessel's deck and superstructure from sea spray | Not validated yet: data to be digitised |
+| Material properties | `props-air-transport` | Lemmon & Jacobsen (2004), Int. J. Thermophys. 25, Table V | Viscosity and thermal conductivity of air against the paper's check values | Not validated yet (fast test: within 2e-5 of Table V) |
+| Material properties | `props-water-viscosity` | IAPWS R12-08 (2008), Table 4 | Viscosity of liquid water and steam at the release's 11 check points | Not validated yet (fast test: within 1e-6 μPa·s) |
+| Material properties | `fv-heated-pipe-variable-properties` | Sieder & Tate (1936), Ind. Eng. Chem. 28; Kays, Crawford & Weigand (2005) | Mean Nusselt number and friction factor of heated laminar flow with μ(T) | Not validated yet: the pipe is to be set up (fast test: the friction ratio follows (μ_w/μ_b)^0.58) |

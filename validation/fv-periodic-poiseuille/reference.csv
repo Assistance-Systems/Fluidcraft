@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# Fully developed laminar flow between parallel plates a distance H apart at bulk velocity U_b:
+# u(y) = 6 U_b (y/H)(1 - y/H), v = 0, -dp/dx = 12 mu U_b / H^2, wall shear stress H/2 (-dp/dx).
+periodic_poiseuille,pressure_gradient,0.12,,,"Exact: -dp/dx / rho = 12 nu U_b / H^2 for nu = 0.01 m^2/s, U_b = 1 m/s, H = 1 m (White (2006), Viscous Fluid Flow, 3rd ed., McGraw-Hill, sec. 3-3)"
+periodic_poiseuille,u_profile,0,,,"Exact: largest error of u against 6 U_b (y/H)(1 - y/H), exact value 0 (White 2006, sec. 3-3)"
+periodic_case,pressure_drop,96,,,"Exact: -dp/dx = 12 mu U_b / H^2 = 96 Pa/m for rho = 800 kg/m^3, nu = 0.01 m^2/s, U_b = 1 m/s, H = 1 m (White 2006, sec. 3-3)"
+periodic_case,wall_shear_stress,48,,,"Exact: tau_w = (H/2)(-dp/dx) = 48 Pa, the force balance of a length of channel (White 2006, sec. 3-3)"

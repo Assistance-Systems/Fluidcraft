@@ -1,0 +1,24 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-cht-lumped-cooling"
+title = "Transient lumped cooling of a small solid (Bi << 1, exact exponential)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS-CHT"
+tests = "Transient conduction in a solid with convection to surroundings: a block at Bi = 2e-4 cools as exp(-t/tau), through the case and the solver's time stepping"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "cht"
+filter = "a_small_block_cools_at_the_lumped_rate"
+
+[setup]
+geometry = "block 0.05 m x 0.06 m x 0.04 m (V/A = 8.108 mm), 7 x 2 x 3 cells"
+solid = "rho c_p = 2e6 J/(m³·K), k = 400 W/(m·K); every surface cooled by h = 10 W/(m²·K) to 300 K; 400 K at the start"
+numbers = "Bi = h (V/A) / k = 2.0e-4, tau = rho c_p V / (h A) = 1621.6 s"
+numerics = "second-order backward time stepping (BDF2), dt = tau / 50, 50 steps"

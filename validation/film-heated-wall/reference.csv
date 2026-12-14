@@ -1,0 +1,9 @@
+case,metric,value,lo,hi,source
+# Exact values for the quick run's set-up (T_w = 330 K, T_g = 290 K, h_g = 25 W/(m2 K), film
+# 1 mm thick, k = 0.6 W/(m K)): conduction through the film in series with convection to the
+# gas, q = (T_w - T_g) / (h/k + 1/h_g) (Incropera, DeWitt, Bergman & Lavine 2007, Fundamentals
+# of Heat and Mass Transfer, 6th ed., ch. 3, the plane wall with thermal resistances in series).
+# The quick run asserts its own checks (fv/tests/film_heat.rs); the harness reads no [[check]].
+series_1mm,heat_flux_W_m2,960.0,,,"exact: 40 K / (1e-3/0.6 + 1/25) m2 K/W"
+series_1mm,film_temperature_K,329.2,,,"exact: T_w - q h / (2 k), the film's middle"
+series_1mm,surface_temperature_K,328.4,,,"exact: T_g + q / h_g"

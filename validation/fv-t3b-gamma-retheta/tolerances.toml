@@ -1,0 +1,12 @@
+# Runs as `cargo test --profile fast -p fluidcraft-fv --test gamma_re_theta t3b`. The test
+# asserts these itself against reference.csv. "Turbulent from" is the first Re_x where C_f
+# reaches 90 % of the turbulent law 0.0592 Re_x^(-1/5); the measured value, found the same way, is
+# cited in reference.csv (Re_x 1.245e5). Measured on the smoke mesh (24 columns along the plate, 24
+# rows, 400 iterations): turbulent from 1.025e5 vs 1.245e5 (-18 %, limit 35 %), ahead of T3A's
+# measured start 1.348e5.
+# The limit is wide on purpose: the model's onset at 6 % (Re_θc near 95) lies close to the
+# leading edge, and on coarse meshes the run settles on one of two branches (see README.md).
+[smoke]
+turbulent_from_rel = 0.35
+leading_edge_cf_below_turbulent = 0.85   # C_f at the first station past Re_x 2e4, as a fraction of the turbulent law
+cf_turbulent_rel = 0.10                  # after 1.3 x the measured end, within 10 % of the turbulent law

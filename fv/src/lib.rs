@@ -1,0 +1,278 @@
+//! Finite-volume building blocks for FluidCraft's pressure-based solver.
+//!
+//! * [`FvMesh`]  – a [`PolyMesh`] plus the interpolation weights and distances every operator needs
+//! * [`constraint`] – cells set from outside the equation (overset fringe and hole cells)
+//! * [`field`]   – cell fields with per-patch boundary conditions
+//! * [`grad`]    – cell gradients (least squares and Green–Gauss)
+//! * [`matrix`]  – sparse matrices stored face by face (LDU), the natural layout for FV
+//! * [`ops`]     – implicit Laplacian and convection operators with deferred corrections
+//! * [`solve`]   – Gauss–Seidel, PCG with DIC or AMG and BiCGStab with DILU, in double or mixed precision
+//! * [`amg`]     – aggregation algebraic multigrid, the preconditioner of [`solve::pcg`] for big pressure systems
+//! * [`simple`]  – steady incompressible flow with SIMPLEC
+//! * [`scalar`]  – temperature, passive scalars and species, with Boussinesq buoyancy
+//! * [`sources`] – forces on the flow inside cells: physics zones (porous media, propeller
+//!   disks, rotating frames)
+//! * [`turbulence`] – RANS models, LES subgrid models and detached-eddy simulation
+//! * [`stats`]   – time statistics of transient runs (mean, RMS, resolved Reynolds stresses)
+//! * [`sem`]     – synthetic inflow turbulence for LES and DES (synthetic eddy method)
+//! * [`viscosity`] – non-Newtonian viscosity that follows the shear rate (power law, Carreau, Bingham, …)
+//! * [`radiation`] – thermal radiation coupled to the temperature: P-1, discrete ordinates,
+//!   surface-to-surface
+//! * [`porous`]  – porous media (Darcy–Forchheimer) and nets (screen models) as momentum sources
+//! * [`mrf`]     – rotating frames (frozen rotor) and rotating walls, with rotor torque and power
+//! * [`cht`]     – conjugate heat transfer: conduction in solids coupled to the fluid's energy
+//! * [`actuator_disk`] – propeller disks (body-force propellers) and fans as momentum sources
+//! * [`density`] – variable density at low Mach number (ideal-gas mixtures, liquids) for SIMPLEC
+//! * [`species`] – gas mixtures, release zones and the density model of a case's physics
+//! * [`combustion`] – reactions in the gas mixture: rates (finite rate, eddy dissipation),
+//!   species and heat sources with the mixture's own specific heat, ignition zones
+//! * [`blade_element`] – propeller disks whose thrust and torque come from their blade sections
+//! * [`actuator_line`] – rotors as lines of blade-element forces that turn every time step
+//! * [`phase_change`] – solidification and melting (enthalpy–porosity): latent heat and the
+//!   Carman–Kozeny sink of the mushy zone
+//! * [`mixture`] – the mixture (drift-flux) model: a dispersed phase of bubbles, sediment,
+//!   droplets or dust with an algebraic slip velocity, on variable density
+//! * [`eulerian`] – Eulerian multiphase, the two-fluid model: a dispersed phase of bubbles,
+//!   drops or particles with its own velocity and volume fraction, drag coupled by partial
+//!   elimination, a volume-fraction-weighted pressure equation
+//! * [`vof`]     – free-surface flow: phase-fraction transport (volume of fluid)
+//! * [`compressible`] – density-based compressible flow (Euler) for transonic and supersonic flow
+//! * [`periodic`] – periodic pairs and non-conformal interfaces from the case, and the flow
+//!   driver that holds the bulk velocity of a periodic flow
+//! * [`interface`] – sliding meshes: a rotating zone turned each step and glued again to the
+//!   stator through a non-conformal interface
+//! * [`mixing`] – mixing planes: steady rotor–stator interfaces that pass each side's flow to
+//!   the other averaged around the circumference, band by band
+//! * [`film`] – liquid films on walls (thin-film model): a finite-area surface mesh of the walls'
+//!   faces, fed at its edges and by spray droplets, pushed by gravity and the gas's shear
+//!
+//! Everything is second-order accurate on arbitrary polyhedral meshes; the tests check this with
+//! manufactured solutions on hexahedral, tetrahedral and polyhedral meshes, straight and distorted.
+
+pub mod actuator_disk;
+pub mod actuator_line;
+pub mod amg;
+pub mod auto_mesh;
+pub mod blade_element;
+pub mod broadband;
+pub mod solar;
+pub mod cht;
+pub mod combustion;
+pub mod compressible;
+pub mod constraint;
+pub mod density;
+pub mod eulerian;
+pub mod field;
+pub mod film;
+pub mod fire;
+pub mod grad;
+pub mod interface;
+pub mod matrix;
+pub mod mixing;
+pub mod mixture;
+pub mod mrf;
+pub mod ops;
+pub mod par;
+pub mod radiation;
+pub mod periodic;
+pub mod phase_change;
+pub mod porous;
+pub mod properties;
+pub mod scalar;
+pub mod scale_resolving;
+pub mod sea_mesh;
+pub mod sem;
+pub mod simple;
+pub mod solver;
+pub mod solve;
+pub mod sources;
+pub mod surface_size;
+pub mod species;
+pub mod stats;
+pub mod turbulence;
+pub mod cores;
+pub mod ventilation;
+pub mod viscosity;
+pub mod vof;
+
+pub use constraint::CellConstraint;
+pub use field::{Bc, ScalarField};
+pub use fluidcraft_mesh::{PatchKind, PolyMesh, V3};
+pub use matrix::LduMatrix;
+
+use fluidcraft_mesh::geom::{dot, sub};
+
+/// A mesh prepared for finite-volume operators.
+pub struct FvMesh {
+    pub mesh: PolyMesh,
+    /// Linear interpolation weight of the owner value on each internal face:
+    /// φ_f = w φ_P + (1 − w) φ_N.
+    pub weight: Vec<f64>,
+    /// Owner centre to neighbour centre (internal faces) or to the face centre (boundary faces).
+    pub delta: Vec<V3>,
+    /// Patch index of each boundary face (indexed by `f − n_internal_faces`).
+    pub face_patch: Vec<usize>,
+    /// Cells with a face more than [`ops::LIMIT_ABOVE_DEG`] off orthogonal (snapped wall cells
+    /// and the prisms over them).
+    pub rough: Vec<bool>,
+    /// Whether any cell is rough. The non-orthogonal correction and the convection gradient
+    /// are then limited everywhere (limiting only around the rough cells let the default
+    /// sphere diverge); a better mesh keeps the unlimited second-order schemes.
+    pub poor: bool,
+}
+
+fn rough_cells(mesh: &PolyMesh, delta: &[V3]) -> Vec<bool> {
+    let (sf, own, nb) = (mesh.face_areas(), mesh.owner(), mesh.neighbour());
+    let ni = mesh.n_internal_faces();
+    let mut rough = vec![false; mesh.n_cells()];
+    for f in 0..mesh.n_faces() {
+        // a wall face under a thin cell (a prism layer) is tilted off the line to the cell
+        // centre by any change of the layer's thickness across it, yet the centre still lies
+        // over the face, and the correction extrapolates no further than across the face
+        // itself; only a centre that lies off to the side of a boundary face counts
+        if f >= ni && over_face(sf[f], delta[f]) {
+            continue;
+        }
+        if ops::strongly_non_orthogonal(sf[f], delta[f]) {
+            rough[own[f]] = true;
+            if f < ni {
+                rough[nb[f]] = true;
+            }
+        }
+    }
+    rough
+}
+
+/// Whether the line from a cell centre down to the plane of its boundary face (area vector `s`,
+/// face centre minus cell centre `d`) lands within half the face's size of the face centre.
+fn over_face(s: V3, d: V3) -> bool {
+    let ss = dot(s, s);
+    let ds = dot(d, s);
+    if ss <= 0.0 || ds <= 0.0 {
+        return false;
+    }
+    // the part of d along the face, squared, against (½√|S|)² = |S|/4
+    let tangential = dot(d, d) - ds * ds / ss;
+    tangential <= 0.25 * ss.sqrt()
+}
+
+impl FvMesh {
+    pub fn new(mesh: PolyMesh) -> FvMesh {
+        let (weight, delta) = geometry(&mesh);
+        let ni = mesh.n_internal_faces();
+        let mut face_patch = vec![0; mesh.n_faces() - ni];
+        for (k, p) in mesh.patches().iter().enumerate() {
+            for f in p.faces() {
+                face_patch[f - ni] = k;
+            }
+        }
+        let rough = rough_cells(&mesh, &delta);
+        let poor = rough.iter().any(|&r| r);
+        FvMesh { mesh, weight, delta, face_patch, rough, poor }
+    }
+
+    /// Move the points (same topology) and recompute the geometry. For a moving mesh in a flow
+    /// solve use [`simple::Simple::move_mesh`], which also books the swept volumes.
+    pub fn set_points(&mut self, points: Vec<V3>) {
+        self.mesh.set_points(points);
+        let (weight, delta) = geometry(&self.mesh);
+        self.weight = weight;
+        self.rough = rough_cells(&self.mesh, &delta);
+        self.poor = self.rough.iter().any(|&r| r);
+        self.delta = delta;
+    }
+
+    pub fn n_cells(&self) -> usize {
+        self.mesh.n_cells()
+    }
+    pub fn n_internal(&self) -> usize {
+        self.mesh.n_internal_faces()
+    }
+    /// Patch kind of a boundary face.
+    pub fn boundary_kind(&self, f: usize) -> PatchKind {
+        self.mesh.patches()[self.face_patch[f - self.n_internal()]].kind
+    }
+
+    /// The transform of internal face `f` when it turns vectors (a rotational periodic face;
+    /// see [`periodic`]): vectors of one cell must be turned before they are compared with the
+    /// other's.
+    #[inline]
+    pub fn rotation(&self, f: usize) -> Option<&fluidcraft_mesh::coupled::Rigid> {
+        self.mesh.coupled().and_then(|c| c.rotation_of(f))
+    }
+
+    /// A vector of the neighbour cell of internal face `f`, in its owner's frame.
+    #[inline]
+    pub fn from_neighbour(&self, f: usize, v: V3) -> V3 {
+        match self.rotation(f) {
+            Some(t) => t.rotate_back(v),
+            None => v,
+        }
+    }
+
+    /// A vector of the owner cell of internal face `f`, in its neighbour's frame.
+    #[inline]
+    pub fn from_owner(&self, f: usize, v: V3) -> V3 {
+        match self.rotation(f) {
+            Some(t) => t.rotate(v),
+            None => v,
+        }
+    }
+
+    /// From the centre of cell `c` (the owner or the neighbour of internal face `f`) to the
+    /// other cell's centre, in `c`'s frame: [`FvMesh::delta`] from the owner, its opposite
+    /// (turned across a rotational period) from the neighbour.
+    #[inline]
+    pub fn delta_from(&self, f: usize, c: usize) -> V3 {
+        let d = self.delta[f];
+        if self.mesh.owner()[f] == c {
+            return d;
+        }
+        let d = self.from_owner(f, d);
+        [-d[0], -d[1], -d[2]]
+    }
+
+    /// Area vector of internal face `f` as cell `c` (owner or neighbour) sees it, pointing from
+    /// the owner to the neighbour (as [`PolyMesh::face_areas`]); it differs from the face's own
+    /// only for the neighbour of a coupled face.
+    #[inline]
+    pub fn area_seen_by(&self, f: usize, c: usize) -> V3 {
+        if self.mesh.owner()[f] != c {
+            if let Some(cf) = self.mesh.coupled_face(f) {
+                return cf.area;
+            }
+        }
+        self.mesh.face_areas()[f]
+    }
+}
+
+/// Face interpolation weights and centre-to-centre vectors.
+fn geometry(mesh: &PolyMesh) -> (Vec<f64>, Vec<V3>) {
+    let ni = mesh.n_internal_faces();
+    let (cc, fc, sf) = (mesh.cell_centres(), mesh.face_centres(), mesh.face_areas());
+    let (own, nb) = (mesh.owner(), mesh.neighbour());
+    let mut weight = Vec::with_capacity(ni);
+    let mut delta = Vec::with_capacity(mesh.n_faces());
+    for f in 0..mesh.n_faces() {
+        if f < ni {
+            if let Some(cf) = mesh.coupled_face(f) {
+                // a periodic or interface face: the neighbour is measured from the face as it
+                // sees it, and brought into the owner's frame across the period
+                let dp = dot(sf[f], sub(fc[f], cc[own[f]])).abs();
+                let an = fluidcraft_mesh::geom::norm(cf.area).max(1e-300);
+                let dn = (dot(cf.area, sub(cc[nb[f]], cf.centre)) / an).abs() * fluidcraft_mesh::geom::norm(sf[f]);
+                weight.push(if dp + dn > 0.0 { dn / (dp + dn) } else { 0.5 });
+                delta.push(sub(mesh.neighbour_centre(f), cc[own[f]]));
+                continue;
+            }
+            // Distances measured along the face normal, as is usual for unstructured FV.
+            let dp = dot(sf[f], sub(fc[f], cc[own[f]])).abs();
+            let dn = dot(sf[f], sub(cc[nb[f]], fc[f])).abs();
+            weight.push(if dp + dn > 0.0 { dn / (dp + dn) } else { 0.5 });
+            delta.push(sub(cc[nb[f]], cc[own[f]]));
+        } else {
+            delta.push(sub(fc[f], cc[own[f]]));
+        }
+    }
+    (weight, delta)
+}

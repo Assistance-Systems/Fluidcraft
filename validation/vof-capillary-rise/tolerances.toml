@@ -1,0 +1,14 @@
+# The cargo-test runner: fv/tests/vof_surface_tension.rs asserts these itself
+# (a_meniscus_climbs_a_wetted_wall_in_a_case: a slot 2 mm wide and 4 mm high, 20 x 40 cells,
+# water to 2 mm under air, walls at 30 degrees, 4 ms):
+#   the automatic time step at or below the capillary limit of the 0.1 mm cells (3.305e-5 s);
+#   the meniscus between 0.3 and 1.2 mm deep between the wall column and the centre column
+#   (the static arc of radius d / (2 cos theta) is 0.50 mm deep there);
+#   no water more than 0.5 mm above the wall's height and no air below the centre's height
+#   less 0.2 mm (no film creeping along the walls);
+#   the water's volume kept to 1e-9;
+#   the curvature either side of the centre's surface between -1500 and -400 1/m (the arc's
+#   is -866 1/m).
+# No [[check]] entries: the case has no run of the plates in a reservoir yet (status
+# not-validated). Target, our own choice, to assert once it runs: the mean rise within 5 % of
+# Jurin's height on 20 cells across the gap.

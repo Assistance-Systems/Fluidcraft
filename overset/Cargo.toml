@@ -1,0 +1,18 @@
+[package]
+name = "fluidcraft-overset"
+description = "Overset (chimera) meshes for the FluidCraft finite-volume solver: composite meshes, hole cutting, fringe cells, donor search and interpolation, overlap checks in plain language"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fluidcraft-mesh = { path = "../mesh" }
+fluidcraft-fv = { path = "../fv" }
+fluidcraft-case = { path = "../case" }
+rayon = "1.12.0"
+
+[dev-dependencies]
+png = "0.18.1"
+serde_json = "1"
+fluidcraft-motion = { path = "../motion" }

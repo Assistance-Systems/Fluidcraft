@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The default sphere on the finite-volume solver, end to end: the automated mesh (octree,
+//! snapped wall, prism layers) and a steady run. Run before every merge and every Windows
+//! build: `cargo test --release -p fluidcraft-api --test sphere_fv -- --nocapture`.
+//!
+//! * Re 100, laminar: the drag coefficient within 12 % of the literature's 1.09 (the domain's
+//!   blockage and the coarse test mesh account for about 6 %).
+//! * Re 6.7e5, k-ω SST (the Studio's default sphere): the run stays bounded. It diverged to
+//!   C_D 1e77 within 20 iterations before the non-orthogonal correction and the convection
+//!   gradient were limited and steady momentum relaxed to 0.6; on this coarser mesh it still
+//!   diverged in the first iterations until steady runs started from potential flow.
+//! * Re 1.1e6 (17.1 m/s), k-ω SST, past the limited start: the run stays bounded. With
+//!   linear-upwind momentum it diverged on its first unlimited iteration.
+
+use fluidcraft::case::{MeshKind, PolySource};
+use fluidcraft_api::{execute, Session};
+use fluidcraft_case::solver::Solver;
+use serde_json::json;
+
+/// The default sphere case at `speed`, its automated mesh coarsened to `base_size`.
+fn sphere(speed: f64, model: &str, base_size: f64) -> (fluidcraft_fv::solver::FvSolver, usize) {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-sphere-fv-{}-{model}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let stl = dir.join("ball.stl");
+    fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 4)).unwrap();
+    let mut s = Session::default();
+    execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
+    execute(&mut s, "case.set", json!({"speed": speed, "out": dir.join("out")})).unwrap();
+    execute(
+        &mut s,
+        "solver.set",
+        json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": model}}),
+    )
+    .unwrap();
+    execute(
+        &mut s,
+        "physics.set",
+        json!({"name": "Fluid", "time": "steady", "turbulence": model}),
+    )
+    .unwrap();
+    let name = s.case.solver.mesh.clone();
+    for m in s.case.meshes.0.iter_mut().filter(|m| m.name == name) {
+        if let MeshKind::Polyhedral {
+            source: PolySource::Automated { base_size: b, .. },
+        } = &mut m.kind
+        {
+            *b = base_size;
+        }
+    }
+    let (_, auto) = fluidcraft_api::fv::automated_mesh(&s.case).unwrap();
+    println!("{} cells: {:?}\n{:?}", auto.mesh.n_cells(), auto.quality, auto.layers);
+    assert!(
+        auto.layers.prism_cells > 0,
+        "the wall has prism layers: {:?}",
+        auto.layers
+    );
+    let n = auto.mesh.n_cells();
+    let mut case = s.case.clone();
+    case.sync_setup();
+    let region = case.setup.regions.get(0).unwrap().name.clone();
+    (
+        fluidcraft_fv::solver::FvSolver::new(&case.setup, &region, auto.mesh).unwrap(),
+        n,
+    )
+}
+
+fn drag(solver: &fluidcraft_fv::solver::FvSolver, speed: f64) -> f64 {
+    let f = solver.flow.force(&["Part/surface"]);
+    2.0 * f[0] / (speed * speed * std::f64::consts::PI * 0.25)
+}
+
+#[test]
+fn a_sphere_at_re_100_has_the_right_drag() {
+    // Re = U d / ν = 100 in air (ν = 1.5e-5)
+    let speed = 1.5e-3;
+    let (mut solver, _) = sphere(speed, "laminar", 0.5);
+    let mut history = Vec::new();
+    for _ in 0..250 {
+        solver.begin_step(1.0).unwrap();
+        solver.outer_iter(&[]).unwrap();
+        solver.end_step().unwrap();
+        history.push(drag(&solver, speed));
+    }
+    let cd = *history.last().unwrap();
+    let change = (cd - history[history.len() - 26]).abs() / cd;
+    println!("Re 100: C_D {cd:.4} (literature 1.087), change over the last 25 iterations {change:.1e}");
+    assert!(change < 2e-3, "converged: {history:?}");
+    assert!((cd - 1.087).abs() < 0.12 * 1.087, "C_D {cd}");
+}
+
+#[test]
+fn the_default_sphere_stays_bounded_with_sst() {
+    let speed = 10.0;
+    let (mut solver, _) = sphere(speed, "k_omega_sst", 0.5);
+    for i in 0..60 {
+        solver.begin_step(1.0).unwrap();
+        solver.outer_iter(&[]).unwrap_or_else(|e| panic!("iteration {i}: {e}"));
+        solver.end_step().unwrap();
+        let cd = drag(&solver, speed);
+        let umax = (0..solver.flow.u[0].cells.len())
+            .map(|c| (0..3).map(|k| solver.flow.u[k].cells[c].powi(2)).sum::<f64>().sqrt())
+            .fold(0.0f64, f64::max);
+        let (pmin, pmax) = solver
+            .flow
+            .p
+            .cells
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+        println!("{i:3} C_D {cd:.4} |u|max {umax:.2} p {pmin:.1}..{pmax:.1}");
+        assert!(cd.is_finite() && umax.is_finite(), "iteration {i}: C_D {cd}");
+        // the first iterations still overshoot near the thin wall cells (|u| up to ~11 U)
+        if i < 10 {
+            assert!(umax < 20.0 * speed, "iteration {i}: |u| max {umax}");
+            continue;
+        }
+        assert!(cd.abs() < 2.0, "iteration {i}: C_D {cd}");
+        // potential flow peaks at 1.5 U on the sphere; the stagnation pressure is ½ U²
+        assert!(umax < 2.5 * speed, "iteration {i}: |u| max {umax}");
+        assert!(
+            pmax < 0.6 * speed * speed && pmin > -2.0 * speed * speed,
+            "iteration {i}: p {pmin}..{pmax}"
+        );
+    }
+}
+
+#[test]
+fn the_sphere_at_17_m_s_stays_bounded_past_the_limited_start() {
+    // Re 1.1e6: the automated mesh moves the first cell to y+ 30 and thins the layers where the
+    // snapped wall cells are thin. With linear-upwind momentum this run diverged on the first
+    // iteration after the limited start (|u| from 1.5 U to 7 U in thinned prism cells on the
+    // front half, then tenfold per iteration); turbulent runs now convect momentum with the
+    // per-face TVD scheme (fluidcraft_fv::solver, momentum_convection).
+    let speed = 17.1;
+    let (mut solver, _) = sphere(speed, "k_omega_sst", 0.5);
+    let start = fluidcraft_fv::solver::LIMITED_START;
+    for i in 0..start + 40 {
+        solver.begin_step(1.0).unwrap();
+        solver.outer_iter(&[]).unwrap_or_else(|e| panic!("iteration {i}: {e}"));
+        solver.end_step().unwrap();
+        let cd = drag(&solver, speed);
+        let umax = (0..solver.flow.u[0].cells.len())
+            .map(|c| (0..3).map(|k| solver.flow.u[k].cells[c].powi(2)).sum::<f64>().sqrt())
+            .fold(0.0f64, f64::max);
+        let (pmin, pmax) = solver
+            .flow
+            .p
+            .cells
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+        if i % 10 == 9 {
+            println!(
+                "{i:3} C_D {cd:.4} |u|max {:.2} U p {:.2}..{:.2} (½U²)",
+                umax / speed,
+                2.0 * pmin / (speed * speed),
+                2.0 * pmax / (speed * speed)
+            );
+        }
+        assert!(cd.is_finite() && umax.is_finite(), "iteration {i}: C_D {cd}");
+        if i < 10 {
+            continue;
+        }
+        assert!(cd.abs() < 2.0, "iteration {i}: C_D {cd}");
+        assert!(umax < 2.5 * speed, "iteration {i}: |u| max {umax}");
+        assert!(
+            pmax < 0.6 * speed * speed && pmin > -2.0 * speed * speed,
+            "iteration {i}: p {pmin}..{pmax}"
+        );
+    }
+}

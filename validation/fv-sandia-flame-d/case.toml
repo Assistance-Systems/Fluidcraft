@@ -1,0 +1,26 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-sandia-flame-d"
+title = "Sandia piloted methane-air jet flame D (Barlow & Frank 1998, TNF workshop)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-COMB-04"
+tests = "A turbulent non-premixed piloted jet flame with RANS k-epsilon and finite rate / eddy dissipation: mixture fraction, temperature and major species along the axis and at radial stations"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only: a planar piloted methane-air jet flame with eddy dissipation on a 24 x 6 mesh holds and releases heat (README).
+[[harness.run]]
+grid = "smoke-2d"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "combustion"
+filter = "eddy_dissipation_jet_flame_runs_on_a_tiny_mesh"
+
+[setup]
+fuel = "main jet: 25 % CH4 and 75 % air by volume, 294 K; nozzle inner diameter D = 7.2 mm; bulk velocity 49.6 m/s (Re = 22400)"
+pilot = "annulus from 7.7 to 18.2 mm diameter; burnt lean mixture (C2H2, H2, air, CO2, N2) with the enthalpy and equilibrium composition of methane-air at equivalence ratio 0.77; 11.4 m/s"
+coflow = "air at 0.9 m/s, 291 K; unconfined"
+model = "3D (a quarter with symmetry planes), steady RANS k-epsilon, finite rate / eddy dissipation with methane_2step (or methane_1step), radiation by discrete ordinates in an optically thin gas"
+measured = "mean mixture fraction, temperature and mass fractions of CH4, O2, CO2, H2O and CO along the axis (x/D = 5 to 80) and across the flame at x/D = 1, 2, 3, 7.5, 15, 30, 45, 60, 75"

@@ -1,0 +1,13 @@
+# Quality gates for `cargo xtask check` (roadmap WP-VAL-12).
+#
+# clippy_strict: must pass `cargo clippy --all-targets -- -D warnings`. Every NEW crate starts
+#   here. A crate that is clean today goes in so it stays clean. Others are reported
+#   (warning count) but do not fail the gate until their owner cleans them up and moves them in.
+# fmt_strict: must pass `rustfmt --check` with max_width = 180, use_small_heuristics = "Max"
+#   (no rustfmt.toml in the repo, so the options are passed here). Never run `cargo fmt --all`:
+#   format only your own crate's files.
+clippy_strict = ["xtask", "fluidcraft-waves", "fluidcraft-fv", "fluidcraft-api", "fluidcraft-mcp", "fluidcraft-case", "fluidcraft-motion", "fluidcraft-report", "fluidcraft-overset", "fluidcraft-post", "fluidcraft-particles", "fluidcraft-acoustics", "fluidcraft-fsi"]
+fmt_strict = ["xtask", "fluidcraft-waves", "fluidcraft-post", "fluidcraft-particles", "fluidcraft-acoustics", "fluidcraft-fsi"]
+
+# Slow end-to-end test crates, skipped by `cargo xtask check --fast`.
+slow = ["fluidcraft-api", "fluidcraft-mcp", "fluidcraft-studio"]

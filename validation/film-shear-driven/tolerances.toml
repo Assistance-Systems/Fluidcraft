@@ -1,0 +1,7 @@
+# The quick run asserts its own checks (cargo-test runner; the harness reads no [[check]] here):
+# * the film's mean velocity on every floor face within 1e-3 of tau h / (2 mu), tau the wall
+#   shear stress the flow gives on that face (the gas's pressure, which falls along the channel,
+#   also pushes the film; that part is below 1e-3 here), and no velocity across the flow;
+# * the settled film leaves the floor at the outlet (Outlet in the film's budget).
+# Planned (full case): thickness and velocities within 1e-5 of the exact values in
+# reference.csv for a prescribed shear (the settling tolerance).

@@ -1,0 +1,11 @@
+# Runs as `cargo test -p fluidcraft-particles --test validation relaxation`; the test asserts
+# these itself (particles/tests/validation.rs). The harness reads no [[check]] here.
+
+[picked_up]
+velocity_abs = 5e-10     # m/s after every step (1e-9 of the 0.5 m/s scale)
+position_abs = 1e-10     # m after every step
+
+[stopped]
+velocity_abs = 5e-10
+position_abs = 1e-10
+stopping_distance_rel = 0.0111   # e^-4.5: covered after more than 4.5 relaxation times

@@ -1,0 +1,4 @@
+# The quick tier runs `cargo test -p fluidcraft-fv --test porous a_porous_zone_from_the_case_takes_its_pressure_drop`,
+# which asserts its own tolerance (fv/tests/porous.rs): the building block of this case, a
+# porous zone across a channel taking dp = (mu/K u + 1/2 rho C2 u^2) L within 0.5 %. Checks of
+# the plate's C_D and u* against reference.csv come with the full case.

@@ -1,0 +1,13 @@
+case,metric,value,lo,hi,source
+# Exact: plane layers in series, q = (T_floor - T_lid) / (h_w/k_w + h_a/k_a), the temperature
+# linear in each layer (Incropera, DeWitt, Bergman & Lavine, Fundamentals of Heat and Mass
+# Transfer, 6th ed., Wiley 2007, §3.1.2, the composite wall), with the built-in Water and Air:
+# k_w = 0.598 and k_a = 0.0253 W/(m K), a 10 mm column, 310 K floor, 290 K lid. y from the floor.
+level-4mm,heat_flux_w_m2,82.0199501,,,"exact: 20 K / (0.004/0.598 + 0.006/0.0253) m²K/W"
+level-4mm,interface_temperature_k,309.451372,,,"exact: 310 K - q 0.004 m / 0.598 W/(m K)"
+level-4mm,temperature_y2mm_k,309.725686,,,"exact: linear in the water"
+level-4mm,temperature_y7mm_k,299.725686,,,"exact: linear in the air"
+level-4.25mm,heat_flux_w_m2,85.3316037,,,"exact: 20 K / (0.00425/0.598 + 0.00575/0.0253) m²K/W"
+level-4.25mm,interface_temperature_k,309.393546,,,"exact: 310 K - q 0.00425 m / 0.598 W/(m K)"
+level-4.25mm,temperature_y2mm_k,309.714610,,,"exact: linear in the water"
+level-4.25mm,temperature_y7mm_k,300.118372,,,"exact: linear in the air"

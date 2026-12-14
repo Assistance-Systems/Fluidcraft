@@ -1,0 +1,42 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "particles-stokes-settling"
+title = "Stokes settling of a small droplet in still air (exact terminal velocity)"
+
+# Physical set-up, read by the test particles/tests/validation.rs (stokes_settling), which
+# asserts its own checks. SI units.
+[fluid]
+material = "air"
+density = 1.2
+viscosity = 1.8e-5
+velocity = "at rest"
+gravity = 9.81
+
+[particle]
+diameter = 30.0e-6
+density = 998.0              # water
+start = "at rest, 6 mm below the top of the domain"
+drag = ["stokes", "schiller_naumann"]
+dispersion = false
+reynolds_at_terminal_speed = 0.054
+
+[mesh]
+cells = [3, 3, 5]            # a 30 x 30 x 50 mm box, every hexahedron cut into tetrahedra
+size = [0.03, 0.03, 0.05]
+shape = "tetrahedra, interior points moved by up to 20 % of a cell"
+time_step = 0.01             # s; 30 steps, about 100 relaxation times
+
+[harness]
+solver = "fv"
+# verified would fit once reviewed: the check is against an exact solution and passes
+status = "not-validated"
+work_package = "PART-01 Lagrangian particles"
+tests = "Particle equation of motion with gravity, buoyancy and drag: velocity and fall against Stokes' exact solution, terminal speed with Schiller-Naumann drag, tracking through a tetrahedral mesh"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "tet-3x3x5"
+tier = "quick"
+package = "fluidcraft-particles"
+test = "validation"
+filter = "stokes_settling"

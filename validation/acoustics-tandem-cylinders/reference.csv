@@ -1,0 +1,9 @@
+case,metric,value,lo,hi,source
+# To be digitised: the Quiet Flow Facility far-field spectrum at (9.11 D, 32.49 D) from the
+# upstream cylinder and the surface pressure spectra, from Lockard, Khorrami, Choudhari,
+# Hutcheson, Brooks & Stead (2007), "Tandem cylinder noise predictions", AIAA Paper 2007-3450,
+# and the BANC-I summary, Lockard (2011), "Summary of the tandem cylinder solutions from the
+# Benchmark problems for Airframe Noise Computations-I workshop" (NASA Langley, NTRS 20110005482).
+# Flow measurements: Jenkins et al. (2005), AIAA Paper 2005-2812; Jenkins et al. (2006), AIAA Paper
+# 2006-3202; Neuhart et al. (2009), AIAA Paper 2009-3275. No value is entered until it is read
+# from the paper or the BANC data set with its figure number and the tool used.

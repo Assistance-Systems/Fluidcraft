@@ -1,0 +1,36 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "droplet-breakup-regimes"
+title = "Secondary breakup of drops against the Weber number (Pilch & Erdman 1987; Hsiang & Faeth 1992)"
+
+# Drops suddenly exposed to a gas stream (shock-tube experiments): the onset of breakup, the
+# regimes and the breakup times against the Weber number. Not run yet as a spray: the quick
+# run checks the onset of breakup of single drops.
+[experiment]
+setup = "drops of a few liquids suddenly exposed to a uniform gas stream behind a shock wave"
+compare = "critical Weber number, deformation and breakup regime map against We and Oh, breakup times in units of t* = d/U sqrt(rho_l/rho_g), fragment sizes"
+
+[planned]
+mesh = "a straight duct with a uniform air stream (or a single drop in a quiescent gas with a set slip)"
+physics = "steady or transient FV with particles: one injector of water drops of one size at rest in the stream, breakup TAB and KH-RT in turn, Weber numbers from 5 to 1000"
+compare_with = "breakups, child parcels and the Sauter mean diameter along the duct; breakup time from the track of the parent"
+
+# The quick run: a 1 mm water drop in air, TAB from rest, at We = 10 (no breakup) and We = 14
+# (breakup within the first oscillation); KH stripping of a 200 µm drop at 150 m/s.
+[quick]
+we_no_breakup = 10.0
+we_breakup = 14.0
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PART-02 Erosion and droplets"
+tests = "Droplet breakup (TAB, KH-RT): onset at the critical Weber number; regimes and breakup times planned"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "single-drop"
+tier = "quick"
+package = "fluidcraft-particles"
+test = "spray"
+filter = "breakup_starts_at_the_critical_weber_number"

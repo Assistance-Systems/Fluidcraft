@@ -1,0 +1,3 @@
+case,mesh,metric,reference,fluidcraft
+oscillating-cylinder,24 around / 16 steps per period / 1.5 periods (overset 12340 cells; whole domain 624),peak F_x,3.2645e-2 (whole-domain motion),3.2381e-2 (-0.81 %); RMS difference 2.90 %
+oscillating-cylinder,48 around / 20 steps per period / 2 periods (overset 20272 cells; whole domain 1536),peak F_x,3.16904e-2 (whole-domain motion),3.17169e-2 (+0.08 %); RMS difference 0.63 %

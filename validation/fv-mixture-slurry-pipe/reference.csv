@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# Kaushal, D. R., Sato, K., Toyota, T., Funatsu, K. & Tomita, Y. (2005), Effect of particle size
+# distribution on pressure drop and concentration profile in pipeline flow of highly concentrated
+# slurry, Int. J. Multiphase Flow 31, 809-823: glass beads of 440 um and 125 um in a horizontal
+# 54.9 mm pipe, up to 5 m/s and 50 % by volume (abstract).
+# Still to be digitised: the vertical concentration profiles (volume fraction against height
+# over the diameter) and the pressure drop for the single-size runs, each row with the paper's
+# figure or table number and the digitising tool in the source column.

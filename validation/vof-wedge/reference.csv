@@ -1,0 +1,6 @@
+# Zhao & Faltinsen (1993), J. Fluid Mech. 246, 593-612, similarity solution for constant-speed
+# wedge entry. Cp = p / (0.5 rho V^2); eta = z / (V t) - 1, z measured from the apex.
+# Values as tabulated in Iafrati (arXiv:1212.6699, Table 1) and de Divitiis & de Socio
+# (arXiv:0901.3444, Table 1); both quote the same numbers for 30 degrees.
+deadrise_deg,cp_max,eta_max
+30,6.927,0.4243

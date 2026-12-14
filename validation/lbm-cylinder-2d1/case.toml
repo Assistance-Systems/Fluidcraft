@@ -1,0 +1,46 @@
+id = "lbm-cylinder-2d1"
+title = "Cylinder in a channel, Re = 20 (DFG 2D-1)"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "lbm"
+status = "validated"
+work_package = "VAL-01"
+tests = "Steady drag and lift on a curved body, interpolated bounce-back, momentum-exchange forces"
+doc = "VALIDATION.md#2-flow-around-a-cylinder-re--20-dfg-benchmark-2d-1"
+runner = "fluidcraft"
+grid_family = ["n10", "n20", "n40"]
+
+[[harness.run]]
+grid = "n10"
+tier = "quick"
+args = ["validate", "cylinder", "--case", "1", "--n", "10"]
+
+[[harness.run]]
+grid = "n20"
+tier = "standard"
+args = ["validate", "cylinder", "--case", "1", "--n", "20"]
+
+[[harness.run]]
+grid = "n20-cumulant"
+tier = "standard"
+args = ["validate", "cylinder", "--case", "1", "--n", "20", "--cumulant"]
+
+[[harness.run]]
+grid = "n40"
+tier = "full"
+args = ["validate", "cylinder", "--case", "1", "--n", "40"]
+
+# Runs offered in the Windows package (validation/lbm-cylinder-2d1/), see packaging/README.md.
+[[user]]
+label = "Start (CPU)"
+args = ["validate", "cylinder", "--case", "1", "--n", "20"]
+minutes = 3
+expect = "C_D near 5.58, C_L near 0.0106, delta_p near 0.1175"
+
+[[user]]
+label = "Start (GPU)"
+args = ["validate", "cylinder", "--case", "1", "--n", "20", "--gpu"]
+minutes = 1
+expect = "the CPU numbers to single-precision round-off"

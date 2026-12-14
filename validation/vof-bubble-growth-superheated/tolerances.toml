@@ -1,0 +1,4 @@
+# Not run yet: the quick run is the Stefan problem's smoke test (see case.toml), which asserts
+# its own tolerances. No [[check]] entries. Targets, our own choice, for when this case runs:
+# the radius within 10 % of Scriven's growth on the finest mesh at both superheats; against the
+# experiment, within the scatter of the digitised data (to be set when they are digitised).

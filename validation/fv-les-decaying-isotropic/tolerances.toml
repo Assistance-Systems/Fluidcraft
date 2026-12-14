@@ -1,0 +1,5 @@
+# No checks yet: the case does not run (it needs periodic boundaries and an initial field with the
+# measured spectrum). The quick tier's smoke test asserts its own checks (finite fields, a subgrid
+# viscosity, statistics fields). Planned checks once it runs, informational at first:
+#   * E(k) at t U0/M = 98 and 171 within the experiment's scatter up to the grid's cut-off k = pi/dx
+#   * the resolved plus subgrid kinetic energy at the two stations, |error| below 10 %

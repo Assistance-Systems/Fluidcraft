@@ -1,0 +1,27 @@
+id = "fv-line-ntnu-bt1"
+title = "NTNU Blind test 1 turbine as an actuator line (Krogstad & Eriksen 2013)"
+
+# Physical set-up: as fv-blade-ntnu-bt1 (Krogstad, Eriksen & Melheim 2011; Krogstad & Eriksen 2013).
+[setup]
+rotor = "three-bladed model turbine, D = 0.894 m, NREL S826 section, chord and twist from Table 3 of the invitation (preset ntnu_blind_test_1)"
+facility = "NTNU closed-return wind tunnel, 2.71 m wide, 1.80 to 1.85 m high; inflow turbulence intensity 0.3 %"
+flow = "air at U_ref = 10 m/s; tip speed ratios 3, 6 (design, 1282 rpm) and 10"
+measured = "power and thrust coefficients against tip speed ratio; wake traverses at x/D = 1, 3 and 5"
+model = "an actuator line (rotor type turbine), Gaussian width two cells, about 30 cells along the radius, the time step that takes the tips one cell; LES or k-omega SST DES, transient, averaged over the last revolutions"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-BLADE"
+tests = "Actuator line of a model wind turbine: C_P, C_T and the wake's tip vortices against wind-tunnel measurements; the quick tier is the actuator line smoke test"
+doc = ""
+runner = "cargo-test"
+
+# The tunnel runs are not built yet (README.md): the quick tier runs the fast smoke test of the
+# actuator line through the case contract.
+[[harness.run]]
+grid = "box-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "blade_element"
+filter = "an_actuator_line_in_the_case_turns_reports_and_shows"

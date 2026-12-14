@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# Still to be digitised, each row with its table or figure: from Somers, D. M. (1981), "Design and
+# experimental results for a natural-laminar-flow airfoil for general aviation applications",
+# NASA TP-1861 (Langley Low-Turbulence Pressure Tunnel; public, work of the US Government), at
+# Re = 4 million and M = 0.1: the section lift, drag and pitching-moment coefficients against the
+# angle of attack (-4 to 8 degrees), the transition locations on the upper and lower surfaces, and
+# the pressure distributions at 0 and 5 degrees. The conditions are those of case 2 of the 1st AIAA
+# Transition Modeling and Prediction Workshop (description of test cases, rev. 1.2, 2020).

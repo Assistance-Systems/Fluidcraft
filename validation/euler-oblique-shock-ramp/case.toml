@@ -1,0 +1,25 @@
+id = "euler-oblique-shock-ramp"
+title = "Oblique shock on a 10° compression ramp at Mach 2 (θ-β-M relation)"
+
+mach = 2.0
+ramp_deg = 10.0
+gas = "air, gamma 1.4"
+domain = "x 0-1.5 m, y 0-1 m; the ramp starts at x = 0.5 (bottom wall lifted, column above squeezed)"
+cells = [90, 60]
+boundaries = "inlet free stream, outlet and top supersonic outflow, bottom slip wall"
+solver = "local time step, Courant 0.8, HLLC and HLLE, Venkatakrishnan limiter, until the density residual falls 4 orders"
+
+[harness]
+solver = "fv"
+status = "verified"
+work_package = "C4 compressible"
+tests = "Density-based Euler solver: steady oblique shock, wall pressure behind it against the exact θ-β-M relation"
+doc = "VALIDATION.md#compressible-oblique-shock-on-a-ramp"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "90x60"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "euler"
+filter = "oblique_shock_on_a_compression_ramp"

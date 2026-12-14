@@ -1,0 +1,22 @@
+id = "fv-periodic-hill"
+title = "Periodic hill, Re_H = 10 595"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-PER-04"
+tests = "Separated flow over one hill of a row of hills: streamwise periodic pair held at the bulk velocity, RANS (not run yet: the quick run is a smoke test of the periodic machinery)"
+doc = ""
+runner = "cargo-test"
+
+# Not the hill: a smoke test of the machinery the hill needs (a skewed channel that repeats
+# along x, closed by a periodic pair and held at a bulk velocity, gives the discrete solution of
+# two periods). The hill itself is to be set up as README.md describes.
+[[harness.run]]
+grid = "smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "periodic"
+filter = "a_periodic_pair_is_an_ordinary_face_in_disguise"

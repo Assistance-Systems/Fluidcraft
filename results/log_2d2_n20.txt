@@ -1,0 +1,7 @@
+── cylinder_2d2  [cells_per_D=20, Re=100, u_max_lattice=0.075, tau=0.5299999713897705]
+   C_D_max            3.358233   ref   3.220000  (+4.29 %, outside reference band [3.22, 3.24])
+   C_L_max            1.009162   ref   0.985900  (+2.36 %, inside reference band [0.985, 1.01])
+   Strouhal           0.298098   ref   0.301880  (-1.25 %, inside reference band [0.295, 0.305])
+   periods_used      11.000000
+   C_L_max_drift     -0.000908
+   37044 cells × 40000 steps in 49.8 s  (29.7 MLUPS)

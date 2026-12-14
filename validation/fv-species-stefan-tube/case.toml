@@ -1,0 +1,25 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-species-stefan-tube"
+title = "Stefan tube: evaporation through a stagnant gas (exact solution)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-SPECIES-02"
+tests = "Diffusion with the Stefan flow it drives above an evaporating liquid (needs an evaporating-surface boundary, not built yet; the quick run is a stand-in)"
+doc = ""
+runner = "cargo-test"
+
+# Stand-in until the evaporating-surface boundary exists: the binary-diffusion verification,
+# the nearest test of the same equations. It does not test the Stefan tube (README).
+[[harness.run]]
+grid = "stand-in"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "species"
+filter = "helium_air_interdiffusion_follows_the_erf_solution"
+
+[setup]
+geometry = "tube of length L, 1D; liquid surface at z = 0, swept top at z = L"
+gases = "a vapour A diffusing through a stagnant gas B at constant p and T"
+reference = "N_A = c D_AB / L ln(x_B(L) / x_B(0)) (Bird, Stewart & Lightfoot 2002, section 18.2)"

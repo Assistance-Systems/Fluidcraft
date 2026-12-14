@@ -1,0 +1,1737 @@
+//! The run engine: runs a tunnel case on a background thread until its stopping criteria say
+//! so, and reports what happens as [`RunEvent`]s. FluidCraft Studio turns the events into UI
+//! updates; the session ([`RunHandle`]) keeps them for commands such as `run.status`. Both
+//! go through [`spawn`], so a run behaves the same whoever starts it.
+//!
+//! The solver thread owns the [`TunnelCase`] (which may hold GPU resources) and answers
+//! [`RunRequest`]s between chunks of about 100 ms. Field data (live snapshots, post files, VTK
+//! files of finite-volume runs) is made by [`crate::fields`] for every solver.
+
+use fluidcraft::case::{applicable, reports_for_run, should_stop, step_limit, Normalisation, ObjectList, Progress as StopProgress, Report, ReportContext, RunKind, Scene, SceneKind, SceneUpdate, Statics, StopCriterion};
+use fluidcraft::geometry::TriMesh;
+pub use fluidcraft_case::Residual;
+use fluidcraft::output::{write_vtk, Image};
+use fluidcraft::tunnel::{read_part_solids, read_surface, Planes, Sample, TunnelCase, TunnelOpts};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use fluidcraft_case::restart::{Autosave, AutosaveSettings};
+use fluidcraft_case::results::{FieldSaves, RunWriter, SaveFieldsSettings};
+use crate::fields::{fields_due, lbm_snapshot, save_post, FieldSet, Sent};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// Time step and flow-through time (s) of a run of `case` as set up now, its part `size` (m
+/// along X, Y, Z) across: the lattice's (the tunnel's length over the speed), or a
+/// finite-volume run's in time (the physics' time step, 1 ms until it has one, and the domain
+/// made around the part over the inflow speed). `None` without a part, and for a steady run,
+/// which counts iterations.
+pub fn timing(case: &fluidcraft::case::Case, size: Option<[f64; 3]>) -> Option<(f64, f64)> {
+    let size = size?;
+    match case.solver.method.run_kind() {
+        RunKind::Lattice => {
+            let (dims, dx) = fluidcraft::tunnel::layout(size, case.lattice_cells()?, case.tunnel_domain().as_ref());
+            let speed = case.tunnel.speed;
+            // a wind profile over a tall domain lowers the lattice speed, and the step with it
+            let u_lat = fluidcraft::tunnel::lattice_speed(&case.tunnel_opts(), size);
+            Some((dx * u_lat / speed, dims[0] as f64 * dx / speed))
+        }
+        RunKind::Transient => {
+            let region = case.setup.regions.get(0)?;
+            let dt = case.setup.physics.by_name(&region.physics).map(|p| p.time_step.value).filter(|d| *d > 0.0).unwrap_or(1e-3);
+            let speed = case.setup.inflow_speed(region).unwrap_or(case.tunnel.speed);
+            Some((dt, fluidcraft::case::fv_flow_through_time(size, speed)))
+        }
+        RunKind::Steady => None,
+    }
+}
+
+/// What a run needs.
+#[derive(Clone)]
+pub struct RunSpec {
+    pub opts: TunnelOpts,
+    pub gpu: bool,
+    pub stopping: ObjectList<StopCriterion>,
+    pub reports: ObjectList<Report>,
+    /// Send [`RunEvent::Slice`]s for the live velocity scenes (Studio's live view), as often
+    /// as each scene's update setting says.
+    pub live_slices: bool,
+    /// The case's scenes; their update settings time the live pictures and live fields.
+    pub scenes: ObjectList<Scene>,
+    /// Send [`RunEvent::Fields`] snapshots of every zone and field while the case runs (Studio's
+    /// live view), when the scenes' update settings say ([`crate::fields::fields_due`], at most
+    /// twice a second), and one when the run ends.
+    pub live_fields: bool,
+    /// Where the run's results go (see [`fluidcraft_case::results`]); None: nothing is written.
+    pub record: Option<Record>,
+    /// A finite-volume case: run through the solver contract instead of the lattice.
+    pub fv: Option<crate::fv::FvJob>,
+    /// Continue from this restart file instead of starting afresh (`run.resume`).
+    pub resume: Option<PathBuf>,
+    /// The setup's first part (name, surfaces): names the surfaces of a part read from one STL file.
+    pub surface_part: Option<(String, Vec<String>)>,
+    /// How far the run goes before it waits ([`Budget::Criteria`]: until its stopping criteria
+    /// say so; Step on a case without a solution runs a few steps only).
+    pub budget: Budget,
+    /// How the case's residual plot scales the residuals: the lattice Boltzmann run's iteration
+    /// table prints them so (a finite-volume run reads it from its case, for its Residual limit
+    /// too).
+    pub normalisation: Normalisation,
+}
+
+/// How far a run, or a stretch of it that goes on with its solution ([`RunRequest::More`]),
+/// goes before it ends and waits: as STAR-CCM+'s Run (until the stopping criteria are met; a
+/// limit such as Maximum steps counts every step of the run, also those of earlier stretches)
+/// and Step (a number of steps, whatever the criteria say).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Budget {
+    /// Until the stopping criteria say so (Run).
+    #[default]
+    Criteria,
+    /// Until the stopping criteria say so, at most this many more steps (`run.more` with steps).
+    AtMost(usize),
+    /// Exactly this many steps, the stopping criteria ignored (Step); none: the solution is
+    /// initialised and waits (Initialize).
+    Exactly(usize),
+}
+
+impl Budget {
+    /// Initialize: the run sets up its solution from the initial conditions and waits.
+    pub const INITIALIZE: Budget = Budget::Exactly(0);
+
+    /// Whether the stopping criteria end this stretch.
+    pub fn criteria(self) -> bool {
+        !matches!(self, Budget::Exactly(_))
+    }
+
+    /// The step this stretch ends at when it starts at step `from`, given the step limit the
+    /// criteria give (`None`: they give none, the run goes on until one is met).
+    pub fn end(self, from: usize, criteria: Option<usize>) -> Option<usize> {
+        match self {
+            Budget::Criteria => criteria,
+            Budget::AtMost(n) => Some(criteria.map_or(from + n, |c| c.min(from + n))),
+            Budget::Exactly(n) => Some(from + n),
+        }
+    }
+
+    /// Why a stretch ended at its own end rather than at a criterion, with what a step is
+    /// ("iteration", "time step", "step").
+    pub fn reason(self, step: &str) -> String {
+        let n = match self {
+            Budget::Criteria => return "step limit".into(),
+            Budget::INITIALIZE => return "initialised".into(),
+            Budget::AtMost(n) | Budget::Exactly(n) => n,
+        };
+        let what = if n == 1 { step.to_string() } else { format!("{step}s") };
+        match self {
+            Budget::Exactly(_) => format!("Step: {n} {what} done"),
+            _ => format!("{n} more {what} done"),
+        }
+    }
+}
+
+/// A run that has ended goes on with its solution ([`RunRequest::More`]).
+pub struct More {
+    pub budget: Budget,
+    /// The case's stopping criteria, reports and scenes as they are now: changes made since the
+    /// run ended count.
+    pub stopping: ObjectList<StopCriterion>,
+    pub reports: ObjectList<Report>,
+    pub scenes: ObjectList<Scene>,
+    /// The finite-volume numerics as they are now: a change made while the run waited counts
+    /// from its first step on.
+    pub numerics: fluidcraft_case::numerics::FvNumerics,
+    /// How the case's residual plot scales the residuals now ([`RunRequest::Normalisation`]).
+    pub normalisation: Normalisation,
+    /// Answered with the step limit of the new stretch when the run goes on, or why it does not
+    /// (a stopping criterion is met already).
+    pub reply: Sender<Result<Option<usize>, String>>,
+}
+
+/// Why a run that ended does not go on: `reason`, the stopping criterion that is met already.
+pub fn met_already(reason: &str) -> String {
+    format!("the stopping criterion \"{reason}\" is met already: change it to run on, or use Step (run.step), which ignores the stopping criteria")
+}
+
+/// A run's result folder, handed to the solver thread.
+#[derive(Clone)]
+pub struct Record {
+    pub writer: Arc<Mutex<Option<RunWriter>>>,
+    /// How often to save every zone and field (saved states; the last state is always saved).
+    pub save_fields: SaveFieldsSettings,
+    /// How often to save restart files into the run folder (and how many to keep).
+    pub autosave: AutosaveSettings,
+    /// The case as it runs, for the pictures its scenes save (Save a picture every) in a
+    /// lattice Boltzmann run; a finite-volume run has its case in its job.
+    pub case: Option<Arc<fluidcraft::case::Case>>,
+}
+
+impl Record {
+    pub fn new(w: RunWriter, save_fields: SaveFieldsSettings) -> Record {
+        Record { writer: Arc::new(Mutex::new(Some(w))), save_fields, autosave: AutosaveSettings::default(), case: None }
+    }
+
+    pub fn with_autosave(mut self, a: AutosaveSettings) -> Record {
+        self.autosave = a;
+        self
+    }
+
+    pub fn with_case(mut self, case: Option<Arc<fluidcraft::case::Case>>) -> Record {
+        self.case = case;
+        self
+    }
+}
+
+/// Open the restart file a run continues from.
+pub(crate) fn open_resume(path: &std::path::Path) -> Result<(fluidcraft_case::restart::RestartInfo, fluidcraft_case::Reader), String> {
+    fluidcraft_case::restart::open(path).map_err(|e| format!("cannot continue from {}: {e}", path.display()))
+}
+
+/// The result folder of a run as it goes.
+struct Rec {
+    w: RunWriter,
+    saves: FieldSaves,
+    /// Kinematic viscosity of the fluid, for the reference values of saved fields.
+    nu: f64,
+    autosave: Autosave,
+    /// The probes that have columns in samples.csv, in column order.
+    probes: Vec<fluidcraft::case::ProbeSpec>,
+    /// The reports on named surfaces that have columns in samples.csv, after the probes.
+    loads: Vec<fluidcraft::case::SurfaceLoadSpec>,
+    /// The pictures the scenes save as the run goes.
+    pictures: Option<crate::hardcopy::Pictures>,
+}
+
+impl Rec {
+    fn warn(r: std::io::Result<()>) {
+        if let Err(e) = r {
+            eprintln!("fluidcraft: writing the run's results failed: {e}");
+        }
+    }
+
+    fn sample(&mut self, case: &mut TunnelCase, x: &Sample, reports: &ObjectList<Report>, sink: &dyn Fn(RunEvent)) {
+        let mut row = vec![x.force[0], x.force[1], x.force[2], x.cd, x.moment[0], x.moment[1], x.moment[2]];
+        row.extend(self.probes.iter().map(|p| x.probe(p.key())));
+        row.extend(self.loads.iter().map(|l| x.load(l.key())));
+        Rec::warn(self.w.sample(x.step as u64, x.time, &row));
+        // the system reports have columns of their own
+        crate::surface_reports::write_values(&mut self.w, reports, x);
+        // one snapshot of the fields for a saved state and the pictures due at this step
+        let save_now = self.saves.due(x.step as u64, x.time);
+        let draw_now = self.pictures.as_ref().is_some_and(|p| p.due(x.step as u64, x.time));
+        if save_now || draw_now {
+            let set = Arc::new(lbm_snapshot(case, self.nu));
+            if save_now {
+                // fields only: the whole lattice state of a large grid is gigabytes, and the
+                // restart files are there to continue from
+                self.save(case, Some(&*set), false);
+                self.saves.saved(x.step as u64, x.time);
+            }
+            if let Some(p) = self.pictures.as_mut().filter(|_| draw_now) {
+                p.take(set, sink);
+            }
+        }
+        if let Some(p) = self.pictures.as_mut() {
+            p.collect(&mut self.w, sink);
+        }
+        if self.autosave.due(case.step as u64) {
+            self.restart(case, sink);
+        }
+    }
+
+    /// The residuals of a chunk, kept with the run (`residuals.csv`).
+    fn residuals(&mut self, row: Option<ResidualRow>) {
+        if let Some(row) = row {
+            Rec::warn(self.w.residuals(&row.line()));
+        }
+    }
+
+    /// Save a restart file of the tunnel as it is now (all submitted steps).
+    fn restart(&mut self, case: &mut TunnelCase, sink: &dyn Fn(RunEvent)) {
+        let step = case.step as u64;
+        self.autosave.saved(step);
+        if !fluidcraft::lbm::restartable(case) {
+            return;
+        }
+        let mut w = fluidcraft_case::restart::writer(step, case.step as f64 * case.dt);
+        w.str("run/solver", "lbm");
+        w.scope("flow", |w| fluidcraft::lbm::write_state_into(case, w));
+        match self.w.save_restart(step, case.step as f64 * case.dt, w, self.autosave.settings.keep) {
+            Ok(_) => {}
+            Err(e) => sink(RunEvent::Note(format!("could not save the restart file: {e}"))),
+        }
+    }
+
+    /// Save every field to the solution history, and with `state` the solver state too;
+    /// `fields` is a snapshot of this moment when one was taken already.
+    fn save(&mut self, case: &mut TunnelCase, fields: Option<&FieldSet>, state: bool) {
+        if state {
+            let b = fluidcraft::lbm::state_bytes(case);
+            let t = case.step as f64 * case.dt;
+            Rec::warn(self.w.save_state(case.step as u64, t, &b));
+        }
+        let keep = self.saves.settings.keep;
+        match fields {
+            Some(f) => save_post(&mut self.w, f, keep),
+            None => save_post(&mut self.w, &lbm_snapshot(case, self.nu), keep),
+        }
+    }
+}
+
+/// Why a lattice run whose sample `s` is no number failed.
+fn diverged(s: &Sample) -> String {
+    format!("{} (step {})", fluidcraft::tunnel::DIVERGED, s.step)
+}
+
+fn fail(rec: &mut Option<Rec>, sink: &dyn Fn(RunEvent), e: String) {
+    if let Some(r) = rec.as_mut() {
+        Rec::warn(r.w.finish("failed", Some(e.clone())));
+    }
+    sink(RunEvent::Error(e))
+}
+
+/// Requests to a running (or finished) run.
+pub enum RunRequest {
+    Stop,
+    /// Write the flow field; answered with [`RunEvent::Exported`].
+    ExportVtk(PathBuf),
+    /// New stopping criteria and reports, applied from the next chunk on.
+    Criteria(ObjectList<StopCriterion>, ObjectList<Report>),
+    /// New scenes (update settings for the live pictures), applied from the next chunk on.
+    Scenes(ObjectList<Scene>),
+    /// A velocity picture of the current field, answered on `reply` (lattice Boltzmann runs;
+    /// other solvers answer with the reason they have none).
+    Slice { plane: Plane, scale: usize, reply: Sender<Result<Image, String>> },
+    /// Write the flow field, answered on `reply`.
+    Vtk { path: PathBuf, reply: Sender<Result<PathBuf, String>> },
+    /// Cell size, dissipation rate and grid level per fluid cell (downloads the field).
+    Resolution { reply: Sender<fluidcraft::refine::ResolutionFields> },
+    /// A snapshot of every zone and field now (downloads the field from the GPU), answered on
+    /// `reply`; also after the run has ended.
+    Fields { reply: Sender<Result<Arc<FieldSet>, String>> },
+    /// Go on with a run that has ended (finished or stopped), with the same solver and its
+    /// solution in memory: STAR-CCM+'s Run and Step on a solution that exists. The run counts
+    /// on from its last step and writes into the same result folder.
+    More(Box<More>),
+    /// The finite-volume numerics as they are now (Solver > Numerics), from the next iteration
+    /// (a run in time: the next time step) on; other solvers ignore them.
+    Numerics(fluidcraft_case::numerics::FvNumerics),
+    /// How the case's residual plot scales the residuals now: a steady run's Residual limit
+    /// reads them so from its next iteration, and the iteration table prints them so.
+    Normalisation(Normalisation),
+}
+
+pub enum RunEvent {
+    /// A case is set up and starts running. `precursor` marks the simplified run that
+    /// initialises the full case; a second `Ready` follows when the full case starts.
+    Ready { summary: String, device: String, total: Option<usize>, ctx: ReportContext, precursor: bool },
+    /// The sample is boxed: with its probe and surface-load slots it is much larger than the
+    /// other events. `status`: how a finite-volume run goes (the lattice gives its speed in
+    /// MLUPS instead).
+    Sample { sample: Box<Sample>, mlups: f64, status: Option<StepStatus> },
+    /// The time step a finite-volume run in time picked for itself, with its rule and inputs:
+    /// the session keeps it as the physics' automatic time step, so `value.explain` tells it.
+    TimeStep(fluidcraft_case::Resolved<f64>),
+    /// How much the flow still changes, per equation, in each normalisation a residual plot can
+    /// show; falls as a steady flow converges.
+    Residuals(ResidualRow),
+    /// The step limit changed with the stopping criteria.
+    Limit(Option<usize>),
+    /// The stopping criteria met now (enabled, ending the run), by name, when that changes:
+    /// the tree ticks them.
+    Met(Vec<String>),
+    /// Live pictures; a plane is `None` when it was not due.
+    Slice { xy: Option<Image>, xz: Option<Image> },
+    /// `stopped`: by the user. `reason`: what ended the run.
+    Finished { stopped: bool, reason: String },
+    /// A run that had ended goes on with its solution ([`RunRequest::More`]); `total`: its step
+    /// limit now.
+    Continued { total: Option<usize> },
+    /// The samples, residuals and report histories of the run were cleared (`run.clear` with
+    /// the fields kept): the plots start again. Sent by the session, not by the solver.
+    HistoryCleared,
+    Exported(Result<PathBuf, String>),
+    Error(String),
+    /// The one-click fix of the error that follows ([`fluidcraft_case::solver::SolverError::fix`]): a
+    /// command on a setting of the case; Studio offers it as a button, `run.status` gives it.
+    Fix(fluidcraft_case::issue::Fix),
+    /// A line for the output window, e.g. the refinement boxes moved with the flow.
+    Note(String),
+    /// Where the Courant number was largest at the end of a stretch of a run in time.
+    CourantSpot(fluidcraft_case::solver::CourantSpot),
+    /// Every zone and field, for the scenes ([`RunSpec::live_fields`]): when a scene is due and
+    /// once at the end of the run.
+    Fields(Arc<FieldSet>),
+}
+
+/// How a finite-volume run goes at a sample, for `run.status` and Studio's status bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct StepStatus {
+    /// Wall-clock seconds per step (an iteration of a steady run), over the last half second
+    /// or so.
+    pub seconds_per_step: f64,
+    /// The time step, s (runs in time).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_step: Option<f64>,
+    /// The largest and the mean Courant number of the step (runs in time).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub courant_max: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub courant_mean: Option<f64>,
+    /// The largest Courant number among the cells at the free surface (VOF runs in time).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface_courant: Option<f64>,
+    /// Inner iterations the time step took (runs in time).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inner_iterations: Option<usize>,
+    /// The most inner iterations a time step may take (runs in time).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_inner_iterations: Option<usize>,
+    /// The memory the run's process holds (resident), bytes, where the system tells it
+    /// ([`process_memory`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_bytes: Option<u64>,
+}
+
+impl StepStatus {
+    /// A steady run's status: its steps are iterations, with no time step.
+    pub fn steady(&self) -> bool {
+        self.time_step.is_none()
+    }
+}
+
+/// The memory this process holds in RAM (its resident set, or working set on Windows), bytes:
+/// what a run costs the machine, as STAR-CCM+'s memory report and Fluent's system resource
+/// usage tell it. `None` where FluidCraft cannot read it (other systems than Linux and
+/// Windows).
+pub fn process_memory() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let kb = status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?.trim().trim_end_matches("kB").trim();
+        kb.parse::<u64>().ok().map(|k| k * 1024)
+    }
+    #[cfg(windows)]
+    {
+        windows_working_set()
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        None
+    }
+}
+
+/// The working set of this process on Windows (K32GetProcessMemoryInfo of kernel32), bytes.
+#[cfg(windows)]
+fn windows_working_set() -> Option<u64> {
+    /// PROCESS_MEMORY_COUNTERS of the Win32 API (psapi.h).
+    #[repr(C)]
+    #[derive(Default)]
+    #[allow(dead_code)]
+    struct Counters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn K32GetProcessMemoryInfo(process: *mut std::ffi::c_void, counters: *mut Counters, cb: u32) -> i32;
+    }
+    let mut c = Counters { cb: std::mem::size_of::<Counters>() as u32, ..Default::default() };
+    // SAFETY: GetCurrentProcess gives a pseudo handle that needs no closing, and `c` is a
+    // PROCESS_MEMORY_COUNTERS of the size passed
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
+    (ok != 0).then_some(c.working_set_size as u64)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Plane {
+    /// Mid-height plane: x (flow direction) horizontal, y vertical.
+    Xy,
+    /// Mid-span plane: x horizontal, z vertical.
+    Xz,
+}
+
+/// Start a run on a new thread. `sink` gets every event, on the solver thread.
+/// Cores the runs of this process leave free: a job runner in the background leaves one so that
+/// Studio stays responsive; a run in Studio itself uses them all.
+static CORES_LEFT_FREE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Make the runs of this process leave `n` cores free when their CPU threads are automatic.
+pub fn leave_cores_free(n: usize) {
+    CORES_LEFT_FREE.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The CPU threads a finite-volume run of `spec` uses, as (the solver's value, cores to leave
+/// free when it is automatic: one thread per performance core on a hybrid CPU, else all the cores
+/// less those); None for the lattice solver, which keeps its own.
+fn threads_of(spec: &RunSpec) -> Option<(Option<usize>, usize)> {
+    let job = spec.fv.as_ref()?;
+    Some((job.case.solver.numerics.threads.map(|n| n.max(1)), CORES_LEFT_FREE.load(std::sync::atomic::Ordering::Relaxed)))
+}
+
+pub fn spawn(spec: RunSpec, sink: impl Fn(RunEvent) + Send + 'static) -> Sender<RunRequest> {
+    let (tx, rx) = channel();
+    // a finite-volume run works in a pool of its own, of the CPU threads it is set to use (and
+    // does not take the cores of the rest of the program)
+    let threads = threads_of(&spec);
+    std::thread::Builder::new()
+        .name("solver".into())
+        .spawn(move || match threads.map(|(set, free)| fluidcraft_fv::cores::pool_leaving(set, "solver", free)) {
+            Some(Ok(pool)) => pool.install(move || run(spec, &sink, rx)),
+            _ => run(spec, &sink, rx),
+        })
+        .expect("spawn solver thread");
+    tx
+}
+
+/// Try `f` on the GPU when asked; if that fails, on the CPU, keeping the GPU's error.
+fn with_fallback<T>(gpu: &mut bool, fallback: &mut Option<String>, f: impl Fn(bool) -> Result<T, String>) -> Result<T, String> {
+    match f(*gpu) {
+        Err(e) if *gpu => {
+            *gpu = false;
+            *fallback = Some(e);
+            f(false)
+        }
+        r => r,
+    }
+}
+
+fn device_name(case: &TunnelCase, fallback: &Option<String>) -> String {
+    match fallback {
+        Some(e) => format!("{} (GPU not used: {e})", case.sim.device_name()),
+        None => case.sim.device_name(),
+    }
+}
+
+/// No step limit: run until another criterion or the user stops it.
+const UNBOUNDED: usize = usize::MAX / 2;
+
+/// Pixels per cell of the live pictures.
+fn picture_scale(case: &TunnelCase) -> usize {
+    (1200 / case.dims[0].max(1)).clamp(1, 8)
+}
+
+fn slice(case: &mut TunnelCase) -> RunEvent {
+    let sc = picture_scale(case);
+    RunEvent::Slice { xy: Some(case.speed_slice_xy(sc)), xz: Some(case.speed_slice_xz(sc)) }
+}
+
+/// When the live pictures are due: per plane, the update setting of the first scene showing it.
+struct Schedule {
+    planes: [Option<(SceneUpdate, usize, Instant)>; 2],
+}
+
+impl Schedule {
+    fn new(scenes: &ObjectList<Scene>, live: bool, step: usize) -> Schedule {
+        let first = |k: SceneKind| if live { scenes.iter().find(|s| s.kind == k).map(|s| (s.update, step, Instant::now())) } else { None };
+        Schedule { planes: [first(SceneKind::VelocityHorizontal), first(SceneKind::VelocityVertical)] }
+    }
+
+    /// The most steps the next chunk from `step` may take so a step-timed picture falls on
+    /// its last step.
+    fn cap(&self, step: usize, dt: f64) -> Option<usize> {
+        self.planes.iter().flatten().filter_map(|(u, last, _)| u.steps(dt).map(|n| (last + n).saturating_sub(step).max(1))).min()
+    }
+
+    /// The planes to picture at the end of a chunk ending at `end`; marks them as drawn.
+    fn due(&mut self, end: usize, dt: f64) -> Planes {
+        let mut d = [false; 2];
+        for (k, p) in self.planes.iter_mut().enumerate() {
+            if let Some((u, last, at)) = p {
+                let now = match (u.steps(dt), u.wall()) {
+                    (Some(n), _) => end >= *last + n,
+                    (_, Some(w)) => at.elapsed().as_secs_f64() >= w,
+                    _ => false,
+                };
+                if now {
+                    (*last, *at, d[k]) = (end, Instant::now(), true);
+                }
+            }
+        }
+        Planes { xy: d[0], xz: d[1] }
+    }
+}
+
+/// How much wall-clock time of collected chunks [`Throughput`] measures over.
+const RATE_WINDOW: Duration = Duration::from_secs(2);
+
+/// Steps per second of a run, from the chunks it collects, over the last [`RATE_WINDOW`].
+/// One chunk alone is no measure: a chunk whose pictures take long to draw lets the next one
+/// run on the GPU meanwhile, and that one then seems to take no time at all. That showed as
+/// tens of thousands of MLUPS and made the next chunks so long that the run went quiet for
+/// seconds.
+#[derive(Default)]
+struct Throughput {
+    /// (when collected, steps) of the latest chunks; the first entry only marks where the
+    /// window starts (at first the moment the first chunk was submitted, with no steps)
+    chunks: std::collections::VecDeque<(Instant, usize)>,
+}
+
+impl Throughput {
+    /// The first chunk is submitted at `at`.
+    fn start(&mut self, at: Instant) {
+        if self.chunks.is_empty() {
+            self.chunks.push_back((at, 0));
+        }
+    }
+
+    /// A chunk of `steps` was collected at `at`; returns the steps per second.
+    fn add(&mut self, at: Instant, steps: usize) -> f64 {
+        self.start(at);
+        self.chunks.push_back((at, steps));
+        while self.chunks.len() > 2 && at.duration_since(self.chunks[1].0) >= RATE_WINDOW {
+            self.chunks.pop_front();
+        }
+        let span = at.duration_since(self.chunks[0].0).as_secs_f64();
+        self.chunks.iter().skip(1).map(|c| c.1).sum::<usize>() as f64 / span.max(1e-3)
+    }
+
+    /// Whether the window spans [`RATE_WINDOW`]: the run has gone on long enough for its rate to
+    /// say what this computer does (a shorter run is mostly warming up).
+    fn settled(&self) -> bool {
+        match (self.chunks.front(), self.chunks.back()) {
+            (Some(a), Some(b)) => b.0.duration_since(a.0) >= RATE_WINDOW,
+            _ => false,
+        }
+    }
+}
+
+/// Keeps two chunks queued on the solver, so the GPU always has the next one while the CPU
+/// handles the last one's forces and pictures.
+struct Pump {
+    chunk: usize,
+    schedule: Schedule,
+    scale: usize,
+    /// steps per second, for MLUPS, the chunk length and the run-time estimate of later runs
+    rate: Throughput,
+    /// the step the last reported chunk ended at
+    reported: Option<usize>,
+    norm: Normaliser,
+    /// how the case's residual plot scales the residuals: the iteration table prints them so
+    read: Normalisation,
+    /// regrids of the case already reported
+    regrids: usize,
+    fields: Option<LiveFields>,
+    /// the residuals of the last chunk reported, for the run folder
+    residuals: Option<ResidualRow>,
+    /// the system reports of the run (cell count, step time, …), given a value at every sample
+    system: ObjectList<Report>,
+    began: Instant,
+}
+
+/// Live field snapshots of a lattice run: the scenes that time them and the last one sent.
+struct LiveFields {
+    scenes: ObjectList<Scene>,
+    sent: Sent,
+    /// Kinematic viscosity, for the reference values.
+    nu: f64,
+}
+
+/// The iteration table of the output window, as STAR-CCM+ and Fluent print theirs: a row of
+/// residuals about once a second (and the first one), under a header whenever the columns change.
+#[derive(Default)]
+pub struct IterationTable {
+    at: Option<Instant>,
+    columns: Vec<String>,
+}
+
+impl IterationTable {
+    /// The lines a residual measurement adds to the table (none within a second of the last
+    /// row): `steady` counts iterations, a run in time time steps and seconds.
+    pub fn rows(&mut self, steady: bool, step: usize, time: f64, values: &[Residual]) -> Vec<String> {
+        let now = Instant::now();
+        if values.is_empty() || self.at.is_some_and(|t| now.duration_since(t) < Duration::from_secs(1)) {
+            return vec![];
+        }
+        self.at = Some(now);
+        let mut out = vec![];
+        let columns: Vec<String> = values.iter().map(|r| r.field.clone()).collect();
+        if columns != self.columns {
+            let mut h = format!("{:>10}", if steady { "Iteration" } else { "Time step" });
+            if !steady {
+                h.push_str(&format!(" {:>11}", "Time (s)"));
+            }
+            for c in &columns {
+                h.push_str(&format!(" {c:>11}"));
+            }
+            out.push(h);
+            self.columns = columns;
+        }
+        let mut row = format!("{step:>10}");
+        if !steady {
+            row.push_str(&format!(" {time:>11.4e}"));
+        }
+        for r in values {
+            row.push_str(&format!(" {:>11.4e}", r.value));
+        }
+        out.push(row);
+        out
+    }
+}
+
+/// The residuals of one iteration (a run in time: one time step) in each normalisation a residual
+/// plot can show them in ([`Normalisation`]), and the one the run reads them in: the case's
+/// residual plot's, in which a steady run's Residual limit checks them and the iteration table
+/// prints them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResidualRow {
+    pub step: usize,
+    /// Simulated time, s.
+    pub time: f64,
+    /// As the solver scales them ([`Normalisation::Solver`]).
+    pub values: Vec<Residual>,
+    /// Each divided by its largest value over the run's first 5 measurements
+    /// ([`Normalisation::First5`]), in the order of `values`.
+    pub first: Vec<f64>,
+    /// As the solver measures them, not normalised ([`Normalisation::Off`]), in the order of
+    /// `values`.
+    pub off: Vec<f64>,
+    /// The normalisation the run reads them in.
+    pub read: Normalisation,
+}
+
+impl ResidualRow {
+    /// A row of a finite-volume run: the solver measures its residuals scaled by the size of each
+    /// equation's terms, which is how it scales them and all there is to show without
+    /// normalising them (Off). `first` keeps the largest of the run's first 5 measurements.
+    pub fn scaled(step: usize, time: f64, measured: Vec<Residual>, first: &mut Normaliser, read: Normalisation) -> ResidualRow {
+        let off = measured.iter().map(|r| r.value).collect();
+        let normalised = first.apply(measured.clone()).into_iter().map(|r| r.value).collect();
+        ResidualRow { step, time, values: measured, first: normalised, off, read }
+    }
+
+    /// A row of a lattice Boltzmann run from its raw residuals (the root-mean-square change per
+    /// step, in lattice units), which it scales by their largest of the first 5 measurements.
+    pub fn lattice(step: usize, time: f64, raw: Vec<Residual>, first: &mut Normaliser, read: Normalisation) -> ResidualRow {
+        let off = raw.iter().map(|r| r.value).collect();
+        let values = first.apply(raw);
+        let normalised = values.iter().map(|r| r.value).collect();
+        ResidualRow { step, time, values, first: normalised, off, read }
+    }
+
+    /// The residual of equation `k` (in the order of `values`) as a plot normalised by `n` shows it.
+    pub fn value(&self, k: usize, n: Normalisation) -> Option<f64> {
+        match n {
+            Normalisation::Solver => self.values.get(k).map(|r| r.value),
+            Normalisation::First5 => self.first.get(k).copied(),
+            Normalisation::Off => self.off.get(k).copied(),
+        }
+    }
+
+    /// The residuals as a plot normalised by `n` shows them.
+    pub fn shown(&self, n: Normalisation) -> Vec<Residual> {
+        self.values.iter().enumerate().map(|(k, r)| Residual { field: r.field.clone(), value: self.value(k, n).unwrap_or(r.value) }).collect()
+    }
+
+    /// The residuals as the run reads them: as the case's residual plot shows them.
+    pub fn read(&self) -> Vec<Residual> {
+        self.shown(self.read)
+    }
+
+    /// The line of the run folder's `residuals.csv` this row is.
+    pub fn line(&self) -> fluidcraft_case::results::ResidualLine {
+        let at = |v: &[f64], k: usize| v.get(k).copied().unwrap_or(f64::NAN);
+        let values = self.values.iter().enumerate().map(|(k, r)| (r.field.clone(), [r.value, at(&self.first, k), at(&self.off, k)])).collect();
+        fluidcraft_case::results::ResidualLine { step: self.step as u64, time: self.time, values }
+    }
+
+    /// A row read back from a run folder's `residuals.csv`, read in `read` (the case's residual
+    /// plot's normalisation).
+    pub fn of_line(l: &fluidcraft_case::results::ResidualLine, read: Normalisation) -> ResidualRow {
+        let values = l.values.iter().map(|(f, v)| Residual { field: f.clone(), value: v[0] }).collect();
+        ResidualRow { step: l.step as usize, time: l.time, values, first: l.values.iter().map(|(_, v)| v[1]).collect(), off: l.values.iter().map(|(_, v)| v[2]).collect(), read }
+    }
+}
+
+/// Scales residuals by their largest value among the first five measurements, the way
+/// STAR-CCM+ and Fluent normalise theirs, so curves start near 1 and show orders of magnitude.
+#[derive(Default)]
+pub struct Normaliser {
+    seen: usize,
+    scale: Vec<(String, f64)>,
+}
+
+impl Normaliser {
+    /// One that goes on from the run a restart file is in (`<run>/restart/<file>`): it knows
+    /// that run's largest of its first 5 measurements (its `residuals.csv`), so a run continued
+    /// from the file (`run.resume`) draws its normalised curves on where they were instead of
+    /// starting again at about 1. New when that run kept no residuals.
+    pub fn resumed(restart: &std::path::Path) -> Normaliser {
+        let mut n = Normaliser::default();
+        let run = restart.parent().filter(|d| d.file_name().is_some_and(|x| x == "restart")).and_then(std::path::Path::parent);
+        let earlier = run.and_then(|d| fluidcraft_case::results::read_residuals(d).ok()).unwrap_or_default();
+        for l in earlier.iter().take(5) {
+            // as the solver measured them: what the run's own normaliser was given
+            n.apply(l.values.iter().filter(|(_, v)| v[2].is_finite()).map(|(f, v)| Residual { field: f.clone(), value: v[2] }).collect());
+        }
+        n
+    }
+
+    pub fn apply(&mut self, raw: Vec<Residual>) -> Vec<Residual> {
+        if self.seen < 5 {
+            self.seen += 1;
+            for r in &raw {
+                match self.scale.iter_mut().find(|(f, _)| *f == r.field) {
+                    Some((_, m)) => *m = m.max(r.value),
+                    None => self.scale.push((r.field.clone(), r.value)),
+                }
+            }
+        }
+        raw.into_iter()
+            .map(|r| {
+                let m = self.scale.iter().find(|(f, _)| *f == r.field).map_or(0.0, |x| x.1);
+                Residual { value: if m > 0.0 { r.value / m } else { r.value }, field: r.field }
+            })
+            .collect()
+    }
+}
+
+impl Pump {
+    /// `fields`: the kinematic viscosity, when live fields are wanted.
+    fn new(case: &TunnelCase, scenes: &ObjectList<Scene>, live: bool, fields: Option<f64>) -> Pump {
+        let fields = fields.map(|nu| LiveFields { scenes: scenes.clone(), sent: Sent::now(case.step, case.step as f64 * case.dt), nu });
+        Pump {
+            chunk: 10,
+            schedule: Schedule::new(scenes, live, case.step),
+            scale: picture_scale(case),
+            rate: Throughput::default(),
+            reported: None,
+            norm: Normaliser::default(),
+            read: Normalisation::Solver,
+            regrids: 0,
+            fields,
+            residuals: None,
+            system: ObjectList::default(),
+            began: Instant::now(),
+        }
+    }
+
+    /// The reports of the run changed: its system reports are those of `reports`.
+    fn set_reports(&mut self, reports: &ObjectList<Report>) {
+        self.system = ObjectList(reports.iter().filter(|r| matches!(r.kind, fluidcraft::case::ReportKind::System { .. })).cloned().collect());
+    }
+
+    /// New scenes time the pictures and live fields from now on.
+    fn set_scenes(&mut self, scenes: &ObjectList<Scene>, live: bool, step: usize) {
+        self.schedule = Schedule::new(scenes, live, step);
+        if let Some(f) = self.fields.as_mut() {
+            f.scenes = scenes.clone();
+        }
+    }
+
+    /// Queue chunks (unless `drain`), then wait for the oldest and report it.
+    fn next(&mut self, case: &mut TunnelCase, sink: &dyn Fn(RunEvent), drain: bool) -> Option<Sample> {
+        if !drain {
+            self.rate.start(Instant::now());
+            while case.in_flight() < 2 && !case.done() {
+                let k = self.schedule.cap(case.step, case.dt).map_or(self.chunk, |c| c.min(self.chunk));
+                let end = (case.step + k).min(case.total_steps);
+                let planes = self.schedule.due(end, case.dt);
+                case.submit(k, planes);
+            }
+        }
+        let before = case.collected_steps();
+        let (sample, pics, res) = case.collect(self.scale)?;
+        // the steps since the last chunk reported: a regrid collects the next chunk early, so the
+        // case's count can already be past this one
+        let last = *self.reported.get_or_insert(before);
+        self.reported = Some(sample.step.max(last));
+        let per_s = self.rate.add(Instant::now(), sample.step.saturating_sub(last));
+        let mlups = case.cell_updates_per_step() as f64 * per_s / 1e6;
+        // keep each chunk near 100 ms so requests are answered quickly and plots fill smoothly,
+        // growing at most twofold at a time
+        self.chunk = ((per_s * 0.1).round() as usize).clamp(1, (2 * self.chunk).max(10)).min(5000);
+        // what this computer does, for the next run's time estimate (not while it warms up)
+        if self.rate.settled() && !case.is_precursor {
+            fluidcraft::preflight::record_throughput(case.sim.is_gpu(), case.sim.setup().collision, mlups);
+        }
+        if pics.xy.is_some() || pics.xz.is_some() {
+            sink(RunEvent::Slice { xy: pics.xy, xz: pics.xz });
+        }
+        if let Some(f) = self.fields.as_mut().filter(|_| !drain) {
+            let time = case.step as f64 * case.dt;
+            if fields_due(&f.scenes, case.step, time, &f.sent, false) {
+                sink(RunEvent::Fields(Arc::new(lbm_snapshot(case, f.nu))));
+                f.sent = Sent::now(case.step, time);
+            }
+        }
+        if let Some(raw) = res {
+            let row = ResidualRow::lattice(sample.step, sample.time, raw, &mut self.norm, self.read);
+            sink(RunEvent::Residuals(row.clone()));
+            self.residuals = Some(row);
+        }
+        for line in case.regrid_lines(self.regrids) {
+            sink(RunEvent::Note(line));
+        }
+        self.regrids = case.regrids.len();
+        let mut sample = sample;
+        if !self.system.is_empty() {
+            let (per_step, elapsed) = (if per_s > 0.0 { 1.0 / per_s } else { f64::NAN }, self.began.elapsed().as_secs_f64());
+            sample.surface_stats.extend(crate::surface_reports::system_values(&self.system, |q| {
+                use fluidcraft::reports::SystemQuantity as Q;
+                match q {
+                    Q::CellCount => case.cell_updates_per_step() as f64,
+                    Q::StepTime => per_step,
+                    Q::ElapsedTime => elapsed,
+                    Q::Memory => process_memory().map_or(f64::NAN, |m| m as f64),
+                    Q::Mlups => mlups,
+                }
+            }));
+        }
+        sink(RunEvent::Sample { sample: Box::new(sample.clone()), mlups, status: None });
+        Some(sample)
+    }
+}
+
+fn export(case: &mut TunnelCase, opts: &TunnelOpts, p: PathBuf) -> Result<PathBuf, String> {
+    let us = opts.speed / case.u_lat;
+    write_vtk(case.sim.state(), &p, us).map_err(|e| e.to_string())?;
+    Ok(p)
+}
+
+/// Answer a request that does not change the run. Returns the request back when it does.
+fn answer(case: &mut TunnelCase, opts: &TunnelOpts, r: RunRequest, sink: &dyn Fn(RunEvent)) -> Option<RunRequest> {
+    match r {
+        RunRequest::ExportVtk(p) => sink(RunEvent::Exported(export(case, opts, p))),
+        RunRequest::Vtk { path, reply } => {
+            let _ = reply.send(export(case, opts, path));
+        }
+        RunRequest::Resolution { reply } => {
+            let _ = reply.send(case.resolution_fields());
+        }
+        RunRequest::Slice { plane, scale, reply } => {
+            let sc = if scale == 0 { (1200 / case.dims[0].max(1)).clamp(1, 8) } else { scale.min(16) };
+            let _ = reply.send(Ok(match plane {
+                Plane::Xy => case.speed_slice_xy(sc),
+                Plane::Xz => case.speed_slice_xz(sc),
+            }));
+        }
+        RunRequest::Fields { reply } => {
+            let _ = reply.send(Ok(Arc::new(lbm_snapshot(case, opts.nu))));
+        }
+        other => return Some(other),
+    }
+    None
+}
+
+/// Why reports on named surfaces will have no value, given the wall surfaces the solver gives
+/// loads on (None: it gives no forces per surface).
+pub(crate) fn surface_notes(reports: &ObjectList<fluidcraft::case::Report>, surfaces: Option<&[String]>) -> Vec<String> {
+    fluidcraft::case::surface_load_notes(reports, surfaces)
+}
+
+fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
+    let RunSpec { opts, gpu, mut stopping, mut reports, live_slices, mut scenes, live_fields, record, fv, resume, surface_part, budget, normalisation } = spec;
+    if let Some(job) = fv {
+        let autosave = record.as_ref().map_or(AutosaveSettings::OFF, |r| r.autosave);
+        let rec = record.and_then(|r| r.writer.lock().unwrap().take().map(|w| (w, r.save_fields)));
+        return crate::fv::run_live(job, stopping, reports, live_fields.then_some(scenes), rec, sink, rx, crate::fv::Restart { autosave, resume, budget });
+    }
+    // the lattice runs in time: residual limits do not apply
+    stopping = applicable(&stopping, RunKind::Lattice);
+    let mut rec = record.and_then(|r| {
+        let a = r.autosave;
+        r.writer.lock().unwrap().take().map(|w| {
+            let pictures = r.case.clone().map(|c| crate::hardcopy::Pictures::new(c, &w.dir, 0, 0.0));
+            Rec { w, saves: FieldSaves::new(r.save_fields, 0, 0.0), nu: opts.nu, autosave: Autosave::new(a, 0), probes: fluidcraft::case::probe_specs(&reports), loads: fluidcraft::case::surface_load_specs(&reports), pictures }
+        })
+    });
+    // a continued run starts from its restart file, not from a simplified initialisation
+    let mut resumed = match resume.as_deref().map(open_resume).transpose() {
+        Ok(r) => r,
+        Err(e) => return fail(&mut rec, sink, e),
+    };
+    let live_nu = live_fields.then_some(opts.nu);
+    // reports on named surfaces need the part's triangles in groups; without them the part is read as always (once:
+    // a parametric part is rebuilt by SolidCraft each time)
+    let specs = fluidcraft::case::surface_load_specs(&reports);
+    let made = if specs.is_empty() {
+        read_part_solids(&opts).map(|(t, solids)| (t, None, solids))
+    } else {
+        read_surface(&opts, surface_part.as_ref().map(|(n, s)| (n.as_str(), &s[..]))).map(|s| (s.tris, Some((s.tri_group, s.groups)), s.solids))
+    };
+    let (tris, groups, solids) = match made {
+        Ok(t) => t,
+        Err(e) => return fail(&mut rec, sink, e),
+    };
+    let mesh = |t: Vec<[fluidcraft::geometry::V3; 3]>| match &groups {
+        Some((g, n)) => TriMesh::new(t).with_solids(&solids).with_groups(g.clone(), n.clone()),
+        None => TriMesh::new(t).with_solids(&solids),
+    };
+    // a GPU that cannot be used (none found, or this build has no GPU support) falls back to
+    // the CPU, and the device name says why
+    let mut gpu = gpu;
+    let mut fallback: Option<String> = None;
+    // optional simplified run first; its field starts the full case
+    let pre = match with_fallback(&mut gpu, &mut fallback, |g| if resumed.is_some() { Ok(None) } else { TunnelCase::precursor(mesh(tris.clone()), &opts, g) }) {
+        Ok(p) => p,
+        Err(e) => return fail(&mut rec, sink, e),
+    };
+    let built = match pre {
+        Some(mut pre) => {
+            let ctx = pre.report_context();
+            let device = device_name(&pre, &fallback);
+            sink(RunEvent::Ready { summary: pre.summary(), device, total: Some(pre.total_steps), ctx, precursor: true });
+            if drive_precursor(&mut pre, &opts, &rx, sink, live_slices, &scenes, live_nu) {
+                sink(slice(&mut pre));
+                if live_fields {
+                    sink(RunEvent::Fields(Arc::new(lbm_snapshot(&mut pre, opts.nu))));
+                }
+                if let Some(r) = rec.as_mut() {
+                    Rec::warn(r.w.finish("stopped", Some("stopped by the user while initialising".into())));
+                }
+                sink(RunEvent::Finished { stopped: true, reason: "stopped by the user".into() });
+                return idle_initialising(&mut pre, &opts, &rx, sink);
+            }
+            TunnelCase::from_precursor(mesh(tris), &opts, gpu, pre)
+        }
+        None => with_fallback(&mut gpu, &mut fallback, |g| TunnelCase::new(mesh(tris.clone()), &opts, g)),
+    };
+    let mut case = match built {
+        Ok(c) => c,
+        Err(e) => return fail(&mut rec, sink, e),
+    };
+    if let Some((info, r)) = resumed.as_mut() {
+        let loaded = if r.has("restart/step") && r.str("run/solver").as_deref() == Ok("lbm") {
+            r.scope("flow", |r| fluidcraft::lbm::read_state(&mut case, r))
+        } else {
+            Err(fluidcraft_case::CheckpointError::Mismatch("the restart file is not of a lattice Boltzmann run".into()))
+        };
+        if let Err(e) = loaded {
+            return fail(&mut rec, sink, format!("cannot continue from {}: {e}", info.path.display()));
+        }
+        if let Some(r) = rec.as_mut() {
+            r.w.manifest.resumed_from = Some(info.path.display().to_string());
+            r.autosave = Autosave::new(r.autosave.settings, case.step as u64);
+            r.saves = FieldSaves::new(r.saves.settings, case.step as u64, info.time);
+        }
+        sink(RunEvent::Note(format!("continued from {} at step {} (t = {:.4} s)", info.path.display(), info.step, info.time)));
+    }
+    if rec.as_ref().is_some_and(|r| r.autosave.settings.enabled()) && !fluidcraft::lbm::restartable(&case) {
+        sink(RunEvent::Note("restart files are not saved for refined lattices yet: this run cannot be continued after a crash".into()));
+    }
+    let (dt, pass) = (case.dt, case.pass_time());
+    // the lattice gives no values on boundary faces or derived parts
+    let on_faces: Vec<String> = crate::surface_reports::normalised(&reports).iter().filter(|r| r.needs_finite_volume()).map(|r| format!("\"{}\"", r.name)).collect();
+    if !on_faces.is_empty() {
+        sink(RunEvent::Note(format!("{} need the finite-volume solver: the lattice Boltzmann solver gives no values on boundary faces and derived parts, no volume statistics, no probes of other fields than velocity and pressure, and only the total force (not its pressure and shear shares or one per surface), so they have none in this run", on_faces.join(", "))));
+    }
+    case.set_probes(fluidcraft::case::probe_specs(&reports));
+    case.set_surface_reports(specs);
+    if groups.is_some() {
+        for n in surface_notes(&reports, Some(case.surface_names())) {
+            sink(RunEvent::Note(n));
+        }
+        let (u, n) = case.unassigned_links();
+        if u > 0 {
+            sink(RunEvent::Note(format!("{u} of {n} wall links could not be placed on a named surface: their force is in the force on the whole part and in no surface's")));
+        }
+    }
+    let rctx = case.report_context();
+    // how far this stretch of the run goes: until the criteria say so, or a few steps (Step)
+    let mut budget = budget;
+    let mut from = case.step;
+    let end = |budget: Budget, from: usize, stopping: &ObjectList<StopCriterion>| budget.end(from, if budget.criteria() { step_limit(stopping, dt, pass) } else { None });
+    let limit = end(budget, from, &stopping);
+    case.total_steps = limit.unwrap_or(UNBOUNDED);
+    sink(RunEvent::Ready { summary: case.summary(), device: device_name(&case, &fallback), total: limit, ctx: rctx, precursor: false });
+    if let Some(r) = rec.as_mut() {
+        r.w.manifest.summary = case.summary();
+        r.w.manifest.device = device_name(&case, &fallback);
+        Rec::warn(r.w.write_manifest());
+    }
+
+    let mut pump = Pump::new(&case, &scenes, live_slices, live_nu);
+    pump.set_reports(&reports);
+    pump.read = normalisation;
+    // a run continued from a restart file goes on with its earlier run's scales
+    if let Some((info, _)) = resumed.as_ref() {
+        pump.norm = Normaliser::resumed(&info.path);
+    }
+    let mut samples: Vec<Sample> = vec![];
+    // told once that reports added to a run that started with none get their values from the next run
+    let mut told = false;
+    // wall-clock seconds the run went in its earlier stretches: a wall-clock limit counts them all
+    let mut wall = 0.0;
+    // the stopping criteria met at the latest check, for the tree's ticks
+    let mut met: Vec<String> = vec![];
+    loop {
+        let started = Instant::now();
+        let (stopped, reason) = 'run: loop {
+            loop {
+                match rx.try_recv() {
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => break 'run (true, "stopped by the user".to_string()),
+                    Ok(r) => match answer(&mut case, &opts, r, sink) {
+                        Some(RunRequest::Stop) => break 'run (true, "stopped by the user".to_string()),
+                        Some(RunRequest::Criteria(s, r)) => {
+                            (stopping, reports) = (applicable(&s, RunKind::Lattice), r);
+                            pump.set_reports(&reports);
+                            case.set_probes(fluidcraft::case::probe_specs(&reports));
+                            let specs = fluidcraft::case::surface_load_specs(&reports);
+                            if !specs.is_empty() && case.surface_names().is_empty() && !told {
+                                told = true;
+                                sink(RunEvent::Note("reports on named surfaces added while a run is going get their values from the next run".into()));
+                            }
+                            case.set_surface_reports(specs);
+                            let limit = end(budget, from, &stopping);
+                            case.total_steps = limit.unwrap_or(UNBOUNDED);
+                            sink(RunEvent::Limit(limit));
+                        }
+                        Some(RunRequest::Scenes(s)) => {
+                            scenes = s;
+                            pump.set_scenes(&scenes, live_slices, case.step);
+                            if let Some(p) = rec.as_mut().and_then(|r| r.pictures.as_mut()) {
+                                p.set_scenes(&scenes, case.step as u64, case.step as f64 * case.dt);
+                            }
+                        }
+                        Some(RunRequest::Normalisation(n)) => pump.read = n,
+                        _ => {}
+                    },
+                }
+            }
+            // criteria are checked on each chunk's result, so changed ones take effect right away
+            if let Some(last) = samples.last().filter(|_| budget.criteria()) {
+                let wall = wall + started.elapsed().as_secs_f64();
+                let p = StopProgress { step: last.step, time: last.time, wall, dt, dt_varies: false, pass_time: pass, samples: &samples, reports: &reports, ctx: rctx, residuals: &[] };
+                let now = fluidcraft::case::met_now(&stopping, &p);
+                if now != met {
+                    sink(RunEvent::Met(now.clone()));
+                    met = now;
+                }
+                if let Some(r) = should_stop(&stopping, &p) {
+                    break (false, r);
+                }
+            }
+            if case.done() && case.in_flight() == 0 {
+                let own = budget.end(from, None).is_some_and(|e| case.step >= e);
+                break (false, if own { budget.reason("step") } else { "step limit".into() });
+            }
+            if let Some(s) = pump.next(&mut case, sink, false) {
+                if s.diverged() {
+                    return fail(&mut rec, sink, diverged(&s));
+                }
+                samples.push(s.clone());
+                if let Some(r) = rec.as_mut() {
+                    r.sample(&mut case, &s, &reports, sink);
+                    r.residuals(pump.residuals.take());
+                }
+            }
+        };
+        // the chunk still queued finishes; report it so the samples match the final field
+        while let Some(s) = pump.next(&mut case, sink, true) {
+            if s.diverged() {
+                return fail(&mut rec, sink, diverged(&s));
+            }
+            samples.push(s.clone());
+            if let Some(r) = rec.as_mut() {
+                r.sample(&mut case, &s, &reports, sink);
+                r.residuals(pump.residuals.take());
+            }
+        }
+        wall += started.elapsed().as_secs_f64();
+        if live_slices {
+            sink(slice(&mut case));
+        }
+        // the final fields, for the scenes, the solution history and the advisor's checks of the
+        // finished run, with a window or without one (an agent's headless session has no live
+        // scenes, and its advice after the run needs them too)
+        let last = Arc::new(lbm_snapshot(&mut case, opts.nu));
+        sink(RunEvent::Fields(last.clone()));
+        let last = Some(last);
+        if let Some(r) = rec.as_mut() {
+            // the last state is always kept: it is what the results show and what a restart needs
+            r.save(&mut case, last.as_deref(), true);
+            if r.autosave.settings.enabled() {
+                r.restart(&mut case, sink);
+            }
+            if let Some(p) = r.pictures.as_mut() {
+                p.flush(&mut r.w, sink);
+            }
+            Rec::warn(r.w.finish(if stopped { "stopped" } else { "finished" }, Some(reason.clone())));
+        }
+        sink(RunEvent::Finished { stopped, reason });
+        // the solution stays for pictures and exports, and to go on with; a criterion that is met
+        // already keeps it where it is
+        let (next, reply) = loop {
+            let Some(More { budget, stopping: st, reports: re, scenes: sc, normalisation: no, reply, .. }) = idle(&mut case, &opts, &rx, sink) else { return };
+            (stopping, reports, scenes, pump.read) = (applicable(&st, RunKind::Lattice), re, sc, no);
+            pump.set_reports(&reports);
+            case.set_probes(fluidcraft::case::probe_specs(&reports));
+            case.set_surface_reports(fluidcraft::case::surface_load_specs(&reports));
+            pump.set_scenes(&scenes, live_slices, case.step);
+            if let Some(p) = rec.as_mut().and_then(|r| r.pictures.as_mut()) {
+                p.set_scenes(&scenes, case.step as u64, case.step as f64 * case.dt);
+            }
+            if let Some(last) = samples.last().filter(|_| budget.criteria()) {
+                let p = StopProgress { step: last.step, time: last.time, wall, dt, dt_varies: false, pass_time: pass, samples: &samples, reports: &reports, ctx: rctx, residuals: &[] };
+                if let Some(r) = should_stop(&stopping, &p) {
+                    let _ = reply.send(Err(met_already(&r)));
+                    continue;
+                }
+            }
+            break (budget, reply);
+        };
+        (budget, from) = (next, case.step);
+        let limit = end(budget, from, &stopping);
+        reopen(rec.as_mut().map(|r| &mut r.w));
+        case.total_steps = limit.unwrap_or(UNBOUNDED);
+        // the speed is measured afresh: the pause is not part of it
+        pump.rate = Throughput::default();
+        sink(RunEvent::Continued { total: limit });
+        let _ = reply.send(Ok(limit));
+    }
+}
+
+/// The run's result folder is written to again: a run that had ended goes on.
+pub(crate) fn reopen(w: Option<&mut RunWriter>) {
+    if let Some(w) = w {
+        w.manifest.state = "running".into();
+        w.manifest.reason = None;
+        w.manifest.finished_ms = None;
+        Rec::warn(w.write_manifest());
+    }
+}
+
+/// Keep the final state for pictures and exports until the owner drops the run (`None`) or
+/// asks it to go on ([`RunRequest::More`]).
+fn idle(case: &mut TunnelCase, opts: &TunnelOpts, rx: &Receiver<RunRequest>, sink: &dyn Fn(RunEvent)) -> Option<More> {
+    while let Ok(r) = rx.recv() {
+        match answer(case, opts, r, sink) {
+            Some(RunRequest::Stop) => break,
+            Some(RunRequest::More(m)) => return Some(*m),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Keep the final state of a run that was stopped while it initialised: it cannot go on.
+fn idle_initialising(case: &mut TunnelCase, opts: &TunnelOpts, rx: &Receiver<RunRequest>, sink: &dyn Fn(RunEvent)) {
+    while let Some(m) = idle(case, opts, rx, sink) {
+        let _ = m.reply.send(Err("the run was stopped while it initialised its flow field: start it again (run.start)".into()));
+    }
+}
+
+/// Run the simplified initialisation to its end, or until it is stopped (returns true).
+/// `live_nu`: the kinematic viscosity, when live fields are wanted.
+fn drive_precursor(case: &mut TunnelCase, opts: &TunnelOpts, rx: &Receiver<RunRequest>, sink: &dyn Fn(RunEvent), live_slices: bool, scenes: &ObjectList<Scene>, live_nu: Option<f64>) -> bool {
+    let mut pump = Pump::new(case, scenes, live_slices, live_nu);
+    let stopped = 'run: loop {
+        loop {
+            match rx.try_recv() {
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => break 'run true,
+                Ok(r) => match answer(case, opts, r, sink) {
+                    Some(RunRequest::Stop) => break 'run true,
+                    Some(RunRequest::Scenes(s)) => pump.set_scenes(&s, live_slices, case.step),
+                    _ => {}
+                },
+            }
+        }
+        if case.done() && case.in_flight() == 0 {
+            break false;
+        }
+        pump.next(case, sink, false);
+    };
+    while pump.next(case, sink, true).is_some() {}
+    stopped
+}
+
+// ---------------------------------------------------------------- the session's view of a run
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunState {
+    /// Reading the part, building the grid and wall distances.
+    Starting,
+    /// Running the simplified model that initialises the flow field.
+    Initialising,
+    Running,
+    /// Ended by a stopping criterion (see `reason`).
+    Finished,
+    /// Stopped on request.
+    Stopped,
+    Failed,
+}
+
+impl RunState {
+    pub fn active(self) -> bool {
+        matches!(self, RunState::Starting | RunState::Initialising | RunState::Running)
+    }
+}
+
+/// What a run has done so far, kept from its events.
+pub struct Progress {
+    /// The stopping criteria met at the latest check, by name ([`RunEvent::Met`]).
+    pub met: Vec<String>,
+    /// The run's output as the Output window shows it: its notes, how it ended, and the
+    /// iteration table ([`IterationTable`]); `run.log` gives it.
+    pub log: Vec<String>,
+    table: IterationTable,
+    pub state: RunState,
+    pub reason: Option<String>,
+    pub error: Option<String>,
+    /// The fix of the error, when the solver names one: a command to run, then run again.
+    pub error_fix: Option<fluidcraft_case::issue::Fix>,
+    pub summary: String,
+    pub device: String,
+    /// Step limit of the current phase, when the criteria give one.
+    pub total_steps: Option<usize>,
+    pub step: usize,
+    /// The step the current stretch of the run started at: 0, or the step a run that had
+    /// ended went on from ([`RunEvent::Continued`]).
+    pub first_step: usize,
+    pub mlups: f64,
+    /// How a finite-volume run goes, at its latest sample.
+    pub status: Option<StepStatus>,
+    /// Time steps of the run that took the most inner iterations they may, and time steps in
+    /// all (runs in time).
+    pub inner_at_max: (usize, usize),
+    /// The largest flow and free-surface Courant numbers any step of the run had.
+    pub courant_peak: (f64, f64),
+    /// Where the Courant number was largest at the end of the latest stretch.
+    pub courant_spot: Option<fluidcraft_case::solver::CourantSpot>,
+    /// The time step the run picked for itself ([`RunEvent::TimeStep`]).
+    pub time_step: Option<fluidcraft_case::Resolved<f64>>,
+    pub ctx: Option<ReportContext>,
+    /// Samples of the full run (the initialisation's are not kept).
+    pub samples: Vec<Sample>,
+    /// Residuals of the full run, in each normalisation a residual plot can show.
+    pub residuals: Vec<ResidualRow>,
+    pub started: Instant,
+    /// Wall-clock seconds since the current phase started.
+    pub elapsed_s: f64,
+    /// Bumped on every event, for waiting.
+    pub seq: u64,
+    /// Lines for the output window ([`RunEvent::Note`]), oldest first.
+    pub notes: Vec<String>,
+    /// The latest live snapshot of every zone and field ([`RunEvent::Fields`]).
+    pub fields: Option<Arc<FieldSet>>,
+    /// What the run samples for its reports, by [`sample_key`]: for each, the step of the run's
+    /// latest sample when it was given the report (0 for those it started with), so it has
+    /// values from the sample after that step on.
+    pub sampled: std::collections::BTreeMap<u64, usize>,
+}
+
+/// What the solver samples for report `r`, as a key: its point probe, its load on named
+/// surfaces or its surface statistic. None for a report worked out from the force on the whole
+/// part, from the part's geometry or from other reports.
+pub fn sample_key(r: &Report) -> Option<u64> {
+    match &r.kind {
+        fluidcraft::case::ReportKind::Probe { at, quantity, field: None, at_part: None, .. } => Some(fluidcraft::case::ProbeSpec { at: *at, quantity: *quantity }.key()),
+        _ => r.surface_load().map(|l| l.key()).or_else(|| r.solver_key()),
+    }
+}
+
+impl Progress {
+    /// The run has ended with its solution in memory: see [`RunHandle::can_go_on`].
+    pub fn can_go_on(&self) -> bool {
+        matches!(self.state, RunState::Finished | RunState::Stopped) && self.ctx.is_some() && self.error.is_none()
+    }
+}
+
+/// Forget what the plots and monitors of a run show: its samples, residuals and the time steps
+/// that ran out of inner iterations.
+fn clear_history(p: &mut Progress) {
+    p.samples.clear();
+    p.residuals.clear();
+    p.inner_at_max = (0, 0);
+    p.courant_peak = (0.0, 0.0);
+    p.courant_spot = None;
+}
+
+type Shared = Arc<(Mutex<Progress>, Condvar)>;
+
+/// Gets every event of a run, on the solver thread.
+pub type EventTap = Arc<dyn Fn(RunEvent) + Send + Sync>;
+
+/// A run started by a [`crate::Session`].
+pub struct RunHandle {
+    shared: Shared,
+    tx: Sender<RunRequest>,
+    /// Where the run's events go: its progress, the tap, the notification.
+    sink: EventTap,
+    pub spec: RunSpec,
+    /// Values of the reports that need no run (frontal areas), on the part the run takes.
+    statics: Statics,
+}
+
+/// The values of `spec`'s reports that need no run (frontal areas), on the part the run takes:
+/// none without one (a finite-volume run of a mesh file).
+fn static_values(spec: &RunSpec) -> Statics {
+    if spec.reports.iter().all(|r| r.needs_run()) || spec.fv.as_ref().is_some_and(|j| j.part_box.is_none()) {
+        return Statics::default();
+    }
+    let plain = spec.surface_part.as_ref().map(|(n, s)| (n.as_str(), s.as_slice()));
+    let values = fluidcraft::reference::part_geometry(&spec.opts, plain).map(|g| fluidcraft::reference::static_values(&spec.reports, &g)).unwrap_or_default();
+    Statics::of(values.iter().map(|(n, v)| (n.as_str(), *v)))
+}
+
+impl RunHandle {
+    /// Start a run. `notify` is called after every event; `tap`, when given, gets each event
+    /// after the progress is updated (Studio turns them into UI updates).
+    pub fn start(mut spec: RunSpec, notify: Arc<dyn Fn() + Send + Sync>, tap: Option<EventTap>) -> RunHandle {
+        // the reports that need no run are worked out once: the run's coefficients take their
+        // reference areas from them, and every context the run reports carries them
+        let statics = static_values(&spec);
+        spec.reports = reports_for_run(&spec.reports, &statics);
+        let shared: Shared = Arc::new((
+            Mutex::new(Progress {
+                met: vec![],
+                log: vec![],
+                table: IterationTable::default(),
+                state: RunState::Starting,
+                reason: None,
+                error: None,
+                error_fix: None,
+                summary: String::new(),
+                device: String::new(),
+                total_steps: None,
+                step: 0,
+                first_step: 0,
+                mlups: 0.0,
+                status: None,
+                inner_at_max: (0, 0),
+                courant_peak: (0.0, 0.0),
+                courant_spot: None,
+                time_step: None,
+                ctx: None,
+                samples: vec![],
+                residuals: vec![],
+                started: Instant::now(),
+                elapsed_s: 0.0,
+                seq: 0,
+                notes: vec![],
+                fields: None,
+                sampled: spec.reports.iter().filter_map(sample_key).map(|k| (k, 0)).collect(),
+            }),
+            Condvar::new(),
+        ));
+        let sh = shared.clone();
+        let sink: EventTap = Arc::new(move |e| {
+            let e = match e {
+                RunEvent::Ready { summary, device, total, ctx, precursor } => RunEvent::Ready { summary, device, total, ctx: ReportContext { statics, ..ctx }, precursor },
+                e => e,
+            };
+            {
+                let mut p = sh.0.lock().unwrap();
+                let e = &e;
+                p.seq += 1;
+                p.elapsed_s = p.started.elapsed().as_secs_f64();
+                match e {
+                    RunEvent::Ready { summary, device, total, ctx, precursor } => {
+                        p.state = if *precursor { RunState::Initialising } else { RunState::Running };
+                        p.summary = summary.clone();
+                        p.device = device.clone();
+                        p.total_steps = *total;
+                        p.step = 0;
+                        p.first_step = 0;
+                        p.mlups = 0.0;
+                        p.status = None;
+                        p.inner_at_max = (0, 0);
+                        p.courant_peak = (0.0, 0.0);
+                        p.courant_spot = None;
+                        p.started = Instant::now();
+                        p.elapsed_s = 0.0;
+                        if !precursor {
+                            p.ctx = Some(*ctx);
+                        }
+                    }
+                    RunEvent::Sample { sample, mlups, status } => {
+                        p.step = sample.step;
+                        p.mlups = *mlups;
+                        p.status = *status;
+                        if p.state == RunState::Running {
+                            if let Some(st) = status {
+                                p.courant_peak = (p.courant_peak.0.max(st.courant_max.filter(|c| c.is_finite()).unwrap_or(0.0)), p.courant_peak.1.max(st.interface_courant.unwrap_or(0.0)));
+                            }
+                            p.samples.push((**sample).clone());
+                            if let Some((n, max)) = status.and_then(|s| s.inner_iterations.zip(s.max_inner_iterations)) {
+                                p.inner_at_max = (p.inner_at_max.0 + usize::from(n >= max), p.inner_at_max.1 + 1);
+                            }
+                        }
+                    }
+                    RunEvent::TimeStep(r) => p.time_step = Some(r.clone()),
+                    RunEvent::Residuals(row) => {
+                        if p.state == RunState::Running {
+                            // the table prints them as the case's residual plot shows them
+                            let steady = p.status.is_none_or(|s| s.steady());
+                            let rows = p.table.rows(steady, row.step, row.time, &row.read());
+                            p.log.extend(rows);
+                            p.residuals.push(row.clone());
+                        }
+                    }
+                    RunEvent::Limit(l) => p.total_steps = *l,
+                    RunEvent::Met(m) => p.met = m.clone(),
+                    RunEvent::Finished { stopped, reason } => {
+                        p.state = if *stopped { RunState::Stopped } else { RunState::Finished };
+                        p.reason = Some(reason.clone());
+                        let line = format!("{} at step {}: {reason}", if *stopped { "stopped" } else { "finished" }, p.step);
+                        p.log.push(line);
+                    }
+                    RunEvent::Continued { total } => {
+                        p.state = RunState::Running;
+                        p.reason = None;
+                        p.total_steps = *total;
+                        p.first_step = p.step;
+                        p.started = Instant::now();
+                        p.elapsed_s = 0.0;
+                    }
+                    RunEvent::HistoryCleared => clear_history(&mut p),
+                    RunEvent::Fix(f) => p.error_fix = Some(f.clone()),
+                    RunEvent::Error(e) => {
+                        p.state = RunState::Failed;
+                        p.error = Some(e.clone());
+                        p.log.push(format!("failed: {e}"));
+                    }
+                    RunEvent::Note(n) => {
+                        p.notes.push(n.clone());
+                        p.log.push(n.clone());
+                    }
+                    RunEvent::Fields(f) => p.fields = Some(f.clone()),
+                    RunEvent::CourantSpot(c) => p.courant_spot = Some(c.clone()),
+                    RunEvent::Slice { .. } | RunEvent::Exported(_) => {}
+                }
+            }
+            sh.1.notify_all();
+            if let Some(t) = &tap {
+                t(e);
+            }
+            notify();
+        });
+        let s = sink.clone();
+        let tx = spawn(spec.clone(), move |e| s(e));
+        RunHandle { shared, tx, sink, spec, statics }
+    }
+
+    pub fn progress<T>(&self, f: impl FnOnce(&Progress) -> T) -> T {
+        f(&self.shared.0.lock().unwrap())
+    }
+
+    /// A handle to wait on this run without holding the session.
+    pub fn watch(&self) -> RunWatch {
+        RunWatch(self.shared.clone())
+    }
+
+    pub fn request(&self, r: RunRequest) {
+        let r = match r {
+            RunRequest::Criteria(s, reports) => {
+                self.takes(&reports);
+                RunRequest::Criteria(s, reports_for_run(&reports, &self.statics))
+            }
+            r => r,
+        };
+        let _ = self.tx.send(r);
+    }
+
+    /// The run is given `reports` as it goes (or as it goes on): what it did not sample yet it
+    /// samples from its next sample on.
+    fn takes(&self, reports: &ObjectList<Report>) {
+        let mut p = self.shared.0.lock().unwrap();
+        let step = p.samples.last().map_or(p.step, |s| s.step);
+        for k in reports.iter().filter_map(sample_key) {
+            p.sampled.entry(k).or_insert(step);
+        }
+    }
+
+    /// Whether the run has ended with its solution still in memory, so it can go on
+    /// ([`RunHandle::more`]): it finished or was stopped after it had started (not while it set
+    /// up or initialised), and did not fail.
+    pub fn can_go_on(&self) -> bool {
+        self.progress(Progress::can_go_on)
+    }
+
+    /// Forget the samples, residuals and report histories the run has shown (its plots start
+    /// again); the solution and the result folder stay.
+    pub fn clear_history(&self) {
+        (self.sink)(RunEvent::HistoryCleared);
+    }
+
+    /// Go on with the run's solution after it has ended, as far as `budget` says, with the
+    /// case's stopping criteria, reports and scenes as they are now. Returns the step limit of
+    /// the new stretch; refused when the run cannot go on or a stopping criterion is met already.
+    pub fn more(
+        &self,
+        budget: Budget,
+        stopping: ObjectList<StopCriterion>,
+        reports: ObjectList<Report>,
+        scenes: ObjectList<Scene>,
+        numerics: fluidcraft_case::numerics::FvNumerics,
+        normalisation: Normalisation,
+    ) -> Result<Option<usize>, String> {
+        if self.progress(|p| p.state.active()) {
+            return Err("the run is still going".into());
+        }
+        if !self.can_go_on() {
+            return Err("the run has no solution to go on with (it failed, or was stopped before it started): start a new run (run.start)".into());
+        }
+        // the coefficients take their reference areas from the part, as at the start
+        self.takes(&reports);
+        let reports = reports_for_run(&reports, &self.statics);
+        let (reply, rx) = channel();
+        self.tx.send(RunRequest::More(Box::new(More { budget, stopping, reports, scenes, numerics, normalisation, reply }))).map_err(|_| "the run's solution is gone: start a new run (run.start)".to_string())?;
+        // the solver thread waits for requests once a run has ended, so the answer comes at once
+        rx.recv_timeout(Duration::from_secs(120)).map_err(|_| "the run did not answer: start a new run (run.start)".to_string())?
+    }
+
+    /// A velocity-magnitude picture of the current flow.
+    pub fn slice(&self, plane: Plane, scale: usize) -> Result<Image, String> {
+        let (reply, rx) = channel();
+        self.tx.send(RunRequest::Slice { plane, scale, reply }).map_err(|_| "the run has ended".to_string())?;
+        rx.recv_timeout(Duration::from_secs(120)).map_err(|_| "no flow field: the run failed or is still setting up".to_string())?
+    }
+
+    /// Ask for a snapshot of every zone and field without waiting: the answer comes on the
+    /// returned channel when the solver gets to it (between chunks of about 100 ms while it
+    /// runs, at once after it has ended).
+    pub fn request_fields(&self) -> Result<Receiver<Result<Arc<FieldSet>, String>>, String> {
+        let (reply, rx) = channel();
+        self.tx.send(RunRequest::Fields { reply }).map_err(|_| "the run has ended and its fields are gone".to_string())?;
+        Ok(rx)
+    }
+
+    /// A snapshot of every zone and field now, waiting for it (a large GPU grid takes a moment
+    /// to download).
+    pub fn fields(&self) -> Result<Arc<FieldSet>, String> {
+        match self.progress(|p| p.state) {
+            RunState::Starting => return Err("the run is still setting up: there are no fields yet".into()),
+            RunState::Failed => return Err("the run failed: there are no fields".into()),
+            _ => {}
+        }
+        self.request_fields()?.recv_timeout(Duration::from_secs(300)).map_err(|_| "no fields: the run failed or is still setting up".to_string())?
+    }
+
+    /// The resolution fields of the current flow (for the report; downloads the whole field).
+    pub fn resolution_fields(&self) -> Result<fluidcraft::refine::ResolutionFields, String> {
+        let (reply, rx) = channel();
+        self.tx.send(RunRequest::Resolution { reply }).map_err(|_| "the run has ended".to_string())?;
+        rx.recv_timeout(Duration::from_secs(300)).map_err(|_| "no flow field: the run failed or is still setting up".to_string())
+    }
+
+    pub fn export_vtk(&self, path: PathBuf) -> Result<PathBuf, String> {
+        let (reply, rx) = channel();
+        self.tx.send(RunRequest::Vtk { path, reply }).map_err(|_| "the run has ended".to_string())?;
+        rx.recv_timeout(Duration::from_secs(600)).map_err(|_| "no flow field: the run failed or is still setting up".to_string())?
+    }
+}
+
+impl Drop for RunHandle {
+    fn drop(&mut self) {
+        let _ = self.tx.send(RunRequest::Stop);
+    }
+}
+
+/// Waits for a run's progress from another thread, without borrowing the session.
+#[derive(Clone)]
+pub struct RunWatch(Shared);
+
+impl RunWatch {
+    pub fn seq(&self) -> u64 {
+        self.0 .0.lock().unwrap().seq
+    }
+
+    pub fn active(&self) -> bool {
+        self.0 .0.lock().unwrap().state.active()
+    }
+
+    /// Wait until the run has a new event after `seen` (a `seq`) or has ended, at most
+    /// `timeout`.
+    pub fn wait_change(&self, timeout: Duration, seen: u64) {
+        let (m, cv) = &*self.0;
+        let g = m.lock().unwrap();
+        if g.state.active() && g.seq <= seen {
+            let _ = cv.wait_timeout_while(g, timeout, |p| p.state.active() && p.seq <= seen);
+        }
+    }
+
+    /// Wait until the run ends, at most `timeout`.
+    pub fn wait_end(&self, timeout: Duration) {
+        let (m, cv) = &*self.0;
+        let g = m.lock().unwrap();
+        let _ = cv.wait_timeout_while(g, timeout, |p| p.state.active());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a residual plot shows in each normalisation: the finite-volume solver's residuals as
+    /// it scales them (Solver, and Off: it has no others) or over their largest of the first 5
+    /// measurements; the lattice Boltzmann solver's over their largest of the first 5 (Solver and
+    /// First 5) or raw (Off). A row is read as the case's residual plot shows it.
+    #[test]
+    fn residual_rows_in_each_normalisation() {
+        use Normalisation::{First5, Off, Solver};
+        let r = |v: f64| vec![Residual { field: "p".into(), value: v }];
+        let (mut fv, mut lbm) = (Normaliser::default(), Normaliser::default());
+        let rows: Vec<(ResidualRow, ResidualRow)> = [0.5, 2.0, 1.0, 1.0, 1.0, 4.0, 0.01]
+            .iter()
+            .enumerate()
+            .map(|(k, v)| (ResidualRow::scaled(k + 1, 0.0, r(*v), &mut fv, First5), ResidualRow::lattice(k + 1, 0.0, r(*v), &mut lbm, Solver)))
+            .collect();
+        // the largest of the first five is 2: the sixth (4) does not count
+        let (f, l) = &rows[6];
+        assert_eq!([Solver, First5, Off].map(|n| f.value(0, n)), [Some(0.01), Some(0.005), Some(0.01)]);
+        assert_eq!([Solver, First5, Off].map(|n| l.value(0, n)), [Some(0.005), Some(0.005), Some(0.01)]);
+        assert_eq!((f.read(), l.read()), (r(0.005), r(0.005)));
+        assert_eq!(f.shown(Off), r(0.01));
+        // each of the first five over the largest so far
+        assert_eq!(rows[0].0.value(0, First5), Some(1.0));
+        assert_eq!(rows[2].0.value(0, First5), Some(0.5));
+    }
+
+    /// Chunks of 24 steps, 0.1 s apart on the GPU (240 steps/s), where every tenth one draws a
+    /// picture that takes 0.098 s: the chunk after it is collected 2 ms later.
+    fn collections() -> Vec<(f64, usize)> {
+        let mut t = 0.0;
+        let mut out = vec![];
+        for k in 0..60 {
+            t += if k % 10 == 9 { 0.002 } else if k % 10 == 8 { 0.198 } else { 0.1 };
+            out.push((t, 24));
+        }
+        out
+    }
+
+    #[test]
+    fn throughput_is_the_steps_over_the_last_seconds_not_one_chunk() {
+        let t0 = Instant::now();
+        let mut r = Throughput::default();
+        r.start(t0);
+        let mut last = 0.0;
+        for (t, steps) in collections() {
+            last = r.add(t0 + Duration::from_secs_f64(t), steps);
+            // one chunk alone would say 24 / 0.002 = 12 000 steps/s after every picture
+            assert!(last < 400.0, "{last} steps/s at {t} s");
+        }
+        assert!((last - 240.0).abs() < 0.1 * 240.0, "{last} steps/s at the end");
+    }
+
+    #[test]
+    fn the_first_chunks_count_from_the_first_submission() {
+        let t0 = Instant::now();
+        let mut r = Throughput::default();
+        r.start(t0);
+        // a second chunk collected right after the first does not make the rate jump
+        assert!((r.add(t0 + Duration::from_millis(100), 24) - 240.0).abs() < 1.0);
+        assert!((r.add(t0 + Duration::from_millis(101), 24) - 475.2).abs() < 1.0);
+        // a second start (after a drain) keeps the window
+        r.start(t0 + Duration::from_secs(5));
+        assert_eq!(r.chunks.len(), 3);
+        // the rate says what the computer does once the window spans two seconds
+        assert!(!r.settled());
+        r.add(t0 + Duration::from_millis(2101), 480);
+        assert!(r.settled());
+    }
+}

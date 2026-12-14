@@ -1,0 +1,24 @@
+id = "fv-blade-nrel-5mw"
+title = "NREL 5-MW reference turbine on its blade elements, code-to-code (Jonkman et al. 2009)"
+
+# Physical set-up (Jonkman, Butterfield, Musial & Scott 2009, NREL/TP-500-38060):
+[setup]
+rotor = "three blades, R = 63 m, hub radius 1.5 m; blade nodes (radius, twist, chord, aerofoil) from Table 3-1 (FluidCraft's preset nrel_5mw); the DU and NACA 64 polars from the report's AeroDyn data, typed in"
+flow = "uniform inflow below rated (region 2), blade pitch 0, rotor speed from the report's controller at each wind speed; rated 11.4 m/s at 12.1 rpm"
+compared = "rotor power and thrust against wind speed from the report's blade-element momentum computations (code-to-code, no measurement)"
+model = "a propeller disk on its blade elements (rotor type turbine), Prandtl's tip loss, in open air; k-omega SST, steady; no tower, nacelle, tilt, cone or precone"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-BLADE"
+tests = "Blade-element disk of the NREL 5-MW against its definition report's BEM performance (code-to-code); the quick tier is the blade-element disk smoke test"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "box-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "blade_element"
+filter = "a_blade_element_disk_in_the_case_pushes_reports_and_tabulates"

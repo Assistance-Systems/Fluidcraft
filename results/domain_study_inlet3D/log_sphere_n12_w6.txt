@@ -1,0 +1,33 @@
+   sphere n=12: step    500  C_D = 1.78236  Δ(2000 steps) = 1.00e0
+   sphere n=12: step   1000  C_D = 1.13912  Δ(2000 steps) = 1.00e0
+   sphere n=12: step   1500  C_D = 1.15775  Δ(2000 steps) = 1.00e0
+   sphere n=12: step   2000  C_D = 1.07640  Δ(2000 steps) = 1.00e0
+   sphere n=12: step   2500  C_D = 1.23924  Δ(2000 steps) = 4.38e-1
+   sphere n=12: step   3000  C_D = 1.18264  Δ(2000 steps) = 3.68e-2
+   sphere n=12: step   3500  C_D = 1.16454  Δ(2000 steps) = 5.83e-3
+   sphere n=12: step   4000  C_D = 1.16804  Δ(2000 steps) = 7.85e-2
+   sphere n=12: step   4500  C_D = 1.17276  Δ(2000 steps) = 5.67e-2
+   sphere n=12: step   5000  C_D = 1.16378  Δ(2000 steps) = 1.62e-2
+   sphere n=12: step   5500  C_D = 1.16588  Δ(2000 steps) = 1.16e-3
+   sphere n=12: step   6000  C_D = 1.16229  Δ(2000 steps) = 4.95e-3
+   sphere n=12: step   6500  C_D = 1.16707  Δ(2000 steps) = 4.87e-3
+   sphere n=12: step   7000  C_D = 1.16918  Δ(2000 steps) = 4.63e-3
+   sphere n=12: step   7500  C_D = 1.16024  Δ(2000 steps) = 4.87e-3
+   sphere n=12: step   8000  C_D = 1.16197  Δ(2000 steps) = 2.82e-4
+   sphere n=12: step   8500  C_D = 1.15878  Δ(2000 steps) = 7.16e-3
+   sphere n=12: step   9000  C_D = 1.15915  Δ(2000 steps) = 8.66e-3
+   sphere n=12: step   9500  C_D = 1.16157  Δ(2000 steps) = 1.15e-3
+   sphere n=12: step  10000  C_D = 1.16241  Δ(2000 steps) = 3.82e-4
+   sphere n=12: step  10500  C_D = 1.16147  Δ(2000 steps) = 2.32e-3
+   sphere n=12: step  11000  C_D = 1.16136  Δ(2000 steps) = 1.91e-3
+   sphere n=12: step  11500  C_D = 1.16280  Δ(2000 steps) = 1.06e-3
+   sphere n=12: step  12000  C_D = 1.16270  Δ(2000 steps) = 2.48e-4
+   sphere n=12: step  12500  C_D = 1.16172  Δ(2000 steps) = 2.09e-4
+   sphere n=12: step  13000  C_D = 1.16222  Δ(2000 steps) = 7.37e-4
+   sphere n=12: step  13500  C_D = 1.16224  Δ(2000 steps) = 4.79e-4
+   sphere n=12: step  14000  C_D = 1.16237  Δ(2000 steps) = 2.82e-4
+   sphere n=12: step  14500  C_D = 1.16248  Δ(2000 steps) = 6.54e-4
+   sphere n=12: step  15000  C_D = 1.16220  Δ(2000 steps) = 1.59e-5
+── sphere_analytic  [cells_per_D=12, Re=100, half_width_D=6, u_lattice=0.05, tau=0.5180000066757202, body_cells_quarter=222]
+   C_D                1.162197   ref   1.091731  (+6.45 %, outside reference band [1.058979158362027, 1.1244830238277195])
+   689472 cells × 15000 steps in 428.5 s  (24.1 MLUPS)

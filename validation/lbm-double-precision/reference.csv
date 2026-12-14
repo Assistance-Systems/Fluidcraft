@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+channel,L2_error_single,8.100579e-3,,,"FluidCraft TRT, 32 x 19, u_max 0.02, 3000 steps, measured 2026-11-29"
+channel,L2_error_double,8.100862e-3,,,"same case in double precision, measured 2026-11-29"
+taylor_green,mass_drift_single,6.985e-10,,,"32 x 32 periodic, u0 0.05, 4000 steps, measured 2026-11-29"
+taylor_green,mass_drift_double,0.0,,,"exact: the lattice Boltzmann equation conserves mass"

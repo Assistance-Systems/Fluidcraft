@@ -1,0 +1,26 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-cht-luikov-plate"
+title = "Conjugate laminar flat plate heated from below (Luikov 1974)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS-CHT"
+tests = "Conjugate heat transfer with flow: a conducting plate heated from below under a laminar boundary layer; interface temperature and local heat transfer along the plate"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only: the arrangement on a coarse one-cell-thick mesh, with the heat balance, the
+# interface warming along the plate and the heat within 35 % of the flat-plate value
+# (fv/tests/cht.rs). The comparison with Luikov's curves is still to be set up.
+[[harness.run]]
+grid = "smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "cht"
+filter = "a_plate_heated_from_below_warms_a_laminar_flow_along_it"
+
+[setup]
+geometry = "flat plate of length L and thickness b under a laminar boundary layer, 2D (one cell thick); a slip top far enough away"
+heat = "plate's lower side at a fixed temperature, free stream at T_inf, plate ends adiabatic"
+parameter = "Luikov's conjugation parameter, Br = (b/L)(k_f/k_s) Re_L^1/2 Pr^1/3: values of the paper's curves, to be read from the paper"

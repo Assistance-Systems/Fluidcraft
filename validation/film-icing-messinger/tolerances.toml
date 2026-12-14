@@ -1,0 +1,11 @@
+# The quick run asserts its own checks (cargo-test runner; the harness reads no [[check]] here):
+# * the freezing fraction of the first face within 1e-9 of Messinger's by hand, its water at
+#   273.15 K within 1e-9 K (the film's step lands on the balance exactly for water arriving at
+#   a steady rate);
+# * the faces below freeze less (they take the runback as well);
+# * glaze ice at 917 kg/m3, the heat budget to 1e-11;
+# * rime: no water stays, the ice is the water that landed to 1e-12, its surface within 1e-6 K
+#   of Messinger's rime temperature.
+#
+# Planned for the full case (not read by the harness yet): Myers's glaze onset time and
+# thickness within 5 %, and the rime-only air temperature within 0.5 K, once the case is run.

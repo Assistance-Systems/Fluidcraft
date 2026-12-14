@@ -1,0 +1,45 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+# Copy with `cargo xtask new-case <id>`; the folder name is the id.
+id = "{{id}}"
+title = "{{title}}"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "{{solver}}"                # lbm | fv | mesh | vof | overset | motion | ...
+# validated: meets the published reference within tolerance
+# partial: some metrics meet it (README says which do not)
+# verified: compared with an exact / manufactured / analytic solution
+# not-validated: runs, misses the reference; checks are reported, never fail the suite
+status = "not-validated"
+work_package = "VAL-xx"
+tests = "TODO: what this case exercises, one line"
+doc = ""                             # e.g. "VALIDATION.md#section"; empty = this README
+runner = "fluidcraft"                 # fluidcraft (solver binary) | cargo-test (test asserts itself)
+# Runs of a refinement study, coarse to fine; tolerances.toml refers to them by name.
+grid_family = ["coarse", "medium", "fine"]
+
+# tier: quick (whole suite in a few minutes; runs in `cargo xtask check`),
+#       standard (up to ~30 min), full (published numbers, hours)
+[[harness.run]]
+grid = "coarse"
+tier = "quick"
+args = ["validate", "TODO", "--n", "10"]
+
+[[harness.run]]
+grid = "medium"
+tier = "standard"
+args = ["validate", "TODO", "--n", "20"]
+
+[[harness.run]]
+grid = "fine"
+tier = "full"
+args = ["validate", "TODO", "--n", "40"]
+
+# For runner = "cargo-test" a run looks like this instead:
+# [[harness.run]]
+# grid = "coarse"
+# tier = "quick"
+# package = "fluidcraft-fv"
+# test = "simple"
+# filter = "lid_driven_cavity"

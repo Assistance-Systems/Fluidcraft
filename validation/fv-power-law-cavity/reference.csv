@@ -1,0 +1,6 @@
+case,metric,value,lo,hi,source
+# Still to be digitised: u on the vertical centreline and v on the horizontal centreline for
+# each power-law index and Reynolds number of Neofytou, P. (2005), A 3rd order upwind finite
+# volume method for generalised Newtonian fluid flows, Advances in Engineering Software 36(10),
+# 664-680, doi:10.1016/j.advengsoft.2005.03.011 (from its tables where it has them, otherwise
+# digitised from its figures, naming the figure and the tool).

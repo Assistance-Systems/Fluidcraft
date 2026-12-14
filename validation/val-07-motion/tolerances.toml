@@ -1,0 +1,11 @@
+[free_fall]
+z_abs = 1e-9        # m: the trapezoidal Newmark scheme is exact for constant acceleration
+vz_abs = 1e-10      # m/s
+
+[heave_decay]
+z_max_abs_finest = 2e-4   # m, max error over the record at dt = 0.005 s (0.2 % of z0)
+min_order = 1.8           # observed order of accuracy over the dt family
+
+[torque_free]
+energy_rel = 1e-4
+momentum_rel = 1e-4

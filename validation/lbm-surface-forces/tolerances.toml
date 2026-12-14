@@ -1,0 +1,67 @@
+# runner = "cargo-test": the tests in tests/surface_loads.rs assert these themselves. The
+# tolerances are those of the tests; the notes give what was measured.
+[[check]]
+grid = "cpu"
+metric = "surfaces' force against the body's force, single precision, per wall link"
+max_abs = 1e-8
+note = "lattice units, per component and step, times the number of wall links: the step adds the constant 2 w_d to every link in single precision and half an ulp of it is 7.5e-9. Measured at most 1.8e-7 for 272 and 430 links (allowed 2.7e-6 and 4.3e-6)"
+[[check]]
+grid = "cpu"
+metric = "surfaces' force against the body's force, double precision"
+max_abs = 1e-9
+note = "lattice units, per step, 200 steps; one link missing, doubled or interpolated differently would show as about 1e-4. Measured 1.8e-15 (TRT) and 1.6e-15 (cumulant); three bodies, one without names: 7.0e-15"
+[[check]]
+grid = "cpu"
+metric = "mirrored halves, double precision"
+max_abs = 1e-9
+note = "relative to |F|, moments to 8 |F|; measured 4.1e-16"
+[[check]]
+grid = "cpu"
+metric = "fluid at rest: force on every surface"
+max_abs = 0.0
+note = "exactly zero (gauge pressure), single and double precision"
+[[check]]
+grid = "cpu"
+metric = "refined grids and chunks: surfaces' force against the finest level's force"
+max_abs = 1e-8
+note = "per wall link as above; two and three levels, every coarse step, a chunk of ten and four rounds with the boxes moving; the boxes moved in the test and the rows still added up"
+[[check]]
+grid = "cpu"
+metric = "body next to the ghost layer: surfaces' force against the body's force without the constants 2 w_d of the links that are left"
+max_abs = 1e-8
+note = "per wall link as above; 70 of 1168 links (two levels) and 140 of 4602 (three) start in ghost cells and are left out; the constants they take with them are 4.667 and 9.333, of the order of the force. A pass that kept them would add their gauge exchange to the rows, 0.27 and 0.24 after 20 steps, and fail. Measured 1.1e-7 and 3.7e-7 (allowed 1.2e-5 and 4.6e-5)"
+[[check]]
+grid = "cpu"
+metric = "asking for surfaces changes nothing: populations"
+max_abs = 0.0
+note = "bit for bit after 100 steps, with and without named surfaces (sphere, box mesh; single TRT and double cumulant); force and moment within 1e-12 relative"
+[[check]]
+grid = "gpu"
+metric = "GPU rows against CPU rows, one level, per chunk"
+max_abs = 1e-4
+note = "relative to |F| of the rows; TRT and cumulant, SoA and AoS, five chunks in flight. Measured at most 1.7e-6 (cumulant, single) and 1.8e-8 (double). The per-link sums on the GPU are single precision in both"
+[[check]]
+grid = "gpu"
+metric = "GPU rows against the GPU's own force on the body"
+max_abs = 1e-4
+note = "relative to |F|; measured at most 7.1e-8 for the force and 4.7e-7 for the moment"
+[[check]]
+grid = "gpu"
+metric = "GPU rows against CPU rows, two and three levels, also after regrids"
+max_abs = 1e-4
+note = "relative to |F|, per chunk; measured at most 6.7e-7; the rebuilt levels upload their tables again"
+[[check]]
+grid = "gpu"
+metric = "GPU rows against CPU rows, body next to the ghost layer"
+max_abs = 1e-4
+note = "relative to |F|; links that start in ghost cells are marked in the GPU's table and skipped by the kernel; measured 4.0e-8 (two levels) and 3.5e-8 (three)"
+[[check]]
+grid = "gpu"
+metric = "fluid at rest: force on every surface"
+max_abs = 0.0
+note = "exactly zero, one level (SoA and AoS) and two"
+[[check]]
+grid = "gpu"
+metric = "asking for surfaces changes nothing: residuals, force and populations"
+max_abs = 0.0
+note = "equal after 64 steps with and without named surfaces"

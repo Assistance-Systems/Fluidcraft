@@ -1,0 +1,27 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "eulerian-bubble-column-deen"
+title = "Square bubble column, two-fluid model (Deen, Solberg & Hjertager 2001)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-EULERIAN-02"
+tests = "Eulerian two-fluid model in a laboratory bubble column: meandering bubble plume from a central sparger, drag, lift, virtual mass, turbulent dispersion, degassing top; mean vertical liquid and gas velocities and liquid velocity fluctuations"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only (README): a small 2-D bubble column with a gas inlet and a degassing top holds
+# up the gas the drift-flux balance gives, and each phase's mass balance closes to round-off.
+[[harness.run]]
+grid = "smoke-2d"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "eulerian"
+filter = "a_bubble_column_holds_up_what_the_slip_says"
+
+[setup]
+column = "square cross-section 0.15 m × 0.15 m, water filled to 0.45 m (as fv-mixture-bubble-column documents it; check against the paper)"
+sparger = "air through a 0.03 m × 0.03 m square at the centre of the floor; superficial gas velocity 4.9 mm/s over the column's cross-section"
+bubbles = "4 mm (the diameter simulations of the column use)"
+model = "Eulerian multiphase, air bubbles in water, automatic interaction (Tomiyama drag and lift, virtual mass 0.5, Burns turbulent dispersion, Antal wall lubrication), Sato bubble-induced turbulence, transient, k-epsilon or SST, gravity on; sparger an inlet of gas fraction 1, water surface a degassing slip wall"
+measured = "time-averaged vertical velocities of liquid and gas and rms liquid velocity fluctuations across the column's mid-plane at the paper's measuring heights"

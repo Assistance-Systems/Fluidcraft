@@ -1,0 +1,7 @@
+# Acceptance criteria. None yet (status not-validated): the quick run is a smoke test that
+# asserts itself (README.md), and the harness reads no metrics from a cargo-test run.
+#
+# Target once the profiles are digitised: the wall peak of the gas fraction in upflow (its
+# position within two bubble diameters of the measured one, its height within 30 %), the core
+# peak in downflow, the mean liquid velocity profile within 10 %; turbulence intensities
+# reported only.

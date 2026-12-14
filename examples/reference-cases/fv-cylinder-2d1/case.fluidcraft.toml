@@ -1,0 +1,160 @@
+fluidcraft_case = 2
+
+[tunnel]
+speed = 0.2
+nu = 1e-3
+rho = 1.0
+out = "out"
+
+[[meshes]]
+name = "DFG h010"
+type = "polyhedral"
+source = "file"
+path = "dfg_h010.msh"
+thickness_2d = 0.01
+surfaces = [
+    { name = "cylinder", type = "patch", faces = 60 },
+    { name = "walls", type = "wall", faces = 176 },
+    { name = "inlet", type = "patch", faces = 28 },
+    { name = "outlet", type = "patch", faces = 16 },
+    { name = "frontAndBack", type = "empty", faces = 5616 },
+]
+
+[solver]
+mesh = "DFG h010"
+method = "fv_rans"
+time = "steady"
+turbulence = "laminar"
+criteria_shown = true
+
+[solver.numerics]
+threads = 1
+momentum_relaxation = 0.8
+start_iterations = 0
+
+[[stopping]]
+name = "Residual limit"
+type = "residual"
+equations = ["Ux", "Uy", "p"]
+below = 1e-8
+
+[[stopping]]
+name = "Maximum iterations"
+type = "steps"
+steps = 2000
+
+[[setup.materials]]
+name = "DFG fluid"
+density = 1.0
+viscosity = 1e-3
+
+[[setup.physics]]
+name = "Steady laminar flow"
+phases = { type = "single", material = "DFG fluid" }
+time = "steady"
+turbulence = "laminar"
+turbulence_choice = "laminar"
+initial = { type = "uniform", velocity = [0.0, 0.0, 0.0] }
+start = "uniform_velocity"
+
+[[setup.regions]]
+name = "Channel"
+physics = "Steady laminar flow"
+domain = { automatic = true }
+
+[[setup.regions.boundaries]]
+name = "inlet"
+surfaces = ["inlet"]
+type = "inlet"
+speed = 0.2
+direction = [1.0, 0.0, 0.0]
+profile = { file = "inlet.csv", method = "nearest" }
+
+[[setup.regions.boundaries]]
+name = "outlet"
+surfaces = ["outlet"]
+type = "outlet"
+pressure = 0.0
+
+[[setup.regions.boundaries]]
+name = "walls"
+surfaces = ["walls"]
+type = "wall"
+
+[[setup.regions.boundaries]]
+name = "cylinder"
+surfaces = ["cylinder"]
+type = "wall"
+
+[[reports]]
+name = "Drag coefficient"
+type = "force_coefficient"
+surfaces = ["cylinder"]
+direction = [1.0, 0.0, 0.0]
+reference_area = 0.001
+reference_speed = 0.2
+reference_density = 1.0
+
+[[reports]]
+name = "Lift coefficient"
+type = "force_coefficient"
+surfaces = ["cylinder"]
+direction = [0.0, 1.0, 0.0]
+reference_area = 0.001
+reference_speed = 0.2
+reference_density = 1.0
+
+[[reports]]
+name = "Front pressure"
+type = "probe"
+at = [0.15, 0.2, 0.005]
+quantity = "pressure"
+
+[[reports]]
+name = "Rear pressure"
+type = "probe"
+at = [0.25, 0.2, 0.005]
+quantity = "pressure"
+
+[[reports]]
+name = "Pressure difference"
+type = "expression"
+expression = "${Front pressure} - ${Rear pressure}"
+unit = "Pa"
+
+[[monitors]]
+name = "Residuals"
+reports = []
+x_axis = "step"
+residuals = true
+
+[[monitors]]
+name = "Drag convergence"
+reports = ["Drag coefficient"]
+x_axis = "step"
+
+[[monitors]]
+name = "Lift convergence"
+reports = ["Lift coefficient"]
+x_axis = "step"
+
+[[monitors]]
+name = "Pressure difference convergence"
+reports = ["Pressure difference"]
+x_axis = "step"
+
+[[scenes]]
+name = "Velocity magnitude"
+type = "field"
+view = { type = "top" }
+displayers = [
+    { name = "Channel mid-plane", shape = { type = "section", origin = [0.0, 0.0, 0.005], normal = [0.0, 0.0, 1.0] }, color = { type = "field", field = { name = "Velocity" } } },
+]
+
+[[scenes]]
+name = "Static pressure"
+type = "field"
+view = { type = "top" }
+displayers = [
+    { name = "Channel mid-plane", shape = { type = "section", origin = [0.0, 0.0, 0.005], normal = [0.0, 0.0, 1.0] }, color = { type = "field", field = { name = "Pressure" } } },
+]

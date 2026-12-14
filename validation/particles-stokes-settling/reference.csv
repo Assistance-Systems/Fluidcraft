@@ -1,0 +1,4 @@
+case,metric,value,lo,hi,source
+# Exact values for the case's particle: d = 30e-6 m, rho_p = 998 kg/m3 in air rho_f = 1.2 kg/m3, mu = 1.8e-5 Pa s, g = 9.81 m/s2.
+settling,terminal_speed,2.716280e-2,,,"Exact: Stokes drag on a sphere (Stokes 1851, Trans. Cambridge Philos. Soc. 9, 8-106), w = (rho_p - rho_f) g d^2 / (18 mu)"
+settling,relaxation_time,2.772222e-3,,,"Exact: tau = rho_p d^2 / (18 mu), the time constant of v(t) = w (1 - exp(-t/tau)) (e.g. Crowe, Schwarzkopf, Sommerfeld & Tsuji 2012, Multiphase Flows with Droplets and Particles, 2nd ed., CRC Press)"

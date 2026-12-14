@@ -1,0 +1,8 @@
+# fv/tests/vof_wedge.rs taltech_wedge_sections (m1, 1 m drop, 40 cells along the bottom), peak of
+# the 0.25 ms running mean over the mean measured peak of both bottoms. Status partial: these
+# hold today's level so a change is noticed; they are not accuracy claims. Farther from the
+# keel the 2D section is 1.3-5 x the measurement (3D flow in the test), not gated.
+[n40]
+p1_ratio = [0.74, 0.94]   # 27° section, 83 mm from the keel (today 0.84)
+p5_ratio = [0.98, 1.18]   # 23.5° section, 83 mm from the keel (today 1.08)
+volume_change = 1e-9

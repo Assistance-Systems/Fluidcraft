@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# Measured drag and lift coefficients of the net panel against the angle of attack: still to be
+# digitised from Patursson et al. (2010), Ocean Eng. 37(2-3), 314-324, doi:10.1016/j.oceaneng.2009.10.001,
+# or from the tow-tank tables of Patursson (2008), Flow through and around fish farming nets, PhD
+# dissertation, University of New Hampshire (open PDF, scholars.unh.edu/dissertation/434).

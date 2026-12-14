@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# Lignarolo, Ragni, Ferreira & van Bussel (2016), Experimental comparison of a wind-turbine and of an actuator-disc near wake,
+# Journal of Renewable and Sustainable Energy 8, 023301, doi:10.1063/1.4941926: porous disc, D = 0.6 m, C_D = 0.93, U = 4.7 m/s.
+# still to be digitised: the axial velocity profiles u/U of the actuator disc at x/D = 0.1, 0.7, 1.1, 1.8 and 2.2 (Fig. 7),
+# one row per (x/D, r/R) point, with the digitising tool named in the source column.

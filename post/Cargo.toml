@@ -1,0 +1,15 @@
+[package]
+name = "fluidcraft-post"
+description = "Post-processing for FluidCraft: solution snapshots from any solver, derived fields and field functions, and the sections, surfaces, isosurfaces, streamlines and vectors scenes draw"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fluidcraft-case = { path = "../case" }
+fluidcraft-mesh = { path = "../mesh" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+rayon = "1.12.0"
+png = "0.18.1"

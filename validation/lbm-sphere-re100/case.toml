@@ -1,0 +1,46 @@
+id = "lbm-sphere-re100"
+title = "Sphere, Re = 100"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "lbm"
+status = "validated"
+work_package = "VAL-01"
+tests = "3D drag, symmetry planes, STL import and voxelisation"
+doc = "VALIDATION.md#4-sphere-re--100"
+runner = "fluidcraft"
+grid_family = ["n12", "n16", "n20"]
+
+[[harness.run]]
+grid = "n12"
+tier = "standard"
+args = ["validate", "sphere", "--n", "12", "--up", "6"]
+
+[[harness.run]]
+grid = "n16"
+tier = "standard"
+args = ["validate", "sphere", "--n", "16", "--up", "6"]
+
+[[harness.run]]
+grid = "n16-stl"
+tier = "standard"
+args = ["validate", "sphere", "--n", "16", "--up", "6", "--stl"]
+
+[[harness.run]]
+grid = "n20"
+tier = "full"
+args = ["validate", "sphere", "--n", "20", "--up", "6"]
+
+# Runs offered in the Windows package (validation/lbm-sphere-re100/), see packaging/README.md.
+[[user]]
+label = "Start (GPU)"
+args = ["validate", "sphere", "--n", "20", "--up", "6", "--gpu"]
+minutes = 3
+expect = "C_D inside 1.059 - 1.124 (Schiller-Naumann +-3 %)"
+
+[[user]]
+label = "Start, double precision (GPU)"
+args = ["validate", "sphere", "--n", "20", "--up", "6", "--gpu", "--double"]
+minutes = 6
+expect = "the single-precision C_D to about 1e-4; needs a GPU with 64-bit floats"

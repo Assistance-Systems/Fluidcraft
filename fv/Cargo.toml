@@ -1,0 +1,16 @@
+[package]
+name = "fluidcraft-fv"
+description = "Finite-volume discretisation and linear solvers for FluidCraft: fields, gradients, Laplacian and convection operators, LDU matrices, PCG and BiCGStab"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fluidcraft-mesh = { path = "../mesh" }
+fluidcraft-case = { path = "../case" }
+fluidcraft-motion = { path = "../motion" }
+fluidcraft-waves = { path = "../waves" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+rayon = "1.12.0"

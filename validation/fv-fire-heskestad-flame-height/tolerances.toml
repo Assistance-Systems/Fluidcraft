@@ -1,0 +1,4 @@
+# Runs as `cargo test -p fluidcraft-fv --test fire burner_cells_and_t_squared_steps`; the smoke test
+# asserts itself (the burner heats the two rows of cells under its 0.2 m flame and no others,
+# and the step's heat is the mean of the t-squared curve over it, to 1e-9). No check against
+# Heskestad's correlation in a 3D run yet (README).

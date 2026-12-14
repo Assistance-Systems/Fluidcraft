@@ -1,0 +1,29 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-laplace-droplet"
+title = "Drop at rest: the Young-Laplace pressure jump and spurious currents"
+
+# Physical set-up (free-form; README.md says how to build it).
+[flow]
+box = "closed 2D box 1 m x 1 m, walls all round, no gravity"
+drop = "circle of radius R = 0.25 m at the centre, at rest"
+sigma = 1.0  # N/m
+fluids = ["equal densities: 1 kg/m^3 and 0.1 Pa s inside and out (Laplace number sigma rho D / mu^2 = 50)", "ratio 1000: drop 1000 kg/m^3 and 0.1 Pa s, outside 1 kg/m^3 and 1e-3 Pa s"]
+grids = [20, 40, 80]  # cells across the box: 5, 10 and 20 across the radius
+compare = "mean pressure inside (r < 0.6 R) minus outside (r > 1.4 R) against sigma/R; curvature of the interface cells against 1/R; largest speed at the interface (spurious currents) as a capillary number mu U / sigma"
+
+[harness]
+solver = "vof"
+status = "not-validated"
+work_package = "VAL-SURFACE-TENSION"
+tests = "Surface tension (continuum surface force, balanced force): a drop at rest holds the Laplace pressure jump sigma/R with small spurious currents, at density ratios 1 and 1000"
+doc = ""
+runner = "cargo-test"
+
+# The quick tier: the smoke test on 40 x 40 cells (10 across the radius) with both pairs of
+# fluids; it asserts the pressure jump, the curvature and the spurious currents itself.
+[[harness.run]]
+grid = "box-40"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_surface_tension"
+filter = "a_droplet_at_rest_holds_the_laplace_pressure"

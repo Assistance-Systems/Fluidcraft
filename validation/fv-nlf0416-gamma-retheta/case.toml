@@ -1,0 +1,49 @@
+id = "fv-nlf0416-gamma-retheta"
+title = "k-ω SST with the γ-Re_θ transition model on the NLF(1)-0416 airfoil (NASA TP-1861; AIAA transition workshop case 2)"
+
+# Physical set-up (free-form): case 2 of the 1st AIAA Transition Modeling and Prediction
+# Workshop (description of test cases, rev. 1.2, 13 February 2020), the measurements of Somers
+# (1981), NASA TP-1861. Planned, not built yet: the airfoil grid family has to be imported or
+# rebuilt.
+[flow]
+mach = 0.1                          # run incompressible
+reynolds_per_chord = 4.0e6
+chord = 1.0
+angles_of_attack_deg = [-4.0, -2.0, 0.0, 2.0, 4.0, 6.0, 8.0]
+grid_study_angles_deg = [0.0, 5.0]
+free_stream_turbulence_intensity = 0.0015   # at the airfoil (the workshop: 0.15 %, or N_crit = 7.2)
+free_stream_eddy_viscosity_ratio = "the workshop leaves it to the model's best practice; set it with the inlet intensity so that 0.15 % reaches the leading edge after the free-stream decay"
+model = "k-ω SST (Menter et al. 2003) with the four-equation γ-Re_θ transition model (Langtry & Menter 2009), low-y+ wall treatment"
+time_scheme = "steady (SIMPLEC)"
+
+# The planned grids: a C-grid family around the airfoil, first cell at y+ below 1, the far field
+# at about 100 chords, one cell thick with empty sides (2D); at least three levels for the grid
+# study at 0 and 5 degrees.
+[[run]]
+name = "coarse"
+grid = "the coarsest of a family of three C-grids (to be imported or rebuilt)"
+
+[[run]]
+name = "medium"
+grid = "the medium grid: the angle-of-attack sweep"
+
+[[run]]
+name = "fine"
+grid = "the fine grid"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-03"
+tests = "Transition on an airfoil with the γ-Re_θ model: transition locations on both surfaces, lift, drag and pressure distributions of the NLF(1)-0416 at Re 4 million against Somers' measurements; planned. The quick tier runs the model's smoke test from a case"
+doc = "docs/models/gamma-re-theta-transition.md"
+runner = "cargo-test"
+
+# Not built yet (no airfoil grid family in the harness): the quick tier runs the γ-Re_θ model
+# from a case on a tiny channel.
+[[harness.run]]
+grid = "smoke-from-a-case"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "models_from_a_case"
+filter = "the_gamma_re_theta_model_runs_from_a_case"

@@ -1,0 +1,31 @@
+name: Result does not match a reference
+description: A simulation result disagrees with an experiment, a benchmark or another code
+labels: ["validation", "needs triage"]
+body:
+  - type: textarea
+    id: case
+    attributes:
+      label: The case
+      description: Geometry, flow conditions, solver and models, mesh. Attach the case file if you can.
+    validations:
+      required: true
+  - type: textarea
+    id: reference
+    attributes:
+      label: The reference
+      description: The published data you compare with (paper, benchmark, dataset with its licence), and the value it gives.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: FluidCraft's result
+      description: The value FluidCraft gives, and how far off it is. Grid studies are very welcome.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: FluidCraft version
+    validations:
+      required: true

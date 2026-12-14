@@ -1,0 +1,2 @@
+case,metric,value,lo,hi,source
+# Mills & Hang (1983), J. Fluids Eng. 105(3), 364–365, give a correlation of the local and the average skin friction of a fully rough flat plate in terms of x/k_s and L/k_s, fitted to the boundary-layer data then available; Schlichting & Gersten (2017, ch. 17) give an older fit of the same kind. Transcribe the coefficients and the range of validity from the paper (with equation numbers) before this case is run: no values are recorded here until they are checked against the original.

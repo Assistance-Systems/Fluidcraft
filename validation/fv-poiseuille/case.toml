@@ -1,0 +1,27 @@
+id = "fv-poiseuille"
+title = "Plane Poiseuille flow with SIMPLEC"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-02"
+tests = "SIMPLEC pressure-velocity coupling, Rhie-Chow, second-order velocity on five cell shapes"
+doc = "VALIDATION.md#finite-volume-solver-laminar-flow-with-simplec"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "family"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "simple"
+filter = "poiseuille_flow_converges_at_second_order"
+
+# Open the same portable project that users run in Studio.
+[[harness.run]]
+grid = "studio-project"
+tier = "quick"
+package = "fluidcraft-api"
+test = "reference_projects"
+filter = "fv_poiseuille_project"

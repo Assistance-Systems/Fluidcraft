@@ -1,0 +1,25 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "eulerian-terminal-slip"
+title = "Uniform swarm at its terminal slip (two-fluid model, exact)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-EULERIAN-01"
+tests = "Eulerian two-fluid model: a uniform swarm of bubbles in a closed column rises at the slip where interphase drag balances buoyancy (exact for the model), with no net volume flux and the mixture's hydrostatic pressure"
+doc = ""
+runner = "cargo-test"
+
+# Exact check (README): the 2-D column of the Eulerian tests, seconds.
+[[harness.run]]
+grid = "column-2x60"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "eulerian"
+filter = "a_uniform_swarm_rises_at_the_slip_of_its_drag_law"
+
+[setup]
+column = "closed 2-D column 0.02 m wide and 0.6 m tall, 2 × 60 cells; symmetry planes at the sides, walls at the floor and the top"
+swarm = "air bubbles of 3 mm in water (library water 998.2 kg/m³, 1.002e-3 Pa·s; air at 1 atm and 15 °C), volume fraction 0.02 everywhere at the start"
+model = "Eulerian multiphase, automatic interaction for bubbles in a liquid (Tomiyama drag, slightly contaminated; virtual mass 0.5), laminar, transient (automatic time step, at most 0.01 s), gravity 9.80665 m/s²"
+measured = "slip velocity u_d − u_c at mid-height after 0.3 s against the exact balance (K/α_d) u_r = α_c (ρ_c − ρ_d) g; net volume flux α_c u_c + α_d u_d; vertical gradient of the static pressure against −ρ_m g"

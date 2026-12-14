@@ -1,0 +1,9 @@
+# No checks yet: the case does not run as a study against the DNS. The quick tier's smoke test
+# (fv/tests/reynolds_stress_case.rs `the_reynolds_stress_models_drive_the_corner_vortices_of_a_square_duct`,
+# at a bulk Reynolds number of 10^4 on 2 x 16 x 16 cells, all y+) asserts its own checks: k-omega
+# SST gives no secondary flow (largest secondary speed below 1e-8 U_b, measured 9e-17); the EARSM
+# gives more than 2e-3 U_b (measured 1.66e-2), the flow near the corner at (0.16, 0.16) D points
+# into the corner along its bisector, and v(y, z) = w(z, y) to 1e-9 (measured 2e-16).
+# Planned checks once it runs, informational at first: the largest secondary velocity within 30 %
+# of the DNS's at the same Reynolds number; its sense and place (on the corner bisector, towards
+# the corner) as the DNS; the wall shear stress along a wall within 10 % of the DNS's.

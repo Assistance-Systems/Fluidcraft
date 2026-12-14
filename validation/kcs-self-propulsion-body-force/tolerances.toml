@@ -1,0 +1,7 @@
+# Not run yet (README.md). Targets for the body-force propeller once the measured values are in
+# reference.csv: n within 2 %, KT and KQ within 5 % (the spread of the body-force submissions
+# assessed in Hino et al. 2021 is of that order; to be checked against their chapter on KCS).
+[self-propulsion-target]
+n_rel_max = 0.02
+kt_rel_max = 0.05
+kq_rel_max = 0.05

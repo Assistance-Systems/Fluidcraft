@@ -1,0 +1,26 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test turbulence_kw`. Against CFL3D's C_f at
+# x = 0.97 (compressible; an incompressible result is expected about 1 % higher) the tests assert:
+#   plate from the inlet, 60 x 80, y+ 1, low y+:      |C_f / C_f,TMR - 1| < 3 %   (measured -1.90 %)
+#   TMR layout, 76 x 80, y+ 1, low y+:                |C_f / C_f,TMR - 1| < 4 %   (measured -2.76 %)
+#     the same with 10 x TMR's free-stream omega:     |C_f / C_f(TMR free stream) - 1| < 1 %   (measured -0.27 %)
+#     the same with TMR's free-stream omega / 100:    |C_f / C_f,TMR - 1| < 4 %   (measured -1.43 %; +1.36 % from TMR's free stream)
+#   TMR layout, 76 x 80, y+ 0.25, low y+:             < 2 %   (measured -0.63 %)
+#   TMR layout, 76 x 80, y+ 1, all y+:                < 4 %   (measured -2.76 %)
+#   TMR layout, 76 x 50, y+ 10, all y+:               < 4 %   (measured -2.70 %)
+#   TMR layout, 76 x 30, y+ 40, all y+:               < 3 %   (measured +0.62 %)
+#   TMR layout, 76 x 30, y+ 40, wall functions:       < 3 %   (measured +0.94 %)
+#   TMR layout, 76 x 25, y+ 100, wall functions:      < 5 %   (measured +2.79 %)
+# and, on every run: converged (velocity residual < 1e-6, pressure < 1e-5), ν_t finite and
+# >= 0, max ν_t/ν > 100 (the boundary layer is turbulent, not laminar).
+# Target for status "validated": within 3 % of a like-for-like reference at y+ 1 on TMR's layout.
+[flat-plate]
+cf_rel_max_plate_from_inlet = 0.03
+cf_rel_max_tmr_layout = 0.04
+cf_rel_max_free_stream_omega_x10 = 0.01
+cf_rel_max_free_stream_omega_div_100 = 0.04
+cf_rel_max_tmr_layout_y_plus_0_25 = 0.02
+cf_rel_max_all_y_plus_y_plus_1 = 0.04
+cf_rel_max_all_y_plus_y_plus_10 = 0.04
+cf_rel_max_all_y_plus_y_plus_40 = 0.03
+cf_rel_max_wall_functions_y_plus_40 = 0.03
+cf_rel_max_wall_functions_y_plus_100 = 0.05

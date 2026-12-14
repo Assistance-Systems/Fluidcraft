@@ -1,0 +1,25 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-mrf-solid-body"
+title = "Solid-body rotation in a closed rotating drum"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-MRF"
+tests = "Rotating walls and a rotating frame (frozen rotor) in a closed drum: the fluid turns as a solid body, u = Ω × r, with no torque (exact)"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "annulus-32x8"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "rotating"
+filter = "a_drum_whose_walls_all_turn_turns_its_fluid_as_a_solid_body"
+
+[setup]
+geometry = "annulus R1 = 0.5 m < r < R2 = 1 m about z, 0.1 m deep, one cell deep (2D: empty front and back)"
+walls = "both cylinders no-slip and turning at 60 rpm about +z: each on its own (wall motion 'rotating'), or both 'turns with zone' with a rotating zone (cylinder of radius 2 m about z) holding the whole gap"
+fluid = "ρ = 1000 kg/m³, μ = 100 Pa·s: laminar, Ω R2² / ν = 63"
+mesh = "32 cells round, 8 across"
+solver = "steady SIMPLEC (pressure-based finite volume), 150 iterations"

@@ -1,0 +1,6 @@
+[cylinder-drop]
+peak_rel_max = 0.06      # |peak F_y (overset) / peak F_y (whole domain) - 1|, t >= 5 ms
+rms_rel_max = 0.04       # RMS difference of the force histories / peak
+speed_rel_max = 0.025    # max |v_overset - v_whole_domain| / V0
+position_rel_max = 0.01  # max |y_overset - y_whole_domain| / distance fallen
+mass_error_max = 1e-10

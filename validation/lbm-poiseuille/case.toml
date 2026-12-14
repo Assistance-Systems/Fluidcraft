@@ -1,0 +1,25 @@
+id = "lbm-poiseuille"
+title = "Plane Poiseuille flow"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "lbm"
+status = "verified"
+work_package = "VAL-01"
+tests = "Wall placement (half-way and interpolated bounce-back), viscosity, pressure gradient against the exact solution"
+doc = "VALIDATION.md#1-plane-poiseuille-flow-exact-solution"
+runner = "fluidcraft"
+
+# One solver call runs all six (width, wall offset) combinations.
+[[harness.run]]
+grid = "all"
+tier = "quick"
+args = ["validate", "poiseuille"]
+
+# Runs offered in the Windows package (validation/lbm-poiseuille/), see packaging/README.md.
+[[user]]
+label = "Start (CPU)"
+args = ["validate", "poiseuille"]
+minutes = 1
+expect = "profile_L2_err falls about 4x per halving of the cell size (second order)"

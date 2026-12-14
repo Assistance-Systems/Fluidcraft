@@ -1,0 +1,4 @@
+# Asserted by fv/tests/euler.rs (oblique_shock_on_a_compression_ramp):
+#   mean wall pressure on the ramp at x 0.8-1.4 m within 1 % of the exact ratio 1.7066
+#   (measured +0.01 % HLLC, +0.02 % HLLE)
+#   density residual down at least 3 orders (measured 4 orders in about 500 iterations)

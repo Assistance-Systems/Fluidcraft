@@ -1,0 +1,6 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test heat_plume -- --ignored`; the test
+# asserts itself (fv/tests/heat_plume.rs). Status partial: the bands catch regressions, they
+# do not validate.
+#   self-similarity: B varies less than 5 % over z = 0.6 to 1.4; |virtual origin| < 0.2
+#   B within 60 %, A within 40 %, both half-widths within 25 % of Shabbir & George
+#   measured 30²: B +45 %, A +28 %, b_T −18 %, b_W −14 %; 40²: +51 %, +29 %, −22 %, −20 %

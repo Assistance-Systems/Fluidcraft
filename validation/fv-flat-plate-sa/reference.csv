@@ -1,0 +1,32 @@
+case,metric,value,lo,hi,source
+# Skin friction at x = 0.970084 with SA, incompressible codes, TMR file FlatPlate/validation/cf_incomp_results_sa.dat.
+# The band is the spread of the two codes on the finest grid (545 x 385 points, 208 896 cells).
+flat-plate,cf_at_x=0.97,0.002729090163,0.002729090163,0.00272937,"NASA Turbulence Modeling Resource (Rumsey et al., AIAA 2010-4742), 2DZP flat plate, SA: FUN3D incompressible on the 545 x 385 grid; SC/Tetra 0.00272937 on the same grid (code-to-code, W)"
+flat-plate,cf_at_x=0.97_fun3d_52224_cells,0.002728461055,,,"NASA TMR, same file: FUN3D incompressible SA, 52 224 cells (273 x 193 grid)"
+flat-plate,cf_at_x=0.97_fun3d_13056_cells,0.002726642415,,,"NASA TMR, same file: FUN3D incompressible SA, 13 056 cells (137 x 97 grid)"
+flat-plate,cf_at_x=0.97_fun3d_3264_cells,0.002720381133,,,"NASA TMR, same file: FUN3D incompressible SA, 3 264 cells (69 x 49 grid)"
+flat-plate,cf_at_x=0.97_sctetra_52224_cells,0.00271606,,,"NASA TMR, same file: SC/Tetra incompressible SA, 52 224 cells (273 x 193 grid)"
+flat-plate,cf_at_x=0.97_sctetra_13056_cells,0.00266620,,,"NASA TMR, same file: SC/Tetra incompressible SA, 13 056 cells (137 x 97 grid)"
+flat-plate,cf_at_x=0.97_sctetra_3264_cells,0.00253575,,,"NASA TMR, same file: SC/Tetra incompressible SA, 3 264 cells (69 x 49 grid)"
+# Compressible results (M = 0.2) on the finest grid, for comparison: about 0.9 % below the incompressible set at x = 0.97.
+flat-plate,cf_at_x=0.97_cfl3d_compressible,0.00270562153,,,"NASA TMR, file FlatPlate/SA/cf_convergence.dat: CFL3D, SA, 545 x 385 grid, M = 0.2 (code-to-code, W)"
+flat-plate,cf_at_x=0.97_fun3d_compressible,0.00270540472596778,,,"NASA TMR, same file: FUN3D, SA, 545 x 385 grid, M = 0.2"
+# C_f along the plate, CFL3D compressible on the finest grid, TMR file FlatPlate/SA/cf_plate.dat, interpolated
+# linearly between the file's two nearest points (given in brackets). The y+ 0.25 test compares with these.
+flat-plate,cf_at_x=0.05_cfl3d_compressible,0.004182443,,,"NASA TMR, FlatPlate/SA/cf_plate.dat: CFL3D, SA, 545 x 385 grid, M = 0.2 (between x = 0.04947 and 0.05058)"
+flat-plate,cf_at_x=0.1_cfl3d_compressible,0.003794975,,,"NASA TMR, same file (between x = 0.09930 and 0.10057)"
+flat-plate,cf_at_x=0.25_cfl3d_compressible,0.003304159,,,"NASA TMR, same file (between x = 0.24918 and 0.25115)"
+flat-plate,cf_at_x=0.5_cfl3d_compressible,0.002978224,,,"NASA TMR, same file (between x = 0.49762 and 0.50151)"
+flat-plate,cf_at_x=1.0_cfl3d_compressible,0.002694030,,,"NASA TMR, same file (between x = 0.99066 and 1.00122)"
+flat-plate,cf_at_x=1.5_cfl3d_compressible,0.002545686,,,"NASA TMR, same file (between x = 1.49524 and 1.50598)"
+flat-plate,cf_at_x=1.9_cfl3d_compressible,0.002466903,,,"NASA TMR, same file (between x = 1.89260 and 1.90334)"
+# SA's velocity profile in wall units at x = 0.97008 on the finest grid, TMR file FlatPlate/SA/flatplate_u+y+.dat, which
+# gives log10(y+) and u+ (log10(y+) in brackets). SA's own law of the wall (fv/src/turbulence/sa.rs, unit test
+# law_of_the_wall, checked at y+ 9.98 and 19.85) lies within 0.05 % of it up to y+ 50 and 0.2 % up to y+ 100.
+flat-plate,u_plus_at_x=0.97_y_plus=1.0211,1.02104,,,"NASA TMR, FlatPlate/SA/flatplate_u+y+.dat: SA, finest grid, zone x = 0.97008 (log10 y+ = 0.00905151)"
+flat-plate,u_plus_at_x=0.97_y_plus=4.9622,4.91647,,,"NASA TMR, same file and zone (log10 y+ = 0.695673)"
+flat-plate,u_plus_at_x=0.97_y_plus=9.9838,8.94285,,,"NASA TMR, same file and zone (log10 y+ = 0.999298)"
+flat-plate,u_plus_at_x=0.97_y_plus=19.846,12.1598,,,"NASA TMR, same file and zone (log10 y+ = 1.29768)"
+flat-plate,u_plus_at_x=0.97_y_plus=49.785,14.6537,,,"NASA TMR, same file and zone (log10 y+ = 1.69710)"
+flat-plate,u_plus_at_x=0.97_y_plus=100.47,16.3589,,,"NASA TMR, same file and zone (log10 y+ = 2.00205)"
+flat-plate,u_plus_at_x=0.97_y_plus=202.67,18.1198,,,"NASA TMR, same file and zone (log10 y+ = 2.30678)"

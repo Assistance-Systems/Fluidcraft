@@ -1,0 +1,4 @@
+case,metric,value,lo,hi,source
+# Exact values of the set-up in case.toml: plug flow through a porous zone that fills the channel.
+porous-channel,pressure_drop_pa,20.0,,,"Exact: dp = (mu/K u + 1/2 rho C2 u^2) L = (1e-3 * 2e4 * 1 + 0.5 * 1000 * 0.04 * 1) * 0.5 = 10 + 10 Pa; Darcy (1856) with Forchheimer's (1901) quadratic term, in the form of the Ansys Fluent Theory Guide (porous media conditions)"
+porous-channel,force_x_n,0.2,,,"Exact: the pressure drop over the 0.1 m x 0.1 m cross-section, 20 Pa * 0.01 m^2"

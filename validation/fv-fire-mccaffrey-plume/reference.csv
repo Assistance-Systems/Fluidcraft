@@ -1,0 +1,12 @@
+case,metric,value,lo,hi,source
+# McCaffrey (1979), Purely Buoyant Diffusion Flames: Some Experimental Results, NBSIR 79-1910, National Bureau of Standards; constants as in Drysdale, An Introduction to Fire Dynamics, 3rd ed. (2011), ch. 4.
+# Values of the correlation (computed here, exact for the correlation; not measured points), scaled: s = z/Q^(2/5) in m/kW^(2/5), u/Q^(1/5) in m/(s kW^(1/5)), dT/T_inf.
+# The measured centreline temperatures and velocities of the report's figures are still to be digitised.
+correlation,u_scaled_s0.04,1.36,,,"McCaffrey (1979), flame: 6.8 s^(1/2), computed"
+correlation,dT_over_Tinf_s0.04,2.9096,,,"McCaffrey (1979), flame: (6.8/0.9)^2/(2 g), g = 9.81, computed"
+correlation,u_scaled_s0.15,1.9,,,"McCaffrey (1979), intermittent: 1.9, computed"
+correlation,dT_over_Tinf_s0.15,1.5144,,,"McCaffrey (1979), intermittent: (1.9/0.9)^2/(2 g) s^-1, computed"
+correlation,u_scaled_s0.3,1.6432,,,"McCaffrey (1979), plume: 1.1 s^(-1/3), computed"
+correlation,dT_over_Tinf_s0.3,0.56633,,,"McCaffrey (1979), plume: (1.1/0.9)^2/(2 g) s^(-5/3), computed"
+correlation,u_scaled_s0.5,1.3859,,,"McCaffrey (1979), plume: 1.1 s^(-1/3), computed"
+correlation,dT_over_Tinf_s0.5,0.24172,,,"McCaffrey (1979), plume: (1.1/0.9)^2/(2 g) s^(-5/3), computed"

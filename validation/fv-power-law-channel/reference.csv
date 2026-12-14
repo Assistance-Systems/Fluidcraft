@@ -1,0 +1,3 @@
+case,metric,value,lo,hi,source
+power_law_n0.5,pressure_gradient_Pa_m,2.44949,,,"Exact: -dp/dx = K (U (n+1)/n)^n / H^(n+1) for u = U [1 - (|y-H|/H)^((n+1)/n)], K = 0.5, U = 1, H = 0.5 (Bird, Armstrong & Hassager 1987, Dynamics of Polymeric Liquids vol. 1, ch. 4; Chhabra & Richardson 2008, ch. 3)"
+power_law_n1.5,pressure_gradient_Pa_m,6.08581,,,"Exact, as above with n = 1.5"

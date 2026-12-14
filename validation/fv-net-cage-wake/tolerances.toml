@@ -1,0 +1,5 @@
+# The quick tier runs `cargo test -p fluidcraft-fv --test porous a_net_cage_slows_the_flow_inside_and_reports_its_drag`,
+# a smoke test that asserts its own bounds (fv/tests/porous.rs): a cage of Sn 0.23 in a slip box
+# takes a drag between 100 and 600 N (measured 338 N), the flow inside it runs at 50 to 99 % of
+# the inflow (measured 89.5 %), the lift is below 5 % of the drag (symmetry) and the automatic
+# net layer is three cells thick. Checks against measurements come with the full case.

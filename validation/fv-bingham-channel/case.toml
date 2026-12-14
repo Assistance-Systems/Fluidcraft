@@ -1,0 +1,25 @@
+id = "fv-bingham-channel"
+title = "Plane channel flow of a Bingham plastic with its plug (exact solution)"
+
+# Physical set-up (fv/tests/non_newtonian.rs, bingham_channel_has_the_exact_plug)
+channel = "length L = 2 m, height 2H = 1 m, walls at y = 0 and y = 2H, 2D (one cell thick)"
+cells = [16, 32]
+fluid = "Bingham plastic, yield stress 1 Pa, plastic viscosity 0.5 Pa s, density 1 kg/m3; Papanastasiou regularisation, automatic exponent m = 1000 / (tau_y / mu_p) = 500 s; automatic viscosity bounds"
+flow = "pressure gradient 4 Pa/m: plug |y - H| < y0 = tau_y / G = 0.25 m moving at 0.25 m/s"
+boundaries = "inlet with the exact profile, outlet at p = 0, no-slip walls"
+solver = "pressure-based SIMPLEC, laminar, steady; momentum and viscosity relaxation 0.5; 1500 iterations"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "Non-Newtonian fluids"
+tests = "Regularised yield stress: velocity profile, plug width and pressure gradient of a Bingham plastic between plates against the exact solution"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "16x32"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "non_newtonian"
+filter = "bingham_channel_has_the_exact_plug"

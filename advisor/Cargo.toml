@@ -1,0 +1,17 @@
+[package]
+name = "fluidcraft-advisor"
+description = "FluidCraft's best-practice advisor: rule-based checks of a whole simulation setup and run against published CFD guidelines, with plain fixes and a validity ladder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fluidcraft-case = { path = "../case" }
+fluidcraft-waves = { path = "../waves" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+schemars = { version = "1.2.3", optional = true }
+
+[features]
+schema = ["dep:schemars", "fluidcraft-case/schema"]

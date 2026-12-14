@@ -1,0 +1,26 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-tin-melting-bertrand"
+title = "Melting of tin in a side-heated square cavity (Bertrand et al. 1999, case 2)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "Solidification and melting"
+tests = "Melting of a liquid metal (Pr = 0.02) at Ra = 2.5e5 and Ste = 0.01: melted fraction, hot-wall Nusselt number and front shape against the comparison exercise of Bertrand et al. (1999); the quick tier is a smoke test"
+doc = ""
+runner = "cargo-test"
+
+# A smoke test: 10 x 10 cells, five steps of 1 s. The column at the hot wall starts to melt and
+# the rest stays solid. It does not compare with the reference (still to be digitised).
+[[harness.run]]
+grid = "10x10-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "phase_change"
+filter = "tin_starts_to_melt_in_the_comparison_cavity"
+
+[setup]
+cavity = "square, H = W = 0.1 m, 2D; left wall suddenly at T_h = 508 K, right wall at the melting point T_f = 505 K, top and bottom insulated; tin solid at T_f at the start"
+material = "tin, Alexiades, Hannoun & Mai (2003) Table 1: rho = 7500 kg/m³, nu = 8e-7 m²/s, c = 200 J/(kg·K), k = 60 W/(m·K), beta = 2.67e-4 1/K, L = 6e4 J/kg, T_f = 505 K; g = 10 m/s²"
+numbers = "Ra = 2.5e5, Pr = 0.02, Ste = 0.01 (from these properties)"
+compare = "melted fraction and mean Nusselt number at the hot wall against time, and the front at 1000 s"

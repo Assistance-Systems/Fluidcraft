@@ -1,0 +1,228 @@
+//! Inlets given by a flow rate, by their total pressure and by a profile file (SET-28, SET-29,
+//! SET-39): the solver turns each into the velocity or pressure at the inlet faces.
+
+use fluidcraft_case::setup::Setup;
+use fluidcraft_fv::simple::{FlowBc, Settings, Simple};
+use fluidcraft_fv::solver::FvSolver;
+use fluidcraft_fv::FvMesh;
+use fluidcraft_mesh::block::{BlockMesh, CellShape};
+use fluidcraft_mesh::PatchKind;
+use serde_json::{json, Value};
+
+fn dfg() -> fluidcraft_mesh::PolyMesh {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/dfg_h010.msh");
+    fluidcraft_mesh::gmsh::read(std::path::Path::new(path), 0.01).unwrap()
+}
+
+/// The DFG channel with its inflow given as `inflow`.
+fn setup(inflow: Value) -> Setup {
+    let mut inflow = inflow;
+    inflow["name"] = json!("Inflow");
+    inflow["surfaces"] = json!(["inlet"]);
+    serde_json::from_value(json!({
+        "materials": [{"name": "Test fluid", "density": 1000.0, "viscosity": 1.0}],
+        "physics": [{"name": "Flow", "phases": {"type": "single", "material": "Test fluid"}, "time": "steady",
+                     "turbulence": "laminar", "gravity": null, "initial": {"type": "uniform", "velocity": [0.0, 0.0, 0.0]}}],
+        "regions": [{"name": "Channel", "physics": "Flow",
+                     "domain": {"x_min": 1.0, "x_max": 1.0, "y_min": 1.0, "y_max": 1.0, "z_min": 1.0, "z_max": 1.0},
+                     "boundaries": [
+                        inflow,
+                        {"name": "Outflow", "surfaces": ["outlet"], "type": "outlet", "pressure": 0.0},
+                        {"name": "Channel walls", "surfaces": ["walls"], "type": "wall"},
+                        {"name": "cylinder", "surfaces": ["cylinder"], "type": "wall"}]}]
+    }))
+    .unwrap()
+}
+
+/// The volume flow in through the faces of the patch "inlet", m³/s.
+fn inflow(s: &FvSolver) -> f64 {
+    let m = &s.flow.m;
+    let ni = m.n_internal();
+    let sf = m.mesh.face_areas();
+    m.mesh
+        .patches()
+        .iter()
+        .find(|p| p.name == "inlet")
+        .unwrap()
+        .faces()
+        .map(|f| -(0..3).map(|i| s.flow.u[i].boundary[f - ni] * sf[f][i]).sum::<f64>())
+        .sum()
+}
+
+#[test]
+fn a_mass_flow_inlet_carries_its_mass_flow() {
+    // 1000 kg/m³: 0.6 kg/s is 6e-4 m³/s
+    let s = FvSolver::new(&setup(json!({"type": "mass_flow_inlet", "mass_flow_rate": 0.6})), "Channel", dfg()).unwrap();
+    let q = inflow(&s);
+    assert!((q - 6e-4).abs() < 1e-9, "{q}");
+    // normal to the boundary: along +X, the same speed on every face
+    let ni = s.flow.m.n_internal();
+    let inlet = s.flow.m.mesh.patches().iter().find(|p| p.name == "inlet").unwrap();
+    let speeds: Vec<f64> = inlet.faces().map(|f| s.flow.u[0].boundary[f - ni]).collect();
+    assert!(speeds.iter().all(|u| (u - speeds[0]).abs() < 1e-12 && *u > 0.0), "{speeds:?}");
+}
+
+#[test]
+fn a_volume_flow_inlet_along_a_direction_carries_its_flow() {
+    // along +X it sees the whole area; along a slanted direction the same flow needs more speed
+    let straight = FvSolver::new(&setup(json!({"type": "volume_flow_inlet", "volume_flow_rate": 0.001, "direction": [1.0, 0.0, 0.0]})), "Channel", dfg()).unwrap();
+    let slanted = FvSolver::new(&setup(json!({"type": "volume_flow_inlet", "volume_flow_rate": 0.001, "direction": [1.0, 1.0, 0.0]})), "Channel", dfg()).unwrap();
+    for s in [&straight, &slanted] {
+        assert!((inflow(s) - 1e-3).abs() < 1e-9, "{}", inflow(s));
+    }
+    let ni = straight.flow.m.n_internal();
+    let f = straight.flow.m.mesh.patches().iter().find(|p| p.name == "inlet").unwrap().faces().next().unwrap();
+    let speed = |s: &FvSolver| (0..3).map(|i| s.flow.u[i].boundary[f - ni].powi(2)).sum::<f64>().sqrt();
+    assert!((speed(&slanted) / speed(&straight) - 2f64.sqrt()).abs() < 1e-9);
+}
+
+#[test]
+fn a_flow_inlet_pointing_out_of_the_domain_is_refused() {
+    let e = FvSolver::new(&setup(json!({"type": "mass_flow_inlet", "mass_flow_rate": 0.6, "direction": [-1.0, 0.0, 0.0]})), "Channel", dfg()).err().expect("refused");
+    assert!(e.message.contains("does not point into the domain"), "{}", e.message);
+}
+
+#[test]
+fn a_total_pressure_inlet_is_built_with_the_total_pressure_as_its_face_pressure() {
+    let s = FvSolver::new(&setup(json!({"type": "total_pressure_inlet", "total_pressure": 50.0})), "Channel", dfg()).unwrap();
+    let ni = s.flow.m.n_internal();
+    for f in s.flow.m.mesh.patches().iter().find(|p| p.name == "inlet").unwrap().faces() {
+        assert!((s.flow.p.boundary[f - ni] - 0.05).abs() < 1e-12, "50 Pa over 1000 kg/m³");
+    }
+}
+
+/// A slip channel 2 m long, 40 × 2 cells, driven by total pressure `p0` (m²/s²) at its X− end
+/// against 0 at its X+ end.
+fn driven(p0: f64, nu: f64) -> Simple {
+    let mesh = BlockMesh::new_2d(40, 2, [0.0, 0.0], [2.0, 0.1], 0.1)
+        .shape(CellShape::Hex)
+        .side(0, "inlet", PatchKind::Patch)
+        .side(1, "outlet", PatchKind::Patch)
+        .side(2, "bottom", PatchKind::Symmetry)
+        .side(3, "top", PatchKind::Symmetry)
+        .build()
+        .unwrap();
+    let bcs = [("inlet", FlowBc::TotalPressure(p0)), ("outlet", FlowBc::Outlet(0.0))];
+    let mut s = Simple::new(FvMesh::new(mesh), &bcs, Settings { nu, ..Default::default() }).unwrap();
+    // from the speed the pressure drives, as a case starts from its inlet's
+    s.set_velocity(|_| [(2.0 * p0).sqrt(), 0.0, 0.0]);
+    s
+}
+
+#[test]
+fn a_channel_driven_by_total_pressure_flows_at_bernoulli_speed() {
+    // frictionless (slip) and uniform: p0 = u²/2 at the inlet, so u = sqrt(2 p0) = 1 for p0 = 0.5
+    let mut s = driven(0.5, 1e-3);
+    for _ in 0..600 {
+        s.iterate();
+    }
+    let ni = s.m.n_internal();
+    let inlet = s.m.mesh.patches().iter().find(|p| p.name == "inlet").unwrap();
+    // the face velocity and the pressure there follow Bernoulli: p + u²/2 = p0
+    for f in inlet.faces() {
+        let u = s.u[0].boundary[f - ni];
+        let p = s.p.boundary[f - ni];
+        assert!((u - 1.0).abs() < 0.05, "u = {u}");
+        assert!((p + 0.5 * u * u - 0.5).abs() < 0.02, "p0 = {}", p + 0.5 * u * u);
+    }
+    // and the flow through the channel is the same everywhere (continuity)
+    let u_mid = s.u[0].cells[s.m.n_cells() / 2];
+    assert!((u_mid - 1.0).abs() < 0.05, "mid-channel u = {u_mid}");
+}
+
+#[test]
+fn a_profile_file_gives_the_inlet_its_velocity() {
+    let dir = std::env::temp_dir().join(format!("fc_profile_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("inlet.csv");
+    // the inlet's faces lie on x = 0, y in 0..0.41: u grows linearly with y, from 0.1 to 0.5 m/s
+    std::fs::write(&file, "x,y,z,u,v,w\n0,0.0,0,0.1,0,0\n0,0.41,0,0.5,0,0\n").unwrap();
+    let inlet = json!({"type": "inlet", "speed": 9.0, "direction": [1.0, 0.0, 0.0], "profile": {"file": file, "method": "inverse_distance"}});
+    let s = FvSolver::new(&setup(inlet), "Channel", dfg()).unwrap();
+    let m = &s.flow.m;
+    let ni = m.n_internal();
+    let centres = m.mesh.face_centres();
+    for f in m.mesh.patches().iter().find(|p| p.name == "inlet").unwrap().faces() {
+        let (u, y) = (s.flow.u[0].boundary[f - ni], centres[f][1]);
+        assert!(u > 0.1 - 1e-9 && u < 0.5 + 1e-9, "u = {u} at y = {y}: between the two points, not the inlet's 9 m/s");
+    }
+    // the near end takes the near point's value
+    let low = m.mesh.patches().iter().find(|p| p.name == "inlet").unwrap().faces().min_by(|a, b| centres[*a][1].total_cmp(&centres[*b][1])).unwrap();
+    assert!((s.flow.u[0].boundary[low - ni] - 0.1).abs() < 0.02);
+    // a file that is not there is an error that names it
+    std::fs::remove_file(&file).unwrap();
+    let inlet = json!({"type": "inlet", "speed": 9.0, "direction": [1.0, 0.0, 0.0], "profile": {"file": file}});
+    let e = FvSolver::new(&setup(inlet), "Channel", dfg()).err().expect("a missing file is refused");
+    assert!(e.message.contains("inlet.csv") && e.message.contains("cannot read"), "{}", e.message);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_total_pressure_case_started_from_rest_settles_to_a_flow_below_the_bernoulli_speed() {
+    // 0.05 m²/s² over the outlet's 0: at most sqrt(2 · 0.05) = 0.316 m/s, less what the cylinder
+    // and the walls take
+    let mut s = FvSolver::new(&setup(json!({"type": "total_pressure_inlet", "total_pressure": 50.0})), "Channel", dfg()).unwrap();
+    for _ in 0..400 {
+        s.flow.iterate();
+    }
+    let ni = s.flow.m.n_internal();
+    let inlet = s.flow.m.mesh.patches().iter().find(|p| p.name == "inlet").unwrap();
+    for f in inlet.faces() {
+        let (u, p) = (s.flow.u[0].boundary[f - ni], s.flow.p.boundary[f - ni]);
+        assert!(u.is_finite() && u > 0.0 && u <= 0.32, "u = {u}");
+        // total pressure is kept at the face: p + u²/2 = p0
+        assert!((p + 0.5 * u * u - 0.05).abs() < 1e-3, "p0 = {}", p + 0.5 * u * u);
+    }
+    let q = inflow(&s);
+    assert!(q > 0.0 && q.is_finite(), "{q}");
+}
+
+/// The density-based solver maps a total-pressure inlet to a stagnation inlet: a 2D duct from
+/// 1.2 bar total pressure to a 1 bar outlet fills with flow towards +X, subsonic and in
+/// Bernoulli's range (Mach about 0.5 for the pressure ratio, less the start-up).
+#[test]
+fn the_density_based_solver_takes_a_total_pressure_inlet() {
+    use fluidcraft_case::setup::templates::wind_tunnel;
+    use fluidcraft_case::solver::Solver;
+    use fluidcraft_case::setup::{material, BoundaryKind, EquationOfState, SetupEdit, Time, Turbulence};
+    use fluidcraft_fv::compressible::solver::GasSolver;
+    use fluidcraft_fv::compressible::FluxScheme;
+    let mut setup = wind_tunnel("part.stl".into(), 1.0, 10.0, material("Air").unwrap());
+    setup
+        .apply(SetupEdit::SetPhysics {
+            name: "Fluid".into(),
+            time: Some(Time::Steady),
+            turbulence: Some(Turbulence::Inviscid),
+            wall_treatment: None,
+            gravity: None,
+            gravity_off: false,
+            phases: None,
+            initial: None,
+            equation_of_state: Some(EquationOfState::IdealGas { molar_mass: EquationOfState::AIR_MOLAR_MASS, reference_pressure: 1e5 }),
+            reference_pressure: None,
+        })
+        .unwrap();
+    {
+        let kinds = &mut setup.regions.0[0].boundaries.0;
+        kinds[0].kind = BoundaryKind::TotalPressureInlet { total_pressure: 0.2e5, direction: None, temperature: Some(300.0) };
+        let outlet = kinds.iter().position(|b| b.name == "Outlet").unwrap();
+        kinds[outlet].kind = BoundaryKind::Outlet { pressure: 0.0 };
+    }
+    let mesh = BlockMesh::new_2d(30, 4, [0.0, 0.0], [3.0, 0.4], 0.1)
+        .side(0, "domain/x-", PatchKind::Patch)
+        .side(1, "domain/x+", PatchKind::Patch)
+        .side(2, "domain/y-", PatchKind::Symmetry)
+        .side(3, "domain/y+", PatchKind::Symmetry)
+        .build()
+        .unwrap();
+    let mut s = GasSolver::from_setup(&setup, "Tunnel", mesh, FluxScheme::Hlle).unwrap();
+    s.first_order = 200;
+    for _ in 0..300 {
+        s.begin_step(1.0).unwrap();
+        s.outer_iter(&[]).unwrap();
+        s.end_step().unwrap();
+    }
+    let mach = s.fields().cell_values(0, "Mach number").unwrap();
+    let mid = mach[mach.len() / 2];
+    assert!(mid > 0.3 && mid < 0.7, "Mach {mid} in the middle of the duct");
+}

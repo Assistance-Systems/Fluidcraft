@@ -1,0 +1,48 @@
+# VAL-07 (part 2, step A): overset meshes in 2D with lagged interpolation.
+# The runners are overset/tests/{assembly,flow}.rs and overset/examples/dfg_overset.rs;
+# this file records the set-up.
+id = "VAL-07b-A"
+name = "Overset 2D: manufactured Poisson, Poiseuille through an overset patch, DFG 2D-1 cylinder"
+solver = "fv"
+model = "overset-lagged"
+
+[[run]]
+name = "poisson-mms"
+background = { domain = [[0.0, 0.0], [1.0, 1.0]], cells = [[40, 40], [80, 80], [160, 160]] }
+patch = { half_width = 0.22, cells = "n/2 per side", rotation_rad = 0.4, centre = [0.52, 0.47] }
+exact = "sin(2x + 0.5) cos(1.5y + 0.3)"
+interpolation = "quadratic least squares"
+
+[[run]]
+name = "poiseuille-patch"
+background = { domain = [[0.0, 0.0], [2.0, 1.0]], cells = [[32, 16], [64, 32]] }
+patch = { half_width = 0.2, rotation_rad = 0.5, centre = [1.0, 0.5] }
+nu = 0.1
+inlet = "parabolic, U_max = 1"
+
+[[run]]
+name = "dfg-2d1"
+channel = { length = 2.2, height = 0.41, cell = [0.01, 0.005] }
+cylinder = { centre = [0.2, 0.2], diameter = 0.1, ring_outer_radius = 0.1, cells_around = [96, 160] }
+nu = 1e-3
+u_max = 0.3
+
+# How `cargo xtask validate` runs this case (added by S7; the rest of this file is the case data).
+[harness]
+solver = "overset"
+status = "verified"
+work_package = "VAL-07"
+tests = "2D overset with lagged interpolation: assembly, manufactured Poisson order, Poiseuille through an overset patch"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "assembly"
+tier = "quick"
+package = "fluidcraft-overset"
+test = "assembly"
+
+[[harness.run]]
+grid = "flow"
+tier = "quick"
+package = "fluidcraft-overset"
+test = "flow"

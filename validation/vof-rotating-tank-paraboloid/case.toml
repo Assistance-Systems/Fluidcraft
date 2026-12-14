@@ -1,0 +1,40 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-rotating-tank-paraboloid"
+title = "Closed tank turning as a solid body: the paraboloid free surface (exact)"
+
+# Physical set-up (README.md): an annular tank closed at top and bottom, turning about its
+# vertical axis with all its walls, half full of a liquid under air.
+[tank]
+inner_radius_m = 0.04
+outer_radius_m = 0.1
+height_m = 0.08
+depth_at_rest_m = 0.04
+omega_rad_s = 9.0
+gravity_m_s2 = 9.81
+liquid = "density 1000 kg/m3, viscosity 2 Pa s (settles in tenths of a second); a water tank takes longer, the surface it settles to is the same"
+gas = "air, density 1 kg/m3"
+treatments = ["frozen rotor: the whole tank one rotating zone", "sliding mesh: the inner ring (r < 0.07 m) turning, joined to the outer ring by a mesh interface"]
+
+[harness]
+solver = "vof"
+status = "not-validated"
+work_package = "VAL-VOF-ROT"
+tests = "Free surface of a closed tank turning as a solid body against the exact paraboloid h = h0 + w^2 r^2/(2g), the tank a frozen rotor, then its inner ring a sliding mesh with the surface through the interface"
+doc = ""
+runner = "cargo-test"
+
+# Both quick runs assert themselves: the ring-averaged water heights within 3 % (frozen rotor)
+# and 5 % (sliding mesh) of the paraboloid's rise from the inner to the outer wall.
+[[harness.run]]
+grid = "frozen-rotor-4x24x8"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_rotation"
+filter = "a_tank_turning_as_a_frozen_rotor_takes_the_paraboloid_surface"
+
+[[harness.run]]
+grid = "sliding-ring-2x16-2x20x8"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_rotation"
+filter = "a_tank_with_a_sliding_inner_ring_takes_the_paraboloid_surface"

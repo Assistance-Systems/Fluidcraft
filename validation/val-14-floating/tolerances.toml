@@ -1,0 +1,8 @@
+[draft]
+abs = 1e-9        # m
+[gz]
+abs = 1e-6        # m, φ = 2°, 5°, 10° (wall-sided range)
+[gm]
+abs = 1e-6        # m, GZ/sin φ extrapolated to φ → 0 from 0.5° and 1°
+[trim]
+rel = 1e-3        # vs the small-angle formula, CG 0.05 m forward

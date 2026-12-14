@@ -1,0 +1,4 @@
+case,metric,value,lo,hi,source
+# Exact: fluid in a closed container turning steadily at Ω turns with it as a solid body, u = Ω × r; a rigid rotation has no strain, so the walls feel no shear and no torque.
+solid-body,max_velocity_error_over_casing_speed,0,,,"Exact solution u = Ω × r (rigid rotation; e.g. Greenspan 1968, The Theory of Rotating Fluids, Cambridge University Press, ch. 1)"
+solid-body,torque_on_inner_wall_N_m,0,,,"Exact: a rigid rotation has no rate of strain, hence no wall shear stress"

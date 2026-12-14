@@ -1,0 +1,53 @@
+id = "fv-t3b-gamma-retheta"
+title = "k-ω SST with the γ-Re_θ transition model on the ERCOFTAC T3B flat plate"
+
+# Physical set-up. The test fv/tests/gamma_re_theta.rs builds the mesh and the case and asserts
+# its checks itself against reference.csv (cited ERCOFTAC values) and correlations. The free stream is set at
+# an inlet ahead of the plate, with a symmetry plane between, and decays on its way; the inlet
+# values are chosen so that the decay follows the measured intensity along the plate (6 % at the
+# leading edge, 5.2 % at 0.095 m, 3.7 % at 0.5 m).
+[flow]
+model = "k-ω SST (Menter et al. 2003) with the four-equation γ-Re_θ transition model (Langtry & Menter 2009), low-y+ wall treatment"
+velocity = 9.4
+nu = 1.5e-5
+inlet_turbulence_intensity = 0.065
+inlet_eddy_viscosity_ratio = 100.0
+inlet_ahead_of_leading_edge = 0.04
+leading_edge_tu_measured = 0.0595   # at x = 0.025 m
+alpha_u = 0.7
+alpha_p = 0.3
+residual_tolerance = 1.0e-7
+
+[geometry]
+plate_length = 0.6                  # the test; the experiment's plate is 1.7 m
+domain_height = 0.3
+top = "symmetry"
+ahead_of_plate = "symmetry"
+outlet = "fixed pressure"
+first_cell = 2.0e-5                 # y+ below 1 on the turbulent part
+
+# The quick-tier smoke test: 8 columns ahead of the plate from 2 mm at the leading edge; 24
+# columns along the plate growing geometrically from 2 mm; 24 rows to 0.3 m; 400 iterations.
+# T3_MESH=nx,ny and T3_ITERATIONS=n change the mesh and the iterations for a refinement study.
+[[run]]
+name = "smoke"
+columns_ahead = 8
+columns = 24
+rows = 24
+leading_edge_column = 2.0e-3
+iterations = 400
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-03"
+tests = "Bypass transition with the γ-Re_θ model under 6 % free-stream turbulence: transition ahead of T3A's and near the measured place on the ERCOFTAC T3B plate (cited values), turbulent skin friction against the flat-plate law"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "gamma_re_theta"
+filter = "t3b_turns_turbulent_ahead_of_t3a"

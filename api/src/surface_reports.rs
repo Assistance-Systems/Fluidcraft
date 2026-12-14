@@ -1,0 +1,732 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Surface statistics and pressure drops ([`ReportKind::Surface`], [`ReportKind::PressureDrop`]),
+//! probes of any field, volume statistics ([`ReportKind::Volume`]) and the pressure, shear and
+//! per-surface forces and centres of pressure of a finite-volume solution, at every sample of a
+//! run ([`Recorder`]) or from saved fields ([`compute`]).
+//!
+//! A report's parts are boundaries of the setup (by name, or `<region>/<boundary>`), derived parts
+//! and mesh surfaces (`domain/x-`, `Part/*`). On boundary faces the value of a field is the
+//! solver's own value there where it gives one (velocity, pressure, the mass flux, and the total
+//! pressure made from them), otherwise its value in the cell next to the face; mass fluxes are
+//! positive out of the fluid. On a derived part each triangle takes the mean of its corners and
+//! its flow goes along the part's normal (planes, sample grids) or out of it (spheres, boxes,
+//! cylinders). The statistics themselves are [`fluidcraft::reports::SurfaceStat`].
+
+use crate::fields::Snapshots;
+use fluidcraft::case::{Case, LoadKind, ObjectList, Report, ReportKind, SurfaceLoadSpec};
+use fluidcraft::reports::{FaceSample, ForcePart, SurfaceStat, VolumeStat};
+use fluidcraft_case::solver::SurfaceLoad;
+use fluidcraft_case::field::{FieldSource, MeshView};
+use fluidcraft_case::scene::{Component, DerivedPart, FieldFunction, FieldRef, PartShape};
+use fluidcraft_post::scene::{part_values, Built, Geometry, Parts};
+use fluidcraft_post::{Evaluator, FieldKind, FieldSet, Values};
+use std::collections::HashSet;
+
+/// What one distinct report computes.
+#[derive(Clone, Debug, PartialEq)]
+enum What {
+    Surface { statistic: SurfaceStat, field: FieldRef, parts: Vec<String> },
+    /// The average of `field` (by `statistic`) over `from` minus that over `to`.
+    Drop { from: Vec<String>, to: Vec<String>, field: FieldRef, statistic: SurfaceStat },
+    /// A field at a point: given, or where the point derived part `part` is.
+    Probe { field: FieldRef, at: [f64; 3], part: Option<String> },
+    /// A statistic of a field over the cells of regions and derived parts.
+    Volume { statistic: VolumeStat, field: FieldRef, parts: Vec<String> },
+    /// The force or moment on the surfaces the patterns match (all walls when none), the whole of
+    /// it, its pressure or its shear.
+    Load { load: LoadKind, surfaces: Vec<String>, part: ForcePart },
+    /// The centre of pressure of the force on those surfaces.
+    Cop { direction: [f64; 3], plane: fluidcraft::reports::CopPlane, coordinate: fluidcraft::reports::CopAxis, surfaces: Vec<String>, part: ForcePart },
+}
+
+/// More probes than this make a run say so: each is read at every sample.
+pub const PROBE_SOFT_LIMIT: usize = 64;
+
+/// `reports` with the point probes the sample has no slot for (past [`fluidcraft::case::MAX_PROBES`])
+/// and those on point parts read as probes of a field, so the recorder computes them.
+pub fn normalised(reports: &ObjectList<Report>) -> ObjectList<Report> {
+    let slots = fluidcraft::case::probe_specs(reports);
+    ObjectList(
+        reports
+            .iter()
+            .map(|r| match &r.kind {
+                ReportKind::Probe { at, quantity, field: None, at_part, .. } if at_part.is_some() || !slots.contains(&fluidcraft::case::ProbeSpec { at: *at, quantity: *quantity }) => {
+                    Report { kind: ReportKind::Probe { at: *at, quantity: *quantity, field: Some(quantity.as_field()), at_part: at_part.clone(), field_unit: String::new() }, ..r.clone() }
+                }
+                _ => r.clone(),
+            })
+            .collect(),
+    )
+}
+
+#[derive(Clone, Debug)]
+struct Spec {
+    key: u64,
+    /// The first report that computes it, for notes.
+    name: String,
+    what: What,
+}
+
+/// The surface statistics of a run: what they compute and where, from the case as it ran.
+pub struct Recorder {
+    specs: Vec<Spec>,
+    /// (region, boundary, surfaces) of every boundary of the setup.
+    boundaries: Vec<(String, String, Vec<String>)>,
+    parts: Vec<DerivedPart>,
+    meshes: Vec<Geometry>,
+    functions: Vec<FieldFunction>,
+    /// The fluid's density, kg/m³, where the solution has no density field.
+    rho: f64,
+    /// Notes already given, so each is given once.
+    said: HashSet<String>,
+}
+
+/// Whether `reports` has any report the recorder computes.
+pub fn any(reports: &ObjectList<Report>) -> bool {
+    normalised(reports).iter().any(|r| r.solver_key().is_some() && !matches!(r.kind, ReportKind::System { .. }))
+}
+
+/// The distinct statistics of `reports` (pressure drops with their sides resolved).
+fn specs(case: &Case, reports: &ObjectList<Report>) -> Vec<Spec> {
+    let mut v: Vec<Spec> = vec![];
+    for r in normalised(reports).iter() {
+        let Some(key) = r.solver_key() else { continue };
+        if v.iter().any(|s| s.key == key) {
+            continue;
+        }
+        let what = match &r.kind {
+            ReportKind::Surface { statistic, field, parts, .. } => What::Surface { statistic: *statistic, field: field.clone(), parts: parts.clone() },
+            ReportKind::PressureDrop { from, to, pressure, weighting } => {
+                let (from, to) = case.pressure_drop_sides(from, to);
+                What::Drop { from, to, field: FieldRef::new(pressure.field()), statistic: weighting.statistic() }
+            }
+            ReportKind::Probe { at, field: Some(field), at_part, .. } => What::Probe { field: field.clone(), at: *at, part: at_part.clone() },
+            ReportKind::Volume { statistic, field, parts, .. } => What::Volume { statistic: *statistic, field: field.clone(), parts: parts.clone() },
+            ReportKind::CentreOfPressure { direction, plane, coordinate, .. } => {
+                What::Cop { direction: *direction, plane: *plane, coordinate: Report::cop_coordinate(*plane, *coordinate), surfaces: r.surfaces.clone(), part: r.part }
+            }
+            // forces, moments and their coefficients with a split or a value for each surface
+            ReportKind::System { .. } => continue,
+            _ => match r.load_kind_any() {
+                Some(load) => What::Load { load, surfaces: r.surfaces.clone(), part: r.part },
+                None => continue,
+            },
+        };
+        v.push(Spec { key, name: r.name.clone(), what });
+    }
+    v
+}
+
+impl Recorder {
+    /// For the reports of `reports` that are computed on boundary faces and derived parts, with
+    /// the boundaries, derived parts and field functions of `case`; None when there are none.
+    pub fn new(case: &Case, reports: &ObjectList<Report>, rho: f64) -> Option<Recorder> {
+        let specs = specs(case, reports);
+        if specs.is_empty() {
+            return None;
+        }
+        let boundaries = case.setup.regions.iter().flat_map(|r| r.boundaries.iter().map(move |b| (r.name.clone(), b.name.clone(), b.surfaces.clone()))).collect();
+        let parts = crate::scenes::derived_parts(case);
+        let meshes = if parts.iter().any(|p| matches!(p.shape, PartShape::Stl { .. })) { crate::scenes::part_meshes(case) } else { vec![] };
+        Some(Recorder { specs, boundaries, parts, meshes, functions: crate::scenes::functions(case), rho, said: HashSet::new() })
+    }
+
+    /// The reports changed while the run goes: compute those of `reports` from the next sample
+    /// on (the case's boundaries and derived parts stay those of the run).
+    pub fn refresh(&mut self, case: &Case, reports: &ObjectList<Report>) {
+        self.specs = specs(case, reports);
+    }
+
+    /// The recorder of a run (`now`, None while the run has no such reports) after its reports
+    /// changed to `reports`: from the next sample on, on `case`, the case as the run started.
+    pub fn follow(now: &mut Option<Recorder>, case: &Case, reports: &ObjectList<Report>, rho: f64) {
+        match now {
+            Some(r) => r.refresh(case, reports),
+            None => *now = Recorder::new(case, reports, rho),
+        }
+    }
+
+    /// Whether there is nothing to compute.
+    pub fn is_empty(&self) -> bool {
+        self.specs.is_empty()
+    }
+
+    /// Whether the run has to give the solver's loads on its surfaces at every sample.
+    pub fn needs_loads(&self) -> bool {
+        self.specs.iter().any(|s| matches!(s.what, What::Load { .. } | What::Cop { .. }))
+    }
+
+    /// The value of every report of the run now, by [`Report::solver_key`], and notes on what
+    /// could not be found (each once). `loads` are the solver's forces on its wall surfaces.
+    pub fn sample(&mut self, src: &dyn FieldSource, snaps: &mut Snapshots, time: f64, step: u64, loads: &[SurfaceLoad]) -> (Vec<(u64, f64)>, Vec<String>) {
+        let need = self.specs.iter().any(|s| self.needs_set(src, s));
+        let set = need.then(|| snaps.take(src, time, step));
+        let (values, mut notes) = self.values(src, set.as_ref(), loads);
+        let probes = self.specs.iter().filter(|s| matches!(s.what, What::Probe { .. })).count();
+        if probes > PROBE_SOFT_LIMIT {
+            notes.push(format!("this run reads {probes} probes at every sample, which slows it: a line probe or a sample grid (derived parts) reads many points at a time, and a report's sampling interval can be longer"));
+        }
+        let fresh: Vec<String> = notes.into_iter().filter(|n| self.said.insert(n.clone())).collect();
+        (values, fresh)
+    }
+
+    /// Whether `s` needs the solution as a field set: a derived part, a probe or volume
+    /// statistic, or a field the solver does not give.
+    fn needs_set(&self, src: &dyn FieldSource, s: &Spec) -> bool {
+        let (parts, field, uses): (Vec<&String>, &FieldRef, bool) = match &s.what {
+            What::Surface { statistic, field, parts } => (parts.iter().collect(), field, statistic.uses_field()),
+            What::Drop { from, to, field, .. } => (from.iter().chain(to).collect(), field, true),
+            What::Probe { .. } | What::Volume { .. } => return true,
+            What::Load { .. } | What::Cop { .. } => return false,
+        };
+        let solver_field = |n: &str| src.names(0).iter().any(|f| f.name == n) || src.boundary_names(0).iter().any(|f| f.name == n);
+        let total_from_faces = field.name == "Total pressure" && solver_field("Pressure") && solver_field("Velocity");
+        parts.iter().any(|p| self.parts.iter().any(|d| d.name == **p)) || (uses && !solver_field(&field.name) && !total_from_faces)
+    }
+
+    fn values(&self, src: &dyn FieldSource, set: Option<&FieldSet>, loads: &[SurfaceLoad]) -> (Vec<(u64, f64)>, Vec<String>) {
+        let ev = set.map(|s| Evaluator::new(s, &self.functions));
+        let sol = Solution { src, set, ev: ev.as_ref(), rho: self.rho, rec: self };
+        // one sampler for each field the probes read
+        let mut samplers: Vec<(FieldRef, Result<fluidcraft_post::interp::Sampler<1>, String>)> = vec![];
+        if let (Some(set), Some(ev)) = (set, ev.as_ref()) {
+            for f in self.specs.iter().filter_map(|s| if let What::Probe { field, .. } = &s.what { Some(field) } else { None }) {
+                if !samplers.iter().any(|(g, _)| g == f) {
+                    samplers.push((f.clone(), fluidcraft_post::interp::Sampler::scalar(set, ev as &dyn Values, f)));
+                }
+            }
+        }
+        let mut notes = vec![];
+        let values = self
+            .specs
+            .iter()
+            .map(|s| {
+                let v = match &s.what {
+                    What::Surface { statistic, field, parts } => sol.faces(parts, statistic.uses_field().then_some(field), statistic.uses_flux()).map(|f| statistic.of(&f)),
+                    What::Drop { from, to, field, statistic } => {
+                        let side = |p: &[String]| sol.faces(p, Some(field), *statistic == SurfaceStat::MassFlowAverage).map(|f| statistic.of(&f));
+                        side(from).and_then(|a| side(to).map(|b| a - b))
+                    }
+                    What::Probe { field, at, part } => self.probe(&samplers, field, *at, part.as_deref()),
+                    What::Volume { statistic, field, parts } => self.volume(set, ev.as_ref(), *statistic, field, parts),
+                    What::Load { load, surfaces, part } => load_of(loads, surfaces, *part).map(|(f, m)| SurfaceLoadSpec { surfaces: vec![], load: *load }.of_total(f, m)),
+                    What::Cop { direction, plane, coordinate, surfaces, part } => {
+                        load_of(loads, surfaces, *part).map(|(f, m)| fluidcraft::reports::centre_of_pressure(f, m, *direction, *plane, *coordinate))
+                    }
+                };
+                match v {
+                    Ok(v) => (s.key, v),
+                    Err(e) => {
+                        notes.push(format!("report \"{}\" has no value: {e}", s.name));
+                        (s.key, f64::NAN)
+                    }
+                }
+            })
+            .collect();
+        (values, notes)
+    }
+
+    /// A field at a point, or where the point part is.
+    fn probe(&self, samplers: &[(FieldRef, Result<fluidcraft_post::interp::Sampler<1>, String>)], field: &FieldRef, at: [f64; 3], part: Option<&str>) -> Result<f64, String> {
+        let p = match part {
+            Some(n) => match self.parts.iter().find(|d| d.name == n).map(|d| &d.shape) {
+                Some(PartShape::Point { at }) => *at,
+                Some(_) => return Err(format!("derived part \"{n}\" is not a point probe")),
+                None => return Err(format!("there is no derived part \"{n}\" (a point probe)")),
+            },
+            None => at,
+        };
+        match samplers.iter().find(|(f, _)| f == field).map(|(_, s)| s) {
+            Some(Ok(s)) => Ok(s.at(p).map_or(f64::NAN, |v| v[0])),
+            Some(Err(e)) => Err(e.clone()),
+            None => Err("the solution's fields are not available".into()),
+        }
+    }
+
+    /// A statistic of `field` over the cells of regions and derived parts `parts`.
+    fn volume(&self, set: Option<&FieldSet>, ev: Option<&Evaluator>, statistic: VolumeStat, field: &FieldRef, parts: &[String]) -> Result<f64, String> {
+        let (Some(set), Some(ev)) = (set, ev) else { return Err("it needs the solution's fields".into()) };
+        if parts.is_empty() {
+            return Err("it is taken on no region or derived part".into());
+        }
+        let mut regions: Vec<&str> = vec![];
+        let mut derived: Vec<&DerivedPart> = vec![];
+        for p in parts {
+            if set.zones.iter().any(|z| z.name == *p) {
+                regions.push(p);
+            } else if let Some(d) = self.parts.iter().find(|d| d.name == *p) {
+                if !fluidcraft_post::volume::selects_cells(&d.shape) {
+                    return Err(format!("derived part \"{p}\" is a {}, which holds no cells: a box, sphere, cylinder or threshold does", d.shape.label().to_lowercase()));
+                }
+                derived.push(d);
+            } else {
+                let zones: Vec<&str> = set.zones.iter().map(|z| z.name.as_str()).collect();
+                return Err(format!("no region or derived part is called \"{p}\" (the regions are {})", zones.join(", ")));
+            }
+        }
+        let cells = fluidcraft_post::volume::cells(set, ev as &dyn Values, &regions, &derived, statistic.uses_field().then_some(field), self.rho)?;
+        if cells.is_empty() {
+            return Err("its parts hold no cells".into());
+        }
+        Ok(statistic.of(&cells))
+    }
+}
+
+/// The force (N) and its moment about the origin (N m) of the loads on the surfaces `patterns`
+/// match (every wall when none), as `part` takes them.
+fn load_of(loads: &[SurfaceLoad], patterns: &[String], part: ForcePart) -> Result<([f64; 3], [f64; 3]), String> {
+    if loads.is_empty() {
+        return Err("this solver gives no forces on the surfaces of the part".into());
+    }
+    let picked: Vec<&SurfaceLoad> = loads.iter().filter(|l| patterns.is_empty() || patterns.iter().any(|p| fluidcraft::case::surface_matches(p, &l.surface))).collect();
+    if picked.is_empty() {
+        let walls: Vec<&str> = loads.iter().take(8).map(|l| l.surface.as_str()).collect();
+        return Err(format!("no wall surface matches {} (the walls are {})", patterns.join(", "), walls.join(", ")));
+    }
+    if part != ForcePart::Total && picked.iter().any(|l| !l.split) {
+        return Err("this solver does not split the force into pressure and shear".into());
+    }
+    let (mut f, mut m) = ([0.0; 3], [0.0; 3]);
+    for l in picked {
+        for a in 0..3 {
+            match part {
+                ForcePart::Total => {
+                    f[a] += l.force[a];
+                    m[a] += l.moment[a];
+                }
+                ForcePart::Pressure => {
+                    f[a] += l.pressure_force[a];
+                    m[a] += l.pressure_moment[a];
+                }
+                ForcePart::Shear => {
+                    f[a] += l.force[a] - l.pressure_force[a];
+                    m[a] += l.moment[a] - l.pressure_moment[a];
+                }
+            }
+        }
+    }
+    Ok((f, m))
+}
+
+/// The value of every Surface statistic and Pressure drop report of `case` from saved fields
+/// `set` (a post file or the live snapshot), by report name, with notes on what could not be
+/// computed. Values on boundaries come from the cells next to them: saved fields keep no values
+/// on faces.
+pub fn compute(case: &Case, set: &FieldSet) -> (Vec<(String, f64)>, Vec<String>) {
+    let rho = set.reference.density;
+    let reports = case.with_breakdowns(&case.reports);
+    let Some(rec) = Recorder::new(case, &reports, rho) else { return (vec![], vec![]) };
+    let src = crate::particles::SetSource(set);
+    let (values, notes) = rec.values(&src, Some(set), &[]);
+    let named = normalised(&reports).iter().filter_map(|r| r.solver_key().and_then(|k| values.iter().find(|(x, _)| *x == k)).map(|(_, v)| (r.name.clone(), *v))).collect();
+    (named, notes)
+}
+
+/// The (value, weight) pairs a histogram bins, and notes.
+pub type HistogramValues = (Vec<(f64, f64)>, Vec<String>);
+
+/// The (value, weight) pairs a histogram bins ([`fluidcraft::reports::Histogram`]) from the
+/// fields `set`, and notes: the cells of regions and cell-selecting derived parts (each weighted by
+/// 1 or its volume), or the faces of boundaries, mesh surfaces and derived surfaces (by 1, their
+/// area or the mass flow through them; the values of the cells next to them where the solver gave
+/// none on the face). No part: the cells of every region.
+pub fn histogram_values(case: &Case, set: &FieldSet, h: &fluidcraft::reports::Histogram) -> Result<HistogramValues, String> {
+    use fluidcraft::reports::HistogramWeighting as W;
+    let rho = set.reference.density;
+    let functions = crate::scenes::functions(case);
+    let ev = Evaluator::new(set, &functions);
+    let parts = crate::scenes::derived_parts(case);
+    // regions and cell-selecting derived parts take cells; anything else is a surface
+    let cell_part = |p: &String| set.zones.iter().any(|z| z.name == *p) || parts.iter().any(|d| d.name == *p && fluidcraft_post::volume::selects_cells(&d.shape));
+    if h.parts.iter().all(cell_part) {
+        if matches!(h.weighting, W::Area | W::MassFlow) {
+            return Err(format!("the {} of a histogram is taken on boundaries and surfaces: pick some, or weight by count or volume", h.weighting.label().to_lowercase()));
+        }
+        let regions: Vec<&str> = if h.parts.is_empty() { set.zones.iter().map(|z| z.name.as_str()).collect() } else { h.parts.iter().filter(|p| set.zones.iter().any(|z| z.name == **p)).map(String::as_str).collect() };
+        let derived: Vec<&DerivedPart> = h.parts.iter().filter_map(|p| parts.iter().find(|d| d.name == *p && !set.zones.iter().any(|z| z.name == d.name))).collect();
+        let cells = fluidcraft_post::volume::cells(set, &ev as &dyn Values, &regions, &derived, Some(&h.field), rho)?;
+        let weight = |v: f64| if h.weighting == W::Volume { v } else { 1.0 };
+        return Ok((cells.into_iter().map(|(v, _, x)| (x, weight(v))).collect(), vec![]));
+    }
+    if h.weighting == W::Volume {
+        return Err("the volume of a histogram is taken on regions and derived parts that hold cells: weight by count, area or mass flow on boundaries and surfaces".into());
+    }
+    let rec = Recorder {
+        specs: vec![],
+        boundaries: case.setup.regions.iter().flat_map(|r| r.boundaries.iter().map(move |b| (r.name.clone(), b.name.clone(), b.surfaces.clone()))).collect(),
+        parts: parts.clone(),
+        meshes: if parts.iter().any(|p| matches!(p.shape, PartShape::Stl { .. })) { crate::scenes::part_meshes(case) } else { vec![] },
+        functions: functions.clone(),
+        rho,
+        said: HashSet::new(),
+    };
+    let src = crate::particles::SetSource(set);
+    let sol = Solution { src: &src, set: Some(set), ev: Some(&ev), rho, rec: &rec };
+    let faces = sol.faces(&h.parts, Some(&h.field), h.weighting == W::MassFlow)?;
+    let weight = |f: &FaceSample| match h.weighting {
+        W::Count => 1.0,
+        W::Area => f.area,
+        _ => f.mass_flux.abs(),
+    };
+    Ok((faces.iter().map(|f| (f.value, weight(f))).collect(), vec![]))
+}
+
+/// The values of the system reports of `reports` ([`ReportKind::System`]), by
+/// [`Report::solver_key`], from what the run reads about itself: `read` gives each quantity.
+pub fn system_values(reports: &ObjectList<Report>, read: impl Fn(fluidcraft::reports::SystemQuantity) -> f64) -> Vec<(u64, f64)> {
+    let mut v: Vec<(u64, f64)> = vec![];
+    for r in reports.iter() {
+        if let (ReportKind::System { quantity }, Some(k)) = (&r.kind, r.solver_key()) {
+            if !v.iter().any(|(x, _)| *x == k) {
+                v.push((k, read(*quantity)));
+            }
+        }
+    }
+    v
+}
+
+/// One solution, as the statistics read it.
+struct Solution<'a> {
+    src: &'a dyn FieldSource,
+    set: Option<&'a FieldSet>,
+    ev: Option<&'a Evaluator<'a>>,
+    rho: f64,
+    rec: &'a Recorder,
+}
+
+impl Solution<'_> {
+    /// The faces of `parts` (each face once), with the value of `field` when given and the flow
+    /// through them when `flux` is set.
+    fn faces(&self, parts: &[String], field: Option<&FieldRef>, flux: bool) -> Result<Vec<FaceSample>, String> {
+        if parts.is_empty() {
+            return Err("it is taken on no part".into());
+        }
+        let mut out = vec![];
+        let mut boundary_faces: Vec<usize> = vec![];
+        for p in parts {
+            if let Some(d) = self.rec.parts.iter().find(|d| d.name == *p) {
+                out.extend(self.part_faces(d, field, flux)?);
+                continue;
+            }
+            let faces = self.boundary_faces(p)?;
+            if faces.is_empty() {
+                return Err(format!("no boundary, derived part or mesh surface is called \"{p}\""));
+            }
+            boundary_faces.extend(faces);
+        }
+        boundary_faces.sort_unstable();
+        boundary_faces.dedup();
+        if !boundary_faces.is_empty() {
+            out.extend(self.on_boundary(&boundary_faces, field, flux)?);
+        }
+        Ok(out)
+    }
+
+    /// The mesh faces (zone 0) of a boundary, by its name or as `<region>/<boundary>`, or of the
+    /// mesh surfaces `name` matches.
+    fn boundary_faces(&self, name: &str) -> Result<Vec<usize>, String> {
+        let MeshView::Poly { mesh, .. } = self.src.mesh_view(0) else {
+            return Err("it needs the finite-volume solver: the lattice has no boundary faces".into());
+        };
+        let bound: Vec<&(String, String, Vec<String>)> = self.rec.boundaries.iter().filter(|(r, b, _)| b == name || format!("{r}/{b}") == name).collect();
+        let picked = mesh.patches().iter().filter(|p| {
+            if bound.is_empty() {
+                fluidcraft::case::surface_matches(name, &p.name)
+            } else {
+                bound.iter().any(|(_, b, s)| p.name == *b || s.contains(&p.name))
+            }
+        });
+        Ok(picked.flat_map(|p| p.faces()).collect())
+    }
+
+    /// The solver's values of field `name` on boundary faces, when it gives them.
+    fn face_field(&self, name: &str) -> Option<Vec<f64>> {
+        self.src.boundary_names(0).iter().any(|f| f.name == name).then(|| self.src.boundary_values(0, name).map(|v| v.into_owned())).flatten()
+    }
+
+    /// One number per cell of zone 0 of `field`.
+    fn cells(&self, field: &FieldRef) -> Result<Vec<f64>, String> {
+        if let Some(info) = self.src.names(0).into_iter().find(|f| f.name == field.name) {
+            let v = self.src.cell_values(0, &field.name).ok_or_else(|| format!("the solution has no values of \"{}\"", field.name))?;
+            let kind = FieldKind::of_components(info.components).ok_or_else(|| format!("\"{}\" has {} components", field.name, info.components))?;
+            let n = info.components.max(1);
+            return v.chunks_exact(n).map(|c| fluidcraft_post::data::component_of(c, kind, field.component).ok_or_else(|| format!("\"{}\" has no component {:?}", field.name, field.component))).collect();
+        }
+        match self.ev {
+            Some(ev) => ev.scalar(0, field),
+            None => Err(format!("the solution has no field \"{}\"", field.name)),
+        }
+    }
+
+    /// The faces `faces` of zone 0's mesh.
+    fn on_boundary(&self, faces: &[usize], field: Option<&FieldRef>, flux: bool) -> Result<Vec<FaceSample>, String> {
+        let MeshView::Poly { mesh, .. } = self.src.mesh_view(0) else {
+            return Err("it needs the finite-volume solver: the lattice has no boundary faces".into());
+        };
+        let (ni, own, sf) = (mesh.n_internal_faces(), mesh.owner(), mesh.face_areas());
+        let density = self.src.names(0).iter().any(|f| f.name == "Density").then(|| self.cells(&FieldRef::new("Density")).ok()).flatten();
+        let rho = |c: usize| density.as_ref().map_or(self.rho, |d| d[c]);
+        // the velocity on the faces: the solver's, else the cells'
+        let u_faces = self.face_field("Velocity");
+        let p_faces = self.face_field("Pressure");
+        let need_u = flux || field.is_some_and(|f| f.name == "Total pressure" || f.name == "Velocity");
+        let u_cells = if need_u && u_faces.is_none() { self.cells(&FieldRef::component("Velocity", Component::X)).ok().zip(self.cells(&FieldRef::component("Velocity", Component::Y)).ok()).zip(self.cells(&FieldRef::component("Velocity", Component::Z)).ok()) } else { None };
+        let velocity = |f: usize| -> Option<[f64; 3]> {
+            let b = f - ni;
+            if let Some(u) = u_faces.as_ref().map(|u| [u[3 * b], u[3 * b + 1], u[3 * b + 2]]).filter(|u| u.iter().all(|x| x.is_finite())) {
+                return Some(u);
+            }
+            u_cells.as_ref().map(|((x, y), z)| [x[own[f]], y[own[f]], z[own[f]]])
+        };
+        let mass = if flux { self.face_field("Mass flux") } else { None };
+        // the field: the solver's own value on the face where it gives one, else the cell's
+        enum Source {
+            None,
+            Faces(Vec<f64>, usize),
+            Total,
+            Cells(Vec<f64>),
+        }
+        let source = match field {
+            None => Source::None,
+            Some(f) => {
+                let on_faces = self.src.boundary_names(0).into_iter().find(|i| i.name == f.name).and_then(|i| self.face_field(&f.name).map(|v| (v, i.components.max(1))));
+                match on_faces {
+                    Some((v, n)) if f.component == Component::Magnitude || n == 3 => Source::Faces(v, n),
+                    _ if f.name == "Total pressure" && p_faces.is_some() && (u_faces.is_some() || u_cells.is_some()) => Source::Total,
+                    _ => Source::Cells(self.cells(f)?),
+                }
+            }
+        };
+        let cell_fallback = match (&source, field) {
+            (Source::Faces(..) | Source::Total, Some(f)) => self.cells(f).ok(),
+            _ => None,
+        };
+        let mut out = Vec::with_capacity(faces.len());
+        for &f in faces {
+            let (s, c, b) = (sf[f], own[f], f - ni);
+            let area = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+            let u = if flux || matches!(source, Source::Total) { velocity(f) } else { None };
+            let q = u.map_or(f64::NAN, |u| u[0] * s[0] + u[1] * s[1] + u[2] * s[2]);
+            let m = mass.as_ref().map(|m| m[b]).filter(|m| m.is_finite()).unwrap_or(rho(c) * q);
+            let value = match &source {
+                Source::None => f64::NAN,
+                Source::Faces(v, n) => {
+                    let x = if *n == 1 { v[b] } else { fluidcraft_post::data::component_of(&v[n * b..n * b + n], FieldKind::of_components(*n).unwrap_or(FieldKind::Scalar), field.map_or(Component::Magnitude, |f| f.component)).unwrap_or(f64::NAN) };
+                    if x.is_finite() {
+                        x
+                    } else {
+                        cell_fallback.as_ref().map_or(f64::NAN, |v| v[c])
+                    }
+                }
+                Source::Total => {
+                    let p = p_faces.as_ref().map_or(f64::NAN, |p| p[b]);
+                    match u {
+                        Some(u) if p.is_finite() => p + 0.5 * rho(c) * (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]),
+                        _ => cell_fallback.as_ref().map_or(f64::NAN, |v| v[c]),
+                    }
+                }
+                Source::Cells(v) => v[c],
+            };
+            out.push(FaceSample { area, value, mass_flux: m, volume_flux: q });
+        }
+        Ok(out)
+    }
+
+    /// The triangles of derived part `d`, each with the mean of its corners.
+    fn part_faces(&self, d: &DerivedPart, field: Option<&FieldRef>, flux: bool) -> Result<Vec<FaceSample>, String> {
+        let (Some(set), Some(ev)) = (self.set, self.ev) else { return Err(format!("derived part \"{}\" needs the solution's fields", d.name)) };
+        if !d.shape.is_surface() {
+            return Err(format!("derived part \"{}\" is a {}, not a surface", d.name, d.shape.label().to_lowercase()));
+        }
+        let parts = Parts { defs: &self.rec.parts, meshes: &self.rec.meshes };
+        let built = |f: &FieldRef| -> Result<fluidcraft_post::geom::Valued<fluidcraft_post::TriSurface>, String> {
+            match part_values(set, ev as &dyn Values, &[], Parts { defs: parts.defs, meshes: parts.meshes }, &d.name, f)? {
+                (Built::Surface(t, _), _) => Ok(t),
+                _ => Err(format!("derived part \"{}\" is not a surface", d.name)),
+            }
+        };
+        let base = built(field.unwrap_or(&FieldRef::new("Velocity")))?;
+        let comps = if flux { Some([Component::X, Component::Y, Component::Z].map(|c| built(&FieldRef::component("Velocity", c)).map(|t| t.values))) } else { None };
+        let comps = match comps {
+            Some([Ok(x), Ok(y), Ok(z)]) => Some([x, y, z]),
+            Some(_) => return Err(format!("the flow through derived part \"{}\" needs the velocity", d.name)),
+            None => None,
+        };
+        let density = if flux && ev.info("Density").is_some() { built(&FieldRef::new("Density")).ok().map(|t| t.values) } else { None };
+        let pos = |i: u32| base.prim.positions[i as usize].map(|x| x as f64);
+        // which way the flow through it counts
+        let towards: Box<dyn Fn([f64; 3]) -> Option<[f64; 3]>> = match &d.shape {
+            PartShape::Plane { normal, .. } => {
+                let n = *normal;
+                Box::new(move |_| Some(n))
+            }
+            PartShape::Grid { u, v, .. } => {
+                let n = fluidcraft_post::geom::cross(*u, *v);
+                Box::new(move |_| Some(n))
+            }
+            PartShape::Sphere { centre, .. } => {
+                let c = *centre;
+                Box::new(move |x| Some(fluidcraft_post::geom::sub(x, c)))
+            }
+            PartShape::Cuboid { min, max } => {
+                let c = [0, 1, 2].map(|k| 0.5 * (min[k] + max[k]));
+                Box::new(move |x| Some(fluidcraft_post::geom::sub(x, c)))
+            }
+            PartShape::Cylinder { from, to, .. } => {
+                let (a, b) = (*from, *to);
+                Box::new(move |x| {
+                    // out of the axis
+                    let ax = fluidcraft_post::geom::sub(b, a);
+                    let l2 = fluidcraft_post::geom::dot(ax, ax).max(1e-300);
+                    let t = (fluidcraft_post::geom::dot(fluidcraft_post::geom::sub(x, a), ax) / l2).clamp(0.0, 1.0);
+                    let p = [0, 1, 2].map(|k| a[k] + t * ax[k]);
+                    Some(fluidcraft_post::geom::sub(x, p))
+                })
+            }
+            _ => Box::new(|_| None),
+        };
+        let mut out = vec![];
+        for tri in base.prim.indices.as_chunks::<3>().0 {
+            let (a, b, c) = (pos(tri[0]), pos(tri[1]), pos(tri[2]));
+            let mut n = fluidcraft_post::geom::cross(fluidcraft_post::geom::sub(b, a), fluidcraft_post::geom::sub(c, a));
+            let twice = fluidcraft_post::geom::norm(n);
+            if twice.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+                continue;
+            }
+            let centre = [0, 1, 2].map(|k| (a[k] + b[k] + c[k]) / 3.0);
+            if towards(centre).is_some_and(|t| fluidcraft_post::geom::dot(t, n) < 0.0) {
+                n = n.map(|x| -x);
+            }
+            let area = 0.5 * twice;
+            let mean = |v: &[f64]| tri.iter().map(|i| v.get(*i as usize).copied().unwrap_or(f64::NAN)).sum::<f64>() / 3.0;
+            let value = if field.is_some() { mean(&base.values) } else { f64::NAN };
+            let (q, m) = match &comps {
+                Some([x, y, z]) => {
+                    let u = [mean(x), mean(y), mean(z)];
+                    let q = 0.5 * (u[0] * n[0] + u[1] * n[1] + u[2] * n[2]);
+                    let rho = density.as_ref().map_or(self.rho, |r| mean(r));
+                    (q, rho * q)
+                }
+                None => (f64::NAN, f64::NAN),
+            };
+            out.push(FaceSample { area, value, mass_flux: m, volume_flux: q });
+        }
+        if out.is_empty() {
+            return Err(format!("derived part \"{}\" cuts no cells of the mesh", d.name));
+        }
+        Ok(out)
+    }
+}
+
+/// The field unit a Surface statistic report of `case` keeps, as the case's fields give it:
+/// from a run's fields when there are any, else the fields a run will give, the derived fields
+/// and the field functions ("" when not known).
+pub fn field_unit(case: &Case, field: &str, set: Option<&FieldSet>) -> String {
+    if let Some(i) = crate::scenes::catalog(case, set).into_iter().find(|i| i.name == field) {
+        return i.unit;
+    }
+    fluidcraft::reports::known_unit(field).unwrap_or_default().to_string()
+}
+
+/// A Surface statistic, Pressure drop, probe or volume report as the case keeps it: its field's
+/// unit filled in. Refused, with the reason: a part list that is not a list of names, a field
+/// the case does not know.
+pub fn complete(case: &Case, r: &mut Report, set: Option<&FieldSet>) -> Result<(), String> {
+    let name = r.name.clone();
+    let check = |field: &FieldRef| -> Result<String, String> {
+        let known = crate::scenes::catalog(case, set);
+        if !known.iter().any(|i| i.name == field.name) && fluidcraft::reports::known_unit(&field.name).is_none() {
+            let names: Vec<&str> = known.iter().map(|i| i.name.as_str()).collect();
+            let hint = fluidcraft_post::expr::suggest(&field.name, &names).map(|s| format!("; did you mean \"{s}\"?")).unwrap_or_default();
+            return Err(format!("report \"{name}\": the case has no field \"{}\"{hint}", field.name));
+        }
+        Ok(field_unit(case, &field.name, set))
+    };
+    match &mut r.kind {
+        ReportKind::Surface { statistic, field, parts, field_unit: unit } => {
+            if parts.iter().any(|p| p.trim().is_empty()) {
+                return Err(format!("report \"{name}\": a part's name is empty"));
+            }
+            if statistic.uses_field() {
+                check(field)?;
+            }
+            *unit = field_unit(case, &field.name, set);
+        }
+        ReportKind::Volume { statistic, field, parts, field_unit: unit } => {
+            if parts.is_empty() || parts.iter().any(|p| p.trim().is_empty()) {
+                return Err(format!("report \"{name}\": give the regions or derived parts it is taken on (\"parts\")"));
+            }
+            if statistic.uses_field() {
+                check(field)?;
+            }
+            *unit = field_unit(case, &field.name, set);
+        }
+        ReportKind::Probe { field, quantity, at_part, field_unit: unit, .. } => {
+            if let Some(p) = at_part.as_deref() {
+                match case.derived_parts.by_name(p) {
+                    Some(d) if matches!(d.shape, PartShape::Point { .. }) => {}
+                    Some(_) => return Err(format!("report \"{name}\": derived part \"{p}\" is not a point probe")),
+                    None => return Err(format!("report \"{name}\": the case has no derived part \"{p}\" (a point probe)")),
+                }
+                field.get_or_insert_with(|| quantity.as_field());
+            }
+            if let Some(f) = field.as_ref() {
+                *unit = check(f)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The columns of `reports.csv` for `reports`: one per distinct statistic, named after the first
+/// report that computes it, with its definition.
+fn columns(reports: &ObjectList<Report>) -> Vec<(u64, fluidcraft_case::results::Column, serde_json::Value)> {
+    let mut v: Vec<(u64, fluidcraft_case::results::Column, serde_json::Value)> = vec![];
+    for r in normalised(reports).iter() {
+        let Some(k) = r.solver_key() else { continue };
+        if !v.iter().any(|c| c.0 == k) {
+            // a coefficient's column holds the force or moment it divides
+            let unit = match r.load_kind_any() {
+                Some(LoadKind::Force { .. }) => "N".into(),
+                Some(LoadKind::Moment { .. }) => "N m".into(),
+                None => r.unit().into_owned(),
+            };
+            let unit = if r.raw_load_key().is_some() { unit } else { r.unit().into_owned() };
+            v.push((k, fluidcraft_case::results::Column { name: r.name.clone(), unit }, serde_json::to_value(r).unwrap_or_default()));
+        }
+    }
+    v
+}
+
+/// Keep the values of the surface statistics of `reports` at `sample` in the run folder
+/// (`reports.csv`); nothing when there are none. Like the run's other files, a failure does not
+/// stop the run.
+pub fn write_values(w: &mut fluidcraft_case::results::RunWriter, reports: &ObjectList<Report>, sample: &fluidcraft::tunnel::Sample) {
+    let cols = columns(reports);
+    if cols.is_empty() {
+        return;
+    }
+    let values: Vec<f64> = cols.iter().map(|c| sample.surface_stat(c.0)).collect();
+    let cols: Vec<(fluidcraft_case::results::Column, serde_json::Value)> = cols.into_iter().map(|(_, c, d)| (c, d)).collect();
+    if let Err(e) = w.report_values(sample.step as u64, sample.time, &cols, &values) {
+        eprintln!("fluidcraft: writing reports.csv failed: {e}");
+    }
+}
+
+/// Put the values of the surface statistics a run kept in its folder `dir` (`reports.csv`) on
+/// its samples, matched by step.
+pub fn read_into(dir: &std::path::Path, samples: &mut [fluidcraft::tunnel::Sample]) -> Result<(), String> {
+    let (defs, _, rows) = fluidcraft_case::results::read_reports(dir).map_err(|e| format!("{}: {e}", dir.join("reports.csv").display()))?;
+    let keys: Vec<Option<u64>> = defs.into_iter().map(|d| serde_json::from_value::<Report>(d).ok().and_then(|r| normalised(&ObjectList(vec![r])).0.pop().and_then(|r| r.solver_key()))).collect();
+    let at: std::collections::HashMap<usize, usize> = samples.iter().enumerate().map(|(i, s)| (s.step, i)).collect();
+    for row in rows {
+        let Some(&i) = row.first().and_then(|s| at.get(&(*s as usize))) else { continue };
+        for (k, v) in keys.iter().zip(row.iter().skip(2)) {
+            if let (Some(k), true) = (k, v.is_finite()) {
+                samples[i].surface_stats.push((*k, *v));
+            }
+        }
+    }
+    Ok(())
+}

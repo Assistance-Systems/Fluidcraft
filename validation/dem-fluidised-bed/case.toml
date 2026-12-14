@@ -1,0 +1,61 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "dem-fluidised-bed"
+title = "CFD-DEM fluidised bed of glass beads in a liquid: pressure drop, minimum fluidisation and bed expansion"
+
+# The reference: a bed of glass beads fluidised by a liquid flowing up through it. Above minimum
+# fluidisation the drag carries the bed's weight less buoyancy (an exact momentum balance), the
+# pressure drop across the bed stays at that weight per unit area, and the bed expands as
+# Richardson & Zaki (1954) correlate it; below, the packed bed's pressure drop follows Ergun
+# (1952). The full run compares the two balances and Ergun's and Wen & Yu's minimum fluidisation;
+# measurements of bed expansion are still to be chosen and digitised (see README.md).
+[experiment]
+geometry = "a vertical column with a uniform inflow at its foot (a distributor) and an outlet at its top"
+particles = "glass beads (about 2500 kg/m3) of one size, a bed several column diameters high at rest"
+fluid = "water, or a more viscous liquid for a low particle Reynolds number"
+compare = "pressure drop across the bed against the superficial velocity (Ergun below minimum fluidisation, the bed's buoyant weight per unit area above); the minimum fluidisation velocity (Ergun 1952, Wen & Yu 1966); the bed's voidage against the superficial velocity (Richardson & Zaki 1954: u / u_t = voidage^n)"
+
+[full]
+mesh = "a 20 x 20 x 120 mm column of 3 x 3 x 20 cells, slip walls, velocity inlet below, pressure outlet above"
+beads = 2300
+diameter = 0.002
+fluid = { density = 1000.0, viscosity = 0.01 }
+physics = "transient FV, laminar; DEM two-way coupled with Di Felice's voidage correction; E = 2e6 Pa, nu = 0.25, e = 0.9, mu = 0.3, mu_r = 0.01"
+runs = "superficial velocities of 2 to 40 mm/s (twelve), 2 s each in steps of 1 ms, and 20 mm/s again at 0.25 ms"
+checks = "pressure drop plus the walls' load within 0.5 % of the buoyant weight; every layer's cell velocity within 10 % of the superficial velocity; pressure drop and minimum fluidisation velocity printed beside their references"
+
+# The quick run: 60 glass beads of 2 mm (2500 kg/m3) in a liquid of 1000 kg/m3 and 0.1 Pa s
+# that flows up through an 8 x 8 mm column at a given speed (the flow is not solved: the test
+# isolates the drag and the contacts); two-way coupling, voidage correction on; the beads soft
+# (E = 2e6 Pa, nu = 0.25, e = 0.5, mu = 0.3).
+[quick]
+mesh = "a column of 1 x 1 x 10 hexahedra, 8 x 8 x 80 mm"
+beads = 60
+diameter = 0.002
+fluid = { density = 1000.0, viscosity = 0.1 }
+time = 0.3
+time_step = 0.005
+fluidised = "a third of a bead's Stokes settling speed (33 mm/s), beads filled loosely to 16 mm (a quarter solids): the drag over the last 0.1 s within 10 % of the beads' weight less buoyancy, the walls under 10 % of it"
+packed = "a 3000th of the settling speed, beads settled into a packed bed first: the drag under 20 % of the buoyant weight, drag and wall forces together within 5 % of it"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PART-03 DEM"
+tests = "CFD-DEM coupling: drag with Di Felice's voidage correction, buoyancy, two-way momentum exchange, a packed bed resting on its walls; quick run: a bed floats on the drag of an upward flow and a packed bed below fluidisation rests on the floor (the flow is not solved in it); full run: pressure drop (within 1.5 %) and minimum fluidisation (3.0 times Ergun's) of a solved column"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "column-1x1x10"
+tier = "quick"
+package = "fluidcraft-particles"
+test = "dem"
+filter = "a_bed_floats_on_the_drag_of_an_upward_flow"
+
+[[harness.run]]
+grid = "column-3x3x20"
+tier = "full"
+package = "fluidcraft-api"
+test = "dem_fluidised_bed"
+filter = "fluidised_bed_pressure_drop_and_minimum_fluidisation"
+ignored = true

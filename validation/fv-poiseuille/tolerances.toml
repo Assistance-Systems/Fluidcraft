@@ -1,0 +1,3 @@
+# Runs as `cargo test -p fluidcraft-fv --test simple poiseuille_flow_converges_at_second_order`;
+# the test asserts the velocity order and the dp/dx error per cell shape (fv/tests/simple.rs).
+# Status partial: on triangles dp/dx is off 1-2 % and does not converge (VALIDATION.md).

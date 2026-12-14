@@ -1,0 +1,11 @@
+# Runs as `cargo test -p fluidcraft-fv --test periodic interface` (quick) and
+# `cargo test -p fluidcraft-fv --test periodic_case uniform_flow_crosses_a_case_interface_unchanged`
+# (standard); the tests assert:
+#   a_linear_field_crosses_a_non_conformal_interface_exactly: every cell within 1e-9 of the
+#     linear field, the flux across the interface within 1e-9 of 1, every cell's net flux below 1e-9;
+#   a_manufactured_solution_converges_at_second_order_across_an_interface: observed order of the
+#     L2 error between r = 2 and r = 4 above 1.75, for diffusion (Gamma = 1) and for
+#     convection-diffusion (Gamma = 0.05, u = (1, 0.6, 0.3), linear upwind). Observed on
+#     2026-12-04: diffusion 1.70 then 1.83, convection-diffusion 1.91 then 2.05;
+#   uniform_flow_crosses_a_case_interface_unchanged: the velocity within 1e-12 of uniform in every
+#     cell, 0.5 m^3/s in and out to 1e-12.

@@ -1,0 +1,13 @@
+# The quick run asserts its own checks (cargo-test runner; the harness reads no [[check]] here):
+# particles/tests/dem.rs, elastic_impacts_follow_hertz. Hertz's formulas in the code give the
+# benchmark's values to 0.1 %; the DEM, at a step of a 2000th of the contact, gives the contact
+# duration to 0.2 % (counted in whole steps), the largest overlap and force to 0.3 % (sampled at
+# the steps, and the force from the change of velocity over one step) and the rebound speed to
+# 0.1 % (the leapfrog scheme is second order and conserves the energy of an elastic contact up
+# to that error).
+#
+# Planned for Tests 3-8 once they are set up (not read by the harness yet): the rebound speed
+# within 1 % of the restitution times the impact speed (Test 3); in the gross-sliding regime the
+# tangential speed lost and the spin gained within 1 % of the analytic values; elsewhere the
+# tangential restitution, recoil angle and rebound spin inside the scatter of the measurements of
+# Kharaz et al. (2001) and the paper's reference curves, to be set from the first runs.

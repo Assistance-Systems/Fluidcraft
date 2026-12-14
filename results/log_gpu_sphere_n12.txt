@@ -1,0 +1,22 @@
+   running on GPU: llvmpipe (LLVM 20.1.2, 256 bits) (Vulkan, Cpu)
+   sphere n=12: step    500  <C_D> = 1.87325  spread(6 blocks) = 1.00e0
+   sphere n=12: step   1000  <C_D> = 1.22950  spread(6 blocks) = 1.00e0
+   sphere n=12: step   1500  <C_D> = 1.16298  spread(6 blocks) = 1.00e0
+   sphere n=12: step   2000  <C_D> = 1.16812  spread(6 blocks) = 1.00e0
+   sphere n=12: step   2500  <C_D> = 1.16241  spread(6 blocks) = 1.00e0
+   sphere n=12: step   3000  <C_D> = 1.16061  spread(6 blocks) = 3.80e-1
+   sphere n=12: step   3500  <C_D> = 1.15303  spread(6 blocks) = 6.22e-2
+   sphere n=12: step   4000  <C_D> = 1.15624  spread(6 blocks) = 1.29e-2
+   sphere n=12: step   4500  <C_D> = 1.15496  spread(6 blocks) = 1.29e-2
+   sphere n=12: step   5000  <C_D> = 1.15556  spread(6 blocks) = 8.07e-3
+   sphere n=12: step   5500  <C_D> = 1.15624  spread(6 blocks) = 6.53e-3
+   sphere n=12: step   6000  <C_D> = 1.15397  spread(6 blocks) = 2.78e-3
+   sphere n=12: step   6500  <C_D> = 1.15569  spread(6 blocks) = 1.97e-3
+   sphere n=12: step   7000  <C_D> = 1.15525  spread(6 blocks) = 1.96e-3
+   sphere n=12: step   7500  <C_D> = 1.15502  spread(6 blocks) = 1.96e-3
+   sphere n=12: step   8000  <C_D> = 1.15526  spread(6 blocks) = 1.96e-3
+   sphere n=12: step   8500  <C_D> = 1.15518  spread(6 blocks) = 1.49e-3
+   sphere n=12: step   9000  <C_D> = 1.15517  spread(6 blocks) = 5.78e-4
+── sphere_analytic (GPU)  [cells_per_D=12, Re=100, half_width_D=4, upstream_D=6, u_lattice=0.05, tau=0.5180000066757202, body_cells_quarter=228]
+   C_D                1.155156   ref   1.091731  (+5.81 %, outside reference band [1.058979158362027, 1.1244830238277195])
+   389376 cells × 9000 steps in 424.8 s  (8.2 MLUPS)

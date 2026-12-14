@@ -1,0 +1,6 @@
+# No checks yet: the case does not run (it needs periodic boundaries and a driving pressure
+# gradient). The quick tier's smoke test asserts its own checks. Planned checks once it runs,
+# informational at first:
+#   * Re_tau from the mean wall shear stress at a fixed bulk velocity, |error| below 5 %
+#   * U+ against the DNS at y+ = 5, 30 and 100 and at the centre, |error| below 5 %
+#   * peak u'_rms+ and its y+, and the peak of -u'v'+, against the DNS

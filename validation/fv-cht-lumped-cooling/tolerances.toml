@@ -1,0 +1,6 @@
+# Acceptance criteria. The quick run is a cargo test that asserts itself
+# (fv/tests/cht.rs, a_small_block_cools_at_the_lumped_rate):
+#   mean temperature at t = tau:   within 0.1 K of 336.788 K (BDF2 at dt = tau/50, Bi 2e-4)
+#   decay rate over one step:      within 0.5 % of 1/tau
+# The unit test fv/src/cht/solid.rs (a_small_solid_cools_exponentially) holds a copper cube to
+# 0.1 % of the excess and its rate to 0.2 %.

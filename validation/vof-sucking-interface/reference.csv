@@ -1,0 +1,20 @@
+case,metric,value,lo,hi,source
+# Exact: the sucking interface (the problem of Welch, S. W. J. & Wilson, J. (2000), A volume of fluid
+# based method for fluid flows with phase change, J. Comput. Phys. 160, 662-682). The steam between
+# the wall and the surface is at T_sat and at rest; the liquid beyond it, superheated dT far away,
+# is pushed away at u_l = (1 - eps) ds/dt (eps = rho_v/rho_l) and conducts its heat to the surface.
+# Similarity, x/(2 sqrt(alpha_l t)) = eta: s = 2 beta sqrt(alpha_l t) with
+# beta exp(eps² beta²) erfc(eps beta) = Ja / sqrt(pi), Ja = rho_l c_l dT / (rho_v L), and in the
+# liquid T = T_sat + dT [erf(eta - (1 - eps) beta) - erf(eps beta)] / erfc(eps beta)
+# (derived for this case from the energy equation of the moving liquid and the Stefan condition
+# rho_v L ds/dt = k_l dT/dx at the surface). With the built-in saturated water and steam at 1 atm:
+# rho_l = 958.37 kg/m³, c_l = 4216 J/(kg K), k_l = 0.679 W/(m K), rho_v = 0.5976 kg/m³,
+# L = 2.2567e6 J/kg, T_sat = 373.124 K, and dT = 5 K (our choice). Welch & Wilson's own properties
+# and their figure of the interface position are still to be digitised for a code-to-code check.
+*,beta,8.50233,,,"exact: root of beta exp(eps² beta²) erfc(eps beta) = 14.9803 / sqrt(pi), eps = 6.23559e-4"
+*,layer_thickness_m_t0.1s,2.20438e-3,,,"exact: 2 beta sqrt(alpha_l t), alpha_l = 1.68049e-7 m²/s (the start)"
+*,layer_thickness_m_t0.2s,3.11746e-3,,,"exact: 2 beta sqrt(alpha_l t)"
+*,layer_thickness_m_t0.5s,4.92914e-3,,,"exact: 2 beta sqrt(alpha_l t) (the end)"
+*,interface_speed_m_s_t0.5s,4.92914e-3,,,"exact: beta sqrt(alpha_l / t)"
+*,liquid_temperature_k_t0.1s_50um_ahead,374.20405,,,"exact: the liquid's profile 50 micrometres ahead of the surface"
+*,liquid_temperature_k_t0.1s_200um_ahead,376.75573,,,"exact: the liquid's profile 200 micrometres ahead of the surface"

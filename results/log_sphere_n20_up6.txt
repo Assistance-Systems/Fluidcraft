@@ -1,0 +1,28 @@
+   sphere n=20: step    500  <C_D> = 2.25627  spread(6 blocks) = 1.00e0
+   sphere n=20: step   1000  <C_D> = 1.23734  spread(6 blocks) = 1.00e0
+   sphere n=20: step   1500  <C_D> = 1.16129  spread(6 blocks) = 1.00e0
+   sphere n=20: step   2000  <C_D> = 1.16434  spread(6 blocks) = 1.00e0
+   sphere n=20: step   2500  <C_D> = 1.13382  spread(6 blocks) = 1.00e0
+   sphere n=20: step   3000  <C_D> = 1.14239  spread(6 blocks) = 4.97e-1
+   sphere n=20: step   3500  <C_D> = 1.13224  spread(6 blocks) = 8.49e-2
+   sphere n=20: step   4000  <C_D> = 1.12482  spread(6 blocks) = 3.39e-2
+   sphere n=20: step   4500  <C_D> = 1.12054  spread(6 blocks) = 3.76e-2
+   sphere n=20: step   5000  <C_D> = 1.13067  spread(6 blocks) = 1.91e-2
+   sphere n=20: step   5500  <C_D> = 1.12384  spread(6 blocks) = 1.91e-2
+   sphere n=20: step   6000  <C_D> = 1.12261  spread(6 blocks) = 1.03e-2
+   sphere n=20: step   6500  <C_D> = 1.12297  spread(6 blocks) = 8.96e-3
+   sphere n=20: step   7000  <C_D> = 1.12397  spread(6 blocks) = 8.96e-3
+   sphere n=20: step   7500  <C_D> = 1.12250  spread(6 blocks) = 7.23e-3
+   sphere n=20: step   8000  <C_D> = 1.12327  spread(6 blocks) = 1.31e-3
+   sphere n=20: step   8500  <C_D> = 1.12240  spread(6 blocks) = 1.40e-3
+   sphere n=20: step   9000  <C_D> = 1.12368  spread(6 blocks) = 1.40e-3
+   sphere n=20: step   9500  <C_D> = 1.12350  spread(6 blocks) = 1.40e-3
+   sphere n=20: step  10000  <C_D> = 1.12210  spread(6 blocks) = 1.40e-3
+   sphere n=20: step  10500  <C_D> = 1.12307  spread(6 blocks) = 1.40e-3
+   sphere n=20: step  11000  <C_D> = 1.12318  spread(6 blocks) = 1.40e-3
+   sphere n=20: step  11500  <C_D> = 1.12318  spread(6 blocks) = 1.40e-3
+   sphere n=20: step  12000  <C_D> = 1.12229  spread(6 blocks) = 1.25e-3
+   sphere n=20: step  12500  <C_D> = 1.12313  spread(6 blocks) = 9.64e-4
+── sphere_analytic  [cells_per_D=20, Re=100, half_width_D=4, upstream_D=6, u_lattice=0.05, tau=0.5299999713897705, body_cells_quarter=1056]
+   C_D                1.122947   ref   1.091731  (+2.86 %, inside reference band [1.058979158362027, 1.1244830238277195])
+   1798400 cells × 12500 steps in 940.9 s  (23.9 MLUPS)

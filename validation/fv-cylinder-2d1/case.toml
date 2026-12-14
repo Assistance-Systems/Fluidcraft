@@ -1,0 +1,27 @@
+id = "fv-cylinder-2d1"
+title = "Cylinder in a channel, Re = 20 (DFG 2D-1), finite volume"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "fv"
+status = "validated"
+work_package = "VAL-02"
+tests = "Steady drag and pressure drop on a curved wall with SIMPLEC on unstructured quadrilaterals"
+doc = "VALIDATION.md#finite-volume-solver-laminar-flow-with-simplec"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "h010"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "simple"
+filter = "dfg_2d1_cylinder_drag_and_pressure_drop"
+
+# Open the same portable project that users run in Studio.
+[[harness.run]]
+grid = "studio-project"
+tier = "quick"
+package = "fluidcraft-api"
+test = "reference_projects"
+filter = "fv_cylinder_2d1_project"

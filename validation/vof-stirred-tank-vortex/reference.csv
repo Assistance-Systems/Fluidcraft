@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# Rieger, F., Ditl, P. & Novák, V. (1979), Vortex depth in mixed unbaffled vessels, Chem. Eng. Sci. 34(3), 397-403: measured central vortex depths H_v
+# for several impeller types and their correlation in the Galileo and Froude numbers (Ga = d^3 g / nu^2, Fr = N^2 d / g) with the tank-to-impeller ratio D/d.
+# Still to be transcribed: the correlation's coefficient for the impeller type closest to the flat paddle and its exponents (equation number), and
+# the measured depths for D/d = 2 (table or figure number, how digitised).
+# Nagata, S. (1975), Mixing: Principles and Applications, Kodansha (Tokyo) and Wiley (New York), ch. 1: the surface profile of the Rankine
+# (forced inside r_c, free outside) vortex and Nagata's relation for r_c; still to be transcribed with page and equation numbers.

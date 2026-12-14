@@ -1,0 +1,30 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "acoustics-proudman-isotropic"
+title = "Broadband noise sources: Proudman's acoustic power of uniform isotropic turbulence (exact)"
+
+[harness]
+solver = "fv"
+# verified once the planned decaying-turbulence run (README) is done; the quick run checks the
+# formula on a frozen field
+status = "not-validated"
+work_package = "PHYS broadband noise"
+tests = "Proudman's acoustic power per volume alpha_eps rho0 eps M_t^5 (M_t = sqrt(2k)/a0, alpha_eps = 0.1) and its level in dB re 1e-12 W/m3, in every cell of a uniform isotropic turbulence field and integrated over the region, against the exact value"
+doc = ""
+runner = "cargo-test"
+
+# A channel mesh (10 x 4 cells) whose k-omega SST fields are set to k = 6 m2/s2 and
+# eps = beta* k omega = 50 m2/s3 everywhere, air at rho0 = 1.2 kg/m3, a0 = 340 m/s.
+[[harness.run]]
+grid = "box-10x4-frozen"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "broadband_noise"
+filter = "proudman_on_uniform_turbulence_is_the_hand_calculation"
+# Runs as `cargo test --release -p fluidcraft-fv --test broadband_noise <filter>`; the test asserts
+# the exact value itself (fv/tests/broadband_noise.rs).
+
+[setup]
+medium = "air: rho0 = 1.2 kg/m3, a0 = 340 m/s (given, not automatic)"
+turbulence = "uniform and frozen: k = 6 m2/s2, eps = 50 m2/s3 (k-omega SST with omega = eps/(0.09 k)); further points in reference.csv"
+constants = "alpha_eps = 0.1 (Sarkar & Hussaini 1993), reference power 1e-12 W/m3; compressibility correction off, and on for one point"
+measured = "Acoustic power (W/m3) and Acoustic power level (dB) in every cell; the volume integral of Acoustic power (W) against P_A times the volume"

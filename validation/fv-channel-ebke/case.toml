@@ -1,0 +1,58 @@
+id = "fv-channel-ebke"
+title = "Elliptic-blending k-ε in fully developed channel flow, Re_tau = 395 and 590 (Moser, Kim & Mansour 1999)"
+
+# Physical set-up. The test fv/tests/ebke.rs builds the column and asserts its checks itself
+# (tolerances.toml). Wall units throughout: half height h = 1, friction velocity u_tau = 1,
+# nu = 1 / Re_tau; the flow is driven by the mean pressure gradient u_tau^2 / h, so Re_tau is
+# fixed and the bulk velocity (hence C_f and Re_b) is the result.
+[flow]
+model = "elliptic-blending k-ε (Billard & Laurence 2012), low-y+ wall treatment"
+re_tau = [395.0, 590.0]
+half_height = 1.0
+u_tau = 1.0
+driving = "constant mean pressure gradient -dp/dx = u_tau^2 / h"
+momentum = "d/dy[(nu + nu_t) dU/dy] = -u_tau^2 / h solved exactly across the column after each update of the model"
+
+[geometry]
+domain = "the half channel 0 < y < h as one column of cells"
+wall = "y = 0, no slip"
+centre_line = "y = h, symmetry"
+streamwise = "zero gradient (fully developed; one column, no streamwise derivatives)"
+
+# One column across the half channel, cells growing geometrically from the wall.
+# EBKE_CHANNEL=re_tau,ny,first_y_plus runs another column (in the Re_tau = 395 test).
+[[run]]
+name = "column-395"
+re_tau = 395.0
+cells = 80
+first_cell_y_plus = 0.5
+iterations_max = 4000
+
+[[run]]
+name = "column-590"
+re_tau = 590.0
+cells = 90
+first_cell_y_plus = 0.5
+iterations_max = 4000
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-03"
+tests = "Fully developed channel flow with the elliptic-blending k-ε model resolved to the wall: skin friction against Dean's correlation and the log-law intercept at Re_tau 395 and 590"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "column-395"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "ebke"
+filter = "channel_at_re_tau_395"
+
+[[harness.run]]
+grid = "column-590"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "ebke"
+filter = "channel_at_re_tau_590"

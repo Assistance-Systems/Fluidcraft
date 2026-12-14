@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# The reference is the exact sound field of each source through time, computed by
+# fluidcraft_acoustics::analytic (acoustics/src/analytic.rs) at every receiver; the test compares
+# whole signals, not single numbers. One closed-form value as a check of the set-up:
+monopole,p_amplitude_at_10m_pa,0.1,,,"exact: p' = rho0 q'(t - r/c0) / (4 pi r) with q0 = 4 pi / (rho0 omega) gives an amplitude of 1/r Pa (field of a point volume source in still fluid)"

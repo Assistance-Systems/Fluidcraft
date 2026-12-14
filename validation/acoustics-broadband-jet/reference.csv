@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# No values yet: the measured spectra (Brown & Bridges 2006, NASA/TM-2006-214234, Fig. 17 for
+# ARN2 at set point 3 and Fig. 18 at set point 7, microphones at 90 and 150 deg, 100 in.) are
+# still to be digitised and integrated to overall levels and a sound power (README).
+# The velocity scaling below is exact for a jet whose turbulence is self-similar (Lighthill's
+# eighth-power law; Proudman's formula integrated over a jet gives the same U^8):
+sp3_to_sp7,acoustic_power_increase_dB_U8,20.42,,,"exact: 80 log10(0.9/0.5) for the same nozzle and cold jets (Lighthill 1952, Proc. R. Soc. Lond. A 211, 564-587)"

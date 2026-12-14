@@ -1,0 +1,31 @@
+# VAL-14 (reference part): hydrostatics of a box barge. Run: cargo test -p fluidcraft-motion --test val14
+# The CFD static-floating case (VOF + 6-DOF settling to the same draft/trim/heel) is added when
+# the VOF solver (S2b) and the coupling are joined; it compares against these values.
+id = "val-14-floating"
+title = "Mass check and floating equilibrium: box barge draft, GM, GZ, trim, self-righting"
+work_packages = ["WP-VAL-14", "WP-MOT-01"]
+status = "partial"   # hydrostatic reference done; CFD settling case pending
+
+[hull]
+box_min = [-4.0, -1.0, 0.0]   # m, L × B × D = 8 × 2 × 2
+box_max = [4.0, 1.0, 2.0]
+
+[body]
+mass = 8000.0       # kg
+cg = [0.0, 0.0, 0.6]
+water_density = 1025.0
+
+# How `cargo xtask validate` runs this case (added by S7; the rest of this file is the case data).
+[harness]
+solver = "motion"
+status = "partial"
+work_package = "VAL-14"
+tests = "Hydrostatics of a box barge: draft, GM, GZ, trim, self-righting (CFD settling case pending)"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "box"
+tier = "quick"
+package = "fluidcraft-motion"
+test = "val14"

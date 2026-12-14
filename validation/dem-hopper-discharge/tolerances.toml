@@ -1,0 +1,11 @@
+# The quick run asserts its own checks (cargo-test runner; the harness reads no [[check]] here):
+# all 120 spheres are injected; the spheres that leave, leave through the orifice only; more than
+# 95 of the 120 leave within 0.4 s (those left lie in the dead zones on the floor beside the
+# orifice: 105 left when the test was written); none are lost by the tracking or pass through a
+# wall; and spheres leave in every tenth of a second until more than 100 have gone (the flow
+# does not jam: the orifice is 8 sphere diameters wide, and jams need a few diameters).
+#
+# The full run (particles/tests/dem_silo.rs) asserts that each rate and the fitted C and k are
+# inside the literature's band, 0.55 < C < 0.65 and 1 < k < 2. The target set before the run,
+# each rate within 10 % of C = 0.58, k = 1.4, is met by one orifice of four (-19, -14, -12 and
+# -7 %), so the case is "partial".

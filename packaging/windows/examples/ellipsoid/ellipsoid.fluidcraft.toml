@@ -1,0 +1,12 @@
+fluidcraft_case = 1
+
+[tunnel]
+stl = "ellipsoid_mm.stl"
+scale = 0.001
+speed = 20.0
+nu = 1.5e-5
+rho = 1.2
+cells = 48
+flow_throughs = 3.0
+out = "results"
+collision = "cumulant"

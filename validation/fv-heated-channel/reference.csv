@@ -1,0 +1,12 @@
+case,metric,value,lo,hi,source
+# Correlations, not tabulated data: the test evaluates them at each Reynolds number.
+# Gnielinski (1976), Int. Chem. Eng. 16, 359: Nu = (f/8)(Re − 1000) Pr / (1 + 12.7 (f/8)^0.5 (Pr^(2/3) − 1)), 3000 < Re < 5e6, about ±10 %.
+# Dittus & Boelter (1930) as given by McAdams: Nu = 0.023 Re^0.8 Pr^0.4 (fluid heated), about ±15–25 %.
+# Dean (1978), J. Fluids Eng. 100, 215: plane channel C_f = 0.073 Re_m^-0.25, Re_m = U_b 2h / ν; f = 4 C_f.
+# Petukhov (1970): pipe f = (0.790 ln Re − 1.64)^-2, for comparison.
+re2e4,nu_dittus_boelter,55.34,,,"Dittus & Boelter, Re 2e4, Pr 0.71"
+re1e5,nu_dittus_boelter,200.6,,,"Dittus & Boelter, Re 1e5, Pr 0.71"
+re5e5,nu_dittus_boelter,726.8,,,"Dittus & Boelter, Re 5e5, Pr 0.71"
+re2e4,f_dean,0.02920,,,"Dean (1978), Re_m 1e4"
+re1e5,f_dean,0.01953,,,"Dean (1978), Re_m 5e4"
+re5e5,f_dean,0.01306,,,"Dean (1978), Re_m 2.5e5"

@@ -1,0 +1,10 @@
+# The cargo-test runner: fv/tests/vof_heat.rs asserts these itself
+# (conduction_across_a_layer_of_water_under_air_is_the_series_resistance, 20 cells, 60 steps of
+# 20 s, the surface on a face and inside a cell):
+#   heat flux through the floor and through the lid:  within 1e-5 of the series resistance of
+#     the layers the run holds (what the 60-step transient leaves);
+#   temperature of every cell that one fluid fills:    within 1e-4 K of the exact profile;
+#   the fluids at rest:                                 velocities below 1e-9 m/s.
+# No [[check]] entries: the test is the check. The arrangement is exact for the discrete
+# solution (linear profiles, harmonic face conductivity), so the tolerances are those of the
+# time stepping to the steady state, not of the mesh.

@@ -1,0 +1,38 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "film-sea-spray-icing-vessel"
+title = "Sea spray icing of a vessel: Kulyakhtin and Tsarau (2014), Zakrzewski (1987)"
+
+# Spray thrown up where waves meet a ship's bow lands on its deck and superstructure in freezing
+# air and builds saline ice: the salt lowers the freezing point and part of the brine is trapped
+# in the ice (Makkonen 1987). Zakrzewski (1987) gave the spray a medium-sized fishing vessel
+# makes against wind and wave conditions; Kulyakhtin & Tsarau (2014) computed the icing of a
+# vessel with a time-dependent model on a CFD flow. Not run yet: their results are to be
+# digitised.
+[experiment]
+geometry = "the vessel of the papers (hull, deck, superstructure), above the waterline"
+conditions = "the papers' wind speed, air and sea temperatures, salinity, wave heights and spray events (taken from the papers when the case is set up; none are assumed here)"
+compare = "the ice thickness and mass on the deck and the front of the superstructure against time; where the ice grows"
+
+[planned]
+mesh = "the vessel's upper hull and superstructure in an air domain, wind from ahead, cells refined towards the walls"
+physics = "air, RANS, energy on; spray as injectors of sea-water droplets at the bow with Zakrzewski's (1987) flux and droplet sizes, in time with the spray events; the deck and superstructure film walls with Film icing on, salinity 35 g/kg"
+measure = "the run notes' ice per wall, Ice thickness on the deck and superstructure, the brine's freezing point and the freezing fraction"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS-FILM-ICE Heat, evaporation and icing of liquid films"
+tests = "Sea spray icing: salt water freezing at the brine's freezing point (UNESCO 1983), brine trapped in the ice with (1 - k) L_f set free (Makkonen 1987), the salt kept; quick run: sea water on a cold plate (the vessel's icing is not compared yet)"
+doc = ""
+runner = "cargo-test"
+
+# The quick run (fv/tests/film_heat.rs): sea water of 35 g/kg landing on a closed plate in air
+# at -10 C: the brine left grows saltier and freezes below the sea water's freezing point
+# (-1.92 C), ice forms, the salt that came is in the brine and the ice to 1e-12, the heat budget
+# to 1e-11.
+[[harness.run]]
+grid = "plate-2-faces"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "film_heat"
+filter = "sea_spray_freezes_below_fresh_water_and_keeps_its_salt"

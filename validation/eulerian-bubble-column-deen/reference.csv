@@ -1,0 +1,9 @@
+case,metric,value,lo,hi,source
+# Deen, N. G., Solberg, T. & Hjertager, B. H. (2001), Large eddy simulation of the gas-liquid flow
+# in a square cross-sectioned bubble column, Chem. Eng. Sci. 56, 6341-6349.
+# Still to be digitised: the measured time-averaged vertical liquid and gas velocities and the rms
+# liquid velocity fluctuations across the column's mid-plane at the measuring heights, each row
+# with the paper's figure number and the digitising tool in the source column. No numbers are
+# entered until they are taken from the paper itself.
+# Not run against the experiment yet (README.md). The quick run is a smoke test that asserts
+# itself (`cargo test -p fluidcraft-fv --test eulerian a_bubble_column_holds_up_what_the_slip_says`).

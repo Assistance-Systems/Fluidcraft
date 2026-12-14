@@ -1,0 +1,1101 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Eulerian multiphase, the two-fluid model ("Eulerian Multiphase" in STAR-CCM+, "Eulerian" in
+//! Fluent): a continuous phase c (the physics' fluid) and a dispersed phase d (bubbles, drops or
+//! particles of one diameter), each with its own volume fraction α_k and velocity u_k, sharing
+//! one pressure. The case contract and the formulas are in [`fluidcraft_case::eulerian`];
+//! [`case`] builds this solver from a case.
+//!
+//! The equations (constant densities; Ishii & Hibiki 2011, *Thermo-Fluid Dynamics of Two-Phase
+//! Flow*, ch. 9; Drew & Passman 1999, *Theory of Multicomponent Fluids*):
+//!
+//! ```text
+//! ∂α_k/∂t + ∇·(α_k u_k) = 0,  α_c + α_d = 1
+//! α_k ρ_k (∂u_k/∂t + u_k·∇u_k) = −α_k ∇p + ∇·(α_k μ_eff,k ∇u_k) + α_k ρ_k g + M_k,  M_c = −M_d
+//! ```
+//!
+//! How they are solved, each time step:
+//!
+//! 1. **Volume fractions**, explicitly and conservatively with the face fluxes of the last step,
+//!    sub-cycled to a Courant number below one. The dispersed phase's flux through a face is
+//!    split into the mixture's (divergence-free) volume flux Φ = α_c φ_c + α_d φ_d and the drift
+//!    of the phases against each other, α_d φ_d = α_d Φ + α_d α_c φ_r with φ_r = φ_d − φ_c: the
+//!    first is taken upwind, the second with the monotone flux α_donor (1 − α_receiver) φ_r of the
+//!    nonlinear drift flux α(1 − α) (LeVeque 2002, *Finite Volume Methods for Hyperbolic
+//!    Problems*, Cambridge, §12.12 and §15.2), and the drift stops at the packing limit. Both
+//!    keep 0 ≤ α_d ≤ 1 under the Courant condition; α_c = 1 − α_d, and each phase's volume
+//!    changes only by what its boundary fluxes carry, to round-off. In a uniform region the flux
+//!    is exactly α_d u_d, so a uniform swarm moves at the slip of the momentum equations.
+//! 2. **Momentum** of each phase per unit mass (each equation divided by α_k ρ_k, with α_k not
+//!    below [`ALPHA_MIN`]: a phase that is absent still has a velocity, the one drag gives it),
+//!    convection in non-conservative form with the phase fluxes that moved the volume fractions
+//!    (upwind), the viscous term ∇·(α_k ν_eff ∇u_k), implicit time.
+//! 3. **Drag** couples the phases implicitly by the partial elimination algorithm (Spalding
+//!    1980, *Numerical computation of multi-phase fluid flow and heat transfer*, in Recent
+//!    Advances in Numerical Methods in Fluids 1, Pineridge; Vasquez & Ivanov 2000, *A phase
+//!    coupled method for solving multiphase problems on unstructured meshes*, ASME FEDSM2000-11159):
+//!    in each cell the 2×2 system of the two velocities with drag and the virtual-mass
+//!    acceleration is solved for each velocity in terms of the pressure gradient,
+//!    u_k = H_k/A_k − D_k ∇p + R_k f_b, so that drag as large as that of tiny particles stays
+//!    stable at any time step.
+//! 4. **Pressure**: the sum of the phases' continuity equations, Σ_k ∇·(α_k u_k) = 0, with
+//!    those velocities gives a Poisson equation for p (the volume-fraction-weighted pressure
+//!    equation), solved a few times per step (PISO-like correctors), with Rhie–Chow face fluxes
+//!    and the buoyancy of the dispersed phase as a face force (it balances the pressure without
+//!    spurious currents in a still column).
+//!
+//! The pressure solved for is p − ρ_c g·(x − x_top): the continuous phase's hydrostatic
+//! pressure from the top of the domain is taken out, so the continuous phase feels no gravity
+//! and the dispersed phase the buoyancy (1 − ρ_c/ρ_d) g per unit mass.
+//!
+//! Interphase forces (all from [`fluidcraft_case::eulerian::Pair`]): drag (implicit),
+//! virtual mass (its time derivatives implicit in the 2×2 system, the convective ones explicit),
+//! lift and wall lubrication (explicit forces), turbulent dispersion as the drift it causes
+//! where drag balances it: Burns et al.'s (2004) force −K (ν_t/σ)(∇α_d/α_d − ∇α_c/α_c) over the
+//! drag gives the dispersed flux −(ν_t/σ) ∇α_d/α_c, a diffusion of the volume fraction (and
+//! Lopez de Bertodano's −C ρ_c k ∇α_d over K/α_d another), added to the volume-fraction
+//! transport. Turbulence: the continuous phase's RANS model of the physics on its velocity with
+//! the mixture flux (exact in the dilute limit; the equations are not weighted by α_c), plus
+//! Sato's bubble-induced eddy viscosity; the dispersed phase takes the continuous phase's eddy
+//! viscosity or none.
+//!
+//! Written from the papers and books cited, not from any CFD code.
+
+pub mod case;
+
+use crate::field::{Bc, ScalarField};
+use crate::matrix::LduMatrix;
+use crate::ops::TimeScheme;
+use crate::solve::{self, Controls};
+use crate::turbulence::Turbulence;
+use crate::{grad, FvMesh, PatchKind, V3};
+use fluidcraft_case::eulerian::{Pair, TurbulentDispersion, WallLubrication};
+use fluidcraft_mesh::geom::{cross, dot, norm, scale, sub};
+
+/// The smallest volume fraction a phase's momentum equation is divided by: where a phase is
+/// absent its velocity is still defined (the drag and its neighbours set it).
+pub const ALPHA_MIN: f64 = 1e-6;
+/// Turbulent dispersion's 1/α_c is taken at α_c no lower than this (dense pockets of the
+/// dispersed phase).
+const TD_ALPHA_C_FLOOR: f64 = 0.2;
+/// Courant number of the volume-fraction sub-steps.
+const SUBSTEP_COURANT: f64 = 0.45;
+/// At most this many volume-fraction sub-steps per time step.
+const MAX_SUBSTEPS: usize = 1000;
+
+/// What a mesh patch does with the two phases.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PatchBc {
+    /// A no-slip wall for the continuous phase; the dispersed phase slides along it unless
+    /// [`Settings::dispersed_no_slip`]. Nothing goes through.
+    Wall,
+    /// A slip wall or symmetry plane: no flow through it, no shear, for both phases.
+    Slip,
+    /// An inlet: the velocity of each phase and the dispersed phase's volume fraction coming in.
+    Inlet { uc: V3, ud: V3, alpha: f64 },
+    /// A pressure outlet holding the pressure (less the continuous phase's hydrostatic
+    /// pressure, as the solver's pressure) at `pressure` Pa; what flows back in carries dispersed
+    /// volume fraction `alpha`.
+    Outlet { pressure: f64, alpha: f64 },
+    /// Degassing: the dispersed phase leaves with its own velocity, the continuous phase sees a
+    /// slip wall (the liquid's surface at the top of a bubble column). Without a pressure
+    /// boundary the continuous phase crosses it as the column swells or settles (the level of
+    /// the liquid's surface would move), spread over the surface by its own volume fraction.
+    Degassing,
+    /// Front and back of a 2-D mesh.
+    Empty,
+}
+
+/// What the solver needs besides the mesh and the boundaries.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// The phases and their interaction ([`Pair`]).
+    pub pair: Pair,
+    /// Gravity, m/s².
+    pub gravity: V3,
+    /// Sato's coefficient of bubble-induced turbulence, C_μb in ν_BIT = C_μb α_d d |u_r| (0: none).
+    pub bit: f64,
+    /// The dispersed phase takes the continuous phase's eddy viscosity.
+    pub dispersed_turbulent: bool,
+    /// The dispersed phase sticks to no-slip walls (else it slides along them).
+    pub dispersed_no_slip: bool,
+    /// Pressure corrections per time step.
+    pub correctors: usize,
+    /// Courant number of the automatic time step ([`TwoFluid::max_dt`]).
+    pub courant: f64,
+}
+
+impl Settings {
+    pub fn new(pair: Pair, gravity: V3) -> Settings {
+        Settings { pair, gravity, bit: 0.0, dispersed_turbulent: true, dispersed_no_slip: false, correctors: 3, courant: 0.5 }
+    }
+}
+
+/// Volumes of each phase that entered and left the domain since the start, m³ (times the
+/// phase's density: its mass).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Ledger {
+    /// Volumes of each phase in the domain at the start.
+    pub dispersed0: f64,
+    pub continuous0: f64,
+    pub dispersed_in: f64,
+    pub dispersed_out: f64,
+    pub continuous_in: f64,
+    pub continuous_out: f64,
+    /// Of the continuous phase's: what crossed degassing boundaries as the column swelled or
+    /// settled (in and out).
+    pub level_in: f64,
+    pub level_out: f64,
+    /// Dispersed volume added (positive) or removed by keeping the volume fraction between 0 and
+    /// 1 where round-off took it past (normally zero).
+    pub clipped: f64,
+}
+
+/// What one time step did.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StepStats {
+    /// Largest Courant number of either phase's velocity.
+    pub courant: f64,
+    /// Volume-fraction sub-steps.
+    pub substeps: usize,
+    /// The pressure equation's residual before and after the last correction, and its
+    /// iterations.
+    pub pressure_initial: f64,
+    pub pressure_final: f64,
+    pub pressure_iterations: usize,
+    /// Smallest and largest dispersed volume fraction.
+    pub alpha_min: f64,
+    pub alpha_max: f64,
+    /// Largest |∇·Φ| Δt / V of the mixture's volume flux after the last correction.
+    pub continuity: f64,
+}
+
+/// The two-fluid solver on one mesh.
+pub struct TwoFluid {
+    pub m: FvMesh,
+    pub settings: Settings,
+    /// What each patch does (one per patch, in patch order).
+    pub bcs: Vec<PatchBc>,
+    /// Dispersed-phase volume fraction α_d of each cell (α_c = 1 − α_d).
+    pub alpha: Vec<f64>,
+    /// Velocity of the continuous phase.
+    pub uc: [ScalarField; 3],
+    /// Velocity of the dispersed phase.
+    pub ud: [ScalarField; 3],
+    /// The pressure less the continuous phase's hydrostatic pressure, p − ρ_c g·(x − x_top), Pa.
+    pub p: ScalarField,
+    /// Volume fluxes of each phase's velocity through the faces, u_k·S, m³/s.
+    pub phi_c: Vec<f64>,
+    pub phi_d: Vec<f64>,
+    /// The mixture's volume flux α_c φ_c + α_d φ_d of the last pressure correction (divergence
+    /// free), m³/s.
+    pub flux: Vec<f64>,
+    /// The phase volume fluxes α_k u_k·S that moved the volume fractions in the last time step,
+    /// m³/s.
+    pub gc: Vec<f64>,
+    pub gd: Vec<f64>,
+    /// Continuous-phase volume flux of each degassing face as the column swells or settles,
+    /// m³/s (by boundary face, `f − n_internal`; zero elsewhere).
+    level: Vec<f64>,
+    pub time: f64,
+    /// The continuous phase's turbulence model, if the flow is turbulent.
+    pub turbulence: Option<Turbulence>,
+    /// Bubble-induced eddy viscosity of each cell, m²/s.
+    pub nu_bit: Vec<f64>,
+    /// Drag force per unit volume on the dispersed phase, K (u_c − u_d), N/m³, of the last
+    /// correction.
+    pub drag: Vec<V3>,
+    /// Distance to the nearest no-slip wall and the unit vector away from it, for wall
+    /// lubrication.
+    wall_y: Vec<f64>,
+    wall_n: Vec<V3>,
+    /// A boundary holds the pressure (else one cell does).
+    fixed_pressure: bool,
+    /// Height of the top of the domain along −g, m.
+    top: f64,
+    /// A speed the flow will reach (the terminal slip, the inlets'), for the first time step.
+    speed_hint: f64,
+    /// The smallest distance between neighbouring cell centres, m.
+    h_min: f64,
+    pub ledger: Ledger,
+    pub last: StepStats,
+    /// The face fluxes come from a pressure solve (else the first step makes them so before it
+    /// moves the volume fractions).
+    pub(crate) projected: bool,
+}
+
+/// Unit vector against gravity (+z without gravity).
+pub fn up_of(g: V3) -> V3 {
+    let n = norm(g);
+    if n > 0.0 {
+        scale(g, -1.0 / n)
+    } else {
+        [0.0, 0.0, 1.0]
+    }
+}
+
+impl TwoFluid {
+    /// The solver on mesh `m` with `bcs` (patch name and condition, every non-empty patch),
+    /// `alpha` the dispersed fraction of each cell at the start, `uc` the continuous phase's
+    /// velocity of each cell at the start (the dispersed phase starts with it), and the
+    /// continuous phase's `turbulence` model, built on the same mesh.
+    pub fn new(m: FvMesh, bcs: &[(String, PatchBc)], settings: Settings, alpha: Vec<f64>, uc: &dyn Fn(V3) -> V3, turbulence: Option<Turbulence>) -> Result<TwoFluid, String> {
+        let n = m.n_cells();
+        let nf = m.mesh.n_faces();
+        let ni = m.n_internal();
+        if alpha.len() != n {
+            return Err("one starting volume fraction per cell".into());
+        }
+        let mut pbcs = Vec::with_capacity(m.mesh.patches().len());
+        for p in m.mesh.patches() {
+            if p.kind == PatchKind::Empty {
+                pbcs.push(PatchBc::Empty);
+                continue;
+            }
+            let bc = bcs.iter().find(|(name, _)| *name == p.name).map(|(_, b)| b.clone()).ok_or_else(|| format!("no boundary condition for patch {}", p.name))?;
+            if bc == PatchBc::Empty {
+                return Err(format!("patch {} is not of kind empty", p.name));
+            }
+            pbcs.push(bc);
+        }
+        let field = |name: &str| ScalarField::uniform(&m, name, 0.0, Bc::ZeroGradient);
+        let mut fc = [field("Ux"), field("Uy"), field("Uz")];
+        let mut fd = [field("Udx"), field("Udy"), field("Udz")];
+        let mut p = ScalarField::uniform(&m, "p", 0.0, Bc::Fixed);
+        let cc = m.mesh.cell_centres().to_vec();
+        for (c, x) in cc.iter().enumerate() {
+            let v = uc(*x);
+            for i in 0..3 {
+                fc[i].cells[c] = v[i];
+                fd[i].cells[c] = v[i];
+            }
+        }
+        let mut fixed_pressure = false;
+        for (k, (patch, bc)) in m.mesh.patches().iter().zip(&pbcs).enumerate() {
+            let set = |u: &mut [ScalarField; 3], v: V3, fixed: bool| {
+                for (i, c) in u.iter_mut().enumerate() {
+                    c.bcs[k] = if fixed { Bc::Fixed } else { Bc::ZeroGradient };
+                    if fixed {
+                        for f in patch.faces() {
+                            c.boundary[f - ni] = v[i];
+                        }
+                    }
+                }
+            };
+            match bc {
+                PatchBc::Empty => {}
+                PatchBc::Wall => {
+                    set(&mut fc, [0.0; 3], true);
+                    set(&mut fd, [0.0; 3], settings.dispersed_no_slip);
+                }
+                PatchBc::Slip | PatchBc::Degassing => {
+                    set(&mut fc, [0.0; 3], false);
+                    set(&mut fd, [0.0; 3], false);
+                }
+                PatchBc::Inlet { uc, ud, alpha } => {
+                    if !(0.0..=1.0).contains(alpha) {
+                        return Err(format!("patch {}: the volume fraction coming in must be between 0 and 1", patch.name));
+                    }
+                    set(&mut fc, *uc, true);
+                    set(&mut fd, *ud, true);
+                }
+                PatchBc::Outlet { pressure, .. } => {
+                    set(&mut fc, [0.0; 3], false);
+                    set(&mut fd, [0.0; 3], false);
+                    for f in patch.faces() {
+                        p.boundary[f - ni] = *pressure;
+                    }
+                    fixed_pressure = true;
+                }
+            }
+        }
+        for u in fc.iter_mut().chain(fd.iter_mut()) {
+            u.update_boundary(&m, None);
+        }
+        // the walls the continuous phase sticks to, for wall lubrication
+        let walls: Vec<usize> = (0..pbcs.len()).filter(|&k| pbcs[k] == PatchBc::Wall).collect();
+        let (wall_y, wall_n) = if walls.is_empty() {
+            (vec![f64::INFINITY; n], vec![[0.0; 3]; n])
+        } else {
+            let y = crate::turbulence::wall_distance(&m, &walls);
+            let mut yf = ScalarField::uniform(&m, "wall distance", 0.0, Bc::ZeroGradient);
+            for &k in &walls {
+                yf.bcs[k] = Bc::Fixed;
+            }
+            yf.cells.clone_from(&y);
+            yf.update_boundary(&m, None);
+            let g = grad::least_squares(&m, &yf);
+            let nrm = g.iter().map(|v| if norm(*v) > 0.0 { scale(*v, 1.0 / norm(*v)) } else { [0.0; 3] }).collect();
+            (y, nrm)
+        };
+        let up = up_of(settings.gravity);
+        let top = m.mesh.points().iter().map(|x| dot(*x, up)).fold(f64::NEG_INFINITY, f64::max);
+        let sf = m.mesh.face_areas();
+        let h_min = (0..ni).map(|f| dot(m.delta[f], sf[f]).abs() / norm(sf[f]).max(1e-300)).fold(f64::INFINITY, f64::min);
+        let inlet_speed = pbcs
+            .iter()
+            .map(|b| match b {
+                PatchBc::Inlet { uc, ud, .. } => norm(*uc).max(norm(*ud)),
+                _ => 0.0,
+            })
+            .fold(0.0, f64::max);
+        let start_speed = (0..n).map(|c| norm([fc[0].cells[c], fc[1].cells[c], fc[2].cells[c]])).fold(0.0, f64::max);
+        let speed_hint = settings.pair.terminal().max(inlet_speed).max(start_speed).max(1e-3);
+        let vol = m.mesh.cell_volumes();
+        let dispersed0: f64 = alpha.iter().zip(vol).map(|(a, v)| a * v).sum();
+        let continuous0: f64 = alpha.iter().zip(vol).map(|(a, v)| (1.0 - a) * v).sum();
+        let mut s = TwoFluid {
+            settings,
+            bcs: pbcs,
+            alpha,
+            uc: fc,
+            ud: fd,
+            p,
+            phi_c: vec![0.0; nf],
+            phi_d: vec![0.0; nf],
+            flux: vec![0.0; nf],
+            gc: vec![0.0; nf],
+            gd: vec![0.0; nf],
+            level: vec![0.0; nf - ni],
+            time: 0.0,
+            turbulence,
+            nu_bit: vec![0.0; n],
+            drag: vec![[0.0; 3]; n],
+            wall_y,
+            wall_n,
+            fixed_pressure,
+            top,
+            speed_hint,
+            h_min,
+            ledger: Ledger { dispersed0, continuous0, ..Default::default() },
+            last: StepStats::default(),
+            projected: false,
+            m,
+        };
+        s.start_fluxes();
+        s.last.alpha_min = s.alpha.iter().copied().fold(f64::INFINITY, f64::min);
+        s.last.alpha_max = s.alpha.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        Ok(s)
+    }
+
+    /// The face fluxes of the starting velocities (interpolated; the boundaries' own).
+    fn start_fluxes(&mut self) {
+        let (m, ni) = (&self.m, self.m.n_internal());
+        let (own, nb, sf) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.face_areas());
+        for f in 0..m.mesh.n_faces() {
+            let face = |u: &[ScalarField; 3]| -> V3 {
+                if f < ni {
+                    let w = m.weight[f];
+                    [0, 1, 2].map(|i| w * u[i].cells[own[f]] + (1.0 - w) * u[i].cells[nb[f]])
+                } else {
+                    [0, 1, 2].map(|i| u[i].boundary[f - ni])
+                }
+            };
+            let (vc, vd) = (dot(face(&self.uc), sf[f]), dot(face(&self.ud), sf[f]));
+            let (pc, pd) = if f < ni {
+                (vc, vd)
+            } else {
+                match &self.bcs[m.face_patch[f - ni]] {
+                    PatchBc::Inlet { .. } | PatchBc::Outlet { .. } => (vc, vd),
+                    _ => (0.0, 0.0),
+                }
+            };
+            self.phi_c[f] = pc;
+            self.phi_d[f] = pd;
+            let a = self.face_alpha(f);
+            self.flux[f] = (1.0 - a) * pc + a * pd;
+        }
+    }
+
+    /// The dispersed volume fraction on face `f` the pressure equation weights the phases with:
+    /// linear between the cells, an inlet's own, upwind at outlets, the cell's at walls.
+    fn face_alpha(&self, f: usize) -> f64 {
+        let m = &self.m;
+        let ni = m.n_internal();
+        let own = m.mesh.owner();
+        if f < ni {
+            let w = m.weight[f];
+            return w * self.alpha[own[f]] + (1.0 - w) * self.alpha[m.mesh.neighbour()[f]];
+        }
+        match &self.bcs[m.face_patch[f - ni]] {
+            PatchBc::Inlet { alpha, .. } => *alpha,
+            PatchBc::Outlet { alpha, .. } if self.flux[f] < 0.0 => *alpha,
+            _ => self.alpha[own[f]],
+        }
+    }
+
+    /// The dispersed phase's packing limit (1: none) and the width of the ramp below it over
+    /// which its drift stops.
+    fn packing(&self) -> (f64, f64) {
+        let pk = self.settings.pair.packing.clamp(0.0, 1.0);
+        (pk, fluidcraft_case::eulerian::PACKING_RAMP.min(0.5 * pk).max(1e-6))
+    }
+
+    /// The drift flux's limiter at the receiving cell's fraction `a`: 1, falling to 0 over the
+    /// last ramp below the packing limit.
+    fn stop(&self, a: f64) -> f64 {
+        let (pk, ramp) = self.packing();
+        if pk >= 1.0 {
+            1.0
+        } else {
+            ((pk - a) / ramp).clamp(0.0, 1.0)
+        }
+    }
+
+    /// The monotone drift flux α_D (1 − α_R) s(α_R) φ_r of a face whose relative flux is
+    /// `phi_r` (out of the owner when positive) between the owner's fraction `ap` and the other
+    /// side's `an`.
+    fn drift(&self, ap: f64, an: f64, phi_r: f64) -> f64 {
+        if phi_r >= 0.0 {
+            ap * (1.0 - an) * self.stop(an) * phi_r
+        } else {
+            an * (1.0 - ap) * self.stop(ap) * phi_r
+        }
+    }
+
+    /// Face diffusivity of the volume fraction from turbulent dispersion, m²/s (the drift flux
+    /// is −D ∇α_d·S), from the cells' eddy viscosity `nut` and turbulent kinetic energy `k`.
+    fn dispersion_diffusivity(&self) -> Option<Vec<f64>> {
+        let t = self.turbulence.as_ref()?;
+        let pr = &self.settings.pair;
+        let m = &self.m;
+        let ni = m.n_internal();
+        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        let cell: Vec<f64> = match pr.dispersion {
+            TurbulentDispersion::None => return None,
+            // the drift of Burns et al.'s force against the drag: (ν_t/σ)/α_c
+            TurbulentDispersion::Burns { prandtl } => (0..m.n_cells()).map(|c| t.nut()[c] / prandtl / (1.0 - self.alpha[c]).max(TD_ALPHA_C_FLOOR)).collect(),
+            // Lopez de Bertodano's: C ρ_c k / (K/α_d)
+            TurbulentDispersion::LopezDeBertodano { coefficient } => {
+                let k = t.k()?;
+                (0..m.n_cells())
+                    .map(|c| {
+                        let ur = norm(sub(self.ud_at(c), self.uc_at(c)));
+                        coefficient * pr.rho_c * k[c] / pr.drag_per_fraction(self.alpha[c], ur).max(1e-300)
+                    })
+                    .collect()
+            }
+        };
+        Some((0..ni).map(|f| m.weight[f] * cell[own[f]] + (1.0 - m.weight[f]) * cell[nb[f]]).collect())
+    }
+
+    pub fn uc_at(&self, c: usize) -> V3 {
+        [self.uc[0].cells[c], self.uc[1].cells[c], self.uc[2].cells[c]]
+    }
+
+    pub fn ud_at(&self, c: usize) -> V3 {
+        [self.ud[0].cells[c], self.ud[1].cells[c], self.ud[2].cells[c]]
+    }
+
+    /// The pressure in each cell with the continuous phase's hydrostatic pressure put back,
+    /// p + ρ_c g·(x − x_top), Pa.
+    pub fn static_pressure(&self) -> Vec<f64> {
+        let g = self.settings.gravity;
+        let up = up_of(g);
+        let rho = self.settings.pair.rho_c;
+        let gn = norm(g);
+        self.m.mesh.cell_centres().iter().zip(&self.p.cells).map(|(x, p)| p + rho * gn * (self.top - dot(*x, up))).collect()
+    }
+
+    /// Volume of each phase in the domain, m³ (dispersed, continuous).
+    pub fn volumes(&self) -> (f64, f64) {
+        let vol = self.m.mesh.cell_volumes();
+        let d: f64 = self.alpha.iter().zip(vol).map(|(a, v)| a * v).sum();
+        let c: f64 = self.alpha.iter().zip(vol).map(|(a, v)| (1.0 - a) * v).sum();
+        (d, c)
+    }
+
+    /// The volume-averaged dispersed fraction (a bubble column's gas hold-up).
+    pub fn holdup(&self) -> f64 {
+        let (d, c) = self.volumes();
+        d / (d + c).max(1e-300)
+    }
+
+    /// How far each phase's volume is from what the start and the boundary fluxes say, m³
+    /// (dispersed, continuous): round-off.
+    pub fn imbalance(&self) -> (f64, f64) {
+        let (d, c) = self.volumes();
+        let l = &self.ledger;
+        let d_expect = l.dispersed0 + l.dispersed_in - l.dispersed_out + l.clipped;
+        let c_expect = l.continuous0 + l.continuous_in - l.continuous_out + l.level_in - l.level_out - l.clipped;
+        (d - d_expect, c - c_expect)
+    }
+
+    /// Largest Courant number of either phase's velocity at time step `dt`: ½ Σ_f |φ_k| Δt / V.
+    pub fn courant(&self, dt: f64) -> f64 {
+        let m = &self.m;
+        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        let ni = m.n_internal();
+        let n = m.n_cells();
+        let (mut sc, mut sd) = (vec![0.0; n], vec![0.0; n]);
+        for f in 0..m.mesh.n_faces() {
+            if f >= ni && self.bcs[m.face_patch[f - ni]] == PatchBc::Empty {
+                continue;
+            }
+            sc[own[f]] += self.phi_c[f].abs();
+            sd[own[f]] += self.phi_d[f].abs();
+            if f < ni {
+                sc[nb[f]] += self.phi_c[f].abs();
+                sd[nb[f]] += self.phi_d[f].abs();
+            }
+        }
+        let vol = m.mesh.cell_volumes();
+        (0..n).map(|c| 0.5 * sc[c].max(sd[c]) * dt / vol[c]).fold(0.0, f64::max)
+    }
+
+    /// The largest time step at the Courant number of the settings, from the flow, or before
+    /// it moves from the speed it will reach (terminal slip, inlets).
+    pub fn max_dt(&self) -> f64 {
+        let c = self.courant(1.0);
+        let hint = self.speed_hint / self.h_min.max(1e-300);
+        self.settings.courant / c.max(hint).max(1e-300)
+    }
+
+    /// One time step of `dt` s.
+    pub fn step(&mut self, dt: f64) -> Result<StepStats, String> {
+        if !(dt.is_finite() && dt > 0.0) {
+            return Err(format!("the time step must be above zero, not {dt}"));
+        }
+        let mut st = StepStats::default();
+        if !self.projected {
+            // the starting velocities' fluxes need not balance (an inlet into a still column):
+            // one correction makes them before the volume fractions move with them
+            let now_c: [Vec<f64>; 3] = [0, 1, 2].map(|i| self.uc[i].cells.clone());
+            let now_d: [Vec<f64>; 3] = [0, 1, 2].map(|i| self.ud[i].cells.clone());
+            self.correct(dt, &now_c, &now_d, &mut st)?;
+            self.projected = true;
+        }
+        st.substeps = self.transport(dt);
+        let old_c: [Vec<f64>; 3] = [0, 1, 2].map(|i| self.uc[i].cells.clone());
+        let old_d: [Vec<f64>; 3] = [0, 1, 2].map(|i| self.ud[i].cells.clone());
+        if let Some(t) = self.turbulence.as_mut() {
+            t.store_old();
+        }
+        for _ in 0..self.settings.correctors.max(1) {
+            self.correct(dt, &old_c, &old_d, &mut st)?;
+        }
+        self.update_turbulence(dt);
+        self.time += dt;
+        st.courant = self.courant(dt);
+        st.alpha_min = self.alpha.iter().copied().fold(f64::INFINITY, f64::min);
+        st.alpha_max = self.alpha.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let div = crate::ops::divergence(&self.m, &self.flux);
+        let vol = self.m.mesh.cell_volumes();
+        st.continuity = div.iter().zip(vol).map(|(d, v)| (d * dt / v).abs()).fold(0.0, f64::max);
+        if let Some(c) = (0..self.m.n_cells()).find(|&c| !(self.p.cells[c].is_finite() && self.uc_at(c).iter().chain(self.ud_at(c).iter()).all(|x| x.is_finite()))) {
+            return Err(format!("the Eulerian solution diverged in cell {c}"));
+        }
+        self.last = st;
+        Ok(st)
+    }
+
+    /// Move the volume fractions over `dt` with the face fluxes of the last step (explicit,
+    /// conservative, sub-cycled); returns the number of sub-steps.
+    fn transport(&mut self, dt: f64) -> usize {
+        let m = &self.m;
+        let n = m.n_cells();
+        let nf = m.mesh.n_faces();
+        let ni = m.n_internal();
+        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        let sf = m.mesh.face_areas();
+        let vol = m.mesh.cell_volumes().to_vec();
+        let diff = self.dispersion_diffusivity();
+        let coef: Vec<f64> = (0..ni).map(|f| dot(sf[f], sf[f]) / dot(m.delta[f], sf[f])).collect();
+        // the sub-steps: Σ over a cell's faces of how fast each flux changes with its fractions
+        let (pk, ramp) = self.packing();
+        let near_packing = pk < 1.0 && self.alpha.iter().any(|&a| a > pk - 2.0 * ramp);
+        let lip = if near_packing { 1.0 + 1.0 / ramp } else { 1.0 };
+        let mut rate = vec![0.0; n];
+        for f in 0..nf {
+            let phi_r = self.phi_d[f] - self.phi_c[f];
+            let mut r = self.flux[f].abs() + lip * phi_r.abs();
+            if f < ni {
+                if let Some(d) = &diff {
+                    r += 2.0 * d[f] * coef[f];
+                }
+            } else {
+                r = match &self.bcs[m.face_patch[f - ni]] {
+                    PatchBc::Outlet { .. } => r,
+                    PatchBc::Degassing => self.phi_d[f].max(0.0),
+                    _ => 0.0,
+                };
+            }
+            rate[own[f]] += r;
+            if f < ni {
+                rate[nb[f]] += r;
+            }
+        }
+        let worst = (0..n).map(|c| rate[c] * dt / vol[c]).fold(0.0, f64::max);
+        let steps = ((worst / SUBSTEP_COURANT).ceil() as usize).clamp(1, MAX_SUBSTEPS);
+        let h = dt / steps as f64;
+        let w = h / dt;
+        self.gc.iter_mut().for_each(|x| *x = 0.0);
+        self.gd.iter_mut().for_each(|x| *x = 0.0);
+        let mut g = vec![0.0; nf];
+        for _ in 0..steps {
+            for f in 0..nf {
+                let p = own[f];
+                if f < ni {
+                    let q = nb[f];
+                    let (ap, aq) = (self.alpha[p], self.alpha[q]);
+                    let up = if self.flux[f] >= 0.0 { ap } else { aq };
+                    let mut gf = up * self.flux[f] + self.drift(ap, aq, self.phi_d[f] - self.phi_c[f]);
+                    if let Some(d) = &diff {
+                        // the drift of turbulent dispersion: down the gradient, at most what
+                        // the donor cell has
+                        gf -= d[f] * coef[f] * (aq - ap);
+                    }
+                    g[f] = gf;
+                    continue;
+                }
+                let b = f - ni;
+                let ap = self.alpha[p];
+                let (gd, gc) = match &self.bcs[m.face_patch[b]] {
+                    PatchBc::Inlet { alpha, .. } => (alpha * self.phi_d[f], (1.0 - alpha) * self.phi_c[f]),
+                    PatchBc::Outlet { alpha, .. } => {
+                        let up = if self.flux[f] >= 0.0 { ap } else { *alpha };
+                        let gd = up * self.flux[f] + self.drift(ap, *alpha, self.phi_d[f] - self.phi_c[f]);
+                        (gd, self.flux[f] - gd)
+                    }
+                    // the dispersed phase leaves with what the cell has now; the continuous
+                    // phase makes up the face's volume flux of the pressure equation (the level
+                    // flux), so the column's volume stays consistent
+                    PatchBc::Degassing => {
+                        let gd = ap * self.phi_d[f].max(0.0);
+                        (gd, self.flux[f] - gd)
+                    }
+                    _ => (0.0, 0.0),
+                };
+                g[f] = gd;
+                self.gc[f] += w * gc;
+                let l = &mut self.ledger;
+                if gd >= 0.0 {
+                    l.dispersed_out += gd * h;
+                } else {
+                    l.dispersed_in -= gd * h;
+                }
+                if matches!(self.bcs[m.face_patch[b]], PatchBc::Degassing) {
+                    if gc >= 0.0 {
+                        l.level_out += gc * h;
+                    } else {
+                        l.level_in -= gc * h;
+                    }
+                } else if gc >= 0.0 {
+                    l.continuous_out += gc * h;
+                } else {
+                    l.continuous_in -= gc * h;
+                }
+            }
+            for (d, gf) in self.gd.iter_mut().zip(&g).take(nf) {
+                *d += w * gf;
+            }
+            let mut change = vec![0.0; n];
+            for f in 0..nf {
+                change[own[f]] -= g[f];
+                if f < ni {
+                    change[nb[f]] += g[f];
+                }
+            }
+            for c in 0..n {
+                let mut a = self.alpha[c] + h * change[c] / vol[c];
+                // round-off past the bounds, booked
+                if a < 0.0 {
+                    self.ledger.clipped -= a * vol[c];
+                    a = 0.0;
+                } else if a > 1.0 {
+                    self.ledger.clipped -= (a - 1.0) * vol[c];
+                    a = 1.0;
+                }
+                self.alpha[c] = a;
+            }
+        }
+        // the continuous phase's flux through the inside faces: the mixture's less the dispersed
+        for f in 0..ni {
+            self.gc[f] = self.flux[f] - self.gd[f];
+        }
+        steps
+    }
+
+    /// The face diffusivity α_k,f ν_eff,k,f of each phase's momentum (index by face).
+    fn viscous(&self, nu_c: &[f64], nu_d: &[f64]) -> (Vec<f64>, Vec<f64>) {
+        let m = &self.m;
+        let ni = m.n_internal();
+        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        let nf = m.mesh.n_faces();
+        let (mut gc, mut gd) = (vec![0.0; nf], vec![0.0; nf]);
+        let pr = &self.settings.pair;
+        for f in 0..nf {
+            let a = self.face_alpha(f);
+            if f < ni {
+                let w = m.weight[f];
+                let (p, q) = (own[f], nb[f]);
+                gc[f] = (1.0 - a) * (w * nu_c[p] + (1.0 - w) * nu_c[q]);
+                gd[f] = a * (w * nu_d[p] + (1.0 - w) * nu_d[q]);
+            } else {
+                let p = own[f];
+                let wall = self.bcs[m.face_patch[f - ni]] == PatchBc::Wall;
+                gc[f] = (1.0 - a)
+                    * match (&self.turbulence, wall) {
+                        (Some(t), true) => t.wall_nu(f - ni, pr.mu_c / pr.rho_c),
+                        _ => nu_c[p],
+                    };
+                gd[f] = a * nu_d[p];
+            }
+        }
+        (gc, gd)
+    }
+
+    /// One pressure correction: the momentum operators of both phases with the current
+    /// velocities, the partial elimination of drag, the pressure equation, and the corrected
+    /// fluxes and velocities.
+    fn correct(&mut self, dt: f64, old_c: &[Vec<f64>; 3], old_d: &[Vec<f64>; 3], st: &mut StepStats) -> Result<(), String> {
+        let m = &self.m;
+        let n = m.n_cells();
+        let nf = m.mesh.n_faces();
+        let ni = m.n_internal();
+        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        let sf = m.mesh.face_areas();
+        let vol = m.mesh.cell_volumes();
+        let pr = self.settings.pair;
+        let (rc, rd) = (pr.rho_c, pr.rho_d);
+        let g = self.settings.gravity;
+        // the dispersed phase's buoyancy per unit mass (the continuous phase's weight is in the
+        // pressure)
+        let fb = scale(g, 1.0 - rc / rd);
+        let ac: Vec<f64> = self.alpha.iter().map(|a| (1.0 - a).max(ALPHA_MIN)).collect();
+        let ad: Vec<f64> = self.alpha.iter().map(|a| a.max(ALPHA_MIN)).collect();
+        let guc: [Vec<V3>; 3] = [0, 1, 2].map(|i| grad::least_squares(m, &self.uc[i]));
+        let gud: [Vec<V3>; 3] = [0, 1, 2].map(|i| grad::least_squares(m, &self.ud[i]));
+        // the turbulence and bubble-induced eddy viscosities
+        let nut: Vec<f64> = self.turbulence.as_ref().map_or_else(|| vec![0.0; n], |t| t.nut().to_vec());
+        let (nu_c0, nu_d0) = (pr.mu_c / rc, pr.mu_d / rd);
+        let mut nu_c = vec![0.0; n];
+        let mut nu_d = vec![0.0; n];
+        // drag and virtual mass of each cell: B_k (1/s) and the virtual-mass factor c_v,k
+        let (mut bc, mut bd) = (vec![0.0; n], vec![0.0; n]);
+        let (mut cvc, mut cvd) = (vec![0.0; n], vec![0.0; n]);
+        // explicit forces per unit mass, m/s²
+        let (mut fc, mut fdx) = (vec![[0.0; 3]; n], vec![[0.0; 3]; n]);
+        for c in 0..n {
+            let (u_c, u_d) = (self.uc_at(c), self.ud_at(c));
+            let ur = sub(u_d, u_c);
+            let urm = norm(ur);
+            let a = self.alpha[c];
+            let kd = pr.drag_per_fraction(a, urm);
+            bd[c] = kd / rd;
+            bc[c] = kd * a / ac[c] / rc;
+            cvd[c] = pr.virtual_mass * rc / rd;
+            cvc[c] = pr.virtual_mass * a / ac[c];
+            self.drag[c] = scale(sub(u_c, u_d), kd * a);
+            self.nu_bit[c] = self.settings.bit * a * pr.diameter * urm;
+            nu_c[c] = nu_c0 + nut[c] + self.nu_bit[c];
+            nu_d[c] = nu_d0 + if self.settings.dispersed_turbulent { nut[c] } else { 0.0 };
+            let (mut f_c, mut f_d) = ([0.0; 3], [0.0; 3]);
+            // virtual mass: the convective parts of the other phase's acceleration
+            if pr.virtual_mass > 0.0 {
+                let conv = |u: V3, gr: &[Vec<V3>; 3]| [0, 1, 2].map(|i| dot(u, gr[i][c]));
+                f_d = add3(f_d, scale(conv(u_c, &guc), cvd[c]));
+                f_c = add3(f_c, scale(conv(u_d, &gud), cvc[c]));
+            }
+            // lift: −C_L α_d ρ_c (u_d − u_c) × (∇ × u_c)
+            let cl = pr.lift_coefficient(urm);
+            if cl != 0.0 {
+                let gu = |i: usize, j: usize| guc[i][c][j];
+                let w = [gu(2, 1) - gu(1, 2), gu(0, 2) - gu(2, 0), gu(1, 0) - gu(0, 1)];
+                let lift = cross(ur, w);
+                f_d = add3(f_d, scale(lift, -cl * rc / rd));
+                f_c = add3(f_c, scale(lift, cl * a / ac[c]));
+            }
+            // wall lubrication (Antal, Lahey & Flaherty 1991): away from no-slip walls
+            if let WallLubrication::Antal { c1, c2 } = pr.lubrication {
+                let y = self.wall_y[c];
+                let nw = self.wall_n[c];
+                let strength = (c1 + c2 * pr.diameter / y.max(1e-300)).max(0.0);
+                if strength > 0.0 && y.is_finite() {
+                    let par = sub(ur, scale(nw, dot(ur, nw)));
+                    let fw = scale(nw, dot(par, par) / pr.diameter * strength);
+                    f_d = add3(f_d, scale(fw, rc / rd));
+                    f_c = add3(f_c, scale(fw, -a / ac[c]));
+                }
+            }
+            fc[c] = f_c;
+            fdx[c] = f_d;
+        }
+        let (gam_c, gam_d) = self.viscous(&nu_c, &nu_d);
+        let coef: Vec<f64> = (0..nf).map(|f| dot(sf[f], sf[f]) / dot(m.delta[f], sf[f])).collect();
+        // the momentum operators: e (diagonal without the coupling), off-diagonals, and the
+        // boundary sources of each component
+        let opc = operator(self, &self.gc, &gam_c, &cvc, &ac, &self.uc, dt);
+        let opd = operator(self, &self.gd, &gam_d, &cvd, &ad, &self.ud, dt);
+        // H of each phase and component, then the partial elimination
+        let mut hbya_c = vec![[0.0; 3]; n];
+        let mut hbya_d = vec![[0.0; 3]; n];
+        let (mut dc, mut dd) = (vec![0.0; n], vec![0.0; n]);
+        let (mut rcf, mut rdf) = (vec![0.0; n], vec![0.0; n]);
+        let hc = [0, 1, 2].map(|i| opc.h(m, &self.uc[i].cells, i));
+        let hd = [0, 1, 2].map(|i| opd.h(m, &self.ud[i].cells, i));
+        for c in 0..n {
+            let v = vol[c];
+            let b_c = v * (bc[c] + cvc[c] / dt);
+            let b_d = v * (bd[c] + cvd[c] / dt);
+            let (e_c, e_d) = (opc.e[c], opd.e[c]);
+            let (a_c, a_d) = (e_c + b_c, e_d + b_d);
+            let det = b_c * e_d + e_c * b_d + e_c * e_d;
+            for i in 0..3 {
+                let h_c = hc[i][c] + v * ((1.0 + cvc[c]) * old_c[i][c] / dt - cvc[c] * old_d[i][c] / dt + fc[c][i]);
+                let h_d = hd[i][c] + v * ((1.0 + cvd[c]) * old_d[i][c] / dt - cvd[c] * old_c[i][c] / dt + fdx[c][i]);
+                hbya_c[c][i] = (a_d * h_c + b_c * h_d) / det;
+                hbya_d[c][i] = (a_c * h_d + b_d * h_c) / det;
+            }
+            dc[c] = v * (a_d / rc + b_c / rd) / det;
+            dd[c] = v * (a_c / rd + b_d / rc) / det;
+            rcf[c] = v * b_c / det;
+            rdf[c] = v * a_c / det;
+        }
+        // the predicted face fluxes and the pressure equation
+        let lerp = |w: f64, a: f64, b: f64| w * a + (1.0 - w) * b;
+        let mut star_c = vec![0.0; nf];
+        let mut star_d = vec![0.0; nf];
+        let mut df_c = vec![0.0; nf];
+        let mut df_d = vec![0.0; nf];
+        let alpha_f: Vec<f64> = (0..nf).map(|f| self.face_alpha(f)).collect();
+        let mut a = LduMatrix::zeros(m);
+        // the fixed fluxes of boundary faces that do not hold the pressure
+        let mut fixed_flux = vec![0.0; nf - ni];
+        // the dispersed phase's outflow through degassing faces, and the level flux to make the
+        // continuity equation solvable without a pressure boundary
+        let mut degas_out = 0.0;
+        let mut boundary_in = 0.0;
+        let mut level_weight = 0.0;
+        for f in ni..nf {
+            let b = f - ni;
+            let p = own[f];
+            match &self.bcs[m.face_patch[b]] {
+                PatchBc::Inlet { uc, ud, alpha } => {
+                    star_c[f] = dot(*uc, sf[f]);
+                    star_d[f] = dot(*ud, sf[f]);
+                    fixed_flux[b] = (1.0 - alpha) * star_c[f] + alpha * star_d[f];
+                    boundary_in += fixed_flux[b];
+                }
+                PatchBc::Degassing => {
+                    star_c[f] = 0.0;
+                    star_d[f] = dot(self.ud_at(p), sf[f]).max(0.0);
+                    degas_out += self.alpha[p] * star_d[f];
+                    level_weight += (1.0 - self.alpha[p]) * norm(sf[f]);
+                }
+                _ => {}
+            }
+        }
+        // spread the level flux over the degassing faces by the continuous phase's fraction
+        let has_degassing = self.bcs.contains(&PatchBc::Degassing);
+        let level_total = if !self.fixed_pressure && has_degassing { -(boundary_in + degas_out) } else { 0.0 };
+        let total_area: f64 = (ni..nf).filter(|&f| self.bcs[m.face_patch[f - ni]] == PatchBc::Degassing).map(|f| norm(sf[f])).sum();
+        for f in ni..nf {
+            let b = f - ni;
+            if self.bcs[m.face_patch[b]] == PatchBc::Degassing {
+                let p = own[f];
+                let share = if level_weight > 1e-12 * total_area { (1.0 - self.alpha[p]) * norm(sf[f]) / level_weight } else { norm(sf[f]) / total_area.max(1e-300) };
+                self.level[b] = level_total * share;
+                fixed_flux[b] = self.alpha[p] * star_d[f] + self.level[b];
+            }
+        }
+        for f in 0..nf {
+            let p = own[f];
+            let sb = dot(fb, sf[f]);
+            if f < ni {
+                let q = nb[f];
+                let w = m.weight[f];
+                let hc_f = [0, 1, 2].map(|i| lerp(w, hbya_c[p][i], hbya_c[q][i]));
+                let hd_f = [0, 1, 2].map(|i| lerp(w, hbya_d[p][i], hbya_d[q][i]));
+                star_c[f] = dot(hc_f, sf[f]) + lerp(w, rcf[p], rcf[q]) * sb;
+                star_d[f] = dot(hd_f, sf[f]) + lerp(w, rdf[p], rdf[q]) * sb;
+                df_c[f] = lerp(w, dc[p], dc[q]);
+                df_d[f] = lerp(w, dd[p], dd[q]);
+                let af = alpha_f[f];
+                let gamma = ((1.0 - af) * df_c[f] + af * df_d[f]) * coef[f];
+                let phi = (1.0 - af) * star_c[f] + af * star_d[f];
+                a.diag[p] += gamma;
+                a.diag[q] += gamma;
+                a.upper[f] -= gamma;
+                a.lower[f] -= gamma;
+                a.source[p] -= phi;
+                a.source[q] += phi;
+                continue;
+            }
+            let b = f - ni;
+            match &self.bcs[m.face_patch[b]] {
+                PatchBc::Outlet { pressure, .. } => {
+                    star_c[f] = dot(hbya_c[p], sf[f]) + rcf[p] * sb;
+                    star_d[f] = dot(hbya_d[p], sf[f]) + rdf[p] * sb;
+                    df_c[f] = dc[p];
+                    df_d[f] = dd[p];
+                    let af = alpha_f[f];
+                    let gamma = ((1.0 - af) * df_c[f] + af * df_d[f]) * coef[f];
+                    a.diag[p] += gamma;
+                    a.source[p] += gamma * pressure - ((1.0 - af) * star_c[f] + af * star_d[f]);
+                }
+                PatchBc::Empty => {}
+                _ => a.source[p] -= fixed_flux[b],
+            }
+        }
+        if !self.fixed_pressure {
+            // hold the pressure's level in cell 0 where it is
+            let d0 = a.diag[0];
+            a.diag[0] += d0;
+            a.source[0] += d0 * self.p.cells[0];
+        }
+        let info = solve::pcg(&a, m, &mut self.p.cells, &Controls { tolerance: 1e-12, rel_tol: 0.0, max_iter: 2000 });
+        st.pressure_initial = info.initial_residual;
+        st.pressure_final = info.final_residual;
+        st.pressure_iterations = info.iterations;
+        // corrected face fluxes
+        for f in 0..nf {
+            let p = own[f];
+            if f < ni {
+                let dp = (self.p.cells[nb[f]] - self.p.cells[p]) * coef[f];
+                self.phi_c[f] = star_c[f] - df_c[f] * dp;
+                self.phi_d[f] = star_d[f] - df_d[f] * dp;
+            } else {
+                let b = f - ni;
+                match &self.bcs[m.face_patch[b]] {
+                    PatchBc::Outlet { pressure, .. } => {
+                        let dp = (pressure - self.p.cells[p]) * coef[f];
+                        self.phi_c[f] = star_c[f] - df_c[f] * dp;
+                        self.phi_d[f] = star_d[f] - df_d[f] * dp;
+                    }
+                    PatchBc::Inlet { .. } => {
+                        self.phi_c[f] = star_c[f];
+                        self.phi_d[f] = star_d[f];
+                    }
+                    PatchBc::Degassing => {
+                        self.phi_c[f] = self.level[b] / (1.0 - self.alpha[p]).max(ALPHA_MIN);
+                        self.phi_d[f] = star_d[f];
+                    }
+                    _ => {
+                        self.phi_c[f] = 0.0;
+                        self.phi_d[f] = 0.0;
+                    }
+                }
+            }
+            let af = alpha_f[f];
+            self.flux[f] = if f >= ni && !matches!(self.bcs[m.face_patch[f - ni]], PatchBc::Outlet { .. }) {
+                fixed_flux.get(f - ni).copied().unwrap_or(0.0)
+            } else {
+                (1.0 - af) * self.phi_c[f] + af * self.phi_d[f]
+            };
+        }
+        // the pressure on boundary faces that do not hold it: what makes the face's flux the one
+        // it has, for the cell gradient
+        for f in ni..nf {
+            let b = f - ni;
+            let p = own[f];
+            match &self.bcs[m.face_patch[b]] {
+                PatchBc::Outlet { pressure, .. } => self.p.boundary[b] = *pressure,
+                PatchBc::Empty => self.p.boundary[b] = self.p.cells[p],
+                _ => {
+                    let af = alpha_f[f];
+                    let sb = dot(fb, sf[f]);
+                    let ext = (1.0 - af) * (dot(hbya_c[p], sf[f]) + rcf[p] * sb) + af * (dot(hbya_d[p], sf[f]) + rdf[p] * sb);
+                    let gamma = ((1.0 - af) * dc[p] + af * dd[p]) * coef[f];
+                    self.p.boundary[b] = self.p.cells[p] + if gamma > 0.0 { (ext - fixed_flux[b]) / gamma } else { 0.0 };
+                }
+            }
+        }
+        let gp = grad::least_squares(m, &self.p);
+        for c in 0..n {
+            for i in 0..3 {
+                self.uc[i].cells[c] = hbya_c[c][i] - dc[c] * gp[c][i] + rcf[c] * fb[i];
+                self.ud[i].cells[c] = hbya_d[c][i] - dd[c] * gp[c][i] + rdf[c] * fb[i];
+            }
+        }
+        for u in self.uc.iter_mut().chain(self.ud.iter_mut()) {
+            u.update_boundary(m, None);
+        }
+        Ok(())
+    }
+
+    /// The continuous phase's turbulence, once per time step, on its velocity with the mixture's
+    /// volume flux.
+    fn update_turbulence(&mut self, dt: f64) {
+        let nu = self.settings.pair.mu_c / self.settings.pair.rho_c;
+        if let Some(t) = self.turbulence.as_mut() {
+            t.update(&self.m, &self.flux, &self.uc, nu, Some((dt, TimeScheme::Euler)), (None, None));
+        }
+    }
+}
+
+fn add3(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+/// A phase's momentum operator per unit mass, every row divided by the phase's fraction: the
+/// diagonal without the interphase coupling, the off-diagonal coefficients and the boundary
+/// sources of each velocity component.
+struct Operator {
+    e: Vec<f64>,
+    /// Coefficient of the neighbour's value in the owner's row, and of the owner's in the
+    /// neighbour's (as on the left-hand side).
+    upper: Vec<f64>,
+    lower: Vec<f64>,
+    src: [Vec<f64>; 3],
+}
+
+impl Operator {
+    /// Σ (−a_N u_N) + boundary sources of component `i`: what the neighbours give a cell.
+    fn h(&self, m: &FvMesh, u: &[f64], i: usize) -> Vec<f64> {
+        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        let mut h = self.src[i].clone();
+        for f in 0..m.n_internal() {
+            h[own[f]] -= self.upper[f] * u[nb[f]];
+            h[nb[f]] -= self.lower[f] * u[own[f]];
+        }
+        h
+    }
+}
+
+/// The operator of one phase with phase volume fluxes `g`, face diffusivities `gamma` (α_k,f
+/// ν_eff), virtual-mass factors `cv`, fractions `a` (not below [`ALPHA_MIN`]) and velocity `u`
+/// (for its boundary values and conditions), at time step `dt`.
+fn operator(s: &TwoFluid, g: &[f64], gamma: &[f64], cv: &[f64], a: &[f64], u: &[ScalarField; 3], dt: f64) -> Operator {
+    let m = &s.m;
+    let n = m.n_cells();
+    let ni = m.n_internal();
+    let nf = m.mesh.n_faces();
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    let sf = m.mesh.face_areas();
+    let vol = m.mesh.cell_volumes();
+    let mut e: Vec<f64> = vol.iter().map(|v| v / dt).collect();
+    let mut upper = vec![0.0; ni];
+    let mut lower = vec![0.0; ni];
+    let mut src = [vec![0.0; n], vec![0.0; n], vec![0.0; n]];
+    for f in 0..nf {
+        let p = own[f];
+        let k = dot(sf[f], sf[f]) / dot(m.delta[f], sf[f]);
+        if f < ni {
+            let q = nb[f];
+            let d = gamma[f] * k;
+            // upwind convection in non-conservative form: only what flows in counts
+            let (cp, cq) = if g[f] >= 0.0 { (0.0, g[f]) } else { (-g[f], 0.0) };
+            let tp = ((1.0 + cv[p]) * cp + d) / a[p];
+            let tq = ((1.0 + cv[q]) * cq + d) / a[q];
+            e[p] += tp;
+            e[q] += tq;
+            upper[f] -= tp;
+            lower[f] -= tq;
+            continue;
+        }
+        let b = f - ni;
+        if u[0].bcs[m.face_patch[b]] == Bc::Empty {
+            continue;
+        }
+        let inflow = (-g[f]).max(0.0) * (1.0 + cv[p]);
+        let fixed = u[0].bcs[m.face_patch[b]] == Bc::Fixed;
+        let d = if fixed { gamma[f] * k } else { 0.0 };
+        let t = (inflow + d) / a[p];
+        e[p] += t;
+        for (i, s) in src.iter_mut().enumerate() {
+            s[p] += t * u[i].boundary[b];
+        }
+    }
+    let _ = s;
+    Operator { e, upper, lower, src }
+}

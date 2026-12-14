@@ -1,0 +1,7 @@
+# The quick tier runs `cargo test -p fluidcraft-fv --test rotating a_rotating_frame_around_the_cylinder_gives_the_same_flow`,
+# which asserts the rotating frame against exact circular Couette flow.
+# Targets for the pump once it is set up (not yet asserted): head and shaft power at the design
+# point within 5 % of the measured ones; the circumferentially averaged impeller outflow within
+# 10 % of the tip speed. The diffuser-induced unsteadiness of the outflow is out of reach of a
+# frozen rotor (a sliding mesh is needed): compare the frozen-rotor results for several
+# impeller positions with the measured phase-locked spread instead.

@@ -1,0 +1,11 @@
+# The quick run is `cargo test -p fluidcraft-particles --test validation
+# two_way_coupling_returns_the_drag_to_the_flow`, which asserts its own checks
+# (particles/tests/validation.rs). The harness reads no [[check]] here.
+
+[quick]
+steady_balance_rel = 1e-6      # sum of force x volume against mass flow x velocity gained
+transient_balance_rel = 1e-9   # impulse given to the fluid against the parcels' momentum gain over a step
+
+# Planned for the channel once the reference is digitised (not read by the harness yet): the
+# sign and size of the turbulence attenuation with loading; RANS with a momentum source alone
+# does not carry the particles' effect on k, so that part is expected to miss (see README).

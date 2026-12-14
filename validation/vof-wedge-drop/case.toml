@@ -1,0 +1,38 @@
+id = "VAL-08"
+name = "Drop test of a 30° wedge, Zhao, Faltinsen & Aarsnes 1996 (moving mesh)"
+solver = "fv"
+model = "vof"
+deadrise_deg = 30.0
+breadth = 0.5               # m; keel to knuckle 0.144 m
+measuring_section = 0.2     # m, between two 0.4 m dummy sections
+rig_mass = 241.0            # kg
+entry_speed = 6.15          # m/s, then the measured slowing down (velocity.csv)
+# Half model, earth frame: the whole mesh moves down along the measured speed (whole-domain
+# motion with a prescribed table), water at rest. Vertical sides above the knuckle, air beside
+# them up to an open top 0.6 m above the apex. No gravity.
+half_width = 0.75
+depth_below_apex = 0.75
+top_above_apex = 0.6
+cells_along_wedge = [30, 45, 60]   # two structured regions; 2250, 5040, 9000 cells
+side = "slip"
+bottom = "inlet (at rest)"
+end_time = 0.025
+
+[harness]
+solver = "vof"
+status = "partial"
+work_package = "VAL-08"
+tests = "Wedge drop test on a moving mesh: slamming force against MARINTEK measurements (2D run vs 3D model)"
+doc = "VALIDATION.md#wedge-drop-test-on-a-moving-mesh-zhao-faltinsen--aarsnes-1996"
+runner = "cargo-test"
+grid_family = ["n30"]
+
+[[harness.run]]
+grid = "n30"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_wedge"
+filter = "wedge_drop_test_force"
+
+# n45 and n60: VOF_SURVEY=1 cargo test -p fluidcraft-fv --release --test vof_wedge
+# wedge_drop -- --nocapture (about 8 minutes on 4 cores); results in VALIDATION.md.

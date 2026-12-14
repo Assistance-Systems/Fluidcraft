@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# Richards & Hoxey (1993): the neutral, horizontally homogeneous profile U(z) = (u*/κ) ln((z + z₀)/z₀), k = u*²/√C_μ, ε = u*³/(κ (z + z₀)). As a ratio to the speed at 10 m the profile does not depend on κ: U(z)/U(10 m) = ln((z + z₀)/z₀)/ln((10 + z₀)/z₀). Values for z₀ = 0.1 m computed from the formula (exact). Horizontal homogeneity asks the outlet profile to equal the inlet's.
+*,u_over_u10_at_1m,0.51957,,,"Richards & Hoxey (1993), J. Wind Eng. Ind. Aerodyn. 46–47, 145–153: log profile, z₀ = 0.1 m, z = 1 m (formula value)"
+*,u_over_u10_at_5m,0.85194,,,"Richards & Hoxey (1993): log profile, z₀ = 0.1 m, z = 5 m (formula value)"
+*,u_over_u10_at_20m,1.14912,,,"Richards & Hoxey (1993): log profile, z₀ = 0.1 m, z = 20 m (formula value)"
+*,u_over_u10_at_50m,1.34701,,,"Richards & Hoxey (1993): log profile, z₀ = 0.1 m, z = 50 m (formula value)"
+*,u_over_u10_at_100m,1.49698,,,"Richards & Hoxey (1993): log profile, z₀ = 0.1 m, z = 100 m (formula value)"

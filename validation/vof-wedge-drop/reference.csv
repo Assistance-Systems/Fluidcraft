@@ -1,0 +1,49 @@
+# Zhao, Faltinsen & Aarsnes (1996), "Water entry of arbitrary two-dimensional sections with and
+# without flow separation", Proc. 21st Symp. Naval Hydrodynamics, 408-423: drop test of a 30 deg
+# wedge (breadth 0.5 m, measuring section 0.2 m long between two 0.4 m dummy sections, rig mass
+# 241 kg) at MARINTEK. Vertical force on the measuring section (N, not per metre) against time
+# after the keel touched the water. Digitised 2026-11-30 from the vector paths of the measured
+# curve as redrawn in Rahaman, Akimoto & Ali (2013), J. Naval Arch. Marine Eng. 10(1), 49-58,
+# Fig. 21 ("Exp. Zhao et al. (1996)"), calibrated on the axis ticks (0..0.025 s, 0..7000 N).
+# The redrawing itself may carry an error of the order of the line width (about 60 N, 0.1 ms).
+t,force
+0.00059,354
+0.00116,740
+0.00173,948
+0.00233,1267
+0.00288,1600
+0.00342,1923
+0.00400,2258
+0.00455,2648
+0.00513,2855
+0.00578,3120
+0.00641,3391
+0.00706,3680
+0.00774,3946
+0.00841,4133
+0.00909,4435
+0.00983,4636
+0.01062,4764
+0.01144,4848
+0.01224,4914
+0.01267,4932
+0.01347,4991
+0.01430,5011
+0.01514,5048
+0.01554,5031
+0.01594,5014
+0.01631,4910
+0.01659,4772
+0.01687,4616
+0.01706,4370
+0.01750,4070
+0.01794,3652
+0.01840,3293
+0.01895,2995
+0.01955,2679
+0.02026,2480
+0.02104,2337
+0.02184,2174
+0.02264,2108
+0.02343,1989
+0.02463,1834

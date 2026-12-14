@@ -1,0 +1,22 @@
+case,metric,value,lo,hi,source
+# NASA Turbulence Modeling Resource, "2D NACA 0012 Airfoil Validation - SSG/LRR-RSM-w2012 Model Results" (table of
+# lift and drag on the 897 x 257 grid, M = 0.15; the page's table has no number): code-to-code (W). The band is the
+# spread of the three codes.
+naca0012-aoa10,cl_cfl3d,1.0769,1.0769,1.0861,"NASA TMR, 2D NACA 0012 validation, SSG/LRR-RSM-w2012 results page, table of CL and CD, 897 x 257 grid: CFL3D (W)"
+naca0012-aoa10,cl_fun3d,1.0835,1.0769,1.0861,"same table: FUN3D (W)"
+naca0012-aoa10,cl_tau,1.0861,1.0769,1.0861,"same table: TAU (W)"
+naca0012-aoa15,cl_cfl3d,1.5031,1.5031,1.5140,"same table: CFL3D (W)"
+naca0012-aoa15,cl_fun3d,1.5092,1.5031,1.5140,"same table: FUN3D (W)"
+naca0012-aoa15,cl_tau,1.5140,1.5031,1.5140,"same table: TAU (W)"
+naca0012-aoa0,cd_cfl3d,0.00811,0.00811,0.00813,"same table: CFL3D (W)"
+naca0012-aoa0,cd_fun3d,0.00811,0.00811,0.00813,"same table: FUN3D (W)"
+naca0012-aoa0,cd_tau,0.00813,0.00811,0.00813,"same table: TAU (W)"
+naca0012-aoa10,cd_cfl3d,0.01251,0.01251,0.01267,"same table: CFL3D (W)"
+naca0012-aoa10,cd_fun3d,0.01267,0.01251,0.01267,"same table: FUN3D (W)"
+naca0012-aoa10,cd_tau,0.01253,0.01251,0.01267,"same table: TAU (W)"
+naca0012-aoa15,cd_cfl3d,0.02197,0.02197,0.02252,"same table: CFL3D (W)"
+naca0012-aoa15,cd_fun3d,0.02252,0.02197,0.02252,"same table: FUN3D (W)"
+naca0012-aoa15,cd_tau,0.02211,0.02197,0.02252,"same table: TAU (W)"
+# CL at 0 degrees is 0 by symmetry (the table: approximately 0). Still to be typed in, each with its figure: the
+# experiments TMR compares with (lift of Ladson 1988, NASA TM 4074; surface pressure of Gregory & O'Reilly 1970,
+# ARC R&M 3726) and the codes' C_p and C_f along the airfoil.

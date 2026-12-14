@@ -1,0 +1,2 @@
+case,metric,value,lo,hi,source
+# No measured data: there are no published full-scale measurements of the KCS (a design hull). The comparison is with the ITTC 1978 method's roughness allowance ΔC_F for AHR = 150 μm, computed from Townsin's formula (ITTC Recommended Procedure 7.5-02-03-01.4) with the case's own L and Re when the case is set up; and with the equivalent sand-grain heights of Schultz (2007), Biofouling 23(5), 331–341, Table 2. No values are recorded until the full-scale set-up (L, speed, ν of sea water) is fixed.

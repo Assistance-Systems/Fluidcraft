@@ -1,0 +1,42 @@
+id = "kcs-waves"
+title = "KCS heaving and pitching in regular head waves, Tokyo 2015 Case 2.10"
+
+# Physical set-up, model 2 (1:37.89). Not runnable yet: it builds on the calm-water case
+# (validation/kcs-resistance, fv/examples/kcs.rs) and the wave inlet (validation/vof-wave-tank).
+# The hull geometry is not in the repository (no stated licence); README.md says where to get it.
+[ship]
+lpp_m = 6.0702
+draft_m = 0.2850
+displacement_m3 = 0.9571
+kg_m = 0.378
+gm_m = 0.0158
+kyy_over_lpp = 0.252
+lcb_percent_lpp = -1.48   # forward positive
+speed_m_s = 2.017
+froude = 0.261
+reynolds = 1.074e7
+water_density = 998.63
+kinematic_viscosity = 1.14e-6
+wetted_surface_over_lpp2 = 0.1818   # with rudder, basis of C_T
+
+[waves]
+# head waves, wave crest at FP at t = 0; C0 is calm water
+conditions = ["C0", "C1", "C2", "C3", "C4", "C5"]
+wave_length_m = [0.0, 3.949, 5.164, 6.979, 8.321, 11.840]
+wave_height_m = [0.0, 0.062, 0.078, 0.123, 0.149, 0.196]
+first_run = "C3"   # lambda/Lpp = 1.15, near heave and pitch resonance
+
+[harness]
+solver = "vof"
+status = "not-validated"
+work_package = "VAL-KCS-W"
+tests = "Ship motions and resistance in regular head waves; the quick tier checks the wave tank the case builds on"
+doc = "VALIDATION.md#kcs-in-regular-head-waves-tokyo-2015-case-210"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "wave-tank-n50"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_waves"
+filter = "regular_waves_cross_the_tank_and_are_absorbed"

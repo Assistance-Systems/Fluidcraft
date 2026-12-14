@@ -1,0 +1,41 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "erosion-elbow-sand"
+title = "Sand erosion of a 90° elbow in air (Mazumder, Shirazi & McLaury 2008)"
+
+# Physical set-up of the published experiments (see README.md; take the exact values from the
+# papers before running the full case). Not run yet: the quick run checks single impacts
+# against each erosion law's formula, the mechanism the case rests on.
+[experiment]
+geometry = "90 degree elbow of circular cross section, straight pipe before and after (diameter and bend radius from the paper)"
+flow = "air carrying sand at the paper's air velocities, horizontal flow"
+particles = "sand of the paper's size and shape, low loading (one-way coupling)"
+compare = "location of the maximum erosion on the elbow and the erosion magnitude (thickness loss per mass of sand) against the measurements"
+
+[planned]
+mesh = "polyhedral elbow with prism layers, near-wall cells about a particle diameter high (advisor rule bp.erosion.near_wall_cells)"
+physics = "steady FV, k-omega SST; particles one-way, random walk on, Schiller-Naumann drag, walls Rebound with Grant-Tabakoff restitution; erosion DNV-RP-O501 (and Oka for comparison), wall material of the specimen"
+injector = "surface injector on the inlet at the flow's velocity, enough parcels for tens of impacts per wall face (advisor rule bp.erosion.impacts_per_face)"
+
+# The quick run: one sand grain (300 µm, 2650 kg/m³) hits a sticky floor at 20 m/s, head on and
+# at 30°, with each law on stainless steel 316; the face's eroded mass, erosion rate and
+# thinning rate against the law's formula at the recorded impact speed and angle.
+[quick]
+speed = 20.0
+diameter = 300e-6
+angles_deg = [30.0, 90.0]
+laws = ["dnv", "oka", "finnie"]
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PART-02 Erosion and droplets"
+tests = "Wall erosion by particle impacts (DNV, Oka, Finnie laws; erosion and thinning rates per face); quick run: single impacts against the laws' formulas (the elbow itself is not run yet)"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "box-2x2x2"
+tier = "quick"
+package = "fluidcraft-particles"
+test = "spray"
+filter = "single_impacts_erode_as_the_laws_say"

@@ -1,0 +1,25 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-mixture-batch-settling"
+title = "Batch settling of a suspension (Kynch 1952; Richardson & Zaki 1954)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-MIXTURE-01"
+tests = "Mixture (drift-flux) model with settling particles: hindered settling flux, the falling top of the suspension against Kynch's exact solution, solids conserved, packing limit"
+doc = ""
+runner = "cargo-test"
+
+# Exact check (README): the 1D column of the mixture tests, seconds.
+[[harness.run]]
+grid = "column-50"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "mixture"
+filter = "batch_settling_follows_kynch_and_conserves_the_sand"
+
+[setup]
+column = "closed column 0.1 m tall, one cell wide (2 mm), 50 cells over the height; all walls"
+suspension = "sand of 50 µm and 2650 kg/m³ in water, 10 % by volume, uniform at the start"
+model = "mixture model, particles, Schiller–Naumann drag, hindered settling with the automatic Richardson–Zaki exponent (4.65 at Re_t ≈ 0.1), packing limit 0.62, transient (0.25 s steps), laminar, gravity on"
+measured = "height of the top of the suspension (where the fraction crosses α₀/2) after 20 s; solids held in the column at every step; fraction bounds; slip velocity inside the suspension"

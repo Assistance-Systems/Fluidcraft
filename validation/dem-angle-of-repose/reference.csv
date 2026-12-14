@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# Angle of repose of heaps of glass spheres: to be digitised from Zhou, Xu, Yu & Zulli (2002),
+# Powder Technology 125(1), 45-54 (the measured and simulated angles against sliding and
+# rolling friction, sphere diameter and container thickness, with the figure numbers). No values
+# are entered until they are read off the paper (it could not be opened without a subscription
+# in December 2026, so there is no value here).
+# The quick run is `cargo test -p fluidcraft-particles --test dem a_fill_settles_into_a_heap`,
+# which asserts its own checks (particles/tests/dem.rs). The harness reads no [[check]] here.

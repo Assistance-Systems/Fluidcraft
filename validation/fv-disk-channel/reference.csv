@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# Exact solution of the set-up in case.toml (momentum balance of a control volume around the disk, plug flow by continuity); no measured data.
+channel,upstream_pressure_pa,-500.0,,,"Exact: −T/A with T = 5 N, A = 0.01 m², outlet at 0 Pa (steady momentum balance; e.g. Glauert (1947), The Elements of Aerofoil and Airscrew Theory, 2nd ed., ch. on the momentum theory of the airscrew)"
+channel,velocity_change_m_s,0.0,,,"Exact: continuity in a channel of constant section with slip walls"
+channel,thrust_integral_n,5.0,,,"Exact: the volume integral of the disk's force equals its thrust by construction (fluidcraft_fv::actuator_disk)"

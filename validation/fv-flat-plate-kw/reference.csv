@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# Skin friction at x = 0.970084 with Wilcox2006 (TMR ran it as "Wilcox2006-klim-m": k production limited to 20 beta* k omega, P = mu_t S^2; TMR finds the limiter makes very little difference).
+# Compressible codes at M = 0.2, TMR file FlatPlate/W06/cf_convergence_w06.dat. TMR has no incompressible Wilcox2006 set; for SST and SA the incompressible codes give about 1 % more than the compressible ones (SST: FUN3D 0.0027174 incompressible against CFL3D 0.0026909).
+# The band is the spread of the two codes on the finest grid (545 x 385 points, 208 896 cells).
+flat-plate,cf_at_x=0.97,0.00271510473,0.00271510473,0.002717700787,"NASA Turbulence Modeling Resource (Rumsey et al., AIAA 2010-4742), 2DZP flat plate, Wilcox2006-klim-m: CFL3D (compressible, M = 0.2) on the 545 x 385 grid; FUN3D 0.002717700787 on the same grid (code-to-code, W)"
+flat-plate,cf_at_x=0.97_cfl3d_52224_cells,0.00270753563,,,"NASA TMR, same file: CFL3D Wilcox2006-klim-m, 52 224 cells (273 x 193 grid)"
+flat-plate,cf_at_x=0.97_cfl3d_13056_cells,0.00269148475,,,"NASA TMR, same file: CFL3D Wilcox2006-klim-m, 13 056 cells (137 x 97 grid)"
+flat-plate,cf_at_x=0.97_cfl3d_3264_cells,0.00265133590,,,"NASA TMR, same file: CFL3D Wilcox2006-klim-m, 3 264 cells (69 x 49 grid)"

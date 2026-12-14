@@ -1,0 +1,4 @@
+case,metric,value,lo,hi,source
+# Sieder, E. N. & Tate, G. E. (1936), Heat transfer and pressure drop of liquids in tubes, Ind. Eng. Chem. 28(12), 1429-1435:
+# laminar flow at constant wall temperature, Nu_D = 1.86 (Re_D Pr D/L)^(1/3) (mu_b/mu_w)^0.14. A correlation evaluated at the
+# run's own conditions: no row until the case's set-up (diameter, length, flow rate, temperatures) is fixed (README).

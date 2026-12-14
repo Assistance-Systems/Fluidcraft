@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# A few cited values only, for the condition run first (C3, lambda/Lpp = 1.15): the workshop's EFD
+# workbook states no terms of use, so its tables are not in the repository. README.md says where to
+# get it and defines the quantities (heave amplitude over zeta = H/2, pitch over k zeta, C_T on
+# S/Lpp^2 = 0.1818 with rudder).
+C3,heave_1st_over_zeta,0.90,,,"Tokyo 2015 Workshop Case 2.10 EFD (FORCE Technology), first-harmonic heave amplitude"
+C3,pitch_1st_over_k_zeta,0.75,,,"Tokyo 2015 Workshop Case 2.10 EFD (FORCE Technology), first-harmonic pitch amplitude"
+C3,ct_mean,14.2e-3,,,"Tokyo 2015 Workshop Case 2.10 EFD (FORCE Technology), mean total resistance coefficient"

@@ -1,0 +1,26 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-fire-sandia-methane-pool"
+title = "Sandia 1 m methane pool fire (Tieszen et al. 2002, MaCFP)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-FIRE-05"
+tests = "A large buoyant fire of gaseous fuel burning through the reactions (finite rate / eddy dissipation, transient RANS): mean and rms velocities near a 1 m methane burner against PIV, puffing frequency"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only: eddy dissipation burns a piloted methane-air jet on a tiny mesh (README).
+[[harness.run]]
+grid = "smoke-2d"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "combustion"
+filter = "eddy_dissipation_jet_flame_runs_on_a_tiny_mesh"
+
+[setup]
+burner = "1 m diameter round burner of methane, in a facility approximated as a 6.1 m cube with an extraction hood (MaCFP)"
+fire = "tests 14, 24 and 17: total heat release rates of 1.59, 2.07 and 2.61 MW (MaCFP); fuel flow from the paper"
+model = "transient, ideal-gas density, gravity on, k-omega SST or k-epsilon with buoyancy, finite rate / eddy dissipation with methane_1step or methane_2step, discrete-ordinates radiation"
+mesh = "cells of 2 to 5 cm over the burner, where the PIV data are; D*/dx well above 10 (D* about 1.2 to 1.4 m)"
+measured = "mean and rms vertical and radial velocities on the PIV plane (2 cm spacing, about 0.9 m high and 1 m wide from the burner surface); puffing frequency (1.5 Hz measured)"

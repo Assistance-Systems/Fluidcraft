@@ -1,0 +1,11 @@
+# The quick run asserts its own checks (cargo-test runner; the harness reads no [[check]] here):
+# the fill settles (the run note says so), every sphere ends at rest, the highest centre is more
+# than 3 radii up (more than one layer), the spheres within 20 mm of the axis lie a quarter of a
+# radius or more higher on average than those further out (a heap, not a flat layer), ten or more
+# spheres lie above the first layer, and ten or more came to rest outside the box they fell
+# from. These are qualitative: 120 spheres make too small a heap for an angle.
+#
+# Planned for the full case once the reference is digitised (not read by the harness yet): the
+# angle of repose within 3 degrees of the measured one for each sliding and rolling friction and
+# container thickness, about the scatter of measured angles of repose; to be set from the first
+# runs and the paper's own scatter.

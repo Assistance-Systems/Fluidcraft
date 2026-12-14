@@ -1,0 +1,20 @@
+# Runs as `cargo test -p fluidcraft-fv --test sliding couette_flow_stays_put_while_the_mesh_slides_under_it`
+# and `cargo test -p fluidcraft-fv --test periodic circular_couette_flow_across_a_rotational_pair`
+# (both quick); the tests assert:
+#   sliding, every one of 6 steps (dt = 0.05 s, the zone turning 0.3 rad in all): no cell's faces
+#     sweep more than 1e-12 of its volume, total volume kept to 1e-12, every cell's net flux below
+#     1e-8 of its through-flow, net flow across the interface below 1e-9; at the end the largest
+#     velocity error below 0.02 m/s (the mesh's own error is 0.015 m/s for the steady flow on the
+#     same mesh at rest);
+#   sector: the 30 degree sector and the full ring agree to 1e-7, the angle found from the mesh
+#     is 30 degrees to 1e-9, u_theta within 0.01 m/s of A r + B / r, u_r below 0.01 m/s.
+# and `cargo test -p fluidcraft-fv --test sliding_case` (the sliding mesh set up from a case,
+# quick); its tests assert:
+#   case-4x96-4x80, every one of 12 steps (dt = 0.05 s): every cell's net flux below 1e-7 of its
+#     through-flow, no cell's faces sweeping more than 1e-12 of its volume; at the end (34.4
+#     degrees) the largest velocity error below 0.02 m/s, the torque on the inner cylinder
+#     within 2 % of the exact one, the relative swirl next to the rotor within 0.02 m/s;
+#   case-duct: flow in, out and across the sliding interface equal to 1e-6 every step;
+#   case-restart: velocity, pressure, face fluxes, points and torque bit for bit;
+#   case-frozen-start: (u_r, u_theta) of every cell within 0.02 m/s of the frozen rotor's and the
+#     torque within 2 % after 10 steps of 1 degree.

@@ -1,0 +1,36 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "dem-chung-ooi-benchmarks"
+title = "Single-impact DEM benchmarks of Chung & Ooi (2011): Hertz contacts, restitution, oblique impacts"
+
+# The benchmark: eight tests of a single contact (two spheres, or a sphere and a rigid plane),
+# each with an analytic solution or a published reference (see README.md). SI units. The
+# inputs of Tests 1 and 2 are the ones the quick run and the unit tests use; those of Tests 3-8
+# are to be copied from the paper when they are set up.
+[benchmark]
+test_1 = "elastic normal impact of two identical spheres head on: R = 0.010 m, 10 m/s each; glass (E = 48 GPa, nu = 0.20, rho = 2800) and limestone (E = 20 GPa, nu = 0.25, rho = 2500)"
+test_2 = "elastic normal impact of a sphere on a rigid plane: R = 0.1 m, 0.2 m/s; aluminium alloy (E = 70 GPa, nu = 0.30, rho = 2699) and magnesium alloy (E = 40 GPa, nu = 0.35, rho = 1800)"
+tests_3_to_8 = "normal impacts with restitution; oblique impacts of a sphere on a rigid plane at a constant speed and different incident angles, at a constant normal speed and different tangential or angular speeds; impacts of two equal and of two unequal spheres with spin"
+compare = "Tests 1-2: contact duration, largest overlap and largest force against Hertz's theory; Test 3: rebound speed against the restitution; Tests 4-8: tangential restitution, recoil angle and rebound spin against the incident angle (analytic regimes of Maw, Barber & Fawcett 1976; measurements of Kharaz, Gorham & Salman 2001)"
+
+# The quick run: Test 1 with glass and limestone, Test 2 with the aluminium and the magnesium
+# alloy; elastic, no gravity.
+[quick]
+mesh = "a 1 m box of 2 x 2 x 2 hexahedra; Test 2's plane is the floor, hit where four of its faces meet"
+time_step = "a 2000th of the contact duration"
+rigid_plane = "a wall contact material with E = 1e30 Pa"
+checks = "Hertz's formulas against the benchmark's values to 0.1 %; the DEM's contact duration to 0.2 %, largest overlap and force to 0.3 %, rebound speed to 0.1 %"
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "PART-03 DEM"
+tests = "DEM contacts at the level of one impact (Hertz normal force, Tsuji damping, Mindlin-Coulomb tangential force, rolling resistance, sphere-wall contacts); quick run: Tests 1 and 2 against Hertz's theory, four materials (Tests 4-8 as the paper sets them are not run)"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "box-2x2x2"
+tier = "quick"
+package = "fluidcraft-particles"
+test = "dem"
+filter = "elastic_impacts_follow_hertz"

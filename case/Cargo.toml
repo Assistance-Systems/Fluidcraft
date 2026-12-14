@@ -1,0 +1,22 @@
+[package]
+name = "fluidcraft-case"
+description = "FluidCraft's shared contracts: explainable auto values, case issues, units, checkpoints and the traits every solver, mesher and motion model implements"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fluidcraft-mesh = { path = "../mesh" }
+fluidcraft-waves = { path = "../waves" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+schemars = { version = "1.2.3", optional = true }
+
+[dev-dependencies]
+# case files are TOML: the setup's round trip through it is tested here
+toml = "1.2.3"
+
+[features]
+# JSON Schemas of the contract types, for the command layer and the MCP server
+schema = ["dep:schemars", "fluidcraft-waves/schema"]

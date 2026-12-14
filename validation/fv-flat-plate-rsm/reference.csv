@@ -1,0 +1,9 @@
+case,metric,value,lo,hi,source
+# Skin friction at x = 0.970084 on TMR's 2DZP flat plate with SST (incompressible, finest grid 545 x 385 points),
+# the value fv-flat-plate-rke uses, until TMR's SSG/LRR-RSM-w2012 values are typed in.
+flat-plate,cf_at_x=0.97_sst,0.002717360621,0.0027108542,0.0027211939,"NASA Turbulence Modeling Resource (Rumsey et al., AIAA 2010-4742), 2DZP flat plate, SST: FUN3D incompressible on the 545 x 385 grid, file FlatPlate/validation/cf_incomp_results_sstv.dat; SC/Tetra 0.0027211939 and GHOST 0.0027108542 on the same grid (code-to-code, W)"
+# Still to be typed in, each with its file: TMR's "SSG/LRR-RSM-w2012 Expected Results - 2D Zero Pressure Gradient
+# Flat Plate" page gives C_f at x = 0.97 and the drag of CFL3D and TAU on five grids up to 545 x 385 in the files
+# FlatPlate/SSGLRRRSM/cf_convergence_ssglrrrsm.dat and drag_convergence_ssglrrrsm.dat, C_f along the plate in
+# cf_plate_ssglrrrsm.dat and u+ against y+ in flatplate_u+y+_rsme.dat. The page's grid-convergence index of C_f at
+# x = 0.97 on the finest grids is 0.257 % (CFL3D) and 0.253 % (TAU).

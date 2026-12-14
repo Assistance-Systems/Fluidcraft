@@ -1,0 +1,36 @@
+── poiseuille  [h_cells=10, wall_offset=0.5, nu=0.1, u_max=0.02]
+   profile_L2_err     0.004974
+   profile_max_err     0.004924
+   shape_max_err      0.000000
+   dpdx_rel_err      -0.000001
+   896 cells × 16000 steps in 0.8 s  (18.7 MLUPS)
+── poiseuille  [h_cells=20, wall_offset=0.5, nu=0.1, u_max=0.02]
+   profile_L2_err     0.001248
+   profile_max_err     0.001245
+   shape_max_err      0.000001
+   dpdx_rel_err      -0.000002
+   1536 cells × 52000 steps in 3.8 s  (21.2 MLUPS)
+── poiseuille  [h_cells=10, wall_offset=0.25, nu=0.1, u_max=0.02]
+   profile_L2_err     0.010962
+   profile_max_err     0.010406
+   shape_max_err      0.010796
+   dpdx_rel_err      -0.001879
+   896 cells × 16000 steps in 0.7 s  (19.5 MLUPS)
+── poiseuille  [h_cells=20, wall_offset=0.25, nu=0.1, u_max=0.02]
+   profile_L2_err     0.002758
+   profile_max_err     0.002692
+   shape_max_err      0.002790
+   dpdx_rel_err      -0.000481
+   1536 cells × 52000 steps in 3.8 s  (21.0 MLUPS)
+── poiseuille  [h_cells=10, wall_offset=0.8, nu=0.1, u_max=0.02]
+   profile_L2_err     0.012393
+   profile_max_err     0.011935
+   shape_max_err      0.012583
+   dpdx_rel_err      -0.001504
+   896 cells × 16000 steps in 0.7 s  (21.1 MLUPS)
+── poiseuille  [h_cells=20, wall_offset=0.8, nu=0.1, u_max=0.02]
+   profile_L2_err     0.003109
+   profile_max_err     0.003142
+   shape_max_err      0.003226
+   dpdx_rel_err      -0.000381
+   1536 cells × 52000 steps in 3.7 s  (21.8 MLUPS)

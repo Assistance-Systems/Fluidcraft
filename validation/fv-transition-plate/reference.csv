@@ -1,0 +1,10 @@
+case,metric,value,lo,hi,source
+# A few cited values only: the station-by-station measurements are not in the repository, since the
+# ERCOFTAC wiki that publishes them is licensed CC BY-NC-SA 4.0 (non-commercial). README.md says
+# where to get them and how to compare with every station.
+# Transition as the tests find it in a run, read from the measured stations: the start at the least
+# C_f, the end where C_f then first reaches 90 % of the turbulent law 0.0592 Re_x^(-1/5). On T3A-
+# the transition is still under way at the last station (Re_x 2.0e6), so it has no end.
+T3A,transition_start_re_x,1.348e5,,,"Roach & Brierley (1992), ERCOFTAC Classic Collection case 020, T3A: least C_f"
+T3A,transition_end_re_x,2.735e5,,,"Roach & Brierley (1992), ERCOFTAC Classic Collection case 020, T3A: C_f at 90 % of the turbulent law"
+T3A-,transition_start_re_x,1.443e6,,,"Roach & Brierley (1992), ERCOFTAC Classic Collection case 020, T3A-: least C_f"

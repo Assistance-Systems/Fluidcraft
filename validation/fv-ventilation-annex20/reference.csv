@@ -1,0 +1,6 @@
+case,metric,value,lo,hi,source
+# No rows yet. The measured u/U0 profiles (the measurements of Restivo 1979) are to be taken from
+# Nielsen (1990), Specification of a two-dimensional test case, IEA Annex 20, Research Item 1.45,
+# Aalborg University, ISSN 0902-7513 R9040, which specifies the case and gives the data; no value
+# is entered from memory. The age of air has no measurement in this case: its checks are the
+# exact identity of the air leaving (tau_n, see fv-ventilation-tracer-decay) and a grid study.

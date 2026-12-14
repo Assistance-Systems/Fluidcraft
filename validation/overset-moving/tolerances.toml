@@ -1,0 +1,3 @@
+[oscillating-cylinder]
+peak_rel_max = 0.03      # |peak F_x (overset) / peak F_x (whole domain) - 1|, last period
+rms_rel_max = 0.05       # RMS difference of the force histories / peak (coarse test)

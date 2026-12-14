@@ -1,0 +1,45 @@
+id = "fv-flat-plate-earsm"
+title = "EARSM k-ω (Hellsten 2005) on the zero-pressure-gradient flat plate (NASA TMR)"
+
+# Physical set-up: TMR's 2DZP flat plate as in fv-flat-plate-rke and fv-flat-plate-ske (same
+# layout, free stream and reference). The test fv/tests/reynolds_stress.rs builds the mesh and
+# asserts C_f and the log-layer anisotropy itself.
+[flow]
+reynolds_per_unit_length = 5.0e6
+velocity = 1.0
+nu = 2.0e-7
+compressibility = "incompressible (TMR runs M = 0.2; the reference is TMR's incompressible set)"
+# TMR's free stream in units of the speed of sound a = U / 0.2: k = 9e-9 a², ω = 1e-6 a²/ν
+k_inf = 2.25e-7
+omega_inf = 125.0
+model = "EARSM k-ω of Hellsten (2005) with the anisotropy of Wallin & Johansson (2000), C_diff = 2.2; nonlinear stress explicit in the momentum equation"
+convection_k_omega = "limitedLinear (TVD)"
+
+[[run]]
+name = "tmr-layout-coarse"
+domain = [[-0.333333, 0.0], [2.0, 1.0]]
+cells = [76, 30]
+cells_ahead_of_plate = 16
+leading_edge_spacing = 0.002
+first_cell_y_plus = [40.0, 1.0]
+wall_treatment = ["AllYPlus (y+ 40)", "LowYPlus (y+ 1)"]
+ahead_of_plate = "symmetry"
+top = "symmetry"
+
+# Planned, not run yet: the sublayer resolved on 80 rows and TMR's grid family (up to 545 x 385
+# points), and the plate from the inlet, as in fv-flat-plate-rke.
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-03"
+tests = "Turbulent boundary layer with the EARSM: skin friction at x = 0.97 against TMR's SST and SA, turbulent onset, all y+ and low y+, the log layer's equilibrium anisotropy (-u'v'/k = 0.295, u'^2 > w'^2 > v'^2)"
+doc = "docs/models/reynolds-stress-models.md"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "tmr-76x30-all-y-plus-and-low-y-plus"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "reynolds_stress"
+filter = "earsm_on_the_plate"

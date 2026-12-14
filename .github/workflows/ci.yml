@@ -1,0 +1,36 @@
+name: CI
+
+# Runs only when started by hand (Actions tab → CI → Run workflow), so pushes and pull
+# requests never start a build on GitHub.
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Packaging and documentation tests
+        run: cargo test --locked -p xtask
+      - name: Unit tests (solver core)
+        run: cargo test --release --lib -p fluidcraft --no-fail-fast
+      - name: Command-line tests (help, exit codes, usage errors)
+        run: cargo test --release -p fluidcraft --test cli
+      - name: Mesh tests (finite-volume meshes)
+        run: cargo test --release -p fluidcraft-mesh --no-fail-fast
+      - name: Finite-volume tests (manufactured solutions)
+        run: cargo test --release -p fluidcraft-fv --no-fail-fast
+      - name: Build everything with GPU support
+        run: cargo build --release --workspace --features fluidcraft/gpu
+      - name: Open and run the shipped reference projects
+        run: cargo test --release -p fluidcraft-api --test reference_projects -- --test-threads=1

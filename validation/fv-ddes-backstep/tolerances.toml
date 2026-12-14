@@ -1,0 +1,4 @@
+# No checks yet: the case does not run. The quick tier's smoke test asserts its own checks.
+# Planned checks once it runs, informational at first: the reattachment length inside the
+# experiment's band (reference.csv), C_f and C_p along the lower wall and the mean velocity
+# profiles at x/H = 1, 4, 6 and 10 against the experiment, as fv-backstep checks the RANS models.

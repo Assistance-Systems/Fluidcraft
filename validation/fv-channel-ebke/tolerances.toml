@@ -1,0 +1,13 @@
+# The test fv/tests/ebke.rs asserts these numbers (written there too; runner = "cargo-test").
+# Measured on the test columns (80 and 90 cells from y+ 0.5):
+#   Re_tau 395: C_f +0.9 % against Dean, B 5.00 (-3.8 %); 240 cells from y+ 0.2: +0.2 %, 5.07
+#   Re_tau 590: C_f +2.4 % against Dean, B 4.78 (-8.1 %); 300 cells from y+ 0.2: +1.7 %, 4.84
+# Smoke-test limits: the status stays "not-validated" until the profiles are compared with the
+# DNS (reference.csv) and C_f with the DNS's own bulk velocity instead of Dean's correlation.
+[re_tau_395]
+cf_rel_max_dean = 0.03
+log_law_b_rel_max = 0.06
+
+[re_tau_590]
+cf_rel_max_dean = 0.04
+log_law_b_rel_max = 0.10

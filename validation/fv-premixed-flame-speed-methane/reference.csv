@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# Vagelopoulos, C. M. & Egolfopoulos, F. N. (1998), Direct experimental determination of laminar flame speeds, Proc. Combust. Inst. 27,
+# 513-519: laminar burning velocities of methane-air at atmospheric pressure and room temperature over the equivalence ratio, from
+# counterflow flames at near-zero strain rate. The values are still to be digitised from the paper (with the table or figure number of
+# each). Measured burning velocities of stoichiometric methane-air are about 0.36 m/s; no row until the paper's own values are copied.

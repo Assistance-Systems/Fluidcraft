@@ -1,0 +1,8 @@
+# Not run against the experiment yet (README.md). The quick run is a smoke test that asserts
+# itself (`cargo test --release -p fluidcraft-fv --test mixture bubbles_rise_from_an_aerator_and_leave_through_the_surface`):
+# the injected gas matches the injection rate to 1e-12, the gas balance (in = out + held) closes
+# to 1e-12 at every step, no negative fraction, gas leaves through the degassing surface, the
+# plume lifts the water, a restart continues exactly.
+# Target once the profiles are digitised: centreline velocity within the scatter of the
+# measurements at each height, outside the source region (first few source diameters) and the
+# surface layer (last plume radius below the surface).

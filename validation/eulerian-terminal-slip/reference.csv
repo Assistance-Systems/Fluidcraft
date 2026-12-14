@@ -1,0 +1,14 @@
+case,metric,value,lo,hi,source
+# Exact for the model (analytic), not measured. In a uniform swarm in a closed column the
+# bubbles rise at the slip where the interphase drag balances buoyancy, (K/alpha_d) u_r =
+# alpha_c (rho_c - rho_d) g, with K/alpha_d = 3/4 C_D rho_c |u_r| / d from the drag law; the
+# water goes down so that alpha_c u_c + alpha_d u_d = 0, and the pressure carries the mixture's
+# weight, dp/dy = -rho_m g. Values for the quick run's set-up (README); the slip itself follows
+# from the drag law and the fluid properties by solving the balance (computed).
+swarm,net_volume_flux,0.0,,,"Continuity of a closed column (Ishii & Hibiki 2011, Thermo-Fluid Dynamics of Two-Phase Flow, 2nd ed., Springer, ch. 9): alpha_c u_c + alpha_d u_d = 0"
+swarm,slip_over_balance,1.0,,,"Drag balance with Tomiyama, Kataoka, Zun & Sakaguchi (1998), JSME Int. J. Ser. B 41(2), 472-479, slightly contaminated: slip over the exact root of (K/alpha_d) u_r = alpha_c (rho_c - rho_d) g"
+swarm,slip_velocity,0.24896,,,"The root of the balance above for 3 mm air bubbles in water at alpha_d = 0.02, g = 9.80665 m/s^2, sigma = 0.0727 N/m (computed; Pair::uniform_slip)"
+swarm,pressure_gradient_over_mixture_weight,1.0,,,"Hydrostatics of the mixture: dp/dy over -(alpha_d rho_d + alpha_c rho_c) g"
+# Runs as `cargo test -p fluidcraft-fv --test eulerian a_uniform_swarm_rises_at_the_slip_of_its_drag_law`;
+# the test asserts itself (README, Tolerances). No [[check]]: the harness has no metrics to read
+# from a cargo-test run.

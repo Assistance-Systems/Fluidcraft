@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# Still to be typed in: the mean velocity U+(y+) and the Reynolds stresses (u'u'+, v'v'+, w'w'+,
+# u'v'+) of the Re_tau = 395 DNS of Moser, R. D., Kim, J. and Mansour, N. N. (1999), Phys. Fluids
+# 11(4), 943-945, from the authors' published data files (mean and Reynolds-stress profiles of the
+# 395 case), each row with the file it came from; and the friction Reynolds number the DNS reached.

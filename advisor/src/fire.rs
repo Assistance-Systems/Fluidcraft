@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Advice on fires ([`fluidcraft_case::fire`]): the mesh against the fire's characteristic
+//! diameter D*, heat and an ideal-gas density, gravity, radiation for large fires, a transient
+//! run for a fire that grows, and openings at the surroundings' pressure. The catalog entries
+//! are in `rules.rs` (`bp.fire.*`).
+
+use crate::{Facts, SolverKind};
+use fluidcraft_case::species::DensityModel;
+use fluidcraft_case::{Issue, NodePath};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+/// The fires of the physics the flow is in, as the advisor sees them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct FireFacts {
+    /// Physics name (tree node `physics/<name>/fires`).
+    pub physics: String,
+    pub fires: Vec<OneFire>,
+    /// Heat is on.
+    pub energy: bool,
+    /// The density model as set.
+    pub density: DensityModel,
+    /// Gravity's magnitude, m/s² (None: gravity off).
+    pub g: Option<f64>,
+    /// The radiation model's id when radiation is on ("p1", "discrete_ordinates",
+    /// "surface_to_surface").
+    pub radiation: Option<String>,
+    pub transient: bool,
+    /// The region's openings (outlets): name and gauge pressure, Pa.
+    pub openings: Vec<(String, f64)>,
+}
+
+/// One fire.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct OneFire {
+    pub name: String,
+    /// The highest heat release rate, W.
+    pub peak: f64,
+    /// The heat release rate changes in time (a t-squared fire, a table).
+    pub grows: bool,
+    /// The characteristic fire diameter D* at the peak, m.
+    pub d_star: f64,
+    /// The mesh's cell size at the fire, m, when the mesh plan says (an automated mesh with a
+    /// given base size).
+    pub cell: Option<f64>,
+}
+
+/// D*/δx from 4 to 16 resolves a fire plume: the range of the fire tests that NUREG-1824
+/// (U.S. NRC and EPRI, *Verification and Validation of Selected Fire Models for Nuclear Power
+/// Plant Applications*, NUREG-1824 / EPRI 1011999, 2007, vol. 7) validated against.
+pub const RESOLUTION: (f64, f64) = (4.0, 16.0);
+
+/// From this heat release rate on (W), a fire's radiation is a large heat flow of its own: a
+/// third or so of a few hundred kilowatts.
+pub const RADIATION_POWER: f64 = 200e3;
+
+fn short(x: f64) -> String {
+    if x != 0.0 && (x.abs() >= 1e4 || x.abs() < 1e-2) {
+        format!("{x:.2e}")
+    } else {
+        format!("{}", (x * 100.0).round() / 100.0)
+    }
+}
+
+/// Every fire finding.
+pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
+    let Some(fs) = &f.fire else { return };
+    if fs.fires.is_empty() {
+        return;
+    }
+    let node = NodePath::new(&["physics", &fs.physics, "fires"]);
+    if f.solver == SolverKind::Lbm {
+        v.push(Issue::warning(node, "the lattice Boltzmann method ignores the fires: it computes the flow of one fluid alone, without heat").rule("bp.fire.ignored_by_lbm").fix(
+            "Use the finite-volume method",
+            "solver.set",
+            json!({"method": {"method": "fv_rans", "time": "transient", "turbulence": "k_omega_sst"}}),
+        ));
+        return;
+    }
+    let pnode = NodePath::new(&["physics", &fs.physics]);
+    if !fs.energy {
+        v.push(Issue::warning(pnode.child("energy"), "the physics has fires but no heat: the fires' heat goes nowhere and the smoke does not rise").rule("bp.fire.heat").fix(
+            "Switch heat on",
+            "energy.set",
+            json!({"physics": fs.physics, "energy": fluidcraft_case::setup::Energy::at(fluidcraft_case::fire::ROOM_TEMPERATURE)}),
+        ));
+    }
+    if !matches!(fs.density, DensityModel::IdealGas { .. }) {
+        v.push(
+            Issue::warning(
+                pnode.child("density"),
+                format!(
+                    "the density is {}: a fire heats the gas by hundreds of degrees, far beyond the 10 % density change the Boussinesq approximation covers",
+                    fs.density.label().to_lowercase()
+                ),
+            )
+            .rule("bp.fire.heat")
+            .fix("Use an ideal-gas density", "density.set", json!({"physics": fs.physics, "density": DensityModel::ideal_gas()})),
+        );
+    }
+    if fs.g.is_none_or(|g| g <= 0.0) {
+        v.push(
+            Issue::warning(pnode.clone(), "the physics has fires but gravity is off: hot smoke has no buoyancy, so it neither rises nor fills the room from the ceiling down")
+                .rule("bp.fire.gravity")
+                .fix("Switch gravity on", "physics.set", json!({"name": fs.physics, "gravity": fluidcraft_case::setup::STANDARD_GRAVITY})),
+        );
+    }
+    let carried = matches!(fs.radiation.as_deref(), Some("p1") | Some("discrete_ordinates"));
+    if let Some(big) = fs.fires.iter().filter(|x| x.peak >= RADIATION_POWER).max_by(|a, b| a.peak.total_cmp(&b.peak)) {
+        if !carried {
+            let how = match fs.radiation.as_deref() {
+                Some(_) => "surface-to-surface radiation has no gas to carry it",
+                None => "radiation is off",
+            };
+            let on = fluidcraft_case::radiation::Radiation::new(fluidcraft_case::radiation::RadiationModel::DiscreteOrdinates);
+            v.push(
+                Issue::warning(
+                    pnode.child("energy"),
+                    format!(
+                        "fire \"{}\" peaks at {}: its radiation (a third or so of that) heats walls and floor far from the flames and cools the smoke, but {how}, so the run leaves it out",
+                        big.name,
+                        fluidcraft_case::fire::power(big.peak)
+                    ),
+                )
+                .rule("bp.fire.radiation")
+                .fix("Switch radiation on (discrete ordinates)", "radiation.set", json!({"physics": fs.physics, "radiation": on})),
+            );
+        }
+    }
+    for x in &fs.fires {
+        let fnode = node.child(&x.name);
+        if let Some(dx) = x.cell.filter(|h| *h > 0.0) {
+            let n = x.d_star / dx;
+            if n < RESOLUTION.0 {
+                v.push(
+                    Issue::warning(
+                        fnode.clone(),
+                        format!(
+                            "fire \"{}\": D* is {} m and the cells there {} m, so D*/δx is {}: the plume is under-resolved below {}; give the fire a refinement zone with cells of {} m or less",
+                            x.name,
+                            short(x.d_star),
+                            short(dx),
+                            short(n),
+                            RESOLUTION.0,
+                            short(x.d_star / RESOLUTION.0)
+                        ),
+                    )
+                    .rule("bp.fire.resolution"),
+                );
+            } else if n > RESOLUTION.1 {
+                v.push(
+                    Issue::info(
+                        fnode.clone(),
+                        format!(
+                            "fire \"{}\": D*/δx is {} (D* {} m, cells {} m), finer than the 4 to 16 the fire models were validated over: fine, but cells up to {} m would do for the plume",
+                            x.name,
+                            short(n),
+                            short(x.d_star),
+                            short(dx),
+                            short(x.d_star / RESOLUTION.1)
+                        ),
+                    )
+                    .rule("bp.fire.resolution"),
+                );
+            }
+        }
+        if x.grows && !fs.transient {
+            v.push(
+                Issue::warning(fnode, format!("fire \"{}\" grows in time, but the run is steady: it burns at its peak all the time, and the smoke filling cannot show", x.name))
+                    .rule("bp.fire.transient")
+                    .fix("Make the run transient", "physics.set", json!({"name": fs.physics, "time": "transient"})),
+            );
+        }
+    }
+    for (name, p) in &fs.openings {
+        if p.abs() > 1e-9 {
+            v.push(
+                Issue::warning(
+                    NodePath::new(&["physics", &fs.physics, "fires"]),
+                    format!(
+                        "opening \"{name}\" is held at {} Pa against the surroundings: openings to still air outside are at the surroundings' pressure (0); a pressure difference blows through them and moves the smoke layer",
+                        short(*p)
+                    ),
+                )
+                .rule("bp.fire.opening_pressure"),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::advise;
+
+    fn room(peak: f64, grows: bool, cell: Option<f64>) -> Facts {
+        Facts {
+            solver: SolverKind::Fv,
+            fire: Some(FireFacts {
+                physics: "Air".into(),
+                fires: vec![OneFire { name: "Sofa".into(), peak, grows, d_star: fluidcraft_case::fire::characteristic_diameter_in_air(peak), cell }],
+                energy: true,
+                density: DensityModel::ideal_gas(),
+                g: Some(9.81),
+                radiation: Some("discrete_ordinates".into()),
+                transient: true,
+                openings: vec![("Door".into(), 0.0)],
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn fire_rules(f: &Facts) -> Vec<String> {
+        advise(f).into_iter().map(|i| i.rule).filter(|r| r.starts_with("bp.fire.")).collect()
+    }
+
+    #[test]
+    fn a_well_set_fire_raises_nothing_and_every_rule_is_catalogued() {
+        // 1 MW: D* = 0.96 m, cells of 0.1 m (D*/δx ≈ 9.6)
+        let f = room(1e6, true, Some(0.1));
+        assert!(fire_rules(&f).is_empty(), "{:?}", fire_rules(&f));
+        let mut bad = room(1e6, true, Some(0.5));
+        let b = bad.fire.as_mut().unwrap();
+        b.energy = false;
+        b.density = DensityModel::Boussinesq;
+        b.g = None;
+        b.radiation = None;
+        b.transient = false;
+        b.openings[0].1 = 50.0;
+        let r = fire_rules(&bad);
+        for id in ["bp.fire.heat", "bp.fire.gravity", "bp.fire.radiation", "bp.fire.resolution", "bp.fire.transient", "bp.fire.opening_pressure"] {
+            assert!(r.iter().any(|x| x == id), "{id} missing from {r:?}");
+        }
+        for i in advise(&bad) {
+            assert!(crate::rule(&i.rule).is_some(), "{} is not in the catalog", i.rule);
+        }
+        bad.solver = SolverKind::Lbm;
+        assert_eq!(fire_rules(&bad), vec!["bp.fire.ignored_by_lbm"]);
+    }
+
+    #[test]
+    fn resolution_follows_d_star_over_the_cell_size() {
+        // 100 kW in air: D* = 0.382 m; 4 to 16 cells across D* means cells of 2.4 to 9.5 cm
+        let d = fluidcraft_case::fire::characteristic_diameter_in_air(1e5);
+        assert!((d - 0.3817).abs() < 1e-3, "{d}");
+        let coarse = advise(&room(1e5, false, Some(0.15)));
+        let i = coarse.iter().find(|i| i.rule == "bp.fire.resolution").unwrap();
+        assert!(i.severity == fluidcraft_case::Severity::Warning && i.message.contains("D*/δx is 2.54"), "{}", i.message);
+        assert!(fire_rules(&room(1e5, false, Some(0.05))).is_empty());
+        let fine = advise(&room(1e5, false, Some(0.02)));
+        assert!(fine.iter().any(|i| i.rule == "bp.fire.resolution" && i.severity == fluidcraft_case::Severity::Info));
+        // without a known cell size the run's notes give D*/δx instead
+        assert!(fire_rules(&room(1e5, false, None)).is_empty());
+    }
+
+    #[test]
+    fn radiation_only_for_large_fires_without_a_gas_model() {
+        let mut small = room(1e5, false, None);
+        small.fire.as_mut().unwrap().radiation = None;
+        assert!(fire_rules(&small).is_empty());
+        let mut s2s = room(5e5, false, None);
+        s2s.fire.as_mut().unwrap().radiation = Some("surface_to_surface".into());
+        let i = advise(&s2s).into_iter().find(|i| i.rule == "bp.fire.radiation").unwrap();
+        assert!(i.message.contains("500 kW") && i.message.contains("surface-to-surface"), "{}", i.message);
+        assert!(i.fix.is_some());
+    }
+}

@@ -1,0 +1,67 @@
+# Measured 2026-11-28 (TRT): C_D +0.63 / +0.20 / +0.02 %, C_L −3.05 / −2.88 / −0.41 %,
+# Δp −5.9 / −2.8 / −1.5 % on 10 / 20 / 40 cells per D. Cumulant n20: C_D +0.37 %.
+
+[[check]]
+grid = "n10"
+metric = "C_D"
+max_abs_error_pct = 1.0
+[[check]]
+grid = "n10"
+metric = "C_L"
+max_abs_error_pct = 4.0
+[[check]]
+grid = "n10"
+metric = "delta_p"
+max_abs_error_pct = 7.0
+note = "Δp is sampled at the fluid node next to the wall, so it reads low on coarse grids"
+
+[[check]]
+grid = "n20"
+metric = "C_D"
+max_abs_error_pct = 0.4
+[[check]]
+grid = "n20"
+metric = "C_L"
+max_abs_error_pct = 4.0
+[[check]]
+grid = "n20"
+metric = "delta_p"
+max_abs_error_pct = 3.5
+
+[[check]]
+grid = "n20-cumulant"
+metric = "C_D"
+max_abs_error_pct = 0.6
+[[check]]
+grid = "n20-cumulant"
+metric = "C_L"
+max_abs_error_pct = 5.0
+[[check]]
+grid = "n20-cumulant"
+metric = "delta_p"
+max_abs_error_pct = 3.0
+
+# Finest grid: the published numbers.
+[[check]]
+grid = "n40"
+metric = "C_D"
+in_reference_band = true
+[[check]]
+grid = "n40"
+metric = "C_D"
+max_abs_error_pct = 0.1
+[[check]]
+grid = "n40"
+metric = "C_L"
+max_abs_error_pct = 1.0
+[[check]]
+grid = "n40"
+metric = "delta_p"
+max_abs_error_pct = 2.0
+
+[[order]]
+metric = "delta_p"
+grids = ["n10", "n20", "n40"]
+ratio = 2.0
+min_order = 0.8
+note = "Δp error should roughly halve per refinement"

@@ -1,0 +1,9 @@
+# No checks yet: the case does not run as a study against the DNS. The quick tier's smoke test
+# (fv/tests/turbulence_zoo_case.rs `qcr_drives_the_corner_vortices_of_a_square_duct`, k-omega SST
+# at a bulk Reynolds number of 10^4 on 2 x 16 x 16 cells) asserts its own checks: without QCR the
+# largest secondary speed is below 1e-8 U_b (measured 9e-17); with QCR2000 it is above 2e-3 U_b
+# (measured 2.7e-2) and the flow near the corner at (0.16, 0.16) D points into the corner along its
+# bisector.
+# Planned checks once it runs, informational at first: the largest secondary velocity within 30 %
+# of the DNS's at the same Reynolds number; its sense and place (on the corner bisector, towards
+# the corner) as the DNS; the wall shear stress along a wall within 10 % of the DNS's.

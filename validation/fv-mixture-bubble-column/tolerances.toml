@@ -1,0 +1,5 @@
+# Not run against the experiment yet (README.md). The quick run is a smoke test that asserts
+# itself (`cargo test --release -p fluidcraft-fv --test mixture bubbles_rise_from_an_aerator_and_leave_through_the_surface`).
+# Target once the profiles are digitised: the mean vertical liquid velocity on the axis within
+# 15 % of the measurement, and the profiles' shape (upflow in the core, downflow at the walls)
+# at both heights; rms fluctuations reported only (one momentum equation, README).

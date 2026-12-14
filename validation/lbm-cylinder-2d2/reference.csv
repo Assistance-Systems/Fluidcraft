@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+cylinder_2d2,C_D_max,3.2200,3.22,3.24,"Schäfer & Turek (1996), Notes Numer. Fluid Mech. 52, 547-566, Table 4 (band); value: FEATFLOW finest-level results 2D-2"
+cylinder_2d2,C_L_max,0.9859,0.985,1.01,"Schäfer & Turek (1996), Table 4 band [0.99, 1.01] widened to include FEATFLOW high-resolution value 0.9859"
+cylinder_2d2,Strouhal,0.30188,0.295,0.305,"Schäfer & Turek (1996), Table 4 (band); value: FEATFLOW finest-level results 2D-2"
+cylinder_2d2_u0.0375,C_D_max,3.2200,3.22,3.24,"as cylinder_2d2"
+cylinder_2d2_u0.0375,C_L_max,0.9859,0.985,1.01,"as cylinder_2d2"
+cylinder_2d2_u0.0375,Strouhal,0.30188,0.295,0.305,"as cylinder_2d2"

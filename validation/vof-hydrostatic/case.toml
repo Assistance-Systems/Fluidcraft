@@ -1,0 +1,32 @@
+id = "VAL-05b"
+name = "Hydrostatic tank"
+solver = "fv"
+model = "vof"
+domain = [[0.0, 0.0], [1.0, 1.0]]
+cells = [20, 20]
+cell_shapes = ["hex", "hex distorted 5 %", "hex distorted 10 %", "polygons"]
+water_level = [0.5, 0.52]
+top = ["wall", "atmosphere"]
+gravity = [0.0, -9.81, 0.0]
+dt = 0.01
+steps = 50
+
+[phases]
+rho_water = 998.2
+rho_air = 1.204
+
+# How `cargo xtask validate` runs this case (added by S7; the rest of this file is the case data).
+[harness]
+solver = "vof"
+status = "verified"
+work_package = "VAL-05"
+tests = "Tank at rest: spurious currents, volume conservation, hydrostatic pressure on regular, distorted and polygon meshes"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "n20"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_flow"
+filter = "hydrostatic_tank_stays_at_rest"

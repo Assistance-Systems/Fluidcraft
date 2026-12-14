@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# Exact: Neumann's solution of the one-phase Stefan problem (Carslaw & Jaeger 1959, Conduction of Heat in Solids, 2nd ed., Oxford, §11.2; Alexiades & Solomon 1993, Mathematical Modeling of Melting and Freezing Processes, Hemisphere): front s(t) = 2 lambda sqrt(alpha t) with lambda exp(lambda²) erf(lambda) = Ste / sqrt(pi); liquid T(x,t) = T_w - (T_w - T_m) erf(x / (2 sqrt(alpha t))) / erf(lambda). Computed here for Ste = 0.1, alpha = 1 m²/s.
+ste-0.1,lambda,0.2200163,,,"exact: root of lambda exp(lambda²) erf(lambda) = 0.1 / sqrt(pi)"
+ste-0.1,front_at_0.32s,0.2489200,,,"exact: 2 lambda sqrt(alpha t), m"
+ste-0.1,front_at_0.64s,0.3520260,,,"exact: 2 lambda sqrt(alpha t), m"
+ste-0.1,front_at_0.96s,0.4311421,,,"exact: 2 lambda sqrt(alpha t), m"
+ste-0.1,front_at_1.28s,0.4978400,,,"exact: 2 lambda sqrt(alpha t), m"

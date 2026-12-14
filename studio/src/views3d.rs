@@ -1,0 +1,759 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Studio's GPU 3D views, drawn by [`Render3d`]: the geometry scene (the part in its wind
+//! tunnel, with what is selected in the tree highlighted: surfaces of the part, sides of the
+//! tunnel, derived parts) and the render test (Tools > Render test), a made-up scene that shows
+//! what the 3D view draws and how fast. Without a GPU the geometry scene is painted the old way,
+//! by [`crate::viewport::Viewport`].
+
+use crate::pick::{Highlight, Hit, Outline};
+use crate::render3d::Render3d;
+use crate::viewport::{Preview, PICK, PREVIEW};
+use eframe::egui;
+use eframe::egui_wgpu::RenderState;
+use fluidcraft::case::Case;
+use fluidcraft_case::scene::{Colormap, DerivedPart};
+use fluidcraft_post::pick::Bvh;
+use fluidcraft_post::{Drawing, LineSet, Primitive, Scale, TriSurface};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
+
+type V3 = [f32; 3];
+
+/// Part triangles as read (STL units).
+pub type PartTris = Arc<Vec<[[f64; 3]; 3]>>;
+
+/// The part as the geometry scene shows it: its triangles as read (STL units) and the surface
+/// each belongs to.
+#[derive(Clone)]
+pub struct PartShown {
+    pub tris: PartTris,
+    /// The surface of each triangle, an index into `surfaces` (empty: all the first).
+    pub tri_surface: Arc<Vec<u32>>,
+    /// The surfaces: "Hull/deck" for the parts of a case made of parts; for an STL file the
+    /// names of its solids ("" for one without a name), whose part is the setup's first.
+    pub surfaces: Arc<Vec<String>>,
+    /// An STL file: `surfaces` are the names of its solids (see [`PartShown::names`]).
+    pub plain: bool,
+}
+
+impl PartShown {
+    /// The surfaces as the setup names them ("Hull/deck"). The solids of an STL file are the
+    /// surfaces of the setup's first part when they are the ones it lists, as the solvers read
+    /// them; else the whole file is that part's one surface.
+    pub fn names(&self, case: &Case) -> Vec<String> {
+        if !self.plain {
+            return self.surfaces.to_vec();
+        }
+        let (part, listed) = case.plain_part().unwrap_or_else(|| ("Part".into(), vec![]));
+        let same = listed.len() >= 2 && self.surfaces.len() == listed.len() && self.surfaces.iter().all(|n| !n.is_empty() && listed.contains(n));
+        let one = listed.first().map_or("surface", |s| s.as_str());
+        self.surfaces.iter().map(|s| format!("{part}/{}", if same { s.as_str() } else { one })).collect()
+    }
+
+    /// The surface of triangle `i` (an index into `surfaces`).
+    pub fn surface_of(&self, i: usize) -> usize {
+        (self.tri_surface.get(i).copied().unwrap_or(0) as usize).min(self.surfaces.len().saturating_sub(1))
+    }
+}
+
+/// The geometry scene as drawn this frame: its response, and what the mouse is on.
+pub struct GeometryView {
+    pub resp: egui::Response,
+    pub hover: Option<Hit>,
+}
+
+/// The GPU views of the Studio window.
+pub struct Views3d {
+    /// The window's GPU, when eframe draws with wgpu.
+    rs: Option<RenderState>,
+    geometry: Render3d,
+    /// The part the geometry drawing was made from, and the tunnel drawn around it.
+    part: Option<PartTris>,
+    tunnel: (V3, V3),
+    /// The see-through preview drawn with it (a refinement zone picked in the tree).
+    preview: Option<Preview>,
+    /// The part's triangles ready to be picked, built once per part on a thread of its own.
+    bvh: Option<Arc<Bvh>>,
+    making_bvh: Option<Receiver<Bvh>>,
+    /// What the mouse was on at a point of the view seen by a camera, kept while neither moves.
+    last_hover: Option<([f32; 2], crate::render3d::Camera, Option<Hit>)>,
+    /// The derived parts drawn over the geometry scene, by name, and what they were made from:
+    /// the parts, the tunnel and metres per drawing unit.
+    derived: Vec<(String, Outline)>,
+    derived_from: Option<(Vec<DerivedPart>, (V3, V3), f64)>,
+    test: Option<RenderTest>,
+}
+
+impl Views3d {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Views3d {
+        Views3d {
+            rs: cc.wgpu_render_state.clone(),
+            geometry: Render3d::new(),
+            part: None,
+            tunnel: ([0.0; 3], [0.0; 3]),
+            preview: None,
+            bvh: None,
+            making_bvh: None,
+            last_hover: None,
+            derived: vec![],
+            derived_from: None,
+            test: None,
+        }
+    }
+
+    /// Draw the geometry scene on the GPU, with what `highlight` covers in the pick colour,
+    /// `preview` see-through over the part and the case's derived parts over it, and find what
+    /// the mouse is on; None when there is no GPU (paint it the old way).
+    pub fn geometry(&mut self, ui: &mut egui::Ui, part: &PartShown, highlight: &Highlight, case: &Case, preview: Option<&Preview>) -> Option<GeometryView> {
+        let rs = self.rs.clone()?;
+        let new_part = !self.part.as_ref().is_some_and(|p| Arc::ptr_eq(p, &part.tris));
+        if new_part || self.preview.as_ref() != preview {
+            let again = self.part.is_some() && new_part;
+            self.part = Some(part.tris.clone());
+            self.tunnel = tunnel_box(part_bounds(&part.tris));
+            self.preview = preview.cloned();
+            let mut d = geometry_drawing(part);
+            d.primitives.extend(preview.map(preview_primitives).into_iter().flatten());
+            self.geometry.set_drawing(Arc::new(d));
+            if again {
+                // another part: show all of it, looking the same way
+                self.geometry.fit();
+            }
+            if new_part {
+                self.make_bvh(ui.ctx(), &part.tris);
+            }
+        }
+        if let Some(b) = self.making_bvh.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.bvh = Some(Arc::new(b));
+            self.making_bvh = None;
+            self.last_hover = None;
+        }
+        let weak = ui.visuals().weak_text_color();
+        let names = part.names(case);
+        self.geometry.set_overrides(&geometry_overrides(highlight, &names, weak));
+        let resp = self.geometry.show(ui, Some(&rs));
+        self.sync_derived(case);
+        self.paint_derived(ui, &resp, highlight, weak);
+        let busy = resp.dragged() || resp.is_pointer_button_down_on();
+        let hover = match resp.hover_pos() {
+            Some(p) if !busy || resp.clicked() || resp.secondary_clicked() => self.hover(p, resp.rect, part, &names),
+            _ => None,
+        };
+        Some(GeometryView { resp, hover })
+    }
+
+    /// Build the hierarchy that picks the part's triangles, on a thread of its own: a large part
+    /// takes a moment, and the view goes on meanwhile.
+    fn make_bvh(&mut self, ctx: &egui::Context, tris: &PartTris) {
+        let (tx, rx) = channel();
+        let (tris, ctx) = (tris.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let t: Vec<[V3; 3]> = tris.iter().map(|t| t.map(|p| p.map(|v| v as f32))).collect();
+            if tx.send(Bvh::new(&t)).is_ok() {
+                ctx.request_repaint();
+            }
+        });
+        self.bvh = None;
+        self.making_bvh = Some(rx);
+        self.last_hover = None;
+    }
+
+    /// What the mouse at `pos` is on, kept while the mouse and the camera stay where they are.
+    fn hover(&mut self, pos: egui::Pos2, rect: egui::Rect, part: &PartShown, names: &[String]) -> Option<Hit> {
+        let s = [pos.x - rect.min.x, pos.y - rect.min.y];
+        let cam = *self.geometry.camera();
+        if let Some((p, c, h)) = &self.last_hover {
+            if *p == s && *c == cam {
+                return h.clone();
+            }
+        }
+        let h = self.hit_at(s, rect.width(), rect.height(), part, names);
+        self.last_hover = Some((s, cam, h.clone()));
+        h
+    }
+
+    /// What is at screen point `s` (points from the view's top-left corner) of the geometry scene
+    /// `w` × `h` points: a derived line or point within a few points of it, else the nearest
+    /// surface of the part or of a derived part along the ray from the eye, else the side of the
+    /// tunnel the ray leaves through (the wall seen from inside).
+    fn hit_at(&self, s: [f32; 2], w: f32, h: f32, part: &PartShown, names: &[String]) -> Option<Hit> {
+        const NEAR: f32 = 6.0;
+        let cam = self.geometry.camera();
+        let at = |p: V3| cam.project(p, w, h);
+        let dist = |a: [f32; 2], b: [f32; 2]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+        for (name, o) in self.derived.iter().filter(|(_, o)| o.tris.is_empty()) {
+            let line = o.lines.iter().flat_map(|l| l.windows(2)).any(|w| match (at(w[0]), at(w[1])) {
+                (Some(a), Some(b)) => segment_distance(s, a, b) < NEAR,
+                _ => false,
+            });
+            if line || o.points.iter().filter_map(|p| at(*p)).any(|q| dist(s, q) < NEAR + 2.0) {
+                return Some(Hit::Derived(name.clone()));
+            }
+        }
+        let (o, d) = cam.ray(s, w, h);
+        let mut best: Option<(f32, Hit)> = None;
+        if let Some(x) = self.bvh.as_ref().and_then(|b| b.hit(o, d)) {
+            best = names.get(part.surface_of(x.tri)).map(|n| (x.t, Hit::Surface(n.clone())));
+        }
+        for (name, out) in &self.derived {
+            for t in &out.tris {
+                if let Some((t, _, _)) = fluidcraft_post::pick::ray_triangle(o, d, t) {
+                    if best.as_ref().is_none_or(|b| t < b.0) {
+                        best = Some((t, Hit::Derived(name.clone())));
+                    }
+                }
+            }
+        }
+        if let Some((_, h)) = best {
+            return Some(h);
+        }
+        let (lo, hi) = self.tunnel;
+        crate::pick::exit_side(o, d, lo, hi).map(|(k, _)| Hit::Side(k))
+    }
+
+    /// Make the derived parts' shapes again when they, the tunnel or the case's unit changed.
+    fn sync_derived(&mut self, case: &Case) {
+        let k = 1.0 / case.tunnel.scale.max(1e-30);
+        if self.derived_from.as_ref().is_some_and(|(parts, tunnel, kk)| parts[..] == case.derived_parts.0[..] && *tunnel == self.tunnel && *kk == k) {
+            return;
+        }
+        let (lo, hi) = self.tunnel;
+        self.derived = case.derived_parts.iter().filter_map(|p| Some((p.name.clone(), crate::pick::derived_shape(&p.shape, k, lo, hi)?))).collect();
+        self.derived_from = Some((case.derived_parts.0.clone(), self.tunnel, k));
+        self.last_hover = None;
+    }
+
+    /// The derived parts over the geometry scene: thin outlines, the highlighted ones filled
+    /// see-through and outlined bold in the pick colour.
+    fn paint_derived(&self, ui: &egui::Ui, resp: &egui::Response, highlight: &Highlight, weak: egui::Color32) {
+        let rect = resp.rect;
+        let cam = self.geometry.camera();
+        let at = |p: V3| cam.project(p, rect.width(), rect.height()).map(|s| rect.min + egui::vec2(s[0], s[1]));
+        let painter = ui.painter_at(rect);
+        let pick = egui::Color32::from_rgb(PICK[0], PICK[1], PICK[2]);
+        for (name, o) in &self.derived {
+            let picked = highlight.derived.contains(name);
+            let stroke = if picked { egui::Stroke::new(2.5, pick) } else { egui::Stroke::new(1.0, weak) };
+            if picked {
+                let fill = egui::Color32::from_rgba_unmultiplied(PICK[0], PICK[1], PICK[2], 60);
+                let mut mesh = egui::Mesh::default();
+                for t in &o.tris {
+                    let Some(q) = t.iter().map(|p| at(*p)).collect::<Option<Vec<_>>>() else { continue };
+                    let base = mesh.vertices.len() as u32;
+                    for p in q {
+                        mesh.colored_vertex(p, fill);
+                    }
+                    mesh.add_triangle(base, base + 1, base + 2);
+                }
+                painter.add(egui::Shape::mesh(mesh));
+            }
+            for l in &o.lines {
+                for w in l.windows(2) {
+                    if let (Some(a), Some(b)) = (at(w[0]), at(w[1])) {
+                        painter.line_segment([a, b], stroke);
+                    }
+                }
+            }
+            for p in o.points.iter().filter_map(|p| at(*p)) {
+                let r = if picked { 7.0 } else { 5.0 };
+                painter.line_segment([p - egui::vec2(r, 0.0), p + egui::vec2(r, 0.0)], stroke);
+                painter.line_segment([p - egui::vec2(0.0, r), p + egui::vec2(0.0, r)], stroke);
+            }
+        }
+    }
+
+    /// The render test tab.
+    pub fn render_test(&mut self, ui: &mut egui::Ui) {
+        let t = self.test.get_or_insert_with(RenderTest::new);
+        t.ui(ui, self.rs.as_ref());
+    }
+}
+
+/// Distance from point `p` to the segment `a`–`b` (on the screen).
+fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let l2 = dx * dx + dy * dy;
+    let t = if l2 > 0.0 { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+    ((p[0] - a[0] - t * dx).powi(2) + (p[1] - a[1] - t * dy).powi(2)).sqrt()
+}
+
+/// A small label beside the mouse at `pos`, kept inside `rect`: what it is on.
+pub fn hover_label(ui: &egui::Ui, rect: egui::Rect, pos: egui::Pos2, text: &str) {
+    let painter = ui.painter_at(rect);
+    let font = egui::FontId::proportional(13.0);
+    let galley = painter.layout_no_wrap(text.to_string(), font, ui.visuals().text_color());
+    let size = galley.size() + egui::vec2(10.0, 6.0);
+    let mut at = pos + egui::vec2(16.0, 14.0);
+    at.x = at.x.min(rect.right() - size.x - 2.0).max(rect.left() + 2.0);
+    if at.y + size.y > rect.bottom() - 2.0 {
+        at.y = pos.y - size.y - 8.0;
+    }
+    let frame = egui::Rect::from_min_size(at, size);
+    painter.rect(frame, 3.0, ui.visuals().window_fill, ui.visuals().window_stroke, egui::StrokeKind::Inside);
+    painter.galley(at + egui::vec2(5.0, 3.0), galley, ui.visuals().text_color());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The geometry scene
+
+/// Primitives of the geometry drawing, by index: the tunnel's edges, the six sides of the tunnel
+/// (−X, +X, −Y, +Y, −Z, +Z) each as a face (`FACES + k`) and as its outline (`RINGS + k`), all
+/// its edges bold, the inflow arrow, then the part, one primitive per surface (`SURFACES + s`).
+const EDGES: usize = 0;
+const FACES: usize = 1;
+const RINGS: usize = FACES + 6;
+const ALL_EDGES: usize = RINGS + 6;
+const ARROW: usize = ALL_EDGES + 1;
+const SURFACES: usize = ARROW + 1;
+
+/// The part's colour, as the CPU view paints it.
+const PART_COLOR: [u8; 3] = [150, 170, 190];
+const ARROW_COLOR: [u8; 3] = [90, 160, 255];
+
+fn rgba(c: [u8; 3], alpha: f32) -> [f32; 4] {
+    [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, alpha]
+}
+
+fn lines(positions: Vec<[f32; 3]>, strips: Vec<u32>, color: [f32; 4], width: f32) -> Primitive {
+    Primitive::Lines(LineSet { positions, strips, values: vec![], scale: None, color, width })
+}
+
+/// The box around the part's finite corners (a unit box about the origin when there are none).
+fn part_bounds(tris: &[[[f64; 3]; 3]]) -> (V3, V3) {
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for p in tris.iter().flatten().map(|p| p.map(|v| v as f32)).filter(|p| p.iter().all(|v| v.is_finite())) {
+        for a in 0..3 {
+            lo[a] = lo[a].min(p[a]);
+            hi[a] = hi[a].max(p[a]);
+        }
+    }
+    if lo[0] > hi[0] {
+        ([-0.5; 3], [0.5; 3])
+    } else {
+        (lo, hi)
+    }
+}
+
+/// The wind tunnel drawn around a part whose box is `lo`–`hi`, laid out as the CPU view lays it
+/// out: 2 part sizes towards −X, 5 towards +X and 1.5 to the other sides, a part size being the
+/// larger of its sizes along Y and Z.
+fn tunnel_box((lo, hi): (V3, V3)) -> (V3, V3) {
+    let l = (hi[1] - lo[1]).max(hi[2] - lo[2]).max(1e-30);
+    ([lo[0] - 2.0 * l, lo[1] - 1.5 * l, lo[2] - 1.5 * l], [hi[0] + 5.0 * l, hi[1] + 1.5 * l, hi[2] + 1.5 * l])
+}
+
+/// The part in its wind tunnel ([`tunnel_box`]), a primitive per surface of the part, with the
+/// tunnel faces and edges a highlight shows (hidden until then) and the inflow arrow.
+pub fn geometry_drawing(part: &PartShown) -> Drawing {
+    let tris = &part.tris;
+    let n = part.surfaces.len().max(1);
+    let mut counts = vec![0usize; n];
+    for i in 0..tris.len() {
+        counts[part.surface_of(i)] += 1;
+    }
+    let mut positions: Vec<Vec<[f32; 3]>> = counts.iter().map(|c| Vec::with_capacity(3 * c)).collect();
+    for (i, t) in tris.iter().enumerate() {
+        positions[part.surface_of(i)].extend(t.iter().map(|p| p.map(|v| v as f32)));
+    }
+    let surfaces = positions.into_iter().map(|positions| {
+        let indices = (0..positions.len() as u32).collect();
+        Primitive::Triangles(TriSurface { positions, normals: vec![], indices, values: vec![], scale: None, color: rgba(PART_COLOR, 1.0) })
+    });
+    let (lo, hi) = part_bounds(tris);
+    let l = (hi[1] - lo[1]).max(hi[2] - lo[2]).max(1e-30);
+    let (c1, c2) = (0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2]));
+    let (blo, bhi) = tunnel_box((lo, hi));
+    let corner = |i: usize| [if i & 1 == 0 { blo[0] } else { bhi[0] }, if i & 2 == 0 { blo[1] } else { bhi[1] }, if i & 4 == 0 { blo[2] } else { bhi[2] }];
+    // the twelve edges, one polyline each
+    let mut edge_points = vec![];
+    for i in 0..8usize {
+        for b in [1usize, 2, 4] {
+            if i & b == 0 {
+                edge_points.extend([corner(i), corner(i | b)]);
+            }
+        }
+    }
+    let pairs: Vec<u32> = (0..=12).map(|k| 2 * k).collect();
+    // faces as corner loops: x = min, x = max, then the four sides
+    let face = |c: [usize; 4]| c.map(corner);
+    let quads = |faces: &[[usize; 4]]| {
+        let positions: Vec<[f32; 3]> = faces.iter().flat_map(|f| face(*f)).collect();
+        let indices = (0..faces.len() as u32).flat_map(|k| [4 * k, 4 * k + 1, 4 * k + 2, 4 * k, 4 * k + 2, 4 * k + 3]).collect();
+        Primitive::Triangles(TriSurface { positions, normals: vec![], indices, values: vec![], scale: None, color: rgba(PICK, 0.0) })
+    };
+    let ring = |f: [usize; 4]| {
+        let mut p = face(f).to_vec();
+        p.push(p[0]);
+        p
+    };
+    // corner loops of the sides: −X, +X, −Y, +Y, −Z, +Z (corner bit a set: the + side of axis a)
+    let sides = [[0, 2, 6, 4], [1, 3, 7, 5], [0, 1, 5, 4], [2, 3, 7, 6], [0, 1, 3, 2], [4, 5, 7, 6]];
+    // the inflow arrow, with a head that shows from every side
+    let (a0, a1) = ([blo[0] - 0.8 * l, c1, c2], [blo[0] + 0.2 * l, c1, c2]);
+    let (back, side) = (0.25 * l * 0.866, 0.25 * l * 0.5);
+    let mut arrow = vec![a0, a1];
+    for (dy, dz) in [(side, 0.0), (-side, 0.0), (0.0, side), (0.0, -side)] {
+        arrow.extend([a1, [a1[0] - back, a1[1] + dy, a1[2] + dz]]);
+    }
+    let mut primitives = vec![lines(edge_points.clone(), pairs.clone(), [0.5, 0.5, 0.5, 1.0], 1.0)];
+    primitives.extend(sides.iter().map(|f| quads(&[*f])));
+    primitives.extend(sides.iter().map(|f| lines(ring(*f), vec![0, 5], rgba(PICK, 0.0), 2.5)));
+    primitives.push(lines(edge_points, pairs, rgba(PICK, 0.0), 2.5));
+    primitives.push(lines(arrow, (0..=5).map(|k| 2 * k).collect(), rgba(ARROW_COLOR, 1.0), 2.0));
+    debug_assert_eq!(primitives.len(), SURFACES);
+    primitives.extend(surfaces);
+    let mut d = Drawing { primitives, ..Default::default() };
+    d.fit_bounds();
+    d
+}
+
+/// A see-through preview as primitives after the geometry drawing's own: translucent faces and
+/// their edges.
+fn preview_primitives(p: &Preview) -> Vec<Primitive> {
+    let f = |q: &[f64; 3]| q.map(|v| v as f32);
+    let positions: Vec<[f32; 3]> = p.tris.iter().flat_map(|t| t.iter().map(f)).collect();
+    let indices = (0..positions.len() as u32).collect();
+    let faces = Primitive::Triangles(TriSurface { positions, normals: vec![], indices, values: vec![], scale: None, color: rgba(PREVIEW, 0.2) });
+    let points: Vec<[f32; 3]> = p.lines.iter().flat_map(|l| l.iter().map(f)).collect();
+    let strips = (0..=p.lines.len() as u32).map(|k| 2 * k).collect();
+    vec![faces, lines(points, strips, rgba(PREVIEW, 1.0), 1.5)]
+}
+
+/// The colours of the geometry scene this frame: tunnel edges in the theme's weak colour, and
+/// what `h` covers in the pick colour: sides of the tunnel see-through with bold edges, the
+/// domain's edges bold, surfaces of the part (`names`, as the setup names them) solid.
+pub fn geometry_overrides(h: &Highlight, names: &[String], weak: egui::Color32) -> Vec<(usize, [f32; 4])> {
+    let [r, g, b, a] = weak.to_srgba_unmultiplied();
+    let mut o = vec![(EDGES, rgba([r, g, b], a as f32 / 255.0))];
+    let (face, bold) = (rgba(PICK, 70.0 / 255.0), rgba(PICK, 1.0));
+    if h.domain {
+        o.push((ALL_EDGES, bold));
+    }
+    for k in (0..6).filter(|k| h.side(k / 2, k % 2)) {
+        o.extend([(FACES + k, face), (RINGS + k, bold)]);
+    }
+    o.extend(names.iter().enumerate().filter(|(_, n)| h.takes(n)).map(|(s, _)| (SURFACES + s, bold)));
+    o
+}
+
+// ---------------------------------------------------------------------------------------------
+// The render test
+
+/// Sphere sizes the render test offers: label, triangles.
+const DETAIL: [(&str, usize); 4] = [("10 k", 10_000), ("100 k", 100_000), ("1 M", 1_000_000), ("5 M", 5_000_000)];
+
+/// The render test tab: its view, the sphere size, and a drawing being made.
+struct RenderTest {
+    view: Render3d,
+    detail: usize,
+    making: Option<(Receiver<Drawing>, std::time::Instant)>,
+    /// Seconds the last drawing took to make.
+    made: f64,
+    /// Turn the view all the time (to see the frame rate).
+    turn: bool,
+    /// Smoothed seconds per frame while turning.
+    frame: f32,
+}
+
+impl RenderTest {
+    fn new() -> RenderTest {
+        let mut t = RenderTest { view: Render3d::new(), detail: 0, making: None, made: 0.0, turn: false, frame: 0.0 };
+        t.make();
+        t
+    }
+
+    /// Make the drawing for the chosen detail on a background thread.
+    fn make(&mut self) {
+        let n = DETAIL[self.detail].1;
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(test_drawing(n));
+        });
+        self.making = Some((rx, std::time::Instant::now()));
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, rs: Option<&RenderState>) {
+        if let Some((rx, t0)) = &self.making {
+            match rx.try_recv() {
+                Ok(d) => {
+                    self.made = t0.elapsed().as_secs_f64();
+                    self.view.set_drawing(Arc::new(d));
+                    self.making = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => ui.ctx().request_repaint_after(std::time::Duration::from_millis(50)),
+                Err(_) => self.making = None,
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label("Sphere").on_hover_text("How many triangles the sphere is made of: try 5 M to see whether the view keeps up");
+            for (k, (name, _)) in DETAIL.iter().enumerate() {
+                if ui.selectable_label(self.detail == k, *name).clicked() && self.detail != k {
+                    self.detail = k;
+                    self.make();
+                }
+            }
+            ui.separator();
+            ui.checkbox(&mut self.turn, "Turn").on_hover_text("Turn the view all the time, to see how many pictures a second it draws");
+            if self.making.is_some() {
+                ui.spinner();
+                ui.weak("making the drawing…");
+            } else {
+                let sent = self.view.upload_seconds().map(|s| format!(", sent to the graphics card in {s:.2} s")).unwrap_or_default();
+                ui.weak(format!("made in {:.2} s{sent}", self.made));
+            }
+            if self.turn && self.frame > 0.0 {
+                ui.weak(format!("{:.0} pictures a second", 1.0 / self.frame));
+            }
+        });
+        if self.turn {
+            let dt = ui.input(|i| i.unstable_dt).clamp(1e-4, 0.25);
+            self.frame = if self.frame > 0.0 { 0.9 * self.frame + 0.1 * dt } else { dt };
+            self.view.camera_mut().yaw += 0.5 * dt;
+            ui.ctx().request_repaint();
+        } else {
+            self.frame = 0.0;
+        }
+        self.view.show(ui, rs);
+    }
+}
+
+/// Speed of the made-up flow in the render test, m/s.
+const U: f32 = 20.0;
+
+/// x velocity of the render test's flow at `p`: potential flow past a sphere of radius 1 at
+/// the origin, with a made-up wake behind it (as wide high up as low down, so the plane shows it).
+fn test_velocity(p: [f32; 3]) -> f32 {
+    let r2 = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).max(1.0);
+    let r = r2.sqrt();
+    let u = U * (1.0 + 0.5 / (r2 * r) - 1.5 * p[0] * p[0] / (r2 * r2 * r));
+    let wake = if p[0] > 0.0 { 14.0 * (-p[1] * p[1] / 0.5).exp() * (1.0 - (-2.0 * p[0]).exp()) * (-p[0] / 8.0).exp() } else { 0.0 };
+    u - wake
+}
+
+/// Rows of the render test's sphere for about `triangles` triangles (twice as many columns).
+fn sphere_rows(triangles: usize) -> usize {
+    ((triangles as f64 / 4.0).sqrt().round() as usize).max(4)
+}
+
+/// The render test's drawing: a sphere of about `sphere_triangles` triangles coloured by
+/// pressure in ten bands, a plane under it coloured by velocity with holes that have no value,
+/// grid lines lying on the plane, two helix lines coloured by velocity, a see-through box and
+/// two colour bars.
+pub fn test_drawing(sphere_triangles: usize) -> Drawing {
+    let pressure =
+        Scale { title: "Pressure".into(), unit: "Pa".into(), map: Colormap::BlueRed, min: -300.0, max: 250.0, levels: 10, log: false, reversed: false, labels: 0, hidden: false, ..Default::default() };
+    let velocity =
+        Scale { title: "Velocity: x".into(), unit: "m/s".into(), map: Colormap::Viridis, min: 0.0, max: 25.0, levels: 0, log: false, reversed: false, labels: 0, hidden: false, ..Default::default() };
+    // the sphere: potential-flow pressure, q (1 - 9/4 sin² θ) from the upstream point
+    let nv = sphere_rows(sphere_triangles);
+    let nu = 2 * nv;
+    let q = 0.5 * 1.2 * (U as f64).powi(2);
+    let (mut positions, mut normals, mut values) = (vec![], vec![], vec![]);
+    for j in 0..=nv {
+        let th = std::f32::consts::PI * j as f32 / nv as f32;
+        for i in 0..=nu {
+            let ph = 2.0 * std::f32::consts::PI * i as f32 / nu as f32;
+            let n = [th.cos(), th.sin() * ph.cos(), th.sin() * ph.sin()];
+            positions.push(n);
+            normals.push(n);
+            let sin2 = 1.0 - (n[0] as f64).powi(2);
+            values.push(pressure.position(q * (1.0 - 2.25 * sin2)));
+        }
+    }
+    let mut indices = Vec::with_capacity(6 * nu * nv);
+    for j in 0..nv as u32 {
+        for i in 0..nu as u32 {
+            let a = j * (nu as u32 + 1) + i;
+            let b = a + nu as u32 + 1;
+            indices.extend([a, b, a + 1, a + 1, b, b + 1]);
+        }
+    }
+    let sphere = TriSurface { positions, normals, indices, values, scale: Some(0), color: [1.0; 4] };
+    // the plane below, with a round and a square hole
+    let (x0, x1, y0, y1, z) = (-3.0f32, 4.0f32, -2.5f32, 2.5f32, -1.5f32);
+    let (nx, ny) = (140usize, 100usize);
+    let (mut positions, mut values) = (vec![], vec![]);
+    for j in 0..=ny {
+        for i in 0..=nx {
+            let p = [x0 + (x1 - x0) * i as f32 / nx as f32, y0 + (y1 - y0) * j as f32 / ny as f32, z];
+            let hole = (p[0] - 2.6).powi(2) + (p[1] - 1.3).powi(2) < 0.35f32.powi(2) || (3.0..=3.6).contains(&p[0]) && (-2.0..=-1.0).contains(&p[1]);
+            values.push(if hole { f32::NAN } else { velocity.position(test_velocity(p) as f64) });
+            positions.push(p);
+        }
+    }
+    let mut indices = vec![];
+    for j in 0..ny as u32 {
+        for i in 0..nx as u32 {
+            let a = j * (nx as u32 + 1) + i;
+            let b = a + nx as u32 + 1;
+            indices.extend([a, a + 1, b + 1, a, b + 1, b]);
+        }
+    }
+    let plane = TriSurface { positions, normals: vec![], indices, values, scale: Some(1), color: [1.0; 4] };
+    // grid lines lying on the plane, a unit apart
+    let mut grid = vec![];
+    for k in 0..=7 {
+        let x = x0 + k as f32;
+        grid.extend([[x, y0, z], [x, y1, z]]);
+    }
+    for k in 0..=5 {
+        let y = y0 + k as f32;
+        grid.extend([[x0, y, z], [x1, y, z]]);
+    }
+    let grid_strips = (0..=grid.len() as u32 / 2).map(|k| 2 * k).collect();
+    // two helices around the x axis, coloured by velocity
+    let (mut helix, mut helix_values) = (vec![], vec![]);
+    for phase in [0.0f32, std::f32::consts::PI] {
+        for k in 0..=400 {
+            let t = x0 + (x1 - x0) * k as f32 / 400.0;
+            let p = [t, 1.4 * (2.0 * t + phase).cos(), 1.4 * (2.0 * t + phase).sin()];
+            helix_values.push(velocity.position(test_velocity(p) as f64));
+            helix.push(p);
+        }
+    }
+    let helices = LineSet { positions: helix, strips: vec![0, 401, 802], values: helix_values, scale: Some(1), color: [1.0; 4], width: 3.0 };
+    // a see-through box just above the plane (faces in the same place flicker in any renderer)
+    let (blo, bhi) = ([2.0f32, -0.6, z + 0.02], [3.0f32, 0.6, -0.3]);
+    let corners: Vec<[f32; 3]> =
+        (0..8).map(|i| [if i & 1 == 0 { blo[0] } else { bhi[0] }, if i & 2 == 0 { blo[1] } else { bhi[1] }, if i & 4 == 0 { blo[2] } else { bhi[2] }]).collect();
+    let faces: [[u32; 4]; 6] = [[0, 2, 6, 4], [1, 5, 7, 3], [0, 4, 5, 1], [2, 3, 7, 6], [0, 1, 3, 2], [4, 6, 7, 5]];
+    let box_indices = faces.iter().flat_map(|f| [f[0], f[1], f[2], f[0], f[2], f[3]]).collect();
+    let see_through = TriSurface { positions: corners, normals: vec![], indices: box_indices, values: vec![], scale: None, color: [0.85, 0.9, 1.0, 0.35] };
+    let mut d = Drawing {
+        primitives: vec![
+            Primitive::Triangles(sphere),
+            Primitive::Triangles(plane),
+            lines(grid, grid_strips, [0.25, 0.25, 0.25, 1.0], 1.0),
+            Primitive::Lines(helices),
+            Primitive::Triangles(see_through),
+        ],
+        scales: vec![pressure, velocity],
+        bounds: None,
+        notes: vec![
+            "Render test: a made-up flow".into(),
+            "Sphere: pressure in 10 bands. Plane: velocity; its holes have no value (grey).".into(),
+            "Lines coloured by velocity; a see-through box.".into(),
+        ],
+        ..Default::default()
+    };
+    d.fit_bounds();
+    d
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cube() -> PartShown {
+        let tris = vec![[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], [[1.0, 1.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]], [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 0.0, 0.0]]];
+        PartShown { tris: Arc::new(tris), tri_surface: Arc::new(vec![0, 1, 1]), surfaces: Arc::new(vec!["Box/bottom".into(), "Box/top".into()]), plain: false }
+    }
+
+    #[test]
+    fn the_geometry_drawing_holds_the_part_and_its_tunnel() {
+        let d = geometry_drawing(&cube());
+        // a primitive per surface of the part, after the tunnel
+        assert_eq!(d.primitives.len(), SURFACES + 2);
+        let Primitive::Triangles(bottom) = &d.primitives[SURFACES] else { panic!("the part's first surface") };
+        assert_eq!((bottom.positions.len(), bottom.indices.len()), (3, 3));
+        let Primitive::Triangles(top) = &d.primitives[SURFACES + 1] else { panic!("the part's second surface") };
+        assert_eq!((top.positions.len(), top.indices.len()), (6, 6));
+        // the tunnel: 2 sizes upstream, 5 downstream, 1.5 to the sides (size 1); the arrow starts
+        // 0.8 further upstream
+        let (lo, hi) = d.bounds.unwrap();
+        let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-5);
+        assert!(near(lo, [-2.8, -1.5, -1.5]) && near(hi, [6.0, 2.5, 2.5]), "{lo:?} {hi:?}");
+        let Primitive::Lines(edges) = &d.primitives[EDGES] else { panic!() };
+        assert_eq!((edges.positions.len(), edges.strips.len()), (24, 13));
+        // what a highlight shows is hidden until then
+        for k in FACES..ARROW {
+            let a = match &d.primitives[k] {
+                Primitive::Triangles(t) => t.color[3],
+                Primitive::Lines(l) => l.color[3],
+            };
+            assert_eq!(a, 0.0, "primitive {k}");
+        }
+        // an STL file read as one surface: one primitive for all of it
+        let one = PartShown { tri_surface: Arc::new(vec![]), surfaces: Arc::new(vec![String::new()]), plain: true, ..cube() };
+        assert_eq!(geometry_drawing(&one).primitives.len(), SURFACES + 1);
+    }
+
+    #[test]
+    fn highlights_pick_their_faces_edges_and_surfaces() {
+        let weak = egui::Color32::from_gray(140);
+        let names = ["Box/bottom".to_string(), "Box/top".to_string()];
+        let shown = |h: &Highlight| geometry_overrides(h, &names, weak).iter().filter(|(_, c)| c[3] > 0.0).map(|(k, _)| *k).collect::<Vec<_>>();
+        let of = |s: &[&str]| Highlight::of_surfaces(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        assert_eq!(shown(&Highlight::default()), vec![EDGES]);
+        assert_eq!(shown(&of(&["domain/x-"])), vec![EDGES, FACES, RINGS]);
+        assert_eq!(shown(&of(&["domain/x+"])), vec![EDGES, FACES + 1, RINGS + 1]);
+        assert_eq!(shown(&of(&["domain/y-", "domain/y+", "domain/z-", "domain/z+"])), vec![EDGES, FACES + 2, RINGS + 2, FACES + 3, RINGS + 3, FACES + 4, RINGS + 4, FACES + 5, RINGS + 5]);
+        assert_eq!(shown(&of(&["domain/z+"])), vec![EDGES, FACES + 5, RINGS + 5]);
+        // a region: the domain's edges and the surfaces in it
+        let region = Highlight { domain: true, ..of(&["Box/top"]) };
+        assert_eq!(shown(&region), vec![EDGES, ALL_EDGES, SURFACES + 1]);
+        // surfaces of the part, one, the other, or the whole part; and a boundary on a surface
+        // and a side
+        assert_eq!(shown(&of(&["Box/top"])), vec![EDGES, SURFACES + 1]);
+        assert_eq!(shown(&Highlight::part("Box")), vec![EDGES, SURFACES, SURFACES + 1]);
+        assert_eq!(shown(&Highlight::part("Other")), vec![EDGES]);
+        assert_eq!(shown(&of(&["Box/bottom", "domain/x+"])), vec![EDGES, FACES + 1, RINGS + 1, SURFACES]);
+        assert_eq!(geometry_overrides(&Highlight::default(), &names, weak)[0].1, [140.0 / 255.0, 140.0 / 255.0, 140.0 / 255.0, 1.0]);
+    }
+
+    #[test]
+    fn a_line_is_near_the_mouse_by_its_closest_point() {
+        assert!((segment_distance([5.0, 3.0], [0.0, 0.0], [10.0, 0.0]) - 3.0).abs() < 1e-6);
+        // beyond an end: the distance to that end
+        assert!((segment_distance([13.0, 4.0], [0.0, 0.0], [10.0, 0.0]) - 5.0).abs() < 1e-6);
+        // a segment that is a point
+        assert!((segment_distance([3.0, 4.0], [0.0, 0.0], [0.0, 0.0]) - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn an_stl_files_solids_are_its_parts_surfaces_when_the_setup_lists_them() {
+        let mut case = Case::default();
+        let part = case.plain_part().unwrap().0;
+        let shown = |surfaces: &[&str]| PartShown {
+            tris: Arc::new(vec![]),
+            tri_surface: Arc::new(vec![]),
+            surfaces: Arc::new(surfaces.iter().map(|s| s.to_string()).collect()),
+            plain: true,
+        };
+        // one surface: the whole file, however its solids are named
+        let listed = case.plain_part().unwrap().1;
+        assert_eq!(shown(&["hull", "deck"]).names(&case), vec![format!("{part}/{}", listed[0]); 2]);
+        // the solids the setup lists, each a surface
+        case.setup.parts.0[0].surfaces = vec!["deck".into(), "hull".into()];
+        assert_eq!(shown(&["hull", "deck"]).names(&case), [format!("{part}/hull"), format!("{part}/deck")]);
+        // a solid it does not list: the file is its first surface
+        assert_eq!(shown(&["hull", "mast"]).names(&case), [format!("{part}/deck"), format!("{part}/deck")]);
+        // a case made of parts names them itself
+        let made = PartShown { plain: false, ..shown(&["Wing/upper"]) };
+        assert_eq!(made.names(&case), ["Wing/upper"]);
+    }
+
+    #[test]
+    fn the_render_test_has_everything_it_shows() {
+        let d = test_drawing(10_000);
+        assert_eq!(d.scales.len(), 2);
+        let Primitive::Triangles(sphere) = &d.primitives[0] else { panic!() };
+        let n = sphere.indices.len() / 3;
+        assert!((9_000..=11_000).contains(&n), "{n} sphere triangles");
+        assert!(sphere.values.iter().all(|v| (0.0..=1.0).contains(v)));
+        let Primitive::Triangles(plane) = &d.primitives[1] else { panic!() };
+        let holes = plane.values.iter().filter(|v| v.is_nan()).count();
+        assert!(holes > 20 && holes < plane.values.len() / 10, "{holes} corners without a value");
+        let Primitive::Lines(helices) = &d.primitives[3] else { panic!() };
+        assert_eq!(helices.strips, vec![0, 401, 802]);
+        assert_eq!(helices.positions.len(), 802);
+        let Primitive::Triangles(glass) = &d.primitives[4] else { panic!() };
+        assert!(glass.color[3] < 1.0);
+        // the flow is faster beside the sphere than ahead of it, and slow in the wake
+        assert!(test_velocity([0.0, 1.5, 0.0]) > test_velocity([-1.5, 0.0, 0.0]));
+        assert!(test_velocity([2.0, 0.0, 0.0]) < 0.7 * U);
+        // the biggest choice is the 5 million triangles the view is made for
+        let rows = sphere_rows(DETAIL[3].1);
+        assert!((4_990_000..=5_010_000).contains(&(4 * rows * rows)));
+    }
+}

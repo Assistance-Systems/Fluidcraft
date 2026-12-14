@@ -1,0 +1,8 @@
+# Acceptance criteria. The quick run is a cargo test that asserts itself (README.md): no
+# [[check]] here, as the harness reads no metrics from a cargo-test run.
+#
+# The test's own tolerances, which are a promise (tighten them, never loosen them silently):
+#   slip over the exact balance: within 1e-6 (measured 1.8e-13)
+#   net volume flux: below 1e-9 of the slip
+#   pressure gradient over the mixture's weight: within 1e-6
+#   volume fraction at mid-height: the starting 0.02 within 1e-9

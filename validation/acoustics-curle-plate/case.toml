@@ -1,0 +1,27 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "acoustics-curle-plate"
+title = "Broadband noise sources: boundary-layer (Curle) surface acoustic power of a flat plate"
+
+[harness]
+solver = "fv"
+# skeleton: the plate runs and the digitised wall-pressure data are still to come (README)
+status = "not-validated"
+work_package = "PHYS broadband noise"
+tests = "The boundary-layer surface acoustic power of a zero-pressure-gradient flat plate: the wall pressure fluctuation it assumes (p_rms = 2.5 tau_w) against measurements, the power against the closure evaluated by hand from the run's wall shear stress and k, and its growth with the free-stream speed"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only: the walls of a turbulent channel radiate a positive boundary-layer power on
+# every wall face and nowhere else, and the reports in W and W/m2 agree.
+[[harness.run]]
+grid = "channel-30x10-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "broadband_noise"
+filter = "a_channel_radiates_where_it_is_turbulent"
+
+[setup]
+geometry = "zero-pressure-gradient flat plate, as fv-flat-plate-sst (NASA TMR 2DZP: Re = 5e6 per length unit, the plate from x = 0 to 2)"
+turbulence = "k-omega SST, low-y+ (y+ about 1) and wall functions (y+ about 50), steady"
+speeds = "three free-stream speeds a factor 2 apart at the same Reynolds number per length (the viscosity scaled), and three at the same viscosity"
+measured = "Surface acoustic power along the plate; p_rms = 2.5 tau_w against measured wall-pressure levels; total power of the plate against the closure by hand; dB change with the speed"

@@ -1,0 +1,7 @@
+# Exact answers (no experiment): calm water stays at rest; the basin level settles to the
+# outside level; the wet area below a tilted plane in the unit square.
+quantity,value
+calm_max_speed,0
+settled_level_drain,0.4
+settled_level_fill,0.6
+wet_area_tilted_plane,0.40625

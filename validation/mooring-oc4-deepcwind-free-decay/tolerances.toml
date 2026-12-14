@@ -1,0 +1,5 @@
+# Acceptance criteria. None yet: the case is not-validated and its quick tier (runner = "cargo-test")
+# asserts its own check: the surge free-decay period of the platform's mass on the three OC4 lines,
+# without water, within 1 % of 2π √(m/K) from the stiffness of the offset curve (measured 2026-12-04:
+# 87.04 s against 87.09 s, -0.06 %). The checks against reference.csv, with the reason for each
+# tolerance, come with the case's first full run.

@@ -1,0 +1,13 @@
+case,metric,value,lo,hi,source
+# Deposition and splashing of droplets on a wall: to be digitised from Mundo, C., Sommerfeld, M.
+# and Tropea, C. (1995), Droplet-wall collisions: experimental studies of the deformation and
+# breakup process, International Journal of Multiphase Flow 21(2), 151-173 (the splashing
+# threshold K = Oh Re^1.25 of about 57.7 for the smooth wall, the deposited and splashed mass
+# against K, and the size and velocity distributions of the secondary droplets, with the
+# paper's table and figure numbers). No values are entered until they are read off the paper.
+# The model's regimes are those of Bai, C. and Gosman, A.D. (1995), Development of methodology
+# for spray impingement simulation, SAE Technical Paper 950283 (thresholds We = 2, 20 and
+# 1320 La^-0.183 on a wetted wall, 2630 La^-0.183 on a dry one).
+# The quick run is `cargo test -p fluidcraft-particles --test film_walls
+# splashing_droplets_give_the_film_what_stays`, which asserts its own checks
+# (particles/tests/film_walls.rs). The harness reads no [[check]] here.

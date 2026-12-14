@@ -1,0 +1,10 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test radiation the_hot_walls_heat_leaves_through_the_cold_wall`;
+# the test asserts itself (fv/tests/radiation.rs), for P-1, S4 and surface-to-surface after 400
+# steady iterations on 12 × 12 cells:
+#   the cold wall takes the heat the hot wall gives (conducted and radiated) to 1 %;
+#   the insulated walls pass less than 1e-6 of it; their temperatures lie between 300 and 600 K;
+#   the radiated part of the hot wall's heat is positive and below the total.
+# (measured: the balance closes to round-off; P-1 5.4841 W, S4 4.6400 W, surface-to-surface
+# 4.9335 W through the 0.01 m deep slice, against 0.15 W by conduction alone)
+# No tolerance on the benchmark's Nusselt numbers yet: its run (natural convection at Ra up to
+# 1e6) is still to be added as a standard-tier run.

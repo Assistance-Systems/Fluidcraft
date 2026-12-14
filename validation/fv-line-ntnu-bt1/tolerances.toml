@@ -1,0 +1,9 @@
+# Not run yet (README.md). Targets once the reference is digitised: C_P and C_T as for
+# fv-blade-ntnu-bt1, and the wake's mean axial velocity within 0.1 U_ref of the traverses at
+# x/D = 1 and 3 (the spread of the workshop's LES and actuator-line predictions there).
+[performance-target]
+cp_abs_max = 0.05
+ct_abs_max = 0.08
+
+[wake-target]
+velocity_abs_max_over_u = 0.1

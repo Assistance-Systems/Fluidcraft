@@ -1,0 +1,9 @@
+case,metric,value,lo,hi,source
+# The quick run asserts its own checks (particles/tests/spray.rs); the harness reads no [[check]].
+# Critical Weber number (onset of breakup) at low Ohnesorge number, about 12, and the regime
+# boundaries in We (vibrational, bag, bag-and-stamen, sheet stripping, wave crest stripping /
+# catastrophic) and the total breakup time correlation: to be entered from Pilch & Erdman
+# (1987), Int. J. Multiphase Flow 13(6), 741-757, with their equation, table or figure numbers.
+# Deformation and breakup regime map in We-Oh and breakup times: to be digitised from Hsiang &
+# Faeth (1992), Int. J. Multiphase Flow 18(5), 635-652, with the figure numbers.
+# No values are entered until they are read off the papers.

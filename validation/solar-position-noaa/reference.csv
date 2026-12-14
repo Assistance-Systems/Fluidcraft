@@ -1,0 +1,9 @@
+case,metric,value,lo,hi,source
+# The worked examples published with the algorithms, to their printed digits. The quick run's
+# test asserts each within 0.01 deg (fv/tests/solar.rs).
+nrel_spa_golden_2003_10_17,zenith_deg,50.11162,,,"Reda & Andreas (2004), Solar position algorithm for solar radiation applications, Solar Energy 76(5) 577-589 (NREL/TP-560-34302, rev. 2008): the worked example's topocentric zenith angle, with refraction for 820 mbar and 11 C"
+nrel_spa_golden_2003_10_17,azimuth_deg,194.34024,,,"same: topocentric azimuth, eastward from north"
+nrel_spa_golden_2003_10_17,declination_deg,-9.31434,,,"same: geocentric declination"
+meeus_25a_1992_10_13,julian_day,2448908.5,,,"Meeus (1998), Astronomical Algorithms, 2nd ed., Willmann-Bell, Example 25.a"
+meeus_25a_1992_10_13,right_ascension_deg,198.38083,,,"same: apparent right ascension 13h 13m 31.4s"
+meeus_25a_1992_10_13,declination_deg,-7.78507,,,"same: apparent declination -7 deg 47' 06''"

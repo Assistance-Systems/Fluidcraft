@@ -1,0 +1,24 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "props-water-viscosity"
+title = "Viscosity of water and steam (IAPWS R12-08)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-PROP-02"
+tests = "Water's reference correlation of the viscosity (IAPWS 2008) against the release's check values, liquid and steam"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test: the formulation against the check values of Table 4 (README).
+[[harness.run]]
+grid = "check-values"
+tier = "quick"
+package = "fluidcraft-case"
+test = "property_correlations"
+filter = "water_viscosity_against_iapws"
+
+[setup]
+fluid = "ordinary water substance, liquid and steam"
+points = "Table 4 of IAPWS R12-08: eleven (T, rho) points from 298.15 K to 1173.15 K and 1 to 1200 kg/m3; and liquid water at 20 C and 1 atm as the solver takes it"
+measured = "viscosity (uPa s), without the critical enhancement"

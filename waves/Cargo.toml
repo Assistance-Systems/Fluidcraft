@@ -1,0 +1,17 @@
+[package]
+name = "fluidcraft-waves"
+description = "FluidCraft wave theories for numerical wave tanks: Airy, Stokes 2nd and 5th order, stream-function waves, irregular and focused seas from spectra, and an automatic choice of theory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+schemars = { version = "1.2.3", optional = true }
+
+[dev-dependencies]
+serde_json = "1"
+
+[features]
+schema = ["dep:schemars"]

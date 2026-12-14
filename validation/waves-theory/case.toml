@@ -1,0 +1,23 @@
+id = "waves-theory"
+name = "Regular wave theories against the exact stream-function wave"
+solver = "waves"
+# Stokes 5th order (Fenton 1985) and Stokes 2nd order compared with the stream-function
+# (Fourier) wave at falling heights: kd = 1.2 (T = 4 s, d = 4 m), 1.1 (T = 6 s, d = 8 m) and
+# deep water (T = 5 s, d = 100 m), H = 0.32, 0.16, 0.08 of the breaking height.
+cases = [[4.0, 4.0], [6.0, 8.0], [5.0, 100.0]]
+heights = [0.32, 0.16, 0.08]
+
+[harness]
+solver = "waves"
+status = "verified"
+work_package = "WAV-01"
+tests = "Stream-function waves satisfy the surface conditions; Stokes 5 and 2 converge to them at their order; breaking limit; automatic theory choice"
+doc = "VALIDATION.md#waves-theories-and-numerical-wave-tank"
+runner = "cargo-test"
+grid_family = ["theory"]
+
+[[harness.run]]
+grid = "theory"
+tier = "quick"
+package = "fluidcraft-waves"
+test = "theories"

@@ -1,0 +1,8 @@
+# Acceptance criteria. None here: the runs are tests that assert their own bounds
+# (fv/tests/ventilation.rs), set from the cell size and explained in README.md:
+#   age against min(x/U, t), halfway through the flush      below a cell's transit time, 0.1 s
+#   age against the decay curves' areas                     below half a cell's transit, 0.05 s
+#   age against x/U once the duct is flushed                 below half a cell's transit, 0.05 s
+#   area under the exhaust's decay curve against tau_n       within 0.1 %
+#   mean area against tau_n/2                                within 1 %
+#   tracer kept, every step                                  within 1e-4 of the duct's volume

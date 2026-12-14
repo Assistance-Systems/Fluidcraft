@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# Still to be digitised: C_p against s/D at sigma = 0.2, 0.3, 0.4, 0.5 and without cavitation,
+# from Rouse & McNown (1948), Studies in Engineering Bulletin 32, State University of Iowa
+# (the hemispherical head form's figures). Add one row per point, with the figure number and
+# the tool used, once digitised. No values are entered until then.

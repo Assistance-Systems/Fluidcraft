@@ -1,0 +1,2 @@
+case,metric,value,lo,hi,source
+# Still to be digitised: the melt front (its distance from the hot wall over the cavity's height) at each time of the experiment, from Gau, C. & Viskanta, R. (1986), Melting and solidification of a pure metal on a vertical wall, J. Heat Transfer 108(1), 174-181, doi:10.1115/1.3246884, from its melt-front figure (naming the figure and the digitising tool). Brent, Voller & Reid (1988), Numer. Heat Transfer 13, 297-318, compare their enthalpy-porosity fronts with the same data.

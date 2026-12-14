@@ -1,0 +1,30 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "droplet-evaporation-single"
+title = "Heating and evaporation of a single water droplet: d² law and wet-bulb temperature (Ranz & Marshall 1952)"
+
+# A single droplet, no mesh: the droplet's own equations against exact and psychrometric
+# values. The measured series of Ranz & Marshall (1952) are to be digitised (README.md).
+[experiment]
+droplet = "water, 200 µm (d² law) and 50 µm (wet bulb), starting at 20 °C, at rest in the gas"
+gas = "still air at 1 atm: dry at 500 K (d² law); 20 °C and 50 % relative humidity (wet bulb)"
+compare = "slope of d² against time after warm-up; the droplet's equilibrium temperature"
+
+[quick]
+d2_law_slope_error_max = 0.01     # relative, against K = 8 rho_g D ln(1 + B_M) / rho_l
+wet_bulb_C = 13.7                 # Stull (2011), Eq. 1, at 20 °C and 50 %
+wet_bulb_tolerance_C = 0.5
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PART-02 Erosion and droplets"
+tests = "Droplet heating and evaporation (Abramzon-Sirignano film model, Ranz-Marshall correlations): the d² law of a droplet in hot dry air and the wet-bulb temperature"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "single-droplet"
+tier = "quick"
+package = "fluidcraft-particles"
+test = "spray"
+filter = "a_water_droplet_follows_the_d2_law_and_settles_at_the_wet_bulb_temperature"

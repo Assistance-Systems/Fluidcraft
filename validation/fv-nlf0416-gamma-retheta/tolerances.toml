@@ -1,0 +1,6 @@
+# No checks yet: the case does not run (no airfoil grid family in the harness). The quick tier's
+# smoke test asserts its own checks. Planned checks once it runs, informational at first:
+#   * transition location on each surface (x/c) against Somers (1981), |error| below 0.05 c
+#   * section lift against the measurements, |error| below 3 %; drag below 10 %
+#   * the drag bucket: the lowest drag between the angles where transition moves forward
+#   * grid convergence of the transition locations at 0 and 5 degrees over three grids

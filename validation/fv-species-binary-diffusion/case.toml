@@ -1,0 +1,26 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-species-binary-diffusion"
+title = "Helium-air interdiffusion in a closed tube (exact solution)"
+
+[harness]
+solver = "fv"
+# verified once a grid and time-step study shows the observed order (README)
+status = "not-validated"
+work_package = "VAL-SPECIES-01"
+tests = "Variable-density species transport at low Mach number: helium and air interdiffusing at constant p and T against the exact erf solution, with the mass-average velocity the density change drives"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "n200"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "species"
+filter = "helium_air_interdiffusion_follows_the_erf_solution"
+
+[setup]
+geometry = "tube 0 <= x <= 1 m, walls at both ends, one cell high with symmetry planes (1D)"
+gases = "helium in air, ideal-gas mixture at 101325 Pa and 293.15 K, D = 1e-3 m2/s, no gravity"
+start = "exact solution at t0 = 0.5 s (mole fraction erfc profile centred at x = 0.5 m)"
+numerics = "200 cells, BDF2, dt = 0.02 s, 100 steps of 20 outer iterations"
+measured = "largest errors in mole fraction and in mass-average velocity at t = 2.5 s"

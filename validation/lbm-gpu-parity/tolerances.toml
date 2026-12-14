@@ -1,0 +1,14 @@
+# Measured 2026-11-28 on lavapipe: C_D identical to 5 digits, C_L to 1e-3 relative (lift is tiny).
+[[parity]]
+metric = "C_D"
+grids = ["cpu", "gpu"]
+max_rel_diff = 1e-5
+[[parity]]
+metric = "delta_p"
+grids = ["cpu", "gpu"]
+max_rel_diff = 1e-5
+[[parity]]
+metric = "C_L"
+grids = ["cpu", "gpu"]
+max_rel_diff = 2e-3
+note = "C_L ≈ 0.01, so its relative round-off is larger"

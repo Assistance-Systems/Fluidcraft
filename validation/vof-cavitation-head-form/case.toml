@@ -1,0 +1,30 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-cavitation-head-form"
+title = "Hemispherical head form in cavitating flow, Rouse & McNown (1948)"
+
+# Physical set-up (free-form; README.md says how to build it). Take the body's size, the
+# speed and the tunnel from the reference before the case is run for real.
+[flow]
+body = "hemispherical nose on a circular cylinder, zero yaw (axisymmetric)"
+fluid = "Water"
+cavitation_numbers = [0.2, 0.3, 0.4, 0.5]
+model = "schnerr_sauer"
+compare = "C_p = (p - p_ref) / (0.5 rho U^2) against arc length s/D along the body; cavity length"
+
+[harness]
+solver = "vof"
+status = "not-validated"
+work_package = "VAL-CAV"
+tests = "Sheet cavitation at the shoulder of a hemispherical head form: pressure along the body and cavity length against the cavitation number; the quick tier runs the cavitating venturi smoke test"
+doc = ""
+runner = "cargo-test"
+
+# The quick tier: the cavitation model on a 2D venturi with all four mass-transfer models
+# (vapour only at the throat, bounded fractions, liquid conserved). The head form itself has
+# no run yet.
+[[harness.run]]
+grid = "venturi-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_cavitation"
+filter = "a_venturi_cavitates_at_the_throat_and_stays_bounded"

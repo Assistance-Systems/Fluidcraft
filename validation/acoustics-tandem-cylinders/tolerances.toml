@@ -1,0 +1,6 @@
+# No checks yet: the tandem-cylinder run is not set up and the measured spectra are not
+# digitised (README.md). The quick smoke run (cargo-test) asserts its own tolerance: FW-H on
+# walls at rest and Curle's compact dipole within 1 % of the exact point force
+# (acoustics/tests/exact.rs, compact_walls_agree_with_curle_and_the_point_force).
+# Planned once the run exists: tone frequency within 5 % and its level within 3 dB of the
+# Quiet Flow Facility spectrum after the span correction; the broadband level as information.

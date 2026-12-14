@@ -1,0 +1,9 @@
+# Not run yet beyond the quick smoke test (README.md). Targets for the open-flow runs, against
+# momentum theory (blockage below 1 %, medium grid):
+#   far-wake velocity ratio within 2 %, velocity at the disk within 3 % (the smeared disk and
+#   the viscous wake take a little off), pressure jump within 2 %.
+# The quick tier (channel smoke test) asserts itself: fv/tests/actuator_disk.rs.
+[open-flow-target]
+wake_velocity_rel_max = 0.02
+disk_velocity_rel_max = 0.03
+pressure_jump_rel_max = 0.02

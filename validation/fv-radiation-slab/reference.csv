@@ -1,0 +1,6 @@
+case,metric,value,lo,hi,source
+# Exact solution of the isothermal gray slab between cold black walls: q/(σT⁴) = 1 − 2 E₃(τ), with the exponential integral E₃ (Modest, Radiative Heat Transfer, 3rd ed., Academic Press 2013, one-dimensional gray media; Siegel & Howell, Thermal Radiation Heat Transfer). Values computed here from E₃(x) = (e^(−x)(1 − x) + x² E₁(x))/2.
+isothermal,wall_flux_tau_0.1,0.16742,,,"exact, 1 − 2 E3(0.1), computed"
+isothermal,wall_flux_tau_1,0.78062,,,"exact, 1 − 2 E3(1), computed"
+isothermal,wall_flux_tau_2,0.93973,,,"exact, 1 − 2 E3(2), computed"
+# Radiative equilibrium Ψ(τ) = q/(σ(T₁⁴ − T₂⁴)) between black walls: Heaslet & Warming (1965), Int. J. Heat Mass Transfer 8(7), 979–994, doi:10.1016/0017-9310(65)90083-9 (tabulated there and in Modest, 2013). Still to be digitised: the quick run reports Ψ(1) without comparing it.

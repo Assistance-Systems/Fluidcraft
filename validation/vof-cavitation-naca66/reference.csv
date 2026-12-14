@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# Still to be digitised: suction-side C_p against x/c at alpha = 4 deg for each cavitation
+# number, from Shen & Dimotakis (1989), Proc. 22nd American Towing Tank Conference, St. John's.
+# Add one row per point with the figure number and the tool used once digitised; no values
+# are entered until then.

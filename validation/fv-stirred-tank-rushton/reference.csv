@@ -1,0 +1,2 @@
+case,metric,value,lo,hi,source
+# Wu & Patterson (1989), Chem. Eng. Sci. 44(10), 2207–2221: laser-Doppler measurements of mean velocities and turbulence quantities in the impeller stream of a baffled tank stirred by a Rushton turbine. Transcribe the profiles (table or figure number, how digitised) into this file before the case is run; no values are entered yet.

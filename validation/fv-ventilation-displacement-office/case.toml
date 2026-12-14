@@ -1,0 +1,28 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-ventilation-displacement-office"
+title = "Displacement ventilation in an office with occupants (Yuan et al. 1999)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-VENT-03"
+tests = "Displacement ventilation driven by heat sources (occupants, computers, lamps): air temperature, air speed and tracer-gas concentration profiles against the measurements, with the comfort, draught and contaminant removal results the flow gives; the quick tier is the comfort and condensation chain of a heated 2D room"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only: comfort (PMV, PPD, draught rate), mean radiant temperature from the walls and
+# condensation on a cold window in a small heated 2D room with buoyancy (README).
+[[harness.run]]
+grid = "smoke-heated-room"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "ventilation"
+filter = "a_heated_room_reports_comfort_and_condensation"
+
+[setup]
+room = "office-sized test chamber with a displacement diffuser low on one wall and the exhaust in the ceiling; two occupants (heated person simulators), computers and overhead lamps; dimensions, heat loads, positions, supply flow and temperature from Yuan et al. (1999)"
+model = "steady RANS with heat and buoyancy (k-omega SST, low y+ on the heated surfaces and the walls), wall temperatures as measured or surface-to-surface radiation; the tracer gas as a gas of the mixture released where the paper releases it"
+measured = "vertical profiles of air temperature, air speed and tracer-gas concentration at the paper's measurement positions; PMV, PPD, draught rate and the contaminant removal effectiveness in the occupied zone reported"
+# The smoke test runs as `cargo test --release -p fluidcraft-fv --test ventilation
+# a_heated_room_reports_comfort_and_condensation` and asserts itself. No check against the
+# measurements yet (README).

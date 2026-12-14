@@ -1,0 +1,27 @@
+   sphere n=16: step    500  <C_D> = 2.05485  spread(6 blocks) = 1.00e0
+   sphere n=16: step   1000  <C_D> = 1.23094  spread(6 blocks) = 1.00e0
+   sphere n=16: step   1500  <C_D> = 1.17451  spread(6 blocks) = 1.00e0
+   sphere n=16: step   2000  <C_D> = 1.14326  spread(6 blocks) = 1.00e0
+   sphere n=16: step   2500  <C_D> = 1.14888  spread(6 blocks) = 1.00e0
+   sphere n=16: step   3000  <C_D> = 1.14262  spread(6 blocks) = 4.44e-1
+   sphere n=16: step   3500  <C_D> = 1.13511  spread(6 blocks) = 7.79e-2
+   sphere n=16: step   4000  <C_D> = 1.13853  spread(6 blocks) = 3.35e-2
+   sphere n=16: step   4500  <C_D> = 1.13353  spread(6 blocks) = 1.34e-2
+   sphere n=16: step   5000  <C_D> = 1.13309  spread(6 blocks) = 1.37e-2
+   sphere n=16: step   5500  <C_D> = 1.13286  spread(6 blocks) = 8.54e-3
+   sphere n=16: step   6000  <C_D> = 1.13437  spread(6 blocks) = 4.98e-3
+   sphere n=16: step   6500  <C_D> = 1.13412  spread(6 blocks) = 4.98e-3
+   sphere n=16: step   7000  <C_D> = 1.13474  spread(6 blocks) = 1.66e-3
+   sphere n=16: step   7500  <C_D> = 1.13293  spread(6 blocks) = 1.66e-3
+   sphere n=16: step   8000  <C_D> = 1.13296  spread(6 blocks) = 1.66e-3
+   sphere n=16: step   8500  <C_D> = 1.13348  spread(6 blocks) = 1.60e-3
+   sphere n=16: step   9000  <C_D> = 1.13438  spread(6 blocks) = 1.60e-3
+   sphere n=16: step   9500  <C_D> = 1.13318  spread(6 blocks) = 1.60e-3
+   sphere n=16: step  10000  <C_D> = 1.13348  spread(6 blocks) = 1.29e-3
+   sphere n=16: step  10500  <C_D> = 1.13355  spread(6 blocks) = 1.26e-3
+   sphere n=16: step  11000  <C_D> = 1.13356  spread(6 blocks) = 1.06e-3
+   sphere n=16: step  11500  <C_D> = 1.13352  spread(6 blocks) = 1.06e-3
+   sphere n=16: step  12000  <C_D> = 1.13379  spread(6 blocks) = 5.33e-4
+── sphere_stl  [cells_per_D=16, Re=100, half_width_D=4, upstream_D=6, u_lattice=0.05, tau=0.5239999890327454, body_cells_quarter=544]
+   C_D                1.133603   ref   1.091731  (+3.84 %, outside reference band [1.058979158362027, 1.1244830238277195])
+   921600 cells × 12000 steps in 460.5 s  (24.0 MLUPS)

@@ -1,0 +1,6 @@
+# Acceptance criteria: none yet (skeleton). The quick runs are smoke tests that assert their own
+# checks (fv/tests/solar.rs): the five floor faces west of 1.27 m sunlit with at least 320 W/m2
+# and those east of 1.3 m in shade; the window's outer side within 1e-9 of 0.1 (E_bn cos 30 deg
+# + E_dh/2 + 0.2 (E_bn sin 30 deg + E_dh)/2); the air's heat gain over 3 s within 5 % of 3 s of
+# the power the walls absorb. Planned (README): air temperatures within 1 K and the floor's
+# surface temperature within 2 K of the measured ones, reported only until the run is done.

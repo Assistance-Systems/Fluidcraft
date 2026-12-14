@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# Still to be digitised: the leading-edge positions of the salt water and the oil against
+# time, and the interface shapes at 2, 4, 6, 8, 10 and 30 s, from M. Furuya, Y. Oka,
+# M. Satoh, S. Lo, T. Arai, "Experiments and volume-of-fluid (VOF) simulations of a
+# three-fluid dam-break", WIT Transactions on Engineering Sciences 83 (Heat Transfer XIII),
+# 2014, 363-374, doi:10.2495/HT140321 (Figures 2-8; the data are given in figures only).
+# Add one row per point, with the figure number and the tool used, once digitised. No values
+# are entered until then.

@@ -1,0 +1,10 @@
+# The cargo-test runner: fv/tests/vof_heat.rs asserts these itself
+# (a_vapour_layer_grows_on_a_superheated_wall_as_the_stefan_problem_says, 20 and 40 cells across
+# 2 mm, from s = 0.25 mm to 0.75 mm):
+#   layer thickness at the end: within 6 % of the growth on 20 cells, 3 % on 40 (measured
+#     4.6 % and 1.9 %; 0.8 % on 80 and 0.2 % on 160 cells), the error falling with the mesh;
+#   vapour mass: what the domain gained equals what evaporated (less what left), to 1e-9;
+#   energy: heat in through the wall equals the change of sensible and latent heat, to 1e-9;
+#   condensation below 1e-6 of the evaporation; the automatic coefficients above 100 1/s.
+# No [[check]] entries: the test is the check. Target, our own choice, for the grid study:
+# within 1 % of the growth on 80 cells.

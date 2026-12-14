@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest a feature or an improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you are trying to do
+      description: The engineering task, and what is missing or hard today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: How you would like it to work. How other tools (STAR-CCM+, Fluent, OpenFOAM, ...) do it is useful context.
+  - type: textarea
+    id: sources
+    attributes:
+      label: Sources
+      description: Papers or public documents that describe the method, if it is a solver feature. Please do not paste source code from other CFD programs.

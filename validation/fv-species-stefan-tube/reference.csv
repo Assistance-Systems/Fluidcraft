@@ -1,0 +1,4 @@
+case,metric,value,lo,hi,source
+# No rows: the reference is the exact solution N_A = c D_AB / L ln(x_B(L) / x_B(0)) and
+# x_B(z) / x_B(0) = (x_B(L) / x_B(0))^(z/L) (Bird, Stewart & Lightfoot 2002, Transport
+# Phenomena, 2nd ed., section 18.2), to be evaluated by the test once it exists.

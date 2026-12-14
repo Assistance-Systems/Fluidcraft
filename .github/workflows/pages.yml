@@ -1,0 +1,45 @@
+# Builds the website (fluidcraft.io) from site/ plus the generated documentation, and publishes it
+# with GitHub Pages. Runs only when started by hand (Actions tab → Pages → Run workflow); never
+# add push or schedule triggers (`cargo xtask check` refuses them).
+#
+# One-time set-up: Settings → Pages → Source: GitHub Actions, custom domain fluidcraft.io.
+name: Pages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Website and documentation
+        run: |
+          cargo xtask docs --out target/site-docs
+          mkdir -p _site/docs
+          cp -r site/. _site/
+          cp -r target/site-docs/documentation/. _site/docs/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

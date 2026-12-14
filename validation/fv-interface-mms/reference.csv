@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# Two blocks 1 x 1 x 0.5 m side by side in x, meshed 4r x 3r x 2r and 3r x 5r x 3r (r = 1, 2, 4),
+# joined by a mesh interface at x = 1 whose faces do not match.
+interface_mms,observed_order,2.0,,,"Method of manufactured solutions: Roache (2002), J. Fluids Eng. 124(1), 4-10; phi = sin(2x + 0.5) cos(1.5y + 0.3) exp(0.7z), -div(Gamma grad phi) + div(u phi) = S; second-order scheme"
+interface_linear,max_error,0,,,"Exact: a second-order finite-volume scheme with least-squares gradients reproduces phi = 1 + 2x - 0.5y + 0.75z exactly"
+interface_linear,flux_across,1.0,,,"Exact: Gamma grad(phi).S summed over the interface = 1 x 2 x 0.5 m^2 for Gamma = 1, d(phi)/dx = 2"
+interface_uniform_flow,max_velocity_error,0,,,"Exact: uniform flow at 1 m/s along x between slip walls crosses the interface unchanged; 0.5 m^3/s in and out"

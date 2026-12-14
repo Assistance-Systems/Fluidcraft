@@ -1,0 +1,25 @@
+id = "fv-shear-thinning-expansion"
+title = "Shear-thinning flow through a planar sudden expansion (Neofytou & Drikakis 2003)"
+
+# Physical set-up, to be completed from the paper when its results are digitised.
+geometry = "2D channel with a symmetric sudden expansion, expansion ratio and lengths as in the paper"
+fluid = "power law and Casson (the paper's blood models; its third, Quemada, is not in FluidCraft)"
+compare = "critical generalised Reynolds number at which the flow turns asymmetric, for each model and parameter set; lengths of the recirculation zones past it"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "Non-Newtonian fluids"
+tests = "Shear-thinning fluids in a separated internal flow: the symmetry-breaking bifurcation in a sudden expansion against Neofytou & Drikakis (2003); the quick tier is a smoke test"
+doc = ""
+runner = "cargo-test"
+
+# A smoke test: a Carreau fluid (blood) runs through the solver contract, with its viscosity
+# and shear-rate fields and an exact checkpoint restart. It does not compare with the
+# reference yet (reference.csv still to be digitised).
+[[harness.run]]
+grid = "contract-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "non_newtonian"
+filter = "a_non_newtonian_case_runs_through_the_contract"

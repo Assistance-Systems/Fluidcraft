@@ -1,0 +1,24 @@
+id = "fv-radiation-cube"
+title = "Radiation in a cubic enclosure of hot absorbing gas (Fiveland 1984; Kim & Huh 2000)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-RAD-02"
+tests = "Gray absorbing gas at one temperature in a cube with cold black walls: wall heat flux by P-1 and discrete ordinates (S4, S8) on a 3D mesh, symmetry and energy balance"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "n7"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "radiation"
+filter = "cubic_enclosure_of_hot_gas"
+
+[setup]
+geometry = "cube of side L = 1 m"
+medium = "gray, absorbing and emitting, κ = 1 1/m (κ L = 1), not scattering, n = 1, at T = 1000 K"
+walls = "black (ε = 1) at 0 K"
+mesh = "7 × 7 × 7 uniform cells (quick); the benchmark wants a refinement study"
+measured = "q/(σT⁴) averaged over each wall and at each wall's centre; the benchmark's profile runs along the centreline of a wall"

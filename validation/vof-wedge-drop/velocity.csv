@@ -1,0 +1,28 @@
+# Measured drop velocity of the 30 deg wedge, Zhao, Faltinsen & Aarsnes (1996), Fig. 5 of the
+# paper as redrawn in Rahaman, Akimoto & Ali (2013), Fig. 5 ("Exp. Zhao et al. (1996)", the
+# filled circles), digitised 2026-11-30 from the vector paths (circle centres), calibrated on
+# the axis ticks (0..0.025 s, 0..7 m/s). Entry velocity 6.15 m/s. The run prescribes this
+# velocity (moving mesh), as the reference CFD comparisons of this test do.
+t,velocity
+0.00000,6.150
+0.00142,6.155
+0.00281,6.133
+0.00420,6.111
+0.00503,6.089
+0.00559,6.067
+0.00698,6.001
+0.00837,5.913
+0.00975,5.826
+0.01003,5.793
+0.01114,5.738
+0.01253,5.606
+0.01392,5.496
+0.01531,5.386
+0.01670,5.276
+0.01809,5.188
+0.01948,5.100
+0.02045,5.056
+0.02087,5.034
+0.02226,4.991
+0.02365,4.942
+0.02504,4.903

@@ -1,0 +1,4 @@
+# Acceptance criteria: none yet (skeleton). The quick run is a smoke test that asserts its own
+# checks (fv/tests/broadband_noise.rs). Planned (README): the power against the closure by hand
+# within 1e-9 (relative); the dB change per doubling of the speed at constant skin friction
+# within 0.1 dB of 18.06 dB.

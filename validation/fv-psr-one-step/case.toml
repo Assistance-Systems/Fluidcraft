@@ -1,0 +1,25 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-psr-one-step"
+title = "Perfectly stirred reactor with one-step methane chemistry (exact steady state)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-COMB-02"
+tests = "Finite-rate sources coupled with transport: one cell with an inlet and an outlet at steady state against the exact solution of the perfectly stirred reactor's mass and energy balances"
+doc = ""
+runner = "cargo-test"
+
+# One cell is the reactor; the test solves the reactor's balances exactly and compares (README).
+[[harness.run]]
+grid = "one-cell"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "combustion"
+filter = "one_cell_is_a_perfectly_stirred_reactor"
+
+[setup]
+mixture = "stoichiometric methane-air (O2 : N2 = 1 : 3.76) entering at 300 K and 1 atm"
+chemistry = "methane_1step (Westbrook & Dryer 1981), finite rate, laminar"
+reactor = "one cell of 20 x 20 x 100 mm fed at 5 m/s through one face, an outlet at 0 Pa on the opposite face, walls elsewhere; steady; an ignition zone at 2000 K for the first 20 iterations puts it on the burning branch"
+measured = "the cell's steady temperature and CH4 mass fraction against the exact reactor solution for the cell's volume and the mass flow through it; elements in and out"

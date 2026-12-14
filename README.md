@@ -1,0 +1,241 @@
+<div align="center">
+
+# FluidCraft
+
+**Open-source CFD that is a little easier to get right.**
+
+A desktop CFD workbench with a lattice Boltzmann solver and a finite-volume RANS solver,
+written in Rust, checked against published benchmarks, and guided by a best-practice advisor.
+
+[![Download for Windows](https://img.shields.io/badge/download-Windows%20x64-0078D6?logo=windows)](https://github.com/Assistance-Systems/fluidcraft/releases/latest)
+[![Docs](https://img.shields.io/badge/docs-fluidcraft.io-2b7489)](https://fluidcraft.io)
+[![Status: alpha](https://img.shields.io/badge/status-alpha-orange)](#status)
+[![Licence: AGPL-3.0-or-later](https://img.shields.io/badge/licence-AGPL--3.0--or--later-blue)](LICENSE)
+[![Good first issues](https://img.shields.io/github/issues/Assistance-Systems/fluidcraft/good%20first%20issue?label=good%20first%20issues)](https://github.com/Assistance-Systems/fluidcraft/labels/good%20first%20issue)
+
+![A sphere in the virtual wind tunnel, rendered in Blender from a FluidCraft run](docs/images/ball-tunnel.jpg)
+
+</div>
+
+## What it is
+
+FluidCraft is a computational fluid dynamics (CFD) program for engineers who want trustworthy
+numbers without first spending a month learning the tool. You import a part, pick a fluid and a
+speed, and press Run. The setup is checked against published CFD guidelines before and after the
+run, and the solvers come with documented validation cases you can rerun yourself, including
+the ones that do not match the published data yet.
+
+* **FluidCraft Studio**, a desktop workbench with a simulation tree, live scenes and monitor plots.
+* **Two solvers:** a GPU lattice Boltzmann solver (TRT and cumulant collision, local refinement)
+  and a finite-volume solver (steady and transient RANS with k-ω SST, Spalart–Allmaras,
+  realizable k-ε and Wilcox k-ω, γ transition, VOF free surface, energy and buoyancy).
+* **More physics, built but not validated yet:** more turbulence models (standard and RNG k-ε,
+  SST-SAS, EARSM and Reynolds stress, LES and DES, γ-Re_θ transition, elliptic-blending k-ε), gas
+  mixtures and reacting flow, temperature-dependent properties, radiation and solar loads,
+  conjugate heat transfer, solidification and melting, porous zones and nets, rotating zones,
+  sliding meshes and mixing planes, propeller and blade-element disks, actuator lines and fans,
+  cavitation and heat in the free surface, the mixture and Eulerian multiphase models, Lagrangian
+  particles with spray and colliding spheres, liquid wall films with icing, far-field and broadband
+  noise, fluid–structure interaction, fires, ventilation and comfort, and mooring lines. Each has a
+  page in [docs/models](docs/models/) and validation cases set up in [VALIDATION.md](VALIDATION.md);
+  most are still to be run.
+* **Moving bodies (in development):** 6-DOF motion, overset meshes and a morphing mesh, aimed
+  at free-fall lifeboat drops and hull resistance. These are not validated for those uses yet.
+* **A best-practice advisor** that warns when a setup goes against published guidance (ITTC,
+  ERCOFTAC, NASA TMR, …), explains why, and offers a fix. It is rule-based and runs locally.
+* **AI agents welcome:** an [MCP](https://modelcontextprotocol.io) server lets Claude, Codex,
+  Cursor and other agents set up, run and read simulations through the same commands as the GUI,
+  with the advisor checking the setup and the run ([how to connect one](docs/ai-agents.md)).
+* **Reports and pictures:** HTML reports, parameter studies, ParaView (VTK) export and
+  photo-realistic renders in Blender (installed separately).
+
+## Status
+
+**Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
+and changes to the case file format. Bug reports are very welcome.
+
+How far the results can be trusted depends on the physics. Laminar flow, natural convection
+and turbulent heat transfer on plates and in channels are validated against published
+benchmarks. The turbulence models are partly validated: on the flat plate they match NASA's
+results with the first cell at y⁺ ≈ 1 or in the log layer, but separated, transitional and
+buoyant turbulent flows still miss parts of the measurements. Turbulent lattice Boltzmann (LES)
+and ship resistance are not validated yet, and the free-fall drop only partly. The table below
+and [VALIDATION.md](VALIDATION.md) say where FluidCraft misses, and by how much. The lattice
+Boltzmann and pressure-based finite-volume solvers are incompressible: above about Mach 0.3
+(100 m/s in air) their results leave out density changes and, from about Mach 0.7, shock waves,
+and the advisor warns. For supersonic flow, the density-based solver treats air as an ideal gas
+and captures shock waves. It is steady so far, and inviscid or laminar: laminar runs give friction
+and wall heat flux, but no turbulent boundary layers yet.
+
+**Not for safety-critical work.** Do not base safety, design-approval or certification decisions
+on FluidCraft results. The free-fall drop is not validated, so take its slamming pressures as a
+first look only.
+
+Windows x64 is the main platform today. Linux and macOS build from source and are packaged
+by the release workflow, but they are less tested.
+
+## Checked against published data
+
+Three complete [reference projects](examples/reference-cases/README.md) are ready to open in
+Studio: plane Poiseuille flow, the Re = 100 lid-driven cavity, and the Re = 20 DFG cylinder.
+Each includes its mesh, setup, reports, plots and comparison values. Open its
+`case.fluidcraft.toml` and press Run; the same files are exercised by the API regression tests.
+
+Each row is a published benchmark. The cases are in [validation/](validation/README.md), and
+`cargo xtask validate` reruns them; a few of the numbers below come from finer grids or from
+examples, which VALIDATION.md names. [VALIDATION.md](VALIDATION.md) has the sources, grids,
+tolerances and every miss.
+
+**Validated**: within the case's tolerance of the reference. **Partial**: some quantities match;
+the row says which do not. **Not yet**: it runs, but misses the reference. **Example runs**:
+checked in an example, not yet a case that `cargo xtask validate` reruns.
+
+| Case | Solver | Result | Status |
+|---|---|---|---|
+| Cylinder, Re = 20 (DFG 2D-1) | LBM | C_D +0.02 %, C_L −0.41 % at 40 cells per diameter (Δp −1.5 %) | Validated |
+| Cylinder, Re = 100 (DFG 2D-2) | LBM | Strouhal number inside the benchmark band; peak C_D +1.5 %, peak C_L +2.2 % | Validated |
+| Sphere, Re = 100 | LBM | C_D +2.9 % at 20 cells per diameter, against a correlation good to a few percent | Validated |
+| Cylinder, Re = 20 (DFG 2D-1) | FV | C_D −0.01 % and Δp +0.14 % on the coarse mesh the suite reruns; C_L within 3 % on the finer meshes of the example | Validated |
+| Cylinder, Re = 100 (DFG 2D-2) | FV | Peak C_D +0.03 %, Strouhal number −2.3 %, peak C_L −3.5 % on the coarse mesh the suite reruns; on the example's finer mesh peak C_D and Strouhal inside the band, peak C_L 1.2 % below it | Validated |
+| Lid-driven cavity, Re = 100 (Ghia et al.) | FV | Centreline velocity within 0.005 | Validated |
+| Turbulent flat plate (NASA TMR), four turbulence models | FV RANS | C_f within 4.3 % of NASA's codes with the first cell at y⁺ ≈ 1 or in the log layer; up to 8 % off in the buffer layer (y⁺ 3–10) | Partial |
+| Backward-facing step, Re_H = 36 000 (NASA TMR) | FV RANS, SST | Reattachment 3 % past the experiment (NASA's CFL3D with the same model: 4.5 %); C_f 3–7 % below CFL3D | Partial |
+| Transition, ERCOFTAC T3A | FV RANS, γ model | Transition ends at Re_x 2.6e5 (measured 2.7e5) but starts 13 % late; the low-turbulence T3A− misses | Partial |
+| Natural convection, Ra 10³–10⁶ (de Vahl Davis) | FV, energy | Mean Nusselt number within 0.4 % on the finest grids (the suite reruns Ra 10³–10⁵) | Validated |
+| Turbulent heat transfer: heated plate (Kays & Crawford), heated channel (Gnielinski, Dean) | FV RANS, energy | Stanton number within 6 %, Nusselt number within 6.5 %, friction factor −5 to +7 %; the references are textbook correlations, good to about 5–10 % | Validated |
+| Turbulent buoyant plume (Shabbir & George) | FV RANS, buoyancy | Self-similar, but 14–22 % too narrow | Partial |
+| Supersonic flow: shock tube (Sod), oblique shock at Mach 2, bow shock on a cylinder at Mach 3 (Billig) | FV, density-based | Exact shock relations within 0.02 %; stagnation pressure within 0.6 % and temperature within 0.2 %; stand-off of the bow shock 7.5 % beyond Billig's correlation | Partial |
+| Dam break (Martin & Moyce) | FV, VOF | Water front within 4–5 % (time origin fitted, as in the paper) | Validated |
+| Wedge water entry, 30° (Zhao & Faltinsen) | FV, VOF | Peak pressure within 10 % on three grids | Validated |
+| Wedge drop tests (Zhao, Faltinsen & Aarsnes; TalTech 3D wedge) | FV, VOF, motion | Force and keel pressure rise with the measured shape and timing, but peaks are too high (about twice the measured force in the 2D drop) | Partial |
+| Single impacts (Chung & Ooi, Tests 1–2) | DEM | Contact time, largest overlap and force within 0.01 % of Hertz for four materials; the paper's Tests 3–8 not run as it sets them | Partial |
+| Silo discharge (Beverloo) | DEM | 55 125 spheres: fitted C = 0.591 and k = 1.83, inside the literature's range; flow rates 7–19 % below the central curve | Partial |
+| Fluidised bed (Ergun; Wen & Yu) | FV with DEM | Fluidises at 3.0 times Ergun's velocity, because the flow equations carry no volume fraction yet; momentum conserved to 0.2 % | Not yet |
+| Square cylinder, Re = 22 000 | LBM, LES | C_D −11 %, Strouhal +20 % on 10 cells per side | Not yet |
+| KCS hull resistance (Tokyo 2015 Case 2.1) | FV, VOF | In progress | Not yet |
+
+## How it is built
+
+FluidCraft is written by AI coding agents (Claude Code) working under the direction of one
+engineer. Work started on 27 November 2026, and the whole history is public: most changes are
+pull requests from agent sessions, merged by the maintainer after the quality gates and the
+quick validation tier have passed ([validation/README.md](validation/README.md)). The agents
+write the solvers, the app, the tests and the validation cases.
+
+So do not take the code's word for it: rerun the validation (`cargo xtask validate`) and compare
+with the published data yourself. Where FluidCraft misses, [VALIDATION.md](VALIDATION.md) says
+by how much.
+
+## Download and quick start (Windows)
+
+1. Download `fluidcraft-<version>-windows-x64.zip` from the
+   [latest release](https://github.com/Assistance-Systems/fluidcraft/releases/latest) and unzip it
+   anywhere. Nothing is installed and nothing needs compiling.
+2. Run `fluidcraft-studio.exe`. Windows SmartScreen may warn about an unknown publisher,
+   because the alpha builds are not code-signed yet: choose *More info → Run anyway*.
+   On Windows 11 with Smart App Control turned on, Windows can block programs that are not
+   signed, and Smart App Control has no *Run anyway* choice. The unsigned alpha may not start
+   there until the builds are code-signed.
+3. Open the example `examples\sphere\sphere.fluidcraft.toml` (File → Open case…) and press
+   **Run**: the velocity field and the drag coefficient update live. For your own part, choose
+   **New case**, pick the **Wind tunnel** template and give it an STL file. The sphere example
+   is a quick demonstration of turbulent flow (Re ≈ 67 000) on a coarse grid. Turbulent lattice
+   Boltzmann is not validated yet, so take its drag coefficient as indicative.
+4. To check the installation, run one of the `Quick test` files in the `tests\` folder. The
+   `validation\` folder reruns published benchmarks, and `documentation\` holds the user guide.
+
+You need a 64-bit Windows 10 or 11 PC with a DirectX 12 or Vulkan graphics card for the GPU
+solver; without one, the CPU solver runs instead (slower).
+
+**Linux and macOS:** packages are built by the release workflow, or see
+[Building from source](#building-from-source). macOS builds are not notarised yet: the first
+time, try to open the app, then allow it under System Settings → Privacy & Security → Open
+Anyway.
+
+## Screenshots
+
+![FluidCraft Studio running a case live](results/studio_live_run.png)
+
+| | |
+|---|---|
+| ![Vortices in the wake of a sphere: a Q-criterion isosurface coloured by velocity](results/studio_vortices.png) | ![A monitor plot of the drag coefficient](results/studio_monitor_plot.png) |
+
+## AI agents (MCP)
+
+`fluidcraft-mcp`, in every package, is a [Model Context Protocol](https://modelcontextprotocol.io)
+server. Connect Claude Code, Claude Desktop, Codex, Cursor, VS Code or another MCP client to it
+and ask in plain words: *"What is the drag on this bracket at 30 m/s?"* When Studio is open the
+agent drives that window, so you watch it import the part, set up the case and run it, and you
+can take over at any point. Without Studio it runs headless.
+
+The agent does not need to know CFD best practice by heart: it asks the advisor, which checks the
+setup and the run against published guidance, gives the reason and the source for each point
+and a fix as a command, and places the case on a ladder from *Cannot run* to *Verified*.
+
+```sh
+claude mcp add fluidcraft -- /path/to/fluidcraft-mcp
+```
+
+[docs/ai-agents.md](docs/ai-agents.md) shows how to connect each client, what a first session
+looks like and how the advisor loop works. The [user guide](docs/user-guide.md#ai-agents-mcp)
+has the full list of tools.
+
+## How it compares
+
+[docs/comparison.md](docs/comparison.md) sets FluidCraft beside OpenFOAM, SimScale, Ansys Fluent
+and Simcenter STAR-CCM+, with sources. In short: the established programs have
+far more validated physics, decades of industrial use, cluster scale and support you can call,
+and several now connect to AI agents over MCP too. FluidCraft is a young alpha; what it adds is
+that it is free and open, that the advisor's rules are open and cite their sources, and that
+anyone can rerun its validation from source.
+
+## Building from source
+
+You need a recent stable [Rust toolchain](https://rustup.rs).
+
+```sh
+cargo run --release -p fluidcraft-studio        # the desktop app
+cargo build --release --features gpu            # the command-line solver with GPU support
+cargo xtask validate --tier quick               # the quick validation suite (minutes)
+```
+
+The [user guide](docs/user-guide.md) covers the simulation tree, the case file, the command line
+and the advisor. [ROADMAP.md](ROADMAP.md) shows where the project is heading.
+
+## Contributing
+
+Contributions are welcome: bug reports, validation cases, documentation and code. Start with
+[CONTRIBUTING.md](CONTRIBUTING.md) and the issues labelled
+[good first issue](https://github.com/Assistance-Systems/fluidcraft/labels/good%20first%20issue).
+Please follow the [code of conduct](CODE_OF_CONDUCT.md), and report security problems as
+described in [SECURITY.md](SECURITY.md).
+
+No source code is taken from OpenFOAM or other CFD codes, not even translated: methods come
+from papers, textbooks and public documents, which are cited. The rule is the same for people
+and for AI agents (see [CONTRIBUTING.md](CONTRIBUTING.md)).
+
+## Licence
+
+FluidCraft is free software under the
+[GNU Affero General Public License v3.0 or later](LICENSE). You may use, study, change and share
+it; if you distribute it, or offer it to others over a network, you must share your changes under
+the same licence.
+
+**Commercial licence.** If the AGPL does not fit your use, for example to embed FluidCraft in a
+closed-source product, a commercial licence is available on request:
+contact@fluidcraft.io.
+
+Third-party components keep their own licences; they are listed in `THIRD_PARTY_LICENSES.txt`
+in every package.
+
+## Trademarks
+
+FluidCraft is not affiliated with, endorsed by or sponsored by Siemens, Ansys, OpenCFD, the
+OpenFOAM Foundation, SimScale or any other CFD vendor. Simcenter STAR-CCM+ is a trademark of Siemens. Ansys Fluent is a trademark of
+Ansys, Inc. OpenFOAM is a trademark of OpenCFD Ltd. SimScale is a trademark of SimScale GmbH.
+Claude is a trademark of Anthropic. Other names are trademarks of their respective owners. They are mentioned only to describe compatibility and familiar terminology.
+
+## Acknowledgements
+
+The TalTech wedge drop data are from Tallinn University of Technology (Data in Brief, CC BY 4.0).
+Benchmark references are listed per case in [validation/references.md](validation/references.md).

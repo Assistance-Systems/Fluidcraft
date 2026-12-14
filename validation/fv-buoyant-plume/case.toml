@@ -1,0 +1,26 @@
+id = "fv-buoyant-plume"
+title = "Round turbulent buoyant plume (Shabbir & George 1994)"
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-HEAT-04"
+tests = "Boussinesq buoyancy driving a free turbulent flow with k-ω SST: self-similarity, centreline buoyancy and velocity, spreading rates"
+doc = "VALIDATION.md#heat-round-turbulent-buoyant-plume-shabbir--george"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "30x30x60"
+tier = "full"
+package = "fluidcraft-fv"
+test = "heat_plume"
+filter = "plume_against_shabbir_george"
+ignored = true
+# about 10 minutes on 4 cores; PLUME_MESH=40 runs the 40² × 80 mesh (25 minutes)
+
+[setup]
+geometry = "quarter of the plume: x, y in [0, 1] (symmetry planes at x = 0 and y = 0), z in [0, 2]; a disc of radius 0.05 in the floor, the rest of the floor a wall; open sides and top (pressure outlets)"
+source = "w0 = 0.2 upwards, T = 1, g β = 1 (gravity −z, β = 1, ambient T = 0), ν = 1e-6, Pr = 0.71, Pr_t = 0.85"
+model = "k-ω SST, all y+ wall treatment; no buoyancy terms in the k and ω equations"
+mesh = "nr² × 2nr hexahedra graded from the axis and the floor (first cell 0.01), nr = 30 and 40"
+measured = "centreline T_c, W_c and half-widths at z = 0.6 to 1.4 (12 to 28 source diameters); virtual origin from the line (T_c)^(-3/5) against z; B = T_c (z − z0)^(5/3) / F^(2/3), A = W_c (z − z0)^(1/3) / F^(1/3)"

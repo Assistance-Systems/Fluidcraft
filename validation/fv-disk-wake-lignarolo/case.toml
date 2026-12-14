@@ -1,0 +1,27 @@
+id = "fv-disk-wake-lignarolo"
+title = "Porous disc wake against stereo-PIV (Lignarolo et al. 2016)"
+
+# Physical set-up of the experiment (Lignarolo, Ragni, Ferreira & van Bussel 2016, JRSE 8, 023301):
+[setup]
+disc = "porous disc, D = 0.6 m, total porosity 32 % (layers of 60 % metal mesh), drag coefficient C_D = 0.93"
+facility = "TU Delft Open Jet Facility (closed-loop open jet, about 0.5 % turbulence intensity at the nozzle)"
+flow = "free stream 4.7 m/s, air"
+measured = "stereoscopic PIV in the near wake; axial velocity profiles u/U at x/D = 0.1, 0.7, 1.1, 1.8 and 2.2 (their Fig. 7)"
+model = "a braking propeller disk (negative thrust) with T = −C_D ½ ρ U² π D²/4, uniform load, no swirl; k-ω SST"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-DISK"
+tests = "Braking actuator disk (porous disc) wake: axial velocity profiles behind it against stereo-PIV; the quick tier is the channel smoke test"
+doc = ""
+runner = "cargo-test"
+
+# The wake runs are not built yet (README.md): the quick tier runs the fast smoke test of
+# the disk through the case contract.
+[[harness.run]]
+grid = "channel-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "actuator_disk"
+filter = "a_propeller_disk_in_the_case_pushes_shows_and_reports"

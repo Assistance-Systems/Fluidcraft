@@ -1,0 +1,210 @@
+//! Merging the wall faces of a snapped cell into one.
+//!
+//! A castellated mesh around a curved body has staircase cells that touch the body on two or
+//! three sides (the outer edges and corners of the steps). Snapped onto the surface, the small
+//! side faces of such a cell lie almost in the plane of its main wall face, so the line from
+//! the cell centre to their centres runs along them (80°+ off their normals). Prism layers grown
+//! from them inherit that tilt. [`merge_wall_faces`] replaces such a cell's wall faces by the one
+//! polygon they cover together, so each cell has one wall face whose centre lies in front of
+//! the cell centre.
+
+use crate::build::{build, PatchSpec};
+use crate::geom::{dot, norm, polygon, sub};
+use crate::{MeshError, PolyMesh, V3};
+use std::collections::HashMap;
+
+/// Largest angle (degrees) between a merged face's normal and the normal of any face it
+/// replaces.
+pub const MAX_FOLD_DEG: f64 = 45.0;
+
+/// What merging did.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MergeReport {
+    /// Cells whose wall faces were merged.
+    pub cells: usize,
+    /// Wall faces replaced (summed over those cells).
+    pub faces: usize,
+}
+
+/// Angle (degrees) between a face's area vector and the line from cell centre `c` to its centre.
+fn tilt(c: V3, centre: V3, area: V3) -> f64 {
+    let d = sub(centre, c);
+    (dot(d, area) / (norm(d) * norm(area)).max(1e-300))
+        .clamp(-1.0, 1.0)
+        .acos()
+        .to_degrees()
+}
+
+/// The single boundary loop of a set of faces (all oriented the same way), or `None` when
+/// their union is not one simple polygon.
+fn outline(faces: &[&[usize]]) -> Option<Vec<usize>> {
+    let mut edges: HashMap<(usize, usize), usize> = HashMap::new();
+    for f in faces {
+        for k in 0..f.len() {
+            *edges.entry((f[k], f[(k + 1) % f.len()])).or_default() += 1;
+        }
+    }
+    // an edge shared by two of the faces appears once each way and drops out
+    let rim: Vec<(usize, usize)> = edges
+        .keys()
+        .copied()
+        .filter(|&(a, b)| !edges.contains_key(&(b, a)))
+        .collect();
+    let mut next: HashMap<usize, usize> = HashMap::new();
+    for &(a, b) in &rim {
+        if next.insert(a, b).is_some() {
+            return None;
+        }
+    }
+    let start = *rim.iter().map(|(a, _)| a).min()?;
+    let mut loop_ = vec![start];
+    let mut p = next[&start];
+    while p != start {
+        if loop_.len() > rim.len() {
+            return None;
+        }
+        loop_.push(p);
+        p = *next.get(&p)?;
+    }
+    (loop_.len() == rim.len() && loop_.len() >= 3).then_some(loop_)
+}
+
+/// Merge, in every cell with two or more faces on one of the `patches`, those faces into one
+/// polygon, where they cover a simple polygon together, the points inside it belong to no other
+/// face, and the merged face is less tilted than the worst of them. Returns the new mesh (the
+/// same mesh when nothing merges; points left inside merged faces stay, unused).
+#[allow(clippy::needless_range_loop)]
+pub fn merge_wall_faces(mesh: &PolyMesh, patches: &[&str]) -> Result<(PolyMesh, MergeReport), MeshError> {
+    let ni = mesh.n_internal_faces();
+    let own = mesh.owner();
+    let (fc, fa, cc) = (mesh.face_centres(), mesh.face_areas(), mesh.cell_centres());
+    let walls: Vec<usize> = mesh
+        .patches()
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| patches.contains(&p.name.as_str()))
+        .map(|(i, _)| i)
+        .collect();
+    let mut patch_of = vec![usize::MAX; mesh.n_faces() - ni];
+    for (i, p) in mesh.patches().iter().enumerate() {
+        for f in p.faces() {
+            patch_of[f - ni] = i;
+        }
+    }
+    let mut uses = vec![0u32; mesh.n_points()];
+    for f in 0..mesh.n_faces() {
+        for &p in mesh.face(f) {
+            uses[p] += 1;
+        }
+    }
+    let mut report = MergeReport::default();
+    // per cell: the wall faces it drops and the polygon (with its patch) that replaces them
+    let mut merged: HashMap<usize, (Vec<usize>, Vec<usize>, usize)> = HashMap::new();
+    for c in 0..mesh.n_cells() {
+        for &w in &walls {
+            let group: Vec<usize> = mesh
+                .cell_faces(c)
+                .iter()
+                .copied()
+                .filter(|&f| f >= ni && patch_of[f - ni] == w)
+                .collect();
+            if group.len() < 2 {
+                continue;
+            }
+            debug_assert!(group.iter().all(|&f| own[f] == c));
+            let pts: Vec<&[usize]> = group.iter().map(|&f| mesh.face(f)).collect();
+            let Some(rim) = outline(&pts) else { continue };
+            // the points that disappear must be used by these faces only
+            let mut count: HashMap<usize, u32> = HashMap::new();
+            for f in &pts {
+                for &p in *f {
+                    *count.entry(p).or_default() += 1;
+                }
+            }
+            if count.iter().any(|(p, n)| !rim.contains(p) && uses[*p] != *n) {
+                continue;
+            }
+            let worst = group.iter().map(|&f| tilt(cc[c], fc[f], fa[f])).fold(0.0, f64::max);
+            let xs: Vec<V3> = rim.iter().map(|&p| mesh.points()[p]).collect();
+            let (centre, area) = polygon(&xs);
+            if tilt(cc[c], centre, area) >= worst {
+                continue;
+            }
+            // only faces that lie in one smooth stretch of the wall: across a sharp edge (a
+            // transom, a keel) the outline folds over the edge and leaves a degenerate cell
+            let cos_max = MAX_FOLD_DEG.to_radians().cos();
+            if group
+                .iter()
+                .any(|&f| dot(fa[f], area) < cos_max * norm(fa[f]) * norm(area))
+            {
+                continue;
+            }
+            report.cells += 1;
+            report.faces += group.len();
+            merged.insert(c, (group, rim, w));
+            break;
+        }
+    }
+    if merged.is_empty() {
+        return Ok((mesh.clone(), report));
+    }
+    let mut new_patch: HashMap<Vec<usize>, usize> = HashMap::new();
+    let cells: Vec<Vec<Vec<usize>>> = (0..mesh.n_cells())
+        .map(|c| match merged.get(&c) {
+            None => mesh.cell_faces(c).iter().map(|&f| mesh.face(f).to_vec()).collect(),
+            Some((group, rim, w)) => {
+                let mut key = rim.clone();
+                key.sort_unstable();
+                new_patch.insert(key, *w);
+                mesh.cell_faces(c)
+                    .iter()
+                    .filter(|f| !group.contains(f))
+                    .map(|&f| mesh.face(f).to_vec())
+                    .chain(std::iter::once(rim.clone()))
+                    .collect()
+            }
+        })
+        .collect();
+    let mut old_patch: HashMap<Vec<usize>, usize> = HashMap::new();
+    for f in ni..mesh.n_faces() {
+        let mut key = mesh.face(f).to_vec();
+        key.sort_unstable();
+        old_patch.insert(key, patch_of[f - ni]);
+    }
+    let specs: Vec<PatchSpec> = mesh
+        .patches()
+        .iter()
+        .map(|p| PatchSpec::new(p.name.clone(), p.kind))
+        .collect();
+    let m = build(mesh.points().to_vec(), &cells, &specs, |f, _| {
+        let mut key = f.to_vec();
+        key.sort_unstable();
+        new_patch
+            .get(&key)
+            .or_else(|| old_patch.get(&key))
+            .copied()
+            .unwrap_or(0)
+    })?;
+    Ok((m, report))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::outline;
+
+    #[test]
+    fn the_outline_of_three_quads_round_a_corner() {
+        // three quads of a cube corner sharing point 0, all seen from outside
+        let a = [0, 1, 2, 3];
+        let b = [0, 3, 4, 5];
+        let c = [0, 5, 6, 1];
+        let rim = outline(&[&a, &b, &c]).unwrap();
+        assert_eq!(rim.len(), 6);
+        assert!(!rim.contains(&0));
+        // two quads sharing an edge keep its end points
+        let rim = outline(&[&a, &b]).unwrap();
+        assert_eq!(rim.len(), 6);
+        // two quads that only touch at a point are not one polygon
+        assert!(outline(&[&[0, 1, 2, 3][..], &[0, 4, 5, 6][..]]).is_none());
+    }
+}

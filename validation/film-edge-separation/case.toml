@@ -1,0 +1,42 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "film-edge-separation"
+title = "Shear-driven film at a sharp edge: film separation against Friedrich et al. (2008)"
+
+# The reference: Friedrich, Lan, Wegener, Drallmeier & Armaly (2008) drove a liquid film along a
+# plate with the gas flowing over it to a sharp edge (a sudden expansion) and measured the share
+# of the film's liquid that separated there, against the ratio of the film's inertia to the
+# surface tension and gravity holding it to the wall (their force ratio; see README.md).
+# FluidCraft has no film separation yet: the film follows the walls round the edge. Not run
+# yet: the measurements are to be digitised.
+[experiment]
+geometry = "a horizontal plate in a channel ending at a sharp edge, a step down behind it (the paper's dimensions)"
+film = "water films fed at the plate's upstream end, driven by the air over them (the paper's film flow rates and air speeds)"
+compare = "the share of the film's mass that separates at the edge against the force ratio; the onset of separation"
+
+[planned]
+mesh = "the paper's channel over the step, 2D; cells of about a millimetre at the edge"
+physics = "air, RANS (the paper's air speeds are turbulent); the film on the plate, the step's face and the floor behind it, fed at the plate's upstream edge"
+measure = "the film mass flow that reaches the step's face against what was fed; with a separation model, the separated share"
+
+# The quick run: a 2D channel over a backward-facing step (cells of 1 cm), air at 5 m/s, a water
+# film 0.2 mm thick on the plate at the start, ten time steps of 0.05 s. The film runs round the
+# edge onto the step's face and down it; all of its liquid stays on the walls or leaves at the
+# film's open edges (nothing separates: FluidCraft has no separation model).
+[quick]
+mesh = "2D, 30 x 6 cells of 1 cm, 1 cm deep, minus the solid under the plate (x < 0.1 m, y < 0.02 m)"
+checks = "film on the step's face after 0.5 s; less on the plate than at the start; the liquid on the walls plus what left at open edges equals what was there, to 1e-12"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS-FILM Liquid films on walls"
+tests = "Shear-driven liquid film at a sharp edge (finite-area mesh over a convex fold, transient film stepped with the flow); quick run: the film turns round the edge without losing liquid (separation is not modelled, so the measured separation is not compared yet)"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "2d-step-1cm"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "film"
+filter = "a_film_runs_round_a_sharp_edge_without_separating"

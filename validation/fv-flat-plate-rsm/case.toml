@@ -1,0 +1,46 @@
+id = "fv-flat-plate-rsm"
+title = "SSG/LRR-ω Reynolds stress model on the zero-pressure-gradient flat plate (NASA TMR)"
+
+# Physical set-up: TMR's 2DZP flat plate as in fv-flat-plate-earsm (same layout and free
+# stream). The test fv/tests/reynolds_stress.rs builds the mesh and asserts C_f and the
+# log-layer stresses itself.
+[flow]
+reynolds_per_unit_length = 5.0e6
+velocity = 1.0
+nu = 2.0e-7
+compressibility = "incompressible (TMR runs M = 0.2)"
+# TMR's free stream in units of the speed of sound a = U / 0.2: k = 9e-9 a², ω = 1e-6 a²/ν; the
+# stresses start isotropic, R_ij = 2/3 k δ_ij
+k_inf = 2.25e-7
+omega_inf = 125.0
+model = "SSG/LRR-RSM-w2012 with simple diffusion (Eisfeld, Rumsey & Togiti 2016; NASA TMR model page), experimental; apparent viscosity k/ω implicit, the rest of the stress explicit"
+convection = "limitedLinear (TVD) for the stresses and ω"
+
+[[run]]
+name = "tmr-layout-coarse"
+domain = [[-0.333333, 0.0], [2.0, 1.0]]
+cells = [76, 30]
+cells_ahead_of_plate = 16
+leading_edge_spacing = 0.002
+first_cell_y_plus = 1.0
+wall_treatment = "LowYPlus"
+ahead_of_plate = "symmetry"
+top = "symmetry"
+
+# Planned, not run yet: TMR's grid family (up to 545 x 385 points), compared with TMR's
+# SSG/LRR-RSM-w2012 results of CFL3D and TAU (C_f along the plate, drag, u+ against y+).
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-03"
+tests = "Turbulent boundary layer with the SSG/LRR-omega Reynolds stress model (resolved sublayer): skin friction at x = 0.97 against TMR's SST (and, once typed in, TMR's SSG/LRR-RSM-w2012 results), turbulent onset, the log layer's normal and shear stresses"
+doc = "docs/models/reynolds-stress-models.md"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "tmr-76x30-low-y-plus"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "reynolds_stress"
+filter = "rsm_on_the_plate"

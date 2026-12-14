@@ -1,0 +1,59 @@
+id = "fv-sliding-couette"
+title = "Circular Couette flow across a sliding interface and a rotational pair"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-PER-03"
+tests = "Sliding mesh (a zone turning about an axis, its interface glued again every step, space conservation law) and rotational periodic pair (velocity turned across it), on circular Couette flow"
+doc = ""
+runner = "cargo-test"
+
+# The tests assert the exact solution and the conservation laws themselves
+# (fv/tests/sliding.rs, fv/tests/periodic.rs).
+[[harness.run]]
+grid = "sliding-4x96-4x80"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "sliding"
+filter = "couette_flow_stays_put_while_the_mesh_slides_under_it"
+
+[[harness.run]]
+grid = "sector-12x4"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "periodic"
+filter = "circular_couette_flow_across_a_rotational_pair"
+
+# The sliding mesh set up from a case (fv/tests/sliding_case.rs): Couette flow with the inner
+# half of the gap a sliding zone, the flow across a sliding interface, a restart, a start from
+# a frozen rotor.
+[[harness.run]]
+grid = "case-4x96-4x80"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "sliding_case"
+filter = "couette_flow_stays_exact_while_the_rotor_zone_slides_and_its_torque_is_reported"
+
+[[harness.run]]
+grid = "case-duct"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "sliding_case"
+filter = "all_the_flow_crosses_the_sliding_interface_every_step"
+
+[[harness.run]]
+grid = "case-restart"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "sliding_case"
+filter = "a_restarted_sliding_run_goes_on_bit_for_bit"
+
+[[harness.run]]
+grid = "case-frozen-start"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "sliding_case"
+filter = "a_sliding_run_started_from_a_frozen_rotor_agrees_with_it"

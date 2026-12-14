@@ -1,0 +1,30 @@
+id = "VAL-05c"
+name = "Dam break, Martin & Moyce 1952, n^2 = 2"
+solver = "fv"
+model = "vof"
+column_width = 0.05715
+column_height = 0.1143
+domain = [[0.0, 0.0], [0.3429, 0.142875]]          # quick check: 6a long, to T = 3.4
+domain_survey = [[0.0, 0.0], [0.85725, 0.142875]]  # grid family: 15a long, to T = 9.4 (Z = 14)
+cells_per_a = [8, 16, 32]
+top = "atmosphere"
+gravity = [0.0, -9.81, 0.0]
+max_courant = 0.5
+max_interface_courant = 0.25
+end_T = 3.4
+
+# How `cargo xtask validate` runs this case (added by S7; the rest of this file is the case data).
+[harness]
+solver = "vof"
+status = "validated"
+work_package = "VAL-05"
+tests = "Collapsing water column: surge front against Martin & Moyce (1952)"
+doc = "VALIDATION.md#dam-break-martin--moyce-1952"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "n16"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_flow"
+filter = "dam_break_front"

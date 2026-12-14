@@ -1,0 +1,3 @@
+report,expected,absolute_tolerance
+Cavity centre Ux,-0.20581,0.01
+Upper centreline Ux,0.23151,0.01

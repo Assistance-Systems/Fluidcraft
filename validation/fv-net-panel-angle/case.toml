@@ -1,0 +1,27 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-net-panel-angle"
+title = "Drag and lift of a net panel against its angle to the flow (Patursson et al. 2010)"
+
+# Physical set-up of the reference (tow-tank tests of a knotless nylon net panel). The full
+# case is still to be built; the quick tier runs the smoke test of a net across a channel.
+[setup]
+twine_mm = 2.8                # Patursson et al. (2010), abstract
+mesh_size_mm = 29.0           # bar length or full mesh: to be checked in the paper
+angles_deg = [0.0, 15.0, 30.0, 45.0, 60.0, 75.0, 90.0]   # between the flow and the net's normal; the tested angles are to be read from the paper
+screen_models = ["loland", "kristiansen_faltinsen"]
+open_water = true
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-POROUS"
+tests = "Net or screen zone (screen model as a momentum source): drag and lift of a flat panel against the angle of attack"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "channel-n40"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "porous"
+filter = "a_net_across_the_channel_reports_its_drag"

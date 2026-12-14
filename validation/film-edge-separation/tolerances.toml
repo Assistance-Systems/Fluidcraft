@@ -1,0 +1,10 @@
+# The quick run asserts its own checks (cargo-test runner; the harness reads no [[check]] here):
+# * after ten time steps of 0.05 s the step's face has film on it (the film ran over the edge)
+#   and the plate has less than at the start;
+# * the film's budget closes: the liquid on the walls plus what left at the film's open edges is
+#   what was there at the start, to 1e-12 (relative) — nothing separates, as FluidCraft has no
+#   separation model.
+#
+# Planned for the full case once the reference is digitised and a separation model exists (not
+# read by the harness yet): the separated share within the scatter of the measurements for each
+# force ratio, and the onset of separation; to be set from the first runs.

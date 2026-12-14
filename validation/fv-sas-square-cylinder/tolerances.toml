@@ -1,0 +1,7 @@
+# No checks yet: the case does not run. The quick tier's smoke tests assert their own checks
+# (a transient SST-SAS run from a case takes the automatic time step at Courant 1, stays finite,
+# gathers time statistics and shows its "SAS source" and "von Kármán length scale" fields; a
+# steady SST-SAS run is refused with a plain error).
+# Planned checks once it runs, informational at first: the Strouhal number within 5 % of 0.132;
+# the mean recirculation length and the centreline mean and RMS velocity against the LDV
+# profiles; SST-SAS closer to the measurements than unsteady k-omega SST on the same grid.

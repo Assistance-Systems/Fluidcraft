@@ -1,0 +1,10 @@
+case,metric,value,lo,hi,source
+# Exact: a liquid turning as a solid body at w has the free surface h(r) = h0 + w^2 r^2/(2g) (Greenspan 1968, ch. 1; any fluid-mechanics text).
+# Tank of case.toml: w = 9 rad/s, g = 9.81 m/s2, annulus 0.04 m to 0.1 m, 0.04 m deep at rest; h0 from the liquid's volume: h(r) = 0.04 + w^2/(2g) (r^2 - (R1^2 + R2^2)/2).
+paraboloid,surface_height_r0.040,0.022661,,,"exact: h(0.04 m), m"
+paraboloid,surface_height_r0.055,0.028544,,,"exact: h(0.055 m), m"
+paraboloid,surface_height_r0.070,0.036284,,,"exact: h(0.07 m), m"
+paraboloid,surface_height_r0.085,0.045883,,,"exact: h(0.085 m), m"
+paraboloid,surface_height_r0.100,0.057339,,,"exact: h(0.1 m), m"
+paraboloid,rise_inner_to_outer,0.034679,,,"exact: w^2 (R2^2 - R1^2)/(2g), m"
+paraboloid,liquid_angular_momentum_ratio,1.0,,,"exact: the liquid turns with the tank"

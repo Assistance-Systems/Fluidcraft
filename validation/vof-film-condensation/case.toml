@@ -1,0 +1,34 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-film-condensation"
+title = "Film condensation on a cold vertical plate (Nusselt 1916, exact)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS-VOF-HEAT"
+tests = "Lee-model condensation with a free surface: saturated steam condenses on a vertical plate 10 K below saturation and the laminar film drains under gravity, against Nusselt's film thickness and local heat transfer coefficient"
+doc = ""
+runner = "cargo-test"
+
+# No smoke test of this set-up yet (the film is tens of micrometres thick and the steam comes
+# in some 1600 times faster than the film grows, so even a coarse run takes thousands of
+# steps). The quick run is the Stefan problem's smoke test, which runs the same coupling of the
+# Lee model (latent heat, mass and volume sources); condensation itself is covered by the unit
+# tests of fv/src/vof/lee.rs. A run of this case is the follow-up that would let it be judged.
+[[harness.run]]
+grid = "stefan-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_heat"
+filter = "a_vapour_layer_grows_on_a_superheated_wall_as_the_stefan_problem_says"
+
+[setup]
+geometry = "2D: a vertical plate 10 mm high (x down from its top edge) and a strip of steam 1 mm wide beside it"
+fluids = "built-in Water at 100 °C and Steam at 100 °C (saturated at 1 atm): water rho = 958.37 kg/m³, mu = 2.82e-4 Pa s, c_p = 4216 J/(kg K), k = 0.679 W/(m K); steam rho = 0.5976 kg/m³; T_sat = 373.124 K, L = 2.2567 MJ/kg (automatic, IAPWS)"
+walls = "the plate held at T_sat - 10 K, no slip; above it a slip wall at T_sat (or adiabatic)"
+boundaries = "the far side an opening at the reference pressure that brings steam at T_sat; the bottom an outlet the condensate and steam leave through"
+gravity = "9.81 m/s² down along the plate"
+start = "steam at T_sat everywhere, at rest"
+mesh = "cells graded toward the plate: about 3, 1.5 and 0.75 micrometres at the wall (at least 10, 20 and 40 cells across the film at x = 2.5 mm, 31 micrometres thick); 100, 200 and 400 cells along the plate"
+numerics = "free-surface solver with heat and evaporation (condensation; automatic Lee coefficients for the mesh), adaptive time step, until the film and the wall heat flux are steady (about 2 s)"
+compare = "film thickness and local Nusselt number h_x x / k_l along the plate; mean heat transfer coefficient over the plate; condensate mass flow per unit width at the bottom"

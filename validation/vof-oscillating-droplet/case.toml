@@ -1,0 +1,28 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-oscillating-droplet"
+title = "Oscillating drop: the period of its shape oscillation against Lamb's frequency"
+
+# Physical set-up (free-form; README.md says how to build it).
+[flow]
+drop = "water drop of equivalent radius R = 2 mm in air, no gravity, started at rest as r(theta) = R (1 + 0.05 cos 2 theta) (2D) or with the mode-2 Legendre shape (3D)"
+fluids = "Water 998.2 kg/m^3, 1.002e-3 Pa s; Air 1.225 kg/m^3, 1.789e-5 Pa s; sigma = 0.0728 N/m"
+box = "closed box 8 R across, walls all round"
+grids = [10, 20, 40]  # cells across the radius
+compare = "period of the mode-2 oscillation (zero crossings of the drop's extent along x minus along y) over the first five periods, against the inviscid linear frequency; the decay of the amplitude for the record"
+
+[harness]
+solver = "vof"
+status = "not-validated"
+work_package = "VAL-SURFACE-TENSION"
+tests = "Surface tension in motion: a slightly deformed drop oscillates at Lamb's capillary frequency; the quick tier runs the drop at rest (the Laplace pressure) until an oscillating smoke test exists"
+doc = ""
+runner = "cargo-test"
+
+# The quick tier: the static drop of vof-laplace-droplet, which checks the curvature and the
+# balanced force this case builds on. The oscillation itself has no run yet.
+[[harness.run]]
+grid = "static-drop-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_surface_tension"
+filter = "a_droplet_at_rest_holds_the_laplace_pressure"

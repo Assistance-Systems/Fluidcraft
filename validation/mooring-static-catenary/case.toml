@@ -1,0 +1,40 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "mooring-static-catenary"
+title = "Mooring: static catenary with touchdown and seabed friction (exact solution)"
+
+# Set-up: one chain from an anchor on a flat seabed to a fairlead 200 m above it. The classical
+# inextensible catenary with touchdown gives every number (Irvine 1981, ch. 1; Faltinsen 1990,
+# ch. 8); the elastic check is the OC4-DeepCwind chain pulled straight along the seabed.
+[line]
+weight_in_water = 1000.0               # N/m
+length = 1000.0                        # m, unstretched
+ea = "infinite (inextensible)"
+seabed_friction = [0.0, 0.5]           # Coulomb coefficient along the part on the seabed
+
+[geometry]
+fairlead_height = 200.0                # m above the seabed (the anchor's height)
+horizontal_distance = 959.037545644    # m, anchor to fairlead: H = 1 MN (a = H/w = 1000 m)
+
+[stretched]
+line = "OC4-DeepCwind chain: 835.5 m, 108.63 kg/m in water, EA = 753.6 MN (Robertson et al. 2014, table 5-1)"
+horizontal_distance = 837.5            # m, fairlead on the seabed, 2 m past the line's length
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS mooring"
+tests = "Quasi-static catenary of a mooring line: fairlead and anchor tensions, length on the seabed, seabed friction, elastic stretch, against the exact solution"
+doc = ""
+runner = "cargo-test"
+
+# The quick tier runs the catenary solver against the exact solution (motion/tests/mooring.rs;
+# the test asserts relative errors below 1e-9 itself and prints them). The full run, a body held
+# at rest in calm water by one line in a free-surface run with its recorded tension against the
+# exact catenary at its fairlead, is not set up yet.
+[[harness.run]]
+grid = "exact"
+tier = "quick"
+package = "fluidcraft-motion"
+test = "mooring"
+filter = "static_catenary_against_its_exact_solution"
+# Runs as `cargo test --release -p fluidcraft-motion --test mooring static_catenary_against_its_exact_solution`.

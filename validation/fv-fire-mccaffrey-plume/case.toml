@@ -1,0 +1,25 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-fire-mccaffrey-plume"
+title = "McCaffrey's purely buoyant diffusion flames (NBSIR 79-1910, 1979)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-FIRE-01"
+tests = "A fire as a heat source driving a buoyant plume through the ideal-gas density: centreline temperature rise and velocity in the flame, intermittent and plume regions against z/Q^(2/5)"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only: smoke rises over a small fire in a 2D room and gathers under the ceiling (README).
+[[harness.run]]
+grid = "smoke-2d"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "fire"
+filter = "smoke_rises_over_the_fire_and_gathers_under_the_ceiling"
+
+[setup]
+fire = "natural gas on a 0.30 m square porous burner in still air, 14.4 to 57.5 kW (methane preset, burner fire, constant power)"
+model = "transient, ideal-gas density, gravity on, LES or k-omega SST; radiation off (the radiant part leaves the domain)"
+mesh = "D*/dx of 10 or more near the fire (D* = 0.31 m at 57.5 kW)"
+measured = "time-mean centreline temperature rise and vertical velocity against z/Q^(2/5), in the flame, intermittent and plume regions"

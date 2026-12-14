@@ -1,0 +1,4 @@
+case,metric,value,lo,hi,source
+# Schiller-Naumann correlation C_D = 24/Re (1 + 0.15 Re^0.687) at Re = 100; band ±3 % (accuracy of the correlation).
+sphere_analytic,C_D,1.0917310910948732,1.058979158362027,1.1244830238277195,"Schiller & Naumann (1933), Z. Ver. Dtsch. Ing. 77, 318-320; correlation as quoted in Clift, Grace & Weber, Bubbles, Drops and Particles (1978), Table 5.2"
+sphere_stl,C_D,1.0917310910948732,1.058979158362027,1.1244830238277195,"as sphere_analytic"

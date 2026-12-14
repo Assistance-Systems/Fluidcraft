@@ -1,0 +1,2 @@
+case,metric,value,lo,hi,source
+# No reference values yet. To be digitised, with the tool named here, from D. J. Monson, H. L. Seegmiller and P. K. McConnaughey (1990), "Comparison of experiment with calculations using curvature-corrected zero and two equation turbulence models for a two-dimensional U-duct", AIAA Paper 90-1484: wall pressure and skin friction along the inner and outer walls, the separation behind the bend, and velocity profiles through and after it.

@@ -1,0 +1,4 @@
+# Exact solution: fluid at rest, hydrostatic pressure.
+quantity,value
+max_speed,0.0
+pressure,"p = rho_air g (1 - h) + rho_water g (h - y) below the surface"

@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# Milgram, J. H. (1983), Mean flow in round bubble plumes, J. Fluid Mech. 133, 345-376,
+# doi:10.1017/S0022112083001950: plume heights 3.66 to 50 m, gas flow rates 0.0002 to 0.59
+# normal m3/s (abstract).
+# Still to be digitised: the centreline mean liquid velocity and the plume width (Gaussian
+# radius) against height for each run, and the entrainment coefficient, from the paper's figures
+# and tables, each row with its figure or table and the digitising tool in the source column.

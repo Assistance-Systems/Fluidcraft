@@ -1,0 +1,10 @@
+case,metric,value,lo,hi,source
+# Skin friction at x = 0.970084 on TMR's 2DZP flat plate, incompressible codes, finest grid (545 x 385 points),
+# the values fv-flat-plate-rke and fv-flat-plate-ske use. TMR has no results of Hellsten's EARSM; SST and SA, which
+# agree within 0.4 %, are the reference. The bands are the spread of the codes on that grid.
+flat-plate,cf_at_x=0.97_sst,0.002717360621,0.0027108542,0.0027211939,"NASA Turbulence Modeling Resource (Rumsey et al., AIAA 2010-4742), 2DZP flat plate, SST: FUN3D incompressible on the 545 x 385 grid, file FlatPlate/validation/cf_incomp_results_sstv.dat; SC/Tetra 0.0027211939 and GHOST 0.0027108542 on the same grid (code-to-code, W)"
+flat-plate,cf_at_x=0.97_sa,0.002729090163,0.002729090163,0.00272937,"NASA TMR, 2DZP flat plate, SA: FUN3D incompressible on the 545 x 385 grid, file FlatPlate/validation/cf_incomp_results_sa.dat; SC/Tetra 0.00272937 on the same grid (code-to-code, W)"
+# The log layer's equilibrium anisotropy of the model, exact for its algebraic equation (P/eps = 1, two-dimensional
+# mean flow): -a12 = -u'v'/k, with N = 81/20 at P/eps = 1 (Wallin & Johansson 2000, their 2D solution with
+# C1' = 9/5; Hellsten's C_diff term vanishes at P/eps = 1).
+flat-plate,earsm_log_layer_minus_a12,0.2953,,,"S. Wallin & A. V. Johansson (2000), J. Fluid Mech. 403, 89-132: the model's 2D solution at P/eps = 1, evaluated exactly (A); fv/src/turbulence/earsm.rs test log_layer_anisotropy"

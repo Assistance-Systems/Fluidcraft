@@ -1,0 +1,14 @@
+case,metric,value,lo,hi,source
+# Exact momentum balances of a bed of beads in an upward flow, as ratios to the beads' weight
+# less buoyancy, n (rho_p - rho_f) (pi d^3 / 6) g. The quick run's own checks
+# (particles/tests/dem.rs, a_bed_floats_on_the_drag_of_an_upward_flow) compare its time-averaged
+# forces with them: within 10 % fluidised, 5 % packed.
+fluidised,drag_over_buoyant_weight,1.0,,,"Exact: momentum balance of a fluidised bed, the fluid's drag carries the particles' weight less buoyancy, so the pressure drop across the bed is that per unit area (e.g. Kunii & Levenspiel 1991, Fluidization Engineering, 2nd ed., Butterworth-Heinemann)"
+packed,drag_and_wall_force_over_buoyant_weight,1.0,,,"Exact: static balance of a bed at rest, the fluid's drag and the walls' forces together carry the particles' weight less buoyancy"
+full-fluidised,pressure_drop_over_buoyant_weight_per_area,1.0,0.95,1.05,"Exact: momentum balance of a fluidised bed (Kunii & Levenspiel 1991, as above)"
+full-fluidised,minimum_fluidisation_velocity_ergun,0.00520,,,"Ergun (1952), Chem. Eng. Prog. 48(2), 89-94, at the settled bed's voidage 0.427 (m/s)"
+full-fluidised,minimum_fluidisation_velocity_wen_yu,0.00353,,,"Wen & Yu (1966), AIChE J. 12(3), 610-612 (m/s)"
+# Still to be digitised (no values entered until they are read off a paper with their table or
+# figure numbers): measured pressure drop and bed expansion of glass beads fluidised by a liquid,
+# e.g. the experiments correlated by Richardson & Zaki (1954), Trans. Instn Chem. Engrs 32,
+# 35-53, against which u / u_t = voidage^n is compared.

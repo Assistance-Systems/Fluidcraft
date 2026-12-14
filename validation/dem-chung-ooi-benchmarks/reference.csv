@@ -1,0 +1,25 @@
+case,metric,value,lo,hi,source
+# Chung & Ooi (2011), Tests 1 and 2: elastic normal impacts (inputs in case.toml [benchmark]).
+# The values are Hertz's theory for those inputs, computed for this case: E* = E / (2 (1 - nu^2))
+# for two equal spheres and E / (1 - nu^2) on a rigid plane; R* and m* half the sphere's radius
+# and mass for two spheres, the sphere's own on a plane; v the speed of approach (20 m/s in
+# Test 1, 0.2 m/s in Test 2). Largest overlap delta = (15 m* v^2 / (16 E* sqrt(R*)))^(2/5),
+# largest force F = (4/3) E* sqrt(R*) delta^(3/2), contact duration t = 2.94328 delta / v
+# (twice the integral of (1 - x^(5/2))^(-1/2) from 0 to 1). SI units.
+# The paper tabulates the same quantities. The tests (particles/src/dem/tests.rs,
+# particles/tests/dem.rs) assert the benchmark's tabulated values as quoted in a secondary
+# source; they agree with these to 0.02 %. The paper's own table, and the data of Tests 3-8
+# (Test 4: the measurements of Kharaz, Gorham & Salman 2001), are still to be copied with their
+# table and figure numbers.
+test1-glass,contact_duration,4.0340e-5,,,"Exact: Hertz's elastic impact of spheres (Johnson 1985, Contact Mechanics, ch. 11) for the inputs of Chung & Ooi (2011), Granular Matter 13, 643-656, Test 1, glass"
+test1-glass,max_overlap,2.7411e-4,,,"Exact: Hertz's elastic impact of spheres (Johnson 1985, Contact Mechanics, ch. 11) for the inputs of Chung & Ooi (2011), Granular Matter 13, 643-656, Test 1, glass"
+test1-glass,max_force,1.0697e4,,,"Exact: Hertz's elastic impact of spheres (Johnson 1985, Contact Mechanics, ch. 11) for the inputs of Chung & Ooi (2011), Granular Matter 13, 643-656, Test 1, glass"
+test1-limestone,contact_duration,5.4201e-5,,,"Exact: Hertz's elastic impact of spheres (Johnson 1985, Contact Mechanics, ch. 11) for the inputs of Chung & Ooi (2011), Granular Matter 13, 643-656, Test 1, limestone"
+test1-limestone,max_overlap,3.6830e-4,,,"Exact: Hertz's elastic impact of spheres (Johnson 1985, Contact Mechanics, ch. 11) for the inputs of Chung & Ooi (2011), Granular Matter 13, 643-656, Test 1, limestone"
+test1-limestone,max_force,7.1082e3,,,"Exact: Hertz's elastic impact of spheres (Johnson 1985, Contact Mechanics, ch. 11) for the inputs of Chung & Ooi (2011), Granular Matter 13, 643-656, Test 1, limestone"
+test2-aluminium,contact_duration,7.3166e-4,,,"Exact: Hertz's elastic impact of a sphere on a rigid plane (Johnson 1985, Contact Mechanics, ch. 11) for the inputs of Chung & Ooi (2011), Granular Matter 13, 643-656, Test 2, aluminium alloy"
+test2-aluminium,max_overlap,4.9717e-5,,,"Exact: Hertz's elastic impact of a sphere on a rigid plane (Johnson 1985, Contact Mechanics, ch. 11) for the inputs of Chung & Ooi (2011), Granular Matter 13, 643-656, Test 2, aluminium alloy"
+test2-aluminium,max_force,1.1370e4,,,"Exact: Hertz's elastic impact of a sphere on a rigid plane (Johnson 1985, Contact Mechanics, ch. 11) for the inputs of Chung & Ooi (2011), Granular Matter 13, 643-656, Test 2, aluminium alloy"
+test2-magnesium,contact_duration,7.6707e-4,,,"Exact: Hertz's elastic impact of a sphere on a rigid plane (Johnson 1985, Contact Mechanics, ch. 11) for the inputs of Chung & Ooi (2011), Granular Matter 13, 643-656, Test 2, magnesium alloy"
+test2-magnesium,max_overlap,5.2123e-5,,,"Exact: Hertz's elastic impact of a sphere on a rigid plane (Johnson 1985, Contact Mechanics, ch. 11) for the inputs of Chung & Ooi (2011), Granular Matter 13, 643-656, Test 2, magnesium alloy"
+test2-magnesium,max_force,7.2327e3,,,"Exact: Hertz's elastic impact of a sphere on a rigid plane (Johnson 1985, Contact Mechanics, ch. 11) for the inputs of Chung & Ooi (2011), Granular Matter 13, 643-656, Test 2, magnesium alloy"

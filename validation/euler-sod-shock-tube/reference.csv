@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+sod,p_star,0.30313,,,"Toro (2009), Riemann Solvers and Numerical Methods for Fluid Dynamics, 3rd ed., Table 4.3, test 1; computed exactly by fluidcraft_case::gas::riemann (unit test checks the table)"
+sod,u_star,0.92745,,,"Toro (2009), Table 4.3, test 1"
+sod,rho_star_left,0.42632,,,"Toro (2009), Table 4.3, test 1"
+sod,rho_star_right,0.26557,,,"Toro (2009), Table 4.3, test 1"

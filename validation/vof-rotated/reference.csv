@@ -1,0 +1,4 @@
+# Still water: exact solution, fluid at rest. Standing wave: linear theory, omega^2 = g k tanh(k h).
+quantity,value
+max_speed,0.0
+standing_wave_period_s,1.182

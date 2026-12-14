@@ -1,0 +1,24 @@
+# A parameter study on a simple shape: drag of a sphere for three radii.
+# Run with:  fluidcraft study examples/parts/ball_study.fluidcraft.toml
+# Look at the parts first with:  fluidcraft parts examples/parts/ball_study.fluidcraft.toml
+fluidcraft_case = 2
+
+[tunnel]
+speed = 1.0
+nu = 1.5e-5
+rho = 1.2
+cells = 16
+flow_throughs = 2.0
+out = "out_ball_study"
+collision = "trt"
+
+[[tunnel.parts]]
+name = "Ball"
+source = { type = "sphere", radius = 0.05 }
+
+[study]
+combine = "grid"
+
+[[study.variables]]
+target = "Ball/radius"
+values = ["40 mm", "50 mm", "60 mm"]

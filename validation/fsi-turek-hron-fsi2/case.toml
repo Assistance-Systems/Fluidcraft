@@ -1,0 +1,54 @@
+id = "fsi-turek-hron-fsi2"
+title = "Turek & Hron FSI2: flapping flag behind a cylinder, density ratio 10 (Re 100)"
+
+# Geometry (Turek & Hron 2006, section 2.4), m, from the channel's lower left corner.
+[geometry]
+channel_length = 2.5
+channel_height = 0.41
+cylinder_centre = [0.2, 0.2]
+cylinder_radius = 0.05
+flag_length = 0.35                 # from where it leaves the cylinder to its tip
+flag_thickness = 0.02
+flag_lower_right_corner = [0.6, 0.19]
+point_a = [0.6, 0.2]               # the flag's tip at the start: its displacement is reported
+point_b = [0.15, 0.2]              # the front of the cylinder
+inlet = "parabolic profile, 1.5 x the mean speed at the centre"
+outlet = "zero gauge pressure"
+walls = "no slip on the channel walls, the cylinder and the flag"
+forces = "drag and lift on the cylinder and the flag together, N per metre of depth"
+
+[flow]
+density = 1000.0                   # kg/m3
+kinematic_viscosity = 1.0e-3       # m2/s
+mean_inflow = 1.0                    # m/s
+reynolds = 100                       # 2 r U / nu
+start = "inflow ramped up as (1 - cos(pi t / 2)) / 2 over the first 2 s"
+
+# The benchmark's flag is a St. Venant-Kirchhoff solid (large deformation). FluidCraft's built-in
+# beam is linear (Euler-Bernoulli): FSI1's small deflection suits it; the flapping of FSI2 and
+# FSI3 needs a geometrically nonlinear structure (an external solver over the FSI protocol).
+[structure]
+density = 10000.0                    # kg/m3
+poisson_ratio = 0.4
+shear_modulus = 0.5e6                # Pa
+youngs_modulus = 1.4e6               # Pa, 2 mu (1 + nu)
+fluidcraft_model = "cantilever beam from the cylinder to point A, normal along y; 2D mesh one cell deep: area = 0.02 x depth, second moment = depth x 0.02^3 / 12"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "FSI"
+tests = "Implicit FSI with large motion: a flag behind a cylinder flapping at density ratio 10 (tip displacement, drag, lift: mean, amplitude, frequency)"
+doc = ""
+runner = "cargo-test"
+
+# Not run as the benchmark yet. The quick tier runs a smoke test of the coupled solver:
+# a light panel under a heavy liquid, coupled implicitly with IQN-ILS.
+# It asserts its own checks (fsi/tests/coupled.rs), so the run says the coupling machinery works,
+# not that the benchmark's numbers are met.
+[[harness.run]]
+grid = "smoke"
+tier = "quick"
+package = "fluidcraft-fsi"
+test = "coupled"
+filter = "implicit_panel_in_a_channel_stays_finite_and_converges"

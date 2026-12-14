@@ -1,0 +1,35 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-rotating-channel"
+title = "Channel rotating about its spanwise axis: turbulence damped on the stable side"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-CURV"
+tests = "The curvature correction of k-ω SST and Spalart–Allmaras (SST-CC, SA-RC) in system rotation: the stable (suction) side of a rotating channel damped, the unstable (pressure) side kept up"
+doc = "docs/models/curvature-correction.md"
+runner = "cargo-test"
+
+# The quick tier: the turbulence models on a fixed, fully developed channel profile seen from a
+# frame turning about the spanwise axis (rotation number 2Ωh/U_b about 0.2, 40 cells across).
+# It asserts that without the correction SST is symmetric and that with it the eddy viscosity
+# on the stable side falls below half its plain value and below that of the unstable side, and
+# that a frame at rest leaves the models exactly as they were.
+[[harness.run]]
+grid = "frozen-profile-40"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "curvature"
+filter = "a_rotating_channel_damps_turbulence_on_its_stable_side"
+
+[setup]
+geometry = "plane channel of height 2h between two no-slip walls, turning about the spanwise axis z with the fluid in it; long enough for the flow to develop (inlet and outlet), or periodic along the flow with a Coriolis body force (see README: not available yet)"
+parameters = "the bulk Reynolds number and the rotation numbers Ro = 2Ωh/U_b of the DNS (Kristoffersen & Andersson 1993), taken from the paper when the case is built"
+rotation = "a rotating zone holding the whole channel, the walls turning with it"
+mesh = "wall-resolved (y+ ≈ 1 at the walls), about 100 cells across, refinement 50/100/200"
+models = "k-ω SST and Spalart–Allmaras, with and without the curvature correction"
+# Targets once the case runs on its own (not yet asserted):
+#   the mean velocity profile against the DNS: its asymmetry, and the slope 2Ω of the
+#   profile in the core where the absolute vorticity is nearly zero
+#   the friction velocity on the unstable and the stable side
+#   the Reynolds shear stress across the channel

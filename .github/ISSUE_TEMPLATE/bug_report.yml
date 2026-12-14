@@ -1,0 +1,44 @@
+name: Bug report
+description: Something does not work, crashes or gives a wrong result
+labels: ["bug", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: Thank you for reporting. A case file and the Output panel text make a bug much quicker to fix.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce it
+      description: Steps, or attach the case file (*.fluidcraft.toml) and the part. Zip them if GitHub refuses the file type.
+  - type: input
+    id: version
+    attributes:
+      label: FluidCraft version
+      description: Help → the version line in Studio, or `fluidcraft --version`.
+      placeholder: "0.10.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Where
+      multiple: true
+      options: [Studio (desktop app), Command line, MCP / AI agent, LBM solver, Finite-volume solver, Mesher, Advisor, Reports and scenes, Packaging / installation, Other]
+  - type: input
+    id: system
+    attributes:
+      label: Computer
+      description: Operating system and graphics card.
+      placeholder: "Windows 11, NVIDIA GeForce RTX 3060"
+  - type: textarea
+    id: log
+    attributes:
+      label: Output panel or console text
+      render: text

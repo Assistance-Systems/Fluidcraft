@@ -1,0 +1,3 @@
+case,metric,value,lo,hi,source
+square_cylinder,C_D_mean,2.1,2.0,2.2,"Lyn, Einav, Rodi & Park (1995), J. Fluid Mech. 304, 285-319 (experiment, Re = 21 400); Rodi et al. (1997), J. Fluids Eng. 119, 248-262 (LES workshop summary, band)"
+square_cylinder,Strouhal,0.133,0.129,0.137,"Lyn et al. (1995), J. Fluid Mech. 304 (St = 0.132-0.133); band from Rodi et al. (1997)"

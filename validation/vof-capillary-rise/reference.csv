@@ -1,0 +1,10 @@
+case,metric,value,lo,hi,source
+# Exact for the 2D set-up: the weight of the water raised in the gap balances the pull of the
+# two wetted walls, delta_rho g h d = 2 sigma cos(theta), so the mean rise (the raised volume
+# over the gap) is Jurin's h = 2 sigma cos(theta) / (delta rho g d) (J. Jurin, Phil. Trans. R.
+# Soc. 30 (1718) 739-747; P.-G. de Gennes, F. Brochard-Wyart, D. Quere, Capillarity and Wetting
+# Phenomena, Springer, 2004, ch. 1), with sigma = 0.0728 N/m, delta rho = 998.2 - 1.225 =
+# 996.975 kg/m^3 and g = 9.81 m/s^2.
+gap-1mm-30deg,mean_rise_m,0.01289255,,,"Exact: Jurin's law, d = 1 mm, theta = 30 degrees"
+gap-2mm-30deg,mean_rise_m,0.006446274,,,"Exact: Jurin's law, d = 2 mm, theta = 30 degrees"
+gap-1mm-0deg,mean_rise_m,0.01488703,,,"Exact: Jurin's law, d = 1 mm, theta = 0 degrees"

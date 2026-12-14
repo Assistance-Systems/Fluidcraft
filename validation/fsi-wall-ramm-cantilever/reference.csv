@@ -1,0 +1,6 @@
+case,metric,value,lo,hi,source
+# Wall & Ramm (1998) cantilever behind a square cylinder, Re 333. To be digitised: the tip's
+# displacement across the flow (amplitude, m) and its frequency (Hz) from the paper's time history,
+# and the vortex-shedding frequency of the rigid square. Published results of this case vary between
+# studies (tip amplitude about 1 to 1.4 cm, frequency near the cantilever's first natural frequency,
+# 3.03 Hz); no row is entered until a value is read off the paper.

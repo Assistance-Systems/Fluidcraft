@@ -1,0 +1,30 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "solar-position-noaa"
+title = "Solar loads: the sun's position against the published worked examples (exact)"
+
+[harness]
+solver = "fv"
+# the quick run checks the worked examples published with the algorithms; the planned
+# comparison over a year of hours (README) is not done yet
+status = "not-validated"
+work_package = "PHYS solar loads"
+tests = "The sun's position of a solar load (the Astronomical Almanac's algorithm, Michalsky 1988): zenith, azimuth and declination for NREL's Solar Position Algorithm example, apparent right ascension and declination for Meeus's Example 25.a, within 0.01 deg"
+doc = ""
+runner = "cargo-test"
+
+# The two worked examples, through fluidcraft_case::solar (sun_at, julian_day,
+# solar_coordinates), the functions the solver's solar load and the solar.position command use.
+[[harness.run]]
+grid = "examples"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "solar"
+filter = "the_sun_stands_where_the_published_examples_put_it"
+# Runs as `cargo test --release -p fluidcraft-fv --test solar <filter>`; the test asserts its
+# bound itself (fv/tests/solar.rs) and prints each value against the published one.
+
+[setup]
+nrel_spa = "Golden, Colorado: 39.742476 deg N, 105.1786 deg W, 17 October 2003 at 12:30:30 local standard time, UTC-7 (Reda & Andreas 2004)"
+meeus_25a = "1992 October 13 at 0h (JD 2448908.5), the low-accuracy method of Meeus (1998) ch. 25"
+algorithm = "Michalsky (1988): mean longitude, mean anomaly, ecliptic longitude, obliquity, right ascension, declination, Greenwich mean sidereal time, hour angle; Saemundsson's refraction for standard air"
+measured = "zenith angle (90 deg minus the elevation with refraction), azimuth from north towards east, declination; apparent right ascension and declination"

@@ -1,0 +1,26 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-mixture-bubble-plume"
+title = "Round bubble plumes (Milgram 1983)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-MIXTURE-02"
+tests = "Mixture (drift-flux) model with rising gas bubbles: bubble slip, buoyancy-driven entrainment of the water, degassing at the surface; centreline velocity and plume width against height"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only (README): a small 2D aerated tank, bubbles rise and leave through the
+# degassing surface, the gas balance closes, a restart continues exactly.
+[[harness.run]]
+grid = "smoke-2d"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "mixture"
+filter = "bubbles_rise_from_an_aerator_and_leave_through_the_surface"
+
+[setup]
+source = "air released from a small source on the floor of a deep body of still water (round plume); gas flow rates 0.0002 to 0.59 normal m³/s over the combined data set"
+depth = "plume heights 3.66 to 50 m over the combined data set (take each run's depth and gas flow from the paper)"
+model = "mixture model, air bubbles, Ishii–Zuber drag (distorted bubbles), transient, RANS (k-epsilon or SST) with gravity, degassing boundary at the water surface"
+measured = "mean vertical water velocity on the plume's centreline and the plume width against height; entrainment"

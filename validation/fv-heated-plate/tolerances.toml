@@ -1,0 +1,8 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test heat_plate`; the test asserts itself
+# (fv/tests/heat_plate.rs). Stanton number at x = 0.5, 0.97 and 1.5:
+#   resolved wall (y+ 1, low y+):        Kays & Crawford < 7 %, Reynolds' analogy < 6 %
+#                                        (measured −0.5/+3.1/+5.7 %, +4.5 to +4.8 %)
+#   wall functions (y+ 40, all y+):      Kays & Crawford < 5 %, Reynolds' analogy < 2 %
+#                                        (measured −0.9/+1.5/+3.8 %, −0.6 to −0.7 %)
+# Also asserted: flow residuals at round-off, temperature residual < 1e-4, St drift < 1e-4
+# over 50 more iterations. The correlation itself is good to a few per cent.

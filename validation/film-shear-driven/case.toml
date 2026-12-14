@@ -1,0 +1,34 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "film-shear-driven"
+title = "Liquid film driven by the gas's shear: the Couette film (exact)"
+
+# A film on a level wall without gravity along it, pushed only by the gas's shear tau on its
+# surface: its velocity across the film is linear (Couette), its mean velocity tau h / (2 mu),
+# and fed with q per width it settles at h = (2 mu q / tau)^(1/2).
+[setup]
+geometry = "2D channel 1.2 m x 0.3 m, 0.1 m deep (12 x 6 cells): air in at 1 m/s on the left, out on the right, the floor (the film wall) below and the roof above"
+liquid = "water at 20 C: rho = 998.2 kg/m3, mu = 1.0e-3 Pa s; the floor starts wet, 0.1 mm"
+gas = "air at 1 m/s, steady laminar, no gravity (20 iterations)"
+compare = "the film's mean velocity on every floor face against tau h / (2 mu) with the wall shear stress the flow gives there; the film pushed off the floor at the outlet"
+
+[planned]
+full = "a film with a prescribed shear and feed against h = (2 mu q / tau)^(1/2), U = tau h / (2 mu), u_s = tau h / mu (reference.csv: tau = 0.5 Pa, q = 2e-6 m2/s), and a gas flow over a long plate whose wall shear is known (Blasius)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS-FILM Liquid films on walls"
+tests = "Liquid film driven by the gas: the flow's wall shear stress handed to the film after every iteration, the Couette film face by face, the film leaving at the outlet"
+doc = ""
+runner = "cargo-test"
+
+# The quick run is the smoke test of this arrangement (fv/tests/film.rs): it asserts the mean
+# velocity on all 12 floor faces within 1e-3 of tau h / (2 mu) with the flow's own wall shear
+# (the gas's pressure falling along the channel pushes the film a little too), and that the
+# settled film leaves the floor at the outlet.
+[[harness.run]]
+grid = "12-faces"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "film"
+filter = "gas_shear_drives_the_film"

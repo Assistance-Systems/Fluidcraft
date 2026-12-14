@@ -1,0 +1,714 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! What a run will cost before it starts (WP-UX-07, UX-16): grid size, memory, the device it
+//! will really run on, and how long it will take; and the three fidelity levels Draft,
+//! Standard and Final that pick the grid and run length for a promised time.
+//!
+//! The time is `cells × steps / throughput`. Throughput starts from a rough built-in model per
+//! device and collision model and is replaced by what this computer measured once a run has
+//! gone ([`record_throughput`]), so the second estimate is much better than the first.
+
+use crate::case::{step_limit, Case, Logic, MeshKind, Precision, SolverMethod, StopCriterion, StopKind};
+use crate::solver::Collision;
+use crate::tunnel::{bytes_per_cell, lattice_speed, layout, InitMode, TunnelOpts};
+use fluidcraft_case::{Input, Resolved, Source};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+/// How much accuracy to buy with run time. Each level sets the grid (cells across the part)
+/// and the run length (flow-throughs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Level {
+    /// A rough answer in a few minutes: trends and set-up check.
+    Draft,
+    /// A usable answer: the grid most validation cases use.
+    Standard,
+    /// A finer grid and a longer run, for numbers you hand over.
+    Final,
+}
+
+impl Level {
+    pub const ALL: [Level; 3] = [Level::Draft, Level::Standard, Level::Final];
+
+    /// Grid cells across the part's largest frontal dimension.
+    pub fn cells(self) -> usize {
+        match self {
+            Level::Draft => 16,
+            Level::Standard => 32,
+            Level::Final => 48,
+        }
+    }
+
+    /// Times the flow passes through the tunnel.
+    pub fn flow_throughs(self) -> f64 {
+        match self {
+            Level::Draft => 2.0,
+            Level::Standard => 3.0,
+            Level::Final => 4.0,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Level::Draft => "Draft",
+            Level::Standard => "Standard",
+            Level::Final => "Final",
+        }
+    }
+
+    /// What the level is for, in plain words.
+    pub fn purpose(self) -> &'static str {
+        match self {
+            Level::Draft => "a rough answer in minutes: check the set-up and see trends",
+            Level::Standard => "a usable answer on a medium grid",
+            Level::Final => "a fine grid and a longer run, for numbers you hand over",
+        }
+    }
+
+    /// The level whose grid and run length these are, if any.
+    pub fn of(cells: usize, flow_throughs: Option<f64>) -> Option<Level> {
+        Level::ALL.into_iter().find(|l| l.cells() == cells && flow_throughs.is_none_or(|f| (f - l.flow_throughs()).abs() < 1e-9))
+    }
+}
+
+/// The run length from the stopping criteria in flow-throughs, when the first enabled
+/// flow-through criterion sets it.
+pub fn flow_throughs_of(stopping: &crate::case::ObjectList<StopCriterion>) -> Option<f64> {
+    stopping.iter().filter(|c| c.enabled && c.logic == Logic::Or).find_map(|c| match c.kind {
+        StopKind::FlowThroughs { passes } => Some(passes),
+        _ => None,
+    })
+}
+
+/// Give `case` the grid and run length of `level`: the solver's lattice mesh gets the level's
+/// cells across the part, and the run stops after the level's flow-throughs (the first
+/// flow-through criterion is changed, or one is added). Returns what changed, in words.
+pub fn set_level(case: &mut Case, level: Level) -> Result<String, String> {
+    let i = case.meshes.find(&case.solver.mesh).ok_or_else(|| format!("the solver's mesh \"{}\" does not exist", case.solver.mesh))?;
+    let m = case.meshes.get_mut(i).expect("found");
+    match &mut m.kind {
+        MeshKind::Lattice { cells } => *cells = level.cells(),
+        _ => return Err("fidelity levels set the lattice Boltzmann grid and run length; a finite-volume run is sized on its mesh node (base size or cells) and its stopping criteria".into()),
+    }
+    case.tunnel.cells = level.cells();
+    let passes = level.flow_throughs();
+    case.tunnel.flow_throughs = passes;
+    let found = (0..case.stopping.len()).find(|&i| {
+        let c = case.stopping.get(i).expect("in range");
+        c.logic == Logic::Or && matches!(c.kind, StopKind::FlowThroughs { .. })
+    });
+    match found {
+        Some(i) => {
+            let c = case.stopping.get_mut(i).expect("in range");
+            c.kind = StopKind::FlowThroughs { passes };
+            c.enabled = true;
+        }
+        None => {
+            case.stopping.add(StopCriterion::new(StopKind::FlowThroughs { passes }));
+        }
+    }
+    Ok(format!("{}: {} cells across the part, {} flow-throughs ({})", level.label(), level.cells(), passes, level.purpose()))
+}
+
+/// Reynolds number above which the automatic collision model is the cumulant one.
+pub const CUMULANT_ABOVE_RE: f64 = 1e4;
+
+/// Plain name of a collision model, with its velocity set.
+pub fn collision_label(c: Collision) -> &'static str {
+    match c {
+        Collision::Trt => "TRT (D3Q19)",
+        Collision::Cumulant => "cumulant (D3Q27)",
+    }
+}
+
+/// The collision model FluidCraft picks for a Reynolds number, as an explainable value.
+pub fn auto_collision(re: f64) -> Resolved<Collision> {
+    let value = if re > CUMULANT_ABOVE_RE { Collision::Cumulant } else { Collision::Trt };
+    Resolved::auto(
+        value,
+        "lbm.collision.reynolds",
+        "cumulant (D3Q27) above Reynolds number 10 000, else TRT (D3Q19): the cumulant model stays stable on coarse grids at high Reynolds numbers (turbulent flow is not validated yet); TRT is cheaper and validated for laminar flow",
+        vec![Input::new("Reynolds number", format!("{re:.3e}")).at("physics/fluid")],
+    )
+}
+
+/// The choice a case starts with before a part is known: TRT was the default, so it is
+/// automatic; cumulant was picked (in files from before automatic choice) and stays.
+pub fn initial_collision(c: Collision) -> Resolved<Collision> {
+    match c {
+        Collision::Trt => Resolved { value: Collision::Trt, ..auto_collision(0.0) }.without_inputs(),
+        other => Resolved::user(other),
+    }
+}
+
+trait NoInputs {
+    fn without_inputs(self) -> Self;
+}
+
+impl NoInputs for Resolved<Collision> {
+    fn without_inputs(mut self) -> Self {
+        if let Source::Auto { inputs, .. } = &mut self.source {
+            *inputs = vec![Input::new("Reynolds number", "not known until a part is loaded")];
+        }
+        self
+    }
+}
+
+/// Keep the solver's collision model and its explanation in step. A model that differs from
+/// the last automatic choice was picked by the user (in the solver panel, `solver.set` or
+/// `case.set`) and is locked; an unlocked one follows the Reynolds number of the part of
+/// `size` (metres; `None` while no part is loaded). Does nothing for other solvers.
+pub fn refresh_collision(case: &mut Case, size: Option<[f64; 3]>) {
+    let SolverMethod::Lbm { collision, .. } = &mut case.solver.method else { return };
+    let choice = case.solver.collision_choice.get_or_insert_with(|| initial_collision(*collision));
+    if *collision != choice.value {
+        *choice = Resolved::user(*collision);
+        return;
+    }
+    if choice.locked {
+        return;
+    }
+    if let Some(size) = size {
+        let l = size[1].max(size[2]);
+        if l > 0.0 && case.tunnel.nu > 0.0 {
+            *choice = auto_collision(case.tunnel.speed * l / case.tunnel.nu);
+            *collision = choice.value;
+        }
+    }
+}
+
+/// Keep the physics' turbulence model in step with its choice for a finite-volume run. A
+/// model you picked stays; an automatic one follows the flow regime (laminar, transition model
+/// or fully turbulent, [`fluidcraft_case::regime`]) from the Reynolds number on the part's
+/// length along the flow (the tunnel's x; `size` in metres, `None` while no part is loaded) and
+/// the inlet's turbulence intensity. Physics with a free surface keeps its model: transition
+/// with a free surface is not validated. Does nothing for the lattice Boltzmann solver.
+pub fn refresh_turbulence(case: &mut Case, size: Option<[f64; 3]>) {
+    if !matches!(case.solver.method, SolverMethod::FvRans { .. }) {
+        return;
+    }
+    let nu = case.tunnel.nu;
+    let re = size.map(|s| s[0]).filter(|l| *l > 0.0 && nu > 0.0).map(|l| case.tunnel.speed.abs() * l / nu);
+    let mut changed = false;
+    for i in 0..case.setup.physics.0.len() {
+        let name = case.setup.physics.0[i].name.clone();
+        let tu = case.setup.inflow_intensity(&name);
+        let c = &mut case.setup.physics.0[i];
+        if !c.free_surface() {
+            changed |= c.refresh_turbulence(re, tu);
+        }
+    }
+    if changed {
+        case.sync_solver_from_physics();
+    }
+}
+
+/// "collision = cumulant (D3Q27) is automatic: …" for the solver's collision model.
+pub fn explain_collision(r: &Resolved<Collision>) -> String {
+    let v = collision_label(r.value);
+    match &r.source {
+        Source::User => format!("collision model = {v} was picked by you and is locked; reset it to let FluidCraft choose."),
+        Source::Auto { formula, inputs, .. } => {
+            let with: Vec<String> = inputs.iter().map(|i| format!("{} = {}", i.name, i.value)).collect();
+            let mut s = format!("collision model = {v} is automatic: {formula}");
+            if !with.is_empty() {
+                s.push_str(&format!(", with {}", with.join(", ")));
+            }
+            s.push('.');
+            s
+        }
+    }
+}
+
+/// The precision FluidCraft picks for a solver, as an explainable value: single for the lattice
+/// Boltzmann solver, double for the finite-volume one.
+pub fn auto_precision(method: &SolverMethod) -> Resolved<Precision> {
+    match method {
+        SolverMethod::Lbm { .. } => Resolved::auto(
+            Precision::Single,
+            "solver.precision.lbm",
+            "single precision for the lattice Boltzmann solver: it stores each population as its difference from the rest state, which keeps round-off far below the grid's own error, and 32-bit numbers halve the memory and nearly double the speed",
+            vec![],
+        ),
+        SolverMethod::FvRans { .. } => Resolved::auto(
+            Precision::Double,
+            "solver.precision.fv",
+            "double precision for the finite-volume solver: the pressure correction and small changes of large values need the extra digits to converge tightly",
+            vec![],
+        ),
+        SolverMethod::FvDensity { .. } => Resolved::auto(
+            Precision::Double,
+            "solver.precision.fv_density",
+            "double precision for the density-based solver, the only precision it computes in: small differences of the large total energy carry the pressure",
+            vec![],
+        ),
+    }
+}
+
+/// Keep the solver's precision in step with the solver: an automatic value follows the solver
+/// (switching from lattice Boltzmann to finite volume switches single to double); a value you
+/// picked is locked and stays.
+pub fn refresh_precision(case: &mut Case) {
+    let auto = auto_precision(&case.solver.method);
+    match &mut case.solver.precision {
+        Some(r) => {
+            r.refresh(auto);
+        }
+        None => case.solver.precision = Some(auto),
+    }
+}
+
+/// True when `method` can compute in precision `p` in this version: the finite-volume solver in
+/// double precision or in mixed precision (its single: 32-bit linear solves, 64-bit residuals
+/// and solution); the lattice Boltzmann solver in single precision, and in double precision on
+/// the CPU and on a GPU with 64-bit floats in shaders (most desktop GPUs on Vulkan or DX12; not
+/// Apple's Metal). Where a precision is not available a run uses the solver's automatic one and
+/// the case shows a warning.
+pub fn precision_available(method: &SolverMethod, p: Precision) -> bool {
+    precision_available_on(method, p, gpu_has_f64())
+}
+
+/// True when the GPU this build would use computes in double precision; without a GPU the
+/// run goes to the CPU, which always does.
+pub fn gpu_has_f64() -> bool {
+    gpu_info().map(|g| g.f64).unwrap_or(true)
+}
+
+/// [`precision_available`] for a GPU that does (`gpu_f64`) or does not offer 64-bit floats.
+pub fn precision_available_on(method: &SolverMethod, p: Precision, gpu_f64: bool) -> bool {
+    match (method, p) {
+        (SolverMethod::Lbm { .. }, Precision::Single) => true,
+        (SolverMethod::Lbm { gpu, .. }, Precision::Double) => !gpu || gpu_f64,
+        (SolverMethod::FvRans { .. }, _) => true,
+        (SolverMethod::FvDensity { .. }, p) => p == Precision::Double,
+    }
+}
+
+/// "precision = single is automatic: …" for the solver's precision.
+pub fn explain_precision(r: &Resolved<Precision>) -> String {
+    r.explain("precision")
+}
+
+/// What the GPU adapter offers (cached: looking for an adapter takes a moment).
+#[derive(Clone, Debug, Serialize)]
+pub struct GpuInfo {
+    pub name: String,
+    pub max_buffer: u64,
+    pub software: bool,
+    pub integrated: bool,
+    /// 64-bit floats in shaders (SHADER_F64): double precision runs on this GPU.
+    pub f64: bool,
+}
+
+/// The GPU this build would use, or why there is none.
+pub fn gpu_info() -> Result<GpuInfo, String> {
+    static INFO: OnceLock<Result<GpuInfo, String>> = OnceLock::new();
+    INFO.get_or_init(|| {
+        #[cfg(feature = "gpu")]
+        {
+            crate::gpu::probe_adapter().map(|p| GpuInfo { name: p.name, max_buffer: p.max_buffer, software: p.software, integrated: p.integrated, f64: p.f64 })
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            Err("this build of FluidCraft has no GPU support".to_string())
+        }
+    })
+    .clone()
+}
+
+/// Device class for throughput figures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceClass {
+    Cpu,
+    Gpu,
+}
+
+fn measured() -> &'static Mutex<HashMap<(DeviceClass, Collision), f64>> {
+    static M: OnceLock<Mutex<HashMap<(DeviceClass, Collision), f64>>> = OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+/// Remember the throughput a run measured (million lattice-cell updates per second), so
+/// later estimates on this computer use it.
+pub fn record_throughput(gpu: bool, collision: Collision, mlups: f64) {
+    if mlups.is_finite() && mlups > 0.0 {
+        let k = (if gpu { DeviceClass::Gpu } else { DeviceClass::Cpu }, collision);
+        if let Ok(mut m) = measured().lock() {
+            m.insert(k, mlups);
+        }
+    }
+}
+
+/// Throughput, MLUPS, and whether it was measured here.
+pub fn throughput(gpu: Option<&GpuInfo>, collision: Collision) -> (f64, bool) {
+    let class = if gpu.is_some() { DeviceClass::Gpu } else { DeviceClass::Cpu };
+    if let Some(v) = measured().lock().ok().and_then(|m| m.get(&(class, collision)).copied()) {
+        return (v, true);
+    }
+    // rough figures: TRT D3Q19 on one modern core ≈ 6.5 MLUPS (the default sphere on 4 cores
+    // gave 26 MLUPS); cumulant D3Q27 does about half the work rate
+    let factor = match collision {
+        Collision::Trt => 1.0,
+        Collision::Cumulant => 0.5,
+    };
+    let base = match gpu {
+        None => {
+            // the solver's threads (the rayon pool, RAYON_NUM_THREADS when set), not the computer's
+            let threads = rayon::current_num_threads() as f64;
+            6.5 * threads.powf(0.9)
+        }
+        Some(g) if g.software => 12.0,
+        Some(g) if g.integrated => 120.0,
+        Some(_) => 1500.0,
+    };
+    (base * factor, false)
+}
+
+/// Why the GPU is or is not used.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GpuFit {
+    /// The case asks for the CPU.
+    NotAsked,
+    Fits {
+        name: String,
+    },
+    /// The grid needs more GPU memory than the adapter allows; `max_cells` across the part
+    /// would fit.
+    TooBig {
+        name: String,
+        need_mb: u64,
+        allow_mb: u64,
+        max_cells: usize,
+    },
+    /// No usable adapter.
+    NoGpu {
+        reason: String,
+    },
+}
+
+impl GpuFit {
+    pub fn on_gpu(&self) -> bool {
+        matches!(self, GpuFit::Fits { .. })
+    }
+
+    /// One sentence for a user, or `None` when everything is as asked.
+    pub fn problem(&self) -> Option<String> {
+        match self {
+            GpuFit::TooBig { need_mb, allow_mb, max_cells, .. } => Some(format!(
+                "This grid does not fit the GPU ({need_mb} MB needed, the GPU allows {allow_mb} MB), so it runs on the CPU. Up to {max_cells} cells across the part fit the GPU."
+            )),
+            GpuFit::NoGpu { reason } => Some(format!("No usable GPU ({reason}), so it runs on the CPU.")),
+            _ => None,
+        }
+    }
+}
+
+/// What a run of a wind-tunnel case will cost.
+#[derive(Clone, Debug, Serialize)]
+pub struct Estimate {
+    pub level: Option<Level>,
+    pub cells_across: usize,
+    pub dims: [usize; 3],
+    pub cells: usize,
+    /// Solver memory, bytes.
+    pub memory: u64,
+    pub gpu: GpuFit,
+    /// The device the run will use, e.g. "GPU: …" or "CPU: 8 threads".
+    pub device: String,
+    pub mlups: f64,
+    /// The throughput was measured by an earlier run on this computer.
+    pub measured: bool,
+    /// Steps of one flow-through.
+    pub steps_per_pass: usize,
+    /// Steps to the step limit of the stopping criteria (`None`: runs until stopped).
+    pub steps: Option<usize>,
+    /// Seconds for one flow-through.
+    pub seconds_per_pass: f64,
+    /// Seconds to the step limit, including the initialising run when there is one.
+    pub seconds: Option<f64>,
+    pub reynolds: f64,
+    /// The grid is too coarse for the Reynolds number: the turbulence model (LES) is
+    /// switched on and the result is indicative.
+    pub under_resolved: bool,
+}
+
+impl Estimate {
+    /// "about 3 min on the GPU".
+    pub fn time_text(&self) -> String {
+        let where_ = if self.gpu.on_gpu() { "GPU" } else { "CPU" };
+        match self.seconds {
+            Some(s) => format!("about {} on the {where_}", duration(s)),
+            None => format!("{} per flow-through on the {where_}", duration(self.seconds_per_pass)),
+        }
+    }
+}
+
+/// "45 s", "4 min", "2.5 h".
+pub fn duration(s: f64) -> String {
+    if s < 90.0 {
+        format!("{:.0} s", s.max(1.0))
+    } else if s < 5400.0 {
+        format!("{:.0} min", s / 60.0)
+    } else if s < 48.0 * 3600.0 {
+        format!("{:.1} h", s / 3600.0)
+    } else {
+        format!("{:.1} days", s / 86400.0)
+    }
+}
+
+/// Estimate a run of `o` with these stopping criteria around a part of `size` (metres),
+/// on the GPU when `want_gpu`.
+pub fn estimate(o: &TunnelOpts, stopping: &crate::case::ObjectList<StopCriterion>, size: [f64; 3], want_gpu: bool) -> Estimate {
+    estimate_with(o, stopping, size, want_gpu.then(gpu_info))
+}
+
+/// [`estimate`] with the GPU given (`None`: the case asks for the CPU), for tests.
+pub fn estimate_with(o: &TunnelOpts, stopping: &crate::case::ObjectList<StopCriterion>, size: [f64; 3], gpu: Option<Result<GpuInfo, String>>) -> Estimate {
+    let (dims, dx) = layout(size, o.cells, o.domain.as_ref());
+    let cells = dims.iter().product::<usize>();
+    let memory = (cells * bytes_per_cell(o.collision, o.precision)) as u64;
+    let q = match o.collision {
+        Collision::Trt => 19,
+        Collision::Cumulant => 27,
+    } * match o.precision {
+        Precision::Single => 1,
+        Precision::Double => 2,
+    };
+    let fit = match &gpu {
+        None => GpuFit::NotAsked,
+        Some(Err(e)) => GpuFit::NoGpu { reason: e.clone() },
+        Some(Ok(g)) => {
+            let need = (cells * q * 4) as u64;
+            if need > g.max_buffer {
+                // cells scale with the cube of the cells across the part
+                let mut max_cells = ((o.cells as f64) * (g.max_buffer as f64 / need as f64).cbrt()).floor() as usize;
+                while max_cells > 4 && (layout(size, max_cells, o.domain.as_ref()).0.iter().product::<usize>() * q * 4) as u64 > g.max_buffer {
+                    max_cells -= 1;
+                }
+                GpuFit::TooBig { name: g.name.clone(), need_mb: need >> 20, allow_mb: g.max_buffer >> 20, max_cells }
+            } else {
+                GpuFit::Fits { name: g.name.clone() }
+            }
+        }
+    };
+    let gpu_used = match (&gpu, &fit) {
+        (Some(Ok(g)), GpuFit::Fits { .. }) => Some(g),
+        _ => None,
+    };
+    let (mlups, measured) = throughput(gpu_used, o.collision);
+    let device = match gpu_used {
+        Some(g) => format!("GPU: {}", g.name),
+        None => format!("CPU: {} threads", rayon::current_num_threads()),
+    };
+    let speed = o.speed.max(1e-12);
+    let u_lat = lattice_speed(o, size);
+    let dt = dx * u_lat / speed;
+    let pass = dims[0] as f64 * dx / speed;
+    let steps_per_pass = (pass / dt).ceil() as usize;
+    let steps = step_limit(stopping, dt, pass);
+    let rate = mlups * 1e6;
+    let seconds_per_pass = cells as f64 * steps_per_pass as f64 / rate;
+    let mut seconds = steps.map(|n| cells as f64 * n as f64 / rate);
+    if let (Some(s), Some(p)) = (seconds.as_mut(), o.precursor().filter(|_| o.init.mode == InitMode::Precursor)) {
+        let (pd, _) = layout(size, p.cells, p.domain.as_ref());
+        let pc = pd.iter().product::<usize>() as f64;
+        let (pm, _) = throughput(gpu_used, p.collision);
+        *s += pc * (pd[0] as f64 / u_lat) * p.flow_throughs / (pm * 1e6);
+    }
+    let l = size[1].max(size[2]);
+    let reynolds = o.speed * l / o.nu;
+    let tau = 3.0 * u_lat * o.cells as f64 / reynolds + 0.5;
+    Estimate {
+        level: Level::of(o.cells, flow_throughs_of(stopping)),
+        cells_across: o.cells,
+        dims,
+        cells,
+        memory,
+        gpu: fit,
+        device,
+        mlups,
+        measured,
+        steps_per_pass,
+        steps,
+        seconds_per_pass,
+        seconds,
+        reynolds,
+        under_resolved: tau < 0.51,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::case::{ObjectList, StopCriterion, StopKind};
+
+    fn stops(passes: f64) -> ObjectList<StopCriterion> {
+        [StopCriterion::new(StopKind::FlowThroughs { passes })].into_iter().collect()
+    }
+
+    #[test]
+    fn levels_round_trip() {
+        for l in Level::ALL {
+            assert_eq!(Level::of(l.cells(), Some(l.flow_throughs())), Some(l));
+        }
+        assert_eq!(Level::of(20, None), None);
+        assert_eq!(Level::of(32, Some(5.0)), None);
+    }
+
+    #[test]
+    fn draft_is_much_cheaper_than_standard() {
+        let size = [1.0; 3];
+        let mut o = TunnelOpts { cells: Level::Draft.cells(), ..Default::default() };
+        let d = estimate_with(&o, &stops(2.0), size, None);
+        o.cells = Level::Standard.cells();
+        let s = estimate_with(&o, &stops(3.0), size, None);
+        assert_eq!(d.level, Some(Level::Draft));
+        assert_eq!(s.level, Some(Level::Standard));
+        // work goes with cells⁴ × flow-throughs: about 24 times
+        let r = s.seconds.unwrap() / d.seconds.unwrap();
+        assert!(r > 15.0 && r < 35.0, "{r}");
+        assert!(d.under_resolved, "the default sphere at 10 m/s is under-resolved");
+    }
+
+    #[test]
+    fn gpu_too_small_falls_back_with_a_size_that_fits() {
+        let o = TunnelOpts { cells: 32, ..Default::default() };
+        let g = GpuInfo { name: "test".into(), max_buffer: 128 << 20, software: false, integrated: false, f64: true };
+        let e = estimate_with(&o, &stops(3.0), [1.0; 3], Some(Ok(g.clone())));
+        let GpuFit::TooBig { max_cells, need_mb, .. } = e.gpu.clone() else { panic!("{:?}", e.gpu) };
+        assert!(need_mb > 128);
+        assert!(!e.gpu.on_gpu() && e.device.starts_with("CPU"));
+        assert!(e.gpu.problem().unwrap().contains("does not fit"));
+        let o2 = TunnelOpts { cells: max_cells, ..o };
+        assert!(estimate_with(&o2, &stops(3.0), [1.0; 3], Some(Ok(g.clone()))).gpu.on_gpu());
+        let o3 = TunnelOpts { cells: max_cells + 1, ..o2 };
+        assert!(!estimate_with(&o3, &stops(3.0), [1.0; 3], Some(Ok(g))).gpu.on_gpu());
+    }
+
+    #[test]
+    fn measured_throughput_replaces_the_model() {
+        let o = TunnelOpts { cells: 8, collision: Collision::Cumulant, ..Default::default() };
+        record_throughput(false, Collision::Cumulant, 1.0);
+        let e = estimate_with(&o, &stops(1.0), [1.0; 3], None);
+        assert!(e.measured);
+        assert_eq!(e.mlups, 1.0);
+        assert!((e.seconds.unwrap() - e.cells as f64 * e.steps.unwrap() as f64 / 1e6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn set_level_changes_grid_and_run_length() {
+        let mut c = Case::default();
+        set_level(&mut c, Level::Draft).unwrap();
+        assert_eq!(c.lattice_cells(), Some(16));
+        assert_eq!(c.tunnel_opts().flow_throughs, 2.0);
+        assert_eq!(Level::of(c.tunnel_opts().cells, flow_throughs_of(&c.stopping)), Some(Level::Draft));
+        let n = c.stopping.len();
+        set_level(&mut c, Level::Final).unwrap();
+        assert_eq!(c.stopping.len(), n, "the existing criterion is changed, not a new one added");
+        assert_eq!(c.tunnel_opts().cells, 48);
+    }
+
+    #[test]
+    fn collision_follows_reynolds_until_picked() {
+        let mut c = Case::default();
+        refresh_collision(&mut c, Some([1.0; 3]));
+        assert_eq!(c.tunnel_opts().collision, Collision::Cumulant, "Re 6.7e5: cumulant");
+        let r = c.solver.collision_choice.clone().unwrap();
+        assert!(r.is_auto() && explain_collision(&r).contains("automatic"));
+        // slow, small: laminar, TRT
+        c.tunnel.speed = 0.01;
+        refresh_collision(&mut c, Some([0.1; 3]));
+        assert_eq!(c.tunnel_opts().collision, Collision::Trt);
+        // the user picks cumulant: locked, no longer follows
+        c.solver.method = SolverMethod::Lbm { collision: Collision::Cumulant, gpu: true };
+        refresh_collision(&mut c, Some([0.1; 3]));
+        let r = c.solver.collision_choice.clone().unwrap();
+        assert!(r.locked && !r.is_auto());
+        assert_eq!(c.tunnel_opts().collision, Collision::Cumulant);
+        // reset: follows the Reynolds number again
+        c.solver.collision_choice.as_mut().unwrap().locked = false;
+        refresh_collision(&mut c, Some([0.1; 3]));
+        assert_eq!(c.tunnel_opts().collision, Collision::Trt);
+    }
+
+    #[test]
+    fn old_files_keep_a_picked_cumulant() {
+        let mut c = Case::default();
+        c.solver.method = SolverMethod::Lbm { collision: Collision::Cumulant, gpu: true };
+        c.solver.collision_choice = None;
+        c.tunnel.speed = 0.01;
+        refresh_collision(&mut c, Some([0.1; 3]));
+        assert_eq!(c.tunnel_opts().collision, Collision::Cumulant);
+        assert!(c.solver.collision_choice.unwrap().locked);
+    }
+
+    #[test]
+    fn precision_follows_the_solver_until_picked() {
+        let mut c = Case::default();
+        c.solver.precision = None;
+        assert_eq!(c.solver.precision(), Precision::Single, "no choice yet: automatic for the lattice Boltzmann solver");
+        refresh_precision(&mut c);
+        let r = c.solver.precision.clone().unwrap();
+        assert!(r.is_auto() && explain_precision(&r).contains("automatic"));
+        // switching to the finite-volume solver switches the automatic value
+        c.solver.method = SolverMethod::FvRans { time: crate::case::TimeScheme::Steady, turbulence: crate::case::RansModel::KOmegaSst };
+        refresh_precision(&mut c);
+        assert_eq!(c.solver.precision(), Precision::Double);
+        assert!(precision_available(&c.solver.method, Precision::Double));
+        // the finite-volume solver's single precision is mixed precision, and it runs
+        assert!(precision_available(&c.solver.method, Precision::Single));
+        assert_eq!(Precision::Single.label(&c.solver.method), "mixed (32-bit solves)");
+        // double precision for the lattice Boltzmann solver on the GPU needs 64-bit floats there
+        assert!(!precision_available_on(&SolverMethod::Lbm { collision: Collision::Trt, gpu: true }, Precision::Double, false));
+        // a picked value is locked and survives a switch back
+        c.solver.precision.as_mut().unwrap().set(Precision::Single);
+        c.solver.method = SolverMethod::Lbm { collision: Collision::Trt, gpu: true };
+        refresh_precision(&mut c);
+        assert_eq!(c.solver.precision(), Precision::Single);
+        assert!(c.solver.precision.as_ref().unwrap().locked);
+        // reset: automatic again
+        c.solver.precision.as_mut().unwrap().reset_to_auto();
+        c.solver.method = SolverMethod::FvRans { time: crate::case::TimeScheme::Steady, turbulence: crate::case::RansModel::KOmegaSst };
+        refresh_precision(&mut c);
+        assert_eq!(c.solver.precision(), Precision::Double);
+    }
+
+    #[test]
+    fn lattice_boltzmann_double_precision_runs_on_the_cpu() {
+        let mut c = Case::default();
+        c.solver.method = SolverMethod::Lbm { collision: Collision::Trt, gpu: false };
+        c.solver.precision = Some(fluidcraft_case::Resolved::user(Precision::Double));
+        assert!(precision_available(&c.solver.method, Precision::Double));
+        assert_eq!(c.tunnel_opts().precision, Precision::Double);
+        assert!(!c.issues().iter().any(|i| i.rule == "solver.precision_unavailable"));
+        // twice the bytes for the populations
+        let o = c.tunnel_opts();
+        assert_eq!(crate::tunnel::bytes_per_cell(o.collision, Precision::Double), 2 * 19 * 8 + 8);
+        // on the GPU: double where it has 64-bit floats; elsewhere single, with a warning that
+        // offers the CPU
+        let gpu = SolverMethod::Lbm { collision: Collision::Trt, gpu: true };
+        assert!(precision_available_on(&gpu, Precision::Double, true));
+        assert!(!precision_available_on(&gpu, Precision::Double, false));
+        c.solver.method = gpu;
+        if gpu_has_f64() {
+            assert_eq!(c.tunnel_opts().precision, Precision::Double);
+            assert!(!c.issues().iter().any(|i| i.rule == "solver.precision_unavailable"));
+        } else {
+            assert_eq!(c.tunnel_opts().precision, Precision::Single);
+            let i = c.issues().into_iter().find(|i| i.rule == "solver.precision_unavailable").expect("a warning");
+            assert!(i.message.contains("CPU"), "{}", i.message);
+            assert_eq!(i.fix.expect("a fix").command, "solver.set", "the fix runs on the CPU");
+        }
+    }
+
+    #[test]
+    fn durations_read_well() {
+        assert_eq!(duration(30.0), "30 s");
+        assert_eq!(duration(240.0), "4 min");
+        assert_eq!(duration(3.0 * 3600.0), "3.0 h");
+    }
+}

@@ -1,0 +1,16 @@
+# runner = "cargo-test": the tests in tests/refine.rs assert these themselves.
+[[check]]
+grid = "n16"
+metric = "C_D difference, boxes following the flow against one uniform grid"
+max_abs_error_pct = 1.0
+note = "measured -0.11 % (threshold 0.05) and +0.08 % (threshold 0.1)"
+[[check]]
+grid = "n16"
+metric = "uniform stream velocity error after a box moved"
+max_abs = 1e-3
+note = "relative to the stream speed"
+[[check]]
+grid = "gpu"
+metric = "GPU against CPU velocity after three regrids"
+max_abs = 1e-4
+note = "relative to the stream speed; the regrids must change the same levels"

@@ -1,0 +1,47 @@
+# A parametric SolidCraft part: the design is rebuilt by SolidCraft for every design point,
+# so the study changes the real model, not its triangles. Needs SolidCraft installed
+# (solidcraft-cli on PATH, or FLUIDCRAFT_SOLIDCRAFT_CLI set to its full path). The design,
+# wing.sc next to this file, is a straight wing with a rounded section 12 % of the chord thick
+# (made with SolidCraft 0.49); its parameters are `span` and `chord`.
+#
+#   fluidcraft solidcraft-params examples/parts/wing.sc     (what the design's parameters are)
+#   fluidcraft parts examples/parts/wing_study.fluidcraft.toml
+#   fluidcraft study examples/parts/wing_study.fluidcraft.toml --gpu
+#
+# The six design points take under a minute each on a desktop GPU. A study follows the case's
+# [solver] setting: gpu is on by default, so the points run on the GPU when this build has GPU
+# support (`--features gpu`) and one can be used. When the GPU cannot be used they run on the CPU,
+# much slower, with a warning (a build without GPU support runs on the CPU with no warning).
+# --gpu makes a point that cannot get the GPU fail, and the study ends with "no design point ran"
+# if none ran. The grid is coarse to keep them quick: the wing is about one cell thick, so the
+# forces show trends, not values to design with.
+fluidcraft_case = 2
+
+[tunnel]
+speed = 10.0
+cells = 32
+flow_throughs = 3.0
+out = "out_wing_study"
+collision = "cumulant"
+
+[[tunnel.parts]]
+name = "Wing"
+# angle of attack as a placement value: works on any part, parametric or not. A negative
+# rotate.y tips the leading edge down, so the wing pushes down (negative lift)
+placement = { rotate = [0.0, -4.0, 0.0] }
+
+[tunnel.parts.source]
+type = "parametric"
+design = "wing.sc"
+parameters = { span = "300 mm" }
+
+[study]
+combine = "grid"
+
+[[study.variables]]
+target = "Wing/param.chord"
+values = ["80 mm", "100 mm"]
+
+[[study.variables]]
+target = "Wing/rotate.y"
+values = ["0 deg", "-4 deg", "-8 deg"]

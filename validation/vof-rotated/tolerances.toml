@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[still_water]
+max_speed = 1e-6          # m/s, level-potential gravity term; measured 2e-15 to 2e-8
+volume_change = 1e-12
+[standing_wave]
+period = 0.03             # relative to linear theory; measured -1.7 %
+period_vs_mixture = 0.01  # relative to the face-centre mixture term; measured -0.3 %
+amplitude_kept = 0.85     # last crest over the initial amplitude after three periods

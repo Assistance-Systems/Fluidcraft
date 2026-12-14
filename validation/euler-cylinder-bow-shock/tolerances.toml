@@ -1,0 +1,7 @@
+# Asserted by fv/tests/euler.rs (bow_shock_in_front_of_a_cylinder_at_mach_3), Mach 3, 120 x 80 cells:
+#   stand-off within 9 % of Billig's correlation, both fluxes
+#   (measured +7.8 % with HLLE and HLLC; +7.5 % on 240 x 160, so the grid has converged)
+#   stagnation pressure within 1 % of the Rayleigh pitot value, both fluxes
+#   (measured -0.42 % HLLE, -0.41 % HLLC; -0.54 % and -0.04 % on 240 x 160)
+#   stagnation temperature within 0.5 % of 700 K, both fluxes
+#   (measured -0.21 % HLLE, -0.07 % HLLC; -0.19 % and +0.04 % on 240 x 160)

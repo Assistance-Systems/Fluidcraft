@@ -1,0 +1,2 @@
+case,metric,value,lo,hi,source
+poiseuille,u_profile,0,,,"Exact solution of fully developed laminar channel flow, u = 4U y(H-y)/H^2, dp/dx = -8 mu U / H^2 (e.g. White, Viscous Fluid Flow, 3rd ed., sec. 3-3)"

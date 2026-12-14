@@ -1,0 +1,3 @@
+# Acceptance criteria. None yet (status not-validated): the quick run is a smoke test that
+# asserts itself (fv/tests/ventilation.rs). Tolerances on the profiles will be set from the first
+# full run and the measurements' uncertainty (README).

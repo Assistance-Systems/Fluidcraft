@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# Exact: plane walls in series, q = (T_hot - T_inf) / (L_f/k_f + L_s/k_s + 1/h) (Incropera & DeWitt, Fundamentals of Heat and Mass Transfer, 6th ed., §3.1.2, the composite wall).
+# The still fluid layer plays the first film: h_1 = k_f / L_f = 10 W/(m²·K) at T_inf,1 = 400 K. The profiles are linear, so the discrete solution is exact too.
+wall,heat_flux,846.153846,,,"exact: 110 K / 0.13 m²·K/W (Incropera & DeWitt §3.1.2)"
+wall,heat_flow,2.03076923,,,"exact: heat flux x cross-section 0.0024 m², W"
+wall,interface_temperature,315.384615,,,"exact: 400 K - q L_f / k_f"
+wall,back_temperature,306.923077,,,"exact: 290 K + q / h"
+wall,solid_mean_temperature,311.153846,,,"exact: the mean of the interface and back temperatures (linear profile)"

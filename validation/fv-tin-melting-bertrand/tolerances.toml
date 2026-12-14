@@ -1,0 +1,8 @@
+# No checks yet: the reference curves are still to be digitised (reference.csv).
+# The quick-tier smoke test (fv/tests/phase_change.rs,
+# tin_starts_to_melt_in_the_comparison_cavity) asserts that on 10 x 10 cells, after five steps
+# of 1 s, the column at the hot wall has melted 0.4 mm (within 5 %: k dT / (dx/2) over 5 s, as
+# the front is still inside the first cell), the rest of the cavity is solid, and the run
+# reports the melted mass.
+# Planned: the melted fraction within a few per cent of the reference over 1000 s, and the
+# hot-wall Nusselt number within the spread of the converged contributions.

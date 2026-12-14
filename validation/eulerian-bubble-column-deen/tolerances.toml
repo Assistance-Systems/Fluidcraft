@@ -1,0 +1,6 @@
+# Acceptance criteria. None yet (status not-validated): the quick run is a smoke test that
+# asserts itself (README.md), and the harness reads no metrics from a cargo-test run.
+#
+# Target once the profiles are digitised: the mean vertical liquid velocity on the axis within
+# 15 % of the measurement at both heights, the profiles' shape (upflow in the core, downflow at
+# the walls), the gas velocity on the axis within 20 %; rms fluctuations reported only (RANS).

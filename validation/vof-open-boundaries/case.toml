@@ -1,0 +1,30 @@
+id = "VAL-05d"
+name = "Open sides to calm sea and damping zones (FV-15)"
+solver = "fv"
+model = "vof"
+# Basin 1 m x 1 m, 20 x 20 cells, wall left and bottom, open top, right side open to calm sea.
+basin = [[0.0, 0.0], [1.0, 1.0]]
+basin_cells = [20, 20]
+calm_levels = [0.5, 0.52]
+drain_fill = [[0.6, 0.4], [0.4, 0.6]]   # [inside, outside] start levels
+basin_damping = { start = 0.5, length = 0.5, strength = 5.0 }
+# Channel 4 m x 0.8 m, 80 x 24 cells, 0.5 m water, 2 cm Gaussian hump at x = 1 m (width 0.5 m).
+channel = [[0.0, 0.0], [4.0, 0.8]]
+channel_cells = [80, 24]
+channel_damping = { start = 2.5, length = 1.5, strength = 10.0 }
+gravity = [0.0, -9.81, 0.0]
+
+[harness]
+solver = "vof"
+status = "verified"
+work_package = "FV-15"
+tests = "Calm water stays calm at an open side; level settles to the outside level; damping zone absorbs waves"
+doc = "VALIDATION.md#open-sides-to-calm-sea-and-damping-zones"
+runner = "cargo-test"
+grid_family = ["n20"]
+
+[[harness.run]]
+grid = "n20"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_boundaries"

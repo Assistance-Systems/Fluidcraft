@@ -1,0 +1,6 @@
+case,metric,value,lo,hi,source
+# The reference is the exact sound field of each rotating source through time, computed by
+# fluidcraft_acoustics::analytic::Rotating (acoustics/src/analytic.rs): the retarded potential of
+# a moving monopole, phi = -[q(tau) / (4 pi r (1 - M_r))]_ret, and of two such monopoles of
+# opposite sign (Dowling & Ffowcs Williams 1983, Sound and Sources of Sound, moving sources).
+# The test compares whole signals at each receiver, so there are no single reference numbers.

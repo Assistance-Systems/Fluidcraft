@@ -1,0 +1,46 @@
+# Errors are fractions (0.01 = 1 %). Values on 2026-11-28 in VALIDATION.md section 1.
+
+# Half-way walls are exact with TRT, Λ = 3/16: only round-off may remain.
+[[check]]
+when = { wall_offset = 0.5 }
+metric = "shape_max_err"
+max_abs = 1e-5
+note = "TRT with Λ = 3/16 places half-way walls exactly"
+
+[[check]]
+when = { wall_offset = 0.5 }
+metric = "dpdx_rel_err"
+max_abs = 1e-5
+
+# Off-lattice walls: second order. Measured 1.08 %/1.26 % (h = 10) and 0.28 %/0.32 % (h = 20).
+[[check]]
+when = { h_cells = 10 }
+metric = "shape_max_err"
+max_abs = 0.015
+
+[[check]]
+when = { h_cells = 20 }
+metric = "shape_max_err"
+max_abs = 0.004
+note = "must drop about 4x from h = 10 (second order)"
+
+[[check]]
+when = { h_cells = 10 }
+metric = "dpdx_rel_err"
+max_abs = 0.0025
+
+[[check]]
+when = { h_cells = 20 }
+metric = "dpdx_rel_err"
+max_abs = 0.0007
+
+# Flow-rate offset of the velocity inlet, order 1/h^2: 0.5 % at h = 10, 0.12 % at h = 20.
+[[check]]
+when = { h_cells = 10 }
+metric = "profile_max_err"
+max_abs = 0.015
+
+[[check]]
+when = { h_cells = 20 }
+metric = "profile_max_err"
+max_abs = 0.004

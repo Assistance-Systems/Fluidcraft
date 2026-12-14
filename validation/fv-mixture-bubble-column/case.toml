@@ -1,0 +1,27 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-mixture-bubble-column"
+title = "Square bubble column (Deen, Solberg & Hjertager 2001)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-MIXTURE-03"
+tests = "Mixture (drift-flux) model in a laboratory bubble column: meandering bubble plume from a central sparger, mean vertical liquid and gas velocities and liquid velocity fluctuations at two heights"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only (README): a small 2D aerated tank, bubbles rise and leave through the
+# degassing surface, the gas balance closes, a restart continues exactly.
+[[harness.run]]
+grid = "smoke-2d"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "mixture"
+filter = "bubbles_rise_from_an_aerator_and_leave_through_the_surface"
+
+[setup]
+column = "square cross-section 0.15 m × 0.15 m, water filled to 0.45 m (H/D = 3)"
+sparger = "air through a 0.03 m × 0.03 m square at the centre of the floor; superficial gas velocity 4.9 mm/s over the column's cross-section (1.1e-4 m³/s)"
+bubbles = "4 mm (the diameter the simulations of the column use)"
+model = "mixture model, air bubbles, Ishii–Zuber drag, transient, LES or SST with buoyancy, gravity on, degassing boundary at the water surface"
+measured = "time-averaged vertical velocities of liquid and gas and rms liquid velocity fluctuations (vertical, horizontal) across the mid-plane z/W = 0.5 at y/H = 0.50 and 0.63"

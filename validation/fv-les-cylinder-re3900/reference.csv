@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# Still to be digitised: the recirculation length, the mean streamwise velocity on the wake's
+# centreline and the mean and RMS velocity profiles at x/D = 1.06, 1.54 and 2.02 from the PIV of
+# Parnaudeau, P., Carlier, J., Heitz, D. and Lamballais, E. (2008), Phys. Fluids 20, 085101 (and the
+# PIV of Lourenco and Shih (1993) as given there and by Kravchenko and Moin (2000), Phys. Fluids
+# 12(2), 403-417), with the Strouhal number and drag coefficient those papers compile, each row with
+# its figure or table.

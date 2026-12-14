@@ -1,0 +1,39 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-ventilation-tracer-decay"
+title = "Tracer gas decay and the age of air in ideal ventilation (exact solutions)"
+
+[harness]
+solver = "fv"
+# verified once the planned room run (README) checks the step-down identities on a recirculating
+# flow with a grid and time-step study
+status = "not-validated"
+work_package = "VAL-VENT-01"
+tests = "Local mean age of air as a transported scalar against the exact results of ideal ventilation: piston flow (age x/U, air leaving tau_n old, air exchange efficiency 100 %) and the step-down tracer decay, whose areas are the age; full mixing (exponential decay) as the other limit"
+doc = ""
+runner = "cargo-test"
+
+# Piston flow in a duct, step-down: a tracer flushed out by clean air, the transient age, the
+# areas under the decay curves and the tracer's conservation step by step.
+[[harness.run]]
+grid = "duct-40x1-step-down"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "ventilation"
+filter = "a_tracer_flushed_out_of_a_duct_takes_the_age_with_it"
+
+# Piston flow in a duct, steady: the age x/U and the air leaving tau_n old.
+[[harness.run]]
+grid = "duct-40x4-steady"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "ventilation"
+filter = "plug_flow_ages_as_it_goes"
+
+[setup]
+geometry = "duct 2 m long with slip (symmetry) sides, 40 cells along it (one and four cells across)"
+flow = "laminar piston flow at U = 0.5 m/s: nominal time constant tau_n = V/Q = L/U = 4 s"
+tracer = "step-down: a passive scalar at 1 everywhere at the start and 0 in the supply, diffusivity 2e-5 m2/s like the age's"
+numerics = "transient: BDF2 (Euler on the first step), dt = 0.05 s (Courant number 0.5), 120 steps of 5 outer iterations; steady: 120 SIMPLEC iterations"
+measured = "age against min(x/U, t) at t = 2 s and x/U at t = 6 s; age against the time integral of each cell's decay curve; area under the exhaust's curve against tau_n; mean area against tau_n/2; tracer in the duct plus tracer gone out against the tracer at the start, every step"
+# Runs as `cargo test --release -p fluidcraft-fv --test ventilation <filter>`; the tests assert
+# themselves (fv/tests/ventilation.rs), see README.md for the bounds and the measured errors.

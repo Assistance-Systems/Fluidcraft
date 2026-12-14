@@ -1,0 +1,24 @@
+# Acceptance criteria. The runs are cargo tests that assert their own tolerances
+# (fv/tests/mixing_plane.rs); the verdict is the test's exit status. They assert:
+#   rings-24x4-24x4: the same 24 x 4 rings on both sides, the downstream ring turned by half a
+#     cell; an axisymmetric swirling flow (axial speed, swirl, pressure, k, omega and a scalar
+#     varying with radius only): every downstream face takes the upstream value at its radius
+#     to 1e-12 (relative), every upstream face the downstream pressure to 1e-12; mass imbalance
+#     below 1e-10 %; mixed-out total pressure equal to the mass-averaged one and the mixing
+#     loss zero to 1e-9 of the total pressure; 10 bands asked for, merged to 4 (one per ring);
+#   rings-40x4-32x3-and-sectors-5-7: 40 x 4 faces upstream, 32 x 3 downstream: the bands are
+#     merged to 3, each band's flow in equals its flow out to 1e-13; the inlet faces' fluxes are
+#     u.S to 1e-15; a sector of one fifth upstream and one seventh downstream: each band's
+#     downstream flow is 5/7 of its upstream flow to 1e-12, and the flow over the whole
+#     circumference is the same on both sides;
+#   rings-40x4-32x3-uneven: a flow varying round the circumference upstream: velocity, swirl
+#     and scalar uniform round each downstream band to 1e-12, and each band's fluxes of mass,
+#     scalar, angular momentum and k equal on both sides to 1e-12; the mixed-out total pressure
+#     below the mass-averaged one (mixing loses total pressure);
+#   stage-24x4-20x4: a steady laminar stage case (frozen rotor upstream at 30 rpm, 30 SIMPLE
+#     iterations) runs end to end; the note reports 4 radial bands, mass-averaged, a mass
+#     imbalance below 0.01 %, the mass flow within 2 % of rho U A, which side turns and which
+#     is upstream; the band field numbers every face and cell along the plane;
+#   glued-16x2: a case whose interface names the glued kind runs as one from before the kind
+#     existed, bit for bit, and reports no mixing plane.
+# No [[check]]: nothing is read from validation.jsonl.

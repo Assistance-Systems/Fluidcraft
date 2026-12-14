@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# Still to be entered: the shedding frequency and the time-averaged lift from Foeth (2008),
+# PhD thesis, Delft University of Technology, and the SMP'11 Case 1 description (Hoekstra,
+# van Terwisga & Foeth 2011); the cavity outlines are images (high-speed video) to compare
+# by eye. No values are entered until they are read from those sources.

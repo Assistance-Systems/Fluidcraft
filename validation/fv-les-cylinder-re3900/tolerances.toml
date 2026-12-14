@@ -1,0 +1,5 @@
+# No checks yet: the case does not run. The quick tier's smoke test asserts its own checks.
+# Planned checks once it runs, informational at first: recirculation length L_r/D, Strouhal number
+# and drag coefficient inside the scatter of the references; the mean streamwise velocity on the
+# wake's centreline and the profiles at x/D = 1.06, 1.54 and 2.02 (the "U" or "V" shape of the mean
+# velocity at x/D = 1.06 is the known sensitive point, see README).

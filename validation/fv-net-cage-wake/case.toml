@@ -1,0 +1,25 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-net-cage-wake"
+title = "Flow through and around a net cage: the speed inside and behind it"
+
+# The reference set-up (a model-scale net cage towed or placed in a current, velocities measured
+# inside and behind it) is to be taken from the source named in README.md; the quick tier runs
+# the 3D smoke test of a cage in a slip box.
+[setup]
+cage = "cylinder, axis vertical, net on the side and across the bottom"
+metrics = ["drag_n", "speed_inside_pct", "speed_behind_pct"]
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-POROUS"
+tests = "Net cage (net zone on a cylinder: side and bottom layers, radial and axial normals): drag, the speed inside the cage and in its wake"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "box-16x10x10"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "porous"
+filter = "a_net_cage_slows_the_flow_inside_and_reports_its_drag"

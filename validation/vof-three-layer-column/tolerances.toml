@@ -1,0 +1,8 @@
+# The cargo-test runner: fv/tests/vof_multiphase.rs asserts these itself (three_layer_column_*):
+#   pressure within 1e-6 Pa of the exact hydrostatic profile in every cell the layers do not
+#   cut (rho g h of the column is about 5.4 kPa), relative to the top cell;
+#   largest speed below 1e-8 m/s after 20 steps of 10 ms;
+#   the fractions sum to one within 1e-14 in every cell at every step;
+#   every fluid's volume kept within 1e-12 m^3.
+# No [[check]] entries: the test is the check (status not-validated until the owner reviews
+# the case; it compares with an exact solution, so it can become "verified").

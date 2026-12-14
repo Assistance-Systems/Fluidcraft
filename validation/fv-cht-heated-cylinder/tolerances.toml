@@ -1,0 +1,5 @@
+# Acceptance criteria: none yet (the case has no run of its own). Proposed, for when it has:
+#   heat_flow_per_length, mean_surface_heat_flux:     1 % (exact energy balance, time-averaged)
+#   centre_minus_mean_surface_temperature:            2 % (exact; conduction mesh of 20+ cells across)
+#   mean_nusselt_number, mean_surface_minus_free_stream_temperature: 20 % (correlation)
+# The quick run is a smoke test that asserts itself (fv/tests/cht.rs, a_heated_solid_restarts_exactly_from_a_checkpoint).

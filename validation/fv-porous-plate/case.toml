@@ -1,0 +1,28 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-porous-plate"
+title = "Drag of a porous plate against its resistance (Steiros and Hultmark 2018)"
+
+# Physical set-up of the reference: a 2D perforated plate normal to a uniform stream, its
+# resistance k = dp / (1/2 rho u^2) on the speed u through it. FluidCraft models the plate as a
+# thin porous zone with C2 = k / t (t its thickness). The full case is still to be built; the
+# quick tier runs the smoke test of a porous zone across a channel (the resistance law).
+[setup]
+plate = "2D, normal to the flow, thin box zone (3 or more cells thick)"
+resistance_k = [1.0, 2.0, 4.0, 8.0]
+reynolds = 6000              # on the net width (1 - beta) w, as in the experiments
+blockage_max = 0.05
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-POROUS"
+tests = "Thin porous zone as a porous plate: drag coefficient and through-flow against the momentum model of Steiros and Hultmark"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "channel-n40"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "porous"
+filter = "a_porous_zone_from_the_case_takes_its_pressure_drop"

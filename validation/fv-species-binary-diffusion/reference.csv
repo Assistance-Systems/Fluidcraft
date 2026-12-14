@@ -1,0 +1,4 @@
+case,metric,value,lo,hi,source
+# No rows: the reference is the exact solution, evaluated in the test (fv/tests/species.rs):
+# X = 1/2 erfc((x - 1/2) / (2 sqrt(D t))), v = -D (M_He - M_air) / M dX/dx
+# (Bird, Stewart & Lightfoot 2002, Transport Phenomena, 2nd ed., sections 17.7 and 19.1).

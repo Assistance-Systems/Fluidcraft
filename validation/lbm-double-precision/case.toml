@@ -1,0 +1,26 @@
+id = "lbm-double-precision"
+title = "Double precision lattice Boltzmann: the single precision flow, with round-off out of the way"
+geometry = "plane channel 16 cells high; Taylor-Green vortex in a periodic 32 x 32 box; sphere of diameter 1 in a refined box"
+collisions = ["trt", "cumulant"]
+
+[harness]
+solver = "lbm"
+status = "verified"
+work_package = "VAL-01"
+tests = "Populations stored and computed in f64: same channel flow, refined sphere (with regrid) and drag as f32; mass in a periodic box conserved to round-off; checkpoints in either precision"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "cpu"
+tier = "quick"
+package = "fluidcraft"
+test = "precision"
+
+[[harness.run]]
+grid = "gpu"
+tier = "quick"
+gpu = true
+package = "fluidcraft"
+test = "precision"
+filter = "gpu::"

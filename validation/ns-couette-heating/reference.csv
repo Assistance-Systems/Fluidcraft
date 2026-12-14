@@ -1,0 +1,4 @@
+case,metric,value,lo,hi,source
+couette,temperature_rise_K,8.062,,,"Exact: T = T_w + Pr U^2 / (2 c_p) eta (1 - eta), peak Pr U^2 / (8 c_p) at mid-gap (White, Viscous Fluid Flow, 3rd ed., ch. 3, Couette flow with viscous dissipation)"
+couette,wall_shear_Pa,270.0,,,"Exact: mu U / h"
+couette,wall_heat_flux_W_m2,-40500.0,,,"Exact: each wall takes mu U^2 / (2 h), half the friction work; negative as a heat flux into the gas"

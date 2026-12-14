@@ -1,0 +1,3 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test species helium_plume_is_bounded_and_rises`;
+# the smoke test asserts itself (bounded mass fraction, rising centre of mass). No check against
+# the experiment yet: the full 3D run does not exist (README).

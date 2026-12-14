@@ -1,0 +1,4 @@
+case,metric,value,lo,hi,source
+cylinder_2d1,C_D,5.57953523384,5.57,5.59,"Schäfer & Turek (1996), Notes Numer. Fluid Mech. 52, 547-566, Table 3 (band); value: FEATFLOW high-accuracy benchmark results for 2D-1 (featflow.de, public)"
+cylinder_2d1,C_L,0.010618948146,0.0104,0.0110,"Schäfer & Turek (1996), Table 3 (band); value: FEATFLOW benchmark results 2D-1"
+cylinder_2d1,delta_p,0.11752016697,0.1172,0.1176,"Schäfer & Turek (1996), Table 3 (band); value: FEATFLOW benchmark results 2D-1"

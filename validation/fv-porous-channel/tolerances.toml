@@ -1,0 +1,5 @@
+# Runs as `cargo test -p fluidcraft-fv --test porous a_porous_zone_from_the_case_takes_its_pressure_drop`;
+# the test asserts its own tolerances (fv/tests/porous.rs): the pressure drop within 0.1 Pa
+# (0.5 %) and the force within 0.001 N (0.5 %) of the exact values in reference.csv. At
+# convergence the run is within 0.03 % of both; the margin covers the 300 iterations the test
+# runs. No [[check]] tables: the harness reads the test's exit status.

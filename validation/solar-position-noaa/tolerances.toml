@@ -1,0 +1,4 @@
+# Acceptance criteria. None here: the quick run is a test that asserts its own bound
+# (fv/tests/solar.rs, the_sun_stands_where_the_published_examples_put_it): every angle within
+# 0.01 deg of the published value, the stated accuracy of the Astronomical Almanac's algorithm
+# for 1950-2050 (Michalsky 1988), and the Julian day exactly.

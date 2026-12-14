@@ -1,0 +1,31 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-cavitation-twist11"
+title = "Delft Twist-11 hydrofoil, cloud cavitation (Foeth 2008, SMP'11)"
+
+# Physical set-up (free-form; README.md says how to build it). Values as specified for the
+# SMP'11 workshop; confirm them against the workshop's case description before running.
+[flow]
+foil = "Twist-11: NACA 0009 sections, chord 0.15 m, span 0.3 m, twist from 0 deg at the walls to 11 deg at mid-span"
+fluid = "Water"
+overall_angle_deg = -2.0
+speed_m_s = 6.97
+cavitation_number = 1.07
+model = "schnerr_sauer"
+compare = "cavity extent and shape over a cycle; main shedding frequency; lift force"
+
+[harness]
+solver = "vof"
+status = "not-validated"
+work_package = "VAL-CAV"
+tests = "3D sheet and cloud cavitation on a twisted foil: cavity shape, shedding frequency and lift; the quick tier runs the venturi smoke tests"
+doc = ""
+runner = "cargo-test"
+
+# The quick tier: both venturi smoke tests (cavitating, and at high pressure without vapour).
+# The foil itself has no run yet.
+[[harness.run]]
+grid = "venturi-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_cavitation"
+filter = "a_venturi"

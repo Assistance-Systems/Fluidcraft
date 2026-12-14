@@ -1,0 +1,47 @@
+id = "fv-les-channel-retau395"
+title = "Wall-resolved LES of turbulent channel flow, Re_tau = 395 (Moser, Kim & Mansour 1999)"
+
+# Physical set-up (free-form; read by the test that will run this case). Lengths in channel
+# half-heights delta, velocities in friction velocities u_tau: Re_tau = u_tau delta / nu = 395.
+[flow]
+re_tau = 395.0
+delta = 1.0
+u_tau = 1.0
+nu = 2.5316e-3                 # 1 / 395
+driving = "constant mean pressure gradient -dp/dx = u_tau^2 / delta (or a constant bulk velocity)"
+model = "LES: WALE (default); dynamic Smagorinsky for comparison"
+convection_momentum = "bounded central differencing"
+time_scheme = "BDF2 (PIMPLE), automatic time step at Courant 0.5"
+
+[domain]
+size = [6.283185307, 2.0, 3.141592654]    # 2 pi delta x 2 delta x pi delta, as the DNS
+boundaries = "periodic in x and z; no-slip walls at y = 0 and 2 delta"
+initial = "a laminar or turbulent mean profile with random disturbances (or a perturbed RANS solution)"
+
+# Wall units: dx+ = 2 pi 395 / nx, dz+ = pi 395 / nz; y graded from the walls to a first cell at y+ < 1
+[[run]]
+name = "coarse"
+cells = [48, 64, 48]           # dx+ 52, dz+ 26
+first_cell_y_plus = 0.8
+
+[[run]]
+name = "medium"
+cells = [64, 96, 64]           # dx+ 39, dz+ 19
+first_cell_y_plus = 0.5
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-LES"
+tests = "Wall-resolved LES of a turbulent channel: mean velocity in wall units, Reynolds stresses and the friction against DNS; the quick tier runs a few LES steps on a tiny channel"
+doc = ""
+runner = "cargo-test"
+
+# Not built yet (periodic pairs and the flow drive exist; the channel is still to be set up with
+# them): the quick tier runs the LES smoke test with its time statistics and restart instead.
+[[harness.run]]
+grid = "smoke-les-statistics-restart"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "les_des"
+filter = "les_restart_continues_the_statistics_exactly"

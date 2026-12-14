@@ -1,0 +1,8 @@
+# The quick run asserts its own checks (cargo-test runner): the eroded mass of each impact
+# equals the law's formula at the recorded speed and angle to 1e-9 (relative), the face's rate
+# and thinning follow from its area and the wall density to 1e-9, Finnie gives nothing head on.
+#
+# Planned for the elbow once the reference is digitised (not read by the harness yet): the angle
+# of the maximum erosion along the elbow within 10 degrees of the measured one, and the peak
+# thickness loss within a factor of 2 of the measurement (the usual spread of erosion models
+# against elbow data, Parsi et al. 2014), to be set from the first runs.

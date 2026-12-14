@@ -1,0 +1,13 @@
+# Runs as `cargo test --profile fast -p fluidcraft-fv --test gamma_re_theta t3a`. The test
+# asserts these itself against reference.csv, comparing at the same Re_x. Transition starts at
+# the least C_f and ends where C_f first reaches 90 % of the turbulent law 0.0592 Re_x^(-1/5);
+# the measured start and end, found the same way, are cited in reference.csv. Measured on the smoke
+# mesh (30 columns along the plate, 30 rows, 400 iterations):
+#   start 1.338e5 vs 1.348e5 (-0.7 %, limit 20 %); end 2.936e5 vs 2.735e5 (+7.4 %, limit 20 %)
+# These are smoke-test limits on a mesh far coarser than a validation needs; the status stays
+# "not-validated" until a refinement study (T3_MESH) shows the numbers converge.
+[smoke]
+start_rel = 0.20
+end_rel = 0.20
+cf_laminar_above_blasius_max = 0.25   # before 0.75 x the measured start, C_f above Blasius by 0 to 25 %
+cf_turbulent_rel = 0.10               # after 1.2 x the measured end, within 10 % of the turbulent law

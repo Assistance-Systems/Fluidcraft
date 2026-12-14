@@ -1,0 +1,49 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "particles-relaxation"
+title = "Particle picked up by a uniform stream and stopped by still air (exact exponential relaxation)"
+
+# Physical set-up, read by the test particles/tests/validation.rs (relaxation), which asserts
+# its own checks. SI units.
+[fluid]
+material = "air"
+density = 1.2
+viscosity = 1.8e-5
+gravity = 0.0
+
+[particle]
+diameter = 100.0e-6
+density = 1000.0
+drag = "stokes"
+dispersion = false
+
+[[variant]]
+name = "picked up"
+stream = 0.5                 # m/s along x
+start_velocity = 0.0
+
+[[variant]]
+name = "stopped"
+stream = 0.0
+start_velocity = 0.5         # m/s along x: stopping distance v0 tau = 15.4 mm
+
+[mesh]
+cells = [20, 2, 2]           # a 100 x 10 x 10 mm channel of polyhedra, cells of 5 mm
+size = [0.1, 0.01, 0.01]
+shape = "polyhedra, interior points moved by up to 15 % of a cell"
+time_step = 0.005            # s; 30 steps, about 4.8 relaxation times
+
+[harness]
+solver = "fv"
+# verified would fit once reviewed: the check is against an exact solution and passes
+status = "not-validated"
+work_package = "PART-01 Lagrangian particles"
+tests = "Drag relaxation of a particle to a uniform stream and to rest: velocity, position and stopping distance against the exact exponential solution, tracking through polyhedra"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "poly-20x2x2"
+tier = "quick"
+package = "fluidcraft-particles"
+test = "validation"
+filter = "relaxation"

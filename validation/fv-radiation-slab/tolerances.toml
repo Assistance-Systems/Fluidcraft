@@ -1,0 +1,9 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test radiation gray_slab_against_the_exact_solution`;
+# the test asserts itself (fv/tests/radiation.rs):
+#   isothermal slab, S8 on 40 cells: |q/q_exact − 1| < 3 % at τ = 0.1, 1 and 2
+#     (measured +1.9 %, −0.95 %, −0.49 %; S4, reported only: +5.0 %, −0.05 %, −1.2 %)
+#   radiative equilibrium, τ = 1: the flux leaving the hot wall equals the flux reaching the
+#     cold one to 0.1 %, and 0.4 < Ψ < 0.7 (measured 0.5585), until Heaslet & Warming's table
+#     is digitised into reference.csv.
+# The thin slab (τ = 0.1) is where the step scheme's error and S8's few directions near the
+# wall's tangent show most; 3 % keeps S8 honest without failing on the angular error of the set.

@@ -1,0 +1,6 @@
+case,metric,value,lo,hi,source
+# Tokyo 2015 Workshop on CFD in Ship Hydrodynamics, KCS self-propulsion at Fr = 0.26, model scale 1:31.6 (with the skin-friction correction force);
+# the case number 2.3a as the brief gives it, to be checked against the workshop's case list (kcs-self-propulsion-body-force cites case 2.5).
+# Still to be digitised, as for kcs-self-propulsion-body-force: the measured rotation rate n at the self-propulsion point, KT, 10KQ, sinkage and trim,
+# from Hino et al. (eds.) (2021), Numerical Ship Hydrodynamics: An Assessment of the Tokyo 2015 Workshop, Springer LNACM 94,
+# chapter "Experimental Data for KCS Resistance, Sinkage, Trim, and Self-propulsion" (pp. 53-59), with the table number in the source column.

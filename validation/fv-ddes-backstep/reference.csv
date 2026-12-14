@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# 2D backward-facing step, Re_H = 36 000, straight top wall, as set up by the NASA Turbulence Modeling
+# Resource (TMR), https://turbmodels.larc.nasa.gov/backstep_val.html (case "2DBFS"); experiment:
+# Driver, D. M. and Seegmiller, H. L., "Features of a Reattaching Turbulent Shear Layer in Divergent
+# Channel Flow", AIAA Journal 23(2), 163-171, 1985. The same row as validation/fv-backstep.
+# Still to be typed in (as fv-backstep did, from TMR's files): C_f and C_p on the lower wall and the
+# u/U_ref profiles at x/H = -4, 1, 4, 6 and 10; the RMS of the measured fluctuations if wanted.
+experiment,x_r/H,6.26,6.16,6.36,"Driver & Seegmiller (1985): zero of C_f from laser oil-flow interferometry, 6.26 +- 0.10 as given on TMR's 2DBFS page (experiment)"

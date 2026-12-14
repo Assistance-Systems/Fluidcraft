@@ -1,0 +1,201 @@
+//! Cell gradients.
+//!
+//! * [`least_squares`]: weighted least squares over the face neighbours (and boundary face
+//!   values). Exact for linear fields on any mesh, including warped faces; the default.
+//! * [`green_gauss`]: Σ φ_f S_f / V with linearly interpolated face values. Cheap, but only
+//!   first-order on skewed meshes.
+
+use crate::field::{Bc, ScalarField};
+use crate::{FvMesh, V3};
+use fluidcraft_mesh::geom::{dot, norm};
+use rayon::prelude::*;
+
+pub fn least_squares(m: &FvMesh, phi: &ScalarField) -> Vec<V3> {
+    (0..m.n_cells()).into_par_iter().map(|c| least_squares_at(m, phi, c)).collect()
+}
+
+/// The [`least_squares`] gradient of one cell.
+pub(crate) fn least_squares_at(m: &FvMesh, phi: &ScalarField, c: usize) -> V3 {
+    let ni = m.n_internal();
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    fit(m, phi, c, |f, _| {
+        if f >= ni {
+            phi.boundary[f - ni] - phi.cells[c]
+        } else if own[f] == c {
+            phi.cells[nb[f]] - phi.cells[c]
+        } else {
+            phi.cells[own[f]] - phi.cells[c]
+        }
+    })
+}
+
+/// The cell vectors that [`least_squares`] gives for a field with the gradient `face[f]` on every
+/// face (in the owner's frame; `phi` says which faces are empty): what a force given on the faces
+/// is in the cells, so that a pressure whose face gradients balance it has a cell gradient that
+/// balances it too (where faces are orthogonal, and boundary values carry `face·d`).
+pub(crate) fn least_squares_of_faces(m: &FvMesh, phi: &ScalarField, face: &[V3]) -> Vec<V3> {
+    let own = m.mesh.owner();
+    (0..m.n_cells())
+        .into_par_iter()
+        .map(|c| fit(m, phi, c, |f, d| dot(if own[f] == c { face[f] } else { m.from_owner(f, face[f]) }, d)))
+        .collect()
+}
+
+/// The weighted least-squares fit in cell `c` of the differences `dphi(f, d)` across its faces,
+/// `d` being the vector from the cell's centre to the other side of face `f`.
+fn fit(m: &FvMesh, phi: &ScalarField, c: usize, dphi: impl Fn(usize, V3) -> f64) -> V3 {
+    let ni = m.n_internal();
+    let own = m.mesh.owner();
+    let sf = m.mesh.face_areas();
+    let mut a = [[0.0f64; 3]; 3];
+    let mut b = [0.0f64; 3];
+    for &f in m.mesh.cell_faces(c) {
+        let d = if f < ni {
+            let d = m.delta[f];
+            if own[f] == c {
+                d
+            } else if m.rotation(f).is_some() {
+                // across a rotational period, in this cell's frame
+                m.delta_from(f, c)
+            } else {
+                [-d[0], -d[1], -d[2]]
+            }
+        } else if *phi.bc_of(m, f) == Bc::Empty {
+            // No variation across the thickness of a 2D mesh: dφ/dn = 0.
+            let s = sf[f];
+            let l = norm(s);
+            let n = [s[0] / l, s[1] / l, s[2] / l];
+            let w = 1.0 / dot(m.delta[f], m.delta[f]);
+            for i in 0..3 {
+                for j in 0..3 {
+                    a[i][j] += w * n[i] * n[j] * dot(m.delta[f], m.delta[f]);
+                }
+            }
+            continue;
+        } else {
+            m.delta[f]
+        };
+        let (w, dphi) = (1.0 / dot(d, d), dphi(f, d));
+        for i in 0..3 {
+            for j in 0..3 {
+                a[i][j] += w * d[i] * d[j];
+            }
+            b[i] += w * d[i] * dphi;
+        }
+    }
+    solve3(a, b)
+}
+
+pub fn green_gauss(m: &FvMesh, phi: &ScalarField) -> Vec<V3> {
+    let own = m.mesh.owner();
+    let sf = m.mesh.face_areas();
+    let ni = m.n_internal();
+    (0..m.n_cells())
+        .into_par_iter()
+        .map(|c| {
+            let mut g = [0.0; 3];
+            for &f in m.mesh.cell_faces(c) {
+                if f >= ni && *phi.bc_of(m, f) == Bc::Empty {
+                    continue;
+                }
+                let v = phi.face_value(m, f);
+                let s = if own[f] == c { 1.0 } else { -1.0 };
+                // a coupled face as this cell sees it (across a period, or on its own side of
+                // an interface)
+                let a = if f < ni { m.area_seen_by(f, c) } else { sf[f] };
+                for k in 0..3 {
+                    g[k] += s * v * a[k];
+                }
+            }
+            let vol = m.mesh.cell_volumes()[c];
+            [g[0] / vol, g[1] / vol, g[2] / vol]
+        })
+        .collect()
+}
+
+/// Solve a symmetric 3×3 system; falls back to a pseudo-inverse direction if it is singular.
+pub fn solve3(a: [[f64; 3]; 3], b: [f64; 3]) -> V3 {
+    let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    let scale = a[0][0].abs() + a[1][1].abs() + a[2][2].abs();
+    if det.abs() <= 1e-12 * scale * scale * scale {
+        return [0.0; 3];
+    }
+    let inv = [
+        [
+            a[1][1] * a[2][2] - a[1][2] * a[2][1],
+            a[0][2] * a[2][1] - a[0][1] * a[2][2],
+            a[0][1] * a[1][2] - a[0][2] * a[1][1],
+        ],
+        [
+            a[1][2] * a[2][0] - a[1][0] * a[2][2],
+            a[0][0] * a[2][2] - a[0][2] * a[2][0],
+            a[0][2] * a[1][0] - a[0][0] * a[1][2],
+        ],
+        [
+            a[1][0] * a[2][1] - a[1][1] * a[2][0],
+            a[0][1] * a[2][0] - a[0][0] * a[2][1],
+            a[0][0] * a[1][1] - a[0][1] * a[1][0],
+        ],
+    ];
+    [0, 1, 2].map(|i| (inv[i][0] * b[0] + inv[i][1] * b[1] + inv[i][2] * b[2]) / det)
+}
+
+/// Cell-limited gradient (Barth–Jespersen): each cell's gradient scaled down so that the
+/// values it reconstructs at the cell's face centres stay between the smallest and largest of
+/// the cell and its neighbours. Used for the extrapolation of linear-upwind convection, which
+/// with a raw gradient overshoots on skewed and stretched cells and can drive a steady run
+/// unstable. Only a poor mesh ([`FvMesh::poor`]) is limited: on a good one the limiter's
+/// clipping costs accuracy and stalls the residuals (flat plates, cavities) for nothing.
+/// Limiting only the rough cells themselves let the default sphere diverge.
+#[allow(clippy::needless_range_loop)]
+pub fn cell_limited(m: &FvMesh, phi: &ScalarField, g: &[V3]) -> Vec<V3> {
+    if !m.poor {
+        return g.to_vec();
+    }
+    barth_jespersen(m, phi, g)
+}
+
+/// The Barth–Jespersen limited gradient of [`cell_limited`], on any mesh.
+#[allow(clippy::needless_range_loop)]
+pub fn barth_jespersen(m: &FvMesh, phi: &ScalarField, g: &[V3]) -> Vec<V3> {
+    // each cell on its own: the range of its own and its neighbours' values, then the
+    // largest share of its gradient that keeps every face value inside that range
+    (0..m.n_cells()).into_par_iter().map(|c| barth_jespersen_at(m, phi, g[c], c)).collect()
+}
+
+/// The [`barth_jespersen`] limited gradient of one cell, from its gradient `g`.
+#[allow(clippy::needless_range_loop)]
+pub(crate) fn barth_jespersen_at(m: &FvMesh, phi: &ScalarField, g: V3, c: usize) -> V3 {
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    let (fc, cc) = (m.mesh.face_centres(), m.mesh.cell_centres());
+    let v = &phi.cells;
+    let ni = m.n_internal();
+    let faces = m.mesh.cell_faces(c);
+    let (mut lo, mut hi) = (v[c], v[c]);
+    for &f in faces {
+        let x = if f < ni {
+            v[if own[f] == c { nb[f] } else { own[f] }]
+        } else {
+            phi.boundary[f - ni]
+        };
+        if x.is_finite() {
+            lo = lo.min(x);
+            hi = hi.max(x);
+        }
+    }
+    let mut psi = 1.0f64;
+    for &f in faces {
+        let x = if f < ni && own[f] != c { m.mesh.face_centre_seen_by(f, c) } else { fc[f] };
+        let d = (0..3).map(|i| g[i] * (x[i] - cc[c][i])).sum::<f64>();
+        let r = if d > 1e-300 {
+            (hi - v[c]) / d
+        } else if d < -1e-300 {
+            (lo - v[c]) / d
+        } else {
+            continue;
+        };
+        psi = psi.min(r.min(1.0));
+    }
+    [g[0] * psi, g[1] * psi, g[2] * psi]
+}

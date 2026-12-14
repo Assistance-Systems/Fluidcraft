@@ -1,0 +1,8 @@
+target/
+*.vtk
+out/
+.env.sh
+
+# Station measurements a user fetched for a local comparison (their licences do not allow
+# committing them)
+validation/*/measurements.local.csv

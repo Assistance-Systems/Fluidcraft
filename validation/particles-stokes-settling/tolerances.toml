@@ -1,0 +1,10 @@
+# Runs as `cargo test -p fluidcraft-particles --test validation stokes_settling`; the test
+# asserts these itself (particles/tests/validation.rs). The harness reads no [[check]] here.
+
+[stokes_drag]
+velocity_rel = 1e-9      # |v - v_exact| / w after every time step: the update is exact for Stokes drag
+fall_abs = 1e-10         # m, distance fallen against the exact w (t - tau (1 - exp(-t/tau)))
+
+[schiller_naumann]
+terminal_rel = 1e-6      # against the speed where Schiller-Naumann drag balances gravity
+below_stokes_pct = [0.0, 2.5]   # f(Re) = 1 + 0.15 Re^0.687 = 1.02 at Re = 0.054

@@ -1,0 +1,5 @@
+# The quick tier runs `cargo test -p fluidcraft-fv --test rotating a_rotating_inner_cylinder_drives_circular_couette_flow`,
+# which asserts the torque on a turning wall within 2 % of the exact Couette torque.
+# Targets for the disk runs once they are set up (not yet asserted):
+#   regime I (laminar, merged): C_M G Re within 2 % of 2π on a mesh with 20 cells across the gap
+#   regimes II to IV: C_M within the scatter of Daily & Nece's data about their correlations

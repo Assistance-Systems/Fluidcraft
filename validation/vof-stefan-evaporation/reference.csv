@@ -1,0 +1,15 @@
+case,metric,value,lo,hi,source
+# Exact: the one-phase Stefan problem (Alexiades, V. & Solomon, A. D., Mathematical Modeling of
+# Melting and Freezing Processes, Hemisphere 1993, ch. 2; as the evaporation test of Welch, S. W. J.
+# & Wilson, J., J. Comput. Phys. 160 (2000) 662-682). The steam layer s = 2 beta sqrt(alpha_v t),
+# beta exp(beta²) erf(beta) = St / sqrt(pi), St = c_p,v dT / L; the steam's temperature
+# T = T_w - dT erf(x / (2 sqrt(alpha_v t))) / erf(beta); the wall heat flux
+# q_w = k_v dT / (erf(beta) sqrt(pi alpha_v t)). With the built-in saturated steam at 1 atm:
+# rho_v = 0.5976 kg/m³, c_p,v = 2080 J/(kg K), k_v = 0.0251 W/(m K), L = 2.2567e6 J/kg, dT = 10 K.
+# t is the time of the exact solution (the run starts at t0 = 0.16842 s, s = 0.25 mm).
+*,beta,0.0677820,,,"exact: root of beta exp(beta²) erf(beta) = 0.0092170 / sqrt(pi)"
+*,layer_thickness_m_t0.5s,4.30754e-4,,,"exact: 2 beta sqrt(alpha_v t), alpha_v = 2.01930e-5 m²/s"
+*,layer_thickness_m_t1.0s,6.09178e-4,,,"exact: 2 beta sqrt(alpha_v t)"
+*,layer_thickness_m_t1.5158s,7.50000e-4,,,"exact: 2 beta sqrt(alpha_v t) at t = 9 t0, the end of the quick run"
+*,wall_heat_flux_w_m2_t0.5s,583.592,,,"exact: k_v dT / (erf(beta) sqrt(pi alpha_v t))"
+*,wall_heat_flux_w_m2_t1.0s,412.662,,,"exact: k_v dT / (erf(beta) sqrt(pi alpha_v t))"

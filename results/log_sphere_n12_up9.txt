@@ -1,0 +1,21 @@
+   sphere n=12: step    500  <C_D> = 1.87560  spread(6 blocks) = 1.00e0
+   sphere n=12: step   1000  <C_D> = 1.20863  spread(6 blocks) = 1.00e0
+   sphere n=12: step   1500  <C_D> = 1.17889  spread(6 blocks) = 1.00e0
+   sphere n=12: step   2000  <C_D> = 1.16591  spread(6 blocks) = 1.00e0
+   sphere n=12: step   2500  <C_D> = 1.16670  spread(6 blocks) = 1.00e0
+   sphere n=12: step   3000  <C_D> = 1.15156  spread(6 blocks) = 3.86e-1
+   sphere n=12: step   3500  <C_D> = 1.15880  spread(6 blocks) = 4.72e-2
+   sphere n=12: step   4000  <C_D> = 1.15355  spread(6 blocks) = 2.32e-2
+   sphere n=12: step   4500  <C_D> = 1.15530  spread(6 blocks) = 1.30e-2
+   sphere n=12: step   5000  <C_D> = 1.15405  spread(6 blocks) = 1.30e-2
+   sphere n=12: step   5500  <C_D> = 1.15433  spread(6 blocks) = 6.25e-3
+   sphere n=12: step   6000  <C_D> = 1.15293  spread(6 blocks) = 5.06e-3
+   sphere n=12: step   6500  <C_D> = 1.15452  spread(6 blocks) = 2.05e-3
+   sphere n=12: step   7000  <C_D> = 1.15448  spread(6 blocks) = 2.05e-3
+   sphere n=12: step   7500  <C_D> = 1.15338  spread(6 blocks) = 1.37e-3
+   sphere n=12: step   8000  <C_D> = 1.15426  spread(6 blocks) = 1.37e-3
+   sphere n=12: step   8500  <C_D> = 1.15407  spread(6 blocks) = 1.37e-3
+   sphere n=12: step   9000  <C_D> = 1.15381  spread(6 blocks) = 9.83e-4
+── sphere_analytic  [cells_per_D=12, Re=100, half_width_D=4, upstream_D=9, u_lattice=0.05, tau=0.5180000066757202, body_cells_quarter=228]
+   C_D                1.153882   ref   1.091731  (+5.69 %, outside reference band [1.058979158362027, 1.1244830238277195])
+   472320 cells × 9000 steps in 177.7 s  (23.9 MLUPS)

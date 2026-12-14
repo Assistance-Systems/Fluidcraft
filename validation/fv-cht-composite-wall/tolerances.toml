@@ -1,0 +1,7 @@
+# Acceptance criteria. The quick run is a cargo test that asserts itself
+# (fv/tests/cht.rs, a_solid_part_meshed_from_its_surface_conducts_the_exact_heat):
+#   heat flow into the fluid and out at the back:  within 1e-6 of q A
+#   wall temperature on the interface:              within 1e-5 K
+#   solid mean temperature:                         within 1e-5 K
+# The coupled unit test fv/src/cht/tests.rs (a_composite_slab_has_the_exact_interface_temperature)
+# holds the interface temperature to 1e-8 K on non-matching faces.

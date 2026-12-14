@@ -1,0 +1,7 @@
+# Acceptance criteria. None here: the quick tier's test (runner = "cargo-test") asserts its own:
+#   every tension, the hanging length and the length on the seabed within a relative error of 1e-9
+#   of the exact values in reference.csv (measured 2026-12-04: at most 6.3e-12), and the chain
+#   pulled straight within 1e-12 (measured 1.3e-16).
+# 1e-9 is the Newton iteration's tolerance (1e-10 of the line's length) with room to spare: a
+# wrong term in the catenary equations gives errors of order one, a wrong friction term of order
+# 0.1. The checks against a free-surface run's recorded tension come with the case's full run.

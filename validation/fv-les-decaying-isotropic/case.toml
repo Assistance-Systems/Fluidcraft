@@ -1,0 +1,46 @@
+id = "fv-les-decaying-isotropic"
+title = "LES of decaying isotropic turbulence (Comte-Bellot & Corrsin 1971)"
+
+# Physical set-up (free-form; read by the test that will run this case). The experiment: grid
+# turbulence behind a grid of mesh M = 5.08 cm in a wind tunnel at U0 = 10 m/s; in a frame moving
+# with the mean flow the turbulence decays in time, t = x / U0. The LES follows it in a periodic
+# box: started from the spectrum measured at t U0 / M = 42, compared at 98 and 171.
+[flow]
+mesh_size_M = 0.0508           # m, the grid's mesh size
+u0 = 10.0                      # m/s, the tunnel speed (time t = x / U0)
+nu = 1.5e-5                    # m^2/s, air
+stations_tU0_over_M = [42.0, 98.0, 171.0]
+start_station = 42.0
+model = "LES: WALE (default), Smagorinsky with C_s = 0.17 (Lilly's value for isotropic turbulence), dynamic Smagorinsky"
+convection_momentum = "bounded central differencing"
+time_scheme = "BDF2 (PIMPLE), automatic time step at Courant 0.5"
+
+[domain]
+shape = "cube with periodic boundaries in all three directions"
+side = "about 11 M (0.56 m), several times the integral scale of the first station"
+initial = "random solenoidal velocity field with the measured three-dimensional energy spectrum at t U0 / M = 42"
+
+[[run]]
+name = "coarse"
+cells = [32, 32, 32]
+
+[[run]]
+name = "medium"
+cells = [64, 64, 64]
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-LES"
+tests = "Subgrid models of LES on homogeneous decaying turbulence: energy spectra and the decay of kinetic energy; the quick tier runs a few LES steps with each subgrid model on a tiny channel"
+doc = ""
+runner = "cargo-test"
+
+# Not built yet (periodic pairs exist; needs a spectrum initialiser and the box's spectrum after
+# the run): the quick tier runs the smoke test of the three subgrid models instead.
+[[harness.run]]
+grid = "smoke-subgrid-models"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "les_des"
+filter = "les_subgrid_models_run_a_few_finite_steps"

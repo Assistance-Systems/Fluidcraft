@@ -1,0 +1,10 @@
+[package]
+name = "fluidcraft-mesh"
+description = "Polyhedral finite-volume meshes for FluidCraft: data structure, geometry, quality, block meshes, Gmsh and OpenFOAM import, VTK export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rayon = "1.12.0"

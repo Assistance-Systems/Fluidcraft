@@ -1,0 +1,29 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-heat-stratified-conduction"
+title = "Heat conduction across water under air: series resistance (exact)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS-VOF-HEAT"
+tests = "Heat with a free surface: steady conduction across a layer of water under air between a hot floor and a cold lid, against the series resistance of the two layers (the interface conductivity of the volume-of-fluid energy equation)"
+doc = ""
+runner = "cargo-test"
+
+# The quick run is the smoke test of this very arrangement (fv/tests/vof_heat.rs): 20 cells
+# across the 10 mm column, the surface on a face (4 mm) and inside a cell (4.25 mm), 60 steps
+# of 20 s; it asserts the heat flux through the floor and the lid to 1e-5 of the series
+# resistance and every cell that one fluid fills to 1e-4 K of the exact profile.
+[[harness.run]]
+grid = "20-cells"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_heat"
+filter = "conduction_across_a_layer_of_water_under_air_is_the_series_resistance"
+
+[setup]
+geometry = "2D column 2 mm wide and 10 mm high (one cell across), gravity -9.81 m/s² along the column"
+fluids = "built-in Water (k = 0.598 W/(m K), rho c_p = 998.2 x 4182 J/(m³ K)) up to 4 mm (and 4.25 mm: the surface inside a cell), built-in Air (k = 0.0253 W/(m K)) above, at rest"
+walls = "floor held at 310 K, lid at 290 K, sides slip and adiabatic"
+start = "300 K everywhere, calm water"
+numerics = "free-surface solver with heat (laminar), 60 steps of 20 s to the steady state"

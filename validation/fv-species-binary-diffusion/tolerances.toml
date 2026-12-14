@@ -1,0 +1,4 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test species helium_air_interdiffusion`; the
+# test asserts itself (fv/tests/species.rs): mole fraction error below 3e-3 and velocity error
+# below 5 % of the largest velocity, a few times the discretisation error of 200 cells and
+# dt = 0.02 s (measured: 9.4e-5 and 1.7e-5 of 1.1e-2 m/s).

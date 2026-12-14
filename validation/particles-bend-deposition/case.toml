@@ -1,0 +1,38 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "particles-bend-deposition"
+title = "Aerosol deposition in a 90° bend (Pui, Romay-Novas & Liu 1987)"
+
+# Physical set-up of the published experiment (see README.md; take the exact values from the
+# paper before running the full case). Not run yet: the quick run is the impaction check
+# below, the mechanism the case rests on.
+[experiment]
+geometry = "90 degree bend of circular cross section, straight tube before and after"
+flow = "air, laminar and turbulent (Reynolds numbers from about 100 to 10 000)"
+particles = "monodisperse liquid aerosol, sizes chosen to span the Stokes numbers of the bend"
+compare = "deposition efficiency in the bend against the Stokes number, per Reynolds number"
+
+[planned]
+mesh = "polyhedral bend with a developed inlet profile (precursor straight tube)"
+physics = "steady FV, laminar or k-omega SST; particles one-way, walls Stick, inlet and outlet Escape"
+injector = "surface injector on the inlet with the flow's velocity, a few thousand parcels per size"
+
+# The quick run: inertial impaction in a stagnation-point flow u = a (-x, y), a = 10 1/s, on a
+# 40 x 20 x 1 hexahedral mesh, Stokes drag, at St = a tau = 0.1, 0.5, 1 and 2.
+[quick]
+stokes_numbers = [0.1, 0.5, 1.0, 2.0]
+on_wall_of_4 = [0, 3, 4, 4]
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PART-01 Lagrangian particles"
+tests = "Inertial deposition on walls in a turning flow; quick run: impaction in a stagnation-point flow against the exact critical Stokes number 1/4 (the bend itself is not run yet)"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "stagnation-40x20"
+tier = "quick"
+package = "fluidcraft-particles"
+test = "validation"
+filter = "impaction_needs_a_stokes_number_above_a_quarter"

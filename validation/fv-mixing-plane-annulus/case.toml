@@ -1,0 +1,57 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-mixing-plane-annulus"
+title = "Mixing plane in an annular duct: swirling flow passed unchanged, every band's mass kept"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-MRF"
+tests = "Mixing plane between two blade rows (fluidcraft_fv::mixing): an axisymmetric swirling flow crosses unchanged, each band's mass, angular momentum, turbulence and scalar fluxes cross to round-off (also between sectors of different pitch), a non-uniform inflow leaves uniform round the circumference, a stage case runs and reports the plane, a glued interface is unchanged bit for bit"
+doc = ""
+runner = "cargo-test"
+
+# The tests assert the exact results and the conservation to round-off themselves
+# (fv/tests/mixing_plane.rs).
+[[harness.run]]
+grid = "rings-24x4-24x4"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "mixing_plane"
+filter = "an_axisymmetric_swirling_flow_passes_the_plane_unchanged"
+
+[[harness.run]]
+grid = "rings-40x4-32x3-and-sectors-5-7"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "mixing_plane"
+filter = "every_band_keeps_its_mass_to_round_off_also_between_rows_of_different_pitch"
+
+[[harness.run]]
+grid = "rings-40x4-32x3-uneven"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "mixing_plane"
+filter = "a_non_uniform_inflow_leaves_the_plane_uniform_round_the_circumference"
+
+[[harness.run]]
+grid = "stage-24x4-20x4"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "mixing_plane"
+filter = "a_stage_with_a_mixing_plane_runs_and_reports_the_plane"
+
+[[harness.run]]
+grid = "glued-16x2"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "mixing_plane"
+filter = "a_glued_interface_is_the_old_one_bit_for_bit"
+
+[setup]
+geometry = "annulus about z between r = 1 m and r = 2 m, two blocks 0.5 m long meshed apart (not joined), the upstream one ending in surface rotor_out at z = 0.5 m, the downstream one starting at stator_in at z = 0.5 m"
+interface = "mesh interface Stage of kind mixing_plane, side A rotor_out (upstream), side B stator_in; bands automatic (10 asked for, merged to one per ring of faces)"
+zones = "stage case: rotating zone Rotor (frozen rotor, 30 rpm about z) holding the upstream block"
+boundaries = "inlet at z = 0 (1 m/s along z in the stage case), outlet at z = 1 m (0 Pa), hub, casing and sector sides walls"
+fluid = "rho = 1000 kg/m3, mu = 100 Pa s (stage case, laminar); the exchange tests carry k-omega SST fields and a passive scalar"

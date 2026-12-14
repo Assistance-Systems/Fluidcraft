@@ -1,0 +1,31 @@
+# VAL-07 part 2 (VAL-07b-B): a moving overset body against whole-domain motion.
+# Runner: overset/tests/moving.rs (coarse) and overset/examples/oscillating_cylinder.rs (fine).
+id = "VAL-07b-B"
+name = "Overset body moving: in-line oscillating cylinder, overset vs whole-domain motion"
+solver = "fv"
+model = "overset-moving-pimple"
+
+[[run]]
+name = "oscillating-cylinder"
+cylinder = { diameter = 0.1, motion = "x = A (1 - cos(2 pi t / T))", amplitude = 0.05, period = 1.0 }
+kc = 3.1416               # 2 pi A / D
+re = 31.4                 # A omega D / nu
+nu = 1e-3
+time = { scheme = "BDF2", steps_per_period = [16, 20], periods = [1.5, 2.0] }
+overset = { body_ring_outer_radius = 0.15, background = "uniform square, half width 1.0, cells matching the ring's outer cells" }
+whole_domain = { ring_outer_radius = 1.0, motion = "MeshUpdate::Rigid translation" }
+cells_around = [24, 48]
+far_field = "velocity 0 (absolute)"
+
+[harness]
+solver = "overset"
+status = "verified"
+work_package = "VAL-07"
+tests = "moving overset body (MovingOverset) against whole-domain rigid motion: in-line force history of an oscillating cylinder"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "moving"
+tier = "standard"
+package = "fluidcraft-overset"
+test = "moving"

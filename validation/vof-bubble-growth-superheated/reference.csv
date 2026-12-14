@@ -1,0 +1,23 @@
+case,metric,value,lo,hi,source
+# Still to be digitised: the measured bubble radius against time of Florschuetz, L. W., Henry,
+# C. L. & Rashid Khan, A. (1969), Growth rates of free vapor bubbles in liquids at uniform
+# superheats under normal and zero gravity conditions, Int. J. Heat Mass Transfer 12, 1465-1489
+# (water; the figures of radius against time, naming the figure, the run's superheat and the
+# digitising tool). Another data set: Dergarabedian, P. (1953), The rate of growth of vapor
+# bubbles in superheated water, J. Appl. Mech. 20, 537-545.
+# Exact: heat-diffusion-controlled growth (Scriven, L. E. (1959), On the dynamics of phase growth,
+# Chem. Eng. Sci. 10, 1-13): R = 2 beta sqrt(alpha_l t), with
+# 2 beta³ exp(beta² + 2 (1 - eps) beta²) int_beta^inf x^-2 exp(-x² - 2 (1 - eps) beta³ / x) dx = Ja,
+# Ja = rho_l c_l dT / (rho_v L), eps = rho_v / rho_l (computed here by quadrature; for large Ja it
+# tends to Plesset & Zwick's beta = sqrt(3/pi) Ja). Inertia and surface tension are neglected,
+# which holds once the bubble is much larger than the critical radius. Built-in saturated water
+# and steam at 1 atm: rho_l = 958.37 kg/m³, c_l = 4216 J/(kg K), k_l = 0.679 W/(m K),
+# rho_v = 0.5976 kg/m³, L = 2.2567e6 J/kg; alpha_l = 1.68049e-7 m²/s.
+superheat-2K,beta,6.28182,,,"exact: Scriven (1959), Ja = 5.99210"
+superheat-2K,radius_m_t1ms,1.62867e-4,,,"exact: 2 beta sqrt(alpha_l t)"
+superheat-2K,radius_m_t5ms,3.64182e-4,,,"exact: 2 beta sqrt(alpha_l t)"
+superheat-2K,radius_m_t10ms,5.15031e-4,,,"exact: 2 beta sqrt(alpha_l t)"
+superheat-5K,beta,15.1508,,,"exact: Scriven (1959), Ja = 14.9803"
+superheat-5K,radius_m_t1ms,3.92811e-4,,,"exact: 2 beta sqrt(alpha_l t)"
+superheat-5K,radius_m_t5ms,8.78353e-4,,,"exact: 2 beta sqrt(alpha_l t)"
+superheat-5K,radius_m_t10ms,1.24218e-3,,,"exact: 2 beta sqrt(alpha_l t)"

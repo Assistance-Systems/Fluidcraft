@@ -1,0 +1,6 @@
+# Acceptance criteria. Not asserted yet: the quick tier runs the rotating-channel test, which
+# asserts itself (see case.toml). Planned once the case writes validation.jsonl, per rotation
+# number:
+#   friction velocity on the unstable side and on the stable side within 10 % of the DNS
+#   (RANS with the correction; the plain models miss the stable side by far more)
+#   the ratio of the two friction velocities within 10 %

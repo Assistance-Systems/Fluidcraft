@@ -1,0 +1,3 @@
+[alias]
+# `cargo xtask <command>`: validation suite, quality gates and case scaffolding (see xtask/README.md)
+xtask = "run --quiet --package xtask --"

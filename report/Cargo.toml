@@ -1,0 +1,22 @@
+[package]
+name = "fluidcraft-report"
+description = "FluidCraft reports and studies: self-contained HTML reports, parameter studies, envelopes and uncertainty estimates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+fluidcraft-case = { path = "../case" }
+fluidcraft-motion = { path = "../motion" }
+# the bitmap font and PNG pictures of plots
+fluidcraft-post = { path = "../post" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11.2"
+base64 = "0.22"
+schemars = { version = "1.2.3", optional = true }
+
+[features]
+# JSON Schemas of the study types, for the command layer and the MCP server
+schema = ["dep:schemars", "fluidcraft-case/schema"]

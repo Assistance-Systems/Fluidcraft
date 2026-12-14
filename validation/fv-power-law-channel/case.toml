@@ -1,0 +1,24 @@
+id = "fv-power-law-channel"
+title = "Plane channel flow of a power-law fluid (exact solution)"
+
+# Physical set-up (fv/tests/non_newtonian.rs, power_law_channel_matches_the_exact_profile)
+channel = "length L = 2 m, height 2H = 1 m, walls at y = 0 and y = 2H, 2D (one cell thick)"
+cells = [8, 16]
+fluid = "power law mu = K gamma_dot^(n-1), K = 0.5 Pa s^n, n = 0.5 (shear-thinning) and 1.5 (shear-thickening), density 1 kg/m3, automatic viscosity bounds"
+boundaries = "inlet with the exact profile (centreline speed 1 m/s), outlet at p = 0, no-slip walls"
+solver = "pressure-based SIMPLEC, laminar, steady; momentum and viscosity relaxation 0.7; until the residuals fall below 1e-8"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "Non-Newtonian fluids"
+tests = "Shear-rate dependent viscosity of the pressure-based solver: velocity profile and pressure gradient of a power-law fluid against the exact solution"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "8x16"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "non_newtonian"
+filter = "power_law_channel_matches_the_exact_profile"

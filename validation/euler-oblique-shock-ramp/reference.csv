@@ -1,0 +1,3 @@
+case,metric,value,lo,hi,source
+ramp,pressure_ratio,1.7066,,,"Exact oblique-shock relations (Anderson, Modern Compressible Flow, ch. 4): M = 2, theta = 10 deg, weak shock beta = 39.31 deg; computed by fluidcraft_case::gas::oblique_shock (unit test checks the tables)"
+ramp,wave_angle_deg,39.31,,,"Anderson, Modern Compressible Flow, theta-beta-M relation"

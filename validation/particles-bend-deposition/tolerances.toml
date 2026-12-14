@@ -1,0 +1,11 @@
+# The quick run is `cargo test -p fluidcraft-particles --test validation
+# impaction_needs_a_stokes_number_above_a_quarter`, which asserts its own checks
+# (particles/tests/validation.rs). The harness reads no [[check]] here.
+
+[quick]
+# exact counts: each outcome follows from the equation of motion with a wide margin
+on_wall_of_4 = [0, 3, 4, 4]
+
+# Planned for the bend once the reference is digitised (not read by the harness yet):
+# deposition efficiency within 0.1 (absolute) of the measured points for laminar flow, and
+# within 0.15 for turbulent flow, where the random walk adds turbulent deposition.

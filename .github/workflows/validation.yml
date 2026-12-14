@@ -1,0 +1,44 @@
+name: Validation
+
+# Runs only when started by hand (Actions tab → Validation → Run workflow). Never add push,
+# pull_request, schedule or tag triggers: `cargo xtask check` refuses workflows that have them.
+on:
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: "quick (minutes), standard (about an hour), full (published numbers, many hours)"
+        required: true
+        default: quick
+        type: choice
+        options: [quick, standard, full]
+      cases:
+        description: "Case ids separated by spaces (empty = all)"
+        required: false
+        default: ""
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Validation suite
+        env:
+          CASES: ${{ inputs.cases }}
+          TIER: ${{ inputs.tier }}
+        # $CASES unquoted on purpose: one argument per case id
+        run: cargo xtask validate $CASES --tier "$TIER" --record
+      - name: Keep results and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-${{ inputs.tier }}
+          path: |
+            target/validation/
+            results/validation.jsonl
+            results/validation_runs.jsonl

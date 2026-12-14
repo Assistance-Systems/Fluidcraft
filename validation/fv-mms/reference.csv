@@ -1,0 +1,3 @@
+case,metric,value,lo,hi,source
+# Manufactured solution phi = sin(2x + 0.5) cos(1.5y + 0.3) exp(0.7z) with the matching source term.
+mms,observed_order,2.0,,,"Method of manufactured solutions: Roache (2002), J. Fluids Eng. 124, 4-10; Salari & Knupp (2000), Sandia report SAND2000-1444"

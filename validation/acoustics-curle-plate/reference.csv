@@ -1,0 +1,6 @@
+case,metric,value,lo,hi,source
+# No measured values yet: the wall-pressure fluctuation levels p_rms/tau_w of Farabee &
+# Casarella (1991), Phys. Fluids A 3(10) 2410-2420, against the friction Reynolds number are
+# still to be digitised. The closure's own scaling is exact:
+same_cf,surface_power_increase_dB_per_doubling,18.06,,,"exact for the closure at a constant skin-friction coefficient: I = (2.5 tau_w)^2 k_w/(12 pi rho0 a0^3) with tau_w = Cf rho U^2/2 and k_w = tau_w/(rho sqrt(0.09)) grows with U^6, 60 log10(2) dB per doubling (Curle 1955: a compact dipole's power goes with U^6)"
+closure,wall_pressure_ratio,2.5,2.0,3.0,"p_rms/tau_w of turbulent boundary layers, about 2 to 3: Willmarth (1975), Annu. Rev. Fluid Mech. 7 13-38; Bull (1996), J. Sound Vib. 190(3) 299-315"

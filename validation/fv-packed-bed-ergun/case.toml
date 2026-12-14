@@ -1,0 +1,31 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-packed-bed-ergun"
+title = "Pressure drop through a packed bed of spheres against Ergun (1952)"
+
+# Physical set-up (fv/tests/porous.rs builds it): water through a bed of spheres that fills a
+# slip channel; the zone's resistances come from Ergun's equation (fit = packed_bed).
+[setup]
+channel_m = [1.0, 0.1]        # length along x, height (2D, 0.1 m deep)
+bed_x_m = [0.25, 0.75]        # L = 0.5 m
+cells_along = [40, 160]       # 20 and 80 cells along the bed
+particle_diameter_m = 0.05
+porosity = 0.4
+superficial_speed_m_s = 1.0
+density = 1000.0
+viscosity_pa_s = 1.0e-3
+boundaries = "velocity inlet (x-), pressure outlet (x+), slip walls"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-POROUS"
+tests = "Porous zone with Ergun's packed-bed coefficients: pressure drop against Ergun's equation, and the error at the bed's faces on two grids"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "n40-n160"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "porous"
+filter = "a_packed_bed_takes_ergun_s_pressure_drop"

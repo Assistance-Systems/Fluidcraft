@@ -1,0 +1,112 @@
+id = "fv-flat-plate-sa"
+title = "Spalart–Allmaras on the zero-pressure-gradient flat plate (NASA TMR)"
+
+# Physical set-up. The test fv/tests/turbulence_sa.rs builds the meshes and asserts C_f itself.
+[flow]
+reynolds_per_unit_length = 5.0e6
+velocity = 1.0
+nu = 2.0e-7
+compressibility = "incompressible (TMR runs M = 0.2; the reference is TMR's incompressible set)"
+# TMR's free stream for SA: ν̃ = 3ν, so ν_t/ν = 3 f_v1(3) = 0.2104
+nu_tilde_inf = 6.0e-7
+model = "Spalart–Allmaras, SA-noft2 (no f_t2), S̃ protected as in Allmaras, Johnson & Spalart (2012)"
+convection_nu_tilde = "limitedLinear (TVD)"
+# the eddy viscosity on a face of the momentum equation: the harmonic mean of ν + ν_t along the
+# line between the two cell centres, ν̃ linear along it (the exact flux of SA's inner layer)
+momentum_face_viscosity = "harmonic mean, ν̃ linear between the cell centres"
+# low y+: ν̃ = 0 on the wall. all y+ and wall functions: ν̃ = 0 on the wall and the wall cell
+# held at ν̃ = κ u_τ d, u_τ from SA's own law of the wall, u+ = ∫ dy+ / (1 + κ y+ f_v1(κ y+))
+# (the momentum wall flux follows the same law).
+wall_treatments = ["low-y+", "all-y+", "wall-functions"]
+
+[[run]]
+name = "plate-from-inlet"
+domain = [[0.0, 0.0], [2.0, 1.0]]
+cells = [60, 80]
+grading = [10.0, 1.0e4]
+first_cell_y_plus = 1.0
+top = "symmetry"
+wall_treatment = "low-y+"
+
+[[run]]
+name = "tmr-layout"
+domain = [[-0.333333, 0.0], [2.0, 1.0]]
+cells = [76, 80]
+cells_ahead_of_plate = 16
+leading_edge_spacing = 0.002
+first_cell_y_plus = [1.0, 0.25]
+ahead_of_plate = "symmetry"
+top = "symmetry"
+wall_treatment = ["low-y+ (y+ 1 and 0.25)", "all-y+ (y+ 1)"]
+
+[[run]]
+name = "tmr-layout-buffer-layer"
+domain = [[-0.333333, 0.0], [2.0, 1.0]]
+cells = [[76, 50], [76, 40]]
+cells_ahead_of_plate = 16
+leading_edge_spacing = 0.002
+first_cell_y_plus = [10.0, 20.0]
+ahead_of_plate = "symmetry"
+top = "symmetry"
+wall_treatment = "all-y+"
+
+[[run]]
+name = "tmr-layout-coarse"
+domain = [[-0.333333, 0.0], [2.0, 1.0]]
+cells = [76, 30]
+cells_ahead_of_plate = 16
+leading_edge_spacing = 0.002
+first_cell_y_plus = [30.0, 40.0, 100.0]
+ahead_of_plate = "symmetry"
+top = "symmetry"
+wall_treatment = ["all-y+ (y+ 40)", "wall-functions (y+ 30 and 100)"]
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-03"
+tests = "Turbulent boundary layer with Spalart–Allmaras: skin friction at x = 0.97 and along the plate, natural turbulent onset behind a symmetry plane, low-y+ (y+ 1, 0.25), all-y+ (y+ 1, 10, 20, 40) and wall functions (y+ 30, 100)"
+doc = "VALIDATION.md#spalartallmaras-zero-pressure-gradient-flat-plate"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "tmr-76x30-wall-functions"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "turbulence_sa"
+filter = "sa_wall_functions"
+
+[[harness.run]]
+grid = "60x80"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "turbulence_sa"
+filter = "sa_flat_plate_skin_friction"
+
+[[harness.run]]
+grid = "tmr-76x80"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "turbulence_sa"
+filter = "sa_flat_plate_with_a_free_leading_edge_turns_turbulent"
+
+[[harness.run]]
+grid = "tmr-76x80-yplus-0.25"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "turbulence_sa"
+filter = "sa_skin_friction_at_y_plus_a_quarter"
+
+[[harness.run]]
+grid = "tmr-all-yplus"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "turbulence_sa"
+filter = "sa_all_y_plus_on_fine_and_coarse_meshes"
+
+[[harness.run]]
+grid = "tmr-all-yplus-buffer-layer"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "turbulence_sa"
+filter = "sa_all_y_plus_in_the_buffer_layer"

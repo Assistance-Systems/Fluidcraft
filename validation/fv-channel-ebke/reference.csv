@@ -1,0 +1,17 @@
+case,metric,value,lo,hi,source
+# Still to be digitised: the mean velocity U+(y+), k+, epsilon+ and the Reynolds stresses (u'u'+,
+# v'v'+, w'w'+, u'v'+) of the Re_tau = 395 and 590 DNS of Moser, R. D., Kim, J. and Mansour, N. N.
+# (1999), "Direct numerical simulation of turbulent channel flow up to Re_tau = 590", Phys. Fluids
+# 11(4), 943-945, from the authors' published data files (mean and Reynolds-stress profiles of the
+# two cases), each row with the file it came from; and the bulk velocity (hence C_f and Re_b) and
+# the friction Reynolds number the DNS reached.
+# Until then the test compares with the correlations below (A).
+channel,cf_dean_coefficient,0.073,,,"Dean, R. B. (1978), Reynolds number dependence of skin friction and other bulk flow variables in two-dimensional rectangular duct flow, J. Fluids Eng. 100(2), 215-223: C_f = 0.073 Re_b^(-1/4), Re_b = 2 h U_b / nu, a correlation of channel measurements (A)"
+channel,cf_dean_exponent,-0.25,,,"Dean (1978), above (A)"
+channel,log_law_kappa,0.41,,,"von Karman constant of the log law u+ = ln(y+)/kappa + B (S. B. Pope, Turbulent Flows, Cambridge University Press 2000, section 7.1) (A)"
+channel,log_law_b,5.2,,,"log-law intercept B (Pope 2000, section 7.1) (A)"
+# Runs as `cargo test --profile fast -p fluidcraft-fv --test ebke channel`. The tests assert:
+#   Re_tau 395: |C_f / C_f,Dean(Re_b) - 1| < 3 %, |B / 5.2 - 1| < 6 %;
+#   Re_tau 590: |C_f / C_f,Dean(Re_b) - 1| < 4 %, |B / 5.2 - 1| < 10 %;
+#   B the mean of u+ - ln(y+)/0.41 over 50 <= y+ <= 0.3 Re_tau; the fields finite and non-negative,
+#   alpha 0 at the wall and 1 at the centre line, phi 0 at the wall and 0.35-0.6 at its peak.

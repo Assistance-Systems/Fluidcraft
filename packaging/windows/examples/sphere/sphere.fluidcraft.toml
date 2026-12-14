@@ -1,0 +1,12 @@
+fluidcraft_case = 1
+
+[tunnel]
+stl = "sphere.stl"
+scale = 0.1
+speed = 10.0
+nu = 1.5e-5
+rho = 1.2
+cells = 32
+flow_throughs = 3.0
+out = "results"
+collision = "cumulant"

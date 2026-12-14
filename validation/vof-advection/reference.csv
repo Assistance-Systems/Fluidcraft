@@ -1,0 +1,9 @@
+case,scheme,mesh,metric,fluidcraft
+zalesak,cicsam,100x100,E,0.0507
+zalesak,hric,100x100,E,0.1488
+zalesak,cicsam,50x50,E,0.1192
+zalesak,hric,50x50,E,0.3560
+single-vortex,cicsam,64x64,E,0.0546
+single-vortex,hric,64x64,E,0.3601
+translation-triangles,cicsam,60x60,E,0.1346
+translation-triangles,hric,60x60,E,0.1352

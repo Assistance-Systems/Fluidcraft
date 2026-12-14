@@ -1,0 +1,6 @@
+case,metric,value,lo,hi,source
+# Lyn, Einav, Rodi & Park (1995), J. Fluid Mech. 304, 285-319: LDV of the near wake of a square cylinder at Re = 22 000.
+square-cylinder,strouhal,0.132,,,"D. A. Lyn, S. Einav, W. Rodi & J.-H. Park (1995), A laser-Doppler velocimetry study of ensemble-averaged characteristics of the turbulent near wake of a square cylinder, J. Fluid Mech. 304, 285-319: the shedding frequency f D / U (experiment, E)"
+# Still to be typed in from the paper, each row with its figure or table: the mean recirculation length behind the
+# cylinder, the mean and RMS streamwise velocity on the wake's centreline, and the drag coefficient of the experiments
+# the reference compiles.

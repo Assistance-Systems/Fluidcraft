@@ -1,0 +1,7 @@
+# Not run against the experiment yet (README.md). The quick run is a smoke test that asserts
+# itself (`cargo test --release -p fluidcraft-fv --test mixture steady_channel_with_sand_stays_bounded`):
+# the fraction stays between 0 and the packing limit, the inlet brings sand, more sand near the
+# floor than near the top at the outlet end.
+# Target once the profiles are digitised: the volume fraction at the pipe's centre and the
+# shape of the vertical profile for the 125 um beads; the 440 um beads with a sliding bed are
+# reported only (README, Known limitations).

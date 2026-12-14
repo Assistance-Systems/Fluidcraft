@@ -1,0 +1,12 @@
+case,metric,value,lo,hi,source
+# Exact hydrostatics of three immiscible layers at rest (no reference data needed): the
+# pressure at height z below the top wall z_top is p(z) = p(z_top) + integral from z to z_top
+# of rho(z') g dz', with rho the density of the layer at z' (e.g. G. K. Batchelor, An
+# Introduction to Fluid Dynamics, Cambridge University Press, 1967, sec. 1.4). Values below:
+# p(z) - p(z_top) in Pa for the set-ups of case.toml with g = 9.81 m/s^2 and z_top = 1 m.
+column-faces,dp_at_oil_air_interface_pa,4.724496,,,"Exact: 0.4 m of air (1.204 kg/m^3) x 9.81 m/s^2"
+column-faces,dp_at_water_oil_interface_pa,2506.274496,,,"Exact: plus 0.3 m of oil (850 kg/m^3) x 9.81 m/s^2"
+column-faces,dp_at_bottom_pa,5443.977096,,,"Exact: plus 0.3 m of water (998.2 kg/m^3) x 9.81 m/s^2"
+column-cut,dp_at_oil_air_interface_pa,4.4882712,,,"Exact: 0.38 m of air (1.204 kg/m^3) x 9.81 m/s^2"
+column-cut,dp_at_water_oil_interface_pa,2422.6532712,,,"Exact: plus 0.29 m of oil (850 kg/m^3) x 9.81 m/s^2"
+column-cut,dp_at_bottom_pa,5654.1261312,,,"Exact: plus 0.33 m of water (998.2 kg/m^3) x 9.81 m/s^2"

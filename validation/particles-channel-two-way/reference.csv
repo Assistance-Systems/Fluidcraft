@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# Gas and particle velocity statistics across the channel per particle kind and mass loading: to
+# be digitised from Kulick, Fessler & Eaton (1994), J. Fluid Mech. 277, 109-134 (the profiles of
+# mean and fluctuating velocity). No values are entered until they are read off the paper with
+# their figure numbers.

@@ -1,0 +1,144 @@
+fluidcraft_case = 2
+
+[tunnel]
+out = "results"
+
+[[meshes]]
+name = "Channel mesh"
+type = "polyhedral"
+source = "file"
+path = "mesh.msh"
+thickness_2d = 0.1
+surfaces = [
+    { name = "inlet", type = "patch", faces = 16 },
+    { name = "outlet", type = "patch", faces = 16 },
+    { name = "walls", type = "wall", faces = 64 },
+    { name = "frontAndBack", type = "empty", faces = 1024 },
+]
+
+[solver]
+mesh = "Channel mesh"
+method = "fv_rans"
+time = "steady"
+turbulence = "laminar"
+criteria_shown = true
+
+[solver.numerics]
+threads = 1
+momentum_relaxation = 0.8
+start_iterations = 0
+
+[[stopping]]
+name = "Residual limit"
+type = "residual"
+below = 1e-9
+
+[[stopping]]
+name = "Iteration limit"
+type = "steps"
+steps = 2000
+
+[[setup.materials]]
+name = "Fluid"
+density = 1.0
+viscosity = 0.1
+
+[[setup.physics]]
+name = "Laminar flow"
+phases = { type = "single", material = "Fluid" }
+time = "steady"
+turbulence = "laminar"
+start = "uniform_velocity"
+initial = { type = "uniform", velocity = [0.0, 0.0, 0.0] }
+
+[[setup.regions]]
+name = "Channel"
+physics = "Laminar flow"
+domain = { unit = "metres", x_min = 0.0, x_max = 0.0, y_min = 0.0, y_max = 0.0, z_min = 0.0, z_max = 0.0 }
+
+[[setup.regions.boundaries]]
+name = "Inlet"
+surfaces = ["inlet"]
+type = "inlet"
+speed = 1.0
+direction = [1.0, 0.0, 0.0]
+profile = { file = "inlet.csv", method = "nearest" }
+
+[[setup.regions.boundaries]]
+name = "Outlet"
+surfaces = ["outlet"]
+type = "outlet"
+pressure = 0.0
+
+[[setup.regions.boundaries]]
+name = "Walls"
+surfaces = ["walls"]
+type = "wall"
+
+[[reports]]
+name = "Centreline Ux"
+type = "probe"
+quantity = "velocity_x"
+at = [1.0, 0.5, 0.05]
+
+[[reports]]
+name = "Upstream pressure"
+type = "probe"
+quantity = "pressure"
+at = [0.53125, 0.46875, 0.05]
+
+[[reports]]
+name = "Downstream pressure"
+type = "probe"
+quantity = "pressure"
+at = [1.53125, 0.46875, 0.05]
+
+[[reports]]
+name = "Pressure drop"
+type = "expression"
+expression = "${Upstream pressure} - ${Downstream pressure}"
+unit = "Pa"
+
+[[derived_parts]]
+name = "Vertical centreline"
+shape = { type = "line", from = [1.0, 0.0, 0.05], to = [1.0, 1.0, 0.05], points = 201 }
+
+[[monitors]]
+name = "Residuals"
+reports = []
+x_axis = "step"
+residuals = true
+
+[[monitors]]
+name = "Centreline velocity"
+reports = []
+xy = { parts = ["Vertical centreline"], x = "y", fields = [{ name = "Velocity", component = "x" }] }
+
+[[derived_parts]]
+name = "Horizontal centreline"
+shape = { type = "line", from = [0.5, 0.5, 0.05], to = [1.5, 0.5, 0.05], points = 101 }
+
+[[monitors]]
+name = "Centreline pressure"
+reports = []
+xy = { parts = ["Horizontal centreline"], x = "x", fields = [{ name = "Pressure" }] }
+
+[[scenes]]
+name = "Mesh"
+type = "mesh"
+mesh = "Channel mesh"
+
+[[scenes]]
+name = "Velocity on the XY mid-plane"
+type = "field"
+view = { type = "top" }
+
+[[scenes.displayers]]
+name = "Velocity magnitude"
+shape = { type = "section", origin = [1.0, 0.5, 0.05], normal = [0.0, 0.0, 1.0] }
+color = { type = "field", field = { name = "Velocity" } }
+
+[[tables]]
+name = "Analytical profile"
+file = "tables/reference.csv"
+columns = [{ name = "Y", unit = "m" }, { name = "Ux", unit = "m/s" }]

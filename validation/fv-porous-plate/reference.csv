@@ -1,0 +1,15 @@
+case,metric,value,lo,hi,source
+# Model values (not measurements): Steiros, K. and Hultmark, M. (2018), Drag on flat plates of
+# arbitrary porosity, J. Fluid Mech. 853, R3, doi:10.1017/jfm.2018.621. Eq. (2.12b),
+# C_D = (4/3)(1 - u*)(2 + u*)/(2 - u*), with the plate's resistance k = C_D U^2/u^2 (defined after
+# eq. 2.15), i.e. C_D = k u*^2, solved for u* = u/U at each k (bisection, 5 digits).
+porous-plate-k1,cd,0.63282,,,"Steiros & Hultmark (2018) JFM 853 R3, eq. (2.12b) with C_D = k u*^2, k = 1 (model)"
+porous-plate-k1,u_star,0.79550,,,"Steiros & Hultmark (2018) JFM 853 R3, eq. (2.12b) with C_D = k u*^2, k = 1 (model)"
+porous-plate-k2,cd,0.88889,,,"Steiros & Hultmark (2018) JFM 853 R3, eq. (2.12b) with C_D = k u*^2, k = 2: u* = 2/3, C_D = 8/9 exactly (model)"
+porous-plate-k2,u_star,0.66667,,,"Steiros & Hultmark (2018) JFM 853 R3, eq. (2.12b) with C_D = k u*^2, k = 2: u* = 2/3 exactly (model)"
+porous-plate-k4,cd,1.08803,,,"Steiros & Hultmark (2018) JFM 853 R3, eq. (2.12b) with C_D = k u*^2, k = 4 (model)"
+porous-plate-k4,u_star,0.52154,,,"Steiros & Hultmark (2018) JFM 853 R3, eq. (2.12b) with C_D = k u*^2, k = 4 (model)"
+porous-plate-k8,cd,1.20835,,,"Steiros & Hultmark (2018) JFM 853 R3, eq. (2.12b) with C_D = k u*^2, k = 8 (model)"
+porous-plate-k8,u_star,0.38864,,,"Steiros & Hultmark (2018) JFM 853 R3, eq. (2.12b) with C_D = k u*^2, k = 8 (model)"
+# Their measured drag coefficients against the open area ratio (Fig. 5, with Bearman & Trueman 1972
+# and Graham 1976) are still to be digitised.

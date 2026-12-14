@@ -1,0 +1,18 @@
+case,metric,value,lo,hi,source
+# Skin friction at x = 0.970084 on TMR's 2DZP flat plate, incompressible codes, finest grid (545 x 385 points).
+# The bands are the spread of the codes on that grid.
+flat-plate,cf_at_x=0.97_sst,0.002717360621,0.0027108542,0.0027211939,"NASA Turbulence Modeling Resource (Rumsey et al., AIAA 2010-4742), 2DZP flat plate, SST: FUN3D incompressible on the 545 x 385 grid, file FlatPlate/validation/cf_incomp_results_sstv.dat; SC/Tetra 0.0027211939 and GHOST 0.0027108542 on the same grid (code-to-code, W)"
+flat-plate,cf_at_x=0.97_sa,0.002729090163,0.002729090163,0.00272937,"NASA TMR, 2DZP flat plate, SA: FUN3D incompressible on the 545 x 385 grid, file FlatPlate/validation/cf_incomp_results_sa.dat; SC/Tetra 0.00272937 on the same grid (code-to-code, W)"
+# Correlations (A). White at Re_x = x U / nu = 4.85042e6; Karman-Schoenherr at the Re_theta each run computes
+# (the row gives it at 7813, the TMR-layout run at y+ 1).
+flat-plate,cf_at_x=0.97_white,0.0028745487,,,"F. M. White, Viscous Fluid Flow (McGraw-Hill), turbulent flat plate: C_f = 0.455 / ln^2(0.06 Re_x), at Re_x = 4.85042e6 (A)"
+flat-plate,cf_karman_schoenherr_re_theta=7813,0.0027579246,,,"Karman-Schoenherr in terms of Re_theta as given by Hopkins & Inouye (1971), AIAA J. 9(6), 993-1003: 1/C_f = 17.08 (log10 Re_theta)^2 + 25.11 log10 Re_theta + 6.012 (A)"
+# Log law u+ = ln(y+)/kappa + B for 30 < y+ < 300 at x = 0.97 (A)
+flat-plate,log_law_kappa,0.41,,,"von Karman constant of the log law (e.g. S. B. Pope, Turbulent Flows, Cambridge 2000, ch. 7) (A)"
+flat-plate,log_law_b,5.0,,,"log-law intercept B (Pope 2000, ch. 7) (A)"
+# Runs as `cargo test --release -p fluidcraft-fv --test turbulence_rke`. The tests assert, on every run:
+#   |C_f / C_f,SST - 1| < 5 % and |C_f / C_f,SA - 1| < 5 %, |C_f / C_f,White - 1| < 10 %,
+#   |C_f / C_f,K-S(Re_theta) - 1| < 7 %, max |u+ - log law| < 1.0 for 30 < y+ < 300,
+#   C_f(x = 0.05) > 2.5 x laminar (turbulent from the leading edge), converged (velocity residual < 1e-6,
+#   pressure < 1e-5), nu_t finite and >= 0, max nu_t/nu > 100;
+# and: AllYPlus at y+ 40 within 3 % of AllYPlus at y+ 1; the plate from the inlet at y+ 0.25 within 1.5 % of y+ 1.

@@ -1,0 +1,9 @@
+# The test fv/tests/ebke.rs asserts these numbers (written there too; runner = "cargo-test").
+# Measured with 1 % free-stream turbulence at nu_t/nu = 10, first cell at y+ 0.7-2.2:
+#   (12 + 40) x 50 (the test): C_f(0.97) = 0.003246, +19.5 % against TMR's SST, 10.8 x laminar
+#   (16 + 60) x 60:            C_f(0.97) = 0.003226, +18.7 %
+# The limit is wide because the model's friction is high at this Reynolds number (README, Known
+# limitations); the status stays "not-validated" until that is understood. Tighten it then.
+[flat-plate]
+cf_rel_max_tmr_sst = 0.25
+turbulent_cf_over_laminar_at_x_0_97 = 5.0

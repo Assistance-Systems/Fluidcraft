@@ -1,0 +1,6 @@
+case,metric,value,lo,hi,source
+cylinder-m3,stand_off_over_radius,0.6485,,,"Billig (1967), Shock-wave shapes around spherical- and cylindrical-nosed bodies, J. Spacecraft Rockets 4(6) 822-823: delta/R = 0.386 exp(4.67/M^2) for circular cylinders, a fit to wind-tunnel measurements"
+cylinder-m3,stagnation_pressure_ratio,12.061,,,"Rayleigh pitot formula: total pressure behind a normal shock over the free-stream static pressure, gamma 1.4 (exact; Anderson, Modern Compressible Flow, ch. 3); computed by fluidcraft_case::gas"
+cylinder-m3,stagnation_temperature_K,700.0,,,"T0 = T_inf (1 + (gamma - 1)/2 M^2) with T_inf = 250 K: exact, the total enthalpy is constant in steady inviscid flow"
+cylinder-m2,stand_off_over_radius,1.2406,,,"Billig (1967), same correlation at M = 2"
+cylinder-m6,stand_off_over_radius,0.4395,,,"Billig (1967), same correlation at M = 6"

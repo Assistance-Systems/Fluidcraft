@@ -1,0 +1,31 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-capillary-rise"
+title = "Capillary rise between two wetted plates against Jurin's law"
+
+# Physical set-up (free-form; README.md says how to build it).
+[flow]
+geometry = "2D: two parallel vertical plates 0.2 mm thick, a gap d apart, from 5 mm below the reservoir's level up to the top of the domain; the reservoir 20 mm wide and 10 mm deep with 30 mm of air above its level; walls all round except an open top"
+fluids = "Water 998.2 kg/m^3, 1.002e-3 Pa s under Air 1.225 kg/m^3, 1.789e-5 Pa s; sigma = 0.0728 N/m"
+gravity = 9.81  # m/s^2, down
+gaps = [0.001, 0.002]  # m
+contact_angles = [0.0, 30.0]  # degrees, on the plates (90 on the tank's walls)
+grids = [10, 20, 40]  # cells across the gap
+compare = "mean rise h = (volume of water in the gap above the reservoir's level far from the plates) / d, at rest, against Jurin's 2 sigma cos(theta) / (delta rho g d); the meniscus as an arc of radius d / (2 cos theta)"
+
+[harness]
+solver = "vof"
+status = "not-validated"
+work_package = "VAL-SURFACE-TENSION"
+tests = "Wall adhesion with surface tension: water climbs between wetted plates to Jurin's height; the quick tier runs the meniscus in a wetted slot built from a case"
+doc = ""
+runner = "cargo-test"
+
+# The quick tier: a slot 2 mm wide with walls at 30 degrees, closed at the bottom, built from a
+# case (sigma from the materials, the walls' contact angles, the automatic time step); the
+# test asserts the meniscus' depth, no film creeping up the walls and the volume itself.
+[[harness.run]]
+grid = "slot-2mm-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_surface_tension"
+filter = "a_meniscus_climbs_a_wetted_wall_in_a_case"

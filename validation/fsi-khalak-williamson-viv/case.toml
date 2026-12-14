@@ -1,0 +1,33 @@
+id = "fsi-khalak-williamson-viv"
+title = "Khalak & Williamson: vortex-induced vibration of a cylinder on springs, low mass and damping"
+
+# Set-up (Khalak & Williamson 1997): an elastically mounted rigid circular cylinder in a water channel,
+# free to move across the flow only, at very low mass and damping. The mass ratio, mass-damping,
+# natural frequency and Reynolds number range are to be taken from the paper.
+[structure]
+model = "spring_mount, free = [false, true, false]: across the flow only"
+mass_ratio = "to be taken from the paper (m* = m / (rho pi D^2 L / 4))"
+mass_damping = "to be taken from the paper (m* zeta)"
+
+[flow]
+fluid = "water"
+reduced_velocity = "U / (f_n D), swept over the lock-in range (to be taken from the paper)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "FSI"
+tests = "Vortex-induced vibration of a cylinder on springs: amplitude and frequency against reduced velocity (initial, upper and lower branches)"
+doc = ""
+runner = "cargo-test"
+
+# Not run as the benchmark yet. The quick tier runs a smoke test of the coupled solver:
+# a rigid panel on a spring, coupled implicitly, and a modal panel.
+# It asserts its own checks (fsi/tests/coupled.rs), so the run says the coupling machinery works,
+# not that the benchmark's numbers are met.
+[[harness.run]]
+grid = "smoke"
+tier = "quick"
+package = "fluidcraft-fsi"
+test = "coupled"
+filter = "spring_mounted_and_modal_panels_stay_finite"

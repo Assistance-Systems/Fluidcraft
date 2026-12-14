@@ -1,0 +1,10 @@
+case,metric,value,lo,hi,source
+# Mass flow rate out of flat-bottomed containers through circular orifices: Beverloo, Leniger &
+# van de Velde (1961), Chemical Engineering Science 15(3-4), 260-269, the correlation
+# W = C rho_b sqrt(g) (D_o - k d)^(5/2). The paper was not read (it needs a subscription): C and k
+# are those of later work, named in each row. rho_b is the run's own settled bulk density.
+beverloo,C,0.58,0.55,0.65,"C: Nedderman's value quoted by Madrid, Darias & Pugnaloni (2017), arXiv:1611.05277; band: Mankoc et al. (2007), arXiv:0707.4550"
+beverloo,k,1.4,1,2,"k: the typical value quoted by Madrid, Darias & Pugnaloni (2017), arXiv:1611.05277; band: Mankoc et al. (2007), arXiv:0707.4550"
+# The quick run is `cargo test -p fluidcraft-particles --test dem a_silo_drains_through_its_orifice`,
+# and the full run `cargo test --release -p fluidcraft-particles --test dem_silo -- --ignored`;
+# both assert their own checks. The harness reads no [[check]] here.

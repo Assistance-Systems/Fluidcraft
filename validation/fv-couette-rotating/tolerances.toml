@@ -1,0 +1,8 @@
+# Runs as `cargo test -p fluidcraft-fv --test rotating <filter>`; each test asserts its own
+# tolerances (fv/tests/rotating.rs), on 32 × 8 cells:
+#   largest |u_θ − exact| (and |u_r|) over the wall speed Ω R1 < 3 %   (measured 1.7 to 2.5 %)
+#   |torque on the inner wall / exact − 1|                      < 2 %   (measured below 1 %)
+# On 48 × 12 cells the errors fall to 0.8 to 1.2 % and 0.4 % (second order).
+# The frame runs also check that the run's summary reports the rotor's torque, shaft power and
+# moment coefficient, that the relative velocity is a field of the run, and that a sliding
+# mesh is refused with a fix (frozen rotor).

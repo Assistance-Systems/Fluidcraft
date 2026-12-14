@@ -1,0 +1,5 @@
+# Not run yet (README.md). Target once the profiles are digitised: the axial velocity on the
+# profiles within 0.05 U of the stereo-PIV (about the spread of the four LES of Lignarolo et al.
+# 2016, Renewable Energy 94, against the same data), outside the disc's edge shear layer.
+[wake-target]
+velocity_abs_max_over_u = 0.05

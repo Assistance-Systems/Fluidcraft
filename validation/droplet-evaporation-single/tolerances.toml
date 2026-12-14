@@ -1,0 +1,6 @@
+# The quick run asserts its own checks (cargo-test runner):
+# * d2 law: the slope of d^2 within 1 % of 8 rho_g D ln(1 + B_M) / rho_l at the droplet's
+#   equilibrium temperature (the film corrections vanish at rest, so this is the model's exact
+#   answer; 1 % covers the sub-stepping), and the droplet temperature steady to 0.02 K;
+# * wet bulb: within 0.5 C of 13.7 C (Stull 2011 is itself accurate to about 0.3 C; the rest is
+#   the constant air properties and the Lewis number set to 1).

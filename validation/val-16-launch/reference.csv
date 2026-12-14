@@ -1,0 +1,4 @@
+quantity,value,unit,source
+skid_exit_speed,5.467474207309,m/s,analytic
+energy_rel_change_frictionless,0,-,conservation
+free_fall_vertical_acc,-9.80665,m/s2,analytic

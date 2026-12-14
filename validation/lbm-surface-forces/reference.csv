@@ -1,0 +1,10 @@
+# Code-to-code and exact: the surfaces' forces against FluidCraft's own force on the whole body
+# (the same wall links, counted by the step itself), and the CPU's rows against the GPU's. No
+# measurement is involved, so nothing here says the force on a surface is physically right.
+case,metric,value,lo,hi,source
+one_level,surfaces_minus_body_force_double,0.0,,,"identity: the surfaces' gauge forces are the momentum exchange of the same wall links the step sums for the body, so in double precision they add up to round-off; FluidCraft CPU, sphere in two halves, 200 steps"
+at_rest,force_on_any_surface,0.0,,,"exact: gauge pressure (relative to the density 1), so a fluid at rest loads no surface; CPU in single and double precision on one level, GPU in single precision on one level and on two"
+mirror,top_minus_mirrored_bottom,0.0,,,"exact: a sphere symmetric about y = 0 in a stream along x: the halves carry mirrored forces and moments; FluidCraft CPU, double precision, 300 steps"
+wing_study,Wing_surfaces_minus_whole_part_drag_gpu,3.0e-7,,,"FluidCraft GPU run of examples/parts/wing_study (chord 100 mm, -4 deg, 3.0 M cells, 14160 steps), relative to the force, measured at commit 830ed5a"
+wing_study,Wing_surfaces_minus_whole_part_lift_gpu,3.7e-7,,,"same run, lift"
+wing_study,whole_part_drag_cpu_against_gpu,2.4e-5,,,"same case on the CPU against the GPU, relative, measured at commit 830ed5a"

@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Which turbulence treatment an external flow needs, from its Reynolds number and the
+//! turbulence of the incoming flow: the rule behind FluidCraft's automatic turbulence model and
+//! the best-practice advice on it.
+//!
+//! A boundary layer starts laminar at the front of a body and turns turbulent where its
+//! momentum-thickness Reynolds number Re_θ reaches the transition value, which falls as the
+//! free-stream turbulence rises. Abu-Ghannam & Shaw (1980) correlated the start of transition
+//! on flat plates at zero pressure gradient as
+//!
+//!   Re_θs = 163 + exp(6.91 − Tu)   (Tu in %),
+//!
+//! from natural transition in quiet flow (Re_θs ≈ 1170 as Tu → 0) to bypass transition at a
+//! few percent. With the laminar (Blasius) growth Re_θ = 0.664 √Re_x the boundary layer stays
+//! laminar up to Re_x = (Re_θs / 0.664)²: 6.4e5 at 1 % turbulence, 2.6e6 at 0.1 %. Over a body
+//! of length L (along the flow) that is the share Re_xs / Re_L of its length.
+//!
+//! * Re_L below 1000: the whole flow stays laminar, wake included: no turbulence model.
+//! * Laminar share of 5 % or more: a transition model, which predicts where each boundary layer
+//!   turns turbulent. A fully turbulent model overstates the friction over the laminar part
+//!   (about 7 % of the friction drag of a plate at 6 % laminar share), and on bluff bodies
+//!   below the drag crisis it puts separation too far back.
+//! * Otherwise transition comes within the first 5 % of the body and a fully turbulent model
+//!   (k-ω SST) is enough, as for ships, cars and lifeboats at full scale.
+//!
+//! The estimate ignores pressure gradients (a favourable one delays transition, an adverse one
+//! brings it forward) and roughness, and takes the turbulence of the inlet for that at the
+//! body; a run with the transition model finds the real transition lines.
+//!
+//! It also gives the Mach number of a gas flow ([`gas_mach`]) and its range ([`MachRegime`]).
+//! The lattice Boltzmann and pressure-based finite-volume solvers keep the density constant,
+//! which holds below Mach 0.3; the density-based solver lets an ideal gas compress.
+
+use crate::resolved::{Input, Resolved};
+use crate::setup::Turbulence;
+use serde::{Deserialize, Serialize};
+
+/// Below this Reynolds number (on the body's length) the whole flow stays laminar.
+pub const LAMINAR_BELOW_RE: f64 = 1e3;
+
+/// Below this laminar share of the body, a fully turbulent model is enough.
+pub const TURBULENT_BELOW_SHARE: f64 = 0.05;
+
+/// Stable id of the rule, for `Resolved` values, issues and help pages.
+pub const RULE: &str = "physics.turbulence.regime";
+
+/// What the boundary layers on a body do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Regime {
+    /// The whole flow is laminar, wake included.
+    Laminar,
+    /// The boundary layers start laminar and turn turbulent on the body (or separate first).
+    Transitional,
+    /// Transition comes within the first few percent of the body.
+    Turbulent,
+}
+
+impl Regime {
+    pub fn label(self) -> &'static str {
+        match self {
+            Regime::Laminar => "laminar",
+            Regime::Transitional => "transitional",
+            Regime::Turbulent => "turbulent",
+        }
+    }
+}
+
+/// The turbulence treatment a flow needs, with why.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Recommendation {
+    pub regime: Regime,
+    /// The model for the regime: laminar, k-ω SST with the γ transition model, or k-ω SST.
+    pub model: Turbulence,
+    /// Estimated share of the body's length with laminar boundary layers, 0 to 1.
+    pub laminar_share: f64,
+    /// Estimated Re_x (from the front of the body) where transition starts.
+    pub transition_re_x: f64,
+    /// Why, in plain words.
+    pub reason: String,
+}
+
+/// Re_x at the start of transition on a flat plate at zero pressure gradient for a free-stream
+/// turbulence intensity `intensity` (u′/U, 0.01 = 1 %): Abu-Ghannam & Shaw (1980) with the
+/// Blasius momentum thickness.
+pub fn transition_re_x(intensity: f64) -> f64 {
+    let tu = 100.0 * intensity.max(0.0);
+    let re_theta = 163.0 + (6.91 - tu).exp();
+    (re_theta / 0.664).powi(2)
+}
+
+/// The turbulence treatment for an external flow with Reynolds number `re` = U L / ν (L the
+/// body's length along the flow) and free-stream turbulence intensity `intensity` (0.01 = 1 %).
+pub fn recommend_turbulence(re: f64, intensity: f64) -> Recommendation {
+    let re_xs = transition_re_x(intensity);
+    let share = if re > 0.0 { (re_xs / re).min(1.0) } else { 1.0 };
+    let tu = format!("{} %", round_sig(100.0 * intensity.max(0.0), 2));
+    let (regime, model, reason) = if re < LAMINAR_BELOW_RE {
+        (
+            Regime::Laminar,
+            Turbulence::Laminar,
+            format!("the Reynolds number {} is below {}: the flow around the body stays laminar, wake included, so it needs no turbulence model", sci(re), sci(LAMINAR_BELOW_RE)),
+        )
+    } else if share >= TURBULENT_BELOW_SHARE {
+        let part = if share >= 1.0 {
+            "over the whole body".to_string()
+        } else {
+            format!("over about {} % of the body", percent(share))
+        };
+        (
+            Regime::Transitional,
+            Turbulence::KOmegaSstGamma,
+            format!(
+                "the boundary layers stay laminar {part} (transition starts near Re_x {} at {tu} free-stream turbulence): a transition model predicts where they turn turbulent, while a fully turbulent model overstates the friction there and, on blunt bodies, moves separation",
+                sci(re_xs)
+            ),
+        )
+    } else {
+        (
+            Regime::Turbulent,
+            Turbulence::KOmegaSst,
+            format!(
+                "transition comes within the first {} % of the body (near Re_x {} at {tu} free-stream turbulence), so a fully turbulent model is enough",
+                percent(share).max(1),
+                sci(re_xs)
+            ),
+        )
+    };
+    Recommendation {
+        regime,
+        model,
+        laminar_share: share,
+        transition_re_x: re_xs,
+        reason,
+    }
+}
+
+/// The automatic turbulence model for a flow, as an explainable value (rule [`RULE`]).
+pub fn auto_turbulence(re: f64, intensity: f64) -> Resolved<Turbulence> {
+    let r = recommend_turbulence(re, intensity);
+    Resolved::auto(
+        r.model,
+        RULE,
+        format!("{} flow: {}", r.regime.label(), r.reason),
+        vec![
+            Input::new("Reynolds number (body length)", sci(re)),
+            Input::new(
+                "free-stream turbulence intensity",
+                format!("{} %", round_sig(100.0 * intensity.max(0.0), 2)),
+            ),
+            Input::new(
+                "laminar share of the body (estimate)",
+                format!("{} %", percent(r.laminar_share)),
+            ),
+        ],
+    )
+}
+
+/// `x` as a whole percentage, at least 1 for a share above zero.
+fn percent(share: f64) -> u32 {
+    let p = (100.0 * share).round() as u32;
+    if p == 0 && share > 0.0 {
+        1
+    } else {
+        p
+    }
+}
+
+/// `x` with `digits` significant digits, without trailing zeros ("1", "0.87", "3.5").
+fn round_sig(x: f64, digits: i32) -> String {
+    if x == 0.0 || !x.is_finite() {
+        return "0".into();
+    }
+    let scale = 10f64.powi(digits - 1 - x.abs().log10().floor() as i32);
+    let r = (x * scale).round() / scale;
+    let s = format!("{r:.6}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// A Reynolds number in short scientific form ("6.7e5"), plain below 10 000.
+fn sci(x: f64) -> String {
+    if x.abs() < 1e4 {
+        return round_sig(x, 3);
+    }
+    let mut e = x.abs().log10().floor() as i32;
+    let mut m = ((x / 10f64.powi(e)) * 10.0).round() / 10.0;
+    if m.abs() >= 10.0 {
+        m /= 10.0;
+        e += 1;
+    }
+    format!("{}e{e}", round_sig(m, 2))
+}
+
+// ------------------------------------------------------------------ Mach number
+
+/// Speed of sound in air at 15 °C, m/s: √(γ R T) with γ = 1.4, R = 287.05 J/(kg K) and
+/// T = 288.15 K.
+pub const AIR_SOUND_SPEED: f64 = 340.29;
+
+/// A fluid lighter than this, kg/m³, is taken as a gas. No material carries gas data yet, so
+/// every gas is taken as air at 15 °C.
+pub const GAS_BELOW_DENSITY: f64 = 50.0;
+
+/// Below this Mach number the density of a gas changes by less than about 5 % and the flow
+/// counts as incompressible.
+pub const INCOMPRESSIBLE_BELOW_MACH: f64 = 0.3;
+
+/// From about this free-stream Mach number the flow reaches the speed of sound somewhere on
+/// most bodies, and shock waves can form (the critical Mach number, about 0.6 to 0.85
+/// depending on the shape).
+pub const SHOCKS_FROM_MACH: f64 = 0.7;
+
+/// Whether a fluid of `density` (kg/m³) is taken as a gas.
+pub fn is_gas(density: f64) -> bool {
+    density > 0.0 && density < GAS_BELOW_DENSITY
+}
+
+/// Mach number of a flow at `speed` (m/s) in a fluid of `density` (kg/m³): the speed over the
+/// speed of sound in air at 15 °C when the fluid is a gas. None for a liquid.
+pub fn gas_mach(speed: f64, density: f64) -> Option<f64> {
+    if is_gas(density) && speed.is_finite() {
+        Some(speed.abs() / AIR_SOUND_SPEED)
+    } else {
+        None
+    }
+}
+
+/// The speed range a Mach number is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum MachRegime {
+    /// Below Mach 0.3.
+    Incompressible,
+    /// Mach 0.3 to 0.8.
+    Subsonic,
+    /// Mach 0.8 to 1.2.
+    Transonic,
+    /// Above Mach 1.2.
+    Supersonic,
+}
+
+impl MachRegime {
+    pub fn of(mach: f64) -> MachRegime {
+        if mach < INCOMPRESSIBLE_BELOW_MACH {
+            MachRegime::Incompressible
+        } else if mach < 0.8 {
+            MachRegime::Subsonic
+        } else if mach <= 1.2 {
+            MachRegime::Transonic
+        } else {
+            MachRegime::Supersonic
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transition_moves_forward_as_the_free_stream_turbulence_rises() {
+        // Abu-Ghannam & Shaw at zero pressure gradient, Blasius growth
+        assert!(
+            (transition_re_x(0.001) / 2.60e6 - 1.0).abs() < 0.01,
+            "{}",
+            transition_re_x(0.001)
+        );
+        assert!(
+            (transition_re_x(0.01) / 6.41e5 - 1.0).abs() < 0.01,
+            "{}",
+            transition_re_x(0.01)
+        );
+        assert!(
+            (transition_re_x(0.03) / 1.03e5 - 1.0).abs() < 0.01,
+            "{}",
+            transition_re_x(0.03)
+        );
+        // quiet flow: natural transition near Re_x 3e6
+        assert!(
+            (transition_re_x(0.0) / 3.08e6 - 1.0).abs() < 0.01,
+            "{}",
+            transition_re_x(0.0)
+        );
+        let mut last = f64::MAX;
+        for i in 0..100 {
+            let re = transition_re_x(i as f64 * 1e-3);
+            assert!(re < last);
+            last = re;
+        }
+    }
+
+    #[test]
+    fn the_regime_follows_reynolds_number_and_turbulence() {
+        // a sphere at Re 100: laminar
+        let r = recommend_turbulence(100.0, 0.01);
+        assert_eq!((r.regime, r.model), (Regime::Laminar, Turbulence::Laminar));
+        // the Studio's default sphere (1 m at 10 m/s in air, Re 6.7e5, 1 % turbulence): the
+        // boundary layer is laminar to about the equator, the drag crisis
+        let r = recommend_turbulence(6.7e5, 0.01);
+        assert_eq!((r.regime, r.model), (Regime::Transitional, Turbulence::KOmegaSstGamma));
+        assert!(r.laminar_share > 0.9, "{r:?}");
+        // a model-scale hull (KCS, Re 1.4e7 on the length, 1 %): laminar over under 5 %
+        let r = recommend_turbulence(1.4e7, 0.01);
+        assert_eq!(r.regime, Regime::Turbulent, "{r:?}");
+        // a lifeboat at full scale (10 m at 10 m/s in water, Re 1e8)
+        let r = recommend_turbulence(1e8, 0.01);
+        assert_eq!((r.regime, r.model), (Regime::Turbulent, Turbulence::KOmegaSst));
+        assert!(r.laminar_share < 0.01);
+        // the same hull in a quiet flow (0.1 %) has a long laminar run: transitional
+        assert_eq!(recommend_turbulence(1.4e7, 0.001).regime, Regime::Transitional);
+        // the boundary: laminar share exactly 5 %
+        let re = transition_re_x(0.01) / TURBULENT_BELOW_SHARE;
+        assert_eq!(recommend_turbulence(re * 0.999, 0.01).regime, Regime::Transitional);
+        assert_eq!(recommend_turbulence(re * 1.001, 0.01).regime, Regime::Turbulent);
+    }
+
+    #[test]
+    fn the_automatic_model_explains_itself() {
+        let r = auto_turbulence(6.7e5, 0.01);
+        assert!(r.is_auto() && !r.locked);
+        let why = r.explain("turbulence");
+        assert!(why.contains("transitional flow"), "{why}");
+        assert!(why.contains("Reynolds number (body length) = 6.7e5"), "{why}");
+        assert!(why.contains("free-stream turbulence intensity = 1 %"), "{why}");
+        assert!(why.contains("laminar share of the body (estimate) = 96 %"), "{why}");
+        let why = auto_turbulence(1e8, 0.01).explain("turbulence");
+        assert!(why.contains("within the first 1 % of the body"), "{why}");
+        let why = auto_turbulence(150.0, 0.008).explain("turbulence");
+        assert!(why.contains("below 1000"), "{why}");
+        assert!(why.contains("0.8 %"), "{why}");
+    }
+
+    #[test]
+    fn numbers_read_plainly() {
+        assert_eq!(sci(6.7e5), "6.7e5");
+        assert_eq!(sci(1.14e6), "1.1e6");
+        assert_eq!(sci(150.0), "150");
+        assert_eq!(sci(9.96e5), "1e6");
+        assert_eq!(round_sig(0.874, 2), "0.87");
+        assert_eq!(round_sig(1.0, 2), "1");
+        assert_eq!(percent(0.004), 1);
+        assert_eq!(percent(0.0), 0);
+    }
+
+    #[test]
+    fn mach_number_of_a_gas_and_its_regime() {
+        assert!((AIR_SOUND_SPEED - (1.4f64 * 287.05 * 288.15).sqrt()).abs() < 0.01);
+        // air at 400, 150 and 30 m/s
+        assert!((gas_mach(400.0, 1.2).unwrap() - 1.1755).abs() < 1e-3);
+        assert_eq!(MachRegime::of(gas_mach(400.0, 1.225).unwrap()), MachRegime::Transonic);
+        assert_eq!(MachRegime::of(gas_mach(150.0, 1.2).unwrap()), MachRegime::Subsonic);
+        assert_eq!(MachRegime::of(gas_mach(30.0, 1.2).unwrap()), MachRegime::Incompressible);
+        assert_eq!(MachRegime::of(1.2), MachRegime::Transonic);
+        assert_eq!(MachRegime::of(1.21), MachRegime::Supersonic);
+        // water is a liquid: no Mach number
+        assert!(gas_mach(400.0, 998.2).is_none());
+        assert!(gas_mach(400.0, 0.0).is_none());
+    }
+}

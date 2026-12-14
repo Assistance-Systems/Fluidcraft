@@ -1,0 +1,11 @@
+case,metric,value,lo,hi,source
+# Erosion along a 90-degree elbow carrying sand in air: to be digitised from
+# Mazumder, Shirazi & McLaury (2008), J. Pressure Vessel Technol. 130(1), 011303 (the location
+# of the maximum erosion and the thickness loss along the elbow, per air velocity), and for a
+# second data set from Chen, McLaury & Shirazi (2004), Computers & Fluids 33, 1251-1272 (elbow
+# penetration rates against the CFD model). No values are entered until they are read off the
+# papers with their table or figure numbers.
+# The quick run is `cargo test -p fluidcraft-particles --test spray
+# single_impacts_erode_as_the_laws_say`, which asserts its own checks against the formulas of
+# DNV-RP-O501 (2011) Eq. 7.1-7.3 and Table 7-1, Oka et al. (2005) and Finnie (1960)
+# (particles/tests/spray.rs). The harness reads no [[check]] here.

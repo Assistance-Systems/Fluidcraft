@@ -1,0 +1,25 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-fire-heskestad-flame-height"
+title = "Heskestad's mean flame height (Fire Safety Journal 5, 1983)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-FIRE-02"
+tests = "Where a burner fire's heat goes: the heat-releasing cells reach Heskestad's L = 0.235 Q^(2/5) - 1.02 D, and the hot core over the burner against L"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only: a burner heats the cells under its flame height (README).
+[[harness.run]]
+grid = "smoke-2d"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "fire"
+filter = "burner_cells_and_t_squared_steps"
+
+[setup]
+fire = "burner fires on a floor patch of diameter D, constant power: 100 kW over 0.3 m, 500 kW over 0.5 m, 1 MW over 1.0 m, 2 MW over 1.2 m"
+model = "transient, ideal-gas density, gravity on, radiation off"
+mesh = "D*/dx of 10 or more near the fire"
+measured = "top of the heat-releasing cells; height on the axis where the time-mean temperature rise drops to the flame tip's value"

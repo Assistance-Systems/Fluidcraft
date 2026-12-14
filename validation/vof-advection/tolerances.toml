@@ -1,0 +1,16 @@
+# Regression bounds; E = sum |alpha - alpha_exact| V / sum alpha_exact V.
+[zalesak.cicsam]
+E_max = 0.08
+[zalesak.hric]
+E_max = 0.20
+[single-vortex.cicsam]
+E_max = 0.08
+[single-vortex.hric]
+E_max = 0.45
+[translation-triangles]
+E_max = 0.16
+[all]
+# Water volume balance (change + boundary outflow), relative.
+mass_balance_max = 1e-12
+alpha_min = -1e-12
+alpha_max = 1.000000000001

@@ -1,0 +1,25 @@
+id = "ns-couette-heating"
+title = "Compressible Couette flow heated by its own friction (exact solution)"
+
+gas = "air, gamma 1.4, R 287.05 J/(kg K), constant viscosity 1.8e-5 Pa s, Prandtl number 0.72"
+gap = "h = 20 micrometres between a wall at rest and a wall sliding at U = 300 m/s along z, both at 300 K"
+cells = [1, 16]
+boundaries = "bottom and top no-slip walls at a fixed temperature, sides symmetry (slip), front and back empty"
+solver = "laminar Navier-Stokes, HLLC, local time steps, from the exact linear velocity until the mid temperature changes by less than 1e-9 relative"
+
+[harness]
+solver = "fv"
+status = "verified"
+work_package = "C4 compressible, viscous"
+tests = "Density-based solver with viscosity and heat conduction: linear velocity, the friction-heated temperature parabola, wall shear and wall heat flux against the exact solution"
+doc = "VALIDATION.md#compressible-couette-flow-heated-by-friction"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "1x16"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "navier_stokes"
+filter = "couette_flow_heats_by_friction_as_the_exact_solution_says"
+# Runs as `cargo test --release -p fluidcraft-fv --test navier_stokes couette`; the test asserts
+# the tolerances (fv/tests/navier_stokes.rs).

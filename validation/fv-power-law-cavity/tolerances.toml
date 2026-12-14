@@ -1,0 +1,5 @@
+# No checks yet: the reference profiles are still to be digitised (reference.csv).
+# The quick-tier smoke test (fv/tests/non_newtonian.rs, power_law_cavity_runs) asserts only
+# that n = 0.5 and n = 1.5 at Re = 100 converge on 16 x 16 cells with a primary vortex.
+# Planned: u and v on the centrelines within 2.5 % of the lid speed of the paper's profiles,
+# the agreement Neofytou reports with earlier work.

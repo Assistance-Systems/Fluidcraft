@@ -1,0 +1,2432 @@
+# Changelog
+
+All notable changes to FluidCraft are listed here. Versions follow
+[semantic versioning](https://semver.org); before 1.0, a minor version may change the case file
+format or the command layer. The Windows package carries the newest version's notes as
+`WHATS_NEW.txt`.
+
+## [0.10.0] – unreleased (first public alpha)
+
+### Added
+- **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
+  now gives the log law on the inlet and in the starting field, on the CPU and the GPU; before,
+  the whole inlet took the speed at the reference height. A profile whose speed high up would
+  take the lattice too fast lowers the lattice speed, and the time step with it. The profile
+  holds over a long way in: there is no damping layer at a wind inlet (its viscosity put the wind
+  near the ground a third off), and a rough or slip ground under the wind takes no friction off
+  it. A smooth no-slip ground still slows it, and the advisor offers the roughness.
+- **Buildings from map data.** `geometry.import_buildings` makes an OpenStreetMap area (an
+  Overpass `out geom` reply or GeoJSON, fetched by you) into building solids: heights from the
+  tags, courtyards as holes, building parts for their outlines, a crop rectangle, and a wind
+  direction that turns the model so the wind runs along +X. The lattice Boltzmann solver runs
+  them, also where they overlap. See `docs/parts.md`. OpenStreetMap data is © OpenStreetMap
+  contributors (ODbL).
+- **The DEM cases are run, with numbers.** Single impacts match Hertz within 0.01 % and a 3D silo
+  of 55 000 spheres drains with Beverloo constants inside the literature's range (both *partial*);
+  the angle of repose still waits for the paper's data; and the fluidised bed is **not validated**:
+  it fluidises at 3.0 times Ergun's velocity, mostly because the flow equations carry no volume
+  fraction.
+  See Limitations in `docs/models/dem.md`.
+- **Three reference projects you can open in Studio and run.** `examples/reference-cases/` holds
+  plane Poiseuille flow, the lid-driven cavity at Re 100 and the DFG cylinder at Re 20 (2D-1) as
+  complete finite-volume projects: the case file, the mesh, the inlet data, the reports, plots and
+  field scenes, and the comparison profile where there is one (`tables/reference.csv`), in one
+  folder with a README and an `expected.csv` of acceptance values. **File > Open case**, then
+  **Run**: no CAD import, mesh generator or GPU is needed, and each run stops at the residual
+  limit. `cargo test --release -p fluidcraft-api --test reference_projects` copies each project,
+  opens and runs it through the command layer Studio uses, and checks its reports against
+  `expected.csv`. The Windows package has the three folders under `examples\reference-cases\`,
+  with their guide as `PROJECTS.md`.
+- **The Windows quick tests return an exit status and can run unattended.** `tests\Quick test
+  (CPU).bat` and `Quick test (GPU).bat` end with exit status 0 when every run passed and 1 when
+  one failed, also when `fluidcraft.exe` is missing, so a script can check the package. A run that
+  crashed (a negative exit code, such as an access violation) counts as failed, and a failed run
+  is no longer hidden by a later one that passes. `--no-pause` leaves out the final "press any
+  key" wait; the details are in `tests\quick-test.log`.
+- **Scene starters for the Mach number and schlieren.** With the density-based solver, **New scene >
+  Field scene** offers a section coloured by the Mach number and a schlieren section (the density
+  gradient in grey, where shocks and expansion fans show as bright lines), placed through the part
+  like the velocity section. Other solvers do not offer them, as they have no such fields.
+- **The MCP server guides an AI agent through best practice.** Its instructions now put the
+  best-practice advisor into the typical workflow: `advice_list` after the setup and before
+  `run_start` (apply each fix or ask the person; accept a deliberate deviation only with
+  `advice_accept` and a reason), and again after the run for its checks (residuals, settled forces,
+  wall y+); then tell the person where the case stands on the validity ladder and what the next
+  step is, and say plainly when a result is outside what FluidCraft has validated. Three MCP
+  prompts, which clients show as slash commands (Claude Code: `/mcp__fluidcraft__wind_tunnel`),
+  carry this out. `wind_tunnel` (`part`, the path to an STL, 3MF or STEP file; optional `speed` in
+  m/s and `fluid`) sets up a wind-tunnel case, checks it with the advisor, explains each choice
+  and each piece of advice, runs coarse first, reads the forces and says how far the result can be
+  trusted.
+  `check_case` reviews the open case and applies fixes only when you agree. `explain_results` reads
+  the reports and plots and the run checks, and explains the results and their limits. See
+  [AI agents (MCP)](docs/user-guide.md#ai-agents-mcp).
+- **The MCP server's tool list is small enough for clients that put every tool definition in the
+  model's context.** The full list of 310 tools was about 1 059 000 characters (roughly 265 000
+  tokens, at about 4 characters per token), most of it the definitions of nested objects that the
+  schema of every tool repeats (`physics_add` alone was about 128 000). A client that loads every
+  tool at the start of a conversation could not fit it in many models' context. `tools/list` now
+  carries compact input schemas, about 279 000 characters in all (about 110 000 of them
+  descriptions): every parameter keeps its name, type, description and default, short choices keep
+  their values, and a big object is shown as an object with no properties and
+  `Full schema: tool_schema {tool: "…"}` at the end of its description. The new tool
+  `tool_schema {tool}` gives the full JSON Schema of one tool, with its `$defs`, headless and with
+  `--connect`, and the server's instructions send an agent there before it fills in such a parameter.
+  `fluidcraft-mcp --full-schemas` sends the full schemas in the list as before, and `--tools` still
+  prints them. See [AI agents (MCP)](docs/user-guide.md#ai-agents-mcp).
+- **A guide for AI agents, a comparison with other CFD programs, and a new website.**
+  `docs/ai-agents.md` says how to connect Claude Code, Claude Desktop, Codex, Cursor, VS Code and
+  other MCP clients to `fluidcraft-mcp`, what a first session looks like, and how an agent uses the
+  advisor's ladder to follow best practice. `docs/comparison.md` sets FluidCraft beside OpenFOAM,
+  SimScale, Ansys Fluent and Simcenter STAR-CCM+, with sources, including where the others are
+  stronger. `cargo xtask docs` writes both as pages of the documentation
+  (`ai-agents.html`, `comparison.html`), with links in the navigation and on the start page, and
+  links to either Markdown file from other pages go to its page. `site/index.html`, the page on
+  fluidcraft.io, now leads with the agent and the advisor, and has the features, the comparison,
+  the validation table and how FluidCraft was built.
+- **Prism layers under a free surface (finite-volume solver).** On a mesh with rough cells the
+  two-phase solver limits the velocity gradient its convection extrapolates with
+  (`Settings::gradient_limiter`: `Auto`, `Always` or `Off`; `Auto` limits on rough meshes only),
+  because the unlimited extrapolation overshoots in thin prism cells. The layer builder pushes the
+  core mesh back over 3 cells (`FC_LAYER_PUSH`) to make room for the stack, and leaves the wall
+  faces whose prisms fold, and wall edges shared by more than two wall faces, without layers
+  instead of dropping all layers (`LayerReport::unlayered_faces`; `LayerSpec::max_lean_deg` can
+  also retract leaning prisms: the automated mesh keeps it at 90, so it retracts none). A new pass,
+  `fluidcraft_mesh::optimise`, moves points of the worst cells after the layers to lower the worst
+  non-orthogonality; the `kcs` example runs it. The KCS hull case is not validated yet.
+- **The command line tells you how to use it.** `fluidcraft --help` (also `-h` and `help`) prints the
+  usage on stdout and exits 0; with no arguments it prints the usage on stderr and exits 2; with an
+  unknown command, a `validate` without a known case, a `mesh` without a known subcommand or a
+  command without its file, it says what is wrong (`error: unknown command "x"`) followed by the
+  usage, on stderr, and exits 2. The usage now says what the tool is, which commands
+  take `--gpu`, `--cumulant` and `--double` and what each device rule is (`--gpu` forces the GPU; `run`
+  and `study` take the GPU from the case's `[solver]` when the build has it), that `run` and `study` run
+  lattice Boltzmann cases only, and the exit codes (0 done, 1 the work failed, 2 wrong usage; a
+  study exits 0 when at least one design point ran, and records the ones that failed in the status
+  column of `study.csv`).
+- **Alpha sub-stepping for free-surface runs (finite-volume solver).** The water surface can move in N bounded,
+  conservative sub-steps of one flow step (`Settings::alpha_substeps`, or automatically up to
+  `max_alpha_substeps` in the physics' adaptive time stepping): the flow Courant number then sets the
+  time step and the free-surface Courant limit applies per sub-step, with the mass flux of the
+  momentum equation taken as the mean over the sub-steps. Default 1 changes nothing. The `kcs`
+  example takes `--alpha-substeps N|auto` and `--max-courant`. After the idea of the implicit
+  multi-step VOF of STAR-CCM+ (Siemens blog, "VOF simulation speed-up with implicit multistep").
+- **Best-practice advice on the Courant number.** Before a transient finite-volume run the advisor
+  estimates the Courant number of a time step you fixed (fastest speed times time step over the
+  smallest cell of the planned mesh) and warns above 1 (above 0.5 at a free surface, where the
+  volume fraction's transport is explicit), and warns when you raised the largest Courant number of
+  adaptive time steps above what one or two inner iterations a step tolerate; fixes hand the time
+  step back to FluidCraft or lower the limit. After a run it says where the Courant number was
+  largest (position, share of cells above 1) and, for a run that failed with a high Courant number,
+  names it as the likely cause and offers to halve the time step and Courant limit. A free-surface
+  run also shows its Courant number at the surface (status bar, `run.status`
+  `interface_courant`).
+- **Faster runs on CPUs with performance and efficiency cores.** Automatic CPU threads now mean one thread per performance core, pinned to it (the solver is memory-bandwidth bound: KCS 1.65 M cells on a 24-core desktop processor 17.7 s/step against 23 s with all threads); other CPUs use all cores as before. `FLUIDCRAFT_ALL_CORES=1` or `RAYON_NUM_THREADS` switches it off; the KCS and wedge examples do the same, and the KCS reference case runs with `--mixed`.
+- **Reference cases to run yourself (Windows package).** `examples\reference-cases\` holds ten
+  published benchmarks, each in a folder with .bat files and a README (what it is, the reference
+  value, rough runtime): the KCS hull in a towing tank (Tokyo 2015 Case 2.1; the hull IGES is
+  downloaded by the user), the 3D TalTech wedge drop, the dam break, the 2D wedge drop test, the
+  flat plate, the backward-facing step, the lid-driven cavity, the DFG cylinder at Re 20 and
+  100, the heated cavity and the T3A transition plate. They run the `kcs` and `taltech_wedge`
+  examples and the finite-volume test programs, which print the comparison and end with "test
+  result: ok". The tests that read data files at run time (DFG mesh, TalTech drops) fall back
+  to the file of the same name in the working folder.
+- **Material properties that follow the temperature, and the transport of gas mixtures
+  (finite-volume solver).** A material's density, viscosity, conductivity and specific heat can
+  each take a method: constant, Sutherland's law, a power law, kinetic theory (Chapman–Enskog
+  viscosity, Eucken conductivity), a constant Prandtl number, NASA polynomials for c_p, a reference
+  correlation (air: Lemmon & Jacobsen 2004; water: Kell 1975, IAPWS 2008 and 2011; water vapour),
+  or #224's polynomial and table; each published method names its source and the temperatures it
+  holds for. The pressure-based solver takes μ(T) into the momentum equation and the wall shear,
+  λ(T) into the energy equation and the thermal wall laws, and c_p(T) with an enthalpy-conserving
+  correction, at every outer iteration, steady or transient; fields *Dynamic viscosity*, *Thermal
+  conductivity*, *Specific heat (local)* and *Prandtl number*. Gas mixtures get their viscosity by
+  Wilke's rule, their conductivity by Mathur, Tondon & Saxena and c_p from each gas, with
+  mixture-averaged diffusion from kinetic theory (or one Lewis or Schmidt number) and the enthalpy
+  that diffusion carries (`species.transport`); the one-step methane flame now runs at 0.15 to 0.19
+  m/s instead of 0.085 (measured about 0.37). The material library has 8 temperature-dependent
+  entries (air, water, water vapour, nitrogen, oxygen, carbon dioxide, methane, hydrogen). Studio's
+  material panel picks a method for each property and shows its source; set-up checks with fixes
+  and advisor rules `bp.properties.constant_over_range`, `bp.properties.law_range`,
+  `bp.species.single_lewis_hydrogen` and `bp.reactions.constant_transport`. Runs without methods
+  are unchanged bit for bit; the turbulence models still use the laminar viscosity at the reference
+  temperature. See [docs/models/material-properties.md](docs/models/material-properties.md).
+- **Liquid wall films: heat, evaporation and icing (finite-volume solver).** A liquid film can now
+  carry its own temperature, moved with the film and conducted in series to the wall (held
+  temperature, heat flux or adiabatic) and to the gas with the wall treatment's heat transfer
+  coefficient; droplets and edge feeds bring their heat, and the heat budget closes to round-off.
+  *Film evaporation* evaporates or condenses the film by the Chilton–Colburn analogy with its
+  latent heat; with water vapour (H2O) in a gas mixture a transient run is two-way (the gas gains
+  what the film loses), otherwise the air's humidity is set and a run note says so. *Film icing*
+  freezes the film by Messinger's (1953) balance per wall face with the ice's conduction into the
+  wall (Myers 2001): glaze at the freezing point with runback, rime below it, melting on a warm
+  wall, with kinetic heating, and sea spray whose brine lowers the freezing point and is partly
+  trapped in the ice (the salt kept). A steady run gives the ice after an icing time from the
+  settled rate. Fields *Film surface temperature*, *Film evaporation rate*, *Ice thickness*, *Ice
+  mass per area* and *Freezing fraction*, run notes with each wall's film heat and the heat budget,
+  commands `film.heat`, `film.evaporation` and `film.icing`, rows on the Studio *Liquid film* node,
+  set-up checks with fixes and advisor rules `bp.film.icing_no_water` and `bp.film.ice_thickness`.
+  Ice does not change the mesh yet. See [docs/models/film-icing.md](docs/models/film-icing.md).
+- **Eulerian multiphase: the two-fluid model (finite-volume solver).** A continuous fluid and a
+  dispersed phase (bubbles of a gas, drops of a material, or solid particles of a given density,
+  with a diameter), each with its own volume fraction and velocity and one shared pressure, for
+  bubble columns, gas plumes from subsea leaks, aeration, slurries and settling beds (STAR-CCM+
+  "Eulerian Multiphase", Fluent "Eulerian"). The transient solver moves the volume fractions
+  conservatively (each phase's volume kept to round-off, 0 ≤ α ≤ 1 without clipping), couples drag
+  and virtual mass by partial elimination and solves an α-weighted pressure equation. Interphase
+  forces are picked from the phase kinds and say why, or set by hand: drag (Schiller–Naumann,
+  Ishii–Zuber, Tomiyama, Wen–Yu, Gidaspow), lift (Tomiyama 2002, with its sign change for large
+  bubbles), virtual mass, turbulent dispersion (Burns, Lopez de Bertodano), wall lubrication
+  (Antal) and bubble-induced turbulence (Sato); the continuous phase uses k-ε or k-ω SST. Inlets
+  set each phase's fraction and velocity, and a *degassing* top lets the gas out of a bubble
+  column. Fields *Volume fraction*, *Velocity* of each phase, *Slip velocity*, *Interphase drag
+  force*; run notes with gas hold-up and each phase's mass balance; commands `eulerian.set`,
+  `eulerian.phase`, `eulerian.interaction` and `boundary.eulerian`; a Studio *Eulerian multiphase*
+  node; set-up checks with fixes and advisor rules `bp.eulerian.*`. One dispersed phase of one
+  size, constant densities, no heat yet. See
+  [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
+- **A surface dragged onto a boundary is refused while it is in a boundary of another region**: the no-drop hint names the region and boundary. The tree's keys (arrows, Home, End, Enter, F2, Delete, Ctrl+C, Ctrl+V, Ctrl+D) are in the keymap with their places and now have a test.
+- **Right-click a number > Given as: Number, Expression or Table (time).** A velocity inlet's speed and a temperature wall's temperature of the finite-volume solver can follow a table of the case (Tools > Tables) with a time column and a value column, linear between rows and held at the ends; a run in time takes the value of the time each step ends at, a steady run the value at time 0 (the case check says so). The number's place shows the table and its two columns, with Number to stop following it. A number that cannot follow a table shows the entry greyed with the reason. `boundary.table {region, name, quantity, table}`, and `boundary.set` / `boundary.thermal` take `{"table": {...}}` in place of the number; an expression and a table replace one another.
+- **Profiles from tables**: a velocity inlet's velocity (`boundary.profile` with a `table`), a wall's temperature (`boundary.temperature_profile`) and an inlet's turbulence (`boundary.turbulence_profile`: the intensity, or k and omega or epsilon) can come from the X, Y, Z and value columns of a file table or an extracted table (an outlet's velocities mapped onto an inlet), with the profile's Nearest or Inverse-distance method; a missing column or a table without rows is refused with the reason.
+- **The user guide's table of what each node can do** is made from the menus, and a test fails when it differs.
+- **Setup objects duplicate right after the original and can move, like the case's own.** `setup.duplicate {kind, name, region?}` puts the copy next to the original, named "<name> copy"; `setup.move {kind, name, region?, by}` moves a material, physics, region, boundary, zone, body or any other setup object in its list. The tree's Duplicate (Ctrl+D) uses them, and a setup **part** and a **region** can be duplicated now (a copied boundary or region starts with no surfaces); Move earlier and Move later are in the menu of every setup node.
+- **File > Import settings from a case…** brings physics, materials, boundaries, mesh settings, the solver, stopping criteria, reports, plots, scenes and derived parts from another case file into the open one, matched by name, with check boxes for the folders and a preview ("Inlet -> Inlet", "Hull -> no match, skipped"). One undo step. `case.import_settings {path, include, match}` and `case.import_settings_preview`.
+- **Paste values (Ctrl+Shift+V, right-click > Paste values)** puts the settings of a copied object onto the selected object or objects of the same kind and leaves names, surfaces, parts and links alone, as one undo step. It is greyed with the reason when the copy is of another kind. `clipboard.paste_values {clip, onto: [paths]}`.
+- **A field function has a Name row in its properties panel**, and its expression and unit are changed through `object.patch`, like any other object.
+- **`object.patch {kind, name, path, value}`** changes one setting of a mesh, stopping criterion, report, plot, scene, field function, derived part or table by its JSON pointer in what `object.get` gives (`changes` for several settings as one step). It is checked as `object.set` checks the whole object, takes a unit ("2 min") or an expression of parameters ("${U_inf} * 2", which the number then follows) where a number's unit is known, and refuses a wrong pointer with the reason. Stopping criteria, reports, plots, scenes, derived parts, field functions and tables can be changed while a run goes; a mesh waits until it stops.
+- **Right-click a physics > Models…** opens one window with every model group (phases, time, turbulence, wall treatment, gravity, density): the chosen model, the other choices greyed with their reason and automatic ones marked auto. Time, turbulence, wall treatment and gravity are picked there (`physics.set`); phases and density are changed in the physics' properties. Agents: `physics.choices`.
+- **Freeze equations**: untick Solve on the solver's Flow, Turbulence or Energy to leave that equation unsolved while the others go on, e.g. converge the heat on a frozen flow (velocity and pressure stay bit for bit as they were). `value.set` on `solvers/solver`, field `frozen`; at least one equation stays solved. A case with nothing frozen runs exactly as before.
+- **Job queue rows do more**: Tools > Jobs has Show log (the job's output in a window, kept as the job runs), Run again (the same case and settings as a new job), Earlier and Later for queued jobs and a Threads column. Agents: `job.log {id, lines}`, `job.move {id, position}`, `job.rerun {id}`; `job.list` gives each queued job's `position`.
+- **The HTML report has a Run section**: the mesh (cells and its check), the numerics with each value marked yours or automatic, iterations or time steps, total and per-iteration wall time, peak memory ("not measured" when the case has no system report for it), what ended the run (stopping criterion, stopped by hand or diverged) and how many orders of magnitude each residual fell. English and Norwegian.
+- **Record and play macros from Tools > Macro.** Start recording, Pause/Resume and Stop and save… write the commands you did (a `.fcj` file, one command per line with a `#` comment saying what each did, the paused stretches left out); Play… and Recent macros (ten) run one a few lines per frame, with "Playing line 12 of 40" and Cancel in the status bar, a red Recording chip with Stop while recording, a Macro filter in the Output window that lists recorded lines as they are added, and a failing line that stops the play with its line and reason and Continue or Stop. Agents: `journal.save` takes `since`, `paused` and `comments`, `journal.get` gives `last_seq`.
+- Plots can be left out of the HTML report like scenes: the Create HTML report window lists them with check boxes (a plot's `in_report`, on by default, kept with the case only when off). The report also draws the case's histogram plots now, and a reopened case reports its plots and residuals from its newest stored run.
+- **Histogram plot** (Plots > New plot > Histogram, or `plot.add {type: "histogram", field, parts, bins, min, max, weighting, cumulative, run, step}`): how a field's values spread, sorted into bins and drawn as steps. Taken on regions and box, sphere, cylinder or threshold derived parts it sorts their cells (weighted by count or volume), on boundaries, mesh surfaces and derived surfaces their faces (count, area or mass flow); it reads the flow as it is or a saved step of a run, and `plot.data` gives the bins (edges, weights, what fell outside the range). Cumulative adds the bins up. Old case files open as they were.
+- **Plots of reports take a sampling, a running mean and a line for each surface.** *Sample every* N samples or so many seconds and *Start at* a step or time (`sampling` of the plot, `object.set`); *Show running mean* draws each report's mean over a window as a dashed line in its colour (`show_mean`); *Show each surface* adds a line for each surface of a report with *Per surface*. A long run's curves keep about 2000 points, the lowest and highest of each stretch (Studio kept 8000). The Report values table lists the surfaces under their report with each share in %.
+- **The residual plot's panel ticks its equations** (`equations` of the plot, all when left out) and its label lists the ones drawn; the run keeps all of them.
+- **More built-in fields:** *Total pressure coefficient*, *Skin friction coefficient* (X, Y, Z and magnitude, in the cells next to the walls of finite-volume runs, from a new cell field *Wall shear stress*), *Distance from X axis*, *Y axis* and *Z axis*, and *Step number*; each with a plain description in the field lists.
+- **More kinds of report** (finite-volume solver; the lattice gives the total force and the system reports only, and says so). *Probe* takes any field, a built-in, a derived one or a field function, in any unit, at a point or on a point derived part (*Follows part*); more than 8 probes work (the old 8 slots stay for old cases), and *Probe set from file…* (New report > Point probe, or `report.probe_set {name, path, field?}`) makes one probe per row of an x, y, z file as one undo step. *Volume* reports (New report > Volume; volume average, mass average, volume or mass integral, minimum, maximum, volume, mass) over regions and box, sphere, cylinder or threshold derived parts, each cell counted once. Force and moment reports take a *Part of the force* (total, pressure or shear), and *Centre of pressure* (New report > Centre of pressure) gives where on a plane X, Y or Z the force acts. *Per surface* gives a value for each surface under the report ("Drag force: Hull/Deck"), which tables, plots and runs list beside the total. *System* reports (New report > System) record the cell count, the time of a step, the elapsed time, the memory and the million cell updates per second. Commands `report.add` (kinds `volume`, `centre_of_pressure`, `system`, `probe` with `field` and `at_part`; fields `part` and `per_surface`) and `report.probe_set`. Old case files open as they were.
+- **Part surfaces can be renamed, split and combined** (Geometry > Parts > a part > Surfaces; right-click a surface): *Rename* (F2), *Split by angle…* (89 degrees to start with, with a *Preview* that counts the pieces), *Split apart* (the pieces that touch no other) and *Combine with*. They are kept on the part and replayed when its file is imported again, and boundaries, bodies, reports, panels, noise sources and mesh surface controls on the surface follow. Commands `part.surface.rename`, `part.surface.split`, `part.surface.combine`, `part.surface.preview`. The case's one STL part becomes a part of its own on the first of them.
+- **Feature angle and feature curves of a part** (automatic 30 degrees, with the usual Reset): `part.feature_angle` sets it, `part.feature_curves` lists the sharp edges and open edges as lines. Pick a part in the tree and its feature curves are drawn in the Geometry view; pick a surface and it is drawn see-through. *Split by angle* can take the part's feature angle.
+- **Material library.** The Materials folder's right-click *Add from library…* opens a search
+  box over about twenty fluids (air at 0, 15, 20, 25 and 40 °C, water at 4, 20, 40 and 80 °C,
+  sea water, glycerol, engine oil, ethanol, CO₂, helium, hydrogen, nitrogen, R134a liquid), each
+  with the temperature its values hold at and its published source, plus the built-in materials
+  and your own. *Save to library* on a material keeps it in a file in your config folder
+  (`FLUIDCRAFT_MATERIAL_LIBRARY` overrides it) for every later case. Commands
+  `material.library.list {search}`, `.add {name, as}`, `.save {material}`, `.delete {name}`.
+- **Property methods.** Density, viscosity, thermal conductivity and specific heat of a material
+  can be a constant (as before), Sutherland's law (viscosity), a *Polynomial in T* or a *Table in
+  T*, picked in the material's panel when a physics has heat (`laws` of `material.set`). The
+  finite-volume solvers that read a temperature-dependent viscosity (compressible, ideal-gas
+  density) follow it. A polynomial or table with no coefficients or points, or a bad temperature
+  range, is refused. Old cases are unchanged.
+
+### Changed
+
+- **Two measured data sets are no longer shipped.** The station tables of the ERCOFTAC T3
+  plates (licensed for non-commercial use) and of KCS in head waves (Tokyo 2015 Case 2.10, no
+  stated terms) are replaced by a few cited values; the case READMEs say where to get the data.
+- **The repository is `github.com/Assistance-Systems/fluidcraft`.** It moved from a personal
+  account; GitHub redirects the old address. The macOS bundle id is `io.fluidcraft.studio`.
+- **Free-surface results from before this version are not comparable when the physics had a
+  turbulence model.** Any free-surface run built from a case with k-ω SST (the lifeboat template,
+  a hull in a sea) ran laminar before; it now has the eddy viscosity, so drag, forces, the wake
+  and the free surface differ. Laminar physics gives the same numbers as before, and so do the
+  wedge drop, TalTech wedge and dam break cases, which build the solver directly and stay
+  laminar. A restart file written before this version has no turbulence fields: a run resumed
+  from one starts the model from its start values, which is a one-off jump.
+- **The free-surface solver runs laminar flow or k-ω SST only.** Every other turbulence model on
+  a physics with a free surface is an error. LES is new among them: it had no rule and was built
+  laminar, so a free-surface or cavitation case that starts from the wind tunnel template (which
+  is LES) now fails its check until its physics is laminar or k-ω SST. The rule
+  `physics.free_surface_turbulence` (fix: *Use k-ω SST*) covers LES, Spalart–Allmaras, the
+  standard, RNG and realizable k-ε, Wilcox k-ω, the elliptic-blending k-ε, the γ and γ-Reθ
+  transition models and inviscid flow, all of which were built laminar before. DES, SST-SAS,
+  the EARSM and the SSG/LRR Reynolds stress model already had rules of their own
+  (`physics.des_free_surface`, `physics.sas_free_surface`,
+  `physics.reynolds_stress_free_surface`), whose messages now read "laminar flow or k-ω SST". The
+  turbulence picker greys the other models out with the reason, and the finite-volume builder
+  refuses them too (it used to build them laminar). The physics' wall treatment is passed to the
+  run, wall functions included; the flat-plate tests cover all y+ and low y+, and wall functions
+  have a smoke test only, no reference. Curvature correction, QCR and the other k-ω SST options
+  of the single-phase solver are not part of this.
+- **An overset sea stays laminar for now.** The wall distance is not measured across the meshes
+  yet, so a free-surface run on an overset body mesh is laminar whatever the physics says; the
+  case check warns (rule `physics.free_surface_overset_turbulence`, fix: *Set laminar*) and the
+  run says so as a warning in its summary line.
+- **A value the command line cannot read is an error, not a panic or a silent change.** `--n abc` ends
+  with `error: bad value for --n: abc` and exit code 2 instead of a panic, and so does a count of 0
+  (`--cells 0`, `validate sphere --n 0`: a grid of no cells) and a `validate cylinder --n` that is not a
+  multiple of 10 (the channel's width must be a whole number of cells; the library panicked). Numbers
+  that are readable but make no sense for the case, such as a `--width` of 0, are still left to the
+  run. An option that needs a value and is the last argument, or is followed by another option, says so
+  (`error: --n needs a value`; `--save`, `--vtu`, `--foam`, `--out`, `--thickness`, `--size` and
+  `--max-error` too: they were passed over before, with the default, no output file or the next option
+  taken as the file name). `--refine` takes `off`, `auto` or 1 to 4 (it took anything), `mesh block
+  --shape` takes `hex`, `tet` or `poly` (anything was hex) and `validate cylinder --case` takes 1 or 2
+  (anything else was 2); the cell counts and `--size` of `mesh block` must be numbers (they became 10
+  and 1 when they were not), and `--size 2,2` no longer panics. `--init` and `--refine-follow` already
+  refused a wrong choice, now with the same wording as the rest. `--resume` may still stand alone, and so
+  may `--refine-follow`, now also before another option (it took that option as its value before).
+  Runs that fail stay at exit code 1, and `--gpu` on a validation with no usable GPU
+  says so and exits 1 (it was a panic). Only `validate` makes the `results` folder in the working
+  folder now; the other commands no longer do.
+- **The GPU gives way to the CPU in `run` and `study`.** When the case asks for the GPU (`[solver]`
+  `gpu`, on by default) and the GPU cannot be used (no adapter, a grid larger than the adapter's
+  buffers allow), the run says `warning: the GPU could not be used (the reason); running on the CPU`
+  and goes on on the CPU, as Studio does, instead of failing. A run with a simplified initialisation run
+  does both on the same device: when the GPU fails after the initialisation run, that run is made again
+  on the CPU. A case that cannot be set up on any device (a refinement that does not fit in the
+  tunnel) gives its own error at once, not a warning about the GPU and a second try. `--gpu` still
+  means the GPU or an error.
+- **`fluidcraft run` and `fluidcraft study` refuse a case with a finite-volume solver** at once, with the
+  solver named and the ways on: open the case in Studio, run it headless with the MCP server, or
+  switch the solver to lattice Boltzmann in Studio or with the MCP server's `solver.set` (both also
+  pick a lattice mesh; changing only the method in the case file leaves a mesh that does not suit
+  it). They used to run the lattice Boltzmann solver on it (or stop with
+  an error about its mesh).
+- **Faster free-surface step, identical results.** The local water level of cut cells (gravity flux of the level-surface term) no longer allocates a list per cell (the threads queued on the memory allocator) and is shared out over the cut cells only; the surface-layer mask of the non-orthogonal correction is made once per step. Every number is bit for bit the same.
+- **Free-surface runs: walls that turn with a rotating zone now turn.** Before, the free-surface
+  solver held them still; free-surface cases with turning walls now give different results. See
+  [docs/models/free-surface-rotation.md](docs/models/free-surface-rotation.md).
+- **No up, down, upstream or downstream in Studio text.** A region's domain takes `minus_x`, `plus_x`, `minus_y`, `plus_y`, `minus_z`, `plus_z` (the old `x_min`…, `upstream`, `downstream`, `sides`, `above`, `below` still work); mooring and solar rows use z, elevation and zenith. A test scans Studio's strings for such words.
+- **Every edit of a field in a properties panel is a command.** Drag a number or type in a field of a stopping criterion, report, plot, scene, mesh or derived part and, when you let go, it is made as one `object.patch` command: one journal line, one undo step with a readable label ("set passes of stopping criterion \"Flow-throughs\" to 3"), replayed by `script.run` and seen by an agent that watches. The edit still shows while you drag.
+- Fidelity is for the lattice Boltzmann solver only: the picker and the summary row are hidden for finite-volume runs, whose size is the mesh base size and the stopping criteria, and `case.level` says so.
+- A text annotation's position is given as **Width fraction** and **Height fraction** of the
+  picture (from its first pixel, as before: 0 to 1), with no "down" in the words.
+- The scene editor's light setting for the glint on surfaces turned to the light is called
+  *shine* (it was *glint*, explained as a highlight), so that *highlight* means only what is
+  selected. Case files keep it as `lighting.highlight`.
+- **Run in Studio goes on with the solution of the run that has ended** instead of starting a new
+  run; **Start over** (beside Stop) starts afresh. `run.start` still starts a new run.
+- **A number is dragged by its unit.** A number box is for typing; drag the unit beside it to
+  change the number with the mouse (Shift: finer). A number typed out of range is refused with
+  the range in words; it was cut to fit. A part's placement shows each number by X, Y and Z.
+- **A new part turns and scales about its centre**, not the origin of its file or shape:
+  `parts.add` with a turn turns it in place. `pivot: origin` in its placement does it the old
+  way; parts saved before keep the origin.
+- A value FluidCraft sets (grey *Auto*) or you set (blue *set by you*) can be kept or handed
+  back from its right-click menu, on the number and on the word beside it: *Keep this value*
+  makes FluidCraft's value yours (`value.set`), *Reset to automatic* hands yours back
+  (`value.reset`). On the setup panels' automatic values, an automated mesh's sizes, a region's
+  domain sides (one side set makes all six yours, Reset sizes them again), a coefficient's
+  reference area, length, speed and density, and the settings of stopping criteria FluidCraft
+  suggests (Stop when converged's tolerance, window and start, residual limits, inner
+  iterations: *Auto* while they are the suggestion, Reset puts it back). Hover the word for why
+  the value is what it is. `value.list` lists them all (nodes `regions/<name>`,
+  `reports/<name>`, `stopping/<name>`), and the tree's *Set by you* filter finds them.
+- **The lattice Boltzmann solver runs a wind tunnel's boundaries as they are set up.** It had
+  fixed faces (a velocity inlet, a pressure outlet and free-stream sides) whatever the boundaries
+  said. Now each of the six sides is what its boundary is: an inlet holds its velocity, an outlet
+  its pressure, a slip wall or a symmetry plane is a mirror, a wall is a no-slip wall. The
+  template's tunnel sides are slip walls, as the finite-volume solver already ran them, so lattice
+  runs of a wind tunnel now have mirror sides instead of free-stream ones: in a small tunnel
+  (blockage over 3 %) the drag comes out a little higher than before. Types the lattice solver
+  does not have (a calm sea, a wave inlet, a compressible free stream, an inlet or outlet on a
+  part) stop the run at the boundary, with a fix (rule `lbm.boundary_unsupported`).
+- **The tunnel's speed is its inlet's.** Set the speed on the inlet boundary and the tunnel's
+  speed (and the Reynolds number) follows; set it with `case.set` and the inlet follows, also an
+  inlet you changed otherwise (its direction stays yours).
+- **The wind tunnel's fluid is its physics' material.** Both solvers take its density and
+  viscosity from the material in the setup (Materials > Air); the lattice Boltzmann solver used
+  the tunnel's own `nu` and `rho`, so a material you changed only reached the finite-volume
+  solver. Change the material or pick another one (`material.set`, `physics.set`, Studio) and the
+  tunnel, the Reynolds number and the lattice follow. `case.set` `fluid` picks a library material
+  (`air`, `water`, `sea_water`) for the physics; its `nu` and `rho` change the material. **A new
+  case's air is the library's: 1.225 kg/m³ and 1.789e-5 Pa·s (ν = 1.46e-5 m²/s), instead of
+  1.2 kg/m³ and ν = 1.5e-5 m²/s**, so forces come out 2 % higher and the Reynolds number 2.7 %
+  higher; a new case's water is the library's 998.2 kg/m³ and 1.002e-3 Pa·s, and the template
+  also offers sea water. Cases saved before open with the fluid they ran with. The report's
+  settings and `case.get` name the material. Bindings of the tunnel's `rho` or `nu` still work
+  and move the material; new bindings go on the material. The command-line program defaults to
+  the library's air.
+- **A side of the region that no boundary takes is a no-slip wall**, in both solvers, as a part's
+  surface no boundary takes is; the case check says so (rule `boundary.side_open`, a warning)
+  with a fix: add the sides to the boundary of the region's other walls, or else make them slip
+  walls, as a wind tunnel's sides are. The finite-volume solver stopped there at run time.
+- **Changing a boundary's type keeps sensible values.** Changed back to a type it had, a
+  boundary gets the values it had then (an inlet its speed and direction, an outlet its
+  pressure). A new inlet starts at the speed and direction of another inlet of the region, else
+  the physics' initial velocity, else the tunnel's speed (it was 1 m/s along +X), and comes in
+  through the sides of the domain it covers (normal to them when the direction it takes would
+  not). The status bar says where the values came from. A wind profile goes when its inlet
+  becomes another type. Agents: `boundary.type {region, name, type}`, which returns the same
+  note in `changes`.
+- **A rename follows everywhere.** Renaming a part, a boundary or a region (F2 in the tree,
+  `setup.rename`, `parts.rename`) also renames it in the scenes that draw its surfaces, the
+  reports on them (a boundary by its name, as an imported mesh names its surfaces), the parameter
+  study's variables, the automated meshes' surface controls, the numbers bound to parameters and
+  the accepted deviations at it, and in the setup in what names a boundary (a fire's burner,
+  particles released from it, its own erosion settings) or a part's surfaces (far-field noise
+  sources, particle injectors). Each rename is one undo step. `setup.rename` renames a wind
+  tunnel's part too (it was refused); both commands go through the same rename.
+- **A region's domain has a free length for each side, named by its axis:** `x_min`, `x_max`,
+  `y_min`, `y_max`, `z_min` and `z_max`, in part lengths or metres (`unit`). They were
+  `upstream`, `downstream`, `sides` (both Y), `above` and `below`; case files and commands with
+  those still work. A part length is the largest size of the parts' box, the same for both
+  solvers. The region's panel has the six lengths (−X to +Z), the unit and *Ground at the part's
+  lowest point* (`z_min` = 0). **Both solvers take a domain you set**: the lattice Boltzmann
+  tunnel was always 2 frontal sizes towards −X, 5 towards +X and 1.5 to the other sides, and
+  stays so while the domain is automatic (`automatic`, as a new wind tunnel has it), when the
+  finite-volume mesh keeps its 2, 6 and 2 part lengths. A block mesh is the box of the domain
+  too, and a generated block or automated mesh is out of date once you change the domain. A case
+  saved with a domain of its own now runs it on the lattice Boltzmann solver as well.
+  The advisor's domain checks name the sides by axis, their fixes give the new lengths, and they
+  check a lattice tunnel you size.
+- **The wind tunnel's tree has the setup's Materials, Physics and Regions,** as every case has, with
+  the same menus and panels: the material, the physics' models (time, turbulence, gravity,
+  initial conditions) and the region with its domain and boundaries. The fixed *Wind tunnel*,
+  *Fluid*, *Flow model*, *Turbulence* and *Initial conditions* nodes are gone, and with them
+  their panels, which changed the case directly with one undo step per frame. The lattice
+  Boltzmann start (free stream, precursor, at rest) is in the physics' initial conditions, offered
+  only when the lattice Boltzmann solver runs; the collision model stays on the solver. A wind
+  tunnel with materials of your own, or another material for its physics, stays in this tree.
+- A wind tunnel with boundaries of your own stays in the wind tunnel's tree (it switched to the
+  general setup tree).
+- **FlowCraft is now FluidCraft.** Programs are `fluidcraft`, `fluidcraft-studio` and <!-- rename-keep -->
+  `fluidcraft-mcp`; crates are `fluidcraft-*`; case files are saved as `*.fluidcraft.toml` with the
+  version key `fluidcraft_case`. Case files from FlowCraft (`*.flowcraft.toml`, `flowcraft_case`) <!-- rename-keep -->
+  still open. Environment variables are now `FLUIDCRAFT_*` (for example `FLUIDCRAFT_BLENDER`).
+  Studio keeps its control files, jobs and autosaves under a `FluidCraft` folder, so autosaves
+  from FlowCraft are not offered for recovery. <!-- rename-keep -->
+- **The Windows package is in English.** `README.txt` and `WHATS_NEW.txt` replace `LES_MEG.txt`
+  and `NYTT.txt`, and the folders are `examples\`, `validation\`, `tests\` and `documentation\`
+  (were `eksempler\`, `validering\`, `tester\` and `dokumentasjon\`). The generated pages are
+  `user-guide.html` and `validation\report.html`; the website serves them under `/docs/`.
+- The README, VALIDATION.md and the website give every reference case a status (validated,
+  partial, not yet) and say where FluidCraft misses. The README says that FluidCraft is written
+  by AI coding agents directed by one engineer, and that its results are not for safety-critical
+  work. Studio, the glossary and the preflight no longer call the cumulant model accurate at high
+  Reynolds numbers: turbulent lattice Boltzmann is not validated yet.
+- **"Compressible gas" says that it is not active yet.** No solver reads this free-surface
+  setting: the air is incompressible whether it is on or off. A case that has it on now gets a
+  warning with a fix that switches it off (`physics.compressible_gas_inactive`; like every case
+  check, it cannot be accepted away), the glossary and the hover text say so, and the lifeboat
+  template no longer switches it on. Results do not change.
+- Studio's Flow model row calls the lattice Boltzmann method incompressible (it said "weakly
+  compressible"): its lattice runs at Mach 0.09 whatever the speed.
+- **The automated mesh makes no prism layers for inviscid flow** (the density-based solver), which
+  has no boundary layer: their thin cells only slowed the run down. Layers you ask for are still
+  made. The advice on a block mesh says that it smears the shock waves in inviscid flow.
+- **Finite-volume runs report and check the turbulence residuals.** Every turbulence equation
+  reports its residual under the model's variable name (`k` and `omega`, `k` and `epsilon`,
+  `nu_tilde` for Spalart–Allmaras, `intermittency` with the transition model): in the residual
+  plot, in `run.status` and in the steady convergence check. **Steady runs that stopped early
+  because the flow residuals alone were below the limit may now run longer**, until the
+  turbulence residuals are below it too. The residual monitor lists the equations the solver
+  solves (it said "continuity and momentum" whatever the solver).
+- **Steady runs count iterations and ignore time limits.** A physical-time or flow-through
+  criterion no longer applies to a steady finite-volume run: the tree shows it as "(not used)"
+  and the case check gives a tip (`stopping.not_applicable`). A steady run with no maximum steps
+  or wall-clock limit stops after 2000 iterations, a safety limit the case check now warns about
+  with a fix that adds maximum steps (`stopping.no_limit`); the run says so when it starts. A run
+  that stops at its residual limit gives that criterion's name as the reason ("Residual limit"
+  where it said "converged (residuals below 1e-05)").
+- **Plots of a steady run count iterations.** A new monitor plot of a steady finite-volume case
+  (Plot of one report, Plot of all reports, Empty monitor plot, Create monitor plot) plots against
+  the iteration; it took a "physical time" that was the iteration count. Studio, the plot pictures
+  and data of `plot.render` and `plot.export`, and the HTML report label the horizontal axis of a
+  steady run's monitor and residual plots *Iteration*, and a plot's panel says so instead of
+  offering physical time. Plots of runs in time are unchanged.
+- **The residual plot speaks the solver's language.** Before the first residuals it says when
+  they come (the lattice after about 32 steps, a finite-volume run from its first iteration or
+  time step: it said "about 32 steps" for every solver), its hover text explains a finite-volume
+  run's scaled residuals and what they tell in a steady run and in a run in time, and a steady
+  run's residual limits are drawn across it as dashed lines. A click on a name in its legend hides
+  or shows that curve.
+- **Studio's status bar tells how a finite-volume run goes, as STAR-CCM+ and Fluent do.** A
+  steady run shows *iteration 512 / 2000*, the wall-clock time per iteration and the memory its
+  process holds (it showed a step count, a simulated time that was the iteration count, and
+  MLUPS, a lattice Boltzmann speed); a run in time shows its time steps, the simulated time, the
+  largest Courant number of the latest time step (the mean on hover), its inner iterations, the
+  time per time step and the memory. Lattice Boltzmann runs keep their MLUPS. `run.status` gives
+  the same: `seconds_per_step`, `memory_bytes` (Linux and Windows) and `steps_are`
+  ("iterations" or "time steps"), and a steady run's `simulated_time_s` is now null. Glossary:
+  *Iteration*, *Time per iteration*; *Memory* says what the status bar shows.
+- **A finite-volume run in time picks its time step from its mesh.** Without a time step of
+  yours it took 1 ms whatever the mesh and the speed. It now takes Courant number 1 on the cell
+  smallest along the flow at the fastest inflow (an LES or DES keeps its own rule: Courant number
+  ½ or 1 on its smallest resolved cell, a sliding mesh turns its rotor 1° a step; with far-field
+  noise no longer than 20 time steps a period of its highest frequency), and keeps that value as
+  the physics' automatic time step with the cell size, the speed and the Courant number it came
+  from, so `value.explain` and the physics panel show what the run used (a case with neither an
+  inflow nor a starting velocity still takes 1 ms, and the run says so). **Runs in time without a
+  time step of yours take different steps than before, and their results change accordingly.**
+- **A finite-volume case on an imported mesh runs without a part.** Studio's Run button, Jobs >
+  Run this case in the background, `job.submit` and `study.start` need a part only when the
+  solver's mesh is made around one (a lattice, an automated or a block mesh); their hover text and
+  `case.check`'s `next_step` (and `run.preflight`'s new `missing`) say what is missing and why.
+- **One way to make a mesh.** Runs, `mesh.generate` and Studio's mesh scenes make a mesh the
+  same way, so a mesh scene shows the surface names the solver binds. `mesh.generate` makes any
+  polyhedral mesh (block and imported ones too, and a lifeboat's sea mesh), lists its surfaces,
+  faces and points, and takes an up-to-date generated mesh as it is instead of meshing again.
+- **The Mach 3 cylinder's validation mesh has no corner on the stagnation line.** Its outer
+  boundary (3 + 3.5 |sin θ|) bent every row of cells there, so the bow shock crossed the cells at
+  an angle where the stagnation streamline passes through it. On the smooth mesh the stagnation
+  pressure is within 0.6 % of the pitot value with every flux (was 1–5 % high) and the
+  temperature within 0.2 %; the stand-off stays 7.5 % beyond Billig's correlation. The solver did
+  not change.
+- **A cylinder refinement zone is refined as a cylinder**, not over the box around it, so a long
+  tilted cylinder no longer fills its bounding box with fine cells. A generated mesh with a
+  cylinder zone is out of date ("refinement zones changed") and is made again.
+- **Propeller disks, fans, actuator lines and rotating frames get finer cells in the automated
+  mesh** without a refinement zone added by hand: their physics zone's new **Refine the mesh
+  here** is Auto, which gives the zone's shape cells of an eighth of the base size (a quarter in a
+  rotating frame). They got the far-field cells before. A generated mesh of such a case is out of
+  date ("refinement from physics zones is new") and is made again; set the zone's Refine the mesh
+  here to Off for the mesh as it was. Porous media and nets get no refinement unless you give one.
+- **File > Export forces (CSV) is now Export reports (CSV)**, and writes what `export.forces`
+  writes: every report of the case besides the force along X, Y and Z, one row per sample. It went
+  around the command layer and wrote only the force and the drag coefficient. The columns of
+  `export.forces` and `report.history` are headed with their units, as in "Drag force [N]",
+  "time [s]" and "Fx [N]" (they were `time_s`, `Fx_N` and the bare report name).
+- **A plot of reports in different units gets a second axis.** A report whose unit differs from
+  the first report's (a coefficient beside a force) is drawn against a second vertical axis with
+  its own range and title, in Studio, in the HTML report and in plot pictures; it was drawn on the
+  force's scale, flat at the bottom. Axis titles come with their units ("Drag force [N]") and the
+  horizontal axis is "Physical time [s]", "Step" or, for a steady run, "Iteration" (the HTML
+  report said "time [s]" and "step").
+  A plot with one series has no legend in the HTML report.
+- **`case.open` lets go of the ended run of the case that was open**, as `case.new` does, so the
+  plots, report values and exports of the case it opens read that case's own runs, not the other
+  case's (a run that is still going is left going).
+
+### Added
+- **Algebraic multigrid for the pressure equation (finite-volume solver).** The pressure solves
+  of the finite-volume solvers (SIMPLEC, free surface) can precondition their conjugate gradients
+  with an aggregation multigrid cycle instead of the diagonal incomplete Cholesky. On a 1.64
+  million cell box of 4:1 flat cells with a 1000-fold jump in the coefficient the solve to 1e-12
+  takes 54 iterations instead of 2800; the iteration count stays about the same when the mesh is
+  refined, where DIC's grows with the number of cells along the box. The cycle is a fixed
+  symmetric operator (multicolour symmetric Gauss-Seidel, V, W or F cycles, Galerkin coarse
+  matrices by summation, a dense Cholesky solve on the coarsest level), the smoothing runs in
+  parallel and gives the same numbers on any number of threads, and the aggregation is kept from
+  step to step (only the coarse matrices are summed again). It works in single precision too (the
+  32-bit inner solves of mixed precision use a 32-bit copy). `Auto`, the default, takes AMG from
+  200 000 cells upwards and keeps DIC below; `solve::set_sym_solver` and `solve::set_amg_settings`
+  choose per thread, `kcs --solver auto|dic|amg` on the command line. The free-surface solver
+  counts the linear iterations of its pressure solves and whether one ran out of iterations; the
+  KCS example prints them per step and adds two columns at the end of `history.csv`.
+- **Pressure solver setting (finite-volume solver).** The case has a *Pressure solver*
+  (`linear_solver`: Automatic, DIC or AMG; STAR-CCM+ and Fluent: algebraic multigrid) and the
+  multigrid's cycle (V, W or F), pre- and post-sweeps and the cell count the automatic choice takes
+  AMG from (default 200 000). `value.explain` answers why: "AMG because the mesh has N cells, at
+  least 200000"; `value.set` / `value.reset` on `solvers/solver` take `linear_solver`, `amg_cycle`,
+  `amg_pre_sweeps`, `amg_post_sweeps` and `amg_min_cells`, the same path for Studio and the MCP
+  server, and a run applies them on its own thread. In Studio: *Pressure solver* in the Solver
+  panel, with the cycle and sweeps under *Pressure solver (advanced)*. Case files without them
+  read as automatic. The advisor rule `bp.mesh.pressure_solver` warns when DIC is forced on a mesh
+  of a million cells or more and notes AMG forced on a mesh below 50 000 cells. The glossary
+  explains AMG and DIC.
+- **γ-Re_θ transition and elliptic-blending k-ε (finite-volume solver).** Two more turbulence
+  models. *k-ω SST with γ-Re_θ transition* (Langtry & Menter 2009) adds the intermittency γ and the
+  transported onset Reynolds number to SST, with the 2009 correlations and separation-induced
+  transition; the inlet's onset Reynolds number follows its turbulence intensity, and it runs at
+  low or all y+ (wall functions are refused with the reason). *Elliptic-blending k-ε* (Billard &
+  Laurence 2012) solves k, ε, the reduced wall-normal stress φ and the blending factor α, always at
+  low y+. New fields *Intermittency*, *Transition onset Reynolds number*, *Effective
+  intermittency*, *Reduced wall-normal stress* and *Elliptic blending factor*; both models are in
+  Studio's turbulence list with STAR-CCM+ and Fluent names in the tooltips, and the advisor has
+  `bp.boundary.transition_inlet_decay`, `bp.physics.transition_moving_frame`,
+  `bp.physics.ebke_rough_wall` and `bp.boundary.ebke_free_stream`. On T3A the transition starts
+  within 1 % of the measured place; the elliptic-blending model meets the channel at Re_τ 395 and
+  590 but its skin friction climbs with the Reynolds number (19 % above SST on the TMR plate),
+  which the docs say. See
+  [docs/models/gamma-re-theta-transition.md](docs/models/gamma-re-theta-transition.md) and
+  [docs/models/elliptic-blending-k-epsilon.md](docs/models/elliptic-blending-k-epsilon.md).
+- **Rotating zones in free-surface runs (finite-volume VOF solver).** Frozen-rotor frames and
+  sliding meshes now run with a free surface. A frozen rotor solves the absolute velocity with the
+  mixture's density and moves the volume fraction, momentum, turbulence and heat with the relative
+  flux inside the zone, so every fluid is conserved through the zone's surface; its centrifugal
+  force is balanced with gravity as one potential and its Coriolis force is a face force, so still
+  water in a bladeless frame stays still. A sliding zone turns its cells each step and glues the
+  interface again, with the swept volumes as the mesh flux, so the volume fraction crosses the
+  interface conserved and bounded. Run notes give each zone's liquid share and each rotor's torque
+  and shaft power split into liquid and gas; a *Relative velocity* field is written; the run warns
+  when the surface reaches a frozen rotor or a sliding interface, when a sliding zone turns more
+  than 2° a step and when the Courant number at the interface passes 1. Studio says on the zone how
+  its treatment handles the surface, and the advisor has `bp.physics.frozen_rotor_free_surface`,
+  `bp.physics.sliding_free_surface` and `bp.time.sliding_courant`. A rotating zone is refused on a
+  mesh that moves with a free body (`zone.rotating_moving_mesh`). See
+  [docs/models/free-surface-rotation.md](docs/models/free-surface-rotation.md).
+- **Liquid wall films fed by spray (finite-volume solver).** Chosen no-slip walls can carry a thin
+  liquid film on its own surface mesh, made from the walls' faces and edges (folds and corners
+  included). Its thickness and mean velocity come from lubrication theory, driven by gravity along
+  the wall, the film's own hydrostatic pressure, the gas's pressure gradient and the gas's wall
+  shear; the update is conservative and never makes the film negative, so it spreads and dries out,
+  and its mass is accounted to round-off (what was there, what was fed and deposited, what is on
+  the walls, what left at open edges and what splashed away). Liquid can be fed in at an edge, and
+  spray feeds the film through a new particle wall condition *Film* (automatic on film walls), with
+  optional Bai & Gosman (1995) regimes that stick, rebound, spread or splash the droplets. Fields
+  *Film thickness*, *Film velocity*, *Film mass per area*, *Film deposition rate* and *Film
+  temperature*, run notes with each wall's film and the mass budget, checkpoints that keep the
+  film, commands `film.set` and `boundary.film`, a Studio *Liquid film* node and rows on walls,
+  set-up checks with fixes and advisor rules `bp.film.*`. The film does not act back on the gas
+  yet. See [docs/models/wall-film.md](docs/models/wall-film.md).
+- **The solver has children in the tree**: *Time stepping*, *Flow*, *Turbulence* and *Energy*, made from the
+  models the run uses (turbulence with a RANS model, energy with heat). Each holds its numerics, as a
+  panel and in `node.actions` (`solvers/solver/<time_stepping|flow|turbulence|energy>`); the values are
+  still set with `value.set` on `solvers/solver`.
+- **Courant number as a saved field and two reports** (*Maximum Courant number*, *Mean Courant
+  number*; `courant_max`, `courant_mean`) for every finite-volume run in time; a stopping criterion
+  may watch them, and the sample table and stored runs carry them.
+- **Pre-run checks** warn when the mesh is out of date (it will be made first, about N s; fix:
+  `mesh.make`) and when a fixed time step gives a Courant number above 5 (1 for LES and DES; fix:
+  *Adaptive (Courant)*), through `case.check`, `run.preflight` and Studio's start.
+- **A diverged finite-volume run offers a one-click fix** (a lower Momentum under-relaxation, a
+  halved time step, or the Rusanov flux for supersonic flow); `run.status` gives `error_fix`.
+- **CPU threads** as a solver value (automatic: all the cores; `value.set` field `threads`) and
+  `threads` on `job.submit`; **Run on** (`device`) is a value of the lattice solver too.
+- **Expert linear-solver values**: Pressure and Momentum tolerance and maximum iterations
+  (`value.set` on `solvers/solver`), in an Expert fold of the Solver panel.
+- `run.stop` takes `wait_s` (0 returns at once); Studio's Run, Step, Stop and Initialize buttons
+  go through the command layer.
+- Glossary entries for Run on, CPU threads, Generate mesh and Continue.
+- **Export the flow field of any saved state, and every saved step as a ParaView time series.**
+  File > Export flow field… writes the run in memory, the saved state opened, or any saved state of
+  any run (pick the run and the step; the latest by default), also when no run is in memory, as a
+  reopened case has none. *Every saved step* writes one file per step in a folder and a `.pvd`
+  file that ParaView plays as a time series. The Saved states list has *Export for ParaView…* on
+  every row. `export.vtk` takes `run`, `step` (a number, `"latest"` or `"all"`), and `file` and
+  `folder` as `results.open` takes them; with nothing named it writes the saved state opened, else
+  the run in memory, else the latest saved state.
+- **Derived fields, field functions and derived parts go to ParaView too.** The export window
+  has a check box per field: the solver's, derived fields (vorticity, Q-criterion, pressure
+  coefficient, …) and your field functions, computed before they are written. *Include derived
+  parts* writes each derived part as a `.vtp` file beside the flow field (sections, isosurfaces
+  and thresholds as surfaces, line probes as lines, point probes as points) with the same fields
+  at its points; *Include the scenes' streamlines* writes the streamlines of the field scenes as
+  lines; *Surfaces also as STL* writes an isosurface, for example, for CAD. `export.vtk` takes
+  `fields`, `parts` (a derived part, or `"Scene/Displayer"` for a scene's streamlines) and `stl`;
+  with a time series each step's parts are blocks of that moment in the `.pvd` file.
+- **Extracted tables: the values of several fields on a part, as CSV.** Right-click a boundary or
+  a derived part > *Extract values to table* makes a table (Tools > Tables) of the pressure and the
+  velocity's X, Y and Z there and opens it: a row per face centre, cell centre or vertex with its X,
+  Y and Z, and a column per field, headed with its unit. Its panel picks the parts, the fields
+  (derived fields and field functions too), where the values are and the solution (the one shown,
+  or a run's saved step); the tab has *Extract*, *Copy* (for a spreadsheet), *Export CSV…* and
+  *Export every saved step…* (one numbered file per step). New commands `table.extract` and
+  `table.export`; tables are added with `table.add` and changed with `object.set`, kept in the case
+  file as `[[tables]]`, follow renamed boundaries, derived parts and field functions, and can be
+  changed while a run goes. They sit in Tools > Tables beside the file tables of measurements
+  (*New extracted table* next to *Import CSV…*), and the case file keeps what one reads under
+  `extract`: `table.add` with `{"name": "Hull values", "extract": {"parts": ["Hull"], "fields":
+  [{"name": "Pressure"}]}}`. A file table opens as a tab of its rows too, with *Reload file*,
+  *Copy* and *Export CSV…*.
+- **Pictures while the case runs.** A field scene's panel has *Save a picture every* so many
+  steps or seconds of simulated time, with the size in pixels: the run saves a PNG of the scene,
+  drawn from the fields of that step with the scene's stored view, as
+  `runs/NNN/pictures/<scene>/<step>.png`, and lists the pictures in its manifest (`pictures`).
+  They are drawn beside the solver, which does not wait for them, and the setting may change while
+  the case runs. Agents set a field scene's `hardcopy` (`every`, `unit`, `width`, `height`) with
+  `object.set`. (STAR-CCM+: a scene's hardcopy update; Fluent: a solution animation.)
+- **The HTML report shows the field scenes.** Each field scene and velocity plane is drawn in the
+  report as `scene.render` draws it, 1600 × 900 pixels, from the run's saved fields at its latest
+  saved step or the one picked, for any solver; the velocity planes were pictures of a lattice
+  run still in memory only. *Create HTML report…* opens a window first that ticks the scenes the
+  report draws (a scene's `in_report`, kept with the case), the step, the title and the language.
+  `report.html` takes `step` and answers with the scenes it drew.
+- **Live annotations.** A text on a field scene takes `{time}`, `{step}`, `{run}`, `{case}`,
+  `{report:Name}` and `{report:Name:.3}` (a report's value in its display unit, with digits
+  after the colon) and shows them for the moment drawn, in Studio, in `scene.render` and in
+  saved pictures: the GPU and the CPU draw the same text. The scene editor's **Insert** menu puts
+  a placeholder in the text, and **Show time and step** is on for new field scenes. Old scenes
+  keep their texts as written.
+- **Picture size, text scale, transparent background and Copy picture.** *Save picture…* in a
+  field scene's view asks for the size (screen, 1920 x 1080, 3840 x 2160 or your own), a text
+  scale and a transparent background, and **Copy picture** puts the same picture on the
+  clipboard. The scene keeps the last choice (`FieldScene.picture`). `scene.render` takes
+  `text_scale` and `transparent`.
+- **Clip planes.** A field scene takes up to six clip planes (`FieldScene.clip`: point, normal,
+  on or off) that hide what lies on the side the normal points to, for surfaces, sections,
+  isosurfaces and lines alike, in Studio and in pictures. A displayer's **Clipped** check box
+  (on) lets one stay whole. The editor's *Add clip plane* offers X, Y and Z; the view's
+  **Clipping** toggle shows the scene whole for a moment (not saved).
+- **Named views.** *Views* above a field scene keeps how it is seen under a name for the whole
+  case (`Case.views`; `view.add`, `view.rename`, `view.delete`); picking one sets the scene's
+  view. **Copy view** and **Paste view** (right-click on the scene) move a view between scenes
+  and cases as text; **Link views** turns the open scenes together (this window only).
+  `scene.render` takes `view`: the name of a named view.
+- **Mirror.** A displayer's *Mirror* draws it reflected in a plane (`Displayer.mirror`), a
+  scene's **Mirror at symmetry boundaries** draws every displayer reflected in the planes of the
+  set-up's symmetry boundaries, so a half model shows whole, and *Mirror about Y = 0* is one
+  click.
+- **Colour bars.** A bar can lie along X or Y, be placed anywhere by fractions of the picture,
+  have its own label count and a number format (automatic, fixed digits, scientific). A
+  **Custom colour map** is read from a CSV file (a row per colour: value, red, green, blue) in
+  the colour scale's panel and kept in the case.
+- **Displayers are nodes of the tree.** A field scene lists its displayers under it
+  (`scenes/<scene>/displayers/<n>`), each with an eye that shows or hides it (one undo step,
+  `object.set` of the scene), the same right-click menu as every node, and its properties in the
+  scene's editor.
+- **Drag and drop in the tree.** Drop a report on a plot to show it there (on the Plots folder
+  for a new plot) or on the Stopping criteria for a *Stop when converged*; a table of
+  measurements on a plot to draw each of its columns against the first beside the reports; a
+  part, or one of a part's surfaces, on a boundary to put it there (taking it from the boundary that had it); an
+  object on another of its folder to put it in that one's place. Several selected nodes go
+  together. The row that takes the drop is framed with what it does beside the pointer; where it
+  cannot go, a no-drop pointer and the reason. Each drop is one undo step and one journal entry.
+  Files held over the window say whether they will be imported as a part or opened as a case.
+  `object.move` moves further than one place (`by` 3: three places later), the others closing up.
+- **Keyboard shortcuts in one table.** *Help > Keyboard shortcuts* lists every key of Studio,
+  where it works (anywhere, outside fields, on the selected node, in the tree, in a 3D view) and
+  what it does, from the same table the keys themselves and the menus' key texts come from, so a
+  menu never names another key than the one that works (⌘ on a Mac). **Ctrl+S** pressed while
+  typing in a field lets the field take what was typed first, then saves, so the file has it.
+  Keys now need just their own modifiers: Ctrl+Shift+N is not New case, and Shift+F2 not Rename.
+  Alt+Left and Alt+Right (Back and Forward through the selections) are in the table too.
+- **History.** *Edit > History…* lists the steps Undo and Redo go through, newest first, in plain
+  words with who made them (you, an agent or a script) and when; a click on one goes back, or
+  forward, to just after it in one move, and the last row, Start, goes back to before them all.
+  While a run goes, the steps it cannot take as it goes are greyed. The *Journal* tab lists every
+  command of the session, those that failed or changed nothing too, and saves the ones that worked
+  as a macro (*Save as macro…*) that *Play macro…* runs again, here or on another case. Agents:
+  `case.history`, and `case.undo {steps}` and `case.redo {steps}` go several steps at once.
+- **A folder as a table.** *Show as table* on a region's Boundaries, Reports, Stopping criteria or
+  Meshes (or a double-click on the folder) opens a tab with a row per object and a column per main
+  setting: a boundary's type, surfaces, speed, pressure and temperature; a report's kind, surfaces,
+  direction and latest value; a stopping criterion's switch, what it watches and its limit; a
+  mesh's kind, size, cells and whether the solver uses it. Numbers are typed there as in the
+  properties panel, each edit one undo step; a column pasted from a spreadsheet sets the rows from
+  the cell you clicked down, as one step. A click on a heading sorts by it, a double-click on a
+  name selects the object in the tree, and *Copy as CSV* puts the table on the clipboard. Agents:
+  `folder.table {path, csv}` gives the same table, with the setting each cell sets.
+- **Surface statistic reports (finite-volume solver).** Reports > New report > Surface statistic
+  takes the area average, mass flow average, integral, minimum, maximum, standard deviation or
+  uniformity index of any field, or the mass flow, volume flow or area, over boundaries and
+  derived parts you tick in its panel (a plane across a duct gives the flow through it). Mass flows
+  are positive out of the fluid, so an inlet's is negative. Finite-volume runs compute them at
+  every sample, from the solver's own values on the boundary faces; they plot, stop runs and
+  export like other reports, and a run keeps them in `reports.csv`, a column per report, read back
+  with the run. The lattice Boltzmann solver has no values on boundary faces: the case check and
+  the report's panel say these reports need the finite-volume solver. Display units now include
+  kg/s, kg/h, m³/s, m³/h, L/s and L/min. Pasted into another case, such a report keeps the
+  boundaries and derived parts that case has and the paste lists the others. `report.add` with
+  `{"type": "surface", "statistic": "mass_flow", "parts": ["Inlet"]}`.
+- **Pressure drop report.** Reports > New report > Pressure drop: the total (or static) pressure
+  averaged over the inlets minus that over the outlets, by mass flow (or by area); pick other
+  boundaries in its panel. `report.add` with `{"type": "pressure_drop"}`.
+- **Statistic reports and Average over.** Right-click a report > Create statistic (or Reports >
+  New report > Statistic) makes a report of its mean, standard deviation, minimum, maximum, RMS
+  or sum over a window of samples: all of them, the last N samples, the last T seconds, or from
+  a step or a time on, picked in its panel. At every sample it is the statistic of the window that
+  ends there, so it plots as a running mean (or maximum, …) beside the report, and stopping
+  criteria, parameter studies and the HTML report take it like any report. **Average over** in any
+  report's panel makes its own values such a running mean (Fluent: Average Over), and the Report
+  values table then gives its mean, minimum and maximum over that window instead of the last
+  quarter of the run. Renaming the report renames it in its statistics; a statistic of itself,
+  through others or not, is refused with the loop named. `report.add` with `{"type":
+  "statistic", "of": "Drag force", "statistic": "mean", "window": {"last_time": 2.0}}`, or
+  `"average_over": {"last_samples": 100}` on any report.
+- **Expression reports.** Reports > New report > Expression works a value out at every sample
+  from other reports and the parameters: `${Lift force} / ${Drag force}`, or `${Pressure drop} /
+  (0.5 * rho * U_inf^2)`, with numbers with units, functions, and the sample's `Time` and `Step`.
+  Its unit comes from what it uses (units are checked, so a force cannot be added to a pressure);
+  the panel's box completes report and parameter names with Tab and shows the value at the last
+  sample, or what is wrong in red with the name put right to click. It plots, stops runs and goes
+  into the HTML report and parameter studies like any report. Renaming a report or a parameter
+  renames it in the expression, a parameter an expression uses cannot be deleted, and a name the
+  case does not have, units that do not fit or a loop are refused with where and why. `report.add`
+  with `{"type": "expression", "expression": "${Drag force} / ${Lift force}"}`.
+- **XY plots.** Right-click a line probe > Plot along line, or Plots > New plot > XY plot: a plot of
+  fields on line probes, section planes and other derived surfaces, and boundaries, against the
+  distance along the line or X, Y or Z, such as the velocity profile across a wake or the pressure
+  along a section of a hull (STAR-CCM+: XY Plot; Fluent: Solution XY Plot). Its panel ticks the
+  parts, the fields (any component of a vector) and the horizontal axis; a series is drawn for
+  each field on each part. Points on a surface are its vertices, in order along the horizontal
+  axis, and a surface plotted against distance is plotted against X, which the plot says. It shows
+  the flow as it is (or, in a case opened again, the latest saved fields), or the saved steps of
+  the run ticked under Saved steps, a series each, to see a profile develop. It has the plot tab
+  of any plot: Save picture, Export data, Copy data, Data table, axes and series styles. Renaming
+  a derived part, boundary, region or field function renames it in the plot, the case check names
+  parts the case lacks,
+  and a pasted XY plot keeps the parts the case it goes into has. `plot.add` with `{"type": "xy",
+  "parts": ["Wake line"], "x": "distance", "fields": ["Velocity"]}`, and `plot.data` gives the
+  points of any plot, series by series with their units.
+- **Runs keep their residuals.** A run writes every iteration's (or time step's) residuals to
+  `residuals.csv` in its folder, as the solver scales them, over their largest of the first 5
+  and not normalised, so the residual plot of a stored run draws them again after the case is
+  opened again, in whichever normalisation the plot is set to, and so does the HTML report of a
+  stored run (it drew an empty residual plot before). Both solvers; `results.get` says whether a
+  run kept them (`residuals`). A run continued from a restart file (`run.resume`) divides by the
+  earlier run's first 5, so its normalised curves go on where they were instead of starting again
+  at about 1. A run from before 0.10 kept none, and its residual plot stays empty.
+- **A case opened again shows its latest run.** Its monitor plots, residual plot and Report values
+  (and the value in a report's panel) show the newest run in its output folder, read back from
+  the run's folder, until the case runs again, as STAR-CCM+ and Fluent show a saved simulation's
+  monitors; each plot says which run it is ("Run 3, finished 2 h ago"), and so does the Report
+  values tab. Reports are worked out from the stored samples with their definitions as they are
+  now. Saving a plot's picture or data reads the same run. A run that another program is still
+  writing to the folder is followed as it grows. Agents: `report.get`, `report.history`,
+  `report.export` and `export.forces` take `run` (a stored run of `results.list`) and otherwise
+  read the session's run or, in a case opened again, its newest stored run, and say which in
+  `from_run`; `report.compute`, `plot.data`, `plot.render` and `plot.export` read it too. Clearing
+  a run's solution (`run.clear`) starts the plots again rather than going back to a stored run.
+- **Preferred units for the whole workbench.** Tools > Units… shows lengths, speeds, areas,
+  masses, temperatures, forces, pressures and angles in the units you prefer, as a unit system
+  (SI; SI with mm, km/h, °C, kN; US with ft, kn, °F, lbf, psi) or one unit per kind, in every
+  number box, report value, plot axis, probe readout and the HTML report. Right-click a number >
+  *Show speeds in* changes one kind; *Use these units for this case* saves them in the case.
+  Stored values, the journal and agents stay SI. Agents: `units.get` and `units.set` (a
+  preference: no undo step).
+- **Two views side by side.** Right-click a tab for *Show side by side*, *Show stacked*, *Close
+  others* and *Close all*; **View > Layout** has Single, Two side by side, Two stacked and Four, and
+  **View > Reset layout** goes back to one view (also in the search as *Split view*). **Link
+  cameras** makes two scenes turn, pan and zoom together. The layout is view state kept per case.
+- **A case reopens as you left it**: its open tabs, the active tab, the selected node, the open
+  folders of the tree and its layout come back (objects that are gone are skipped). Kept on your
+  computer, not in the case file.
+- **Expand all / Collapse all** in the tree: on every folder's menu and in the View menu; the open
+  folders are remembered per case.
+- **Back and Forward through your selections** (the last 50): Alt+Left and Alt+Right, the mouse's
+  back and forward buttons, the < and > on the toolbar, and the View menu.
+- **Settings summary as plain text.** `report.summary` (read-only; `format` `md` or `json`, optional
+  `path`) lists every setting of the case with where it came from, the objects of the setup and the
+  automatic values, so it diffs well in git and pastes into an e-mail. Studio: File > Export
+  settings summary….
+- **The Output window can be filtered and copied.** Chips All / Problems / Agent / Macro, Clear
+  (the log itself is kept), Copy all, a time stamp on each line (time since Studio started), right-click >
+  Copy line, and a line of an agent's command that made or changed an object selects its node when clicked.
+- **Double-click and Enter do the node's default action on every node:** views open, an object takes
+  you to its first number field, and a node with nothing to type in opens its glossary entry.
+- **Recent cases can be pinned** (right-click on the start page or in File > Open recent): a pinned
+  case stays on top and does not drop off. Hover shows the full path and when the file was last saved.
+  Ctrl+K offers "Open recent: <name>".
+- **Description strip** under the properties (View > Description): the glossary text of the field
+  under the mouse or being typed in, with the STAR-CCM+ and Fluent names. The part panel's rows and
+  the X, Y and Z before a number explain themselves on hover, and the directions are written X, Y, Z.
+- **Icons in the tree.** A small monochrome icon for each kind of node, a different one for each boundary
+  type (inlet, outlet, wall, slip wall, symmetry, free stream, sea), a dot for "changed by you" and a ring
+  for "not up to date" (a mesh older than its settings; this replaces the warning sign the font lacked).
+- **Mouse style** FluidCraft / STAR-CCM+ / Fluent (Tools > Options…, kept between sessions): in the
+  last two the middle button zooms. Ctrl+left-drag rolls the 3D view in every style, **Save view** keeps
+  the view and **R** comes back to it (to the fitted view when none is saved).
+- **More settings.** An automated mesh's growth rate and prism layer numbers (target y+, first layer,
+  layer ratio, total thickness) sit behind a "More settings" row, open or closed as you left it; one
+  you have set yourself stays shown, and Ctrl+K still finds each of them and opens the row.
+- **Compare with a case.** File > Compare with a case… lists what differs between the open case and
+  another case file, setting by setting (what only one has, and every value that differs), and each row
+  has **Take this value**, which puts the other case's value into the open case: one undo step, in the
+  journal. Agents use `case.diff {path}` (read only, the engine of `version.diff`) and `case.take {path, change}`.
+- **Groups in folders.** Right-click a report, plot, scene, stopping criterion, derived part or boundary >
+  **Move to group** (or **New group…**) puts it in a sub-folder of its folder, **Ungroup** takes it out; a
+  group's own menu renames it or ungroups everything in it. A group only organises the tree: names, paths
+  and runs stay as they are, and old cases open as they were. Agents use `object.group` and `setup.group`.
+- **Play the solution history in the scenes and export it as an animation.** A bar over every
+  field scene steps back and forward through the states a run saved, plays and pauses them
+  (loop, speed) and goes back to Live; all field scenes follow, and the drawing's step and time
+  follow the state shown. **File > Export animation** draws a scene at the saved steps you pick
+  (from, to, every) as numbered PNG pictures and, when ffmpeg is on the PATH, an MP4; without
+  ffmpeg it writes the pictures and says so. `scene.show_state` and `scene.animate` do both for
+  agents.
+- **File tables: measurements from a CSV file, plotted against results.** *Tools > Tables >
+  Import CSV* (`table.import {path, name?}`) reads a comma, semicolon, tab or space separated file
+  whose first line names the columns, and takes a unit from a name such as `X [m]` or `Force (N)`.
+  A copy is kept in `tables/` next to the case file, so the case stays portable; old case files
+  open as before. *Reload file* (`table.reload`) reads it again, `table.get` gives the rows,
+  `table.set_unit` corrects a unit. A plot draws a column pair of a table beside its reports
+  (`monitor.table_series`; the table's right-click *Show in plot*, or *Measurements* in the plot's
+  panel), so towing-tank or wind-tunnel data shares the axes with the run.
+- **EnSight Gold export** (`export.ensight {path, run?, steps?, fields?}`, File > Export flow field (EnSight)): writes the .case file, a geometry file (a part per mesh zone) and a file per variable (scalar or vector per cell), with a time set when several saved states of a stored run are written.
+- **Reacting flow: global reactions in a gas mixture (finite-volume solver).** A physics' gas
+  mixture can burn through global reactions: library mechanisms `methane_1step`, `methane_2step`
+  (with CO), `propane_1step` (Westbrook & Dryer 1981) and `hydrogen_1step` (Marinov, Westbrook &
+  Pitz 1996), or reactions of your own written as equations and balanced from the formulas, with
+  Arrhenius rates, orders and reverse rates. Rates come from finite-rate chemistry, eddy
+  dissipation (Magnussen & Hjertager) or the slower of the two, picked from the turbulence model
+  until you choose. The heat of reaction comes from NASA 7-coefficient thermodynamic data (GRI-Mech
+  3.0, checked against NIST-JANAF) and goes into the energy equation with the mixture's own c_p(T,
+  Y); a steady run treats each cell as a stirred reactor with its transport, a transient run reacts
+  each cell after the step's transport and conserves elements and enthalpy exactly. Ignition zones
+  (box, ball or cylinder) light a burner, and a cut-off temperature and temperature limits keep a
+  run safe. Fields *Heat release rate*, *Reaction rate*, *Mixture fraction* and *Equivalence
+  ratio*, run notes with the heat released and the fuel burned, commands `reactions.preset`,
+  `reactions.set`, `reactions.rate`, `reactions.ignition` and `reactions.ignition_remove`, a Studio
+  *Reactions* node with its panel, set-up checks with fixes and advisor rules `bp.reactions.*`. A
+  one-step methane flame burns 2325 K against 2327 K, but its burning velocity is still too low (no
+  temperature-dependent transport yet). See [docs/models/combustion.md](docs/models/combustion.md).
+- Outlets as in STAR-CCM+ and Fluent: a pressure outlet has **Backflow** (normal, or prevent, which closes the faces where the flow would come in; `boundary.backflow`) and an optional **Target mass flow** (kg/s; its pressure is adjusted each iteration until the flow reaches it, and the run log reports the adjusted pressure and how many faces the flow comes back in through; `boundary.target_mass_flow`); the new boundary type **Flow-split outlet** (outflow, `boundary.type` outflow with a `split` fraction) takes its share of the inflow with zero-gradient velocity in the finite-volume solver (the density-based solver maps it to its outflow, the lattice Boltzmann solver reports it as not supported); the case check wants the splits of several outflows to add up to 1 and warns when an outflow is mixed with a pressure outlet; glossary entries Backflow, Target mass flow and Flow-split outlet
+- **Thermal walls: convection to surroundings and thin walls (finite-volume solver).** A wall's
+  *Heat* choice has *Convection to surroundings*, with a heat transfer coefficient and an
+  ambient temperature (heat flux = h (T ambient - T wall), the wall temperature that of the fluid
+  next to it, solved implicitly). *Thin wall* (thickness and conductivity) adds t/k in series with
+  a convection or temperature condition: 1/h_eff = 1/h + t/k. `boundary.thermal` takes
+  `{"type": "convection", "htc", "ambient"}`; the new `boundary.thin_wall` sets the layer. The
+  density-based and free-surface solvers refuse convection with a message. Old cases open unchanged.
+- **Reference pressure for every physics.** The physics panel has a *Reference values* group with
+  the reference pressure (automatic 101 325 Pa, with Reset) beside gravity: the absolute pressure
+  that every gauge pressure you enter or read is relative to. The ideal gas uses the same value
+  (a file that set it in the ideal gas keeps it); `physics.set` takes `reference_pressure` and
+  `value.set` / `value.reset` work on it. Glossary: *Reference values*, *Reference pressure*
+  (Fluent: Operating Pressure), *Gauge pressure*, *Absolute pressure*.
+- **Curvature and gap refinement in the automated mesh** (STAR-CCM+'s Surface Curvature and
+  Surface Proximity, Fluent's curvature and proximity size functions): points per circle and
+  cells per gap give small radii and thin gaps finer surface cells, estimated from the part's
+  triangles and kept above a new **minimum surface size**. Off by default, so existing meshes do
+  not change; set in the mesh's properties or with `value.set` (`curvature`, `proximity`,
+  `min_surface_size`).
+- **Export mesh for any mesh**: `mesh.export {mesh, path, format: vtu | openfoam}` writes an
+  automated, block, imported or kept mesh, and a mesh's right-click has *Export mesh* with a save
+  dialog (it was only there for a generated mesh).
+- **Local coordinate systems: cylindrical frames and directions in a frame.** A frame (Frames in
+  the setup tree) is Cartesian or cylindrical (`kind`; files without it stay Cartesian): *New
+  Cartesian frame* and *New cylindrical frame*. A velocity inlet's direction (`boundary.direction_frame`,
+  the *Direction in frame* row of its panel) and a wind tunnel part's placement (`placement.frame`
+  of `parts.add` / `parts.set`) can name a frame, "Lab" (the global axes) by default; the run uses
+  the resolved global directions, and a frame's rename follows. Field pickers list *Velocity: radial /
+  tangential / axial in <frame>* for a cylindrical frame and *Velocity: X / Y / Z in <frame>* for a
+  Cartesian one (every vector field); field functions get `r`, `theta` (about the global Z axis),
+  `radial(v, "Frame")`, `tangential`, `axial`, `in_frame(v, "Frame")`, `r_in("Frame")` and
+  `theta_in("Frame")`.
+- **What you select in the tree is highlighted in the geometry scene, in every case**, in the
+  pick colour: a boundary's surfaces of the parts and its sides of the domain, a part's surfaces,
+  a region's domain (its edges) with the surfaces of the parts in it, the surfaces a force report,
+  a body, a periodic pair, a mesh interface or a surface control is on, and a derived part's
+  shape. The derived parts with a shape of their own (plane sections cut to the domain, boxes,
+  spheres, cylinders, sample grids, lines and points) are drawn over the geometry scene as thin
+  outlines, the selected one filled. Nodes selected together (Ctrl+click in the tree) are
+  highlighted together. It was the wind tunnel's region and boundaries only, and a boundary on
+  one surface of a part lit the whole part.
+- **Pick in the geometry scene.** A click on a surface (without dragging) selects what it belongs
+  to in the tree, which opens and scrolls to it: a surface of a part selects the boundary that
+  takes it (the part when none does), a side of the domain its boundary, a derived part itself.
+  Hovering shows what the mouse is on (*Inlet (velocity inlet), −X*, *Hull/deck: wall*), and a
+  right-click opens that node's menu; Ctrl+click adds it to the nodes selected together (or takes
+  it away), as in the tree. Picking stays smooth on parts of millions of triangles: the
+  triangles are put in a bounding volume hierarchy once per part, on a thread of its own.
+- **Hover probe in field scenes.** Press *Probe* above a field scene (or hold Ctrl) and hover a
+  surface: the label beside the mouse reads the field it is coloured by there, as drawn, with the
+  point and what it lies on (*Pressure: −312.4 Pa at X 1.204, Y 0.000, Z 0.315 m (Hull/deck)*),
+  with or without a graphics card. A click pins the value as a marker that reads again as the run
+  goes; right-click it for *Create point probe report* or *Create point part* there.
+  `scene.pick {scene, x_px, y_px, width, height}` gives agents the same reading at a pixel of the
+  picture `scene.render` makes: the point, part, displayer, field, unit and value, and the words.
+- **What you select shows in the field scenes too.** A boundary, part, region, derived part or
+  report selected in the tree is tinted see-through in the pick colour over every open field
+  scene, so the field still shows under it, and outlined where it ends; with or without a
+  graphics card. Hovering a surface in a boundary's or a report's list of surfaces highlights
+  that surface in the 3D views. `scene.render` takes `highlight` (boundaries, parts, regions,
+  derived parts or surfaces by name) to draw the same in its picture.
+- **Show in scene.** Right-click any boundary, part or derived part > *Show in scene* > *New
+  scene*, or the name of a field scene to add a surfaces displayer of it there, coloured like the
+  scene's first displayer; the scene opens with the displayer chosen. In a derived part's menu
+  it replaces *Show in a new scene*. Agents: `scene.add_displayer {scene, parts, color_by?, name?}`.
+- **Broadband noise sources and solar loads (finite-volume solver).** From a converged steady RANS
+  run, *Broadband noise sources* estimate where the noise comes from: Proudman's acoustic power of
+  the turbulence per volume (with an optional compressibility correction) and a boundary-layer
+  (Curle-type) surface acoustic power on the walls, as W/m³, W/m² and dB, with the totals in
+  reports; the estimates rank noise regions and are not absolute levels, and the advisor says so.
+  *Solar load* puts the sun on the model: its position from a date, a clock time and a place (50
+  cities, or a latitude and longitude, or a direction you give), the ASHRAE clear sky or your own
+  direct and diffuse values, rays traced over the walls with the model's own shadows, glazing that
+  lets light through, and the share of sky and ground each wall sees; the absorbed heat goes into
+  the energy equation next to each wall, and a transient run moves the sun with its time. Fields
+  *Solar heat flux* and *Sunlit*, run notes with the sun's position and the absorbed power, and
+  `solar.position` answers where the sun is without a run. Commands `broadband_noise.set`,
+  `broadband_noise.estimate`, `broadband_noise.totals`, `solar.set`, `boundary.solar`,
+  `solar.position` and `solar.cities`; Studio nodes *Broadband noise sources* and *Solar load* with
+  their panels, and solar absorptivity and transmissivity on walls; set-up checks with fixes;
+  advisor rules `bp.broadband.*` and `bp.solar.*`. See
+  [docs/models/broadband-noise.md](docs/models/broadband-noise.md) and
+  [docs/models/solar-loads.md](docs/models/solar-loads.md).
+- **Reynolds stress models (finite-volume solver).** The explicit algebraic Reynolds stress model
+  *EARSM k-ω (anisotropic)* of Hellsten (2005) with the anisotropy of Wallin & Johansson (2000):
+  anisotropic Reynolds stresses at two-equation cost, so it gives the secondary flows in duct
+  corners and responds to curvature and rotation, with all three wall treatments. And the *Reynolds
+  stress (SSG/LRR-ω)* transport model of Eisfeld, Rumsey & Togiti (2016), marked experimental: six
+  stress equations and ω, SSG pressure–strain away from walls and LRR near them, realizability
+  limits, for meshes resolved to the wall (y⁺ ≈ 1). Both put their stress into the momentum
+  equation with an implicit part for stability; fields for the six Reynolds stresses and EARSM's
+  C_μ; runs with the earlier models are unchanged bit for bit. Chosen through `physics.set`
+  (`k_omega_earsm`, `ssg_lrr_rsm`) and the Studio turbulence list, with STAR-CCM+ and Fluent names
+  in the tooltips; set-up checks for free surfaces, wall functions, rotational periodic pairs and
+  rotating frames; advisor rules `bp.physics.rsm_wall_y_plus` and `bp.physics.earsm_corners`. See
+  [docs/models/reynolds-stress-models.md](docs/models/reynolds-stress-models.md).
+- **Particles that collide: the discrete element method (DEM).** The particle model has a DEM
+  option in which every particle is a sphere that collides with the others and with the walls: soft
+  spheres (Cundall & Strack) with Hertz normal force and damping from the restitution coefficient,
+  a Mindlin tangential spring capped by Coulomb friction, rolling friction and spin. Contact
+  materials (Young's modulus, Poisson's ratio, restitution, sliding and rolling friction; presets
+  for glass, steel, alumina, aluminium and a soft material) for all particles, one injector or one
+  wall. The walls are the mesh's own boundary faces; open boundaries let spheres out, symmetry
+  planes mirror them. A *Fill a box (packed bed)* injector places spheres without overlap and can
+  let them settle before the run. The DEM step is set from the smallest sphere's Rayleigh time and
+  sub-steps inside each flow step; coupling to the flow is one-way, two-way (drag with Di Felice's
+  voidage correction, buoyancy, pressure-gradient force and lift) or dry. Run notes with contacts,
+  coordination number, kinetic energy, the largest overlap and the force on each wall, a dem.csv
+  history and a *Particle volume fraction* field. The fluid's volume fraction does not enter the
+  flow equations yet. Commands `particles.set` (with `dem`), `injector.set`/`injector.add` (fill
+  boxes and materials) and `boundary.dem`; Studio rows on the particle panel, injectors and wall
+  boundaries; set-up checks with fixes; advisor rules `bp.dem.time_step`, `.substeps`, `.rolling`,
+  `.coupling`, `.voidage`, `.overlap`, `.wall_passes` and `.cell_size`. See
+  [docs/models/dem.md](docs/models/dem.md).
+- **Heat, evaporation and condensation in free-surface runs.** A two-fluid free-surface (VOF)
+  physics can switch heat on: a temperature equation with the fluids' own heat capacity and
+  conductivity (a laminate average in the cells the surface cuts), carried by the same face fluxes
+  as the volume fraction so energy is kept to round-off, wall temperature or heat flux (adiabatic
+  by default), inlet temperatures, and optional Boussinesq buoyancy inside each fluid. With the Lee
+  model a liquid evaporates into its own vapour and the vapour condenses: saturation temperature
+  (constant, Clausius–Clapeyron or a table), latent heat and coefficients that are set from the
+  mesh unless you set them; water and steam at 1 atm (IAPWS) are the automatic pair. Mass and
+  energy are kept to round-off, the run notes say how many kilograms evaporated and condensed, and
+  fields show the temperature, the wall heat flux and the mass transfer rate. Wall boiling is not
+  modelled, and the advisor says so when a wall is hot enough to boil. Command `evaporation.set`
+  (heat through `energy.set` and `boundary.thermal` as in single-phase runs); the *Heat* row and an
+  *Evaporation and condensation* tick with its settings on free-surface physics in Studio; set-up
+  checks with fixes; advisor rules `bp.lee.coefficient`, `bp.lee.wall_boiling` and
+  `bp.lee.time_step`. See
+  [docs/models/free-surface-heat-and-evaporation.md](docs/models/free-surface-heat-and-evaporation.md).
+- **3D models over the flow, for show.** A field scene can draw a detailed 3D model from a file
+  on top of the results: *Add… > 3D model from a file (display only)* in the scene editor, or a
+  displayer `{"type": "model", "path": …}` through the commands and the MCP server. The model
+  takes no part in the simulation, so it can be far more detailed than the geometry the solver
+  saw. Wavefront OBJ files keep their materials' colours (`Kd`, and `Ke` for a glow), STL files
+  take the displayer's colour; it can be scaled, turned and moved into place. Render in Blender
+  gives each material its own Blender material, so a glow (`Ke`) really shines. The Santa case
+  (`santa_case` example) now writes `santa_model.obj`: Santa, his sleigh and Rudolph with eyes,
+  harness and bells, reins, gold trim, beard, belt, presents and a glowing nose, drawn over the
+  Mach number, temperature and schlieren scenes and in a new *Shock waves in 3D* scene.
+- **Run goes on with the solution in memory, and Step runs a few steps**, as in STAR-CCM+. A run
+  that has ended (finished or stopped) keeps its solution in memory; Run continues it from its
+  latest iteration or time step until the stopping criteria are met, in the same result folder.
+  Maximum steps counts every step of the run, so raise it to run on (Run says which criterion is
+  met already). **Step** beside Run runs a set number of iterations or time steps whatever the
+  criteria say (the count box beside it, 1 unless you set more, kept with the case); on a case
+  without a solution it initialises it first. **Start over** clears the solution and runs from
+  the initial conditions. After a change to the setup, solver, mesh, part or flow the solution no
+  longer fits the case and Run and Step start a new run. New commands `run.more` (`steps`) and
+  `run.step` (`n`); the Step count is the solver value `step_size` (`value.set` on
+  `solvers/solver`); `run.status` gives `can_go_on` and `went_on_from_step`.
+- **Initialize** (before Run on the toolbar) sets the solution up from the initial conditions
+  without running it, as STAR-CCM+'s Initialize Solution, so the start can be looked at in the
+  scenes; Run and Step go on from it as the same run. New command `run.initialize`.
+- **Start from** under Initial conditions (finite-volume runs): *Potential flow* (automatic for
+  steady runs, as they started before) or *Uniform velocity* (automatic in time), an automatic
+  value of the physics with its rule (`value.set` on `physics/<name>`, field `start`).
+- **A Solution menu** beside the Mesh menu, as in STAR-CCM+: Initialize, Run (Ctrl+R), Step
+  (Ctrl+T, with its count), Stop, Start over, Clear solution… and Jobs…. The shortcuts work
+  outside text fields, and the menu and the toolbar's hover texts name them; when no run can
+  start they say why in the status bar. The command palette finds Initialize, Step, Start over
+  and Clear solution… too.
+- **Clear solution… asks first and can keep the flow**, as STAR-CCM+'s Clear Solution: *Fields*
+  clears the flow in memory with its history (the next run starts from the initial conditions),
+  *History* alone clears what the plots and monitors show while Run goes on with the flow. The
+  run's folder on disk stays. It was a button that cleared at once and only in the window; now
+  it is the command `run.clear` (`fields`, `history`), so agents can do it too.
+- **Numerics (optional) on the Solver** of finite-volume runs, as the under-relaxation factors on
+  STAR-CCM+'s solver nodes and Fluent's Solution Controls: Momentum, Pressure, Turbulence and
+  Energy under-relaxation, Mesh correction passes and Robust start iterations. Each shows the
+  solver's own value as *Auto* with its rule until you set it, which locks it (*Reset* hands it
+  back); a row the run does not use (turbulence without a RANS model, energy in time) is greyed
+  with the reason, and the pressure-velocity coupling (SIMPLEC steady, PIMPLE in time) is shown.
+  Cases that set none run with the same numbers as before; the case file keeps only what you set,
+  and the run's notes list it. They are solver values (`value.set` / `value.reset` on
+  `solvers/solver`, fields `momentum_relaxation`, `pressure_relaxation`, `turbulence_relaxation`,
+  `energy_relaxation`, `mesh_correction_passes`, `start_iterations`). A steady run that diverges
+  names the Momentum under-relaxation row and its value, and Studio opens it.
+- **Convection and time discretization in Numerics (optional)**, as STAR-CCM+'s Convection and
+  Temporal Discretization and Fluent's Spatial Discretization and Transient Formulation:
+  *Momentum convection* and *Turbulence convection* are *First order (robust)* (upwind) or
+  *Second order (accurate)*, *Time discretization* of a run in time *First order (Euler
+  implicit)* or *Second order (BDF2)*. Automatic is second order, as the solver has always run;
+  fields `momentum_convection`, `turbulence_convection` and `time_order` (`first`, `second`).
+- **Numerics changed while a case runs take effect from its next iteration** (a run in time:
+  its next time step), as in STAR-CCM+, and a run that waits with its solution takes them when
+  Run or Step goes on; the output window says from which iteration and what. They are ordinary
+  `value.set` / `value.reset` commands (undo takes them back the same way, also while the case
+  runs), whose answer says when the run takes them (`takes_effect`). Their numbers and the Step
+  count on the toolbar are typed in the number field the setup panels use (a value outside the
+  solver's range is refused in words; right-click keeps the automatic value as yours or hands it
+  back).
+- **More stopping criteria on a report**, as STAR-CCM+'s monitor criteria and Fluent's
+  convergence conditions: *Report below / above a value* (`report_limit`: Minimum and Maximum),
+  *Report standard deviation* over its last samples (`standard_deviation`, relative to the mean
+  or in the report's unit) and *Report relative change* from sample to sample (`relative_change`),
+  each checked from an iteration or time on. A report's right-click menu adds them on that
+  report (*More stopping criteria*, beside *Stop when converged*). While a case runs the tree
+  ticks (✓) every criterion it meets, and `run.status` lists them (`criteria_met`). The Stopping
+  criteria folder's menu has **Enable all** and **Disable all** (`stopping.enable_all`, one undo
+  step), greyed with the reason when every criterion is on or off already.
+- **Residual normalisation on the residual plot**, as STAR-CCM+'s Normalization of a residual
+  monitor and Fluent's Normalize: *Solver* (the default, as before: each residual as the solver
+  scales it), *First 5 iterations* (each equation divided by its largest value over the run's
+  first 5 iterations, so the curves start at about 1) or *Off* (not normalised: the lattice
+  Boltzmann solver's root-mean-square change per step; the finite-volume solver's residuals are
+  scaled as it measures them). A steady run's *Residual limit* reads the residuals as the case's
+  residual plot shows them, also when it changes while the run goes, and so do the iteration
+  table and `run.status`, so the numbers you see are the numbers that stop the run; existing
+  cases stop at the same iteration as before. New command `monitor.normalisation` (`name`,
+  `normalisation`: `solver`, `first_5`, `off`); the limit's panel says which plot it reads.
+- **An iteration table in the Output window**, as STAR-CCM+ and Fluent print one: while a
+  finite-volume run goes, a row of its residuals about once a second (iteration, or time step
+  and time), under a header naming the equations. Agents read the same output with the new
+  read-only command `run.log` (`since`: only the lines after an earlier answer's `next`), with
+  the run's notes and how it ended.
+- **More RANS and scale-resolving turbulence models (finite-volume solver).** Standard k-ε (Launder
+  & Spalding, two-layer all y+ or wall functions) and RNG k-ε (Yakhot et al. 1992, with the R term)
+  beside the realizable model; SST-SAS (Menter & Egorov 2010), a transient model that resolves
+  eddies where the flow breaks up by itself and stays SST elsewhere; the quadratic constitutive
+  relation QCR (Spalart 2000; QCR2000, QCR2013, QCR2013-V) for Spalart–Allmaras, SST and their DES
+  and SAS forms, which gives the secondary flows in the corners of ducts and at junctions; and
+  Kato–Launder production for k-ε near stagnation points. Runs with the earlier models are
+  unchanged bit for bit. Commands `qcr.set` and `kato_launder.set` (the models through
+  `physics.set`); Studio rows under the turbulence model, greyed out with the reason where a run
+  would not apply them; set-up checks; advisor rules `bp.physics.ke_stagnation`,
+  `bp.physics.qcr_corners` and `bp.sas.instability`. See
+  [docs/models/turbulence-models.md](docs/models/turbulence-models.md).
+- **Mooring lines on moving bodies.** A free body can hang on catenary lines (a quasi-static
+  elastic catenary with the part on the seabed and optional seabed friction), springs (with
+  damping, optionally pulling only, like a rope) and taut lines. Every coupling iteration each
+  line's force at its fairlead and its moment about the centre of gravity join the fluid loads, in
+  finite-volume and free-surface runs. Before a run the body panel shows each line's pretension,
+  the offset curve in surge, sway and heave, the stiffness and the periods of the body on its
+  lines; a run writes mooring.csv (tension, anchor tension, fairlead motion, length on the seabed,
+  slack and taut) and notes each line's largest tension against its minimum breaking load. A new
+  catenary defaults to the OC4 chain (NREL/TP-5000-60601), 12 % longer than the distance between
+  its ends. Commands `body.mooring_add`, `body.mooring_set`, `body.mooring_remove` and
+  `body.mooring_curve`; Studio rows and a *Mooring lines* node on the body; set-up checks with
+  fixes; advisor rules `bp.mooring.solver`, `.time_step`, `.mbl` (DNV-OS-E301 safety factors),
+  `.snap` and `.quasi_static`. See [docs/models/mooring.md](docs/models/mooring.md).
+- **Physics zones and surface tension in free-surface (VOF) runs.** Porous zones, nets, propeller
+  disks (also blade-element disks) and fans now act in free-surface runs: a porous zone or net
+  resists each fluid with its own density and viscosity, a propeller disk pushes only the liquid
+  (the part above the water gives no thrust) and a fan the fluid that fills it; fields *Zone
+  resistance*, *Propeller force* and *Fan force*, a report line per zone, and a warning when the
+  water level cuts a disk or fan. Rotating zones and actuator lines are refused there, with a
+  propeller disk as the fix. Surface tension (continuum surface force with balanced-force face
+  fluxes and a smoothed curvature) with a static contact angle per wall, an automatic coefficient
+  for water and sea water under air, the capillary time step in the automatic time step, and fields
+  *Interface curvature* and *Surface tension force*. Commands `surface_tension.set` and
+  `boundary.contact_angle` (coefficients with units such as 72.8 mN/m); Studio rows on the Phases
+  panel and the wall boundaries; set-up checks with fixes; advisor rules
+  `bp.free_surface.zone_crossing`, `bp.surface_tension.needed`, `.negligible`, `.cells` and
+  `.time_step`. See [docs/models/surface-tension.md](docs/models/surface-tension.md).
+- **Mixture (drift-flux) model of a dispersed phase (finite-volume solver).** One dispersed phase
+  of bubbles (a gas from the library), droplets (a material) or solid particles (a density) of one
+  diameter rides in the fluid with a slip velocity of its own: drag (Schiller–Naumann, Ishii–Zuber
+  for distorted bubbles, or a terminal velocity you give) against buoyancy, hindered settling with
+  an automatic Richardson–Zaki exponent, a packing limit, a mixture viscosity and turbulent
+  dispersion. The fraction starts uniform or in layers and boxes, comes in through inlets or
+  injections (in a zone or through a boundary, by mass or volume flow) and leaves at degassing
+  surfaces; the density follows α ρ_d + (1 − α) ρ_c. Fields *Dispersed volume fraction*, *Slip
+  velocity*, *Dispersed phase velocity*, *Mixture density* and *Mixture viscosity*; run notes
+  balance what came in, left, degassed and stayed. Commands `mixture.set`, `boundary.dispersed`,
+  `injection.set` and `injection.remove`; Studio rows on the Phases panel, a *Dispersed phase* node
+  and boundary rows; set-up checks with fixes (also refusing fires, and a warning at mixing
+  planes); advisor rules `bp.mixture.stokes_number`, `.fraction_range`, `.distorted_bubbles`,
+  `.degassing`, `.transient_plume`, `.gravity_off` and `.solver`. See
+  [docs/models/mixture.md](docs/models/mixture.md).
+- **Mixing planes between blade rows (finite-volume solver).** A mesh interface between a rotating
+  and a stationary row can be a *mixing plane* for steady runs of pumps, fans, compressors and
+  turbines: the upstream side is averaged in bands round the circumference (mass- or
+  area-weighted), each band's mass flow passes exactly (scaled by the pitch ratio), with the
+  velocity along the plane, the swirl, turbulence, temperature and scalars, and the downstream band
+  pressure goes back upstream. The bands follow the geometry (radial, axial or conical), their
+  count is automatic, and the run notes give the mass imbalance, the total pressures and the mixing
+  loss. Command `interface.mixing_plane` (null glues the interface again), Studio rows in the
+  interface panel and a *Mixing plane bands* scene, set-up checks with fixes, advisor rules
+  `bp.physics.mixing_plane_interaction`, `bp.mesh.mixing_plane_bands`,
+  `bp.mesh.mixing_plane_position` and `bp.run.mixing_plane_imbalance`. See
+  [docs/models/mixing-plane.md](docs/models/mixing-plane.md).
+- **A boundary's type picker greys out the types its region's physics cannot use,** with the
+  reason: a calm sea needs free-surface physics, a wave inlet waves, a free stream an ideal gas.
+  Agents get the same list from the new read-only command `boundary.choices` (`region`), as
+  `physics.choices` does for a physics.
+- **A velocity inlet's velocity is given as its speed and direction, its components, or normal to
+  the boundary** (`given`: `speed_and_direction`, the default, `components` or `normal`), as
+  *Velocity given as* on its panel. The direction has a button for each way along an axis (+X to
+  −Z), and the angle of attack (about Y) and the yaw angle (about Z) write it. Normal to the
+  boundary, the finite-volume solver lets the flow in along each face's own normal into the
+  domain (also round a curved surface), and the lattice Boltzmann tunnel along its face's. The
+  check reports an inlet that points out of the domain (`boundary.inlet_outward`) or has no
+  direction (`boundary.inlet_direction`), with a fix that lets the flow in normal to the
+  boundary. Case files without `given` read as before.
+- **Ventilation and indoor climate results (finite-volume solver).** A physics can work out the
+  local mean age of air (with the nominal time constant, air changes per hour, the local air change
+  index, the air change effectiveness of ASHRAE 129 and the air exchange efficiency), the
+  contaminant removal effectiveness of a gas, thermal comfort (PMV and PPD per ISO 7730, the
+  draught rate, the operative and mean radiant temperatures, the latter from the radiation model or
+  the walls) and humidity (relative humidity, dew point, humidity ratio, a *Dew point margin* on
+  the walls for condensation risk), over the whole region, a room's occupied zone or a box.
+  Commands `ventilation.set`, `comfort.set` and `occupied_zone.set`, read-only `comfort.presets`
+  and `comfort.evaluate`; a *Ventilation and comfort* node in Studio with activity and clothing
+  presets and ready-made scenes at seated head height; set-up checks with fixes; advisor rules
+  `bp.ventilation.buoyancy`, `bp.ventilation.occupied_zone`, `bp.ventilation.heated_walls`,
+  `bp.ventilation.age_developing`, `bp.ventilation.ignored_by_lbm` and `bp.comfort.validity`. See
+  [docs/models/ventilation-and-comfort.md](docs/models/ventilation-and-comfort.md).
+- **Erosion, droplet breakup and evaporation for Lagrangian particles.** Particles that hit a wall
+  can erode it (DNV-RP-O501 by default, Oka or Finnie, with Grant–Tabakoff rebound as an option),
+  with *Erosion rate* and *Wall thinning rate* (mm/year) on the walls and the mass loss, peak rate
+  and mean impact speed and angle per wall; material presets for steel, stainless steel 316,
+  titanium and two GRP types. Liquid droplets can break up (TAB or KH-RT, mass kept exactly) and
+  heat up and evaporate (Ranz–Marshall with the Abramzon–Sirignano film model, water by
+  Wagner–Pruss, other liquids by Antoine), giving their heat to the energy equation and their
+  vapour to a passive scalar. Cell fields *Sauter mean diameter* and *Evaporation rate*; tracks
+  coloured by droplet temperature or Weber number. Command `boundary.erosion`, rows in Studio's
+  particle and wall panels, set-up checks with fixes, advisor rules `bp.erosion.*`, `bp.droplets.*`
+  and `bp.evaporation.gas`. See [docs/models/particles.md](docs/models/particles.md).
+- **Fire as a source of heat and smoke (finite-volume solver).** A physics can hold fires without
+  combustion chemistry: a box, cylinder, sphere or a burner on a wall (flame height from
+  Heskestad's correlation), a heat release rate that is constant, a t-squared growth (slow, medium,
+  fast, ultra-fast per NFPA 92) or a table, a radiative fraction that goes into P-1 or DOM
+  radiation, and a fuel from 12 presets whose soot, CO and other products enter as one lumped gas
+  with an exact mass balance. Fields for scenes: *Visibility*, *Smoke density*, *Extinction
+  coefficient*, *Soot mass fraction*, CO, CO₂ and O₂, *Heat release rate per volume* and the
+  *Fractional effective dose*; run notes with the heat released, D* and D*/dx, the lowest
+  visibility and the smoke layer height (Janssens–Tran). Commands `fire.set` and `fire.remove`; a
+  *Fires* node in Studio with ready-made temperature and visibility scenes; set-up checks with
+  fixes; advisor rules `bp.fire.resolution`, `bp.fire.heat`, `bp.fire.gravity`,
+  `bp.fire.radiation`, `bp.fire.transient`, `bp.fire.opening_pressure` and
+  `bp.fire.ignored_by_lbm`. See [docs/models/fire.md](docs/models/fire.md).
+- **Wall roughness (finite-volume solver).** A no-slip wall can be rough: an equivalent sand-grain
+  height (Nikuradse's law with the Cebeci–Bradshaw or Colebrook transitional blend and a roughness
+  constant) or, for the ground under a wind, a roughness length z₀. The rough law of the wall, with
+  a virtual wall origin, works in k-ω SST, Spalart–Allmaras, Wilcox's k-ω and realizable k-ε, with
+  a *Roughness Reynolds number* (k_s+) wall field and an end-of-run note. Command
+  `boundary.roughness` (null for smooth); a Studio row in the boundary panel; advisor rules
+  `bp.physics.roughness_solver`, `bp.physics.roughness_low_y_plus`, `bp.mesh.roughness_first_cell`,
+  `bp.boundary.ground_roughness` and `bp.physics.hull_roughness` (the ITTC roughness allowance
+  counted twice). See [docs/models/wall-roughness.md](docs/models/wall-roughness.md).
+- **Curvature correction for SST and Spalart–Allmaras (finite-volume solver).** The RANS model's
+  production can follow the rotation and curvature of the streamlines (SA-RC, Shur et al. 2000;
+  SST-CC, Smirnov & Menter 2009, also with transition and DES), with the frame rotation of rotating
+  zones, a strength (C_scale) and a *Curvature correction factor* field; runs without it stay bit
+  for bit unchanged. Command `curvature_correction.set`; a tick box and strength in Studio's
+  turbulence section; set-up checks for the strength and for physics where it does nothing; advisor
+  rule `bp.physics.curvature_correction` (rotating zones, turning walls, disks with torque,
+  rotational periodic pairs). See
+  [docs/models/curvature-correction.md](docs/models/curvature-correction.md).
+- **Blade-element rotors and actuator lines (finite-volume solver).** A propeller disk can take its
+  thrust and torque from its blade sections (disk mode *Blade element*: chord, twist and polars
+  along the radius, Prandtl or Shen tip loss and hub loss, the flow's own induction), with J, K_T,
+  K_Q and η₀ for a propeller or λ, C_T and C_P for a turbine and a spanwise table after the run. An
+  *Actuator line* zone turns the blades as lines of forces every time step (transient runs; a
+  Gaussian spread of 2 cells by default, an automatic time step that moves the tips at most one
+  cell, the force field in scenes, loads per step and averaged over the last revolution). Presets
+  for the NREL 5-MW and NTNU Blind test 1 turbines (`zone.blade_preset`, the polars still to type
+  in); Studio blade tables; advisor rules `bp.blade.cells`, `bp.blade.polar_default`,
+  `bp.blade.polar_range`, `bp.line.cells`, `bp.line.time_step`, `bp.line.width` and
+  `bp.line.points`. See [docs/models/actuator-line.md](docs/models/actuator-line.md) and
+  [docs/models/propeller-disk.md](docs/models/propeller-disk.md).
+- **Solidification and melting (finite-volume solver).** A material can melt and solidify
+  (enthalpy–porosity: solidus, liquidus and latent heat, a Carman–Kozeny sink that holds the solid
+  still, natural convection in the melt), with *Liquid fraction* and *Solid fraction* fields, the
+  melted or frozen mass after the run and exact restarts. Command `material.phase_change`; Studio
+  rows in the material panel and melt-front scenes; set-up checks (energy on, transient, constant
+  density) with fixes; advisor rules for the time step, the mesh, the mushy-zone constant and
+  buoyancy (`bp.phase_change.*`). See
+  [docs/models/solidification-melting.md](docs/models/solidification-melting.md).
+- **Sliding meshes for rotor–stator runs (finite-volume solver).** A rotating zone can turn its
+  cells in time (rotor motion *Sliding mesh*: "Rigid body motion" in STAR-CCM+, "Mesh motion" in
+  Fluent): every time step the rotor's mesh turns and is joined to the stator again along the mesh
+  interfaces around it, so blade passing and rotor–stator interaction are resolved. The turning
+  walls move at Ω×r, the fluxes keep the space conservation law, and forces and torque are recorded
+  every step. The automatic time step turns the rotor 1° per step, the time statistics start after
+  5 revolutions, a run can start from a frozen-rotor solution (`run.resume`) and restarts go on bit
+  for bit. Set-up checks with fixes for steady physics, a missing interface, a second sliding zone,
+  frozen rotors, periodic pairs, overset meshes, radiation and FSI next to it; advisor rules
+  `bp.mesh.sliding_interface`, `bp.time.sliding_step` (0.5–2° per step, ITTC 2014),
+  `bp.run.sliding_revolutions` and `bp.physics.sliding_start`. See
+  [docs/models/rotating-frames.md](docs/models/rotating-frames.md).
+- **Gas mixtures and variable density (finite-volume solver).** A physics can carry several gases
+  that mix without reacting: a carrier gas (air by default) and others with transported mass
+  fractions, molecular diffusivities from Fuller's correlation (or your own) and turbulent
+  diffusion with Sc_t = 0.7; a gas library (air, N₂, O₂, CO₂, H₂, He, CH₄, NH₃, water vapour,
+  propane) and gases of your own. The density is constant, Boussinesq (temperature and composition
+  in the gravity term), an ideal-gas mixture at low Mach number (any density ratio: hydrogen
+  rising, CO₂ or propane slumping) or a polynomial of temperature. Inlets bring mass fractions and
+  can take a mass flow (a leak is an inlet at a mass flow of the gas); *release zones* put a gas in
+  at a mass flow inside the domain, as a puff or continuously. Fields: mass and mole fractions, ppm
+  and vol-%, density, mixture viscosity, and for flammable gases the fraction of the lower
+  flammability limit and the flammable cloud (its volume integral is the flammable cloud volume).
+  Commands `density.set`, `species.set`, `species.add`, `species.remove`, `release.set`,
+  `release.remove`, `boundary.species`, `boundary.mass_flow`; Studio *Gases and density* under the
+  physics; advisor rules for the Boussinesq limit (`bp.species.boussinesq_limit`), buoyancy and
+  gravity left off (`bp.species.buoyancy_off`, `bp.species.gravity_off`), heavy gas near the ground
+  (`bp.species.heavy_gas_ground`), the turbulent Schmidt number (`bp.species.schmidt`), release
+  zone resolution (`bp.species.release_resolution`), a puff in a steady run
+  (`bp.species.puff_steady`) and the lattice Boltzmann method ignoring gases
+  (`bp.species.ignored_by_lbm`). See
+  [docs/models/species-and-variable-density.md](docs/models/species-and-variable-density.md).
+- **Cavitation (VOF solver).** A liquid boils where its absolute pressure falls below its vapour
+  pressure and condenses where it recovers: the physics becomes the liquid and *Water vapour* on
+  the volume-of-fluid solver, with the Schnerr–Sauer, Zwart–Gerber–Belamri, Kunz or Merkle
+  mass-transfer model. The absolute pressure comes from a reference pressure at gauge zero (with
+  the hydrostatic part when gravity is on); the vapour pressure, reference speed and length are
+  automatic (built-in water at 20 °C and sea water at 15 °C, IAPWS and Nayar et al. 2016) and can
+  be set. Studio shows the cavitation number σ; runs give *Vapour fraction*, *Mass transfer rate*
+  and *Absolute pressure* fields and the vapour volume every step; restarts carry the model's
+  state. Command `cavitation.set`, a liquid's `vapour_pressure` on `material.set`; set-up checks
+  `cavitation.*` with fixes; advisor rules for the regime from σ (`bp.cavitation.regime`), the
+  reference pressure (`bp.cavitation.reference_pressure`), hydrostatics
+  (`bp.cavitation.hydrostatics`), the mesh (`bp.cavitation.mesh`), time scales
+  (`bp.cavitation.time_scales`) and the empirical models' constants
+  (`bp.cavitation.empirical_constants`). See
+  [docs/models/cavitation.md](docs/models/cavitation.md).
+- **More fluids on a free surface (VOF with three or more phases).** Immiscible fluids between the
+  liquid and the gas, each with its own volume fraction (oil on water under air, fresh water on sea
+  water, a three-fluid dam break), the fractions summing to one in every cell, each fluid's volume
+  kept. Each fluid starts in a layer between two heights or in a box. Command `multiphase.set`;
+  Studio *More fluids* under the physics with the fluids heaviest first; checks `multiphase.*`;
+  advisor rules for the cells across a layer (`bp.multiphase.interface_resolution`), the density
+  ratio (`bp.multiphase.density_ratio`) and the reduced gravity at an interface
+  (`bp.multiphase.reduced_gravity`). See
+  [docs/models/multiphase-vof.md](docs/models/multiphase-vof.md).
+- **Propeller disks and fans (finite-volume solver).** A *propeller disk* zone (the virtual disk /
+  body-force propeller of other codes) pushes and swirls the flow in a disk-shaped zone with a
+  given thrust and torque, or reads them every iteration from the propeller's open-water curve (KT,
+  KQ against J) at the advance speed it sees, with the load across the radius uniform or of optimum
+  type (Hough–Ordway), turning either way; a *fan* zone drives the flow through a duct with the
+  pressure rise of its fan curve at the volume flow it passes. Neither needs a mesh of the blades
+  or a moving mesh. The run shows the *Propeller force* and *Fan force* fields and reports each
+  disk's thrust, torque and advance speed, with a rotation rate also J, KT, KQ, efficiency and
+  power (and each fan's volume flow and pressure rise) at the end, with a warning when a disk is
+  too coarse or a fan runs beyond its curve. Studio: *New zone > Propeller disk* and *New zone >
+  Fan*, curve tables with a KP505 (KCS) preset; commands `zone.add` and `zone.set`; advisor rules
+  for cells across the disk (`bp.disk.cells`), the advance ratio against the curve
+  (`bp.disk.advance_ratio`) and a heavily loaded disk beyond momentum theory
+  (`bp.disk.momentum_theory`). See [docs/models/propeller-disk.md](docs/models/propeller-disk.md).
+- **Far-field noise: Ffowcs Williams–Hawkings and Curle (finite-volume solver).** A transient run
+  records the flow on *source surfaces* (the part's walls, or a permeable sphere, cylinder or box
+  round the part and its wake) and carries their sound to *receivers* (points, lines, arcs,
+  spheres) with the Ffowcs Williams–Hawkings equation (formulation 1A, walls may move) or Curle's
+  compact dipole, with the wind tunnel's stream as convection. Results: pressure signals with their
+  thickness and loading parts, narrow-band spectra, third octaves, dB(A) and the overall level,
+  with the frequency resolution and the limits of what the mesh and the time step resolve; for
+  steady RANS runs the Proudman and Curle surface acoustic power fields show where broadband noise
+  comes from. An automatic time step also resolves the highest frequency of interest. Commands
+  `acoustics.set`, `acoustics.source`, `acoustics.receiver`, `acoustics.around_part` (sources and a
+  directivity arc sized from the part), `acoustics.compute`, `acoustics.spectrum`,
+  `acoustics.signal`; *Far-field noise* in both Studio trees, with each microphone's levels,
+  spectrum and signal shown below its settings; advisor rules for the solver and a transient run
+  (`bp.acoustics.solver`, `bp.acoustics.transient`), the highest frequency
+  (`bp.acoustics.max_frequency`), time step and recording interval against it
+  (`bp.acoustics.time_step`, `bp.acoustics.sampling`), cells per wavelength at the sources
+  (`bp.acoustics.cells_per_wavelength`), record length for the spectrum
+  (`bp.acoustics.record_length`) and a compact body for Curle (`bp.acoustics.compactness`). See
+  [docs/models/acoustics.md](docs/models/acoustics.md).
+- **Lagrangian particles (finite-volume solver).** Droplets, dust, sand, glass beads or bubbles
+  carried by the computed flow: *Particles* in a physics switches the model on, *Injectors* (point,
+  cone-shaped spray or surface, with one size, a uniform spread of sizes or a Rosin–Rammler
+  distribution) release parcels, and each boundary rebounds, sticks or lets them escape. Drag
+  (Schiller–Naumann, Morsi–Alexander or Stokes), gravity and buoyancy, optional pressure gradient,
+  virtual mass and Saffman lift; turbulent dispersion by a discrete random walk; one-way or two-way
+  coupling (particle source in cell). Steady runs track the parcels through the converged flow,
+  transient runs move them with every time step. Results: *Particle tracks* in scenes coloured by
+  velocity, diameter or residence time, the fates per boundary with residence times, Stokes numbers
+  and settling speeds per injector, `particles.json` with each saved solution. Commands
+  `particles.set`, `injector.add`, `injector.set`, `boundary.particles`, `particles.track` (track
+  through a finished or saved solution) and `particles.fates`; advisor rules for the volume
+  fraction against the coupling (`bp.particles.volume_fraction`), the time step against the
+  particles' relaxation time (`bp.particles.time_step`), too few parcels
+  (`bp.particles.few_parcels`) and Stokes drag beyond creeping flow (`bp.particles.stokes_drag`).
+  See [docs/models/particles.md](docs/models/particles.md).
+- **Fluid–structure interaction (FSI) (finite-volume solver).** An *FSI coupling* carries a
+  structure on wall surfaces of the flow: a flag behind a cylinder, a fin, a panel, a cylinder on
+  springs. The fluid's pressure and friction load the structure, the structure deforms, and the
+  walls and the mesh around them follow by radial-basis-function mesh morphing with the space
+  conservation law kept. Structures: a linear Euler–Bernoulli beam (cantilever, clamped or pinned
+  ends), a modal model from a mode file, a rigid body on springs, or an external structural solver
+  over FluidCraft's FSI protocol (a process, or a TCP connection). Coupling explicit or implicit,
+  with constant, Aitken or IQN-ILS acceleration; steady or transient. The run writes `fsi.csv`
+  (coupling iterations, residual, monitor-point displacement, forces, smallest cell volume), plots
+  the coupling residual and shows a *Mesh displacement* field. Commands `fsi.add` and `fsi.set`;
+  the FSI folder in Studio's tree (and *Couple to a structure (FSI)* on a wind tunnel's part).
+  Advisor rules for explicit coupling of a light structure (`bp.fsi.added_mass_explicit`), time
+  steps per period of the structure (`bp.fsi.steps_per_period`), morphing that squeezed or folded
+  cells (`bp.fsi.morphing_limit`) and steps that ended before the coupling converged
+  (`bp.fsi.coupling_unconverged`). See [docs/models/fsi.md](docs/models/fsi.md).
+- **Conjugate heat transfer: solids that conduct heat (finite-volume solver).** The inside of a
+  closed part becomes a *Solid* that conducts heat, meshed for conduction on its own and coupled to
+  the flow's energy equation on every surface it shares with the fluid (made for you); a *Thin
+  wall* on wall surfaces conducts through a given thickness and stores heat in time. Each solid has
+  a material from a library of common solids (or your own values), a heat source (W/m³ or a total
+  in W), a starting temperature and, for its outer surfaces, a temperature, a heat flux, convection
+  to surroundings (h, T∞) or adiabatic. Runs steady or transient; the solids' temperatures are
+  fields for scenes and the run reports each solid's heat flow into the fluid and its mean
+  temperature. Commands `solid.add`, `solid.set`, `solid.material`, `solid.heat_source`,
+  `solid.boundary`; advisor rules for the Biot number (`bp.cht.biot`), wall functions at the
+  interface (`bp.cht.interface_wall_law`), the solids' time scales in transient runs
+  (`bp.cht.time_scales`) and material values out of range (`bp.cht.material_values`). See
+  [docs/models/conjugate-heat-transfer.md](docs/models/conjugate-heat-transfer.md).
+- **Rotating zones (frozen rotor) and turning walls (finite-volume solver).** A *Rotating* physics
+  zone turns at a given rpm about its axis (from the zone's cylinder or set): the flow inside is
+  solved in the rotor's frame (multiple reference frames, frozen rotor) with the absolute velocity,
+  so pumps, fans, mixers and stirred tanks run steady. Walls can turn with a rotating zone or about
+  an axis of their own (*Wall motion*), with the wall shear taken relative to the turning wall. The
+  run reports each rotor's torque, shaft power and moment coefficient, and a *Relative velocity*
+  field; command `boundary.motion` and a torque report (`report.add` of type moment). Run warnings
+  for a still wall inside a zone that is not round, a turning wall that is not round, and a blade
+  cut by the zone; advisor rules for the zone's shape and axis, rotor walls left still, frozen
+  rotor in transient runs and solvers that do not turn the parts. Sliding mesh is refused with a
+  fix back to frozen rotor for now. See
+  [docs/models/rotating-frames.md](docs/models/rotating-frames.md).
+- **Porous zones and nets (finite-volume solver).** Two new kinds of physics zone hold the flow
+  back without resolving what does it. A *porous medium* (packed bed, filter, heat-exchanger core,
+  perforated plate) has a viscous and an inertial resistance per principal direction (the
+  Darcy–Forchheimer law in Fluent's form; STAR-CCM+'s coefficients convert), given directly, from
+  Ergun's correlation for a bed of particles, or fitted to measured pressure drops. A *net or
+  screen* (aquaculture nets, screens thinner than any cell) takes its solidity, twine diameter and
+  mesh bar length, with Løland's screen model or a Reynolds-dependent one after Kristiansen &
+  Faltinsen (2012), across a channel or in open water. New field *Zone resistance*; the run reports
+  each zone's pressure drop and force; Studio zone panels with *Net cage (fish farm)* and *Net
+  panel* templates; advisor rules for the solver, cells across a zone, the pressure drop per cell,
+  the screen model's range, resistances in the wrong units and very resistive zones in steady runs.
+  See [docs/models/porous-and-nets.md](docs/models/porous-and-nets.md).
+- **Adaptive time steps (finite-volume runs in time).** A physics' *Time stepping* is Fixed or
+  *Adaptive (Courant)*: after each step the time step is scaled so that the largest and the mean
+  Courant number come to their targets (2 and 0.5), growing at most 1.2 times a step and
+  shrinking at once, within a smallest and largest time step you may set. Set it in the physics
+  panel or with `value.set` on `time_stepping` (`"adaptive"`, or some of its values such as
+  `{"target_max_courant": 1}`). A free surface steps adaptively by itself as before; adaptive
+  settings you choose give it its largest Courant number, largest time step and growth. `run.status`
+  gives the time step and the largest and mean Courant number of the latest step, and stops
+  giving MLUPS (a lattice speed) for finite-volume runs. Glossary: *Adaptive time step*.
+- **Periodic pairs and mesh interfaces (finite-volume solver).** Join two surfaces of a region so
+  that they carry no boundary condition: a *periodic pair* makes side B the shifted or turned copy
+  of side A (channels, pipes, one hill of a row, one blade passage), and a *mesh interface* joins
+  surfaces that touch but whose faces do not match (parts meshed apart, refined blocks). Joined
+  faces become ordinary internal faces, so every equation couples across them implicitly, steady or
+  transient, laminar, RANS, LES or DES. A translational pair can drive the flow with a bulk
+  velocity, a mass flow or a pressure drop per metre; the run reports the bulk velocity and the
+  pressure gradient it found. Across a rotational pair the velocity turns with the period. Commands
+  `periodic.add`, `periodic.set`, `interface.add` and `interface.set`; Studio nodes with side
+  pickers; advisor rules for a periodic flow nothing drives, a solver that does not join them and a
+  sector angle that does not go into 360°. Groundwork for sliding meshes (rotor–stator) is in the
+  solver for developers. See
+  [docs/models/periodic-and-interfaces.md](docs/models/periodic-and-interfaces.md).
+- **Thermal radiation (finite-volume solver).** Switch on *Radiation* in a physics' heat settings
+  and pick the model: P-1, discrete ordinates (S4, S6, S8; any polyhedral mesh) or
+  surface-to-surface (view factors by ray casting, for a clear gas). The medium has an absorption
+  and a scattering coefficient and a refractive index; walls are grey and diffuse with an
+  emissivity (black by default), and inlets and outlets a radiation temperature. Radiation heats or
+  cools the gas through the energy equation, adds to the wall heat flux, and insulated walls
+  balance conduction against radiation. New fields *Incident radiation*, *Radiative heat source*
+  and *Radiative heat flux*; commands `radiation.set` and `boundary.radiation`; advisor rules that
+  ask for radiation where it carries the heat (and off where it does not), and warn about P-1 in
+  thin gas, ray effects, false scattering and hot walls left black. Restarts are exact. See
+  [docs/models/radiation.md](docs/models/radiation.md).
+- **Large-eddy and detached-eddy simulation (finite-volume solver).** Pick *LES* or *DES
+  (hybrid RANS-LES)* as the physics' turbulence model. LES has the WALE (default), Smagorinsky
+  (with van Driest damping) and dynamic Smagorinsky subgrid models; DES comes as SST-DES, DDES
+  and IDDES, or Spalart–Allmaras DDES and IDDES. LES convects momentum with bounded central
+  differencing and DES with a hybrid central/upwind scheme; the automatic time step follows the
+  Courant number. Time statistics (mean, RMS, resolved Reynolds stresses and turbulent kinetic
+  energy) start by themselves after two flow-through times and carry on exactly after a restart,
+  and uniform inlets can add synthetic inflow turbulence (synthetic eddy method). New command
+  `scale_resolving.set`; advisor rules for the Courant number, wall resolution, the grey area and
+  the averaging time. Not validated yet: four reference cases are set up (VALIDATION.md); see
+  [docs/models/les-des.md](docs/models/les-des.md).
+- **Non-Newtonian fluids (finite-volume solver).** A material can take a viscosity law instead of
+  a constant viscosity: power law, Carreau, Carreau–Yasuda, Cross, Herschel–Bulkley, Bingham or
+  Casson (yield stresses regularised after Papanastasiou). The viscosity follows the shear rate
+  cell by cell and face by face, with automatic lowest and highest viscosities that say where
+  they come from; Studio's material panel picks the law and plots the viscosity against the
+  shear rate. The library gains blood (Carreau), a xanthan gum solution (Cross), drilling mud
+  (Herschel–Bulkley) and fresh concrete (Bingham), each with its source. New command
+  `material.non_newtonian`, scene fields *Viscosity* and *Shear rate*, and advisor rules for the
+  Reynolds number (Metzner–Reed), wall functions, the yield-stress regularisation and viscosity
+  held at its bounds. Newtonian runs are unchanged. See
+  [docs/models/non-newtonian.md](docs/models/non-newtonian.md).
+- **The rules a steady finite-volume run stops at are stopping criteria you can see**, as in
+  STAR-CCM+: switching a case to a steady finite-volume solver gives it **Residual limit** (every
+  residual below 1e-5, the rule the run used without showing it) and, when nothing limits the
+  run yet, **Maximum steps** (2000 iterations). Change them, add more or delete them like any
+  criterion; switching back to the lattice solver takes them away again unless you changed them.
+  A residual limit can watch some equations only (tick them in its panel, or give `equations`).
+  New stopping criterion > **Residuals below…** in Studio; over MCP `stopping.add` with
+  `{"criterion": {"type": "residual", "below": 1e-5}}`, and a criterion added without a name takes
+  its kind's. Case files from before keep running as they did: opening one adds these two
+  criteria where its runs used them, and the Output says so.
+- **The inner iterations of a finite-volume run in time are stopping criteria you can see**, as
+  in STAR-CCM+: a transient finite-volume case gets **Maximum inner iterations** (20) and **Inner
+  residuals below** (1e-5), the rules that ended each time step without showing them. A time step
+  is iterated until the residuals of momentum, pressure and the transported variables are below
+  the limit, or until it has taken the maximum; then the run goes on to the next time step. They
+  end time steps, never the run (so they have no Or/And). Change, switch off or delete them like
+  any criterion: without an inner residual limit every time step takes the maximum. New stopping
+  criterion > **Maximum inner iterations** or **Inner residuals below…** in Studio; over MCP
+  `stopping.add` with `{"criterion": {"type": "max_inner_iterations", "iterations": 10}}` or
+  `{"type": "inner_residuals", "below": 1e-4}`. `run.status` gives the inner iterations of the
+  latest time step, the maximum and how many time steps took it; the advisor warns when every
+  time step of a run ended at the maximum with its residuals above the limit
+  (`bp.convergence.inner_iterations`), with a fix that makes the time steps adapt to the Courant
+  number. Case files from before keep running as they did: opening one adds the two criteria.
+  Glossary: *Inner iteration*.
+- **A wind tunnel's boundaries are yours to set up, as in STAR-CCM+.** In Studio's tree,
+  right-click a boundary under Regions > Boundaries to change its **Type**, **Rename** it (F2),
+  **Split by surface** (one boundary per side or part surface, each with the same settings) or
+  **Combine with** another, **Duplicate** or **Delete** it; **New boundary** on the folder adds one.
+  Its panel sets its values (an inlet's speed and direction, an outlet's pressure, heat) and ticks
+  the surfaces it covers, and the 3D view shows the sides of the tunnel it covers. Agents have the
+  same: `boundary.split`, `boundary.merge`, `boundary.set`, `boundary.add`, `setup.rename`.
+- **Copy conditions** from one boundary to others (right-click a boundary > *Copy conditions
+  to…*, tick the boundaries in the dialog, or All): they get its type and values (inlet
+  turbulence, mass flow, heat, radiation, scalars, gases, wind profile, wave damping, wall
+  roughness, motion and contact angle, and the dispersed phase's condition too) and keep their
+  names and surfaces, in one undo step, as STAR-CCM+'s
+  copy and paste of boundary conditions and Fluent's *Copy…* do. A boundary changed back to its
+  own type later gets its own values again. Agents: `boundary.copy_conditions {region, from, to:
+  [names]}` (`boundary.copy`, its first name, still runs).
+- **Turn a part about its centre, and 90° buttons.** A part's placement turns and scales it
+  about its centre now, so it turns in place, or about the origin of its file or shape
+  (*Turn about* in its panel, which says the order: scaled, then turned about X, then Y, then
+  Z, then moved). *90° about X*, *Y* and *Z* turn it a quarter through that point after the
+  turns it has, as STAR-CCM+'s *Transform > Rotate* does. New parts take the centre; a part
+  saved before keeps turning about the origin, so cases run as they did. The case's one STL
+  part has the same placement, in either tree; placed, it becomes a part of its own. A
+  lifeboat's hull stays where its file puts it: its body's mass properties are in the file's
+  coordinates. Agents: `part.set {name, placement: {translate, rotate, scale, pivot: centre |
+  origin}}`; `parts.add` and `parts.set` take a placement's `pivot` too.
+- **Initial conditions: from the inlets, as expressions of x, y, z, with a pressure and a
+  turbulence, and per region.** The physics' *Initial conditions* offer *From the inlets* (the
+  first inlet's flow everywhere, a wind profile's speed at each height; at rest without an inlet,
+  which the case check says with a fix) and *Expressions of x, y, z* (each velocity component an
+  expression of the position with units, `10 m/s * z / 2 m`), besides a uniform velocity and
+  calm water; an *Initial pressure* (Pa) and an *Initial turbulence* (as the first inlet's, as
+  before, or an intensity and viscosity ratio of its own). A region's panel gives it a start of
+  its own in place of its physics'. Both finite-volume solvers start so. Agents: `physics.set`
+  `initial` `{type: from_inlets}` or `{type: field, velocity: [x, y, z]}`; `initial.set
+  {physics, initial, pressure, turbulence: {intensity, viscosity_ratio}, turbulence_from_inlet}`;
+  `region.initial {region, initial}` (null: its physics' start).
+- **Import several files at once, a unit each.** *Import part* opens a dialog with the STL, 3MF
+  and STEP files picked: each STL file starts in the unit guessed from its size (mm above 20 of
+  its units, else m), which you change per file, with the size it makes shown before you import.
+  Each file becomes a part, or each solid of an STL file one (*One part per solid*, named after
+  the solid); one STL file still takes the place of the case's part. Parts may be in µm and ft
+  too, and a setup-tree case made from the wind tunnel changes its STL part's unit in the part's
+  panel. Agents: `geometry.import {files: [{path, unit}], parts: per_file | per_solid}`, `unit`
+  `um` and `ft`; a discrete part's `solid` takes one solid of an STL file. Face names stored in a
+  STEP file are not kept yet: SolidCraft names the faces it reads.
+- **New region, and Assign to region.** Right-click Regions > *New region* adds a region with the
+  first region's physics and an automatic domain, whose six sides are one no-slip wall boundary,
+  *Domain sides*, to change or split. Right-click a part (or Geometry > Parts) > *Assign to
+  region…* picks parts and a region, an existing one or a new one, and whether they get one
+  boundary for each surface (named after the part and the surface) or one for all, as
+  STAR-CCM+'s *Assign Parts to Regions* does. The surfaces leave the boundaries they were in (one
+  left with none goes) and keep their conditions in the new boundaries, else they are no-slip
+  walls; one undo step. A region's panel lists its parts. The solvers run the first region only
+  so far: another region is checked and says so (rule `region.not_run`), and a part's surface
+  in boundaries of two regions is an error. Agents: `region.add {name, physics}`, `parts.assign
+  {parts, region, boundaries: per_surface | one}`.
+- **Parameters and expressions.** Tools > Parameters at the end of Studio's tree holds named
+  values with units (`U_inf = 36 km/h`, or `q = 0.5 * 1.2 kg/m^3 * U_inf^2` from others), with
+  their value, description and what uses them in the panel. A small ƒx beside a number makes it
+  follow an expression of the parameters (`${U_inf} * cos(alpha)`): the inlet speed and fluid,
+  boundary values, starting velocity, gravity, time step, materials, bodies and stopping criteria.
+  Units are checked through the arithmetic; misspelt names, loops and units that do not fit are
+  named with what to write instead, and a number whose expression stops working blocks the run
+  until it is put right. A new value is one undo step with every number that follows it; renaming
+  a parameter renames it in the expressions. Commands `parameter.add`, `parameter.set`,
+  `parameter.list`, `value.bind` and `value.unbind`; the case file keeps `[[parameters]]` and
+  `[[bindings]]` (STAR-CCM+: global parameters; Fluent: named expressions, input parameters).
+- **More units to type: power, imperial, pressure, viscosity and moles.** Numbers and parameters
+  take W, kW, MW, kJ, MJ, lbf, lb, psi, atm, bar, mbar, hPa, GPa, cP, St, cSt, yd, mi and °F (with
+  its offset, as °C); `mol` and `kmol` are a sixth kind of unit, so `kg/mol` is a molar mass.
+  Units take brackets and `·` or `*` below the line (`J/(kg·K)`, `W/(m²·K)`). `1,000` is refused
+  with what to type instead (a comma is a decimal mark here), and a unit typed in the wrong case
+  says which one was meant.
+- **One number field everywhere.** The number boxes of the setup panels, derived parts, a part's
+  placement, mesh sizes and every X, Y, Z row take a number in the unit shown, with any unit of
+  its kind (`36 km/h`, `2 in`, `68 °F`), or an expression of the parameters, which makes the
+  number follow them. What a text comes to shows while typing and on hover (`= 16.67 m/s`); a
+  text that does not fit stays red with the reason in words ("a length was typed, a speed is
+  expected (in m/s)"), and a number out of range is refused with the range in words. Enter, Tab
+  or a click elsewhere sets it; Esc puts the old one back (STAR-CCM+: property values with units
+  and expressions; Fluent: input fields with units and expressions). A side of a region's domain
+  given in part lengths takes a length too (`3 m` for parts 1.5 m long is 2 part lengths), and an
+  inlet's angle of attack and yaw angle take any unit of an angle (`0.1 rad`).
+- **ƒx on derived parts, a part's placement and mesh sizes.** A derived part's shape (origin,
+  normal, centre, radius, corners, ends), where a wind tunnel's part is, how it is turned and its
+  scale, and an automated mesh's sizes can follow parameters; a size FluidCraft chooses starts at
+  the value it has now. The ƒx box says what an expression comes to in the field's own unit.
+  Agents: `value.bind` with node `derived_parts/<part>` (`shape.radius`, `shape.origin.2`),
+  `geometry/parts/<part>` (`placement.translate.0`, `placement.rotate.2`, an angle, `placement.scale`)
+  or `meshes/<mesh>` with a size's name as `value.set` takes it (`surface_size`). A renamed part
+  keeps its bound numbers.
+- **Parameters and the step in field functions.** A field function reads the case's parameters
+  as numbers in SI units, `$Velocity[0] / U_inf` or `${U_inf}` (where a field has the same name,
+  `${U_inf}` is the field), and `n` is the solution's step (the time step, or the iteration of a
+  steady run) beside `t`. A parameter's unit carries through: `$Velocity[0] / U_inf` has none,
+  `$Pressure - p_inf` is in Pa. A new value of a parameter redraws the scenes that use it
+  (STAR-CCM+: parameters in field functions; Fluent: named expressions in custom field functions).
+- A unit written on a field function that its expression does not give is named in the field
+  picker's tooltip: "written in N, the expression gives Pa", or of another size, "written in kPa,
+  the expression gives Pa (1 kPa = 1000 Pa)".
+- **Physics zones.** A region can hold physics zones: a porous medium, a propeller disk or a
+  rotating frame over a sphere, box or the new cylinder shape. Studio lists them under each
+  region's *Physics zones* (right-click *New zone*), and the command layer adds and changes them
+  with `zone.add` and `zone.set`. The finite-volume solver takes the force of a zone as a momentum
+  source (`fluidcraft_fv::sources`); the models that fill them in follow in the next changes.
+- **Laminar compressible flow: friction and wall heat.** The density-based solver can now run
+  the laminar Navier–Stokes equations: pick *Laminar (Navier–Stokes)* under **Flow** in its
+  panel (or set the physics' turbulence to laminar). Viscosity and heat conduction come from the
+  material, and walls hold the gas: each takes a temperature, a heat flux into the gas, or none
+  (adiabatic, the default). Forces add friction, and scenes and reports get **Wall shear
+  stress**, **Wall heat flux** and **Wall temperature**. The automated mesh gives the walls prism
+  layers from y⁺ = 1, sized from the free stream's own density and viscosity. Checked against
+  Couette flow heated by friction (exact: shear and heat flux to the printed digits) and the
+  laminar flat plate at Mach 2 (compressible similarity solution: skin friction and recovery
+  temperature within 0.2 %; VALIDATION.md, "Compressible: laminar flow"). There is no turbulence
+  model on this solver yet; a run report says the run is laminar and what that means.
+- **Heat flux at a stagnation point, checked.** A new validation case,
+  `ns-stagnation-heat-cylinder`, puts the laminar density-based solver at the nose of a cylinder
+  at Mach 3.5 (Rudolph's nose in the Santa example) against the stagnation-point similarity
+  solution: HLLC within 0.3 % (0.5 % on a finer mesh), HLLE 14 % high because it smears the
+  thermal boundary layer. The advisor now warns when a laminar compressible run uses HLLE or
+  Rusanov (`bp.physics.laminar_gas_flux`) and offers HLLC; the glossary and the user guide say
+  why. A body ten times as large does not settle at its stagnation point yet (the heat flux
+  wanders by ±3 %); VALIDATION.md describes it.
+- **Sutherland's law in materials.** A material can let its viscosity rise with temperature
+  (μ₀ at T₀ and Sutherland's constant S), set in the material's panel. The built-in air has it
+  (S = 110.4 K through 1.789·10⁻⁵ Pa·s at 15 °C), and so has the air the wind-tunnel template
+  makes; files without it read as before (constant viscosity).
+- **Advice for laminar compressible flow.** `bp.physics.constant_viscosity_compressible` warns
+  when a laminar compressible run keeps a gas's viscosity constant from about Mach 0.8, where the
+  gas by the walls gets hot enough to change it by a tenth or more, and offers Sutherland's law
+  for air. On the density-based solver, `bp.physics.laminar_at_high_re` keeps its warning but
+  offers no turbulence model, since that solver has none yet. A turbulence model or a transient
+  physics on the density-based solver is now a case error with a fix
+  (`physics.density_based_turbulence`, `physics.density_based_transient`) instead of a failed
+  run. Glossary entries: *Sutherland's law*, *Wall heat flux*, *Wall temperature*, *Adiabatic
+  wall*.
+- **A density-based compressible solver, first part.** `fluidcraft_fv::compressible` solves the
+  Euler equations of an ideal gas (mass, momentum and energy together, as STAR-CCM+'s coupled
+  solver and Fluent's density-based one do) on any finite-volume mesh: HLLC (default), HLLE,
+  Rusanov and AUSM+-up fluxes, second order with least-squares gradients and the
+  Venkatakrishnan or Barth–Jespersen limiter, three-stage Runge–Kutta, and local time steps for
+  steady runs. Patches take a free stream, a supersonic outflow, a pressure outlet, a stagnation
+  inlet or a slip wall. Every flux keeps the total enthalpy, so stagnation temperatures come out
+  right, and HLLC and AUSM+-up switch to HLLE at strong shocks, so blunt bodies get no carbuncle.
+  `fluidcraft_case::gas` has the gas relations it rests on: ideal and stiffened gas, Sutherland's
+  viscosity, isentropic flow, normal and oblique shocks, Prandtl–Meyer expansion and an exact
+  Riemann solver. Checked against the Sod shock tube, an oblique shock on a ramp at Mach 2 and the
+  bow shock on a cylinder at Mach 3 (VALIDATION.md, "Compressible flow"). It is inviscid and runs
+  steady flow; cases reach it as the next entry says.
+- **Supersonic cases in Studio, case files and the MCP server.** *Switch solver > Finite volume,
+  density based* runs a case on the density-based solver. A physics now has a *Density* choice,
+  *Constant (incompressible)* or *Ideal gas (compressible)*, with the gas's molar mass and a
+  reference pressure (101 325 Pa) that pressures are given against, as in STAR-CCM+; γ comes from
+  the material's c_p (case files: `equation_of_state = { type = "ideal_gas" }`). New are the flow
+  regime *Inviscid*, the boundary *Free stream* (Mach number, direction, pressure and static
+  temperature; `type = "free_stream"`) and the flux choice in the solver's panel
+  (`method = "fv_density"`, `flux = "hllc"`, `"hlle"`, `"ausm_plus_up"` or `"rusanov"`).
+  Switching to the solver makes the physics an inviscid, steady ideal gas; switching back makes
+  the density constant again. Inlets become free streams at their speed, outlets let the flow out
+  whether it is supersonic or not, and walls and symmetry planes are slip walls. Runs show the Mach
+  number, temperature, total temperature, total pressure, density and a schlieren field;
+  *Pressure* and forces are relative to the reference pressure, *Absolute pressure* is not. On
+  this solver the advisor no longer warns that the density is constant; it warns below Mach 0.3
+  instead, where a pressure-based solver does better (`bp.physics.density_based_at_low_mach`),
+  and the report says that the run is inviscid, so its forces are pressure forces alone. The user
+  guide has a section on supersonic flow, and the glossary explains the new words.
+- **Why Rudolph's nose is red: Santa's sleigh at Mach 3.5.** The example `santa`
+  (`cargo run --release -p fluidcraft-fv --example santa`) builds Santa, his sleigh and Rudolph
+  from simple shapes, meshes half of the scene with the octree mesher and computes the shock
+  waves at Mach 3.5 and −10 °C. Air brought to rest in front of a body heats up by V²/(2 c_p), so
+  the air at the tip of the nose reaches about 635 °C, past the 525 °C at which things start to
+  glow red. `scripts/plot_santa.py` draws the Mach number, temperature and a schlieren picture.
+  The shapes come from `fluidcraft_mesh::implicit`, which turns signed distance functions into
+  closed STL surfaces (marching tetrahedra).
+- **The Santa case, to run in Studio.** The example `santa_case`
+  (`cargo run --release -p fluidcraft-api --example santa_case -- --out santa`) sets up the same
+  team as a case through the command layer and writes it with its geometry: open
+  `santa.fluidcraft.toml` in Studio and press Run (about 380 000 cells, with a refinement zone of
+  fine cells around the nose). It has scenes of the Mach number, the temperature and a schlieren
+  picture on the plane through the team and of Rudolph's surface temperature, and a point and a
+  line at his nose to read the temperature on. The file names its geometry relative to itself, so
+  the folder can be moved.
+- **The advisor finds far sides that reflect shock waves** (`bp.boundary.reflecting_sides`): from
+  Mach 0.7 on the density-based solver, a wall or symmetry plane on the domain's sides gets a
+  warning, with a fix that makes it a free stream. The wind tunnel's slip sides are such walls.
+- **Refinement zones in the automated mesh** (volumetric controls in STAR-CCM+, bodies of
+  influence in Fluent): a ball or a box with cells of its own size, where the flow needs finer
+  cells than the part's surface and wake get. In Studio's mesh panel, **Add refinement zone**
+  puts a ball at the part to move and size; in a case file or for agents they are the mesh's
+  `zones`, and `mesh.plan` lists the cell size each makes (the base size halved until it is at
+  most the size asked). A zone that cannot make cells stops the run with the reason
+  (`mesh.zone_invalid`); one outside the domain or no finer than the base size gets a warning.
+- **Fill mode for field scenes: smooth or cell values.** A displayer coloured by a field has a
+  new *Fill* row (STAR-CCM+: the scalar displayer's fill mode). *Smooth*, the default and what
+  scenes always showed, carries the cell values to the cell corners and blends them across each
+  triangle. *Cell values* colours each piece of a cell flat in that cell's own value, exactly what
+  the solver holds, so the cells show. It works on sections, surfaces, isosurfaces, thresholds
+  and derived parts, on lattice and polyhedral meshes; contour lines still follow the smooth
+  field. In case files and commands it is `fill = "cell_values"` on the colour scale.
+- **A warning when the flow is too fast for an incompressible solver.** The lattice Boltzmann
+  and pressure-based solvers keep the density constant. The advisor now gives the Mach number from
+  the case's speed and fluid (a gas is taken as air at 15 °C, where sound travels at 340 m/s): from
+  Mach 0.3 it warns that density changes of about M²/2 are left out, so forces and pressures are a
+  first look (`bp.physics.compressibility`), and from Mach 0.7 that shock waves can form and these
+  solvers cannot show them, so the result is not the real flow (`bp.physics.shock_waves`). For the
+  lattice Boltzmann method it adds that the lattice runs at Mach 0.09 whatever the speed, so the
+  result is the incompressible flow. Liquids get no Mach warning, nor does a case without an
+  inlet (a drop). `case.get` gives `derived.mach`, `derived.mach_regime` and `derived.mach_note`,
+  the HTML report and the command line warn too, and the glossary explains "Mach number".
+- **A warning when heat or scalars are set up on the lattice Boltzmann method.** It computes
+  the flow alone, so temperature, buoyancy and passive scalars were ignored without a word. The
+  advisor now says so (`bp.heat.ignored_by_lbm`) and offers the finite-volume method as a fix (a
+  steady run with FluidCraft's choice of turbulence model); the command line warns too.
+- **The body's motion is recorded.** A finite-volume run that moves a free body writes one line
+  per time step to `body.csv` in its run folder (a run continued from a restart file carries the
+  motion before it over).
+- **Hull panel pressures from a run.** A free-surface finite-volume run records the pressure on
+  the case's hull panels (`panels`, which the lifeboat template makes) after every time step. At
+  the first step it lays the panels out as boxes in the body's own coordinates, so they do not
+  depend on the mesh: about the panel size (0.25 m by default) along the hull and in height, port
+  and starboard apart, at most 5000 for a case. `panels.csv` in the run folder gets each panel's
+  area-averaged pressure and wetted area, and `panels.json` describes the panels. A run continued
+  from a restart file carries the earlier pressures over. The HTML report lists the panels with
+  the highest peaks (peak, its time, 10–90 % rise time, wetted area then), for information, and
+  warns when the worst panel's pressure rises within fewer than three time steps, the panel holds
+  fewer than four mesh faces, or the record misses part of the run; `report.html` returns them as
+  `panels`.
+- **Parts in the Studio tree.** Geometry > Parts lists a wind-tunnel case's parts. Its menu
+  adds a box, a sphere, a cylinder, an STL, 3MF or STEP file, or a SolidCraft design, and a
+  part's panel sets its sizes, file and unit, or design parameters, and its position, rotation
+  and scale, and lists its named surfaces. Parts can be renamed (reports on their surfaces
+  follow), duplicated and deleted, and every change can be undone. Agents have the same as
+  `parts.list`, `parts.add`, `parts.set`, `parts.rename` and `parts.delete`. A part's value
+  (`Ball/radius`, `Wing/param.chord`) is an input of Tools > Parameter study and of
+  `study.plan` / `study.start`, and each variant makes its parts again. Once a case has parts,
+  Import part adds a file as one more part.
+- **Forces per part of a wind tunnel made of parts.** The setup of a case with
+  `[[tunnel.parts]]` has a part for each of them, with its named surfaces, all in the parts'
+  wall, and follows them when a part is added, renamed or deleted (a wall you changed keeps your
+  change and takes the new surfaces), or when a part's file names its pieces otherwise (at the
+  next command, and when the case is opened or a run starts). Every surface of a part keeps a
+  boundary: a wall you deleted comes back for the surfaces no boundary takes. The finite-volume
+  automated mesh makes every surface of every part its own patch and meshes each part as a solid
+  of its own, so a force or moment report can take one part (`"Sting/*"`) or some of its
+  surfaces, and the reports on the parts add up to the force on all of them. A case file saved
+  before takes its parts into its setup when it is read. The solids of an STL part that share a
+  name are one surface, and spaces and `/` in a solid's name become `_`. The setup's parts of
+  such a case are renamed, added and deleted with the `parts.*` commands, also once a boundary of
+  your own shows the case in Studio's setup tree, which then lists the parts as well. The first
+  `parts.add` keeps an STL part under the name its setup gives it, and reports on its one surface
+  follow the surface's new name. A value you locked in an object the template made stays when the
+  parts change.
+- **STEP files as parts.** A part's file can be a STEP file (`.step` or `.stp`), which
+  SolidCraft reads, so it needs SolidCraft installed:
+  `source = { type = "discrete", file = "bracket.step" }` in the case file, the same source in
+  `parts.add`, Add part > STL, 3MF or STEP file in Studio, or a STEP file dropped on Studio's
+  window or given when Studio starts. Each CAD face is a named surface, numbered as SolidCraft
+  imports the file. A 3MF file or a SolidCraft design dropped on the window comes in as a part
+  too (in a wind tunnel case, and not while a run is going).
+- Forces and moments on named surfaces: a force or moment report (or its coefficient) takes
+  `surfaces`, such as `["Mast/*"]`, and measures only those surfaces of the part, so the drag of
+  the wing and of the mast can be followed apart. The finite-volume solver gives them, free-surface
+  runs included, and so does the lattice Boltzmann solver (see the bullet on forces per named
+  surface with the lattice solver, below). Studio's report panel ticks the part's surfaces or
+  takes a pattern; samples.csv, the HTML report, plots and stopping criteria use them like any
+  report, and renaming a part renames it in them.
+- Validation cases `fv-cylinder-2d1` (quick tier) and `fv-cylinder-2d2` (standard tier): the
+  finite-volume solver on the DFG cylinder benchmarks at Re = 20 and 100, on the checked-in
+  coarse mesh. They were example runs before; the README and VALIDATION.md give the remeasured
+  numbers.
+- `THIRD_PARTY_LICENSES.txt` in every package, generated by `cargo xtask licenses`.
+- Help → About FluidCraft in Studio: version, licence, commercial licence, trademarks.
+- **Undo says what it takes back, and works during a run.** Studio's new Edit menu, the Undo
+  button's hover and the output window name each step in plain words ("Undo: delete report
+  "Drag"", "Undo: set inlet speed to 30 m/s"), and `case.undo` and `case.redo` give agents the
+  same words. While a case runs, steps on stopping criteria, reports, plots, scenes, derived parts
+  or field functions can be undone and redone; any other step waits until the run stops, and
+  Ctrl+Z says so in the status bar instead of doing nothing.
+- **File > Save a copy…** writes the case to another file and goes on working on its own file
+  (`case.save` with `"copy": true` for agents). Ctrl+Shift+S is Save case as…. The window title
+  shows the case's folder, and the case's name over the tree shows its whole path on hover.
+- **A notice when a run or a background job ends.** A finished or failed run or job brings up a
+  notice in the corner of Studio's window with Open results and Show log, and the taskbar button
+  asks for attention when Studio is not the window in front. A run you stop yourself gives none.
+- **F1 explains what is under the mouse.** Over a field's name or a node of the tree, or while
+  typing in a field, F1 opens the Glossary at that word; otherwise at the selected node, as Help >
+  What is this? does. Glossary entries the user guide says more about have Read more, which opens
+  the guide at that section inside Studio (Help > User guide opens all of it); `help.glossary`
+  gives agents the section as `guide`.
+- **One menu for every node of the tree.** Every node's right-click menu has the same order: its
+  default action (Open or Edit, in bold), New …, Rename (F2), Duplicate (Ctrl+D), Copy (Ctrl+C),
+  Paste (Ctrl+V), Delete (Del), what is special to the node, and What is this? (F1). What a node
+  cannot do stays in the menu, greyed, with the reason on hover ("Built-in material: duplicate it
+  to change it"), and its key says the reason in the status bar instead of doing nothing. The
+  keys work on every node (Enter does its default action), the Edit menu has Copy, Paste,
+  Duplicate, Rename and Delete for the selected node, and the search (Ctrl+K) finds what its menu
+  offers. Menus say "Move earlier" and "Move later" (they said "Move up" and "Move down"). The
+  read-only command `node.actions {path}` gives agents the same list, with each entry's command
+  and parameters, so they see exactly what the menu offers.
+- **Copy and paste of objects.** Copy (Ctrl+C) puts the selected object of the tree on the system
+  clipboard as text (`fluidcraft-clip/1` and the object); Paste (Ctrl+V) adds it to this case or
+  another, named anew when the name is taken, a boundary or zone into the region pasted on, as
+  one step that one undo takes back. What it refers to and the case lacks (surfaces, reports,
+  meshes) is left out and listed in the output window. Commands `clipboard.copy {paths}` and
+  `clipboard.paste {clip, region}`.
+- **Find in the tree.** A filter line above the tree (Ctrl+F, or Edit > Find in the tree) shows
+  only the nodes with the words typed in it, with the folders they are in; it also knows what
+  STAR-CCM+ and Fluent call things ("velocity inlet" finds the inlet, "under-relaxation" the
+  solver, whose Numerics hold it). Chips keep only the nodes
+  with a problem, with a value set by you, or with unsaved changes. Esc or × clears it, and the
+  folders come back as they were. The tree takes the keyboard after a click or Enter: the arrow
+  keys move through it and open and close nodes such as a region (with Ctrl, all that is in
+  one), Home and End go to the first and last node, and a letter goes to the next node starting
+  with it. The search (Ctrl+K) now also finds derived parts and surface controls.
+- **Select several nodes and set what they share.** Ctrl+click adds a node to the selection or
+  takes it away, Shift+click picks the nodes of one folder from the last one clicked, Ctrl+A every
+  node of the selected node's folder, and Esc or a plain click one node again; the status bar says
+  what is selected ("3 boundaries selected"). When they are of one kind, the properties panel
+  shows the settings they share (no-slip walls under a solar load: their solar absorptivity and
+  transmissivity too): a field whose values differ is empty and says "varies" with the values on
+  hover, and what you type there goes to all of them. Their menu (right-click on one of them, or
+  the keys) deletes, duplicates or copies them all (refinement zones of a mesh are deleted and
+  duplicated together too), switches stopping criteria on or off, gives boundaries one type,
+  combines boundaries of one region or gives them the conditions of a boundary you pick (*Copy
+  conditions from*), and assigns several parts to a region (*Assign to region…* with them all
+  picked); Rename stays one at a time. Each is one step that one Undo takes back. Agents:
+  `case.batch {commands}` runs several commands as one undo step and one journal entry, all or
+  nothing (when a step fails the case is as before, and the error says which step), and
+  `node.actions {paths}` gives the menu of several nodes.
+- `fluidcraft --version`.
+- Contributor documents: CONTRIBUTING, CODE_OF_CONDUCT, SECURITY, a contributor licence
+  agreement, issue and pull request templates.
+- When an AI agent adds a plot or a scene to the case Studio shows, Studio opens it as a tab, so
+  you watch it appear.
+- New screenshots in the README and the user guide.
+- The wing study example (`examples/parts/wing_study.fluidcraft.toml`) comes with its SolidCraft
+  design, `wing.sc`: a straight wing with a rounded section 12 % of the chord thick and the
+  parameters `span` and `chord`. With SolidCraft installed, `fluidcraft study` runs it as it is:
+  six design points (two chords, three angles), each under a minute on a desktop GPU.
+- **Forces per named surface with the lattice Boltzmann solver.** A force or moment report on
+  named surfaces (`Wing/top`, `Ball/*`), or its coefficient, has a value with the lattice
+  solver too, on the CPU and the GPU and on refined grids, under the same surface names as the
+  finite-volume solver. The surfaces add up to the force on the whole part (on the wing study's
+  wing, to within 4e-7 of it on the GPU). A value is the average over the steps of a sample and
+  uses gauge pressure. Put the reports in the case before the run starts. A report that names a
+  `domain/…` surface has no value with the lattice solver, and the case check says so. Runs
+  without such reports compute as before.
+
+- **Frontal area report, and reference values you can see and set.** A new report type,
+  **Frontal area**, gives the projected area of the part, or of chosen surfaces, along X, Y or Z
+  (m²), from the geometry and without a run (Reports > New report > Frontal area;
+  `report.add {"report": {"type": "frontal_area", "normal": [1, 0, 0], ...}}`). Force and moment
+  coefficients show the reference area they divide by, "Reference area 0.785 m² (frontal area
+  along X)", and take it from the part (automatic, as before), a value, or a Frontal area report
+  (`"reference_area": {"report": "Frontal area X"}`); their own reference speed and density are
+  optional (`reference_speed`, `reference_density`; the inlet's and the fluid's otherwise). Every
+  change goes through `report.add` and `object.set`, one undo step each. `report.get` and
+  `run.status` give the reference values each coefficient used and where each came from. Case
+  files with a reference area as a number read as before. A coefficient whose area report is gone
+  gets a warning with a fix (rule `report.reference_area_report`).
+
+- **Field functions in the tree, through the command layer, and between cases.** A Field
+  functions folder in the simulation tree lists them (right-click: New, Open editor, Copy
+  expression, Rename, Delete; on the folder Import and Export field functions). A function's panel
+  sets its expression and unit, says what it gives and lists what uses it (Used by: scenes,
+  derived parts, other field functions). The editor window's add, delete, rename and expression
+  changes now go through commands, so each is one undo step and in the journal (they changed the
+  case directly). New commands `field_function.set` (expression, unit), `field_function.delete`,
+  `field_function.export {path, names?}` and `field_function.import {path}` (TOML; a name the
+  case has already is renamed, and the imported functions follow it). A function in use cannot be
+  deleted: `field_function.delete` and `object.delete` name what uses it.
+
+- **Report values: every report's numbers in one table.** Double-click the Reports folder (or
+  right-click it > Show values, View > Report values, or Search > "Show report values") for a tab
+  with a row per report: its latest value, the mean, minimum and maximum over the last quarter of
+  the run, unit, number of samples, where the values come from ("run 3", or "geometry" for a
+  Frontal area, which has its value before any run) and the reference values a coefficient
+  divides by. It updates as the run goes. **Copy** puts the table on the clipboard tab-separated,
+  so it pastes into a spreadsheet as rows and columns; **Export CSV** writes it to a file.
+  Right-click a report > **Show value** prints "Drag force = 12.31 N (run 3, step 4000)" to the
+  Output panel. `report.get` returns the same table (under `table`, and by name under `reports`
+  with `min_last_quarter`, `max_last_quarter`, `samples` and `source` added) and works before a
+  run; the new read-only `report.compute {names?, run?, step?}` computes reports on request, from
+  the session's run, from a stored run (`run`, its number in `results.list`) or at an earlier
+  `step`, with a line per report in words; `report.export {path}` writes the table as CSV. The
+  report's panel, the plots and the table show the same numbers (four significant digits; the
+  full value on hover). The mean, minimum and maximum leave out samples without a value.
+
+- **Display units for reports.** A report's panel has a **Display unit** (its SI unit, a unit of
+  the same kind from a list, or one typed in): a force in kN, a moment in kN m, a pressure in bar,
+  a speed in km/h or kn, an area in cm². Its values are shown, plotted and exported in it: the
+  Report values tab, Show value, the plots and their data, `report.get`, `report.compute`,
+  `export.forces`, `report.history` and the HTML report. The values are kept in SI, so it changes
+  no result. Agents give `display_unit` to `report.add` or `object.set`; a unit of another kind
+  ("m/s" for a force) or one FluidCraft does not know is refused, and in a case file it is a
+  warning with a fix (rule `report.display_unit`) while the values show in SI. Parameter studies
+  and stopping criteria stay in SI.
+- **Plots as pictures and data.** A plot tab's toolbar has **Save picture** (PNG or SVG),
+  **Export data (CSV)** and **Copy data** (tab-separated, so it pastes into a spreadsheet; a column
+  for time or step and one per series, headed with their units as in "Drag force [N]"); right-click
+  the plot > **Show data table** opens the numbers in a window. New commands: the read-only
+  `plot.render {name, width?, height?, run?}` returns the plot as a PNG picture (1200 × 600 when
+  no size is given) with its axes, series, number of points and latest values, so an agent can look
+  at a plot; `plot.export {name, path, format?, width?, height?, run?}` writes it as CSV, PNG or
+  SVG (from the file's extension when no format is given). With `run` both draw a stored run of
+  the output folder (its number in `results.list`). Studio, the pictures and the HTML report draw
+  a plot the same way.
+- **A plot's style: title, axes and lines.** A plot's panel has an **Axes** section (the plot's
+  title; for the horizontal, first and second axis: title, log scale, a locked range, reversed,
+  and how numbers are written: automatic, fixed decimals or powers of ten; on the horizontal axis
+  a sliding window that shows only the last part of the run) and a **Series** section (per report:
+  axis, colour, line width, dashed, markers, shown). Right-click a plot > **Lock this range**
+  (keeps the range you zoomed to), **Log scale** and **Show the last 1000 steps**. The style is
+  stored in the case file with the plot (a plot without one draws as before), is set with
+  `object.set` on the monitor (one undo step) and follows a renamed report. The HTML report's
+  plots use it. A range that cannot be drawn (minimum not below maximum, a log axis locked at zero
+  or below), a colour that is not #rrggbb or a line width outside 0.5–10 is a warning on the plot
+  (rule `plot.style`), and the plot draws as if it were not set.
+- **Generated meshes are kept with the case.** `mesh.make` (Generate mesh) makes a mesh
+  object's mesh now and keeps it: runs use it instead of meshing again while it is up to date, and
+  the run's output says so ("uses the generated mesh … without meshing again"). When a setting,
+  the part or the flow it was made from changes, the next run meshes first and says why
+  ("meshing first: the generated mesh "Automated mesh" is out of date (base size changed: 0.250 m
+  → 0.200 m)"). `mesh.clear` (Clear generated mesh) forgets it; both are journaled and can be
+  undone. The mesh is stored in FluidCraft's own file format (`.fcmesh`) in the folder
+  `<case name>.meshes` next to the case file: right away when the case has a file, else when it is
+  saved; saving drops the files of meshes the case no longer keeps. Jobs find the mesh too.
+- **Import a volume mesh with its unit and a 2D thickness.** Import mesh file opens a window that
+  shows what the Gmsh or OpenFOAM mesh holds while you pick the unit its coordinates are in (m,
+  cm, mm, µm, in or ft: STAR-CCM+'s Scale Mesh, Fluent's "Mesh Was Created In"): its cells, its domain
+  extents along X, Y and Z in that unit and in metres, its surfaces, and a warning when the size
+  does not fit the part or the flow, with the unit that would ("the domain is 3200 m long: is the
+  unit mm?") and a button to use it. A 2D Gmsh mesh is made as thick as you set (10 mm unless you
+  do). The import goes through the new command `mesh.import` (`path`, `unit`, `thickness_2d`,
+  `name`), so it can be undone and agents do the same; it returns the extents, the surfaces and
+  the warnings. The imported mesh's panel changes the file, the unit and the 2D thickness through
+  `value.set` on node `meshes/<name>` (fields `file`, `unit`, `thickness_2d`), where Browse… used
+  to change the file directly; a generated mesh goes out of date when they change. Case files
+  without a unit read their meshes as metres, 10 mm thick, as before. Parts can be in feet too.
+- **An imported mesh's surfaces get boundaries.** On import, each surface of the mesh gets a
+  boundary of the first region named after it, its type guessed from its name: an inlet
+  ("inlet", "inflow", "in"; the flow comes in normal to it at the tunnel's speed), an outlet
+  ("outlet", "outflow", "exit", "out"), a symmetry plane ("symmetry", "sym"), else a wall (a slip
+  wall with "slip" in its name). A surface a boundary takes already (named after it, or listing
+  it in its Surfaces) keeps that boundary, and the empty front and back of a 2D mesh get none. The
+  imported mesh's panel lists its surfaces with their faces, the boundary each goes to (click to
+  select it) and its type, which changes there through `boundary.set`; a surface without one has
+  **Add boundary**. A renamed boundary keeps its surface, and a boundary's Surfaces list the
+  imported meshes' surfaces to tick. `mesh.import` returns the mapping (`boundaries`: surface,
+  boundary, type, added) and undo takes those boundaries out with the mesh. A surface of the mesh
+  a run would use that no boundary takes is an error of the case check (`mesh.surface_unmapped`)
+  with a one-click fix that adds its boundary, where the run used to stop with "mesh surface …
+  has no boundary condition". Reading the mesh from another file (`value.set` field `file`) gives
+  its new surfaces boundaries too, and Generate mesh refreshes the surfaces of a mesh imported
+  before.
+- **Check mesh, for any mesh** (STAR-CCM+'s Mesh Diagnostics, Fluent's Check and Report
+  Quality). Right-click a mesh, **Check mesh**: an imported, block, automated or sea mesh is made
+  or read the way a run gets it and every quality number comes back with its verdict and the limit
+  it is judged by: cells, faces and points, the domain extents along X, Y and Z, the smallest and
+  largest cell volume, cells with no volume, max and mean non-orthogonality and the faces above
+  70°, bad cells, max skewness, and two new checks, **min volume change** (a cell's volume over its
+  largest neighbour's, good above 0.01) and **max aspect ratio** (good up to 10000), with the
+  mesh's surfaces and their face counts. The answer fills a Quality section of the mesh's panel
+  (with a limit column, as the generated mesh's checks now have too) and a line of the Output ("2
+  checks to look at: …"). A lattice gives its grids, finest cell size, cells and memory. Agents
+  use the read-only command `mesh.check` (`mesh`). A generated mesh the run would use that fails a
+  check shows in the run's preflight as a warning (`mesh.quality`) naming each failing check and
+  its limit.
+- **Meshes in Studio's tree show their cells and whether they are up to date.** Each mesh shows
+  "· 1.24 M cells" after its name, or in grey the cells it will have before it is generated
+  (exact for a block or a lattice, "about" for an automated mesh), and a warning sign when its
+  generated mesh is out of date, whose hover text names what changed. Right-click a mesh for
+  **Generate mesh**, **Clear generated mesh**, **Show in a new scene** and **Export mesh** (for
+  ParaView or as an OpenFOAM polyMesh folder); a new **Mesh** menu has the same for the selected
+  mesh, or the solver's, and Import mesh file. Search (Ctrl+K) finds Clear generated mesh and
+  Import mesh file too. The mesh's panel shows the generated mesh's cells, faces and points,
+  whether it is up to date, and its quality checks (for every mesh type, not only automated
+  ones). A mesh scene shows an up-to-date generated mesh as it opens, without meshing again.
+- `mesh.status`: whether a mesh is generated and up to date (and if not, what changed), its
+  cells, faces and points, or before meshing the cells it will have (exact for a block or a
+  lattice, about for an automated mesh), its quality checks, when it was made and where it is
+  stored.
+- **Every size of the automated mesh is yours to set, as STAR-CCM+'s default controls.** Besides
+  the base size and the prism layer count: the surface and wake cell sizes (in metres, or as a
+  percent of the base size that follows it), the growth rate, the target y+ or the first layer
+  thickness, the prism layer stretching and the layers' total thickness (in metres or as a percent
+  of the base size). All stay automatic until you set one, and what you leave automatic follows
+  what you set: set the stretching and the layer count follows, set the total thickness and the
+  ratio (else the first layer) makes it; 0 prism layers makes none. In Studio the automated
+  mesh's panel lists them as value rows with **Auto** or **set by you** and **Reset**, and a
+  "% of base" switch for the sizes that can follow the base size; agents use `value.list`,
+  `value.explain`, `value.set` and `value.reset` on node `meshes/<mesh name>`, and `mesh.plan`
+  lists the new total thickness and how each size was given. The plan warns when the settings
+  cannot all be met, and a case check (`mesh.controls_invalid`) catches values typed into a case
+  file that cannot make a mesh. Cases written before open with them all automatic and mesh as
+  they did.
+- **Surface controls: some surfaces of the parts get a cell size of their own, or no prism
+  layers**, as STAR-CCM+'s surface controls and Fluent's local face sizing. They are nodes in a
+  **Surface controls** folder under the automated mesh (**New surface control**, F2 renames,
+  Delete removes); a control's panel ticks the surfaces it is for and sets their cell size (the
+  mesh's, or its own in mm or as a percent of the base size) and prism layers (as the mesh, or
+  off). Agents use `mesh.control.add`, `mesh.control.set` and `mesh.control.delete`, and
+  `mesh.plan` lists each surface with the cell size and layers it gets. A generated mesh is out
+  of date when a control changes what a surface gets ("cell size on Ball/Surface changed").
+- **The automated mesh's wake refinement is yours to set** (STAR-CCM+'s Wake Refinement, Fluent's
+  body of influence). The automated mesh's panel has rows for it: **Wake refinement** On or Off,
+  **Wake direction** +X, −X, +Y, −Y, +Z or −Z (automatic: the flow direction, along the axis
+  nearest to it), **Wake length** in part lengths past the parts (automatic: 2), **Spread angle**,
+  how much it widens on each side (automatic: 0°, a box; up to 60°, made of a stack of boxes each
+  as wide as the wake at its far end), and the wake cell size as before. While the mesh is
+  selected the geometry scene shows the wake refinement see-through. Agents use `value.set` on
+  node `meshes/<mesh name>` with fields `wake` ("on"/"off"), `wake_direction` ("+x" … "-z"),
+  `wake_length` and `wake_spread` (degrees); `mesh.plan` returns them under `wake` with its boxes.
+  Left automatic it is the box it always was, so generated meshes stay up to date; in a case whose
+  flow comes along another axis than +X the automatic wake now goes that way, behind the parts.
+- **Refinement zones are objects in the tree** (STAR-CCM+'s volumetric controls, Fluent's bodies
+  of influence). Each automated mesh has a **Refinement zones** folder: **New refinement zone**
+  (right-click the mesh or the folder, or the button in the mesh's panel) puts a ball at the
+  parts and selects it, and a zone's panel sets its shape (sphere, box or cylinder, switched in
+  the same place), its centre or corners along X, Y and Z, its radius and length, and the cell
+  size inside, with the size its cells get and about how many. F2 renames, Ctrl+D duplicates (in
+  the same place) and Delete removes a zone, and undo takes back each change; Find (Ctrl+F) finds
+  zones by name. While a zone is selected the geometry scene and the mesh
+  scenes draw it see-through; a mesh scene's section cuts it. Agents use `mesh.zone.add` (`mesh`,
+  `name`, `shape` in metres or only its kind, `size`), `mesh.zone.set` (`name`, `rename`,
+  `shape`, `size`) and `mesh.zone.delete`. A zone that cannot make cells is reported on its own
+  node.
+- **Show bad cells.** A mesh scene has **Colour by**: the cell type as before, or a quality number
+  of each cell (non-orthogonality, skewness, volume change, aspect ratio, cell volume) with a
+  colour bar marking the mesh check's limit; hover a cell for its value. **Show bad cells** draws
+  the cells that fail the check (with a quality number picked, those failing its limit) solid over
+  a see-through mesh, in 3D as whole cells, the worst first, and says how many there are. The same
+  numbers are fields of every field scene (Non-orthogonality, Skewness, Volume change, Aspect
+  ratio, besides Cell volume), so Colour by and Threshold cells work on them, also before a run:
+  a field scene then shows the generated mesh of the finite-volume solver (`scene.render` makes it
+  when it is not generated). **Check mesh** lists the worst cells of each number with the X, Y and
+  Z of their centres in the mesh's panel, and the Output says where the worst failing cell is;
+  `mesh.check` returns them as `worst_cells` (how many with `worst`, 5 when left out).
+- **Meshing progress and Cancel.** Meshes are made in the background: the status bar shows the
+  mesher's stage (planning, reading, refining, snapping, adding prism layers, checking) and how
+  far through it it is ("Meshing Auto: snapping 60 %") with a **Cancel** that stops it within
+  about a second, keeping nothing; the mesh scene waiting for it says the same. A run that needs
+  the mesh being made waits for it instead of meshing it a second time. The mesh's panel shows
+  the mesher's **Cell limit** (20 million cells, which it never said before), in the warning
+  colour when the cells planned come near it; `mesh.plan` gives `planned_cells`, `cell_limit` and
+  `cell_limit_text`, and `mesh.status` `cell_limit`. Agents: `mesh.make` takes `wait_s` and,
+  while the mesh is still being made, answers with where the mesher is (`state`, `stage`,
+  `percent`, `text`); `mesh.status` shows it under `meshing`, and the new `mesh.cancel` stops it.
+  Over Studio's control port the wait happens off the window, so it keeps drawing. A mesh too
+  large now says "the mesh would have more than 20 million cells, the mesher's limit: a larger
+  base size or larger refinement sizes keep it under" instead of pointing at a limit you could
+  not change.
+- **Physics zones ask the mesh for refinement** (in STAR-CCM+ a volumetric control on the
+  region's shape, in Fluent a body of influence). A physics zone's panel has **Refine the mesh
+  here**: **Auto** refines the zone's shape by what the zone does (an eighth of the base size in a
+  propeller disk, a fan or an actuator line, a quarter in a rotating frame, none in a porous
+  medium or a net) and shows the cell size it gives, **Off** makes no finer cells, and **Cell
+  size** takes a size of your own (the base size halved until it fits). The refinement is the
+  zone's own shape, so it moves with the zone. The automated mesh lists it greyed under its
+  **Refinement zones** as "from physics zone <name>" (click it to go to the zone), and the mesh's
+  panel shows it beside its own zones with the cells it makes. Agents set the zone's `refine`
+  with `zone.add` and `zone.set` ("auto", "off" or {"size": m}; a size of 0 or less is refused);
+  `mesh.plan` lists `physics_zones` with each one's cell size, whether it is automatic and why.
+- **Mass flow inlet and Volume flow inlet** boundary types (`boundary.type` `mass_flow_inlet`,
+  `volume_flow_inlet`; kg/s and m³/s): the finite-volume solver turns the flow rate into one
+  uniform velocity from the density and the inlet's area, normal to the faces or along a
+  direction you give; one that points out of the domain is refused. The lattice Boltzmann solver
+  says it has no such inlet.
+- **Total-pressure (stagnation) inlet** boundary type (`total_pressure_inlet`: total pressure,
+  optional direction and total temperature): the density-based solver uses its stagnation inlet;
+  the pressure-based solver sets the face pressure to the total pressure less the dynamic
+  pressure of the velocity there, under-relaxed, so a duct driven by total pressure at the inlet
+  and static pressure at the outlet takes the Bernoulli speed. Glossary: *Total-pressure inlet*
+  (Stagnation inlet, pressure inlet).
+- **Inlet velocity from a profile file** (`boundary.profile`): a CSV with the columns x, y, z, u,
+  v, w; each face takes the nearest point or the inverse-distance mean of the four nearest. The
+  inlet's panel has *Profile from file* with a file picker; the path is saved relative to the
+  case file when the file lies beside it, and a missing or malformed file is an error in the
+  case check before the run, naming the line.
+- **Walls that slide, and a moving ground.** A no-slip wall's panel has **Wall moves**: *Fixed*,
+  *Slides* (a velocity X, Y and Z, m/s: a belt, a lid, a moving floor; only the part along the
+  wall counts), *Rotates about an axis* or *Rotates with a rotating zone*. A wind tunnel's −Z face
+  (split *Tunnel sides* per surface) has the shortcut **Moving ground at the free-stream speed**.
+  Finite-volume runs drag the fluid along (lid-driven cavity checked against Ghia et al.), the
+  density-based solver slides flat walls, and the lattice Boltzmann solver says "not yet" in the
+  case check. Command `boundary.motion` takes `{"type": "slides", "velocity": [x, y, z]}`.
+- **A slip wall is told apart from a symmetry plane.** Both give no flow through and no shear, but
+  for heat and passive scalars a slip wall is a wall (adiabatic unless you give it a temperature,
+  a flux or a scalar value) and a symmetry plane is a mirror: a heat or scalar condition on it is
+  ignored, and the case check says so (rule `boundary.thermal_symmetry`). Glossary entries *Moving
+  wall*, *Moving ground*, *Slip wall* and *Symmetry* explain it.
+
+### Fixed
+- **A lattice Boltzmann run that blows up has failed.** When the forces stopped being finite, the
+  run went on and ended as finished, in the app and on the command line. It now stops with
+  *the flow diverged*.
+- **`"prism_layers": 0` in `mesh.add` gives a mesh with no prism layers.** It gave the automatic
+  number; leave the field out for that.
+- **`case.set` refuses `init` on a finite-volume case**, and says how to start the flow at rest
+  there. It was accepted and had no effect.
+- **A saved state dropped by the keep limit takes its particles file with it.**
+- **Studio's banner for recovered work stays a few rows high.** It had a line for every
+  interrupted session and could cover half the window. It now shows the three newest, the rest
+  behind *Show all* in a list that scrolls, and *Discard all…* asks before throwing them away.
+  On Windows, `recovery.list` with many entries also asks once which processes still run,
+  not once per entry.
+- **`scene.animate` draws the particles of saved states.** It said "this solution has no
+  particles" where `scene.render` of one step drew them: only some ways of reading a saved
+  solution also read the particle file beside it. Now they all do, the Blender export among them.
+- **Finite-volume runs follow `RAYON_NUM_THREADS`.** Linux and macOS runs took every core
+  whatever the variable said, which on a small case is much slower than a few threads. A thread
+  count set in the case still goes first, and the thread row of the solver says where its number
+  comes from.
+- **A DEM `fill` that settles no longer drains through the openings before the run.** A silo
+  with an open orifice placed 2,200 spheres and started with 195. The openings are now walls
+  while the particles settle, and openings again when the run starts; the run's note says so.
+- **Lattice Boltzmann: each part added with `parts.add` can be picked by its name** in a
+  surfaces displayer, a highlight and Show in scene ("No surface "Body" in this solution"
+  before). "Part" still picks all of them, unless one of them has that name.
+- **Lattice Boltzmann: forces on a body cut by a face of the domain.** A side force of -1.28 N
+  on a cylinder spanning a thin tunnel was the absolute pressure of the fluid pushing on the one
+  open end. The force is now counted in gauge pressure, as the forces per surface and the GPU
+  already did; a body wholly inside the tunnel is unchanged apart from rounding.
+- **A picture of a steady run says "iteration 2000"**, not "step 2000, 2000.000 s": titles,
+  "Show time and step", the `{time}` placeholder, Studio's caption and the Blender overlay.
+  Results saved by an earlier version still say a time.
+- **A horizontal colour bar's panel holds its whole title and its end numbers,** which stuck out
+  and could not be read on a light picture.
+- **The advisor no longer says "Tunnel sides" reflects shock waves on an imported mesh** that
+  has no surfaces there.
+- **The flow no longer goes wrong at the edges of a packed bed or a spray.** With two-way coupled
+  particles (parcels or DEM spheres) the cell velocities round a jump in the particles' force could
+  be far from the flow through the faces: in the fluidised-bed validation case the cells at the
+  bed's two ends had 0.4 to 0.6 of the superficial velocity, which the spheres then felt. The
+  force now goes through the cells' faces, where the pressure equation balances it, so those
+  cells have the velocity continuity gives. The pressure on an inlet face or wall next to the
+  particles now includes the half cell of force in front of it. In variable-density runs the force
+  is no longer multiplied by the local density over the reference density, so the fluid loses the
+  momentum the particles gain.
+- **A saved case keeps the paths inside its folder relative.** Save wrote only an inlet's profile
+  file relative to the case file. The mesh file, the output folder, the tunnel's STL file and parts,
+  the STL files of derived parts, the 3D models of scenes and the mode files of FSI structures
+  stayed the absolute paths they had when the case was opened, so a case saved in Studio and then
+  moved or copied to another folder still pointed at the old one (the reference projects among
+  them). Each path that opening a case takes from the case file's folder is now written relative
+  to it, with `/` so that a case saved on Windows also opens on Linux and macOS, when it lies
+  inside that folder. A path outside the folder stays as it is, and the case in memory keeps its
+  paths. Cases saved before keep their absolute paths until you save them again.
+- **The advisor's blockage ratio takes the part's projected area, not its bounding box.** A ball
+  in the default lattice tunnel blocked 6.2 % of the cross-section by its bounding box and 4.9 %
+  by its disc; the rule `bp.domain.blockage` now uses the frontal area the drag coefficient
+  divides by (the bounding box only when the part cannot be read), and so does the domain its fix
+  widens to on a finite-volume case. Parts that fill their bounding box, such as a block, are
+  unchanged.
+- **The run estimate counts the threads the lattice solver will use.** It counted the computer's
+  threads, so with `RAYON_NUM_THREADS` set (or a smaller pool) it said "CPU: 32 threads" for a run
+  on 8 and estimated the time too short. It now takes the solver's thread pool, as the run's own
+  status line does.
+- **Free-surface runs built from a case ran laminar whatever the physics said.** The turbulence
+  model of a physics with a free surface (k-ω SST in the lifeboat template, a hull in a sea) was
+  never switched on in the free-surface solver: the run had no turbulent viscosity, no k and no
+  wall y+, and its name did not say a model was on. Now `fluidcraft_fv::vof::case::free_surface_run`
+  switches on k-ω SST with the physics' wall treatment, the kinematic viscosity of the liquid, and
+  each inlet's own turbulence (the physics' initial turbulence, else the first inlet's, else 1 %
+  and ν_t/ν = 10 start the field); the eddy viscosity is in the momentum equation as ρ_mix ν_t.
+  The run's fields list Turbulent viscosity and Turbulent kinetic energy (also in the scenes'
+  field list before the run starts), the walls' y+ is a boundary field (Wall y+), and the solver's
+  name says the model. A moving-body run's outer iterations take the turbulence back with the rest
+  of the snapshot (k, ω, ν_t and the wall state), so the model advances once per time step. Laminar
+  physics is built exactly as before, bit for bit (the golden hash of fv/tests/vof_unchanged.rs is
+  the same). A mesh without a no-slip wall (nothing to measure the wall distance from) stays
+  laminar and says so as a warning in the run's summary line, as an overset sea does. With heat,
+  a no-slip wall conducts with the eddy viscosity of the wall law (ν_w − ν, the one in the
+  wall's momentum flux, none with the low-y+ treatment), not the wall cell's own ν_t, which in
+  the log layer carries the wall heat flux many times too high: the wall heat flux, the energy
+  balance and the wall temperature of a given heat flux follow it (a constant turbulent Prandtl
+  number; the single-phase solver uses Kader's law). *Wall y+* is the wall law's on the wall
+  faces the liquid wets and NaN where the gas is: the law takes the liquid's viscosity, so a
+  dry hull's y+ means nothing, and the y+ note at the end of the run counts the wetted faces. On
+  an automated sea mesh, which has no prism layers on the hull, that note says so (and what to
+  read from such a run) instead of asking for a thinner first layer.
+- **A case file with reports of its own and no plots gets no plots of reports it does not have.** The
+  standard plots (drag coefficient, forces) stayed whatever the file's reports were, and the check
+  warned `plot "…" shows report "…", which does not exist` (rule `plot.report_missing`). Each standard
+  plot now keeps the reports the file has, one left with none is left out and the residual plot stays;
+  plots a file gives are kept as written.
+- Studio draws ✓, ⚠, →, ↑, ↓, ✕, ⌘, ≪, ∇, ⟨ ⟩, ⁿ and the other signs its text uses instead of
+  empty boxes: egui's fonts lack them (its optional emoji fonts would add only ⚠ and ⌘), so a
+  72 KB subset of DejaVu Sans with arrows, mathematical operators, super- and subscripts, check
+  marks and crosses fills in after them; text that drew before looks the same. Its licence is in
+  THIRD_PARTY_LICENSES.txt. A test fails when Studio's code or the user guide uses a sign with
+  no glyph.
+- **Reports added while a finite-volume run goes get values.** A point probe, a force on named
+  surfaces or a surface statistic added (or changed) while the run went read nothing for the
+  rest of the run, without a word; the run now samples it from its next iteration or time step
+  on, also when it goes on after it had ended (Run, Step), and its curves in the plots start
+  there. Until then the report's panel, the plot and the Report values tab say "starts at the
+  next sample"; what the running solver cannot take as it goes (a force on named surfaces in a
+  lattice Boltzmann run that started without any, a surface statistic on a derived part made
+  since the run started) says "takes effect when the run restarts or resumes". `report.get` and
+  `run.status` give the same as `pending`, and `plot.render` gives where a late curve
+  `starts_at`. A converged criterion on such a report waits until it has values over its whole
+  window: it could stop the run on the few samples it had.
+- What Studio copies reaches the system clipboard, so it pastes into other programs and other
+  Studio windows: objects of the tree, a field's name in the field functions window, a saved
+  state's `--resume` argument. Studio was built without the system clipboard, and a copy pasted
+  only inside the same window.
+- A time step you set on a free-surface physics was not used: the run took its automatic first
+  step and kept it. It now takes yours, fixed (choose adaptive time steps to have it vary). A
+  physical-time or flow-through limit of a run whose time step varies (a free surface) stopped
+  after as many steps as the first time step gave; it now stops at that simulated time.
+- A steady finite-volume run with a physical-time criterion (left from a lattice or transient
+  setup) stopped after as many iterations as the criterion had seconds, often one; a
+  flow-through criterion silently lifted its 2000-iteration limit. Steady runs ignore both now.
+- **"Stop when converged" works on steady finite-volume runs.** The tree gave it the lattice's
+  window (half a flow-through, a fraction of a second), which a steady run read as a fraction of
+  an iteration, so it stopped the run within the first iterations; and a finite-volume run
+  sampled its reports only every few hundred iterations on a small mesh, so a window compared
+  two or three samples. A convergence criterion now says what its window counts (`basis`:
+  seconds or iterations): on a steady run it is judged over iterations, by default within 0.2 %
+  over 100 iterations from iteration 200, the same default in the tree, the advice and
+  `stopping.add` (which fills in a window or tolerance left out); on a finite-volume run in time
+  over half a flow-through of its own domain (not the lattice's). Finite-volume runs sample every
+  iteration or time step, so plots and criteria see each one, and their report forces cost one
+  gradient pass per sample instead of one per report. The case check warns when a window holds
+  fewer than 10 samples, with a fix (`stopping.window_short`). Switching a case to steady gives
+  its convergence criteria in seconds the steady default; an older steady case's criteria, whose
+  "seconds" were iterations, say iterations when it opens.
+- A rotation rate kept in rpm (a rotating zone's, a rotating wall's) was shown and typed as if it
+  were in rad/s: 100 rpm showed as 954.9 rpm, and 100 typed was kept as 10.5 rpm.
+- Section planes in field scenes seen face on showed white rectangles and specks where cells
+  were missing. The view's near and far planes came out a hair apart for a flat cut, so round-off
+  put parts of it in front of the near plane, which clipped them away.
+- A log colour scale showed zero as grey, like the negative values it has no place for: zero
+  now takes the lowest colour, as values below the range do. Schlieren pictures on a log scale
+  had grey blotches wherever the density did not change.
+- Annotations wider than the picture ran off its edge: they now shrink to fit, and sit on a soft
+  panel of the background colour so they read over dark fields.
+- The schlieren colour bar's unit, kg/m⁴, showed a box for the ⁴: the pictures' font has it now.
+- A free-surface run with an overset body mesh that moves through the water surface stirred up
+  the water beside the body with the default second-order time steps: in a test, a patch sliding
+  through still water at 0.2 m/s made currents of 3.9 m/s. After a body mesh hands cells over,
+  the α step now first balances the earlier step's fluxes on the cells solved now.
+- On Windows, Studio no longer flashes a console window when it rebuilds a SolidCraft part or
+  reads a STEP file, starts the job runner, looks for work left by other sessions, opens a file
+  or a folder, or opens a result in Blender: the programs it starts get no console window.
+- One drag of a number field in Studio made an undo step for every frame that changed the value
+  (some 60 for a one-second drag), and could push older steps out of the 200-step history. A
+  drag is now one undo step, and so is a burst of typing in one field.
+- Deleting something while a case ran said "(Ctrl+Z to undo)", though Ctrl+Z then did nothing
+  until the run stopped. The message now says whether undo waits for the run.
+- A report whose name has a comma, such as Studio's point probes ("Probe, speed"), split its
+  samples.csv header cell in two, so a stored run (the HTML report, studies) read no value for
+  it and the wrong column for every report after it. Such names are now quoted in the header,
+  and a name with a bracket in it ("Lift [wing]") is found too.
+- Lattice Boltzmann runs showed tens of thousands of MLUPS now and then, and the next chunks
+  then grew so long that the run went quiet for seconds (no plots, late answers to agents) and
+  the run-time estimate of later runs was off. The speed is now measured over the last two
+  seconds of the run, and chunks grow at most twofold at a time. The finite-volume solver's MLUPS
+  counts the steps a chunk actually did.
+- `cargo xtask validate` looked for the solver of the lattice Boltzmann cases in
+  `<workspace>/target`, so those cases failed when `CARGO_TARGET_DIR` pointed elsewhere. It now
+  looks where cargo built it.
+- A shape part with a zero or negative size, or a part placed with a zero scale or a value that
+  is not a number, made a part without volume. Making the part now fails with an error that
+  names it.
+- Studio kept showing a mesh made before a part of the case changed: the mesh did not count as
+  out of date. A changed part now asks for a new mesh.
+- Opening a case file that names its part by a path relative to its folder made the wind
+  tunnel's objects again, so a value you had locked in one of them (`value.set`) went back to
+  automatic: the path, taken from the case file's folder, counted as a new part.
+- A value you locked in an object the wind tunnel's template made (with `value.set`, such as the
+  inlet's turbulence intensity or length scale, or the time step) went back to automatic when a
+  new speed, fluid or STL file made the template's objects again. It now stays, and the values it
+  implies follow it; what you did not lock still follows the new settings.
+- `case.set` answered with the setup as it was before the change (the inlet at the old speed).
+  It now answers with the setup as the new settings make it, and names in `setup_conflicts` what
+  did not follow them: an object you changed yourself, or a value you locked that could not be
+  kept.
+- A finite-volume run stopped with "mesh surface … has no boundary condition" when a part's
+  surface was in no boundary, though the case check says such a surface is treated as a wall.
+  It is now a no-slip wall, as the check says, in free-surface runs too.
+- A case file dropped on Studio's window opened at once, and the open case's unsaved changes
+  were lost without a word. Studio now asks whether to save them first, as File > Open case
+  does.
+- Studio's start page showed nothing when a case could not be opened (Open case…, a recent
+  case or a file dropped on the window): the error went to the Output panel, which the page
+  hides. The page now shows it under its title.
+- Studio's Heat and scalars row in the setup tree showed none of its issues (a material without
+  thermal data, buoyancy without gravity): they sit one level down, on the physics' energy. It
+  shows them now, with the advice about heat.
+- File > Import STL… (and Import part in the command palette) could change the part while a
+  run was going. Studio now refuses that until the run stops, as the toolbar's Import part
+  already did.
+
+- **Finite-volume coefficients divide by the part's frontal area, as the lattice solver's do.**
+  Force and moment coefficients of finite-volume runs took the bounding box's rectangle across
+  the flow (Y × Z) as their reference area instead of the part's shadow along X. For a sphere
+  that rectangle is 27 % larger than the circle, so its drag, lift and moment coefficients came
+  out at 0.785 of the lattice solver's, 21 % low; they now come out 27 % higher than before and
+  agree. A box facing X is unchanged, and so are coefficients with a reference area of their own.
+  One function now gives the reference area and length to both solvers, the Frontal area report
+  and Studio's panels.
+- **Reports of ended runs use the reference values the run used.** A run keeps its reference
+  density, speed, area and length (and the values of Frontal area reports) in its `run.json`, and
+  the HTML report and studies read them back. Before, the area was worked back from the drag
+  coefficient column and the reference length taken as the square root of the area, so moment
+  coefficients without a reference length of their own differed from Studio's: by 13 % for a
+  sphere on the lattice solver, 41 % for a 10 m × 5 m frontal box on the finite-volume solver.
+  Runs from before 0.10 are read as before.
+- FluidCraft keeps one connection to the GPU drivers per process instead of opening and closing one
+  for every run and GPU check. This should prevent a lock-up seen in the test suite on Windows with
+  an NVIDIA driver when GPU devices were opened on several threads at once; the fix has not yet been
+  confirmed on that machine.
+- **Pressure coefficients and total pressure measured from the free stream (density-based
+  solver).** The solver's *Total pressure* was absolute while its *Pressure* is gauge, so the
+  *Total pressure coefficient* was off by the reference pressure over the dynamic pressure: 2.79
+  at Mach 2 where 2.44 is right (+0.36; +2.2 at Mach 0.8). *Total pressure* is gauge now, like
+  *Pressure*, and a new field *Absolute total pressure* gives the absolute value, for the total
+  pressure recovery across a shock (p₀₂/p₀₁). A run whose free stream is at a non-zero gauge
+  pressure (high altitude) now reads 0 for the *Pressure coefficient* in the undisturbed stream,
+  and `p_ref` in field functions is that pressure. Lattice Boltzmann, pressure-based and
+  free-surface runs are unchanged, and no solver state changes: forces, residuals and restarts
+  are the same. The glossary and the user guide say which models read the reference pressure.
+- **Scalars, gas mixtures and cavitation fields can be picked before a run.** Pickers, probes,
+  surface and volume reports, exports and field functions knew a physics' passive scalars, the
+  fields of its gas mixture (mass fraction, mole fraction, ppm, vol-%, specific heat, fraction of
+  LFL, flammable cloud, and the density of an ideal gas) and its cavitation fields (vapour
+  fraction, mass transfer rate, absolute pressure) only once a run had made them, and a probe or
+  a surface or volume report on a scalar or a gas field was refused with "the case has no field",
+  also after the run. They are listed from the case now, and the density-based solver's *Absolute
+  total pressure* with them. A test runs each kind of case and checks that every field listed
+  before the run is the one the run writes.
+- **Alpha sub-steps are a setting of the free-surface time stepping.** The sub-steps of the water
+  surface (see *Alpha sub-stepping for free-surface runs* above) could be set only by someone who
+  knew the key: the physics' Time stepping had no row for them and the `value.set` text did not
+  name them. A free-surface physics has an *Alpha sub-steps* row now (a whole number; 1, the
+  default, is none), `value.set` on `time_stepping` takes `{"max_alpha_substeps": 8}` (8.0 too) and
+  keeps the other values of the free surface's time stepping, and the glossary and the user guide say
+  how it works: the most sub-steps a flow step may take, for a plain two-phase run. The interface
+  scheme, the gradient limiter, the pressure tolerances and the other free-surface numerics are
+  not case settings yet.
+- **A saved state opens with the reference values of its run.** A restart file or a `.vtu` file
+  opened from File > Saved states…, the time bar, `results.open`, `scene.show_state`,
+  `scene.animate` or an export had made-up reference values (air at 1 m/s: 1.2 kg/m³, 0 Pa,
+  1.5e-5 m²/s, 1 m and 1 m²), so the *Pressure coefficient*, *Total pressure coefficient*,
+  *Skin friction coefficient*, the acoustic power level and `p_ref` and the other reference values
+  in field functions divided by them. A water run at 2 m/s opened from its `.vtu` files showed a
+  pressure coefficient about 3300 times too large (998 · 4 / 1.2). A saved state now opens with the
+  density, speed, area and length its run kept in `run.json`, and with the pressure and viscosity
+  that runs keep there from now on. What the run did not keep (a run from before, a program's
+  `.vtu` file) comes from the open case, as a live snapshot of that case takes it, and the Output
+  says so; only with no case either are the values made up, and it says that too. A fields file
+  kept its own reference values all along and is unchanged. The restart file of a single-phase
+  finite-volume run also opened with its pressure over the density (the file keeps p / ρ, and the
+  state called that Pa); it now shows Pa, as the live fields do, with the density of the run's
+  reference values.
+- **The case check says what the finite-volume run would refuse.** A case could pass the check
+  and the run then stop at its start with a message: the wrong way round for an agent (through
+  MCP) or a user who asks the check first. With the density-based solver, conducting solids,
+  periodic pairs or mesh interfaces, and particles gave no error (the advisor only warned about
+  the pairs, and said the run "leaves them out or stops"), and neither did an FSI coupling with
+  the Eulerian multiphase model. Conducting solids with the Eulerian model were red, but only
+  through `solid.needs_energy` and `eulerian.energy`, whose fixes undid each other and neither of
+  which named the solids. Each now has an error with a fix: `solid.density_based`,
+  `periodic.density_based` and `particles.density_based` (fix: the pressure-based finite-volume
+  solver; the hint gives the other way out), and `solid.eulerian` and `fsi.eulerian` (fix: switch
+  the Eulerian model off). The other refusals at the start of the run were covered already, by
+  `solid.free_surface`, `fsi.solver`, `fsi.free_surface` and `particles.free_surface`. A new test
+  builds each case, asks the check, hands the same case to the run builder and takes the fix.
+- **A free-surface run writes Wall y+ as a cell field too.** The free-surface solver gave the walls'
+  y+ only on the wall faces, so a scene could not colour the hull by it, and the advisor's check
+  of the wall y+ after a run (`bp.mesh.wall_y_plus`), which reads the cell field, never saw it
+  for a ship case: an agent that asked `advice_list` after a run of the KCS hull with prism
+  layers got no word on the first layer's y+. Each wall cell now holds the largest y+ of its wall
+  faces the liquid wets, and every other cell (a hull cell that is dry all over too) holds NaN;
+  the scenes offer the field before the run starts, and the post-run y+ advice covers ship cases
+  (on the automated sea mesh, which has no prism layers on the hull, it says so instead of asking
+  for a thinner first layer, as the note at the end of the run does). The boundary field and that
+  note are as they were, and the results do not change.
+- **Advice after a run through MCP has the checks of the finished run.** The advisor's checks
+  that read the fields a run ended with (the wall y+ against the wall treatment, the laminar share
+  of a transition run, the age of the air, the resolved Courant number, a non-Newtonian fluid at
+  its viscosity bounds) had them only in a session with live scenes, that is in Studio. The MCP
+  server's headless session and the command line kept none, so `advice_list` after a run left
+  those checks out without a word. Every run now hands its final fields to the session.
+- **The MCP server forgives an agent's usual slips and says where it stands.** A dogfood run (an
+  agent driving the server over stdio as Claude Desktop does) found where agents lose time. The
+  advisor's fixes name a command with a dot (`case.level`) and the server answered `no tool`: the dot
+  now counts as the underscore, and a name that is no tool names the closest ones (`case_levl`: did
+  you mean `case_level`?), also from `tool_schema`. A parameter error (`invalid type: string
+  "freestream", expected struct InitOpts`) ends with `see tool_schema {tool: "case_set"} for the full
+  schema`, after the tag and values of a tagged enum, or the fields of a struct, when the message
+  names it (also for a step of `case_batch`); a nested object or array sent as a string of JSON is
+  taken as the object or array it spells (also in the steps of a batch). A client may start the headless server in a folder it cannot write to (Claude Desktop on
+  macOS: `/`), where the first `run_start` failed with `Permission denied` and relative paths went
+  somewhere unexpected: the server now moves to `FluidCraft` in the home folder, says so on stderr,
+  and `session_info` reports the `working_folder`. The instructions and prompts told the agent to
+  poll `run_status {wait_s: 30}`, which returns at the first news (agents called it hundreds of
+  times, 3.6k characters each): they now say `{wait_s: 50, until_end: true}`, which waits for the
+  end of the run for up to 50 s, inside the 60 s many clients give a call. The instructions also
+  carry a short validated range (the prompts sent the agent to `VALIDATION.md`, which Claude Desktop
+  cannot read), how to colour a density-based run's scenes (Mach number, schlieren with a fixed
+  range), that `derived` describes the lattice (`mesh_plan` has the finite-volume cells against their limit)
+  and that paths should be absolute. The compact tool schemas no longer point to `tool_schema` for
+  an enum they show in full.
+- **The advisor no longer gives a false sense of safety.** A recorded agent session ran a 1 mm
+  sphere in air at 20 m/s on the lattice (Reynolds number about 1370, 16 and 24 cells across): the
+  lattice switched its Smagorinsky large-eddy model on to stay stable, the drag coefficient came
+  out 0.66 to 0.70 against about 0.4, and the advisor still said "Ready to run" and then "Valid
+  simulation". A new warning, `bp.mesh.lattice_under_resolved`, now fires exactly where the case's
+  `derived.les` says the lattice switched the model on: forces are indicative only, with the
+  validation's numbers (a sphere at Re 1000 on 16 cells per diameter: 0.75 against about 0.44), so
+  the case stays "Against best practice" until it is resolved or accepted with a reason. The
+  `bp.mesh.lattice_resolution` text said a sphere is 5.8 % off at 12 cells and 2.9 % at 20, which
+  are Re 100 numbers; it now says so and that a higher Reynolds number needs more cells. Four more
+  corrections, each from the same sessions. A force or moment about zero (the lift of a symmetric
+  body, 1e-6 N beside a drag of 1e-4 N) could never be "settled" because it was judged against its
+  own mean (drifts of 142 % and 379 % for a lift of 0.009 N beside a drag of 225 N); it is now
+  judged against the largest force or moment of its kind in the case, and the message says so.
+  The shock-wave warning (the lattice at Mach 2) said to use the density-based solver but gave no
+  fix; it now has one, "Use the density-based solver". `advice.accept` took anything: a misspelt
+  rule got "errors must be fixed", and a wrong node (`meshes/lattice` for `meshes/Lattice`) or
+  advice that was not firing was accepted without a word and then did nothing. It now checks that
+  the rule exists (and offers the closest rule ids if not), that it is not an error, and that it
+  fires at that node now (and lists the nodes where it does if not). And the checks of a finished
+  run no longer disappear when you only go on with it: new stopping criteria, more flow-throughs
+  and `run.more` keep them, while a change of the physics, mesh, solver, reports or flow takes
+  them away as before, and the verdict's next step then says that the case changed since the run
+  and to run it again, where it used to say to run the case.
+- **Six dead ends of the command layer now say why and how out.** A run of the MCP server found
+  them. A part that could not be made (its file gone, SolidCraft not installed) is
+  an error on the part (`geometry/parts/Wing`, rule `part.not_made`; a warning when the run uses
+  an imported mesh and needs no part), so `case_get`, `case_check` (the geometry folder, the
+  next step) and the verdict say why the case has no geometry, and `run.start` makes the part
+  again once its cause is fixed; the same for the file of an imported STL part. Before, only a
+  note of `case_open` did. `derived` no longer shows lattice cells, memory, LES switch and time step for a finite-volume
+  case (`mesh.plan` has its cells); `reynolds` and `mach` stay. A results folder, case file or
+  part file that cannot be used is named by its absolute path, and the folder error says
+  `case.set {"out": "<an absolute folder>"}`. `run.more {"steps": N}` runs the steps also when the
+  run ended at a stopping criterion, as `run.step` does; without steps the error names the
+  commands that go on (`case.set {"flow_throughs": …}` for the flow-throughs, `object.patch` for
+  the others) instead of "change it". The schema of `case_set.cells` says 8 to 1024, as the
+  command does. `case.set {"fluid": …}` with the fluid the case has no longer marks the physics
+  as changed by you, so a later speed still reaches it, and the conflict message names the
+  command that sets the object.
+
+## [0.9.2] – 2026-12-01
+
+Studio scenes: contour lines, background colour, text overlays, lighting presets and 3D arrows.
+Force reports pick their direction as ±X, ±Y, ±Z or any vector. Render in Blender (Cycles
+pictures and videos of field scenes).
+
+## [0.9.1] – 2026-12-01
+
+Studio uses X, Y and Z for every position and direction. Derived parts: rows of parallel planes,
+sample grids, thresholds, several isosurface values, line probes along an axis. Camera position
+by value, editable 3D velocity planes, streamline step settings, line widths, colour-bar titles.
+
+## Before 0.9.1 (2026-11-27 to 2026-11-30)
+
+Internal test builds, summarised:
+
+- **Solvers:** GPU lattice Boltzmann (D3Q19 TRT, D3Q27 cumulant, static and dynamic local
+  refinement, double precision); finite-volume SIMPLEC/PIMPLE with k-ω SST, Spalart–Allmaras,
+  realizable k-ε and Wilcox k-ω, all-y+, low-y+ and wall-function treatments, γ transition model and
+  automatic turbulence-model choice; VOF free surface, wave forcing zones; energy equation, passive
+  scalars and Boussinesq buoyancy.
+- **Meshes and motion:** block meshes, Gmsh and OpenFOAM import, automated mesh with prism layers,
+  IGES import; 6-DOF motion, overset meshes and morphing meshes.
+- **Studio:** simulation-tree workbench, live scenes and monitor plots, derived parts and
+  constrained streamlines, best-practice advisor and validity ladder, restart files, autosave and
+  resume, parameter studies and HTML reports.
+- **Agents:** MCP server sharing Studio's command layer.
+- **Validation:** `cargo xtask validate` with documented cases from Poiseuille flow and the DFG
+  cylinders to NASA TMR, ERCOFTAC T3A, de Vahl Davis and free-surface reference cases.

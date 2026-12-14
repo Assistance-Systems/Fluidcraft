@@ -1,0 +1,52 @@
+id = "fv-t3a-gamma-retheta"
+title = "k-ω SST with the γ-Re_θ transition model on the ERCOFTAC T3A flat plate"
+
+# Physical set-up. The test fv/tests/gamma_re_theta.rs builds the mesh and the case and asserts
+# its checks itself against reference.csv (cited ERCOFTAC values) and correlations. As in the AIAA transition
+# modeling workshop and Langtry & Menter (2009), the free stream is set at an inlet ahead of the
+# plate, with a symmetry plane between, and decays on its way to the leading edge.
+[flow]
+model = "k-ω SST (Menter et al. 2003) with the four-equation γ-Re_θ transition model (Langtry & Menter 2009), low-y+ wall treatment"
+velocity = 5.4
+nu = 1.5e-5
+inlet_turbulence_intensity = 0.035
+inlet_eddy_viscosity_ratio = 11.9
+inlet_ahead_of_leading_edge = 0.04
+leading_edge_tu_measured = 0.0304   # at x = 0.045 m
+alpha_u = 0.7
+alpha_p = 0.3
+residual_tolerance = 1.0e-7
+
+[geometry]
+plate_length = 1.2                  # the test; the experiment's plate is 1.7 m
+domain_height = 0.3
+top = "symmetry"
+ahead_of_plate = "symmetry"
+outlet = "fixed pressure"
+first_cell = 2.0e-5                 # y+ below 1 on the turbulent part
+
+# The quick-tier smoke test: 8 columns ahead of the plate from 2 mm at the leading edge; 30
+# columns along the plate growing geometrically from 2 mm; 30 rows to 0.3 m; 400 iterations.
+# T3_MESH=nx,ny and T3_ITERATIONS=n change the mesh and the iterations for a refinement study.
+[[run]]
+name = "smoke"
+columns_ahead = 8
+columns = 30
+rows = 30
+leading_edge_column = 2.0e-3
+iterations = 400
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-03"
+tests = "Bypass transition with the γ-Re_θ model under 3 % free-stream turbulence: where the boundary layer turns turbulent, the measured start and end on the ERCOFTAC T3A plate (cited values), laminar and turbulent skin friction against flat-plate correlations"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "gamma_re_theta"
+filter = "t3a_turns_turbulent_near_the_measured_onset"

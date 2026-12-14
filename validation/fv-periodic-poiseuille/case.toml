@@ -1,0 +1,28 @@
+id = "fv-periodic-poiseuille"
+title = "Plane Poiseuille flow through a periodic pair"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-PER-01"
+tests = "Translational periodic pair joined as internal faces; flow drive holding a bulk velocity or a mass flow; the pressure gradient along the period"
+doc = ""
+runner = "cargo-test"
+
+# The tests assert the exact solution themselves (fv/tests/periodic.rs, fv/tests/periodic_case.rs).
+[[harness.run]]
+grid = "4x16"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "periodic"
+filter = "periodic_channel_reproduces_the_poiseuille_profile"
+
+# The same flow set up as a case (periodic.add with a mass-flow drive) and run through FvSolver.
+[[harness.run]]
+grid = "case-3x16"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "periodic_case"
+filter = "a_driven_periodic_channel_runs_from_the_case"

@@ -1,0 +1,15 @@
+case,metric,value,lo,hi,source
+# Exact results of ideal ventilation (theory, no measurement). tau_n = V/Q is the nominal time
+# constant; ages are given over tau_n. The quick tests evaluate the piston-flow values on the
+# run's own cells (fv/tests/ventilation.rs); the full-mixing values are the other limit, for the
+# planned room run (README).
+piston,exhaust_age_over_tau_n,1.0,,,"Sandberg (1981), What is ventilation efficiency?, Building and Environment 16(2) 123-135: in any steady flow the air leaving is on average tau_n old (exact)"
+piston,room_mean_age_over_tau_n,0.5,,,"Sandberg (1981): piston flow, tau(x) = x/U, room mean tau_n/2 (exact)"
+piston,air_exchange_efficiency,1.0,,,"Sandberg (1981): tau_n/(2 <tau>) is 100 % for piston flow (exact)"
+piston,exhaust_decay_area_over_tau_n,1.0,,,"Sandberg & Sjoberg (1983), The use of moments for assessing air quality in ventilated rooms, Building and Environment 18(4) 181-197: the area under the normalised exhaust decay curve is V/Q, by conservation of the tracer (exact, any flow)"
+full_mixing,room_mean_age_over_tau_n,1.0,,,"Sandberg (1981): full mixing, the age is tau_n everywhere (exact)"
+full_mixing,air_exchange_efficiency,0.5,,,"Sandberg (1981): 50 % for full mixing (exact)"
+full_mixing,air_change_effectiveness,1.0,,,"ASHRAE Standard 129-1997, Measuring Air-Change Effectiveness: 1 for full mixing (exact, by definition)"
+full_mixing,concentration_at_1_tau_n,0.36787944,,,"c/c0 = exp(-t/tau_n) of a fully mixed room at t = tau_n, exp(-1) (exact; Etheridge & Sandberg 1996, Building Ventilation: Theory and Measurement, Wiley)"
+full_mixing,concentration_at_3_tau_n,0.04978707,,,"exp(-3): a fully mixed room is 95 % flushed after three time constants (exact)"
+full_mixing,zero_start_mean_age_at_3_tau_n_over_tau_n,0.95021293,,,"age counted from the start in a fully mixed room, tau_n (1 - exp(-t/tau_n)), at t = 3 tau_n (exact)"

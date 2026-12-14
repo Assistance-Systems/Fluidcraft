@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Runs without temperature-dependent properties are unchanged, bit for bit, by them:
+//! fingerprints of heat runs through the case contract (a steady laminar air channel between
+//! hot walls, a steady k-ω SST water channel heated from below with buoyancy, a transient
+//! ideal-gas room of air with a warm inflow, a transient gas mixture with hydrogen along a hot
+//! wall, and the first steps of a laminar methane flame) taken with the code before the
+//! property laws and mixture-averaged transport went in (e2959fb).
+
+mod golden;
+
+use fluidcraft_case::setup::{Setup, SetupEdit};
+use fluidcraft_case::solver::{step_coupled, Solver};
+use fluidcraft_fv::solver::FvSolver;
+use fluidcraft_mesh::block::BlockMesh;
+use fluidcraft_mesh::{PatchKind, PolyMesh};
+use serde_json::{json, Value};
+
+/// FNV-1a over the bits of every cell and boundary field the solver shows.
+fn fingerprint(s: &FvSolver) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |v: &[f64]| {
+        for x in v {
+            for b in x.to_bits().to_le_bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+    };
+    let f = s.fields();
+    // the Courant number every run in time shows, and the wall shear stress in the wall cells
+    // (for the skin friction coefficient), shown since these fingerprints were taken (#229), are
+    // left out: the solver works them out from the same state
+    for info in f.names(0).into_iter().filter(|i| i.name != "Courant number" && i.name != "Wall shear stress") {
+        eat(&f.cell_values(0, &info.name).unwrap());
+    }
+    // the flow on every boundary face (velocity, pressure, mass flux), shown for surface reports
+    // since these fingerprints were taken (#228), is left out: the solver works it out from the same state
+    for info in f.boundary_names(0).into_iter().filter(|i| !REPORT_FACE_FIELDS.contains(&i.name.as_str())) {
+        eat(&f.boundary_values(0, &info.name).unwrap());
+    }
+    eat(&s.flow.flux);
+    h
+}
+
+/// The boundary-face fields the solver shows for surface reports.
+const REPORT_FACE_FIELDS: [&str; 3] = ["Velocity", "Pressure", "Mass flux"];
+
+fn mesh(nx: usize, ny: usize, size: [f64; 2], kinds: [PatchKind; 4]) -> PolyMesh {
+    BlockMesh::new_2d(nx, ny, [0.0, 0.0], size, 0.1).side(0, "xmin", kinds[0]).side(1, "xmax", kinds[1]).side(2, "bottom", kinds[2]).side(3, "top", kinds[3]).build().unwrap()
+}
+
+const CHANNEL: [PatchKind; 4] = [PatchKind::Patch, PatchKind::Patch, PatchKind::Wall, PatchKind::Wall];
+
+fn setup(physics: Value, boundaries: Value) -> Setup {
+    let mut s: Setup = serde_json::from_value(json!({
+        "physics": [physics],
+        "regions": [{"name": "Box", "physics": "Fluid",
+                     "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
+                     "boundaries": boundaries}]
+    }))
+    .unwrap();
+    s.resolve();
+    s
+}
+
+/// Air at 300 K flows between walls at 400 K, laminar and steady, at constant density.
+fn air_channel() -> u64 {
+    let physics = json!({"name": "Fluid", "phases": {"type": "single", "material": "Air"}, "time": "steady", "turbulence": "laminar",
+                         "initial": {"type": "uniform", "velocity": [0.2, 0.0, 0.0]}, "energy": {"initial_temperature": 300.0}});
+    let boundaries = json!([
+        {"name": "In", "surfaces": ["xmin"], "type": "inlet", "speed": 0.2, "direction": [1.0, 0.0, 0.0], "thermal": {"type": "temperature", "value": 300.0}},
+        {"name": "Out", "surfaces": ["xmax"], "type": "outlet", "pressure": 0.0},
+        {"name": "Walls", "surfaces": ["bottom", "top"], "type": "wall", "thermal": {"type": "temperature", "value": 400.0}}]);
+    let mut solver = FvSolver::new(&setup(physics, boundaries), "Box", mesh(20, 8, [0.2, 0.02], CHANNEL)).unwrap();
+    for _ in 0..25 {
+        step_coupled(&mut solver, &mut [], 1.0, 1, 0.0).unwrap();
+    }
+    fingerprint(&solver)
+}
+
+/// Water at 293 K in a k-ω SST channel heated from below (20 kW/m²), with buoyancy.
+fn water_channel() -> u64 {
+    let physics = json!({"name": "Fluid", "phases": {"type": "single", "material": "Water"}, "time": "steady", "turbulence": "k_omega_sst",
+                         "gravity": [0.0, -9.81, 0.0], "initial": {"type": "uniform", "velocity": [0.5, 0.0, 0.0]},
+                         "energy": {"initial_temperature": 293.0, "buoyancy": true}});
+    let boundaries = json!([
+        {"name": "In", "surfaces": ["xmin"], "type": "inlet", "speed": 0.5, "direction": [1.0, 0.0, 0.0]},
+        {"name": "Out", "surfaces": ["xmax"], "type": "outlet", "pressure": 0.0},
+        {"name": "Heater", "surfaces": ["bottom"], "type": "wall", "thermal": {"type": "heat_flux", "value": 20000.0}},
+        {"name": "Top", "surfaces": ["top"], "type": "wall"}]);
+    let mut solver = FvSolver::new(&setup(physics, boundaries), "Box", mesh(16, 8, [0.4, 0.04], CHANNEL)).unwrap();
+    for _ in 0..15 {
+        step_coupled(&mut solver, &mut [], 1.0, 1, 0.0).unwrap();
+    }
+    fingerprint(&solver)
+}
+
+/// A transient ideal-gas room of air (Sutherland viscosity) with a warm inflow at 350 K.
+fn gas_room() -> u64 {
+    let physics = json!({"name": "Fluid", "phases": {"type": "single", "material": "Air"}, "time": "transient", "turbulence": "laminar",
+                         "gravity": [0.0, -9.81, 0.0], "initial": {"type": "uniform", "velocity": [0.0, 0.0, 0.0]},
+                         "density": {"type": "ideal_gas"}, "energy": {"initial_temperature": 293.15}});
+    let boundaries = json!([
+        {"name": "In", "surfaces": ["xmin"], "type": "inlet", "speed": 0.2, "direction": [1.0, 0.0, 0.0], "thermal": {"type": "temperature", "value": 350.0}},
+        {"name": "Out", "surfaces": ["xmax"], "type": "outlet", "pressure": 0.0},
+        {"name": "Walls", "surfaces": ["bottom", "top"], "type": "wall"}]);
+    let mut solver = FvSolver::new(&setup(physics, boundaries), "Box", mesh(12, 6, [1.2, 0.6], CHANNEL)).unwrap();
+    for _ in 0..3 {
+        step_coupled(&mut solver, &mut [], 0.05, 6, 0.0).unwrap();
+    }
+    fingerprint(&solver)
+}
+
+/// A transient mixture of hydrogen and CO2 in air along a wall at 380 K.
+fn hydrogen_room() -> u64 {
+    let physics = json!({"name": "Fluid", "phases": {"type": "single", "material": "Air"}, "time": "transient", "turbulence": "laminar",
+                         "gravity": [0.0, -9.81, 0.0], "initial": {"type": "uniform", "velocity": [0.0, 0.0, 0.0]},
+                         "density": {"type": "ideal_gas"}, "energy": {"initial_temperature": 293.15},
+                         "species": {"components": [{"gas": "h2"}, {"gas": "co2", "initial": 0.001}]}});
+    let boundaries = json!([
+        {"name": "In", "surfaces": ["xmin"], "type": "inlet", "speed": 0.2, "direction": [1.0, 0.0, 0.0],
+         "species": [{"gas": "h2", "mass_fraction": 0.01}, {"gas": "co2", "mass_fraction": 0.02}]},
+        {"name": "Out", "surfaces": ["xmax"], "type": "outlet", "pressure": 0.0},
+        {"name": "Hot", "surfaces": ["bottom"], "type": "wall", "thermal": {"type": "temperature", "value": 380.0}},
+        {"name": "Top", "surfaces": ["top"], "type": "wall"}]);
+    let mut solver = FvSolver::new(&setup(physics, boundaries), "Box", mesh(12, 6, [1.2, 0.6], CHANNEL)).unwrap();
+    for _ in 0..3 {
+        step_coupled(&mut solver, &mut [], 0.05, 6, 0.0).unwrap();
+    }
+    fingerprint(&solver)
+}
+
+/// The first steps of a laminar premixed methane flame lit at the open end of a short tube
+/// (the library's one-step methane, the solver's constant transport).
+fn flame() -> u64 {
+    let (wf, wo) = (0.016_042_46, 0.031_998_8);
+    let o2 = fluidcraft_case::combustion::thermo::air_oxygen();
+    let yf = 1.0 / (1.0 + 2.0 * wo / wf / o2);
+    let yo = (1.0 - yf) * o2;
+    let physics = json!({"name": "Fluid", "phases": {"type": "single", "material": "Air"}, "time": "transient", "turbulence": "laminar",
+                         "initial": {"type": "uniform", "velocity": [0.0, 0.0, 0.0]}, "density": {"type": "ideal_gas"},
+                         "energy": {"initial_temperature": 300.0},
+                         "species": {"carrier": "n2", "components": [{"gas": "ch4", "initial": yf}, {"gas": "o2", "initial": yo}, {"gas": "co2"}, {"gas": "h2o"}]}});
+    let boundaries = json!([
+        {"name": "Closed end", "surfaces": ["xmin"], "type": "wall"},
+        {"name": "Open end", "surfaces": ["xmax"], "type": "outlet", "pressure": 0.0},
+        {"name": "Sides", "surfaces": ["bottom", "top"], "type": "symmetry"}]);
+    let mut s = setup(physics, boundaries);
+    s.apply(SetupEdit::PresetReactions { physics: "Fluid".into(), mechanism: "methane_1step".into(), rate: None }).unwrap();
+    let zone = json!({"name": "Spark", "shape": {"type": "box", "min": [0.003, -1.0, -1.0], "max": [1.0, 1.0, 1.0]}, "temperature": 2300.0, "duration": 1e-3});
+    s.apply(SetupEdit::SetIgnition { physics: "Fluid".into(), ignition: serde_json::from_value(zone).unwrap() }).unwrap();
+    let m = mesh(40, 1, [0.004, 1e-3], [PatchKind::Wall, PatchKind::Patch, PatchKind::Symmetry, PatchKind::Symmetry]);
+    let mut solver = FvSolver::new(&s, "Box", m).unwrap();
+    for _ in 0..6 {
+        step_coupled(&mut solver, &mut [], 2e-4, 4, 1e-9).unwrap();
+    }
+    fingerprint(&solver)
+}
+
+fn fingerprints() -> [u64; 5] {
+    [air_channel(), water_channel(), gas_room(), hydrogen_room(), flame()]
+}
+
+/// Computed with the code before the property laws went in (e2959fb), on the reference machine's
+/// floating point (see `golden/mod.rs`).
+const BEFORE: [u64; 5] = [2711830152941486357, 15503844074848305491, 9489749684806049088, 2167131811447994513, 9656374551968991348];
+
+/// Runs with constant properties (and the gas runs with their built-in laws) give the same
+/// results as before, bit for bit.
+#[test]
+fn runs_without_property_laws_are_unchanged_bit_for_bit() {
+    let now = fingerprints();
+    println!("fingerprints: {now:?}");
+    golden::check("runs without property laws", now, BEFORE, fingerprints);
+}

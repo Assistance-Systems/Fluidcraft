@@ -1,0 +1,27 @@
+id = "euler-cylinder-bow-shock"
+title = "Bow shock in front of a circular cylinder at Mach 3 (Billig's correlation, Rayleigh pitot)"
+
+mach = 3.0
+gas = "air, gamma 1.4, 1 bar and 250 K (total temperature 700 K)"
+domain = "front half of a cylinder of radius 1 m; polar mesh out to r/R = 3 + 3.5 (1 - cos theta), theta from the stagnation line: 3 R in front and 6.5 R at the shoulders (x = 0), smooth across the stagnation line"
+cells = [120, 80]           # around the half cylinder x radially, radial grading 3; 240 x 160 for the grid study
+boundaries = "free stream on the outer arc, supersonic outflow at the shoulders, slip wall on the cylinder"
+solver = "local time step, Courant 0.6, Venkatakrishnan limiter, 12 000 iterations (the residual levels off at 1e-4 to 1e-2 of its start); HLLE, and HLLC with the switch to HLLE at strong shocks"
+measured = "stand-off: where the pressure on the stagnation line passes the middle of the normal-shock jump; stagnation pressure and temperature: the wall cell on the stagnation line"
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "C4 compressible"
+tests = "Density-based Euler solver on a blunt body: detached bow shock against Billig's correlation, stagnation pressure against the Rayleigh pitot formula, stagnation temperature against the total temperature"
+doc = "VALIDATION.md#compressible-bow-shock-in-front-of-a-cylinder-at-mach-3"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "120x80"
+tier = "full"
+package = "fluidcraft-fv"
+test = "euler"
+filter = "bow_shock_in_front_of_a_cylinder_at_mach_3"
+ignored = true
+# about 4 minutes on 4 cores with --release (two fluxes); the test asserts the tolerances

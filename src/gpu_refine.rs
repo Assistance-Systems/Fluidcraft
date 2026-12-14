@@ -1,0 +1,410 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Nested grid levels on the GPU: one [`GpuSolver`] per level on a shared device, coupled by
+//! the kernels of `refine.wgsl` exactly as [`crate::refine::Refined`] couples them on the CPU.
+//! A coarse step is encoded as one recursion (level l takes one step, level l+1 two, with the
+//! ghost layer filled before each and the parent restricted after), so a chunk of coarse
+//! steps is one queue submission and the GPU never waits for the CPU.
+
+use crate::gpu::{entry, lattice_header, storage, GpuContext, GpuSolver, PendingPick, RING};
+use crate::refine::Refined;
+use crate::sim::RESIDUAL_EVERY;
+use crate::solver::{Residuals, Solver};
+use std::collections::{HashMap, VecDeque};
+use std::sync::mpsc;
+use wgpu::util::DeviceExt;
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct RefineParams {
+    pn: u32,
+    cn: u32,
+    n_list: u32,
+    n_ghost: u32,
+    pnx: u32,
+    pny: u32,
+    pnz: u32,
+    n_cover: u32,
+    cnx: u32,
+    cny: u32,
+    cnz: u32,
+    inc: u32,
+    ples: u32,
+    cles: u32,
+    pad0: u32,
+    pad1: u32,
+}
+
+/// The coupling of level l (child) to level l−1 (parent).
+struct Link {
+    sample: wgpu::ComputePipeline,
+    ghost: wgpu::ComputePipeline,
+    moments: wgpu::ComputePipeline,
+    restrict: wgpu::ComputePipeline,
+    /// [parent's current buffer][start or end of the parent's step]
+    bg_sample: [[wgpu::BindGroup; 2]; 2],
+    /// [child's current buffer][t = 0, ½, 1]
+    bg_ghost: [[wgpu::BindGroup; 3]; 2],
+    /// [child's current buffer]
+    bg_moments: [wgpu::BindGroup; 2],
+    /// [parent's current buffer]
+    bg_restrict: [wgpu::BindGroup; 2],
+    n_list: u32,
+    n_ghost: u32,
+    n_child: u32,
+    n_cover: u32,
+}
+
+struct Pending {
+    index: wgpu::SubmissionIndex,
+    slot: usize,
+    steps: usize,
+    force: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    residual: Option<mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>>,
+    picks: Vec<Option<PendingPick>>,
+}
+
+/// One chunk of coarse steps on all levels.
+pub struct LevelChunk {
+    /// Force on the measured bodies (finest level, its lattice units), summed over the chunk's
+    /// coarse steps, each the mean over that step's finest-level steps.
+    pub force: [f64; 3],
+    /// Its moment about the finest level's `moment_ref`, averaged the same way.
+    pub torque: [f64; 3],
+    pub steps: usize,
+    /// Change of the coarsest level over its last step, every [`RESIDUAL_EVERY`] steps.
+    pub residual: Option<Residuals>,
+    /// Per level: the cells asked for and their populations at the chunk's end.
+    pub picked: Vec<Option<(Vec<u32>, Vec<f32>)>>,
+    /// Per named surface of the measured bodies, then one row for wall links on none: the gauge force and
+    /// moment `[Fx, Fy, Fz, Tx, Ty, Tz]` (finest level), summed and averaged like `force` and `torque`.
+    /// Empty when the bodies name no surfaces.
+    pub surf: Vec<[f64; 6]>,
+}
+
+pub struct GpuRefined {
+    pub levels: Vec<GpuSolver>,
+    links: Vec<Link>,
+    pending: VecDeque<Pending>,
+    ready: VecDeque<LevelChunk>,
+    next_slot: usize,
+    since_res: usize,
+    pub adapter_name: String,
+    ctx: GpuContext,
+}
+
+fn dispatch(enc: &mut wgpu::CommandEncoder, pipe: &wgpu::ComputePipeline, bg: &wgpu::BindGroup, count: u32) {
+    if count == 0 {
+        return;
+    }
+    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("refine"), timestamp_writes: None });
+    pass.set_pipeline(pipe);
+    pass.set_bind_group(0, bg, &[]);
+    let groups = count.div_ceil(64);
+    pass.dispatch_workgroups(groups.min(65535), groups.div_ceil(65535), 1);
+}
+
+impl GpuRefined {
+    /// Upload every level of `cpu` (two or more) to one GPU and set up their coupling.
+    pub fn new(cpu: &Refined) -> Result<GpuRefined, String> {
+        if cpu.levels.len() < 2 {
+            return Err("GpuRefined needs two or more grid levels".into());
+        }
+        Self::on(GpuContext::new()?, cpu)
+    }
+
+    /// As [`GpuRefined::new`] on an existing device.
+    pub fn on(ctx: GpuContext, cpu: &Refined) -> Result<GpuRefined, String> {
+        if cpu.levels.len() < 2 {
+            return Err("GpuRefined needs two or more grid levels".into());
+        }
+        let aos = std::env::var("FLUIDCRAFT_GPU_LAYOUT").is_ok_and(|v| v.eq_ignore_ascii_case("aos"));
+        let soa = !aos;
+        let levels = cpu.levels.iter().map(|lv| GpuSolver::on(&ctx, &lv.solver, soa)).collect::<Result<Vec<_>, _>>()?;
+        let module = ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("refine.wgsl"),
+            source: wgpu::ShaderSource::Wgsl((lattice_header(&cpu.levels[0].solver, soa) + include_str!("refine.wgsl")).into()),
+        });
+        let mut links = vec![];
+        for l in 1..cpu.levels.len() {
+            links.push(Self::link(&ctx.device, &module, &cpu.levels[l - 1].solver, &cpu.levels[l], &levels[l - 1], &levels[l]));
+        }
+        Ok(GpuRefined { levels, links, pending: Default::default(), ready: Default::default(), next_slot: 0, since_res: RESIDUAL_EVERY, adapter_name: ctx.adapter_name.clone(), ctx })
+    }
+
+    fn link(device: &wgpu::Device, module: &wgpu::ShaderModule, ps: &Solver, child: &crate::refine::Level, pg: &GpuSolver, cg: &GpuSolver) -> Link {
+        let cs = &child.solver;
+        let pipe = |e: &str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(e),
+                layout: None,
+                module,
+                entry_point: Some(e),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let (sample, ghost, moments, restrict) = (pipe("sample_macro"), pipe("fill_ghost"), pipe("child_moments"), pipe("restrict_down"));
+        // the parent cells the ghosts are interpolated from, each once
+        let mut slot: HashMap<usize, u32> = HashMap::new();
+        let mut plist: Vec<u32> = vec![];
+        let mut gdata: Vec<u32> = Vec::with_capacity(child.ghosts.len() * 17);
+        for g in &child.ghosts {
+            gdata.push(g.cell as u32);
+            for &(c, w) in &g.from {
+                let s = *slot.entry(c).or_insert_with(|| {
+                    plist.push(c as u32);
+                    plist.len() as u32 - 1
+                });
+                gdata.push(s);
+                gdata.push(w.to_bits());
+            }
+        }
+        let cover: Vec<u32> = child.covered.iter().flat_map(|c| std::iter::once(c.cell as u32).chain(c.children.iter().map(|&k| k as u32))).collect();
+        let (pd, cd) = (ps.grid.dims(), cs.grid.dims());
+        let (pr, cr) = (ps.relax, cs.relax);
+        let rp = RefineParams {
+            pn: ps.grid.n() as u32,
+            cn: cs.grid.n() as u32,
+            n_list: plist.len() as u32,
+            n_ghost: child.ghosts.len() as u32,
+            pnx: pd[0] as u32,
+            pny: pd[1] as u32,
+            pnz: pd[2] as u32,
+            n_cover: child.covered.len() as u32,
+            cnx: cd[0] as u32,
+            cny: cd[1] as u32,
+            cnz: cd[2] as u32,
+            inc: pr.inc as u32,
+            ples: pr.les as u32,
+            cles: cr.les as u32,
+            pad0: 0,
+            pad1: 0,
+        };
+        let double = ps.precision() == crate::case::Precision::Double;
+        let w = if double { 8 } else { 4 };
+        let rp = crate::gpu::uniform_bytes(&rp, &[pr.tau0, pr.cs2, cr.tau0, cr.cs2], double);
+        let uni = |label: &str, bytes: &[u8]| device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: bytes, usage: wgpu::BufferUsages::UNIFORM });
+        let rp_buf = uni("refine params", &rp);
+        let t_buf = [0.0f32, 0.5, 1.0].map(|t| uni("ghost time", bytemuck::cast_slice(&[t, 0.0, 0.0, 0.0])));
+        let none = wgpu::BufferUsages::empty();
+        let plist_buf = storage(device, "sampled parent cells", bytemuck::cast_slice(&plist), none);
+        let mac = [0, 1].map(|_| storage(device, "parent macro", &vec![0u8; plist.len().max(1) * 10 * w], none));
+        let ghosts_buf = storage(device, "ghosts", bytemuck::cast_slice(&gdata), none);
+        let cmom = storage(device, "child moments", &vec![0u8; cs.grid.n() * 4 * w], none);
+        let cover_buf = storage(device, "covered", bytemuck::cast_slice(&cover), none);
+        let bg = |label: &str, p: &wgpu::ComputePipeline, e: &[wgpu::BindGroupEntry]| device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(label), layout: &p.get_bind_group_layout(0), entries: e });
+        let bg_sample = [0usize, 1].map(|pc| {
+            [0usize, 1].map(|t| bg("sample", &sample, &[entry(0, &rp_buf), entry(1, &pg.f[pc]), entry(3, &pg.flags_buf), entry(5, &plist_buf), entry(6, &mac[t])]))
+        });
+        let bg_ghost = [0usize, 1].map(|cc| {
+            [0usize, 1, 2].map(|t| bg("ghost", &ghost, &[entry(0, &rp_buf), entry(2, &cg.f[cc]), entry(6, &mac[0]), entry(7, &mac[1]), entry(8, &ghosts_buf), entry(11, &t_buf[t])]))
+        });
+        let bg_moments = [0usize, 1].map(|cc| bg("moments", &moments, &[entry(0, &rp_buf), entry(2, &cg.f[cc]), entry(4, &cg.flags_buf), entry(9, &cmom)]));
+        let bg_restrict =
+            [0usize, 1].map(|pc| bg("restrict", &restrict, &[entry(0, &rp_buf), entry(1, &pg.f[pc]), entry(3, &pg.flags_buf), entry(4, &cg.flags_buf), entry(9, &cmom), entry(10, &cover_buf)]));
+        Link {
+            sample,
+            ghost,
+            moments,
+            restrict,
+            bg_sample,
+            bg_ghost,
+            bg_moments,
+            bg_restrict,
+            n_list: plist.len() as u32,
+            n_ghost: child.ghosts.len() as u32,
+            n_child: cs.grid.n() as u32,
+            n_cover: child.covered.len() as u32,
+        }
+    }
+
+    /// Encode one step of level `l` and the two steps of every finer level inside it.
+    fn encode_level(&mut self, enc: &mut wgpu::CommandEncoder, l: usize) {
+        let finer = l + 1 < self.levels.len();
+        if finer {
+            let k = &self.links[l];
+            dispatch(enc, &k.sample, &k.bg_sample[self.levels[l].cur][0], k.n_list);
+        }
+        self.levels[l].encode_steps(enc, 1);
+        if finer {
+            {
+                let k = &self.links[l];
+                dispatch(enc, &k.sample, &k.bg_sample[self.levels[l].cur][1], k.n_list);
+            }
+            for sub in 0..2 {
+                let k = &self.links[l];
+                dispatch(enc, &k.ghost, &k.bg_ghost[self.levels[l + 1].cur][sub], k.n_ghost);
+                self.encode_level(enc, l + 1);
+            }
+            let k = &self.links[l];
+            dispatch(enc, &k.ghost, &k.bg_ghost[self.levels[l + 1].cur][2], k.n_ghost);
+            dispatch(enc, &k.moments, &k.bg_moments[self.levels[l + 1].cur], k.n_child);
+            dispatch(enc, &k.restrict, &k.bg_restrict[self.levels[l].cur], k.n_cover);
+        }
+    }
+
+    /// Queue `k` coarse steps; `picks[l]` are cells of level l whose populations come back
+    /// with the chunk (empty or missing: none).
+    pub fn submit(&mut self, k: usize, picks: &[Vec<u32>]) {
+        if k == 0 {
+            return;
+        }
+        if self.pending.len() == RING {
+            let r = self.finish_oldest();
+            self.ready.push_back(r);
+        }
+        let nl = self.levels.len();
+        // about 200 finest steps per command buffer
+        let per = (200usize >> (nl - 1)).max(1);
+        let device = self.levels[0].device.clone();
+        let queue = self.levels[0].queue.clone();
+        let mut left = k;
+        while left > 0 {
+            let batch = left.min(per);
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("refined steps") });
+            for _ in 0..batch {
+                self.encode_level(&mut enc, 0);
+            }
+            left -= batch;
+            if left > 0 {
+                queue.submit(Some(enc.finish()));
+                continue;
+            }
+            let slot = self.next_slot;
+            self.next_slot = (slot + 1) % RING;
+            let fin = &self.levels[nl - 1];
+            let fbytes = fin.n_groups as u64 * crate::gpu::FACC as u64 * 4;
+            enc.copy_buffer_to_buffer(&fin.facc, 0, &fin.staging[slot], 0, fbytes);
+            enc.clear_buffer(&fin.facc, 0, None);
+            // only the finest level has bodies, so only it has wall links
+            fin.encode_surface_copy(&mut enc, slot);
+            self.since_res += k;
+            let residual = self.since_res >= RESIDUAL_EVERY;
+            if residual {
+                self.since_res = 0;
+                let c = &self.levels[0];
+                {
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("residual"), timestamp_writes: None });
+                    pass.set_pipeline(&c.residual);
+                    pass.set_bind_group(0, &c.bg_res[c.cur], &[]);
+                    pass.dispatch_workgroups(c.groups.0, c.groups.1, 1);
+                }
+                let b = c.n_groups as u64 * crate::gpu::FACC as u64 * 4;
+                enc.copy_buffer_to_buffer(&c.racc, 0, &c.staging[slot], b, c.n_groups as u64 * 32);
+            }
+            let picks: Vec<Option<(Vec<u32>, wgpu::Buffer)>> =
+                (0..nl).map(|l| picks.get(l).filter(|c| !c.is_empty()).map(|c| (c.clone(), self.levels[l].encode_gather(&mut enc, c)))).collect();
+            let index = queue.submit(Some(enc.finish()));
+            let map = |buf: &wgpu::Buffer| {
+                let (tx, rx) = mpsc::channel();
+                buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                    let _ = tx.send(r);
+                });
+                rx
+            };
+            let force = map(&self.levels[nl - 1].staging[slot]);
+            self.levels[nl - 1].map_surface(slot);
+            let res = residual.then(|| map(&self.levels[0].staging[slot]));
+            let picks = picks
+                .into_iter()
+                .map(|p| {
+                    p.map(|(cells, buf)| {
+                        let mapped = map(&buf);
+                        PendingPick { cells, buf, mapped }
+                    })
+                })
+                .collect();
+            self.pending.push_back(Pending { index, slot, steps: k, force, residual: res, picks });
+        }
+    }
+
+    fn finish_oldest(&mut self) -> LevelChunk {
+        let p = self.pending.pop_front().expect("a pending chunk");
+        let nl = self.levels.len();
+        let _ = self.levels[0].device.poll(wgpu::PollType::Wait { submission_index: Some(p.index), timeout: None });
+        p.force.recv().expect("map callback").expect("map failed");
+        let fin = &self.levels[nl - 1];
+        let (f, t);
+        {
+            let view = fin.staging[p.slot].slice(..).get_mapped_range().expect("mapped range");
+            let v: &[f32] = bytemuck::cast_slice(&view);
+            (f, t) = crate::gpu::force_sums(v, fin.n_groups as usize);
+        }
+        fin.staging[p.slot].unmap();
+        // each coarse step's force is the mean over its finest-level steps
+        let sub = (1u64 << (nl - 1)) as f64;
+        let (f, t) = (f.map(|v| v / sub), t.map(|v| v / sub));
+        let mut surf = self.levels[nl - 1].read_surface(p.slot);
+        for r in &mut surf {
+            for v in r.iter_mut() {
+                *v /= sub;
+            }
+        }
+        let residual = p.residual.map(|rx| {
+            rx.recv().expect("map callback").expect("map failed");
+            let c = &self.levels[0];
+            let mut sum = [0f64; 5];
+            {
+                let view = c.staging[p.slot].slice(..).get_mapped_range().expect("mapped range");
+                let v: &[f32] = bytemuck::cast_slice(&view);
+                for g in v[c.n_groups as usize * crate::gpu::FACC..].chunks_exact(8) {
+                    for k in 0..5 {
+                        sum[k] += g[k] as f64;
+                    }
+                }
+            }
+            c.staging[p.slot].unmap();
+            Residuals::from_sums(sum)
+        });
+        let picked = p
+            .picks
+            .into_iter()
+            .map(|k| {
+                k.map(|k| {
+                    k.mapped.recv().expect("map callback").expect("map failed");
+                    let v: Vec<f32> = bytemuck::cast_slice(&k.buf.slice(..).get_mapped_range().expect("mapped range")).to_vec();
+                    k.buf.unmap();
+                    (k.cells, v)
+                })
+            })
+            .collect();
+        LevelChunk { force: f, torque: t, steps: p.steps, residual, picked, surf }
+    }
+
+    /// The oldest chunk not yet collected, waiting for it; `None` when none is in flight.
+    pub fn collect(&mut self) -> Option<LevelChunk> {
+        if let Some(r) = self.ready.pop_front() {
+            return Some(r);
+        }
+        if self.pending.is_empty() {
+            return None;
+        }
+        Some(self.finish_oldest())
+    }
+
+    pub fn in_flight(&self) -> usize {
+        self.pending.len() + self.ready.len()
+    }
+
+    /// Copy every level's current populations into `cpu`.
+    pub fn download(&self, cpu: &mut Refined) {
+        self.download_levels(cpu, self.levels.len());
+    }
+
+    /// Copy the current populations of the `n` coarsest levels into `cpu`.
+    pub fn download_levels(&self, cpu: &mut Refined, n: usize) {
+        for (g, lv) in self.levels.iter().zip(cpu.levels.iter_mut()).take(n) {
+            g.download(&mut lv.solver);
+        }
+    }
+
+    /// Upload `cpu` again after its grids changed (a regrid), on the same device. The old
+    /// buffers are freed first so the device never holds both.
+    pub fn rebuild(&mut self, cpu: &Refined) -> Result<(), String> {
+        assert!(self.pending.is_empty() && self.ready.is_empty(), "rebuild with chunks in flight");
+        self.links.clear();
+        self.levels.clear();
+        *self = Self::on(self.ctx.clone(), cpu)?;
+        Ok(())
+    }
+}

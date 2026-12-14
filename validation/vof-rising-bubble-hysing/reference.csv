@@ -1,0 +1,9 @@
+case,metric,value,lo,hi,source
+# Still to be transcribed: the benchmark quantities of test cases 1 and 2 (minimum
+# circularity and its time, maximum rise velocity and its time, centre of mass at t = 3 s, and
+# for TC2 the second rise-velocity maximum), from S. Hysing, S. Turek, D. Kuzmin, N. Parolini,
+# E. Burman, S. Ganesan, L. Tobiska, Quantitative benchmark computations of two-dimensional
+# bubble dynamics, Int. J. Numer. Methods Fluids 60 (2009) 1259-1288, the tables of the three
+# groups' finest-grid results (the band between the groups as lo/hi). Add one row per
+# quantity with the table number once transcribed from the paper; no values are entered until
+# then.

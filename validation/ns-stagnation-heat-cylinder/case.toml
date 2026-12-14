@@ -1,0 +1,28 @@
+id = "ns-stagnation-heat-cylinder"
+title = "Heat flux at the stagnation point of a cylinder at Mach 3.5 (stagnation-point similarity solution)"
+
+mach = 3.5
+gas = "air at 263.15 K (-10 C) and 1 kPa, gamma 1.4, Sutherland's law (1.716e-5 Pa s at 273.15 K, S 110.4 K), Prandtl number 0.72; total temperature 907.87 K"
+bodies = "front half of a circular cylinder held at 300 K: Rudolph's nose, R = 0.055 m (Re_R = 5.0e4); a body ten times as large, R = 0.55 m (Re_R = 5.0e5), is reported but not asserted"
+domain = "polar mesh out to r/R = 3 + 3.5 (1 - cos theta), theta from the stagnation line: 3 R in front and 6.5 R at the shoulders (x = 0), smooth across the stagnation line"
+cells = [96, 74]            # around the half cylinder (twice as fine at the stagnation line as on average) x radially (first cell 1e-5 m, rows growing 10 %); 96 x 144 for the finer check (5e-6 m, 5 %)
+boundaries = "free stream on the outer arc, supersonic outflow at the shoulders, no-slip wall at 300 K on the cylinder"
+solver = "laminar Navier-Stokes, HLLC with the switch to HLLE at strong shocks, Venkatakrishnan limiter, local time steps, until the density residual falls 6 orders"
+measured = "heat flux into the wall: mean of the two wall faces next to the stagnation line; the edge for the similarity solution: stagnation pressure and velocity gradient from a fit p = p_s - c sin^2(theta) + d sin^4(theta) to the wall pressure within 20 degrees of the line, the gas at rest at the total temperature"
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "C4 compressible, viscous"
+tests = "Density-based solver with viscosity and heat conduction at a blunt body: heat flux at the stagnation point of Rudolph's nose against the stagnation-point similarity solution with the run's own edge, and a smooth fall-off from the stagnation line"
+doc = "VALIDATION.md#compressible-heat-flux-at-the-stagnation-point-of-a-cylinder-at-mach-35"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "96x74"
+tier = "full"
+package = "fluidcraft-fv"
+test = "navier_stokes"
+filter = "stagnation_point_heat_flux_on_a_cylinder_at_mach_3_5_matches_the_similarity_solution"
+ignored = true
+# about 6 minutes on 4 cores with --release; the test asserts the tolerances

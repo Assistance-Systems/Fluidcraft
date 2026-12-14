@@ -1,0 +1,114 @@
+fluidcraft_case = 2
+
+[tunnel]
+out = "results"
+
+[[meshes]]
+name = "Cavity mesh"
+type = "polyhedral"
+source = "file"
+path = "mesh.msh"
+thickness_2d = 0.1
+surfaces = [
+    { name = "walls", type = "wall", faces = 192 },
+    { name = "lidWall", type = "wall", faces = 64 },
+    { name = "frontAndBack", type = "empty", faces = 8192 },
+]
+
+[solver]
+mesh = "Cavity mesh"
+method = "fv_rans"
+time = "steady"
+turbulence = "laminar"
+criteria_shown = true
+
+[solver.numerics]
+threads = 1
+momentum_relaxation = 0.7
+start_iterations = 0
+
+[[stopping]]
+name = "Residual limit"
+type = "residual"
+below = 1e-7
+
+[[stopping]]
+name = "Iteration limit"
+type = "steps"
+steps = 3000
+
+[[setup.materials]]
+name = "Fluid"
+density = 1.0
+viscosity = 0.01
+
+[[setup.physics]]
+name = "Laminar flow"
+phases = { type = "single", material = "Fluid" }
+time = "steady"
+turbulence = "laminar"
+start = "uniform_velocity"
+initial = { type = "uniform", velocity = [0.0, 0.0, 0.0] }
+
+[[setup.regions]]
+name = "Cavity"
+physics = "Laminar flow"
+domain = { unit = "metres", x_min = 0.0, x_max = 0.0, y_min = 0.0, y_max = 0.0, z_min = 0.0, z_max = 0.0 }
+
+[[setup.regions.boundaries]]
+name = "Walls"
+surfaces = ["walls"]
+type = "wall"
+
+[[setup.regions.boundaries]]
+name = "Lid"
+surfaces = ["lidWall"]
+type = "wall"
+motion = { type = "slides", velocity = [1.0, 0.0, 0.0] }
+
+[[reports]]
+name = "Cavity centre Ux"
+type = "probe"
+quantity = "velocity_x"
+at = [0.5, 0.5, 0.05]
+
+[[reports]]
+name = "Upper centreline Ux"
+type = "probe"
+quantity = "velocity_x"
+at = [0.5, 0.8516, 0.05]
+
+[[derived_parts]]
+name = "Vertical centreline"
+shape = { type = "line", from = [0.5, 0.0, 0.05], to = [0.5, 1.0, 0.05], points = 201 }
+
+[[monitors]]
+name = "Residuals"
+reports = []
+x_axis = "step"
+residuals = true
+
+[[monitors]]
+name = "Centreline velocity"
+reports = []
+xy = { parts = ["Vertical centreline"], x = "y", fields = [{ name = "Velocity", component = "x" }] }
+
+[[scenes]]
+name = "Mesh"
+type = "mesh"
+mesh = "Cavity mesh"
+
+[[scenes]]
+name = "Velocity on the XY mid-plane"
+type = "field"
+view = { type = "top" }
+
+[[scenes.displayers]]
+name = "Velocity magnitude"
+shape = { type = "section", origin = [0.5, 0.5, 0.05], normal = [0.0, 0.0, 1.0] }
+color = { type = "field", field = { name = "Velocity" } }
+
+[[tables]]
+name = "Ghia et al. Re 100"
+file = "tables/reference.csv"
+columns = [{ name = "Y", unit = "m" }, { name = "Ux", unit = "m/s" }]

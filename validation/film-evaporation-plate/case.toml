@@ -1,0 +1,37 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "film-evaporation-plate"
+title = "Water film evaporating from a plate into dry air: the Chilton-Colburn rate"
+
+# A water film on a plate evaporates into the air flowing over it. Its rate per area is
+# m'' = h_m (rho_v,s(T_s) - rho_v,inf), with the mass transfer coefficient of the analogy of
+# heat and mass transfer, h_m = h / (rho c_p Le^(2/3)) (Chilton & Colburn 1934; Incropera et al.
+# 2007, eq. 6.92); the latent heat comes from the film, which cools until the wall and the air
+# give it what the vapour takes.
+[setup]
+geometry = "a plate of 2 faces, 0.2 m x 0.1 m, closed edges; the film 1 mm thick at the start"
+wall = "held at 300 K"
+gas = "dry air at 300 K over the film, h_g = 20 W/(m2 K), rho c_p = 1.2 x 1005 J/(m3 K), Le = 0.87 (given, not solved)"
+compare = "the film's evaporation rate against h_m rho_v,s at its surface temperature; the mass and heat budgets"
+
+[planned]
+mesh = "a 2D channel of dry air over a plate wetted by a water film, cells refined towards the plate"
+physics = "air with water vapour (H2O) in a gas mixture, energy on; Film evaporation on; laminar flow at the plate"
+measure = "the evaporation rate along the plate against the laminar flat-plate Sherwood number (Incropera et al. 2007, ch. 7: Sh = 0.332 Re_x^(1/2) Sc^(1/3) locally), the vapour the gas carries off against what the film lost"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS-FILM-ICE Heat, evaporation and icing of liquid films"
+tests = "Film evaporation: the Chilton-Colburn mass transfer from the wall treatment's heat transfer coefficient, the latent heat from the film (implicit, linearised vapour density), dried films stop; quick run: the rate of a film on a heated plate into dry air"
+doc = ""
+runner = "cargo-test"
+
+# The quick run (fv/tests/film_heat.rs) asserts the film's rate within 1e-7 of h_m rho_v,s at
+# its surface temperature, the film cooled below the wall and the air, the mass that left equal
+# to the vapour, and the heat budget to round-off.
+[[harness.run]]
+grid = "plate-2-faces"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "film_heat"
+filter = "film_evaporates_at_the_chilton_colburn_rate"

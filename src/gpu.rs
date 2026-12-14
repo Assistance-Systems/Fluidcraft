@@ -1,0 +1,963 @@
+//! GPU backend: the solver of `solver.rs` as a wgpu compute shader (`lbm.wgsl`).
+//!
+//! The CPU [`Solver`] still does all the setup (geometry, wall distances, boundary lists,
+//! initial state). [`GpuSolver::new`] uploads it, [`GpuSolver::step`] advances on the GPU, and
+//! [`GpuSolver::download`] copies the populations back so the CPU side can write images,
+//! VTK files or sample the field. Runs on Vulkan, Metal, DX12 and (later) WebGPU.
+
+use crate::sim::RESIDUAL_EVERY;
+use crate::solver::surface::{regroup, SurfLink, NO_SECOND};
+use crate::solver::{Face, Pops, Residuals, Solver, FLUID};
+use std::sync::mpsc;
+use wgpu::util::DeviceExt;
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct Params {
+    nx: u32,
+    ny: u32,
+    nz: u32,
+    n: u32,
+    groups_x: u32,
+    sym: u32,
+    periodic: u32,
+    misc: u32,
+    n_pres: u32,
+    ramp_steps: u32,
+    p1: u32,
+    p2: u32,
+}
+
+/// A uniform block of `head` (u32 fields) followed by `reals` in the shader's `real` type
+/// (f32, or f64 when `double`). The heads are multiples of 16 bytes, so the reals are aligned
+/// either way.
+pub(crate) fn uniform_bytes<T: bytemuck::Pod>(head: &T, reals: &[f64], double: bool) -> Vec<u8> {
+    let mut b = bytemuck::bytes_of(head).to_vec();
+    for &r in reals {
+        if double {
+            b.extend_from_slice(&r.to_le_bytes());
+        } else {
+            b.extend_from_slice(&(r as f32).to_le_bytes());
+        }
+    }
+    while b.len() % 16 != 0 {
+        b.push(0);
+    }
+    b
+}
+
+const WG: u32 = 256;
+
+pub(crate) fn entry(b: u32, buf: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry { binding: b, resource: buf.as_entire_binding() }
+}
+
+/// How many chunks of steps may be queued on the GPU before the oldest one is read back.
+pub(crate) const RING: usize = 3;
+
+/// Floats per workgroup in the force accumulator: force sums, padding, their Kahan
+/// compensations, padding, then the same for the moment.
+pub(crate) const FACC: usize = 16;
+
+/// Force and moment summed over the workgroups of an accumulator read back as `v`.
+pub(crate) fn force_sums(v: &[f32], n_groups: usize) -> ([f64; 3], [f64; 3]) {
+    let (mut f, mut t) = ([0f64; 3], [0f64; 3]);
+    for g in v[..n_groups * FACC].chunks_exact(FACC) {
+        for a in 0..3 {
+            f[a] += g[a] as f64 - g[4 + a] as f64;
+            t[a] += g[8 + a] as f64 - g[12 + a] as f64;
+        }
+    }
+    (f, t)
+}
+
+/// A chunk of steps submitted to the GPU whose force sum has not been read yet.
+struct Pending {
+    index: wgpu::SubmissionIndex,
+    slot: usize,
+    steps: usize,
+    mapped: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    pick: Option<PendingPick>,
+    /// the chunk's read-back slot also holds the residual sums
+    residual: bool,
+}
+
+/// Cells whose populations are copied right after a chunk, read back with it.
+pub(crate) struct PendingPick {
+    pub(crate) cells: Vec<u32>,
+    pub(crate) buf: wgpu::Buffer,
+    pub(crate) mapped: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+}
+
+/// The result of one chunk of steps.
+pub struct Chunk {
+    /// Force on the measured bodies summed over the chunk (lattice units).
+    pub force: [f64; 3],
+    /// Its moment about the solver's `moment_ref`, summed the same way (force times cells).
+    pub torque: [f64; 3],
+    pub steps: usize,
+    /// Cells picked with [`GpuSolver::submit_picking`] and their populations at the end of the
+    /// chunk (cell-major, Q per cell).
+    pub picked: Option<(Vec<u32>, Vec<f32>)>,
+    /// Change over the chunk's last step, when it was measured (see [`crate::sim::RESIDUAL_EVERY`]).
+    pub residual: Option<Residuals>,
+    /// Per named surface of the measured bodies, then one row for wall links on none: the gauge force and
+    /// moment `[Fx, Fy, Fz, Tx, Ty, Tz]`, summed over the chunk like `force` and `torque`. Empty when the
+    /// bodies name no surfaces.
+    pub surf: Vec<[f64; 6]>,
+}
+
+/// The pass behind [`Chunk::surf`] (`surface.wgsl`): one running sum per wall link of the CPU solver's table,
+/// read back with each chunk and added up per surface on the CPU. Only a solver whose bodies name surfaces
+/// has one.
+pub(crate) struct SurfGpu {
+    pipe: wgpu::ComputePipeline,
+    /// [current population buffer]
+    bg: [wgpu::BindGroup; 2],
+    /// per link: the sum over the chunk so far and its Kahan compensation (2 f32)
+    lacc: wgpu::Buffer,
+    /// read-back buffers, one per slot of the ring like [`GpuSolver::staging`]
+    staging: Vec<wgpu::Buffer>,
+    /// per slot: the map request of a chunk not yet read
+    mapped: Vec<Option<mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>>>,
+    /// number of links
+    n: u32,
+    links: std::sync::Arc<[SurfLink]>,
+    /// rows of the load table
+    groups: usize,
+    grid: crate::geometry::Grid,
+    c: &'static [[i32; 3]],
+    /// the point moments are taken about, in cells
+    mr: [f64; 3],
+}
+
+/// The wgpu instance of this process: made on first use with every backend, then kept for good.
+///
+/// One instance per process, never dropped, instead of one for every GPU context and every adapter probe.
+/// On Windows with an NVIDIA driver, test threads that made and dropped instances while others opened
+/// adapters and devices sometimes locked up for good: a debugger showed wgpu-hal's OpenGL helper thread
+/// (the hidden window it makes with an instance) blocked in the NVIDIA OpenGL driver while other threads
+/// waited in its Direct3D 12 driver and in the Vulkan adapter open. With one instance that lives as long as
+/// the process, no thread drops one while another opens an adapter or a device, and every backend is still
+/// offered. A `static` is never dropped, and several threads asking at once wait for the first to make it.
+pub fn shared_instance() -> &'static wgpu::Instance {
+    static INSTANCE: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
+    INSTANCE.get_or_init(|| wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle()))
+}
+
+/// A GPU device and queue, shared by the solvers of all grid levels.
+#[derive(Clone)]
+pub struct GpuContext {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub limits: wgpu::Limits,
+    pub adapter_name: String,
+    /// The device computes in 64-bit floats (SHADER_F64): double precision runs here.
+    pub f64: bool,
+}
+
+impl GpuContext {
+    /// The first high-performance adapter, with its full limits.
+    pub fn new() -> Result<GpuContext, String> {
+        pollster::block_on(Self::new_async())
+    }
+
+    async fn new_async() -> Result<GpuContext, String> {
+        let adapter = shared_instance()
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter: false,
+                compatible_surface: None,
+                apply_limit_buckets: false,
+            })
+            .await
+            .map_err(|e| format!("no GPU adapter: {e}"))?;
+        let info = adapter.get_info();
+        let adapter_name = format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type);
+        let limits = adapter.limits();
+        let f64 = adapter.features().contains(wgpu::Features::SHADER_F64);
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("fluidcraft"),
+                required_features: if f64 { wgpu::Features::SHADER_F64 } else { wgpu::Features::empty() },
+                required_limits: limits.clone(),
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| format!("request_device: {e}"))?;
+        Ok(GpuContext { device, queue, limits, adapter_name, f64 })
+    }
+}
+
+pub struct GpuSolver {
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
+    pub(crate) main: wgpu::ComputePipeline,
+    pub(crate) pres: wgpu::ComputePipeline,
+    pub(crate) tick: wgpu::ComputePipeline,
+    pub(crate) gather: wgpu::ComputePipeline,
+    pub(crate) residual: wgpu::ComputePipeline,
+    pub(crate) bg_res: [wgpu::BindGroup; 2],
+    pub(crate) racc: wgpu::Buffer,
+    /// steps since the last residual measurement
+    pub(crate) since_res: usize,
+    pub(crate) bg_main: [wgpu::BindGroup; 2],
+    pub(crate) bg_pres: [wgpu::BindGroup; 2],
+    pub(crate) bg_tick: wgpu::BindGroup,
+    pub(crate) f: [wgpu::Buffer; 2],
+    pub(crate) flags_buf: wgpu::Buffer,
+    pub(crate) params_buf: wgpu::Buffer,
+    pub(crate) facc: wgpu::Buffer,
+    /// read-back buffers for the per-chunk force sums
+    pub(crate) staging: Vec<wgpu::Buffer>,
+    pending: std::collections::VecDeque<Pending>,
+    /// force sums read back but not yet taken
+    pub(crate) ready: std::collections::VecDeque<Chunk>,
+    pub(crate) next_slot: usize,
+    pub(crate) params: Params,
+    /// bytes per stored population: 4 (f32) or 8 (f64)
+    pub(crate) width: usize,
+    pub(crate) groups: (u32, u32),
+    pub(crate) n_groups: u32,
+    pub(crate) n: usize,
+    pub(crate) q: usize,
+    /// populations stored as structure of arrays (population-major) on the GPU
+    pub(crate) soa: bool,
+    /// index of the buffer holding the current populations
+    pub(crate) cur: usize,
+    pub time: usize,
+    pub(crate) ramp_steps: usize,
+    pub adapter_name: String,
+    /// forces per named surface; `None` when the bodies name none
+    pub(crate) surf: Option<SurfGpu>,
+}
+
+pub(crate) fn storage(device: &wgpu::Device, label: &str, data: &[u8], extra: wgpu::BufferUsages) -> wgpu::Buffer {
+    // bindings may not be empty
+    let padded;
+    let contents = if data.len() < 16 {
+        padded = [data, &[0u8; 16][..16 - data.len()]].concat();
+        &padded[..]
+    } else {
+        data
+    };
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(label),
+        contents,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST | extra,
+    })
+}
+
+/// The WGSL kernel with the lattice tables of `cpu`'s velocity set prepended.
+pub(crate) fn shader_source(cpu: &Solver, soa: bool) -> String {
+    lattice_header(cpu, soa) + include_str!("lbm.wgsl")
+}
+
+/// The kernel of the forces per named surface (`surface.wgsl`) for a run in single or double precision.
+#[doc(hidden)]
+pub fn surface_shader_source(double: bool) -> String {
+    format!("alias real = {};\n", if double { "f64" } else { "f32" }) + include_str!("surface.wgsl")
+}
+
+/// The lattice tables of `cpu`'s velocity set as WGSL constants (Q, SOA, CUMULANT, CX, CY,
+/// CZ, WT, DIR), for any kernel working on its populations.
+pub(crate) fn lattice_header(cpu: &Solver, soa: bool) -> String {
+    let l = cpu.lat;
+    let list = |f: &dyn Fn(usize) -> String| (0..l.q).map(f).collect::<Vec<_>>().join(", ");
+    let mut dir = [0usize; 27];
+    for i in 0..l.q {
+        let c = l.c[i];
+        dir[((c[0] + 1) + 3 * (c[1] + 1) + 9 * (c[2] + 1)) as usize] = i;
+    }
+    let dirs = dir.iter().map(|d| format!("{d}u")).collect::<Vec<_>>().join(", ");
+    let q = l.q;
+    let double = cpu.precision() == crate::case::Precision::Double;
+    format!(
+        "alias real = {real};\nconst Q: u32 = {q}u;\nconst SOA: bool = {soa};\nconst CUMULANT: bool = {};\n\
+         var<private> CX: array<i32, {q}> = array<i32, {q}>({});\n\
+         var<private> CY: array<i32, {q}> = array<i32, {q}>({});\n\
+         var<private> CZ: array<i32, {q}> = array<i32, {q}>({});\n\
+         var<private> WT: array<real, {q}> = array<real, {q}>({});\n\
+         // direction index from (cx+1) + 3 (cy+1) + 9 (cz+1)\n\
+         var<private> DIR: array<u32, 27> = array<u32, 27>({dirs});\n\n",
+        cpu.collision == crate::solver::Collision::Cumulant,
+        list(&|i| l.c[i][0].to_string()),
+        list(&|i| l.c[i][1].to_string()),
+        list(&|i| l.c[i][2].to_string()),
+        if double { list(&|i| format!("{:?}", l.w64[i])) } else { list(&|i| format!("{:?}", l.w[i])) },
+        real = if double { "f64" } else { "f32" },
+    )
+}
+
+impl GpuSolver {
+    /// Upload a fully set-up CPU solver to the first available GPU adapter.
+    /// The population layout is population-major (SoA) unless the environment variable
+    /// `FLUIDCRAFT_GPU_LAYOUT=aos` asks for the CPU's cell-major one.
+    pub fn new(cpu: &Solver) -> Result<GpuSolver, String> {
+        let aos = std::env::var("FLUIDCRAFT_GPU_LAYOUT").is_ok_and(|v| v.eq_ignore_ascii_case("aos"));
+        Self::with_layout(cpu, !aos)
+    }
+
+    /// As [`GpuSolver::new`], choosing the memory layout of the populations: `soa` (one array
+    /// per direction, what GPUs read fastest) or the CPU's cell-major layout (for benchmarks).
+    pub fn with_layout(cpu: &Solver, soa: bool) -> Result<GpuSolver, String> {
+        pollster::block_on(Self::new_async(cpu, soa))
+    }
+
+    async fn new_async(cpu: &Solver, soa: bool) -> Result<GpuSolver, String> {
+        let ctx = GpuContext::new_async().await?;
+        GpuSolver::on(&ctx, cpu, soa)
+    }
+
+    /// Upload `cpu` to the device of `ctx`; the solvers of several grid levels share one.
+    pub fn on(ctx: &GpuContext, cpu: &Solver, soa: bool) -> Result<GpuSolver, String> {
+        let (device, queue, limits) = (ctx.device.clone(), ctx.queue.clone(), ctx.limits.clone());
+        let adapter_name = ctx.adapter_name.clone();
+        let g = cpu.grid;
+        let n = g.n();
+        let q = cpu.lat.q;
+        let double = cpu.precision() == crate::case::Precision::Double;
+        if double && !ctx.f64 {
+            return Err(format!("{adapter_name} cannot compute in double precision (no 64-bit floats in shaders): run in single precision, or on the CPU"));
+        }
+        let width = if double { 8 } else { 4 };
+        let fbytes = (n * q * width) as u64;
+        if fbytes > limits.max_storage_buffer_binding_size.min(limits.max_buffer_size) {
+            return Err(format!(
+                "grid needs {} MB per population buffer, adapter allows {} MB",
+                fbytes >> 20,
+                limits.max_storage_buffer_binding_size.min(limits.max_buffer_size) >> 20
+            ));
+        }
+
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("lbm.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(shader_source(cpu, soa).into()),
+        });
+        let pipe = |entry: &str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: None,
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let main = pipe("step_main");
+        let pres = pipe("pressure");
+        let tick = pipe("tick");
+        let gather = pipe("gather");
+        let residual = pipe("residual");
+
+        // ---- data from the CPU solver
+        let flags: Vec<u32> = cpu.flags.iter().map(|&f| f as u32).collect();
+        let qs: Vec<f32> = cpu.qs.iter().flat_map(|v| v[..q].iter().copied()).collect();
+        let uv: Vec<f32> = cpu.uv.iter().flat_map(|a| a[..q].iter().flat_map(|v| v.iter().copied())).collect();
+        let pres_list: Vec<u32> = cpu.bcs.iter().flat_map(|b| [b.idx as u32, b.inner as u32]).collect();
+        let total_groups = (n as u32).div_ceil(WG);
+        let gx = total_groups.min(limits.max_compute_workgroups_per_dimension);
+        let gy = total_groups.div_ceil(gx);
+        let n_groups = gx * gy;
+
+        let mut sym = 0u32;
+        let mut periodic = 0u32;
+        for a in 0..3 {
+            for s in 0..2 {
+                if cpu.faces[a][s] == Face::Symmetry {
+                    sym |= 1 << (2 * a + s);
+                }
+            }
+            if cpu.faces[a][0] == Face::Periodic {
+                periodic |= 1 << a;
+            }
+        }
+        let r = cpu.relax;
+        let misc = (r.les as u32) | ((r.inc as u32) << 1) | ((!cpu.nu_extra.is_empty() as u32) << 2);
+        let head = Params {
+            nx: g.nx as u32,
+            ny: g.ny as u32,
+            nz: g.nz as u32,
+            n: n as u32,
+            groups_x: gx,
+            sym,
+            periodic,
+            misc,
+            n_pres: cpu.bcs.len() as u32,
+            ramp_steps: cpu.ramp_steps.min(u32::MAX as usize) as u32,
+            p1: 0,
+            p2: 0,
+        };
+        // the last three reals: the point moments are taken about, in cells
+        let mr = cpu.moment_ref_cells();
+        let params = uniform_bytes(&head, &[r.wp, r.wm, r.tau0, r.cs2, 0.0, mr[0], mr[1], mr[2]], double);
+
+        let none = wgpu::BufferUsages::empty();
+        let init: Vec<u8> = match &cpu.src {
+            Pops::Single(v) => bytemuck::cast_slice(&if soa { to_soa(v, n, q) } else { v.clone() }).to_vec(),
+            Pops::Double(v) => bytemuck::cast_slice(&if soa { to_soa(v, n, q) } else { v.clone() }).to_vec(),
+        };
+        let f = [storage(&device, "f_a", &init, none), storage(&device, "f_b", &init, none)];
+        drop(init);
+        let clock = storage(&device, "clock", bytemuck::cast_slice(&[cpu.time as u32, 0, 0, 0]), none);
+        let staging = (0..RING)
+            .map(|_| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("force read-back"),
+                    size: n_groups as u64 * (FACC as u64 + 8) * 4,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            })
+            .collect();
+        let flags_buf = storage(&device, "flags", bytemuck::cast_slice(&flags), none);
+        let bnd_buf = storage(&device, "bnd", bytemuck::cast_slice(&cpu.bnd), none);
+        let qs_buf = storage(&device, "qs", bytemuck::cast_slice(&qs), none);
+        let uv_buf = storage(&device, "uv", bytemuck::cast_slice(&uv), none);
+        let nu_buf = storage(&device, "nu_extra", bytemuck::cast_slice(&cpu.nu_extra), none);
+        let facc = storage(&device, "facc", &vec![0u8; n_groups as usize * FACC * 4], none);
+        let pres_buf = storage(&device, "pres", bytemuck::cast_slice(&pres_list), none);
+        let params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("params"),
+            contents: &params,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        let bg_main = [0usize, 1].map(|c| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("main"),
+                layout: &main.get_bind_group_layout(0),
+                entries: &[
+                    entry(0, &params_buf),
+                    entry(1, &f[c]),
+                    entry(2, &f[1 - c]),
+                    entry(3, &flags_buf),
+                    entry(4, &bnd_buf),
+                    entry(5, &qs_buf),
+                    entry(6, &uv_buf),
+                    entry(7, &nu_buf),
+                    entry(8, &facc),
+                    entry(10, &clock),
+                ],
+            })
+        });
+        let bg_pres = [0usize, 1].map(|c| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("pressure"),
+                layout: &pres.get_bind_group_layout(0),
+                entries: &[entry(0, &params_buf), entry(2, &f[1 - c]), entry(3, &flags_buf), entry(9, &pres_buf)],
+            })
+        });
+
+        let racc = storage(&device, "racc", &vec![0u8; n_groups as usize * 32], none);
+        let bg_res = [0usize, 1].map(|c| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("residual"),
+                layout: &residual.get_bind_group_layout(0),
+                entries: &[entry(0, &params_buf), entry(1, &f[c]), entry(2, &f[1 - c]), entry(3, &flags_buf), entry(13, &racc)],
+            })
+        });
+        let bg_tick = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("tick"), layout: &tick.get_bind_group_layout(0), entries: &[entry(10, &clock)] });
+
+        // ---- forces per named surface: only when the bodies name surfaces
+        let surf = if cpu.surf.links.is_empty() {
+            None
+        } else {
+            let links = cpu.surf.links.clone();
+            let nl = links.len() as u64;
+            // 12 bytes per link in the table, 8 in the sums and in each read-back buffer
+            let cap = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
+            if 12 * nl > cap || (n as u64) * (q as u64) > u32::MAX as u64 {
+                return Err(format!("forces per surface need {} MB for {nl} wall links, adapter allows {} MB", (12 * nl) >> 20, cap >> 20));
+            }
+            // storage index of population i of a cell: at() of lbm.wgsl
+            let at = |cell: u32, i: u8| if soa { i as u32 * n as u32 + cell } else { cell * q as u32 + i as u32 };
+            const NONE: u32 = u32::MAX;
+            let table: Vec<u32> = links
+                .iter()
+                .flat_map(|l| {
+                    // a cell the step skips (the ghost layer of a refined level) exchanges nothing
+                    if cpu.flags[l.cell as usize] != FLUID {
+                        return [NONE, NONE, 0];
+                    }
+                    [at(l.cell, l.d), if l.k2 == NO_SECOND { NONE } else { at(l.other, l.k2) }, l.q.to_bits()]
+                })
+                .collect();
+            // exact sizes (not `storage`, which pads): the shader takes the link count from the length of the sums
+            let links_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("surface links"), contents: bytemuck::cast_slice(&table), usage: wgpu::BufferUsages::STORAGE });
+            let lacc = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("surface sums"),
+                size: 8 * nl,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let staging = (0..RING)
+                .map(|_| {
+                    device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("surface read-back"),
+                        size: 8 * nl,
+                        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    })
+                })
+                .collect();
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("surface.wgsl"),
+                source: wgpu::ShaderSource::Wgsl(surface_shader_source(double).into()),
+            });
+            let pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("surface_links"),
+                layout: None,
+                module: &module,
+                entry_point: Some("surface_links"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let bg = [0usize, 1].map(|c| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("surface"),
+                    layout: &pipe.get_bind_group_layout(0),
+                    entries: &[entry(0, &f[c]), entry(1, &links_buf), entry(2, &lacc)],
+                })
+            });
+            Some(SurfGpu { pipe, bg, lacc, staging, mapped: (0..RING).map(|_| None).collect(), n: nl as u32, links, groups: cpu.surf.groups(), grid: g, c: cpu.lat.c, mr })
+        };
+        Ok(GpuSolver {
+            device,
+            queue,
+            main,
+            pres,
+            tick,
+            gather,
+            residual,
+            bg_res,
+            racc,
+            since_res: RESIDUAL_EVERY,
+            bg_main,
+            bg_pres,
+            bg_tick,
+            f,
+            flags_buf,
+            params_buf,
+            facc,
+            staging,
+            pending: Default::default(),
+            ready: Default::default(),
+            next_slot: 0,
+            params: head,
+            width,
+            groups: (gx, gy),
+            n_groups,
+            n,
+            q,
+            soa,
+            cur: 0,
+            time: cpu.time,
+            ramp_steps: cpu.ramp_steps,
+            adapter_name,
+            surf,
+        })
+    }
+
+    pub(crate) fn encode_steps(&mut self, encoder: &mut wgpu::CommandEncoder, k: usize) {
+        for _ in 0..k {
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("step"), timestamp_writes: None });
+                pass.set_pipeline(&self.main);
+                pass.set_bind_group(0, &self.bg_main[self.cur], &[]);
+                pass.dispatch_workgroups(self.groups.0, self.groups.1, 1);
+                if let Some(s) = &self.surf {
+                    // the wall links' exchange from the populations step_main just read: nothing in this
+                    // pass writes f[cur]
+                    pass.set_pipeline(&s.pipe);
+                    pass.set_bind_group(0, &s.bg[self.cur], &[]);
+                    let groups = s.n.div_ceil(64);
+                    pass.dispatch_workgroups(groups.min(65535), groups.div_ceil(65535), 1);
+                }
+                if self.params.n_pres > 0 {
+                    pass.set_pipeline(&self.pres);
+                    pass.set_bind_group(0, &self.bg_pres[self.cur], &[]);
+                    pass.dispatch_workgroups(self.params.n_pres.div_ceil(64), 1, 1);
+                }
+                // the ramp reads the step counter; after the ramp it is no longer needed
+                if self.time < self.ramp_steps {
+                    pass.set_pipeline(&self.tick);
+                    pass.set_bind_group(0, &self.bg_tick, &[]);
+                    pass.dispatch_workgroups(1, 1, 1);
+                }
+            }
+            self.cur = 1 - self.cur;
+            self.time += 1;
+        }
+    }
+
+    /// Queue `k` time steps on the GPU without waiting for them. Their force sum is read back
+    /// later by [`GpuSolver::collect`]; at most [`RING`] chunks are in flight, so this waits
+    /// for the oldest one only when the queue is full. The GPU never idles between chunks.
+    pub fn submit(&mut self, k: usize) {
+        self.submit_picking(k, None);
+    }
+
+    /// As [`GpuSolver::submit`], and copy the populations of `cells` at the end of the chunk
+    /// (a picture plane, say). They come back with the chunk's [`Chunk`], so pictures are as
+    /// asynchronous as the forces and show exactly the chunk's last step.
+    pub fn submit_picking(&mut self, k: usize, cells: Option<&[u32]>) {
+        if k == 0 {
+            return;
+        }
+        if self.pending.len() == RING {
+            let r = self.finish_oldest();
+            self.ready.push_back(r);
+        }
+        let mut left = k;
+        while left > 0 {
+            // one command buffer per 200 steps keeps each submission short
+            let batch = left.min(200);
+            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("steps") });
+            self.encode_steps(&mut encoder, batch);
+            left -= batch;
+            if left > 0 {
+                self.queue.submit(Some(encoder.finish()));
+                continue;
+            }
+            // the chunk's force sum goes to a read-back slot; the accumulator starts again
+            let slot = self.next_slot;
+            self.next_slot = (slot + 1) % RING;
+            let bytes = self.n_groups as u64 * FACC as u64 * 4;
+            encoder.copy_buffer_to_buffer(&self.facc, 0, &self.staging[slot], 0, bytes);
+            encoder.clear_buffer(&self.facc, 0, None);
+            self.encode_surface_copy(&mut encoder, slot);
+            self.since_res += k;
+            let residual = self.since_res >= RESIDUAL_EVERY;
+            if residual {
+                self.since_res = 0;
+                {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("residual"), timestamp_writes: None });
+                    pass.set_pipeline(&self.residual);
+                    pass.set_bind_group(0, &self.bg_res[self.cur], &[]);
+                    pass.dispatch_workgroups(self.groups.0, self.groups.1, 1);
+                }
+                encoder.copy_buffer_to_buffer(&self.racc, 0, &self.staging[slot], bytes, self.n_groups as u64 * 32);
+            }
+            let pick = cells.filter(|c| !c.is_empty()).map(|c| (c.to_vec(), self.encode_gather(&mut encoder, c)));
+            let index = self.queue.submit(Some(encoder.finish()));
+            let (tx, rx) = mpsc::channel();
+            self.staging[slot].slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+            self.map_surface(slot);
+            let pick = pick.map(|(cells, buf)| {
+                let (tx, rx) = mpsc::channel();
+                buf.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                    let _ = tx.send(r);
+                });
+                PendingPick { cells, buf, mapped: rx }
+            });
+            self.pending.push_back(Pending { index, slot, steps: k, mapped: rx, pick, residual });
+        }
+    }
+
+    /// Chunks submitted but not yet collected.
+    pub fn in_flight(&self) -> usize {
+        self.pending.len() + self.ready.len()
+    }
+
+    /// Encode a copy of the current populations of `cells` into a new read-back buffer.
+    pub(crate) fn encode_gather(&self, encoder: &mut wgpu::CommandEncoder, cells: &[u32]) -> wgpu::Buffer {
+        let bytes = (cells.len() * self.q * 4) as u64;
+        let list = storage(&self.device, "cells", bytemuck::cast_slice(cells), wgpu::BufferUsages::empty());
+        let picked = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("picked"),
+            size: bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let out = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("picked read-back"),
+            size: bytes,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("gather"),
+            layout: &self.gather.get_bind_group_layout(0),
+            entries: &[entry(0, &self.params_buf), entry(1, &self.f[self.cur]), entry(11, &list), entry(12, &picked)],
+        });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("gather"), timestamp_writes: None });
+            pass.set_pipeline(&self.gather);
+            pass.set_bind_group(0, &bg, &[]);
+            let groups = (cells.len() as u32).div_ceil(64);
+            pass.dispatch_workgroups(groups.min(65535), groups.div_ceil(65535), 1);
+        }
+        encoder.copy_buffer_to_buffer(&picked, 0, &out, 0, bytes);
+        out
+    }
+
+    fn finish_oldest(&mut self) -> Chunk {
+        let p = self.pending.pop_front().expect("a pending chunk");
+        let _ = self.device.poll(wgpu::PollType::Wait { submission_index: Some(p.index), timeout: None });
+        p.mapped.recv().expect("map callback").expect("map failed");
+        let buf = &self.staging[p.slot];
+        let (f, t);
+        let mut residual = None;
+        {
+            let view = buf.slice(..).get_mapped_range().expect("mapped range");
+            let v: &[f32] = bytemuck::cast_slice(&view);
+            (f, t) = force_sums(v, self.n_groups as usize);
+            let res = &v[self.n_groups as usize * FACC..];
+            if p.residual {
+                let mut sum = [0f64; 5];
+                for g in res.chunks_exact(8) {
+                    for k in 0..5 {
+                        sum[k] += g[k] as f64;
+                    }
+                }
+                residual = Some(Residuals::from_sums(sum));
+            }
+        }
+        buf.unmap();
+        let surf = self.read_surface(p.slot);
+        let picked = p.pick.map(|k| {
+            k.mapped.recv().expect("map callback").expect("map failed");
+            let v: Vec<f32> = bytemuck::cast_slice(&k.buf.slice(..).get_mapped_range().expect("mapped range")).to_vec();
+            k.buf.unmap();
+            (k.cells, v)
+        });
+        Chunk { force: f, torque: t, steps: p.steps, picked, residual, surf }
+    }
+
+    /// At the end of a chunk: copy the per-link sums to the read-back buffer of the chunk's `slot` and start
+    /// them again, as the force sums are. Nothing without named surfaces.
+    pub(crate) fn encode_surface_copy(&self, encoder: &mut wgpu::CommandEncoder, slot: usize) {
+        if let Some(s) = &self.surf {
+            encoder.copy_buffer_to_buffer(&s.lacc, 0, &s.staging[slot], 0, 8 * s.n as u64);
+            encoder.clear_buffer(&s.lacc, 0, None);
+        }
+    }
+
+    /// After the chunk was submitted: ask for its per-link sums in `slot`.
+    pub(crate) fn map_surface(&mut self, slot: usize) {
+        if let Some(s) = &mut self.surf {
+            let (tx, rx) = mpsc::channel();
+            s.staging[slot].slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+            s.mapped[slot] = Some(rx);
+        }
+    }
+
+    /// The rows of [`Chunk::surf`] of the chunk in `slot`, once its submission was waited for. Empty without
+    /// named surfaces.
+    pub(crate) fn read_surface(&mut self, slot: usize) -> Vec<[f64; 6]> {
+        let Some(s) = &mut self.surf else { return vec![] };
+        let Some(rx) = s.mapped[slot].take() else { return vec![] };
+        rx.recv().expect("map callback").expect("map failed");
+        let out = {
+            let view = s.staging[slot].slice(..).get_mapped_range().expect("mapped range");
+            let v: &[f32] = bytemuck::cast_slice(&view);
+            regroup(&s.links, s.groups, &s.grid, s.c, s.mr, |k, _| v[2 * k] as f64 - v[2 * k + 1] as f64)
+        };
+        s.staging[slot].unmap();
+        out
+    }
+
+    /// The force sum and step count of the oldest chunk not yet collected, waiting for the
+    /// GPU to finish it. `None` when nothing is in flight.
+    pub fn collect(&mut self) -> Option<Chunk> {
+        if let Some(r) = self.ready.pop_front() {
+            return Some(r);
+        }
+        if self.pending.is_empty() {
+            return None;
+        }
+        Some(self.finish_oldest())
+    }
+
+    /// Advance `k` time steps (queued; see [`GpuSolver::submit`]).
+    pub fn step_n(&mut self, k: usize) {
+        self.submit(k);
+    }
+
+    pub fn step(&mut self) {
+        self.step_n(1);
+    }
+
+    fn read(&self, buf: &wgpu::Buffer, bytes: u64) -> Vec<u8> {
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("staging"),
+            size: bytes,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("read") });
+        encoder.copy_buffer_to_buffer(buf, 0, &staging, 0, bytes);
+        let index = self.queue.submit(Some(encoder.finish()));
+        let (tx, rx) = mpsc::channel();
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = self.device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None });
+        rx.recv().expect("map callback").expect("map failed");
+        let out = staging.slice(..).get_mapped_range().expect("mapped range").to_vec();
+        staging.unmap();
+        out
+    }
+
+    /// Sum of the body force over all steps since the last call, and the number of steps.
+    /// Waits for everything queued.
+    pub fn take_force(&mut self) -> ([f64; 3], usize) {
+        let (mut f, mut steps) = ([0f64; 3], 0);
+        while let Some(c) = self.collect() {
+            for a in 0..3 {
+                f[a] += c.force[a];
+            }
+            steps += c.steps;
+        }
+        (f, steps)
+    }
+
+    /// Copy the current populations into the CPU solver (for images, VTK, sampling).
+    pub fn download(&self, cpu: &mut Solver) {
+        let raw = self.read(&self.f[self.cur], (self.n * self.q * self.width) as u64);
+        match &mut cpu.src {
+            Pops::Single(dst) => {
+                let v: &[f32] = bytemuck::cast_slice(&raw);
+                if self.soa {
+                    from_soa(v, dst, self.n, self.q);
+                } else {
+                    dst.copy_from_slice(v);
+                }
+            }
+            Pops::Double(dst) => {
+                let v: &[f64] = bytemuck::cast_slice(&raw);
+                if self.soa {
+                    from_soa(v, dst, self.n, self.q);
+                } else {
+                    dst.copy_from_slice(v);
+                }
+            }
+        }
+        cpu.time = self.time;
+    }
+
+    /// Copy the current populations of only the given cells into the CPU solver, e.g. one
+    /// picture plane: a few MB instead of the whole field. Other cells keep stale values.
+    pub fn download_cells(&self, cpu: &mut Solver, cells: &[u32]) {
+        if cells.is_empty() {
+            return;
+        }
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("gather") });
+        let out = self.encode_gather(&mut encoder, cells);
+        let index = self.queue.submit(Some(encoder.finish()));
+        let (tx, rx) = mpsc::channel();
+        out.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = self.device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None });
+        rx.recv().expect("map callback").expect("map failed");
+        let v: Vec<f32> = bytemuck::cast_slice(&out.slice(..).get_mapped_range().expect("mapped range")).to_vec();
+        out.unmap();
+        scatter(cpu, cells, &v);
+    }
+}
+
+/// Write picked cell populations (cell-major) into the CPU solver.
+pub fn scatter(cpu: &mut Solver, cells: &[u32], v: &[f32]) {
+    let q = cpu.lat.q;
+    // picked populations come back in single precision (they feed pictures and probes)
+    let mut t = [0f64; crate::lattice::QMAX];
+    for (k, &c) in cells.iter().enumerate() {
+        let c = c as usize;
+        match &mut cpu.src {
+            Pops::Single(src) => src[c * q..(c + 1) * q].copy_from_slice(&v[k * q..(k + 1) * q]),
+            Pops::Double(_) => {
+                for i in 0..q {
+                    t[i] = v[k * q + i] as f64;
+                }
+                cpu.src.set_cell(c, q, &t[..q]);
+            }
+        }
+    }
+}
+
+/// Cell-major (CPU) populations to population-major (GPU).
+fn to_soa<T: Copy + Default + Send + Sync>(src: &[T], n: usize, q: usize) -> Vec<T> {
+    use rayon::prelude::*;
+    let mut out = vec![T::default(); n * q];
+    out.par_chunks_mut(n).enumerate().for_each(|(i, row)| {
+        for (c, v) in row.iter_mut().enumerate() {
+            *v = src[c * q + i];
+        }
+    });
+    out
+}
+
+/// Population-major (GPU) populations back to cell-major (CPU).
+fn from_soa<T: Copy + Send + Sync>(src: &[T], dst: &mut [T], n: usize, q: usize) {
+    use rayon::prelude::*;
+    dst.par_chunks_mut(q).enumerate().for_each(|(c, cell)| {
+        for (i, v) in cell.iter_mut().enumerate() {
+            *v = src[i * n + c];
+        }
+    });
+}
+
+/// What the first GPU adapter offers, without setting up a solver: for preflight checks.
+#[derive(Clone, Debug)]
+pub struct AdapterProbe {
+    /// e.g. "NVIDIA GeForce RTX 3060 (Vulkan, DiscreteGpu)".
+    pub name: String,
+    /// Largest storage buffer the solver can bind, bytes.
+    pub max_buffer: u64,
+    /// A software rasteriser (e.g. lavapipe) or a CPU device: no faster than the CPU solver.
+    pub software: bool,
+    /// An integrated GPU (shares memory with the CPU).
+    pub integrated: bool,
+    /// The adapter computes in 64-bit floats in shaders (SHADER_F64): double precision runs.
+    pub f64: bool,
+}
+
+/// Look for the adapter [`GpuSolver::new`] would pick.
+pub fn probe_adapter() -> Result<AdapterProbe, String> {
+    pollster::block_on(async {
+        let adapter = shared_instance()
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter: false,
+                compatible_surface: None,
+                apply_limit_buckets: false,
+            })
+            .await
+            .map_err(|e| format!("no GPU adapter: {e}"))?;
+        let info = adapter.get_info();
+        let limits = adapter.limits();
+        Ok(AdapterProbe {
+            name: format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type),
+            max_buffer: limits.max_storage_buffer_binding_size.min(limits.max_buffer_size),
+            software: info.device_type == wgpu::DeviceType::Cpu,
+            integrated: info.device_type == wgpu::DeviceType::IntegratedGpu,
+            f64: adapter.features().contains(wgpu::Features::SHADER_F64),
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `surface.wgsl` is valid WGSL in both precisions (checked without a GPU; a device compiles it only for
+    /// a run that names surfaces).
+    #[test]
+    fn surface_shader_validates() {
+        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+        for double in [false, true] {
+            let src = surface_shader_source(double);
+            let module = wgpu::naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("double {double}: {}", e.emit_to_string(&src)));
+            assert!(module.entry_points.iter().any(|e| e.name == "surface_links"));
+            if let Err(e) = Validator::new(ValidationFlags::all(), Capabilities::all()).validate(&module) {
+                panic!("double {double}: {e:?}");
+            }
+        }
+    }
+}

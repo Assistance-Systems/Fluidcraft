@@ -1,0 +1,5 @@
+# Not run yet: the quick run is the Stefan problem's smoke test (see case.toml), which asserts
+# its own tolerances. No [[check]] entries. Targets, our own choice, for when this case runs:
+# the film thickness and local Nusselt number within 5 % of Nusselt's at x = 5 and 10 mm on the
+# finest mesh (the run counts the film's sensible heat, which Nusselt neglects: 0.3 % here),
+# the condensate mass flow at the bottom equal to the condensed mass rate the run notes report.

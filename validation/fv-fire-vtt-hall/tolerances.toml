@@ -1,0 +1,4 @@
+# Runs as `cargo test -p fluidcraft-fv --test fire smoke_rises_over_the_fire_and_gathers_under_the_ceiling`;
+# the smoke test asserts itself (the ceiling row at least 3 K warmer than the floor row, a
+# Janssens-Tran smoke layer between floor and ceiling in the run notes, the warmest gas over the
+# fire). No check against the experiment yet (README).

@@ -1,0 +1,10 @@
+case,metric,value,lo,hi,source
+# Still to be typed in, each row with its figure or table: the DNS's bulk and friction Reynolds numbers, the
+# secondary (cross-stream) velocity along the corner bisector and the wall bisector, the streamwise velocity
+# along the wall bisector and the wall shear stress along a wall, from
+#   S. Gavrilakis (1992), Numerical simulation of low-Reynolds-number turbulent flow through a straight square duct,
+#     J. Fluid Mech. 244, 101-129;
+#   R. Huser & S. Biringen (1993), Direct numerical simulation of turbulent flow in a square duct, J. Fluid Mech. 257,
+#     65-95;
+#   A. Pinelli, M. Uhlmann, A. Sekimoto & G. Kawahara (2010), Reynolds number dependence of mean flow structure in
+#     square duct turbulence, J. Fluid Mech. 644, 107-122.

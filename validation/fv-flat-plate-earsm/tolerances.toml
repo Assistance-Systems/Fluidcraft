@@ -1,0 +1,11 @@
+# No harness checks yet: the case is not validated (runner = "cargo-test"; the quick tier's test
+# asserts its own checks). What fv/tests/reynolds_stress.rs `earsm_on_the_plate` asserts on the
+# coarse TMR layout (76 x 30):
+#   y+ 40, all y+: |C_f(0.97) / C_f,TMR SST - 1| < 3 % (measured -0.9 %);
+#   y+ 1, low y+: < 10 % (measured -7.0 %; k-omega SST gives -7.6 % on the same 30-row mesh,
+#   -4.3 % on 80 rows, where the EARSM gives -2.9 %);
+#   C_f(0.05) > 2.5 x laminar (turbulent from the leading edge);
+#   in the log layer (60 < y+ < 300 at x = 0.97): -a12 within 3 % of 0.2953 (measured 0.295-0.297),
+#   a11 > 0.2, a22 < -0.2 and |a33| < 0.01 (no spanwise anisotropy in a 2D mean flow).
+# Planned once the resolved-sublayer runs on TMR's grids exist: C_f within 5 % of TMR's SST and SA,
+# the log law within 1.0 in u+ for 30 < y+ < 300.

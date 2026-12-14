@@ -1,0 +1,9 @@
+case,metric,value,lo,hi,source
+# Circular Couette flow between an inner cylinder r1 = 1 m turning at Omega = 1 rad/s and an
+# outer cylinder r2 = 2 m at rest: u_theta = A r + B / r, u_r = 0, steady in the resting frame.
+couette,A,-0.3333333333333333,,,"Exact: A = -Omega r1^2 / (r2^2 - r1^2) = -1/3 1/s (Landau & Lifshitz (1987), Fluid Mechanics, 2nd ed., Pergamon, sec. 18; White (2006), Viscous Fluid Flow, 3rd ed., McGraw-Hill, ch. 3)"
+couette,B,1.3333333333333333,,,"Exact: B = Omega r1^2 r2^2 / (r2^2 - r1^2) = 4/3 m^2/s (same sources)"
+sliding,cell_volume_change,0,,,"Exact: a zone turning rigidly keeps every cell's volume; the faces' swept volumes sum to zero in every cell (space conservation law, Thomas & Lombard (1979), AIAA J. 17(10), 1030-1037)"
+sliding,net_flow_across_interface,0,,,"Exact: no net mass flow across the interface of an axisymmetric flow; fluxes through sliding zone boundaries conserve (Rai (1986), J. Comput. Phys. 62(2), 472-503)"
+sector,sector_minus_ring,0,,,"Exact: a 30 degree sector closed by a rotational periodic pair has the same discrete solution as the full ring of the same cells"
+case,torque_on_inner_wall_N_m,-167.5516081915,,,"Exact: T = -4 pi mu Omega r1^2 r2^2 / (r2^2 - r1^2) x depth, mu = 100 Pa s, depth 0.1 m (the fluid's torque on the inner cylinder; Batchelor (1967), An Introduction to Fluid Dynamics, ch. 4)"

@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# No values yet: the measured room is still to be chosen and its data digitised (README). The
+# quick runs check exact relations that need no table: the sun through the window lights the
+# floor from the west wall to 3 - 1/tan(30 deg) = 1.27 m, at no less than
+# 0.8 x 800 sin(30 deg) = 320 W/m2, and the room's air gains what its walls absorb.

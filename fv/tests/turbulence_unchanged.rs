@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Runs with the turbulence models that were there before the γ-Re_θ transition model
+//! (Langtry & Menter 2009) and the elliptic-blending k-ε model (Billard & Laurence 2012) went
+//! in are unchanged by them, bit for bit: a fingerprint of a few SIMPLE iterations of every
+//! steady RANS model (and laminar flow) on a small TMR flat-plate mesh, each with the wall
+//! treatments it is used with, taken with the code before the two models went in.
+
+mod common;
+mod golden;
+
+use common::*;
+use fluidcraft_fv::simple::{FlowBc, Settings, Simple};
+use fluidcraft_fv::turbulence::{Model, WallTreatment};
+use fluidcraft_fv::FvMesh;
+
+/// FNV-1a over the bits of every cell value, boundary value and face flux of the flow and of
+/// every turbulence field and the eddy viscosity.
+fn fingerprint(s: &Simple) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |v: &[f64]| {
+        for x in v {
+            for b in x.to_bits().to_le_bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+    };
+    for c in &s.u {
+        eat(&c.cells);
+        eat(&c.boundary);
+    }
+    eat(&s.p.cells);
+    eat(&s.p.boundary);
+    eat(&s.flux);
+    if let Some(t) = &s.turbulence {
+        for f in t.model.fields() {
+            eat(&f.cells);
+            eat(&f.boundary);
+        }
+        eat(t.nut());
+    }
+    h
+}
+
+/// `iterations` SIMPLE iterations of the TMR plate on a 20 × 20 mesh (first cell at y+ ≈ 1 near
+/// x = 1) with `model` (laminar: None) and `treatment`.
+fn run(model: Option<Model>, treatment: WallTreatment, iterations: usize) -> u64 {
+    let bcs = [
+        ("inlet", FlowBc::inlet(|_| [1.0, 0.0, 0.0])),
+        ("outlet", FlowBc::Outlet(0.0)),
+        ("plate", FlowBc::Wall([0.0; 3])),
+    ];
+    let settings = Settings {
+        nu: NU,
+        alpha_u: 0.7,
+        alpha_p: 0.3,
+        ..Default::default()
+    };
+    let mut s = Simple::new(FvMesh::new(tmr_mesh(4, 16, 20, 1.0)), &bcs, settings).unwrap();
+    s.set_velocity(|_| [1.0, 0.0, 0.0]);
+    if let Some(model) = model {
+        s.enable_turbulence(model, treatment, tmr_freestream(), &[])
+            .unwrap();
+    }
+    for _ in 0..iterations {
+        s.iterate();
+    }
+    fingerprint(&s)
+}
+
+/// The models and wall treatments fingerprinted, in the order of [`BEFORE`].
+fn cases() -> Vec<(Option<Model>, WallTreatment)> {
+    use WallTreatment::*;
+    vec![
+        (None, LowYPlus),
+        (Some(Model::KOmegaSst), LowYPlus),
+        (Some(Model::KOmegaSst), AllYPlus),
+        (Some(Model::KOmegaSstGamma), LowYPlus),
+        (Some(Model::SpalartAllmaras), LowYPlus),
+        (Some(Model::RealizableKEpsilon), AllYPlus),
+        (Some(Model::RealizableKEpsilon), WallFunctions),
+        (Some(Model::KOmega), LowYPlus),
+        (
+            Some(Model::StandardKEpsilon { kato_launder: true }),
+            AllYPlus,
+        ),
+        (
+            Some(Model::StandardKEpsilon {
+                kato_launder: false,
+            }),
+            WallFunctions,
+        ),
+        (
+            Some(Model::RngKEpsilon {
+                kato_launder: false,
+            }),
+            AllYPlus,
+        ),
+        (Some(Model::Earsm), LowYPlus),
+        (Some(Model::SsgLrrRsm), LowYPlus),
+    ]
+}
+
+/// Computed with the code before the two models went in (fbc96cb), on the reference machine's
+/// floating point (see `golden/mod.rs`).
+const BEFORE: [u64; 13] = [
+    1582699626617226232,
+    5195270973709302919,
+    11904353596863264937,
+    487228148683970971,
+    3074520993275596376,
+    469971543309937464,
+    7654561161274132579,
+    16496068012731083939,
+    11242891665916994159,
+    18385682452746430351,
+    3399434169535222245,
+    6981560425617651350,
+    13023375867505761540,
+];
+
+#[test]
+fn the_existing_turbulence_models_are_unchanged_bit_for_bit() {
+    let now: Vec<u64> = cases().into_iter().map(|(m, t)| run(m, t, 12)).collect();
+    println!("fingerprints: {now:?}");
+    for (i, ((m, t), (a, b))) in cases().into_iter().zip(now.iter().zip(BEFORE)).enumerate() {
+        golden::check(&format!("case {i}: {m:?} with {t:?}"), *a, b, || {
+            let (m, t) = cases().into_iter().nth(i).unwrap();
+            run(m, t, 12)
+        });
+    }
+}

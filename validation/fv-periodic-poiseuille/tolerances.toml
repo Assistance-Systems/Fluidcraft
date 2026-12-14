@@ -1,0 +1,11 @@
+# Runs as `cargo test -p fluidcraft-fv --test periodic periodic_channel_reproduces_the_poiseuille_profile`
+# (quick) and `cargo test -p fluidcraft-fv --test periodic_case a_driven_periodic_channel_runs_from_the_case`
+# (standard); the tests assert, against the exact solution (reference.csv):
+#   bulk velocity held to 1e-9 of the target;
+#   pressure gradient within 1 % (second-order error of 16 cells across the channel);
+#   largest error of u below 0.01 U_b, v below 1e-9, the periodic part of p uniform to 1e-9;
+#   from the case: the pressure drop within 1 %, the mean wall shear stress within 5 % of H/2 dp/dx
+#   (wall shear from one-sided gradients at the wall), scenes drawing the mesh as it was read.
+# Related, same test file: a_periodic_pair_is_an_ordinary_face_in_disguise (a skewed channel of
+# one period gives the discrete solution of two periods to 1e-8) and
+# a_fixed_pressure_gradient_drives_the_matching_flow (the found gradient, given, gives U_b to 1e-6).

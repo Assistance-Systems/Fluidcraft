@@ -1,0 +1,33 @@
+# Free fall into water: moving overset body (MOT-06) against whole-domain motion (MOT-04).
+# Runner: overset/tests/drop.rs (32 around) and overset/examples/cylinder_drop.rs (64 around).
+id = "overset-vs-wdm-drop"
+name = "Free-falling cylinder entering water, overset vs whole-domain motion"
+solver = "fv"
+model = "vof-overset-moving"
+
+[[run]]
+name = "cylinder-drop"
+cylinder = { diameter = 0.1, density_ratio = 0.5, start_speed = 1.0, start_gap = "0.2 R above calm water" }
+body = { model = "SixDof", dofs = "heave only", coupling = "step_coupled, implicit, 10 iterations, 1e-7" }
+gravity = 9.81
+end_time = 0.1
+time = { max_courant = 0.4, max_interface_courant = 0.25, max_growth = 1.2 }
+overset = { body_ring_outer_radius = 0.2, background = "uniform square, half width 0.6, cells matching the ring's outer cells", free_surface_band = "2 R" }
+whole_domain = { ring_outer_radius = 0.6, motion = "MeshUpdate::Rigid translation" }
+ring = { wall_cell = "half the tangential cell", growth = 1.1 }
+cells_around = [32, 64]
+far_field = "hydrostatic outlet, calm level"
+compare_from = 0.005      # s; the start spike in air is excluded
+
+[harness]
+solver = "overset"
+status = "verified"
+work_package = "VAL-07"
+tests = "free body entering water with a moving overset body mesh against whole-domain motion: force, speed and position histories"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "n32"
+tier = "standard"
+package = "fluidcraft-overset"
+test = "drop"

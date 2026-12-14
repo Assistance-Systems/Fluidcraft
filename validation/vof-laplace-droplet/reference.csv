@@ -1,0 +1,9 @@
+case,metric,value,lo,hi,source
+# Exact: the Young-Laplace law. Across a cylindrical interface of radius R (a drop on a 2D
+# mesh) the pressure jumps by sigma/R, across a spherical one by 2 sigma/R (e.g. P.-G. de
+# Gennes, F. Brochard-Wyart, D. Quere, Capillarity and Wetting Phenomena, Springer, 2004, ch. 1).
+# A drop at rest has no velocity: the exact spurious current is zero.
+*,pressure_jump_pa,4.0,,,"Exact: sigma/R with sigma = 1 N/m and R = 0.25 m (2D)"
+*,curvature_per_m,4.0,,,"Exact: 1/R of a circle of radius R = 0.25 m (2D)"
+*,largest_speed_m_s,0.0,,,"Exact: a drop at rest"
+sphere-3d,pressure_jump_pa,8.0,,,"Exact: 2 sigma/R with sigma = 1 N/m and R = 0.25 m (a sphere; a planned 3D run)"

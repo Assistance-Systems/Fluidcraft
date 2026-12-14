@@ -1,0 +1,33 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-cavitation-naca66"
+title = "NACA 66(MOD) hydrofoil with sheet cavitation, Shen & Dimotakis (1989)"
+
+# Physical set-up (free-form; README.md says how to build it). The foil, angle, Reynolds and
+# cavitation numbers are as later CFD studies quote the experiment; confirm them against the
+# reference before the case is run for real.
+[flow]
+foil = "NACA 66 thickness form, a = 0.8 mean line, thickness 9 % and camber 2 % of the chord (NACA 66(MOD))"
+fluid = "Water"
+angle_of_attack_deg = 4.0
+reynolds = 2.0e6
+cavitation_numbers = [0.84, 0.91, 1.0]
+model = "schnerr_sauer"
+compare = "suction-side C_p against x/c; cavity length; lift coefficient"
+
+[harness]
+solver = "vof"
+status = "not-validated"
+work_package = "VAL-CAV"
+tests = "Sheet cavity on a 2D hydrofoil: pressure on the suction side and cavity length against the cavitation number; the quick tier runs the cavitating case built from the setup"
+doc = ""
+runner = "cargo-test"
+
+# The quick tier: a cavitating water tunnel built through the case contract (cavitation.set,
+# automatic vapour pressure and speed, sigma, fields, the vapour-volume monitor). The foil
+# itself has no run yet.
+[[harness.run]]
+grid = "setup-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_cavitation"
+filter = "a_cavitating_case_builds_from_the_setup_and_reports_its_cavity"

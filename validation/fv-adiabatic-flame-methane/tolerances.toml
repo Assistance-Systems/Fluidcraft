@@ -1,0 +1,5 @@
+# Runs as `cargo test -p fluidcraft-fv --test combustion hot_premixed_cell_burns_to_its_adiabatic_flame_temperature`;
+# the test asserts itself: a cell of stoichiometric methane-air at 1500 K burns to the adiabatic flame temperature from 1500 K
+# that the stored thermodynamics give, within 0.3 %, with its elements kept to 1e-9. The table value of reference.csv is checked
+# by the unit test `adiabatic_flame_temperature_of_methane_air` in case/src/combustion/kinetics.rs (2327 K within 5 K).
+# No [[check]] yet: the run from 298.15 K does not exist (README).

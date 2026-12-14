@@ -1,0 +1,5 @@
+# No checks yet: the case has no run of the head form and no digitised reference
+# (status not-validated). Targets, our own choice, to assert once both exist:
+#   C_p within 0.05 of the reference outside the cavity's closure region;
+#   cavity length within 15 % at each cavitation number;
+#   C_p,min of the non-cavitating run within 0.03 of the reference (about -0.75).

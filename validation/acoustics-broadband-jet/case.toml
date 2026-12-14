@@ -1,0 +1,29 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "acoustics-broadband-jet"
+title = "Broadband noise sources: acoustic power of a cold subsonic round jet (NASA SHJAR)"
+
+[harness]
+solver = "fv"
+# skeleton: the jet run and the digitised measurements are still to come (README)
+status = "not-validated"
+work_package = "PHYS broadband noise"
+tests = "Proudman's acoustic power of a steady RANS round jet: where along the jet it is largest, the total acoustic power against the sound power from the measured far-field spectra, and its growth between acoustic Mach numbers 0.5 and 0.9 against the measured levels"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only: a turbulent channel (k-omega SST, 30 x 10 cells) radiates where it is
+# turbulent and nothing where k = 0, each cell's power is Proudman's formula of its own k and eps.
+[[harness.run]]
+grid = "channel-30x10-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "broadband_noise"
+filter = "a_channel_radiates_where_it_is_turbulent"
+
+[setup]
+nozzle = "ARN2, the 2-in. (50.8 mm) acoustic reference nozzle of NASA Glenn's Small Hot Jet Acoustic Rig (Brown & Bridges 2006)"
+set_points = "Tanna set point 3: acoustic Mach number Ma = Vjet/c_amb = 0.5, cold (Tr = 1); set point 7: Ma = 0.9, cold (Brown & Bridges 2006, Figs. 17 and 18)"
+domain = "axisymmetric or 3D: 30 D downstream, 10 D across, entrainment through the sides (pressure outlet), the nozzle lip resolved"
+turbulence = "k-epsilon (standard or realizable) and k-omega SST, steady, residuals down at least four orders"
+microphones = "measured on an arc 100 in. (2.54 m) from the nozzle exit, 50 to 165 deg from the jet axis in 5 deg steps"
+measured = "total Proudman acoustic power (W, dB re 1e-12 W) against the sound power from the measured spectra; the axial distribution of the acoustic power per length; the dB difference between set points 3 and 7"

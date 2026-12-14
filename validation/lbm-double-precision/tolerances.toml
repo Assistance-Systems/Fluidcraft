@@ -1,0 +1,31 @@
+# runner = "cargo-test": the tests in tests/precision.rs assert these themselves.
+[[check]]
+grid = "cpu"
+metric = "channel flow L2 error, single against double precision"
+max_abs = 1e-5
+note = "measured 2.8e-7 (errors against the parabola 8.1006e-3 and 8.1009e-3: the inlet and outlet faces, not round-off)"
+[[check]]
+grid = "cpu"
+metric = "relative mass drift, periodic Taylor-Green vortex, 4000 steps, double precision"
+max_abs = 1e-12
+note = "measured 0 in double, 7.0e-10 in single"
+[[check]]
+grid = "cpu"
+metric = "refined sphere with three regrids: velocity difference single against double"
+max_abs = 1e-4
+note = "relative to the stream speed; measured 1.1e-6"
+[[check]]
+grid = "cpu"
+metric = "refined sphere: drag difference single against double"
+max_abs = 1e-3
+note = "relative; measured 3.1e-6"
+[[check]]
+grid = "gpu"
+metric = "GPU against CPU, both double precision: channel velocity (TRT and cumulant)"
+max_abs = 1e-11
+note = "relative to u_max; measured 5.2e-16 (TRT) and 1.2e-14 (cumulant), single on the GPU is 6e-7 off"
+[[check]]
+grid = "gpu"
+metric = "GPU against CPU, both double precision: refined sphere with two regrids, every level"
+max_abs = 1e-9
+note = "relative to U; measured 1.1e-15 to 1.5e-15"

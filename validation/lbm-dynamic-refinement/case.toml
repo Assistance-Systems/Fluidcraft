@@ -1,0 +1,30 @@
+id = "lbm-dynamic-refinement"
+title = "Solution-driven refinement: sphere at Re = 100 in the wind tunnel, boxes following the vorticity, against one uniform grid"
+geometry = "sphere, diameter 1, centre at the origin"
+reynolds = 100.0
+cells_across = 16
+levels = 3
+criterion = "vorticity"
+threshold = 0.05
+
+[harness]
+solver = "lbm"
+status = "verified"
+work_package = "VAL-01"
+tests = "Refinement boxes moved and resized by |ω|Δx/U while the flow runs: drag equals the uniform fine grid, a moved box leaves a uniform stream uniform, GPU regrid equals CPU regrid"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "n16"
+tier = "quick"
+package = "fluidcraft"
+test = "refine"
+
+[[harness.run]]
+grid = "gpu"
+tier = "quick"
+gpu = true
+package = "fluidcraft"
+test = "refine"
+filter = "gpu_regrid_matches_cpu"

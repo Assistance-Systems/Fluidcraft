@@ -1,0 +1,8 @@
+# Acceptance criteria. The quick run is a cargo test that asserts itself
+# (fv/tests/phase_change.rs, a_slab_melts_as_neumann_says):
+#   melted thickness (liquid volume over the cross-section): within 1 % of 2 lambda sqrt(alpha t)
+#   at t = 0.32, 0.64, 0.96 and 1.28 s.
+# The unit test fv/src/phase_change/tests.rs (stefan_melting_follows_neumanns_exact_solution)
+# runs the same slab on the solver alone and also holds the liquid's temperature within 2 % of
+# the wall's excess over T_m of the exact profile (observed: front within 0.12 %, temperature
+# within 1.3 %).

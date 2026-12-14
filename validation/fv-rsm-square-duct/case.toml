@@ -1,0 +1,44 @@
+id = "fv-rsm-square-duct"
+title = "SSG/LRR-ω Reynolds stress model: secondary flow in a straight square duct (DNS of Gavrilakis 1992, Pinelli et al. 2010)"
+
+# Physical set-up (free-form; read by the test that will run this case), as fv-qcr-square-duct.
+# Lengths in the side D of the duct, speeds in the bulk velocity U_b. Planned, not built yet:
+# the Reynolds number is to be matched to the DNS chosen from the references.
+[flow]
+side = 1.0
+u_bulk = 1.0
+drive = "streamwise periodic pair with a mass-flow drive (fully developed flow)"
+model = "SSG/LRR-omega Reynolds stress model (Eisfeld et al. 2016), experimental"
+wall_treatment = "all y+ on the smoke grid; low y+ (first cell at y+ about 1, as the model is made for) on the planned grids"
+time_scheme = "steady (SIMPLEC)"
+
+[domain]
+length = 0.25                  # one short periodic slab is enough for fully developed RANS
+boundaries = "periodic ends, no-slip walls on all four sides"
+
+[[run]]
+name = "coarse"
+cells_across = 32
+first_cell_y_plus = 1.0
+
+[[run]]
+name = "medium"
+cells_across = 64
+first_cell_y_plus = 0.5
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-03"
+tests = "The corner vortices (secondary flow of the second kind) of fully developed square-duct flow from the model's anisotropic normal stresses: secondary velocity along the bisectors and wall bisectors, the bulge of the streamwise velocity into the corners, the wall shear stress along a wall; the quick tier checks that a linear model gives none, that the model gives the vortices in the right sense, and that the flow is mirror-symmetric about the corner bisectors"
+doc = "docs/models/reynolds-stress-models.md"
+runner = "cargo-test"
+
+# Not built yet as a refinement study against the DNS: the quick tier runs the duct smoke test
+# (both Reynolds stress models in one test).
+[[harness.run]]
+grid = "smoke-2x16x16-re1e4"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "reynolds_stress_case"
+filter = "the_reynolds_stress_models_drive_the_corner_vortices_of_a_square_duct"

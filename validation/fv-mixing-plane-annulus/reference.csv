@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# Exact results of the exchange across a mixing plane in an annulus about z (r = 1 m to 2 m).
+pass_through,face_value_change,0,,,"Exact: an axisymmetric flow is uniform round the circumference in every band, so its band averages (area and mass) are the flow itself and the downstream faces take the upstream values at their radius (Denton (1992), ASME J. Turbomach. 114(1), 18-26: the mixing plane averages round the circumference only)"
+pass_through,mixing_loss_Pa,0,,,"Exact: a flow already uniform round the circumference has nothing to mix; its mixed-out total pressure equals its mass-averaged total pressure (Cumpsty & Horlock (2006), ASME J. Turbomach. 128(1), 120-129)"
+bands,band_mass_flow_difference,0,,,"Exact: the downstream faces of each band take the band's net flow through the upstream side, scaled by the pitch ratio, as a mass-flow inlet (ANSYS Fluent 12.0 Theory Guide (2009), sec. 2.3.2: a pressure outlet paired with a mass-flow inlet conserves mass across the mixing plane)"
+sectors_5_7,downstream_over_upstream_band_flow,0.7142857142857143,,,"Exact: one fifth of the circumference upstream, one seventh downstream: each band's flow downstream is (1/7)/(1/5) = 5/7 of its flow upstream, the same over the whole circumference"
+uneven,band_angular_momentum_flux_difference,0,,,"Exact: the mass average of r u_theta weighted by each face's outflow carries the band's flux of angular momentum unchanged (definition of the mass average; Cumpsty & Horlock (2006))"
+uneven,circumferential_variation_downstream,0,,,"Exact: one value per band crosses the plane, so the downstream flow is uniform round the circumference in each band (ANSYS Fluent 12.0 Theory Guide (2009), sec. 2.3.2)"

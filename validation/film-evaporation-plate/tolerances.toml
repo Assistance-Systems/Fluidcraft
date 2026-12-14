@@ -1,0 +1,8 @@
+# The quick run asserts its own checks (cargo-test runner; the harness reads no [[check]] here):
+# * the rate within 1e-7 (relative) of h_m rho_v,s at the surface temperature: the step
+#   linearises rho_v,s about the last step's surface temperature, which moves as the film thins;
+# * the film below the wall's and the air's temperature (both feed it);
+# * the mass that left equal to the evaporated mass to 1e-12, the heat budget to 1e-11.
+#
+# Planned for the full case (not read by the harness yet): the local rate within 10 % of the
+# laminar flat-plate correlation away from the leading edge.

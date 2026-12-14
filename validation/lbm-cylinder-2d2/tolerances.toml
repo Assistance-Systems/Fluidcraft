@@ -1,0 +1,51 @@
+# Measured 2026-11-28: n20 St −1.25 %, C_D_max +4.29 %, C_L_max +2.36 %;
+# n20 at u = 0.0375: St −0.82 %, C_D_max +3.72 %, C_L_max +0.46 %;
+# n40 St −0.66 %, C_D_max +1.51 %, C_L_max +2.22 %.
+
+[[check]]
+grid = "n20"
+metric = "Strouhal"
+max_abs_error_pct = 2.0
+[[check]]
+grid = "n20"
+metric = "C_D_max"
+max_abs_error_pct = 5.5
+[[check]]
+grid = "n20"
+metric = "C_L_max"
+max_abs_error_pct = 3.5
+
+[[check]]
+grid = "n20-u0375"
+metric = "Strouhal"
+max_abs_error_pct = 1.5
+[[check]]
+grid = "n20-u0375"
+metric = "C_D_max"
+max_abs_error_pct = 5.0
+[[check]]
+grid = "n20-u0375"
+metric = "C_L_max"
+max_abs_error_pct = 1.5
+
+[[check]]
+grid = "n40"
+metric = "Strouhal"
+max_abs_error_pct = 1.0
+[[check]]
+grid = "n40"
+metric = "C_D_max"
+max_abs_error_pct = 2.0
+[[check]]
+grid = "n40"
+metric = "C_L_max"
+max_abs_error_pct = 3.0
+
+# The recorded window must hold enough periods and the shedding must be periodic.
+[[check]]
+metric = "periods_used"
+min = 5
+[[check]]
+metric = "C_L_max_drift"
+max_abs = 0.01
+note = "peak lift changed between the two halves of the window: not yet periodic"

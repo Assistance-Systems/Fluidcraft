@@ -1,0 +1,46 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-centrifugal-pump"
+title = "Centrifugal pump with a vaned diffuser (ERCOFTAC; Ubaldi et al. 1996)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-MRF"
+tests = "Frozen-rotor zone, sliding mesh and mixing plane around a centrifugal impeller upstream of a vaned diffuser: impeller outflow, head and torque; the quick tier checks the rotating frame and the sliding mesh on circular Couette flow and a stage with a mixing plane"
+doc = ""
+runner = "cargo-test"
+
+# Not set up yet: the pump runs. Meanwhile the quick tier runs the rotating-frame check the
+# pump builds on.
+[[harness.run]]
+grid = "couette-frame-32x8"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "rotating"
+filter = "a_rotating_frame_around_the_cylinder_gives_the_same_flow"
+
+# and the sliding mesh, set up from a case, that the sliding-mesh variant builds on
+[[harness.run]]
+grid = "couette-sliding-4x96-4x80"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "sliding_case"
+filter = "couette_flow_stays_exact_while_the_rotor_zone_slides_and_its_torque_is_reported"
+
+# and the stage with a mixing plane that the mixing-plane variant builds on
+[[harness.run]]
+grid = "annulus-stage-24x4-20x4"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "mixing_plane"
+filter = "a_stage_with_a_mixing_plane_runs_and_reports_the_plane"
+
+[setup]
+geometry = "unshrouded centrifugal impeller with backswept blades and a vaned diffuser, as in the ERCOFTAC test case description and Ubaldi et al. (1996)"
+zones = "rotating zone (frozen rotor) about the shaft holding the impeller, its outer surface a cylinder in the vaneless gap between blade tips and diffuser vanes"
+walls = "blades and hub turn with the zone; the shroud wall over the unshrouded blades is at rest (a surface of revolution inside the zone); diffuser at rest"
+boundaries = "inlet: mass flow at the design point; outlet: pressure"
+turbulence = "k-ω SST, low-y+ meshes on blades and vanes"
+reports = "torque on the impeller (shaft power), total-pressure rise (head); impeller outflow velocities at the measured radius for several diffuser-vane positions"
+mixing_plane = "variant: impeller and diffuser meshed apart, joined by a mesh interface of kind mixing_plane on a cylinder about midway in the vaneless gap (axial bands, automatic count, mass averaging, impeller side upstream); frozen rotor, steady; one passage per row possible (sectors closed by rotational periodic pairs); compare the impeller outflow with its steady relative flow (Ubaldi et al. 1996), head and power with the frozen-rotor runs"
+sliding = "variant: the impeller's surroundings meshed apart (imported mesh), joined to the diffuser by a mesh interface on the zone's cylinder in the vaneless gap; rotor motion 'sliding_mesh', transient, automatic time step (1 degree per step); started from the converged frozen-rotor run (run.resume), at least 5 revolutions; outflow at each impeller position relative to the vanes"

@@ -1,0 +1,28 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-three-layer-column"
+title = "Three immiscible layers at rest: water, oil and air in a closed column (exact hydrostatics)"
+
+# Physical set-up (free-form; README.md says how to build it).
+[flow]
+column = "closed 2D box 0.1 m wide and 1 m high, walls all round, gravity 9.81 m/s^2 down"
+fluids = ["Water 998.2 kg/m^3, 1.002e-3 Pa s", "Oil 850 kg/m^3, 0.03 Pa s", "Air 1.204 kg/m^3, 1.813e-5 Pa s"]
+layers_on_faces = "water to 0.3 m, oil to 0.6 m, air to 1 m (20 cells high)"
+layers_cutting_cells = "water to 0.33 m, oil to 0.62 m, air to 1 m (20 cells high)"
+compare = "cell pressure minus the top cell's against the exact p_top + integral of rho g dz; largest speed; every fluid's volume"
+
+[harness]
+solver = "vof"
+status = "not-validated"
+work_package = "VAL-MULTIPHASE"
+tests = "More fluids at rest: three immiscible layers keep the exact hydrostatic pressure, stay at rest and keep their volumes, with the layers on cell faces and cutting cells"
+doc = ""
+runner = "cargo-test"
+
+# The quick tier: both columns of the smoke test (layers on cell faces and cutting cells);
+# each test asserts the exact hydrostatic pressure, the speed and the volumes itself.
+[[harness.run]]
+grid = "column-20"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_multiphase"
+filter = "three_layer_column"

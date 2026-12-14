@@ -1,0 +1,25 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-heated-pipe-variable-properties"
+title = "Laminar heated flow with a temperature-dependent viscosity (Sieder & Tate 1936)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-PROP-03"
+tests = "The pressure-based solver's temperature-dependent viscosity: friction and heat transfer of heated water against the property-ratio corrections of Sieder & Tate (1936)"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test: the Sieder-Tate trend in a laminar 2-D channel (README); the pipe itself is still to be set up.
+[[harness.run]]
+grid = "channel-40x16"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "properties"
+filter = "heating_lowers_a_liquids_wall_friction_and_raises_a_gases"
+
+[setup]
+geometry = "to be fixed: a straight pipe, D about 10 mm, L/D about 100 (the quick run: a plane channel 10 mm high, 0.1 m long)"
+fluid = "water with its reference correlations (IAPWS 2008 viscosity, IAPWS 2011 conductivity, Kell 1975 density)"
+conditions = "laminar, inflow at 20 C, wall at 80 C (Re_D about 500)"
+measured = "mean Nusselt number and friction factor against Sieder & Tate's correlation with (mu_b/mu_w)^0.14 and the property-ratio friction (mu_w/mu_b)^m"

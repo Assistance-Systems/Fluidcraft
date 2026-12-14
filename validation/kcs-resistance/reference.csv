@@ -1,0 +1,6 @@
+case,metric,value,lo,hi,source
+# Tokyo 2015 Workshop on CFD in Ship Hydrodynamics, Case 2.1: KCS without propeller, Fr = 0.26, model scale 1:31.6, towing tank data by KRISO.
+kcs,ct,3.711e-3,,,"Tokyo 2015 Case 2.1 EFD (KRISO), total resistance coefficient C_T = R_T / (0.5 rho U^2 S)"
+kcs,sinkage_m,-1.394e-2,,,"Tokyo 2015 Case 2.1 EFD (KRISO slides, Kim), sinkage in metres at model scale (negative = down)"
+kcs,trim_deg,-0.169,,,"Tokyo 2015 Case 2.1 EFD, trim angle (negative = bow down)"
+flat-plate,cf_at_x=0.97,0.002717360621,0.0027108542,0.0027211939,"NASA TMR 2DZP flat plate, SST, FUN3D incompressible 545 x 385 (see fv-flat-plate-sst)"

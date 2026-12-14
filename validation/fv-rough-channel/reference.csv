@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# Nikuradse's fully rough law of the wall, u+ = 5.75 log10(y/k_s) + 8.5 (κ = 0.40), as given by Schlichting & Gersten, Boundary-Layer Theory (2017), ch. 17, from Nikuradse (1933), VDI-Forschungsheft 361. Values computed from the formula (exact). FluidCraft uses κ = 0.41 with the same 8.5, which differs by under 1 % in this range.
+*,u_plus_at_y_over_ks_1,8.5,,,"Nikuradse (1933) fully rough law, Schlichting & Gersten (2017) ch. 17: 5.75 log10(y/k_s) + 8.5 at y/k_s = 1"
+*,u_plus_at_y_over_ks_10,14.25,,,"Nikuradse (1933) fully rough law, Schlichting & Gersten (2017) ch. 17: 5.75 log10(y/k_s) + 8.5 at y/k_s = 10"
+*,u_plus_at_y_over_ks_100,20.0,,,"Nikuradse (1933) fully rough law, Schlichting & Gersten (2017) ch. 17: 5.75 log10(y/k_s) + 8.5 at y/k_s = 100"
+# Colebrook's (1939) friction factor of a rough pipe, 1/√λ = −2 log10(k_s/(3.7 D) + 2.51/(Re √λ)), solved by fixed-point iteration (exact to the digits given), at k_s/D = 0.01.
+*,colebrook_lambda_re_2e5,0.03821,,,"Colebrook (1939), J. Inst. Civil Eng. 11(4), 133–156: k_s/D = 0.01, Re = 2e5 (formula value)"
+*,colebrook_lambda_fully_rough,0.03790,,,"Colebrook (1939) fully rough limit 1/√λ = 2 log10(3.7 D/k_s) at k_s/D = 0.01 (formula value)"

@@ -1,0 +1,37 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-kcs-self-propulsion-sliding"
+title = "KCS self-propulsion with a sliding-mesh propeller in calm water (Tokyo 2015 Case 2.3a)"
+
+# Physical set-up (to be built on top of kcs-resistance and kcs-self-propulsion-body-force;
+# README.md). Skeleton only.
+[ship]
+scale = 31.5994
+lpp_m = 7.2786
+speed_m_s = 2.196
+froude = 0.26
+
+[propeller]
+name = "KP505"
+diameter_m = 0.25
+hub_ratio = 0.18
+rotation = "clockwise"            # seen from behind
+blades = 5
+treatment = "sliding mesh: the propeller meshed apart inside a cylinder about its shaft, joined to the hull's mesh by a mesh interface"
+
+[harness]
+solver = "vof"
+status = "not-validated"
+work_package = "VAL-KCS"
+tests = "Self-propulsion of the KCS in calm water with the KP505 propeller resolved as a sliding mesh in the free-surface run: rotation rate at the self-propulsion point, KT, 10KQ, the wake at the propeller plane; the quick tier is the sliding-interface conservation smoke test"
+doc = ""
+runner = "cargo-test"
+
+# The self-propulsion run is not built yet (README.md): the quick tier runs the free-surface
+# sliding mesh's smoke test, every fluid's volume conserved through the sliding interface and
+# the fraction bounded.
+[[harness.run]]
+grid = "sliding-interface-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_rotation"
+filter = "every_fluid_crosses_the_sliding_interface_without_loss_and_alpha_stays_bounded"

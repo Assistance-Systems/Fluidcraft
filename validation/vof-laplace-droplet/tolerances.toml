@@ -1,0 +1,12 @@
+# The cargo-test runner: fv/tests/vof_surface_tension.rs asserts these itself
+# (a_droplet_at_rest_holds_the_laplace_pressure, 40 x 40 cells, 100 steps):
+#   pressure jump within 3 % of sigma/R = 4 Pa, at both density ratios (measured 1.6 % and
+#   1.4 % low);
+#   mean curvature of the interface cells (0.1 < alpha < 0.9) within 3 % of 1/R (measured
+#   0.9 % and 1.1 % low);
+#   largest speed in the box below a capillary number mu U / sigma of 2e-3 with the drop's
+#   mu = 0.1 Pa s (measured about 5e-4);
+#   the drop's volume kept to 1e-6.
+# No [[check]] entries: the test is the check. Targets, our own choice, to assert once the grid
+# study runs: the jump within 2 % on 20 cells across the radius, and the error falling with the
+# cells (first order at least, as the CSF curvature of Williams, Kothe & Puckett 1998).

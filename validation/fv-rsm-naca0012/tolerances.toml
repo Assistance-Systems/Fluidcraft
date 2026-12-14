@@ -1,0 +1,8 @@
+# No checks yet: the case does not run (no airfoil mesh family in the harness). The quick tier's
+# smoke test (fv/tests/reynolds_stress_case.rs `the_reynolds_stress_models_run_from_a_case`)
+# asserts its own checks: both Reynolds stress models run from a case with every wall treatment,
+# steady and transient, with finite, realizable stresses (normal stresses >= 0, trace = 2k) and
+# a report line naming the model.
+# Planned checks once it runs, informational at first: CL at 10 and 15 degrees and CD at 0, 10
+# and 15 degrees inside the band of CFL3D, FUN3D and TAU on the 897 x 257 grid widened by 2 %
+# (CL) and 5 % (CD), the same model on the same grid.

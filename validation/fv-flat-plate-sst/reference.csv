@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# Skin friction at x = 0.970084 with SST, incompressible codes, TMR file FlatPlate/validation/cf_incomp_results_sstv.dat.
+# The band is the spread of the three codes on the finest grid (545 x 385 points, 208 896 cells).
+flat-plate,cf_at_x=0.97,0.002717360621,0.0027108542,0.0027211939,"NASA Turbulence Modeling Resource (Rumsey et al., AIAA 2010-4742), 2DZP flat plate, SST: FUN3D incompressible on the 545 x 385 grid; SC/Tetra 0.0027211939 and GHOST 0.0027108542 on the same grid (code-to-code, W)"
+flat-plate,cf_at_x=0.97_fun3d_52224_cells,0.002709812019,,,"NASA TMR, same file: FUN3D incompressible SST, 52 224 cells (273 x 193 grid)"
+flat-plate,cf_at_x=0.97_fun3d_13056_cells,0.002691188129,,,"NASA TMR, same file: FUN3D incompressible SST, 13 056 cells (137 x 97 grid)"
+flat-plate,cf_at_x=0.97_fun3d_3264_cells,0.002653050236,,,"NASA TMR, same file: FUN3D incompressible SST, 3 264 cells (69 x 49 grid)"

@@ -1,0 +1,27 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-mixture-slurry-pipe"
+title = "Glass-bead slurry in a horizontal pipe (Kaushal et al. 2005)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-MIXTURE-04"
+tests = "Mixture (drift-flux) model with settling solids in turbulent pipe flow: vertical concentration profile (settling against turbulent dispersion), hindered settling, mixture viscosity, pressure drop"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only (README): a small steady 2D channel whose inlet brings 1 % sand stays
+# bounded and the sand gathers towards the floor.
+[[harness.run]]
+grid = "smoke-2d"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "mixture"
+filter = "steady_channel_with_sand_stays_bounded"
+
+[setup]
+pipe = "horizontal pipe, 54.9 mm diameter"
+solids = "glass beads, mean diameter 440 µm (geometric standard deviation 1.2) or 125 µm (1.15); the paper's equal-mass mixture of the two is out of reach (one dispersed phase)"
+flow = "mean velocity up to 5 m/s, overall volume fraction up to 50 %"
+model = "mixture model, particles, Schiller–Naumann drag, hindered settling, mixture viscosity, steady RANS (k-epsilon or SST), gravity across the pipe, a developed-flow length or a periodic pipe"
+measured = "volume fraction profiles in the vertical, 45° and horizontal planes through the axis (isokinetic sampling probes); pressure drop"

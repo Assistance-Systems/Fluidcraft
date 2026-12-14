@@ -1,0 +1,31 @@
+id = "lbm-surface-forces"
+title = "Forces per named surface: the surfaces of a body add up to its whole-part force, on the CPU and the GPU"
+geometry = "sphere of diameter 1 in two named halves; a box in six named faces; the sphere on two and three refinement levels, once with its upstream pole at the edge of the finest level"
+domain = [[-3.0, -3.0, -3.0], [6.0, 3.0, 3.0]]
+cells_per_metre = 4
+u_lat = 0.05
+collisions = ["trt", "cumulant"]
+precisions = ["single", "double"]
+steps = 200
+
+[harness]
+solver = "lbm"
+status = "verified"
+work_package = "VAL-01"
+tests = "Wall links placed on the named surface they cross: the surfaces' gauge forces and moments add up to the body's force, on one level, on refined grids and next to the ghost layer; a fluid at rest loads no surface; the GPU gives the CPU's rows"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "cpu"
+tier = "quick"
+package = "fluidcraft"
+test = "surface_loads"
+
+[[harness.run]]
+grid = "gpu"
+tier = "quick"
+gpu = true
+package = "fluidcraft"
+test = "surface_loads"
+filter = "gpu::"

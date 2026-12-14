@@ -1,0 +1,4 @@
+case,metric,value,lo,hi,source
+# No rows yet: still to be digitised. The tests' set-ups (room, opening, burner power and position) and the measured
+# doorway velocity and temperature profiles, neutral plane heights and mass flows are in Steckler, Quintiere & Rinkinen
+# (1982), Flow Induced by Fire in a Compartment, NBSIR 82-2520, National Bureau of Standards; no value is entered from memory.

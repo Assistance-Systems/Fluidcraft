@@ -1,0 +1,26 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "eulerian-bubbly-pipe-flow"
+title = "Bubbly upflow in a vertical pipe (Wang, Lee, Jones & Lahey 1987)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-EULERIAN-04"
+tests = "Eulerian two-fluid model in turbulent bubbly pipe flow: lift and wall lubrication push the gas into a peak near the wall in upflow and to the core in downflow, bubble-induced turbulence; radial profiles of gas fraction, liquid velocity and turbulence"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only (README): a small turbulent 2-D column with no-slip walls (lift, wall
+# lubrication, turbulent dispersion and bubble-induced turbulence on, automatic) keeps its gas
+# balance to round-off.
+[[harness.run]]
+grid = "smoke-2d"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "eulerian"
+filter = "a_turbulent_column_with_an_outlet_runs_and_keeps_its_gas"
+
+[setup]
+pipe = "vertical pipe, air-water upflow and downflow; take the inner diameter, the measuring station and each run's liquid and gas superficial velocities from the paper"
+model = "Eulerian multiphase, air bubbles in water, automatic interaction (Tomiyama drag and lift, virtual mass 0.5, Burns turbulent dispersion, Antal wall lubrication), Sato bubble-induced turbulence, transient to a steady state in the mean, k-epsilon or SST; inlet with both phases' superficial velocities, outlet at a given pressure"
+measured = "radial profiles of the local gas fraction, the mean liquid velocity and the liquid's turbulence intensities at the measuring station"

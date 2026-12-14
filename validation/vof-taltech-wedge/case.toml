@@ -1,0 +1,35 @@
+id = "vof-taltech-wedge"
+title = "TalTech 3D wedge free-fall slamming, 55 kg, 2D sections (Data in Brief 56, 110818)"
+solver = "fv"
+model = "vof"
+# The test: a 1.5 m long, 0.94 m wide aluminium wedge with a deadrise that varies linearly from
+# 20° to 30° along its length, dropped on guide rails into calm fresh water (TalTech towing tank,
+# 60 x 5 x 3 m). Pressure on two transverse lines, 500 mm apart: A-A (27°, P1-P4) and B-B (23.5°,
+# P5-P8), 83.3 mm apart along the bottom from the keel, on both bottoms.
+# The computation: 2D sections at those deadrise angles, moved down along the measured drop
+# speed on a moving mesh (whole-domain motion), as in VAL-08; strips at 20°, 25° and 30° for the
+# total force. No gravity.
+length = 1.5
+breadth = 0.94
+half_beam_horizontal = 0.4698
+mass = [55.0, 82.5]
+drop_heights_cm = [25, 50, 75, 100, 125, 150, 175, 200]
+water_density = 998.77
+cells_along_bottom = [40, 60, 80]
+end_time = 0.05
+
+[harness]
+solver = "vof"
+status = "partial"
+work_package = "VAL-LB-3D"
+tests = "Free-fall slamming of a 3D wedge: pressure next to the keel and the wetting front from 2D sections against the TalTech drop tests; the total force needs the 3D run"
+doc = "VALIDATION.md#taltech-wedge-free-fall-slamming"
+runner = "cargo-test"
+grid_family = ["n40"]
+
+[[harness.run]]
+grid = "n40"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_wedge"
+filter = "taltech_wedge_sections"

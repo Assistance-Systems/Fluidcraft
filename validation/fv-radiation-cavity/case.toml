@@ -1,0 +1,24 @@
+id = "fv-radiation-cavity"
+title = "Natural convection with surface radiation in an air-filled square cavity (Wang, Xin & Le Quéré 2006)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-RAD-03"
+tests = "Radiation coupled to the energy equation in a closed square cavity: walls held at a temperature and re-radiating insulated walls, with P-1, discrete ordinates and surface-to-surface; heat balance and wall temperatures (quick), Nusselt numbers of the natural-convection benchmark (to come)"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "n12-conduction"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "radiation"
+filter = "the_hot_walls_heat_leaves_through_the_cold_wall"
+
+[setup]
+geometry = "2D square cavity of side H; the benchmark: H = 0.021, 0.045, 0.097 m for Ra = 1e4, 1e5, 1e6"
+fluid = "air, Boussinesq, Pr = 0.71, λ = 0.025 W/(m·K), transparent to radiation"
+walls = "left wall hot and right wall cold, T₀ ± ΔT/2 with T₀ = 293.5 K, ΔT = 10 K; top and bottom insulated: their conduction balances their net radiation; all four walls gray and diffuse with the same emissivity ε = 0, 0.2, 0.8"
+measured = "mean Nusselt numbers of the hot and cold walls, convective Nu_c and radiative Nu_r = q_r H/(λ ΔT), Nu_t = Nu_c + Nu_r"
+quick = "the smoke test: a 0.1 m cavity of still gas without gravity (12 × 12 cells), hot wall 600 K, cold wall 300 K, insulated walls of emissivity 0.6, with P-1 (κ = 5 1/m), S4 (κ = 2 1/m) and surface-to-surface"

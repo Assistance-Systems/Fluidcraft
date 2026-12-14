@@ -1,0 +1,57 @@
+# VAL-05a: phase-fraction transport on prescribed velocity fields.
+# The runner is the Rust test fv/tests/vof_advection.rs; this file records the set-up.
+id = "VAL-05a"
+name = "VOF advection: Zalesak disk, single vortex, translation"
+solver = "fv"
+model = "vof-advection"
+
+[[run]]
+name = "zalesak"
+domain = [[0.0, 0.0], [1.0, 1.0]]
+cells = [100, 100]
+shape = "disk"
+centre = [0.5, 0.75]
+radius = 0.15
+slot_width = 0.05
+slot_top = 0.85
+velocity = "solid-body rotation about (0.5, 0.5), 1 revolution per unit time"
+end_time = 1.0
+steps = 1000
+
+[[run]]
+name = "single-vortex"
+cells = [64, 64]
+centre = [0.5, 0.75]
+radius = 0.15
+velocity = "psi = sin^2(pi x) sin^2(pi y) cos(pi t / T) / pi, T = 4"
+end_time = 4.0
+steps = 1600
+
+[[run]]
+name = "translation-triangles"
+cells = [60, 60]
+cell_shape = "triangles"
+centre = [0.3, 0.3]
+radius = 0.15
+velocity = [1.0, 1.0]
+end_time = 0.3
+steps = 120
+
+[vof]
+max_courant = 0.25
+limiter = true
+
+# How `cargo xtask validate` runs this case (added by S7; the rest of this file is the case data).
+[harness]
+solver = "vof"
+status = "verified"
+work_package = "VAL-05"
+tests = "Phase-fraction transport: Zalesak disk, single vortex, translation on triangles; boundedness and volume"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "family"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_advection"

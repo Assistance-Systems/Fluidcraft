@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# No rows yet. Trial 8's conditions and sensor data are to be taken from McQuaid & Roebuck (1985),
+# Large scale field trials on dense vapour dispersion, CEC Report EUR 10029 EN, or the tables of
+# Britter & McQuaid (1988), Workbook on the dispersion of dense gases, HSE CRR 17/1988; no value
+# is entered from memory.

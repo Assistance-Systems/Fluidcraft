@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# Ergun's equation evaluated for the set-up in case.toml (an empirical correlation, not a measurement).
+packed-bed,pressure_drop_pa,164231.25,,,"Ergun, S. (1952), Fluid flow through packed columns, Chem. Eng. Prog. 48(2), 89-94: dp/L = 150 mu (1-eps)^2 u / (eps^3 d^2) + 1.75 rho (1-eps) u^2 / (eps^3 d) = 337.5 + 328125 Pa/m for d = 0.05 m, eps = 0.4, u = 1 m/s, water; times L = 0.5 m"
+# Measured packed-bed pressure drops (Ergun's own data, or the compilation of Macdonald et al. 1979)
+# are still to be digitised.

@@ -1,0 +1,24 @@
+id = "lbm-square-cylinder-re22000"
+title = "Square cylinder, Re = 22 000 (LES)"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "lbm"
+status = "not-validated"
+work_package = "VAL-01"
+tests = "Turbulent bluff-body shedding with the cumulant collision and Smagorinsky LES"
+doc = "VALIDATION.md#6-turbulent-flow-square-cylinder-at-re--22-000-not-validated-yet"
+runner = "fluidcraft"
+
+[[harness.run]]
+grid = "n10-cumulant"
+tier = "full"
+args = ["validate", "square", "--n", "10", "--span", "4", "--cumulant"]
+
+# Runs offered in the Windows package (validation/lbm-square-cylinder-re22000/), see packaging/README.md.
+# Not validated yet: the page says how far off it is.
+[[user]]
+label = "Start (GPU)"
+args = ["validate", "square", "--n", "20", "--cumulant", "--gpu"]
+expect = "experiment (Lyn et al.): C_D about 2.1, Strouhal 0.133"

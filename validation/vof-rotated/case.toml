@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+id = "VAL-05e"
+name = "Still water and a standing wave on rotated cells"
+solver = "fv"
+model = "vof"
+# Tank: 1 m square of 24 x 24 cells, rotated about z; calm water to y = 0 (exact fill).
+tank_cells = [24, 24]
+tank_angles = [0.0, 0.4, 0.7853981633974483]
+tank_dt = 0.01
+tank_steps = 50
+# Standing wave: 2 m long, 0.5 m deep, 2 cm amplitude, wavelength 2 m, 40 x 24 cells, slip walls.
+wave_cells = [40, 24]
+wave_depth = 0.5
+wave_amplitude = 0.02
+wave_length = 2.0
+gravity = [0.0, -9.81, 0.0]
+
+[harness]
+solver = "vof"
+status = "verified"
+work_package = "VAL-05"
+tests = "Level surface through cells at an angle to gravity stays at rest (lifeboat mesh pitched with the boat); standing wave keeps its linear period"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "n24"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_rotated"
+filter = "still_water_on_a_rotated_mesh"
+
+[[harness.run]]
+grid = "40x24"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_rotated"
+filter = "standing_wave_keeps_its_period"

@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# Exact for Bi -> 0: T - T_inf = (T_0 - T_inf) exp(-t/tau), tau = rho c_p V / (h A) (Incropera & DeWitt, Fundamentals of Heat and Mass Transfer, 6th ed., §5.1-5.2, lumped capacitance; good to a few per cent below Bi = 0.1, here Bi = 2e-4).
+block,time_constant,1621.62162,,,"exact: rho c_p V / (h A), s"
+block,decay_rate,6.16666667e-4,,,"exact: 1 / tau, 1/s"
+block,mean_temperature_at_tau,336.787944,,,"exact: 300 K + 100 K / e"

@@ -1,0 +1,6 @@
+# This case runs as `cargo test -p fluidcraft-fv --test mms`; the tests assert:
+#   observed order of the L2 error on the finest pair >= 1.8 for every cell shape
+#   (see check_order in fv/tests/mms.rs), least-squares gradients exact for linear fields,
+#   PCG and BiCGStab agree.
+# Moving these limits into this file (the test writing validation.jsonl lines) is on the S7
+# list; until then the test is the single source of the tolerances.

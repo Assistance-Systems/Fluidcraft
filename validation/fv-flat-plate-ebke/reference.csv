@@ -1,0 +1,13 @@
+case,metric,value,lo,hi,source
+# Skin friction at x = 0.970084 on TMR's 2DZP flat plate, incompressible codes, finest grid (545 x 385 points);
+# the same rows as validation/fv-flat-plate-rke/reference.csv. The bands are the spread of the codes on that grid.
+# TMR has no elliptic-blending k-ε results; SST and SA, two well-converged models, are the reference.
+flat-plate,cf_at_x=0.97_sst,0.002717360621,0.0027108542,0.0027211939,"NASA Turbulence Modeling Resource (Rumsey et al., AIAA 2010-4742), 2DZP flat plate, SST: FUN3D incompressible on the 545 x 385 grid, file FlatPlate/validation/cf_incomp_results_sstv.dat; SC/Tetra 0.0027211939 and GHOST 0.0027108542 on the same grid (code-to-code, W)"
+flat-plate,cf_at_x=0.97_sa,0.002729090163,0.002729090163,0.00272937,"NASA TMR, 2DZP flat plate, SA: FUN3D incompressible on the 545 x 385 grid, file FlatPlate/validation/cf_incomp_results_sa.dat; SC/Tetra 0.00272937 on the same grid (code-to-code, W)"
+# Correlation (A): White at Re_x = x U / nu = 4.85042e6.
+flat-plate,cf_at_x=0.97_white,0.0028745487,,,"F. M. White, Viscous Fluid Flow (McGraw-Hill), turbulent flat plate: C_f = 0.455 / ln^2(0.06 Re_x), at Re_x = 4.85042e6 (A)"
+# Still to be digitised: C_f(x) along the plate and the velocity profile at x = 0.97 from the same
+# TMR files, for the comparison along the plate.
+# Runs as `cargo test --profile fast -p fluidcraft-fv --test ebke tmr_flat_plate`. The test asserts:
+#   |C_f(0.97) / C_f,SST - 1| < 25 %; C_f(0.97) > 5 x the laminar 0.664 / sqrt(Re_x) (turbulent);
+#   C_f(0.5) > C_f(0.97) > C_f(1.5) (falling along the turbulent plate).

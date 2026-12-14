@@ -1,0 +1,32 @@
+[package]
+name = "fluidcraft-studio"
+description = "FluidCraft Studio: desktop app for the FluidCraft CFD solver"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "fluidcraft-studio"
+path = "src/main.rs"
+
+[dependencies]
+fluidcraft = { path = "..", features = ["gpu"] }
+fluidcraft-api = { path = "../api" }
+fluidcraft-acoustics = { path = "../acoustics" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+fluidcraft-report = { path = "../report" }
+fluidcraft-mesh = { path = "../mesh" }
+fluidcraft-case = { path = "../case", features = ["schema"] }
+fluidcraft-advisor = { path = "../advisor" }
+fluidcraft-waves = { path = "../waves" }
+fluidcraft-post = { path = "../post" }
+bytemuck = { version = "1.25.2", features = ["derive"] }
+png = "0.18.1"
+eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11", "persistence", "clipboard"] }
+egui_plot = "0.38.0"
+rfd = "0.18.0"
+
+[dev-dependencies]
+pollster = "1.0.3"

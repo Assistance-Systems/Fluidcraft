@@ -1,0 +1,24 @@
+# Martin & Moyce (1952), Phil. Trans. R. Soc. A 244, 312-324 (Part IV), Table 6 "Motion of top
+# of column", rectangular section, plane symmetry, n^2 = 2, a = 2 1/4 in., mean of two records.
+# H = l / (n^2 a) (residual column height over the initial height), tau = t (g / a)^(1/2) = T / n.
+# tau = 0 is when the release current was applied; the motion began at or before tau = 0.16.
+# Read 2026-11-30 from a page image of Table 6 (p. 320).
+H,tau
+1.00,0
+0.94,0.56
+0.89,0.77
+0.83,0.93
+0.78,1.08
+0.72,1.28
+0.67,1.46
+0.61,1.66
+0.56,1.84
+0.50,2.00
+0.44,2.21
+0.39,2.45
+0.33,2.70
+0.28,3.06
+0.22,3.44
+0.17,4.20
+0.11,5.25
+0.06,7.40

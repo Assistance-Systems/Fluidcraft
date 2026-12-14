@@ -1,0 +1,39 @@
+id = "fv-heated-cavity"
+title = "Differentially heated square cavity, Ra = 10³ to 10⁶ (de Vahl Davis 1983)"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "fv"
+status = "validated"
+work_package = "VAL-HEAT-01"
+tests = "Energy equation, Boussinesq buoyancy and SIMPLEC coupling in laminar natural convection"
+doc = "VALIDATION.md#heat-differentially-heated-cavity-de-vahl-davis-1983"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "ra1e3-1e4"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "scalar"
+filter = "heated_cavity_matches_de_vahl_davis_at_ra_1e3_and_1e4"
+
+[[harness.run]]
+grid = "ra1e5"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "scalar"
+filter = "heated_cavity_matches_de_vahl_davis_at_ra_1e5"
+
+# The mesh study behind the published numbers (Ra 1e3–1e6, 20² to 160²):
+#   cargo run --release -p fluidcraft-fv --example heated_cavity
+
+[setup]
+geometry = "unit square, 2D (one cell thick, empty front and back)"
+walls = "x = 0 hot (T = 1), x = 1 cold (T = 0), y = 0 and y = 1 adiabatic, all no-slip"
+gravity = "−y"
+prandtl = 0.71
+nondimensional = "L = 1, ΔT = 1, g β = 1, ν = √(Pr/Ra), α = ν/Pr; velocities in units of α/L"
+buoyancy = "Boussinesq, reference temperature 0.5"
+mesh = "uniform up to Ra 1e4, tanh-clustered towards all walls (strength 1.2) above"
+solver = "steady SIMPLEC, α_u = 0.7, α_T = 0.9, linear upwind for momentum, limitedLinear (TVD) for temperature"

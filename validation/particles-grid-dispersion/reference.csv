@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# Mean-square lateral displacement against time behind the grid, per particle kind: to be
+# digitised from Snyder & Lumley (1971), J. Fluid Mech. 48(1), 41-71 (the dispersion figures),
+# with the decay of the grid turbulence (k and epsilon, or u' and the integral scale) from the
+# same paper. No values are entered until they are read off the paper with their figure numbers.

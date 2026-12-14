@@ -1,0 +1,25 @@
+id = "fv-power-law-cavity"
+title = "Lid-driven cavity of power-law fluids (Neofytou 2005)"
+
+# Physical set-up, to be completed from the paper when its profiles are digitised.
+cavity = "unit square, lid moving at U along x, the other three sides no-slip walls, 2D"
+fluid = "power law mu = K gamma_dot^(n-1), shear-thinning (n < 1) and shear-thickening (n > 1)"
+reynolds = "generalised Re = rho U^(2-n) L^n / K, at the paper's values"
+compare = "u on the vertical centreline and v on the horizontal centreline against the paper's profiles"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "Non-Newtonian fluids"
+tests = "Power-law fluid in a recirculating flow: centreline velocity profiles of the lid-driven cavity against Neofytou (2005); the quick tier is a smoke test"
+doc = ""
+runner = "cargo-test"
+
+# A smoke test: n = 0.5 and 1.5 at Re = 100 on 16 x 16 cells converge, with the primary vortex.
+# It does not compare with the reference yet (reference.csv still to be digitised).
+[[harness.run]]
+grid = "16x16-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "non_newtonian"
+filter = "power_law_cavity_runs"

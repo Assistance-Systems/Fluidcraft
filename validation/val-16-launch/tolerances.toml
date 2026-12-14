@@ -1,0 +1,13 @@
+[skid]
+exit_speed_abs = 1e-9        # m/s vs sqrt(2 g (sin β − μ cos β) L)
+
+[energy]
+rel_change_max = 1e-6        # μ = 0, no drag: kinetic + potential energy over the whole launch
+
+[free_fall]
+vertical_acc_abs = 1e-6      # m/s² vs −g after lift-off
+horizontal_speed_abs = 1e-9  # m/s change after lift-off
+
+[convergence]
+pitch_deg_abs = 1e-4         # between dt = 0.2 ms and 0.1 ms
+speed_abs = 1e-5             # m/s

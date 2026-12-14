@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# Khalak & Williamson (1997), elastically mounted cylinder at very low mass and damping. To be
+# digitised: the amplitude A*/D (maximum, and at chosen reduced velocities U*) and the frequency ratio
+# f/f_n against U* from the paper's response plots, with the mass ratio and mass-damping of each set.
+# No row is entered until a value is read off the paper.

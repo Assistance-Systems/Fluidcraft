@@ -1,0 +1,440 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The New case dialog (File > New case…, Ctrl+N): a card for each case template that
+//! `template.list` offers, and one for an empty case. The picked template's inputs are a small
+//! form with units and defaults; Create runs `template.apply` (or `case.new`) through the command
+//! layer, as an agent would.
+
+use crate::setupprops::{parse_in, show_in};
+use eframe::egui::{self, RichText};
+use fluidcraft_case::units::{parse_unit, Dim};
+use serde_json::{json, Value};
+use std::path::Path;
+
+/// A case template as a form.
+#[derive(Clone, Debug)]
+pub struct Form {
+    pub id: String,
+    pub title: String,
+    /// What it is for, in one line.
+    pub purpose: String,
+    pub inputs: Vec<Input>,
+}
+
+/// One input of a template.
+#[derive(Clone, Debug)]
+pub struct Input {
+    pub name: String,
+    pub label: String,
+    /// `file`, `number`, `vector`, `choice`, `bool` or `text`.
+    pub kind: String,
+    /// The unit it is shown and typed in.
+    pub unit: String,
+    /// In SI units.
+    pub default: Value,
+    pub required: bool,
+    pub help: String,
+    /// (label, value) of a choice.
+    pub choices: Vec<(String, Value)>,
+    /// What leaving it empty means, when it may be left empty.
+    pub empty: Option<String>,
+}
+
+/// The forms in a `template.list` result.
+pub fn forms(list: &Value) -> Vec<Form> {
+    let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+    list["templates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| Form {
+            id: s(&t["template"]),
+            title: s(&t["title"]),
+            purpose: s(&t["purpose"]),
+            inputs: t["inputs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|i| Input {
+                    name: s(&i["name"]),
+                    label: s(&i["label"]),
+                    kind: s(&i["kind"]),
+                    unit: s(&i["unit"]),
+                    default: i["default"].clone(),
+                    required: i["required"] == true,
+                    help: s(&i["help"]),
+                    choices: i["choices"].as_array().into_iter().flatten().map(|c| (s(&c["label"]), c["value"].clone())).collect(),
+                    empty: i["empty"].as_str().map(str::to_string),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// What the empty case is, on its card.
+pub const EMPTY: &str = "The default wind tunnel with nothing in it: import a part and go.";
+
+/// What is typed or picked for one input.
+#[derive(Clone, Debug, PartialEq)]
+enum Entry {
+    Text(String),
+    Three([String; 3]),
+    Choice(usize),
+    Yes(bool),
+}
+
+fn unit_dim(unit: &str) -> Dim {
+    parse_unit(unit).map(|u| u.1).unwrap_or(Dim::NONE)
+}
+
+/// The entry an input starts with: its default, in its unit.
+fn entry(i: &Input) -> Entry {
+    match i.kind.as_str() {
+        "vector" => {
+            let d = i.default.as_array().cloned().unwrap_or_default();
+            Entry::Three([0, 1, 2].map(|k| d.get(k).and_then(Value::as_f64).map(|v| show_in(v, &i.unit)).unwrap_or_default()))
+        }
+        "choice" => Entry::Choice(i.choices.iter().position(|c| c.1 == i.default).unwrap_or(0)),
+        "bool" => Entry::Yes(i.default.as_bool().unwrap_or(false)),
+        "number" => Entry::Text(i.default.as_f64().map(|v| show_in(v, &i.unit)).unwrap_or_default()),
+        _ => Entry::Text(i.default.as_str().unwrap_or("").to_string()),
+    }
+}
+
+/// The template's inputs as `template.apply` takes them (values in SI units), or what is
+/// missing or wrong.
+fn inputs(form: &Form, entries: &[Entry]) -> Result<Value, String> {
+    let mut j = json!({ "template": form.id });
+    for (i, e) in form.inputs.iter().zip(entries) {
+        let dim = unit_dim(&i.unit);
+        let v = match e {
+            Entry::Text(t) if t.trim().is_empty() => {
+                if i.required {
+                    return Err(format!("{}: {}", i.label, if i.kind == "file" { "pick the file" } else { "give a value" }));
+                }
+                continue;
+            }
+            Entry::Text(t) => match i.kind.as_str() {
+                "number" => json!(parse_in(t, &i.unit, dim).map_err(|e| format!("{}: {e}", i.label))?),
+                "file" => {
+                    let p = Path::new(t.trim());
+                    if !p.is_file() {
+                        return Err(format!("{}: there is no file {}", i.label, p.display()));
+                    }
+                    json!(p)
+                }
+                _ => json!(t.trim()),
+            },
+            Entry::Three(v) => {
+                let mut a = [0.0; 3];
+                for k in 0..3 {
+                    a[k] = parse_in(&v[k], &i.unit, dim).map_err(|e| format!("{}: {e}", i.label))?;
+                }
+                json!(a)
+            }
+            Entry::Choice(k) => i.choices.get(*k).map(|c| c.1.clone()).unwrap_or(Value::Null),
+            Entry::Yes(b) => json!(b),
+        };
+        // a choice of "nothing" (units guessed from the part's size) is left out
+        if !v.is_null() {
+            j[i.name.as_str()] = v;
+        }
+    }
+    Ok(j)
+}
+
+/// What the dialog asks to make.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Create {
+    /// `case.new`.
+    Empty,
+    /// `template.apply` with these inputs.
+    Template(Value),
+}
+
+/// A card to pick: title in bold and what it is for. Click it to pick it. The cards drawn in one
+/// row (one parent `ui`) all get the height of the tallest, so the row reads as a set.
+pub fn card(ui: &mut egui::Ui, title: &str, purpose: &str, selected: bool, width: f32) -> egui::Response {
+    let row = ui.scope_id().with("card height");
+    let tallest = ui.data(|d| d.get_temp::<f32>(row)).unwrap_or(58.0);
+    let v = ui.visuals();
+    let (fill, stroke) = if selected { (v.selection.bg_fill.gamma_multiply(0.25), v.selection.stroke) } else { (v.faint_bg_color, v.widgets.noninteractive.bg_stroke) };
+    let shown = egui::Frame::new().fill(fill).stroke(stroke).corner_radius(6.0).inner_margin(10.0).show(ui, |ui| {
+        // A card sits in a wrapping row, so lay its own contents out top to bottom.
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            ui.set_min_height(tallest);
+            let top = ui.min_rect().top();
+            ui.label(RichText::new(title).strong().size(15.0));
+            ui.add_space(2.0);
+            ui.label(RichText::new(purpose).weak()).rect.bottom() - top
+        })
+        .inner
+    });
+    if shown.inner > tallest + 0.5 {
+        ui.data_mut(|d| d.insert_temp(row, shown.inner));
+        ui.ctx().request_repaint();
+    }
+    let r = shown.response.interact(egui::Sense::click());
+    if r.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    r
+}
+
+/// The New case dialog.
+#[derive(Default)]
+pub struct NewCaseDialog {
+    pub open: bool,
+    pub forms: Vec<Form>,
+    /// The picked template (index in `forms`); `None` is the empty case.
+    pick: Option<usize>,
+    entries: Vec<Entry>,
+    error: Option<String>,
+}
+
+impl NewCaseDialog {
+    pub fn new(forms: Vec<Form>) -> NewCaseDialog {
+        NewCaseDialog { forms, ..Default::default() }
+    }
+
+    /// Open the dialog with template `pick` picked (`None`: the empty case), its inputs at their
+    /// defaults.
+    pub fn open_at(&mut self, pick: Option<usize>) {
+        self.open = true;
+        self.select(pick.filter(|&k| k < self.forms.len()));
+    }
+
+    fn select(&mut self, pick: Option<usize>) {
+        self.pick = pick;
+        self.entries = pick.map(|k| self.forms[k].inputs.iter().map(entry).collect()).unwrap_or_default();
+        self.error = None;
+    }
+
+    /// What Create makes now, or what is missing.
+    fn create(&self) -> Result<Create, String> {
+        match self.pick {
+            None => Ok(Create::Empty),
+            Some(k) => inputs(&self.forms[k], &self.entries).map(Create::Template),
+        }
+    }
+
+    /// Draw the dialog when it is open; returns the case to make once Create is pressed.
+    pub fn show(&mut self, ctx: &egui::Context) -> Option<Create> {
+        if !self.open {
+            return None;
+        }
+        let mut made = None;
+        let mut cancel = false;
+        let m = egui::Modal::new(egui::Id::unique("new case dialog")).show(ctx, |ui| {
+            ui.set_width(660.0);
+            ui.label(RichText::new("New case").size(20.0).strong());
+            ui.weak("A template makes the geometry, physics, regions, bodies and meshes for that kind of case, with values you can change later.");
+            ui.add_space(8.0);
+            let mut pick = None;
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
+                for (k, f) in self.forms.iter().enumerate() {
+                    if card(ui, &f.title, &f.purpose, self.pick == Some(k), 190.0).clicked() {
+                        pick = Some(Some(k));
+                    }
+                }
+                if card(ui, "Empty case", EMPTY, self.pick.is_none(), 190.0).clicked() {
+                    pick = Some(None);
+                }
+            });
+            if let Some(p) = pick.filter(|p| *p != self.pick) {
+                self.select(p);
+            }
+            ui.add_space(8.0);
+            ui.separator();
+            match self.pick {
+                None => {
+                    ui.label("An empty case needs nothing more; Create makes it.");
+                }
+                Some(k) => self.form(ui, k),
+            }
+            if let Some(e) = &self.error {
+                ui.add_space(4.0);
+                ui.colored_label(crate::preflight::ERR, e);
+            }
+            ui.add_space(6.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button(RichText::new("  Create  ").strong()).clicked() {
+                    match self.create() {
+                        Ok(c) => made = Some(c),
+                        Err(e) => self.error = Some(e),
+                    }
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if made.is_some() || cancel || m.should_close() {
+            self.open = false;
+        }
+        made
+    }
+
+    /// The inputs of template `k`.
+    fn form(&mut self, ui: &mut egui::Ui, k: usize) {
+        let form = self.forms[k].clone();
+        ui.label(RichText::new(&form.title).strong());
+        ui.add_space(2.0);
+        egui::Grid::new(("new case form", &form.id)).num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            for (i, e) in form.inputs.iter().zip(self.entries.iter_mut()) {
+                let l = crate::app::field(ui, &i.label);
+                if !i.help.is_empty() {
+                    l.on_hover_text(&i.help);
+                }
+                ui.horizontal(|ui| match e {
+                    Entry::Text(t) => {
+                        let hint = i.empty.clone().unwrap_or_default();
+                        // Wide enough for a path, or for the hint saying what an empty box means.
+                        let w = if i.kind == "file" {
+                            330.0
+                        } else if hint.is_empty() {
+                            120.0
+                        } else {
+                            170.0
+                        };
+                        ui.add(egui::TextEdit::singleline(t).desired_width(w).hint_text(hint));
+                        if i.kind == "file" && ui.button("Browse…").clicked() {
+                            if let Some(p) = rfd::FileDialog::new().add_filter("STL", &["stl", "STL"]).pick_file() {
+                                *t = p.display().to_string();
+                            }
+                        }
+                        let bad = i.kind == "number" && !t.trim().is_empty() && parse_in(t, &i.unit, unit_dim(&i.unit)).is_err();
+                        if bad {
+                            ui.colored_label(crate::preflight::ERR, "?").on_hover_text(format!("type a number in {}", i.unit));
+                        }
+                        ui.weak(&i.unit);
+                    }
+                    Entry::Three(v) => {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        for x in v.iter_mut() {
+                            ui.add(egui::TextEdit::singleline(x).desired_width(64.0));
+                        }
+                        ui.weak(&i.unit);
+                    }
+                    Entry::Choice(c) => {
+                        let shown = i.choices.get(*c).map(|x| x.0.clone()).unwrap_or_default();
+                        egui::ComboBox::from_id_salt(("new case choice", &form.id, &i.name)).selected_text(shown).width(200.0).show_ui(ui, |ui| {
+                            for (n, (label, _)) in i.choices.iter().enumerate() {
+                                ui.selectable_value(c, n, label);
+                            }
+                        });
+                    }
+                    Entry::Yes(b) => {
+                        ui.checkbox(b, "");
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::setuptree::{first_input, is_setup_case};
+    use crate::tree::NodeId;
+
+    fn list() -> Vec<Form> {
+        let mut s = fluidcraft_api::Session::default();
+        forms(&fluidcraft_api::execute(&mut s, "template.list", json!({})).unwrap().json)
+    }
+
+    /// A small closed box, as an STL file, for the templates' part inputs.
+    fn box_stl(dir: &Path) -> std::path::PathBuf {
+        let p = dir.join("box.stl");
+        let v = |x: f64, y: f64, z: f64| [x * 8.0, y * 2.0, z * 2.0];
+        let c = [v(0., 0., 0.), v(1., 0., 0.), v(1., 1., 0.), v(0., 1., 0.), v(0., 0., 1.), v(1., 0., 1.), v(1., 1., 1.), v(0., 1., 1.)];
+        let f = [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [2, 3, 7], [2, 7, 6], [1, 2, 6], [1, 6, 5], [0, 4, 7], [0, 7, 3]];
+        let mut s = String::from("solid box\n");
+        for t in f {
+            s += "facet normal 0 0 0\nouter loop\n";
+            for k in t {
+                s += &format!("vertex {} {} {}\n", c[k][0], c[k][1], c[k][2]);
+            }
+            s += "endloop\nendfacet\n";
+        }
+        s += "endsolid box\n";
+        std::fs::write(&p, s).unwrap();
+        p
+    }
+
+    #[test]
+    fn every_template_makes_a_case_from_its_defaults() {
+        let dir = std::env::temp_dir().join(format!("fluidcraft-newcase-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stl = box_stl(&dir);
+        let forms = list();
+        assert!(forms.len() >= 2, "{forms:?}");
+        for (k, f) in forms.iter().enumerate() {
+            let mut d = NewCaseDialog::new(forms.clone());
+            d.open_at(Some(k));
+            // a required file must be given; then the defaults make the case
+            if f.inputs.iter().any(|i| i.kind == "file" && i.required) {
+                assert!(d.create().unwrap_err().contains("pick the file"), "{}", f.id);
+            }
+            for (i, e) in f.inputs.iter().zip(d.entries.iter_mut()) {
+                if i.kind == "file" {
+                    *e = Entry::Text(stl.display().to_string());
+                }
+            }
+            let Ok(Create::Template(inputs)) = d.create() else { panic!("{}: {:?}", f.id, d.create()) };
+            let mut s = fluidcraft_api::Session::default();
+            let r = fluidcraft_api::execute(&mut s, "template.apply", json!({ "inputs": inputs })).unwrap_or_else(|e| panic!("{}: {}", f.id, e.message));
+            assert!(r.json["notes"].as_array().is_none_or(|n| n.iter().all(|x| !x.as_str().unwrap_or("").contains("could not"))), "{}: {}", f.id, r.json["notes"]);
+            assert!(s.part.is_some(), "{}: the part is read", f.id);
+            let first = first_input(&s.case, true);
+            assert!(first.exists(&s.case), "{}: {first:?}", f.id);
+            match f.id.as_str() {
+                "free_fall_lifeboat" => {
+                    assert!(is_setup_case(&s.case));
+                    assert!(matches!(first, NodeId::Setup(_)), "{first:?}");
+                    // the hull was read for its length
+                    let sea = s.case.setup.regions.iter().find_map(|r| r.sea_mesh.as_ref()).unwrap();
+                    assert!((sea.hull_length - 8.0).abs() < 1e-9, "{}", sea.hull_length);
+                }
+                "wind_tunnel" => {
+                    assert!(!is_setup_case(&s.case));
+                    assert_eq!(s.case.tunnel.speed, 10.0);
+                }
+                _ => {}
+            }
+        }
+        // the empty case
+        let mut d = NewCaseDialog::new(forms.clone());
+        d.open_at(None);
+        assert_eq!(d.create(), Ok(Create::Empty));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn inputs_are_read_in_their_units() {
+        let forms = list();
+        let k = forms.iter().position(|f| f.id == "free_fall_lifeboat").unwrap();
+        let mut d = NewCaseDialog::new(forms.clone());
+        d.open_at(Some(k));
+        let at = |name: &str| forms[k].inputs.iter().position(|i| i.name == name).unwrap();
+        // the ramp angle is shown in degrees and sent in radians
+        assert_eq!(d.entries[at("ramp_angle")], Entry::Text("35".into()));
+        d.entries[at("ramp_angle")] = Entry::Text("30".into());
+        d.entries[at("mass")] = Entry::Text("12 t".into());
+        d.entries[at("hull")] = Entry::Text(std::env::current_exe().unwrap().display().to_string());
+        let Ok(Create::Template(j)) = d.create() else { panic!() };
+        assert!((j["ramp_angle"].as_f64().unwrap() - 30f64.to_radians()).abs() < 1e-12);
+        assert_eq!(j["mass"], 12000.0);
+        assert!(j.get("hull_length").is_none(), "left empty: read from the hull file");
+        d.entries[at("mass")] = Entry::Text("12 m".into());
+        assert!(d.create().unwrap_err().starts_with("Mass"));
+        // the wind tunnel's units may be left to a guess
+        let w = forms.iter().position(|f| f.id == "wind_tunnel").unwrap();
+        d.open_at(Some(w));
+        let Ok(Create::Template(j)) = d.create() else { panic!() };
+        assert!(j.get("scale").is_none() && j.get("part").is_none(), "{j}");
+    }
+}

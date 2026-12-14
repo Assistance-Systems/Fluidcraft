@@ -1,0 +1,33 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-stirred-tank-vortex"
+title = "Central vortex of an unbaffled stirred tank (Rieger, Ditl and Novák 1979; Nagata 1975)"
+
+# Physical set-up (README.md). The tank of Glover & Fitzpatrick (2007), who computed its vortex
+# with the volume of fluid and a multiple reference frame; the speeds span the range of the
+# vortex-depth correlation of Rieger et al. (1979).
+[tank]
+diameter_m = 0.585
+liquid_height_m = 0.585
+baffles = "none"
+impeller = "eight-bladed flat paddle, diameter 0.2925 m, 0.2925 m above the base, on a central shaft"
+speeds_rpm = [72.0]
+froude_at_72_rpm = 0.043        # Fr = N^2 d / g
+liquid = "water"
+gas = "air"
+
+[harness]
+solver = "vof"
+status = "not-validated"
+work_package = "VAL-VOF-ROT"
+tests = "Free-surface vortex of an unbaffled stirred tank: vortex depth against Rieger et al. (1979), surface profile against Nagata's forced-free vortex; the quick tier runs a frozen rotor built from the case in a small tank with a free surface"
+doc = ""
+runner = "cargo-test"
+
+# Not set up yet: the tank runs. Meanwhile the quick tier runs the free-surface frozen rotor,
+# built from the case contract with its turning wall, frame forces and run notes.
+[[harness.run]]
+grid = "box-tank-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_rotation"
+filter = "a_frozen_rotor_is_built_from_the_case_with_its_walls_and_reports"

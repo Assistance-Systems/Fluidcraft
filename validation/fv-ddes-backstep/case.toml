@@ -1,0 +1,43 @@
+id = "fv-ddes-backstep"
+title = "SST-DDES of the backward-facing step (Driver & Seegmiller 1985)"
+
+# Physical set-up (free-form; read by the test that will run this case). The 2D set-up of
+# fv-backstep (NASA TMR 2DBFS, Re_H = 36 000, straight roof) extruded over a periodic span; lengths
+# in step heights H. The boundary layer ahead of the step stays RANS (DDES shielding); the shear
+# layer behind the step is resolved.
+[flow]
+reynolds_step_height = 36000.0
+step_height = 1.0
+nu = 2.7778e-5
+u_inlet = 0.95
+model = "SST-DDES (Gritskevich et al. 2012); SST-IDDES and SA-DDES for comparison"
+convection_momentum = "hybrid central/upwind (Travin et al. 2000)"
+time_scheme = "BDF2 (PIMPLE), automatic time step at Courant 1 in the LES region"
+statistics = "mean velocity and pressure, RMS, resolved shear stress; start after 2 flow-throughs, average over at least 10 flow-throughs of the region x/H = 0..20"
+
+[geometry]
+two_d = "as validation/fv-backstep (inlet x/H = -130, outlet 50, roof y/H = 9)"
+span = 4.0                     # H, periodic
+inlet = "the RANS inflow of fv-backstep (uniform u_inlet, k and omega of TMR's free stream)"
+
+[[run]]
+name = "coarse"
+two_d_grid = "fv-backstep coarse, with the bubble's columns made about cubic"
+spanwise_cells = 32
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-DES"
+tests = "Hybrid RANS-LES of a separated shear layer: reattachment length, skin friction and pressure on the lower wall, mean and RMS velocity, against the experiment and the RANS case fv-backstep; the quick tier runs a few steps of each DES variant on a tiny channel"
+doc = ""
+runner = "cargo-test"
+
+# Not built yet (needs the 3D extrusion of the backstep mesh with a periodic span): the quick
+# tier runs the DES smoke test instead.
+[[harness.run]]
+grid = "smoke-des-variants"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "les_des"
+filter = "des_variants_run_a_few_finite_steps"

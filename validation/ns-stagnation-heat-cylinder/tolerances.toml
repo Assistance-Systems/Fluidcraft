@@ -1,0 +1,10 @@
+# Asserted by fv/tests/navier_stokes.rs
+# (stagnation_point_heat_flux_on_a_cylinder_at_mach_3_5_matches_the_similarity_solution),
+# Rudolph's nose, R = 0.055 m, 96 x 74 cells, HLLC:
+#   residual down at least 3 orders (measured 6 orders, 1e-6, in 17 536 iterations)
+#   heat flux at the stagnation point within 2 % of the similarity solution with the run's own
+#   edge (measured -0.3 %; -0.5 % on 96 x 144 cells)
+#   stagnation pressure within 2 % of the Rayleigh pitot pressure (measured -1.0 %; -0.5 %)
+#   velocity gradient within 5 % of Newton's estimate (measured -1.5 %; -1.1 %)
+#   no point within 25 degrees of the line above 1.005 times the heat flux at the line, and at
+#   10 degrees still above 0.95 times it: a false jet along the line makes a narrow peak there

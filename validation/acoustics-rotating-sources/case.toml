@@ -1,0 +1,32 @@
+id = "acoustics-rotating-sources"
+title = "Far-field noise: rotating monopole and dipole through fixed and turning FW-H surfaces (exact solution)"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS acoustics"
+tests = "FW-H formulation 1A with moving sources and a moving surface (Doppler, retarded times) against the exact fields of rotating point sources"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "exact"
+tier = "quick"
+package = "fluidcraft-acoustics"
+test = "exact"
+filter = "rotating_sources_are_heard_through_fixed_and_turning_surfaces"
+# Runs as `cargo test --release -p fluidcraft-acoustics --test exact rotating_sources_are_heard_through_fixed_and_turning_surfaces`;
+# the test asserts the tolerance itself (acoustics/tests/exact.rs) and prints the errors.
+
+[setup]
+medium = "still air: c0 = 340 m/s, rho0 = 1.2 kg/m³"
+rotor = "sources on a circle of radius 0.3 m about the z axis through the origin, Ω = 340 rad/s: source Mach number 0.3"
+monopole = "volume flow q(τ) = q0 sin(ωτ), q0 = 4π/(ρ0 ω), f = 150 Hz"
+dipole = "two monopoles of opposite sign 0.02 m apart along the arm, q0 = 40π/(ρ0 ω), f = 150 Hz"
+fixed_surface = "permeable sphere at rest round the rotor, radius 1 m, panels of about 0.1 m"
+turning_surface = "permeable sphere of radius 0.15 m round the monopole, turning with it (panels up to Mach 0.45), panels of about 0.03 m"
+record = "48 samples a period of 150 Hz, 200 samples"
+receivers = "(10, 0, 0), (0, 6, 8), (-4, -4, -6) m"
+compared = "pressure through time at each receiver: largest difference from the exact pressure over the largest exact pressure"

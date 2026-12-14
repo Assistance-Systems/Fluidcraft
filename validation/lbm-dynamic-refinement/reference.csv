@@ -1,0 +1,5 @@
+# Code-to-code: the same tunnel on one uniform grid with the finest spacing everywhere.
+case,metric,value,lo,hi,source
+n16,C_D_uniform,1.2765,,,"FluidCraft wind tunnel, uniform grid 16 cells across, measured 2026-11-28"
+n16,C_D_fixed_boxes,1.2785,,,"FluidCraft wind tunnel, 3 levels, fixed boxes, wake 1.5, measured 2026-11-28"
+stream,u_error,0.0,,,"exact: a uniform stream stays uniform"

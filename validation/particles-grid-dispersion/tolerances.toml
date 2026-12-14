@@ -1,0 +1,11 @@
+# The quick run is `cargo test -p fluidcraft-particles --test validation random_walk_dispersion`,
+# which asserts its own checks (particles/tests/validation.rs). The harness reads no [[check]]
+# here.
+
+[quick]
+tracer_variance_rel = 0.08     # against n (2k/3) t_e^2; one standard error is about 2 % with 4000 samples
+heavy_over_tracer_max = 0.6    # 200 um glass falling through the eddies spread less
+
+# Planned for the grid turbulence once the reference is digitised (not read by the harness
+# yet): mean-square displacement within 25 % of the measurements for each particle kind; the
+# random walk is known to be approximate for the heaviest particles.

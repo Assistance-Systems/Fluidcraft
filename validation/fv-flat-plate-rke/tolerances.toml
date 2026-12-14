@@ -1,0 +1,14 @@
+# The test fv/tests/turbulence_rke.rs asserts these numbers (written there too; runner = "cargo-test").
+# Measured values (C_f against TMR's SST): TMR layout y+ 1 -3.0 % (both free streams, LowYPlus
+# and AllYPlus), AllYPlus y+ 40 -2.0 %, wall functions y+ 50 -0.4 % and y+ 100 -0.0 %, plate
+# from the inlet y+ 1 -1.3 % and y+ 0.25 -1.9 %. Against SA 0.4 % lower than against SST.
+[flat-plate]
+cf_rel_max_tmr_sst = 0.05
+cf_rel_max_tmr_sa = 0.05
+cf_rel_max_white = 0.10
+cf_rel_max_karman_schoenherr = 0.07
+log_law_du_plus_max = 1.0            # 30 < y+ < 300 at x = 0.97 (measured up to 0.94)
+turbulent_cf_over_laminar_at_x_0_05 = 2.5
+# consistency of the wall treatments
+all_y_plus_coarse_vs_fine_rel_max = 0.03     # y+ 40 against y+ 1 (measured +1.1 %)
+plate_from_inlet_y025_vs_y1_rel_max = 0.015  # (measured -0.6 %)

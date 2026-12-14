@@ -1,0 +1,29 @@
+id = "acoustics-cylinder-revell"
+title = "Far-field noise of a circular cylinder at Re = 89 000, M = 0.2 (Revell, Prydz & Hays 1977)"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS acoustics"
+tests = "Vortex-shedding noise of a cylinder: transient finite-volume run, FW-H on the walls and Curle, against the measured far-field spectrum"
+doc = ""
+runner = "cargo-test"
+
+# Only a smoke test so far: FW-H on the walls and Curle's compact dipole of a small body at rest
+# agree with the exact point force (the chain this case uses on the cylinder's walls). The
+# cylinder run itself is not set up yet (README.md, "How to run").
+[[harness.run]]
+grid = "smoke"
+tier = "quick"
+package = "fluidcraft-acoustics"
+test = "exact"
+filter = "compact_walls_agree_with_curle_and_the_point_force"
+# Runs as `cargo test --release -p fluidcraft-acoustics --test exact compact_walls_agree_with_curle_and_the_point_force`.
+
+[setup]
+flow = "air, Re_D = 89 000, M = 0.2 (U about 68 m/s at 15 °C), so D about 0.019 m"
+observer = "128 D from the cylinder's axis, at 90° to the stream"
+method = "transient finite-volume RANS or scale-resolving run; FW-H on the cylinder's walls (and Curle for comparison); span correction of the computed level for the simulated span"
+compared = "far-field sound pressure level spectrum at the observer: shedding (Strouhal) frequency and peak level; drag coefficient"

@@ -1,0 +1,9 @@
+# The quick run asserts its own checks (cargo-test runner; the harness reads no [[check]] here):
+# * the film's temperature and its surface temperature within 1e-9 K of the series solution
+#   (five implicit steps of 1e5 s take the distance to the steady state down by about 3e-5
+#   each, so what is left is round-off);
+# * the heat the wall gives over a step at steady state within 1e-9 of q A;
+# * the film's heat budget (start, wall, gas) closed to 1e-12 of its heat.
+#
+# Planned for the full case (not read by the harness yet): the surface temperature and wall heat
+# flux within 2 % of the series solution with the run's own h_g, once the channel case is run.

@@ -1,0 +1,6 @@
+# No checks yet: the reference values are still to be digitised (reference.csv).
+# The quick-tier smoke test (fv/tests/non_newtonian.rs, a_non_newtonian_case_runs_through_the_contract)
+# asserts only that a Carreau fluid runs through the solver contract, shows its viscosity and
+# shear rate and restarts exactly from a checkpoint.
+# Planned: the critical Reynolds number of the bifurcation within 5 % of the paper's, for each
+# model and parameter set.

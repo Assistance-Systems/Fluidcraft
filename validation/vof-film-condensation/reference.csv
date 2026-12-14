@@ -1,0 +1,21 @@
+case,metric,value,lo,hi,source
+# Exact: Nusselt's laminar film condensation on a vertical plate (Nusselt, W. (1916), Die
+# Oberflächenkondensation des Wasserdampfes, Z. VDI 60, 541-546 and 569-575; as in Incropera,
+# DeWitt, Bergman & Lavine, Fundamentals of Heat and Mass Transfer, 6th ed., Wiley 2007, §10.7):
+# film thickness delta(x) = [4 k_l mu_l dT x / (g rho_l (rho_l - rho_v) h_fg)]^(1/4), local
+# h_x = k_l / delta, mean h over the plate = 4/3 h_x(L), condensate flow per unit width
+# Gamma = g rho_l (rho_l - rho_v) delta³ / (3 mu_l). Assumptions: laminar wave-free film, steam at
+# T_sat and at rest, no shear at the film surface, linear temperature in the film, constant
+# properties. With the built-in saturated water and steam at 1 atm: k_l = 0.679 W/(m K),
+# mu_l = 2.82e-4 Pa s, rho_l = 958.37, rho_v = 0.5976 kg/m³, h_fg = 2.2567e6 J/kg, g = 9.81 m/s²,
+# dT = T_sat - T_w = 10 K, plate height L = 10 mm. Rohsenow's h'_fg = h_fg + 0.68 c_l dT (Trans.
+# ASME 78 (1956) 1645-1648), which counts the film's sensible heat as the run does, makes delta
+# 0.32 % thinner.
+x2.5mm,film_thickness_m,3.11562e-5,,,"exact: Nusselt (1916)"
+x2.5mm,local_nusselt,80.2407,,,"exact: h_x x / k_l = x / delta"
+x5mm,film_thickness_m,3.70512e-5,,,"exact: Nusselt (1916)"
+x5mm,local_nusselt,134.948,,,"exact: h_x x / k_l = x / delta"
+x10mm,film_thickness_m,4.40616e-5,,,"exact: Nusselt (1916)"
+x10mm,local_nusselt,226.955,,,"exact: h_x x / k_l = x / delta"
+x10mm,condensate_flow_kg_m_s,9.10489e-4,,,"exact: g rho_l (rho_l - rho_v) delta³ / (3 mu_l); film Reynolds number 4 Gamma / mu_l = 12.9 (wave-free below 30, Incropera et al. §10.7)"
+plate,mean_heat_transfer_w_m2k,20547.0,,,"exact: 4/3 k_l / delta(L) over the 10 mm plate"

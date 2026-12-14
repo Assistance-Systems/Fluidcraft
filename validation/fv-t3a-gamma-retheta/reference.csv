@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# A few cited values only: the station-by-station measurements are not in the repository, since the
+# ERCOFTAC wiki that publishes them is licensed CC BY-NC-SA 4.0 (non-commercial). README.md says
+# where to get them.
+# The start is the Re_x of the station with the least C_f; the end that of the first station after
+# it with C_f at 90 % of the turbulent law 0.0592 Re_x^(-1/5).
+T3A,transition_start_re_x,1.348e5,,,"Roach & Brierley (1992), ERCOFTAC Classic Collection case 020, T3A: least C_f"
+T3A,transition_end_re_x,2.735e5,,,"Roach & Brierley (1992), ERCOFTAC Classic Collection case 020, T3A: C_f at 90 % of the turbulent law"

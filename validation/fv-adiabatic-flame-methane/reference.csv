@@ -1,0 +1,9 @@
+case,metric,value,lo,hi,source
+# Complete burning of stoichiometric methane-air from 298.15 K at constant pressure: CH4 + 2 (O2 + 3.76 N2) -> CO2 + 2 H2O + 7.52 N2.
+# NIST-JANAF Thermochemical Tables, 4th ed. (Chase 1998, J. Phys. Chem. Ref. Data, Monograph 9; janaf.nist.gov tables C-067, C-095, H-064, N-023):
+#   heats of formation at 298.15 K: CH4 -74.873, CO2 -393.522, H2O(g) -241.826 kJ/mol, so 802.301 kJ per mol of CH4 (lower heating value);
+#   H - H(298.15) at 2300 K / 2400 K: CO2 109.660 / 115.779, H2O 88.421 / 93.741, N2 66.995 / 70.640 kJ/mol;
+#   the products' sum is 790.304 kJ at 2300 K and 834.474 kJ at 2400 K; it reaches 802.301 kJ at 2327.2 K (linear interpolation).
+# Computed here from the tabulated values: exact for the tables, the interpolation error below 0.1 K.
+# Equilibrium with dissociation is about 100 K cooler; it is not the reference of one-step chemistry, which burns completely (README).
+stoichiometric_methane_air,adiabatic_flame_temperature_K,2327.2,,,"NIST-JANAF Thermochemical Tables (Chase 1998), tables C-067, C-095, H-064, N-023: energy balance of complete burning from 298.15 K, computed"

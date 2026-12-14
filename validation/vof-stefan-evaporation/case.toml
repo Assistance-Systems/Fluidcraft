@@ -1,0 +1,31 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-stefan-evaporation"
+title = "Vapour layer growing on a superheated wall: Stefan problem of evaporation (exact)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS-VOF-HEAT"
+tests = "Lee-model evaporation with a free surface: a steam layer on a wall 10 K above saturation grows into water at saturation as the one-phase Stefan problem's s = 2 beta sqrt(alpha_v t), with the vapour's mass and the energy conserved"
+doc = ""
+runner = "cargo-test"
+
+# The quick run is the smoke test of this very arrangement (fv/tests/vof_heat.rs) on 20 and
+# 40 cells across 2 mm, from the exact solution at s = 0.25 mm to s = 0.75 mm: it asserts the
+# layer within 6 % (20 cells) and 3 % (40 cells) of the growth, the error falling with the
+# mesh, the vapour's mass to 1e-9 and the energy to 1e-9.
+[[harness.run]]
+grid = "20-and-40-cells"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_heat"
+filter = "a_vapour_layer_grows_on_a_superheated_wall_as_the_stefan_problem_says"
+
+[setup]
+geometry = "1D channel 2 mm long (2D, one cell across); the wall at x = 0, an open end (pressure outlet) at x = 2 mm"
+fluids = "built-in Water at 100 °C and Steam at 100 °C (saturated at 1 atm): steam rho = 0.5976 kg/m³, c_p = 2080 J/(kg K), k = 0.0251 W/(m K); T_sat = 373.124 K and L = 2.2567 MJ/kg automatic (IAPWS)"
+walls = "wall at x = 0 held at T_sat + 10 K; channel sides slip and adiabatic"
+start = "the exact solution when the layer is 0.25 mm thick (t0 = 0.1684 s): erf profile in the steam, water at T_sat"
+end = "t = 9 t0 = 1.516 s, when the exact layer is 0.75 mm thick"
+numbers = "Stefan number c_p,v dT / L = 0.009217; beta = 0.067782 from beta exp(beta²) erf(beta) = St / sqrt(pi); alpha_v = k_v / (rho_v c_p,v) = 2.0193e-5 m²/s"
+numerics = "free-surface solver with heat and evaporation (automatic Lee coefficients for the mesh), adaptive time step"

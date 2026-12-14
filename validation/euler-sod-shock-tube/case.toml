@@ -1,0 +1,29 @@
+id = "euler-sod-shock-tube"
+title = "Sod shock tube with the density-based compressible solver (exact Riemann solution)"
+
+# Toro (2009), test 1: the classic Sod problem, gamma = 1.4, dimensionless units (R = 1).
+left = { rho = 1.0, u = 0.0, p = 1.0 }
+right = { rho = 0.125, u = 0.0, p = 0.1 }
+membrane_x = 0.5
+end_time = 0.2
+cells = [200, 400]            # one row of cells along x, slip walls at the ends and sides
+cfl = 0.5
+fluxes = ["hllc", "hlle", "rusanov"]
+limiters = ["venkatakrishnan", "barth-jespersen", "first-order"]
+
+[harness]
+solver = "fv"
+status = "verified"
+work_package = "C4 compressible"
+tests = "Density-based Euler solver: shock, contact and rarefaction against the exact Riemann solution, four flux schemes, three limiters"
+doc = "VALIDATION.md#compressible-sod-shock-tube"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "n200-n400"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "euler"
+filter = "sod_shock_tube_matches_the_exact_solution"
+# Runs as `cargo test --release -p fluidcraft-fv --test euler sod_shock_tube_matches_the_exact_solution`;
+# the test asserts the tolerances (fv/tests/euler.rs).

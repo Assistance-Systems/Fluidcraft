@@ -1,0 +1,296 @@
+# Large-eddy and detached-eddy simulation (LES, DES)
+
+The finite-volume (pressure-based) solver runs two kinds of scale-resolving simulation besides
+the RANS models:
+
+* **LES**, large-eddy simulation: the grid and the time steps resolve the large,
+  energy-carrying eddies, and a subgrid model takes the eddies smaller than a cell.
+* **DES**, detached-eddy simulation (hybrid RANS-LES): a RANS model (k-ω SST or
+  Spalart–Allmaras) in the attached boundary layers and LES in the separated flow away from
+  walls, where the grid resolves the eddies.
+
+A third, **SST-SAS** (scale-adaptive simulation), is k-ω SST with a source that lets it resolve
+eddies where the flow breaks up by itself, with no switch that depends on the cell size; it
+runs as DES does (transient, Courant number about 1, the same time statistics) and is described
+with the RANS models in [Turbulence models](turbulence-models.md#sst-sas).
+
+Both run transient. They give what a RANS model averages away: the unsteady loads, the
+fluctuations, the spectra and the mean flow of massively separated flows. They cost far more:
+a fine grid where the eddies matter, small time steps and a long run to average.
+
+| | RANS | DES | LES |
+|---|---|---|---|
+| Boundary layers | modelled | modelled (RANS) | resolved (y⁺ ≈ 1, Δx⁺ 50–150, Δz⁺ 15–40) |
+| Separated flow, wakes | modelled | resolved | resolved |
+| Time | steady or transient | transient | transient |
+| Typical use | forces, pressures, design loops | bluff bodies, cars, buildings, cavities at high Re | moderate Re, transition, noise sources, reference data |
+
+The lattice Boltzmann solver has its own Smagorinsky LES, which switches on by itself when
+the lattice is too coarse for the Reynolds number; this page is about the finite-volume solver.
+The advisor warns when the lattice does it (`bp.mesh.lattice_under_resolved`): its forces are
+then indicative only (a sphere at Re 1000 on 16 cells per diameter had a drag coefficient of 0.75
+against about 0.44 in FluidCraft's validation).
+
+## Setting it up
+
+**Studio:** select the physics' *Turbulence* model and pick *LES* or *DES (hybrid RANS-LES)*;
+the time model becomes transient by itself. Below it, LES shows the *Subgrid model* and its
+*Subgrid model constant*; DES shows the *DES formulation* and the *RANS model under DES*
+(and the wall treatment, as for RANS). Both show *Synthetic inflow turbulence*. The *Time
+model* node shows *Time statistics* and *Statistics start* for a transient run.
+
+**Commands** (Studio, the command line and the MCP server use the same ones):
+
+```json
+{"command": "physics.set", "name": "Fluid", "turbulence": "les"}
+{"command": "scale_resolving.set", "physics": "Fluid", "subgrid": "dynamic_smagorinsky"}
+{"command": "physics.set", "name": "Fluid", "turbulence": "des"}
+{"command": "scale_resolving.set", "physics": "Fluid", "des": "iddes", "des_base": "spalart_allmaras"}
+{"command": "scale_resolving.set", "physics": "Fluid", "statistics": "on", "statistics_start": 0.5}
+{"command": "scale_resolving.set", "physics": "Fluid", "synthetic_inflow": true}
+```
+
+`scale_resolving.set` takes any of `subgrid` (`wale`, `smagorinsky`, `dynamic_smagorinsky`),
+`constant` (C_w or C_s; it is then yours, `value.reset` with node
+`physics/<name>/scale_resolving` and field `constant` gives it back), `des` (`des`, `ddes`,
+`iddes`), `des_base` (`k_omega_sst`, `spalart_allmaras`), `statistics` (`auto`, `on`, `off`)
+`statistics_start` (s of simulated time; `value.reset` hands the choice back to the
+solver) and `synthetic_inflow` (`true`: synthetic eddies at the inlets).
+
+**Case file:**
+
+```toml
+[[setup.physics]]
+name = "Fluid"
+time = "transient"
+turbulence = "des"            # or "les"
+
+[setup.physics.scale_resolving]
+subgrid = "wale"              # LES: wale | smagorinsky | dynamic_smagorinsky
+des = "ddes"                  # DES: des | ddes | iddes
+des_base = "k_omega_sst"      # DES: k_omega_sst | spalart_allmaras
+statistics = "auto"           # auto (LES and DES) | on | off
+synthetic_inflow = false      # true: synthetic eddies at the inlets
+```
+
+Without the `scale_resolving` table the defaults apply: WALE, SST-DDES, statistics on.
+
+## The models
+
+### LES subgrid models
+
+The filter width is the cube root of the cell volume, Δ = V^(1/3) (on a one-cell-thick 2D
+mesh, the square root of the cell's area). The subgrid viscosity ν_t comes from the resolved
+velocity gradient g_ij = ∂u_i/∂x_j in every outer iteration; there are no transport equations.
+
+* **WALE** (default; Nicoud & Ducros 1999):
+  ν_t = (C_w Δ)² (S^d_ij S^d_ij)^(3/2) / ((S_ij S_ij)^(5/2) + (S^d_ij S^d_ij)^(5/4)), with
+  S^d_ij the traceless symmetric part of g². It vanishes in pure shear, so laminar flow and the
+  viscous sublayer need no damping, and it grows as y³ from a wall. C_w = 0.325 (Nicoud and
+  Ducros relate it to Smagorinsky's constant by C_w² ≈ 10.6 C_s²; 0.325 matches C_s = 0.1).
+* **Smagorinsky** (Smagorinsky 1963) with van Driest damping (1956):
+  ν_t = (C_s Δ D)² |S|, |S| = √(2 S_ij S_ij), D = 1 − exp(−y⁺/26), y⁺ from the friction
+  velocity of the nearest wall face. C_s = 0.1, the value for wall-bounded shear flows
+  (Deardorff 1970); Lilly's (1967) 0.17 suits isotropic turbulence.
+* **Dynamic Smagorinsky** (Germano et al. 1991, with Lilly's 1992 least squares): C = C_s² in
+  every cell from the resolved flow, C = ⟨L_ij M_ij⟩/⟨M_ij M_ij⟩, with a test filter of twice
+  the grid's width (the volume-weighted mean over a cell and its face neighbours), averaged
+  locally (there are no homogeneous directions on a general mesh) and clipped to
+  0 ≤ C ≤ 0.09.
+
+LES always takes the all-y⁺ wall law: where the first cell is at y⁺ ≈ 1 it is no slip, where
+it is coarser the law of the wall gives the friction (a wall-modelled LES, less accurate).
+
+### DES formulations
+
+The RANS model's length scale l_RANS is replaced by a hybrid length l that falls to
+C_DES Δ (Δ the longest edge of the cell) where the grid resolves eddies:
+
+* **DES** (Spalart et al. 1997; on SST Strelets 2001): l = min(l_RANS, C_DES Δ). The switch
+  depends on the grid alone, so a grid refined along an attached boundary layer can turn part
+  of it to LES without resolved eddies to carry the stress (modelled-stress depletion), and
+  the boundary layer can separate too early (grid-induced separation).
+* **DDES** (default; Spalart et al. 2006; on SST Gritskevich et al. 2012): l = l_RANS −
+  f_d max(0, l_RANS − C_DES Δ) with the shielding function f_d = 1 − tanh((C_d1 r_d)^C_d2),
+  r_d = (ν_t + ν)/(κ² d² √(U_ij U_ij)): f_d ≈ 0 in attached boundary layers, which stay RANS
+  whatever the grid.
+* **IDDES** (Shur et al. 2008; on SST Gritskevich et al. 2012): DDES with a wall-modelled LES
+  branch, which takes over where the inflow carries resolved turbulence into a boundary layer
+  on a fine grid, and Δ = min(C_w max(d, h_max), h_max), C_w = 0.15.
+
+On **k-ω SST** the hybrid length enters the destruction of k (k^(3/2)/l instead of β* k ω),
+with C_DES = 0.78 F1 + 0.61 (1 − F1) (Strelets 2001). On **Spalart–Allmaras** it replaces the
+wall distance in the destruction term and in S̃, with C_DES = 0.65 and the low-Reynolds-number
+correction Ψ of Spalart et al. (2006). The shielding constants are C_d1 = 20, C_d2 = 3 for SST
+(Gritskevich et al. 2012) and 8, 3 for SA (Spalart et al. 2006).
+
+## Numerics
+
+* **Convection of momentum.** LES takes bounded central differencing: central differencing,
+  biased towards upwind only where the normalised variable shows a sharp jump (the NVD
+  scheme of Jasak, Weller & Gosman 1999 with β_m = 0.1, its least diffusive setting). DES
+  takes the hybrid scheme of Travin et al. (2000): per face a blend σ of upwind-biased
+  (linear upwind) and central differencing, σ → 0 where the eddies are resolved and σ → 1 in
+  the RANS regions and in irrotational flow, with the blending function of Strelets (2001)
+  and the flow's convective time (body length over the reference speed) as its floor. The
+  turbulence quantities, heat and scalars keep their bounded (limited linear) scheme. RANS and
+  laminar runs are unchanged.
+* **Time.** BDF2 with PIMPLE outer iterations. With no time step set, the solver picks it from
+  the Courant number: ½ for LES in the smallest cell (V^(1/3)) at the reference speed (the
+  fastest inlet, or the starting velocity), 1 for DES in the smallest cell of its LES region
+  (cells farther from walls than their longest edge). A time step set on the physics is kept.
+* **Inflow.** Inlets carry a steady velocity (and RANS turbulence for DES), so an LES's
+  boundary layers and wakes make their own eddies, unless synthetic inflow turbulence is on
+  (below).
+
+## Synthetic inflow turbulence
+
+With `synthetic_inflow = true` every uniform inlet of an LES or DES gets velocity fluctuations
+from the synthetic eddy method of Jarrin et al. (2006). Eddies fill a box around the inlet
+faces, as long as the inlet plus one eddy size σ on each side, in a frame with one axis along
+the inflow. Each has a position x_k and a sign ε_k^i = ±1 per velocity component, and the
+fluctuation at a face centre x is
+
+u′_i(x) = u_rms / √N Σ_k ε_k^i f_σ(x − x_k),  f_σ(x) = √(V_B / σ³) Π_d f(x_d / σ),
+
+with N = V_B / σ³ eddies in the box of volume V_B and the tent f(r) = √(3/2) (1 − |r|) for
+|r| < 1, normalised so that ∫ f² dr = 1. The fluctuations then have the variance u_rms² in
+each component and no correlation between components (isotropic Reynolds stresses), with
+u_rms = I U from the inlet's turbulence intensity I and speed U. The eddies travel with the
+inflow; one that leaves the box downstream comes back at its upstream end at a new random
+place across the inlet with new signs. The eddy size σ is the inlet's turbulence length
+scale, but at least two inlet faces across, as a grid carries no smaller eddies. The eddies
+are in the run's checkpoints, so a restart continues them exactly, and the sequence is
+repeatable (a fixed seed per inlet).
+
+Set the inlet's turbulence intensity and length scale to what the experiment had (in Studio
+on the inlet, or `value.set` with node `regions/<region>/<inlet>/turbulence` and field
+`intensity` or `length_scale`); the automatic 1 % and ν_t/ν = 10 give weak, small eddies. A
+wind inlet (an atmospheric boundary layer) keeps its steady profile, also in the lattice
+Boltzmann solver.
+
+## Fields
+
+| Field | Runs | What |
+|---|---|---|
+| Turbulent viscosity, Turbulent viscosity ratio | LES, DES | the subgrid (LES) or RANS/LES (DES) eddy viscosity |
+| Subgrid filter width | LES | Δ = V^(1/3), m |
+| Dynamic Smagorinsky coefficient | dynamic LES | C = C_s² |
+| DES shielding function | DDES, IDDES | f_d (f̃_d for IDDES): 0 where a boundary layer is kept in RANS |
+| DES LES region | DES | 1 where the grid sets the length scale (LES), 0 where the RANS model does |
+| Hybrid convection blending | DES | σ of the convection: 0 central, 1 upwind |
+| Courant number | LES, DES | the cell Courant number of the last step |
+| Mean velocity, Mean pressure | statistics | time averages |
+| Velocity RMS, Pressure RMS | statistics | RMS of the fluctuations about the mean |
+| Reynolds shear stresses (u'v', u'w', v'w') | statistics | resolved covariances, m²/s² |
+| Resolved turbulent kinetic energy | statistics | ½ (u'u' + v'v' + w'w') |
+
+## Time statistics
+
+LES and DES average the flow by default (`statistics = "auto"`); any other transient run can
+switch them on. Each time step after the start adds the velocity and pressure with weight Δt
+by the weighted form of Welford's update (West 1979), which keeps the small fluctuations exact
+against a large mean over long runs. The automatic start is two flow-through times of the
+domain (its length along the inflow over the inlet speed), so the start-up has left it; set
+`statistics_start` to choose. The statistics are in the run's checkpoints, so a restarted run
+continues averaging.
+
+Average over at least about 5 to 10 flow-through times, or many vortex-shedding periods,
+after the start; RMS values and spectra need longer.
+
+## Best practice (advisor)
+
+The advisor checks LES and DES set-ups and runs (`advice.list`):
+
+| Rule | What it checks | Source |
+|---|---|---|
+| `physics.needs_transient` | LES and DES need a transient run (an error, with the fix) | |
+| `bp.les.courant` | more than 5 % of the resolved cells above Courant 1 at the end of a run; a time step you set | Menter (2015) |
+| `bp.les.wall_resolution` | an LES whose first cells sit above y⁺ ≈ 2 (median) | Piomelli & Chasnov (1996); Choi & Moin (2012) |
+| `bp.les.reynolds` | an LES at a Reynolds number of a million or more on the body: DES instead | Choi & Moin (2012); Spalart (2009) |
+| `bp.des.grid_induced_separation` | the original DES: use DDES | Menter & Kuntz (2004); Spalart et al. (2006); Shur et al. (2008) |
+| `bp.des.grey_area` | the RANS-to-LES switch in separated shear layers: grid there | Spalart (2009); Spalart (2001) |
+| `bp.les.statistics_time` | a run that ends before the statistics start, or averages less than 5 flow-through times | Menter (2015); Mockett et al. (2010) |
+
+Grids: for a wall-resolved LES, Δx⁺ ≈ 50–150 along the flow, Δz⁺ ≈ 15–40 across it and the
+first cell at y⁺ ≈ 1 (Piomelli & Chasnov 1996); the cell count then grows about as Re^(13/7)
+(Choi & Moin 2012). For DES, cells of about equal sides in the regions where the eddies are
+resolved, and a RANS-quality grid in the boundary layers (Spalart 2001).
+
+## Validation
+
+Not validated yet. Skeletons with set-ups and sources: `validation/fv-les-decaying-isotropic`
+(Comte-Bellot & Corrsin 1971), `validation/fv-les-channel-retau395` (Moser, Kim & Mansour
+1999), `validation/fv-les-cylinder-re3900` (Parnaudeau et al. 2008) and
+`validation/fv-ddes-backstep` (Driver & Seegmiller 1985). The first three need periodic
+boundaries. Their quick tier runs the smoke tests in `fv/tests/les_des.rs`; the models'
+unit tests are in `fv/src/turbulence/les.rs` and `des.rs` (Smagorinsky viscosity in linear
+shear, WALE zero in pure shear, DDES shielding of an attached boundary layer, and more).
+
+## Limitations
+
+* Synthetic inflow turbulence is isotropic (no Reynolds-stress tensor or profile across the
+  inlet; the Cholesky scaling of Jarrin et al. is not applied) and not on wind inlets; the
+  fluctuations change the inflow's mass flux by a little.
+* No periodic boundaries on this branch (channel, cylinder span, isotropic box).
+* The free-surface (VOF) solver does not run LES or DES (it runs laminar flow or k-ω SST); LES and
+  DES with a free surface are errors.
+* IDDES uses Gritskevich et al.'s cell size without the wall-normal step of Shur et al.
+* The dynamic model averages its coefficient locally (no homogeneous directions) and clips
+  backscatter.
+* The statistics are cell fields: no wall-face means (mean friction), spectra or spanwise
+  averaging yet.
+
+## References
+
+* Choi, H. and Moin, P., "Grid-point requirements for large eddy simulation: Chapman's
+  estimates revisited", Phys. Fluids 24, 011702, 2012.
+* Deardorff, J. W., "A numerical study of three-dimensional turbulent channel flow at large
+  Reynolds numbers", J. Fluid Mech. 41, 453–480, 1970.
+* Germano, M., Piomelli, U., Moin, P. and Cabot, W. H., "A dynamic subgrid-scale eddy
+  viscosity model", Phys. Fluids A 3, 1760–1765, 1991.
+* Gritskevich, M. S., Garbaruk, A. V., Schütze, J. and Menter, F. R., "Development of DDES and
+  IDDES formulations for the k-ω shear stress transport model", Flow Turbul. Combust. 88,
+  431–449, 2012.
+* Jasak, H., Weller, H. G. and Gosman, A. D., "High resolution NVD differencing scheme for
+  arbitrarily unstructured meshes", Int. J. Numer. Meth. Fluids 31, 431–449, 1999.
+* Jarrin, N., Benhamadouche, S., Laurence, D. and Prosser, R., "A synthetic-eddy-method for
+  generating inflow conditions for large-eddy simulations", Int. J. Heat Fluid Flow 27,
+  585–593, 2006.
+* Lilly, D. K., "The representation of small-scale turbulence in numerical simulation
+  experiments", Proc. IBM Scientific Computing Symposium on Environmental Sciences, 195–210,
+  1967; "A proposed modification of the Germano subgrid-scale closure method", Phys. Fluids A
+  4, 633–635, 1992.
+* Menter, F. R., "Best practice: scale-resolving simulations in ANSYS CFD", version 2.0,
+  ANSYS Inc., 2015.
+* Menter, F. R. and Kuntz, M., "Adaptation of eddy-viscosity turbulence models to unsteady
+  separated flow behind vehicles", in The Aerodynamics of Heavy Vehicles: Trucks, Buses, and
+  Trains, Lecture Notes in Applied and Computational Mechanics 19, Springer, 339–352, 2004.
+* Mockett, C., Knacke, T. and Thiele, F., "Detection of initial transient and estimation of
+  statistical error in time-resolved turbulent flow data", 8th Int. ERCOFTAC Symposium on
+  Engineering Turbulence Modelling and Measurements (ETMM8), Marseille, 2010.
+* Nicoud, F. and Ducros, F., "Subgrid-scale stress modelling based on the square of the
+  velocity gradient tensor", Flow Turbul. Combust. 62, 183–200, 1999.
+* Piomelli, U. and Chasnov, J. R., "Large-eddy simulations: theory and applications", in
+  Turbulence and Transition Modelling, Kluwer, 269–336, 1996.
+* Shur, M. L., Spalart, P. R., Strelets, M. Kh. and Travin, A. K., "A hybrid RANS-LES approach
+  with delayed-DES and wall-modelled LES capabilities", Int. J. Heat Fluid Flow 29,
+  1638–1649, 2008.
+* Smagorinsky, J., "General circulation experiments with the primitive equations. I. The basic
+  experiment", Mon. Weather Rev. 91, 99–164, 1963.
+* Spalart, P. R., Jou, W.-H., Strelets, M. and Allmaras, S. R., "Comments on the feasibility of
+  LES for wings, and on a hybrid RANS/LES approach", 1st AFOSR Int. Conf. on DNS/LES, Ruston,
+  1997.
+* Spalart, P. R., "Young-person's guide to detached-eddy simulation grids", NASA
+  CR-2001-211032, 2001.
+* Spalart, P. R., Deck, S., Shur, M. L., Squires, K. D., Strelets, M. Kh. and Travin, A., "A
+  new version of detached-eddy simulation, resistant to ambiguous grid densities", Theor.
+  Comput. Fluid Dyn. 20, 181–195, 2006.
+* Spalart, P. R., "Detached-eddy simulation", Annu. Rev. Fluid Mech. 41, 181–202, 2009.
+* Strelets, M., "Detached eddy simulation of massively separated flows", AIAA 2001-0879, 2001.
+* Travin, A., Shur, M., Strelets, M. and Spalart, P. R., "Physical and numerical upgrades in the
+  detached-eddy simulation of complex turbulent flows", in Advances in LES of Complex Flows,
+  Kluwer, 239–254, 2002.
+* van Driest, E. R., "On turbulent flow near a wall", J. Aeronaut. Sci. 23, 1007–1011, 1956.
+* West, D. H. D., "Updating mean and variance estimates: an improved method", Commun. ACM 22,
+  532–535, 1979.

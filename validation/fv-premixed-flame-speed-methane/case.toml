@@ -1,0 +1,26 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-premixed-flame-speed-methane"
+title = "Laminar burning velocity of methane-air (Vagelopoulos & Egolfopoulos 1998)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-COMB-03"
+tests = "A 1-D laminar premixed methane-air flame on the finite rate with one-step chemistry: its burning velocity against measurements over the equivalence ratio, its burnt gas against complete burning"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test: a flame runs down a 10 mm tube from its open end; the test checks the burnt gas and the elements and prints the burning velocity (README).
+[[harness.run]]
+grid = "tube-100"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "combustion"
+filter = "premixed_flame_runs_down_a_tube"
+
+[setup]
+mixture = "methane-air (O2 : N2 = 1 : 3.76) at 1 atm and room temperature, equivalence ratio 0.6 to 1.4 (1.0 and 300 K in the quick run)"
+chemistry = "methane_1step (Westbrook & Dryer 1981), finite rate, laminar"
+domain = "a 1-D tube closed at one end and open (outlet at 0 Pa) at the other, lit at the open end by an ignition zone; the flame runs into gas at rest, so its speed along the tube is the burning velocity"
+mesh = "10 or more cells across the flame's thermal thickness (about 0.5 mm): 0.05 mm or less (0.1 mm in the quick run)"
+measured = "the burning velocity S_L against the equivalence ratio; the burnt gas temperature and composition"

@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The start page, shown when Studio starts without a case and from File > Start page: new
+//! cases from the templates, Open case…, the recent cases and any work recovered after a crash.
+
+use crate::newcase::{card, Form, EMPTY};
+use crate::recent::{split, RecentCases};
+use eframe::egui::{self, RichText};
+use std::path::PathBuf;
+
+/// What the start page asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StartAct {
+    /// A new case from template `k` of the forms (`None`: the empty case).
+    New(Option<usize>),
+    Open,
+    OpenRecent(PathBuf),
+    Forget(PathBuf),
+    /// Pin the case to the top of the list (`true`) or unpin it.
+    Pin(PathBuf, bool),
+    /// Restore or discard recovered work, by its id.
+    Restore(String),
+    Discard(String),
+    /// Back to the case that is open.
+    Back,
+}
+
+fn section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(22.0);
+    ui.label(RichText::new(title).size(17.0).strong());
+    ui.add_space(6.0);
+}
+
+/// Draw the start page. `recovered` is (id, what it is) of work lost in a crash; `has_case`
+/// offers the way back to the open case; `last_error` (a case or a dropped file that could not
+/// be opened) is shown under the title, as the page hides the log.
+pub fn show(ui: &mut egui::Ui, forms: &[Form], recent: &RecentCases, recovered: &[(String, String)], has_case: bool, last_error: Option<&str>) -> Option<StartAct> {
+    let mut act = None;
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        let width = ui.available_width().min(840.0);
+        let pad = ((ui.available_width() - width) / 2.0).max(0.0);
+        ui.horizontal_top(|ui| {
+            ui.add_space(pad);
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                ui.add_space(30.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("FluidCraft Studio").size(28.0).strong());
+                    if has_case {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Back to the case").clicked() {
+                                act = Some(StartAct::Back);
+                            }
+                        });
+                    }
+                });
+                ui.label(RichText::new("Set up, run and look at flow simulations.").weak().size(15.0));
+                if let Some(e) = last_error {
+                    ui.add_space(8.0);
+                    ui.colored_label(crate::preflight::ERR, e);
+                }
+
+                section(ui, "New case");
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+                    for (k, f) in forms.iter().enumerate() {
+                        if card(ui, &f.title, &f.purpose, false, 250.0).on_hover_text("Pick it, then fill in its inputs").clicked() {
+                            act = Some(StartAct::New(Some(k)));
+                        }
+                    }
+                    if card(ui, "Empty case", EMPTY, false, 250.0).clicked() {
+                        act = Some(StartAct::New(None));
+                    }
+                });
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Open case…").clicked() {
+                        act = Some(StartAct::Open);
+                    }
+                    ui.weak("Ctrl+O   (a case file, *.fluidcraft.toml)");
+                });
+
+                section(ui, "Recent cases");
+                if recent.is_empty() {
+                    ui.weak("Cases you open or save show up here.");
+                }
+                for e in recent.entries() {
+                    let (p, there) = (e.path.clone(), e.there);
+                    let (name, dir) = split(&p);
+                    let r = ui
+                        .horizontal(|ui| {
+                            if e.pinned {
+                                crate::icons::pin(ui);
+                            }
+                            let t = if there { RichText::new(&name).strong() } else { RichText::new(&name).weak() };
+                            let r = ui.add(egui::Button::new(t).frame(false));
+                            ui.label(RichText::new(&dir).weak().small());
+                            if !there {
+                                ui.label(RichText::new("not found").color(crate::preflight::WARN).small());
+                            }
+                            r
+                        })
+                        .inner;
+                    let r = if there { r.on_hover_text(format!("{}\nClick to open", e.hover())) } else { r.on_hover_text(format!("{}\nRight-click to remove it from the list.", e.hover())) };
+                    if r.clicked() && there {
+                        act = Some(StartAct::OpenRecent(p.clone()));
+                    }
+                    r.context_menu(|ui| {
+                        if ui.add_enabled(there, egui::Button::new("Open")).clicked() {
+                            act = Some(StartAct::OpenRecent(p.clone()));
+                            ui.close();
+                        }
+                        if ui.button(if e.pinned { "Unpin" } else { "Pin to the top" }).on_hover_text("A pinned case stays on top of the list and does not drop off").clicked() {
+                            act = Some(StartAct::Pin(p.clone(), !e.pinned));
+                            ui.close();
+                        }
+                        if ui.button("Remove from list").clicked() {
+                            act = Some(StartAct::Forget(p.clone()));
+                            ui.close();
+                        }
+                    });
+                }
+
+                if !recovered.is_empty() {
+                    section(ui, "Recovered work");
+                    ui.weak("Unsaved work from a session that stopped unexpectedly.");
+                    ui.add_space(4.0);
+                    for (id, what) in recovered {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(what);
+                            if ui.button("Restore").on_hover_text("Open the autosaved case").clicked() {
+                                act = Some(StartAct::Restore(id.clone()));
+                            }
+                            if ui.button("Discard").on_hover_text("Throw the autosaved work away").clicked() {
+                                act = Some(StartAct::Discard(id.clone()));
+                            }
+                        });
+                    }
+                }
+                ui.add_space(30.0);
+            });
+        });
+    });
+    act
+}

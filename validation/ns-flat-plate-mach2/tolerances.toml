@@ -1,0 +1,5 @@
+# Asserted by fv/tests/navier_stokes.rs (laminar_flat_plate_at_mach_2_matches_the_similarity_solution),
+# 110 x 56 cells, means over x = 0.2-0.8 m:
+#   skin friction c_f sqrt(Re_x) within 1.5 % of the similarity solution 0.6305 (measured 0.6309, +0.06 %)
+#   adiabatic wall temperature T_w / T_e within 0.5 % of 1.6761 (measured 1.6730, -0.19 %)
+# The same file checks its shooting solver: Blasius 0.664 in the incompressible limit within 1e-3.

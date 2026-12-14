@@ -1,0 +1,7 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test dfg dfg_2d2_vortex_shedding_on_the_coarse_mesh -- --ignored`.
+# On the coarse mesh h = 0.01 (D/10 at the cylinder), Δt = 0.01 (about 33 steps a period), from
+# rest to t = 8 s, values over the last third, the test asserts against reference.csv:
+#   max C_D within 1 %     (measured 2026-12-03: 3.2209, +0.03 %)
+#   max C_L within 5 %     (measured 2026-12-03: 0.9511, -3.53 %)
+#   Strouhal within 3 %    (measured 2026-12-03: 0.2951, -2.26 %)
+# and at least 5 shedding periods in the window (7 measured).

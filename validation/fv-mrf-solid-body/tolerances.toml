@@ -1,0 +1,9 @@
+# Runs as `cargo test -p fluidcraft-fv --test rotating a_drum_whose_walls_all_turn_turns_its_fluid_as_a_solid_body`;
+# the test asserts its own tolerances (fv/tests/rotating.rs), on 32 × 8 cells:
+#   walls turning on their own:  max |u − Ω × r| / (Ω R2) < 3 %   (measured 2.5 %),
+#                                |torque| < 2 % of the circular Couette torque (measured 0.7 %)
+#   walls turning with the zone: max |u − Ω × r| / (Ω R2) < 0.5 % (measured 0.23 %),
+#                                |torque| < 1 % of the circular Couette torque (measured 0.5 %)
+# The unit test `mrf::tests::a_closed_rotating_box_turns_its_fluid_as_a_solid_body`
+# (`cargo test -p fluidcraft-fv --lib a_closed_rotating_box`) checks the same in a closed square
+# box turning with a zone, whose walls are not surfaces of revolution (2.5 % on 12 × 12 cells).

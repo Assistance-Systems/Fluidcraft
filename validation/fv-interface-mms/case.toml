@@ -1,0 +1,29 @@
+id = "fv-interface-mms"
+title = "Manufactured solutions across a non-conformal interface"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-PER-02"
+tests = "Non-conformal mesh interface (overlaps clipped into internal faces): exactness for linear fields, conservation, second-order diffusion and convection-diffusion across it"
+doc = ""
+runner = "cargo-test"
+
+# The tests assert exactness and the observed order themselves (fv/tests/periodic.rs); the
+# filter runs both interface tests of that file.
+[[harness.run]]
+grid = "family"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "periodic"
+filter = "interface"
+
+# Uniform flow across an interface set up in a case (interface.add) and run through FvSolver.
+[[harness.run]]
+grid = "case-blocks"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "periodic_case"
+filter = "uniform_flow_crosses_a_case_interface_unchanged"

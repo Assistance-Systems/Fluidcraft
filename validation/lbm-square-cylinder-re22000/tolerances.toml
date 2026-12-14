@@ -1,0 +1,8 @@
+# Not validated yet: 10 cells per side gives C_D −11 %, St +20 %. Needs 20-40 cells per side
+# (GPU run on the reference workstation). The checks are reported, not enforced, until then.
+[[check]]
+metric = "C_D_mean"
+in_reference_band = true
+[[check]]
+metric = "Strouhal"
+in_reference_band = true

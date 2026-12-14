@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# No rows yet. The measured profiles of air temperature, air speed and tracer-gas concentration
+# are to be taken from Yuan, Chen, Glicksman, Hu & Yang (1999), Measurements and computations of
+# room airflow with displacement ventilation, ASHRAE Transactions 105(1), 340-352 (tables or
+# figures digitised, with the figure numbers given here); no value is entered from memory.

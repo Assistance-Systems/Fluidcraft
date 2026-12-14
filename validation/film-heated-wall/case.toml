@@ -1,0 +1,38 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "film-heated-wall"
+title = "Liquid film on a heated wall under a cool gas: steady conduction in series with the gas"
+
+# A still water film on a wall held at a temperature, under a gas with a known heat transfer
+# coefficient. Steady, the heat the wall gives crosses the film by conduction and leaves its
+# surface by convection, in series: q = (T_w - T_g) / (h/k + 1/h_g); the film's middle sits at
+# T_w - q h/(2k), its surface at T_g + q/h_g (Incropera et al. 2007, ch. 3: a plane wall with
+# convection, in series). Exact for the model (one temperature across the film, a linear
+# profile to its surface).
+[setup]
+geometry = "a plate of 2 faces, 0.2 m x 0.1 m, closed edges; the film 1 mm thick and still (no gravity along it)"
+wall = "held at 330 K"
+gas = "at 290 K over the film, h_g = 25 W/(m2 K) (given, not solved)"
+liquid = "water, k = 0.6 W/(m K), c_w = 4218 J/(kg K)"
+compare = "the film's temperature, its surface temperature and the heat flux through it against the series solution; the heat budget"
+
+[planned]
+mesh = "a heated plate in a channel of air (2D), the plate a film wall held at a temperature; cells refined towards the wall (y+ about 1)"
+physics = "air, laminar and RANS; energy on; Film heat on; a water film fed at the plate's leading edge"
+measure = "the film's surface temperature and the wall heat flux against the series solution with the run's own h_g; a grid study of h_g"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS-FILM-ICE Heat, evaporation and icing of liquid films"
+tests = "Film heat: the film's temperature solved on its surface mesh, conduction to a wall held at a temperature and convection to the gas in series (implicit, budget to round-off); quick run: the exact steady solution"
+doc = ""
+runner = "cargo-test"
+
+# The quick run (fv/tests/film_heat.rs) asserts the film at 329.2 K and its surface at 328.4 K
+# within 1e-9 K, the wall's heat 960 W/m2 over the plate, and the film's heat budget to 1e-12.
+[[harness.run]]
+grid = "plate-2-faces"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "film_heat"
+filter = "heated_wall_film_conducts_in_series_with_the_gas"

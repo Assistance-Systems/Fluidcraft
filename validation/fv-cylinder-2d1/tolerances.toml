@@ -1,0 +1,6 @@
+# Runs as `cargo test --release -p fluidcraft-fv --test simple dfg_2d1_cylinder_drag_and_pressure_drop`.
+# The test asserts, on the coarse mesh h = 0.01 (D/10 at the cylinder, 2 808 cells):
+#   |C_D / 5.57953523384 - 1| < 0.5 %   (measured 2026-12-03: 5.5790, -0.01 %)
+#   |dp / 0.11752016697 - 1| < 0.5 %    (measured 2026-12-03: 0.11768, +0.14 %)
+# The lift (0.2 % of the drag) is printed, not checked: 0.00608 (-43 %) on this mesh; it needs
+# the finer meshes of the example (VALIDATION.md).

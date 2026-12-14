@@ -1,0 +1,480 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Variable density at low Mach number in the pressure-based solver: the density follows the
+//! temperature and the composition (an ideal-gas mixture at a fixed thermodynamic pressure, or
+//! a polynomial of temperature for a liquid), but not the flow's own pressure changes.
+//!
+//! The equations, divided by a constant reference density ρ_ref (the surroundings' density, so
+//! the solver's pressure stays a kinematic pressure and r = ρ/ρ_ref is the density ratio):
+//!
+//! ```text
+//! ∂r/∂t + ∇·Φ = S_m                                      continuity, Φ = r u·S (mass flux / ρ_ref)
+//! ∂(r u)/∂t + ∇·(Φ u) = −∇p + ∇·(μ_eff/ρ_ref ∇u) + (r − 1) g
+//! ∂(r Y)/∂t + ∇·(Φ Y) = ∇·(r (D + ν_t/Sc_t) ∇Y) + S_Y      species (mass fractions)
+//! ∂(r T)/∂t + ∇·(Φ T) = ∇·((k/(ρ_ref c_p) + r ν_t/Pr_t) ∇T) + q'''/(ρ_ref c_p)
+//! ```
+//!
+//! with p the pressure minus the hydrostatic pressure of the reference density, over ρ_ref,
+//! as in the Boussinesq path: (r − 1) g is the buoyancy, exactly, at any density ratio.
+//!
+//! SIMPLEC carries over with mass fluxes (Ferziger & Perić, *Computational Methods for Fluid
+//! Dynamics*, 3rd ed., on pressure correction with variable density at low Mach number): the
+//! momentum matrix holds the density (its time term r V/Δt and the mass fluxes), so its H/a and
+//! the SIMPLEC coefficient rAt are those of ρu; the face mass flux is r_f (HbyA_f − rAt_f ∇p_f)·S,
+//! and continuity gives the pressure equation
+//!
+//! ```text
+//! ∇·(r_f rAt_f ∇p) = ∇·(r_f HbyA) + ∂r/∂t − S_m
+//! ```
+//!
+//! with ∂r/∂t from the latest temperature and composition and no compressibility (∂ρ/∂p) term.
+//! After the scalars are solved the density follows them (under-relaxed in steady runs).
+//!
+//! Buoyancy and pressure are balanced on the faces: the body force (r − 1) g enters the face
+//! fluxes as (r_f − 1) g·S next to the pressure's face difference, and the cells feel the two
+//! together, rebuilt from their face values (Mencinger & Žun, *On the finite volume
+//! discretization of discontinuous body force field on collocated grid: Application to VOF
+//! method*, J. Comput. Phys. 221, 2007). A layered fluid at rest then stays at rest; cell-centred
+//! forces and gradients would leave a residue wherever the density jumps (a release, the edge
+//! of a plume, a heavy-gas layer) that drives spurious velocities.
+//!
+//! Convection of momentum and scalars subtracts the value times the continuity error
+//! (∂r/∂t + ∇·Φ − S_m), which is zero once the outer iterations have converged: the
+//! conservative equations then become ρ Dφ/Dt, which keeps mass fractions between 0 and 1
+//! while the iterations still carry a continuity error (the identity ∂(ρφ)/∂t + ∇·(ρuφ) =
+//! ρ Dφ/Dt + φ (∂ρ/∂t + ∇·(ρu)), from the continuity equation).
+//!
+//! With `None` for the density (the default) none of this runs and the solver is the
+//! constant-density one, bit for bit.
+
+use crate::field::{Bc, ScalarField};
+use crate::grad::solve3;
+use crate::matrix::LduMatrix;
+use crate::ops::{self, TimeScheme};
+use crate::scalar::Transported;
+use crate::{FvMesh, V3};
+use fluidcraft_case::species::{ideal_gas_density, wilke_viscosity, GasProperties};
+use fluidcraft_mesh::geom::{dot, norm};
+
+/// Where the temperature comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Temperature {
+    /// The transported scalar with this index, K.
+    Scalar(usize),
+    /// The same everywhere, K.
+    Constant(f64),
+}
+
+/// One gas of a mixture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gas {
+    /// The transported scalar that holds its mass fraction; `None` for the carrier, which takes
+    /// what the others leave (1 − Σ Y).
+    pub scalar: Option<usize>,
+    pub props: GasProperties,
+}
+
+/// How the density follows the transported scalars.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Law {
+    /// An ideal-gas mixture at the absolute pressure `pressure` (Pa): ρ = p M / (R_u T), with
+    /// 1/M = Σ Y_k / M_k. A single gas is a mixture of its carrier alone.
+    IdealGas { pressure: f64, temperature: Temperature, gases: Vec<Gas> },
+    /// ρ = a₀ + a₁ T + a₂ T² + … (kg/m³), T the transported scalar `temperature` (K).
+    Polynomial { temperature: usize, coefficients: Vec<f64> },
+    /// A dispersed phase in a continuous fluid, the mixture model ([`crate::mixture`]):
+    /// ρ = α ρ_d + (1 − α) ρ_c, with α the transported volume fraction `fraction` and the two
+    /// densities of `slip`.
+    Mixture { fraction: usize, slip: fluidcraft_case::mixture::Slip },
+    /// The material's own law of the temperature ([`fluidcraft_case::property_law`]: a
+    /// polynomial, a table, water's density of Kell 1975, …), T the transported scalar
+    /// `temperature` (K) ([`crate::properties`]).
+    Material { temperature: usize, material: Box<fluidcraft_case::setup::Material> },
+}
+
+/// How the laminar viscosity follows the scalars.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
+pub enum ViscosityLaw {
+    /// The same everywhere, Pa·s.
+    Constant(f64),
+    /// A gas's law of the temperature (Sutherland or constant).
+    Gas(fluidcraft_case::gas::Viscosity),
+    /// The mixture's, by Wilke's rule from its gases (needs [`Law::IdealGas`]).
+    Wilke,
+    /// The mixture model's, from the dispersed fraction by the law of its settings (needs
+    /// [`Law::Mixture`]; Ishii–Zuber or Krieger–Dougherty).
+    Mixture,
+    /// Set from outside, cell by cell: the temperature-dependent properties
+    /// ([`crate::properties`]) write `mu` and `mu_boundary` themselves.
+    Given,
+}
+
+impl Law {
+    /// Temperature (K) at a point whose scalar values `value` gives.
+    fn temperature(&self, value: &impl Fn(usize) -> f64) -> f64 {
+        match self {
+            Law::IdealGas { temperature: Temperature::Scalar(i), .. } | Law::Polynomial { temperature: i, .. } | Law::Material { temperature: i, .. } => value(*i).max(1.0),
+            Law::IdealGas { temperature: Temperature::Constant(t), .. } => *t,
+            // (the mixture model carries no heat)
+            Law::Mixture { .. } => fluidcraft_case::species::STANDARD_TEMPERATURE,
+        }
+    }
+
+    /// Mass fractions of the gases (the carrier's from the others), clipped to [0, 1].
+    fn mass_fractions(gases: &[Gas], value: &impl Fn(usize) -> f64) -> Vec<f64> {
+        let mut y: Vec<f64> = gases.iter().map(|g| g.scalar.map_or(0.0, |i| value(i).clamp(0.0, 1.0))).collect();
+        let rest = (1.0 - y.iter().sum::<f64>()).max(0.0);
+        for (g, yk) in gases.iter().zip(y.iter_mut()) {
+            if g.scalar.is_none() {
+                *yk = rest;
+            }
+        }
+        y
+    }
+
+    /// Density (kg/m³) and dynamic viscosity (Pa·s) at a point whose scalar values `value`
+    /// gives.
+    pub fn state(&self, viscosity: ViscosityLaw, value: impl Fn(usize) -> f64) -> (f64, f64) {
+        let t = self.temperature(&value);
+        let rho = match self {
+            Law::IdealGas { pressure, gases, .. } => {
+                let y = Law::mass_fractions(gases, &value);
+                let m: Vec<f64> = gases.iter().map(|g| g.props.molar_mass).collect();
+                ideal_gas_density(*pressure, fluidcraft_case::species::mixture_molar_mass(&y, &m), t)
+            }
+            Law::Polynomial { coefficients, .. } => fluidcraft_case::species::DensityModel::polynomial(coefficients, t),
+            Law::Mixture { fraction, slip } => slip.mixture_density(value(*fraction)),
+            Law::Material { material, .. } => material.density_at_temperature(t),
+        };
+        let mu = match viscosity {
+            ViscosityLaw::Constant(mu) => mu,
+            ViscosityLaw::Gas(law) => law.at(t),
+            ViscosityLaw::Wilke => match self {
+                Law::IdealGas { gases, .. } => {
+                    let y = Law::mass_fractions(gases, &value);
+                    let m: Vec<f64> = gases.iter().map(|g| g.props.molar_mass).collect();
+                    let x = fluidcraft_case::species::mole_fractions(&y, &m);
+                    let mu: Vec<f64> = gases.iter().map(|g| g.props.viscosity_at(t)).collect();
+                    wilke_viscosity(&x, &mu, &m)
+                }
+                Law::Polynomial { .. } | Law::Mixture { .. } | Law::Material { .. } => f64::NAN,
+            },
+            ViscosityLaw::Mixture => match self {
+                Law::Mixture { fraction, slip } => slip.mixture_viscosity(value(*fraction)),
+                _ => f64::NAN,
+            },
+            ViscosityLaw::Given => f64::NAN,
+        };
+        (rho, mu)
+    }
+}
+
+/// The density state of a variable-density run.
+#[derive(Clone, Debug)]
+pub struct VariableDensity {
+    pub law: Law,
+    pub viscosity: ViscosityLaw,
+    /// The reference density ρ_ref, kg/m³: the surroundings' density. Pressures and the
+    /// momentum equation are per unit ρ_ref, and the buoyancy is (ρ/ρ_ref − 1) g.
+    pub rho_ref: f64,
+    /// Gravity, m/s² (None: no buoyancy).
+    pub gravity: Option<V3>,
+    /// Under-relaxation of the density between outer iterations (steady runs need about 0.5).
+    pub relax: f64,
+    /// r = ρ/ρ_ref in every cell.
+    pub cells: Vec<f64>,
+    /// r on every boundary face (index f − n_internal), from the boundary values of the scalars.
+    pub boundary: Vec<f64>,
+    /// r on every face: interpolated inside, the boundary value on the boundary.
+    pub faces: Vec<f64>,
+    /// r at the previous two time levels.
+    pub old: Option<Vec<f64>>,
+    pub old_old: Option<Vec<f64>>,
+    /// Mass flux over ρ_ref through every face, r_f u_f·S (m³/s), positive out of the owner.
+    pub mass_flux: Vec<f64>,
+    /// Mass released per unit volume and time, over ρ_ref (1/s), in every cell.
+    pub mass_source: Vec<f64>,
+    /// Laminar dynamic viscosity over ρ_ref (m²/s) in the cells and on the boundary faces.
+    pub mu: Vec<f64>,
+    pub mu_boundary: Vec<f64>,
+    /// Take ∂r/∂t of the continuity equation by Euler's formula, (r − r_old)/Δt, whatever the
+    /// time scheme: the mixture model updates its volume fraction explicitly by Euler's formula
+    /// and the mass it adds or takes must be what the density gains or loses.
+    pub euler: bool,
+    /// End a time step with the density the last scalar solve conserved mass with (the one
+    /// before the last update from the temperature and composition), so that the gases' and
+    /// the enthalpy's masses carry over to the next step exactly; the next step's continuity
+    /// takes up what the last update changed. For reacting flow, where a cell that a flame
+    /// crosses can still change its density several-fold between the last outer iterations.
+    pub conserve_steps: bool,
+    /// The cell values before the latest update (with `conserve_steps`).
+    before: Option<Vec<f64>>,
+}
+
+impl VariableDensity {
+    /// A density state for mesh `m`; the cell values follow with [`VariableDensity::update`]
+    /// (done by [`crate::simple::Simple::enable_variable_density`]).
+    pub fn new(m: &FvMesh, law: Law, viscosity: ViscosityLaw, rho_ref: f64, gravity: Option<V3>) -> VariableDensity {
+        let n = m.n_cells();
+        let nb = m.mesh.n_faces() - m.n_internal();
+        VariableDensity {
+            law,
+            viscosity,
+            rho_ref,
+            gravity,
+            relax: 1.0,
+            cells: vec![1.0; n],
+            boundary: vec![1.0; nb],
+            faces: vec![1.0; m.mesh.n_faces()],
+            old: None,
+            old_old: None,
+            mass_flux: vec![0.0; m.mesh.n_faces()],
+            mass_source: vec![0.0; n],
+            mu: vec![0.0; n],
+            mu_boundary: vec![0.0; nb],
+            euler: false,
+            conserve_steps: false,
+            before: None,
+        }
+    }
+
+    /// Bring the density and viscosity up to date with the scalars, relaxing the cell values
+    /// by `alpha` (1: take the new values).
+    pub fn update(&mut self, m: &FvMesh, scalars: &[Transported], alpha: f64) {
+        let ni = m.n_internal();
+        if self.conserve_steps {
+            self.before = Some(self.cells.clone());
+        }
+        for c in 0..m.n_cells() {
+            let (rho, mu) = self.law.state(self.viscosity, |i| scalars[i].field.cells[c]);
+            let r = rho / self.rho_ref;
+            self.cells[c] += alpha * (r - self.cells[c]);
+            if self.viscosity != ViscosityLaw::Given {
+                self.mu[c] = mu / self.rho_ref;
+            }
+        }
+        for b in 0..self.boundary.len() {
+            let (rho, mu) = self.law.state(self.viscosity, |i| scalars[i].field.boundary[b]);
+            self.boundary[b] = rho / self.rho_ref;
+            if self.viscosity != ViscosityLaw::Given {
+                self.mu_boundary[b] = mu / self.rho_ref;
+            }
+        }
+        let mut faces = ops::interpolate(m, &self.cells);
+        faces[ni..].copy_from_slice(&self.boundary);
+        self.faces = faces;
+    }
+
+    /// Start a time step: the current density becomes the old level.
+    pub fn store_old(&mut self) {
+        self.old_old = self.old.take();
+        let now = match self.before.take() {
+            Some(b) if self.conserve_steps => b,
+            _ => self.cells.clone(),
+        };
+        self.old = Some(now);
+    }
+
+    /// Density in every cell, kg/m³.
+    pub fn density(&self) -> Vec<f64> {
+        self.cells.iter().map(|r| r * self.rho_ref).collect()
+    }
+
+    /// ∂r/∂t in cell `c` with the time scheme's coefficients (0 without an old level).
+    fn rate(&self, c: usize, time: Option<(f64, TimeScheme)>) -> f64 {
+        let (Some((dt, scheme)), Some(old)) = (time, self.old.as_ref()) else {
+            return 0.0;
+        };
+        let (c0, c1, c2) = if self.euler { (1.0, 1.0, 0.0) } else { ops::ddt_coefficients(scheme, self.old_old.is_some()) };
+        (c0 * self.cells[c] - c1 * old[c] + self.old_old.as_ref().map_or(0.0, |oo| c2 * oo[c])) / dt
+    }
+
+    /// Continuity error of every cell for face mass fluxes `flux`: (∂r/∂t − S_m) V + Σ Φ,
+    /// leaving out the mass source when `with_source` is false (a scalar that the released gas
+    /// brings in at the cell's own value, such as the temperature).
+    pub fn continuity_error(&self, m: &FvMesh, flux: &[f64], time: Option<(f64, TimeScheme)>, with_source: bool) -> Vec<f64> {
+        let div = ops::divergence(m, flux);
+        let vol = m.mesh.cell_volumes();
+        (0..m.n_cells())
+            .map(|c| {
+                let s = if with_source { self.mass_source[c] } else { 0.0 };
+                div[c] + vol[c] * (self.rate(c, time) - s)
+            })
+            .collect()
+    }
+
+    /// The mass flux that convects: the flow's mass flux minus the density times the part of
+    /// the volume flux `flux` that the convective volume flux `conv` leaves out (a moving
+    /// mesh's or a rotating frame's flux).
+    pub fn convective(&self, flux: &[f64], conv: &[f64]) -> Vec<f64> {
+        self.mass_flux.iter().zip(flux.iter().zip(conv)).zip(&self.faces).map(|((phi, (f, c)), r)| phi - r * (f - c)).collect()
+    }
+
+    /// The face diffusivity of momentum: (μ + ρ ν_t)/ρ_ref from the constant-density one,
+    /// `nu_f` = ν + ν_t (or the wall treatment's value on walls), with ν = `nu`.
+    pub fn momentum_gamma(&self, m: &FvMesh, nu_f: &[f64], nu: f64) -> Vec<f64> {
+        let ni = m.n_internal();
+        let mut mu_f = ops::interpolate(m, &self.mu);
+        mu_f[ni..].copy_from_slice(&self.mu_boundary);
+        nu_f.iter().zip(&self.faces).zip(&mu_f).map(|((g, r), mu)| r * (g - nu) + mu).collect()
+    }
+
+    /// `v` on every face times the face density.
+    pub fn on_faces(&self, v: &[f64]) -> Vec<f64> {
+        v.iter().zip(&self.faces).map(|(a, r)| a * r).collect()
+    }
+
+    /// Right-hand side of the pressure equation: ∇·(r_f HbyA) + (∂r/∂t − S_m) V in every cell,
+    /// from the volume fluxes of HbyA.
+    pub fn pressure_source(&self, m: &FvMesh, flux_hbya: &[f64], time: Option<(f64, TimeScheme)>) -> Vec<f64> {
+        self.continuity_error(m, &self.on_faces(flux_hbya), time, true)
+    }
+
+    /// The corrected fluxes after the pressure solve: mass flux r_f HbyA_f − `corr` (the
+    /// pressure equation's own face flux, so continuity holds exactly), zero through closed
+    /// boundary faces (`closed`, by boundary face), and the volume flux Φ / r_f in `flux`.
+    pub fn set_fluxes(&mut self, flux_hbya: &[f64], corr: &[f64], closed: &[bool], ni: usize, flux: &mut [f64]) {
+        for f in 0..flux.len() {
+            let shut = f >= ni && closed[f - ni];
+            let phi = if shut { 0.0 } else { self.faces[f] * flux_hbya[f] - corr[f] };
+            self.mass_flux[f] = phi;
+            flux[f] = phi / self.faces[f];
+        }
+    }
+
+    /// Mass flux from the volume flux `flux` (a new start, or after a flux was set from outside).
+    pub fn reset_mass_flux(&mut self, flux: &[f64]) {
+        self.mass_flux = self.on_faces(flux);
+    }
+
+    /// The body force (r − 1) g in every cell and on every boundary face.
+    pub fn body_force(&self) -> Option<(Vec<V3>, Vec<V3>)> {
+        let g = self.gravity?;
+        let f = |r: &f64| g.map(|gi| (r - 1.0) * gi);
+        Some((self.cells.iter().map(f).collect(), self.boundary.iter().map(f).collect()))
+    }
+
+    /// The buoyancy on every face, (r_f − 1) g·S_f; None without gravity.
+    pub fn face_buoyancy(&self, m: &FvMesh) -> Option<Vec<f64>> {
+        let g = self.gravity?;
+        Some(self.faces.iter().zip(m.mesh.face_areas()).map(|(r, s)| (r - 1.0) * dot(g, *s)).collect())
+    }
+
+    /// ∇p − (r − 1) g in every cell, rebuilt from its normal components on the faces: the
+    /// pressure's face differences of the pressure equation (`gp`, the cell gradient of `p`,
+    /// gives their non-orthogonal part) minus [`VariableDensity::face_buoyancy`]. Faces where
+    /// the pressure has zero gradient (walls, inlets, symmetry planes) carry no net force: the
+    /// boundary pressure balances the buoyancy there. None without gravity.
+    pub fn balanced_gradient(&self, m: &FvMesh, p: &ScalarField, gp: &[V3]) -> Option<Vec<V3>> {
+        let b = self.face_buoyancy(m)?;
+        let ni = m.n_internal();
+        let pf = ops::laplacian_flux(m, &vec![1.0; m.mesh.n_faces()], p, Some(gp));
+        let net: Vec<f64> = (0..m.mesh.n_faces()).map(|f| if f < ni || matches!(p.bc_of(m, f), Bc::Fixed) { pf[f] - b[f] } else { 0.0 }).collect();
+        Some(reconstruct(m, &net))
+    }
+
+    /// A force given on the faces (`face`, per unit volume over ρ_ref) in the cells, rebuilt as
+    /// [`VariableDensity::balanced_gradient`] rebuilds the pressure gradient it is balanced by:
+    /// nothing through the faces where the pressure has zero gradient. None without gravity.
+    pub fn rebuild_face_force(&self, m: &FvMesh, p: &ScalarField, face: &[V3]) -> Option<Vec<V3>> {
+        self.gravity?;
+        let (ni, sf) = (m.n_internal(), m.mesh.face_areas());
+        let net: Vec<f64> = (0..m.mesh.n_faces()).map(|f| if f < ni || matches!(p.bc_of(m, f), Bc::Fixed) { dot(face[f], sf[f]) } else { 0.0 }).collect();
+        Some(reconstruct(m, &net))
+    }
+
+    /// The buoyancy's share of the face fluxes, rAt_f (r_f − 1) g·S_f, added to `flux` (volume
+    /// fluxes of HbyA) on the inner faces and where the pressure is given; `r_at` is the
+    /// SIMPLEC coefficient in the cells.
+    pub fn add_buoyancy_flux(&self, m: &FvMesh, r_at: &[f64], p: &ScalarField, flux: &mut [f64]) {
+        let Some(b) = self.face_buoyancy(m) else { return };
+        let ni = m.n_internal();
+        let r_at_f = ops::interpolate(m, r_at);
+        for f in 0..flux.len() {
+            if f < ni || matches!(p.bc_of(m, f), Bc::Fixed) {
+                flux[f] += r_at_f[f] * b[f];
+            }
+        }
+    }
+
+    /// What variable density adds to the matrix `a` of a convected field `phi` that the solver
+    /// assembled for constant density: the density in the time term (ddt(r φ) − ddt(φ)), and
+    /// minus φ times the continuity error `cont` on the diagonal.
+    pub fn add_terms(&self, m: &FvMesh, a: &mut LduMatrix, phi: &ScalarField, time: Option<(f64, TimeScheme)>, cont: &[f64]) {
+        let vol = m.mesh.cell_volumes();
+        if let (Some((dt, scheme)), Some(old)) = (time, phi.old.as_ref()) {
+            let (c0, c1, c2) = ops::ddt_coefficients(scheme, phi.old_old.is_some());
+            let r1 = self.old.as_deref().unwrap_or(&self.cells);
+            let r2 = self.old_old.as_deref().unwrap_or(r1);
+            for c in 0..m.n_cells() {
+                let k = vol[c] / dt;
+                a.diag[c] += c0 * (self.cells[c] - 1.0) * k;
+                a.source[c] += c1 * (r1[c] - 1.0) * k * old[c];
+                if let Some(oo) = &phi.old_old {
+                    a.source[c] -= c2 * (r2[c] - 1.0) * k * oo[c];
+                }
+            }
+        }
+        for (d, e) in a.diag.iter_mut().zip(cont) {
+            *d -= e;
+        }
+    }
+}
+
+/// Cell vectors v from their face values v·S_f (`face`), by least squares: (Σ S Sᵀ/|S|) v =
+/// Σ S (v·S)/|S| over the cell's faces, exact for a uniform v.
+fn reconstruct(m: &FvMesh, face: &[f64]) -> Vec<V3> {
+    let sf = m.mesh.face_areas();
+    (0..m.n_cells())
+        .map(|c| {
+            let mut t = [[0.0; 3]; 3];
+            let mut b = [0.0; 3];
+            for &f in m.mesh.cell_faces(c) {
+                let s = sf[f];
+                let a = norm(s);
+                if a <= 0.0 {
+                    continue;
+                }
+                for i in 0..3 {
+                    for j in 0..3 {
+                        t[i][j] += s[i] * s[j] / a;
+                    }
+                    b[i] += s[i] * face[f] / a;
+                }
+            }
+            solve3(t, b)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fluidcraft_case::species::library_gas;
+
+    fn props(id: &str) -> GasProperties {
+        library_gas(id).unwrap().properties
+    }
+
+    #[test]
+    fn helium_air_mixture_state() {
+        let law = Law::IdealGas {
+            pressure: 101_325.0,
+            temperature: Temperature::Constant(293.15),
+            gases: vec![Gas { scalar: Some(0), props: props("he") }, Gas { scalar: None, props: props("air") }],
+        };
+        let (air, mu_air) = law.state(ViscosityLaw::Wilke, |_| 0.0);
+        let (he, mu_he) = law.state(ViscosityLaw::Wilke, |_| 1.0);
+        assert!((air - 1.204).abs() < 2e-3, "{air}");
+        assert!((he / air - 4.002_602 / 28.964_7).abs() < 1e-9, "{he} {air}");
+        // pure gases keep their own viscosity at 293 K
+        assert!((mu_air / props("air").viscosity_at(293.15) - 1.0).abs() < 1e-12);
+        assert!((mu_he / props("he").viscosity_at(293.15) - 1.0).abs() < 1e-12);
+        // a 50/50 mixture by mass is mostly helium by volume
+        let (mix, _) = law.state(ViscosityLaw::Wilke, |_| 0.5);
+        let m = 1.0 / (0.5 / 0.004_002_602 + 0.5 / 0.028_964_7);
+        assert!((mix - 101_325.0 * m / (8.314_462_618 * 293.15)).abs() < 1e-9);
+        let poly = Law::Polynomial { temperature: 0, coefficients: vec![1000.0, -0.2] };
+        assert_eq!(poly.state(ViscosityLaw::Constant(1e-3), |_| 300.0), (940.0, 1e-3));
+    }
+}

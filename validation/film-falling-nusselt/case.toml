@@ -1,0 +1,33 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "film-falling-nusselt"
+title = "Liquid film falling down an inclined plate: Nusselt's thickness and surface velocity (exact)"
+
+# A water film fed at the top of a plate inclined at 30 degrees runs down it under gravity in
+# still air. Steady and smooth, it has Nusselt's (1916) thickness h = (3 mu q / (rho g sin th))^(1/3)
+# and the semi-parabolic profile's surface velocity 3/2 of its mean velocity q/h.
+[setup]
+geometry = "2D room 1.2 m x 0.3 m, 0.1 m deep (12 x 6 cells): a feeder wall on the left, a drain (outlet) on the right, the floor below (the film wall), the roof above"
+inclination = "30 degrees: gravity turned, g = (9.81 sin 30, -9.81 cos 30, 0) m/s2, so the floor slopes down from the feeder to the drain"
+liquid = "water at 20 C: rho = 998.2 kg/m3, mu = 1.0e-3 Pa s"
+feed = "q = 1e-5 m2/s per width at the feeder's edge with the floor: 9.982e-4 kg/s over the 0.1 m depth"
+gas = "still air, steady laminar flow (3 iterations); the film settles at the end of the run"
+compare = "film thickness and mean and surface velocity on every floor face against Nusselt's; what is fed in leaves at the drain"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS-FILM Liquid films on walls"
+tests = "Liquid film on walls under gravity (lubrication film, finite-area mesh, steady settling, feeds at an edge, open edge at an outlet) through the case contract: Nusselt's falling film"
+doc = ""
+runner = "cargo-test"
+
+# The quick run is the smoke test of this very arrangement (fv/tests/film.rs): it asserts the
+# thickness on all 12 floor faces within 1e-5 of Nusselt's (also in the cells next to the floor,
+# which scenes draw), the film fields on the walls, and the run notes' budget (what left at the
+# drain within 1e-5 of what was fed).
+[[harness.run]]
+grid = "12-faces"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "film"
+filter = "falling_film_through_the_case_contract"

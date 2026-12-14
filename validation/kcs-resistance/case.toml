@@ -1,0 +1,48 @@
+id = "kcs-resistance"
+title = "KRISO Container Ship (KCS) calm-water resistance, Tokyo 2015 Case 2.1"
+
+# Physical set-up, model scale 1:31.599. fv/examples/kcs.rs builds and runs the case:
+#   cargo run --release -p fluidcraft-fv --example kcs -- --iges <kcs.igs> --grid coarse --out <dir>
+# The hull geometry is not in the repository (no stated licence); README.md says where to get it.
+[ship]
+scale = 31.5994
+lpp_m = 7.2786
+draft_m = 0.3418
+wetted_surface_m2 = 9.5531
+speed_m_s = 2.196
+froude = 0.26
+reynolds = 1.26e7
+water_density = 999.5
+
+[domain]
+# in Lpp, x positive towards the bow; half model on the centre plane (y >= 0) unless --full
+x = [-2.5, 2.5]
+y = [0.0, 1.5]
+depth_below_waterline = 1.0
+air_above_waterline_m = 0.14
+boundaries = "inflow with level (x+), hydrostatic outlet (x-), slip sides and bottom, atmosphere (top), wall (hull)"
+damping = "outlet and side zones, strength 4"
+turbulence = "k-ω SST, all y+ wall treatment, 1 % intensity, viscosity ratio 10"
+motion = "6-DOF heave and pitch, released after the inflow ramp"
+
+[harness]
+solver = "vof"
+status = "not-validated"
+work_package = "VAL-KCS"
+tests = "Free-surface RANS around a ship hull: total resistance, sinkage and trim; the quick tier checks the turbulent two-phase solver on the flat plate"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "flat-plate-low-y-plus"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_turbulence"
+filter = "flat_plate_skin_friction_in_the_two_phase_solver"
+
+[[harness.run]]
+grid = "flat-plate-all-y-plus-coarse"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_turbulence"
+filter = "wall_law_on_a_coarse_plate_in_the_two_phase_solver"

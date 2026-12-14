@@ -1,0 +1,32 @@
+   sphere n=16: step    500  C_D = 2.18305  Δ(2000 steps) = 1.00e0
+   sphere n=16: step   1000  C_D = 0.69892  Δ(2000 steps) = 1.00e0
+   sphere n=16: step   1500  C_D = 1.35125  Δ(2000 steps) = 1.00e0
+   sphere n=16: step   2000  C_D = 1.23935  Δ(2000 steps) = 1.00e0
+   sphere n=16: step   2500  C_D = 1.17079  Δ(2000 steps) = 8.65e-1
+   sphere n=16: step   3000  C_D = 1.11925  Δ(2000 steps) = 3.76e-1
+   sphere n=16: step   3500  C_D = 1.26715  Δ(2000 steps) = 6.64e-2
+   sphere n=16: step   4000  C_D = 1.13242  Δ(2000 steps) = 9.44e-2
+   sphere n=16: step   4500  C_D = 1.17241  Δ(2000 steps) = 1.38e-3
+   sphere n=16: step   5000  C_D = 1.13174  Δ(2000 steps) = 1.10e-2
+   sphere n=16: step   5500  C_D = 1.18230  Δ(2000 steps) = 7.18e-2
+   sphere n=16: step   6000  C_D = 1.13295  Δ(2000 steps) = 4.63e-4
+   sphere n=16: step   6500  C_D = 1.14152  Δ(2000 steps) = 2.71e-2
+   sphere n=16: step   7000  C_D = 1.15202  Δ(2000 steps) = 1.76e-2
+   sphere n=16: step   7500  C_D = 1.14662  Δ(2000 steps) = 3.11e-2
+   sphere n=16: step   8000  C_D = 1.14894  Δ(2000 steps) = 1.39e-2
+   sphere n=16: step   8500  C_D = 1.14618  Δ(2000 steps) = 4.06e-3
+   sphere n=16: step   9000  C_D = 1.14784  Δ(2000 steps) = 3.64e-3
+   sphere n=16: step   9500  C_D = 1.15427  Δ(2000 steps) = 6.63e-3
+   sphere n=16: step  10000  C_D = 1.15085  Δ(2000 steps) = 1.66e-3
+   sphere n=16: step  10500  C_D = 1.15233  Δ(2000 steps) = 5.34e-3
+   sphere n=16: step  11000  C_D = 1.15067  Δ(2000 steps) = 2.46e-3
+   sphere n=16: step  11500  C_D = 1.15286  Δ(2000 steps) = 1.22e-3
+   sphere n=16: step  12000  C_D = 1.15332  Δ(2000 steps) = 2.13e-3
+   sphere n=16: step  12500  C_D = 1.15194  Δ(2000 steps) = 3.45e-4
+   sphere n=16: step  13000  C_D = 1.15270  Δ(2000 steps) = 1.76e-3
+   sphere n=16: step  13500  C_D = 1.15182  Δ(2000 steps) = 9.06e-4
+   sphere n=16: step  14000  C_D = 1.15289  Δ(2000 steps) = 3.67e-4
+   sphere n=16: step  14500  C_D = 1.15216  Δ(2000 steps) = 1.91e-4
+── sphere_analytic  [cells_per_D=16, Re=100, half_width_D=4, u_lattice=0.05, tau=0.5239999890327454, body_cells_quarter=540]
+   C_D                1.152157   ref   1.091731  (+5.53 %, outside reference band [1.058979158362027, 1.1244830238277195])
+   724992 cells × 14500 steps in 484.1 s  (21.7 MLUPS)

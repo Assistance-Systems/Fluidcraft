@@ -1,0 +1,33 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-utrc-turbine-stage"
+title = "UTRC large-scale rotating rig turbine: stator, rotor and stator joined by mixing planes (Dring et al. 1982; NASA CR-4079)"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-MRF"
+tests = "Steady 1.5-stage axial turbine with mixing planes between the rows (22 first-stator, 28 rotor and 28 second-stator airfoils, one passage each): time-averaged midspan pressure coefficients on the three rows; the quick tier runs a stage with a mixing plane on an annular duct"
+doc = ""
+runner = "cargo-test"
+
+# Not set up yet: the turbine runs. Meanwhile the quick tier runs the stage with a mixing plane
+# that the turbine builds on (a frozen rotor and a stator in an annular duct, run end to end).
+[[harness.run]]
+grid = "annulus-stage-24x4-20x4"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "mixing_plane"
+filter = "a_stage_with_a_mixing_plane_runs_and_reports_the_plane"
+
+[setup]
+geometry = "UTRC Large Scale Rotating Rig turbine model: annulus of 1.524 m (5 ft) tip diameter, hub/tip radius ratio 0.8, midspan radius 0.686 m (27 in.); first stator 22 airfoils, rotor 28, second stator 28, aspect ratio about 1; airfoil coordinates in NASA CR-179469 (Dring, Joslyn & Blair 1987), Tables 1a-3c"
+gaps = "first stator to rotor 15 % or 65 % of axial chord; rotor to second stator 63 % of axial chord (NASA CR-4079)"
+mesh = "one passage per row (sectors of 360/22, 360/28 and 360/28 degrees) closed by rotational periodic pairs, the rows meshed apart"
+interfaces = "two mesh interfaces of kind mixing_plane, about midway in each axial gap (discs across the axis: radial bands), bands automatic (at least 10 across the span), mass averaging"
+zones = "rotating zone (frozen rotor) about the axis holding the rotor row; rotor blades and the hub under them turn with it, the casing over the rotor at rest"
+operating_point = "inlet axial velocity about 22.9 m/s (75 ft/s); design flow coefficient Cx/Um = 0.78 (also 0.68 and 0.96); rotor speed from Cx/Um at midspan, about 410 rpm; air, constant density (exit Mach about 0.2)"
+boundaries = "inlet: uniform axial velocity, turbulence intensity 0.5 % (grid out) or 9.8 % (grid in); outlet: pressure"
+turbulence = "k-omega SST, low-y+ meshes on the airfoils and end walls"
+reports = "midspan static pressure on the three rows' airfoils as Cp = (PT0 - P) / (rho Um^2 / 2); mass flow, mixing loss and position of each mixing plane from the run's notes"

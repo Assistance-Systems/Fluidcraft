@@ -1,0 +1,11 @@
+# Acceptance criteria. Every [[check]] needs one criterion:
+#   max_abs_error_pct  |error against the reference| in percent
+#   max_abs            |value| (for error metrics the solver computes itself)
+#   min / max          plain bounds
+#   in_reference_band  inside the benchmark's published band
+# Filters (all optional): grid = run name, case = jsonl case field, when = { param = value }.
+# informational = true: reported, never fails (a known gap; say why in README.md).
+# A tolerance is a promise: tighten it when the solver improves, never loosen it silently;
+# the PR that loosens one says why.
+
+# No [[check]]: the quick run is a cargo test that asserts itself (README, Tolerances).

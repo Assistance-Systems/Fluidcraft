@@ -1,0 +1,39 @@
+id = "VAL-06"
+name = "Constant-speed water entry of a 30° wedge, Zhao & Faltinsen 1993"
+solver = "fv"
+model = "vof"
+deadrise_deg = 30.0
+entry_speed = 1.0
+# Half domain in the wedge's frame: water flows up at V, the wedge is fixed, no gravity.
+half_width = 0.6
+depth_below_apex = 0.6
+wedge_height = 0.25
+cells = [60, 90, 120]          # n x n, graded towards the wedge (GX = 3, GY = 0.3)
+grading = [3.0, 0.3]
+top = "atmosphere"
+side = "slip"
+bottom = "inlet"
+gravity = [0.0, 0.0, 0.0]
+max_courant = 0.4
+max_interface_courant = 0.25
+end_time = 0.04
+average_window = "second half"
+
+[harness]
+solver = "vof"
+status = "validated"
+work_package = "VAL-06"
+tests = "Wedge water entry: peak slamming pressure and its position against the similarity solution"
+doc = "VALIDATION.md#wedge-water-entry-zhao--faltinsen-1993"
+runner = "cargo-test"
+grid_family = ["n60"]
+
+[[harness.run]]
+grid = "n60"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_wedge"
+filter = "wedge_30_degrees_peak_pressure"
+
+# The n90 and n120 runs of the family: VOF_SURVEY=1 cargo test -p fluidcraft-fv --release
+# --test vof_wedge -- --nocapture (about 3.5 minutes); results in VALIDATION.md.

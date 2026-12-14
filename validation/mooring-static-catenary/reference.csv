@@ -1,0 +1,16 @@
+case,metric,value,lo,hi,source
+# Exact values of the inextensible catenary with touchdown (Irvine 1981, Cable Structures, ch. 1;
+# Faltinsen 1990, Sea Loads on Ships and Offshore Structures, ch. 8): with w = 1000 N/m, the
+# fairlead h = 200 m above the seabed and H = 1 MN (a = H/w = 1000 m), the hanging length is
+# s = sqrt(h^2 + 2 a h), its horizontal span a asinh(s/a), the vertical tension at the fairlead w s
+# and the fairlead tension T = H + w h; of L = 1000 m of chain, L - s lies on the seabed.
+# Computed in double precision, given to 12 significant digits.
+touchdown,horizontal_distance_m,959.037545644,,,"exact: x = L - s + a asinh(s/a), the run's input"
+touchdown,hanging_length_m,663.324958071,,,"exact: s = sqrt(h^2 + 2 a h)"
+touchdown,horizontal_tension_n,1000000,,,"exact: H, chosen"
+touchdown,vertical_tension_n,663324.958071,,,"exact: V = w s"
+touchdown,fairlead_tension_n,1200000,,,"exact: T = H + w h"
+touchdown,length_on_seabed_m,336.675041929,,,"exact: L - s"
+touchdown,anchor_tension_n,1000000,,,"exact: H (no friction: the part on the seabed carries H to the anchor)"
+friction,anchor_tension_n,831662.479036,,,"exact for Coulomb friction C_B = 0.5 along the part on the seabed (the model of Jonkman 2007, NREL/TP-500-41958, sec. 4.2): max(H - C_B w (L - s), 0)"
+stretched,horizontal_tension_n,1803949.7307,,,"exact: a straight elastic bar, H = EA (x/L - 1), for the OC4-DeepCwind chain (EA = 753.6 MN, L = 835.5 m; Robertson et al. 2014, NREL/TP-5000-60601, table 5-1) pulled to x = 837.5 m along the seabed"

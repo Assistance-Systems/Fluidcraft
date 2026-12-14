@@ -1,0 +1,13 @@
+# The quick run asserts its own checks (cargo-test runner; the harness reads no [[check]] here):
+# * at 30 m/s (We about 1200 for 100 um water droplets) at least one impact splashes, and some
+#   mass is splashed off;
+# * the film's mass equals what the impacts left on the wall to 1e-12 (relative), and the floor's
+#   film fate equals the film's mass to 1e-12;
+# * the floor's film mass, the mass that escaped through the sides and the mass still in flight
+#   add up to the injected 0.01 kg/s to 1e-12;
+# * at 2 m/s every impact on the dry plate adheres (no splash, no rebound).
+#
+# Planned for the full case once the reference is digitised (not read by the harness yet): the
+# onset of splashing within the scatter of the measured threshold, and the deposited share of
+# the impinging mass within 10 percentage points of the measurement for each K; to be set from
+# the first runs.

@@ -1,0 +1,25 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-fire-steckler-doorway"
+title = "Fire-induced doorway flows of a compartment (Steckler, Quintiere & Rinkinen 1982)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-FIRE-03"
+tests = "A fire in a room with a doorway: the buoyancy-driven exchange through the opening (velocity and temperature profiles in the doorway, neutral plane height, mass flows in and out)"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only: a small fire in a 2D room with a vent puts in its heat and products (README).
+[[harness.run]]
+grid = "smoke-2d"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "fire"
+filter = "transient_fire_in_a_room_puts_in_its_smoke_mass_and_heat"
+
+[setup]
+room = "about 2.8 m x 2.8 m x 2.18 m high with a doorway or window of varied width (to be checked against the report when its data is digitised)"
+fire = "methane burner fire on the floor, constant power, power and position varied between the tests"
+model = "transient to a steady state, ideal-gas density, gravity on, k-omega SST, discrete-ordinates radiation"
+measured = "velocity and temperature profiles across the opening, neutral plane height, mass flows in and out"

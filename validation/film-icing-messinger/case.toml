@@ -1,0 +1,37 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "film-icing-messinger"
+title = "Freezing fraction and surface temperature of an icing surface: Messinger (1953) and Myers (2001)"
+
+# Water droplets land on a cold surface. Messinger's (1953) heat balance gives the share n that
+# freezes where it lands (glaze for 0 < n < 1, the rest runs on; rime for n = 1, the surface then
+# below freezing), and Myers (2001) added the heat the ice conducts into the wall, which makes
+# rime turn to glaze once the ice is thick enough. Myers works an example of aircraft icing
+# conditions with the time and thickness at which glaze first appears.
+[setup]
+geometry = "a plate of 3 faces along x, 0.2 m x 0.1 m, tilted 0.3 rad so that unfrozen water runs off its open lower edge (glaze); a plate of 2 faces (rime)"
+droplets = "0.01 kg/(m2 s) of water at 263.15 K landing head on at 15 m/s (glaze); 0.002 kg/(m2 s) at 233.15 K (rime)"
+gas = "air at the droplets' temperature over the film, h_g = 50 W/(m2 K) (given, not solved); no evaporation, no kinetic heating; adiabatic wall"
+compare = "the freezing fraction and the water's temperature on the first face (glaze) against Messinger's balance by hand; the rime's surface temperature and mass"
+
+[planned]
+setup = "Myers's (2001) example: airspeed 90 m/s, liquid water content 1e-3 kg/m3, collection efficiency 0.55, h = 500 W/(m2 K), pressure 6.3e4 Pa, the wall at the air's temperature"
+measure = "the time and ice thickness at which rime turns to glaze for an air temperature of 263.15 K and 270 K, and the air temperature below which no glaze forms"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS-FILM-ICE Heat, evaporation and icing of liquid films"
+tests = "Film icing: the Messinger balance per wall face with runback, glaze at the freezing point, rime below it with the ice's sensible heat, ice densities; quick run: the freezing fraction and rime temperature by hand"
+doc = ""
+runner = "cargo-test"
+
+# The quick run (fv/tests/film_heat.rs) asserts n = 920.675/3344 = 0.2753 on the first face
+# within 1e-9 with its water at 273.15 K, less freezing below it (runback), glaze density, the
+# heat budget; then rime: all the water that landed is ice, the surface at Messinger's
+# temperature within 1e-6 K.
+[[harness.run]]
+grid = "plate-3-faces"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "film_heat"
+filter = "messinger_freezing_fraction_and_rime_surface_temperature"

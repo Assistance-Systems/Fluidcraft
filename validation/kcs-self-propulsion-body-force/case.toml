@@ -1,0 +1,35 @@
+id = "kcs-self-propulsion-body-force"
+title = "KCS self-propulsion with a body-force propeller (Tokyo 2015 case 2.5)"
+
+# Physical set-up (to be built on top of kcs-resistance; see README.md):
+[ship]
+scale = 31.5994
+lpp_m = 7.2786
+speed_m_s = 2.196
+froude = 0.26
+
+[propeller]
+name = "KP505"
+diameter_m = 0.25
+hub_ratio = 0.18
+rotation = "clockwise"            # right-handed, seen from behind
+distribution = "optimum"          # Hough & Ordway (1965), as Stern et al. (1988)
+open_water = "Studio preset KP505 (Çınar, Dikmen & Uçar 2025, Table 4; SRI/NMRI open-water tests)"
+inflow = "disk"                   # advance speed at the disk less its own induced speed (behind a hull)
+
+[harness]
+solver = "vof"
+status = "not-validated"
+work_package = "VAL-KCS"
+tests = "Self-propulsion of the KCS with a propeller disk on the KP505 open-water curve: rotation rate at the self-propulsion point, KT, KQ; the quick tier is the open-water smoke test"
+doc = ""
+runner = "cargo-test"
+
+# The self-propulsion run is not built yet (README.md): the quick tier runs the fast smoke
+# test of a disk on its open-water curve through the case contract.
+[[harness.run]]
+grid = "open-water-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "actuator_disk"
+filter = "the_open_water_curve_sets_the_thrust_from_the_inflow"

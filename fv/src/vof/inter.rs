@@ -1,0 +1,3046 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Transient incompressible flow of two immiscible fluids (water and air) with a free surface.
+//!
+//! One set of equations for the mixture: density and viscosity follow the water fraction α,
+//! ρ = α ρ_w + (1 − α) ρ_a. Each time step
+//!
+//! 1. moves α with the fluxes of the previous step ([`super::alpha::advance`]) and builds the
+//!    mass flux from the α fluxes, ρφ = ρ_a φ + (ρ_w − ρ_a) φ_α, so that momentum and mass are
+//!    carried consistently (essential at a density ratio of 1000);
+//! 2. assembles the momentum equation ∂(ρu)/∂t + ∇·(ρφ u) − ∇·(μ ∇u) = −∇p_rgh − (g·x) ∇ρ
+//!    (implicit Euler in time);
+//! 3. runs PISO pressure correctors on the modified pressure p_rgh = p − ρ g·x.
+//!
+//! The pressure is solved as p_rgh, not p: in water at rest p changes by 10 kPa per metre,
+//! p_rgh not at all, so the pressure equation sees only the dynamic part. Gravity enters as a
+//! face flux −(g·x_f) (∂ρ/∂n)_f |S| built with exactly the same face difference as the
+//! pressure Laplacian ("balanced force"): in water at rest the two cancel to round-off on any
+//! mesh, so a still tank stays still. Cell velocities are rebuilt from the same face forces.
+//!
+//! The transient Rhie–Chow correction (Choi 1999) keeps the face fluxes consistent with the
+//! previous step's fluxes, so results do not depend on the time-step size through the
+//! interpolation.
+//!
+//! Sources (papers only): H. Rusche, *Computational fluid dynamics of dispersed two-phase flows
+//! at high phase fractions*, PhD thesis, Imperial College London, 2002 (mixture formulation,
+//! p_rgh); S. M. Damián, *An extended mixture model for the simultaneous treatment of short and
+//! long scale interfaces*, PhD thesis, Univ. Nacional del Litoral, 2013 (balanced-force
+//! gravity flux); S. K. Choi, *Note on the use of momentum interpolation method for unsteady
+//! flows*, Numer. Heat Transfer A 36, 1999.
+//!
+//! Not yet included: the ∇·(μ (∇u)ᵀ) part of the viscous stress (zero for constant μ, small
+//! next to inertia in slamming; taken while a rotating zone turns, see
+//! [`TwoPhase::transpose_stress`]) and the damping of turbulence at the interface. Surface
+//! tension ([`super::surface_tension`]) is included. An eddy-viscosity RANS model can be switched
+//! on with [`TwoPhase::enable_turbulence`]: a run built from a case (`vof::case::free_surface_run`)
+//! does for k-ω SST, the physics' default, and stays laminar for laminar physics, on an overset
+//! sea (its wall distance is not measured across the meshes) and on a mesh without a no-slip
+//! wall. The other models, DES, SST-SAS, the Reynolds stress models and the solver's missing LES
+//! among them, are refused with a free surface by the case checks.
+
+use super::alpha::{self, AlphaSettings, AlphaStats};
+use super::waves::{zone_cells, ForcingZone, ZoneCell};
+use crate::constraint::CellConstraint;
+use crate::field::{Bc, ScalarField};
+use crate::grad::{self, solve3};
+use crate::matrix::LduMatrix;
+use crate::ops::{self, Convection, TimeScheme};
+use crate::solve::{self, Controls};
+use crate::turbulence::{Inflow, Model, TurbBc, Turbulence, WallTreatment};
+use crate::{par, FvMesh, PatchKind, V3};
+use fluidcraft_mesh::geom::{dot, norm};
+use fluidcraft_waves::WaveField;
+use rayon::prelude::*;
+use std::sync::Arc;
+
+mod frame;
+mod remesh;
+
+/// Densities and dynamic viscosities of the two phases.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Phases {
+    pub rho_water: f64,
+    pub rho_air: f64,
+    pub mu_water: f64,
+    pub mu_air: f64,
+}
+
+impl Phases {
+    /// Fresh water and air at 20 °C.
+    pub fn water_air() -> Phases {
+        Phases {
+            rho_water: 998.2,
+            rho_air: 1.204,
+            mu_water: 1.002e-3,
+            mu_air: 1.813e-5,
+        }
+    }
+    /// Sea water (35 g/kg, 15 °C) and air, the default for marine cases.
+    pub fn sea_water_air() -> Phases {
+        Phases {
+            rho_water: 1025.9,
+            rho_air: 1.225,
+            mu_water: 1.22e-3,
+            mu_air: 1.79e-5,
+        }
+    }
+    pub fn rho(&self, a: f64) -> f64 {
+        let a = a.clamp(0.0, 1.0);
+        a * self.rho_water + (1.0 - a) * self.rho_air
+    }
+    pub fn mu(&self, a: f64) -> f64 {
+        let a = a.clamp(0.0, 1.0);
+        a * self.mu_water + (1.0 - a) * self.mu_air
+    }
+}
+
+/// Boundary condition of a patch for free-surface flow.
+#[derive(Clone)]
+pub enum FreeSurfaceBc {
+    /// No-slip wall moving with the given velocity.
+    Wall(V3),
+    /// Axis-aligned symmetry plane or frictionless wall: no flow through it, no shear.
+    Slip,
+    /// Given velocity and water fraction (e.g. 1 = water flows in).
+    Inlet { velocity: V3, alpha: f64 },
+    /// Given velocity, with water below the still water level `level` (height measured
+    /// against gravity) and air above: the inflow end of a towing tank. The water fraction of
+    /// each face is the share of it below the level, recomputed when the mesh moves.
+    InletLevel { velocity: V3, level: f64 },
+    /// Open to the atmosphere at the given total pressure: fluid may leave, air flows in.
+    Atmosphere(f64),
+    /// Open boundary to calm water outside: the pressure is hydrostatic about a still water
+    /// level (`level`, height measured against gravity), water flows in below the level and
+    /// air above, and whatever leaves takes the cell's water fraction. `pressure` is the air
+    /// pressure at the top of the domain, as for [`FreeSurfaceBc::Atmosphere`] on the top, so
+    /// the weight of the air column is the same inside and outside. The side of a basin, or
+    /// the far end of a channel.
+    HydrostaticOutlet { pressure: f64, level: f64 },
+    /// Waves come in: velocity and water fraction of each face from the wave at the current
+    /// time (water below the wave surface, air above; the air moves with the surface). Pair it
+    /// with a forcing zone towards the same wave, so waves reflected inside the domain are
+    /// absorbed instead of bouncing off the boundary.
+    Wave(Arc<WaveField>),
+    /// Front and back of a 2D mesh.
+    Empty,
+    /// Outer boundary of an overset component mesh: no flux through it and zero gradient for
+    /// everything; the cells next to it are interpolated from another mesh
+    /// ([`TwoPhase::set_constraint`]).
+    Overset,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Settings {
+    pub phases: Phases,
+    pub gravity: V3,
+    /// Pressure correctors per time step (PISO).
+    pub correctors: usize,
+    pub non_orth_correctors: usize,
+    pub convection: Convection,
+    pub alpha: AlphaSettings,
+    /// Gravity term from a level-surface potential (default on). With the mixture density at
+    /// the face centre (off), −(g·x_f) Δρ is not a discrete gradient where a level surface cuts
+    /// cells at an angle (a tilted or rotated mesh), and still water drives air currents of
+    /// order 1 m/s. On: the face term is the difference of a cell potential, the hydrostatic
+    /// p_rgh that a level surface through the cut cell(s) at the face gives each cell (from its
+    /// own α and centre height), so a flat surface is in exact discrete balance on any cells,
+    /// while the term stays as smooth in α as the mixture one (waves keep their period).
+    pub level_gravity: bool,
+    /// Time discretisation of the momentum equations. BDF2 (default) is second order and
+    /// keeps waves: backward Euler takes about 2π²/N of a wave's height per period at N steps
+    /// per period. Its three time levels allow a changing step (variable-step coefficients);
+    /// the first step and the first after a restart or a new initial state use Euler.
+    pub time_scheme: TimeScheme,
+    /// Solve the momentum equations for the velocities before the pressure correctors (with
+    /// the balanced face forces of the last pressure as their source), instead of starting the
+    /// correctors from the old velocities. Off: the classic PISO, fine at cell Courant numbers
+    /// below about 1. On: the correctors start from velocities that already carry this step's
+    /// implicit convection and viscosity, which keeps thin cells (prism layers) stable at
+    /// higher cell Courant numbers.
+    pub momentum_predictor: bool,
+    /// Outer iterations per time step: the momentum equations and the pressure correctors are
+    /// repeated with the new velocities and fluxes (the α step is done once). 1 is plain PISO.
+    pub outer_iterations: usize,
+    /// Under-relaxation of the momentum predictor (implicit, 0 < λ ≤ 1) on every outer
+    /// iteration but the last. 1: none.
+    pub relax_u: f64,
+    /// Limiting of the velocity gradient that linear-upwind convection extrapolates with.
+    /// Unlimited, the extrapolation overshoots in thin cells (prism layers under a free
+    /// surface) and grows a cell's velocity step by step until the run diverges.
+    pub gradient_limiter: GradientLimiter,
+    /// Alpha sub-steps per flow step. 1 (default): the α step splits itself by the Courant
+    /// number of its cells ([`alpha::advance`]). N > 1: exactly N bounded, conservative α
+    /// sub-steps of Δt/N with the same volume flux, so the flow step is set by the flow Courant
+    /// number and the interface Courant number per sub-step is its value over N. The mass flux
+    /// of the momentum equation is the mean over the sub-steps. Only the plain two-phase α step
+    /// takes it; several fluids, evaporation (Lee) and cavitation keep their own sub-cycling.
+    /// [`super::run::FreeSurfaceRun`] sets it every step when the time-step control allows
+    /// several (`max_alpha_substeps`).
+    pub alpha_substeps: usize,
+    /// Normalised residual the p_rgh solves stop at (default 1e-12). The pressure equation of
+    /// the last corrector is solved to this; the correctors before it stop once the residual has
+    /// dropped by 0.01.
+    pub pressure_tolerance: f64,
+    /// Drop of the residual (from its value at the start of the solve) that also ends the last
+    /// corrector's p_rgh solve (default 0: off, only `pressure_tolerance` ends it). Engineering
+    /// practice is 1e-3–1e-4 per solve, with an absolute tolerance near 1e-7 (OpenFOAM user
+    /// guide, fvSolution: tolerance 1e-7, pFinal relTol 0; Fluent AMG termination criterion 0.1).
+    pub pressure_final_rel_tol: f64,
+}
+
+/// Which cells' convection gradients are limited (Barth–Jespersen: the face values a cell
+/// extrapolates stay between its own and its neighbours' values).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum GradientLimiter {
+    /// Limit on a mesh with rough cells ([`crate::FvMesh::poor`]), as the single-phase solvers
+    /// do; a good mesh keeps the full second-order gradient.
+    #[default]
+    Auto,
+    /// Always limit.
+    Always,
+    /// Never limit (the raw least-squares gradient).
+    Off,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            phases: Phases::water_air(),
+            gravity: [0.0, -9.81, 0.0],
+            correctors: 3,
+            non_orth_correctors: 0,
+            convection: Convection::LinearUpwind,
+            alpha: AlphaSettings::default(),
+            level_gravity: true,
+            time_scheme: TimeScheme::Bdf2,
+            momentum_predictor: false,
+            outer_iterations: 1,
+            relax_u: 1.0,
+            gradient_limiter: GradientLimiter::Auto,
+            alpha_substeps: 1,
+            pressure_tolerance: 1e-12,
+            pressure_final_rel_tol: 0.0,
+        }
+    }
+}
+
+/// What happened in one time step.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StepReport {
+    pub time: f64,
+    pub dt: f64,
+    /// Largest cell Courant number of the flow.
+    pub courant: f64,
+    /// Largest Courant number at the free surface.
+    pub interface_courant: f64,
+    pub alpha: AlphaStats,
+    /// Initial residual of the first pressure solve.
+    pub pressure_residual: f64,
+    /// Σ |∇·φ| V relative to Σ |φ| / 2 after the last corrector.
+    pub continuity: f64,
+    pub max_speed: f64,
+    /// Water volume error since the start (see [`TwoPhase::mass_error`]).
+    pub mass_error: f64,
+    /// Water volume added (+) or removed (−) this step by clipping interpolated α to [0, 1]
+    /// in overset fringe cells; zero without overset.
+    pub overset_volume_correction: f64,
+    /// Linear iterations of the pressure (p_rgh) solves of this step, summed over the correctors
+    /// and non-orthogonal corrections.
+    pub pressure_iterations: usize,
+    /// Whether any of those solves ran out of iterations before reaching its tolerance.
+    pub pressure_hit_max_iter: bool,
+}
+
+pub struct TwoPhase {
+    pub m: FvMesh,
+    pub u: [ScalarField; 3],
+    pub p_rgh: ScalarField,
+    pub alpha: ScalarField,
+    /// Volume flux through every face, positive out of the owner.
+    pub flux: Vec<f64>,
+    pub rho: Vec<f64>,
+    pub settings: Settings,
+    pub time: f64,
+    /// Velocity components solved (z is skipped on 2D meshes).
+    pub dims: usize,
+    /// g·x at cell and face centres.
+    gh: Vec<f64>,
+    ghf: Vec<f64>,
+    /// Pressure-controlled patches: (patch, total pressure, still water level; None = all air).
+    pub(crate) atmosphere: Vec<(usize, f64, Option<f64>)>,
+    pressure_fixed: bool,
+    /// Momentum damping rate σ (1/s) per cell from the damping zones.
+    damping: Vec<f64>,
+    /// Velocity the damping zones relax the flow to (zero by default: still water).
+    damping_target: V3,
+    /// Uniform acceleration added to the fluid (m/s²), for a frame that accelerates.
+    frame_acceleration: V3,
+    /// Height of the highest mesh point (reference height of the outlet air pressure).
+    top: f64,
+    /// Volume swept by each face per unit time when the mesh moves (zero for a fixed mesh);
+    /// α and momentum are carried by the flux relative to the faces, `flux − mesh_flux`.
+    pub mesh_flux: Vec<f64>,
+    /// Points of the mesh as built ([`TwoPhase::apply`] moves the mesh relative to them).
+    reference: Vec<V3>,
+    /// Wall patches (their velocity follows the mesh when it moves) and slip patches with
+    /// their normal axis.
+    walls: Vec<usize>,
+    slips: Vec<(usize, usize)>,
+    /// The damping zones, for preflight and reports.
+    pub damping_zones: Vec<DampingZone>,
+    /// Water volume at the start and the net volume that has left through the boundary since,
+    /// for the mass-error monitor.
+    volume0: f64,
+    outflow: f64,
+    /// Cells set from outside (overset fringe and hole cells), if any.
+    pub constraint: Option<std::sync::Arc<dyn CellConstraint>>,
+    /// Water volume booked by clipping interpolated α since the start (overset only).
+    pub overset_volume_correction: f64,
+    /// Linear iterations of all pressure (p_rgh) solves since the start of this run (not
+    /// restored from a restart file), and how many of those solves ran out of iterations before
+    /// reaching their tolerance. Take the difference across a step for that step's cost.
+    pub pressure_iterations_total: u64,
+    pub pressure_max_iter_hits: u64,
+    overset_patches: Vec<usize>,
+    /// Inlets with a still water level ([`FreeSurfaceBc::InletLevel`]).
+    inlet_levels: Vec<(usize, f64)>,
+    /// Wave inlets ([`FreeSurfaceBc::Wave`]).
+    wave_inlets: Vec<(usize, Arc<WaveField>)>,
+    /// Time the boundary values and forcing targets are evaluated at (the end of the step
+    /// being solved).
+    wave_time: f64,
+    /// Forcing zones (wave making and absorbing) and their cells.
+    pub forcing_zones: Vec<ForcingZone>,
+    zone_cells: Vec<Vec<ZoneCell>>,
+    /// Water volume the forcing zones put in (+) or took out (−) since the start.
+    pub zone_volume: f64,
+    /// The RANS model, once switched on with [`TwoPhase::enable_turbulence`]; `None` is
+    /// laminar.
+    pub turbulence: Option<Turbulence>,
+    /// Turbulence boundary condition of each patch (inlets carry a placeholder until
+    /// [`TwoPhase::enable_turbulence`] sets their inflow).
+    turb_kinds: Vec<TurbBc>,
+    /// The time level before the current one, for BDF2 (`None` on the first step).
+    previous: Option<PreviousLevel>,
+    /// Cell volumes before the last [`TwoPhase::move_mesh`], for the time step that follows:
+    /// on a deforming mesh the cells change volume, and α and momentum must carry their old
+    /// amounts (α V and ρ u V) into the new volume (geometric conservation).
+    volume_before_move: Option<Vec<f64>>,
+    /// Cavitation ([`super::cavitation`]): the phases are a liquid and its vapour, and liquid
+    /// turns into vapour where the pressure falls below the vapour pressure. `None`: two
+    /// immiscible fluids, nothing turns into the other.
+    pub cavitation: Option<super::cavitation::Cavitation>,
+    /// What flows in through a pressure boundary without a still water level
+    /// ([`FreeSurfaceBc::Atmosphere`]): air (false, the default) or liquid at rest under its own
+    /// weight from the height of the origin (true: the outlet of a cavitation tunnel).
+    pub liquid_outside: bool,
+    /// Three or more immiscible fluids ([`super::multi`]): their fractions move together, and α
+    /// is the share of the density range ρ_air … ρ_water that their mixture has. `None`: α is
+    /// the water fraction of two fluids.
+    pub multiphase: Option<super::multi::Multiphase>,
+    /// Physics zones: porous media, nets, propeller disks and fans ([`super::zones`]). `None`:
+    /// no zones.
+    pub zones: Option<super::zones::VofZones>,
+    /// Surface tension and the contact angle at walls ([`super::surface_tension`]). `None`: no
+    /// surface tension.
+    pub surface_tension: Option<super::surface_tension::SurfaceTension>,
+    /// Heat: the energy equation of the two fluids, with evaporation and condensation at the
+    /// free surface ([`super::heat`], [`super::lee`]). `None`: isothermal.
+    pub heat: Option<super::heat::VofHeat>,
+    /// Rotating zones: frozen-rotor frames (their flux, Coriolis and centrifugal force) and a
+    /// zone that turns as a sliding mesh, with the rotors' walls ([`super::rotation`]). `None`:
+    /// nothing turns.
+    pub rotation: Option<super::rotation::VofRotation>,
+}
+
+/// Velocity and face fluxes of an earlier time level and the step that led from it.
+#[derive(Clone, Debug)]
+pub struct PreviousLevel {
+    pub u: [Vec<f64>; 3],
+    pub flux: Vec<f64>,
+    pub dt: f64,
+    /// The cells an overset constraint held at that level (`None`: no constraint). When other
+    /// cells are held now, `flux` is brought to them before the α step extrapolates from it.
+    pub held: Option<Vec<bool>>,
+}
+
+impl TwoPhase {
+    /// Set up a case. Every non-empty patch needs a condition in `bcs`. α starts at 0 (all air);
+    /// fill it with [`super::init::fill`] or [`TwoPhase::set_water`].
+    pub fn new(
+        m: FvMesh,
+        bcs: &[(&str, FreeSurfaceBc)],
+        settings: Settings,
+    ) -> Result<TwoPhase, String> {
+        let mut u =
+            [0, 1, 2].map(|i| ScalarField::uniform(&m, ["Ux", "Uy", "Uz"][i], 0.0, Bc::Fixed));
+        let mut p_rgh = ScalarField::uniform(&m, "p_rgh", 0.0, Bc::ZeroGradient);
+        let mut alpha = ScalarField::uniform(&m, "alpha.water", 0.0, Bc::ZeroGradient);
+        let ni = m.n_internal();
+        let sf = m.mesh.face_areas();
+        let mut atmosphere = Vec::new();
+        let mut pressure_fixed = false;
+        let mut walls = Vec::new();
+        let mut slips = Vec::new();
+        let mut overset_patches = Vec::new();
+        let mut inlet_levels = Vec::new();
+        let mut wave_inlets = Vec::new();
+        let mut turb_kinds = vec![TurbBc::ZeroGradient; m.mesh.patches().len()];
+        for (k, patch) in m.mesh.patches().iter().enumerate() {
+            if patch.kind == PatchKind::Empty {
+                turb_kinds[k] = TurbBc::Empty;
+                continue;
+            }
+            let bc = bcs
+                .iter()
+                .find(|(n, _)| *n == patch.name)
+                .map(|(_, b)| b.clone())
+                .ok_or_else(|| format!("no boundary condition for patch {}", patch.name))?;
+            let set_u = |u: &mut [ScalarField; 3], v: V3| {
+                for f in patch.faces() {
+                    for i in 0..3 {
+                        u[i].boundary[f - ni] = v[i];
+                    }
+                }
+            };
+            match bc {
+                FreeSurfaceBc::Wall(v) => {
+                    set_u(&mut u, v);
+                    walls.push(k);
+                    turb_kinds[k] = TurbBc::Wall;
+                }
+                FreeSurfaceBc::Slip => {
+                    let f0 = patch
+                        .faces()
+                        .next()
+                        .ok_or_else(|| format!("patch {} has no faces", patch.name))?;
+                    let n = sf[f0];
+                    let axis = (0..3)
+                        .max_by(|&a, &b| n[a].abs().total_cmp(&n[b].abs()))
+                        .unwrap();
+                    for f in patch.faces() {
+                        let s = sf[f];
+                        if (s[axis].abs() / norm(s) - 1.0).abs() > 1e-6 {
+                            return Err(format!(
+                                "patch {}: slip is only supported on planes normal to x, y or z",
+                                patch.name
+                            ));
+                        }
+                    }
+                    for (i, c) in u.iter_mut().enumerate() {
+                        c.bcs[k] = if i == axis {
+                            Bc::Fixed
+                        } else {
+                            Bc::ZeroGradient
+                        };
+                    }
+                    slips.push((k, axis));
+                    set_u(&mut u, [0.0; 3]);
+                }
+                FreeSurfaceBc::Inlet { velocity, alpha: a } => {
+                    set_u(&mut u, velocity);
+                    alpha.bcs[k] = Bc::Fixed;
+                    for f in patch.faces() {
+                        alpha.boundary[f - ni] = a;
+                    }
+                    turb_kinds[k] = TurbBc::Inlet(Inflow { k: 0.0, omega: 1.0 });
+                }
+                FreeSurfaceBc::InletLevel { velocity, level } => {
+                    set_u(&mut u, velocity);
+                    alpha.bcs[k] = Bc::Fixed;
+                    inlet_levels.push((k, level));
+                    turb_kinds[k] = TurbBc::Inlet(Inflow { k: 0.0, omega: 1.0 });
+                }
+                FreeSurfaceBc::Wave(w) => {
+                    alpha.bcs[k] = Bc::Fixed;
+                    wave_inlets.push((k, w));
+                    turb_kinds[k] = TurbBc::Inlet(Inflow { k: 0.0, omega: 1.0 });
+                }
+                FreeSurfaceBc::Atmosphere(_) | FreeSurfaceBc::HydrostaticOutlet { .. } => {
+                    for c in u.iter_mut() {
+                        c.bcs[k] = Bc::ZeroGradient;
+                    }
+                    p_rgh.bcs[k] = Bc::Fixed;
+                    alpha.bcs[k] = Bc::Fixed;
+                    atmosphere.push(match bc {
+                        FreeSurfaceBc::HydrostaticOutlet { pressure, level } => {
+                            (k, pressure, Some(level))
+                        }
+                        FreeSurfaceBc::Atmosphere(p0) => (k, p0, None),
+                        _ => unreachable!(),
+                    });
+                    pressure_fixed = true;
+                }
+                FreeSurfaceBc::Overset => {
+                    for c in u.iter_mut() {
+                        c.bcs[k] = Bc::ZeroGradient;
+                    }
+                    overset_patches.push(k);
+                }
+                FreeSurfaceBc::Empty => {
+                    return Err(format!("patch {} is not of kind empty", patch.name))
+                }
+            }
+        }
+        let dims = if m.mesh.patches().iter().any(|p| p.kind == PatchKind::Empty) {
+            2
+        } else {
+            3
+        };
+        let g = settings.gravity;
+        let gh = m.mesh.cell_centres().iter().map(|x| dot(g, *x)).collect();
+        let ghf = m.mesh.face_centres().iter().map(|x| dot(g, *x)).collect();
+        let n = m.n_cells();
+        let nf_all = m.mesh.n_faces();
+        let points0 = m.mesh.points().to_vec();
+        let up = height_axis(g);
+        let top = m
+            .mesh
+            .points()
+            .iter()
+            .map(|&x| dot(x, up))
+            .fold(f64::NEG_INFINITY, f64::max);
+        let mut s = TwoPhase {
+            flux: vec![0.0; m.mesh.n_faces()],
+            rho: vec![settings.phases.rho_air; n],
+            m,
+            u,
+            p_rgh,
+            alpha,
+            settings,
+            time: 0.0,
+            dims,
+            gh,
+            ghf,
+            atmosphere,
+            pressure_fixed,
+            damping: vec![0.0; n],
+            damping_target: [0.0; 3],
+            frame_acceleration: [0.0; 3],
+            top,
+            mesh_flux: vec![0.0; nf_all],
+            reference: points0,
+            walls,
+            slips,
+            damping_zones: Vec::new(),
+            volume0: 0.0,
+            outflow: 0.0,
+            constraint: None,
+            overset_volume_correction: 0.0,
+            pressure_iterations_total: 0,
+            pressure_max_iter_hits: 0,
+            overset_patches,
+            inlet_levels,
+            wave_inlets,
+            wave_time: 0.0,
+            forcing_zones: Vec::new(),
+            zone_cells: Vec::new(),
+            zone_volume: 0.0,
+            turbulence: None,
+            turb_kinds,
+            previous: None,
+            volume_before_move: None,
+            cavitation: None,
+            liquid_outside: false,
+            multiphase: None,
+            zones: None,
+            surface_tension: None,
+            heat: None,
+            rotation: None,
+        };
+        s.update_properties();
+        s.update_boundaries();
+        s.flux = s.face_flux(&[
+            s.u[0].cells.clone(),
+            s.u[1].cells.clone(),
+            s.u[2].cells.clone(),
+        ]);
+        Ok(s)
+    }
+
+    /// Fill the water from an indicator function and set the hydrostatic pressure.
+    pub fn set_water(&mut self, inside: impl Fn(V3) -> bool) {
+        super::init::fill(&self.m, &mut self.alpha, 3, inside);
+        if let Some(c) = &self.constraint {
+            let c = c.clone();
+            self.interpolate_alpha(&*c);
+        }
+        self.update_properties();
+        self.init_hydrostatic();
+        self.reset_mass_monitor();
+    }
+
+    /// Calm water up to `level` (height measured against gravity, see [`TwoPhase::height`]),
+    /// air above, at rest, with the hydrostatic pressure. The water fraction of the cells the
+    /// level cuts is exact, so a hydrostatic outlet at the same level starts in balance.
+    pub fn set_calm_water(&mut self, level: f64) {
+        let up = height_axis(self.settings.gravity);
+        super::init::fill_below_plane(&self.m, &mut self.alpha, up, level);
+        self.update_properties();
+        self.init_hydrostatic();
+        self.reset_mass_monitor();
+    }
+
+    /// Start from the fractions of [`TwoPhase::multiphase`] as they were placed
+    /// ([`super::multi::Multiphase::place`]): α and the densities from them, at rest under the
+    /// hydrostatic pressure of the layers, with the volume monitors from here.
+    pub fn start_multiphase(&mut self) {
+        let Some(mp) = self.multiphase.as_mut() else {
+            return;
+        };
+        self.alpha.cells = mp.alpha();
+        mp.reset_monitor(&self.m);
+        self.alpha.update_boundary(&self.m, None);
+        self.update_properties();
+        self.init_hydrostatic();
+        self.reset_mass_monitor();
+    }
+
+    /// Height of a point against gravity, −g·x/|g| (the y or z coordinate for the usual
+    /// gravity directions). With gravity off the z coordinate.
+    pub fn height(&self, x: V3) -> f64 {
+        dot(x, height_axis(self.settings.gravity))
+    }
+
+    /// Add a zone where waves and currents are damped out before they reach the boundary
+    /// (a numerical beach): the momentum equation gets a sink −ρ σ u, with σ rising from 0 at
+    /// the start of the zone to `strength` at its end as the square of the distance.
+    ///
+    /// The sink pulls the flow to rest unless [`TwoPhase::set_damping_target`] names another
+    /// velocity; in a towing tank, where the water streams past the body, set it to the
+    /// inflow, or the zones brake the stream and the water piles up in front of them.
+    pub fn add_damping_zone(&mut self, z: DampingZone) {
+        let cc = self.m.mesh.cell_centres();
+        for (c, x) in cc.iter().enumerate() {
+            self.damping[c] += z.rate(*x);
+        }
+        self.damping_zones.push(z);
+    }
+
+    /// Add a forcing zone (wave making or absorbing; see [`super::waves`]).
+    pub fn add_forcing_zone(&mut self, z: ForcingZone) {
+        let up = height_axis(self.settings.gravity);
+        self.zone_cells.push(zone_cells(&self.m, &z, up));
+        self.forcing_zones.push(z);
+    }
+
+    /// Start from a wave: water below its surface and its velocity at the current time
+    /// (calm water at rest if the wave's ramp has not started), with the hydrostatic pressure
+    /// of that water. Starting from the full wave saves the time it takes to fill a tank.
+    pub fn set_wave(&mut self, wave: &WaveField) {
+        let up = height_axis(self.settings.gravity);
+        let t = self.time;
+        let cc = self.m.mesh.cell_centres().to_vec();
+        for c in 0..self.m.n_cells() {
+            let (lo, hi) = super::waves::cell_span(&self.m, c, up);
+            self.alpha.cells[c] = wave.fraction(cc[c], lo, hi, t);
+        }
+        self.update_properties();
+        self.init_hydrostatic();
+        self.set_velocity(|x| wave.velocity(x, t));
+        self.reset_mass_monitor();
+    }
+
+    /// Velocity that the damping zones relax the flow to: the sink becomes −ρ σ (u − target).
+    /// Zero (the default) damps waves and currents out; the inflow velocity of a towing tank
+    /// damps only the waves and lets the stream through.
+    pub fn set_damping_target(&mut self, target: V3) {
+        self.damping_target = target;
+    }
+
+    /// Uniform acceleration that the frame adds to every fluid parcel (m/s²): the fictitious
+    /// force −a_frame of a frame that accelerates at a_frame. In a towing tank whose inflow is
+    /// ramped up, set it to the rate of change of the inflow velocity: the whole tank then
+    /// speeds up together, as it does around a towed model, instead of the inflow raising a long
+    /// wave at the inlet that sloshes through the tank for many seconds.
+    pub fn set_frame_acceleration(&mut self, a: V3) {
+        self.frame_acceleration = a;
+    }
+
+    /// Set the cell velocities from a function of position and recompute the face fluxes
+    /// (an initial condition; the first pressure solve makes it divergence free).
+    pub fn set_velocity(&mut self, f: impl Fn(V3) -> V3) {
+        let cc = self.m.mesh.cell_centres().to_vec();
+        for (c, x) in cc.into_iter().enumerate() {
+            let v = f(x);
+            for i in 0..3 {
+                self.u[i].cells[c] = v[i];
+            }
+        }
+        self.update_boundaries();
+        self.flux = self.face_flux(&[
+            self.u[0].cells.clone(),
+            self.u[1].cells.clone(),
+            self.u[2].cells.clone(),
+        ]);
+        self.project_velocity();
+        self.previous = None;
+    }
+
+    /// Make the current velocity divergence free with a density-weighted potential-flow
+    /// correction u ← u − ∇φ/ρ, ∇·(∇φ/ρ) = ∇·u (φ = 0 where the pressure is fixed). Used for initial
+    /// conditions, so the first time step does not start with a pressure impulse (which on a
+    /// non-orthogonal mesh next to light air would throw the air about).
+    pub fn project_velocity(&mut self) {
+        let m = &self.m;
+        let nf = m.mesh.n_faces();
+        let mut phi = self.p_rgh.clone();
+        phi.cells.iter_mut().for_each(|x| *x = 0.0);
+        phi.boundary.iter_mut().for_each(|x| *x = 0.0);
+        // Weight 1/ρ: the light air is diverted around obstacles, the water hardly at all, as
+        // an impulsive start of the real fluids would do.
+        let inv_rho: Vec<f64> = self.rho.iter().map(|r| 1.0 / r).collect();
+        let mut ones = ops::interpolate(m, &inv_rho);
+        for f in m.n_internal()..nf {
+            ones[f] = inv_rho[m.mesh.owner()[f]];
+        }
+        let div = ops::divergence(m, &self.flux);
+        let ctl = Controls {
+            tolerance: 1e-13,
+            rel_tol: 0.0,
+            max_iter: 5000,
+        };
+        let mut fl = vec![0.0; nf];
+        for _ in 0..=self.settings.non_orth_correctors.max(2) {
+            let g = grad::least_squares(m, &phi);
+            let mut a = ops::laplacian(m, &ones, &phi, Some(&g));
+            for (s, d) in a.source.iter_mut().zip(&div) {
+                *s -= d;
+            }
+            if !self.pressure_fixed {
+                a.source[0] += a.diag[0] * phi.cells[0];
+                a.diag[0] *= 2.0;
+            }
+            solve::pcg(&a, m, &mut phi.cells, &ctl);
+            phi.update_boundary(m, None);
+            fl = ops::laplacian_flux(m, &ones, &phi, Some(&g));
+        }
+        for f in 0..nf {
+            self.flux[f] -= fl[f];
+        }
+        let corr = self.reconstruct(&fl);
+        for i in 0..self.dims {
+            for c in 0..m.n_cells() {
+                self.u[i].cells[c] -= corr[c][i];
+            }
+        }
+        for c in self.u.iter_mut() {
+            c.update_boundary(&self.m, None);
+        }
+    }
+
+    /// Hold some cells at values set from outside (overset fringe and hole cells): they are
+    /// interpolated after the α transport and after every pressure corrector, α there is clipped
+    /// to [0, 1] (booked in [`TwoPhase::overset_volume_correction`]), and the water volume counts
+    /// each point once. Restarts the mass monitor. Set it before [`TwoPhase::set_water`], whose
+    /// hydrostatic start then iterates the hand-over between the meshes.
+    pub fn set_constraint(&mut self, c: std::sync::Arc<dyn CellConstraint>) {
+        self.constraint = Some(c);
+        self.refresh_constrained();
+        self.update_properties();
+        self.update_boundaries();
+        self.reset_mass_monitor();
+    }
+
+    /// Swap in the constraint of a moved overset body (inside a run): like
+    /// [`TwoPhase::set_constraint`], but the mass monitor and the pressure keep running.
+    pub fn replace_constraint(&mut self, c: std::sync::Arc<dyn CellConstraint>) {
+        self.constraint = Some(c);
+        self.overset_volume_correction += self.refresh_constrained();
+        self.update_properties();
+        self.update_boundaries();
+    }
+
+    /// Give `cells` (just uncovered by a moving body: they were inside the solid) the mean of
+    /// their face neighbours among the `known` cells, layer by layer, for u, p_rgh and α.
+    pub fn fill_uncovered(&mut self, cells: &[usize], known: &[bool]) {
+        if cells.is_empty() {
+            return;
+        }
+        let mesh = &self.m.mesh;
+        let (own, nb) = (mesh.owner(), mesh.neighbour());
+        let ni = mesh.n_internal_faces();
+        let nbrs_of: Vec<Vec<usize>> = cells
+            .iter()
+            .map(|&c| {
+                mesh.cell_faces(c)
+                    .iter()
+                    .filter(|&&f| f < ni)
+                    .map(|&f| if own[f] == c { nb[f] } else { own[f] })
+                    .collect()
+            })
+            .collect();
+        let mut have = known.to_vec();
+        let mut todo: Vec<usize> = (0..cells.len()).collect();
+        for _ in 0..100 {
+            if todo.is_empty() {
+                break;
+            }
+            let (mut next, mut set) = (Vec::new(), Vec::new());
+            for &t in &todo {
+                let n: Vec<usize> = nbrs_of[t].iter().copied().filter(|&o| have[o]).collect();
+                if n.is_empty() {
+                    next.push(t);
+                } else {
+                    set.push((cells[t], n));
+                }
+            }
+            for (c, n) in &set {
+                let mean = |v: &[f64]| n.iter().map(|&o| v[o]).sum::<f64>() / n.len() as f64;
+                for i in 0..3 {
+                    self.u[i].cells[*c] = mean(&self.u[i].cells);
+                }
+                self.p_rgh.cells[*c] = mean(&self.p_rgh.cells);
+                self.alpha.cells[*c] = mean(&self.alpha.cells).clamp(0.0, 1.0);
+            }
+            for (c, _) in set {
+                have[c] = true;
+            }
+            todo = next;
+        }
+        self.update_properties();
+    }
+
+    /// Interpolate u, p_rgh and α into the constrained cells; returns the water volume the α
+    /// clipping added.
+    fn refresh_constrained(&mut self) -> f64 {
+        let Some(c) = self.constraint.clone() else {
+            return 0.0;
+        };
+        for i in 0..self.dims {
+            c.update(&mut self.u[i].cells);
+        }
+        self.interpolate_alpha(&*c);
+        self.interpolate_pressure(&*c);
+        let vol = self.m.mesh.cell_volumes();
+        let mut added = 0.0;
+        for (cell, fr) in c.frozen().iter().enumerate() {
+            if *fr {
+                let a = &mut self.alpha.cells[cell];
+                let clipped = a.clamp(0.0, 1.0);
+                added += (clipped - *a) * vol[cell];
+                *a = clipped;
+            }
+        }
+        added
+    }
+
+    /// Overset mass correction: put back the water volume the hand-over lost or made (the
+    /// interpolated α where the surface crosses an overlap is not conservative, and the volume
+    /// each point counts with moves with the overlap), so that V = V₀ − outflow. The difference
+    /// goes to the solved surface cells in proportion to α(1 − α) (none to pure water or air, so
+    /// the surface keeps its shape and nothing appears away from it), clipped to [0, 1].
+    /// Returns the volume put in (+) or taken out (−); zero without overset or before the
+    /// mass monitor started.
+    fn conserve_water(&mut self) -> f64 {
+        let Some(c) = self.constraint.clone() else {
+            return 0.0;
+        };
+        if self.volume0.is_nan() || self.volume0 <= 0.0 {
+            return 0.0;
+        }
+        let vol = self.m.mesh.cell_volumes();
+        let frozen = c.frozen();
+        let cover = c.coverage();
+        let w = |k: usize| vol[k] * cover.map_or(1.0, |cv| cv[k]);
+        const CUT: f64 = 1e-3;
+        let mut put = 0.0;
+        for _ in 0..3 {
+            let missing = self.volume0 - self.outflow - self.water_volume();
+            if missing.abs() < 1e-14 * self.volume0 {
+                break;
+            }
+            // surface cells only (round-off α next to a surface on a face must not get it all)
+            let share = |a: f64| {
+                if a > CUT && a < 1.0 - CUT {
+                    a * (1.0 - a)
+                } else {
+                    0.0
+                }
+            };
+            let sum: f64 = (0..vol.len())
+                .filter(|&k| !frozen[k])
+                .map(|k| share(self.alpha.cells[k]) * w(k))
+                .sum();
+            if sum.is_nan() || sum <= 0.0 {
+                break;
+            }
+            // at most a tenth of a cell's α per pass, the rest the next step
+            let scale = (0.1 * sum / (0.25 * missing.abs())).min(1.0);
+            for k in (0..vol.len()).filter(|&k| !frozen[k]) {
+                let a = &mut self.alpha.cells[k];
+                let s = share(*a);
+                if s > 0.0 {
+                    let new = (*a + scale * missing * s / sum).clamp(0.0, 1.0);
+                    put += (new - *a) * w(k);
+                    *a = new;
+                }
+            }
+        }
+        put
+    }
+
+    /// Make the face fluxes divergence free again after the mesh moved under them (an overset
+    /// body mesh that starts, stops or accelerates: its wall fluxes jump to the new face speeds
+    /// while the fluid next to them still carries the old ones). The α transport needs a
+    /// divergence-free absolute flux to stay bounded (a jump of Δv over a cell of size h would
+    /// put α up to 1 + Δv Δt / h). Only the fluxes are corrected, φ = 0 in held cells and where
+    /// the pressure is fixed, weight 1/ρ (the air gives way); the pressure solve of the step then
+    /// sets the velocities. Does nothing when the fluxes are already divergence free.
+    ///
+    /// With held cells the projection also makes the hand-over conservative: each connected
+    /// group of held cells (the cut-out and interpolated cells under a body mesh, the outer
+    /// fringe of the body mesh) holds a fixed volume of fluid, so the net flux from the solved
+    /// cells into it, relative to the moving faces, must be zero. Interpolated pressures do not
+    /// give that by themselves; the water the difference carries into the hand-over would be
+    /// lost (the free surface sinks). One constant potential per group, on top of φ = 0, is
+    /// chosen so that every group's net flux vanishes.
+    pub fn correct_flux(&mut self) {
+        let mut flux = std::mem::take(&mut self.flux);
+        self.project_flux(&mut flux);
+        self.flux = flux;
+    }
+
+    /// [`TwoPhase::correct_flux`] on the face fluxes `flux`, for the cells held now.
+    fn project_flux(&self, flux: &mut [f64]) {
+        let m = &self.m;
+        let nf = m.mesh.n_faces();
+        let frozen = self.constraint.as_ref().map(|c| c.frozen().to_vec());
+        let mut div = ops::divergence(m, flux);
+        if let Some(fr) = &frozen {
+            for (d, f) in div.iter_mut().zip(fr) {
+                if *f {
+                    *d = 0.0;
+                }
+            }
+        }
+        let total: f64 = flux.iter().map(|f| f.abs()).sum::<f64>() + 1e-300;
+        let groups = frozen
+            .as_ref()
+            .map(|fr| frozen_groups(m, fr))
+            .unwrap_or_default();
+        let imbalance = |flux: &[f64]| hand_over_flux(m, &groups, flux, &self.mesh_flux);
+        if div.iter().map(|d| d.abs()).sum::<f64>() < 1e-12 * total
+            && imbalance(flux).iter().all(|q| q.abs() < 1e-12 * total)
+        {
+            return;
+        }
+        let mut phi = self.p_rgh.clone();
+        phi.cells.iter_mut().for_each(|x| *x = 0.0);
+        phi.boundary.iter_mut().for_each(|x| *x = 0.0);
+        let inv_rho: Vec<f64> = self.rho.iter().map(|r| 1.0 / r).collect();
+        let mut ones = ops::interpolate(m, &inv_rho);
+        for f in m.n_internal()..nf {
+            ones[f] = inv_rho[m.mesh.owner()[f]];
+        }
+        let ctl = Controls {
+            tolerance: 1e-13,
+            rel_tol: 0.0,
+            max_iter: 5000,
+        };
+        let mut a = ops::laplacian(m, &ones, &phi, None);
+        for (s, d) in a.source.iter_mut().zip(&div) {
+            *s -= d;
+        }
+        match &frozen {
+            Some(fr) => a.freeze(m, fr, &phi.cells),
+            None if !self.pressure_fixed => {
+                a.diag[0] *= 2.0;
+            }
+            None => {}
+        }
+        solve::pcg(&a, m, &mut phi.cells, &ctl);
+        phi.update_boundary(m, None);
+        let fl = ops::laplacian_flux(m, &ones, &phi, None);
+        for f in 0..nf {
+            flux[f] -= fl[f];
+        }
+        if let (Some(fr), false) = (&frozen, groups.is_empty()) {
+            // Response of the group fluxes to a unit potential on each group (zero source),
+            // then the combination that cancels the imbalance.
+            let ng = groups.iter().copied().flatten().max().map_or(0, |g| g + 1);
+            let q0 = imbalance(flux);
+            let mut resp = Vec::with_capacity(ng);
+            for g in 0..ng {
+                let mut psi = phi.clone();
+                psi.cells
+                    .iter_mut()
+                    .zip(&groups)
+                    .for_each(|(x, k)| *x = if *k == Some(g) { 1.0 } else { 0.0 });
+                psi.boundary.iter_mut().for_each(|x| *x = 0.0);
+                let mut a = ops::laplacian(m, &ones, &psi, None);
+                a.source.iter_mut().for_each(|x| *x = 0.0);
+                a.freeze(m, fr, &psi.cells);
+                solve::pcg(&a, m, &mut psi.cells, &ctl);
+                psi.update_boundary(m, None);
+                resp.push(ops::laplacian_flux(m, &ones, &psi, None));
+            }
+            // q0_h − Σ_g c_g Q_h(resp_g) = 0 (no mesh flux in the responses)
+            let zero = vec![0.0; nf];
+            let r: Vec<Vec<f64>> = resp
+                .iter()
+                .map(|fl| hand_over_flux(m, &groups, fl, &zero))
+                .collect();
+            let mat: Vec<Vec<f64>> = (0..ng)
+                .map(|h| (0..ng).map(|g| r[g][h]).collect())
+                .collect();
+            let c = solve_small(mat, q0);
+            for (g, fl) in resp.iter().enumerate() {
+                for f in 0..nf {
+                    flux[f] -= c[g] * fl[f];
+                }
+            }
+        }
+        for &k in &self.overset_patches {
+            for f in m.mesh.patches()[k].faces() {
+                flux[f] = self.mesh_flux[f];
+            }
+        }
+    }
+
+    /// Each cell as a hydrostatic column: (lowest point height, highest point height, α), with
+    /// heights against gravity. Its surface level is lo + α (hi − lo).
+    fn columns(&self) -> Vec<(f64, f64, f64)> {
+        let g = self.settings.gravity;
+        let gm = norm(g).max(1e-300);
+        let pts = self.m.mesh.points();
+        par::map(self.m.n_cells(), |k| {
+            // min/max do not care about repeated points: no distinct-point list (and no Vec).
+            let (lo, hi) = self.m.mesh.cell_face_points(k).fold(
+                (f64::INFINITY, f64::NEG_INFINITY),
+                |(lo, hi), i| {
+                    let h = -dot(g, pts[i]) / gm;
+                    (lo.min(h), hi.max(h))
+                },
+            );
+            (lo, hi, self.alpha.cells[k].clamp(0.0, 1.0))
+        })
+    }
+
+    /// α in constrained cells from the surface level of the donor mesh: a quadratic (or even a
+    /// bounded) interpolation of α smears the surface over the stencil and puts mixture
+    /// density into air cells next to it, which the pressure cannot balance. Where the donors
+    /// are all one phase the receptor takes it; elsewhere the donors give the local surface
+    /// level l_s (cut donors their own level, pure donors bracket it) and the receptor is
+    /// filled up to it: α = (l_s − lo)/(hi − lo), the same column model the pressure uses.
+    fn interpolate_alpha(&mut self, c: &dyn CellConstraint) {
+        if self.settings.gravity == [0.0; 3] {
+            c.update_bounded(&mut self.alpha.cells);
+            return;
+        }
+        if self.level_gravity() {
+            // Plane-consistent: the receptor holds the water below the plane that holds the
+            // water of its donors and itself (exact on a level surface at any cell angle, as
+            // the level gravity term needs). One-phase stencils interpolate (bounded).
+            let up = height_axis(self.settings.gravity);
+            let mut out = Vec::new();
+            let visited = c.visit_stencils(&mut |r, donors| {
+                let mut group: Vec<usize> = donors.iter().map(|(d, _)| *d).collect();
+                group.push(r);
+                let a = match self.stencil_level(&group) {
+                    Some(l) => super::init::cell_fraction_below(&self.m, r, up, l),
+                    None => donors
+                        .iter()
+                        .map(|(d, w)| w * self.alpha.cells[*d])
+                        .sum::<f64>()
+                        .clamp(0.0, 1.0),
+                };
+                out.push((r, a));
+            });
+            if visited {
+                for (r, a) in out {
+                    self.alpha.cells[r] = a;
+                }
+                return;
+            }
+        }
+        let col = self.columns();
+        let mut out = Vec::new();
+        let visited = c.visit_stencils(&mut |r, donors| {
+            let a = match surface_level(&col, donors.iter().map(|(d, _)| *d)) {
+                None => {
+                    // One phase: its value (bounded interpolation of identical values).
+                    donors
+                        .iter()
+                        .map(|(d, w)| w * col[*d].2)
+                        .sum::<f64>()
+                        .clamp(0.0, 1.0)
+                }
+                Some(ls) => {
+                    let (lo, hi, _) = col[r];
+                    if hi > lo {
+                        ((ls - lo) / (hi - lo)).clamp(0.0, 1.0)
+                    } else {
+                        0.5
+                    }
+                }
+            };
+            out.push((r, a));
+        });
+        if !visited {
+            c.update_bounded(&mut self.alpha.cells);
+            return;
+        }
+        for (r, a) in out {
+            self.alpha.cells[r] = a;
+        }
+    }
+
+    /// Interpolate the pressure into constrained cells. p_rgh jumps at the surface and p has a
+    /// kink there, so neither is interpolated as it is. Each cell is read as a hydrostatic
+    /// column: with heights h against gravity, lo/hi its lowest and highest point and α its
+    /// water fraction, its surface level is l = lo + α (hi − lo) and
+    /// p_rgh = p(l) + ρ_w g l − g lo (ρ_w − ρ_a)(1 − α)
+    /// (p + ρ g h in a pure cell; in a cut cell the value that balances its mixture density
+    /// against its own neighbours: the column form of the hydrostatic outlet). For a receptor,
+    /// the surface level l_s near it comes from its donors and itself (cut cells give it, pure
+    /// cells bracket it), every donor gives the pressure at l_s through its own column, these
+    /// are interpolated, and the receptor's p_rgh follows from its own column.
+    fn interpolate_pressure(&mut self, c: &dyn CellConstraint) {
+        let ph = self.settings.phases;
+        let g = self.settings.gravity;
+        let gm = norm(g);
+        if gm == 0.0 {
+            c.update(&mut self.p_rgh.cells);
+            return;
+        }
+        if self.level_gravity() {
+            // Hydrostatic balance under the level gravity term is p_rgh − Φ(l) = const, Φ the
+            // level potential of each cell for the local plane l: interpolate that and add the
+            // receptor's own potential back. One-phase stencils interpolate p_rgh as it is.
+            self.update_properties();
+            let cc = self.m.mesh.cell_centres();
+            let up = height_axis(g);
+            let mut out = Vec::new();
+            let visited = c.visit_stencils(&mut |r, donors| {
+                let mut group: Vec<usize> = donors.iter().map(|(d, _)| *d).collect();
+                group.push(r);
+                let v = match self.stencil_level(&group) {
+                    Some(l) => {
+                        let phi = |k: usize| self.level_potential(k, dot(cc[k], up), l);
+                        donors
+                            .iter()
+                            .map(|(d, w)| w * (self.p_rgh.cells[*d] - phi(*d)))
+                            .sum::<f64>()
+                            + phi(r)
+                    }
+                    None => donors.iter().map(|(d, w)| w * self.p_rgh.cells[*d]).sum(),
+                };
+                out.push((r, v));
+            });
+            if visited {
+                for (r, v) in out {
+                    self.p_rgh.cells[r] = v;
+                }
+                return;
+            }
+        }
+        let (rw, ra) = (ph.rho_water, ph.rho_air);
+        let col = self.columns();
+        let level = |k: usize| col[k].0 + col[k].2 * (col[k].1 - col[k].0);
+        // Pressure of cell k's column at height y: from its own surface level, through water
+        // below it and air above it.
+        let p_rgh = &self.p_rgh.cells;
+        let p_at = |k: usize, y: f64| {
+            let (lo, _, a) = col[k];
+            let l = level(k);
+            let p_l = p_rgh[k] - rw * gm * l + gm * lo * (rw - ra) * (1.0 - a);
+            // A pure cell's own phase continues past its column; a cut cell has water below its
+            // level and air above.
+            let rho = if a >= 1.0 - 1e-6 {
+                rw
+            } else if a <= 1e-6 || y > l {
+                ra
+            } else {
+                rw
+            };
+            p_l - rho * gm * (y - l)
+        };
+        let mut out: Vec<(usize, f64)> = Vec::new();
+        let visited = c.visit_stencils(&mut |r, donors| {
+            let ls = surface_level(
+                &col,
+                donors.iter().map(|(d, _)| *d).chain(std::iter::once(r)),
+            )
+            .unwrap_or_else(|| level(r));
+            let p_s: f64 = donors.iter().map(|(d, w)| w * p_at(*d, ls)).sum();
+            // Receptor column: pressure at its own level from the surface pressure.
+            let (lo, _, a) = col[r];
+            let l = level(r);
+            let p_l = p_s - if l > ls { ra } else { rw } * gm * (l - ls);
+            out.push((r, p_l + rw * gm * l - gm * lo * (rw - ra) * (1.0 - a)));
+        });
+        if !visited {
+            c.update(&mut self.p_rgh.cells);
+            return;
+        }
+        for (r, v) in out {
+            self.p_rgh.cells[r] = v;
+        }
+    }
+
+    /// Start the mass-error monitor from the current water volume (call after changing α by hand).
+    pub fn reset_mass_monitor(&mut self) {
+        self.volume0 = self.water_volume();
+        self.outflow = 0.0;
+        self.zone_volume = 0.0;
+        self.previous = None;
+    }
+
+    /// Water volume error since the start, relative to the initial volume:
+    /// (V − V₀ + net outflow) / V₀. Zero to round-off with the bounded conservative α scheme;
+    /// the report shows it so a user can trust that no water was lost or created.
+    pub fn mass_error(&self) -> f64 {
+        if self.volume0 > 0.0 {
+            (self.water_volume() - self.volume0 + self.outflow) / self.volume0
+        } else {
+            0.0
+        }
+    }
+
+    /// The mass-error monitor's state: (water volume at the start, net volume out since).
+    pub fn mass_monitor(&self) -> (f64, f64) {
+        (self.volume0, self.outflow)
+    }
+
+    /// Restore the mass-error monitor (checkpoint load).
+    /// The time level before the current one that BDF2 uses (velocity components, face
+    /// fluxes, and the step from it to the current level); `None` before the second step.
+    pub fn previous_level(&self) -> Option<&PreviousLevel> {
+        self.previous.as_ref()
+    }
+
+    /// Set the earlier time level of BDF2 (checkpoint load); `None` starts with an Euler step.
+    pub fn set_previous_level(&mut self, level: Option<PreviousLevel>) {
+        self.previous = level;
+    }
+
+    pub fn set_mass_monitor(&mut self, volume0: f64, outflow: f64) {
+        self.volume0 = volume0;
+        self.outflow = outflow;
+    }
+
+    /// Recompute density and boundary values after the fields were replaced (checkpoint load).
+    pub fn refresh_after_load(&mut self) {
+        self.update_properties();
+        self.update_boundaries();
+    }
+
+    /// Flux relative to the (moving) faces: what carries α and momentum. In a frozen-rotor zone
+    /// it is also relative to the zone's frame ([`super::rotation`]).
+    pub fn relative_flux(&self) -> Vec<f64> {
+        let mut rel: Vec<f64> = self
+            .flux
+            .iter()
+            .zip(&self.mesh_flux)
+            .map(|(a, b)| a - b)
+            .collect();
+        if let Some(r) = &self.rotation {
+            r.relative(&mut rel);
+        }
+        rel
+    }
+
+    /// Move the mesh to `points` over the time step `dt` that follows (arbitrary
+    /// Lagrangian–Eulerian: the cells move, the fluid is carried by the flux relative to the
+    /// faces). The face mesh fluxes are the swept volumes over `dt`, so a rigid motion keeps
+    /// every cell volume and the geometric conservation law holds exactly. Walls move with the
+    /// mesh (their velocity is the face velocity), the normal velocity on slip patches too.
+    /// Cell values stay with their cells; the flux keeps its part that is not the cell
+    /// velocities' (the transient Rhie–Chow correction) and its velocity part is rebuilt on the
+    /// moved faces.
+    pub fn move_mesh(&mut self, points: Vec<V3>, dt: f64) {
+        let nf = self.m.mesh.n_faces();
+        let ni = self.m.n_internal();
+        let swept: Vec<f64> = {
+            let m = &self.m;
+            let old = m.mesh.points();
+            par::map(nf, |f| {
+                let face = m.mesh.face(f);
+                let o: Vec<fluidcraft_motion::Vec3> = face.iter().map(|&i| old[i].into()).collect();
+                let n: Vec<fluidcraft_motion::Vec3> =
+                    face.iter().map(|&i| points[i].into()).collect();
+                fluidcraft_motion::swept_volume(&o, &n)
+            })
+        };
+        let fc_old = self.m.mesh.face_centres().to_vec();
+        let uc = [
+            self.u[0].cells.clone(),
+            self.u[1].cells.clone(),
+            self.u[2].cells.clone(),
+        ];
+        let before = self.face_flux(&uc);
+        // Each cell keeps the pressure of the hydrostatic line through its own surface level
+        // (from its α in its old place): p changes by −g ∫ρ dh from the old to the new centre
+        // height, water below the level and air above. A pure cell keeps its p_rgh; a cut cell
+        // whose centre crosses its level changes it (p_rgh holds the mixture density, and an
+        // overset hand-over reads these values before the next pressure solve).
+        let col = self.columns();
+        let gh_old = std::mem::take(&mut self.gh);
+        self.volume_before_move = Some(self.m.mesh.cell_volumes().to_vec());
+        self.m.set_points(points);
+        self.refresh_gravity_heights();
+        let gm = norm(self.settings.gravity);
+        if gm > 0.0 {
+            let ph = self.settings.phases;
+            let line =
+                |h: f64, l: f64| -gm * (ph.rho_water * h.min(l) + ph.rho_air * (h - l).max(0.0));
+            for (c, &(lo, hi, a)) in col.iter().enumerate() {
+                let l = lo + a * (hi - lo);
+                let (h0, h1) = (-gh_old[c] / gm, -self.gh[c] / gm);
+                let p = self.p_rgh.cells[c] + self.rho[c] * gh_old[c] + line(h1, l) - line(h0, l);
+                self.p_rgh.cells[c] = p - self.rho[c] * self.gh[c];
+            }
+        }
+        self.mesh_flux = swept.iter().map(|v| v / dt).collect();
+        let fc = self.m.mesh.face_centres().to_vec();
+        let vel = |f: usize| [0, 1, 2].map(|i| (fc[f][i] - fc_old[f][i]) / dt);
+        for &k in &self.walls {
+            for f in self.m.mesh.patches()[k].faces() {
+                let v = vel(f);
+                for i in 0..3 {
+                    self.u[i].boundary[f - ni] = v[i];
+                }
+            }
+        }
+        for &(k, axis) in &self.slips {
+            for f in self.m.mesh.patches()[k].faces() {
+                self.u[axis].boundary[f - ni] = vel(f)[axis];
+            }
+        }
+        let after = self.face_flux(&uc);
+        for f in 0..nf {
+            self.flux[f] += after[f] - before[f];
+        }
+        // Wall faces: the fluid moves with them exactly.
+        for &k in &self.walls {
+            for f in self.m.mesh.patches()[k].faces() {
+                self.flux[f] = self.mesh_flux[f];
+            }
+        }
+        self.update_boundaries();
+    }
+
+    /// Apply a motion contract update (`fluidcraft_motion::WholeDomainMotion` gives a rigid
+    /// transform of the mesh as built) for the time step `dt` that follows.
+    pub fn apply(&mut self, update: &fluidcraft_case::MeshUpdate, dt: f64) {
+        use fluidcraft_case::MeshUpdate;
+        let points = match update {
+            MeshUpdate::None => return,
+            MeshUpdate::Rigid { transform, .. } => {
+                self.reference.iter().map(|p| transform.apply(*p)).collect()
+            }
+            MeshUpdate::Deform { displacement, .. } => self
+                .reference
+                .iter()
+                .zip(displacement)
+                .map(|(p, d)| [p[0] + d[0], p[1] + d[1], p[2] + d[2]])
+                .collect(),
+        };
+        self.move_mesh(points, dt);
+    }
+
+    /// Recompute g·x at the cell and face centres after the mesh has moved.
+    fn refresh_gravity_heights(&mut self) {
+        let g = self.settings.gravity;
+        self.gh = self
+            .m
+            .mesh
+            .cell_centres()
+            .iter()
+            .map(|x| dot(g, *x))
+            .collect();
+        self.ghf = self
+            .m
+            .mesh
+            .face_centres()
+            .iter()
+            .map(|x| dot(g, *x))
+            .collect();
+    }
+
+    /// Restore the state saved by [`TwoPhase::snapshot`] (to redo a time step in an outer
+    /// coupling iteration).
+    pub fn restore(&mut self, snap: &Snapshot) {
+        if self.m.mesh.points() != snap.points.as_slice() {
+            self.m.set_points(snap.points.clone());
+            self.refresh_gravity_heights();
+        }
+        self.alpha.cells.clone_from(&snap.alpha);
+        self.p_rgh.cells.clone_from(&snap.p_rgh);
+        for i in 0..3 {
+            self.u[i].cells.clone_from(&snap.u[i]);
+            self.u[i].boundary.clone_from(&snap.u_boundary[i]);
+        }
+        self.flux.clone_from(&snap.flux);
+        self.mesh_flux.clone_from(&snap.mesh_flux);
+        self.time = snap.time;
+        self.outflow = snap.outflow;
+        self.zone_volume = snap.zone_volume;
+        self.wave_time = snap.time;
+        self.previous.clone_from(&snap.previous);
+        if let (Some(t), Some(state)) = (self.turbulence.as_mut(), &snap.turbulence) {
+            t.restore_state(state);
+        }
+        if let (Some(c), Some(r)) = (self.cavitation.as_mut(), &snap.cavitation_rate) {
+            c.rate.clone_from(r);
+        }
+        if let (Some(h), Some(state)) = (self.heat.as_mut(), &snap.heat) {
+            h.set_state(state);
+        }
+        self.update_properties();
+        self.update_boundaries();
+    }
+
+    /// The state needed to redo a time step.
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            points: self.m.mesh.points().to_vec(),
+            alpha: self.alpha.cells.clone(),
+            p_rgh: self.p_rgh.cells.clone(),
+            u: [0, 1, 2].map(|i| self.u[i].cells.clone()),
+            u_boundary: [0, 1, 2].map(|i| self.u[i].boundary.clone()),
+            flux: self.flux.clone(),
+            mesh_flux: self.mesh_flux.clone(),
+            time: self.time,
+            outflow: self.outflow,
+            zone_volume: self.zone_volume,
+            previous: self.previous.clone(),
+            turbulence: self.turbulence.as_ref().map(|t| t.save_state()),
+            cavitation_rate: self.cavitation.as_ref().map(|c| c.rate.clone()),
+            heat: self.heat.as_ref().map(|h| h.state()),
+        }
+    }
+
+    /// Put the mesh at `points` with the given face mesh fluxes (restart of a moving-mesh
+    /// run); wall and slip velocities are rebuilt from the mesh fluxes' face velocities on the
+    /// next [`TwoPhase::move_mesh`].
+    pub fn set_mesh_state(&mut self, points: Vec<V3>, mesh_flux: Vec<f64>) {
+        self.m.set_points(points);
+        self.refresh_gravity_heights();
+        self.mesh_flux = mesh_flux;
+    }
+
+    /// Points of the mesh as built.
+    pub fn reference_points(&self) -> &[V3] {
+        &self.reference
+    }
+
+    /// The wall patches (by index): their velocity follows the mesh when it moves.
+    pub fn wall_patches(&self) -> &[usize] {
+        &self.walls
+    }
+
+    /// Whether the mesh has a no-slip wall. A RANS model measures the wall distance from the
+    /// no-slip walls: without one the distance is not defined ([`TwoPhase::enable_turbulence`]).
+    pub fn has_wall(&self) -> bool {
+        !self.walls.is_empty()
+    }
+
+    /// Gravity vector in m/s².
+    pub fn gravity(&self) -> V3 {
+        self.settings.gravity
+    }
+
+    /// Hydrostatic p_rgh for the current α with the fluid at rest: solves the pressure equation
+    /// with zero velocity, so the first step starts in balance.
+    pub fn init_hydrostatic(&mut self) {
+        self.update_boundaries();
+        let m = &self.m;
+        let ones = vec![1.0; m.mesh.n_faces()];
+        let phig = self.gravity_flux(&ones);
+        let div = ops::divergence(m, &phig);
+        // On overset meshes the meshes talk through the interpolated cells only: iterate the
+        // hand-over (Schwarz) until p_rgh no longer changes.
+        let constraint = self.constraint.clone();
+        let sweeps = if constraint.is_some() { 200 } else { 1 };
+        let c0 = constraint
+            .as_ref()
+            .and_then(|c| c.frozen().iter().position(|f| !f))
+            .unwrap_or(0);
+        for sweep in 0..sweeps {
+            let before = self.p_rgh.cells.clone();
+            self.hydrostatic_solve(&div, &ones, c0);
+            if let Some(c) = &constraint {
+                self.interpolate_pressure(&**c);
+                self.p_rgh.update_boundary(&self.m, None);
+                let scale = self.p_rgh.cells.iter().fold(0.0f64, |a, b| a.max(b.abs())) + 1.0;
+                let change = before
+                    .iter()
+                    .zip(&self.p_rgh.cells)
+                    .fold(0.0f64, |a, (x, y)| a.max((x - y).abs()));
+                if sweep > 0 && change < 1e-10 * scale {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn hydrostatic_solve(&mut self, div: &[f64], ones: &[f64], c0: usize) {
+        let m = &self.m;
+        for _ in 0..=self.settings.non_orth_correctors {
+            let mut a = ops::laplacian(m, ones, &self.p_rgh, None);
+            for (s, d) in a.source.iter_mut().zip(div) {
+                *s -= d;
+            }
+            if !self.pressure_fixed {
+                a.source[c0] += a.diag[c0] * self.p_rgh.cells[c0];
+                a.diag[c0] *= 2.0;
+            }
+            if let Some(c) = &self.constraint {
+                a.freeze(m, c.frozen(), &self.p_rgh.cells);
+            }
+            solve::pcg(
+                &a,
+                m,
+                &mut self.p_rgh.cells,
+                &Controls {
+                    tolerance: 1e-13,
+                    rel_tol: 0.0,
+                    max_iter: 5000,
+                },
+            );
+        }
+        self.p_rgh.update_boundary(m, None);
+    }
+
+    fn update_properties(&mut self) {
+        let ph = self.settings.phases;
+        self.rho = self.alpha.cells.iter().map(|&a| ph.rho(a)).collect();
+    }
+
+    /// Boundary values that depend on the solution: α at the atmosphere (air flows in, the
+    /// cell value flows out) and p_rgh = p₀ − ρ g·x there.
+    fn update_boundaries(&mut self) {
+        let m = &self.m;
+        let ni = m.n_internal();
+        let own = m.mesh.owner();
+        let ph = self.settings.phases;
+        let g = norm(self.settings.gravity);
+        let up = height_axis(self.settings.gravity);
+        let pts = m.mesh.points();
+        let fc = m.mesh.face_centres();
+        let heights = |f: usize| {
+            m.mesh
+                .face(f)
+                .iter()
+                .map(|&i| dot(pts[i], up))
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), h| {
+                    (lo.min(h), hi.max(h))
+                })
+        };
+        for &(k, level) in &self.inlet_levels {
+            for f in m.mesh.patches()[k].faces() {
+                let (lo, hi) = heights(f);
+                self.alpha.boundary[f - ni] = if hi - lo < 1e-12 {
+                    if dot(fc[f], up) < level {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                } else {
+                    ((level - lo) / (hi - lo)).clamp(0.0, 1.0)
+                };
+            }
+        }
+        for (k, w) in &self.wave_inlets {
+            for f in m.mesh.patches()[*k].faces() {
+                let (lo, hi) = heights(f);
+                self.alpha.boundary[f - ni] = w.fraction(fc[f], lo, hi, self.wave_time);
+                let v = w.velocity(fc[f], self.wave_time);
+                for i in 0..3 {
+                    self.u[i].boundary[f - ni] = v[i];
+                }
+            }
+        }
+        for &(k, p0, level) in &self.atmosphere {
+            for f in m.mesh.patches()[k].faces() {
+                // Outside water fraction: the share of the face below the still water level,
+                // from the heights of its points (exact for faces with a horizontal edge).
+                let outside = match level {
+                    None if self.liquid_outside => 1.0,
+                    None => 0.0,
+                    Some(l) => {
+                        let (lo, hi) = heights(f);
+                        if hi - lo < 1e-12 {
+                            if dot(fc[f], up) < l {
+                                1.0
+                            } else {
+                                0.0
+                            }
+                        } else {
+                            ((l - lo) / (hi - lo)).clamp(0.0, 1.0)
+                        }
+                    }
+                };
+                let a = if self.flux[f] - self.mesh_flux[f] > 0.0 {
+                    self.alpha.cells[own[f]]
+                } else {
+                    outside
+                };
+                self.alpha.boundary[f - ni] = a;
+                let level_gravity = self.level_gravity();
+                self.p_rgh.boundary[f - ni] = match level {
+                    // liquid outside, at p0 at the height of the origin and hydrostatic about it
+                    None if self.liquid_outside => p0 + (ph.rho_water - ph.rho(a)) * self.ghf[f],
+                    None => p0 - ph.rho(a) * self.ghf[f],
+                    Some(l) if level_gravity => {
+                        // The calm water outside as a ghost cell in balance with it: the face
+                        // term and the ghost pressure cancel, which leaves the air value plus the
+                        // cell's own level potential for the outside level.
+                        let p_level = p0 + ph.rho_air * g * (self.top - l);
+                        let c = own[f];
+                        p_level
+                            + ph.rho_air * g * l
+                            + self.level_potential(c, dot(m.mesh.cell_centres()[c], up), l)
+                    }
+                    Some(l) => {
+                        // p_rgh of the calm water outside, discretised like a column of cells:
+                        // constant in the water (p_l + ρ_w g l) and in the air (p_l + ρ_a g l),
+                        // and in a cell the level cuts, the value that balances its mixture
+                        // density against both (the level sits at h_lo + α (h_hi − h_lo) there,
+                        // as in the cells). With the exact pressure at the face centre instead,
+                        // the cut cells would see a jump of order ρ_w g Δh and calm water would
+                        // start to flow.
+                        let p_level = p0 + ph.rho_air * g * (self.top - l);
+                        let (lo, hi) = heights(f);
+                        let (pw, pa) =
+                            (p_level + ph.rho_water * g * l, p_level + ph.rho_air * g * l);
+                        let column = if hi <= l {
+                            pw
+                        } else if lo >= l {
+                            pa
+                        } else {
+                            pw - g * lo * (ph.rho_water - ph.rho_air) * (1.0 - outside)
+                        };
+                        // The gravity flux is zero on boundary faces, so carry the density
+                        // difference between outside and cell here: the face flux is then driven
+                        // by the outside pressure against the cell's own pressure at the face
+                        // height, independent of where g·x = 0.
+                        column + (ph.rho(outside) - self.rho[own[f]]) * self.ghf[f]
+                    }
+                };
+            }
+        }
+        for c in self.u.iter_mut() {
+            c.update_boundary(m, None);
+        }
+        self.alpha.update_boundary(m, None);
+        self.p_rgh.update_boundary(m, None);
+    }
+
+    /// Fluxes of a cell vector field: linear interpolation inside, the velocity condition on
+    /// fixed boundary components and the owner value on the others.
+    fn face_flux(&self, v: &[Vec<f64>; 3]) -> Vec<f64> {
+        let m = &self.m;
+        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        let sf = m.mesh.face_areas();
+        let ni = m.n_internal();
+        par::map(m.mesh.n_faces(), |f| {
+            if f < ni {
+                let w = m.weight[f];
+                (0..3)
+                    .map(|i| (w * v[i][own[f]] + (1.0 - w) * v[i][nb[f]]) * sf[f][i])
+                    .sum()
+            } else if *self.u[0].bc_of(m, f) == Bc::Empty
+                || self.overset_patches.contains(&m.face_patch[f - ni])
+            {
+                0.0
+            } else {
+                (0..3)
+                    .map(|i| {
+                        let vb = if *self.u[i].bc_of(m, f) == Bc::Fixed {
+                            self.u[i].boundary[f - ni]
+                        } else {
+                            v[i][own[f]]
+                        };
+                        vb * sf[f][i]
+                    })
+                    .sum()
+            }
+        })
+    }
+
+    /// Gravity face flux −(g·x_f) Δρ |S|²/(d·S) · rAUf, the same face difference as the
+    /// implicit part of the pressure Laplacian. Zero on boundary faces (ρ has zero gradient
+    /// there, except at the atmosphere where p_rgh carries the hydrostatic part).
+    fn gravity_flux(&self, r_auf: &[f64]) -> Vec<f64> {
+        if self.level_gravity() {
+            return self.level_gravity_flux(r_auf);
+        }
+        let m = &self.m;
+        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        let sf = m.mesh.face_areas();
+        let mut phig = vec![0.0; m.mesh.n_faces()];
+        for f in 0..m.n_internal() {
+            let s = sf[f];
+            let coef = dot(s, s) / dot(m.delta[f], s);
+            phig[f] = -self.ghf[f] * (self.rho[nb[f]] - self.rho[own[f]]) * coef * r_auf[f];
+        }
+        phig
+    }
+
+    /// Whether the level-potential gravity term is in use: [`Settings::level_gravity`] with
+    /// gravity on. On overset meshes the hand-over then follows the same plane model: receptors
+    /// take α below the local water plane and p_rgh − Φ(l) from their donors (the column model
+    /// is kept for the mixture term).
+    pub fn level_gravity(&self) -> bool {
+        self.settings.level_gravity && norm(self.settings.gravity) > 0.0
+    }
+
+    /// The level of the plane that holds the water of an overset stencil, `cells` its donors
+    /// with the receptor last, if one of them is clearly cut or they hold both phases (a surface
+    /// on a face); `None` when they are all (nearly) one phase, where plain interpolation is
+    /// exact and a plane fitted to a trace of water would be wrong. The plane holds the donors'
+    /// water when they show the surface themselves: the receptor's own α is the old value (or
+    /// what the α step carried into it), and counting it would hold the receptor's plane back
+    /// by its own error. Only a surface the donors do not show (one on the face between them
+    /// and the receptor) is placed with the receptor's water.
+    fn stencil_level(&self, cells: &[usize]) -> Option<f64> {
+        const CUT: f64 = 1e-3;
+        let a = &self.alpha.cells;
+        let surface = |cs: &[usize]| {
+            cs.iter().any(|&c| a[c] > CUT && a[c] < 1.0 - CUT)
+                || (cs.iter().any(|&c| a[c] >= 0.5) && cs.iter().any(|&c| a[c] < 0.5))
+        };
+        let donors = &cells[..cells.len().saturating_sub(1)];
+        let fit = if surface(donors) {
+            donors
+        } else if surface(cells) {
+            cells
+        } else {
+            return None;
+        };
+        Some(super::init::group_level(
+            &self.m,
+            fit,
+            height_axis(self.settings.gravity),
+            a,
+        ))
+    }
+
+    /// Hydrostatic p_rgh of cell `c` (above the air value p_l + ρ_a g l) for a level surface at
+    /// height `l`: the true pressure at the centre height h plus ρ_c g h, with the cell's own
+    /// mixture density ρ_c. Water cells below the surface give Δρ g l, air cells above it 0.
+    fn level_potential(&self, c: usize, h: f64, l: f64) -> f64 {
+        let ph = self.settings.phases;
+        let g = norm(self.settings.gravity);
+        let rho_c = self.rho[c];
+        let side = if h < l { ph.rho_water } else { ph.rho_air };
+        (rho_c - side) * g * h + (side - ph.rho_air) * g * l
+    }
+
+    /// The local level of cut cell `c`: that of the level surface holding the water of the cell
+    /// and its face neighbours above and below (see [`Self::level_gravity_flux`]).
+    fn cut_level(&self, c: usize) -> f64 {
+        let m = &self.m;
+        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        let sf = m.mesh.face_areas();
+        let up = height_axis(self.settings.gravity);
+        let a = &self.alpha.cells;
+        let frozen = self.constraint.as_ref().map(|c| c.frozen());
+        // The group lives on the stack for ordinary cells (this runs for every cut cell, in
+        // parallel: a Vec per call queues the threads on the allocator).
+        let faces = m.mesh.cell_faces(c);
+        let mut buf = [0usize; 24];
+        let mut heap;
+        let group: &mut [usize] = if faces.len() < buf.len() {
+            &mut buf[..=faces.len()]
+        } else {
+            heap = vec![0usize; faces.len() + 1];
+            &mut heap[..]
+        };
+        group[0] = c;
+        // A boundary face counts the cell itself again (its mirror image), so
+        // cells at a wall see the same level as those inside.
+        // Overset: held cells (receptors of another mesh's values, holes) count
+        // like a boundary too; only cells of the same solved region set the level.
+        for (i, &g) in faces.iter().enumerate() {
+            // Only neighbours above and below (faces that look up or down by
+            // more than 60°): side neighbours on a wave's flank hold the surface
+            // at another height, and averaging it in flattens the wave the
+            // pressure sees (about 6 % of the height per wave length on 50
+            // cells per λ). They count like a boundary face (the cell itself
+            // again). A level surface gives every group the same plane.
+            let s = sf[g];
+            let side = dot(s, up).abs() < 0.5 * norm(s);
+            let other = if g >= m.n_internal() || side {
+                c
+            } else if own[g] == c {
+                nb[g]
+            } else {
+                own[g]
+            };
+            group[i + 1] = if frozen.is_some_and(|fr| fr[other] && !fr[c]) {
+                c
+            } else {
+                other
+            };
+        }
+        super::init::group_level(m, group, up, a)
+    }
+
+    /// The gravity flux of [`Settings::level_gravity`]: (Φ_n − Φ_o) |S|²/(d·S) rAUf on faces next
+    /// to a cut cell (or between a water and an air cell), Φ the [`Self::level_potential`] for
+    /// the local level of the cut cell(s) there (their mean; the α = ½ point between the centres
+    /// when neither is cut). The local level of a cut cell is that of the level surface holding
+    /// the water of the cell and its face neighbours, so a surface smeared over two or three
+    /// cells gets the level a column of cells would give it. On a level surface every face uses the same level, so the face terms
+    /// are differences of one cell potential and sum to zero round any loop of faces.
+    fn level_gravity_flux(&self, r_auf: &[f64]) -> Vec<f64> {
+        let m = &self.m;
+        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        let sf = m.mesh.face_areas();
+        let cc = m.mesh.cell_centres();
+        let up = height_axis(self.settings.gravity);
+        let a = &self.alpha.cells;
+        let cut = |c: usize| a[c] > 1e-10 && a[c] < 1.0 - 1e-10;
+        if norm(self.settings.gravity) == 0.0 {
+            return vec![0.0; m.mesh.n_faces()];
+        }
+        let ni = m.n_internal();
+        // The local level of every cut cell, all cells in parallel (each is independent; see
+        // [`Self::cut_level`]).
+        // Cut cells cluster along the surface, so equal slices of the cell range would leave some
+        // threads with all the work: list the cut cells and share those out instead.
+        let cuts: Vec<usize> = (0..m.n_cells()).into_par_iter().with_min_len(par::MIN_LEN).filter(|&c| cut(c)).collect();
+        let cut_levels: Vec<f64> = cuts.par_iter().with_min_len(8).map(|&c| self.cut_level(c)).collect();
+        let mut level = vec![f64::NAN; m.n_cells()];
+        for (&c, &l) in cuts.iter().zip(&cut_levels) {
+            level[c] = l;
+        }
+        par::map(m.mesh.n_faces(), |f| {
+            if f >= ni {
+                return 0.0;
+            }
+            let (o, n) = (own[f], nb[f]);
+            if self.rho[o] == self.rho[n] && !cut(o) {
+                return 0.0;
+            }
+            let (mut sum, mut k) = (0.0, 0.0);
+            for c in [o, n] {
+                if cut(c) {
+                    sum += level[c];
+                    k += 1.0;
+                }
+            }
+            let (ho, hn) = (dot(cc[o], up), dot(cc[n], up));
+            let l = if k > 0.0 {
+                sum / k
+            } else if (a[o] - 0.5) * (a[n] - 0.5) < 0.0 {
+                let t = (0.5 - a[o]) / (a[n] - a[o]);
+                ho + t * (hn - ho)
+            } else {
+                return 0.0;
+            };
+            let s = sf[f];
+            let coef = dot(s, s) / dot(m.delta[f], s);
+            (self.level_potential(n, hn, l) - self.level_potential(o, ho, l)) * coef * r_auf[f]
+        })
+    }
+
+    /// Cell vectors from face values F_f of (vector · S_f/|S_f|): least-squares inverse of
+    /// Σ S_f F_f/|S_f| = (Σ S_f S_fᵀ/|S_f|) v.
+    fn reconstruct(&self, face: &[f64]) -> Vec<V3> {
+        let m = &self.m;
+        let sf = m.mesh.face_areas();
+        par::map(m.n_cells(), |c| {
+            let mut t = [[0.0; 3]; 3];
+            let mut b = [0.0; 3];
+            for &f in m.mesh.cell_faces(c) {
+                let s = sf[f];
+                let a = norm(s);
+                for i in 0..3 {
+                    for j in 0..3 {
+                        t[i][j] += s[i] * s[j] / a;
+                    }
+                    b[i] += s[i] * face[f] / a;
+                }
+            }
+            solve3(t, b)
+        })
+    }
+
+    /// Explicit non-orthogonal part of the pressure-gradient face flux, k · (rAU ∇p_rgh)_f with
+    /// k = S − d |S|²/(d·S) (the over-relaxed split of the Laplacian). Interpolating rAU ∇p
+    /// instead of ∇p keeps it consistent across the free surface, where rAU ∝ 1/ρ jumps by a
+    /// factor of 1000 and ∇p jumps the other way. Non-zero only on fixed-pressure boundaries
+    /// among the boundary faces.
+    fn non_orth_correction(&self, r_au: &[f64], near: &[bool]) -> Vec<f64> {
+        let m = &self.m;
+        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        let sf = m.mesh.face_areas();
+        let ni = m.n_internal();
+        let g = grad::least_squares(m, &self.p_rgh);
+        let gw: Vec<V3> = par::map(g.len(), |c| g[c].map(|x| x * r_au[c]));
+        // Near the free surface p_rgh jumps by the hydrostatic potential of the level (the
+        // gravity flux balances it face by face, orthogonally). A cell gradient there sees the
+        // jump, and k·(rAU ∇p) would drive air at metres per second past a still surface on
+        // non-orthogonal cells (a snapped hull at its waterline). So no correction on faces
+        // whose cell gradients reach the surface: cells with mixed α, their face neighbours
+        // and the neighbours of those (the least-squares stencil).
+        par::map(m.mesh.n_faces(), |f| {
+            let s = sf[f];
+            let d = m.delta[f];
+            let ds = dot(d, s);
+            let ss = dot(s, s);
+            let k = [
+                s[0] - d[0] * ss / ds,
+                s[1] - d[1] * ss / ds,
+                s[2] - d[2] * ss / ds,
+            ];
+            if near[own[f]] || (f < ni && near[nb[f]]) {
+                0.0
+            } else if f < ni {
+                let w = m.weight[f];
+                let (p, n) = (own[f], nb[f]);
+                let gf = [0, 1, 2].map(|i| w * gw[p][i] + (1.0 - w) * gw[n][i]);
+                dot(k, gf)
+            } else if *self.p_rgh.bc_of(m, f) == Bc::Fixed {
+                dot(k, gw[own[f]])
+            } else {
+                0.0
+            }
+        })
+    }
+
+    /// Cells within `layers` face neighbours of the free surface: a cell with α strictly
+    /// between 0 and 1, or one whose face neighbour has a different α, is layer 0.
+    fn near_surface(&self, layers: usize) -> Vec<bool> {
+        let m = &self.m;
+        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        let a = &self.alpha.cells;
+        let ni = m.n_internal();
+        // Each cell looks at its own faces (an "or" over them, so the order does not matter).
+        let mut near: Vec<bool> = par::map(m.n_cells(), |c| {
+            (a[c] > 1e-8 && a[c] < 1.0 - 1e-8)
+                || m.mesh
+                    .cell_faces(c)
+                    .iter()
+                    .any(|&f| f < ni && (a[own[f]] - a[nb[f]]).abs() > 1e-8)
+        });
+        for _ in 0..layers {
+            let prev = near;
+            near = par::map(m.n_cells(), |c| {
+                prev[c]
+                    || m.mesh
+                        .cell_faces(c)
+                        .iter()
+                        .any(|&f| f < ni && (prev[own[f]] || prev[nb[f]]))
+            });
+        }
+        near
+    }
+
+    /// Courant numbers (all cells, free surface) for a time step `dt` with the current fluxes.
+    pub fn courant(&self, dt: f64) -> (f64, f64) {
+        let rel = self.relative_flux();
+        let co = alpha::cell_courant(&self.m, &rel, dt)
+            .into_iter()
+            .fold(0.0, f64::max);
+        (co, alpha::interface_courant(&self.m, &self.alpha, &rel, dt))
+    }
+
+    /// Where the flow and the free-surface Courant numbers are largest for a time step `dt`.
+    pub fn courant_spot(&self, dt: f64) -> Option<fluidcraft_case::solver::CourantSpot> {
+        let rel = self.relative_flux();
+        let co = alpha::cell_courant(&self.m, &rel, dt);
+        let at = alpha::interface_cells(&self.m, &self.alpha);
+        fluidcraft_case::solver::CourantSpot::of(&co, self.m.mesh.cell_centres(), Some(&at))
+    }
+
+    /// The largest time step that keeps the flow Courant number at or below `max_co` and the
+    /// free-surface Courant number at or below `max_interface_co`, capped at `max_dt`.
+    pub fn stable_dt(&self, max_co: f64, max_interface_co: f64, max_dt: f64) -> f64 {
+        let (co, ico) = self.courant(1.0);
+        let mut dt = max_dt;
+        if co > 0.0 {
+            dt = dt.min(max_co / co);
+        }
+        if ico > 0.0 {
+            dt = dt.min(max_interface_co / ico);
+        }
+        dt
+    }
+
+    /// The alpha sub-steps a flow step of `dt` needs for its free-surface Courant number to stay
+    /// at or below `max_interface_co` in each sub-step: ⌈Co_surface / limit⌉, within 1 and `cap`.
+    pub fn auto_alpha_substeps(&self, dt: f64, max_interface_co: f64, cap: usize) -> usize {
+        let (_, ico) = self.courant(dt);
+        ((ico / max_interface_co).ceil() as usize).clamp(1, cap.max(1))
+    }
+
+    /// Total pressure p = p_rgh + ρ g·x in the cells.
+    pub fn pressure(&self) -> Vec<f64> {
+        self.p_rgh
+            .cells
+            .iter()
+            .zip(&self.rho)
+            .zip(&self.gh)
+            .map(|((p, r), g)| p + r * g)
+            .collect()
+    }
+
+    /// Total pressure on the boundary faces of a patch, with the face centres.
+    pub fn patch_pressure(&self, patch: &str) -> Vec<(V3, f64)> {
+        let m = &self.m;
+        let ni = m.n_internal();
+        let fc = m.mesh.face_centres();
+        let own = m.mesh.owner();
+        let Some(p) = m.mesh.patch(patch) else {
+            return Vec::new();
+        };
+        p.faces()
+            .map(|f| {
+                (
+                    fc[f],
+                    self.p_rgh.boundary[f - ni] + self.rho[own[f]] * self.ghf[f],
+                )
+            })
+            .collect()
+    }
+
+    /// The faces of the patches named `names`, patch by patch in the mesh's order: centre,
+    /// area, total pressure (as [`Self::patch_pressure`]) and the water fraction of the cell
+    /// beside the face. Names the mesh has no patch for are left out.
+    pub fn wall_faces(&self, names: &[String]) -> Vec<fluidcraft_case::solver::WallFace> {
+        let m = &self.m;
+        let ni = m.n_internal();
+        let (fc, sf, own) = (m.mesh.face_centres(), m.mesh.face_areas(), m.mesh.owner());
+        m.mesh
+            .patches()
+            .iter()
+            .filter(|p| names.contains(&p.name))
+            .flat_map(|p| p.faces())
+            .map(|f| fluidcraft_case::solver::WallFace {
+                center: fc[f],
+                area: norm(sf[f]),
+                pressure: self.p_rgh.boundary[f - ni] + self.rho[own[f]] * self.ghf[f],
+                water: self.alpha.cells[own[f]],
+            })
+            .collect()
+    }
+
+    /// Set the velocity of an inlet (or moving wall) patch, for example to ramp a towing
+    /// tank's inflow up from rest. Unknown patches are ignored.
+    pub fn set_patch_velocity(&mut self, patch: &str, v: V3) {
+        let ni = self.m.n_internal();
+        if let Some(p) = self.m.mesh.patch(patch) {
+            for f in p.faces() {
+                for i in 0..3 {
+                    self.u[i].boundary[f - ni] = v[i];
+                }
+            }
+        }
+    }
+
+    /// Switch on a RANS model with a wall treatment. Inlets get `inflow` unless `per_inlet`
+    /// names their patch with its own; the field starts from `inflow`. Call it after the start
+    /// velocities and the wall velocities are set: the wall state is built from them. Only k-ω
+    /// SST is tested with a free surface; the case checks refuse the models that need more than
+    /// the solver has (LES, DES, SST-SAS, the Reynolds stress models).
+    ///
+    /// The model's equations are solved in kinematic form with the volume flux and the water's
+    /// kinematic viscosity, and its ν_t enters the momentum equation as μ_t = ρ ν_t. This is
+    /// the usual simplification for ship flows: the turbulence that matters lives in the water
+    /// boundary layer and wake; in the air it only has to stay small. No damping of turbulence
+    /// at the interface yet. The model needs a no-slip wall for its wall distance
+    /// ([`TwoPhase::has_wall`]). The wall distance is not moved with the mesh: it holds for
+    /// the whole domain moving as one rigid body, not for an overset body mesh.
+    pub fn enable_turbulence(
+        &mut self,
+        model: Model,
+        treatment: WallTreatment,
+        inflow: Inflow,
+        per_inlet: &[(&str, Inflow)],
+    ) -> Result<(), String> {
+        let bcs: Vec<TurbBc> = self
+            .turb_kinds
+            .iter()
+            .zip(self.m.mesh.patches())
+            .map(|(b, p)| match b {
+                TurbBc::Inlet(_) => TurbBc::Inlet(
+                    per_inlet
+                        .iter()
+                        .find(|(n, _)| *n == p.name)
+                        .map_or(inflow, |t| t.1),
+                ),
+                b => *b,
+            })
+            .collect();
+        let ph = self.settings.phases;
+        let nu_w = ph.mu_water / ph.rho_water;
+        let mut t = Turbulence::new(&self.m, model, treatment, &bcs, inflow, nu_w)?;
+        t.refresh_wall(&self.m, &self.u, nu_w);
+        self.turbulence = Some(t);
+        Ok(())
+    }
+
+    /// Dynamic viscosity of the momentum flux through wall face `f`: the phase mixture's μ,
+    /// scaled by the wall treatment where a wall law carries the shear.
+    fn wall_mu(&self, f: usize) -> f64 {
+        let ph = self.settings.phases;
+        let ni = self.m.n_internal();
+        let a = self.alpha.boundary[f - ni];
+        let mu = match &self.multiphase {
+            Some(mp) => mp.boundary_viscosity(f - ni),
+            None => ph.mu(a),
+        };
+        match &self.turbulence {
+            Some(t) => {
+                let nu_w = ph.mu_water / ph.rho_water;
+                mu * t.wall_nu(f - ni, nu_w) / nu_w
+            }
+            None => mu,
+        }
+    }
+
+    /// Force of the fluid on each face of the wall patch `patch`, split into pressure and
+    /// viscous (shear) parts, with the face centre: (centre, pressure force, viscous force), N.
+    /// S_f points out of the fluid, so these are the loads on the body. The pressure is the
+    /// face value of [`TwoPhase::patch_pressure`]; the shear is the wall flux of the momentum
+    /// equation, μ_w (u_c − u_wall) / d_n |S|, with the owner value moved to the wall normal
+    /// through the face centre.
+    pub fn wall_tractions(&self, patch: &str) -> Vec<(V3, V3, V3)> {
+        let m = &self.m;
+        let ni = m.n_internal();
+        let sf = m.mesh.face_areas();
+        let fc = m.mesh.face_centres();
+        let own = m.mesh.owner();
+        let Some(p) = m.mesh.patches().iter().find(|p| p.name == patch) else {
+            return Vec::new();
+        };
+        let gu: Vec<Vec<V3>> = (0..3).map(|i| grad::least_squares(m, &self.u[i])).collect();
+        let pressure = self.patch_pressure(patch);
+        p.faces()
+            .zip(pressure)
+            .map(|(f, (_, pf))| {
+                let s = sf[f];
+                let area = norm(s);
+                let n = [s[0] / area, s[1] / area, s[2] / area];
+                let c = own[f];
+                let dn = dot(m.delta[f], n);
+                let dt = [
+                    m.delta[f][0] - dn * n[0],
+                    m.delta[f][1] - dn * n[1],
+                    m.delta[f][2] - dn * n[2],
+                ];
+                let du: V3 = [0, 1, 2]
+                    .map(|i| self.u[i].cells[c] + dot(gu[i][c], dt) - self.u[i].boundary[f - ni]);
+                let mu = self.wall_mu(f);
+                (
+                    fc[f],
+                    [pf * s[0], pf * s[1], pf * s[2]],
+                    [0, 1, 2].map(|i| mu * du[i] / dn * area),
+                )
+            })
+            .collect()
+    }
+
+    /// Water volume Σ α V.
+    pub fn water_volume(&self) -> f64 {
+        let cover = self.constraint.as_ref().and_then(|c| c.coverage());
+        self.alpha
+            .cells
+            .iter()
+            .zip(self.m.mesh.cell_volumes())
+            .enumerate()
+            .map(|(c, (a, v))| a * v * cover.map_or(1.0, |w| w[c]))
+            .sum()
+    }
+
+    /// Relax α towards the forcing zones' targets, implicitly: α ← (α + Δt Σσ α_ref) / (1 + Δt Σσ).
+    /// Returns the water volume this put in (+) or took out (−).
+    fn relax_alpha(&mut self, dt: f64) -> f64 {
+        if self.forcing_zones.is_empty() {
+            return 0.0;
+        }
+        let up = height_axis(self.settings.gravity);
+        let n = self.m.n_cells();
+        let cc = self.m.mesh.cell_centres();
+        let vol = self.m.mesh.cell_volumes();
+        let mut rate = vec![0.0; n];
+        let mut target = vec![0.0; n];
+        for (z, cells) in self.forcing_zones.iter().zip(&self.zone_cells) {
+            for zc in cells {
+                rate[zc.cell] += zc.sigma;
+                target[zc.cell] += zc.sigma
+                    * z.target
+                        .fraction(cc[zc.cell], zc.lo, zc.hi, up, self.wave_time);
+            }
+        }
+        let frozen = self.constraint.as_ref().map(|c| c.frozen().to_vec());
+        let mut added = 0.0;
+        for c in 0..n {
+            if rate[c] > 0.0 && frozen.as_ref().is_none_or(|f| !f[c]) {
+                let a = &mut self.alpha.cells[c];
+                let new = ((*a + dt * target[c]) / (1.0 + dt * rate[c])).clamp(0.0, 1.0);
+                added += (new - *a) * vol[c];
+                *a = new;
+            }
+        }
+        added
+    }
+
+    /// Advance one time step of size `dt`.
+    pub fn step(&mut self, dt: f64) -> StepReport {
+        let st = self.settings;
+        let (co, ico) = self.courant(dt);
+        let n = self.m.n_cells();
+        let nf = self.m.mesh.n_faces();
+        let ni = self.m.n_internal();
+
+        self.wave_time = self.time + dt;
+        // 1. Phase fraction and mass flux. On overset meshes the fluxes of the last pressure
+        // solve first lose what they would carry into the hand-over (see `correct_flux`).
+        if self.constraint.is_some() {
+            self.correct_flux();
+        }
+        if let Some(t) = self.turbulence.as_mut() {
+            t.store_old();
+        }
+        self.update_boundaries();
+        let rho_old = self.rho.clone();
+        let flux_old = self.flux.clone();
+        let u_old: [Vec<f64>; 3] = [0, 1, 2].map(|i| self.u[i].cells.clone());
+        let held: Option<Vec<bool>> = self.constraint.as_ref().map(|c| c.frozen().to_vec());
+        let previous = match st.time_scheme {
+            TimeScheme::Bdf2 => self.previous.take(),
+            TimeScheme::Euler => None,
+        };
+        let mut rel = self.relative_flux();
+        // With BDF2 the α step carries the flux extrapolated to the middle of the step,
+        // φⁿ + ω/2 (φⁿ − φⁿ⁻¹) (Adams–Bashforth 2; still divergence free). With φⁿ alone the
+        // pair "α forward with the old flux, momentum by BDF2" makes a wave grow about 2π²/N
+        // per period at N steps per period, as backward Euler damps it; with the extrapolated
+        // flux it is second order and neutral.
+        // After an overset hand-over (a moving body mesh changed which cells are held) φⁿ⁻¹ is not
+        // divergence free on the cells that were held then and are solved now, and the flux
+        // extrapolated from it would carry water into those cells (a patch sliding through still
+        // water was stirred up to 4 m/s). The projection that made φⁿ divergence free on the cells
+        // solved now ([`TwoPhase::correct_flux`]) brings φⁿ⁻¹ to them first.
+        if let Some(p) = &previous {
+            let h = 0.5 * dt / p.dt;
+            let projected = (p.held != held).then(|| {
+                let mut old = p.flux.clone();
+                self.project_flux(&mut old);
+                old
+            });
+            let old = projected.as_deref().unwrap_or(p.flux.as_slice());
+            for f in 0..nf {
+                rel[f] += h * (self.flux[f] - old[f]);
+            }
+        }
+        // Heat: α at the start of the step, before it is rescaled to a deformed cell's volume.
+        let alpha_start: Option<Vec<f64>> = self.heat.as_ref().map(|_| self.alpha.cells.clone());
+        // A deformed cell holds the water it had in its old volume: α V is what is carried.
+        let vol_old = self.volume_before_move.take();
+        if let Some(vo) = &vol_old {
+            let vn = self.m.mesh.cell_volumes();
+            for c in 0..n {
+                self.alpha.cells[c] *= vo[c] / vn[c];
+            }
+        }
+        let (alpha_flux, astats) = match self.cavitation.as_mut() {
+            // more fluids: their fractions move together and α follows their density
+            None if self.multiphase.is_some() => {
+                let mp = self.multiphase.as_mut().expect("checked by the guard");
+                mp.alpha_step(&self.m, &mut self.alpha, &rel, dt, &st.alpha)
+            }
+            // evaporation and condensation (Lee): the rates of the last energy solve, the ones
+            // the fluxes of the last pressure solve carry
+            None if self.heat.as_ref().is_some_and(|h| h.lee.is_some()) => {
+                let lee = self
+                    .heat
+                    .as_mut()
+                    .and_then(|h| h.lee.as_mut())
+                    .expect("checked by the guard");
+                let r = lee.alpha_step(&self.m, &mut self.alpha, &rel, dt, &st.alpha, &st.phases);
+                self.outflow += lee.last_transferred;
+                r
+            }
+            None => alpha::advance_substeps(&self.m, &mut self.alpha, &rel, dt, &st.alpha, st.alpha_substeps),
+            Some(cav) => {
+                // u·∇α and the mass transfer of the last pressure solve; liquid that turned into
+                // vapour counts as gone for the volume monitor
+                let r = cav.alpha_step(&self.m, &mut self.alpha, &rel, dt, &st.alpha, &st.phases);
+                self.outflow += cav.last_transferred;
+                r
+            }
+        };
+        self.outflow += astats.boundary_outflow;
+        let forced = self.relax_alpha(dt);
+        self.zone_volume += forced;
+        self.outflow -= forced;
+        if self.constraint.is_some() {
+            // The α step changed ρ; keep the pressure p = p_rgh + ρ g·x of the solved cells, so
+            // that the hand-over below reads a p_rgh that belongs to the new densities (a donor
+            // whose α the surface just reached would otherwise hand over its old air p_rgh
+            // under a water potential).
+            self.update_properties();
+            for c in 0..n {
+                self.p_rgh.cells[c] += (rho_old[c] - self.rho[c]) * self.gh[c];
+            }
+        }
+        let clipped = self.refresh_constrained();
+        self.overset_volume_correction += clipped + self.conserve_water();
+        let frozen: Option<Vec<bool>> = self.constraint.as_ref().map(|c| c.frozen().to_vec());
+        self.update_properties();
+        self.update_boundaries();
+        let ph = st.phases;
+        let rho_flux: Vec<f64> = par::map(nf, |f| {
+            ph.rho_air * rel[f] + (ph.rho_water - ph.rho_air) * alpha_flux[f]
+        });
+        // Heat: the energy equation with the fluxes of the α step just taken, then the new
+        // evaporation and condensation rates (see `super::heat`).
+        if let Some(a0) = &alpha_start {
+            let p_abs: Option<Vec<f64>> = match self.heat.as_ref().and_then(|h| h.lee.as_ref()) {
+                Some(l) if !l.saturation.is_constant() => Some(
+                    self.pressure()
+                        .iter()
+                        .map(|p| p + l.reference_pressure)
+                        .collect(),
+                ),
+                _ => None,
+            };
+            let nut = self.turbulence.as_ref().map(|t| t.nut().to_vec());
+            // At the no-slip walls the energy equation takes the eddy viscosity of the wall law
+            // (ν_w − ν, as the momentum equation's wall flux has it: `wall_mu`), not the wall cell's
+            // own, which is the centre's in the log layer (see `super::heat`).
+            let wall_nut: Option<Vec<f64>> = self.turbulence.as_ref().map(|t| {
+                let nu_w = ph.mu_water / ph.rho_water;
+                let ni = self.m.n_internal();
+                let mut v = vec![f64::NAN; self.m.mesh.n_faces() - ni];
+                for w in &t.wall.faces {
+                    v[w.face - ni] = (t.wall_nu(w.face - ni, nu_w) - nu_w).max(0.0);
+                }
+                v
+            });
+            if let Some(h) = self.heat.as_mut() {
+                h.solve(
+                    &self.m,
+                    a0,
+                    vol_old.as_deref(),
+                    &self.alpha,
+                    &rel,
+                    &alpha_flux,
+                    nut.as_deref(),
+                    wall_nut.as_deref(),
+                    p_abs.as_deref(),
+                    &ph,
+                    dt,
+                );
+            }
+        }
+        // Physics zones: their force per unit volume, from the velocities at the start of the
+        // step and the fluids' fractions after the α step (see `super::zones`).
+        let zone_terms = self.zone_terms(dt);
+        // Frozen-rotor frames: the shift of the Coriolis force, with the mixture density after
+        // the α step (the force itself is a face flux, below; see `super::rotation`).
+        let frame_terms = self
+            .rotation
+            .as_ref()
+            .and_then(|r| r.shift(&self.m, &self.u, &self.rho, dt));
+
+        // 2.–3. Momentum and pressure, repeated over the outer iterations (the α step and the
+        // mass flux it carried stay as they are).
+        let mut res_p = 0.0;
+        let mut p_iters = 0usize;
+        let mut p_hit_max = false;
+        let outers = st.outer_iterations.max(1);
+        for outer in 0..outers {
+        let last_outer = outer + 1 == outers;
+        // 2. Momentum matrices (same diagonal for all components).
+        let m = &self.m;
+        let vol = m.mesh.cell_volumes().to_vec();
+        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        let mu_cells: Vec<f64> = match &self.turbulence {
+            // μ + ρ ν_t: the eddy viscosity of the model carried by the mixture density.
+            Some(t) => {
+                let nut = t.nut();
+                par::map(n, |c| ph.mu(self.alpha.cells[c]) + self.rho[c] * nut[c])
+            }
+            None => self.alpha.cells.iter().map(|&a| ph.mu(a)).collect(),
+        };
+        let mut mu_f = ops::interpolate(m, &mu_cells);
+        for f in ni..nf {
+            mu_f[f] = ph.mu(self.alpha.boundary[f - ni]);
+        }
+        // More fluids: the mixture's viscosity Σ β_k μ_k from their fractions (not a function
+        // of α).
+        if let Some(mp) = &self.multiphase {
+            let (mut cells, faces) = mp.viscosity();
+            if let Some(t) = &self.turbulence {
+                for c in 0..n {
+                    cells[c] += self.rho[c] * t.nut()[c];
+                }
+            }
+            mu_f = ops::interpolate(m, &cells);
+            mu_f[ni..].copy_from_slice(&faces);
+        }
+        if self.turbulence.is_some() {
+            for &k in &self.walls {
+                for f in m.mesh.patches()[k].faces() {
+                    mu_f[f] = self.wall_mu(f);
+                }
+            }
+        }
+        // Forcing zones: −ρ σ (u − u_ref), implicit; Σσ per cell and Σ σ u_ref.
+        let mut forcing_rate = vec![0.0; n];
+        let mut forcing_target: [Vec<f64>; 3] = [vec![0.0; n], vec![0.0; n], vec![0.0; n]];
+        {
+            let cc = m.mesh.cell_centres();
+            for (z, cells) in self.forcing_zones.iter().zip(&self.zone_cells) {
+                for zc in cells {
+                    let v = z.target.velocity(cc[zc.cell], self.wave_time);
+                    forcing_rate[zc.cell] += zc.sigma;
+                    for i in 0..3 {
+                        forcing_target[i][zc.cell] += zc.sigma * v[i];
+                    }
+                }
+            }
+        }
+        // BDF2 with a variable step, ω = Δt/Δt_old: ∂u/∂t ≈ (a0 uⁿ⁺¹ + a1 uⁿ + a2 uⁿ⁻¹)/Δt,
+        // a0 = (1+2ω)/(1+ω), a1 = −(1+ω), a2 = ω²/(1+ω). The conservative Euler term
+        // (ρⁿ⁺¹uⁿ⁺¹ − ρⁿuⁿ)/Δt stays, so momentum matches the α (mass) step, and ρⁿ⁺¹ times
+        // the difference of the two schemes, ((a0−1) uⁿ⁺¹ + (a1+1) uⁿ + a2 uⁿ⁻¹)/Δt, is added:
+        // a second difference in time that vanishes when u changes linearly.
+        let (e0, e1, e2) = match &previous {
+            Some(p) => {
+                let w = dt / p.dt;
+                (w / (1.0 + w), w, w * w / (1.0 + w))
+            }
+            None => (0.0, 0.0, 0.0),
+        };
+        // Rotating zones: the (∇u)ᵀ part of the viscous stress, which a rigid rotation under a
+        // surface that is not level needs (see `frame`).
+        let stress_t = self.transpose_stress(&mu_f);
+        let mut mats: Vec<LduMatrix> = Vec::with_capacity(3);
+        for i in 0..3 {
+            let gu = grad::least_squares(m, &self.u[i]);
+            let gc = match st.gradient_limiter {
+                GradientLimiter::Auto => grad::cell_limited(m, &self.u[i], &gu),
+                GradientLimiter::Always => grad::barth_jespersen(m, &self.u[i], &gu),
+                GradientLimiter::Off => gu.clone(),
+            };
+            let mut a = ops::convection(m, &rho_flux, &self.u[i], st.convection, Some(&gc));
+            a.add(&ops::laplacian(m, &mu_f, &self.u[i], Some(&gu)));
+            let (rho, damping) = (&self.rho, &self.damping);
+            let (damping_target, frame_acceleration) =
+                (self.damping_target[i], self.frame_acceleration[i]);
+            a.diag
+                .par_iter_mut()
+                .zip(a.source.par_iter_mut())
+                .enumerate()
+                .with_min_len(par::MIN_LEN)
+                .for_each(|(c, (d, src))| {
+                    *d += rho[c] * vol[c] * ((1.0 + e0) / dt + damping[c] + forcing_rate[c]);
+                    if let Some(p) = &previous {
+                        *src += rho[c] * vol[c] * (e1 * u_old[i][c] - e2 * p.u[i][c]) / dt;
+                    }
+                    let v_old = vol_old.as_ref().map_or(vol[c], |v| v[c]);
+                    *src += rho_old[c] * u_old[i][c] * v_old / dt
+                        + rho[c]
+                            * vol[c]
+                            * (damping[c] * damping_target
+                                + forcing_target[i][c]
+                                + frame_acceleration);
+                    if let Some((su, sp)) = &zone_terms {
+                        *d += sp[c] * vol[c];
+                        *src += su[i][c] * vol[c];
+                    }
+                    if let Some((su, sp)) = &frame_terms {
+                        *d += sp[c] * vol[c];
+                        *src += su[i][c] * vol[c];
+                    }
+                    if let Some(t) = &stress_t {
+                        *src += t[i][c];
+                    }
+                });
+            mats.push(a);
+        }
+        // Cavitation: the mixture's mass balance of the step, (ρV − ρ⁰V⁰)/Δt + Σ ρφ, is zero only
+        // as far as the α step took the rate its fluxes carry (the boundedness limit and the lag
+        // of one step leave a remainder E). The conservative momentum equation would turn E into
+        // a force −E u, so it is taken out (at most half the time term, to keep the diagonal).
+        if self.cavitation.is_some() || self.heat.as_ref().is_some_and(|h| h.lee.is_some()) {
+            let net = ops::divergence(m, &rho_flux);
+            for c in 0..n {
+                let v_old = vol_old.as_ref().map_or(vol[c], |v| v[c]);
+                let e = ((self.rho[c] * vol[c] - rho_old[c] * v_old) / dt + net[c])
+                    .min(0.5 * self.rho[c] * vol[c] / dt);
+                for a in mats.iter_mut() {
+                    a.diag[c] -= e;
+                }
+            }
+        }
+        let r_au: Vec<f64> = par::map(n, |c| vol[c] / mats[0].diag[c]);
+        let mut r_auf = ops::interpolate(m, &r_au);
+        // Transient Rhie–Chow: the part of HbyA that comes from the old time level uses the old
+        // face flux instead of the interpolated old velocity.
+        // Coefficient ρⁿ rAU / Δt per cell (close to 1), interpolated as a whole: interpolating
+        // ρ and rAU separately across the surface would multiply the correction by up to ρ_w/ρ_a.
+        // With BDF2 the old levels enter with (ρⁿ + ω ρⁿ⁺¹) and −a2 ρⁿ⁺¹.
+        let ddt_coef: Vec<f64> = par::map(n, |c| (rho_old[c] + e1 * self.rho[c]) * r_au[c] / dt);
+        let ddt_coef_f = ops::interpolate(m, &ddt_coef);
+        let flux_u_old = self.face_flux(&u_old);
+        let mut ddt_corr: Vec<f64> = par::map(nf, |f| {
+            if f < ni {
+                ddt_coef_f[f] * (flux_old[f] - flux_u_old[f])
+            } else {
+                0.0
+            }
+        });
+        if let Some(p) = &previous {
+            let coef: Vec<f64> = par::map(n, |c| -e2 * self.rho[c] * r_au[c] / dt);
+            let coef_f = ops::interpolate(m, &coef);
+            let flux_u_prev = self.face_flux(&p.u);
+            par::update(&mut ddt_corr[..ni], |f, x| {
+                x + coef_f[f] * (p.flux[f] - flux_u_prev[f])
+            });
+        }
+        for f in ni..nf {
+            r_auf[f] = r_au[own[f]];
+        }
+        let mut phig = self.gravity_flux(&r_auf);
+        // Frozen-rotor frames: the centrifugal force, balanced like gravity (`frame`).
+        self.add_frame_gravity(&r_auf, &mut phig);
+        // Surface tension σ κ ∇α at the faces, with the pressure's own face difference, so that
+        // it reaches the fluxes and the cell velocities exactly as the pressure does (balanced
+        // force; see `super::surface_tension`).
+        if let Some(sigma) = &self.surface_tension {
+            sigma.add_face_flux(self, &r_auf, &mut phig);
+        }
+        // Heat: the Boussinesq force inside each fluid, in the same face form (`super::heat`).
+        if let Some(h) = &self.heat {
+            h.add_buoyancy_flux(m, &self.alpha.cells, &self.ghf, &r_auf, &mut phig);
+        }
+
+        // Cavitation: absolute pressure p = p_rgh + p_ref + ρ g·x of the mass transfer.
+        let cav_offset: Vec<f64> = match &self.cavitation {
+            Some(cv) => (0..n)
+                .map(|c| cv.reference_pressure + self.rho[c] * self.gh[c])
+                .collect(),
+            None => Vec::new(),
+        };
+
+        // Momentum predictor: each velocity component from its own matrix, with the cell force
+        // of the balanced face forces (gravity, the pressure of the last solve and the rest of
+        // `phig`) reconstructed as the correctors do, so a still, level surface stays still.
+        if st.momentum_predictor {
+            let p_flux0 = ops::laplacian_flux(m, &r_auf, &self.p_rgh, None);
+            let force: Vec<f64> = par::map(nf, |f| {
+                if r_auf[f] > 0.0 {
+                    (phig[f] - p_flux0[f]) / r_auf[f]
+                } else {
+                    0.0
+                }
+            });
+            let fc = self.reconstruct(&force);
+            let lambda = if last_outer { 1.0 } else { st.relax_u.clamp(1e-3, 1.0) };
+            let ctl_u = Controls { tolerance: 1e-10, rel_tol: 0.01, max_iter: 200 };
+            for i in 0..self.dims {
+                let mut a = mats[i].clone();
+                let u0 = self.u[i].cells.clone();
+                par::update(&mut a.source, |c, x| {
+                    x + vol[c] * fc[c][i] + (1.0 - lambda) / lambda * a.diag[c] * u0[c]
+                });
+                par::update(&mut a.diag, |_, d| d / lambda);
+                let held_cells = frozen.as_ref();
+                // overset hole and fringe cells keep their prescribed values in the solve, so
+                // they reach the active cells as given (as in the pressure solve)
+                if let Some(fr) = held_cells {
+                    a.freeze(m, fr, &u0);
+                }
+                let mut x = u0.clone();
+                solve::bicgstab(&a, m, &mut x, &ctl_u);
+                par::update(&mut self.u[i].cells, |c, old| {
+                    if held_cells.is_some_and(|fr| fr[c]) {
+                        old
+                    } else {
+                        x[c]
+                    }
+                });
+                self.u[i].update_boundary(m, None);
+            }
+        }
+
+        // 3. PISO correctors.
+        // The layers next to the surface, where the non-orthogonal correction is off: α does not
+        // change during the correctors, so once per step.
+        let near_surface = if st.non_orth_correctors > 0 { self.near_surface(2) } else { Vec::new() };
+        for corr in 0..st.correctors {
+            let mut hbya: [Vec<f64>; 3] = [vec![0.0; n], vec![0.0; n], vec![0.0; n]];
+            for i in 0..self.dims {
+                let a = &mats[i];
+                let x = &self.u[i].cells;
+                // H = source − Σ off-diagonal × neighbour, each cell gathering its faces in face
+                // order (the order of the serial face loop, so the sums are the same).
+                let mut h = par::map(n, |c| {
+                    let mut h = a.source[c];
+                    for &f in m.mesh.cell_faces(c) {
+                        if f >= ni {
+                            continue;
+                        }
+                        if own[f] == c {
+                            h -= a.upper[f] * x[nb[f]];
+                        } else {
+                            h -= a.lower[f] * x[own[f]];
+                        }
+                    }
+                    h
+                });
+                // the Coriolis force's shift from the latest velocities, as the neighbours' terms
+                if let (Some(r), Some(_), true) = (&self.rotation, &frame_terms, corr > 0) {
+                    r.shift_update(&self.u, &u_old, &self.rho, dt, i, &vol, &mut h);
+                }
+                par::update(&mut h, |c, h| h / a.diag[c]);
+                hbya[i] = h;
+            }
+            let mut phi_hbya = self.face_flux(&hbya);
+            par::update(&mut phi_hbya, |f, x| x + (phig[f] + ddt_corr[f]));
+            // Frozen-rotor frames: the Coriolis force from the latest velocities, as a face flux
+            // with the gravity flux (`frame`).
+            let phic = frame_terms
+                .as_ref()
+                .and_then(|_| self.frame_coriolis_flux(&r_auf));
+            if let Some(c) = &phic {
+                par::update(&mut phi_hbya, |f, x| x + c[f]);
+            }
+            let div = ops::divergence(m, &phi_hbya);
+            let last = corr + 1 == st.correctors;
+            let ctl = Controls {
+                tolerance: st.pressure_tolerance,
+                rel_tol: if last { st.pressure_final_rel_tol } else { 0.01 },
+                max_iter: 2000,
+            };
+            // Pin the level in the first solved cell (overset: cell 0 may be interpolated).
+            let c0 = frozen
+                .as_ref()
+                .and_then(|fr| fr.iter().position(|f| !f))
+                .unwrap_or(0);
+            let p_ref = self.p_rgh.cells[c0];
+            let mut p_flux = vec![0.0; nf];
+            for k in 0..=st.non_orth_correctors {
+                // Non-orthogonal correction from the previous iterate, built from rAU ∇p
+                // (continuous across the surface) rather than ∇p (which jumps by ρ_w/ρ_a).
+                let mut corr_f = if st.non_orth_correctors > 0 {
+                    self.non_orth_correction(&r_au, &near_surface)
+                } else {
+                    vec![0.0; nf]
+                };
+                // Limit the explicit correction to half the orthogonal part of the face flux, so
+                // badly shaped cells (thin, skewed cells at a wall in a spray jet) cannot make the
+                // corrector iteration grow.
+                if st.non_orth_correctors > 0 {
+                    let sf = m.mesh.face_areas();
+                    let p = &self.p_rgh;
+                    par::update(&mut corr_f, |f, x| {
+                        let s2 = dot(sf[f], sf[f]);
+                        let coef = r_auf[f] * s2 / dot(m.delta[f], sf[f]);
+                        let dp = if f < ni {
+                            p.cells[nb[f]] - p.cells[own[f]]
+                        } else {
+                            p.boundary[f - ni] - p.cells[own[f]]
+                        };
+                        let cap = 0.5 * (coef * dp).abs();
+                        x.clamp(-cap, cap)
+                    });
+                }
+                let mut a = ops::laplacian(m, &r_auf, &self.p_rgh, None);
+                // Each cell adds its faces' corrections in face order, then −div.
+                par::update(&mut a.source, |c, mut src| {
+                    for &f in m.mesh.cell_faces(c) {
+                        if own[f] == c {
+                            src += corr_f[f];
+                        } else if f < ni {
+                            src -= corr_f[f];
+                        }
+                    }
+                    src - div[c]
+                });
+                // Evaporation and condensation: the volume source ṁ (1/ρ_v − 1/ρ_l) of the rates
+                // of this step's energy solve (`super::lee`).
+                if let Some(lee) = self.heat.as_ref().and_then(|h| h.lee.as_ref()) {
+                    lee.add_pressure_source(&mut a, &vol, &ph);
+                }
+                // Cavitation: the volume source of the mass transfer, ∇·u = ṁ (1/ρ_v − 1/ρ_l),
+                // with ṁ linearised about the latest pressure (implicit part on the diagonal).
+                let cav_lin = self.cavitation.as_ref().map(|cav| {
+                    let p_abs: Vec<f64> = (0..n)
+                        .map(|c| self.p_rgh.cells[c] + cav_offset[c])
+                        .collect();
+                    let lin = cav.linearise(&self.alpha.cells, &p_abs, &ph, dt);
+                    cav.add_pressure_terms(&mut a, &lin, &cav_offset, &vol, &ph);
+                    lin
+                });
+                if !self.pressure_fixed {
+                    a.source[c0] += a.diag[c0] * p_ref;
+                    a.diag[c0] *= 2.0;
+                }
+                if let Some(fr) = &frozen {
+                    a.freeze(m, fr, &self.p_rgh.cells);
+                }
+                let info = solve::pcg(&a, m, &mut self.p_rgh.cells, &ctl);
+                p_iters += info.iterations;
+                if !info.converged && info.iterations >= ctl.max_iter {
+                    p_hit_max = true;
+                    self.pressure_max_iter_hits += 1;
+                }
+                if let Some(lin) = &cav_lin {
+                    // the rates whose volume source the new fluxes carry
+                    let p_abs: Vec<f64> = (0..n)
+                        .map(|c| self.p_rgh.cells[c] + cav_offset[c])
+                        .collect();
+                    if let Some(cav) = self.cavitation.as_mut() {
+                        cav.set_rates(lin, &p_abs);
+                    }
+                }
+                if outer == 0 && corr == 0 && k == 0 {
+                    res_p = info.initial_residual;
+                }
+                if k == st.non_orth_correctors {
+                    self.p_rgh.update_boundary(m, None);
+                    p_flux = ops::laplacian_flux(m, &r_auf, &self.p_rgh, None);
+                    par::update(&mut p_flux, |f, x| x + corr_f[f]);
+                }
+            }
+            par::update(&mut self.flux, |f, _| phi_hbya[f] - p_flux[f]);
+            // Overset patch faces carry nothing relative to the moving faces.
+            for &k in &self.overset_patches {
+                for f in m.mesh.patches()[k].faces() {
+                    self.flux[f] = self.mesh_flux[f];
+                }
+            }
+            // Faces between two held cells carry nothing (holes inside a solid would otherwise
+            // drift on the fluxes their own stale values make).
+            if let Some(fr) = &frozen {
+                for f in 0..ni {
+                    if fr[own[f]] && fr[nb[f]] {
+                        self.flux[f] = 0.0;
+                    }
+                }
+            }
+            // Cell velocities from the same face forces (balanced force).
+            let force: Vec<f64> = par::map(nf, |f| {
+                if r_auf[f] > 0.0 {
+                    // with the frozen-rotor frames' Coriolis flux when there is one
+                    let applied = match &phic {
+                        Some(c) => phig[f] + c[f],
+                        None => phig[f],
+                    };
+                    (applied - p_flux[f]) / r_auf[f]
+                } else {
+                    0.0
+                }
+            });
+            let fc = self.reconstruct(&force);
+            for i in 0..self.dims {
+                // Held cells keep their values (interpolated ones are set again below).
+                par::update(&mut self.u[i].cells, |c, x| {
+                    if frozen.as_ref().is_none_or(|fr| !fr[c]) {
+                        hbya[i][c] + r_au[c] * fc[c][i]
+                    } else {
+                        x
+                    }
+                });
+                self.u[i].update_boundary(m, None);
+            }
+        }
+        if self.constraint.is_some() {
+            // Lagged overset coupling: interpolated cells take the new donor values.
+            let c = self.constraint.clone().unwrap();
+            for i in 0..self.dims {
+                c.update(&mut self.u[i].cells);
+            }
+            self.interpolate_pressure(&*c);
+            self.update_boundaries();
+        }
+        }
+        // 4. Turbulence, with the new fluxes and velocities (kinematic form with the water
+        // viscosity; see `enable_turbulence`).
+        let rel = if self.turbulence.is_some() {
+            self.relative_flux()
+        } else {
+            Vec::new()
+        };
+        if let Some(t) = self.turbulence.as_mut() {
+            let nu_w = ph.mu_water / ph.rho_water;
+            t.update(
+                &self.m,
+                &rel,
+                &self.u,
+                nu_w,
+                Some((dt, TimeScheme::Euler)),
+                (None, None),
+            );
+        }
+        if st.time_scheme == TimeScheme::Bdf2 {
+            self.previous = Some(PreviousLevel {
+                u: u_old,
+                flux: flux_old,
+                dt,
+                held,
+            });
+        }
+        let m = &self.m;
+        self.time += dt;
+        let div = ops::divergence(m, &self.flux);
+        let div: Vec<f64> = match &frozen {
+            Some(fr) => div
+                .iter()
+                .zip(fr)
+                .map(|(d, f)| if *f { 0.0 } else { *d })
+                .collect(),
+            None => div,
+        };
+        let total: f64 = self.flux.iter().map(|f| f.abs()).sum::<f64>() * 0.5 + 1e-300;
+        let max_speed = (0..n)
+            .map(|c| {
+                (0..3)
+                    .map(|i| self.u[i].cells[c].powi(2))
+                    .sum::<f64>()
+                    .sqrt()
+            })
+            .fold(0.0, f64::max);
+        self.pressure_iterations_total += p_iters as u64;
+        StepReport {
+            time: self.time,
+            dt,
+            courant: co,
+            interface_courant: ico,
+            alpha: astats,
+            pressure_residual: res_p,
+            continuity: div.iter().map(|d| d.abs()).sum::<f64>() / total,
+            max_speed,
+            mass_error: self.mass_error(),
+            overset_volume_correction: clipped,
+            pressure_iterations: p_iters,
+            pressure_hit_max_iter: p_hit_max,
+        }
+    }
+}
+
+/// Unit vector against gravity (up); +z when gravity is off.
+pub fn up_axis(g: V3) -> V3 {
+    height_axis(g)
+}
+
+fn height_axis(g: V3) -> V3 {
+    let n = norm(g);
+    if n < 1e-12 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [-g[0] / n, -g[1] / n, -g[2] / n]
+    }
+}
+
+/// A slab where the flow is damped (see [`TwoPhase::add_damping_zone`]). The zone starts at
+/// `start` and runs `length` metres along `direction` (towards the boundary it protects).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DampingZone {
+    pub start: V3,
+    pub direction: V3,
+    pub length: f64,
+    /// Damping rate at the end of the zone in 1/s. About 2π/T for waves of period T is
+    /// usually enough; much stronger damping reflects waves from the start of the zone.
+    pub strength: f64,
+}
+
+impl DampingZone {
+    /// Damping rate at a point: strength · s², s the fraction of the zone length travelled.
+    pub fn rate(&self, x: V3) -> f64 {
+        let d = self.direction;
+        let n = norm(d);
+        if n < 1e-12 || self.length <= 0.0 {
+            return 0.0;
+        }
+        let s = (0..3).map(|i| (x[i] - self.start[i]) * d[i]).sum::<f64>() / (n * self.length);
+        if s <= 0.0 {
+            0.0
+        } else {
+            self.strength * s.min(1.0).powi(2)
+        }
+    }
+}
+
+/// State saved before a time step, to redo it in an outer coupling iteration.
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    points: Vec<V3>,
+    alpha: Vec<f64>,
+    p_rgh: Vec<f64>,
+    u: [Vec<f64>; 3],
+    u_boundary: [Vec<f64>; 3],
+    flux: Vec<f64>,
+    mesh_flux: Vec<f64>,
+    time: f64,
+    outflow: f64,
+    zone_volume: f64,
+    previous: Option<PreviousLevel>,
+    /// The turbulence model's fields with their old time levels, its eddy viscosity and wall
+    /// state: a time step advances them, and redoing it must start from where it started.
+    turbulence: Option<crate::turbulence::TurbulenceState>,
+    /// The mass-transfer rates of a cavitating run.
+    cavitation_rate: Option<Vec<f64>>,
+    /// The temperature (and evaporation state) of a run with heat.
+    heat: Option<super::heat::HeatState>,
+}
+
+/// Local surface level from a set of cell columns (lo, hi, α): the mean level of the cut cells
+/// among them, or, if none is cut, the middle of the bracket the pure cells give (water cells
+/// lie below it, air cells above). `None` if all cells are one phase.
+fn surface_level(col: &[(f64, f64, f64)], cells: impl Iterator<Item = usize>) -> Option<f64> {
+    // The cells must show both phases (some mostly water, some mostly air): a submerged cell at
+    // α = 0.999 (smearing, round-off) would otherwise put a surface at its own top, deep under
+    // water, and empty the cells above it.
+    const CUT: f64 = 1e-3;
+    let (mut sum, mut cnt, mut floor, mut ceil) = (0.0, 0.0, f64::NEG_INFINITY, f64::INFINITY);
+    let (mut water, mut air) = (false, false);
+    for k in cells {
+        let (lo, hi, a) = col[k];
+        water |= a >= 0.5;
+        air |= a < 0.5;
+        if a > CUT && a < 1.0 - CUT {
+            sum += lo + a * (hi - lo);
+            cnt += 1.0;
+        } else if a >= 0.5 {
+            floor = floor.max(hi);
+        } else {
+            ceil = ceil.min(lo);
+        }
+    }
+    if !(water && air) {
+        return None;
+    }
+    if cnt > 0.0 {
+        // The surface lies above every full cell and below every empty one.
+        let l = sum / cnt;
+        Some(if floor <= ceil {
+            l.clamp(floor, ceil)
+        } else {
+            l
+        })
+    } else if floor.is_finite() && ceil.is_finite() {
+        Some(0.5 * (floor + ceil))
+    } else {
+        None
+    }
+}
+
+/// Connected groups of held cells (through internal faces), `None` for solved cells.
+fn frozen_groups(m: &FvMesh, frozen: &[bool]) -> Vec<Option<usize>> {
+    let n = frozen.len();
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    let mut touches = vec![false; n];
+    for f in 0..m.n_internal() {
+        let (o, k) = (own[f], nb[f]);
+        match (frozen[o], frozen[k]) {
+            (true, true) => {
+                adj[o].push(k);
+                adj[k].push(o);
+            }
+            (true, false) => touches[o] = true,
+            (false, true) => touches[k] = true,
+            _ => {}
+        }
+    }
+    let mut group = vec![None; n];
+    let mut next = 0;
+    for start in 0..n {
+        if !frozen[start] || group[start].is_some() {
+            continue;
+        }
+        let mut stack = vec![start];
+        let mut members = vec![start];
+        group[start] = Some(next);
+        while let Some(c) = stack.pop() {
+            for &k in &adj[c] {
+                if group[k].is_none() {
+                    group[k] = Some(next);
+                    stack.push(k);
+                    members.push(k);
+                }
+            }
+        }
+        // a group no solved cell touches takes no part
+        if members.iter().any(|&c| touches[c]) {
+            next += 1;
+        } else {
+            for c in members {
+                group[c] = None;
+            }
+        }
+    }
+    group
+}
+
+/// Net flux, relative to the moving faces, from the solved cells into each group of held cells.
+fn hand_over_flux(
+    m: &FvMesh,
+    groups: &[Option<usize>],
+    flux: &[f64],
+    mesh_flux: &[f64],
+) -> Vec<f64> {
+    let ng = groups.iter().copied().flatten().max().map_or(0, |g| g + 1);
+    let mut q = vec![0.0; ng];
+    if ng == 0 {
+        return q;
+    }
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    for f in 0..m.n_internal() {
+        let rel = flux[f] - mesh_flux.get(f).copied().unwrap_or(0.0);
+        match (groups[own[f]], groups[nb[f]]) {
+            (None, Some(g)) => q[g] += rel,
+            (Some(g), None) => q[g] -= rel,
+            _ => {}
+        }
+    }
+    q
+}
+
+/// Solve a small dense system by Gaussian elimination with partial pivoting; a direction
+/// without a pivot (a singular system, e.g. no fixed pressure anywhere) gets 0.
+fn solve_small(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
+    let n = b.len();
+    let scale = a
+        .iter()
+        .flatten()
+        .fold(0.0f64, |m, x| m.max(x.abs()))
+        .max(1e-300);
+    let mut piv = vec![usize::MAX; n];
+    let mut row = 0;
+    for col in 0..n {
+        let Some(p) = (row..n).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs())) else {
+            break;
+        };
+        if a[p][col].abs() < 1e-10 * scale {
+            continue;
+        }
+        a.swap(row, p);
+        b.swap(row, p);
+        for i in 0..n {
+            if i != row {
+                let f = a[i][col] / a[row][col];
+                if f != 0.0 {
+                    for j in col..n {
+                        a[i][j] -= f * a[row][j];
+                    }
+                    b[i] -= f * b[row];
+                }
+            }
+        }
+        piv[col] = row;
+        row += 1;
+    }
+    (0..n)
+        .map(|col| {
+            if piv[col] == usize::MAX {
+                0.0
+            } else {
+                b[piv[col]] / a[piv[col]][col]
+            }
+        })
+        .collect()
+}

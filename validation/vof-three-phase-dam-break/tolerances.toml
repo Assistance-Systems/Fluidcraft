@@ -1,0 +1,7 @@
+# No checks yet: the case has no run of the reference's vessel and no digitised reference
+# (status not-validated). Targets, our own choice, to assert once both exist:
+#   leading-edge position of the salt water within 10 % of the vessel's half-width at 2, 4,
+#   6, 8 and 10 s for the 5000 mm^2/s oil and 10 wt% salt water (the case the reference's
+#   simulation matched, contact angle 90 degrees);
+#   the same for the 200 mm^2/s oil, informational until surface tension is modelled.
+# The smoke test of the quick tier asserts its own bounds (fv/tests/vof_multiphase.rs).

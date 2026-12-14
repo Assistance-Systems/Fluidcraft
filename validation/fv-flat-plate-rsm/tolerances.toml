@@ -1,0 +1,10 @@
+# No harness checks yet: the case is not validated (runner = "cargo-test"; the quick tier's test
+# asserts its own checks). What fv/tests/reynolds_stress.rs `rsm_on_the_plate` asserts on the
+# coarse TMR layout (76 x 30, y+ 1, low y+):
+#   |C_f(0.97) / C_f,TMR SST - 1| < 10 % (measured -6.5 %; k-omega SST gives -7.6 % on the same
+#   30-row mesh; the model gives -3.2 % on 80 rows);
+#   C_f(0.05) > 2.5 x laminar (turbulent from the leading edge);
+#   in the log layer (60 < y+ < 300 at x = 0.97): u'^2 > w'^2 > v'^2 and -u'v'/k within 0.06 of
+#   0.3 (measured 0.305).
+# Planned once the runs on TMR's grids exist: C_f within 2 % of TMR's SSG/LRR-RSM-w2012 results
+# (CFL3D, TAU) on the same grid, u+ against y+ within 0.5.

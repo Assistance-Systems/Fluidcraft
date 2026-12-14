@@ -1,0 +1,32 @@
+# VAL-16: launch calculator (WP-MOT-05). Run: cargo test -p fluidcraft-motion --test val16
+id = "val-16-launch"
+title = "Launch calculator: skid, tipping over the ramp end, free fall to hand-off"
+work_packages = ["WP-MOT-05", "WP-VAL-16"]
+status = "partial"   # analytic checks pass; comparison with published launch data is still open
+
+[boat]               # generic 10 t free-fall lifeboat, also the calculator's defaults
+mass = 10000.0           # kg
+pitch_inertia = 60000.0  # kg·m²
+cg = [0.0, 0.0, 1.2]     # m, geometry coordinates
+keel = { aft_x = -4.0, fore_x = 4.0, z = 0.0 }
+
+[ramp]
+angle_deg = 35.0
+end_height = 20.0        # m above still water
+slide_length = 3.0       # m before the CG is over the ramp end
+friction = 0.08
+
+# How `cargo xtask validate` runs this case (added by S7; the rest of this file is the case data).
+[harness]
+solver = "motion"
+status = "partial"
+work_package = "VAL-16"
+tests = "Launch calculator: skid, tipping over the ramp end, free fall to hand-off (published launch data pending)"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "generic-10t"
+tier = "quick"
+package = "fluidcraft-motion"
+test = "val16"

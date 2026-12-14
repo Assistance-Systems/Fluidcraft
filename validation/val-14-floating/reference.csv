@@ -1,0 +1,7 @@
+quantity,heel_deg,value,unit,source
+draft,0,0.487804878049,m,T = m/(rho L B)
+gm,0,0.327235772358,m,GM = T/2 + B^2/(12T) - KG
+gz,2,0.011434904595,m,wall-sided formula
+gz,5,0.028748407157,m,wall-sided formula
+gz,10,0.058668530274,m,wall-sided formula
+trim_deg_xg0.05,0,0.270842751258,deg,tan(theta) = xg/GM_L (small angle)

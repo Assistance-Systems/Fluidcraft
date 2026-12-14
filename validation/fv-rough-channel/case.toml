@@ -1,0 +1,33 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-rough-channel"
+title = "Fully rough channel: Nikuradse's rough-wall law and Colebrook's friction factor"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-ROUGH"
+tests = "Rough walls in the RANS models: the fully rough log law from the wall cell up, and the friction factor of a rough duct, for k-ω SST, Spalart–Allmaras, k-ω and realizable k-ε"
+doc = "docs/models/wall-roughness.md"
+runner = "cargo-test"
+
+# The quick tier: a plane channel (periodic, driven at a bulk velocity) with fully rough walls,
+# k_s = 0.02 H, Re_b = 1e5, 20 cells across, wall functions. It asserts the wall cells follow
+# the rough-wall law, Nikuradse's u+ = ln(y/k_s)/κ + 8.5 within 2 %, and λ within 20 % of
+# Colebrook's at the hydraulic diameter 2H.
+[[harness.run]]
+grid = "channel-20"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "roughness"
+filter = "a_fully_rough_channel_follows_the_rough_wall_law"
+
+[setup]
+geometry = "plane channel of height H = 1 m between two no-slip walls, periodic along the flow"
+parameters = "U_b = 1 m/s, ν = 1e-5 m²/s (Re_b = U_b H/ν = 1e5, Re at D_h = 2H: 2e5), k_s = 0.02 H (k_s/D_h = 0.01)"
+walls = "both walls rough, sand grain k_s = 0.02 m"
+mesh = "20 cells across (y+ of the wall cells about 160, k_s+ about 130: fully rough); a refinement study 10/20/40 cells across"
+models = "k-ω SST, Spalart–Allmaras, k-ω (Wilcox 2006), realizable k-ε; wall functions and all y+"
+# Targets once the case runs on its own (not yet asserted):
+#   the velocity profile in the log layer against Nikuradse's fully rough law (reference.csv)
+#   the friction factor λ = 8 τ_w/(ρ U_b²) against Colebrook's (a pipe formula; a plane
+#   channel at the same hydraulic diameter has a few per cent less friction)

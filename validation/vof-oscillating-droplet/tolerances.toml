@@ -1,0 +1,5 @@
+# The quick tier runs the static drop of vof-laplace-droplet, which asserts its own bounds
+# (the Laplace jump and the curvature within 3 %, small spurious currents). No [[check]]
+# entries: the oscillating drop has no run yet (status not-validated). Targets, our own
+# choice, to assert once it runs: the period within 3 % of the exact one on 20 cells across the
+# radius, and within 6 % on 10.

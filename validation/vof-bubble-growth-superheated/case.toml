@@ -1,0 +1,32 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-bubble-growth-superheated"
+title = "Vapour bubble growing in superheated water (Scriven 1959; Florschuetz et al. 1969 experiment)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS-VOF-HEAT"
+tests = "Lee-model evaporation around a free vapour bubble in uniformly superheated water: the radius against time, against Scriven's exact heat-diffusion-controlled growth and the measured growth of Florschuetz, Henry & Rashid Khan (1969) (data to be digitised)"
+doc = ""
+runner = "cargo-test"
+
+# No smoke test of this set-up yet (3D, with a thermal layer of micrometres around the bubble).
+# The quick run is the Stefan problem's smoke test, which runs the same coupling of the Lee
+# model in one dimension. A run of this case is the follow-up that would let it be judged.
+[[harness.run]]
+grid = "stefan-smoke"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_heat"
+filter = "a_vapour_layer_grows_on_a_superheated_wall_as_the_stefan_problem_says"
+
+[setup]
+geometry = "3D: one octant of a sphere of liquid 10 bubble radii across (three symmetry planes), the bubble at the corner"
+fluids = "built-in Water at 100 °C and Steam at 100 °C (saturated at 1 atm): water rho = 958.37 kg/m³, c_p = 4216 J/(kg K), k = 0.679 W/(m K); steam rho = 0.5976 kg/m³; T_sat = 373.124 K, L = 2.2567 MJ/kg (automatic, IAPWS)"
+superheat = "dT = 2 K (Ja = 5.99) and 5 K (Ja = 14.98); the experiment's superheats are to be taken from the paper"
+boundaries = "the outer sphere an opening at the reference pressure (the liquid pushed out), at T_sat + dT; symmetry planes"
+gravity = "none (the zero-gravity drop-tower runs of the experiment; normal gravity makes the bubble rise)"
+start = "the bubble from Scriven's solution at R0 = 0.1 mm (steam at T_sat), the liquid's thermal layer around it from the same solution"
+mesh = "cells of R0/20, R0/40 and R0/80 near the bubble (the liquid's thermal layer at the start, of order 2 sqrt(alpha_l t0), is 16 micrometres at 2 K and 7 at 5 K), graded outward"
+numerics = "free-surface solver with heat and evaporation (automatic Lee coefficients for the mesh), surface tension off or on (a 0.1 mm bubble's Laplace pressure is 1.2 kPa: it raises T_sat inside by about 0.3 K), adaptive time step"
+compare = "bubble radius (from the vapour volume) against time"

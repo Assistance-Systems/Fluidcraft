@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# One row per reference value the solver compares against. `case` is the "case" field the
+# solver writes to validation.jsonl (or * for all). lo/hi: the benchmark's accepted band, may
+# be empty. source: full citation, table/figure number, and how the number was obtained
+# (published table, digitised from figure N with tool X, ...). `cargo xtask validate` fails if
+# the solver's built-in reference differs from this file.
+TODO,TODO,0.0,,,"Author (year), Journal vol, pages, Table N"

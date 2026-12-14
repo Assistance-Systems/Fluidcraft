@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Check mesh (right-click a mesh, STAR-CCM+'s Mesh Diagnostics): the mesh is made or read the
+//! way a run gets it and checked on a background thread, by the same code as the `mesh.check`
+//! command ([`fluidcraft_api::meshcheck::check`]), so Studio stays responsive while an automated
+//! mesh is made. The answer fills the Quality section of the mesh's panel and one line of the
+//! Output.
+
+use crate::preflight::{OK, WARN};
+use eframe::egui;
+use fluidcraft::case::{Case, MeshCheck};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver};
+
+/// Where the answer of a check comes.
+type Answer = Receiver<Result<Value, String>>;
+
+/// The last check of each mesh, and the one running.
+#[derive(Default)]
+pub struct MeshChecks {
+    /// The mesh being checked, the settings it is checked with and where the answer comes.
+    job: Option<(String, String, Answer)>,
+    by_name: HashMap<String, Checked>,
+}
+
+/// A mesh's check: what `mesh.check` answered, and the settings the mesh had then.
+struct Checked {
+    key: String,
+    result: Value,
+}
+
+impl MeshChecks {
+    /// Check mesh `name` of `case` on a background thread; `key` stands for the settings it is
+    /// made from, so a check of older settings can say so. False while another check runs.
+    pub fn start(&mut self, case: &Case, case_file: Option<PathBuf>, name: &str, key: String, ctx: &egui::Context) -> bool {
+        if self.job.is_some() {
+            return false;
+        }
+        let (tx, rx) = channel();
+        let (case, mesh, ctx) = (case.clone(), name.to_string(), ctx.clone());
+        let spawned = std::thread::Builder::new().name("mesh check".into()).spawn(move || {
+            let _ = tx.send(fluidcraft_api::meshcheck::check(&case, case_file.as_deref(), &mesh, None, 5));
+            ctx.request_repaint();
+        });
+        if spawned.is_err() {
+            return false;
+        }
+        self.job = Some((name.to_string(), key, rx));
+        true
+    }
+
+    /// The mesh being checked now.
+    pub fn running(&self) -> Option<&str> {
+        self.job.as_ref().map(|j| j.0.as_str())
+    }
+
+    /// A check that finished: the mesh and its answer, or why it could not be checked.
+    pub fn poll(&mut self) -> Option<(String, Result<Value, String>)> {
+        let r = self.job.as_ref()?.2.try_recv().ok()?;
+        let (name, key, _) = self.job.take()?;
+        if let Ok(v) = &r {
+            self.by_name.insert(name.clone(), Checked { key, result: v.clone() });
+        }
+        Some((name, r))
+    }
+
+    /// Whether mesh `name` has been checked (with any settings).
+    pub fn has(&self, name: &str) -> bool {
+        self.by_name.contains_key(name)
+    }
+
+    /// The Quality section of the mesh panel from the latest check of mesh `name`, whose
+    /// settings are `key` now. True when Check again is asked for.
+    pub fn section(&self, ui: &mut egui::Ui, name: &str, key: &str, can_check: bool) -> bool {
+        let Some(c) = self.by_name.get(name) else { return false };
+        let r = &c.result;
+        let mut again = false;
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Quality").strong());
+            if self.running() == Some(name) {
+                ui.spinner();
+                ui.weak("checking…");
+            } else if ui.add_enabled(can_check, egui::Button::new("Check again").small()).on_hover_text("Make or read the mesh as a run would and check it again").clicked() {
+                again = true;
+            }
+        });
+        if let Some(what) = r["checked"].as_str() {
+            ui.weak(format!("Checked: {what}."));
+        }
+        if c.key != key {
+            ui.colored_label(WARN, "The mesh's settings changed since this check: Check again to see the mesh a run would use now.");
+        }
+        if let Some(t) = r["extents"]["text"].as_str() {
+            ui.horizontal(|ui| {
+                crate::app::field(ui, "Domain extents");
+                ui.label(t).on_hover_text(extents_tip(&r["extents"]));
+            });
+        }
+        let checks: Vec<MeshCheck> = serde_json::from_value(r["checks"].clone()).unwrap_or_default();
+        grid(ui, ("mesh_check", name), &checks);
+        let patches = r["patches"].as_array().cloned().unwrap_or_default();
+        if !patches.is_empty() {
+            egui::CollapsingHeader::new(format!("Surfaces ({})", patches.len())).id_salt(("mesh_check_surfaces", name)).show(ui, |ui| {
+                egui::Grid::new(("mesh_check_patches", name)).num_columns(3).striped(true).spacing([12.0, 2.0]).show(ui, |ui| {
+                    ui.weak("Surface");
+                    ui.weak("Type in the file");
+                    ui.weak("Faces");
+                    ui.end_row();
+                    for p in &patches {
+                        ui.label(p["name"].as_str().unwrap_or(""));
+                        ui.label(p["type"].as_str().unwrap_or(""));
+                        ui.label(crate::meshstatus::count(p["faces"].as_u64().unwrap_or(0) as usize, false));
+                        ui.end_row();
+                    }
+                });
+            });
+        }
+        worst_cells(ui, name, r["worst_cells"].as_array().map(Vec::as_slice).unwrap_or_default());
+        for w in r["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
+            ui.colored_label(WARN, w.replace('⁺', "+"));
+        }
+        again
+    }
+}
+
+/// The worst cells of each quality number with their centre's X, Y and Z (Fluent's Report Poor
+/// Quality Elements), open when a cell fails its limit.
+fn worst_cells(ui: &mut egui::Ui, name: &str, worst: &[Value]) {
+    if worst.is_empty() {
+        return;
+    }
+    let failing = worst.iter().any(|w| w["failing"].as_u64().unwrap_or(0) > 0);
+    egui::CollapsingHeader::new("Worst cells").id_salt(("mesh_check_worst", name)).default_open(failing).show(ui, |ui| {
+        ui.weak("The worst cells of each quality number and where their centres are. To see them, colour a mesh scene by the number and tick Show bad cells, or threshold a field scene on it.");
+        egui::Grid::new(("mesh_check_worst_cells", name)).num_columns(5).striped(true).spacing([12.0, 2.0]).show(ui, |ui| {
+            for h in ["Quality", "Value", "X", "Y", "Z"] {
+                ui.weak(h);
+            }
+            ui.end_row();
+            for w in worst {
+                let quality = w["quality"].as_str().unwrap_or("");
+                let n = w["failing"].as_u64().unwrap_or(0);
+                for (i, c) in w["cells"].as_array().into_iter().flatten().enumerate() {
+                    if i == 0 {
+                        let label = if n > 0 { format!("{quality} ({} bad)", crate::meshstatus::count(n as usize, false)) } else { quality.to_string() };
+                        crate::app::field(ui, &label).on_hover_text(format!("Bad: {}", w["bad_when"].as_str().unwrap_or("")));
+                    } else {
+                        ui.label("");
+                    }
+                    let text = c["text"].as_str().unwrap_or("");
+                    if c["fails"] == true {
+                        ui.colored_label(WARN, text);
+                    } else {
+                        ui.label(text);
+                    }
+                    for k in ["x", "y", "z"] {
+                        ui.label(c[k].as_f64().map_or(String::new(), |v| format!("{v:.4} m")));
+                    }
+                    ui.end_row();
+                }
+            }
+        });
+    });
+}
+
+/// The corners of the domain, on hover over its extents.
+fn extents_tip(e: &Value) -> String {
+    let v = |k: &str| -> Vec<f64> { e[k].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default() };
+    let (lo, hi) = (v("min"), v("max"));
+    if lo.len() != 3 || hi.len() != 3 {
+        return String::new();
+    }
+    format!("From X {:.4} m, Y {:.4} m, Z {:.4} m\nto X {:.4} m, Y {:.4} m, Z {:.4} m", lo[0], lo[1], lo[2], hi[0], hi[1], hi[2])
+}
+
+/// Quality checks as a table: what is checked, its value, the limit it is judged by and the
+/// verdict, with what each means on hover.
+pub fn grid(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, checks: &[MeshCheck]) {
+    egui::Grid::new(id).num_columns(4).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
+        for c in checks {
+            let hint = fluidcraft_api::mesh::check_hint(&c.field);
+            let limit = if c.limit.is_empty() { fluidcraft_api::mesh::check_limit(&c.field) } else { c.limit.as_str() };
+            crate::app::field(ui, &c.label);
+            ui.label(&c.text).on_hover_text(hint);
+            if limit.is_empty() {
+                ui.label("");
+            } else {
+                ui.weak(format!("good: {limit}"));
+            }
+            if c.ok {
+                ui.colored_label(OK, "ok");
+            } else {
+                ui.colored_label(WARN, "check").on_hover_text(hint);
+            }
+            ui.end_row();
+        }
+    });
+}

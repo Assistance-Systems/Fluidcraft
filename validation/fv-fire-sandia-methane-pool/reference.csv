@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# Tieszen, S. R., O'Hern, T. J., Schefer, R. W., Weckman, E. J. & Blanchat, T. K. (2002), Experimental study of the flow field in and around
+# a one meter diameter methane fire, Combust. Flame 129, 378-391; MaCFP target case (Brown et al. 2018, Fire Safety Journal 101,
+# doi:10.1016/j.firesaf.2018.08.009): methane tests no. 14, 24 and 17 at 1.59, 2.07 and 2.61 MW, PIV at 2 cm spacing over about
+# 0.9 m x 1 m from the burner surface, first- and second-order statistics of the vertical and radial velocities, puffing at 1.5 Hz,
+# estimated errors 13-23 % (means) and 13-28 % (rms).
+# The velocity data are open (MaCFP repository, github.com/MaCFP/macfp-db) and still to be fetched into this file, with the file name
+# and version of each value. No values until then.

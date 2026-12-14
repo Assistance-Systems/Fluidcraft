@@ -1,0 +1,5 @@
+# Acceptance criteria: none yet (reference values still to be digitised). The quick run is a
+# smoke test that asserts itself (fv/tests/cht.rs, a_plate_heated_from_below_warms_a_laminar_flow_along_it):
+#   heat in at the bottom = heat into the flow:   within 1e-4
+#   interface temperature:                          between the free stream and the bottom, rising along the plate
+#   heat into the flow:                             within 35 % of the isothermal flat plate at the interface's mean temperature

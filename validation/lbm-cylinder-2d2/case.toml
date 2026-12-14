@@ -1,0 +1,36 @@
+id = "lbm-cylinder-2d2"
+title = "Cylinder in a channel, Re = 100 (DFG 2D-2)"
+
+# How `cargo xtask validate` runs this case. Everything outside [harness] is free-form
+# case data (physical set-up) for the solver or test that reads it.
+[harness]
+solver = "lbm"
+status = "validated"
+work_package = "VAL-01"
+tests = "Unsteady vortex shedding: Strouhal number, peak drag and lift"
+doc = "VALIDATION.md#3-flow-around-a-cylinder-re--100-dfg-benchmark-2d-2"
+runner = "fluidcraft"
+grid_family = ["n20", "n40"]
+
+[[harness.run]]
+grid = "n20"
+tier = "quick"
+args = ["validate", "cylinder", "--case", "2", "--n", "20"]
+
+# Same grid, half the lattice velocity: separates compressibility error from grid error.
+[[harness.run]]
+grid = "n20-u0375"
+tier = "standard"
+args = ["validate", "cylinder", "--case", "2", "--n", "20", "--u", "0.0375"]
+
+[[harness.run]]
+grid = "n40"
+tier = "full"
+args = ["validate", "cylinder", "--case", "2", "--n", "40"]
+
+# Runs offered in the Windows package (validation/lbm-cylinder-2d2/), see packaging/README.md.
+[[user]]
+label = "Start (GPU)"
+args = ["validate", "cylinder", "--case", "2", "--n", "20", "--gpu"]
+minutes = 3
+expect = "Strouhal near 0.30, C_D_max near 3.22, C_L_max near 0.99"

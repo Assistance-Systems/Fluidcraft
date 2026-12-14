@@ -1,0 +1,25 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-fire-vtt-hall"
+title = "Smoke filling of a large test hall: VTT NFSC2 series 2 (Hostikka, Kokkala & Vaari 2001)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-FIRE-04"
+tests = "Smoke filling of a large hall: plume, hot layer under the roof and its descent over time (Janssens-Tran layer height, layer temperature) with open doors and mechanical smoke exhaust"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only: smoke rises over a small fire in a 2D room and gathers under the ceiling (README).
+[[harness.run]]
+grid = "smoke-2d"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "fire"
+filter = "smoke_rises_over_the_fire_and_gathers_under_the_ceiling"
+
+[setup]
+hall = "27 x 13 x 19 m3 test hall (series 2, eight tests); geometry, openings and smoke exhaust from the report"
+fire = "measured heat release rate as a table curve (burning rate times heat of combustion), the fuel's preset for soot and CO"
+model = "transient, ideal-gas density, gravity on, k-omega SST or LES, discrete-ordinates radiation"
+measured = "gas temperatures on vertical lines against time; smoke layer height and upper-layer temperature (Janssens-Tran)"

@@ -1,0 +1,8 @@
+# The quick run asserts its own checks (cargo-test runner; the harness reads no [[check]] here):
+# * steady icing in a cold channel: ice forms somewhere on the floor, the freezing fraction is in
+#   [0, 1] everywhere, no more water freezes than is fed in (2e-5 kg/s, to 1e-9);
+# * the film's heat budget closes to 1e-4 of the heat brought in (the steady settling
+#   tolerance), and the notes give the ice after 3600 s of icing.
+#
+# Planned for the full case once the reference is digitised (not read by the harness yet): the
+# ice mass per length within the scatter of the measurements; rime or glaze as observed.

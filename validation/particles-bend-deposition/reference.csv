@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# Deposition efficiency against Stokes number in the 90-degree bend, laminar and turbulent:
+# to be digitised from Pui, Romay-Novas & Liu (1987), Aerosol Sci. Technol. 7(3), 301-315
+# (the figures of measured deposition per Reynolds number). No values are entered until they
+# are read off the paper with their figure numbers.

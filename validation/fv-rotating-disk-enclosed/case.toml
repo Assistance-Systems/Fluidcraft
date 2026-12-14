@@ -1,0 +1,27 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-rotating-disk-enclosed"
+title = "Enclosed rotating disk: moment coefficient (Daily and Nece 1960)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-MRF"
+tests = "Torque on a disk turning in a closed cylindrical casing, over the four flow regimes; the quick tier checks rotating walls and the torque report on circular Couette flow"
+doc = ""
+runner = "cargo-test"
+
+# Not set up yet: the disk-in-casing runs. Meanwhile the quick tier runs the rotating-wall
+# torque check it builds on.
+[[harness.run]]
+grid = "couette-wall-32x8"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "rotating"
+filter = "a_rotating_inner_cylinder_drives_circular_couette_flow"
+
+[setup]
+geometry = "disk of radius a and thickness t turning in a closed cylindrical casing, axial gap s on each face, small radial tip clearance; axisymmetric (a wedge) or 3D"
+parameters = "G = s / a (gap over disk radius), Re = ω a² / ν (Daily & Nece: up to about 1e7)"
+walls = "disk faces and rim: wall motion 'rotating' about the shaft (or 'turns with zone' with a rotating zone around the disk); casing at rest"
+report = "torque on the disk about the shaft; C_M = 2 |T| / (ρ ω² a⁵) with T on both faces (the run's rotor summary gives it; per face it is half as large)"
+regimes = "I laminar, merged boundary layers; II laminar, separate; III turbulent, merged; IV turbulent, separate"
