@@ -65,6 +65,8 @@ pub mod eulerian;
 pub mod field;
 pub mod film;
 pub mod fire;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 pub mod grad;
 pub mod interface;
 pub mod matrix;

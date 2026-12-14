@@ -1,0 +1,182 @@
+//! The finite-volume linear solvers on the GPU (cargo feature `gpu`).
+//!
+//! Work package 1 of running the solver on the device: the foundation (context, mesh topology,
+//! matrix and vector kernels) and the Krylov solvers built on it. Nothing here is used unless asked
+//! for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`] never picks the GPU.
+//!
+//! * [`GpuContext`]: the device. The wgpu instance is made from the environment, so
+//!   `WGPU_BACKEND=vulkan` (a software Vulkan device such as lavapipe works), `WGPU_ADAPTER_NAME`
+//!   and `WGPU_POWER_PREF` apply. `SHADER_F64` is enabled when the adapter has it.
+//! * [`GpuMesh`]: owner, neighbour and the cells' faces as 32-bit indices, uploaded once per mesh.
+//! * [`Work`]: the matrix values and vectors on the device, and the kernels: matrix product by a
+//!   gather over each cell's faces in increasing face order (no atomics, the order of the serial
+//!   face loop), residual, `axpy`, `xpay`, scale, copy, and dot products by a two-pass workgroup
+//!   reduction. The kernels are WGSL with `alias real = f32 | f64`.
+//! * [`pcg`], [`bicgstab`], [`solve`]: Jacobi-preconditioned conjugate gradients and BiCGStab with
+//!   the scalars of the recurrences on the device and one read-back of the convergence scalars per
+//!   block of iterations (see [`krylov`]), with the stopping rule and residual normalisation of
+//!   [`crate::solve`].
+//!
+//! # Precision
+//!
+//! [`Precision::F64`] needs a device with `SHADER_F64` and gives the CPU solver's answer to
+//! round-off (up to the difference in preconditioner: the GPU uses Jacobi, the CPU DIC). With
+//! [`Precision::F32`] the device works in 32-bit numbers, which reaches a normalised residual of
+//! about 1e-6 and no further; ask for more and the solve runs to `max_iter`.
+//!
+//! # The CPU solver's hook
+//!
+//! `solve::set_sym_solver(SymSolver::Gpu)` makes [`crate::solve::pcg`] solve on the GPU when a
+//! device with 64-bit floats exists, and run the CPU path as `Auto` would otherwise, without an
+//! error. The GPU context, the mesh upload and the work vectors are kept from solve to solve
+//! (per mesh and precision), so only the matrix values and the vectors travel each time.
+//!
+//! # Limits
+//!
+//! The vectors are bound whole, so a mesh has at most as many cells as fit one storage buffer
+//! binding (about 16 M cells in 64-bit numbers on a device with 128 MiB bindings, 4 times that on
+//! Vulkan drivers that bind 2 GiB); the matrix product's entries and faces' coefficients are bound
+//! in windows (see [`mesh`]). Overset extra couplings ([`crate::solve::bicgstab_with`]) are not
+//! supported on the device.
+
+mod context;
+mod kernels;
+mod krylov;
+mod mesh;
+mod work;
+
+pub use context::{shared_instance, GpuContext, Precision};
+pub use kernels::{slot, Kernels, N_SCALARS};
+pub use mesh::{mesh_key, Chunk, GpuMesh, MeshKey};
+pub use work::{dispatch_dims, Op, Params, Work};
+
+use crate::matrix::LduMatrix;
+use crate::solve::{Controls, SolveInfo};
+use crate::FvMesh;
+use std::cell::Cell;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// Workspaces kept (each is a mesh's vectors on the device) and mesh uploads kept.
+const KEEP_WORK: usize = 2;
+const KEEP_MESH: usize = 4;
+
+struct Cache {
+    kernels: Vec<(Precision, Arc<Kernels>)>,
+    meshes: Vec<(MeshKey, Arc<GpuMesh>)>,
+    works: Vec<((MeshKey, Precision), Work)>,
+}
+
+static CACHE: Mutex<Cache> = Mutex::new(Cache { kernels: Vec::new(), meshes: Vec::new(), works: Vec::new() });
+
+thread_local! {
+    static SOLVES: Cell<usize> = const { Cell::new(0) };
+}
+
+fn cache() -> MutexGuard<'static, Cache> {
+    CACHE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The shared device, or why there is none.
+pub fn context() -> Result<Arc<GpuContext>, String> {
+    GpuContext::shared()
+}
+
+/// The shared device if there is one (the reason is dropped).
+pub fn try_context() -> Option<Arc<GpuContext>> {
+    GpuContext::shared().ok()
+}
+
+/// How many solves the GPU has run for the calling thread (through [`pcg`], [`bicgstab`],
+/// [`solve`] or the [`SymSolver::Gpu`](crate::solve::SymSolver::Gpu) hook).
+pub fn solves_run() -> usize {
+    SOLVES.with(|c| c.get())
+}
+
+/// Forget the cached uploads and work vectors (frees the device memory; the context stays).
+pub fn clear_cache() {
+    let mut c = cache();
+    c.works.clear();
+    c.meshes.clear();
+}
+
+/// Run `f` on the workspace of `m` in precision `prec`, made (and kept) on first use.
+pub fn with_work<R>(m: &FvMesh, prec: Precision, f: impl FnOnce(&mut Work) -> Result<R, String>) -> Result<R, String> {
+    let ctx = context()?;
+    if !ctx.supports(prec) {
+        return Err(format!("{} has no 64-bit floats in shaders (SHADER_F64): use Precision::F32", ctx.adapter_name));
+    }
+    let key = mesh_key(m);
+    let mut c = cache();
+    let at = match c.works.iter().position(|(k, _)| *k == (key, prec)) {
+        Some(i) => i,
+        None => {
+            let kernels = match c.kernels.iter().find(|(p, _)| *p == prec) {
+                Some((_, k)) => k.clone(),
+                None => {
+                    let k = Arc::new(Kernels::new(&ctx, prec)?);
+                    c.kernels.push((prec, k.clone()));
+                    k
+                }
+            };
+            let mesh = match c.meshes.iter().position(|(k, _)| *k == key) {
+                Some(i) => c.meshes[i].1.clone(),
+                None => {
+                    let g = Arc::new(GpuMesh::upload(&ctx, m)?);
+                    c.meshes.push((key, g.clone()));
+                    if c.meshes.len() > KEEP_MESH {
+                        c.meshes.remove(0);
+                    }
+                    g
+                }
+            };
+            let w = Work::new(&ctx, &kernels, &mesh)?;
+            c.works.push(((key, prec), w));
+            if c.works.len() > KEEP_WORK {
+                c.works.remove(0);
+            }
+            c.works.len() - 1
+        }
+    };
+    // most recently used last
+    let entry = c.works.remove(at);
+    c.works.push(entry);
+    let last = c.works.len() - 1;
+    f(&mut c.works[last].1)
+}
+
+/// Solve the symmetric system `a x = a.source` on the GPU by Jacobi-preconditioned CG, from the
+/// start vector `x`. The same controls and residual as [`crate::solve::pcg`].
+pub fn pcg(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, prec: Precision) -> Result<SolveInfo, String> {
+    let info = with_work(m, prec, |w| w.pcg(a, x, c))?;
+    SOLVES.with(|c| c.set(c.get() + 1));
+    Ok(info)
+}
+
+/// Solve `a x = a.source` on the GPU by BiCGStab with the Jacobi preconditioner (any matrix). The
+/// same controls and residual as [`crate::solve::bicgstab`].
+pub fn bicgstab(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, prec: Precision) -> Result<SolveInfo, String> {
+    let info = with_work(m, prec, |w| w.bicgstab(a, x, c))?;
+    SOLVES.with(|c| c.set(c.get() + 1));
+    Ok(info)
+}
+
+/// Solve `a x = a.source` on the GPU: CG for a symmetric matrix and BiCGStab otherwise, as
+/// [`crate::solve::solve`] picks.
+pub fn solve(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, prec: Precision) -> Result<SolveInfo, String> {
+    if a.is_symmetric() {
+        pcg(a, m, x, c, prec)
+    } else {
+        bicgstab(a, m, x, c, prec)
+    }
+}
+
+/// The hook of [`crate::solve::pcg`] for `SymSolver::Gpu`: a GPU solve in 64-bit numbers, or `None`
+/// (nothing done, no error) when there is no device, it has no 64-bit floats, or the mesh does not
+/// fit it, and the CPU path runs instead.
+pub(crate) fn pcg_hook(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls) -> Option<SolveInfo> {
+    let ctx = try_context()?;
+    if !ctx.f64 {
+        return None;
+    }
+    pcg(a, m, x, c, Precision::F64).ok()
+}

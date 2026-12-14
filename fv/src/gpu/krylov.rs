@@ -1,0 +1,202 @@
+//! Preconditioned conjugate gradients and BiCGStab on the device.
+//!
+//! The vectors, the scalars of the recurrences (`rho`, `alpha`, `beta`, `omega`, the residual, the
+//! iteration count) and the stopping rule all live on the device. A block of `check_every`
+//! iterations is the same list of dispatches encoded that many times into one submission; after
+//! the block the host reads the scalars (a few hundred bytes) to see whether to go on. The kernels
+//! of an iteration do nothing once the method has stopped (`sc[ACTIVE] == 0`, set by the scalar
+//! kernel that applies the stopping rule), so the answer is the one a check after every single
+//! iteration would give: the same iteration count and the same numbers, whatever `check_every` is.
+//!
+//! The rule and the normalisation are those of [`crate::solve`]: the residual is
+//! `Σ|b − A x| / Σ(|A x − A x̄| + |b − A x̄|)` with `x̄` the mean of `x` on entry, a solve stops when
+//! it is below [`Controls::tolerance`] or [`Controls::rel_tol`] times the initial residual, or after
+//! [`Controls::max_iter`] iterations. The preconditioner is Jacobi (the inverse diagonal), which
+//! runs in parallel; the iteration counts are those of that preconditioner, not of the CPU's DIC.
+
+use super::kernels::{slot, N_SCALARS};
+use super::work::{Op, Work};
+use crate::matrix::LduMatrix;
+use crate::solve::{Controls, SolveInfo};
+
+/// A Krylov method's work vectors and its lists of dispatches.
+pub struct Prog {
+    _vectors: Vec<wgpu::Buffer>,
+    /// Buffers cleared to zero before the first iteration.
+    clear: Vec<wgpu::Buffer>,
+    /// The initial residual and the normalisation, and the Jacobi preconditioner.
+    setup: Vec<Op>,
+    /// What the first iteration needs besides the cleared vectors.
+    init: Vec<Op>,
+    /// One iteration.
+    iter: Vec<Op>,
+    /// `rho` of the iteration before the first: 0 for CG (its first `beta` is 0), 1 for BiCGStab.
+    rho_old: f64,
+}
+
+fn done(c: &Controls, r0: f64, r: f64) -> bool {
+    r < c.tolerance || (c.rel_tol > 0.0 && r < c.rel_tol * r0)
+}
+
+impl Work {
+    fn build_pcg(&self) -> Prog {
+        let (z, p, q) = (self.vector("z"), self.vector("p"), self.vector("q"));
+        let (x, b, r, dinv) = (&self.x, &self.b, &self.r, &self.dinv);
+        let mut setup = vec![self.vec_op("k_fill", None, None, Some(&z), slot::MEAN, 0, 1, false)];
+        setup.extend(self.spmv_ops(x, &q, None, false));
+        setup.extend(self.spmv_ops(&z, &p, None, false));
+        setup.extend(self.reduce_ops("k_norm", Some(&q), Some(&p), Some(b), slot::NRAW, false));
+        setup.push(self.vec_op("k_waxpy", Some(b), Some(&q), Some(r), slot::ONE, 0, -1, false));
+        setup.extend(self.reduce_ops("k_l1", Some(r), None, None, slot::RAW, false));
+        setup.push(self.vec_op("k_recip", Some(&self.diag), None, Some(dinv), 0, 0, 1, false));
+
+        let mut iter = vec![self.vec_op("k_vmul", Some(dinv), Some(r), Some(&z), 0, 0, 1, true)];
+        iter.extend(self.reduce_ops("k_dot", Some(r), Some(&z), None, slot::RHO, true));
+        iter.push(self.scalar_op("s_pcg_beta"));
+        iter.push(self.vec_op("k_xpay", Some(&z), None, Some(&p), slot::BETA, 0, 1, true));
+        iter.extend(self.spmv_ops(&p, &q, None, true));
+        iter.extend(self.reduce_ops("k_dot", Some(&p), Some(&q), None, slot::PQ, true));
+        iter.push(self.scalar_op("s_pcg_alpha"));
+        iter.push(self.vec_op("k_axpy", Some(&p), None, Some(x), slot::ALPHA, 0, 1, true));
+        iter.push(self.vec_op("k_axpy", Some(&q), None, Some(r), slot::ALPHA, 0, -1, true));
+        iter.extend(self.reduce_ops("k_l1", Some(r), None, None, slot::RAW, true));
+        iter.push(self.scalar_op("s_pcg_check"));
+        Prog { clear: vec![p.clone()], _vectors: vec![z, p, q], setup, init: Vec::new(), iter, rho_old: 0.0 }
+    }
+
+    fn build_bicgstab(&self) -> Prog {
+        let [rhat, p, v, y, s, zz, t] = ["rhat", "p", "v", "y", "s", "zz", "t"].map(|l| self.vector(l));
+        let (x, b, r, dinv) = (&self.x, &self.b, &self.r, &self.dinv);
+        let mut setup = vec![self.vec_op("k_fill", None, None, Some(&y), slot::MEAN, 0, 1, false)];
+        setup.extend(self.spmv_ops(x, &t, None, false));
+        setup.extend(self.spmv_ops(&y, &zz, None, false));
+        setup.extend(self.reduce_ops("k_norm", Some(&t), Some(&zz), Some(b), slot::NRAW, false));
+        setup.push(self.vec_op("k_waxpy", Some(b), Some(&t), Some(r), slot::ONE, 0, -1, false));
+        setup.extend(self.reduce_ops("k_l1", Some(r), None, None, slot::RAW, false));
+        setup.push(self.vec_op("k_recip", Some(&self.diag), None, Some(dinv), 0, 0, 1, false));
+
+        let init = vec![self.vec_op("k_copy", Some(r), None, Some(&rhat), 0, 0, 1, false)];
+        let mut iter = Vec::new();
+        iter.extend(self.reduce_ops("k_dot", Some(&rhat), Some(r), None, slot::RHO, true));
+        iter.push(self.scalar_op("s_bi_beta"));
+        iter.push(self.vec_op("k_bicg_p", Some(r), Some(&v), Some(&p), slot::BETA, slot::OMEGA, 1, true));
+        iter.push(self.vec_op("k_vmul", Some(dinv), Some(&p), Some(&y), 0, 0, 1, true));
+        iter.extend(self.spmv_ops(&y, &v, None, true));
+        iter.extend(self.reduce_ops("k_dot", Some(&rhat), Some(&v), None, slot::RV, true));
+        iter.push(self.scalar_op("s_bi_alpha"));
+        iter.push(self.vec_op("k_waxpy", Some(r), Some(&v), Some(&s), slot::ALPHA, 0, -1, true));
+        iter.extend(self.reduce_ops("k_l1", Some(&s), None, None, slot::RAW, true));
+        iter.push(self.scalar_op("s_bi_half"));
+        iter.push(self.vec_op("k_vmul", Some(dinv), Some(&s), Some(&zz), 0, 0, 1, true));
+        iter.extend(self.spmv_ops(&zz, &t, None, true));
+        iter.extend(self.reduce_ops("k_dot", Some(&t), Some(&t), None, slot::TT, true));
+        iter.extend(self.reduce_ops("k_dot", Some(&t), Some(&s), None, slot::TS, true));
+        iter.push(self.scalar_op("s_bi_omega"));
+        iter.push(self.vec_op("k_xupd2", Some(&y), Some(&zz), Some(x), slot::ALPHA, slot::OMEGA, 1, true));
+        iter.push(self.vec_op("k_waxpy", Some(&s), Some(&t), Some(r), slot::OMEGA, 0, -1, true));
+        iter.extend(self.reduce_ops("k_l1", Some(r), None, None, slot::RAW, true));
+        iter.push(self.scalar_op("s_bi_check"));
+        Prog { clear: vec![p.clone(), v.clone()], _vectors: vec![rhat, p, v, y, s, zz, t], setup, init, iter, rho_old: 1.0 }
+    }
+
+    /// Solve `A x = source` for the symmetric `a` by Jacobi-preconditioned conjugate gradients, from
+    /// the start vector `x`. `a` must belong to the mesh of this workspace.
+    pub fn pcg(&mut self, a: &LduMatrix, x: &mut [f64], c: &Controls) -> Result<SolveInfo, String> {
+        let prog = match self.pcg.take() {
+            Some(p) => p,
+            None => self.build_pcg(),
+        };
+        let r = self.run_prog(&prog, a, x, c);
+        self.pcg = Some(prog);
+        r
+    }
+
+    /// Solve `A x = source` by BiCGStab with the Jacobi preconditioner (any matrix).
+    pub fn bicgstab(&mut self, a: &LduMatrix, x: &mut [f64], c: &Controls) -> Result<SolveInfo, String> {
+        let prog = match self.bicg.take() {
+            Some(p) => p,
+            None => self.build_bicgstab(),
+        };
+        let r = self.run_prog(&prog, a, x, c);
+        self.bicg = Some(prog);
+        r
+    }
+
+    fn run_prog(&mut self, prog: &Prog, a: &LduMatrix, x: &mut [f64], c: &Controls) -> Result<SolveInfo, String> {
+        let n = self.n;
+        if x.len() != n || a.source.len() != n {
+            return Err(format!("{} unknowns and {} source entries for a mesh of {n} cells", x.len(), a.source.len()));
+        }
+        if n == 0 {
+            return Ok(SolveInfo { iterations: 0, initial_residual: 0.0, final_residual: 0.0, converged: true });
+        }
+        self.load_matrix(a)?;
+        self.write_real(&self.x, x);
+        self.write_real(&self.b, &a.source);
+        let mean = x.iter().sum::<f64>() / n as f64;
+        let mut s = [0.0; N_SCALARS];
+        s[slot::ONE as usize] = 1.0;
+        s[slot::MEAN as usize] = mean;
+        self.write_scalars(&s);
+        self.run(&prog.setup);
+        let sc = self.read_scalars()?;
+        let norm = sc[slot::NRAW as usize] + 1e-300;
+        let r0 = sc[slot::RAW as usize] / norm;
+        let mut info = SolveInfo { iterations: 0, initial_residual: r0, final_residual: r0, converged: done(c, r0, r0) };
+        if info.converged || c.max_iter == 0 {
+            return Ok(info);
+        }
+
+        // the controls and the state of the recurrences, then the first iteration's vectors
+        let set = |s: &mut [f64; N_SCALARS], k: u32, v: f64| s[k as usize] = v;
+        set(&mut s, slot::ACTIVE, 1.0);
+        set(&mut s, slot::NORM, norm.max(f32::MIN_POSITIVE as f64));
+        set(&mut s, slot::R0, r0);
+        set(&mut s, slot::TOL, c.tolerance);
+        set(&mut s, slot::RELTOL, c.rel_tol);
+        set(&mut s, slot::MAXIT, c.max_iter as f64);
+        set(&mut s, slot::RES, r0);
+        set(&mut s, slot::RHO_OLD, prog.rho_old);
+        set(&mut s, slot::ALPHA, 1.0);
+        set(&mut s, slot::OMEGA, 1.0);
+        self.write_scalars(&s);
+        {
+            let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("init") });
+            for b in &prog.clear {
+                enc.clear_buffer(b, 0, None);
+            }
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+                self.encode(&mut pass, &prog.init);
+            }
+            self.ctx.queue.submit(Some(enc.finish()));
+        }
+
+        // blocks of iterations, one read-back each
+        let block = self.check_every.max(1);
+        let mut last = sc;
+        for _ in 0..c.max_iter.div_ceil(block) + 2 {
+            let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("iterations") });
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+                for _ in 0..block {
+                    self.encode(&mut pass, &prog.iter);
+                }
+            }
+            self.copy_scalars(&mut enc);
+            self.ctx.queue.submit(Some(enc.finish()));
+            last = self.take_scalars()?;
+            if last[slot::ACTIVE as usize] == 0.0 {
+                break;
+            }
+        }
+        info.iterations = last[slot::ITER as usize] as usize;
+        info.final_residual = last[slot::RES as usize];
+        info.converged = last[slot::CONV as usize] != 0.0;
+        if info.iterations > 0 {
+            let xb = self.x.clone();
+            self.download(&xb, x)?;
+        }
+        Ok(info)
+    }
+}
