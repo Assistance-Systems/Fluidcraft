@@ -41,6 +41,7 @@ use super::field::{DeviceMatrix, GpuArray, GpuField};
 use super::fvk::{FvKernels, Role, P};
 use super::geom::{pack, GpuGeom};
 use super::kernels::Kernels;
+use super::amgdev::HostTopology;
 use super::krylov::DeviceMethod;
 use super::mesh::GpuMesh;
 use super::work::{dispatch_dims, Work};
@@ -151,6 +152,9 @@ pub struct FvDevice {
     /// The solvers' workspace, made by the first solve.
     pub work: Option<Work>,
     scratch: OnceLock<Scratch>,
+    /// The mesh's owner and neighbour lists on the host, for the structure of the AMG hierarchy of
+    /// a matrix that is on the device ([`DeviceMethod::PcgAmg`]); set by [`FvDevice::attach_topology`].
+    topology: Option<Arc<HostTopology>>,
     dummy: wgpu::Buffer,
     /// The most workgroups of one dispatch along one dimension (the device's limit; a smaller one
     /// makes grids of workgroups, for testing the indexing of meshes of over 16 M cells).
@@ -170,7 +174,16 @@ impl FvDevice {
         let solver_kernels = Arc::new(Kernels::new(ctx, prec)?);
         let mesh = Arc::new(GpuMesh::upload(ctx, m)?);
         let geom = Arc::new(GpuGeom::upload(ctx, m, prec)?);
-        Self::from_parts(ctx, kernels, solver_kernels, mesh, geom)
+        let mut dev = Self::from_parts(ctx, kernels, solver_kernels, mesh, geom)?;
+        dev.attach_topology(m);
+        Ok(dev)
+    }
+
+    /// Keep a host copy of the mesh's owner and neighbour lists: the AMG preconditioner of a matrix
+    /// on the device ([`DeviceMethod::PcgAmg`]) builds the structure of its hierarchy from them.
+    /// [`FvDevice::new`] and [`with_fv`](super::with_fv) do it.
+    pub fn attach_topology(&mut self, m: &FvMesh) {
+        self.topology = Some(Arc::new(HostTopology::of(m)));
     }
 
     /// The operators from parts that may be shared (see [`with_fv`](super::with_fv)).
@@ -190,6 +203,7 @@ impl FvDevice {
             solver_kernels,
             work: None,
             scratch: OnceLock::new(),
+            topology: None,
             dummy: ctx.storage("dummy", 64),
             max_groups: ctx.limits.max_compute_workgroups_per_dimension,
             adaptive_block: true,
@@ -783,10 +797,11 @@ impl FvDevice {
     // ---- solve ------------------------------------------------------------------------------------
 
     /// Solve `a x = a.source` on the device from the start vector in `x`, with Jacobi-preconditioned CG
-    /// (symmetric matrices) or BiCGStab, with the rule and normalisation of [`crate::solve`]: the
-    /// matrix and the vector stay on the device, only the convergence scalars are read back. The
-    /// AMG preconditioner needs the matrix on the host (its hierarchy is made there); use
-    /// [`pcg_amg`](super::pcg_amg) for it.
+    /// (symmetric matrices), BiCGStab, or CG preconditioned with the aggregation multigrid cycle
+    /// ([`DeviceMethod::PcgAmg`]: the structure of the hierarchy is made on the host from a copy
+    /// of the first matrix and kept, its values are summed on the device each time), with the rule
+    /// and normalisation of [`crate::solve`]: the matrix and the vector stay on the device, only
+    /// the convergence scalars are read back.
     pub fn solve(&mut self, a: &DeviceMatrix, x: &GpuArray, method: DeviceMethod, c: &Controls) -> Result<SolveInfo, String> {
         self.expect_matrix(a)?;
         self.expect("solution", x, self.n_cells(), 1)?;
@@ -794,9 +809,16 @@ impl FvDevice {
             self.work = Some(Work::new(&self.ctx, &self.solver_kernels, &self.mesh)?);
         }
         let ctx = self.ctx.clone();
+        let topo = self.topology.clone();
         let w = self.work.as_mut().unwrap();
         w.check_every = if self.adaptive_block && self.last_iterations > 0 { (self.last_iterations + 1).clamp(2, DEFAULT_BLOCK) } else { DEFAULT_BLOCK };
-        let info = ctx.guarded(|| w.solve_device(a, x, method, c))?;
+        let info = match method {
+            DeviceMethod::PcgAmg(st) => {
+                let topo = topo.ok_or("the AMG preconditioner needs the mesh's topology on the host: FvDevice::attach_topology")?;
+                ctx.guarded(|| w.solve_device_amg(a, x, c, &st, &topo))?
+            }
+            _ => ctx.guarded(|| w.solve_device(a, x, method, c))?,
+        };
         self.last_iterations = info.iterations;
         Ok(info)
     }

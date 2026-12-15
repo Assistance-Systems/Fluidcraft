@@ -18,6 +18,7 @@ use super::context::Precision;
 use super::kernels::{slot, N_SCALARS};
 use super::field::{DeviceMatrix, GpuArray};
 use super::work::{Op, Params, Work};
+use crate::amg::AmgSettings;
 use crate::matrix::LduMatrix;
 use crate::solve::{Controls, SolveInfo};
 
@@ -27,7 +28,7 @@ pub struct Prog {
     /// Buffers cleared to zero before the first iteration.
     clear: Vec<wgpu::Buffer>,
     /// The initial residual and the normalisation, and the Jacobi preconditioner.
-    setup: Vec<Op>,
+    pub(super) setup: Vec<Op>,
     /// What the first iteration needs besides the cleared vectors.
     init: Vec<Op>,
     /// One iteration.
@@ -241,6 +242,17 @@ impl Work {
         }
         self.run(&prog.setup);
         let sc = self.read_scalars()?;
+        self.iterate_prog(prog, c, sc)
+    }
+
+    /// The part of a solve after the set-up: `sc` are the scalars read back after the set-up ops
+    /// (the residual and its normalisation); stops at once when the controls are met, otherwise
+    /// runs the blocks of iterations.
+    pub(super) fn iterate_prog(&mut self, prog: &Prog, c: &Controls, sc: Vec<f64>) -> Result<SolveInfo, String> {
+        let n = self.n;
+        let mut s = [0.0; N_SCALARS];
+        s[slot::ONE as usize] = 1.0;
+        s[slot::NCELL as usize] = n as f64;
         let norm = sc[slot::NRAW as usize] + 1e-300;
         let r0 = sc[slot::RAW as usize] / norm;
         let mut info = SolveInfo { iterations: 0, initial_residual: r0, final_residual: r0, converged: done(c, r0, r0) };
@@ -309,49 +321,78 @@ impl Work {
     /// start vector are copied into the workspace's buffers on the device (a few copies of the
     /// size of the matrix, against iterations that each read it several times).
     pub fn solve_device(&mut self, a: &DeviceMatrix, x: &GpuArray, method: DeviceMethod, c: &Controls) -> Result<SolveInfo, String> {
-        let n = self.n;
-        let (ni, rs) = (self.mesh.n_internal, self.prec.bytes() as u64);
-        if a.diag.len != n || a.upper.len != ni || a.lower.len != ni || a.source.len != n || x.len != n || x.comps != 1 || a.diag.prec != self.prec || x.prec != self.prec {
-            return Err(format!("the device matrix or vector does not belong to this workspace ({n} cells, {ni} internal faces, {:?})", self.prec));
+        if let DeviceMethod::PcgAmg(_) = method {
+            return Err("the AMG preconditioner of a matrix on the device needs the host's copy of the mesh topology: use Work::solve_device_amg or FvDevice::solve".into());
         }
+        let n = self.n;
+        self.check_device_args(a, x)?;
         if n == 0 {
             return Ok(SolveInfo { iterations: 0, initial_residual: 0.0, final_residual: 0.0, converged: true });
         }
-        {
-            let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("load-device-matrix") });
-            enc.copy_buffer_to_buffer(&a.diag.buf, 0, &self.diag, 0, n as u64 * rs);
-            if ni > 0 {
-                enc.copy_buffer_to_buffer(&a.upper.buf, 0, &self.upper, 0, ni as u64 * rs);
-                enc.copy_buffer_to_buffer(&a.lower.buf, 0, &self.lower, 0, ni as u64 * rs);
-            }
-            enc.copy_buffer_to_buffer(&a.source.buf, 0, &self.b, 0, n as u64 * rs);
-            enc.copy_buffer_to_buffer(&x.buf, 0, &self.x, 0, n as u64 * rs);
-            self.ctx.queue.submit(Some(enc.finish()));
-        }
+        self.load_device(a, x);
         let prog = match method {
             DeviceMethod::Pcg => self.pcg.take().unwrap_or_else(|| self.build_pcg()),
             DeviceMethod::BiCgStab => self.bicg.take().unwrap_or_else(|| self.build_bicgstab()),
+            DeviceMethod::PcgAmg(_) => unreachable!(),
         };
         let r = self.run_prog_core(&prog, c, None);
         match method {
             DeviceMethod::Pcg => self.pcg = Some(prog),
             DeviceMethod::BiCgStab => self.bicg = Some(prog),
+            DeviceMethod::PcgAmg(_) => unreachable!(),
         }
         let info = r?;
         if info.iterations > 0 {
-            let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("store-solution") });
-            enc.copy_buffer_to_buffer(&self.x, 0, &x.buf, 0, n as u64 * rs);
-            self.ctx.queue.submit(Some(enc.finish()));
+            self.store_device_solution(x);
         }
         Ok(info)
+    }
+
+    /// Whether the device matrix and vector belong to this workspace.
+    pub(super) fn check_device_args(&self, a: &DeviceMatrix, x: &GpuArray) -> Result<(), String> {
+        let n = self.n;
+        let ni = self.mesh.n_internal;
+        if a.diag.len != n || a.upper.len != ni || a.lower.len != ni || a.source.len != n || x.len != n || x.comps != 1 || a.diag.prec != self.prec || x.prec != self.prec {
+            return Err(format!("the device matrix or vector does not belong to this workspace ({n} cells, {ni} internal faces, {:?})", self.prec));
+        }
+        Ok(())
+    }
+
+    /// Copy the device matrix, its source and the start vector into the workspace's buffers.
+    pub(super) fn load_device(&self, a: &DeviceMatrix, x: &GpuArray) {
+        let (n, ni, rs) = (self.n, self.mesh.n_internal, self.prec.bytes() as u64);
+        let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("load-device-matrix") });
+        enc.copy_buffer_to_buffer(&a.diag.buf, 0, &self.diag, 0, n as u64 * rs);
+        if ni > 0 {
+            enc.copy_buffer_to_buffer(&a.upper.buf, 0, &self.upper, 0, ni as u64 * rs);
+            enc.copy_buffer_to_buffer(&a.lower.buf, 0, &self.lower, 0, ni as u64 * rs);
+        }
+        enc.copy_buffer_to_buffer(&a.source.buf, 0, &self.b, 0, n as u64 * rs);
+        enc.copy_buffer_to_buffer(&x.buf, 0, &self.x, 0, n as u64 * rs);
+        self.ctx.queue.submit(Some(enc.finish()));
+    }
+
+    /// Copy the workspace's solution into the device vector `x`.
+    pub(super) fn store_device_solution(&self, x: &GpuArray) {
+        let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("store-solution") });
+        enc.copy_buffer_to_buffer(&self.x, 0, &x.buf, 0, self.n as u64 * self.prec.bytes() as u64);
+        self.ctx.queue.submit(Some(enc.finish()));
     }
 }
 
 /// The Krylov method of [`Work::solve_device`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DeviceMethod {
     /// Conjugate gradients with the Jacobi preconditioner: symmetric positive definite matrices.
     Pcg,
     /// BiCGStab with the Jacobi preconditioner: any matrix.
     BiCgStab,
+    /// Conjugate gradients preconditioned with the aggregation multigrid cycle of [`crate::amg`]
+    /// (these settings), for a symmetric positive definite matrix such as a pressure equation. The
+    /// matrix is on the device: the structure of the hierarchy is built on the host from a copy
+    /// of the first matrix (and again when the strong connections change, as the CPU's rule says),
+    /// the values of the coarse levels are summed on the device each time. Needs
+    /// [`FvDevice::solve`](super::FvDevice::solve) (which knows the mesh) or
+    /// [`Work::solve_device_amg`].
+    PcgAmg(AmgSettings),
 }

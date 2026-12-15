@@ -81,10 +81,12 @@ pub struct RowChunk {
 pub(super) struct LevelG {
     pub n: usize,
     ncol: usize,
-    start: wgpu::Buffer,
+    pub(super) start: wgpu::Buffer,
     col: wgpu::Buffer,
-    val: wgpu::Buffer,
-    ei: wgpu::Buffer,
+    /// The level's values in the slot layout of the CPU hierarchy: the entries (in the order of the
+    /// compressed rows), then the diagonal. The cycle's windows cover the entries only.
+    pub(super) val: wgpu::Buffer,
+    pub(super) ei: wgpu::Buffer,
     order: wgpu::Buffer,
     agg: Option<wgpu::Buffer>,
     mstart: Option<wgpu::Buffer>,
@@ -118,7 +120,7 @@ pub(super) struct AmgGpu {
     pub id: u64,
     pub levels: Vec<LevelG>,
     /// The inverse of the coarsest matrix, and the bind group that lets the dense kernel read it.
-    dense: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+    pub(super) dense: Option<(wgpu::Buffer, wgpu::BindGroup)>,
     /// A group 1 with nothing in it, for kernels that use no level.
     plain: wgpu::BindGroup,
     pub(super) prog: Option<(ProgKey, Prog)>,
@@ -321,7 +323,7 @@ impl Work {
     }
 
     /// Put the structure of `s` on the device.
-    fn upload_amg(&self, s: &Structure) -> Result<AmgGpu, String> {
+    pub(super) fn upload_amg(&self, s: &Structure) -> Result<AmgGpu, String> {
         let ctx = &self.ctx;
         let rs = self.prec.bytes();
         let elem = rs.max(4);
@@ -363,10 +365,10 @@ impl Work {
             col.resize(col.len() + pad, 0);
             let start_b = ctx.storage_from("amg-start", bytemuck::cast_slice(&start));
             let col_b = ctx.storage_from("amg-col", bytemuck::cast_slice(&col));
-            let val_b = ctx.storage("amg-val", ((pat.nnz() + pad) * rs) as u64);
+            let val_b = ctx.storage("amg-val", ((pat.nnz() + n + pad) * rs) as u64);
             let ei_b = ctx.storage("amg-ei", (2 * n * rs) as u64);
             let order_b = ctx.storage_from("amg-order", bytemuck::cast_slice(order));
-            bytes += (start.len() * 4 + col.len() * 4 + (pat.nnz() + pad) * rs + 2 * n * rs + n * 4) as u64;
+            bytes += (start.len() * 4 + col.len() * 4 + (pat.nnz() + n + pad) * rs + 2 * n * rs + n * 4) as u64;
             let (mut agg_b, mut mstart_b, mut members_b) = (None, None, None);
             if let Some(tr) = tr {
                 let ms = u32s(&tr.mstart);
@@ -447,6 +449,37 @@ impl Work {
         Ok(AmgGpu { id: s.id, levels, dense: None, plain, prog: None, bytes })
     }
 
+    /// Make the buffer of the coarsest level's dense inverse (`nl` unknowns) and the bind group
+    /// that lets the dense kernel read it, if the hierarchy does not have them yet.
+    pub(super) fn ensure_dense(&self, g: &mut AmgGpu, nl: usize) -> Result<(), String> {
+        if g.dense.is_some() {
+            return Ok(());
+        }
+        let bytes = (nl * nl) as u64 * self.prec.bytes() as u64;
+        let limit = self.ctx.max_binding_bytes();
+        if bytes > limit {
+            return Err(format!("the inverse of the {nl} coarsest unknowns takes {} MiB, over the {} MiB a binding holds", bytes >> 20, limit >> 20));
+        }
+        let buf = self.ctx.storage("amg-dense", bytes);
+        let layouts = self.kernels.amg_layouts();
+        let d = &self.dummy_ro;
+        let bind = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("fv-amg-dense"),
+            layout: &layouts.bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: d.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: d.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: d.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: d.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: d.as_entire_binding() },
+            ],
+        });
+        g.bytes += bytes;
+        g.dense = Some((buf, bind));
+        Ok(())
+    }
+
     /// Write the values of the CPU hierarchy `num` (and the coarsest inverse) to the device; the
     /// seconds the inverse took.
     fn write_amg_values<T: Real + bytemuck::Pod>(&self, g: &mut AmgGpu, s: &Structure, num: &Numeric<T>) -> Result<f64, String> {
@@ -466,34 +499,11 @@ impl Work {
         }
         if let (true, Some(chol)) = (s.direct, &num.chol) {
             let nl = g.levels.last().map_or(0, |l| l.n);
-            let bytes = (nl * nl) as u64 * self.prec.bytes() as u64;
-            let limit = self.ctx.max_binding_bytes();
-            if bytes > limit {
-                return Err(format!("the inverse of the {nl} coarsest unknowns takes {} MiB, over the {} MiB a binding holds", bytes >> 20, limit >> 20));
-            }
+            self.ensure_dense(g, nl)?;
             let t = Instant::now();
             let inv = dense_inverse(nl, chol);
             let inv: Vec<T> = inv.par_iter().map(|&v| T::from_f64(v)).collect();
             inverse_time = t.elapsed().as_secs_f64();
-            if g.dense.is_none() {
-                let buf = self.ctx.storage("amg-dense", bytes);
-                let layouts = self.kernels.amg_layouts();
-                let d = &self.dummy_ro;
-                let bind = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("fv-amg-dense"),
-                    layout: &layouts.bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: d.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: d.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 2, resource: buf.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 3, resource: d.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 4, resource: d.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 5, resource: d.as_entire_binding() },
-                    ],
-                });
-                g.bytes += bytes;
-                g.dense = Some((buf, bind));
-            }
             q.write_buffer(&g.dense.as_ref().unwrap().0, 0, bytemuck::cast_slice(&inv));
         }
         Ok(inverse_time)

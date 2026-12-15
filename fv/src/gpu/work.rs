@@ -97,6 +97,8 @@ pub struct Work {
     stage_x: Option<wgpu::Buffer>,
     /// The AMG hierarchy on the device (see the `amg` module), made by the first AMG solve.
     pub(super) amg: Option<super::amg::AmgGpu>,
+    /// The hierarchy of the matrix last solved with [`Work::solve_device_amg`] (see the `amgdev` module).
+    pub(super) damg: Option<super::amgdev::DevAmg>,
     /// The most bytes of one window of a hierarchy level's entries (the device's binding limit
     /// unless a test sets it lower to make chunks).
     pub amg_budget: u64,
@@ -196,6 +198,7 @@ impl Work {
             check_every: 12,
             stage_x: None,
             amg: None,
+            damg: None,
             amg_budget: limit,
             amg_times: AmgTimes::default(),
         })

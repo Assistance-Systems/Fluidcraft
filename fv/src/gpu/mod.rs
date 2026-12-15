@@ -112,6 +112,7 @@
 //! device.
 
 mod amg;
+mod amgdev;
 mod context;
 mod field;
 mod fvk;
@@ -124,6 +125,7 @@ mod transport;
 mod work;
 
 pub use amg::RowChunk;
+pub use amgdev::HostTopology;
 pub use context::{shared_instance, GpuContext, Precision};
 pub use field::{bc_code, DeviceMatrix, GpuArray, GpuField};
 pub use fvk::{FvKernels, Role, P};
@@ -310,7 +312,8 @@ fn with_fv_in<R>(ctx: &Arc<GpuContext>, c: &mut Cache, m: &FvMesh, prec: Precisi
             };
             let kernels = shared_kernels(ctx, c, prec)?;
             let mesh = shared_mesh(ctx, c, m)?;
-            let dev = FvDevice::from_parts(ctx, fvk, kernels, mesh, geom)?;
+            let mut dev = FvDevice::from_parts(ctx, fvk, kernels, mesh, geom)?;
+            dev.attach_topology(m);
             c.fvs.push((key, dev));
             if c.fvs.len() > KEEP_FV {
                 c.fvs.remove(0);

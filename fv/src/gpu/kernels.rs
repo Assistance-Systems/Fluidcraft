@@ -82,6 +82,8 @@ pub struct Kernels {
     /// The AMG kernels' module and layouts, made when the first AMG kernel is asked for (a device
     /// with few storage buffers per stage can still run everything else).
     amg: OnceLock<AmgLayouts>,
+    /// The kernels that fill the hierarchy from a matrix on the device (amgfill.wgsl).
+    fill: OnceLock<FillLayouts>,
     pipes: Mutex<HashMap<&'static str, wgpu::ComputePipeline>>,
 }
 
@@ -89,6 +91,14 @@ pub struct Kernels {
 pub struct AmgLayouts {
     module: wgpu::ShaderModule,
     /// Group 1: one level of the hierarchy.
+    pub bgl: wgpu::BindGroupLayout,
+    pl: wgpu::PipelineLayout,
+}
+
+/// The module and layout of the hierarchy-filling kernels (amgfill.wgsl): one group of six storage
+/// buffers and the parameters, the same for every kernel.
+pub struct FillLayouts {
+    module: wgpu::ShaderModule,
     pub bgl: wgpu::BindGroupLayout,
     pl: wgpu::PipelineLayout,
 }
@@ -146,7 +156,7 @@ impl Kernels {
         let pl_vec = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fv-vector-kernels"), bind_group_layouts: &[Some(&bgl0)], immediate_size: 0 });
         let pl_mat =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fv-matrix-kernels"), bind_group_layouts: &[Some(&bgl0), Some(&bgl1)], immediate_size: 0 });
-        Ok(Kernels { prec, ctx: ctx.clone(), module, bgl0, bgl1, pl_vec, pl_mat, head, amg: OnceLock::new(), pipes: Mutex::new(HashMap::new()) })
+        Ok(Kernels { prec, ctx: ctx.clone(), module, bgl0, bgl1, pl_vec, pl_mat, head, amg: OnceLock::new(), fill: OnceLock::new(), pipes: Mutex::new(HashMap::new()) })
     }
 
     /// The AMG kernels' shader module and layouts (compiled on the first call).
@@ -166,15 +176,44 @@ impl Kernels {
         })
     }
 
-    /// The pipeline of the entry point `name` of kernels.wgsl, or of amg.wgsl for the names that
-    /// start with `a_`.
+    /// The hierarchy-filling kernels' module and layout (compiled on the first call).
+    pub fn fill_layouts(&self) -> &FillLayouts {
+        self.fill.get_or_init(|| {
+            let device = &self.ctx.device;
+            // 32-bit row sums of a matrix made in 32 bits carry rounding noise of a few ulps of the
+            // diagonal; rows whose sum is within `SNAP` diagonals are taken to sum to zero
+            let snap = match self.prec {
+                Precision::F32 => "1e-6",
+                Precision::F64 => "0.0",
+            };
+            let src = format!("{}const SNAP: real = {snap};\n{}", self.head, include_str!("amgfill.wgsl"));
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("fv-amg-fill"), source: wgpu::ShaderSource::Wgsl(src.into()) });
+            let mut entries: Vec<wgpu::BindGroupLayoutEntry> = (0..6).map(|i| storage_entry(i, i < 4)).collect();
+            entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            });
+            let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("fv-amg-fill"), entries: &entries });
+            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fv-amg-fill"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
+            FillLayouts { module, bgl, pl }
+        })
+    }
+
+    /// The pipeline of the entry point `name` of kernels.wgsl, of amg.wgsl for the names that
+    /// start with `a_`, or of amgfill.wgsl for those that start with `f_`.
     pub fn pipe(&self, name: &'static str) -> wgpu::ComputePipeline {
         let amg = name.starts_with("a_");
+        let fill = name.starts_with("f_");
         let mut pipes = self.pipes.lock().unwrap();
         pipes
             .entry(name)
             .or_insert_with(|| {
-                let (layout, module) = if amg {
+                let (layout, module) = if fill {
+                    let l = self.fill_layouts();
+                    (&l.pl, &l.module)
+                } else if amg {
                     let l = self.amg_layouts();
                     (&l.pl, &l.module)
                 } else {
