@@ -400,6 +400,51 @@ fn k_lap_bnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     oe[f] = src;
 }
 
+// the face fluxes of a Laplacian term (ops::laplacian_flux), all faces; thread f is face f.  ia phi,
+// ib boundary values, ic conditions, id gamma, ie gradient (p.i0 = 1), p.i1 = 1 on a poor mesh; oa
+// the flux, positive out of the owner.
+@compute @workgroup_size(256)
+fn k_lap_flux(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    let po = own[f];
+    let s = sf_at(f);
+    let ss = dotv(s, s);
+    var fl = real(0);
+    if (f < p.ni) {
+        let q = nbr[f];
+        let d = dl_at(f);
+        let ds = dotv(d, s);
+        let coef = id[f] * ss / ds;
+        fl = coef * (ia[q] - ia[po]);
+        if (p.i0 != 0u) {
+            let r = ss / ds;
+            let k = V(s.x - d.x * r, s.y - d.y * r, s.z - d.z * r);
+            let w = wt[f];
+            let gp = gr_at(po);
+            let gn = gr_at(q);
+            let gf = V(w * gp.x + (real(1) - w) * gn.x, w * gp.y + (real(1) - w) * gn.y, w * gp.z + (real(1) - w) * gn.z);
+            fl = fl + limited(id[f] * dotv(k, gf), fl, p.i1 != 0u);
+        }
+    } else {
+        let kind = bc_kind(f);
+        if (kind == K_FIXED) {
+            let d = dl_at(f);
+            let ds = dotv(d, s);
+            let coef = id[f] * ss / ds;
+            fl = coef * (ib[f - p.ni] - ia[po]);
+            if (p.i0 != 0u) {
+                let r = ss / ds;
+                let k = V(s.x - d.x * r, s.y - d.y * r, s.z - d.z * r);
+                fl = fl + limited(id[f] * dotv(k, gr_at(po)), fl, p.i1 != 0u);
+            }
+        } else if (kind == K_GRAD) {
+            fl = id[f] * bc_grad(f) * sqrt(ss);
+        }
+    }
+    oa[f] = fl;
+}
+
 // Convection terms (ops::convection): the implicit part is upwind, the scheme adds its
 // difference to upwind as an explicit correction `corr` of the face value, `-flux * corr` in the
 // owner's source.

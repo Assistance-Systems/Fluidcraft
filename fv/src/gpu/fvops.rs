@@ -11,6 +11,7 @@
 //! | [`grad::barth_jespersen`](crate::grad::barth_jespersen), [`grad::cell_limited`](crate::grad::cell_limited) | [`FvDevice::barth_jespersen`], [`FvDevice::cell_limited`] |
 //! | [`ops::interpolate`], `ScalarField::face_value` | [`FvDevice::interpolate`], [`FvDevice::interpolate_field`] |
 //! | [`ops::laplacian`] (with the non-orthogonal correction) | [`FvDevice::laplacian`] |
+//! | [`ops::laplacian_flux`] | [`FvDevice::laplacian_flux`] |
 //! | [`ops::convection`] (every [`Convection`] scheme), [`ops::convection_hybrid`] | [`FvDevice::convection`], [`FvDevice::convection_hybrid`] |
 //! | [`ops::divergence`] | [`FvDevice::divergence`] |
 //! | [`ops::ddt`] | [`FvDevice::ddt`] |
@@ -638,6 +639,29 @@ impl FvDevice {
         );
         self.push(plan, bnd)?;
         self.gather(plan, a)
+    }
+
+    /// The face fluxes `Γ ∇φ·S_f` that [`FvDevice::laplacian`] uses, for the current `phi`, positive
+    /// out of the owner ([`ops::laplacian_flux`](crate::ops::laplacian_flux)); written to `out`
+    /// (one number per face). With a cell gradient `grad` the non-orthogonal correction is included.
+    pub fn laplacian_flux(&self, plan: &mut Plan, out: &GpuArray, gamma: &GpuArray, phi: &GpuField, grad: Option<&GpuArray>) -> Result<(), String> {
+        self.expect_field(phi)?;
+        self.expect("gamma", gamma, self.n_faces(), 1)?;
+        self.expect("Laplacian flux", out, self.n_faces(), 1)?;
+        if let Some(g) = grad {
+            self.expect("gradient", g, self.n_cells(), 3)?;
+        }
+        let g = grad.map(|g| &g.buf).unwrap_or(&self.dummy);
+        let flags = [grad.is_some() as u32, self.geom.poor as u32];
+        let op = self.op(
+            "k_lap_flux",
+            &[Own, Nbr, Fpat, Sf, Dlt, Wt],
+            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Id, &gamma.buf), (Ie, g), (Oa, &out.buf)],
+            &[],
+            &flags,
+            self.n_faces(),
+        );
+        self.push(plan, op)
     }
 
     /// Add `∇·(F φ)` to `a` ([`ops::convection`](crate::ops::convection)) with the face fluxes `flux`

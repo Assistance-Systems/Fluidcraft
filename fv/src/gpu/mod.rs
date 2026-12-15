@@ -69,7 +69,7 @@
 //! made, with an error that names the kernel.
 //!
 //! Not on the device: coupled faces, `ddt_moving` (the old volumes), `LduMatrix::freeze` (overset
-//! couplings), `laplacian_flux`, vector fields' boundary conditions (the CPU has none), and the AMG
+//! couplings), vector fields' boundary conditions (the CPU has none), and the AMG
 //! preconditioner for a [`DeviceMatrix`] (its hierarchy is built from a host matrix).
 //! The geometry and operator arrays are not cut into chunks: a vector over the faces is one
 //! binding of three planes, so at 128 MiB per binding a mesh has at most about 5.6 M faces in 64-bit

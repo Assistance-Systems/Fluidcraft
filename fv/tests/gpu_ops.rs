@@ -439,6 +439,10 @@ fn laplacian_matches_cpu() {
                 .unwrap();
                 let cpu = ops::laplacian(&m, &gm, &phi, grd);
                 check_matrix(&mat.download().unwrap(), &cpu, tol(p), &format!("{name} {p:?} Laplacian ({with}, poor {})", m.poor));
+                // the face fluxes of the same term (ops::laplacian_flux)
+                let lf = d.face_scalar("laplacian flux").unwrap();
+                d.exec(|pl| d.laplacian_flux(pl, &lf, &ga, &gp, gd)).unwrap();
+                check(&lf.download().unwrap(), &ops::laplacian_flux(&m, &gm, &phi, grd), tol(p), &format!("{name} {p:?} Laplacian flux ({with}, poor {})", m.poor));
             }
             if name.contains("poor") && p == Precision::F64 {
                 // the cap really cut corrections: the same mesh taken as good has another source
