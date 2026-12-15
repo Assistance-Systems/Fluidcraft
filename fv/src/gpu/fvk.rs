@@ -1,0 +1,236 @@
+//! The pipelines of the device operators (fv.wgsl): one shader module per precision, one pipeline per
+//! kernel, each with a bind group layout of only the roles the kernel binds.
+//!
+//! The kernels of the operators read many arrays (topology, geometry, the fields, the matrix), more
+//! than one bind group of fixed layout could hold within a device's limit of storage buffers per
+//! shader stage. So every array has a *role*, a fixed binding number and access, and a kernel's
+//! layout is made from the roles of its first op ([`FvKernels::pipe`]): a kernel binds exactly the
+//! arrays it reads and writes (13 at most).
+
+use super::context::{GpuContext, Precision};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+/// What an array is to a kernel (see the head of fv.wgsl for the convention).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u32)]
+pub enum Role {
+    /// Owner cell of every face (`u32`).
+    Own = 0,
+    /// Neighbour cell of every internal face (`u32`).
+    Nbr,
+    /// First entry of each cell's faces in [`Role::Cfc`] (`u32`).
+    Cst,
+    /// The cells' faces in increasing face order (`u32`).
+    Cfc,
+    /// Patch of every boundary face (`u32`).
+    Fpat,
+    /// Cell volumes.
+    Vol,
+    /// Cell centres (planes).
+    Cc,
+    /// Face area vectors (planes).
+    Sf,
+    /// Face centres (planes).
+    Fc,
+    /// Owner centre to neighbour centre, or to the face centre on a boundary face (planes).
+    Dlt,
+    /// Interpolation weight of the owner value on each internal face.
+    Wt,
+    Ia,
+    Ib,
+    Ic,
+    Id,
+    Ie,
+    Ig,
+    Oa,
+    Ob,
+    Oc,
+    Od,
+    Oe,
+    /// A few real constants of the op.
+    Sc,
+}
+
+const N_ROLES: usize = 23;
+
+const ALL: [Role; N_ROLES] = [
+    Role::Own,
+    Role::Nbr,
+    Role::Cst,
+    Role::Cfc,
+    Role::Fpat,
+    Role::Vol,
+    Role::Cc,
+    Role::Sf,
+    Role::Fc,
+    Role::Dlt,
+    Role::Wt,
+    Role::Ia,
+    Role::Ib,
+    Role::Ic,
+    Role::Id,
+    Role::Ie,
+    Role::Ig,
+    Role::Oa,
+    Role::Ob,
+    Role::Oc,
+    Role::Od,
+    Role::Oe,
+    Role::Sc,
+];
+
+/// The binding of the parameter block.
+pub const PARAMS_BINDING: u32 = N_ROLES as u32;
+
+impl Role {
+    pub fn binding(self) -> u32 {
+        self as u32
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Role::Own => "own",
+            Role::Nbr => "nbr",
+            Role::Cst => "cst",
+            Role::Cfc => "cfc",
+            Role::Fpat => "fpat",
+            Role::Vol => "vol",
+            Role::Cc => "cc",
+            Role::Sf => "sf",
+            Role::Fc => "fc",
+            Role::Dlt => "dlt",
+            Role::Wt => "wt",
+            Role::Ia => "ia",
+            Role::Ib => "ib",
+            Role::Ic => "ic",
+            Role::Id => "id",
+            Role::Ie => "ie",
+            Role::Ig => "ig",
+            Role::Oa => "oa",
+            Role::Ob => "ob",
+            Role::Oc => "oc",
+            Role::Od => "od",
+            Role::Oe => "oe",
+            Role::Sc => "sc",
+        }
+    }
+
+    fn is_index(self) -> bool {
+        matches!(self, Role::Own | Role::Nbr | Role::Cst | Role::Cfc | Role::Fpat)
+    }
+
+    /// Outputs are written by the kernels; everything else is read only.
+    pub fn writable(self) -> bool {
+        matches!(self, Role::Oa | Role::Ob | Role::Oc | Role::Od | Role::Oe)
+    }
+}
+
+/// The generated head of the shader: precision, constants, the parameter block and the roles.
+fn head(prec: Precision) -> String {
+    let (real, tiny, big) = match prec {
+        Precision::F32 => ("f32", "1e-30", "3.0e38"),
+        Precision::F64 => ("f64", "1e-300", "1.0e308"),
+    };
+    let mut s = format!("alias real = {real};\nconst TINY: real = {tiny};\nconst BIG: real = {big};\n");
+    s += "struct P { n: u32, nc: u32, nf: u32, ni: u32, i0: u32, i1: u32, i2: u32, i3: u32, i4: u32, i5: u32, i6: u32, i7: u32, i8: u32, i9: u32, i10: u32, i11: u32 }\n";
+    s += &format!("@group(0) @binding({PARAMS_BINDING}) var<uniform> p: P;\n");
+    for r in ALL {
+        let access = if r.writable() { "read_write" } else { "read" };
+        let ty = if r.is_index() { "u32" } else { "real" };
+        s += &format!("@group(0) @binding({}) var<storage, {access}> {}: array<{ty}>;\n", r.binding(), r.name());
+    }
+    s
+}
+
+/// The parameter block of an op (the `P` of fv.wgsl): the number of threads, the sizes of the mesh
+/// (filled in by [`FvDevice::op`](super::FvDevice)) and twelve integers a kernel may use.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct P {
+    pub n: u32,
+    pub nc: u32,
+    pub nf: u32,
+    pub ni: u32,
+    pub i: [u32; 12],
+}
+
+impl P {
+    pub fn words(&self) -> [u32; 16] {
+        let mut w = [0u32; 16];
+        w[0] = self.n;
+        w[1] = self.nc;
+        w[2] = self.nf;
+        w[3] = self.ni;
+        w[4..16].copy_from_slice(&self.i);
+        w
+    }
+}
+
+/// The shader module of one precision and its pipelines.
+pub struct FvKernels {
+    pub prec: Precision,
+    ctx: Arc<GpuContext>,
+    module: wgpu::ShaderModule,
+    pipes: Mutex<HashMap<&'static str, (Vec<Role>, wgpu::BindGroupLayout, wgpu::ComputePipeline)>>,
+}
+
+impl FvKernels {
+    pub fn new(ctx: &Arc<GpuContext>, prec: Precision) -> Result<FvKernels, String> {
+        if !ctx.supports(prec) {
+            return Err(format!("{} has no 64-bit floats in shaders (SHADER_F64): use Precision::F32", ctx.adapter_name));
+        }
+        let src = format!("{}{}", head(prec), include_str!("fv.wgsl"));
+        let module = ctx.guarded(|| {
+            let m = ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("fv-operators"), source: wgpu::ShaderSource::Wgsl(src.into()) });
+            Ok(m)
+        })?;
+        Ok(FvKernels { prec, ctx: ctx.clone(), module, pipes: Mutex::new(HashMap::new()) })
+    }
+
+    /// The layout and pipeline of the entry point `kernel`, made with the bindings `roles` the first
+    /// time (the kernel binds the same roles every time).
+    pub fn pipe(&self, kernel: &'static str, roles: &[Role]) -> Result<(wgpu::BindGroupLayout, wgpu::ComputePipeline), String> {
+        let mut pipes = self.pipes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((have, bgl, pipe)) = pipes.get(kernel) {
+            debug_assert!(have.len() == roles.len() && roles.iter().all(|r| have.contains(r)), "{kernel} is bound with other roles than before");
+            return Ok((bgl.clone(), pipe.clone()));
+        }
+        let storage = roles.len() as u32;
+        let limit = self.ctx.limits.max_storage_buffers_per_shader_stage;
+        if storage > limit {
+            return Err(format!("{} allows {limit} storage buffers per shader stage; the kernel {kernel} binds {storage}", self.ctx.adapter_name));
+        }
+        let device = &self.ctx.device;
+        let mut entries: Vec<wgpu::BindGroupLayoutEntry> = roles
+            .iter()
+            .map(|r| wgpu::BindGroupLayoutEntry {
+                binding: r.binding(),
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: !r.writable() }, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            })
+            .collect();
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: PARAMS_BINDING,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        });
+        let r = self.ctx.guarded(|| {
+            let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(kernel), entries: &entries });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(kernel), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
+            let pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(kernel),
+                layout: Some(&layout),
+                module: &self.module,
+                entry_point: Some(kernel),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            Ok((bgl, pipe))
+        });
+        let (bgl, pipe) = r.map_err(|e| format!("kernel {kernel}: {e}"))?;
+        pipes.insert(kernel, (roles.to_vec(), bgl.clone(), pipe.clone()));
+        Ok((bgl, pipe))
+    }
+}

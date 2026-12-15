@@ -73,15 +73,26 @@
 
 mod amg;
 mod context;
+mod field;
+mod fvk;
+mod fvops;
+mod geom;
 mod kernels;
 mod krylov;
 mod mesh;
+mod transport;
 mod work;
 
 pub use amg::RowChunk;
 pub use context::{shared_instance, GpuContext, Precision};
+pub use field::{bc_code, DeviceMatrix, GpuArray, GpuField};
+pub use fvk::{FvKernels, Role, P};
+pub use fvops::{Ddt, FvDevice, Op as FvOp, Plan, Step};
+pub use geom::{geom_key, GeomKey, GpuGeom};
 pub use kernels::{slot, Kernels, N_SCALARS};
+pub use krylov::DeviceMethod;
 pub use mesh::{mesh_key, Chunk, GpuMesh, MeshKey};
+pub use transport::{Transport, TransportOptions};
 pub use work::{dispatch_dims, AmgTimes, Op, Params, Work};
 
 use crate::amg::AmgSettings;
@@ -91,17 +102,24 @@ use crate::FvMesh;
 use std::cell::Cell;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// Workspaces kept (each is a mesh's vectors on the device) and mesh uploads kept.
+/// Workspaces kept (each is a mesh's vectors on the device), mesh uploads kept, and geometries
+/// and operator sets ([`FvDevice`]) kept.
 const KEEP_WORK: usize = 2;
 const KEEP_MESH: usize = 4;
+const KEEP_GEOM: usize = 4;
+const KEEP_FV: usize = 2;
 
 struct Cache {
     kernels: Vec<(Precision, Arc<Kernels>)>,
     meshes: Vec<(MeshKey, Arc<GpuMesh>)>,
     works: Vec<((MeshKey, Precision), Work)>,
+    fv_kernels: Vec<(Precision, Arc<FvKernels>)>,
+    geoms: Vec<((GeomKey, Precision), Arc<GpuGeom>)>,
+    fvs: Vec<((GeomKey, Precision), FvDevice)>,
 }
 
-static CACHE: Mutex<Cache> = Mutex::new(Cache { kernels: Vec::new(), meshes: Vec::new(), works: Vec::new() });
+static CACHE: Mutex<Cache> =
+    Mutex::new(Cache { kernels: Vec::new(), meshes: Vec::new(), works: Vec::new(), fv_kernels: Vec::new(), geoms: Vec::new(), fvs: Vec::new() });
 
 thread_local! {
     static SOLVES: Cell<usize> = const { Cell::new(0) };
@@ -138,6 +156,8 @@ pub fn clear_cache() {
     let mut c = cache();
     c.works.clear();
     c.meshes.clear();
+    c.fvs.clear();
+    c.geoms.clear();
 }
 
 /// Run `f` on the workspace of `m` in precision `prec`, made (and kept) on first use. A device error
@@ -158,30 +178,39 @@ pub fn with_work<R>(m: &FvMesh, prec: Precision, f: impl FnOnce(&mut Work) -> Re
     r
 }
 
+fn shared_kernels(ctx: &Arc<GpuContext>, c: &mut Cache, prec: Precision) -> Result<Arc<Kernels>, String> {
+    match c.kernels.iter().find(|(p, _)| *p == prec) {
+        Some((_, k)) => Ok(k.clone()),
+        None => {
+            let k = Arc::new(Kernels::new(ctx, prec)?);
+            c.kernels.push((prec, k.clone()));
+            Ok(k)
+        }
+    }
+}
+
+fn shared_mesh(ctx: &Arc<GpuContext>, c: &mut Cache, m: &FvMesh) -> Result<Arc<GpuMesh>, String> {
+    let key = mesh_key(m);
+    match c.meshes.iter().position(|(k, _)| *k == key) {
+        Some(i) => Ok(c.meshes[i].1.clone()),
+        None => {
+            let g = Arc::new(GpuMesh::upload(ctx, m)?);
+            c.meshes.push((key, g.clone()));
+            if c.meshes.len() > KEEP_MESH {
+                c.meshes.remove(0);
+            }
+            Ok(g)
+        }
+    }
+}
+
 fn with_work_in<R>(ctx: &Arc<GpuContext>, c: &mut Cache, m: &FvMesh, prec: Precision, f: impl FnOnce(&mut Work) -> Result<R, String>) -> Result<R, String> {
     let key = mesh_key(m);
     let at = match c.works.iter().position(|(k, _)| *k == (key, prec)) {
         Some(i) => i,
         None => {
-            let kernels = match c.kernels.iter().find(|(p, _)| *p == prec) {
-                Some((_, k)) => k.clone(),
-                None => {
-                    let k = Arc::new(Kernels::new(ctx, prec)?);
-                    c.kernels.push((prec, k.clone()));
-                    k
-                }
-            };
-            let mesh = match c.meshes.iter().position(|(k, _)| *k == key) {
-                Some(i) => c.meshes[i].1.clone(),
-                None => {
-                    let g = Arc::new(GpuMesh::upload(ctx, m)?);
-                    c.meshes.push((key, g.clone()));
-                    if c.meshes.len() > KEEP_MESH {
-                        c.meshes.remove(0);
-                    }
-                    g
-                }
-            };
+            let kernels = shared_kernels(ctx, c, prec)?;
+            let mesh = shared_mesh(ctx, c, m)?;
             let w = Work::new(ctx, &kernels, &mesh)?;
             c.works.push(((key, prec), w));
             if c.works.len() > KEEP_WORK {
@@ -195,6 +224,64 @@ fn with_work_in<R>(ctx: &Arc<GpuContext>, c: &mut Cache, m: &FvMesh, prec: Preci
     c.works.push(entry);
     let last = c.works.len() - 1;
     f(&mut c.works[last].1)
+}
+
+/// Run `f` on the device operators of `m` in precision `prec`: the geometry, the pipelines and the
+/// solver workspace are made on first use and kept, per mesh geometry (a mesh whose points have
+/// moved is a new key) and precision, so the next call on the same mesh uploads nothing. Fields and
+/// matrices made by `f` stay valid after it returns; keep them for the next call.
+pub fn with_fv<R>(m: &FvMesh, prec: Precision, f: impl FnOnce(&mut FvDevice) -> Result<R, String>) -> Result<R, String> {
+    let ctx = context()?;
+    if !ctx.supports(prec) {
+        return Err(format!("{} has no 64-bit floats in shaders (SHADER_F64): use Precision::F32", ctx.adapter_name));
+    }
+    let mut c = cache();
+    let r = ctx.guarded(|| with_fv_in(&ctx, &mut c, m, prec, f));
+    if r.is_err() {
+        c.fvs.clear();
+        c.geoms.clear();
+    }
+    r
+}
+
+fn with_fv_in<R>(ctx: &Arc<GpuContext>, c: &mut Cache, m: &FvMesh, prec: Precision, f: impl FnOnce(&mut FvDevice) -> Result<R, String>) -> Result<R, String> {
+    let key = (geom_key(m), prec);
+    let at = match c.fvs.iter().position(|(k, _)| *k == key) {
+        Some(i) => i,
+        None => {
+            let geom = match c.geoms.iter().position(|(k, _)| *k == key) {
+                Some(i) => c.geoms[i].1.clone(),
+                None => {
+                    let g = Arc::new(GpuGeom::upload(ctx, m, prec)?);
+                    c.geoms.push((key, g.clone()));
+                    if c.geoms.len() > KEEP_GEOM {
+                        c.geoms.remove(0);
+                    }
+                    g
+                }
+            };
+            let fvk = match c.fv_kernels.iter().find(|(p, _)| *p == prec) {
+                Some((_, k)) => k.clone(),
+                None => {
+                    let k = Arc::new(FvKernels::new(ctx, prec)?);
+                    c.fv_kernels.push((prec, k.clone()));
+                    k
+                }
+            };
+            let kernels = shared_kernels(ctx, c, prec)?;
+            let mesh = shared_mesh(ctx, c, m)?;
+            let dev = FvDevice::from_parts(ctx, fvk, kernels, mesh, geom)?;
+            c.fvs.push((key, dev));
+            if c.fvs.len() > KEEP_FV {
+                c.fvs.remove(0);
+            }
+            c.fvs.len() - 1
+        }
+    };
+    let entry = c.fvs.remove(at);
+    c.fvs.push(entry);
+    let last = c.fvs.len() - 1;
+    f(&mut c.fvs[last].1)
 }
 
 pub(crate) const AMG_UNSUITABLE: &str = "AMG does not suit this matrix (a row with a negative diagonal or a non-finite value)";

@@ -156,6 +156,15 @@ fn k_l1(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_i
 
 // the sum of |u - v| + |w - v| (the residual normalisation: u = A x, v = A mean(x), w = b)
 @compute @workgroup_size(256)
+fn k_sum(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>,
+         @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    var a = real(0);
+    if (i < p.n && !off()) { a = u[i]; }
+    reduce_wg(a, l.x, wid.x + wid.y * nw.x);
+}
+
+@compute @workgroup_size(256)
 fn k_norm(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>,
           @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = gid(g, nw);
@@ -202,6 +211,12 @@ fn k_spmv(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) 
 }
 
 // ---- scalar kernels: the Krylov methods' recurrences, on the device ------------------------------
+
+// the mean of the start vector from its sum sc[S0] (a solve on a matrix that is already on the device)
+@compute @workgroup_size(1)
+fn s_mean() {
+    sc[MEAN] = sc[S0] / sc[NCELL];
+}
 
 fn stop() {
     sc[ACTIVE] = real(0);
