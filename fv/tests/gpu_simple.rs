@@ -46,6 +46,12 @@ type Cache = HashMap<Precision, (Arc<FvKernels>, Arc<Kernels>)>;
 
 /// The device solver for `s`, the compiled kernels shared between cases.
 fn gpu_for(ctx: &Arc<GpuContext>, s: &Simple, p: Precision, amg: AmgSettings) -> GpuSimple {
+    gpu_for_grid(ctx, s, p, amg, None)
+}
+
+/// [`gpu_for`] with at most `max_groups` workgroups along one dimension of a dispatch (grids of
+/// workgroups, as a mesh of millions of cells needs on a device with a small limit).
+fn gpu_for_grid(ctx: &Arc<GpuContext>, s: &Simple, p: Precision, amg: AmgSettings, max_groups: Option<u32>) -> GpuSimple {
     static KERNELS: Mutex<Option<Cache>> = Mutex::new(None);
     let (fk, k) = {
         let mut g = KERNELS.lock().unwrap_or_else(|e| e.into_inner());
@@ -54,7 +60,10 @@ fn gpu_for(ctx: &Arc<GpuContext>, s: &Simple, p: Precision, amg: AmgSettings) ->
     };
     let mesh = Arc::new(GpuMesh::upload(ctx, &s.m).unwrap());
     let geom = Arc::new(GpuGeom::upload(ctx, &s.m, p).unwrap());
-    let dev = FvDevice::from_parts(ctx, fk, k, mesh, geom).unwrap();
+    let mut dev = FvDevice::from_parts(ctx, fk, k, mesh, geom).unwrap();
+    if let Some(m) = max_groups {
+        dev.max_groups = m;
+    }
     let mut g = GpuSimple::from_device(dev, s).unwrap();
     g.options = GpuSimpleOptions { pressure: gpu::DeviceMethod::PcgAmg(amg), ..GpuSimpleOptions::default() };
     g
@@ -340,5 +349,194 @@ fn backward_facing_step_iterates_like_the_cpu() {
     let Some(ctx) = device() else { return };
     for p in precisions(&ctx) {
         compare("backward-facing step", &ctx, &backstep, p, 40);
+    }
+}
+
+/// Both solvers iterated to a steady state with the CPU's default linear controls (their solves end
+/// at a tenth of the residual, not at a tolerance): the steady states agree, which is all the
+/// controls leave to compare.
+fn steady(name: &str, ctx: &Arc<GpuContext>, make: &dyn Fn() -> Simple, p: Precision, tol_res: f64, max_iter: usize, agree: f64) {
+    let mut s = make();
+    let mut g = gpu_for(ctx, &s, p, amg());
+    let (ic, rc) = {
+        let old = solve::amg_settings();
+        solve::set_amg_settings(amg());
+        let r = solve::with_sym_solver(SymSolver::Amg, || s.solve(tol_res, max_iter, |_, _| {}));
+        solve::set_amg_settings(old);
+        r
+    };
+    let (ig, rg) = g.solve(tol_res, max_iter, |_, _| {}).unwrap();
+    assert!(ic < max_iter && ig < max_iter, "{name} {p:?}: no steady state in {max_iter} iterations (CPU {ic}: {rc:?}, device {ig}: {rg:?})");
+    let (du, dp, df) = field_diff(&s, &g);
+    println!("{name} {p:?}: steady to {tol_res:e} in {ic} iterations on the CPU, {ig} on the device; the states differ by u {du:.1e}, p {dp:.1e}, flux {df:.1e}");
+    assert!(du < agree && dp < agree && df < agree, "{name} {p:?}: u {du:e}, p {dp:e}, flux {df:e}");
+}
+
+#[test]
+fn the_steady_states_are_the_cpus() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        // (32-bit residuals of a component that tends to zero, the channel's cross flow, stay at
+        // round-off of 1e-5: the 32-bit channel is taken to 1e-4)
+        let (tol_res, agree) = if p == Precision::F64 { (1e-9, 1e-6) } else { (1e-5, 2e-3) };
+        steady("cavity 2D 16x16", &ctx, &|| cavity_2d(16, 0.01), p, tol_res, 800, agree);
+        let tol_res = if p == Precision::F64 { tol_res } else { 1e-4 };
+        steady("channel 16", &ctx, &|| channel_2d(8, CellShape::Hex, 0.0), p, tol_res, 1500, agree);
+    }
+}
+
+#[test]
+fn the_backward_facing_step_reaches_the_cpus_steady_state() {
+    let Some(ctx) = device() else { return };
+    let p = Precision::F64;
+    steady("backward-facing step", &ctx, &backstep, p, 1e-6, 3000, 1e-4);
+}
+
+#[test]
+fn convection_schemes_limiter_and_correctors_are_the_cpus() {
+    let Some(ctx) = device() else { return };
+    let p = Precision::F64;
+    use fluidcraft_fv::ops::Convection::*;
+    for scheme in [Upwind, Central, LinearUpwind, BoundedCentral, LimitedLinear] {
+        compare(&format!("distorted channel, {scheme:?}"), &ctx, &|| {
+            let mut s = channel_2d(8, CellShape::Hex, 0.3);
+            s.settings.convection = scheme;
+            s
+        }, p, 12);
+    }
+    // the Barth-Jespersen limiter on a good mesh, more correctors, pressure under-relaxation
+    compare_with("limited convection, 2 correctors, alpha_p 0.8", &ctx, &|| cavity_2d(12, 0.01), p, 12, |s, g| {
+        s.limit_convection = true;
+        g.limit_convection = true;
+        s.settings.non_orth_correctors = 2;
+        g.non_orth_correctors = 2;
+        s.settings.alpha_p = 0.8;
+        g.set_relaxation(0.7, 0.8);
+    });
+    compare_with("no corrector", &ctx, &|| channel_2d(6, CellShape::Poly, 0.0), p, 12, |s, g| {
+        s.settings.non_orth_correctors = 0;
+        g.non_orth_correctors = 0;
+    });
+}
+
+#[test]
+fn the_pressure_can_be_solved_with_jacobi_cg() {
+    let Some(ctx) = device() else { return };
+    let p = Precision::F64;
+    compare_with("cavity with Jacobi-CG pressure", &ctx, &|| cavity_2d(10, 0.01), p, 8, |_, g| {
+        g.options.pressure = gpu::DeviceMethod::Pcg;
+    });
+}
+
+#[test]
+fn the_host_state_goes_to_the_device_and_back() {
+    let Some(ctx) = device() else { return };
+    let p = Precision::F64;
+    let mut s = channel_2d(6, CellShape::Hex, 0.2);
+    tight(&mut s, p);
+    // some iterations on the CPU, then the device takes over from the host's state
+    for _ in 0..5 {
+        cpu_iterate(&mut s);
+    }
+    let mut g = gpu_for(&ctx, &s, p, amg());
+    g.load(&s).unwrap();
+    for it in 0..4 {
+        let (rc, rg) = (cpu_iterate(&mut s), g.iterate());
+        assert!((rc.u[0] - rg.u[0]).abs() < 1e-8 * rc.u[0] + 1e-11 && (rc.p - rg.p).abs() < 1e-8 * rc.p + 1e-11, "iteration {it}: {rc:?} / {rg:?}");
+    }
+    let (du, dp, df) = field_diff(&s, &g);
+    assert!(du < 1e-8 && dp < 1e-8 && df < 1e-8, "{du:e} {dp:e} {df:e}");
+    // and back: the host continues from the device's state
+    let mut s2 = channel_2d(6, CellShape::Hex, 0.2);
+    tight(&mut s2, p);
+    g.to_host(&mut s2).unwrap();
+    let (rc, rg) = (cpu_iterate(&mut s2), g.iterate());
+    assert!((rc.u[0] - rg.u[0]).abs() < 1e-8 * rc.u[0] + 1e-11 && (rc.p - rg.p).abs() < 1e-8 * rc.p + 1e-11, "{rc:?} / {rg:?}");
+    let (du, dp, df) = field_diff(&s2, &g);
+    assert!(du < 1e-8 && dp < 1e-8 && df < 1e-8, "after the round trip: {du:e} {dp:e} {df:e}");
+}
+
+#[test]
+fn a_grid_of_workgroups_changes_nothing() {
+    let Some(ctx) = device() else { return };
+    let p = Precision::F64;
+    let mut s = cavity_3d(7, 0.02);
+    let mut t = cavity_3d(7, 0.02);
+    tight(&mut s, p);
+    tight(&mut t, p);
+    // 343 cells and 1000 faces: three workgroups of 256 for the faces, in a grid of one by four
+    let mut flat = gpu_for(&ctx, &s, p, amg());
+    let mut grid = gpu_for_grid(&ctx, &t, p, amg(), Some(1));
+    for it in 0..6 {
+        let (a, b) = (flat.iterate(), grid.iterate());
+        assert!((a.continuity - b.continuity).abs() <= 1e-9 * a.continuity + 1e-15 && (a.p - b.p).abs() <= 1e-9 * a.p + 1e-13 && a.u == b.u, "iteration {it}: {a:?} / {b:?}");
+    }
+    let (u, v) = (flat.velocity().unwrap(), grid.velocity().unwrap());
+    assert_eq!(u, v);
+    assert_eq!(flat.pressure().unwrap(), grid.pressure().unwrap());
+}
+
+#[test]
+fn the_phases_of_an_iteration_are_timed_on_request() {
+    let Some(ctx) = device() else { return };
+    let s = cavity_2d(10, 0.01);
+    let mut g = gpu_for(&ctx, &s, Precision::F32, amg());
+    g.profile = true;
+    g.iterate();
+    let t = g.phase_times();
+    let sum = t.momentum_assembly + t.momentum_solve + t.coefficients + t.pressure_assembly + t.pressure_solve + t.correction;
+    println!("phases of one iteration: {t:?}");
+    assert!(sum > 0.0 && t.momentum_solve > 0.0 && t.pressure_solve > 0.0);
+    assert_eq!(g.iterations(), 1);
+}
+
+// ---- what the device does not have ------------------------------------------------------------------
+
+fn channel_with(outlet: FlowBc, walls: FlowBc, inlet: Option<FlowBc>) -> Simple {
+    let mesh = BlockMesh::new_2d(12, 6, [0.0, 0.0], [2.0, 1.0], 0.1)
+        .side(0, "inlet", PatchKind::Patch)
+        .side(1, "outlet", PatchKind::Patch)
+        .side(2, "walls", PatchKind::Wall)
+        .side(3, "walls", PatchKind::Wall)
+        .build()
+        .unwrap();
+    let bcs = [("inlet", inlet.unwrap_or(FlowBc::inlet(|_| [1.0, 0.0, 0.0]))), ("outlet", outlet), ("walls", walls)];
+    Simple::new(FvMesh::new(mesh), &bcs, Settings { nu: 0.05, ..Default::default() }).unwrap()
+}
+
+#[test]
+fn flow_conditions_the_device_does_not_have_are_refused_by_name() {
+    // the conditions it has
+    let ok = channel_with(FlowBc::Outlet(0.0), FlowBc::Wall([0.0, 0.0, 0.0]), None);
+    assert!(ok.gpu_blockers().is_empty(), "{:?}", ok.gpu_blockers());
+    let moving_lid = channel_with(FlowBc::Outlet(0.0), FlowBc::Wall([0.5, 0.0, 0.0]), None);
+    assert!(moving_lid.gpu_blockers().is_empty());
+    let overset = channel_with(FlowBc::Overset, FlowBc::Wall([0.0; 3]), None);
+    assert!(overset.gpu_blockers().is_empty());
+
+    let ctx = device();
+    let cases: Vec<(&str, Simple)> = vec![
+        ("MovingWall", channel_with(FlowBc::Outlet(0.0), FlowBc::MovingWall, None)),
+        ("TotalPressure", channel_with(FlowBc::Outlet(0.0), FlowBc::Wall([0.0; 3]), Some(FlowBc::TotalPressure(1.0)))),
+        ("Outflow", channel_with(FlowBc::Outflow(1.0), FlowBc::Wall([0.0; 3]), None)),
+        ("transient", {
+            let mut s = channel_with(FlowBc::Outlet(0.0), FlowBc::Wall([0.0; 3]), None);
+            s.start_transient(0.1, fluidcraft_fv::ops::TimeScheme::Euler);
+            s
+        }),
+        ("turbulence", {
+            let mut s = channel_with(FlowBc::Outlet(0.0), FlowBc::Wall([0.0; 3]), None);
+            s.enable_sst(1e-3, 10.0);
+            s
+        }),
+    ];
+    for (what, s) in cases {
+        let b = s.gpu_blockers();
+        assert!(!b.is_empty() && b.iter().any(|m| m.to_lowercase().contains(&what.to_lowercase())), "{what}: {b:?}");
+        if let Some(ctx) = &ctx {
+            let e = GpuSimple::new(ctx, &s, Precision::F32).err().unwrap_or_else(|| panic!("{what}: the device took the case"));
+            println!("{what}: {e}");
+            assert!(e.to_lowercase().contains(&what.to_lowercase()) && e.contains("CPU"), "{what}: {e}");
+        }
     }
 }

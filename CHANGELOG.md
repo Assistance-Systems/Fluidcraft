@@ -39,9 +39,31 @@ format or the command layer. The Windows package carries the newest version's no
   operator and a 20-step transient with the CPU on a structured, a graded and skewed, a
   tetrahedral and a polyhedral mesh, to 1e-10 in 64-bit and 1e-4 in 32-bit numbers. Not on the
   device: periodic, rotational and non-conformal faces (refused with an error) and the
-  moving-mesh time term; the AMG preconditioner needs a host matrix and is not offered for device
-  matrices. Checked on a software Vulkan device; speed is not yet measured on a real GPU.
+  moving-mesh time term. Checked on a software Vulkan device; speed is not yet measured on a real GPU.
   Example: `gpu_transport_bench`.
+- **SIMPLEC flow iteration on the GPU (experimental).** `GpuSimple` (feature `gpu` of
+  `fluidcraft-fv`) takes a laminar, steady, incompressible `Simple` case and iterates it on the
+  device: the momentum matrices (convection with any scheme and the limited gradient, diffusion
+  with the non-orthogonal correction, under-relaxation, the pressure gradient), BiCGStab for
+  each component, HbyA and the SIMPLEC coefficient, the face flux with the gradient-corrected
+  Rhie–Chow interpolation, the pressure equation with its correctors, the corrected flux and
+  velocity, and the continuity residual (a two-pass sum on the device). Velocity, pressure and
+  flux stay on the device; an iteration reads back only the solvers' convergence scalars and the
+  residuals. Inlet profiles, no-slip and moving walls, pressure outlets, symmetry planes, empty
+  patches and zero-gradient boundaries are on the device; a case with anything else (moving
+  walls that follow the mesh, total-pressure inlets, flow splits, backflow prevention, a
+  transient run, turbulence, scalars, buoyancy, sources, overset constraints, non-Newtonian
+  viscosity, variable density, periodic faces, ...) is refused with an error that names it
+  (`Simple::gpu_blockers`), and runs on the CPU. The pressure equation is solved by the
+  aggregation multigrid on matrices that are *made on the device*: the structure (aggregation,
+  colouring, sum lists) comes from a read-back copy of the first matrix with the CPU's set-up and
+  its rule for building it again, and kernels fill the values of every level each solve
+  (`DeviceMethod::PcgAmg`, `FvDevice::solve`). In 64-bit numbers the iteration histories and
+  fields agree with the CPU's iteration to about 1e-10 when both take their linear solves to the
+  same tolerance (1e-3 in 32-bit), on cavities in 2D and 3D, channels of hexahedra, polyhedra,
+  prisms and distorted cells, a duct with symmetry planes and a backward-facing step, and both
+  reach the same steady state. Checked on a software Vulkan device; speed is not yet measured
+  on a real GPU. Example: `gpu_simple_bench`.
 - **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
   now gives the log law on the inlet and in the starting field, on the CPU and the GPU; before,
   the whole inlet took the speed at the reference height. A profile whose speed high up would

@@ -476,6 +476,21 @@ impl GpuSimple {
         ]
     }
 
+    /// Iterate until all residuals are below `tol` or `max_iter` iterations have run, as
+    /// [`Simple::solve`]: returns the iterations made and the last residuals. `log` sees every
+    /// iteration's residuals.
+    pub fn solve(&mut self, tol: f64, max_iter: usize, mut log: impl FnMut(usize, &Residuals)) -> Result<(usize, Residuals), String> {
+        let mut r = Residuals { u: [1.0; 3], p: 1.0, continuity: 1.0, turbulence: [0.0; 2], scalars: 0.0 };
+        for it in 1..=max_iter {
+            r = self.try_iterate()?;
+            log(it, &r);
+            if r.below(self.dims, tol) {
+                return Ok((it, r));
+            }
+        }
+        Ok((max_iter, r))
+    }
+
     /// One SIMPLEC outer iteration; panics on a device error (use [`GpuSimple::try_iterate`] to
     /// get it as an error and fall back to the CPU).
     pub fn iterate(&mut self) -> Residuals {

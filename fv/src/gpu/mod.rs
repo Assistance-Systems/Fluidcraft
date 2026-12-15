@@ -4,7 +4,9 @@
 //! matrix and vector kernels), the Krylov solvers built on it, and the aggregation multigrid
 //! cycle as the conjugate-gradient preconditioner. Work package 3 adds the operators (gradients,
 //! face interpolation, convection, Laplacian, time term, sources) on fields that stay on the device,
-//! and a scalar transport step that runs entirely there (see "The operators" below). Nothing here is
+//! and a scalar transport step that runs entirely there (see "The operators" below). Work package 4
+//! runs the SIMPLEC flow iteration there ([`GpuSimple`], see "The flow solver" below) and gives
+//! matrices made on the device the AMG preconditioner. Nothing here is
 //! used unless asked for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`]
 //! never picks the GPU.
 //!
@@ -62,6 +64,43 @@
 //!   scalar equation: gradients and limiter, matrix, solve, boundary update. A step reads back only
 //!   the solver's convergence scalars.
 //!
+//! # The AMG preconditioner for matrices on the device (work package 4)
+//!
+//! [`FvDevice::solve`] with [`DeviceMethod::PcgAmg`] (and [`Work::solve_device_amg`]) solves a
+//! [`DeviceMatrix`] by CG with the aggregation multigrid cycle. The pressure matrix of a flow solver
+//! is made on the device every iteration, so the hierarchy is split in two: the *structure*
+//! (aggregation, coarse patterns, colouring, the lists of fine slots every coarse number sums) is the
+//! CPU's, built from one read-back copy of the first matrix with the CPU's set-up and uploaded once
+//! (the host needs the mesh's owner and neighbour lists: [`FvDevice::attach_topology`], done by
+//! [`FvDevice::new`] and [`with_fv`]); the *values* are made on the device at every solve by the
+//! kernels of `amgfill.wgsl` (the fine entries, the Galerkin sums of the coarse entries, the row sums
+//! and diagonals, the inverse diagonals). The CPU's rule for building the structure again (more than
+//! `FLIP_LIMIT` (3 %) of the fine entries changed from strong to weak or back, or a row lost
+//! or gained its last coupling) is evaluated on the device and read back with the solve's
+//! convergence scalars. The coarsest matrix comes back with them: the host factorises and inverts it
+//! and writes the inverse (see the `amgdev` module). Limits: the values of the fine level are bound
+//! whole by the sum kernels (so a mesh whose level-0 entries exceed one binding, about 2.3 M hexahedra in 64-bit numbers at 128 MiB,
+//! gets an error and uses the host-matrix path or the CPU); a 32-bit fine row sum within 1e-6 of its
+//! diagonal is taken to be zero (the constants stay in the null space of a closed pressure
+//! matrix).
+//!
+//! # The flow solver (work package 4)
+//!
+//! [`GpuSimple`] is [`crate::simple::Simple::iterate`] on the device for laminar, steady,
+//! incompressible flow: the momentum matrices and BiCGStab solves, HbyA, the Rhie-Chow face flux, the
+//! pressure equation (AMG-CG on the device-made matrix, with the non-orthogonal correctors), the flux
+//! and velocity correction and the residuals, with the velocity, pressure and fluxes staying on the
+//! device. The case is built on the host as always and handed over: [`GpuSimple::new`] returns an
+//! error naming what the device does not have ([`Simple::gpu_blockers`](crate::simple::Simple::gpu_blockers):
+//! moving walls that follow the mesh, total-pressure inlets, flow-split outlets and outlets with
+//! backflow prevention or a target flow, transient runs, turbulence models, scalars, buoyancy,
+//! momentum sources, overset constraints, non-Newtonian viscosity, variable density, the mixture
+//! model, radiation, phase change, moving meshes, frozen equations, timed boundary values,
+//! periodic faces), and the caller runs the case on the CPU. The velocity is three scalar
+//! [`GpuField`]s, one per component with its own conditions (see the `simple` module). The tests
+//! (`gpu_simple`) compare iteration histories and fields with the CPU's, to 1e-8 (32-bit: 1e-3), and
+//! the steady states; the example `gpu_simple_bench` times both.
+//!
 //! The kernels name their buffers by *role* (the owner array, the face areas, the first input, ...):
 //! each role has one binding number and a kernel's layout holds only the roles it uses, so no
 //! kernel binds more than 13 storage buffers. The device's limit per stage (the adapter's own
@@ -69,8 +108,8 @@
 //! made, with an error that names the kernel.
 //!
 //! Not on the device: coupled faces, `ddt_moving` (the old volumes), `LduMatrix::freeze` (overset
-//! couplings), vector fields' boundary conditions (the CPU has none), and the AMG
-//! preconditioner for a [`DeviceMatrix`] (its hierarchy is built from a host matrix).
+//! couplings), and vector fields' boundary conditions (the CPU has none; the flow solver keeps the
+//! velocity as three scalar fields).
 //! The geometry and operator arrays are not cut into chunks: a vector over the faces is one
 //! binding of three planes, so at 128 MiB per binding a mesh has at most about 5.6 M faces in 64-bit
 //! numbers (11 M in 32-bit), and the upload says so when it does not fit.
