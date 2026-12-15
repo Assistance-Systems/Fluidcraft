@@ -16,7 +16,8 @@
 
 use super::context::Precision;
 use super::kernels::{slot, N_SCALARS};
-use super::work::{Op, Work};
+use super::field::{DeviceMatrix, GpuArray};
+use super::work::{Op, Params, Work};
 use crate::matrix::LduMatrix;
 use crate::solve::{Controls, SolveInfo};
 
@@ -214,10 +215,30 @@ impl Work {
         self.write_real(&self.x, x);
         self.write_real(&self.b, &a.source);
         let mean = x.iter().sum::<f64>() / n as f64;
+        let info = self.run_prog_core(prog, c, Some(mean))?;
+        if info.iterations > 0 {
+            let xb = self.x.clone();
+            self.download(&xb, x)?;
+        }
+        Ok(info)
+    }
+
+    /// Solve `A x = b` for the matrix and vectors already on the device (`diag`, `upper`, `lower`,
+    /// `b`, and `x` as the start vector), from the first read-back of the convergence scalars
+    /// to the answer in `self.x`. `mean` is the mean of the start vector if the host has it, `None`
+    /// to sum it on the device.
+    pub(super) fn run_prog_core(&mut self, prog: &Prog, c: &Controls, mean: Option<f64>) -> Result<SolveInfo, String> {
+        let n = self.n;
         let mut s = [0.0; N_SCALARS];
         s[slot::ONE as usize] = 1.0;
-        s[slot::MEAN as usize] = mean;
+        s[slot::NCELL as usize] = n as f64;
+        s[slot::MEAN as usize] = mean.unwrap_or(0.0);
         self.write_scalars(&s);
+        if mean.is_none() {
+            let mut ops = self.reduce_ops("k_sum", Some(&self.x), None, None, slot::S0, false).to_vec();
+            ops.push(self.op("s_mean", None, None, None, Params::default(), (1, 1), None));
+            self.run(&ops);
+        }
         self.run(&prog.setup);
         let sc = self.read_scalars()?;
         let norm = sc[slot::NRAW as usize] + 1e-300;
@@ -277,10 +298,60 @@ impl Work {
         info.iterations = last[slot::ITER as usize] as usize;
         info.final_residual = last[slot::RES as usize];
         info.converged = last[slot::CONV as usize] != 0.0;
+        Ok(info)
+    }
+
+    /// Solve `A x = source` for the matrix `a` that is on the device already (made there by the
+    /// operators of [`FvDevice`](super::FvDevice), see [`DeviceMatrix`]), from the start vector in
+    /// `x`, which holds the answer afterwards; nothing but the convergence scalars comes back to the host.
+    /// The rule, the normalisation and the preconditioner (Jacobi) are those of [`Work::pcg`] and
+    /// [`Work::bicgstab`] ([`DeviceMethod::Pcg`] needs a symmetric matrix). The matrix, source and
+    /// start vector are copied into the workspace's buffers on the device (a few copies of the
+    /// size of the matrix, against iterations that each read it several times).
+    pub fn solve_device(&mut self, a: &DeviceMatrix, x: &GpuArray, method: DeviceMethod, c: &Controls) -> Result<SolveInfo, String> {
+        let n = self.n;
+        let (ni, rs) = (self.mesh.n_internal, self.prec.bytes() as u64);
+        if a.diag.len != n || a.upper.len != ni || a.lower.len != ni || a.source.len != n || x.len != n || x.comps != 1 || a.diag.prec != self.prec || x.prec != self.prec {
+            return Err(format!("the device matrix or vector does not belong to this workspace ({n} cells, {ni} internal faces, {:?})", self.prec));
+        }
+        if n == 0 {
+            return Ok(SolveInfo { iterations: 0, initial_residual: 0.0, final_residual: 0.0, converged: true });
+        }
+        {
+            let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("load-device-matrix") });
+            enc.copy_buffer_to_buffer(&a.diag.buf, 0, &self.diag, 0, n as u64 * rs);
+            if ni > 0 {
+                enc.copy_buffer_to_buffer(&a.upper.buf, 0, &self.upper, 0, ni as u64 * rs);
+                enc.copy_buffer_to_buffer(&a.lower.buf, 0, &self.lower, 0, ni as u64 * rs);
+            }
+            enc.copy_buffer_to_buffer(&a.source.buf, 0, &self.b, 0, n as u64 * rs);
+            enc.copy_buffer_to_buffer(&x.buf, 0, &self.x, 0, n as u64 * rs);
+            self.ctx.queue.submit(Some(enc.finish()));
+        }
+        let prog = match method {
+            DeviceMethod::Pcg => self.pcg.take().unwrap_or_else(|| self.build_pcg()),
+            DeviceMethod::BiCgStab => self.bicg.take().unwrap_or_else(|| self.build_bicgstab()),
+        };
+        let r = self.run_prog_core(&prog, c, None);
+        match method {
+            DeviceMethod::Pcg => self.pcg = Some(prog),
+            DeviceMethod::BiCgStab => self.bicg = Some(prog),
+        }
+        let info = r?;
         if info.iterations > 0 {
-            let xb = self.x.clone();
-            self.download(&xb, x)?;
+            let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("store-solution") });
+            enc.copy_buffer_to_buffer(&self.x, 0, &x.buf, 0, n as u64 * rs);
+            self.ctx.queue.submit(Some(enc.finish()));
         }
         Ok(info)
     }
+}
+
+/// The Krylov method of [`Work::solve_device`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceMethod {
+    /// Conjugate gradients with the Jacobi preconditioner: symmetric positive definite matrices.
+    Pcg,
+    /// BiCGStab with the Jacobi preconditioner: any matrix.
+    BiCgStab,
 }

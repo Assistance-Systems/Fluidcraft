@@ -1,0 +1,803 @@
+//! The finite-volume operators on the device: [`FvDevice`].
+//!
+//! The device versions of [`crate::grad`] and [`crate::ops`], working on fields that stay on the
+//! device ([`GpuField`], [`GpuArray`], [`DeviceMatrix`]) so that a whole equation is assembled and
+//! solved without the host seeing anything but the convergence scalars of the solver:
+//!
+//! | CPU | device |
+//! |---|---|
+//! | [`grad::least_squares`](crate::grad::least_squares) | [`FvDevice::grad_least_squares`] |
+//! | [`grad::green_gauss`](crate::grad::green_gauss) | [`FvDevice::grad_green_gauss`] |
+//! | [`grad::barth_jespersen`](crate::grad::barth_jespersen), [`grad::cell_limited`](crate::grad::cell_limited) | [`FvDevice::barth_jespersen`], [`FvDevice::cell_limited`] |
+//! | [`ops::interpolate`], `ScalarField::face_value` | [`FvDevice::interpolate`], [`FvDevice::interpolate_field`] |
+//! | [`ops::laplacian`] (with the non-orthogonal correction) | [`FvDevice::laplacian`] |
+//! | [`ops::laplacian_flux`] | [`FvDevice::laplacian_flux`] |
+//! | [`ops::convection`] (every [`Convection`] scheme), [`ops::convection_hybrid`] | [`FvDevice::convection`], [`FvDevice::convection_hybrid`] |
+//! | [`ops::divergence`] | [`FvDevice::divergence`] |
+//! | [`ops::ddt`] | [`FvDevice::ddt`] |
+//! | [`ops::add_source`] | [`FvDevice::add_source`], [`FvDevice::add_source_uniform`] |
+//! | [`ops::flux_of`] | [`FvDevice::flux_of_faces`], [`FvDevice::flux_of_cells`], [`FvDevice::flux_of_uniform`] |
+//! | `LduMatrix::relax` | [`FvDevice::relax`] |
+//! | `ScalarField::update_boundary`, `store_old` | [`FvDevice::update_boundary`], [`FvDevice::store_old`] |
+//!
+//! # Plans
+//!
+//! A method does not run anything: it appends *steps* to a [`Plan`] (dispatches, copies, clears) whose
+//! bind groups and parameters are made once, and [`FvDevice::run`] encodes the whole plan into one
+//! submission. A plan can be run again and again (a time step is the same plan every step;
+//! [`Ddt`] changes the time step's constants in place). [`FvDevice::exec`] builds, runs and waits, for
+//! one-off use.
+//!
+//! # The matrix terms
+//!
+//! [`FvDevice::laplacian`], [`FvDevice::convection`], [`FvDevice::ddt`] and [`FvDevice::add_source`]
+//! *add* their term to a [`DeviceMatrix`] (zero it first with [`FvDevice::zero_matrix`]), as
+//! `LduMatrix::add` of the CPU's separate terms does. A face kernel computes each face's
+//! coefficients and its shares of the two cells' rows; a second kernel makes every cell add the
+//! shares of its faces, in increasing face order. No atomics, and no dependence on the scheduling.
+
+use super::context::{GpuContext, Precision};
+use super::field::{DeviceMatrix, GpuArray, GpuField};
+use super::fvk::{FvKernels, Role, P};
+use super::geom::{pack, GpuGeom};
+use super::kernels::Kernels;
+use super::krylov::DeviceMethod;
+use super::mesh::GpuMesh;
+use super::work::{dispatch_dims, Work};
+use crate::field::Bc;
+use crate::ops::{ddt_coefficients, Convection, TimeScheme};
+use crate::solve::{Controls, SolveInfo};
+use crate::{FvMesh, ScalarField};
+use fluidcraft_mesh::PatchKind;
+use std::sync::{Arc, OnceLock};
+use wgpu::util::DeviceExt;
+
+use Role::*;
+
+/// Iterations between read-backs when there is nothing to adapt to (the workspace's default).
+const DEFAULT_BLOCK: usize = 12;
+
+fn chain<'a>(a: &[(Role, &'a wgpu::Buffer)], b: &[(Role, &'a wgpu::Buffer)]) -> Vec<(Role, &'a wgpu::Buffer)> {
+    a.iter().chain(b.iter()).copied().collect()
+}
+
+/// One dispatch, ready to encode: pipeline, bind group, size, and its parameter buffers. Cheap to
+/// clone (it holds handles).
+#[derive(Clone)]
+pub struct Op {
+    pub kernel: &'static str,
+    pipe: wgpu::ComputePipeline,
+    bg: wgpu::BindGroup,
+    groups: (u32, u32),
+    sc: wgpu::Buffer,
+    _params: wgpu::Buffer,
+    ctx: Arc<GpuContext>,
+    prec: Precision,
+}
+
+impl Op {
+    /// Write the real constants of the op (what [`FvDevice::op`] was given as `scalars`).
+    pub fn set_scalars(&self, v: &[f64]) {
+        self.ctx.queue.write_buffer(&self.sc, 0, &pack(self.prec, v));
+    }
+}
+
+/// One step of a plan.
+#[derive(Clone)]
+pub enum Step {
+    Dispatch(Op),
+    /// Zero a whole buffer.
+    Clear(wgpu::Buffer),
+    /// Copy the first `bytes` bytes of a buffer into another.
+    Copy { src: wgpu::Buffer, dst: wgpu::Buffer, bytes: u64 },
+}
+
+/// A list of steps that runs in one submission, in order.
+#[derive(Clone, Default)]
+pub struct Plan {
+    pub steps: Vec<Step>,
+}
+
+impl Plan {
+    pub fn new() -> Plan {
+        Plan::default()
+    }
+
+    pub fn push(&mut self, s: Step) {
+        self.steps.push(s);
+    }
+
+    /// Append the steps of `other`.
+    pub fn extend(&mut self, other: &Plan) {
+        self.steps.extend(other.steps.iter().cloned());
+    }
+
+    /// The names of the dispatched kernels, in order.
+    pub fn kernels(&self) -> Vec<&'static str> {
+        self.steps.iter().filter_map(|s| if let Step::Dispatch(o) = s { Some(o.kernel) } else { None }).collect()
+    }
+}
+
+/// The constants of the time term, which change from step to step.
+#[derive(Clone)]
+pub struct Ddt {
+    op: Op,
+}
+
+impl Ddt {
+    /// Set the time step, the scheme (BDF2 needs `have_old_old`: a second old level, otherwise the
+    /// first step is Euler as on the CPU), the coefficient and whether the old-old level is there.
+    pub fn set(&self, dt: f64, scheme: TimeScheme, coef: f64, have_old_old: bool) {
+        let (c0, c1, c2) = ddt_coefficients(scheme, have_old_old);
+        self.op.set_scalars(&[coef, dt, c0, c1, c2, have_old_old as u32 as f64]);
+    }
+}
+
+/// Face arrays the matrix terms share: the faces' shares of the cells' rows.
+struct Scratch {
+    fa: GpuArray,
+    fb: GpuArray,
+    fs: GpuArray,
+}
+
+/// The operators of one mesh in one precision, and the solver workspace of its matrices.
+pub struct FvDevice {
+    pub ctx: Arc<GpuContext>,
+    pub prec: Precision,
+    pub mesh: Arc<GpuMesh>,
+    pub geom: Arc<GpuGeom>,
+    pub kernels: Arc<FvKernels>,
+    solver_kernels: Arc<Kernels>,
+    /// The solvers' workspace, made by the first solve.
+    pub work: Option<Work>,
+    scratch: OnceLock<Scratch>,
+    dummy: wgpu::Buffer,
+    /// The most workgroups of one dispatch along one dimension (the device's limit; a smaller one
+    /// makes grids of workgroups, for testing the indexing of meshes of over 16 M cells).
+    pub max_groups: u32,
+    /// Size the blocks of solver iterations between read-backs of the convergence scalars from the
+    /// iterations the last solve took (a solve in a time step takes about as many as the one before):
+    /// a block of 12 iterations queued for a solve that takes 2 leaves 10 guarded, do-nothing
+    /// iterations behind it. The answers do not depend on it (the stop is exact on the device).
+    pub adaptive_block: bool,
+    last_iterations: usize,
+}
+
+impl FvDevice {
+    /// The operators of `m` in precision `prec`, uploading the mesh and its geometry.
+    pub fn new(ctx: &Arc<GpuContext>, m: &FvMesh, prec: Precision) -> Result<FvDevice, String> {
+        let kernels = Arc::new(FvKernels::new(ctx, prec)?);
+        let solver_kernels = Arc::new(Kernels::new(ctx, prec)?);
+        let mesh = Arc::new(GpuMesh::upload(ctx, m)?);
+        let geom = Arc::new(GpuGeom::upload(ctx, m, prec)?);
+        Self::from_parts(ctx, kernels, solver_kernels, mesh, geom)
+    }
+
+    /// The operators from parts that may be shared (see [`with_fv`](super::with_fv)).
+    pub fn from_parts(ctx: &Arc<GpuContext>, kernels: Arc<FvKernels>, solver_kernels: Arc<Kernels>, mesh: Arc<GpuMesh>, geom: Arc<GpuGeom>) -> Result<FvDevice, String> {
+        if kernels.prec != geom.prec || solver_kernels.prec != geom.prec {
+            return Err("the kernels and the geometry are in different precisions".into());
+        }
+        if mesh.n_cells != geom.n_cells || mesh.n_faces != geom.n_faces || mesh.n_internal != geom.n_internal {
+            return Err("the mesh topology and the geometry belong to different meshes".into());
+        }
+        Ok(FvDevice {
+            ctx: ctx.clone(),
+            prec: geom.prec,
+            mesh,
+            geom,
+            kernels,
+            solver_kernels,
+            work: None,
+            scratch: OnceLock::new(),
+            dummy: ctx.storage("dummy", 64),
+            max_groups: ctx.limits.max_compute_workgroups_per_dimension,
+            adaptive_block: true,
+            last_iterations: 0,
+        })
+    }
+
+    pub fn n_cells(&self) -> usize {
+        self.geom.n_cells
+    }
+    pub fn n_faces(&self) -> usize {
+        self.geom.n_faces
+    }
+    pub fn n_internal(&self) -> usize {
+        self.geom.n_internal
+    }
+    pub fn n_boundary(&self) -> usize {
+        self.geom.n_faces - self.geom.n_internal
+    }
+
+    // ---- arrays, fields, matrices ---------------------------------------------------------------
+
+    /// A zeroed scalar array over the cells.
+    pub fn cell_scalar(&self, label: &str) -> Result<GpuArray, String> {
+        GpuArray::new(&self.ctx, self.prec, label, self.n_cells(), 1)
+    }
+    /// A zeroed vector array over the cells.
+    pub fn cell_vector(&self, label: &str) -> Result<GpuArray, String> {
+        GpuArray::new(&self.ctx, self.prec, label, self.n_cells(), 3)
+    }
+    /// A zeroed scalar array over all faces (fluxes, face coefficients, face values).
+    pub fn face_scalar(&self, label: &str) -> Result<GpuArray, String> {
+        GpuArray::new(&self.ctx, self.prec, label, self.n_faces(), 1)
+    }
+    /// A zeroed vector array over all faces.
+    pub fn face_vector(&self, label: &str) -> Result<GpuArray, String> {
+        GpuArray::new(&self.ctx, self.prec, label, self.n_faces(), 3)
+    }
+
+    /// A zeroed matrix.
+    pub fn matrix(&self) -> Result<DeviceMatrix, String> {
+        DeviceMatrix::new(&self.ctx, self.prec, self.n_cells(), self.n_internal())
+    }
+
+    /// A uniform field with `default` on the patches, as [`ScalarField::uniform`]: `Empty` patches
+    /// are always `Bc::Empty` and symmetry patches zero gradient.
+    pub fn field_uniform(&self, name: &str, value: f64, default: Bc) -> Result<GpuField, String> {
+        let bcs = self
+            .geom
+            .patches
+            .iter()
+            .map(|(_, kind)| match kind {
+                PatchKind::Empty => Bc::Empty,
+                PatchKind::Symmetry => Bc::ZeroGradient,
+                _ => default.clone(),
+            })
+            .collect();
+        let f = GpuField::new(&self.ctx, self.prec, name, self.n_cells(), self.n_boundary(), bcs)?;
+        f.cells.upload(&vec![value; self.n_cells()])?;
+        f.boundary.upload(&vec![value; self.n_boundary()])?;
+        Ok(f)
+    }
+
+    /// A device copy of `f`: cell and boundary values, conditions and old levels.
+    pub fn field_from(&self, f: &ScalarField) -> Result<GpuField, String> {
+        if f.bcs.len() != self.geom.n_patches {
+            return Err(format!("the field has conditions for {} patches, the mesh has {}", f.bcs.len(), self.geom.n_patches));
+        }
+        let mut g = GpuField::new(&self.ctx, self.prec, &f.name, self.n_cells(), self.n_boundary(), f.bcs.clone())?;
+        g.load(f)?;
+        Ok(g)
+    }
+
+    /// The faces' scratch arrays of the matrix terms, made on first use.
+    fn scratch(&self) -> Result<&Scratch, String> {
+        if let Some(s) = self.scratch.get() {
+            return Ok(s);
+        }
+        let s = Scratch { fa: self.face_scalar("share-a")?, fb: self.face_scalar("share-b")?, fs: self.face_scalar("share-source")? };
+        Ok(self.scratch.get_or_init(|| s))
+    }
+
+    // ---- ops and plans --------------------------------------------------------------------------
+
+    fn geo(&self, r: Role) -> &wgpu::Buffer {
+        match r {
+            Own => &self.mesh.owner,
+            Nbr => &self.mesh.neighbour,
+            Cst => &self.mesh.cell_start,
+            Cfc => &self.mesh.cell_faces,
+            Fpat => &self.geom.fpat,
+            Vol => &self.geom.vol,
+            Cc => &self.geom.cc,
+            Sf => &self.geom.sf,
+            Fc => &self.geom.fc,
+            Dlt => &self.geom.dlt,
+            Wt => &self.geom.wt,
+            _ => panic!("{r:?} is not a geometry role"),
+        }
+    }
+
+    /// An op of the entry point `kernel` over `threads` threads: it binds the geometry roles `geo`
+    /// and the arrays `io`, and (when `scalars` is not empty) the real constants `scalars`;
+    /// `ints` are the integers `i0 ..` of the parameter block.
+    #[allow(clippy::too_many_arguments)]
+    pub fn op(&self, kernel: &'static str, geo: &[Role], io: &[(Role, &wgpu::Buffer)], scalars: &[f64], ints: &[u32], threads: usize) -> Result<Op, String> {
+        let mut roles: Vec<Role> = geo.iter().copied().chain(io.iter().map(|(r, _)| *r)).collect();
+        if !scalars.is_empty() {
+            roles.push(Sc);
+        }
+        let (bgl, pipe) = self.kernels.pipe(kernel, &roles)?;
+        let mut p = P { n: threads as u32, nc: self.n_cells() as u32, nf: self.n_faces() as u32, ni: self.n_internal() as u32, i: [0; 12] };
+        p.i[..ints.len()].copy_from_slice(ints);
+        let params = self.ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(kernel), contents: bytemuck::cast_slice(&p.words()), usage: wgpu::BufferUsages::UNIFORM });
+        let mut sc_data = scalars.to_vec();
+        sc_data.resize(8.max(scalars.len()), 0.0);
+        let sc = self.ctx.storage_from("op-scalars", &pack(self.prec, &sc_data));
+        let mut entries: Vec<wgpu::BindGroupEntry> = Vec::with_capacity(roles.len() + 1);
+        for r in geo {
+            entries.push(wgpu::BindGroupEntry { binding: r.binding(), resource: self.geo(*r).as_entire_binding() });
+        }
+        for (r, b) in io {
+            entries.push(wgpu::BindGroupEntry { binding: r.binding(), resource: b.as_entire_binding() });
+        }
+        if !scalars.is_empty() {
+            entries.push(wgpu::BindGroupEntry { binding: Sc.binding(), resource: sc.as_entire_binding() });
+        }
+        entries.push(wgpu::BindGroupEntry { binding: super::fvk::PARAMS_BINDING, resource: params.as_entire_binding() });
+        let bg = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(kernel), layout: &bgl, entries: &entries });
+        Ok(Op { kernel, pipe, bg, groups: dispatch_dims(self.max_groups, threads), sc, _params: params, ctx: self.ctx.clone(), prec: self.prec })
+    }
+
+    fn push(&self, plan: &mut Plan, op: Result<Op, String>) -> Result<(), String> {
+        plan.push(Step::Dispatch(op?));
+        Ok(())
+    }
+
+    /// Encode `steps`: runs of dispatches in one compute pass each, copies and clears between.
+    pub fn encode(&self, enc: &mut wgpu::CommandEncoder, steps: &[Step]) {
+        let mut i = 0;
+        while i < steps.len() {
+            match &steps[i] {
+                Step::Dispatch(_) => {
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+                    while let Some(Step::Dispatch(op)) = steps.get(i) {
+                        pass.set_pipeline(&op.pipe);
+                        pass.set_bind_group(0, &op.bg, &[]);
+                        pass.dispatch_workgroups(op.groups.0, op.groups.1, 1);
+                        i += 1;
+                    }
+                }
+                Step::Clear(b) => {
+                    enc.clear_buffer(b, 0, None);
+                    i += 1;
+                }
+                Step::Copy { src, dst, bytes } => {
+                    enc.copy_buffer_to_buffer(src, 0, dst, 0, *bytes);
+                    i += 1;
+                }
+            }
+        }
+    }
+
+    /// Submit `plan` (one command buffer); does not wait.
+    pub fn run(&self, plan: &Plan) {
+        let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv-plan") });
+        self.encode(&mut enc, &plan.steps);
+        self.ctx.queue.submit(Some(enc.finish()));
+    }
+
+    /// Wait for everything submitted.
+    pub fn wait(&self) {
+        self.ctx.wait();
+    }
+
+    /// Build a plan with `f`, run it and wait. A device error (validation, out of memory) is returned.
+    pub fn exec(&self, f: impl FnOnce(&mut Plan) -> Result<(), String>) -> Result<(), String> {
+        self.ctx.guarded(|| {
+            let mut plan = Plan::new();
+            f(&mut plan)?;
+            self.run(&plan);
+            self.wait();
+            Ok(())
+        })
+    }
+
+    /// The time of each step of `plan` in seconds: every step is run `reps` times in one submission
+    /// (after one run to warm up) and the wall time is divided by `reps`, so the cost of a submission
+    /// and of the wait is spread out. The matrix terms add to what they find, so timing them
+    /// repeatedly changes the matrix: use it for timing, not for results.
+    pub fn time_steps(&self, plan: &Plan, reps: usize) -> Vec<(String, f64)> {
+        let reps = reps.max(1);
+        plan.steps
+            .iter()
+            .map(|s| {
+                let name = match s {
+                    Step::Dispatch(o) => o.kernel.to_string(),
+                    Step::Clear(_) => "clear".to_string(),
+                    Step::Copy { .. } => "copy".to_string(),
+                };
+                let once = std::slice::from_ref(s);
+                let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv-warm") });
+                self.encode(&mut enc, once);
+                self.ctx.queue.submit(Some(enc.finish()));
+                self.wait();
+                let many: Vec<Step> = vec![s.clone(); reps];
+                let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv-time") });
+                self.encode(&mut enc, &many);
+                let t = std::time::Instant::now();
+                self.ctx.queue.submit(Some(enc.finish()));
+                self.wait();
+                (name, t.elapsed().as_secs_f64() / reps as f64)
+            })
+            .collect()
+    }
+
+    fn expect(&self, what: &str, a: &GpuArray, len: usize, comps: usize) -> Result<(), String> {
+        if a.len != len || a.comps != comps || a.prec != self.prec {
+            return Err(format!("{what}: expected {len} items of {comps} numbers in {:?}, got {} of {} in {:?}", self.prec, a.len, a.comps, a.prec));
+        }
+        Ok(())
+    }
+
+    fn expect_field(&self, f: &GpuField) -> Result<(), String> {
+        self.expect(&format!("field {} cells", f.name), &f.cells, self.n_cells(), 1)?;
+        self.expect(&format!("field {} boundary", f.name), &f.boundary, self.n_boundary(), 1)?;
+        if f.bcs.len() != self.geom.n_patches {
+            return Err(format!("field {} has conditions for {} patches, the mesh has {}", f.name, f.bcs.len(), self.geom.n_patches));
+        }
+        Ok(())
+    }
+
+    // ---- fill, copy, matrix ---------------------------------------------------------------------
+
+    /// Set every number of `a` to `value`.
+    pub fn fill(&self, plan: &mut Plan, a: &GpuArray, value: f64) -> Result<(), String> {
+        self.push(plan, self.op("k_fill", &[], &[(Oa, &a.buf)], &[value], &[], a.len * a.comps))
+    }
+
+    /// Copy `src` into `dst` (same size).
+    pub fn copy(&self, plan: &mut Plan, src: &GpuArray, dst: &GpuArray) -> Result<(), String> {
+        if src.len != dst.len || src.comps != dst.comps || src.prec != dst.prec {
+            return Err("copy: the arrays differ in size or precision".into());
+        }
+        plan.push(Step::Copy { src: src.buf.clone(), dst: dst.buf.clone(), bytes: src.bytes() });
+        Ok(())
+    }
+
+    /// Zero a matrix (diagonal, both triangles and the source).
+    pub fn zero_matrix(&self, plan: &mut Plan, a: &DeviceMatrix) {
+        // a compute kernel per array: `clear_buffer` is slow on some D3D12-backed drivers
+        let n = [self.n_cells(), self.n_internal(), self.n_internal(), self.n_cells()];
+        for (b, n) in [&a.diag, &a.upper, &a.lower, &a.source].into_iter().zip(n) {
+            if n == 0 {
+                continue;
+            }
+            match self.op("k_zero", &[], &[(Oa, &b.buf)], &[], &[], n) {
+                Ok(op) => plan.push(Step::Dispatch(op)),
+                Err(_) => plan.push(Step::Clear(b.buf.clone())),
+            }
+        }
+    }
+
+    /// Start the next time level: the old level becomes the old-old level and the cell values the
+    /// old level (as [`ScalarField::store_old`]). Submits at once; the flags of `f` are updated.
+    pub fn store_old(&self, f: &mut GpuField) -> Result<(), String> {
+        let mut plan = Plan::new();
+        if f.has_old {
+            self.copy(&mut plan, &f.old, &f.old_old)?;
+            f.has_old_old = true;
+        }
+        self.copy(&mut plan, &f.cells, &f.old)?;
+        f.has_old = true;
+        self.run(&plan);
+        Ok(())
+    }
+
+    // ---- gradients --------------------------------------------------------------------------------
+
+    /// The weighted least-squares gradient of `phi` into the cell vector `out`
+    /// ([`grad::least_squares`](crate::grad::least_squares)).
+    pub fn grad_least_squares(&self, plan: &mut Plan, phi: &GpuField, out: &GpuArray) -> Result<(), String> {
+        self.expect_field(phi)?;
+        self.expect("gradient", out, self.n_cells(), 3)?;
+        let op = self.op(
+            "k_grad_ls",
+            &[Own, Nbr, Cst, Cfc, Fpat, Sf, Dlt],
+            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Oa, &out.buf)],
+            &[],
+            &[],
+            self.n_cells(),
+        );
+        self.push(plan, op)
+    }
+
+    /// The Green-Gauss gradient of `phi` ([`grad::green_gauss`](crate::grad::green_gauss)).
+    pub fn grad_green_gauss(&self, plan: &mut Plan, phi: &GpuField, out: &GpuArray) -> Result<(), String> {
+        self.expect_field(phi)?;
+        self.expect("gradient", out, self.n_cells(), 3)?;
+        let op = self.op(
+            "k_grad_gg",
+            &[Own, Nbr, Cst, Cfc, Fpat, Vol, Sf, Wt],
+            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Oa, &out.buf)],
+            &[],
+            &[],
+            self.n_cells(),
+        );
+        self.push(plan, op)
+    }
+
+    /// The Barth-Jespersen limited gradient `out` of the gradient `g` of `phi`, on any mesh
+    /// ([`grad::barth_jespersen`](crate::grad::barth_jespersen)).
+    pub fn barth_jespersen(&self, plan: &mut Plan, phi: &GpuField, g: &GpuArray, out: &GpuArray) -> Result<(), String> {
+        self.expect_field(phi)?;
+        self.expect("gradient", g, self.n_cells(), 3)?;
+        self.expect("limited gradient", out, self.n_cells(), 3)?;
+        let op = self.op(
+            "k_bj",
+            &[Own, Nbr, Cst, Cfc, Cc, Fc],
+            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ie, &g.buf), (Oa, &out.buf)],
+            &[],
+            &[],
+            self.n_cells(),
+        );
+        self.push(plan, op)
+    }
+
+    /// [`grad::cell_limited`](crate::grad::cell_limited): the limited gradient on a poor mesh
+    /// ([`FvMesh::poor`]), the gradient itself on a good one.
+    pub fn cell_limited(&self, plan: &mut Plan, phi: &GpuField, g: &GpuArray, out: &GpuArray) -> Result<(), String> {
+        if self.geom.poor {
+            self.barth_jespersen(plan, phi, g, out)
+        } else {
+            self.copy(plan, g, out)
+        }
+    }
+
+    // ---- faces ------------------------------------------------------------------------------------
+
+    /// Linear interpolation of the cell values `v` to all faces; a boundary face takes the owner's
+    /// value ([`ops::interpolate`](crate::ops::interpolate)).
+    pub fn interpolate(&self, plan: &mut Plan, v: &GpuArray, out: &GpuArray) -> Result<(), String> {
+        self.expect("cell values", v, self.n_cells(), 1)?;
+        self.expect("face values", out, self.n_faces(), 1)?;
+        let op = self.op("k_interp", &[Own, Nbr, Wt], &[(Ia, &v.buf), (Ib, &self.dummy), (Oa, &out.buf)], &[], &[0], self.n_faces());
+        self.push(plan, op)
+    }
+
+    /// The face values of a field: interpolated on inner faces, the boundary values on boundary
+    /// faces ([`ScalarField::face_value`]).
+    pub fn interpolate_field(&self, plan: &mut Plan, phi: &GpuField, out: &GpuArray) -> Result<(), String> {
+        self.expect_field(phi)?;
+        self.expect("face values", out, self.n_faces(), 1)?;
+        let op = self.op("k_interp", &[Own, Nbr, Wt], &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Oa, &out.buf)], &[], &[1], self.n_faces());
+        self.push(plan, op)
+    }
+
+    /// Volume fluxes `S_f . u` from the velocity `u` given on the faces (3 numbers per face)
+    /// ([`ops::flux_of`](crate::ops::flux_of)).
+    pub fn flux_of_faces(&self, plan: &mut Plan, u: &GpuArray, out: &GpuArray) -> Result<(), String> {
+        self.expect("face velocity", u, self.n_faces(), 3)?;
+        self.expect("flux", out, self.n_faces(), 1)?;
+        let op = self.op("k_flux_faces", &[Sf], &[(Ia, &u.buf), (Oa, &out.buf)], &[], &[], self.n_faces());
+        self.push(plan, op)
+    }
+
+    /// Volume fluxes from the cell velocity `u`, linearly interpolated to the faces (a boundary
+    /// face takes the owner's velocity).
+    pub fn flux_of_cells(&self, plan: &mut Plan, u: &GpuArray, out: &GpuArray) -> Result<(), String> {
+        self.expect("cell velocity", u, self.n_cells(), 3)?;
+        self.expect("flux", out, self.n_faces(), 1)?;
+        let op = self.op("k_flux_cells", &[Own, Nbr, Wt, Sf], &[(Ia, &u.buf), (Oa, &out.buf)], &[], &[], self.n_faces());
+        self.push(plan, op)
+    }
+
+    /// Volume fluxes of the uniform velocity `u`.
+    pub fn flux_of_uniform(&self, plan: &mut Plan, u: [f64; 3], out: &GpuArray) -> Result<(), String> {
+        self.expect("flux", out, self.n_faces(), 1)?;
+        let op = self.op("k_flux_const", &[Sf], &[(Oa, &out.buf)], &u, &[], self.n_faces());
+        self.push(plan, op)
+    }
+
+    /// Net outflow of the face flux from every cell ([`ops::divergence`](crate::ops::divergence)).
+    pub fn divergence(&self, plan: &mut Plan, flux: &GpuArray, out: &GpuArray) -> Result<(), String> {
+        self.expect("flux", flux, self.n_faces(), 1)?;
+        self.expect("divergence", out, self.n_cells(), 1)?;
+        let op = self.op("k_div", &[Own, Cst, Cfc], &[(Ia, &flux.buf), (Oa, &out.buf)], &[], &[], self.n_cells());
+        self.push(plan, op)
+    }
+
+    /// Bring the boundary values of the patches that are not fixed up to date with the cell values
+    /// and, if given, the gradient ([`ScalarField::update_boundary`]).
+    pub fn update_boundary(&self, plan: &mut Plan, phi: &GpuField, grad: Option<&GpuArray>) -> Result<(), String> {
+        self.expect_field(phi)?;
+        if let Some(g) = grad {
+            self.expect("gradient", g, self.n_cells(), 3)?;
+        }
+        let g = grad.map(|g| &g.buf).unwrap_or(&self.dummy);
+        let op = self.op(
+            "k_update_bnd",
+            &[Own, Fpat, Sf, Dlt],
+            &[(Ia, &phi.cells.buf), (Ic, &phi.bc_table), (Ie, g), (Oa, &phi.boundary.buf)],
+            &[],
+            &[grad.is_some() as u32],
+            self.n_boundary(),
+        );
+        self.push(plan, op)
+    }
+
+    // ---- matrix terms -----------------------------------------------------------------------------
+
+    /// The step that makes every cell add the shares of its faces (written by the face kernels
+    /// into the scratch arrays) to the matrix's diagonal and source.
+    fn gather(&self, plan: &mut Plan, a: &DeviceMatrix) -> Result<(), String> {
+        let s = self.scratch()?;
+        let op = self.op("k_gather", &[Own, Cst, Cfc], &[(Ia, &s.fa.buf), (Ib, &s.fb.buf), (Ic, &s.fs.buf), (Oa, &a.diag.buf), (Ob, &a.source.buf)], &[], &[], self.n_cells());
+        self.push(plan, op)
+    }
+
+    fn expect_matrix(&self, a: &DeviceMatrix) -> Result<(), String> {
+        self.expect("diag", &a.diag, self.n_cells(), 1)?;
+        self.expect("upper", &a.upper, self.n_internal(), 1)?;
+        self.expect("lower", &a.lower, self.n_internal(), 1)?;
+        self.expect("source", &a.source, self.n_cells(), 1)
+    }
+
+    /// Add `-∇·(Γ ∇φ)` to `a` ([`ops::laplacian`](crate::ops::laplacian)): `gamma` per face; with a
+    /// cell gradient `grad` the explicit non-orthogonal correction (limited on a poor mesh).
+    pub fn laplacian(&self, plan: &mut Plan, a: &DeviceMatrix, gamma: &GpuArray, phi: &GpuField, grad: Option<&GpuArray>) -> Result<(), String> {
+        self.expect_matrix(a)?;
+        self.expect_field(phi)?;
+        self.expect("gamma", gamma, self.n_faces(), 1)?;
+        if let Some(g) = grad {
+            self.expect("gradient", g, self.n_cells(), 3)?;
+        }
+        let s = self.scratch()?;
+        let g = grad.map(|g| &g.buf).unwrap_or(&self.dummy);
+        let flags = [grad.is_some() as u32, self.geom.poor as u32];
+        let int = self.op(
+            "k_lap_int",
+            &[Own, Nbr, Sf, Dlt, Wt],
+            &[(Ia, &phi.cells.buf), (Id, &gamma.buf), (Ie, g), (Oa, &a.upper.buf), (Ob, &a.lower.buf), (Oc, &s.fa.buf), (Od, &s.fb.buf), (Oe, &s.fs.buf)],
+            &[],
+            &flags,
+            self.n_internal(),
+        );
+        self.push(plan, int)?;
+        let bnd = self.op(
+            "k_lap_bnd",
+            &[Own, Fpat, Sf, Dlt],
+            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Id, &gamma.buf), (Ie, g), (Oc, &s.fa.buf), (Oe, &s.fs.buf)],
+            &[],
+            &flags,
+            self.n_boundary(),
+        );
+        self.push(plan, bnd)?;
+        self.gather(plan, a)
+    }
+
+    /// The face fluxes `Γ ∇φ·S_f` that [`FvDevice::laplacian`] uses, for the current `phi`, positive
+    /// out of the owner ([`ops::laplacian_flux`](crate::ops::laplacian_flux)); written to `out`
+    /// (one number per face). With a cell gradient `grad` the non-orthogonal correction is included.
+    pub fn laplacian_flux(&self, plan: &mut Plan, out: &GpuArray, gamma: &GpuArray, phi: &GpuField, grad: Option<&GpuArray>) -> Result<(), String> {
+        self.expect_field(phi)?;
+        self.expect("gamma", gamma, self.n_faces(), 1)?;
+        self.expect("Laplacian flux", out, self.n_faces(), 1)?;
+        if let Some(g) = grad {
+            self.expect("gradient", g, self.n_cells(), 3)?;
+        }
+        let g = grad.map(|g| &g.buf).unwrap_or(&self.dummy);
+        let flags = [grad.is_some() as u32, self.geom.poor as u32];
+        let op = self.op(
+            "k_lap_flux",
+            &[Own, Nbr, Fpat, Sf, Dlt, Wt],
+            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Id, &gamma.buf), (Ie, g), (Oa, &out.buf)],
+            &[],
+            &flags,
+            self.n_faces(),
+        );
+        self.push(plan, op)
+    }
+
+    /// Add `∇·(F φ)` to `a` ([`ops::convection`](crate::ops::convection)) with the face fluxes `flux`
+    /// (positive out of the owner): implicit upwind and the scheme's explicit correction. The
+    /// schemes that need the cell gradient `grad` (linear upwind, bounded central, limited linear)
+    /// reduce to what the CPU's do without one (upwind, central, upwind) when it is `None`.
+    pub fn convection(&self, plan: &mut Plan, a: &DeviceMatrix, flux: &GpuArray, phi: &GpuField, scheme: Convection, grad: Option<&GpuArray>) -> Result<(), String> {
+        self.expect_matrix(a)?;
+        self.expect_field(phi)?;
+        self.expect("flux", flux, self.n_faces(), 1)?;
+        if let Some(g) = grad {
+            self.expect("gradient", g, self.n_cells(), 3)?;
+        }
+        let s = self.scratch()?;
+        let ni = self.n_internal();
+        let out = [(Oa, &a.upper.buf), (Ob, &a.lower.buf), (Oc, &s.fa.buf), (Od, &s.fb.buf), (Oe, &s.fs.buf)];
+        let op = match (scheme, grad) {
+            (Convection::Upwind, _) | (Convection::LinearUpwind, None) | (Convection::LimitedLinear, None) => self.op("k_conv_up", &[], &chain(&[(Id, &flux.buf)], &out), &[], &[], ni),
+            (Convection::LinearUpwind, Some(g)) => self.op("k_conv_lu", &[Own, Nbr, Fc, Cc], &chain(&[(Id, &flux.buf), (Ie, &g.buf)], &out), &[], &[], ni),
+            (Convection::Central, _) | (Convection::BoundedCentral | Convection::Hybrid, None) => {
+                self.op("k_conv_central", &[Own, Nbr, Wt], &chain(&[(Ia, &phi.cells.buf), (Id, &flux.buf)], &out), &[], &[], ni)
+            }
+            (Convection::BoundedCentral | Convection::Hybrid, Some(g)) => {
+                self.op("k_conv_bounded", &[Own, Nbr, Wt, Dlt], &chain(&[(Ia, &phi.cells.buf), (Id, &flux.buf), (Ie, &g.buf)], &out), &[], &[], ni)
+            }
+            (Convection::LimitedLinear, Some(g)) => {
+                self.op("k_conv_limited", &[Own, Nbr, Wt, Dlt], &chain(&[(Ia, &phi.cells.buf), (Id, &flux.buf), (Ie, &g.buf)], &out), &[], &[], ni)
+            }
+        };
+        self.push(plan, op)?;
+        self.convection_boundary_and_gather(plan, a, flux, phi)
+    }
+
+    fn convection_boundary_and_gather(&self, plan: &mut Plan, a: &DeviceMatrix, flux: &GpuArray, phi: &GpuField) -> Result<(), String> {
+        let s = self.scratch()?;
+        let bnd = self.op(
+            "k_conv_bnd",
+            &[Own, Fpat],
+            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Id, &flux.buf), (Oc, &s.fa.buf), (Oe, &s.fs.buf)],
+            &[],
+            &[],
+            self.n_boundary(),
+        );
+        self.push(plan, bnd)?;
+        self.gather(plan, a)
+    }
+
+    /// Add `∇·(F φ)` with the hybrid scheme of detached-eddy simulation to `a`
+    /// ([`ops::convection_hybrid`](crate::ops::convection_hybrid)): `grad` the cell gradient of `phi`,
+    /// `sigma` the upwind weight of every cell.
+    pub fn convection_hybrid(&self, plan: &mut Plan, a: &DeviceMatrix, flux: &GpuArray, phi: &GpuField, grad: &GpuArray, sigma: &GpuArray) -> Result<(), String> {
+        self.expect_matrix(a)?;
+        self.expect_field(phi)?;
+        self.expect("flux", flux, self.n_faces(), 1)?;
+        self.expect("gradient", grad, self.n_cells(), 3)?;
+        self.expect("sigma", sigma, self.n_cells(), 1)?;
+        let s = self.scratch()?;
+        let ni = self.n_internal();
+        // upwind in the matrix, the blended correction in the owner's source share
+        let up = self.op("k_conv_up", &[], &[(Id, &flux.buf), (Oa, &a.upper.buf), (Ob, &a.lower.buf), (Oc, &s.fa.buf), (Od, &s.fb.buf), (Oe, &s.fs.buf)], &[], &[], ni);
+        self.push(plan, up)?;
+        let hy = self.op(
+            "k_conv_hybrid",
+            &[Own, Nbr, Wt, Dlt, Fc, Cc],
+            &[(Ia, &phi.cells.buf), (Id, &flux.buf), (Ie, &grad.buf), (Ig, &sigma.buf), (Oe, &s.fs.buf)],
+            &[],
+            &[],
+            ni,
+        );
+        self.push(plan, hy)?;
+        self.convection_boundary_and_gather(plan, a, flux, phi)
+    }
+
+    /// Add the time term `∫ coef ∂φ/∂t dV` to `a` ([`ops::ddt`](crate::ops::ddt)) from the old levels
+    /// of `phi`. The returned handle sets the time step and scheme (set it before running the plan).
+    pub fn ddt(&self, plan: &mut Plan, a: &DeviceMatrix, phi: &GpuField) -> Result<Ddt, String> {
+        self.expect_matrix(a)?;
+        self.expect_field(phi)?;
+        let op = self.op("k_ddt", &[Vol], &[(Ia, &phi.old.buf), (Ib, &phi.old_old.buf), (Oa, &a.diag.buf), (Ob, &a.source.buf)], &[1.0, 1.0, 1.0, 1.0, 0.0, 0.0], &[], self.n_cells())?;
+        plan.push(Step::Dispatch(op.clone()));
+        Ok(Ddt { op })
+    }
+
+    /// Add the source density `s` (per unit volume, one value per cell) times the cell volume to
+    /// the source of `a` ([`ops::add_source`](crate::ops::add_source)).
+    pub fn add_source(&self, plan: &mut Plan, a: &DeviceMatrix, s: &GpuArray) -> Result<(), String> {
+        self.expect_matrix(a)?;
+        self.expect("source density", s, self.n_cells(), 1)?;
+        let op = self.op("k_src", &[Vol], &[(Ia, &s.buf), (Ob, &a.source.buf)], &[0.0], &[0], self.n_cells());
+        self.push(plan, op)
+    }
+
+    /// [`FvDevice::add_source`] with the same density everywhere.
+    pub fn add_source_uniform(&self, plan: &mut Plan, a: &DeviceMatrix, value: f64) -> Result<(), String> {
+        self.expect_matrix(a)?;
+        let op = self.op("k_src", &[Vol], &[(Ia, &self.dummy), (Ob, &a.source.buf)], &[value], &[1], self.n_cells());
+        self.push(plan, op)
+    }
+
+    /// Implicit under-relaxation with factor `alpha` ([`LduMatrix::relax`](crate::LduMatrix::relax)):
+    /// the diagonal made at least the sum of the off-diagonals, divided by `alpha`, and the
+    /// difference times the old values `x_old` moved to the source. Returns the op to change `alpha`.
+    pub fn relax(&self, plan: &mut Plan, a: &DeviceMatrix, x_old: &GpuArray, alpha: f64) -> Result<Op, String> {
+        self.expect_matrix(a)?;
+        self.expect("old values", x_old, self.n_cells(), 1)?;
+        let op = self.op("k_relax", &[Own, Cst, Cfc], &[(Ia, &a.upper.buf), (Ib, &a.lower.buf), (Ic, &x_old.buf), (Oa, &a.diag.buf), (Ob, &a.source.buf)], &[alpha], &[], self.n_cells())?;
+        plan.push(Step::Dispatch(op.clone()));
+        Ok(op)
+    }
+
+    // ---- solve ------------------------------------------------------------------------------------
+
+    /// Solve `a x = a.source` on the device from the start vector in `x`, with Jacobi-preconditioned CG
+    /// (symmetric matrices) or BiCGStab, with the rule and normalisation of [`crate::solve`]: the
+    /// matrix and the vector stay on the device, only the convergence scalars are read back. The
+    /// AMG preconditioner needs the matrix on the host (its hierarchy is made there); use
+    /// [`pcg_amg`](super::pcg_amg) for it.
+    pub fn solve(&mut self, a: &DeviceMatrix, x: &GpuArray, method: DeviceMethod, c: &Controls) -> Result<SolveInfo, String> {
+        self.expect_matrix(a)?;
+        self.expect("solution", x, self.n_cells(), 1)?;
+        if self.work.is_none() {
+            self.work = Some(Work::new(&self.ctx, &self.solver_kernels, &self.mesh)?);
+        }
+        let ctx = self.ctx.clone();
+        let w = self.work.as_mut().unwrap();
+        w.check_every = if self.adaptive_block && self.last_iterations > 0 { (self.last_iterations + 1).clamp(2, DEFAULT_BLOCK) } else { DEFAULT_BLOCK };
+        let info = ctx.guarded(|| w.solve_device(a, x, method, c))?;
+        self.last_iterations = info.iterations;
+        Ok(info)
+    }
+}

@@ -7,9 +7,11 @@
 //! * [`matrix`]  – sparse matrices stored face by face (LDU), the natural layout for FV
 //! * [`ops`]     – implicit Laplacian and convection operators with deferred corrections
 //! * [`solve`]   – Gauss–Seidel, PCG with DIC or AMG and BiCGStab with DILU, in double or mixed precision
-//! * `gpu`       – (cargo feature `gpu`) the linear solvers on the GPU through wgpu: the mesh and
+//! * `gpu`       – (cargo feature `gpu`) the solver on the GPU through wgpu: the mesh and
 //!   matrix on the device, a matrix product by gather over each cell's faces, Jacobi-preconditioned
-//!   CG and BiCGStab with the recurrences' scalars on the device, in 32- or 64-bit numbers
+//!   CG and BiCGStab (and AMG-PCG) with the recurrences' scalars on the device, in 32- or 64-bit
+//!   numbers; the gradient, interpolation, convection, Laplacian, time and source operators on
+//!   fields that stay on the device, and a scalar transport step that runs entirely there
 //! * [`amg`]     – aggregation algebraic multigrid, the preconditioner of [`solve::pcg`] for big pressure systems
 //! * [`simple`]  – steady incompressible flow with SIMPLEC
 //! * [`scalar`]  – temperature, passive scalars and species, with Boussinesq buoyancy

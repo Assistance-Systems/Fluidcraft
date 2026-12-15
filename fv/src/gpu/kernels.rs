@@ -55,6 +55,8 @@ slots! {
     S1 = 26,
     // flexible CG: r . z_old
     RZO = 27,
+    // the number of cells (the mean of the start vector on the device)
+    NCELL = 28,
     COUNT = 32,
 }
 

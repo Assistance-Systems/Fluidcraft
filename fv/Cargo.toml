@@ -26,3 +26,7 @@ gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
 [[example]]
 name = "gpu_solve_bench"
 required-features = ["gpu"]
+
+[[example]]
+name = "gpu_transport_bench"
+required-features = ["gpu"]

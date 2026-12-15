@@ -1,9 +1,12 @@
-//! The finite-volume linear solvers on the GPU (cargo feature `gpu`).
+//! The finite-volume solver on the GPU (cargo feature `gpu`).
 //!
 //! Work packages 1 and 2 of running the solver on the device: the foundation (context, mesh topology,
 //! matrix and vector kernels), the Krylov solvers built on it, and the aggregation multigrid
-//! cycle as the conjugate-gradient preconditioner. Nothing here is used unless asked
-//! for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`] never picks the GPU.
+//! cycle as the conjugate-gradient preconditioner. Work package 3 adds the operators (gradients,
+//! face interpolation, convection, Laplacian, time term, sources) on fields that stay on the device,
+//! and a scalar transport step that runs entirely there (see "The operators" below). Nothing here is
+//! used unless asked for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`]
+//! never picks the GPU.
 //!
 //! * [`GpuContext`]: the device. The wgpu instance is made from the environment, so
 //!   `WGPU_BACKEND=vulkan` (a software Vulkan device such as lavapipe works), `WGPU_ADAPTER_NAME`
@@ -34,6 +37,43 @@
 //! post-sweeps the CG is the flexible one, as on the CPU. The cycle is the CPU's, operation for operation:
 //! the iteration counts agree with [`crate::solve::pcg`] under [`crate::solve::SymSolver::Amg`] and the answers
 //! to round-off (the tests compare them to 1e-10 relative in 64-bit numbers).
+//!
+//! # The operators (work package 3)
+//!
+//! * [`GpuGeom`]: the mesh's geometry on the device (cell volumes and centres, face area vectors,
+//!   face centres, the owner-to-neighbour vectors, interpolation weights, the patch of each boundary
+//!   face), in 32- or 64-bit numbers, cached per mesh geometry ([`geom_key`]: the topology key plus
+//!   a sample of volumes, weights and distances, so a mesh whose points moved is uploaded again).
+//!   Meshes with coupled faces (periodic, rotational, non-conformal) are refused with an error.
+//! * [`GpuArray`] and [`GpuField`]: arrays and scalar fields on the device. A vector array is
+//!   stored in component planes (all x, then all y, then all z): loads are coalesced, there is no
+//!   `vec3<f64>` padding, and the same code serves 32- and 64-bit numbers. A [`GpuField`] holds the
+//!   cell values, the boundary values, the old and old-old values (for [`FvDevice::ddt`]) and the
+//!   boundary conditions as a per-patch table (fixed value, zero gradient, fixed gradient, empty).
+//! * [`FvDevice`]: the operators ([`crate::grad`], [`crate::ops`]), as steps of a [`Plan`]
+//!   (see the `fvops` module). A kernel is a gather over a cell's faces in increasing face order
+//!   or a loop over faces: no float atomics, and the arithmetic is the CPU's operation for
+//!   operation, so the 64-bit results agree to round-off (the tests check 1e-10; 32-bit: 1e-4).
+//! * [`DeviceMatrix`]: an LDU matrix on the device, the output of the operators. [`Work::solve_device`]
+//!   solves it with [`DeviceMethod::Pcg`] or [`DeviceMethod::BiCgStab`] (Jacobi preconditioner) with
+//!   no host round trip; the host API ([`solve`], [`pcg`], ...) is unchanged.
+//! * [`Transport`]: a scalar transport equation (convection by a given face flux, diffusion with
+//!   the non-orthogonal correction, Euler or BDF2 time term, a source), in the steps of the CPU's
+//!   scalar equation: gradients and limiter, matrix, solve, boundary update. A step reads back only
+//!   the solver's convergence scalars.
+//!
+//! The kernels name their buffers by *role* (the owner array, the face areas, the first input, ...):
+//! each role has one binding number and a kernel's layout holds only the roles it uses, so no
+//! kernel binds more than 13 storage buffers. The device's limit per stage (the adapter's own
+//! limits are requested; the WebGPU default of 8 would be too few) is checked when a pipeline is
+//! made, with an error that names the kernel.
+//!
+//! Not on the device: coupled faces, `ddt_moving` (the old volumes), `LduMatrix::freeze` (overset
+//! couplings), vector fields' boundary conditions (the CPU has none), and the AMG
+//! preconditioner for a [`DeviceMatrix`] (its hierarchy is built from a host matrix).
+//! The geometry and operator arrays are not cut into chunks: a vector over the faces is one
+//! binding of three planes, so at 128 MiB per binding a mesh has at most about 5.6 M faces in 64-bit
+//! numbers (11 M in 32-bit), and the upload says so when it does not fit.
 //!
 //! # Precision
 //!
@@ -73,15 +113,26 @@
 
 mod amg;
 mod context;
+mod field;
+mod fvk;
+mod fvops;
+mod geom;
 mod kernels;
 mod krylov;
 mod mesh;
+mod transport;
 mod work;
 
 pub use amg::RowChunk;
 pub use context::{shared_instance, GpuContext, Precision};
+pub use field::{bc_code, DeviceMatrix, GpuArray, GpuField};
+pub use fvk::{FvKernels, Role, P};
+pub use fvops::{Ddt, FvDevice, Op as FvOp, Plan, Step};
+pub use geom::{geom_key, GeomKey, GpuGeom};
 pub use kernels::{slot, Kernels, N_SCALARS};
+pub use krylov::DeviceMethod;
 pub use mesh::{mesh_key, Chunk, GpuMesh, MeshKey};
+pub use transport::{Transport, TransportOptions};
 pub use work::{dispatch_dims, AmgTimes, Op, Params, Work};
 
 use crate::amg::AmgSettings;
@@ -91,17 +142,24 @@ use crate::FvMesh;
 use std::cell::Cell;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// Workspaces kept (each is a mesh's vectors on the device) and mesh uploads kept.
+/// Workspaces kept (each is a mesh's vectors on the device), mesh uploads kept, and geometries
+/// and operator sets ([`FvDevice`]) kept.
 const KEEP_WORK: usize = 2;
 const KEEP_MESH: usize = 4;
+const KEEP_GEOM: usize = 4;
+const KEEP_FV: usize = 2;
 
 struct Cache {
     kernels: Vec<(Precision, Arc<Kernels>)>,
     meshes: Vec<(MeshKey, Arc<GpuMesh>)>,
     works: Vec<((MeshKey, Precision), Work)>,
+    fv_kernels: Vec<(Precision, Arc<FvKernels>)>,
+    geoms: Vec<((GeomKey, Precision), Arc<GpuGeom>)>,
+    fvs: Vec<((GeomKey, Precision), FvDevice)>,
 }
 
-static CACHE: Mutex<Cache> = Mutex::new(Cache { kernels: Vec::new(), meshes: Vec::new(), works: Vec::new() });
+static CACHE: Mutex<Cache> =
+    Mutex::new(Cache { kernels: Vec::new(), meshes: Vec::new(), works: Vec::new(), fv_kernels: Vec::new(), geoms: Vec::new(), fvs: Vec::new() });
 
 thread_local! {
     static SOLVES: Cell<usize> = const { Cell::new(0) };
@@ -138,6 +196,8 @@ pub fn clear_cache() {
     let mut c = cache();
     c.works.clear();
     c.meshes.clear();
+    c.fvs.clear();
+    c.geoms.clear();
 }
 
 /// Run `f` on the workspace of `m` in precision `prec`, made (and kept) on first use. A device error
@@ -158,30 +218,39 @@ pub fn with_work<R>(m: &FvMesh, prec: Precision, f: impl FnOnce(&mut Work) -> Re
     r
 }
 
+fn shared_kernels(ctx: &Arc<GpuContext>, c: &mut Cache, prec: Precision) -> Result<Arc<Kernels>, String> {
+    match c.kernels.iter().find(|(p, _)| *p == prec) {
+        Some((_, k)) => Ok(k.clone()),
+        None => {
+            let k = Arc::new(Kernels::new(ctx, prec)?);
+            c.kernels.push((prec, k.clone()));
+            Ok(k)
+        }
+    }
+}
+
+fn shared_mesh(ctx: &Arc<GpuContext>, c: &mut Cache, m: &FvMesh) -> Result<Arc<GpuMesh>, String> {
+    let key = mesh_key(m);
+    match c.meshes.iter().position(|(k, _)| *k == key) {
+        Some(i) => Ok(c.meshes[i].1.clone()),
+        None => {
+            let g = Arc::new(GpuMesh::upload(ctx, m)?);
+            c.meshes.push((key, g.clone()));
+            if c.meshes.len() > KEEP_MESH {
+                c.meshes.remove(0);
+            }
+            Ok(g)
+        }
+    }
+}
+
 fn with_work_in<R>(ctx: &Arc<GpuContext>, c: &mut Cache, m: &FvMesh, prec: Precision, f: impl FnOnce(&mut Work) -> Result<R, String>) -> Result<R, String> {
     let key = mesh_key(m);
     let at = match c.works.iter().position(|(k, _)| *k == (key, prec)) {
         Some(i) => i,
         None => {
-            let kernels = match c.kernels.iter().find(|(p, _)| *p == prec) {
-                Some((_, k)) => k.clone(),
-                None => {
-                    let k = Arc::new(Kernels::new(ctx, prec)?);
-                    c.kernels.push((prec, k.clone()));
-                    k
-                }
-            };
-            let mesh = match c.meshes.iter().position(|(k, _)| *k == key) {
-                Some(i) => c.meshes[i].1.clone(),
-                None => {
-                    let g = Arc::new(GpuMesh::upload(ctx, m)?);
-                    c.meshes.push((key, g.clone()));
-                    if c.meshes.len() > KEEP_MESH {
-                        c.meshes.remove(0);
-                    }
-                    g
-                }
-            };
+            let kernels = shared_kernels(ctx, c, prec)?;
+            let mesh = shared_mesh(ctx, c, m)?;
             let w = Work::new(ctx, &kernels, &mesh)?;
             c.works.push(((key, prec), w));
             if c.works.len() > KEEP_WORK {
@@ -195,6 +264,64 @@ fn with_work_in<R>(ctx: &Arc<GpuContext>, c: &mut Cache, m: &FvMesh, prec: Preci
     c.works.push(entry);
     let last = c.works.len() - 1;
     f(&mut c.works[last].1)
+}
+
+/// Run `f` on the device operators of `m` in precision `prec`: the geometry, the pipelines and the
+/// solver workspace are made on first use and kept, per mesh geometry (a mesh whose points have
+/// moved is a new key) and precision, so the next call on the same mesh uploads nothing. Fields and
+/// matrices made by `f` stay valid after it returns; keep them for the next call.
+pub fn with_fv<R>(m: &FvMesh, prec: Precision, f: impl FnOnce(&mut FvDevice) -> Result<R, String>) -> Result<R, String> {
+    let ctx = context()?;
+    if !ctx.supports(prec) {
+        return Err(format!("{} has no 64-bit floats in shaders (SHADER_F64): use Precision::F32", ctx.adapter_name));
+    }
+    let mut c = cache();
+    let r = ctx.guarded(|| with_fv_in(&ctx, &mut c, m, prec, f));
+    if r.is_err() {
+        c.fvs.clear();
+        c.geoms.clear();
+    }
+    r
+}
+
+fn with_fv_in<R>(ctx: &Arc<GpuContext>, c: &mut Cache, m: &FvMesh, prec: Precision, f: impl FnOnce(&mut FvDevice) -> Result<R, String>) -> Result<R, String> {
+    let key = (geom_key(m), prec);
+    let at = match c.fvs.iter().position(|(k, _)| *k == key) {
+        Some(i) => i,
+        None => {
+            let geom = match c.geoms.iter().position(|(k, _)| *k == key) {
+                Some(i) => c.geoms[i].1.clone(),
+                None => {
+                    let g = Arc::new(GpuGeom::upload(ctx, m, prec)?);
+                    c.geoms.push((key, g.clone()));
+                    if c.geoms.len() > KEEP_GEOM {
+                        c.geoms.remove(0);
+                    }
+                    g
+                }
+            };
+            let fvk = match c.fv_kernels.iter().find(|(p, _)| *p == prec) {
+                Some((_, k)) => k.clone(),
+                None => {
+                    let k = Arc::new(FvKernels::new(ctx, prec)?);
+                    c.fv_kernels.push((prec, k.clone()));
+                    k
+                }
+            };
+            let kernels = shared_kernels(ctx, c, prec)?;
+            let mesh = shared_mesh(ctx, c, m)?;
+            let dev = FvDevice::from_parts(ctx, fvk, kernels, mesh, geom)?;
+            c.fvs.push((key, dev));
+            if c.fvs.len() > KEEP_FV {
+                c.fvs.remove(0);
+            }
+            c.fvs.len() - 1
+        }
+    };
+    let entry = c.fvs.remove(at);
+    c.fvs.push(entry);
+    let last = c.fvs.len() - 1;
+    f(&mut c.fvs[last].1)
 }
 
 pub(crate) const AMG_UNSUITABLE: &str = "AMG does not suit this matrix (a row with a negative diagonal or a non-finite value)";
