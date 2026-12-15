@@ -115,6 +115,21 @@ fn u32s(v: &[usize]) -> Vec<u32> {
 }
 
 impl Work {
+    /// The mesh's owner and neighbour lists, read back from the device (once: kept).
+    pub fn read_topology(&mut self) -> Result<Arc<HostTopology>, String> {
+        if let Some(t) = &self.topology {
+            return Ok(t.clone());
+        }
+        let m = &self.mesh;
+        let words = |buf: &wgpu::Buffer, n: usize| -> Result<Vec<usize>, String> {
+            let bytes = self.ctx.read_bytes(buf, 0, (n * 4) as u64)?;
+            Ok(bytes.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize).collect())
+        };
+        let t = Arc::new(HostTopology { own: words(&m.owner, m.n_faces)?, nb: words(&m.neighbour, m.n_internal)?, n: self.n });
+        self.topology = Some(t.clone());
+        Ok(t)
+    }
+
     /// Solve the symmetric `a` (on the device, see [`DeviceMatrix`]) by conjugate gradients
     /// preconditioned with the AMG cycle, from the start vector in `x`, which holds the answer
     /// afterwards. The same cycle, controls, residual and stopping rule as [`Work::pcg_amg`] (the

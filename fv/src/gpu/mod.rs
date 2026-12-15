@@ -72,7 +72,7 @@
 //! (aggregation, coarse patterns, colouring, the lists of fine slots every coarse number sums) is the
 //! CPU's, built from one read-back copy of the first matrix with the CPU's set-up and uploaded once
 //! (the host needs the mesh's owner and neighbour lists: [`FvDevice::attach_topology`], done by
-//! [`FvDevice::new`] and [`with_fv`]); the *values* are made on the device at every solve by the
+//! [`FvDevice::new`] and [`with_fv`], or else read back from the device once); the *values* are made on the device at every solve by the
 //! kernels of `amgfill.wgsl` (the fine entries, the Galerkin sums of the coarse entries, the row sums
 //! and diagonals, the inverse diagonals). The CPU's rule for building the structure again (more than
 //! `FLIP_LIMIT` (3 %) of the fine entries changed from strong to weak or back, or a row lost

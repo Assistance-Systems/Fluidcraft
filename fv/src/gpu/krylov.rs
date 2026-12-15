@@ -321,8 +321,11 @@ impl Work {
     /// start vector are copied into the workspace's buffers on the device (a few copies of the
     /// size of the matrix, against iterations that each read it several times).
     pub fn solve_device(&mut self, a: &DeviceMatrix, x: &GpuArray, method: DeviceMethod, c: &Controls) -> Result<SolveInfo, String> {
-        if let DeviceMethod::PcgAmg(_) = method {
-            return Err("the AMG preconditioner of a matrix on the device needs the host's copy of the mesh topology: use Work::solve_device_amg or FvDevice::solve".into());
+        if let DeviceMethod::PcgAmg(st) = method {
+            // the structure of the hierarchy is made on the host: the mesh's lists are read back
+            // once (FvDevice::solve passes the host's copy instead, which it keeps)
+            let topo = self.read_topology()?;
+            return self.solve_device_amg(a, x, c, &st, &topo);
         }
         let n = self.n;
         self.check_device_args(a, x)?;

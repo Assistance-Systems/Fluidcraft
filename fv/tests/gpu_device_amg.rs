@@ -412,10 +412,9 @@ fn an_exact_start_does_nothing() {
     assert_eq!(third.iterations, first.iterations);
 }
 
-/// A matrix AMG does not suit (a negative diagonal) is an error, not a wrong answer; and the
-/// device-side entry without a host topology says what is missing.
+/// A matrix AMG does not suit (a negative diagonal) is an error, not a wrong answer.
 #[test]
-fn unsuitable_matrices_and_a_missing_topology_are_errors() {
+fn unsuitable_matrices_are_errors() {
     let Some(ctx) = device() else { return };
     let p = if ctx.f64 { Precision::F64 } else { Precision::F32 };
     let m = mesh([8, 8, 8], [1.0; 3], CellShape::Hex, 0.0);
@@ -434,7 +433,37 @@ fn unsuitable_matrices_and_a_missing_topology_are_errors() {
     mat.upload(&good).unwrap();
     let ok = d.solve(&mat, &x, DeviceMethod::PcgAmg(s), &c).unwrap();
     assert!(ok.converged);
-    // Work::solve_device refuses the AMG method (it has no topology)
-    let e = d.work.as_mut().unwrap().solve_device(&mat, &x, DeviceMethod::PcgAmg(s), &c).unwrap_err();
-    assert!(e.contains("topology"), "{e}");
+}
+
+/// Without the host's copy of the mesh topology (`FvDevice::attach_topology`) the workspace reads the
+/// mesh's lists back from the device; `Work::solve_device` takes the AMG method the same way.
+#[test]
+fn the_topology_is_read_back_when_the_host_has_no_copy() {
+    let Some(ctx) = device() else { return };
+    let p = if ctx.f64 { Precision::F64 } else { Precision::F32 };
+    let m = mesh([9, 8, 7], [1.0; 3], CellShape::Hex, 0.1);
+    let a = pressure_jump(&m, 20.0, true);
+    let c = amg_controls(p);
+    let s = amg_with(Cycle::V, 40);
+    let zero = vec![0.0; m.n_cells()];
+    // the reference: the device with its copy
+    let mut d = dev_for(&ctx, &m, p);
+    let mat = d.matrix().unwrap();
+    mat.upload(&a).unwrap();
+    let x = upload_cells(&d, &zero);
+    let want = d.solve(&mat, &x, DeviceMethod::PcgAmg(s), &c).unwrap();
+    let xw = x.download().unwrap();
+    // without it, through FvDevice::solve and through Work::solve_device
+    let mut e = dev_for(&ctx, &m, p);
+    e.detach_topology();
+    let mat = e.matrix().unwrap();
+    mat.upload(&a).unwrap();
+    let x = upload_cells(&e, &zero);
+    let got = e.solve(&mat, &x, DeviceMethod::PcgAmg(s), &c).unwrap();
+    assert_eq!(got.iterations, want.iterations);
+    assert_eq!(x.download().unwrap(), xw);
+    let x2 = upload_cells(&e, &zero);
+    let again = e.work.as_mut().unwrap().solve_device(&mat, &x2, DeviceMethod::PcgAmg(s), &c).unwrap();
+    assert_eq!(again.iterations, want.iterations);
+    assert_eq!(x2.download().unwrap(), xw);
 }

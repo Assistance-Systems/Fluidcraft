@@ -186,6 +186,12 @@ impl FvDevice {
         self.topology = Some(Arc::new(HostTopology::of(m)));
     }
 
+    /// Drop the host's copy of the mesh topology: an AMG solve then reads the lists back from the
+    /// device the first time it needs them (for tests; the copy saves that one read-back).
+    pub fn detach_topology(&mut self) {
+        self.topology = None;
+    }
+
     /// The operators from parts that may be shared (see [`with_fv`](super::with_fv)).
     pub fn from_parts(ctx: &Arc<GpuContext>, kernels: Arc<FvKernels>, solver_kernels: Arc<Kernels>, mesh: Arc<GpuMesh>, geom: Arc<GpuGeom>) -> Result<FvDevice, String> {
         if kernels.prec != geom.prec || solver_kernels.prec != geom.prec {
@@ -813,10 +819,12 @@ impl FvDevice {
         let w = self.work.as_mut().unwrap();
         w.check_every = if self.adaptive_block && self.last_iterations > 0 { (self.last_iterations + 1).clamp(2, DEFAULT_BLOCK) } else { DEFAULT_BLOCK };
         let info = match method {
-            DeviceMethod::PcgAmg(st) => {
-                let topo = topo.ok_or("the AMG preconditioner needs the mesh's topology on the host: FvDevice::attach_topology")?;
-                ctx.guarded(|| w.solve_device_amg(a, x, c, &st, &topo))?
-            }
+            // with the host's copy of the topology (FvDevice::attach_topology) or, without, the one
+            // the workspace reads back from the device
+            DeviceMethod::PcgAmg(st) => match topo {
+                Some(topo) => ctx.guarded(|| w.solve_device_amg(a, x, c, &st, &topo))?,
+                None => ctx.guarded(|| w.solve_device(a, x, method, c))?,
+            },
             _ => ctx.guarded(|| w.solve_device(a, x, method, c))?,
         };
         self.last_iterations = info.iterations;
