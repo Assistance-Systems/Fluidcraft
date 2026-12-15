@@ -53,6 +53,9 @@ use wgpu::util::DeviceExt;
 
 use Role::*;
 
+/// Iterations between read-backs when there is nothing to adapt to (the workspace's default).
+const DEFAULT_BLOCK: usize = 12;
+
 fn chain<'a>(a: &[(Role, &'a wgpu::Buffer)], b: &[(Role, &'a wgpu::Buffer)]) -> Vec<(Role, &'a wgpu::Buffer)> {
     a.iter().chain(b.iter()).copied().collect()
 }
@@ -151,6 +154,12 @@ pub struct FvDevice {
     /// The most workgroups of one dispatch along one dimension (the device's limit; a smaller one
     /// makes grids of workgroups, for testing the indexing of meshes of over 16 M cells).
     pub max_groups: u32,
+    /// Size the blocks of solver iterations between read-backs of the convergence scalars from the
+    /// iterations the last solve took (a solve in a time step takes about as many as the one before):
+    /// a block of 12 iterations queued for a solve that takes 2 leaves 10 guarded, do-nothing
+    /// iterations behind it. The answers do not depend on it (the stop is exact on the device).
+    pub adaptive_block: bool,
+    last_iterations: usize,
 }
 
 impl FvDevice {
@@ -182,6 +191,8 @@ impl FvDevice {
             scratch: OnceLock::new(),
             dummy: ctx.storage("dummy", 64),
             max_groups: ctx.limits.max_compute_workgroups_per_dimension,
+            adaptive_block: true,
+            last_iterations: 0,
         })
     }
 
@@ -353,13 +364,45 @@ impl FvDevice {
         self.ctx.wait();
     }
 
-    /// Build a plan with `f`, run it and wait.
+    /// Build a plan with `f`, run it and wait. A device error (validation, out of memory) is returned.
     pub fn exec(&self, f: impl FnOnce(&mut Plan) -> Result<(), String>) -> Result<(), String> {
-        let mut plan = Plan::new();
-        f(&mut plan)?;
-        self.run(&plan);
-        self.wait();
-        Ok(())
+        self.ctx.guarded(|| {
+            let mut plan = Plan::new();
+            f(&mut plan)?;
+            self.run(&plan);
+            self.wait();
+            Ok(())
+        })
+    }
+
+    /// The time of each step of `plan` in seconds: every step is run `reps` times in one submission
+    /// (after one run to warm up) and the wall time is divided by `reps`, so the cost of a submission
+    /// and of the wait is spread out. The matrix terms add to what they find, so timing them
+    /// repeatedly changes the matrix: use it for timing, not for results.
+    pub fn time_steps(&self, plan: &Plan, reps: usize) -> Vec<(String, f64)> {
+        let reps = reps.max(1);
+        plan.steps
+            .iter()
+            .map(|s| {
+                let name = match s {
+                    Step::Dispatch(o) => o.kernel.to_string(),
+                    Step::Clear(_) => "clear".to_string(),
+                    Step::Copy { .. } => "copy".to_string(),
+                };
+                let once = std::slice::from_ref(s);
+                let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv-warm") });
+                self.encode(&mut enc, once);
+                self.ctx.queue.submit(Some(enc.finish()));
+                self.wait();
+                let many: Vec<Step> = vec![s.clone(); reps];
+                let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv-time") });
+                self.encode(&mut enc, &many);
+                let t = std::time::Instant::now();
+                self.ctx.queue.submit(Some(enc.finish()));
+                self.wait();
+                (name, t.elapsed().as_secs_f64() / reps as f64)
+            })
+            .collect()
     }
 
     fn expect(&self, what: &str, a: &GpuArray, len: usize, comps: usize) -> Result<(), String> {
@@ -720,6 +763,9 @@ impl FvDevice {
         }
         let ctx = self.ctx.clone();
         let w = self.work.as_mut().unwrap();
-        ctx.guarded(|| w.solve_device(a, x, method, c))
+        w.check_every = if self.adaptive_block && self.last_iterations > 0 { (self.last_iterations + 1).clamp(2, DEFAULT_BLOCK) } else { DEFAULT_BLOCK };
+        let info = ctx.guarded(|| w.solve_device(a, x, method, c))?;
+        self.last_iterations = info.iterations;
+        Ok(info)
     }
 }

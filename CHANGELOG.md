@@ -23,6 +23,24 @@ format or the command layer. The Windows package carries the newest version's no
   back to the CPU on any error or without a device; `Auto` never picks it. Checked against the
   CPU solvers on a software Vulkan device; speed is not yet measured on a real GPU.
   Example: `gpu_solve_bench`.
+- **Finite-volume operators and scalar transport on the GPU (experimental).** The same `gpu`
+  feature now also assembles the equations on the device: `FvDevice` has the cell gradients (least
+  squares, Green–Gauss, Barth–Jespersen and the limited gradient), linear face interpolation and
+  face fluxes, the divergence, the Laplacian with the non-orthogonal correction, the convection
+  matrix for every `Convection` scheme (upwind, central, bounded central, linear-upwind, limited
+  linear, hybrid) and the time (Euler, BDF2), source and relaxation terms. Fields (`GpuField`),
+  boundary conditions (fixed value, zero gradient, fixed gradient, empty), the geometry and the
+  matrix (`DeviceMatrix`) stay on the device between kernels, every kernel is a gather over a
+  cell's faces in increasing face order (no float atomics) with the CPU's arithmetic, and
+  `Work::solve_device` solves a device matrix with PCG or BiCGStab without a host round trip.
+  `Transport` is a scalar transport equation, steady or transient, that runs entirely on the
+  device and reads back only the solver's convergence scalars. The tests (`gpu_ops`) compare every
+  operator and a 20-step transient with the CPU on a structured, a graded and skewed, a
+  tetrahedral and a polyhedral mesh, to 1e-10 in 64-bit and 1e-4 in 32-bit numbers. Not on the
+  device: periodic, rotational and non-conformal faces (refused with an error), the moving-mesh
+  time term and `laplacian_flux`; the AMG preconditioner needs a host matrix and is not offered
+  for device matrices. Checked on a software Vulkan device; speed is not yet measured on a real
+  GPU. Example: `gpu_transport_bench`.
 - **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
   now gives the log law on the inlet and in the starting field, on the CPU and the GPU; before,
   the whole inlet took the speed at the reference height. A profile whose speed high up would

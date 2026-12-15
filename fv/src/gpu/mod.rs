@@ -1,9 +1,12 @@
-//! The finite-volume linear solvers on the GPU (cargo feature `gpu`).
+//! The finite-volume solver on the GPU (cargo feature `gpu`).
 //!
 //! Work packages 1 and 2 of running the solver on the device: the foundation (context, mesh topology,
 //! matrix and vector kernels), the Krylov solvers built on it, and the aggregation multigrid
-//! cycle as the conjugate-gradient preconditioner. Nothing here is used unless asked
-//! for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`] never picks the GPU.
+//! cycle as the conjugate-gradient preconditioner. Work package 3 adds the operators (gradients,
+//! face interpolation, convection, Laplacian, time term, sources) on fields that stay on the device,
+//! and a scalar transport step that runs entirely there (see "The operators" below). Nothing here is
+//! used unless asked for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`]
+//! never picks the GPU.
 //!
 //! * [`GpuContext`]: the device. The wgpu instance is made from the environment, so
 //!   `WGPU_BACKEND=vulkan` (a software Vulkan device such as lavapipe works), `WGPU_ADAPTER_NAME`
@@ -34,6 +37,43 @@
 //! post-sweeps the CG is the flexible one, as on the CPU. The cycle is the CPU's, operation for operation:
 //! the iteration counts agree with [`crate::solve::pcg`] under [`crate::solve::SymSolver::Amg`] and the answers
 //! to round-off (the tests compare them to 1e-10 relative in 64-bit numbers).
+//!
+//! # The operators (work package 3)
+//!
+//! * [`GpuGeom`]: the mesh's geometry on the device (cell volumes and centres, face area vectors,
+//!   face centres, the owner-to-neighbour vectors, interpolation weights, the patch of each boundary
+//!   face), in 32- or 64-bit numbers, cached per mesh geometry ([`geom_key`]: the topology key plus
+//!   a sample of volumes, weights and distances, so a mesh whose points moved is uploaded again).
+//!   Meshes with coupled faces (periodic, rotational, non-conformal) are refused with an error.
+//! * [`GpuArray`] and [`GpuField`]: arrays and scalar fields on the device. A vector array is
+//!   stored in component planes (all x, then all y, then all z): loads are coalesced, there is no
+//!   `vec3<f64>` padding, and the same code serves 32- and 64-bit numbers. A [`GpuField`] holds the
+//!   cell values, the boundary values, the old and old-old values (for [`FvDevice::ddt`]) and the
+//!   boundary conditions as a per-patch table (fixed value, zero gradient, fixed gradient, empty).
+//! * [`FvDevice`]: the operators ([`crate::grad`], [`crate::ops`]), as steps of a [`Plan`]
+//!   (see the `fvops` module). A kernel is a gather over a cell's faces in increasing face order
+//!   or a loop over faces: no float atomics, and the arithmetic is the CPU's operation for
+//!   operation, so the 64-bit results agree to round-off (the tests check 1e-10; 32-bit: 1e-4).
+//! * [`DeviceMatrix`]: an LDU matrix on the device, the output of the operators. [`Work::solve_device`]
+//!   solves it with [`DeviceMethod::Pcg`] or [`DeviceMethod::BiCgStab`] (Jacobi preconditioner) with
+//!   no host round trip; the host API ([`solve`], [`pcg`], ...) is unchanged.
+//! * [`Transport`]: a scalar transport equation (convection by a given face flux, diffusion with
+//!   the non-orthogonal correction, Euler or BDF2 time term, a source), in the steps of the CPU's
+//!   scalar equation: gradients and limiter, matrix, solve, boundary update. A step reads back only
+//!   the solver's convergence scalars.
+//!
+//! The kernels name their buffers by *role* (the owner array, the face areas, the first input, ...):
+//! each role has one binding number and a kernel's layout holds only the roles it uses, so no
+//! kernel binds more than 13 storage buffers. The device's limit per stage (the adapter's own
+//! limits are requested; the WebGPU default of 8 would be too few) is checked when a pipeline is
+//! made, with an error that names the kernel.
+//!
+//! Not on the device: coupled faces, `ddt_moving` (the old volumes), `LduMatrix::freeze` (overset
+//! couplings), `laplacian_flux`, vector fields' boundary conditions (the CPU has none), and the AMG
+//! preconditioner for a [`DeviceMatrix`] (its hierarchy is built from a host matrix).
+//! The geometry and operator arrays are not cut into chunks: a vector over the faces is one
+//! binding of three planes, so at 128 MiB per binding a mesh has at most about 5.6 M faces in 64-bit
+//! numbers (11 M in 32-bit), and the upload says so when it does not fit.
 //!
 //! # Precision
 //!
