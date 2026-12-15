@@ -1,0 +1,808 @@
+//! The AMG cycle on the device.
+//!
+//! The set-up stays on the CPU ([`crate::amg`]: aggregation, coarse patterns, colouring, the
+//! Galerkin sum lists, and the Galerkin sums themselves for each matrix). What the device gets:
+//!
+//! * once per hierarchy structure (per mesh, until the CPU hierarchy is built again): for every
+//!   level the compressed rows (`start`, `col`), the rows sorted by colour, the aggregate of each
+//!   row and the members of each aggregate, and the work vectors of the level;
+//! * for every solve: the level's off-diagonal entries (`val`), its row sums and inverse diagonals,
+//!   and the inverse of the coarsest matrix. These are the CPU hierarchy's numbers
+//!   ([`crate::amg`]'s `Numeric`), written into buffers that stay in place, so the bind groups
+//!   and the dispatch lists made for the structure stay valid from solve to solve.
+//!
+//! # The cycle
+//!
+//! The cycle is the CPU's, dispatch by dispatch ([`crate::amg`] describes it): a recursion over the
+//! levels that emits one list of dispatches for the whole preconditioner `z = B r`, V, W or F,
+//! with `pre_sweeps` forward and `post_sweeps` backward multicolour Gauss–Seidel sweeps. A sweep is
+//! one dispatch per colour (rows of one colour are not coupled, so they update in place); the
+//! restriction gives each aggregate its own thread, which adds up the residuals of its members in
+//! increasing row order; the prolongation adds the coarse correction by the aggregate map. No
+//! atomics anywhere: every output number is one thread's sum over a list in a fixed order. The
+//! whole list is encoded into the same command encoder as the rest of a block of CG iterations;
+//! nothing is read back between levels.
+//!
+//! # The coarsest level
+//!
+//! The CPU solves it with a dense Cholesky factorisation. The device does the same job as one
+//! dispatch, a dense matrix-vector product with the *inverse* of the coarsest matrix, which the
+//! host makes from the Cholesky factor each time the values change (a triangular inverse and a
+//! product, `n³/3` multiply-adds for `n` unknowns, in a fixed order, in parallel over rows: a few
+//! ms at the default 500 unknowns). The reason is the W cycle: it visits the coarsest level
+//! `2^(L-2)` times per cycle (16 times for 6 levels), so a read-back to the host for each visit
+//! would cost a device sync 16 times per CG iteration (a submit, copy, map and wait measured 56 µs on
+//! the software device, which has no bus; expect 0.1 to 1 ms on a discrete GPU, to be measured), and a
+//! single-workgroup forward and backward substitution needs `2n` barriers (about `n` steps of
+//! some 0.1 µs each) where the product is one dispatch that reads `n²` numbers, a few µs. When the
+//! factorisation breaks down (a singular pure-Neumann matrix), the CPU takes four forward and four
+//! backward sweeps instead; so does the device, with the sweep kernels.
+//!
+//! # Chunks
+//!
+//! A level's entries (`col`, `val`) are bound in windows of at most [`Work::amg_budget`] bytes
+//! (the device's binding limit, 128 MiB on some drivers), like the matrix product's entries of
+//! [`GpuMesh`](super::GpuMesh): the rows are split into chunks of consecutive rows whose entries fit
+//! a window, and a sweep is one dispatch per colour *and chunk* (the rows of a colour are sorted, so a
+//! chunk's rows are a contiguous piece of the colour's list). A fused restriction needs all rows
+//! at once, so a chunked level computes the residual per chunk into a vector and adds that up
+//! over the aggregates. A dense coarsest matrix over the limit, or one row over the limit, is an
+//! error (and a solve through the hook runs on the CPU instead).
+
+use super::context::Precision;
+use super::kernels::{slot, AMG_STORAGE_BUFFERS};
+use super::krylov::Prog;
+use super::mesh::mesh_key;
+use super::work::{AmgTimes, Op, Params, Work};
+use crate::amg::{self, Amg, AmgSettings, Cycle, LevelS, Numeric, Real, Structure};
+use crate::matrix::LduMatrix;
+use crate::solve::{Controls, SolveInfo};
+use crate::FvMesh;
+use rayon::prelude::*;
+use std::collections::HashMap;
+use std::time::Instant;
+
+/// Symmetric sweeps (this many forward, then as many backward) when the coarsest level has no
+/// factorisation: the CPU's `COARSE_SWEEPS`.
+const COARSE_SWEEPS: usize = 4;
+
+/// Rows `c0..c1` of a level and the window `e_base .. e_base + e_len` of its entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowChunk {
+    pub c0: u32,
+    pub c1: u32,
+    pub e_base: u32,
+    pub e_len: u32,
+}
+
+/// One level of the hierarchy on the device. (The buffers behind the bind groups are kept here so
+/// that the level owns them; the bind groups would keep them alive anyway.)
+#[allow(dead_code)]
+pub(super) struct LevelG {
+    pub n: usize,
+    ncol: usize,
+    start: wgpu::Buffer,
+    col: wgpu::Buffer,
+    val: wgpu::Buffer,
+    ei: wgpu::Buffer,
+    order: wgpu::Buffer,
+    agg: Option<wgpu::Buffer>,
+    mstart: Option<wgpu::Buffer>,
+    members: Option<wgpu::Buffer>,
+    pub chunks: Vec<RowChunk>,
+    /// (first, count) in `order` of the rows of each colour in each chunk, `[chunk * ncol + colour]`.
+    ranges: Vec<(u32, u32)>,
+    /// Group 1 for the sweeps and the residual, one per chunk.
+    mat: Vec<wgpu::BindGroup>,
+    /// Group 1 of the fused restriction (single chunk), and of the sum over aggregates.
+    restrict: Option<wgpu::BindGroup>,
+    gather: Option<wgpu::BindGroup>,
+    /// Group 1 of the prolongation.
+    prolong: Option<wgpu::BindGroup>,
+    /// Work vectors: right-hand side, solution, residual and correction (levels below the finest;
+    /// the finest level's are the CG's `r` and `z`), and the residual of a chunked level.
+    b: Option<wgpu::Buffer>,
+    x: Option<wgpu::Buffer>,
+    r: Option<wgpu::Buffer>,
+    e: Option<wgpu::Buffer>,
+    t: Option<wgpu::Buffer>,
+}
+
+/// What the dispatch list was made for: the cycle, the sweeps, and whether the coarsest level has
+/// its dense inverse.
+pub(super) type ProgKey = (Cycle, usize, usize, bool);
+
+/// The hierarchy of one structure on the device.
+pub(super) struct AmgGpu {
+    /// The CPU structure it is a copy of.
+    pub id: u64,
+    pub levels: Vec<LevelG>,
+    /// The inverse of the coarsest matrix, and the bind group that lets the dense kernel read it.
+    dense: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+    /// A group 1 with nothing in it, for kernels that use no level.
+    plain: wgpu::BindGroup,
+    pub(super) prog: Option<(ProgKey, Prog)>,
+    /// Bytes of device memory the structure takes.
+    pub bytes: u64,
+}
+
+fn align_down(v: usize, g: usize) -> usize {
+    v / g * g
+}
+
+/// Split the rows of a level into chunks whose entries fit windows of `cap` entries; `ge` is the
+/// alignment of window starts in entries.
+fn row_chunks(start: &[u32], ge: usize, cap: usize) -> Result<Vec<RowChunk>, String> {
+    let n = start.len() - 1;
+    let nnz = start[n] as usize;
+    if nnz + ge <= cap {
+        return Ok(vec![RowChunk { c0: 0, c1: n as u32, e_base: 0, e_len: nnz as u32 }]);
+    }
+    let close = |c0: usize, c1: usize| {
+        let e_base = align_down(start[c0] as usize, ge);
+        RowChunk { c0: c0 as u32, c1: c1 as u32, e_base: e_base as u32, e_len: (start[c1] as usize - e_base) as u32 }
+    };
+    let mut chunks = Vec::new();
+    let (mut c0, mut c) = (0usize, 0usize);
+    while c < n {
+        let base = align_down(start[c0] as usize, ge);
+        let len = start[c + 1] as usize - base;
+        if len + ge > cap {
+            if c == c0 {
+                return Err(format!("row {c} of an AMG level alone needs a window of {len} entries, over the {cap} the device binds"));
+            }
+            chunks.push(close(c0, c));
+            c0 = c;
+            continue;
+        }
+        c += 1;
+    }
+    chunks.push(close(c0, n));
+    Ok(chunks)
+}
+
+/// A dot product in a fixed order (four partial sums), which the compiler can vectorise.
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    let mut acc = [0.0f64; 4];
+    let (ca, cb) = (a.chunks_exact(4), b.chunks_exact(4));
+    let (ra, rb) = (ca.remainder(), cb.remainder());
+    for (x, y) in ca.zip(cb) {
+        for k in 0..4 {
+            acc[k] += x[k] * y[k];
+        }
+    }
+    let mut s = (acc[0] + acc[1]) + (acc[2] + acc[3]);
+    for (x, y) in ra.iter().zip(rb) {
+        s += x * y;
+    }
+    s
+}
+
+/// The inverse of the symmetric positive-definite matrix whose Cholesky factor `l` (row-major,
+/// lower triangle, `n × n`) is given, as a full row-major `n × n` matrix that is exactly
+/// symmetric. `L⁻¹` column by column by forward substitution, then `A⁻¹ = L⁻ᵀ L⁻¹`; every entry
+/// is one dot product in a fixed order, so the number of threads changes nothing.
+pub(super) fn dense_inverse(n: usize, l: &[f64]) -> Vec<f64> {
+    // lt[j * n + i] = (L⁻¹)[i][j] for i >= j: row j of lt is column j of L⁻¹
+    let mut lt = vec![0.0; n * n];
+    lt.par_chunks_mut(n.max(1)).enumerate().for_each(|(j, colj)| {
+        colj[j] = 1.0 / l[j * n + j];
+        for i in j + 1..n {
+            let s = dot(&l[i * n + j..i * n + i], &colj[j..i]);
+            colj[i] = -s / l[i * n + i];
+        }
+    });
+    // (A⁻¹)[i][j] = Σ_{k >= max(i, j)} (L⁻¹)[k][i] (L⁻¹)[k][j] = lt[i][k] · lt[j][k]
+    let mut inv = vec![0.0; n * n];
+    inv.par_chunks_mut(n.max(1)).enumerate().for_each(|(i, row)| {
+        for j in i..n {
+            row[j] = dot(&lt[i * n + j..i * n + n], &lt[j * n + j..j * n + n]);
+        }
+    });
+    for i in 0..n {
+        for j in 0..i {
+            inv[i * n + j] = inv[j * n + i];
+        }
+    }
+    inv
+}
+
+fn u32s(v: &[usize]) -> Vec<u32> {
+    v.iter().map(|&x| x as u32).collect()
+}
+
+fn win(buf: &wgpu::Buffer, first: usize, len: usize, elem: u64) -> wgpu::BufferBinding<'_> {
+    wgpu::BufferBinding { buffer: buf, offset: first as u64 * elem, size: std::num::NonZeroU64::new((len as u64 * elem).max(16)) }
+}
+
+impl Work {
+    /// Solve the symmetric `a` by conjugate gradients preconditioned with the AMG cycle on the
+    /// device: the CPU's `solve::pcg` with `SymSolver::Amg`, with the same hierarchy and stopping
+    /// rule. The set-up (and its reuse across solves on one mesh) is the CPU's; the cycle and the
+    /// CG iterations run on the device, the matrix and the vectors stay there, and the host reads
+    /// a few scalars per block of iterations. `Err` when AMG does not suit the matrix (a negative
+    /// diagonal, a non-finite value) or the device cannot hold the hierarchy.
+    pub fn pcg_amg(&mut self, a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, st: &AmgSettings) -> Result<SolveInfo, String> {
+        let mut h = amg::take();
+        let r = self.pcg_amg_with(&mut h, a, m, x, c, st);
+        amg::give(h);
+        r
+    }
+
+    fn pcg_amg_with(&mut self, h: &mut Amg, a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, st: &AmgSettings) -> Result<SolveInfo, String> {
+        if mesh_key(m) != self.mesh.key {
+            return Err("the mesh is not the one uploaded to this workspace".into());
+        }
+        if self.n == 0 && x.is_empty() {
+            return Ok(SolveInfo { iterations: 0, initial_residual: 0.0, final_residual: 0.0, converged: true });
+        }
+        if self.ctx.limits.max_storage_buffers_per_shader_stage < AMG_STORAGE_BUFFERS {
+            return Err(format!(
+                "{} allows {} storage buffers per shader stage; the AMG kernels need {AMG_STORAGE_BUFFERS}",
+                self.ctx.adapter_name, self.ctx.limits.max_storage_buffers_per_shader_stage
+            ));
+        }
+        if x.len() != self.n || a.source.len() != self.n || a.diag.len() != self.n {
+            return Err(format!("{} unknowns and {} source entries for a mesh of {} cells", x.len(), a.source.len(), self.n));
+        }
+        let st = st.clamped();
+        let mut times = AmgTimes::default();
+        let t = Instant::now();
+        if !h.update(a, m, &st) {
+            amg::note(|t| t.fallbacks += 1);
+            return Err("AMG does not suit this matrix (a row with a negative diagonal, a non-finite value, or a mesh too big for 32-bit indices)".into());
+        }
+        times.setup = t.elapsed().as_secs_f64();
+        let t = Instant::now();
+        let ok = match self.prec {
+            Precision::F64 => h.prepare64(a),
+            Precision::F32 => h.prepare32(a),
+        };
+        times.fill = t.elapsed().as_secs_f64();
+        if !ok {
+            amg::note(|t| t.fallbacks += 1);
+            return Err("AMG does not suit this matrix (a coarse level without a positive diagonal)".into());
+        }
+        amg::note(|t| t.solves += 1);
+        let (s, set) = h.structure().ok_or("no AMG structure")?;
+        // the structure, once per hierarchy
+        let t = Instant::now();
+        let mut g = match self.amg.take() {
+            Some(g) if g.id == s.id => g,
+            _ => self.upload_amg(s)?,
+        };
+        times.structure = t.elapsed().as_secs_f64();
+        let have_chol = match self.prec {
+            Precision::F64 => h.values64().chol.is_some(),
+            Precision::F32 => h.values32().chol.is_some(),
+        };
+        let dense = s.direct && have_chol;
+        // the values, every solve
+        let t = Instant::now();
+        times.inverse = match self.prec {
+            Precision::F64 => self.write_amg_values(&mut g, s, h.values64())?,
+            Precision::F32 => self.write_amg_values(&mut g, s, h.values32())?,
+        };
+        times.values = t.elapsed().as_secs_f64() - times.inverse;
+        let key: ProgKey = (set.cycle, set.pre_sweeps, set.post_sweeps, dense);
+        let prog = match g.prog.take() {
+            Some((k, p)) if k == key => p,
+            _ => self.build_pcg_amg(&g, &set, dense),
+        };
+        let t = Instant::now();
+        let r = self.run_prog(&prog, a, x, c);
+        times.solve = t.elapsed().as_secs_f64();
+        self.amg_times = times;
+        g.prog = Some((key, prog));
+        self.amg = Some(g);
+        r
+    }
+
+    /// The number of the CPU hierarchy structure the device's copy was made from (`None` before the
+    /// first AMG solve). It stays while the CPU keeps its aggregation (new coefficients only
+    /// change the values), and changes when the CPU builds the hierarchy again.
+    pub fn amg_structure(&self) -> Option<u64> {
+        self.amg.as_ref().map(|g| g.id)
+    }
+
+    /// Dispatches in one CG iteration of the last AMG solve (the cycle's and the CG's; 0 before the first).
+    pub fn amg_dispatches(&self) -> usize {
+        self.amg.as_ref().and_then(|g| g.prog.as_ref()).map_or(0, |(_, p)| p.dispatches_per_iteration())
+    }
+
+    /// Bytes of device memory the hierarchy of the last AMG solve takes (0 before the first).
+    pub fn amg_bytes(&self) -> u64 {
+        self.amg.as_ref().map_or(0, |g| g.bytes)
+    }
+
+    /// Chunks of each level of the hierarchy on the device (empty before the first AMG solve).
+    pub fn amg_chunks(&self) -> Vec<usize> {
+        self.amg.as_ref().map_or(Vec::new(), |g| g.levels.iter().map(|l| l.chunks.len()).collect())
+    }
+
+    /// Put the structure of `s` on the device.
+    fn upload_amg(&self, s: &Structure) -> Result<AmgGpu, String> {
+        let ctx = &self.ctx;
+        let rs = self.prec.bytes();
+        let elem = rs.max(4);
+        let align = ctx.limits.min_storage_buffer_offset_alignment.max(4) as usize;
+        let ge = (align / 4).max(1);
+        let cap = (self.amg_budget.min(ctx.max_binding_bytes()) / elem as u64) as usize;
+        let layouts = self.kernels.amg_layouts();
+        let dummy = &self.dummy_ro;
+        let nl = s.levels.len();
+        let mut bytes = 0u64;
+        let mut levels: Vec<LevelG> = Vec::with_capacity(nl);
+        let bg = |entries: [&wgpu::Buffer; 6]| {
+            ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("fv-amg-level"),
+                layout: &layouts.bgl,
+                entries: &std::array::from_fn::<_, 6, _>(|i| wgpu::BindGroupEntry { binding: i as u32, resource: entries[i].as_entire_binding() }),
+            })
+        };
+        for (l, lv) in s.levels.iter().enumerate() {
+            let LevelS { pat, order, cstart, tr } = lv;
+            let n = pat.n;
+            if n >= 1 << 31 || pat.nnz() >= 1 << 31 {
+                return Err("an AMG level does not fit 32-bit indices on the GPU".into());
+            }
+            let start = u32s(&pat.start);
+            let chunks = row_chunks(&start, ge, cap)?;
+            let ncol = cstart.len() - 1;
+            let mut ranges = vec![(0u32, 0u32); chunks.len() * ncol];
+            for c in 0..ncol {
+                let rows = &order[cstart[c]..cstart[c + 1]];
+                for (k, ch) in chunks.iter().enumerate() {
+                    let lo = rows.partition_point(|&r| r < ch.c0);
+                    let hi = rows.partition_point(|&r| r < ch.c1);
+                    ranges[k * ncol + c] = ((cstart[c] + lo) as u32, (hi - lo) as u32);
+                }
+            }
+            let pad = ge + 4;
+            let mut col = pat.col.clone();
+            col.resize(col.len() + pad, 0);
+            let start_b = ctx.storage_from("amg-start", bytemuck::cast_slice(&start));
+            let col_b = ctx.storage_from("amg-col", bytemuck::cast_slice(&col));
+            let val_b = ctx.storage("amg-val", ((pat.nnz() + pad) * rs) as u64);
+            let ei_b = ctx.storage("amg-ei", (2 * n * rs) as u64);
+            let order_b = ctx.storage_from("amg-order", bytemuck::cast_slice(order));
+            bytes += (start.len() * 4 + col.len() * 4 + (pat.nnz() + pad) * rs + 2 * n * rs + n * 4) as u64;
+            let (mut agg_b, mut mstart_b, mut members_b) = (None, None, None);
+            if let Some(tr) = tr {
+                let ms = u32s(&tr.mstart);
+                agg_b = Some(ctx.storage_from("amg-agg", bytemuck::cast_slice(&tr.agg)));
+                mstart_b = Some(ctx.storage_from("amg-mstart", bytemuck::cast_slice(&ms)));
+                members_b = Some(ctx.storage_from("amg-members", bytemuck::cast_slice(&tr.members)));
+                bytes += (tr.agg.len() * 4 + ms.len() * 4 + tr.members.len() * 4) as u64;
+            }
+            // group 1: windows of the entries
+            let mut mat = Vec::new();
+            for ch in &chunks {
+                mat.push(ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("fv-amg-level"),
+                    layout: &layouts.bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: start_b.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Buffer(win(&col_b, ch.e_base as usize, ch.e_len as usize, 4)) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Buffer(win(&val_b, ch.e_base as usize, ch.e_len as usize, rs as u64)) },
+                        wgpu::BindGroupEntry { binding: 3, resource: ei_b.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 4, resource: order_b.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 5, resource: dummy.as_entire_binding() },
+                    ],
+                }));
+            }
+            let (mut restrict, mut gather, mut prolong) = (None, None, None);
+            if let (Some(ms), Some(mb), Some(ag)) = (&mstart_b, &members_b, &agg_b) {
+                if chunks.len() == 1 {
+                    let ch = chunks[0];
+                    restrict = Some(ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("fv-amg-restrict"),
+                        layout: &layouts.bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry { binding: 0, resource: start_b.as_entire_binding() },
+                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Buffer(win(&col_b, ch.e_base as usize, ch.e_len as usize, 4)) },
+                            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Buffer(win(&val_b, ch.e_base as usize, ch.e_len as usize, rs as u64)) },
+                            wgpu::BindGroupEntry { binding: 3, resource: ei_b.as_entire_binding() },
+                            wgpu::BindGroupEntry { binding: 4, resource: ms.as_entire_binding() },
+                            wgpu::BindGroupEntry { binding: 5, resource: mb.as_entire_binding() },
+                        ],
+                    }));
+                }
+                gather = Some(bg([dummy, dummy, dummy, dummy, ms, mb]));
+                prolong = Some(bg([dummy, dummy, dummy, dummy, ag, dummy]));
+            }
+            // vectors
+            let vec = |label: &str| ctx.storage(label, (n + 1) as u64 * rs as u64);
+            let (mut b, mut x, mut r, mut e) = (None, None, None, None);
+            if l > 0 {
+                (b, x, r, e) = (Some(vec("amg-b")), Some(vec("amg-x")), Some(vec("amg-r")), Some(vec("amg-e")));
+                bytes += 4 * (n + 1) as u64 * rs as u64;
+            }
+            let t = (chunks.len() > 1).then(|| vec("amg-t"));
+            levels.push(LevelG {
+                n,
+                ncol,
+                start: start_b,
+                col: col_b,
+                val: val_b,
+                ei: ei_b,
+                order: order_b,
+                agg: agg_b,
+                mstart: mstart_b,
+                members: members_b,
+                chunks,
+                ranges,
+                mat,
+                restrict,
+                gather,
+                prolong,
+                b,
+                x,
+                r,
+                e,
+                t,
+            });
+        }
+        let plain = bg([dummy, dummy, dummy, dummy, dummy, dummy]);
+        Ok(AmgGpu { id: s.id, levels, dense: None, plain, prog: None, bytes })
+    }
+
+    /// Write the values of the CPU hierarchy `num` (and the coarsest inverse) to the device; the
+    /// seconds the inverse took.
+    fn write_amg_values<T: Real + bytemuck::Pod>(&self, g: &mut AmgGpu, s: &Structure, num: &Numeric<T>) -> Result<f64, String> {
+        if num.levels.len() != g.levels.len() {
+            return Err("the AMG values do not match the structure on the device".into());
+        }
+        let q = &self.ctx.queue;
+        let mut inverse_time = 0.0;
+        for (lv, ln) in g.levels.iter().zip(&num.levels) {
+            q.write_buffer(&lv.val, 0, bytemuck::cast_slice(&ln.val));
+            let mut ei = vec![T::default(); 2 * lv.n];
+            ei.par_chunks_mut(2).zip(ln.excess.par_iter().zip(&ln.invd)).for_each(|(o, (e, d))| {
+                o[0] = *e;
+                o[1] = *d;
+            });
+            q.write_buffer(&lv.ei, 0, bytemuck::cast_slice(&ei));
+        }
+        if let (true, Some(chol)) = (s.direct, &num.chol) {
+            let nl = g.levels.last().map_or(0, |l| l.n);
+            let bytes = (nl * nl) as u64 * self.prec.bytes() as u64;
+            let limit = self.ctx.max_binding_bytes();
+            if bytes > limit {
+                return Err(format!("the inverse of the {nl} coarsest unknowns takes {} MiB, over the {} MiB a binding holds", bytes >> 20, limit >> 20));
+            }
+            let t = Instant::now();
+            let inv = dense_inverse(nl, chol);
+            let inv: Vec<T> = inv.par_iter().map(|&v| T::from_f64(v)).collect();
+            inverse_time = t.elapsed().as_secs_f64();
+            if g.dense.is_none() {
+                let buf = self.ctx.storage("amg-dense", bytes);
+                let layouts = self.kernels.amg_layouts();
+                let d = &self.dummy_ro;
+                let bind = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("fv-amg-dense"),
+                    layout: &layouts.bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: d.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: d.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 2, resource: buf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 3, resource: d.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 4, resource: d.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 5, resource: d.as_entire_binding() },
+                    ],
+                });
+                g.bytes += bytes;
+                g.dense = Some((buf, bind));
+            }
+            q.write_buffer(&g.dense.as_ref().unwrap().0, 0, bytemuck::cast_slice(&inv));
+        }
+        Ok(inverse_time)
+    }
+}
+
+/// Which of a level's four work vectors.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum V {
+    B,
+    X,
+    R,
+    E,
+}
+
+/// The recursion that emits the dispatches of one application `z = B r` of the cycle.
+struct Emit<'a> {
+    w: &'a Work,
+    g: &'a AmgGpu,
+    /// The CG's `z`, the solution vector of the finest level (its right-hand side is `w.r`).
+    z: &'a wgpu::Buffer,
+    st: AmgSettings,
+    dense: bool,
+    /// Dispatches made so far, by what they do: the same dispatch at the same level on the same
+    /// vectors is made once and cloned where the cycle visits it again.
+    made: HashMap<(u8, u32, u32, u8, u8, u8), Op>,
+    out: Vec<Op>,
+}
+
+fn vi(v: V) -> u8 {
+    v as u8
+}
+
+impl<'a> Emit<'a> {
+    fn buf(&self, l: usize, v: V) -> &'a wgpu::Buffer {
+        if l == 0 {
+            return match v {
+                V::B => &self.w.r,
+                V::X => self.z,
+                _ => unreachable!("the finest level has no residual or correction vector"),
+            };
+        }
+        let lv = &self.g.levels[l];
+        match v {
+            V::B => lv.b.as_ref(),
+            V::X => lv.x.as_ref(),
+            V::R => lv.r.as_ref(),
+            V::E => lv.e.as_ref(),
+        }
+        .expect("level vector")
+    }
+
+    fn emit(&mut self, key: (u8, u32, u32, u8, u8, u8), make: impl FnOnce(&Emit<'a>) -> Op) {
+        if !self.made.contains_key(&key) {
+            let op = make(self);
+            self.made.insert(key, op);
+        }
+        self.out.push(self.made[&key].clone());
+    }
+
+    fn zero(&mut self, l: usize, x: V) {
+        let key = (0, l as u32, 0, vi(x), 0, 0);
+        self.emit(key, |e| {
+            let n = e.g.levels[l].n;
+            e.w.amg_op("a_zero", None, None, Some(e.buf(l, x)), Params { n: n as u32, guard: 1, ..Default::default() }, n, &e.g.plain)
+        });
+    }
+
+    /// One sweep of the level through its colours (in order, or in reverse order).
+    fn sweep(&mut self, l: usize, b: V, x: V, forward: bool) {
+        let ncol = self.g.levels[l].ncol;
+        for step in 0..ncol {
+            let c = if forward { step } else { ncol - 1 - step };
+            for k in 0..self.g.levels[l].chunks.len() {
+                let (first, count) = self.g.levels[l].ranges[k * ncol + c];
+                if count == 0 {
+                    continue;
+                }
+                let key = (1, l as u32, (k * ncol + c) as u32, vi(b), vi(x), 0);
+                self.emit(key, |e| {
+                    let lv = &e.g.levels[l];
+                    let p = Params { n: count, i0: first, i1: lv.chunks[k].e_base, guard: 1, ..Default::default() };
+                    e.w.amg_op("a_smooth", Some(e.buf(l, b)), None, Some(e.buf(l, x)), p, count as usize, &lv.mat[k])
+                });
+            }
+        }
+    }
+
+    /// `r = b - A x` on every row of the level.
+    fn residual(&mut self, l: usize, b: V, x: V, r: &'a wgpu::Buffer, rid: u8) {
+        for k in 0..self.g.levels[l].chunks.len() {
+            let key = (2, l as u32, k as u32, vi(b), vi(x), rid);
+            self.emit(key, |e| {
+                let lv = &e.g.levels[l];
+                let ch = lv.chunks[k];
+                let p = Params { n: ch.c1 - ch.c0, i0: ch.c0, i1: ch.e_base, guard: 1, ..Default::default() };
+                e.w.amg_op("a_resid", Some(e.buf(l, b)), Some(e.buf(l, x)), Some(r), p, (ch.c1 - ch.c0) as usize, &lv.mat[k])
+            });
+        }
+    }
+
+    /// The right-hand side of the next coarser level: the sum over each aggregate of the residual.
+    fn restrict(&mut self, l: usize, b: V, x: V) {
+        let (nc, fused) = (self.g.levels[l + 1].n, self.g.levels[l].restrict.is_some());
+        if fused {
+            let key = (3, l as u32, 0, vi(b), vi(x), 0);
+            self.emit(key, |e| {
+                let lv = &e.g.levels[l];
+                let p = Params { n: nc as u32, i1: lv.chunks[0].e_base, guard: 1, ..Default::default() };
+                e.w.amg_op("a_restrict", Some(e.buf(l, b)), Some(e.buf(l, x)), Some(e.buf(l + 1, V::B)), p, nc, lv.restrict.as_ref().unwrap())
+            });
+        } else {
+            let g: &'a AmgGpu = self.g;
+            let t = g.levels[l].t.as_ref().expect("chunked level has a residual vector");
+            self.residual(l, b, x, t, 4);
+            let key = (4, l as u32, 0, 0, 0, 0);
+            self.emit(key, |e| {
+                let lv = &e.g.levels[l];
+                e.w.amg_op("a_gather", None, Some(t), Some(e.buf(l + 1, V::B)), Params { n: nc as u32, guard: 1, ..Default::default() }, nc, lv.gather.as_ref().unwrap())
+            });
+        }
+    }
+
+    /// `x += P xc`.
+    fn prolong(&mut self, l: usize, x: V) {
+        let key = (5, l as u32, 0, vi(x), 0, 0);
+        self.emit(key, |e| {
+            let lv = &e.g.levels[l];
+            let n = lv.n;
+            e.w.amg_op("a_prolong", Some(e.buf(l + 1, V::X)), None, Some(e.buf(l, x)), Params { n: n as u32, guard: 1, ..Default::default() }, n, lv.prolong.as_ref().unwrap())
+        });
+    }
+
+    /// `x += e` (the ones in `sc[ONE]` make it an add).
+    fn add(&mut self, l: usize, x: V, ee: V) {
+        let key = (6, l as u32, 0, vi(x), vi(ee), 0);
+        self.emit(key, |e| {
+            let n = e.g.levels[l].n;
+            let p = Params { n: n as u32, i0: slot::ONE, sgn: 1, guard: 1, ..Default::default() };
+            e.w.op("k_axpy", Some(e.buf(l, ee)), None, Some(e.buf(l, x)), p, super::work::dispatch_dims(e.w.max_groups, n), None)
+        });
+    }
+
+    /// The coarsest level: `x = A⁻¹ b` by the dense product, or by symmetric sweeps.
+    fn direct(&mut self, l: usize, b: V, x: V) {
+        if self.dense {
+            let key = (7, l as u32, 0, vi(b), vi(x), 0);
+            self.emit(key, |e| {
+                let n = e.g.levels[l].n;
+                let bind = &e.g.dense.as_ref().expect("dense inverse").1;
+                // a workgroup (256 items) per row
+                e.w.amg_op("a_dense", Some(e.buf(l, b)), None, Some(e.buf(l, x)), Params { n: n as u32, guard: 1, ..Default::default() }, n * 256, bind)
+            });
+        } else {
+            self.zero(l, x);
+            for _ in 0..COARSE_SWEEPS {
+                self.sweep(l, b, x, true);
+            }
+            for _ in 0..COARSE_SWEEPS {
+                self.sweep(l, b, x, false);
+            }
+        }
+    }
+
+    /// A cycle on level `l` (not the coarsest) from a zero start: `x ≈ A_l⁻¹ b`.
+    fn cycle(&mut self, l: usize, kind: Cycle, b: V, x: V) {
+        self.zero(l, x);
+        for _ in 0..self.st.pre_sweeps {
+            self.sweep(l, b, x, true);
+        }
+        self.restrict(l, b, x);
+        self.coarse(l + 1, kind);
+        self.prolong(l, x);
+        for _ in 0..self.st.post_sweeps {
+            self.sweep(l, b, x, false);
+        }
+    }
+
+    /// The coarse problem of level `l`: `x` from `b` of that level, by one or more cycles.
+    fn coarse(&mut self, l: usize, kind: Cycle) {
+        if l + 1 == self.g.levels.len() {
+            self.direct(l, V::B, V::X);
+            return;
+        }
+        let g: &'a AmgGpu = self.g;
+        let rb = g.levels[l].r.as_ref().expect("residual vector");
+        match kind {
+            Cycle::V => self.cycle(l, Cycle::V, V::B, V::X),
+            Cycle::W => {
+                // x = B b, then x += B (b - A x); the sum is 2B - BAB, symmetric
+                self.cycle(l, Cycle::W, V::B, V::X);
+                self.residual(l, V::B, V::X, rb, vi(V::R));
+                self.cycle(l, Cycle::W, V::R, V::E);
+                self.add(l, V::X, V::E);
+            }
+            Cycle::F => {
+                // V, F, V in correction form: (I - VA)(I - FA)(I - VA), symmetric
+                self.cycle(l, Cycle::V, V::B, V::X);
+                self.residual(l, V::B, V::X, rb, vi(V::R));
+                self.cycle(l, Cycle::F, V::R, V::E);
+                self.add(l, V::X, V::E);
+                self.residual(l, V::B, V::X, rb, vi(V::R));
+                self.cycle(l, Cycle::V, V::R, V::E);
+                self.add(l, V::X, V::E);
+            }
+        }
+    }
+}
+
+impl Work {
+    /// The matrix product `y = A x` in the form of the residual (see `a_spmv` in amg.wgsl), from
+    /// the finest level of the hierarchy `g`, one dispatch per chunk of rows.
+    pub(super) fn diff_spmv_ops(&self, g: &AmgGpu, x: &wgpu::Buffer, y: &wgpu::Buffer, guard: bool) -> Vec<Op> {
+        let lv = &g.levels[0];
+        lv.chunks
+            .iter()
+            .enumerate()
+            .map(|(k, ch)| {
+                let p = Params { n: ch.c1 - ch.c0, i0: ch.c0, i1: ch.e_base, guard: guard as u32, ..Default::default() };
+                self.amg_op("a_spmv", Some(x), None, Some(y), p, (ch.c1 - ch.c0) as usize, &lv.mat[k])
+            })
+            .collect()
+    }
+
+    /// The dispatches of `z = B r` for the hierarchy `g` (`r` is the workspace's residual vector).
+    pub(super) fn amg_cycle_ops(&self, g: &AmgGpu, z: &wgpu::Buffer, st: &AmgSettings, dense: bool) -> Vec<Op> {
+        let mut e = Emit { w: self, g, z, st: *st, dense, made: HashMap::new(), out: Vec::new() };
+        if g.levels.len() == 1 {
+            e.direct(0, V::B, V::X);
+        } else {
+            e.cycle(0, st.cycle, V::B, V::X);
+        }
+        e.out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 1-D Laplacian with a spring at the end: SPD, with a Cholesky factor made here.
+    fn spd(n: usize) -> (Vec<f64>, Vec<f64>) {
+        let mut a = vec![0.0; n * n];
+        for i in 0..n {
+            a[i * n + i] = 2.0 + 0.1 * i as f64;
+            if i > 0 {
+                a[i * n + i - 1] = -1.0 - 0.01 * i as f64;
+                a[(i - 1) * n + i] = a[i * n + i - 1];
+            }
+        }
+        a[0] += 1.0;
+        let mut l = vec![0.0; n * n];
+        for i in 0..n {
+            for j in 0..=i {
+                let s: f64 = (0..j).map(|k| l[i * n + k] * l[j * n + k]).sum();
+                l[i * n + j] = if i == j { (a[i * n + i] - s).sqrt() } else { (a[i * n + j] - s) / l[j * n + j] };
+            }
+        }
+        (a, l)
+    }
+
+    #[test]
+    fn the_dense_inverse_inverts_and_is_symmetric() {
+        for n in [1usize, 2, 7, 40, 129] {
+            let (a, l) = spd(n);
+            let inv = dense_inverse(n, &l);
+            for i in 0..n {
+                for j in 0..n {
+                    assert_eq!(inv[i * n + j].to_bits(), inv[j * n + i].to_bits(), "n {n}: not symmetric at {i},{j}");
+                    let e: f64 = (0..n).map(|k| a[i * n + k] * inv[k * n + j]).sum();
+                    let want = if i == j { 1.0 } else { 0.0 };
+                    assert!((e - want).abs() < 1e-11, "n {n}: (A A⁻¹)[{i}][{j}] = {e}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_dense_inverse_does_not_depend_on_the_threads() {
+        let (_, l) = spd(150);
+        let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let four = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+        let (a, b) = (one.install(|| dense_inverse(150, &l)), four.install(|| dense_inverse(150, &l)));
+        assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
+    }
+
+    /// A chain of `n` rows with `k` entries each.
+    fn rows(n: usize, k: u32) -> Vec<u32> {
+        (0..=n as u32).map(|i| i * k).collect()
+    }
+
+    #[test]
+    fn row_chunks_cover_the_rows_and_fit_the_windows() {
+        let start = rows(1000, 5);
+        let chunks = row_chunks(&start, 4, 200).unwrap();
+        assert!(chunks.len() > 20);
+        assert_eq!(chunks[0].c0, 0);
+        assert_eq!(chunks.last().unwrap().c1, 1000);
+        for w in chunks.windows(2) {
+            assert_eq!(w[0].c1, w[1].c0);
+        }
+        for c in &chunks {
+            assert!(c.e_len as usize + 4 <= 200, "{c:?}");
+            assert_eq!(c.e_base % 4, 0);
+            // every entry of the rows lies in the window
+            assert!(start[c.c0 as usize] >= c.e_base && start[c.c1 as usize] <= c.e_base + c.e_len, "{c:?}");
+        }
+        assert_eq!(row_chunks(&start, 4, 100_000).unwrap().len(), 1);
+        // a row that alone does not fit is an error
+        assert!(row_chunks(&start, 4, 6).is_err());
+    }
+}

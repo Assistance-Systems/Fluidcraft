@@ -90,6 +90,10 @@ impl Key {
 
 pub(crate) struct Structure {
     key: Key,
+    /// A number no other structure built in this process has: lets a copy of the structure on
+    /// another device (see the `gpu` module) tell whether it is still this one.
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    pub id: u64,
     pub levels: Vec<LevelS>,
     /// The face (with [`LOWER`]) each level-0 entry takes its value from.
     src0: Vec<u32>,
@@ -170,7 +174,9 @@ impl Structure {
         }
         let n_last = levels.last().map_or(0, |l| l.pat.n);
         let direct = n_last <= st.max_coarse.clamp(1, DENSE_MAX);
-        Some(Structure { key: Key::of(m, st), levels, src0, iso0, strong0, st: *st, direct })
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(Structure { key: Key::of(m, st), id, levels, src0, iso0, strong0, st: *st, direct })
     }
 
     /// Level-0 values of `a` (for the numeric fill).

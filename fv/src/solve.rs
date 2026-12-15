@@ -124,6 +124,14 @@ pub enum SymSolver {
     Dic,
     /// Aggregation algebraic multigrid (falls back to DIC for a matrix it does not suit).
     Amg,
+    /// CG on the GPU, in 64-bit numbers (see [`crate::gpu`]): with the AMG cycle on the device from
+    /// [`AmgSettings::auto_min_cells`] unknowns upwards (the set-up of the hierarchy stays on the
+    /// CPU and is kept like the CPU's), with the Jacobi preconditioner below. When the build has no
+    /// GPU backend, no device exists, the device has no 64-bit floats, or the system does not fit
+    /// the device (or AMG does not suit the matrix), [`pcg`] takes the CPU path that `Auto` would,
+    /// without an error. `Auto` never chooses it.
+    #[cfg(feature = "gpu")]
+    Gpu,
 }
 
 thread_local! {
@@ -307,6 +315,12 @@ impl System<'_> {
 }
 
 pub fn pcg(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls) -> SolveInfo {
+    #[cfg(feature = "gpu")]
+    if sym_solver() == SymSolver::Gpu {
+        if let Some(info) = crate::gpu::pcg_hook(a, m, x, c) {
+            return info;
+        }
+    }
     let norm = a.norm_factor(m, x);
     let mut r = a.residual(m, x);
     let r0 = l1(&r) / norm;
@@ -324,6 +338,9 @@ pub fn pcg(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls) -> SolveInfo 
         SymSolver::Amg => true,
         SymSolver::Dic => false,
         SymSolver::Auto => x.len() >= s.auto_min_cells,
+        // no usable device: the CPU path Auto takes
+        #[cfg(feature = "gpu")]
+        SymSolver::Gpu => x.len() >= s.auto_min_cells,
     };
     if use_amg && pcg_amg(a, m, x, &mut r, norm, c, &mut info, &s) {
         return info;

@@ -14,3 +14,15 @@ fluidcraft-waves = { path = "../waves" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1"
 rayon = "1.12.0"
+# optional GPU backend (cargo feature `gpu`): same versions as the root crate
+bytemuck = { version = "1.25.2", optional = true }
+pollster = { version = "1.0.3", optional = true }
+wgpu = { version = "30.0.2", optional = true }
+
+[features]
+# Linear solvers on the GPU through wgpu (see the `gpu` module); off by default
+gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
+
+[[example]]
+name = "gpu_solve_bench"
+required-features = ["gpu"]

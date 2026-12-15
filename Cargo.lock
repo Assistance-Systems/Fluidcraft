@@ -940,13 +940,16 @@ dependencies = [
 name = "fluidcraft-fv"
 version = "0.10.0"
 dependencies = [
+ "bytemuck",
  "fluidcraft-case",
  "fluidcraft-mesh",
  "fluidcraft-motion",
  "fluidcraft-waves",
+ "pollster",
  "rayon",
  "serde",
  "serde_json",
+ "wgpu",
 ]
 
 [[package]]
