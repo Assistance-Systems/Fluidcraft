@@ -647,6 +647,15 @@ fn k_ddt(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) n
     ob[c] = ob[c] + s;
 }
 
+// zero the array oa (p.n entries): a compute kernel instead of a buffer clear, which is slow on
+// some D3D12-backed drivers (measured: most of a step's non-solver time on dzn).
+@compute @workgroup_size(256)
+fn k_zero(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    oa[c] = real(0);
+}
+
 // a source density times the cell volume added to the source (ops::add_source): from the cell
 // array ia, or (p.i0 = 1) the same value sc[0] everywhere.  ob source.
 @compute @workgroup_size(256)

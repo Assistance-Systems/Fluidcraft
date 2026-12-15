@@ -440,8 +440,16 @@ impl FvDevice {
 
     /// Zero a matrix (diagonal, both triangles and the source).
     pub fn zero_matrix(&self, plan: &mut Plan, a: &DeviceMatrix) {
-        for b in [&a.diag, &a.upper, &a.lower, &a.source] {
-            plan.push(Step::Clear(b.buf.clone()));
+        // a compute kernel per array: `clear_buffer` is slow on some D3D12-backed drivers
+        let n = [self.n_cells(), self.n_internal(), self.n_internal(), self.n_cells()];
+        for (b, n) in [&a.diag, &a.upper, &a.lower, &a.source].into_iter().zip(n) {
+            if n == 0 {
+                continue;
+            }
+            match self.op("k_zero", &[], &[(Oa, &b.buf)], &[], &[], n) {
+                Ok(op) => plan.push(Step::Dispatch(op)),
+                Err(_) => plan.push(Step::Clear(b.buf.clone())),
+            }
         }
     }
 
