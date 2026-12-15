@@ -43,16 +43,24 @@ pub enum Role {
     Id,
     Ie,
     Ig,
+    Ih,
+    Ii,
+    Ij,
+    Ik,
+    Il,
     Oa,
     Ob,
     Oc,
     Od,
     Oe,
+    Og,
+    Oh,
+    Oi,
     /// A few real constants of the op.
     Sc,
 }
 
-const N_ROLES: usize = 23;
+const N_ROLES: usize = 31;
 
 const ALL: [Role; N_ROLES] = [
     Role::Own,
@@ -72,11 +80,19 @@ const ALL: [Role; N_ROLES] = [
     Role::Id,
     Role::Ie,
     Role::Ig,
+    Role::Ih,
+    Role::Ii,
+    Role::Ij,
+    Role::Ik,
+    Role::Il,
     Role::Oa,
     Role::Ob,
     Role::Oc,
     Role::Od,
     Role::Oe,
+    Role::Og,
+    Role::Oh,
+    Role::Oi,
     Role::Sc,
 ];
 
@@ -107,11 +123,19 @@ impl Role {
             Role::Id => "id",
             Role::Ie => "ie",
             Role::Ig => "ig",
+            Role::Ih => "ih",
+            Role::Ii => "ii",
+            Role::Ij => "ij",
+            Role::Ik => "ik",
+            Role::Il => "il",
             Role::Oa => "oa",
             Role::Ob => "ob",
             Role::Oc => "oc",
             Role::Od => "od",
             Role::Oe => "oe",
+            Role::Og => "og",
+            Role::Oh => "oh",
+            Role::Oi => "oi",
             Role::Sc => "sc",
         }
     }
@@ -122,7 +146,7 @@ impl Role {
 
     /// Outputs are written by the kernels; everything else is read only.
     pub fn writable(self) -> bool {
-        matches!(self, Role::Oa | Role::Ob | Role::Oc | Role::Od | Role::Oe)
+        matches!(self, Role::Oa | Role::Ob | Role::Oc | Role::Od | Role::Oe | Role::Og | Role::Oh | Role::Oi)
     }
 }
 
@@ -179,7 +203,7 @@ impl FvKernels {
         if !ctx.supports(prec) {
             return Err(format!("{} has no 64-bit floats in shaders (SHADER_F64): use Precision::F32", ctx.adapter_name));
         }
-        let src = format!("{}{}", head(prec), include_str!("fv.wgsl"));
+        let src = format!("{}{}{}", head(prec), include_str!("fv.wgsl"), include_str!("simple.wgsl"));
         let module = ctx.guarded(|| {
             let m = ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("fv-operators"), source: wgpu::ShaderSource::Wgsl(src.into()) });
             Ok(m)

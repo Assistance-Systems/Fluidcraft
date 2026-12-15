@@ -1,0 +1,193 @@
+// Kernels of the SIMPLEC iteration on the device (GpuSimple), after the operators of fv.wgsl, whose
+// head (precision, roles, the parameter block, helpers) is in front of this source.
+//
+// Role convention as in fv.wgsl; the inputs `ih` .. `il` and the outputs `og`, `oh`, `oi` are the
+// additional roles these kernels need. The arithmetic is written in the order of `Simple::iterate`.
+
+// b.source - vol * gp[component]: the right-hand side of a momentum equation.
+// vol; ia source; ie gp (3 planes of nc), p.i0 the component; oa out. One thread per cell.
+@compute @workgroup_size(256)
+fn k_bsrc(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    oa[c] = ia[c] - vol[c] * ie[p.i0 * p.nc + c];
+}
+
+// The SIMPLEC coefficients from the first momentum matrix: h1 = -(sum of the off-diagonal entries
+// of the row), r_a = V / a_P, r_at = V / max(a_P - h1, 1e-30 a_P); oa r_at, ob r_a - r_at.
+// own, nbr, cst, cfc, vol; ia upper, ib lower, ic diag.
+@compute @workgroup_size(256)
+fn k_ratat(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    var h1 = real(0);
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        if (f < p.ni) {
+            if (own[f] == c) {
+                h1 = h1 - ia[f];
+            } else {
+                h1 = h1 - ib[f];
+            }
+        }
+    }
+    let d = ic[c];
+    let r_a = vol[c] / d;
+    let r_at = vol[c] / max(d - h1, real(1e-30) * d);
+    oa[c] = r_at;
+    ob[c] = r_a - r_at;
+}
+
+// HbyA of one component: (source - sum of the off-diagonal entries times the new velocity) / a_P
+// - (r_a - r_at) gp.   own, nbr, cst, cfc; ia source, ib upper, ic lower, id diag, ie the new
+// velocity, ig r_a - r_at, ih gp (3 planes of nc), p.i0 the component; oa out.
+@compute @workgroup_size(256)
+fn k_hbya(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    var h = ia[c];
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        if (f < p.ni) {
+            if (own[f] == c) {
+                h = h - ib[f] * ie[nbr[f]];
+            } else {
+                h = h - ic[f] * ie[own[f]];
+            }
+        }
+    }
+    oa[c] = h / id[c] - ig[c] * ih[p.i0 * p.nc + c];
+}
+
+// The boundary values of HbyA's field: those of the velocity, shifted by the change of the owner
+// cell's value where the patch is not fixed (a fixed or empty patch keeps them).
+// own, fpat; ia HbyA, ib the new velocity, ic its conditions, id its boundary values; oa out.
+// One thread per boundary face.
+@compute @workgroup_size(256)
+fn k_shift_bnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    let f = p.ni + i;
+    let kind = bc_kind(f);
+    if (kind == K_FIXED || kind == K_EMPTY) {
+        oa[i] = id[i];
+    } else {
+        let c = own[f];
+        oa[i] = id[i] + (ia[c] - ib[c]);
+    }
+}
+
+// One component of the face velocity of Rhie-Chow's HbyA, written to plane p.i0 of the face vector:
+// on an inner face the linear interpolation of the cells' values, each extrapolated to the face
+// with its gradient (so that linear fields are exact on skewed faces); on a boundary face the
+// boundary value, 0 on a closed (symmetry) face and on an empty patch. p.i1 = 1: the component is not
+// solved (a 2D mesh's z), its inner face values are 0.
+// own, nbr, fpat, wt, cc, fc; ia HbyA, ib boundary values, ic conditions, id 1 on the closed faces
+// (one per boundary face), ie the gradient of the field (3 planes of nc); oa out (3 planes of nf).
+@compute @workgroup_size(256)
+fn k_flux_vf(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    var v = real(0);
+    if (f < p.ni) {
+        if (p.i1 == 0u) {
+            let pc = own[f];
+            let q = nbr[f];
+            let w = wt[f];
+            let x = fc_at(f);
+            let gp = V(ie[pc], ie[p.nc + pc], ie[2u * p.nc + pc]);
+            let gq = V(ie[q], ie[p.nc + q], ie[2u * p.nc + q]);
+            let ep = dotv(gp, subv(x, cc_at(pc)));
+            let en = dotv(gq, subv(x, cc_at(q)));
+            v = w * (ia[pc] + ep) + (real(1) - w) * (ia[q] + en);
+        }
+    } else {
+        let closed = id[f - p.ni] != real(0) || bc_kind(f) == K_EMPTY;
+        if (!closed) { v = ib[f - p.ni]; }
+    }
+    oa[p.i0 * p.nf + f] = v;
+}
+
+// oa -= ia (one thread per item).
+@compute @workgroup_size(256)
+fn k_sub(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    oa[i] = oa[i] - ia[i];
+}
+
+// Pin the level of a pressure without a fixed value in cell 0: source += diag p_old, diag *= 2.
+// ia p_old; oa source; ob diag. One thread.
+@compute @workgroup_size(256)
+fn k_pin(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= 1u) { return; }
+    oa[0] = oa[0] + ob[0] * ia[0];
+    ob[0] = ob[0] * real(2);
+}
+
+// The corrected face flux: HbyA's flux less the pressure's, 0 on the closed faces.
+// ia HbyA's flux, ib the pressure's, ic 1 on the closed faces (one per boundary face); oa flux.
+@compute @workgroup_size(256)
+fn k_flux_corr(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    var v = ia[f] - ib[f];
+    if (f >= p.ni && ic[f - p.ni] != real(0)) { v = real(0); }
+    oa[f] = v;
+}
+
+// Pressure under-relaxation: p = p_old + alpha (p - p_old).  ia p_old; oa p; sc[0] alpha.
+@compute @workgroup_size(256)
+fn k_prelax(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    oa[c] = ia[c] + sc[0] * (oa[c] - ia[c]);
+}
+
+// The velocity from HbyA and the new pressure gradient: u = HbyA - r_at gp.
+// ia HbyA, ib r_at, ie gp (3 planes of nc), p.i0 the component; oa u.
+@compute @workgroup_size(256)
+fn k_ucorr(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    oa[c] = ia[c] - ib[c] * ie[p.i0 * p.nc + c];
+}
+
+// ---- sums of absolute values (the continuity residual) -------------------------------------------
+//
+// Two passes with a fixed shape (a tree over each workgroup of 256, then one workgroup over the
+// partial sums), so that the sum does not depend on the scheduling.
+
+var<workgroup> shared_sum: array<real, 256>;
+
+fn tree_sum(l: u32) -> real {
+    workgroupBarrier();
+    for (var s = 128u; s > 0u; s = s >> 1u) {
+        if (l < s) { shared_sum[l] = shared_sum[l] + shared_sum[l + s]; }
+        workgroupBarrier();
+    }
+    return shared_sum[0];
+}
+
+// oa[group] = sum of |ia[i]| over the group's 256 items (i < p.n).
+@compute @workgroup_size(256)
+fn k_red_abs(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let grp = wg.x + wg.y * nw.x;
+    let i = grp * WG + l.x;
+    var v = real(0);
+    if (i < p.n) { v = abs(ia[i]); }
+    shared_sum[l.x] = v;
+    let s = tree_sum(l.x);
+    if (l.x == 0u && grp * WG < p.n) { oa[grp] = s; }
+}
+
+// oa[p.i0] = sum of ia[0 .. p.i1], by one workgroup (dispatched over 256 threads).
+@compute @workgroup_size(256)
+fn k_red_fin(@builtin(local_invocation_id) l: vec3<u32>) {
+    var v = real(0);
+    for (var k = l.x; k < p.i1; k = k + WG) { v = v + ia[k]; }
+    shared_sum[l.x] = v;
+    let s = tree_sum(l.x);
+    if (l.x == 0u) { oa[p.i0] = s; }
+}

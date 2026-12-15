@@ -121,6 +121,7 @@ mod geom;
 mod kernels;
 mod krylov;
 mod mesh;
+mod simple;
 mod transport;
 mod work;
 
@@ -134,6 +135,7 @@ pub use geom::{geom_key, GeomKey, GpuGeom};
 pub use kernels::{slot, Kernels, N_SCALARS};
 pub use krylov::DeviceMethod;
 pub use mesh::{mesh_key, Chunk, GpuMesh, MeshKey};
+pub use simple::{GpuSimple, GpuSimpleOptions, IterationInfo, PhaseTimes};
 pub use transport::{Transport, TransportOptions};
 pub use work::{dispatch_dims, AmgTimes, Op, Params, Work};
 

@@ -445,6 +445,55 @@ impl Simple {
         Ok(s)
     }
 
+    /// Whether the pressure has a fixed value somewhere (a pressure outlet); if not, its level is
+    /// pinned in the first cell.
+    pub fn pressure_is_fixed(&self) -> bool {
+        self.pressure_fixed
+    }
+
+    /// What this case uses that the GPU solver ([`crate::gpu::GpuSimple`], cargo feature `gpu`)
+    /// does not have yet; empty when the case runs on the device. The solver is the laminar,
+    /// steady, incompressible SIMPLEC iteration with these conditions: [`FlowBc::Inlet`],
+    /// [`FlowBc::Wall`] (fixed or moving with a given velocity), [`FlowBc::Outlet`],
+    /// [`FlowBc::Symmetry`], [`FlowBc::Empty`] and [`FlowBc::Overset`] (a zero-gradient boundary).
+    /// Not on the device: [`FlowBc::MovingWall`], [`FlowBc::TotalPressure`], [`FlowBc::Outflow`]
+    /// (flow splits), outlets that prevent backflow or aim at a flow, transient runs, turbulence
+    /// models, transported scalars and buoyancy, momentum sources, an overset constraint, non-Newtonian
+    /// or property-dependent viscosity, variable density, the mixture model, radiation, phase change,
+    /// moving meshes, frozen equations, timed boundary values, spinning walls.
+    pub fn gpu_blockers(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        let mut no = |cond: bool, what: &str| {
+            if cond {
+                v.push(what.to_string());
+            }
+        };
+        let names = |ks: &[usize]| -> String { ks.iter().map(|&k| self.m.mesh.patches()[k].name.clone()).collect::<Vec<_>>().join(", ") };
+        no(!self.moving_walls.is_empty(), &format!("FlowBc::MovingWall (patch {})", names(&self.moving_walls)));
+        no(!self.total_pressure.is_empty(), &format!("FlowBc::TotalPressure (patch {})", names(&self.total_pressure.iter().map(|t| t.0).collect::<Vec<_>>())));
+        no(!self.outlets.outflows.is_empty(), &format!("FlowBc::Outflow, a flow-split outlet (patch {})", names(&self.outlets.outflows.iter().map(|o| o.patch).collect::<Vec<_>>())));
+        no(!self.outlets.prevent.is_empty(), &format!("an outlet that prevents backflow (patch {})", names(&self.outlets.prevent)));
+        no(!self.outlets.targets.is_empty(), "an outlet with a target flow");
+        no(self.transient.is_some(), "a transient run");
+        no(self.turbulence.is_some(), "a turbulence model");
+        no(!self.scalars.is_empty(), "transported scalars");
+        no(self.buoyancy.is_some(), "buoyancy");
+        no(!self.sources.is_empty(), "momentum sources");
+        no(self.constraint.is_some(), "an overset constraint");
+        no(self.laminar_viscosity.is_some(), "a non-Newtonian viscosity");
+        no(self.properties.is_some(), "temperature-dependent properties");
+        no(self.density.is_some(), "variable density");
+        no(self.mixture.is_some(), "the mixture model");
+        no(self.radiation.is_some(), "radiation");
+        no(self.phase_change.is_some(), "melting and solidification");
+        no(self.motion.is_some(), "a moving mesh");
+        no(self.frame_flux.is_some(), "a rotating frame");
+        no(self.wall_spin.is_some(), "spinning walls");
+        no(self.freeze.flow || self.freeze.turbulence || self.freeze.energy, "frozen equations");
+        no(!self.timed.velocities.is_empty() || !self.timed.scalars.is_empty(), "boundary values that follow time");
+        v
+    }
+
     /// The face pressure of every total-pressure inlet from the velocity at its faces:
     /// p = p0 − ½|u|², under-relaxed.
     fn update_total_pressure(&mut self) {
