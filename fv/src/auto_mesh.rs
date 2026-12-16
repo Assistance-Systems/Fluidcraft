@@ -926,16 +926,40 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
             max_fraction: 0.5,
             max_lean_deg: 90.0,
         };
-        let grown = add_layers_with(&out.mesh, &spec, progress).or_else(|e| {
-            if matches!(e, MeshError::Cancelled) {
-                return Err(e);
+        // layers that fail even thinned (a stack folding over warped snapped faces) are tried
+        // again with fewer layers, a thinner stack, before the wall is left without
+        let mut counts = vec![spec.layers];
+        let mut n = spec.layers;
+        while n > 2 {
+            n = (n * 2 / 3).max(2);
+            counts.push(n);
+        }
+        let mut grown = Err(MeshError::Cancelled);
+        let mut kept = spec.layers;
+        for &n in &counts {
+            let try_spec = LayerSpec { layers: n, ..spec.clone() };
+            grown = add_layers_with(&out.mesh, &try_spec, progress).or_else(|e| {
+                if matches!(e, MeshError::Cancelled) {
+                    return Err(e);
+                }
+                let r = add_layers_with(&snapped, &try_spec, progress);
+                if r.is_ok() {
+                    out.mesh = snapped.clone();
+                }
+                r
+            });
+            kept = n;
+            if !matches!(&grown, Err(e) if !matches!(e, MeshError::Cancelled)) {
+                break;
             }
-            let r = add_layers_with(&snapped, &spec, progress);
-            if r.is_ok() {
-                out.mesh = snapped;
-            }
-            r
-        });
+        }
+        if grown.is_ok() && kept < spec.layers {
+            warnings.push(format!(
+                "the prism layers failed with {} layers (they folded over the snapped wall) and were made with {kept}: a smaller surface size or fewer layers gives a stack that fits",
+                spec.layers
+            ));
+        }
+        let spec = LayerSpec { layers: kept, ..spec };
         match grown {
             Ok((mesh, r)) => {
                 out.mesh = mesh;
@@ -970,7 +994,7 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
                 layers = r;
             }
             Err(MeshError::Cancelled) => return Err(MeshError::Cancelled.to_string()),
-            Err(e) => warnings.push(format!("no prism layers: {e}")),
+            Err(e) => warnings.push(format!("NO PRISM LAYERS were made, the wall has none: {e}; a smaller surface size or fewer layers may fit")),
         }
     }
     progress.check().map_err(mesh_error)?;
