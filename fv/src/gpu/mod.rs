@@ -369,6 +369,7 @@
 mod alpha;
 mod amg;
 mod amgdev;
+mod amgmixed;
 mod context;
 mod field;
 mod fvk;

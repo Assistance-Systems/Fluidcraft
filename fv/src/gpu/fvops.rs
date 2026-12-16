@@ -896,7 +896,7 @@ impl FvDevice {
         if jobs.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
-        if jobs.len() > 1 && jobs.iter().any(|j| matches!(j.method, DeviceMethod::PcgAmg(_))) {
+        if jobs.len() > 1 && jobs.iter().any(|j| j.method.is_amg()) {
             return self.solve_in_turn(jobs, around);
         }
         if self.work.is_none() {
@@ -946,6 +946,14 @@ impl FvDevice {
                         None => w.read_topology()?,
                     };
                     let (info, raw) = w.solve_device_amg_around(j.a, j.x, &j.c, &st, &topo, &ar)?;
+                    return Ok((vec![info], raw));
+                }
+                if let DeviceMethod::PcgAmgMixed(st) = j.method {
+                    let topo = match topo {
+                        Some(t) => t,
+                        None => w.read_topology()?,
+                    };
+                    let (info, raw) = w.solve_device_amg_mixed_around(j.a, j.x, &j.c, &st, &topo, &ar)?;
                     return Ok((vec![info], raw));
                 }
             }

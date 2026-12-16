@@ -95,6 +95,13 @@ pub(crate) fn factor_coarsest(pat: &super::setup::Pattern, slots: Vec<f64>) -> O
     dense_factor(&pat.start, &pat.col, &v)
 }
 
+/// The Cholesky factor of a dense row-major symmetric matrix (its lower triangle is used), or None when
+/// it is not positive definite (see [`cholesky`]): for a coarsest matrix the GPU made in 32-bit numbers.
+#[cfg(feature = "gpu")]
+pub(crate) fn factor_dense(n: usize, a: Vec<f64>) -> Option<Vec<f64>> {
+    cholesky(n, a)
+}
+
 /// The dense factor of the (small) coarsest matrix, or None when it is not positive definite.
 fn dense_factor(start: &[usize], col: &[u32], v: &Vals) -> Option<Vec<f64>> {
     let n = start.len() - 1;

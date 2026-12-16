@@ -69,7 +69,7 @@ use std::cell::{Cell, RefCell};
 pub use cycle::Ws;
 // the hierarchy's pieces, for the copy of the cycle on the GPU (feature `gpu`)
 #[cfg(feature = "gpu")]
-pub(crate) use numeric::factor_coarsest;
+pub(crate) use numeric::{factor_coarsest, factor_dense};
 #[cfg(feature = "gpu")]
 pub(crate) use setup::{suitable, LevelS, FLIP_LIMIT};
 
