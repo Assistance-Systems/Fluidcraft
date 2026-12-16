@@ -452,15 +452,17 @@ impl Simple {
     }
 
     /// What this case uses that the GPU solver ([`crate::gpu::GpuSimple`], cargo feature `gpu`)
-    /// does not have yet; empty when the case runs on the device. The solver is the laminar,
-    /// steady, incompressible SIMPLEC iteration with these conditions: [`FlowBc::Inlet`],
+    /// does not have yet; empty when the case runs on the device. The solver is the incompressible
+    /// SIMPLEC iteration, steady or transient (Euler and BDF2 time stepping with outer iterations,
+    /// [`Simple::start_transient`]), with these conditions: [`FlowBc::Inlet`],
     /// [`FlowBc::Wall`] (fixed or moving with a given velocity), [`FlowBc::Outlet`],
     /// [`FlowBc::Symmetry`], [`FlowBc::Empty`] and [`FlowBc::Overset`] (a zero-gradient boundary).
     /// Not on the device: [`FlowBc::MovingWall`], [`FlowBc::TotalPressure`], [`FlowBc::Outflow`]
-    /// (flow splits), outlets that prevent backflow or aim at a flow, transient runs, transported
+    /// (flow splits), outlets that prevent backflow or aim at a flow, transported
     /// scalars and buoyancy, momentum sources, an overset constraint, non-Newtonian
     /// or property-dependent viscosity, variable density, the mixture model, radiation, phase change,
-    /// moving meshes, frozen equations, timed boundary values, spinning walls. Turbulence: k-ω SST
+    /// moving meshes, frozen equations, boundary values that follow time ([`Simple::follow_time`]), spinning
+    /// walls. Turbulence: k-ω SST
     /// ([`Model::KOmegaSst`]) with any [`WallTreatment`] is on the device; the other models, the
     /// transition, DES and SAS variants of SST, the curvature correction, QCR and rough walls are not
     /// ([`Turbulence::gpu_blockers`]).
@@ -477,7 +479,6 @@ impl Simple {
         no(!self.outlets.outflows.is_empty(), &format!("FlowBc::Outflow, a flow-split outlet (patch {})", names(&self.outlets.outflows.iter().map(|o| o.patch).collect::<Vec<_>>())));
         no(!self.outlets.prevent.is_empty(), &format!("an outlet that prevents backflow (patch {})", names(&self.outlets.prevent)));
         no(!self.outlets.targets.is_empty(), "an outlet with a target flow");
-        no(self.transient.is_some(), "a transient run");
         no(!self.scalars.is_empty(), "transported scalars");
         no(self.buoyancy.is_some(), "buoyancy");
         no(!self.sources.is_empty(), "momentum sources");

@@ -48,9 +48,9 @@
 use super::context::Precision;
 use super::field::{DeviceMatrix, GpuArray, GpuField};
 use super::fvk::Role::*;
-use super::fvops::{FvDevice, Op, Plan, Step};
+use super::fvops::{Ddt, FvDevice, Op, Plan, Step};
 use super::krylov::DeviceMethod;
-use crate::ops::Convection;
+use crate::ops::{Convection, TimeScheme};
 use crate::simple::Simple;
 use crate::solve::{Controls, SolveInfo};
 use crate::turbulence::wall::B;
@@ -155,6 +155,8 @@ pub struct GpuTurbulence {
     nu: f64,
     relax: Vec<Op>,
     nu_ops: Vec<Op>,
+    /// The time terms of the k and ω equations (in that order) when the case is transient.
+    ddts: Vec<Ddt>,
     plan_a: Plan,
     plan_b: Plan,
     wall_faces: Vec<usize>,
@@ -244,6 +246,7 @@ impl GpuTurbulence {
             nu,
             relax: Vec::new(),
             nu_ops: Vec::new(),
+            ddts: Vec::new(),
             plan_a: Plan::new(),
             plan_b: Plan::new(),
             wall_faces,
@@ -252,6 +255,8 @@ impl GpuTurbulence {
         tb.y.upload(&t.y)?;
 
         let ekb = (-KAPPA * B).exp();
+        let transient = s.transient.is_some();
+        let mut ddts: Vec<Ddt> = Vec::new();
         let code = treatment_code(t.wall.treatment);
         let scheme: Convection = t.convection;
         let mut nu_ops: Vec<Op> = Vec::new();
@@ -363,6 +368,10 @@ impl GpuTurbulence {
             dev.convection(plan, &plain, flux, &tb.k, Convection::Upwind, None)?;
             dev.laplacian(plan, &plain, &gam_kf, &tb.k, None)?;
             step(plan, dev.op("k_t_loss", &[], &[(Ia, &plain.source.buf), (Ib, &tb.k.cells.buf), (Oa, &tb.k_matrix.source.buf), (Ob, &tb.k_matrix.diag.buf)], &[], &[], n))?;
+            // the time term comes after the linearisation of the explicit parts (`solve_transport`)
+            if transient {
+                ddts.push(dev.ddt(plan, &tb.k_matrix, &tb.k)?);
+            }
             step(plan, dev.op("k_t_srck", &[Vol], &[(Ia, &prod.buf), (Ib, &tb.omega.cells.buf), (Oa, &tb.k_matrix.diag.buf), (Ob, &tb.k_matrix.source.buf)], &[], &[], n))?;
             let relax_k = dev.relax(plan, &tb.k_matrix, &tb.k.cells, tb.alpha)?;
 
@@ -374,6 +383,9 @@ impl GpuTurbulence {
             dev.convection(plan, &plain, flux, &tb.omega, Convection::Upwind, None)?;
             dev.laplacian(plan, &plain, &gam_wf, &tb.omega, None)?;
             step(plan, dev.op("k_t_loss", &[], &[(Ia, &plain.source.buf), (Ib, &tb.omega.cells.buf), (Oa, &tb.omega_matrix.source.buf), (Ob, &tb.omega_matrix.diag.buf)], &[], &[], n))?;
+            if transient {
+                ddts.push(dev.ddt(plan, &tb.omega_matrix, &tb.omega)?);
+            }
             step(
                 plan,
                 dev.op(
@@ -410,8 +422,12 @@ impl GpuTurbulence {
             plan.push(Step::Dispatch(op));
         }
         tb.nu_ops = nu_ops;
+        tb.ddts = ddts;
         tb.plan_a = a;
         tb.plan_b = b;
+        if let Some(tr) = &s.transient {
+            tb.set_time(tr.dt, tr.scheme);
+        }
         Ok(tb)
     }
 
@@ -456,6 +472,35 @@ impl GpuTurbulence {
         }
     }
 
+    /// Whether the equations have a time term ([`Simple::transient`] was set when the model was made).
+    pub fn is_transient(&self) -> bool {
+        !self.ddts.is_empty()
+    }
+
+    /// Set the time step and scheme of the time terms of k and ω, with the old levels the fields have
+    /// now (BDF2 needs the old-old level, else the term is Euler's, as on the host). A no-op for a
+    /// model without time terms.
+    pub fn set_time(&self, dt: f64, scheme: TimeScheme) {
+        for (d, f) in self.ddts.iter().zip([&self.k, &self.omega]) {
+            d.set(dt, scheme, 1.0, f.has_old_old);
+        }
+    }
+
+    /// Start a time step: the levels of k and ω shift (as [`Turbulence::store_old`]), as steps of
+    /// `plan`.
+    pub fn store_old(&mut self, dev: &FvDevice, plan: &mut Plan) -> Result<(), String> {
+        dev.store_old_plan(plan, &mut self.k)?;
+        dev.store_old_plan(plan, &mut self.omega)
+    }
+
+    /// Forget the old levels of k and ω (the time step changed; [`Turbulence::drop_old`]).
+    pub fn drop_old(&mut self) {
+        for f in [&mut self.k, &mut self.omega] {
+            f.has_old = false;
+            f.has_old_old = false;
+        }
+    }
+
     /// Change the under-relaxation of the k and ω equations.
     pub fn set_relaxation(&mut self, alpha: f64) {
         self.alpha = alpha;
@@ -476,6 +521,9 @@ impl GpuTurbulence {
         self.k.load(&sst.k)?;
         self.omega.load(&sst.omega)?;
         self.alpha = sst.alpha;
+        if let Some(tr) = &s.transient {
+            self.set_time(tr.dt, tr.scheme);
+        }
         self.upload_host_state(t, &sst.nut, dev.n_internal())
     }
 
