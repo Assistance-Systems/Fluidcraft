@@ -30,3 +30,7 @@ required-features = ["gpu"]
 [[example]]
 name = "gpu_transport_bench"
 required-features = ["gpu"]
+
+[[example]]
+name = "gpu_simple_bench"
+required-features = ["gpu"]

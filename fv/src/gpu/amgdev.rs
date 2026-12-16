@@ -1,0 +1,444 @@
+//! AMG for a matrix that lives on the device.
+//!
+//! The pressure matrices of a solver that runs on the GPU are made there, every outer iteration,
+//! and copying one to the host for the CPU's hierarchy would undo what keeping the fields on the
+//! device saves. So the hierarchy is split the way [`crate::amg`] splits it:
+//!
+//! * the **structure** (aggregation, coarse patterns, colouring, the Galerkin sum lists) depends on
+//!   the mesh and on which couplings are strong, not on the values. The CPU builds it, from a host
+//!   copy of the first matrix (one read-back of its diagonal and its two triangles), exactly as
+//!   it does for a host matrix, and the device keeps a copy ([`AmgGpu`]) together with the sum
+//!   lists and the flags the aggregation was made for ([`FillG`]);
+//! * the **values** are made on the device every solve, from the matrix in the workspace: the fine
+//!   level's entries (`f_val0`), the Galerkin sums of the coarse entries down the hierarchy
+//!   (`f_galerkin`: every coarse number is one thread's sum over its list, in the CPU's order),
+//!   and the row sums and inverse diagonals the cycle reads (`f_ei` for the fine level). A coarse
+//!   row's sum is the sum of its members' (`f_esum`, `f_cei`: a piecewise constant prolongation
+//!   keeps row sums), and the coarse diagonal follows from it (`f_cdiag`: D = E - the row's
+//!   entries), so that nothing in 32-bit numbers cancels a diagonal against its entries the way
+//!   the CPU's 64-bit sums may: a pressure matrix with zero-gradient walls has row sums of zero
+//!   that 32-bit rounding of `d + sum(a_ij)` would turn into noise on every level. The fine
+//!   entries are the CPU's numbers bit for bit, the Galerkin entries of the coarse levels too in
+//!   64-bit numbers, the diagonals and row sums agree to rounding. In 32-bit numbers a fine row
+//!   sum within 1e-6 of its diagonal (a few ulps of the sum, which is exactly zero for a
+//!   zero-gradient row) is taken to be zero, so that the constants stay in the null space of the
+//!   pressure matrix of a closed domain (without this the hierarchy of a stiff matrix shifts the
+//!   level of the pinned solution by several percent; with it, the 32-bit device path is as
+//!   accurate as the host path, see the tests).
+//!
+//! The CPU's rule for when to build the structure again (`Structure::check`) is applied on the
+//! device: a kernel (`f_flags`) counts the fine entries whose strength (`-a_ij >= θ max_k -a_ik`)
+//! differs from the one the aggregation was made for, and the rows whose "no off-diagonal entry"
+//! flag changed; more than [`FLIP_LIMIT`] of the entries flipped, or any row changed, and the
+//! structure is made again from the matrix at hand. The two counters come back with the
+//! convergence scalars the solve reads after its set-up, so the check costs no read-back of its own.
+//!
+//! The coarsest level is solved by a dense matrix-vector product with its inverse (see the `amg`
+//! module). Its matrix is small (at most [`AmgSettings::max_coarse`] unknowns, 500 by default):
+//! its values come back with the same read-back, the host factorises and inverts it (the CPU's
+//! Cholesky, in the same order of operations) and writes the inverse. A solve that is converged
+//! by its set-up (the start vector already solves the equation) does none of it.
+
+use super::amg::{dense_inverse, AmgGpu, ProgKey};
+use super::context::{read_staging, GpuContext};
+use super::field::{DeviceMatrix, GpuArray};
+use super::geom::pack;
+use super::kernels::{slot, AMG_STORAGE_BUFFERS};
+use super::work::{dispatch_dims, Params, Work};
+use crate::amg::{self, AmgSettings, Real, FLIP_LIMIT};
+use crate::matrix::LduMatrix;
+use crate::solve::{Controls, SolveInfo};
+use crate::FvMesh;
+use rayon::prelude::*;
+use std::sync::Arc;
+use std::time::Instant;
+
+/// A mesh's owner and neighbour lists on the host: what the CPU's set-up of the hierarchy needs to
+/// make the structure for a matrix that is on the device.
+#[derive(Clone, Debug)]
+pub struct HostTopology {
+    pub own: Vec<usize>,
+    pub nb: Vec<usize>,
+    pub n: usize,
+}
+
+impl HostTopology {
+    pub fn of(m: &FvMesh) -> HostTopology {
+        HostTopology { own: m.mesh.owner().to_vec(), nb: m.mesh.neighbour().to_vec(), n: m.n_cells() }
+    }
+}
+
+/// One dispatch of a hierarchy-filling kernel (amgfill.wgsl).
+pub(super) struct FillOp {
+    pipe: wgpu::ComputePipeline,
+    bg: wgpu::BindGroup,
+    groups: (u32, u32),
+    _params: wgpu::Buffer,
+}
+
+/// What the device has besides the structure to fill the hierarchy's values.
+pub(super) struct FillG {
+    /// The refill in order: the fine level, then every level's sums and row sums.
+    ops: Vec<FillOp>,
+    /// The check of the fine level's strong connections.
+    flags_op: FillOp,
+    /// `[matrix unsuitable, strong entries flipped, rows changed, 0]` (unsigned counters).
+    flags: wgpu::Buffer,
+    /// Where the flags and the coarsest level's values are copied to be read.
+    stage: wgpu::Buffer,
+    /// Slots (entries and diagonal) of the coarsest level, 0 when it has no dense inverse.
+    coarse_slots: usize,
+    nnz0: usize,
+    /// Buffers behind the bind groups.
+    _keep: Vec<wgpu::Buffer>,
+}
+
+/// The hierarchy of a matrix on the device: the CPU structure it was made from, its copy on the
+/// device and the kernels that fill it.
+pub(super) struct DevAmg {
+    s: amg::Structure,
+    set: AmgSettings,
+    g: AmgGpu,
+    fill: FillG,
+    /// Solves since the structure was made.
+    solves: usize,
+}
+
+impl DevAmg {
+    fn fits(&self, st: &AmgSettings) -> bool {
+        self.set.theta == st.theta && self.set.max_coarse == st.max_coarse
+    }
+}
+
+fn u32s(v: &[usize]) -> Vec<u32> {
+    v.iter().map(|&x| x as u32).collect()
+}
+
+impl Work {
+    /// The mesh's owner and neighbour lists, read back from the device (once: kept).
+    pub fn read_topology(&mut self) -> Result<Arc<HostTopology>, String> {
+        if let Some(t) = &self.topology {
+            return Ok(t.clone());
+        }
+        let m = &self.mesh;
+        let words = |buf: &wgpu::Buffer, n: usize| -> Result<Vec<usize>, String> {
+            let bytes = self.ctx.read_bytes(buf, 0, (n * 4) as u64)?;
+            Ok(bytes.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize).collect())
+        };
+        let t = Arc::new(HostTopology { own: words(&m.owner, m.n_faces)?, nb: words(&m.neighbour, m.n_internal)?, n: self.n });
+        self.topology = Some(t.clone());
+        Ok(t)
+    }
+
+    /// Solve the symmetric `a` (on the device, see [`DeviceMatrix`]) by conjugate gradients
+    /// preconditioned with the AMG cycle, from the start vector in `x`, which holds the answer
+    /// afterwards. The same cycle, controls, residual and stopping rule as [`Work::pcg_amg`] (the
+    /// iteration counts agree with those of the same matrix solved through the host), with the
+    /// hierarchy's values made on the device: see the module's documentation. `topo` is the mesh's
+    /// topology on the host, for the hierarchy's structure. `Err` when AMG does not suit the matrix
+    /// (a row with a non-positive diagonal that couples to others, a non-finite number) or the
+    /// device cannot hold the hierarchy.
+    pub fn solve_device_amg(&mut self, a: &DeviceMatrix, x: &GpuArray, c: &Controls, st: &AmgSettings, topo: &HostTopology) -> Result<SolveInfo, String> {
+        let n = self.n;
+        self.check_device_args(a, x)?;
+        if n == 0 {
+            return Ok(SolveInfo { iterations: 0, initial_residual: 0.0, final_residual: 0.0, converged: true });
+        }
+        if topo.n != n || topo.nb.len() != self.mesh.n_internal {
+            return Err(format!("the host topology ({} cells, {} internal faces) is not the mesh of this workspace ({n} cells, {})", topo.n, topo.nb.len(), self.mesh.n_internal));
+        }
+        if self.ctx.limits.max_storage_buffers_per_shader_stage < AMG_STORAGE_BUFFERS {
+            return Err(format!(
+                "{} allows {} storage buffers per shader stage; the AMG kernels need {AMG_STORAGE_BUFFERS}",
+                self.ctx.adapter_name, self.ctx.limits.max_storage_buffers_per_shader_stage
+            ));
+        }
+        let st = st.clamped();
+        let mut times = super::work::AmgTimes::default();
+        self.load_device(a, x);
+        let t = Instant::now();
+        let (mut dev, mut fresh) = match self.damg.take() {
+            Some(mut d) if d.fits(&st) => {
+                d.set = st;
+                (d, false)
+            }
+            _ => (self.build_dev_amg(&st, topo)?, true),
+        };
+        times.setup = t.elapsed().as_secs_f64();
+        let r = self.solve_amg_loop(&mut dev, &mut fresh, c, &st, topo, &mut times);
+        match r {
+            Ok(info) => {
+                if info.iterations > 0 {
+                    self.store_device_solution(x);
+                }
+                dev.solves += 1;
+                self.amg_times = times;
+                self.damg = Some(dev);
+                Ok(info)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The number of the CPU structure the hierarchy of the last [`Work::solve_device_amg`] was
+    /// made from (`None` before the first). It changes when the structure is built again.
+    pub fn damg_structure(&self) -> Option<u64> {
+        self.damg.as_ref().map(|d| d.s.id)
+    }
+
+    /// Solves the current device hierarchy has served.
+    pub fn damg_solves(&self) -> usize {
+        self.damg.as_ref().map_or(0, |d| d.solves)
+    }
+
+    /// Dispatches in one CG iteration of the device hierarchy's program (0 before the first solve).
+    pub fn damg_dispatches(&self) -> usize {
+        self.damg.as_ref().and_then(|d| d.g.prog.as_ref()).map_or(0, |(_, p)| p.dispatches_per_iteration())
+    }
+
+    /// The structure and its copy on the device, made from the matrix in the workspace (read back:
+    /// its diagonal and its two triangles).
+    fn build_dev_amg(&self, st: &AmgSettings, topo: &HostTopology) -> Result<DevAmg, String> {
+        let (n, ni) = (self.n, self.mesh.n_internal);
+        let a = LduMatrix { diag: self.read_real(&self.diag, n)?, upper: self.read_real(&self.upper, ni)?, lower: self.read_real(&self.lower, ni)?, source: Vec::new() };
+        if !amg::suitable(&a) {
+            amg::note(|t| t.fallbacks += 1);
+            return Err(super::AMG_UNSUITABLE.into());
+        }
+        let s = amg::Structure::build_topology(&a, &topo.own, &topo.nb, topo.n, st).ok_or("AMG does not suit this matrix (a mesh too big for 32-bit indices, or the matrix does not belong to the mesh)")?;
+        let nl = s.levels.last().map_or(0, |l| l.pat.n);
+        let (levels, complexity, direct) = (s.levels.len(), s.complexity(), s.direct);
+        amg::note(|t| {
+            t.setups += 1;
+            t.levels = levels;
+            t.complexity = complexity;
+            t.coarsest = nl;
+            t.direct = direct;
+        });
+        let mut g = self.upload_amg(&s)?;
+        if s.direct {
+            self.ensure_dense(&mut g, nl)?;
+        }
+        let fill = self.upload_fill(&s, &g)?;
+        Ok(DevAmg { s, set: *st, g, fill, solves: 0 })
+    }
+
+    fn fill_op(&self, kernel: &'static str, bind: [&wgpu::Buffer; 5], flags: &wgpu::Buffer, p: [u32; 4]) -> FillOp {
+        let l = self.kernels.fill_layouts();
+        let params = self.ctx.uniform(kernel, &p);
+        let bg = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(kernel),
+            layout: &l.bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: bind[0].as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: bind[1].as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: bind[2].as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: bind[3].as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: bind[4].as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: flags.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: params.as_entire_binding() },
+            ],
+        });
+        FillOp { pipe: self.kernels.pipe(kernel), bg, groups: dispatch_dims(self.max_groups, p[0] as usize), _params: params }
+    }
+
+    /// The sum lists, the fine level's sources and flags, and the kernels' bind groups for the
+    /// hierarchy `g` of structure `s`.
+    fn upload_fill(&self, s: &amg::Structure, g: &AmgGpu) -> Result<FillG, String> {
+        let ctx: &Arc<GpuContext> = &self.ctx;
+        let rs = self.prec.bytes() as u64;
+        let limit = ctx.max_binding_bytes();
+        let nl = s.levels.len();
+        // a level's values are bound whole by the sums
+        for (l, lv) in g.levels.iter().enumerate() {
+            let bytes = (s.levels[l].pat.nnz() + lv.n) as u64 * rs;
+            if bytes > limit {
+                return Err(format!(
+                    "level {l} of the AMG hierarchy has {} MiB of values, over the {} MiB a shader binds in one buffer on {}: use the host matrix path or a smaller mesh",
+                    bytes >> 20,
+                    limit >> 20,
+                    ctx.adapter_name
+                ));
+            }
+        }
+        let flags = ctx.storage("amg-flags", 16);
+        let dummy_r = &self.dummy_ro;
+        let dummy_w = ctx.storage("amg-fill-scratch", 16);
+        let mut keep = vec![dummy_w.clone()];
+        let mut ops = Vec::new();
+
+        let (src0, iso0, strong0, theta) = s.fine_flags();
+        let (n0, nnz0) = (s.levels[0].pat.n, s.levels[0].pat.nnz());
+        let src_b = ctx.storage_from("amg-src0", bytemuck::cast_slice(src0));
+        let l0 = &g.levels[0];
+        ops.push(self.fill_op("f_val0", [&src_b, dummy_r, &self.upper, &self.lower, &l0.val], &flags, [nnz0 as u32, 0, 0, 0]));
+        ops.push(self.fill_op("f_copy", [dummy_r, dummy_r, &self.diag, dummy_r, &l0.val], &flags, [n0 as u32, nnz0 as u32, 0, 0]));
+        let ei = |w: &Work, ops: &mut Vec<FillOp>, l: usize| {
+            let (lv, pat) = (&g.levels[l], &s.levels[l].pat);
+            ops.push(w.fill_op("f_ei", [&lv.start, dummy_r, &lv.val, dummy_r, &lv.ei], &flags, [pat.n as u32, pat.nnz() as u32, 0, 0]));
+        };
+        ei(self, &mut ops, 0);
+        for l in 0..nl {
+            let Some(tr) = &s.levels[l].tr else { continue };
+            let (cp, cl) = (&s.levels[l + 1].pat, &g.levels[l + 1]);
+            let gst = ctx.storage_from("amg-gstart", bytemuck::cast_slice(&u32s(&tr.gstart)));
+            let gix = ctx.storage_from("amg-gidx", bytemuck::cast_slice(&tr.gidx));
+            let mst = ctx.storage_from("amg-mstart", bytemuck::cast_slice(&u32s(&tr.mstart)));
+            let mem = ctx.storage_from("amg-members", bytemuck::cast_slice(&tr.members));
+            let esum = ctx.storage("amg-esum", (cp.n.max(1) * self.prec.bytes()) as u64);
+            // the coarse entries are Galerkin sums; the row sums are the sums of the fine rows'
+            // (no cancellation), and the diagonal follows from them: D = E - the row's entries
+            ops.push(self.fill_op("f_galerkin", [&gst, &gix, &g.levels[l].val, dummy_r, &cl.val], &flags, [cp.nnz() as u32, 0, 0, 0]));
+            ops.push(self.fill_op("f_esum", [&mst, &mem, &g.levels[l].ei, dummy_r, &esum], &flags, [cp.n as u32, 0, 0, 0]));
+            ops.push(self.fill_op("f_cdiag", [&cl.start, dummy_r, &esum, dummy_r, &cl.val], &flags, [cp.n as u32, cp.nnz() as u32, 0, 0]));
+            ops.push(self.fill_op("f_cei", [&cl.start, dummy_r, &cl.val, &esum, &cl.ei], &flags, [cp.n as u32, cp.nnz() as u32, 0, 0]));
+            keep.extend([gst, gix, mst, mem, esum]);
+        }
+
+        // the flags the aggregation was made for, as bits: the strong entries, then the rows
+        // without entries
+        let words_e = nnz0.div_ceil(32);
+        let words_r = n0.div_ceil(32);
+        let mut bits = vec![0u32; (words_e + words_r).max(1)];
+        for (k, &f) in strong0.iter().enumerate() {
+            if f != 0 {
+                bits[k >> 5] |= 1 << (k & 31);
+            }
+        }
+        for (i, &f) in iso0.iter().enumerate() {
+            if f != 0 {
+                bits[words_e + (i >> 5)] |= 1 << (i & 31);
+            }
+        }
+        let bits_b = ctx.storage_from("amg-flag-bits", bytemuck::cast_slice(&bits));
+        let theta_b = ctx.storage_from("amg-theta", &pack(self.prec, &[theta]));
+        let flags_op = self.fill_op("f_flags", [&l0.start, &bits_b, &l0.val, &theta_b, &dummy_w], &flags, [n0 as u32, 0, words_e as u32, 0]);
+        keep.push(src_b);
+        keep.push(bits_b);
+        keep.push(theta_b);
+
+        let last = &s.levels[nl - 1].pat;
+        let coarse_slots = if s.direct { last.nnz() + last.n } else { 0 };
+        let stage = ctx.staging("amg-fill-stage", 16 + coarse_slots as u64 * rs);
+        keep.push(flags.clone());
+        Ok(FillG { ops, flags_op, flags, stage, coarse_slots, nnz0, _keep: keep })
+    }
+
+    fn encode_fill(pass: &mut wgpu::ComputePass<'_>, ops: &[&FillOp]) {
+        for op in ops {
+            pass.set_pipeline(&op.pipe);
+            pass.set_bind_group(0, &op.bg, &[]);
+            pass.dispatch_workgroups(op.groups.0, op.groups.1, 1);
+        }
+    }
+
+    /// The solve proper: make the values, run the set-up, read the convergence scalars and the
+    /// flags, rebuild the structure if the flags say so, put the coarsest inverse on the device and
+    /// run the iterations.
+    fn solve_amg_loop(&mut self, dev: &mut DevAmg, fresh: &mut bool, c: &Controls, st: &AmgSettings, topo: &HostTopology, times: &mut super::work::AmgTimes) -> Result<SolveInfo, String> {
+        let n = self.n;
+        let rs = self.prec.bytes();
+        let mut s = [0.0; super::kernels::N_SCALARS];
+        s[slot::ONE as usize] = 1.0;
+        s[slot::NCELL as usize] = n as f64;
+        let mean_ops = {
+            let mut ops = self.reduce_ops("k_sum", Some(&self.x), None, None, slot::S0, false).to_vec();
+            ops.push(self.op("s_mean", None, None, None, Params::default(), (1, 1), None));
+            ops
+        };
+        for attempt in 0..2 {
+            let direct = dev.s.direct;
+            let set = *st;
+            // optimistic: the coarsest matrix factorises (it does unless it is singular)
+            let key: ProgKey = (set.cycle, set.pre_sweeps, set.post_sweeps, direct);
+            let prog = match dev.g.prog.take() {
+                Some((k, p)) if k == key => p,
+                _ => self.build_pcg_amg(&dev.g, &set, direct),
+            };
+            self.write_scalars(&s);
+            self.ctx.queue.write_buffer(&dev.fill.flags, 0, &[0u8; 16]);
+            let t = Instant::now();
+            let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("amg-fill-and-setup") });
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+                self.encode(&mut pass, &mean_ops);
+                let mut fills: Vec<&FillOp> = dev.fill.ops.iter().collect();
+                if !*fresh {
+                    fills.insert(2, &dev.fill.flags_op);
+                }
+                Self::encode_fill(&mut pass, &fills);
+                self.encode(&mut pass, &prog.setup);
+            }
+            self.copy_scalars(&mut enc);
+            let coarse_bytes = (dev.fill.coarse_slots * rs) as u64;
+            enc.copy_buffer_to_buffer(&dev.fill.flags, 0, &dev.fill.stage, 0, 16);
+            if coarse_bytes > 0 {
+                let last = dev.g.levels.last().unwrap();
+                enc.copy_buffer_to_buffer(&last.val, 0, &dev.fill.stage, 16, super::context::round4(coarse_bytes));
+            }
+            self.ctx.queue.submit(Some(enc.finish()));
+            let sc = self.take_scalars()?;
+            let raw = read_staging(&self.ctx, &dev.fill.stage, 16 + coarse_bytes as usize)?;
+            times.fill = t.elapsed().as_secs_f64();
+            let word = |i: usize| u32::from_le_bytes(raw[4 * i..4 * i + 4].try_into().unwrap());
+            if word(0) != 0 {
+                amg::note(|t| t.fallbacks += 1);
+                return Err("AMG does not suit this matrix (a coarse level without a positive diagonal)".into());
+            }
+            if !*fresh {
+                let (flips, iso) = (word(1) as f64, word(2));
+                // the CPU's rule: the structure is made again when a row's "no off-diagonal entries" changed
+                // or more than FLIP_LIMIT of the fine entries changed from strong to weak or back
+                if iso != 0 || flips > FLIP_LIMIT * dev.fill.nnz0.max(1) as f64 {
+                    if attempt == 1 {
+                        return Err("the AMG structure was rebuilt twice in one solve".into());
+                    }
+                    let t = Instant::now();
+                    *dev = self.build_dev_amg(st, topo)?;
+                    times.setup += t.elapsed().as_secs_f64();
+                    *fresh = true;
+                    continue;
+                }
+                amg::note(|t| t.refills += 1);
+            }
+            amg::note(|t| t.solves += 1);
+            // the normalised initial residual, as `iterate_prog` reads it
+            let norm = sc[slot::NRAW as usize] + 1e-300;
+            let r0 = sc[slot::RAW as usize] / norm;
+            let converged = r0 < c.tolerance || (c.rel_tol > 0.0 && r0 < c.rel_tol * r0);
+            let mut prog = prog;
+            let mut dense = false;
+            if direct && !converged && c.max_iter > 0 {
+                let t = Instant::now();
+                let nl = dev.g.levels.last().map_or(0, |l| l.n);
+                let slots: Vec<f64> = match self.prec {
+                    super::Precision::F64 => raw[16..16 + coarse_bytes as usize].chunks_exact(8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).collect(),
+                    super::Precision::F32 => raw[16..16 + coarse_bytes as usize].chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64).collect(),
+                };
+                if let Some(chol) = amg::factor_coarsest(&dev.s.levels.last().unwrap().pat, slots) {
+                    let inv = dense_inverse(nl, &chol);
+                    let buf = &dev.g.dense.as_ref().ok_or("no dense buffer")?.0;
+                    match self.prec {
+                        super::Precision::F64 => self.ctx.queue.write_buffer(buf, 0, bytemuck::cast_slice(&inv)),
+                        super::Precision::F32 => {
+                            let v: Vec<f32> = inv.par_iter().map(|&x| <f32 as Real>::from_f64(x)).collect();
+                            self.ctx.queue.write_buffer(buf, 0, bytemuck::cast_slice(&v));
+                        }
+                    }
+                    dense = true;
+                }
+                times.inverse = t.elapsed().as_secs_f64();
+            }
+            if dense != direct {
+                // the coarsest matrix is singular: its solve is the symmetric sweeps
+                prog = self.build_pcg_amg(&dev.g, &set, dense);
+            }
+            let t = Instant::now();
+            let info = self.iterate_prog(&prog, c, sc);
+            times.solve = t.elapsed().as_secs_f64();
+            dev.g.prog = Some(((set.cycle, set.pre_sweeps, set.post_sweeps, dense), prog));
+            return info;
+        }
+        Err("the AMG structure was rebuilt twice in one solve".into())
+    }
+}

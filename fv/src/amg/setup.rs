@@ -18,7 +18,7 @@ const MAX_LEVELS: usize = 40;
 const DENSE_MAX: usize = 6000;
 /// The aggregation is made again when this fraction of the fine level's entries changed from
 /// strong to weak or back.
-const FLIP_LIMIT: f64 = 0.03;
+pub(crate) const FLIP_LIMIT: f64 = 0.03;
 
 /// The off-diagonal pattern of one level in compressed rows. Slot numbering of the values:
 /// entry `k` is slot `k`, the diagonal of row `i` is slot `nnz + i`.
@@ -78,10 +78,13 @@ pub(crate) struct Key {
 
 impl Key {
     fn of(m: &FvMesh, st: &AmgSettings) -> Key {
-        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        Key::of_topology(m.mesh.owner(), m.mesh.neighbour(), m.n_cells(), st)
+    }
+
+    fn of_topology(own: &[usize], nb: &[usize], n: usize, st: &AmgSettings) -> Key {
         let sample = (0..nb.len()).step_by(61).fold(0usize, |h, f| h.rotate_left(7) ^ own[f] ^ nb[f].rotate_left(29));
         Key {
-            mesh: [own.as_ptr() as usize, nb.as_ptr() as usize, m.n_cells(), nb.len(), sample],
+            mesh: [own.as_ptr() as usize, nb.as_ptr() as usize, n, nb.len(), sample],
             theta: st.theta.to_bits(),
             max_coarse: st.max_coarse,
         }
@@ -139,7 +142,13 @@ impl Structure {
     }
 
     pub fn build(a: &LduMatrix, m: &FvMesh, st: &AmgSettings) -> Option<Structure> {
-        let (pat0, src0) = level0(m)?;
+        Self::build_topology(a, m.mesh.owner(), m.mesh.neighbour(), m.n_cells(), st)
+    }
+
+    /// [`Structure::build`] from the mesh's owner and neighbour lists and its cell count (the GPU
+    /// keeps these on the host to build the hierarchy of a matrix that lives on the device).
+    pub fn build_topology(a: &LduMatrix, own: &[usize], nb: &[usize], n: usize, st: &AmgSettings) -> Option<Structure> {
+        let (pat0, src0) = level0(own, nb, n)?;
         if pat0.n != a.diag.len() {
             return None;
         }
@@ -176,20 +185,27 @@ impl Structure {
         let direct = n_last <= st.max_coarse.clamp(1, DENSE_MAX);
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Some(Structure { key: Key::of(m, st), id, levels, src0, iso0, strong0, st: *st, direct })
+        Some(Structure { key: Key::of_topology(own, nb, n, st), id, levels, src0, iso0, strong0, st: *st, direct })
     }
 
     /// Level-0 values of `a` (for the numeric fill).
     pub fn values0(&self, a: &LduMatrix) -> Vals {
         vals0(a, &self.levels[0].pat, &self.src0)
     }
+
+    /// What the matrix on the device is checked against, and how its level 0 is filled (the GPU
+    /// keeps its hierarchy's values on the device, so it cannot call [`Structure::check`]): the
+    /// face (with the top bit set for `lower`) each level-0 entry takes its value from, the rows without
+    /// off-diagonal entries, the strong entries, and the strength threshold.
+    #[cfg(feature = "gpu")]
+    pub fn fine_flags(&self) -> (&[u32], &[u8], &[u8], f64) {
+        (&self.src0, &self.iso0, &self.strong0, self.st.theta)
+    }
 }
 
 /// The level-0 pattern from the mesh's faces: row `own` has the entry `nb` (value `upper`), row
 /// `nb` has the entry `own` (value `lower`). None when the mesh is too big for 32-bit indices.
-fn level0(m: &FvMesh) -> Option<(Pattern, Vec<u32>)> {
-    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
-    let n = m.n_cells();
+fn level0(own: &[usize], nb: &[usize], n: usize) -> Option<(Pattern, Vec<u32>)> {
     let ni = nb.len();
     if ni >= (1 << 31) || 2 * ni + 2 * n + 2 >= u32::MAX as usize {
         return None;

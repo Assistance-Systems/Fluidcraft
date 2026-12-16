@@ -87,6 +87,14 @@ fn store<T: Real>(start: &[usize], v: &Vals, out: &mut LevelN<T>) -> bool {
     ok
 }
 
+/// The Cholesky factor of the coarsest level from its values in the slot layout of [`Vals`] (the
+/// `nnz` off-diagonal entries, then the diagonal), which the GPU reads back from the device.
+#[cfg(feature = "gpu")]
+pub(crate) fn factor_coarsest(pat: &super::setup::Pattern, slots: Vec<f64>) -> Option<Vec<f64>> {
+    let v = Vals { nnz: pat.nnz(), v: slots };
+    dense_factor(&pat.start, &pat.col, &v)
+}
+
 /// The dense factor of the (small) coarsest matrix, or None when it is not positive definite.
 fn dense_factor(start: &[usize], col: &[u32], v: &Vals) -> Option<Vec<f64>> {
     let n = start.len() - 1;
