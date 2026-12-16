@@ -32,7 +32,7 @@
 //! waited for) and the host's cost per step (submissions, waits for read-backs, compute passes, dispatches, buffer
 //! writes). `--steps N` ends the run after N steps (for timing). `--mixed` and `--solver` are the CPU's.
 //!
-//! `--gpu-mixed` is `--gpu` with the mixed-precision pressure solve (`DeviceMethod::PcgAmgMixed`): the state, the matrices, the
+//! `--gpu-mixed` (`--gpu --gpu-mixed` is the same) is `--gpu` with the mixed-precision pressure solve (`DeviceMethod::PcgAmgMixed`): the state, the matrices, the
 //! residuals and the CG recurrences stay in 64-bit numbers (so does every other solve of the step), and only the multigrid
 //! cycle that preconditions the p_rgh solves runs in 32-bit numbers, on a 32-bit copy of the matrix and a 32-bit hierarchy
 //! (0.65 to 0.75 of the 64-bit hierarchy's memory on the box meshes of `gpu_solve_bench --mixed`, plus the copy of the matrix and a few vectors). The tolerances of the p_rgh solves are the same

@@ -201,8 +201,10 @@ format or the command layer. The Windows package carries the newest version's no
   `gpu_solve_bench`, `gpu_twophase_bench` and `gpu_simple_bench`, and `--gpu-mixed` of the `kcs` example (the `--gpu` run
   with the 32-bit cycle; `--mixed` there is still the CPU's); the default stays the 64-bit cycle. Checked against the CPU and
   the 64-bit cycle on a software Vulkan device (`gpu_mixed`, and the dam break, standing wave, channel, level-gravity and
-  cavity tests of `gpu_twophase` and `gpu_simple` in their 64-bit tolerances); whether it is faster than the 64-bit cycle on
-  a real GPU is not yet measured, and the KCS hull itself was not run with it.
+  cavity tests of `gpu_twophase` and `gpu_simple` in their 64-bit tolerances) and, end to end, by six steps of `kcs --fixed
+  --gpu` and `--gpu-mixed` on a synthetic box hull with the coarse grid (1.72 M cells; C_T of the sixth step differs by
+  2e-4, the pressure iterations per step are the same within one). Whether it is faster than the 64-bit cycle on a real
+  GPU is not yet measured, and the KCS hull itself was not run with it.
 - **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
   now gives the log law on the inlet and in the starting field, on the CPU and the GPU; before,
   the whole inlet took the speed at the reference height. A profile whose speed high up would
