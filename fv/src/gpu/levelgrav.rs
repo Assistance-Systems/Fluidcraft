@@ -432,6 +432,9 @@ impl GpuLevelGravity {
     /// runs here; the plan is made on the first call with a set of buffers and found again by the calls after it.
     /// `alpha` may be a [`GpuField`] (its cells), a [`GpuArray`] or a bare buffer, as the others.
     pub fn steps(&self, dev: &FvDevice, alpha: &impl AsBuf, rho: &impl AsBuf, r_auf: &impl AsBuf, phig: &impl AsBuf) -> Result<Plan, String> {
+        if dev.prec != self.prec || dev.n_cells() != self.n_cells || dev.n_faces() != self.n_faces {
+            return Err("level gravity: the device operators are not the ones (mesh and precision) it was made for".into());
+        }
         self.check("alpha", alpha, self.n_cells)?;
         self.check("the density", rho, self.n_cells)?;
         self.check("rAUf", r_auf, self.n_faces)?;

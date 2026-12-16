@@ -528,7 +528,14 @@ fn refusals_name_what_the_device_does_not_do() {
         let rho64 = dev64.cell_scalar("rho").unwrap();
         let e = lg.flux(&dev, &alpha, &rho64, &r_auf).expect_err("a 64-bit density in a 32-bit device is refused");
         assert!(e.contains("density"), "{e}");
+        // the operators of the other precision or of another mesh are not the ones it was made for
+        let e = lg.flux(&dev64, &alpha, &rho, &r_auf).expect_err("the other precision's operators are refused");
+        assert!(e.contains("not the ones"), "{e}");
     }
+    let other = mesh3([5, 5, 6], [1.0; 3], CellShape::Hex, 0.0);
+    let dev_other = dev_for(&ctx, &other, Precision::F32);
+    let e = lg.flux(&dev_other, &alpha, &rho, &r_auf).expect_err("the operators of another mesh are refused");
+    assert!(e.contains("not the ones"), "{e}");
     println!("refusals: ok");
 }
 
