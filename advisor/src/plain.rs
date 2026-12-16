@@ -44,6 +44,8 @@ pub fn missing_plain(rules: &[RuleInfo]) -> Vec<&'static str> {
 }
 
 const PLAIN: &[(&str, &str)] = &[
+    ("bp.reports.split_parts", "The part is one single surface, so the force report gives one total. To see where the drag comes from (wheels, mirrors, body), split the part into surfaces."),
+    ("bp.reports.per_surface", "The force report gives only the total for the whole body. Switch on the breakdown per surface to see which parts carry the load."),
     ("bp.physics.compressibility", "The air is going so fast that it gets squeezed together, and this solver treats air as if it can't be squeezed. Results will be off. Pick the solver made for fast gas flow."),
     ("bp.physics.shock_waves", "At this speed the air can form shock waves (sudden jumps in pressure). The chosen solver can't show them, so drag and flow pattern will be wrong."),
     ("bp.physics.density_based_at_low_mach", "This solver is made for very fast gas flow. In slow flow it needs far more iterations and may never settle. The default solver is the better pick here."),
