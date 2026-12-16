@@ -6,7 +6,8 @@
 //! face interpolation, convection, Laplacian, time term, sources) on fields that stay on the device,
 //! and a scalar transport step that runs entirely there (see "The operators" below). Work package 4
 //! runs the SIMPLEC flow iteration there ([`GpuSimple`], see "The flow solver" below) and gives
-//! matrices made on the device the AMG preconditioner. Nothing here is
+//! matrices made on the device the AMG preconditioner. Work package 5b puts k-ω SST there
+//! ([`GpuTurbulence`], see "Turbulence" below). Nothing here is
 //! used unless asked for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`]
 //! never picks the GPU.
 //!
@@ -86,20 +87,37 @@
 //!
 //! # The flow solver (work package 4)
 //!
-//! [`GpuSimple`] is [`crate::simple::Simple::iterate`] on the device for laminar, steady,
-//! incompressible flow: the momentum matrices and BiCGStab solves, HbyA, the Rhie-Chow face flux, the
+//! [`GpuSimple`] is [`crate::simple::Simple::iterate`] on the device for steady, incompressible flow,
+//! laminar or with k-ω SST (see "Turbulence" below): the momentum matrices and BiCGStab solves, HbyA, the Rhie-Chow face flux, the
 //! pressure equation (AMG-CG on the device-made matrix, with the non-orthogonal correctors), the flux
 //! and velocity correction and the residuals, with the velocity, pressure and fluxes staying on the
 //! device. The case is built on the host as always and handed over: [`GpuSimple::new`] returns an
 //! error naming what the device does not have ([`Simple::gpu_blockers`](crate::simple::Simple::gpu_blockers):
 //! moving walls that follow the mesh, total-pressure inlets, flow-split outlets and outlets with
-//! backflow prevention or a target flow, transient runs, turbulence models, scalars, buoyancy,
+//! backflow prevention or a target flow, transient runs, turbulence models other than k-ω SST, scalars, buoyancy,
 //! momentum sources, overset constraints, non-Newtonian viscosity, variable density, the mixture
 //! model, radiation, phase change, moving meshes, frozen equations, timed boundary values,
 //! periodic faces), and the caller runs the case on the CPU. The velocity is three scalar
 //! [`GpuField`]s, one per component with its own conditions (see the `simple` module). The tests
 //! (`gpu_simple`) compare iteration histories and fields with the CPU's, to 1e-8 (32-bit: 1e-3), and
 //! the steady states; the example `gpu_simple_bench` times both.
+//!
+//! # Turbulence (work package 5b)
+//!
+//! [`GpuTurbulence`] is `Turbulence::update` of the CPU for k-ω SST, on the device, run by
+//! [`GpuSimple::iterate`] after the flux and velocity correction: the velocity gradients and strain,
+//! the wall state (friction velocity, y⁺, the wall viscosity) of every wall face, the near-wall values
+//! of ω and k, the blending functions, the limited production, the k and ω equations assembled with the
+//! device convection and Laplacian operators and solved by BiCGStab, the eddy viscosity, and the viscosity
+//! `ν + ν_t` of the momentum faces (the wall treatment's on the wall faces) for the next iteration. The wall treatments of the CPU are
+//! all there ([`crate::turbulence::WallTreatment`]: low-y+, all-y+, wall functions), with the inlet
+//! values and wall values of k and ω of the case; the wall distance is the CPU's, uploaded once. Not
+//! on the device ([`crate::turbulence::Turbulence::gpu_blockers`]): the other models, SST's transition
+//! variants, DES and SAS, the curvature correction, QCR, rough walls. A 64-bit shader has no `exp`,
+//! `log` or `tanh`, so the shaders carry their own (a few units in the last place). The tests
+//! (`gpu_sst`) compare iteration histories and fields with the CPU's (64-bit: 1e-8, reached: 1e-10;
+//! 32-bit: 1e-3 for U and p, 3e-3 for k, ω and ν_t on a mesh of aspect ratio 10⁴) and the steady states;
+//! the example `gpu_simple_bench --case sst-plate` times both.
 //!
 //! The kernels name their buffers by *role* (the owner array, the face areas, the first input, ...):
 //! each role has one binding number and a kernel's layout holds only the roles it uses, so no

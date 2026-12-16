@@ -524,9 +524,10 @@ fn flow_conditions_the_device_does_not_have_are_refused_by_name() {
             s.start_transient(0.1, fluidcraft_fv::ops::TimeScheme::Euler);
             s
         }),
+        // k-ω SST is on the device (tests/gpu_sst.rs); the other models are not
         ("turbulence", {
             let mut s = channel_with(FlowBc::Outlet(0.0), FlowBc::Wall([0.0; 3]), None);
-            s.enable_sst(1e-3, 10.0);
+            s.enable_turbulence(fluidcraft_fv::turbulence::Model::SpalartAllmaras, fluidcraft_fv::turbulence::WallTreatment::AllYPlus, fluidcraft_fv::turbulence::Inflow { k: 1e-3, omega: 10.0 }, &[]).unwrap();
             s
         }),
     ];

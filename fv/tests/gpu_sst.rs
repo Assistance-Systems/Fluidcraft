@@ -96,7 +96,9 @@ fn transport_controls(p: Precision) -> Controls {
     }
 }
 
-fn cpu_iterate(s: &mut Simple, p: Precision) -> Residuals {
+/// One CPU iteration with the turbulence equations solved as tight as 64-bit numbers allow (the reference,
+/// whatever the device's precision) and the flow's solves with the AMG-CG of the device's settings.
+fn cpu_iterate(s: &mut Simple) -> Residuals {
     let old = solve::amg_settings();
     solve::set_amg_settings(amg());
     let r = turbulence::with_transport_controls(transport_controls(Precision::F64), || solve::with_sym_solver(SymSolver::Amg, || s.iterate()));
@@ -145,12 +147,15 @@ struct Tol {
     /// k, ω and ν_t: a boundary layer mesh of 10⁴ cell aspect ratio, ω of 10⁶ in the wall cells and 10² outside
     /// and the near-wall diffusion of ω ∝ 1/y² leave 32-bit numbers a few digits.
     turb: f64,
+    /// The same in the first iteration: ω starts from its uniform free-stream value, the wall cells take 10³ to
+    /// 10⁶ and the first solve is the worst scaled (32-bit: two digits).
+    turb_first: f64,
 }
 
 fn tol(p: Precision) -> Tol {
     match p {
-        Precision::F64 => Tol { res: 1e-8, floor: 1e-11, fields: 1e-8, turb: 1e-8 },
-        Precision::F32 => Tol { res: 2e-2, floor: 5e-5, fields: 1e-3, turb: 3e-3 },
+        Precision::F64 => Tol { res: 1e-8, floor: 1e-11, fields: 1e-8, turb: 1e-8, turb_first: 1e-8 },
+        Precision::F32 => Tol { res: 2e-2, floor: 5e-5, fields: 1e-3, turb: 3e-3, turb_first: 3e-2 },
     }
 }
 
@@ -169,7 +174,7 @@ fn compare_with(name: &str, ctx: &Arc<GpuContext>, make: &dyn Fn() -> Simple, p:
     let mut worst_res = 0.0f64;
     let (mut first, mut last) = (None, None);
     for it in 0..n {
-        let rc = cpu_iterate(&mut s, p);
+        let rc = cpu_iterate(&mut s);
         let rg = g.iterate();
         first.get_or_insert(rc);
         last = Some(rc);
@@ -193,8 +198,9 @@ fn compare_with(name: &str, ctx: &Arc<GpuContext>, make: &dyn Fn() -> Simple, p:
                 "{name} {p:?} iteration {it}: residual {k} (u, p, continuity, k, omega, v): CPU {c:e}, device {dv:e} (all: {rc:?} / {rg:?})"
             );
         }
+        let tt = if it == 0 { t.turb_first } else { t.turb };
         assert!(
-            d.u < t.fields && d.p < t.fields && d.flux < t.fields && d.k < t.turb && d.omega < t.turb && d.nut < t.turb,
+            d.u < t.fields && d.p < t.fields && d.flux < t.fields && d.k < tt && d.omega < tt && d.nut < tt,
             "{name} {p:?} iteration {it}: fields differ: u {:e}, p {:e}, flux {:e}, k {:e}, omega {:e}, nut {:e}",
             d.u,
             d.p,
@@ -318,5 +324,137 @@ fn the_flat_plate_iterates_like_the_cpu() {
     let Some(ctx) = device() else { return };
     for p in precisions(&ctx) {
         compare("flat plate 24x24, low y+", &ctx, &|| plate(24, 24, 1.0, WallTreatment::LowYPlus), p, 25);
+    }
+}
+
+#[test]
+fn the_wall_treatments_iterate_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        compare("flat plate, all y+ wall treatment, y+ 1", &ctx, &|| plate(24, 24, 1.0, WallTreatment::AllYPlus), p, 20);
+        compare("flat plate, all y+ wall treatment, y+ 30", &ctx, &|| plate(24, 20, 30.0, WallTreatment::AllYPlus), p, 20);
+        compare("flat plate, wall functions, y+ 30", &ctx, &|| plate(24, 20, 30.0, WallTreatment::WallFunctions), p, 20);
+        // the sublayer branch of the wall functions (y+ below 11.06)
+        compare("flat plate, wall functions, y+ 5", &ctx, &|| plate(24, 20, 5.0, WallTreatment::WallFunctions), p, 20);
+    }
+}
+
+#[test]
+fn a_three_dimensional_half_channel_iterates_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        compare("half channel 3D, all y+", &ctx, &|| half_channel_3d(16, 12, 3, WallTreatment::AllYPlus), p, 15);
+        compare("half channel 3D, low y+", &ctx, &|| half_channel_3d(16, 12, 3, WallTreatment::LowYPlus), p, 10);
+    }
+}
+
+#[test]
+fn the_backward_facing_step_iterates_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    // 32-bit numbers: the first iterations only. The start of the step's flow is a violent transient (the
+    // residuals fall by a decade or two over the first twenty iterations) that takes 32-bit round-off of 1e-7
+    // to 1e-2 in the velocity by the twelfth, as it would take any change of arithmetic.
+    for p in precisions(&ctx) {
+        compare("backward-facing step, all y+", &ctx, &|| backstep_small(WallTreatment::AllYPlus), p, if p == Precision::F64 { 15 } else { 5 });
+    }
+}
+
+/// Iterate both solvers (their own linear solvers, at the default tolerances) until the residuals of the
+/// CPU's fall below `tol` (at most `max_iter` iterations), the device for as many iterations; then compare
+/// the converged states: velocity profile, pressure, k, ω, ν_t, and the skin friction along the wall.
+fn steady(name: &str, ctx: &Arc<GpuContext>, make: &dyn Fn() -> Simple, p: Precision, max_iter: usize, tol: f64, want: f64) {
+    let mut s = make();
+    let mut g = gpu_for(ctx, &s, p);
+    let mut n = 0;
+    let mut rc = None;
+    for it in 0..max_iter {
+        let r = s.iterate();
+        rc = Some(r);
+        n = it + 1;
+        let worst = r.u.iter().chain([&r.p, &r.continuity]).chain(r.turbulence.iter()).cloned().fold(0.0, f64::max);
+        if worst < tol {
+            break;
+        }
+    }
+    let rc = rc.unwrap();
+    let mut rg = None;
+    for _ in 0..n {
+        rg = Some(g.iterate());
+    }
+    let rg = rg.unwrap();
+    let d = field_diff(&s, &g);
+    // skin friction: u_τ² along the wall faces
+    let t = s.turbulence.as_ref().unwrap();
+    let tg = g.turb.as_ref().unwrap();
+    let ug = tg.wall_u_tau.download().unwrap();
+    let cf_cpu: Vec<f64> = t.wall.u_tau.iter().map(|u| u * u).collect();
+    let cf_gpu: Vec<f64> = tg.wall_faces().iter().map(|&b| ug[b] * ug[b]).collect();
+    let dcf = maxdiff(&cf_gpu, &cf_cpu);
+    let cf_mean = cf_cpu.iter().sum::<f64>() / cf_cpu.len() as f64;
+    println!(
+        "{name} {p:?}: {n} iterations, CPU residuals u {:.1e} p {:.1e} k {:.1e} omega {:.1e}, device {:.1e} {:.1e} {:.1e} {:.1e}; difference of the steady states: u {:.1e} p {:.1e} k {:.1e} omega {:.1e} nut {:.1e} skin friction (u_tau^2, mean {cf_mean:.3e}) {dcf:.1e}",
+        rc.u[0], rc.p, rc.turbulence[0], rc.turbulence[1], rg.u[0], rg.p, rg.turbulence[0], rg.turbulence[1], d.u, d.p, d.k, d.omega, d.nut
+    );
+    assert!(d.u < want && d.p < want && d.k < want && d.omega < want && d.nut < want && dcf < want, "{name} {p:?}: the steady states differ: {:e} {:e} {:e} {:e} {:e} {:e}", d.u, d.p, d.k, d.omega, d.nut, dcf);
+}
+
+#[test]
+fn the_steady_states_agree() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        let want = if p == Precision::F64 { 1e-4 } else { 3e-3 };
+        steady("flat plate 24x24, low y+", &ctx, &|| plate(24, 24, 1.0, WallTreatment::LowYPlus), p, 700, 1e-10, want);
+    }
+    if let Some(p) = precisions(&ctx).into_iter().find(|p| *p == Precision::F64) {
+        steady("flat plate, wall functions, y+ 30", &ctx, &|| plate(24, 20, 30.0, WallTreatment::WallFunctions), p, 700, 1e-10, 1e-4);
+    }
+}
+
+#[test]
+fn the_models_and_options_the_device_does_not_have_are_refused_by_name() {
+    // what it has: k-ω SST with each of the wall treatments
+    for treatment in [WallTreatment::LowYPlus, WallTreatment::AllYPlus, WallTreatment::WallFunctions] {
+        let s = plate(12, 12, 1.0, treatment);
+        assert!(s.gpu_blockers().is_empty(), "{treatment:?}: {:?}", s.gpu_blockers());
+    }
+    // what it has not
+    let with_model = |model: Model| {
+        let mut s = plate(12, 12, 1.0, WallTreatment::AllYPlus);
+        s.enable_turbulence(model, WallTreatment::AllYPlus, tmr_freestream(), &[]).unwrap();
+        s
+    };
+    let mut cases: Vec<(&str, Simple)> = vec![
+        ("Spalart", with_model(Model::SpalartAllmaras)),
+        ("k-ε", with_model(Model::RealizableKEpsilon)),
+        ("k-ω", with_model(Model::KOmega)),
+        ("γ", with_model(Model::KOmegaSstGamma)),
+    ];
+    cases.push(("curvature", {
+        let mut s = plate(12, 12, 1.0, WallTreatment::AllYPlus);
+        let n = s.m.n_cells();
+        s.turbulence.as_mut().unwrap().curvature = turbulence::curvature::Curvature::new(Model::KOmegaSst, n, 1.0);
+        s
+    }));
+    cases.push(("QCR", {
+        let mut s = plate(12, 12, 1.0, WallTreatment::AllYPlus);
+        s.turbulence.as_mut().unwrap().qcr = Some(turbulence::qcr::Qcr::new(Default::default()));
+        s
+    }));
+    cases.push(("rough", {
+        let mut s = plate(12, 12, 1.0, WallTreatment::AllYPlus);
+        let plate_patch = s.m.mesh.patches().iter().position(|p| p.name == "plate").unwrap();
+        let t = s.turbulence.as_mut().unwrap();
+        t.wall.set_roughness(&s.m, &t.y, &[(plate_patch, fluidcraft_case::roughness::WallRoughness::sand_grain(1e-4))]);
+        s
+    }));
+    let ctx = device();
+    for (what, s) in cases {
+        let b = s.gpu_blockers();
+        assert!(!b.is_empty() && b.iter().any(|m| m.to_lowercase().contains(&what.to_lowercase())), "{what}: {b:?}");
+        if let Some(ctx) = &ctx {
+            let e = GpuSimple::new(ctx, &s, Precision::F32).err().unwrap_or_else(|| panic!("{what}: the device took the case"));
+            println!("{what}: {e}");
+            assert!(e.to_lowercase().contains(&what.to_lowercase()) && e.contains("CPU"), "{what}: {e}");
+        }
     }
 }

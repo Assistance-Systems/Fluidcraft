@@ -1,7 +1,7 @@
 //! The SIMPLEC iteration on the device: [`GpuSimple`].
 //!
-//! The laminar, steady, incompressible flow solver of [`crate::simple::Simple`] with its fields on
-//! the GPU. One [`GpuSimple::iterate`] is `Simple::iterate`, step for step, with the host seeing
+//! The steady, incompressible flow solver of [`crate::simple::Simple`], laminar or with the k-ω SST
+//! model, with its fields on the GPU. One [`GpuSimple::iterate`] is `Simple::iterate`, step for step, with the host seeing
 //! nothing but the convergence scalars of the linear solvers and the residuals:
 //!
 //! 1. the momentum predictor: for each velocity component the boundary values and gradients, the
@@ -18,7 +18,11 @@
 //!    made by kernels every solve), the level pinned in the first cell when no patch fixes it;
 //! 4. the corrected face flux, the relaxed pressure, its gradient and boundary values, the new
 //!    velocity `HbyA - r_at ∇p`, and the continuity residual (sums over the cells and faces made by
-//!    a two-pass reduction on the device).
+//!    a two-pass reduction on the device);
+//! 5. with a turbulence model ([`GpuTurbulence`]): the velocity gradients, the wall state, the
+//!    blending functions, the k and ω equations assembled with the device operators and solved by
+//!    BiCGStab, and the eddy viscosity, with the new flux and velocity; the viscosity of the next
+//!    iteration's momentum faces is `ν + ν_t` (the wall treatment's on the wall faces).
 //!
 //! The arithmetic is the CPU's, operation for operation (the operators are those of
 //! [`FvDevice`]; the kernels of `simple.wgsl` are the loops of `Simple::iterate`): with 64-bit
@@ -35,8 +39,9 @@
 //! patches (2D), and zero-gradient boundaries ([`FlowBc::Overset`] without a constraint). The
 //! unsupported rest ([`Simple::gpu_blockers`]) makes `new` return an `Err` that names it, and the
 //! caller runs the case on the CPU: moving walls ([`FlowBc::MovingWall`]), total-pressure inlets,
-//! flow-split outlets, backflow prevention and target flows at outlets, transient runs, turbulence,
-//! scalars, buoyancy, momentum sources, overset constraints, non-Newtonian or temperature-dependent
+//! flow-split outlets, backflow prevention and target flows at outlets, transient runs, turbulence
+//! other than k-ω SST (with the wall treatments [`WallTreatment`]: low-y+, all-y+ and wall functions; not its
+//! transition variants, DES and SAS, the curvature correction, QCR and rough walls), scalars, buoyancy, momentum sources, overset constraints, non-Newtonian or temperature-dependent
 //! viscosity, variable density, the mixture model, radiation, phase change, moving meshes, frozen
 //! equations, boundary values that follow time, and meshes with coupled faces (periodic).
 //!
@@ -58,6 +63,8 @@ use super::Precision;
 use crate::amg::AmgSettings;
 use crate::simple::{LinearControls, Residuals, Settings, Simple};
 use crate::solve::SolveInfo;
+#[allow(unused_imports)]
+use crate::turbulence::WallTreatment;
 use std::sync::Arc;
 use std::time::Instant;
 

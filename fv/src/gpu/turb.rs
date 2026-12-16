@@ -34,8 +34,10 @@
 //! 64-bit shader has none (Vulkan's `exp`, `log` and `tanh` are 32-bit), so [`prelude`] writes `exp` by range
 //! reduction and a Taylor series, `log` by Halley's iteration from the 32-bit logarithm, and `tanh` from
 //! `exp`, all accurate to a few units of the last place. The tests compare the iteration histories and the
-//! fields with the CPU's to 1e-8 in 64-bit numbers (1e-3 in 32-bit) when both solve their linear systems
-//! to a tight tolerance.
+//! fields with the CPU's to 1e-8 in 64-bit numbers (reached: 1e-10) when both solve their linear systems
+//! to a tight tolerance; in 32-bit numbers U and p agree to 1e-3 and k, ω and ν_t to 3e-3 on a boundary
+//! layer mesh (the matrices of ω hold 10² to 10⁶, which leaves 32-bit numbers three or four digits in the
+//! cells next to the wall cells, and the first iteration's solve two).
 //!
 //! # Not on the device
 //!

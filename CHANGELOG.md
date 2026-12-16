@@ -42,7 +42,7 @@ format or the command layer. The Windows package carries the newest version's no
   moving-mesh time term. Checked on a software Vulkan device; speed is not yet measured on a real GPU.
   Example: `gpu_transport_bench`.
 - **SIMPLEC flow iteration on the GPU (experimental).** `GpuSimple` (feature `gpu` of
-  `fluidcraft-fv`) takes a laminar, steady, incompressible `Simple` case and iterates it on the
+  `fluidcraft-fv`) takes a steady, incompressible `Simple` case and iterates it on the
   device: the momentum matrices (convection with any scheme and the limited gradient, diffusion
   with the non-orthogonal correction, under-relaxation, the pressure gradient), BiCGStab for
   each component, HbyA and the SIMPLEC coefficient, the face flux with the gradient-corrected
@@ -52,7 +52,7 @@ format or the command layer. The Windows package carries the newest version's no
   residuals. Inlet profiles, no-slip and moving walls, pressure outlets, symmetry planes, empty
   patches and zero-gradient boundaries are on the device; a case with anything else (moving
   walls that follow the mesh, total-pressure inlets, flow splits, backflow prevention, a
-  transient run, turbulence, scalars, buoyancy, sources, overset constraints, non-Newtonian
+  transient run, a turbulence model other than k-ω SST, scalars, buoyancy, sources, overset constraints, non-Newtonian
   viscosity, variable density, periodic faces, ...) is refused with an error that names it
   (`Simple::gpu_blockers`), and runs on the CPU. The pressure equation is solved by the
   aggregation multigrid on matrices that are *made on the device*: the structure (aggregation,
@@ -64,6 +64,25 @@ format or the command layer. The Windows package carries the newest version's no
   prisms and distorted cells, a duct with symmetry planes and a backward-facing step, and both
   reach the same steady state. Checked on a software Vulkan device; speed is not yet measured
   on a real GPU. Example: `gpu_simple_bench`.
+- **k-ω SST on the GPU (experimental).** `GpuSimple` now takes a `Simple` case with the k-ω SST
+  model (`enable_sst`, `enable_turbulence`) and runs the turbulence on the device too:
+  `GpuTurbulence` has the velocity gradients and strain, the wall state of every wall face (friction
+  velocity from the sublayer or Spalding's law, y+, the wall viscosity), the near-wall values of ω
+  and k, the blending functions and cross diffusion, the limited production, the k and ω equations
+  (device convection and Laplacian operators, the CPU's source linearisation, under-relaxation, the
+  cells next to walls frozen at their ω) solved by BiCGStab, the eddy viscosity, and the `ν + ν_t`
+  of the next iteration's momentum faces. The three wall treatments (low-y+, all-y+, wall
+  functions) are on the device, with the inlet and wall values of k and ω of the case; the wall
+  distance is the CPU's, uploaded once. A 64-bit shader has no `exp`, `log` or `tanh`, so the
+  kernels carry their own. The residuals of `iterate` include k and ω. Other models (Spalart–Allmaras,
+  the k-ε family, Wilcox k-ω, LES, EARSM, Reynolds stress), SST's transition, DES and SAS variants,
+  the curvature correction, QCR and rough walls are refused by name (`Simple::gpu_blockers`).
+  Turbulent flat plates (low-y+, all-y+, wall functions), a half channel in 3D and the
+  backward-facing step iterate like the CPU to 1e-10 in 64-bit numbers (a few 1e-3 in 32-bit on
+  boundary layer meshes) and reach the same steady state; the CPU's turbulence solves can be taken
+  to a tight tolerance for such comparisons (`turbulence::with_transport_controls`). Checked on a
+  software Vulkan device; speed is not yet measured on a real GPU. Example:
+  `gpu_simple_bench --case sst-plate`.
 - **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
   now gives the log law on the inlet and in the starting field, on the CPU and the GPU; before,
   the whole inlet took the speed at the reference height. A profile whose speed high up would
