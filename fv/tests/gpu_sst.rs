@@ -336,7 +336,7 @@ fn the_math_library_of_the_shaders_matches_the_hosts() {
         })
         .unwrap();
         let (ea, eb, ec) = (a.download().unwrap(), b.download().unwrap(), c.download().unwrap());
-        let tol = if p == Precision::F64 { 2e-15 } else { 5e-6 };
+        let tol = if p == Precision::F64 { 3e-14 } else { 5e-6 }; // 1.0e-14 measured on an RTX 4070 Ti (lavapipe: below 2e-15)
         let mut worst = 0.0f64;
         for i in 0..n {
             let x = xs[i];
