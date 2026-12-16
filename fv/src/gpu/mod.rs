@@ -471,6 +471,75 @@
 //! `--gpu-profile-kernels` table: `gpu_amg_profile --mesh kcs` makes the pressure matrix of such a mesh
 //! (the profile is of the pressure solve alone). Nothing here was timed on a real GPU.
 //!
+//! # What a two-phase step spends outside the pressure solves (work package 8b)
+//!
+//! The step of [`GpuTwoPhase`] was counted before it was cut. [`kernel_stats`] gives the dispatches of every kernel name
+//! that the plans of a thread encoded since [`reset_kernel_stats`], with the bytes of the model of `FvDevice::traffic`
+//! (every array a dispatch binds once, a face array of a boundary-face or inner-face kernel at its share of the faces, the
+//! face arrays that a cell reads in a gather twice, a kernel over a list of cells at its share of the cells; no cache, so
+//! an upper bound of the traffic and silent about the arithmetic); [`GpuTwoPhase::plans`] lists the plans of a step with
+//! the runs of each; the bench `gpu_twophase_bench --kernels` prints the dispatches, copies and modelled MiB of every phase
+//! of a profiled step and a table of the kernels with the replay time of each (`--reps`, as `gpu_simple_bench` does) and
+//! the rate against the model, and `--case kcs` makes a mesh of the pattern of the towing-tank case (octree cells, prism
+//! layers on a hull patch, SST, level gravity). The solves' own programs are counted in `gpu::stats()` only: of the
+//! 5242 dispatches of a step on the pattern at n = 16 (38011 cells), 4934 were the pressure solves'.
+//!
+//! What the count found, and what was done about it:
+//! - The least-squares gradient (19 calls per step, the largest item at 287 MiB of 1370) made the 3 x 3 matrix of every cell
+//!   again in every call, with a division per face. The matrix is the mesh's (and the empty patches'), so the device keeps
+//!   the weighted difference of every face and the inverse of every cell's matrix ([`FvDevice::grad_least_squares`],
+//!   kernels `k_ls_wd`, `k_ls_inv`, `k_grad_lsi`): a gradient is three multiply-adds a face. They are made by two dispatches
+//!   when the first gradient asks, [`FvDevice::refresh_geometry`] (and [`GpuTwoPhase::refresh_geometry`]) makes them again in
+//!   place for a mesh whose geometry buffers changed, and a field with other empty patches than the mesh's, a binding too
+//!   small for the arrays, or [`FvDevice::lsq_kept`] off give the old kernel. Kept by default in 64-bit numbers only: in
+//!   32-bit numbers the stored inverse rounds differently from the solve of the matrix and took the pressure of the
+//!   boundary-layer test of `gpu_transient` from 2.8e-3 to 3.5e-3 from the CPU's (its tolerance 3e-3); with 64-bit numbers
+//!   the two agree to 1e-14 (`kept_least_squares_geometry`).
+//! - After the boundary values were brought up to date with the first gradient the turbulence model made the whole gradient
+//!   again for the velocity, k and ω; only the cells with a boundary face on a patch that is not empty can differ
+//!   ([`FvDevice::grad_least_squares_again`], `k_grad_lsl`: 5 calls, each over the list of the cells that have such a face).
+//! - The p_rgh matrix's coefficients (zero, Laplacian, gather, 4 arrays cleared) were assembled for every one of the 6
+//!   pressure solves of a step with the same face values: they are made once per outer iteration and the source they leave is
+//!   the base of the others (`matrix_once`, `matrix`; the pin of a closed domain is split in two, `k_pin` modes 1 and 2;
+//!   `k_tp_psrc` reads the base). The numbers are the same ones.
+//! - The k and ω equations assembled two matrices of zero, upwind convection and Laplacian only for their boundary source:
+//!   [`FvDevice::plain_boundary_source`] (`k_plain_src`) makes that source in one dispatch, the same numbers.
+//! - The force reconstruction (`k_tp_recon_i`) reads the faces' areas and the inverse of the cells' matrices it kept, and the
+//!   forces after turbulence reuse the model's velocity gradients (the same inputs).
+//!
+//! The counts of the plans of a profiled step (kernel dispatches, then the modelled MiB), before and after, on a software
+//! device (nothing here was timed on a real card):
+//!
+//! | case | dispatches | copies | MiB model |
+//! |---|---|---|---|
+//! | pattern of the towing tank, n = 16, 38011 cells, SST, level gravity, 3 correctors, 1 non-orthogonal | 308 to 255 | 18 to 19 | 1369.5 to 1105.0 |
+//! | tank 64 x 64, SST, 1 non-orthogonal | 274 to 221 | 17 to 18 | 325.4 to 256.3 |
+//! | tank 24 x 24 x 24, no model, no non-orthogonal | 165 to 151 | 14 to 15 | 219.0 to 202.6 |
+//!
+//! In the pattern case, by phase (dispatches, MiB): momentum assembly 57 and 259 to 57 and 248, pressure assembly 84 and 439
+//! to 49 and 301, turbulence 81 and 376 to 63 and 250, the correction 49 and 117 to 49 and 128 (the kept inverse reads
+//! more and computes less), the phase fraction 33 and 167 and the outputs 4 and 12 unchanged. The answers are the
+//! same ones: the tests of the CPU comparisons are unchanged, and the bench's difference from the CPU of the pattern case
+//! (7.3e-9 at n = 8) and of the tank with SST (1.9e-8 at n = 40) are the same as before.
+//!
+//! Counted and not done:
+//! - The three momentum components share their off-diagonals and, where the conditions are the same, the diagonal: about
+//!   4 % of the bytes, for an assembly that would then differ by component; not done.
+//! - The kernels of the correctors that bind many arrays (`k_tp_hbya`, `k_tp_ucorr`, `k_tp_nocorr`) are held to the 13
+//!   storage buffers a stage may bind: `k_tp_nocorr` binds 13, so fusing `k_tp_gw` into it needs a 14th, and one kernel for
+//!   the three components of `k_tp_hbya` needs more than a stage has.
+//! - The kept inverse for the phase fraction's gradient (`k_a_grad`, 3 calls, 45 MiB) was tried and left out: it needs the
+//!   boundary values in a dispatch of its own, which makes 7 dispatches a sub-step where `gpu_alpha` counts 6, for the matrix
+//!   it saves.
+//! - Host round trips: 16.5 submissions and read-backs per step on the pattern at n = 4: one for the phase fraction, two
+//!   for each of the 6 pressure solves (the multigrid cycle reads the coarsest matrix back for its inverse, then the
+//!   convergence scalars) and one for the turbulence solves, the rest the first blocks of a solve that were too short. The
+//!   two reads of a solve belong to the solver's two-phase start (`amgdev.rs`) and were not changed; the phase fraction's
+//!   submission, the only one before the pressure solves, was not merged into theirs.
+//! - The kernel of the level gravity flux (`k_lg_level`, one dispatch) took 11 % of the replay time of the plan kernels on the
+//!   software device at n = 4: much arithmetic for few bytes, which a card with a slow 64-bit rate would show in the
+//!   "momentum assembly" phase whatever is done about the bytes. Not touched (its file belongs to work package 6c).
+//!
 //! # Precision
 //!
 //! [`Precision::F64`] needs a device with `SHADER_F64` and gives the CPU solver's answer to
@@ -534,7 +603,7 @@ pub use amgdev::HostTopology;
 pub use context::{reset_stats, shared_instance, stats, GpuContext, GpuStats, Precision};
 pub use field::{bc_code, DeviceMatrix, GpuArray, GpuField};
 pub use fvk::{FvKernels, Role, P};
-pub use fvops::{Ddt, FvDevice, Op as FvOp, Plan, SolveAround, SolveJob, Step};
+pub use fvops::{kernel_stats, reset_kernel_stats, Ddt, COPY_NAME, FvDevice, KernelStat, Op as FvOp, Plan, SolveAround, SolveJob, Step};
 pub use geom::{geom_key, GeomKey, GpuGeom};
 pub use kernels::{slot, Kernels, N_SCALARS};
 pub use krylov::DeviceMethod;
