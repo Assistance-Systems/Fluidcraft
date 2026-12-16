@@ -43,6 +43,7 @@ pub mod merge;
 pub mod octree;
 pub mod optimise;
 pub mod periodic;
+pub mod polyhedral;
 pub mod progress;
 pub mod quality;
 pub mod search;
