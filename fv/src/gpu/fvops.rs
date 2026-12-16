@@ -82,10 +82,6 @@ pub(super) fn encode_steps(ctx: &GpuContext, enc: &mut wgpu::CommandEncoder, ste
                 enc.copy_buffer_to_buffer(src, 0, dst, 0, *bytes);
                 i += 1;
             }
-            Step::Encode(f) => {
-                f(enc);
-                i += 1;
-            }
         }
     }
 }
@@ -123,9 +119,6 @@ pub enum Step {
     Clear(wgpu::Buffer),
     /// Copy the first `bytes` bytes of a buffer into another.
     Copy { src: wgpu::Buffer, dst: wgpu::Buffer, bytes: u64 },
-    /// Work another module encodes itself: the closure puts its passes into the plan's command
-    /// encoder, between the steps before and after it (the level gravity of `GpuTwoPhase`).
-    Encode(Arc<dyn Fn(&mut wgpu::CommandEncoder) + Send + Sync>),
 }
 
 /// A list of steps that runs in one submission, in order.
@@ -455,7 +448,6 @@ impl FvDevice {
                     Step::Dispatch(o) => o.kernel.to_string(),
                     Step::Clear(_) => "clear".to_string(),
                     Step::Copy { .. } => "copy".to_string(),
-                    Step::Encode(_) => "encode".to_string(),
                 };
                 let once = std::slice::from_ref(s);
                 let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv-warm") });

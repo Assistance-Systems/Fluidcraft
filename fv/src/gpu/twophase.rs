@@ -18,8 +18,8 @@
 //! 3. **the momentum matrices** with the conservative time term and the variable-step BDF2 correction (`k_tp_time`),
 //!    convection by the mass flux with the limited gradient, the viscous term with the mixture's μ and the
 //!    non-orthogonal correction; r_AU, its face value, the transient Rhie-Chow term from the old fluxes and the gravity
-//!    flux `phig` (plain: `−(g·x_f) Δρ |S|²/(d·S) rAUf`; with level gravity from the module attached with
-//!    [`GpuTwoPhase::set_level_gravity`]);
+//!    flux `phig` (plain: `−(g·x_f) Δρ |S|²/(d·S) rAUf`; with level gravity from the module of
+//!    [`GpuTwoPhaseOptions::level_gravity`]);
 //! 4. **the momentum predictor** when [`Settings::momentum_predictor`] is on (a matrix of its own per component, the cell
 //!    force of the balanced face forces, BiCGStab to [`Settings::predictor_rel_tol`]);
 //! 5. **the PISO correctors**: HbyA, its face flux plus `phig` and the Rhie-Chow term, the divergence, the p_rgh matrix
@@ -46,9 +46,10 @@
 //! [`GravityFlux`] is the face flux of the weight: [`GravityFlux::Plain`] (the mixture's density at the face, the
 //! default and the one with `Settings::level_gravity = false`) or [`GravityFlux::Level`], the level-potential form of
 //! [`Settings::level_gravity`] from a module that implements [`LevelGravityPlan`] (the device version of
-//! `TwoPhase::level_gravity_flux`, `GpuLevelGravity`): it encodes its kernels into the step's command encoder
-//! between the steps that make `rAUf` and the ones that use `phig` ([`Step::Encode`]). A case with level gravity on
-//! (the default) and no such module is refused by name.
+//! `TwoPhase::level_gravity_flux`, `GpuLevelGravity`): its steps go into the step's plan after the ones that make
+//! `rAUf` and before the ones that use `phig`, in the same submissions as the rest. The module is made for a case with
+//! level gravity on by [`GpuTwoPhaseOptions::level_gravity`]; a case with it on (the default) and no such module is
+//! refused by name.
 //!
 //! # What is not on the device
 //!
@@ -67,6 +68,7 @@ use super::krylov::DeviceMethod;
 use super::turb::GpuTurbulence;
 use crate::amg::AmgSettings;
 use crate::field::Bc;
+use crate::FvMesh;
 use crate::ops::TimeScheme;
 use crate::solve::{Controls, SolveInfo};
 use crate::vof::inter::{up_axis, GradientLimiter, PreviousLevel, Settings, StepReport, TwoPhase};
@@ -75,14 +77,15 @@ use std::sync::Arc;
 use std::time::Instant;
 
 /// The level gravity of a free surface on the device ([`Settings::level_gravity`]): the face flux
-/// `(Φ_N − Φ_P) |S|²/(d·S) rAUf` of the potentials of the local levels of the cut cells, written by a module of the
-/// device (`GpuLevelGravity`) into the step's command encoder.
+/// `(Φ_N − Φ_P) |S|²/(d·S) rAUf` of the potentials of the local levels of the cut cells, made by a module of the
+/// device (`GpuLevelGravity`) as steps of the step's plan. Implementing it for that module is its three lines
+/// `fn steps(&self, dev, alpha, rho, r_auf, phig) { GpuLevelGravity::steps(self, dev, alpha, rho, r_auf, phig) }`.
 pub trait LevelGravityPlan: Send + Sync {
-    /// Encode the steps that make `phig` (one number per face, zero on the boundary faces) from the phase fraction
-    /// `alpha` (the cells' values), the mixture density `rho` of the cells and the face coefficient `r_auf`
-    /// (rAU interpolated to the faces) into `enc`. Called every time the step's plan is encoded (the buffers do not
-    /// change); it must not submit.
-    fn plan(&self, enc: &mut wgpu::CommandEncoder, alpha: &GpuField, rho: &GpuArray, r_auf: &GpuArray, phig: &GpuArray);
+    /// The steps that make `phig` (one number per face, zero on the boundary faces) from the phase fraction `alpha`
+    /// (the cells' values), the mixture density `rho` of the cells and the face coefficient `r_auf` (rAU interpolated to
+    /// the faces). Called once, when the gravity flux is chosen ([`GpuTwoPhase::set_gravity_flux`]): the buffers do
+    /// not change afterwards. Nothing is run or submitted here.
+    fn steps(&self, dev: &FvDevice, alpha: &GpuField, rho: &GpuArray, r_auf: &GpuArray, phig: &GpuArray) -> Result<Plan, String>;
 }
 
 /// How the weight enters the face flux of the pressure equation.
@@ -94,8 +97,9 @@ pub enum GravityFlux {
     Level(Arc<dyn LevelGravityPlan>),
 }
 
-/// Makes the level gravity module of a device: `(device, gravity, ρ_water, ρ_air)`.
-pub type LevelGravityFactory = Box<dyn Fn(&FvDevice, [f64; 3], f64, f64) -> Result<Arc<dyn LevelGravityPlan>, String>>;
+/// Makes the level gravity module of a device: `(device, mesh, gravity, ρ_water, ρ_air)`, which is the argument list of
+/// `GpuLevelGravity::new`.
+pub type LevelGravityFactory = Box<dyn Fn(&FvDevice, &FvMesh, [f64; 3], f64, f64) -> Result<Arc<dyn LevelGravityPlan>, String>>;
 
 /// The linear solvers a step uses on the device and the level gravity module.
 pub struct GpuTwoPhaseOptions {
@@ -386,7 +390,7 @@ impl GpuTwoPhase {
                  GpuLevelGravity: give GpuTwoPhaseOptions::level_gravity, or run with Settings::level_gravity = false or on the CPU",
             )?;
             let ph = s.settings.phases;
-            GravityFlux::Level(make(&dev, s.settings.gravity, ph.rho_water, ph.rho_air)?)
+            GravityFlux::Level(make(&dev, &s.m, s.settings.gravity, ph.rho_water, ph.rho_air)?)
         } else {
             GravityFlux::Plain
         };
@@ -782,10 +786,7 @@ impl GpuTwoPhase {
         let mut plan = Plan::new();
         match (&g, self.level_wanted) {
             (GravityFlux::Plain, false) => plan.extend(&self.plain_phig),
-            (GravityFlux::Level(lg), true) => {
-                let (lg, alpha, rho, r_auf, phig) = (lg.clone(), view(&self.alpha.alpha), self.mixture.rho.clone(), self.r_auf.clone(), self.phig.clone());
-                plan.push(Step::Encode(Arc::new(move |enc| lg.plan(enc, &alpha, &rho, &r_auf, &phig))));
-            }
+            (GravityFlux::Level(lg), true) => plan.extend(&lg.steps(&self.dev, &view(&self.alpha.alpha), &self.mixture.rho, &self.r_auf, &self.phig)?),
             (GravityFlux::Plain, true) => return Err("the case has Settings::level_gravity on: it needs GravityFlux::Level".into()),
             (GravityFlux::Level(_), false) => return Err("the case has Settings::level_gravity off: it takes GravityFlux::Plain".into()),
         }
