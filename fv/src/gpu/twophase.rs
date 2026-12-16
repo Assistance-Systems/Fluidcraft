@@ -1318,7 +1318,7 @@ impl GpuTwoPhase {
         let around = SolveAround { before: merged.then_some(before), after: if merged { after } else { None }, read: &read };
         let job = |m| SolveJob { a: &self.ap, x: &self.p_rgh.cells, method: m, c };
         let (mut infos, reads) = match self.dev.solve_with(&[job(method)], &around) {
-            Err(e) if matches!(method, DeviceMethod::PcgAmg(_)) => {
+            Err(e) if method.is_amg() => {
                 self.pressure_fallback = Some(e);
                 self.dev.solve_with(&[job(DeviceMethod::Pcg)], &around)?
             }

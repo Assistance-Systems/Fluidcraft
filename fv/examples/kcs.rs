@@ -13,7 +13,7 @@
 //! cargo run --release -p fluidcraft-fv --example kcs -- --iges KCS_hull_SVA.igs \
 //!     [--grid coarse|medium|fine] [--out kcs-out] [--t-end 40] [--release 6] [--fixed] [--mesh-only]
 //!     [--checkpoint-every 15] [--keep 2] [--resume [latest|<file>]] [--mixed] [--solver auto|dic|amg]
-//!     [--p-tol 1e-12] [--p-reltol 0] [--steps N] [--gpu | --gpu-f32] [--gpu-profile 50]
+//!     [--p-tol 1e-12] [--p-reltol 0] [--steps N] [--gpu | --gpu-mixed | --gpu-f32] [--gpu-profile 50]
 //! ```
 //!
 //! `--gpu` (with `--fixed`, and the cargo feature `gpu`: `cargo run --release -p fluidcraft-fv --features gpu
@@ -31,6 +31,15 @@
 //! prints the time per phase (a step in every `--gpu-profile` steps, 50 by default, 0 = none, is run with each phase
 //! waited for) and the host's cost per step (submissions, waits for read-backs, compute passes, dispatches, buffer
 //! writes). `--steps N` ends the run after N steps (for timing). `--mixed` and `--solver` are the CPU's.
+//!
+//! `--gpu-mixed` (`--gpu --gpu-mixed` is the same) is `--gpu` with the mixed-precision pressure solve (`DeviceMethod::PcgAmgMixed`): the state, the matrices, the
+//! residuals and the CG recurrences stay in 64-bit numbers (so does every other solve of the step), and only the multigrid
+//! cycle that preconditions the p_rgh solves runs in 32-bit numbers, on a 32-bit copy of the matrix and a 32-bit hierarchy
+//! (0.65 to 0.75 of the 64-bit hierarchy's memory on the box meshes of `gpu_solve_bench --mixed`, plus the copy of the matrix and a few vectors). The tolerances of the p_rgh solves are the same
+//! as with `--gpu`, and so are the host's submissions and waits per step; the end of the run prints the memory of the
+//! pressure hierarchy. It needs 64-bit floats like `--gpu` (a card without them takes `--gpu-f32`, in which the cycle is
+//! 32-bit as the rest) and excludes `--gpu-f32`. Whether it is faster than `--gpu` on a given card is for a run on the
+//! card to say (the solve moves fewer bytes in its cycle, the CG's 64-bit vector work and the conversions stay).
 //!
 //! `--solver` picks the preconditioner of the pressure solves: `dic` (the diagonal incomplete
 //! Cholesky of old), `amg` (aggregation multigrid) or `auto` (the default: AMG from 200 000 cells
@@ -111,6 +120,8 @@ struct Args {
     gpu: bool,
     /// ... in 32-bit numbers.
     gpu_f32: bool,
+    /// ... in 64-bit numbers with the multigrid cycle of the pressure solves in 32-bit numbers (`--gpu-mixed`).
+    gpu_mixed: bool,
     /// Every n-th GPU step is run with each phase waited for and timed (0: none).
     gpu_profile: usize,
     /// End the run after this many steps (this run's, not counting those before a resume).
@@ -137,6 +148,7 @@ fn args() -> Args {
         p_reltol: 0.0,
         gpu: false,
         gpu_f32: false,
+        gpu_mixed: false,
         gpu_profile: 50,
         steps: None,
     };
@@ -179,6 +191,10 @@ fn args() -> Args {
             "--gpu-f32" => {
                 a.gpu = true;
                 a.gpu_f32 = true
+            }
+            "--gpu-mixed" => {
+                a.gpu = true;
+                a.gpu_mixed = true
             }
             "--gpu-profile" => {
                 a.gpu_profile = next(i).parse().expect("--gpu-profile N (every N-th step, 0 = none)");
@@ -234,7 +250,11 @@ fn args() -> Args {
         i += 1;
     }
     if a.gpu && !a.fixed {
-        eprintln!("--gpu and --gpu-f32 need --fixed: the device has no moving mesh and no coupling to the hull's motion");
+        eprintln!("--gpu, --gpu-mixed and --gpu-f32 need --fixed: the device has no moving mesh and no coupling to the hull's motion");
+        std::process::exit(1);
+    }
+    if a.gpu_f32 && a.gpu_mixed {
+        eprintln!("--gpu-mixed and --gpu-f32 exclude each other: the mixed-precision solve is a 64-bit run with a 32-bit multigrid cycle, --gpu-f32 has 32-bit numbers throughout");
         std::process::exit(1);
     }
     a
@@ -883,10 +903,10 @@ fn main() {
     let mut device: Option<device::Device> = None;
     if a.gpu {
         if a.mixed || !matches!(a.solver, fluidcraft_fv::solve::SymSolver::Auto) {
-            println!("note: --mixed and --solver are the CPU's linear solvers; the device has its own (multigrid-preconditioned CG)");
+            println!("note: --mixed and --solver are the CPU's linear solvers; the device has its own (multigrid-preconditioned CG; --gpu-mixed for the 32-bit cycle in the 64-bit CG)");
         }
         let t_open = Instant::now();
-        match device::Device::open(&run.solver, a.gpu_f32, &hull_patches) {
+        match device::Device::open(&run.solver, a.gpu_f32, a.gpu_mixed, &hull_patches) {
             Ok((d, what)) => {
                 println!("GPU: {what}; case on the device in {:.1} s", t_open.elapsed().as_secs_f64());
                 device = Some(d);
@@ -1250,6 +1270,7 @@ fn main() {
     if let Some(d) = device.as_ref() {
         sync_host(Some(d), &mut run, &mut host_fresh);
         device_summary(step - step0, (dev_first, plain_time, plain_steps), (prof_time, prof_steps, &prof_phases), a.gpu_profile);
+        println!("  {}", d.pressure_memory());
     }
     println!("done in {:.0} s", t0.elapsed().as_secs_f64());
 }
@@ -1363,18 +1384,20 @@ struct DeviceStep {
 #[cfg(feature = "gpu")]
 mod device {
     use super::{DeviceStep, PHASES};
-    use fluidcraft_fv::gpu::{self, GpuTwoPhase, Precision};
+    use fluidcraft_fv::gpu::{self, DeviceMethod, GpuTwoPhase, GpuTwoPhaseOptions, Precision};
     use fluidcraft_fv::vof::TwoPhase;
     use fluidcraft_mesh::V3;
 
     pub struct Device {
         g: GpuTwoPhase,
+        mixed: bool,
     }
 
     impl Device {
         /// Make the device case from the host's, with `force` the wall patches whose force every step reports; `Err` says
         /// why the run cannot use the device (the blockers by name, no adapter, no 64-bit floats, a mesh that does not fit).
-        pub fn open(s: &TwoPhase, f32: bool, force: &[String]) -> Result<(Device, String), String> {
+        /// `mixed`: 64-bit numbers with the multigrid cycle of the pressure solves in 32-bit numbers.
+        pub fn open(s: &TwoPhase, f32: bool, mixed: bool, force: &[String]) -> Result<(Device, String), String> {
             let blockers = s.gpu_blockers();
             if !blockers.is_empty() {
                 return Err(format!("the device does not have: {}", blockers.join("; ")));
@@ -1384,7 +1407,8 @@ mod device {
             if !ctx.supports(prec) {
                 return Err(format!("{} has no 64-bit floats in shaders (SHADER_F64): try --gpu-f32", ctx.adapter_name));
             }
-            let mut g = GpuTwoPhase::new(&ctx, s, prec)?;
+            let options = GpuTwoPhaseOptions { pressure: DeviceMethod::amg(mixed && !f32), ..GpuTwoPhaseOptions::default() };
+            let mut g = GpuTwoPhase::with_options(&ctx, s, prec, options)?;
             let mut note = String::new();
             // 32-bit residuals do not get below a few 1e-7: a tolerance beyond them is run out to the iteration limit
             if f32 && g.settings.pressure_tolerance < 2e-6 {
@@ -1398,8 +1422,24 @@ mod device {
                 );
             }
             g.set_force_patches(force)?;
-            let what = format!("{}, {}-bit numbers{note}", ctx.adapter_name, if f32 { 32 } else { 64 });
-            Ok((Device { g }, what))
+            let cycle = if mixed && !f32 { ", the multigrid cycle of the pressure solves in 32-bit numbers" } else { "" };
+            let what = format!("{}, {}-bit numbers{cycle}{note}", ctx.adapter_name, if f32 { 32 } else { 64 });
+            Ok((Device { g, mixed: mixed && !f32 }, what))
+        }
+        /// The memory of the pressure solver's hierarchy and the model of the bytes its cycle moves, for the end of the run.
+        pub fn pressure_memory(&self) -> String {
+            let mib = |b: u64| b as f64 / 1048576.0;
+            match self.g.dev.work.as_ref() {
+                Some(w) if self.mixed => format!(
+                    "pressure hierarchy: {:.2} MiB in 32-bit numbers (+ {:.2} MiB of 32-bit matrix and vectors), a cycle moves {:.2} MiB (model), {} dispatches per CG iteration",
+                    mib(w.mixed_hierarchy_bytes()),
+                    mib(w.mixed_workspace_bytes()),
+                    mib(w.mixed_cycle_bytes()),
+                    w.mixed_dispatches()
+                ),
+                Some(w) => format!("pressure hierarchy: {:.2} MiB, a cycle moves {:.2} MiB (model), {} dispatches per CG iteration", mib(w.damg_hierarchy_bytes()), mib(w.damg_cycle_bytes()), w.damg_dispatches()),
+                None => "pressure hierarchy: none (no multigrid solve was run)".into(),
+            }
         }
         pub fn time(&self) -> f64 {
             self.g.time()
@@ -1472,8 +1512,11 @@ mod device {
     pub enum Device {}
 
     impl Device {
-        pub fn open(_s: &TwoPhase, _f32: bool, _force: &[String]) -> Result<(Device, String), String> {
+        pub fn open(_s: &TwoPhase, _f32: bool, _mixed: bool, _force: &[String]) -> Result<(Device, String), String> {
             Err("this build has no GPU support: build with --features gpu".into())
+        }
+        pub fn pressure_memory(&self) -> String {
+            match *self {}
         }
         pub fn time(&self) -> f64 {
             match *self {}

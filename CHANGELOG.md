@@ -206,6 +206,24 @@ format or the command layer. The Windows package carries the newest version's no
   hull of 146 000 cells on the software device (6 steps, `--gpu` and `--gpu-f32`, a restart and a `--resume`): C_T
   and C_F agree with the CPU run's to 6e-5 in 64-bit numbers. The speed on a real GPU is not yet measured, and the
   KCS hull file itself was not run on the device.
+- **Mixed-precision pressure solve on the GPU (experimental).** `DeviceMethod::PcgAmgMixed` (feature `gpu` of
+  `fluidcraft-fv`) solves a pressure matrix on the device by CG in 64-bit numbers (matrix, solution, residual,
+  recurrences and stopping rule as before) preconditioned by the multigrid cycle in 32-bit numbers, on a 32-bit copy of the
+  matrix and a 32-bit hierarchy that reuse the device, the mesh buffers and the structure logic of `PcgAmg`; the
+  residual is scaled by its norm on the way into the cycle, so the units of the equation do not matter, and the CG is the
+  flexible one. The solves reach the 64-bit tolerances (1e-12 and tighter) and agree with the 64-bit cycle's to 1e-10, in
+  the same number of iterations within a few (at most 1.14 times, on 800:1 free-surface matrices), with the same
+  submissions and read-backs per solve, step and iteration. The hierarchy takes 0.54 to 0.76 of the memory of the
+  64-bit one (0.65 to 0.95 with the 32-bit copy of the matrix) and the model of the bytes a cycle moves is 0.6 of the
+  64-bit cycle's; three dispatches per iteration are added for the conversions and the flexible recurrence. It is chosen
+  with `GpuTwoPhaseOptions::pressure` and `GpuSimpleOptions::pressure` (`DeviceMethod::amg(true)`), `--mixed` of
+  `gpu_solve_bench`, `gpu_twophase_bench` and `gpu_simple_bench`, and `--gpu-mixed` of the `kcs` example (the `--gpu` run
+  with the 32-bit cycle; `--mixed` there is still the CPU's); the default stays the 64-bit cycle. Checked against the CPU and
+  the 64-bit cycle on a software Vulkan device (`gpu_mixed`, and the dam break, standing wave, channel, level-gravity and
+  cavity tests of `gpu_twophase` and `gpu_simple` in their 64-bit tolerances) and, end to end, by six steps of `kcs --fixed
+  --gpu` and `--gpu-mixed` on a synthetic box hull with the coarse grid (1.72 M cells; C_T of the sixth step differs by
+  2e-4, the pressure iterations per step are the same within one). Whether it is faster than the 64-bit cycle on a real
+  GPU is not yet measured, and the KCS hull itself was not run with it.
 - **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
   now gives the log law on the inlet and in the starting field, on the CPU and the GPU; before,
   the whole inlet took the speed at the reference height. A profile whose speed high up would

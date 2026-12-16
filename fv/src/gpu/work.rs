@@ -142,6 +142,9 @@ pub struct Work {
     /// The mesh's owner and neighbour lists on the host, for the structure of `damg` (read back from
     /// the device the first time it is needed).
     pub(super) topology: Option<Arc<super::amgdev::HostTopology>>,
+    /// The 32-bit side of a mixed-precision pressure solve ([`DeviceMethod::PcgAmgMixed`](super::DeviceMethod),
+    /// see the `amgmixed` module), made by the first one.
+    pub(super) mixed: Option<Box<super::amgmixed::MixedSide>>,
     /// The most bytes of one window of a hierarchy level's entries (the device's binding limit
     /// unless a test sets it lower to make chunks).
     pub amg_budget: u64,
@@ -247,6 +250,7 @@ impl Work {
             amg: None,
             damg: None,
             topology: None,
+            mixed: None,
             amg_budget: limit,
             amg_times: AmgTimes::default(),
         })
@@ -266,6 +270,8 @@ impl Work {
         self.fuse = fuse;
         self.pcg = None;
         self.bicg = None;
+        // the 32-bit side of a mixed-precision solve is made again by the next one
+        self.mixed = None;
         if let Some(g) = self.amg.as_mut() {
             g.prog = None;
         }
@@ -395,6 +401,12 @@ impl Work {
     // ---- ops ---------------------------------------------------------------------------------
 
     fn bind(&self, u: Option<&wgpu::Buffer>, v: Option<&wgpu::Buffer>, w: Option<&wgpu::Buffer>, prm: &wgpu::Buffer) -> wgpu::BindGroup {
+        self.bind_with(u, v, w, &self.part, prm)
+    }
+
+    /// [`Work::bind`] with `part` (binding 4, the reductions' partial sums) replaced by a buffer of the caller's, for
+    /// the kernels of a mixed-precision solve that have no reduction and pass the 32-bit side's scalars through it.
+    fn bind_with(&self, u: Option<&wgpu::Buffer>, v: Option<&wgpu::Buffer>, w: Option<&wgpu::Buffer>, part: &wgpu::Buffer, prm: &wgpu::Buffer) -> wgpu::BindGroup {
         self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("fv-vectors"),
             layout: &self.kernels.bgl0,
@@ -403,7 +415,7 @@ impl Work {
                 entry(1, v.unwrap_or(&self.dummy_ro)),
                 entry(2, w.unwrap_or(&self.dummy_rw)),
                 entry(3, &self.sc),
-                entry(4, &self.part),
+                entry(4, part),
                 entry(5, prm),
             ],
         })
@@ -418,6 +430,17 @@ impl Work {
             usage: wgpu::BufferUsages::UNIFORM,
         });
         Op { pipe: self.kernels.pipe(kernel), bg0: self.bind(u, v, w, &prm), mat, bg1: None, groups, _params: prm }
+    }
+
+    /// [`Work::op`] with binding 4 (the partial sums) a buffer of the caller's (see `bind_with`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn op_with_part(&self, kernel: &'static str, u: Option<&wgpu::Buffer>, v: Option<&wgpu::Buffer>, w: Option<&wgpu::Buffer>, part: &wgpu::Buffer, p: Params, groups: (u32, u32)) -> Op {
+        let prm = self.ctx.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(kernel),
+            contents: bytemuck::cast_slice(&p.words()),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        Op { pipe: self.kernels.pipe(kernel), bg0: self.bind_with(u, v, w, part, &prm), mat: None, bg1: None, groups, _params: prm }
     }
 
     /// An op of an AMG kernel (amg.wgsl): group 1 is `level`, a bind group of one level of the hierarchy.

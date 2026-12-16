@@ -308,20 +308,26 @@ impl Work {
     /// post-sweeps the cycle is not symmetric and the CG is the flexible (Polak–Ribière) one, as on
     /// the CPU.
     pub(super) fn build_pcg_amg(&self, g: &super::amg::AmgGpu, st: &crate::amg::AmgSettings, dense: bool) -> Prog {
-        let f = self.fuse.krylov;
         let flexible = st.pre_sweeps != st.post_sweeps;
+        self.build_pcg_with_cycle(Some(g), flexible, &|z| self.amg_cycle_ops(g, z, st, dense))
+    }
+
+    /// CG whose preconditioner is the dispatches `cycle(z)` makes (`z = B r` from the workspace's residual
+    /// vector), flexible (Polak–Ribière) or not. `g` is the hierarchy whose fine level makes the matrix
+    /// product in 32-bit numbers (`None` in 64-bit numbers, which use the plain product). The 64-bit CG of a
+    /// mixed-precision solve brings its own cycle, which runs on the 32-bit side (see `amgmixed`).
+    pub(super) fn build_pcg_with_cycle(&self, g: Option<&super::amg::AmgGpu>, flexible: bool, cycle: &dyn Fn(&wgpu::Buffer) -> Vec<Op>) -> Prog {
+        let f = self.fuse.krylov;
         let (z, p, q) = (self.vector("z"), self.vector("p"), self.vector("q"));
         let zo = flexible.then(|| self.vector("zo"));
         let (x, b, r) = (&self.x, &self.b, &self.r);
         // In 32-bit numbers the matrix product is the hierarchy's form of the residual, which keeps
         // the constants of a singular pressure matrix exact; the 64-bit solver uses the CPU's (and
         // the Jacobi solver's) plain product.
-        let spmv = |u: &wgpu::Buffer, y: &wgpu::Buffer, guard: bool| {
-            if self.prec == Precision::F32 {
-                self.diff_spmv_ops(g, u, y, guard)
-            } else {
-                self.spmv_ops(u, y, None, guard)
-            }
+        let g32 = if self.prec == Precision::F32 { g } else { None };
+        let spmv = |u: &wgpu::Buffer, y: &wgpu::Buffer, guard: bool| match g32 {
+            Some(g) => self.diff_spmv_ops(g, u, y, guard),
+            None => self.spmv_ops(u, y, None, guard),
         };
         let mut setup = vec![self.vec_op("k_fill", None, None, Some(&z), slot::MEAN, 0, 1, false)];
         setup.extend(spmv(x, &q, false));
@@ -333,7 +339,7 @@ impl Work {
         if let Some(zo) = &zo {
             iter.push(self.vec_op("k_copy", Some(&z), None, Some(zo), 0, 0, 1, true));
         }
-        iter.extend(self.amg_cycle_ops(g, &z, st, dense));
+        iter.extend(cycle(&z));
         if let Some(zo) = &zo {
             if f {
                 // r . z and r . z_old in one pass
@@ -348,7 +354,7 @@ impl Work {
             iter.extend(self.reduce_step("k_dot", Some(r), Some(&z), None, slot::RHO, true, PCG_BETA));
         }
         iter.push(self.vec_op("k_xpay", Some(&z), None, Some(&p), slot::BETA, 0, 1, true));
-        let dot = self.spmv_dot_ops(if self.prec == Precision::F32 { Some(g) } else { None }, &p, &q, None, 1);
+        let dot = self.spmv_dot_ops(g32, &p, &q, None, 1);
         match dot {
             Some(ops) => iter.extend(ops),
             None => {
@@ -426,6 +432,7 @@ impl Work {
             DeviceMethod::Pcg => self.pcg.as_ref().map_or(0, |p| p.dispatches_per_iteration()),
             DeviceMethod::BiCgStab => self.bicg.as_ref().map_or(0, |p| p.dispatches_per_iteration()),
             DeviceMethod::PcgAmg(_) => self.amg_dispatches().max(self.damg_dispatches()),
+            DeviceMethod::PcgAmgMixed(_) => self.mixed_dispatches(),
         }
     }
 
@@ -615,6 +622,10 @@ impl Work {
             let topo = self.read_topology()?;
             return self.solve_device_amg(a, x, c, &st, &topo);
         }
+        if let DeviceMethod::PcgAmgMixed(st) = method {
+            let topo = self.read_topology()?;
+            return self.solve_device_amg_mixed_around(a, x, c, &st, &topo, &Around::default()).map(|r| r.0);
+        }
         let n = self.n;
         self.check_device_args(a, x)?;
         if n == 0 {
@@ -632,7 +643,7 @@ impl Work {
         match method {
             DeviceMethod::Pcg => self.pcg.take().unwrap_or_else(|| self.build_pcg()),
             DeviceMethod::BiCgStab => self.bicg.take().unwrap_or_else(|| self.build_bicgstab()),
-            DeviceMethod::PcgAmg(_) => unreachable!("the AMG program belongs to its hierarchy"),
+            DeviceMethod::PcgAmg(_) | DeviceMethod::PcgAmgMixed(_) => unreachable!("the AMG program belongs to its hierarchy"),
         }
     }
 
@@ -640,7 +651,7 @@ impl Work {
         match method {
             DeviceMethod::Pcg => self.pcg = Some(prog),
             DeviceMethod::BiCgStab => self.bicg = Some(prog),
-            DeviceMethod::PcgAmg(_) => unreachable!(),
+            DeviceMethod::PcgAmg(_) | DeviceMethod::PcgAmgMixed(_) => unreachable!(),
         }
     }
 
@@ -737,4 +748,28 @@ pub enum DeviceMethod {
     /// [`FvDevice::solve`](super::FvDevice::solve) (which knows the mesh) or
     /// [`Work::solve_device_amg`].
     PcgAmg(AmgSettings),
+    /// [`DeviceMethod::PcgAmg`] with the multigrid cycle in 32-bit numbers and everything else, the matrix, the
+    /// solution, the residual and the CG's recurrences, in 64 bits, for a workspace of 64-bit numbers: the solve
+    /// reaches the same 64-bit tolerance in about the same number of iterations, each of which moves about
+    /// half the bytes of the cycle (see the `amgmixed` module). In a workspace of 32-bit numbers it is
+    /// [`DeviceMethod::PcgAmg`].
+    PcgAmgMixed(AmgSettings),
+}
+
+impl DeviceMethod {
+    /// CG with the multigrid cycle of the GPU's settings ([`AmgSettings::gpu`]): the cycle in 64 bits, or with `mixed` in
+    /// 32 bits ([`DeviceMethod::PcgAmgMixed`]).
+    pub fn amg(mixed: bool) -> DeviceMethod {
+        let s = AmgSettings::gpu();
+        if mixed {
+            DeviceMethod::PcgAmgMixed(s)
+        } else {
+            DeviceMethod::PcgAmg(s)
+        }
+    }
+
+    /// Whether the method preconditions with the multigrid cycle (in either precision).
+    pub fn is_amg(&self) -> bool {
+        matches!(self, DeviceMethod::PcgAmg(_) | DeviceMethod::PcgAmgMixed(_))
+    }
 }

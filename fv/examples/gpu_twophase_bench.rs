@@ -17,7 +17,10 @@
 //! production controls: the pressure correctors before the last and the predictor stop at a hundredth of the
 //! residual they started from, the last corrector at the tolerance, the turbulence equations at a tenth), `--cg` (the
 //! pressure equation with the Jacobi-preconditioned CG instead of the multigrid cycle), `--no-cpu`, `--no-f32`,
-//! `--no-f64`.
+//! `--no-f64`, `--mixed` (one more GPU row in 64-bit numbers, "GPU F64 mixed": the pressure solves with the mixed-precision
+//! `DeviceMethod::PcgAmgMixed`, the CG and the residual in 64-bit numbers and only the multigrid cycle in 32-bit numbers, the
+//! same tolerances; its row has, besides the counts, the memory of the pressure hierarchy and the model of the bytes of one
+//! cycle for both; ignored with `--cg`).
 //!
 //! Output: the device and the CPU threads, then per mesh one row for the CPU's step and one for each precision of
 //! the GPU: milliseconds per step (the mean over the timed steps), the first step's (pipelines, hierarchy), the linear
@@ -138,7 +141,7 @@ fn transport_controls(tight: bool, p: Option<Precision>) -> Option<Controls> {
 fn main() {
     let mut sizes = Vec::new();
     let mut o = Options { case: Case::Tank2d, steps: 5, co: 0.3, sst: false, predictor: false, correctors: 3, non_orth: 0, scheme: TimeScheme::Bdf2, tight: false, cg: false, level: false };
-    let (mut cpu_on, mut f32_on, mut f64_on) = (true, true, true);
+    let (mut cpu_on, mut f32_on, mut f64_on, mut mixed) = (true, true, true, false);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut value = |what: &str| args.next().unwrap_or_else(|| panic!("{what} needs a value"));
@@ -166,6 +169,7 @@ fn main() {
             "--predictor" => o.predictor = true,
             "--tight" => o.tight = true,
             "--cg" => o.cg = true,
+            "--mixed" => mixed = true,
             "--no-cpu" => cpu_on = false,
             "--no-f32" => f32_on = false,
             "--no-f64" => f64_on = false,
@@ -202,6 +206,16 @@ fn main() {
         if o.tight { "tight" } else { "with the production controls" },
         if o.cg { "Jacobi CG" } else { "CG with the multigrid cycle" }
     );
+    // the engines: a precision, and with `--mixed` the 64-bit one again with the mixed-precision pressure solve
+    let mut engines: Vec<(Precision, bool)> = precisions.iter().map(|&p| (p, false)).collect();
+    if mixed && o.cg {
+        println!("--mixed has no effect with --cg: the mixed-precision solve is a multigrid one");
+    } else if mixed && precisions.contains(&Precision::F64) {
+        let at = engines.iter().position(|e| e.0 == Precision::F64).unwrap();
+        engines.insert(at + 1, (Precision::F64, true));
+    } else if mixed {
+        println!("--mixed needs the 64-bit rows (a device with 64-bit floats, without --no-f64)");
+    }
     println!("{:>9} {:>5}  {:<10} {:>10} {:>9} {:>14} {:>9}  host per step: submits, read-backs, passes, dispatches, writes; phases of a waited step (ms)", "cells", "n", "engine", "ms/step", "1st ms", "p iterations", "diff");
     for &n in &sizes {
         let nc = o.case.cells(n);
@@ -224,13 +238,14 @@ fn main() {
             println!("{nc:>9} {n:>5}  {:<10} {:>10.2} {:>9.1} {:>14} {:>9}", "CPU", mean * 1e3, times[0] * 1e3, iters, "-");
             reference = Some(((0..3).map(|i| s.u[i].cells.clone()).collect(), s.p_rgh.cells.clone(), s.alpha.cells.clone()));
         }
-        for &p in &precisions {
+        for &(p, mixed_cycle) in &engines {
             let (s, dt) = make(&o, n, Some(p));
-            let pressure = if o.cg { DeviceMethod::Pcg } else { DeviceMethod::PcgAmg(fluidcraft_fv::amg::AmgSettings::gpu()) };
+            let pressure = if o.cg { DeviceMethod::Pcg } else { DeviceMethod::amg(mixed_cycle) };
+            let name = format!("GPU {p:?}{}", if mixed_cycle { " mixed" } else { "" });
             let mut g = match GpuTwoPhase::with_options(&ctx, &s, p, GpuTwoPhaseOptions { pressure, ..GpuTwoPhaseOptions::default() }) {
                 Ok(g) => g,
                 Err(e) => {
-                    println!("{nc:>9} {n:>5}  {:<10} not run: {e}", format!("GPU {p:?}"));
+                    println!("{nc:>9} {n:>5}  {name:<10} not run: {e}");
                     continue;
                 }
             };
@@ -269,7 +284,7 @@ fn main() {
             let per = |v: u64| v as f64 / o.steps.max(1) as f64;
             println!(
                 "{nc:>9} {n:>5}  {:<10} {:>10.2} {:>9.1} {:>14} {:>9}  {:.1}, {:.1}, {:.1}, {:.0}, {:.1}; α {:.2}, momentum matrices {:.2}, momentum solves {:.2}, pressure matrices {:.2}, pressure solves {:.2}, correction {:.2}, turbulence {:.2}",
-                format!("GPU {p:?}"),
+                name,
                 mean * 1e3,
                 times[0] * 1e3,
                 iters,
@@ -287,6 +302,23 @@ fn main() {
                 ph.correction * 1e3,
                 ph.turbulence * 1e3
             );
+            if !o.cg && p == Precision::F64 {
+                // the pressure hierarchy: its memory and the model of the bytes one cycle reads and writes
+                if let Some(w) = g.dev.work.as_ref() {
+                    let mib = |b: u64| b as f64 / 1048576.0;
+                    if mixed_cycle {
+                        println!(
+                            "{:>9} {:>5}  {:<10} pressure hierarchy {:.2} MiB (+ {:.2} MiB of 32-bit matrix and vectors) in 32-bit numbers, a cycle moves {:.2} MiB (model), {} dispatches an iteration",
+                            "", "", "", mib(w.mixed_hierarchy_bytes()), mib(w.mixed_workspace_bytes()), mib(w.mixed_cycle_bytes()), w.mixed_dispatches()
+                        );
+                    } else {
+                        println!(
+                            "{:>9} {:>5}  {:<10} pressure hierarchy {:.2} MiB in 64-bit numbers, a cycle moves {:.2} MiB (model), {} dispatches an iteration",
+                            "", "", "", mib(w.damg_hierarchy_bytes()), mib(w.damg_cycle_bytes()), w.damg_dispatches()
+                        );
+                    }
+                }
+            }
         }
     }
 }

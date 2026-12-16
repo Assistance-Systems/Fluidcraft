@@ -86,6 +86,8 @@ pub struct Kernels {
     fill: OnceLock<FillLayouts>,
     /// The fused coarse levels of the cycle (amgfuse.wgsl).
     fuse: OnceLock<FuseLayouts>,
+    /// The conversions of a mixed-precision solve (mixed.wgsl; 64-bit kernels only).
+    mixed: OnceLock<wgpu::ShaderModule>,
     pipes: Mutex<HashMap<&'static str, wgpu::ComputePipeline>>,
 }
 
@@ -166,7 +168,7 @@ impl Kernels {
         let pl_vec = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fv-vector-kernels"), bind_group_layouts: &[Some(&bgl0)], immediate_size: 0 });
         let pl_mat =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fv-matrix-kernels"), bind_group_layouts: &[Some(&bgl0), Some(&bgl1)], immediate_size: 0 });
-        Ok(Kernels { prec, ctx: ctx.clone(), module, bgl0, bgl1, pl_vec, pl_mat, head, amg: OnceLock::new(), fill: OnceLock::new(), fuse: OnceLock::new(), pipes: Mutex::new(HashMap::new()) })
+        Ok(Kernels { prec, ctx: ctx.clone(), module, bgl0, bgl1, pl_vec, pl_mat, head, amg: OnceLock::new(), fill: OnceLock::new(), fuse: OnceLock::new(), mixed: OnceLock::new(), pipes: Mutex::new(HashMap::new()) })
     }
 
     /// The AMG kernels' shader module and layouts (compiled on the first call).
@@ -224,17 +226,31 @@ impl Kernels {
         })
     }
 
+    /// The conversions of a mixed-precision solve (mixed.wgsl), compiled on the first call. They
+    /// read and write 32-bit and 64-bit numbers, so only the 64-bit kernels have them.
+    fn mixed_module(&self) -> &wgpu::ShaderModule {
+        assert!(self.prec == Precision::F64, "the conversions of a mixed-precision solve belong to the 64-bit kernels");
+        self.mixed.get_or_init(|| {
+            let src = format!("{}{}", self.head, include_str!("mixed.wgsl"));
+            self.ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("fv-mixed"), source: wgpu::ShaderSource::Wgsl(src.into()) })
+        })
+    }
+
     /// The pipeline of the entry point `name` of kernels.wgsl, of amg.wgsl for the names that
-    /// start with `a_`, of amgfill.wgsl for those that start with `f_`, or of amgfuse.wgsl for `c_`.
+    /// start with `a_`, of amgfill.wgsl for those that start with `f_`, of amgfuse.wgsl for `c_`,
+    /// or of mixed.wgsl for `m_`.
     pub fn pipe(&self, name: &'static str) -> wgpu::ComputePipeline {
         let amg = name.starts_with("a_");
         let fill = name.starts_with("f_");
         let fused = name.starts_with("c_");
+        let mixed = name.starts_with("m_");
         let mut pipes = self.pipes.lock().unwrap();
         pipes
             .entry(name)
             .or_insert_with(|| {
-                let (layout, module) = if fused {
+                let (layout, module) = if mixed {
+                    (&self.pl_vec, self.mixed_module())
+                } else if fused {
                     let l = self.fuse_layouts();
                     (&l.pl, &l.module)
                 } else if fill {

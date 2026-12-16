@@ -80,16 +80,16 @@ pub(super) struct FillOp {
 /// What the device has besides the structure to fill the hierarchy's values.
 pub(super) struct FillG {
     /// The refill in order: the fine level, then every level's sums and row sums.
-    ops: Vec<FillOp>,
+    pub(super) ops: Vec<FillOp>,
     /// The check of the fine level's strong connections.
-    flags_op: FillOp,
+    pub(super) flags_op: FillOp,
     /// `[matrix unsuitable, strong entries flipped, rows changed, 0]` (unsigned counters).
-    flags: wgpu::Buffer,
+    pub(super) flags: wgpu::Buffer,
     /// Where the flags and the coarsest level's values are copied to be read.
     stage: wgpu::Buffer,
     /// Slots (entries and diagonal) of the coarsest level, 0 when it has no dense inverse.
-    coarse_slots: usize,
-    nnz0: usize,
+    pub(super) coarse_slots: usize,
+    pub(super) nnz0: usize,
     /// Buffers behind the bind groups.
     _keep: Vec<wgpu::Buffer>,
 }
@@ -97,16 +97,23 @@ pub(super) struct FillG {
 /// The hierarchy of a matrix on the device: the CPU structure it was made from, its copy on the
 /// device and the kernels that fill it.
 pub(super) struct DevAmg {
-    s: amg::Structure,
-    set: AmgSettings,
+    pub(super) s: amg::Structure,
+    pub(super) set: AmgSettings,
     pub(super) g: AmgGpu,
-    fill: FillG,
+    pub(super) fill: FillG,
     /// Solves since the structure was made.
-    solves: usize,
+    pub(super) solves: usize,
+}
+
+impl FillG {
+    /// Bytes of the lists and buffers the fill kernels read (Galerkin sums, aggregate members, the fine level's sources).
+    pub(super) fn keep_bytes(&self) -> u64 {
+        self._keep.iter().map(|b| b.size()).sum()
+    }
 }
 
 impl DevAmg {
-    fn fits(&self, st: &AmgSettings) -> bool {
+    pub(super) fn fits(&self, st: &AmgSettings) -> bool {
         self.set.theta == st.theta && self.set.max_coarse == st.max_coarse
     }
 }
@@ -214,7 +221,7 @@ impl Work {
 
     /// The structure and its copy on the device, made from the matrix in the workspace (read back:
     /// its diagonal and its two triangles).
-    fn build_dev_amg(&self, st: &AmgSettings, topo: &HostTopology) -> Result<DevAmg, String> {
+    pub(super) fn build_dev_amg(&self, st: &AmgSettings, topo: &HostTopology) -> Result<DevAmg, String> {
         let (n, ni) = (self.n, self.mesh.n_internal);
         let a = LduMatrix { diag: self.read_real(&self.diag, n)?, upper: self.read_real(&self.upper, ni)?, lower: self.read_real(&self.lower, ni)?, source: Vec::new() };
         if !amg::suitable(&a) {
@@ -341,7 +348,7 @@ impl Work {
         Ok(FillG { ops, flags_op, flags, stage, coarse_slots, nnz0, _keep: keep })
     }
 
-    fn encode_fill(pass: &mut wgpu::ComputePass<'_>, ops: &[&FillOp]) {
+    pub(super) fn encode_fill(pass: &mut wgpu::ComputePass<'_>, ops: &[&FillOp]) {
         super::context::note_dispatches(ops.len());
         for op in ops {
             pass.set_pipeline(&op.pipe);
