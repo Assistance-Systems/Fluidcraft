@@ -1921,16 +1921,29 @@ fn advice_list(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
                 v["source"] = json!(r.source);
             }
             v["accepted"] = json!(fluidcraft_advisor::is_accepted(i));
+            if let Some(p) = fluidcraft_advisor::plain_for(i) {
+                v["plain"] = json!(p);
+            }
             v
         })
         .collect();
     let f = s.advice_facts();
     let verdict = fluidcraft_advisor::verdict(&list, f.run.as_ref(), &f.study);
-    Ok(json!({"verdict": verdict, "advice": advice, "accepted": s.case.accepted, "run_checked": f.run.is_some()}).into())
+    // The one thing to start with, in plain words, before the detail.
+    let main = fluidcraft_advisor::main_problem(&list).map(|i| json!({"rule": i.rule, "node": i.node, "plain": fluidcraft_advisor::plain_for(i), "message": i.message}));
+    Ok(json!({"verdict": verdict, "main_problem": main, "advice": advice, "accepted": s.case.accepted, "run_checked": f.run.is_some()}).into())
 }
 
 fn advice_rules(_: &mut Session, _: NoParams) -> Result<Output, ApiError> {
-    Ok(json!({"rules": fluidcraft_advisor::RULES}).into())
+    let rules: Vec<Value> = fluidcraft_advisor::RULES
+        .iter()
+        .map(|r| {
+            let mut v = serde_json::to_value(r).unwrap_or_default();
+            v["plain"] = json!(fluidcraft_advisor::plain(r.id));
+            v
+        })
+        .collect();
+    Ok(json!({"rules": rules}).into())
 }
 
 fn case_check(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {

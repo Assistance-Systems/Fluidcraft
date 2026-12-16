@@ -2158,3 +2158,22 @@ fn only_firing_advice_can_be_accepted_and_a_typo_is_told_what_it_could_be() {
     assert_eq!(near.first(), Some(&"bp.mesh.lattice_resolution"));
     assert!(near.len() <= 3 && near.iter().all(|r| rule(r).is_some()), "{near:?}");
 }
+
+#[test]
+fn every_rule_has_plain_words() {
+    assert!(missing_plain(RULES).is_empty(), "rules without plain words: {:?}", missing_plain(RULES));
+    for r in RULES {
+        let t = plain(r.id).unwrap();
+        assert!(t.len() > 25 && t.len() < 400, "{}: plain text of odd length", r.id);
+    }
+}
+
+#[test]
+fn main_problem_is_the_worst_open_issue() {
+    use fluidcraft_case::{Issue, NodePath};
+    let n = NodePath::new(&["physics"]);
+    let issues = vec![Issue::warning(n.clone(), "w").rule("bp.physics.compressibility"), Issue::error(n.clone(), "e"), Issue::info(n, "i")];
+    assert_eq!(main_problem(&issues).unwrap().message, "e");
+    assert_eq!(main_problem(&issues[..1]).unwrap().message, "w");
+    assert!(main_problem(&issues[2..]).is_none());
+}

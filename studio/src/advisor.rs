@@ -85,6 +85,23 @@ impl AdvisorWindow {
                     ui.weak("The last run was made before the setup changed, so its checks are left out.");
                 }
             });
+            // Start with the one thing that matters most, in plain words; the detail comes below.
+            if let Some(i) = fluidcraft_advisor::main_problem(&issues) {
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new("Start here").strong());
+                    let text = fluidcraft_advisor::plain_for(i).map(str::to_string).unwrap_or_else(|| capital(&i.message));
+                    ui.label(text);
+                    if let Some(f) = &i.fix {
+                        if ui.button(&f.label).on_hover_text(format!("command {}", f.command)).clicked() {
+                            act = Some((f.command.clone(), f.params.clone()));
+                        }
+                    }
+                    ui.weak("Open the group below for the technical detail, the reason and the source.");
+                });
+            } else {
+                ui.weak("Nothing to fix right now.");
+            }
             ui.checkbox(&mut self.tips, "Show tips too");
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for st in &verdict.categories {
@@ -103,6 +120,7 @@ impl AdvisorWindow {
                         _ => crate::preflight::OK,
                     };
                     egui::CollapsingHeader::new(RichText::new(head).color(colour)).id_salt(st.category).default_open(st.open > 0).show(ui, |ui| {
+                        ui.weak(fluidcraft_advisor::category_intro(st.category));
                         if mine.is_empty() {
                             ui.weak(if st.category == Category::Verification { "Checked after a run." } else { "Nothing to report." });
                         }
@@ -135,11 +153,25 @@ impl AdvisorWindow {
         };
         let rule = fluidcraft_advisor::rule(&i.rule);
         egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, 3)).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(c, capital(&i.message));
-            });
-            if let Some(h) = &i.hint {
-                ui.weak(capital(h));
+            let plain = fluidcraft_advisor::plain_for(i);
+            if let Some(p) = plain {
+                // The plain sentence first; the technical text is one click away.
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(c, p);
+                });
+                egui::CollapsingHeader::new(RichText::new("Technical detail").weak()).id_salt((&i.rule, &i.node.0)).show(ui, |ui| {
+                    ui.label(capital(&i.message));
+                    if let Some(h) = &i.hint {
+                        ui.weak(capital(h));
+                    }
+                });
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(c, capital(&i.message));
+                });
+                if let Some(h) = &i.hint {
+                    ui.weak(capital(h));
+                }
             }
             ui.horizontal_wrapped(|ui| {
                 if let Some(r) = rule {

@@ -38,6 +38,7 @@ mod fire;
 mod mixing;
 mod mixture;
 mod mooring;
+mod plain;
 mod porous;
 mod pressure_solver;
 mod properties;
@@ -142,6 +143,8 @@ pub struct RuleInfo {
     /// The published guideline or paper it follows.
     pub source: &'static str,
 }
+
+pub use plain::{category_intro, main_problem, missing_plain, plain, plain_for};
 
 /// Every rule of the advisor, in category order.
 pub const RULES: &[RuleInfo] = rules::CATALOG;

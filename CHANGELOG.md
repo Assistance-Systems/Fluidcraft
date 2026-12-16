@@ -8,6 +8,11 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **Best-practice advisor in plain words.** Every one of the 247 rules now has a short everyday-language
+  explanation that is shown first; the technical message, reason and source sit under "Technical
+  detail". The advisor window opens with a "Start here" box (the one most important thing, with its fix
+  button) and a one-line introduction to each category. `advice.list` gives `plain` and `main_problem`,
+  `advice.rules` gives `plain` per rule.
 - **Examples on the start page.** "Try an example" shows a card with a picture for each folder
   under `examples\` next to the program that holds an `example.txt` (title on the first line, a
   one-line description on the second). Clicking one opens a copy in `Documents\FluidCraft
