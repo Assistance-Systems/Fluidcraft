@@ -71,18 +71,21 @@ you run a simulation on.
   and a first transient free-surface step already run on the GPU; moving the rest over is under
   way, and the first measurements are several times faster than the CPU.
 * Both share one app, one case file and one validation suite, so a case can be set up once and
-  tried with the method that suits it. They are separate solvers: a single run uses one of them,
-  and they are not coupled to each other.
+  tried with the method that suits it. Today a single fluid run uses one of them.
 
-**Several regions in one case.** A case can hold more than one region: parts that move through
-the flow (6-DOF motion with overset meshes), rotating and sliding zones with mixing planes, and
-solid regions for conjugate heat transfer. Much of this is built but not validated yet; the
-[model pages](docs/models/) and [VALIDATION.md](VALIDATION.md) say which.
+**Multi-domain: simulations across fields of physics.** FluidCraft is built to couple solvers
+from different fields of physics in one simulation, each with its own method. Built today, with
+validation still to be run: fluid–structure interaction (flow and structure exchange loads and
+displacements), conjugate heat transfer (flow and solid), and particles carried by the flow, and
+a moving body with its own 6-DOF motion in the flow. The aim is to take this further: for
+example, a lattice Boltzmann and a finite-volume solver running side by side in the same
+simulation, each on the part of the problem it suits. That coupling is not built yet. The
+[model pages](docs/models/) and [VALIDATION.md](VALIDATION.md) say what exists and what is checked.
 
 **Where it is going.** More physics and more validation first, then more speed: the whole
 finite-volume solver on the GPU, several GPUs in one machine, and clusters. Further out, a
 finite-element solver for structures (today's fluid–structure coupling uses simple structural
-models) and other simulation tools. See [ROADMAP.md](ROADMAP.md); none of it is promised.
+models), coupled to the flow solvers like the rest, and other simulation tools. See [ROADMAP.md](ROADMAP.md); none of it is promised.
 
 **Written by AI, checked in the open.** Because AI wrote it, the project is built to be checked
 rather than trusted: every benchmark is a runnable case, the misses are published, and the advisor's
