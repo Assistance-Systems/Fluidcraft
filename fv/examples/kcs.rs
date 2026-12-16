@@ -17,8 +17,10 @@
 //! ```
 //!
 //! `--gpu` (with `--fixed`, and the cargo feature `gpu`: `cargo run --release -p fluidcraft-fv --features gpu
-//! --example kcs -- ... --fixed --gpu`) runs every step on the GPU in 64-bit numbers, `--gpu-f32` in 32-bit numbers
-//! (the faster mode on most graphics cards; the pressure tolerance is then at least 2e-6). The case is built as for the
+//! --example kcs -- ... --fixed --gpu`) runs every step on the GPU in 64-bit numbers (on the coarse grid and an RTX 4070 Ti
+//! it follows the CPU's C_T to 0.2 % after 30 steps at a seventh of the time per step), `--gpu-f32` in 32-bit numbers
+//! (about five times faster than 64-bit on such a card, but NOT yet accurate enough for this case: on the coarse grid the
+//! Courant number jumps after 8 steps and the time step collapses; the pressure tolerance is at least 2e-6). The case is built as for the
 //! CPU, made into a `GpuTwoPhase` once, and the loop calls the device: the time step and the α sub-steps from the Courant
 //! numbers it computed in the last step, the inlet ramp, the damping target and the frame acceleration as queued
 //! writes, the step, and the force on the hull patches and the Courant number from the step's own read-back; the
@@ -1388,6 +1390,12 @@ mod device {
             if f32 && g.settings.pressure_tolerance < 2e-6 {
                 note = format!(" (p_rgh tolerance {:.0e} raised to 2e-6, the 32-bit solves cannot reach it)", g.settings.pressure_tolerance);
                 g.settings.pressure_tolerance = 2e-6;
+            }
+            if f32 {
+                eprintln!(
+                    "warning: 32-bit numbers do not reproduce the CPU on the KCS hull yet (measured on the coarse grid: the Courant number \
+                     jumps after 8 steps and the time step collapses, C_T is wrong). Use --gpu (64-bit) for results."
+                );
             }
             g.set_force_patches(force)?;
             let what = format!("{}, {}-bit numbers{note}", ctx.adapter_name, if f32 { 32 } else { 64 });
