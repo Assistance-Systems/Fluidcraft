@@ -116,13 +116,21 @@ fn k_sub(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) n
     oa[i] = oa[i] - ia[i];
 }
 
-// Pin the level of a pressure without a fixed value in cell 0: source += diag p_old, diag *= 2.
+// Pin the level of a pressure without a fixed value in cell 0: source += diag p_old, diag *= 2. With p.i0 = 1 only the
+// diagonal is doubled and with p.i0 = 2 only the source is changed, with the diagonal of the pinned matrix (twice the
+// unpinned one: the product is the same as the first form's), so the two halves can be made apart.
 // ia p_old; oa source; ob diag. One thread.
 @compute @workgroup_size(256)
 fn k_pin(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = gid(g, nw);
     if (i >= 1u) { return; }
-    oa[0] = oa[0] + ob[0] * ia[0];
+    if (p.i0 == 2u) {
+        oa[0] = oa[0] + ob[0] * real(0.5) * ia[0];
+        return;
+    }
+    if (p.i0 == 0u) {
+        oa[0] = oa[0] + ob[0] * ia[0];
+    }
     ob[0] = ob[0] * real(2);
 }
 

@@ -761,6 +761,54 @@ fn host_cost_of_a_step() {
     }
 }
 
+/// What the plans of a step do per kernel (`gpu::kernel_stats`, the counts of the dispatches the solver encodes, not the solves' own): the
+/// least-squares matrices are the mesh's, kept; the pressure matrix's coefficients are assembled once for the
+/// correctors of an outer iteration, not once for each; the other settings of the step give the same answer.
+#[test]
+fn the_step_assembles_what_does_not_change_once() {
+    let Some(ctx) = device() else { return };
+    let p = Precision::F64;
+    let counts = |correctors: usize, kept: bool| -> (HashMap<&'static str, u64>, Vec<f64>) {
+        let settings = Settings { correctors, non_orth_correctors: 1, level_gravity: false, ..Settings::default() };
+        let s = dam_break(p, settings);
+        let mut dev = dev_for(&ctx, &s.m, p);
+        dev.lsq_kept = kept;
+        let mut g = GpuTwoPhase::from_device(dev, &s, GpuTwoPhaseOptions { pressure: DeviceMethod::PcgAmg(amg()), ..GpuTwoPhaseOptions::default() }).unwrap();
+        for _ in 0..2 {
+            g.step(1e-3);
+        }
+        // the geometry made again in place changes nothing
+        g.refresh_geometry().unwrap();
+        gpu::reset_kernel_stats();
+        g.step(1e-3);
+        let stats = gpu::kernel_stats().into_iter().map(|(n, k)| (n, k.dispatches)).collect();
+        (stats, g.velocity().unwrap().concat())
+    };
+    let n = |c: &HashMap<&'static str, u64>, k: &str| c.get(k).copied().unwrap_or(0);
+    let (c1, v1) = counts(1, true);
+    let (c3, v3) = counts(3, true);
+    let (c3_made, v3_made) = counts(3, false);
+    println!("1 corrector: {c1:?}\n3 correctors: {c3:?}");
+    // the coefficients of the Laplacian of the pressure: once for the step's outer iteration, whatever the correctors
+    assert_eq!(n(&c1, "k_lap_int"), n(&c3, "k_lap_int"), "the pressure matrix's coefficients are assembled once");
+    assert!(n(&c3, "k_lap_int") >= 1);
+    // what the correctors repeat: the gradients of the pressure's matrix and the correction
+    assert!(n(&c3, "k_grad_lsi") > n(&c1, "k_grad_lsi"));
+    assert!(n(&c3, "k_tp_recon_i") > n(&c1, "k_tp_recon_i"));
+    // the kept matrices and areas are used, and the old kernels are not
+    for k in ["k_grad_ls", "k_tp_recon"] {
+        assert_eq!(n(&c3, k), 0, "{k} makes in every call what the mesh keeps");
+        assert_eq!(n(&c1, k), 0, "{k} makes in every call what the mesh keeps");
+    }
+    // switched off: the old kernels, the same number of gradients, and the same answer
+    assert_eq!(n(&c3_made, "k_grad_lsi") + n(&c3_made, "k_grad_lsl"), 0);
+    assert_eq!(n(&c3_made, "k_grad_ls"), n(&c3, "k_grad_lsi") + n(&c3, "k_grad_lsl"));
+    assert_eq!((n(&c3_made, "k_tp_recon_i"), n(&c3_made, "k_tp_recon")), (0, n(&c3, "k_tp_recon_i")));
+    let d = maxdiff(&v3, &v3_made, 0.1);
+    println!("kept against made matrices: {d:.1e}; 1 against 3 correctors differ by {:.1e}", maxdiff(&v1, &v3, 0.1));
+    assert!(d < 1e-9, "{d}");
+}
+
 #[test]
 fn a_profiled_step_gives_the_answer_of_a_merged_one() {
     let Some(ctx) = device() else { return };

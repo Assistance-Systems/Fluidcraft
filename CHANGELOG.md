@@ -205,6 +205,21 @@ format or the command layer. The Windows package carries the newest version's no
   --gpu` and `--gpu-mixed` on a synthetic box hull with the coarse grid (1.72 M cells; C_T of the sixth step differs by
   2e-4, the pressure iterations per step are the same within one). Whether it is faster than the 64-bit cycle on a real
   GPU is not yet measured, and the KCS hull itself was not run with it.
+- **Fewer bytes in the non-pressure phases of the GPU two-phase step (experimental).** `GpuTwoPhase` counted and cut the
+  assembly of its step outside the pressure solves. `gpu::kernel_stats()` gives the dispatches of every kernel name and a
+  byte model (`FvDevice::traffic`); `gpu_twophase_bench --kernels` prints them by phase with a table of the kernels
+  (replay time and rate against the model, `--reps`), and `--case kcs` makes a mesh of the towing-tank pattern (octree,
+  prism layers, SST, level gravity). On that pattern at 38 011 cells the plans of a step went from 308 to 255 dispatches
+  and from 1369 to 1105 MiB of modelled traffic (the tank with SST: 274 to 221 and 325 to 256 MiB; the 3D tank without a
+  model: 165 to 151 and 219 to 203 MiB): the device keeps the inverse of every cell's least-squares matrix
+  (`FvDevice::lsq_kept`, on in 64-bit numbers; `refresh_geometry` makes it again for a changed mesh) instead of making it
+  in each of 19 gradients; the turbulence model's second gradient is made only for the cells with a boundary face; the
+  pressure matrix's coefficients are assembled once per outer iteration instead of for each of its 6 solves; the source of
+  k and ω that the boundary faces make is made without two matrices; the force reconstruction keeps its inverse. The
+  answers are the CPU's to the existing tests' tolerances and the bench's difference from the CPU is unchanged (7.3e-9
+  on the pattern, 1.9e-8 on the tank with SST). The submissions per step, the multigrid solves' two reads each
+  and the heavy level-gravity kernel are not changed. Checked on a software Vulkan device; speed on a real GPU is not yet
+  measured.
 - **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
   now gives the log law on the inlet and in the starting field, on the CPU and the GPU; before,
   the whole inlet took the speed at the reference height. A profile whose speed high up would

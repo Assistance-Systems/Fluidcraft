@@ -267,6 +267,27 @@ pub struct FvDevice {
     lanes: Vec<Work>,
     /// The fusions of the solvers' programs (see [`Fuse`]).
     fuse: Fuse,
+    /// The least-squares gradient's matrices, made once from the geometry when the first gradient asks ([`Lsq`]); `None`
+    /// inside when they do not fit a binding.
+    lsq: OnceLock<Option<Lsq>>,
+    /// Use the kept least-squares matrices (the weighted differences and the inverses of `k_ls_inv`) in the gradients, or make the cell's matrix again in every gradient (what
+    /// the kernel `k_grad_ls` does: for tests and for timing the difference). On by default in 64-bit numbers, where the two
+    /// agree to round-off (1e-14 of the gradient) and the CPU's answer to the tests' tolerances; off by default in 32-bit
+    /// numbers, where the kept inverse rounds differently from the solve of the matrix, which moved the pressure of a
+    /// boundary layer mesh at Courant numbers of 25 from 2.8e-3 to 3.5e-3 from the CPU's in `gpu_transient` (its tolerance is
+    /// 3e-3): set it for 32-bit speed. Read when a plan (or a [`GpuTwoPhase`](super::GpuTwoPhase)) is made.
+    pub lsq_kept: bool,
+    /// The first face and the number of faces of every patch, from [`FvDevice::attach_topology`].
+    patch_faces: Vec<(usize, usize)>,
+}
+
+/// The geometry of the least-squares gradient ([`grad::least_squares`](crate::grad::least_squares)) kept on the device: the
+/// weighted difference vector `w d` of every face (three planes of faces) and the inverse of every cell's 3 x 3 matrix
+/// `sum w d d^T` (six planes of cells: xx, xy, xz, yy, yz, zz), see `k_ls_inv` in fv.wgsl. They depend on the mesh and on
+/// which patches are empty, not on the field.
+struct Lsq {
+    wd: GpuArray,
+    inv: GpuArray,
 }
 
 /// One solve of [`FvDevice::solve_with`]: `a x = a.source` from the start vector in `x`.
@@ -309,6 +330,7 @@ impl FvDevice {
     /// [`FvDevice::new`] and [`with_fv`](super::with_fv) do it.
     pub fn attach_topology(&mut self, m: &FvMesh) {
         self.topology = Some(Arc::new(HostTopology::of(m)));
+        self.patch_faces = m.mesh.patches().iter().map(|p| (p.start, p.len)).collect();
     }
 
     /// Drop the host's copy of the mesh topology: an AMG solve then reads the lists back from the
@@ -325,6 +347,7 @@ impl FvDevice {
         if mesh.n_cells != geom.n_cells || mesh.n_faces != geom.n_faces || mesh.n_internal != geom.n_internal {
             return Err("the mesh topology and the geometry belong to different meshes".into());
         }
+        let prec = geom.prec;
         Ok(FvDevice {
             ctx: ctx.clone(),
             prec: geom.prec,
@@ -341,6 +364,9 @@ impl FvDevice {
             history: HashMap::new(),
             lanes: Vec::new(),
             fuse: Fuse::default(),
+            lsq: OnceLock::new(),
+            lsq_kept: prec == Precision::F64,
+            patch_faces: Vec::new(),
         })
     }
 
@@ -496,6 +522,9 @@ impl FvDevice {
                 share = nb as f64 / nc as f64;
             } else if t == ni && ni < nf && face_sized {
                 share = ni as f64 / nf as f64;
+            } else if t > 1 && t < nc && t != nb && t != ni && t != nf && items != t {
+                // a kernel over a list of cells: its share of every array that is not the list
+                share = t as f64 / nc as f64;
             }
             let mut bytes = size as f64 * share;
             if gather && t == nc && !r.writable() && (face_sized || items == ni) {
@@ -645,18 +674,120 @@ impl FvDevice {
 
     // ---- gradients --------------------------------------------------------------------------------
 
+    /// The kept least-squares geometry ([`Lsq`]) when it can serve `phi`: made on the first call (two dispatches and a wait),
+    /// `None` when [`FvDevice::lsq_kept`] is off, when the field has other empty patches than the mesh (the matrix of a
+    /// cell depends on which of its patches are empty, and the kept one is the mesh's) or when the arrays do not fit.
+    fn lsq_for(&self, phi: &GpuField) -> Option<&Lsq> {
+        if !self.lsq_kept {
+            return None;
+        }
+        if phi.bcs.len() != self.geom.patches.len() || phi.bcs.iter().zip(&self.geom.patches).any(|(b, (_, kind))| (*b == Bc::Empty) != (*kind == PatchKind::Empty)) {
+            return None;
+        }
+        if let Some(l) = self.lsq.get() {
+            return l.as_ref();
+        }
+        let made = self.make_lsq().ok();
+        self.lsq.get_or_init(|| made).as_ref()
+    }
+
+    fn make_lsq(&self) -> Result<Lsq, String> {
+        let (nc, nf) = (self.n_cells(), self.n_faces());
+        let l = Lsq { wd: GpuArray::new(&self.ctx, self.prec, "ls-weighted-differences", nf, 3)?, inv: GpuArray::new(&self.ctx, self.prec, "ls-inverse", nc, 6)? };
+        self.fill_lsq(&l)?;
+        Ok(l)
+    }
+
+    /// Make the kept arrays from the geometry on the device (two dispatches and a wait), into the buffers they have, so that
+    /// the plans that bind them stay valid.
+    fn fill_lsq(&self, l: &Lsq) -> Result<(), String> {
+        let (nc, nf) = (self.n_cells(), self.n_faces());
+        // the conditions of the mesh: only which patches are empty matters to the matrix
+        let table: Vec<f64> = self.geom.patches.iter().flat_map(|(_, kind)| [if *kind == PatchKind::Empty { 3.0 } else { 1.0 }, 0.0]).collect();
+        let conditions = self.ctx.storage_from("ls-conditions", &pack(self.prec, &table));
+        let mut plan = Plan::new();
+        self.push(&mut plan, self.op("k_ls_wd", &[Dlt], &[(Oa, &l.wd.buf)], &[], &[], nf))?;
+        self.push(&mut plan, self.op("k_ls_inv", &[Cst, Cfc, Fpat, Sf, Dlt], &[(Ia, &l.wd.buf), (Ic, &conditions), (Oa, &l.inv.buf)], &[], &[], nc))?;
+        self.run(&plan);
+        self.wait();
+        Ok(())
+    }
+
+    /// Make what the device keeps of the mesh's geometry again, for a mesh whose geometry buffers have changed (a moving
+    /// mesh): the least-squares matrices, in place, so that plans made before stay valid. Nothing to do (and no
+    /// dispatch) while no gradient has asked for them yet.
+    pub fn refresh_geometry(&self) -> Result<(), String> {
+        match self.lsq.get() {
+            Some(Some(l)) => self.fill_lsq(l),
+            _ => Ok(()),
+        }
+    }
+
     /// The weighted least-squares gradient of `phi` into the cell vector `out`
-    /// ([`grad::least_squares`](crate::grad::least_squares)).
+    /// ([`grad::least_squares`](crate::grad::least_squares)). The matrix of every cell's fit is made once for the mesh
+    /// and kept inverted ([`FvDevice::lsq_kept`]): a gradient is then three multiply-adds a face; the answer is the
+    /// CPU's to round-off either way.
     pub fn grad_least_squares(&self, plan: &mut Plan, phi: &GpuField, out: &GpuArray) -> Result<(), String> {
         self.expect_field(phi)?;
         self.expect("gradient", out, self.n_cells(), 3)?;
+        let op = match self.lsq_for(phi) {
+            Some(l) => self.op(
+                "k_grad_lsi",
+                &[Own, Nbr, Cst, Cfc, Fpat],
+                &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Id, &l.wd.buf), (Ie, &l.inv.buf), (Oa, &out.buf)],
+                &[],
+                &[],
+                self.n_cells(),
+            ),
+            None => self.op(
+                "k_grad_ls",
+                &[Own, Nbr, Cst, Cfc, Fpat, Sf, Dlt],
+                &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Oa, &out.buf)],
+                &[],
+                &[],
+                self.n_cells(),
+            ),
+        };
+        self.push(plan, op)
+    }
+
+    /// The least-squares gradient of `phi` again after [`FvDevice::update_boundary`] with that gradient has changed the
+    /// boundary values the gradient `out` was made with: only the cells with a boundary face can differ, so only they are
+    /// made again (the other cells' gradients stay as they are, which is what making them again would give). Call it
+    /// where the full gradient would follow `grad_least_squares(phi, out)` and `update_boundary(phi, Some(out))`; with
+    /// the kept least-squares geometry unavailable, or without the host's copy of the mesh topology, it is the full
+    /// gradient. A mesh with no boundary cell that has a non-empty boundary face costs no dispatch.
+    pub fn grad_least_squares_again(&self, plan: &mut Plan, phi: &GpuField, out: &GpuArray) -> Result<(), String> {
+        let (Some(l), Some(topo)) = (self.lsq_for(phi), self.topology.as_ref()) else {
+            return self.grad_least_squares(plan, phi, out);
+        };
+        self.expect_field(phi)?;
+        self.expect("gradient", out, self.n_cells(), 3)?;
+        // a whole number is exact in a 32-bit real up to 2^24
+        if self.prec == Precision::F32 && self.n_cells() >= 1 << 24 {
+            return self.grad_least_squares(plan, phi, out);
+        }
+        // the cells with a boundary face on a patch that is not empty, whatever the conditions of the patch are now
+        // (a plan outlives a change of them)
+        let mut cells: Vec<usize> = Vec::new();
+        for ((start, len), (_, kind)) in self.patch_faces.iter().zip(&self.geom.patches) {
+            if *kind != PatchKind::Empty {
+                cells.extend((*start..*start + *len).map(|f| topo.own[f]));
+            }
+        }
+        cells.sort_unstable();
+        cells.dedup();
+        if cells.is_empty() {
+            return Ok(());
+        }
+        let list = self.ctx.storage_from("ls-boundary-cells", &pack(self.prec, &cells.iter().map(|&c| c as f64).collect::<Vec<_>>()));
         let op = self.op(
-            "k_grad_ls",
-            &[Own, Nbr, Cst, Cfc, Fpat, Sf, Dlt],
-            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Oa, &out.buf)],
+            "k_grad_lsl",
+            &[Own, Nbr, Cst, Cfc, Fpat],
+            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Id, &l.wd.buf), (Ie, &l.inv.buf), (Ig, &list), (Oa, &out.buf)],
             &[],
             &[],
-            self.n_cells(),
+            cells.len(),
         );
         self.push(plan, op)
     }
@@ -891,6 +1022,26 @@ impl FvDevice {
         );
         self.push(plan, bnd)?;
         self.gather(plan, a)
+    }
+
+    /// The source of the plain matrix of a transport equation, `out`: the one that [`FvDevice::convection`] with
+    /// [`Convection::Upwind`] and [`FvDevice::laplacian`] without a gradient leave in the source of a zeroed matrix, which the
+    /// boundary faces alone make. For the equations that need that source and not the matrix (the linearisation of the
+    /// explicit parts of k and ω): the same numbers, bit for bit, without assembling the coefficients.
+    pub fn plain_boundary_source(&self, plan: &mut Plan, out: &GpuArray, flux: &GpuArray, gamma: &GpuArray, phi: &GpuField) -> Result<(), String> {
+        self.expect_field(phi)?;
+        self.expect("flux", flux, self.n_faces(), 1)?;
+        self.expect("gamma", gamma, self.n_faces(), 1)?;
+        self.expect("source", out, self.n_cells(), 1)?;
+        let op = self.op(
+            "k_plain_src",
+            &[Own, Fpat, Cst, Cfc, Sf, Dlt],
+            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Id, &flux.buf), (Ie, &gamma.buf), (Oa, &out.buf)],
+            &[],
+            &[],
+            self.n_cells(),
+        );
+        self.push(plan, op)
     }
 
     /// Add `∇·(F φ)` with the hybrid scheme of detached-eddy simulation to `a`
