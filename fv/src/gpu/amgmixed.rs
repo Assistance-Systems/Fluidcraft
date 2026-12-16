@@ -348,7 +348,7 @@ impl Work {
     }
 
     /// The model's bytes the cycle of the mixed-precision hierarchy reads and writes per application
-    /// (0 before the first mixed solve), see [`DevAmg::cycle_bytes`].
+    /// (0 before the first mixed solve), see the module's documentation.
     pub fn mixed_cycle_bytes(&self) -> u64 {
         self.mixed.as_ref().and_then(|m| m.w32.damg.as_ref()).map_or(0, |d| d.cycle_bytes(Precision::F32.bytes()))
     }
