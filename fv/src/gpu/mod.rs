@@ -175,6 +175,35 @@
 //! multi-fluid transport, the Lee and cavitation sources around α (the divergent form is), and the CPU's
 //! `relax_alpha` and the forcing zones. The example `gpu_alpha_bench` times both.
 //!
+//! # The two-phase step (work package 6c2)
+//!
+//! [`GpuTwoPhase`] is [`TwoPhase::step`](crate::vof::TwoPhase::step) on the device, in the order of the CPU's step: the phase
+//! fraction ([`GpuAlpha`] with the BDF2-extrapolated flux), the mixture ([`GpuMixture`]), the momentum matrices with the
+//! conservative time term and the variable-step BDF2 correction, the gravity flux, the optional momentum predictor,
+//! the PISO correctors on p_rgh (non-orthogonal corrections, the level pinned where no patch fixes it, atmosphere and
+//! hydrostatic-outlet patches), outer iterations with relaxation, and the k-ω SST model ([`GpuTurbulence`]). The case is
+//! built and filled on the host; [`GpuTwoPhase::new`] checks [`TwoPhase::gpu_blockers`](crate::vof::TwoPhase::gpu_blockers) (a refusal names what the device does
+//! not have: a moving mesh, overset constraints, cavitation, heat, more than two fluids, physics zones, surface
+//! tension, rotating zones, forcing and damping zones, a frame acceleration, wave inlets, a liquid outside a
+//! pressure boundary, the turbulence models but k-ω SST, and level gravity without its module), uploads the mesh
+//! and the state ([`GpuTwoPhase::load`]), and [`GpuTwoPhase::to_host`] brings the state back, so a run can go from the CPU to the
+//! device and back at any step (BDF2's previous level and the mass-error monitor go with it). The gravity flux is
+//! [`GravityFlux`]: `Plain` (the CPU's with `Settings::level_gravity` off) or `Level`, the level potential of a free
+//! surface from a module that implements [`LevelGravityPlan`] (`GpuLevelGravity`; [`GpuTwoPhaseOptions::level_gravity`]
+//! makes it for a case with the setting on, which is refused without it).
+//!
+//! A step is one submission and one read-back for the phase fraction (the old levels, the Courant numbers, the boundary
+//! values, the transport and its statistics: the control block of [`GpuAlpha`] is what comes back), and for every
+//! pressure solve one (Jacobi CG) or two (the multigrid cycle) with the assembly of the corrector before the first
+//! block of iterations and the correction after the last in the same submissions ([`SolveAround`]); the report's
+//! sums come back with the last solve's scalars. Each solve's first block of iterations is sized from what the same solve
+//! of the step before needed ([`FvDevice::expect_iterations`]). The 64-bit steps equal the CPU's to the tolerance of the
+//! linear solves when both take them to the same residual (`Settings::corrector_rel_tol` and `predictor_rel_tol` are the
+//! 0.01 the CPU's correctors and predictor had built in, now settings): 1e-10 and better over the dam break, standing waves,
+//! channels with an inlet level and a hydrostatic outlet, distorted hexahedra and polyhedra with non-orthogonal
+//! correctors, three dimensions and the SST model; 32-bit numbers agree to 1e-3 (a few percent in the air of cut
+//! cells in violent flows: see the `gpu_twophase` tests). The example `gpu_twophase_bench` times the CPU and both precisions.
+//!
 //! # Latency (work package 5a)
 //!
 //! On a discrete GPU the time of a small solve is not arithmetic: every submission, every wait for

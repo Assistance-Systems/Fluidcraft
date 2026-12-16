@@ -229,7 +229,9 @@ fn report_diff(name: &str, step: usize, c: &StepReport, g: &StepReport, t: f64) 
     near("alpha max", g.alpha.max, c.alpha.max, 1.0);
     near("water volume", g.alpha.volume, c.alpha.volume, 1e-12);
     near("boundary outflow", g.alpha.boundary_outflow, c.alpha.boundary_outflow, 1e-4);
-    assert_eq!(g.alpha.sub_cycles, c.alpha.sub_cycles, "{name} step {step}: α sub-cycles");
+    // the count is the Courant number over its limit rounded up: a number on the edge rounds the other way in 32-bit numbers
+    let (gs, cs) = (g.alpha.sub_cycles, c.alpha.sub_cycles);
+    assert!(if t > 1e-6 { gs.abs_diff(cs) <= 1 } else { gs == cs }, "{name} step {step}: α sub-cycles {gs} against the CPU's {cs}");
     near("max speed", g.max_speed, c.max_speed, 0.1);
     near("mass error", g.mass_error, c.mass_error, 1.0);
     // the continuity error and the first residual are round-off where nothing moves (their normalisations vanish): for
@@ -427,6 +429,52 @@ fn hydrostatic_outlet_and_slip_walls() {
             s
         };
         compare("hydrostatic outlet + slip with flow", &ctx, &make2, p, &[0.01; 6]);
+    }
+}
+
+/// A towing-tank channel: water enters under a still level at the left (`InletLevel`), leaves through a hydrostatic outlet
+/// at the right, the floor slips and the top is the atmosphere; the water starts with a bump on the surface so the flow
+/// is not uniform.
+fn channel(p: Precision, settings: Settings) -> TwoPhase {
+    let mesh = BlockMesh::new_2d(30, 14, [0.0, 0.0], [3.0, 1.0], 0.1)
+        .side(0, "inlet", PatchKind::Patch)
+        .side(1, "outlet", PatchKind::Patch)
+        .side(2, "floor", PatchKind::Wall)
+        .side(3, "atmosphere", PatchKind::Patch)
+        .build()
+        .unwrap();
+    let bcs = [
+        ("inlet", FreeSurfaceBc::InletLevel { velocity: [0.4, 0.0, 0.0], level: 0.5 }),
+        ("outlet", FreeSurfaceBc::HydrostaticOutlet { pressure: 0.0, level: 0.5 }),
+        ("floor", FreeSurfaceBc::Slip),
+        ("atmosphere", FreeSurfaceBc::Atmosphere(0.0)),
+    ];
+    let mut s = TwoPhase::new(FvMesh::new(mesh), &bcs, tight(settings, p)).unwrap();
+    s.set_water(|x| x[1] < 0.5 + 0.06 * (-((x[0] - 1.2) / 0.3).powi(2)).exp());
+    s.set_velocity(|x| [if x[1] < 0.5 { 0.4 } else { 0.0 }, 0.0, 0.0]);
+    s
+}
+
+#[test]
+fn channel_with_an_inlet_level_and_a_hydrostatic_outlet() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for scheme in [TimeScheme::Euler, TimeScheme::Bdf2] {
+            let make = |p: Precision| channel(p, Settings { time_scheme: scheme, ..Settings::default() });
+            // in 32-bit numbers the air in the cells the surface just reached (α of a few 1e-3: ρ four times the air's, in a
+            // pressure field of 5e3 Pa) carries the round-off of the water's pressure: the worst cells' velocity is off by
+            // a percent, twenty-five times the limit
+            compare_scaled(&format!("channel, inlet level + hydrostatic outlet, {scheme:?}"), &ctx, &make, p, &[0.01; 10], 25.0, |_, _| {});
+        }
+        // with a Courant number above the α step's limit: sub-cycling by the Courant number
+        let make = |p: Precision| channel(p, Settings::default());
+        let mut s = make(p);
+        let mut cycles = 0;
+        for _ in 0..8 {
+            cycles = cycles.max(s.step(0.05).alpha.sub_cycles);
+        }
+        println!("channel at dt 0.05: {cycles} α sub-cycles on the CPU");
+        compare_scaled("channel at a large step (α sub-cycles)", &ctx, &make, p, &[0.05; 8], 25.0, |_, _| {});
     }
 }
 

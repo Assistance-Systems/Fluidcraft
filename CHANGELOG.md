@@ -135,6 +135,24 @@ format or the command layer. The Windows package carries the newest version's no
   sub-stepping: 1e-12 in 64-bit numbers, 1e-4 in 32-bit; checked on a software Vulkan device, speed is not
   yet measured on a real GPU. Not on the device: the multi-fluid transport and the Lee and cavitation
   mass-transfer sources around α. Example: `gpu_alpha_bench`.
+- **Two-phase free-surface time step on the GPU (experimental).** `GpuTwoPhase` (feature `gpu` of
+  `fluidcraft-fv`) is `TwoPhase::step` on the device: the α transport with the BDF2-extrapolated flux, the
+  mixture, the conservative momentum equations with Euler or variable-step BDF2, the optional momentum predictor,
+  the PISO pressure correctors on p_rgh (CG with the multigrid cycle on the device, non-orthogonal correctors,
+  atmosphere and hydrostatic-outlet patches), outer iterations with relaxation and the k-ω SST model. A time
+  step is one submission and one read-back for α and one or two per pressure solve (the assembly and the
+  correction share the solve's submissions); the state goes from the CPU to the device and back at any step
+  (`load`, `to_host`, with BDF2's previous level and the mass-error monitor). What the device does not have is
+  refused by name (`TwoPhase::gpu_blockers`): a moving mesh, overset, cavitation, heat, more than two fluids,
+  zones, surface tension, rotation, forcing and damping zones, wave inlets, other turbulence models, and level
+  gravity until its device module is wired in (`GravityFlux`). `Settings::corrector_rel_tol` and
+  `predictor_rel_tol` are the 0.01 the CPU step had built in (same defaults), so two implementations can be
+  compared at one tight tolerance. Checked against the CPU step by step on a software Vulkan device: still
+  water, the hydrostatic column, a hydrostatic outlet with slip walls, dam breaks (Euler, BDF2, a changing step,
+  predictor, correctors, outer iterations, α sub-steps), distorted hexahedra and polyhedra, standing waves, a
+  channel with an inlet level, a 3D dam break and the SST model on a flat plate and under a free surface: 1e-10
+  and better in 64-bit numbers, 1e-3 in 32-bit (a few percent in the air of surface cells in violent flows);
+  speed is not yet measured on a real GPU. Example: `gpu_twophase_bench`.
 - **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
   now gives the log law on the inlet and in the starting field, on the CPU and the GPU; before,
   the whole inlet took the speed at the reference height. A profile whose speed high up would

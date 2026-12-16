@@ -106,8 +106,7 @@ pub struct GpuTwoPhaseOptions {
     /// in [`GpuTwoPhase::pressure_fallback`].
     pub pressure: DeviceMethod,
     /// How to make the level gravity module for a case with `Settings::level_gravity` on (gravity on): called by
-    /// [`GpuTwoPhase::with_options`]. `None`: such a case is refused (or attach the module later with
-    /// [`GpuTwoPhase::set_level_gravity`], on a case whose settings have it off).
+    /// [`GpuTwoPhase::with_options`]. `None`: such a case is refused.
     pub level_gravity: Option<LevelGravityFactory>,
 }
 
