@@ -728,6 +728,29 @@ fn host_cost_of_a_step() {
     }
 }
 
+#[test]
+fn a_profiled_step_gives_the_answer_of_a_merged_one() {
+    let Some(ctx) = device() else { return };
+    let p = Precision::F64;
+    // `profile` splits the step into waited phases (for the timings of the bench); the numbers must not change
+    let s = dam_break(p, Settings { time_scheme: TimeScheme::Bdf2, correctors: 2, momentum_predictor: true, ..Settings::default() });
+    let mut merged = gpu_for(&ctx, &s, p);
+    let mut split = gpu_for(&ctx, &s, p);
+    split.profile = true;
+    for _ in 0..4 {
+        let a = merged.step(1e-3);
+        let b = split.step(1e-3);
+        assert_eq!(a.pressure_iterations, b.pressure_iterations);
+    }
+    let (a, b) = (merged.velocity().unwrap(), split.velocity().unwrap());
+    let worst = (0..2).map(|i| maxdiff(&a[i], &b[i], 0.1)).fold(0.0, f64::max).max(maxdiff(&merged.alpha_cells().unwrap(), &split.alpha_cells().unwrap(), 1.0)).max(maxdiff(&merged.pressure().unwrap(), &split.pressure().unwrap(), 1.0));
+    println!("profiled against merged steps: {worst:.1e}");
+    assert!(worst < 1e-10, "{worst}");
+    let t = split.phase_times();
+    assert!(t.alpha > 0.0 && t.alpha.is_finite());
+    assert_eq!(merged.phase_times().alpha, 0.0);
+}
+
 // ---- the k-ω SST model ---------------------------------------------------------------------------------------------
 
 /// The dam break with the model on its walls.
