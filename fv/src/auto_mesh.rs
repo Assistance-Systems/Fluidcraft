@@ -934,24 +934,38 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
             n = (n * 2 / 3).max(2);
             counts.push(n);
         }
-        let mut grown = Err(MeshError::Cancelled);
+        // a stack is kept only when it adds no bad cell to the wall it grows from: layers over a
+        // wall snapping could not reach turn into cells above 70° non-orthogonality
+        let merged = out.mesh.clone();
+        let bad_merged = summary(&merged).bad_cells;
+        let bad_snapped = summary(&snapped).bad_cells;
+        let mut grown: Result<(PolyMesh, LayerReport), MeshError> = Err(MeshError::Topology("no layer count gave a mesh without bad cells".into()));
         let mut kept = spec.layers;
+        let mut worse = 0;
         for &n in &counts {
             let try_spec = LayerSpec { layers: n, ..spec.clone() };
-            grown = add_layers_with(&out.mesh, &try_spec, progress).or_else(|e| {
+            let mut r = add_layers_with(&merged, &try_spec, progress).map(|g| (g, bad_merged));
+            if let Err(e) = &r {
                 if matches!(e, MeshError::Cancelled) {
-                    return Err(e);
+                    return Err(MeshError::Cancelled.to_string());
                 }
-                let r = add_layers_with(&snapped, &try_spec, progress);
-                if r.is_ok() {
-                    out.mesh = snapped.clone();
-                }
-                r
-            });
-            kept = n;
-            if !matches!(&grown, Err(e) if !matches!(e, MeshError::Cancelled)) {
-                break;
+                r = add_layers_with(&snapped, &try_spec, progress).map(|g| (g, bad_snapped));
             }
+            match r {
+                Ok((g, bad_before)) => {
+                    if summary(&g.0).bad_cells <= bad_before {
+                        grown = Ok(g);
+                        kept = n;
+                        break;
+                    }
+                    worse = n;
+                }
+                Err(MeshError::Cancelled) => return Err(MeshError::Cancelled.to_string()),
+                Err(e) => grown = Err(e),
+            }
+        }
+        if grown.is_err() && worse > 0 {
+            warnings.push(format!("prism layers with up to {} layers left cells above 70° non-orthogonality where the wall does not reach the surface, so they were left out", counts[0]));
         }
         if grown.is_ok() && kept < spec.layers {
             warnings.push(format!(
