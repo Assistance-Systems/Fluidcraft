@@ -116,6 +116,9 @@ impl Session {
                 notes.push(format!("the case's named versions could not be read: {e}"));
             }
         }
+        // the automatic values (precision, collision, turbulence) a file may leave out are filled
+        // in now, so a case just opened has no unsaved changes
+        self.refresh_auto();
         self.mark_saved();
         Ok(notes)
     }

@@ -132,7 +132,7 @@ impl Studio {
         let busy = st.running;
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
-                ui.label("Each Step");
+                ui.label("Step runs").on_hover_text("How many iterations or time steps one press of Step runs, whatever the stopping criteria say");
                 if let Some(n) = crate::solution::step_count(ui, st) {
                     self.exec_command("value.set", serde_json::json!({"node": "solvers/solver", "field": "step_size", "value": n}), false);
                 }
@@ -159,7 +159,8 @@ impl Studio {
                         }
                     }
                     SolverMethod::FvRans { .. } | SolverMethod::FvDensity { .. } => {
-                        ui.weak(format!("CPU, {} threads", self.session.case.solver.numerics.threads_row().value));
+                        let n = self.session.case.solver.numerics.threads_row().value;
+                        ui.weak(format!("CPU, {n} thread{}", if n == 1 { "" } else { "s" }));
                     }
                 });
                 if let Some(g) = device {
@@ -229,6 +230,11 @@ impl Studio {
             let search = crate::keys::text(ui.ctx(), crate::keys::Do::Search);
             if ui.button(RichText::new(format!("Search commands   {search}")).weak()).on_hover_text("Find any action, tree node or word").clicked() {
                 self.palette.toggle();
+            }
+            ui.separator();
+            let key = crate::keys::text(ui.ctx(), crate::keys::Do::Settings);
+            if ribbon::icon_button(ui, Icon::Gear, "Settings", true).on_hover_text(format!("Settings: theme, mouse, layout, units and keys ({key})")).clicked() {
+                self.settings.open_at(super::settings::Page::Appearance);
             }
             ui.separator();
             let busy = self.running();

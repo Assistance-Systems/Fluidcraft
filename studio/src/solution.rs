@@ -346,7 +346,7 @@ pub fn threads_row(ui: &mut egui::Ui, r: &serde_json::Value) -> Option<(String, 
     out
 }
 
-/// The Numerics (optional) section of the Solver panel for a pressure-based finite-volume run:
+/// The Numerics section of the Solver panel for a pressure-based finite-volume run:
 /// how pressure and velocity are coupled, and each numerics value as `value.list` gives it
 /// (`rows`), Auto until set. Returns a value to set (`Some`) or hand back (`None`), by field.
 /// `running`: the case runs, and takes a change from its next iteration (time step).
@@ -363,7 +363,7 @@ pub fn expert(ui: &mut egui::Ui, transient: bool, running: bool, rows: &[serde_j
 fn numerics_fold(ui: &mut egui::Ui, transient: bool, running: bool, rows: &[serde_json::Value], sol: &mut SolutionUi, expert: bool) -> Option<(String, Option<serde_json::Value>)> {
     let mut out = None;
     let open = if expert { None } else { std::mem::take(&mut sol.show_numerics).then_some(true) };
-    let (title, id) = if expert { ("Expert", "fv_expert") } else { ("Numerics (optional)", "fv_numerics") };
+    let (title, id) = if expert { ("Linear solvers (expert)", "fv_expert") } else { ("Numerics", "fv_numerics") };
     egui::CollapsingHeader::new(title).id_salt(id).open(open).show(ui, |ui| {
         if expert {
             ui.weak("How accurately each linear system of the pressure and momentum equations is solved inside an iteration: the factor its residual must fall by, and the most iterations it may take. The defaults suit most cases; set one to lock it, Reset hands it back. (STAR-CCM+: linear solver tolerance and maximum cycles; Fluent: solver termination criteria)");
