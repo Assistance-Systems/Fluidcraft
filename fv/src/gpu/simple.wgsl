@@ -191,3 +191,69 @@ fn k_red_fin(@builtin(local_invocation_id) l: vec3<u32>) {
     let s = tree_sum(l.x);
     if (l.x == 0u) { oa[p.i0] = s; }
 }
+
+// ---- transient runs -------------------------------------------------------------------------------
+
+// The coefficient of the transient Rhie-Chow term in the cells, (V / a_P) / dt, from the diagonal of
+// the first momentum matrix (the time term and the relaxation in it); `Simple::iterate` interpolates
+// it to the faces. vol; ia diag; sc[0] dt; oa out. One thread per cell.
+@compute @workgroup_size(256)
+fn k_rdt(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    oa[c] = vol[c] / ia[c] / sc[0];
+}
+
+// One time level's share of the flux of HbyA, carried on the inner faces with the old flux instead
+// of the interpolated old velocity: oa += c coef (F_old - F(u_old)) with c = sc[0]. ia the face
+// coefficient (r_a / dt interpolated), ib the old flux, ic the flux of the old velocity (gradient
+// corrected, as HbyA's); oa the flux of HbyA. One thread per inner face (p.n = n_internal).
+@compute @workgroup_size(256)
+fn k_rc_add(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    oa[f] = oa[f] + sc[0] * ia[f] * (ib[f] - ic[f]);
+}
+
+// The Courant number of every cell, 0.5 sum |F| dt / V over its faces in increasing face order
+// (Simple::courant_stats): own, cst, cfc, vol; ia flux; sc[0] dt; oa out.
+@compute @workgroup_size(256)
+fn k_courant(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    var s = real(0);
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        s = s + abs(ia[cfc[k]]);
+    }
+    oa[c] = real(0.5) * s * sc[0] / vol[c];
+}
+
+// oa[group] = largest ia[i] over the group's 256 items (i < p.n; the numbers are not negative).
+@compute @workgroup_size(256)
+fn k_red_max(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let grp = wg.x + wg.y * nw.x;
+    let i = grp * WG + l.x;
+    var v = real(0);
+    if (i < p.n) { v = ia[i]; }
+    shared_sum[l.x] = v;
+    workgroupBarrier();
+    for (var s = 128u; s > 0u; s = s >> 1u) {
+        if (l.x < s) { shared_sum[l.x] = max(shared_sum[l.x], shared_sum[l.x + s]); }
+        workgroupBarrier();
+    }
+    if (l.x == 0u && grp * WG < p.n) { oa[grp] = shared_sum[0]; }
+}
+
+// oa[p.i0] = largest of ia[0 .. p.i1], by one workgroup (dispatched over 256 threads).
+@compute @workgroup_size(256)
+fn k_red_maxfin(@builtin(local_invocation_id) l: vec3<u32>) {
+    var v = real(0);
+    for (var k = l.x; k < p.i1; k = k + WG) { v = max(v, ia[k]); }
+    shared_sum[l.x] = v;
+    workgroupBarrier();
+    for (var s = 128u; s > 0u; s = s >> 1u) {
+        if (l.x < s) { shared_sum[l.x] = max(shared_sum[l.x], shared_sum[l.x + s]); }
+        workgroupBarrier();
+    }
+    if (l.x == 0u) { oa[p.i0] = shared_sum[0]; }
+}

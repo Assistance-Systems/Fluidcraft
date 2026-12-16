@@ -101,6 +101,25 @@ format or the command layer. The Windows package carries the newest version's no
   to a tight tolerance for such comparisons (`turbulence::with_transport_controls`). Checked on a
   software Vulkan device; speed is not yet measured on a real GPU. Example:
   `gpu_simple_bench --case sst-plate`.
+- **Time stepping on the GPU (experimental).** `GpuSimple` now takes a `Simple` case with
+  `start_transient` and steps it on the device as `Simple::step` does: Euler or BDF2, outer
+  iterations to a residual tolerance, `set_dt`, `begin_step` and `end_step`, the old and old-old
+  levels of the velocity, the face fluxes and (with k-ω SST) k and ω as device buffers, the time
+  term in the momentum and turbulence matrices, the transient Rhie–Chow correction of the flux of
+  HbyA with the old fluxes, and the Courant number of the step's report as a reduction on the
+  device. An outer iteration costs the host what a steady one does (5 submissions and 5 waits on a
+  laminar cavity), a step one submission more; the k and ω equations are now solved side by side in
+  one submission (a turbulent iteration went from 9.3 submissions and 7.3 waits to 7.0 and 6.7).
+  `GpuSimple::to_host` and `load` carry the old levels, fluxes and time, so a run goes from the
+  device to the CPU and back, or from the CPU to the device at any step. Boundary values that follow
+  time (`follow_time`) and moving meshes are still refused by name (`Simple::gpu_blockers`). The
+  steps, reports and fields of a lid-driven cavity from rest (2D and 3D), a channel, the DFG
+  cylinder on its coarse mesh and a turbulent flat plate and half channel agree with the CPU's to
+  1e-8 in 64-bit numbers (1e-3 in 32-bit; every linear solve taken to the same tight tolerance), an
+  impulsively started Couette flow follows its series solution (BDF2 within 1.2e-4, Euler within
+  4.4e-3) and the two schemes converge at their orders (1.0 and 2.3). Checked on a software
+  Vulkan device; speed is not yet measured on a real GPU. Example:
+  `gpu_simple_bench --transient --steps 5 --dt 0.05`.
 - **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
   now gives the log law on the inlet and in the starting field, on the CPU and the GPU; before,
   the whole inlet took the speed at the reference height. A profile whose speed high up would

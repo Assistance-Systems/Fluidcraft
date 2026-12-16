@@ -516,13 +516,22 @@ impl FvDevice {
     /// old level (as [`ScalarField::store_old`]). Submits at once; the flags of `f` are updated.
     pub fn store_old(&self, f: &mut GpuField) -> Result<(), String> {
         let mut plan = Plan::new();
-        if f.has_old {
-            self.copy(&mut plan, &f.old, &f.old_old)?;
-            f.has_old_old = true;
-        }
-        self.copy(&mut plan, &f.cells, &f.old)?;
-        f.has_old = true;
+        self.store_old_plan(&mut plan, f)?;
         self.run(&plan);
+        Ok(())
+    }
+
+    /// [`FvDevice::store_old`] as steps of a plan, to share a submission with other work (the start of
+    /// a time step shifts the levels of several fields at once). The flags of `f` are updated now, as
+    /// the plan will have it by the time it has run: the old-old level is there if there was an old
+    /// level, as on the host (`ScalarField::store_old` takes the old level, which may be none).
+    pub fn store_old_plan(&self, plan: &mut Plan, f: &mut GpuField) -> Result<(), String> {
+        if f.has_old {
+            self.copy(plan, &f.old, &f.old_old)?;
+        }
+        f.has_old_old = f.has_old;
+        self.copy(plan, &f.cells, &f.old)?;
+        f.has_old = true;
         Ok(())
     }
 

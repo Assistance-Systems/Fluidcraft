@@ -513,15 +513,20 @@ fn flow_conditions_the_device_does_not_have_are_refused_by_name() {
     assert!(moving_lid.gpu_blockers().is_empty());
     let overset = channel_with(FlowBc::Overset, FlowBc::Wall([0.0; 3]), None);
     assert!(overset.gpu_blockers().is_empty());
+    let mut transient = channel_with(FlowBc::Outlet(0.0), FlowBc::Wall([0.0; 3]), None);
+    transient.start_transient(0.1, fluidcraft_fv::ops::TimeScheme::Bdf2);
+    assert!(transient.gpu_blockers().is_empty(), "{:?}", transient.gpu_blockers());
 
     let ctx = device();
     let cases: Vec<(&str, Simple)> = vec![
         ("MovingWall", channel_with(FlowBc::Outlet(0.0), FlowBc::MovingWall, None)),
         ("TotalPressure", channel_with(FlowBc::Outlet(0.0), FlowBc::Wall([0.0; 3]), Some(FlowBc::TotalPressure(1.0)))),
         ("Outflow", channel_with(FlowBc::Outflow(1.0), FlowBc::Wall([0.0; 3]), None)),
-        ("transient", {
+        // (transient runs are on the device, see tests/gpu_transient.rs; boundary values that follow time are not)
+        ("follow time", {
             let mut s = channel_with(FlowBc::Outlet(0.0), FlowBc::Wall([0.0; 3]), None);
             s.start_transient(0.1, fluidcraft_fv::ops::TimeScheme::Euler);
+            s.follow_time("inlet", |t, _| [1.0 + t, 0.0, 0.0]).unwrap();
             s
         }),
         // k-ω SST is on the device (tests/gpu_sst.rs); the other models are not
