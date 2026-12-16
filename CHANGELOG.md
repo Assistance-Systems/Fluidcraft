@@ -135,6 +135,22 @@ format or the command layer. The Windows package carries the newest version's no
   sub-stepping: 1e-12 in 64-bit numbers, 1e-4 in 32-bit; checked on a software Vulkan device, speed is not
   yet measured on a real GPU. Not on the device: the multi-fluid transport and the Lee and cavitation
   mass-transfer sources around α. Example: `gpu_alpha_bench`.
+- **Level gravity flux of the free-surface step on the GPU (experimental).** `GpuLevelGravity` (feature
+  `gpu` of `fluidcraft-fv`) is the CPU's `TwoPhase::level_gravity_flux` on the device, the part of the
+  VOF step that was a hot spot of large meshes (`cut_level`, `cell_points`): for every cell at the
+  free surface the local level of the horizontal plane that holds the water of the cell and of its
+  neighbours above and below (regula falsi with the Illinois step on the water volume, every cell
+  clipped exactly by the plane, on hexahedra, tetrahedra, prisms and polyhedra), then the gravity
+  flux of the two cells' hydrostatic potentials on every face. Two kernels (one thread per cell
+  with the cut cells gathered into the first threads of each workgroup, one thread per face, no
+  atomics), encoded into the caller's command encoder or appended to a plan: no submission and no
+  read-back of its own. A cell whose group has more than 32 distinct cells is refused by naming
+  it. Checked against the CPU on flat, tilted, curved and slotted surfaces and noisy fields over
+  uniform, graded, skewed and rotated hexahedra, tetrahedra, polyhedra and prisms, with gravity
+  along an axis and tilted: 3e-15 of the largest face flux in 64-bit numbers and 5e-7 in 32-bit
+  numbers; a flat surface gives every cut cell its plane's height (1e-14 of a cell height) and
+  the balanced flux of that plane. Checked on a software Vulkan device; speed is not yet measured on
+  a real GPU. `TwoPhase::level_gravity_flux` is public. Example: `gpu_levelgrav_bench`.
 - **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
   now gives the log law on the inlet and in the starting field, on the CPU and the GPU; before,
   the whole inlet took the speed at the reference height. A profile whose speed high up would

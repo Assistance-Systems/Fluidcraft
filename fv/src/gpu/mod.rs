@@ -243,6 +243,27 @@
 //! inverse on the device (it would take the pressure solve's first read-back away), and the
 //! precomputed inverse of the least-squares gradient's 3 × 3 matrices.
 //!
+//! # The level gravity flux (work package 6c1)
+//!
+//! [`GpuLevelGravity`] is the CPU's `TwoPhase::level_gravity_flux` on the device: for every cut cell
+//! (`1e-10 < α < 1 − 1e-10`) the local level of the horizontal plane that holds the water of the cell and of its face
+//! neighbours above and below (`cut_level` and [`group_level`](crate::vof::init::group_level): regula falsi with the
+//! Illinois step on the water volume, every cell of the group clipped exactly by the plane, on any cell shape), then on
+//! every internal face the flux `(Φ_n − Φ_o) |S|²/(d·S) rAUf` of the hydrostatic potentials of the two cells for the face's
+//! level (the mean of the cut cells' levels, or the α = ½ crossing between the centres). Two kernels, `k_lg_level` (the
+//! cut cells of a workgroup are gathered into its first threads by a scan in shared memory: no atomics, and a thin
+//! free surface through a large mesh does not leave warps running for one cell in thirty) and `k_lg_face`, encoded into
+//! the caller's command encoder ([`GpuLevelGravity::plan`]) or as a [`Plan`] to append ([`GpuLevelGravity::steps`]):
+//! no submission, no read-back, the bind groups made once per set of buffers. The groups, the cells' height ranges and
+//! the volumes of the tetrahedra the clipping decomposes each cell into are made on the host once per mesh (the device
+//! holds no points). A group lives in private arrays of at most [`LEVEL_MAX_GROUP`] distinct cells: a mesh with a larger
+//! one is refused by naming the cell. Not on the device: overset (frozen) cells, which the CPU's `cut_level` treats
+//! as boundaries; gravity zero (use the plain gravity flux). The tests (`gpu_levelgrav`) compare the flux with the
+//! CPU's on flat, tilted, curved and slotted surfaces and noisy fields over hexahedra (uniform, graded, skewed,
+//! rotated), tetrahedra, polyhedra and prisms with gravity along an axis and tilted: 3e-15 of the largest face flux in
+//! 64-bit numbers, 5e-7 in 32-bit numbers; a flat surface gives every cut cell its plane's height (1e-14 of a cell
+//! height in 64-bit numbers) and the balanced flux of that plane. The example `gpu_levelgrav_bench` times both.
+//!
 //! # Precision
 //!
 //! [`Precision::F64`] needs a device with `SHADER_F64` and gives the CPU solver's answer to

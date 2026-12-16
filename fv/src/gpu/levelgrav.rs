@@ -36,6 +36,17 @@
 //!   bracket's span (the CPU's 1e-14 and 1e-13 in 64-bit numbers). The levels agree with the CPU's to 1e-14 of a cell
 //!   height in 64-bit numbers and 4e-6 in 32-bit numbers.
 //!
+//! # Use
+//!
+//! ```text
+//! let lg = GpuLevelGravity::new(&dev, &case.m, settings.gravity, phases.rho_water, phases.rho_air)?;   // once per mesh
+//! // in the plan of a pressure corrector, after the density (GpuMixture) and rAUf are made:
+//! lg.plan(&dev, &mut enc, &alpha_field, &mixture.rho, &r_auf, &phig)?;     // or plan.extend(&lg.steps(&dev, ..)?)
+//! ```
+//!
+//! `phig` is zero on the boundary faces, so a face array that the plain gravity flux (`−(g·x_f) Δρ |S|²/(d·S) rAUf`)
+//! also fills can be swapped for it without touching the rest of the step.
+//!
 //! # The two kernels
 //!
 //! `k_lg_level` runs one thread per cell, but only the cut cells compute: the cut cells of a workgroup are gathered
@@ -48,8 +59,10 @@
 //! buffers makes the bind groups (a few small buffers); the calls after it find them.
 //!
 //! The kernels bind their own index data to the index roles (the group of every cell, the points of every face and
-//! the points: see the head of `levelgrav.wgsl`), so the mesh upload of the operators is not touched. The extra
-//! device memory is about `16 n_cells + 4 (n_faces + Σ face points) + 3 n_points + 4 n_cells` numbers.
+//! the points: see the head of `levelgrav.wgsl`), so the mesh upload of the operators is not touched. The tables take
+//! about 140 bytes per hexahedron in 64-bit numbers (100 in 32-bit numbers: a million cells take 138 and 100 MiB);
+//! the largest is the faces' point lists, 48 bytes per hexahedron, which one binding of 128 MiB holds up to about
+//! 2.7 million cells (the constructor says so when a table does not fit).
 
 use super::context::{GpuContext, Precision};
 use super::field::{GpuArray, GpuField};
@@ -147,6 +160,9 @@ fn group_of(m: &FvMesh, up: V3, c: usize, out: &mut Vec<(usize, usize)>) {
     }
 }
 
+/// The groups of one run of cells: their entries, the number of entries of each cell, the most distinct cells of one.
+type Piece = (Vec<u32>, Vec<u32>, usize);
+
 /// What the host makes of a mesh (see the head of `levelgrav.wgsl`).
 struct Tables {
     /// Starts of the groups (absolute indices into this array), then the entries.
@@ -168,7 +184,7 @@ fn tables(m: &FvMesh, up: V3, max_group: usize) -> Result<Tables, String> {
         return Err(format!("level gravity on the device: {nc} cells, at most {} fit an entry of a group", (1usize << CELL_BITS) - 1));
     }
     // the groups, in pieces of CHUNK cells
-    let pieces: Vec<Result<(Vec<u32>, Vec<u32>, usize), String>> = (0..nc.div_ceil(CHUNK))
+    let pieces: Vec<Result<Piece, String>> = (0..nc.div_ceil(CHUNK))
         .into_par_iter()
         .map(|b| {
             let (mut entries, mut counts, mut most) = (Vec::new(), Vec::new(), 0usize);
@@ -360,6 +376,11 @@ impl GpuLevelGravity {
     /// The largest number of distinct cells in a group of this mesh.
     pub fn max_group(&self) -> usize {
         self.max_group
+    }
+
+    /// Bytes of device memory the tables and the levels take.
+    pub fn bytes(&self) -> u64 {
+        [&self.group, &self.fstart, &self.fpts, &self.points, &self.cell_data].iter().map(|b| b.size()).sum::<u64>() + self.level.bytes()
     }
 
     /// The local level of the cut cells (`1e-10 < α < 1 − 1e-10`) of the last run, a device array over the cells.

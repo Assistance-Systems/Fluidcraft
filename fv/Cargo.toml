@@ -38,3 +38,7 @@ required-features = ["gpu"]
 [[example]]
 name = "gpu_alpha_bench"
 required-features = ["gpu"]
+
+[[example]]
+name = "gpu_levelgrav_bench"
+required-features = ["gpu"]

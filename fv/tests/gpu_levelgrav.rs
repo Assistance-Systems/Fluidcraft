@@ -94,6 +94,7 @@ fn meshes() -> Vec<(&'static str, FvMesh)> {
         ("graded hexahedra", mesh3([10, 14, 8], [3.0, 0.3, 2.0], CellShape::Hex, 0.0)),
         ("skewed hexahedra", mesh3([12, 12, 10], [1.0, 1.5, 1.0], CellShape::Hex, 0.3)),
         ("rotated hexahedra", rotated([12, 12, 10])),
+        ("thin layers", mesh3([8, 24, 8], [1.0, 40.0, 1.0], CellShape::Hex, 0.0)),
         ("tetrahedra", mesh3([7, 7, 7], [1.0; 3], CellShape::Tet, 0.0)),
         ("skewed tetrahedra", mesh3([6, 8, 6], [1.0, 1.0, 1.0], CellShape::Tet, 0.2)),
         ("polyhedra", mesh3([10, 10, 8], [1.0; 3], CellShape::Poly, 0.0)),
@@ -520,12 +521,12 @@ fn refusals_name_what_the_device_does_not_do() {
     let rho = dev.cell_scalar("rho").unwrap();
     let r_auf = dev.face_scalar("rauf").unwrap();
     let short = dev.cell_scalar("short").unwrap();
-    let e = lg.flux(&dev, &alpha, &rho, &short).err().expect("rAUf of the wrong length is refused");
+    let e = lg.flux(&dev, &alpha, &rho, &short).expect_err("rAUf of the wrong length is refused");
     assert!(e.contains("rAUf"), "{e}");
     if ctx.f64 {
         let dev64 = dev_for(&ctx, &m, Precision::F64);
         let rho64 = dev64.cell_scalar("rho").unwrap();
-        let e = lg.flux(&dev, &alpha, &rho64, &r_auf).err().expect("a 64-bit density in a 32-bit device is refused");
+        let e = lg.flux(&dev, &alpha, &rho64, &r_auf).expect_err("a 64-bit density in a 32-bit device is refused");
         assert!(e.contains("density"), "{e}");
     }
     println!("refusals: ok");
@@ -676,5 +677,20 @@ fn grids_of_workgroups() {
         println!("{p:?}: workgroups in grids of 3, difference {d:.2e}");
         assert!(d <= tol(p), "{p:?}: {d:e}");
         assert!(max_abs(&got) > 0.0);
+    }
+}
+
+/// A mesh of 28 000 cells: many workgroups, a surface that crosses all of them, both precisions.
+#[test]
+fn a_larger_mesh() {
+    let Some(ctx) = device() else { return };
+    let m = mesh3([30, 30, 30], [1.0, 1.0, 1.0], CellShape::Hex, 0.25);
+    for p in precisions(&ctx) {
+        for g in [AXIS, TILTED] {
+            let alpha = (surfaces()[1].1)(&m, g);
+            let (d, nonzero, cut) = compare(&ctx, p, &m, g, &alpha);
+            println!("{p:?} {} cells, {cut} cut, {nonzero} faces with flux, difference {d:.2e}", m.n_cells());
+            assert!(cut > 500 && d <= tol(p), "{p:?}: {d:e}");
+        }
     }
 }
