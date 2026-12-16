@@ -1254,6 +1254,9 @@ pub enum PartShape {
         value: f64,
         #[serde(default, skip_serializing_if = "Repeat::is_single")]
         repeat: Repeat,
+        /// Rounds of geometry smoothing (see `Displayer::smooth_geometry`); 0 = none.
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        smooth_geometry: u32,
     },
     /// The cells where a field lies between `min` and `max` ("Threshold"), or above, below or
     /// outside them (`mode`).

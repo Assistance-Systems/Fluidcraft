@@ -501,7 +501,7 @@ impl<'a> Builder<'a> {
                 }
                 Built::Surface(g, None)
             }
-            PartShape::Isosurface { field, value, repeat } => {
+            PartShape::Isosurface { field, value, repeat, smooth_geometry } => {
                 let f = match self.per_zone(field) {
                     Ok(f) => f,
                     Err(e) => {
@@ -512,7 +512,9 @@ impl<'a> Builder<'a> {
                 let values: Vec<f64> = repeat.offsets().iter().map(|d| value + d).collect();
                 let mut s = Valued::<TriSurface>::default();
                 for v in &values {
-                    s.append(iso::isosurface(self.set, &f, *v, col));
+                    let mut one = iso::isosurface(self.set, &f, *v, col);
+                    iso::smooth_geometry(&mut one, *smooth_geometry);
+                    s.append(one);
                 }
                 if s.triangles() == 0 {
                     let shown: Vec<String> = values.iter().map(|v| num(*v)).collect();
@@ -1358,7 +1360,7 @@ mod tests {
         let grid = area(PartShape::Grid { origin: [0.25, 0.25, 0.5], u: [0.5, 0.0, 0.0], v: [0.0, 0.5, 0.0], resolution: [11, 31] });
         assert!((grid - 0.25).abs() < 1e-6, "{grid}");
         // f = x: three isosurfaces at x = 0.25, 0.5, 0.75, each a unit square
-        let iso = area(PartShape::Isosurface { field: FieldRef::new("f"), value: 0.5, repeat: Repeat::List { offsets: vec![-0.25, 0.0, 0.25] } });
+        let iso = area(PartShape::Isosurface { field: FieldRef::new("f"), value: 0.5, repeat: Repeat::List { offsets: vec![-0.25, 0.0, 0.25] }, smooth_geometry: 0 });
         assert!((iso - 3.0).abs() < 0.05, "{iso}");
         // f = x: below 0.25 and above 0.75 hold half the cells together
         let t = |mode| area(PartShape::Threshold { field: FieldRef::new("f"), min: 0.25, max: 0.75, mode });
@@ -1419,7 +1421,7 @@ mod tests {
             DerivedPart::new("Probe line", PartShape::Line { from: [-0.5, 0.5, 0.5], to: [1.5, 0.5, 0.5], points: 0 }),
             DerivedPart::new("Probe", PartShape::Point { at: [0.5, 0.5, 0.5] }),
             DerivedPart::new("Hull", PartShape::Stl { path: "hull.stl".into(), scale: 1.0 }),
-            DerivedPart::new("Vortex", PartShape::Isosurface { field: FieldRef::new("f"), value: 0.5, repeat: Default::default() }),
+            DerivedPart::new("Vortex", PartShape::Isosurface { field: FieldRef::new("f"), value: 0.5, repeat: Default::default(), smooth_geometry: 0 }),
         ];
         let by_f = ColorBy::Field { field: FieldRef::new("f"), scale: ColorScaleSpec::default() };
         for set in [lattice_set([24, 24, 24], [0.0; 3], 1.0 / 24.0, |x| x[0], ux), poly_set([16, 16, 16], [0.0; 3], [1.0; 3], 0.2, |x| x[0], ux)] {
