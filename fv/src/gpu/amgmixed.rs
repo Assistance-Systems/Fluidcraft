@@ -306,6 +306,12 @@ impl Work {
         self.mixed.as_ref().map_or(0, |m| m.w32.damg_dispatches())
     }
 
+    /// The number of the CPU structure the 32-bit hierarchy of the last mixed-precision solve was made from (`None` before the
+    /// first); it changes when the structure is built again.
+    pub fn mixed_structure(&self) -> Option<u64> {
+        self.mixed.as_ref().and_then(|m| m.w32.damg_structure())
+    }
+
     /// Solves the 32-bit hierarchy of the mixed-precision solves has served.
     pub fn mixed_solves(&self) -> usize {
         self.mixed.as_ref().map_or(0, |m| m.w32.damg_solves())
