@@ -305,6 +305,10 @@ fn op_bytes(op: &Op, rs: u64, cg: u64, ni: u64, dims: &[Dims]) -> u64 {
             let first = d.n as f64 / d.colours.max(1) as f64;
             (d.n * (4 + rs)) + (first * (per_row(d) * (4 + rs) as f64 + (4 + 3 * rs) as f64)) as u64
         }
+        // the Chebyshev smoother (see `DevAmg::level_bytes`): bit 0 of `aux` stores the direction, bit 1 reads the previous one
+        ("a_cheb_zero", Some(_)) => n_items * (3 + (op.aux & 1) as u64) * rs,
+        ("a_cheb", Some(d)) => (n_items as f64 * (per_row(d) * (4 + rs) as f64 + (4 + (5 + (op.aux & 1) as u64 + (op.aux >> 1) as u64) * rs) as f64)) as u64,
+        ("a_prolong_cheb", Some(d)) => d.nnz * (4 + rs) + d.n * (8 + 6 * rs),
         ("a_resid", Some(d)) => (n_items as f64 * (per_row(d) * (4 + rs) as f64 + (4 + 5 * rs) as f64)) as u64,
         ("a_restrict", Some(d)) => d.nnz * (4 + rs) + d.n * (4 + 4 * rs) + d.n * 4 + d.nc * rs,
         ("a_gather", Some(d)) => d.n * (4 + rs) + d.nc * (4 + rs),

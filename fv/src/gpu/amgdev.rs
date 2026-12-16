@@ -370,7 +370,8 @@ impl Work {
             let direct = dev.s.direct;
             let set = *st;
             // optimistic: the coarsest matrix factorises (it does unless it is singular)
-            let key: ProgKey = (set.cycle, set.pre_sweeps, set.post_sweeps, direct);
+            self.ensure_poly(&mut dev.g, &set);
+            let key: ProgKey = (set.cycle, set.pre_sweeps, set.post_sweeps, direct, set.smoother);
             let prog = match dev.g.prog.take() {
                 Some((k, p)) if k == key => p,
                 _ => self.build_pcg_amg(&dev.g, &set, direct),
@@ -464,7 +465,7 @@ impl Work {
             let job = Job { prog: &prog, c: *c, mean: None, load: None, store: Some(x) };
             let r = run_jobs_from(&mut [&mut *self], &[job], &Around { before: None, after: around.after, extras: around.extras }, Some(vec![sc]));
             times.solve = t.elapsed().as_secs_f64();
-            dev.g.prog = Some(((set.cycle, set.pre_sweeps, set.post_sweeps, dense), prog));
+            dev.g.prog = Some(((set.cycle, set.pre_sweeps, set.post_sweeps, dense, set.smoother), prog));
             let (mut infos, extras) = r?;
             return Ok((infos.remove(0), extras));
         }

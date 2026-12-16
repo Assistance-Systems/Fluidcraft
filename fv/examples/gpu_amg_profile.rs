@@ -32,6 +32,8 @@
 //! (lavapipe) the times mean nothing; the rows, the dispatch counts, the bytes and the iterations do.
 //!
 //! Options: `--mesh box|kcs`, `--base H`, `--jump J`, `--tol T` (1e-10), `--cycle V|W|F`, `--max-coarse N`, `--pre N`, `--post N`,
+//! `--smoother gs|cheb1|cheb2|cheb3|cheb4` (Gauss-Seidel, the default, or the Chebyshev polynomial of that degree), `--ratio R`
+//! (the Chebyshev interval `[2/R, 2]`, default 4), `--no-fuse-prolong` (degree 1: the prolongation as its own dispatch),
 //! `--fuse-rows N` (the coarse levels of at most N unknowns run as one dispatch; default 2048, 0 = none), `--no-f64` (skip the
 //! 64-bit cycle), `--no-mixed`, `--f32` (add the 32-bit solve), `--reps R` (20), `--iters I` (5), `--host-clock`, `--no-profile`
 //! (the solves only).
@@ -39,7 +41,7 @@
 use fluidcraft_fv::field::{Bc, ScalarField};
 use fluidcraft_fv::gpu::{self, GpuContext, Precision, ProfileOptions};
 use fluidcraft_fv::ops;
-use fluidcraft_fv::solve::{AmgSettings, Controls, Cycle};
+use fluidcraft_fv::solve::{AmgSettings, Controls, Cycle, Smoother};
 use fluidcraft_fv::{FvMesh, LduMatrix};
 use fluidcraft_mesh::block::{BlockMesh, CellShape};
 use fluidcraft_mesh::layers::{add_layers, LayerSpec};
@@ -55,6 +57,10 @@ struct Args {
     jump: f64,
     tol: f64,
     settings: AmgSettings,
+    /// The Chebyshev degree (0: Gauss-Seidel), the interval ratio, whether the prolongation is fused into the first step.
+    degree: usize,
+    ratio: f64,
+    fuse_prolong: bool,
     fuse_rows: usize,
     f64_cycle: bool,
     mixed: bool,
@@ -71,6 +77,9 @@ fn parse() -> Args {
         jump: 800.0,
         tol: 1e-10,
         settings: AmgSettings::gpu(),
+        degree: 0,
+        ratio: 4.0,
+        fuse_prolong: true,
         fuse_rows: gpu::DEFAULT_FUSE_ROWS,
         f64_cycle: true,
         mixed: true,
@@ -124,6 +133,19 @@ fn parse() -> Args {
                 a.settings.post_sweeps = val(i).parse().expect("--post N");
                 i += 1
             }
+            "--smoother" => {
+                a.degree = match val(i).as_str() {
+                    "gs" => 0,
+                    d if d.starts_with("cheb") => d[4..].parse().expect("--smoother chebN"),
+                    d => panic!("--smoother gs or chebN (N 1 to 4), not {d}"),
+                };
+                i += 1
+            }
+            "--ratio" => {
+                a.ratio = val(i).parse().expect("--ratio R");
+                i += 1
+            }
+            "--no-fuse-prolong" => a.fuse_prolong = false,
             "--fuse-rows" => {
                 a.fuse_rows = val(i).parse().expect("--fuse-rows N");
                 i += 1
@@ -147,6 +169,9 @@ fn parse() -> Args {
     }
     if a.sizes.is_empty() {
         a.sizes = vec![32];
+    }
+    if a.degree > 0 {
+        a.settings.smoother = Smoother::Chebyshev { degree: a.degree, ratio: a.ratio, fuse_prolong: a.fuse_prolong };
     }
     a
 }
@@ -174,6 +199,7 @@ fn main() {
         "AMG: {:?} cycle, {} pre and {} post sweeps, coarsest level at most {} unknowns, coarse levels of at most {} unknowns fused into one dispatch; tolerance {:e}",
         a.settings.cycle, a.settings.pre_sweeps, a.settings.post_sweeps, a.settings.max_coarse, a.fuse_rows, a.tol
     );
+    println!("smoother: {:?}", a.settings.smoother);
     let mut variants: Vec<(&str, Precision, bool)> = Vec::new();
     if ctx.f64 && a.f64_cycle {
         variants.push(("64-bit cycle", Precision::F64, false));

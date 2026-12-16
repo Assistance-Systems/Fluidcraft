@@ -201,7 +201,8 @@ impl Work {
         for attempt in 0..2 {
             let direct = dev.s.direct;
             let set = *st;
-            let key: ProgKey = (set.cycle, set.pre_sweeps, set.post_sweeps, direct);
+            w32.ensure_poly(&mut dev.g, &set);
+            let key: ProgKey = (set.cycle, set.pre_sweeps, set.post_sweeps, direct, set.smoother);
             let prog = match dev.g.prog.take() {
                 Some((k, p)) if k == key => p,
                 _ => self.build_mixed_pcg(w32, &dev.g, &set, direct),
@@ -299,7 +300,7 @@ impl Work {
             let job = Job { prog: &prog, c: *c, mean: None, load: None, store: Some(x) };
             let r = run_jobs_from(&mut [&mut *self], &[job], &Around { before: None, after: around.after, extras: around.extras }, Some(vec![sc]));
             times.solve = t.elapsed().as_secs_f64();
-            dev.g.prog = Some(((set.cycle, set.pre_sweeps, set.post_sweeps, dense), prog));
+            dev.g.prog = Some(((set.cycle, set.pre_sweeps, set.post_sweeps, dense, set.smoother), prog));
             dev.solves += 1;
             w32.damg = Some(dev);
             self.amg_times = times;
@@ -422,15 +423,38 @@ impl DevAmg {
             // visits of which the F is one more cycle: counted as W's two, an underestimate)
             amg::Cycle::W | amg::Cycle::F => 1 << l.min(20),
         };
+        let top = self.g.fused_first().unwrap_or(nl - 1);
         let bytes = if l + 1 == nl {
             // the dense inverse: n^2 numbers
             n * n * rs + 2 * n * rs
         } else {
-            let sweep = entries + n * (8 + 5 * rs);
             let nc = self.s.levels[l + 1].pat.n as u64;
             let restrict = entries + n * (4 + 4 * rs) + n * 4 + nc * rs;
             let prolong = n * (4 + 3 * rs);
-            (pre + post) * sweep + restrict + prolong
+            match self.set.smoother {
+                amg::Smoother::Chebyshev { degree, fuse_prolong, .. } if l < top => {
+                    // a step reads the entries and per row the row start, the inverse diagonal and excess, the right-hand
+                    // side and the iterate, and writes the new iterate (`4 + 5 rs`), and reads and writes the direction
+                    // where it keeps one; the first step from zero reads the right-hand side and the inverse diagonal
+                    let deg = degree as u64;
+                    let step = |use_d: bool, store_d: bool| entries + n * (4 + (5 + use_d as u64 + store_d as u64) * rs);
+                    let zero = n * (3 + (deg > 1) as u64) * rs;
+                    let pre: u64 = zero + (1..deg).map(|k| step(true, k + 1 < deg)).sum::<u64>();
+                    let post: u64 = if deg == 1 && fuse_prolong && self.g.levels[l].has_fused_prolong() {
+                        // x~ is made where it is read; the gathers of the neighbours' aggregates and coarse values are taken
+                        // to come from the cache, like the neighbours' values: per row the start, the aggregate, the
+                        // inverse diagonal and excess, the right-hand side, the iterate, the coarse value, the new iterate
+                        entries + n * (8 + 6 * rs)
+                    } else {
+                        prolong + (0..deg).map(|k| step(k > 0, k + 1 < deg)).sum::<u64>()
+                    };
+                    pre + restrict + post
+                }
+                _ => {
+                    let sweep = entries + n * (8 + 5 * rs);
+                    (pre + post) * sweep + restrict + prolong
+                }
+            }
         };
         visits * bytes
     }
