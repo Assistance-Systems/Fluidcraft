@@ -1416,6 +1416,11 @@ fn displayer_ui(ui: &mut egui::Ui, d: &mut Displayer, cx: &Context) {
         ui.checkbox(&mut d.clipped, "Clipped").on_hover_text("the scene's clip planes hide part of it; off draws it whole");
         ui.end_row();
         displayer_mirror_row(ui, d, cx);
+        if matches!(d.shape, Shape::Isosurface { .. }) {
+            field(ui, "Smooth geometry").on_hover_text("Rounds of smoothing of the surface's shape, so it loses the mesh's staircase (Taubin: it does not shrink). 0 draws the surface as the mesh gives it. Colours and values are not changed.");
+            ui.add(egui::DragValue::new(&mut d.smooth_geometry).range(0..=50).speed(0.2).suffix(" rounds"));
+            ui.end_row();
+        }
         if matches!(d.shape, Shape::Surfaces { .. } | Shape::Section { .. } | Shape::Threshold { .. }) {
             field(ui, "Cell edges");
             ui.checkbox(&mut d.edges, "").on_hover_text("draw the mesh on top of the colours");

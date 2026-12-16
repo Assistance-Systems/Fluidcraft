@@ -660,7 +660,8 @@ impl<'a> Builder<'a> {
             Shape::Isosurface { field, value } => match self.per_zone(field) {
                 Err(e) => self.note(e),
                 Ok(f) => {
-                    let s = iso::isosurface(self.set, &f, *value, col);
+                    let mut s = iso::isosurface(self.set, &f, *value, col);
+                    iso::smooth_geometry(&mut s, disp.smooth_geometry);
                     if s.triangles() == 0 {
                         let unit = self.values.unit(&field.name);
                         let range = match self.values.range(field) {

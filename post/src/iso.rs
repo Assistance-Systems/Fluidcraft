@@ -75,6 +75,65 @@ pub fn implicit(set: &FieldSet, level: &(dyn Fn(V3) -> f64 + Sync), colour: Opti
     out
 }
 
+/// Smooth the shape of a surface with `rounds` rounds of Taubin smoothing: each vertex moves
+/// toward the mean of its neighbours (factor 0.5) and then a little back out (-0.53), so the
+/// staircase from the mesh goes but the shape does not shrink. Vertices on an open edge (where
+/// the surface meets a wall or the domain's end) stay put. Values stay on their vertices; normals
+/// are recomputed from the new shape.
+pub fn smooth_geometry(s: &mut Valued<TriSurface>, rounds: u32) {
+    let n = s.prim.positions.len();
+    if rounds == 0 || n == 0 {
+        return;
+    }
+    let mut nbrs: Vec<Vec<u32>> = vec![vec![]; n];
+    let mut edge_count: std::collections::HashMap<(u32, u32), u32> = std::collections::HashMap::new();
+    for t in s.prim.indices.chunks_exact(3) {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            *edge_count.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+            nbrs[a as usize].push(b);
+            nbrs[b as usize].push(a);
+        }
+    }
+    let mut fixed = vec![false; n];
+    for (&(a, b), &c) in &edge_count {
+        if c == 1 {
+            fixed[a as usize] = true;
+            fixed[b as usize] = true;
+        }
+    }
+    for v in &mut nbrs {
+        v.sort_unstable();
+        v.dedup();
+    }
+    let mut pos = s.prim.positions.clone();
+    let mut next = pos.clone();
+    for _ in 0..rounds {
+        for factor in [0.5f32, -0.53] {
+            for i in 0..n {
+                if fixed[i] || nbrs[i].is_empty() {
+                    next[i] = pos[i];
+                    continue;
+                }
+                let mut m = [0.0f32; 3];
+                for &j in &nbrs[i] {
+                    for k in 0..3 {
+                        m[k] += pos[j as usize][k];
+                    }
+                }
+                let c = nbrs[i].len() as f32;
+                for k in 0..3 {
+                    next[i][k] = pos[i][k] + factor * (m[k] / c - pos[i][k]);
+                }
+            }
+            std::mem::swap(&mut pos, &mut next);
+        }
+    }
+    s.prim.normals = crate::model::smooth_normals(&pos, &s.prim.indices);
+    // triangles are wound toward lower values, so the normals keep that sense
+    s.prim.positions = pos;
+}
+
 /// Orient a triangle of tetrahedron corners `p4` with levels `d4` toward its lower corners.
 #[inline]
 fn orient_down(ids: &mut [u32; 3], t: &[EdgeCut; 3], p4: &[V3; 4], d4: &[f64; 4]) {
@@ -289,6 +348,25 @@ mod tests {
                 let p = p.map(|x| x as f64);
                 assert!(dot(nv.map(|x| x as f64), sub(c, p)) > 0.0, "{name}");
             }
+        }
+    }
+
+    #[test]
+    fn smoothing_the_geometry_keeps_the_sphere_size_and_rounds_it() {
+        let c = [0.5, 0.5, 0.5];
+        let r = 0.3;
+        let lat = lattice_set([20, 20, 20], [0.0; 3], 1.0 / 20.0, move |x: V3| norm(sub(x, c)), |_| [0.0; 3]);
+        let mut s = isosurface(&lat, &per_zone(&lat), r, None);
+        let dev = |s: &Valued<TriSurface>| {
+            s.prim.positions.iter().map(|p| (norm(sub(p.map(|x| x as f64), c)) - r).abs()).fold(0.0, f64::max)
+        };
+        let (before, area0) = (dev(&s), s.area());
+        smooth_geometry(&mut s, 5);
+        let area1 = s.area();
+        assert!((area1 - area0).abs() / area0 < 0.03, "shrank: {area0} -> {area1}");
+        assert!(dev(&s) <= before * 1.01);
+        for (p, nv) in s.prim.positions.iter().zip(&s.prim.normals) {
+            assert!(dot(nv.map(|x| x as f64), sub(c, p.map(|x| x as f64))) > 0.0);
         }
     }
 
