@@ -495,6 +495,10 @@ pub struct Displayer {
     /// Also draw it reflected in a plane, as a half model shows whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror: Option<Mirror>,
+    /// Isosurfaces: how many rounds of geometry smoothing (Taubin, which does not shrink the
+    /// shape) to apply to the surface; 0 = the surface as the mesh gives it. The colours stay.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub smooth_geometry: u32,
 }
 
 fn is_zero_f32(x: &f32) -> bool {
@@ -511,7 +515,7 @@ fn is_zero_u32(x: &u32) -> bool {
 
 impl Displayer {
     pub fn new(name: impl Into<String>, shape: Shape, color: ColorBy) -> Displayer {
-        Displayer { name: name.into(), visible: true, opacity: 1.0, shape, color, edges: false, line_width: 0.0, clipped: true, mirror: None }
+        Displayer { name: name.into(), visible: true, opacity: 1.0, shape, color, edges: false, line_width: 0.0, clipped: true, mirror: None, smooth_geometry: 0 }
     }
 
     /// `base`, or `base 2`, `base 3`, … so that it is named apart from displayers `ds`.
@@ -1250,6 +1254,9 @@ pub enum PartShape {
         value: f64,
         #[serde(default, skip_serializing_if = "Repeat::is_single")]
         repeat: Repeat,
+        /// Rounds of geometry smoothing (see `Displayer::smooth_geometry`); 0 = none.
+        #[serde(default, skip_serializing_if = "is_zero_u32")]
+        smooth_geometry: u32,
     },
     /// The cells where a field lies between `min` and `max` ("Threshold"), or above, below or
     /// outside them (`mode`).

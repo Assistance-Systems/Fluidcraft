@@ -83,7 +83,7 @@ impl NewPart {
             }
             NewPart::Isosurface => {
                 let value = if q == "Q-criterion" { 0.25 * (cx.speed.max(1e-9) / l).powi(2) } else { cx.speed };
-                PartShape::Isosurface { field: FieldRef::new(q), value, repeat: Default::default() }
+                PartShape::Isosurface { field: FieldRef::new(q), value, repeat: Default::default(), smooth_geometry: 0 }
             }
             NewPart::Threshold => {
                 PartShape::Threshold { field: FieldRef::component("Velocity", Component::X), min: -10.0 * cx.speed.max(1e-9), max: 0.0, mode: Default::default() }
@@ -291,7 +291,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut PartShape, cx: &Context, bind: &mut B
             crate::xyz::repeat(ui, repeat, origin, normal, step);
         }
         PartShape::Grid { origin, u, v, resolution } => grid_ui(ui, origin, u, v, resolution, cx, step, bind),
-        PartShape::Isosurface { field: f, value, repeat } => {
+        PartShape::Isosurface { field: f, value, repeat, smooth_geometry } => {
             field(ui, "Field");
             crate::scene_editor::field_picker(ui, "part_iso_field", f, cx, false, true);
             ui.end_row();
@@ -301,6 +301,9 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut PartShape, cx: &Context, bind: &mut B
             ui.horizontal(|ui| crate::xyz::number_in_unit(ui, value, &unit, speed, None));
             ui.end_row();
             crate::xyz::values(ui, repeat, *value, &unit, speed);
+            field(ui, "Smooth geometry").on_hover_text("Rounds of smoothing of the surface's shape (Taubin: it does not shrink). 0 = as the mesh gives it.");
+            ui.add(egui::DragValue::new(smooth_geometry).range(0..=50).speed(0.2).suffix(" rounds"));
+            ui.end_row();
         }
         PartShape::Threshold { field: f, min, max, mode } => {
             field(ui, "Field");
