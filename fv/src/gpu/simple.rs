@@ -1,6 +1,7 @@
 //! The SIMPLEC iteration on the device: [`GpuSimple`].
 //!
-//! The steady, incompressible flow solver of [`crate::simple::Simple`], laminar or with the k-ω SST
+//! The incompressible flow solver of [`crate::simple::Simple`], steady or transient (time stepping with outer
+//! iterations), laminar or with the k-ω SST
 //! model, with its fields on the GPU. One [`GpuSimple::iterate`] is `Simple::iterate`, step for step, with the host seeing
 //! nothing but the convergence scalars of the linear solvers and the residuals:
 //!
@@ -29,6 +30,42 @@
 //! numbers and linear solves taken to the same tolerance, iteration histories agree to about 1e-8
 //! (the tests compare them), with 32-bit numbers to about 1e-3.
 //!
+//! # Transient runs
+//!
+//! A solver made from a case with [`Simple::start_transient`] steps in time as the CPU does
+//! ([`GpuSimple::begin_step`], [`GpuSimple::try_iterate`] for each outer iteration,
+//! [`GpuSimple::end_step`], or [`GpuSimple::step`] with its [`StepReport`]; [`GpuSimple::set_dt`]; the names
+//! and the semantics are `Simple`'s), Euler or BDF2:
+//!
+//! * the old and old-old levels of the velocity components (and k and ω with SST) are device buffers
+//!   next to the fields ([`GpuField`]'s `old` and `old_old`), and so are the face fluxes of the previous two
+//!   time levels. `begin_step` shifts them with copies in one submission (no wait: the copies run before the
+//!   step's first outer iteration), as `Simple::begin_step` shifts its `Option`s: after the first
+//!   step of a BDF2 run there is no old-old level and the term is Euler's. ν_t has no time levels (on the CPU
+//!   neither: it is a function of k, ω and the strain rate);
+//! * the time term `c0 V/Δt φ − (c1 φ_old − c2 φ_oldold) V/Δt` is a step ([`FvDevice::ddt`]) of the momentum
+//!   assembly after the diffusion and before the relaxation, and of the k and ω assembly after the
+//!   linearisation of the explicit parts, as in `Simple::iterate` and `solve_transport`; `set_dt` and
+//!   `begin_step` write the constants of the ops (the step, the coefficients, whether the old-old level
+//!   exists) with buffer writes, no pipeline or plan is made again;
+//! * the transient Rhie-Chow correction of the flux of HbyA: the old time levels' share of HbyA,
+//!   `(r_a/Δt)_f · c (F_old − F(u_old))` on the inner faces, with `F(u_old)` the flux of the old velocity with
+//!   the same gradient-corrected face values and shifted boundary values as the flux of HbyA, is a few
+//!   steps (`rc_common` and `rc_level` in the code) after the flux of HbyA (a level is in the plan when the run has
+//!   it and its coefficient is not zero: Euler has one level, BDF2 two after its first step);
+//! * the largest Courant number of a step's report is a reduction on the device (a cell gather of `½ Σ|F| Δt/V`
+//!   and a two-pass maximum) in the last outer iteration's submission, read back with the
+//!   residual sums: a step costs the host no read-back of its own.
+//!
+//! The host cost of an outer iteration is the steady iteration's (the counts of [`gpu::stats`](super::stats)
+//! are in the tests, `gpu_transient`), plus one submission per step for the shift of the levels.
+//! `to_host` and `load` carry the whole transient state (old levels, old fluxes, time, step, scheme) to and
+//! from a host [`Simple`], so a run can go from the device to the CPU and back, and from the CPU to the device
+//! at any step; [`GpuSimple::into_device`] keeps the mesh, kernels and workspace for a solver made later from
+//! the host's case (a steady start on the device, [`Simple::start_transient`] on the host, then transient).
+//! Not on the device: boundary values that follow time ([`Simple::follow_time`]) and moving meshes, which
+//! [`Simple::gpu_blockers`] names.
+//!
 //! # What is on the device
 //!
 //! The case is built on the host as always ([`Simple::new`]: the boundary conditions of each patch
@@ -39,11 +76,11 @@
 //! patches (2D), and zero-gradient boundaries ([`FlowBc::Overset`] without a constraint). The
 //! unsupported rest ([`Simple::gpu_blockers`]) makes `new` return an `Err` that names it, and the
 //! caller runs the case on the CPU: moving walls ([`FlowBc::MovingWall`]), total-pressure inlets,
-//! flow-split outlets, backflow prevention and target flows at outlets, transient runs, turbulence
+//! flow-split outlets, backflow prevention and target flows at outlets, turbulence
 //! other than k-ω SST (with the wall treatments [`WallTreatment`]: low-y+, all-y+ and wall functions; not its
 //! transition variants, DES and SAS, the curvature correction, QCR and rough walls), scalars, buoyancy, momentum sources, overset constraints, non-Newtonian or temperature-dependent
 //! viscosity, variable density, the mixture model, radiation, phase change, moving meshes, frozen
-//! equations, boundary values that follow time, and meshes with coupled faces (periodic).
+//! equations, boundary values that follow time (transient runs are on the device), and meshes with coupled faces (periodic).
 //!
 //! # Vector fields
 //!
@@ -56,12 +93,13 @@
 use super::context::GpuContext;
 use super::field::{DeviceMatrix, GpuArray, GpuField};
 use super::fvk::Role::*;
-use super::fvops::{FvDevice, Op, Plan, SolveAround, SolveJob, Step};
+use super::fvops::{Ddt, FvDevice, Op, Plan, SolveAround, SolveJob, Step};
 use super::krylov::DeviceMethod;
 use super::turb::GpuTurbulence;
 use super::Precision;
 use crate::amg::AmgSettings;
-use crate::simple::{LinearControls, Residuals, Settings, Simple};
+use crate::ops::{ddt_coefficients, TimeScheme};
+use crate::simple::{LinearControls, Residuals, Settings, Simple, StepReport, Transient};
 use crate::solve::SolveInfo;
 #[allow(unused_imports)]
 use crate::turbulence::WallTreatment;
@@ -115,6 +153,29 @@ pub struct PhaseTimes {
     pub turbulence: f64,
 }
 
+/// The time stepping of a transient solver (see "Transient runs" in the module head): the time
+/// level of the face flux, the time terms and the steps of the transient Rhie-Chow term.
+struct TimeState {
+    dt: f64,
+    scheme: TimeScheme,
+    time: f64,
+    /// The face flux at the previous two time levels, and whether they hold one.
+    flux_old: GpuArray,
+    flux_old_old: GpuArray,
+    has_flux_old: bool,
+    has_flux_old_old: bool,
+    /// The time terms of the momentum matrices (one per component in each of the two assembly plans).
+    ddt: Vec<(usize, Ddt)>,
+    /// The ops that read the time step: the coefficient of the Rhie-Chow term and the Courant number.
+    dt_ops: Vec<Op>,
+    /// The transient Rhie-Chow term: the face coefficient, then for each time level the flux of the old
+    /// velocity and its share of the flux of HbyA, with the op that carries the level's coefficient.
+    rc_common: Plan,
+    rc_level: [(Plan, Op); 2],
+    /// Which levels the term has now (a flux level the run has and a coefficient that is not zero).
+    rc_active: [bool; 2],
+}
+
 /// The velocity and pressure of a [`Simple`] case, iterated on the device.
 pub struct GpuSimple {
     /// The operators and solver workspace (for timing and for the arrays below).
@@ -149,9 +210,16 @@ pub struct GpuSimple {
     relax_ops: Vec<Op>,
     prelax: Op,
     nu: GpuArray,
+    /// Time stepping, for a solver made from a case with [`Simple::start_transient`].
+    tr: Option<TimeState>,
+    /// The largest Courant number of the last iteration's flux (transient solvers).
+    courant: f64,
     // plans
     assemble: [Plan; 2],
+    /// HbyA and the flux of HbyA, and (after the transient terms of the flux, see
+    /// [`GpuSimple::coefficients_plan`]) the divergence, the face coefficient and the pressure to start from.
     coefficients: Plan,
+    coefficients_tail: Plan,
     pressure_matrix: Plan,
     pressure_flux: Plan,
     finish: Plan,
@@ -163,7 +231,7 @@ pub struct GpuSimple {
     /// `after_pressure` start from, made by `save_u` and `save_p` after the matrices' assembly.
     save_u: Plan,
     save_p: Plan,
-    after_momentum: Plan,
+    restore_u: Plan,
     after_pressure: Plan,
     /// Where the residual sums are copied to be read with the last pressure solve's scalars.
     res_stage: wgpu::Buffer,
@@ -252,7 +320,8 @@ impl GpuSimple {
         let corr = dev.face_scalar("flux-pressure")?;
         let groups = n.max(nf).div_ceil(256).max(1);
         let partial = GpuArray::new(&ctx, prec, "partial-sums", groups, 1)?;
-        let res = GpuArray::new(&ctx, prec, "residual-sums", 2, 1)?;
+        // the sums |div F| and |F| of the continuity residual, and a transient run's largest Courant number
+        let res = GpuArray::new(&ctx, prec, "residual-sums", 3, 1)?;
 
         let a: Vec<DeviceMatrix> = (0..dims).map(|_| dev.matrix()).collect::<Result<_, _>>()?;
         let bs: Vec<GpuArray> = (0..dims).map(|i| dev.cell_scalar(&format!("rhs{i}"))).collect::<Result<_, _>>()?;
@@ -265,7 +334,9 @@ impl GpuSimple {
             Ok(())
         };
 
-        // 1. the momentum matrices: [limit_convection] plans
+        // 1. the momentum matrices: [limit_convection] plans, with the time terms of a transient run
+        let transient = s.transient.is_some();
+        let mut ddts: Vec<(usize, Ddt)> = Vec::new();
         let mut relax_ops = Vec::new();
         let mut assemble = [Plan::new(), Plan::new()];
         for (lim, plan) in assemble.iter_mut().enumerate() {
@@ -289,6 +360,9 @@ impl GpuSimple {
                 dev.zero_matrix(plan, &a[i]);
                 dev.convection(plan, &a[i], &flux, &u[i], st.convection, Some(&gl))?;
                 dev.laplacian(plan, &a[i], &nu, &u[i], Some(&gtmp))?;
+                if transient {
+                    ddts.push((i, dev.ddt(plan, &a[i], &u[i])?));
+                }
                 relax_ops.push(dev.relax(plan, &a[i], &u[i].cells, st.alpha_u)?);
                 step(plan, dev.op("k_bsrc", &[Vol], &[(Ia, &a[i].source.buf), (Ie, &gp.buf), (Oa, &bs[i].buf)], &[], &[i as u32], n))?;
             }
@@ -339,9 +413,83 @@ impl GpuSimple {
                 )?;
             }
             dev.flux_of_faces(plan, &fv, &flux_hbya)?;
+        }
+        // (a transient run's Rhie-Chow term goes between the two)
+        let mut coefficients_tail = Plan::new();
+        {
+            let plan = &mut coefficients_tail;
             dev.divergence(plan, &flux_hbya, &div_hbya)?;
             dev.interpolate(plan, &r_at, &r_at_f)?;
             dev.copy(plan, &p.cells, &p_old)?;
+        }
+
+        // 2b. transient: the old time levels' share of HbyA, carried on the inner faces with the old
+        // fluxes (Simple::iterate: "transient Rhie-Chow"): for every level the flux of the old velocity,
+        // with HbyA's boundary shift and gradient-corrected face values, and
+        // flux_hbya += c (r_a / dt)_f (F_old - F(u_old))
+        let mut tr: Option<TimeState> = None;
+        if let Some(t) = &s.transient {
+            let flux_old = dev.face_scalar("flux-old")?;
+            let flux_old_old = dev.face_scalar("flux-old-old")?;
+            if let Some(f) = &t.flux_old {
+                flux_old.upload(f)?;
+            }
+            if let Some(f) = &t.flux_old_old {
+                flux_old_old.upload(f)?;
+            }
+            let coef_c = dev.cell_scalar("rhie-chow-coefficient")?;
+            let coef_f = dev.face_scalar("rhie-chow-coefficient-face")?;
+            let fu = dev.face_scalar("flux-of-old-velocity")?;
+            let mut rc_common = Plan::new();
+            let rdt = dev.op("k_rdt", &[Vol], &[(Ia, &a[0].diag.buf), (Oa, &coef_c.buf)], &[t.dt], &[], n)?;
+            rc_common.push(Step::Dispatch(rdt.clone()));
+            dev.interpolate(&mut rc_common, &coef_c, &coef_f)?;
+            let mut levels = Vec::new();
+            for level in 0..2 {
+                let mut plan = Plan::new();
+                let olds: Vec<&GpuArray> = u.iter().map(|f| if level == 0 { &f.old } else { &f.old_old }).collect();
+                for i in 0..3 {
+                    step(&mut plan, dev.op("k_shift_bnd", &[Own, Fpat], &[(Ia, &olds[i].buf), (Ib, &u[i].cells.buf), (Ic, &u[i].bc_table), (Id, &u[i].boundary.buf), (Oa, &bnd[i].buf)], &[], &[], dev.n_boundary()))?;
+                }
+                for i in 0..3 {
+                    let hv = view(&u[i], olds[i], &bnd[i]);
+                    if i < dims {
+                        dev.grad_least_squares(&mut plan, &hv, &gtmp)?;
+                    }
+                    step(
+                        &mut plan,
+                        dev.op(
+                            "k_flux_vf",
+                            &[Own, Nbr, Fpat, Wt, Cc, Fc],
+                            &[(Ia, &olds[i].buf), (Ib, &bnd[i].buf), (Ic, &u[i].bc_table), (Id, &closed.buf), (Ie, &gtmp.buf), (Oa, &fv.buf)],
+                            &[],
+                            &[i as u32, (i >= dims) as u32],
+                            nf,
+                        ),
+                    )?;
+                }
+                dev.flux_of_faces(&mut plan, &fv, &fu)?;
+                let fl = if level == 0 { &flux_old } else { &flux_old_old };
+                let add = dev.op("k_rc_add", &[], &[(Ia, &coef_f.buf), (Ib, &fl.buf), (Ic, &fu.buf), (Oa, &flux_hbya.buf)], &[0.0], &[], dev.n_internal())?;
+                plan.push(Step::Dispatch(add.clone()));
+                levels.push((plan, add));
+            }
+            let l1 = levels.pop().unwrap();
+            let l0 = levels.pop().unwrap();
+            tr = Some(TimeState {
+                dt: t.dt,
+                scheme: t.scheme,
+                time: t.time,
+                has_flux_old: t.flux_old.is_some(),
+                has_flux_old_old: t.flux_old_old.is_some(),
+                flux_old,
+                flux_old_old,
+                ddt: ddts,
+                dt_ops: vec![rdt],
+                rc_common,
+                rc_level: [l0, l1],
+                rc_active: [false; 2],
+            });
         }
 
         // 3. one corrector of the pressure equation, and the flux of the last
@@ -379,21 +527,29 @@ impl GpuSimple {
                 step(plan, dev.op("k_red_abs", &[], &[(Ia, &src.buf), (Oa, &partial.buf)], &[], &[], count))?;
                 step(plan, dev.op("k_red_fin", &[], &[(Ia, &partial.buf), (Oa, &res.buf)], &[], &[k as u32, count.div_ceil(256) as u32], 256))?;
             }
+            // transient: the largest Courant number, for the step's report
+            if let Some(t) = &s.transient {
+                let co = dev.cell_scalar("courant")?;
+                let op = dev.op("k_courant", &[Cst, Cfc, Vol], &[(Ia, &flux.buf), (Oa, &co.buf)], &[t.dt], &[], n)?;
+                tr.as_mut().unwrap().dt_ops.push(op.clone());
+                plan.push(Step::Dispatch(op));
+                step(plan, dev.op("k_red_max", &[], &[(Ia, &co.buf), (Oa, &partial.buf)], &[], &[], n))?;
+                step(plan, dev.op("k_red_maxfin", &[], &[(Ia, &partial.buf), (Oa, &res.buf)], &[], &[2, n.div_ceil(256) as u32], 256))?;
+            }
         }
         // the plans of the submissions of the solves
         let ub: Vec<GpuArray> = (0..dims).map(|i| boundary_scalar(&format!("u{i}-boundary-save"))).collect::<Result<_, _>>()?;
         let pb = boundary_scalar("p-boundary-save")?;
-        let (mut save_u, mut after_momentum, mut save_p, mut after_pressure) = (Plan::new(), Plan::new(), Plan::new(), Plan::new());
+        let (mut save_u, mut restore_u, mut save_p, mut after_pressure) = (Plan::new(), Plan::new(), Plan::new(), Plan::new());
         for i in 0..dims {
             dev.copy(&mut save_u, &u[i].boundary, &ub[i])?;
-            dev.copy(&mut after_momentum, &ub[i], &u[i].boundary)?;
+            dev.copy(&mut restore_u, &ub[i], &u[i].boundary)?;
         }
-        after_momentum.extend(&coefficients);
         dev.copy(&mut save_p, &p.boundary, &pb)?;
         dev.copy(&mut after_pressure, &pb, &p.boundary)?;
         after_pressure.extend(&pressure_flux);
         after_pressure.extend(&finish);
-        Ok(GpuSimple {
+        let mut g = GpuSimple {
             dev,
             u,
             p,
@@ -414,21 +570,26 @@ impl GpuSimple {
             relax_ops,
             prelax,
             nu,
+            tr,
+            courant: 0.0,
             assemble,
             coefficients,
+            coefficients_tail,
             pressure_matrix,
             pressure_flux,
             finish,
             save_u,
             save_p,
-            after_momentum,
+            restore_u,
             after_pressure,
             res_stage: res.staging(),
             res,
             info: IterationInfo::default(),
             times: PhaseTimes::default(),
             iterations: 0,
-        })
+        };
+        g.set_time_terms();
+        Ok(g)
     }
 
     /// Change the under-relaxation factors (momentum, pressure).
@@ -453,6 +614,11 @@ impl GpuSimple {
     /// Replace the device's fields by those of `s` (velocity, pressure, flux), for a run that goes
     /// on from the host's state. The case must be the one this solver was made from.
     pub fn load(&mut self, s: &Simple) -> Result<(), String> {
+        match (&self.tr, &s.transient) {
+            (Some(_), None) => return Err("the solver is transient and the case is not: call Simple::start_transient first".into()),
+            (None, Some(_)) => return Err("the case is transient and the solver was made from a steady one: make the GpuSimple after Simple::start_transient".into()),
+            _ => {}
+        }
         for i in 0..3 {
             self.u[i].load(&s.u[i])?;
         }
@@ -462,6 +628,20 @@ impl GpuSimple {
             let dev = &self.dev;
             self.turb.as_mut().unwrap().load(dev, s)?;
         }
+        if let (Some(t), Some(h)) = (self.tr.as_mut(), &s.transient) {
+            t.dt = h.dt;
+            t.scheme = h.scheme;
+            t.time = h.time;
+            t.has_flux_old = h.flux_old.is_some();
+            t.has_flux_old_old = h.flux_old_old.is_some();
+            if let Some(f) = &h.flux_old {
+                t.flux_old.upload(f)?;
+            }
+            if let Some(f) = &h.flux_old_old {
+                t.flux_old_old.upload(f)?;
+            }
+        }
+        self.set_time_terms();
         Ok(())
     }
 
@@ -475,7 +655,18 @@ impl GpuSimple {
         if let Some(t) = &self.turb {
             t.to_host(s)?;
         }
+        if let Some(t) = &self.tr {
+            let level = |has: bool, a: &GpuArray| -> Result<Option<Vec<f64>>, String> { if has { a.download().map(Some) } else { Ok(None) } };
+            s.transient = Some(Transient { dt: t.dt, scheme: t.scheme, time: t.time, flux_old: level(t.has_flux_old, &t.flux_old)?, flux_old_old: level(t.has_flux_old_old, &t.flux_old_old)? });
+        }
         Ok(())
+    }
+
+    /// The operators and the uploaded mesh, to make another solver on them ([`GpuSimple::from_device`]:
+    /// a case that goes from a steady start to a transient run, with [`GpuSimple::to_host`] and
+    /// [`Simple::start_transient`] between, keeps the mesh, the compiled kernels and the workspace).
+    pub fn into_device(self) -> FvDevice {
+        self.dev
     }
 
     /// The cell values of the velocity components (read back).
@@ -530,12 +721,150 @@ impl GpuSimple {
         self.iterations
     }
 
+    // ---- transient runs ---------------------------------------------------------------------------
+
+    /// Whether the solver steps in time (it was made from a case with [`Simple::start_transient`]).
+    pub fn is_transient(&self) -> bool {
+        self.tr.is_some()
+    }
+
+    /// The time step, the scheme and the time of a transient solver.
+    pub fn time_stepping(&self) -> Option<(f64, TimeScheme, f64)> {
+        self.tr.as_ref().map(|t| (t.dt, t.scheme, t.time))
+    }
+
+    /// The largest cell Courant number of the last iteration's fluxes (`Simple::courant`, made on the
+    /// device by the iteration; zero for a steady solver).
+    pub fn courant(&self) -> f64 {
+        self.courant
+    }
+
+    fn transient_state(&mut self) -> Result<&mut TimeState, String> {
+        self.tr.as_mut().ok_or_else(|| "the solver is not transient: make it from a case with Simple::start_transient".to_string())
+    }
+
+    /// Write the constants that depend on the time step, the scheme and the old levels the fields have
+    /// now into the ops: the time terms of the momentum (and turbulence) matrices, the Rhie-Chow term's
+    /// coefficient and the levels it uses. Called wherever those change.
+    fn set_time_terms(&mut self) {
+        let Some(t) = self.tr.as_mut() else { return };
+        for (i, d) in &t.ddt {
+            d.set(t.dt, t.scheme, 1.0, self.u[*i].has_old_old);
+        }
+        for op in &t.dt_ops {
+            op.set_scalars(&[t.dt]);
+        }
+        if let Some(tb) = &self.turb {
+            tb.set_time(t.dt, t.scheme);
+        }
+        // ∂/∂t ≈ (c0 φ − c1 φ_old + c2 φ_oldold) / Δt: the Rhie-Chow term carries the old flux of each level
+        // that has one, with c1 and −c2 (the second only for BDF2 with two levels)
+        let (_, c1, c2) = ddt_coefficients(t.scheme, self.u[0].has_old_old);
+        for (l, (c, has)) in [(c1, t.has_flux_old), (-c2, t.has_flux_old_old)].into_iter().enumerate() {
+            t.rc_active[l] = has && c != 0.0;
+            t.rc_level[l].1.set_scalars(&[c]);
+        }
+    }
+
+    /// Change the time step of a transient run, as [`Simple::set_dt`]: a new step drops the old levels
+    /// (the velocity's, k's and ω's old level, the old flux), so the next step is Euler's whatever the
+    /// scheme.
+    pub fn set_dt(&mut self, dt: f64) -> Result<(), String> {
+        let t = self.transient_state()?;
+        if t.dt != dt {
+            t.dt = dt;
+            t.has_flux_old = false;
+            for f in self.u.iter_mut() {
+                f.has_old = false;
+            }
+            if let Some(tb) = self.turb.as_mut() {
+                tb.drop_old();
+            }
+        }
+        self.set_time_terms();
+        Ok(())
+    }
+
+    /// Start a time step as [`Simple::begin_step`]: the current velocity, k, ω and fluxes become the old
+    /// time level, the old one the old-old. One submission, no wait (the copies run on the device
+    /// before the step's first iteration). Follow with [`GpuSimple::try_iterate`] (one outer
+    /// iteration each) and [`GpuSimple::end_step`].
+    pub fn begin_step(&mut self) -> Result<(), String> {
+        self.transient_state()?;
+        let mut plan = Plan::new();
+        {
+            let t = self.tr.as_mut().unwrap();
+            if t.has_flux_old {
+                self.dev.copy(&mut plan, &t.flux_old, &t.flux_old_old)?;
+            }
+            t.has_flux_old_old = t.has_flux_old;
+            self.dev.copy(&mut plan, &self.flux, &t.flux_old)?;
+            t.has_flux_old = true;
+        }
+        for f in self.u.iter_mut() {
+            self.dev.store_old_plan(&mut plan, f)?;
+        }
+        if let Some(tb) = self.turb.as_mut() {
+            tb.store_old(&self.dev, &mut plan)?;
+        }
+        self.set_time_terms();
+        let ctx = self.dev.ctx.clone();
+        ctx.guarded(|| {
+            self.dev.run(&plan);
+            Ok(())
+        })
+    }
+
+    /// Finish a time step; returns the new time ([`Simple::end_step`]).
+    pub fn end_step(&mut self) -> Result<f64, String> {
+        let t = self.transient_state()?;
+        t.time += t.dt;
+        Ok(t.time)
+    }
+
+    /// Advance one time step: up to `max_outer` outer iterations, stopping early when all initial
+    /// residuals are below `tol` ([`Simple::step`]).
+    pub fn step(&mut self, max_outer: usize, tol: f64) -> Result<StepReport, String> {
+        self.begin_step()?;
+        let (mut first, mut last, mut outer) = (None, None, 0);
+        for _ in 0..max_outer.max(1) {
+            let r = self.try_iterate()?;
+            outer += 1;
+            first.get_or_insert(r);
+            last = Some(r);
+            if r.below(self.dims, tol) {
+                break;
+            }
+        }
+        let time = self.end_step()?;
+        Ok(StepReport { time, outer_iterations: outer, first: first.unwrap(), last: last.unwrap(), courant: self.courant })
+    }
+
+    /// The steps that make HbyA's flux, in the order of [`Simple::iterate`]: HbyA and its face flux, a
+    /// transient run's old-flux terms (for the levels it has now), the divergence and the face
+    /// coefficient of the pressure equation.
+    fn coefficients_plan(&self) -> Plan {
+        let mut p = self.coefficients.clone();
+        if let Some(t) = &self.tr {
+            if t.rc_active.iter().any(|&a| a) {
+                p.extend(&t.rc_common);
+            }
+            for (l, (plan, _)) in t.rc_level.iter().enumerate() {
+                if t.rc_active[l] {
+                    p.extend(plan);
+                }
+            }
+        }
+        p.extend(&self.coefficients_tail);
+        p
+    }
+
     /// The plans of an iteration in the order they run, for timing kernel by kernel
     /// ([`FvDevice::time_steps`]; the matrix terms add to what they find: timing is not a result).
     pub fn plans(&self) -> Vec<(&'static str, Plan)> {
         let mut v = vec![
             ("momentum matrices", self.assemble[self.limit_convection as usize].clone()),
-            ("HbyA and flux", self.coefficients.clone()),
+            ("HbyA and flux", self.coefficients_plan()),
             ("pressure matrix", self.pressure_matrix.clone()),
             ("pressure flux", self.pressure_flux.clone()),
             ("correction and residuals", self.finish.clone()),
@@ -606,6 +935,9 @@ impl GpuSimple {
     }
 
     fn iterate_inner(&mut self) -> Result<Residuals, String> {
+        if self.tr.is_some() && !self.u.iter().all(|f| f.has_old) {
+            return Err("a transient iteration needs the old time level: call begin_step first".into());
+        }
         let mut times = PhaseTimes::default();
         let mut t = Instant::now();
         let dims = self.dims;
@@ -625,7 +957,12 @@ impl GpuSimple {
         }
         let mut res_u = [0.0; 3];
         let jobs: Vec<SolveJob> = (0..dims).map(|i| SolveJob { a: &self.b[i], x: &self.u[i].cells, method: self.options.momentum, c: self.linear.momentum }).collect();
-        let around = SolveAround { before: merged.then_some(&plan), after: merged.then_some(&self.after_momentum), read: &[] };
+        let after_momentum = {
+            let mut p = self.restore_u.clone();
+            p.extend(&self.coefficients_plan());
+            p
+        };
+        let around = SolveAround { before: merged.then_some(&plan), after: merged.then_some(&after_momentum), read: &[] };
         let rs = self.dev.solve_with(&jobs, &around)?.0;
         for (i, r) in rs.iter().enumerate() {
             res_u[i] = r.initial_residual;
@@ -635,7 +972,7 @@ impl GpuSimple {
 
         // 2. HbyA, r_at, the flux of HbyA
         if !merged {
-            let plan = self.coefficients.clone();
+            let plan = self.coefficients_plan();
             self.dev.run(&plan);
             self.phase(&mut t, |x| &mut x.coefficients, &mut times);
         }
@@ -675,6 +1012,9 @@ impl GpuSimple {
         };
         self.phase(&mut t, |x| &mut x.correction, &mut times);
         let total = sums[1] * 0.5 + 1e-300;
+        if self.tr.is_some() {
+            self.courant = sums[2];
+        }
 
         // 5. turbulence, with the new fluxes and velocities
         let mut res_t = [0.0; 2];

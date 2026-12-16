@@ -1,0 +1,292 @@
+//! Benchmark: time steps of the two-phase free-surface flow (`TwoPhase::step`: the phase fraction, the mixture, the
+//! momentum equations, the PISO pressure correctors, with k-ω SST on the walls when asked) on the CPU and on the GPU,
+//! in 64-bit and 32-bit numbers, on a dam-break tank in two or three dimensions.
+//!
+//! ```text
+//! WGPU_BACKEND=vulkan cargo run --release -p fluidcraft-fv --features gpu --example gpu_twophase_bench -- 100 224
+//! ```
+//!
+//! Each argument `n` is a mesh: with `--case tank2d` (default) `2n × n` cells (n = 224 is 100 000 cells, n = 700 is 1 million),
+//! with `--case tank3d` `n × n × n` (n = 46 is 100 000, n = 100 is 1 million). The tank is closed at the sides and the
+//! floor and open to the atmosphere on the top, a column of water at the left wall (0.4 of the length, 0.6 of the height)
+//! collapses, with the plain gravity flux on both solvers (`Settings::level_gravity` off) or, with `--level`, the level
+//! gravity (the CPU's `level_gravity_flux`, `GpuLevelGravity` on the device). The time step is the one a gravity-wave Courant number of `--co` (0.3) gives. Options:
+//! `--steps N` (the steps timed, 5; one more is run first to make the pipelines and the multigrid hierarchy), `--sst` (k-ω SST
+//! with the wall law on the walls), `--predictor`, `--correctors K` (3), `--non-orth K` (0), `--scheme euler|bdf2` (bdf2),
+//! `--tight` (both solvers take every linear solve to a normalised residual of 1e-10, 1e-5 in 32 bits, instead of the
+//! production controls: the pressure correctors before the last and the predictor stop at a hundredth of the
+//! residual they started from, the last corrector at the tolerance, the turbulence equations at a tenth), `--cg` (the
+//! pressure equation with the Jacobi-preconditioned CG instead of the multigrid cycle), `--no-cpu`, `--no-f32`,
+//! `--no-f64`.
+//!
+//! Output: the device and the CPU threads, then per mesh one row for the CPU's step and one for each precision of
+//! the GPU: milliseconds per step (the mean over the timed steps), the first step's (pipelines, hierarchy), the linear
+//! iterations of the pressure solves of the last step, the difference of the fields (U, p_rgh, α) after the steps from the
+//! CPU's, the host's cost of a step (submissions, waits for read-backs, compute passes, dispatches, buffer writes) and the
+//! phases of one more step, each waited for (so the sum is longer than a step: the merged submissions overlap them). On a
+//! software device (lavapipe) the times mean nothing: the point there is that the answers agree.
+
+use fluidcraft_fv::gpu::{self, DeviceMethod, GpuTwoPhase, GpuTwoPhaseOptions, Precision};
+use fluidcraft_fv::ops::TimeScheme;
+use fluidcraft_fv::solve::Controls;
+use fluidcraft_fv::turbulence::{self, Inflow, Model, WallTreatment};
+use fluidcraft_fv::vof::inter::Settings;
+use fluidcraft_fv::vof::{FreeSurfaceBc, TwoPhase};
+use fluidcraft_fv::FvMesh;
+use fluidcraft_mesh::block::BlockMesh;
+use fluidcraft_mesh::PatchKind;
+use std::time::Instant;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Case {
+    Tank2d,
+    Tank3d,
+}
+
+impl Case {
+    fn cells(self, n: usize) -> usize {
+        match self {
+            Case::Tank2d => 2 * n * n,
+            Case::Tank3d => n * n * n,
+        }
+    }
+}
+
+struct Options {
+    case: Case,
+    steps: usize,
+    co: f64,
+    sst: bool,
+    predictor: bool,
+    correctors: usize,
+    non_orth: usize,
+    scheme: TimeScheme,
+    tight: bool,
+    cg: bool,
+    level: bool,
+}
+
+const G: f64 = 9.81;
+
+fn make(o: &Options, n: usize, p: Option<Precision>) -> (TwoPhase, f64) {
+    let (lx, ly) = (2.0, 1.0);
+    let mesh = match o.case {
+        Case::Tank2d => BlockMesh::new_2d(2 * n, n, [0.0, 0.0], [lx, ly], lx / (2 * n) as f64)
+            .side(0, "walls", PatchKind::Wall)
+            .side(1, "walls", PatchKind::Wall)
+            .side(2, "walls", PatchKind::Wall)
+            .side(3, "atmosphere", PatchKind::Patch),
+        Case::Tank3d => BlockMesh::new([n, n, n], [0.0; 3], [1.0; 3])
+            .side(0, "walls", PatchKind::Wall)
+            .side(1, "walls", PatchKind::Wall)
+            .side(2, "walls", PatchKind::Wall)
+            .side(3, "atmosphere", PatchKind::Patch)
+            .side(4, "walls", PatchKind::Wall)
+            .side(5, "walls", PatchKind::Wall),
+    }
+    .build()
+    .unwrap();
+    let dx = match o.case {
+        Case::Tank2d => ly / n as f64,
+        Case::Tank3d => 1.0 / n as f64,
+    };
+    let mut settings = Settings {
+        level_gravity: o.level,
+        time_scheme: o.scheme,
+        correctors: o.correctors,
+        non_orth_correctors: o.non_orth,
+        momentum_predictor: o.predictor,
+        ..Settings::default()
+    };
+    if o.tight {
+        settings.pressure_tolerance = if p == Some(Precision::F32) { 1e-5 } else { 1e-10 };
+        settings.corrector_rel_tol = 0.0;
+        settings.predictor_rel_tol = 0.0;
+        settings.pressure_final_rel_tol = 0.0;
+    }
+    let bcs = [("walls", FreeSurfaceBc::Wall([0.0; 3])), ("atmosphere", FreeSurfaceBc::Atmosphere(0.0))];
+    let mut s = TwoPhase::new(FvMesh::new(mesh), &bcs, settings).unwrap();
+    let (cx, cy) = match o.case {
+        Case::Tank2d => (0.4 * lx, 0.6 * ly),
+        Case::Tank3d => (0.4, 0.6),
+    };
+    s.set_water(|x| x[0] < cx && x[1] < cy);
+    if o.sst {
+        s.enable_turbulence(Model::KOmegaSst, WallTreatment::AllYPlus, Inflow { k: 1e-4, omega: 50.0 }, &[]).unwrap();
+    }
+    // the time step of a gravity-wave Courant number: dt = co dx / sqrt(g H)
+    let dt = o.co * dx / (G * ly).sqrt();
+    (s, dt)
+}
+
+/// The CPU's state after the steps: u, p_rgh, α.
+type Reference = (Vec<Vec<f64>>, Vec<f64>, Vec<f64>);
+
+fn maxdiff(a: &[f64], b: &[f64]) -> f64 {
+    let scale = b.iter().map(|v| v.abs()).fold(1e-300, f64::max);
+    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max) / scale
+}
+
+fn transport_controls(tight: bool, p: Option<Precision>) -> Option<Controls> {
+    match (tight, p) {
+        (false, _) => None,
+        (true, Some(Precision::F32)) => Some(Controls { tolerance: 1e-7, rel_tol: 0.0, max_iter: 400 }),
+        (true, _) => Some(Controls { tolerance: 1e-18, rel_tol: 0.0, max_iter: 4000 }),
+    }
+}
+
+fn main() {
+    let mut sizes = Vec::new();
+    let mut o = Options { case: Case::Tank2d, steps: 5, co: 0.3, sst: false, predictor: false, correctors: 3, non_orth: 0, scheme: TimeScheme::Bdf2, tight: false, cg: false, level: false };
+    let (mut cpu_on, mut f32_on, mut f64_on) = (true, true, true);
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        let mut value = |what: &str| args.next().unwrap_or_else(|| panic!("{what} needs a value"));
+        match a.as_str() {
+            "--case" => {
+                o.case = match value("--case").as_str() {
+                    "tank2d" => Case::Tank2d,
+                    "tank3d" => Case::Tank3d,
+                    c => panic!("unknown case {c}: tank2d or tank3d"),
+                }
+            }
+            "--steps" => o.steps = value("--steps").parse().unwrap(),
+            "--co" => o.co = value("--co").parse().unwrap(),
+            "--correctors" => o.correctors = value("--correctors").parse().unwrap(),
+            "--non-orth" => o.non_orth = value("--non-orth").parse().unwrap(),
+            "--level" => o.level = true,
+            "--scheme" => {
+                o.scheme = match value("--scheme").as_str() {
+                    "euler" => TimeScheme::Euler,
+                    "bdf2" => TimeScheme::Bdf2,
+                    c => panic!("unknown scheme {c}: euler or bdf2"),
+                }
+            }
+            "--sst" => o.sst = true,
+            "--predictor" => o.predictor = true,
+            "--tight" => o.tight = true,
+            "--cg" => o.cg = true,
+            "--no-cpu" => cpu_on = false,
+            "--no-f32" => f32_on = false,
+            "--no-f64" => f64_on = false,
+            n => sizes.push(n.parse::<usize>().unwrap_or_else(|_| panic!("unknown argument {n}"))),
+        }
+    }
+    if sizes.is_empty() {
+        sizes = vec![32, 64];
+    }
+    let ctx = match gpu::context() {
+        Ok(c) => c,
+        Err(e) => {
+            println!("no GPU adapter: {e}");
+            return;
+        }
+    };
+    println!("GPU: {} (f64 {}); CPU threads: {}", ctx.adapter_name, ctx.f64, std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1));
+    let mut precisions = Vec::new();
+    if f64_on && ctx.f64 {
+        precisions.push(Precision::F64);
+    }
+    if f32_on {
+        precisions.push(Precision::F32);
+    }
+    println!(
+        "{} steps of a gravity-wave Courant number {} after the first, {:?} time stepping, {} correctors, {} non-orthogonal, predictor {}, SST {}, linear solves {}, pressure {}",
+        o.steps,
+        o.co,
+        o.scheme,
+        o.correctors,
+        o.non_orth,
+        o.predictor,
+        o.sst,
+        if o.tight { "tight" } else { "with the production controls" },
+        if o.cg { "Jacobi CG" } else { "CG with the multigrid cycle" }
+    );
+    println!("{:>9} {:>5}  {:<10} {:>10} {:>9} {:>14} {:>9}  host per step: submits, read-backs, passes, dispatches, writes; phases of a waited step (ms)", "cells", "n", "engine", "ms/step", "1st ms", "p iterations", "diff");
+    for &n in &sizes {
+        let nc = o.case.cells(n);
+        let mut reference: Option<Reference> = None;
+        if cpu_on {
+            let (mut s, dt) = make(&o, n, None);
+            let mut times = Vec::new();
+            let mut iters = 0;
+            for _ in 0..=o.steps {
+                let t = Instant::now();
+                let mut run = || s.step(dt);
+                let r = match transport_controls(o.tight, None) {
+                    Some(c) => turbulence::with_transport_controls(c, run),
+                    None => run(),
+                };
+                iters = r.pressure_iterations;
+                times.push(t.elapsed().as_secs_f64());
+            }
+            let mean = times[1..].iter().sum::<f64>() / o.steps.max(1) as f64;
+            println!("{nc:>9} {n:>5}  {:<10} {:>10.2} {:>9.1} {:>14} {:>9}", "CPU", mean * 1e3, times[0] * 1e3, iters, "-");
+            reference = Some(((0..3).map(|i| s.u[i].cells.clone()).collect(), s.p_rgh.cells.clone(), s.alpha.cells.clone()));
+        }
+        for &p in &precisions {
+            let (s, dt) = make(&o, n, Some(p));
+            let pressure = if o.cg { DeviceMethod::Pcg } else { DeviceMethod::PcgAmg(fluidcraft_fv::amg::AmgSettings::gpu()) };
+            let mut g = match GpuTwoPhase::with_options(&ctx, &s, p, GpuTwoPhaseOptions { pressure, ..GpuTwoPhaseOptions::default() }) {
+                Ok(g) => g,
+                Err(e) => {
+                    println!("{nc:>9} {n:>5}  {:<10} not run: {e}", format!("GPU {p:?}"));
+                    continue;
+                }
+            };
+            if let (Some(c), Some(t)) = (transport_controls(o.tight, Some(p)), g.turb.as_mut()) {
+                t.controls = c;
+            }
+            let mut times = Vec::new();
+            let mut host = gpu::GpuStats::default();
+            let mut iters = 0;
+            for k in 0..=o.steps {
+                let before = gpu::stats();
+                let t = Instant::now();
+                let r = g.step(dt);
+                times.push(t.elapsed().as_secs_f64());
+                iters = r.pressure_iterations;
+                if k > 0 {
+                    let d = gpu::stats().since(before);
+                    host = gpu::GpuStats { submits: host.submits + d.submits, readbacks: host.readbacks + d.readbacks, passes: host.passes + d.passes, dispatches: host.dispatches + d.dispatches, writes: host.writes + d.writes };
+                }
+            }
+            let mean = times[1..].iter().sum::<f64>() / o.steps.max(1) as f64;
+            let diff = reference.as_ref().map(|(u, pr, a)| {
+                // the components against the largest of any (the cross-flow of a symmetric case is round-off)
+                let uu = g.velocity().unwrap();
+                let scale = u.iter().flat_map(|c| c.iter().map(|v| v.abs())).fold(1e-300, f64::max);
+                let du = (0..3).map(|i| uu[i].iter().zip(&u[i]).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max)).fold(0.0, f64::max) / scale;
+                let dp = maxdiff(&g.pressure().unwrap(), pr);
+                let da = g.alpha_cells().unwrap().iter().zip(a).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max);
+                format!("{:.1e}", du.max(dp).max(da))
+            });
+            // the phases, waited for, in one more step
+            g.profile = true;
+            g.step(dt);
+            let ph = g.phase_times();
+            g.profile = false;
+            let per = |v: u64| v as f64 / o.steps.max(1) as f64;
+            println!(
+                "{nc:>9} {n:>5}  {:<10} {:>10.2} {:>9.1} {:>14} {:>9}  {:.1}, {:.1}, {:.1}, {:.0}, {:.1}; α {:.2}, momentum matrices {:.2}, momentum solves {:.2}, pressure matrices {:.2}, pressure solves {:.2}, correction {:.2}, turbulence {:.2}",
+                format!("GPU {p:?}"),
+                mean * 1e3,
+                times[0] * 1e3,
+                iters,
+                diff.unwrap_or_else(|| "-".into()),
+                per(host.submits),
+                per(host.readbacks),
+                per(host.passes),
+                per(host.dispatches),
+                per(host.writes),
+                ph.alpha * 1e3,
+                ph.momentum_assembly * 1e3,
+                ph.momentum_solve * 1e3,
+                ph.pressure_assembly * 1e3,
+                ph.pressure_solve * 1e3,
+                ph.correction * 1e3,
+                ph.turbulence * 1e3
+            );
+        }
+    }
+}

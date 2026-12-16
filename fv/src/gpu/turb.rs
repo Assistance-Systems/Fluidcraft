@@ -39,6 +39,14 @@
 //! layer mesh (the matrices of ω hold 10² to 10⁶, which leaves 32-bit numbers three or four digits in the
 //! cells next to the wall cells, and the first iteration's solve two).
 //!
+//! # Transient runs
+//!
+//! For a case with [`Simple::transient`] the k and ω equations have the time term of `solve_transport`
+//! (`ddt_moving` without a moving mesh), a step ([`FvDevice::ddt`]) after the linearisation of the explicit parts
+//! and before the sources and the relaxation; [`GpuTurbulence::store_old`], [`GpuTurbulence::drop_old`] and
+//! [`GpuTurbulence::set_time`] are `Turbulence::store_old` and `drop_old` and the constants of the time
+//! terms. The two equations are solved side by side in one submission ([`GpuTurbulence::step`]).
+//!
 //! # Not on the device
 //!
 //! The other models, SST's transition (γ, γ-Re_θ), DES and SAS variants, the curvature correction, QCR
@@ -48,9 +56,9 @@
 use super::context::Precision;
 use super::field::{DeviceMatrix, GpuArray, GpuField};
 use super::fvk::Role::*;
-use super::fvops::{FvDevice, Op, Plan, Step};
+use super::fvops::{Ddt, FvDevice, Op, Plan, SolveAround, SolveJob, Step};
 use super::krylov::DeviceMethod;
-use crate::ops::Convection;
+use crate::ops::{Convection, TimeScheme};
 use crate::simple::Simple;
 use crate::solve::{Controls, SolveInfo};
 use crate::turbulence::wall::B;
@@ -155,6 +163,8 @@ pub struct GpuTurbulence {
     nu: f64,
     relax: Vec<Op>,
     nu_ops: Vec<Op>,
+    /// The time terms of the k and ω equations (in that order) when the case is transient.
+    ddts: Vec<Ddt>,
     plan_a: Plan,
     plan_b: Plan,
     wall_faces: Vec<usize>,
@@ -175,13 +185,19 @@ impl GpuTurbulence {
     /// ([`Turbulence::gpu_blockers`]).
     pub fn new(dev: &FvDevice, s: &Simple, u: &[GpuField; 3], flux: &GpuArray) -> Result<GpuTurbulence, String> {
         let t = s.turbulence.as_ref().ok_or("the case has no turbulence model")?;
+        Self::from_turbulence(dev, t, s.settings.nu, s.transient.as_ref().map(|tr| (tr.dt, tr.scheme)), u, flux)
+    }
+
+    /// The model `t` on the device for a flow solver that is not a [`Simple`] ([`GpuTwoPhase`](super::GpuTwoPhase)
+    /// runs it in the kinematic form with the water's viscosity `nu`): as [`GpuTurbulence::new`], with the time
+    /// step and scheme of the time terms (`None`: steady) given directly.
+    pub fn from_turbulence(dev: &FvDevice, t: &Turbulence, nu: f64, time: Option<(f64, TimeScheme)>, u: &[GpuField; 3], flux: &GpuArray) -> Result<GpuTurbulence, String> {
         let blockers = t.gpu_blockers();
         if !blockers.is_empty() {
             return Err(format!("the GPU solver does not have: {}", blockers.join("; ")));
         }
         let sst = t.sst().ok_or("the turbulence model is not k-ω SST")?;
         let (n, nb) = (dev.n_cells(), dev.n_boundary());
-        let nu = s.settings.nu;
         let ctx = dev.ctx.clone();
         let prec = dev.prec;
         let ni = dev.n_internal();
@@ -244,6 +260,7 @@ impl GpuTurbulence {
             nu,
             relax: Vec::new(),
             nu_ops: Vec::new(),
+            ddts: Vec::new(),
             plan_a: Plan::new(),
             plan_b: Plan::new(),
             wall_faces,
@@ -252,6 +269,8 @@ impl GpuTurbulence {
         tb.y.upload(&t.y)?;
 
         let ekb = (-KAPPA * B).exp();
+        let transient = time.is_some();
+        let mut ddts: Vec<Ddt> = Vec::new();
         let code = treatment_code(t.wall.treatment);
         let scheme: Convection = t.convection;
         let mut nu_ops: Vec<Op> = Vec::new();
@@ -363,6 +382,10 @@ impl GpuTurbulence {
             dev.convection(plan, &plain, flux, &tb.k, Convection::Upwind, None)?;
             dev.laplacian(plan, &plain, &gam_kf, &tb.k, None)?;
             step(plan, dev.op("k_t_loss", &[], &[(Ia, &plain.source.buf), (Ib, &tb.k.cells.buf), (Oa, &tb.k_matrix.source.buf), (Ob, &tb.k_matrix.diag.buf)], &[], &[], n))?;
+            // the time term comes after the linearisation of the explicit parts (`solve_transport`)
+            if transient {
+                ddts.push(dev.ddt(plan, &tb.k_matrix, &tb.k)?);
+            }
             step(plan, dev.op("k_t_srck", &[Vol], &[(Ia, &prod.buf), (Ib, &tb.omega.cells.buf), (Oa, &tb.k_matrix.diag.buf), (Ob, &tb.k_matrix.source.buf)], &[], &[], n))?;
             let relax_k = dev.relax(plan, &tb.k_matrix, &tb.k.cells, tb.alpha)?;
 
@@ -374,6 +397,9 @@ impl GpuTurbulence {
             dev.convection(plan, &plain, flux, &tb.omega, Convection::Upwind, None)?;
             dev.laplacian(plan, &plain, &gam_wf, &tb.omega, None)?;
             step(plan, dev.op("k_t_loss", &[], &[(Ia, &plain.source.buf), (Ib, &tb.omega.cells.buf), (Oa, &tb.omega_matrix.source.buf), (Ob, &tb.omega_matrix.diag.buf)], &[], &[], n))?;
+            if transient {
+                ddts.push(dev.ddt(plan, &tb.omega_matrix, &tb.omega)?);
+            }
             step(
                 plan,
                 dev.op(
@@ -410,8 +436,12 @@ impl GpuTurbulence {
             plan.push(Step::Dispatch(op));
         }
         tb.nu_ops = nu_ops;
+        tb.ddts = ddts;
         tb.plan_a = a;
         tb.plan_b = b;
+        if let Some((dt, scheme)) = time {
+            tb.set_time(dt, scheme);
+        }
         Ok(tb)
     }
 
@@ -433,13 +463,36 @@ impl GpuTurbulence {
     /// The same update the CPU's does after the flow of an iteration: gradients, wall state, the
     /// matrices of k and ω, their solves, ν_t. Returns the initial residuals of the k and ω solves.
     pub fn step(&mut self, dev: &mut FvDevice) -> Result<[f64; 2], String> {
-        dev.run(&self.plan_a);
-        let rk = dev.solve(&self.k_matrix, &self.k.cells, DeviceMethod::BiCgStab, &self.controls)?;
-        let rw = dev.solve(&self.omega_matrix, &self.omega.cells, DeviceMethod::BiCgStab, &self.controls)?;
-        dev.run(&self.plan_b);
+        self.step_around(dev, None, &[]).map(|(r, _)| r)
+    }
+
+    /// [`GpuTurbulence::step`] with work of the caller in its submissions: `after` runs after the update (with the
+    /// wall state and ν_t of the new step in place; it is run again in every submission the solves take, so it must
+    /// give the same result run again) and the arrays of `read` come back with the solves' last read-back (as
+    /// [`SolveAround::read`]). Costs no submission and no wait of its own.
+    pub fn step_around(&mut self, dev: &mut FvDevice, after: Option<&Plan>, read: &[(&GpuArray, &wgpu::Buffer)]) -> Result<([f64; 2], Vec<Vec<f64>>), String> {
+        // The two equations do not depend on each other (ω's matrix is made from the old k, as on the host), so
+        // their solves run side by side in one submission with the assembly of both matrices before them and the
+        // floors and ν_t after them (both repeatable: see [`SolveAround`]): one submission and one wait
+        // when the first block of iterations is enough.
+        let job = |a, x| SolveJob { a, x, method: DeviceMethod::BiCgStab, c: self.controls };
+        let jobs = [job(&self.k_matrix, &self.k.cells), job(&self.omega_matrix, &self.omega.cells)];
+        let merged;
+        let plan_after = match after {
+            Some(extra) => {
+                let mut p = self.plan_b.clone();
+                p.extend(extra);
+                merged = p;
+                &merged
+            }
+            None => &self.plan_b,
+        };
+        let around = SolveAround { before: Some(&self.plan_a), after: Some(plan_after), read };
+        let (mut infos, reads) = dev.solve_with(&jobs, &around)?;
+        let (rw, rk) = (infos.pop().unwrap(), infos.pop().unwrap());
         self.residuals = [rk.initial_residual, rw.initial_residual];
         self.solves = [Some(rk), Some(rw)];
-        Ok(self.residuals)
+        Ok((self.residuals, reads))
     }
 
     /// The plans of one update, for timing kernel by kernel: the part before the solves (gradients, wall
@@ -453,6 +506,35 @@ impl GpuTurbulence {
         self.nu = nu;
         for op in &self.nu_ops {
             op.set_scalars(&[nu]);
+        }
+    }
+
+    /// Whether the equations have a time term ([`Simple::transient`] was set when the model was made).
+    pub fn is_transient(&self) -> bool {
+        !self.ddts.is_empty()
+    }
+
+    /// Set the time step and scheme of the time terms of k and ω, with the old levels the fields have
+    /// now (BDF2 needs the old-old level, else the term is Euler's, as on the host). A no-op for a
+    /// model without time terms.
+    pub fn set_time(&self, dt: f64, scheme: TimeScheme) {
+        for (d, f) in self.ddts.iter().zip([&self.k, &self.omega]) {
+            d.set(dt, scheme, 1.0, f.has_old_old);
+        }
+    }
+
+    /// Start a time step: the levels of k and ω shift (as [`Turbulence::store_old`]), as steps of
+    /// `plan`.
+    pub fn store_old(&mut self, dev: &FvDevice, plan: &mut Plan) -> Result<(), String> {
+        dev.store_old_plan(plan, &mut self.k)?;
+        dev.store_old_plan(plan, &mut self.omega)
+    }
+
+    /// Forget the old levels of k and ω (the time step changed; [`Turbulence::drop_old`]).
+    pub fn drop_old(&mut self) {
+        for f in [&mut self.k, &mut self.omega] {
+            f.has_old = false;
+            f.has_old_old = false;
         }
     }
 
@@ -472,6 +554,15 @@ impl GpuTurbulence {
     /// Write the turbulence of the host's case to the device: k, ω, ν_t and the wall state.
     pub fn load(&mut self, dev: &FvDevice, s: &Simple) -> Result<(), String> {
         let t = s.turbulence.as_ref().ok_or("the case has no turbulence model")?;
+        self.load_turbulence(dev, t)?;
+        if let Some(tr) = &s.transient {
+            self.set_time(tr.dt, tr.scheme);
+        }
+        Ok(())
+    }
+
+    /// [`GpuTurbulence::load`] from the model itself (not the time step: the caller sets it).
+    pub fn load_turbulence(&mut self, dev: &FvDevice, t: &Turbulence) -> Result<(), String> {
         let sst = t.sst().ok_or("the turbulence model is not k-ω SST")?;
         self.k.load(&sst.k)?;
         self.omega.load(&sst.omega)?;
@@ -505,8 +596,13 @@ impl GpuTurbulence {
     /// Copy k, ω, ν_t and the wall state of the device into the host's case (not F1: see
     /// [`GpuTurbulence::f1`]).
     pub fn to_host(&self, s: &mut Simple) -> Result<(), String> {
-        let t = s.turbulence.as_mut().ok_or("the case has no turbulence model")?;
         let ni = s.m.n_internal();
+        let t = s.turbulence.as_mut().ok_or("the case has no turbulence model")?;
+        self.to_host_turbulence(t, ni)
+    }
+
+    /// [`GpuTurbulence::to_host`] into the model itself; `ni` is the number of inner faces of the mesh.
+    pub fn to_host_turbulence(&self, t: &mut Turbulence, ni: usize) -> Result<(), String> {
         {
             let mut fields = t.model.fields_mut();
             self.k.to_host(fields[0])?;
