@@ -44,6 +44,24 @@ fn a_neutral(l: u32) {
     a_s3[l] = real(0);
 }
 
+// the sum of a_s0 (the kernels that need no more than that do not pay for four arrays)
+fn a_reduce_sum(l: u32) {
+    workgroupBarrier();
+    for (var s = 128u; s > 0u; s = s >> 1u) {
+        if (l < s) { a_s0[l] = a_s0[l] + a_s0[l + s]; }
+        workgroupBarrier();
+    }
+}
+
+// the maximum of a_s2
+fn a_reduce_max(l: u32) {
+    workgroupBarrier();
+    for (var s = 128u; s > 0u; s = s >> 1u) {
+        if (l < s) { a_s2[l] = max(a_s2[l], a_s2[l + s]); }
+        workgroupBarrier();
+    }
+}
+
 // ---- the compressive face value (alpha::compressive) ----------------------------------------------
 
 // the normalised face value from the donor's normalised value ad, the face Courant number c0 and
@@ -81,7 +99,7 @@ fn a_compressive(scheme: u32, ad: real, c0: real, ct: real) -> real {
 fn k_a_co(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let grp = wg.x + wg.y * nw.x;
     let c = grp * WG + l.x;
-    a_neutral(l.x);
+    a_s2[l.x] = real(0);
     if (c < p.n) {
         var oo = real(0);
         var oi = real(0);
@@ -103,8 +121,8 @@ fn k_a_co(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) wg:
         a_s2[l.x] = best;
         if (p.i0 == 1u) { oa[c] = co; }
     }
-    a_reduce(l.x);
-    if (l.x == 0u && grp * WG < p.n) { ob[grp] = max(a_s2[0], real(0)); }
+    a_reduce_max(l.x);
+    if (l.x == 0u && grp * WG < p.n) { ob[grp] = a_s2[0]; }
 }
 
 // The Courant number of the cells at the free surface (alpha::interface_courant): the largest of each
@@ -114,7 +132,7 @@ fn k_a_co(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) wg:
 fn k_a_ico(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let grp = wg.x + wg.y * nw.x;
     let c = grp * WG + l.x;
-    a_neutral(l.x);
+    a_s2[l.x] = real(0);
     if (c < p.n) {
         var oo = real(0);
         let a = ib[c];
@@ -133,8 +151,8 @@ fn k_a_ico(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) wg
         }
         if (near) { a_s2[l.x] = oo * ig[0] / vol[c]; }
     }
-    a_reduce(l.x);
-    if (l.x == 0u && grp * WG < p.n) { oa[grp] = max(a_s2[0], real(0)); }
+    a_reduce_max(l.x);
+    if (l.x == 0u && grp * WG < p.n) { oa[grp] = a_s2[0]; }
 }
 
 // The cells at the free surface as 1 (alpha::interface_cells), else 0.  ia alpha; oa flags.
@@ -156,11 +174,10 @@ fn k_a_near(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
 // The largest of p.i0 partial maxima into oa[p.i1] (one workgroup).  ia the maxima; oa the control block.
 @compute @workgroup_size(256)
 fn k_a_maxfin(@builtin(local_invocation_id) l: vec3<u32>) {
-    a_neutral(l.x);
     var best = real(0);
     for (var k = l.x; k < p.i0; k = k + WG) { best = max(best, ia[k]); }
     a_s2[l.x] = best;
-    a_reduce(l.x);
+    a_reduce_max(l.x);
     if (l.x == 0u) { oa[p.i1] = a_s2[0]; }
 }
 
@@ -169,11 +186,10 @@ fn k_a_maxfin(@builtin(local_invocation_id) l: vec3<u32>) {
 // them); oa the control block.
 @compute @workgroup_size(256)
 fn k_a_cofin(@builtin(local_invocation_id) l: vec3<u32>) {
-    a_neutral(l.x);
     var best = real(0);
     for (var k = l.x; k < p.i0; k = k + WG) { best = max(best, ia[k]); }
     a_s2[l.x] = best;
-    a_reduce(l.x);
+    a_reduce_max(l.x);
     if (l.x == 0u) {
         let co = a_s2[0];
         let dt = oa[0];
@@ -438,7 +454,9 @@ fn k_a_lim(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups)
 // The face flux of alpha of the sub-step: the low-order flux plus the limited antidiffusive flux (p.i1 = 1:
 // limited by the factors of the cells it joins; 0: not limited), written over the low-order flux; the mean
 // over the sub-steps of it (the second array); the sum over the boundary faces times the sub-step, kept
-// per workgroup (the third array).  p.i0 the sub-step.
+// per workgroup (the third array) for the workgroups that have boundary faces (the faces are in the order of
+// the mesh: the boundary faces are the last ones; p.i2 is the first workgroup that has one).
+// p.i0 the sub-step.
 // ia antidiffusive flux, ib R+, ic R-, ig control; oa low-order flux (becomes the total), ob mean flux,
 // oc outflow per workgroup.
 @compute @workgroup_size(256)
@@ -447,7 +465,7 @@ fn k_a_total(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) 
     let f = grp * WG + l.x;
     let nsub = ig[2];
     let on = real(p.i0) < nsub;
-    a_neutral(l.x);
+    var v = real(0);
     if (on && f < p.n) {
         var t = oa[f];
         if (f < p.ni) {
@@ -461,15 +479,19 @@ fn k_a_total(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) 
             t = t + kk * x;
             oa[f] = t;
         } else {
-            a_s0[l.x] = t;
+            v = t;
         }
         let w = t / nsub;
         if (p.i0 == 0u) { ob[f] = w; } else { ob[f] = ob[f] + w; }
     }
-    a_reduce(l.x);
-    if (l.x == 0u && on && grp * WG < p.n) {
-        let s = a_s0[0] * ig[3];
-        if (p.i0 == 0u) { oc[grp] = s; } else { oc[grp] = oc[grp] + s; }
+    // the workgroups with boundary faces add them up (a uniform branch: it depends on the workgroup only)
+    if (grp >= p.i2) {
+        a_s0[l.x] = v;
+        a_reduce_sum(l.x);
+        if (l.x == 0u && on) {
+            let s = a_s0[0] * ig[3];
+            if (p.i0 == 0u) { oc[grp] = s; } else { oc[grp] = oc[grp] + s; }
+        }
     }
 }
 
@@ -529,7 +551,7 @@ fn k_a_stat(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) w
 }
 
 // The statistics of the step into the control block: the minimum, maximum and volume of alpha from the p.i0
-// partial results of `k_a_stat`, and the net outflow from the p.i1 sums of the boundary faces.
+// partial results of `k_a_stat`, and the net outflow from the sums of the boundary faces of the workgroups p.i2 to p.i1 - 1.
 // ia the partial results, ib the outflows of the workgroups; oa the control block.
 @compute @workgroup_size(256)
 fn k_a_statfin(@builtin(local_invocation_id) l: vec3<u32>) {
@@ -539,7 +561,7 @@ fn k_a_statfin(@builtin(local_invocation_id) l: vec3<u32>) {
         a_s2[l.x] = max(a_s2[l.x], ia[p.i0 + k]);
         a_s0[l.x] = a_s0[l.x] + ia[2u * p.i0 + k];
     }
-    for (var k = l.x; k < p.i1; k = k + WG) { a_s3[l.x] = a_s3[l.x] + ib[k]; }
+    for (var k = p.i2 + l.x; k < p.i1; k = k + WG) { a_s3[l.x] = a_s3[l.x] + ib[k]; }
     a_reduce(l.x);
     if (l.x == 0u) {
         oa[4] = a_s1[0];

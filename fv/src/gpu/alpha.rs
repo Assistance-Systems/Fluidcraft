@@ -37,11 +37,10 @@
 //! 6. `k_a_upd`: the new α from the net outflow of the total flux (conservative to round-off: Σ α V changes only
 //!    through the boundary faces), in place.
 //!
-//! The plain scheme without the limiter skips 3 and 4, the upwind scheme 1 (it needs the boundary values only), 3
-//! and 4. That is 6 dispatches per sub-step for HRIC and CICSAM with the limiter. A step has two more in front
-//! (the Courant numbers of the cells and the reduction to the number of sub-steps) and two behind (the statistics:
-//! smallest and largest α and Σ α V, and the net boundary outflow). The face fluxes and the factors stay on the
-//! device.
+//! Without the limiter the sub-step skips 3 and 4, and the upwind scheme also 1 (it needs `k_a_bnd` for the boundary
+//! values only): 4 dispatches. With HRIC or CICSAM and the limiter it is 6. A step has two more in front (the Courant
+//! numbers of the cells and the reduction to the number of sub-steps) and two behind (the statistics: smallest and
+//! largest α and Σ α V, and the net boundary outflow). The face fluxes and the factors stay on the device.
 //!
 //! # One submission
 //!
@@ -124,6 +123,11 @@ pub struct GpuAlpha {
     pub compensated: GpuArray,
     /// The gradient of α of the last sub-step.
     pub grad: GpuArray,
+    /// Sub-steps encoded beyond what the host expects when the count follows the Courant number
+    /// ([`GpuAlpha::advance`], [`GpuAlpha::advance_divergent`]): the last step's count is the guess, and a step that
+    /// needs more costs a further submission, while a sub-step too many costs a few launches that return at once.
+    /// 0 by default; 1 or 2 pays when the count wanders between steps.
+    pub extra_substeps: usize,
     ctl: GpuArray,
     stage: wgpu::Buffer,
     low: GpuArray,
@@ -186,6 +190,7 @@ impl GpuAlpha {
             alpha,
             settings,
             flux: flux.clone(),
+            extra_substeps: 0,
             groups_c: gc,
             groups_f: gf,
             begin: [Plan::new(), Plan::new()],
@@ -210,6 +215,8 @@ impl GpuAlpha {
     fn build_fixed(&mut self, dev: &FvDevice) -> Result<(), String> {
         let (nc, nf) = (dev.n_cells(), dev.n_faces());
         let (gc, gf) = (self.groups_c as u32, self.groups_f as u32);
+        // the first workgroup of the face kernels that has a boundary face (the faces are in mesh order)
+        let first_boundary_group = (dev.n_internal() / 256) as u32;
         for mode in 0..2 {
             let mut p = Plan::new();
             Self::push(
@@ -221,7 +228,7 @@ impl GpuAlpha {
         }
         let mut e = Plan::new();
         Self::push(&mut e, dev.op("k_a_stat", &[Vol], &[(Ia, &self.alpha.cells.buf), (Oa, &self.part.buf)], &[], &[gc], nc))?;
-        Self::push(&mut e, dev.op("k_a_statfin", &[], &[(Ia, &self.part.buf), (Ib, &self.bacc.buf), (Oa, &self.ctl.buf)], &[], &[gc, gf], 256))?;
+        Self::push(&mut e, dev.op("k_a_statfin", &[], &[(Ia, &self.part.buf), (Ib, &self.bacc.buf), (Oa, &self.ctl.buf)], &[], &[gc, gf, first_boundary_group], 256))?;
         self.end = e;
         // the Courant numbers of the cells, their largest
         let mut q = Plan::new();
@@ -304,7 +311,7 @@ impl GpuAlpha {
                 &[Own, Nbr],
                 &[(Ia, &self.anti.buf), (Ib, &self.rp.buf), (Ic, &self.rm.buf), (Ig, &self.ctl.buf), (Oa, &self.low.buf), (Ob, &self.alpha_flux.buf), (Oc, &self.bacc.buf)],
                 &[],
-                &[k, limit as u32],
+                &[k, limit as u32, (dev.n_internal() / 256) as u32],
                 nf,
             ),
         )?;
@@ -385,6 +392,11 @@ impl GpuAlpha {
         Ok(plan)
     }
 
+    /// The number of sub-steps of the last step (1 before the first): what the next step expects.
+    pub fn last_substeps(&self, divergent: bool) -> usize {
+        self.last_n_sub[divergent as usize]
+    }
+
     /// Run `plan`, copy the control block, wait, and read it: one submission, one read-back.
     fn run_read(&self, dev: &FvDevice, plan: &Plan) -> Result<Vec<f64>, String> {
         let ctx = &dev.ctx;
@@ -413,7 +425,7 @@ impl GpuAlpha {
         let s = self.settings;
         let cap = if divergent || substeps <= 1 { s.max_sub_cycles.max(1) } else { s.max_sub_cycles.max(substeps) };
         // what the host expects: the count it was asked for, else what the last step needed
-        let guess = if !divergent && substeps > 1 { substeps } else { self.last_n_sub[mode] };
+        let guess = if !divergent && substeps > 1 { substeps } else { self.last_n_sub[mode] + self.extra_substeps };
         let mut n_enc = guess.clamp(1, cap);
         self.write_control(dt, substeps, divergent);
         let mut plan = self.plan_advance(dev, n_enc, divergent)?;

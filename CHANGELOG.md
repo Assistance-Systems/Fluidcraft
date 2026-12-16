@@ -101,6 +101,21 @@ format or the command layer. The Windows package carries the newest version's no
   to a tight tolerance for such comparisons (`turbulence::with_transport_controls`). Checked on a
   software Vulkan device; speed is not yet measured on a real GPU. Example:
   `gpu_simple_bench --case sst-plate`.
+- **Free-surface (VOF) phase-fraction transport on the GPU (experimental).** `GpuAlpha` (feature `gpu`
+  of `fluidcraft-fv`) is `vof::alpha` on the device: `advance`, `advance_substeps` and
+  `advance_divergent` (the HRIC, CICSAM or upwind face value, Zalesak's flux limiter that keeps α in
+  [0, 1] and the water volume conserved to round-off, the CPU's sub-cycling and its `AlphaStats`), the
+  cell and the free-surface Courant numbers (two-pass reductions, one scalar read back), the cells at
+  the free surface, and `GpuMixture` for the mixture density and viscosity (and the mass flux) from α.
+  The flux is a face array and α a `GpuField` on the device. The number of sub-steps is decided on the
+  device from the Courant number and every sub-step does nothing when it is not needed, so a flow
+  step's whole sub-cycle is one submission and one read-back (of the statistics), and a caller with its
+  own plan appends the transport to it (`plan_advance`) without any. Checked against the CPU on
+  hexahedra, graded and skewed hexahedra, tetrahedra, polyhedra and triangles with Zalesak's slotted
+  disk, Rider and Kothe's single vortex and a translating step with inflow, 20 to 24 steps with
+  sub-stepping: 1e-12 in 64-bit numbers, 1e-4 in 32-bit; checked on a software Vulkan device, speed is not
+  yet measured on a real GPU. Not on the device: the multi-fluid transport and the Lee and cavitation
+  mass-transfer sources around α. Example: `gpu_alpha_bench`.
 - **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
   now gives the log law on the inlet and in the starting field, on the CPU and the GPU; before,
   the whole inlet took the speed at the reference height. A profile whose speed high up would
