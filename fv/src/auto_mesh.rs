@@ -925,6 +925,8 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
             ratio: plan.prism_ratio.value,
             max_fraction: 0.5,
             max_lean_deg: 90.0,
+            // flat triangular bases: snapped quads are warped
+            triangulate_walls: std::env::var("FC_NO_TRI_WALLS").is_err(),
         };
         // layers that fail even thinned (a stack folding over warped snapped faces) are tried
         // again with fewer layers, a thinner stack, before the wall is left without
@@ -1003,6 +1005,16 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
                         m(last),
                         above / last,
                         m(above)
+                    ));
+                }
+                if r.unlayered_faces > 0 {
+                    // the wall faces are cut into triangles (about twice as many as were counted)
+                    let walls: usize = snapped.patches().iter().filter(|p| spec.patches.contains(&p.name)).map(|p| p.len).sum::<usize>().max(1);
+                    warnings.push(format!(
+                        "{} of {} wall faces ({:.0}%) have no prism layers: the snapped wall is too skewed there for layers to stand on (cells above 70° non-orthogonality); a smaller surface size gives more even wall faces",
+                        r.unlayered_faces,
+                        walls,
+                        100.0 * r.unlayered_faces as f64 / walls as f64
                     ));
                 }
                 layers = r;
@@ -1403,7 +1415,8 @@ mod tests {
         assert!(p.warnings().is_empty(), "{:?}", p.warnings());
         let a = generate(&p).unwrap();
         let (walls, fins) = (a.mesh.patch("Box/surface").unwrap().len, a.mesh.patch("Fin/surface").unwrap().len);
-        assert!(fins > 0 && a.layers.prism_cells == 2 * walls, "{walls} {fins} {:?}", a.layers);
+        // every wall face has its two layers, but the few at the box's edges that a flat triangular base cannot hold within 70°
+        assert!(fins > 0 && a.layers.prism_cells * 50 >= 2 * walls * 49 && a.layers.unlayered_faces * 50 <= walls, "{walls} {fins} {:?}", a.layers);
         // what a control does not do: cover a surface, refine below the base size, keep layers whole
         let p = with(vec![
             control("Wing", &["Wing/*"], Some(MeshLength::Metres(0.01)), SurfaceLayers::Same),

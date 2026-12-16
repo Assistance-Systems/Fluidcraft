@@ -34,6 +34,13 @@ pub struct LayerSpec {
     /// 90 keeps every prism that is not folded (the automatic mesher's choice: at the edges of
     /// a box, leaning prisms are expected); [`DEFAULT_MAX_LEAN`] suits a snapped curved hull.
     pub max_lean_deg: f64,
+    /// Cut every wall face that is not a triangle into triangles before growing the stack, so
+    /// each prism stands on a flat base. A snapped quad is rarely flat: over a wall face with a
+    /// sag of a millimetre a stack whose first layer is a micrometre thick folds over itself
+    /// (the face centre ends up beyond the cell centre). Triangles are flat by construction,
+    /// as in the prism layers grown from a surface mesh in other meshers. The core cell above
+    /// keeps the two triangles as faces of its own.
+    pub triangulate_walls: bool,
 }
 
 /// Largest share of the wall faces whose layers may be retracted for leaning.
@@ -210,6 +217,11 @@ pub fn add_layers_with(mesh: &PolyMesh, spec: &LayerSpec, progress: &Progress) -
     // the last valid mesh before a retraction of leaning prisms: kept when retracting more
     // would need a thinner stack (thin prisms over warped faces lean the most)
     let mut good: Option<(PolyMesh, LayerReport)> = None;
+    let skip_blocked = false;
+    // triangular bases matter only where a wall face is not flat: flat walls keep their quads
+    // and the checks they always had
+    let strict = spec.triangulate_walls
+        && mesh.patches().iter().filter(|p| spec.patches.contains(&p.name)).any(|p| p.faces().any(|f| mesh.face(f).len() > 3 && !is_flat(mesh, f, spec.first)));
     let mut k = 0;
     while k < 4 {
         // each thinner try takes half the share of the stage the one before took
@@ -231,7 +243,46 @@ pub fn add_layers_with(mesh: &PolyMesh, spec: &LayerSpec, progress: &Progress) -
             let (fa, fc, cc, own) = (m.face_areas(), m.face_centres(), m.cell_centres(), m.owner());
             (m.n_internal_faces()..m.n_faces()).filter(|&f| dot(sub(fc[f], cc[own[f]]), fa[f]) <= 0.0).collect()
         };
-        let cells_ok = q.ok() && q.n_negative_volumes == 0 && q.max_non_orthogonality < 89.0;
+        // With triangular bases every cell the stacks touch must stay under 70° and have a
+        // volume: the pairs of wall points (as in the mesh before the stacks) of the faces that
+        // do not. Layers are retracted from the wall faces between such pairs, a few faces
+        // instead of the whole stack.
+        let strict_pairs: HashSet<(usize, usize)> = if strict {
+            let np0 = mesh.n_points();
+            let (fa, cc, vol, own, nb) = (m.face_areas(), m.cell_centres(), m.cell_volumes(), m.owner(), m.neighbour());
+            let prism = |c: usize| m.cell_points(c).iter().any(|&p| p >= np0 && origin[p] != p);
+            let limit: f64 = std::env::var("FC_LAYER_NONORTHO").ok().and_then(|v| v.parse().ok()).unwrap_or(70.0);
+            let cos70 = limit.to_radians().cos();
+            let mut pairs = HashSet::new();
+            let mut add_pairs = |pts: Vec<usize>| {
+                let mut o: Vec<usize> = pts.iter().map(|&p| origin[p]).collect();
+                o.sort_unstable();
+                o.dedup();
+                for i in 0..o.len() {
+                    for j in i + 1..o.len() {
+                        pairs.insert((o[i], o[j]));
+                    }
+                }
+            };
+            for f in 0..m.n_internal_faces() {
+                if !(prism(own[f]) || prism(nb[f])) {
+                    continue;
+                }
+                let d = sub(cc[nb[f]], cc[own[f]]);
+                if dot(d, fa[f]) < cos70 * norm(d) * norm(fa[f]) {
+                    add_pairs(m.face(f).to_vec());
+                }
+            }
+            for c in 0..m.n_cells() {
+                if vol[c] <= 0.0 && prism(c) {
+                    add_pairs(m.cell_points(c));
+                }
+            }
+            pairs
+        } else {
+            HashSet::new()
+        };
+        let cells_ok = q.ok() && q.n_negative_volumes == 0 && q.max_non_orthogonality < 89.0 && strict_pairs.is_empty();
         // the points of the invalid cells (inverted, or a face at 89° or more), to retract the
         // layers at them as at folded faces
         let bad_points: HashSet<usize> = if cells_ok {
@@ -282,6 +333,25 @@ pub fn add_layers_with(mesh: &PolyMesh, spec: &LayerSpec, progress: &Progress) -
         if std::env::var("FC_DBG_LEAN").is_ok() {
             eprintln!("layers try k={k}: cells_ok {cells_ok} folded {} leaning {} skip {}", folded.len(), leaning.len(), skip.len());
         }
+        if !strict_pairs.is_empty() && !skip_blocked {
+            let before = skip.len();
+            for p in mesh.patches().iter().filter(|p| spec.patches.contains(&p.name)) {
+                for f in p.faces() {
+                    let pts = mesh.face(f);
+                    let hit = (0..pts.len()).any(|i| (i + 1..pts.len()).any(|j| strict_pairs.contains(&(pts[i].min(pts[j]), pts[i].max(pts[j])))));
+                    if hit {
+                        skip.insert(f);
+                    }
+                }
+            }
+            if std::env::var("FC_DBG_LEAN").is_ok() {
+                eprintln!("layers: {} wall faces retracted at cells above 70° (n={} fraction {fraction:.3})", skip.len() - before, spec.layers);
+            }
+            if skip.len() > before && skip.len() * 4 <= n_wall {
+                continue;
+            }
+            // too many to retract: thinner stacks next
+        }
         if !(cells_ok && folded.is_empty()) {
             if let Some(g) = good.take() {
                 return Ok(g);
@@ -312,11 +382,15 @@ pub fn add_layers_with(mesh: &PolyMesh, spec: &LayerSpec, progress: &Progress) -
                 pts.sort_unstable();
                 pts.clone()
             };
-            let lean: HashSet<Vec<usize>> = leaning.iter().map(|&f| key(&mut m.face(f).iter().map(|&p| origin[p]).collect())).collect();
+            let lean: Vec<Vec<usize>> = leaning.iter().map(|&f| key(&mut m.face(f).iter().map(|&p| origin[p]).collect())).collect();
+            let exact: HashSet<&Vec<usize>> = lean.iter().collect();
             let mut more = skip.clone();
             for p in mesh.patches().iter().filter(|p| spec.patches.contains(&p.name)) {
                 for f in p.faces() {
-                    if lean.contains(&key(&mut mesh.face(f).to_vec())) {
+                    if exact.contains(&key(&mut mesh.face(f).to_vec())) {
+                        more.insert(f);
+                    } else if spec.triangulate_walls && lean.iter().any(|t| t.iter().all(|q| mesh.face(f).contains(q))) {
+                        // a triangle cut from this face leans
                         more.insert(f);
                     }
                 }
@@ -356,6 +430,75 @@ pub fn add_layers_with(mesh: &PolyMesh, spec: &LayerSpec, progress: &Progress) -
     Err(MeshError::Topology(
         "prism layers: no thickness gave valid cells".into(),
     ))
+}
+
+/// Is wall face `f` flat enough for a stack whose first layer is `first` thick: no corner
+/// further than a tenth of it from the face's plane?
+fn is_flat(mesh: &PolyMesh, f: usize, first: f64) -> bool {
+    let pts = mesh.face(f);
+    let c = scale(pts.iter().fold([0.0; 3], |a, &p| add(a, mesh.points()[p])), 1.0 / pts.len() as f64);
+    let fa = mesh.face_areas()[f];
+    let n = scale(fa, 1.0 / norm(fa).max(1e-300));
+    pts.iter().map(|&p| dot(sub(mesh.points()[p], c), n).abs()).fold(0.0, f64::max) <= 0.1 * first
+}
+
+/// Cut the wall face with corner points `pts` into triangles (corner indices into the face),
+/// as flat as it can be: a quad along its shorter diagonal, a longer polygon as a fan from the
+/// corner whose triangles lean least from the face's mean normal.
+fn triangulate(points: &[V3], pts: &[usize]) -> Vec<[usize; 3]> {
+    let k = pts.len();
+    if k <= 3 {
+        return vec![[pts[0], pts[1], pts[2.min(k - 1)]]];
+    }
+    if k == 4 {
+        // the diagonal that keeps the two triangles' centres on a line square to it (the least
+        // non-orthogonal pair), and then the two flattest against each other
+        let c3 = |a: usize, b: usize, c: usize| scale(add(add(points[a], points[b]), points[c]), 1.0 / 3.0);
+        let tn = |a: usize, b: usize, c: usize| {
+            let n = crate::geom::cross(sub(points[b], points[a]), sub(points[c], points[a]));
+            scale(n, 1.0 / norm(n).max(1e-300))
+        };
+        let split = |a: usize, b: usize, c: usize, d: usize| {
+            // diagonal a-c; triangles (a,b,c) and (a,c,d)
+            let (n1, n2) = (tn(pts[a], pts[b], pts[c]), tn(pts[a], pts[c], pts[d]));
+            let nm = add(n1, n2);
+            let diag = sub(points[pts[c]], points[pts[a]]);
+            let across = crate::geom::cross(diag, nm);
+            let g = sub(c3(pts[a], pts[c], pts[d]), c3(pts[a], pts[b], pts[c]));
+            let orth = dot(g, across).abs() / (norm(g) * norm(across)).max(1e-300);
+            (orth, dot(n1, n2))
+        };
+        let (o1, f1) = split(0, 1, 2, 3);
+        let (o2, f2) = split(1, 2, 3, 0);
+        let first = o1 > o2 + 0.02 || ((o1 - o2).abs() <= 0.02 && f1 >= f2);
+        return if first {
+            vec![[pts[0], pts[1], pts[2]], [pts[0], pts[2], pts[3]]]
+        } else {
+            vec![[pts[1], pts[2], pts[3]], [pts[1], pts[3], pts[0]]]
+        };
+    }
+    let tri_n = |a: usize, b: usize, c: usize| {
+        let (pa, pb, pc) = (points[a], points[b], points[c]);
+        crate::geom::cross(sub(pb, pa), sub(pc, pa))
+    };
+    let mut mean = [0.0; 3];
+    for i in 1..k - 1 {
+        mean = add(mean, tri_n(pts[0], pts[i], pts[i + 1]));
+    }
+    let mean = scale(mean, 1.0 / norm(mean).max(1e-300));
+    let mut best = (f64::NEG_INFINITY, 0);
+    for s in 0..k {
+        let mut worst = f64::INFINITY;
+        for i in 1..k - 1 {
+            let n = tri_n(pts[s], pts[(s + i) % k], pts[(s + i + 1) % k]);
+            worst = worst.min(dot(n, mean) / norm(n).max(1e-300));
+        }
+        if worst > best.0 {
+            best = (worst, s);
+        }
+    }
+    let s = best.1;
+    (1..k - 1).map(|i| [pts[s], pts[(s + i) % k], pts[(s + i + 1) % k]]).collect()
 }
 
 fn layer(
@@ -497,8 +640,27 @@ fn layer(
     }
     let at = |p: usize, k: usize| if k == n { p } else { lay[p][k] };
     // the old cells keep their faces; the wall faces become the tops of their stacks
+    // wall faces cut into triangles: the pieces of each (the face of the core cell above is
+    // replaced by them too)
+    let mut pieces: HashMap<usize, Vec<Vec<usize>>> = HashMap::new();
+    if spec.triangulate_walls {
+        for &(f, _) in &wall_faces {
+            let flat = is_flat(mesh, f, spec.first);
+            if mesh.face(f).len() > 3 && !flat {
+                pieces.insert(f, triangulate(mesh.points(), mesh.face(f)).iter().map(|t| t.to_vec()).collect());
+            }
+        }
+    }
     let cells: Vec<Vec<Vec<usize>>> = (0..mesh.n_cells())
-        .map(|c| mesh.cell_faces(c).iter().map(|&f| mesh.face(f).to_vec()).collect())
+        .map(|c| {
+            mesh.cell_faces(c)
+                .iter()
+                .flat_map(|&f| match pieces.get(&f) {
+                    Some(ts) => ts.clone(),
+                    None => vec![mesh.face(f).to_vec()],
+                })
+                .collect()
+        })
         .collect();
     let mut bottom_patch: HashMap<Vec<usize>, usize> = HashMap::new();
     // each stack goes right after the wall cell it grows into, its top layer first, so the
@@ -506,7 +668,8 @@ fn layer(
     // preconditioners factorise runs of consecutive cells)
     let mut stacks: Vec<Vec<Vec<Vec<usize>>>> = vec![Vec::new(); mesh.n_cells()];
     for &(f, pi) in &wall_faces {
-        let pts = mesh.face(f);
+        let whole = vec![mesh.face(f).to_vec()];
+        for pts in pieces.get(&f).unwrap_or(&whole) {
         let stack = &mut stacks[own[f]];
         for k in (0..n).rev() {
             let mut faces = vec![
@@ -524,6 +687,7 @@ fn layer(
             }
             stack.push(faces);
             report.prism_cells += 1;
+        }
         }
     }
     let cells: Vec<Vec<Vec<usize>>> = cells

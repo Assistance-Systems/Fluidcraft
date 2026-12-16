@@ -104,6 +104,7 @@ fn prism_layers_on_the_snapped_sphere() {
         ratio: 1.2,
         max_fraction: 0.5,
         max_lean_deg: 90.0,
+        triangulate_walls: false,
     };
     let (l, rep) = add_layers(&m, &ls).unwrap();
     println!("{rep:?}");
