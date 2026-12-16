@@ -64,10 +64,19 @@
 //! * Per iteration the cycle reads the matrices of the levels (index and value, 8 bytes per entry in 32 bits
 //!   against 12 in 64) and moves vectors of half the width: [`Work::mixed_cycle_bytes`] and
 //!   [`Work::damg_cycle_bytes`] give the model's bytes per cycle for both hierarchies (an estimate: the
-//!   gathers of neighbours' values are taken to come from the cache).
-//! * The hierarchy takes about two thirds of the memory in 32 bits ([`Work::mixed_hierarchy_bytes`],
-//!   [`Work::damg_hierarchy_bytes`]); the 32-bit side's workspace (a copy of the matrix and a few vectors) is
-//!   what the 64-bit hierarchy's values would take.
+//!   gathers of neighbours' values are taken to come from the cache). It gives the 32-bit cycle 0.61 to 0.63 of the
+//!   64-bit cycle's bytes where the two hierarchies have the same levels (0.33 in the case above, where the dense
+//!   inverse of the coarsest level of the 64-bit hierarchy, visited 8 times by a W cycle, is most of its bytes).
+//!   The CG's own vectors and matrix product stay in 64 bits and the conversions are added, so an iteration as a
+//!   whole moves fewer bytes by less than the cycle does: roughly 0.75 of the 64-bit iteration's if the cycle is
+//!   four fifths of what an iteration moves (an estimate by hand from the model, not a measurement on a device).
+//! * The hierarchy takes 0.54 to 0.76 of the memory in 32 bits ([`Work::mixed_hierarchy_bytes`],
+//!   [`Work::damg_hierarchy_bytes`]; box meshes and the two-phase and flow examples measured); the 32-bit side's
+//!   workspace (a copy of the matrix and a few vectors, [`Work::mixed_workspace_bytes`]) adds 0.1 to 0.2 of the
+//!   64-bit hierarchy's size, so the memory of the mixed solve is 0.65 to 0.95 of the 64-bit solve's. The two
+//!   hierarchies are made from the 64-bit matrix and from its 32-bit copy, and where a strength-of-connection
+//!   decision rests on the last bits the aggregations differ (a coarsest level of 197 unknowns against 452 in one
+//!   measured case, an iteration more or less), which is part of the spread of the numbers.
 
 use super::amg::{dense_inverse, AmgGpu, ProgKey};
 use super::amgdev::{DevAmg, HostTopology};

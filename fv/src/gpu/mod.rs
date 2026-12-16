@@ -9,7 +9,8 @@
 //! matrices made on the device the AMG preconditioner. Work package 5b puts k-ω SST there
 //! ([`GpuTurbulence`], see "Turbulence" below), work package 6a time stepping (see "Transient runs"
 //! below) and work package 6b the VOF phase-fraction transport ([`GpuAlpha`], [`GpuMixture`], see
-//! "The phase fraction" below). Nothing here is
+//! "The phase fraction" below) and work package 7 the mixed-precision pressure solve ([`DeviceMethod::PcgAmgMixed`], see
+//! "The mixed-precision pressure solve" below). Nothing here is
 //! used unless asked for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`]
 //! never picks the GPU.
 //!
@@ -330,6 +331,58 @@
 //! 64-bit numbers, 5e-7 in 32-bit numbers; a flat surface gives every cut cell its plane's height (1e-14 of a cell
 //! height in 64-bit numbers) and the balanced flux of that plane. The example `gpu_levelgrav_bench` times both.
 //!
+//! # The mixed-precision pressure solve (work package 7)
+//!
+//! A pressure equation of a free-surface flow (the p_rgh equation with a density ratio of 800) has to be solved to a
+//! 64-bit tolerance, which a solver that runs entirely in 32-bit numbers cannot reach (its residual stops at about
+//! 1e-7: the `--gpu-f32` run of the `kcs` example does not reproduce the CPU on the hull). Most of the time of such a
+//! solve is the multigrid cycle that preconditions the CG, and the cycle is bound by the bytes it moves, so
+//! [`DeviceMethod::PcgAmgMixed`] keeps everything that decides the answer in 64-bit numbers (the matrix, the solution,
+//! the residual and the recurrences of the CG, the dot products, the stopping rule of [`crate::solve`]) and runs only
+//! the cycle, `z = B r`, in 32-bit numbers on a 32-bit copy of the matrix and a 32-bit hierarchy. It stops on the
+//! 64-bit residual, so the tolerances of the 64-bit solve (1e-12 in the examples' pressure solves) are the same ones,
+//! and the answer agrees with the 64-bit cycle's solve to the tolerance, not to 1e-7. The CG is the flexible one
+//! (Polak-Ribiere), because the 32-bit cycle is a symmetric operator only to the rounding of its arithmetic.
+//!
+//! The conversions are two kernels per iteration (the residual down, the correction up), and the cycle is scaled by the
+//! residual's 1-norm that the CG's last pass left on the device, so that the 32-bit numbers are of order 1/n whatever
+//! the units of the equation (a source scaled by 1e-30 and by 1e30 takes the same iterations). The 32-bit side is a
+//! [`Work`] of the 32-bit kernels on the same mesh and device (the topology buffers are the 64-bit workspace's, nothing
+//! is uploaded twice); its hierarchy is the one of "The AMG preconditioner for matrices on the device" in 32-bit numbers,
+//! its structure made from the 32-bit copy of the first matrix and kept by the same rule. The coarsest matrix is made
+//! exactly symmetric and its diagonal is rebuilt in 64-bit numbers from the row sums before it is factorised
+//! (a closed domain's coarsest matrix is singular, and the rounding of its 32-bit entries must not make it look
+//! otherwise: without that the correction of a singular problem carried a constant many times too large).
+//!
+//! What it costs on the host is what the 64-bit cycle costs: the same submissions and read-backs per solve (the first
+//! solve one more compute pass and two buffer writes: the conversion and the side's set-up) and per step or
+//! iteration of the flow solvers, the iterations of a solve within a few of the 64-bit cycle's (the flexible CG, the
+//! rounding of the 32-bit cycle). What it costs on the device is three more dispatches per iteration where the two
+//! hierarchies have the same levels (the two conversions and, for the flexible recurrence, a vector copy: 12 against 9
+//! and 18 against 15 in the examples' V cycles; the 32-bit hierarchy may fuse more of its coarse levels than the
+//! 64-bit one and then has fewer: 33 against 42 in one W-cycle case) and 0.65 to 0.95 of the memory (the hierarchy
+//! alone 0.54 to 0.76, plus the 32-bit copy of the matrix and the cycle's vectors). The cycle moves 0.6 of the bytes of the 64-bit
+//! cycle by the model of `Work::mixed_cycle_bytes`; an iteration as a whole, with the CG's 64-bit passes and the
+//! conversions, moves roughly three quarters of the 64-bit iteration's (an estimate from the model). Whether
+//! that is faster on a given card is for a run on the card to say, and it is the ratio of the 64-bit and 32-bit rates
+//! of the arithmetic that sets how much the 64-bit CG's passes keep it back: nothing here was timed on a real GPU.
+//!
+//! Where it is wired: `FvDevice::solve` and `solve_with` take `DeviceMethod::PcgAmgMixed(settings)` like `PcgAmg`
+//! ([`DeviceMethod::amg`] makes either from a `bool`), and so do `GpuTwoPhaseOptions::pressure` and
+//! `GpuSimpleOptions::pressure`; the examples `gpu_solve_bench`, `gpu_twophase_bench` and `gpu_simple_bench` take
+//! `--mixed` (one more row in 64-bit numbers, with the host's counts and the hierarchy's memory), and `kcs` takes
+//! `--gpu-mixed` (the `--gpu` run with the mixed-precision pressure solve; it excludes `--gpu-f32`). The default is
+//! unchanged: [`DeviceMethod::PcgAmg`]. In a 32-bit workspace there is nothing to mix, and `PcgAmgMixed` solves as
+//! `PcgAmg` does. Limits: the 32-bit copy of the matrix holds the matrix's own entries, so they have to be in the range of
+//! 32-bit numbers (an entry above 3e38 would be infinite, one below 1e-38 is lost; the units are free within that:
+//! the test `the_matrix_may_be_in_other_units` takes the same iterations for the equation multiplied by 1e-20 to 1e20,
+//! and a pressure matrix of 1/density coefficients is nowhere near the range's ends; the set-up of a new structure refuses a
+//! non-finite entry of the 32-bit copy as unsuitable, the solves that keep the structure do not check);
+//! the 32-bit side takes its memory besides the 64-bit hierarchy's if both methods are used on one workspace; a
+//! matrix that is not an M-matrix of the AMG's kind is refused as for `PcgAmg` (the callers fall back as they do for it).
+//! The tests (`gpu_mixed`, and the `mixed_` variants of `gpu_twophase` and `gpu_simple`) are in the 64-bit tolerances:
+//! see the file headers.
+//!
 //! # Precision
 //!
 //! [`Precision::F64`] needs a device with `SHADER_F64` and gives the CPU solver's answer to
@@ -341,7 +394,8 @@
 //! (`e_i x_i + Σ a_ij (x_j − x_i)`, as the CPU's 32-bit cycle does), so that the constants of a
 //! singular pressure matrix stay exact; its answers agree with the CPU's to about 1e-6 on the
 //! test problems, stiff ones included. (The Jacobi solver's 32-bit matrix product is the plain
-//! one, and stalls on stiff problems.)
+//! one, and stalls on stiff problems.) Between the two is the mixed-precision pressure solve (the 64-bit CG with the
+//! 32-bit cycle, "The mixed-precision pressure solve" above), which has the 64-bit answer and tolerance.
 //!
 //! # The CPU solver's hook
 //!

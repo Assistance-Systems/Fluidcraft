@@ -334,6 +334,30 @@ fn the_cycle_does_not_depend_on_the_units() {
     }
 }
 
+/// A matrix in other units: the entries of the 32-bit copy and of its hierarchy are the matrix's, so they have to be in the range of
+/// 32-bit numbers (and so do their products in the cycle, which the scaling of the residual keeps at order one): the equation
+/// multiplied by 1e-20 .. 1e20 (the solution unchanged) is solved as the one of order one is.
+#[test]
+fn the_matrix_may_be_in_other_units() {
+    let Some(ctx) = device() else { return };
+    let c = controls();
+    let m = mesh([12, 12, 12], [4.0, 4.0, 1.0], CellShape::Hex, 0.0);
+    let base = pressure_jump(&m, 100.0, true);
+    let s = amg_with(Cycle::V, 40);
+    let reference = both(&ctx, &m, &base, s, &c);
+    for scale in [1e-20, 1e-10, 1e10, 1e20] {
+        let mut a = base.clone();
+        for v in a.diag.iter_mut().chain(a.upper.iter_mut()).chain(a.lower.iter_mut()).chain(a.source.iter_mut()) {
+            *v *= scale;
+        }
+        let (i64, x64, imx, xmx) = both(&ctx, &m, &a, s, &c);
+        println!("matrix and source x {scale:e}: 64-bit {} iterations, 32-bit {}, answers differ by {:.1e} and {:.1e} from the original's", i64.iterations, imx.iterations, rel_diff(&x64, &reference.1), rel_diff(&xmx, &reference.1));
+        assert!(imx.converged && i64.converged, "{imx:?} {i64:?}");
+        assert!(imx.iterations <= reference.2.iterations + 1, "{} iterations for the matrix x {scale:e}, {} for the original", imx.iterations, reference.2.iterations);
+        assert!(rel_diff(&xmx, &reference.1) < 1e-9, "{:e}", rel_diff(&xmx, &reference.1));
+    }
+}
+
 fn solve_with(d: &mut FvDevice, mat: &gpu::DeviceMatrix, x: &GpuArray, method: DeviceMethod, c: &Controls) -> SolveInfo {
     d.solve(mat, x, method, c).unwrap()
 }
