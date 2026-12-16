@@ -56,6 +56,8 @@ const MIN_EDGE_PX: f64 = 3.0;
 /// Most cell outlines drawn in one frame.
 const MAX_EDGES: usize = 250_000;
 /// Most 3D boundary faces drawn with edges.
+/// Most dense cells drawn as dark areas in one frame (more are drawn every n-th, darker).
+const MAX_DENSE: usize = 300_000;
 const MAX_3D_EDGES: usize = 400_000;
 /// Edge colours of meshes drawn as edges only, in the order they join the scene.
 const WIRE: [[u8; 3]; 5] = [[225, 110, 20], [20, 140, 70], [150, 60, 205], [0, 140, 160], [200, 40, 60]];
@@ -741,7 +743,10 @@ impl MeshScene {
         let (mut drawn, mut small, mut over) = (0usize, 0usize, 0usize);
         let faint = edge_col.gamma_multiply(0.3);
         let mut lines = egui::Mesh::default();
-        for ((l, vis), paint) in self.layers.iter().zip(&visible).zip(&paints) {
+        // cells too small for edges (or past the cap): drawn as dark areas, darker the smaller
+        // they are, so a dense mesh reads as dense and not as no mesh at all
+        let mut dense: Vec<(usize, usize, f64, Color32)> = vec![];
+        for (li, ((l, vis), paint)) in self.layers.iter().zip(&visible).zip(&paints).enumerate() {
             let (want, col, hw) = match l.style {
                 Style::Filled => (self.edges, edge_col, 0.5),
                 Style::Edges => (true, rgb(l.wire), 0.7),
@@ -758,10 +763,12 @@ impl MeshScene {
                 };
                 if px < MIN_EDGE_PX {
                     small += 1;
+                    dense.push((li, i, px, col));
                     continue;
                 }
                 if drawn >= MAX_EDGES {
                     over += 1;
+                    dense.push((li, i, MIN_EDGE_PX * 0.7, col));
                     continue;
                 }
                 drawn += 1;
@@ -775,6 +782,27 @@ impl MeshScene {
             }
         }
         painter.add(Shape::mesh(lines));
+        // the dense cells: every n-th one when there are very many, each darker to match
+        let stride = dense.len().div_ceil(MAX_DENSE).max(1);
+        let mut dark = egui::Mesh::default();
+        for &(li, i, px, col) in dense.iter().step_by(stride) {
+            let t = (1.0 - px / MIN_EDGE_PX).clamp(0.0, 1.0);
+            let a = (0.25 + 0.55 * t).min(0.95);
+            // `stride` cells stand for each one drawn: the same darkness as all of them together
+            let a = 1.0 - (1.0 - a).powi(stride as i32);
+            let rgba = if self.layers[li].style == Style::Edges {
+                Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), (a * 255.0) as u8)
+            } else {
+                Color32::from_rgba_unmultiplied(col.r().min(40), col.g().min(45), col.b().min(60), (a * 255.0) as u8)
+            };
+            let sec = &self.layers[li].section.as_ref().unwrap_or(&EMPTY).2;
+            let scr: Vec<Pos2> = sec.points(&sec.polys[i]).iter().map(|q| to_screen([q[h] as f64, q[v] as f64])).collect();
+            fan(&mut dark, &scr, rgba);
+            if dark.vertices.len() > 400_000 {
+                painter.add(Shape::mesh(std::mem::take(&mut dark)));
+            }
+        }
+        painter.add(Shape::mesh(dark));
 
         // the true part surface cut by the same plane
         if self.outline {
@@ -1089,8 +1117,8 @@ fn edge_note(on: bool, small: usize, over: usize) -> Option<String> {
     }
     match (small, over) {
         (0, 0) => None,
-        (s, 0) => Some(format!("{} cells too small for edges here: zoom in to see them", fmt_count(s))),
-        (_, o) => Some(format!("edges left out on {} cells: zoom in", fmt_count(o + small))),
+        (s, 0) => Some(format!("{} cells too small for edges are drawn as dark areas: zoom in to see them", fmt_count(s))),
+        (_, o) => Some(format!("{} cells drawn as dark areas, not edges: zoom in", fmt_count(o + small))),
     }
 }
 
