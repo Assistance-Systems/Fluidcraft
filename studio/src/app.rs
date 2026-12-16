@@ -5,6 +5,7 @@
 mod nodekeys;
 mod ribbonui;
 mod selection;
+mod settings;
 mod workspace;
 
 use crate::meshscene::MeshScene;
@@ -282,6 +283,8 @@ pub struct Studio {
     prefs: crate::prefs::Prefs,
     /// Tools > Options… is open.
     options_open: bool,
+    /// Settings: every preference of Studio, a page per kind.
+    settings: settings::Settings,
     /// Enter or a double-click asked for the first field of the selected node, and waits for one.
     activating: Option<crate::defaultact::Wait>,
     /// Which tree nodes carry the "changed by you" and "not up to date" marks.
@@ -462,6 +465,7 @@ impl Studio {
             recent_macros: crate::macros::RecentMacros::load(cc.storage),
             prefs: crate::prefs::Prefs::load(cc.storage),
             options_open: false,
+            settings: Default::default(),
             activating: None,
             mark_cache: Default::default(),
             strip_term: None,
@@ -481,6 +485,8 @@ impl Studio {
             let mut c = s.session.case.clone();
             c.sync_setup();
             s.session.saved = c;
+            // the level is part of the new case, not a field's edit to make a command of
+            s.edits.rebase(&s.session.case);
         }
         if let Ok(r) = s.exec("recovery.list", serde_json::json!({})) {
             for i in r["recovered"].as_array().into_iter().flatten() {
@@ -1687,6 +1693,9 @@ impl Studio {
                     self.export_summary();
                 }
                 ui.separator();
+                if ui.add(egui::Button::new("Settings…").shortcut_text(crate::keys::text(ui.ctx(), crate::keys::Do::Settings))).on_hover_text("Theme, mouse, layout, units and keys: every preference of Studio in one place").clicked() {
+                    self.settings.open_at(settings::Page::Appearance);
+                }
                 if ui.button("Quit").clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -1765,9 +1774,6 @@ impl Studio {
                 if ui.button("Best practice…").on_hover_text("Check the whole case against published CFD guidelines, on the way to a valid simulation").clicked() {
                     self.advisor.open = true;
                 }
-                if ui.button("Create HTML report…").clicked() {
-                    self.report_window.open_for(&self.session);
-                }
                 self.macro_menu(ui);
                 if ui.button("Export animation…").on_hover_text("The saved states of a run drawn as numbered PNG pictures and, when ffmpeg is installed, an MP4").clicked() {
                     let scene = match &self.selected {
@@ -1779,17 +1785,12 @@ impl Studio {
                 if ui.button("Render in Blender…").on_hover_text("A photo-realistic picture or video of a scene, rendered by Blender").clicked() {
                     self.blender.open = true;
                 }
-                if ui.button("Units…").on_hover_text("The units numbers are shown and typed in: SI, SI (mm, km/h, °C, kN) or US, or a unit per quantity").clicked() {
-                    self.units_window.open = true;
-                }
                 if ui.button("Field functions…").on_hover_text("Fields made from others by an expression, such as mag($Velocity) / 10, to colour scenes by").clicked() {
                     self.field_functions.open = true;
                 }
-                if ui.button("Render test").on_hover_text("A made-up scene that shows what the 3D view draws, and how fast").clicked() {
-                    self.open_tab(NodeId::RenderTest);
-                }
-                if ui.button("Options…").on_hover_text("Studio's own preferences: the mouse style of the 3D views").clicked() {
-                    self.options_open = true;
+                ui.separator();
+                if ui.add(egui::Button::new("Settings…").shortcut_text(crate::keys::text(ui.ctx(), crate::keys::Do::Settings))).on_hover_text("Theme, mouse, layout, units and keys: every preference of Studio in one place").clicked() {
+                    self.settings.open_at(settings::Page::Appearance);
                 }
             });
             ui.menu_button("Help", |ui| {
@@ -1810,6 +1811,9 @@ impl Studio {
                     self.keys_window.open = true;
                 }
                 ui.separator();
+                if ui.button("Render test").on_hover_text("A made-up scene that shows what the 3D view draws, and how fast: to check the graphics card").clicked() {
+                    self.open_tab(NodeId::RenderTest);
+                }
                 if ui.button("Report a problem…").on_hover_text("Build a bug report you can read, copy or open as a GitHub issue; nothing is sent by itself").clicked() {
                     self.bug_report.open_new();
                 }
@@ -2530,6 +2534,9 @@ impl Studio {
         if self.newcase.open || self.import_settings.open || self.ask_save.is_some() || self.solution.asking() || self.recovery_view.asking() {
             return;
         }
+        if ctx.input(|i| pressed(i, Do::Settings)) {
+            self.settings.open_at(settings::Page::Appearance);
+        }
         if ctx.input(|i| pressed(i, Do::Search)) {
             self.palette.toggle();
             return;
@@ -2809,6 +2816,7 @@ impl Studio {
             Act::Versions => self.versions.open = true,
             Act::History => self.history.open = true,
             Act::Keys => self.keys_window.open = true,
+            Act::Settings => self.settings.open_at(settings::Page::Appearance),
             Act::Compare => self.compare.choose(),
             Act::ReportValues => self.open_tab(NodeId::ReportValues),
             Act::SplitView => self.split_view(),
@@ -6412,9 +6420,7 @@ impl eframe::App for Studio {
                 self.error(line);
             }
         }
-        if self.options_open {
-            self.options_window(&ctx);
-        }
+        self.settings_window(&ctx);
         let has_part = self.part.is_some();
         let node = self.palette.open.then(|| (if self.selection.len() > 1 { self.selection_word() } else { self.selected.label() }, self.node_menu()));
         let recent = if self.palette.open { self.recent.entries() } else { vec![] };
@@ -6603,21 +6609,6 @@ impl Studio {
     }
 
     /// Tools > Options…: Studio's own preferences.
-    fn options_window(&mut self, ctx: &egui::Context) {
-        let mut open = self.options_open;
-        egui::Window::new("Options").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-            ui.strong("Mouse style");
-            ui.weak("What the mouse buttons do in the 3D views. A preference of Studio, not of the case.");
-            for s in crate::mouse::MouseStyle::ALL {
-                if ui.radio(self.prefs.mouse == s, s.label()).on_hover_text(s.tip()).clicked() {
-                    self.prefs.set_mouse(s);
-                }
-            }
-            ui.weak(self.prefs.mouse.tip());
-        });
-        self.options_open = open;
-    }
-
     /// The workbench: the run's track and status at the bottom, the tree and the properties in
     /// cards at the sides, the Output panel when it is open, and the scenes and plots.
     fn workbench(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -6641,7 +6632,10 @@ impl Studio {
         let narrow = ui.available_width() < 1100.0;
         let mut cmds = vec![];
         let mut carried = None;
-        egui::Panel::left("tree").resizable(true).default_size(290.0).frame(gap(ui.visuals())).show_separator_line(false).show(ui, |ui| {
+        // a long line in a panel must not squeeze the views: the panels stop at a share of the
+        // window (their text wraps or clips), and the views keep the rest
+        let full = ui.available_width();
+        egui::Panel::left("tree").resizable(true).default_size(290.0).max_size((full * 0.35).max(290.0)).frame(gap(ui.visuals())).show_separator_line(false).show(ui, |ui| {
             card(ui, |ui| {
                 (cmds, carried) = self.tree_card(ui, &ctx, narrow);
                 if narrow {
@@ -6653,7 +6647,7 @@ impl Studio {
             })
         });
         if !narrow {
-            egui::Panel::right("properties").resizable(true).default_size(310.0).frame(gap(ui.visuals())).show_separator_line(false).show(ui, |ui| {
+            egui::Panel::right("properties").resizable(true).default_size(310.0).max_size((full * 0.4).max(310.0)).frame(gap(ui.visuals())).show_separator_line(false).show(ui, |ui| {
                 card(ui, |ui| {
                     if self.prefs.description {
                         self.description_strip(ui, &ctx);
@@ -6868,6 +6862,7 @@ impl Studio {
         let first = issues.iter().find(|i| i.is_error()).or_else(|| issues.iter().find(|i| i.severity == Severity::Warning));
         let mut fix = None;
         let mut import = false;
+        let mut go_to = None;
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
@@ -6878,7 +6873,14 @@ impl Studio {
                     import = ui.button("Import part…").clicked();
                 } else if let Some(i) = first {
                     let c = if i.is_error() { crate::preflight::ERR } else { crate::preflight::WARN };
-                    ui.colored_label(c, format!("Next: {}", i.message));
+                    // the headline only, the whole message on hover; a click goes to the node
+                    let head = headline(&i.message);
+                    let text = if head.len() < i.message.len() { format!("Next: {head} …") } else { format!("Next: {head}") };
+                    let r = ui.add(egui::Label::new(RichText::new(text).color(c)).sense(egui::Sense::click()));
+                    let r = r.on_hover_text(format!("{}\n\nClick to go to it in the tree.", i.message)).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if r.clicked() {
+                        go_to = crate::setuptree::node_of(&self.session.case, &i.node.0);
+                    }
                     if let Some(f) = &i.fix {
                         if ui.button(&f.label).clicked() {
                             fix = Some((i.rule.clone(), i.node.0.clone()));
@@ -6902,6 +6904,10 @@ impl Studio {
         }
         if let Some((rule, node)) = fix {
             self.apply_fix(&rule, &node);
+        }
+        if let Some(n) = go_to {
+            self.selected = n;
+            self.reveal = true;
         }
     }
 
@@ -7100,7 +7106,7 @@ fn pressure_solver_advanced(ui: &mut egui::Ui, case: &fluidcraft::case::Case) ->
     let o = case.solver.amg;
     let d = AmgOptions::default();
     let mut out = None;
-    egui::CollapsingHeader::new("Pressure solver (advanced)").id_salt("amg_advanced").show(ui, |ui| {
+    egui::CollapsingHeader::new("Multigrid (expert)").id_salt("amg_advanced").show(ui, |ui| {
         ui.weak("Settings of the algebraic multigrid (AMG). The defaults suit most cases; Reset hands one back.");
         grid(ui, &mut |ui| {
             field(ui, "AMG cycle").on_hover_text("How the solver visits the coarse levels: V once, W twice (stronger, the default), F in between. (STAR-CCM+ and Fluent: AMG cycle type)");
@@ -7374,6 +7380,23 @@ fn with_draft(kind: &ReportKind, draft: &ReportKind) -> ReportKind {
 
 /// What a report's "starts at the next sample" or "takes effect when the run restarts or
 /// resumes" means, on hover.
+/// The first clause of a long message, for the one-line "Next:" box: up to its first ": ", ". "
+/// or "; " when that says enough, else its first words. A short message stays whole.
+fn headline(msg: &str) -> String {
+    const LONG: usize = 110;
+    if msg.chars().count() <= LONG {
+        return msg.to_string();
+    }
+    let cut = [": ", ". ", "; "].iter().filter_map(|p| msg.find(p)).filter(|&i| i >= 25 && msg[..i].chars().count() <= LONG).min();
+    match cut {
+        Some(i) => msg[..i].to_string(),
+        None => {
+            let words: String = msg.chars().take(LONG).collect();
+            words.rsplit_once(' ').map_or(words.clone(), |(a, _)| a.to_string())
+        }
+    }
+}
+
 fn pending_hint(p: &str) -> &'static str {
     if p == fluidcraft_api::report_table::NEXT_RUN {
         "The running solver cannot take this report as it goes (a force on named surfaces in a lattice Boltzmann run that started without any, or a surface statistic on a derived part made since the run started): it gets values in the next run (Solution > Start over), or when a run resumes from a restart file"
@@ -7555,4 +7578,18 @@ enum PlotAct {
     Log(bool),
     /// A sliding window of this many steps; None: the whole run.
     Window(Option<usize>),
+}
+
+#[cfg(test)]
+mod headline_tests {
+    use super::headline;
+
+    #[test]
+    fn a_long_next_message_shows_its_first_clause() {
+        let m = "32 cells across the body cannot resolve Reynolds number 6.7·10^4: the lattice switches Smagorinsky LES on to stay stable, so forces are indicative only";
+        assert_eq!(headline(m), "32 cells across the body cannot resolve Reynolds number 6.7·10^4");
+        assert_eq!(headline("Ready: press Run."), "Ready: press Run.");
+        let no_stop = "word ".repeat(40);
+        assert!(headline(&no_stop).chars().count() <= 110);
+    }
 }

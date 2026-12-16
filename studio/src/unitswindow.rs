@@ -64,7 +64,18 @@ impl UnitsWindow {
         }
         let mut err = None;
         let mut open = self.open;
-        egui::Window::new("Units").open(&mut open).default_width(470.0).show(ctx, |ui| {
+        egui::Window::new("Units").open(&mut open).default_width(470.0).show(ctx, |ui| err = body(ui, s));
+        self.open = open;
+        err
+    }
+}
+
+/// The units page: the unit system, a unit per kind of quantity and whether the case keeps its
+/// own; in the Units window and on the Units page of Settings. Returns a refused change.
+pub fn body(ui: &mut egui::Ui, s: &mut Session) -> Option<String> {
+    let mut err = None;
+    {
+        {
             let own = s.case.units.is_some();
             let now = units::active();
             ui.label("The units numbers are shown and typed in: fields, report values, plots, probes and the HTML report. Values are stored in SI whatever is shown.");
@@ -127,8 +138,7 @@ impl UnitsWindow {
                 }
             }
             ui.weak("Right-click a number > Show speeds in… changes one kind. Type any unit into a field (\"60 km/h\", \"2 in\") whatever is shown. (STAR-CCM+: Tools > Units; Fluent: Set Units)");
-        });
-        self.open = open;
-        err
+        }
     }
+    err
 }

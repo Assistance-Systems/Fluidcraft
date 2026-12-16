@@ -41,6 +41,8 @@ pub enum Act {
     ReportProblem,
     Jobs,
     Units,
+    /// Settings: every preference of Studio.
+    Settings,
     Advisor,
     Versions,
     History,
@@ -123,6 +125,7 @@ fn actions() -> Vec<Entry> {
         ),
         e("Render in Blender…", "photo-realistic picture or video of a scene (Cycles)", "blender render photo realistic video animation movie cycles export ray trace", Act::Blender),
         e("Units…", "the units numbers are shown in: SI, mm and km/h, US", "preferred units unit system si us metric imperial feet inches knots show speeds in set units", Act::Units),
+        e("Settings…", "theme, mouse, layout, units and keys: every preference of Studio", "settings preferences options configure configuration theme dark light mouse orbit layout", Act::Settings),
         e("Jobs…", "runs that go on in the background", "queue batch background submit", Act::Jobs),
         e("Best practice…", "check the case against CFD guidelines; validity ladder", "advisor recommender best practice valid validity guideline check y+ domain convergence verify", Act::Advisor),
         e("Versions…", "keep, compare and restore named versions of the case", "snapshot history compare diff restore", Act::Versions),

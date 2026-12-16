@@ -52,6 +52,8 @@ pub enum Do {
     Back,
     /// The next selection in the tree (also the mouse's forward button).
     Forward,
+    /// Settings: every preference of Studio.
+    Settings,
 }
 
 /// Where a key works.
@@ -115,6 +117,7 @@ pub const KEYS: &[Shortcut] = &[
     row(Do::Save, &[k(CTRL, Key::S)], "Save case", "write the case file; a field being typed in takes its value first", Place::Anywhere),
     row(Do::SaveAs, &[k(CTRL_SHIFT, Key::S)], "Save case as…", "write the case to another file and go on with that one", Place::Anywhere),
     row(Do::Search, &[k(CTRL, Key::K), k(CTRL_SHIFT, Key::P)], "Search…", "find any action, tree node or word", Place::Anywhere),
+    row(Do::Settings, &[k(CTRL, Key::Comma)], "Settings…", "theme, mouse, layout, units and keys in one window", Place::Anywhere),
     row(Do::Find, &[k(CTRL, Key::F)], "Find in the tree", "filter the tree by words, problems or what you changed", Place::Anywhere),
     row(Do::WhatIsThis, &[k(NONE, Key::F1)], "What is this?", "the glossary on the field or word under the mouse, else on the selected node", Place::Anywhere),
     row(Do::Undo, &[k(CTRL, Key::Z)], "Undo", "take back the last change to the case", Place::Window),
@@ -153,7 +156,7 @@ pub fn of(d: Do) -> &'static Shortcut {
 
 /// FluidCraft's words for two keys, as its menus and guide have always said them.
 fn words(s: String) -> String {
-    s.replace("Delete", "Del").replace("Escape", "Esc")
+    s.replace("Delete", "Del").replace("Escape", "Esc").replace("Comma", ",")
 }
 
 /// `k` as the menus show it: "Ctrl+S" (⌘S on a Mac), "Del".
@@ -231,7 +234,19 @@ impl KeysWindow {
     pub fn show(&mut self, ctx: &egui::Context) {
         let mut open = self.open;
         egui::Window::new("Keyboard shortcuts").open(&mut open).default_size([560.0, 520.0]).show(ctx, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, list);
+        });
+        self.open = open;
+    }
+}
+
+/// Every key, grouped by where it works; in the Keyboard shortcuts window and on the Keyboard
+/// page of Settings.
+pub fn list(ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let ctx = &ctx;
+    {
+        {
                 for place in Place::ALL {
                     ui.strong(place.title());
                     egui::Grid::new(("keys", place.title())).num_columns(3).striped(true).spacing([14.0, 3.0]).show(ui, |ui| {
@@ -251,9 +266,7 @@ impl KeysWindow {
                     });
                     ui.add_space(8.0);
                 }
-            });
-        });
-        self.open = open;
+        }
     }
 }
 
