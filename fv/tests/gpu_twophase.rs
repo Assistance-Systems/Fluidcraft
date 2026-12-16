@@ -10,9 +10,13 @@
 #![cfg(feature = "gpu")]
 #![allow(clippy::needless_range_loop)]
 
+mod common;
+
 use fluidcraft_fv::amg::AmgSettings;
 use fluidcraft_fv::gpu::{self, DeviceMethod, FvDevice, FvKernels, GpuContext, GpuGeom, GpuMesh, GpuTwoPhase, GpuTwoPhaseOptions, Kernels, Precision};
-use fluidcraft_fv::vof::inter::{Settings, StepReport};
+use fluidcraft_fv::solve::Controls;
+use fluidcraft_fv::turbulence::{with_transport_controls, Inflow, Model, WallTreatment};
+use fluidcraft_fv::vof::inter::{Phases, Settings, StepReport};
 use fluidcraft_fv::vof::{FreeSurfaceBc, TwoPhase};
 use fluidcraft_fv::ops::TimeScheme;
 use fluidcraft_fv::FvMesh;
@@ -87,6 +91,16 @@ fn tight(base: Settings, p: Precision) -> Settings {
     }
 }
 
+/// The turbulence equations' solves: tighter than the flow's, as their matrices hold values over many orders of
+/// magnitude (ω is 10⁶ in the wall cells and 10² outside), which the solver's normalised residual weighs by the
+/// large ones. The CPU's are always taken as tight as 64-bit numbers allow (the reference, whatever the device's precision).
+fn transport_controls(p: Precision) -> Controls {
+    match p {
+        Precision::F64 => Controls { tolerance: 1e-18, rel_tol: 0.0, max_iter: 4000 },
+        Precision::F32 => Controls { tolerance: 1e-7, rel_tol: 0.0, max_iter: 400 },
+    }
+}
+
 /// A 2D tank of `nx × ny` cells, `lx × ly` metres: walls on the sides and the floor, the top a wall or open (an
 /// atmosphere at p = 0).
 fn tank2(nx: usize, ny: usize, lx: f64, ly: f64, shape: CellShape, distort: f64, open_top: bool, settings: Settings) -> TwoPhase {
@@ -136,12 +150,14 @@ struct Tol {
     fields: f64,
     /// The report's numbers (Courant numbers, volume, mass error, continuity, residual).
     report: f64,
+    /// k, ω and ν_t: ω spans six orders of magnitude between the wall cells and the outside, which 32-bit numbers feel.
+    turb: f64,
 }
 
 fn tol(p: Precision) -> Tol {
     match p {
-        Precision::F64 => Tol { fields: 1e-8, report: 1e-8 },
-        Precision::F32 => Tol { fields: 2e-3, report: 2e-3 },
+        Precision::F64 => Tol { fields: 1e-8, report: 1e-8, turb: 1e-8 },
+        Precision::F32 => Tol { fields: 2e-3, report: 2e-3, turb: 3e-2 },
     }
 }
 
@@ -152,14 +168,17 @@ struct Diff {
     alpha: f64,
     flux: f64,
     rho: f64,
+    /// k, ω and ν_t of the turbulence model, each against its largest value.
+    turb: f64,
 }
 
 impl Diff {
+    /// The largest difference of the flow's fields (not the model's).
     fn worst(&self) -> f64 {
         self.u.max(self.p).max(self.alpha).max(self.flux).max(self.rho)
     }
     fn max(self, o: Diff) -> Diff {
-        Diff { u: self.u.max(o.u), p: self.p.max(o.p), alpha: self.alpha.max(o.alpha), flux: self.flux.max(o.flux), rho: self.rho.max(o.rho) }
+        Diff { u: self.u.max(o.u), p: self.p.max(o.p), alpha: self.alpha.max(o.alpha), flux: self.flux.max(o.flux), rho: self.rho.max(o.rho), turb: self.turb.max(o.turb) }
     }
 }
 
@@ -185,7 +204,17 @@ fn field_diff(s: &TwoPhase, g: &GpuTwoPhase) -> Diff {
         alpha,
         flux: maxdiff(&g.face_flux().unwrap(), &s.flux, fscale),
         rho: maxdiff(&g.density().unwrap(), &s.rho, 1.0),
+        turb: turbulence_diff(s, g),
     }
+}
+
+/// k, ω and ν_t of the device's model against the CPU's, each against its largest value (0 without a model).
+fn turbulence_diff(s: &TwoPhase, g: &GpuTwoPhase) -> f64 {
+    let (Some(t), Some(d)) = (s.turbulence.as_ref(), g.turb.as_ref()) else { return 0.0 };
+    let k = maxdiff(&d.k.cells.download().unwrap(), t.k().unwrap(), 1e-300);
+    let w = maxdiff(&d.omega.cells.download().unwrap(), &t.omega().unwrap(), 1e-300);
+    let nut = maxdiff(&d.nut.download().unwrap(), t.nut(), 1e-300);
+    k.max(w).max(nut)
 }
 
 /// The reports of one step against each other: every number the step report holds, but the iteration counts.
@@ -234,32 +263,37 @@ fn compare_with(name: &str, ctx: &Arc<GpuContext>, make: &dyn Fn(Precision) -> T
 fn compare_scaled(name: &str, ctx: &Arc<GpuContext>, make: &dyn Fn(Precision) -> TwoPhase, p: Precision, dts: &[f64], loose: f64, tweak: impl Fn(&mut TwoPhase, &mut GpuTwoPhase)) -> Outcome {
     let mut s = make(p);
     let mut g = gpu_for(ctx, &s, p);
+    if let Some(t) = g.turb.as_mut() {
+        t.controls = transport_controls(p);
+    }
     tweak(&mut s, &mut g);
     let mut t = tol(p);
     if p == Precision::F32 {
         t.fields *= loose;
         t.report *= loose;
+        t.turb *= loose;
     }
     let mut worst = Diff::default();
     let (mut ci, mut gi) = (0, 0);
     for (k, &dt) in dts.iter().enumerate() {
-        let rc = s.step(dt);
+        let rc = with_transport_controls(transport_controls(Precision::F64), || s.step(dt));
         let rg = g.step(dt);
         ci += rc.pressure_iterations;
         gi += rg.pressure_iterations;
         report_diff(name, k, &rc, &rg, t.report);
         let d = field_diff(&s, &g);
-        assert!(d.worst() < t.fields, "{name} ({p:?}) step {k}: the device differs from the CPU by {d:?} (limit {})", t.fields);
+        assert!(d.worst() < t.fields && d.turb < t.turb, "{name} ({p:?}) step {k}: the device differs from the CPU by {d:?} (limits {} and {} for the model)", t.fields, t.turb);
         worst = worst.max(d);
     }
     println!(
-        "{name} ({p:?}): {} steps, worst difference u {:.1e} p {:.1e} α {:.1e} flux {:.1e} ρ {:.1e}; pressure iterations CPU {ci}, device {gi}",
+        "{name} ({p:?}): {} steps, worst difference u {:.1e} p {:.1e} α {:.1e} flux {:.1e} ρ {:.1e} k-ω-ν_t {:.1e}; pressure iterations CPU {ci}, device {gi}",
         dts.len(),
         worst.u,
         worst.p,
         worst.alpha,
         worst.flux,
-        worst.rho
+        worst.rho,
+        worst.turb
     );
     Outcome { worst, cpu_iterations: ci, gpu_iterations: gi }
 }
@@ -651,4 +685,101 @@ fn host_cost_of_a_step() {
             assert_eq!(submits, reads, "{what}, {cfg}: every submission is waited for once, and none else");
         }
     }
+}
+
+// ---- the k-ω SST model ---------------------------------------------------------------------------------------------
+
+/// The dam break with the model on its walls.
+fn dam_break_sst(p: Precision, treatment: WallTreatment) -> TwoPhase {
+    let mut s = dam_break(p, Settings::default());
+    s.enable_turbulence(Model::KOmegaSst, treatment, Inflow { k: 1e-4, omega: 40.0 }, &[]).unwrap();
+    s
+}
+
+/// One fluid flowing along a flat plate (the TMR case of `vof_turbulence`, coarse): the model, the wall treatment's viscosity
+/// of the faces and the transport of k and ω against the flux, from the freestream.
+fn plate(p: Precision, mesh: fluidcraft_mesh::PolyMesh, treatment: WallTreatment) -> TwoPhase {
+    let phases = Phases { rho_water: 1.0, rho_air: 1.0, mu_water: common::NU, mu_air: common::NU };
+    let settings = tight(Settings { phases, gravity: [0.0; 3], ..Settings::default() }, p);
+    let bcs = [
+        ("inlet", FreeSurfaceBc::Inlet { velocity: [1.0, 0.0, 0.0], alpha: 1.0 }),
+        ("outlet", FreeSurfaceBc::Atmosphere(0.0)),
+        ("plate", FreeSurfaceBc::Wall([0.0; 3])),
+        ("top", FreeSurfaceBc::Slip),
+        ("ahead", FreeSurfaceBc::Slip),
+    ];
+    let names: Vec<String> = mesh.patches().iter().map(|p| p.name.clone()).collect();
+    let bcs: Vec<_> = bcs.into_iter().filter(|(n, _)| names.iter().any(|m| m == n)).collect();
+    let mut s = TwoPhase::new(FvMesh::new(mesh), &bcs, settings).unwrap();
+    s.set_water(|_| true);
+    s.set_velocity(|_| [1.0, 0.0, 0.0]);
+    s.enable_turbulence(Model::KOmegaSst, treatment, common::tmr_freestream(), &[]).unwrap();
+    s
+}
+
+#[test]
+fn sst_on_a_flat_plate() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        let cases: [(&str, fluidcraft_mesh::PolyMesh, WallTreatment); 2] = [
+            ("low y+", common::block_plate(24, 32), WallTreatment::LowYPlus),
+            ("wall law, y+ 40", common::tmr_mesh(6, 24, 14, 40.0), WallTreatment::AllYPlus),
+        ];
+        for (what, mesh, treatment) in cases {
+            let make = |p: Precision| plate(p, mesh.clone(), treatment);
+            compare(&format!("SST flat plate, {what}"), &ctx, &make, p, &[0.02; 6]);
+        }
+    }
+}
+
+#[test]
+fn sst_under_a_free_surface() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for (what, treatment) in [("wall law", WallTreatment::AllYPlus), ("low y+", WallTreatment::LowYPlus)] {
+            let make = |p: Precision| dam_break_sst(p, treatment);
+            compare(&format!("dam break with SST, {what}"), &ctx, &make, p, &[1e-3; 6]);
+        }
+        // BDF2 for the flow, Euler for the model (as the CPU), and the predictor with outer iterations
+        let make = |p: Precision| {
+            let mut s = dam_break(p, Settings { momentum_predictor: true, outer_iterations: 2, relax_u: 0.8, ..Settings::default() });
+            s.enable_turbulence(Model::KOmegaSst, WallTreatment::AllYPlus, Inflow { k: 1e-4, omega: 40.0 }, &[]).unwrap();
+            s
+        };
+        compare("dam break with SST, predictor, 2 outer iterations", &ctx, &make, p, &[1e-3; 5]);
+    }
+}
+
+#[test]
+fn sst_state_goes_to_the_device_and_back() {
+    let Some(ctx) = device() else { return };
+    let p = Precision::F64;
+    let make = |p: Precision| dam_break_sst(p, WallTreatment::AllYPlus);
+    let tc = transport_controls(p);
+    let step = |s: &mut TwoPhase| with_transport_controls(tc, || s.step(1e-3));
+    let mut r = make(p);
+    for _ in 0..8 {
+        step(&mut r);
+    }
+    let mut s = make(p);
+    for _ in 0..3 {
+        step(&mut s);
+    }
+    let mut g = gpu_for(&ctx, &s, p);
+    g.turb.as_mut().unwrap().controls = tc;
+    for _ in 0..3 {
+        g.step(1e-3);
+    }
+    g.to_host(&mut s).unwrap();
+    for _ in 0..2 {
+        step(&mut s);
+    }
+    let (a, b) = (s.turbulence.as_ref().unwrap(), r.turbulence.as_ref().unwrap());
+    let d = maxdiff(a.k().unwrap(), b.k().unwrap(), 1e-300).max(maxdiff(&a.omega().unwrap(), &b.omega().unwrap(), 1e-300)).max(maxdiff(a.nut(), b.nut(), 1e-300));
+    let du = maxdiff(&s.u[0].cells, &r.u[0].cells, 1.0);
+    println!("SST round trip CPU → device → CPU: k, ω, ν_t differ by {d:.1e}, u by {du:.1e}");
+    assert!(d < 1e-8 && du < 1e-8, "{d} {du}");
+    // a case with a model does not load into a device without one and the other way round
+    let plain = dam_break(p, Settings::default());
+    assert!(g.load(&plain).is_err());
 }
