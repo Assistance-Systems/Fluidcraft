@@ -184,7 +184,7 @@
 //! hydrostatic-outlet patches), outer iterations with relaxation, and the k-ω SST model ([`GpuTurbulence`]). The case is
 //! built and filled on the host; [`GpuTwoPhase::new`] checks [`TwoPhase::gpu_blockers`](crate::vof::TwoPhase::gpu_blockers) (a refusal names what the device does
 //! not have: a moving mesh, overset constraints, cavitation, heat, more than two fluids, physics zones, surface
-//! tension, rotating zones, forcing and damping zones, a frame acceleration, wave inlets, a liquid outside a
+//! tension, rotating zones, forcing zones, wave inlets, a liquid outside a
 //! pressure boundary, the turbulence models but k-ω SST, and level gravity without its module), uploads the mesh
 //! and the state ([`GpuTwoPhase::load`]), and [`GpuTwoPhase::to_host`] brings the state back, so a run can go from the CPU to the
 //! device and back at any step (BDF2's previous level and the mass-error monitor go with it). The gravity flux is
@@ -203,6 +203,38 @@
 //! channels with an inlet level and a hydrostatic outlet, distorted hexahedra and polyhedra with non-orthogonal
 //! correctors, three dimensions and the SST model; 32-bit numbers agree to 1e-3 (a few percent in the air of cut
 //! cells in violent flows: see the `gpu_twophase` tests). The example `gpu_twophase_bench` times the CPU and both precisions.
+//!
+//! # A towing-tank run (work package 6d)
+//!
+//! What the `kcs` example (a ship hull in a tank, the hull locked) asks of the solver every step is on the device too:
+//! damping zones (the CPU's implicit sink `σ (u - target)` in the momentum matrix and source, with the zone's rates
+//! uploaded once and the target a step constant) and a frame acceleration (the body force ρ a per unit volume),
+//! [`GpuTwoPhase::set_patch_velocity`] (the inlet ramp: a queued write of the patch's face values),
+//! [`GpuTwoPhase::set_damping_target`], [`GpuTwoPhase::set_frame_acceleration`], and the numbers a step loop reads:
+//! [`GpuTwoPhase::courant`] and [`GpuTwoPhase::stable_dt`], [`GpuTwoPhase::auto_alpha_substeps`], the maximum speed
+//! in the step's report, [`GpuTwoPhase::mass_error`] and [`GpuTwoPhase::water_volume`], and the force on named wall patches
+//! ([`GpuTwoPhase::set_force_patches`], [`GpuTwoPhase::wall_force_parts`]: the CPU's `wall_tractions`, the pressure
+//! `p_f S` and the viscous `μ_w (u_c + ∇u_c·t - u_b)/d_n |S|` with the wall viscosity of the turbulence model,
+//! summed over the patches' faces by two reduction kernels).
+//!
+//! The force and the Courant numbers of the state the step ends with are computed in the step's last submission (after the
+//! last pressure solve, or after the turbulence step) and copied to the staging buffer that the solver's scalars come
+//! back in, so reading them costs no submission and no read-back of its own, and the step's `courant`, `force` and
+//! `stable_dt` are plain reads of what came with the step (the `gpu_twophase_kcs` tests count it: the same submissions
+//! and read-backs with and without a force patch set). Called before the first step or after a `load`, the numbers are
+//! computed on demand with one blocking submission. `to_host` is needed only where a file is written (the VTU output,
+//! a restart, a failure diagnosis). Per-phase times of a profiled step: [`GpuTwoPhase::phase_times`] (the `outputs`
+//! field is the force and Courant kernels).
+//!
+//! The `kcs` example takes `--gpu` (64-bit numbers where the device has them) and `--gpu-f32` with `--fixed`, builds the case
+//! as the CPU run does, makes the [`GpuTwoPhase`] once and loops with the device calls above; a case it refuses (the
+//! names are [`TwoPhase::gpu_blockers`](crate::vof::TwoPhase::gpu_blockers)) runs on the CPU with the reasons printed.
+//! Not on the device: forcing zones (wave making), wave inlets, a force on more than one set of patches at a time, and
+//! the force of single faces (the traction field of a VTU file comes from the host after a `to_host`).
+//! The `gpu_twophase_kcs` tests run the pattern of the example (inlet ramp, hydrostatic outlet, damping zones, a
+//! submerged body whose wall is split into a wet and a dry patch, level gravity, the SST model with wall functions,
+//! the adaptive step with α sub-steps) on hexahedra, polyhedra and prism layers with Euler and BDF2 in both precisions
+//! against the CPU, step by step.
 //!
 //! # Latency (work package 5a)
 //!

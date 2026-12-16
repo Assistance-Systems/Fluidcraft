@@ -463,18 +463,36 @@ impl GpuTurbulence {
     /// The same update the CPU's does after the flow of an iteration: gradients, wall state, the
     /// matrices of k and ω, their solves, ν_t. Returns the initial residuals of the k and ω solves.
     pub fn step(&mut self, dev: &mut FvDevice) -> Result<[f64; 2], String> {
+        self.step_around(dev, None, &[]).map(|(r, _)| r)
+    }
+
+    /// [`GpuTurbulence::step`] with work of the caller in its submissions: `after` runs after the update (with the
+    /// wall state and ν_t of the new step in place; it is run again in every submission the solves take, so it must
+    /// give the same result run again) and the arrays of `read` come back with the solves' last read-back (as
+    /// [`SolveAround::read`]). Costs no submission and no wait of its own.
+    pub fn step_around(&mut self, dev: &mut FvDevice, after: Option<&Plan>, read: &[(&GpuArray, &wgpu::Buffer)]) -> Result<([f64; 2], Vec<Vec<f64>>), String> {
         // The two equations do not depend on each other (ω's matrix is made from the old k, as on the host), so
         // their solves run side by side in one submission with the assembly of both matrices before them and the
         // floors and ν_t after them (both repeatable: see [`SolveAround`]): one submission and one wait
         // when the first block of iterations is enough.
         let job = |a, x| SolveJob { a, x, method: DeviceMethod::BiCgStab, c: self.controls };
         let jobs = [job(&self.k_matrix, &self.k.cells), job(&self.omega_matrix, &self.omega.cells)];
-        let around = SolveAround { before: Some(&self.plan_a), after: Some(&self.plan_b), read: &[] };
-        let (mut infos, _) = dev.solve_with(&jobs, &around)?;
+        let merged;
+        let plan_after = match after {
+            Some(extra) => {
+                let mut p = self.plan_b.clone();
+                p.extend(extra);
+                merged = p;
+                &merged
+            }
+            None => &self.plan_b,
+        };
+        let around = SolveAround { before: Some(&self.plan_a), after: Some(plan_after), read };
+        let (mut infos, reads) = dev.solve_with(&jobs, &around)?;
         let (rw, rk) = (infos.pop().unwrap(), infos.pop().unwrap());
         self.residuals = [rk.initial_residual, rw.initial_residual];
         self.solves = [Some(rk), Some(rw)];
-        Ok(self.residuals)
+        Ok((self.residuals, reads))
     }
 
     /// The plans of one update, for timing kernel by kernel: the part before the solves (gradients, wall

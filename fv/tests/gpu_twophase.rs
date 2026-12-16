@@ -679,15 +679,17 @@ fn what_the_device_does_not_have_is_refused_by_name() {
     // the plain gravity flux case is taken
     assert!(GpuTwoPhase::new(&ctx, &case(Settings { level_gravity: false, ..Settings::default() }), Precision::F32).is_ok());
     let base = Settings { level_gravity: false, ..Settings::default() };
+    // the damping zones and the frame's acceleration are on the device (gpu_twophase_kcs.rs checks them)
     let mut s = case(base);
-    s.damping_zones.push(fluidcraft_fv::vof::inter::DampingZone { start: [0.2, 0.0, 0.0], direction: [1.0, 0.0, 0.0], length: 0.1, strength: 1.0 });
-    refused(&s, "damping");
+    s.add_damping_zone(fluidcraft_fv::vof::inter::DampingZone { start: [0.2, 0.0, 0.0], direction: [1.0, 0.0, 0.0], length: 0.1, strength: 1.0 });
+    s.set_frame_acceleration([0.0, 0.0, 1.0]);
+    assert!(GpuTwoPhase::new(&ctx, &s, Precision::F32).is_ok());
     let mut s = case(base);
     s.mesh_flux[0] = 1e-3;
     refused(&s, "moving mesh");
     let mut s = case(base);
-    s.set_frame_acceleration([0.0, 0.0, 1.0]);
-    refused(&s, "frame acceleration");
+    s.liquid_outside = true;
+    refused(&s, "liquid outside");
     // the model of the turbulence: only k-ω SST
     let mut s = case(base);
     let r = s.enable_turbulence(fluidcraft_fv::turbulence::Model::SpalartAllmaras, fluidcraft_fv::turbulence::WallTreatment::AllYPlus, fluidcraft_fv::turbulence::Inflow { k: 1e-4, omega: 10.0 }, &[]);

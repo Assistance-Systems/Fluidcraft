@@ -10,6 +10,8 @@
 //    0 dt   1 e0   2 e1   3 e2   (the BDF2 coefficients of `step`: ω/(1+ω), ω, ω²/(1+ω); zero for Euler)
 //    4 h = ½ dt / dt_previous (the extrapolation of the α flux)   5 1 when a previous time level exists
 //    6 λ, the relaxation of the momentum predictor of this outer iteration   7 spare
+//    8 9 10 the velocity the damping zones relax the flow to (TwoPhase::set_damping_target)
+//    11 12 13 the uniform acceleration of the frame (TwoPhase::set_frame_acceleration)
 
 // ---- the α step's flux ----------------------------------------------------------------------------------
 
@@ -89,22 +91,26 @@ fn k_tp_wallmu(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
 
 // ---- the momentum matrices --------------------------------------------------------------------------------
 
-// The conservative time term of the momentum equation of one component with BDF2's second difference:
-//   diag += ρ V (1 + e0) / dt
-//   source += ρ V (e1 u_old - e2 u_previous) / dt (with a previous level) + ρ_old u_old V / dt
-// vol; ia ρ, ib ρ_old, ic u_old, id u_previous, il tc; oa diag, ob source. One thread per cell.
+// The conservative time term of the momentum equation of one component with BDF2's second difference, the damping
+// zones' sink -ρ σ (u - target) (implicit in u) and the frame's acceleration:
+//   diag += ρ V ((1 + e0) / dt + σ)
+//   source += ρ V (e1 u_old - e2 u_previous) / dt (with a previous level)
+//             + ρ_old u_old V / dt + ρ V (σ target + a_frame)
+// vol; ia ρ, ib ρ_old, ic u_old, id u_previous, ie σ (per cell), il tc; oa diag, ob source; p.i0 the component
+// (which of the target velocity and the frame acceleration in tc). One thread per cell.
 @compute @workgroup_size(256)
 fn k_tp_time(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
     if (c >= p.n) { return; }
     let rho = ia[c];
     let dt = il[0];
-    oa[c] = oa[c] + rho * vol[c] * ((real(1) + il[1]) / dt);
+    let sigma = ie[c];
+    oa[c] = oa[c] + rho * vol[c] * ((real(1) + il[1]) / dt + sigma);
     var s = ob[c];
     if (il[5] > real(0.5)) {
         s = s + rho * vol[c] * (il[2] * ic[c] - il[3] * id[c]) / dt;
     }
-    s = s + ib[c] * ic[c] * vol[c] / dt;
+    s = s + (ib[c] * ic[c] * vol[c] / dt + rho * vol[c] * (sigma * il[8u + p.i0] + il[11u + p.i0]));
     ob[c] = s;
 }
 
@@ -398,4 +404,102 @@ fn k_tp_speed(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     let c = gid(g, nw);
     if (c >= p.n) { return; }
     oa[c] = sqrt(ia[c] * ia[c] + ib[c] * ib[c] + ic[c] * ic[c]);
+}
+
+// ---- the force of the fluid on named wall patches (FreeSurfaceRun::wall_force_parts) -------------------------
+
+// Per boundary face b (p.n = number of boundary faces; `mask` 1 on the faces of the chosen patches, else 0): the
+// pressure force pf S_f of the face (planes 0..2 of oa, nb numbers each; zero off the mask) and the viscosity of
+// the wall flux, μ(α_b) ν_w/ν with the wall treatment's ν_w (TwoPhase::wall_mu; without a model μ(α_b)), times
+// the mask (ob). pf = p_rgh_b + ρ_cell g·x_f, the total pressure of TwoPhase::patch_pressure.
+// own, sf; ia p_rgh of the boundary faces, ib ρ of the cells, ic g·x_f of every face, id mask, ie α of the boundary
+// faces, ig ν_w of the boundary faces; sc [μ_water, μ_air, ν, 1 with a model].
+@compute @workgroup_size(256)
+fn k_tp_wprep(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let b = gid(g, nw);
+    if (b >= p.n) { return; }
+    var mu_eff = real(0);
+    if (id[b] > real(0.5)) {
+        let f = p.ni + b;
+        let pf = ia[b] + ib[own[f]] * ic[f];
+        let a = clamp(ie[b], real(0), real(1));
+        let mu = a * sc[0] + (real(1) - a) * sc[1];
+        mu_eff = mu;
+        if (sc[3] > real(0.5)) { mu_eff = mu * ig[b] / sc[2]; }
+        let s = sf_at(f);
+        oa[b] = pf * s.x;
+        oa[p.n + b] = pf * s.y;
+        oa[2u * p.n + b] = pf * s.z;
+    } else {
+        oa[b] = real(0);
+        oa[p.n + b] = real(0);
+        oa[2u * p.n + b] = real(0);
+    }
+    ob[b] = mu_eff;
+}
+
+// the gradient (ic) of cell c
+fn tp_grad_c(c: u32) -> V { return V(ic[c], ic[p.nc + c], ic[2u * p.nc + c]); }
+
+// The viscous force of component p.i0 on the face: μ_w (u_c + ∇u_c·t - u_wall)/d_n |S| (TwoPhase::wall_tractions),
+// t the part of the centre-to-face vector along the face, into plane 3 + p.i0 of oa. Zero where the viscosity is.
+// own, sf, dlt; ia u of the cells (the component), ib u of the boundary faces, ic its gradient, id the viscosity.
+@compute @workgroup_size(256)
+fn k_tp_wvisc(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let b = gid(g, nw);
+    if (b >= p.n) { return; }
+    let k = (3u + p.i0) * p.n + b;
+    let mu = id[b];
+    if (mu == real(0)) {
+        oa[k] = real(0);
+        return;
+    }
+    let f = p.ni + b;
+    let c = own[f];
+    let s = sf_at(f);
+    let area = sqrt(dotv(s, s));
+    let n = V(s.x / area, s.y / area, s.z / area);
+    let d = dl_at(f);
+    let dn = dotv(d, n);
+    let dtv = V(d.x - dn * n.x, d.y - dn * n.y, d.z - dn * n.z);
+    let du = ia[c] + dotv(tp_grad_c(c), dtv) - ib[b];
+    oa[k] = mu * du / dn * area;
+}
+
+var<workgroup> tp_s: array<real, 256>;
+
+// Sums of the six planes of ia (nb numbers each, p.i0 = nb) by workgroups of 256: one workgroup per (plane, part),
+// p.i1 parts per plane; the partial sums go to oa[plane * p.i1 + part]. A tree of fixed shape: the same sum every time.
+@compute @workgroup_size(256)
+fn k_tp_wsum1(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let grp = wg.x + wg.y * nw.x;
+    let plane = grp / p.i1;
+    let part = grp % p.i1;
+    let i = part * WG + l.x;
+    var v = real(0);
+    if (plane < 6u && i < p.i0) { v = ia[plane * p.i0 + i]; }
+    tp_s[l.x] = v;
+    workgroupBarrier();
+    for (var s = 128u; s > 0u; s = s >> 1u) {
+        if (l.x < s) { tp_s[l.x] = tp_s[l.x] + tp_s[l.x + s]; }
+        workgroupBarrier();
+    }
+    if (l.x == 0u && plane < 6u) { oa[plane * p.i1 + part] = tp_s[0]; }
+}
+
+// The six sums from the partial sums (p.i1 per plane): oa[plane]. One workgroup.
+@compute @workgroup_size(256)
+fn k_tp_wsum2(@builtin(local_invocation_id) l: vec3<u32>) {
+    for (var plane = 0u; plane < 6u; plane = plane + 1u) {
+        var v = real(0);
+        for (var k = l.x; k < p.i1; k = k + WG) { v = v + ia[plane * p.i1 + k]; }
+        tp_s[l.x] = v;
+        workgroupBarrier();
+        for (var s = 128u; s > 0u; s = s >> 1u) {
+            if (l.x < s) { tp_s[l.x] = tp_s[l.x] + tp_s[l.x + s]; }
+            workgroupBarrier();
+        }
+        if (l.x == 0u) { oa[plane] = tp_s[0]; }
+        workgroupBarrier();
+    }
 }

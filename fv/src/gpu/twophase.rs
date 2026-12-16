@@ -16,8 +16,9 @@
 //!    still water's where it enters, p_rgh follows), the mass flux ρ_air φ + Δρ φ_α, the wall viscosity of the wall
 //!    treatment;
 //! 3. **the momentum matrices** with the conservative time term and the variable-step BDF2 correction (`k_tp_time`),
-//!    convection by the mass flux with the limited gradient, the viscous term with the mixture's μ and the
-//!    non-orthogonal correction; r_AU, its face value, the transient Rhie-Chow term from the old fluxes and the gravity
+//!    the damping zones' sink `−ρ σ (u − target)` and the frame's acceleration `ρ a` (both in the same kernel: σ per
+//!    cell, the target and the acceleration are step constants), convection by the mass flux with the limited gradient,
+//!    the viscous term with the mixture's μ and the non-orthogonal correction; r_AU, its face value, the transient Rhie-Chow term from the old fluxes and the gravity
 //!    flux `phig` (plain: `−(g·x_f) Δρ |S|²/(d·S) rAUf`; with level gravity from the module of
 //!    [`GpuTwoPhaseOptions::level_gravity`]);
 //! 4. **the momentum predictor** when [`Settings::momentum_predictor`] is on (a matrix of its own per component, the cell
@@ -41,6 +42,30 @@
 //! comes back for the host's inverse). Nothing is read back inside the corrector loop but the solvers' convergence
 //! scalars; the report's numbers come with the last solve's. The tests count them ([`stats`](super::stats)).
 //!
+//! # What a towing-tank case asks every step
+//!
+//! The KCS hull-resistance case (`examples/kcs.rs --fixed --gpu`) drives the solver like this, and none of it goes through
+//! the host's copy of the case:
+//!
+//! * **the tank accelerates with the inlet ramp**: [`GpuTwoPhase::set_patch_velocity`] (three queued writes of the
+//!   patch's slice of the boundary values), [`GpuTwoPhase::set_damping_target`] and
+//!   [`GpuTwoPhase::set_frame_acceleration`] (twelve numbers of the step's constants); the damping zones themselves
+//!   ([`TwoPhase::add_damping_zone`]) are the cells' rates σ of [`GpuTwoPhase::load`];
+//! * **the time step from the Courant numbers**: [`GpuTwoPhase::stable_dt`], [`GpuTwoPhase::courant`],
+//!   [`GpuTwoPhase::auto_alpha_substeps`]. The numbers are those of the flux the last step left, made in that
+//!   step's last submission (`flux` copied to the α flux's array and the Courant kernels of [`GpuAlpha`] run once more) and
+//!   read back with the report: no submission or wait of their own; before the first step, or after a
+//!   [`GpuTwoPhase::load`], they cost one;
+//! * **the force on the hull**: [`GpuTwoPhase::set_force_patches`] once, then [`GpuTwoPhase::wall_force_parts`] after
+//!   every step, as `FreeSurfaceRun::wall_force_parts` has it (pressure part, viscous part): per boundary face the
+//!   total pressure `p_rgh + ρ g·x_f` times the area vector, and the wall shear `μ_w (u_c + ∇u_c·t − u_wall)/d_n |S|` with the
+//!   least-squares gradient of the new velocity and the wall treatment's viscosity, summed over the faces of the patches
+//!   by two fixed-shape tree reductions. They run in the last submission of the step (after the turbulence update, as the
+//!   wall viscosity is the model's of the new step) and come back with its read-back;
+//! * **the monitors**: the largest speed is [`StepReport::max_speed`], the water volume and the mass error are
+//!   [`GpuTwoPhase::water_volume`] and [`GpuTwoPhase::mass_error`] (the statistics of the α step);
+//! * **the output**: [`GpuTwoPhase::to_host`] when a file is written, not every step.
+//!
 //! # Gravity and the level gravity of the free surface
 //!
 //! [`GravityFlux`] is the face flux of the weight: [`GravityFlux::Plain`] (the mixture's density at the face, the
@@ -54,8 +79,8 @@
 //! # What is not on the device
 //!
 //! [`TwoPhase::gpu_blockers`] names it: a moving mesh, overset constraints, cavitation, heat, more than two fluids, physics
-//! zones, surface tension, rotating zones, forcing and damping zones, a frame acceleration, wave inlets, a liquid outside
-//! a pressure boundary, and the turbulence models other than k-ω SST. [`GpuTwoPhase::new`] returns an error with those names, and
+//! zones, surface tension, rotating zones, forcing zones (wave making; the damping zones are on the device), wave inlets, a
+//! liquid outside a pressure boundary, and the turbulence models other than k-ω SST. [`GpuTwoPhase::new`] returns an error with those names, and
 //! the caller runs the case on the CPU.
 
 #![allow(clippy::needless_range_loop)]
@@ -65,7 +90,7 @@ use super::context::{read_staging, GpuContext, Precision};
 use super::field::{DeviceMatrix, GpuArray, GpuField};
 use super::fvk::Role::*;
 use super::fvops::{FvDevice, Op, Plan, SolveAround, SolveJob, Step};
-use super::geom::unpack;
+use super::geom::{pack, unpack};
 use super::krylov::DeviceMethod;
 use super::turb::GpuTurbulence;
 use crate::amg::AmgSettings;
@@ -75,7 +100,8 @@ use crate::ops::TimeScheme;
 use crate::solve::{Controls, SolveInfo};
 use crate::vof::inter::{up_axis, GradientLimiter, PreviousLevel, Settings, StepReport, TwoPhase};
 use fluidcraft_mesh::geom::{dot, norm};
-use std::sync::Arc;
+use fluidcraft_mesh::{PatchKind, V3};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// The level gravity of a free surface on the device ([`Settings::level_gravity`]): the face flux
@@ -156,6 +182,8 @@ pub struct TwoPhaseTimes {
     /// The corrected flux, the velocity and the report's reductions.
     pub correction: f64,
     pub turbulence: f64,
+    /// The Courant numbers of the new flux and the force on the force patches (the outputs of the end of a step).
+    pub outputs: f64,
 }
 
 fn view(f: &GpuField) -> GpuField {
@@ -306,6 +334,29 @@ struct Plans {
     correct: Plan,
     /// The sums of the report.
     report: Plan,
+    /// The outputs of the end of a step that are not the report's: the Courant numbers of the new flux (and, with the
+    /// force patches set, the force of the fluid on them): `[without, with the force]`.
+    outputs: [Plan; 2],
+}
+
+/// One patch of the mesh: where its faces are among the boundary faces.
+#[derive(Clone, Debug)]
+struct PatchSpan {
+    name: String,
+    wall: bool,
+    /// The first boundary face (face index minus the number of inner faces) and the number of faces.
+    first: usize,
+    count: usize,
+}
+
+/// What the end of a step produces besides the report: read back with the last submission of the step.
+#[derive(Clone, Copy, Debug, Default)]
+struct Outputs {
+    /// The force of the fluid on the force patches: (pressure part, viscous part), N.
+    force: Option<([f64; 3], [f64; 3])>,
+    /// The largest Courant numbers of the cells and of the free surface for a step of one second with the flux the
+    /// step left.
+    courant: Option<(f64, f64)>,
 }
 
 /// The two-phase flow of a [`TwoPhase`] case, stepped on the device.
@@ -378,6 +429,18 @@ pub struct GpuTwoPhase {
     atm: GpuArray,
     bfix: GpuArray,
     key: String,
+    // the damping zones, the frame, the patches, the outputs of the end of a step
+    damp: GpuArray,
+    damping_target: V3,
+    frame_acceleration: V3,
+    spans: Vec<PatchSpan>,
+    force_on: bool,
+    wmask: GpuArray,
+    fout: GpuArray,
+    fout_stage: wgpu::Buffer,
+    correct_report_out: [Plan; 2],
+    volume: f64,
+    outputs: Mutex<Outputs>,
 }
 
 impl GpuTwoPhase {
@@ -483,8 +546,9 @@ impl GpuTwoPhase {
         let speed = cell("speed")?;
         let near_a = cell("near-surface-a")?;
         let near_b = cell("near-surface-b")?;
+        let damp = cell("damping-rate")?;
         let p_ref = GpuArray::new(&ctx, prec, "p-reference", 1, 1)?;
-        let tc = GpuArray::new(&ctx, prec, "step-constants", 8, 1)?;
+        let tc = GpuArray::new(&ctx, prec, "step-constants", 16, 1)?;
         let res = GpuArray::new(&ctx, prec, "report-sums", 3, 1)?;
         let groups = n.max(nf).div_ceil(256).max(1);
         let partial = GpuArray::new(&ctx, prec, "partial-sums", groups, 1)?;
@@ -561,9 +625,9 @@ impl GpuTwoPhase {
                 dev.op(
                     "k_tp_time",
                     &[Vol],
-                    &[(Ia, &mixture.rho.buf), (Ib, &rho_old.buf), (Ic, &u[i].old.buf), (Id, &u[i].old_old.buf), (Il, &tc.buf), (Oa, &a[i].diag.buf), (Ob, &a[i].source.buf)],
+                    &[(Ia, &mixture.rho.buf), (Ib, &rho_old.buf), (Ic, &u[i].old.buf), (Id, &u[i].old_old.buf), (Ie, &damp.buf), (Il, &tc.buf), (Oa, &a[i].diag.buf), (Ob, &a[i].source.buf)],
                     &[],
-                    &[],
+                    &[i as u32],
                     n,
                 ),
             )?;
@@ -737,9 +801,55 @@ impl GpuTwoPhase {
         let mut phig_plan = Plan::new();
         push(&mut phig_plan, dev.op("k_tp_phig", &[Own, Nbr, Sf, Dlt], &[(Ia, &mixture.rho.buf), (Ib, &ghf.buf), (Ic, &r_auf.buf), (Oa, &phig.buf)], &[], &[], ni))?;
 
+        // the outputs of the end of a step: the Courant numbers of the flux the step left (for the control of the next
+        // step's size) and the force of the fluid on the force patches
+        let mut courants = Plan::new();
+        dev.copy(&mut courants, &flux, &rel)?;
+        courants.extend(&alpha.plan_courants());
+        let wmask = boundary("force-mask", 1)?;
+        let wplanes = boundary("force-planes", 6)?;
+        let wvisc = boundary("force-viscosity", 1)?;
+        let wgroups = nb.div_ceil(256).max(1);
+        let wpart = GpuArray::new(&ctx, prec, "force-partial-sums", 6 * wgroups, 1)?;
+        let fout = GpuArray::new(&ctx, prec, "force-sums", 6, 1)?;
+        let wall_nu = match &turb {
+            Some(t) => t.wall_nu.clone(),
+            None => boundary("wall-viscosity-none", 1)?,
+        };
+        let mut forces = Plan::new();
+        push(
+            &mut forces,
+            dev.op(
+                "k_tp_wprep",
+                &[Own, Sf],
+                &[(Ia, &p_rgh.boundary.buf), (Ib, &mixture.rho.buf), (Ic, &ghf.buf), (Id, &wmask.buf), (Ie, &alpha.alpha.boundary.buf), (Ig, &wall_nu.buf), (Oa, &wplanes.buf), (Ob, &wvisc.buf)],
+                &[ph.mu_water, ph.mu_air, ph.mu_water / ph.rho_water, if turb.is_some() { 1.0 } else { 0.0 }],
+                &[],
+                nb,
+            ),
+        )?;
+        for i in 0..3 {
+            dev.grad_least_squares(&mut forces, &u[i], &gu)?;
+            push(
+                &mut forces,
+                dev.op("k_tp_wvisc", &[Own, Sf, Dlt], &[(Ia, &u[i].cells.buf), (Ib, &u[i].boundary.buf), (Ic, &gu.buf), (Id, &wvisc.buf), (Oa, &wplanes.buf)], &[], &[i as u32], nb),
+            )?;
+        }
+        push(&mut forces, dev.op("k_tp_wsum1", &[], &[(Ia, &wplanes.buf), (Oa, &wpart.buf)], &[], &[nb as u32, wgroups as u32], 6 * wgroups * 256))?;
+        push(&mut forces, dev.op("k_tp_wsum2", &[], &[(Ia, &wpart.buf), (Oa, &fout.buf)], &[], &[0, wgroups as u32], 256))?;
+        let mut with_force = courants.clone();
+        with_force.extend(&forces);
+        let outputs = [courants, with_force];
+        let spans: Vec<PatchSpan> = s.m.mesh.patches().iter().map(|p| PatchSpan { name: p.name.clone(), wall: p.kind == PatchKind::Wall, first: p.start - ni, count: p.len }).collect();
+
         let mut correct_report = correct.clone();
         correct_report.extend(&report);
-        let plans = Plans { boundaries, wall_mu, momentum, rau: [rau0, rau1], near, predictor, after_predictor, corrector, matrix, correct, report };
+        let correct_report_out = [0, 1].map(|k| {
+            let mut c = correct_report.clone();
+            c.extend(&outputs[k]);
+            c
+        });
+        let plans = Plans { boundaries, wall_mu, momentum, rau: [rau0, rau1], near, predictor, after_predictor, corrector, matrix, correct, report, outputs };
         let key = settings_key(s);
         let ctl_stage = alpha.control().staging();
         Ok(GpuTwoPhase {
@@ -796,6 +906,17 @@ impl GpuTwoPhase {
             atm,
             bfix,
             key,
+            damp,
+            damping_target: [0.0; 3],
+            frame_acceleration: [0.0; 3],
+            spans,
+            force_on: false,
+            wmask,
+            fout_stage: fout.staging(),
+            fout,
+            correct_report_out,
+            volume: 0.0,
+            outputs: Mutex::new(Outputs::default()),
         })
     }
 
@@ -839,6 +960,177 @@ impl GpuTwoPhase {
     /// Whether the next step has a previous time level for BDF2 (the first step after a start is Euler's).
     pub fn has_previous_level(&self) -> bool {
         self.prev_valid
+    }
+
+    // ---- what the KCS-style tank asks of the solver every step ------------------------------------------------------
+
+    /// Set the velocity of the faces of the patch `patch` (an inlet or a moving wall), as
+    /// [`TwoPhase::set_patch_velocity`]: three queued writes of the patch's slice of the boundary values (they run
+    /// before the next submission; no submission or wait of their own). `Err` for a patch the mesh does not have.
+    pub fn set_patch_velocity(&mut self, patch: &str, v: V3) -> Result<(), String> {
+        let span = self.spans.iter().find(|p| p.name == patch).ok_or_else(|| format!("the mesh has no patch {patch}"))?;
+        let prec = self.dev.prec;
+        for i in 0..3 {
+            let data = pack(prec, &vec![v[i]; span.count]);
+            self.dev.ctx.write(&self.u[i].boundary.buf, (span.first * prec.bytes()) as u64, &data);
+        }
+        self.outputs.lock().unwrap_or_else(|e| e.into_inner()).force = None;
+        Ok(())
+    }
+
+    /// The velocity the damping zones relax the flow to ([`TwoPhase::set_damping_target`]); takes effect in the next
+    /// step. The zones themselves are those of the case at [`GpuTwoPhase::load`].
+    pub fn set_damping_target(&mut self, target: V3) {
+        self.damping_target = target;
+    }
+
+    /// The uniform acceleration the frame adds to every parcel ([`TwoPhase::set_frame_acceleration`]); takes effect in
+    /// the next step.
+    pub fn set_frame_acceleration(&mut self, a: V3) {
+        self.frame_acceleration = a;
+    }
+
+    /// The damping target now.
+    pub fn damping_target(&self) -> V3 {
+        self.damping_target
+    }
+
+    /// The frame acceleration now.
+    pub fn frame_acceleration(&self) -> V3 {
+        self.frame_acceleration
+    }
+
+    /// Choose the wall patches whose force the steps report ([`GpuTwoPhase::wall_force_parts`]): the faces of the
+    /// patches named (all walls when `names` is empty, as `FreeSurfaceRun::wall_force_parts`). `Err` when none of the
+    /// names is a patch of the mesh. From the next step the device sums the force in the last submission of the step
+    /// and the number comes back with the read-back that is there anyway.
+    pub fn set_force_patches(&mut self, names: &[String]) -> Result<(), String> {
+        let mut mask = vec![0.0; self.dev.n_boundary()];
+        let mut found = 0;
+        for p in &self.spans {
+            if if names.is_empty() { p.wall } else { names.contains(&p.name) } {
+                mask[p.first..p.first + p.count].iter_mut().for_each(|m| *m = 1.0);
+                found += 1;
+            }
+        }
+        if found == 0 {
+            return Err(format!("none of the patches {names:?} is a wall patch of the mesh"));
+        }
+        self.wmask.upload(&mask)?;
+        self.force_on = true;
+        self.outputs.lock().unwrap_or_else(|e| e.into_inner()).force = None;
+        Ok(())
+    }
+
+    /// Stop summing the force of the steps.
+    pub fn clear_force_patches(&mut self) {
+        self.force_on = false;
+        self.outputs.lock().unwrap_or_else(|e| e.into_inner()).force = None;
+    }
+
+    /// The force of the fluid on the force patches ([`GpuTwoPhase::set_force_patches`]) as
+    /// `FreeSurfaceRun::wall_force_parts` has it: (pressure part, viscous part), N (per unit thickness on 2D meshes), of
+    /// the state after the last step. It comes from that step's last read-back; only before the first step (or after a
+    /// [`GpuTwoPhase::load`] or a change of the patch velocity) it costs a submission and a wait of its own.
+    pub fn wall_force_parts(&self) -> Result<([f64; 3], [f64; 3]), String> {
+        if !self.force_on {
+            return Err("no force patches are set (GpuTwoPhase::set_force_patches)".into());
+        }
+        let cached = self.outputs.lock().unwrap_or_else(|e| e.into_inner()).force;
+        if let Some(f) = cached {
+            return Ok(f);
+        }
+        self.refresh_outputs()?;
+        self.outputs.lock().unwrap_or_else(|e| e.into_inner()).force.ok_or_else(|| "the force was not computed".into())
+    }
+
+    /// Pressure plus viscous force on the force patches ([`GpuTwoPhase::wall_force_parts`] summed).
+    pub fn wall_force(&self) -> Result<[f64; 3], String> {
+        let (p, v) = self.wall_force_parts()?;
+        Ok([p[0] + v[0], p[1] + v[1], p[2] + v[2]])
+    }
+
+    /// The largest Courant numbers of the cells and of the free surface for a step of `dt` with the current flux
+    /// (`TwoPhase::courant`): from the last step's read-back (the numbers come with it), or, before the first step or
+    /// after a [`GpuTwoPhase::load`], from a submission and a wait of their own.
+    pub fn courant(&self, dt: f64) -> Result<(f64, f64), String> {
+        let cached = self.outputs.lock().unwrap_or_else(|e| e.into_inner()).courant;
+        let (co, ico) = match cached {
+            Some(c) => c,
+            None => {
+                self.refresh_outputs()?;
+                self.outputs.lock().unwrap_or_else(|e| e.into_inner()).courant.ok_or("the Courant numbers were not computed")?
+            }
+        };
+        Ok((co * dt, ico * dt))
+    }
+
+    /// The largest step that keeps the flow Courant number at or below `max_co` and the free-surface Courant number at or
+    /// below `max_interface_co`, capped at `max_dt` (`TwoPhase::stable_dt`).
+    pub fn stable_dt(&self, max_co: f64, max_interface_co: f64, max_dt: f64) -> Result<f64, String> {
+        let (co, ico) = self.courant(1.0)?;
+        let mut dt = max_dt;
+        if co > 0.0 {
+            dt = dt.min(max_co / co);
+        }
+        if ico > 0.0 {
+            dt = dt.min(max_interface_co / ico);
+        }
+        Ok(dt)
+    }
+
+    /// The α sub-steps a step of `dt` needs for the free-surface Courant number of each to stay at or below
+    /// `max_interface_co`, within 1 and `cap` (`TwoPhase::auto_alpha_substeps`).
+    pub fn auto_alpha_substeps(&self, dt: f64, max_interface_co: f64, cap: usize) -> Result<usize, String> {
+        let (_, ico) = self.courant(dt)?;
+        Ok(((ico / max_interface_co).ceil() as usize).clamp(1, cap.max(1)))
+    }
+
+    /// The water volume Σ α V after the last step (before the first: the loaded case's).
+    pub fn water_volume(&self) -> f64 {
+        self.volume
+    }
+
+    /// The water volume error since the start relative to the initial volume, (V - V₀ + net outflow)/V₀
+    /// (`TwoPhase::mass_error`).
+    pub fn mass_error(&self) -> f64 {
+        if self.volume0 > 0.0 {
+            (self.volume - self.volume0 + self.outflow) / self.volume0
+        } else {
+            0.0
+        }
+    }
+
+    /// The numbers of an output read-back: the force sums `force` (when the force patches are on) and the control block
+    /// `ctl` whose Courant numbers were made with the step `dt`.
+    fn decode_outputs(force: Option<&[f64]>, ctl: &[f64], dt: f64) -> Outputs {
+        let (_, co, ico, _) = GpuAlpha::decode_control(ctl);
+        Outputs { force: force.map(|f| ([f[0], f[1], f[2]], [f[3], f[4], f[5]])), courant: Some((co / dt, ico / dt)) }
+    }
+
+    /// Run the outputs' plan and read its numbers: a submission and the waits for the force sums and the control block
+    /// (the control block still holds the `dt` of the Courant numbers).
+    fn read_outputs(&self, dt: f64) -> Result<Outputs, String> {
+        let ctx = &self.dev.ctx;
+        let ctl = self.alpha.control();
+        let mut enc = ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("two-phase outputs") });
+        self.dev.encode(&mut enc, &self.plans.outputs[self.force_on as usize].steps);
+        if self.force_on {
+            enc.copy_buffer_to_buffer(&self.fout.buf, 0, &self.fout_stage, 0, self.fout.bytes());
+        }
+        enc.copy_buffer_to_buffer(&ctl.buf, 0, &self.ctl_stage, 0, ctl.bytes());
+        ctx.submit(enc);
+        let c = unpack(ctl.prec, &read_staging(ctx, &self.ctl_stage, ctl.bytes() as usize)?);
+        let f = if self.force_on { Some(unpack(self.fout.prec, &read_staging(ctx, &self.fout_stage, self.fout.bytes() as usize)?)) } else { None };
+        Ok(Self::decode_outputs(f.as_deref(), &c, dt))
+    }
+
+    /// The outputs of the state as it is (between steps): the control block gets a step of one second.
+    fn refresh_outputs(&self) -> Result<(), String> {
+        self.alpha.write_control(1.0, 1, false);
+        let o = self.dev.ctx.guarded(|| self.read_outputs(1.0))?;
+        *self.outputs.lock().unwrap_or_else(|e| e.into_inner()) = o;
+        Ok(())
     }
 
     /// The cell values of the velocity components (read back).
@@ -894,9 +1186,14 @@ impl GpuTwoPhase {
         self.mixture.rho.upload(&s.rho)?;
         self.atm.upload(&atmosphere_table(s))?;
         self.bfix.upload(&boundary_flags(s))?;
+        self.damp.upload(s.damping_rates())?;
+        self.damping_target = s.damping_target();
+        self.frame_acceleration = s.frame_acceleration();
         if let (Some(tb), Some(t)) = (self.turb.as_mut(), s.turbulence.as_ref()) {
             tb.load_turbulence(&self.dev, t)?;
         }
+        self.volume = s.water_volume();
+        *self.outputs.lock().unwrap_or_else(|e| e.into_inner()) = Outputs::default();
         self.time = s.time;
         let (volume0, outflow) = s.mass_monitor();
         self.volume0 = volume0;
@@ -935,6 +1232,8 @@ impl GpuTwoPhase {
             tb.to_host_turbulence(t, s.m.n_internal())?;
         }
         s.time = self.time;
+        s.set_damping_target(self.damping_target);
+        s.set_frame_acceleration(self.frame_acceleration);
         s.set_mass_monitor(self.volume0, self.outflow);
         s.pressure_iterations_total = self.pressure_iterations_total();
         s.pressure_max_iter_hits = self.pressure_max_iter_hits();
@@ -960,7 +1259,8 @@ impl GpuTwoPhase {
             }
             None => (0.0, 0.0, 0.0, 0.0, 0.0),
         };
-        self.tc.upload(&[dt, e0, e1, e2, h, has, lambda, 0.0]).expect("the constants have eight numbers");
+        let (t, a) = (self.damping_target, self.frame_acceleration);
+        self.tc.upload(&[dt, e0, e1, e2, h, has, lambda, 0.0, t[0], t[1], t[2], a[0], a[1], a[2], 0.0, 0.0]).expect("the constants have sixteen numbers");
     }
 
     /// Run `plan` with the alpha control block copied to the staging buffer, wait, read it: one submission.
@@ -1001,22 +1301,30 @@ impl GpuTwoPhase {
     /// The p_rgh solve of one corrector (or non-orthogonal correction): the work before it in its first submission and,
     /// when it is the last of the corrector, the correction (and the report's sums) after it. `Some(sums)` when the
     /// correction has been made with the sums of the report.
-    fn solve_pressure(&mut self, c: Controls, before: &Plan, after: Option<&Plan>, merged: bool, report: bool) -> Result<(SolveInfo, Option<Vec<f64>>), String> {
+    fn solve_pressure(&mut self, c: Controls, before: &Plan, after: Option<&Plan>, merged: bool, report: bool, with_outputs: bool) -> Result<(SolveInfo, Vec<Vec<f64>>), String> {
         let method = if self.pressure_fallback.is_some() { DeviceMethod::Pcg } else { self.options.pressure };
-        let around = SolveAround {
-            before: merged.then_some(before),
-            after: if merged { after } else { None },
-            read: if merged && report { &[(&self.res, &self.res_stage)] } else { &[] },
-        };
+        // the report's sums, and with them (when the step has no turbulence to run after the corrections) the outputs
+        // of the end of the step: the force sums and the control block with the Courant numbers
+        let mut read: Vec<(&GpuArray, &wgpu::Buffer)> = Vec::new();
+        if merged && report {
+            read.push((&self.res, &self.res_stage));
+            if with_outputs {
+                if self.force_on {
+                    read.push((&self.fout, &self.fout_stage));
+                }
+                read.push((self.alpha.control(), &self.ctl_stage));
+            }
+        }
+        let around = SolveAround { before: merged.then_some(before), after: if merged { after } else { None }, read: &read };
         let job = |m| SolveJob { a: &self.ap, x: &self.p_rgh.cells, method: m, c };
-        let (mut infos, mut read) = match self.dev.solve_with(&[job(method)], &around) {
+        let (mut infos, reads) = match self.dev.solve_with(&[job(method)], &around) {
             Err(e) if matches!(method, DeviceMethod::PcgAmg(_)) => {
                 self.pressure_fallback = Some(e);
                 self.dev.solve_with(&[job(DeviceMethod::Pcg)], &around)?
             }
             r => r?,
         };
-        Ok((infos.remove(0), if read.is_empty() { None } else { Some(read.remove(0)) }))
+        Ok((infos.remove(0), reads))
     }
 
     fn step_inner(&mut self, dt: f64) -> Result<StepReport, String> {
@@ -1088,7 +1396,10 @@ impl GpuTwoPhase {
         let mut res_p = 0.0;
         let mut p_iters = 0usize;
         let mut p_hit_max = false;
-        let mut sums: Option<Vec<f64>> = None;
+        let mut reads: Vec<Vec<f64>> = Vec::new();
+        // the outputs of the end of the step come with the last read-back: of the last pressure solve without
+        // turbulence (whose update runs after it), else of the turbulence's solves
+        let outputs_here = merged && self.turb.is_none();
         let mut solve_index = 0usize;
         let mut history = Vec::new();
         for outer in 0..outers {
@@ -1138,18 +1449,22 @@ impl GpuTwoPhase {
                     }
                     let final_k = k == st.non_orth_correctors;
                     let report = final_k && last && last_outer;
-                    let correct = if report { &self.correct_report } else { &self.plans.correct };
+                    let correct = match (report, outputs_here) {
+                        (false, _) => &self.plans.correct,
+                        (true, false) => &self.correct_report,
+                        (true, true) => &self.correct_report_out[self.force_on as usize],
+                    };
                     let correct = correct.clone();
                     // the solves of a step differ (tolerances, the start vector): each is sized by what it needed last time
                     if let Some(&n) = self.solve_history.get(solve_index) {
                         self.dev.expect_iterations(&self.p_rgh.cells, n);
                     }
-                    let (info, s) = self.solve_pressure(ctl, &before, final_k.then_some(&correct), merged, report)?;
+                    let (info, s) = self.solve_pressure(ctl, &before, final_k.then_some(&correct), merged, report, outputs_here)?;
                     history.push(info.iterations);
                     solve_index += 1;
                     self.phase(&mut t, |x| &mut x.pressure_solve, &mut times);
                     if report && merged {
-                        sums = s;
+                        reads = s;
                     }
                     p_iters += info.iterations;
                     self.iterations_total += info.iterations as u64;
@@ -1168,25 +1483,52 @@ impl GpuTwoPhase {
             }
         }
         self.solve_history = history;
-        // a step without correctors leaves the work queued: run it, and the report's sums
-        let sums = match sums {
-            Some(s) => s,
-            None => {
-                let mut plan = std::mem::take(&mut pending);
-                plan.extend(&self.plans.report);
-                self.dev.run(&plan);
-                self.dev.wait();
-                self.res.download()?
-            }
+        // a step without correctors leaves the work queued: run it, and the report's sums; a profiled step has them from
+        // the arrays (its corrections ran in their own submission)
+        let (sums, mut out_reads) = if reads.is_empty() {
+            let mut plan = std::mem::take(&mut pending);
+            plan.extend(&self.plans.report);
+            self.dev.run(&plan);
+            self.dev.wait();
+            (self.res.download()?, Vec::new())
+        } else {
+            let mut it = reads.into_iter();
+            let sums = it.next().expect("the report's sums");
+            (sums, it.collect::<Vec<_>>())
         };
         self.phase(&mut t, |x| &mut x.correction, &mut times);
 
         // ---- 4. turbulence with the new fluxes ---------------------------------------------------------------------------
         if let Some(tb) = self.turb.as_mut() {
             tb.set_time(dt, TimeScheme::Euler);
-            tb.step(&mut self.dev)?;
+            if merged {
+                // the wall state is made first thing in its submission: the force of the fluid on the patches and the
+                // Courant numbers of the new flux follow the update in the last one
+                let mut read: Vec<(&GpuArray, &wgpu::Buffer)> = Vec::new();
+                if self.force_on {
+                    read.push((&self.fout, &self.fout_stage));
+                }
+                read.push((self.alpha.control(), &self.ctl_stage));
+                let (_, r) = tb.step_around(&mut self.dev, Some(&self.plans.outputs[self.force_on as usize]), &read)?;
+                out_reads = r;
+            } else {
+                tb.step(&mut self.dev)?;
+            }
         }
         self.phase(&mut t, |x| &mut x.turbulence, &mut times);
+        // the outputs: with the last read-back of a merged step, else (a profiled step, a step without correctors) in
+        // a submission of their own
+        let outs = if out_reads.is_empty() {
+            let o = self.read_outputs(dt)?;
+            self.phase(&mut t, |x| &mut x.outputs, &mut times);
+            o
+        } else {
+            let ctl = out_reads.pop().expect("the control block");
+            let force = out_reads.pop();
+            Self::decode_outputs(force.as_deref(), &ctl, dt)
+        };
+        *self.outputs.lock().unwrap_or_else(|e| e.into_inner()) = outs;
+        self.volume = astats.volume;
         self.times = times;
 
         self.prev_valid = bdf2;

@@ -160,7 +160,7 @@ format or the command layer. The Windows package carries the newest version's no
   correction share the solve's submissions); the state goes from the CPU to the device and back at any step
   (`load`, `to_host`, with BDF2's previous level and the mass-error monitor). What the device does not have is
   refused by name (`TwoPhase::gpu_blockers`): a moving mesh, overset, cavitation, heat, more than two fluids,
-  zones, surface tension, rotation, forcing and damping zones, wave inlets, other turbulence models, and level
+  zones, surface tension, rotation, forcing zones, wave inlets, other turbulence models, and level
   gravity until its device module is wired in (`GravityFlux`). `Settings::corrector_rel_tol` and
   `predictor_rel_tol` are the 0.01 the CPU step had built in (same defaults), so two implementations can be
   compared at one tight tolerance. Checked against the CPU step by step on a software Vulkan device: still
@@ -169,6 +169,22 @@ format or the command layer. The Windows package carries the newest version's no
   channel with an inlet level, a 3D dam break and the SST model on a flat plate and under a free surface: 1e-10
   and better in 64-bit numbers, 1e-3 in 32-bit (a few percent in the air of surface cells in violent flows);
   speed is not yet measured on a real GPU. Example: `gpu_twophase_bench`.
+- **A towing-tank run on the GPU (experimental).** `GpuTwoPhase` now has what the `kcs` example asks of the
+  solver every step: damping zones (the CPU's implicit sink toward a target velocity) and a frame acceleration in
+  the momentum equations, `set_patch_velocity` (the inlet ramp, a queued write of the patch's face values),
+  `set_damping_target` and `set_frame_acceleration`, and the numbers a step loop reads: the Courant numbers of the
+  next step (`courant`), `stable_dt`, `auto_alpha_substeps`, the maximum speed, `mass_error` and `water_volume`, and
+  the force on named wall patches, pressure and viscous parts (`set_force_patches`, `wall_force_parts`; the CPU's
+  `wall_tractions` on the device, summed by two reduction kernels). The force and the Courant numbers are computed
+  inside the step's submissions and come back with the solver's scalars that the step reads anyway: they cost no
+  submission and no read-back of their own. `to_host` is needed only to write files. `kcs --fixed --gpu` (or
+  `--gpu-f32`) runs the free-surface hull case with every step on the device and prints the CPU run's history; a
+  case the device cannot take falls back to the CPU with the list `gpu_blockers()` gives. Checked against the CPU
+  step by step on a software Vulkan device in a small tank with a submerged body, an inlet ramp, damping zones
+  and level gravity, on hexahedra, polyhedra and prism layers, Euler and BDF2, with and without the SST model
+  (fields, report, hull force and Courant numbers: 1e-9 and better in 64-bit numbers; the SST turbulence
+  fields differ by up to 3e-6 relative on thin prism layers). The speed on a real GPU is not yet measured, and the
+  hull file itself was not run on the device.
 - **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
   now gives the log law on the inlet and in the starting field, on the CPU and the GPU; before,
   the whole inlet took the speed at the reference height. A profile whose speed high up would

@@ -667,6 +667,22 @@ impl TwoPhase {
         self.frame_acceleration = a;
     }
 
+    /// The velocity the damping zones relax the flow to ([`TwoPhase::set_damping_target`]).
+    pub fn damping_target(&self) -> V3 {
+        self.damping_target
+    }
+
+    /// The uniform acceleration of the frame ([`TwoPhase::set_frame_acceleration`]).
+    pub fn frame_acceleration(&self) -> V3 {
+        self.frame_acceleration
+    }
+
+    /// The damping rate σ (1/s) of every cell: the sum over the damping zones
+    /// ([`TwoPhase::add_damping_zone`]), zero outside them.
+    pub fn damping_rates(&self) -> &[f64] {
+        &self.damping
+    }
+
     /// Set the cell velocities from a function of position and recompute the face fluxes
     /// (an initial condition; the first pressure solve makes it divergence free).
     pub fn set_velocity(&mut self, f: impl Fn(V3) -> V3) {
@@ -1703,11 +1719,12 @@ impl TwoPhase {
     /// with walls, slip planes, velocity inlets (also with a still water level), pressure
     /// boundaries to the atmosphere or to calm water, 2D (empty patches) or 3D, Euler or BDF2, the
     /// momentum predictor, outer iterations, the non-orthogonal correctors, the plain or the level
-    /// gravity flux, and laminar flow or k-ω SST. Not on the device: a moving mesh, overset
+    /// gravity flux, damping zones (with their target velocity), the uniform acceleration of the
+    /// frame, and laminar flow or k-ω SST. Not on the device: a moving mesh, overset
     /// constraints, cavitation, heat (evaporation and condensation), more than two fluids, physics
-    /// zones, surface tension, rotating zones, forcing zones, damping zones, a frame acceleration,
-    /// wave inlets, a liquid outside a pressure boundary, and the turbulence models and options
-    /// [`Turbulence::gpu_blockers`] names. The caller runs such a case on the CPU.
+    /// zones, surface tension, rotating zones, forcing zones, wave inlets, a liquid outside a
+    /// pressure boundary, and the turbulence models and options [`Turbulence::gpu_blockers`]
+    /// names. The caller runs such a case on the CPU.
     pub fn gpu_blockers(&self) -> Vec<String> {
         let mut v = Vec::new();
         let mut no = |cond: bool, what: &str| {
@@ -1724,8 +1741,6 @@ impl TwoPhase {
         no(self.surface_tension.is_some(), "surface tension");
         no(self.rotation.is_some(), "rotating zones");
         no(!self.forcing_zones.is_empty(), "forcing zones (wave making and absorbing)");
-        no(!self.damping_zones.is_empty() || self.damping.iter().any(|x| *x != 0.0), "damping zones");
-        no(self.frame_acceleration != [0.0; 3], "a frame acceleration");
         no(!self.wave_inlets.is_empty(), "wave inlets (FreeSurfaceBc::Wave)");
         no(self.liquid_outside, "liquid outside a pressure boundary (liquid_outside)");
         if let Some(t) = &self.turbulence {
