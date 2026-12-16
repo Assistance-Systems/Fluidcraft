@@ -107,6 +107,9 @@ pub struct Facts {
     /// A fluid that melts and solidifies, in the physics the body is in.
     #[serde(default)]
     pub phase_change: Option<crate::PhaseChangeFacts>,
+    /// The parts' surfaces and the load reports on them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_parts: Option<crate::LoadPartFacts>,
     /// Rough walls, the ground under a wind, and ship hulls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roughness: Option<crate::RoughnessFacts>,
