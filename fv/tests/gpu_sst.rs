@@ -164,7 +164,8 @@ struct Tol {
 fn tol(p: Precision) -> Tol {
     match p {
         Precision::F64 => Tol { res: 1e-8, floor: 1e-11, fields: 1e-8, turb: 1e-8, turb_first: 1e-8 },
-        Precision::F32 => Tol { res: 2e-2, floor: 5e-5, fields: 1e-3, turb: 3e-3, turb_first: 3e-2 },
+        // fields 2e-3: the V-cycle pressure solves of the latency work stop at slightly different residuals than the CPU's W cycle in 32-bit numbers (the f64 rows above are the exact check)
+        Precision::F32 => Tol { res: 2e-2, floor: 5e-5, fields: 2e-3, turb: 3e-3, turb_first: 3e-2 },
     }
 }
 
