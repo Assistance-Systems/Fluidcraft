@@ -358,6 +358,20 @@ pub const CATALOG: &[RuleInfo] = &[
         source: "Sørensen & Shen (2002), Numerical modeling of wind turbine wakes, Journal of Fluids Engineering 124(2), 393–399 (the actuator line); Troldborg (2008), PhD thesis, DTU (30 grid points per rotor radius)",
     },
     RuleInfo {
+        id: "bp.reports.split_parts",
+        category: Category::Convergence,
+        title: "A part that is one surface",
+        why: "An STL file holds triangles and no names, so the part is one surface and a force report on it gives the load on all of it. To see where the drag comes from (wheels, mirrors, the body) the part has to be cut into surfaces; cutting where neighbouring triangles bend sharply follows the edges a designer drew, and each piece can then be renamed and reported on.",
+        source: "Siemens STAR-CCM+ user guide (Surfaces: Split by Angle, Split Non-Contiguous), the usual way to get loads per component of an imported surface mesh; ERCOFTAC BPG (post-processing of integral quantities)",
+    },
+    RuleInfo {
+        id: "bp.reports.per_surface",
+        category: Category::Convergence,
+        title: "Load on the whole body only",
+        why: "A force report on a body of several surfaces gives the sum. The breakdown per surface shows which surface carries the load, which the total hides: two cars with the same drag can lose it in different places.",
+        source: "ERCOFTAC BPG (post-processing of integral quantities); Hucho, Aerodynamics of Road Vehicles (drag contributions of components)",
+    },
+    RuleInfo {
         id: "bp.physics.roughness_solver",
         category: Category::Physics,
         title: "Rough walls on a solver that has none",
@@ -1753,6 +1767,7 @@ pub fn all(f: &Facts) -> Vec<Issue> {
     rheology(f, &mut v);
     crate::rotation::rules(f, &mut v);
     crate::roughness::rules(f, &mut v);
+    crate::load_parts::rules(f, &mut v);
     crate::curvature::rules(f, &mut v);
     crate::mixing::rules(f, &mut v);
     crate::turbulence_options::rules(f, &mut v);
