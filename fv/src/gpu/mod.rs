@@ -166,7 +166,7 @@ mod work;
 
 pub use amg::RowChunk;
 pub use amgdev::HostTopology;
-pub use context::{shared_instance, GpuContext, Precision};
+pub use context::{reset_stats, shared_instance, stats, GpuContext, GpuStats, Precision};
 pub use field::{bc_code, DeviceMatrix, GpuArray, GpuField};
 pub use fvk::{FvKernels, Role, P};
 pub use fvops::{Ddt, FvDevice, Op as FvOp, Plan, Step};

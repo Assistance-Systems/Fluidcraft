@@ -79,7 +79,7 @@ pub struct Op {
 impl Op {
     /// Write the real constants of the op (what [`FvDevice::op`] was given as `scalars`).
     pub fn set_scalars(&self, v: &[f64]) {
-        self.ctx.queue.write_buffer(&self.sc, 0, &pack(self.prec, v));
+        self.ctx.write(&self.sc, 0, &pack(self.prec, v));
     }
 }
 
@@ -353,8 +353,9 @@ impl FvDevice {
         while i < steps.len() {
             match &steps[i] {
                 Step::Dispatch(_) => {
-                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+                    let mut pass = self.ctx.begin_pass(enc);
                     while let Some(Step::Dispatch(op)) = steps.get(i) {
+                        super::context::note_dispatches(1);
                         pass.set_pipeline(&op.pipe);
                         pass.set_bind_group(0, &op.bg, &[]);
                         pass.dispatch_workgroups(op.groups.0, op.groups.1, 1);
@@ -377,7 +378,7 @@ impl FvDevice {
     pub fn run(&self, plan: &Plan) {
         let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv-plan") });
         self.encode(&mut enc, &plan.steps);
-        self.ctx.queue.submit(Some(enc.finish()));
+        self.ctx.submit(enc);
     }
 
     /// Wait for everything submitted.
@@ -413,13 +414,13 @@ impl FvDevice {
                 let once = std::slice::from_ref(s);
                 let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv-warm") });
                 self.encode(&mut enc, once);
-                self.ctx.queue.submit(Some(enc.finish()));
+                self.ctx.submit(enc);
                 self.wait();
                 let many: Vec<Step> = vec![s.clone(); reps];
                 let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv-time") });
                 self.encode(&mut enc, &many);
                 let t = std::time::Instant::now();
-                self.ctx.queue.submit(Some(enc.finish()));
+                self.ctx.submit(enc);
                 self.wait();
                 (name, t.elapsed().as_secs_f64() / reps as f64)
             })

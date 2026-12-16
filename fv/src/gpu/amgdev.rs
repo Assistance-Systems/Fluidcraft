@@ -325,6 +325,7 @@ impl Work {
     }
 
     fn encode_fill(pass: &mut wgpu::ComputePass<'_>, ops: &[&FillOp]) {
+        super::context::note_dispatches(ops.len());
         for op in ops {
             pass.set_pipeline(&op.pipe);
             pass.set_bind_group(0, &op.bg, &[]);
@@ -356,11 +357,11 @@ impl Work {
                 _ => self.build_pcg_amg(&dev.g, &set, direct),
             };
             self.write_scalars(&s);
-            self.ctx.queue.write_buffer(&dev.fill.flags, 0, &[0u8; 16]);
+            self.ctx.write(&dev.fill.flags, 0, &[0u8; 16]);
             let t = Instant::now();
             let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("amg-fill-and-setup") });
             {
-                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+                let mut pass = self.ctx.begin_pass(&mut enc);
                 self.encode(&mut pass, &mean_ops);
                 let mut fills: Vec<&FillOp> = dev.fill.ops.iter().collect();
                 if !*fresh {
@@ -376,7 +377,7 @@ impl Work {
                 let last = dev.g.levels.last().unwrap();
                 enc.copy_buffer_to_buffer(&last.val, 0, &dev.fill.stage, 16, super::context::round4(coarse_bytes));
             }
-            self.ctx.queue.submit(Some(enc.finish()));
+            self.ctx.submit(enc);
             let sc = self.take_scalars()?;
             let raw = read_staging(&self.ctx, &dev.fill.stage, 16 + coarse_bytes as usize)?;
             times.fill = t.elapsed().as_secs_f64();
@@ -419,10 +420,10 @@ impl Work {
                     let inv = dense_inverse(nl, &chol);
                     let buf = &dev.g.dense.as_ref().ok_or("no dense buffer")?.0;
                     match self.prec {
-                        super::Precision::F64 => self.ctx.queue.write_buffer(buf, 0, bytemuck::cast_slice(&inv)),
+                        super::Precision::F64 => self.ctx.write(buf, 0, bytemuck::cast_slice(&inv)),
                         super::Precision::F32 => {
                             let v: Vec<f32> = inv.par_iter().map(|&x| <f32 as Real>::from_f64(x)).collect();
-                            self.ctx.queue.write_buffer(buf, 0, bytemuck::cast_slice(&v));
+                            self.ctx.write(buf, 0, bytemuck::cast_slice(&v));
                         }
                     }
                     dense = true;

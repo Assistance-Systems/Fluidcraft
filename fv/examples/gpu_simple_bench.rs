@@ -184,10 +184,16 @@ fn main() {
             let setup = t.elapsed().as_secs_f64();
             let mut times = Vec::new();
             let mut last = None;
-            for _ in 0..=iters {
+            let mut host = gpu::GpuStats::default();
+            for k in 0..=iters {
+                let before = gpu::stats();
                 let t = Instant::now();
                 let r = g.try_iterate().expect("iteration");
                 times.push(t.elapsed().as_secs_f64());
+                if k > 0 {
+                    let d = gpu::stats().since(before);
+                    host = gpu::GpuStats { submits: host.submits + d.submits, readbacks: host.readbacks + d.readbacks, passes: host.passes + d.passes, dispatches: host.dispatches + d.dispatches, writes: host.writes + d.writes };
+                }
                 last = Some(r);
             }
             let rest = &times[1..];
@@ -221,7 +227,17 @@ fn main() {
                 ph.pressure_solve * 1e3,
                 ph.correction * 1e3
             );
+            let per = |v: u64| v as f64 / iters.max(1) as f64;
+            println!(
+                "          host per iteration: {:.1} submits, {:.1} read-backs, {:.1} compute passes, {:.0} dispatches, {:.1} buffer writes",
+                per(host.submits),
+                per(host.readbacks),
+                per(host.passes),
+                per(host.dispatches),
+                per(host.writes)
+            );
             if let Some(w) = &g.dev.work {
+                println!("          AMG: {} dispatches per CG iteration (cycle and CG)", w.damg_dispatches());
                 let a = w.amg_times;
                 println!(
                     "          last AMG solve: structure {:.2} ms, fill and set-up {:.2}, coarsest inverse {:.2}, iterations {:.2} ms",

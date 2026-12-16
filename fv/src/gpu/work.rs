@@ -218,10 +218,10 @@ impl Work {
     /// Write `data` (converted to the precision) to `buf` from its start.
     pub fn write_real(&self, buf: &wgpu::Buffer, data: &[f64]) {
         match self.prec {
-            Precision::F64 => self.ctx.queue.write_buffer(buf, 0, bytemuck::cast_slice(data)),
+            Precision::F64 => self.ctx.write(buf, 0, bytemuck::cast_slice(data)),
             Precision::F32 => {
                 let v: Vec<f32> = data.par_iter().map(|&x| x as f32).collect();
-                self.ctx.queue.write_buffer(buf, 0, bytemuck::cast_slice(&v));
+                self.ctx.write(buf, 0, bytemuck::cast_slice(&v));
             }
         }
     }
@@ -248,8 +248,8 @@ impl Work {
     pub fn write_scalar(&self, slot: u32, value: f64) {
         let rs = self.prec.bytes() as u64;
         match self.prec {
-            Precision::F64 => self.ctx.queue.write_buffer(&self.sc, slot as u64 * rs, &value.to_le_bytes()),
-            Precision::F32 => self.ctx.queue.write_buffer(&self.sc, slot as u64 * rs, &(value as f32).to_le_bytes()),
+            Precision::F64 => self.ctx.write(&self.sc, slot as u64 * rs, &value.to_le_bytes()),
+            Precision::F32 => self.ctx.write(&self.sc, slot as u64 * rs, &(value as f32).to_le_bytes()),
         }
     }
 
@@ -257,7 +257,7 @@ impl Work {
     pub fn read_scalars(&self) -> Result<Vec<f64>, String> {
         let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("scalars") });
         self.copy_scalars(&mut enc);
-        self.ctx.queue.submit(Some(enc.finish()));
+        self.ctx.submit(enc);
         self.take_scalars()
     }
 
@@ -281,7 +281,7 @@ impl Work {
         let stage = self.stage_x.as_ref().unwrap();
         let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("download") });
         enc.copy_buffer_to_buffer(buf, 0, stage, 0, super::context::round4(bytes));
-        self.ctx.queue.submit(Some(enc.finish()));
+        self.ctx.submit(enc);
         let raw = read_staging(&self.ctx, stage, bytes as usize)?;
         match self.prec {
             Precision::F64 => {
@@ -397,6 +397,7 @@ impl Work {
 
     /// Encode `ops` into a compute pass.
     pub fn encode(&self, pass: &mut wgpu::ComputePass<'_>, ops: &[Op]) {
+        super::context::note_dispatches(ops.len());
         for op in ops {
             pass.set_pipeline(&op.pipe);
             pass.set_bind_group(0, &op.bg0, &[]);
@@ -413,10 +414,10 @@ impl Work {
     pub fn run(&self, ops: &[Op]) {
         let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("run") });
         {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            let mut pass = self.ctx.begin_pass(&mut enc);
             self.encode(&mut pass, ops);
         }
-        self.ctx.queue.submit(Some(enc.finish()));
+        self.ctx.submit(enc);
     }
 
     // ---- stand-alone operations on host vectors (tests, and callers that do not keep fields on the device) ----

@@ -279,10 +279,10 @@ impl Work {
                 enc.clear_buffer(b, 0, None);
             }
             {
-                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+                let mut pass = self.ctx.begin_pass(&mut enc);
                 self.encode(&mut pass, &prog.init);
             }
-            self.ctx.queue.submit(Some(enc.finish()));
+            self.ctx.submit(enc);
         }
 
         // blocks of iterations, one read-back each
@@ -292,13 +292,13 @@ impl Work {
         for _ in 0..if prog.adaptive { c.max_iter + 2 } else { c.max_iter.div_ceil(block) + 2 } {
             let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("iterations") });
             {
-                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+                let mut pass = self.ctx.begin_pass(&mut enc);
                 for _ in 0..block {
                     self.encode(&mut pass, &prog.iter);
                 }
             }
             self.copy_scalars(&mut enc);
-            self.ctx.queue.submit(Some(enc.finish()));
+            self.ctx.submit(enc);
             last = self.take_scalars()?;
             if last[slot::ACTIVE as usize] == 0.0 {
                 break;
@@ -372,14 +372,14 @@ impl Work {
         }
         enc.copy_buffer_to_buffer(&a.source.buf, 0, &self.b, 0, n as u64 * rs);
         enc.copy_buffer_to_buffer(&x.buf, 0, &self.x, 0, n as u64 * rs);
-        self.ctx.queue.submit(Some(enc.finish()));
+        self.ctx.submit(enc);
     }
 
     /// Copy the workspace's solution into the device vector `x`.
     pub(super) fn store_device_solution(&self, x: &GpuArray) {
         let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("store-solution") });
         enc.copy_buffer_to_buffer(&self.x, 0, &x.buf, 0, self.n as u64 * self.prec.bytes() as u64);
-        self.ctx.queue.submit(Some(enc.finish()));
+        self.ctx.submit(enc);
     }
 }
 

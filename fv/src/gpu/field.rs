@@ -52,7 +52,7 @@ impl GpuArray {
             return Err(format!("{} numbers for an array of {} items of {}", data.len(), self.len, self.comps));
         }
         let bytes = pack(self.prec, data);
-        self.ctx.queue.write_buffer(&self.buf, 0, &bytes);
+        self.ctx.write(&self.buf, 0, &bytes);
         Ok(())
     }
 
@@ -132,7 +132,7 @@ impl GpuField {
             [k, g]
         }).collect();
         if !table.is_empty() {
-            self.cells.ctx.queue.write_buffer(&self.bc_table, 0, &pack(prec, &table));
+            self.cells.ctx.write(&self.bc_table, 0, &pack(prec, &table));
         }
         self.bcs = bcs;
     }

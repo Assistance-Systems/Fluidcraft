@@ -486,16 +486,16 @@ impl Work {
         if num.levels.len() != g.levels.len() {
             return Err("the AMG values do not match the structure on the device".into());
         }
-        let q = &self.ctx.queue;
+        let q = &self.ctx;
         let mut inverse_time = 0.0;
         for (lv, ln) in g.levels.iter().zip(&num.levels) {
-            q.write_buffer(&lv.val, 0, bytemuck::cast_slice(&ln.val));
+            q.write(&lv.val, 0, bytemuck::cast_slice(&ln.val));
             let mut ei = vec![T::default(); 2 * lv.n];
             ei.par_chunks_mut(2).zip(ln.excess.par_iter().zip(&ln.invd)).for_each(|(o, (e, d))| {
                 o[0] = *e;
                 o[1] = *d;
             });
-            q.write_buffer(&lv.ei, 0, bytemuck::cast_slice(&ei));
+            q.write(&lv.ei, 0, bytemuck::cast_slice(&ei));
         }
         if let (true, Some(chol)) = (s.direct, &num.chol) {
             let nl = g.levels.last().map_or(0, |l| l.n);
@@ -504,7 +504,7 @@ impl Work {
             let inv = dense_inverse(nl, chol);
             let inv: Vec<T> = inv.par_iter().map(|&v| T::from_f64(v)).collect();
             inverse_time = t.elapsed().as_secs_f64();
-            q.write_buffer(&g.dense.as_ref().unwrap().0, 0, bytemuck::cast_slice(&inv));
+            q.write(&g.dense.as_ref().unwrap().0, 0, bytemuck::cast_slice(&inv));
         }
         Ok(inverse_time)
     }
