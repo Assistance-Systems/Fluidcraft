@@ -2,6 +2,7 @@
 //! The start page, shown when Studio starts without a case and from File > Start page: new
 //! cases from the templates, Open case…, the recent cases and any work recovered after a crash.
 
+use crate::examples::{preview_texture, Example};
 use crate::newcase::{card, Form, EMPTY};
 use crate::recent::{split, RecentCases};
 use eframe::egui::{self, RichText};
@@ -14,6 +15,8 @@ pub enum StartAct {
     New(Option<usize>),
     Open,
     OpenRecent(PathBuf),
+    /// Open example `k` of the examples (from a copy in the user's folder).
+    OpenExample(usize),
     Forget(PathBuf),
     /// Pin the case to the top of the list (`true`) or unpin it.
     Pin(PathBuf, bool),
@@ -22,6 +25,36 @@ pub enum StartAct {
     Discard(String),
     /// Back to the case that is open.
     Back,
+}
+
+/// A card with the example's picture, title and description.
+fn example_card(ui: &mut egui::Ui, e: &Example) -> egui::Response {
+    let width = 266.0;
+    let v = ui.visuals();
+    let (fill, stroke) = (v.faint_bg_color, v.widgets.noninteractive.bg_stroke);
+    let shown = egui::Frame::new().fill(fill).stroke(stroke).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            let (w, h) = (width, width * 9.0 / 16.0);
+            match e.preview.as_ref().and_then(|p| preview_texture(ui.ctx(), p)) {
+                Some(t) => {
+                    ui.add(egui::Image::new(&t).fit_to_exact_size(egui::vec2(w, h)).corner_radius(4.0));
+                }
+                None => {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+                    ui.painter().rect_filled(r, 4.0, ui.visuals().extreme_bg_color);
+                }
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new(&e.title).strong().size(15.0));
+            ui.label(RichText::new(&e.description).weak());
+        });
+    });
+    let r = shown.response.interact(egui::Sense::click());
+    if r.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    r
 }
 
 fn section(ui: &mut egui::Ui, title: &str) {
@@ -33,7 +66,7 @@ fn section(ui: &mut egui::Ui, title: &str) {
 /// Draw the start page. `recovered` is (id, what it is) of work lost in a crash; `has_case`
 /// offers the way back to the open case; `last_error` (a case or a dropped file that could not
 /// be opened) is shown under the title, as the page hides the log.
-pub fn show(ui: &mut egui::Ui, forms: &[Form], recent: &RecentCases, recovered: &[(String, String)], has_case: bool, last_error: Option<&str>) -> Option<StartAct> {
+pub fn show(ui: &mut egui::Ui, forms: &[Form], examples: &[Example], recent: &RecentCases, recovered: &[(String, String)], has_case: bool, last_error: Option<&str>) -> Option<StartAct> {
     let mut act = None;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         let width = ui.available_width().min(840.0);
@@ -57,6 +90,20 @@ pub fn show(ui: &mut egui::Ui, forms: &[Form], recent: &RecentCases, recovered: 
                 if let Some(e) = last_error {
                     ui.add_space(8.0);
                     ui.colored_label(crate::preflight::ERR, e);
+                }
+
+                if !examples.is_empty() {
+                    section(ui, "Try an example");
+                    ui.weak("Ready to run, with the pictures already set up. Press Run, then open the scenes.");
+                    ui.add_space(6.0);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+                        for (k, e) in examples.iter().enumerate() {
+                            if example_card(ui, e).on_hover_text("Opens a copy in Documents\\FluidCraft examples").clicked() {
+                                act = Some(StartAct::OpenExample(k));
+                            }
+                        }
+                    });
                 }
 
                 section(ui, "New case");

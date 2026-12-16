@@ -12,6 +12,7 @@ mod casestate;
 mod defaultact;
 mod compare;
 mod derived_parts;
+mod examples;
 mod exportdialog;
 mod dragdrop;
 mod expr_input;
