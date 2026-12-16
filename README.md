@@ -4,8 +4,9 @@
 
 **Open-source CFD that is easy to get started with: your AI agent can set it up for you.**
 
-A desktop CFD workbench with a lattice Boltzmann solver and a finite-volume RANS solver,
-written in Rust, checked against published benchmarks, and guided by a best-practice advisor.
+A desktop CFD workbench with a lattice Boltzmann solver and a finite-volume solver, on the GPU and
+the CPU, written in Rust, checked against published benchmarks, and guided by a best-practice
+advisor. Made by [Thomas Bjørnson Larsen](https://github.com/ThomasBLarsen) with AI.
 Connect Claude, Codex or Cursor over MCP and ask in plain words; it imports the part, sets up
 the case, runs it and reads the result, while the advisor checks every step.
 
@@ -28,7 +29,7 @@ run, and the solvers come with documented validation cases you can rerun yoursel
 the ones that do not match the published data yet.
 
 * **FluidCraft Studio**, a desktop workbench with a simulation tree, live scenes and monitor plots.
-* **Two solvers:** a GPU lattice Boltzmann solver (TRT and cumulant collision, local refinement)
+* **Two solvers, GPU and CPU:** a GPU lattice Boltzmann solver (TRT and cumulant collision, local refinement)
   and a finite-volume solver (steady and transient RANS with k-ω SST, Spalart–Allmaras,
   realizable k-ε and Wilcox k-ω, γ transition, VOF free surface, energy and buoyancy).
 * **More physics, built but not validated yet:** more turbulence models (standard and RNG k-ε,
@@ -50,6 +51,42 @@ the ones that do not match the published data yet.
   with the advisor checking the setup and the run ([how to connect one](docs/ai-agents.md)).
 * **Reports and pictures:** HTML reports, parameter studies, ParaView (VTK) export and
   photo-realistic renders in Blender (installed separately).
+
+## About
+
+FluidCraft is an open-source CFD workbench made by **Thomas Bjørnson Larsen**, an engineer, together
+with AI coding agents (Claude Code): the agents wrote the code, and he set the direction, chose what
+to build and reviewed the results. It is made by Assistance Systems AS
+and released as free software under the AGPL. Its sister program is
+[SolidCraft](https://solidcraft.io), an open-source CAD program: a SolidCraft design can be the part
+you run a simulation on.
+
+**One workbench, two kinds of solver, GPU and CPU.**
+
+* The **lattice Boltzmann** solver is built for the GPU (Vulkan, Metal or DirectX 12, so NVIDIA,
+  AMD, Intel and Apple cards) and also runs on the CPU. It needs no meshing step and refines the
+  grid locally around the part.
+* The **finite-volume** solver runs on the CPU on polyhedral meshes, with RANS turbulence, free
+  surface, heat and buoyancy, and a density-based solver for supersonic flow. Its linear solvers
+  and a first transient free-surface step already run on the GPU; moving the rest over is under
+  way, and the first measurements are several times faster than the CPU.
+* Both share one app, one case file and one validation suite, so a case can be set up once and
+  tried with the method that suits it. They are separate solvers: a single run uses one of them,
+  and they are not coupled to each other.
+
+**Several regions in one case.** A case can hold more than one region: parts that move through
+the flow (6-DOF motion with overset meshes), rotating and sliding zones with mixing planes, and
+solid regions for conjugate heat transfer. Much of this is built but not validated yet; the
+[model pages](docs/models/) and [VALIDATION.md](VALIDATION.md) say which.
+
+**Where it is going.** More physics and more validation first, then more speed: the whole
+finite-volume solver on the GPU, several GPUs in one machine, and clusters. Further out, a
+finite-element solver for structures (today's fluid–structure coupling uses simple structural
+models) and other simulation tools. See [ROADMAP.md](ROADMAP.md); none of it is promised.
+
+**Written by AI, checked in the open.** Because AI wrote it, the project is built to be checked
+rather than trusted: every benchmark is a runnable case, the misses are published, and the advisor's
+rules cite their sources. More under [How it is built](#how-it-is-built).
 
 ## Status
 
@@ -220,6 +257,21 @@ far more validated physics, decades of industrial use, cluster scale and support
 and several now connect to AI agents over MCP too. FluidCraft is a young alpha; what it adds is
 that it is free and open, that the advisor's rules are open and cite their sources, and that
 anyone can rerun its validation from source.
+
+## Documentation
+
+The documentation lives in this repository, next to the code, so it is reviewed and versioned
+with every change. It is also published at [fluidcraft.io](https://fluidcraft.io).
+
+| Start here | |
+|---|---|
+| [User guide](docs/user-guide.md) | Studio, the simulation tree, the case file, the command line, meshes |
+| [AI agents (MCP)](docs/ai-agents.md) | Connect Claude, Codex or Cursor and how the advisor loop works |
+| [Physics models](docs/models/) | One page per model: what it does, how to set it up, limits |
+| [Parts and SolidCraft](docs/parts.md) | Geometry, named surfaces, parametric parts |
+| [Validation](VALIDATION.md) | Every benchmark, how it was run and where FluidCraft misses |
+| [Comparison](docs/comparison.md) | FluidCraft beside OpenFOAM, SimScale, Fluent and STAR-CCM+ |
+| [Roadmap](ROADMAP.md) and [changelog](CHANGELOG.md) | Where it is heading and what changed |
 
 ## Building from source
 
