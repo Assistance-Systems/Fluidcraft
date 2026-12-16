@@ -183,8 +183,10 @@ format or the command layer. The Windows package carries the newest version's no
   step by step on a software Vulkan device in a small tank with a submerged body, an inlet ramp, damping zones
   and level gravity, on hexahedra, polyhedra and prism layers, Euler and BDF2, with and without the SST model
   (fields, report, hull force and Courant numbers: 1e-9 and better in 64-bit numbers; the SST turbulence
-  fields differ by up to 3e-6 relative on thin prism layers). The speed on a real GPU is not yet measured, and the
-  hull file itself was not run on the device.
+  fields differ by up to 3e-6 relative on thin prism layers). The example also ran end to end on a synthetic
+  hull of 146 000 cells on the software device (6 steps, `--gpu` and `--gpu-f32`, a restart and a `--resume`): C_T
+  and C_F agree with the CPU run's to 6e-5 in 64-bit numbers. The speed on a real GPU is not yet measured, and the
+  KCS hull file itself was not run on the device.
 - **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
   now gives the log law on the inlet and in the starting field, on the CPU and the GPU; before,
   the whole inlet took the speed at the reference height. A profile whose speed high up would

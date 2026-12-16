@@ -229,6 +229,11 @@
 //! The `kcs` example takes `--gpu` (64-bit numbers where the device has them) and `--gpu-f32` with `--fixed`, builds the case
 //! as the CPU run does, makes the [`GpuTwoPhase`] once and loops with the device calls above; a case it refuses (the
 //! names are [`TwoPhase::gpu_blockers`](crate::vof::TwoPhase::gpu_blockers)) runs on the CPU with the reasons printed.
+//! The fields come to the host only for a VTU file, a restart file and the end of the run (`to_host`); the log lines'
+//! diagnostics that read them (the surface cell of the time step, the hull's wall cells, the water balance, y+) are
+//! printed on the device only with `KCS_GPU_DIAG`. `--steps N` ends a run after N steps and `--gpu-profile N` times every
+//! N-th step phase by phase ([`GpuTwoPhase::phase_times`]); the run's last lines are the milliseconds per step, the
+//! per-phase means and the host's cost per step ([`stats`]).
 //! Not on the device: forcing zones (wave making), wave inlets, a force on more than one set of patches at a time, and
 //! the force of single faces (the traction field of a VTU file comes from the host after a `to_host`).
 //! The `gpu_twophase_kcs` tests run the pattern of the example (inlet ramp, hydrostatic outlet, damping zones, a
