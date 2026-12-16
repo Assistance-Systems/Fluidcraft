@@ -111,6 +111,8 @@ pub struct Work {
     stage_sc: wgpu::Buffer,
     /// The scalars a solve starts from, which its first submission copies into `sc`.
     pub(super) sc_init: wgpu::Buffer,
+    /// What `sc_init` holds (a solve with the same controls writes nothing).
+    pub(super) sc_init_value: std::cell::Cell<[f64; N_SCALARS]>,
     pub(super) dummy_ro: wgpu::Buffer,
     dummy_rw: wgpu::Buffer,
     /// Vectors every method uses: solution, source, residual, the Jacobi preconditioner.
@@ -227,6 +229,7 @@ impl Work {
             part: ctx.storage("partial-sums", 2 * np * rs),
             stage_sc: ctx.staging("scalars-stage", N_SCALARS as u64 * rs),
             sc_init: ctx.storage("scalars-start", N_SCALARS as u64 * rs),
+            sc_init_value: std::cell::Cell::new([f64::NAN; N_SCALARS]),
             dummy_ro: ctx.storage("dummy-ro", 16),
             dummy_rw: ctx.storage("dummy-rw", 16),
             x: vec("x"),

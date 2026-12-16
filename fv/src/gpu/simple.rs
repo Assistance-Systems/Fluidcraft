@@ -51,7 +51,7 @@
 use super::context::GpuContext;
 use super::field::{DeviceMatrix, GpuArray, GpuField};
 use super::fvk::Role::*;
-use super::fvops::{FvDevice, Op, Plan, Step};
+use super::fvops::{FvDevice, Op, Plan, SolveAround, SolveJob, Step};
 use super::krylov::DeviceMethod;
 use super::Precision;
 use crate::amg::AmgSettings;
@@ -73,7 +73,7 @@ pub struct GpuSimpleOptions {
 
 impl Default for GpuSimpleOptions {
     fn default() -> Self {
-        GpuSimpleOptions { momentum: DeviceMethod::BiCgStab, pressure: DeviceMethod::PcgAmg(AmgSettings::default()) }
+        GpuSimpleOptions { momentum: DeviceMethod::BiCgStab, pressure: DeviceMethod::PcgAmg(AmgSettings::gpu()) }
     }
 }
 
@@ -142,6 +142,17 @@ pub struct GpuSimple {
     pressure_flux: Plan,
     finish: Plan,
     res: GpuArray,
+    // What the plans do in the submissions of the solves (see [`SolveAround`]): they run again after
+    // every block of iterations, and the boundary values they read and write in place (the gradient of
+    // a field is made with them, then they are updated with the gradient) are put back first.
+    /// Copies of the velocity's and the pressure's boundary values that `after_momentum` and
+    /// `after_pressure` start from, made by `save_u` and `save_p` after the matrices' assembly.
+    save_u: Plan,
+    save_p: Plan,
+    after_momentum: Plan,
+    after_pressure: Plan,
+    /// Where the residual sums are copied to be read with the last pressure solve's scalars.
+    res_stage: wgpu::Buffer,
     info: IterationInfo,
     times: PhaseTimes,
     iterations: usize,
@@ -350,6 +361,19 @@ impl GpuSimple {
                 step(plan, dev.op("k_red_fin", &[], &[(Ia, &partial.buf), (Oa, &res.buf)], &[], &[k as u32, count.div_ceil(256) as u32], 256))?;
             }
         }
+        // the plans of the submissions of the solves
+        let ub: Vec<GpuArray> = (0..dims).map(|i| boundary_scalar(&format!("u{i}-boundary-save"))).collect::<Result<_, _>>()?;
+        let pb = boundary_scalar("p-boundary-save")?;
+        let (mut save_u, mut after_momentum, mut save_p, mut after_pressure) = (Plan::new(), Plan::new(), Plan::new(), Plan::new());
+        for i in 0..dims {
+            dev.copy(&mut save_u, &u[i].boundary, &ub[i])?;
+            dev.copy(&mut after_momentum, &ub[i], &u[i].boundary)?;
+        }
+        after_momentum.extend(&coefficients);
+        dev.copy(&mut save_p, &p.boundary, &pb)?;
+        dev.copy(&mut after_pressure, &pb, &p.boundary)?;
+        after_pressure.extend(&pressure_flux);
+        after_pressure.extend(&finish);
         Ok(GpuSimple {
             dev,
             u,
@@ -375,6 +399,11 @@ impl GpuSimple {
             pressure_matrix,
             pressure_flux,
             finish,
+            save_u,
+            save_p,
+            after_momentum,
+            after_pressure,
+            res_stage: res.staging(),
             res,
             info: IterationInfo::default(),
             times: PhaseTimes::default(),
@@ -514,17 +543,25 @@ impl GpuSimple {
         ctx.guarded(|| self.iterate_inner())
     }
 
-    fn solve_pressure(&mut self) -> Result<SolveInfo, String> {
+    /// The pressure solve of corrector `k`, with its matrix's assembly before it and, after the last
+    /// one, the corrected flux, pressure and velocity and the residual sums after it, in the
+    /// submissions of the solve (`merged`; the plans are idempotent: see [`SolveAround`]).
+    /// `Some(sums)` when the correction has been made.
+    fn solve_pressure(&mut self, last: bool, merged: bool) -> Result<(SolveInfo, Option<Vec<f64>>), String> {
         let c = self.linear.pressure;
         let method = if self.pressure_fallback.is_some() { DeviceMethod::Pcg } else { self.options.pressure };
-        match self.dev.solve(&self.ap, &self.p.cells, method, &c) {
-            Ok(i) => Ok(i),
+        let mut before = self.pressure_matrix.clone();
+        before.extend(&self.save_p);
+        let around = SolveAround { before: merged.then_some(&before), after: (merged && last).then_some(&self.after_pressure), read: if merged && last { &[(&self.res, &self.res_stage)] } else { &[] } };
+        let job = |m| SolveJob { a: &self.ap, x: &self.p.cells, method: m, c };
+        let (mut infos, mut read) = match self.dev.solve_with(&[job(method)], &around) {
             Err(e) if matches!(method, DeviceMethod::PcgAmg(_)) => {
                 self.pressure_fallback = Some(e);
-                self.dev.solve(&self.ap, &self.p.cells, DeviceMethod::Pcg, &c)
+                self.dev.solve_with(&[job(DeviceMethod::Pcg)], &around)?
             }
-            Err(e) => Err(e),
-        }
+            r => r?,
+        };
+        Ok((infos.remove(0), if read.is_empty() { None } else { Some(read.remove(0)) }))
     }
 
     fn iterate_inner(&mut self) -> Result<Residuals, String> {
@@ -533,37 +570,53 @@ impl GpuSimple {
         let dims = self.dims;
         let mut info = IterationInfo::default();
 
+        // The plans run in the submissions of the solves around them (the assembly of the matrices
+        // before the momentum solves, the coefficients after them, ...), so an iteration is three
+        // waits for the host when the solves' first blocks are enough; profiling runs them apart.
+        let merged = !self.profile;
+
         // 1. momentum predictor
-        let plan = self.assemble[(self.limit_convection) as usize].clone();
-        self.dev.run(&plan);
-        self.phase(&mut t, |x| &mut x.momentum_assembly, &mut times);
+        let mut plan = self.assemble[(self.limit_convection) as usize].clone();
+        plan.extend(&self.save_u);
+        if !merged {
+            self.dev.run(&plan);
+            self.phase(&mut t, |x| &mut x.momentum_assembly, &mut times);
+        }
         let mut res_u = [0.0; 3];
-        for i in 0..dims {
-            let r = self.dev.solve(&self.b[i], &self.u[i].cells, self.options.momentum, &self.linear.momentum)?;
+        let jobs: Vec<SolveJob> = (0..dims).map(|i| SolveJob { a: &self.b[i], x: &self.u[i].cells, method: self.options.momentum, c: self.linear.momentum }).collect();
+        let around = SolveAround { before: merged.then_some(&plan), after: merged.then_some(&self.after_momentum), read: &[] };
+        let rs = self.dev.solve_with(&jobs, &around)?.0;
+        for (i, r) in rs.iter().enumerate() {
             res_u[i] = r.initial_residual;
             info.momentum_iterations[i] = r.iterations;
         }
         self.phase(&mut t, |x| &mut x.momentum_solve, &mut times);
 
         // 2. HbyA, r_at, the flux of HbyA
-        let plan = self.coefficients.clone();
-        self.dev.run(&plan);
-        self.phase(&mut t, |x| &mut x.coefficients, &mut times);
+        if !merged {
+            let plan = self.coefficients.clone();
+            self.dev.run(&plan);
+            self.phase(&mut t, |x| &mut x.coefficients, &mut times);
+        }
 
         // 3. the pressure equation
         let mut res_p = 0.0;
         let last = self.non_orth_correctors.min(7);
+        let mut sums = None;
         for k in 0..=last {
-            let plan = self.pressure_matrix.clone();
-            self.dev.run(&plan);
-            self.phase(&mut t, |x| &mut x.pressure_assembly, &mut times);
-            let r = self.solve_pressure()?;
+            if !merged {
+                let plan = self.pressure_matrix.clone();
+                self.dev.run(&plan);
+                self.phase(&mut t, |x| &mut x.pressure_assembly, &mut times);
+            }
+            let (r, s) = self.solve_pressure(k == last, merged)?;
+            sums = s;
             info.pressure_iterations[k] = r.iterations;
             info.pressure_solves += 1;
             if k == 0 {
                 res_p = r.initial_residual;
             }
-            if k == last {
+            if k == last && !merged {
                 let plan = self.pressure_flux.clone();
                 self.dev.run(&plan);
             }
@@ -571,9 +624,14 @@ impl GpuSimple {
         }
 
         // 4. correction
-        let plan = self.finish.clone();
-        self.dev.run(&plan);
-        let sums = self.res.download()?;
+        let sums = match sums {
+            Some(s) => s,
+            None => {
+                let plan = self.finish.clone();
+                self.dev.run(&plan);
+                self.res.download()?
+            }
+        };
         self.phase(&mut t, |x| &mut x.correction, &mut times);
         let total = sums[1] * 0.5 + 1e-300;
         self.info = info;

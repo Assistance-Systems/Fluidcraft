@@ -137,6 +137,7 @@ pub enum SymSolver {
 thread_local! {
     static SYM: Cell<SymSolver> = const { Cell::new(SymSolver::Auto) };
     static AMG: Cell<AmgSettings> = Cell::new(AmgSettings::default());
+    static AMG_SET: Cell<bool> = const { Cell::new(false) };
     static ARITH: Cell<Arith> = const { Cell::new(Arith::Double) };
     static STATS: Cell<MixedStats> = const {
         Cell::new(MixedStats { solves: 0, updates: 0, iterations_32: 0, iterations_64: 0, fallbacks: 0 })
@@ -194,6 +195,18 @@ pub fn with_sym_solver<R>(s: SymSolver, f: impl FnOnce() -> R) -> R {
 /// Set the multigrid settings of this thread (the defaults of [`AmgSettings`] until set).
 pub fn set_amg_settings(s: AmgSettings) {
     AMG.with(|c| c.set(s));
+    AMG_SET.with(|c| c.set(true));
+}
+
+/// The multigrid settings the GPU path takes: this thread's if they were set
+/// ([`set_amg_settings`]), else [`AmgSettings::gpu`] (the V cycle, which suits a device).
+#[cfg(feature = "gpu")]
+pub(crate) fn gpu_amg_settings() -> AmgSettings {
+    if AMG_SET.with(|c| c.get()) {
+        amg_settings()
+    } else {
+        AmgSettings::gpu()
+    }
 }
 
 /// The multigrid settings of this thread.

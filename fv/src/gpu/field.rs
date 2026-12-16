@@ -46,6 +46,12 @@ impl GpuArray {
         (self.len * self.comps * self.prec.bytes()) as u64
     }
 
+    /// A buffer the array can be copied to for reading it with the convergence scalars of a solve
+    /// ([`SolveAround::read`](super::SolveAround)).
+    pub fn staging(&self) -> wgpu::Buffer {
+        self.ctx.staging("array-stage", self.bytes())
+    }
+
     /// Write `data` (`len * comps` numbers, a vector as planes) to the device.
     pub fn upload(&self, data: &[f64]) -> Result<(), String> {
         if data.len() != self.len * self.comps {

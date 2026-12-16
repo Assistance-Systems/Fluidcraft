@@ -117,6 +117,19 @@ impl Default for AmgSettings {
 }
 
 impl AmgSettings {
+    /// The settings the GPU path starts from: the defaults with the V cycle. A visit to the next
+    /// coarser level costs a handful of dispatches on a device, whose cost is its latency rather
+    /// than the arithmetic, and the W cycle makes two visits to every level (a visit to level `l`
+    /// per cycle is `2^l`: 268 dispatches per iteration on 5 levels against 62). The V cycle needs
+    /// about 1.3 to 1.6 times the iterations (24 against 18 on a 24^3 grid, 40 against 25 on 48^3),
+    /// so a solve costs 2 to 3 times fewer dispatches in total, and the gap widens with every level.
+    /// [`GpuSimpleOptions::default`](crate::gpu::GpuSimpleOptions) and the preconditioner of
+    /// [`SymSolver::Gpu`](crate::solve::SymSolver::Gpu) use them, unless the thread's settings
+    /// were set ([`crate::solve::set_amg_settings`]); the CPU's default stays the W cycle.
+    pub fn gpu() -> AmgSettings {
+        AmgSettings { cycle: Cycle::V, ..AmgSettings::default() }
+    }
+
     pub(crate) fn clamped(self) -> AmgSettings {
         AmgSettings {
             pre_sweeps: self.pre_sweeps.max(1),

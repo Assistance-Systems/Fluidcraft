@@ -103,11 +103,6 @@ impl Prog {
     pub(super) fn dispatches_per_iteration(&self) -> usize {
         self.iter.len()
     }
-
-    /// Dispatches of the set-up of a solve (the initial residual).
-    pub(super) fn dispatches_in_setup(&self) -> usize {
-        self.setup.len() + self.init.len()
-    }
 }
 
 /// Iterations in the first block of an adaptive program that has no prediction.
@@ -483,7 +478,11 @@ impl Work {
         s[slot::RHO_OLD as usize] = prog.rho_old;
         s[slot::ALPHA as usize] = 1.0;
         s[slot::OMEGA as usize] = 1.0;
-        self.write_real(&self.sc_init, &s);
+        // (NaN is never equal: the first solve writes)
+        if self.sc_init_value.get().iter().zip(&s).any(|(a, b)| a.to_bits() != b.to_bits()) {
+            self.write_real(&self.sc_init, &s);
+            self.sc_init_value.set(s);
+        }
     }
 
     /// Iterations to queue in the first block of a solve.

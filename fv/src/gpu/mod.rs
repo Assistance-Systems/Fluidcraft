@@ -169,7 +169,7 @@ pub use amgdev::HostTopology;
 pub use context::{reset_stats, shared_instance, stats, GpuContext, GpuStats, Precision};
 pub use field::{bc_code, DeviceMatrix, GpuArray, GpuField};
 pub use fvk::{FvKernels, Role, P};
-pub use fvops::{Ddt, FvDevice, Op as FvOp, Plan, Step};
+pub use fvops::{Ddt, FvDevice, Op as FvOp, Plan, SolveAround, SolveJob, Step};
 pub use geom::{geom_key, GeomKey, GpuGeom};
 pub use kernels::{slot, Kernels, N_SCALARS};
 pub use krylov::DeviceMethod;
@@ -382,16 +382,18 @@ pub enum Preconditioner {
 }
 
 impl Preconditioner {
-    /// AMG with the multigrid settings of this thread ([`crate::solve::amg_settings`]).
+    /// AMG with the multigrid settings of this thread ([`crate::solve::amg_settings`]) if they were
+    /// set, else [`AmgSettings::gpu`] (the V cycle).
     pub fn amg() -> Preconditioner {
-        Preconditioner::Amg(crate::solve::amg_settings())
+        Preconditioner::Amg(crate::solve::gpu_amg_settings())
     }
 
     /// What [`SymSolver::Gpu`](crate::solve::SymSolver::Gpu) takes for a system of `n_cells`
     /// unknowns: AMG from [`AmgSettings::auto_min_cells`] of this thread's settings upwards (as the
-    /// CPU's `Auto`), Jacobi below.
+    /// CPU's `Auto`), Jacobi below. The cycle is the thread's if its settings were set, else the V
+    /// cycle ([`AmgSettings::gpu`]).
     pub fn auto(n_cells: usize) -> Preconditioner {
-        let s = crate::solve::amg_settings();
+        let s = crate::solve::gpu_amg_settings();
         if n_cells >= s.auto_min_cells {
             Preconditioner::Amg(s)
         } else {

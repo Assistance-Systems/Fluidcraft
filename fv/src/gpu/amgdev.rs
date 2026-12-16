@@ -369,13 +369,13 @@ impl Work {
                 _ => self.build_pcg_amg(&dev.g, &set, direct),
             };
             self.write_template(&prog, c, None);
-            self.ctx.write(&dev.fill.flags, 0, &[0u8; 16]);
             let t = Instant::now();
             let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("amg-fill-and-setup") });
             if let Some(b) = before.take() {
                 b(&mut enc);
             }
             enc.copy_buffer_to_buffer(&self.sc_init, 0, &self.sc, 0, (N_SCALARS * rs) as u64);
+            enc.clear_buffer(&dev.fill.flags, 0, None);
             self.encode_load(&mut enc, a, x);
             {
                 let mut pass = self.ctx.begin_pass(&mut enc);
