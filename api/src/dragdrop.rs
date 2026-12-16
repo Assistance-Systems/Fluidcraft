@@ -195,6 +195,22 @@ fn objects_onto(case: &Case, kind: Kind, names: &[String], onto: &str, st: State
             _ => Ok(Drop { command: "case.batch".into(), params: json!({"commands": steps, "label": crate::nodeactions::lower_first(&words)}), words }),
         };
     }
+    // derived parts onto a field scene: a displayer of them there; onto the Scenes folder: a
+    // new scene that shows them (as STAR-CCM+ takes a part into a scene)
+    if kind == Kind::DerivedPart && head == "scenes" {
+        let items: Vec<String> = names.iter().map(|n| format!("derived_parts/{n}")).collect();
+        if rest.is_empty() {
+            return match crate::scenes::scene_showing(case, &items) {
+                Ok(scene) => Ok(Drop { command: "scene.add".into(), params: json!({ "scene": scene }), words: format!("A new scene that shows {them}") }),
+                Err(e) => Err(e.to_string()),
+            };
+        }
+        let Some(sc) = case.scenes.by_name(rest) else { return Err(format!("There is no scene \"{rest}\"")) };
+        if !matches!(sc.kind, fluidcraft::case::SceneKind::Field(_)) {
+            return Err(format!("\"{rest}\" is not a field scene: drop {them} onto a field scene, or onto the Scenes folder for a new one"));
+        }
+        return Ok(Drop { command: "scene.add_displayer".into(), params: json!({"scene": rest, "parts": items}), words: format!("Show {them} in the scene \"{rest}\"") });
+    }
     let folder = folder_of(kind);
     let one = crate::selection::noun(&Target::Case(kind, String::new()), 1);
     let elsewhere = if kind == Kind::Table {

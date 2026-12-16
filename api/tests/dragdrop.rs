@@ -190,3 +190,21 @@ fn a_table_dropped_on_a_plot_draws_its_measurements_there() {
     assert!(refused(&s, &["tables/tank"], "reports/Drag force").contains("onto a plot"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_derived_part_dropped_on_a_scene_or_the_scenes_folder_is_shown_there() {
+    let mut s = Session::default();
+    execute(&mut s, "derived_part.add", json!({"part": {"name": "Plane 1", "shape": {"type": "plane", "origin": [0.0, 0.0, 0.0], "normal": [0.0, 0.0, 1.0]}}})).unwrap();
+    execute(&mut s, "scene.add", json!({"scene": {"name": "F", "type": "field", "view": {"type": "iso"}, "displayers": []}})).unwrap();
+    assert!(draggable(&s.case, "derived_parts/Plane 1"));
+    // onto a field scene: a displayer of the part there
+    let d = drop_ok(&s, &["derived_parts/Plane 1"], "scenes/F");
+    assert_eq!(d.command, "scene.add_displayer");
+    run(&mut s, &d);
+    // onto the Scenes folder: a new scene
+    let before = s.case.scenes.iter().count();
+    let d = drop_ok(&s, &["derived_parts/Plane 1"], "scenes");
+    assert_eq!(d.command, "scene.add");
+    run(&mut s, &d);
+    assert_eq!(s.case.scenes.iter().count(), before + 1);
+}
