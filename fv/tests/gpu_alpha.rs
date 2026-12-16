@@ -10,12 +10,14 @@
 #![allow(clippy::needless_range_loop)]
 
 use fluidcraft_fv::field::{Bc, ScalarField};
-use fluidcraft_fv::gpu::{self, FvDevice, FvKernels, GpuAlpha, GpuArray, GpuContext, GpuGeom, GpuMixture, Kernels, Precision};
+use fluidcraft_fv::gpu::{self, FvDevice, FvKernels, GpuAlpha, GpuArray, GpuContext, GpuGeom, GpuMixture, GpuSimple, Kernels, Precision};
 use fluidcraft_fv::ops;
+use fluidcraft_fv::simple::{FlowBc, Settings, Simple};
 use fluidcraft_fv::vof::alpha::{self, AlphaSettings, AlphaStats, InterfaceScheme};
 use fluidcraft_fv::vof::{init, Phases};
 use fluidcraft_fv::{FvMesh, V3};
 use fluidcraft_mesh::block::{BlockMesh, CellShape};
+use fluidcraft_mesh::PatchKind;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -502,6 +504,49 @@ fn a_step_is_one_submission_and_one_readback() {
     }
 }
 
+/// A caller with its own plan appends the transport to it and reads nothing between steps: four steps queued one
+/// after another, the statistics read once at the end; and a plan that encoded too few sub-steps made up.
+#[test]
+fn chained_plans_without_readback() {
+    let Some(ctx) = device() else { return };
+    let m = mesh3([8, 7, 6], [1.0; 3], CellShape::Hex, 0.1);
+    let f = ops::flux_of(&m, |_| [0.3, 0.1, 0.05]);
+    let a0 = start_3d(&m);
+    let p = if ctx.f64 { Precision::F64 } else { Precision::F32 };
+    let dev = dev_for(&ctx, &m, p);
+    let fl = upload_faces(&dev, &f);
+    let mut ga = GpuAlpha::new(&dev, dev.field_from(&a0).unwrap(), &fl, AlphaSettings::default()).unwrap();
+    let mut cpu = a0.clone();
+    let dt = 0.1;
+    // four steps of three sub-steps in four submissions, no wait, no read-back
+    let plan = ga.plan_advance(&dev, 3, false).unwrap();
+    gpu::reset_stats();
+    let mut want = None;
+    for _ in 0..4 {
+        ga.write_control(dt, 3, false);
+        dev.run(&plan);
+        want = Some(alpha::advance_substeps(&m, &mut cpu, &f, dt, &AlphaSettings::default(), 3));
+    }
+    let g = gpu::stats();
+    assert_eq!((g.submits, g.readbacks), (4, 0), "{g}");
+    let (want_flux, want) = want.unwrap();
+    let st = ga.read_stats(&dev).unwrap();
+    assert_eq!(st.sub_cycles, want.sub_cycles);
+    assert!((st.volume - want.volume).abs() < 1e-5 * m.mesh.cell_volumes().iter().sum::<f64>() + 1e-12 && (st.boundary_outflow - want.boundary_outflow).abs() < 1e-5);
+    assert!(rel_diff(&ga.alpha.cells.download().unwrap(), &cpu.cells) < tol(p));
+    assert!(rel_diff(&ga.alpha_flux.download().unwrap(), &want_flux) < tol(p));
+    // a plan of one sub-step where the Courant number needs more: the statistics say how many, the rest follows
+    let short = ga.plan_advance(&dev, 1, false).unwrap();
+    ga.write_control(1.0, 0, false);
+    dev.run(&short);
+    let st = ga.read_stats(&dev).unwrap();
+    assert!(st.sub_cycles >= 2, "{st:?}");
+    dev.run(&ga.plan_substeps(&dev, 1, st.sub_cycles, false).unwrap());
+    let (_, want) = alpha::advance_substeps(&m, &mut cpu, &f, 1.0, &AlphaSettings::default(), 0);
+    assert_eq!(st.sub_cycles, want.sub_cycles);
+    assert!(rel_diff(&ga.alpha.cells.download().unwrap(), &cpu.cells) < tol(p));
+}
+
 #[test]
 fn a_guess_too_high_changes_nothing() {
     let Some(ctx) = device() else { return };
@@ -600,6 +645,68 @@ fn refuses_what_does_not_fit() {
     let dev2 = dev_for(&ctx, &other, p);
     assert!(GpuAlpha::new(&dev, dev2.field_from(&start_3d(&other)).unwrap(), &good, AlphaSettings::default()).is_err());
     assert!(GpuAlpha::new(&dev, dev.field_from(&a0).unwrap(), &good, AlphaSettings::default()).is_ok());
+}
+
+/// Every kind of condition on the patches of alpha, each carrying flow in or out: a fixed inflow value, a given
+/// gradient (the boundary value is the cell's plus the gradient times the distance, clamped to [0, 1] for the flux)
+/// on an inflow patch and on an outflow patch, and zero gradient on an inflow patch.
+#[test]
+fn every_condition_on_inflow_and_outflow_patches_matches_cpu() {
+    let Some(ctx) = device() else { return };
+    for (name, m) in &translation_meshes() {
+        let mut a0 = start_3d(m);
+        a0.set_bc(m, "ymax", Bc::Gradient(0.6));
+        a0.set_bc(m, "xmax", Bc::Gradient(-0.3));
+        a0.set_bc(m, "zmin", Bc::ZeroGradient);
+        a0.update_boundary(m, None);
+        // inflow through xmin (fixed), ymax (gradient), zmin (zero gradient); outflow through xmax (gradient)
+        let f = ops::flux_of(m, |_| [0.9, -0.4, 0.3]);
+        for p in precisions(&ctx) {
+            compare(&format!("{name} conditions"), &ctx, p, m, &a0, settings(InterfaceScheme::Cicsam, true), 0.05, 20, &|_| f.clone(), &pattern, false);
+            compare(&format!("{name} conditions HRIC"), &ctx, p, m, &a0, settings(InterfaceScheme::Hric, true), 0.05, 12, &|_| f.clone(), &|_| 2, false);
+        }
+    }
+}
+
+/// The transport on the flux array of the flow solver on the device (`GpuSimple::flux`): a blob carried round a
+/// lid-driven cavity while the flow iterates, the flux array changing under it between steps, against the CPU
+/// with a copy of the flux made at each step.
+#[test]
+fn transports_on_the_flow_solvers_flux() {
+    let Some(ctx) = device() else { return };
+    let n = 16;
+    let mesh = BlockMesh::new_2d(n, n, [0.0, 0.0], [1.0, 1.0], 0.1)
+        .side(0, "walls", PatchKind::Wall)
+        .side(1, "walls", PatchKind::Wall)
+        .side(2, "walls", PatchKind::Wall)
+        .side(3, "lid", PatchKind::Wall)
+        .build()
+        .unwrap();
+    let bcs = [("walls", FlowBc::Wall([0.0; 3])), ("lid", FlowBc::Wall([1.0, 0.0, 0.0]))];
+    let s = Simple::new(FvMesh::new(mesh), &bcs, Settings { nu: 0.01, alpha_u: 0.7, ..Default::default() }).unwrap();
+    let a0 = start_2d(&s.m, |x| (x[0] - 0.5).powi(2) + (x[1] - 0.7).powi(2) < 0.04);
+    for p in precisions(&ctx) {
+        let mut g = GpuSimple::new(&ctx, &s, p).unwrap();
+        for _ in 0..10 {
+            g.iterate();
+        }
+        let mut ga = GpuAlpha::new(&g.dev, g.dev.field_from(&a0).unwrap(), &g.flux, AlphaSettings::default()).unwrap();
+        let mut cpu = a0.clone();
+        let mut worst = 0.0f64;
+        for k in 0..12 {
+            g.iterate();
+            // the flux of this moment, as the CPU sees it
+            let f = g.face_flux().unwrap();
+            let (_, want) = alpha::advance_substeps(&s.m, &mut cpu, &f, 0.1, &AlphaSettings::default(), if k % 2 == 0 { 2 } else { 0 });
+            let got = ga.advance_substeps(&g.dev, 0.1, if k % 2 == 0 { 2 } else { 0 }).unwrap();
+            assert_eq!(got.sub_cycles, want.sub_cycles, "{p:?} step {k}");
+            worst = worst.max(rel_diff(&ga.alpha.cells.download().unwrap(), &cpu.cells));
+        }
+        println!("cavity flux {p:?}: alpha differs from the CPU's by {worst:.2e} after 12 steps on the solver's own flux array");
+        assert!(worst < tol(p), "{p:?}: {worst:e}");
+        // it moved
+        assert!(rel_diff(&ga.alpha.cells.download().unwrap(), &a0.cells) > 1e-2);
+    }
 }
 
 /// The baseline of the 32-bit tolerance: how much the CPU's own answer moves when the start is changed by
