@@ -7,7 +7,8 @@
 //! and a scalar transport step that runs entirely there (see "The operators" below). Work package 4
 //! runs the SIMPLEC flow iteration there ([`GpuSimple`], see "The flow solver" below) and gives
 //! matrices made on the device the AMG preconditioner. Work package 5b puts k-ω SST there
-//! ([`GpuTurbulence`], see "Turbulence" below). Nothing here is
+//! ([`GpuTurbulence`], see "Turbulence" below), and work package 6a time stepping (see "Transient runs"
+//! below). Nothing here is
 //! used unless asked for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`]
 //! never picks the GPU.
 //!
@@ -87,20 +88,38 @@
 //!
 //! # The flow solver (work package 4)
 //!
-//! [`GpuSimple`] is [`crate::simple::Simple::iterate`] on the device for steady, incompressible flow,
-//! laminar or with k-ω SST (see "Turbulence" below): the momentum matrices and BiCGStab solves, HbyA, the Rhie-Chow face flux, the
+//! [`GpuSimple`] is [`crate::simple::Simple::iterate`] on the device for incompressible flow, steady or
+//! transient (see "Transient runs" below), laminar or with k-ω SST (see "Turbulence" below): the momentum matrices and BiCGStab solves, HbyA, the Rhie-Chow face flux, the
 //! pressure equation (AMG-CG on the device-made matrix, with the non-orthogonal correctors), the flux
 //! and velocity correction and the residuals, with the velocity, pressure and fluxes staying on the
 //! device. The case is built on the host as always and handed over: [`GpuSimple::new`] returns an
 //! error naming what the device does not have ([`Simple::gpu_blockers`](crate::simple::Simple::gpu_blockers):
 //! moving walls that follow the mesh, total-pressure inlets, flow-split outlets and outlets with
-//! backflow prevention or a target flow, transient runs, turbulence models other than k-ω SST, scalars, buoyancy,
+//! backflow prevention or a target flow, turbulence models other than k-ω SST, scalars, buoyancy,
 //! momentum sources, overset constraints, non-Newtonian viscosity, variable density, the mixture
 //! model, radiation, phase change, moving meshes, frozen equations, timed boundary values,
 //! periodic faces), and the caller runs the case on the CPU. The velocity is three scalar
 //! [`GpuField`]s, one per component with its own conditions (see the `simple` module). The tests
 //! (`gpu_simple`) compare iteration histories and fields with the CPU's, to 1e-8 (32-bit: 1e-3), and
 //! the steady states; the example `gpu_simple_bench` times both.
+//!
+//! # Transient runs (work package 6a)
+//!
+//! A [`GpuSimple`] made from a case with [`Simple::start_transient`](crate::simple::Simple::start_transient)
+//! is `Simple::step` on the device: Euler and BDF2 time stepping with outer iterations to a residual tolerance,
+//! the old and old-old levels of the velocity, the fluxes and (with SST) k and ω as device buffers, the time
+//! term in the momentum and turbulence matrices, the transient Rhie-Chow term of the flux of HbyA, the
+//! Courant number of the step's report from a device reduction, `set_dt`, and the state going to and from the
+//! host's case (`to_host`, `load`) at any step. An outer iteration costs the host what the steady one does (5
+//! submissions and 5 waits on a cavity, laminar), a step one submission more. The two k-ω equations are
+//! solved side by side in one submission, with the assembly of both matrices before them and the floors and ν_t
+//! after them ([`GpuTurbulence::step`]), which brought a turbulent iteration from 9.3 to 7.0 submissions and
+//! from 7.3 to 6.7 waits. Not on the device: boundary values that follow time and moving meshes
+//! ([`Simple::gpu_blockers`](crate::simple::Simple::gpu_blockers) names them). The tests (`gpu_transient`)
+//! compare steps, reports and fields with the CPU's to 1e-8 in 64-bit numbers (reached: 1e-11 on cavities, channels, the DFG
+//! cylinder and the flat plate with SST; 1e-3 in 32-bit) for both schemes, with a changed time step and
+//! from a restart in either direction, and an impulsively started Couette flow against its series
+//! solution.
 //!
 //! # Turbulence (work package 5b)
 //!

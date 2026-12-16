@@ -1,6 +1,7 @@
 //! The SIMPLEC iteration on the device: [`GpuSimple`].
 //!
-//! The steady, incompressible flow solver of [`crate::simple::Simple`], laminar or with the k-ω SST
+//! The incompressible flow solver of [`crate::simple::Simple`], steady or transient (time stepping with outer
+//! iterations), laminar or with the k-ω SST
 //! model, with its fields on the GPU. One [`GpuSimple::iterate`] is `Simple::iterate`, step for step, with the host seeing
 //! nothing but the convergence scalars of the linear solvers and the residuals:
 //!
@@ -29,6 +30,42 @@
 //! numbers and linear solves taken to the same tolerance, iteration histories agree to about 1e-8
 //! (the tests compare them), with 32-bit numbers to about 1e-3.
 //!
+//! # Transient runs
+//!
+//! A solver made from a case with [`Simple::start_transient`] steps in time as the CPU does
+//! ([`GpuSimple::begin_step`], [`GpuSimple::try_iterate`] for each outer iteration,
+//! [`GpuSimple::end_step`], or [`GpuSimple::step`] with its [`StepReport`]; [`GpuSimple::set_dt`]; the names
+//! and the semantics are `Simple`'s), Euler or BDF2:
+//!
+//! * the old and old-old levels of the velocity components (and k and ω with SST) are device buffers
+//!   next to the fields ([`GpuField`]'s `old` and `old_old`), and so are the face fluxes of the previous two
+//!   time levels. `begin_step` shifts them with copies in one submission (no wait: the copies run before the
+//!   step's first outer iteration), as `Simple::begin_step` shifts its `Option`s: after the first
+//!   step of a BDF2 run there is no old-old level and the term is Euler's. ν_t has no time levels (on the CPU
+//!   neither: it is a function of k, ω and the strain rate);
+//! * the time term `c0 V/Δt φ − (c1 φ_old − c2 φ_oldold) V/Δt` is a step ([`FvDevice::ddt`]) of the momentum
+//!   assembly after the diffusion and before the relaxation, and of the k and ω assembly after the
+//!   linearisation of the explicit parts, as in `Simple::iterate` and `solve_transport`; `set_dt` and
+//!   `begin_step` write the constants of the ops (the step, the coefficients, whether the old-old level
+//!   exists) with buffer writes, no pipeline or plan is made again;
+//! * the transient Rhie-Chow correction of the flux of HbyA: the old time levels' share of HbyA,
+//!   `(r_a/Δt)_f · c (F_old − F(u_old))` on the inner faces, with `F(u_old)` the flux of the old velocity with
+//!   the same gradient-corrected face values and shifted boundary values as the flux of HbyA, is a few
+//!   steps (`rc_common` and `rc_level` in the code) after the flux of HbyA (a level is in the plan when the run has
+//!   it and its coefficient is not zero: Euler has one level, BDF2 two after its first step);
+//! * the largest Courant number of a step's report is a reduction on the device (a cell gather of `½ Σ|F| Δt/V`
+//!   and a two-pass maximum) in the last outer iteration's submission, read back with the
+//!   residual sums: a step costs the host no read-back of its own.
+//!
+//! The host cost of an outer iteration is the steady iteration's (the counts of [`gpu::stats`](super::stats)
+//! are in the tests, `gpu_transient`), plus one submission per step for the shift of the levels.
+//! `to_host` and `load` carry the whole transient state (old levels, old fluxes, time, step, scheme) to and
+//! from a host [`Simple`], so a run can go from the device to the CPU and back, and from the CPU to the device
+//! at any step; [`GpuSimple::into_device`] keeps the mesh, kernels and workspace for a solver made later from
+//! the host's case (a steady start on the device, [`Simple::start_transient`] on the host, then transient).
+//! Not on the device: boundary values that follow time ([`Simple::follow_time`]) and moving meshes, which
+//! [`Simple::gpu_blockers`] names.
+//!
 //! # What is on the device
 //!
 //! The case is built on the host as always ([`Simple::new`]: the boundary conditions of each patch
@@ -39,11 +76,11 @@
 //! patches (2D), and zero-gradient boundaries ([`FlowBc::Overset`] without a constraint). The
 //! unsupported rest ([`Simple::gpu_blockers`]) makes `new` return an `Err` that names it, and the
 //! caller runs the case on the CPU: moving walls ([`FlowBc::MovingWall`]), total-pressure inlets,
-//! flow-split outlets, backflow prevention and target flows at outlets, transient runs, turbulence
+//! flow-split outlets, backflow prevention and target flows at outlets, turbulence
 //! other than k-ω SST (with the wall treatments [`WallTreatment`]: low-y+, all-y+ and wall functions; not its
 //! transition variants, DES and SAS, the curvature correction, QCR and rough walls), scalars, buoyancy, momentum sources, overset constraints, non-Newtonian or temperature-dependent
 //! viscosity, variable density, the mixture model, radiation, phase change, moving meshes, frozen
-//! equations, boundary values that follow time, and meshes with coupled faces (periodic).
+//! equations, boundary values that follow time (transient runs are on the device), and meshes with coupled faces (periodic).
 //!
 //! # Vector fields
 //!

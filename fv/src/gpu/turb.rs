@@ -39,6 +39,14 @@
 //! layer mesh (the matrices of ω hold 10² to 10⁶, which leaves 32-bit numbers three or four digits in the
 //! cells next to the wall cells, and the first iteration's solve two).
 //!
+//! # Transient runs
+//!
+//! For a case with [`Simple::transient`] the k and ω equations have the time term of `solve_transport`
+//! (`ddt_moving` without a moving mesh), a step ([`FvDevice::ddt`]) after the linearisation of the explicit parts
+//! and before the sources and the relaxation; [`GpuTurbulence::store_old`], [`GpuTurbulence::drop_old`] and
+//! [`GpuTurbulence::set_time`] are `Turbulence::store_old` and `drop_old` and the constants of the time
+//! terms. The two equations are solved side by side in one submission ([`GpuTurbulence::step`]).
+//!
 //! # Not on the device
 //!
 //! The other models, SST's transition (γ, γ-Re_θ), DES and SAS variants, the curvature correction, QCR
@@ -48,7 +56,7 @@
 use super::context::Precision;
 use super::field::{DeviceMatrix, GpuArray, GpuField};
 use super::fvk::Role::*;
-use super::fvops::{Ddt, FvDevice, Op, Plan, Step};
+use super::fvops::{Ddt, FvDevice, Op, Plan, SolveAround, SolveJob, Step};
 use super::krylov::DeviceMethod;
 use crate::ops::{Convection, TimeScheme};
 use crate::simple::Simple;
@@ -449,10 +457,15 @@ impl GpuTurbulence {
     /// The same update the CPU's does after the flow of an iteration: gradients, wall state, the
     /// matrices of k and ω, their solves, ν_t. Returns the initial residuals of the k and ω solves.
     pub fn step(&mut self, dev: &mut FvDevice) -> Result<[f64; 2], String> {
-        dev.run(&self.plan_a);
-        let rk = dev.solve(&self.k_matrix, &self.k.cells, DeviceMethod::BiCgStab, &self.controls)?;
-        let rw = dev.solve(&self.omega_matrix, &self.omega.cells, DeviceMethod::BiCgStab, &self.controls)?;
-        dev.run(&self.plan_b);
+        // The two equations do not depend on each other (ω's matrix is made from the old k, as on the host), so
+        // their solves run side by side in one submission with the assembly of both matrices before them and the
+        // floors and ν_t after them (both repeatable: see [`SolveAround`]): one submission and one wait
+        // when the first block of iterations is enough.
+        let job = |a, x| SolveJob { a, x, method: DeviceMethod::BiCgStab, c: self.controls };
+        let jobs = [job(&self.k_matrix, &self.k.cells), job(&self.omega_matrix, &self.omega.cells)];
+        let around = SolveAround { before: Some(&self.plan_a), after: Some(&self.plan_b), read: &[] };
+        let (mut infos, _) = dev.solve_with(&jobs, &around)?;
+        let (rw, rk) = (infos.pop().unwrap(), infos.pop().unwrap());
         self.residuals = [rk.initial_residual, rw.initial_residual];
         self.solves = [Some(rk), Some(rw)];
         Ok(self.residuals)

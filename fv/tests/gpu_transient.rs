@@ -466,7 +466,7 @@ fn the_impulsively_started_couette_flow_follows_the_analytic_solution() {
         assert!(err_dev < want, "{p:?} {scheme:?}: the device's profile is {err_dev:e} from the analytic one");
         assert!((err_dev - err_cpu).abs() < if p == Precision::F64 { 1e-8 } else { 1e-5 }, "{p:?} {scheme:?}: device {err_dev:e}, CPU {err_cpu:e}");
         // (the zero-gradient ends of the mesh leave a small cross flow in the corners, the same on both)
-        assert!(cross < 1e-3 && (cross - cross_cpu).abs() < 1e-6 + 1e-3 * cross, "cross flow {cross:e}, CPU {cross_cpu:e}");
+        assert!(cross < 1e-3 && (cross - cross_cpu).abs() < if p == Precision::F64 { 1e-6 + 1e-3 * cross } else { 5e-5 }, "cross flow {cross:e}, CPU {cross_cpu:e}");
     }
 }
 

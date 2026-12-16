@@ -26,8 +26,17 @@
 //! table gives the time of every kernel of the iteration's plans (each run `--reps` times in one
 //! submission so that the cost of a submission is spread out; the solves are the rest). On a software
 //! device (lavapipe) the times mean nothing: the point there is that the answers agree.
+//!
+//! `--transient` times time steps instead of steady iterations: `--steps N` steps (5; one more is run first
+//! to make the pipelines and the AMG hierarchy), each with `--outer M` outer iterations (4; the tolerance is
+//! zero, so every step runs all of them, on both solvers), of `--dt` (0.05) with `--scheme euler|bdf2`
+//! (bdf2), from the case's start state (the cavity from rest; the SST cases from the free stream). One row per
+//! engine: milliseconds per step and per outer iteration, the first step's, and for the device the host's cost
+//! of a step (submissions, waits for read-backs, compute passes, dispatches, buffer writes: per step and per
+//! outer iteration) and the difference of the fields from the CPU's after the steps.
 
 use fluidcraft_fv::gpu::{self, GpuSimple, Precision};
+use fluidcraft_fv::ops::TimeScheme;
 use fluidcraft_fv::simple::{FlowBc, Settings, Simple};
 use fluidcraft_fv::solve::{Controls, SymSolver};
 use fluidcraft_fv::turbulence::{self, Inflow, Model, WallTreatment};
@@ -142,6 +151,7 @@ fn main() {
     let (mut cpu_on, mut f32_on, mut f64_on, mut kernels_on, mut tight) = (true, true, true, true, false);
     let mut case = Case::Cavity;
     let mut unfused = false;
+    let (mut transient, mut steps, mut outer, mut dt, mut scheme) = (false, 5usize, 4usize, 0.05f64, TimeScheme::Bdf2);
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < v.len() {
@@ -162,6 +172,27 @@ fn main() {
                     "sst-channel" => Case::SstChannel,
                     "sst-plate" => Case::SstPlate,
                     s => panic!("--case cavity|channel|sst-channel|sst-plate, not {s}"),
+                };
+                i += 1
+            }
+            "--transient" => transient = true,
+            "--steps" => {
+                steps = val(i).parse().expect("--steps N");
+                i += 1
+            }
+            "--outer" => {
+                outer = val(i).parse().expect("--outer M");
+                i += 1
+            }
+            "--dt" => {
+                dt = val(i).parse().expect("--dt SECONDS");
+                i += 1
+            }
+            "--scheme" => {
+                scheme = match val(i).as_str() {
+                    "euler" => TimeScheme::Euler,
+                    "bdf2" => TimeScheme::Bdf2,
+                    s => panic!("--scheme euler|bdf2, not {s}"),
                 };
                 i += 1
             }
@@ -202,6 +233,11 @@ fn main() {
         if tight { "tight" } else { "with the production controls" }
     );
     let precisions: Vec<Precision> = [(Precision::F64, f64_on && ctx.f64), (Precision::F32, f32_on)].into_iter().filter(|(_, on)| *on).map(|(p, _)| p).collect();
+    if transient {
+        let run = Transient { case, sizes: &sizes, steps, outer, dt, scheme, tight, cpu_on, unfused };
+        run.go(&ctx, &precisions);
+        return;
+    }
     println!("{:>9} {:>4}  {:<10} {:>10} {:>10} {:>9} {:>14} {:>10} {:>10}   {}", "cells", "n", "engine", "ms/iter", "1st ms", "setup s", "linear iters", "continuity", "diff", "split per iteration (ms)");
     for &n in &sizes {
         let controls = |p: Option<Precision>| match (tight, p) {
@@ -359,6 +395,134 @@ fn main() {
                     println!("          {name:<16} {k:>2} x {:>9.3} ms total {:>9.3} ms  ({:.0} %)", t * 1e3 / k as f64, t * 1e3, 100.0 * t / total);
                 }
                 println!("          {:<16}      {:>9} total {:>9.3} ms", "all but the solves", "", total * 1e3);
+            }
+        }
+    }
+}
+
+/// The `--transient` mode: time steps on the CPU and on the device.
+struct Transient<'a> {
+    case: Case,
+    sizes: &'a [usize],
+    steps: usize,
+    outer: usize,
+    dt: f64,
+    scheme: TimeScheme,
+    tight: bool,
+    cpu_on: bool,
+    unfused: bool,
+}
+
+impl Transient<'_> {
+    fn go(&self, ctx: &std::sync::Arc<gpu::GpuContext>, precisions: &[Precision]) {
+        println!(
+            "transient: {} steps of {} after the first, {} outer iterations each (no early exit), {:?} time stepping, linear solves {}",
+            self.steps,
+            self.dt,
+            self.outer,
+            self.scheme,
+            if self.tight { "tight" } else { "with the production controls" }
+        );
+        println!("{:>9} {:>4}  {:<10} {:>10} {:>12} {:>9} {:>9}  {}", "cells", "n", "engine", "ms/step", "ms/outer", "1st ms", "diff", "host per step (per outer iteration): submits, read-backs, passes, dispatches, writes");
+        for &n in self.sizes {
+            let nc = self.case.cells(n);
+            let controls = |p: Option<Precision>| match (self.tight, p) {
+                (false, _) => None,
+                (true, Some(Precision::F32)) => Some(Controls { tolerance: 1e-5, rel_tol: 0.0, max_iter: 3000 }),
+                (true, _) => Some(Controls { tolerance: 1e-10, rel_tol: 0.0, max_iter: 3000 }),
+            };
+            let turb_controls = |p: Option<Precision>| match (self.tight, p) {
+                (false, _) => None,
+                (true, Some(Precision::F32)) => Some(Controls { tolerance: 1e-7, rel_tol: 0.0, max_iter: 400 }),
+                (true, _) => Some(Controls { tolerance: 1e-18, rel_tol: 0.0, max_iter: 4000 }),
+            };
+            let mut reference: Option<(Vec<Vec<f64>>, Vec<f64>, Vec<Vec<f64>>)> = None;
+            if self.cpu_on {
+                let mut s = make(self.case, n);
+                s.start_transient(self.dt, self.scheme);
+                if let Some(c) = controls(None) {
+                    s.linear.momentum = c;
+                    s.linear.pressure = c;
+                }
+                let mut times = Vec::new();
+                for _ in 0..=self.steps {
+                    let t = Instant::now();
+                    let mut run = || fluidcraft_fv::solve::with_sym_solver(SymSolver::Auto, || s.step(self.outer, 0.0));
+                    match turb_controls(None) {
+                        Some(c) => turbulence::with_transport_controls(c, run),
+                        None => run(),
+                    };
+                    times.push(t.elapsed().as_secs_f64());
+                }
+                let mean = times[1..].iter().sum::<f64>() / self.steps.max(1) as f64;
+                println!("{nc:>9} {n:>4}  {:<10} {:>10.2} {:>12.2} {:>9.1} {:>9}  -", "CPU", mean * 1e3, mean * 1e3 / self.outer as f64, times[0] * 1e3, "-");
+                let turb = s.turbulence.as_ref().map(|t| vec![t.k().unwrap().to_vec(), t.omega().unwrap().to_vec(), t.nut().to_vec()]).unwrap_or_default();
+                reference = Some(((0..3).map(|i| s.u[i].cells.clone()).collect(), s.p.cells.clone(), turb));
+            }
+            for &p in precisions {
+                let mut s = make(self.case, n);
+                s.start_transient(self.dt, self.scheme);
+                if let Some(c) = controls(Some(p)) {
+                    s.linear.momentum = c;
+                    s.linear.pressure = c;
+                }
+                let mut g = match GpuSimple::new(ctx, &s, p) {
+                    Ok(g) => g,
+                    Err(e) => {
+                        println!("{nc:>9} {n:>4}  {:<10} not run: {e}", format!("GPU {p:?}"));
+                        continue;
+                    }
+                };
+                if self.unfused {
+                    g.dev.set_fuse(gpu::Fuse { krylov: false, coarse_rows: 0 });
+                }
+                if let (Some(c), Some(t)) = (turb_controls(Some(p)), g.turb.as_mut()) {
+                    t.controls = c;
+                }
+                let mut times = Vec::new();
+                let mut host = gpu::GpuStats::default();
+                let mut last = None;
+                for k in 0..=self.steps {
+                    let before = gpu::stats();
+                    let t = Instant::now();
+                    last = Some(g.step(self.outer, 0.0).expect("step"));
+                    times.push(t.elapsed().as_secs_f64());
+                    if k > 0 {
+                        let d = gpu::stats().since(before);
+                        host = gpu::GpuStats { submits: host.submits + d.submits, readbacks: host.readbacks + d.readbacks, passes: host.passes + d.passes, dispatches: host.dispatches + d.dispatches, writes: host.writes + d.writes };
+                    }
+                }
+                let mean = times[1..].iter().sum::<f64>() / self.steps.max(1) as f64;
+                let diff = reference.as_ref().map(|(u, pr, turb)| {
+                    let uu = g.velocity().unwrap();
+                    let du = (0..3).map(|i| maxdiff(&uu[i], &u[i])).fold(0.0, f64::max);
+                    let mut d = du.max(maxdiff(&g.pressure().unwrap(), pr));
+                    if let (Some(tg), false) = (g.turb.as_ref(), turb.is_empty()) {
+                        d = d.max(maxdiff(&tg.k.cells.download().unwrap(), &turb[0])).max(maxdiff(&tg.omega.cells.download().unwrap(), &turb[1])).max(maxdiff(&tg.eddy_viscosity().unwrap(), &turb[2]));
+                    }
+                    format!("{d:.1e}")
+                });
+                let per_step = |v: u64| v as f64 / self.steps.max(1) as f64;
+                let per_outer = |v: u64| per_step(v) / self.outer as f64;
+                println!(
+                    "{nc:>9} {n:>4}  {:<10} {:>10.2} {:>12.2} {:>9.1} {:>9}  {:.1} ({:.1}), {:.1} ({:.1}), {:.1} ({:.1}), {:.0} ({:.0}), {:.1} ({:.1}); Courant {:.2}",
+                    format!("GPU {p:?}"),
+                    mean * 1e3,
+                    mean * 1e3 / self.outer as f64,
+                    times[0] * 1e3,
+                    diff.unwrap_or_else(|| "-".into()),
+                    per_step(host.submits),
+                    per_outer(host.submits),
+                    per_step(host.readbacks),
+                    per_outer(host.readbacks),
+                    per_step(host.passes),
+                    per_outer(host.passes),
+                    per_step(host.dispatches),
+                    per_outer(host.dispatches),
+                    per_step(host.writes),
+                    per_outer(host.writes),
+                    last.unwrap().courant
+                );
             }
         }
     }
