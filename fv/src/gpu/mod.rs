@@ -162,6 +162,7 @@ mod krylov;
 mod mesh;
 mod simple;
 mod transport;
+mod turb;
 mod work;
 
 pub use amg::RowChunk;
@@ -176,6 +177,7 @@ pub use krylov::DeviceMethod;
 pub use mesh::{mesh_key, Chunk, GpuMesh, MeshKey};
 pub use simple::{GpuSimple, GpuSimpleOptions, IterationInfo, PhaseTimes};
 pub use transport::{Transport, TransportOptions};
+pub use turb::GpuTurbulence;
 pub use work::{dispatch_dims, AmgTimes, Op, Params, Work};
 
 use crate::amg::AmgSettings;

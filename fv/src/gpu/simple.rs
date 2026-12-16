@@ -53,6 +53,7 @@ use super::field::{DeviceMatrix, GpuArray, GpuField};
 use super::fvk::Role::*;
 use super::fvops::{FvDevice, Op, Plan, Step};
 use super::krylov::DeviceMethod;
+use super::turb::GpuTurbulence;
 use super::Precision;
 use crate::amg::AmgSettings;
 use crate::simple::{LinearControls, Residuals, Settings, Simple};
@@ -101,6 +102,8 @@ pub struct PhaseTimes {
     pub pressure_solve: f64,
     /// The corrected flux, pressure, velocity and the residuals.
     pub correction: f64,
+    /// The turbulence model: gradients, wall state, the k and ω equations and their solves, ν_t.
+    pub turbulence: f64,
 }
 
 /// The velocity and pressure of a [`Simple`] case, iterated on the device.
@@ -115,6 +118,8 @@ pub struct GpuSimple {
     pub settings: Settings,
     pub linear: LinearControls,
     pub options: GpuSimpleOptions,
+    /// The k-ω SST model, when the case has one ([`GpuTurbulence`]).
+    pub turb: Option<GpuTurbulence>,
     pub dims: usize,
     /// Limit the convection gradient by Barth-Jespersen even on a good mesh (as
     /// [`Simple::limit_convection`]).
@@ -233,6 +238,7 @@ impl GpuSimple {
         let bs: Vec<GpuArray> = (0..dims).map(|i| dev.cell_scalar(&format!("rhs{i}"))).collect::<Result<_, _>>()?;
         let b: Vec<DeviceMatrix> = (0..dims).map(|i| DeviceMatrix { diag: a[i].diag.clone(), upper: a[i].upper.clone(), lower: a[i].lower.clone(), source: bs[i].clone() }).collect();
         let ap = dev.matrix()?;
+        let mut turb = if s.turbulence.is_some() { Some(GpuTurbulence::new(&dev, s, &u, &flux)?) } else { None };
 
         let step = |plan: &mut Plan, op: Result<Op, String>| -> Result<(), String> {
             plan.push(Step::Dispatch(op?));
@@ -243,6 +249,10 @@ impl GpuSimple {
         let mut relax_ops = Vec::new();
         let mut assemble = [Plan::new(), Plan::new()];
         for (lim, plan) in assemble.iter_mut().enumerate() {
+            // with a turbulence model the viscosity of the faces is ν + ν_t of the latest update
+            if let Some(t) = turb.as_mut() {
+                plan.push(t.viscosity_step(&dev, &nu)?);
+            }
             // the pressure gradient of the iteration (the CPU computes it before the loop)
             dev.grad_least_squares(plan, &p, &gp)?;
             for i in 0..3 {
@@ -358,6 +368,7 @@ impl GpuSimple {
             settings: st,
             linear: s.linear,
             options: GpuSimpleOptions::default(),
+            turb,
             dims,
             limit_convection: s.limit_convection,
             non_orth_correctors: st.non_orth_correctors,
@@ -395,6 +406,9 @@ impl GpuSimple {
     /// Change the kinematic viscosity.
     pub fn set_viscosity(&mut self, nu: f64) -> Result<(), String> {
         self.settings.nu = nu;
+        if let Some(t) = self.turb.as_mut() {
+            t.set_viscosity(nu);
+        }
         self.nu.upload(&vec![nu; self.dev.n_faces()])
     }
 
@@ -405,7 +419,12 @@ impl GpuSimple {
             self.u[i].load(&s.u[i])?;
         }
         self.p.load(&s.p)?;
-        self.flux.upload(&s.flux)
+        self.flux.upload(&s.flux)?;
+        if self.turb.is_some() {
+            let dev = &self.dev;
+            self.turb.as_mut().unwrap().load(dev, s)?;
+        }
+        Ok(())
     }
 
     /// Copy the device's velocity, pressure and fluxes into `s`.
@@ -415,6 +434,9 @@ impl GpuSimple {
         }
         self.p.to_host(&mut s.p)?;
         s.flux = self.flux.download()?;
+        if let Some(t) = &self.turb {
+            t.to_host(s)?;
+        }
         Ok(())
     }
 
@@ -426,6 +448,12 @@ impl GpuSimple {
     /// The cell values of the pressure (read back).
     pub fn pressure(&self) -> Result<Vec<f64>, String> {
         self.p.cells.download()
+    }
+
+    /// The viscosity of the momentum flux on every face as the last iteration's momentum matrices had it:
+    /// ν, or with a turbulence model ν + ν_t (read back).
+    pub fn face_viscosity(&self) -> Result<Vec<f64>, String> {
+        self.nu.download()
     }
 
     /// The face fluxes (read back).
@@ -467,13 +495,17 @@ impl GpuSimple {
     /// The plans of an iteration in the order they run, for timing kernel by kernel
     /// ([`FvDevice::time_steps`]; the matrix terms add to what they find: timing is not a result).
     pub fn plans(&self) -> Vec<(&'static str, Plan)> {
-        vec![
+        let mut v = vec![
             ("momentum matrices", self.assemble[self.limit_convection as usize].clone()),
             ("HbyA and flux", self.coefficients.clone()),
             ("pressure matrix", self.pressure_matrix.clone()),
             ("pressure flux", self.pressure_flux.clone()),
             ("correction and residuals", self.finish.clone()),
-        ]
+        ];
+        if let Some(t) = &self.turb {
+            v.extend(t.plans());
+        }
+        v
     }
 
     /// Iterate until all residuals are below `tol` or `max_iter` iterations have run, as
@@ -576,9 +608,16 @@ impl GpuSimple {
         let sums = self.res.download()?;
         self.phase(&mut t, |x| &mut x.correction, &mut times);
         let total = sums[1] * 0.5 + 1e-300;
+
+        // 5. turbulence, with the new fluxes and velocities
+        let mut res_t = [0.0; 2];
+        if let Some(tb) = self.turb.as_mut() {
+            res_t = tb.step(&mut self.dev)?;
+            self.phase(&mut t, |x| &mut x.turbulence, &mut times);
+        }
         self.info = info;
         self.times = times;
         self.iterations += 1;
-        Ok(Residuals { u: res_u, p: res_p, continuity: sums[0] / total, turbulence: [0.0; 2], scalars: 0.0 })
+        Ok(Residuals { u: res_u, p: res_p, continuity: sums[0] / total, turbulence: res_t, scalars: 0.0 })
     }
 }

@@ -203,7 +203,7 @@ impl FvKernels {
         if !ctx.supports(prec) {
             return Err(format!("{} has no 64-bit floats in shaders (SHADER_F64): use Precision::F32", ctx.adapter_name));
         }
-        let src = format!("{}{}{}", head(prec), include_str!("fv.wgsl"), include_str!("simple.wgsl"));
+        let src = format!("{}{}{}{}{}", head(prec), super::turb::prelude(prec), include_str!("fv.wgsl"), include_str!("simple.wgsl"), include_str!("turb.wgsl"));
         let module = ctx.guarded(|| {
             let m = ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("fv-operators"), source: wgpu::ShaderSource::Wgsl(src.into()) });
             Ok(m)

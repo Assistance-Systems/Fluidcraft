@@ -1,0 +1,539 @@
+//! The k-ω SST turbulence model on the device: [`GpuTurbulence`].
+//!
+//! [`KOmegaSst::update`](crate::turbulence::sst::KOmegaSst) and the wall state it rests on
+//! ([`WallState::update`](crate::turbulence::WallState::update)), step for step, on fields that stay on
+//! the device. One [`GpuTurbulence::step`] is `Turbulence::update` of the CPU after a SIMPLEC
+//! iteration's flux and velocity correction:
+//!
+//! 1. the velocity gradients (least squares, boundary values of the patches that are not fixed from
+//!    them, the gradient again), the strain rate `S² = 2 S_ij S_ij`;
+//! 2. the wall state of every wall face ([`WallTreatment`]): the speed along the wall at the first cell
+//!    centre moved onto the wall normal, the friction velocity (the sublayer's `√(ν u_t/d)` with
+//!    [`WallTreatment::LowYPlus`], Spalding's law solved by Newton's method otherwise), y⁺ and the
+//!    viscosity of the momentum flux through the face ν_w;
+//! 3. the near-wall values: ω held in the cells next to walls (Menter's `6ν/(β₁d²)`, blended with
+//!    the log layer's `u_τ/(√β* κ d)` by the treatment), the faces' ω and k, the weight of the
+//!    log-layer form of k's production;
+//! 4. the gradients of k and ω, the blending function F1, the cross diffusion, the production
+//!    (limited, `min(ν_t S², 10 β* k ω)`, blended with the log layer's in the wall cells);
+//! 5. the equations of k and ω assembled with the device operators (limited-linear convection by the
+//!    latest flux, diffusion with the non-orthogonal correction, the near-wall flux factor of ω's
+//!    diffusivity, the explicit parts that take more out of a cell than they put in linearised in the
+//!    cell value, the sources, implicit under-relaxation, the cells next to walls frozen at their ω) and
+//!    solved by BiCGStab to a tenth of the initial residual (the CPU's controls, which can be changed);
+//! 6. the floors of k and ω and the eddy viscosity `a₁ k / max(a₁ ω, F₂ S)`.
+//!
+//! The momentum equations take `ν + ν_t` on the faces (linear interpolation of the cells' values, the
+//! owner's on boundary faces, ν_w on wall faces) from [`GpuTurbulence::viscosity_step`], the first step
+//! of every iteration's momentum plan. The wall distance is the CPU's ([`crate::turbulence::wall_distance`],
+//! computed once when the model is enabled on the host) uploaded with the case.
+//!
+//! # Arithmetic
+//!
+//! The arithmetic is the CPU's, operation for operation, except for the transcendental functions: a
+//! 64-bit shader has none (Vulkan's `exp`, `log` and `tanh` are 32-bit), so [`prelude`] writes `exp` by range
+//! reduction and a Taylor series, `log` by Halley's iteration from the 32-bit logarithm, and `tanh` from
+//! `exp`, all accurate to a few units of the last place. The tests compare the iteration histories and the
+//! fields with the CPU's to 1e-8 in 64-bit numbers (1e-3 in 32-bit) when both solve their linear systems
+//! to a tight tolerance.
+//!
+//! # Not on the device
+//!
+//! The other models, SST's transition (γ, γ-Re_θ), DES and SAS variants, the curvature correction, QCR
+//! and rough walls: [`Turbulence::gpu_blockers`](crate::turbulence::Turbulence::gpu_blockers) names them
+//! and [`GpuSimple::new`](super::GpuSimple::new) returns an error.
+
+use super::context::Precision;
+use super::field::{DeviceMatrix, GpuArray, GpuField};
+use super::fvk::Role::*;
+use super::fvops::{FvDevice, Op, Plan, Step};
+use super::krylov::DeviceMethod;
+use crate::ops::Convection;
+use crate::simple::Simple;
+use crate::solve::{Controls, SolveInfo};
+use crate::turbulence::wall::B;
+use crate::turbulence::{Turbulence, WallTreatment, KAPPA};
+
+/// The mathematical functions the kernels need, per precision: `rexp`, `rlog`, `rtanh` and the stopping
+/// tolerance of the Newton iteration of the wall law, `SPALD_TOL`. 32-bit shaders use the builtins. A
+/// 64-bit shader has no `exp`, `log` or `tanh` (the SPIR-V extended instructions are 32-bit only), so
+/// they are made of the arithmetic it has: `exp` from `e^x = 2^k e^r`, `r` in ±ln 2 / 2 by a Taylor
+/// series of 14 terms and `2^k` by repeated squaring; `log` by three Halley steps
+/// `y ← y + 2 (x − e^y) / (x + e^y)` from the 32-bit logarithm; `tanh` as `1 − 2 / (e^{2x} + 1)`.
+pub(crate) fn prelude(prec: Precision) -> String {
+    match prec {
+        Precision::F32 => "const SPALD_TOL: real = 5e-6;\n\
+             fn rexp(x: real) -> real { return exp(clamp(x, real(-80), real(80))); }\n\
+             fn rlog(x: real) -> real { return log(x); }\n\
+             fn rtanh(x: real) -> real { return tanh(clamp(x, real(-20), real(20))); }\n"
+            .to_string(),
+        Precision::F64 => "const SPALD_TOL: real = 1e-12;
+fn rexp(x0: real) -> real {
+    let x = clamp(x0, real(-700), real(700));
+    let kf = floor(x * real(1.4426950408889634) + real(0.5));
+    let r = (x - kf * real(0.693147180369123816490)) - kf * real(1.90821492927058770002e-10);
+    var term = real(1);
+    var sum = real(1);
+    for (var i = 1; i <= 14; i = i + 1) {
+        term = term * r / real(i);
+        sum = sum + term;
+    }
+    var k = i32(abs(kf));
+    var b = real(2);
+    if (kf < real(0)) { b = real(0.5); }
+    var s = real(1);
+    for (var j = 0; j < 11; j = j + 1) {
+        if ((k & 1) != 0) { s = s * b; }
+        k = k >> 1u;
+        if (k == 0) { break; }
+        b = b * b;
+    }
+    return sum * s;
+}
+fn rlog(x: real) -> real {
+    var y = real(log(f32(clamp(x, real(1e-30), real(1e30)))));
+    for (var i = 0; i < 3; i = i + 1) {
+        let e = rexp(y);
+        y = y + real(2) * (x - e) / (x + e);
+    }
+    return y;
+}
+fn rtanh(x: real) -> real {
+    let z = abs(x);
+    var t = real(1);
+    if (z < real(20)) {
+        let e = rexp(real(2) * z);
+        t = real(1) - real(2) / (e + real(1));
+    }
+    return select(t, -t, x < real(0));
+}
+"
+        .to_string(),
+    }
+}
+
+/// k-ω SST on the device: the fields, the wall state and the plans of one update.
+pub struct GpuTurbulence {
+    /// Turbulent kinetic energy and specific dissipation rate, with their boundary values and conditions.
+    pub k: GpuField,
+    pub omega: GpuField,
+    /// Eddy viscosity (cells).
+    pub nut: GpuArray,
+    /// The blending function F1 of the last update (cells).
+    pub f1: GpuArray,
+    /// Wall distance of every cell.
+    pub y: GpuArray,
+    /// S² of the last update (cells).
+    pub s2: GpuArray,
+    /// The wall state of the last update, one number per boundary face (zero, or ν for `wall_nu`,
+    /// on the faces that are not walls): friction velocity, y⁺, the viscosity of the momentum flux, the
+    /// speed along the wall of the first cell.
+    pub wall_u_tau: GpuArray,
+    pub wall_y_plus: GpuArray,
+    pub wall_nu: GpuArray,
+    pub wall_u_t: GpuArray,
+    /// 1 on the faces of wall patches, 0 on the others (one number per boundary face).
+    pub wall_mask: GpuArray,
+    /// The controls of the linear solves of k and ω (the CPU's: a tenth of the initial residual, at most
+    /// 200 iterations).
+    pub controls: Controls,
+    /// The initial residuals of the last k and ω solves.
+    pub residuals: [f64; 2],
+    /// What the last k and ω solves did (iterations, final residual).
+    pub solves: [Option<SolveInfo>; 2],
+    /// The velocity gradients, one cell vector per component (as of the last update), and the
+    /// gradients of k and ω.
+    pub grad_u: [GpuArray; 3],
+    pub grad_k: GpuArray,
+    pub grad_omega: GpuArray,
+    pub k_matrix: DeviceMatrix,
+    pub omega_matrix: DeviceMatrix,
+    pub treatment: WallTreatment,
+    alpha: f64,
+    nu: f64,
+    relax: Vec<Op>,
+    nu_ops: Vec<Op>,
+    plan_a: Plan,
+    plan_b: Plan,
+    wall_faces: Vec<usize>,
+}
+
+fn treatment_code(t: WallTreatment) -> u32 {
+    match t {
+        WallTreatment::LowYPlus => 0,
+        WallTreatment::AllYPlus => 1,
+        WallTreatment::WallFunctions => 2,
+    }
+}
+
+impl GpuTurbulence {
+    /// The turbulence of `s` on the device: k, ω, ν_t, the wall distance and the wall state are those of
+    /// the host's case, the equations use the velocity components `u` and the face flux `flux` of the
+    /// flow solver (buffers the plans are bound to). `Err` for what the device does not have
+    /// ([`Turbulence::gpu_blockers`]).
+    pub fn new(dev: &FvDevice, s: &Simple, u: &[GpuField; 3], flux: &GpuArray) -> Result<GpuTurbulence, String> {
+        let t = s.turbulence.as_ref().ok_or("the case has no turbulence model")?;
+        let blockers = t.gpu_blockers();
+        if !blockers.is_empty() {
+            return Err(format!("the GPU solver does not have: {}", blockers.join("; ")));
+        }
+        let sst = t.sst().ok_or("the turbulence model is not k-ω SST")?;
+        let (n, nb) = (dev.n_cells(), dev.n_boundary());
+        let nu = s.settings.nu;
+        let ctx = dev.ctx.clone();
+        let prec = dev.prec;
+        let ni = dev.n_internal();
+
+        let k = dev.field_from(&sst.k)?;
+        let omega = dev.field_from(&sst.omega)?;
+        let nut = dev.cell_scalar("nut")?;
+        let f1 = dev.cell_scalar("f1")?;
+        let y = dev.cell_scalar("wall-distance")?;
+        let s2 = dev.cell_scalar("strain-squared")?;
+        let boundary = |label: &str| GpuArray::new(&ctx, prec, label, nb, 1);
+        let wall_mask = boundary("wall-mask")?;
+        let wall_u_tau = boundary("wall-u-tau")?;
+        let wall_y_plus = boundary("wall-y-plus")?;
+        let wall_nu = boundary("wall-nu")?;
+        let wall_u_t = boundary("wall-u-t")?;
+        let wall_faces: Vec<usize> = t.wall.faces.iter().map(|w| w.face - ni).collect();
+        let grad_u = [dev.cell_vector("grad-ux")?, dev.cell_vector("grad-uy")?, dev.cell_vector("grad-uz")?];
+        let grad_k = dev.cell_vector("grad-k")?;
+        let grad_omega = dev.cell_vector("grad-omega")?;
+        let k_matrix = dev.matrix()?;
+        let omega_matrix = dev.matrix()?;
+        let plain = dev.matrix()?;
+        let gam_k = dev.cell_scalar("gamma-k")?;
+        let gam_w = dev.cell_scalar("gamma-omega")?;
+        let gam_kf = dev.face_scalar("gamma-k-face")?;
+        let gam_wf = dev.face_scalar("gamma-omega-face")?;
+        let cross = dev.cell_scalar("cross-diffusion")?;
+        let prod = dev.cell_scalar("production")?;
+        let held = dev.cell_scalar("held-cells")?;
+        let nw_weight = dev.cell_scalar("wall-weight")?;
+        let nw_prod = dev.cell_scalar("wall-production")?;
+        let nw_omega_face = boundary("near-wall-omega")?;
+        let nw_weight_face = boundary("near-wall-weight")?;
+        let nw_prod_face = boundary("near-wall-production")?;
+        let wdu = GpuArray::new(&ctx, prec, "wall-velocity-difference", nb, 3)?;
+
+        let mut tb = GpuTurbulence {
+            k,
+            omega,
+            nut,
+            f1,
+            y,
+            s2,
+            wall_u_tau,
+            wall_y_plus,
+            wall_nu,
+            wall_u_t,
+            wall_mask,
+            controls: crate::turbulence::TRANSPORT_CONTROLS,
+            residuals: [0.0; 2],
+            solves: [None; 2],
+            grad_u,
+            grad_k,
+            grad_omega,
+            k_matrix,
+            omega_matrix,
+            treatment: t.wall.treatment,
+            alpha: sst.alpha,
+            nu,
+            relax: Vec::new(),
+            nu_ops: Vec::new(),
+            plan_a: Plan::new(),
+            plan_b: Plan::new(),
+            wall_faces,
+        };
+        tb.upload_host_state(t, sst.nut.as_slice(), ni)?;
+        tb.y.upload(&t.y)?;
+
+        let ekb = (-KAPPA * B).exp();
+        let code = treatment_code(t.wall.treatment);
+        let scheme: Convection = t.convection;
+        let mut nu_ops: Vec<Op> = Vec::new();
+        let mut a = Plan::new();
+        let mut b = Plan::new();
+        let step = |plan: &mut Plan, op: Result<Op, String>| -> Result<(), String> {
+            plan.push(Step::Dispatch(op?));
+            Ok(())
+        };
+        {
+            let plan = &mut a;
+            // 1. the velocity gradients with the boundary values from them, and S²
+            for i in 0..3 {
+                dev.grad_least_squares(plan, &u[i], &tb.grad_u[i])?;
+                dev.update_boundary(plan, &u[i], Some(&tb.grad_u[i]))?;
+                dev.grad_least_squares(plan, &u[i], &tb.grad_u[i])?;
+            }
+            step(plan, dev.op("k_t_strain", &[], &[(Ia, &tb.grad_u[0].buf), (Ib, &tb.grad_u[1].buf), (Ic, &tb.grad_u[2].buf), (Oa, &tb.s2.buf)], &[], &[], n))?;
+            // 2. the wall state
+            for i in 0..3 {
+                step(
+                    plan,
+                    dev.op("k_t_wall_du", &[Own, Sf, Dlt], &[(Ia, &tb.wall_mask.buf), (Ib, &u[i].cells.buf), (Ic, &u[i].boundary.buf), (Ie, &tb.grad_u[i].buf), (Oa, &wdu.buf)], &[], &[i as u32], nb),
+                )?;
+            }
+            let op = dev.op(
+                "k_t_wall_state",
+                &[Sf, Dlt],
+                &[(Ia, &tb.wall_mask.buf), (Ib, &wdu.buf), (Oa, &tb.wall_u_tau.buf), (Ob, &tb.wall_y_plus.buf), (Oc, &tb.wall_nu.buf), (Od, &tb.wall_u_t.buf)],
+                &[nu, ekb],
+                &[code],
+                nb,
+            )?;
+            nu_ops.push(op.clone());
+            plan.push(Step::Dispatch(op));
+            // 3. the near-wall values: faces, then the cells that are held at them
+            let op = dev.op(
+                "k_t_nw_face",
+                &[Own, Sf, Dlt],
+                &[
+                    (Ia, &tb.wall_mask.buf),
+                    (Ib, &tb.wall_u_tau.buf),
+                    (Ic, &tb.wall_y_plus.buf),
+                    (Id, &tb.k.cells.buf),
+                    (Oa, &tb.omega.boundary.buf),
+                    (Ob, &tb.k.boundary.buf),
+                    (Oc, &nw_omega_face.buf),
+                    (Od, &nw_weight_face.buf),
+                    (Oe, &nw_prod_face.buf),
+                ],
+                &[nu],
+                &[code],
+                nb,
+            )?;
+            nu_ops.push(op.clone());
+            plan.push(Step::Dispatch(op));
+            step(
+                plan,
+                dev.op(
+                    "k_t_nw_cell",
+                    &[Cst, Cfc],
+                    &[(Ia, &tb.wall_mask.buf), (Ib, &nw_omega_face.buf), (Ic, &nw_weight_face.buf), (Id, &nw_prod_face.buf), (Oa, &held.buf), (Ob, &tb.omega.cells.buf), (Oc, &nw_weight.buf), (Od, &nw_prod.buf)],
+                    &[],
+                    &[],
+                    n,
+                ),
+            )?;
+            // 4. the gradients of k and ω (boundary values from the first), F1, the production
+            dev.grad_least_squares(plan, &tb.k, &tb.grad_k)?;
+            dev.update_boundary(plan, &tb.k, Some(&tb.grad_k))?;
+            dev.grad_least_squares(plan, &tb.omega, &tb.grad_omega)?;
+            dev.update_boundary(plan, &tb.omega, Some(&tb.grad_omega))?;
+            dev.grad_least_squares(plan, &tb.k, &tb.grad_k)?;
+            dev.grad_least_squares(plan, &tb.omega, &tb.grad_omega)?;
+            let op = dev.op(
+                "k_t_f1",
+                &[],
+                &[(Ia, &tb.k.cells.buf), (Ib, &tb.omega.cells.buf), (Ic, &tb.y.buf), (Ie, &tb.grad_k.buf), (Ig, &tb.grad_omega.buf), (Oa, &tb.f1.buf), (Ob, &cross.buf)],
+                &[nu],
+                &[],
+                n,
+            )?;
+            nu_ops.push(op.clone());
+            plan.push(Step::Dispatch(op));
+            step(
+                plan,
+                dev.op(
+                    "k_t_prod",
+                    &[],
+                    &[(Ia, &tb.nut.buf), (Ib, &tb.s2.buf), (Ic, &tb.k.cells.buf), (Id, &tb.omega.cells.buf), (Ie, &nw_weight.buf), (Ig, &nw_prod.buf), (Oa, &prod.buf)],
+                    &[],
+                    &[],
+                    n,
+                ),
+            )?;
+            // 5. the diffusivities on the faces, and the two matrices
+            let op = dev.op("k_t_gam", &[], &[(Ia, &tb.f1.buf), (Ib, &tb.nut.buf), (Oa, &gam_k.buf), (Ob, &gam_w.buf)], &[nu], &[], n)?;
+            nu_ops.push(op.clone());
+            plan.push(Step::Dispatch(op));
+            dev.interpolate(plan, &gam_k, &gam_kf)?;
+            dev.interpolate(plan, &gam_w, &gam_wf)?;
+            step(plan, dev.op("k_t_nwflux", &[Own, Nbr, Wt], &[(Ia, &tb.y.buf), (Ib, &tb.omega.cells.buf), (Oa, &gam_wf.buf)], &[], &[], dev.n_internal()))?;
+
+            // k: convection and diffusion, the plain upwind version for the linearisation, sources
+            dev.zero_matrix(plan, &tb.k_matrix);
+            dev.convection(plan, &tb.k_matrix, flux, &tb.k, scheme, Some(&tb.grad_k))?;
+            dev.laplacian(plan, &tb.k_matrix, &gam_kf, &tb.k, Some(&tb.grad_k))?;
+            dev.zero_matrix(plan, &plain);
+            dev.convection(plan, &plain, flux, &tb.k, Convection::Upwind, None)?;
+            dev.laplacian(plan, &plain, &gam_kf, &tb.k, None)?;
+            step(plan, dev.op("k_t_loss", &[], &[(Ia, &plain.source.buf), (Ib, &tb.k.cells.buf), (Oa, &tb.k_matrix.source.buf), (Ob, &tb.k_matrix.diag.buf)], &[], &[], n))?;
+            step(plan, dev.op("k_t_srck", &[Vol], &[(Ia, &prod.buf), (Ib, &tb.omega.cells.buf), (Oa, &tb.k_matrix.diag.buf), (Ob, &tb.k_matrix.source.buf)], &[], &[], n))?;
+            let relax_k = dev.relax(plan, &tb.k_matrix, &tb.k.cells, tb.alpha)?;
+
+            // ω: the same, with the held cells frozen
+            dev.zero_matrix(plan, &tb.omega_matrix);
+            dev.convection(plan, &tb.omega_matrix, flux, &tb.omega, scheme, Some(&tb.grad_omega))?;
+            dev.laplacian(plan, &tb.omega_matrix, &gam_wf, &tb.omega, Some(&tb.grad_omega))?;
+            dev.zero_matrix(plan, &plain);
+            dev.convection(plan, &plain, flux, &tb.omega, Convection::Upwind, None)?;
+            dev.laplacian(plan, &plain, &gam_wf, &tb.omega, None)?;
+            step(plan, dev.op("k_t_loss", &[], &[(Ia, &plain.source.buf), (Ib, &tb.omega.cells.buf), (Oa, &tb.omega_matrix.source.buf), (Ob, &tb.omega_matrix.diag.buf)], &[], &[], n))?;
+            step(
+                plan,
+                dev.op(
+                    "k_t_srcw",
+                    &[Vol],
+                    &[(Ia, &tb.f1.buf), (Ib, &prod.buf), (Ic, &tb.nut.buf), (Id, &tb.s2.buf), (Ie, &cross.buf), (Ig, &tb.omega.cells.buf), (Oa, &tb.omega_matrix.diag.buf), (Ob, &tb.omega_matrix.source.buf)],
+                    &[],
+                    &[],
+                    n,
+                ),
+            )?;
+            let relax_w = dev.relax(plan, &tb.omega_matrix, &tb.omega.cells, tb.alpha)?;
+            step(
+                plan,
+                dev.op(
+                    "k_t_freeze_rows",
+                    &[Own, Nbr, Cst, Cfc],
+                    &[(Ia, &held.buf), (Ib, &tb.omega_matrix.upper.buf), (Ic, &tb.omega_matrix.lower.buf), (Id, &tb.omega.cells.buf), (Oa, &tb.omega_matrix.diag.buf), (Ob, &tb.omega_matrix.source.buf)],
+                    &[],
+                    &[],
+                    n,
+                ),
+            )?;
+            step(plan, dev.op("k_t_freeze_faces", &[Own, Nbr], &[(Ia, &held.buf), (Oa, &tb.omega_matrix.upper.buf), (Ob, &tb.omega_matrix.lower.buf)], &[], &[], dev.n_internal()))?;
+            tb.relax = vec![relax_k, relax_w];
+        }
+        {
+            // 6. the floors and the eddy viscosity from the new k and ω
+            let plan = &mut b;
+            step(plan, dev.op("k_t_floor", &[], &[(Oa, &tb.k.cells.buf)], &[1e-16], &[], n))?;
+            step(plan, dev.op("k_t_floor", &[], &[(Oa, &tb.omega.cells.buf)], &[1e-10], &[], n))?;
+            let op = dev.op("k_t_nut", &[], &[(Ia, &tb.k.cells.buf), (Ib, &tb.omega.cells.buf), (Ic, &tb.y.buf), (Id, &tb.s2.buf), (Oa, &tb.nut.buf)], &[nu], &[], n)?;
+            nu_ops.push(op.clone());
+            plan.push(Step::Dispatch(op));
+        }
+        tb.nu_ops = nu_ops;
+        tb.plan_a = a;
+        tb.plan_b = b;
+        Ok(tb)
+    }
+
+    /// The step that makes the viscosity of the momentum flux on every face, `ν + ν_t` (see the module
+    /// head), into `nu_face`: put it first in the plan that assembles the momentum matrices.
+    pub fn viscosity_step(&mut self, dev: &FvDevice, nu_face: &GpuArray) -> Result<Step, String> {
+        let op = dev.op(
+            "k_t_nu_eff",
+            &[Own, Nbr, Wt],
+            &[(Ia, &self.nut.buf), (Ib, &self.wall_mask.buf), (Ic, &self.wall_nu.buf), (Oa, &nu_face.buf)],
+            &[self.nu],
+            &[],
+            dev.n_faces(),
+        )?;
+        self.nu_ops.push(op.clone());
+        Ok(Step::Dispatch(op))
+    }
+
+    /// The same update the CPU's does after the flow of an iteration: gradients, wall state, the
+    /// matrices of k and ω, their solves, ν_t. Returns the initial residuals of the k and ω solves.
+    pub fn step(&mut self, dev: &mut FvDevice) -> Result<[f64; 2], String> {
+        dev.run(&self.plan_a);
+        let rk = dev.solve(&self.k_matrix, &self.k.cells, DeviceMethod::BiCgStab, &self.controls)?;
+        let rw = dev.solve(&self.omega_matrix, &self.omega.cells, DeviceMethod::BiCgStab, &self.controls)?;
+        dev.run(&self.plan_b);
+        self.residuals = [rk.initial_residual, rw.initial_residual];
+        self.solves = [Some(rk), Some(rw)];
+        Ok(self.residuals)
+    }
+
+    /// The plans of one update, for timing kernel by kernel: the part before the solves (gradients, wall
+    /// state, F1, the two matrices) and the part after them (floors, ν_t).
+    pub fn plans(&self) -> [(&'static str, Plan); 2] {
+        [("turbulence matrices", self.plan_a.clone()), ("turbulence eddy viscosity", self.plan_b.clone())]
+    }
+
+    /// Change the kinematic viscosity.
+    pub fn set_viscosity(&mut self, nu: f64) {
+        self.nu = nu;
+        for op in &self.nu_ops {
+            op.set_scalars(&[nu]);
+        }
+    }
+
+    /// Change the under-relaxation of the k and ω equations.
+    pub fn set_relaxation(&mut self, alpha: f64) {
+        self.alpha = alpha;
+        for op in &self.relax {
+            op.set_scalars(&[alpha]);
+        }
+    }
+
+    /// The under-relaxation of the k and ω equations.
+    pub fn relaxation(&self) -> f64 {
+        self.alpha
+    }
+
+    /// Write the turbulence of the host's case to the device: k, ω, ν_t and the wall state.
+    pub fn load(&mut self, dev: &FvDevice, s: &Simple) -> Result<(), String> {
+        let t = s.turbulence.as_ref().ok_or("the case has no turbulence model")?;
+        let sst = t.sst().ok_or("the turbulence model is not k-ω SST")?;
+        self.k.load(&sst.k)?;
+        self.omega.load(&sst.omega)?;
+        self.alpha = sst.alpha;
+        self.upload_host_state(t, &sst.nut, dev.n_internal())
+    }
+
+    fn upload_host_state(&self, t: &Turbulence, nut: &[f64], ni: usize) -> Result<(), String> {
+        self.nut.upload(nut)?;
+        let nb = self.wall_mask.len;
+        let mut mask = vec![0.0; nb];
+        let mut u_tau = vec![0.0; nb];
+        let mut y_plus = vec![0.0; nb];
+        let mut nu_w = vec![self.nu; nb];
+        let mut u_t = vec![0.0; nb];
+        for (i, w) in t.wall.faces.iter().enumerate() {
+            let b = w.face - ni;
+            mask[b] = 1.0;
+            u_tau[b] = t.wall.u_tau[i];
+            y_plus[b] = t.wall.y_plus[i];
+            nu_w[b] = t.wall.nu_w[i];
+            u_t[b] = t.wall.u_t[i];
+        }
+        self.wall_mask.upload(&mask)?;
+        self.wall_u_tau.upload(&u_tau)?;
+        self.wall_y_plus.upload(&y_plus)?;
+        self.wall_nu.upload(&nu_w)?;
+        self.wall_u_t.upload(&u_t)
+    }
+
+    /// Copy k, ω, ν_t and the wall state of the device into the host's case (not F1: see
+    /// [`GpuTurbulence::f1`]).
+    pub fn to_host(&self, s: &mut Simple) -> Result<(), String> {
+        let t = s.turbulence.as_mut().ok_or("the case has no turbulence model")?;
+        let ni = s.m.n_internal();
+        {
+            let mut fields = t.model.fields_mut();
+            self.k.to_host(fields[0])?;
+            self.omega.to_host(fields[1])?;
+        }
+        *t.model.nut_mut() = self.nut.download()?;
+        let (u_tau, y_plus, nu_w, u_t) = (self.wall_u_tau.download()?, self.wall_y_plus.download()?, self.wall_nu.download()?, self.wall_u_t.download()?);
+        for i in 0..t.wall.faces.len() {
+            let b = t.wall.faces[i].face - ni;
+            t.wall.u_tau[i] = u_tau[b];
+            t.wall.y_plus[i] = y_plus[b];
+            t.wall.nu_w[i] = nu_w[b];
+            t.wall.u_t[i] = u_t[b];
+        }
+        Ok(())
+    }
+
+    /// The boundary faces (face index minus the number of inner faces) of the wall patches.
+    pub fn wall_faces(&self) -> &[usize] {
+        &self.wall_faces
+    }
+
+    /// The eddy viscosity in the cells (read back).
+    pub fn eddy_viscosity(&self) -> Result<Vec<f64>, String> {
+        self.nut.download()
+    }
+
+    /// The blending function F1 of the last update (read back).
+    pub fn f1(&self) -> Result<Vec<f64>, String> {
+        self.f1.download()
+    }
+}

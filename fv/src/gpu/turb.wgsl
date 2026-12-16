@@ -1,0 +1,435 @@
+// Kernels of the k-omega SST model on the device (turb.rs), after the operators of fv.wgsl, whose head
+// (precision, roles, the parameter block, helpers) and the math library of turb.rs (rexp, rlog, rtanh,
+// SPALD_TOL) are in front of this source. The arithmetic is written in the order of
+// turbulence/sst.rs, turbulence/wall.rs and turbulence/mod.rs (`solve_transport`).
+//
+// Role convention as in fv.wgsl. "nb" below is the number of boundary faces (p.nf - p.ni); a
+// "boundary array" has one entry per boundary face (face f is entry f - p.ni).
+
+const T_A1: real = 0.31;
+const T_BETA_STAR: real = 0.09;
+const T_KAPPA: real = 0.41;
+const T_B: real = 5.2;
+const T_Y_PLUS_LAM: real = 11.06;
+// inner (k-omega) and outer (k-epsilon) constants
+const T_SIGMA_K0: real = 0.85;
+const T_SIGMA_K1: real = 1.0;
+const T_SIGMA_W0: real = 0.5;
+const T_SIGMA_W1: real = 0.856;
+const T_BETA0: real = 0.075;
+const T_BETA1: real = 0.0828;
+const T_GAMMA0: real = 5.0 / 9.0;
+const T_GAMMA1: real = 0.44;
+
+fn t_blend(f: real, a: real, b: real) -> real { return f * a + (real(1) - f) * b; }
+
+// ---- the law of the wall (Spalding), turbulence/wall.rs ---------------------------------------------
+
+fn spalding_y_plus(up: real, ekb: real) -> real {
+    let ku = T_KAPPA * up;
+    return up + ekb * (rexp(ku) - real(1) - ku - ku * ku / real(2) - ku * ku * ku / real(6));
+}
+
+fn spalding_slope(up: real, ekb: real) -> real {
+    let ku = T_KAPPA * up;
+    return real(1) + ekb * T_KAPPA * (rexp(ku) - real(1) - ku - ku * ku / real(2));
+}
+
+// the friction velocity from the speed u along the wall at distance d (wall::friction_velocity);
+// ekb = exp(-kappa B)
+fn friction_velocity(u: real, d: real, nu: real, ekb: real) -> real {
+    let re = u * d / nu;
+    if (!(re > real(0)) || !finite(re)) { return real(0); }
+    var up = sqrt(re);
+    let lg = rlog(re) / T_KAPPA + T_B;
+    if (lg > real(1) && lg < up && lg * spalding_y_plus(lg, ekb) >= re) { up = lg; }
+    for (var it = 0; it < 100; it = it + 1) {
+        let yp = spalding_y_plus(up, ekb);
+        let gg = up * yp - re;
+        let dg = yp + up * spalding_slope(up, ekb);
+        let step = gg / dg;
+        up = up - step;
+        if (abs(step) <= SPALD_TOL * up) { break; }
+    }
+    return u / up;
+}
+
+// the wall-normal distance and unit normal of boundary face f: d = max(|delta . n|, tiny)
+struct WallGeom { n: V, t: V, d: real }
+
+fn wall_geom(f: u32) -> WallGeom {
+    let s = sf_at(f);
+    let area = sqrt(dotv(s, s));
+    let nrm = V(s.x / area, s.y / area, s.z / area);
+    let dl = dl_at(f);
+    let dn = dotv(dl, nrm);
+    let t = V(dl.x - dn * nrm.x, dl.y - dn * nrm.y, dl.z - dn * nrm.z);
+    return WallGeom(nrm, t, max(abs(dn), TINY));
+}
+
+// ---- the wall state (WallState::update), one thread per boundary face ------------------------------------
+
+// The velocity difference of component p.i0 between the cell next to a wall face (moved onto the wall
+// normal through the face centre with its gradient) and the face.
+// own, sf, dlt; ia 1 on wall faces; ib the component's cell values, ic its boundary values, ie its
+// gradient (3 planes of nc); oa the difference (3 planes of nb, plane p.i0).
+@compute @workgroup_size(256)
+fn k_t_wall_du(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    let nb = p.nf - p.ni;
+    var v = real(0);
+    if (ia[i] != real(0)) {
+        let f = p.ni + i;
+        let c = own[f];
+        let w = wall_geom(f);
+        v = ib[c] + dotv(gr_at(c), w.t) - ic[i];
+    }
+    oa[p.i0 * nb + i] = v;
+}
+
+// u_tau, y+, the viscosity of the wall flux and the speed along the wall of every wall face.
+// sf, dlt; ia 1 on wall faces; ib the velocity differences (3 planes of nb); sc [nu, exp(-kappa B)];
+// p.i0 the treatment (0 low y+, 1 all y+, 2 wall functions); oa u_tau, ob y+, oc nu_w (nu on the
+// other faces), od u_t.
+@compute @workgroup_size(256)
+fn k_t_wall_state(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    let nb = p.nf - p.ni;
+    let nu = sc[0];
+    if (ia[i] == real(0)) {
+        oa[i] = real(0);
+        ob[i] = real(0);
+        oc[i] = nu;
+        od[i] = real(0);
+        return;
+    }
+    let w = wall_geom(p.ni + i);
+    let du = V(ib[i], ib[nb + i], ib[2u * nb + i]);
+    let dn = dotv(du, w.n);
+    let tv = V(du.x - dn * w.n.x, du.y - dn * w.n.y, du.z - dn * w.n.z);
+    let ut = sqrt(dotv(tv, tv));
+    var utau: real;
+    if (p.i0 == 0u) {
+        utau = sqrt(nu * ut / w.d);
+    } else {
+        utau = friction_velocity(ut, w.d, nu, sc[1]);
+    }
+    var nuw = nu;
+    if (p.i0 != 0u && ut > TINY) {
+        nuw = max(utau * utau * w.d / ut, nu);
+    }
+    oa[i] = utau;
+    ob[i] = w.d * utau / nu;
+    oc[i] = nuw;
+    od[i] = ut;
+}
+
+// ---- strain rate --------------------------------------------------------------------------------------
+
+// S^2 = 2 S_ij S_ij from the gradients of the three velocity components (ia, ib, ic: 3 planes of nc
+// each, ia[j nc + c] = du_x / dx_j); oa S^2.
+@compute @workgroup_size(256)
+fn k_t_strain(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    var gu = array<real, 9>(
+        ia[c], ia[p.nc + c], ia[2u * p.nc + c],
+        ib[c], ib[p.nc + c], ib[2u * p.nc + c],
+        ic[c], ic[p.nc + c], ic[2u * p.nc + c]);
+    var s = real(0);
+    for (var i = 0u; i < 3u; i = i + 1u) {
+        for (var j = 0u; j < 3u; j = j + 1u) {
+            let sij = real(0.5) * (gu[3u * i + j] + gu[3u * j + i]);
+            s = s + real(2) * sij * sij;
+        }
+    }
+    oa[c] = s;
+}
+
+// ---- near-wall values (KOmegaSst::near_wall) --------------------------------------------------------------
+
+// What the wall treatment sets on each wall face: omega's and k's values on the face, and the cell's
+// omega, the weight of the log-layer form and the log-layer production, per face (the cell takes the
+// largest of its wall faces' in k_t_nw_cell).
+// own, sf, dlt; ia 1 on wall faces, ib u_tau, ic y+, id k (cells); sc [nu]; p.i0 the treatment;
+// oa omega on the face, ob k on the face (only wall faces are written), oc omega of the cell, od
+// weight, oe production (boundary arrays).
+@compute @workgroup_size(256)
+fn k_t_nw_face(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    if (ia[i] == real(0)) { return; }
+    let f = p.ni + i;
+    let c = own[f];
+    let nu = sc[0];
+    let d = wall_geom(f).d;
+    let utau = ib[i];
+    let yp = ic[i];
+    let w_vis = real(6) * nu / (T_BETA0 * d * d);
+    var bs = T_BETA_STAR;
+    let w_log = utau / (sqrt(bs) * T_KAPPA * d);
+    var w_cell: real;
+    var w_face: real;
+    var wg: real;
+    if (p.i0 == 0u) {
+        w_cell = w_vis;
+        w_face = real(10) * w_vis;
+        wg = real(0);
+    } else if (p.i0 == 1u) {
+        w_cell = sqrt(w_vis * w_vis + w_log * w_log);
+        let wf = real(10) * w_vis;
+        w_face = sqrt(wf * wf + w_log * w_log);
+        let q = T_Y_PLUS_LAM / max(yp, real(1e-12));
+        let q2 = q * q;
+        wg = real(1) / (real(1) + q2 * q2);
+    } else if (yp >= T_Y_PLUS_LAM) {
+        w_cell = w_log;
+        w_face = w_log;
+        wg = real(1);
+    } else {
+        w_cell = w_vis;
+        w_face = real(10) * w_vis;
+        wg = real(0);
+    }
+    oa[i] = w_face;
+    ob[i] = wg * max(id[c], real(0));
+    oc[i] = w_cell;
+    od[i] = wg;
+    oe[i] = utau * utau * utau / (T_KAPPA * d);
+}
+
+// The cells next to walls: held at omega of the wall treatment (the largest of their wall faces'), with
+// the weight and the production of the largest.
+// own, cst, cfc; ia 1 on wall faces, ib omega of the cell per face, ic weight, id production (boundary
+// arrays); oa 1 in the held cells (0 elsewhere), ob omega (cells; written in the held cells only), oc
+// weight, od production (cells).
+@compute @workgroup_size(256)
+fn k_t_nw_cell(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    var held = false;
+    var w = real(0);
+    var wg = real(0);
+    var pr = real(0);
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        if (f >= p.ni && ia[f - p.ni] != real(0)) {
+            let b = f - p.ni;
+            held = true;
+            w = max(w, ib[b]);
+            wg = max(wg, ic[b]);
+            pr = max(pr, id[b]);
+        }
+    }
+    oa[c] = select(real(0), real(1), held);
+    oc[c] = wg;
+    od[c] = pr;
+    if (held) { ob[c] = w; }
+}
+
+// ---- blending function and cross diffusion ---------------------------------------------------------------
+
+// F1 and the cross-diffusion term.  ia k, ib omega, ic the wall distance (cells), ie grad k, ig grad
+// omega (3 planes of nc); sc [nu]; oa F1, ob the cross diffusion term.
+@compute @workgroup_size(256)
+fn k_t_f1(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let nu = sc[0];
+    let k = max(ia[c], real(0));
+    let w = ib[c];
+    let y = ic[c];
+    let kw = ie[c] * ig[c] + ie[p.nc + c] * ig[p.nc + c] + ie[2u * p.nc + c] * ig[2u * p.nc + c];
+    let cd = max(real(2) * T_SIGMA_W1 / w * kw, real(1e-10));
+    let a = min(max(sqrt(k) / (T_BETA_STAR * w * y), real(500) * nu / (y * y * w)), real(4) * T_SIGMA_W1 * k / (cd * y * y));
+    let a2 = a * a;
+    let f = rtanh(a2 * a2);
+    oa[c] = f;
+    ob[c] = real(2) * (real(1) - f) * T_SIGMA_W1 / w * kw;
+}
+
+// The production of k, limited, blended with the log layer's in the wall cells.
+// ia nu_t, ib S^2, ic k, id omega, ie weight, ig log-layer production (cells); oa production.
+@compute @workgroup_size(256)
+fn k_t_prod(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let pr = min(ia[c] * ib[c], real(10) * T_BETA_STAR * max(ic[c], real(0)) * id[c]);
+    let wg = ie[c];
+    oa[c] = (real(1) - wg) * pr + wg * ig[c];
+}
+
+// The diffusivities of k and omega, nu + (blend of the sigmas) nu_t.  ia F1, ib nu_t; sc [nu];
+// oa gamma_k, ob gamma_omega.
+@compute @workgroup_size(256)
+fn k_t_gam(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let f = ia[c];
+    oa[c] = sc[0] + t_blend(f, T_SIGMA_K0, T_SIGMA_K1) * ib[c];
+    ob[c] = sc[0] + t_blend(f, T_SIGMA_W0, T_SIGMA_W1) * ib[c];
+}
+
+// The near-wall flux factor of the omega diffusivity on the inner faces (sst::near_wall_flux): the
+// flux of the profile omega ~ 1/y^2 instead of a straight line, bounded by that of the exact profile at
+// the wall distances and by 1.  own, nbr, wt; ia the wall distance (cells), ib omega (cells);
+// oa the face diffusivity (in place).
+fn nwf_factor(p0: real, q0: real, w: real) -> real {
+    let f = w * p0 + (real(1) - w) * q0;
+    return real(2) * p0 * p0 * q0 * q0 / (f * f * f * (p0 + q0));
+}
+
+@compute @workgroup_size(256)
+fn k_t_nwflux(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    let o = own[f];
+    let n = nbr[f];
+    let w = wt[f];
+    let exact = nwf_factor(ia[o], ia[n], w);
+    let cells = nwf_factor(real(1) / sqrt(max(ib[o], TINY)), real(1) / sqrt(max(ib[n], TINY)), w);
+    if (finite(exact) && finite(cells)) {
+        oa[f] = oa[f] * clamp(cells, min(exact, real(1)), max(exact, real(1)));
+    }
+}
+
+// ---- the matrices of the transport equations (solve_transport) ----------------------------------------------
+
+// The explicit parts of the scheme that take more out of a cell than they put in are linearised in the
+// cell value: where the plain (upwind, no non-orthogonal part) matrix's source is larger than the
+// scheme's, the difference moves to the diagonal.
+// ia the plain matrix's source, ib the field; oa the matrix's source, ob its diagonal.
+@compute @workgroup_size(256)
+fn k_t_loss(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let loss = ia[c] - oa[c];
+    if (loss > real(0) && ib[c] > real(0)) {
+        oa[c] = oa[c] + loss;
+        ob[c] = ob[c] + loss / ib[c];
+    }
+}
+
+// The sources of the k equation: P - beta* omega k, as source += V P, diagonal += V beta* omega.
+// vol; ia production, ib omega; oa diagonal, ob source.
+@compute @workgroup_size(256)
+fn k_t_srck(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    ob[c] = ob[c] + vol[c] * ia[c];
+    oa[c] = oa[c] + vol[c] * (T_BETA_STAR * ib[c]);
+}
+
+// The sources of the omega equation: gamma P / nu_t + max(cross, 0) and beta omega + max(-cross, 0) / omega.
+// vol; ia F1, ib production, ic nu_t, id S^2, ie cross diffusion, ig omega (cells); oa diagonal, ob source.
+@compute @workgroup_size(256)
+fn k_t_srcw(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let f = ia[c];
+    let w = ig[c];
+    var ratio = id[c];
+    if (ic[c] > real(0)) { ratio = ib[c] / ic[c]; }
+    let pw = t_blend(f, T_GAMMA0, T_GAMMA1) * ratio;
+    let cross = ie[c];
+    let su = pw + max(cross, real(0));
+    let sp = t_blend(f, T_BETA0, T_BETA1) * w + max(-cross, real(0)) / w;
+    ob[c] = ob[c] + vol[c] * su;
+    oa[c] = oa[c] + vol[c] * sp;
+}
+
+// LduMatrix::freeze, first the rows: a held cell's row becomes diag x = diag x_old (diag 1 if it is 0),
+// and the coupling of the other cells to a held neighbour moves to their source.
+// own, nbr, cst, cfc; ia 1 in the held cells, ib upper, ic lower, id the field; oa diagonal, ob source.
+@compute @workgroup_size(256)
+fn k_t_freeze_rows(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    if (ia[c] != real(0)) {
+        var d = oa[c];
+        if (d == real(0)) { d = real(1); }
+        oa[c] = d;
+        ob[c] = d * id[c];
+        return;
+    }
+    var s = ob[c];
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        if (f < p.ni) {
+            if (own[f] == c) {
+                if (ia[nbr[f]] != real(0)) { s = s - ib[f] * id[nbr[f]]; }
+            } else {
+                if (ia[own[f]] != real(0)) { s = s - ic[f] * id[own[f]]; }
+            }
+        }
+    }
+    ob[c] = s;
+}
+
+// ... then the faces: the coefficients between a held cell and any other are zero.
+// own, nbr; ia 1 in the held cells; oa upper, ob lower.
+@compute @workgroup_size(256)
+fn k_t_freeze_faces(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    if (ia[own[f]] != real(0) || ia[nbr[f]] != real(0)) {
+        oa[f] = real(0);
+        ob[f] = real(0);
+    }
+}
+
+// ---- the eddy viscosity -------------------------------------------------------------------------------------
+
+// oa = max(oa, sc[0]) (the floor of a transported quantity).
+@compute @workgroup_size(256)
+fn k_t_floor(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    oa[c] = max(oa[c], sc[0]);
+}
+
+// nu_t = a1 k / max(a1 omega, F2 S).  ia k, ib omega, ic the wall distance, id S^2 (cells); sc [nu]; oa nu_t.
+@compute @workgroup_size(256)
+fn k_t_nut(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let k = ia[c];
+    let w = ib[c];
+    let y = ic[c];
+    let arg2 = max(real(2) * sqrt(k) / (T_BETA_STAR * w * y), real(500) * sc[0] / (y * y * w));
+    let f2 = rtanh(arg2 * arg2);
+    oa[c] = T_A1 * k / max(T_A1 * w, f2 * sqrt(id[c]));
+}
+
+// The viscosity of the momentum flux on every face: nu + nu_t interpolated linearly on inner faces,
+// the owner's nu + nu_t on boundary faces, and on the wall faces the wall treatment's.
+// own, nbr, wt; ia nu_t (cells), ib 1 on wall faces, ic nu_w (boundary arrays); sc [nu]; oa the face
+// viscosity.
+@compute @workgroup_size(256)
+fn k_t_nu_eff(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    let nu = sc[0];
+    if (f < p.ni) {
+        let w = wt[f];
+        oa[f] = w * (nu + ia[own[f]]) + (real(1) - w) * (nu + ia[nbr[f]]);
+    } else if (ib[f - p.ni] != real(0)) {
+        oa[f] = ic[f - p.ni];
+    } else {
+        oa[f] = nu + ia[own[f]];
+    }
+}
+
+// ---- tests of the math library ------------------------------------------------------------------------------
+
+// oa = exp(ia), ob = log(|ia| + 1), oc = tanh(ia) (the library of turb.rs against the host's).
+@compute @workgroup_size(256)
+fn k_t_math(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    oa[i] = rexp(ia[i]);
+    ob[i] = rlog(abs(ia[i]) + real(1));
+    oc[i] = rtanh(ia[i]);
+}
