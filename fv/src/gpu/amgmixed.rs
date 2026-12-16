@@ -405,31 +405,33 @@ impl DevAmg {
     /// a W cycle level `l` `2^l` times; the levels of the fused coarse part are counted like the others (they are a
     /// few kilobytes). An estimate, to compare the two hierarchies, not a measurement.
     pub(super) fn cycle_bytes(&self, rs: usize) -> u64 {
+        (0..self.s.levels.len()).map(|l| self.level_bytes(l, rs)).sum()
+    }
+
+    /// The model's bytes of the visits of one application of the cycle to level `l` (see [`DevAmg::cycle_bytes`]).
+    pub(super) fn level_bytes(&self, l: usize, rs: usize) -> u64 {
         let rs = rs as u64;
         let (pre, post) = (self.set.pre_sweeps as u64, self.set.post_sweeps as u64);
         let nl = self.s.levels.len();
-        let mut total = 0u64;
-        for (l, lv) in self.s.levels.iter().enumerate() {
-            let (n, nnz) = (lv.pat.n as u64, lv.pat.nnz() as u64);
-            let entries = nnz * (4 + rs);
-            let visits: u64 = match self.set.cycle {
-                amg::Cycle::V => 1,
-                // the number of visits of a level: the coarse problem is solved twice by W (and by F's V, F, V: three
-                // visits of which the F is one more cycle: counted as W's two, an underestimate)
-                amg::Cycle::W | amg::Cycle::F => 1 << l.min(20),
-            };
-            let bytes = if l + 1 == nl {
-                // the dense inverse: n^2 numbers
-                n * n * rs + 2 * n * rs
-            } else {
-                let sweep = entries + n * (8 + 5 * rs);
-                let nc = self.s.levels[l + 1].pat.n as u64;
-                let restrict = entries + n * (4 + 4 * rs) + n * 4 + nc * rs;
-                let prolong = n * (4 + 3 * rs);
-                (pre + post) * sweep + restrict + prolong
-            };
-            total += visits * bytes;
-        }
-        total
+        let lv = &self.s.levels[l];
+        let (n, nnz) = (lv.pat.n as u64, lv.pat.nnz() as u64);
+        let entries = nnz * (4 + rs);
+        let visits: u64 = match self.set.cycle {
+            amg::Cycle::V => 1,
+            // the number of visits of a level: the coarse problem is solved twice by W (and by F's V, F, V: three
+            // visits of which the F is one more cycle: counted as W's two, an underestimate)
+            amg::Cycle::W | amg::Cycle::F => 1 << l.min(20),
+        };
+        let bytes = if l + 1 == nl {
+            // the dense inverse: n^2 numbers
+            n * n * rs + 2 * n * rs
+        } else {
+            let sweep = entries + n * (8 + 5 * rs);
+            let nc = self.s.levels[l + 1].pat.n as u64;
+            let restrict = entries + n * (4 + 4 * rs) + n * 4 + nc * rs;
+            let prolong = n * (4 + 3 * rs);
+            (pre + post) * sweep + restrict + prolong
+        };
+        visits * bytes
     }
 }

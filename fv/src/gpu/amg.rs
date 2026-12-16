@@ -159,6 +159,18 @@ pub(super) struct AmgGpu {
     pub bytes: u64,
 }
 
+impl AmgGpu {
+    /// The colours of level `l`'s Gauss-Seidel sweeps.
+    pub(super) fn colours(&self, l: usize) -> usize {
+        self.levels[l].ncol
+    }
+
+    /// The first level of the fused coarse part, if the hierarchy has one.
+    pub(super) fn fused_first(&self) -> Option<usize> {
+        self.fused.as_ref().map(|f| f.first)
+    }
+}
+
 /// The coarse levels of a hierarchy that the cycle runs in one dispatch of one workgroup
 /// (amgfuse.wgsl): their structure, numbers and vectors in three buffers.
 pub(super) struct FusedG {
@@ -749,7 +761,8 @@ impl<'a> Emit<'a> {
 
     fn emit(&mut self, key: (u8, u32, u32, u8, u8, u8), make: impl FnOnce(&Emit<'a>) -> Op) {
         if !self.made.contains_key(&key) {
-            let op = make(self);
+            let mut op = make(self);
+            op.level = key.1 as u16;
             self.made.insert(key, op);
         }
         self.out.push(Item::Op(self.made[&key].clone()));
@@ -1023,7 +1036,9 @@ impl Work {
             .enumerate()
             .map(|(k, ch)| {
                 let p = Params { n: ch.c1 - ch.c0, i0: ch.c0, i1: ch.e_base, guard: guard as u32, ..Default::default() };
-                self.amg_op("a_spmv", Some(x), None, Some(y), p, (ch.c1 - ch.c0) as usize, &lv.mat[k])
+                let mut op = self.amg_op("a_spmv", Some(x), None, Some(y), p, (ch.c1 - ch.c0) as usize, &lv.mat[k]);
+                op.level = 0;
+                op
             })
             .collect()
     }
@@ -1074,7 +1089,9 @@ impl Work {
                 Item::Op(o) => o,
                 Item::Fused(k) => {
                     let (start, count) = spans[k];
-                    self.amg_op("c_fused", Some(ub), None, Some(wb), Params { n: count, i0: start, guard: 1, ..Default::default() }, 1, &bind)
+                    let mut op = self.amg_op("c_fused", Some(ub), None, Some(wb), Params { n: count, i0: start, guard: 1, ..Default::default() }, 1, &bind);
+                    op.level = f.first as u16;
+                    op
                 }
             })
             .collect()

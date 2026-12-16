@@ -88,7 +88,7 @@ pub struct Prog {
     /// What the first iteration needs besides that: the cleared vectors.
     pub(super) init: Vec<Op>,
     /// One iteration.
-    iter: Vec<Op>,
+    pub(super) iter: Vec<Op>,
     /// `rho` of the iteration before the first: 0 for CG (its first `beta` is 0), 1 for BiCGStab.
     rho_old: f64,
     /// The iteration is long (an AMG cycle): read back after a first short block, then after
