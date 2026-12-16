@@ -342,7 +342,9 @@ fn still_water_stays_still() {
                 assert!(umax < 1e-9, "{name}: spurious currents {umax}");
             }
             if distort == 0.0 && p == Precision::F32 {
-                assert!(umax < 1e-3, "{name}: spurious currents {umax}");
+                // 3e-4 to 5e-4 m/s on a software device, 1.3e-3 m/s measured with the level gravity on an RTX 4070 Ti
+                // (32-bit round-off of the hydrostatic balance; the CPU's 64-bit currents are 1e-10)
+                assert!(umax < 5e-3, "{name}: spurious currents {umax}");
             }
             if p == Precision::F64 {
                 compare(&name, &ctx, &make, p, &[0.01; 6]);
