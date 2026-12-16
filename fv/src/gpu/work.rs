@@ -91,7 +91,7 @@ impl Default for Fuse {
 }
 
 /// Levels of at most this many unknowns are fused into the coarse part of the cycle by default.
-pub const DEFAULT_FUSE_ROWS: usize = 4096;
+pub const DEFAULT_FUSE_ROWS: usize = 2048;
 
 pub struct Work {
     pub ctx: Arc<GpuContext>,
@@ -257,6 +257,11 @@ impl Work {
     pub fn set_fuse(&mut self, fuse: Fuse) {
         if fuse == self.fuse {
             return;
+        }
+        if fuse.coarse_rows != self.fuse.coarse_rows {
+            // the fused levels are part of the hierarchy's copy on the device
+            self.amg = None;
+            self.damg = None;
         }
         self.fuse = fuse;
         self.pcg = None;

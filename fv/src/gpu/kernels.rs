@@ -84,6 +84,8 @@ pub struct Kernels {
     amg: OnceLock<AmgLayouts>,
     /// The kernels that fill the hierarchy from a matrix on the device (amgfill.wgsl).
     fill: OnceLock<FillLayouts>,
+    /// The fused coarse levels of the cycle (amgfuse.wgsl).
+    fuse: OnceLock<FuseLayouts>,
     pipes: Mutex<HashMap<&'static str, wgpu::ComputePipeline>>,
 }
 
@@ -91,6 +93,14 @@ pub struct Kernels {
 pub struct AmgLayouts {
     module: wgpu::ShaderModule,
     /// Group 1: one level of the hierarchy.
+    pub bgl: wgpu::BindGroupLayout,
+    pl: wgpu::PipelineLayout,
+}
+
+/// The module and layout of the fused coarse part of the AMG cycle (amgfuse.wgsl): group 1 is the
+/// structure, the numbers, the vectors, the dense inverse and the steps of the levels.
+pub struct FuseLayouts {
+    module: wgpu::ShaderModule,
     pub bgl: wgpu::BindGroupLayout,
     pl: wgpu::PipelineLayout,
 }
@@ -156,7 +166,7 @@ impl Kernels {
         let pl_vec = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fv-vector-kernels"), bind_group_layouts: &[Some(&bgl0)], immediate_size: 0 });
         let pl_mat =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fv-matrix-kernels"), bind_group_layouts: &[Some(&bgl0), Some(&bgl1)], immediate_size: 0 });
-        Ok(Kernels { prec, ctx: ctx.clone(), module, bgl0, bgl1, pl_vec, pl_mat, head, amg: OnceLock::new(), fill: OnceLock::new(), pipes: Mutex::new(HashMap::new()) })
+        Ok(Kernels { prec, ctx: ctx.clone(), module, bgl0, bgl1, pl_vec, pl_mat, head, amg: OnceLock::new(), fill: OnceLock::new(), fuse: OnceLock::new(), pipes: Mutex::new(HashMap::new()) })
     }
 
     /// The AMG kernels' shader module and layouts (compiled on the first call).
@@ -173,6 +183,19 @@ impl Kernels {
                 immediate_size: 0,
             });
             AmgLayouts { module, bgl, pl }
+        })
+    }
+
+    /// The fused coarse levels' module and layout (compiled on the first call).
+    pub fn fuse_layouts(&self) -> &FuseLayouts {
+        self.fuse.get_or_init(|| {
+            let device = &self.ctx.device;
+            let src = format!("{}{}", self.head, include_str!("amgfuse.wgsl"));
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("fv-amg-fused"), source: wgpu::ShaderSource::Wgsl(src.into()) });
+            let entries: Vec<wgpu::BindGroupLayoutEntry> = (0..5).map(|i| storage_entry(i, i != 2)).collect();
+            let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("fv-amg-fused"), entries: &entries });
+            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fv-amg-fused"), bind_group_layouts: &[Some(&self.bgl0), Some(&bgl)], immediate_size: 0 });
+            FuseLayouts { module, bgl, pl }
         })
     }
 
@@ -202,15 +225,19 @@ impl Kernels {
     }
 
     /// The pipeline of the entry point `name` of kernels.wgsl, of amg.wgsl for the names that
-    /// start with `a_`, or of amgfill.wgsl for those that start with `f_`.
+    /// start with `a_`, of amgfill.wgsl for those that start with `f_`, or of amgfuse.wgsl for `c_`.
     pub fn pipe(&self, name: &'static str) -> wgpu::ComputePipeline {
         let amg = name.starts_with("a_");
         let fill = name.starts_with("f_");
+        let fused = name.starts_with("c_");
         let mut pipes = self.pipes.lock().unwrap();
         pipes
             .entry(name)
             .or_insert_with(|| {
-                let (layout, module) = if fill {
+                let (layout, module) = if fused {
+                    let l = self.fuse_layouts();
+                    (&l.pl, &l.module)
+                } else if fill {
                     let l = self.fill_layouts();
                     (&l.pl, &l.module)
                 } else if amg {

@@ -70,6 +70,24 @@ fn a_smooth(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
     w[r] = xi + res * ei[2u * r + 1u];
 }
 
+// The start of a cycle on a level: x = 0 and the first colour's Gauss-Seidel update of it, in one
+// dispatch. One thread per entry of the order list (p.n rows, the first p.i0 of them the colour):
+// from x = 0 the update of a row is `0 + (b - 0 - 0) / d`, whatever the neighbours' values are, so
+// the rows of the colour get it (the same expression as a_smooth) and all others get zero.
+@compute @workgroup_size(256)
+fn a_zero_smooth(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n || off()) { return; }
+    let r = ax[i];
+    if (i < p.i0) {
+        let xi = real(0);
+        let res = u[r] - ei[2u * r] * xi - real(0);
+        w[r] = xi + res * ei[2u * r + 1u];
+    } else {
+        w[r] = real(0);
+    }
+}
+
 // The residual w = b - A x of the rows p.i0 .. p.i0 + p.n (one chunk of the level): b = u, x = v.
 @compute @workgroup_size(256)
 fn a_resid(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {

@@ -124,8 +124,41 @@ pub(super) struct AmgGpu {
     /// A group 1 with nothing in it, for kernels that use no level.
     plain: wgpu::BindGroup,
     pub(super) prog: Option<(ProgKey, Prog)>,
+    /// The coarse levels that run as one dispatch ([`Fuse::coarse_rows`](super::Fuse)), if any.
+    pub(super) fused: Option<FusedG>,
     /// Bytes of device memory the structure takes.
     pub bytes: u64,
+}
+
+/// The coarse levels of a hierarchy that the cycle runs in one dispatch of one workgroup
+/// (amgfuse.wgsl): their structure, numbers and vectors in three buffers.
+pub(super) struct FusedG {
+    /// The first fused level (the right-hand side and solution of it are group 0's `u` and `w`).
+    pub first: usize,
+    ix: wgpu::Buffer,
+    /// The levels' entries, excess and inverse diagonals, in elements: `[val, ei]` of each fused level.
+    pub(super) rv: wgpu::Buffer,
+    pub(super) offs: Vec<(u64, u64)>,
+    /// Entries and rows of each fused level.
+    pub(super) sizes: Vec<(u64, u64)>,
+    fw: wgpu::Buffer,
+    /// Where each fused level's vectors `[b, x, r, e]` are in `fw`.
+    base: Vec<[u32; 4]>,
+}
+
+/// Words of a level's descriptor in amgfuse.wgsl.
+const FUSE_DESC: usize = 10;
+/// A vector that is group 0's `u` or `w` in amgfuse.wgsl.
+const BASE_U: u32 = 0xffff_fffe;
+const BASE_W: u32 = 0xffff_ffff;
+/// The coarsest level is fused only up to this many unknowns: one workgroup reads its dense
+/// inverse (`n^2` numbers) every time the cycle gets there.
+const FUSE_DENSE_MAX: usize = 1024;
+
+impl FusedG {
+    fn bytes(&self) -> u64 {
+        self.ix.size() + self.rv.size() + self.fw.size()
+    }
 }
 
 fn align_down(v: usize, g: usize) -> usize {
@@ -333,6 +366,10 @@ impl Work {
         let layouts = self.kernels.amg_layouts();
         let dummy = &self.dummy_ro;
         let nl = s.levels.len();
+        let fuse_from = self.fuse_start(s, ge, cap)?;
+        if std::env::var("FV_AMG_DEBUG").is_ok() {
+            eprintln!("AMG levels (rows, colours): {:?}, fused from {:?}", s.levels.iter().map(|l| (l.pat.n, l.cstart.len() - 1)).collect::<Vec<_>>(), fuse_from);
+        }
         let mut bytes = 0u64;
         let mut levels: Vec<LevelG> = Vec::with_capacity(nl);
         let bg = |entries: [&wgpu::Buffer; 6]| {
@@ -417,8 +454,19 @@ impl Work {
             let vec = |label: &str| ctx.storage(label, (n + 1) as u64 * rs as u64);
             let (mut b, mut x, mut r, mut e) = (None, None, None, None);
             if l > 0 {
-                (b, x, r, e) = (Some(vec("amg-b")), Some(vec("amg-x")), Some(vec("amg-r")), Some(vec("amg-e")));
-                bytes += 4 * (n + 1) as u64 * rs as u64;
+                match fuse_from {
+                    // the fused levels keep their vectors in the fused pack; the first one's right-hand
+                    // side and solution are written and read by the levels above it
+                    Some(f) if l > f => {}
+                    Some(f) if l == f => {
+                        (b, x) = (Some(vec("amg-b")), Some(vec("amg-x")));
+                        bytes += 2 * (n + 1) as u64 * rs as u64;
+                    }
+                    _ => {
+                        (b, x, r, e) = (Some(vec("amg-b")), Some(vec("amg-x")), Some(vec("amg-r")), Some(vec("amg-e")));
+                        bytes += 4 * (n + 1) as u64 * rs as u64;
+                    }
+                }
             }
             let t = (chunks.len() > 1).then(|| vec("amg-t"));
             levels.push(LevelG {
@@ -446,7 +494,102 @@ impl Work {
             });
         }
         let plain = bg([dummy, dummy, dummy, dummy, dummy, dummy]);
-        Ok(AmgGpu { id: s.id, levels, dense: None, plain, prog: None, bytes })
+        let fused = match fuse_from {
+            Some(f) => {
+                let fg = self.upload_fused(s, f);
+                bytes += fg.bytes();
+                Some(fg)
+            }
+            None => None,
+        };
+        Ok(AmgGpu { id: s.id, levels, dense: None, plain, prog: None, fused, bytes })
+    }
+
+    /// The first level of the fused part of the cycle: the first from which every level has at most
+    /// [`Fuse::coarse_rows`](super::Fuse) rows and is one chunk, if that leaves two levels or more and
+    /// the coarsest level is small enough for one workgroup to read its inverse.
+    fn fuse_start(&self, s: &Structure, ge: usize, cap: usize) -> Result<Option<usize>, String> {
+        let rows = self.fuse.coarse_rows;
+        let nl = s.levels.len();
+        if rows == 0 || nl < 2 || s.levels[nl - 1].pat.n > FUSE_DENSE_MAX {
+            return Ok(None);
+        }
+        let mut first = nl;
+        for l in (0..nl).rev() {
+            let pat = &s.levels[l].pat;
+            if pat.n > rows || row_chunks(&u32s(&pat.start), ge, cap)?.len() != 1 {
+                break;
+            }
+            first = l;
+        }
+        Ok((nl - first >= 2).then_some(first))
+    }
+
+    /// The structure, numbers and vectors of the levels `first ..` in the buffers amgfuse.wgsl reads.
+    fn upload_fused(&self, s: &Structure, first: usize) -> FusedG {
+        let ctx = &self.ctx;
+        let rs = self.prec.bytes() as u64;
+        let nl = s.levels.len();
+        let mut ix = vec![0u32; (nl - first) * FUSE_DESC];
+        let (mut offs, mut sizes, mut base) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut rv_len, mut fw_len) = (0u64, 0u32);
+        let push = |ix: &mut Vec<u32>, data: &[u32]| -> u32 {
+            let o = ix.len() as u32;
+            ix.extend_from_slice(data);
+            o
+        };
+        for (r, l) in (first..nl).enumerate() {
+            let LevelS { pat, order, tr, .. } = &s.levels[l];
+            let (n, nnz) = (pat.n, pat.nnz());
+            let st = push(&mut ix, &u32s(&pat.start));
+            let cl = push(&mut ix, &pat.col);
+            let od = push(&mut ix, order);
+            let (ag, ms, mem) = match tr {
+                Some(tr) => (push(&mut ix, &tr.agg), push(&mut ix, &u32s(&tr.mstart)), push(&mut ix, &tr.members)),
+                None => (0, 0, 0),
+            };
+            let d = r * FUSE_DESC;
+            ix[d..d + FUSE_DESC].copy_from_slice(&[n as u32, nnz as u32, st, cl, od, ag, ms, mem, rv_len as u32, (rv_len + nnz as u64) as u32]);
+            offs.push((rv_len, rv_len + nnz as u64));
+            sizes.push((nnz as u64, n as u64));
+            rv_len += nnz as u64 + 2 * n as u64;
+            let mut b = [0u32; 4];
+            for (v, slot) in b.iter_mut().enumerate() {
+                *slot = match (r, v) {
+                    (0, 0) => BASE_U,
+                    (0, 1) => BASE_W,
+                    _ => {
+                        let o = fw_len;
+                        fw_len += n as u32;
+                        o
+                    }
+                };
+            }
+            base.push(b);
+        }
+        FusedG {
+            first,
+            ix: ctx.storage_from("amg-fused-ix", bytemuck::cast_slice(&ix)),
+            rv: ctx.storage("amg-fused-values", rv_len.max(1) * rs),
+            offs,
+            sizes,
+            fw: ctx.storage("amg-fused-vectors", (fw_len as u64).max(1) * rs),
+            base,
+        }
+    }
+
+    /// Queue the copy of the values of the fused levels (made by the fill kernels in the levels' own
+    /// buffers) into the fused pack.
+    pub(super) fn encode_fused_values(&self, enc: &mut wgpu::CommandEncoder, g: &AmgGpu) {
+        let Some(f) = &g.fused else { return };
+        let rs = self.prec.bytes() as u64;
+        for (k, lv) in g.levels[f.first..].iter().enumerate() {
+            let ((vo, eo), (nnz, n)) = (f.offs[k], f.sizes[k]);
+            if nnz > 0 {
+                enc.copy_buffer_to_buffer(&lv.val, 0, &f.rv, vo * rs, nnz * rs);
+            }
+            enc.copy_buffer_to_buffer(&lv.ei, 0, &f.rv, eo * rs, 2 * n * rs);
+        }
     }
 
     /// Make the buffer of the coarsest level's dense inverse (`nl` unknowns) and the bind group
@@ -488,7 +631,7 @@ impl Work {
         }
         let q = &self.ctx;
         let mut inverse_time = 0.0;
-        for (lv, ln) in g.levels.iter().zip(&num.levels) {
+        for (l, (lv, ln)) in g.levels.iter().zip(&num.levels).enumerate() {
             q.write(&lv.val, 0, bytemuck::cast_slice(&ln.val));
             let mut ei = vec![T::default(); 2 * lv.n];
             ei.par_chunks_mut(2).zip(ln.excess.par_iter().zip(&ln.invd)).for_each(|(o, (e, d))| {
@@ -496,6 +639,12 @@ impl Work {
                 o[1] = *d;
             });
             q.write(&lv.ei, 0, bytemuck::cast_slice(&ei));
+            if let Some(f) = g.fused.as_ref().filter(|f| l >= f.first) {
+                let ((vo, eo), nnz) = (f.offs[l - f.first], f.sizes[l - f.first].0 as usize);
+                let rs = std::mem::size_of::<T>() as u64;
+                q.write(&f.rv, vo * rs, bytemuck::cast_slice(&ln.val[..nnz]));
+                q.write(&f.rv, eo * rs, bytemuck::cast_slice(&ei));
+            }
         }
         if let (true, Some(chol)) = (s.direct, &num.chol) {
             let nl = g.levels.last().map_or(0, |l| l.n);
@@ -519,7 +668,18 @@ enum V {
     E,
 }
 
+/// What the recursion emits: a dispatch, or one visit of the fused coarse part (the list of
+/// steps, by its number).
+enum Item {
+    Op(Op),
+    Fused(usize),
+}
+
 /// The recursion that emits the dispatches of one application `z = B r` of the cycle.
+///
+/// The fused coarse part (levels from [`FusedG::first`] down) is made by the same recursion, run
+/// once in recording mode: the steps it would dispatch go into a list of 8-word records for
+/// amgfuse.wgsl instead, and a visit of the part is one dispatch that runs the list.
 struct Emit<'a> {
     w: &'a Work,
     g: &'a AmgGpu,
@@ -530,7 +690,12 @@ struct Emit<'a> {
     /// Dispatches made so far, by what they do: the same dispatch at the same level on the same
     /// vectors is made once and cloned where the cycle visits it again.
     made: HashMap<(u8, u32, u32, u8, u8, u8), Op>,
-    out: Vec<Op>,
+    out: Vec<Item>,
+    /// The steps being recorded for the fused part, as words.
+    rec: Option<Vec<u32>>,
+    /// The recorded lists, and which list the visits of each kind of cycle run.
+    lists: Vec<Vec<u32>>,
+    list_of: HashMap<(bool, u8), usize>,
 }
 
 fn vi(v: V) -> u8 {
@@ -561,10 +726,55 @@ impl<'a> Emit<'a> {
             let op = make(self);
             self.made.insert(key, op);
         }
-        self.out.push(self.made[&key].clone());
+        self.out.push(Item::Op(self.made[&key].clone()));
     }
 
+    // ---- recording the fused part
+
+    /// A step of the fused part: `kind`, the level (relative to the first fused one), up to six words.
+    fn record(&mut self, kind: u32, l: usize, args: [u32; 6]) {
+        let first = self.g.fused.as_ref().expect("fused levels").first;
+        let rec = self.rec.as_mut().expect("recording");
+        rec.push(kind);
+        rec.push((l - first) as u32);
+        rec.extend_from_slice(&args);
+    }
+
+    /// Where vector `v` of level `l` is, for a step of the fused part.
+    fn vb(&self, l: usize, v: V) -> u32 {
+        let f = self.g.fused.as_ref().expect("fused levels");
+        f.base[l - f.first][vi(v) as usize]
+    }
+
+    /// A visit of the fused part from the level `l` down, of the kind of cycle `kind`: `top` when
+    /// the part is the whole cycle (the first level is the finest, and the visit is a cycle on it
+    /// and not the coarse problem of the level above).
+    fn visit_fused(&mut self, l: usize, kind: Cycle, top: bool) {
+        let idx = match self.list_of.get(&(top, kind as u8)) {
+            Some(&i) => i,
+            None => {
+                self.rec = Some(Vec::new());
+                if top {
+                    self.cycle(l, kind, V::B, V::X);
+                } else {
+                    self.coarse(l, kind);
+                }
+                self.lists.push(self.rec.take().unwrap());
+                self.list_of.insert((top, kind as u8), self.lists.len() - 1);
+                self.lists.len() - 1
+            }
+        };
+        self.out.push(Item::Fused(idx));
+    }
+
+    // ---- the steps
+
     fn zero(&mut self, l: usize, x: V) {
+        if self.rec.is_some() {
+            let xb = self.vb(l, x);
+            self.record(0, l, [xb, 0, 0, 0, 0, 0]);
+            return;
+        }
         let key = (0, l as u32, 0, vi(x), 0, 0);
         self.emit(key, |e| {
             let n = e.g.levels[l].n;
@@ -574,12 +784,22 @@ impl<'a> Emit<'a> {
 
     /// One sweep of the level through its colours (in order, or in reverse order).
     fn sweep(&mut self, l: usize, b: V, x: V, forward: bool) {
+        self.sweep_from(l, b, x, forward, 0);
+    }
+
+    /// The colours of a sweep from the `from`-th on.
+    fn sweep_from(&mut self, l: usize, b: V, x: V, forward: bool, from: usize) {
         let ncol = self.g.levels[l].ncol;
-        for step in 0..ncol {
+        for step in from..ncol {
             let c = if forward { step } else { ncol - 1 - step };
             for k in 0..self.g.levels[l].chunks.len() {
                 let (first, count) = self.g.levels[l].ranges[k * ncol + c];
                 if count == 0 {
+                    continue;
+                }
+                if self.rec.is_some() {
+                    let (bb, xb) = (self.vb(l, b), self.vb(l, x));
+                    self.record(1, l, [first, count, bb, xb, 0, 0]);
                     continue;
                 }
                 let key = (1, l as u32, (k * ncol + c) as u32, vi(b), vi(x), 0);
@@ -605,8 +825,25 @@ impl<'a> Emit<'a> {
         }
     }
 
+    /// `r = b - A x` into the level's residual vector.
+    fn residual_vec(&mut self, l: usize, b: V, x: V) {
+        if self.rec.is_some() {
+            let (bb, xb, rb) = (self.vb(l, b), self.vb(l, x), self.vb(l, V::R));
+            self.record(2, l, [bb, xb, rb, 0, 0, 0]);
+            return;
+        }
+        let g: &'a AmgGpu = self.g;
+        let rb = g.levels[l].r.as_ref().expect("residual vector");
+        self.residual(l, b, x, rb, vi(V::R));
+    }
+
     /// The right-hand side of the next coarser level: the sum over each aggregate of the residual.
     fn restrict(&mut self, l: usize, b: V, x: V) {
+        if self.rec.is_some() {
+            let (bb, xb, cb) = (self.vb(l, b), self.vb(l, x), self.vb(l + 1, V::B));
+            self.record(3, l, [bb, xb, cb, 0, 0, 0]);
+            return;
+        }
         let (nc, fused) = (self.g.levels[l + 1].n, self.g.levels[l].restrict.is_some());
         if fused {
             let key = (3, l as u32, 0, vi(b), vi(x), 0);
@@ -629,6 +866,11 @@ impl<'a> Emit<'a> {
 
     /// `x += P xc`.
     fn prolong(&mut self, l: usize, x: V) {
+        if self.rec.is_some() {
+            let (xb, cx) = (self.vb(l, x), self.vb(l + 1, V::X));
+            self.record(4, l, [xb, cx, 0, 0, 0, 0]);
+            return;
+        }
         let key = (5, l as u32, 0, vi(x), 0, 0);
         self.emit(key, |e| {
             let lv = &e.g.levels[l];
@@ -639,6 +881,11 @@ impl<'a> Emit<'a> {
 
     /// `x += e` (the ones in `sc[ONE]` make it an add).
     fn add(&mut self, l: usize, x: V, ee: V) {
+        if self.rec.is_some() {
+            let (xb, eb) = (self.vb(l, x), self.vb(l, ee));
+            self.record(5, l, [xb, eb, 0, 0, 0, 0]);
+            return;
+        }
         let key = (6, l as u32, 0, vi(x), vi(ee), 0);
         self.emit(key, |e| {
             let n = e.g.levels[l].n;
@@ -650,6 +897,11 @@ impl<'a> Emit<'a> {
     /// The coarsest level: `x = A⁻¹ b` by the dense product, or by symmetric sweeps.
     fn direct(&mut self, l: usize, b: V, x: V) {
         if self.dense {
+            if self.rec.is_some() {
+                let (bb, xb) = (self.vb(l, b), self.vb(l, x));
+                self.record(6, l, [bb, xb, 0, 0, 0, 0]);
+                return;
+            }
             let key = (7, l as u32, 0, vi(b), vi(x), 0);
             self.emit(key, |e| {
                 let n = e.g.levels[l].n;
@@ -668,10 +920,30 @@ impl<'a> Emit<'a> {
         }
     }
 
+    /// `x = 0` and the first colour of the first forward sweep (from a zero start the colour's
+    /// rows do not depend on their neighbours): one dispatch for what [`Emit::zero`] and the
+    /// sweep's first dispatch do. A level in chunks keeps the two.
+    fn zero_and_first_colour(&mut self, l: usize, b: V, x: V) {
+        let lv = &self.g.levels[l];
+        if self.rec.is_some() || lv.chunks.len() != 1 || lv.ncol == 0 {
+            self.zero(l, x);
+            self.sweep(l, b, x, true);
+            return;
+        }
+        let (n, count) = (lv.n, lv.ranges[0].1);
+        let key = (8, l as u32, 0, vi(b), vi(x), 0);
+        self.emit(key, |e| {
+            let lv = &e.g.levels[l];
+            let p = Params { n: n as u32, i0: count, guard: 1, ..Default::default() };
+            e.w.amg_op("a_zero_smooth", Some(e.buf(l, b)), None, Some(e.buf(l, x)), p, n, &lv.mat[0])
+        });
+        self.sweep_from(l, b, x, true, 1);
+    }
+
     /// A cycle on level `l` (not the coarsest) from a zero start: `x ≈ A_l⁻¹ b`.
     fn cycle(&mut self, l: usize, kind: Cycle, b: V, x: V) {
-        self.zero(l, x);
-        for _ in 0..self.st.pre_sweeps {
+        self.zero_and_first_colour(l, b, x);
+        for _ in 1..self.st.pre_sweeps {
             self.sweep(l, b, x, true);
         }
         self.restrict(l, b, x);
@@ -684,28 +956,30 @@ impl<'a> Emit<'a> {
 
     /// The coarse problem of level `l`: `x` from `b` of that level, by one or more cycles.
     fn coarse(&mut self, l: usize, kind: Cycle) {
+        if self.rec.is_none() && self.g.fused.as_ref().is_some_and(|f| f.first == l) {
+            self.visit_fused(l, kind, false);
+            return;
+        }
         if l + 1 == self.g.levels.len() {
             self.direct(l, V::B, V::X);
             return;
         }
-        let g: &'a AmgGpu = self.g;
-        let rb = g.levels[l].r.as_ref().expect("residual vector");
         match kind {
             Cycle::V => self.cycle(l, Cycle::V, V::B, V::X),
             Cycle::W => {
                 // x = B b, then x += B (b - A x); the sum is 2B - BAB, symmetric
                 self.cycle(l, Cycle::W, V::B, V::X);
-                self.residual(l, V::B, V::X, rb, vi(V::R));
+                self.residual_vec(l, V::B, V::X);
                 self.cycle(l, Cycle::W, V::R, V::E);
                 self.add(l, V::X, V::E);
             }
             Cycle::F => {
                 // V, F, V in correction form: (I - VA)(I - FA)(I - VA), symmetric
                 self.cycle(l, Cycle::V, V::B, V::X);
-                self.residual(l, V::B, V::X, rb, vi(V::R));
+                self.residual_vec(l, V::B, V::X);
                 self.cycle(l, Cycle::F, V::R, V::E);
                 self.add(l, V::X, V::E);
-                self.residual(l, V::B, V::X, rb, vi(V::R));
+                self.residual_vec(l, V::B, V::X);
                 self.cycle(l, Cycle::V, V::R, V::E);
                 self.add(l, V::X, V::E);
             }
@@ -730,13 +1004,54 @@ impl Work {
 
     /// The dispatches of `z = B r` for the hierarchy `g` (`r` is the workspace's residual vector).
     pub(super) fn amg_cycle_ops(&self, g: &AmgGpu, z: &wgpu::Buffer, st: &AmgSettings, dense: bool) -> Vec<Op> {
-        let mut e = Emit { w: self, g, z, st: *st, dense, made: HashMap::new(), out: Vec::new() };
+        let mut e = Emit { w: self, g, z, st: *st, dense, made: HashMap::new(), out: Vec::new(), rec: None, lists: Vec::new(), list_of: HashMap::new() };
         if g.levels.len() == 1 {
             e.direct(0, V::B, V::X);
+        } else if g.fused.as_ref().is_some_and(|f| f.first == 0) {
+            e.visit_fused(0, st.cycle, true);
         } else {
             e.cycle(0, st.cycle, V::B, V::X);
         }
-        e.out
+        let Emit { out, lists, .. } = e;
+        if lists.is_empty() {
+            return out.into_iter().map(|i| if let Item::Op(o) = i { o } else { unreachable!() }).collect();
+        }
+        // the lists of steps of the fused part, in one buffer, and the group 1 that reads it
+        let f = g.fused.as_ref().unwrap();
+        let mut words = Vec::new();
+        let spans: Vec<(u32, u32)> = lists
+            .iter()
+            .map(|l| {
+                let s = (words.len() as u32, (l.len() / 8) as u32);
+                words.extend_from_slice(l);
+                s
+            })
+            .collect();
+        let ops_buf = self.ctx.storage_from("amg-fused-ops", bytemuck::cast_slice(&words));
+        let dense_buf = g.dense.as_ref().map_or(&self.dummy_ro, |d| &d.0);
+        let layouts = self.kernels.fuse_layouts();
+        let bind = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("fv-amg-fused"),
+            layout: &layouts.bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: f.ix.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: f.rv.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: f.fw.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: dense_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: ops_buf.as_entire_binding() },
+            ],
+        });
+        let top = f.first == 0;
+        let (ub, wb) = (if top { &self.r } else { g.levels[f.first].b.as_ref().unwrap() }, if top { z } else { g.levels[f.first].x.as_ref().unwrap() });
+        out.into_iter()
+            .map(|i| match i {
+                Item::Op(o) => o,
+                Item::Fused(k) => {
+                    let (start, count) = spans[k];
+                    self.amg_op("c_fused", Some(ub), None, Some(wb), Params { n: count, i0: start, guard: 1, ..Default::default() }, 1, &bind)
+                }
+            })
+            .collect()
     }
 }
 

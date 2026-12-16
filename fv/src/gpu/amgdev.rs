@@ -387,6 +387,8 @@ impl Work {
                 Self::encode_fill(&mut pass, &fills);
                 self.encode(&mut pass, &prog.setup);
             }
+            // the numbers of the fused coarse levels into their pack
+            self.encode_fused_values(&mut enc, &dev.g);
             // one staging buffer: the scalars, the flags, the coarsest level's values
             enc.copy_buffer_to_buffer(&self.sc, 0, &dev.fill.stage, 0, (N_SCALARS * rs) as u64);
             let coarse_bytes = (dev.fill.coarse_slots * rs) as u64;
