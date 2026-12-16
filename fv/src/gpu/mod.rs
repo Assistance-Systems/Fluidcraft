@@ -7,8 +7,9 @@
 //! and a scalar transport step that runs entirely there (see "The operators" below). Work package 4
 //! runs the SIMPLEC flow iteration there ([`GpuSimple`], see "The flow solver" below) and gives
 //! matrices made on the device the AMG preconditioner. Work package 5b puts k-ω SST there
-//! ([`GpuTurbulence`], see "Turbulence" below), and work package 6a time stepping (see "Transient runs"
-//! below). Nothing here is
+//! ([`GpuTurbulence`], see "Turbulence" below), work package 6a time stepping (see "Transient runs"
+//! below) and work package 6b the VOF phase-fraction transport ([`GpuAlpha`], [`GpuMixture`], see
+//! "The phase fraction" below). Nothing here is
 //! used unless asked for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`]
 //! never picks the GPU.
 //!
@@ -151,6 +152,29 @@
 //! binding of three planes, so at 128 MiB per binding a mesh has at most about 5.6 M faces in 64-bit
 //! numbers (11 M in 32-bit), and the upload says so when it does not fit.
 //!
+//! # The phase fraction (work package 6b)
+//!
+//! [`GpuAlpha`] is [`crate::vof::alpha`] on the device: [`advance`](GpuAlpha::advance),
+//! [`advance_substeps`](GpuAlpha::advance_substeps) and [`advance_divergent`](GpuAlpha::advance_divergent) (the
+//! bounded compressive scheme of [`InterfaceScheme`](crate::vof::InterfaceScheme), HRIC or CICSAM or upwind, the
+//! Zalesak limiter, the CPU's sub-cycling and its [`AlphaStats`](crate::vof::AlphaStats)), the cells' and the
+//! free surface's Courant numbers ([`cell_courant`](GpuAlpha::cell_courant),
+//! [`interface_courant`](GpuAlpha::interface_courant): a two-pass reduction and one scalar read back) and the cells
+//! at the free surface. The flux is a face array on the device (as [`GpuSimple`] holds it), α a [`GpuField`] with its
+//! boundary values and conditions, the mean α flux of the step an array the mass flux of a momentum equation takes.
+//! [`GpuMixture`] makes the mixture density and viscosity of [`Phases`](crate::vof::Phases) from α, for the cells and
+//! the faces, and the mass flux ρ_air F + Δρ F_α. A sub-step is 6 dispatches with the limiter (4 without it and with
+//! upwind: see the head of the `alpha` module); the number of sub-steps is decided on the device from the
+//! Courant number, each sub-step does nothing when it is not needed, and a step is **one submission and one
+//! read-back** (of the statistics) when the host's expectation of the count (the count asked for, else the last
+//! step's) is not below the device's. The 64-bit answers are the CPU's to round-off (the tests compare alpha, the alpha flux and
+//! the boundary values over 20 to 24 steps with sub-stepping on hexahedra, graded and skewed hexahedra, tetrahedra,
+//! polyhedra and triangles: equal to the last bit on the software device, 1e-12 allowed), the volume balance is
+//! 1e-16, and 32-bit numbers agree to 1e-4 (on triangles the scheme amplifies a rounding error of 1e-7 to 1e-4
+//! within a revolution, so the 32-bit runs on them are shorter: see the `gpu_alpha` tests). Not on the device: the
+//! multi-fluid transport, the Lee and cavitation sources around α (the divergent form is), and the CPU's
+//! `relax_alpha` and the forcing zones. The example `gpu_alpha_bench` times both.
+//!
 //! # Latency (work package 5a)
 //!
 //! On a discrete GPU the time of a small solve is not arithmetic: every submission, every wait for
@@ -255,6 +279,7 @@
 //! per stage. Overset extra couplings ([`crate::solve::bicgstab_with`]) are not supported on the
 //! device.
 
+mod alpha;
 mod amg;
 mod amgdev;
 mod context;
@@ -270,6 +295,7 @@ mod transport;
 mod turb;
 mod work;
 
+pub use alpha::{GpuAlpha, GpuMixture};
 pub use amg::RowChunk;
 pub use amgdev::HostTopology;
 pub use context::{reset_stats, shared_instance, stats, GpuContext, GpuStats, Precision};
