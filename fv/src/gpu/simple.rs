@@ -65,7 +65,9 @@ use std::time::Instant;
 pub struct GpuSimpleOptions {
     /// The momentum equations (not symmetric): [`DeviceMethod::BiCgStab`].
     pub momentum: DeviceMethod,
-    /// The pressure equation (symmetric): [`DeviceMethod::PcgAmg`] by default. When the hierarchy
+    /// The pressure equation (symmetric): [`DeviceMethod::PcgAmg`] by default, with the GPU's AMG
+    /// settings ([`AmgSettings::gpu`]: the V cycle, which costs the fewest dispatches in all but the
+    /// smallest meshes, and a coarsest level of 128 unknowns; `W` and `F` are one field away). When the hierarchy
     /// does not suit the matrix or does not fit the device, the iteration goes on with
     /// [`DeviceMethod::Pcg`] (Jacobi) and says so in [`GpuSimple::pressure_fallback`].
     pub pressure: DeviceMethod,

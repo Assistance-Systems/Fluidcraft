@@ -12,7 +12,8 @@
 //! Options: `--jump J`, `--tol T`, `--no-dic`, `--no-amg` (the CPU's AMG and the GPU's), `--no-jacobi`
 //! (the GPU's Jacobi), `--no-f32`, `--no-f64`, `--cycle V|W|F` and `--max-coarse N` (the AMG settings
 //! of the CPU's and the GPU's cycle), `--every N` (the most iterations between read-backs of the GPU's
-//! convergence scalars).
+//! convergence scalars), `--unfused` (the GPU's programs without the fused Krylov kernels and the
+//! fused coarse part of the AMG cycle, to compare the dispatches an iteration; the answers are the same).
 //!
 //! One row per solver and mesh. The GPU rows are the solve with the mesh upload, workspace and pipelines
 //! made ("1st"), and again with them kept ("reuse", the best of three). The CPU AMG's row is the second
@@ -36,6 +37,7 @@ fn main() {
     let mut sizes = Vec::new();
     let (mut jump, mut tol) = (1.0, 1e-8);
     let (mut dic, mut amg_on, mut jacobi, mut f32_on, mut f64_on, mut every) = (true, true, true, true, true, 0usize);
+    let mut unfused = false;
     let mut settings = AmgSettings::default();
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -67,6 +69,7 @@ fn main() {
                 };
                 i += 1
             }
+            "--unfused" => unfused = true,
             "--no-dic" => dic = false,
             "--no-amg" => amg_on = false,
             "--no-jacobi" => jacobi = false,
@@ -144,6 +147,9 @@ fn main() {
                 gpu::clear_cache();
                 let solve_once = |x: &mut Vec<f64>| {
                     gpu::with_work(&m, prec, |w| {
+                        if unfused {
+                            w.set_fuse(gpu::Fuse { krylov: false, coarse_rows: 0 });
+                        }
                         if every > 0 {
                             w.check_every = every;
                         }

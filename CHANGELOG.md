@@ -64,6 +64,24 @@ format or the command layer. The Windows package carries the newest version's no
   prisms and distorted cells, a duct with symmetry planes and a backward-facing step, and both
   reach the same steady state. Checked on a software Vulkan device; speed is not yet measured
   on a real GPU. Example: `gpu_simple_bench`.
+- **Fewer round trips in the GPU's finite-volume solvers (experimental).** A SIMPLEC iteration on
+  the device (`GpuSimple`) took 39 submissions and 14 waits for the host on a 12³ cavity, and a
+  CG iteration with the multigrid cycle 21 dispatches (62 on 20³); it is now 5 submissions and 5
+  waits and 9 (15) dispatches, with the same answers (`gpu_latency`, and the existing GPU tests
+  unchanged). The scalar steps of CG and BiCGStab are fused into the reductions' last passes
+  (bit for bit the same numbers; 14 dispatches an iteration became 8, 25 became 14); the coarse
+  levels of the multigrid cycle (up to 2048 unknowns, `Fuse`) run as the steps of one dispatch of
+  one workgroup; the start of a solve (initial residual, converged at the start?) is decided on
+  the device, in the submission of the first block of iterations, whose length is predicted from
+  the solve before; the three momentum solves, the assembly of their matrices and the work after
+  them go in one submission with one read-back (`FvDevice::solve_with`). The V cycle is now the
+  GPU's default with a coarsest level of 128 unknowns (`AmgSettings::gpu()`; it takes more
+  iterations than W but fewer dispatches in all but the smallest meshes; W and F stay selectable,
+  the CPU's default is unchanged). `gpu::stats()` counts submissions, waits, passes, dispatches
+  and buffer writes of a thread; `gpu_simple_bench` and `gpu_solve_bench` take `--unfused` to
+  show the counts without the fusions. Not done: the coarsest matrix's inverse on the device (one
+  wait per pressure solve) and a precomputed inverse for the least-squares gradient. Checked on a
+  software Vulkan device; speed on a real GPU is not yet measured.
 - **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
   now gives the log law on the inlet and in the starting field, on the CPU and the GPU; before,
   the whole inlet took the speed at the reference height. A profile whose speed high up would

@@ -11,7 +11,9 @@
 //! is run first to make the pipelines and the AMG hierarchy), `--tight` (both solvers take every linear
 //! solve to a normalised residual of 1e-10, 1e-5 in 32 bits, instead of the case's production controls
 //! of a tenth for momentum and a hundredth for pressure), `--reps R` (repetitions of each kernel in the
-//! per-kernel timing, 20), `--no-cpu`, `--no-f32`, `--no-f64`, `--no-kernels`.
+//! per-kernel timing, 20), `--no-cpu`, `--no-f32`, `--no-f64`, `--no-kernels`, `--unfused` (the
+//! solvers' programs without the fused Krylov kernels and the fused coarse part of the AMG cycle: the
+//! dispatch counts of the unfused programs, for comparison; the answers are the same).
 //!
 //! Output: the device and the CPU threads, then per mesh one row for the CPU's iteration and one for each
 //! precision of the GPU: milliseconds per iteration (the mean over the timed iterations), the first
@@ -78,6 +80,7 @@ fn main() {
     let (mut iters, mut reps) = (10usize, 20usize);
     let (mut cpu_on, mut f32_on, mut f64_on, mut kernels_on, mut tight) = (true, true, true, true, false);
     let mut case = Case::Cavity;
+    let mut unfused = false;
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < v.len() {
@@ -104,6 +107,7 @@ fn main() {
             "--no-f32" => f32_on = false,
             "--no-f64" => f64_on = false,
             "--no-kernels" => kernels_on = false,
+            "--unfused" => unfused = true,
             n => sizes.push(n.parse::<usize>().unwrap_or_else(|_| panic!("a mesh size, not {n}"))),
         }
         i += 1;
@@ -181,6 +185,9 @@ fn main() {
                     continue;
                 }
             };
+            if unfused {
+                g.dev.set_fuse(gpu::Fuse { krylov: false, coarse_rows: 0 });
+            }
             let setup = t.elapsed().as_secs_f64();
             let mut times = Vec::new();
             let mut last = None;

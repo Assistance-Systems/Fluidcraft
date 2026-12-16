@@ -114,6 +114,74 @@
 //! binding of three planes, so at 128 MiB per binding a mesh has at most about 5.6 M faces in 64-bit
 //! numbers (11 M in 32-bit), and the upload says so when it does not fit.
 //!
+//! # Latency (work package 5a)
+//!
+//! On a discrete GPU the time of a small solve is not arithmetic: every submission, every wait for
+//! a read-back and every compute-pass boundary is a driver round trip (tens of µs, more under
+//! D3D12 on top of Vulkan layers), and a kernel on a coarse level of 100 unknowns costs its launch.
+//! This work package cut those counts, and nothing else: the answers are the ones before. The counts
+//! are kept per thread ([`stats`], [`reset_stats`], [`GpuStats`]: submits, waits for read-backs,
+//! compute passes, dispatches, buffer writes), so a test or a benchmark shows what a solve or an
+//! iteration costs on any device, a software one included (`gpu_latency` tests them).
+//!
+//! * **Krylov kernels** ([`DeviceMethod`], see the `krylov` module). The scalar step after a
+//!   reduction (`alpha = rho / (p, Ap)` and the like) is the tail of the reduction's last pass,
+//!   and the first pass of a reduction is part of the vector or matrix kernel before it
+//!   (`k_vmul_dot`, `k_axpy_l1`, `k_spmv_dot`, ...). Partial sums are the same, so the results are
+//!   bit for bit the unfused ones. A CG iteration with Jacobi is 8 dispatches (was 14), BiCGStab
+//!   14 (was 25).
+//! * **The coarse levels of the AMG cycle** (see the `amg` module): the levels of at most
+//!   [`DEFAULT_FUSE_ROWS`] unknowns (and the dense coarsest solve) are one dispatch of one workgroup
+//!   that runs their whole part of the cycle, W visits included, with barriers between the steps. A
+//!   zero start and the first colour of the first sweep of a level are one dispatch as well.
+//!   [`Fuse`] switches them off for comparison (`--unfused` in the benchmarks).
+//! * **One submission and one wait per solve.** The start of a solve (the residual `r0`, the norm and
+//!   the decision that it is already converged) is made on the device, in the same submission as the
+//!   first block of iterations, which is as long as the solve before in the same array took, and a
+//!   few more ([`FvDevice`] keeps that history per solution array): a solve that needs no more
+//!   iterations than predicted costs one submission, one wait and no buffer write. A prediction that
+//!   is too short costs one more wait (with the next block queued before it is read), never a
+//!   different answer: iterations after the convergence are switched off on the device.
+//! * **Batched solves** ([`FvDevice::solve_with`], [`SolveJob`], [`SolveAround`]): the three
+//!   momentum solves run side by side on their own workspaces (lanes) in one submission with one
+//!   read-back, with the assembly of their matrices before them and the work that needs their
+//!   solutions (the SIMPLEC coefficients, the pressure matrix) after them, in the same submission.
+//!   The `after` plan is encoded again after every block of iterations, so it has to be repeatable:
+//!   a plan that reads a boundary value and then rewrites it gives another answer the second time,
+//!   and [`GpuSimple`] restores the values it overwrites at the start of its plans. A solve with
+//!   the AMG preconditioner on a device matrix is two submissions and two waits (the first
+//!   brings back the coarsest matrix for the host's inverse and the rebuild decision), and
+//!   several of them run in turn.
+//! * **The V cycle is the GPU's default** ([`crate::amg::AmgSettings::gpu`], used by
+//!   [`Preconditioner::Amg`], [`Preconditioner::auto`] and [`GpuSimpleOptions`]): per iteration a V
+//!   cycle has fewer dispatches than W or F on the levels above the fused part (the fused part
+//!   makes the W visits of the small levels free), and it takes more iterations, so the
+//!   comparison is the total: with one level above the fused part (up to about 6 000 cells) W is as
+//!   cheap per iteration and wins by iterations; at 20 000 cells they are equal; at 110 000
+//!   cells V needs 1 650 dispatches for a solve to 1e-8 and W 2 300 (the gap grows with the
+//!   levels). The CPU's default is not changed (W). The GPU's hierarchy also stops at 128
+//!   unknowns ([`crate::amg::AmgSettings::GPU_MAX_COARSE`]) instead of 500: the iterations are the same
+//!   within one or two and the host's dense inverse of the coarsest matrix, which is done
+//!   between the two phases of a device solve, is an order of magnitude cheaper (it grows with the cube of the size). `W` and `F` stay
+//!   selectable with [`crate::solve::set_amg_settings`] and in [`GpuSimpleOptions`].
+//!
+//! Counts per SIMPLEC iteration of the cavity (software device, 64-bit, the solves of the
+//! production controls, `gpu_simple_bench --iters 4`), before and after:
+//!
+//! | mesh | submits | read-backs | passes | dispatches | writes | dispatches per CG iteration |
+//! |------|---------|------------|--------|------------|--------|-----------------------------|
+//! | 12³, before | 39.0 | 14.0 | 28.0 | 707 | 14.0 | 21 (W) |
+//! | 12³, after | 5.0 | 5.0 | 15 | 512 | 4.0 | 9 (V) |
+//! | 20³, before | 40.8 | 15.8 | 29.8 | 1470 | 14.0 | 62 (W) |
+//! | 20³, after | 5.0 | 5.0 | 15 | 668 | 4.0 | 15 (V) |
+//!
+//! The five read-backs are the momentum solves' one and two for each of the two pressure solves
+//! (the coarsest matrix for the host's inverse, then the convergence scalars). The linear
+//! iteration counts rose with the change of cycle (the pressure solves of the 12³ cavity: 5 to 7
+//! each) and the dispatches still fell by a third to a half. What is not done: the coarsest
+//! inverse on the device (it would take the pressure solve's first read-back away), and the
+//! precomputed inverse of the least-squares gradient's 3 × 3 matrices.
+//!
 //! # Precision
 //!
 //! [`Precision::F64`] needs a device with `SHADER_F64` and gives the CPU solver's answer to

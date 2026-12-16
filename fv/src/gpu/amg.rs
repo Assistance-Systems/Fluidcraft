@@ -29,7 +29,7 @@
 //! dispatch, a dense matrix-vector product with the *inverse* of the coarsest matrix, which the
 //! host makes from the Cholesky factor each time the values change (a triangular inverse and a
 //! product, `n³/3` multiply-adds for `n` unknowns, in a fixed order, in parallel over rows: a few
-//! ms at the default 500 unknowns). The reason is the W cycle: it visits the coarsest level
+//! ms at the default 500 unknowns; 0.1 ms at the GPU's 128, `AmgSettings::GPU_MAX_COARSE`). The reason is the W cycle: it visits the coarsest level
 //! `2^(L-2)` times per cycle (16 times for 6 levels), so a read-back to the host for each visit
 //! would cost a device sync 16 times per CG iteration (a submit, copy, map and wait measured 56 µs on
 //! the software device, which has no bus; expect 0.1 to 1 ms on a discrete GPU, to be measured), and a
@@ -37,6 +37,35 @@
 //! some 0.1 µs each) where the product is one dispatch that reads `n²` numbers, a few µs. When the
 //! factorisation breaks down (a singular pure-Neumann matrix), the CPU takes four forward and four
 //! backward sweeps instead; so does the device, with the sweep kernels.
+//!
+//! # The coarse levels in one dispatch
+//!
+//! A level of a few hundred unknowns has no work for a GPU, and every dispatch of a sweep, a
+//! residual or a restriction on it costs its launch and the barrier before the next. From some
+//! level `L0` down, the levels of at most `Fuse::coarse_rows` unknowns (`DEFAULT_FUSE_ROWS`, 2048),
+//! each in one chunk, with a dense coarsest matrix of at most 1024 unknowns, are run by *one
+//! dispatch of one workgroup* (`amgfuse.wgsl`, kernel `c_fused`). The recursion that makes the
+//! dispatch list (`Emit`) has a recording mode: from `L0` down it writes
+//! the steps of the cycle (zero a vector, one colour of a sweep, residual, restriction,
+//! prolongation, add, the dense product) as 8-word records instead of dispatches, and the kernel
+//! interprets the list with all 256 threads, with a storage and a workgroup barrier after every
+//! step. A thread owns a row or an aggregate and sums over its list in the stored order, as the
+//! separate kernels do, so the arithmetic is the same operation for operation. The one exception is
+//! the product with the coarsest inverse, which each thread sums over a whole row in order, where
+//! `a_dense` adds 256 partial sums: the answers differ in the last digits (1e-16 on well-posed
+//! matrices, 3e-11 relative at worst on a coefficient jump of 1000), and the tests allow 1e-10.
+//!
+//! The fused part is the whole of the cycle from `L0` down, so the repeated visits of a W or F
+//! cycle to the small levels are steps of the same dispatch: the cost is one dispatch for every
+//! visit of `L0` (one for a V cycle; a W cycle visits it as often as it visits that level), however deep the recursion below it. Its
+//! structure (`ix`), values (`rv`), vectors (`fw`), the dense inverse (`dn`) and the step lists
+//! (`ops`) are five buffers made with the hierarchy; the values are copied there from the levels'
+//! buffers after they are filled (on the device by `encode_fused_values`; on the host path they
+//! are written with the others). A hierarchy with
+//! fewer than two small levels, a chunked small level, or a dense coarsest matrix over the limit
+//! has no fused part and runs as before. `Fuse { coarse_rows: 0, .. }` switches it off. Where
+//! the first sweep of a level starts from a zero vector (the pre-smoothing of every level below the
+//! finest), the zeroing and the first colour are one kernel (`a_zero_smooth`).
 //!
 //! # Chunks
 //!
