@@ -67,6 +67,28 @@
 //! the first sweep of a level starts from a zero vector (the pre-smoothing of every level below the
 //! finest), the zeroing and the first colour are one kernel (`a_zero_smooth`).
 //!
+//! # The Chebyshev smoother (optional)
+//!
+//! A Gauss–Seidel sweep is one dispatch per colour, and a level of an unstructured mesh has 4 to 10 colours (2 on a
+//! structured box, 6 to 8 on the coarse levels of one): a level of a V cycle is `2 c + 2` dispatches, each with its launch
+//! and the barrier before the next. With [`AmgSettings::smoother`] set to [`Smoother::Chebyshev`] the levels above the fused
+//! coarse part (the fused part and the coarsest level keep what they have) smooth with the Chebyshev polynomial of degree
+//! `d` in `D⁻¹A` instead, on the interval `[2/ratio, 2]` (2 is Gershgorin's bound for the diagonally dominant matrices
+//! the AMG accepts: no eigenvalue is estimated), the same polynomial before and after the coarse correction so that the
+//! cycle stays symmetric. A step is one dispatch (`a_cheb`: the residual of a row, `D⁻¹` times it, the recurrence of the
+//! direction); it reads its neighbours' values, so it writes another vector than it reads (`x` and the level's second
+//! vector `x2`, swapped by the steps; the direction `d` is a third) where a sweep updates in place, and it needs neither a
+//! colour list nor the colours' order. From the zero start the first step needs no matrix (`a_cheb_zero`), so the
+//! pre-smoothing is `d - 1` reads of the matrix, the post-smoothing `d`. A level is `2 d + 2` dispatches, 3 for `d = 1`
+//! where the prolongation is fused into the post step (`a_prolong_cheb`: the step works on `x + P xc`, made where it is
+//! read, which is the same numbers as the two dispatches, bit for bit on the software device the tests ran on).
+//! `d = 1` is damped Jacobi with `ω = 1/(1 + 1/ratio)`; the l1-Jacobi smoother of a matrix whose rows sum to zero is `ω = 1/2`,
+//! a ratio of 1, which the setting does not allow (degree 1 at ratio 1.5, `ω = 0.6`, is the nearest). The coefficients of the steps
+//! are f32 bit patterns in the dispatch's parameters ([`cheb_coefficients`] has the recurrence, and a test checks it
+//! against the minimax polynomial); the vectors `x2` and `d` are made when a solve asks for the smoother and cost two
+//! vectors a level (the Gauss–Seidel cycle's memory is what it was). What it costs and gains is in the `gpu` module's
+//! documentation.
+//!
 //! # Chunks
 //!
 //! A level's entries (`col`, `val`) are bound in windows of at most [`Work::amg_budget`] bytes
@@ -145,9 +167,14 @@ pub(super) struct LevelG {
     jprolong: Option<wgpu::BindGroup>,
 }
 
-/// What the dispatch list was made for: the cycle, the sweeps, whether the coarsest level has its dense inverse, and the
-/// smoother.
-pub(super) type ProgKey = (Cycle, usize, usize, bool, Smoother);
+/// What the dispatch list was made for: the cycle, the sweeps, whether the coarsest level has its dense inverse, the
+/// smoother, and the fusion of the mixed-precision conversion.
+pub(super) type ProgKey = (Cycle, usize, usize, bool, Smoother, bool);
+
+/// The key of the program for the settings `set` and a coarsest level with (`dense`) or without a dense inverse.
+pub(super) fn prog_key(set: &AmgSettings, dense: bool) -> ProgKey {
+    (set.cycle, set.pre_sweeps, set.post_sweeps, dense, set.smoother, set.fuse_convert)
+}
 
 /// The hierarchy of one structure on the device.
 pub(super) struct AmgGpu {
@@ -374,7 +401,7 @@ impl Work {
             Precision::F32 => self.write_amg_values(&mut g, s, h.values32())?,
         };
         times.values = t.elapsed().as_secs_f64() - times.inverse;
-        let key: ProgKey = (set.cycle, set.pre_sweeps, set.post_sweeps, dense, set.smoother);
+        let key: ProgKey = prog_key(&set, dense);
         let prog = match g.prog.take() {
             Some((k, p)) if k == key => p,
             _ => self.build_pcg_amg(&g, &set, dense),
@@ -1096,6 +1123,7 @@ impl<'a> Emit<'a> {
 
     /// Step `step` of the Chebyshev iteration on the iterate `src`, into `dst`; `use_d` adds the previous direction,
     /// `store_d` keeps this one for the next step.
+    #[allow(clippy::too_many_arguments)]
     fn cheb_step(&mut self, l: usize, b: V, src: V, dst: V, step: usize, use_d: bool, store_d: bool) {
         let (cd, cr) = self.coef(step);
         for k in 0..self.g.levels[l].chunks.len() {

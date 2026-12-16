@@ -39,7 +39,7 @@
 //! Cholesky, in the same order of operations) and writes the inverse. A solve that is converged
 //! by its set-up (the start vector already solves the equation) does none of it.
 
-use super::amg::{dense_inverse, AmgGpu, ProgKey};
+use super::amg::{dense_inverse, prog_key, AmgGpu, ProgKey};
 use super::context::{read_staging, GpuContext};
 use super::field::{DeviceMatrix, GpuArray};
 use super::geom::pack;
@@ -371,7 +371,7 @@ impl Work {
             let set = *st;
             // optimistic: the coarsest matrix factorises (it does unless it is singular)
             self.ensure_poly(&mut dev.g, &set);
-            let key: ProgKey = (set.cycle, set.pre_sweeps, set.post_sweeps, direct, set.smoother);
+            let key: ProgKey = prog_key(&set, direct);
             let prog = match dev.g.prog.take() {
                 Some((k, p)) if k == key => p,
                 _ => self.build_pcg_amg(&dev.g, &set, direct),
@@ -465,7 +465,7 @@ impl Work {
             let job = Job { prog: &prog, c: *c, mean: None, load: None, store: Some(x) };
             let r = run_jobs_from(&mut [&mut *self], &[job], &Around { before: None, after: around.after, extras: around.extras }, Some(vec![sc]));
             times.solve = t.elapsed().as_secs_f64();
-            dev.g.prog = Some(((set.cycle, set.pre_sweeps, set.post_sweeps, dense, set.smoother), prog));
+            dev.g.prog = Some((prog_key(&set, dense), prog));
             let (mut infos, extras) = r?;
             return Ok((infos.remove(0), extras));
         }

@@ -103,15 +103,20 @@ pub enum Smoother {
     /// is damped Jacobi with `ω = 2 / (λ (1 + 1/ratio))`. The sweep counts of [`AmgSettings`] do not apply to it. A
     /// level's smoothing from a zero start costs `degree − 1` reads of its matrix, after the coarse correction `degree`.
     /// `fuse_prolong` (degree 1 only): the prolongation and the post-smoothing step are one dispatch, with the same numbers
-    /// bit for bit.
+    /// (bit for bit on the software device the tests ran on).
     Chebyshev { degree: usize, ratio: f64, fuse_prolong: bool },
 }
 
 impl Smoother {
-    /// Chebyshev smoothing of `degree` for the device's cycle with the usual interval ratio (4), the prolongation fused
-    /// into the first post-smoothing step where that is possible.
+    /// The interval ratio of [`Smoother::chebyshev`]: the iterations of the device's solves were within a few per cent of
+    /// their least for ratios from 4 to 12 on the pressure matrices of the tests (a jump of 800, anisotropic and graded
+    /// cells, a free surface); a larger ratio helps degree 3 and hurts degree 1 on anisotropic cells.
+    pub const DEFAULT_RATIO: f64 = 6.0;
+
+    /// Chebyshev smoothing of `degree` for the device's cycle with the interval ratio [`Smoother::DEFAULT_RATIO`], the
+    /// prolongation fused into the first post-smoothing step where that is possible.
     pub fn chebyshev(degree: usize) -> Smoother {
-        Smoother::Chebyshev { degree, ratio: 4.0, fuse_prolong: true }
+        Smoother::Chebyshev { degree, ratio: Smoother::DEFAULT_RATIO, fuse_prolong: true }
     }
 
     /// Whether this is a polynomial smoother.
@@ -137,6 +142,11 @@ pub struct AmgSettings {
     pub theta: f64,
     /// The smoother of the cycle on the device (the CPU's is Gauss–Seidel whatever this says).
     pub smoother: Smoother,
+    /// Mixed-precision solves on the device (`DeviceMethod::PcgAmgMixed`): the conversion of the cycle's correction to 64-bit
+    /// numbers, the copy of the old preconditioned residual and the two dot products of the flexible CG are one kernel (two
+    /// dispatches and a vector copy fewer per iteration; the same numbers bit for bit). Ignored by the CPU and by the other
+    /// device methods.
+    pub fuse_convert: bool,
 }
 
 impl Default for AmgSettings {
@@ -149,6 +159,7 @@ impl Default for AmgSettings {
             max_coarse: 500,
             theta: 0.25,
             smoother: Smoother::GaussSeidel,
+            fuse_convert: false,
         }
     }
 }

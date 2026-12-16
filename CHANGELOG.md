@@ -187,6 +187,18 @@ format or the command layer. The Windows package carries the newest version's no
   hull of 146 000 cells on the software device (6 steps, `--gpu` and `--gpu-f32`, a restart and a `--resume`): C_T
   and C_F agree with the CPU run's to 6e-5 in 64-bit numbers. The speed on a real GPU is not yet measured, and the
   KCS hull file itself was not run on the device.
+- **Where the time of the GPU's pressure solve goes, and two optional ways to cut dispatches (experimental).** The example
+  `gpu_amg_profile` times each kernel of one AMG-PCG iteration (64-bit and mixed-precision solves, a box with a
+  coefficient jump or a KCS-like octree mesh with prism layers): dispatches, time and the model's bytes per kernel and level,
+  the sum against the whole iteration replayed, the cost of an empty dispatch, on the GPU's timestamp queries where the
+  adapter has them (`GpuContext::new_profiling`). Two new settings of `AmgSettings`, both off by default and ignored by the CPU:
+  `smoother = Smoother::Chebyshev { degree, ratio, fuse_prolong }` smooths the levels above the fused coarse part with a Chebyshev
+  polynomial of degree 1 to 4 in `D⁻¹A` (one dispatch a degree, no colours: `2 d + 2` dispatches a level, 3 for degree 1, against
+  `2 c + 2` for `c` colours of Gauss–Seidel), and `fuse_convert` puts the mixed solve's conversion up, the copy of the old `z` and the
+  flexible CG's dot products into one kernel (two dispatches and a vector copy fewer, the same numbers). Both reach the 64-bit
+  tolerance and the same answer to 1e-10 as the default on the pressure matrices of the tests; the iterations, dispatches and model's bytes
+  of an iteration are in the `gpu` module's documentation (a 1.73 M cell box: Chebyshev 1 takes 24 dispatches an iteration against 67
+  and 1.16 times the iterations). Counted on a software Vulkan device (`gpu_smoother`); whether either is faster on a real GPU is not measured.
 - **Mixed-precision pressure solve on the GPU (experimental).** `DeviceMethod::PcgAmgMixed` (feature `gpu` of
   `fluidcraft-fv`) solves a pressure matrix on the device by CG in 64-bit numbers (matrix, solution, residual,
   recurrences and stopping rule as before) preconditioned by the multigrid cycle in 32-bit numbers, on a 32-bit copy of the

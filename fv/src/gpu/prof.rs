@@ -322,6 +322,8 @@ fn op_bytes(op: &Op, rs: u64, cg: u64, ni: u64, dims: &[Dims]) -> u64 {
         ("k_spmv_dot", _) => n_items * (4 + 4 * cg) + 2 * ni * (8 + cg),
         ("m_down_r", _) => n_items * (8 + 4),
         ("m_up", _) => n_items * (4 + 8),
+        // the correction up and the flexible CG's two dot products: the 32-bit correction, the residual, the old z read, the new z written
+        ("m_up_dot2", _) => n_items * (4 + 8 + 8 + 8),
         (k, _) => {
             let vectors: u64 = match k {
                 "k_fill" => 1,
@@ -411,6 +413,7 @@ impl Work {
 
         // each distinct dispatch alone, after a fresh start
         restart()?;
+        #[allow(clippy::mutable_key_type)] // a buffer is a handle: equal handles are the same buffer
         let mut alone: HashMap<wgpu::Buffer, f64> = HashMap::new();
         for op in ops {
             if alone.contains_key(op.id()) {

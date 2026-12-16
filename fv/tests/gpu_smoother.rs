@@ -389,3 +389,65 @@ fn chebyshev_on_a_singular_matrix() {
         assert!(rel_diff(&centred(&ch.x), &centred(&gs.x)) < 1e-9);
     }
 }
+
+/// The conversion of the mixed-precision cycle's correction fused into the kernel of the flexible CG's dot products
+/// (`AmgSettings::fuse_convert`): the same iterations and the very same answer, two dispatches fewer per iteration and the
+/// vector copy of the old z gone; with either smoother, V and W cycles, and with the Krylov fusions off (where it does not apply).
+#[test]
+fn the_fused_conversion_changes_nothing() {
+    let Some(ctx) = device() else { return };
+    let (name, m, a) = cases().into_iter().find(|(n, _, _)| n.starts_with("4:1")).unwrap();
+    for (label, sm) in [("Gauss-Seidel", Smoother::GaussSeidel), ("cheb2", Smoother::chebyshev(2))] {
+        for cycle in [Cycle::V, Cycle::W] {
+            let plain = settings(cycle, sm);
+            let fused = AmgSettings { fuse_convert: true, ..plain };
+            let (r0, r1) = (run(&ctx, &m, &a, plain, true, None), run(&ctx, &m, &a, fused, true, None));
+            println!("{name}, {label}, {cycle:?}: {} iterations, {} dispatches; fused conversion {} iterations, {} dispatches; the answers differ by {:e}", r0.info.iterations, r0.dispatches, r1.info.iterations, r1.dispatches, rel_diff(&r1.x, &r0.x));
+            assert!(r0.info.converged && r1.info.converged);
+            assert_eq!(r0.info.iterations, r1.info.iterations);
+            assert_eq!(r0.info.final_residual.to_bits(), r1.info.final_residual.to_bits());
+            assert!(rel_diff(&r1.x, &r0.x) < 1e-14, "{:e}", rel_diff(&r1.x, &r0.x));
+            assert_eq!(r0.dispatches, r1.dispatches + 2);
+        }
+    }
+    // with the Krylov fusions off there is no fused reduction to put the conversion in: nothing changes
+    let s = AmgSettings { fuse_convert: true, ..settings(Cycle::V, Smoother::GaussSeidel) };
+    let off = Some(Fuse { krylov: false, coarse_rows: gpu::DEFAULT_FUSE_ROWS });
+    let (r0, r1) = (run(&ctx, &m, &a, settings(Cycle::V, Smoother::GaussSeidel), true, off), run(&ctx, &m, &a, s, true, off));
+    assert_eq!(r0.info.iterations, r1.info.iterations);
+    assert_eq!(r0.dispatches, r1.dispatches);
+    // the 64-bit cycle and a 64-bit solve do not have the conversion
+    let (r0, r1) = (run(&ctx, &m, &a, settings(Cycle::V, Smoother::GaussSeidel), false, None), run(&ctx, &m, &a, s, false, None));
+    assert_eq!((r0.info.iterations, r0.dispatches), (r1.info.iterations, r1.dispatches));
+}
+
+/// Not a check: the iterations of the polynomial smoother against the ratio of its interval (`cargo test ... -- --ignored
+/// --nocapture`), the table the default ratio was taken from. Degree 1 is damped Jacobi with `1 / (1 + 1 / ratio)`; the
+/// l1-Jacobi smoother of a matrix with zero row sums (the excess of a row `D - sum |a_ij|` is zero: Neumann pressure
+/// matrices) is damped Jacobi with 1/2, which is a ratio of 1, below the 1.5 the setting allows.
+#[test]
+#[ignore]
+fn ratio_sweep() {
+    let Some(ctx) = device() else { return };
+    let ratios = [1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 20.0, 30.0];
+    for (name, m, a) in cases().into_iter().filter(|(n, _, _)| n.starts_with("hex 20") || n.starts_with("4:1") || n.starts_with("40:1") || n.starts_with("dam")) {
+        for fuse in [None, Some(Fuse { krylov: true, coarse_rows: 0 })] {
+            let gs = run(&ctx, &m, &a, settings(Cycle::V, Smoother::GaussSeidel), false, fuse);
+            println!("{name}, {}: Gauss-Seidel {} iterations", if fuse.is_none() { "coarse levels fused" } else { "nothing fused" }, gs.info.iterations);
+            print!("  ratio  ");
+            for r in ratios {
+                print!("{r:>5}");
+            }
+            println!();
+            for degree in 1..=3 {
+                print!("  cheb{degree}   ");
+                for r in ratios {
+                    let sm = Smoother::Chebyshev { degree, ratio: r, fuse_prolong: true };
+                    let ch = run(&ctx, &m, &a, settings(Cycle::V, sm), false, fuse);
+                    print!("{:>5}", ch.info.iterations);
+                }
+                println!();
+            }
+        }
+    }
+}

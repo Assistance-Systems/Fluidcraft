@@ -309,17 +309,21 @@ impl Work {
     /// the CPU.
     pub(super) fn build_pcg_amg(&self, g: &super::amg::AmgGpu, st: &crate::amg::AmgSettings, dense: bool) -> Prog {
         let flexible = st.pre_sweeps != st.post_sweeps;
-        self.build_pcg_with_cycle(Some(g), flexible, &|z| self.amg_cycle_ops(g, z, st, dense))
+        self.build_pcg_with_cycle(Some(g), flexible, None, &|z| self.amg_cycle_ops(g, z, st, dense))
     }
 
     /// CG whose preconditioner is the dispatches `cycle(z)` makes (`z = B r` from the workspace's residual
     /// vector), flexible (Polak–Ribière) or not. `g` is the hierarchy whose fine level makes the matrix
     /// product in 32-bit numbers (`None` in 64-bit numbers, which use the plain product). The 64-bit CG of a
     /// mixed-precision solve brings its own cycle, which runs on the 32-bit side (see `amgmixed`).
-    pub(super) fn build_pcg_with_cycle(&self, g: Option<&super::amg::AmgGpu>, flexible: bool, cycle: &dyn Fn(&wgpu::Buffer) -> Vec<Op>) -> Prog {
+    pub(super) fn build_pcg_with_cycle(&self, g: Option<&super::amg::AmgGpu>, flexible: bool, fused_up: Option<&wgpu::Buffer>, cycle: &dyn Fn(&wgpu::Buffer) -> Vec<Op>) -> Prog {
         let f = self.fuse.krylov;
+        // `fused_up` is the 32-bit solution of a mixed-precision cycle that the cycle's ops leave unconverted: the kernel
+        // that does the conversion up also makes the flexible recurrence's two dot products and keeps the old z (it needs
+        // the fused reductions: with `Fuse::krylov` off the conversion stays its own dispatch, made by the caller)
+        let fused_up = fused_up.filter(|_| flexible && f);
         let (z, p, q) = (self.vector("z"), self.vector("p"), self.vector("q"));
-        let zo = flexible.then(|| self.vector("zo"));
+        let zo = (flexible && fused_up.is_none()).then(|| self.vector("zo"));
         let (x, b, r) = (&self.x, &self.b, &self.r);
         // In 32-bit numbers the matrix product is the hierarchy's form of the residual, which keeps
         // the constants of a singular pressure matrix exact; the 64-bit solver uses the CPU's (and
@@ -340,7 +344,11 @@ impl Work {
             iter.push(self.vec_op("k_copy", Some(&z), None, Some(zo), 0, 0, 1, true));
         }
         iter.extend(cycle(&z));
-        if let Some(zo) = &zo {
+        if let Some(x32) = fused_up {
+            let p2 = Params { n: self.n as u32, sgn: 1, guard: 1, b2: self.np(), ..Default::default() };
+            iter.push(self.op("m_up_dot2", Some(x32), Some(r), Some(&z), p2, self.dims, None));
+            iter.extend(self.fin_step(slot::RHO, Some(slot::RZO), true, PCG_BETA_FLEX));
+        } else if let Some(zo) = &zo {
             if f {
                 // r . z and r . z_old in one pass
                 let p2 = Params { n: self.n as u32, sgn: 1, guard: 1, b2: self.np(), ..Default::default() };

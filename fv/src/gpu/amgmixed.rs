@@ -78,7 +78,7 @@
 //!   decision rests on the last bits the aggregations differ (a coarsest level of 197 unknowns against 452 in one
 //!   measured case, an iteration more or less), which is part of the spread of the numbers.
 
-use super::amg::{dense_inverse, AmgGpu, ProgKey};
+use super::amg::{dense_inverse, prog_key, AmgGpu, ProgKey};
 use super::amgdev::{DevAmg, HostTopology};
 use super::context::{read_staging, GpuContext, Precision};
 use super::field::{DeviceMatrix, GpuArray};
@@ -156,12 +156,15 @@ impl Work {
     /// vectors), the correction converted up.
     fn build_mixed_pcg(&self, w32: &Work, g: &AmgGpu, st: &AmgSettings, dense: bool) -> Prog {
         let n = self.n as u32;
-        self.build_pcg_with_cycle(None, true, &|z| {
+        // `AmgSettings::fuse_convert`: the conversion up is part of the kernel of the flexible CG's dot products (krylov.rs)
+        let fused = st.fuse_convert && self.fuse.krylov;
+        self.build_pcg_with_cycle(None, true, fused.then_some(&w32.x), &|z| {
             let down = self.op_with_part("m_down_r", Some(&self.r), None, Some(&w32.r), &w32.sc, Params { n, guard: 1, ..Default::default() }, self.dims);
-            let up = self.op("m_up", Some(&w32.x), None, Some(z), Params { n, guard: 1, ..Default::default() }, self.dims, None);
             let mut ops = vec![down];
             ops.extend(w32.amg_cycle_ops(g, &w32.x, st, dense));
-            ops.push(up);
+            if !fused {
+                ops.push(self.op("m_up", Some(&w32.x), None, Some(z), Params { n, guard: 1, ..Default::default() }, self.dims, None));
+            }
             ops
         })
     }
@@ -202,7 +205,7 @@ impl Work {
             let direct = dev.s.direct;
             let set = *st;
             w32.ensure_poly(&mut dev.g, &set);
-            let key: ProgKey = (set.cycle, set.pre_sweeps, set.post_sweeps, direct, set.smoother);
+            let key: ProgKey = prog_key(&set, direct);
             let prog = match dev.g.prog.take() {
                 Some((k, p)) if k == key => p,
                 _ => self.build_mixed_pcg(w32, &dev.g, &set, direct),
@@ -300,7 +303,7 @@ impl Work {
             let job = Job { prog: &prog, c: *c, mean: None, load: None, store: Some(x) };
             let r = run_jobs_from(&mut [&mut *self], &[job], &Around { before: None, after: around.after, extras: around.extras }, Some(vec![sc]));
             times.solve = t.elapsed().as_secs_f64();
-            dev.g.prog = Some(((set.cycle, set.pre_sweeps, set.post_sweeps, dense, set.smoother), prog));
+            dev.g.prog = Some((prog_key(&set, dense), prog));
             dev.solves += 1;
             w32.damg = Some(dev);
             self.amg_times = times;

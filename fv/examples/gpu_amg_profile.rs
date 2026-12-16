@@ -33,9 +33,9 @@
 //!
 //! Options: `--mesh box|kcs`, `--base H`, `--jump J`, `--tol T` (1e-10), `--cycle V|W|F`, `--max-coarse N`, `--pre N`, `--post N`,
 //! `--smoother gs|cheb1|cheb2|cheb3|cheb4` (Gauss-Seidel, the default, or the Chebyshev polynomial of that degree), `--ratio R`
-//! (the Chebyshev interval `[2/R, 2]`, default 4), `--no-fuse-prolong` (degree 1: the prolongation as its own dispatch),
+//! (the Chebyshev interval `[2/R, 2]`, default 6), `--no-fuse-prolong` (degree 1: the prolongation as its own dispatch), `--fuse-convert` (the mixed solve's conversion up, the copy of z and the two dot products of the flexible CG in one kernel),
 //! `--fuse-rows N` (the coarse levels of at most N unknowns run as one dispatch; default 2048, 0 = none), `--no-f64` (skip the
-//! 64-bit cycle), `--no-mixed`, `--f32` (add the 32-bit solve), `--reps R` (20), `--iters I` (5), `--host-clock`, `--no-profile`
+//! 64-bit cycle), `--no-mixed`, `--f32` (add the 32-bit solve), `--reps R` (20), `--iters I` (5), `--reuse N` (the solves repeated with everything kept, 3), `--host-clock`, `--no-profile`
 //! (the solves only).
 
 use fluidcraft_fv::field::{Bc, ScalarField};
@@ -62,6 +62,8 @@ struct Args {
     ratio: f64,
     fuse_prolong: bool,
     fuse_rows: usize,
+    /// Solves repeated with everything kept (the best one is reported).
+    reuse: usize,
     f64_cycle: bool,
     mixed: bool,
     f32: bool,
@@ -78,9 +80,10 @@ fn parse() -> Args {
         tol: 1e-10,
         settings: AmgSettings::gpu(),
         degree: 0,
-        ratio: 4.0,
+        ratio: Smoother::DEFAULT_RATIO,
         fuse_prolong: true,
         fuse_rows: gpu::DEFAULT_FUSE_ROWS,
+        reuse: 3,
         f64_cycle: true,
         mixed: true,
         f32: false,
@@ -146,6 +149,7 @@ fn parse() -> Args {
                 i += 1
             }
             "--no-fuse-prolong" => a.fuse_prolong = false,
+            "--fuse-convert" => a.settings.fuse_convert = true,
             "--fuse-rows" => {
                 a.fuse_rows = val(i).parse().expect("--fuse-rows N");
                 i += 1
@@ -156,6 +160,10 @@ fn parse() -> Args {
             }
             "--iters" => {
                 a.opts.iterations = val(i).parse().expect("--iters I");
+                i += 1
+            }
+            "--reuse" => {
+                a.reuse = val(i).parse().expect("--reuse N");
                 i += 1
             }
             "--host-clock" => a.opts.gpu_clock = false,
@@ -199,7 +207,7 @@ fn main() {
         "AMG: {:?} cycle, {} pre and {} post sweeps, coarsest level at most {} unknowns, coarse levels of at most {} unknowns fused into one dispatch; tolerance {:e}",
         a.settings.cycle, a.settings.pre_sweeps, a.settings.post_sweeps, a.settings.max_coarse, a.fuse_rows, a.tol
     );
-    println!("smoother: {:?}", a.settings.smoother);
+    println!("smoother: {:?}; fused conversion of the mixed solve: {}", a.settings.smoother, a.settings.fuse_convert);
     let mut variants: Vec<(&str, Precision, bool)> = Vec::new();
     if ctx.f64 && a.f64_cycle {
         variants.push(("64-bit cycle", Precision::F64, false));
@@ -247,9 +255,9 @@ fn run(ctx: &Arc<GpuContext>, m: &FvMesh, a: &LduMatrix, label: &str, prec: Prec
         let info = d.solve(&mat, &x, method, &c).unwrap_or_else(|e| panic!("GPU solve: {e}"));
         (info, t.elapsed().as_secs_f64(), gpu::stats().since(before))
     };
-    let (info, first, _) = run_once(&mut d);
-    let (mut best, mut cost) = (f64::INFINITY, gpu::GpuStats::default());
-    for _ in 0..3 {
+    let (info, first, first_cost) = run_once(&mut d);
+    let (mut best, mut cost) = (first, first_cost);
+    for _ in 0..args.reuse {
         let (_, s, k) = run_once(&mut d);
         if s < best {
             best = s;
@@ -271,6 +279,17 @@ fn run(ctx: &Arc<GpuContext>, m: &FvMesh, a: &LduMatrix, label: &str, prec: Prec
         times.solve * 1e3
     );
     println!("    host cost of that solve: {cost}");
+    // what the solve is in all, for the comparison of variants (smoother, cycle, coarsest level): iterations times what an iteration
+    // costs in dispatches and in the cycle's modelled bytes (the CG's own passes are the same for every variant of the cycle)
+    let (dispatches, cycle_bytes) = if mixed { (w.mixed_dispatches(), w.mixed_cycle_bytes()) } else { (w.damg_dispatches(), w.damg_cycle_bytes()) };
+    println!(
+        "    in all: {} iterations x {} dispatches = {} dispatches; x {:.1} MiB of the cycle's model per iteration = {:.2} GiB",
+        info.iterations,
+        dispatches,
+        info.iterations * dispatches,
+        cycle_bytes as f64 / 1048576.0,
+        info.iterations as f64 * cycle_bytes as f64 / 1073741824.0
+    );
     if !args.profile {
         return;
     }
