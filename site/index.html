@@ -85,10 +85,22 @@
   .say p { margin: 0 0 8px; } .say p:last-child { margin: 0; }
   .chat-input { margin: 0 14px 14px; border: 1px solid var(--rule); border-radius: 12px; padding: 10px 14px; color: var(--muted); font-size: .9rem; display: flex; justify-content: space-between; }
   figcaption { font-size: .88rem; color: var(--muted); margin-top: 10px; }
-  @media (prefers-reduced-motion: no-preference) {
-    .chat .step { animation: show .01s linear backwards; }
-    @keyframes show { from { opacity: 0; } to { opacity: 0; } }
-  }
+  .chat-head .replay { margin-left: 8px; font: inherit; font-size: .76rem; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--rule); background: transparent; color: var(--muted); cursor: pointer; display: none; }
+  .chat.js .chat-head .replay { display: inline-block; }
+  .chat .replay:hover { color: var(--accent); border-color: var(--accent); }
+  .chat .replay:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .chat.js .step { display: none; }
+  .chat.js .step.on { display: flex; animation: pop .28s ease-out; }
+  .chat.js .card.on, .chat.js .say.on { display: block; }
+  @keyframes pop { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  .chat .typing { display: none; gap: 4px; padding: 8px 2px; }
+  .chat .typing.on { display: flex; }
+  .chat .typing i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: .35; animation: blink 1s infinite; }
+  .chat .typing i:nth-child(2) { animation-delay: .15s; } .chat .typing i:nth-child(3) { animation-delay: .3s; }
+  @keyframes blink { 50% { opacity: 1; } }
+  .chat .caret::after { content: ""; display: inline-block; width: 2px; height: 1em; margin-left: 2px; vertical-align: text-bottom; background: currentColor; animation: blink 1s steps(2) infinite; }
+  .chat-input span.ph.typed { color: var(--ink); }
+  @media (prefers-reduced-motion: reduce) { .chat .step, .chat .typing { animation: none !important; } .chat .typing i, .chat .caret::after { animation: none; } }
 
   /* sections */
   section { padding: 56px 0; border-top: 1px solid var(--rule); }
@@ -163,11 +175,12 @@
 
     <figure>
       <div class="chat" role="img" aria-label="A recorded chat with an AI agent, shortened: asked for the drag on a 10 mm ball, the agent sets up a coarse case; the advisor says it is against best practice, with its source and a fix; the agent applies the fix, runs the case, and reports a drag coefficient of 1.18, 9 % above the textbook value, with a grid study as the next step.">
-        <div class="chat-head"><span class="dots"><i></i><i></i><i></i></span><span class="ttl">AI agent</span><span class="pill">FluidCraft connected (MCP)</span></div>
+        <div class="chat-head"><span class="dots"><i></i><i></i><i></i></span><span class="ttl">AI agent</span><span class="pill">FluidCraft connected (MCP)</span><button type="button" class="replay" aria-label="Play the demo again">&#8635; Replay</button></div>
         <div class="chat-body">
         <!-- DEMO-START: from the recorded session (launch/mcp-demo/transcript.md), shortened -->
-          <div class="msg me step" style="animation-delay:0.2s"><div class="bubble">What is the drag on a 10 mm ball in air at 0.15 m/s? Check the setup with the advisor before you run it.</div></div>
+          <div class="msg me step" style="animation-delay:0.2s"><div class="bubble">Make me a wind tunnel for this 10 mm ball and tell me its drag in air at 0.15 m/s. Check the setup with the advisor before you run it.</div></div>
           <div class="msg"><span class="avatar">&#10022;</span><div class="reply">
+            <div class="typing" aria-hidden="true"><i></i><i></i><i></i></div>
             <div class="tool step" style="animation-delay:0.8s"><b>geometry_import</b> {"path": "sphere.stl", "unit": "cm"}</div>
             <div class="tool step" style="animation-delay:1.4s"><b>case_set</b> {"speed": 0.15, "cells": 12, "flow_throughs": 1.5}</div>
             <div class="tool step" style="animation-delay:2.0s"><b>advice_list</b></div>
@@ -182,9 +195,9 @@
           </div></div>
         <!-- DEMO-END -->
         </div>
-        <div class="chat-input"><span>Ask your agent to set up a simulation…</span><span>&#8593;</span></div>
+        <div class="chat-input"><span class="ph">Ask your agent to set up a simulation…</span><span>&#8593;</span></div>
       </div>
-      <figcaption>A recorded session, shortened. A script played the agent and wrote the first and the last line; the tool calls and FluidCraft's answers, the advisor's words included, are the program's own output. The textbook value is Schiller and Naumann's.</figcaption>
+      <figcaption>A recorded session, shortened, replayed by a script on this page: no AI is running here. A script played the agent in the recording and wrote the first and the last line; the tool calls and FluidCraft's answers, the advisor's words included, are the program's own output. The textbook value is Schiller and Naumann's.</figcaption>
     </figure>
   </div>
 
@@ -334,5 +347,51 @@
     <p>FluidCraft is not affiliated with, endorsed by or sponsored by Siemens, Ansys, OpenCFD, the OpenFOAM Foundation or SimScale. Simcenter STAR-CCM+ is a trademark of Siemens. Ansys Fluent is a trademark of Ansys, Inc. OpenFOAM is a trademark of OpenCFD Ltd. SimScale is a trademark of SimScale GmbH. Claude is a trademark of Anthropic. Other names are trademarks of their owners.</p>
   </div>
 </footer>
+<script>
+(function () {
+  var chat = document.querySelector(".chat");
+  if (!chat) return;
+  var body = chat.querySelector(".chat-body"), input = chat.querySelector(".chat-input .ph");
+  var placeholder = input.textContent, steps = [].slice.call(chat.querySelectorAll(".step"));
+  var typing = chat.querySelector(".typing"), me = steps[0], say = steps[steps.length - 1];
+  var meText = me.querySelector(".bubble").textContent, sayText = say.querySelector("p").textContent;
+  var reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var run = 0, timers = [];
+  function later(fn, ms) { timers.push(setTimeout(fn, ms)); }
+  function reset() { timers.forEach(clearTimeout); timers = []; steps.forEach(function (e) { e.classList.remove("on"); });
+    typing.classList.remove("on"); input.textContent = placeholder; input.classList.remove("typed");
+    me.querySelector(".bubble").textContent = meText; say.querySelector("p").textContent = sayText; }
+  function showAll() { reset(); steps.forEach(function (e) { e.classList.add("on"); }); }
+  function type(el, text, speed, done, cls) { var i = 0; (function tick() { i += 1 + (Math.random() < .3 ? 1 : 0);
+      el.textContent = text.slice(0, i); if (i < text.length) later(tick, speed); else done(); })(); }
+  function play() {
+    reset(); if (reduce) return showAll();
+    var h = body.offsetHeight; body.style.minHeight = h + "px"; // keep the card from jumping
+    var id = ++run, bubble = me.querySelector(".bubble");
+    // 1. the question is typed in the input box, then sent
+    input.classList.add("typed");
+    type(input, meText, 22, function () { later(function () {
+      input.textContent = placeholder; input.classList.remove("typed");
+      bubble.textContent = meText; me.classList.add("on");
+      typing.classList.add("on");
+      // 2. the agent works: each tool call, then each answer
+      var t = 1200;
+      steps.slice(1, -1).forEach(function (e, k) {
+        later(function () { typing.classList.remove("on"); e.classList.add("on"); typing.parentNode.appendChild(typing); typing.classList.add("on"); }, t);
+        t += e.classList.contains("tool") ? 900 : 1400;
+      });
+      // 3. the answer streams in
+      later(function () { typing.classList.remove("on"); var p = say.querySelector("p"); say.classList.add("on");
+        var words = sayText.split(" "), n = 0; (function w() { n += 2; p.textContent = words.slice(0, n).join(" ");
+          if (n < words.length) later(w, 45); })(); }, t);
+    }, 450); }, 14);
+  }
+  chat.classList.add("js"); chat.querySelector(".replay").addEventListener("click", play);
+  if ("IntersectionObserver" in window && !reduce) {
+    steps.forEach(function (e) { e.classList.remove("on"); });
+    new IntersectionObserver(function (es, o) { if (es[0].isIntersecting) { o.disconnect(); play(); } }, { threshold: .4 }).observe(chat);
+  } else showAll();
+})();
+</script>
 </body>
 </html>
