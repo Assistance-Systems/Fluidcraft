@@ -9,8 +9,8 @@
 //! Each argument `n` is a mesh: with `--case tank2d` (default) `2n × n` cells (n = 224 is 100 000 cells, n = 700 is 1 million),
 //! with `--case tank3d` `n × n × n` (n = 46 is 100 000, n = 100 is 1 million). The tank is closed at the sides and the
 //! floor and open to the atmosphere on the top, a column of water at the left wall (0.4 of the length, 0.6 of the height)
-//! collapses, with the plain gravity flux on both solvers (`Settings::level_gravity` off: the level gravity is another
-//! module of the device). The time step is the one a gravity-wave Courant number of `--co` (0.3) gives. Options:
+//! collapses, with the plain gravity flux on both solvers (`Settings::level_gravity` off) or, with `--level`, the level
+//! gravity (the CPU's `level_gravity_flux`, `GpuLevelGravity` on the device). The time step is the one a gravity-wave Courant number of `--co` (0.3) gives. Options:
 //! `--steps N` (the steps timed, 5; one more is run first to make the pipelines and the multigrid hierarchy), `--sst` (k-ω SST
 //! with the wall law on the walls), `--predictor`, `--correctors K` (3), `--non-orth K` (0), `--scheme euler|bdf2` (bdf2),
 //! `--tight` (both solvers take every linear solve to a normalised residual of 1e-10, 1e-5 in 32 bits, instead of the
@@ -63,6 +63,7 @@ struct Options {
     scheme: TimeScheme,
     tight: bool,
     cg: bool,
+    level: bool,
 }
 
 const G: f64 = 9.81;
@@ -90,7 +91,7 @@ fn make(o: &Options, n: usize, p: Option<Precision>) -> (TwoPhase, f64) {
         Case::Tank3d => 1.0 / n as f64,
     };
     let mut settings = Settings {
-        level_gravity: false,
+        level_gravity: o.level,
         time_scheme: o.scheme,
         correctors: o.correctors,
         non_orth_correctors: o.non_orth,
@@ -136,7 +137,7 @@ fn transport_controls(tight: bool, p: Option<Precision>) -> Option<Controls> {
 
 fn main() {
     let mut sizes = Vec::new();
-    let mut o = Options { case: Case::Tank2d, steps: 5, co: 0.3, sst: false, predictor: false, correctors: 3, non_orth: 0, scheme: TimeScheme::Bdf2, tight: false, cg: false };
+    let mut o = Options { case: Case::Tank2d, steps: 5, co: 0.3, sst: false, predictor: false, correctors: 3, non_orth: 0, scheme: TimeScheme::Bdf2, tight: false, cg: false, level: false };
     let (mut cpu_on, mut f32_on, mut f64_on) = (true, true, true);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -153,6 +154,7 @@ fn main() {
             "--co" => o.co = value("--co").parse().unwrap(),
             "--correctors" => o.correctors = value("--correctors").parse().unwrap(),
             "--non-orth" => o.non_orth = value("--non-orth").parse().unwrap(),
+            "--level" => o.level = true,
             "--scheme" => {
                 o.scheme = match value("--scheme").as_str() {
                     "euler" => TimeScheme::Euler,
