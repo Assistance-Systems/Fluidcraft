@@ -1029,20 +1029,32 @@ fn plot_of(ui: &mut egui::Ui, case: &Case, text: &str, report: &str, out: &mut V
 
 fn new_scene_menu(ui: &mut egui::Ui, case: &Case, out: &mut Vec<Command>) {
     let add = |ui: &mut egui::Ui, text: &str, kind: SceneKind, out: &mut Vec<Command>| edit(ui, text, Edit::AddScene { scene: Scene::new(kind.default_name(), kind) }, out);
-    // field scenes first: any field on sections, the part, streamlines, arrows or isosurfaces
-    ui.menu_button("Field scene", |ui| {
-        let planned = fluidcraft_api::scenes::planned_fields(case);
-        let fields: Vec<&str> = planned.iter().map(|(n, _, _)| *n).collect();
-        for s in crate::scene_editor::Starter::ALL.into_iter().filter(|s| s.offered(&fields)) {
+    // the scenes as STAR-CCM+ has them: pick the part and the field in the scene's panel
+    let planned = fluidcraft_api::scenes::planned_fields(case);
+    let fields: Vec<&str> = planned.iter().map(|(n, _, _)| *n).collect();
+    for s in crate::scene_editor::Starter::ALL.into_iter().filter(|s| s.is_generic()) {
+        let hint = match s {
+            crate::scene_editor::Starter::ScalarScene => "A field as colours on a derived part or the walls: pick the part and the field in the panel",
+            crate::scene_editor::Starter::MeshScene => "The cells (their edges) on a derived part or the walls: pick the parts in the panel. Needs saved fields from a run; to look at a mesh before a run use Mesh check.",
+            crate::scene_editor::Starter::VectorScene => "Arrows of a vector field on a derived part or the walls",
+            _ => "Streamlines seeded from a derived part, a line, a plane or a sphere",
+        };
+        if ui.button(s.label()).on_hover_text(hint).clicked() {
+            out.push(Command::NewFieldScene(s));
+            ui.close();
+        }
+    }
+    ui.menu_button("Ready-made views", |ui| {
+        for s in crate::scene_editor::Starter::ALL.into_iter().filter(|s| !s.is_generic() && s.offered(&fields)) {
             item(ui, s.label(), Command::NewFieldScene(s), out);
         }
     })
     .response
-    .on_hover_text("A scene of displayers coloured by any field: scalar, vector or tensor component (STAR-CCM+: scalar, vector and streamline scenes)");
+    .on_hover_text("Scenes that start with a section, isosurface or streamlines already placed around the part");
     add(ui, "Geometry", SceneKind::Geometry, out);
     add(ui, "Velocity, Z section", SceneKind::VelocityHorizontal, out);
     add(ui, "Velocity, Y section", SceneKind::VelocityVertical, out);
-    ui.menu_button("Mesh", |ui| {
+    ui.menu_button("Mesh check (before a run)", |ui| {
         for m in case.meshes.iter() {
             add(ui, &m.name, SceneKind::Mesh { mesh: m.name.clone(), also: vec![] }, out);
         }
