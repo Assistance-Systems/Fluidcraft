@@ -53,6 +53,10 @@ pub fn materials() -> Vec<Paint> {
         paint("Sack", [0.55, 0.40, 0.24], 0.95),
         paint("Present green", [0.08, 0.45, 0.18], 0.4),
         paint("Present blue", [0.12, 0.28, 0.72], 0.4),
+        paint("Present red", [0.70, 0.05, 0.07], 0.4),
+        paint("Ear inner", [0.85, 0.55, 0.50], 0.7),
+        paint("Glass", [0.9, 0.95, 1.0], 0.05),
+        Paint { name: "Lantern", color: [1.0, 0.7, 0.3], glow: [9.0, 5.0, 1.6], roughness: 0.3, metallic: 0.0 },
     ]
 }
 
@@ -172,6 +176,17 @@ pub fn pieces() -> Vec<Piece> {
             ellipsoid(q, [1.01, 0.12, 0.80], [0.055, 0.048, 0.05]).min(ellipsoid(q, [-1.12, 0.12, 0.78], [0.055, 0.048, 0.05]))
         }),
         piece("Eye", 0.004, move |p| sphere(m(p), [0.985, 0.081, 1.745], 0.024)),
+        // bigger ears with a pink inside, a white belly, a bushy tail, nostrils on the muzzle
+        piece("Fur", 0.008, move |p| {
+            let q = m(p);
+            ellipsoid(q, [0.76, 0.15, 1.90], [0.035, 0.07, 0.115]).max(-(ellipsoid(q, [0.775, 0.15, 1.90], [0.03, 0.05, 0.095])))
+        }),
+        piece("Ear inner", 0.006, move |p| ellipsoid(m(p), [0.775, 0.145, 1.895], [0.018, 0.05, 0.09])),
+        piece("White fur", 0.01, move |p| band(rudolph_body(p), (p[2] - 1.04).max(-(p[2] - 0.8)).max((p[0] - 0.45).max(-0.5 - p[0])), 0.006)),
+        piece("White fur", 0.008, move |p| {
+            capsule2(p, [-0.80, 0.0, 1.27], [-0.98, 0.0, 1.36], 0.06, 0.03).min(capsule2(p, [-0.80, 0.0, 1.27], [-0.96, 0.03, 1.22], 0.05, 0.025)).min(capsule2(p, [-0.80, 0.0, 1.27], [-0.96, -0.03, 1.22], 0.05, 0.025))
+        }),
+        piece("Eye", 0.004, move |p| sphere(m(p), [1.14, 0.028, 1.585], 0.012)),
         piece("Nose", 0.005, move |p| sphere(p, scene::NOSE.0, scene::NOSE.1)),
         // a red harness: a collar round the neck and a strap round the chest, with golden bells
         piece("Harness", 0.009, move |p| {
@@ -234,6 +249,17 @@ pub fn pieces() -> Vec<Piece> {
         }),
         piece("White fur", 0.008, move |p| sphere(p, [-4.18, 0.0, 2.6], 0.07)),
     ];
+    // a lantern hanging at the front of the sleigh, a third present and Santa's glasses
+    v.push(piece("Lantern", 0.01, move |p| ellipsoid(p, [-2.58, 0.0, 1.50], [0.045, 0.045, 0.06])));
+    v.push(piece("Gold", 0.006, move |p| {
+        capsule(p, [-2.58, 0.0, 1.43], [-2.58, 0.0, 1.575], 0.006).min(capsule(p, [-2.62, 0.0, 1.40], [-2.58, 0.0, 1.575], 0.01)).min(sphere(p, [-2.58, 0.0, 1.575], 0.018))
+    }));
+    v.push(piece("Present red", 0.012, move |p| round_box(p, [-3.35, -0.2, 1.31], [0.12, 0.1, 0.07], 0.012)));
+    v.push(piece("White fur", 0.005, move |p| round_box(p, [-3.35, -0.2, 1.31], [0.12, 0.022, 0.078], 0.008).min(round_box(p, [-3.35, -0.2, 1.31], [0.022, 0.1, 0.078], 0.008))));
+    v.push(piece("Glass", 0.004, move |p| {
+        let q = m(p);
+        (sphere(q, [-3.775, 0.07, 2.19], 0.038)).max(-(sphere(q, [-3.775, 0.07, 2.19], 0.033))).min(capsule(q, [-3.775, 0.035, 2.19], [-3.775, 0.0, 2.19], 0.004))
+    }));
     // two presents in the sack, with gold ribbons and bows
     for (c, h, name) in [([-4.40, 0.17, 1.97], [0.11, 0.11, 0.10], "Present green"), ([-4.30, -0.17, 1.95], [0.10, 0.10, 0.09], "Present blue")] {
         v.push(piece(name, 0.012, move |p| round_box(p, c, h, 0.012)));
