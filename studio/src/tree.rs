@@ -1274,6 +1274,9 @@ pub fn tree(ui: &mut egui::Ui, case: &Case, st: &mut TreeState) -> Vec<Command> 
         cx.out.push(Command::Open(NodeId::ReportValues));
     }
 
+    // plots, field functions, derived parts and tools stay out of the tree until used; the
+    // "Add to the set-up" menu (setuptree::add_menu) makes them
+    if case.monitors.iter().next().is_some() {
     folder(
         ui,
         cx,
@@ -1294,7 +1297,9 @@ pub fn tree(ui: &mut egui::Ui, case: &Case, st: &mut TreeState) -> Vec<Command> 
         },
         new_menu(|ui, out| new_plot_menu(ui, case, out)),
     );
+    }
 
+    if !case.field_functions.is_empty() {
     folder(
         ui,
         cx,
@@ -1332,6 +1337,8 @@ pub fn tree(ui: &mut egui::Ui, case: &Case, st: &mut TreeState) -> Vec<Command> 
         },
     );
 
+    }
+    if !case.derived_parts.is_empty() {
     folder(
         ui,
         cx,
@@ -1356,6 +1363,7 @@ pub fn tree(ui: &mut egui::Ui, case: &Case, st: &mut TreeState) -> Vec<Command> 
         },
         new_menu(crate::derived_parts::new_menu),
     );
+    }
 
     folder(
         ui,
@@ -1383,12 +1391,16 @@ pub fn tree(ui: &mut egui::Ui, case: &Case, st: &mut TreeState) -> Vec<Command> 
     );
 
     tools_folder(ui, case, cx);
+    crate::setuptree::add_menu(ui, case, cx.st, &mut cx.out);
     std::mem::take(&mut cx.out)
 }
 
 /// Tools: the global parameters, named values that numbers of the case can follow (ƒx), and the
 /// tables, values of fields on parts in rows.
 fn tools_folder(ui: &mut egui::Ui, case: &Case, cx: &mut Cx) {
+    if case.parameters.is_empty() && case.tables.is_empty() {
+        return;
+    }
     folder(
         ui,
         cx,
@@ -1396,6 +1408,7 @@ fn tools_folder(ui: &mut egui::Ui, case: &Case, cx: &mut Cx) {
         "Tools",
         true,
         |ui, cx| {
+            if !case.parameters.is_empty() {
             folder(
                 ui,
                 cx,
@@ -1422,6 +1435,8 @@ fn tools_folder(ui: &mut egui::Ui, case: &Case, cx: &mut Cx) {
                 },
                 crate::nodeactions::none,
             );
+            }
+            if !case.tables.is_empty() {
             folder(
                 ui,
                 cx,
@@ -1442,6 +1457,7 @@ fn tools_folder(ui: &mut egui::Ui, case: &Case, cx: &mut Cx) {
                 },
                 crate::nodeactions::none,
             );
+            }
         },
         crate::nodeactions::none,
     );
