@@ -118,6 +118,9 @@ fn make(o: &Options, n: usize, p: Option<Precision>) -> (TwoPhase, f64) {
     (s, dt)
 }
 
+/// The CPU's state after the steps: u, p_rgh, α.
+type Reference = (Vec<Vec<f64>>, Vec<f64>, Vec<f64>);
+
 fn maxdiff(a: &[f64], b: &[f64]) -> f64 {
     let scale = b.iter().map(|v| v.abs()).fold(1e-300, f64::max);
     a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max) / scale
@@ -200,7 +203,7 @@ fn main() {
     println!("{:>9} {:>5}  {:<10} {:>10} {:>9} {:>14} {:>9}  host per step: submits, read-backs, passes, dispatches, writes; phases of a waited step (ms)", "cells", "n", "engine", "ms/step", "1st ms", "p iterations", "diff");
     for &n in &sizes {
         let nc = o.case.cells(n);
-        let mut reference: Option<(Vec<Vec<f64>>, Vec<f64>, Vec<f64>)> = None;
+        let mut reference: Option<Reference> = None;
         if cpu_on {
             let (mut s, dt) = make(&o, n, None);
             let mut times = Vec::new();

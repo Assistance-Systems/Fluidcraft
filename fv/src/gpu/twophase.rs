@@ -58,6 +58,8 @@
 //! a pressure boundary, and the turbulence models other than k-ω SST. [`GpuTwoPhase::new`] returns an error with those names, and
 //! the caller runs the case on the CPU.
 
+#![allow(clippy::needless_range_loop)]
+
 use super::alpha::{GpuAlpha, GpuMixture};
 use super::context::{read_staging, GpuContext, Precision};
 use super::field::{DeviceMatrix, GpuArray, GpuField};
@@ -1002,7 +1004,7 @@ impl GpuTwoPhase {
     fn step_inner(&mut self, dt: f64) -> Result<StepReport, String> {
         let st = self.settings;
         let dims = self.dims;
-        if !(dt > 0.0) || !dt.is_finite() {
+        if !dt.is_finite() || dt <= 0.0 {
             return Err(format!("the time step must be positive, not {dt}"));
         }
         let mut times = TwoPhaseTimes::default();
