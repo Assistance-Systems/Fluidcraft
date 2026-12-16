@@ -117,18 +117,32 @@ impl Default for AmgSettings {
 }
 
 impl AmgSettings {
-    /// The settings the GPU path starts from: the defaults with the V cycle. A visit to the next
-    /// coarser level costs a handful of dispatches on a device, whose cost is its latency rather
-    /// than the arithmetic, and the W cycle makes two visits to every level (a visit to level `l`
-    /// per cycle is `2^l`: 268 dispatches per iteration on 5 levels against 62). The V cycle needs
-    /// about 1.3 to 1.6 times the iterations (24 against 18 on a 24^3 grid, 40 against 25 on 48^3),
-    /// so a solve costs 2 to 3 times fewer dispatches in total, and the gap widens with every level.
-    /// [`GpuSimpleOptions::default`](crate::gpu::GpuSimpleOptions) and the preconditioner of
-    /// [`SymSolver::Gpu`](crate::solve::SymSolver::Gpu) use them, unless the thread's settings
-    /// were set ([`crate::solve::set_amg_settings`]); the CPU's default stays the W cycle.
+    /// The settings the GPU path starts from: the defaults with the V cycle and a smaller coarsest
+    /// level ([`AmgSettings::GPU_MAX_COARSE`] unknowns).
+    ///
+    /// * What an iteration costs on a device is its dispatches, not its arithmetic. A visit to the
+    ///   next coarser level costs a handful of dispatches, and the W cycle makes two visits to every
+    ///   level (a visit to level `l` per cycle is `2^l`: 268 dispatches per iteration on 5 levels
+    ///   against 62 for V, before the coarse levels are fused). The V cycle needs about 1.3 to 1.6
+    ///   times the iterations (24 against 18 on a 24^3 grid, 40 against 25 on 48^3), so a solve costs
+    ///   2 to 3 times fewer dispatches in total, and the gap widens with every level.
+    /// * The coarsest level is inverted on the host, between two submissions of the solve, every
+    ///   time its values change (two pressure solves per SIMPLEC iteration): `n^3` operations, 1 to 5
+    ///   ms for the default 500 unknowns on four cores, where the device's iterations take less. At
+    ///   128 the inverse costs a sixtieth of that and the dense product is read by one workgroup in
+    ///   a few microseconds; the extra level is free once the coarse levels run as one dispatch
+    ///   (`gpu::Fuse`). It takes 15 % more iterations on a smooth 48^3 Poisson-type
+    ///   problem and the same on a stiff one (jump 1000: 45 either way).
+    ///
+    /// `gpu::GpuSimpleOptions::default()` and the preconditioner of
+    /// [`SymSolver::Gpu`](crate::solve::SymSolver) use them, unless the thread's settings
+    /// were set ([`crate::solve::set_amg_settings`]); the CPU's default stays the W cycle with 500.
     pub fn gpu() -> AmgSettings {
-        AmgSettings { cycle: Cycle::V, ..AmgSettings::default() }
+        AmgSettings { cycle: Cycle::V, max_coarse: AmgSettings::GPU_MAX_COARSE, ..AmgSettings::default() }
     }
+
+    /// The coarsest level of [`AmgSettings::gpu`]: at most this many unknowns.
+    pub const GPU_MAX_COARSE: usize = 128;
 
     pub(crate) fn clamped(self) -> AmgSettings {
         AmgSettings {

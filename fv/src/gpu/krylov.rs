@@ -419,6 +419,16 @@ impl Work {
         Prog { _vectors: vec![rhat, p, v, y, s, zz, t], mean, setup, init, iter, rho_old: 1.0, adaptive: false }
     }
 
+    /// The dispatches of one iteration of the program of `method` as it was last built (0 before the
+    /// first solve with it; for [`DeviceMethod::PcgAmg`] the cycle's included).
+    pub fn dispatches_per_iteration(&self, method: DeviceMethod) -> usize {
+        match method {
+            DeviceMethod::Pcg => self.pcg.as_ref().map_or(0, |p| p.dispatches_per_iteration()),
+            DeviceMethod::BiCgStab => self.bicg.as_ref().map_or(0, |p| p.dispatches_per_iteration()),
+            DeviceMethod::PcgAmg(_) => self.amg_dispatches().max(self.damg_dispatches()),
+        }
+    }
+
     /// Solve `A x = source` for the symmetric `a` by Jacobi-preconditioned conjugate gradients, from
     /// the start vector `x`. `a` must belong to the mesh of this workspace.
     pub fn pcg(&mut self, a: &LduMatrix, x: &mut [f64], c: &Controls) -> Result<SolveInfo, String> {

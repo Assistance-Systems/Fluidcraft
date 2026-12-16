@@ -367,9 +367,6 @@ impl Work {
         let dummy = &self.dummy_ro;
         let nl = s.levels.len();
         let fuse_from = self.fuse_start(s, ge, cap)?;
-        if std::env::var("FV_AMG_DEBUG").is_ok() {
-            eprintln!("AMG levels (rows, colours): {:?}, fused from {:?}", s.levels.iter().map(|l| (l.pat.n, l.cstart.len() - 1)).collect::<Vec<_>>(), fuse_from);
-        }
         let mut bytes = 0u64;
         let mut levels: Vec<LevelG> = Vec::with_capacity(nl);
         let bg = |entries: [&wgpu::Buffer; 6]| {
