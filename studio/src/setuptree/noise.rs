@@ -84,6 +84,11 @@ fn menus(ui: &mut egui::Ui, slot: Slot, out: &mut Vec<Command>) {
     }
 }
 
+/// The choices of the New entry of the off folder, for the "Add to the set-up" menu.
+pub(crate) fn menus_for_add() -> impl FnMut(&mut egui::Ui, Slot, &mut Vec<Command>) {
+    menus
+}
+
 /// The menu of far-field noise once it is on: [`menus`], and its far field and spectra.
 fn on_menu(ui: &mut egui::Ui, slot: Slot, out: &mut Vec<Command>) {
     match slot {
@@ -96,6 +101,10 @@ fn on_menu(ui: &mut egui::Ui, slot: Slot, out: &mut Vec<Command>) {
 /// The Far-field noise folder.
 pub(crate) fn folder_ui(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out: &mut Vec<Command>) {
     let a = case.setup.acoustics.as_ref();
+    // off: not in the tree; "Add to the set-up" switches it on
+    if a.is_none() {
+        return;
+    }
     let cx = &mut Cx { case, st, out };
     folder(
         ui,
@@ -104,10 +113,7 @@ pub(crate) fn folder_ui(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out:
         &["acoustics"],
         FOLDER,
         |ui, cx| {
-            let Some(a) = a else {
-                ui.weak("  (off: right-click to hear the part's noise)");
-                return;
-            };
+            let Some(a) = a else { return };
             let method = match a.method {
                 AcousticMethod::Fwh => "FW-H",
                 AcousticMethod::Curle => "Curle",

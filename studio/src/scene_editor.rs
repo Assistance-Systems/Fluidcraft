@@ -549,6 +549,13 @@ fn presets<'a>(cx: &'a Context) -> Vec<Preset<'a>> {
             ));
         }
     }
+    v.push((
+            "Mesh (cell edges) on the part",
+            Box::new(move || {
+                let mut d = Displayer::new("Mesh", Shape::Surfaces { names: vec![] }, ColorBy::Solid { rgb: [0.8; 3] });
+                d.edges = true;
+                d
+            }),));
     v
 }
 
@@ -569,6 +576,12 @@ const VENTILATION_SECTIONS: [VentilationSection; 5] = [
 /// it (unless the part itself is what is coloured).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Starter {
+    /// STAR-CCM+'s scalar, vector and streamline scenes: one displayer on a derived part (else
+    /// the walls), the part and the field picked in its panel.
+    ScalarScene,
+    MeshScene,
+    VectorScene,
+    StreamlineScene,
     Scalar,
     Pressure,
     Vector,
@@ -589,7 +602,11 @@ pub enum Starter {
 }
 
 impl Starter {
-    pub const ALL: [Starter; 15] = [
+    pub const ALL: [Starter; 19] = [
+        Starter::ScalarScene,
+        Starter::MeshScene,
+        Starter::VectorScene,
+        Starter::StreamlineScene,
         Starter::Scalar,
         Starter::Pressure,
         Starter::Vector,
@@ -610,6 +627,10 @@ impl Starter {
     /// The menu entry.
     pub fn label(self) -> &'static str {
         match self {
+            Starter::ScalarScene => "Scalar scene",
+            Starter::MeshScene => "Mesh scene",
+            Starter::VectorScene => "Vector scene",
+            Starter::StreamlineScene => "Streamline scene",
             Starter::Scalar => "Scalar: section coloured by velocity",
             Starter::Pressure => "Scalar: part coloured by pressure",
             Starter::Vector => "Vector: velocity arrows on a section",
@@ -631,6 +652,10 @@ impl Starter {
     /// The new scene's name (made unique by the case).
     pub fn scene_name(self) -> &'static str {
         match self {
+            Starter::ScalarScene => "Scalar scene",
+            Starter::MeshScene => "Mesh scene",
+            Starter::VectorScene => "Vector scene",
+            Starter::StreamlineScene => "Streamline scene",
             Starter::Scalar => "Velocity section",
             Starter::Pressure => "Pressure on the part",
             Starter::Vector => "Velocity vectors",
@@ -662,8 +687,13 @@ impl Starter {
             Starter::Mach => Some("Section plane coloured by Mach number"),
             Starter::Schlieren => Some("Section plane coloured by the density gradient (schlieren)"),
             Starter::AgeOfAir | Starter::Pmv | Starter::Ppd | Starter::DraughtRate | Starter::Humidity => self.ventilation().map(|v| v.1),
-            Starter::Empty => None,
+            Starter::Empty | Starter::ScalarScene | Starter::MeshScene | Starter::VectorScene | Starter::StreamlineScene => None,
         }
+    }
+
+    /// True for the three STAR-style scenes.
+    pub fn is_generic(self) -> bool {
+        matches!(self, Starter::ScalarScene | Starter::MeshScene | Starter::VectorScene | Starter::StreamlineScene)
     }
 
     /// The ventilation section it shows, for the ventilation and comfort starters.
@@ -697,6 +727,45 @@ pub fn new_scene(cx: &Context, starter: Starter) -> FieldScene {
     let mut f = FieldScene::default();
     // the time and step of the fields shown, as every new field scene has them
     f.show_time_and_step(true);
+    if starter.is_generic() {
+        // on the first derived surface (a plane, grid, isosurface, sphere…), else on the walls
+        let part: Vec<String> = cx.parts.iter().find(|p| p.2).map(|p| vec![p.0.clone()]).unwrap_or_default();
+        let (c, l) = (cx.centre, cx.size.max(1e-6));
+        let speed = colored("Velocity", Component::Magnitude, Colormap::BlueRed);
+        let d = match starter {
+            Starter::ScalarScene => {
+                let pressure = if has(cx, "Pressure coefficient") { "Pressure coefficient" } else { "Pressure" };
+                let color = if part.is_empty() { colored(pressure, Component::Magnitude, Colormap::CoolWarm) } else { speed };
+                Displayer::new("Scalar", Shape::Surfaces { names: part.clone() }, color)
+            }
+            Starter::MeshScene => {
+                // the cell edges on the part (or the first derived part), no colours
+                let mut d = Displayer::new("Mesh", Shape::Surfaces { names: part.clone() }, ColorBy::Solid { rgb: [0.8; 3] });
+                d.edges = true;
+                d
+            }
+            Starter::VectorScene => {
+                let shape = Shape::Vectors { field: "Velocity".into(), at: VectorSites::Surfaces { names: part.clone() }, scale: 0.0, spacing: 0.0, solid: false, projected: false, uniform: false };
+                Displayer::new("Vector", shape, colored("Velocity", Component::Magnitude, Colormap::Viridis))
+            }
+            _ => {
+                let x = c[0] - 0.75 * l;
+                let seeds = if part.is_empty() {
+                    Seeds::Line { from: [x, c[1] - 0.75 * l, c[2]], to: [x, c[1] + 0.75 * l, c[2]], count: 20 }
+                } else {
+                    Seeds::Surfaces { names: part.clone(), count: 50 }
+                };
+                let shape = Shape::Streamlines { field: "Velocity".into(), seeds, direction: StreamDirection::Both, max_length: 0.0, step: 0.0, max_steps: 0 };
+                Displayer::new("Streamlines", shape, speed)
+            }
+        };
+        // the part in grey beside it, unless the displayer is on the part
+        if !matches!(&d.shape, Shape::Surfaces { names } if names.is_empty()) {
+            f.displayers.push(Displayer::new("Part", Shape::Surfaces { names: vec![] }, ColorBy::Solid { rgb: [0.75; 3] }));
+        }
+        f.displayers.push(d);
+        return f;
+    }
     let Some(label) = starter.preset() else {
         return f;
     };
@@ -1347,6 +1416,11 @@ fn displayer_ui(ui: &mut egui::Ui, d: &mut Displayer, cx: &Context) {
         ui.checkbox(&mut d.clipped, "Clipped").on_hover_text("the scene's clip planes hide part of it; off draws it whole");
         ui.end_row();
         displayer_mirror_row(ui, d, cx);
+        if matches!(d.shape, Shape::Isosurface { .. }) {
+            field(ui, "Smooth geometry").on_hover_text("Rounds of smoothing of the surface's shape, so it loses the mesh's staircase (Taubin: it does not shrink). 0 draws the surface as the mesh gives it. Colours and values are not changed.");
+            ui.add(egui::DragValue::new(&mut d.smooth_geometry).range(0..=50).speed(0.2).suffix(" rounds"));
+            ui.end_row();
+        }
         if matches!(d.shape, Shape::Surfaces { .. } | Shape::Section { .. } | Shape::Threshold { .. }) {
             field(ui, "Cell edges");
             ui.checkbox(&mut d.edges, "").on_hover_text("draw the mesh on top of the colours");
@@ -1414,6 +1488,7 @@ mod tests {
         for s in Starter::ALL {
             let f = new_scene(&cx, s);
             match s {
+                _ if s.is_generic() => assert!(!f.displayers.is_empty()),
                 Starter::Empty => assert!(f.displayers.is_empty()),
                 Starter::Pressure => assert!(matches!(f.displayers[..], [Displayer { shape: Shape::Surfaces { .. }, color: ColorBy::Field { .. }, .. }])),
                 // a room's section alone, at seated head height

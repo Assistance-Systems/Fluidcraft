@@ -13,8 +13,24 @@
 //! cargo run --release -p fluidcraft-fv --example kcs -- --iges KCS_hull_SVA.igs \
 //!     [--grid coarse|medium|fine] [--out kcs-out] [--t-end 40] [--release 6] [--fixed] [--mesh-only]
 //!     [--checkpoint-every 15] [--keep 2] [--resume [latest|<file>]] [--mixed] [--solver auto|dic|amg]
-//!     [--p-tol 1e-12] [--p-reltol 0]
+//!     [--p-tol 1e-12] [--p-reltol 0] [--steps N] [--gpu | --gpu-f32] [--gpu-profile 50]
 //! ```
+//!
+//! `--gpu` (with `--fixed`, and the cargo feature `gpu`: `cargo run --release -p fluidcraft-fv --features gpu
+//! --example kcs -- ... --fixed --gpu`) runs every step on the GPU in 64-bit numbers (on the coarse grid and an RTX 4070 Ti
+//! it follows the CPU's C_T to 0.2 % after 30 steps at a seventh of the time per step), `--gpu-f32` in 32-bit numbers
+//! (about five times faster than 64-bit on such a card, but NOT yet accurate enough for this case: on the coarse grid the
+//! Courant number jumps after 8 steps and the time step collapses; the pressure tolerance is at least 2e-6). The case is built as for the
+//! CPU, made into a `GpuTwoPhase` once, and the loop calls the device: the time step and the α sub-steps from the Courant
+//! numbers it computed in the last step, the inlet ramp, the damping target and the frame acceleration as queued
+//! writes, the step, and the force on the hull patches and the Courant number from the step's own read-back; the
+//! fields come back to the host only for a VTU file, a restart file and the end (and with `KCS_GPU_DIAG` or
+//! `KCS_TRACE` for the diagnostics of the log lines that need them). A case the device does not take (the names are
+//! `TwoPhase::gpu_blockers`), a missing adapter, a card without 64-bit floats for `--gpu` or a build without the
+//! feature runs on the CPU with the reason printed. The log lines give milliseconds per step; at the end the run
+//! prints the time per phase (a step in every `--gpu-profile` steps, 50 by default, 0 = none, is run with each phase
+//! waited for) and the host's cost per step (submissions, waits for read-backs, compute passes, dispatches, buffer
+//! writes). `--steps N` ends the run after N steps (for timing). `--mixed` and `--solver` are the CPU's.
 //!
 //! `--solver` picks the preconditioner of the pressure solves: `dic` (the diagonal incomplete
 //! Cholesky of old), `amg` (aggregation multigrid) or `auto` (the default: AMG from 200 000 cells
@@ -91,6 +107,14 @@ struct Args {
     p_tol: f64,
     /// Residual drop that also ends the last corrector's p_rgh solve (default 0: off).
     p_reltol: f64,
+    /// Run the steps on the GPU (needs `--fixed` and the cargo feature `gpu`).
+    gpu: bool,
+    /// ... in 32-bit numbers.
+    gpu_f32: bool,
+    /// Every n-th GPU step is run with each phase waited for and timed (0: none).
+    gpu_profile: usize,
+    /// End the run after this many steps (this run's, not counting those before a resume).
+    steps: Option<usize>,
 }
 
 fn args() -> Args {
@@ -111,6 +135,10 @@ fn args() -> Args {
         max_courant: None,
         p_tol: 1e-12,
         p_reltol: 0.0,
+        gpu: false,
+        gpu_f32: false,
+        gpu_profile: 50,
+        steps: None,
     };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -147,6 +175,19 @@ fn args() -> Args {
             }
             "--fixed" => a.fixed = true,
             "--mixed" => a.mixed = true,
+            "--gpu" => a.gpu = true,
+            "--gpu-f32" => {
+                a.gpu = true;
+                a.gpu_f32 = true
+            }
+            "--gpu-profile" => {
+                a.gpu_profile = next(i).parse().expect("--gpu-profile N (every N-th step, 0 = none)");
+                i += 1
+            }
+            "--steps" => {
+                a.steps = Some(next(i).parse().expect("--steps N"));
+                i += 1
+            }
             "--solver" => {
                 use fluidcraft_fv::solve::SymSolver;
                 a.solver = match next(i).as_str() {
@@ -191,6 +232,10 @@ fn args() -> Args {
             o => panic!("unknown argument {o}"),
         }
         i += 1;
+    }
+    if a.gpu && !a.fixed {
+        eprintln!("--gpu and --gpu-f32 need --fixed: the device has no moving mesh and no coupling to the hull's motion");
+        std::process::exit(1);
     }
     a
 }
@@ -833,20 +878,67 @@ fn main() {
     // relaxed over several iterations: with a loose tolerance (1e-4 m) the first iteration
     // already passes, the exchange becomes explicit and the heave force oscillates and grows.
     let coupling_tol = env_top("KCS_COUPLING_TOL", 1e-7);
+    // The device case, made once from the host's (after a resume: from the resumed state).
+    let hull_patches = vec!["hull".to_string(), "hull-dry".to_string()];
+    let mut device: Option<device::Device> = None;
+    if a.gpu {
+        if a.mixed || !matches!(a.solver, fluidcraft_fv::solve::SymSolver::Auto) {
+            println!("note: --mixed and --solver are the CPU's linear solvers; the device has its own (multigrid-preconditioned CG)");
+        }
+        let t_open = Instant::now();
+        match device::Device::open(&run.solver, a.gpu_f32, &hull_patches) {
+            Ok((d, what)) => {
+                println!("GPU: {what}; case on the device in {:.1} s", t_open.elapsed().as_secs_f64());
+                device = Some(d);
+            }
+            Err(e) => println!("--gpu: {e}\n  the run goes on the CPU"),
+        }
+    }
+    // Whether the host's fields are those of the device now (they are the device's after a `to_host`, until the next step).
+    let mut host_fresh = true;
+    let gpu_diag = std::env::var("KCS_GPU_DIAG").is_ok() || std::env::var("KCS_TRACE").is_ok();
+    // device timing: seconds of the steps (the first one makes the pipelines and the hierarchy), of the profiled steps and
+    // of their phases
+    let (mut dev_first, mut plain_time, mut plain_steps) = (0.0, 0.0, 0usize);
+    let (mut prof_time, mut prof_steps, mut prof_phases) = (0.0, 0usize, [0.0; PHASES.len()]);
+    device::reset_host_cost();
     let ts = Instant::now();
     let step0 = step;
-    while run.solver.time < a.t_end {
-        dt = run.solver.stable_dt(
-            control.max_courant,
-            control.max_interface_courant * control.substep_cap(&run.solver) as f64,
-            (dt * control.max_growth).min(control.max_dt),
-        );
-        let t_new = run.solver.time + dt;
+    loop {
+        let t_now = device.as_ref().map_or(run.solver.time, |d| d.time());
+        if t_now >= a.t_end || a.steps.is_some_and(|n| step - step0 >= n) {
+            break;
+        }
+        let t_step = Instant::now();
+        let substep_cap = control.substep_cap(&run.solver);
+        dt = match device.as_ref() {
+            Some(d) => d
+                .stable_dt(
+                    control.max_courant,
+                    control.max_interface_courant * substep_cap as f64,
+                    (dt * control.max_growth).min(control.max_dt),
+                )
+                .unwrap_or_else(|e| device_failed(&e, step)),
+            None => run.solver.stable_dt(
+                control.max_courant,
+                control.max_interface_courant * substep_cap as f64,
+                (dt * control.max_growth).min(control.max_dt),
+            ),
+        };
+        let t_new = t_now + dt;
         let r = if ramp > 0.0 { (t_new / ramp).min(1.0) } else { 1.0 };
         let f = (0.5 - 0.5 * (std::f64::consts::PI * r).cos()) * SPEED;
         if std::env::var("KCS_CLOSED").is_err() {
-            run.solver.set_patch_velocity("domain/x+", [-f, 0.0, 0.0]);
-            run.solver.set_damping_target([-f, 0.0, 0.0]);
+            match device.as_mut() {
+                Some(d) => {
+                    d.set_patch_velocity("domain/x+", [-f, 0.0, 0.0]).unwrap_or_else(|e| device_failed(&e, step));
+                    d.set_damping_target([-f, 0.0, 0.0]);
+                }
+                None => {
+                    run.solver.set_patch_velocity("domain/x+", [-f, 0.0, 0.0]);
+                    run.solver.set_damping_target([-f, 0.0, 0.0]);
+                }
+            }
             // The whole tank speeds up with the inflow (the frame of a towed model that
             // accelerates), so the ramp raises no long wave at the inlet. Without it the wave
             // sloshes through the 36 m tank and C_T reads several times too high for many seconds.
@@ -857,11 +949,24 @@ fn main() {
                 0.0
             };
             if std::env::var("KCS_NO_FRAME_ACCEL").is_err() {
-                run.solver.set_frame_acceleration([-dfdt, 0.0, 0.0]);
+                match device.as_mut() {
+                    Some(d) => d.set_frame_acceleration([-dfdt, 0.0, 0.0]),
+                    None => run.solver.set_frame_acceleration([-dfdt, 0.0, 0.0]),
+                }
             }
         }
         let p_before = (run.solver.pressure_iterations_total, run.solver.pressure_max_iter_hits);
-        let outer = if a.fixed {
+        let mut dstep: Option<DeviceStep> = None;
+        let profiled = a.gpu_profile > 0 && step.is_multiple_of(a.gpu_profile);
+        let outer = if let Some(d) = device.as_mut() {
+            if control.max_alpha_substeps > 1 {
+                d.choose_alpha_substeps(dt, control.max_interface_courant, control.max_alpha_substeps)
+                    .unwrap_or_else(|e| device_failed(&e, step));
+            }
+            dstep = Some(d.step(dt, profiled).unwrap_or_else(|e| device_failed(&e, step)));
+            host_fresh = false;
+            1
+        } else if a.fixed {
             if control.max_alpha_substeps > 1 {
                 run.solver.settings.alpha_substeps =
                     run.solver
@@ -876,9 +981,18 @@ fn main() {
         };
         step += 1;
         // the pressure solves of this step (all outer iterations and correctors)
-        let p_iters = run.solver.pressure_iterations_total - p_before.0;
-        let p_hit_max = run.solver.pressure_max_iter_hits > p_before.1;
-        {
+        let (p_iters, p_hit_max) = match &dstep {
+            Some(d) => (d.pressure_iterations as u64, d.hit_max_iter),
+            None => (
+                run.solver.pressure_iterations_total - p_before.0,
+                run.solver.pressure_max_iter_hits > p_before.1,
+            ),
+        };
+        // On the device the step's report has the largest speed; the fields come to the host only for the diagnosis of a
+        // flow that is blowing up (or when KCS_GPU_DIAG / KCS_TRACE ask for the host's diagnostics every step).
+        let dev_diverged = dstep.as_ref().is_some_and(|d| d.max_speed.is_nan() || d.max_speed > 5.0 * SPEED);
+        if device.is_none() || dev_diverged || gpu_diag {
+            sync_host(device.as_ref(), &mut run, &mut host_fresh);
             let s = &run.solver;
             let cc = s.m.mesh.cell_centres();
             let (mut best, mut cmax) = (0.0, 0);
@@ -897,7 +1011,7 @@ fn main() {
                     s.u[0].cells[w], s.u[1].cells[w], s.u[2].cells[w], s.p_rgh.cells[w], s.alpha.cells[w]
                 );
             }
-            if best > 5.0 * SPEED {
+            if best > 5.0 * SPEED || dev_diverged {
                 let vol = s.m.mesh.cell_volumes()[cmax];
                 println!(
                     "diverging: |u| {best:.2} m/s in cell {cmax} at {:?} (volume {vol:.2e}, α {:.3}, {} faces)",
@@ -921,7 +1035,10 @@ fn main() {
                 std::process::exit(2);
             }
         }
-        let (fp, fv) = run.wall_force_parts(&["hull".to_string(), "hull-dry".to_string()]);
+        let (fp, fv) = match device.as_ref() {
+            Some(d) => d.wall_force_parts().unwrap_or_else(|e| device_failed(&e, step)),
+            None => run.wall_force_parts(&hull_patches),
+        };
         // half model: the full hull's resistance is twice the force on this half
         let ct = -2.0 * (fp[0] + fv[0]) / q_ref;
         let cf = -2.0 * fv[0] / q_ref;
@@ -932,11 +1049,32 @@ fn main() {
         let qv = k.quat;
         let theta = (2.0 * (qv.w * qv.y - qv.z * qv.x)).clamp(-1.0, 1.0).asin();
         let trim = -theta.to_degrees();
-        let (co, _) = run.solver.courant(dt);
+        let co = match device.as_ref() {
+            Some(d) => d.courant(dt).unwrap_or_else(|e| device_failed(&e, step)),
+            None => run.solver.courant(dt).0,
+        };
+        if let Some(d) = device.as_ref() {
+            // the time of the step as the loop sees it: the time step, the inputs, the step, the force and the Courant number
+            let el = t_step.elapsed().as_secs_f64();
+            if step == step0 + 1 {
+                dev_first = el;
+            } else if profiled {
+                prof_time += el;
+                prof_steps += 1;
+                for (sum, t) in prof_phases.iter_mut().zip(d.phase_times()) {
+                    *sum += t;
+                }
+            } else {
+                plain_time += el;
+                plain_steps += 1;
+            }
+        }
+        let time = device.as_ref().map_or(run.solver.time, |d| d.time());
+        let mass_error = dstep.as_ref().map_or_else(|| run.solver.mass_error(), |d| d.mass_error);
         writeln!(
             hist,
             "{:.5},{:.3e},{:.4},{:.4},{:.6e},{:.6e},{:.6e},{:.5},{:.3},{:.3e},{:.5},{},{}",
-            run.solver.time,
+            time,
             dt,
             2.0 * fp[0],
             2.0 * fv[0],
@@ -945,16 +1083,22 @@ fn main() {
             sinkage,
             trim,
             co,
-            run.solver.mass_error(),
+            mass_error,
             (fp[2] + fv[2]) / weight,
             p_iters,
             p_hit_max as u8
         )
         .unwrap();
         if step.is_multiple_of(log_every) {
+            // The diagnostics that read the host's fields: on the device only when asked (KCS_GPU_DIAG), they cost a
+            // read-back of every field.
+            let host_diag = device.is_none() || gpu_diag;
+            if host_diag {
+                sync_host(device.as_ref(), &mut run, &mut host_fresh);
+            }
             // where the time step comes from: the cell with the largest Courant number at the
             // free surface, and the rule that set Δt
-            {
+            if host_diag {
                 let s = &run.solver;
                 let co_c = fluidcraft_fv::vof::alpha::cell_courant(&s.m, &s.relative_flux(), dt);
                 let a = &s.alpha.cells;
@@ -982,10 +1126,10 @@ fn main() {
                     run.dt.explain("dt")
                 );
             }
-            if let Some(t) = &run.solver.turbulence {
+            if let (true, Some(t)) = (host_diag, &run.solver.turbulence) {
                 println!("  wall y+ (min, max, mean): {:?}", t.wall.y_plus_summary(&run.solver.m));
             }
-            {
+            if host_diag {
                 // wetted hull: mean wall α, speed in the wall cells, normal distance
                 let s = &run.solver;
                 let m = &s.m.mesh;
@@ -1011,7 +1155,7 @@ fn main() {
                     dn / n
                 );
             }
-            {
+            if host_diag {
                 // Where the water goes: net water flux out of each tank boundary (m³/s, from the
                 // flux and the upwind α at the face) and the totals since the start.
                 let s = &run.solver;
@@ -1045,9 +1189,18 @@ fn main() {
                 );
             }
             let el = ts.elapsed().as_secs_f64();
+            let (alpha_substeps, water_now) = match device.as_ref() {
+                Some(d) => (d.alpha_substeps(), d.water_volume()),
+                None => (run.solver.settings.alpha_substeps, run.solver.water_volume()),
+            };
+            let per_step = if device.is_some() {
+                format!("{:.1} ms/step", 1e3 * el / (step - step0).max(1) as f64)
+            } else {
+                format!("{:.2} s/step", el / (step - step0).max(1) as f64)
+            };
             println!(
-                "t {:.3} s (step {step}, dt {:.2e}, Co {co:.2}): C_T {:.4e} (EFD {CT_EFD:.3e}, {:+.1} %), C_F {:.4e}, sinkage {:.2} mm (EFD {:.2}), trim {trim:.3}° (EFD {TRIM_EFD_DEG}), lift/weight {:.4}, water lost {:.3} m³, {outer} outer iterations, {} alpha sub-steps, p_rgh {p_iters} linear iterations{} — {:.2} s/step",
-                run.solver.time,
+                "t {:.3} s (step {step}, dt {:.2e}, Co {co:.2}): C_T {:.4e} (EFD {CT_EFD:.3e}, {:+.1} %), C_F {:.4e}, sinkage {:.2} mm (EFD {:.2}), trim {trim:.3}° (EFD {TRIM_EFD_DEG}), lift/weight {:.4}, water lost {:.3} m³, {outer} outer iterations, {alpha_substeps} alpha sub-steps, p_rgh {p_iters} linear iterations{} — {per_step}",
+                time,
                 dt,
                 ct,
                 100.0 * (ct / CT_EFD - 1.0),
@@ -1055,19 +1208,20 @@ fn main() {
                 sinkage * 1e3,
                 SINKAGE_EFD * 1e3,
                 (fp[2] + fv[2]) / weight,
-                water0 - run.solver.water_volume(),
-                run.solver.settings.alpha_substeps,
-                if p_hit_max { " (a solve hit max_iter)" } else { "" },
-                el / (step - step0).max(1) as f64
+                water0 - water_now,
+                if p_hit_max { " (a solve hit max_iter)" } else { "" }
             );
         }
         if autosave.due(step as u64) {
             hist.flush().ok();
+            sync_host(device.as_ref(), &mut run, &mut host_fresh);
             save(&run, &body, step, dt, last_write);
             autosave.saved(step as u64);
         }
-        if run.solver.time - last_write >= 5.0 || run.solver.time >= a.t_end {
-            last_write = run.solver.time;
+        let finished = time >= a.t_end || a.steps.is_some_and(|n| step - step0 >= n);
+        if time - last_write >= 5.0 || finished {
+            last_write = time;
+            sync_host(device.as_ref(), &mut run, &mut host_fresh);
             let s = &run.solver;
             let n = s.m.n_cells();
             let vel: Vec<V3> = (0..n)
@@ -1090,9 +1244,70 @@ fn main() {
     // the end state, to continue the run for longer (--resume with a larger --t-end)
     hist.flush().ok();
     if a.autosave.enabled() || a.resume.is_some() {
+        sync_host(device.as_ref(), &mut run, &mut host_fresh);
         save(&run, &body, step, dt, last_write);
     }
+    if let Some(d) = device.as_ref() {
+        sync_host(Some(d), &mut run, &mut host_fresh);
+        device_summary(step - step0, (dev_first, plain_time, plain_steps), (prof_time, prof_steps, &prof_phases), a.gpu_profile);
+    }
     println!("done in {:.0} s", t0.elapsed().as_secs_f64());
+}
+
+/// The device failed (a lost device, a validation error, a mesh that does not fit): say so and stop. The last restart file
+/// is the way to continue (`--resume`, with or without `--gpu`).
+fn device_failed(e: &str, step: usize) -> ! {
+    eprintln!("the GPU failed at step {step}: {e}");
+    eprintln!("continue from the last restart file with --resume (add --gpu to run on the device again)");
+    std::process::exit(1)
+}
+
+/// Bring the device's fields into the host's case unless they are there already.
+fn sync_host(device: Option<&device::Device>, run: &mut FreeSurfaceRun, fresh: &mut bool) {
+    if let Some(d) = device {
+        if !*fresh {
+            d.to_host(&mut run.solver).unwrap_or_else(|e| {
+                eprintln!("could not read the fields back from the GPU: {e}");
+                std::process::exit(1)
+            });
+            *fresh = true;
+        }
+    }
+}
+
+/// The end of a device run: the time per step and per phase and the host's cost of a step.
+fn device_summary(
+    steps: usize,
+    plain: (f64, f64, usize),
+    profiled: (f64, usize, &[f64; PHASES.len()]),
+    every: usize,
+) {
+    let (first, plain_time, plain_steps) = plain;
+    let (prof_time, prof_steps, phases) = profiled;
+    println!("GPU timing over {steps} steps (the loop's wall time per step: the time step, the inputs, the step, the force and the Courant number; the files are not in it):");
+    println!("  first step {:.3} s (pipelines, multigrid hierarchy)", first);
+    if plain_steps > 0 {
+        println!("  {:.2} ms/step over {plain_steps} steps", 1e3 * plain_time / plain_steps as f64);
+    }
+    if prof_steps > 0 {
+        println!(
+            "  {:.2} ms/step over {prof_steps} profiled steps (every {every}-th: each phase is waited for, so a profiled step is slower than a plain one); mean per phase:",
+            1e3 * prof_time / prof_steps as f64
+        );
+        for (name, t) in PHASES.iter().zip(phases) {
+            println!("    {name:<24} {:8.3} ms", 1e3 * t / prof_steps as f64);
+        }
+    }
+    let c = device::host_cost();
+    let n = steps.max(1) as f64;
+    println!(
+        "  host cost per step (all steps, files included): {:.1} submissions, {:.1} waits for a read-back, {:.0} compute passes, {:.0} dispatches, {:.1} buffer writes",
+        c[0] as f64 / n,
+        c[1] as f64 / n,
+        c[2] as f64 / n,
+        c[3] as f64 / n,
+        c[4] as f64 / n
+    );
 }
 
 /// The history file: new, or on a resume the old one cut after `resumed_at` (lines written
@@ -1121,4 +1336,188 @@ fn open_history(path: &std::path::Path, resumed_at: Option<f64>) -> std::io::Buf
 /// A height above the still water from the environment (m), or the default.
 fn env_top(key: &str, default: f64) -> f64 {
     std::env::var(key).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+}
+
+/// The phases of a device step that `--gpu-profile` times, in the order of `Device::phase_times`.
+const PHASES: [&str; 8] = [
+    "alpha transport",
+    "momentum assembly",
+    "momentum solve",
+    "pressure assembly",
+    "pressure solve",
+    "correction and report",
+    "turbulence",
+    "force and Courant",
+];
+
+/// What a device step gives the loop (the numbers of `StepReport` it reads).
+struct DeviceStep {
+    max_speed: f64,
+    mass_error: f64,
+    pressure_iterations: usize,
+    hit_max_iter: bool,
+}
+
+/// The case on the GPU (`GpuTwoPhase`) with the calls the time loop makes. Without the cargo feature `gpu` there is no
+/// device: `open` says so and the run goes on the CPU.
+#[cfg(feature = "gpu")]
+mod device {
+    use super::{DeviceStep, PHASES};
+    use fluidcraft_fv::gpu::{self, GpuTwoPhase, Precision};
+    use fluidcraft_fv::vof::TwoPhase;
+    use fluidcraft_mesh::V3;
+
+    pub struct Device {
+        g: GpuTwoPhase,
+    }
+
+    impl Device {
+        /// Make the device case from the host's, with `force` the wall patches whose force every step reports; `Err` says
+        /// why the run cannot use the device (the blockers by name, no adapter, no 64-bit floats, a mesh that does not fit).
+        pub fn open(s: &TwoPhase, f32: bool, force: &[String]) -> Result<(Device, String), String> {
+            let blockers = s.gpu_blockers();
+            if !blockers.is_empty() {
+                return Err(format!("the device does not have: {}", blockers.join("; ")));
+            }
+            let ctx = gpu::context().map_err(|e| format!("no GPU: {e}"))?;
+            let prec = if f32 { Precision::F32 } else { Precision::F64 };
+            if !ctx.supports(prec) {
+                return Err(format!("{} has no 64-bit floats in shaders (SHADER_F64): try --gpu-f32", ctx.adapter_name));
+            }
+            let mut g = GpuTwoPhase::new(&ctx, s, prec)?;
+            let mut note = String::new();
+            // 32-bit residuals do not get below a few 1e-7: a tolerance beyond them is run out to the iteration limit
+            if f32 && g.settings.pressure_tolerance < 2e-6 {
+                note = format!(" (p_rgh tolerance {:.0e} raised to 2e-6, the 32-bit solves cannot reach it)", g.settings.pressure_tolerance);
+                g.settings.pressure_tolerance = 2e-6;
+            }
+            if f32 {
+                eprintln!(
+                    "warning: 32-bit numbers do not reproduce the CPU on the KCS hull yet (measured on the coarse grid: the Courant number \
+                     jumps after 8 steps and the time step collapses, C_T is wrong). Use --gpu (64-bit) for results."
+                );
+            }
+            g.set_force_patches(force)?;
+            let what = format!("{}, {}-bit numbers{note}", ctx.adapter_name, if f32 { 32 } else { 64 });
+            Ok((Device { g }, what))
+        }
+        pub fn time(&self) -> f64 {
+            self.g.time()
+        }
+        pub fn stable_dt(&self, max_co: f64, max_ico: f64, max_dt: f64) -> Result<f64, String> {
+            self.g.stable_dt(max_co, max_ico, max_dt)
+        }
+        /// The α sub-steps of a step of `dt` and set them for the next step.
+        pub fn choose_alpha_substeps(&mut self, dt: f64, max_ico: f64, cap: usize) -> Result<usize, String> {
+            let n = self.g.auto_alpha_substeps(dt, max_ico, cap)?;
+            self.g.settings.alpha_substeps = n;
+            Ok(n)
+        }
+        pub fn alpha_substeps(&self) -> usize {
+            self.g.settings.alpha_substeps
+        }
+        pub fn set_patch_velocity(&mut self, patch: &str, v: V3) -> Result<(), String> {
+            self.g.set_patch_velocity(patch, v)
+        }
+        pub fn set_damping_target(&mut self, v: V3) {
+            self.g.set_damping_target(v)
+        }
+        pub fn set_frame_acceleration(&mut self, a: V3) {
+            self.g.set_frame_acceleration(a)
+        }
+        pub fn step(&mut self, dt: f64, profile: bool) -> Result<DeviceStep, String> {
+            self.g.profile = profile;
+            let r = self.g.try_step(dt)?;
+            Ok(DeviceStep { max_speed: r.max_speed, mass_error: r.mass_error, pressure_iterations: r.pressure_iterations, hit_max_iter: r.pressure_hit_max_iter })
+        }
+        /// (pressure, viscous) force on the hull patches of the last step.
+        pub fn wall_force_parts(&self) -> Result<([f64; 3], [f64; 3]), String> {
+            self.g.wall_force_parts()
+        }
+        /// The largest flow Courant number of the last step's flux for a step of `dt`.
+        pub fn courant(&self, dt: f64) -> Result<f64, String> {
+            Ok(self.g.courant(dt)?.0)
+        }
+        pub fn water_volume(&self) -> f64 {
+            self.g.water_volume()
+        }
+        /// The state of the device into the host's case (a read-back of every field).
+        pub fn to_host(&self, s: &mut TwoPhase) -> Result<(), String> {
+            self.g.to_host(s)
+        }
+        /// Seconds per phase of the last step (filled by a profiled step).
+        pub fn phase_times(&self) -> [f64; PHASES.len()] {
+            let t = self.g.phase_times();
+            [t.alpha, t.momentum_assembly, t.momentum_solve, t.pressure_assembly, t.pressure_solve, t.correction, t.turbulence, t.outputs]
+        }
+    }
+
+    /// The host's cost since `reset_host_cost`: submissions, waits for read-backs, compute passes, dispatches, buffer writes.
+    pub fn host_cost() -> [u64; 5] {
+        let s = gpu::stats();
+        [s.submits, s.readbacks, s.passes, s.dispatches, s.writes]
+    }
+    pub fn reset_host_cost() {
+        gpu::reset_stats()
+    }
+}
+
+#[cfg(not(feature = "gpu"))]
+mod device {
+    use super::{DeviceStep, PHASES};
+    use fluidcraft_fv::vof::TwoPhase;
+    use fluidcraft_mesh::V3;
+
+    /// No device in this build: there is no value of this type.
+    pub enum Device {}
+
+    impl Device {
+        pub fn open(_s: &TwoPhase, _f32: bool, _force: &[String]) -> Result<(Device, String), String> {
+            Err("this build has no GPU support: build with --features gpu".into())
+        }
+        pub fn time(&self) -> f64 {
+            match *self {}
+        }
+        pub fn stable_dt(&self, _: f64, _: f64, _: f64) -> Result<f64, String> {
+            match *self {}
+        }
+        pub fn choose_alpha_substeps(&mut self, _: f64, _: f64, _: usize) -> Result<usize, String> {
+            match *self {}
+        }
+        pub fn alpha_substeps(&self) -> usize {
+            match *self {}
+        }
+        pub fn set_patch_velocity(&mut self, _: &str, _: V3) -> Result<(), String> {
+            match *self {}
+        }
+        pub fn set_damping_target(&mut self, _: V3) {
+            match *self {}
+        }
+        pub fn set_frame_acceleration(&mut self, _: V3) {
+            match *self {}
+        }
+        pub fn step(&mut self, _: f64, _: bool) -> Result<DeviceStep, String> {
+            match *self {}
+        }
+        pub fn wall_force_parts(&self) -> Result<([f64; 3], [f64; 3]), String> {
+            match *self {}
+        }
+        pub fn courant(&self, _: f64) -> Result<f64, String> {
+            match *self {}
+        }
+        pub fn water_volume(&self) -> f64 {
+            match *self {}
+        }
+        pub fn to_host(&self, _: &mut TwoPhase) -> Result<(), String> {
+            match *self {}
+        }
+        pub fn phase_times(&self) -> [f64; PHASES.len()] {
+            match *self {}
+        }
+    }
+
+    pub fn host_cost() -> [u64; 5] {
+        [0; 5]
+    }
+    pub fn reset_host_cost() {}
 }

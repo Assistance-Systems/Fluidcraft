@@ -54,16 +54,18 @@ pub enum Icon {
     Redo,
     Back,
     Forward,
+    /// Settings: a cog.
+    Gear,
 }
 
 #[cfg(test)]
 impl Icon {
-    const ALL: [Icon; 49] = [
+    const ALL: [Icon; 50] = [
         Icon::Import, Icon::Cube, Icon::Plane, Icon::Sphere, Icon::Line, Icon::Point, Icon::Isosurface, Icon::Mesh, Icon::ImportMesh, Icon::Check,
         Icon::Cross, Icon::Models, Icon::Material, Icon::Boundary, Icon::Initial, Icon::Function, Icon::Units, Icon::Play, Icon::Stop, Icon::Step,
         Icon::Restart, Icon::Continue, Icon::Clock, Icon::Shield, Icon::Section, Icon::Surface, Icon::Streamlines, Icon::Vectors, Icon::Vortex, Icon::Plot,
         Icon::Table, Icon::Report, Icon::Export, Icon::Film, Icon::Camera, Icon::Folder, Icon::Sliders, Icon::Versions, Icon::Compare, Icon::Split,
-        Icon::Single, Icon::Theme, Icon::Help, Icon::Keys, Icon::Save, Icon::Undo, Icon::Redo, Icon::Back, Icon::Forward,
+        Icon::Single, Icon::Theme, Icon::Help, Icon::Keys, Icon::Save, Icon::Undo, Icon::Redo, Icon::Back, Icon::Forward, Icon::Gear,
     ];
 }
 
@@ -99,6 +101,7 @@ fn marks(icon: Icon) -> &'static [Mark] {
         Icon::Boundary => &[Line(&[(4.0, 3.0), (4.0, 21.0)]), Line(&[(20.0, 3.0), (20.0, 21.0)]), Line(&[(7.0, 12.0), (16.0, 12.0)]), Line(&[(13.0, 9.0), (16.5, 12.0), (13.0, 15.0)])],
         Icon::Initial => &[Line(&[(6.0, 21.0), (6.0, 3.0), (19.0, 6.0), (13.0, 9.0), (19.0, 13.0), (6.0, 13.0)])],
         Icon::Function => &[Line(&[(15.0, 3.0), (12.0, 4.0), (11.0, 8.0), (9.0, 20.0), (6.0, 21.0)]), Line(&[(7.0, 10.0), (15.0, 10.0)]), Line(&[(14.0, 14.0), (20.0, 20.0)]), Line(&[(20.0, 14.0), (14.0, 20.0)])],
+        Icon::Gear => &[Line(&[(1.9e+01, 9.5), (2.2e+01, 1e+01), (2.2e+01, 1.4e+01), (1.9e+01, 1.5e+01), (1.9e+01, 1.5e+01), (2e+01, 1.8e+01), (1.8e+01, 2e+01), (1.5e+01, 1.9e+01), (1.5e+01, 1.9e+01), (1.4e+01, 2.2e+01), (1e+01, 2.2e+01), (9.5, 1.9e+01), (9.0, 1.9e+01), (6.5, 2e+01), (3.7, 1.8e+01), (5.4, 1.5e+01), (5.3, 1.5e+01), (2.2, 1.4e+01), (2.2, 1e+01), (5.3, 9.5), (5.4, 9.0), (3.7, 6.5), (6.5, 3.7), (9.0, 5.4), (9.5, 5.3), (1e+01, 2.2), (1.4e+01, 2.2), (1.5e+01, 5.3), (1.5e+01, 5.4), (1.8e+01, 3.7), (2e+01, 6.5), (1.9e+01, 9.0), (1.9e+01, 9.5)]), Ring(12.0, 12.0, 3.0)],
         Icon::Units => &[Line(&[(3.0, 15.0), (15.0, 3.0), (21.0, 9.0), (9.0, 21.0), (3.0, 15.0)]), Line(&[(7.0, 11.0), (10.0, 14.0)]), Line(&[(11.0, 7.0), (14.0, 10.0)])],
         Icon::Play => &[Fill(&[(7.0, 4.0), (20.0, 12.0), (7.0, 20.0)])],
         Icon::Stop => &[Fill(&[(6.0, 6.0), (18.0, 6.0), (18.0, 18.0), (6.0, 18.0)])],

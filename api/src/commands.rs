@@ -2613,6 +2613,7 @@ fn case_new(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
     s.case_path = None;
     s.part = None;
     s.versions.clear();
+    s.refresh_auto();
     s.mark_saved();
     Ok(whole_case(s).into())
 }

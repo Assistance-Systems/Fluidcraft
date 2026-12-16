@@ -2550,7 +2550,7 @@ impl Panel<'_> {
         self.check(ui, "domain.automatic", "Automatic domain", d.automatic, None);
         if d.automatic {
             ui.label("");
-            ui.weak(format!("{own}; change a length to set all six"));
+            ui.add(egui::Label::new(RichText::new(format!("{own}; change a length to set all six")).weak()).wrap());
             ui.end_row();
         }
         let units = vec![("part_lengths".to_string(), "part lengths".to_string(), None), ("metres".to_string(), "metres".to_string(), None)];
@@ -2559,7 +2559,7 @@ impl Panel<'_> {
         let l = self.size.map(part_length).filter(|l| *l > 0.0);
         if let Some(l) = l {
             ui.label("");
-            ui.weak(format!("1 part length = {} m: the largest size of the parts' box", sig6(l)));
+            ui.add(egui::Label::new(RichText::new(format!("1 part length = {} m: the largest size of the parts' box", sig6(l))).weak()).wrap());
             ui.end_row();
         }
         let (unit, dim) = match d.unit {

@@ -519,7 +519,7 @@ mod tests {
         assert_eq!(d.derived, ["Plane 1"]);
         assert!(d.shows_in_geometry(&case));
         // an isosurface needs a solution: the geometry scene cannot show it
-        let iso = PartShape::Isosurface { field: fluidcraft_case::scene::FieldRef::new("Pressure"), value: 0.0, repeat: Repeat::Single };
+        let iso = PartShape::Isosurface { field: fluidcraft_case::scene::FieldRef::new("Pressure"), value: 0.0, repeat: Repeat::Single, smooth_geometry: 0 };
         case.derived_parts.0.push(DerivedPart::new("Iso", iso));
         assert!(!of_node(&NodeId::obj(Kind::DerivedPart, "Iso"), &case).shows_in_geometry(&case));
     }

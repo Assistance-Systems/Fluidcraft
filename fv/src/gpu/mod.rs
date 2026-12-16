@@ -7,7 +7,9 @@
 //! and a scalar transport step that runs entirely there (see "The operators" below). Work package 4
 //! runs the SIMPLEC flow iteration there ([`GpuSimple`], see "The flow solver" below) and gives
 //! matrices made on the device the AMG preconditioner. Work package 5b puts k-ω SST there
-//! ([`GpuTurbulence`], see "Turbulence" below). Nothing here is
+//! ([`GpuTurbulence`], see "Turbulence" below), work package 6a time stepping (see "Transient runs"
+//! below) and work package 6b the VOF phase-fraction transport ([`GpuAlpha`], [`GpuMixture`], see
+//! "The phase fraction" below). Nothing here is
 //! used unless asked for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`]
 //! never picks the GPU.
 //!
@@ -87,20 +89,38 @@
 //!
 //! # The flow solver (work package 4)
 //!
-//! [`GpuSimple`] is [`crate::simple::Simple::iterate`] on the device for steady, incompressible flow,
-//! laminar or with k-ω SST (see "Turbulence" below): the momentum matrices and BiCGStab solves, HbyA, the Rhie-Chow face flux, the
+//! [`GpuSimple`] is [`crate::simple::Simple::iterate`] on the device for incompressible flow, steady or
+//! transient (see "Transient runs" below), laminar or with k-ω SST (see "Turbulence" below): the momentum matrices and BiCGStab solves, HbyA, the Rhie-Chow face flux, the
 //! pressure equation (AMG-CG on the device-made matrix, with the non-orthogonal correctors), the flux
 //! and velocity correction and the residuals, with the velocity, pressure and fluxes staying on the
 //! device. The case is built on the host as always and handed over: [`GpuSimple::new`] returns an
 //! error naming what the device does not have ([`Simple::gpu_blockers`](crate::simple::Simple::gpu_blockers):
 //! moving walls that follow the mesh, total-pressure inlets, flow-split outlets and outlets with
-//! backflow prevention or a target flow, transient runs, turbulence models other than k-ω SST, scalars, buoyancy,
+//! backflow prevention or a target flow, turbulence models other than k-ω SST, scalars, buoyancy,
 //! momentum sources, overset constraints, non-Newtonian viscosity, variable density, the mixture
 //! model, radiation, phase change, moving meshes, frozen equations, timed boundary values,
 //! periodic faces), and the caller runs the case on the CPU. The velocity is three scalar
 //! [`GpuField`]s, one per component with its own conditions (see the `simple` module). The tests
 //! (`gpu_simple`) compare iteration histories and fields with the CPU's, to 1e-8 (32-bit: 1e-3), and
 //! the steady states; the example `gpu_simple_bench` times both.
+//!
+//! # Transient runs (work package 6a)
+//!
+//! A [`GpuSimple`] made from a case with [`Simple::start_transient`](crate::simple::Simple::start_transient)
+//! is `Simple::step` on the device: Euler and BDF2 time stepping with outer iterations to a residual tolerance,
+//! the old and old-old levels of the velocity, the fluxes and (with SST) k and ω as device buffers, the time
+//! term in the momentum and turbulence matrices, the transient Rhie-Chow term of the flux of HbyA, the
+//! Courant number of the step's report from a device reduction, `set_dt`, and the state going to and from the
+//! host's case (`to_host`, `load`) at any step. An outer iteration costs the host what the steady one does (5
+//! submissions and 5 waits on a cavity, laminar), a step one submission more. The two k-ω equations are
+//! solved side by side in one submission, with the assembly of both matrices before them and the floors and ν_t
+//! after them ([`GpuTurbulence::step`]), which brought a turbulent iteration from 9.3 to 7.0 submissions and
+//! from 7.3 to 6.7 waits. Not on the device: boundary values that follow time and moving meshes
+//! ([`Simple::gpu_blockers`](crate::simple::Simple::gpu_blockers) names them). The tests (`gpu_transient`)
+//! compare steps, reports and fields with the CPU's to 1e-8 in 64-bit numbers (reached: 1e-11 on cavities, channels, the DFG
+//! cylinder and the flat plate with SST; 1e-3 in 32-bit) for both schemes, with a changed time step and
+//! from a restart in either direction, and an impulsively started Couette flow against its series
+//! solution.
 //!
 //! # Turbulence (work package 5b)
 //!
@@ -131,6 +151,95 @@
 //! The geometry and operator arrays are not cut into chunks: a vector over the faces is one
 //! binding of three planes, so at 128 MiB per binding a mesh has at most about 5.6 M faces in 64-bit
 //! numbers (11 M in 32-bit), and the upload says so when it does not fit.
+//!
+//! # The phase fraction (work package 6b)
+//!
+//! [`GpuAlpha`] is [`crate::vof::alpha`] on the device: [`advance`](GpuAlpha::advance),
+//! [`advance_substeps`](GpuAlpha::advance_substeps) and [`advance_divergent`](GpuAlpha::advance_divergent) (the
+//! bounded compressive scheme of [`InterfaceScheme`](crate::vof::InterfaceScheme), HRIC or CICSAM or upwind, the
+//! Zalesak limiter, the CPU's sub-cycling and its [`AlphaStats`](crate::vof::AlphaStats)), the cells' and the
+//! free surface's Courant numbers ([`cell_courant`](GpuAlpha::cell_courant),
+//! [`interface_courant`](GpuAlpha::interface_courant): a two-pass reduction and one scalar read back) and the cells
+//! at the free surface. The flux is a face array on the device (as [`GpuSimple`] holds it), α a [`GpuField`] with its
+//! boundary values and conditions, the mean α flux of the step an array the mass flux of a momentum equation takes.
+//! [`GpuMixture`] makes the mixture density and viscosity of [`Phases`](crate::vof::Phases) from α, for the cells and
+//! the faces, and the mass flux ρ_air F + Δρ F_α. A sub-step is 6 dispatches with the limiter (4 without it and with
+//! upwind: see the head of the `alpha` module); the number of sub-steps is decided on the device from the
+//! Courant number, each sub-step does nothing when it is not needed, and a step is **one submission and one
+//! read-back** (of the statistics) when the host's expectation of the count (the count asked for, else the last
+//! step's) is not below the device's. The 64-bit answers are the CPU's to round-off (the tests compare alpha, the alpha flux and
+//! the boundary values over 20 to 24 steps with sub-stepping on hexahedra, graded and skewed hexahedra, tetrahedra,
+//! polyhedra and triangles: equal to the last bit on the software device, 1e-12 allowed), the volume balance is
+//! 1e-16, and 32-bit numbers agree to 1e-4 (on triangles the scheme amplifies a rounding error of 1e-7 to 1e-4
+//! within a revolution, so the 32-bit runs on them are shorter: see the `gpu_alpha` tests). Not on the device: the
+//! multi-fluid transport, the Lee and cavitation sources around α (the divergent form is), and the CPU's
+//! `relax_alpha` and the forcing zones. The example `gpu_alpha_bench` times both.
+//!
+//! # The two-phase step (work package 6c2)
+//!
+//! [`GpuTwoPhase`] is [`TwoPhase::step`](crate::vof::TwoPhase::step) on the device, in the order of the CPU's step: the phase
+//! fraction ([`GpuAlpha`] with the BDF2-extrapolated flux), the mixture ([`GpuMixture`]), the momentum matrices with the
+//! conservative time term and the variable-step BDF2 correction, the gravity flux, the optional momentum predictor,
+//! the PISO correctors on p_rgh (non-orthogonal corrections, the level pinned where no patch fixes it, atmosphere and
+//! hydrostatic-outlet patches), outer iterations with relaxation, and the k-ω SST model ([`GpuTurbulence`]). The case is
+//! built and filled on the host; [`GpuTwoPhase::new`] checks [`TwoPhase::gpu_blockers`](crate::vof::TwoPhase::gpu_blockers) (a refusal names what the device does
+//! not have: a moving mesh, overset constraints, cavitation, heat, more than two fluids, physics zones, surface
+//! tension, rotating zones, forcing zones, wave inlets, a liquid outside a
+//! pressure boundary, the turbulence models but k-ω SST, and level gravity without its module), uploads the mesh
+//! and the state ([`GpuTwoPhase::load`]), and [`GpuTwoPhase::to_host`] brings the state back, so a run can go from the CPU to the
+//! device and back at any step (BDF2's previous level and the mass-error monitor go with it). The gravity flux is
+//! [`GravityFlux`]: `Plain` (the CPU's with `Settings::level_gravity` off) or `Level`, the level potential of a free
+//! surface from a module that implements [`LevelGravityPlan`] (`GpuLevelGravity`; [`GpuTwoPhaseOptions::level_gravity`]
+//! makes it for a case with the setting on, which is refused without it).
+//!
+//! A step is one submission and one read-back for the phase fraction (the old levels, the Courant numbers, the boundary
+//! values, the transport and its statistics: the control block of [`GpuAlpha`] is what comes back), and for every
+//! pressure solve one (Jacobi CG) or two (the multigrid cycle) with the assembly of the corrector before the first
+//! block of iterations and the correction after the last in the same submissions ([`SolveAround`]); the report's
+//! sums come back with the last solve's scalars. Each solve's first block of iterations is sized from what the same solve
+//! of the step before needed ([`FvDevice::expect_iterations`]). The 64-bit steps equal the CPU's to the tolerance of the
+//! linear solves when both take them to the same residual (`Settings::corrector_rel_tol` and `predictor_rel_tol` are the
+//! 0.01 the CPU's correctors and predictor had built in, now settings): 1e-10 and better over the dam break, standing waves,
+//! channels with an inlet level and a hydrostatic outlet, distorted hexahedra and polyhedra with non-orthogonal
+//! correctors, three dimensions and the SST model; 32-bit numbers agree to 1e-3 (a few percent in the air of cut
+//! cells in violent flows: see the `gpu_twophase` tests). The example `gpu_twophase_bench` times the CPU and both precisions.
+//!
+//! # A towing-tank run (work package 6d)
+//!
+//! What the `kcs` example (a ship hull in a tank, the hull locked) asks of the solver every step is on the device too:
+//! damping zones (the CPU's implicit sink `σ (u - target)` in the momentum matrix and source, with the zone's rates
+//! uploaded once and the target a step constant) and a frame acceleration (the body force ρ a per unit volume),
+//! [`GpuTwoPhase::set_patch_velocity`] (the inlet ramp: a queued write of the patch's face values),
+//! [`GpuTwoPhase::set_damping_target`], [`GpuTwoPhase::set_frame_acceleration`], and the numbers a step loop reads:
+//! [`GpuTwoPhase::courant`] and [`GpuTwoPhase::stable_dt`], [`GpuTwoPhase::auto_alpha_substeps`], the maximum speed
+//! in the step's report, [`GpuTwoPhase::mass_error`] and [`GpuTwoPhase::water_volume`], and the force on named wall patches
+//! ([`GpuTwoPhase::set_force_patches`], [`GpuTwoPhase::wall_force_parts`]: the CPU's `wall_tractions`, the pressure
+//! `p_f S` and the viscous `μ_w (u_c + ∇u_c·t - u_b)/d_n |S|` with the wall viscosity of the turbulence model,
+//! summed over the patches' faces by two reduction kernels).
+//!
+//! The force and the Courant numbers of the state the step ends with are computed in the step's last submission (after the
+//! last pressure solve, or after the turbulence step) and copied to the staging buffer that the solver's scalars come
+//! back in, so reading them costs no submission and no read-back of its own, and the step's `courant`, `force` and
+//! `stable_dt` are plain reads of what came with the step (the `gpu_twophase_kcs` tests count it: the same submissions
+//! and read-backs with and without a force patch set). Called before the first step or after a `load`, the numbers are
+//! computed on demand with one blocking submission. `to_host` is needed only where a file is written (the VTU output,
+//! a restart, a failure diagnosis). Per-phase times of a profiled step: [`GpuTwoPhase::phase_times`] (the `outputs`
+//! field is the force and Courant kernels).
+//!
+//! The `kcs` example takes `--gpu` (64-bit numbers where the device has them) and `--gpu-f32` with `--fixed`, builds the case
+//! as the CPU run does, makes the [`GpuTwoPhase`] once and loops with the device calls above; a case it refuses (the
+//! names are [`TwoPhase::gpu_blockers`](crate::vof::TwoPhase::gpu_blockers)) runs on the CPU with the reasons printed.
+//! The fields come to the host only for a VTU file, a restart file and the end of the run (`to_host`); the log lines'
+//! diagnostics that read them (the surface cell of the time step, the hull's wall cells, the water balance, y+) are
+//! printed on the device only with `KCS_GPU_DIAG`. `--steps N` ends a run after N steps and `--gpu-profile N` times every
+//! N-th step phase by phase ([`GpuTwoPhase::phase_times`]); the run's last lines are the milliseconds per step, the
+//! per-phase means and the host's cost per step ([`stats`]).
+//! Not on the device: forcing zones (wave making), wave inlets, a force on more than one set of patches at a time, and
+//! the force of single faces (the traction field of a VTU file comes from the host after a `to_host`).
+//! The `gpu_twophase_kcs` tests run the pattern of the example (inlet ramp, hydrostatic outlet, damping zones, a
+//! submerged body whose wall is split into a wet and a dry patch, level gravity, the SST model with wall functions,
+//! the adaptive step with α sub-steps) on hexahedra, polyhedra and prism layers with Euler and BDF2 in both precisions
+//! against the CPU, step by step.
 //!
 //! # Latency (work package 5a)
 //!
@@ -200,6 +309,27 @@
 //! inverse on the device (it would take the pressure solve's first read-back away), and the
 //! precomputed inverse of the least-squares gradient's 3 × 3 matrices.
 //!
+//! # The level gravity flux (work package 6c1)
+//!
+//! [`GpuLevelGravity`] is the CPU's `TwoPhase::level_gravity_flux` on the device: for every cut cell
+//! (`1e-10 < α < 1 − 1e-10`) the local level of the horizontal plane that holds the water of the cell and of its face
+//! neighbours above and below (`cut_level` and [`group_level`](crate::vof::init::group_level): regula falsi with the
+//! Illinois step on the water volume, every cell of the group clipped exactly by the plane, on any cell shape), then on
+//! every internal face the flux `(Φ_n − Φ_o) |S|²/(d·S) rAUf` of the hydrostatic potentials of the two cells for the face's
+//! level (the mean of the cut cells' levels, or the α = ½ crossing between the centres). Two kernels, `k_lg_level` (the
+//! cut cells of a workgroup are gathered into its first threads by a scan in shared memory: no atomics, and a thin
+//! free surface through a large mesh does not leave warps running for one cell in thirty) and `k_lg_face`, encoded into
+//! the caller's command encoder ([`GpuLevelGravity::plan`]) or as a [`Plan`] to append ([`GpuLevelGravity::steps`]):
+//! no submission, no read-back, the bind groups made once per set of buffers. The groups, the cells' height ranges and
+//! the volumes of the tetrahedra the clipping decomposes each cell into are made on the host once per mesh (the device
+//! holds no points). A group lives in private arrays of at most [`LEVEL_MAX_GROUP`] distinct cells: a mesh with a larger
+//! one is refused by naming the cell. Not on the device: overset (frozen) cells, which the CPU's `cut_level` treats
+//! as boundaries; gravity zero (use the plain gravity flux). The tests (`gpu_levelgrav`) compare the flux with the
+//! CPU's on flat, tilted, curved and slotted surfaces and noisy fields over hexahedra (uniform, graded, skewed,
+//! rotated), tetrahedra, polyhedra and prisms with gravity along an axis and tilted: 3e-15 of the largest face flux in
+//! 64-bit numbers, 5e-7 in 32-bit numbers; a flat surface gives every cut cell its plane's height (1e-14 of a cell
+//! height in 64-bit numbers) and the balanced flux of that plane. The example `gpu_levelgrav_bench` times both.
+//!
 //! # Precision
 //!
 //! [`Precision::F64`] needs a device with `SHADER_F64` and gives the CPU solver's answer to
@@ -236,6 +366,7 @@
 //! per stage. Overset extra couplings ([`crate::solve::bicgstab_with`]) are not supported on the
 //! device.
 
+mod alpha;
 mod amg;
 mod amgdev;
 mod context;
@@ -245,12 +376,15 @@ mod fvops;
 mod geom;
 mod kernels;
 mod krylov;
+mod levelgrav;
 mod mesh;
 mod simple;
 mod transport;
 mod turb;
+mod twophase;
 mod work;
 
+pub use alpha::{GpuAlpha, GpuMixture};
 pub use amg::RowChunk;
 pub use amgdev::HostTopology;
 pub use context::{reset_stats, shared_instance, stats, GpuContext, GpuStats, Precision};
@@ -260,10 +394,12 @@ pub use fvops::{Ddt, FvDevice, Op as FvOp, Plan, SolveAround, SolveJob, Step};
 pub use geom::{geom_key, GeomKey, GpuGeom};
 pub use kernels::{slot, Kernels, N_SCALARS};
 pub use krylov::DeviceMethod;
+pub use levelgrav::{AsBuf, GpuLevelGravity, MAX_GROUP as LEVEL_MAX_GROUP};
 pub use mesh::{mesh_key, Chunk, GpuMesh, MeshKey};
 pub use simple::{GpuSimple, GpuSimpleOptions, IterationInfo, PhaseTimes};
 pub use transport::{Transport, TransportOptions};
 pub use turb::GpuTurbulence;
+pub use twophase::{GpuTwoPhase, GpuTwoPhaseOptions, GravityFlux, LevelGravityFactory, LevelGravityPlan, TwoPhaseTimes};
 pub use work::{dispatch_dims, AmgTimes, Fuse, Op, Params, Work, DEFAULT_FUSE_ROWS};
 
 use crate::amg::AmgSettings;

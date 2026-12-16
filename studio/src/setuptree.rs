@@ -1350,9 +1350,17 @@ fn setup_folders_in(ui: &mut egui::Ui, cx: &mut Cx, case: &Case) {
         |ui, cx| {
             for c in s.physics.iter() {
                 // the models it runs: waves are a free surface's, so one fluid has none to show
-                let shown = |m: &Model| (*m != Model::Waves || c.free_surface() || c.waves.is_some()) && (*m != Model::Film || !c.free_surface() || c.film.is_some());
-                let models: Vec<(Model, String)> = Model::ALL.into_iter().filter(shown).map(|m| (m, model_text(c, m))).collect();
+                let fits = |m: &Model| (*m != Model::Waves || c.free_surface() || c.waves.is_some()) && (*m != Model::Film || !c.free_surface() || c.film.is_some());
+                // a model that is off stays out of the tree (as in STAR-CCM+'s Models folder),
+                // unless it is selected, has a problem or the filter looks for it; "+ Turn on a
+                // model" lists them
                 let name = c.name.clone();
+                let keep = |m: Model| {
+                    let n = NodeId::Setup(SetupNode::Model(name.clone(), m));
+                    model_on(c, m) || cx.st.selected == &n || cx.st.filtering() || !issues_at(cx.st.issues, &SetupNode::Model(name.clone(), m)).is_empty()
+                };
+                let (models, off): (Vec<Model>, Vec<Model>) = Model::ALL.into_iter().filter(fits).partition(|m| keep(*m));
+                let models: Vec<(Model, String)> = models.into_iter().map(|m| (m, model_text(c, m))).collect();
                 branch(
                     ui,
                     cx,
@@ -1363,6 +1371,7 @@ fn setup_folders_in(ui: &mut egui::Ui, cx: &mut Cx, case: &Case) {
                         for (m, text) in models {
                             node(ui, cx, SetupNode::Model(name.clone(), m), text, m.label(), note("Change it in the properties below."));
                         }
+                        turn_on_menu(ui, cx, &name, &off);
                     },
                     new_menu(new_physics_menu),
                 );
@@ -1396,6 +1405,7 @@ fn setup_folders_in(ui: &mut egui::Ui, cx: &mut Cx, case: &Case) {
                         boundary_folder(ui, cx, s, r);
                         let paths: Vec<String> = r.zones.iter().map(|z| SetupNode::Zone(rn.clone(), z.name.clone()).path()).collect();
                         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+                        if !r.zones.is_empty() {
                         folder(
                             ui,
                             cx,
@@ -1413,6 +1423,7 @@ fn setup_folders_in(ui: &mut egui::Ui, cx: &mut Cx, case: &Case) {
                             },
                             new_menu(new_zone),
                         );
+                        }
                         let paths: Vec<String> = r
                             .periodic
                             .iter()
@@ -1420,6 +1431,7 @@ fn setup_folders_in(ui: &mut egui::Ui, cx: &mut Cx, case: &Case) {
                             .chain(r.interfaces.iter().map(|x| SetupNode::Interface(rn.clone(), x.name.clone()).path()))
                             .collect();
                         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+                        if !(r.periodic.is_empty() && r.interfaces.is_empty()) {
                         folder(
                             ui,
                             cx,
@@ -1441,6 +1453,7 @@ fn setup_folders_in(ui: &mut egui::Ui, cx: &mut Cx, case: &Case) {
                             },
                             new_menu(new_join),
                         );
+                        }
                         if r.sea_mesh.is_some() {
                             let about = "How big the sea is and where its cells are fine; every size is automatic and can be set.";
                             node(ui, cx, SetupNode::SeaMesh(rn.clone()), "Sea mesh plan".into(), "Sea mesh plan", note(about));
@@ -1516,6 +1529,8 @@ pub fn folders(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out: &mut Vec
             exec(ui, &text, "solid.add", p, out);
         }
     };
+    // folders nobody uses yet stay out of the tree; "Add to the set-up" (add_menu) makes them
+    if !s.solids.is_empty() {
     folder(
         ui,
         cx,
@@ -1533,7 +1548,9 @@ pub fn folders(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out: &mut Vec
         },
         new_menu(new_solid),
     );
+    }
 
+    if !s.bodies.is_empty() {
     folder(
         ui,
         cx,
@@ -1575,6 +1592,7 @@ pub fn folders(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out: &mut Vec
         },
         none,
     );
+    }
 
     let simple = |cx: &mut Cx, ui: &mut egui::Ui, salt: &str, title: &str, word: &'static str, names: Vec<String>, make: &dyn Fn(&str) -> SetupNode, empty: &str| {
         folder(
@@ -1595,10 +1613,15 @@ pub fn folders(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out: &mut Vec
         );
     };
     let names = |v: Vec<String>| v;
+    if !s.panels.is_empty() {
     simple(cx, ui, "panels", "Panels", "Hull panels", names(s.panels.iter().map(|x| x.name.clone()).collect()), &|x| SetupNode::Panels(x.into()), "none: right-click Panels to add a grid");
+    }
+    if !s.frames.is_empty() {
     simple(cx, ui, "frames", "Frames", "Frame", names(s.frames.iter().map(|x| x.name.clone()).collect()), &|x| SetupNode::Frame(x.into()), "none: right-click Frames to add one");
+    }
 
     let new_fsi = |ui: &mut egui::Ui, out: &mut Vec<Command>| new_fsi_menu(ui, s, out);
+    if !s.fsi.is_empty() {
     folder(
         ui,
         cx,
@@ -1616,6 +1639,7 @@ pub fn folders(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out: &mut Vec
         },
         new_menu(new_fsi),
     );
+    }
     // particle injectors, once a physics has particles or there are some
     if !s.injectors.is_empty() || s.physics.iter().any(|c| c.particles.is_some()) {
         let names = names(s.injectors.iter().map(|x| x.name.clone()).collect());
@@ -1623,7 +1647,135 @@ pub fn folders(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out: &mut Vec
     }
 }
 
+/// "Add to the set-up": the folders the tree leaves out while they are empty (solids, bodies,
+/// hull panels, frames, FSI couplings, far-field noise), each with its New menu, so a case
+/// shows only what it uses and the rest is one click away.
+pub fn add_menu(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out: &mut Vec<Command>) {
+    if st.filtering() {
+        return;
+    }
+    let s = &case.setup;
+    let setup = is_setup_case(case);
+    let state = crate::nodeactions::state(st.busy, !s.parts.is_empty());
+    let mut kinds: Vec<(&str, &str)> = vec![];
+    if setup {
+        for (empty, title, path) in [
+            (s.solids.is_empty(), "Solids", "solids"),
+            (s.bodies.is_empty(), "Bodies", "bodies"),
+            (s.panels.is_empty(), "Panels", "panels"),
+            (s.frames.is_empty(), "Frames", "frames"),
+            (s.fsi.is_empty(), "FSI couplings", "fsi"),
+        ] {
+            if empty {
+                kinds.push((title, path));
+            }
+        }
+    }
+    if s.acoustics.is_none() {
+        kinds.push(("Far-field noise", "acoustics"));
+    }
+    let mut owned: Vec<(String, String)> = vec![];
+    if setup {
+        for r in s.regions.iter() {
+            if r.zones.is_empty() {
+                owned.push((format!("Physics zones in {}", r.name), format!("regions/{}/zones", r.name)));
+            }
+            if r.periodic.is_empty() && r.interfaces.is_empty() {
+                owned.push((format!("Periodic pairs and interfaces in {}", r.name), format!("regions/{}/joins", r.name)));
+            }
+        }
+    }
+    if case.monitors.iter().next().is_none() {
+        owned.push(("Plots".into(), "plots".into()));
+    }
+    if case.field_functions.is_empty() {
+        owned.push(("Field functions".into(), "field_functions".into()));
+    }
+    if case.derived_parts.is_empty() {
+        owned.push(("Derived parts".into(), "derived_parts".into()));
+    }
+    if case.parameters.is_empty() {
+        owned.push(("Parameters".into(), "parameters".into()));
+    }
+    if case.tables.is_empty() {
+        owned.push(("Tables".into(), "tables".into()));
+    }
+    if kinds.is_empty() && owned.is_empty() {
+        return;
+    }
+    ui.add_space(4.0);
+    ui.menu_button("+ Add to the set-up", |ui| {
+        ui.weak("Folders that are not in the tree until you use them.");
+        for (title, path) in kinds {
+            ui.menu_button(title, |ui| match path {
+                "solids" => {
+                    let mut m = new_menu(|ui, out| {
+                        for (text, p) in new_solids(s) {
+                            exec(ui, &text, "solid.add", p, out);
+                        }
+                    });
+                    crate::nodeactions::folder_menu(ui, case, path, state, out, &mut m)
+                }
+                "fsi" => {
+                    let mut m = new_menu(|ui, out| new_fsi_menu(ui, s, out));
+                    crate::nodeactions::folder_menu(ui, case, path, state, out, &mut m)
+                }
+                "acoustics" => crate::nodeactions::folder_menu(ui, case, path, state, out, &mut noise::menus_for_add()),
+                _ => crate::nodeactions::folder_menu(ui, case, path, state, out, &mut none),
+            });
+        }
+        for (title, path) in &owned {
+            ui.menu_button(title, |ui| {
+                // a region's zones and joins have choices of their own, drawn by the folder
+                let region = path.split('/').nth(1).unwrap_or_default().to_string();
+                let mut m = |ui: &mut egui::Ui, slot: Slot, out: &mut Vec<Command>| {
+                    if let Slot::Menu(_) = slot {
+                        if path.ends_with("/zones") {
+                            new_zone_menu(ui, s, &region, out);
+                        } else if path.ends_with("/joins") {
+                            new_join_menu(ui, &region, out);
+                        }
+                    }
+                };
+                crate::nodeactions::folder_menu(ui, case, path, state, out, &mut m)
+            });
+        }
+    });
+}
+
 /// What a physics model is set to, for its tree node: "Time model: transient".
+/// Whether a physics runs model `m`: the models every physics has (phases, time, turbulence,
+/// gravity, initial conditions, a free surface's waves) always, the others when they are on.
+pub fn model_on(c: &fluidcraft_case::setup::Continuum, m: Model) -> bool {
+    match m {
+        Model::Phases | Model::Time | Model::Turbulence | Model::Gravity | Model::Initial => true,
+        Model::Waves => c.free_surface() || c.waves.is_some(),
+        _ => {
+            let t = model_text(c, m);
+            !(t.ends_with(": off") || t.ends_with(": none") || t.ends_with(": constant density"))
+        }
+    }
+}
+
+/// The row under a physics' models that lists the models it does not run: a pick selects the
+/// model, whose properties turn it on.
+fn turn_on_menu(ui: &mut egui::Ui, cx: &mut Cx, physics: &str, off: &[Model]) {
+    if off.is_empty() || cx.st.filtering() {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.add_space(ui.spacing().indent * 2.0);
+        let r = ui.menu_button(egui::RichText::new(format!("+ Turn on a model ({})", off.len())).weak(), |ui| {
+            ui.weak("Models this physics does not run yet. Pick one to see it and turn it on in its properties.");
+            for m in off {
+                let n = NodeId::Setup(SetupNode::Model(physics.to_string(), *m));
+                crate::tree::item(ui, m.label(), Command::Select(n), cx.out);
+            }
+        });
+        r.response.on_hover_text("Heat, particles, gases, reactions, films and the other models that are off; they stay out of the tree until you use them");
+    });
+}
+
 pub fn model_text(c: &fluidcraft_case::setup::Continuum, m: Model) -> String {
     let word = |v: Value| v.as_str().map(choice_label).unwrap_or_default();
     match m {
