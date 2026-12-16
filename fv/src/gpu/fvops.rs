@@ -68,6 +68,7 @@ pub(super) fn encode_steps(ctx: &GpuContext, enc: &mut wgpu::CommandEncoder, ste
                 let mut pass = ctx.begin_pass(enc);
                 while let Some(Step::Dispatch(op)) = steps.get(i) {
                     super::context::note_dispatches(1);
+                    note_kernel(op);
                     pass.set_pipeline(&op.pipe);
                     pass.set_bind_group(0, &op.bg, &[]);
                     pass.dispatch_workgroups(op.groups.0, op.groups.1, 1);
@@ -79,11 +80,70 @@ pub(super) fn encode_steps(ctx: &GpuContext, enc: &mut wgpu::CommandEncoder, ste
                 i += 1;
             }
             Step::Copy { src, dst, bytes } => {
+                note_copy(*bytes);
                 enc.copy_buffer_to_buffer(src, 0, dst, 0, *bytes);
                 i += 1;
             }
         }
     }
+}
+
+/// What the dispatches of one kernel asked of the device since [`reset_kernel_stats`]: how many, and the bytes they move by
+/// the model of [`FvDevice::op`] (every array a kernel binds counted once, a gather over the cells' faces reading the
+/// face arrays twice, a kernel over the boundary faces only the share of the face arrays that is boundary; no cache).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KernelStat {
+    pub dispatches: u64,
+    /// Modelled bytes read.
+    pub read: u64,
+    /// Modelled bytes written.
+    pub written: u64,
+}
+
+impl KernelStat {
+    /// Modelled bytes moved, read plus written.
+    pub fn bytes(&self) -> u64 {
+        self.read + self.written
+    }
+}
+
+thread_local! {
+    static KERNELS: std::cell::RefCell<std::collections::BTreeMap<&'static str, KernelStat>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+fn note_kernel(op: &Op) {
+    KERNELS.with(|k| {
+        let mut k = k.borrow_mut();
+        let e = k.entry(op.kernel).or_default();
+        e.dispatches += 1;
+        e.read += op.model.0;
+        e.written += op.model.1;
+    });
+}
+
+/// A buffer copy of a plan is counted under the name `(copy)`, with the bytes read and the same written.
+pub const COPY_NAME: &str = "(copy)";
+
+fn note_copy(bytes: u64) {
+    KERNELS.with(|k| {
+        let mut k = k.borrow_mut();
+        let e = k.entry(COPY_NAME).or_default();
+        e.dispatches += 1;
+        e.read += bytes;
+        e.written += bytes;
+    });
+}
+
+/// The calling thread's per-kernel counts of the dispatches of plans ([`Plan`]s, so the operators, the flow, the phase
+/// fraction and the turbulence; not the Krylov solvers' and the multigrid cycle's own programs, which [`stats`](super::stats)
+/// counts as dispatches only), by kernel name.
+pub fn kernel_stats() -> Vec<(&'static str, KernelStat)> {
+    KERNELS.with(|k| k.borrow().iter().map(|(n, s)| (*n, *s)).collect())
+}
+
+/// Set the calling thread's per-kernel counts to zero.
+pub fn reset_kernel_stats() {
+    KERNELS.with(|k| k.borrow_mut().clear());
 }
 
 fn chain<'a>(a: &[(Role, &'a wgpu::Buffer)], b: &[(Role, &'a wgpu::Buffer)]) -> Vec<(Role, &'a wgpu::Buffer)> {
@@ -102,9 +162,16 @@ pub struct Op {
     _params: wgpu::Buffer,
     ctx: Arc<GpuContext>,
     prec: Precision,
+    /// The modelled bytes one dispatch reads and writes (see [`KernelStat`]).
+    model: (u64, u64),
 }
 
 impl Op {
+    /// The modelled bytes one dispatch of the op reads and writes (see [`KernelStat`]).
+    pub fn modelled_bytes(&self) -> (u64, u64) {
+        self.model
+    }
+
     /// Write the real constants of the op (what [`FvDevice::op`] was given as `scalars`).
     pub fn set_scalars(&self, v: &[f64]) {
         self.ctx.write(&self.sc, 0, &pack(self.prec, v));
@@ -399,7 +466,48 @@ impl FvDevice {
         }
         entries.push(wgpu::BindGroupEntry { binding: super::fvk::PARAMS_BINDING, resource: params.as_entire_binding() });
         let bg = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(kernel), layout: &bgl, entries: &entries });
-        Ok(Op { kernel, pipe, bg, groups: dispatch_dims(self.max_groups, threads), sc, _params: params, ctx: self.ctx.clone(), prec: self.prec })
+        let model = self.traffic(geo, io, threads);
+        Ok(Op { kernel, pipe, bg, groups: dispatch_dims(self.max_groups, threads), sc, _params: params, ctx: self.ctx.clone(), prec: self.prec, model })
+    }
+
+    /// The model of the bytes one dispatch moves (see [`KernelStat`]): each array it binds once; a face array (a multiple of
+    /// the number of faces) in a kernel over the boundary faces or over the inner faces only for that share of it, a cell
+    /// array in a kernel over the boundary faces for at most that many cells; the face arrays a gather over the cells'
+    /// faces reads (the topology, the geometry and the face values) twice, once from each side of an inner face.
+    fn traffic(&self, geo: &[Role], io: &[(Role, &wgpu::Buffer)], threads: usize) -> (u64, u64) {
+        let (nc, nf, ni, nb) = (self.n_cells() as u64, self.n_faces() as u64, self.n_internal() as u64, self.n_boundary() as u64);
+        let t = threads as u64;
+        let gather = geo.contains(&Cfc);
+        let (mut read, mut written) = (0.0f64, 0.0f64);
+        let all = geo.iter().map(|r| (*r, self.geo(*r))).chain(io.iter().map(|(r, b)| (*r, *b)));
+        for (r, b) in all {
+            let size = b.size();
+            if size <= 64 {
+                continue;
+            }
+            let elem = if matches!(r, Own | Nbr | Cst | Cfc | Fpat) { 4 } else { self.prec.bytes() as u64 };
+            let items = size / elem;
+            let face_sized = nf > 0 && items >= nf && items % nf == 0 && items / nf <= 3;
+            let cell_sized = nc > 0 && items >= nc && items % nc == 0 && items / nc <= 3;
+            let mut share = 1.0;
+            if t == nb && nb < nf && face_sized {
+                share = nb as f64 / nf as f64;
+            } else if t == nb && nb < nc && cell_sized && !face_sized {
+                share = nb as f64 / nc as f64;
+            } else if t == ni && ni < nf && face_sized {
+                share = ni as f64 / nf as f64;
+            }
+            let mut bytes = size as f64 * share;
+            if gather && t == nc && !r.writable() && (face_sized || items == ni) {
+                bytes *= 2.0;
+            }
+            if r.writable() {
+                written += bytes;
+            } else {
+                read += bytes;
+            }
+        }
+        (read as u64, written as u64)
     }
 
     fn push(&self, plan: &mut Plan, op: Result<Op, String>) -> Result<(), String> {
@@ -447,7 +555,7 @@ impl FvDevice {
                 let name = match s {
                     Step::Dispatch(o) => o.kernel.to_string(),
                     Step::Clear(_) => "clear".to_string(),
-                    Step::Copy { .. } => "copy".to_string(),
+                    Step::Copy { .. } => COPY_NAME.to_string(),
                 };
                 let once = std::slice::from_ref(s);
                 let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv-warm") });
