@@ -15,6 +15,9 @@ artifacts from the workflow run. To make a release, fill in **tag** with the ver
 with the packages attached. Read the notes and the files, then publish it; the tag is created
 when you publish, on the commit the workflow ran on. (Running the workflow on an existing tag
 does the same, for example `gh workflow run release.yml --ref v0.10.0 -f platforms=all`.)
+A run that fails while it attaches the files leaves an empty draft: the next run with the same
+tag removes it. A draft that has files is never removed (the run warns about it): delete it by
+hand when a newer draft replaces it.
 
 Use `platforms` = `windows-linux` for the fallback. The Linux package comes both as a `tar.gz`
 and as an AppImage.

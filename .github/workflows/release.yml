@@ -137,10 +137,15 @@ jobs:
               ARCH=x86_64 "$RUNNER_TEMP/appimagetool" --appimage-extract-and-run "$APPDIR" "dist/FluidCraft-$VERSION-x86_64.AppImage"
               ;;
           esac
+      # the package files only: dist/ also holds the unpacked folder of the tar.gz (its name has dots too)
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
-          path: dist/*.*
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.AppImage
+          if-no-files-found: error
 
   # Signs the Windows programs with Azure Artifact Signing (formerly Trusted Signing). It is a job of
   # its own: it builds nothing, so the build jobs do not get the permission to sign in to Azure, and
@@ -272,6 +277,22 @@ jobs:
             v[0-9]*.[0-9]*.[0-9]*) ;;
             *) echo "The tag must look like v0.10.0, not '$TAG'" >&2; exit 1 ;;
           esac
+          # the files only: gh cannot upload a folder
+          mapfile -t FILES < <(find dist -maxdepth 1 -type f | sort)
+          [ "${#FILES[@]}" -gt 0 ] || { echo "dist/ holds no files to release" >&2; exit 1; }
+          ls -l "${FILES[@]}"
+          # a run that failed while uploading leaves an empty draft behind: remove it, so a new run does
+          # not leave two drafts. A draft that has files, and a published release, are never touched.
+          gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            | jq -r --arg tag "$TAG" '.[] | select(.draft and .tag_name == $tag) | "\(.id) \(.assets | length) \(.html_url)"' \
+            | while read -r ID COUNT URL; do
+                if [ "$COUNT" = 0 ]; then
+                  echo "Removing the empty draft $URL from an earlier run"
+                  gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$ID"
+                else
+                  echo "::warning title=There is already a draft for $TAG::$URL has files from an earlier run. Delete it by hand when you do not need it."
+                fi
+              done
           # a short how-to-start text; GitHub adds the list of changes below it
           cat > notes.md <<'EOF'
           **Windows:** unzip the `windows-x64` zip anywhere and run `fluidcraft-studio.exe`. Windows SmartScreen can say "Windows protected your PC" about a program that few people have downloaded yet: choose *More info*, then *Run anyway*.
@@ -282,5 +303,5 @@ jobs:
 
           The [README](https://github.com/Assistance-Systems/Fluidcraft#download-and-quick-start-windows) has the quick start. This is an alpha: the Windows package is the one that has been tested most.
           EOF
-          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          gh release create "$TAG" "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "FluidCraft $TAG" --notes-file notes.md --generate-notes --draft
