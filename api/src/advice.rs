@@ -269,6 +269,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         porous: porous::porous_facts(&c, part),
         rotation: fluidcraft_advisor::RotationFacts::of(&c.setup).map(|r| r.ending(run_end(&c, phys))),
         roughness: fluidcraft_advisor::RoughnessFacts::of(&c.setup),
+        load_parts: load_part_facts(&c),
         curvature: fluidcraft_advisor::CurvatureFacts::of(&c.setup),
         mixing: fluidcraft_advisor::MixingFacts::of(&c.setup),
         turbulence_options: fluidcraft_advisor::TurbulenceOptionFacts::of(&c.setup),
@@ -1371,4 +1372,35 @@ fn planned_layers(c: &fluidcraft_case::setup::AutoMeshControls, flow: Option<&Fl
         (None, None) => (None, None),
     };
     PlannedLayers { none: c.no_prism_layers, y_plus, set_by: y_plus.and(set_by).map(str::to_string) }
+}
+
+/// The parts' surfaces and the force and moment reports on them, for `bp.reports.*`.
+fn load_part_facts(c: &Case) -> Option<fluidcraft_advisor::LoadPartFacts> {
+    use fluidcraft::case::ReportKind as K;
+    let is_load = |k: &K| matches!(k, K::Force { .. } | K::ForceCoefficient { .. } | K::Moment { .. } | K::MomentCoefficient { .. });
+    let loads: Vec<_> = c.reports.iter().filter(|r| is_load(&r.kind)).collect();
+    if loads.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = if c.tunnel.parts.is_empty() {
+        if c.tunnel.stl.as_os_str().is_empty() {
+            vec![]
+        } else {
+            vec![crate::commands::stl_part_name_of(c)]
+        }
+    } else {
+        c.tunnel.parts.iter().map(|p| p.name.clone()).collect()
+    };
+    let parts: Vec<(String, usize, String)> = names
+        .into_iter()
+        .filter_map(|n| {
+            let s = crate::nodeactions::part_surfaces(c, &n)?;
+            Some((n, s.len(), s.first().cloned().unwrap_or_default()))
+        })
+        .collect();
+    Some(fluidcraft_advisor::LoadPartFacts {
+        parts,
+        total_only: loads.iter().filter(|r| r.surfaces.is_empty() && !r.per_surface).map(|r| r.name.clone()).collect(),
+        loads: loads.len(),
+    })
 }
