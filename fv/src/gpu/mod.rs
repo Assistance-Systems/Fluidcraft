@@ -176,7 +176,7 @@ pub use krylov::DeviceMethod;
 pub use mesh::{mesh_key, Chunk, GpuMesh, MeshKey};
 pub use simple::{GpuSimple, GpuSimpleOptions, IterationInfo, PhaseTimes};
 pub use transport::{Transport, TransportOptions};
-pub use work::{dispatch_dims, AmgTimes, Op, Params, Work};
+pub use work::{dispatch_dims, AmgTimes, Fuse, Op, Params, Work, DEFAULT_FUSE_ROWS};
 
 use crate::amg::AmgSettings;
 use crate::matrix::LduMatrix;

@@ -16,12 +16,13 @@
 // `p.guard != 0` makes a kernel do nothing once the Krylov method has stopped (`sc[ACTIVE] == 0`),
 // as in kernels.wgsl.
 
-struct P { n: u32, i0: u32, i1: u32, i2: u32, sgn: i32, guard: u32, b0: u32, b1: u32 }
+struct P { n: u32, i0: u32, i1: u32, i2: u32, sgn: i32, guard: u32, b0: u32, b1: u32, b2: u32, b3: u32, b4: u32, b5: u32 }
 
 @group(0) @binding(0) var<storage, read> u: array<real>;
 @group(0) @binding(1) var<storage, read> v: array<real>;
 @group(0) @binding(2) var<storage, read_write> w: array<real>;
 @group(0) @binding(3) var<storage, read_write> sc: array<real>;
+@group(0) @binding(4) var<storage, read_write> part: array<real>;
 @group(0) @binding(5) var<uniform> p: P;
 
 @group(1) @binding(0) var<storage, read> start: array<u32>;
@@ -33,6 +34,8 @@ struct P { n: u32, i0: u32, i1: u32, i2: u32, sgn: i32, guard: u32, b0: u32, b1:
 
 const WG: u32 = 256u;
 const NONE: u32 = 0xffffffffu;
+var<workgroup> sh: array<real, 256>;
+var<workgroup> sh2: array<real, 256>;
 
 fn gid(g: vec3<u32>, nw: vec3<u32>) -> u32 {
     return g.x + g.y * nw.x * WG;
@@ -100,6 +103,51 @@ fn a_spmv(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) 
     w[r] = ei[2u * r] * xi + s;
 }
 
+
+// a_spmv with the partial sums of a dot product, as k_spmv_dot of kernels.wgsl: p.b1 = 1: u . w,
+// 2: v . w, 3: w . w and v . w (the second sums from part[p.b2]).
+@compute @workgroup_size(256)
+fn a_spmv_dot(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>,
+              @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    var a = real(0);
+    var b = real(0);
+    if (i < p.n && !off()) {
+        let r = p.i0 + i;
+        let xi = u[r];
+        var s = real(0);
+        let hi = start[r + 1u] - p.i1;
+        for (var k = start[r] - p.i1; k < hi; k = k + 1u) {
+            s = s + val[k] * (u[col[k]] - xi);
+        }
+        let q = ei[2u * r] * xi + s;
+        w[r] = q;
+        if (p.b1 == 1u) {
+            a = xi * q;
+        } else if (p.b1 == 2u) {
+            a = v[r] * q;
+        } else {
+            a = q * q;
+            b = v[r] * q;
+        }
+    }
+    let wgi = wid.x + wid.y * nw.x;
+    sh[l.x] = a;
+    sh2[l.x] = b;
+    workgroupBarrier();
+    for (var h = 128u; h > 0u; h = h >> 1u) {
+        if (l.x < h) {
+            sh[l.x] = sh[l.x] + sh[l.x + h];
+            sh2[l.x] = sh2[l.x] + sh2[l.x + h];
+        }
+        workgroupBarrier();
+    }
+    if (l.x == 0u) {
+        part[wgi] = sh[0];
+        if (p.b1 == 3u) { part[p.b2 + wgi] = sh2[0]; }
+    }
+}
+
 // Restriction of the residual: w[a] = the sum over the members r of aggregate a of
 // (b - A x)[r], in the order of the members. ax = member starts, ay = members; b = u, x = v. The
 // level's matrix is one window (p.i1 = its first entry).
@@ -147,8 +195,6 @@ fn a_prolong(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
 // of p.n rows in `val`. One workgroup per row: M is symmetric, so row i of M is column i and the
 // workgroup reads it contiguously, 256 numbers at a time, and adds the partial sums in shared memory.
 // The dispatch has p.n workgroups (in a grid when the device's row of workgroups is shorter).
-var<workgroup> sh: array<real, 256>;
-
 @compute @workgroup_size(256)
 fn a_dense(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>,
            @builtin(num_workgroups) nw: vec3<u32>) {

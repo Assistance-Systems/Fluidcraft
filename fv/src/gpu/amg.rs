@@ -95,7 +95,7 @@ pub(super) struct LevelG {
     /// (first, count) in `order` of the rows of each colour in each chunk, `[chunk * ncol + colour]`.
     ranges: Vec<(u32, u32)>,
     /// Group 1 for the sweeps and the residual, one per chunk.
-    mat: Vec<wgpu::BindGroup>,
+    pub(super) mat: Vec<wgpu::BindGroup>,
     /// Group 1 of the fused restriction (single chunk), and of the sum over aggregates.
     restrict: Option<wgpu::BindGroup>,
     gather: Option<wgpu::BindGroup>,

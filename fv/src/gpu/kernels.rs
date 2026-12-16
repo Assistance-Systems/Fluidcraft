@@ -217,7 +217,7 @@ impl Kernels {
                     let l = self.amg_layouts();
                     (&l.pl, &l.module)
                 } else {
-                    (if name == "k_spmv" { &self.pl_mat } else { &self.pl_vec }, &self.module)
+                    (if name == "k_spmv" || name == "k_spmv_dot" { &self.pl_mat } else { &self.pl_vec }, &self.module)
                 };
                 self.ctx.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some(name),
