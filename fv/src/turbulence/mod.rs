@@ -542,6 +542,31 @@ impl Turbulence {
         self.model.as_any().downcast_ref()
     }
 
+    /// What of this turbulence set-up the GPU solver ([`crate::gpu::GpuSimple`], cargo feature `gpu`)
+    /// does not have; empty when it runs on the device. On the device: k-ω SST ([`Model::KOmegaSst`])
+    /// with the wall treatments [`WallTreatment::LowYPlus`], [`WallTreatment::AllYPlus`] and
+    /// [`WallTreatment::WallFunctions`], with the inflow, zero-gradient and wall conditions of
+    /// [`TurbBc`]. Not on the device: every other model (Spalart–Allmaras, the k-ε family, Wilcox k-ω,
+    /// LES, the EARSM and Reynolds stress models), SST's transition (γ, γ-Re_θ), DES and SAS
+    /// variants, the curvature correction, the quadratic constitutive relation and rough walls.
+    pub fn gpu_blockers(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        let model = self.model.model();
+        if model != Model::KOmegaSst {
+            v.push(format!("the turbulence model {} (only k-ω SST is on the device)", model.label()));
+        }
+        if self.curvature.is_some() {
+            v.push("the curvature correction of the turbulence model".to_string());
+        }
+        if self.qcr.is_some() {
+            v.push("the quadratic constitutive relation (QCR) of the turbulence model".to_string());
+        }
+        if self.wall.has_roughness() {
+            v.push("rough walls".to_string());
+        }
+        v
+    }
+
     /// The force per unit mass (m/s²) of the quadratic constitutive relation's extra stress in
     /// every cell, if it is on ([`qcr`]): `kinds` has the turbulence kind of every patch,
     /// `density` the ratio ρ/ρ_ref of every cell with variable density.
@@ -668,6 +693,35 @@ impl Turbulence {
     }
 }
 
+/// The controls of the linear solve of a turbulence equation ([`solve_transport`]): a tenth of the
+/// initial residual, at most 200 iterations.
+pub const TRANSPORT_CONTROLS: Controls = Controls { tolerance: 1e-14, rel_tol: 0.1, max_iter: 200 };
+
+thread_local! {
+    static TRANSPORT: std::cell::Cell<Controls> = const { std::cell::Cell::new(TRANSPORT_CONTROLS) };
+}
+
+/// The controls [`solve_transport`] uses on this thread ([`TRANSPORT_CONTROLS`] unless set by
+/// [`with_transport_controls`]).
+pub fn transport_controls() -> Controls {
+    TRANSPORT.with(|c| c.get())
+}
+
+/// Run `f` with the linear solves of the turbulence equations on this thread taken to `c` (for
+/// comparing two implementations of the model at a tolerance tighter than the production one), then
+/// restore the controls.
+pub fn with_transport_controls<R>(c: Controls, f: impl FnOnce() -> R) -> R {
+    struct Restore(Controls);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TRANSPORT.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(transport_controls());
+    TRANSPORT.with(|t| t.set(c));
+    f()
+}
+
 /// Assemble and solve one transport equation of a turbulence quantity,
 ///
 ///   ∂φ/∂t + ∇·(F φ) − ∇·(Γ ∇φ) = S_u − S_p φ,
@@ -726,11 +780,7 @@ pub fn solve_transport(
     if let Some(fr) = fixed {
         a.freeze(m, fr, &phi.cells);
     }
-    let ctl = Controls {
-        tolerance: 1e-14,
-        rel_tol: 0.1,
-        max_iter: 200,
-    };
+    let ctl = transport_controls();
     let r = solve::bicgstab(&a, m, &mut phi.cells, &ctl).initial_residual;
     for v in phi.cells.iter_mut() {
         *v = v.max(floor);
