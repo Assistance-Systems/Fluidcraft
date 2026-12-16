@@ -97,47 +97,53 @@ impl Studio {
         }
         let mut open = true;
         let mut err = None;
-        egui::Window::new("Settings").open(&mut open).default_size([760.0, 520.0]).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).collapsible(false).show(ctx, |ui| {
-          ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(200.0);
-                ui.add(egui::TextEdit::singleline(&mut self.settings.query).hint_text("Search settings").desired_width(f32::INFINITY));
-                ui.add_space(6.0);
-                let shown: Vec<Page> = Page::ALL.into_iter().filter(|p| p.matches(&self.settings.query)).collect();
-                if shown.is_empty() {
-                    ui.weak("No setting fits those words. Ctrl+K searches the whole of Studio.");
-                }
-                // with a search, the first page that fits is the one shown
-                if !shown.is_empty() && !shown.contains(&self.settings.page) {
-                    self.settings.page = shown[0];
-                }
-                for p in shown {
-                    let chosen = self.settings.page == p;
-                    let r = ui.add(egui::Button::selectable(chosen, RichText::new(p.title()).strong()).min_size(egui::vec2(ui.available_width(), 0.0)));
-                    if r.clicked() {
-                        self.settings.page = p;
-                    }
-                    ui.label(RichText::new(p.about()).small().weak());
-                    ui.add_space(4.0);
-                }
-                ui.add_space(12.0);
-                ui.label(RichText::new("Kept on this computer between sessions, not in the case.").small().weak());
-            });
-            ui.separator();
-            ui.vertical(|ui| {
-                egui::ScrollArea::vertical().id_salt("settings_page").max_height(560.0).auto_shrink([false, true]).show(ui, |ui| {
-                    ui.heading(self.settings.page.title());
-                    ui.add_space(4.0);
-                    match self.settings.page {
-                        Page::Appearance => self.appearance_page(ui),
-                        Page::Views => self.views_page(ui),
-                        Page::Units => err = crate::unitswindow::body(ui, &mut self.session),
-                        Page::Keyboard => crate::keys::list(ui),
-                    }
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .default_size([760.0, 520.0])
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(200.0);
+                        ui.add(egui::TextEdit::singleline(&mut self.settings.query).hint_text("Search settings").desired_width(f32::INFINITY));
+                        ui.add_space(6.0);
+                        let shown: Vec<Page> = Page::ALL.into_iter().filter(|p| p.matches(&self.settings.query)).collect();
+                        if shown.is_empty() {
+                            ui.weak("No setting fits those words. Ctrl+K searches the whole of Studio.");
+                        }
+                        // with a search, the first page that fits is the one shown
+                        if !shown.is_empty() && !shown.contains(&self.settings.page) {
+                            self.settings.page = shown[0];
+                        }
+                        for p in shown {
+                            let chosen = self.settings.page == p;
+                            let r = ui.add(egui::Button::selectable(chosen, RichText::new(p.title()).strong()).min_size(egui::vec2(ui.available_width(), 0.0)));
+                            if r.clicked() {
+                                self.settings.page = p;
+                            }
+                            ui.label(RichText::new(p.about()).small().weak());
+                            ui.add_space(4.0);
+                        }
+                        ui.add_space(12.0);
+                        ui.label(RichText::new("Kept on this computer between sessions, not in the case.").small().weak());
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        egui::ScrollArea::vertical().id_salt("settings_page").max_height(560.0).auto_shrink([false, true]).show(ui, |ui| {
+                            ui.heading(self.settings.page.title());
+                            ui.add_space(4.0);
+                            match self.settings.page {
+                                Page::Appearance => self.appearance_page(ui),
+                                Page::Views => self.views_page(ui),
+                                Page::Units => err = crate::unitswindow::body(ui, &mut self.session),
+                                Page::Keyboard => crate::keys::list(ui),
+                            }
+                        });
+                    });
                 });
             });
-          });
-        });
         if let Some(e) = err {
             self.error(e);
         }

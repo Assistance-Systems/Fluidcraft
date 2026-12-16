@@ -245,28 +245,24 @@ impl KeysWindow {
 pub fn list(ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let ctx = &ctx;
-    {
-        {
-                for place in Place::ALL {
-                    ui.strong(place.title());
-                    egui::Grid::new(("keys", place.title())).num_columns(3).striped(true).spacing([14.0, 3.0]).show(ui, |ui| {
-                        for s in KEYS.iter().filter(|s| s.place == place) {
-                            let keys: Vec<String> = s.keys.iter().map(|k| format(ctx, k)).collect();
-                            ui.monospace(keys.join(" or "));
-                            ui.label(s.name);
-                            ui.weak(s.does);
-                            ui.end_row();
-                        }
-                        if place == Place::Tree {
-                            ui.monospace(TREE_LETTERS.0);
-                            ui.label("");
-                            ui.weak(TREE_LETTERS.1);
-                            ui.end_row();
-                        }
-                    });
-                    ui.add_space(8.0);
-                }
-        }
+    for place in Place::ALL {
+        ui.strong(place.title());
+        egui::Grid::new(("keys", place.title())).num_columns(3).striped(true).spacing([14.0, 3.0]).show(ui, |ui| {
+            for s in KEYS.iter().filter(|s| s.place == place) {
+                let keys: Vec<String> = s.keys.iter().map(|k| format(ctx, k)).collect();
+                ui.monospace(keys.join(" or "));
+                ui.label(s.name);
+                ui.weak(s.does);
+                ui.end_row();
+            }
+            if place == Place::Tree {
+                ui.monospace(TREE_LETTERS.0);
+                ui.label("");
+                ui.weak(TREE_LETTERS.1);
+                ui.end_row();
+            }
+        });
+        ui.add_space(8.0);
     }
 }
 
