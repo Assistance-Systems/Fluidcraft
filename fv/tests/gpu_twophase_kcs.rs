@@ -681,3 +681,35 @@ fn the_force_patches_and_the_patch_velocity_name_what_they_take() {
     g.clear_force_patches();
     assert!(g.wall_force_parts().is_err());
 }
+
+/// A profiled step (every phase waited for: the kernels of the end of the step run in their own submission and the force
+/// and the Courant numbers are read from it) gives the numbers of a merged one, and times the outputs.
+#[test]
+fn a_profiled_step_has_the_same_outputs_as_a_merged_one() {
+    let Some(ctx) = device() else { return };
+    let p = Precision::F64;
+    for (what, turbulence) in [("laminar", false), ("k-ω SST", true)] {
+        let s = kcs_tank(p, Mesh::Hex, Settings { time_scheme: TimeScheme::Bdf2, ..Settings::default() }, turbulence);
+        let mut merged = gpu_for(&ctx, &s, p);
+        let mut profiled = gpu_for(&ctx, &s, p);
+        profiled.profile = true;
+        for g in [&mut merged, &mut profiled] {
+            g.set_force_patches(&HULL.map(String::from)).unwrap();
+        }
+        for k in 0..6 {
+            let t_new = (k + 1) as f64 * 2e-3;
+            ramp_gpu(&mut merged, t_new);
+            ramp_gpu(&mut profiled, t_new);
+            let (rm, rp) = (merged.step(2e-3), profiled.step(2e-3));
+            let (fm, fp) = (merged.wall_force_parts().unwrap(), profiled.wall_force_parts().unwrap());
+            let (cm, cp) = (merged.courant(1.0).unwrap(), profiled.courant(1.0).unwrap());
+            let d = force_diff(fm, fp);
+            println!("{what}, step {k}: force {fm:?} merged, {fp:?} profiled (difference {d:.1e}); Courant {cm:?} against {cp:?}");
+            assert!(d < 1e-9, "{what}, step {k}: {fm:?} against {fp:?}");
+            assert!((cm.0 - cp.0).abs() < 1e-9 * cm.0.max(1e-3) && (cm.1 - cp.1).abs() < 1e-9 * cm.1.max(1e-3), "{what}, step {k}: {cm:?} against {cp:?}");
+            assert!((rm.max_speed - rp.max_speed).abs() < 1e-9 * rm.max_speed.max(1e-3), "{what}, step {k}: {} against {}", rm.max_speed, rp.max_speed);
+            assert!((merged.water_volume() - profiled.water_volume()).abs() < 1e-10 * merged.water_volume());
+            assert!(profiled.phase_times().outputs > 0.0 && merged.phase_times().outputs == 0.0);
+        }
+    }
+}
