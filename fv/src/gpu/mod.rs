@@ -236,6 +236,7 @@
 //! per stage. Overset extra couplings ([`crate::solve::bicgstab_with`]) are not supported on the
 //! device.
 
+mod alpha;
 mod amg;
 mod amgdev;
 mod context;
@@ -251,6 +252,7 @@ mod transport;
 mod turb;
 mod work;
 
+pub use alpha::{GpuAlpha, GpuMixture};
 pub use amg::RowChunk;
 pub use amgdev::HostTopology;
 pub use context::{reset_stats, shared_instance, stats, GpuContext, GpuStats, Precision};
