@@ -8,10 +8,21 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **Examples on the start page.** "Try an example" shows a card with a picture for each folder
+  under `examples\` next to the program that holds an `example.txt` (title on the first line, a
+  one-line description on the second). Clicking one opens a copy in `Documents\FluidCraft
+  examples`, so the run's results go somewhere writable and your changes are kept. The Windows
+  package carries three: Santa and Rudolph at Mach 3.5, the wake of a ball (the new
+  `start_examples` example generates it and the next), and the tip vortices of a 3 m wing at 10°.
+  Each has scenes set up: streamlines, a Q-criterion isosurface, a plane through the flow.
 - **Report a problem.** Help > Report a problem builds a bug report you can read, copy, save or
   open as a prefilled GitHub issue. If Studio crashes, the crash is saved on your computer and
   offered the next time Studio starts. Nothing is sent by itself; home folder and user name are
   replaced by `~` and `<user>`.
+
+### Changed
+- The free-fall lifeboat template is no longer offered in the New case dialog or on the start page.
+  It is still there for `template.apply`, agents and case files made from it.
 
 ## [0.10.0] – 2026-12-14 (first public alpha)
 

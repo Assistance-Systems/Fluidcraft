@@ -270,6 +270,8 @@ pub struct Studio {
     views3d: crate::views3d::Views3d,
     /// The last cases opened or saved, kept between sessions.
     recent: crate::recent::RecentCases,
+    /// The example cases of the start page.
+    examples: Vec<crate::examples::Example>,
     /// Tools > Macro: the recording that is going on, the macro being played and the recent ones.
     /// A physics' Models window (right-click a physics > Models…).
     models_window: crate::modelswindow::ModelsWindow,
@@ -453,6 +455,7 @@ impl Studio {
             tables: Default::default(),
             views3d: crate::views3d::Views3d::new(cc),
             recent: crate::recent::RecentCases::load(cc.storage),
+            examples: crate::examples::find(),
             models_window: Default::default(),
             macro_rec: None,
             macro_play: None,
@@ -470,7 +473,7 @@ impl Studio {
         };
         crate::theme::apply(&cc.egui_ctx, s.prefs.theme);
         if let Ok(r) = s.exec("template.list", serde_json::json!({})) {
-            s.newcase = crate::newcase::NewCaseDialog::new(crate::newcase::forms(&r));
+            s.newcase = crate::newcase::NewCaseDialog::new(crate::newcase::offered(crate::newcase::forms(&r)));
         }
         // a new case starts at Draft: the first run gives a rough answer in minutes (part of
         // the new case, so not an unsaved change)
@@ -6797,7 +6800,7 @@ impl Studio {
     fn start_page_ui(&mut self, ui: &mut egui::Ui) {
         use crate::start::StartAct;
         let has_case = self.session.case_path.is_some() || self.session.dirty() || self.part.is_some();
-        let act = crate::start::show(ui, &self.newcase.forms, &self.recent, &self.recovery, has_case, self.start_error.as_deref());
+        let act = crate::start::show(ui, &self.newcase.forms, &self.examples, &self.recent, &self.recovery, has_case, self.start_error.as_deref());
         if act.is_some() {
             self.start_error = None;
         }
@@ -6806,6 +6809,10 @@ impl Studio {
             Some(StartAct::New(None)) => self.ask(Pending::Create(crate::newcase::Create::Empty)),
             Some(StartAct::Open) => self.ask(Pending::Open(None)),
             Some(StartAct::OpenRecent(p)) => self.ask(Pending::Open(Some(p))),
+            Some(StartAct::OpenExample(k)) => match crate::examples::open_path(&self.examples[k]) {
+                Ok(p) => self.ask(Pending::Open(Some(p))),
+                Err(e) => self.start_error = Some(format!("The example could not be copied to your Documents folder: {e}")),
+            },
             Some(StartAct::Forget(p)) => self.recent.remove(&p),
             Some(StartAct::Pin(p, pin)) => self.recent.set_pinned(&p, pin),
             Some(StartAct::Restore(id)) => self.recover("recovery.open", id),

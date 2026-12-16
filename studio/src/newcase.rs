@@ -70,6 +70,13 @@ pub fn forms(list: &Value) -> Vec<Form> {
         .collect()
 }
 
+/// The forms the New case dialog and the start page offer. The free-fall lifeboat template is
+/// left out (the start page has examples instead); it is still there for `template.apply`, an
+/// agent and a case file made from it.
+pub fn offered(forms: Vec<Form>) -> Vec<Form> {
+    forms.into_iter().filter(|f| f.id != "free_fall_lifeboat").collect()
+}
+
 /// What the empty case is, on its card.
 pub const EMPTY: &str = "The default wind tunnel with nothing in it: import a part and go.";
 
@@ -411,6 +418,14 @@ mod tests {
         d.open_at(None);
         assert_eq!(d.create(), Ok(Create::Empty));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_lifeboat_template_is_not_offered() {
+        let all = list();
+        assert!(all.iter().any(|f| f.id == "free_fall_lifeboat"), "the template itself stays");
+        let shown = offered(all);
+        assert!(shown.iter().any(|f| f.id == "wind_tunnel") && shown.iter().all(|f| f.id != "free_fall_lifeboat"));
     }
 
     #[test]
