@@ -6,7 +6,8 @@
 //! face interpolation, convection, Laplacian, time term, sources) on fields that stay on the device,
 //! and a scalar transport step that runs entirely there (see "The operators" below). Work package 4
 //! runs the SIMPLEC flow iteration there ([`GpuSimple`], see "The flow solver" below) and gives
-//! matrices made on the device the AMG preconditioner. Nothing here is
+//! matrices made on the device the AMG preconditioner. Work package 5b puts k-ω SST there
+//! ([`GpuTurbulence`], see "Turbulence" below). Nothing here is
 //! used unless asked for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`]
 //! never picks the GPU.
 //!
@@ -86,20 +87,37 @@
 //!
 //! # The flow solver (work package 4)
 //!
-//! [`GpuSimple`] is [`crate::simple::Simple::iterate`] on the device for laminar, steady,
-//! incompressible flow: the momentum matrices and BiCGStab solves, HbyA, the Rhie-Chow face flux, the
+//! [`GpuSimple`] is [`crate::simple::Simple::iterate`] on the device for steady, incompressible flow,
+//! laminar or with k-ω SST (see "Turbulence" below): the momentum matrices and BiCGStab solves, HbyA, the Rhie-Chow face flux, the
 //! pressure equation (AMG-CG on the device-made matrix, with the non-orthogonal correctors), the flux
 //! and velocity correction and the residuals, with the velocity, pressure and fluxes staying on the
 //! device. The case is built on the host as always and handed over: [`GpuSimple::new`] returns an
 //! error naming what the device does not have ([`Simple::gpu_blockers`](crate::simple::Simple::gpu_blockers):
 //! moving walls that follow the mesh, total-pressure inlets, flow-split outlets and outlets with
-//! backflow prevention or a target flow, transient runs, turbulence models, scalars, buoyancy,
+//! backflow prevention or a target flow, transient runs, turbulence models other than k-ω SST, scalars, buoyancy,
 //! momentum sources, overset constraints, non-Newtonian viscosity, variable density, the mixture
 //! model, radiation, phase change, moving meshes, frozen equations, timed boundary values,
 //! periodic faces), and the caller runs the case on the CPU. The velocity is three scalar
 //! [`GpuField`]s, one per component with its own conditions (see the `simple` module). The tests
 //! (`gpu_simple`) compare iteration histories and fields with the CPU's, to 1e-8 (32-bit: 1e-3), and
 //! the steady states; the example `gpu_simple_bench` times both.
+//!
+//! # Turbulence (work package 5b)
+//!
+//! [`GpuTurbulence`] is `Turbulence::update` of the CPU for k-ω SST, on the device, run by
+//! [`GpuSimple::iterate`] after the flux and velocity correction: the velocity gradients and strain,
+//! the wall state (friction velocity, y⁺, the wall viscosity) of every wall face, the near-wall values
+//! of ω and k, the blending functions, the limited production, the k and ω equations assembled with the
+//! device convection and Laplacian operators and solved by BiCGStab, the eddy viscosity, and the viscosity
+//! `ν + ν_t` of the momentum faces (the wall treatment's on the wall faces) for the next iteration. The wall treatments of the CPU are
+//! all there ([`crate::turbulence::WallTreatment`]: low-y+, all-y+, wall functions), with the inlet
+//! values and wall values of k and ω of the case; the wall distance is the CPU's, uploaded once. Not
+//! on the device ([`crate::turbulence::Turbulence::gpu_blockers`]): the other models, SST's transition
+//! variants, DES and SAS, the curvature correction, QCR, rough walls. A 64-bit shader has no `exp`,
+//! `log` or `tanh`, so the shaders carry their own (a few units in the last place). The tests
+//! (`gpu_sst`) compare iteration histories and fields with the CPU's (64-bit: 1e-8, reached: 1e-10;
+//! 32-bit: 1e-3 for U and p, 3e-3 for k, ω and ν_t on a mesh of aspect ratio 10⁴) and the steady states;
+//! the example `gpu_simple_bench --case sst-plate` times both.
 //!
 //! The kernels name their buffers by *role* (the owner array, the face areas, the first input, ...):
 //! each role has one binding number and a kernel's layout holds only the roles it uses, so no
@@ -113,6 +131,74 @@
 //! The geometry and operator arrays are not cut into chunks: a vector over the faces is one
 //! binding of three planes, so at 128 MiB per binding a mesh has at most about 5.6 M faces in 64-bit
 //! numbers (11 M in 32-bit), and the upload says so when it does not fit.
+//!
+//! # Latency (work package 5a)
+//!
+//! On a discrete GPU the time of a small solve is not arithmetic: every submission, every wait for
+//! a read-back and every compute-pass boundary is a driver round trip (tens of µs, more under
+//! D3D12 on top of Vulkan layers), and a kernel on a coarse level of 100 unknowns costs its launch.
+//! This work package cut those counts, and nothing else: the answers are the ones before. The counts
+//! are kept per thread ([`stats`], [`reset_stats`], [`GpuStats`]: submits, waits for read-backs,
+//! compute passes, dispatches, buffer writes), so a test or a benchmark shows what a solve or an
+//! iteration costs on any device, a software one included (`gpu_latency` tests them).
+//!
+//! * **Krylov kernels** ([`DeviceMethod`], see the `krylov` module). The scalar step after a
+//!   reduction (`alpha = rho / (p, Ap)` and the like) is the tail of the reduction's last pass,
+//!   and the first pass of a reduction is part of the vector or matrix kernel before it
+//!   (`k_vmul_dot`, `k_axpy_l1`, `k_spmv_dot`, ...). Partial sums are the same, so the results are
+//!   bit for bit the unfused ones. A CG iteration with Jacobi is 8 dispatches (was 14), BiCGStab
+//!   14 (was 25).
+//! * **The coarse levels of the AMG cycle** (see the `amg` module): the levels of at most
+//!   [`DEFAULT_FUSE_ROWS`] unknowns (and the dense coarsest solve) are one dispatch of one workgroup
+//!   that runs their whole part of the cycle, W visits included, with barriers between the steps. A
+//!   zero start and the first colour of the first sweep of a level are one dispatch as well.
+//!   [`Fuse`] switches them off for comparison (`--unfused` in the benchmarks).
+//! * **One submission and one wait per solve.** The start of a solve (the residual `r0`, the norm and
+//!   the decision that it is already converged) is made on the device, in the same submission as the
+//!   first block of iterations, which is as long as the solve before in the same array took, and a
+//!   few more ([`FvDevice`] keeps that history per solution array): a solve that needs no more
+//!   iterations than predicted costs one submission, one wait and no buffer write. A prediction that
+//!   is too short costs one more wait (with the next block queued before it is read), never a
+//!   different answer: iterations after the convergence are switched off on the device.
+//! * **Batched solves** ([`FvDevice::solve_with`], [`SolveJob`], [`SolveAround`]): the three
+//!   momentum solves run side by side on their own workspaces (lanes) in one submission with one
+//!   read-back, with the assembly of their matrices before them and the work that needs their
+//!   solutions (the SIMPLEC coefficients, the pressure matrix) after them, in the same submission.
+//!   The `after` plan is encoded again after every block of iterations, so it has to be repeatable:
+//!   a plan that reads a boundary value and then rewrites it gives another answer the second time,
+//!   and [`GpuSimple`] restores the values it overwrites at the start of its plans. A solve with
+//!   the AMG preconditioner on a device matrix is two submissions and two waits (the first
+//!   brings back the coarsest matrix for the host's inverse and the rebuild decision), and
+//!   several of them run in turn.
+//! * **The V cycle is the GPU's default** ([`crate::amg::AmgSettings::gpu`], used by
+//!   [`Preconditioner::Amg`], [`Preconditioner::auto`] and [`GpuSimpleOptions`]): per iteration a V
+//!   cycle has fewer dispatches than W or F on the levels above the fused part (the fused part
+//!   makes the W visits of the small levels free), and it takes more iterations, so the
+//!   comparison is the total: with one level above the fused part (up to about 6 000 cells) W is as
+//!   cheap per iteration and wins by iterations; at 20 000 cells they are equal; at 110 000
+//!   cells V needs 1 650 dispatches for a solve to 1e-8 and W 2 300 (the gap grows with the
+//!   levels). The CPU's default is not changed (W). The GPU's hierarchy also stops at 128
+//!   unknowns ([`crate::amg::AmgSettings::GPU_MAX_COARSE`]) instead of 500: the iterations are the same
+//!   within one or two and the host's dense inverse of the coarsest matrix, which is done
+//!   between the two phases of a device solve, is an order of magnitude cheaper (it grows with the cube of the size). `W` and `F` stay
+//!   selectable with [`crate::solve::set_amg_settings`] and in [`GpuSimpleOptions`].
+//!
+//! Counts per SIMPLEC iteration of the cavity (software device, 64-bit, the solves of the
+//! production controls, `gpu_simple_bench --iters 4`), before and after:
+//!
+//! | mesh | submits | read-backs | passes | dispatches | writes | dispatches per CG iteration |
+//! |------|---------|------------|--------|------------|--------|-----------------------------|
+//! | 12³, before | 39.0 | 14.0 | 28.0 | 707 | 14.0 | 21 (W) |
+//! | 12³, after | 5.0 | 5.0 | 15 | 512 | 4.0 | 9 (V) |
+//! | 20³, before | 40.8 | 15.8 | 29.8 | 1470 | 14.0 | 62 (W) |
+//! | 20³, after | 5.0 | 5.0 | 15 | 668 | 4.0 | 15 (V) |
+//!
+//! The five read-backs are the momentum solves' one and two for each of the two pressure solves
+//! (the coarsest matrix for the host's inverse, then the convergence scalars). The linear
+//! iteration counts rose with the change of cycle (the pressure solves of the 12³ cavity: 5 to 7
+//! each) and the dispatches still fell by a third to a half. What is not done: the coarsest
+//! inverse on the device (it would take the pressure solve's first read-back away), and the
+//! precomputed inverse of the least-squares gradient's 3 × 3 matrices.
 //!
 //! # Precision
 //!
@@ -162,21 +248,23 @@ mod krylov;
 mod mesh;
 mod simple;
 mod transport;
+mod turb;
 mod work;
 
 pub use amg::RowChunk;
 pub use amgdev::HostTopology;
-pub use context::{shared_instance, GpuContext, Precision};
+pub use context::{reset_stats, shared_instance, stats, GpuContext, GpuStats, Precision};
 pub use field::{bc_code, DeviceMatrix, GpuArray, GpuField};
 pub use fvk::{FvKernels, Role, P};
-pub use fvops::{Ddt, FvDevice, Op as FvOp, Plan, Step};
+pub use fvops::{Ddt, FvDevice, Op as FvOp, Plan, SolveAround, SolveJob, Step};
 pub use geom::{geom_key, GeomKey, GpuGeom};
 pub use kernels::{slot, Kernels, N_SCALARS};
 pub use krylov::DeviceMethod;
 pub use mesh::{mesh_key, Chunk, GpuMesh, MeshKey};
 pub use simple::{GpuSimple, GpuSimpleOptions, IterationInfo, PhaseTimes};
 pub use transport::{Transport, TransportOptions};
-pub use work::{dispatch_dims, AmgTimes, Op, Params, Work};
+pub use turb::GpuTurbulence;
+pub use work::{dispatch_dims, AmgTimes, Fuse, Op, Params, Work, DEFAULT_FUSE_ROWS};
 
 use crate::amg::AmgSettings;
 use crate::matrix::LduMatrix;
@@ -382,16 +470,18 @@ pub enum Preconditioner {
 }
 
 impl Preconditioner {
-    /// AMG with the multigrid settings of this thread ([`crate::solve::amg_settings`]).
+    /// AMG with the multigrid settings of this thread ([`crate::solve::amg_settings`]) if they were
+    /// set, else [`AmgSettings::gpu`] (the V cycle).
     pub fn amg() -> Preconditioner {
-        Preconditioner::Amg(crate::solve::amg_settings())
+        Preconditioner::Amg(crate::solve::gpu_amg_settings())
     }
 
     /// What [`SymSolver::Gpu`](crate::solve::SymSolver::Gpu) takes for a system of `n_cells`
     /// unknowns: AMG from [`AmgSettings::auto_min_cells`] of this thread's settings upwards (as the
-    /// CPU's `Auto`), Jacobi below.
+    /// CPU's `Auto`), Jacobi below. The cycle is the thread's if its settings were set, else the V
+    /// cycle ([`AmgSettings::gpu`]).
     pub fn auto(n_cells: usize) -> Preconditioner {
-        let s = crate::solve::amg_settings();
+        let s = crate::solve::gpu_amg_settings();
         if n_cells >= s.auto_min_cells {
             Preconditioner::Amg(s)
         } else {

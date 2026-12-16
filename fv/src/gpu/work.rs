@@ -25,11 +25,15 @@ pub struct Params {
     pub guard: u32,
     pub b0: u32,
     pub b1: u32,
+    pub b2: u32,
+    pub b3: u32,
+    pub b4: u32,
+    pub b5: u32,
 }
 
 impl Params {
-    fn words(&self) -> [u32; 8] {
-        [self.n, self.i0, self.i1, self.i2, self.sgn as u32, self.guard, self.b0, self.b1]
+    fn words(&self) -> [u32; 12] {
+        [self.n, self.i0, self.i1, self.i2, self.sgn as u32, self.guard, self.b0, self.b1, self.b2, self.b3, self.b4, self.b5]
     }
 }
 
@@ -64,6 +68,31 @@ pub struct AmgTimes {
     pub solve: f64,
 }
 
+/// Which fusions of dispatches a workspace's programs use. Fusing changes how many dispatches a
+/// solve makes, not what it computes: the fused kernels do the arithmetic of the ones they replace
+/// in the same order (the Krylov kernels bit for bit; the coarse levels of the AMG cycle too, except
+/// the product with the coarsest level's inverse, which sums in another order). The unfused
+/// programs are kept for testing and for devices where a fused kernel does not pay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fuse {
+    /// The scalar step after a reduction in the reduction's last pass, the first pass of a
+    /// reduction in the vector or matrix kernel before it (see the `krylov` module).
+    pub krylov: bool,
+    /// The AMG cycle's coarse levels, those of at most this many unknowns (and the coarsest level
+    /// when the dense inverse is small enough), in one dispatch of one workgroup that runs the
+    /// whole of their part of the cycle; 0 for none (see the `amg` module).
+    pub coarse_rows: usize,
+}
+
+impl Default for Fuse {
+    fn default() -> Self {
+        Fuse { krylov: true, coarse_rows: DEFAULT_FUSE_ROWS }
+    }
+}
+
+/// Levels of at most this many unknowns are fused into the coarse part of the cycle by default.
+pub const DEFAULT_FUSE_ROWS: usize = 2048;
+
 pub struct Work {
     pub ctx: Arc<GpuContext>,
     pub kernels: Arc<Kernels>,
@@ -76,10 +105,14 @@ pub struct Work {
     pub lower: wgpu::Buffer,
     /// Group 1 of each chunk of the matrix product.
     mats: Vec<wgpu::BindGroup>,
-    /// The scalars (`slot::*`) and the reductions' partial sums.
+    /// The scalars (`slot::*`) and the reductions' partial sums (two arrays of them).
     pub sc: wgpu::Buffer,
     part: wgpu::Buffer,
     stage_sc: wgpu::Buffer,
+    /// The scalars a solve starts from, which its first submission copies into `sc`.
+    pub(super) sc_init: wgpu::Buffer,
+    /// What `sc_init` holds (a solve with the same controls writes nothing).
+    pub(super) sc_init_value: std::cell::Cell<[f64; N_SCALARS]>,
     pub(super) dummy_ro: wgpu::Buffer,
     dummy_rw: wgpu::Buffer,
     /// Vectors every method uses: solution, source, residual, the Jacobi preconditioner.
@@ -92,8 +125,15 @@ pub struct Work {
     pub(super) max_groups: u32,
     pub(super) pcg: Option<super::krylov::Prog>,
     pub(super) bicg: Option<super::krylov::Prog>,
-    /// Iterations between read-backs of the convergence scalars (8 to 16 is a good range).
+    /// Iterations between read-backs of the convergence scalars (8 to 16 is a good range) after the
+    /// first block, which is the next field's when it is set.
     pub check_every: usize,
+    /// The iterations the last solve of this kind took, or 0 when nothing is known: the first block
+    /// of the next solve is that many and a few more (see the `krylov` module). The answers do
+    /// not depend on it. [`FvDevice::solve`](super::FvDevice::solve) sets it.
+    pub expect: usize,
+    /// The fusions of the programs this workspace builds ([`Work::set_fuse`]).
+    pub fuse: Fuse,
     stage_x: Option<wgpu::Buffer>,
     /// The AMG hierarchy on the device (see the `amg` module), made by the first AMG solve.
     pub(super) amg: Option<super::amg::AmgGpu>,
@@ -186,8 +226,10 @@ impl Work {
             lower,
             mats,
             sc: ctx.storage("scalars", N_SCALARS as u64 * rs),
-            part: ctx.storage("partial-sums", np * rs),
+            part: ctx.storage("partial-sums", 2 * np * rs),
             stage_sc: ctx.staging("scalars-stage", N_SCALARS as u64 * rs),
+            sc_init: ctx.storage("scalars-start", N_SCALARS as u64 * rs),
+            sc_init_value: std::cell::Cell::new([f64::NAN; N_SCALARS]),
             dummy_ro: ctx.storage("dummy-ro", 16),
             dummy_rw: ctx.storage("dummy-rw", 16),
             x: vec("x"),
@@ -199,6 +241,8 @@ impl Work {
             pcg: None,
             bicg: None,
             check_every: 12,
+            expect: 0,
+            fuse: Fuse::default(),
             stage_x: None,
             amg: None,
             damg: None,
@@ -206,6 +250,28 @@ impl Work {
             amg_budget: limit,
             amg_times: AmgTimes::default(),
         })
+    }
+
+    /// Change the fusions of the programs; the programs made so far are dropped and made again
+    /// by the next solve.
+    pub fn set_fuse(&mut self, fuse: Fuse) {
+        if fuse == self.fuse {
+            return;
+        }
+        if fuse.coarse_rows != self.fuse.coarse_rows {
+            // the fused levels are part of the hierarchy's copy on the device
+            self.amg = None;
+            self.damg = None;
+        }
+        self.fuse = fuse;
+        self.pcg = None;
+        self.bicg = None;
+        if let Some(g) = self.amg.as_mut() {
+            g.prog = None;
+        }
+        if let Some(d) = self.damg.as_mut() {
+            d.g.prog = None;
+        }
     }
 
     /// A new work vector of the mesh's size.
@@ -218,10 +284,10 @@ impl Work {
     /// Write `data` (converted to the precision) to `buf` from its start.
     pub fn write_real(&self, buf: &wgpu::Buffer, data: &[f64]) {
         match self.prec {
-            Precision::F64 => self.ctx.queue.write_buffer(buf, 0, bytemuck::cast_slice(data)),
+            Precision::F64 => self.ctx.write(buf, 0, bytemuck::cast_slice(data)),
             Precision::F32 => {
                 let v: Vec<f32> = data.par_iter().map(|&x| x as f32).collect();
-                self.ctx.queue.write_buffer(buf, 0, bytemuck::cast_slice(&v));
+                self.ctx.write(buf, 0, bytemuck::cast_slice(&v));
             }
         }
     }
@@ -248,8 +314,8 @@ impl Work {
     pub fn write_scalar(&self, slot: u32, value: f64) {
         let rs = self.prec.bytes() as u64;
         match self.prec {
-            Precision::F64 => self.ctx.queue.write_buffer(&self.sc, slot as u64 * rs, &value.to_le_bytes()),
-            Precision::F32 => self.ctx.queue.write_buffer(&self.sc, slot as u64 * rs, &(value as f32).to_le_bytes()),
+            Precision::F64 => self.ctx.write(&self.sc, slot as u64 * rs, &value.to_le_bytes()),
+            Precision::F32 => self.ctx.write(&self.sc, slot as u64 * rs, &(value as f32).to_le_bytes()),
         }
     }
 
@@ -257,13 +323,23 @@ impl Work {
     pub fn read_scalars(&self) -> Result<Vec<f64>, String> {
         let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("scalars") });
         self.copy_scalars(&mut enc);
-        self.ctx.queue.submit(Some(enc.finish()));
+        self.ctx.submit(enc);
         self.take_scalars()
     }
 
     /// Queue the copy of the scalars to the staging buffer.
     pub(super) fn copy_scalars(&self, enc: &mut wgpu::CommandEncoder) {
         enc.copy_buffer_to_buffer(&self.sc, 0, &self.stage_sc, 0, (N_SCALARS * self.prec.bytes()) as u64);
+    }
+
+    /// The staging buffer the scalars are copied to.
+    pub(super) fn stage_sc_buffer(&self) -> &wgpu::Buffer {
+        &self.stage_sc
+    }
+
+    /// The scalars of the bytes read from [`Work::stage_sc_buffer`].
+    pub(super) fn decode_scalars(&self, bytes: &[u8]) -> Vec<f64> {
+        self.decode(bytes)
     }
 
     /// Wait for the staged scalars and read them.
@@ -281,7 +357,7 @@ impl Work {
         let stage = self.stage_x.as_ref().unwrap();
         let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("download") });
         enc.copy_buffer_to_buffer(buf, 0, stage, 0, super::context::round4(bytes));
-        self.ctx.queue.submit(Some(enc.finish()));
+        self.ctx.submit(enc);
         let raw = read_staging(&self.ctx, stage, bytes as usize)?;
         match self.prec {
             Precision::F64 => {
@@ -389,7 +465,7 @@ impl Work {
             .iter()
             .enumerate()
             .map(|(k, c)| {
-                let p = Params { n: c.c1 - c.c0, i0: c.c0, i1: c.e_base, i2: c.f_base, sgn: 1, guard: guard as u32, b0: residual_b.is_some() as u32, b1: 0 };
+                let p = Params { n: c.c1 - c.c0, i0: c.c0, i1: c.e_base, i2: c.f_base, sgn: 1, guard: guard as u32, b0: residual_b.is_some() as u32, ..Default::default() };
                 self.op("k_spmv", Some(x), residual_b, Some(y), p, dispatch_dims(self.max_groups, (c.c1 - c.c0) as usize), Some(k))
             })
             .collect()
@@ -397,6 +473,7 @@ impl Work {
 
     /// Encode `ops` into a compute pass.
     pub fn encode(&self, pass: &mut wgpu::ComputePass<'_>, ops: &[Op]) {
+        super::context::note_dispatches(ops.len());
         for op in ops {
             pass.set_pipeline(&op.pipe);
             pass.set_bind_group(0, &op.bg0, &[]);
@@ -413,10 +490,10 @@ impl Work {
     pub fn run(&self, ops: &[Op]) {
         let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("run") });
         {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            let mut pass = self.ctx.begin_pass(&mut enc);
             self.encode(&mut pass, ops);
         }
-        self.ctx.queue.submit(Some(enc.finish()));
+        self.ctx.submit(enc);
     }
 
     // ---- stand-alone operations on host vectors (tests, and callers that do not keep fields on the device) ----

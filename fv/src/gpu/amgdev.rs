@@ -43,8 +43,9 @@ use super::amg::{dense_inverse, AmgGpu, ProgKey};
 use super::context::{read_staging, GpuContext};
 use super::field::{DeviceMatrix, GpuArray};
 use super::geom::pack;
-use super::kernels::{slot, AMG_STORAGE_BUFFERS};
-use super::work::{dispatch_dims, Params, Work};
+use super::kernels::{slot, AMG_STORAGE_BUFFERS, N_SCALARS};
+use super::krylov::{run_jobs_from, Around, Job};
+use super::work::{dispatch_dims, Work};
 use crate::amg::{self, AmgSettings, Real, FLIP_LIMIT};
 use crate::matrix::LduMatrix;
 use crate::solve::{Controls, SolveInfo};
@@ -98,7 +99,7 @@ pub(super) struct FillG {
 pub(super) struct DevAmg {
     s: amg::Structure,
     set: AmgSettings,
-    g: AmgGpu,
+    pub(super) g: AmgGpu,
     fill: FillG,
     /// Solves since the structure was made.
     solves: usize,
@@ -139,10 +140,17 @@ impl Work {
     /// (a row with a non-positive diagonal that couples to others, a non-finite number) or the
     /// device cannot hold the hierarchy.
     pub fn solve_device_amg(&mut self, a: &DeviceMatrix, x: &GpuArray, c: &Controls, st: &AmgSettings, topo: &HostTopology) -> Result<SolveInfo, String> {
+        self.solve_device_amg_around(a, x, c, st, topo, &Around::default()).map(|r| r.0)
+    }
+
+    /// [`Work::solve_device_amg`] with work of the caller queued around the solve (see [`Around`]):
+    /// the solve is two submissions and two waits (the set-up, which the coarsest level's inverse
+    /// needs the host for, and the iterations) when the first block of iterations is enough.
+    pub(super) fn solve_device_amg_around(&mut self, a: &DeviceMatrix, x: &GpuArray, c: &Controls, st: &AmgSettings, topo: &HostTopology, around: &Around) -> Result<(SolveInfo, Vec<Vec<u8>>), String> {
         let n = self.n;
         self.check_device_args(a, x)?;
         if n == 0 {
-            return Ok(SolveInfo { iterations: 0, initial_residual: 0.0, final_residual: 0.0, converged: true });
+            return Ok((SolveInfo { iterations: 0, initial_residual: 0.0, final_residual: 0.0, converged: true }, Vec::new()));
         }
         if topo.n != n || topo.nb.len() != self.mesh.n_internal {
             return Err(format!("the host topology ({} cells, {} internal faces) is not the mesh of this workspace ({n} cells, {})", topo.n, topo.nb.len(), self.mesh.n_internal));
@@ -155,26 +163,34 @@ impl Work {
         }
         let st = st.clamped();
         let mut times = super::work::AmgTimes::default();
-        self.load_device(a, x);
         let t = Instant::now();
+        let mut before = around.before;
         let (mut dev, mut fresh) = match self.damg.take() {
             Some(mut d) if d.fits(&st) => {
                 d.set = st;
                 (d, false)
             }
-            _ => (self.build_dev_amg(&st, topo)?, true),
+            _ => {
+                // the structure is made from a host copy of the matrix: put it in the workspace
+                // (with whatever the caller assembles it by) and read it back
+                let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("load-device-matrix") });
+                if let Some(b) = before.take() {
+                    b(&mut enc);
+                }
+                self.encode_load(&mut enc, a, x);
+                self.ctx.submit(enc);
+                (self.build_dev_amg(&st, topo)?, true)
+            }
         };
         times.setup = t.elapsed().as_secs_f64();
-        let r = self.solve_amg_loop(&mut dev, &mut fresh, c, &st, topo, &mut times);
+        let ar = Around { before, after: around.after, extras: around.extras };
+        let r = self.solve_amg_loop(&mut dev, &mut fresh, c, &st, topo, &mut times, a, x, &ar);
         match r {
-            Ok(info) => {
-                if info.iterations > 0 {
-                    self.store_device_solution(x);
-                }
+            Ok(res) => {
                 dev.solves += 1;
                 self.amg_times = times;
                 self.damg = Some(dev);
-                Ok(info)
+                Ok(res)
             }
             Err(e) => Err(e),
         }
@@ -319,12 +335,14 @@ impl Work {
 
         let last = &s.levels[nl - 1].pat;
         let coarse_slots = if s.direct { last.nnz() + last.n } else { 0 };
-        let stage = ctx.staging("amg-fill-stage", 16 + coarse_slots as u64 * rs);
+        // the scalars, the flags and the coarsest level's values: one read-back
+        let stage = ctx.staging("amg-fill-stage", (N_SCALARS as u64 * rs).next_multiple_of(16) + 16 + coarse_slots as u64 * rs);
         keep.push(flags.clone());
         Ok(FillG { ops, flags_op, flags, stage, coarse_slots, nnz0, _keep: keep })
     }
 
     fn encode_fill(pass: &mut wgpu::ComputePass<'_>, ops: &[&FillOp]) {
+        super::context::note_dispatches(ops.len());
         for op in ops {
             pass.set_pipeline(&op.pipe);
             pass.set_bind_group(0, &op.bg, &[]);
@@ -332,20 +350,15 @@ impl Work {
         }
     }
 
-    /// The solve proper: make the values, run the set-up, read the convergence scalars and the
-    /// flags, rebuild the structure if the flags say so, put the coarsest inverse on the device and
-    /// run the iterations.
-    fn solve_amg_loop(&mut self, dev: &mut DevAmg, fresh: &mut bool, c: &Controls, st: &AmgSettings, topo: &HostTopology, times: &mut super::work::AmgTimes) -> Result<SolveInfo, String> {
-        let n = self.n;
+    /// The solve proper: make the values, run the set-up and the initial residual (one submission),
+    /// read the convergence scalars, the flags and the coarsest level's values (one read-back),
+    /// rebuild the structure if the flags say so, put the coarsest inverse on the device and run the
+    /// iterations (blocks, one submission and read-back each).
+    #[allow(clippy::too_many_arguments)]
+    fn solve_amg_loop(&mut self, dev: &mut DevAmg, fresh: &mut bool, c: &Controls, st: &AmgSettings, topo: &HostTopology, times: &mut super::work::AmgTimes, a: &DeviceMatrix, x: &GpuArray, around: &Around) -> Result<(SolveInfo, Vec<Vec<u8>>), String> {
         let rs = self.prec.bytes();
-        let mut s = [0.0; super::kernels::N_SCALARS];
-        s[slot::ONE as usize] = 1.0;
-        s[slot::NCELL as usize] = n as f64;
-        let mean_ops = {
-            let mut ops = self.reduce_ops("k_sum", Some(&self.x), None, None, slot::S0, false).to_vec();
-            ops.push(self.op("s_mean", None, None, None, Params::default(), (1, 1), None));
-            ops
-        };
+        let sbytes = (N_SCALARS * rs).next_multiple_of(16);
+        let mut before = around.before;
         for attempt in 0..2 {
             let direct = dev.s.direct;
             let set = *st;
@@ -355,13 +368,18 @@ impl Work {
                 Some((k, p)) if k == key => p,
                 _ => self.build_pcg_amg(&dev.g, &set, direct),
             };
-            self.write_scalars(&s);
-            self.ctx.queue.write_buffer(&dev.fill.flags, 0, &[0u8; 16]);
+            self.write_template(&prog, c, None);
             let t = Instant::now();
             let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("amg-fill-and-setup") });
+            if let Some(b) = before.take() {
+                b(&mut enc);
+            }
+            enc.copy_buffer_to_buffer(&self.sc_init, 0, &self.sc, 0, (N_SCALARS * rs) as u64);
+            enc.clear_buffer(&dev.fill.flags, 0, None);
+            self.encode_load(&mut enc, a, x);
             {
-                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-                self.encode(&mut pass, &mean_ops);
+                let mut pass = self.ctx.begin_pass(&mut enc);
+                self.encode(&mut pass, &prog.mean);
                 let mut fills: Vec<&FillOp> = dev.fill.ops.iter().collect();
                 if !*fresh {
                     fills.insert(2, &dev.fill.flags_op);
@@ -369,18 +387,21 @@ impl Work {
                 Self::encode_fill(&mut pass, &fills);
                 self.encode(&mut pass, &prog.setup);
             }
-            self.copy_scalars(&mut enc);
+            // the numbers of the fused coarse levels into their pack
+            self.encode_fused_values(&mut enc, &dev.g);
+            // one staging buffer: the scalars, the flags, the coarsest level's values
+            enc.copy_buffer_to_buffer(&self.sc, 0, &dev.fill.stage, 0, (N_SCALARS * rs) as u64);
             let coarse_bytes = (dev.fill.coarse_slots * rs) as u64;
-            enc.copy_buffer_to_buffer(&dev.fill.flags, 0, &dev.fill.stage, 0, 16);
+            enc.copy_buffer_to_buffer(&dev.fill.flags, 0, &dev.fill.stage, sbytes as u64, 16);
             if coarse_bytes > 0 {
                 let last = dev.g.levels.last().unwrap();
-                enc.copy_buffer_to_buffer(&last.val, 0, &dev.fill.stage, 16, super::context::round4(coarse_bytes));
+                enc.copy_buffer_to_buffer(&last.val, 0, &dev.fill.stage, sbytes as u64 + 16, super::context::round4(coarse_bytes));
             }
-            self.ctx.queue.submit(Some(enc.finish()));
-            let sc = self.take_scalars()?;
-            let raw = read_staging(&self.ctx, &dev.fill.stage, 16 + coarse_bytes as usize)?;
+            self.ctx.submit(enc);
+            let raw = read_staging(&self.ctx, &dev.fill.stage, sbytes + 16 + coarse_bytes as usize)?;
             times.fill = t.elapsed().as_secs_f64();
-            let word = |i: usize| u32::from_le_bytes(raw[4 * i..4 * i + 4].try_into().unwrap());
+            let sc = self.decode_scalars(&raw[..N_SCALARS * rs]);
+            let word = |i: usize| u32::from_le_bytes(raw[sbytes + 4 * i..sbytes + 4 * i + 4].try_into().unwrap());
             if word(0) != 0 {
                 amg::note(|t| t.fallbacks += 1);
                 return Err("AMG does not suit this matrix (a coarse level without a positive diagonal)".into());
@@ -402,27 +423,26 @@ impl Work {
                 amg::note(|t| t.refills += 1);
             }
             amg::note(|t| t.solves += 1);
-            // the normalised initial residual, as `iterate_prog` reads it
-            let norm = sc[slot::NRAW as usize] + 1e-300;
-            let r0 = sc[slot::RAW as usize] / norm;
-            let converged = r0 < c.tolerance || (c.rel_tol > 0.0 && r0 < c.rel_tol * r0);
+            // converged by the start vector (or no iterations allowed): the device has stopped itself
+            let converged = sc[slot::ACTIVE as usize] == 0.0;
             let mut prog = prog;
             let mut dense = false;
-            if direct && !converged && c.max_iter > 0 {
+            if direct && !converged {
                 let t = Instant::now();
                 let nl = dev.g.levels.last().map_or(0, |l| l.n);
+                let first = sbytes + 16;
                 let slots: Vec<f64> = match self.prec {
-                    super::Precision::F64 => raw[16..16 + coarse_bytes as usize].chunks_exact(8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).collect(),
-                    super::Precision::F32 => raw[16..16 + coarse_bytes as usize].chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64).collect(),
+                    super::Precision::F64 => raw[first..first + coarse_bytes as usize].chunks_exact(8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).collect(),
+                    super::Precision::F32 => raw[first..first + coarse_bytes as usize].chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64).collect(),
                 };
                 if let Some(chol) = amg::factor_coarsest(&dev.s.levels.last().unwrap().pat, slots) {
                     let inv = dense_inverse(nl, &chol);
                     let buf = &dev.g.dense.as_ref().ok_or("no dense buffer")?.0;
                     match self.prec {
-                        super::Precision::F64 => self.ctx.queue.write_buffer(buf, 0, bytemuck::cast_slice(&inv)),
+                        super::Precision::F64 => self.ctx.write(buf, 0, bytemuck::cast_slice(&inv)),
                         super::Precision::F32 => {
                             let v: Vec<f32> = inv.par_iter().map(|&x| <f32 as Real>::from_f64(x)).collect();
-                            self.ctx.queue.write_buffer(buf, 0, bytemuck::cast_slice(&v));
+                            self.ctx.write(buf, 0, bytemuck::cast_slice(&v));
                         }
                     }
                     dense = true;
@@ -434,10 +454,12 @@ impl Work {
                 prog = self.build_pcg_amg(&dev.g, &set, dense);
             }
             let t = Instant::now();
-            let info = self.iterate_prog(&prog, c, sc);
+            let job = Job { prog: &prog, c: *c, mean: None, load: None, store: Some(x) };
+            let r = run_jobs_from(&mut [&mut *self], &[job], &Around { before: None, after: around.after, extras: around.extras }, Some(vec![sc]));
             times.solve = t.elapsed().as_secs_f64();
             dev.g.prog = Some(((set.cycle, set.pre_sweeps, set.post_sweeps, dense), prog));
-            return info;
+            let (mut infos, extras) = r?;
+            return Ok((infos.remove(0), extras));
         }
         Err("the AMG structure was rebuilt twice in one solve".into())
     }

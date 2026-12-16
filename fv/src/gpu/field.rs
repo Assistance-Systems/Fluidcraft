@@ -46,13 +46,19 @@ impl GpuArray {
         (self.len * self.comps * self.prec.bytes()) as u64
     }
 
+    /// A buffer the array can be copied to for reading it with the convergence scalars of a solve
+    /// ([`SolveAround::read`](super::SolveAround)).
+    pub fn staging(&self) -> wgpu::Buffer {
+        self.ctx.staging("array-stage", self.bytes())
+    }
+
     /// Write `data` (`len * comps` numbers, a vector as planes) to the device.
     pub fn upload(&self, data: &[f64]) -> Result<(), String> {
         if data.len() != self.len * self.comps {
             return Err(format!("{} numbers for an array of {} items of {}", data.len(), self.len, self.comps));
         }
         let bytes = pack(self.prec, data);
-        self.ctx.queue.write_buffer(&self.buf, 0, &bytes);
+        self.ctx.write(&self.buf, 0, &bytes);
         Ok(())
     }
 
@@ -132,7 +138,7 @@ impl GpuField {
             [k, g]
         }).collect();
         if !table.is_empty() {
-            self.cells.ctx.queue.write_buffer(&self.bc_table, 0, &pack(prec, &table));
+            self.cells.ctx.write(&self.bc_table, 0, &pack(prec, &table));
         }
         self.bcs = bcs;
     }

@@ -1,5 +1,6 @@
 //! The GPU device: an environment-driven wgpu instance, one adapter, one device and queue.
 
+use std::cell::Cell;
 use std::sync::{Arc, OnceLock};
 
 /// Arithmetic of the kernels: all vectors, matrix values and scalars on the device are 32- or
@@ -26,6 +27,71 @@ impl Precision {
             Precision::F64 => "f64",
         }
     }
+}
+
+/// What the host did to the device: the counts that decide latency on a discrete GPU (every
+/// submission, wait for a read-back and compute pass boundary costs a driver round trip, however
+/// little the kernels do). Kept per thread, so that tests running side by side do not see each
+/// other's: read them with [`stats`], reset with [`reset_stats`], subtract with
+/// [`GpuStats::since`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuStats {
+    /// Calls of `Queue::submit`.
+    pub submits: u64,
+    /// Blocking waits of the host for the device (a map and a poll: one per read-back, however many
+    /// buffers it reads).
+    pub readbacks: u64,
+    /// Compute passes begun.
+    pub passes: u64,
+    /// Compute dispatches encoded (kernel launches, counted when a list of them is encoded).
+    pub dispatches: u64,
+    /// Calls of `Queue::write_buffer` (host data staged for the next submission).
+    pub writes: u64,
+}
+
+impl GpuStats {
+    /// What happened since `earlier` (a value of [`stats`] read before).
+    pub fn since(self, earlier: GpuStats) -> GpuStats {
+        GpuStats {
+            submits: self.submits - earlier.submits,
+            readbacks: self.readbacks - earlier.readbacks,
+            passes: self.passes - earlier.passes,
+            dispatches: self.dispatches - earlier.dispatches,
+            writes: self.writes - earlier.writes,
+        }
+    }
+}
+
+impl std::fmt::Display for GpuStats {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} submits, {} read-backs, {} passes, {} dispatches, {} writes", self.submits, self.readbacks, self.passes, self.dispatches, self.writes)
+    }
+}
+
+thread_local! {
+    static STATS: Cell<GpuStats> = const { Cell::new(GpuStats { submits: 0, readbacks: 0, passes: 0, dispatches: 0, writes: 0 }) };
+}
+
+fn note(f: impl FnOnce(&mut GpuStats)) {
+    STATS.with(|c| {
+        let mut s = c.get();
+        f(&mut s);
+        c.set(s);
+    });
+}
+
+/// The calling thread's counters of what it has asked of the device (see [`GpuStats`]).
+pub fn stats() -> GpuStats {
+    STATS.with(|c| c.get())
+}
+
+/// Set the calling thread's counters to zero.
+pub fn reset_stats() {
+    STATS.with(|c| c.set(GpuStats::default()));
+}
+
+pub(crate) fn note_dispatches(n: usize) {
+    note(|s| s.dispatches += n as u64);
 }
 
 /// One instance for the life of the process: an instance dropped while another thread opens an
@@ -115,7 +181,7 @@ impl GpuContext {
     /// A storage buffer holding `data`.
     pub fn storage_from(&self, label: &str, data: &[u8]) -> wgpu::Buffer {
         let b = self.storage(label, data.len() as u64);
-        self.queue.write_buffer(&b, 0, &padded(data));
+        self.write(&b, 0, &padded(data));
         b
     }
 
@@ -127,7 +193,7 @@ impl GpuContext {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        self.queue.write_buffer(&b, 0, bytemuck::cast_slice(words));
+        self.write(&b, 0, bytemuck::cast_slice(words));
         b
     }
 
@@ -157,6 +223,30 @@ impl GpuContext {
         }
     }
 
+    /// `Queue::submit` of one command buffer, counted.
+    pub fn submit(&self, enc: wgpu::CommandEncoder) {
+        note(|s| s.submits += 1);
+        self.queue.submit(Some(enc.finish()));
+    }
+
+    /// `Queue::submit` of several command buffers in one call, counted as one submission.
+    pub fn submit_many(&self, encs: Vec<wgpu::CommandEncoder>) {
+        note(|s| s.submits += 1);
+        self.queue.submit(encs.into_iter().map(|e| e.finish()));
+    }
+
+    /// A compute pass of `enc`, counted.
+    pub fn begin_pass<'e>(&self, enc: &'e mut wgpu::CommandEncoder) -> wgpu::ComputePass<'e> {
+        note(|s| s.passes += 1);
+        enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default())
+    }
+
+    /// `Queue::write_buffer`, counted.
+    pub fn write(&self, buf: &wgpu::Buffer, offset: u64, data: &[u8]) {
+        note(|s| s.writes += 1);
+        self.queue.write_buffer(buf, offset, data);
+    }
+
     /// Wait for everything submitted so far.
     pub fn wait(&self) {
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
@@ -167,24 +257,41 @@ impl GpuContext {
         let stage = self.staging("read", bytes);
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("read") });
         enc.copy_buffer_to_buffer(buf, offset, &stage, 0, round4(bytes));
-        self.queue.submit(Some(enc.finish()));
+        self.submit(enc);
         read_staging(self, &stage, bytes as usize)
     }
 }
 
 /// Map `stage` (already copied into and submitted), wait, and take the first `bytes` bytes.
 pub(crate) fn read_staging(ctx: &GpuContext, stage: &wgpu::Buffer, bytes: usize) -> Result<Vec<u8>, String> {
+    Ok(read_staging_many(ctx, &[(stage, bytes)])?.pop().unwrap_or_default())
+}
+
+/// Map several staging buffers (already copied into and submitted), wait once, and take the first
+/// `bytes` bytes of each: one blocking wait however many buffers.
+pub(crate) fn read_staging_many(ctx: &GpuContext, stages: &[(&wgpu::Buffer, usize)]) -> Result<Vec<Vec<u8>>, String> {
     let (tx, rx) = std::sync::mpsc::channel();
-    stage.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-        let _ = tx.send(r);
-    });
+    for (stage, _) in stages {
+        let tx = tx.clone();
+        stage.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+    }
+    drop(tx);
+    note(|s| s.readbacks += 1);
     ctx.wait();
-    rx.recv().map_err(|_| "GPU read-back: map callback lost".to_string())?.map_err(|e| format!("GPU read-back failed: {e}"))?;
-    let out = {
-        let view = stage.slice(..).get_mapped_range().map_err(|e| format!("GPU read-back: {e}"))?;
-        view[..bytes].to_vec()
-    };
-    stage.unmap();
+    for _ in stages {
+        rx.recv().map_err(|_| "GPU read-back: map callback lost".to_string())?.map_err(|e| format!("GPU read-back failed: {e}"))?;
+    }
+    let mut out = Vec::with_capacity(stages.len());
+    for (stage, bytes) in stages {
+        let v = {
+            let view = stage.slice(..).get_mapped_range().map_err(|e| format!("GPU read-back: {e}"))?;
+            view[..*bytes].to_vec()
+        };
+        stage.unmap();
+        out.push(v);
+    }
     Ok(out)
 }
 

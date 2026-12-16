@@ -457,10 +457,13 @@ impl Simple {
     /// [`FlowBc::Wall`] (fixed or moving with a given velocity), [`FlowBc::Outlet`],
     /// [`FlowBc::Symmetry`], [`FlowBc::Empty`] and [`FlowBc::Overset`] (a zero-gradient boundary).
     /// Not on the device: [`FlowBc::MovingWall`], [`FlowBc::TotalPressure`], [`FlowBc::Outflow`]
-    /// (flow splits), outlets that prevent backflow or aim at a flow, transient runs, turbulence
-    /// models, transported scalars and buoyancy, momentum sources, an overset constraint, non-Newtonian
+    /// (flow splits), outlets that prevent backflow or aim at a flow, transient runs, transported
+    /// scalars and buoyancy, momentum sources, an overset constraint, non-Newtonian
     /// or property-dependent viscosity, variable density, the mixture model, radiation, phase change,
-    /// moving meshes, frozen equations, timed boundary values, spinning walls.
+    /// moving meshes, frozen equations, timed boundary values, spinning walls. Turbulence: k-ω SST
+    /// ([`Model::KOmegaSst`]) with any [`WallTreatment`] is on the device; the other models, the
+    /// transition, DES and SAS variants of SST, the curvature correction, QCR and rough walls are not
+    /// ([`Turbulence::gpu_blockers`]).
     pub fn gpu_blockers(&self) -> Vec<String> {
         let mut v = Vec::new();
         let mut no = |cond: bool, what: &str| {
@@ -475,7 +478,6 @@ impl Simple {
         no(!self.outlets.prevent.is_empty(), &format!("an outlet that prevents backflow (patch {})", names(&self.outlets.prevent)));
         no(!self.outlets.targets.is_empty(), "an outlet with a target flow");
         no(self.transient.is_some(), "a transient run");
-        no(self.turbulence.is_some(), "a turbulence model");
         no(!self.scalars.is_empty(), "transported scalars");
         no(self.buoyancy.is_some(), "buoyancy");
         no(!self.sources.is_empty(), "momentum sources");
@@ -491,6 +493,10 @@ impl Simple {
         no(self.wall_spin.is_some(), "spinning walls");
         no(self.freeze.flow || self.freeze.turbulence || self.freeze.energy, "frozen equations");
         no(!self.timed.velocities.is_empty() || !self.timed.scalars.is_empty(), "boundary values that follow time");
+        // k-ω SST with its three wall treatments is on the device; anything else of the turbulence is named
+        if let Some(t) = &self.turbulence {
+            v.extend(t.gpu_blockers());
+        }
         v
     }
 

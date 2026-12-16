@@ -8,7 +8,7 @@
 // `p.guard != 0` makes a kernel do nothing once the Krylov method has stopped (`sc[ACTIVE] == 0`),
 // so many iterations can be queued in one submission and the stop is still exact.
 
-struct P { n: u32, i0: u32, i1: u32, i2: u32, sgn: i32, guard: u32, b0: u32, b1: u32 }
+struct P { n: u32, i0: u32, i1: u32, i2: u32, sgn: i32, guard: u32, b0: u32, b1: u32, b2: u32, b3: u32, b4: u32, b5: u32 }
 
 @group(0) @binding(0) var<storage, read> u: array<real>;
 @group(0) @binding(1) var<storage, read> v: array<real>;
@@ -27,8 +27,10 @@ struct P { n: u32, i0: u32, i1: u32, i2: u32, sgn: i32, guard: u32, b0: u32, b1:
 @group(1) @binding(3) var<storage, read> ent: array<vec2<u32>>;
 @group(1) @binding(4) var<storage, read> rs: array<u32>;
 
+const NORM_FLOOR: real = real(1.1754943508222875e-38);
 const WG: u32 = 256u;
 var<workgroup> sh: array<real, 256>;
+var<workgroup> sh2: array<real, 256>;
 
 fn gid(g: vec3<u32>, nw: vec3<u32>) -> u32 {
     return g.x + g.y * nw.x * WG;
@@ -124,6 +126,65 @@ fn k_xupd2(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups)
     w[i] = w[i] + sc[p.i0] * u[i] + sc[p.i1] * v[i];
 }
 
+
+// ---- vector kernels fused with the partial sums of a reduction -----------------------------------
+
+// w = u * v and the partial sums of v . w (the Jacobi preconditioner, z = dinv r, and r . z)
+@compute @workgroup_size(256)
+fn k_vmul_dot(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>,
+              @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    var a = real(0);
+    if (i < p.n && !off()) {
+        let z = u[i] * v[i];
+        w[i] = z;
+        a = v[i] * z;
+    }
+    reduce_wg(a, l.x, wid.x + wid.y * nw.x);
+}
+
+// w += sgn * sc[i0] * u and the partial sums of |w| (the residual update and its norm)
+@compute @workgroup_size(256)
+fn k_axpy_l1(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>,
+             @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    var a = real(0);
+    if (i < p.n && !off()) {
+        let r = w[i] + sgn() * sc[p.i0] * u[i];
+        w[i] = r;
+        a = abs(r);
+    }
+    reduce_wg(a, l.x, wid.x + wid.y * nw.x);
+}
+
+// w = u + sgn * sc[i0] * v and the partial sums of |w|
+@compute @workgroup_size(256)
+fn k_waxpy_l1(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>,
+              @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    var a = real(0);
+    if (i < p.n && !off()) {
+        let r = u[i] + sgn() * sc[p.i0] * v[i];
+        w[i] = r;
+        a = abs(r);
+    }
+    reduce_wg(a, l.x, wid.x + wid.y * nw.x);
+}
+
+// the partial sums of u . v into part[0 ..] and of u . w into part[p.b2 ..] (flexible CG: r . z and r . z_old)
+@compute @workgroup_size(256)
+fn k_dot2(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>,
+          @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    var a = real(0);
+    var b = real(0);
+    if (i < p.n && !off()) {
+        a = u[i] * v[i];
+        b = u[i] * w[i];
+    }
+    reduce2_wg(a, b, l.x, wid.x + wid.y * nw.x);
+}
+
 // ---- reductions: one partial sum per workgroup, then one workgroup adds the partial sums -------
 
 fn reduce_wg(val: real, l: u32, wgi: u32) {
@@ -134,6 +195,24 @@ fn reduce_wg(val: real, l: u32, wgi: u32) {
         workgroupBarrier();
     }
     if (l == 0u) { part[wgi] = sh[0]; }
+}
+
+// two reductions at once: the second array of partial sums starts at part[p.b2]
+fn reduce2_wg(val: real, val2: real, l: u32, wgi: u32) {
+    sh[l] = val;
+    sh2[l] = val2;
+    workgroupBarrier();
+    for (var s = 128u; s > 0u; s = s >> 1u) {
+        if (l < s) {
+            sh[l] = sh[l] + sh[l + s];
+            sh2[l] = sh2[l] + sh2[l + s];
+        }
+        workgroupBarrier();
+    }
+    if (l == 0u) {
+        part[wgi] = sh[0];
+        part[p.b2 + wgi] = sh2[0];
+    }
 }
 
 @compute @workgroup_size(256)
@@ -173,18 +252,34 @@ fn k_norm(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation
     reduce_wg(a, l.x, wid.x + wid.y * nw.x);
 }
 
-// sc[i0] = the sum of the first p.n partial sums (one workgroup)
+// sc[i0] = the sum of the first p.n partial sums (one workgroup); with p.b1 = 1 also sc[i2] = the sum
+// of the p.n partial sums from part[p.b2]; then the scalar step p.b0 of a Krylov method, if any (see
+// `tail` below: one thread does it, after the sums are in `sc`)
 @compute @workgroup_size(256)
 fn k_final(@builtin(local_invocation_id) l: vec3<u32>) {
     var a = real(0);
-    for (var k = l.x; k < p.n; k = k + WG) { a = a + part[k]; }
+    var a2 = real(0);
+    for (var k = l.x; k < p.n; k = k + WG) {
+        a = a + part[k];
+        if (p.b1 != 0u) { a2 = a2 + part[p.b2 + k]; }
+    }
     sh[l.x] = a;
+    sh2[l.x] = a2;
     workgroupBarrier();
     for (var s = 128u; s > 0u; s = s >> 1u) {
-        if (l.x < s) { sh[l.x] = sh[l.x] + sh[l.x + s]; }
+        if (l.x < s) {
+            sh[l.x] = sh[l.x] + sh[l.x + s];
+            sh2[l.x] = sh2[l.x] + sh2[l.x + s];
+        }
         workgroupBarrier();
     }
-    if (l.x == 0u && !off()) { sc[p.i0] = sh[0]; }
+    if (l.x == 0u) {
+        if (!off()) {
+            sc[p.i0] = sh[0];
+            if (p.b1 != 0u) { sc[p.i2] = sh2[0]; }
+        }
+        tail(p.b0);
+    }
 }
 
 // ---- the matrix ---------------------------------------------------------------------------------
@@ -210,12 +305,61 @@ fn k_spmv(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) 
     if (p.b0 == 0u) { w[c] = s; } else { w[c] = v[c] - s; }
 }
 
+// k_spmv (b0 = 0 only) with the partial sums of a dot product of the product, made in the same
+// pass: p.b1 = 1: u . w (CG: p . A p), 2: v . w (BiCGStab: rhat . A y), 3: w . w into part[0 ..] and
+// v . w into part[p.b2 ..] (BiCGStab: t . t and s . t). The arithmetic is that of k_spmv followed by
+// k_dot: the same partial sums, bit for bit.
+@compute @workgroup_size(256)
+fn k_spmv_dot(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>,
+              @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    var a = real(0);
+    var b = real(0);
+    if (i < p.n && !off()) {
+        let c = p.i0 + i;
+        var s = diag[c] * u[c];
+        let hi = rs[c + 1u] - p.i1;
+        for (var k = rs[c] - p.i1; k < hi; k = k + 1u) {
+            let e = ent[k];
+            let f = (e.x & 0x7fffffffu) - p.i2;
+            if ((e.x >> 31u) == 0u) {
+                s = s + upper[f] * u[e.y];
+            } else {
+                s = s + lower[f] * u[e.y];
+            }
+        }
+        w[c] = s;
+        if (p.b1 == 1u) {
+            a = u[c] * s;
+        } else if (p.b1 == 2u) {
+            a = v[c] * s;
+        } else {
+            a = s * s;
+            b = v[c] * s;
+        }
+    }
+    if (p.b1 == 3u) {
+        reduce2_wg(a, b, l.x, wid.x + wid.y * nw.x);
+    } else {
+        reduce_wg(a, l.x, wid.x + wid.y * nw.x);
+    }
+}
+
 // ---- scalar kernels: the Krylov methods' recurrences, on the device ------------------------------
 
 // the mean of the start vector from its sum sc[S0] (a solve on a matrix that is already on the device)
 @compute @workgroup_size(1)
 fn s_mean() {
+    mean_step();
+}
+
+fn mean_step() {
     sc[MEAN] = sc[S0] / sc[NCELL];
+}
+
+@compute @workgroup_size(1)
+fn s_init() {
+    init_step();
 }
 
 fn stop() {
@@ -235,8 +379,7 @@ fn tol_met(res: real) -> bool {
 }
 
 // PCG: beta = rho / rho_old (0 in the first iteration, where rho_old = 0)
-@compute @workgroup_size(1)
-fn s_pcg_beta() {
+fn pcg_beta_step() {
     if (off()) { return; }
     let rho = sc[RHO];
     let ro = sc[RHO_OLD];
@@ -246,8 +389,7 @@ fn s_pcg_beta() {
 }
 
 // flexible PCG (Polak-Ribiere): beta = (rho - r . z_old) / rho_old, 0 in the first iteration
-@compute @workgroup_size(1)
-fn s_pcg_beta_flex() {
+fn pcg_beta_flex_step() {
     if (off()) { return; }
     let rho = sc[RHO];
     let ro = sc[RHO_OLD];
@@ -257,16 +399,14 @@ fn s_pcg_beta_flex() {
 }
 
 // PCG: alpha = rho / (p . q)
-@compute @workgroup_size(1)
-fn s_pcg_alpha() {
+fn pcg_alpha_step() {
     if (off()) { return; }
     let pq = sc[PQ];
     if (pq == real(0) || pq != pq) { sc[ALPHA] = real(0); stop(); return; }
     sc[ALPHA] = sc[RHO] / pq;
 }
 
-@compute @workgroup_size(1)
-fn s_pcg_check() {
+fn pcg_check_step() {
     if (off()) { return; }
     let res = sc[RAW] / sc[NORM];
     sc[ITER] = sc[ITER] + real(1);
@@ -274,8 +414,7 @@ fn s_pcg_check() {
 }
 
 // BiCGStab: rho (new) = sc[RHO]; beta = (rho / rho_old) (alpha / omega)
-@compute @workgroup_size(1)
-fn s_bi_beta() {
+fn bi_beta_step() {
     if (off()) { return; }
     let rn = sc[RHO];
     if (abs(rn) < TINY || rn != rn || sc[OMEGA] == real(0)) { stop(); return; }
@@ -284,8 +423,7 @@ fn s_bi_beta() {
 }
 
 // BiCGStab: alpha = rho / (rhat . v)
-@compute @workgroup_size(1)
-fn s_bi_alpha() {
+fn bi_alpha_step() {
     if (off()) { return; }
     let rv = sc[RV];
     if (rv == real(0) || rv != rv) { stop(); return; }
@@ -293,8 +431,7 @@ fn s_bi_alpha() {
 }
 
 // BiCGStab: the half step s = r - alpha v already meets the tolerance
-@compute @workgroup_size(1)
-fn s_bi_half() {
+fn bi_half_step() {
     if (off()) { return; }
     let sres = sc[RAW] / sc[NORM];
     sc[SRES] = sres;
@@ -304,8 +441,7 @@ fn s_bi_half() {
 }
 
 // BiCGStab: omega = (t . s) / (t . t); none when the half step has converged
-@compute @workgroup_size(1)
-fn s_bi_omega() {
+fn bi_omega_step() {
     if (off()) { return; }
     if (sc[HALF] != real(0)) { sc[OMEGA] = real(0); return; }
     let tt = sc[TT];
@@ -313,9 +449,69 @@ fn s_bi_omega() {
     sc[OMEGA] = sc[TS] / tt;
 }
 
-@compute @workgroup_size(1)
-fn s_bi_check() {
+fn bi_check_step() {
     if (off()) { return; }
     let res = sc[RAW] / sc[NORM];
     finish(res, sc[HALF] != real(0) || tol_met(res));
+}
+
+// ---- the scalar steps as entry points, and as the tail of k_final ----------------------------------
+
+@compute @workgroup_size(1)
+fn s_pcg_beta() { pcg_beta_step(); }
+
+@compute @workgroup_size(1)
+fn s_pcg_beta_flex() { pcg_beta_flex_step(); }
+
+@compute @workgroup_size(1)
+fn s_pcg_alpha() { pcg_alpha_step(); }
+
+@compute @workgroup_size(1)
+fn s_pcg_check() { pcg_check_step(); }
+
+@compute @workgroup_size(1)
+fn s_bi_beta() { bi_beta_step(); }
+
+@compute @workgroup_size(1)
+fn s_bi_alpha() { bi_alpha_step(); }
+
+@compute @workgroup_size(1)
+fn s_bi_half() { bi_half_step(); }
+
+@compute @workgroup_size(1)
+fn s_bi_omega() { bi_omega_step(); }
+
+@compute @workgroup_size(1)
+fn s_bi_check() { bi_check_step(); }
+
+// the scalar step after the reduction: 1 pcg_beta, 2 pcg_beta_flex, 3 pcg_alpha, 4 pcg_check, 5 bi_beta,
+// 6 bi_alpha, 7 bi_half, 8 bi_omega, 9 bi_check, 10 init (the start of a solve), 11 mean
+fn tail(code: u32) {
+    switch code {
+        case 1u: { pcg_beta_step(); }
+        case 2u: { pcg_beta_flex_step(); }
+        case 3u: { pcg_alpha_step(); }
+        case 4u: { pcg_check_step(); }
+        case 5u: { bi_beta_step(); }
+        case 6u: { bi_alpha_step(); }
+        case 7u: { bi_half_step(); }
+        case 8u: { bi_omega_step(); }
+        case 9u: { bi_check_step(); }
+        case 10u: { init_step(); }
+        case 11u: { mean_step(); }
+        default: {}
+    }
+}
+
+// the start of a solve, after the initial residual: the normalisation, the initial residual and
+// whether the controls are met already (the other controls are written by the host)
+fn init_step() {
+    let norm = sc[NRAW] + TINY;
+    let r0 = sc[RAW] / norm;
+    sc[NORM] = max(norm, NORM_FLOOR);
+    sc[R0] = r0;
+    sc[RES] = r0;
+    let conv = r0 < sc[TOL] || (sc[RELTOL] > real(0) && r0 < sc[RELTOL] * r0);
+    sc[CONV] = select(real(0), real(1), conv);
+    sc[ACTIVE] = select(real(1), real(0), conv || sc[MAXIT] <= real(0));
 }

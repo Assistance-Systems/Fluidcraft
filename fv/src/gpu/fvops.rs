@@ -39,24 +39,52 @@
 use super::context::{GpuContext, Precision};
 use super::field::{DeviceMatrix, GpuArray, GpuField};
 use super::fvk::{FvKernels, Role, P};
-use super::geom::{pack, GpuGeom};
+use super::geom::{pack, unpack, GpuGeom};
 use super::kernels::Kernels;
 use super::amgdev::HostTopology;
-use super::krylov::DeviceMethod;
+use super::krylov::{run_jobs, Around, DeviceMethod, Job};
 use super::mesh::GpuMesh;
-use super::work::{dispatch_dims, Work};
+use super::work::{dispatch_dims, Fuse, Work};
 use crate::field::Bc;
 use crate::ops::{ddt_coefficients, Convection, TimeScheme};
 use crate::solve::{Controls, SolveInfo};
 use crate::{FvMesh, ScalarField};
 use fluidcraft_mesh::PatchKind;
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use wgpu::util::DeviceExt;
 
 use Role::*;
 
-/// Iterations between read-backs when there is nothing to adapt to (the workspace's default).
+/// Iterations between read-backs after the first block (the workspace's default).
 const DEFAULT_BLOCK: usize = 12;
+
+/// Encode `steps`: runs of dispatches in one compute pass each, copies and clears between.
+pub(super) fn encode_steps(ctx: &GpuContext, enc: &mut wgpu::CommandEncoder, steps: &[Step]) {
+    let mut i = 0;
+    while i < steps.len() {
+        match &steps[i] {
+            Step::Dispatch(_) => {
+                let mut pass = ctx.begin_pass(enc);
+                while let Some(Step::Dispatch(op)) = steps.get(i) {
+                    super::context::note_dispatches(1);
+                    pass.set_pipeline(&op.pipe);
+                    pass.set_bind_group(0, &op.bg, &[]);
+                    pass.dispatch_workgroups(op.groups.0, op.groups.1, 1);
+                    i += 1;
+                }
+            }
+            Step::Clear(b) => {
+                enc.clear_buffer(b, 0, None);
+                i += 1;
+            }
+            Step::Copy { src, dst, bytes } => {
+                enc.copy_buffer_to_buffer(src, 0, dst, 0, *bytes);
+                i += 1;
+            }
+        }
+    }
+}
 
 fn chain<'a>(a: &[(Role, &'a wgpu::Buffer)], b: &[(Role, &'a wgpu::Buffer)]) -> Vec<(Role, &'a wgpu::Buffer)> {
     a.iter().chain(b.iter()).copied().collect()
@@ -79,7 +107,7 @@ pub struct Op {
 impl Op {
     /// Write the real constants of the op (what [`FvDevice::op`] was given as `scalars`).
     pub fn set_scalars(&self, v: &[f64]) {
-        self.ctx.queue.write_buffer(&self.sc, 0, &pack(self.prec, v));
+        self.ctx.write(&self.sc, 0, &pack(self.prec, v));
     }
 }
 
@@ -159,12 +187,42 @@ pub struct FvDevice {
     /// The most workgroups of one dispatch along one dimension (the device's limit; a smaller one
     /// makes grids of workgroups, for testing the indexing of meshes of over 16 M cells).
     pub max_groups: u32,
-    /// Size the blocks of solver iterations between read-backs of the convergence scalars from the
-    /// iterations the last solve took (a solve in a time step takes about as many as the one before):
-    /// a block of 12 iterations queued for a solve that takes 2 leaves 10 guarded, do-nothing
-    /// iterations behind it. The answers do not depend on it (the stop is exact on the device).
+    /// Predict the first block of iterations of a solve from the iterations the last solve into the
+    /// same array took (a solve in a time step or an outer iteration takes about as many as the one
+    /// before), so that the host's one read-back after the first submission is usually all a solve
+    /// costs; without it a block is 12 iterations (5 for the AMG's), and a solve that takes 2 leaves
+    /// 10 guarded, do-nothing iterations behind it. The answers do not depend on it (the stop is
+    /// exact on the device), only the number of read-backs and of wasted iterations.
     pub adaptive_block: bool,
-    last_iterations: usize,
+    /// The iterations the last solve into each array took.
+    history: HashMap<wgpu::Buffer, usize>,
+    /// Workspaces besides [`FvDevice::work`] for solves that run side by side ([`FvDevice::solve_with`]).
+    lanes: Vec<Work>,
+    /// The fusions of the solvers' programs (see [`Fuse`]).
+    fuse: Fuse,
+}
+
+/// One solve of [`FvDevice::solve_with`]: `a x = a.source` from the start vector in `x`.
+pub struct SolveJob<'a> {
+    pub a: &'a DeviceMatrix,
+    pub x: &'a GpuArray,
+    pub method: DeviceMethod,
+    pub c: Controls,
+}
+
+/// Work of the caller queued in the submissions of the solves of [`FvDevice::solve_with`], so that
+/// it costs no submission and no wait of its own.
+#[derive(Default)]
+pub struct SolveAround<'a> {
+    /// Runs before the solves, in their first submission (the assembly of their matrices).
+    pub before: Option<&'a Plan>,
+    /// Runs after the solves in every submission, with their solutions in place at the time: it is
+    /// run again after every block of iterations, so it must give the same result run again (a
+    /// function of what the solves leave and of what it does not change), and only the last run counts.
+    pub after: Option<&'a Plan>,
+    /// Arrays copied after `after` into the staging buffers ([`GpuArray::staging`]) and read with
+    /// the solves' last read-back.
+    pub read: &'a [(&'a GpuArray, &'a wgpu::Buffer)],
 }
 
 impl FvDevice {
@@ -213,7 +271,9 @@ impl FvDevice {
             dummy: ctx.storage("dummy", 64),
             max_groups: ctx.limits.max_compute_workgroups_per_dimension,
             adaptive_block: true,
-            last_iterations: 0,
+            history: HashMap::new(),
+            lanes: Vec::new(),
+            fuse: Fuse::default(),
         })
     }
 
@@ -349,35 +409,14 @@ impl FvDevice {
 
     /// Encode `steps`: runs of dispatches in one compute pass each, copies and clears between.
     pub fn encode(&self, enc: &mut wgpu::CommandEncoder, steps: &[Step]) {
-        let mut i = 0;
-        while i < steps.len() {
-            match &steps[i] {
-                Step::Dispatch(_) => {
-                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-                    while let Some(Step::Dispatch(op)) = steps.get(i) {
-                        pass.set_pipeline(&op.pipe);
-                        pass.set_bind_group(0, &op.bg, &[]);
-                        pass.dispatch_workgroups(op.groups.0, op.groups.1, 1);
-                        i += 1;
-                    }
-                }
-                Step::Clear(b) => {
-                    enc.clear_buffer(b, 0, None);
-                    i += 1;
-                }
-                Step::Copy { src, dst, bytes } => {
-                    enc.copy_buffer_to_buffer(src, 0, dst, 0, *bytes);
-                    i += 1;
-                }
-            }
-        }
+        encode_steps(&self.ctx, enc, steps);
     }
 
     /// Submit `plan` (one command buffer); does not wait.
     pub fn run(&self, plan: &Plan) {
         let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv-plan") });
         self.encode(&mut enc, &plan.steps);
-        self.ctx.queue.submit(Some(enc.finish()));
+        self.ctx.submit(enc);
     }
 
     /// Wait for everything submitted.
@@ -413,13 +452,13 @@ impl FvDevice {
                 let once = std::slice::from_ref(s);
                 let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv-warm") });
                 self.encode(&mut enc, once);
-                self.ctx.queue.submit(Some(enc.finish()));
+                self.ctx.submit(enc);
                 self.wait();
                 let many: Vec<Step> = vec![s.clone(); reps];
                 let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv-time") });
                 self.encode(&mut enc, &many);
                 let t = std::time::Instant::now();
-                self.ctx.queue.submit(Some(enc.finish()));
+                self.ctx.submit(enc);
                 self.wait();
                 (name, t.elapsed().as_secs_f64() / reps as f64)
             })
@@ -809,25 +848,129 @@ impl FvDevice {
     /// and normalisation of [`crate::solve`]: the matrix and the vector stay on the device, only
     /// the convergence scalars are read back.
     pub fn solve(&mut self, a: &DeviceMatrix, x: &GpuArray, method: DeviceMethod, c: &Controls) -> Result<SolveInfo, String> {
-        self.expect_matrix(a)?;
-        self.expect("solution", x, self.n_cells(), 1)?;
+        let job = SolveJob { a, x, method, c: *c };
+        Ok(self.solve_with(std::slice::from_ref(&job), &SolveAround::default())?.0.remove(0))
+    }
+
+    /// Change the fusions of the solvers' programs ([`Fuse`]) in all the workspaces.
+    pub fn set_fuse(&mut self, fuse: Fuse) {
+        self.fuse = fuse;
+        for w in self.work.iter_mut().chain(self.lanes.iter_mut()) {
+            w.set_fuse(fuse);
+        }
+    }
+
+    /// Solve several equations that do not depend on each other (the momentum components), each
+    /// like [`FvDevice::solve`], with the work of `around` in the same submissions. The host sends
+    /// one submission with everything (the assembly of the matrices, every solve's copy of its
+    /// matrix, initial residual and first block of iterations, what `around.after` does with the
+    /// solutions) and waits once for all the convergence scalars (and the arrays of `around.read`);
+    /// another submission and wait only for the solves that need more iterations than their first
+    /// block holds, which the iterations of the solve before predict ([`FvDevice::adaptive_block`]).
+    /// The solves run on workspaces of their own (the first is [`FvDevice::work`], the others are made
+    /// when needed: a few vectors of the mesh's size each). A multigrid solve ([`DeviceMethod::PcgAmg`])
+    /// needs a read-back of its own to set up the coarsest level, so with several jobs the
+    /// solves run one after the other. The arrays come back as numbers in the order of `around.read`.
+    pub fn solve_with(&mut self, jobs: &[SolveJob], around: &SolveAround) -> Result<(Vec<SolveInfo>, Vec<Vec<f64>>), String> {
+        for j in jobs {
+            self.expect_matrix(j.a)?;
+            self.expect("solution", j.x, self.n_cells(), 1)?;
+        }
+        if jobs.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        if jobs.len() > 1 && jobs.iter().any(|j| matches!(j.method, DeviceMethod::PcgAmg(_))) {
+            return self.solve_in_turn(jobs, around);
+        }
         if self.work.is_none() {
-            self.work = Some(Work::new(&self.ctx, &self.solver_kernels, &self.mesh)?);
+            let mut w = Work::new(&self.ctx, &self.solver_kernels, &self.mesh)?;
+            w.fuse = self.fuse;
+            self.work = Some(w);
+        }
+        while self.lanes.len() + 1 < jobs.len() {
+            let mut w = Work::with_max_groups(&self.ctx, &self.solver_kernels, &self.mesh, self.max_groups)?;
+            w.fuse = self.fuse;
+            self.lanes.push(w);
         }
         let ctx = self.ctx.clone();
         let topo = self.topology.clone();
-        let w = self.work.as_mut().unwrap();
-        w.check_every = if self.adaptive_block && self.last_iterations > 0 { (self.last_iterations + 1).clamp(2, DEFAULT_BLOCK) } else { DEFAULT_BLOCK };
-        let info = match method {
-            // with the host's copy of the topology (FvDevice::attach_topology) or, without, the one
-            // the workspace reads back from the device
-            DeviceMethod::PcgAmg(st) => match topo {
-                Some(topo) => ctx.guarded(|| w.solve_device_amg(a, x, c, &st, &topo))?,
-                None => ctx.guarded(|| w.solve_device(a, x, method, c))?,
-            },
-            _ => ctx.guarded(|| w.solve_device(a, x, method, c))?,
-        };
-        self.last_iterations = info.iterations;
-        Ok(info)
+        let adaptive = self.adaptive_block;
+        let expects: Vec<usize> = jobs.iter().map(|j| if adaptive { self.history.get(&j.x.buf).copied().unwrap_or(0) } else { 0 }).collect();
+        // what the plans and the copies do in the submissions
+        let before = around.before.map(|p| {
+            let (ctx, p) = (ctx.clone(), p.clone());
+            move |enc: &mut wgpu::CommandEncoder| encode_steps(&ctx, enc, &p.steps)
+        });
+        let after = (around.after.is_some() || !around.read.is_empty()).then(|| {
+            let (ctx, p) = (ctx.clone(), around.after.cloned());
+            let copies: Vec<(wgpu::Buffer, wgpu::Buffer, u64)> = around.read.iter().map(|(a, s)| (a.buf.clone(), (*s).clone(), a.bytes())).collect();
+            move |enc: &mut wgpu::CommandEncoder| {
+                if let Some(p) = &p {
+                    encode_steps(&ctx, enc, &p.steps);
+                }
+                for (src, dst, bytes) in &copies {
+                    enc.copy_buffer_to_buffer(src, 0, dst, 0, *bytes);
+                }
+            }
+        });
+        let extras: Vec<(&wgpu::Buffer, usize)> = around.read.iter().map(|(a, s)| (*s, a.bytes() as usize)).collect();
+        let ar = Around { before: before.as_ref().map(|f| f as &dyn Fn(&mut wgpu::CommandEncoder)), after: after.as_ref().map(|f| f as &dyn Fn(&mut wgpu::CommandEncoder)), extras: &extras };
+        let prec = self.prec;
+        let (infos, raw) = ctx.guarded(|| {
+            if let [j] = jobs {
+                let w = self.work.as_mut().unwrap();
+                w.check_every = DEFAULT_BLOCK;
+                w.expect = expects[0];
+                if let DeviceMethod::PcgAmg(st) = j.method {
+                    // with the host's copy of the topology (FvDevice::attach_topology) or, without, the one
+                    // the workspace reads back from the device
+                    let topo = match topo {
+                        Some(t) => t,
+                        None => w.read_topology()?,
+                    };
+                    let (info, raw) = w.solve_device_amg_around(j.a, j.x, &j.c, &st, &topo, &ar)?;
+                    return Ok((vec![info], raw));
+                }
+            }
+            let mut lanes: Vec<&mut Work> = self.work.iter_mut().chain(self.lanes.iter_mut()).take(jobs.len()).collect();
+            let mut progs = Vec::new();
+            for ((w, j), e) in lanes.iter_mut().zip(jobs).zip(&expects) {
+                w.check_every = DEFAULT_BLOCK;
+                w.expect = *e;
+                w.check_device_args(j.a, j.x)?;
+                progs.push(w.take_prog(j.method));
+            }
+            let run = {
+                let js: Vec<Job> = jobs.iter().zip(&progs).map(|(j, p)| Job { prog: p, c: j.c, mean: None, load: Some((j.a, j.x)), store: Some(j.x) }).collect();
+                run_jobs(&mut lanes, &js, &ar)
+            };
+            for ((w, j), p) in lanes.iter_mut().zip(jobs).zip(progs) {
+                w.put_prog(j.method, p);
+            }
+            run
+        })?;
+        for (j, i) in jobs.iter().zip(&infos) {
+            self.history.insert(j.x.buf.clone(), i.iterations);
+        }
+        let read = raw.iter().map(|b| unpack(prec, b)).collect();
+        Ok((infos, read))
+    }
+
+    /// [`FvDevice::solve_with`] for solves that cannot share a submission: one after the other, the
+    /// plan before the first and the one after the last.
+    fn solve_in_turn(&mut self, jobs: &[SolveJob], around: &SolveAround) -> Result<(Vec<SolveInfo>, Vec<Vec<f64>>), String> {
+        let mut infos = Vec::new();
+        let mut read = Vec::new();
+        for (k, j) in jobs.iter().enumerate() {
+            let last = k + 1 == jobs.len();
+            let one = SolveJob { a: j.a, x: j.x, method: j.method, c: j.c };
+            let ar = SolveAround { before: if k == 0 { around.before } else { None }, after: if last { around.after } else { None }, read: if last { around.read } else { &[] } };
+            let (mut i, r) = self.solve_with(std::slice::from_ref(&one), &ar)?;
+            infos.append(&mut i);
+            if last {
+                read = r;
+            }
+        }
+        Ok((infos, read))
     }
 }

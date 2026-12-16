@@ -1,5 +1,5 @@
-//! Benchmark: SIMPLEC iterations of a laminar incompressible flow on the CPU and on the GPU, on n³
-//! hexahedral meshes.
+//! Benchmark: SIMPLEC iterations of an incompressible flow, laminar or with k-ω SST, on the CPU and on the
+//! GPU, on n³ hexahedral meshes (the flat plate: 2n × n cells).
 //!
 //! ```text
 //! WGPU_BACKEND=vulkan cargo run --release -p fluidcraft-fv --features gpu --example gpu_simple_bench -- 16 24 32
@@ -7,17 +7,22 @@
 //!
 //! Each argument `n` is a mesh of n³ cells. `--case cavity` (default) is the lid-driven cube at
 //! Re 100; `--case channel` a duct four times as long as it is wide with a uniform inlet, walls and a
-//! pressure outlet (Re 100 on the width). Options: `--iters N` (the iterations timed, 10; one more
+//! pressure outlet (Re 100 on the width). With k-ω SST (the all-y+ wall treatment): `--case sst-channel` is a
+//! half duct (a wall at the bottom, symmetry planes on the other sides, cells graded towards the wall,
+//! Re 4·10⁵ on its length) and `--case sst-plate` TMR's flat plate as `examples/flatplate.rs` has it on
+//! 2n × n cells (Re 10⁷ on its length, y+ about 0.5 at n = 80). Options: `--iters N` (the iterations timed, 10; one more
 //! is run first to make the pipelines and the AMG hierarchy), `--tight` (both solvers take every linear
 //! solve to a normalised residual of 1e-10, 1e-5 in 32 bits, instead of the case's production controls
-//! of a tenth for momentum and a hundredth for pressure), `--reps R` (repetitions of each kernel in the
-//! per-kernel timing, 20), `--no-cpu`, `--no-f32`, `--no-f64`, `--no-kernels`.
+//! of a tenth for momentum and a hundredth for pressure, and for the turbulence equations a tenth), `--reps R` (repetitions of each kernel in the
+//! per-kernel timing, 20), `--no-cpu`, `--no-f32`, `--no-f64`, `--no-kernels`, `--unfused` (the
+//! solvers' programs without the fused Krylov kernels and the fused coarse part of the AMG cycle: the
+//! dispatch counts of the unfused programs, for comparison; the answers are the same).
 //!
 //! Output: the device and the CPU threads, then per mesh one row for the CPU's iteration and one for each
 //! precision of the GPU: milliseconds per iteration (the mean over the timed iterations), the first
 //! iteration's (pipelines, hierarchy), the linear iterations of the last (momentum x, y, z / pressure
-//! correctors), the continuity residual, and the difference of the fields after the iterations from the
-//! CPU's. The device's iteration is split into its phases (each waited for, in one extra iteration), and a
+//! correctors), the continuity residual, and the difference of the fields (U, p and with SST k, ω, ν_t) after
+//! the iterations from the CPU's. The device's iteration is split into its phases (each waited for, in one extra iteration), and a
 //! table gives the time of every kernel of the iteration's plans (each run `--reps` times in one
 //! submission so that the cost of a submission is spread out; the solves are the rest). On a software
 //! device (lavapipe) the times mean nothing: the point there is that the answers agree.
@@ -25,6 +30,7 @@
 use fluidcraft_fv::gpu::{self, GpuSimple, Precision};
 use fluidcraft_fv::simple::{FlowBc, Settings, Simple};
 use fluidcraft_fv::solve::{Controls, SymSolver};
+use fluidcraft_fv::turbulence::{self, Inflow, Model, WallTreatment};
 use fluidcraft_fv::FvMesh;
 use fluidcraft_mesh::block::BlockMesh;
 use fluidcraft_mesh::PatchKind;
@@ -35,6 +41,26 @@ use std::time::Instant;
 enum Case {
     Cavity,
     Channel,
+    SstChannel,
+    SstPlate,
+}
+
+impl Case {
+    fn name(self) -> &'static str {
+        match self {
+            Case::Cavity => "cavity",
+            Case::Channel => "channel",
+            Case::SstChannel => "sst-channel",
+            Case::SstPlate => "sst-plate",
+        }
+    }
+
+    fn cells(self, n: usize) -> usize {
+        match self {
+            Case::SstPlate => (3 * n / 2) * n,
+            _ => n * n * n,
+        }
+    }
 }
 
 fn make(case: Case, n: usize) -> Simple {
@@ -65,6 +91,43 @@ fn make(case: Case, n: usize) -> Simple {
             let bcs = [("inlet", FlowBc::inlet(|_| [1.0, 0.0, 0.0])), ("outlet", FlowBc::Outlet(0.0)), ("walls", FlowBc::Wall([0.0; 3]))];
             Simple::new(FvMesh::new(mesh), &bcs, Settings { nu: 0.01, alpha_u: 0.7, ..Default::default() }).unwrap()
         }
+        Case::SstChannel => {
+            let (l, h, nu) = (4.0, 0.5, 1e-5);
+            let mesh = BlockMesh::new([n, n, n], [0.0; 3], [l, h, 0.5])
+                .grading([1.0, 40.0, 1.0])
+                .side(0, "inlet", PatchKind::Patch)
+                .side(1, "outlet", PatchKind::Patch)
+                .side(2, "wall", PatchKind::Wall)
+                .side(3, "top", PatchKind::Symmetry)
+                .side(4, "sym", PatchKind::Symmetry)
+                .side(5, "sym", PatchKind::Symmetry)
+                .build()
+                .unwrap();
+            let bcs = [("inlet", FlowBc::inlet(|_| [1.0, 0.0, 0.0])), ("outlet", FlowBc::Outlet(0.0)), ("wall", FlowBc::Wall([0.0; 3]))];
+            let mut s = Simple::new(FvMesh::new(mesh), &bcs, Settings { nu, alpha_u: 0.7, alpha_p: 0.3, ..Default::default() }).unwrap();
+            s.set_velocity(|_| [1.0, 0.0, 0.0]);
+            s.enable_turbulence(Model::KOmegaSst, WallTreatment::AllYPlus, Inflow::from_intensity(1.0, 0.05, 10.0, nu), &[]).unwrap();
+            s
+        }
+        Case::SstPlate => {
+            let (u, nu, l, h) = (1.0, 1e-7, 2.0, 1.0);
+            // first cell height for y+ about 0.5 at x = 1 for n = 80, then geometric growth (as examples/flatplate.rs)
+            let gy = 1.0e4 * (80.0 / n as f64).powi(2);
+            let mesh = BlockMesh::new_2d(3 * n / 2, n, [0.0, 0.0], [l, h], 0.01)
+                .grading([10.0, gy, 1.0])
+                .side(0, "inlet", PatchKind::Patch)
+                .side(1, "outlet", PatchKind::Patch)
+                .side(2, "plate", PatchKind::Wall)
+                .side(3, "top", PatchKind::Symmetry)
+                .build()
+                .unwrap();
+            let bcs = [("inlet", FlowBc::inlet(move |_| [u, 0.0, 0.0])), ("outlet", FlowBc::Outlet(0.0)), ("plate", FlowBc::Wall([0.0; 3]))];
+            let mut s = Simple::new(FvMesh::new(mesh), &bcs, Settings { nu, alpha_u: 0.7, alpha_p: 0.3, ..Default::default() }).unwrap();
+            s.set_velocity(|_| [u, 0.0, 0.0]);
+            let a2 = (u / 0.2f64).powi(2);
+            s.enable_turbulence(Model::KOmegaSst, WallTreatment::AllYPlus, Inflow { k: 9e-9 * a2, omega: 1e-6 * a2 / nu }, &[]).unwrap();
+            s
+        }
     }
 }
 
@@ -78,6 +141,7 @@ fn main() {
     let (mut iters, mut reps) = (10usize, 20usize);
     let (mut cpu_on, mut f32_on, mut f64_on, mut kernels_on, mut tight) = (true, true, true, true, false);
     let mut case = Case::Cavity;
+    let mut unfused = false;
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < v.len() {
@@ -95,7 +159,9 @@ fn main() {
                 case = match val(i).as_str() {
                     "cavity" => Case::Cavity,
                     "channel" => Case::Channel,
-                    s => panic!("--case cavity|channel, not {s}"),
+                    "sst-channel" => Case::SstChannel,
+                    "sst-plate" => Case::SstPlate,
+                    s => panic!("--case cavity|channel|sst-channel|sst-plate, not {s}"),
                 };
                 i += 1
             }
@@ -104,12 +170,17 @@ fn main() {
             "--no-f32" => f32_on = false,
             "--no-f64" => f64_on = false,
             "--no-kernels" => kernels_on = false,
+            "--unfused" => unfused = true,
             n => sizes.push(n.parse::<usize>().unwrap_or_else(|_| panic!("a mesh size, not {n}"))),
         }
         i += 1;
     }
     if sizes.is_empty() {
-        sizes = vec![12, 16, 24];
+        sizes = match case {
+            Case::SstPlate => vec![40, 80, 160],
+            Case::SstChannel => vec![16, 24, 32],
+            _ => vec![12, 16, 24],
+        };
     }
     let t = Instant::now();
     let ctx = match gpu::context() {
@@ -127,7 +198,7 @@ fn main() {
         ctx.limits.max_storage_buffers_per_shader_stage,
         t.elapsed().as_secs_f64(),
         rayon::current_num_threads(),
-        if case == Case::Cavity { "cavity" } else { "channel" },
+        case.name(),
         if tight { "tight" } else { "with the production controls" }
     );
     let precisions: Vec<Precision> = [(Precision::F64, f64_on && ctx.f64), (Precision::F32, f32_on)].into_iter().filter(|(_, on)| *on).map(|(p, _)| p).collect();
@@ -138,8 +209,16 @@ fn main() {
             (true, Some(Precision::F32)) => Some(Controls { tolerance: 1e-5, rel_tol: 0.0, max_iter: 3000 }),
             (true, _) => Some(Controls { tolerance: 1e-10, rel_tol: 0.0, max_iter: 3000 }),
         };
-        let mut reference: Option<(Vec<Vec<f64>>, Vec<f64>)> = None;
-        let nc = n * n * n;
+        // the CPU's fields after the iterations: velocity components, pressure, and k, ω, ν_t with a turbulence model
+        // the turbulence equations' matrices hold values over many orders of magnitude (ω of 10⁶ at the wall, 10²
+        // outside), which the normalised residual weighs by the large ones: they are solved tighter
+        let turb_controls = |p: Option<Precision>| match (tight, p) {
+            (false, _) => None,
+            (true, Some(Precision::F32)) => Some(Controls { tolerance: 1e-7, rel_tol: 0.0, max_iter: 400 }),
+            (true, _) => Some(Controls { tolerance: 1e-18, rel_tol: 0.0, max_iter: 4000 }),
+        };
+        let mut reference: Option<(Vec<Vec<f64>>, Vec<f64>, Vec<Vec<f64>>)> = None;
+        let nc = case.cells(n);
         if cpu_on {
             let mut s = make(case, n);
             if let Some(c) = controls(None) {
@@ -150,7 +229,11 @@ fn main() {
             let mut last = None;
             for _ in 0..=iters {
                 let t = Instant::now();
-                last = Some(fluidcraft_fv::solve::with_sym_solver(SymSolver::Auto, || s.iterate()));
+                let mut run = || fluidcraft_fv::solve::with_sym_solver(SymSolver::Auto, || s.iterate());
+                last = Some(match turb_controls(None) {
+                    Some(c) => turbulence::with_transport_controls(c, run),
+                    None => run(),
+                });
                 times.push(t.elapsed().as_secs_f64());
             }
             let rest = &times[1..];
@@ -165,7 +248,8 @@ fn main() {
                 last.unwrap().continuity,
                 "-"
             );
-            reference = Some(((0..3).map(|i| s.u[i].cells.clone()).collect(), s.p.cells.clone()));
+            let turb = s.turbulence.as_ref().map(|t| vec![t.k().unwrap().to_vec(), t.omega().unwrap().to_vec(), t.nut().to_vec()]).unwrap_or_default();
+            reference = Some(((0..3).map(|i| s.u[i].cells.clone()).collect(), s.p.cells.clone(), turb));
         }
         for &p in &precisions {
             let t = Instant::now();
@@ -181,23 +265,39 @@ fn main() {
                     continue;
                 }
             };
+            if unfused {
+                g.dev.set_fuse(gpu::Fuse { krylov: false, coarse_rows: 0 });
+            }
+            if let (Some(c), Some(t)) = (turb_controls(Some(p)), g.turb.as_mut()) {
+                t.controls = c;
+            }
             let setup = t.elapsed().as_secs_f64();
             let mut times = Vec::new();
             let mut last = None;
-            for _ in 0..=iters {
+            let mut host = gpu::GpuStats::default();
+            for k in 0..=iters {
+                let before = gpu::stats();
                 let t = Instant::now();
                 let r = g.try_iterate().expect("iteration");
                 times.push(t.elapsed().as_secs_f64());
+                if k > 0 {
+                    let d = gpu::stats().since(before);
+                    host = gpu::GpuStats { submits: host.submits + d.submits, readbacks: host.readbacks + d.readbacks, passes: host.passes + d.passes, dispatches: host.dispatches + d.dispatches, writes: host.writes + d.writes };
+                }
                 last = Some(r);
             }
             let rest = &times[1..];
             let mean = rest.iter().sum::<f64>() / rest.len().max(1) as f64;
             let info = g.last_iteration();
-            let diff = reference.as_ref().map(|(u, pr)| {
+            let diff = reference.as_ref().map(|(u, pr, turb)| {
                 let uu = g.velocity().unwrap();
                 let du = (0..3).map(|i| maxdiff(&uu[i], &u[i])).fold(0.0, f64::max);
                 let dp = maxdiff(&g.pressure().unwrap(), pr);
-                format!("{:.1e}", du.max(dp))
+                let mut d = du.max(dp);
+                if let (Some(tg), false) = (g.turb.as_ref(), turb.is_empty()) {
+                    d = d.max(maxdiff(&tg.k.cells.download().unwrap(), &turb[0])).max(maxdiff(&tg.omega.cells.download().unwrap(), &turb[1])).max(maxdiff(&tg.eddy_viscosity().unwrap(), &turb[2]));
+                }
+                format!("{:.1e}", d)
             });
             // the phases, waited for, in one more iteration
             g.profile = true;
@@ -206,7 +306,7 @@ fn main() {
             g.profile = false;
             let lin = format!("{:?}/{:?}", &info.momentum_iterations, &info.pressure_iterations[..info.pressure_solves]).replace(' ', "");
             println!(
-                "{nc:>9} {n:>4}  {:<10} {:>10.2} {:>10.2} {:>9.2} {:>14} {:>10.1e} {:>10}   momentum matrices {:.2}, momentum solves {:.2}, HbyA {:.2}, pressure matrices {:.2}, pressure solves {:.2}, correction {:.2}",
+                "{nc:>9} {n:>4}  {:<10} {:>10.2} {:>10.2} {:>9.2} {:>14} {:>10.1e} {:>10}   momentum matrices {:.2}, momentum solves {:.2}, HbyA {:.2}, pressure matrices {:.2}, pressure solves {:.2}, correction {:.2}, turbulence {:.2}",
                 format!("GPU {p:?}"),
                 mean * 1e3,
                 times[0] * 1e3,
@@ -219,9 +319,20 @@ fn main() {
                 ph.coefficients * 1e3,
                 ph.pressure_assembly * 1e3,
                 ph.pressure_solve * 1e3,
-                ph.correction * 1e3
+                ph.correction * 1e3,
+                ph.turbulence * 1e3
+            );
+            let per = |v: u64| v as f64 / iters.max(1) as f64;
+            println!(
+                "          host per iteration: {:.1} submits, {:.1} read-backs, {:.1} compute passes, {:.0} dispatches, {:.1} buffer writes",
+                per(host.submits),
+                per(host.readbacks),
+                per(host.passes),
+                per(host.dispatches),
+                per(host.writes)
             );
             if let Some(w) = &g.dev.work {
+                println!("          AMG: {} dispatches per CG iteration (cycle and CG)", w.damg_dispatches());
                 let a = w.amg_times;
                 println!(
                     "          last AMG solve: structure {:.2} ms, fill and set-up {:.2}, coarsest inverse {:.2}, iterations {:.2} ms",
