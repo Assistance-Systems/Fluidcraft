@@ -316,6 +316,16 @@ impl Session {
     /// What a run of the case still needs before it can start, in words; `None` when nothing is
     /// missing. A mesh read from a file holds the geometry, so a finite-volume run on one needs
     /// no part; every other mesh is made around the part.
+    /// Whether the case runs on a refined lattice (several grid levels): such a run saves no
+    /// restart files yet, and a restart file of an earlier run is for another grid.
+    pub fn refined_lattice(&self) -> bool {
+        if self.case.solver.method.is_fv() {
+            return false;
+        }
+        let o = self.case.tunnel_opts();
+        o.refinement.levels_for(o.cells) > 0
+    }
+
     pub fn missing_for_run(&self) -> Option<String> {
         use fluidcraft::case::{MeshKind, PolySource};
         let kind = self.case.active_mesh().map(|m| &m.kind);

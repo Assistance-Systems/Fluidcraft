@@ -29,6 +29,8 @@ struct Now {
     can_mesh: bool,
     has_run: bool,
     has_physics: bool,
+    /// The lattice is refined: its runs save no restart files and cannot be continued.
+    refined: bool,
 }
 
 impl Now {
@@ -52,6 +54,9 @@ impl Now {
     }
 
     fn restart_tip(&self) -> String {
+        if self.refined {
+            return "A refined lattice cannot be continued from a restart file yet (its runs save none, and the files of earlier runs are for another grid): Run starts a new run".into();
+        }
         match self.restart {
             Some((run, step)) => format!("Continue run {run} from its restart file at step {step}: after a crash, or to run it longer (raise the stopping criteria first). The continuation is a new run."),
             None => "No restart file yet: runs save one as Autosave (Solver) says, and when they end".into(),
@@ -72,10 +77,11 @@ impl Studio {
         }
         let now = Now {
             solution: self.solution_state(self.run_blocker()),
-            restart: self.restart_hint.1,
+            restart: if self.session.refined_lattice() { None } else { self.restart_hint.1 },
             can_mesh: self.can_mesh(&self.mesh_target()),
             has_run: self.session.run.is_some(),
             has_physics: self.session.case.setup.physics.iter().next().is_some(),
+            refined: self.session.refined_lattice(),
         };
         let issues = self.session.issues();
         let plots: Vec<String> = self.session.case.monitors.iter().map(|m| m.name.clone()).collect();
@@ -345,7 +351,7 @@ mod tests {
     fn a_run_greys_what_would_change_the_set_up() {
         use crate::palette::Act as Pal;
         let solution = crate::solution::State { running: true, live: false, outdated: None, step: 3, what: "step", blocker: None, step_size: 1, run: 1 };
-        let now = Now { solution, restart: None, can_mesh: false, has_run: true, has_physics: true };
+        let now = Now { solution, restart: None, can_mesh: false, has_run: true, has_physics: true, refined: false };
         for a in [Act::Palette(Pal::ImportPart), Act::Palette(Pal::GenerateMesh), Act::Palette(Pal::Step), Act::Palette(Pal::ClearSolution), Act::CheckMesh, Act::Continue] {
             assert!(now.why(&a).is_some(), "{a:?}");
         }

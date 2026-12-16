@@ -3902,6 +3902,9 @@ fn run_resume(s: &mut Session, p: RunResume) -> Result<Output, ApiError> {
     if p.history_every_s.is_some_and(|h| h.is_nan() || h <= 0.0) {
         return Err(bad("history_every_s must be more than 0"));
     }
+    if s.refined_lattice() {
+        return Err(state("this case runs on a refined lattice, and a refined lattice cannot be continued from a restart file yet (its runs save none, and a restart file of an earlier run is for another grid): start a new run (run.start), or switch refinement off"));
+    }
     let (file, step, time) = match p.file {
         Some(f) => {
             let (info, _) = fluidcraft_case::restart::open(&f).map_err(|e| bad(format!("{}: {e}", f.display())))?;
