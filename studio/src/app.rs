@@ -246,6 +246,8 @@ pub struct Studio {
     notices: crate::notice::Notices,
     /// Help → About FluidCraft is open.
     about_open: bool,
+    /// Help > Report a problem, and the question about a crash from last time.
+    bug_report: crate::bugreport::BugReport,
     jobs: crate::manage::JobsWindow,
     units_window: crate::unitswindow::UnitsWindow,
     advisor: crate::advisor::AdvisorWindow,
@@ -438,6 +440,7 @@ impl Studio {
             guide: Default::default(),
             notices: Default::default(),
             about_open: false,
+            bug_report: Default::default(),
             jobs: Default::default(),
             units_window: Default::default(),
             advisor: Default::default(),
@@ -1807,6 +1810,9 @@ impl Studio {
                     self.keys_window.open = true;
                 }
                 ui.separator();
+                if ui.button("Report a problem…").on_hover_text("Build a bug report you can read, copy or open as a GitHub issue; nothing is sent by itself").clicked() {
+                    self.bug_report.open_new();
+                }
                 if ui.button("About FluidCraft…").clicked() {
                     self.about_open = true;
                 }
@@ -2783,6 +2789,7 @@ impl Studio {
             Act::Glossary => self.glossary.open = true,
             Act::Guide => self.guide.open_at(""),
             Act::About => self.about_open = true,
+            Act::ReportProblem => self.bug_report.open_new(),
             Act::NewCase => self.ask(Pending::NewCase(Some(0))),
             Act::OpenCase => self.ask(Pending::Open(None)),
             Act::ImportSettings => self.import_settings.start(None),
@@ -6423,6 +6430,9 @@ impl eframe::App for Studio {
         }
         self.data_table_window(&ctx);
         show_about(&ctx, &mut self.about_open);
+        self.bug_report.check_for_crash();
+        let log_lines: Vec<String> = if self.bug_report.open { self.log.iter().map(|(_, l)| l.clone()).collect() } else { vec![] };
+        self.bug_report.show(&ctx, &log_lines);
         if self.field_functions.open {
             let catalog = fluidcraft_api::scenes::catalog(&self.session.case, self.field_views.fields.as_deref());
             for (id, p) in self.field_functions.show(&ctx, &self.session.case, &catalog) {

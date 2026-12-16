@@ -15,6 +15,10 @@ format or the command layer. The Windows package carries the newest version's no
   package carries three: Santa and Rudolph at Mach 3.5, the wake of a ball (the new
   `start_examples` example generates it and the next), and the tip vortices of a 3 m wing at 10°.
   Each has scenes set up: streamlines, a Q-criterion isosurface, a plane through the flow.
+- **Report a problem.** Help > Report a problem builds a bug report you can read, copy, save or
+  open as a prefilled GitHub issue. If Studio crashes, the crash is saved on your computer and
+  offered the next time Studio starts. Nothing is sent by itself; home folder and user name are
+  replaced by `~` and `<user>`.
 
 ### Changed
 - The free-fall lifeboat template is no longer offered in the New case dialog or on the start page.

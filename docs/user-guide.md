@@ -1405,6 +1405,16 @@ file only that user can read (`~/.local/share/fluidcraft/control` on Linux,
 `~/Library/Application Support/FluidCraft/control` on macOS, `%LOCALAPPDATA%\FluidCraft\control` on Windows). Environment variables: `FLUIDCRAFT_CONTROL=off` keeps the channel closed,
 `FLUIDCRAFT_CONTROL_PORT` picks the port, `FLUIDCRAFT_CONTROL_DIR` moves the token files.
 
+## Reporting a problem
+
+Help > Report a problem opens a window with what would be reported: your description, the
+FluidCraft version, your operating system, and the last lines of Studio's log. You can copy it,
+save it as a file, or open it as a prefilled issue on GitHub (you need a free GitHub account and
+send it yourself there). FluidCraft sends nothing on its own. If Studio crashes, a crash report is
+saved in FluidCraft's data folder (`crashes`) and offered the next time Studio starts; Dismiss crash
+deletes it. Your home folder and user name are replaced by `~` and `<user>`. Case files are never
+included: attach one by hand on GitHub if it helps.
+
 ## Validation
 
 The validation cases, their references and FluidCraft's results are in

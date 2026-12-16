@@ -79,6 +79,7 @@ mod treefilter;
 mod edits;
 mod undo;
 mod unitswindow;
+mod bugreport;
 mod viewport;
 mod views3d;
 mod worker;
@@ -86,6 +87,7 @@ mod xyplot;
 mod xyz;
 
 fn main() -> eframe::Result {
+    bugreport::install_panic_hook();
     let opts = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("FluidCraft Studio")
