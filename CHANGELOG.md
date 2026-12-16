@@ -5,6 +5,14 @@ All notable changes to FluidCraft are listed here. Versions follow
 format or the command layer. The Windows package carries the newest version's notes as
 `WHATS_NEW.txt`.
 
+## [Unreleased]
+
+### Added
+- **Report a problem.** Help > Report a problem builds a bug report you can read, copy, save or
+  open as a prefilled GitHub issue. If Studio crashes, the crash is saved on your computer and
+  offered the next time Studio starts. Nothing is sent by itself; home folder and user name are
+  replaced by `~` and `<user>`.
+
 ## [0.10.0] – 2026-12-14 (first public alpha)
 
 ### Added
