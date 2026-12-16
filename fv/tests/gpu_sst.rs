@@ -47,6 +47,12 @@ type Cache = HashMap<Precision, (Arc<FvKernels>, Arc<Kernels>)>;
 
 /// The device solver for `s`, the compiled kernels shared between cases.
 fn gpu_for(ctx: &Arc<GpuContext>, s: &Simple, p: Precision) -> GpuSimple {
+    gpu_for_grid(ctx, s, p, None)
+}
+
+/// [`gpu_for`] with at most `max_groups` workgroups along one dimension of a dispatch (grids of workgroups,
+/// as a mesh of millions of cells needs on a device with a small limit).
+fn gpu_for_grid(ctx: &Arc<GpuContext>, s: &Simple, p: Precision, max_groups: Option<u32>) -> GpuSimple {
     static KERNELS: Mutex<Option<Cache>> = Mutex::new(None);
     let (fk, k) = {
         let mut g = KERNELS.lock().unwrap_or_else(|e| e.into_inner());
@@ -55,7 +61,10 @@ fn gpu_for(ctx: &Arc<GpuContext>, s: &Simple, p: Precision) -> GpuSimple {
     };
     let mesh = Arc::new(GpuMesh::upload(ctx, &s.m).unwrap());
     let geom = Arc::new(GpuGeom::upload(ctx, &s.m, p).unwrap());
-    let dev = FvDevice::from_parts(ctx, fk, k, mesh, geom).unwrap();
+    let mut dev = FvDevice::from_parts(ctx, fk, k, mesh, geom).unwrap();
+    if let Some(m) = max_groups {
+        dev.max_groups = m;
+    }
     let mut g = GpuSimple::from_device(dev, s).unwrap_or_else(|e| panic!("{e}"));
     g.options = GpuSimpleOptions { pressure: gpu::DeviceMethod::PcgAmg(amg()), ..GpuSimpleOptions::default() };
     g
@@ -165,8 +174,12 @@ fn compare(name: &str, ctx: &Arc<GpuContext>, make: &dyn Fn() -> Simple, p: Prec
 }
 
 fn compare_with(name: &str, ctx: &Arc<GpuContext>, make: &dyn Fn() -> Simple, p: Precision, n: usize, tweak: impl Fn(&mut Simple, &mut GpuSimple)) {
+    compare_grid(name, ctx, make, p, n, None, tweak);
+}
+
+fn compare_grid(name: &str, ctx: &Arc<GpuContext>, make: &dyn Fn() -> Simple, p: Precision, n: usize, max_groups: Option<u32>, tweak: impl Fn(&mut Simple, &mut GpuSimple)) {
     let mut s = make();
-    let mut g = gpu_for(ctx, &s, p);
+    let mut g = gpu_for_grid(ctx, &s, p, max_groups);
     tight(&mut s, Some(&mut g), p);
     tweak(&mut s, &mut g);
     let t = tol(p);
@@ -261,6 +274,26 @@ fn half_channel_3d(nx: usize, ny: usize, nz: usize, treatment: WallTreatment) ->
     s
 }
 
+/// A quarter of a square duct: walls at the bottom and on one side (the cells in the corner have two wall
+/// faces), symmetry planes at the others, a uniform inflow; the bottom wall moves with `lid` (m/s along x).
+fn quarter_duct(nx: usize, n: usize, lid: f64, treatment: WallTreatment) -> Simple {
+    let mesh = BlockMesh::new([nx, n, n], [0.0; 3], [3.0, 0.5, 0.5])
+        .grading([1.0, 20.0, 20.0])
+        .side(0, "inlet", PatchKind::Patch)
+        .side(1, "outlet", PatchKind::Patch)
+        .side(2, "floor", PatchKind::Wall)
+        .side(3, "top", PatchKind::Symmetry)
+        .side(4, "side", PatchKind::Wall)
+        .side(5, "mid", PatchKind::Symmetry)
+        .build()
+        .unwrap();
+    let bcs = [("inlet", FlowBc::inlet(|_| [1.0, 0.0, 0.0])), ("outlet", FlowBc::Outlet(0.0)), ("floor", FlowBc::Wall([lid, 0.0, 0.0])), ("side", FlowBc::Wall([0.0; 3]))];
+    let mut s = Simple::new(FvMesh::new(mesh), &bcs, Settings { nu: 1e-4, alpha_u: 0.7, alpha_p: 0.3, ..Default::default() }).unwrap();
+    s.set_velocity(|_| [1.0, 0.0, 0.0]);
+    s.enable_turbulence(Model::KOmegaSst, treatment, Inflow::from_intensity(1.0, 0.05, 10.0, 1e-4), &[]).unwrap();
+    s
+}
+
 /// The step of Driver and Seegmiller on a small mesh (about 2 700 cells).
 fn backstep_small(treatment: WallTreatment) -> Simple {
     let g = backstep::Grid::coarse().refined(0.5);
@@ -345,6 +378,77 @@ fn a_three_dimensional_half_channel_iterates_like_the_cpu() {
     for p in precisions(&ctx) {
         compare("half channel 3D, all y+", &ctx, &|| half_channel_3d(16, 12, 3, WallTreatment::AllYPlus), p, 15);
         compare("half channel 3D, low y+", &ctx, &|| half_channel_3d(16, 12, 3, WallTreatment::LowYPlus), p, 10);
+    }
+}
+
+#[test]
+fn cells_with_two_wall_faces_and_moving_walls_iterate_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for treatment in [WallTreatment::AllYPlus, WallTreatment::LowYPlus, WallTreatment::WallFunctions] {
+            compare(&format!("quarter duct, {treatment:?}"), &ctx, &|| quarter_duct(12, 8, 0.0, treatment), p, 8);
+        }
+        // the floor moves at 0.3 of the inflow's speed: the speed along the wall is relative to it
+        compare("quarter duct, moving floor", &ctx, &|| quarter_duct(12, 8, 0.3, WallTreatment::AllYPlus), p, 8);
+    }
+}
+
+/// A device solver made from a case that has been iterated on the CPU (the turbulence fields, the wall state
+/// and the viscosity of the faces come from the host's state, not from the initial one).
+#[test]
+fn a_case_iterated_on_the_cpu_continues_on_the_device() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for treatment in [WallTreatment::AllYPlus, WallTreatment::LowYPlus] {
+            let make = move || {
+                let mut s = plate(24, 20, 30.0, treatment);
+                for _ in 0..12 {
+                    s.iterate();
+                }
+                s
+            };
+            compare(&format!("flat plate continued after 12 CPU iterations, {treatment:?}"), &ctx, &make, p, 6);
+        }
+    }
+}
+
+/// The other way: iterations on the device, the state read back into the host's case, iterations on the CPU
+/// from there against a CPU run of the same number of iterations.
+#[test]
+fn a_case_iterated_on_the_device_continues_on_the_cpu() {
+    let Some(ctx) = device() else { return };
+    let p = Precision::F64;
+    let mut reference = plate(24, 20, 30.0, WallTreatment::AllYPlus);
+    let mut s = plate(24, 20, 30.0, WallTreatment::AllYPlus);
+    let mut g = gpu_for(&ctx, &s, p);
+    tight(&mut reference, None, p);
+    tight(&mut s, Some(&mut g), p);
+    for _ in 0..6 {
+        cpu_iterate(&mut reference);
+        g.iterate();
+    }
+    g.to_host(&mut s).unwrap();
+    for _ in 0..4 {
+        cpu_iterate(&mut reference);
+        cpu_iterate(&mut s);
+    }
+    let (t, tr) = (s.turbulence.as_ref().unwrap(), reference.turbulence.as_ref().unwrap());
+    let d = [
+        maxdiff(&s.u[0].cells, &reference.u[0].cells),
+        maxdiff(&s.p.cells, &reference.p.cells),
+        maxdiff(t.k().unwrap(), tr.k().unwrap()),
+        maxdiff(&t.omega().unwrap(), &tr.omega().unwrap()),
+        maxdiff(t.nut(), tr.nut()),
+    ];
+    println!("6 iterations on the device then 4 on the CPU against 10 on the CPU: u {:.1e} p {:.1e} k {:.1e} omega {:.1e} nut {:.1e}", d[0], d[1], d[2], d[3], d[4]);
+    assert!(d.iter().all(|&x| x < 1e-8), "{d:?}");
+}
+
+#[test]
+fn grids_of_workgroups_give_the_same_answers() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        compare_grid("flat plate with at most 2 workgroups per dispatch dimension", &ctx, &|| plate(24, 20, 30.0, WallTreatment::AllYPlus), p, 6, Some(2), |_, _| {});
     }
 }
 
