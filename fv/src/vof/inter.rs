@@ -1787,7 +1787,7 @@ impl TwoPhase {
     /// the water of the cell and its face neighbours, so a surface smeared over two or three
     /// cells gets the level a column of cells would give it. On a level surface every face uses the same level, so the face terms
     /// are differences of one cell potential and sum to zero round any loop of faces.
-    fn level_gravity_flux(&self, r_auf: &[f64]) -> Vec<f64> {
+    pub fn level_gravity_flux(&self, r_auf: &[f64]) -> Vec<f64> {
         let m = &self.m;
         let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
         let sf = m.mesh.face_areas();
