@@ -293,6 +293,7 @@ mod mesh;
 mod simple;
 mod transport;
 mod turb;
+mod twophase;
 mod work;
 
 pub use alpha::{GpuAlpha, GpuMixture};
@@ -309,6 +310,7 @@ pub use mesh::{mesh_key, Chunk, GpuMesh, MeshKey};
 pub use simple::{GpuSimple, GpuSimpleOptions, IterationInfo, PhaseTimes};
 pub use transport::{Transport, TransportOptions};
 pub use turb::GpuTurbulence;
+pub use twophase::{GpuTwoPhase, GpuTwoPhaseOptions, GravityFlux, LevelGravityFactory, LevelGravityPlan, TwoPhaseTimes};
 pub use work::{dispatch_dims, AmgTimes, Fuse, Op, Params, Work, DEFAULT_FUSE_ROWS};
 
 use crate::amg::AmgSettings;

@@ -82,6 +82,10 @@ pub(super) fn encode_steps(ctx: &GpuContext, enc: &mut wgpu::CommandEncoder, ste
                 enc.copy_buffer_to_buffer(src, 0, dst, 0, *bytes);
                 i += 1;
             }
+            Step::Encode(f) => {
+                f(enc);
+                i += 1;
+            }
         }
     }
 }
@@ -119,6 +123,9 @@ pub enum Step {
     Clear(wgpu::Buffer),
     /// Copy the first `bytes` bytes of a buffer into another.
     Copy { src: wgpu::Buffer, dst: wgpu::Buffer, bytes: u64 },
+    /// Work another module encodes itself: the closure puts its passes into the plan's command
+    /// encoder, between the steps before and after it (the level gravity of `GpuTwoPhase`).
+    Encode(Arc<dyn Fn(&mut wgpu::CommandEncoder) + Send + Sync>),
 }
 
 /// A list of steps that runs in one submission, in order.
@@ -448,6 +455,7 @@ impl FvDevice {
                     Step::Dispatch(o) => o.kernel.to_string(),
                     Step::Clear(_) => "clear".to_string(),
                     Step::Copy { .. } => "copy".to_string(),
+                    Step::Encode(_) => "encode".to_string(),
                 };
                 let once = std::slice::from_ref(s);
                 let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv-warm") });
@@ -859,6 +867,14 @@ impl FvDevice {
     pub fn solve(&mut self, a: &DeviceMatrix, x: &GpuArray, method: DeviceMethod, c: &Controls) -> Result<SolveInfo, String> {
         let job = SolveJob { a, x, method, c: *c };
         Ok(self.solve_with(std::slice::from_ref(&job), &SolveAround::default())?.0.remove(0))
+    }
+
+    /// Tell the solver how many iterations the next solve into `x` is expected to need, which sizes its first block of
+    /// iterations ([`FvDevice::adaptive_block`]). By default it is the count of the last solve into `x`; a caller whose
+    /// solves into one vector differ in a known way (the pressure correctors of a time step, each with its own tolerance)
+    /// sets what that one needed in the step before.
+    pub fn expect_iterations(&mut self, x: &GpuArray, iterations: usize) {
+        self.history.insert(x.buf.clone(), iterations);
     }
 
     /// Change the fusions of the solvers' programs ([`Fuse`]) in all the workspaces.
