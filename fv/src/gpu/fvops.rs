@@ -861,6 +861,14 @@ impl FvDevice {
         Ok(self.solve_with(std::slice::from_ref(&job), &SolveAround::default())?.0.remove(0))
     }
 
+    /// Tell the solver how many iterations the next solve into `x` is expected to need, which sizes its first block of
+    /// iterations ([`FvDevice::adaptive_block`]). By default it is the count of the last solve into `x`; a caller whose
+    /// solves into one vector differ in a known way (the pressure correctors of a time step, each with its own tolerance)
+    /// sets what that one needed in the step before.
+    pub fn expect_iterations(&mut self, x: &GpuArray, iterations: usize) {
+        self.history.insert(x.buf.clone(), iterations);
+    }
+
     /// Change the fusions of the solvers' programs ([`Fuse`]) in all the workspaces.
     pub fn set_fuse(&mut self, fuse: Fuse) {
         self.fuse = fuse;

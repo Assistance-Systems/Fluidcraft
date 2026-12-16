@@ -206,6 +206,7 @@ impl FvKernels {
         let mut src = format!("{}{}{}{}{}", head(prec), super::turb::prelude(prec), include_str!("fv.wgsl"), include_str!("simple.wgsl"), include_str!("turb.wgsl"));
         src.push_str(include_str!("levelgrav.wgsl"));
         src.push_str(include_str!("alpha.wgsl"));
+        src.push_str(include_str!("twophase.wgsl"));
         let module = ctx.guarded(|| {
             let m = ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("fv-operators"), source: wgpu::ShaderSource::Wgsl(src.into()) });
             Ok(m)

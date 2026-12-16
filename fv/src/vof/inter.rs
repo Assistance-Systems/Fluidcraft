@@ -186,6 +186,14 @@ pub struct Settings {
     /// practice is 1e-3–1e-4 per solve, with an absolute tolerance near 1e-7 (OpenFOAM user
     /// guide, fvSolution: tolerance 1e-7, pFinal relTol 0; Fluent AMG termination criterion 0.1).
     pub pressure_final_rel_tol: f64,
+    /// Drop of the residual that ends the p_rgh solves of the PISO correctors before the last
+    /// (default 0.01: the later correctors only need a pressure that is good enough to start
+    /// from). Set it to 0 to take them to `pressure_tolerance` too, as a comparison of two
+    /// implementations at a tolerance tighter than the production one needs.
+    pub corrector_rel_tol: f64,
+    /// Drop of the residual that ends the linear solves of the momentum predictor (default 0.01;
+    /// see [`Settings::momentum_predictor`]). Their absolute tolerance is 1e-10.
+    pub predictor_rel_tol: f64,
 }
 
 /// Which cells' convection gradients are limited (Barth–Jespersen: the face values a cell
@@ -220,6 +228,8 @@ impl Default for Settings {
             alpha_substeps: 1,
             pressure_tolerance: 1e-12,
             pressure_final_rel_tol: 0.0,
+            corrector_rel_tol: 0.01,
+            predictor_rel_tol: 0.01,
         }
     }
 }
@@ -1688,6 +1698,42 @@ impl TwoPhase {
         self.settings.level_gravity && norm(self.settings.gravity) > 0.0
     }
 
+    /// What of this case the GPU step ([`crate::gpu::GpuTwoPhase`], cargo feature `gpu`) does not
+    /// have; empty when it runs on the device. On the device: the two-phase mixture on a fixed mesh
+    /// with walls, slip planes, velocity inlets (also with a still water level), pressure
+    /// boundaries to the atmosphere or to calm water, 2D (empty patches) or 3D, Euler or BDF2, the
+    /// momentum predictor, outer iterations, the non-orthogonal correctors, the plain or the level
+    /// gravity flux, and laminar flow or k-ω SST. Not on the device: a moving mesh, overset
+    /// constraints, cavitation, heat (evaporation and condensation), more than two fluids, physics
+    /// zones, surface tension, rotating zones, forcing zones, damping zones, a frame acceleration,
+    /// wave inlets, a liquid outside a pressure boundary, and the turbulence models and options
+    /// [`Turbulence::gpu_blockers`] names. The caller runs such a case on the CPU.
+    pub fn gpu_blockers(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        let mut no = |cond: bool, what: &str| {
+            if cond {
+                v.push(what.to_string());
+            }
+        };
+        no(self.mesh_flux.iter().any(|x| *x != 0.0) || self.volume_before_move.is_some(), "a moving mesh (mesh_flux)");
+        no(self.constraint.is_some() || !self.overset_patches.is_empty(), "an overset constraint");
+        no(self.cavitation.is_some(), "cavitation");
+        no(self.heat.is_some(), "heat (the energy equation, evaporation and condensation)");
+        no(self.multiphase.is_some(), "more than two fluids (multiphase)");
+        no(self.zones.is_some(), "physics zones (porous media, nets, propeller disks, fans)");
+        no(self.surface_tension.is_some(), "surface tension");
+        no(self.rotation.is_some(), "rotating zones");
+        no(!self.forcing_zones.is_empty(), "forcing zones (wave making and absorbing)");
+        no(!self.damping_zones.is_empty() || self.damping.iter().any(|x| *x != 0.0), "damping zones");
+        no(self.frame_acceleration != [0.0; 3], "a frame acceleration");
+        no(!self.wave_inlets.is_empty(), "wave inlets (FreeSurfaceBc::Wave)");
+        no(self.liquid_outside, "liquid outside a pressure boundary (liquid_outside)");
+        if let Some(t) = &self.turbulence {
+            v.extend(t.gpu_blockers());
+        }
+        v
+    }
+
     /// The level of the plane that holds the water of an overset stencil, `cells` its donors
     /// with the receptor last, if one of them is clearly cut or they hold both phases (a surface
     /// on a face); `None` when they are all (nearly) one phase, where plain interpolation is
@@ -2538,7 +2584,7 @@ impl TwoPhase {
             });
             let fc = self.reconstruct(&force);
             let lambda = if last_outer { 1.0 } else { st.relax_u.clamp(1e-3, 1.0) };
-            let ctl_u = Controls { tolerance: 1e-10, rel_tol: 0.01, max_iter: 200 };
+            let ctl_u = Controls { tolerance: 1e-10, rel_tol: st.predictor_rel_tol, max_iter: 200 };
             for i in 0..self.dims {
                 let mut a = mats[i].clone();
                 let u0 = self.u[i].cells.clone();
@@ -2611,7 +2657,7 @@ impl TwoPhase {
             let last = corr + 1 == st.correctors;
             let ctl = Controls {
                 tolerance: st.pressure_tolerance,
-                rel_tol: if last { st.pressure_final_rel_tol } else { 0.01 },
+                rel_tol: if last { st.pressure_final_rel_tol } else { st.corrector_rel_tol },
                 max_iter: 2000,
             };
             // Pin the level in the first solved cell (overset: cell 0 may be interpolated).

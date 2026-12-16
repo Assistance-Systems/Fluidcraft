@@ -397,6 +397,12 @@ impl GpuAlpha {
         self.last_n_sub[divergent as usize]
     }
 
+    /// Tell the transport how many sub-steps a step that a caller ran itself (the plans of [`GpuAlpha::plan_advance`]) needed:
+    /// [`GpuAlpha::last_substeps`] is what the next one expects.
+    pub fn note_substeps(&mut self, divergent: bool, n: usize) {
+        self.last_n_sub[divergent as usize] = n.max(1);
+    }
+
     /// Run `plan`, copy the control block, wait, and read it: one submission, one read-back.
     fn run_read(&self, dev: &FvDevice, plan: &Plan) -> Result<Vec<f64>, String> {
         let ctx = &dev.ctx;
@@ -412,6 +418,29 @@ impl GpuAlpha {
 
     fn stats_of(c: &[f64]) -> AlphaStats {
         AlphaStats { sub_cycles: c[2].round().max(0.0) as usize, courant: c[1], min: c[4], max: c[5], volume: c[6], boundary_outflow: c[7] }
+    }
+
+    /// The control block (sixteen numbers, see the head of `alpha.wgsl`): a caller that runs the plans of
+    /// [`GpuAlpha::plan_advance`] itself copies it to a staging buffer ([`GpuArray::staging`]) in its own
+    /// submission and reads the numbers with [`GpuAlpha::decode_control`].
+    pub fn control(&self) -> &GpuArray {
+        &self.ctl
+    }
+
+    /// The steps that make the largest Courant number of the cells and the one at the free surface (with the flux
+    /// and α as they are) in the control block: the numbers [`GpuAlpha::decode_control`] returns. The time step is the
+    /// control block's ([`GpuAlpha::write_control`]).
+    pub fn plan_courants(&self) -> Plan {
+        let mut p = self.q_courant.clone();
+        p.extend(&self.q_interface);
+        p
+    }
+
+    /// The statistics of a step, the largest Courant number of the cells and the one at the free surface from a
+    /// copy of the control block: `(statistics, cell Courant number, free-surface Courant number, sub-steps)`. The
+    /// two Courant numbers are those of [`GpuAlpha::plan_courants`] when it was part of the plan.
+    pub fn decode_control(c: &[f64]) -> (AlphaStats, f64, f64, usize) {
+        (Self::stats_of(c), c[SLOT_CO], c[SLOT_ICO], c[2].round().max(1.0) as usize)
     }
 
     /// The statistics of the last step (reads the control block: one submission, one wait).
@@ -568,6 +597,22 @@ impl GpuMixture {
         GpuAlpha::push(&mut self.mass, dev.op("k_a_rho_flux", &[], &[(Ia, &flux.buf), (Ib, &alpha_flux.buf), (Oa, &out.buf)], &sc, &[], dev.n_faces()))?;
         self.rho_flux = Some(out);
         Ok(self)
+    }
+
+    /// Only the cells' steps (ρ and μ of every cell from α), for a caller that has to update the boundary values of α
+    /// before the faces' arrays are made.
+    pub fn plan_cells(&self) -> Plan {
+        self.cells.clone()
+    }
+
+    /// Only the faces' steps (ρ and μ of every face from the cells' values and the boundary values of α).
+    pub fn plan_faces(&self) -> Plan {
+        self.faces.clone()
+    }
+
+    /// Only the mass flux step (empty without [`GpuMixture::with_mass_flux`]).
+    pub fn plan_mass(&self) -> Plan {
+        self.mass.clone()
     }
 
     /// The steps that update the cells' and the faces' arrays (and the mass flux) from the current α, to append to a

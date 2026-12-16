@@ -349,8 +349,10 @@ fn every_scheme_and_limiter_matches_cpu() {
             let tag = format!("{scheme:?} limiter {limiter}");
             let o = compare(&tag, &ctx, p, &m, &a0, settings(scheme, limiter), 0.05, 20, &|_| f.clone(), &pattern, false);
             if limiter {
-                // the limiter keeps alpha in [0, 1] (to round-off) and the unlimited schemes do not have to
-                assert!(o.lo > -1e-9 && o.hi < 1.0 + 1e-9, "{tag}: alpha in [{}, {}]", o.lo, o.hi);
+                // the limiter keeps alpha in [0, 1] (to round-off of the precision: -8.8e-9 was measured in 32-bit
+                // numbers on a 4070 Ti) and the unlimited schemes do not have to
+                let eps = if matches!(p, Precision::F32) { 1e-6 } else { 1e-9 };
+                assert!(o.lo > -eps && o.hi < 1.0 + eps, "{tag}: alpha in [{}, {}]", o.lo, o.hi);
             }
         }
     }

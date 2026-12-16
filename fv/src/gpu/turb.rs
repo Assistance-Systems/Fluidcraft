@@ -185,13 +185,19 @@ impl GpuTurbulence {
     /// ([`Turbulence::gpu_blockers`]).
     pub fn new(dev: &FvDevice, s: &Simple, u: &[GpuField; 3], flux: &GpuArray) -> Result<GpuTurbulence, String> {
         let t = s.turbulence.as_ref().ok_or("the case has no turbulence model")?;
+        Self::from_turbulence(dev, t, s.settings.nu, s.transient.as_ref().map(|tr| (tr.dt, tr.scheme)), u, flux)
+    }
+
+    /// The model `t` on the device for a flow solver that is not a [`Simple`] ([`GpuTwoPhase`](super::GpuTwoPhase)
+    /// runs it in the kinematic form with the water's viscosity `nu`): as [`GpuTurbulence::new`], with the time
+    /// step and scheme of the time terms (`None`: steady) given directly.
+    pub fn from_turbulence(dev: &FvDevice, t: &Turbulence, nu: f64, time: Option<(f64, TimeScheme)>, u: &[GpuField; 3], flux: &GpuArray) -> Result<GpuTurbulence, String> {
         let blockers = t.gpu_blockers();
         if !blockers.is_empty() {
             return Err(format!("the GPU solver does not have: {}", blockers.join("; ")));
         }
         let sst = t.sst().ok_or("the turbulence model is not k-ω SST")?;
         let (n, nb) = (dev.n_cells(), dev.n_boundary());
-        let nu = s.settings.nu;
         let ctx = dev.ctx.clone();
         let prec = dev.prec;
         let ni = dev.n_internal();
@@ -263,7 +269,7 @@ impl GpuTurbulence {
         tb.y.upload(&t.y)?;
 
         let ekb = (-KAPPA * B).exp();
-        let transient = s.transient.is_some();
+        let transient = time.is_some();
         let mut ddts: Vec<Ddt> = Vec::new();
         let code = treatment_code(t.wall.treatment);
         let scheme: Convection = t.convection;
@@ -433,8 +439,8 @@ impl GpuTurbulence {
         tb.ddts = ddts;
         tb.plan_a = a;
         tb.plan_b = b;
-        if let Some(tr) = &s.transient {
-            tb.set_time(tr.dt, tr.scheme);
+        if let Some((dt, scheme)) = time {
+            tb.set_time(dt, scheme);
         }
         Ok(tb)
     }
@@ -530,13 +536,19 @@ impl GpuTurbulence {
     /// Write the turbulence of the host's case to the device: k, ω, ν_t and the wall state.
     pub fn load(&mut self, dev: &FvDevice, s: &Simple) -> Result<(), String> {
         let t = s.turbulence.as_ref().ok_or("the case has no turbulence model")?;
+        self.load_turbulence(dev, t)?;
+        if let Some(tr) = &s.transient {
+            self.set_time(tr.dt, tr.scheme);
+        }
+        Ok(())
+    }
+
+    /// [`GpuTurbulence::load`] from the model itself (not the time step: the caller sets it).
+    pub fn load_turbulence(&mut self, dev: &FvDevice, t: &Turbulence) -> Result<(), String> {
         let sst = t.sst().ok_or("the turbulence model is not k-ω SST")?;
         self.k.load(&sst.k)?;
         self.omega.load(&sst.omega)?;
         self.alpha = sst.alpha;
-        if let Some(tr) = &s.transient {
-            self.set_time(tr.dt, tr.scheme);
-        }
         self.upload_host_state(t, &sst.nut, dev.n_internal())
     }
 
@@ -566,8 +578,13 @@ impl GpuTurbulence {
     /// Copy k, ω, ν_t and the wall state of the device into the host's case (not F1: see
     /// [`GpuTurbulence::f1`]).
     pub fn to_host(&self, s: &mut Simple) -> Result<(), String> {
-        let t = s.turbulence.as_mut().ok_or("the case has no turbulence model")?;
         let ni = s.m.n_internal();
+        let t = s.turbulence.as_mut().ok_or("the case has no turbulence model")?;
+        self.to_host_turbulence(t, ni)
+    }
+
+    /// [`GpuTurbulence::to_host`] into the model itself; `ni` is the number of inner faces of the mesh.
+    pub fn to_host_turbulence(&self, t: &mut Turbulence, ni: usize) -> Result<(), String> {
         {
             let mut fields = t.model.fields_mut();
             self.k.to_host(fields[0])?;
