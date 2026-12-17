@@ -2,7 +2,7 @@
 
 Status: **not validated; does not run yet.** The case needs the backstep mesh of
 `fv-backstep` extruded over a periodic span (periodic boundaries are not on this branch).
-The quick tier runs a DES smoke test instead.
+The quick tier runs a DES smoke test instead. Re-run 2026-12-17 (release build): the quick run passes in 0.8 s (once built). reference.csv holds the published reattachment length (6.26 +- 0.10 H, Driver and Seegmiller 1985, NASA TMR); the full run is not built, so nothing is compared with it.
 
 ## Purpose
 

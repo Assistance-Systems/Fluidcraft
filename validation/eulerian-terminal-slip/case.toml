@@ -4,7 +4,7 @@ title = "Uniform swarm at its terminal slip (two-fluid model, exact)"
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "VAL-EULERIAN-01"
 tests = "Eulerian two-fluid model: a uniform swarm of bubbles in a closed column rises at the slip where interphase drag balances buoyancy (exact for the model), with no net volume flux and the mixture's hydrostatic pressure"
 doc = ""

@@ -1,7 +1,7 @@
 # DES of a hydraulic jump: Froude number, mean and fluctuating velocity (Murzyn and Chanson) (`vof-des-hydraulic-jump`)
 
 Status: **not-validated skeleton.** The set-up below is not built yet; the quick run only
-exercises the solver's turbulence with a free surface on a closed box.
+exercises the solver's turbulence with a free surface on a closed box. Re-run 2026-12-17 (release build): the quick run passes in 1.0 s (once built). reference.csv holds no published numbers yet and the jump's set-up is not built, so nothing is compared with Murzyn and Chanson's measurements.
 
 ## Purpose
 Checks the scale-resolving (or damped RANS) turbulence of the free-surface solver against a

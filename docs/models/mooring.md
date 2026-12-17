@@ -408,10 +408,10 @@ dynamic line* as its fix.
 
 | Case | Reference | Compare |
 | --- | --- | --- |
-| `mooring-dynamic-static-catenary` | Irvine (1981), elastic catenary; exact | fairlead H and V, shape of a settled dynamic line |
-| `mooring-dynamic-string-frequency` | taut string, f = (1/2L)√(T/μ); exact | lowest transverse frequency of a free vibration |
-| `mooring-dynamic-oscillated-cable` | Lindahl & Sjöberg (1983), Chalmers | tension of a hanging cable whose top is oscillated (to digitise) |
-| `mooring-dynamic-deepcwind-decay` | Robertson et al. (2014), OC4 phase II; Hall & Goupee (2015) | surge decay of the moored semi-submersible (to digitise) |
+| `mooring-dynamic-static-catenary` | Irvine (1981), elastic catenary; exact | fairlead H and V, shape of a settled dynamic line (verified: slack line H −0.11 %, V −0.04 %; taut and suspended lines within 0.04 %) |
+| `mooring-dynamic-string-frequency` | taut string, f = (1/2L)√(T/μ); exact | lowest transverse frequency of a free vibration (verified: 0.7919 against 0.7906 Hz, +0.17 %, of which 0.16 % is the 20-segment model's own dispersion; energy drift 3e-10) |
+| `mooring-dynamic-oscillated-cable` | Bergdahl, Palm, Eskilsson & Lindahl (2016), J. Mar. Sci. Eng. 4(1), 5, open access, table 7 (data of Lindahl 1985) | maximum upper-end tension of a 33 m model chain whose upper end circles (validated: mean error 2.6 %, largest 6.8 %, R² 0.987 over 30 measured maxima; the data carry about 5 % reading error) |
+| `mooring-dynamic-deepcwind-decay` | Robertson et al. (2014), OC4 phase II; Hall & Goupee (2015) | surge decay of the moored semi-submersible (not validated: no open table of the reference periods was found; the dynamic line's surge period is 0.4 % from the quasi-static one, 87.43 against 87.07 s) |
 
 The unit tests (`cargo test -p fluidcraft-motion --profile fast --test mooring_dynamic`) check
 the equilibrium against the elastic catenary for a slack line (fairlead H and V within 0.2 %, shape
@@ -444,9 +444,11 @@ dynamics are explicit, so the cost grows with the number of segments and the sti
 * `api/tests/mooring_run.rs`: lines added by command hold a floating body in a VOF run; every
   tension in `mooring.csv` is the line's at the position `body.csv` records; the run notes and
   the advisor read the run; a case without lines writes no record and its motion is unchanged.
-* Validation cases (`validation/`, status *not-validated*, each with a quick run on the tests
-  above): `mooring-static-catenary` (exact solution) and `mooring-oc4-deepcwind-free-decay`
-  (Robertson et al. 2014; reference periods still to be digitised).
+* Validation cases (`validation/`, each with a quick run on the tests above):
+  `mooring-static-catenary` (exact solution; verified) and `mooring-oc4-deepcwind-free-decay`
+  (Robertson et al. 2014; not validated: the reference periods are not in an open table that was
+  found, so the lines' surge period, 87.04 against 87.09 s from 2π √(m/K), is checked against its
+  own formula only).
 
 ## Limitations
 
@@ -490,9 +492,10 @@ dynamics are explicit, so the cost grows with the number of segments and the sti
 * Wendt, F. F., Andersen, M. T., Robertson, A. N. & Jonkman, J. M. (2016). Verification and
   Validation of the New Dynamic Mooring Modules Available in FAST v8. ISOPE 2016, Rhodes,
   Greece, NREL/CP-5000-65822.
-* Lindahl, J. & Sjöberg, A. (1983). Dynamic analysis of mooring cables. Chalmers University of
-  Technology, Gothenburg (the hanging-cable experiment of the validation case; details to be
-  confirmed when its data are digitised).
+* Bergdahl, L., Palm, J., Eskilsson, C. & Lindahl, J. (2016). Dynamically scaled model experiment
+  of a mooring cable. *J. Mar. Sci. Eng.* 4(1), 5, doi:10.3390/jmse4010005 (open access; the
+  measured maximum tensions of Lindahl's 1985 Chalmers experiment, table 7, are the data of the
+  `mooring-dynamic-oscillated-cable` case).
 * Cundall, P. A. (1976). Explicit finite-difference methods in geomechanics, and Barnes, M. R.
   (1977). Dynamic relaxation analysis of tension networks (dynamic relaxation with kinetic damping).
 * DNV-OS-E301 Position Mooring: drag coefficients of studless chain on the nominal diameter, 2.4 across and

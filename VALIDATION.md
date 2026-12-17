@@ -2086,6 +2086,150 @@ should be a little lower. Wall functions put the first cell centre across most o
 accelerating layer on the front half. Open: a transition model for the drag crisis, the automated
 mesh's y⁺ 30 fallback at higher speeds, and a finer wake.
 
+## Wave 10 physics models: the three-case rule
+
+A model counts as validated here only with one exact or analytic case, one published benchmark with
+numbers and one regression or coupling case, each of them run, with its measured error recorded. The
+reference data are open published numbers only. State on 2026-12-17 (release builds, 4 cores; every
+quick-tier case below was run, and so were the longer runs named in the sections):
+
+| Model | Exact or analytic case | Published benchmark with numbers | Regression or coupling case | Rule |
+|---|---|---|---|---|
+| Finite-element solid for FSI | `solid-cantilever-elastica`: 0.3 % | `fsi-turek-hron-csm1`, `-csm2`, `-csm3`: static tip within 0.45 % (ux) and 0.25 % (uy) on the finest mesh, the benchmark between the two straight roots; CSM3 frequency −0.4 to +0.1 % | `fsi-solid-panel-vs-beam`: +0.51 % in a coupled flow | **met** |
+| Dynamic lumped-mass mooring | `mooring-dynamic-static-catenary`, `-string-frequency`, `mooring-static-catenary` | `mooring-dynamic-oscillated-cable`: 30 measured tensions, mean error 2.6 %, largest 6.8 % | `mooring-dynamic-deepcwind-decay`: dynamic lines within 0.4 % of the quasi-static period | **met** |
+| Eulerian population balance, interphase heat, gas expansion | `eulerian-terminal-slip`, `eulerian-heated-particles-relaxation`, Boyle's law in `eulerian-subsea-plume-expansion` | none: the measurements (Milgram 1983, Lucas et al. 2005, Deen et al. 2001, Wang et al. 1987) are in figures, no open table was found | conservation of the gas volume by coalescence and break-up; drift-flux hold-up of a column | not met |
+| Per-cell viscosity in the turbulence models and the property laws | `fv-power-law-channel`, `fv-bingham-channel` | `props-water-viscosity` (IAPWS R12-08, Table 4) tests the property law only; the turbulence models' use of it has no published number yet | `turbulent-pipe-heated-viscosity-correction`: heated channel (ratio 0.751 against 0.794 without the local viscosity) | not met |
+| Free-surface DES, DDES, IDDES, LES, SAS and interface damping | none | none | closed-box smoke tests of the switches and the damping | not met |
+
+### Finite-element solid for FSI: Turek & Hron CSM and the coupled panel
+
+The solid of the FSI solver: quadratic hexahedra, St. Venant–Kirchhoff, plane strain, generalized-alpha time
+integration, a direct solver. Reference: the structure-only tests of Turek & Hron (2006), values of the finest
+level of the FeatFlow reference solution (level 5+1 for CSM1 and CSM2, 4+0 with time step 0.005 for CSM3). The
+flag is 0.35101 m long, a straight-rooted block; the benchmark's flag is clamped on the cylinder's arc (0.35 m on
+the centre line, 0.35101 m on the edges), a 0.29 % difference in length (0.00101 m) that the tip displacement is sensitive to.
+
+**CSM1 and CSM2** (static tip displacement of point A under gravity), error against the benchmark:
+
+| Mesh | CSM1 ux | CSM1 uy | CSM2 ux | CSM2 uy |
+|---|---|---|---|---|
+| 16 × 2 | −1.55 % | −0.89 % | −1.59 % | −0.92 % |
+| 32 × 4 | −0.25 % | −0.15 % | −0.26 % | −0.15 % |
+| 64 × 8 | +0.26 % | +0.14 % | +0.27 % | +0.15 % |
+| 128 × 16 (full tier) | +0.43 % | +0.24 % | +0.45 % | +0.25 % |
+| Benchmark | −7.18767e-3 m | −66.1023e-3 m | −0.469000e-3 m | −16.9739e-3 m |
+
+The error does not converge to zero: it falls by a factor of 6 from 16 × 2 to 32 × 4, changes sign at 64 × 8 and grows
+again at 128 × 16 (successive changes of ux fall by a factor of about 3, so the mesh-independent solution of the 0.35101 m
+block is about +0.5 % in ux and +0.3 % in uy from the benchmark: an extrapolation, not a measurement). The agreement of
+the 32 × 4 and 64 × 8 meshes is partly a cancellation of the too stiff discretisation and the too long root. The benchmark
+lies between the blocks of 0.35 m and 0.35101 m on both fine meshes (CSM1 ux −7.068e-3 and −7.206e-3 m at 64 × 8,
+−7.080e-3 and −7.218e-3 m at 128 × 16; uy −65.468e-3 and −66.195e-3 m, −65.532e-3 and −66.259e-3 m): 87 % of the way
+to the longer one at 64 × 8 and 77.7 to 78.4 % at 128 × 16 in ux and uy of both cases (about 74 % if the 0.35 m block
+converges like the longer one: an estimate), the position of a flag about 0.3507 m long. That is the size of the
+geometry, so no model error is needed to explain the difference; the arc is not meshed, so the bracket does not exclude
+a model error of a few tenths of a per cent. The 128 × 16 runs are `solid_csm_fine.rs` (342 s on two cores, 720 MB).
+
+**CSM3** (the flag released under gravity; mean ± amplitude of the tip and frequency):
+
+| Run | ux(A) [mm] | uy(A) [mm] | Frequency [Hz] |
+|---|---|---|---|
+| Benchmark (dt 0.005; 1.0978 at dt 0.01, 1.0956 at 0.02) | −14.305 ± 14.305 | −63.607 ± 65.160 | 1.0995 |
+| 16 × 2, dt 0.01, block 0.35101 m | −14.430 ± 14.434 | −63.385 ± 65.267 | 1.0979 (−0.15 %) |
+| 32 × 4, dt 0.005, block 0.35101 m | −14.615 ± 14.616 | −64.377 ± 65.182 | 1.0949 (−0.42 %) |
+| 32 × 4, dt 0.005, block 0.35 m | −14.344 ± 14.344 | −63.728 ± 64.471 | 1.1008 (+0.12 %) |
+
+The benchmark's frequency lies between those of the two blocks. The bracketed number of the CSM3 rows of the
+FeatFlow page is that frequency in Hz (the page defines mean, amplitude and frequency; confirmed 2026-12-17).
+
+**Coupled panel** (`fsi-solid-panel-vs-beam`): the same laminar channel flow over a clamped plane-strain slab of the
+solid and over the Euler–Bernoulli beam of the same section with E/(1 − ν²): mid-span deflection −1.17293e-3 m and
+−1.16697e-3 m, +0.51 % (limit 2 %; Timoshenko's shear term alone is 2.6 %), coupling residuals 2.6e-4 and 2.5e-4.
+
+Status: `fsi-turek-hron-csm1`, `-csm2`, `-csm3` validated; `solid-cantilever-elastica` and `fsi-solid-panel-vs-beam`
+verified. Not run: FSI1, FSI2, FSI3 and Wall & Ramm, which need a cylinder-and-flag mesh that is not in the
+repository (their smoke tests pass); they stay not validated.
+
+### Mooring lines: dynamic (lumped mass)
+
+The dynamic line: lumped masses on stretching segments, fourth-order Runge–Kutta, Morison drag and added mass,
+a seabed with stiffness, damping and Coulomb friction; its statics are the elastic catenary's.
+
+**Exact cases** (code verification, 40 or 20 segments): the settled dynamic line against the elastic catenary, H and
+V of the slack line −0.11 % and −0.04 %, of the taut line −0.005 % and −0.004 %, of the fully suspended line
+−0.031 % and −0.018 %, shape within 0.14 % of the depth; the taut string's lowest frequency 0.7919 Hz against 0.7906 Hz
+(+0.17 %, as the lumped model's dispersion predicts at 20 segments) with an energy drift of 2.6e-10 over 15 periods; the
+quasi-static catenary solver within 6.3e-12 of the exact tensions and lengths.
+
+**Benchmark** (`mooring-dynamic-oscillated-cable`): the model chain of the Chalmers experiment of Lindahl (1985), 33 m
+long, 0.699 N/m in water, whose upper end moves on a circle of radius 0.075 to 0.2 m with a period of 1.25 to 3.5 s; the
+mean of the maximum tension at the upper end, 30 measured values and the static tension, as published open access by
+Bergdahl, Palm, Eskilsson & Lindahl, *J. Mar. Sci. Eng.* 4(1), 5 (2016), doi:10.3390/jmse4010005 (tables 3, 7 and 8; the
+data are digitised from the 1985 report and carry about 5 % of reading error). Measured / FluidCraft tension in N
+(error):
+
+| T (s) \ r (m) | 0.075 | 0.100 | 0.125 | 0.150 | 0.200 |
+|---|---|---|---|---|---|
+| 1.25 | 42.5 / 41.4 (−2.7 %) | 46.8 / 47.3 (+1.1 %) | 54.1 / 54.0 (−0.2 %) | 60.4 / 59.7 (−1.1 %) | 70.3 / 71.5 (+1.7 %) |
+| 1.50 | 41.0 / 39.5 (−3.7 %) | 45.3 / 46.0 (+1.5 %) | 51.5 / 51.5 (0.0 %) | 59.0 / 56.6 (−4.1 %) | 68.0 / 67.4 (−0.9 %) |
+| 2.00 | 36.0 / 35.7 (−1.0 %) | 39.5 / 41.5 (+5.1 %) | 47.5 / 47.2 (−0.6 %) | 54.1 / 52.8 (−2.5 %) | 62.3 / 63.1 (+1.3 %) |
+| 2.50 | 31.1 / 32.7 (+5.1 %) | 35.4 / 37.8 (+6.8 %) | 42.5 / 43.2 (+1.6 %) | 49.0 / 48.5 (−1.1 %) | 57.3 / 59.1 (+3.1 %) |
+| 3.00 | 29.5 / 30.7 (+4.0 %) | 33.1 / 35.1 (+6.1 %) | 39.3 / 40.1 (+1.9 %) | 45.8 / 45.0 (−1.8 %) | 54.0 / 55.2 (+2.2 %) |
+| 3.50 | 27.8 / 29.4 (+5.7 %) | 31.5 / 33.3 (+5.6 %) | 37.5 / 37.6 (+0.3 %) | 42.5 / 42.2 (−0.7 %) | 50.1 / 51.9 (+3.6 %) |
+
+Mean |error| 2.6 %, largest 6.8 %, R² 0.987; static tension 22.53 N against 22.68 N (−0.7 %). The answer does not
+depend on the plane of the orbit, the internal damping or the segment count (mean errors 2.5 to 3.0 %).
+
+**Regression and coupling**: the platform's mass on three dynamic OC4-DeepCwind lines has a surge period of 87.43 s
+against 87.07 s on the quasi-static lines (0.4 %), largest tensions 1192 and 1196 kN.
+
+Status: `mooring-dynamic-oscillated-cable` validated; `mooring-dynamic-static-catenary`, `-string-frequency` and
+`mooring-static-catenary` verified. `mooring-dynamic-deepcwind-decay` and `mooring-oc4-deepcwind-free-decay` stay
+not validated: no open source with the free-decay periods of the chain-moored platform could be read (the OC6 Phase Ia
+document and the CFD comparison of Chandramouli et al. are on springs; the NREL document server refused automated access).
+
+### Eulerian multiphase: population balance, interphase heat, gas expansion
+
+Exact cases: a uniform swarm in a closed column rises at the slip of its drag law, 0.2489599710104 m/s (relative
+difference 1.8e-13), with no net volume flux and the mixture's hydrostatic gradient to 1e-6 (`eulerian-terminal-slip`);
+heated particles in a liquid relax as the exact exponential of the Ranz–Marshall time constant (0.2796 s), −11.156508007422 K
+against −11.156508007421 K after 1.5 time constants (5e-14, `eulerian-heated-particles-relaxation`); the gas volume flux of
+a deep column follows Boyle's law to −0.7 % at 10 m and −3.1 % at 18 m, first-order upwind, and the gas mass closes to
+1e-17 kg (`eulerian-subsea-plume-expansion`). Regression: coalescence alone keeps the gas volume to round-off while the
+Sauter mean diameter grows from 3.07 mm to 5.43 mm in a closed box; a small bubble column holds up 0.0196 of gas against
+0.0201 from the drift-flux balance. **No published benchmark with numbers**: Milgram (1983), Lucas et al. (2005), Prasser
+et al. (2007), Deen et al. (2001) and Wang et al. (1987) give their profiles in figures, and no open table of them was
+found; the cases `eulerian-pipe-bubble-size-evolution`, `-bubble-column-deen`, `-bubbly-pipe-flow`, `-subsea-bubble-plume`
+and the comparison of `-subsea-plume-expansion` with the measurements stay not validated, with their data sources named.
+Status: `eulerian-terminal-slip` and `eulerian-heated-particles-relaxation` verified.
+
+### Local viscosity in the turbulence models and the property laws
+
+Exact cases: plane channel of a power-law fluid, velocity within 0.92 % (n = 0.5) and 0.47 % (n = 1.5) of the mean speed and
+the pressure gradient +0.33 % and +0.24 %; Bingham plastic, velocity within 0.31 % of the plug speed, pressure gradient
+−0.68 % (3.973 against 4 Pa/m), plug width exact (`fv-power-law-channel`, `fv-bingham-channel`, verified). Published
+numbers: the eleven check values of Table 4 of IAPWS R12-08 for the viscosity of water are reproduced to 1e-6 µPa s
+(`props-water-viscosity`, verified: the table verifies an implementation, not the physics). Coupling: in a turbulent channel of
+water heated at the walls the wall shear stress over density is 2.236e-3 m²/s² against 2.979e-3 isothermal (0.751) with the
+per-cell viscosity in the turbulence model, 2.367e-3 (0.794) when the turbulence model is given the reference viscosity; the
+cell viscosity runs from 7.9e-7 to 1.0e-6 m²/s and the wall faces reach 3.5e-7 m²/s. **Not met**: no published number tests the
+turbulence models' use of the local viscosity (Petukhov's friction correction for variable viscosity could not be confirmed from
+an open source; the open collection read gives Sieder and Tate's turbulent Nusselt correlation only), so
+`turbulent-pipe-heated-viscosity-correction` and `fv-heated-pipe-variable-properties` stay not validated. An open numeric
+candidate for a laminar power-law benchmark, not built (it would be a 3-D cavity of about 81³ cells): the primary vortex centre of
+the lid-driven cavity at Re = 100 and n = 0.5, 1 and 1.5, table 3 of arXiv:2407.19100, which lists it against Jin et al. (2017)
+(seen in a summary of the paper on 2026-12-17, the table itself not read).
+
+### Free-surface DES, DDES, IDDES, LES, SAS and interface damping
+
+The quick runs of the nine cases (`vof-interface-damping-stratified`, `vof-des-hydraulic-jump`,
+`vof-des-surface-piercing-cylinder`, `vof-les-plunging-breaker`, `fv-ddes-backstep`, `fv-sas-square-cylinder`,
+`fv-les-channel-retau395`, `fv-les-decaying-isotropic`, `fv-les-cylinder-re3900`) pass (0.3 to 1.0 s once built) and check the
+switches, the damping and the restart on small closed boxes. None of the benchmarks is built (they need periodic
+spans or the full geometries and hours of a workstation), so nothing is compared with a measurement; all nine stay
+not validated. The published reattachment length of the Driver & Seegmiller step (6.26 ± 0.10 H) and the Strouhal
+number of the Lyn et al. square cylinder are in the cases' `reference.csv`.
+
 ## New physics models: cases set up, not run yet
 
 The physics models added in December 2026 (scale-resolving turbulence, non-Newtonian fluids,
@@ -2102,8 +2246,8 @@ since.
 | LES | `fv-les-channel-retau395` | Moser, Kim & Mansour (1999), Phys. Fluids 11 | Mean velocity and Reynolds stresses at Re_τ 395 | Not validated yet: to set up with periodic pairs and the flow drive |
 | LES | `fv-les-cylinder-re3900` | Parnaudeau et al. (2008), Phys. Fluids 20 | Recirculation length, wake profiles | Not validated yet |
 | DES (DDES) | `fv-ddes-backstep` | Driver & Seegmiller (1985), AIAA J. 23; NASA TMR | Reattachment length x_r/H 6.26 ± 0.10 | Not validated yet |
-| Non-Newtonian: power law | `fv-power-law-channel` | Exact plane Poiseuille profile of a power-law fluid | Velocity profile and pressure gradient, n = 0.5 and 1.5 | Not validated yet (smoke test within 1 % of exact) |
-| Non-Newtonian: Bingham | `fv-bingham-channel` | Exact Bingham plane Poiseuille flow with a plug | Plug width, velocity, pressure gradient | Not validated yet (smoke test within 1 % of exact) |
+| Non-Newtonian: power law | `fv-power-law-channel` | Exact plane Poiseuille profile of a power-law fluid | Velocity profile and pressure gradient, n = 0.5 and 1.5 | **Verified** (velocity within 0.92 % and 0.47 % of the mean speed, pressure gradient +0.33 % and +0.24 %) |
+| Non-Newtonian: Bingham | `fv-bingham-channel` | Exact Bingham plane Poiseuille flow with a plug | Plug width, velocity, pressure gradient | **Verified** (velocity within 0.31 % of the plug speed, pressure gradient −0.68 %, plug width exact) |
 | Non-Newtonian: power law | `fv-power-law-cavity` | Neofytou (2005), Adv. Eng. Softw. 36 | Centreline velocities of the lid-driven cavity | Not validated yet: reference to be digitised |
 | Non-Newtonian: shear thinning | `fv-shear-thinning-expansion` | Neofytou & Drikakis (2003), J. Non-Newtonian Fluid Mech. 111 | Flow through a sudden expansion | Not validated yet: reference to be digitised, geometry to build |
 | Radiation (discrete ordinates, P-1) | `fv-radiation-slab` | Exact grey slab 1 − 2E₃(τ); Heaslet & Warming (1965), Int. J. Heat Mass Transfer 8 | Wall heat flux against optical thickness | Not validated yet (S8 within 2 % of exact on 40 cells; radiative equilibrium to be digitised) |
@@ -2186,8 +2330,8 @@ since.
 | Surface tension | `vof-rising-bubble-hysing` | Hysing et al. (2009), Int. J. Numer. Meth. Fluids 60 (test cases 1 and 2) | Rise velocity, centre of mass and circularity of a rising bubble | Not validated yet: benchmark tables to be transcribed |
 | Surface tension and contact angle | `vof-capillary-rise` | Exact: Jurin's law, h = 2σ cos θ/(ρ g w) between plates | Height of the meniscus between two wetted plates | Not validated yet |
 | Surface tension | `vof-oscillating-droplet` | Exact: Lamb (1932) and Rayleigh (1879) frequencies | Period of a drop's shape oscillation in 2D and 3D | Not validated yet |
-| Mooring lines | `mooring-static-catenary` | Exact: the elastic catenary with seabed contact (Irvine 1981; Faltinsen 1990; Jonkman 2007 for friction) | Horizontal and vertical fairlead force, tension, length on the seabed, anchor tension | Not validated yet (fast test: errors at most 6.3e-12) |
-| Mooring lines | `mooring-oc4-deepcwind-free-decay` | Robertson et al. (2014), NREL/TP-5000-60601; Coulling et al. (2013) | Free-decay periods and damping of the OC4 DeepCwind semi-submersible in surge, heave and pitch | Not validated yet: periods to be digitised (fast test: surge period 87.04 s against 87.09 s on the lines alone) |
+| Mooring lines | `mooring-static-catenary` | Exact: the elastic catenary with seabed contact (Irvine 1981; Faltinsen 1990; Jonkman 2007 for friction) | Horizontal and vertical fairlead force, tension, length on the seabed, anchor tension | **Verified** (errors at most 6.3e-12) |
+| Mooring lines | `mooring-oc4-deepcwind-free-decay` | Robertson et al. (2014), NREL/TP-5000-60601; Coulling et al. (2013) | Free-decay periods and damping of the OC4 DeepCwind semi-submersible in surge, heave and pitch | Not validated yet: no open source for the periods found (fast test: surge period 87.04 s against 87.09 s on the lines alone) |
 | Standard k-ε | `fv-flat-plate-ske` | NASA TMR 2D zero-pressure-gradient flat plate (SST and SA C_f at x = 0.97), White (2006) | Skin friction at x = 0.97 | Not validated yet (fast test: +3.9 % with wall functions, +3.4 % all y+) |
 | RNG k-ε | `fv-flat-plate-rng` | NASA TMR 2D zero-pressure-gradient flat plate, White (2006) | Skin friction at x = 0.97 | Not validated yet (fast test: +0.5 % with wall functions, −0.2 % all y+) |
 | SST-SAS | `fv-sas-square-cylinder` | Lyn et al. (1995), J. Fluid Mech. 304 | Strouhal number and wake profiles behind a square cylinder at Re 22 000 | Not validated yet: profiles to be typed in, the case to be built |
@@ -2229,32 +2373,32 @@ since.
 | γ-Re_θ transition | `fv-nlf0416-gamma-retheta` | Somers (1981), NASA TP-1861; 1st AIAA Transition Modeling and Prediction Workshop, case 2 | Lift, drag and transition places on the NLF(1)-0416 airfoil | Not validated yet: skeleton, no airfoil grid yet, data to be digitised |
 | Elliptic-blending k-ε | `fv-channel-ebke` | Moser, Kim & Mansour (1999), Re_τ 395 and 590; Dean (1978) | Skin friction and the log-law constant; DNS profiles | Not validated yet (fast test: C_f +0.9 % and +2.4 % against Dean); profiles to be digitised |
 | Elliptic-blending k-ε | `fv-flat-plate-ebke` | NASA TMR zero-pressure-gradient plate (Rumsey et al. 2010); White | Skin friction at x = 0.97 against TMR's SST and SA | Not validated yet (fast test: +19.5 % against SST, a known gap) |
-| Eulerian multiphase | `eulerian-terminal-slip` | Exact for the drag law (Tomiyama et al. 1998) | Slip velocity of a uniform bubble swarm, net flux, hydrostatic balance | Not validated yet (fast test: slip 0.24896 m/s to 1e-13) |
-| Eulerian multiphase | `eulerian-bubble-column-deen` | Deen, Solberg & Hjertager (2001), Chem. Eng. Sci. 56 | PIV mean gas and liquid velocities and liquid rms in a square bubble column | Not validated yet: data to be digitised |
-| Eulerian multiphase | `eulerian-subsea-bubble-plume` | Milgram (1983), J. Fluid Mech. 133 | Centreline water velocity and plume width against height above a subsea gas release | Not validated yet: data to be digitised (gas expansion now modelled: `eulerian-subsea-plume-expansion`) |
-| Eulerian multiphase | `eulerian-bubbly-pipe-flow` | Wang, Lee, Jones & Lahey (1987), Int. J. Multiphase Flow 13 | Radial void fraction (wall peak) and liquid velocity in bubbly pipe upflow | Not validated yet: data to be digitised |
+| Eulerian multiphase | `eulerian-terminal-slip` | Exact for the drag law (Tomiyama et al. 1998) | Slip velocity of a uniform bubble swarm, net flux, hydrostatic balance | **Verified** (slip 0.24896 m/s to 1.8e-13) |
+| Eulerian multiphase | `eulerian-bubble-column-deen` | Deen, Solberg & Hjertager (2001), Chem. Eng. Sci. 56 | PIV mean gas and liquid velocities and liquid rms in a square bubble column | Not validated yet: no open table found (smoke test: hold-up 0.0196 against 0.0201 from the drift-flux balance) |
+| Eulerian multiphase | `eulerian-subsea-bubble-plume` | Milgram (1983), J. Fluid Mech. 133 | Centreline water velocity and plume width against height above a subsea gas release | Not validated yet: no open table found (gas expansion is checked in `eulerian-subsea-plume-expansion`) |
+| Eulerian multiphase | `eulerian-bubbly-pipe-flow` | Wang, Lee, Jones & Lahey (1987), Int. J. Multiphase Flow 13 | Radial void fraction (wall peak) and liquid velocity in bubbly pipe upflow | Not validated yet: no open table found |
 | Liquid film heat | `film-heated-wall` | Exact: conduction through the film in series with the gas (Incropera et al. 2007, ch. 3) | Film temperature, surface temperature and heat flux of a still film on a heated wall | Not validated yet (fast test: the exact steady solution) |
 | Liquid film heat | `film-evaporation-plate` | Chilton & Colburn (1934); laminar flat-plate Sherwood number (Incropera et al. 2007, ch. 7) | Evaporation rate of a water film into dry air, mass and heat budgets | Not validated yet (fast test: the Chilton–Colburn rate to 1e-7) |
 | Film icing | `film-icing-messinger` | Messinger (1953) by hand; Myers (2001), AIAA J. 39 | Freezing fraction and surface temperature; the time and ice thickness at which rime turns to glaze | Not validated yet (fast test: n = 0.2753 to 1e-9 and the rime temperature) |
 | Film icing | `film-icing-cylinder` | Makkonen (1984), J. Climate Appl. Meteor. 23; ISO 12494:2017 | Ice mass per length on a cylinder in an icing wind against time | Not validated yet: data to be digitised |
 | Film icing | `film-sea-spray-icing-vessel` | Kulyakhtin & Tsarau (2014), Cold Reg. Sci. Technol. 104–105; Zakrzewski (1987) | Ice thickness and mass on a vessel's deck and superstructure from sea spray | Not validated yet: data to be digitised |
 | Material properties | `props-air-transport` | Lemmon & Jacobsen (2004), Int. J. Thermophys. 25, Table V | Viscosity and thermal conductivity of air against the paper's check values | Not validated yet (fast test: within 2e-5 of Table V) |
-| Material properties | `props-water-viscosity` | IAPWS R12-08 (2008), Table 4 | Viscosity of liquid water and steam at the release's 11 check points | Not validated yet (fast test: within 1e-6 μPa·s) |
+| Material properties | `props-water-viscosity` | IAPWS R12-08 (2008), Table 4 | Viscosity of liquid water and steam at the release's 11 check points | **Verified** (all 11 values within 1e-6 μPa·s; the table checks the implementation, not the physics) |
 | Material properties | `fv-heated-pipe-variable-properties` | Sieder & Tate (1936), Ind. Eng. Chem. 28; Kays, Crawford & Weigand (2005) | Mean Nusselt number and friction factor of heated laminar flow with μ(T) | Not validated yet: the pipe is to be set up (fast test: the friction ratio follows (μ_w/μ_b)^0.58) |
-| FSI: finite-element solid | `solid-cantilever-elastica` | Exact: Bisshopp & Drucker (1945), Q. Appl. Math. 3 | Tip deflection of a cantilever under a large end load | Not validated yet (fast test: within 0.3 % at PL²/EI = 1 and 3) |
-| FSI: finite-element solid | `fsi-turek-hron-csm1` | Turek & Hron (2006), LNCSE 53 (FeatFlow benchmark values) | Static tip displacement of the flag under gravity | Not validated yet (fast test: (−7.08, −65.5) mm on 16 × 2 against (−7.188, −66.10) mm) |
-| FSI: finite-element solid | `fsi-turek-hron-csm2` | Turek & Hron (2006), LNCSE 53 | Static tip displacement of a stiffer flag | Not validated yet (fast test: (−0.462, −16.82) mm against (−0.469, −16.974) mm) |
-| FSI: finite-element solid | `fsi-turek-hron-csm3` | Turek & Hron (2006), LNCSE 53 | Tip displacement amplitude and frequency of the flag swinging under gravity | Not validated yet (fast test: tip minimum −128.65 mm against −128.77 mm; frequency 1.0995 Hz to be confirmed) |
-| Mooring lines: dynamic | `mooring-dynamic-static-catenary` | Exact: Irvine (1981), elastic catenary | Static fairlead tensions and shape of a dynamic line against the catenary | Not validated yet (fast test: H +0.11 %, V +0.04 %, slack line) |
-| Mooring lines: dynamic | `mooring-dynamic-string-frequency` | Exact: f = (1/2L)√(T/m) | Lowest transverse frequency of a taut string | Not validated yet (fast test: 0.7919 Hz against 0.7906 Hz) |
-| Mooring lines: dynamic | `mooring-dynamic-oscillated-cable` | Lindahl & Sjöberg (1983), Chalmers (details to confirm) | Top tension of a hanging cable whose top is oscillated | Not validated yet: data to be digitised |
-| Mooring lines: dynamic | `mooring-dynamic-deepcwind-decay` | Robertson et al. (2014), NREL/TP-5000-60601 | Surge decay period and damping of the moored OC4 DeepCwind semi-submersible | Not validated yet: data to be digitised |
-| Eulerian multiphase: size classes | `eulerian-pipe-bubble-size-evolution` | Lucas, Krepper & Prasser (2005), Int. J. Multiphase Flow 31; Prasser et al. (2007), Nucl. Eng. Des. 237 | Bubble size distributions and radial gas fraction along a vertical air–water pipe | Not validated yet: data to be digitised |
-| Eulerian multiphase: heat | `eulerian-heated-particles-relaxation` | Exact: Ranz & Marshall (1952) time constant for uniform fields | Temperature difference between particles and liquid against exp(−t/τ) | Not validated yet (fast test: matches to 5e-14) |
-| Eulerian multiphase: gas expansion | `eulerian-subsea-plume-expansion` | Milgram (1983), J. Fluid Mech. 133 | Plume velocity and width against height above a deep gas release, with the gas expanding | Not validated yet: data to be digitised (fast test: gas flux ratio within 3 % of Boyle's law over 18 m) |
+| FSI: finite-element solid | `solid-cantilever-elastica` | Exact: Bisshopp & Drucker (1945), Q. Appl. Math. 3 | Tip deflection of a cantilever under a large end load | **Verified** (within 0.3 % at PL²/EI = 1 and 3) |
+| FSI: finite-element solid | `fsi-turek-hron-csm1` | Turek & Hron (2006), LNCSE 53 (FeatFlow benchmark values) | Static tip displacement of the flag under gravity | **Validated** (ux, uy: 16 × 2 −1.55 %, −0.89 %; 64 × 8 +0.26 %, +0.14 %; 128 × 16 +0.43 %, +0.24 %, the straight root of the block; the benchmark lies between the blocks of 0.35 and 0.35101 m, 78 % of the way to the longer one) |
+| FSI: finite-element solid | `fsi-turek-hron-csm2` | Turek & Hron (2006), LNCSE 53 | Static tip displacement of a stiffer flag | **Validated** (ux, uy: 16 × 2 −1.59 %, −0.92 %; 64 × 8 +0.27 %, +0.15 %; 128 × 16 +0.45 %, +0.25 %; same root geometry as CSM1) |
+| FSI: finite-element solid | `fsi-turek-hron-csm3` | Turek & Hron (2006), LNCSE 53 | Tip displacement amplitude and frequency of the flag swinging under gravity | **Validated** (frequency 1.0979 Hz at dt 0.01 against the benchmark's 1.0978; at 32 × 4, dt 0.005 the benchmark's 1.0995 Hz lies between 1.0949 and 1.1008 Hz of the two roots; means and amplitudes within 2.2 %) |
+| Mooring lines: dynamic | `mooring-dynamic-static-catenary` | Exact: Irvine (1981), elastic catenary | Static fairlead tensions and shape of a dynamic line against the catenary | **Verified** (slack line H −0.11 %, V −0.04 %; fully suspended H −0.031 %, V −0.018 %) |
+| Mooring lines: dynamic | `mooring-dynamic-string-frequency` | Exact: f = (1/2L)√(T/m) | Lowest transverse frequency of a taut string | **Verified** (0.7919 Hz against 0.7906 Hz, +0.17 %; energy drift 2.6e-10) |
+| Mooring lines: dynamic | `mooring-dynamic-oscillated-cable` | Bergdahl, Palm, Eskilsson & Lindahl (2016), J. Mar. Sci. Eng. 4(1), 5, doi:10.3390/jmse4010005 (Lindahl's 1985 Chalmers data, tables 3, 7, 8) | Top tension of a hanging cable whose top is oscillated | **Validated** (30 measured maximum tensions: mean error 2.6 %, largest 6.8 %, R² 0.987; static tension −0.7 %) |
+| Mooring lines: dynamic | `mooring-dynamic-deepcwind-decay` | Robertson et al. (2014), NREL/TP-5000-60601 | Surge decay period and damping of the moored OC4 DeepCwind semi-submersible | Not validated yet: no open reference found (fast test: surge period 87.43 s against 87.07 s quasi-static, 0.4 %) |
+| Eulerian multiphase: size classes | `eulerian-pipe-bubble-size-evolution` | Lucas, Krepper & Prasser (2005), Int. J. Multiphase Flow 31; Prasser et al. (2007), Nucl. Eng. Des. 237 | Bubble size distributions and radial gas fraction along a vertical air–water pipe | Not validated yet: no open table found (smoke test: gas volume kept to round-off, Sauter mean 3.07 to 5.43 mm) |
+| Eulerian multiphase: heat | `eulerian-heated-particles-relaxation` | Exact: Ranz & Marshall (1952) time constant for uniform fields | Temperature difference between particles and liquid against exp(−t/τ) | **Verified** (matches to 5e-14) |
+| Eulerian multiphase: gas expansion | `eulerian-subsea-plume-expansion` | Milgram (1983), J. Fluid Mech. 133 | Plume velocity and width against height above a deep gas release, with the gas expanding | Not validated yet: no open table of Milgram's data found (fast test: gas flux ratio −0.7 % from Boyle's law at 10 m, −3.1 % at 18 m) |
 | Scale-resolving turbulence with a free surface | `vof-des-hydraulic-jump` | Murzyn & Chanson (2009), Environ. Fluid Mech. 9 | Free-surface fluctuations, void fraction and toe oscillation of a hydraulic jump | Not validated yet: set-up to build, data to be digitised |
 | Scale-resolving turbulence with a free surface | `vof-les-plunging-breaker` | Ting & Kirby (1995), Coastal Eng. 24 | Undertow and turbulence intensity under a plunging breaker | Not validated yet: set-up to build, data to be digitised |
 | Scale-resolving turbulence with a free surface | `vof-des-surface-piercing-cylinder` | Chaplin & Teigen (2003), J. Fluids Struct. 18 | Run-up and wake of a vertical surface-piercing cylinder in steady flow | Not validated yet: set-up to build, data to be digitised |
 | Turbulence damping at the interface | `vof-interface-damping-stratified` | Fabre, Masbernat & Suzanne (1987), Multiphase Sci. Technol. 3 | Velocity and turbulence profiles of stratified air–water channel flow | Not validated yet: set-up to build, data to be digitised |
-| Local viscosity in turbulence models | `turbulent-pipe-heated-viscosity-correction` | Sieder & Tate (1936), Ind. Eng. Chem. 28; Petukhov (1970), Adv. Heat Transfer 6 | Friction of water heated at the wall against the isothermal friction | Not validated yet (fast test: ratio 0.751 against Petukhov's ≈ 0.75) |
+| Local viscosity in turbulence models | `turbulent-pipe-heated-viscosity-correction` | Sieder & Tate (1936), Ind. Eng. Chem. 28; Petukhov (1970), Adv. Heat Transfer 6 | Friction of water heated at the wall against the isothermal friction | Not validated yet (fast test: ratio 0.751 against 0.794 without the local viscosity in the turbulence model; the correlation is not confirmed from an open source) |
 | Local viscosity in turbulence models | `turbulent-pipe-shear-thinning-dodge-metzner` | Dodge & Metzner (1959), AIChE J. 5 | Fanning friction factor of a shear-thinning fluid in turbulent pipe flow | Not validated yet: data to be digitised (fast test: channel f 5.86e-3 against 4.51e-3 from the pipe correlation) |

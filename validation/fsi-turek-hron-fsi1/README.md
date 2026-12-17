@@ -27,7 +27,7 @@ with a cantilever beam from the cylinder to A (`root` (0.249, 0.2, z), `tip` (0.
 Steady flow: mean inflow 0.2 m/s; the structure is solved statically.
 
 ## Results
-None yet: the case has not been run as the benchmark (status `not-validated`). The quick tier
+None yet: the case has not been run as the benchmark (status `not-validated`). Re-run 2026-12-17 (release build): the smoke test passes in 0.6 s (once built). The benchmark itself needs the cylinder-and-flag mesh, which is not in the repository (the repository's coupled examples are a channel with a panel, and the DFG cylinder without a flag); the numbers in reference.csv (Turek et al. 2010) are therefore not compared with anything yet. The finite-element solid that FSI1 to FSI3 need is tested alone against CSM1 to CSM3 (`fsi-turek-hron-csm1/2/3`) and coupled to a flow against the beam in `fsi-solid-panel-vs-beam`. The quick tier
 runs the coupled solver's smoke test instead (`steady_panel_settles_under_the_static_load`: a panel forming the floor of a channel settles under steady flow).
 
 ## Tolerances

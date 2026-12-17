@@ -1,5 +1,8 @@
 # Plane channel flow of a Bingham plastic (`fv-bingham-channel`)
 
+**Status: verified.** Against the exact solution of a Bingham plastic in a plane channel the velocity is within 0.31 % of the plug speed over the middle half, the pressure gradient within 0.68 % (3.973 against 4 Pa/m) and the plug width exact, 0.5000 m (re-run 2026-12-17). Exact solution: no measurement is involved.
+
+
 ## Purpose
 Checks a yield-stress fluid in the pressure-based finite-volume solver: the Papanastasiou
 regularisation, the automatic regularisation exponent and viscosity bounds, the viscosity

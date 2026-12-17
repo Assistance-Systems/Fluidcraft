@@ -26,7 +26,7 @@ Mean inflow 1 m/s, ramped up over the first 2 s; the flapping develops after a f
 values are taken over periods of the settled oscillation.
 
 ## Results
-None yet: the case has not been run as the benchmark (status `not-validated`). The quick tier
+None yet: the case has not been run as the benchmark (status `not-validated`). Re-run 2026-12-17 (release build): the smoke test passes in 0.7 s (once built). The benchmark itself needs the cylinder-and-flag mesh, which is not in the repository; the numbers in reference.csv (Turek and Hron 2006) are therefore not compared with anything yet. The finite-element solid it needs is tested alone against CSM1 to CSM3 and coupled to a flow in `fsi-solid-panel-vs-beam`. The quick tier
 runs the coupled solver's smoke test instead (`implicit_panel_in_a_channel_stays_finite_and_converges`: a light panel under a liquid, IQN-ILS, every step converged).
 
 ## Tolerances
@@ -34,7 +34,7 @@ None yet. tolerances.toml gets the metrics of reference.csv with their tolerance
 case is run.
 
 ## Known limitations
-- The solid is a block meshed with quadratic hexahedra, plane strain; its clamped end is a straight face at x = 0.24899 (the benchmark's is the cylinder's arc, a 0.1 % difference in length).
+- The solid is a block meshed with quadratic hexahedra, plane strain; its clamped end is a straight face at x = 0.24899 (the benchmark's is the cylinder's arc, a 0.29 % difference in length, the effect on the tip displacement is bracketed in `fsi-turek-hron-csm1`).
 - Mesh morphing only: the flapping of FSI2 (tip moving about 0.08 m across a 0.41 m channel)
   is near what radial basis function morphing of a 2D mesh can follow without remeshing.
 

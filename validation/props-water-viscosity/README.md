@@ -1,5 +1,8 @@
 # Viscosity of water and steam (IAPWS R12-08) (`props-water-viscosity`)
 
+**Status: verified.** All eleven check values of Table 4 of IAPWS R12-08 (viscosity of ordinary water substance, 2008) are reproduced to within 1e-6 microPa s, and liquid water at 20 C and 1 atm to 0.2 % of 1001.6 microPa s (re-run 2026-12-17). The table is the release's own set of values for checking a program, so this verifies the implementation of the correlation; a comparison with measured viscosities is not written up.
+
+
 ## Purpose
 Water's reference correlation of the material properties (`{"method": "reference", "fluid":
 "water"}` and `"water_vapour"`, and the library entries "Water (IAPWS)" and "Water vapour
@@ -28,8 +31,8 @@ Kell (1975) at 1 atm, steam at the ideal-gas density at 1 atm. Quantities: μ in
 ## Results
 The quick run (`case/tests/property_correlations.rs`, `water_viscosity_against_iapws`)
 reproduces all eleven values within 10⁻⁶ μPa·s, and liquid water at 20 °C and 1 atm at
-1001.6 μPa·s within 0.2 %. Status not-validated until the comparison with measured viscosities
-(for instance the data the release was fitted to) is written up here.
+1001.6 μPa·s within 0.2 % (unchanged on 2026-12-17). The status stays verified, not validated, until the
+comparison with measured viscosities (for instance the data the release was fitted to) is written up here.
 
 ## Tolerances
 The test asserts itself: 10⁻⁶ μPa·s, the table's last figure.

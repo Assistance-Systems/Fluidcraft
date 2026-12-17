@@ -1,5 +1,8 @@
 # Uniform heated particles relaxing in a hot liquid (`eulerian-heated-particles-relaxation`)
 
+**Status: verified.** The temperature difference of the phases relaxes as the exact exponential of the Ranz-Marshall time constant: -11.156508007422 K after 1.5 tau against -11.156508007421 K exact (relative difference 5e-14), and the weighted mean temperature is unchanged to 1e-9 K (re-run 2026-12-17, release build). Exact for the model, with no measurement involved: the model's published-measurement leg is missing (no open data table found, see `eulerian-subsea-plume-expansion`).
+
+
 ## Purpose
 Verification of the Eulerian model's heat exchange between the phases: the interphase heat
 transfer coefficient (Ranz-Marshall), the heat capacities of both phases and the exact integration
@@ -24,7 +27,7 @@ fraction of 0.1 at 300 K, adiabatic walls; 30 steps to 1.5 time constants.
 ## Results
 The quick run (`heated_particles_relax_with_the_ranz_marshall_time_constant`): tau = 0.2796 s; the
 temperature difference after 1.5 tau, -11.156508007422 K, against -11.156508007421 K exact
-(relative difference 5e-14); the weighted mean unchanged to 1e-9 K.
+(relative difference 5e-14); the weighted mean unchanged to 1e-9 K. Re-run unchanged on 2026-12-17.
 
 ## Tolerances
 See tolerances.toml.

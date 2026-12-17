@@ -1,5 +1,8 @@
 # Cantilever elastica (`solid-cantilever-elastica`)
 
+**Status: verified.** The tip of the cantilever at PL^2/EI = 1 is within the quick run's limits of the exact elastica (y/L within 2 % of 0.3017, x/L within 0.01 of 0.9436; passes, re-run 2026-12-17), and the unit tests of the fsi crate give 0.3 % at both PL^2/EI = 1 and 3. Exact solution: no measurement is involved.
+
+
 ## Purpose
 Checks the solid's geometric nonlinearity against the exact large-deflection (elastica) solution of a cantilever with a load normal to its free end.
 

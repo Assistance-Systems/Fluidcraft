@@ -1,5 +1,8 @@
 # Bubbly upflow in a vertical pipe (Wang, Lee, Jones & Lahey 1987) (`eulerian-bubbly-pipe-flow`)
 
+**Status: not validated.** No published number could be read: Wang et al. (1987) give their radial profiles in figures, and no open table was found (searched 2026-12-17), so the case has no benchmark leg and the pipe itself is not set up. The quick run, a small 2-D turbulent column that keeps its gas to round-off and the drift-flux hold-up to 4 %, passes (re-run 2026-12-17).
+
+
 ## Purpose
 Validation of the forces that move bubbles across a sheared flow: in turbulent air–water upflow
 in a vertical pipe, small bubbles gather in a peak close to the wall (the lift pushes them

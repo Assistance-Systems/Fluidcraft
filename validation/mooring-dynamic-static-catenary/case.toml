@@ -18,7 +18,7 @@ fairlead_height = 542.9460324627738       # m above the anchor
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "PHYS mooring"
 tests = "Dynamic (lumped-mass) mooring line at rest: fairlead tension and shape against the exact elastic catenary"
 doc = ""
@@ -32,4 +32,4 @@ tier = "quick"
 package = "fluidcraft-motion"
 test = "mooring_dynamic"
 filter = "static_equilibrium_matches_the_elastic_catenary_slack_and_taut"
-# Runs as `cargo test --profile fast -p fluidcraft-motion --test mooring_dynamic static_equilibrium_matches_the_elastic_catenary_slack_and_taut`.
+# Runs as `cargo test --release -p fluidcraft-motion --test mooring_dynamic static_equilibrium_matches_the_elastic_catenary_slack_and_taut`.

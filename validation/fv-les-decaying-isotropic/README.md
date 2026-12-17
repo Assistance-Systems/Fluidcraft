@@ -3,7 +3,7 @@
 Status: **not validated; does not run yet.** Periodic boundary pairs exist now (all three
 directions can be paired), but the case still needs an initial velocity field with a given
 spectrum and the spectrum of the box after the run. The quick tier runs the smoke test of the
-subgrid models instead.
+subgrid models instead. Re-run 2026-12-17 (release build): the quick run passes in 0.4 s (once built). reference.csv holds no published numbers yet and the box's set-up is not built, so nothing is compared with Comte-Bellot and Corrsin's spectra.
 
 ## Purpose
 

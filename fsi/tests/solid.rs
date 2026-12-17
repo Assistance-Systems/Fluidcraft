@@ -112,6 +112,31 @@ fn a_steady_solid_panel_settles() {
     assert!(last < 0.1, "{last}");
 }
 
+/// The same flow over the same panel, once as the finite-element solid (plane strain, E = 1 MPa,
+/// nu = 0.4) and once as the Euler-Bernoulli beam with the plane-strain modulus E / (1 - nu^2): the
+/// steady mid-span deflections must agree to the thickness-to-length ratio's order (the slab is
+/// 0.04 m thick over 1 m: Timoshenko's shear term alone is 2.6 % of the bending deflection).
+#[test]
+fn a_solid_panel_deflects_like_the_beam_of_its_plane_strain_modulus_in_the_same_flow() {
+    let settle = |mut st: Setup| {
+        st.resolve();
+        let mut s = build(&st);
+        let mut last = f64::INFINITY;
+        for _ in 0..90 {
+            let info = step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap();
+            last = info.residuals.iter().find(|r| r.field == RESIDUAL).unwrap().value;
+        }
+        (s.monitor_displacement()[1], last)
+    };
+    let (ds, rs) = settle(setup("steady", solid_structure(), json!({"flow_iterations": 5})));
+    let mut beam = beam_structure();
+    beam["youngs_modulus"] = json!(1.0e6 / (1.0 - 0.4 * 0.4));
+    let (db, rb) = settle(setup("steady", beam, json!({"flow_iterations": 5})));
+    println!("steady mid-span deflection: solid {ds:.5e} m (coupling residual {rs:.1e}), beam {db:.5e} m ({rb:.1e}), solid / beam - 1 = {:+.2} %", 100.0 * (ds / db - 1.0));
+    assert!(ds < 0.0 && db < 0.0 && rs < 0.1 && rb < 0.1);
+    assert!((ds / db - 1.0).abs() < 0.02, "{ds} vs {db}");
+}
+
 #[test]
 fn a_solid_that_does_not_reach_the_wet_surface_is_refused_with_a_fix() {
     let mut sp = solid_structure();
