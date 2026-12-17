@@ -47,11 +47,24 @@
 //! [`GpuTurbulence::set_time`] are `Turbulence::store_old` and `drop_old` and the constants of the time
 //! terms. The two equations are solved side by side in one submission ([`GpuTurbulence::step`]).
 //!
+//! # Detached-eddy simulation
+//!
+//! A model that is SST-DES, -DDES or -IDDES ([`Model::SstDes`](crate::turbulence::Model::SstDes)) has, in step 4 of
+//! an update, [`Des::sst`](crate::turbulence::des::Des::sst) of the CPU as two kernels: the vorticity (`k_t_vort`,
+//! next to the strain) and, after F1, `k_t_des`, which makes the factor l_RANS/l that multiplies the destruction
+//! β* ω of k, the upwind weight σ of the hybrid convection of momentum, and the shielding and LES region of the
+//! cells (the fields a scene shows). The k equation takes the factor in its sources (`k_t_srck_des`), and the
+//! momentum equations take σ ([`GpuTurbulence::sigma`]) from the update before, as the CPU's do
+//! ([`FvDevice::convection_hybrid`]). The cell sizes h_max are the CPU's, uploaded with the case.
+//!
 //! # Not on the device
 //!
-//! The other models, SST's transition (γ, γ-Re_θ), DES and SAS variants, the curvature correction, QCR
-//! and rough walls: [`Turbulence::gpu_blockers`](crate::turbulence::Turbulence::gpu_blockers) names them
-//! and [`GpuSimple::new`](super::GpuSimple::new) returns an error.
+//! The other models (large-eddy simulation is [`GpuLes`](super::GpuLes)), SST's transition (γ, γ-Re_θ), SA-DES and
+//! SAS, the curvature correction, QCR and rough walls:
+//! [`Turbulence::gpu_blockers`](crate::turbulence::Turbulence::gpu_blockers) names them and
+//! [`GpuSimple::new`](super::GpuSimple::new) returns an error.
+
+#![allow(clippy::needless_range_loop)]
 
 use super::context::Precision;
 use super::field::{DeviceMatrix, GpuArray, GpuField};
@@ -159,6 +172,8 @@ pub struct GpuTurbulence {
     pub k_matrix: DeviceMatrix,
     pub omega_matrix: DeviceMatrix,
     pub treatment: WallTreatment,
+    /// The detached-eddy simulation's arrays, for SST-DES, -DDES and -IDDES.
+    pub des: Option<GpuDes>,
     alpha: f64,
     nu: f64,
     relax: Vec<Op>,
@@ -170,7 +185,20 @@ pub struct GpuTurbulence {
     wall_faces: Vec<usize>,
 }
 
-fn treatment_code(t: WallTreatment) -> u32 {
+/// What a detached-eddy simulation on SST keeps on the device (cells): the upwind weight σ of the hybrid convection, the
+/// factor l_RANS/l of the destruction of k, the shielding function and the LES region of the last update, W² and the
+/// longest edge h_max of every cell.
+pub struct GpuDes {
+    pub sigma: GpuArray,
+    pub factor: GpuArray,
+    pub shielding: GpuArray,
+    pub les_region: GpuArray,
+    pub w2: GpuArray,
+    pub h_max: GpuArray,
+    op: Option<Op>,
+}
+
+pub(super) fn treatment_code(t: WallTreatment) -> u32 {
     match t {
         WallTreatment::LowYPlus => 0,
         WallTreatment::AllYPlus => 1,
@@ -201,6 +229,22 @@ impl GpuTurbulence {
         let ctx = dev.ctx.clone();
         let prec = dev.prec;
         let ni = dev.n_internal();
+        let des = match &sst.des {
+            Some(d) => {
+                let h_max = dev.cell_scalar("des-h-max")?;
+                h_max.upload(&d.sizes.h_max)?;
+                Some(GpuDes {
+                    sigma: dev.cell_scalar("des-sigma")?,
+                    factor: dev.cell_scalar("des-factor")?,
+                    shielding: dev.cell_scalar("des-shielding")?,
+                    les_region: dev.cell_scalar("des-les-region")?,
+                    w2: dev.cell_scalar("vorticity-squared")?,
+                    h_max,
+                    op: None,
+                })
+            }
+            None => None,
+        };
 
         let k = dev.field_from(&sst.k)?;
         let omega = dev.field_from(&sst.omega)?;
@@ -257,6 +301,7 @@ impl GpuTurbulence {
             k_matrix,
             omega_matrix,
             treatment: t.wall.treatment,
+            des,
             alpha: sst.alpha,
             nu,
             relax: Vec::new(),
@@ -290,6 +335,9 @@ impl GpuTurbulence {
                 dev.grad_least_squares_again(plan, &u[i], &tb.grad_u[i])?;
             }
             step(plan, dev.op("k_t_strain", &[], &[(Ia, &tb.grad_u[0].buf), (Ib, &tb.grad_u[1].buf), (Ic, &tb.grad_u[2].buf), (Oa, &tb.s2.buf)], &[], &[], n))?;
+            if let Some(d) = &tb.des {
+                step(plan, dev.op("k_t_vort", &[], &[(Ia, &tb.grad_u[0].buf), (Ib, &tb.grad_u[1].buf), (Ic, &tb.grad_u[2].buf), (Oa, &d.w2.buf)], &[], &[], n))?;
+            }
             // 2. the wall state
             for i in 0..3 {
                 step(
@@ -356,6 +404,39 @@ impl GpuTurbulence {
             )?;
             nu_ops.push(op.clone());
             plan.push(Step::Dispatch(op));
+            // detached-eddy simulation: the factor on the destruction of k, σ, from k, ω, the last ν_t, F1, S² and W²
+            if let Some(d) = tb.des.as_mut() {
+                let variant = match sst.des.as_ref().map(|x| x.variant) {
+                    Some(crate::turbulence::des::Variant::Des) => 0,
+                    Some(crate::turbulence::des::Variant::Ddes) => 1,
+                    _ => 2,
+                };
+                let tau = sst.des.as_ref().map_or(1.0, |x| x.time_scale);
+                let op = dev.op(
+                    "k_t_des",
+                    &[],
+                    &[
+                        (Ia, &tb.k.cells.buf),
+                        (Ib, &tb.omega.cells.buf),
+                        (Ic, &tb.nut.buf),
+                        (Id, &tb.f1.buf),
+                        (Ie, &tb.s2.buf),
+                        (Ig, &d.w2.buf),
+                        (Ih, &tb.y.buf),
+                        (Ii, &d.h_max.buf),
+                        (Oa, &d.factor.buf),
+                        (Ob, &d.sigma.buf),
+                        (Oc, &d.shielding.buf),
+                        (Od, &d.les_region.buf),
+                    ],
+                    &[nu, tau, crate::turbulence::C_MU.powf(1.5)],
+                    &[variant],
+                    n,
+                )?;
+                nu_ops.push(op.clone());
+                d.op = Some(op.clone());
+                plan.push(Step::Dispatch(op));
+            }
             step(
                 plan,
                 dev.op(
@@ -385,7 +466,13 @@ impl GpuTurbulence {
             if transient {
                 ddts.push(dev.ddt(plan, &tb.k_matrix, &tb.k)?);
             }
-            step(plan, dev.op("k_t_srck", &[Vol], &[(Ia, &prod.buf), (Ib, &tb.omega.cells.buf), (Oa, &tb.k_matrix.diag.buf), (Ob, &tb.k_matrix.source.buf)], &[], &[], n))?;
+            match &tb.des {
+                Some(d) => step(
+                    plan,
+                    dev.op("k_t_srck_des", &[Vol], &[(Ia, &prod.buf), (Ib, &tb.omega.cells.buf), (Ic, &d.factor.buf), (Oa, &tb.k_matrix.diag.buf), (Ob, &tb.k_matrix.source.buf)], &[], &[], n),
+                )?,
+                None => step(plan, dev.op("k_t_srck", &[Vol], &[(Ia, &prod.buf), (Ib, &tb.omega.cells.buf), (Oa, &tb.k_matrix.diag.buf), (Ob, &tb.k_matrix.source.buf)], &[], &[], n))?,
+            }
             let relax_k = dev.relax(plan, &tb.k_matrix, &tb.k.cells, tb.alpha)?;
 
             // ω: the same, with the held cells frozen
@@ -569,6 +656,16 @@ impl GpuTurbulence {
 
     fn upload_host_state(&self, t: &Turbulence, nut: &[f64], ni: usize) -> Result<(), String> {
         self.nut.upload(nut)?;
+        if let (Some(d), Some(sst)) = (&self.des, t.sst()) {
+            if let Some(h) = &sst.des {
+                d.sigma.upload(&h.blend)?;
+                d.shielding.upload(&h.shielding)?;
+                d.les_region.upload(&h.les_region)?;
+                if let Some(op) = &d.op {
+                    op.set_scalars(&[self.nu, h.time_scale, crate::turbulence::C_MU.powf(1.5)]);
+                }
+            }
+        }
         let nb = self.wall_mask.len;
         let mut mask = vec![0.0; nb];
         let mut u_tau = vec![0.0; nb];
@@ -606,6 +703,9 @@ impl GpuTurbulence {
             self.omega.to_host(fields[1])?;
         }
         *t.model.nut_mut() = self.nut.download()?;
+        if let Some(d) = &self.des {
+            t.model.set_des_state(d.sigma.download()?, d.shielding.download()?, d.les_region.download()?);
+        }
         let (u_tau, y_plus, nu_w, u_t) = (self.wall_u_tau.download()?, self.wall_y_plus.download()?, self.wall_nu.download()?, self.wall_u_t.download()?);
         for i in 0..t.wall.faces.len() {
             let b = t.wall.faces[i].face - ni;
@@ -620,6 +720,12 @@ impl GpuTurbulence {
     /// The boundary faces (face index minus the number of inner faces) of the wall patches.
     pub fn wall_faces(&self) -> &[usize] {
         &self.wall_faces
+    }
+
+    /// The upwind weight σ of the hybrid convection of momentum, for a detached-eddy simulation (cells; the
+    /// momentum equations of [`GpuSimple`](super::GpuSimple) and [`GpuTwoPhase`](super::GpuTwoPhase) read it).
+    pub fn sigma(&self) -> Option<&GpuArray> {
+        self.des.as_ref().map(|d| &d.sigma)
     }
 
     /// The eddy viscosity in the cells (read back).

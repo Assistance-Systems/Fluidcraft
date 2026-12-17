@@ -114,6 +114,16 @@ pub trait MomentumSource: Send + Sync {
         None
     }
 
+    /// The force per unit mass (m/s²) this source adds in every cell when it is the same in all of them, does not
+    /// depend on the flow or on time, and has no implicit part: a fixed pressure gradient along a periodic channel
+    /// ([`crate::periodic::FlowDriver`] with [`crate::periodic::DriveTarget::Gradient`]). `None` (the default) for
+    /// every other source, including a driver that holds a bulk velocity or a flow (its gradient follows the flow
+    /// every iteration). The GPU solver takes the sources that give a value as the uniform body force they are and
+    /// refuses the others ([`crate::simple::Simple::gpu_blockers`]).
+    fn uniform_force(&self) -> Option<V3> {
+        None
+    }
+
     /// The longest time step the source allows (s), when it limits it (an actuator line's tips
     /// move at most a cell per step), for runs whose time step is left to FluidCraft. None by
     /// default.

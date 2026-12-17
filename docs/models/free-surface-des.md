@@ -99,6 +99,19 @@ The case file holds the block `free_surface_turbulence` of the physics (absent: 
 | `bp.vof_scale.courant` | advice | a scale-resolving free-surface run with a Courant limit above 1. Sources: Menter (2012); Strelets (2001); Ubbink (1997) |
 | `bp.vof_damping.stratified` | advice | an SST-family model with an inlet of 1 m/s or more and damping off. Sources: Egorov (2004); Frederix et al. (2018); Fan & Anglart (2019) |
 
+## On the GPU
+
+A free-surface run with SST-DES, SST-DDES or SST-IDDES runs on the graphics card (the `gpu`
+feature), with the low-dissipation convection above: the interface cells and their neighbours
+keep the free-surface solver's own scheme, the rest of the flow takes the hybrid scheme with the model's
+upwind weight. The closed sloshing box of the smoke tests agrees with the CPU to 1e-9 in the
+velocity, pressure, volume fraction and flux in 64-bit numbers, and the tests show that the scheme is in
+force (a CPU run without it differs by 1e-3). Large-eddy simulation, DES on Spalart–Allmaras,
+SST-SAS, the damping at the interface and periodic faces stay on the CPU in a free-surface run: the
+device refuses the case by name and the run goes on the CPU. The time statistics of a free-surface
+run are gathered on the host (read the state back with `GpuTwoPhase::to_host`, then
+`TwoPhase::add_statistics`).
+
 ## Validation cases
 
 Status *not-validated*. Each case has a quick run on a closed-box test that passes (re-run 2026-12-17), but none of the benchmarks is built, so no published number has been compared. The references to compare against are in each README:

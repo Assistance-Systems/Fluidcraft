@@ -1725,11 +1725,13 @@ impl TwoPhase {
     /// boundaries to the atmosphere or to calm water, 2D (empty patches) or 3D, Euler or BDF2, the
     /// momentum predictor, outer iterations, the non-orthogonal correctors, the plain or the level
     /// gravity flux, damping zones (with their target velocity), the uniform acceleration of the
-    /// frame, and laminar flow or k-ω SST. Not on the device: a moving mesh, overset
-    /// constraints, cavitation, heat (evaporation and condensation), more than two fluids, physics
-    /// zones, surface tension, rotating zones, forcing zones, wave inlets, a liquid outside a
-    /// pressure boundary, and the turbulence models and options [`Turbulence::gpu_blockers`]
-    /// names. The caller runs such a case on the CPU.
+    /// frame, and laminar flow, k-ω SST or its detached-eddy variants (DES, DDES and IDDES, with
+    /// the low-dissipation convection of momentum away from the interface). Not on the device: a
+    /// moving mesh, overset constraints, cavitation, heat (evaporation and condensation), more
+    /// than two fluids, physics zones, surface tension, rotating zones, forcing zones, wave
+    /// inlets, a liquid outside a pressure boundary, periodic faces, large-eddy simulation, the
+    /// damping of the turbulence at the interface, and the turbulence models and options
+    /// [`Turbulence::gpu_blockers`] names. The caller runs such a case on the CPU.
     pub fn gpu_blockers(&self) -> Vec<String> {
         let mut v = Vec::new();
         let mut no = |cond: bool, what: &str| {
@@ -1748,8 +1750,14 @@ impl TwoPhase {
         no(!self.forcing_zones.is_empty(), "forcing zones (wave making and absorbing)");
         no(!self.wave_inlets.is_empty(), "wave inlets (FreeSurfaceBc::Wave)");
         no(self.liquid_outside, "liquid outside a pressure boundary (liquid_outside)");
+        no(self.m.mesh.coupled().is_some(), "periodic faces or interfaces in a free-surface case (the transport of the volume fraction has no periodic pairs on the device)");
+        no(self.scale.as_ref().is_some_and(|s| s.damping.is_some()), "damping of the turbulence at the interface (the source in the ω equation of a free-surface run)");
         if let Some(t) = &self.turbulence {
             v.extend(t.gpu_blockers());
+            // large-eddy simulation is on the device for single-phase flow only
+            if t.gpu_blockers().is_empty() && t.les().is_some() {
+                v.push("large-eddy simulation in a free-surface case (the subgrid models are on the device for single-phase flow)".to_string());
+            }
         }
         v
     }

@@ -508,6 +508,10 @@ impl MomentumSource for FlowDriver {
         }
     }
 
+    fn uniform_force(&self) -> Option<V3> {
+        matches!(self.target, DriveTarget::Gradient(_)).then(|| self.force())
+    }
+
     fn report(&self, _ctx: &SourceContext) -> Vec<(String, f64, &'static str)> {
         vec![("bulk velocity".into(), self.bulk_velocity, "m/s"), ("pressure gradient along the period".into(), -self.rho * self.gradient, "Pa/m")]
     }

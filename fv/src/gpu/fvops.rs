@@ -370,6 +370,13 @@ impl FvDevice {
         })
     }
 
+    /// Whether the mesh has periodic faces (translational pairs: see [`GpuGeom`](super::GpuGeom)). The single-phase solver's
+    /// operators handle them; the free-surface modules (alpha's compressive flux, level gravity) compare cell centres and
+    /// heights across a face without the period and refuse such a mesh.
+    pub fn has_periodic_faces(&self) -> bool {
+        self.geom.n_coupled > 0
+    }
+
     pub fn n_cells(&self) -> usize {
         self.geom.n_cells
     }
@@ -458,6 +465,7 @@ impl FvDevice {
             Cc => &self.geom.cc,
             Sf => &self.geom.sf,
             Fc => &self.geom.fc,
+            Fcn => self.geom.fcn_buffer(),
             Dlt => &self.geom.dlt,
             Wt => &self.geom.wt,
             _ => panic!("{r:?} is not a geometry role"),
@@ -815,7 +823,7 @@ impl FvDevice {
         self.expect("limited gradient", out, self.n_cells(), 3)?;
         let op = self.op(
             "k_bj",
-            &[Own, Nbr, Cst, Cfc, Cc, Fc],
+            &[Own, Nbr, Cst, Cfc, Cc, Fc, Fcn],
             &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ie, &g.buf), (Oa, &out.buf)],
             &[],
             &[],
@@ -995,7 +1003,7 @@ impl FvDevice {
         let out = [(Oa, &a.upper.buf), (Ob, &a.lower.buf), (Oc, &s.fa.buf), (Od, &s.fb.buf), (Oe, &s.fs.buf)];
         let op = match (scheme, grad) {
             (Convection::Upwind, _) | (Convection::LinearUpwind, None) | (Convection::LimitedLinear, None) => self.op("k_conv_up", &[], &chain(&[(Id, &flux.buf)], &out), &[], &[], ni),
-            (Convection::LinearUpwind, Some(g)) => self.op("k_conv_lu", &[Own, Nbr, Fc, Cc], &chain(&[(Id, &flux.buf), (Ie, &g.buf)], &out), &[], &[], ni),
+            (Convection::LinearUpwind, Some(g)) => self.op("k_conv_lu", &[Own, Nbr, Fc, Fcn, Cc], &chain(&[(Id, &flux.buf), (Ie, &g.buf)], &out), &[], &[], ni),
             (Convection::Central, _) | (Convection::BoundedCentral | Convection::Hybrid, None) => {
                 self.op("k_conv_central", &[Own, Nbr, Wt], &chain(&[(Ia, &phi.cells.buf), (Id, &flux.buf)], &out), &[], &[], ni)
             }
@@ -1060,13 +1068,64 @@ impl FvDevice {
         self.push(plan, up)?;
         let hy = self.op(
             "k_conv_hybrid",
-            &[Own, Nbr, Wt, Dlt, Fc, Cc],
+            &[Own, Nbr, Wt, Dlt, Fc, Fcn, Cc],
             &[(Ia, &phi.cells.buf), (Id, &flux.buf), (Ie, &grad.buf), (Ig, &sigma.buf), (Oe, &s.fs.buf)],
             &[],
             &[],
             ni,
         );
         self.push(plan, hy)?;
+        self.convection_boundary_and_gather(plan, a, flux, phi)
+    }
+
+    /// Add `∇·(F φ)` for the momentum of a scale-resolving free-surface run to `a`
+    /// ([`vof::scale::convection`](crate::vof::scale::convection)): upwind in the matrix, and the explicit correction
+    /// of `biased` with the gradient `grad` on the faces of the cells the surface cuts and the ones beside them, that
+    /// of `low` ([`Convection::BoundedCentral`], or [`Convection::Hybrid`] with the weights of the cells) with the
+    /// limited gradient `grad_low` on the others. `split` is one number per cell: negative in the cells the surface cuts,
+    /// else the upwind weight σ of the hybrid scheme.
+    #[allow(clippy::too_many_arguments)]
+    pub fn convection_split(
+        &self,
+        plan: &mut Plan,
+        a: &DeviceMatrix,
+        flux: &GpuArray,
+        phi: &GpuField,
+        grad: &GpuArray,
+        grad_low: &GpuArray,
+        split: &GpuArray,
+        biased: Convection,
+        low: Convection,
+    ) -> Result<(), String> {
+        self.expect_matrix(a)?;
+        self.expect_field(phi)?;
+        self.expect("flux", flux, self.n_faces(), 1)?;
+        self.expect("gradient", grad, self.n_cells(), 3)?;
+        self.expect("limited gradient", grad_low, self.n_cells(), 3)?;
+        self.expect("split", split, self.n_cells(), 1)?;
+        let code = |c: Convection| match c {
+            Convection::Upwind => 0u32,
+            Convection::LinearUpwind => 1,
+            Convection::Central => 2,
+            Convection::BoundedCentral => 3,
+            Convection::LimitedLinear => 4,
+            Convection::Hybrid => 5,
+        };
+        // the biased scheme's own hybrid is its bounded central part (face_correction)
+        let biased = if biased == Convection::Hybrid { 3 } else { code(biased) };
+        let s = self.scratch()?;
+        let ni = self.n_internal();
+        let up = self.op("k_conv_up", &[], &[(Id, &flux.buf), (Oa, &a.upper.buf), (Ob, &a.lower.buf), (Oc, &s.fa.buf), (Od, &s.fb.buf), (Oe, &s.fs.buf)], &[], &[], ni);
+        self.push(plan, up)?;
+        let sp = self.op(
+            "k_conv_split",
+            &[Own, Nbr, Wt, Dlt, Fc, Fcn, Cc],
+            &[(Ia, &phi.cells.buf), (Id, &flux.buf), (Ie, &grad.buf), (Ig, &grad_low.buf), (Ih, &split.buf), (Oe, &s.fs.buf)],
+            &[],
+            &[biased, code(low)],
+            ni,
+        );
+        self.push(plan, sp)?;
         self.convection_boundary_and_gather(plan, a, flux, phi)
     }
 

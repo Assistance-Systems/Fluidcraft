@@ -15,9 +15,23 @@
 //! 5.6 million faces in 64-bit numbers and 11 million in 32-bit numbers at that limit (a mesh of hexahedra has
 //! three faces per cell). An upload that does not fit says so.
 //!
-//! Meshes with coupled faces (periodic pairs, non-conformal interfaces: [`FvMesh::rotation`],
-//! `area_seen_by`) are not supported: a coupled face's neighbour sees it differently from its
-//! owner, which the kernels do not model.
+//! # Periodic pairs
+//!
+//! A coupled face ([`fluidcraft_mesh::coupled`]) is an internal face whose neighbour sees it somewhere
+//! else: across the period. A pair of translation (the periodic channel's x and z) is stored by the
+//! CPU as an ordinary internal face between the two cells whose `delta` leads from the owner's
+//! centre to the neighbour's centre moved back across the period, whose weight comes from each side's
+//! own view, and whose area vector is the same for both cells (a translation does not turn it). So the
+//! operators that read `dlt`, `sf` and `wt` (the least-squares and Green-Gauss gradients, the
+//! Laplacian, the interpolation, the central, bounded central and limited convection) treat the pair as
+//! an internal face without change. What differs is the face centre as the neighbour sees it, which the
+//! operators that extrapolate a cell's value to the face read as [`Role::Fcn`](super::Role::Fcn):
+//! `fcn` (3 planes of `n_faces`), made only for a mesh with coupled faces; the device uses the face
+//! centres `fc` for it otherwise, so a mesh without them is exactly as before.
+//!
+//! Rotational pairs and non-conformal interfaces are not on the device (a rotation turns the vectors
+//! across the face, an interface joins pieces of faces that do not coincide): [`GpuGeom::upload`]
+//! refuses them and says so.
 
 use super::context::{GpuContext, Precision};
 use super::mesh::{mesh_key, MeshKey};
@@ -105,6 +119,12 @@ pub struct GpuGeom {
     pub sf: wgpu::Buffer,
     /// Face centres (3 planes of `n_faces`).
     pub fc: wgpu::Buffer,
+    /// The centre of every internal face as its neighbour sees it, across the period for a periodic
+    /// face (3 planes of `n_faces`; the boundary faces' are their own); `None` on a mesh without coupled
+    /// faces, where it is `fc` (see [`GpuGeom::fcn_buffer`]).
+    pub fcn: Option<wgpu::Buffer>,
+    /// The number of periodic faces (pairs of faces joined in the mesh).
+    pub n_coupled: usize,
     /// [`FvMesh::delta`] (3 planes of `n_faces`).
     pub dlt: wgpu::Buffer,
     /// [`FvMesh::weight`] (`n_internal`).
@@ -126,9 +146,7 @@ impl GpuGeom {
         if !ctx.supports(prec) {
             return Err(format!("{} has no 64-bit floats in shaders (SHADER_F64): use Precision::F32", ctx.adapter_name));
         }
-        if m.mesh.coupled().is_some() {
-            return Err("meshes with coupled faces (periodic pairs, non-conformal interfaces) are not supported by the device operators".into());
-        }
+        let coupled = coupled_check(m)?;
         let (n, nf, ni) = (m.n_cells(), m.mesh.n_faces(), m.n_internal());
         if nf >= 1 << 31 || n >= 1 << 31 {
             return Err(format!("mesh with {n} cells and {nf} faces does not fit 32-bit indices on the GPU"));
@@ -152,6 +170,16 @@ impl GpuGeom {
         fit("the cell vectors", 3 * n)?;
         let up = |label: &str, data: &[f64]| ctx.storage_from(label, &pack(prec, data));
         let fpat: Vec<u32> = m.face_patch.iter().map(|&p| p as u32).collect();
+        let fcn = if coupled > 0 {
+            fit("the face centres as the neighbours see them", 3 * nf)?;
+            let mut seen = m.mesh.face_centres().to_vec();
+            for cf in m.mesh.coupled().into_iter().flat_map(|c| c.faces()) {
+                seen[cf.face] = cf.centre;
+            }
+            Some(up("face-centres-seen-by-neighbours", &planes(&seen)))
+        } else {
+            None
+        };
         let patches = m.mesh.patches().iter().map(|p| (p.name.clone(), p.kind)).collect::<Vec<_>>();
         Ok(GpuGeom {
             ctx: ctx.clone(),
@@ -167,15 +195,39 @@ impl GpuGeom {
             cc: up("cell-centres", &planes(m.mesh.cell_centres())),
             sf: up("face-areas", &planes(m.mesh.face_areas())),
             fc: up("face-centres", &planes(m.mesh.face_centres())),
+            fcn,
+            n_coupled: coupled,
             dlt: up("deltas", &planes(&m.delta)),
             wt: up("weights", &m.weight),
             fpat: ctx.storage_from("face-patches", bytemuck::cast_slice(&fpat)),
         })
     }
 
+    /// The face centres as the neighbours see them ([`Role::Fcn`](super::Role::Fcn)): `fcn`, or the face centres
+    /// `fc` on a mesh without coupled faces.
+    pub fn fcn_buffer(&self) -> &wgpu::Buffer {
+        self.fcn.as_ref().unwrap_or(&self.fc)
+    }
+
     /// Bytes of device memory the geometry takes.
     pub fn bytes(&self) -> usize {
         let rs = self.prec.bytes();
-        rs * (self.n_cells * 4 + self.n_faces * 9 + self.n_internal) + 4 * (self.n_faces - self.n_internal)
+        rs * (self.n_cells * 4 + self.n_faces * (9 + 3 * self.fcn.is_some() as usize) + self.n_internal) + 4 * (self.n_faces - self.n_internal)
     }
+}
+
+/// The number of coupled faces of `m` when all of them are periodic faces of a translation (what the
+/// device operators handle: see the module head), else the reason the mesh is refused, in plain words.
+pub fn coupled_check(m: &FvMesh) -> Result<usize, String> {
+    let Some(c) = m.mesh.coupled() else { return Ok(0) };
+    if let Some(cf) = c.faces().iter().find(|cf| !cf.derived) {
+        return Err(format!(
+            "the mesh has a non-conformal interface (face {}): its two sides see pieces of faces that do not coincide, which the device operators do not model; run the case on the CPU",
+            cf.face
+        ));
+    }
+    if c.rotates() {
+        return Err("the mesh has a rotational periodic pair: it turns the vectors across the pair, which the device operators do not do; run the case on the CPU (a translational pair is on the device)".into());
+    }
+    Ok(c.len())
 }

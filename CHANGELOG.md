@@ -8,6 +8,21 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **Scale-resolving turbulence runs on the GPU path.** Built with the `gpu` feature, the finite-volume
+  solver now takes the LES channel and the SST-based DES cases to the graphics card, as it does k-ω
+  SST: periodic pairs of a translation (with the drive by a fixed pressure gradient), the LES
+  models WALE and Smagorinsky, the bounded central convection of momentum, and SST-DES, SST-DDES
+  and SST-IDDES with the hybrid convection, in single-phase runs and under a free surface (with the
+  low-dissipation convection of the interface solver). The time statistics are gathered from the
+  device's fields by the CPU's own code (`GpuSimple::add_statistics`). What the device does not
+  have is refused by name and the run stays on the CPU: the dynamic Smagorinsky model (its test
+  filter), DES on Spalart–Allmaras, SST-SAS, rotational pairs and mesh interfaces, drives that hold
+  the bulk velocity, LES and interface damping under a free surface. The CPU's results are
+  unchanged. On a software Vulkan device with 64-bit numbers the device agrees with the CPU to
+  1e-11 or better after five steps of the quick LES channel and the DES channel, and to 1e-9 on the
+  closed sloshing box (tests `gpu_les`, `gpu_des`); the speed on a real card is measured with
+  `cargo run --release -p fluidcraft-fv --features gpu --example gpu_les_bench`. See
+  [docs/models/les-des.md](docs/models/les-des.md).
 - **The density-based (compressible) solver runs in time.** Set the physics to transient (or pick
   "transient" in Solver > Time, the solver menu, `physics_set {time: transient}` or
   `solver_set {method: fv_density, time: transient}`): each time step advances the flow by the

@@ -2262,6 +2262,35 @@ step takes the case's initial speed as its reference (a channel started at 1 m/s
 the tests set their own step. The decaying isotropic turbulence case and an exact free-surface case (standing-wave decay with the
 scale-resolving model on) are not built. These models stay **not met**.
 
+### Scale-resolving turbulence on the GPU (finite-volume solver, `gpu` feature)
+
+A model is done with validation *and* GPU support, or a written reason to stay on the CPU. The GPU rows
+of the scale-resolving models are agreement with the CPU solver, not with a measurement (the models'
+own validation is above and stays **not met**). Run on 2026-12-17 on a software Vulkan device
+(lavapipe, 64-bit shaders), the same start and the same linear tolerances on both solvers, compared after every
+step (`fv/tests/gpu_les.rs`, `fv/tests/gpu_des.rs`; 32-bit numbers in brackets):
+
+| Case (steps) | Largest relative difference from the CPU |
+|---|---|
+| Periodic laminar channel 8 × 10 × 8, translation pairs in x and z, pressure-gradient drive (4) | u 7e-15, p 1e-12, flux 1e-14 (32-bit: u 6e-7, p 1e-4) |
+| LES channel 16 × 24 × 16 (the quick tier of `fv-les-channel-retau395`), WALE (5) | u 1.1e-13, p 5.6e-12, flux 5.8e-14, ν_t 1.7e-12 (32-bit: u 4e-6, p 7e-4, ν_t 1.2e-4) |
+| the same, Smagorinsky with van Driest damping (5) | u 5.8e-13, p 5.8e-12, flux 2.4e-13, ν_t 1.8e-12 (32-bit: u 4.4e-6, ν_t 1.4e-5) |
+| Time statistics from the device (mean and second moments of u, p; 6 steps) | means 1e-8, second moments 1e-6 (the CPU's own accumulation of the device's fields) |
+| 200 steps of the 8 × 12 × 8 channel (WALE), mean of the last 100: bulk velocity, mean wall shear | 19.3269 against 19.3268; 0.3392 against 0.3392 (a small mesh whose flow stays near the CPU's; LES is chaotic on finer ones and is compared by its statistics, a few per cent allowed) |
+| SST-DES, SST-DDES, SST-IDDES, channel 10 × 6 × 4 (5): u, p, flux, k, ω, ν_t, upwind weight, shielding function | 1e-13 or better in all (32-bit: 9e-5 for p, 2e-5 for the weight); the LES region (84, 56 and 86 of 240 cells) the same in every cell |
+| Closed sloshing box 8 × 4 × 8 with free surface, SST-IDDES, DDES, DES (6) | u 8.9e-10, p_rgh 1.1e-9, α 4.2e-11, flux 1.2e-9, k 1.9e-11, ν_t 1.8e-9 (the same as plain SST in that box, 8.9e-10: the solver's own linear-solve level); 32-bit: u 1.3e-3 |
+| Finer box 12 × 6 × 12, SST-IDDES (8): the switch to LES mode | u 1.2e-10, ν_t 6.6e-10, the LES region the same in every cell |
+| The low-dissipation convection is in force on the device | the CPU run without it differs from the device by 1.5e-3 in u, the run with it by 2e-11 |
+| CPU to device to CPU round trips of the DES state (single-phase and free-surface) | 1e-13 and 1e-11 |
+
+What stays on the CPU, each refused by name in plain words by `gpu_blockers` and tested (`what_stays_on_the_cpu_is_refused_by_name`
+in both files): the dynamic Smagorinsky model (its test filter averages over the neighbours of every cell), DES on
+Spalart–Allmaras, SST-SAS, a drive that holds the bulk velocity or the flow rate (it adjusts the gradient from the flux every
+iteration), rotational pairs and non-conformal interfaces, and under a free surface LES, the damping of the turbulence at the
+interface and periodic faces. **Not measured:** the speed on a real graphics card (lavapipe times mean nothing): run
+`cargo run --release -p fluidcraft-fv --features gpu --example gpu_les_bench` on the card, and a long LES run on the device
+against the statistics of the CPU's (the coarse 48 × 64 × 48 channel with `--run 50`).
+
 ## New physics models: cases set up, not run yet
 
 The physics models added in December 2026 (scale-resolving turbulence, non-Newtonian fluids,
