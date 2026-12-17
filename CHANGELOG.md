@@ -90,6 +90,9 @@ format or the command layer. The Windows package carries the newest version's no
   read at a scale that is no unit says where to click to pick its unit.
 - **The command line rejects an unknown option** (`fluidcraft tunnel part.stl --cell 64` no longer runs the default grid in silence): `error: unknown option --cell`, exit code 2. `fluidcraft --help` starts with example commands.
 - **`fluidcraft-mcp` names an unknown option** before its usage, and `--connect` with a port where no Studio listens says so in plain words. **`fluidcraft-studio --version` and `--help`** print and exit without a window; with no display Studio says so plainly.
+- **Documentation.** A first-run tutorial that needs no file of your own (`docs/tutorials/00-first-run.md`), a FAQ (`docs/faq.md`),
+  a "What you need" table with a memory rule of thumb, and downloads for Linux and macOS on the README and the web site. The texts
+  now say that the finite-volume solver runs on the CPU in the packages, and count the validation cases by status.
 
 ## [0.11.0] – 2026-12-17
 
