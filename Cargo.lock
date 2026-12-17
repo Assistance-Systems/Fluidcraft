@@ -846,7 +846,7 @@ dependencies = [
 
 [[package]]
 name = "fluidcraft"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "bytemuck",
  "fluidcraft-advisor",
@@ -867,7 +867,7 @@ dependencies = [
 
 [[package]]
 name = "fluidcraft-acoustics"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "fluidcraft-case",
  "fluidcraft-mesh",
@@ -878,7 +878,7 @@ dependencies = [
 
 [[package]]
 name = "fluidcraft-advisor"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "fluidcraft-case",
  "fluidcraft-waves",
@@ -889,7 +889,7 @@ dependencies = [
 
 [[package]]
 name = "fluidcraft-api"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "fluidcraft",
@@ -915,7 +915,7 @@ dependencies = [
 
 [[package]]
 name = "fluidcraft-case"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "fluidcraft-mesh",
  "fluidcraft-waves",
@@ -927,7 +927,7 @@ dependencies = [
 
 [[package]]
 name = "fluidcraft-fsi"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "fluidcraft-case",
  "fluidcraft-fv",
@@ -938,7 +938,7 @@ dependencies = [
 
 [[package]]
 name = "fluidcraft-fv"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "bytemuck",
  "fluidcraft-case",
@@ -954,7 +954,7 @@ dependencies = [
 
 [[package]]
 name = "fluidcraft-mcp"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "fluidcraft",
@@ -968,16 +968,17 @@ dependencies = [
 
 [[package]]
 name = "fluidcraft-mesh"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "rayon",
 ]
 
 [[package]]
 name = "fluidcraft-motion"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "fluidcraft-case",
+ "fluidcraft-waves",
  "schemars",
  "serde",
  "serde_json",
@@ -986,7 +987,7 @@ dependencies = [
 
 [[package]]
 name = "fluidcraft-overset"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "fluidcraft-case",
  "fluidcraft-fv",
@@ -999,7 +1000,7 @@ dependencies = [
 
 [[package]]
 name = "fluidcraft-particles"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "fluidcraft-case",
  "fluidcraft-mesh",
@@ -1010,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "fluidcraft-post"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "fluidcraft-case",
  "fluidcraft-mesh",
@@ -1022,7 +1023,7 @@ dependencies = [
 
 [[package]]
 name = "fluidcraft-report"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "fluidcraft-case",
@@ -1036,7 +1037,7 @@ dependencies = [
 
 [[package]]
 name = "fluidcraft-studio"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "bytemuck",
  "eframe",
@@ -1059,7 +1060,7 @@ dependencies = [
 
 [[package]]
 name = "fluidcraft-waves"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "schemars",
  "serde",
@@ -4076,7 +4077,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "pulldown-cmark",
  "serde",

@@ -32,8 +32,9 @@ FluidCraft is alpha software. Do not base safety, design-approval or certificati
 on its results. The validation pages (documentation\validation\index.html) say what is
 validated and what is not yet.
 
-Windows may show "Windows protected your PC" because the program is not signed yet.
-Choose "More info" -> "Run anyway".
-On Windows 11 with Smart App Control turned on, Windows can block programs that are not
-signed, and Smart App Control has no "Run anyway" choice. The unsigned alpha may not start
-there until the builds are code-signed.
+The programs are signed by ASSISTANCE SYSTEMS AS (right-click a program, choose Properties,
+then Digital Signatures). Windows may still show "Windows protected your PC" about a program
+that few people have downloaded yet: choose "More info" -> "Run anyway".
+On Windows 11 with Smart App Control turned on, Windows blocks programs that are not signed,
+and Smart App Control has no "Run anyway" choice. Signed programs are meant to start there;
+if one does not, please tell us (an issue on GitHub, or Help -> Report a problem in Studio).

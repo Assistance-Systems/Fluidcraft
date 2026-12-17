@@ -7,7 +7,7 @@ Steady fluid-structure interaction: laminar flow (Re 20) bends an elastic flag f
 cylinder a little (tip deflection about 0.8 mm, 0.2 % of its length). It checks the load transfer
 from the fluid to the structure (pressure and friction on the flag), the structure's static
 response, the mesh morphing and the steady coupling (the structure solved statically every few
-flow iterations). The small deflection suits FluidCraft's linear beam.
+flow iterations). The small deflection suits FluidCraft's linear beam; the finite-element solid (`model = "solid"`, as in fsi-turek-hron-csm1) can be used as well.
 
 ## Reference
 - Turek, S. and Hron, J. (2006), Proposal for numerical benchmarking of fluid-structure interaction between an elastic object and laminar incompressible flow, in: Bungartz, H.-J. and Schaefer, M. (eds.), Fluid-Structure Interaction: Modelling, Simulation, Optimisation, Lecture Notes in Computational Science and Engineering 53, Springer, 371-385: the benchmark's definition (geometry, Table 1 parameters) and its results for
@@ -27,7 +27,7 @@ with a cantilever beam from the cylinder to A (`root` (0.249, 0.2, z), `tip` (0.
 Steady flow: mean inflow 0.2 m/s; the structure is solved statically.
 
 ## Results
-None yet: the case has not been run as the benchmark (status `not-validated`). The quick tier
+None yet: the case has not been run as the benchmark (status `not-validated`). Re-run 2026-12-17 (release build): the smoke test passes in 0.6 s (once built). The benchmark itself needs the cylinder-and-flag mesh, which is not in the repository (the repository's coupled examples are a channel with a panel, and the DFG cylinder without a flag); the numbers in reference.csv (Turek et al. 2010) are therefore not compared with anything yet. The finite-element solid that FSI1 to FSI3 need is tested alone against CSM1 to CSM3 (`fsi-turek-hron-csm1/2/3`) and coupled to a flow against the beam in `fsi-solid-panel-vs-beam`. The quick tier
 runs the coupled solver's smoke test instead (`steady_panel_settles_under_the_static_load`: a panel forming the floor of a channel settles under steady flow).
 
 ## Tolerances

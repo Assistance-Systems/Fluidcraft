@@ -23,6 +23,7 @@
 //! stiffness and [`natural_periods`] the periods of the moored body on its lines alone.
 
 pub mod catenary;
+pub mod dynamic;
 pub mod setup;
 
 use crate::contract::{BodyLoads, CheckpointError, Checkpointable, MotionModel, Reader, RigidBodyState, Writer};
@@ -30,6 +31,7 @@ use crate::math::{Mat3, Vec3};
 use crate::sixdof::SixDof;
 use crate::state::Kinematics;
 use catenary::{CatenaryLine, Shape};
+use dynamic::{DynamicLine, Env, Path, Water};
 
 /// One line as a run uses it.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,6 +55,8 @@ pub enum LineKind {
     Spring { stiffness: f64, rest: f64, damping: f64, tension_only: bool },
     /// Straight weightless elastic line, slack below its unstretched length.
     Taut { ea: f64, length: f64, damping: f64 },
+    /// Lumped-mass line with its own motion (see [`dynamic`]); the statics are its catenary's.
+    Dynamic { line: Box<DynamicLine> },
 }
 
 impl LineKind {
@@ -61,6 +65,7 @@ impl LineKind {
             LineKind::Catenary { .. } => "catenary line",
             LineKind::Spring { .. } => "spring",
             LineKind::Taut { .. } => "taut line",
+            LineKind::Dynamic { .. } => "dynamic line",
         }
     }
 }
@@ -84,6 +89,19 @@ pub struct LineState {
     pub taut: bool,
     /// The anchor is lifted: a catenary with no part on the seabed pulls its anchor up.
     pub uplift: bool,
+    /// Rate of rise of the tension over the last coupling step, N/s (dynamic lines).
+    pub rise_rate: f64,
+}
+
+/// The coupling step in progress: the dynamic lines' fairleads where they started.
+#[derive(Clone, Debug, PartialEq)]
+struct StepInfo {
+    t0: f64,
+    dt: f64,
+    starts: Vec<(Vec3, Vec3)>,
+    /// The fairlead motion of each line's last trial (position, velocity): the same trial is
+    /// not advanced twice.
+    trial: Vec<Option<(Vec3, Vec3)>>,
 }
 
 /// The lines of one body.
@@ -96,13 +114,18 @@ pub struct MooringSystem {
     pub up: Vec3,
     states: Vec<LineState>,
     notes: Vec<String>,
+    /// The water the dynamic lines move in (None: still water, plus the lines' own current).
+    water: Option<Water>,
+    step: Option<StepInfo>,
+    /// Evaluate dynamic lines by their statics (offset curves, pretensions).
+    statics: bool,
 }
 
 impl MooringSystem {
     pub fn new(lines: Vec<Line>, cg: Vec3, up: Vec3) -> MooringSystem {
         let n = lines.len();
         let up = if up.norm() > 0.0 { up.normalized() } else { Vec3::Z };
-        MooringSystem { lines, cg, up, states: vec![LineState::default(); n], notes: vec![] }
+        MooringSystem { lines, cg, up, states: vec![LineState::default(); n], notes: vec![], water: None, step: None, statics: false }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -131,9 +154,14 @@ impl MooringSystem {
         let (mut f, mut m) = (Vec3::ZERO, Vec3::ZERO);
         let (cg, up) = (self.cg, self.up);
         let mut notes = vec![];
+        let (water, statics) = (self.water.clone(), self.statics);
         for (i, line) in self.lines.iter_mut().enumerate() {
             let r = k.quat.rotate(line.fairlead - cg);
-            let (s, note) = evaluate(line, k.pos + r, k.vel + k.omega.cross(r), up);
+            let (s, note) = if matches!(line.kind, LineKind::Dynamic { .. }) {
+                evaluate_dynamic(line, k.pos + r, k.vel + k.omega.cross(r), up, water.as_ref(), self.step.as_mut().filter(|_| !statics), statics, i)
+            } else {
+                evaluate(line, k.pos + r, k.vel + k.omega.cross(r), up)
+            };
             f += s.force;
             m += r.cross(s.force);
             self.states[i] = s;
@@ -147,7 +175,96 @@ impl MooringSystem {
 
     /// The lines' loads with the body at rest at kinematics `k` (velocities ignored).
     pub fn static_loads(&mut self, k: &Kinematics) -> BodyLoads {
-        self.loads(&Kinematics { pos: k.pos, quat: k.quat, ..Default::default() })
+        self.statics = true;
+        let l = self.loads(&Kinematics { pos: k.pos, quat: k.quat, ..Default::default() });
+        self.statics = false;
+        l
+    }
+
+    /// True when a line has a motion of its own (a dynamic line).
+    pub fn has_dynamic(&self) -> bool {
+        self.lines.iter().any(|l| matches!(l.kind, LineKind::Dynamic { .. }))
+    }
+
+    /// The water velocity the dynamic lines' nodes feel (waves, current), in the world frame.
+    pub fn set_water(&mut self, w: Option<Water>) {
+        self.water = w;
+    }
+
+    fn fairlead_of(&self, line: &Line, k: &Kinematics) -> (Vec3, Vec3) {
+        let r = k.quat.rotate(line.fairlead - self.cg);
+        (k.pos + r, k.vel + k.omega.cross(r))
+    }
+
+    /// Place the dynamic lines' nodes on their catenaries for the body at `k` (the ones not
+    /// started yet).
+    pub fn init_dynamic(&mut self, k: &Kinematics) {
+        let (up, water) = (self.up, self.water.clone());
+        let mut notes = vec![];
+        for i in 0..self.lines.len() {
+            let (f, _) = self.fairlead_of(&self.lines[i], k);
+            let line = &mut self.lines[i];
+            let anchor = line.anchor;
+            if let LineKind::Dynamic { line: d } = &mut line.kind {
+                if !d.started() {
+                    let env = Env { up, anchor, water: water.as_ref() };
+                    notes.extend(d.start(&env, f).map(|n| format!("mooring line \"{}\": {n}", line.name)));
+                }
+            }
+        }
+        for n in notes {
+            self.note(n);
+        }
+    }
+
+    /// A coupling step of `dt` from time `t0` begins, the body committed at `k`: the dynamic
+    /// lines' fairleads are where they are, and each trial of the step advances the lines from
+    /// there.
+    pub fn begin_step(&mut self, k: &Kinematics, t0: f64, dt: f64) {
+        if !self.has_dynamic() {
+            return;
+        }
+        self.init_dynamic(k);
+        let starts = self.lines.iter().map(|l| self.fairlead_of(l, k)).collect();
+        self.step = Some(StepInfo { t0, dt, starts, trial: vec![None; self.lines.len()] });
+    }
+
+    /// The step ends: the dynamic lines keep the state of the last trial (`accept`) or go back.
+    pub fn end_step(&mut self, accept: bool) {
+        if self.step.take().is_none() {
+            return;
+        }
+        for l in self.lines.iter_mut() {
+            if let LineKind::Dynamic { line: d } = &mut l.kind {
+                if accept {
+                    d.accept();
+                } else {
+                    d.rollback();
+                }
+            }
+        }
+    }
+
+    /// The node polylines of the dynamic lines (world frame), per line (None for the others).
+    pub fn shapes(&self) -> Vec<Option<Vec<Vec3>>> {
+        self.lines
+            .iter()
+            .map(|l| match &l.kind {
+                LineKind::Dynamic { line } if line.started() => Some(line.nodes().to_vec()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The largest tension rise rate of each dynamic line so far, N/s (None for the others).
+    pub fn rise_rates(&self) -> Vec<Option<f64>> {
+        self.lines
+            .iter()
+            .map(|l| match &l.kind {
+                LineKind::Dynamic { line } => Some(line.max_rise_rate),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The static offset–tension curve: the lines' restoring force and moment (about the CG)
@@ -281,7 +398,50 @@ fn evaluate(line: &mut Line, f: Vec3, vf: Vec3, up: Vec3) -> (LineState, Option<
             }
             (s, None)
         }
+        LineKind::Dynamic { .. } => (s, None),
     }
+}
+
+/// A dynamic line at fairlead `f` moving at `vf`: during a coupling step the line advances from
+/// the step's start to this trial (the fairlead on a smooth path), and its force on the body is
+/// what it carries at the end; outside a step it is the line's last state, or, for the statics
+/// (offset curves, pretensions, a line not started), the force of the quasi-static catenary of
+/// the same line (clump weights are left out there).
+#[allow(clippy::too_many_arguments)]
+fn evaluate_dynamic(line: &mut Line, f: Vec3, vf: Vec3, up: Vec3, water: Option<&Water>, step: Option<&mut StepInfo>, statics: bool, idx: usize) -> (LineState, Option<String>) {
+    let anchor = line.anchor;
+    let mut s = LineState { fairlead: f, ..Default::default() };
+    let LineKind::Dynamic { line: d } = &mut line.kind else { unreachable!("a dynamic line") };
+    let env = Env { up, anchor, water };
+    if !statics && d.started() {
+        if let Some(st) = step {
+            let (p0, v0) = st.starts[idx];
+            if st.trial[idx] != Some((f, vf)) {
+                d.advance(&env, st.t0, &Path { p0, v0, p1: f, v1: vf, dt: st.dt });
+                st.trial[idx] = Some((f, vf));
+            }
+        }
+        s.force = d.fairlead_force();
+        s.tension = s.force.norm();
+        s.anchor_tension = d.anchor_tension();
+        s.laid = d.laid(&env);
+        s.slack = d.segment_tensions().last().is_some_and(|t| *t <= 0.0);
+        s.rise_rate = d.rise_rate;
+        let note = d
+            .failed
+            .then(|| format!("mooring line \"{}\": the dynamic line became unstable (a node's position is not a number): use more segments or a shorter time step", line.name));
+        return (s, note);
+    }
+    // the quasi-static line of the same weight and stiffness
+    let mut tmp = match d.catenary() {
+        Some(c) => Line { name: line.name.clone(), anchor, fairlead: line.fairlead, kind: LineKind::Catenary { line: c, last: d.last }, mbl: None },
+        None => Line { name: line.name.clone(), anchor, fairlead: line.fairlead, kind: LineKind::Taut { ea: d.ea, length: d.length, damping: 0.0 }, mbl: None },
+    };
+    let out = evaluate(&mut tmp, f, vf, up);
+    if let LineKind::Catenary { last, .. } = tmp.kind {
+        d.last = last;
+    }
+    out
 }
 
 /// Periods of the moored body on its lines alone (no hydrostatics, no added mass), s, along
@@ -306,6 +466,8 @@ fn sum(a: &BodyLoads, b: &BodyLoads) -> BodyLoads {
 
 impl MotionModel for Moored<'_> {
     fn predict(&mut self, dt: f64) -> RigidBodyState {
+        let k = self.body.committed();
+        self.mooring.begin_step(&k, self.body.time(), dt);
         self.body.predict(dt)
     }
     fn correct(&mut self, loads: &BodyLoads) -> RigidBodyState {
@@ -318,12 +480,43 @@ impl MotionModel for Moored<'_> {
         // the record follows the committed motion
         let k = self.body.committed();
         self.mooring.loads(&k);
+        self.mooring.end_step(true);
     }
     fn rollback(&mut self) {
         self.body.rollback();
+        self.mooring.end_step(false);
     }
     fn state(&self) -> RigidBodyState {
         self.body.state()
+    }
+}
+
+impl Checkpointable for MooringSystem {
+    /// The dynamic lines' committed states (nothing for the other lines).
+    fn save(&self, w: &mut Writer) {
+        w.u64("lines", self.lines.len() as u64);
+        for (i, l) in self.lines.iter().enumerate() {
+            if let LineKind::Dynamic { line } = &l.kind {
+                w.scope(&format!("line{i}"), |w| line.save(w));
+            }
+        }
+    }
+    fn load(&mut self, r: &mut Reader) -> Result<(), CheckpointError> {
+        if r.u64("lines")? as usize != self.lines.len() {
+            return Err(CheckpointError::Mismatch("the restart file's mooring lines are not this case's".into()));
+        }
+        let (up, water) = (self.up, self.water.clone());
+        for (i, l) in self.lines.iter_mut().enumerate() {
+            let anchor = l.anchor;
+            if let LineKind::Dynamic { line } = &mut l.kind {
+                r.scope(&format!("line{i}"), |r| line.load(r))?;
+                if line.started() {
+                    let env = Env { up, anchor, water: water.as_ref() };
+                    line.refresh(&env, 0.0);
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -341,6 +534,7 @@ impl MooringSystem {
     /// step starts from the right accelerations.
     pub fn start(&mut self, body: &mut SixDof) {
         let k = body.committed();
+        self.init_dynamic(&k);
         let l = self.loads(&k);
         body.set_initial_loads(l);
     }

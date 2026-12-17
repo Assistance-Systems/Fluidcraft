@@ -1,0 +1,9 @@
+case,metric,value,lo,hi,source
+# Exact for the model (analytic), not measured. For uniform still phases (Nu = 2, Ranz & Marshall
+# 1952, Chem. Eng. Prog. 48(3), 141-146 and 48(4), 173-180) the energy equations reduce to
+# C_d dT_d/dt = H (T_c - T_d), C_c dT_c/dt = -H (T_c - T_d) with C_k = alpha_k rho_k c_pk and
+# H = (Nu k_c / d)(6 alpha_d / d). The difference decays as exp(-t/tau) with
+# 1/tau = H (1/C_c + 1/C_d), and C_c T_c + C_d T_d stays.
+relaxation,difference_over_exact,1.0,,,"Analytic solution of the two coupled ODEs above (computed in the test from the property values of the set-up)"
+relaxation,time_constant_s,0.2796,,,"tau = 1/(H (1/C_c + 1/C_d)) for the set-up of case.toml (computed)"
+relaxation,weighted_mean_temperature_change_K,0.0,,,"Energy conservation of the exchange: C_c T_c + C_d T_d unchanged"

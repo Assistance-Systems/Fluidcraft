@@ -334,7 +334,7 @@ the agent never had to ask.
 
 | Problem | What to do |
 |---|---|
-| The client cannot start the server | Give the full path to `fluidcraft-mcp`. On Windows, unblock the file if SmartScreen stopped it; with Smart App Control on, the unsigned alpha may not start at all. On macOS, allow it once under System Settings → Privacy & Security. |
+| The client cannot start the server | Give the full path to `fluidcraft-mcp`. On Windows, unblock the file if SmartScreen stopped it (*More info*, then *Run anyway*); version 0.10.0 is not signed, so with Smart App Control on it may not start at all. On macOS, allow it once under System Settings → Privacy & Security. |
 | The agent works headless while Studio is open | Studio was opened after the server started: restart the server in the client (Claude Code: `/mcp`), or start the server with `--connect PORT` (Studio's Output panel shows the port). |
 | "Is FluidCraft Studio still open?" | Studio was closed during the session. Open it again and restart the server, or start it with `--headless`. |
 | The client says the tool list is too large, or the model's context fills up quickly | Check that the server runs without `--full-schemas`: the compact list is about 70 000 tokens. With a small context window, turn off the other MCP servers you do not need for the session. |

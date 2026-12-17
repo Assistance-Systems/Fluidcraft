@@ -149,9 +149,11 @@ Set up in Azure, once:
    (or on the certificate profile).
 
 A signature names the publisher, and Windows trusts it, but Microsoft says SmartScreen's
-reputation for a file still builds up with downloads, so a warning can remain for a while. When
-the first signed release is out, change the paragraphs that say the builds are unsigned: README.md
-(Download, step 2), docs/user-guide.md (Download) and packaging/windows/README.txt.
+reputation for a file still builds up with downloads, so a warning can remain for a while. The
+texts say that the programs are signed from version 0.11.0 on (0.10.0 was not): README.md
+(Download, step 2), docs/user-guide.md (Download), packaging/windows/README.txt, the
+troubleshooting table in docs/ai-agents.md and the notes text in release.yml. Change them if the
+signing is ever stopped.
 
 ## macOS and Linux
 

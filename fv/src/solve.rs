@@ -45,7 +45,7 @@
 //! memory: the 32-bit copy comes on top of the 64-bit matrix, kept per thread for the next solve.
 
 use crate::amg;
-pub use crate::amg::{AmgSettings, Cycle};
+pub use crate::amg::{AmgSettings, Cycle, Smoother};
 use crate::matrix::LduMatrix;
 use crate::FvMesh;
 use rayon::prelude::*;

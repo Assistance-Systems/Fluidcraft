@@ -180,6 +180,68 @@ classic set-up of vortex-induced vibration (Khalak & Williamson 1997).
 
 A 2D case (one cell deep) gives the force on the mesh's depth: give the mass of that depth.
 
+### `solid`: finite-element solid (large deflection)
+
+A block of elastic material meshed with 27-node (quadratic, "Q2") hexahedra, with large
+displacements and rotations ("Solid Stress" in STAR-CCM+; Fluent's System Coupling with Mechanical,
+large deflection on). Use it where the beam's linear theory fails: flaps and flags whose tip moves a
+good share of their length (Turek and Hron's FSI2 and FSI3).
+
+- **Formulation.** Total Lagrangian: Green–Lagrange strain E = (FᵀF − I)/2, second
+  Piola–Kirchhoff stress S = ∂W/∂E, internal forces ∫ F S ∇₀N dV₀ and the consistent tangent
+  (material part plus initial-stress part). Materials: St. Venant–Kirchhoff (stress linear in E;
+  the benchmarks' law, good to moderate strains) and compressible neo-Hookean (W = μ/2 (tr C − 3)
+  − μ ln J + λ/2 (ln J)²; stays stable under hard compression).
+- **Why Q2.** Quadratic hexahedra do not lock in bending (one or two elements through a flap's
+  thickness follow it: CSM1's tip is within 1.6 % on 16 × 2 elements and within 0.3 % on 32 × 4) and are far less sensitive to
+  nearly incompressible material (ν = 0.4) than trilinear ones; the benchmark's reference
+  solutions use quadratic elements too. The cost is 81 unknowns and 27 Gauss points per element.
+  Enhanced-strain 8-node elements (Simo & Rifai 1990) would be cheaper per element but need
+  more elements along a flap; they are not built.
+- **Solution.** Newton–Raphson with the exact tangent, an energy line search and a direct
+  skyline LDLᵀ solver. *Steady* flow: a static solve; the first one from rest applies the load in
+  `load_steps` increments, later ones take the whole change and cut it if Newton fails. *Transient*
+  flow: generalized-α (Chung & Hulbert 1993). The default spectral radius ρ∞ = 1 is the
+  trapezoidal rule: second order, and the energy of free vibration is conserved (tested to
+  2 × 10⁻⁴ over three periods on a nonlinear flap); lower it to 0.8–0.9 to damp the highest
+  frequencies if the loads are noisy. Gravity acts from the start; the solid begins in balance
+  with it (its acceleration, not a jump).
+- **Mesh.** A box from `corner`, `size` and `divisions` (elements along x, y, z), clamped sides
+  (`clamped`: any of x_min … z_max), and `plane_strain` (along x, y or z) for 2-D cases: the
+  fluid mesh is one cell thick, the solid one element thick, and no node moves along that axis.
+  The block must coincide with the wetted surfaces (a point farther than half an element
+  outside it is refused with its position).
+- **Coupling.** The unknowns are the free nodal displacements. A point of the wetted surface
+  moves with the shape functions of the element it lies in (`mapping = rbf`, exact for rigid
+  translation and linear fields) or with its nearest node (`nearest`); the transposed map takes
+  face forces to the nodes with their total force and moment. Fluid loads act as dead loads
+  within a solve. The monitor point is the middle of the face across from the single clamped
+  side (Turek and Hron's point A); `frequencies` are the four lowest of the structure at rest
+  (subspace iteration, up to 6000 unknowns); damping is Rayleigh from `damping_ratio` in the first
+  two modes. Checkpoints keep displacement, velocity, acceleration and load: a restart continues
+  exactly.
+- **Checks and advice.** Set-up: solid held nowhere (error), elements 10 times longer than thick,
+  one element across the thickness (info), each with a fix. Advisor: `bp.fsi.low_density_ratio`
+  (light structure without IQN-ILS), `bp.fsi.solid_incompressible` (ν ≥ 0.48), plus the existing
+  explicit-coupling and steps-per-period rules.
+- **Verification.** Patch test (homogeneous strain exact), consistent tangent against finite
+  differences, rigid rotation without energy, cantilever tip load against Euler–Bernoulli (1 %),
+  elastica (Bisshopp & Drucker 1945) within 0.3 % at PL²/EI = 1 and 3, CSM1 and CSM2 against the
+  reference values of Turek & Hron (2006) on 16 × 2, 32 × 4, 64 × 8 and 128 × 16 elements (tip error
+  −1.5, −0.25, +0.26 and +0.43 % in ux and −0.9, −0.15, +0.14 and +0.24 % in uy for CSM1; CSM2
+  within 0.05 points of that). The benchmark's flag is clamped along the cylinder's arc, so its
+  length lies between a 0.35 m and a 0.35101 m straight block, and the reference values sit 87 % of
+  the way to the longer one on 64 × 8 and 78 % on 128 × 16; the error of the 0.35101 m block does not
+  shrink with the mesh (about +0.5 % in ux extrapolated), which the bracket attributes to the root.
+  CSM3 on 16 × 2 elements with Δt = 0.01 s gives uy = −63.39 ± 65.27 mm against
+  −63.61 ± 65.16 mm and 1.0979 Hz against 1.0978 Hz at the same level; on 32 × 4 elements with
+  Δt = 0.005 s the reference frequency (1.0995 Hz) lies between the two roots' 1.0949 and 1.1008 Hz.
+  A solid panel in a channel flow deflects like the beam of its plane-strain modulus to +0.5 %.
+  Validation cases: `fsi-turek-hron-csm1/2/3` (validated), `solid-cantilever-elastica` and
+  `fsi-solid-panel-vs-beam` (verified); `fsi-turek-hron-fsi1/2/3` and `fsi-wall-ramm-cantilever`
+  are not run (the cylinder-and-flag mesh is not in the repository). The numbers are in
+  VALIDATION.md, *Finite-element solid for FSI*.
+
 ### `external`: external structural solver
 
 A structural program of your own (FieldCraft, CalculiX through an adapter, an in-house FE code)
@@ -285,7 +347,10 @@ directly.
 ## Limitations
 
 - The beam is linear (no geometric nonlinearity): deflections of more than a few per cent of its
-  length (Turek & Hron's FSI2 and FSI3 flags) need an external nonlinear solver.
+  length (Turek & Hron's FSI2 and FSI3 flags) need the finite-element solid (`solid`).
+- The solid is a structured box (no extruded outlines, no contact, no mixed u/p elements for
+  ν near 0.5), its fluid loads are dead loads, assembly and factorisation are serial, and the
+  case does not check whether the fluid mesh is 2-D when plane strain is on.
 - Mesh morphing only: no remeshing or overset FSI. The wall distance of turbulence models is not
   updated as the mesh moves.
 - Symmetry planes and other boundaries hold their points (they do not slide).
@@ -297,6 +362,13 @@ directly.
   IQN-ILS's reused iterations are not kept.
 
 ## References
+
+- Bisshopp, K. E. & Drucker, D. C. (1945). Large deflection of cantilever beams. *Quarterly of Applied Mathematics* 3, 272–275.
+- Bonet, J. & Wood, R. D. (2008). *Nonlinear Continuum Mechanics for Finite Element Analysis*, 2nd ed. Cambridge University Press.
+- Belytschko, T., Liu, W. K., Moran, B. & Elkhodary, K. I. (2014). *Nonlinear Finite Elements for Continua and Structures*, 2nd ed. Wiley.
+- Simo, J. C. & Rifai, M. S. (1990). A class of mixed assumed strain methods and the method of incompatible modes. *International Journal for Numerical Methods in Engineering* 29, 1595–1638.
+- Turek, S. & Hron, J. (2006). Proposal for numerical benchmarking of fluid–structure interaction between an elastic object and laminar incompressible flow. In Bungartz & Schäfer (eds.), *Fluid–Structure Interaction*, LNCSE 53, Springer, 371–385.
+- Zienkiewicz, O. C., Taylor, R. L. & Fox, D. D. (2014). *The Finite Element Method for Solid and Structural Mechanics*, 7th ed. Butterworth-Heinemann.
 
 - Bathe, K.-J. (2014). *Finite Element Procedures*, 2nd ed. Watertown, MA: K.J. Bathe.
 - Beckert, A. & Wendland, H. (2001). Multivariate interpolation for fluid-structure-interaction

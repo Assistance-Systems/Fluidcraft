@@ -1,139 +1,88 @@
-FluidCraft 0.10.0  (first public alpha, 14 December 2026)
+FluidCraft 0.11.0  (17 December 2026)
 ===================================================================
 
-New name: FluidCraft
---------------------
-The programs are fluidcraft.exe, fluidcraft-studio.exe and fluidcraft-mcp.exe, and cases are
-saved as *.fluidcraft.toml. Case files from earlier versions still open. Studio keeps its
-control files, jobs and autosaves in a FluidCraft folder, so autosaves from earlier versions
-are not offered for recovery.
+The Windows programs are signed
+-------------------------------
+fluidcraft.exe, fluidcraft-studio.exe, fluidcraft-mcp.exe and the other programs in this
+package are signed by ASSISTANCE SYSTEMS AS. To see it, right-click a program, choose
+Properties, then Digital Signatures. Version 0.10.0 was not signed, and on Windows 11 with
+Smart App Control turned on it could be blocked; the signed programs are meant to start
+there. If one does not, please tell us (open an issue on GitHub, or use Help -> Report a
+problem in Studio).
 
-The package is in English
--------------------------
-README.txt and WHATS_NEW.txt replace LES_MEG.txt and NYTT.txt, and the folders are now
-examples\, validation\, tests\ and documentation\.
+Windows SmartScreen builds its trust in a file from the downloads it sees, so it can still
+say "Windows protected your PC" about a new version for a while: choose More info, then
+Run anyway.
 
-Hull panel pressures
---------------------
-A free-surface finite-volume run records the pressure on the hull panels after every time
-step (panels.csv in the run folder), and the report lists the panels with the highest
-peaks: when, how fast the pressure rose, and how much of the panel was wet. For information:
-slamming is not validated yet.
-
-Forces per named surface with the lattice solver
-------------------------------------------------
-A force or moment report can be taken on named surfaces (Wing/top, Ball/*) with the lattice
-Boltzmann solver too, on the CPU and the GPU, under the same names as the finite-volume
-solver. The surfaces add up to the force on the whole part: on the wing study they differ by
-less than 4e-7. A value is the average over the steps of a sample. Put the reports in the
-case before the run starts.
-
-Supersonic flow: a density-based solver
----------------------------------------
-Switch solver -> Finite volume, density based runs a case as a compressible ideal gas
-(Physics -> Density -> Ideal gas). Inlets become free streams with a Mach number, and runs
-show the Mach number, temperature, total temperature and pressure, density and a schlieren
-picture. It runs steady flow, inviscid or laminar (Navier-Stokes, with wall friction and wall
-heat flux; the built-in air follows Sutherland's law). There is no turbulence model on this
-solver yet. Checked against the Sod shock tube, an oblique shock at Mach 2, the bow shock on a
-cylinder at Mach 3, Couette flow and the laminar flat plate at Mach 2 (VALIDATION.md).
-
-The other solvers are incompressible. FluidCraft warns on them from Mach 0.3 (about 100 m/s
-in air) that density changes are left out, and from Mach 0.7 that shock waves are missing.
-It also warns when heat or scalars are set up on the lattice Boltzmann method, which ignores
-them, and when the free-surface setting "Compressible gas" is on: it is not active yet.
-
-Santa's sleigh at Mach 3.5
+Examples on the start page
 --------------------------
-examples\santa: Santa, his sleigh and Rudolph at Mach 3.5 and -10 C. Open
-santa.fluidcraft.toml in Studio and press Run (about 380 000 cells). The scenes show why
-Rudolph's nose glows: the air brought to rest at its tip reaches about 600 C.
+"Try an example" shows a card with a picture for each folder under examples\ that holds an
+example.txt. Clicking one opens a copy in Documents\FluidCraft examples, so the results go
+somewhere writable and your changes are kept. This package has three: Santa and Rudolph at
+Mach 3.5, the wake of a ball, and the tip vortices of a 3 m wing at 10 degrees. Each has its
+scenes ready: streamlines, a Q-criterion surface, a plane through the flow.
 
-More physics, and faster free-surface runs
-------------------------------------------
-Rotating machinery: sliding meshes for rotor-stator runs, mixing planes between blade rows,
-and rotor models (propeller and blade-element disks, actuator lines, fans). More physics:
-thermal radiation, conjugate heat transfer, reacting flow and fires, liquid wall films with
-icing, cavitation, the mixture and Eulerian multiphase models, and more turbulence models.
-Most of these run but are not validated yet: their validation cases are set up and still
-to be run (VALIDATION.md).
+Studio
+------
+Settings are in one place: File -> Settings (or the cog at the top right, or Ctrl+,) has a
+page each for Appearance, 3D views and mouse, Units and Keyboard, and a search line.
 
-The pressure equation has an algebraic multigrid solver, chosen automatically from 200 000
-cells (Pressure solver in the Solver panel). Free-surface runs can take longer time steps
-with alpha sub-steps (off by default; Time stepping > Alpha sub-steps in the physics).
-Finite-volume runs on a Windows CPU with performance and efficiency cores use one thread per
-performance core when the thread count is automatic. Prism layers can now be built under a
-free surface. On meshes with rough cells the convection gradient is limited, and wall faces
-whose prisms would fold get no layers. The KCS hull case that uses them is not validated yet.
+The tree shows the physics models a case runs, and "+ Turn on a model" lists the others.
+Optional folders that are empty stay out of the tree until you add them.
 
-examples\reference-cases has ten published benchmarks to run yourself: the KCS hull,
-wedge drops, the dam break and more. Each folder has .bat files and a README.txt with the
-reference value.
+Scenes work like STAR-CCM+: Scalar, Vector, Streamline and Mesh scenes, with the part and
+the field picked in the panel. Drag a derived part onto a scene to add it, or onto the
+Scenes folder for a new scene. Isosurfaces (vortex surfaces) can be drawn smoothed. In the
+Mesh section, cells too small for their edges are drawn dark instead of left out.
 
-Refinement zones and cell values
---------------------------------
-The automated mesh takes refinement zones (a ball, a box or a cylinder with its own cell
-size): right-click the mesh, then New refinement zone. Field scenes have a Fill row: Smooth
-(as before) or Cell values, which colours each cell in its own value so the cells show.
+Help -> Report a problem builds a bug report that you can read, copy, save or open as a
+prefilled GitHub issue. If Studio crashes, the crash is saved on your computer and offered
+the next time Studio starts. Nothing is sent by itself.
 
-Studio works more like STAR-CCM+ and Fluent
--------------------------------------------
-Boundaries are objects of their own: rename them, change their type, split or combine them
-and copy conditions between them from the right-click menu. Every node in the tree has one
-right-click menu, Ctrl+F finds a node, and objects copy and paste between cases.
+The advisor notices a part that is one surface, and a force report that takes the whole
+body only, and says how to get a force on each surface.
 
-Values: number fields take units and expressions (fx), and global parameters are under
-Tools -> Parameters. A value can be given as a number, an expression or a table: a velocity
-inlet's speed or a wall's temperature can follow a table in time (finite-volume solver), and
-a velocity inlet can take its velocity profile from a table.
+Mesher
+------
+The mesher retries prism layers that fail with fewer layers (two thirds, down to 2), and
+warns in capital letters when none fit.
 
-Setting up: every case has the same setup tree, with a domain per side, new regions, parts
-turned about their centre, several files imported at once, initial conditions from the
-inlets or from expressions, Duplicate and Move, and File -> Import settings from a case.
-Every change in a panel is one command: Edit -> Undo says what it undoes, and an AI
-agent can make the same change.
+More physics
+------------
+Most of these are new and not validated yet: their validation cases are set up, and
+VALIDATION.md says where each one stands.
 
-Meshing: kept meshes say when they are out of date, the tree shows cell counts, and there
-are mesh and surface controls, refinement zones, wake refinement, Check mesh, volume-mesh
-import and a meshing progress bar with Cancel.
+Free-surface runs take the turbulence model that the physics picks, and DES, DDES, IDDES,
+LES (WALE, Smagorinsky) and SST-SAS run with a free surface, with optional damping of the
+turbulence at the interface. A model the free-surface solver does not have is now an error
+instead of a silent laminar run.
 
-Running: Run goes on where it stopped; Step, Initialize and Clear solution are in the
-Solution menu. Numerics and stopping criteria can be set, the time step can come from the
-mesh, the Courant number shows, checks before a run offer one-click fixes, equations can be
-frozen, and there are macros (Tools -> Macro) and a job queue.
+Eulerian multiphase takes bubble size classes (break-up and coalescence), heat exchange
+between the phases and gas that expands as the pressure falls.
 
-Results: reports and plots as in STAR-CCM+, probes of any field, volume reports, forces per
-part, histograms, clip planes, named views, mirrored and split views, comparison with
-another case, export of any saved state, tables of extracted values, pictures while running,
-and an HTML report with the run and the plots you tick.
+Mooring lines can be dynamic (lumped mass), with clump weights and buoys.
 
-New
----
-THIRD_PARTY_LICENSES.txt   licences of the open-source components in the programs.
-Help -> About FluidCraft   version, licence, commercial licence and trademarks.
-fluidcraft --version       prints the version.
-fluidcraft --help          lists the commands (wrong usage gives an error and exit code 2).
-Agents' plots and scenes   open as tabs in Studio as an AI agent adds them.
+A finite-element solid for fluid-structure interaction handles large deflections. Turek and
+Hron's flag (CSM1 to CSM3) is set up as validation cases.
 
-Fixed
------
-A free-surface run built from a case ignored the turbulence model of its physics and ran
-laminar. It now runs k-ω SST (laminar flow or k-ω SST are the models the free-surface solver
-has; the others are errors, and an overset sea stays laminar for now), so free-surface results
-taken with an earlier build are not comparable.
+The turbulence models take each cell's own molecular viscosity, so water heated at a wall
+and shear-thinning fluids now follow the published wall-friction correlations (Petukhov;
+Dodge and Metzner) more closely.
 
-In a free-surface run, an overset body mesh moving through the water surface could stir up
-currents of several metres per second beside the body. It no longer does.
+Results that change
+-------------------
+A free-surface run built from a case now runs the turbulence model that the physics picks
+(k-omega SST for the free-fall lifeboat template). Before, it ran laminar even when SST was
+chosen, so free-surface results made with 0.10.0 are not comparable. Turbulent runs whose
+gas density varies (gas mixtures, reacting flow) change slightly, because the turbulence
+models take each cell's viscosity; runs where nothing varies the viscosity are bit for bit
+unchanged by that.
 
-Studio showed lattice Boltzmann runs at tens of thousands of MLUPS now and then, and such a
-run could go quiet for seconds. The speed is now measured over the last two seconds.
-
-Documentation
--------------
-The README and VALIDATION.md give every reference case a status (validated, partial, not
-yet) and say where FluidCraft misses, and by how much. The README also says how FluidCraft is
-built: by AI coding agents directed by one engineer. Its results are not for safety-critical
-decisions.
+Not in these packages
+---------------------
+The finite-volume solvers on the GPU (experimental) are in the source code, behind the gpu
+feature of fluidcraft-fv, and need a build from source. CHANGELOG.md in the source
+repository says what they do and how they were checked.
 
 Known open points
 -----------------

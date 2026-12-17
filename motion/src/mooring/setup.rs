@@ -5,6 +5,7 @@
 //! stiffness and the periods of the body on its lines.
 
 use super::catenary::CatenaryLine;
+use super::dynamic::{Clump, DynamicLine, Water};
 use super::{natural_periods, Line, LineKind, MooringSystem, OffsetPoint};
 use crate::math::Vec3;
 use crate::state::Kinematics;
@@ -48,6 +49,32 @@ pub fn line(l: &MooringLine, sea: &Sea) -> Result<Line, String> {
             }
             LineKind::Taut { ea: l.ea, length: l.length, damping: l.damping.max(0.0) }
         }
+        LineType::Dynamic => {
+            let r = l.resolve_dynamic(sea)?;
+            if !(r.weight > 0.0) {
+                return Err(format!("{what}: its weight in water is {:.1} N/m; a dynamic line starts from the catenary of a line that sinks", r.weight));
+            }
+            if sea.gravity.is_none() {
+                return Err(format!("{what}: a dynamic line hangs by its weight, but the physics has no gravity"));
+            }
+            if !(l.ea > 0.0) {
+                return Err(format!("{what}: its axial stiffness EA must be above zero"));
+            }
+            if r.segments < 2 {
+                return Err(format!("{what}: a dynamic line needs at least 2 segments"));
+            }
+            let mut d = DynamicLine::new(l.length, r.segments, r.mass_per_length, r.weight, l.ea);
+            d.ba = r.internal_damping;
+            (d.diameter, d.cdn, d.cdt, d.can, d.cat) = (r.diameter, r.drag_normal, r.drag_tangential, r.added_mass_normal, r.added_mass_tangential);
+            (d.seabed_stiffness, d.seabed_damping, d.slip_speed) = (r.seabed_stiffness, r.seabed_damping, r.slip_speed);
+            d.seabed_friction = l.seabed_friction.max(0.0);
+            d.water_density = sea.density;
+            d.g = sea.g();
+            d.current = l.dynamic.current.into();
+            d.settle = l.dynamic.settle;
+            d.clumps = l.dynamic.clumps.iter().map(|c| Clump { at: c.distance, mass: c.mass, volume: c.volume }).collect();
+            LineKind::Dynamic { line: Box::new(d) }
+        }
     };
     Ok(Line { name: l.name.clone(), anchor: l.anchor.into(), fairlead: l.fairlead.into(), kind, mbl: l.mbl.filter(|m| *m > 0.0) })
 }
@@ -69,7 +96,32 @@ pub fn system(setup: &Setup, body: &Body) -> Result<Option<MooringSystem>, Strin
     if !errors.is_empty() {
         return Err(format!("body \"{}\": {}", body.name, errors.join("; ")));
     }
-    Ok(Some(MooringSystem::new(lines, body.cg.into(), sea.up().into())))
+    let mut m = MooringSystem::new(lines, body.cg.into(), sea.up().into());
+    if m.has_dynamic() {
+        m.set_water(water(setup, &sea));
+    }
+    Ok(Some(m))
+}
+
+/// The waves' water velocity for dynamic lines: the first free-surface physics' waves (above
+/// their surface the lines are in air: no water velocity), None in calm water. A uniform
+/// current is the line's own setting. Depth: the waves' own, else the still water level down to
+/// the lowest anchor.
+pub fn water(setup: &Setup, sea: &Sea) -> Option<Water> {
+    let w = setup.physics.iter().find(|c| c.free_surface())?.waves.as_ref()?;
+    let level = sea.level.unwrap_or(0.0);
+    let up = sea.up();
+    let bottom = setup.bodies.iter().flat_map(|b| b.mooring.iter()).map(|l| l.anchor[0] * up[0] + l.anchor[1] * up[1] + l.anchor[2] * up[2]).fold(f64::INFINITY, f64::min);
+    let depth = w.depth.unwrap_or(if bottom.is_finite() && level - bottom > 0.0 { level - bottom } else { 1.0e3 });
+    let (wave, _) = w.wave.build(depth, sea.g()).ok()?;
+    let field = fluidcraft_waves::WaveField::new(wave, level, up, w.heading, w.origin, fluidcraft_waves::Ramp { duration: w.ramp.value }).ok()?;
+    Some(Water(std::sync::Arc::new(move |p: Vec3, t: f64| {
+        let q = p.to_array();
+        if q[0] * field.up[0] + q[1] * field.up[1] + q[2] * field.up[2] > field.surface(q, t) {
+            return Vec3::ZERO;
+        }
+        Vec3::from_array(field.velocity(q, t))
+    })))
 }
 
 /// One line at the start, without a run.
@@ -92,6 +144,14 @@ pub struct LineSummary {
     pub mbl: Option<f64>,
     /// Pretension as a share of the breaking load.
     pub share: Option<f64>,
+}
+
+/// One line's shape at the start in its vertical plane, for drawing: the horizontal distance
+/// from the anchor and the height above it, m.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LineShape {
+    pub name: String,
+    pub points: Vec<[f64; 2]>,
 }
 
 /// What a body's lines do without a run: at its start position (where it is drawn, at rest),
@@ -118,6 +178,8 @@ pub struct Summary {
     pub heave: Vec<OffsetPoint>,
     /// Lines the solver could not represent at the start.
     pub notes: Vec<String>,
+    /// Each line's shape at the start (a dynamic line's nodes start on its catenary).
+    pub shapes: Vec<LineShape>,
 }
 
 /// A round number at or below `x` (1, 2 or 5 times a power of ten).
@@ -140,6 +202,7 @@ pub fn default_offset(m: &MooringSystem) -> (f64, String) {
             LineKind::Catenary { .. } => (l.fairlead - l.anchor).dot(m.up).abs(),
             LineKind::Spring { rest, .. } => rest.max((l.fairlead - l.anchor).norm()),
             LineKind::Taut { length, .. } => *length,
+            LineKind::Dynamic { .. } => (l.fairlead - l.anchor).dot(m.up).abs(),
         })
         .filter(|s| *s > 0.0)
         .collect();
@@ -170,6 +233,26 @@ pub fn summary(setup: &Setup, body: &Body, max_offset: Option<f64>, points: usiz
     let surge = m.offset_curve(&k0, Vec3::X, &offsets);
     let sway = m.offset_curve(&k0, Vec3::Y, &offsets);
     let heave = m.offset_curve(&k0, up, &offsets);
+    let shapes = m
+        .lines
+        .iter()
+        .map(|l| {
+            let d = l.fairlead - l.anchor;
+            let z = d.dot(m.up);
+            let x = (d - m.up * z).norm();
+            let cat = match &l.kind {
+                LineKind::Catenary { line, .. } => Some(*line),
+                LineKind::Dynamic { line } => line.catenary(),
+                _ => None,
+            };
+            let straight = || (0..=40).map(|i| [x * i as f64 / 40.0, z * i as f64 / 40.0]).collect();
+            let points = match cat.and_then(|c| super::catenary::solve(&c, x, z, None).ok().map(|s| (c, s))) {
+                Some((c, sol)) => super::catenary::profile(&c, &sol, x, z, 40).into_iter().map(|(a, b)| [a, b]).collect(),
+                None => straight(),
+            };
+            LineShape { name: l.name.clone(), points }
+        })
+        .collect();
     let lines = m
         .lines
         .iter()
@@ -200,6 +283,7 @@ pub fn summary(setup: &Setup, body: &Body, max_offset: Option<f64>, points: usiz
         sway,
         heave,
         notes: m.take_notes(),
+        shapes,
     }))
 }
 
@@ -275,6 +359,30 @@ mod tests {
         fluidcraft_case::mooring::set(&mut s2, &bn, bad).unwrap();
         let e = system(&s2, s2.bodies.iter().next().unwrap()).unwrap_err();
         assert!(e.contains("East") && e.contains("weight"), "{e}");
+    }
+
+    #[test]
+    fn a_dynamic_case_line_starts_on_its_catenary_and_its_summary_is_the_catenary_statics() {
+        let mut s = moored();
+        let b = s.bodies.iter().next().unwrap().clone();
+        let cat = summary(&s, &b, None, 2).unwrap().unwrap();
+        for name in ["East", "West"] {
+            fluidcraft_case::mooring::make_dynamic(&mut s, "Buoy", name, Some(40)).unwrap();
+        }
+        let b = s.bodies.iter().next().unwrap().clone();
+        let dynamic = summary(&s, &b, None, 2).unwrap().unwrap();
+        assert_eq!(dynamic.lines[0].kind, "dynamic line");
+        assert!((dynamic.lines[0].pretension / cat.lines[0].pretension - 1.0).abs() < 1e-12);
+        // in a run the nodes start on the catenary: the fairlead's tension is the catenary's within 1 %
+        let mut m = system(&s, &b).unwrap().unwrap();
+        assert!(m.has_dynamic());
+        let k = Kinematics { pos: b.cg.into(), ..Default::default() };
+        m.init_dynamic(&k);
+        let l = m.loads(&k);
+        let t = m.states()[0].tension;
+        assert!((t / cat.lines[0].pretension - 1.0).abs() < 0.01, "{t} vs {}", cat.lines[0].pretension);
+        assert!(l.force[0].abs() < 0.01 * t, "balanced: {:?}", l.force);
+        assert_eq!(m.shapes().iter().flatten().next().unwrap().len(), 41);
     }
 
     #[test]

@@ -1,5 +1,8 @@
 # Plane channel flow of a power-law fluid (`fv-power-law-channel`)
 
+**Status: verified.** Against the exact Poiseuille solution of a power-law fluid in a plane channel the velocity profile is within 0.92 % (n = 0.5) and 0.47 % (n = 1.5) of the mean speed and the pressure gradient within 0.33 % and 0.24 % (re-run 2026-12-17). Exact solution: no measurement is involved.
+
+
 ## Purpose
 Checks the non-Newtonian viscosity of the pressure-based finite-volume solver
 (`fv/src/viscosity.rs`): the shear rate γ̇ = √(2 S:S) from the velocity gradients, the law

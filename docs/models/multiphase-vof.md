@@ -271,3 +271,9 @@ multiphase`; advisor: `cargo test -p fluidcraft-advisor --lib multiphase`; comma
   incompressible multi-fluid flows based on the improved Volume-Of-Fluid (VOF) method*,
   Colloids and Surfaces A 648 (2022) 129313 (candidate code-to-code reference for three-fluid
   cases; see the dam-break validation case).
+
+## Turbulence
+
+A free-surface run is laminar unless it asks for turbulence; LES, DES and SAS, and the RANS
+models on request, are described in
+[Scale-resolving turbulence with a free surface](free-surface-des.md).

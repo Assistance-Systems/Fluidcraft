@@ -1,0 +1,5 @@
+case,metric,value,lo,hi,source
+# Static displacement of the tip point A of the flag, finest level (5+1) of the FeatFlow reference solution of the benchmark
+# (Turek & Hron 2006). Read on the page on 2026-12-17.
+csm2,ux_A,-0.469000e-3,,,"FeatFlow benchmark page, CSM tests, finest level 5+1 (https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/fsi_benchmark/fsi_tests/fsi_csm_tests.html)"
+csm2,uy_A,-16.9739e-3,,,"FeatFlow benchmark page, CSM tests, finest level 5+1 (https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/fsi_benchmark/fsi_tests/fsi_csm_tests.html)"

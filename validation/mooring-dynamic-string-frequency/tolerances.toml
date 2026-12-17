@@ -1,0 +1,4 @@
+# Acceptance criteria. None here: the quick tier's test (runner = "cargo-test") asserts its own:
+# the lowest frequency within 2 % of the exact one (measured 2026-12-05 and 2026-12-17: 0.7919 Hz against
+# 0.7906 Hz, +0.17 %, as the lumped model's dispersion predicts for 20 segments) and the energy
+# of 15 periods kept within 1e-3 (measured 2.6e-10).

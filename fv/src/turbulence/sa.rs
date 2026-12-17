@@ -472,7 +472,6 @@ impl RansModel for SpalartAllmaras {
 
     fn update(&mut self, flow: &FlowState) {
         let m = flow.m;
-        let nu = flow.nu;
         let n = m.n_cells();
         let ni = m.n_internal();
         let wall = self.wall_cells(flow);
@@ -499,8 +498,10 @@ impl RansModel for SpalartAllmaras {
         let mut gamma = ops::interpolate(m, &self.nu_tilde.cells);
         let nf = m.mesh.n_faces();
         gamma[ni..nf].copy_from_slice(&self.nu_tilde.boundary[..nf - ni]);
-        for v in gamma.iter_mut() {
-            *v = (nu + v.max(0.0)) / SIGMA;
+        // ν on the faces: the reference value, or the cells' molecular viscosity interpolated
+        let nu_f: Option<Vec<f64>> = flow.nu_cells.map(|v| ops::interpolate(m, v));
+        for (f, v) in gamma.iter_mut().enumerate() {
+            *v = (nu_f.as_ref().map_or(flow.nu, |a| a[f]) + v.max(0.0)) / SIGMA;
         }
 
         // Sources, linearised about the current ν̃ with non-negative parts only: production and
@@ -518,7 +519,7 @@ impl RansModel for SpalartAllmaras {
             let nt = self.nu_tilde.cells[c].max(0.0);
             // near a rough wall the distance from its virtual origin (Aupoix & Spalart's d + d₀)
             let d = d_des.as_ref().map_or(flow.y[c], |v| v[c]) + flow.wall.cell_origin(c);
-            let mut s = sources(nt, w2[c].max(0.0).sqrt(), d, nu);
+            let mut s = sources(nt, w2[c].max(0.0).sqrt(), d, flow.nu_at(c));
             // curvature correction (Shur et al. 2000): f_r1 on the production c_b1 S̃ ν̃
             if let Some(f) = flow.curvature {
                 s.production *= f[c];
@@ -538,7 +539,7 @@ impl RansModel for SpalartAllmaras {
 
         for c in 0..n {
             let nt = self.nu_tilde.cells[c];
-            self.nut[c] = nt * fv1(nt / nu);
+            self.nut[c] = nt * fv1(nt / flow.nu_at(c));
         }
     }
 
@@ -569,16 +570,19 @@ impl RansModel for SpalartAllmaras {
     /// On an internal face, the mean of ν + ν_t along the line between the two cell centres
     /// with ν̃ linear along it ([`SaWallLaw::mean_viscosity`]), less ν; on a boundary face, the
     /// owner cell's ν_t.
-    fn face_nut(&self, m: &FvMesh, nu: f64) -> Option<Vec<f64>> {
+    fn face_nut(&self, m: &FvMesh, nu: f64, nu_cells: Option<&[f64]>) -> Option<Vec<f64>> {
         let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
         let ni = m.n_internal();
-        let chi: Vec<f64> = self.nu_tilde.cells.iter().map(|v| v.max(0.0) / nu).collect();
+        let nu_at = |c: usize| nu_cells.map_or(nu, |v| v[c]);
+        let chi: Vec<f64> = self.nu_tilde.cells.iter().enumerate().map(|(c, v)| v.max(0.0) / nu_at(c)).collect();
         let phi: Vec<f64> = chi.par_iter().map(|&x| self.law.phi(x)).collect();
         let nut_f = (0..m.mesh.n_faces())
             .map(|f| {
                 if f < ni {
                     let (p, n) = (own[f], nb[f]);
-                    nu * (mean_ratio(chi[p], chi[n], phi[p], phi[n]) - 1.0).max(0.0)
+                    // with a varying ν the face takes the mean of the two cells'
+                    let nu_face = if nu_cells.is_some() { 0.5 * (nu_at(p) + nu_at(n)) } else { nu };
+                    nu_face * (mean_ratio(chi[p], chi[n], phi[p], phi[n]) - 1.0).max(0.0)
                 } else {
                     self.nut[own[f]]
                 }

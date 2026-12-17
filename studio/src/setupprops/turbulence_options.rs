@@ -22,11 +22,16 @@ const KATO_LAUNDER_WHEN: &str = "For flow that runs into bodies: bluff bodies, b
 /// What it does once on.
 const KATO_LAUNDER_ON: &str = "Turbulence is produced from strain times vorticity (ν_t S Ω) instead of the strain alone (ν_t S²): the same in shear flow, almost none where the flow stagnates.";
 
+/// When to damp the turbulence at the interface.
+const INTERFACE_DAMPING_WHEN: &str = "For a sheared flow under a smooth surface, such as a stratified channel or a hydraulic jump: a source in the specific dissipation rate keeps the model from making turbulence in the interface cells, where it has no business. Off by default.";
+/// What it does once on.
+const INTERFACE_DAMPING_ON: &str = "The factor B scales the source: 1 is weak, 10 the usual value of Menter's near-wall treatment. The best value depends on the mesh.";
+
 /// Why an option made for `made_for` (the models `applies` takes) cannot be switched on for
 /// physics `c`, if it cannot.
 fn why_not(c: &Continuum, applies: fn(Turbulence) -> bool, made_for: &str) -> Option<String> {
-    if c.free_surface() {
-        Some("the free-surface solver does not apply it yet".into())
+    if c.free_surface() && !fluidcraft_case::free_surface_turbulence::takes(c.turbulence) {
+        Some(format!("the free-surface solver does not take {}", c.turbulence.label()))
     } else if !c.equation_of_state.is_constant_density() {
         Some("the density-based solver runs without a turbulence model".into())
     } else if !applies(c.turbulence) {
@@ -42,6 +47,33 @@ impl Panel<'_> {
     pub(super) fn turbulence_options(&mut self, ui: &mut egui::Ui, c: &Continuum) {
         self.qcr(ui, c);
         self.kato_launder(ui, c);
+        self.free_surface_turbulence(ui, c);
+    }
+
+    /// The damping at the interface of a free-surface run and its factor (`free_surface_turbulence.set`),
+    /// shown for the models that have an ω equation.
+    fn free_surface_turbulence(&mut self, ui: &mut egui::Ui, c: &Continuum) {
+        use fluidcraft_case::free_surface_turbulence as fst;
+        if !c.free_surface() || !fst::model_runs(c) {
+            return;
+        }
+        let damping = c.free_surface_turbulence.as_ref().and_then(|b| b.interface_damping.as_ref());
+        if damping.is_none() && !fst::damping_applies(c) {
+            return;
+        }
+        self.check(ui, "interface_damping", "Interface damping", damping.is_some(), None);
+        match damping {
+            Some(d) => {
+                crate::app::field(ui, "Damping factor B");
+                if let Some(v) = self.num_box(ui, "interface_damping.factor", "Damping factor B", Some(d.factor.value), "", fluidcraft_case::units::Dim::NONE, 90.0, "10") {
+                    self.change("interface_damping.factor", json!(v));
+                }
+                ui.end_row();
+                let why = (!fst::damping_applies(c)).then(|| format!("made for k-ω SST and the DES and SAS built on it, not {}", c.turbulence.label()));
+                text(ui, "", RichText::new(why.map_or(INTERFACE_DAMPING_ON.to_string(), |w| format!("Not applied: {w}."))).weak());
+            }
+            None => text(ui, "", RichText::new(INTERFACE_DAMPING_WHEN).weak()),
+        }
     }
 
     fn qcr(&mut self, ui: &mut egui::Ui, c: &Continuum) {
@@ -112,13 +144,15 @@ pub(super) fn options_edit(c: &Continuum, key: &str, new: Value) -> Option<(&'st
             "kato_launder.set",
             json!({"physics": c.name, "on": new.as_bool()?}),
         ),
+        "interface_damping" => ("free_surface_turbulence.set", json!({"physics": c.name, "interface_damping": new.as_bool()?})),
+        "interface_damping.factor" => ("free_surface_turbulence.set", json!({"physics": c.name, "damping_factor": new.as_f64()?})),
         _ => return None,
     })
 }
 
 /// Whether `key` is one of the options' settings.
 pub(super) fn is_option_key(key: &str) -> bool {
-    matches!(key, "qcr" | "qcr.variant" | "kato_launder")
+    matches!(key, "qcr" | "qcr.variant" | "kato_launder" | "interface_damping" | "interface_damping.factor")
 }
 
 #[cfg(test)]

@@ -7,3 +7,6 @@ case,metric,value,lo,hi,source
 # NREL/TP-5000-60601) gives no table of periods; its section 6 names the whole system's
 # platform-pitch natural frequency, 0.037 Hz, which includes the turbine and tower.
 # No row is entered until a value is read off a source that matches the run's set-up.
+# Searched 2026-12-17 (open sources only): the OC6 Phase Ia definition document (NREL/TP-5000-80803) has the offsets of its
+# free-decay tests but no periods and a spring-moored model; Chandramouli et al. (MARINE 2021) is a 1:72.73 model on springs.
+# Neither is this chain system. Still to be read: Coulling et al. 2013 and the OC4 Phase II results.
