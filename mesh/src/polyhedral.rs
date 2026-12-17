@@ -115,7 +115,7 @@ pub fn dual(tets: &PolyMesh) -> Result<PolyMesh, MeshError> {
                 pts.push(scale(add(x[a], x[b]), 0.5));
                 pts.len() - 1
             });
-            let mut centre = |f: usize, pts: &mut Vec<V3>, tc: &mut HashMap<usize, usize>| -> usize {
+            let centre = |f: usize, pts: &mut Vec<V3>, tc: &mut HashMap<usize, usize>| -> usize {
                 *tc.entry(f).or_insert_with(|| {
                     let q = tets.face(f);
                     pts.push(scale(add(add(x[q[0]], x[q[1]]), x[q[2]]), 1.0 / 3.0));
