@@ -52,6 +52,12 @@ click one to look at it, **Live** to come back. **Output** opens the messages; w
 by itself. Studio is dark; **View > Theme** picks light, or follows the computer. On a window
 narrower than 1100 points the properties sit under the tree.
 
+**Settings** (the cog at the top right, **File > Settings…** or Ctrl+,) holds every preference of
+Studio in one window, a page per kind, with a search line: *Appearance* (theme, description
+strip, Output panel), *3D views and mouse* (mouse style, layout, linked cameras), *Units* and
+*Keyboard* (every shortcut). They are kept on this computer between sessions, not in the case;
+only the units can be saved with a case, on the Units page.
+
 ### The simulation tree
 
 Every object of a case is a node in the tree, and you right-click a folder or a node for what
@@ -270,7 +276,7 @@ the run can go on (`can_go_on`) and the step it went on from (`went_on_from_step
 
 In the tree the finite-volume **Solver** has children for the parts of the run that have numerics: *Time stepping* and *Flow* always, *Turbulence* with a RANS model (or DES) and *Energy* with heat or scalars. Selecting one shows its rows of the numerics below.
 
-**Numerics (optional)** in the Solver panel of a finite-volume run holds the controls that
+**Numerics** in the Solver panel of a finite-volume run holds the controls that
 STAR-CCM+ keeps on its solver nodes and Fluent under Solution Methods and Solution Controls:
 *Momentum convection* and *Turbulence convection* (*First order (robust)*, upwind, which smears
 the flow, or *Second order (accurate)*), *Time discretization* of a run in time (*First order
@@ -293,7 +299,7 @@ with its solution when Run or Step goes on; the output window says from which it
 A run that diverges also offers a one-click fix in the output window (a lower under-relaxation, a
 halved time step, a robust flux for supersonic flow): it changes the value through `value.set` and
 starts the run again; `run.status` gives it as `error_fix`.
-The **Expert** fold holds the linear solvers' *Pressure solver tolerance* (0.01), *Momentum solver
+The **Linear solvers (expert)** fold holds the linear solvers' *Pressure solver tolerance* (0.01), *Momentum solver
 tolerance* (0.1), *Pressure solver maximum iterations* (1000) and *Momentum solver maximum iterations*
 (200), set like the rest.
 **CPU threads** (Solver panel; `value.set` field `threads`) is automatic: the environment variable
@@ -346,7 +352,7 @@ asks why one is what it is with `value.explain`, and sets or hands back one with
 
 ### Preferred units
 
-**Tools > Units…** sets the unit each kind of quantity (length, speed, area, mass, temperature,
+**Settings > Units** (Ctrl+, then Units) sets the unit each kind of quantity (length, speed, area, mass, temperature,
 force, pressure, angle) is shown and typed in, in every number box, in report values, on plot
 axes, in probe readouts and in the HTML report. Pick a unit system at once, **SI**, **SI (mm,
 km/h, °C, kN)** or **US (ft, kn, °F, lbf, psi)**, or a unit per kind from its drop-down, which
@@ -584,6 +590,11 @@ ball that meets the air head-on heats faster than a blunt body. Rudolph's nose i
 with local refinement at the nose.
 
 ### Physics models
+
+In the tree a physics shows the models it runs: phases, time, turbulence, gravity and initial
+conditions always, the others (heat, particles, gases, films and the rest) once they are on.
+**+ Turn on a model** under them lists the ones that are off; pick one to see it and switch it on
+in its properties. With the tree filter on, every model shows.
 
 Besides laminar flow, RANS turbulence, heat and free surfaces, the finite-volume solver has the
 models below. Each has its own page. None is validated yet: VALIDATION.md lists the reference
@@ -1097,7 +1108,7 @@ Each kind of node has a small icon in the tree; boundaries show their type (inle
 slip wall, symmetry, free stream, sea). A **dot** on the icon says you changed something there (a value you set, an object
 you edited); a **ring** says it is not up to date, for example a mesh older than its settings.
 
-**Tools > Options…** picks the **Mouse style** of the 3D views (kept between sessions, not part of
+**Settings > 3D views and mouse** picks the **Mouse style** of the 3D views (kept between sessions, not part of
 the case). *FluidCraft*: left-drag turns, right- or middle-drag pans. *STAR-CCM+* and *Fluent*: left-drag turns,
 middle-drag zooms, right-drag pans. In every style Ctrl+left-drag rolls the view, the wheel zooms about the cursor, F
 or a double-click fits, **Save view** (the view's toolbar) keeps the view and **R** comes back to it.
@@ -1242,7 +1253,7 @@ with `help.glossary`; its answer gives the section of this guide as `guide`.
 
 #### Keyboard shortcuts
 
-**Help > Keyboard shortcuts** lists every key, from the same table the keys and the menus take
+**Help > Keyboard shortcuts** (the Keyboard page of Settings) lists every key, from the same table the keys and the menus take
 theirs from. Ctrl is ⌘ on a Mac.
 
 | Keys | What | Where |
@@ -1253,6 +1264,7 @@ theirs from. Ctrl is ⌘ on a Mac.
 | Ctrl+Shift+S | Save case as… | anywhere |
 | Ctrl+K or Ctrl+Shift+P | Search… | anywhere |
 | Ctrl+F | Find in the tree | anywhere |
+| Ctrl+, | Settings… | anywhere |
 | F1 | What is this? | anywhere |
 | Ctrl+Z | Undo | outside fields |
 | Ctrl+Y or Ctrl+Shift+Z | Redo | outside fields |

@@ -2192,3 +2192,27 @@ fn light_structures_need_a_quasi_newton_coupling_and_a_nearly_incompressible_sol
         assert!(rule(r).is_some_and(|r| !r.source.is_empty()), "{r} is not in the catalog with a source");
     }
 }
+
+#[test]
+fn one_surface_part_with_a_force_report_is_offered_a_split_and_many_surfaces_a_breakdown() {
+    use crate::LoadPartFacts;
+    let mut f = fv(Turbulence::KOmegaSst, 1e6);
+    // no load report: nothing to say
+    f.load_parts = Some(LoadPartFacts { parts: vec![("Car".into(), 1, "Car".into())], total_only: vec![], loads: 0 });
+    assert!(!rules(&f).iter().any(|r| r.starts_with("bp.reports.")));
+    // a report on a part that is one surface: split it, with a fix that runs
+    f.load_parts = Some(LoadPartFacts { parts: vec![("Car".into(), 1, "Car".into())], total_only: vec!["Drag".into()], loads: 1 });
+    let found = crate::rules::all(&f);
+    let i = found.iter().find(|i| i.rule == "bp.reports.split_parts").expect("split rule");
+    assert_eq!(i.severity, Severity::Info);
+    assert_eq!(i.fix.as_ref().unwrap().command, "part.surface.split");
+    assert!(!found.iter().any(|i| i.rule == "bp.reports.per_surface"));
+    // several surfaces and a total-only report: point at Per surface
+    f.load_parts = Some(LoadPartFacts { parts: vec![("Car".into(), 5, "Body_1".into())], total_only: vec!["Drag".into()], loads: 1 });
+    let found = crate::rules::all(&f);
+    assert!(found.iter().any(|i| i.rule == "bp.reports.per_surface"));
+    assert!(!found.iter().any(|i| i.rule == "bp.reports.split_parts"));
+    // already per surface: quiet
+    f.load_parts = Some(LoadPartFacts { parts: vec![("Car".into(), 5, "Body_1".into())], total_only: vec![], loads: 1 });
+    assert!(!rules(&f).iter().any(|r| r.starts_with("bp.reports.")));
+}

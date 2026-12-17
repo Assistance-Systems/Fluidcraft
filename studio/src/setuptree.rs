@@ -1372,9 +1372,17 @@ fn setup_folders_in(ui: &mut egui::Ui, cx: &mut Cx, case: &Case) {
         |ui, cx| {
             for c in s.physics.iter() {
                 // the models it runs: waves are a free surface's, so one fluid has none to show
-                let shown = |m: &Model| (*m != Model::Waves || c.free_surface() || c.waves.is_some()) && (*m != Model::Film || !c.free_surface() || c.film.is_some());
-                let models: Vec<(Model, String)> = Model::ALL.into_iter().filter(shown).map(|m| (m, model_text(c, m))).collect();
+                let fits = |m: &Model| (*m != Model::Waves || c.free_surface() || c.waves.is_some()) && (*m != Model::Film || !c.free_surface() || c.film.is_some());
+                // a model that is off stays out of the tree (as in STAR-CCM+'s Models folder),
+                // unless it is selected, has a problem or the filter looks for it; "+ Turn on a
+                // model" lists them
                 let name = c.name.clone();
+                let keep = |m: Model| {
+                    let n = NodeId::Setup(SetupNode::Model(name.clone(), m));
+                    model_on(c, m) || cx.st.selected == &n || cx.st.filtering() || !issues_at(cx.st.issues, &SetupNode::Model(name.clone(), m)).is_empty()
+                };
+                let (models, off): (Vec<Model>, Vec<Model>) = Model::ALL.into_iter().filter(fits).partition(|m| keep(*m));
+                let models: Vec<(Model, String)> = models.into_iter().map(|m| (m, model_text(c, m))).collect();
                 branch(
                     ui,
                     cx,
@@ -1385,6 +1393,7 @@ fn setup_folders_in(ui: &mut egui::Ui, cx: &mut Cx, case: &Case) {
                         for (m, text) in models {
                             node(ui, cx, SetupNode::Model(name.clone(), m), text, m.label(), note("Change it in the properties below."));
                         }
+                        turn_on_menu(ui, cx, &name, &off);
                     },
                     new_menu(new_physics_menu),
                 );
@@ -1757,6 +1766,38 @@ pub fn add_menu(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out: &mut Ve
 }
 
 /// What a physics model is set to, for its tree node: "Time model: transient".
+/// Whether a physics runs model `m`: the models every physics has (phases, time, turbulence,
+/// gravity, initial conditions, a free surface's waves) always, the others when they are on.
+pub fn model_on(c: &fluidcraft_case::setup::Continuum, m: Model) -> bool {
+    match m {
+        Model::Phases | Model::Time | Model::Turbulence | Model::Gravity | Model::Initial => true,
+        Model::Waves => c.free_surface() || c.waves.is_some(),
+        _ => {
+            let t = model_text(c, m);
+            !(t.ends_with(": off") || t.ends_with(": none") || t.ends_with(": constant density"))
+        }
+    }
+}
+
+/// The row under a physics' models that lists the models it does not run: a pick selects the
+/// model, whose properties turn it on.
+fn turn_on_menu(ui: &mut egui::Ui, cx: &mut Cx, physics: &str, off: &[Model]) {
+    if off.is_empty() || cx.st.filtering() {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.add_space(ui.spacing().indent * 2.0);
+        let r = ui.menu_button(egui::RichText::new(format!("+ Turn on a model ({})", off.len())).weak(), |ui| {
+            ui.weak("Models this physics does not run yet. Pick one to see it and turn it on in its properties.");
+            for m in off {
+                let n = NodeId::Setup(SetupNode::Model(physics.to_string(), *m));
+                crate::tree::item(ui, m.label(), Command::Select(n), cx.out);
+            }
+        });
+        r.response.on_hover_text("Heat, particles, gases, reactions, films and the other models that are off; they stay out of the tree until you use them");
+    });
+}
+
 pub fn model_text(c: &fluidcraft_case::setup::Continuum, m: Model) -> String {
     let word = |v: Value| v.as_str().map(choice_label).unwrap_or_default();
     match m {

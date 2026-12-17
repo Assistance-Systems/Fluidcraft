@@ -85,6 +85,10 @@ format or the command layer. The Windows package carries the newest version's no
   `bp.fsi.low_density_ratio` (IQN-ILS for light structures) and `bp.fsi.solid_incompressible`.
   Turek & Hron's FSI2 and FSI3 no longer need an external solver. See
   [docs/models/fsi.md](docs/models/fsi.md).
+- **Settings in one place.** File > Settings…, Tools > Settings…, the cog at the top right or
+  Ctrl+, open one window with a page per kind and a search line: Appearance (theme, description
+  strip, Output panel), 3D views and mouse (mouse style, layout, linked cameras), Units and
+  Keyboard. Tools > Units…, Tools > Options… and Help > Keyboard shortcuts open it at their page.
 - **Examples on the start page.** "Try an example" shows a card with a picture for each folder
   under `examples\` next to the program that holds an `example.txt` (title on the first line, a
   one-line description on the second). Clicking one opens a copy in `Documents\FluidCraft
@@ -106,8 +110,24 @@ format or the command layer. The Windows package carries the newest version's no
 - **Turbulent runs whose gas density varies (gas mixtures, reacting flow) change slightly**: the
   turbulence models take each cell's μ/ρ instead of the reference viscosity. See
   [docs/models/turbulence-local-viscosity.md](docs/models/turbulence-local-viscosity.md).
+- **The tree shows the physics models a case runs.** Phases, time, turbulence, gravity and initial
+  conditions always; heat, particles, gases, films and the rest once they are on.
+  "+ Turn on a model" under them lists those that are off. A model with a problem, the selected one
+  and every model while the tree filter is on still show.
+- The "Next:" box above the tree shows the first clause of a long message, the whole message on
+  hover, and a click on it selects the node it is about.
+- The tree and the properties stop at a share of the window, so a long line in a panel no longer
+  squeezes the 3D view. Solver folds are named *Numerics*, *Linear solvers (expert)* and
+  *Multigrid (expert)*. The Solve tab says "Step runs N". Render test moved to Help; Create HTML
+  report is in File only.
 - The free-fall lifeboat template is no longer offered in the New case dialog or on the start page.
   It is still there for `template.apply`, agents and case files made from it.
+
+### Fixed
+- A case just opened (or a new empty case) showed as unsaved, because Studio filled in its
+  automatic precision after opening it; it also left a recovery file behind.
+- Debug builds showed a red "internal: a panel changed the case without a command" line on the
+  start page.
 
 ## [0.10.0] – 2026-12-14 (first public alpha)
 
