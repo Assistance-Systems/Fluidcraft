@@ -36,6 +36,21 @@ format or the command layer. The Windows package carries the newest version's no
   closed sloshing box (tests `gpu_les`, `gpu_des`); the speed on a real card is measured with
   `cargo run --release -p fluidcraft-fv --features gpu --example gpu_les_bench`. See
   [docs/models/les-des.md](docs/models/les-des.md).
+- **Non-Newtonian fluids run on the GPU path.** Built with the `gpu` feature, the finite-volume solver now takes a
+  fluid whose viscosity follows the shear rate to the graphics card, laminar and with k-ω SST (all wall
+  treatments), SST-DES, -DDES, -IDDES, WALE and Smagorinsky: each outer iteration the card computes the strain rate
+  from its own velocity gradients, the viscosity of each cell from any of the seven laws (with the yield-stress
+  regularisation, the bounds and the relaxation in the logarithm), the viscosity of each face and of each no-slip
+  wall as the CPU does, and the force (∇u)ᵀ·∇ν; the turbulence models take the viscosity of each cell and wall
+  face there too. What stays on the CPU is named by the run (a viscosity or other property that follows the
+  temperature, which needs the energy equation, and the test switch that holds the turbulence model at the
+  reference viscosity). The CPU's results are unchanged, bit for bit. On a software Vulkan device with 64-bit
+  numbers the card's iterations equal the CPU's to 1e-11 (laminar channels and cavities) and 1e-13 to 1e-10
+  (turbulence models), and the validation channels `fv-power-law-channel` and `fv-bingham-channel` run to
+  convergence on the card to the same errors as on the CPU (velocity 0.92 %, 0.47 % and 0.31 %, pressure
+  gradient +0.33 %, +0.24 % and −0.68 %); tests in `fv/tests/gpu_non_newtonian.rs`. See
+  [docs/models/non-newtonian.md](docs/models/non-newtonian.md) and
+  [docs/models/turbulence-local-viscosity.md](docs/models/turbulence-local-viscosity.md).
 - **The density-based (compressible) solver runs in time.** Set the physics to transient (or pick
   "transient" in Solver > Time, the solver menu, `physics_set {time: transient}` or
   `solver_set {method: fv_density, time: transient}`): each time step advances the flow by the

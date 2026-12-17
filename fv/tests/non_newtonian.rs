@@ -10,6 +10,7 @@
 
 use fluidcraft_case::rheology::{NonNewtonian, ViscosityLaw};
 use fluidcraft_fv::simple::{FlowBc, Settings, Simple};
+use fluidcraft_fv::turbulence::{Inflow, Model, WallTreatment};
 use fluidcraft_fv::FvMesh;
 use fluidcraft_mesh::block::BlockMesh;
 use fluidcraft_mesh::PatchKind;
@@ -218,4 +219,34 @@ fn power_law_cavity_runs() {
         assert!(r.u[0] < 1e-5 && r.p < 1e-5, "n = {index}: did not converge: {r:?}");
         assert!(u_min < -0.05 && u_min > -0.6, "n = {index}: primary vortex {u_min}");
     }
+}
+
+/// What keeps a case off the GPU solver (cargo feature `gpu`; `Simple::gpu_blockers` answers without it): a viscosity that follows
+/// the shear rate does not, laminar or with k-ω SST (the device has the laws and gives the model the fluid's viscosity); the test switch
+/// that holds the turbulence model at the reference viscosity does, and names itself in plain words.
+#[test]
+fn a_shear_rate_law_is_not_what_keeps_a_case_off_the_gpu() {
+    let case = |turbulence: bool, reference: bool| {
+        let mesh = BlockMesh::new_2d(8, 8, [0.0, 0.0], [1.0, 0.1], 0.1)
+            .side(0, "inlet", PatchKind::Patch)
+            .side(1, "outlet", PatchKind::Patch)
+            .side(2, "walls", PatchKind::Wall)
+            .side(3, "walls", PatchKind::Wall)
+            .build()
+            .unwrap();
+        let bcs = [("inlet", FlowBc::inlet(|_| [1.0, 0.0, 0.0])), ("outlet", FlowBc::Outlet(0.0)), ("walls", FlowBc::Wall([0.0; 3]))];
+        let law = NonNewtonian::new(ViscosityLaw::PowerLaw { consistency: 1.5e-5, index: 0.6 });
+        let nu0 = law.viscosity(1.0);
+        let mut s = Simple::new(FvMesh::new(mesh), &bcs, Settings { nu: nu0, ..Default::default() }).unwrap();
+        s.set_non_newtonian(law, 1.0);
+        if turbulence {
+            s.enable_turbulence(Model::KOmegaSst, WallTreatment::AllYPlus, Inflow::from_intensity(1.0, 0.05, 10.0, nu0), &[]).unwrap();
+        }
+        s.turbulence_reference_viscosity = reference;
+        s
+    };
+    assert!(case(false, false).gpu_blockers().is_empty(), "{:?}", case(false, false).gpu_blockers());
+    assert!(case(true, false).gpu_blockers().is_empty(), "{:?}", case(true, false).gpu_blockers());
+    let b = case(true, true).gpu_blockers();
+    assert!(b.len() == 1 && b[0].contains("non-Newtonian") && b[0].contains("reference viscosity"), "{b:?}");
 }

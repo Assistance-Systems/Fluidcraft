@@ -12,10 +12,7 @@ const L_A_PLUS: real = 26.0;
 // width delta (cells); ie the wall distance (cells); ig the nearest wall face of every cell as a boundary face number
 // (any negative number: none); ih the friction velocity of the wall faces (a boundary array); sc [C_w or C_s, nu];
 // oa nu_t.
-@compute @workgroup_size(256)
-fn k_l_nut(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-    let c = gid(g, nw);
-    if (c >= p.n) { return; }
+fn l_nut_at(c: u32, cs: real, nu_wall: real) {
     var gg = array<real, 9>(
         ia[c], ia[p.nc + c], ia[2u * p.nc + c],
         ib[c], ib[p.nc + c], ib[2u * p.nc + c],
@@ -28,11 +25,10 @@ fn k_l_nut(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups)
         }
     }
     let delta = id[c];
-    let cs = sc[0];
     if (p.i0 == 1u) {
         var damping = real(1);
         if (ig[c] >= real(0)) {
-            let yp = ie[c] * ih[u32(ig[c])] / sc[1];
+            let yp = ie[c] * ih[u32(ig[c])] / nu_wall;
             damping = real(1) - rexp(-max(yp, real(0)) / L_A_PLUS);
         }
         let a = cs * delta * damping;
@@ -67,4 +63,22 @@ fn k_l_nut(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups)
     }
     let a = cs * delta;
     oa[c] = a * a * (sd * sqrt(sd)) / den;
+}
+
+@compute @workgroup_size(256)
+fn k_l_nut(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    l_nut_at(c, sc[0], sc[1]);
+}
+
+// The same with the molecular viscosity of every wall face (a non-Newtonian fluid): the damping takes the viscosity at the
+// cell's nearest wall face, from the array ii (a boundary array, the face's number is ig); sc [C_w or C_s].
+@compute @workgroup_size(256)
+fn k_l_nut_v(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    var nu_wall = real(1);
+    if (ig[c] >= real(0)) { nu_wall = ii[u32(ig[c])]; }
+    l_nut_at(c, sc[0], nu_wall);
 }
