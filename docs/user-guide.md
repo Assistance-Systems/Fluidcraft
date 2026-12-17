@@ -1358,19 +1358,21 @@ the name):
   run, and explains the results and their limits.
 
 **Compact tool schemas.** A client that puts every tool definition in the model's context at the
-start of a conversation has no room for the full JSON Schemas: the list of the 310 command tools
-would be about 1 059 000 characters (roughly 265 000 tokens, at about 4 characters per token: an
+start of a conversation has no room for the full JSON Schemas: the list of the more than 300 command tools
+would be over a million characters (more than 250 000 tokens, at about 4 characters per token: an
 approximation), because the schema of every tool repeats the definitions of the objects it takes
 (`physics_add` alone is about 128 000 characters). By default `tools/list` therefore carries compact
 input schemas: every parameter keeps its name, type, description and default, a choice from a short
 list keeps its values, and a small object is written out; a parameter that is a big object (a
 report, a boundary, a physics) is shown as an object with no properties, and its description ends
-with `Full schema: tool_schema {tool: "report_add"}`. The whole list is then about 279 000
-characters (roughly 70 000 tokens), of which about 110 000 are the tools' descriptions. The tool
+with `Full schema: tool_schema {tool: "report_add"}`. The whole list is then a little under
+300 000 characters (roughly 70 000 tokens or more, growing with each release), of which over a third are the tools' descriptions. The tool
 `tool_schema {tool}` returns the full JSON Schema of one tool, with its definitions, exactly as the
 command layer defines it, and the server's instructions tell an agent to read it before it fills in
 such a parameter. `fluidcraft-mcp --full-schemas` sends the full schemas in the list instead, for a
-client that can take them; `--tools` prints them either way.
+client that can take them; `--tools` prints them either way. For a client with a tool limit,
+`fluidcraft-mcp --toolset core` lists about 35 tools and reaches every other command through
+`command_call` (see [AI agents](ai-agents.md)).
 
 Every tool is a command of the shared command layer (`api/`, crate `fluidcraft-api`), the same
 commands FluidCraft Studio uses, so an agent can do what a person can do:

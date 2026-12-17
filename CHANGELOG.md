@@ -8,6 +8,8 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **`fluidcraft-mcp --toolset core`** lists about 35 tools for the basic loop instead of more than 300, for agent clients with a tool limit; `command_call {command, params}` reaches every other command and `command_search {query}` finds one. `fluidcraft-mcp --version` prints the version.
+- **Plots are found by a unique prefix or their only report's name** (`plot_render {name: "Drag coefficient"}` finds "Drag coefficient monitor").
 - **Full viscous stress at the free surface (option, off by default).** The free-surface solver's momentum
   equation takes the viscous force as ∇·(μ∇u) and leaves out ∇·(μ(∇u)ᵀ), which is zero where μ is uniform but, where μ jumps at the
   interface, is half of the normal viscous stress that damps a wave: a small standing wave on a viscous liquid decayed
@@ -57,6 +59,10 @@ format or the command layer. The Windows package carries the newest version's no
   physics' time step, time-accurate (SSP-RK3), sub-cycled at the largest stable step of the explicit
   scheme. Without a time step of yours the run takes the stable one. Restart files carry the time.
   Before, the run was refused with "steady flow only".
+
+### Fixed
+- **The command line rejects an unknown option** (`fluidcraft tunnel part.stl --cell 64` no longer runs the default grid in silence): `error: unknown option --cell`, exit code 2. `fluidcraft --help` starts with example commands.
+- **`fluidcraft-mcp` names an unknown option** before its usage, and `--connect` with a port where no Studio listens says so in plain words. **`fluidcraft-studio --version` and `--help`** print and exit without a window; with no display Studio says so plainly.
 
 ## [0.11.0] – 2026-12-17
 
