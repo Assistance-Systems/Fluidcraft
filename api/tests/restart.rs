@@ -119,7 +119,7 @@ fn a_refined_lattice_says_why_it_cannot_continue_instead_of_picking_another_grid
     execute(&mut s, "case.set", json!({"speed": 1.0, "cells": 32, "out": dir.join("out")})).unwrap();
     execute(&mut s, "case.set", json!({"refinement": {"mode": "auto"}})).unwrap_or_default();
     assert!(s.refined_lattice(), "32 cells with auto refinement are a refined lattice");
-    let e = execute(&mut s, "run.resume", json!({})).err().expect("a refined lattice cannot be continued");
+    let e = execute(&mut s, "run.resume", json!({})).expect_err("a refined lattice cannot be continued");
     assert!(e.message.contains("refined lattice"), "{}", e.message);
     execute(&mut s, "case.set", json!({"refinement": {"mode": "off"}})).unwrap_or_default();
     assert!(!s.refined_lattice());

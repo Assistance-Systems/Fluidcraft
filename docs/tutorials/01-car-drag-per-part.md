@@ -46,9 +46,9 @@ Click the surface under **Surfaces**. Its panel holds the cutting tools:
 
 Click a surface in the tree to see which piece it is: it is drawn in colour in the Geometry view.
 Give it a name in **Name** and press **Rename** (or select it and press F2): `Body`, `Cabin`,
-`Wheel_FL`, `Wheel_FR`, … A surface that sits inside the others (a wheel behind the body) has no
-outline in the view; guess from its place in the list, or Split by angle on the body to see the
-pieces one at a time.
+`Wheel_FL`, `Wheel_FR`, … A surface that is hidden behind the others (a wheel behind the body) is
+not outlined in the view: orbit the view (left-drag) to the other side to find it. The pieces are
+numbered in the order of the file.
 
 ![After Split apart: eight surfaces in the tree, the selected one drawn in colour](images/01-split-apart.png)
 
@@ -78,18 +78,20 @@ finite-volume solver**.
    the tunnel is two car lengths below the car, and a moving road there does nothing for the
    wheels.
 2. **The road moves with the wind.** Right-click **Tunnel sides** in the tree and pick **Split by
-   surface (4)**: you get Tunnel sides −Y, +Y, −Z and +Z. Select **Tunnel sides −Z** (the floor) and press **Moving
-   ground at the free-stream speed**. The side becomes a wall that slides at the inlet speed
-   (*Wall moves: Slides*, velocity 30 0 0 m/s). Press it after you have set the speed. Without a
-   moving road the floor grows a boundary layer a road does not have, and the flow under the car is wrong.
+   surface (4)**: you get Tunnel sides −Y, +Y, −Z and +Z. Select **Tunnel sides −Z** (the floor)
+   and press **Moving ground at the free-stream speed**. The side becomes a wall that slides at
+   the inlet speed (*Wall moves: Slides*, velocity 30 0 0 m/s). Press it after you have set the
+   speed. Without a moving road the floor grows a boundary layer that a road does not have, and
+   the flow under the car is wrong.
 
    ![Tunnel sides −Z as a wall that slides at 30 m/s](images/01-moving-ground.png)
-3. **The wheels turn** (skip this for a first run: the drag changes by a few percent, but the
-   numbers work). Right-click **Part surface (wall)** and pick **Split by surface**, select a
-   wheel's boundary and set **Wall moves** to *Rotates about an axis*. Give the **Axis origin**
-   (the wheel's centre, X, Y and Z in metres), an **Axis direction** of `0 -1 0` (the bottom of
-   the tyre then moves towards +X, like the road) and the **Rotation rate** in rpm: speed ÷ tyre
-   radius × 9.55. At 30 m/s and a radius of 0.33 m that is 868 rpm. Repeat for each wheel.
+3. **The wheels turn** (skip this for a first run: the case works with fixed wheels, but the drag
+   will differ somewhat from a car whose wheels turn). Right-click **Part surface (wall)** and
+   pick **Split by surface**, select a wheel's boundary and set **Wall moves** to *Rotates about
+   an axis*. Give the **Axis origin** (the wheel's centre, X, Y and Z in metres), an **Axis
+   direction** of `0 -1 0` (the bottom of the tyre then moves towards +X, like the road) and the
+   **Rotation rate** in rpm: speed ÷ tyre radius × 9.55. At 30 m/s and a radius of 0.33 m that is
+   868 rpm. Repeat for each wheel. (The run behind the pictures below had fixed wheels.)
 
 ## 5. The mesh
 
@@ -110,8 +112,14 @@ prism layers and a finer mesh are for the numbers you will quote (step 8).
    run then gives one value for each surface besides the total.
 
    ![The Drag force report with Per surface ticked](images/01-drag-per-surface.png)
+
+   With no surface ticked the report takes **the whole part**: all of the car's own surfaces, and
+   not the tunnel's walls, so the friction on the moving road is not counted as drag on the car.
+   (Release 0.11.0 still counted it, about 2 % of the drag here: with that version type `Part/*`
+   under **Surfaces** and press **Add**, which takes every surface of the part and nothing else.)
 2. Do the same on **Drag coefficient**. Its panel shows the reference area it divides by: the car's
-   frontal area along X (1.97 m² for the test car).
+   frontal area along X (1.97 m² for the test car). The coefficient is the force divided by
+   ½ρU² times that area.
 3. The **Force monitor** plot under **Plots** has **Show each surface**: one line for each surface.
 
 ## 7. Run and read
@@ -119,14 +127,17 @@ prism layers and a finer mesh are for the numbers you will quote (step 8).
 1. Press **Run** (Solve tab, or Ctrl+R). FluidCraft makes the mesh, then iterates. The bar at the
    bottom shows the iteration, seconds per iteration, memory and time left. The plots and the
    scenes update as it goes. The run stops at 2000 iterations or when the residuals reach 1e-5.
+   The test car (about 200 000 cells) takes 0.27 s per iteration on four CPU threads, a little
+   over nine minutes for 2000.
 2. **Results > Values** opens a table: the total drag, and under it each surface's drag and its
    share in %. *Mean*, *Minimum* and *Maximum* are over the last quarter of the run.
 
    ![The Report values table: the total and each surface's value and share](images/01-report-values.png)
 3. Look at the **Force monitor**: the total and each surface as lines. Check that the total has
-   stopped moving before you believe the number.
+   stopped moving before you believe the number. The first iterations swing wildly and stretch the
+   axis, so that the curves you care about look flat: under **Start at** choose *Step* and type 150.
 
-   ![The Force monitor with a line for each surface](images/01-force-per-surface.png)
+   ![The Force monitor with a line for each surface, from step 150](images/01-force-per-surface.png)
 4. **Results > New scene > Pressure** shows where the pressure pushes on the car.
 
 A steady run on a blunt car often never settles into one state, because the wake sheds vortices.
@@ -138,10 +149,11 @@ transient**: the run then follows the flow in time and the report gives its mean
 * Make the mesh finer and run again (**Meshes > Automated mesh**: halve the *Base size*, make the
   prism layers thinner). A drag that moves more than a few percent between two meshes is not
   converged in the mesh.
-* **Tools > Create HTML report** writes the setup, the plots and the advisor's remarks into one
+* **File > Create HTML report…** writes the setup, the plots and the advisor's remarks into one
   page.
-* **Edit > History… > Journal** keeps what you did and can **Save as macro…** for **Play macro…**
-  on another car.
+* **Tools > Macro > Start recording** keeps what you do as a macro that **Play…** runs on another
+  car. Or, afterwards, **Edit > History… > Journal > Save as macro…** keeps what you have already
+  done.
 
 ## If it does not look right
 
@@ -153,6 +165,7 @@ transient**: the run then follows the flow in time and the report gives its mean
 | The wheels and the body are one surface | Wheels share edges with the body | Split by angle with a lower angle (step 2) |
 | Residuals do not fall | Poor cells at sharp edges | **Mesh > Check**: look at the worst cells |
 | The drag curve keeps wobbling | A steady run on a blunt body | **Make the run transient** (step 7) |
+| The plot is a flat line at the top with empty space below | The first iterations stretch the axis | **Start at**: *Step*, 150, in the plot's panel (step 7) |
 
 ## Do it with an AI agent
 

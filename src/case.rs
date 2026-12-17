@@ -3614,12 +3614,17 @@ impl Case {
             }
             known.extend(b.surfaces.iter().cloned());
         }
+        // the setup and the boundaries both name the part's surfaces: each name once, so that a
+        // pattern such as `Part/*` counts the surfaces and not the lists
+        let mut seen = std::collections::HashSet::new();
+        known.retain(|k| seen.insert(k.clone()));
         known
     }
 
     /// The surfaces a report with `per_surface` gives a value for besides its total, as the
-    /// finite-volume mesh names them: those of [`Case::report_surfaces`] its `surfaces` match (all
-    /// of them when it names none), or for a surface statistic each of its parts, a pattern with
+    /// finite-volume mesh names them: those of [`Case::report_surfaces`] its `surfaces` match (the
+    /// whole part's when it names none: its own surfaces, and the tunnel's sides only when the
+    /// case has no other), or for a surface statistic each of its parts, a pattern with
     /// `*` giving the surfaces it matches. Empty when the report is not one that can be
     /// broken down, or has fewer than two surfaces.
     pub fn breakdown_surfaces(&self, r: &Report) -> Vec<String> {
@@ -3635,7 +3640,10 @@ impl Case {
         };
         match &r.kind {
             ReportKind::Force { .. } | ReportKind::ForceCoefficient { .. } | ReportKind::Moment { .. } | ReportKind::MomentCoefficient { .. } | ReportKind::CentreOfPressure { .. } => {
-                for k in known.iter().filter(|k| r.surfaces.is_empty() || r.surfaces.iter().any(|p| surface_matches(p, k))) {
+                // naming none is the whole part: its own surfaces, not the tunnel's sides (the
+                // solver's total leaves them out), unless the case has no others
+                let sides_count = !known.iter().any(|k| !k.starts_with("domain/"));
+                for k in known.iter().filter(|k| if r.surfaces.is_empty() { sides_count || !k.starts_with("domain/") } else { r.surfaces.iter().any(|p| surface_matches(p, k)) }) {
                     push(k.clone());
                 }
             }

@@ -71,6 +71,11 @@ fn split_by_angle_previews_splits_renames_combines_and_boundaries_follow() {
     if let Some(b) = s.case.setup.regions.iter().flat_map(|r| r.boundaries.iter()).find(|b| b.name == "Cube wall") {
         assert_eq!(b.surfaces.len(), 6, "the boundary took all the pieces: {:?}", b.surfaces);
     }
+    // the setup and a boundary both name the pieces: the report picker lists each name once
+    // (`Cube/*` there says "matches 6", not 12)
+    let listed = s.case.report_surfaces();
+    let once: std::collections::HashSet<&String> = listed.iter().collect();
+    assert_eq!(listed.len(), once.len(), "a surface is listed twice: {listed:?}");
 
     // rename and combine
     execute(&mut s, "part.surface.rename", json!({"part": "Cube", "from": "box_1", "to": "floor"})).unwrap();
@@ -136,7 +141,7 @@ fn the_cases_one_stl_part_answers_to_the_name_its_setup_gives_its_surface() {
     let on = format!("{}/surface", part.name);
     execute(&mut s, "report.add", json!({"report": {"type": "force", "name": "Drag of the cube", "direction": [1, 0, 0], "surfaces": [on]}})).unwrap();
     let surfaces_of_report = |s: &Session| s.case.reports.0.iter().find(|r| r.name == "Drag of the cube").unwrap().surfaces.clone();
-    assert_eq!(surfaces_of_report(&s), [on.clone()]);
+    assert_eq!(surfaces_of_report(&s), std::slice::from_ref(&on));
 
     // Preview counts the pieces and changes nothing
     let before = s.case.clone();
@@ -157,7 +162,7 @@ fn the_cases_one_stl_part_answers_to_the_name_its_setup_gives_its_surface() {
     // the part gave while it was split are not remembered for it)
     execute(&mut s, "case.undo", json!({})).unwrap();
     assert!(s.case.tunnel.parts.is_empty());
-    assert_eq!(surfaces_of_report(&s), [on.clone()]);
+    assert_eq!(surfaces_of_report(&s), std::slice::from_ref(&on));
     let p = execute(&mut s, "part.surface.preview", json!({"part": part.name, "surface": "surface"})).unwrap().json;
     assert_eq!(p["pieces"], 6, "{p}");
     execute(&mut s, "part.surface.rename", json!({"part": part.name, "from": "surface", "to": "cube"})).unwrap();

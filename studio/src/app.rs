@@ -4532,7 +4532,7 @@ impl Studio {
                     ui.end_row();
                 }
                 reference_rows(ui, &r.name.clone(), &mut draft.kind, used.as_ref(), &areas, &explain, &mut state);
-                field(ui, "Surfaces").on_hover_text("The named surfaces the force or moment is taken on (STAR-CCM+: the report's parts); the whole part when none is ticked. A name with * takes every surface it matches: Wing/* is every surface of the part Wing.");
+                field(ui, "Surfaces").on_hover_text("The named surfaces the force or moment is taken on (STAR-CCM+: the report's parts); the whole part when none is ticked: the part's own surfaces, not the tunnel's walls, so the friction on a road that moves with the wind is not in it (type domain/z- to take the floor). A name with * takes every surface it matches: Wing/* is every surface of the part Wing.");
                 hovered = surfaces_picker(ui, &mut r.surfaces, &known, &valid, &r.name).or(hovered.take());
                 ui.end_row();
             }
@@ -6667,7 +6667,7 @@ impl Studio {
         // a long line in a panel must not squeeze the views: the panels stop at a share of the
         // window (their text wraps or clips), and the views keep the rest
         let full = ui.available_width();
-        egui::Panel::left("tree").resizable(true).default_size(290.0).max_size((full * 0.35).max(290.0)).frame(gap(ui.visuals())).show_separator_line(false).show(ui, |ui| {
+        egui::Panel::left("tree").resizable(true).default_size(290.0).min_size(200.0).max_size((full * 0.35).max(290.0)).frame(gap(ui.visuals())).show_separator_line(false).show(ui, |ui| {
             card(ui, |ui| {
                 (cmds, carried) = self.tree_card(ui, &ctx, narrow);
                 if narrow {
@@ -6680,7 +6680,7 @@ impl Studio {
         });
         if !narrow {
             let widest = (full * 0.4).max(310.0);
-            egui::Panel::right("properties").resizable(true).default_size(310.0).max_size(widest).frame(gap(ui.visuals())).show_separator_line(false).show(ui, |ui| {
+            egui::Panel::right("properties").resizable(true).default_size(310.0).min_size(220.0).max_size(widest).frame(gap(ui.visuals())).show_separator_line(false).show(ui, |ui| {
                 card(ui, |ui| {
                     if self.prefs.description {
                         self.description_strip(ui, &ctx);
