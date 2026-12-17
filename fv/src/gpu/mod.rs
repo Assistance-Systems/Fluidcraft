@@ -10,7 +10,8 @@
 //! ([`GpuTurbulence`], see "Turbulence" below), work package 6a time stepping (see "Transient runs"
 //! below) and work package 6b the VOF phase-fraction transport ([`GpuAlpha`], [`GpuMixture`], see
 //! "The phase fraction" below) and work package 7 the mixed-precision pressure solve ([`DeviceMethod::PcgAmgMixed`], see
-//! "The mixed-precision pressure solve" below). Nothing here is
+//! "The mixed-precision pressure solve" below), and the Eulerian two-fluid solver ([`GpuTwoFluid`], see "The Eulerian two-fluid
+//! solver" below) its first slice, closed boxes of laminar flow. Nothing here is
 //! used unless asked for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`]
 //! never picks the GPU.
 //!
@@ -591,6 +592,54 @@
 //!   software device at n = 4: much arithmetic for few bytes, which a card with a slow 64-bit rate would show in the
 //!   "momentum assembly" phase whatever is done about the bytes. Not touched (its file belongs to work package 6c).
 //!
+//! # The Eulerian two-fluid solver (work package E1)
+//!
+//! [`GpuTwoFluid`] is [`TwoFluid::step`](crate::eulerian::TwoFluid::step) on the device (`eulerian.rs`, `eulerian.wgsl`, kernels `k_eu_*`;
+//! the model is `docs/models/eulerian-multiphase.md`). The case is built on the host as always
+//! and handed over: [`GpuTwoFluid::new`] uploads the mesh, compiles the kernels and loads the state, [`GpuTwoFluid::load`] and
+//! [`GpuTwoFluid::to_host`] move a state either way (a checkpoint, a host step from the device's state, the fields for output), and
+//! [`GpuTwoFluid::step`] takes one time step with the volume fractions, velocities, pressure and fluxes staying on the device.
+//!
+//! * **On the device** (this package): closed boxes (wall, slip and symmetry, and empty patches), laminar flow, one bubble or particle
+//!   diameter at constant densities, the five drag laws (Schiller-Naumann, Ishii-Zuber, Tomiyama with its three contaminations, Wen-Yu,
+//!   Gidaspow) with the packing limit's growth of the drag, virtual mass with its convective parts, the first step's projection of the
+//!   starting fluxes, the sub-cycled volume-fraction transport (the monotone drift flux, the count of sub-steps decided on the device),
+//!   the momentum operators of both phases, the partial elimination of drag, the phase-weighted pressure equation with the level of
+//!   the pressure held in cell 0, three pressure correctors, and the statistics of the step (Courant number, volume fractions, the
+//!   continuity error, a non-finite flag).
+//! * **Refused by name** ([`TwoFluid::gpu_blockers`](crate::eulerian::TwoFluid::gpu_blockers); [`GpuTwoFluid::new`] returns an `Err`
+//!   that lists them and says to run the case on the CPU): inlet, pressure-outlet and degassing patches, lift, wall lubrication, any
+//!   turbulence model of the continuous phase, bubble-induced turbulence, turbulent dispersion, the continuous phase's eddy viscosity
+//!   in the dispersed phase, the population balance, heat between the phases, gas expansion, and periodic faces or interfaces. 32-bit
+//!   numbers ([`Precision::F32`]) and [`DeviceMethod::PcgAmgMixed`] are refused as well. Each later package of the port lifts
+//!   its own entries from the list.
+//! * **The step**: the transport (one submission, one read-back of the control block: the host encodes the last step's count of
+//!   sub-steps plus one, each guarded on the device by `k < n`, and asks for more in a second submission only when the guess was
+//!   low), then three correctors, each one [`FvDevice::solve_with`] whose first submission assembles the equation (the drag, virtual mass
+//!   and viscosity of every cell, the operators of the phases with their boundary shares, the elimination, the predicted fluxes, the
+//!   pressure matrix with its source and pin) and whose last one corrects the fluxes, the boundary pressures and the velocities. A
+//!   step costs the host 7 to 8 submissions and as many read-backs (the transport's and the three solves' own), on a column of 120 cells
+//!   as on one of 2000.
+//! * **The kernels** bind at most [`MAX_BOUND_ARRAYS`] (13) arrays each, the limit of storage buffers a stage may bind on every device
+//!   (the two velocities of both phases are packed in one array of six planes, the drag and virtual-mass factors in one of eight, the
+//!   operators' sources and diagonals in planes of one array each); [`widest_kernel`] reports the widest this process built (`k_eu_opcell`,
+//!   13). A phase's operator is three kernels (faces, boundary faces, cells) that gather in increasing face order, so its sums are the
+//!   CPU's, operation for operation. [`FvDevice::laplacian`] makes the pressure matrix from the face coefficient without the factor
+//!   |S|²/(d·S), which it applies itself (diagonal the sum of the coefficients, off-diagonals their negatives, the CPU's convention).
+//! * **Agreement with the CPU**, measured on a software Vulkan device (lavapipe, 64-bit numbers), `fv/tests/gpu_eulerian.rs`: the five
+//!   drag laws (16016 values, both kinds of dispersed phase, with and without a packing limit, the fraction from 0 to beyond the limit,
+//!   the slip speed from 0 to 100 m/s) to 1.8e-15 relative; the transport from the state of settling sand after five CPU steps with the
+//!   same sub-step count (1, 3, 8, 24) and every fraction and mean flux equal to the last bit; the assembly of a corrector (every array
+//!   of the operators, H, the elimination and the pressure matrix) to 1.1e-15 of its largest entry against a reference formed in the test
+//!   from the CPU's formulas; one pressure correction from a common state to 1.7e-12 (fluxes), 2.8e-14 (pressure) and 4.6e-13
+//!   (velocities); a swarm of bubbles for 40 steps to 9.2e-13, sedimenting sand for 100 steps to 1.1e-10 (the CPU's own pressure solves stop at
+//!   an absolute residual of 1e-12), a column of 2000 cells with the multigrid-preconditioned solve for 10 steps to 8.2e-12, bubbles
+//!   that stick to the walls for 30 steps to 9.5e-13, a distorted three-dimensional box of 160 cells under a tilted gravity for 20 steps
+//!   to 6.5e-12. The CPU tests' own assertions hold on the device's state (the swarm's slip within
+//!   1e-6 of the drag law's, each phase's volume to 3e-15, nothing clipped). **Not measured:** the speed on a real graphics card (lavapipe
+//!   times mean nothing). The pressure matrices of the tests below 128 unknowns are solved directly by the multigrid set-up (one
+//!   level); the 2000-cell column has several.
+//!
 //! # Precision
 //!
 //! [`Precision::F64`] needs a device with `SHADER_F64` and gives the CPU solver's answer to
@@ -625,7 +674,7 @@
 //! over the limit is cut into chunks of rows, and the cycle runs one dispatch per colour and chunk).
 //! The dense inverse of the coarsest matrix is bound whole (at most about 4000 unknowns in 64-bit
 //! numbers at 128 MiB; the default coarsest level has 500). The AMG kernels bind 11 storage buffers
-//! per stage. Overset extra couplings ([`crate::solve::bicgstab_with`]) are not supported on the
+//! per stage, those of the Eulerian two-fluid solver at most 13. Overset extra couplings ([`crate::solve::bicgstab_with`]) are not supported on the
 //! device.
 
 mod alpha;
@@ -633,6 +682,7 @@ mod amg;
 mod amgdev;
 mod amgmixed;
 mod context;
+mod eulerian;
 mod field;
 mod fvk;
 mod fvops;
@@ -654,6 +704,7 @@ pub use alpha::{GpuAlpha, GpuMixture};
 pub use amg::RowChunk;
 pub use amgdev::HostTopology;
 pub use context::{reset_stats, shared_instance, stats, GpuContext, GpuStats, Precision};
+pub use eulerian::{widest_kernel, GpuTwoFluid, GpuTwoFluidOptions, MAX_BOUND_ARRAYS};
 pub use field::{bc_code, DeviceMatrix, GpuArray, GpuField};
 pub use fvk::{FvKernels, Role, P};
 pub use fvops::{kernel_stats, reset_kernel_stats, Ddt, COPY_NAME, FvDevice, KernelStat, Op as FvOp, Plan, SolveAround, SolveJob, Step};

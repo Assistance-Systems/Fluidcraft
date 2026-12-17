@@ -2354,6 +2354,38 @@ a viscosity or other property that follows the temperature (it needs the energy 
 diagnostic switch that holds the turbulence model at the reference viscosity (the device gives the model the fluid's own viscosity,
 which is what the CPU does by default). **Not measured:** the speed on a real graphics card.
 
+### Eulerian multiphase on the GPU (finite-volume solver, `gpu` feature)
+
+A model is done with validation *and* GPU support, or a written reason to stay on the CPU. The first slice of the Eulerian two-fluid
+solver on the device (`GpuTwoFluid`: closed boxes of laminar flow, one bubble or particle diameter at constant densities, the five drag
+laws with the packing limit, virtual mass, the pinned pressure of a closed domain) is checked against the CPU solver, not against a
+measurement (the model's own validation is in the Eulerian rows above and is unchanged). Run on 2026-12-17 on a software Vulkan device
+(lavapipe, 64-bit shaders), the same start and, in the runs, the CPU's own time steps (`max_dt` of the CPU run, capped), compared at the
+steps named (`fv/tests/gpu_eulerian.rs`; the agreement is relative to the largest entry of each array, the velocities to the largest
+component):
+
+| Case | Largest relative difference from the CPU |
+|---|---|
+| The five drag laws (Tomiyama in its three contaminations), bubbles and particles, with and without a packing limit, 2 sizes, 22 volume fractions from -0.1 to 1.2 (through the packing ramp and the switch of Gidaspow's law) and 13 slip speeds from 0 to 100 m/s: 16016 values | 1.8e-15 |
+| Transport of the volume fraction from the CPU's state of settling sand after 5 steps, for 1, 3, 10 and 30 times the Courant step (1, 3, 8 and 24 sub-steps) | the same number of sub-steps; fractions and the step's mean fluxes identical to the last bit |
+| The assembly of one corrector (drag, virtual mass, viscosity, the operators of both phases with their boundary shares, H, the elimination, the predicted fluxes, the pressure matrix with its source and pin) against a reference formed in the test from the CPU's formulas: sand, a bubble swarm, bubbles between no-slip walls, a distorted 3-D box under a tilted gravity | 8.4e-16, 1.3e-16, 2.5e-16 and 1.1e-15 of the largest entry |
+| One pressure correction from a common state (sand; swarm) | fluxes 1.7e-12 and 6.2e-14, pressure 2.8e-14 and 1.4e-14, velocities 4.6e-13 and 4.8e-14, drag force 7.8e-16 |
+| Uniform swarm of 3 mm bubbles, 2 x 60 cells, 40 steps (the mirror of `a_uniform_swarm_rises_at_the_slip_of_its_drag_law`) | at most 9.2e-13 at steps 1, 5 and 40; the middle cell's slip 0.248959971044 m/s against the drag law's 0.248959971016 m/s (1.1e-10; the CPU test's bound is 1e-6) |
+| Settling sand, 0.3 mm, 6 x 20 cells, 100 steps (the mirror of `settling_sand_keeps_each_phase_to_round_off`) | 4.7e-12 at step 1, 2.0e-12 at 5, 1.1e-10 at 100; each phase's volume constant to 3.2e-15 (bound 1e-12), nothing clipped, volume fraction in [0, 0.62] at every step, the CPU's and the device's bottom cell 0.356836479317 and 0.356836479317 |
+| Bubbles that stick to the walls on all four sides, 6 x 20 cells, 30 steps | 9.5e-13 |
+| Sand in a distorted 3-D box of 160 hexahedra under a tilted gravity (all components of both velocities move), 20 steps | 6.5e-12 |
+| Sand in a column of 2000 cells (the pressure matrix has several multigrid levels), 10 steps | 8.2e-12; the preconditioned conjugate gradients take 30 to 36 iterations against 87 to 96 on the CPU |
+| Device to host to CPU: 4 device steps, 3 more on both sides; then a CPU state loaded back to the device and one more step | 3.9e-13 and 2.0e-13 |
+
+The differences that grow with the steps are those of the linear solves: the CPU's conjugate gradients stop at an absolute residual of
+1e-12 and the device's multigrid-preconditioned ones reach 1e-15 or less where the pressure matrix is small (a hierarchy of one level
+is a direct solve). What stays on the CPU, refused by name in plain words by `TwoFluid::gpu_blockers` and tested (`fv/tests/eulerian_gpu_blockers.rs`
+without a device, `the_device_solver_refuses_what_it_does_not_have_by_name` with one): inlet, pressure-outlet and degassing patches, lift,
+wall lubrication, any turbulence model of the continuous phase, bubble-induced turbulence, turbulent dispersion, the eddy viscosity in
+the dispersed phase, the population balance, heat between the phases, gas expansion, periodic faces and interfaces; 32-bit numbers and the
+mixed-precision pressure solve are refused too. The CPU's results are unchanged, bit for bit (`runs_without_the_new_options_are_unchanged_bit_for_bit`).
+**Not measured:** the speed on a real graphics card (lavapipe times mean nothing).
+
 ## New physics models: cases set up, not run yet
 
 The physics models added in December 2026 (scale-resolving turbulence, non-Newtonian fluids,

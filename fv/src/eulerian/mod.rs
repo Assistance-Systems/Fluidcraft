@@ -70,7 +70,7 @@ use crate::ops::TimeScheme;
 use crate::solve::{self, Controls};
 use crate::turbulence::Turbulence;
 use crate::{grad, FvMesh, PatchKind, V3};
-use fluidcraft_case::eulerian::{Pair, TurbulentDispersion, WallLubrication};
+use fluidcraft_case::eulerian::{LiftModel, Pair, TurbulentDispersion, WallLubrication};
 use fluidcraft_mesh::geom::{cross, dot, norm, scale, sub};
 
 /// The smallest volume fraction a phase's momentum equation is divided by: where a phase is
@@ -603,6 +603,40 @@ impl TwoFluid {
         self.settings.courant / c.max(hint).max(1e-300)
     }
 
+    /// What the solver on the device (`gpu::GpuTwoFluid`, cargo feature `gpu`) does not have yet, one entry
+    /// in words per feature this case uses: empty when the case can run there. The device runs the closed box (wall,
+    /// slip and empty patches), laminar flow, one bubble or particle diameter at constant densities, the five drag laws
+    /// with the packing limit and the virtual mass; everything else is named here (the name of the feature and, in
+    /// brackets, the setting that asks for it) and the caller runs the case on the CPU. The list shrinks as the
+    /// device solver gains features; turbulence models that will never be on the device are named by
+    /// [`Turbulence::gpu_blockers`].
+    pub fn gpu_blockers(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        let mut no = |cond: bool, what: &str| {
+            if cond {
+                v.push(what.to_string());
+            }
+        };
+        let (st, pr) = (&self.settings, &self.settings.pair);
+        no(self.bcs.iter().any(|b| matches!(b, PatchBc::Inlet { .. })), "inlet patches (PatchBc::Inlet)");
+        no(self.bcs.iter().any(|b| matches!(b, PatchBc::Outlet { .. })), "pressure outlet patches (PatchBc::Outlet)");
+        no(self.bcs.iter().any(|b| matches!(b, PatchBc::Degassing)), "degassing patches (PatchBc::Degassing)");
+        no(!matches!(pr.lift, LiftModel::None), "lift force (Pair::lift)");
+        no(!matches!(pr.lubrication, WallLubrication::None), "wall lubrication (Pair::lubrication)");
+        no(self.turbulence.is_some(), "a turbulence model of the continuous phase (TwoFluid::turbulence)");
+        no(st.bit != 0.0, "bubble-induced turbulence (Settings::bit)");
+        no(!matches!(pr.dispersion, TurbulentDispersion::None), "turbulent dispersion (Pair::dispersion)");
+        no(self.turbulence.is_some() && st.dispersed_turbulent, "the continuous phase's eddy viscosity in the dispersed phase (Settings::dispersed_turbulent)");
+        no(st.population.is_some() || self.pop.is_some(), "a population balance of the dispersed phase (Settings::population)");
+        no(st.heat.is_some() || self.heat.is_some(), "interphase heat transfer (Settings::heat)");
+        no(st.gas.is_some() || self.gas.is_some(), "gas expansion (Settings::gas)");
+        no(self.m.mesh.coupled().is_some(), "periodic faces or interfaces (the device has no periodic pairs in this solver)");
+        if let Some(t) = &self.turbulence {
+            v.extend(t.gpu_blockers());
+        }
+        v
+    }
+
     /// One time step of `dt` s.
     pub fn step(&mut self, dt: f64) -> Result<StepStats, String> {
         if !(dt.is_finite() && dt > 0.0) {
@@ -656,8 +690,10 @@ impl TwoFluid {
     }
 
     /// Move the volume fractions over `dt` with the face fluxes of the last step (explicit,
-    /// conservative, sub-cycled); returns the number of sub-steps.
-    fn transport(&mut self, dt: f64) -> usize {
+    /// conservative, sub-cycled); returns the number of sub-steps. Public (and hidden) so that
+    /// the tests of the device solver can run this stage alone from a state.
+    #[doc(hidden)]
+    pub fn transport(&mut self, dt: f64) -> usize {
         let m = &self.m;
         let n = m.n_cells();
         let nf = m.mesh.n_faces();
@@ -822,8 +858,10 @@ impl TwoFluid {
 
     /// One pressure correction: the momentum operators of both phases with the current
     /// velocities, the partial elimination of drag, the pressure equation, and the corrected
-    /// fluxes and velocities.
-    fn correct(&mut self, dt: f64, old_c: &[Vec<f64>; 3], old_d: &[Vec<f64>; 3], st: &mut StepStats) -> Result<(), String> {
+    /// fluxes and velocities. Public (and hidden) so that the tests of the device solver can
+    /// run this stage alone from a state.
+    #[doc(hidden)]
+    pub fn correct(&mut self, dt: f64, old_c: &[Vec<f64>; 3], old_d: &[Vec<f64>; 3], st: &mut StepStats) -> Result<(), String> {
         let m = &self.m;
         let n = m.n_cells();
         let nf = m.mesh.n_faces();

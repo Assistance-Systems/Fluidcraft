@@ -8,6 +8,19 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **The Eulerian two-fluid model has a first slice on the GPU path.** Built with the `gpu` feature, the finite-volume solver can take
+  a closed box of laminar bubbly or particle-laden flow to the graphics card (`GpuTwoFluid`): the volume-fraction transport with its
+  sub-steps, the momentum of both phases, the partial elimination of drag, the pressure equation with three correctors and the first
+  step's projection, with the five drag laws and their packing limit, virtual mass with its convective parts, and the pinned pressure
+  of a closed domain, all on 64-bit numbers. What the device does not have yet is named in plain words by `TwoFluid::gpu_blockers()` and
+  the run goes to the CPU: inlet, outlet and degassing patches, lift, wall lubrication, any turbulence model, bubble-induced turbulence,
+  turbulent dispersion, the population balance, heat between the phases, gas expansion, periodic faces; 32-bit numbers and the
+  mixed-precision pressure solve are refused too. The CPU's results are unchanged, bit for bit. On a software Vulkan device the device
+  agrees with the CPU to 1.8e-15 in the drag laws (16016 values), to the last bit in the volume fraction's transport from a common state,
+  to 1e-15 of the largest entry in the assembled operators and pressure matrix, to 9e-13 over 40 steps of a bubble swarm and to 1.1e-10
+  over 100 steps of settling sand, and a swarm rises at the drag law's slip as on the CPU; tests in `fv/tests/gpu_eulerian.rs` and
+  `fv/tests/eulerian_gpu_blockers.rs`. The speed on a real card is not measured yet. See
+  [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
 - **Full viscous stress at the free surface (option, off by default).** The free-surface solver's momentum
   equation takes the viscous force as ∇·(μ∇u) and leaves out ∇·(μ(∇u)ᵀ), which is zero where μ is uniform but, where μ jumps at the
   interface, is half of the normal viscous stress that damps a wave: a small standing wave on a viscous liquid decayed

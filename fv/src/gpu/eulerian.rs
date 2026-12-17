@@ -1,0 +1,928 @@
+//! The Eulerian two-fluid solver on the device: [`GpuTwoFluid`] runs [`TwoFluid::step`] (volume-fraction transport, the
+//! momentum operators of both phases, the partial elimination of drag, the pressure equation with its three correctors) on
+//! fields that stay on the device (work package E1 of the Eulerian port).
+//!
+//! What runs on the device: closed boxes (wall, slip and empty patches), laminar flow, one bubble or particle diameter at
+//! constant densities, the five drag laws with the packing limit, virtual mass with its convective parts, the pinned pressure of a
+//! closed domain. [`TwoFluid::gpu_blockers`] names everything else (inlet, outlet and degassing patches, lift, wall lubrication,
+//! turbulence, bubble-induced turbulence, turbulent dispersion, the population balance, heat, gas expansion, periodic faces) and
+//! [`GpuTwoFluid::new`] refuses such a case; 32-bit numbers and the mixed-precision pressure solve are refused too.
+//!
+//! A time step is the CPU's, operation for operation (the equations and their discretisation are those of `eulerian/mod.rs`,
+//! which is the specification):
+//!
+//! 1. the first step makes the starting fluxes divergence free with one correction;
+//! 2. the volume fraction moves with the fluxes of the last step, in sub-steps of a Courant number of 0.45 whose count the device
+//!    decides itself (`k_eu_rate` and `k_eu_nsub`): the host encodes the count of the last step plus one with every
+//!    sub-step guarded by `k < n` and reads the control block back once, a second submission follows only when the guess was low;
+//! 3. three pressure correctors (`TwoFluid::settings.correctors`): the drag, virtual-mass and viscosity of every cell
+//!    (`k_eu_pair`, `k_eu_force`), the momentum operators of the phases (`k_eu_opface`, `k_eu_opbnd`, `k_eu_opcell`: upwind
+//!    convection in non-conservative form, diffusion, boundary shares, the diagonal and H), the elimination
+//!    (`k_eu_elim`), the face fluxes and the pressure matrix (`k_eu_pface`, [`FvDevice::laplacian`], `k_eu_psrc`, the pin of the
+//!    level), the solve (the pressure matrix is symmetric: [`DeviceMethod::PcgAmg`] with Jacobi-preconditioned CG as the fall-back)
+//!    and the correction of fluxes, boundary pressures and velocities. The assembly runs in the first submission of the solve and
+//!    the correction in its last one, so a corrector costs the solve's own submissions and read-backs and nothing else.
+//!
+//! No kernel binds more than 13 arrays (the six velocity components, the packed fields and the planes of the face arrays make
+//! that possible: see `eulerian.wgsl`); [`widest_kernel`] reports the widest kernel this process has built.
+//!
+//! The 64-bit results are the CPU's to round-off in the stages (the same state in, the same arithmetic in the same order: the
+//! transport to 1e-13, an operator and its elimination to 1e-12 of the largest entry) and to 1e-9 over a run (the linear solves
+//! stop at a tolerance, and the CPU's and the device's agree to that, not to the bit).
+
+use super::context::{read_staging, GpuContext, Precision};
+use super::field::{DeviceMatrix, GpuArray, GpuField};
+use super::fvk::Role;
+use super::fvk::Role::*;
+use super::fvops::{FvDevice, Op, Plan, SolveAround, SolveJob, Step};
+use super::geom::{pack, unpack};
+use super::krylov::DeviceMethod;
+use crate::amg::AmgSettings;
+use crate::eulerian::{Ledger, Settings, StepStats, TwoFluid};
+use crate::field::Bc;
+use crate::solve::{Controls, SolveInfo};
+use fluidcraft_case::eulerian::{Contamination, DragLaw, Pair, PACKING_DRAG, PACKING_RAMP};
+use std::sync::{Arc, Mutex};
+
+/// The most arrays a kernel of this solver binds (the parameters aside): what every device with the usual limit of storage buffers
+/// per shader stage can run.
+pub const MAX_BOUND_ARRAYS: usize = 13;
+
+/// The most sub-steps of the volume fraction's transport in a step (the CPU's; their Courant number, 0.45, is in `eulerian.wgsl`).
+const MAX_SUBSTEPS: usize = 1000;
+
+static WIDEST: Mutex<(usize, &'static str)> = Mutex::new((0, ""));
+
+/// The most arrays one kernel of this solver has bound in this process (the storage buffers: the geometry, the arrays and the
+/// constants, as the device's limit counts them) and its name.
+pub fn widest_kernel() -> (usize, &'static str) {
+    *WIDEST.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One op, refused when it binds more arrays than [`MAX_BOUND_ARRAYS`] (whatever the device would allow), noting the widest.
+fn eop(dev: &FvDevice, kernel: &'static str, geo: &[Role], io: &[(Role, &wgpu::Buffer)], scalars: &[f64], ints: &[u32], threads: usize) -> Result<Op, String> {
+    let bound = geo.len() + io.len() + usize::from(!scalars.is_empty());
+    {
+        let mut w = WIDEST.lock().unwrap_or_else(|e| e.into_inner());
+        if bound > w.0 {
+            *w = (bound, kernel);
+        }
+    }
+    if bound > MAX_BOUND_ARRAYS {
+        return Err(format!("the kernel {kernel} binds {bound} arrays; the Eulerian kernels bind at most {MAX_BOUND_ARRAYS} so that they run on every device"));
+    }
+    dev.op(kernel, geo, io, scalars, ints, threads)
+}
+
+fn push(plan: &mut Plan, op: Result<Op, String>) -> Result<(), String> {
+    plan.push(Step::Dispatch(op?));
+    Ok(())
+}
+
+/// How the device solves the pressure equation.
+pub struct GpuTwoFluidOptions {
+    /// The pressure equation's solver (symmetric): [`DeviceMethod::PcgAmg`] with the GPU's multigrid settings by default; when the
+    /// hierarchy does not suit the matrix or fit the device the step goes on with [`DeviceMethod::Pcg`] and says so in
+    /// [`GpuTwoFluid::pressure_fallback`].
+    pub pressure: DeviceMethod,
+}
+
+impl Default for GpuTwoFluidOptions {
+    fn default() -> Self {
+        GpuTwoFluidOptions { pressure: DeviceMethod::PcgAmg(AmgSettings::gpu()) }
+    }
+}
+
+/// The slots of the control block (see the head of `eulerian.wgsl`).
+const CTL_DT: usize = 0;
+const CTL_N: usize = 2;
+const CTL_MIN: usize = 4;
+const CTL_MAX: usize = 5;
+const CTL_CLIPPED: usize = 9;
+const CTL_COURANT: usize = 10;
+const CTL_CONTINUITY: usize = 11;
+const CTL_BAD: usize = 12;
+const CTL_ALPHA_MAX: u32 = 16;
+const CTL_LEN: usize = 32;
+
+/// The arrays and plans of the solver that the tests and the host do not address by name.
+struct Inner {
+    u6: GpuArray,
+    old6: GpuArray,
+    ub6: GpuArray,
+    pair8: GpuArray,
+    f6: GpuArray,
+    e2: GpuArray,
+    h6: GpuArray,
+    hbya6: GpuArray,
+    d4: GpuArray,
+    gp3: GpuArray,
+    up: [GpuArray; 2],
+    lo: [GpuArray; 2],
+    star_c: GpuArray,
+    star_d: GpuArray,
+    gam: GpuArray,
+    phat: GpuArray,
+    gface: GpuArray,
+    clipc: GpuArray,
+    ctl: GpuArray,
+    ctl_stage: wgpu::Buffer,
+    ap: DeviceMatrix,
+    decide: Plan,
+    finish: Plan,
+    before: Plan,
+    before_first: Plan,
+    after: Plan,
+    after_last: Plan,
+    sub_ops: Vec<[Op; 2]>,
+    sub_scalars: [f64; 2],
+}
+
+/// The two-fluid solver on one mesh, on the device.
+pub struct GpuTwoFluid {
+    /// The operators and the solver workspace.
+    pub dev: FvDevice,
+    pub options: GpuTwoFluidOptions,
+    /// The settings of the case the device was made from (the pair, gravity and the number of correctors).
+    pub settings: Settings,
+    /// The velocities of the continuous and the dispersed phase, with their boundary values and conditions.
+    pub uc: [GpuField; 3],
+    pub ud: [GpuField; 3],
+    /// The pressure less the continuous phase's hydrostatic pressure. Its conditions are the device's own (zero gradient, empty
+    /// on empty patches: the closed box has no pressure boundary); the values on the boundary faces are the ones the cell gradient
+    /// uses, as on the CPU.
+    pub p: GpuField,
+    /// The dispersed phase's volume fraction of the cells.
+    pub alpha: GpuArray,
+    /// Volume fluxes of each phase and the mixture's of the last correction, and the phase fluxes that moved the fractions.
+    pub phi_c: GpuArray,
+    pub phi_d: GpuArray,
+    pub flux: GpuArray,
+    pub gc: GpuArray,
+    pub gd: GpuArray,
+    /// Set when the AMG pressure solve failed and Jacobi took over (the reason).
+    pub pressure_fallback: Option<String>,
+    /// Dispersed volume added or removed by keeping the fraction between 0 and 1 (the other entries are the case's).
+    pub ledger: Ledger,
+    pub last: StepStats,
+    pub time: f64,
+    /// The face fluxes come from a pressure solve (else the first step makes them so).
+    pub projected: bool,
+    key: String,
+    nsub_last: usize,
+    pair_ready: bool,
+    w: Inner,
+}
+
+fn key_of(s: &TwoFluid) -> String {
+    format!("{:?}|{:?}|{}|{:?}|{}", s.settings.pair, s.settings.gravity, s.settings.dispersed_no_slip, s.bcs, s.m.n_cells())
+}
+
+/// The constants of the phase pair's kernels (the twelve numbers of the scalar block of `k_eu_pair`) and the drag law's code and
+/// contamination (the integers of the op): see the head of `eu_drag` in `eulerian.wgsl`.
+fn pair_constants(pr: &Pair, bit: f64) -> (Vec<f64>, [u32; 2]) {
+    let (law, contamination) = match pr.drag {
+        DragLaw::SchillerNaumann => (0u32, 0u32),
+        DragLaw::IshiiZuber => (1, 0),
+        DragLaw::Tomiyama { contamination } => (
+            2,
+            match contamination {
+                Contamination::Pure => 0,
+                Contamination::Slightly => 1,
+                Contamination::Fully => 2,
+            },
+        ),
+        DragLaw::WenYu => (3, 0),
+        DragLaw::Gidaspow => (4, 0),
+    };
+    let scalars = vec![
+        pr.rho_c,
+        pr.mu_c,
+        pr.rho_d,
+        pr.mu_d,
+        pr.diameter,
+        pr.eotvos(),
+        pr.packing,
+        PACKING_RAMP.min(0.5 * pr.packing),
+        pr.virtual_mass,
+        bit,
+        if pr.fluid { 1.0 } else { 0.0 },
+        1.0 / PACKING_DRAG,
+    ];
+    (scalars, [law, contamination])
+}
+
+impl GpuTwoFluid {
+    /// The case `s` on the device in precision `prec` (64-bit only for now): uploads the mesh and its geometry, compiles the kernels
+    /// and loads the state. `Err` names what the device does not have ([`TwoFluid::gpu_blockers`]).
+    pub fn new(ctx: &Arc<GpuContext>, s: &TwoFluid, prec: Precision) -> Result<GpuTwoFluid, String> {
+        Self::with_options(ctx, s, prec, GpuTwoFluidOptions::default())
+    }
+
+    /// [`GpuTwoFluid::new`] with the options.
+    pub fn with_options(ctx: &Arc<GpuContext>, s: &TwoFluid, prec: Precision, options: GpuTwoFluidOptions) -> Result<GpuTwoFluid, String> {
+        Self::check(s)?;
+        if prec != Precision::F64 {
+            return Err("the Eulerian two-fluid solver is on the device in 64-bit numbers only for now (Precision::F64): 32-bit numbers are not there yet".into());
+        }
+        Self::check_options(&options)?;
+        let dev = FvDevice::new(ctx, &s.m, prec)?;
+        Self::from_device(dev, s, options)
+    }
+
+    /// The case on the operators `dev` of the same mesh (kernels and the uploaded mesh shared: see [`FvDevice::from_parts`]).
+    pub fn from_device(mut dev: FvDevice, s: &TwoFluid, options: GpuTwoFluidOptions) -> Result<GpuTwoFluid, String> {
+        Self::check(s)?;
+        Self::check_options(&options)?;
+        if dev.n_cells() != s.m.n_cells() || dev.n_faces() != s.m.mesh.n_faces() {
+            return Err("the device operators belong to another mesh than the case".into());
+        }
+        if dev.prec != Precision::F64 {
+            return Err("the Eulerian two-fluid solver is on the device in 64-bit numbers only for now (Precision::F64)".into());
+        }
+        dev.attach_topology(&s.m);
+        let mut g = Self::build(dev, s, options)?;
+        g.load(s)?;
+        Ok(g)
+    }
+
+    fn check_options(options: &GpuTwoFluidOptions) -> Result<(), String> {
+        if matches!(options.pressure, DeviceMethod::PcgAmgMixed(_)) {
+            return Err("the mixed-precision pressure solve is not on the device for the two-fluid solver yet: use DeviceMethod::PcgAmg or DeviceMethod::Pcg".into());
+        }
+        Ok(())
+    }
+
+    fn check(s: &TwoFluid) -> Result<(), String> {
+        let b = s.gpu_blockers();
+        if b.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("the GPU solver does not have: {}; run the case on the CPU", b.join("; ")))
+        }
+    }
+
+    fn build(dev: FvDevice, s: &TwoFluid, options: GpuTwoFluidOptions) -> Result<GpuTwoFluid, String> {
+        let (n, nf, ni, nb) = (dev.n_cells(), dev.n_faces(), dev.n_internal(), dev.n_boundary());
+        let prec = dev.prec;
+        let ctx = dev.ctx.clone();
+        let arr = |label: &str, len: usize, comps: usize| GpuArray::new(&ctx, prec, label, len, comps);
+        let groups = n.div_ceil(256).max(1);
+        let pr = s.settings.pair;
+
+        // ---- fields and arrays ------------------------------------------------------------------------------------------------------
+        let uc = [dev.field_from(&s.uc[0])?, dev.field_from(&s.uc[1])?, dev.field_from(&s.uc[2])?];
+        let ud = [dev.field_from(&s.ud[0])?, dev.field_from(&s.ud[1])?, dev.field_from(&s.ud[2])?];
+        let p = dev.field_uniform("p", 0.0, Bc::ZeroGradient)?;
+        let alpha = arr("alpha", n, 1)?;
+        let (phi_c, phi_d, flux, gc, gd) = (arr("phi-c", nf, 1)?, arr("phi-d", nf, 1)?, arr("flux", nf, 1)?, arr("gc", nf, 1)?, arr("gd", nf, 1)?);
+        let u6 = arr("u6", n, 6)?;
+        let old6 = arr("old6", n, 6)?;
+        let ub6 = arr("ub6", nb, 6)?;
+        let pair8 = arr("pair8", n, 8)?;
+        let f6 = arr("f6", n, 6)?;
+        let e2 = arr("e2", n, 2)?;
+        let h6 = arr("h6", n, 6)?;
+        let hbya6 = arr("hbya6", n, 6)?;
+        let d4 = arr("d4", n, 4)?;
+        let gp3 = arr("grad-p", n, 3)?;
+        let up = [arr("upper-c", ni, 1)?, arr("upper-d", ni, 1)?];
+        let lo = [arr("lower-c", ni, 1)?, arr("lower-d", ni, 1)?];
+        let bt2 = arr("boundary-diagonal", nb, 2)?;
+        let bs6 = arr("boundary-source", nb, 6)?;
+        let star_c = arr("star-c", nf, 1)?;
+        let star_d = arr("star-d", nf, 1)?;
+        let gam = arr("pressure-gamma", nf, 1)?;
+        let phat = arr("pressure-phi", nf, 1)?;
+        let coef = arr("coef", nf, 1)?;
+        let ffix = arr("fixed-flux", nb, 1)?;
+        let gface = arr("alpha-flux", nf, 1)?;
+        let clipc = arr("clipped", n, 1)?;
+        let ctl = arr("control", CTL_LEN, 1)?;
+        let part = arr("partial", groups, 1)?;
+        let part3 = arr("partial-stats", 3 * groups, 1)?;
+        let rate = arr("sub-step-rate", n, 1)?;
+        let co = arr("courant", n, 1)?;
+        let cont = arr("continuity", n, 1)?;
+        let bad = arr("non-finite", n, 1)?;
+        let dummy = arr("dummy", 1, 1)?;
+        let ap = dev.matrix()?;
+        let ctl_stage = ctx.staging("eulerian-control", ctl.bytes());
+        let grads: Vec<GpuArray> = if pr.virtual_mass > 0.0 { (0..6).map(|i| dev.cell_vector(&format!("grad-u{i}"))).collect::<Result<_, _>>()? } else { Vec::new() };
+
+        // |S|^2 / (d.S) of every face, once
+        {
+            let mut plan = Plan::new();
+            push(&mut plan, eop(&dev, "k_eu_coef", &[Sf, Dlt], &[(Oa, &coef.buf)], &[], &[], nf))?;
+            dev.run(&plan);
+            dev.wait();
+        }
+
+        // ---- constants ----------------------------------------------------------------------------------------------------------------
+        let (pair_scalars, [law, contamination]) = pair_constants(&pr, s.settings.bit);
+        let pk = pr.packing.clamp(0.0, 1.0);
+        let sub_scalars = [pk, PACKING_RAMP.min(0.5 * pk).max(1e-6)];
+        let g = s.settings.gravity;
+        let kb = 1.0 - pr.rho_c / pr.rho_d;
+        let fb = [g[0] * kb, g[1] * kb, g[2] * kb];
+
+        // ---- the volume fraction's transport: the count of sub-steps, then the sub-steps and the finish -------------------------------
+        let mut decide = Plan::new();
+        decide.push(Step::Clear(gd.buf.clone()));
+        decide.push(Step::Clear(clipc.buf.clone()));
+        push(&mut decide, eop(&dev, "k_red_max", &[], &[(Ia, &alpha.buf), (Oa, &part.buf)], &[], &[], n))?;
+        push(&mut decide, eop(&dev, "k_red_maxfin", &[], &[(Ia, &part.buf), (Oa, &ctl.buf)], &[], &[CTL_ALPHA_MAX, groups as u32], 256))?;
+        push(
+            &mut decide,
+            eop(&dev, "k_eu_rate", &[Own, Cst, Cfc, Vol], &[(Ia, &flux.buf), (Ib, &phi_c.buf), (Ic, &phi_d.buf), (Ig, &ctl.buf), (Oa, &rate.buf)], &sub_scalars, &[], n),
+        )?;
+        push(&mut decide, eop(&dev, "k_red_max", &[], &[(Ia, &rate.buf), (Oa, &part.buf)], &[], &[], n))?;
+        push(&mut decide, eop(&dev, "k_eu_nsub", &[], &[(Ia, &part.buf), (Oa, &ctl.buf)], &[], &[groups as u32], 256))?;
+        let mut finish = Plan::new();
+        push(&mut finish, eop(&dev, "k_eu_gc", &[], &[(Ia, &flux.buf), (Ib, &gd.buf), (Oa, &gc.buf)], &[], &[], ni))?;
+        push(&mut finish, eop(&dev, "k_a_stat", &[Vol], &[(Ia, &alpha.buf), (Oa, &part3.buf)], &[], &[groups as u32], n))?;
+        push(&mut finish, eop(&dev, "k_a_statfin", &[], &[(Ia, &part3.buf), (Ib, &dummy.buf), (Oa, &ctl.buf)], &[], &[groups as u32, 0, 0], 256))?;
+        push(&mut finish, eop(&dev, "k_eu_rsum", &[], &[(Ia, &clipc.buf), (Oa, &part.buf)], &[], &[], n))?;
+        push(&mut finish, eop(&dev, "k_red_fin", &[], &[(Ia, &part.buf), (Oa, &ctl.buf)], &[], &[CTL_CLIPPED as u32, groups as u32], 256))?;
+
+        // ---- the correctors ----------------------------------------------------------------------------------------------------------
+        let mut snapshot = Plan::new();
+        push(
+            &mut snapshot,
+            eop(
+                &dev,
+                "k_eu_pack",
+                &[],
+                &[(Ia, &uc[0].cells.buf), (Ib, &uc[1].cells.buf), (Ic, &uc[2].cells.buf), (Id, &ud[0].cells.buf), (Ie, &ud[1].cells.buf), (Ig, &ud[2].cells.buf), (Oa, &u6.buf)],
+                &[],
+                &[],
+                n,
+            ),
+        )?;
+        dev.copy(&mut snapshot, &u6, &old6)?;
+        let mut before = Plan::new();
+        push(
+            &mut before,
+            eop(
+                &dev,
+                "k_eu_pack",
+                &[],
+                &[(Ia, &uc[0].cells.buf), (Ib, &uc[1].cells.buf), (Ic, &uc[2].cells.buf), (Id, &ud[0].cells.buf), (Ie, &ud[1].cells.buf), (Ig, &ud[2].cells.buf), (Oa, &u6.buf)],
+                &[],
+                &[],
+                n,
+            ),
+        )?;
+        push(
+            &mut before,
+            eop(
+                &dev,
+                "k_eu_packb",
+                &[],
+                &[
+                    (Ia, &uc[0].boundary.buf),
+                    (Ib, &uc[1].boundary.buf),
+                    (Ic, &uc[2].boundary.buf),
+                    (Id, &ud[0].boundary.buf),
+                    (Ie, &ud[1].boundary.buf),
+                    (Ig, &ud[2].boundary.buf),
+                    (Oa, &ub6.buf),
+                ],
+                &[],
+                &[],
+                nb,
+            ),
+        )?;
+        push(&mut before, eop(&dev, "k_eu_pair", &[], &[(Ia, &u6.buf), (Ib, &alpha.buf), (Oa, &pair8.buf)], &pair_scalars, &[law, contamination], n))?;
+        if pr.virtual_mass > 0.0 {
+            for i in 0..3 {
+                dev.grad_least_squares(&mut before, &uc[i], &grads[i])?;
+                dev.grad_least_squares(&mut before, &ud[i], &grads[3 + i])?;
+            }
+            // the virtual mass's convective parts read the factors of k_eu_pair
+            push(
+                &mut before,
+                eop(
+                    &dev,
+                    "k_eu_force",
+                    &[],
+                    &[
+                        (Ia, &u6.buf),
+                        (Ib, &pair8.buf),
+                        (Ic, &grads[0].buf),
+                        (Id, &grads[1].buf),
+                        (Ie, &grads[2].buf),
+                        (Ig, &grads[3].buf),
+                        (Ih, &grads[4].buf),
+                        (Ii, &grads[5].buf),
+                        (Oa, &f6.buf),
+                    ],
+                    &[],
+                    &[],
+                    n,
+                ),
+            )?;
+        }
+        let phase_flux = [&gc, &gd];
+        let phase_field = [&uc[0], &ud[0]];
+        for ph in 0..2usize {
+            push(
+                &mut before,
+                eop(
+                    &dev,
+                    "k_eu_opface",
+                    &[Own, Nbr, Wt],
+                    &[(Ia, &alpha.buf), (Ib, &pair8.buf), (Ic, &phase_flux[ph].buf), (Id, &coef.buf), (Oa, &up[ph].buf), (Ob, &lo[ph].buf)],
+                    &[],
+                    &[ph as u32],
+                    ni,
+                ),
+            )?;
+            push(
+                &mut before,
+                eop(
+                    &dev,
+                    "k_eu_opbnd",
+                    &[Own, Fpat],
+                    &[
+                        (Ia, &alpha.buf),
+                        (Ib, &pair8.buf),
+                        (Ic, &phase_field[ph].bc_table),
+                        (Id, &phase_flux[ph].buf),
+                        (Ie, &coef.buf),
+                        (Ig, &ub6.buf),
+                        (Oa, &bt2.buf),
+                        (Ob, &bs6.buf),
+                    ],
+                    &[],
+                    &[ph as u32],
+                    nb,
+                ),
+            )?;
+            push(
+                &mut before,
+                eop(
+                    &dev,
+                    "k_eu_opcell",
+                    &[Own, Nbr, Cst, Cfc, Vol],
+                    &[(Ia, &up[ph].buf), (Ib, &lo[ph].buf), (Ic, &bt2.buf), (Id, &bs6.buf), (Ie, &u6.buf), (Ig, &ctl.buf), (Oa, &e2.buf), (Ob, &h6.buf)],
+                    &[],
+                    &[ph as u32],
+                    n,
+                ),
+            )?;
+        }
+        push(
+            &mut before,
+            eop(
+                &dev,
+                "k_eu_elim",
+                &[Vol],
+                &[(Ia, &h6.buf), (Ib, &e2.buf), (Ic, &pair8.buf), (Id, &old6.buf), (Ie, &f6.buf), (Ig, &ctl.buf), (Oa, &hbya6.buf), (Ob, &d4.buf)],
+                &[pr.rho_c, pr.rho_d],
+                &[],
+                n,
+            ),
+        )?;
+        push(
+            &mut before,
+            eop(
+                &dev,
+                "k_eu_pface",
+                &[Own, Nbr, Wt, Sf],
+                &[(Ia, &hbya6.buf), (Ib, &d4.buf), (Ic, &alpha.buf), (Oa, &star_c.buf), (Ob, &star_d.buf), (Oc, &gam.buf), (Od, &phat.buf)],
+                &fb,
+                &[],
+                ni,
+            ),
+        )?;
+        dev.zero_matrix(&mut before, &ap);
+        dev.laplacian(&mut before, &ap, &gam, &p, None)?;
+        push(&mut before, eop(&dev, "k_eu_psrc", &[Own, Cst, Cfc, Fpat], &[(Ia, &phat.buf), (Ib, &ffix.buf), (Ic, &p.bc_table), (Oa, &ap.source.buf)], &[], &[], n))?;
+        // the pressure's level is held in cell 0 where it is: the pinned value is the pressure before the solve, which `before` runs ahead of
+        push(&mut before, eop(&dev, "k_pin", &[], &[(Ia, &p.cells.buf), (Oa, &ap.source.buf), (Ob, &ap.diag.buf)], &[], &[0], 1))?;
+        let mut before_first = snapshot.clone();
+        before_first.extend(&before);
+
+        let mut after = Plan::new();
+        push(
+            &mut after,
+            eop(
+                &dev,
+                "k_eu_flux",
+                &[Own, Nbr, Wt],
+                &[(Ia, &p.cells.buf), (Ib, &star_c.buf), (Ic, &star_d.buf), (Id, &d4.buf), (Ie, &alpha.buf), (Ig, &coef.buf), (Oa, &phi_c.buf), (Ob, &phi_d.buf), (Oc, &flux.buf)],
+                &[],
+                &[],
+                ni,
+            ),
+        )?;
+        push(
+            &mut after,
+            eop(
+                &dev,
+                "k_eu_pbnd",
+                &[Own, Fpat, Sf],
+                &[(Ia, &p.cells.buf), (Ib, &hbya6.buf), (Ic, &p.bc_table), (Id, &d4.buf), (Ie, &alpha.buf), (Ig, &coef.buf), (Ih, &ffix.buf), (Oa, &p.boundary.buf)],
+                &fb,
+                &[],
+                nb,
+            ),
+        )?;
+        dev.grad_least_squares(&mut after, &p, &gp3)?;
+        push(
+            &mut after,
+            eop(
+                &dev,
+                "k_eu_ucorr",
+                &[],
+                &[
+                    (Ia, &hbya6.buf),
+                    (Ib, &d4.buf),
+                    (Ic, &gp3.buf),
+                    (Id, &p.cells.buf),
+                    (Oa, &uc[0].cells.buf),
+                    (Ob, &uc[1].cells.buf),
+                    (Oc, &uc[2].cells.buf),
+                    (Od, &ud[0].cells.buf),
+                    (Oe, &ud[1].cells.buf),
+                    (Og, &ud[2].cells.buf),
+                    (Oh, &bad.buf),
+                ],
+                &fb,
+                &[],
+                n,
+            ),
+        )?;
+        for i in 0..3 {
+            dev.update_boundary(&mut after, &uc[i], None)?;
+            dev.update_boundary(&mut after, &ud[i], None)?;
+        }
+        let mut after_last = after.clone();
+        push(
+            &mut after_last,
+            eop(
+                &dev,
+                "k_eu_cstat",
+                &[Own, Cst, Cfc, Fpat, Vol],
+                &[(Ia, &phi_c.buf), (Ib, &phi_d.buf), (Ic, &p.bc_table), (Id, &flux.buf), (Ig, &ctl.buf), (Oa, &co.buf), (Ob, &cont.buf)],
+                &[],
+                &[],
+                n,
+            ),
+        )?;
+        for (src, slot) in [(&co, CTL_COURANT), (&cont, CTL_CONTINUITY), (&bad, CTL_BAD)] {
+            push(&mut after_last, eop(&dev, "k_red_max", &[], &[(Ia, &src.buf), (Oa, &part.buf)], &[], &[], n))?;
+            push(&mut after_last, eop(&dev, "k_red_maxfin", &[], &[(Ia, &part.buf), (Oa, &ctl.buf)], &[], &[slot as u32, groups as u32], 256))?;
+        }
+
+        let inner = Inner {
+            u6,
+            old6,
+            ub6,
+            pair8,
+            f6,
+            e2,
+            h6,
+            hbya6,
+            d4,
+            gp3,
+            up,
+            lo,
+            star_c,
+            star_d,
+            gam,
+            phat,
+            gface,
+            clipc,
+            ctl,
+            ctl_stage,
+            ap,
+            decide,
+            finish,
+            before,
+            before_first,
+            after,
+            after_last,
+            sub_ops: Vec::new(),
+            sub_scalars,
+        };
+        Ok(GpuTwoFluid {
+            dev,
+            options,
+            settings: s.settings.clone(),
+            uc,
+            ud,
+            p,
+            alpha,
+            phi_c,
+            phi_d,
+            flux,
+            gc,
+            gd,
+            pressure_fallback: None,
+            ledger: s.ledger,
+            last: s.last,
+            time: s.time,
+            projected: s.projected,
+            key: key_of(s),
+            nsub_last: 0,
+            pair_ready: false,
+            w: inner,
+        })
+    }
+
+    // ---- state ------------------------------------------------------------------------------------------------------------------------
+
+    /// Write the state of `s` to the device: the fractions, the velocities with their boundary values and conditions, the pressure
+    /// (its cell and boundary values), the fluxes, the time, the ledger and the `projected` flag. `s` must be the case the device was
+    /// made from or one with the same mesh, patches, pair and gravity.
+    pub fn load(&mut self, s: &TwoFluid) -> Result<(), String> {
+        Self::check(s)?;
+        if s.m.n_cells() != self.dev.n_cells() || s.m.mesh.n_faces() != self.dev.n_faces() {
+            return Err("the case has another mesh than the device".into());
+        }
+        if key_of(s) != self.key {
+            return Err("the case differs from the one the device was made from in a setting that is built into the device's plans (the phase pair, gravity, the patches): make a new GpuTwoFluid".into());
+        }
+        self.settings = s.settings.clone();
+        self.alpha.upload(&s.alpha)?;
+        for i in 0..3 {
+            self.uc[i].load(&s.uc[i])?;
+            self.ud[i].load(&s.ud[i])?;
+        }
+        self.p.cells.upload(&s.p.cells)?;
+        self.p.boundary.upload(&s.p.boundary)?;
+        self.phi_c.upload(&s.phi_c)?;
+        self.phi_d.upload(&s.phi_d)?;
+        self.flux.upload(&s.flux)?;
+        self.gc.upload(&s.gc)?;
+        self.gd.upload(&s.gd)?;
+        self.time = s.time;
+        self.ledger = s.ledger;
+        self.last = s.last;
+        self.projected = s.projected;
+        self.nsub_last = s.last.substeps;
+        self.pair_ready = false;
+        self.pressure_fallback = None;
+        Ok(())
+    }
+
+    /// Copy the device's state into `s` (the inverse of [`GpuTwoFluid::load`]), so that the host can go on from here
+    /// (`TwoFluid::step`), write a checkpoint or read the fields. The drag force and the bubble-induced viscosity are those of the
+    /// last corrector (formed here from the velocities it was made from).
+    pub fn to_host(&self, s: &mut TwoFluid) -> Result<(), String> {
+        let n = self.dev.n_cells();
+        s.alpha = self.alpha.download()?;
+        for i in 0..3 {
+            self.uc[i].to_host(&mut s.uc[i])?;
+            self.ud[i].to_host(&mut s.ud[i])?;
+        }
+        s.p.cells = self.p.cells.download()?;
+        s.p.boundary = self.p.boundary.download()?;
+        s.phi_c = self.phi_c.download()?;
+        s.phi_d = self.phi_d.download()?;
+        s.flux = self.flux.download()?;
+        s.gc = self.gc.download()?;
+        s.gd = self.gd.download()?;
+        s.time = self.time;
+        s.ledger = self.ledger;
+        s.last = self.last;
+        s.projected = self.projected;
+        if self.pair_ready {
+            let pair = self.w.pair8.download()?;
+            let u6 = self.w.u6.download()?;
+            for c in 0..n {
+                let k = pair[7 * n + c] * s.alpha[c];
+                s.drag[c] = [(u6[c] - u6[3 * n + c]) * k, (u6[n + c] - u6[4 * n + c]) * k, (u6[2 * n + c] - u6[5 * n + c]) * k];
+                s.nu_bit[c] = pair[6 * n + c];
+            }
+        }
+        Ok(())
+    }
+
+    // ---- running ----------------------------------------------------------------------------------------------------------------------
+
+    fn set_dt(&self, dt: f64) {
+        self.dev.ctx.write(&self.w.ctl.buf, (CTL_DT * Precision::F64.bytes()) as u64, &pack(self.dev.prec, &[dt]));
+    }
+
+    /// Run `plan` with the control block copied to the staging buffer, wait, read it: one submission.
+    fn run_read_control(&self, plan: &Plan) -> Result<Vec<f64>, String> {
+        let ctx = &self.dev.ctx;
+        let ctl = &self.w.ctl;
+        let mut enc = ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("two-fluid control") });
+        self.dev.encode(&mut enc, &plan.steps);
+        enc.copy_buffer_to_buffer(&ctl.buf, 0, &self.w.ctl_stage, 0, ctl.bytes());
+        ctx.submit(enc);
+        let bytes = read_staging(ctx, &self.w.ctl_stage, ctl.bytes() as usize)?;
+        Ok(unpack(ctl.prec, &bytes))
+    }
+
+    /// The ops of sub-steps up to `n` (the face fluxes and the update of every sub-step have their own index).
+    fn ensure_sub_ops(&mut self, n: usize) -> Result<(), String> {
+        let (nc, ni) = (self.dev.n_cells(), self.dev.n_internal());
+        while self.w.sub_ops.len() < n {
+            let k = self.w.sub_ops.len() as u32;
+            let w = &self.w;
+            let face = eop(
+                &self.dev,
+                "k_eu_aface",
+                &[Own, Nbr],
+                &[(Ia, &self.alpha.buf), (Ib, &self.flux.buf), (Ic, &self.phi_c.buf), (Id, &self.phi_d.buf), (Ig, &w.ctl.buf), (Oa, &w.gface.buf), (Ob, &self.gd.buf)],
+                &w.sub_scalars,
+                &[k],
+                ni,
+            )?;
+            let upd = eop(&self.dev, "k_eu_aupd", &[Own, Cst, Cfc, Vol], &[(Ia, &w.gface.buf), (Ig, &w.ctl.buf), (Oa, &self.alpha.buf), (Ob, &w.clipc.buf)], &[], &[k], nc)?;
+            self.w.sub_ops.push([face, upd]);
+        }
+        Ok(())
+    }
+
+    /// Move the volume fractions over `dt` with the fluxes of the last step (`TwoFluid::transport`); returns the number of
+    /// sub-steps. The device decides the count; the host encodes last step's plus one and asks for more when that is too few.
+    #[doc(hidden)]
+    pub fn transport(&mut self, dt: f64) -> Result<usize, String> {
+        self.set_dt(dt);
+        let guess = (self.nsub_last + 1).clamp(1, MAX_SUBSTEPS);
+        self.ensure_sub_ops(guess)?;
+        let mut plan = self.w.decide.clone();
+        for ops in &self.w.sub_ops[..guess] {
+            for op in ops {
+                plan.push(Step::Dispatch(op.clone()));
+            }
+        }
+        plan.extend(&self.w.finish);
+        let mut ctl = self.run_read_control(&plan)?;
+        let n = (ctl[CTL_N] as usize).clamp(1, MAX_SUBSTEPS);
+        if n > guess {
+            self.ensure_sub_ops(n)?;
+            let mut more = Plan::new();
+            for ops in &self.w.sub_ops[guess..n] {
+                for op in ops {
+                    more.push(Step::Dispatch(op.clone()));
+                }
+            }
+            more.extend(&self.w.finish);
+            ctl = self.run_read_control(&more)?;
+        }
+        self.nsub_last = n;
+        self.ledger.clipped += ctl[CTL_CLIPPED];
+        Ok(n)
+    }
+
+    fn solve_pressure(&mut self, before: &Plan, after: &Plan, with_read: bool) -> Result<(SolveInfo, Vec<Vec<f64>>), String> {
+        let method = if self.pressure_fallback.is_some() { DeviceMethod::Pcg } else { self.options.pressure };
+        let c = Controls { tolerance: 1e-12, rel_tol: 0.0, max_iter: 2000 };
+        let read: Vec<(&GpuArray, &wgpu::Buffer)> = if with_read { vec![(&self.w.ctl, &self.w.ctl_stage)] } else { Vec::new() };
+        let around = SolveAround { before: Some(before), after: Some(after), read: &read };
+        let job = |m| SolveJob { a: &self.w.ap, x: &self.p.cells, method: m, c };
+        let (mut infos, reads) = match self.dev.solve_with(&[job(method)], &around) {
+            Err(e) if method.is_amg() => {
+                self.pressure_fallback = Some(e);
+                self.dev.solve_with(&[job(DeviceMethod::Pcg)], &around)?
+            }
+            r => r?,
+        };
+        Ok((infos.remove(0), reads))
+    }
+
+    /// One pressure correction (`TwoFluid::correct`): `snapshot` makes the old velocities the current ones first, `last` reads back
+    /// the control block with the statistics of the end of the step.
+    fn corrector(&mut self, st: &mut StepStats, snapshot: bool, last: bool) -> Result<Vec<f64>, String> {
+        let before = if snapshot { self.w.before_first.clone() } else { self.w.before.clone() };
+        let after = if last { self.w.after_last.clone() } else { self.w.after.clone() };
+        let (info, mut reads) = self.solve_pressure(&before, &after, last)?;
+        st.pressure_initial = info.initial_residual;
+        st.pressure_final = info.final_residual;
+        st.pressure_iterations = info.iterations;
+        self.pair_ready = true;
+        Ok(reads.pop().unwrap_or_default())
+    }
+
+    /// The assembly of one corrector alone (the momentum operators, the elimination, the pressure matrix with its source and pin),
+    /// from the current state, without solving: for the stage tests.
+    #[doc(hidden)]
+    pub fn assemble(&mut self, dt: f64) -> Result<(), String> {
+        self.set_dt(dt);
+        let plan = self.w.before_first.clone();
+        self.dev.exec(|p| {
+            p.extend(&plan);
+            Ok(())
+        })?;
+        self.pair_ready = true;
+        Ok(())
+    }
+
+    /// One pressure correction from the current state with the current velocities as the old ones (`TwoFluid::correct` with
+    /// `old = now`), for the stage tests.
+    #[doc(hidden)]
+    pub fn correct(&mut self, dt: f64) -> Result<StepStats, String> {
+        self.set_dt(dt);
+        let mut st = StepStats::default();
+        let ctx = self.dev.ctx.clone();
+        ctx.guarded(|| self.corrector(&mut st, true, false).map(|_| ()))?;
+        Ok(st)
+    }
+
+    /// One time step of `dt` s (`TwoFluid::step`).
+    pub fn step(&mut self, dt: f64) -> Result<StepStats, String> {
+        if !(dt.is_finite() && dt > 0.0) {
+            return Err(format!("the time step must be a positive number, not {dt}"));
+        }
+        let ctx = self.dev.ctx.clone();
+        ctx.guarded(|| self.step_inner(dt))
+    }
+
+    fn step_inner(&mut self, dt: f64) -> Result<StepStats, String> {
+        let mut st = StepStats::default();
+        self.set_dt(dt);
+        if !self.projected {
+            // the starting velocities' fluxes need not balance: one correction makes them so before the volume fractions move with them
+            self.corrector(&mut st, true, false)?;
+            self.projected = true;
+        }
+        st.substeps = self.transport(dt)?;
+        let correctors = self.settings.correctors.max(1);
+        let mut ctl = Vec::new();
+        for k in 0..correctors {
+            ctl = self.corrector(&mut st, k == 0, k + 1 == correctors)?;
+        }
+        self.time += dt;
+        if ctl.len() < CTL_LEN {
+            return Err("the control block of the step did not come back".into());
+        }
+        st.courant = ctl[CTL_COURANT];
+        st.alpha_min = ctl[CTL_MIN];
+        st.alpha_max = ctl[CTL_MAX];
+        st.continuity = ctl[CTL_CONTINUITY];
+        if ctl[CTL_BAD] > 0.0 {
+            return Err(format!("the Eulerian solution diverged in cell {}", self.first_bad_cell()?));
+        }
+        self.last = st;
+        Ok(st)
+    }
+
+    /// The first cell with a number that is not finite (the CPU's message names it).
+    fn first_bad_cell(&self) -> Result<usize, String> {
+        let p = self.p.cells.download()?;
+        let u: Vec<Vec<f64>> = self.uc.iter().chain(self.ud.iter()).map(|f| f.cells.download()).collect::<Result<_, _>>()?;
+        Ok((0..p.len()).find(|&c| !(p[c].is_finite() && u.iter().all(|x| x[c].is_finite()))).unwrap_or(0))
+    }
+
+    // ---- reading the internals (the tests) ------------------------------------------------------------------------------------------
+
+    /// An internal array by name, read back (waits): `pair8` (B_d, B_c, c_vm,d, c_vm,c, nu_c, nu_d, nu_bit, K), `u6`, `ub6`, `old6`, `f6`,
+    /// `e2`, `h6`, `hbya6`, `d4` (D_c, D_d, R_c, R_d), `gradp`, `star_c`, `star_d`, `gamma`, `phi`, `upper_c`, `lower_c`, `upper_d`,
+    /// `lower_d`, the pressure matrix `diag`, `upper`, `lower`, `source`, and `ctl`.
+    #[doc(hidden)]
+    pub fn internal(&self, name: &str) -> Result<Vec<f64>, String> {
+        let w = &self.w;
+        let a: &GpuArray = match name {
+            "pair8" => &w.pair8,
+            "u6" => &w.u6,
+            "ub6" => &w.ub6,
+            "old6" => &w.old6,
+            "f6" => &w.f6,
+            "e2" => &w.e2,
+            "h6" => &w.h6,
+            "hbya6" => &w.hbya6,
+            "d4" => &w.d4,
+            "gradp" => &w.gp3,
+            "star_c" => &w.star_c,
+            "star_d" => &w.star_d,
+            "gamma" => &w.gam,
+            "phi" => &w.phat,
+            "upper_c" => &w.up[0],
+            "lower_c" => &w.lo[0],
+            "upper_d" => &w.up[1],
+            "lower_d" => &w.lo[1],
+            "diag" => &w.ap.diag,
+            "upper" => &w.ap.upper,
+            "lower" => &w.ap.lower,
+            "source" => &w.ap.source,
+            "ctl" => &w.ctl,
+            _ => return Err(format!("no internal array named {name}")),
+        };
+        a.download()
+    }
+
+    /// K / α_d of the drag law of `pair` at the volume fractions `alpha` and slip speeds `ur` (one pair of numbers per item): the
+    /// kernel the correctors use, alone, for the sweep of the laws. Any pair will do (the kernel's constants are the pair's).
+    #[doc(hidden)]
+    pub fn drag_sweep(&self, pair: &Pair, alpha: &[f64], ur: &[f64]) -> Result<Vec<f64>, String> {
+        if alpha.len() != ur.len() {
+            return Err("one slip speed per volume fraction".into());
+        }
+        let n = alpha.len();
+        let ctx = &self.dev.ctx;
+        let prec = self.dev.prec;
+        let (a, u, k) = (GpuArray::new(ctx, prec, "sweep-alpha", n, 1)?, GpuArray::new(ctx, prec, "sweep-speed", n, 1)?, GpuArray::new(ctx, prec, "sweep-drag", n, 1)?);
+        a.upload(alpha)?;
+        u.upload(ur)?;
+        let (scalars, law) = pair_constants(pair, self.settings.bit);
+        self.dev.exec(|plan| push(plan, eop(&self.dev, "k_eu_dragsweep", &[], &[(Ia, &a.buf), (Ib, &u.buf), (Oa, &k.buf)], &scalars, &law, n)))?;
+        k.download()
+    }
+}

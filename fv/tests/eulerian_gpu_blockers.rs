@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! What the Eulerian two-fluid solver on the device does not have, as `TwoFluid::gpu_blockers` names it (the function needs no GPU and
+//! no cargo feature): a closed box of laminar flow with one bubble or particle size has no blockers, and every feature the device
+//! solver lacks is named in plain words, one entry each, so that a case that uses it is told why it runs on the CPU.
+
+use fluidcraft_case::eulerian::{LiftModel, TurbulentDispersion, WallLubrication};
+use fluidcraft_case::setup::Setup;
+use fluidcraft_fv::eulerian::case::eulerian_run;
+use fluidcraft_fv::eulerian::PatchBc;
+use fluidcraft_mesh::block::BlockMesh;
+use fluidcraft_mesh::PatchKind;
+use serde_json::{json, Value};
+
+fn column(nx: usize, ny: usize, w: f64, h: f64) -> fluidcraft_mesh::PolyMesh {
+    BlockMesh::new_2d(nx, ny, [0.0, 0.0], [w, h], 0.01)
+        .side(0, "left", PatchKind::Wall)
+        .side(1, "right", PatchKind::Wall)
+        .side(2, "bottom", PatchKind::Wall)
+        .side(3, "top", PatchKind::Wall)
+        .build()
+        .unwrap()
+}
+
+/// Water at rest under gravity with the Eulerian model `eulerian`, extra physics settings `extra` (merged in) and the boundaries
+/// `boundaries`.
+fn setup(eulerian: Value, extra: Value, boundaries: Value) -> Setup {
+    let mut phys = json!({"name": "Water", "phases": {"type": "single", "material": "Water"}, "time": "transient", "turbulence": "laminar",
+                          "gravity": [0.0, -9.80665, 0.0], "initial": {"type": "uniform", "velocity": [0.0, 0.0, 0.0]},
+                          "eulerian": eulerian});
+    for (k, v) in extra.as_object().unwrap() {
+        phys[k] = v.clone();
+    }
+    serde_json::from_value(json!({
+        "physics": [phys],
+        "regions": [{"name": "Column", "physics": "Water",
+                     "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
+                     "boundaries": boundaries}]
+    }))
+    .unwrap()
+}
+
+fn walls() -> Value {
+    json!([{"name": "Walls", "surfaces": ["left", "right", "bottom", "top"], "type": "wall"}])
+}
+
+fn bubbles() -> Value {
+    json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.003, "initial": 0.02,
+                       "interaction": {"lift": {"type": "none"}, "wall_lubrication": {"type": "none"}}}]})
+}
+
+/// The blockers of the case on a small column.
+fn blockers(s: &Setup) -> Vec<String> {
+    let (run, _) = eulerian_run(s, "Column", column(2, 6, 0.02, 0.06)).unwrap();
+    run.solver.gpu_blockers()
+}
+
+fn named(list: &[String], what: &str) -> bool {
+    list.iter().filter(|b| b.contains(what)).count() == 1
+}
+
+#[test]
+fn a_closed_laminar_box_has_nothing_the_device_lacks() {
+    // a swarm of bubbles in a box with a symmetry side, and sand: both with the drag and virtual mass the device has
+    let swarm =
+        setup(bubbles(), json!({}), json!([{"name": "Sides", "surfaces": ["left", "right"], "type": "symmetry"}, {"name": "Ends", "surfaces": ["bottom", "top"], "type": "wall"}]));
+    assert_eq!(blockers(&swarm), Vec::<String>::new());
+    let sand =
+        setup(json!({"phases": [{"name": "Sand", "material": {"type": "particles", "name": "Sand", "density": 2650.0}, "diameter": 0.0003, "initial": 0.1}]}), json!({}), walls());
+    assert_eq!(blockers(&sand), Vec::<String>::new());
+}
+
+#[test]
+fn inlets_outlets_degassing_and_expanding_gas_are_named() {
+    let column_with_sparger = setup(
+        json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.004}]}),
+        json!({}),
+        json!([{"name": "Sparger", "surfaces": ["bottom"], "type": "inlet", "speed": 0.0, "direction": [0.0, 1.0, 0.0],
+                "eulerian": {"type": "inflow", "phases": [{"phase": "Air", "fraction": 1.0, "velocity": [0.0, 0.1, 0.0]}]}},
+               {"name": "Walls", "surfaces": ["left", "right"], "type": "wall"},
+               {"name": "Surface", "surfaces": ["top"], "type": "wall", "slip": true, "eulerian": {"type": "degassing"}}]),
+    );
+    let b = blockers(&column_with_sparger);
+    println!("{b:#?}");
+    assert!(named(&b, "inlet patches"), "{b:?}");
+    assert!(named(&b, "degassing patches"), "{b:?}");
+    assert!(!b.iter().any(|x| x.contains("outlet")), "{b:?}");
+
+    let deep = setup(
+        json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.004}], "gas_expansion": true}),
+        json!({}),
+        json!([{"name": "Sparger", "surfaces": ["bottom"], "type": "inlet", "speed": 0.0, "direction": [0.0, 1.0, 0.0],
+                "eulerian": {"type": "inflow", "phases": [{"phase": "Air", "fraction": 0.02, "velocity": [0.0, 0.2, 0.0]}]}},
+               {"name": "Sides", "surfaces": ["left", "right"], "type": "symmetry"},
+               {"name": "Top", "surfaces": ["top"], "type": "outlet", "pressure": 0.0}]),
+    );
+    let b = blockers(&deep);
+    println!("{b:#?}");
+    assert!(named(&b, "inlet patches"), "{b:?}");
+    assert!(named(&b, "pressure outlet patches"), "{b:?}");
+    assert!(named(&b, "gas expansion"), "{b:?}");
+}
+
+#[test]
+fn the_population_balance_and_heat_between_the_phases_are_named() {
+    let pop = setup(
+        json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.003, "initial": 0.05,
+                           "interaction": {"lift": {"type": "none"}, "wall_lubrication": {"type": "none"}}}],
+               "population": {"breakup": {"type": "none"}, "dissipation_floor": 0.1}}),
+        json!({}),
+        walls(),
+    );
+    let b = blockers(&pop);
+    println!("{b:#?}");
+    assert!(named(&b, "population balance"), "{b:?}");
+
+    let heated = setup(
+        json!({"phases": [{"name": "Sand", "material": {"type": "particles", "name": "Sand", "density": 2650.0}, "diameter": 1e-3, "initial": 0.1,
+                           "thermal": {"specific_heat": 800.0, "conductivity": 1.4, "expansion": 0.0}, "temperature": 300.0}]}),
+        json!({"gravity": [0.0, 0.0, 0.0], "energy": {"initial_temperature": 350.0}}),
+        walls(),
+    );
+    let b = blockers(&heated);
+    println!("{b:#?}");
+    assert!(named(&b, "interphase heat transfer"), "{b:?}");
+}
+
+#[test]
+fn lift_lubrication_dispersion_and_bubble_induced_turbulence_are_named() {
+    let s = setup(bubbles(), json!({}), walls());
+    let (mut run, _) = eulerian_run(&s, "Column", column(2, 6, 0.02, 0.06)).unwrap();
+    assert!(run.solver.gpu_blockers().is_empty());
+    run.solver.settings.pair.lift = LiftModel::Constant { coefficient: 0.1 };
+    run.solver.settings.pair.lubrication = WallLubrication::Antal { c1: -0.01, c2: 0.05 };
+    run.solver.settings.pair.dispersion = TurbulentDispersion::Burns { prandtl: 0.9 };
+    run.solver.settings.bit = 0.6;
+    let b = run.solver.gpu_blockers();
+    println!("{b:#?}");
+    assert!(named(&b, "lift force"), "{b:?}");
+    assert!(named(&b, "wall lubrication"), "{b:?}");
+    assert!(named(&b, "turbulent dispersion"), "{b:?}");
+    assert!(named(&b, "bubble-induced turbulence"), "{b:?}");
+    // each entry is a feature in words with the setting that asks for it in brackets
+    assert!(b.iter().all(|x| x.contains(" (") && x.ends_with(')') && !x.contains('\n')), "{b:?}");
+}
+
+#[test]
+fn a_turbulence_model_and_the_patch_kinds_are_named() {
+    let s = setup(bubbles(), json!({"turbulence": "standard_k_epsilon"}), walls());
+    let b = blockers(&s);
+    println!("{b:#?}");
+    assert!(named(&b, "turbulence model of the continuous phase"), "{b:?}");
+    assert!(b.len() >= 2, "the model's own entries follow: {b:?}");
+
+    // the patch kinds are read from the patches themselves
+    let s = setup(bubbles(), json!({}), walls());
+    let (mut run, _) = eulerian_run(&s, "Column", column(2, 6, 0.02, 0.06)).unwrap();
+    run.solver.bcs[0] = PatchBc::Degassing;
+    let b = run.solver.gpu_blockers();
+    assert_eq!(b.len(), 1, "{b:?}");
+    assert!(named(&b, "degassing patches"), "{b:?}");
+}
