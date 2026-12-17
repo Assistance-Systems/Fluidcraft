@@ -60,12 +60,13 @@ pub fn system_info() -> String {
 pub fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        write_crash(info);
+        let file = write_crash(info);
         previous(info);
+        show_crash_box(file);
     }));
 }
 
-fn write_crash(info: &std::panic::PanicHookInfo<'_>) {
+fn write_crash(info: &std::panic::PanicHookInfo<'_>) -> Option<PathBuf> {
     let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
         (*s).to_string()
     } else if let Some(s) = info.payload().downcast_ref::<String>() {
@@ -79,11 +80,55 @@ fn write_crash(info: &std::panic::PanicHookInfo<'_>) {
     let text = format!("{}\nPanic in thread '{thread}' at {at}\n{msg}\n\nBacktrace:\n{bt}\n", system_info());
     let dir = crash_dir();
     if std::fs::create_dir_all(&dir).is_err() {
-        return;
+        return None;
     }
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let _ = std::fs::write(dir.join(format!("crash-{stamp}.txt")), sanitize(&text));
+    let file = dir.join(format!("crash-{stamp}.txt"));
+    let ok = std::fs::write(&file, sanitize(&text)).is_ok();
     prune(&dir);
+    ok.then_some(file)
+}
+
+/// Tell the user, in a native message box, that Studio is about to close (the release build aborts
+/// on a panic, so without this the window just vanishes). Never panics and never waits for more
+/// than a minute; skipped when there is no display.
+fn show_crash_box(file: Option<PathBuf>) {
+    let place = match &file {
+        Some(f) => format!(" A crash file was written to {}.", sanitize(&f.display().to_string())),
+        None => String::new(),
+    };
+    let text = format!(
+        "FluidCraft hit an internal error and has to close. Your case is autosaved and will be offered when you start again.{place}"
+    );
+    let _ = std::panic::catch_unwind(|| {
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let spawned = std::thread::Builder::new().name("crash-box".into()).spawn(move || {
+            #[cfg(target_os = "macos")]
+            {
+                let esc = text.replace('\\', " ").replace('"', "'");
+                let _ = std::process::Command::new("osascript")
+                    .args(["-e", &format!("display dialog \"{esc}\" with title \"FluidCraft\" buttons {{\"OK\"}} default button 1 with icon stop")])
+                    .output();
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_title("FluidCraft")
+                    .set_description(text)
+                    .set_buttons(rfd::MessageButtons::Ok)
+                    .show();
+            }
+            let _ = tx.send(());
+        });
+        if spawned.is_ok() {
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(60));
+        }
+    });
 }
 
 fn prune(dir: &std::path::Path) {
@@ -208,7 +253,7 @@ impl BugReport {
         }
         let mut open = self.open;
         let crashed = self.crash.is_some();
-        egui::Window::new("Report a problem").open(&mut open).default_width(560.0).show(ctx, |ui| {
+        egui::Window::new("Report a problem").open(&mut open).default_pos([160.0, 140.0]).default_width(560.0).show(ctx, |ui| {
             if crashed {
                 ui.colored_label(ui.visuals().warn_fg_color, "FluidCraft stopped unexpectedly last time. A crash report was saved on this computer.");
             } else {

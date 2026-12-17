@@ -15,6 +15,13 @@ format or the command layer. The Windows package carries the newest version's no
   start page showed no examples; they now ship `examples/` and `documentation/` where Studio looks (new search paths for an AppImage and a macOS app), and
   a README.txt for Linux and one for macOS (`scripts/package-unix-extras.sh`).
 - The sphere example reads its STL in centimetres, so Studio no longer asks for its unit first; the Windows README.txt and WHATS_NEW.txt point at the start page's example cards.
+### Fixed (Studio)
+- An internal error now shows a message box before Studio closes, and says where the crash file is.
+- Help: first steps, website and questions (GitHub Discussions) added; Render test moved to Tools.
+- A case that was never saved writes its results to Documents/FluidCraft/Untitled/out, not to the folder Studio was started from.
+- The Best practice, User guide and Report a problem windows open below the ribbon.
+- The scenes a case has prepared are listed in the Next box, one click opens them.
+- The ribbon tab "View" is called "Scene"; "Gases and density: constant density" shows as a normal row; File > New case starts at the first set-up tab; the New case dialog says what it does not offer.
 
 ### Added
 - **Full viscous stress at the free surface (option, off by default).** The free-surface solver's momentum

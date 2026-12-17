@@ -48,6 +48,9 @@ pub struct Session {
     pub versions: Vec<crate::recovery::Version>,
     /// Write each run's results to `<output>/runs/<NNN>/` (on by default).
     pub record_results: bool,
+    /// Where a case that has no file yet writes its results: `<this>/Untitled/<out>`. None (the
+    /// default, as for the MCP server and library use): the working folder. Studio sets it.
+    pub unsaved_output_root: Option<PathBuf>,
     /// Save the fields every this many seconds of physical time during a run, overriding the
     /// case's saved-states setting (run.start's history_every_s; None: the case's setting).
     pub history_every: Option<f64>,
@@ -74,7 +77,7 @@ impl Session {
     /// `notify` is called from the solver thread whenever the run has news (Studio passes a
     /// repaint request).
     pub fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Session {
-        let mut s = Session { case: Case::default(), case_path: None, part: None, run: None, study: None, notify, tap: None, run_id: 0, history: History::default(), saved: Case::default(), autosave: None, versions: vec![], record_results: true, history_every: None, run_dir: None, opened: None, case_at_run: None, run_facts_cache: Default::default() };
+        let mut s = Session { case: Case::default(), case_path: None, part: None, run: None, study: None, notify, tap: None, run_id: 0, history: History::default(), saved: Case::default(), autosave: None, versions: vec![], record_results: true, unsaved_output_root: None, history_every: None, run_dir: None, opened: None, case_at_run: None, run_facts_cache: Default::default() };
         // start with the automatic values filled in, so undoing every command returns to this
         // state and a fresh session has no unsaved changes
         s.refresh_auto();
@@ -552,11 +555,15 @@ pub struct OpenedState {
 
 impl Session {
     /// The case's output folder: `tunnel.out`, relative to the case file's folder (or the
-    /// working folder when the case has no file).
+    /// working folder, or `unsaved_output_root`, when the case has no file).
     pub fn output_dir(&self) -> PathBuf {
         let out = &self.case.tunnel.out;
         match self.case_path.as_deref().and_then(Path::parent) {
             Some(base) if out.is_relative() => base.join(out),
+            None if out.is_relative() => match &self.unsaved_output_root {
+                Some(root) => root.join("Untitled").join(out),
+                None => out.clone(),
+            },
             _ => out.clone(),
         }
     }
