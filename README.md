@@ -81,9 +81,9 @@ finite-element solver for structures. See [ROADMAP.md](ROADMAP.md); none of it i
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
 
-**What has been checked.** The repository holds 215 validation cases: 33 verified against exact or
+**What has been checked.** The repository holds 214 validation cases: 33 verified against exact or
 manufactured solutions, 15 validated against published data, 20 partial (some quantities match),
-and 147 set up but not validated yet. The misses are published as well as the matches
+and 146 set up but not validated yet. The misses are published as well as the matches
 ([VALIDATION.md](VALIDATION.md)).
 
 **Written by AI: do not trust it, test it.** The code was written by AI agents directed by one

@@ -1,5 +1,9 @@
 # FluidCraft user guide
 
+**Start here.** New to FluidCraft? Do the [first run in 10 minutes](tutorials/00-first-run.md): it
+needs no file of your own. Common questions are in the [FAQ](faq.md), and what FluidCraft cannot
+do yet is in the [known limits](known-limits.md).
+
 This guide covers FluidCraft Studio, the case file, the command line, the AI-agent (MCP) server
 and the finite-volume meshes. For what FluidCraft is, its status and how to install it, see the
 [README](../README.md); for the validation results, see [VALIDATION.md](../VALIDATION.md).

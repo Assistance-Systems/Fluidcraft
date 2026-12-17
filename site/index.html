@@ -175,7 +175,7 @@
       <p class="lede">FluidCraft is a free, open-source CFD program with a GPU lattice Boltzmann solver and a finite-volume solver. Connect Claude or any other MCP client: the agent sets up and runs the simulation in the app while you watch. The built-in advisor checks the setup before the run and the results after it against published guidelines, and says how to fix what is off.</p>
       <div class="buttons">
         <a class="btn primary" href="https://github.com/Assistance-Systems/Fluidcraft/releases/latest">Download (Windows, Linux, macOS)</a>
-        <a class="btn" href="docs/tutorials/00-first-run.html">First run in 10 minutes</a>
+        <a class="btn" href="https://github.com/Assistance-Systems/Fluidcraft/blob/main/docs/tutorials/00-first-run.md">First run in 10 minutes</a>
         <a class="btn" href="docs/ai-agents.html">Connect an AI agent</a>
       </div>
       <p class="small dl-links">On the <a href="https://github.com/Assistance-Systems/Fluidcraft/releases/latest">latest release page</a>: <strong>Windows</strong> zip (x64); <strong>Linux</strong> AppImage and tar.gz (x86-64); <strong>macOS</strong> for Apple silicon and for Intel (untested, feedback wanted).</p>
@@ -298,7 +298,7 @@
             <tr><th scope="row">Moving bodies</th><td>6-DOF and overset in development, not validated</td><td>6-DOF; overset in openfoam.com</td><td>Not found in the public docs</td><td>6-DOF, overset</td><td>6-DOF, overset</td></tr>
             <tr><th scope="row">AI agents (MCP)</th><td>MCP server in every package, local</td><td>No official server found; community ones</td><td>Official MCP server</td><td>PyFluent-MCP (open source, by Ansys, alpha)</td><td>Native MCP servers (2612)</td></tr>
             <tr><th scope="row">Best-practice checks</th><td>Advisor: 247 open rules with sources, before and after the run</td><td>checkMesh, y⁺, dry run</td><td>The agent checks the setup</td><td>Case Check</td><td>Mesh diagnostics; the agents advise</td></tr>
-            <tr><th scope="row">Validation you can rerun</th><td>All 215 cases, from source; misses included</td><td>Tutorials</td><td>Public projects to copy (sign-in)</td><td>Verification manual; files for customers</td><td>Verification suite for customers</td></tr>
+            <tr><th scope="row">Validation you can rerun</th><td>All 214 cases, from source; misses included</td><td>Tutorials</td><td>Public projects to copy (sign-in)</td><td>Verification manual; files for customers</td><td>Verification suite for customers</td></tr>
             <tr><th scope="row">Scale</th><td>One computer</td><td>Clusters (MPI)</td><td>Up to 192 cores, multi-GPU</td><td>Clusters, multi-GPU</td><td>Clusters, multi-GPU</td></tr>
           </tbody>
         </table>
@@ -311,7 +311,7 @@
   <section id="validation">
     <div class="wrap">
       <h2>Checked against published data, including where it misses</h2>
-      <p class="lede">Each solver comes with benchmark cases you can rerun from source. Of 215 cases, 33 are verified against exact or manufactured solutions, 15 are validated against published data and 20 match only in part. The other 147 are set up, most of them for the newer models, and are not validated yet. The misses are published too.</p>
+      <p class="lede">Each solver comes with benchmark cases you can rerun from source. Of 214 cases, 33 are verified against exact or manufactured solutions, 15 are validated against published data and 20 match only in part. The other 146 are set up, most of them for the newer models, and are not validated yet. The misses are published too.</p>
       <div class="table-scroll" tabindex="0" role="region" aria-label="Validation table, scrolls sideways">
         <table>
           <thead><tr><th scope="col">Case</th><th scope="col">Solver</th><th scope="col">Result</th><th scope="col">Status</th></tr></thead>
@@ -345,9 +345,9 @@
         <div><b>33</b><span>cases verified against exact or manufactured solutions</span></div>
         <div><b>15</b><span>validated against published data</span></div>
         <div><b>20</b><span>partial: some quantities match, the case says which do not</span></div>
-        <div><b>147</b><span>set up, not validated yet</span></div>
+        <div><b>146</b><span>set up, not validated yet</span></div>
       </div>
-      <p>That is what has been checked, counted from the 215 case folders in the repository; the misses are published as well as the matches. Every validation case can be rerun with one command from source, <code>cargo xtask validate</code> (a few minutes; <code>--tier full</code> for the published numbers, which takes hours), and the Windows package has <code>.bat</code> files that rerun some of them. Rerun the validation, read the advisor's rules, and tell us where FluidCraft is wrong. This repository starts at the first public alpha; the first two weeks of history stayed in a private repository. <a href="docs/faq.html">The FAQ</a> answers the questions we expect.</p>
+      <p>That is what has been checked, counted from the 214 case folders in the repository; the misses are published as well as the matches. Every validation case can be rerun with one command from source, <code>cargo xtask validate</code> (a few minutes; <code>--tier full</code> for the published numbers, which takes hours), and the Windows package has <code>.bat</code> files that rerun some of them. Rerun the validation, read the advisor's rules, and tell us where FluidCraft is wrong. This repository starts at the first public alpha; the first two weeks of history stayed in a private repository. <a href="https://github.com/Assistance-Systems/Fluidcraft/blob/main/docs/faq.md">The FAQ</a> answers the questions we expect.</p>
 
       <h2 id="need">What you need</h2>
       <div class="table-scroll" tabindex="0" role="region" aria-label="System requirements, scrolls sideways">
@@ -374,7 +374,7 @@
 
 <footer>
   <div class="wrap">
-    <p class="links"><a href="docs/faq.html">FAQ</a><a href="https://github.com/Assistance-Systems/Fluidcraft/discussions">Questions and show-and-tell (GitHub Discussions)</a><a href="https://github.com/Assistance-Systems/Fluidcraft/issues">Report a bug</a></p>
+    <p class="links"><a href="https://github.com/Assistance-Systems/Fluidcraft/blob/main/docs/faq.md">FAQ</a><a href="https://github.com/Assistance-Systems/Fluidcraft/discussions">Questions and show-and-tell (GitHub Discussions)</a><a href="https://github.com/Assistance-Systems/Fluidcraft/issues">Report a bug</a></p>
     <p>FluidCraft is free software under the GNU Affero General Public License v3.0 or later. A commercial licence is available on request: <a href="mailto:contact@fluidcraft.io">contact@fluidcraft.io</a>.</p>
     <p>FluidCraft is not affiliated with, endorsed by or sponsored by Siemens, Ansys, OpenCFD, the OpenFOAM Foundation or SimScale. Simcenter STAR-CCM+ is a trademark of Siemens. Ansys Fluent is a trademark of Ansys, Inc. OpenFOAM is a trademark of OpenCFD Ltd. SimScale is a trademark of SimScale GmbH. Claude is a trademark of Anthropic. Other names are trademarks of their owners.</p>
   </div>

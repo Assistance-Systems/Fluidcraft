@@ -58,6 +58,10 @@ format or the command layer. The Windows package carries the newest version's no
   scheme. Without a time step of yours the run takes the stable one. Restart files carry the time.
   Before, the run was refused with "steady flow only".
 
+- **Documentation.** A first-run tutorial that needs no file of your own (`docs/tutorials/00-first-run.md`), a FAQ (`docs/faq.md`),
+  a "What you need" table with a memory rule of thumb, and downloads for Linux and macOS on the README and the web site. The texts
+  now say that the finite-volume solver runs on the CPU in the packages, and count the validation cases by status.
+
 ## [0.11.0] – 2026-12-17
 
 ### Added
