@@ -159,6 +159,10 @@ CPU as before. The CPU path does not change: its results are the same, bit for b
 | periodic pairs of a translation (the x and z sides of a channel) and their drive by a fixed pressure gradient | pairs that rotate, non-conformal interfaces, a drive that holds the bulk velocity or a flow rate |
 | time statistics (see below) | |
 
+A fluid with a viscosity law of the shear rate (see [Non-Newtonian fluids](non-newtonian.md)) runs
+on the GPU with these models too: the models take the viscosity of each cell and wall face from the
+card's own copy of the law, and the card's steps equal the CPU's to 1e-13 to 1e-11 in 64-bit numbers.
+
 The time statistics read the velocity and pressure back from the device at the steps you ask
 for and add them on the host with the same code as on the CPU, so they are the CPU's
 arithmetic on the device's fields; the read-back is a small part of a step, and sampling every

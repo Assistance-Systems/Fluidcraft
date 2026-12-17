@@ -19,6 +19,10 @@
 //! WALE are made of square roots) and no `exp` (see [`prelude`](super::turb::prelude)); the tests compare the eddy
 //! viscosity with the CPU's to 1e-12 (relative) in 64-bit numbers.
 //!
+//! With a non-Newtonian fluid ([`GpuViscosity`](super::GpuViscosity)) the wall state takes the viscosity of each wall face and the van Driest damping that
+//! of the cell's nearest wall face, as the host's do with `Turbulence::local_nu` (`k_l_nut_v` and the `_v` kernels of the
+//! SST model's wall state); a fluid with one viscosity runs the kernels it ran before.
+//!
 //! Not on the device: the dynamic Smagorinsky model, whose test filter averages every cell with its face neighbours
 //! ([`Turbulence::gpu_blockers`](crate::turbulence::Turbulence::gpu_blockers) names it).
 
@@ -27,7 +31,8 @@
 use super::field::{GpuArray, GpuField};
 use super::fvk::Role::*;
 use super::fvops::{FvDevice, Op, Plan, Step};
-use super::turb::treatment_code;
+use super::turb::{treatment_code, VariableViscosity};
+use super::viscosity::GpuViscosity;
 use crate::simple::Simple;
 use crate::turbulence::les::{nearest_wall_faces, Subgrid};
 use crate::turbulence::wall::B;
@@ -54,6 +59,9 @@ pub struct GpuLes {
     /// The velocity gradients of the last step, one cell vector per component.
     pub grad_u: [GpuArray; 3],
     nu: f64,
+    /// With a non-Newtonian fluid: the molecular viscosity the last wall state used on every boundary face and the laminar
+    /// viscosity of every face ([`GpuTurbulence`](super::GpuTurbulence) has the same).
+    variable: Option<VariableViscosity>,
     nu_ops: Vec<Op>,
     plan: Plan,
     wall_faces: Vec<usize>,
@@ -62,17 +70,20 @@ pub struct GpuLes {
 impl GpuLes {
     /// The subgrid model of the case `s` on the device, using the velocity components `u` of the flow solver.
     /// `Err` for what the device does not have ([`Turbulence::gpu_blockers`]).
-    pub fn new(dev: &FvDevice, s: &Simple, u: &[GpuField; 3]) -> Result<GpuLes, String> {
+    pub fn new(dev: &FvDevice, s: &Simple, u: &[GpuField; 3], visc: Option<&GpuViscosity>) -> Result<GpuLes, String> {
         let t = s.turbulence.as_ref().ok_or("the case has no turbulence model")?;
         let near = match t.les() {
             Some(l) if l.subgrid == Subgrid::Smagorinsky && !t.wall.faces.is_empty() => Some(nearest_wall_faces(&s.m, &t.wall)),
             _ => None,
         };
-        Self::from_turbulence(dev, t, s.settings.nu, u, near)
+        Self::from_turbulence(dev, t, s.settings.nu, u, near, visc)
     }
 
-    /// The model `t` on the device; `near` is [`nearest_wall_faces`] for Smagorinsky (the damping reads it).
-    pub fn from_turbulence(dev: &FvDevice, t: &Turbulence, nu: f64, u: &[GpuField; 3], near: Option<Vec<usize>>) -> Result<GpuLes, String> {
+    /// The model `t` on the device; `near` is [`nearest_wall_faces`] for Smagorinsky (the damping reads it). With `visc` (a
+    /// non-Newtonian fluid, [`GpuViscosity`]) the damping takes the molecular viscosity of the cell's nearest wall face, the wall
+    /// state that of each wall face, and the momentum viscosity replaces the reference value `nu` by the face's own, as the host
+    /// does with [`Turbulence::local_nu`].
+    pub fn from_turbulence(dev: &FvDevice, t: &Turbulence, nu: f64, u: &[GpuField; 3], near: Option<Vec<usize>>, visc: Option<&GpuViscosity>) -> Result<GpuLes, String> {
         let blockers = t.gpu_blockers();
         if !blockers.is_empty() {
             return Err(format!("the GPU solver does not have: {}", blockers.join("; ")));
@@ -103,6 +114,10 @@ impl GpuLes {
         let wall_faces: Vec<usize> = t.wall.faces.iter().map(|w| w.face - ni).collect();
         let grad_u = [dev.cell_vector("grad-ux")?, dev.cell_vector("grad-uy")?, dev.cell_vector("grad-uz")?];
         let wdu = GpuArray::new(&ctx, prec, "wall-velocity-difference", nb, 3)?;
+        let variable = match visc {
+            Some(v) => Some(VariableViscosity { nu_mol: boundary("wall-molecular-viscosity")?, face: v.face.clone() }),
+            None => None,
+        };
         let mut me = GpuLes {
             nut,
             subgrid: les.subgrid,
@@ -116,6 +131,7 @@ impl GpuLes {
             wall_mask,
             grad_u,
             nu,
+            variable,
             nu_ops: Vec::new(),
             plan: Plan::new(),
             wall_faces,
@@ -150,39 +166,65 @@ impl GpuLes {
                 ),
             )?;
         }
-        let op = dev.op(
-            "k_t_wall_state",
-            &[Sf, Dlt],
-            &[(Ia, &me.wall_mask.buf), (Ib, &wdu.buf), (Oa, &me.wall_u_tau.buf), (Ob, &me.wall_y_plus.buf), (Oc, &me.wall_nu.buf), (Od, &me.wall_u_t.buf)],
-            &[nu, ekb],
-            &[code],
-            nb,
-        )?;
-        nu_ops.push(op.clone());
+        let op = match (visc, &me.variable) {
+            (Some(v), Some(var)) => dev.op(
+                "k_t_wall_state_v",
+                &[Sf, Dlt],
+                &[
+                    (Ia, &me.wall_mask.buf),
+                    (Ib, &wdu.buf),
+                    (Ic, &v.field.boundary.buf),
+                    (Oa, &me.wall_u_tau.buf),
+                    (Ob, &me.wall_y_plus.buf),
+                    (Oc, &me.wall_nu.buf),
+                    (Od, &me.wall_u_t.buf),
+                    (Oe, &var.nu_mol.buf),
+                ],
+                &[ekb],
+                &[code],
+                nb,
+            )?,
+            _ => {
+                let op = dev.op(
+                    "k_t_wall_state",
+                    &[Sf, Dlt],
+                    &[(Ia, &me.wall_mask.buf), (Ib, &wdu.buf), (Oa, &me.wall_u_tau.buf), (Ob, &me.wall_y_plus.buf), (Oc, &me.wall_nu.buf), (Od, &me.wall_u_t.buf)],
+                    &[nu, ekb],
+                    &[code],
+                    nb,
+                )?;
+                nu_ops.push(op.clone());
+                op
+            }
+        };
         plan.push(Step::Dispatch(op));
         // 3. the eddy viscosity
         let (kind, constant) = match les.subgrid {
             Subgrid::Wale => (0u32, les.constant),
             _ => (1u32, les.constant),
         };
-        let op = dev.op(
-            "k_l_nut",
-            &[],
-            &[
-                (Ia, &me.grad_u[0].buf),
-                (Ib, &me.grad_u[1].buf),
-                (Ic, &me.grad_u[2].buf),
-                (Id, &me.delta.buf),
-                (Ie, &me.y.buf),
-                (Ig, &me.near.buf),
-                (Ih, &me.wall_u_tau.buf),
-                (Oa, &me.nut.buf),
-            ],
-            &[constant, nu],
-            &[kind],
-            n,
-        )?;
-        nu_ops.push(op.clone());
+        let nut_io = [
+            (Ia, &me.grad_u[0].buf),
+            (Ib, &me.grad_u[1].buf),
+            (Ic, &me.grad_u[2].buf),
+            (Id, &me.delta.buf),
+            (Ie, &me.y.buf),
+            (Ig, &me.near.buf),
+            (Ih, &me.wall_u_tau.buf),
+            (Oa, &me.nut.buf),
+        ];
+        let op = match visc {
+            Some(v) => {
+                let mut io = nut_io.to_vec();
+                io.push((Ii, &v.field.boundary.buf));
+                dev.op("k_l_nut_v", &[], &io, &[constant], &[kind], n)?
+            }
+            None => {
+                let op = dev.op("k_l_nut", &[], &nut_io, &[constant, nu], &[kind], n)?;
+                nu_ops.push(op.clone());
+                op
+            }
+        };
         plan.push(Step::Dispatch(op));
         me.nu_ops = nu_ops;
         me.plan = plan;
@@ -192,8 +234,24 @@ impl GpuLes {
     /// The step that makes the viscosity of the momentum flux on every face, `ν + ν_t`, into `nu_face`: put it first
     /// in the plan that assembles the momentum matrices ([`GpuTurbulence::viscosity_step`](super::GpuTurbulence::viscosity_step)).
     pub fn viscosity_step(&mut self, dev: &FvDevice, nu_face: &GpuArray) -> Result<Step, String> {
-        let op =
-            dev.op("k_t_nu_eff", &[Own, Nbr, Wt], &[(Ia, &self.nut.buf), (Ib, &self.wall_mask.buf), (Ic, &self.wall_nu.buf), (Oa, &nu_face.buf)], &[self.nu], &[], dev.n_faces())?;
+        let op = match &self.variable {
+            Some(var) => dev.op(
+                "k_t_nu_eff_v",
+                &[Own, Nbr, Wt],
+                &[(Ia, &self.nut.buf), (Ib, &self.wall_mask.buf), (Ic, &self.wall_nu.buf), (Id, &var.nu_mol.buf), (Ie, &var.face.buf), (Oa, &nu_face.buf)],
+                &[self.nu],
+                &[],
+                dev.n_faces(),
+            )?,
+            None => dev.op(
+                "k_t_nu_eff",
+                &[Own, Nbr, Wt],
+                &[(Ia, &self.nut.buf), (Ib, &self.wall_mask.buf), (Ic, &self.wall_nu.buf), (Oa, &nu_face.buf)],
+                &[self.nu],
+                &[],
+                dev.n_faces(),
+            )?,
+        };
         self.nu_ops.push(op.clone());
         Ok(Step::Dispatch(op))
     }
@@ -233,6 +291,7 @@ impl GpuLes {
         let mut y_plus = vec![0.0; nb];
         let mut nu_w = vec![self.nu; nb];
         let mut u_t = vec![0.0; nb];
+        let mut nu_mol = vec![self.nu; nb];
         for (i, w) in t.wall.faces.iter().enumerate() {
             let b = w.face - ni;
             mask[b] = 1.0;
@@ -240,6 +299,10 @@ impl GpuLes {
             y_plus[b] = t.wall.y_plus[i];
             nu_w[b] = t.wall.nu_w[i];
             u_t[b] = t.wall.u_t[i];
+            nu_mol[b] = t.wall.nu_mol_at(i, self.nu);
+        }
+        if let Some(var) = &self.variable {
+            var.nu_mol.upload(&nu_mol)?;
         }
         self.wall_mask.upload(&mask)?;
         self.wall_u_tau.upload(&u_tau)?;
@@ -254,12 +317,19 @@ impl GpuLes {
         let t = s.turbulence.as_mut().ok_or("the case has no turbulence model")?;
         *t.model.nut_mut() = self.nut.download()?;
         let (u_tau, y_plus, nu_w, u_t) = (self.wall_u_tau.download()?, self.wall_y_plus.download()?, self.wall_nu.download()?, self.wall_u_t.download()?);
+        let nu_mol = match &self.variable {
+            Some(var) => Some(var.nu_mol.download()?),
+            None => None,
+        };
         for i in 0..t.wall.faces.len() {
             let b = t.wall.faces[i].face - ni;
             t.wall.u_tau[i] = u_tau[b];
             t.wall.y_plus[i] = y_plus[b];
             t.wall.nu_w[i] = nu_w[b];
             t.wall.u_t[i] = u_t[b];
+            if let Some(m) = &nu_mol {
+                t.wall.nu_mol[i] = m[b];
+            }
         }
         Ok(())
     }

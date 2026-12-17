@@ -85,8 +85,8 @@
 //! not its transition variants, SAS, detached-eddy simulation on Spalart–Allmaras, the dynamic Smagorinsky model, the curvature
 //! correction, QCR and rough walls), scalars, buoyancy, momentum sources other than the fixed pressure gradient of a periodic
 //! channel (`MomentumSource::uniform_force`; a drive that holds the bulk velocity or the flow rate adjusts it from the flux of every iteration and stays on the CPU),
-//! overset constraints, non-Newtonian or temperature-dependent
-//! viscosity, variable density, the mixture model, radiation, phase change, moving meshes, frozen
+//! overset constraints, a viscosity or other property that follows the temperature (a viscosity that follows the shear rate is on the
+//! device: see [`GpuViscosity`]), variable density, the mixture model, radiation, phase change, moving meshes, frozen
 //! equations, boundary values that follow time (transient runs are on the device), and meshes with rotational
 //! periodic pairs or non-conformal interfaces (a translational periodic pair is on the device: see the head of the `geom` module).
 //!
@@ -107,6 +107,7 @@ use super::fvops::{Ddt, FvDevice, Op, Plan, SolveAround, SolveJob, Step};
 use super::krylov::DeviceMethod;
 use super::les::GpuLes;
 use super::turb::GpuTurbulence;
+use super::viscosity::GpuViscosity;
 use super::Precision;
 use crate::amg::AmgSettings;
 use crate::ops::{ddt_coefficients, TimeScheme};
@@ -203,6 +204,8 @@ pub struct GpuSimple {
     pub turb: Option<GpuTurbulence>,
     /// The subgrid model of a large-eddy simulation, when the case has one ([`GpuLes`]).
     pub les: Option<GpuLes>,
+    /// The shear-rate-dependent viscosity of a non-Newtonian fluid, when the case has one ([`GpuViscosity`]).
+    pub visc: Option<GpuViscosity>,
     pub dims: usize,
     /// Limit the convection gradient by Barth-Jespersen even on a good mesh (as
     /// [`Simple::limit_convection`]).
@@ -310,8 +313,20 @@ impl GpuSimple {
         let p = dev.field_from(&s.p)?;
         let flux = dev.face_scalar("flux")?;
         flux.upload(&s.flux)?;
-        let nu = dev.face_scalar("nu")?;
-        nu.upload(&vec![st.nu; nf])?;
+        // a non-Newtonian fluid's laminar flow takes the face viscosity of the law as it is, a turbulence model's
+        // momentum viscosity is made from it (and from ν_t) every iteration
+        let visc = match &s.laminar_viscosity {
+            Some(v) => Some(GpuViscosity::new(&dev, v, &u)?),
+            None => None,
+        };
+        let nu = match &visc {
+            Some(v) if s.turbulence.is_none() => v.face.clone(),
+            _ => {
+                let nu = dev.face_scalar("nu")?;
+                nu.upload(&vec![st.nu; nf])?;
+                nu
+            }
+        };
         // the faces a symmetry plane closes, one per boundary face
         let closed = boundary_scalar("closed")?;
         closed.upload(&s.no_flux.iter().map(|&c| if c { 1.0 } else { 0.0 }).collect::<Vec<f64>>())?;
@@ -341,8 +356,8 @@ impl GpuSimple {
         let b: Vec<DeviceMatrix> = (0..dims).map(|i| DeviceMatrix { diag: a[i].diag.clone(), upper: a[i].upper.clone(), lower: a[i].lower.clone(), source: bs[i].clone() }).collect();
         let ap = dev.matrix()?;
         let is_les = s.turbulence.as_ref().is_some_and(|t| t.les().is_some());
-        let mut turb = if s.turbulence.is_some() && !is_les { Some(GpuTurbulence::new(&dev, s, &u, &flux)?) } else { None };
-        let mut les = if is_les { Some(GpuLes::new(&dev, s, &u)?) } else { None };
+        let mut turb = if s.turbulence.is_some() && !is_les { Some(GpuTurbulence::new(&dev, s, &u, &flux, visc.as_ref())?) } else { None };
+        let mut les = if is_les { Some(GpuLes::new(&dev, s, &u, visc.as_ref())?) } else { None };
         // the uniform forces of the sources (a periodic channel's pressure gradient), per unit mass
         let drive = s.sources.iter().filter_map(|src| src.uniform_force()).fold([0.0f64; 3], |a, f| [a[0] + f[0], a[1] + f[1], a[2] + f[2]]);
 
@@ -357,6 +372,10 @@ impl GpuSimple {
         let mut relax_ops = Vec::new();
         let mut assemble = [Plan::new(), Plan::new()];
         for (lim, plan) in assemble.iter_mut().enumerate() {
+            // a non-Newtonian viscosity follows the latest velocity (Simple::iterate: before the momentum equations)
+            if let Some(v) = &visc {
+                plan.extend(v.update_plan());
+            }
             // with a turbulence model the viscosity of the faces is ν + ν_t of the latest update
             if let Some(t) = turb.as_mut() {
                 plan.push(t.viscosity_step(&dev, &nu)?);
@@ -385,6 +404,10 @@ impl GpuSimple {
                 dev.laplacian(plan, &a[i], &nu, &u[i], Some(&gtmp))?;
                 if drive[i] != 0.0 {
                     dev.add_source_uniform(plan, &a[i], drive[i])?;
+                }
+                // the force a varying viscosity adds, (∇u)ᵀ·∇ν
+                if let Some(v) = &visc {
+                    plan.push(v.transpose_step(&dev, i, &a[i].source)?);
                 }
                 if transient {
                     ddts.push((i, dev.ddt(plan, &a[i], &u[i])?));
@@ -585,6 +608,7 @@ impl GpuSimple {
             options: GpuSimpleOptions::default(),
             turb,
             les,
+            visc,
             dims,
             limit_convection: s.limit_convection,
             non_orth_correctors: st.non_orth_correctors,
@@ -638,6 +662,10 @@ impl GpuSimple {
         if let Some(l) = self.les.as_mut() {
             l.set_viscosity(nu);
         }
+        // a non-Newtonian fluid's face viscosity is the law's, whatever the reference value is
+        if self.visc.is_some() {
+            return Ok(());
+        }
         self.nu.upload(&vec![nu; self.dev.n_faces()])
     }
 
@@ -659,6 +687,12 @@ impl GpuSimple {
         }
         if let Some(l) = self.les.as_mut() {
             l.load(&self.dev, s)?;
+        }
+        match (&self.visc, &s.laminar_viscosity) {
+            (Some(g), Some(v)) => g.load(v)?,
+            (None, None) => {}
+            (Some(_), None) => return Err("the solver has a non-Newtonian viscosity and the case has none".into()),
+            (None, Some(_)) => return Err("the case has a non-Newtonian viscosity and the solver was made from one without".into()),
         }
         if let (Some(t), Some(h)) = (self.tr.as_mut(), &s.transient) {
             t.dt = h.dt;
@@ -689,6 +723,11 @@ impl GpuSimple {
         }
         if let Some(l) = &self.les {
             l.to_host(s)?;
+        }
+        if let (Some(g), Some(v)) = (&self.visc, s.laminar_viscosity.as_mut()) {
+            g.to_host(v)?;
+            // the turbulence model sees the viscosity of the last update, as the host's transport step leaves it
+            s.sync_turbulence_viscosity();
         }
         if let Some(t) = &self.tr {
             let level = |has: bool, a: &GpuArray| -> Result<Option<Vec<f64>>, String> { if has { a.download().map(Some) } else { Ok(None) } };

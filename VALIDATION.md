@@ -2322,6 +2322,38 @@ interface and periodic faces. **Not measured:** the speed on a real graphics car
 `cargo run --release -p fluidcraft-fv --features gpu --example gpu_les_bench` on the card, and a long LES run on the device
 against the statistics of the CPU's (the coarse 48 × 64 × 48 channel with `--run 50`).
 
+### Non-Newtonian viscosity on the GPU (finite-volume solver, `gpu` feature)
+
+A model is done with validation *and* GPU support, or a written reason to stay on the CPU. The shear-rate-dependent viscosity
+(all seven laws of `docs/models/non-newtonian.md`: power law, Carreau, Carreau–Yasuda, Cross, Herschel–Bulkley, Bingham and Casson
+with the Papanastasiou regularisation, the bounds and the relaxation in the logarithm) is on the device for laminar flow and with
+k-ω SST (three wall treatments), SST-DES, -DDES, -IDDES, WALE and Smagorinsky; the turbulence models take the viscosity of each cell and
+wall face on the device as they do on the CPU. Run on 2026-12-17 on a software Vulkan device (lavapipe, 64-bit shaders; 32-bit numbers in
+brackets), the same start and the same linear tolerances on both solvers, compared after every iteration or step
+(`fv/tests/gpu_non_newtonian.rs`):
+
+| Case | Result |
+|---|---|
+| Ten law settings, three relaxations, 60 shear rates from 0 to 1e8 1/s (`the_laws_on_the_device_match_the_hosts`) | worst relative difference from the host's law 3.6e-15 (1.9e-6) |
+| `fv-power-law-channel` on the device, n = 0.5 and 1.5, 8 × 16 cells: 6 iterations against the CPU's | u 2e-13, p 9e-13, flux 2e-13, ν 2e-12, face ν 1.7e-11 (32-bit: all under 5e-4) |
+| the same, run to convergence on the device (440 and 52 iterations) | velocity within **0.92 %** and **0.47 %** of the mean speed, pressure gradient **+0.33 %** and **+0.24 %**: the CPU's numbers (limits of the CPU test 1.5 % and 2 %) |
+| `fv-bingham-channel` on the device, 16 × 32 cells: 6 iterations against the CPU's | u 1.6e-12, p 4.3e-11, ν 1e-11 (32-bit: under 1.2e-3) |
+| the same, run to convergence on the device (1500 iterations) | velocity within **0.31 %** of the plug speed (limit 1 %), pressure gradient 3.973 against 4 Pa/m (**−0.68 %**), plug width 0.5000 against 0.5000 |
+| Lid-driven cavity, power law n = 0.5 and 1.5, 16 × 16 cells, large (∇u)ᵀ·∇ν (8 iterations); converged on the device | u 3e-13, force 4e-14, face ν 6e-13; primary vortex u_min −0.099 and −0.247 |
+| Each of the seven laws in the cavity (5 iterations) | u 4e-14, p 8e-13, face ν 9e-12 (32-bit: under 2e-3) |
+| k-ω SST channel (`local_viscosity.rs`: power law n = 0.6, 40 × 20 cells), All y+, Low y+, wall functions (8 iterations) | u 5e-11, p 1.4e-11, flux 2.8e-11, k 1e-11, ω 6e-12, ν_t 5e-12; the face viscosity 2.6e-8 (the nearly uniform core, where the shear rate is a millionth of the wall's, takes the round-off of u ×1e3 into ν) (32-bit, 3 iterations: u 9e-5, p 2.6e-4, k 5.6e-5) |
+| the same channel, 300 iterations: mean wall shear over ρ | 2.93116e-3 on the device and on the CPU (1.7e-11 apart); the CPU with the turbulence at the reference viscosity 7.448e-4 (−74.6 %) |
+| SST-DES, -DDES, -IDDES in the 10 × 6 × 4 box with a Carreau fluid (viscosity 9e-5 to 2.5e-4 m²/s; LES region in 142, 18 and 60 of 240 cells) (5 steps) | u 2e-14, p 3e-13, k 1e-14, ω 8e-15, ν_t 1.1e-13 (32-bit DDES: u 8e-7, p 5e-5, ν_t 3e-5); the CPU's model at the reference viscosity: k 77 to 81 % away |
+| WALE and Smagorinsky in the periodic channel 8 × 10 × 8 with a Carreau fluid (4 steps) | u 8e-14, p 5e-12, flux 3e-14, ν_t 1.1e-12 (32-bit WALE: u 5e-7, p 1.2e-4, ν_t 4e-5); the CPU's Smagorinsky at the reference viscosity: ν_t 44 % away |
+| CPU, device, CPU round trip of the viscosity state in a SST run (3 + 3 + 3 iterations against 9) | u 2.6e-12, p 1.2e-12, ν 3e-11, k 5e-13 |
+
+These rows are agreement with the CPU solver and with the exact solutions the CPU's cases use, not a new measurement of the physics
+(the channels' own status stays **Verified**, the cavity and expansion cases stay as they were).
+What stays on the CPU, refused by name in plain words by `gpu_blockers` and tested (`what_stays_on_the_cpu_is_refused_by_name`):
+a viscosity or other property that follows the temperature (it needs the energy equation, which is not on the device) and the
+diagnostic switch that holds the turbulence model at the reference viscosity (the device gives the model the fluid's own viscosity,
+which is what the CPU does by default). **Not measured:** the speed on a real graphics card.
+
 ## New physics models: cases set up, not run yet
 
 The physics models added in December 2026 (scale-resolving turbulence, non-Newtonian fluids,
@@ -2339,8 +2371,8 @@ since.
 | LES | `fv-les-channel-retau395` | Moser, Kim & Mansour (1999), Phys. Fluids 11 | Mean velocity and Reynolds stresses at Re_τ 395 | Not validated yet: the case runs (quick tier: 105 steps, momentum balance within 0.3 %); the coarse run and the DNS rows wait for a PC (batch 2) |
 | LES | `fv-les-cylinder-re3900` | Parnaudeau et al. (2008), Phys. Fluids 20 | Recirculation length, wake profiles | Not validated yet |
 | DES (DDES) | `fv-ddes-backstep` | Driver & Seegmiller (1985), AIAA J. 23; NASA TMR | Reattachment length x_r/H 6.26 ± 0.10 | Not validated yet |
-| Non-Newtonian: power law | `fv-power-law-channel` | Exact plane Poiseuille profile of a power-law fluid | Velocity profile and pressure gradient, n = 0.5 and 1.5 | **Verified** (velocity within 0.92 % and 0.47 % of the mean speed, pressure gradient +0.33 % and +0.24 %) |
-| Non-Newtonian: Bingham | `fv-bingham-channel` | Exact Bingham plane Poiseuille flow with a plug | Plug width, velocity, pressure gradient | **Verified** (velocity within 0.31 % of the plug speed, pressure gradient −0.68 %, plug width exact) |
+| Non-Newtonian: power law | `fv-power-law-channel` | Exact plane Poiseuille profile of a power-law fluid | Velocity profile and pressure gradient, n = 0.5 and 1.5 | **Verified** (velocity within 0.92 % and 0.47 % of the mean speed, pressure gradient +0.33 % and +0.24 %; the same on the GPU, with the same numbers) |
+| Non-Newtonian: Bingham | `fv-bingham-channel` | Exact Bingham plane Poiseuille flow with a plug | Plug width, velocity, pressure gradient | **Verified** (velocity within 0.31 % of the plug speed, pressure gradient −0.68 %, plug width exact; the same on the GPU, with the same numbers) |
 | Non-Newtonian: power law | `fv-power-law-cavity` | Neofytou (2005), Adv. Eng. Softw. 36 | Centreline velocities of the lid-driven cavity | Not validated yet: reference to be digitised |
 | Non-Newtonian: shear thinning | `fv-shear-thinning-expansion` | Neofytou & Drikakis (2003), J. Non-Newtonian Fluid Mech. 111 | Flow through a sudden expansion | Not validated yet: reference to be digitised, geometry to build |
 | Radiation (discrete ordinates, P-1) | `fv-radiation-slab` | Exact grey slab 1 − 2E₃(τ); Heaslet & Warming (1965), Int. J. Heat Mass Transfer 8 | Wall heat flux against optical thickness | Not validated yet (S8 within 2 % of exact on 40 cells; radiative equilibrium to be digitised) |

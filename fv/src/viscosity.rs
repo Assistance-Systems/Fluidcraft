@@ -149,6 +149,18 @@ impl LaminarViscosity {
         (self.law.lo / self.law.rho, self.law.hi / self.law.rho)
     }
 
+    /// The boundary faces on no-slip walls (index: face minus the number of internal faces), where
+    /// the face viscosity follows the wall shear rate.
+    pub fn wall_faces(&self) -> &[bool] {
+        &self.walls
+    }
+
+    /// The numbers the law is evaluated with, for the GPU solver that evaluates it on the device: the
+    /// regularisation exponent m, the bounds of the viscosity (Pa·s), the density and the relaxation.
+    pub fn law_constants(&self) -> (f64, f64, f64, f64, f64) {
+        (self.law.m, self.law.lo, self.law.hi, self.law.rho, self.law.alpha)
+    }
+
     /// The viscosity follows the velocity `u` (boundary values up to date as far as they go):
     /// shear rate and relaxed viscosity in the cells and on the faces, and the (∇u)ᵀ·∇ν source.
     /// `wall_spin`: the angular velocity of each boundary face's wall that turns as a rigid body
