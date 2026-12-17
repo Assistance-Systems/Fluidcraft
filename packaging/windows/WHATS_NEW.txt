@@ -1,5 +1,24 @@
-FluidCraft 0.11.0  (17 December 2026)
+FluidCraft 0.11.1  (date set at release)
 ===================================================================
+
+Fixes after the first public feedback round
+-------------------------------------------
+The examples on the start page now open at the Draft fidelity level, which finishes in
+minutes on an ordinary PC. In 0.11.0 the ball and the wing opened at a far finer grid
+(about 34 million cells for the ball, "Custom" fidelity, hours on a PC without a strong
+graphics card). Their cards now say so: raise Fidelity to get the picture shown on the
+card. The Santa example runs on the CPU; its card says how large it is.
+The sphere example now reads its file in centimetres, so Studio no longer asks you to
+pick its unit first.
+The Linux and macOS packages now hold the same examples and documentation as the Windows
+zip, so "Try an example" shows there too. They also carry a short README.txt on how to
+start FluidCraft on that system.
+README.txt now points at the start page's example cards instead of a file path.
+
+(The list above is completed by the release manager before 0.11.1 is published.)
+
+0.11.0 (17 December 2026), still valid
+-------------------------------------------------------------------
 
 The Windows programs are signed
 -------------------------------

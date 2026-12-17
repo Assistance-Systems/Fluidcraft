@@ -7,6 +7,15 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+### Fixed
+- **Start-page examples open at Draft fidelity.** The ball and the wing opened with 64 cells across the part (about 34 million cells,
+  "Custom" fidelity, hours on a PC without a strong GPU) under a card that said "Ready to run". They now open at the Draft level (16 cells across the
+  part, 2 flow-throughs; a few minutes), and their card says so and how to get the finer picture. A test in `start_examples` opens each and checks the level and a cell count under 3 million.
+- **Linux and macOS packages hold the examples and the documentation.** The tar.gz, the AppImage and the macOS tar.gz had only the programs, so Studio's
+  start page showed no examples; they now ship `examples/` and `documentation/` where Studio looks (new search paths for an AppImage and a macOS app), and
+  a README.txt for Linux and one for macOS (`scripts/package-unix-extras.sh`).
+- The sphere example reads its STL in centimetres, so Studio no longer asks for its unit first; the Windows README.txt and WHATS_NEW.txt point at the start page's example cards.
+
 ### Added
 - **Full viscous stress at the free surface (option, off by default).** The free-surface solver's momentum
   equation takes the viscous force as ∇·(μ∇u) and leaves out ∇·(μ(∇u)ᵀ), which is zero where μ is uniform but, where μ jumps at the
