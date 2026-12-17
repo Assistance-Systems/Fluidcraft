@@ -7,7 +7,15 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+## [0.11.0] – 2026-12-17
+
 ### Added
+- **The Windows programs are code-signed.** The Release workflow signs `fluidcraft.exe`,
+  `fluidcraft-studio.exe`, `fluidcraft-mcp.exe` and the other programs of the Windows package with
+  Azure Artifact Signing and a trusted timestamp; the publisher is ASSISTANCE SYSTEMS AS. SmartScreen
+  builds its trust in a file from the downloads it sees, so it can still warn about a new file for
+  a while. Version 0.10.0 was not signed. The setup is in
+  [packaging/README.md](packaging/README.md#code-signing-windows).
 - **The turbulence models take each cell's own molecular viscosity.** Where the viscosity varies
   from cell to cell (a temperature law, a non-Newtonian law, or a gas whose density varies), every
   turbulence model and the wall treatment now use the cell's ν = μ/ρ (and each wall face's) instead
@@ -100,131 +108,16 @@ format or the command layer. The Windows package carries the newest version's no
   open as a prefilled GitHub issue. If Studio crashes, the crash is saved on your computer and
   offered the next time Studio starts. Nothing is sent by itself; home folder and user name are
   replaced by `~` and `<user>`.
-
-### Changed
-- **Free-surface runs from a case run the physics' turbulence model.** Before, the case path left the
-  model off, so free-surface runs from Studio, MCP and case files were laminar even with k-ω SST
-  chosen (the free-fall lifeboat template); they now run the model and give different results.
-  A model the free-surface solver does not take is a case error. See
-  [docs/models/free-surface-des.md](docs/models/free-surface-des.md).
-- **Turbulent runs whose gas density varies (gas mixtures, reacting flow) change slightly**: the
-  turbulence models take each cell's μ/ρ instead of the reference viscosity. See
-  [docs/models/turbulence-local-viscosity.md](docs/models/turbulence-local-viscosity.md).
-- **The tree shows the physics models a case runs.** Phases, time, turbulence, gravity and initial
-  conditions always; heat, particles, gases, films and the rest once they are on.
-  "+ Turn on a model" under them lists those that are off. A model with a problem, the selected one
-  and every model while the tree filter is on still show.
-- The "Next:" box above the tree shows the first clause of a long message, the whole message on
-  hover, and a click on it selects the node it is about.
-- The tree and the properties stop at a share of the window, so a long line in a panel no longer
-  squeezes the 3D view. Solver folds are named *Numerics*, *Linear solvers (expert)* and
-  *Multigrid (expert)*. The Solve tab says "Step runs N". Render test moved to Help; Create HTML
-  report is in File only.
-- The free-fall lifeboat template is no longer offered in the New case dialog or on the start page.
-  It is still there for `template.apply`, agents and case files made from it.
-
-### Fixed
-- A case just opened (or a new empty case) showed as unsaved, because Studio filled in its
-  automatic precision after opening it; it also left a recovery file behind.
-- Debug builds showed a red "internal: a panel changed the case without a command" line on the
-  start page.
-
-## [0.10.0] – 2026-12-14 (first public alpha)
-
-### Added
-- **Finite-volume linear solvers on the GPU (experimental).** The `gpu` feature of
-  `fluidcraft-fv` puts the LDU matrix and its Krylov solvers on a wgpu device: a matrix product by
-  gather over each cell's faces (no atomics), dot products by two-pass reductions, and
-  CG and BiCGStab whose scalars and stopping rule live on the device, in 32- or 64-bit numbers
-  (64-bit where the device has `SHADER_F64`). CG takes the Jacobi preconditioner or the
-  aggregation multigrid cycle: the hierarchy is the CPU's (set-up, caching and Galerkin sums stay
-  on the CPU), and the V, W or F cycle (multicolour Gauss–Seidel sweeps, restriction by summing
-  over aggregates, prolongation, a dense coarsest solve) runs on the device in the same command
-  buffer as the iterations, with no read-back between levels; its iteration counts are the CPU
-  AMG-PCG's and its answers agree to 1e-10 in 64-bit numbers (about 1e-6 in 32). Hierarchy levels
-  and meshes larger than one storage binding are cut into chunks. `solve::SymSolver::Gpu` makes
-  `solve::pcg` use it (AMG from `AmgSettings::auto_min_cells` unknowns, Jacobi below) and fall
-  back to the CPU on any error or without a device; `Auto` never picks it. Checked against the
-  CPU solvers on a software Vulkan device; speed is not yet measured on a real GPU.
-  Example: `gpu_solve_bench`.
-- **Finite-volume operators and scalar transport on the GPU (experimental).** The same `gpu`
-  feature now also assembles the equations on the device: `FvDevice` has the cell gradients (least
-  squares, Green–Gauss, Barth–Jespersen and the limited gradient), linear face interpolation and
-  face fluxes, the divergence, the Laplacian with the non-orthogonal correction and its face
-  fluxes (`laplacian_flux`), the convection matrix for every `Convection` scheme (upwind, central,
-  bounded central, linear-upwind, limited linear, hybrid), and the time (Euler, BDF2), source and
-  relaxation terms. Fields (`GpuField`), boundary conditions (fixed value, zero gradient, fixed
-  gradient, empty), the geometry and the matrix (`DeviceMatrix`) stay on the device between
-  kernels. A face kernel writes each face's own entries and a per-cell gather adds the shares of
-  a cell's faces in increasing face order (no float atomics), with the CPU's arithmetic;
-  `Work::solve_device` solves a device matrix with PCG or BiCGStab without a host round trip.
-  `Transport` is a scalar transport equation, steady or transient, that runs entirely on the
-  device and reads back only the solver's convergence scalars. The tests (`gpu_ops`) compare every
-  operator and a 20-step transient with the CPU on a structured, a graded and skewed, a
-  tetrahedral and a polyhedral mesh, to 1e-10 in 64-bit and 1e-4 in 32-bit numbers. Not on the
-  device: periodic, rotational and non-conformal faces (refused with an error) and the
-  moving-mesh time term. Checked on a software Vulkan device; speed is not yet measured on a real GPU.
-  Example: `gpu_transport_bench`.
-- **SIMPLEC flow iteration on the GPU (experimental).** `GpuSimple` (feature `gpu` of
-  `fluidcraft-fv`) takes a steady, incompressible `Simple` case and iterates it on the
-  device: the momentum matrices (convection with any scheme and the limited gradient, diffusion
-  with the non-orthogonal correction, under-relaxation, the pressure gradient), BiCGStab for
-  each component, HbyA and the SIMPLEC coefficient, the face flux with the gradient-corrected
-  Rhie–Chow interpolation, the pressure equation with its correctors, the corrected flux and
-  velocity, and the continuity residual (a two-pass sum on the device). Velocity, pressure and
-  flux stay on the device; an iteration reads back only the solvers' convergence scalars and the
-  residuals. Inlet profiles, no-slip and moving walls, pressure outlets, symmetry planes, empty
-  patches and zero-gradient boundaries are on the device; a case with anything else (moving
-  walls that follow the mesh, total-pressure inlets, flow splits, backflow prevention, a
-  transient run, a turbulence model other than k-ω SST, scalars, buoyancy, sources, overset constraints, non-Newtonian
-  viscosity, variable density, periodic faces, ...) is refused with an error that names it
-  (`Simple::gpu_blockers`), and runs on the CPU. The pressure equation is solved by the
-  aggregation multigrid on matrices that are *made on the device*: the structure (aggregation,
-  colouring, sum lists) comes from a read-back copy of the first matrix with the CPU's set-up and
-  its rule for building it again, and kernels fill the values of every level each solve
-  (`DeviceMethod::PcgAmg`, `FvDevice::solve`). In 64-bit numbers the iteration histories and
-  fields agree with the CPU's iteration to about 1e-10 when both take their linear solves to the
-  same tolerance (1e-3 in 32-bit), on cavities in 2D and 3D, channels of hexahedra, polyhedra,
-  prisms and distorted cells, a duct with symmetry planes and a backward-facing step, and both
-  reach the same steady state. Checked on a software Vulkan device; speed is not yet measured
-  on a real GPU. Example: `gpu_simple_bench`.
-- **Fewer round trips in the GPU's finite-volume solvers (experimental).** A SIMPLEC iteration on
-  the device (`GpuSimple`) took 39 submissions and 14 waits for the host on a 12³ cavity, and a
-  CG iteration with the multigrid cycle 21 dispatches (62 on 20³); it is now 5 submissions and 5
-  waits and 9 (15) dispatches, with the same answers (`gpu_latency`, and the existing GPU tests
-  unchanged). The scalar steps of CG and BiCGStab are fused into the reductions' last passes
-  (bit for bit the same numbers; 14 dispatches an iteration became 8, 25 became 14); the coarse
-  levels of the multigrid cycle (up to 2048 unknowns, `Fuse`) run as the steps of one dispatch of
-  one workgroup; the start of a solve (initial residual, converged at the start?) is decided on
-  the device, in the submission of the first block of iterations, whose length is predicted from
-  the solve before; the three momentum solves, the assembly of their matrices and the work after
-  them go in one submission with one read-back (`FvDevice::solve_with`). The V cycle is now the
-  GPU's default with a coarsest level of 128 unknowns (`AmgSettings::gpu()`; it takes more
-  iterations than W but fewer dispatches in all but the smallest meshes; W and F stay selectable,
-  the CPU's default is unchanged). `gpu::stats()` counts submissions, waits, passes, dispatches
-  and buffer writes of a thread; `gpu_simple_bench` and `gpu_solve_bench` take `--unfused` to
-  show the counts without the fusions. Not done: the coarsest matrix's inverse on the device (one
-  wait per pressure solve) and a precomputed inverse for the least-squares gradient. Checked on a
-  software Vulkan device; speed on a real GPU is not yet measured.
-- **k-ω SST on the GPU (experimental).** `GpuSimple` now takes a `Simple` case with the k-ω SST
-  model (`enable_sst`, `enable_turbulence`) and runs the turbulence on the device too:
-  `GpuTurbulence` has the velocity gradients and strain, the wall state of every wall face (friction
-  velocity from the sublayer or Spalding's law, y+, the wall viscosity), the near-wall values of ω
-  and k, the blending functions and cross diffusion, the limited production, the k and ω equations
-  (device convection and Laplacian operators, the CPU's source linearisation, under-relaxation, the
-  cells next to walls frozen at their ω) solved by BiCGStab, the eddy viscosity, and the `ν + ν_t`
-  of the next iteration's momentum faces. The three wall treatments (low-y+, all-y+, wall
-  functions) are on the device, with the inlet and wall values of k and ω of the case; the wall
-  distance is the CPU's, uploaded once. A 64-bit shader has no `exp`, `log` or `tanh`, so the
-  kernels carry their own. The residuals of `iterate` include k and ω. Other models (Spalart–Allmaras,
-  the k-ε family, Wilcox k-ω, LES, EARSM, Reynolds stress), SST's transition, DES and SAS variants,
-  the curvature correction, QCR and rough walls are refused by name (`Simple::gpu_blockers`).
-  Turbulent flat plates (low-y+, all-y+, wall functions), a half channel in 3D and the
-  backward-facing step iterate like the CPU to 1e-10 in 64-bit numbers (a few 1e-3 in 32-bit on
-  boundary layer meshes) and reach the same steady state; the CPU's turbulence solves can be taken
-  to a tight tolerance for such comparisons (`turbulence::with_transport_controls`). Checked on a
-  software Vulkan device; speed is not yet measured on a real GPU. Example:
-  `gpu_simple_bench --case sst-plate`.
+- **Scenes like STAR-CCM+.** Scalar, Vector, Streamline and Mesh scenes: the part and the field are
+  picked in the scene's panel, and ready-made views are in a submenu. Dragging a derived part onto
+  a scene adds a displayer for it; dragging it onto the Scenes folder makes a new scene.
+- **Smooth geometry for isosurfaces.** An isosurface, or a derived part's isosurface (a vortex
+  surface, for example), can be drawn smoothed (Taubin smoothing; the boundary stays fixed).
+- **The advisor looks at how forces are reported per part.** It notices a part that is one surface
+  (`bp.reports.split_parts`), which cannot give a force per surface, and a load report that takes
+  the whole body only (`bp.reports.per_surface`). Tutorial 1,
+  [a car in the wind tunnel and the drag on each part](docs/tutorials/01-car-drag-per-part.md),
+  walks through it.
 - **Time stepping on the GPU (experimental).** `GpuSimple` now takes a `Simple` case with
   `start_transient` and steps it on the device as `Simple::step` does: Euler or BDF2, outer
   iterations to a residual tolerance, `set_dt`, `begin_step` and `end_step`, the old and old-old
@@ -356,6 +249,140 @@ format or the command layer. The Windows package carries the newest version's no
   on the pattern, 1.9e-8 on the tank with SST). The submissions per step, the multigrid solves' two reads each
   and the heavy level-gravity kernel are not changed. Checked on a software Vulkan device; on the RTX 4070 Ti the KCS coarse grid step went from 511 to 408 ms
   (same C_T to 0.2 %).
+
+### Changed
+- **Free-surface runs from a case run the physics' turbulence model.** Before, the case path left the
+  model off, so free-surface runs from Studio, MCP and case files were laminar even with k-ω SST
+  chosen (the free-fall lifeboat template); they now run the model and give different results.
+  A model the free-surface solver does not take is a case error. See
+  [docs/models/free-surface-des.md](docs/models/free-surface-des.md).
+- **Turbulent runs whose gas density varies (gas mixtures, reacting flow) change slightly**: the
+  turbulence models take each cell's μ/ρ instead of the reference viscosity. See
+  [docs/models/turbulence-local-viscosity.md](docs/models/turbulence-local-viscosity.md).
+- **The tree shows the physics models a case runs.** Phases, time, turbulence, gravity and initial
+  conditions always; heat, particles, gases, films and the rest once they are on.
+  "+ Turn on a model" under them lists those that are off. A model with a problem, the selected one
+  and every model while the tree filter is on still show.
+- The "Next:" box above the tree shows the first clause of a long message, the whole message on
+  hover, and a click on it selects the node it is about.
+- The tree and the properties stop at a share of the window, so a long line in a panel no longer
+  squeezes the 3D view. Solver folds are named *Numerics*, *Linear solvers (expert)* and
+  *Multigrid (expert)*. The Solve tab says "Step runs N". Render test moved to Help; Create HTML
+  report is in File only.
+- The free-fall lifeboat template is no longer offered in the New case dialog or on the start page.
+  It is still there for `template.apply`, agents and case files made from it.
+- **The tree hides empty optional folders.** Solids, Bodies, Panels, Frames, FSI, Far-field noise,
+  Plots, Field functions, Derived parts, Parameters, Tables and a region's Physics zones and
+  Periodic pairs stay out of the tree while they are empty; "+ Add to the set-up" lists them.
+- **Mesh section:** cells too small for their edges to be drawn are drawn as dark areas instead of
+  being left out.
+- **The mesher retries failed prism layers with fewer layers.** When no thickness of the full stack
+  made valid cells, the layer step gave up and left the wall without layers, with only a quiet
+  warning. It now retries with two thirds of the layers, down to 2, keeps the layers only where
+  they add no bad cells, and warns in capitals when nothing fits.
+
+### Fixed
+- A case just opened (or a new empty case) showed as unsaved, because Studio filled in its
+  automatic precision after opening it; it also left a recovery file behind.
+- Debug builds showed a red "internal: a panel changed the case without a command" line on the
+  start page.
+
+## [0.10.0] – 2026-12-14 (first public alpha)
+
+### Added
+- **Finite-volume linear solvers on the GPU (experimental).** The `gpu` feature of
+  `fluidcraft-fv` puts the LDU matrix and its Krylov solvers on a wgpu device: a matrix product by
+  gather over each cell's faces (no atomics), dot products by two-pass reductions, and
+  CG and BiCGStab whose scalars and stopping rule live on the device, in 32- or 64-bit numbers
+  (64-bit where the device has `SHADER_F64`). CG takes the Jacobi preconditioner or the
+  aggregation multigrid cycle: the hierarchy is the CPU's (set-up, caching and Galerkin sums stay
+  on the CPU), and the V, W or F cycle (multicolour Gauss–Seidel sweeps, restriction by summing
+  over aggregates, prolongation, a dense coarsest solve) runs on the device in the same command
+  buffer as the iterations, with no read-back between levels; its iteration counts are the CPU
+  AMG-PCG's and its answers agree to 1e-10 in 64-bit numbers (about 1e-6 in 32). Hierarchy levels
+  and meshes larger than one storage binding are cut into chunks. `solve::SymSolver::Gpu` makes
+  `solve::pcg` use it (AMG from `AmgSettings::auto_min_cells` unknowns, Jacobi below) and fall
+  back to the CPU on any error or without a device; `Auto` never picks it. Checked against the
+  CPU solvers on a software Vulkan device; speed is not yet measured on a real GPU.
+  Example: `gpu_solve_bench`.
+- **Finite-volume operators and scalar transport on the GPU (experimental).** The same `gpu`
+  feature now also assembles the equations on the device: `FvDevice` has the cell gradients (least
+  squares, Green–Gauss, Barth–Jespersen and the limited gradient), linear face interpolation and
+  face fluxes, the divergence, the Laplacian with the non-orthogonal correction and its face
+  fluxes (`laplacian_flux`), the convection matrix for every `Convection` scheme (upwind, central,
+  bounded central, linear-upwind, limited linear, hybrid), and the time (Euler, BDF2), source and
+  relaxation terms. Fields (`GpuField`), boundary conditions (fixed value, zero gradient, fixed
+  gradient, empty), the geometry and the matrix (`DeviceMatrix`) stay on the device between
+  kernels. A face kernel writes each face's own entries and a per-cell gather adds the shares of
+  a cell's faces in increasing face order (no float atomics), with the CPU's arithmetic;
+  `Work::solve_device` solves a device matrix with PCG or BiCGStab without a host round trip.
+  `Transport` is a scalar transport equation, steady or transient, that runs entirely on the
+  device and reads back only the solver's convergence scalars. The tests (`gpu_ops`) compare every
+  operator and a 20-step transient with the CPU on a structured, a graded and skewed, a
+  tetrahedral and a polyhedral mesh, to 1e-10 in 64-bit and 1e-4 in 32-bit numbers. Not on the
+  device: periodic, rotational and non-conformal faces (refused with an error) and the
+  moving-mesh time term. Checked on a software Vulkan device; speed is not yet measured on a real GPU.
+  Example: `gpu_transport_bench`.
+- **SIMPLEC flow iteration on the GPU (experimental).** `GpuSimple` (feature `gpu` of
+  `fluidcraft-fv`) takes a steady, incompressible `Simple` case and iterates it on the
+  device: the momentum matrices (convection with any scheme and the limited gradient, diffusion
+  with the non-orthogonal correction, under-relaxation, the pressure gradient), BiCGStab for
+  each component, HbyA and the SIMPLEC coefficient, the face flux with the gradient-corrected
+  Rhie–Chow interpolation, the pressure equation with its correctors, the corrected flux and
+  velocity, and the continuity residual (a two-pass sum on the device). Velocity, pressure and
+  flux stay on the device; an iteration reads back only the solvers' convergence scalars and the
+  residuals. Inlet profiles, no-slip and moving walls, pressure outlets, symmetry planes, empty
+  patches and zero-gradient boundaries are on the device; a case with anything else (moving
+  walls that follow the mesh, total-pressure inlets, flow splits, backflow prevention, a
+  transient run, a turbulence model other than k-ω SST, scalars, buoyancy, sources, overset constraints, non-Newtonian
+  viscosity, variable density, periodic faces, ...) is refused with an error that names it
+  (`Simple::gpu_blockers`), and runs on the CPU. The pressure equation is solved by the
+  aggregation multigrid on matrices that are *made on the device*: the structure (aggregation,
+  colouring, sum lists) comes from a read-back copy of the first matrix with the CPU's set-up and
+  its rule for building it again, and kernels fill the values of every level each solve
+  (`DeviceMethod::PcgAmg`, `FvDevice::solve`). In 64-bit numbers the iteration histories and
+  fields agree with the CPU's iteration to about 1e-10 when both take their linear solves to the
+  same tolerance (1e-3 in 32-bit), on cavities in 2D and 3D, channels of hexahedra, polyhedra,
+  prisms and distorted cells, a duct with symmetry planes and a backward-facing step, and both
+  reach the same steady state. Checked on a software Vulkan device; speed is not yet measured
+  on a real GPU. Example: `gpu_simple_bench`.
+- **Fewer round trips in the GPU's finite-volume solvers (experimental).** A SIMPLEC iteration on
+  the device (`GpuSimple`) took 39 submissions and 14 waits for the host on a 12³ cavity, and a
+  CG iteration with the multigrid cycle 21 dispatches (62 on 20³); it is now 5 submissions and 5
+  waits and 9 (15) dispatches, with the same answers (`gpu_latency`, and the existing GPU tests
+  unchanged). The scalar steps of CG and BiCGStab are fused into the reductions' last passes
+  (bit for bit the same numbers; 14 dispatches an iteration became 8, 25 became 14); the coarse
+  levels of the multigrid cycle (up to 2048 unknowns, `Fuse`) run as the steps of one dispatch of
+  one workgroup; the start of a solve (initial residual, converged at the start?) is decided on
+  the device, in the submission of the first block of iterations, whose length is predicted from
+  the solve before; the three momentum solves, the assembly of their matrices and the work after
+  them go in one submission with one read-back (`FvDevice::solve_with`). The V cycle is now the
+  GPU's default with a coarsest level of 128 unknowns (`AmgSettings::gpu()`; it takes more
+  iterations than W but fewer dispatches in all but the smallest meshes; W and F stay selectable,
+  the CPU's default is unchanged). `gpu::stats()` counts submissions, waits, passes, dispatches
+  and buffer writes of a thread; `gpu_simple_bench` and `gpu_solve_bench` take `--unfused` to
+  show the counts without the fusions. Not done: the coarsest matrix's inverse on the device (one
+  wait per pressure solve) and a precomputed inverse for the least-squares gradient. Checked on a
+  software Vulkan device; speed on a real GPU is not yet measured.
+- **k-ω SST on the GPU (experimental).** `GpuSimple` now takes a `Simple` case with the k-ω SST
+  model (`enable_sst`, `enable_turbulence`) and runs the turbulence on the device too:
+  `GpuTurbulence` has the velocity gradients and strain, the wall state of every wall face (friction
+  velocity from the sublayer or Spalding's law, y+, the wall viscosity), the near-wall values of ω
+  and k, the blending functions and cross diffusion, the limited production, the k and ω equations
+  (device convection and Laplacian operators, the CPU's source linearisation, under-relaxation, the
+  cells next to walls frozen at their ω) solved by BiCGStab, the eddy viscosity, and the `ν + ν_t`
+  of the next iteration's momentum faces. The three wall treatments (low-y+, all-y+, wall
+  functions) are on the device, with the inlet and wall values of k and ω of the case; the wall
+  distance is the CPU's, uploaded once. A 64-bit shader has no `exp`, `log` or `tanh`, so the
+  kernels carry their own. The residuals of `iterate` include k and ω. Other models (Spalart–Allmaras,
+  the k-ε family, Wilcox k-ω, LES, EARSM, Reynolds stress), SST's transition, DES and SAS variants,
+  the curvature correction, QCR and rough walls are refused by name (`Simple::gpu_blockers`).
+  Turbulent flat plates (low-y+, all-y+, wall functions), a half channel in 3D and the
+  backward-facing step iterate like the CPU to 1e-10 in 64-bit numbers (a few 1e-3 in 32-bit on
+  boundary layer meshes) and reach the same steady state; the CPU's turbulence solves can be taken
+  to a tight tolerance for such comparisons (`turbulence::with_transport_controls`). Checked on a
+  software Vulkan device; speed is not yet measured on a real GPU. Example:
+  `gpu_simple_bench --case sst-plate`.
 - **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
   now gives the log law on the inlet and in the starting field, on the CPU and the GPU; before,
   the whole inlet took the speed at the reference height. A profile whose speed high up would

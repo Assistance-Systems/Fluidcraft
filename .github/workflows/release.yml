@@ -295,7 +295,7 @@ jobs:
               done
           # a short how-to-start text; GitHub adds the list of changes below it
           cat > notes.md <<'EOF'
-          **Windows:** unzip the `windows-x64` zip anywhere and run `fluidcraft-studio.exe`. Windows SmartScreen can say "Windows protected your PC" about a program that few people have downloaded yet: choose *More info*, then *Run anyway*.
+          **Windows:** unzip the `windows-x64` zip anywhere and run `fluidcraft-studio.exe`. The programs are signed by ASSISTANCE SYSTEMS AS. Windows SmartScreen builds its trust in a file from the downloads it sees, so it can still say "Windows protected your PC" about a new version for a while: choose *More info*, then *Run anyway*.
 
           **Linux:** make the AppImage executable and run it, or unpack the `linux-x64` tar.gz.
 

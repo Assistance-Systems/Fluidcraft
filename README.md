@@ -137,11 +137,12 @@ by how much.
 1. Download `fluidcraft-<version>-windows-x64.zip` from the
    [latest release](https://github.com/Assistance-Systems/fluidcraft/releases/latest) and unzip it
    anywhere. Nothing is installed and nothing needs compiling.
-2. Run `fluidcraft-studio.exe`. Windows SmartScreen may warn about an unknown publisher,
-   because the alpha builds are not code-signed yet: choose *More info → Run anyway*.
-   On Windows 11 with Smart App Control turned on, Windows can block programs that are not
-   signed, and Smart App Control has no *Run anyway* choice. The unsigned alpha may not start
-   there until the builds are code-signed.
+2. Run `fluidcraft-studio.exe`. From version 0.11.0 the Windows programs are signed by
+   ASSISTANCE SYSTEMS AS (right-click a program, then *Properties → Digital Signatures*).
+   Windows SmartScreen builds its trust in a file from the downloads it sees, so it can still say
+   "Windows protected your PC" about a new version for a while: choose *More info → Run anyway*.
+   Version 0.10.0 was not signed: on Windows 11 with Smart App Control turned on it can be
+   blocked, and Smart App Control has no *Run anyway* choice.
 3. Open the example `examples\sphere\sphere.fluidcraft.toml` (File → Open case…) and press
    **Run**: the velocity field and the drag coefficient update live. For your own part, choose
    **New case**, pick the **Wind tunnel** template and give it an STL file. The sphere example
