@@ -8,6 +8,19 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **Full viscous stress at the free surface (option, off by default).** The free-surface solver's momentum
+  equation takes the viscous force as ∇·(μ∇u) and leaves out ∇·(μ(∇u)ᵀ), which is zero where μ is uniform but, where μ jumps at the
+  interface, is half of the normal viscous stress that damps a wave: a small standing wave on a viscous liquid decayed
+  36.6 % too slowly at 32 cells per wavelength (−2.2 % at 16, −47.1 % at 64). The option "Full viscous stress at the interface" (case field
+  `full_viscous_stress`, command `full_viscous_stress.set`, Studio: Physics > Phases, glossary entry, case check
+  `physics.full_viscous_stress_unused`, advisor rule `bp.vof_viscous_damping.wave` for waves with a wave Reynolds number ω/(νk²) of 1000 or
+  less) adds the term explicitly from the faces between cells of different viscosity
+  (`fluidcraft_fv::vof::inter::Settings::full_viscous_stress`): decay rate −2.2 % and frequency +0.17 % at 32 cells per wavelength
+  (−14.3 % at 64, −9.2 % with the velocity-pressure coupling converged, +31 % at 16 where the boundary layer is not resolved); validation case
+  `vof-standing-wave-viscous-decay` is now *partial* (the agreement at 32 cells is helped by the interface-capturing scheme's own damping, about 14 % of the exact
+  rate for that wave; the term alone falls about 16 % short there and 23 % at 64 cells, why is not found). A first explicit cell-centred form overshot (+28.9 %) because of wide gradients across the jump of μ.
+  Off, every run is bit for bit what it was; on, the run is refused by the GPU solver by name and goes to the CPU. See
+  [docs/models/free-surface-viscous-stress.md](docs/models/free-surface-viscous-stress.md).
 - **Scale-resolving turbulence runs on the GPU path.** Built with the `gpu` feature, the finite-volume
   solver now takes the LES channel and the SST-based DES cases to the graphics card, as it does k-ω
   SST: periodic pairs of a translation (with the drive by a fixed pressure gradient), the LES

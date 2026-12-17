@@ -70,6 +70,7 @@ pub mod comfort;
 pub mod comm;
 pub mod curvature;
 pub mod free_surface_turbulence;
+pub mod viscous_stress;
 pub mod dem;
 pub mod droplets;
 pub mod erosion;

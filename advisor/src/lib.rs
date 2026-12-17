@@ -54,6 +54,7 @@ mod spray;
 mod transition;
 mod free_surface_scale;
 mod turbulence_options;
+mod viscous_stress;
 mod ventilation;
 mod vof;
 mod wall_layers;
@@ -84,6 +85,7 @@ pub use solar::SolarFacts;
 pub use spray::{breakup_time_scale, DropletFacts, ErosionRunFacts, SprayFacts, IMPACTS_PER_FACE};
 pub use free_surface_scale::FreeSurfaceScaleFacts;
 pub use turbulence_options::TurbulenceOptionFacts;
+pub use viscous_stress::ViscousStressFacts;
 pub use ventilation::VentilationFacts;
 pub use vof::{SurfaceTensionFacts, SurfaceZoneFacts, SurfaceZoneKind};
 

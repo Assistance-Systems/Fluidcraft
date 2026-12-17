@@ -676,6 +676,8 @@ cases set up for each and what they will compare.
   spray, with splashing.
 * [Rotating zones with a free surface](models/free-surface-rotation.md): frozen rotors and sliding
   meshes in free-surface runs, with what each does to the surface.
+* [Full viscous stress at the free surface](models/free-surface-viscous-stress.md): an option of free-surface
+  runs for the viscous damping of waves on viscous liquids, with the standing wave it was tried on.
 * [γ-Re_θ transition](models/gamma-re-theta-transition.md): k-ω SST with Langtry & Menter's
   four-equation transition model.
 * [Elliptic-blending k-ε](models/elliptic-blending-k-epsilon.md): Billard & Laurence's near-wall
