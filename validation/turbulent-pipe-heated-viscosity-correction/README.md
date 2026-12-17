@@ -1,8 +1,6 @@
 # Turbulent pipe flow of heated water: the friction correction for variable viscosity (`turbulent-pipe-heated-viscosity-correction`)
 
-Status: **not-validated skeleton.** The pipe below is not built yet; the quick run exercises the
-turbulence model's per-cell molecular viscosity on a plane channel of heated water and checks
-the direction of the effect (heating a liquid lowers its wall friction).
+**Status: not validated.** The case has no reference value: the formulas it is to be compared with could not be confirmed from an open source (searched 2026-12-17: an open collection of heat-transfer correlations, citing Incropera et al. 7th ed., gives Sieder and Tate's Nu = 0.027 Re^0.8 Pr^(1/3) (mu/mu_w)^0.14 for Re of 10 000 and more, and Petukhov's smooth-tube friction factor f = (0.790 ln Re - 1.64)^-2, but no friction correction for variable viscosity; the (7 - mu_b/mu_w)/6 below is the form recalled from Petukhov 1970 and is not confirmed). The pipe below is not built. The quick run, a plane channel of heated water, passes (re-run 2026-12-17): the wall shear stress over density is 2.236e-3 m2/s2 heated against 2.979e-3 isothermal (ratio 0.751), and 2.367e-3 (ratio 0.794) when the turbulence model is given the reference viscosity, so the per-cell viscosity lowers the friction of the heated liquid further, as it should; the cell viscosity runs from 7.9e-7 to 1.0e-6 m2/s and the wall faces reach 3.5e-7 m2/s. For orientation only: the recalled correction gives 0.70 at the inlet viscosity ratio of 2.8 and 0.80 at a ratio of 2.2, and the run's ratio of 0.751 lies between; the run is a developing channel flow, not a developed pipe, so this is a plausibility check and not a comparison with a reference value.
 
 ## Purpose
 Checks that the turbulence models see the viscosity the fluid has at each cell's temperature

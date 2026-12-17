@@ -1,20 +1,65 @@
 # Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
 id = "mooring-dynamic-oscillated-cable"
-title = "Mooring: hanging cable with an oscillated top (Lindahl & Sjöberg 1983)"
+title = "Mooring: chain with a circling upper end, measured maximum tension (Lindahl 1985, as published open access in 2016)"
 
-# Set-up: see README.md. The reference values are still to be digitised (reference.csv).
+# Set-up: the 33 m model chain of the Chalmers experiment (1:37.6 scale of a 76 mm chain), 0.0818 kg/m (0.699 N/m in water),
+# K = 10 kN, lying partly on the floor of a 3 m deep basin, its upper end 32.554 m from the anchor and 3.3 m above the floor,
+# moved on a circle of radius r (0.075 to 0.2 m) with the period T (1.25 to 3.5 s). See README.md.
+[line]
+length = 33.0                          # m
+mass_per_length = 0.0818               # kg/m
+weight_in_water = 0.699                # N/m
+ea = 1.0e4                             # N
+link_diameter = 0.0022                 # m, the drag's diameter
+normal_drag = 2.5
+tangential_drag = 0.5
+added_mass = 3.8                       # on the steel's cross-section
+seabed_friction = 0.3
+segments = 40
+
+[orbit]
+horizontal_span = 32.554               # m, anchor to the orbit's centre
+vertical_span = 3.3                    # m, floor to the orbit's centre
+radii = [0.075, 0.1, 0.125, 0.15, 0.2] # m
+periods = [1.25, 1.5, 2.0, 2.5, 3.0, 3.5] # s
+
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "validated"
 work_package = "PHYS mooring"
-tests = "Dynamic mooring line with an oscillated top: tension amplitude and phase (experiment to be digitised; quick tier: periodic tension smoke test)"
-doc = ""
+tests = "Dynamic (lumped-mass) mooring line with a moving upper end: the maximum tension at the upper end of a model chain on a circular orbit, 30 radius and period combinations, against the open table of measurements; the chain's static tension; a periodic-tension smoke test"
+doc = "VALIDATION.md#mooring-lines-dynamic-lumped-mass"
 runner = "cargo-test"
 
+# The 30 maxima against table 7 of the paper: mean error 2.6 %, largest 6.8 %, R^2 0.987 (6 s).
+[[harness.run]]
+grid = "orbit-30"
+tier = "quick"
+package = "fluidcraft-motion"
+test = "mooring_orbit"
+filter = "a_circling_upper_end_gives_the_measured_maximum_tension"
+
+# The chain at rest with its upper end at the orbit's centre against the published static tension (table 3).
+[[harness.run]]
+grid = "static-tension"
+tier = "quick"
+package = "fluidcraft-motion"
+test = "mooring_orbit"
+filter = "the_static_tension_of_the_model_chain_is_the_published_one"
+
+# A harmonically driven fairlead of a heavy chain gives a periodic tension (the earlier smoke test).
 [[harness.run]]
 grid = "20 segments"
 tier = "quick"
 package = "fluidcraft-motion"
 test = "mooring_dynamic"
 filter = "a_driven_fairlead_gives_a_periodic_tension"
-# Runs as `cargo test --profile fast -p fluidcraft-motion --test mooring_dynamic a_driven_fairlead_gives_a_periodic_tension`.
+
+# The sensitivity to what the report does not fix (the orbit's plane, the internal damping, the segment count): 54 s.
+[[harness.run]]
+grid = "sensitivity"
+tier = "standard"
+package = "fluidcraft-motion"
+test = "mooring_orbit"
+filter = "sensitivity_of_the_comparison"
+ignored = true

@@ -4,7 +4,7 @@ title = "Viscosity of water and steam (IAPWS R12-08)"
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "VAL-PROP-02"
 tests = "Water's reference correlation of the viscosity (IAPWS 2008) against the release's check values, liquid and steam"
 doc = ""

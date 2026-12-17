@@ -1,7 +1,7 @@
 # Interface damping in a sheared stratified channel (Fabre, Masbernat and Suzanne) (`vof-interface-damping-stratified`)
 
 Status: **not-validated skeleton.** The set-up below is not built yet; the quick run only
-exercises the solver's turbulence with a free surface on a closed box.
+exercises the solver's turbulence with a free surface on a closed box. Re-run 2026-12-17 (release build): the quick run passes in 0.7 s (once built). reference.csv holds no published numbers yet and the channel's set-up is not built, so nothing is compared with Fabre et al.'s measurements.
 
 ## Purpose
 Checks the scale-resolving (or damped RANS) turbulence of the free-surface solver against a

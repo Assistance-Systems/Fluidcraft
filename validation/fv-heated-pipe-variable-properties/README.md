@@ -1,5 +1,7 @@
 # Laminar heated flow with a temperature-dependent viscosity (Sieder & Tate 1936) (`fv-heated-pipe-variable-properties`)
 
+**Status: not validated.** The pipe of the reference is not set up and its correlation values are not worked out, so there is no number to compare with: the Sieder-Tate form for turbulent flow (Nu = 0.027 Re^0.8 Pr^(1/3) (mu/mu_w)^0.14 for Re of 10 000 and more) was confirmed on 2026-12-17 against an open collection of heat-transfer correlations that cites Incropera et al., 7th ed.; the laminar form and the property-ratio friction exponent below are still to be read from the sources. The quick run, a plane channel, passes (re-run 2026-12-17): water heated by its walls has a wall friction below the friction at its bulk viscosity, air has more.
+
 ## Purpose
 Heating a liquid lowers its viscosity by the wall: the velocity profile fills out, the wall
 friction falls below the friction at the bulk viscosity and the heat transfer rises. Cooling it
@@ -44,7 +46,7 @@ None yet: the test asserts itself.
 
 ## How to run
 `cargo xtask validate fv-heated-pipe-variable-properties` (quick tier), or
-`cargo test -p fluidcraft-fv --profile fast --test properties heating_lowers`. About ten
+`cargo test --release -p fluidcraft-fv --test properties heating_lowers`. About ten
 seconds after the build.
 
 ## Sources (clean-room)

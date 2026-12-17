@@ -1,7 +1,7 @@
 # LES of a plunging breaker on a slope: surface and velocity (Ting and Kirby) (`vof-les-plunging-breaker`)
 
 Status: **not-validated skeleton.** The set-up below is not built yet; the quick run only
-exercises the solver's turbulence with a free surface on a closed box.
+exercises the solver's turbulence with a free surface on a closed box. Re-run 2026-12-17 (release build): the quick run passes in 0.9 s (once built). reference.csv holds no published numbers yet and the breaker's set-up is not built, so nothing is compared with Ting and Kirby's measurements.
 
 ## Purpose
 Checks the scale-resolving (or damped RANS) turbulence of the free-surface solver against a

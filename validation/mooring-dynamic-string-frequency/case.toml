@@ -15,7 +15,7 @@ amplitude = 0.02                       # m
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "PHYS mooring"
 tests = "Dynamic (lumped-mass) mooring line as a taut string: lowest transverse frequency and conservation of energy"
 doc = ""
@@ -27,4 +27,4 @@ tier = "quick"
 package = "fluidcraft-motion"
 test = "mooring_dynamic"
 filter = "taut_string_vibrates_at_its_analytic_frequency_and_keeps_its_energy"
-# Runs as `cargo test --profile fast -p fluidcraft-motion --test mooring_dynamic taut_string_vibrates_at_its_analytic_frequency_and_keeps_its_energy`.
+# Runs as `cargo test --release -p fluidcraft-motion --test mooring_dynamic taut_string_vibrates_at_its_analytic_frequency_and_keeps_its_energy`.

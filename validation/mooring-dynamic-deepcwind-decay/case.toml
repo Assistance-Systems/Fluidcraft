@@ -17,4 +17,4 @@ tier = "quick"
 package = "fluidcraft-motion"
 test = "mooring_dynamic"
 filter = "oc4_dynamic_lines_hold_the_platform_like_the_quasi_static_ones_in_a_slow_decay"
-# Runs as `cargo test --profile fast -p fluidcraft-motion --test mooring_dynamic oc4_dynamic_lines_hold_the_platform_like_the_quasi_static_ones_in_a_slow_decay`.
+# Runs as `cargo test --release -p fluidcraft-motion --test mooring_dynamic oc4_dynamic_lines_hold_the_platform_like_the_quasi_static_ones_in_a_slow_decay`.

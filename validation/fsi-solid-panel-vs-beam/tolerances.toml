@@ -1,0 +1,11 @@
+# Acceptance criteria. None here: the tests named in case.toml (runner = "cargo-test") assert their own
+# (fsi/tests/solid.rs):
+#   steady:             both deflections are downward (the liquid's pressure pushes the floor out of the channel), both coupling
+#                       residuals fall below 0.1, and the solid's mid-span deflection is within 2 % of the beam's
+#   transient-restart:  no unconverged coupling step, a finite coupling residual, displacement in 1e-7 to 1e-2 m, the restarted
+#                       run within 1 % of the original after one more step
+# Measured 2026-12-17 (release build): solid -1.17293e-3 m, beam -1.16697e-3 m, solid / beam - 1 = +0.51 %,
+# coupling residuals 2.6e-4 and 2.5e-4 after 90 iterations.
+# Why 2 %: the slab is 0.04 m thick over 1 m, so it deflects more than the beam through shear (2.6 % of the bending deflection by
+# Timoshenko's formula, see reference.csv), and its clamped end faces add a difference that is not separated; the measured +0.5 % is
+# inside that. A wrong plane-strain modulus (E instead of E / (1 - nu^2)) is 16 % off, a missing load or a wrong sign is 100 % off.

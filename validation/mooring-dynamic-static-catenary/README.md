@@ -2,7 +2,7 @@
 
 <!-- Validation write-up in the style of a published validation manual. Keep every section. -->
 
-**Status: not validated (skeleton).** The quick run compares the settled dynamic line with the catenary solver (code verification); the run through a free-surface case is not set up.
+**Status: verified.** The quick run compares the settled dynamic line with the exact elastic catenary (code verification, no measurement involved) and passes: the fairlead tensions agree to 0.11 % or better and the shape to 0.14 % of the depth with 40 segments (re-run 2026-12-17, release build). The run through a free-surface case is not set up; the moving line is compared with measurements in `mooring-dynamic-oscillated-cable`.
 
 ## Purpose
 A dynamic line starts on the quasi-static elastic catenary of the same line and is settled onto the lumped model's own equilibrium. If the lumped model is right, that equilibrium must be the catenary's: the same tension at the fairlead and the same shape, up to the error of cutting the line into segments. This case checks that, for a line with part of it on the seabed, a taut line and a fully suspended one.
@@ -21,7 +21,15 @@ reference.csv evaluates these for w = 1000 N/m, L = 1000 m, EA = 1 GN, H = 1 MN,
 * In Studio: a body's **Mooring lines** node, *Add a dynamic line (lumped mass)*, then the *Line segments*; the panel's *Line shapes at the start* shows the shape and `body.mooring_curve` the pretension.
 
 ## Results
-Measured 2026-12-05 (`cargo test --profile fast -p fluidcraft-motion --test mooring_dynamic static_equilibrium -- --nocapture`, 40 segments): slack line H 0.11 %, V 0.04 % below the catenary's, shape within 0.14 % of the depth; taut line within 0.01 %. The fully suspended line (H 1 MN, V 1.2 MN): H 0.031 %, V 0.018 % below the catenary's, shape within 0.027 m of 543 m (the test asserts 1 %).
+Measured 2026-12-05 and re-run unchanged on 2026-12-17 (`cargo test --release -p fluidcraft-motion --test mooring_dynamic static_equilibrium -- --nocapture`, 40 segments):
+
+| Line | H (dynamic / catenary) | V (dynamic / catenary) | Shape, largest difference |
+| --- | --- | --- | --- |
+| Slack, part on the seabed (OC4 chain, 230 m) | 18 051.3 / 18 070.9 N (-0.108 %) | 68 976.8 / 69 005.9 N (-0.042 %) | 0.070 m of 50 m depth (0.14 %) |
+| Taut (205 m, 200 N/m) | 305 506.1 / 305 522.7 N (-0.005 %) | 96 983.5 / 96 987.7 N (-0.004 %) | below 0.001 m of 50 m |
+| Fully suspended (1000 m, 1000 N/m) | 999 686.0 / 1 000 000.0 N (-0.031 %) | 1 199 782.6 / 1 200 000.0 N (-0.018 %) | 0.027 m of 542.9 m (0.005 %) |
+
+The test asserts 1 % on H and V and 1 % of the depth on the shape. The 0.1 % is the lumped model's own discretisation (chords instead of arcs; it is expected to fall with the square of the segment length, which this case does not test separately).
 
 ## Tolerances
 The test asserts 1 % on H and V and 1 % of the depth on the shape (the brief of the case), well above the measured 0.1 % so as not to depend on the discretisation's last digit; a missing term (weight of the half segment at the fairlead, the stretch) gives errors of several per cent.
@@ -31,7 +39,7 @@ The test asserts 1 % on H and V and 1 % of the depth on the shape (the brief of 
 * The seabed is level at the anchor's height; clump weights are not in the catenary.
 
 ## How to run
-`cargo xtask validate mooring-dynamic-static-catenary` runs the quick tier: `cargo test --profile fast -p fluidcraft-motion --test mooring_dynamic static_equilibrium_matches_the_elastic_catenary_slack_and_taut` (a second once built).
+`cargo xtask validate mooring-dynamic-static-catenary` runs the quick tier: `cargo test --release -p fluidcraft-motion --test mooring_dynamic static_equilibrium_matches_the_elastic_catenary_slack_and_taut` (a second once built).
 
 ## Sources (clean-room)
 * Irvine, H. M. (1981). *Cable Structures*. MIT Press (Dover reprint 1992), ch. 2.

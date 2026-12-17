@@ -1,5 +1,8 @@
 # Round bubble plume from a subsea gas release (Milgram 1983) (`eulerian-subsea-bubble-plume`)
 
+**Status: not validated.** No published number could be read: Milgram's (1983) paper is paywalled (J. Fluid Mech.) and no open table of his centreline velocities and plume widths was found (searched 2026-12-17), so the case has no benchmark leg and the plume itself is not set up. The quick run, a small 2-D turbulent column with the dispersion and bubble-induced turbulence on automatically, passes (re-run 2026-12-17). The exact expansion of the gas with the pressure, which the plume depends on, is checked in `eulerian-subsea-plume-expansion`.
+
+
 ## Purpose
 Validation of the Eulerian (two-fluid) model for a gas release at the sea floor: air rises from
 a small source through deep still water as a round plume, drags water up with it (entrainment)

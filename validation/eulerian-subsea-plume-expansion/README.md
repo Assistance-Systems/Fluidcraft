@@ -1,5 +1,8 @@
 # Deep bubble plume with expanding gas (`eulerian-subsea-plume-expansion`)
 
+**Status: not validated.** The exact part runs and passes: the gas volume flux over its value at 2 m follows Boyle's law over 18 m of a 20 m column to -0.7 % at 10 m (1.38 against 1.39) and -3.1 % at 18 m (2.18 against 2.25; first-order upwind), the gas mass balance closes to 1e-17 kg (re-run 2026-12-17). The comparison with Milgram's (1983) measurements is not made: his centreline velocities and plume widths are in figures, and no open table of them was found (searched 2026-12-17), so there is no published number to compare with.
+
+
 ## Purpose
 Validation of the Eulerian model's expanding gas in a round bubble plume from a deep release. In a
 50 m plume the gas volume grows about six-fold on the way up; the plume's buoyancy, its entrainment

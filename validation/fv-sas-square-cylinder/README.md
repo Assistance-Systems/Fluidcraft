@@ -2,7 +2,7 @@
 
 Status: **not validated; does not run yet.** The case needs a spanwise-periodic mesh around the
 cylinder and a few hours of a workstation per grid. The quick tier runs an SST-SAS smoke test
-instead.
+instead. Re-run 2026-12-17 (release build): the quick run passes in 0.3 s (once built). reference.csv holds the published values of Lyn et al. (1995); the full run is not built, so nothing is compared with them.
 
 ## Purpose
 

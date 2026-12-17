@@ -101,7 +101,7 @@ The case file holds the block `free_surface_turbulence` of the physics (absent: 
 
 ## Validation cases
 
-Skeletons, status *not-validated*, with the references to compare against in each README:
+Status *not-validated*. Each case has a quick run on a closed-box test that passes (re-run 2026-12-17), but none of the benchmarks is built, so no published number has been compared. The references to compare against are in each README:
 `vof-des-hydraulic-jump` (Murzyn & Chanson 2009), `vof-les-plunging-breaker` (Ting & Kirby
 1995), `vof-des-surface-piercing-cylinder` (Chaplin & Teigen 2003) and
 `vof-interface-damping-stratified` (Fabre, Masbernat & Suzanne 1987).

@@ -1,1 +1,22 @@
-# Acceptance criteria: none yet. The quick run asserts its own checks (see the test named in case.toml).
+# Acceptance criteria. None here: the tests named in case.toml (runner = "cargo-test") assert their own
+# (fsi/tests/solid_csm.rs), against reference.csv:
+#   coarse:      the minimum of uy(A) within 10 % of -128.8 mm (the benchmark's mean minus its amplitude) and the maximum within
+#                5 mm of zero (the flag returns to where it started), the minimum between 0.35 and 0.6 s (half a period is 0.45 s)
+#   6s-dt0.01:   mean and amplitude of ux(A) and of uy(A) within 2 %, frequency within 1 % of 1.0995 Hz
+#   6s-dt0.005:  the frequency of the 0.35101 m block below the benchmark's and that of the 0.35 m block above it; uy(A) mean and
+#                amplitude within 2 % and ux(A) mean and amplitude within 3 % of the benchmark's for both blocks
+# Measured 2026-12-17 (release build), error against the benchmark: ux mean | ux amplitude | uy mean | uy amplitude | frequency
+#   coarse                       minimum of uy(A) -128.65 mm against -128.77 mm
+#   16 x 2, dt 0.01, 0.35101 m   +0.87 % | +0.90 % | -0.35 % | +0.16 % | 1.0979 Hz (-0.15 %; the benchmark's own 1.0978 Hz at dt 0.01)
+#   32 x 4, dt 0.005, 0.35101 m  +2.17 % | +2.17 % | +1.21 % | +0.03 % | 1.0949 Hz (-0.42 %)
+#   32 x 4, dt 0.005, 0.35 m     +0.27 % | +0.27 % | +0.19 % | -1.06 % | 1.1008 Hz (+0.12 %)
+# Why these values: the benchmark's flag is clamped on the cylinder's arc (0.35 m long on its centre line, 0.35101 m on its two
+# edges) and a straight-rooted block cannot be both. A flag 0.29 % longer is softer: its static tip deflection is larger (about as the
+# fourth power of the length) and its frequency lower (about as the inverse square). The benchmark's frequency lies between the two
+# blocks (22 % of the way from the 0.35 m block to the 0.35101 m block), the static tip displacements of CSM1 and CSM2 lie 87 % (64 x 8)
+# to 78 % (128 x 16) of the way. A likely reason (a reading of the geometry, not tested: the arc is not meshed): the arc root changes the stiffness
+# (carried by the edges, where the bending stress is largest, 0.35101 m long) and the mass (the area-weighted mean length is 0.35033 m)
+# of the flag differently, so no single straight block reproduces every quantity. The
+# means and amplitudes of the 0.35 m block are within 0.3 % of the benchmark's except uy's amplitude (-1.1 %), those of the 0.35101 m
+# block up to 2.2 % above. The tolerances (2 % on uy, 3 % on ux, 1 % on the frequency) are set by that spread, not by the solver. That
+# the 16 x 2 run is within 1 % in the means is partly a cancellation: its mesh is stiff (-1.5 % in the static ux of CSM1) and its block soft.

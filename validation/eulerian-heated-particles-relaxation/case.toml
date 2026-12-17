@@ -4,7 +4,7 @@ title = "Uniform heated particles relaxing in a hot liquid (Ranz-Marshall, exact
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "VAL-EULERIAN-06"
 tests = "Eulerian two-fluid model with heat between the phases: uniform sand at 300 K in water at 350 K, still, relaxes with the Ranz-Marshall time constant (Nu = 2), the heat-capacity-weighted mean temperature stays (exact for the model)"
 doc = ""

@@ -3,7 +3,7 @@
 Status: **not validated; does not run yet.** Periodic boundary pairs and a flow drive (a mass
 flow or a mean pressure gradient) exist now; the channel still has to be set up as a case file
 with them, and the statistics averaged over the homogeneous directions. The quick tier runs an
-LES smoke test instead.
+LES smoke test instead. Re-run 2026-12-17 (release build): the quick run passes in 0.3 s (once built). reference.csv holds no published numbers yet and the channel's set-up is not built, so nothing is compared with the DNS of Moser, Kim and Mansour.
 
 ## Purpose
 

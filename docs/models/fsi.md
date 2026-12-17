@@ -193,7 +193,7 @@ good share of their length (Turek and Hron's FSI2 and FSI3).
   the benchmarks' law, good to moderate strains) and compressible neo-Hookean (W = μ/2 (tr C − 3)
   − μ ln J + λ/2 (ln J)²; stays stable under hard compression).
 - **Why Q2.** Quadratic hexahedra do not lock in bending (one or two elements through a flap's
-  thickness follow it: CSM1's tip is within 1 % on 16 × 2 elements) and are far less sensitive to
+  thickness follow it: CSM1's tip is within 1.6 % on 16 × 2 elements and within 0.3 % on 32 × 4) and are far less sensitive to
   nearly incompressible material (ν = 0.4) than trilinear ones; the benchmark's reference
   solutions use quadratic elements too. The cost is 81 unknowns and 27 Gauss points per element.
   Enhanced-strain 8-node elements (Simo & Rifai 1990) would be cheaper per element but need
@@ -226,10 +226,21 @@ good share of their length (Turek and Hron's FSI2 and FSI3).
   explicit-coupling and steps-per-period rules.
 - **Verification.** Patch test (homogeneous strain exact), consistent tangent against finite
   differences, rigid rotation without energy, cantilever tip load against Euler–Bernoulli (1 %),
-  elastica (Bisshopp & Drucker 1945) within 0.5 % at PL²/EI = 1 and 3, CSM1/CSM2 on coarse meshes
-  (−7.08/−65.5 mm against −7.19/−66.10 mm; the flag is 0.35101 m long from the cylinder's surface),
-  CSM3 amplitude (−128.7 against −128.8 mm). Validation cases: `fsi-turek-hron-csm1/2/3`,
-  `solid-cantilever-elastica`, `fsi-turek-hron-fsi1/2/3`.
+  elastica (Bisshopp & Drucker 1945) within 0.3 % at PL²/EI = 1 and 3, CSM1 and CSM2 against the
+  reference values of Turek & Hron (2006) on 16 × 2, 32 × 4, 64 × 8 and 128 × 16 elements (tip error
+  −1.5, −0.25, +0.26 and +0.43 % in ux and −0.9, −0.15, +0.14 and +0.24 % in uy for CSM1; CSM2
+  within 0.05 points of that). The benchmark's flag is clamped along the cylinder's arc, so its
+  length lies between a 0.35 m and a 0.35101 m straight block, and the reference values sit 87 % of
+  the way to the longer one on 64 × 8 and 78 % on 128 × 16; the error of the 0.35101 m block does not
+  shrink with the mesh (about +0.5 % in ux extrapolated), which the bracket attributes to the root.
+  CSM3 on 16 × 2 elements with Δt = 0.01 s gives uy = −63.39 ± 65.27 mm against
+  −63.61 ± 65.16 mm and 1.0979 Hz against 1.0978 Hz at the same level; on 32 × 4 elements with
+  Δt = 0.005 s the reference frequency (1.0995 Hz) lies between the two roots' 1.0949 and 1.1008 Hz.
+  A solid panel in a channel flow deflects like the beam of its plane-strain modulus to +0.5 %.
+  Validation cases: `fsi-turek-hron-csm1/2/3` (validated), `solid-cantilever-elastica` and
+  `fsi-solid-panel-vs-beam` (verified); `fsi-turek-hron-fsi1/2/3` and `fsi-wall-ramm-cantilever`
+  are not run (the cylinder-and-flag mesh is not in the repository). The numbers are in
+  VALIDATION.md, *Finite-element solid for FSI*.
 
 ### `external`: external structural solver
 

@@ -291,10 +291,11 @@ Tests (`cargo test -p fluidcraft-fv --profile fast --test eulerian`, seconds):
 * runs without the model are unchanged bit for bit (fingerprints of single-phase, mixture and
   free-surface runs taken before the model went in).
 
-Validation cases (folders under `validation/`, status not-validated until their full runs are
-done):
+Validation cases (folders under `validation/`). The two with exact reference values are
+*verified*; the others are *not validated*: no open table of their published numbers was found
+(searched 2026-12-17), and their full runs are not built. See VALIDATION.md, *Eulerian multiphase*.
 
-* `eulerian-terminal-slip`: a uniform swarm in a closed column against the exact slip of its
+* `eulerian-terminal-slip` (verified): a uniform swarm in a closed column against the exact slip of its
   drag law (the reference values are exact);
 * `eulerian-bubble-column-deen`: Deen, Solberg & Hjertager's (2001) square bubble column, Chem.
   Eng. Sci. 56, 6341–6349;
@@ -303,7 +304,7 @@ done):
 * `eulerian-pipe-bubble-size-evolution`: bubble sizes along a vertical air–water pipe (Lucas,
   Krepper & Prasser 2005, Int. J. Multiphase Flow 31, 1304–1328; Prasser et al. 2007, Nucl. Eng. Des.
   237, 1848–1861), to compare with the population balance (values to digitise);
-* `eulerian-heated-particles-relaxation`: the exact exponential relaxation of uniform heated
+* `eulerian-heated-particles-relaxation` (verified): the exact exponential relaxation of uniform heated
   particles (the reference values are exact);
 * `eulerian-subsea-plume-expansion`: Milgram's (1983) plumes, where the gas's expansion matters
   (values to digitise);
