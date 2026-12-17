@@ -1145,6 +1145,21 @@ fn main() {
                     s.m.mesh.cell_volumes()[ci],
                     run.dt.explain("dt")
                 );
+                // the five cells of the largest flow Courant number anywhere: where the time step really comes from
+                let mut order: Vec<usize> = (0..co_c.len()).filter(|&c| co_c[c].is_finite()).collect();
+                order.sort_by(|&x, &y| co_c[y].total_cmp(&co_c[x]));
+                let above_one = co_c.iter().filter(|v| **v > 1.0).count();
+                println!("  flow Co: {above_one} of {} cells above 1; the largest five:", co_c.len());
+                for &c in order.iter().take(5) {
+                    let uc = (0..3).map(|i| s.u[i].cells[c].powi(2)).sum::<f64>().sqrt();
+                    println!(
+                        "    Co {:.2} in cell {c} at {:?}: |u| {uc:.3} m/s, α {:.3}, volume {:.2e} m³",
+                        co_c[c],
+                        s.m.mesh.cell_centres()[c],
+                        a[c],
+                        s.m.mesh.cell_volumes()[c]
+                    );
+                }
             }
             if let (true, Some(t)) = (host_diag, &run.solver.turbulence) {
                 println!("  wall y+ (min, max, mean): {:?}", t.wall.y_plus_summary(&run.solver.m));
