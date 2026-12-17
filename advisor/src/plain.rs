@@ -55,6 +55,7 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.mooring.dynamic_mbl", "The line tension is too close to what the line can take once the safety factors are applied. Check the safety margin."),
     ("bp.vof_scale.courant", "With a water surface and resolved turbulence, the time step is too long, so swirls move more than a cell per step. Shorten it."),
     ("bp.vof_viscous_damping.wave", "Waves on a viscous liquid die out faster than this run will show them. Switch on the full viscous stress at the surface so the damping is right."),
+    ("bp.physics.unvalidated_models", "The case uses models that run but have not been checked against a published reference yet. Compare their results with a reference or a measurement before you rely on them."),
     ("bp.vof_damping.stratified", "Along a water surface this turbulence model makes too much turbulence at the surface. Switch on interface damping."),
     ("bp.reports.split_parts", "The part is one single surface, so the force report gives one total. To see where the drag comes from (wheels, mirrors, body), split the part into surfaces."),
     ("bp.reports.per_surface", "The force report gives only the total for the whole body. Switch on the breakdown per surface to see which parts carry the load."),

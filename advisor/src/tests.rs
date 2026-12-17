@@ -2263,3 +2263,19 @@ fn an_all_y_plus_wall_a_little_past_the_log_layer_is_a_tip_not_a_warning() {
     f.run = Some(RunFacts { finished: true, wall_y_plus: YPlus::of(&[200.0, 800.0, 900.0, 1000.0], range), ..Default::default() });
     assert_eq!(advise(&f).into_iter().find(|i| i.rule == "bp.mesh.wall_y_plus").unwrap().severity, Severity::Warning);
 }
+
+#[test]
+fn models_not_validated_yet_get_one_tip_and_the_default_templates_get_none() {
+    // the default wind tunnel (lattice) and the RANS template turn none of them on
+    assert!(!rules(&lattice(16, Some(82000.0))).contains(&"bp.physics.unvalidated_models".to_string()));
+    for t in [Turbulence::KOmegaSst, Turbulence::Laminar, Turbulence::SpalartAllmaras] {
+        assert!(!rules(&fv(t, 10.0)).contains(&"bp.physics.unvalidated_models".to_string()), "{t:?}");
+    }
+    // cavitation is one of them: one tip, naming it and pointing to VALIDATION.md
+    let all = advise(&cavitating(fluidcraft_case::setup::CavitationModel::default(), 2e5, 10.0));
+    let tips: Vec<_> = all.iter().filter(|i| i.rule == "bp.physics.unvalidated_models").collect();
+    assert_eq!(tips.len(), 1);
+    assert_eq!(tips[0].severity, Severity::Info);
+    assert!(tips[0].message.starts_with("These models run but are not validated yet: cavitation.") && tips[0].message.contains("VALIDATION.md"), "{}", tips[0].message);
+    assert!(rule("bp.physics.unvalidated_models").is_some());
+}
