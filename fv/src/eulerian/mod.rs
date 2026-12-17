@@ -216,8 +216,10 @@ pub struct TwoFluid {
     pub gc: Vec<f64>,
     pub gd: Vec<f64>,
     /// Continuous-phase volume flux of each degassing face as the column swells or settles,
-    /// m³/s (by boundary face, `f − n_internal`; zero elsewhere).
-    level: Vec<f64>,
+    /// m³/s (by boundary face, `f − n_internal`; zero elsewhere). Public (and hidden) so that the
+    /// solver on the device can fill it when it hands its state back.
+    #[doc(hidden)]
+    pub level: Vec<f64>,
     pub time: f64,
     /// The continuous phase's turbulence model, if the flow is turbulent.
     pub turbulence: Option<Turbulence>,
@@ -604,12 +606,12 @@ impl TwoFluid {
     }
 
     /// What the solver on the device (`gpu::GpuTwoFluid`, cargo feature `gpu`) does not have yet, one entry
-    /// in words per feature this case uses: empty when the case can run there. The device runs the closed box (wall,
-    /// slip and empty patches), laminar flow, one bubble or particle diameter at constant densities, the five drag laws
-    /// with the packing limit and the virtual mass; everything else is named here (the name of the feature and, in
-    /// brackets, the setting that asks for it) and the caller runs the case on the CPU. The list shrinks as the
-    /// device solver gains features; turbulence models that will never be on the device are named by
-    /// [`Turbulence::gpu_blockers`].
+    /// in words per feature this case uses: empty when the case can run there. The device runs laminar flow with
+    /// wall, slip, empty, inlet, pressure-outlet and degassing patches (and the ledger of what crosses them), one
+    /// bubble or particle diameter at constant densities, the five drag laws with the packing limit and the virtual
+    /// mass; everything else is named here (the name of the feature and, in brackets, the setting that asks for it)
+    /// and the caller runs the case on the CPU. The list shrinks as the device solver gains features; turbulence
+    /// models that will never be on the device are named by [`Turbulence::gpu_blockers`].
     pub fn gpu_blockers(&self) -> Vec<String> {
         let mut v = Vec::new();
         let mut no = |cond: bool, what: &str| {
@@ -618,9 +620,6 @@ impl TwoFluid {
             }
         };
         let (st, pr) = (&self.settings, &self.settings.pair);
-        no(self.bcs.iter().any(|b| matches!(b, PatchBc::Inlet { .. })), "inlet patches (PatchBc::Inlet)");
-        no(self.bcs.iter().any(|b| matches!(b, PatchBc::Outlet { .. })), "pressure outlet patches (PatchBc::Outlet)");
-        no(self.bcs.iter().any(|b| matches!(b, PatchBc::Degassing)), "degassing patches (PatchBc::Degassing)");
         no(!matches!(pr.lift, LiftModel::None), "lift force (Pair::lift)");
         no(!matches!(pr.lubrication, WallLubrication::None), "wall lubrication (Pair::lubrication)");
         no(self.turbulence.is_some(), "a turbulence model of the continuous phase (TwoFluid::turbulence)");

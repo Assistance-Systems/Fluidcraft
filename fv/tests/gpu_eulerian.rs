@@ -885,7 +885,8 @@ fn a_step_costs_the_solves_own_submissions_and_the_transports_one() {
     fn big() -> fluidcraft_mesh::PolyMesh {
         column(20, 100, 0.1, 0.5)
     }
-    let cases: [(&str, Setup, fn() -> fluidcraft_mesh::PolyMesh); 2] = [("sand 6 x 20", sand(), sand_mesh), ("sand 20 x 100", sand_above(0.25), big)];
+    type MeshFn = fn() -> fluidcraft_mesh::PolyMesh;
+    let cases: [(&str, Setup, MeshFn); 2] = [("sand 6 x 20", sand(), sand_mesh), ("sand 20 x 100", sand_above(0.25), big)];
     for (name, s, mesh) in cases {
         let (run, _) = eulerian_run(&s, "Column", mesh()).unwrap();
         let mut g = gpu_for(&ctx, &run.solver);
@@ -923,8 +924,8 @@ fn a_solution_that_diverges_is_reported_like_the_cpus() {
     run.solver.step(0.01).unwrap();
     run.solver.ud[1].cells[7] = f64::NAN;
     let mut g = gpu_for(&ctx, &run.solver);
-    let host = run.solver.step(0.01).err().expect("the host sees the NaN");
-    let device = g.step(0.01).err().expect("the device sees the NaN");
+    let host = run.solver.step(0.01).expect_err("the host sees the NaN");
+    let device = g.step(0.01).expect_err("the device sees the NaN");
     println!("host: {host}\ndevice: {device}");
     assert!(host.contains("diverged"), "{host}");
     assert!(device.contains("diverged"), "{device}");

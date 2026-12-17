@@ -2356,13 +2356,15 @@ which is what the CPU does by default). **Not measured:** the speed on a real gr
 
 ### Eulerian multiphase on the GPU (finite-volume solver, `gpu` feature)
 
-A model is done with validation *and* GPU support, or a written reason to stay on the CPU. The first slice of the Eulerian two-fluid
-solver on the device (`GpuTwoFluid`: closed boxes of laminar flow, one bubble or particle diameter at constant densities, the five drag
-laws with the packing limit, virtual mass, the pinned pressure of a closed domain) is checked against the CPU solver, not against a
-measurement (the model's own validation is in the Eulerian rows above and is unchanged). Run on 2026-12-17 on a software Vulkan device
-(lavapipe, 64-bit shaders), the same start and, in the runs, the CPU's own time steps (`max_dt` of the CPU run, capped), compared at the
-steps named (`fv/tests/gpu_eulerian.rs`; the agreement is relative to the largest entry of each array, the velocities to the largest
-component):
+A model is done with validation *and* GPU support, or a written reason to stay on the CPU. The first two slices of the Eulerian two-fluid
+solver on the device (`GpuTwoFluid`: laminar flow, one bubble or particle diameter at constant densities, the five drag laws with the
+packing limit, virtual mass; walls, symmetry sides, inlets, pressure outlets and degassing surfaces, the pinned pressure of a domain
+without an outlet, and the ledger of what crosses the boundaries) are checked against the CPU solver, not against a measurement (the
+model's own validation is in the Eulerian rows above and is unchanged). Run on 2026-12-17 on a software Vulkan device (lavapipe, 64-bit
+shaders), the same start and, in the runs, the CPU's own time steps (`max_dt` of the CPU run, capped), compared at the steps named
+(`fv/tests/gpu_eulerian.rs` for the closed box, `fv/tests/gpu_eulerian_open.rs` for the open boundaries; the agreement is relative to the
+largest entry of each array, the velocities to the largest component, the mixture's and the phases' mean fluxes to the largest phase flux,
+the ledger's entries to the largest of what crossed):
 
 | Case | Largest relative difference from the CPU |
 |---|---|
@@ -2376,15 +2378,31 @@ component):
 | Sand in a distorted 3-D box of 160 hexahedra under a tilted gravity (all components of both velocities move), 20 steps | 6.5e-12 |
 | Sand in a column of 2000 cells (the pressure matrix has several multigrid levels), 10 steps | 8.2e-12; the preconditioned conjugate gradients take 30 to 36 iterations against 87 to 96 on the CPU |
 | Device to host to CPU: 4 device steps, 3 more on both sides; then a CPU state loaded back to the device and one more step | 3.9e-13 and 2.0e-13 |
+| *Open boundaries.* The bubble column of `a_bubble_column_holds_up_what_the_slip_says`: 8 x 32 cells, a sparger in the floor, a degassing top, 60 steps | fields 3.2e-12 at step 1, 4.7e-12 at 5, 5.6e-10 at 60 (the largest is the continuous phase's flux against its own largest entry); hold-up 0.01764812 on both sides, 7.8e-16 apart; the six entries of the ledger 1.2e-14 of what crossed, the level flux 1.2e-14; each phase's volume against the ledger 2.5e-21 and 6.5e-19 m3 (at most 3e-15 of the phase's volume; the CPU test's bound is 1e-12 of what came in), alpha in [0, 1]; the same sub-steps at every step |
+| The same column with 5 % gas in the water to start with (the dispersed phase leaves through the surface from step 1, the sparger's comes in), 60 steps | 7.4e-13 at step 1, 5.2e-12 at 5, 3.9e-10 at 60; ledger 1.5e-14, volumes 3.4e-20 and 7.0e-19 m3 |
+| The same column open through a pressure outlet at the top (the laminar form of `a_turbulent_column_with_an_outlet_runs_and_keeps_its_gas`), 60 steps | 6.8e-11 at step 1, 5.2e-11 at 5, 5.2e-10 at 60; hold-up 0.01997224 on both sides, 1.8e-14 apart; ledger 6.1e-11 (the water enters and leaves: 3.9e-8 and 3.1e-8 m3 of 2.5e-4), volumes 1.5e-20 and 9.2e-19 m3 |
+| Closed but for a degassing top (the CPU checkpoint test's column), 60 steps | 6.4e-13 at step 1, 2.3e-12 at 60; ledger 1.1e-15 |
+| Settling sand under a pressure outlet that the water enters as well as leaves, 6 x 20 cells, 40 steps | 5.9e-12 at step 1, 7.0e-11 at 40; ledger 6.2e-11 |
+| A distorted 3-D box of 160 hexahedra under a tilted gravity with a sparger, a degassing side and an outlet at the top, and the same closed at the top (the level flux over a side whose faces are not parallel), 20 steps each | with the outlet 1.3e-12, 1.0e-12 and 2.2e-12 at steps 1, 5 and 20, ledger 2.6e-13; closed at the top 3.0e-12, 5.7e-12 and 1.9e-12, ledger 8.3e-15; each phase's volume against the ledger within 1.1e-18 m3 |
+| A column of 2000 cells (several multigrid levels) with a sparger and a degassing top, and with an outlet, 10 steps | 1.5e-10 (outlet), 2.8e-12 (degassing); ledger 2.0e-11 and 9.5e-16; the multigrid-preconditioned solve takes 26 to 36 iterations against 75 to 94 on the CPU and does not fall back |
+| The transport from a state whose boundary fluxes go both ways (an inlet that lets the gas out again, two outlets that take water in, a degassing face that lets the liquid in as well as out), 4, 10, 33 and 108 sub-steps, two rounds each | the same sub-steps; the fractions and the mean fluxes of every face (the boundary faces' too) identical to the last bit; the six entries of the ledger 2e-16 to 1.3e-14 of what crossed |
+| One pressure correction from a common state for each kind of boundary (sparger and degassing top; sparger and outlet; the outlet fed both ways; sand under an outlet; all kinds at once; a degassing surface that is all gas, whose level flux is shared by area; one with a billionth of water, below the floor of the continuous fraction) | fluxes at most 6.7e-11 (the continuous phase's, against its own largest entry; the others 4.2e-13 or better), pressure 4.9e-14 to 1.5e-12, velocities 1.2e-12 or better; the level flux of the degassing faces 2.7e-16 or better and the five sums it comes from (the dispersed phase's outflow, the inflow, the level weight, the area, the expansion) 2e-16, against the CPU's formulas formed in the test; with the device's solve tightened to 1e-15 the difference stays at 3.5e-11 in the fluxes of the outlet column: the CPU's own solver tolerance |
+| Device to host to CPU with open boundaries (degassing top, outlet, all kinds at once): 6 device steps, 4 more on both sides, then the CPU state loaded back and one more step | fields 9.2e-11 or better after the 4 steps (the continuous phase's flux with the outlet; the others 3.2e-13 or better), ledger and level flux 8.4e-12 or better; after the loaded step 6.8e-11 or better and the ledger 8.7e-16 |
+| The CPU test's own run on the device alone: 8 x 32 cells to t = 4.02 s (202 steps) | hold-up 0.02012 against the drift-flux balance's 0.02008 (the CPU test's bound is 15 %); each phase against the ledger 4.7e-20 and 7.0e-19 m3 (3e-15 of what came in; bound 1e-12) |
 
 The differences that grow with the steps are those of the linear solves: the CPU's conjugate gradients stop at an absolute residual of
 1e-12 and the device's multigrid-preconditioned ones reach 1e-15 or less where the pressure matrix is small (a hierarchy of one level
-is a direct solve). What stays on the CPU, refused by name in plain words by `TwoFluid::gpu_blockers` and tested (`fv/tests/eulerian_gpu_blockers.rs`
-without a device, `the_device_solver_refuses_what_it_does_not_have_by_name` with one): inlet, pressure-outlet and degassing patches, lift,
-wall lubrication, any turbulence model of the continuous phase, bubble-induced turbulence, turbulent dispersion, the eddy viscosity in
-the dispersed phase, the population balance, heat between the phases, gas expansion, periodic faces and interfaces; 32-bit numbers and the
-mixed-precision pressure solve are refused too. The CPU's results are unchanged, bit for bit (`runs_without_the_new_options_are_unchanged_bit_for_bit`).
-**Not measured:** the speed on a real graphics card (lavapipe times mean nothing).
+is a direct solve; the open-boundary cases of 128 to 256 cells and the 2000-cell columns use the cycle). What stays on the CPU, refused by name in
+plain words by `TwoFluid::gpu_blockers` and tested (`fv/tests/eulerian_gpu_blockers.rs` without a device,
+`the_device_solver_refuses_what_it_does_not_have_by_name` with one): lift, wall lubrication, any turbulence model of the continuous phase,
+bubble-induced turbulence, turbulent dispersion, the eddy viscosity in the dispersed phase, the population balance, heat between the
+phases, gas expansion, periodic faces and interfaces; 32-bit numbers and the mixed-precision pressure solve are refused too. (The level flux
+of a degassing surface over a gas that expands is part of the gas expansion and comes with it; its sum is zero on the device until then.)
+Where the pressure solve falls back from the multigrid cycle to Jacobi after a block of iterations of a corrector has run, the outlets'
+weighting of the phases can be formed from the fluxes the failed attempt left, not the last correction's (the assembly runs again on the
+retry): a case the tests do not reach. The CPU's results are
+unchanged, bit for bit (`runs_without_the_new_options_are_unchanged_bit_for_bit`). **Not measured:** the speed on a real graphics card
+(lavapipe times mean nothing).
 
 ## New physics models: cases set up, not run yet
 

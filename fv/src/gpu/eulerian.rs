@@ -1,12 +1,14 @@
 //! The Eulerian two-fluid solver on the device: [`GpuTwoFluid`] runs [`TwoFluid::step`] (volume-fraction transport, the
 //! momentum operators of both phases, the partial elimination of drag, the pressure equation with its three correctors) on
-//! fields that stay on the device (work package E1 of the Eulerian port).
+//! fields that stay on the device (work packages E1, the closed box, and E2, the open boundaries and the ledger, of the Eulerian port).
 //!
-//! What runs on the device: closed boxes (wall, slip and empty patches), laminar flow, one bubble or particle diameter at
-//! constant densities, the five drag laws with the packing limit, virtual mass with its convective parts, the pinned pressure of a
-//! closed domain. [`TwoFluid::gpu_blockers`] names everything else (inlet, outlet and degassing patches, lift, wall lubrication,
-//! turbulence, bubble-induced turbulence, turbulent dispersion, the population balance, heat, gas expansion, periodic faces) and
-//! [`GpuTwoFluid::new`] refuses such a case; 32-bit numbers and the mixed-precision pressure solve are refused too.
+//! What runs on the device: laminar flow with wall, slip, empty, inlet, pressure-outlet and degassing patches, one bubble or particle
+//! diameter at constant densities, the five drag laws with the packing limit, virtual mass with its convective parts, the pinned pressure
+//! of a domain without a pressure outlet and the pressure held by the outlets of one with, the level flux of the degassing surface, and
+//! the ledger of what crosses the boundaries ([`GpuTwoFluid::ledger`], [`GpuTwoFluid::volumes`], [`GpuTwoFluid::holdup`],
+//! [`GpuTwoFluid::imbalance`]). [`TwoFluid::gpu_blockers`] names everything else (lift, wall lubrication, turbulence, bubble-induced
+//! turbulence, turbulent dispersion, the population balance, heat, gas expansion, periodic faces) and [`GpuTwoFluid::new`] refuses such a
+//! case; 32-bit numbers and the mixed-precision pressure solve are refused too.
 //!
 //! A time step is the CPU's, operation for operation (the equations and their discretisation are those of `eulerian/mod.rs`,
 //! which is the specification):
@@ -14,21 +16,30 @@
 //! 1. the first step makes the starting fluxes divergence free with one correction;
 //! 2. the volume fraction moves with the fluxes of the last step, in sub-steps of a Courant number of 0.45 whose count the device
 //!    decides itself (`k_eu_rate` and `k_eu_nsub`): the host encodes the count of the last step plus one with every
-//!    sub-step guarded by `k < n` and reads the control block back once, a second submission follows only when the guess was low;
+//!    sub-step guarded by `k < n` and reads the control block back once, a second submission follows only when the guess was low.
+//!    A sub-step is the inner faces' flux (`k_eu_aface`), the boundary faces' (`k_eu_abnd`: an inlet's own phase fluxes, an outlet's
+//!    upwind flux and drift, a degassing face's dispersed outflow) with the booking of what crossed in per-face accumulators, split by
+//!    sign per face and sub-step as the CPU's ledger does, and the update of the cells (`k_eu_aupd`); the step's last submission sums the
+//!    accumulators over the faces into the control block, which the host adds to the ledger;
 //! 3. three pressure correctors (`TwoFluid::settings.correctors`): the drag, virtual-mass and viscosity of every cell
 //!    (`k_eu_pair`, `k_eu_force`), the momentum operators of the phases (`k_eu_opface`, `k_eu_opbnd`, `k_eu_opcell`: upwind
 //!    convection in non-conservative form, diffusion, boundary shares, the diagonal and H), the elimination
-//!    (`k_eu_elim`), the face fluxes and the pressure matrix (`k_eu_pface`, [`FvDevice::laplacian`], `k_eu_psrc`, the pin of the
-//!    level), the solve (the pressure matrix is symmetric: [`DeviceMethod::PcgAmg`] with Jacobi-preconditioned CG as the fall-back)
-//!    and the correction of fluxes, boundary pressures and velocities. The assembly runs in the first submission of the solve and
-//!    the correction in its last one, so a corrector costs the solve's own submissions and read-backs and nothing else.
+//!    (`k_eu_elim`), the face fluxes and the pressure matrix (`k_eu_pface` for the inner faces; for the boundary faces `k_eu_afb`, the
+//!    fraction the phases are weighted with, `k_eu_obnd` for the outlets, `k_eu_bstar`, `k_eu_bsum`, `k_eu_lvl` and `k_eu_bfix` for the
+//!    inlets and the degassing surface with the five sums of its level flux; then [`FvDevice::laplacian`], `k_eu_psrc` and, when no
+//!    outlet holds the pressure, the pin of its level), the solve (the pressure matrix is symmetric: [`DeviceMethod::PcgAmg`] with
+//!    Jacobi-preconditioned CG as the fall-back) and the correction of fluxes (`k_eu_flux`, `k_eu_fout`), boundary pressures and velocities.
+//!    The assembly runs in the first submission of the solve and the correction in its last one, so a corrector costs the solve's own
+//!    submissions and read-backs and nothing else.
 //!
 //! No kernel binds more than 13 arrays (the six velocity components, the packed fields and the planes of the face arrays make
-//! that possible: see `eulerian.wgsl`); [`widest_kernel`] reports the widest kernel this process has built.
+//! that possible: see `eulerian.wgsl`; the boundary faces' kernels split the kinds of boundary between them for the same reason);
+//! [`widest_kernel`] reports the widest kernel this process has built.
 //!
 //! The 64-bit results are the CPU's to round-off in the stages (the same state in, the same arithmetic in the same order: the
-//! transport to 1e-13, an operator and its elimination to 1e-12 of the largest entry) and to 1e-9 over a run (the linear solves
-//! stop at a tolerance, and the CPU's and the device's agree to that, not to the bit).
+//! transport and its ledger to 1e-13, an operator and its elimination to 1e-12 of the largest entry, the five sums of the level flux
+//! to 1e-13) and to 1e-9 over a run (the linear solves stop at a tolerance, and the CPU's and the device's agree to that, not to the
+//! bit).
 
 use super::context::{read_staging, GpuContext, Precision};
 use super::field::{DeviceMatrix, GpuArray, GpuField};
@@ -38,7 +49,7 @@ use super::fvops::{FvDevice, Op, Plan, SolveAround, SolveJob, Step};
 use super::geom::{pack, unpack};
 use super::krylov::DeviceMethod;
 use crate::amg::AmgSettings;
-use crate::eulerian::{Ledger, Settings, StepStats, TwoFluid};
+use crate::eulerian::{Ledger, PatchBc, Settings, StepStats, TwoFluid};
 use crate::field::Bc;
 use crate::solve::{Controls, SolveInfo};
 use fluidcraft_case::eulerian::{Contamination, DragLaw, Pair, PACKING_DRAG, PACKING_RAMP};
@@ -103,6 +114,11 @@ const CTL_COURANT: usize = 10;
 const CTL_CONTINUITY: usize = 11;
 const CTL_BAD: usize = 12;
 const CTL_ALPHA_MAX: u32 = 16;
+/// The first of six slots with the volumes that crossed the boundaries in the step's sub-steps (dispersed in, dispersed out, continuous in,
+/// continuous out, level in, level out), the first of the six sums of the level flux (see the head of `eulerian.wgsl`) and the two volumes.
+const CTL_LEDGER: usize = 17;
+const CTL_LEVEL: usize = 23;
+const CTL_VOLUMES: usize = 29;
 const CTL_LEN: usize = 32;
 
 /// The arrays and plans of the solver that the tests and the host do not address by name.
@@ -125,6 +141,12 @@ struct Inner {
     phat: GpuArray,
     gface: GpuArray,
     clipc: GpuArray,
+    afb: GpuArray,
+    ffix: GpuArray,
+    level: GpuArray,
+    bpar: GpuArray,
+    bsum: GpuArray,
+    bacc: GpuArray,
     ctl: GpuArray,
     ctl_stage: wgpu::Buffer,
     ap: DeviceMatrix,
@@ -134,7 +156,13 @@ struct Inner {
     before_first: Plan,
     after: Plan,
     after_last: Plan,
-    sub_ops: Vec<[Op; 2]>,
+    volumes: Plan,
+    /// The boundary kinds of the case: some inlet, some pressure outlet, some degassing patch.
+    has_inlet: bool,
+    has_outlet: bool,
+    has_degassing: bool,
+    /// The ops of each sub-step: the inner faces, the boundary faces (when the case has open ones) and the update of the cells.
+    sub_ops: Vec<Vec<Op>>,
     sub_scalars: [f64; 2],
 }
 
@@ -149,12 +177,13 @@ pub struct GpuTwoFluid {
     pub uc: [GpuField; 3],
     pub ud: [GpuField; 3],
     /// The pressure less the continuous phase's hydrostatic pressure. Its conditions are the device's own (zero gradient, empty
-    /// on empty patches: the closed box has no pressure boundary); the values on the boundary faces are the ones the cell gradient
-    /// uses, as on the CPU.
+    /// on empty patches, a fixed value on the pressure outlets, which hold it); the values on the other boundary faces are the ones
+    /// the cell gradient uses, as on the CPU.
     pub p: GpuField,
     /// The dispersed phase's volume fraction of the cells.
     pub alpha: GpuArray,
-    /// Volume fluxes of each phase and the mixture's of the last correction, and the phase fluxes that moved the fractions.
+    /// Volume fluxes of each phase and the mixture's of the last correction, and the phase fluxes that moved the fractions (the
+    /// inlets', outlets' and degassing faces' among them: the boundary faces' entries are the CPU's).
     pub phi_c: GpuArray,
     pub phi_d: GpuArray,
     pub flux: GpuArray,
@@ -162,7 +191,9 @@ pub struct GpuTwoFluid {
     pub gd: GpuArray,
     /// Set when the AMG pressure solve failed and Jacobi took over (the reason).
     pub pressure_fallback: Option<String>,
-    /// Dispersed volume added or removed by keeping the fraction between 0 and 1 (the other entries are the case's).
+    /// The volumes of each phase that entered and left through the boundaries since the start (the CPU's `TwoFluid::ledger`): the
+    /// transport books them on the device, split by sign per face and sub-step, and adds each step's to this one; `clipped` is the volume
+    /// added or removed by keeping the fraction between 0 and 1.
     pub ledger: Ledger,
     pub last: StepStats,
     pub time: f64,
@@ -273,7 +304,18 @@ impl GpuTwoFluid {
         // ---- fields and arrays ------------------------------------------------------------------------------------------------------
         let uc = [dev.field_from(&s.uc[0])?, dev.field_from(&s.uc[1])?, dev.field_from(&s.uc[2])?];
         let ud = [dev.field_from(&s.ud[0])?, dev.field_from(&s.ud[1])?, dev.field_from(&s.ud[2])?];
-        let p = dev.field_uniform("p", 0.0, Bc::ZeroGradient)?;
+        let mut p = dev.field_uniform("p", 0.0, Bc::ZeroGradient)?;
+        // the pressure outlets hold the pressure (a fixed value of the matrix and of the gradient); everywhere else it has no condition
+        // of its own (zero gradient, empty where the mesh is): the boundary values the gradient uses are made by `k_eu_pbnd`
+        for (k, b) in s.bcs.iter().enumerate() {
+            if matches!(b, PatchBc::Outlet { .. }) {
+                p.set_condition(k, Bc::Fixed);
+            }
+        }
+        let has_inlet = s.bcs.iter().any(|b| matches!(b, PatchBc::Inlet { .. }));
+        let has_outlet = s.bcs.iter().any(|b| matches!(b, PatchBc::Outlet { .. }));
+        let has_degassing = s.bcs.iter().any(|b| matches!(b, PatchBc::Degassing));
+        let open = has_inlet || has_outlet || has_degassing;
         let alpha = arr("alpha", n, 1)?;
         let (phi_c, phi_d, flux, gc, gd) = (arr("phi-c", nf, 1)?, arr("phi-d", nf, 1)?, arr("flux", nf, 1)?, arr("gc", nf, 1)?, arr("gd", nf, 1)?);
         let u6 = arr("u6", n, 6)?;
@@ -296,11 +338,17 @@ impl GpuTwoFluid {
         let phat = arr("pressure-phi", nf, 1)?;
         let coef = arr("coef", nf, 1)?;
         let ffix = arr("fixed-flux", nb, 1)?;
+        let afb = arr("boundary-alpha", nb, 1)?;
+        let level = arr("level-flux", nb, 1)?;
+        let bpar = arr("boundary-kind", nb, 2)?;
+        let bsum = arr("level-terms", nb, 4)?;
+        let bacc = arr("ledger-terms", nb, 6)?;
         let gface = arr("alpha-flux", nf, 1)?;
         let clipc = arr("clipped", n, 1)?;
         let ctl = arr("control", CTL_LEN, 1)?;
         let part = arr("partial", groups, 1)?;
         let part3 = arr("partial-stats", 3 * groups, 1)?;
+        let part2 = arr("partial-volumes", 2 * groups, 1)?;
         let rate = arr("sub-step-rate", n, 1)?;
         let co = arr("courant", n, 1)?;
         let cont = arr("continuity", n, 1)?;
@@ -317,6 +365,21 @@ impl GpuTwoFluid {
             dev.run(&plan);
             dev.wait();
         }
+        // the kind of every boundary face (0 closed, 1 inlet, 2 pressure outlet, 3 degassing) and the fraction its patch carries
+        {
+            let mut kinds = vec![0.0; 2 * nb];
+            for b in 0..nb {
+                let (kind, a) = match &s.bcs[s.m.face_patch[b]] {
+                    PatchBc::Inlet { alpha, .. } => (1.0, *alpha),
+                    PatchBc::Outlet { alpha, .. } => (2.0, *alpha),
+                    PatchBc::Degassing => (3.0, 0.0),
+                    PatchBc::Wall | PatchBc::Slip | PatchBc::Empty => (0.0, 0.0),
+                };
+                kinds[b] = kind;
+                kinds[nb + b] = a;
+            }
+            bpar.upload(&kinds)?;
+        }
 
         // ---- constants ----------------------------------------------------------------------------------------------------------------
         let (pair_scalars, [law, contamination]) = pair_constants(&pr, s.settings.bit);
@@ -330,11 +393,24 @@ impl GpuTwoFluid {
         let mut decide = Plan::new();
         decide.push(Step::Clear(gd.buf.clone()));
         decide.push(Step::Clear(clipc.buf.clone()));
+        if open {
+            // the boundary faces' means of the continuous phase's flux and the ledger's accumulators of the step start from nothing
+            decide.push(Step::Clear(gc.buf.clone()));
+            decide.push(Step::Clear(bacc.buf.clone()));
+        }
         push(&mut decide, eop(&dev, "k_red_max", &[], &[(Ia, &alpha.buf), (Oa, &part.buf)], &[], &[], n))?;
         push(&mut decide, eop(&dev, "k_red_maxfin", &[], &[(Ia, &part.buf), (Oa, &ctl.buf)], &[], &[CTL_ALPHA_MAX, groups as u32], 256))?;
         push(
             &mut decide,
-            eop(&dev, "k_eu_rate", &[Own, Cst, Cfc, Vol], &[(Ia, &flux.buf), (Ib, &phi_c.buf), (Ic, &phi_d.buf), (Ig, &ctl.buf), (Oa, &rate.buf)], &sub_scalars, &[], n),
+            eop(
+                &dev,
+                "k_eu_rate",
+                &[Own, Cst, Cfc, Vol],
+                &[(Ia, &flux.buf), (Ib, &phi_c.buf), (Ic, &phi_d.buf), (Ig, &ctl.buf), (Ik, &bpar.buf), (Oa, &rate.buf)],
+                &sub_scalars,
+                &[],
+                n,
+            ),
         )?;
         push(&mut decide, eop(&dev, "k_red_max", &[], &[(Ia, &rate.buf), (Oa, &part.buf)], &[], &[], n))?;
         push(&mut decide, eop(&dev, "k_eu_nsub", &[], &[(Ia, &part.buf), (Oa, &ctl.buf)], &[], &[groups as u32], 256))?;
@@ -344,6 +420,14 @@ impl GpuTwoFluid {
         push(&mut finish, eop(&dev, "k_a_statfin", &[], &[(Ia, &part3.buf), (Ib, &dummy.buf), (Oa, &ctl.buf)], &[], &[groups as u32, 0, 0], 256))?;
         push(&mut finish, eop(&dev, "k_eu_rsum", &[], &[(Ia, &clipc.buf), (Oa, &part.buf)], &[], &[], n))?;
         push(&mut finish, eop(&dev, "k_red_fin", &[], &[(Ia, &part.buf), (Oa, &ctl.buf)], &[], &[CTL_CLIPPED as u32, groups as u32], 256))?;
+        if open {
+            // what crossed the boundaries in the step: the six sums of the faces' accumulators
+            push(&mut finish, eop(&dev, "k_eu_bsum", &[], &[(Ia, &bacc.buf), (Oa, &ctl.buf)], &[], &[nb as u32, 6, CTL_LEDGER as u32], 256))?;
+        }
+        // the volumes of the two phases (the host's `volumes`)
+        let mut volumes = Plan::new();
+        push(&mut volumes, eop(&dev, "k_eu_vsum", &[Vol], &[(Ia, &alpha.buf), (Oa, &part2.buf)], &[], &[groups as u32], n))?;
+        push(&mut volumes, eop(&dev, "k_eu_vfin", &[], &[(Ia, &part2.buf), (Oa, &ctl.buf)], &[], &[groups as u32, CTL_VOLUMES as u32], 256))?;
 
         // ---- the correctors ----------------------------------------------------------------------------------------------------------
         let mut snapshot = Plan::new();
@@ -393,6 +477,8 @@ impl GpuTwoFluid {
                 nb,
             ),
         )?;
+        // the dispersed fraction on the boundary faces, from the mixture flux of the last correction (an outlet's depends on its direction)
+        push(&mut before, eop(&dev, "k_eu_afb", &[Own], &[(Ia, &alpha.buf), (Ib, &flux.buf), (Ik, &bpar.buf), (Oa, &afb.buf)], &[], &[], nb))?;
         push(&mut before, eop(&dev, "k_eu_pair", &[], &[(Ia, &u6.buf), (Ib, &alpha.buf), (Oa, &pair8.buf)], &pair_scalars, &[law, contamination], n))?;
         if pr.virtual_mass > 0.0 {
             for i in 0..3 {
@@ -451,6 +537,7 @@ impl GpuTwoFluid {
                         (Id, &phase_flux[ph].buf),
                         (Ie, &coef.buf),
                         (Ig, &ub6.buf),
+                        (Ih, &afb.buf),
                         (Oa, &bt2.buf),
                         (Ob, &bs6.buf),
                     ],
@@ -496,11 +583,71 @@ impl GpuTwoFluid {
                 ni,
             ),
         )?;
+        if has_outlet {
+            // the pressure outlets: the predicted fluxes from the cells' HbyA and the coefficient of the pressure equation on their faces
+            push(
+                &mut before,
+                eop(
+                    &dev,
+                    "k_eu_obnd",
+                    &[Own, Sf],
+                    &[(Ia, &hbya6.buf), (Ib, &d4.buf), (Ic, &afb.buf), (Ik, &bpar.buf), (Oa, &star_c.buf), (Ob, &star_d.buf), (Oc, &gam.buf), (Od, &ffix.buf)],
+                    &fb,
+                    &[],
+                    nb,
+                ),
+            )?;
+        }
+        if open {
+            // the inlets and degassing faces: the predicted fluxes, the five sums of the level flux, the fixed fluxes, and the phase fluxes through
+            // these faces (they do not depend on the pressure)
+            push(
+                &mut before,
+                eop(
+                    &dev,
+                    "k_eu_bstar",
+                    &[Own, Sf],
+                    &[(Ia, &u6.buf), (Ib, &ub6.buf), (Ic, &alpha.buf), (Ik, &bpar.buf), (Oa, &star_c.buf), (Ob, &star_d.buf), (Oc, &bsum.buf)],
+                    &[],
+                    &[],
+                    nb,
+                ),
+            )?;
+            push(&mut before, eop(&dev, "k_eu_bsum", &[], &[(Ia, &bsum.buf), (Oa, &ctl.buf)], &[], &[nb as u32, 4, CTL_LEVEL as u32], 256))?;
+            // the level flux of the degassing surface: only without a boundary that holds the pressure
+            push(&mut before, eop(&dev, "k_eu_lvl", &[], &[(Oa, &ctl.buf)], &[], &[u32::from(!has_outlet)], 1))?;
+            push(
+                &mut before,
+                eop(
+                    &dev,
+                    "k_eu_bfix",
+                    &[Own, Sf],
+                    &[
+                        (Ia, &alpha.buf),
+                        (Ib, &star_c.buf),
+                        (Ic, &star_d.buf),
+                        (Ie, &ctl.buf),
+                        (Ik, &bpar.buf),
+                        (Oa, &ffix.buf),
+                        (Ob, &level.buf),
+                        (Oc, &phi_c.buf),
+                        (Od, &phi_d.buf),
+                        (Oe, &flux.buf),
+                    ],
+                    &[],
+                    &[],
+                    nb,
+                ),
+            )?;
+        }
         dev.zero_matrix(&mut before, &ap);
         dev.laplacian(&mut before, &ap, &gam, &p, None)?;
         push(&mut before, eop(&dev, "k_eu_psrc", &[Own, Cst, Cfc, Fpat], &[(Ia, &phat.buf), (Ib, &ffix.buf), (Ic, &p.bc_table), (Oa, &ap.source.buf)], &[], &[], n))?;
-        // the pressure's level is held in cell 0 where it is: the pinned value is the pressure before the solve, which `before` runs ahead of
-        push(&mut before, eop(&dev, "k_pin", &[], &[(Ia, &p.cells.buf), (Oa, &ap.source.buf), (Ob, &ap.diag.buf)], &[], &[0], 1))?;
+        if !has_outlet {
+            // no boundary holds the pressure: its level is held in cell 0 where it is (the pinned value is the pressure before the solve, which
+            // `before` runs ahead of)
+            push(&mut before, eop(&dev, "k_pin", &[], &[(Ia, &p.cells.buf), (Oa, &ap.source.buf), (Ob, &ap.diag.buf)], &[], &[0], 1))?;
+        }
         let mut before_first = snapshot.clone();
         before_first.extend(&before);
 
@@ -517,13 +664,39 @@ impl GpuTwoFluid {
                 ni,
             ),
         )?;
+        if has_outlet {
+            push(
+                &mut after,
+                eop(
+                    &dev,
+                    "k_eu_fout",
+                    &[Own],
+                    &[
+                        (Ia, &p.cells.buf),
+                        (Ib, &p.boundary.buf),
+                        (Ic, &star_c.buf),
+                        (Id, &star_d.buf),
+                        (Ie, &d4.buf),
+                        (Ig, &coef.buf),
+                        (Ih, &afb.buf),
+                        (Ik, &bpar.buf),
+                        (Oa, &phi_c.buf),
+                        (Ob, &phi_d.buf),
+                        (Oc, &flux.buf),
+                    ],
+                    &[],
+                    &[],
+                    nb,
+                ),
+            )?;
+        }
         push(
             &mut after,
             eop(
                 &dev,
                 "k_eu_pbnd",
                 &[Own, Fpat, Sf],
-                &[(Ia, &p.cells.buf), (Ib, &hbya6.buf), (Ic, &p.bc_table), (Id, &d4.buf), (Ie, &alpha.buf), (Ig, &coef.buf), (Ih, &ffix.buf), (Oa, &p.boundary.buf)],
+                &[(Ia, &p.cells.buf), (Ib, &hbya6.buf), (Ic, &p.bc_table), (Id, &d4.buf), (Ie, &afb.buf), (Ig, &coef.buf), (Ih, &ffix.buf), (Oa, &p.boundary.buf)],
                 &fb,
                 &[],
                 nb,
@@ -595,6 +768,12 @@ impl GpuTwoFluid {
             phat,
             gface,
             clipc,
+            afb,
+            ffix,
+            level,
+            bpar,
+            bsum,
+            bacc,
             ctl,
             ctl_stage,
             ap,
@@ -604,6 +783,10 @@ impl GpuTwoFluid {
             before_first,
             after,
             after_last,
+            volumes,
+            has_inlet,
+            has_outlet,
+            has_degassing,
             sub_ops: Vec::new(),
             sub_scalars,
         };
@@ -658,6 +841,7 @@ impl GpuTwoFluid {
         self.flux.upload(&s.flux)?;
         self.gc.upload(&s.gc)?;
         self.gd.upload(&s.gd)?;
+        self.w.level.upload(&s.level)?;
         self.time = s.time;
         self.ledger = s.ledger;
         self.last = s.last;
@@ -685,6 +869,7 @@ impl GpuTwoFluid {
         s.flux = self.flux.download()?;
         s.gc = self.gc.download()?;
         s.gd = self.gd.download()?;
+        s.level = self.w.level.download()?;
         s.time = self.time;
         s.ledger = self.ledger;
         s.last = self.last;
@@ -719,13 +904,15 @@ impl GpuTwoFluid {
         Ok(unpack(ctl.prec, &bytes))
     }
 
-    /// The ops of sub-steps up to `n` (the face fluxes and the update of every sub-step have their own index).
+    /// The ops of sub-steps up to `n` (the face fluxes and the update of every sub-step have their own index): the inner faces', the
+    /// boundary faces' (when the case has an inlet, an outlet or a degassing patch: they also book the ledger) and the cells'.
     fn ensure_sub_ops(&mut self, n: usize) -> Result<(), String> {
-        let (nc, ni) = (self.dev.n_cells(), self.dev.n_internal());
+        let (nc, ni, nb) = (self.dev.n_cells(), self.dev.n_internal(), self.dev.n_boundary());
+        let open = self.w.has_inlet || self.w.has_outlet || self.w.has_degassing;
         while self.w.sub_ops.len() < n {
             let k = self.w.sub_ops.len() as u32;
             let w = &self.w;
-            let face = eop(
+            let mut ops = vec![eop(
                 &self.dev,
                 "k_eu_aface",
                 &[Own, Nbr],
@@ -733,9 +920,31 @@ impl GpuTwoFluid {
                 &w.sub_scalars,
                 &[k],
                 ni,
-            )?;
-            let upd = eop(&self.dev, "k_eu_aupd", &[Own, Cst, Cfc, Vol], &[(Ia, &w.gface.buf), (Ig, &w.ctl.buf), (Oa, &self.alpha.buf), (Ob, &w.clipc.buf)], &[], &[k], nc)?;
-            self.w.sub_ops.push([face, upd]);
+            )?];
+            if open {
+                ops.push(eop(
+                    &self.dev,
+                    "k_eu_abnd",
+                    &[Own],
+                    &[
+                        (Ia, &self.alpha.buf),
+                        (Ib, &self.flux.buf),
+                        (Ic, &self.phi_c.buf),
+                        (Id, &self.phi_d.buf),
+                        (Ig, &w.ctl.buf),
+                        (Ik, &w.bpar.buf),
+                        (Oa, &w.gface.buf),
+                        (Ob, &self.gd.buf),
+                        (Oc, &self.gc.buf),
+                        (Od, &w.bacc.buf),
+                    ],
+                    &w.sub_scalars,
+                    &[k],
+                    nb,
+                )?);
+            }
+            ops.push(eop(&self.dev, "k_eu_aupd", &[Own, Cst, Cfc, Vol], &[(Ia, &w.gface.buf), (Ig, &w.ctl.buf), (Oa, &self.alpha.buf), (Ob, &w.clipc.buf)], &[], &[k], nc)?);
+            self.w.sub_ops.push(ops);
         }
         Ok(())
     }
@@ -768,7 +977,17 @@ impl GpuTwoFluid {
             ctl = self.run_read_control(&more)?;
         }
         self.nsub_last = n;
-        self.ledger.clipped += ctl[CTL_CLIPPED];
+        let l = &mut self.ledger;
+        l.clipped += ctl[CTL_CLIPPED];
+        if self.w.has_inlet || self.w.has_outlet || self.w.has_degassing {
+            // what crossed the boundaries in this step's sub-steps, summed on the device over the faces (the last submission's block is the whole step's)
+            l.dispersed_in += ctl[CTL_LEDGER];
+            l.dispersed_out += ctl[CTL_LEDGER + 1];
+            l.continuous_in += ctl[CTL_LEDGER + 2];
+            l.continuous_out += ctl[CTL_LEDGER + 3];
+            l.level_in += ctl[CTL_LEDGER + 4];
+            l.level_out += ctl[CTL_LEDGER + 5];
+        }
         Ok(n)
     }
 
@@ -864,6 +1083,28 @@ impl GpuTwoFluid {
         Ok(st)
     }
 
+    /// Volume of each phase in the domain, m^3 (dispersed, continuous): `TwoFluid::volumes` summed on the device (waits for the device).
+    pub fn volumes(&self) -> Result<(f64, f64), String> {
+        let ctl = self.run_read_control(&self.w.volumes)?;
+        Ok((ctl[CTL_VOLUMES], ctl[CTL_VOLUMES + 1]))
+    }
+
+    /// The volume-averaged dispersed fraction (a bubble column's gas hold-up): `TwoFluid::holdup` on the device.
+    pub fn holdup(&self) -> Result<f64, String> {
+        let (d, c) = self.volumes()?;
+        Ok(d / (d + c).max(1e-300))
+    }
+
+    /// How far each phase's volume is from what the start and the boundary fluxes say, m^3 (dispersed, continuous): round-off
+    /// (`TwoFluid::imbalance`, with this solver's [`GpuTwoFluid::ledger`]).
+    pub fn imbalance(&self) -> Result<(f64, f64), String> {
+        let (d, c) = self.volumes()?;
+        let l = &self.ledger;
+        let d_expect = l.dispersed0 + l.dispersed_in - l.dispersed_out + l.clipped;
+        let c_expect = l.continuous0 + l.continuous_in - l.continuous_out + l.level_in - l.level_out - l.clipped;
+        Ok((d - d_expect, c - c_expect))
+    }
+
     /// The first cell with a number that is not finite (the CPU's message names it).
     fn first_bad_cell(&self) -> Result<usize, String> {
         let p = self.p.cells.download()?;
@@ -875,7 +1116,11 @@ impl GpuTwoFluid {
 
     /// An internal array by name, read back (waits): `pair8` (B_d, B_c, c_vm,d, c_vm,c, nu_c, nu_d, nu_bit, K), `u6`, `ub6`, `old6`, `f6`,
     /// `e2`, `h6`, `hbya6`, `d4` (D_c, D_d, R_c, R_d), `gradp`, `star_c`, `star_d`, `gamma`, `phi`, `upper_c`, `lower_c`, `upper_d`,
-    /// `lower_d`, the pressure matrix `diag`, `upper`, `lower`, `source`, and `ctl`.
+    /// `lower_d`, the pressure matrix `diag`, `upper`, `lower`, `source`, `ctl`, and the arrays of the open boundaries: `afb` (the dispersed
+    /// fraction the pressure equation weights the phases with on each boundary face), `ffix` (the fluxes the pressure does not decide),
+    /// `level` (the level flux of each degassing face), `bpar` (the kind of each boundary face, then its patch's fraction), `bsum` (the
+    /// faces' shares of the level flux's sums), `bacc` (the ledger's per-face accumulators of the last step) and `gface` (the face fluxes
+    /// of the volume fraction in the last sub-step).
     #[doc(hidden)]
     pub fn internal(&self, name: &str) -> Result<Vec<f64>, String> {
         let w = &self.w;
@@ -903,6 +1148,13 @@ impl GpuTwoFluid {
             "lower" => &w.ap.lower,
             "source" => &w.ap.source,
             "ctl" => &w.ctl,
+            "afb" => &w.afb,
+            "ffix" => &w.ffix,
+            "level" => &w.level,
+            "bpar" => &w.bpar,
+            "bsum" => &w.bsum,
+            "bacc" => &w.bacc,
+            "gface" => &w.gface,
             _ => return Err(format!("no internal array named {name}")),
         };
         a.download()

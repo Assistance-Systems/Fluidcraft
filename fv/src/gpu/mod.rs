@@ -11,7 +11,8 @@
 //! below) and work package 6b the VOF phase-fraction transport ([`GpuAlpha`], [`GpuMixture`], see
 //! "The phase fraction" below) and work package 7 the mixed-precision pressure solve ([`DeviceMethod::PcgAmgMixed`], see
 //! "The mixed-precision pressure solve" below), and the Eulerian two-fluid solver ([`GpuTwoFluid`], see "The Eulerian two-fluid
-//! solver" below) its first slice, closed boxes of laminar flow. Nothing here is
+//! solver" below), closed boxes of laminar flow (work package E1) and their inlets, pressure outlets, degassing surfaces and ledger
+//! (work package E2). Nothing here is
 //! used unless asked for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`]
 //! never picks the GPU.
 //!
@@ -592,7 +593,7 @@
 //!   software device at n = 4: much arithmetic for few bytes, which a card with a slow 64-bit rate would show in the
 //!   "momentum assembly" phase whatever is done about the bytes. Not touched (its file belongs to work package 6c).
 //!
-//! # The Eulerian two-fluid solver (work package E1)
+//! # The Eulerian two-fluid solver (work packages E1 and E2)
 //!
 //! [`GpuTwoFluid`] is [`TwoFluid::step`](crate::eulerian::TwoFluid::step) on the device (`eulerian.rs`, `eulerian.wgsl`, kernels `k_eu_*`;
 //! the model is `docs/models/eulerian-multiphase.md`). The case is built on the host as always
@@ -600,19 +601,21 @@
 //! [`GpuTwoFluid::to_host`] move a state either way (a checkpoint, a host step from the device's state, the fields for output), and
 //! [`GpuTwoFluid::step`] takes one time step with the volume fractions, velocities, pressure and fluxes staying on the device.
 //!
-//! * **On the device** (this package): closed boxes (wall, slip and symmetry, and empty patches), laminar flow, one bubble or particle
+//! * **On the device, work package E1**: closed boxes (wall, slip and symmetry, and empty patches), laminar flow, one bubble or particle
 //!   diameter at constant densities, the five drag laws (Schiller-Naumann, Ishii-Zuber, Tomiyama with its three contaminations, Wen-Yu,
 //!   Gidaspow) with the packing limit's growth of the drag, virtual mass with its convective parts, the first step's projection of the
 //!   starting fluxes, the sub-cycled volume-fraction transport (the monotone drift flux, the count of sub-steps decided on the device),
 //!   the momentum operators of both phases, the partial elimination of drag, the phase-weighted pressure equation with the level of
 //!   the pressure held in cell 0, three pressure correctors, and the statistics of the step (Courant number, volume fractions, the
 //!   continuity error, a non-finite flag).
+//! * **On the device, work package E2** (the open boundaries and the ledger): inlets, pressure outlets and degassing surfaces, see
+//!   "The open boundaries" below.
 //! * **Refused by name** ([`TwoFluid::gpu_blockers`](crate::eulerian::TwoFluid::gpu_blockers); [`GpuTwoFluid::new`] returns an `Err`
-//!   that lists them and says to run the case on the CPU): inlet, pressure-outlet and degassing patches, lift, wall lubrication, any
-//!   turbulence model of the continuous phase, bubble-induced turbulence, turbulent dispersion, the continuous phase's eddy viscosity
-//!   in the dispersed phase, the population balance, heat between the phases, gas expansion, and periodic faces or interfaces. 32-bit
-//!   numbers ([`Precision::F32`]) and [`DeviceMethod::PcgAmgMixed`] are refused as well. Each later package of the port lifts
-//!   its own entries from the list.
+//!   that lists them and says to run the case on the CPU): lift, wall lubrication, any turbulence model of the continuous phase,
+//!   bubble-induced turbulence, turbulent dispersion, the continuous phase's eddy viscosity in the dispersed phase, the population
+//!   balance, heat between the phases, gas expansion, and periodic faces or interfaces. 32-bit numbers ([`Precision::F32`]) and
+//!   [`DeviceMethod::PcgAmgMixed`] are refused as well. Each later package of the port lifts its own entries from the list (package E1
+//!   refused the inlet, outlet and degassing patches too; package E2 lifted them).
 //! * **The step**: the transport (one submission, one read-back of the control block: the host encodes the last step's count of
 //!   sub-steps plus one, each guarded on the device by `k < n`, and asks for more in a second submission only when the guess was
 //!   low), then three correctors, each one [`FvDevice::solve_with`] whose first submission assembles the equation (the drag, virtual mass
@@ -639,6 +642,46 @@
 //!   1e-6 of the drag law's, each phase's volume to 3e-15, nothing clipped). **Not measured:** the speed on a real graphics card (lavapipe
 //!   times mean nothing). The pressure matrices of the tests below 128 unknowns are solved directly by the multigrid set-up (one
 //!   level); the 2000-cell column has several.
+//!
+//! ## The open boundaries (work package E2)
+//!
+//! * **What runs** (the CPU's formulas, `eulerian/mod.rs`): an *inlet* brings its patch's velocities and fraction (the mixture flux at the
+//!   patch's fraction is its fixed flux, the phases' fluxes through it are the patch's own); a *pressure outlet* holds the pressure (a
+//!   fixed value of the pressure field, so that the matrix needs no pin: the pin of cell 0 stays for a case without an outlet), predicts
+//!   its fluxes from its cell's HbyA and weights the phases by the cell's fraction going out and the patch's coming back in (`k_eu_afb`
+//!   decides it from the mixture flux of the last correction, as `TwoFluid::face_alpha` does); a *degassing surface* lets the dispersed
+//!   phase out with its cell's velocity (never in) and the continuous phase cross it as the level flux of a surface that swells or
+//!   settles, which a case without a pressure outlet shares over the surface by the continuous fraction of the cells (by area where
+//!   there is none) from five sums over the boundary faces (the dispersed phase's outflow, the inlets' inflow, the level weight, the
+//!   area and the gas's expansion, zero until the gas is on the device: `k_eu_bstar`, `k_eu_bsum`, `k_eu_lvl`, `k_eu_bfix`). The
+//!   kernels of the three kinds are separate (`k_eu_obnd` and `k_eu_fout` for the outlets, `k_eu_bstar` and `k_eu_bfix` for the other
+//!   two) so that none binds more than 13 arrays; the kinds of the boundary faces and their patches' fractions are two planes of one
+//!   array (`ik`, role `Ik`) that every kernel that needs them binds in the same place.
+//! * **The ledger**: the boundary faces' part of a sub-step (`k_eu_abnd`) books what crosses in per-face accumulators, in and out split by
+//!   the sign of the face's flux in each sub-step as the CPU's ledger does (the dispersed phase's, the continuous phase's through the
+//!   inlets, outlets and walls, and the continuous phase's through the degassing faces as the level flux in and out); the last
+//!   submission of the transport sums them over the faces in a tree of fixed shape (no float atomics) into the control block, which the
+//!   host reads anyway, and the host adds them to [`GpuTwoFluid::ledger`]. [`GpuTwoFluid::volumes`], [`GpuTwoFluid::holdup`] and
+//!   [`GpuTwoFluid::imbalance`] are the CPU's (a submission and a read-back each); [`GpuTwoFluid::to_host`] fills the ledger and the level
+//!   flux (`TwoFluid::level`, public and hidden for it). A step costs the same 7 to 8 submissions and read-backs as before.
+//! * **Agreement with the CPU**, measured on the same software Vulkan device, `fv/tests/gpu_eulerian_open.rs`: the bubble column of
+//!   `a_bubble_column_holds_up_what_the_slip_says` (8 x 32 cells, a sparger in the floor, a degassing top, 60 steps) has fields equal to
+//!   5.6e-10 or better at steps 1, 5 and 60 (the largest, the continuous phase's flux relative to its own largest entry, is the
+//!   CPU's linear-solver tolerance: a device that solves to 1e-15 still differs by that much in one correction), the hold-up equal to
+//!   7.8e-16, the six entries of the ledger to 1.2e-14 of what crossed and the level flux to 1.2e-14, and each phase's volume is what the
+//!   ledger says to 3e-15 of what came in (the CPU test's bound is 1e-12); the same column open through a pressure outlet 60 steps to 5.2e-10 (hold-up 1.8e-14, ledger 6.1e-11); gas in the water
+//!   from the start so that the surface degasses 3.9e-10; closed but for a degassing top 2.3e-12; settling sand under an outlet that is
+//!   fed both ways 7.0e-11; a distorted three-dimensional box with a sparger, a degassing side and an outlet (and, closed at the top,
+//!   without the outlet) under a tilted gravity 20 steps to 5.7e-12; a column of 2000 cells, both ways, 10 steps to 1.5e-10 with the
+//!   multigrid cycle. The stages from one state: the transport with the boundary fluxes of both signs, one to 108 sub-steps, twice in a
+//!   row, fractions and fluxes of every face equal to the last bit and the six ledger entries to 1.3e-14; one correction for each kind of
+//!   boundary (and the outlet fed both ways, and a degassing surface that is all gas, shared by area, and one with a billionth of
+//!   water) to 6.7e-11 in the fluxes and 1.5e-12 in the pressure, the level flux to 3e-16 and the five sums of the level flux to 2e-16
+//!   of the CPU's formulas formed in the test. The CPU tests' own assertions hold on the device's state: the longer run of the column
+//!   (to t = 4 s) holds up 0.02012 against the drift-flux balance's 0.02008, and what came in left or is held up to 3e-15 of what came in.
+//!   Where the pressure solve falls back from the multigrid cycle to Jacobi after a block of iterations of a corrector has run, the
+//!   assembly runs again and the outlets' weighting of the phases (`k_eu_afb`) can be formed from the fluxes the failed attempt left, not
+//!   the last correction's: a case of its own that the CPU does not have and the tests do not reach.
 //!
 //! # Precision
 //!

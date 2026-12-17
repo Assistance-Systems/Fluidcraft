@@ -12,16 +12,40 @@
 //    e2      the diagonal of each phase's momentum operator without the coupling (2 planes of nc)
 //    h6      H of each phase and component (6 planes of nc)
 //    hbya6   H/A of the two phases after the partial elimination of drag (6 planes), d4 its D_c, D_d, R_c, R_d (4 planes of nc)
+//    ik      (the open boundaries, work package E2) per boundary face, two planes of nb: the kind of its patch as a whole number (0 wall, slip or
+//            empty: nothing crosses it, 1 inlet, 2 pressure outlet, 3 degassing), then the dispersed fraction the patch carries (an inlet's, an
+//            outlet's for what flows back in)
+//    afb     the dispersed fraction the pressure equation weights the phases with on each boundary face (`TwoFluid::face_alpha`), nb
+//    ffix    the flux through each boundary face that the pressure does not decide (`fixed_flux` of the CPU): an inlet's, a degassing
+//            face's with its share of the level flux, an outlet's predicted flux; nb
+//    level   the level flux of each degassing face (the CPU's `level`), nb
+//    bsum    the faces' shares of the five sums of the level flux (degassing outflow, inflow, level weight, area), 4 planes of nb
+//    bacc    the ledger's per-face accumulators of a step (dispersed in, dispersed out, continuous in, continuous out, level in, level out), 6 planes of nb
 //    ctl     the control block of the step (real numbers):
 //              0 dt   1 largest sub-step Courant number   2 sub-steps n   3 dt / n   4 smallest alpha   5 largest alpha   6 volume of the
 //              dispersed phase   7 0   8 (dt / n) / dt   9 volume added by keeping alpha in [0, 1]   10 Courant number of the step
 //              11 largest |div flux| dt / V   12 non-finite flag   16 largest alpha before the sub-steps
+//              17 .. 22 what crossed the boundaries in the step's sub-steps (volumes, split by sign per face and sub-step as the CPU's ledger
+//              does): dispersed in, dispersed out, continuous in, continuous out, level in, level out
+//              23 .. 28 the level flux of the last corrector: the dispersed phase's outflow through the degassing faces, the inlets' inflow, the
+//              level weight, the degassing area, the expansion of the gas (0 until the gas is on the device), the level flux of the whole surface
+//              29 30 the volumes of the dispersed and the continuous phase (`volumes`)
+//              13 14 15 31 are free
 //
 // Every kernel that is encoded for a sub-step index k (`p.i0`) does nothing when k >= n (the host encodes the number of sub-steps it
 // expects before it knows the count).  No float atomics: a cell gathers its faces in increasing face order, which is the order of the
-// CPU's face loops, so the sums are the CPU's.
+// CPU's face loops, so the sums are the CPU's; the sums over faces and cells are trees of fixed shape.
 
 const EU_ALPHA_MIN: real = 1e-6;
+
+// the kinds of the boundary faces (`ik`)
+const BK_INLET: u32 = 1u;
+const BK_OUTLET: u32 = 2u;
+const BK_DEGAS: u32 = 3u;
+
+// the kind and the fraction of the patch of boundary face i (the i-th after the inner faces)
+fn bk_kind(i: u32) -> u32 { return u32(ik[i]); }
+fn bk_alpha(i: u32) -> real { return ik[p.nf - p.ni + i]; }
 
 // ---- packing ---------------------------------------------------------------------------------------------------------------
 
@@ -233,8 +257,9 @@ fn k_eu_opface(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
 
 // The boundary faces (thread i is face ni + i, p.n = nb): what flows in is convected with the face's velocity, and a fixed-velocity
 // patch adds the diffusion; the share of the diagonal t (plane p.i0 of oa) and of the source of each component (t times the boundary
-// velocity, planes 3 p.i0 + k of ob).  Empty faces do nothing.  own, fpat; ia alpha, ib pair8, ic the phase's conditions,
-// id the phase's flux, ie coef, ig the boundary velocities (6 planes of nb); oa t, ob t u_b.
+// velocity, planes 3 p.i0 + k of ob).  Empty faces do nothing.  The diffusivity takes the face's fraction (an inlet's own), the division
+// the cell's.  own, fpat; ia alpha, ib pair8, ic the phase's conditions, id the phase's flux, ie coef, ig the boundary velocities (6 planes
+// of nb), ih afb; oa t, ob t u_b.
 @compute @workgroup_size(256)
 fn k_eu_opbnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = gid(g, nw);
@@ -249,14 +274,15 @@ fn k_eu_opbnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     if (kind != K_EMPTY) {
         let po = own[f];
         let ap = ia[po];
+        let af = ih[i];
         let nu = ib[(4u + ph) * p.nc + po];
         var gam: real;
         var fp: real;
         if (ph == 0u) {
-            gam = (real(1) - ap) * nu;
+            gam = (real(1) - af) * nu;
             fp = max(real(1) - ap, EU_ALPHA_MIN);
         } else {
-            gam = ap * nu;
+            gam = af * nu;
             fp = max(ap, EU_ALPHA_MIN);
         }
         let inflow = max(-id[f], real(0)) * (real(1) + ib[(3u - ph) * p.nc + po]);
@@ -396,6 +422,180 @@ fn k_eu_pface(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     od[f] = (real(1) - af) * star_c + af * star_d;
 }
 
+// ---- the open boundaries in the pressure equation (work package E2) -----------------------------------------------------------------
+//
+// The dispersed fraction of the boundary faces first (`TwoFluid::face_alpha`: an inlet's own, an outlet's for what flows back in, the
+// cell's elsewhere), from the mixture flux of the last correction.  Thread i is face ni + i (p.n = nb).  own; ia alpha, ib flux, ik kinds; oa afb.
+@compute @workgroup_size(256)
+fn k_eu_afb(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    let f = p.ni + i;
+    let kind = bk_kind(i);
+    var a = ia[own[f]];
+    if (kind == BK_INLET || (kind == BK_OUTLET && ib[f] < real(0))) { a = bk_alpha(i); }
+    oa[i] = a;
+}
+
+// The predicted fluxes of the inlet and degassing faces and the faces' shares of the sums of the level flux: an inlet brings its patch's
+// velocities (the mixture flux at the patch's fraction is its fixed flux), a degassing face lets the dispersed phase out with the velocity of
+// its cell (never in) and the continuous phase not at all by itself (the level flux, from the sums, makes up the face's volume).  Per face
+// the four terms of `bsum`: the dispersed phase's outflow through degassing faces, the fixed flux of the inlets, the degassing faces' level
+// weight (continuous fraction times area) and their area.  Thread i is face ni + i (p.n = nb).  own, sf; ia u6, ib ub6, ic alpha, ik kinds;
+// oa star_c, ob star_d (only these faces' entries are written), oc bsum.
+@compute @workgroup_size(256)
+fn k_eu_bstar(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    let nb = p.n;
+    let f = p.ni + i;
+    let kind = bk_kind(i);
+    var degas_out = real(0);
+    var inflow = real(0);
+    var weight = real(0);
+    var area = real(0);
+    if (kind == BK_INLET) {
+        let s = sf_at(f);
+        let star_c = dotv(V(ib[i], ib[nb + i], ib[2u * nb + i]), s);
+        let star_d = dotv(V(ib[3u * nb + i], ib[4u * nb + i], ib[5u * nb + i]), s);
+        let a = bk_alpha(i);
+        oa[f] = star_c;
+        ob[f] = star_d;
+        inflow = (real(1) - a) * star_c + a * star_d;
+    } else if (kind == BK_DEGAS) {
+        let s = sf_at(f);
+        let po = own[f];
+        let n = p.nc;
+        let star_d = max(dotv(V(ia[3u * n + po], ia[4u * n + po], ia[5u * n + po]), s), real(0));
+        let a = ic[po];
+        let len = sqrt(dotv(s, s));
+        oa[f] = real(0);
+        ob[f] = star_d;
+        degas_out = a * star_d;
+        weight = (real(1) - a) * len;
+        area = len;
+    }
+    oc[i] = degas_out;
+    oc[nb + i] = inflow;
+    oc[2u * nb + i] = weight;
+    oc[3u * nb + i] = area;
+}
+
+// The sums of p.i1 planes of p.i0 numbers of ia into oa[p.i2 + plane], by one workgroup (dispatched over 256 threads): every thread adds each
+// 256th number, then a tree of fixed shape, so the result does not depend on the scheduling.
+@compute @workgroup_size(256)
+fn k_eu_bsum(@builtin(local_invocation_id) l: vec3<u32>) {
+    for (var q = 0u; q < p.i1; q = q + 1u) {
+        var v = real(0);
+        for (var k = l.x; k < p.i0; k = k + WG) { v = v + ia[q * p.i0 + k]; }
+        a_s0[l.x] = v;
+        a_reduce_sum(l.x);
+        if (l.x == 0u) { oa[p.i2 + q] = a_s0[0]; }
+        workgroupBarrier();
+    }
+}
+
+// The level flux of the whole degassing surface: what the expansion of the gas leaves over after the inlets' inflow and the dispersed phase's
+// outflow, when no boundary holds the pressure (p.i0 = 1), else none.  oa the control block (reads 23, 24 and 27, writes 28).  One thread.
+@compute @workgroup_size(256)
+fn k_eu_lvl(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= 1u) { return; }
+    var t = real(0);
+    if (p.i0 == 1u) { t = oa[27] - (oa[24] + oa[23]); }
+    oa[28] = t;
+}
+
+// The fixed fluxes of the inlet and degassing faces and the phase fluxes through them, which the pressure does not change: an inlet's mixture
+// flux at its patch's fraction, with the patch's phase fluxes; a degassing face's dispersed flux and its share of the level flux (by the
+// continuous fraction of its cell, or by area when there is none), the continuous phase making up that share; nothing through the others.
+// The pressure outlets' are made by `k_eu_obnd` and `k_eu_fout`.  Thread i is face ni + i (p.n = nb).  own, sf; ia alpha, ib star_c, ic star_d,
+// ie ctl (reads 25, 26, 28), ik kinds; oa ffix, ob level, oc phi_c, od phi_d, oe flux.
+@compute @workgroup_size(256)
+fn k_eu_bfix(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    let f = p.ni + i;
+    let kind = bk_kind(i);
+    if (kind == BK_OUTLET) { return; }
+    var fixed = real(0);
+    var lv = real(0);
+    var pc = real(0);
+    var pd = real(0);
+    if (kind == BK_INLET) {
+        let a = bk_alpha(i);
+        pc = ib[f];
+        pd = ic[f];
+        fixed = (real(1) - a) * pc + a * pd;
+    } else if (kind == BK_DEGAS) {
+        let ap = ia[own[f]];
+        let s = sf_at(f);
+        let len = sqrt(dotv(s, s));
+        let weight = ie[25];
+        let area = ie[26];
+        var share: real;
+        if (weight > real(1e-12) * area) {
+            share = (real(1) - ap) * len / weight;
+        } else {
+            share = len / max(area, real(1e-300));
+        }
+        lv = ie[28] * share;
+        fixed = ap * ic[f] + lv;
+        pc = lv / max(real(1) - ap, EU_ALPHA_MIN);
+        pd = ic[f];
+    }
+    oa[i] = fixed;
+    ob[i] = lv;
+    oc[f] = pc;
+    od[f] = pd;
+    oe[f] = fixed;
+}
+
+// The pressure outlets (thread i is face ni + i, p.n = nb; the other faces do nothing): the face's predicted fluxes from its cell's HbyA, the
+// coefficient of the pressure equation there (the pressure on the face is the patch's, a fixed value of the Laplacian) and the predicted
+// mixture flux, which the source takes off.  own, sf; ia hbya6, ib d4, ic afb, ik kinds; sc the buoyancy per unit mass f_b (3); oa star_c,
+// ob star_d, oc gamma, od ffix.
+@compute @workgroup_size(256)
+fn k_eu_obnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    if (bk_kind(i) != BK_OUTLET) { return; }
+    let f = p.ni + i;
+    let n = p.nc;
+    let po = own[f];
+    let s = sf_at(f);
+    let sb = sc[0] * s.x + sc[1] * s.y + sc[2] * s.z;
+    let hc = V(ia[po], ia[n + po], ia[2u * n + po]);
+    let hd = V(ia[3u * n + po], ia[4u * n + po], ia[5u * n + po]);
+    let star_c = dotv(hc, s) + ib[2u * n + po] * sb;
+    let star_d = dotv(hd, s) + ib[3u * n + po] * sb;
+    let af = ic[i];
+    oa[f] = star_c;
+    ob[f] = star_d;
+    oc[f] = (real(1) - af) * ib[po] + af * ib[n + po];
+    od[i] = (real(1) - af) * star_c + af * star_d;
+}
+
+// The corrected fluxes through the pressure outlets: the predicted flux less D times the pressure difference to the patch's pressure, and the
+// mixture's.  Thread i is face ni + i (p.n = nb; the other faces do nothing).  own; ia p, ib the pressure on the boundary faces, ic star_c,
+// id star_d, ie d4, ig coef, ih afb, ik kinds; oa phi_c, ob phi_d, oc flux.
+@compute @workgroup_size(256)
+fn k_eu_fout(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    if (bk_kind(i) != BK_OUTLET) { return; }
+    let f = p.ni + i;
+    let n = p.nc;
+    let po = own[f];
+    let dp = (ib[i] - ia[po]) * ig[f];
+    let pc = ic[f] - ie[po] * dp;
+    let pd = id[f] - ie[n + po] * dp;
+    let af = ih[i];
+    oa[f] = pc;
+    ob[f] = pd;
+    oc[f] = (real(1) - af) * pc + af * pd;
+}
+
 // The source of the pressure equation: minus the divergence of the predicted mixture flux (every cell adds its inner faces' phi, and
 // the fixed flux of the boundary faces that are not empty, in increasing face order), on top of what is in the source.
 // own, cst, cfc, fpat; ia phi, ib the fixed fluxes of the boundary faces, ic the pressure's conditions; oa source.
@@ -438,8 +638,9 @@ fn k_eu_flux(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
 }
 
 // The pressure on the boundary faces, for the cell gradient: what makes the face's flux the fixed one (the cell's value plus
-// (ext - fixed flux) / (D_f |S|^2/(d.S))), the cell's on empty faces.  Thread i is face ni + i, p.n = nb.  own, fpat, sf; ia p, ib hbya6,
-// ic the pressure's conditions, id d4, ie alpha, ig coef, ih the fixed fluxes; sc f_b (3); oa the boundary values.
+// (ext - fixed flux) / (D_f |S|^2/(d.S))), the cell's on empty faces, the patch's own on the faces of a pressure outlet (a fixed value of
+// the pressure's field, left as it is).  Thread i is face ni + i, p.n = nb.  own, fpat, sf; ia p, ib hbya6, ic the pressure's conditions,
+// id d4, ie afb, ig coef, ih the fixed fluxes; sc f_b (3); oa the boundary values.
 @compute @workgroup_size(256)
 fn k_eu_pbnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = gid(g, nw);
@@ -447,12 +648,14 @@ fn k_eu_pbnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     let f = p.ni + i;
     let n = p.nc;
     let po = own[f];
-    if (bc_kind(f) == K_EMPTY) {
+    let kind = bc_kind(f);
+    if (kind == K_FIXED) { return; }
+    if (kind == K_EMPTY) {
         oa[i] = ia[po];
         return;
     }
     let s = sf_at(f);
-    let af = ie[po];
+    let af = ie[i];
     let sb = sc[0] * s.x + sc[1] * s.y + sc[2] * s.z;
     let hc = V(ib[po], ib[n + po], ib[2u * n + po]);
     let hd = V(ib[3u * n + po], ib[4u * n + po], ib[5u * n + po]);
@@ -493,9 +696,10 @@ fn k_eu_ucorr(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
 
 // ---- the transport of the volume fraction ------------------------------------------------------------------------------------------
 
-// How fast each cell's fluxes change with its fractions, times dt / V: sum of |flux| + lip |phi_d - phi_c| over the inner faces
-// (the boundary faces of the closed box carry nothing).  own, cst, cfc, vol; ia flux, ib phi_c, ic phi_d, ig ctl (dt, largest alpha);
-// sc [packing limit, ramp]; oa the numbers.
+// How fast each cell's fluxes change with its fractions, times dt / V: sum of |flux| + lip |phi_d - phi_c| over the inner faces and the
+// pressure outlets, and what a degassing face lets the dispersed phase out with, max(phi_d, 0) (the other boundary faces carry nothing that
+// depends on the cell's fraction).  own, cst, cfc, vol; ia flux, ib phi_c, ic phi_d, ig ctl (dt, largest alpha), ik kinds; sc [packing
+// limit, ramp]; oa the numbers.
 @compute @workgroup_size(256)
 fn k_eu_rate(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
@@ -509,6 +713,13 @@ fn k_eu_rate(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
         let f = cfc[k];
         if (f < p.ni) {
             rate = rate + (abs(ia[f]) + lip * abs(ic[f] - ib[f]));
+        } else {
+            let kind = bk_kind(f - p.ni);
+            if (kind == BK_OUTLET) {
+                rate = rate + (abs(ia[f]) + lip * abs(ic[f] - ib[f]));
+            } else if (kind == BK_DEGAS) {
+                rate = rate + max(ic[f], real(0));
+            }
         }
     }
     oa[c] = rate * ig[0] / vol[c];
@@ -534,15 +745,21 @@ fn k_eu_nsub(@builtin(local_invocation_id) l: vec3<u32>) {
     }
 }
 
-// The face flux of the volume fraction in sub-step p.i0 (the upwind flux of the mixture and the monotone drift flux alpha_D (1 - alpha_R)
-// s(alpha_R) phi_r, `TwoFluid::drift`), and the step's mean of it, gd += w g.  Thread f, p.n = ni.  own, nbr; ia alpha, ib flux, ic phi_c,
-// id phi_d, ig ctl; sc [packing limit, ramp]; oa g, ob gd.
+// The monotone drift flux alpha_D (1 - alpha_R) s(alpha_R) phi_r of a face whose relative flux is phi_r (out of the owner when positive) between
+// the owner's fraction ap and the other side's an (`TwoFluid::drift`); sc [packing limit, ramp].
 fn eu_stop(a: real) -> real {
     let pk = sc[0];
     if (pk >= real(1)) { return real(1); }
     return clamp((pk - a) / sc[1], real(0), real(1));
 }
 
+fn eu_drift(ap: real, an: real, phi_r: real) -> real {
+    if (phi_r >= real(0)) { return ap * (real(1) - an) * eu_stop(an) * phi_r; }
+    return an * (real(1) - ap) * eu_stop(ap) * phi_r;
+}
+
+// The face flux of the volume fraction in sub-step p.i0 (the upwind flux of the mixture and the monotone drift flux), and the step's mean of
+// it, gd += w g.  Thread f, p.n = ni.  own, nbr; ia alpha, ib flux, ic phi_c, id phi_d, ig ctl; sc [packing limit, ramp]; oa g, ob gd.
 @compute @workgroup_size(256)
 fn k_eu_aface(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
@@ -553,16 +770,52 @@ fn k_eu_aface(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     let fl = ib[f];
     var up = aq;
     if (fl >= real(0)) { up = ap; }
-    let phi_r = id[f] - ic[f];
-    var drift: real;
-    if (phi_r >= real(0)) {
-        drift = ap * (real(1) - aq) * eu_stop(aq) * phi_r;
-    } else {
-        drift = aq * (real(1) - ap) * eu_stop(ap) * phi_r;
-    }
-    let gf = up * fl + drift;
+    let gf = up * fl + eu_drift(ap, aq, id[f] - ic[f]);
     oa[f] = gf;
     ob[f] = ob[f] + ig[8] * gf;
+}
+
+// The boundary faces' share of sub-step p.i0 (thread i is face ni + i, p.n = nb).  An inlet lets the patch's fraction in with the face's
+// phase fluxes; a pressure outlet carries the cell's fraction out (the patch's back in) with the mixture's flux and the drift flux, the
+// continuous phase the rest; a degassing face lets the dispersed phase out with what the cell has; the others nothing.  The dispersed flux
+// is the face's entry of g, the step's means of both phases' fluxes add up in gd and gc, and what crossed is booked per face and sign in
+// the ledger's accumulators (volumes: the flux times the sub-step), as the CPU's ledger is: continuous through a degassing face is the
+// level flux.  own; ia alpha, ib flux, ic phi_c, id phi_d, ig ctl, ik kinds; sc [packing limit, ramp]; oa g, ob gd, oc gc, od bacc (6 planes
+// of nb: dispersed in, dispersed out, continuous in, continuous out, level in, level out).
+@compute @workgroup_size(256)
+fn k_eu_abnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    if (real(p.i0) >= ig[2]) { return; }
+    let nb = p.n;
+    let f = p.ni + i;
+    let kind = bk_kind(i);
+    let ap = ia[own[f]];
+    let al = bk_alpha(i);
+    var gd = real(0);
+    var gc = real(0);
+    if (kind == BK_INLET) {
+        gd = al * id[f];
+        gc = (real(1) - al) * ic[f];
+    } else if (kind == BK_OUTLET) {
+        var up = al;
+        if (ib[f] >= real(0)) { up = ap; }
+        gd = up * ib[f] + eu_drift(ap, al, id[f] - ic[f]);
+        gc = ib[f] - gd;
+    } else if (kind == BK_DEGAS) {
+        gd = ap * max(id[f], real(0));
+        gc = ib[f] - gd;
+    }
+    oa[f] = gd;
+    ob[f] = ob[f] + ig[8] * gd;
+    oc[f] = oc[f] + ig[8] * gc;
+    let h = ig[3];
+    if (gd >= real(0)) { od[nb + i] = od[nb + i] + gd * h; } else { od[i] = od[i] - gd * h; }
+    if (kind == BK_DEGAS) {
+        if (gc >= real(0)) { od[5u * nb + i] = od[5u * nb + i] + gc * h; } else { od[4u * nb + i] = od[4u * nb + i] - gc * h; }
+    } else {
+        if (gc >= real(0)) { od[3u * nb + i] = od[3u * nb + i] + gc * h; } else { od[2u * nb + i] = od[2u * nb + i] - gc * h; }
+    }
 }
 
 // The new volume fraction of sub-step p.i0, clipped to [0, 1] with the volume that took booked per cell (the sum over the sub-steps).
@@ -611,6 +864,40 @@ fn k_eu_rsum(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) 
     if (i < p.n) { a_s0[l.x] = ia[i]; }
     a_reduce_sum(l.x);
     if (l.x == 0u && grp * WG < p.n) { oa[grp] = a_s0[0]; }
+}
+
+// The volumes of the two phases of each workgroup of 256 cells, sum(alpha V) and sum((1 - alpha) V), in two planes of the p.i0 workgroups
+// (`TwoFluid::volumes`).  vol; ia alpha; oa the partial sums.
+@compute @workgroup_size(256)
+fn k_eu_vsum(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let grp = wg.x + wg.y * nw.x;
+    let c = grp * WG + l.x;
+    a_neutral(l.x);
+    if (c < p.n) {
+        a_s0[l.x] = ia[c] * vol[c];
+        a_s3[l.x] = (real(1) - ia[c]) * vol[c];
+    }
+    a_reduce(l.x);
+    if (l.x == 0u && grp * WG < p.n) {
+        oa[grp] = a_s0[0];
+        oa[p.i0 + grp] = a_s3[0];
+    }
+}
+
+// The two volumes into the control block (slots p.i1 and p.i1 + 1) from the p.i0 partial sums of `k_eu_vsum`, by one workgroup.  ia the
+// partial sums; oa ctl.
+@compute @workgroup_size(256)
+fn k_eu_vfin(@builtin(local_invocation_id) l: vec3<u32>) {
+    a_neutral(l.x);
+    for (var k = l.x; k < p.i0; k = k + WG) {
+        a_s0[l.x] = a_s0[l.x] + ia[k];
+        a_s3[l.x] = a_s3[l.x] + ia[p.i0 + k];
+    }
+    a_reduce(l.x);
+    if (l.x == 0u) {
+        oa[p.i1] = a_s0[0];
+        oa[p.i1 + 1u] = a_s3[0];
+    }
 }
 
 // Per cell: the Courant number of the step, 0.5 max(sum |phi_c|, sum |phi_d|) dt / V over the faces that are not empty, and the

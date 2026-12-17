@@ -8,6 +8,21 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **The Eulerian two-fluid model on the GPU path takes inlets, pressure outlets and degassing surfaces.** `GpuTwoFluid` now runs cases
+  with inlet patches (each phase's velocity and the fraction coming in), pressure outlets (what flows back in carries the patch's fraction)
+  and degassing surfaces (the gas leaves, the liquid's level swells and settles), alone or together, and keeps the ledger of what crosses
+  the boundaries on the device (`ledger`, `volumes`, `holdup`, `imbalance`; `to_host` hands over the ledger and the level flux of the
+  degassing surface). `TwoFluid::gpu_blockers()` no longer names those three; lift, wall lubrication, any turbulence model, bubble-induced
+  turbulence, turbulent dispersion, the population balance, heat between the phases, gas expansion and periodic faces still send the run
+  to the CPU, named. The CPU's results are unchanged, bit for bit. On a software Vulkan device in 64-bit the bubble column of the CPU's test
+  (8 x 32 cells, a sparger, a degassing top, 60 steps) agrees with the CPU to 5.6e-10 in the fields, its hold-up to 8e-16 and the six
+  entries of its ledger to 1.2e-14 of what crossed, and each phase's volume is what the ledger says to 3e-15; the same column open
+  through a pressure outlet agrees to 5.2e-10, settling sand under an outlet that the water enters as well as leaves to 7e-11, a distorted
+  three-dimensional box with a sparger, a degassing side and an outlet to 2.2e-12 (closed at the top 5.7e-12), a column of 2000 cells to
+  1.5e-10; the transport from a state whose boundary fluxes go both ways has the CPU's sub-steps and fractions to the last bit and its
+  ledger to 1.3e-14, and the five sums that make the level flux of the degassing surface agree to 2e-16. Tests in
+  `fv/tests/gpu_eulerian_open.rs` and `fv/tests/eulerian_gpu_blockers.rs`. The speed on a real card is not measured yet. See
+  [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
 - **The Eulerian two-fluid model has a first slice on the GPU path.** Built with the `gpu` feature, the finite-volume solver can take
   a closed box of laminar bubbly or particle-laden flow to the graphics card (`GpuTwoFluid`): the volume-fraction transport with its
   sub-steps, the momentum of both phases, the partial elimination of drag, the pressure equation with three correctors and the first

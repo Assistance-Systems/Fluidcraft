@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What the Eulerian two-fluid solver on the device does not have, as `TwoFluid::gpu_blockers` names it (the function needs no GPU and
-//! no cargo feature): a closed box of laminar flow with one bubble or particle size has no blockers, and every feature the device
-//! solver lacks is named in plain words, one entry each, so that a case that uses it is told why it runs on the CPU.
+//! no cargo feature): laminar flow with one bubble or particle size, with walls, symmetry sides, inlets, pressure outlets and degassing
+//! surfaces, has no blockers, and every feature the device solver lacks is named in plain words, one entry each, so that a case that
+//! uses it is told why it runs on the CPU.
 
 use fluidcraft_case::eulerian::{LiftModel, TurbulentDispersion, WallLubrication};
 use fluidcraft_case::setup::Setup;
@@ -70,9 +71,11 @@ fn a_closed_laminar_box_has_nothing_the_device_lacks() {
 }
 
 #[test]
-fn inlets_outlets_degassing_and_expanding_gas_are_named() {
+fn inlets_outlets_and_degassing_are_not_named_but_expanding_gas_is() {
+    // a sparger, walls and a degassing surface (the bubble column of the tests of the CPU's solver) and a pressure outlet column: the device has both
     let column_with_sparger = setup(
-        json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.004}]}),
+        json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.004,
+                           "interaction": {"lift": {"type": "none"}, "wall_lubrication": {"type": "none"}}}]}),
         json!({}),
         json!([{"name": "Sparger", "surfaces": ["bottom"], "type": "inlet", "speed": 0.0, "direction": [0.0, 1.0, 0.0],
                 "eulerian": {"type": "inflow", "phases": [{"phase": "Air", "fraction": 1.0, "velocity": [0.0, 0.1, 0.0]}]}},
@@ -81,12 +84,25 @@ fn inlets_outlets_degassing_and_expanding_gas_are_named() {
     );
     let b = blockers(&column_with_sparger);
     println!("{b:#?}");
-    assert!(named(&b, "inlet patches"), "{b:?}");
-    assert!(named(&b, "degassing patches"), "{b:?}");
-    assert!(!b.iter().any(|x| x.contains("outlet")), "{b:?}");
+    assert!(b.is_empty(), "{b:?}");
 
+    let outlet_column = setup(
+        json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.004,
+                           "interaction": {"lift": {"type": "none"}, "wall_lubrication": {"type": "none"}}}]}),
+        json!({}),
+        json!([{"name": "Sparger", "surfaces": ["bottom"], "type": "inlet", "speed": 0.0, "direction": [0.0, 1.0, 0.0],
+                "eulerian": {"type": "inflow", "phases": [{"phase": "Air", "fraction": 0.02, "velocity": [0.0, 0.2, 0.0]}]}},
+               {"name": "Sides", "surfaces": ["left", "right"], "type": "symmetry"},
+               {"name": "Top", "surfaces": ["top"], "type": "outlet", "pressure": 0.0}]),
+    );
+    let b = blockers(&outlet_column);
+    println!("{b:#?}");
+    assert!(b.is_empty(), "{b:?}");
+
+    // the gas that expands with the depth is the one thing of such a column the device does not have yet
     let deep = setup(
-        json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.004}], "gas_expansion": true}),
+        json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.004,
+                           "interaction": {"lift": {"type": "none"}, "wall_lubrication": {"type": "none"}}}], "gas_expansion": true}),
         json!({}),
         json!([{"name": "Sparger", "surfaces": ["bottom"], "type": "inlet", "speed": 0.0, "direction": [0.0, 1.0, 0.0],
                 "eulerian": {"type": "inflow", "phases": [{"phase": "Air", "fraction": 0.02, "velocity": [0.0, 0.2, 0.0]}]}},
@@ -95,8 +111,7 @@ fn inlets_outlets_degassing_and_expanding_gas_are_named() {
     );
     let b = blockers(&deep);
     println!("{b:#?}");
-    assert!(named(&b, "inlet patches"), "{b:?}");
-    assert!(named(&b, "pressure outlet patches"), "{b:?}");
+    assert_eq!(b.len(), 1, "{b:?}");
     assert!(named(&b, "gas expansion"), "{b:?}");
 }
 
@@ -144,18 +159,21 @@ fn lift_lubrication_dispersion_and_bubble_induced_turbulence_are_named() {
 }
 
 #[test]
-fn a_turbulence_model_and_the_patch_kinds_are_named() {
+fn a_turbulence_model_is_named_and_the_patch_kinds_are_not() {
     let s = setup(bubbles(), json!({"turbulence": "standard_k_epsilon"}), walls());
     let b = blockers(&s);
     println!("{b:#?}");
     assert!(named(&b, "turbulence model of the continuous phase"), "{b:?}");
     assert!(b.len() >= 2, "the model's own entries follow: {b:?}");
 
-    // the patch kinds are read from the patches themselves
+    // the patch kinds are read from the patches themselves: every kind the solver has is on the device
     let s = setup(bubbles(), json!({}), walls());
     let (mut run, _) = eulerian_run(&s, "Column", column(2, 6, 0.02, 0.06)).unwrap();
-    run.solver.bcs[0] = PatchBc::Degassing;
-    let b = run.solver.gpu_blockers();
-    assert_eq!(b.len(), 1, "{b:?}");
-    assert!(named(&b, "degassing patches"), "{b:?}");
+    for bc in
+        [PatchBc::Degassing, PatchBc::Inlet { uc: [0.0, 0.1, 0.0], ud: [0.0, 0.2, 0.0], alpha: 0.05 }, PatchBc::Outlet { pressure: 0.0, alpha: 0.0 }, PatchBc::Slip, PatchBc::Empty]
+    {
+        run.solver.bcs[0] = bc.clone();
+        let b = run.solver.gpu_blockers();
+        assert!(b.is_empty(), "{bc:?}: {b:?}");
+    }
 }
