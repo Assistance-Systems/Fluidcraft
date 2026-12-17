@@ -2,9 +2,12 @@
 //! The density-based solver behind the shared [`Solver`] contract, so the run engine, Studio,
 //! the MCP server, reports and checkpoints drive it like the other solvers.
 //!
-//! Steady runs only, for now: each step is one iteration with a local time step per cell, the
-//! step count is the pseudo time, and the run's stopping criteria decide when the residual has
-//! fallen far enough. The first [`GasSolver::first_order`] iterations run at first order and the
+//! Steady runs: each step is one iteration with a local time step per cell, the step count is
+//! the pseudo time, and the run's stopping criteria decide when the residual has fallen far
+//! enough. Transient runs: each step advances the flow by the run's time step in physical time,
+//! sub-cycled with the largest stable global time step of the explicit scheme (the time step
+//! you set can be longer than that), time-accurate (SSP-RK3). The first
+//! [`GasSolver::first_order`] iterations (steady) or Runge–Kutta steps (transient) run at first order and the
 //! limiter takes over after them, so a run can start from a uniform free stream with a body in
 //! it: the strongest transients come first and the first-order flux damps them.
 //!
@@ -41,6 +44,10 @@ use std::borrow::Cow;
 /// First-order iterations at the start of a run, unless set otherwise.
 pub const FIRST_ORDER_START: usize = 200;
 
+/// First-order Runge–Kutta steps at the start of a run in time: few, so the flow stays
+/// time-accurate, enough to damp the start from a uniform stream around a body.
+pub const FIRST_ORDER_START_TRANSIENT: usize = 10;
+
 /// The density-based solver as a [`Solver`].
 pub struct GasSolver {
     pub euler: Euler,
@@ -58,6 +65,10 @@ pub struct GasSolver {
     last: Option<f64>,
     /// Wall patches (all walls: forces with no body).
     walls: Vec<String>,
+    /// A run in time: steps advance the physical time by `dt` instead of iterating to a steady state.
+    pub transient: bool,
+    /// The time step of the current step of a run in time, s.
+    dt: f64,
     /// Wall patches of each body, in the order of the case's bodies.
     bodies: Vec<Vec<String>>,
     fields: Vec<(FieldInfo, Vec<f64>)>,
@@ -95,6 +106,8 @@ impl GasSolver {
             reference_pressure: 0.0,
             region: region.into(),
             steps: 0,
+            transient: false,
+            dt: 0.0,
             largest: 0.0,
             last: None,
             walls,
@@ -177,13 +190,7 @@ impl GasSolver {
                 ));
             }
         };
-        if phys.time == Time::Transient {
-            return Err(at(
-                "the density-based solver runs steady flow only, for now".into(),
-                &pnode,
-                "set the physics to steady",
-            ));
-        }
+        let transient = phys.time == Time::Transient;
         let p_ref = phys.equation_of_state.reference_pressure();
         let t_init = phys
             .energy
@@ -361,6 +368,10 @@ impl GasSolver {
         euler.viscous = viscous;
         let mut s = GasSolver::new(euler, region, walls, bodies);
         s.reference_pressure = p_ref;
+        if transient {
+            s.transient = true;
+            s.first_order = FIRST_ORDER_START_TRANSIENT;
+        }
         s.sync_fields();
         Ok(s)
     }
@@ -587,6 +598,7 @@ impl Checkpointable for GasSolver {
         w.u64("cells", self.euler.cons.len() as u64);
         w.u64("steps", self.steps as u64);
         w.f64("largest", self.largest);
+        w.f64("time", self.euler.time);
         let flat: Vec<f64> = self.euler.cons.iter().flatten().copied().collect();
         w.f64s("conserved", &flat);
     }
@@ -611,6 +623,8 @@ impl Checkpointable for GasSolver {
         self.steps = r.u64("steps")? as usize;
         self.euler.steps = self.steps;
         self.largest = r.f64("largest")?;
+        // files written before runs in time have no time
+        self.euler.time = if r.has("time") { r.f64("time")? } else { 0.0 };
         self.sync_fields();
         Ok(())
     }
@@ -625,15 +639,36 @@ impl Solver for GasSolver {
             FluxScheme::AusmPlusUp => "AUSM+-up",
         };
         let flow = if self.euler.viscous.is_some() { "Navier–Stokes, laminar" } else { "Euler" };
-        format!("Finite volume, density-based ({flow}, {flux} flux), steady")
+        let time = if self.transient { "transient" } else { "steady" };
+        format!("Finite volume, density-based ({flow}, {flux} flux), {time}")
     }
     fn time(&self) -> f64 {
-        self.steps as f64
+        if self.transient {
+            self.euler.time
+        } else {
+            self.steps as f64
+        }
     }
-    fn begin_step(&mut self, _dt: f64) -> Result<(), SolverError> {
+    fn max_dt(&self) -> Option<f64> {
+        // the largest stable global time step of the explicit scheme
+        self.transient.then(|| self.euler.local_time_steps().into_iter().fold(f64::INFINITY, f64::min)).filter(|d| d.is_finite() && *d > 0.0)
+    }
+    fn begin_step(&mut self, dt: f64) -> Result<(), SolverError> {
+        self.dt = dt;
         Ok(())
     }
     fn outer_iter(&mut self, _bodies: &[RigidBodyState]) -> Result<OuterInfo, SolverError> {
+        if self.transient {
+            // advance by the run's time step in sub-steps of the stable time step
+            let end = self.euler.time + self.dt;
+            while self.euler.time < end * (1.0 - 1e-12) - 1e-300 {
+                self.euler.settings.limiter = if self.euler.steps < self.first_order { Limiter::FirstOrder } else { self.limiter };
+                self.euler.step(end).map_err(|e| err(e.to_string(), "use a shorter time step or the Rusanov flux, and check the boundaries and the mesh"))?;
+            }
+            self.check()?;
+            self.last = None;
+            return Ok(OuterInfo { residuals: Vec::new(), converged: true });
+        }
         self.euler.settings.limiter = if self.steps < self.first_order {
             Limiter::FirstOrder
         } else {

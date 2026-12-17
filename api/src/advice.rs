@@ -577,7 +577,7 @@ fn stream_of(c: &Case) -> Option<StreamFacts> {
             });
             (name.clone(), fastest, c.setup.material(name)?.density)
         }
-        SolverMethod::FvDensity { flux } => {
+        SolverMethod::FvDensity { flux, .. } => {
             let Phases::Single { material } = &p.phases else { return None };
             let r = region?;
             let free = c.setup.free_stream(r)?;

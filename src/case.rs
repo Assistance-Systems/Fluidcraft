@@ -428,12 +428,16 @@ pub enum SolverMethod {
         turbulence: RansModel,
     },
     /// Density-based finite volume for compressible flow ("Coupled flow" in STAR-CCM+): an
-    /// ideal gas, steady, with shocks captured by the flux. The physics' flow is inviscid (the
+    /// ideal gas, steady or in time, with shocks captured by the flux. The physics' flow is inviscid (the
     /// Euler equations: walls slip, forces are pressure forces) or laminar (Navier–Stokes:
     /// walls hold the gas and take a temperature or a heat flux, forces add friction).
     FvDensity {
         #[serde(default)]
         flux: GasFlux,
+        /// Steady: iterations with local time steps. Transient: time-accurate steps (explicit,
+        /// sub-cycled at the stable time step).
+        #[serde(default)]
+        time: TimeScheme,
     },
 }
 
@@ -568,7 +572,7 @@ impl SolverMethod {
                 if *time == TimeScheme::Steady { "steady" } else { "transient" },
                 if *turbulence == RansModel::Laminar { "laminar" } else { turbulence.label() }
             ),
-            SolverMethod::FvDensity { flux } => format!("Finite volume, density-based (compressible), steady, {} flux", flux.label()),
+            SolverMethod::FvDensity { flux, time } => format!("Finite volume, density-based (compressible), {}, {} flux", if *time == TimeScheme::Steady { "steady" } else { "transient" }, flux.label()),
         }
     }
 
@@ -582,12 +586,12 @@ impl SolverMethod {
         matches!(self, SolverMethod::FvRans { .. } | SolverMethod::FvDensity { .. })
     }
 
-    /// What a run with this method advances by: lattice time steps, steady iterations (the
-    /// density-based solver is steady) or transient time steps.
+    /// What a run with this method advances by: lattice time steps, steady iterations or
+    /// transient time steps.
     pub fn run_kind(&self) -> RunKind {
         match self {
             SolverMethod::Lbm { .. } => RunKind::Lattice,
-            SolverMethod::FvRans { time: TimeScheme::Transient, .. } => RunKind::Transient,
+            SolverMethod::FvRans { time: TimeScheme::Transient, .. } | SolverMethod::FvDensity { time: TimeScheme::Transient, .. } => RunKind::Transient,
             SolverMethod::FvRans { .. } | SolverMethod::FvDensity { .. } => RunKind::Steady,
         }
     }
@@ -2864,9 +2868,9 @@ impl Case {
                     .fix("Use the lattice Boltzmann solver", "solver.set", json!({ "method": lbm })),
             );
         }
-        // the density-based solver runs steady flow, inviscid or laminar: the physics must fit
+        // the density-based solver runs inviscid or laminar flow: the physics must fit
         if let SolverMethod::FvDensity { .. } = self.solver.method {
-            use fluidcraft_case::setup::{Time, Turbulence};
+            use fluidcraft_case::setup::Turbulence;
             for c in self.setup.physics.iter().filter(|c| !c.free_surface()) {
                 let node = NodePath::new(&["physics", &c.name]);
                 if !matches!(c.turbulence, Turbulence::Inviscid | Turbulence::Laminar) {
@@ -2875,13 +2879,6 @@ impl Case {
                             .rule("physics.density_based_turbulence")
                             .fix("Use laminar flow", "physics.set", json!({ "name": c.name, "turbulence": Turbulence::Laminar.id() }))
                             .hint("Or inviscid flow, for shocks and pressure forces without friction. Turbulence models run on the pressure-based solver."),
-                    );
-                }
-                if c.time == Time::Transient {
-                    v.push(
-                        CaseIssue::error(node, "the density-based solver runs steady flow only, for now")
-                            .rule("physics.density_based_transient")
-                            .fix("Make the run steady", "physics.set", json!({ "name": c.name, "time": "steady" })),
                     );
                 }
             }
@@ -4677,8 +4674,8 @@ impl Case {
                     self.setup.resolve();
                     self.setup.refresh_auto();
                 }
-                // the density-based solver runs steady flow of an ideal gas, inviscid or laminar:
-                // the physics becomes that (air's molar mass, heat on, pressures relative to sea
+                // the density-based solver runs flow of an ideal gas, inviscid or laminar, steady or
+                // in time: the physics becomes that (air's molar mass, heat on, pressures relative to sea
                 // level), and a turbulence model gives way to inviscid flow
                 if let SolverMethod::FvDensity { .. } = self.solver.method {
                     use fluidcraft_case::setup::{EquationOfState, Time, Turbulence};
@@ -4692,8 +4689,9 @@ impl Case {
                             c.pick_turbulence(Turbulence::Inviscid);
                             changed = true;
                         }
-                        if c.time != Time::Steady {
-                            c.time = Time::Steady;
+                        let t = if matches!(self.solver.method, SolverMethod::FvDensity { time: TimeScheme::Transient, .. }) { Time::Transient } else { Time::Steady };
+                        if c.time != t {
+                            c.time = t;
                             changed = true;
                         }
                         if changed {
@@ -5275,7 +5273,7 @@ mod tests {
         // a steady case that limits its steps already gets no maximum steps of its own
         let mut c = Case::default();
         c.stopping.add(StopCriterion::new(StopKind::Steps { steps: 300 }));
-        c.apply(Edit::SetSolver { method: SolverMethod::FvDensity { flux: GasFlux::default() } }).unwrap();
+        c.apply(Edit::SetSolver { method: SolverMethod::FvDensity { flux: GasFlux::default(), time: TimeScheme::Steady } }).unwrap();
         assert_eq!(names(&c), ["Flow-throughs", "Maximum steps", "Residual limit"]);
         // stopping.add without a name takes its kind's
         let t = c.apply(Edit::AddStop { criterion: StopCriterion { name: String::new(), ..StopCriterion::new(StopKind::WallTime { seconds: 60.0 }) } }).unwrap();
