@@ -1298,10 +1298,11 @@ Ready-made packages for Windows, macOS and Linux are attached to each
 `fluidcraft-studio` (Windows: `fluidcraft-studio.exe`, macOS: `FluidCraft Studio.app`). Nothing
 needs to be compiled or installed.
 
-* **Windows:** SmartScreen may say "Windows protected your PC" about a program that few people
-  have downloaded yet. Choose *More info*, then *Run anyway*. The alpha builds are not
-  code-signed yet, so on Windows 11 with Smart App Control turned on they may not start at all:
-  Smart App Control has no *Run anyway* choice.
+* **Windows:** from version 0.11.0 the programs are signed by ASSISTANCE SYSTEMS AS (right-click
+  a program, then *Properties*, then *Digital Signatures*). SmartScreen may still say "Windows
+  protected your PC" about a program that few people have downloaded yet. Choose *More info*,
+  then *Run anyway*. Version 0.10.0 was not signed, so on Windows 11 with Smart App Control turned
+  on it may not start at all: Smart App Control has no *Run anyway* choice.
 * **macOS:** the app is not notarised yet. The first time, try to open it, then allow it under
   System Settings > Privacy & Security > Open Anyway.
 * **Linux:** needs a Vulkan driver (Mesa or the NVIDIA driver) and `libxkbcommon-x11`, which
