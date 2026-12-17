@@ -11,7 +11,7 @@ liquid = "rho 998.2 kg/m^3, nu 0.01 m^2/s (epsilon = nu k^2 / omega_0 = 0.05)"
 gas = "air: rho 1.204 kg/m^3, mu 1.813e-5 Pa s"
 surface_tension = "none"
 initial = "a k = 0.1 (a = 15.9 mm), at rest"
-models = "no model (baseline), LES WALE and Smagorinsky, SST-DDES, SST-IDDES, SST-SAS, SST-DDES with interface damping (B = 10), SA-DDES"
+models = "no model (baseline), LES WALE and Smagorinsky, SST-DDES, SST-IDDES, SST-SAS, SST-DDES with interface damping (B = 10), SA-DDES; the baseline also with the full viscous stress at the interface on (Settings::full_viscous_stress, the case's full_viscous_stress)"
 convection_momentum = "the VOF solver's scheme at the interface, the low-dissipation scheme of the scale-resolving model away from it"
 time_scheme = "BDF2, time step 5 ms (T/160), flow Courant number far below 0.5"
 
@@ -25,9 +25,9 @@ cells_per_wavelength = 64
 
 [harness]
 solver = "vof"
-status = "not-validated"
+status = "partial"   # with the full viscous stress at the interface on the decay rate is within 2.2 % at 32 cells per wavelength but 9 to 14 % low at 64 and 31 % high at 16 (README)
 work_package = "VAL-VOF-DAMP"
-tests = "Decay rate and frequency of a small standing wave in a closed two-phase tank against the exact viscous solution (Lamb, Chandrasekhar), model off and with LES, DES, DDES, IDDES, SAS and interface damping on"
+tests = "Decay rate and frequency of a small standing wave in a closed two-phase tank against the exact viscous solution (Lamb, Chandrasekhar), with the full viscous stress at the interface on, and model off and with LES, DES, DDES, IDDES, SAS and interface damping on"
 doc = ""
 runner = "cargo-test"
 
@@ -47,6 +47,22 @@ package = "fluidcraft-fv"
 test = "vof_standing_wave_decay"
 filter = "every_scale_resolving_model"
 
+# Quick: the wave with the full viscous stress at the interface on, 32 cells per wavelength, against the exact decay rate and frequency (about 10 s).
+[[harness.run]]
+grid = "32-per-wavelength-full-viscous-stress"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_standing_wave_decay"
+filter = "the_full_viscous_stress_gives"
+
+# Quick: where the viscosity is uniform the term is zero (the option on and off agree step for step).
+[[harness.run]]
+grid = "uniform-viscosity"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_standing_wave_decay"
+filter = "the_full_viscous_stress_is_zero"
+
 # Full: 64 cells per wavelength, the same models and bounds (workstation, about 15 minutes).
 [[harness.run]]
 grid = "64-per-wavelength"
@@ -54,4 +70,13 @@ tier = "full"
 package = "fluidcraft-fv"
 test = "vof_standing_wave_decay"
 filter = "full_64_cells_per_wavelength"
+ignored = true
+
+# Full: 64 cells per wavelength with the full viscous stress on (workstation, about 5 minutes).
+[[harness.run]]
+grid = "64-per-wavelength-full-viscous-stress"
+tier = "full"
+package = "fluidcraft-fv"
+test = "vof_standing_wave_decay"
+filter = "full_viscous_stress_64"
 ignored = true

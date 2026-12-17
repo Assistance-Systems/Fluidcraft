@@ -1189,6 +1189,9 @@ fn physics_edit(s: &Setup, n: &str, key: &str, new: Value) -> Option<(&'static s
     if key == "surface_tension" {
         return Some(("surface_tension.set", json!({"physics": n, "surface_tension": new.as_bool()?.then(|| json!({}))})));
     }
+    if key == "full_viscous_stress" {
+        return Some(("full_viscous_stress.set", json!({"physics": n, "on": new.as_bool()?})));
+    }
     let mut p = json!({ "name": n });
     let mats = phase_materials(&c.phases);
     match key {
@@ -1972,6 +1975,7 @@ impl Panel<'_> {
                         me.pick(ui, "gas", "Gas", gas, &mats);
                         me.check(ui, "compressible_gas", "Compressible gas", *compressible_gas, None);
                         me.surface_tension(ui, c);
+                        me.full_viscous_stress(ui, c);
                     }
                 }
             }
@@ -2313,6 +2317,18 @@ impl Panel<'_> {
         };
         text(ui, "Capillary length", lc.map_or("needs gravity and a coefficient".to_string(), |x| format!("{} mm", sig6(x * 1e3))));
         text(ui, "Contact angle", "set on each wall boundary (90° without one)".to_string());
+    }
+
+    /// The full viscous stress at the interface of a free surface: on or off (`full_viscous_stress.set`), with when it is
+    /// worth switching on.
+    fn full_viscous_stress(&mut self, ui: &mut egui::Ui, c: &fluidcraft_case::setup::Continuum) {
+        self.check(ui, "full_viscous_stress", "Full viscous stress at the interface", c.full_viscous_stress, None);
+        let note = if c.full_viscous_stress {
+            "The momentum equation takes the whole viscous stress where the viscosity jumps, so a wave on a viscous liquid is damped at its full rate. Explicit, and on the CPU only."
+        } else {
+            "For viscous liquids (oils, glycerol, melts), small waves and slow flows, where viscous damping of the surface matters; at the scale of ships and sea it changes nothing. Off: the run is as it was."
+        };
+        text(ui, "", RichText::new(note).weak());
     }
 
     /// More fluids of a physics: on or off, the fluids between the liquid and the gas (each a
@@ -3698,7 +3714,7 @@ mod tests {
                 ("liquid", json!("Water")),
             ],
             SetupNode::Model(pn, m) => match m {
-                Model::Phases => vec![("compressible_gas", json!(false)), ("surface_tension", json!(true)), ("surface_tension", json!(false))],
+                Model::Phases => vec![("compressible_gas", json!(false)), ("surface_tension", json!(true)), ("surface_tension", json!(false)), ("full_viscous_stress", json!(true))],
                 Model::Time => vec![("turbulence", json!("les")), ("scale_resolving.statistics", json!("on")), ("scale_resolving.statistics_start", json!(2.0))],
                 Model::Turbulence => vec![
                     ("turbulence", json!("k_omega_sst")),

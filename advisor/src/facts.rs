@@ -123,6 +123,9 @@ pub struct Facts {
     /// The turbulence model that runs under the free surface of the first region's physics.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub free_surface_scale: Option<crate::FreeSurfaceScaleFacts>,
+    /// The waves of the free-surface physics of the first region, and the liquid they run on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viscous_stress: Option<crate::ViscousStressFacts>,
     /// The fires of the physics the flow is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fire: Option<crate::FireFacts>,

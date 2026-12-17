@@ -341,6 +341,8 @@ fn build(
         } else {
             Settings::default().time_scheme
         },
+        // the transposed part of the viscous stress at the interface (off unless the case asks)
+        full_viscous_stress: phys.full_viscous_stress,
         ..Default::default()
     };
     // more fluids: the level-surface gravity term knows one liquid under one gas

@@ -82,8 +82,9 @@
 //! zones, surface tension, rotating zones, forcing zones (wave making; the damping zones are on the device), wave inlets, a
 //! liquid outside a pressure boundary, periodic faces, and the turbulence models other than k-ω SST and its detached-eddy
 //! variants (SST-DES, SST-DDES, SST-IDDES; large-eddy simulation, SA-DES and SST-SAS stay on the CPU in a free-surface run, as does
-//! the damping of the turbulence at the interface). [`GpuTwoPhase::new`] returns an error with those names, and
-//! the caller runs the case on the CPU.
+//! the damping of the turbulence at the interface), and the full viscous stress at the interface
+//! ([`crate::vof::inter::Settings::full_viscous_stress`]: the transposed part of the viscous stress is not ported; off, a run is as it
+//! was). [`GpuTwoPhase::new`] returns an error with those names, and the caller runs the case on the CPU.
 //!
 //! # Detached-eddy simulation under a free surface
 //!

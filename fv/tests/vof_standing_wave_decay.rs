@@ -23,6 +23,15 @@
 //! interface damping, and SA-DES switched on: the flow is laminar (a Reynolds number of a few), so
 //! the eddy viscosity must stay a small fraction of ν and the decay must stay that of the
 //! baseline.
+//!
+//! **The viscous stress at the interface.** The baseline (the solver's default) takes the viscous force as
+//! ∇·(μ ∇u) and leaves out ∇·(μ (∇u)ᵀ), which at the interface halves the normal viscous stress that
+//! damps the wave: its decay rate is 37 % too low at 32 cells per wavelength. With `Settings::full_viscous_stress`
+//! on (the case's `full_viscous_stress`, `fv/src/vof/inter/stress.rs`) the wave is run against the exact
+//! values: −2.2 % in the decay rate and +0.17 % in the frequency at 32 cells (the quick test), −14.3 % and
+//! −3.2 % at 64 (workstation), +31 % and +4.7 % at 16. The case stays *partial*: the error does not converge
+//! from 16 to 64 cells: partly the solver's splitting of velocity and pressure, partly not understood; the agreement at 32 cells is helped by the
+//! interface-capturing scheme's own damping (see the README of the case and `docs/models/free-surface-viscous-stress.md`).
 
 use fluidcraft_fv::turbulence::{des, les, Inflow, Model, WallTreatment};
 use fluidcraft_fv::vof::inter::{Phases, Settings};
@@ -290,6 +299,11 @@ struct Run {
 
 /// Water, a viscous liquid in a tank of `n` cells per wavelength, `t_end` seconds, with `model` (and its settings) if given.
 fn run(n: usize, model: Option<(Model, ScaleSettings)>, t_end: f64, max_dt: f64) -> Run {
+    run_with(n, model, t_end, max_dt, &|_| {})
+}
+
+/// As [`run`], with the solver's settings changed by `tweak` (the default settings of a case otherwise).
+fn run_with(n: usize, model: Option<(Model, ScaleSettings)>, t_end: f64, max_dt: f64, tweak: &dyn Fn(&mut Settings)) -> Run {
     let (nx, ny) = (n, ((DEPTH1 + DEPTH2) * n as f64 / LENGTH).round() as usize);
     let dx = LENGTH / n as f64;
     let mesh = BlockMesh::new_2d(nx, ny, [0.0, 0.0], [LENGTH, DEPTH1 + DEPTH2], dx)
@@ -299,7 +313,7 @@ fn run(n: usize, model: Option<(Model, ScaleSettings)>, t_end: f64, max_dt: f64)
         .side(3, "floor", fluidcraft_mesh::PatchKind::Wall)
         .build()
         .unwrap();
-    let settings = Settings {
+    let mut settings = Settings {
         phases: Phases {
             rho_water: RHO1,
             rho_air: RHO2,
@@ -309,6 +323,7 @@ fn run(n: usize, model: Option<(Model, ScaleSettings)>, t_end: f64, max_dt: f64)
         gravity: [0.0, -G, 0.0],
         ..Default::default()
     };
+    tweak(&mut settings);
     let mut s = TwoPhase::new(FvMesh::new(mesh), &[("ends", FreeSurfaceBc::Slip), ("floor", FreeSurfaceBc::Slip)], settings).unwrap();
     let k = 2.0 * PI / LENGTH;
     let amp = STEEPNESS / k;
@@ -606,6 +621,100 @@ fn the_baseline_at_three_resolutions() {
         let r = run(n, None, T_END, 0.005);
         analyse(&format!("no model, {n} cells per wavelength"), &r);
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// the full viscous stress at the interface
+// ---------------------------------------------------------------------------------------------
+
+/// The option of the case, `Settings::full_viscous_stress`: the transposed part ∇·(μ (∇u)ᵀ) of the viscous stress at the interface.
+fn with_full_stress(s: &mut Settings) {
+    s.full_viscous_stress = true;
+}
+
+/// The same with the coupling of velocity and pressure converged inside each step (the momentum predictor and three outer
+/// iterations), which the default PISO is not in a viscous liquid on a fine mesh (ν Δt/h² = 0.2 at 64 cells per wavelength and 5 ms).
+fn with_full_stress_converged(s: &mut Settings) {
+    s.full_viscous_stress = true;
+    s.momentum_predictor = true;
+    s.outer_iterations = 3;
+}
+
+/// Decay rate of the wave on 32 cells per wavelength, over the exact one: measured −2.2 % (the default off: −36.6 %).
+const TOL_STRESS_DECAY_32: f64 = 0.05;
+/// Angular frequency on 32 cells per wavelength, over the exact one: measured +0.17 % (off: +1.0 %).
+const TOL_STRESS_FREQUENCY_32: f64 = 0.01;
+/// Decay rate on 64 cells per wavelength with the default coupling: measured −14.3 % (−9.2 % with the coupling converged; off: −47.1 %).
+/// The remaining error is partly the solver's (the splitting of velocity and pressure is not converged at ν Δt/h² = 0.2: −9.2 % converged, −9.9 % with
+/// the time step halved too) and partly not understood: the interface-capturing scheme damps a wave of this steepness by about 14 % of the viscous
+/// rate, so the stress alone would be about 23 % short (see the README of the case).
+const TOL_STRESS_DECAY_64: f64 = 0.20;
+/// Angular frequency on 64 cells per wavelength with the default coupling: measured −3.2 % (−0.10 % converged; off: −2.5 %).
+const TOL_STRESS_FREQUENCY_64: f64 = 0.05;
+
+/// The wave with the full viscous stress at the interface at three resolutions, the default coupling and the converged one, against the
+/// baseline of [`the_baseline_at_three_resolutions`] (a diagnostic: not asserted).
+///
+/// `STANDING_WAVE_CELLS=16,32` picks the resolutions (default 16, 32, 64); `STANDING_WAVE_COUPLING=default` or `converged` picks one of the two
+/// couplings (default both); `STANDING_WAVE_DT_MS=2.5` picks the largest time step in milliseconds (default 5).
+#[test]
+#[ignore = "diagnostic, about 15 minutes"]
+fn the_full_viscous_stress_at_three_resolutions() {
+    let cells: Vec<usize> = std::env::var("STANDING_WAVE_CELLS").map_or(vec![16, 32, 64], |v| v.split(',').map(|x| x.trim().parse().expect("a number of cells")).collect());
+    let coupling = std::env::var("STANDING_WAVE_COUPLING").unwrap_or_default();
+    let dt = std::env::var("STANDING_WAVE_DT_MS").map_or(0.005, |v| 1e-3 * v.trim().parse::<f64>().expect("a time step in milliseconds"));
+    for n in cells {
+        if coupling != "converged" {
+            let r = run_with(n, None, T_END, dt, &with_full_stress);
+            analyse(&format!("full viscous stress, {n} cells per wavelength"), &r);
+        }
+        if coupling != "default" {
+            let r = run_with(n, None, T_END, dt, &with_full_stress_converged);
+            analyse(&format!("full viscous stress, converged coupling, {n} cells per wavelength"), &r);
+        }
+    }
+}
+
+/// The quick run: with the full viscous stress at the interface the wave on 32 cells per wavelength decays at the exact rate and frequency to
+/// within a few per cent (without it: 37 % too slowly), the interface keeps its volume and the fit of the damped cosine is as good as the baseline's.
+#[test]
+fn the_full_viscous_stress_gives_the_viscous_decay_of_the_wave_at_32_cells() {
+    let r = run_with(32, None, T_END, 0.005, &with_full_stress);
+    let f = analyse("full viscous stress, 32 cells per wavelength", &r);
+    assert!(r.mass_error.abs() < 1e-10, "water volume error {}", r.mass_error);
+    assert!(f.residual < TOL_FIT_RESIDUAL, "the damped cosine fits to {:.2e} of the initial amplitude only", f.residual);
+    assert!(f.beta_error.abs() < TOL_STRESS_DECAY_32, "the decay rate is off by {:+.2} %", 100.0 * f.beta_error);
+    assert!(f.omega_error.abs() < TOL_STRESS_FREQUENCY_32, "the frequency is off by {:+.3} %", 100.0 * f.omega_error);
+}
+
+/// The full run for a workstation: 64 cells per wavelength with the full viscous stress (about 5 minutes on 4 cores).
+///
+/// `cargo test --release -p fluidcraft-fv --test vof_standing_wave_decay full_viscous_stress_64 -- --ignored --nocapture`
+#[test]
+#[ignore = "workstation run: 64 cells per wavelength, about 5 minutes"]
+fn full_viscous_stress_64_cells_per_wavelength() {
+    let r = run_with(64, None, T_END, 0.005, &with_full_stress);
+    let f = analyse("full viscous stress, 64 cells per wavelength", &r);
+    assert!(r.mass_error.abs() < 1e-10, "water volume error {}", r.mass_error);
+    assert!(f.beta_error.abs() < TOL_STRESS_DECAY_64, "the decay rate is off by {:+.2} %", 100.0 * f.beta_error);
+    assert!(f.omega_error.abs() < TOL_STRESS_FREQUENCY_64, "the frequency is off by {:+.3} %", 100.0 * f.omega_error);
+}
+
+/// Where the viscosity is uniform the term is zero: with one viscosity for both fluids a run with the option on is the run without it, step for
+/// step, to the round-off of the mixture's α μ + (1 − α) μ (which is not exactly μ).
+#[test]
+fn the_full_viscous_stress_is_zero_where_the_viscosity_is_uniform() {
+    let same = |s: &mut Settings| {
+        s.phases.mu_air = s.phases.mu_water;
+    };
+    let off = run_with(16, None, 0.2, 0.005, &same);
+    let on = run_with(16, None, 0.2, 0.005, &|s: &mut Settings| {
+        same(s);
+        with_full_stress(s);
+    });
+    assert_eq!(off.t, on.t);
+    let worst = off.a.iter().zip(&on.a).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max);
+    assert!(worst < 1e-12 * off.a[0].abs(), "the modal amplitude differs by {worst:.2e} with the option on and one viscosity");
 }
 
 /// The convective time scale of the hybrid convection of DES, 1 / (k a ω): the length λ/2π over the speed of the wave.

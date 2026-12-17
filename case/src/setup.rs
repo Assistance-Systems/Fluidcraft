@@ -966,6 +966,13 @@ pub struct Continuum {
     /// field from an earlier version loads, the field is ignored. See [`crate::free_surface_turbulence`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub free_surface_turbulence: Option<crate::free_surface_turbulence::FreeSurfaceTurbulence>,
+    /// The full viscous stress at the interface (the free surface): the momentum equation takes the transposed
+    /// part ∇·(μ (∇u)ᵀ) of the viscous stress too, which matters where the viscosity jumps (the
+    /// interface) and waves are damped by a viscous liquid (false: the Laplacian ∇·(μ ∇u)
+    /// alone, which is right in each fluid but halves the damping of waves). A file from an
+    /// earlier version has it off. See [`crate::viscous_stress`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full_viscous_stress: bool,
     #[serde(default)]
     pub provenance: Provenance,
 }
@@ -4244,6 +4251,7 @@ impl Setup {
             v.extend(crate::turbulence_options::free_surface_issues(self, c, &node));
             v.extend(crate::reynolds_stress::issues(self, c, &node));
             v.extend(crate::free_surface_turbulence::issues(c, &node));
+            v.extend(crate::viscous_stress::issues(c, &node));
             if let Phases::FreeSurface { liquid, gas, compressible_gas: true } = &c.phases {
                 v.push(
                     Issue::warning(node.clone(), "\"compressible gas\" is on, but it is not active yet: no solver reads it, so the gas stays incompressible and trapped air does not cushion an impact")
@@ -5089,6 +5097,12 @@ pub enum SetupEdit {
     /// stagnates; Kato & Launder 1993). See [`crate::turbulence_options`].
     #[serde(rename = "kato_launder.set")]
     SetKatoLaunder { physics: String, on: bool },
+    /// Switch the full viscous stress at the interface of a physics on or off (on: the momentum
+    /// equation takes the transposed part ∇·(μ (∇u)ᵀ) of the viscous stress where the viscosity
+    /// jumps, which a viscous liquid's wave damping needs; off: the Laplacian alone). See
+    /// [`crate::viscous_stress`].
+    #[serde(rename = "full_viscous_stress.set")]
+    SetFullViscousStress { physics: String, on: bool },
     /// Turbulence options of a free-surface (VOF) physics (the model it picks always runs there if
     /// the solver takes it): `interface_damping` switches the damping of turbulence at the interface on or off (a source in ω of k-ω SST,
     /// DES and SAS that stops the velocity jump at the surface from producing turbulence;
@@ -5638,6 +5652,7 @@ impl SetupEdit {
             SetupEdit::SetDirectionFrame { .. } => "boundary.direction_frame",
             SetupEdit::SetQcr { .. } => "qcr.set",
             SetupEdit::SetKatoLaunder { .. } => "kato_launder.set",
+            SetupEdit::SetFullViscousStress { .. } => "full_viscous_stress.set",
             SetupEdit::SetFreeSurfaceTurbulence { .. } => "free_surface_turbulence.set",
             SetupEdit::AddScalar { .. } => "scalar.add",
             SetupEdit::RemoveScalar { .. } => "scalar.remove",
@@ -6064,6 +6079,12 @@ impl Setup {
             SetupEdit::SetKatoLaunder { physics, on } => {
                 let c = find(&mut self.physics, &physics, "physics")?;
                 c.kato_launder = on;
+                c.provenance.touch();
+                NodePath::new(&["physics", &physics])
+            }
+            SetupEdit::SetFullViscousStress { physics, on } => {
+                let c = find(&mut self.physics, &physics, "physics")?;
+                c.full_viscous_stress = on;
                 c.provenance.touch();
                 NodePath::new(&["physics", &physics])
             }
@@ -7209,6 +7230,7 @@ pub mod templates {
                 film: None,
                 eulerian: None,
                 free_surface_turbulence: None,
+                full_viscous_stress: false,
                 provenance: p.clone(),
             }]
             .into_iter()
@@ -7354,6 +7376,7 @@ pub mod templates {
                 film: None,
                 eulerian: None,
                 free_surface_turbulence: None,
+                full_viscous_stress: false,
                 provenance: p.clone(),
             }]
             .into_iter()

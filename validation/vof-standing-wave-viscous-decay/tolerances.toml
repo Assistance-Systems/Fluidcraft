@@ -15,11 +15,29 @@
 #   mean nu_t/nu over the liquid below 1 % and the largest cell below 5 % (measured 1.0e-3 and 1.6e-3; the k-omega models start from nu_t/nu = 1e-3)
 #   water volume conserved to 1e-10 (measured 1e-15); the damped-cosine fit leaves under 2 % of the initial amplitude as r.m.s. residual (measured 0.3 %)
 #   interface damping (B = 10): nu_t in the cells the surface cuts below 1 % of the undamped run's (measured 3e-5)
-# NOT asserted, and why the case is `not-validated`: the baseline against the exact decay rate and frequency. Measured with no model:
-#   cells per wavelength:        16        32        64
-#   decay rate error:         -2.2 %   -36.6 %   -47.1 %   (exact 0.66037 1/s)
-#   frequency error:          +5.2 %    +1.0 %    -2.5 %   (exact 7.71954 rad/s)
-# The error grows with the resolution: the solver's momentum equation takes the viscous stress as div(mu grad u) without div(mu (grad u)^T), which halves the
-# normal viscous stress that damps a wave across the interface (the leading decay is the half of 2 nu k^2 = 0.79 1/s, plus the interface layer); numerical
-# damping compensates at 16 cells and fades at 64. Adding the omitted term explicitly ((grad u)^T grad mu, as the rotating zones do) gave +29 % at 32 cells (decay)
-# and -1.2 % (frequency): an overshoot, not the exact value, so it is not offered as a fix. No bound on the baseline is set until the interface stress is right.
+# The wave with the full viscous stress at the interface on (Settings::full_viscous_stress), against the EXACT solution (asserted):
+#   32 cells per wavelength (quick): decay rate within 5 % of the exact one (measured -2.2 %), frequency within 1 % (measured +0.17 %), water volume
+#     conserved to 1e-10, fit residual under 2 % of the initial amplitude (measured 0.3 %). 5 % is "a few per cent" with a margin of 2.3 times the
+#     measurement for the fit's window sensitivity (0.6 % of the rate) and platform differences; it is not a claim of 5 % accuracy.
+#   64 cells per wavelength (full, workstation): decay rate within 20 % (measured -14.3 %, default coupling), frequency within 5 % (measured -3.2 %).
+#     20 % is wide ON PURPOSE and written down as such: the 64-cell run is not converged (see below), the bound only catches a regression of the term.
+#   uniform viscosity: the run with the option on equals the run with it off to 1e-12 of the amplitude (measured 1e-17, round-off of alpha*mu + (1-alpha)*mu).
+# Measured, with no turbulence model (exact: 0.66037 1/s and 7.71954 rad/s; release build, time step 5 ms):
+#   cells per wavelength:                     16             32             64
+#   decay rate / frequency, option off:   -2.2 / +5.2 %  -36.6 / +1.0 %  -47.1 / -2.5 %
+#   decay rate / frequency, option ON:   +31.0 / +4.7 %   -2.2 / +0.17 % -14.3 / -3.2 %
+#   option ON, coupling converged:       +30.7 / +4.6 %   -2.3 / +0.21 %  -9.2 / -0.10 %   (momentum predictor, 3 outer iterations)
+#   option ON, time step 2.5 ms:                                          -11.1 / -0.64 %
+# Why the status is `partial`, not `validated`: the decay rate is a few per cent at 32 cells only. At 16 cells the vortical boundary layer of the wave
+# (sqrt(nu/omega) = 0.58 cells) is not resolved and the decay overshoots toward Lamb's 2 nu k^2 (+31 %); at 64 cells it falls 9 to 14 % short and the
+# error does NOT converge monotonically from 16 to 64. What is left at 64 is partly the solver's and partly NOT understood: (1) the default PISO (no
+# momentum predictor, one outer iteration) is not converged in a viscous liquid on a fine mesh (nu dt/h^2 = 0.0125, 0.05, 0.2, 0.8 at 16, 32, 64, 128
+# cells: -14.3 % default, -9.2 % converged, -9.9 % converged with the time step halved; at 128 cells the frequency collapses by 23 % with and without
+# the option); (2) the interface-capturing scheme damps a wave of this steepness on its own (nu = 1e-6: 0.117, 0.0915, 0.0876 1/s at 16, 32, 64 cells
+# where the exact decay is 1e-4; proportional to a k; about 14 % of the exact viscous rate at a k = 0.1, not converging away with the mesh); (3) if (2)
+# adds to the viscous decay the stress term alone is about 16 % short at 32 cells and 23 % at 64, so the -2.2 % at 32 cells is a near cancellation; the
+# reason is not found. No tolerance was loosened to pass: the bounds above are 2.3 times (32 cells) and 1.4 times (64 cells) the measured errors, and the
+# 64-cell bound is wide because the run is not converged and the cause is not understood.
+# The baseline WITHOUT the option misses the exact decay by -36.6 % at 32 cells (the solver's momentum equation takes div(mu grad u) without
+# div(mu (grad u)^T)); no bound is set on it: it is the default, the miss is the reason for the option, and it is documented in the README and in
+# docs/models/free-surface-viscous-stress.md.

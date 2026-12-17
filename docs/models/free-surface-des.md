@@ -9,7 +9,8 @@ enabled directly through the API, and a single-phase LES or DES run are bit for 
 were; a free-surface run from a case now runs the physics' model. Nothing has been compared with an
 experiment yet: the benchmark cases below are skeletons. One exact case runs,
 `vof-standing-wave-viscous-decay`: with any model on, a laminar viscous standing wave decays as it does without
-one (0.04 %), but the run without a model misses the exact decay rate by −37 % at 32 cells per wavelength (see below).
+one (0.04 %), but the run without a model misses the exact decay rate by −37 % at 32 cells per wavelength, and −2 % with the
+full viscous stress at the interface on (see below and [the option's page](free-surface-viscous-stress.md)).
 
 ## What it does
 
@@ -121,7 +122,7 @@ Status *not-validated*. Each benchmark case has a quick run on a closed-box test
 1995), `vof-des-surface-piercing-cylinder` (Chaplin & Teigen 2003) and
 `vof-interface-damping-stratified` (Fabre, Masbernat & Suzanne 1987).
 
-**`vof-standing-wave-viscous-decay`** (exact: Lamb 1932 art. 349, Chandrasekhar 1961 sec. 92, Prosperetti 1976, 1981; status *not-validated*) is built and run
+**`vof-standing-wave-viscous-decay`** (exact: Lamb 1932 art. 349, Chandrasekhar 1961 sec. 92, Prosperetti 1976, 1981; status *partial*) is built and run
 (`fv/tests/vof_standing_wave_decay.rs`, quick tier 165 s). A standing wave of one tank width (a k = 0.1) on a liquid of ν = 0.01 m²/s under air, in a closed free-slip
 tank, 32 cells per wavelength; the exact decay rate 0.66037 1/s and frequency 7.7195 rad/s are the root of the two-fluid viscous dispersion relation, solved in the test
 and checked against Lamb's closed form (nine digits), the inviscid limit and mirror symmetry. Run with LES (WALE, Smagorinsky), SST-DDES, SST-IDDES, SST-SAS, SST-DDES with
@@ -129,8 +130,9 @@ interface damping (B = 10) and SA-DDES, the decay rate is within 0.04 % and the 
 interface cells from 7.4e-4 to 2e-8 of ν: the models do no harm to a laminar flow (and a model that is wrong in ν_t by 100 % would pass, as ν_t is a thousandth of ν). The run without a model, however,
 misses the exact solution: decay rate −2.2 %, −36.6 %, −47.1 % and frequency +5.2 %, +1.0 %, −2.5 % at 16, 32, 64 cells per wavelength. The error grows with resolution: the VOF momentum
 equation takes the viscous stress as ∇·(μ∇u) without ∇·(μ(∇u)ᵀ), which halves the normal stress that damps a potential flow at the interface of a viscous liquid (water and air are much less
-sensitive). Switching the omitted term on explicitly (a throw-away experiment) gave +28.9 % in the decay rate: an overshoot, so the viscous stress across a sharp viscosity jump still needs a proper
-treatment. The 64-cell run for a workstation is `cargo test --release -p fluidcraft-fv --test vof_standing_wave_decay full_64 -- --ignored --nocapture` (about 15 minutes).
+sensitive). The option "Full viscous stress at the interface" (off by default; [free-surface-viscous-stress.md](free-surface-viscous-stress.md)) adds the omitted term from the faces across the interface:
+decay rate +31.0 %, −2.2 %, −14.3 % (−9.2 % at 64 with the velocity-pressure coupling converged) and frequency +4.7 %, +0.17 %, −3.2 %. An explicit cell-centred form of the term, tried first, overshot (+28.9 % at 32 cells) because
+it used the wide cell gradients across the jump of μ; the face form does not. The case is *partial*. The 64-cell run for a workstation is `cargo test --release -p fluidcraft-fv --test vof_standing_wave_decay full_64 -- --ignored --nocapture` (about 15 minutes).
 
 ## Limitations
 
@@ -146,8 +148,9 @@ treatment. The 64-cell run for a workstation is `cargo test --release -p fluidcr
 * No wall functions for LES in the free-surface solver beyond the physics' wall treatment; the
   mesh must resolve the wall layer for wall-resolved LES.
 * The effect of the damping factor is mesh-dependent and not calibrated.
-* The free-surface momentum equation has no ∇·(μ(∇u)ᵀ) term (except in rotating zones): the viscous decay of waves on a viscous
-  liquid is wrong by tens of per cent (see the standing-wave case above).
+* The free-surface momentum equation has no ∇·(μ(∇u)ᵀ) term unless "Full viscous stress at the interface" is switched on (and in rotating zones):
+  without it the viscous decay of waves on a viscous liquid is wrong by tens of per cent (see the standing-wave case above and
+  [the option's page](free-surface-viscous-stress.md): −37 % at 32 cells per wavelength off, −2 % on).
 
 ## Sources
 
