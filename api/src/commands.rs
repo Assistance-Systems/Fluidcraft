@@ -3246,7 +3246,11 @@ pub fn stl_part_placeable(c: &fluidcraft::case::Case) -> Result<(), String> {
     }
     if !stl_part(&name, &c.tunnel.stl, c.tunnel.scale).placement.is_identity() {
         let units: Vec<&str> = fluidcraft::parts::LengthUnit::ALL.iter().map(|u| u.label()).collect();
-        return Err(format!("Part \"{name}\" is read at a scale of {} m per unit, which is not one of the units ({}): pick its unit first.", c.tunnel.scale, units.join(", ")));
+        return Err(format!(
+            "Part \"{name}\" is read at a scale of {} m per unit, which is not one of the units ({}). Click the part in the tree, open its Units list (it says \"custom\") and pick the unit the file was made in (usually mm for CAD, m otherwise); case.set with \"unit\" does the same.",
+            c.tunnel.scale,
+            units.join(", ")
+        ));
     }
     Ok(())
 }

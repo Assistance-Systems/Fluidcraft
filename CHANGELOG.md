@@ -58,6 +58,18 @@ format or the command layer. The Windows package carries the newest version's no
   scheme. Without a time step of yours the run takes the stable one. Restart files carry the time.
   Before, the run was refused with "steady flow only".
 
+### Fixed
+- **Advisor, first impressions.** A new default lattice case is no longer flagged orange "against best practice": at the
+  Draft level the note that the quick solver's forces are indicative, not validated, is a tip in calm words, with a one-click
+  "Switch to the finite-volume solver" (a finer lattice stays a warning). The "Before you run" window no longer shows that
+  warning twice. An imported volume mesh no longer gets the false "sides in no boundary" warning. A finite-volume wall y+ a
+  little past the log layer on the all-y+ treatment (median up to 100) is a tip, not a warning. One new tip,
+  `bp.physics.unvalidated_models`, names the models in use that VALIDATION.md lists as not validated yet. The advice list puts
+  warnings before tips, and the "split it into surfaces" tip is filed under Mesh.
+- **Clearer messages.** A diverged lattice run says what to do (a finer Fidelity level, a lower speed, or the finite-volume
+  solver) and offers the switch as a fix; opening a case from a newer version says where to get the update; a part
+  read at a scale that is no unit says where to click to pick its unit.
+
 ## [0.11.0] – 2026-12-17
 
 ### Added
