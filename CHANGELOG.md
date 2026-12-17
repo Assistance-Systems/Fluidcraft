@@ -110,7 +110,9 @@ format or the command layer. The Windows package carries the newest version's no
   replaced by `~` and `<user>`.
 - **Scenes like STAR-CCM+.** Scalar, Vector, Streamline and Mesh scenes: the part and the field are
   picked in the scene's panel, and ready-made views are in a submenu. Dragging a derived part onto
-  a scene adds a displayer for it; dragging it onto the Scenes folder makes a new scene.
+  a scene adds a displayer for it; dragging it onto the Scenes folder makes a new scene. In the
+  scene editor, a Parts list has a tick for each wall and derived part, and each ticked part has
+  its own displayer.
 - **Smooth geometry for isosurfaces.** An isosurface, or a derived part's isosurface (a vortex
   surface, for example), can be drawn smoothed (Taubin smoothing; the boundary stays fixed).
 - **The advisor looks at how forces are reported per part.** It notices a part that is one surface
