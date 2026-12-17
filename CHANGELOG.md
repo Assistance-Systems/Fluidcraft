@@ -7,6 +7,9 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+### Fixed
+- **Importing a Fluent, CGNS, STAR-CCM+ or binary Gmsh mesh** now says what the file is and what to do, instead of "no $MeshFormat section". An STL import counts open and non-manifold edges and reports them in the import result and Studio's import dialog ("Surface is closed" / "Surface has N open edges: the mesher may leak"). The dialog lists the supported formats, and the OBJ message says to export STL or 3MF. New page `docs/known-limits.md`.
+
 ### Added
 - **Full viscous stress at the free surface (option, off by default).** The free-surface solver's momentum
   equation takes the viscous force as ∇·(μ∇u) and leaves out ∇·(μ(∇u)ᵀ), which is zero where μ is uniform but, where μ jumps at the

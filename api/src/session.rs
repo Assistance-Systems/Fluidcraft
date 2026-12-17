@@ -88,11 +88,18 @@ impl Session {
 
     /// Read an STL part. Returns a note when the units were guessed.
     pub fn import_stl(&mut self, p: &Path, unit_given: bool) -> Result<Option<String>, String> {
+        self.import_stl_checked(p, unit_given, false).map(|(note, _)| note)
+    }
+
+    /// [`Self::import_stl`], and with `check` how closed the surface is (open and non-manifold
+    /// edges, counted on the same triangles that were read).
+    pub fn import_stl_checked(&mut self, p: &Path, unit_given: bool, check: bool) -> Result<(Option<String>, Option<fluidcraft::surfaceops::Closure>), String> {
         let tris = fluidcraft::stl::read_stl(p).map_err(|e| format!("{}: {e}", absolute(p).display()))?;
         if tris.is_empty() {
             return Err(format!("{}: no triangles", absolute(p).display()));
         }
         let n = tris.len();
+        let closure = check.then(|| fluidcraft::surfaceops::closure(&tris));
         let (lo, hi) = TriMesh::new(tris).aabb();
         let size = [0, 1, 2].map(|a| hi[a] - lo[a]);
         self.part = Some(Part { path: p.to_path_buf(), triangles: n, size });
@@ -101,9 +108,9 @@ impl Session {
         // certainly is one (the same rule as Studio)
         if !unit_given && self.case.tunnel.scale == 1.0 && size.iter().cloned().fold(0.0, f64::max) > 20.0 {
             self.case.tunnel.scale = 1e-3;
-            return Ok(Some("the part looks like it is in millimetres; unit set to mm".into()));
+            return Ok((Some("the part looks like it is in millimetres; unit set to mm".into()), closure));
         }
-        Ok(None)
+        Ok((None, closure))
     }
 
     pub fn open_case(&mut self, p: &Path) -> Result<Vec<String>, String> {
