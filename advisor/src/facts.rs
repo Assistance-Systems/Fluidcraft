@@ -117,6 +117,9 @@ pub struct Facts {
     /// region's physics, and the corners its walls make along the flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turbulence_options: Option<crate::TurbulenceOptionFacts>,
+    /// The turbulence model that runs under the free surface of the first region's physics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_surface_scale: Option<crate::FreeSurfaceScaleFacts>,
     /// The fires of the physics the flow is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fire: Option<crate::FireFacts>,

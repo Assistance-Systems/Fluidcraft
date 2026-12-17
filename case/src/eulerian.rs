@@ -533,6 +533,14 @@ pub struct DispersedPhase {
     /// Its interaction with the continuous phase.
     #[serde(default)]
     pub interaction: Interaction,
+    /// Specific heat and conductivity of the phase, for heat between the phases (None: a gas
+    /// from the gas library's specific heat at a Prandtl number of 0.71, drops from their
+    /// material's heat properties; solid particles need them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thermal: Option<crate::setup::ThermalProperties>,
+    /// Its temperature at the start, K (None: the energy equation's starting temperature).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
 }
 
 impl DispersedPhase {
@@ -561,6 +569,8 @@ impl DispersedPhase {
             start: vec![],
             packing_limit: DispersedPhase::auto_packing(particles),
             interaction: Interaction::default(),
+            thermal: None,
+            temperature: None,
         }
     }
 
@@ -622,6 +632,14 @@ impl DispersedPhase {
                 }
                 _ => {}
             }
+        }
+        if let Some(t) = &self.thermal {
+            if !(t.specific_heat.is_finite() && t.specific_heat > 0.0 && t.conductivity.is_finite() && t.conductivity > 0.0) {
+                return Some(format!("{}: the specific heat (J/(kg·K)) and the conductivity (W/(m·K)) must be above zero", self.name));
+            }
+        }
+        if self.temperature.is_some_and(|t| !(t.is_finite() && t > 0.0)) {
+            return Some(format!("{}: the starting temperature must be above 0 K", self.name));
         }
         self.interaction.problem().map(|p| format!("{}: {p}", self.name))
     }
@@ -756,6 +774,17 @@ pub struct Eulerian {
     /// The dispersed phases at no-slip walls (free slip by default).
     #[serde(default, skip_serializing_if = "is_default")]
     pub dispersed_at_walls: DispersedWall,
+    /// Bubble or drop sizes that change: a population balance of size classes with break-up and
+    /// coalescence ([`crate::eulerian_pop`]); None: one diameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub population: Option<crate::eulerian_pop::PopulationBalance>,
+    /// Heat between the phases when the physics has the energy equation.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub heat: crate::eulerian_pop::HeatTransfer,
+    /// The dispersed gas as an ideal gas at the local pressure (and temperature): bubbles grow
+    /// as they rise.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub gas_expansion: bool,
 }
 
 impl Eulerian {
@@ -770,6 +799,9 @@ impl Eulerian {
             bubble_induced_turbulence: Eulerian::bit_default(),
             dispersed_turbulence: DispersedTurbulence::default(),
             dispersed_at_walls: DispersedWall::default(),
+            population: None,
+            heat: Default::default(),
+            gas_expansion: false,
         }
     }
 
@@ -833,6 +865,20 @@ impl Eulerian {
                 return Some("Sato's coefficient must be zero or more (0.6)".into());
             }
         }
+        if let Some(pop) = &self.population {
+            if let Some(p) = pop.problem(self.phases[0].diameter) {
+                return Some(p);
+            }
+            if matches!(self.phases[0].material, Dispersed::Particles { .. }) {
+                return Some("the population balance is for bubbles and drops, not solid particles (which do not break up or coalesce)".into());
+            }
+        }
+        if let Some(p) = self.heat.problem() {
+            return Some(p);
+        }
+        if self.gas_expansion && !matches!(self.phases[0].material, Dispersed::Bubbles { .. }) {
+            return Some("gas expansion is for bubbles of a gas of the gas library (drops and particles keep their density)".into());
+        }
         None
     }
 
@@ -884,12 +930,19 @@ pub struct PhaseInflow {
     /// Its velocity, m/s (None: the continuous phase's at the boundary).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub velocity: Option<[f64; 3]>,
+    /// Its temperature coming in, K (None: its starting temperature); with heat between the phases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    /// The diameter of its bubbles or drops coming in, m (None: the phase's diameter); with the
+    /// population balance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diameter: Option<f64>,
 }
 
 impl PhaseBc {
     /// A gas inlet: `phase` comes in alone (fraction 1) at `velocity`.
     pub fn gas_inlet(phase: &str, velocity: [f64; 3]) -> PhaseBc {
-        PhaseBc::Inflow { phases: vec![PhaseInflow { phase: phase.into(), fraction: 1.0, velocity: Some(velocity) }] }
+        PhaseBc::Inflow { phases: vec![PhaseInflow { phase: phase.into(), fraction: 1.0, velocity: Some(velocity), temperature: None, diameter: None }] }
     }
 
     /// The inflow of phase `name`, if listed.
@@ -913,6 +966,12 @@ impl PhaseBc {
                 }
                 if phases[..i].iter().any(|o| o.phase == p.phase) {
                     return Some(format!("{} is listed twice", p.phase));
+                }
+                if p.temperature.is_some_and(|t| !(t.is_finite() && t > 0.0)) {
+                    return Some(format!("{}: the temperature coming in must be above 0 K", p.phase));
+                }
+                if p.diameter.is_some_and(|d| !(d.is_finite() && d > 0.0 && d <= 0.1)) {
+                    return Some(format!("{}: the diameter coming in must be above zero and in metres (3 mm is 0.003)", p.phase));
                 }
                 total += p.fraction;
             }
@@ -1267,6 +1326,48 @@ pub fn set_interaction(setup: &mut Setup, physics: &str, phase: &str, interactio
     Ok(NodePath::new(&["physics", physics, "eulerian", phase]))
 }
 
+/// `eulerian.population`: switch the population balance (bubble or drop sizes that change by
+/// break-up and coalescence) of the dispersed phase on with its settings, or off (None).
+pub fn set_population(setup: &mut Setup, physics: &str, population: Option<crate::eulerian_pop::PopulationBalance>) -> Result<NodePath, String> {
+    let c = physics_mut(setup, physics)?;
+    let e = c.eulerian.as_mut().ok_or_else(|| format!("physics \"{physics}\" has no Eulerian model: switch it on first (eulerian.set)"))?;
+    let mut next = e.clone();
+    next.population = population;
+    if let Some(p) = next.problem() {
+        return Err(p);
+    }
+    *e = next;
+    c.provenance.touch();
+    refresh(setup);
+    Ok(NodePath::new(&["physics", physics, "eulerian"]))
+}
+
+/// `eulerian.heat`: the interphase heat transfer model of the Eulerian model.
+pub fn set_heat(setup: &mut Setup, physics: &str, heat: crate::eulerian_pop::HeatTransfer) -> Result<NodePath, String> {
+    if let Some(p) = heat.problem() {
+        return Err(p);
+    }
+    let c = physics_mut(setup, physics)?;
+    let e = c.eulerian.as_mut().ok_or_else(|| format!("physics \"{physics}\" has no Eulerian model: switch it on first (eulerian.set)"))?;
+    e.heat = heat;
+    c.provenance.touch();
+    Ok(NodePath::new(&["physics", physics, "eulerian"]))
+}
+
+/// `eulerian.expansion`: the dispersed gas as an ideal gas at the local pressure.
+pub fn set_expansion(setup: &mut Setup, physics: &str, enabled: bool) -> Result<NodePath, String> {
+    let c = physics_mut(setup, physics)?;
+    let e = c.eulerian.as_mut().ok_or_else(|| format!("physics \"{physics}\" has no Eulerian model: switch it on first (eulerian.set)"))?;
+    let mut next = e.clone();
+    next.gas_expansion = enabled;
+    if let Some(p) = next.problem() {
+        return Err(p);
+    }
+    *e = next;
+    c.provenance.touch();
+    Ok(NodePath::new(&["physics", physics, "eulerian"]))
+}
+
 /// `boundary.eulerian`: what a boundary does with the phases (None: the default for its kind:
 /// inlets bring each dispersed phase's starting fraction at the continuous phase's velocity,
 /// walls let none through).
@@ -1391,12 +1492,71 @@ pub fn issues(setup: &Setup) -> Vec<Issue> {
                 json!({"physics": c.name, "density": crate::species::DensityModel::Constant}),
             ));
         }
-        if c.energy.is_some() {
-            v.push(Issue::error(node.clone(), "heat is not carried with the Eulerian model yet").rule("eulerian.energy").fix(
-                "Switch heat off",
-                "energy.set",
-                json!({"physics": c.name, "energy": null}),
-            ));
+        if let Some(en) = &c.energy {
+            if en.buoyancy {
+                let mut plain = en.clone();
+                plain.buoyancy = false;
+                v.push(
+                    Issue::error(node.clone(), "temperature-driven buoyancy (Boussinesq) of the continuous phase is not carried with the Eulerian model yet")
+                        .rule("eulerian.energy_buoyancy")
+                        .fix("Switch the buoyancy off", "energy.set", json!({"physics": c.name, "energy": plain})),
+                );
+            }
+            if en.radiation.is_some() {
+                let mut plain = en.clone();
+                plain.radiation = None;
+                v.push(
+                    Issue::error(node.clone(), "thermal radiation is not carried with the Eulerian model")
+                        .rule("eulerian.energy_radiation")
+                        .fix("Switch radiation off", "energy.set", json!({"physics": c.name, "energy": plain})),
+                );
+            }
+            if let Phases::Single { material } = &c.phases {
+                if setup.material(material).is_some_and(|m| m.thermal.is_none()) {
+                    v.push(
+                        Issue::error(node.clone(), format!("heat between the phases needs the specific heat and the conductivity of {material}"))
+                            .rule("eulerian.energy_properties")
+                            .hint("give the material heat properties (material.set with thermal), or pick Water or Air from the library"),
+                    );
+                }
+            }
+            for p in &e.phases {
+                let missing = match &p.material {
+                    Dispersed::Particles { .. } => p.thermal.is_none(),
+                    Dispersed::Material { material } => p.thermal.is_none() && setup.material(material).is_some_and(|m| m.thermal.is_none()),
+                    Dispersed::Bubbles { .. } => false,
+                };
+                if missing {
+                    v.push(
+                        Issue::error(node.child(&p.name), format!("heat between the phases needs the specific heat and the conductivity of {}", p.name))
+                            .rule("eulerian.particles_thermal")
+                            .hint("set its specific heat and conductivity (eulerian.phase with thermal: sand 800 J/(kg·K) and 1.4 W/(m·K))"),
+                    );
+                }
+            }
+        } else {
+            for p in &e.phases {
+                if p.temperature.is_some() || p.thermal.is_some() {
+                    v.push(
+                        Issue::warning(node.child(&p.name), format!("{} has a temperature or heat properties, but the physics has no energy equation: they are ignored", p.name))
+                            .rule("eulerian.heat_unused")
+                            .fix("Switch heat on", "energy.set", json!({"physics": c.name, "energy": crate::setup::Energy::at(crate::setup::Energy::STANDARD_TEMPERATURE)})),
+                    );
+                }
+            }
+        }
+        if let Some(pop) = &e.population {
+            let laminar = c.turbulence == Turbulence::Laminar;
+            if laminar && pop.dissipation_floor <= 0.0 {
+                let mut with_floor = pop.clone();
+                with_floor.dissipation_floor = 0.01;
+                v.push(
+                    Issue::warning(node.clone(), "the population balance of a laminar run has no break-up or coalescence: both are driven by the turbulent dissipation rate")
+                        .rule("eulerian.population_laminar")
+                        .fix("Hold the dissipation rate at 0.01 m²/s³ at least", "eulerian.population", json!({"physics": c.name, "population": with_floor}))
+                        .hint("or choose a turbulence model; a bubble column's own turbulence is a few 0.01 to 0.1 m²/s³"),
+                );
+            }
         }
         if c.species.is_some() {
             v.push(Issue::error(node.clone(), "gas mixtures and the Eulerian model together are not available yet").rule("eulerian.species").fix(
@@ -1726,6 +1886,45 @@ mod tests {
         // the case file round trip
         let mut s = water();
         edit(&mut s, json!({"command": "eulerian.set", "physics": "Water", "eulerian": Eulerian::air_bubbles()})).unwrap();
+        let text = serde_json::to_string(&s).unwrap();
+        let back: Setup = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.physics.by_name("Water").unwrap().eulerian, s.physics.by_name("Water").unwrap().eulerian);
+    }
+
+    #[test]
+    fn population_heat_and_expansion_are_commands_with_checks() {
+        use crate::eulerian_pop::{Breakup, HeatTransfer, PopulationBalance};
+        let mut s = water();
+        edit(&mut s, json!({"command": "eulerian.set", "physics": "Water", "eulerian": Eulerian::air_bubbles()})).unwrap();
+        edit(&mut s, json!({"command": "eulerian.population", "physics": "Water", "population": PopulationBalance::default()})).unwrap();
+        // laminar: the check says the balance is idle, and its fix holds a dissipation rate
+        let issue = s.issues().into_iter().find(|i| i.rule == "eulerian.population_laminar").unwrap();
+        let fix = issue.fix.unwrap();
+        let mut p = fix.params.clone();
+        p["command"] = json!(fix.command);
+        edit(&mut s, p).unwrap();
+        assert!(!rules(&s).contains(&"eulerian.population_laminar".to_string()));
+        // a smallest class above the phase's diameter, a bad Nusselt number
+        let bad = PopulationBalance { smallest: Some(0.01), ..Default::default() };
+        assert!(edit(&mut s, json!({"command": "eulerian.population", "physics": "Water", "population": bad})).unwrap_err().contains("between the smallest"));
+        assert!(edit(&mut s, json!({"command": "eulerian.heat", "physics": "Water", "heat": HeatTransfer::Constant { value: -1.0 }})).is_err());
+        edit(&mut s, json!({"command": "eulerian.expansion", "physics": "Water", "enabled": true})).unwrap();
+        let e = s.physics.by_name("Water").unwrap().eulerian.clone().unwrap();
+        assert!(e.gas_expansion && e.population.as_ref().unwrap().breakup == Breakup::luo_svendsen());
+        // sand has no break-up and no expansion
+        edit(&mut s, json!({"command": "eulerian.set", "physics": "Water", "eulerian": Eulerian::sand()})).unwrap();
+        assert!(edit(&mut s, json!({"command": "eulerian.expansion", "physics": "Water", "enabled": true})).is_err());
+        assert!(edit(&mut s, json!({"command": "eulerian.population", "physics": "Water", "population": PopulationBalance::default()})).is_err());
+        // heat: sand needs its heat properties; buoyancy is refused
+        edit(&mut s, json!({"command": "energy.set", "physics": "Water", "energy": {"initial_temperature": 300.0}})).unwrap();
+        assert!(rules(&s).contains(&"eulerian.particles_thermal".to_string()), "{:?}", rules(&s));
+        let mut sand = DispersedPhase::sand();
+        sand.thermal = Some(crate::setup::ThermalProperties { specific_heat: 800.0, conductivity: 1.4, expansion: 0.0 });
+        edit(&mut s, json!({"command": "eulerian.phase", "physics": "Water", "phase": sand})).unwrap();
+        assert!(!rules(&s).contains(&"eulerian.particles_thermal".to_string()));
+        edit(&mut s, json!({"command": "energy.set", "physics": "Water", "energy": {"initial_temperature": 300.0, "buoyancy": true}})).unwrap();
+        assert!(rules(&s).contains(&"eulerian.energy_buoyancy".to_string()));
+        // the case file round trip keeps the options
         let text = serde_json::to_string(&s).unwrap();
         let back: Setup = serde_json::from_str(&text).unwrap();
         assert_eq!(back.physics.by_name("Water").unwrap().eulerian, s.physics.by_name("Water").unwrap().eulerian);

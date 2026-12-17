@@ -37,11 +37,13 @@ the results are right.
 5. **More physics (in progress).** Done: energy equation and buoyancy, free surface (VOF) and
    waves, 6-DOF motion with overset and morphing meshes, hull panel pressures
    from a run. Built, with validation cases set up but not run yet: conjugate heat
-   transfer and fluid–structure interaction, rotating zones, sliding meshes and mixing planes,
-   propeller and blade-element disks, actuator lines and fans, porous zones, radiation and solar
-   loads, gas mixtures, reactions and fires, temperature-dependent properties, cavitation and heat
-   in the free surface, the mixture and Eulerian multiphase models, particles, spray, colliding
-   spheres and wall films with icing, noise, mooring lines and more turbulence models
+   transfer and fluid–structure interaction with a large-deflection elastic solid, rotating
+   zones, sliding meshes and mixing planes, propeller and blade-element disks, actuator lines and
+   fans, porous zones, radiation and solar loads, gas mixtures, reactions and fires,
+   temperature-dependent and non-Newtonian viscosity (also in the turbulence models), cavitation
+   and heat in the free surface, the mixture and Eulerian multiphase models with bubble sizes and
+   heat between the phases, particles, spray, colliding spheres and wall films with icing, noise,
+   static and dynamic mooring lines, LES and DES with a free surface and more turbulence models
    ([docs/models](docs/models/)). Open: running those validation cases, and validating the
    free-fall drop and ship resistance.
 6. **Scale-out (not started).** Several GPUs in one machine, then MPI across machines with domain
@@ -90,8 +92,8 @@ the results are right.
   outlet, slip wall or symmetry plane on a part's surface, because every part surface is a
   no-slip wall there. Use the finite-volume solver for these
   ([simulation tree](docs/user-guide.md#the-simulation-tree)).
-* The free-surface solver runs laminar flow or k-ω SST and no other turbulence model (the case
-  check refuses the rest). k-ω SST there is switched on from the case since this version, with
+* The free-surface solver runs laminar flow, k-ω SST, Spalart–Allmaras, the k-ε and k-ω models,
+  LES, DES and SST-SAS (the case check refuses the rest). k-ω SST there is switched on from the case since this version, with
   the walls of the mesh; before it every free-surface run built from a case was laminar, so
   earlier results are not comparable. It is not validated with a free surface, and an overset sea
   and a mesh without a no-slip wall stay laminar (the run says so).

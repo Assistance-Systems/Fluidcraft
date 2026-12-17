@@ -65,6 +65,8 @@ pub struct MooringLineFacts {
     pub reengaged: usize,
     /// The largest acceleration of its fairlead in the run, m/s².
     pub fairlead_acceleration: Option<f64>,
+    /// A dynamic (lumped-mass) line's settings, for the `bp.mooring.dynamic_*` rules.
+    pub dynamic: Option<crate::DynamicLineFacts>,
 }
 
 /// What the latest run says about the time steps.
@@ -154,6 +156,10 @@ fn time_step(f: &Facts, m: &MooringFacts, node: &NodePath, v: &mut Vec<Issue>) {
 /// DNV-OS-E301's safety factors for a quasi-static analysis.
 fn breaking_load(l: &MooringLineFacts, node: &NodePath, v: &mut Vec<Issue>) {
     let Some(mbl) = l.mbl.filter(|b| *b > 0.0) else { return };
+    // a dynamic line's run is judged with the dynamic analysis's factors (`bp.mooring.dynamic_mbl`)
+    if l.dynamic.is_some() && l.max_tension.is_some() && l.mean_tension.is_some() {
+        return;
+    }
     let (t, what) = match l.max_tension {
         Some(t) => (t, "its largest tension in the latest run"),
         None => (l.pretension, "its pretension"),
@@ -238,14 +244,16 @@ fn quasi_static(m: &MooringFacts, l: &MooringLineFacts, node: &NodePath, v: &mut
                     100.0 * a / g
                 ),
             )
-            .rule("bp.mooring.quasi_static"),
+            .rule("bp.mooring.quasi_static")
+            .fix("Make it a dynamic line", "body.mooring_make_dynamic", json!({"body": m.body, "line": l.name})),
         ),
         None if m.waves && m.run.is_none() => v.push(
             Issue::info(
                 node.clone(),
                 format!("catenary line \"{}\" is quasi-static: in waves it gives the mean and slowly varying tension well, but leaves out the line's inertia and drag, which raise the peak tensions at the wave period", l.name),
             )
-            .rule("bp.mooring.quasi_static"),
+            .rule("bp.mooring.quasi_static")
+            .fix("Make it a dynamic line", "body.mooring_make_dynamic", json!({"body": m.body, "line": l.name})),
         ),
         _ => {}
     }

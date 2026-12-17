@@ -171,7 +171,7 @@ Rxy, Rxz, Ryz and ω for the Reynolds stress model.
 
 | Rule | Severity | When |
 |---|---|---|
-| `physics.reynolds_stress_free_surface` | error | either model with a free surface: the free-surface solver runs laminar flow or k-ω SST (fix: use k-ω SST) |
+| `physics.reynolds_stress_free_surface` | error | either model with a free surface: the free-surface solver runs laminar flow, k-ω SST, Spalart–Allmaras, the k-ε and k-ω models, LES, DES and SST-SAS (fix: use k-ω SST) |
 | `physics.rsm_wall_functions` | warning | the Reynolds stress model with wall functions: it is made for a resolved sublayer (fix: low y+). Source: Eisfeld et al. (2016) |
 | `physics.rsm_rotational_periodic` | warning | the Reynolds stress model with a rotational periodic pair: its six stresses are not turned across the period (fix: use the EARSM) |
 | `physics.reynolds_stress_rotating_frame` | warning | either model in a region with a frozen-rotor zone: the stresses do not yet take the rotation of the frame (fix: k-ω SST, with the curvature correction) |

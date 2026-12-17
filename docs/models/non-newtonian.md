@@ -95,8 +95,14 @@ it. Their reference viscosity is the law's viscosity at 100 1/s.
 ## The reference viscosity
 
 With a law the material keeps one number, the **Reference viscosity**. The run starts from it,
-and everything that needs a single viscosity takes it: the turbulence model's own equations, its
-wall treatment and the inlet turbulence. The momentum equation itself always takes the law.
+and what needs a single viscosity takes it: the advisor's Reynolds number (below), the start
+values of the run, and the viscosity ratio of an inlet's turbulence where the case gives no
+shear rate to work one out. The momentum equation takes the law, and so do the turbulence
+models: they take the law's viscosity μ(γ̇)/ρ of each cell and of each wall face in their own
+equations (diffusion, the blending and damping functions), in the wall treatment (friction
+velocity and y⁺) and, for the turbulence of an inlet, the Metzner–Reed viscosity of the inlet's
+speed and size (the law at 8V/D of a pipe of the inlet's diameter). See
+[Local molecular viscosity in the turbulence models](turbulence-local-viscosity.md).
 
 In the advisor's Reynolds number (is the flow laminar or turbulent, and the advice that
 follows from it) the fluid's viscosity is that of Metzner & Reed (1955): the law at the nominal wall shear rate 8V/D,
@@ -126,8 +132,9 @@ outer iteration:
    momentum equation (zero for a constant viscosity).
 
 With a turbulence model, the laminar part of the viscosity follows the law and the eddy
-viscosity is added to it. The turbulence model itself is a Newtonian one: FluidCraft has no
-model for the turbulence of drag-reducing fluids.
+viscosity is added to it, and the turbulence model takes the same laminar viscosity cell by cell
+and at each wall. The turbulence model itself is a Newtonian one: FluidCraft has no model for
+the turbulence of drag-reducing fluids.
 
 Scenes get two more fields: **Viscosity** (Pa·s; STAR-CCM+ *Dynamic Viscosity*,
 Fluent *Molecular Viscosity*) and **Shear rate** (1/s; Fluent *Strain Rate*). Wall shear stress,
@@ -184,7 +191,8 @@ The case check stops a run that cannot follow the law, with a fix where there is
 The advisor adds, each with its source:
 
 * `bp.physics.non_newtonian_reynolds`: with a turbulence model, the reference viscosity is more
-  than twice or less than half the Metzner–Reed viscosity of the flow. Fix: set the reference
+  than twice or less than half the Metzner–Reed viscosity of the flow, which the Reynolds number
+  the advisor judges the flow by and the run's start values take. Fix: set the reference
   viscosity to the Metzner–Reed value (Metzner & Reed 1955; Dodge & Metzner 1959; Chhabra &
   Richardson 2008, ch. 3).
 * `bp.physics.non_newtonian_wall_functions`: wall functions, or all y⁺ on a mesh with a median

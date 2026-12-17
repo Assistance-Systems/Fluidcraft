@@ -1,0 +1,18 @@
+id = "fsi-turek-hron-csm2"
+title = "Turek & Hron CSM2: flag under gravity, static (mu_s 2 MPa)"
+mu_s = 2.0e6
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "FSI"
+tests = "Finite-element solid: static tip displacement of a stiffer flag"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "coarse"
+tier = "quick"
+package = "fluidcraft-fsi"
+test = "solid_csm"
+filter = "csm2_static_tip_displacement"

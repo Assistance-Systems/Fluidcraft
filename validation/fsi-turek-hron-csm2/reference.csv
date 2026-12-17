@@ -1,0 +1,3 @@
+case,metric,value,lo,hi,source
+csm2,ux_A,-0.469e-3,,,"FeatFlow benchmark page, CSM tests, finest level (https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/fsi_benchmark/fsi_tests/fsi_csm_tests.html)"
+csm2,uy_A,-16.9739e-3,,,"FeatFlow benchmark page, CSM tests, finest level (https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/fsi_benchmark/fsi_tests/fsi_csm_tests.html)"

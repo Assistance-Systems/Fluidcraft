@@ -24,15 +24,14 @@ mean_inflow = 2.0                    # m/s
 reynolds = 200                       # 2 r U / nu
 start = "inflow ramped up as (1 - cos(pi t / 2)) / 2 over the first 2 s"
 
-# The benchmark's flag is a St. Venant-Kirchhoff solid (large deformation). FluidCraft's built-in
-# beam is linear (Euler-Bernoulli): FSI1's small deflection suits it; the flapping of FSI2 and
-# FSI3 needs a geometrically nonlinear structure (an external solver over the FSI protocol).
+# The benchmark's flag is a St. Venant-Kirchhoff solid (large deformation): use FluidCraft's
+# finite-element solid (`Structure::Solid`, plane strain, quadratic hexahedra), not the linear beam.
 [structure]
 density = 1000.0                     # kg/m3
 poisson_ratio = 0.4
 shear_modulus = 2.0e6                # Pa
 youngs_modulus = 5.6e6               # Pa, 2 mu (1 + nu)
-fluidcraft_model = "cantilever beam from the cylinder to point A, normal along y; 2D mesh one cell deep: area = 0.02 x depth, second moment = depth x 0.02^3 / 12"
+fluidcraft_model = "finite-element solid: block from the cylinder to point A, corner (0.24899, 0.19, 0), size (0.35101, 0.02, mesh depth), 16-32 x 2-4 x 1 quadratic hexahedra, clamped at x min, plane strain along z"
 
 [harness]
 solver = "fv"

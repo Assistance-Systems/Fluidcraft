@@ -272,6 +272,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         curvature: fluidcraft_advisor::CurvatureFacts::of(&c.setup),
         mixing: fluidcraft_advisor::MixingFacts::of(&c.setup),
         turbulence_options: fluidcraft_advisor::TurbulenceOptionFacts::of(&c.setup),
+        free_surface_scale: fluidcraft_advisor::FreeSurfaceScaleFacts::of(&c.setup),
         waves,
         cavitation,
         multiphase,

@@ -8,6 +8,83 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **The turbulence models take each cell's own molecular viscosity.** Where the viscosity varies
+  from cell to cell (a temperature law, a non-Newtonian law, or a gas whose density varies), every
+  turbulence model and the wall treatment now use the cell's ν = μ/ρ (and each wall face's) instead
+  of the reference state's single value: SST and the k-ω family, Spalart–Allmaras, the k-ε family,
+  elliptic-blending k-ε, EARSM, Reynolds stress, γ and γ-Re_θ, LES damping and DES shielding. Inlet
+  turbulence takes the inlet's own viscosity. Water heated at a wall now lowers the turbulent wall
+  friction by a factor 0.751, as Petukhov's correction gives (0.794 with the reference viscosity),
+  and a shear-thinning fluid's friction moves from far below to near Dodge & Metzner's correlation.
+  Free-surface runs with heat now take each phase's μ(T), k(T) and c_p(T) laws. Runs in which
+  nothing varies the viscosity are bit for bit unchanged; turbulent runs with a variable-density
+  gas change slightly. See
+  [docs/models/turbulence-local-viscosity.md](docs/models/turbulence-local-viscosity.md).
+- **Free-surface runs use the turbulence model the physics picks, and DES, LES and SAS run with a
+  free surface.** A free-surface run from a case (Studio, MCP or a case file) now runs the physics'
+  turbulence model: before, the case path never switched the model on, so such runs were laminar
+  whatever the physics said (the free-fall lifeboat template's k-ω SST included; the KCS example
+  and the packaged reference cases set their model themselves and are not affected). A case-driven
+  SST run gives the same bits as the same run with the model switched on by hand. New with a free
+  surface: DES, DDES and IDDES on SST and Spalart–Allmaras, LES (WALE, Smagorinsky) and SST-SAS,
+  with low-dissipation momentum convection away from the surface (bounded central for LES and SAS,
+  the hybrid blend for DES) and the bounded upwind-biased scheme where the surface cuts a cell
+  (0.01 < α < 0.99); optional *interface damping* of turbulence (an ω source at the interface,
+  factor B = 10 by default, STAR-CCM+ and Fluent's turbulence damping) for the SST family; QCR and
+  Kato–Launder production; and time statistics (mean and rms velocity, mean pressure, mean and rms
+  water fraction) that survive a restart. Models the free-surface solver does not take (Reynolds
+  stress, EARSM, elliptic blending, transition) are now a case error instead of a silent laminar
+  run. Command `free_surface_turbulence.set` (interface damping); Studio rows on the turbulence
+  panel; advisor rules `bp.vof_scale.courant` and `bp.vof_damping.stratified`. See
+  [docs/models/free-surface-des.md](docs/models/free-surface-des.md).
+- **Eulerian multiphase: bubble size classes, heat between the phases and gas that expands.** The
+  dispersed phase can carry *bubble size classes* (a population balance with 10 classes by default,
+  d/4 to 4d, sharing the phase's velocity): turbulent break-up (Luo & Svendsen 1996) and
+  coalescence (Prince & Blanch 1990) move volume between classes with Kumar & Ramkrishna's fixed
+  pivot, so the gas volume is kept to round-off, and each cell's Sauter mean diameter drives drag,
+  lift, virtual mass, turbulent dispersion, wall lubrication and bubble-induced turbulence. *Heat
+  transfer between the phases* gives each phase its own temperature, exchanged with the
+  Ranz–Marshall Nusselt number (or a constant one), with wall and inlet temperatures. *Gas
+  expansion* makes the dispersed gas an ideal gas at the local pressure, so bubbles grow as they
+  rise (deep subsea releases), with the gas mass conserved. In tests a closed box keeps its gas
+  volume to 1e-12 while coalescence grows d32 from 3.07 to 5.43 mm, heated particles relax with the
+  exact Ranz–Marshall time constant, and a 20 m column's gas flux grows with height within 3 % of
+  Boyle's law. Commands `eulerian.population`, `eulerian.heat`, `eulerian.expansion`; Studio rows
+  on the Eulerian node and per-phase temperature and bubble size on inlets; fields *Sauter mean
+  diameter*, *Interfacial area density*, *Density* and *Temperature* of each phase, *Interphase
+  heat transfer*; advisor rules `bp.eulerian.single_size_bubbles`, `bp.eulerian.gas_expansion`,
+  `bp.eulerian.coarse_classes`. See
+  [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
+- **Dynamic mooring lines (lumped mass), clump weights and buoys.** A mooring line can now be
+  *Dynamic (lumped mass)*: the line is split into segments with lumped masses, tension-only axial
+  spring–dampers, Morison drag and added mass in the water (normal and tangential coefficients,
+  chain and wire defaults with their sources), seabed contact with smoothed Coulomb friction, and
+  the water's velocity from the waves and a current. It is integrated with RK4 at its own stable
+  step inside each coupling iteration, starts from the quasi-static catenary and settles before the
+  flow starts, keeps its state in restart files, and computes snap loads instead of flagging them.
+  Clump weights and buoys sit along a dynamic line. In tests its static shape is within 0.1 % of
+  the elastic catenary, a taut string vibrates at 0.7919 Hz against the exact 0.7906 Hz, and the
+  OC4 DeepCwind surge decay period is 87.4 s (87.1 s quasi-static). mooring.csv gains a tension
+  rise rate per dynamic line at the end. Commands `body.mooring_make_dynamic`,
+  `body.mooring_clump_add`, `body.mooring_clump_remove`; Studio rows, a clump panel and a plot of
+  the starting line shapes; checks `mooring.dynamic_*` and advisor rules `bp.mooring.dynamic_*`.
+  See [docs/models/mooring.md](docs/models/mooring.md).
+- **A finite-element solid for fluid–structure interaction (large deflection).** A new structural
+  model, *Solid (finite elements)*, next to the beam, modal model and spring mount: a block of
+  27-node hexahedra (Q2, which does not lock in bending) in a total Lagrangian formulation with St.
+  Venant–Kirchhoff or compressible neo-Hookean material, solved by Newton's method with an energy
+  line search on a skyline LDLᵀ factorisation; load stepping for steady coupling and generalized-α
+  time stepping (ρ∞ = 1 by default, energy-conserving) for transient coupling; clamped sides, plane
+  strain for 2-D cases, gravity, Rayleigh damping, the lowest natural frequencies at rest, the flag
+  tip as the monitor point and an exact restart. Wet faces take the fluid's loads through the
+  solid's shape functions (or the nearest node). Turek & Hron's flag (CSM1) deflects (−7.08, −65.5)
+  mm on 16 × 2 elements and (−7.17, −66.00) mm on 32 × 4 against the benchmark's (−7.188, −66.10)
+  mm; CSM2 and CSM3 agree as closely, and a cantilever follows the elastica within 0.3 %. Case key
+  `{"model": "solid", ...}` through `fsi.add`/`fsi.set`; Studio *Solid (finite elements, large
+  deflection)* in the FSI menu; set-up checks `fsi.solid_*` and advisor rules
+  `bp.fsi.low_density_ratio` (IQN-ILS for light structures) and `bp.fsi.solid_incompressible`.
+  Turek & Hron's FSI2 and FSI3 no longer need an external solver. See
+  [docs/models/fsi.md](docs/models/fsi.md).
 - **Examples on the start page.** "Try an example" shows a card with a picture for each folder
   under `examples\` next to the program that holds an `example.txt` (title on the first line, a
   one-line description on the second). Clicking one opens a copy in `Documents\FluidCraft
@@ -21,6 +98,14 @@ format or the command layer. The Windows package carries the newest version's no
   replaced by `~` and `<user>`.
 
 ### Changed
+- **Free-surface runs from a case run the physics' turbulence model.** Before, the case path left the
+  model off, so free-surface runs from Studio, MCP and case files were laminar even with k-ω SST
+  chosen (the free-fall lifeboat template); they now run the model and give different results.
+  A model the free-surface solver does not take is a case error. See
+  [docs/models/free-surface-des.md](docs/models/free-surface-des.md).
+- **Turbulent runs whose gas density varies (gas mixtures, reacting flow) change slightly**: the
+  turbulence models take each cell's μ/ρ instead of the reference viscosity. See
+  [docs/models/turbulence-local-viscosity.md](docs/models/turbulence-local-viscosity.md).
 - The free-fall lifeboat template is no longer offered in the New case dialog or on the start page.
   It is still there for `template.apply`, agents and case files made from it.
 

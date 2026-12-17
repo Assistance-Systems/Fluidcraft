@@ -2158,3 +2158,37 @@ fn only_firing_advice_can_be_accepted_and_a_typo_is_told_what_it_could_be() {
     assert_eq!(near.first(), Some(&"bp.mesh.lattice_resolution"));
     assert!(near.len() <= 3 && near.iter().all(|r| rule(r).is_some()), "{near:?}");
 }
+
+#[test]
+fn light_structures_need_a_quasi_newton_coupling_and_a_nearly_incompressible_solid_locks() {
+    use fluidcraft_case::fsi::{Acceleration, Structure};
+    use fluidcraft_case::fsi_solid::SolidSpec;
+    let raised = |f: &Facts, id: &str| advise(f).into_iter().find(|i| i.rule == id);
+    // Turek & Hron's flag in water-like fluid: the solid is as dense as the fluid
+    let solid = |nu: f64| {
+        let mut f = flag_fsi(false, 1000.0, 1000.0, 1e-3);
+        let sd = SolidSpec::new([0.0; 3], [0.35, 0.02, 0.01], [16, 2, 1], 1000.0, 1.4e6, nu);
+        let fsi = f.fsi.as_mut().unwrap();
+        fsi.coupling.structure = Structure::Solid(sd);
+        fsi.frequency = fsi.coupling.structure.first_frequency();
+        fsi.added_mass_ratio = fsi.coupling.structure.added_mass_ratio(1000.0);
+        f
+    };
+    // IQN-ILS (the default): nothing to say
+    assert!(raised(&solid(0.4), "bp.fsi.low_density_ratio").is_none());
+    let mut f = solid(0.4);
+    f.fsi.as_mut().unwrap().coupling.acceleration = Acceleration::Aitken;
+    let i = raised(&f, "bp.fsi.low_density_ratio").expect("low density ratio with Aitken");
+    assert_eq!(i.fix.unwrap().params["fsi"]["acceleration"], "iqn_ils");
+    // a heavy structure in air relaxes fine
+    let mut f = solid(0.4);
+    f.fsi.as_mut().unwrap().coupling.acceleration = Acceleration::Aitken;
+    f.fsi.as_mut().unwrap().added_mass_ratio = Some(0.001);
+    assert!(raised(&f, "bp.fsi.low_density_ratio").is_none());
+    // locking
+    assert!(raised(&solid(0.4), "bp.fsi.solid_incompressible").is_none());
+    assert!(raised(&solid(0.49), "bp.fsi.solid_incompressible").is_some());
+    for r in ["bp.fsi.low_density_ratio", "bp.fsi.solid_incompressible"] {
+        assert!(rule(r).is_some_and(|r| !r.source.is_empty()), "{r} is not in the catalog with a source");
+    }
+}

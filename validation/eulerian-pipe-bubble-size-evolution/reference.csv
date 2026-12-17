@@ -1,0 +1,10 @@
+case,metric,value,lo,hi,source
+# Lucas, D., Krepper, E. and Prasser, H.-M. (2005), Development of co-current air-water flow in
+# a vertical pipe, Int. J. Multiphase Flow 31, 1304-1328 (51.2 mm pipe, wire-mesh sensor, gas
+# fraction and bubble size distributions at several distances from the injection).
+# Prasser, H.-M. et al. (2007), Evolution of the structure of a gas-liquid two-phase flow in a
+# large vertical pipe, Nucl. Eng. Des. 237(15-17), 1848-1861 (195 mm pipe, TOPFLOW).
+# Still to be digitised: the Sauter mean diameter and the gas fraction against the distance from
+# the injection for chosen superficial velocities, each row with the paper's figure or table
+# number and the digitising tool in the source column. No numbers are entered until they are
+# taken from the papers themselves.

@@ -712,6 +712,16 @@ pub fn planned_fields(case: &Case) -> Vec<(&'static str, &'static str, FieldKind
             if !overset && case.setup.regions.iter().filter_map(|r| case.setup.physics.by_name(&r.physics)).any(|p| p.free_surface() && p.turbulence != fluidcraft_case::setup::Turbulence::Laminar) {
                 v.extend([("Turbulent viscosity", "m²/s", FieldKind::Scalar), ("Turbulent kinetic energy", "m²/s²", FieldKind::Scalar), ("Wall y+", "", FieldKind::Scalar)]);
             }
+            // turbulence with a free surface: the model's fields, the statistics, the damping source
+            // (a field the block above lists is not listed twice)
+            // (an overset sea runs laminar for now: none)
+            if !overset {
+                for f in case.setup.regions.iter().filter_map(|r| case.setup.physics.by_name(&r.physics)).flat_map(crate::free_surface_scale::planned_fields) {
+                    if !v.iter().any(|g| g.0 == f.0) {
+                        v.push(f);
+                    }
+                }
+            }
             v
         }
         SolverMethod::FvRans { turbulence, time, .. } => {

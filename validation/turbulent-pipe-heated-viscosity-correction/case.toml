@@ -1,0 +1,25 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "turbulent-pipe-heated-viscosity-correction"
+title = "Turbulent pipe flow of heated water: the friction correction for variable viscosity (Sieder and Tate; Petukhov)"
+
+# Physical set-up of the skeleton's quick run (fv/tests/local_viscosity.rs)
+channel = "plane channel, height 0.02 m, length 1 m, 40 x 20 cells, 1 m/s of water entering at 20 C, both walls at 80 C"
+fluid = "water, viscosity by the IAPWS 2008 law (material laws), constant density"
+solver = "steady SIMPLEC, k-omega SST with the all-y+ wall treatment, 250 iterations"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-LOCAL-VISCOSITY"
+tests = "Skeleton: the quick run is the solver's own test of the per-cell molecular viscosity in the turbulence model on a plane channel; the pipe of the reference is not simulated yet"
+doc = "docs/models/turbulence-local-viscosity.md"
+runner = "cargo-test"
+
+# Quick: heated water in a turbulent channel has less wall friction than the isothermal run
+# (Petukhov's trend), and differs from the run that gives the turbulence the reference viscosity.
+[[harness.run]]
+grid = "40x20"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "local_viscosity"
+filter = "heated_water_in_a_turbulent_channel"

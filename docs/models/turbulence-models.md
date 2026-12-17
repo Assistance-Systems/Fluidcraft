@@ -205,11 +205,12 @@ entry of the list for what it is and its STAR-CCM+ and Fluent names. Under it:
   transition model, DES and SST-SAS); while it is on, *QCR variant* picks the form.
 * *Kato–Launder production* for the standard and RNG k-ε models.
 
-Each box is greyed out, with the reason on hover, where the run would not apply it (the
-free-surface and the density-based solvers). The tree's *Turbulence* node names the options
+Each box is greyed out, with the reason on hover, where the run would not apply it (a model
+the free-surface solver does not take, or the density-based solver). The tree's *Turbulence* node names the options
 that are on ("Turbulence: k-ω SST, QCR2000").
 
-**With a free surface** the free-surface (VOF) solver runs laminar flow or k-ω SST, and the
+**With a free surface** the free-surface (VOF) solver runs laminar flow and the models it takes (k-ω SST, Spalart–Allmaras, the k-ε and
+k-ω models, LES, DES and SST-SAS; see [the free-surface page](free-surface-des.md)), and the
 other models are greyed out in the list with that reason (rule `physics.free_surface_turbulence`
 is an error if a case has one). k-ω SST runs on the mixture: the model is solved with the
 kinematic viscosity of the liquid, its eddy viscosity is added to the mixture's in the momentum
@@ -271,10 +272,9 @@ Files without these lines load as before.
 
 | Rule | Severity | When |
 |---|---|---|
-| `physics.qcr_unused` | warning | QCR is on, but the run goes without it: another turbulence model, the free-surface or the density-based solver (fix: switch it off) |
+| `physics.qcr_unused` | warning | QCR is on, but the run goes without it: another turbulence model or the density-based solver (fix: switch it off) |
 | `physics.kato_launder_unused` | warning | Kato–Launder production is on, but the model is not standard or RNG k-ε, or the solver does not apply it (fix: switch it off) |
-| `physics.sas_free_surface` | error | SST-SAS with a free surface: the free-surface solver runs laminar flow or k-ω SST (fix: use k-ω SST) |
-| `physics.free_surface_turbulence` | error | LES, Spalart–Allmaras, standard, RNG and realizable k-ε, Wilcox k-ω, the elliptic-blending k-ε, SST+γ, SST+γ-Reθ or inviscid flow with a free surface: the free-surface solver runs laminar flow or k-ω SST (fix: use k-ω SST). DES, SST-SAS, the EARSM and the SSG/LRR Reynolds stress model have rules of their own: `physics.des_free_surface`, `physics.sas_free_surface` and `physics.reynolds_stress_free_surface`. The picker greys all of them out with the reason |
+| `physics.free_surface_turbulence` | error | the elliptic-blending k-ε, SST+γ, SST+γ-Reθ or inviscid flow with a free surface: the free-surface solver runs laminar flow, k-ω SST, Spalart–Allmaras, the k-ε and k-ω models, LES, DES and SST-SAS (fix: use k-ω SST). The EARSM and the SSG/LRR Reynolds stress model have a rule of their own, `physics.reynolds_stress_free_surface`. The picker greys all of them out with the reason |
 | `physics.free_surface_overset_turbulence` | warning | k-ω SST on a physics a free-surface region on an overset body mesh uses: the wall distance is not measured across the meshes yet, so the run is laminar and says so (fix: set laminar) |
 | `physics.needs_transient` | error | SST-SAS (like LES and DES) in a steady run (fix: make it transient) |
 | `bp.physics.ke_stagnation` | advice | standard or RNG k-ε around a part without Kato–Launder production (fix: switch it on). Sources: Kato & Launder (1993); Durbin (1996) |
@@ -308,8 +308,8 @@ showing that the models that were there before give the same numbers to the last
   wall shear is not the law's for the gas (roughly ten times too high, small next to the loads
   on the wet hull) and *Wall y+* is NaN.
 * Kato–Launder production, QCR and SST-SAS run on the pressure-based finite-volume solver with
-  one fluid; the free-surface (VOF) and the density-based solvers go without the options (the
-  checks say so) and refuse SST-SAS. Rough walls get the same shifted wall law with standard
+  one fluid and, for a free surface, on the [free-surface solver](free-surface-des.md); the
+  density-based solver goes without the options (the checks say so). Rough walls get the same shifted wall law with standard
   and RNG k-ε as with realizable k-ε, whose wall code they share (see
   [Wall roughness](wall-roughness.md)); it has not been validated for them separately.
 * RNG k-ε has no low-Reynolds-number (differential viscosity) form and no swirl modification.

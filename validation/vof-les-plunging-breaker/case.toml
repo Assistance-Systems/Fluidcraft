@@ -1,0 +1,20 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-les-plunging-breaker"
+title = "LES of a plunging breaker on a slope: surface and velocity (Ting and Kirby)"
+
+[harness]
+solver = "vof"
+status = "not-validated"
+work_package = "VAL-VOF-LES-BREAKER"
+tests = "Skeleton: the quick run is the solver's smoke test for turbulence with a free surface; the experiment is not simulated yet"
+doc = "docs/models/free-surface-des.md"
+runner = "cargo-test"
+
+# Quick: the smoke test of the free-surface turbulence (a closed box, 20 steps). It does not
+# compare with the reference; the full set-up of README.md is still to be built.
+[[harness.run]]
+grid = "smoke-box"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_scale"
+filter = "iddes_les_and_sas_run_in_a_closed_box"

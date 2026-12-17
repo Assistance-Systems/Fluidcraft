@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# Exact: a taut string of length L = 20 m, tension T = EA x strain = 400000 x 0.005 = 2000 N and
+# mass per length mu = 2 kg/m vibrates at f_n = n/(2L) sqrt(T/mu); the lowest is 0.790569415 Hz
+# (Irvine 1981, Cable Structures, ch. 3; any text on waves on a string). The lumped model with N
+# segments gives f sin(pi/2N)/(pi/2N) times it: 0.16 % high at N = 20.
+string,lowest_frequency_hz,0.790569415,,,"exact: (1/2L) sqrt(T/mu)"
+string,energy_drift,0,,,"exact: no drag and no damping, the total energy is constant"

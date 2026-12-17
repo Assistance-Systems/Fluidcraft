@@ -95,7 +95,10 @@ pub fn eulerian_run(setup: &Setup, region: &str, mesh: PolyMesh) -> Result<(Eule
     refuse(phys.time != Time::Transient, "the Eulerian model runs in time (transient) only", "set the physics' time to transient")?;
     refuse(!phys.equation_of_state.is_constant_density(), "the Eulerian model runs on the pressure-based solver", "set the density constant")?;
     refuse(!phys.density.is_constant(), "each phase of the Eulerian model has a constant density", "set the density model constant (density.set)")?;
-    refuse(phys.energy.is_some(), "heat is not carried with the Eulerian model yet", "switch heat off (energy.set with null)")?;
+    if let Some(en) = &phys.energy {
+        refuse(en.buoyancy, "temperature-driven buoyancy of the continuous phase is not carried with the Eulerian model yet", "switch the buoyancy off (energy.set)")?;
+        refuse(en.radiation.is_some(), "thermal radiation is not carried with the Eulerian model", "switch radiation off (energy.set)")?;
+    }
     refuse(phys.species.is_some(), "gas mixtures and the Eulerian model together are not available yet", "remove the gases (species.set with null)")?;
     refuse(phys.particles.is_some(), "Lagrangian particles do not ride on the Eulerian model's flow yet", "switch the particles off (particles.set with null)")?;
     refuse(
@@ -127,6 +130,37 @@ pub fn eulerian_run(setup: &Setup, region: &str, mesh: PolyMesh) -> Result<(Eule
     }
     let gravity = phys.gravity.unwrap_or([0.0; 3]);
     let mut notes = vec![];
+    // heat between the phases: each phase's heat properties
+    let heat_props = match &phys.energy {
+        None => None,
+        Some(en) => {
+            let need = |ok: Option<fluidcraft_case::setup::ThermalProperties>, what: &str| {
+                ok.ok_or_else(|| {
+                    err(
+                        format!("heat between the phases needs the specific heat and the conductivity of {what}"),
+                        &enode,
+                        "give the material heat properties, or set them on the dispersed phase (eulerian.phase with thermal)",
+                    )
+                })
+            };
+            let tc = need(mat.thermal, &material)?;
+            let td = match &phase.material {
+                Dispersed::Bubbles { gas } => {
+                    let g = fluidcraft_case::species::library_gas(gas).expect("checked");
+                    let mu = g.properties.viscosity_at(en.initial_temperature);
+                    phase.thermal.or(Some(fluidcraft_case::setup::ThermalProperties {
+                        specific_heat: g.properties.specific_heat,
+                        conductivity: mu * g.properties.specific_heat / fluidcraft_case::eulerian_pop::GAS_PRANDTL,
+                        expansion: 1.0 / en.initial_temperature,
+                    }))
+                }
+                Dispersed::Material { material: dm } => phase.thermal.or(setup.material(dm).and_then(|m| m.thermal)),
+                Dispersed::Particles { .. } => phase.thermal,
+            };
+            let td = need(td, &phase.name)?;
+            Some((en.clone(), tc, td))
+        }
+    };
     let i = &phase.interaction;
     notes.push(format!(
         "Eulerian multiphase: {} ({}) in {}, {}: drag {}, lift {}, virtual mass {}, turbulent dispersion {}, wall lubrication {}{}",
@@ -154,6 +188,8 @@ pub fn eulerian_run(setup: &Setup, region: &str, mesh: PolyMesh) -> Result<(Eule
     let part_surfaces = setup.surfaces();
     let mut bcs: Vec<(String, PatchBc)> = Vec::new();
     let mut inlets: Vec<(String, f64)> = Vec::new();
+    let mut thermal_by_patch: Vec<(String, super::thermo::ThermalPatch)> = Vec::new();
+    let mut inlet_diameters: Vec<(String, f64)> = Vec::new();
     for patch in mesh.patches() {
         if patch.kind == PatchKind::Empty {
             continue;
@@ -222,6 +258,33 @@ pub fn eulerian_run(setup: &Setup, region: &str, mesh: PolyMesh) -> Result<(Eule
                 return Err(err(format!("boundary {}: a flow-split outlet is for single-phase flow", b.name), &bnode, "use a pressure outlet"));
             }
         };
+        if let Some((en, _, _)) = &heat_props {
+            use super::thermo::ThermalPatch as Tp;
+            let td0 = phase.temperature.unwrap_or(en.initial_temperature);
+            let th = match (&bc, b.thermal) {
+                (PatchBc::Inlet { .. }, th) => {
+                    let tc = match th {
+                        Some(fluidcraft_case::setup::ThermalBc::Temperature { value }) => value,
+                        _ => en.initial_temperature,
+                    };
+                    let td = match &b.eulerian {
+                        Some(PhaseBc::Inflow { phases }) => phases.iter().find(|p| p.phase == phase.name).and_then(|p| p.temperature),
+                        _ => None,
+                    };
+                    Tp::Inlet { tc, td: td.unwrap_or(td0) }
+                }
+                (PatchBc::Wall, Some(fluidcraft_case::setup::ThermalBc::Temperature { value })) => Tp::Temperature(value),
+                (PatchBc::Wall, Some(fluidcraft_case::setup::ThermalBc::HeatFlux { value })) => Tp::Flux(value),
+                (PatchBc::Wall, Some(fluidcraft_case::setup::ThermalBc::Convection { htc, ambient })) => Tp::Convection { htc, ambient },
+                _ => Tp::Adiabatic,
+            };
+            thermal_by_patch.push((patch.name.clone(), th));
+        }
+        if let (PatchBc::Inlet { .. }, Some(PhaseBc::Inflow { phases })) = (&bc, &b.eulerian) {
+            if let Some(d) = phases.iter().find(|p| p.phase == phase.name).and_then(|p| p.diameter) {
+                inlet_diameters.push((patch.name.clone(), d));
+            }
+        }
         bcs.push((patch.name.clone(), bc));
     }
     // the dispersed phase's fraction at the start, a later start region over an earlier one
@@ -304,6 +367,70 @@ pub fn eulerian_run(setup: &Setup, region: &str, mesh: PolyMesh) -> Result<(Eule
     };
     settings.dispersed_turbulent = model.dispersed_turbulence == fluidcraft_case::eulerian::DispersedTurbulence::FollowContinuous;
     settings.dispersed_no_slip = model.dispersed_at_walls == DispersedWall::NoSlip;
+    if let Some(pop) = &model.population {
+        settings.population = Some(super::popbal::PopSettings {
+            diameters: pop.diameters(phase.diameter),
+            breakup: pop.breakup,
+            coalescence: pop.coalescence,
+            eps_floor: pop.dissipation_floor,
+            diameter: phase.diameter,
+        });
+        settings.inlet_diameters = inlet_diameters;
+        notes.push(format!(
+            "Population balance of {}: {} size classes from {:.3} to {:.3} mm (volumes in a geometric progression, fixed pivots{}); {}; {}{}",
+            phase.name,
+            pop.classes,
+            pop.d_min(phase.diameter).value * 1e3,
+            pop.d_max(phase.diameter).value * 1e3,
+            if pop.smallest.is_none() && pop.largest.is_none() { "; range automatic: a quarter to four times the phase's diameter" } else { "" },
+            pop.breakup.label(),
+            pop.coalescence.label(),
+            if turbulence_model.is_none() && pop.dissipation_floor <= 0.0 { "; laminar flow with no dissipation-rate floor: no break-up or coalescence" } else { "" }
+        ));
+    }
+    if let Some((en, tc, td)) = &heat_props {
+        let patches: Vec<super::thermo::ThermalPatch> =
+            m.mesh.patches().iter().map(|p| thermal_by_patch.iter().find(|(n, _)| *n == p.name).map(|(_, t)| *t).unwrap_or(super::thermo::ThermalPatch::Adiabatic)).collect();
+        settings.heat = Some(super::thermo::HeatSettings {
+            model: model.heat,
+            cp_c: tc.specific_heat,
+            k_c: tc.conductivity,
+            cp_d: td.specific_heat,
+            k_d: td.conductivity,
+            prandtl_t: en.turbulent_prandtl,
+            t_c0: en.initial_temperature,
+            t_d0: phase.temperature.unwrap_or(en.initial_temperature),
+            patches,
+        });
+        notes.push(format!(
+            "Heat between the phases: {} (Nu = 2 + 0.6 Re^1/2 Pr^1/3 for Ranz–Marshall); {} at {:.2} K and {} at {:.2} K at the start; the continuous phase's c_p {:.0} J/(kg·K), k {:.3} W/(m·K); {}'s c_p {:.0}, k {:.4}",
+            model.heat.label(),
+            material,
+            en.initial_temperature,
+            phase.name,
+            phase.temperature.unwrap_or(en.initial_temperature),
+            tc.specific_heat,
+            tc.conductivity,
+            phase.name,
+            td.specific_heat,
+            td.conductivity
+        ));
+    }
+    if model.gas_expansion {
+        let Dispersed::Bubbles { gas } = &phase.material else { unreachable!("checked by the model's problem()") };
+        let g = fluidcraft_case::species::library_gas(gas).expect("checked");
+        let t = phys.energy.as_ref().map_or(fluidcraft_case::species::STANDARD_TEMPERATURE, |e| e.reference());
+        settings.gas = Some(super::thermo::GasSettings { molar_mass: g.properties.molar_mass, p_ref: phys.reference_pressure.value, temperature: t });
+        notes.push(format!(
+            "Expanding gas: {} is an ideal gas at the local pressure{} (reference pressure {:.0} Pa); the diameter {} mm is at {:.0} Pa and {:.1} K, and bubbles follow the density as d ∝ ρ^-1/3",
+            phase.name,
+            if phys.energy.is_some() { " and its own temperature" } else { "" },
+            phys.reference_pressure.value,
+            phase.diameter * 1e3,
+            fluidcraft_case::species::STANDARD_PRESSURE,
+            t
+        ));
+    }
     let mut solver = TwoFluid::new(m, &bcs, settings, alpha, &*start, turbulence).map_err(|e| err(e, &node, "check the mesh patches and the boundaries"))?;
     if phys.initial_pressure != 0.0 {
         solver.p.cells.iter_mut().for_each(|p| *p = phys.initial_pressure);
@@ -406,6 +533,18 @@ impl FieldSource for EulerianRun {
         if self.solver.settings.bit > 0.0 {
             v.push(f("Bubble-induced viscosity", "m²/s", 1));
         }
+        if self.solver.pop.is_some() || self.solver.gas.is_some() {
+            v.push(f("Sauter mean diameter", "m", 1));
+            v.push(f("Interfacial area density", "1/m", 1));
+        }
+        if self.solver.gas.is_some() {
+            v.push(f(&format!("Density of {}", self.dispersed), "kg/m³", 1));
+        }
+        if self.solver.heat.is_some() {
+            v.push(f(&format!("Temperature of {}", self.dispersed), "K", 1));
+            v.push(f(&format!("Temperature of {}", self.continuous), "K", 1));
+            v.push(f("Interphase heat transfer", "W/m³", 1));
+        }
         v
     }
 
@@ -425,11 +564,32 @@ impl FieldSource for EulerianRun {
         if name == self.velocity_name(&self.continuous) || name == "Velocity" {
             return Some(Cow::Owned(self.vector(&s.uc)));
         }
+        if let Some(h) = &s.heat {
+            if name == format!("Temperature of {}", self.dispersed) {
+                return Some(Cow::Borrowed(&h.td[..]));
+            }
+            if name == format!("Temperature of {}", self.continuous) {
+                return Some(Cow::Borrowed(&h.tc[..]));
+            }
+            if name == "Interphase heat transfer" {
+                return Some(Cow::Borrowed(&h.q[..]));
+            }
+        }
+        if name == format!("Density of {}", self.dispersed) {
+            return s.gas.as_ref().map(|g| Cow::Borrowed(&g.rho[..]));
+        }
+        if name == "Sauter mean diameter" || name == "Interfacial area density" {
+            if s.pop.is_none() && s.gas.is_none() {
+                return None;
+            }
+            let d: Vec<f64> = (0..n).map(|c| s.pair_at(c).diameter).collect();
+            return Some(Cow::Owned(if name == "Sauter mean diameter" { d } else { (0..n).map(|c| 6.0 * s.alpha[c] / d[c]).collect() }));
+        }
         let v: Vec<f64> = match name {
             "Pressure" => s.static_pressure(),
             "Slip velocity" => (0..n).flat_map(|c| sub(s.ud_at(c), s.uc_at(c))).collect(),
             "Interphase drag force" => s.drag.iter().flatten().copied().collect(),
-            "Mixture density" => s.alpha.iter().map(|a| a * pr.rho_d + (1.0 - a) * pr.rho_c).collect(),
+            "Mixture density" => (0..n).map(|c| s.alpha[c] * s.pair_at(c).rho_d + (1.0 - s.alpha[c]) * pr.rho_c).collect(),
             "Turbulent viscosity" => return s.turbulence.as_ref().map(|t| Cow::Borrowed(t.nut())),
             "Turbulent kinetic energy" => return s.turbulence.as_ref().and_then(|t| t.k()).map(Cow::Borrowed),
             "Bubble-induced viscosity" => return Some(Cow::Borrowed(&s.nu_bit[..])),
@@ -617,15 +777,17 @@ impl Solver for EulerianRun {
         } else {
             format!("Mean volume fraction of {}: {:.5}", self.dispersed, holdup)
         });
-        v.push(format!(
-            "Mass balance of {} (kg): in the domain {:.6e} (at the start {:.6e}), in {:.6e}, out {:.6e}, imbalance {:.3e}",
-            self.dispersed,
-            d * pr.rho_d,
-            l.dispersed0 * pr.rho_d,
-            l.dispersed_in * pr.rho_d,
-            l.dispersed_out * pr.rho_d,
-            ed * pr.rho_d
-        ));
+        if s.gas.is_none() {
+            v.push(format!(
+                "Mass balance of {} (kg): in the domain {:.6e} (at the start {:.6e}), in {:.6e}, out {:.6e}, imbalance {:.3e}",
+                self.dispersed,
+                d * pr.rho_d,
+                l.dispersed0 * pr.rho_d,
+                l.dispersed_in * pr.rho_d,
+                l.dispersed_out * pr.rho_d,
+                ed * pr.rho_d
+            ));
+        }
         let mut line = format!(
             "Mass balance of {} (kg): in the domain {:.6e} (at the start {:.6e}), in {:.6e}, out {:.6e}",
             self.continuous,
@@ -639,6 +801,59 @@ impl Solver for EulerianRun {
         }
         line.push_str(&format!(", imbalance {:.3e}", ec * pr.rho_c));
         v.push(line);
+        if let (Some(mass), Some(imb)) = (s.gas_mass(), s.gas_mass_imbalance()) {
+            let g = s.gas.as_ref().expect("gas");
+            v.push(format!(
+                "Gas mass of {} (kg, expanding gas): in the domain {:.6e} (at the start {:.6e}), in {:.6e}, out {:.6e}, imbalance {:.3e}",
+                self.dispersed, mass, g.mass0, g.mass_in, g.mass_out, imb
+            ));
+        }
+        if s.pop.is_some() || s.gas.is_some() {
+            let vol = s.m.mesh.cell_volumes();
+            let (mut num, mut den, mut lo, mut hi) = (0.0, 0.0, f64::INFINITY, 0.0f64);
+            #[allow(clippy::needless_range_loop)]
+            for c in 0..s.m.n_cells() {
+                let d = s.pair_at(c).diameter;
+                num += s.alpha[c] * vol[c];
+                den += s.alpha[c] * vol[c] / d;
+                if s.alpha[c] > 1e-6 {
+                    lo = lo.min(d);
+                    hi = hi.max(d);
+                }
+            }
+            if den > 0.0 {
+                v.push(format!(
+                    "Sauter mean diameter of {} (volume-averaged): {:.3} mm; from {:.3} mm to {:.3} mm where there is dispersed phase",
+                    self.dispersed,
+                    num / den * 1e3,
+                    lo * 1e3,
+                    hi * 1e3
+                ));
+            }
+        }
+        if let Some(h) = &s.heat {
+            let vol = s.m.mesh.cell_volumes();
+            let (mut tc, mut td, mut wc, mut wd, mut q) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            #[allow(clippy::needless_range_loop)]
+            for c in 0..s.m.n_cells() {
+                let (ac, ad) = (1.0 - s.alpha[c], s.alpha[c]);
+                tc += ac * vol[c] * h.tc[c];
+                wc += ac * vol[c];
+                td += ad * vol[c] * h.td[c];
+                wd += ad * vol[c];
+                q += h.q[c] * vol[c];
+            }
+            v.push(format!(
+                "Heat between the phases: mean temperature of {} {:.3} K, of {} {:.3} K; heat from {} to {} over the last step {:.4e} W",
+                self.continuous,
+                tc / wc.max(1e-300),
+                self.dispersed,
+                td / wd.max(1e-300),
+                self.continuous,
+                self.dispersed,
+                q
+            ));
+        }
         v
     }
 }
@@ -681,6 +896,22 @@ impl Checkpointable for EulerianRun {
         w.f64s("level", &s.level);
         let l = &s.ledger;
         w.f64s("ledger", &[l.dispersed0, l.continuous0, l.dispersed_in, l.dispersed_out, l.continuous_in, l.continuous_out, l.level_in, l.level_out, l.clipped]);
+        if let Some(pop) = &s.pop {
+            for (i, f) in pop.frac.iter().enumerate() {
+                w.f64s(&format!("pop.frac{i}"), f);
+            }
+        }
+        if let Some(h) = &s.heat {
+            w.f64s("heat.tc", &h.tc);
+            w.f64s("heat.td", &h.td);
+            w.f64s("heat.q", &h.q);
+        }
+        if let Some(g) = &s.gas {
+            w.f64s("gas.rho", &g.rho);
+            w.f64s("gas.mass", &g.mass);
+            w.f64s("gas.dilatation", &g.dilatation);
+            w.f64s("gas.ledger", &[g.mass0, g.mass_in, g.mass_out]);
+        }
         if let Some(t) = &s.turbulence {
             for f in t.model.fields() {
                 save_field(w, &format!("turbulence.{}", f.name), f);
@@ -724,6 +955,34 @@ impl Checkpointable for EulerianRun {
                 level_out: l[7],
                 clipped: l[8],
             };
+        }
+        if let Some(pop) = s.pop.as_mut() {
+            for i in 0..pop.frac.len() {
+                let key = format!("pop.frac{i}");
+                if r.has(&key) {
+                    r.f64s_into(&key, &mut pop.frac[i])?;
+                }
+            }
+            pop.update_d32();
+        }
+        if let Some(h) = s.heat.as_mut() {
+            if r.has("heat.tc") {
+                r.f64s_into("heat.tc", &mut h.tc)?;
+                r.f64s_into("heat.td", &mut h.td)?;
+                r.f64s_into("heat.q", &mut h.q)?;
+            }
+        }
+        if let Some(g) = s.gas.as_mut() {
+            if r.has("gas.rho") {
+                r.f64s_into("gas.rho", &mut g.rho)?;
+                r.f64s_into("gas.mass", &mut g.mass)?;
+                r.f64s_into("gas.dilatation", &mut g.dilatation)?;
+                let l = r.f64s("gas.ledger")?;
+                if l.len() == 3 {
+                    (g.mass0, g.mass_in, g.mass_out) = (l[0], l[1], l[2]);
+                }
+                g.started = true;
+            }
         }
         s.projected = true;
         let nu = s.settings.pair.mu_c / s.settings.pair.rho_c;

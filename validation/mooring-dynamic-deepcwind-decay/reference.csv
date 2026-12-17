@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# OC4-DeepCwind semi-submersible, surge free decay on its three chains. To be digitised: the surge
+# period and the decay per cycle from the DeepCwind 1/50-scale tank tests (Coulling, Goupee,
+# Robertson, Jonkman & Dagher 2013, J. Renewable Sustainable Energy 5, 023116) or the OC4 Phase II
+# code comparison (Robertson et al. 2014, NREL/TP-5000-60601, section 6 names the platform-pitch
+# frequency of the whole system), with the set-up each belongs to (platform alone or with the
+# turbine and tower). No row is entered until a value matches the run's set-up.

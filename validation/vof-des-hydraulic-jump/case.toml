@@ -1,0 +1,20 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-des-hydraulic-jump"
+title = "DES of a hydraulic jump: Froude number, mean and fluctuating velocity (Murzyn and Chanson)"
+
+[harness]
+solver = "vof"
+status = "not-validated"
+work_package = "VAL-VOF-DES-JUMP"
+tests = "Skeleton: the quick run is the solver's smoke test for turbulence with a free surface; the experiment is not simulated yet"
+doc = "docs/models/free-surface-des.md"
+runner = "cargo-test"
+
+# Quick: the smoke test of the free-surface turbulence (a closed box, 20 steps). It does not
+# compare with the reference; the full set-up of README.md is still to be built.
+[[harness.run]]
+grid = "smoke-box"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_scale"
+filter = "iddes_les_and_sas_run_in_a_closed_box"

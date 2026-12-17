@@ -646,7 +646,7 @@ pub fn edit_for(s: &Setup, node: &SetupNode, key: &str, new: Value) -> Option<(&
 }
 
 /// Settings of an FSI coupling that are whole numbers (a number typed is rounded).
-const FSI_COUNTS: [&str; 5] = ["max_iterations", "flow_iterations", "reuse_steps", "elements", "modes"];
+const FSI_COUNTS: [&str; 7] = ["max_iterations", "flow_iterations", "reuse_steps", "elements", "modes", "load_steps", "newton_iterations"];
 
 /// The `fsi.set` for a change of an FSI coupling's panel. Keys: `model` (beam, modal,
 /// spring_mount, external: a new structure of that kind); a beam's (and a modal model's beam's)
@@ -654,7 +654,9 @@ const FSI_COUNTS: [&str; 5] = ["max_iterations", "flow_iterations", "reuse_steps
 /// `second_moment.<0-1>`, `damping_ratio`; a modal model's `modes_from` (beam/file), `file`,
 /// `modes`, `damping_ratio`; a spring-mounted body's `mass`, `free.<0-2>`, `stiffness`,
 /// `damping`; an external solver's `transport` (listen/connect/process), `address`, `command`,
-/// `timeout`; the coupling's `surfaces`, `coupling`, `acceleration`, `relaxation`, `tolerance`,
+/// `timeout`; a solid's `corner`, `size`, `divisions`, `clamped.<side>` (on/off), `plane_strain`
+/// (none, x, y, z), `density`, `youngs_modulus`, `poisson_ratio`, `material`, `gravity`,
+/// `damping_ratio`, `rho_inf`, `load_steps`, `newton_tolerance`, `newton_iterations`; the coupling's `surfaces`, `coupling`, `acceleration`, `relaxation`, `tolerance`,
 /// `max_iterations`, `flow_iterations`, `reuse_steps`, `mapping`, `morphing_radius` (null:
 /// automatic) and `monitor_point` (null: automatic).
 fn fsi_edit(s: &Setup, n: &str, key: &str, new: Value) -> Option<(&'static str, Value)> {
@@ -696,6 +698,34 @@ fn fsi_edit(s: &Setup, n: &str, key: &str, new: Value) -> Option<(&'static str, 
                     st["file"] = new;
                 }
                 ("modal", "modes" | "damping_ratio") | ("spring_mount", "mass" | "stiffness" | "damping") | ("external", "timeout") => st[key] = new,
+                ("solid", "corner" | "size" | "density" | "youngs_modulus" | "poisson_ratio" | "material" | "gravity" | "damping_ratio" | "rho_inf" | "load_steps" | "newton_tolerance" | "newton_iterations") => st[key] = new,
+                ("solid", "divisions") => {
+                    let d = vec3_of(&new)?;
+                    st["divisions"] = json!(d.map(|x| x.round().max(1.0) as u64));
+                }
+                ("solid", "plane_strain") => match new.as_str()? {
+                    "none" => {
+                        st.as_object_mut()?.remove("plane_strain");
+                    }
+                    a @ ("x" | "y" | "z") => st["plane_strain"] = json!(a),
+                    _ => return None,
+                },
+                ("solid", k) if k.starts_with("clamped.") => {
+                    let side = k.strip_prefix("clamped.")?;
+                    let sides = st["clamped"].as_array()?.clone();
+                    let has = sides.iter().any(|x| x.as_str() == Some(side));
+                    let ok = ["x_min", "x_max", "y_min", "y_max", "z_min", "z_max"].contains(&side);
+                    if !ok {
+                        return None;
+                    }
+                    let mut list: Vec<Value> = sides.into_iter().filter(|x| x.as_str() != Some(side)).collect();
+                    if new.as_bool()? {
+                        list.push(json!(side));
+                    } else if !has {
+                        return None;
+                    }
+                    st["clamped"] = json!(list);
+                }
                 ("external", "transport") => {
                     let address = st["transport"]["address"].as_str().unwrap_or("127.0.0.1:50211").to_string();
                     st["transport"] = match new.as_str()? {
@@ -3384,6 +3414,34 @@ impl Panel<'_> {
                     me.vec3(ui, "stiffness", "Spring stiffness", k.stiffness, "N/m", unit_dim("N/m"));
                     me.vec3(ui, "damping", "Spring damping", k.damping, "N·s/m", unit_dim("N·s/m"));
                 }
+                Structure::Solid(sd) => {
+                    let n = |a: usize| sd.divisions[a] as f64;
+                    me.vec3(ui, "corner", "Solid corner", sd.corner, "m", Dim::LENGTH);
+                    me.vec3(ui, "size", "Solid size", sd.size, "m", Dim::LENGTH);
+                    me.vec3(ui, "divisions", "Solid elements", [n(0), n(1), n(2)], "", Dim::NONE);
+                    crate::app::field(ui, "Clamped sides");
+                    ui.horizontal_wrapped(|ui| {
+                        for (side, l) in [("x_min", "x min"), ("x_max", "x max"), ("y_min", "y min"), ("y_max", "y max"), ("z_min", "z min"), ("z_max", "z max")] {
+                            let mut on = serde_json::to_value(&sd.clamped).unwrap_or_default().as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(side)));
+                            if ui.checkbox(&mut on, l).changed() {
+                                me.change(&format!("clamped.{side}"), json!(on));
+                            }
+                        }
+                    });
+                    ui.end_row();
+                    let ps = sd.plane_strain.map_or("none", |a| a.label());
+                    me.pick(ui, "plane_strain", "Plane strain", ps, &[o("none", "No: a 3-D solid"), o("x", "Along x"), o("y", "Along y"), o("z", "Along z")]);
+                    me.num(ui, "density", "Structure density", sd.density, "kg/m³", Dim::DENSITY);
+                    me.num(ui, "youngs_modulus", "Young's modulus", sd.youngs_modulus, "Pa", Dim::PRESSURE);
+                    me.num(ui, "poisson_ratio", "Poisson's ratio", sd.poisson_ratio, "", Dim::NONE);
+                    me.pick(ui, "material", "Material law", &word_of(serde_json::to_value(sd.material).unwrap_or_default()), &[o("saint_venant_kirchhoff", "St. Venant–Kirchhoff"), o("neo_hookean", "Neo-Hookean (compressible)")]);
+                    me.vec3(ui, "gravity", "Solid gravity", sd.gravity, "m/s²", Dim::ACCELERATION);
+                    me.num(ui, "damping_ratio", "Damping ratio", sd.damping_ratio, "", Dim::NONE);
+                    me.num(ui, "rho_inf", "Spectral radius", sd.rho_inf, "", Dim::NONE);
+                    me.num(ui, "load_steps", "Load steps", sd.load_steps as f64, "", Dim::NONE);
+                    me.num(ui, "newton_iterations", "Newton iterations", sd.newton_iterations as f64, "", Dim::NONE);
+                    me.num(ui, "newton_tolerance", "Newton tolerance", sd.newton_tolerance, "", Dim::NONE);
+                }
                 Structure::External(e) => {
                     let ways = [o("listen", "It connects to FluidCraft"), o("connect", "FluidCraft connects to it"), o("process", "FluidCraft starts it")];
                     let t = word_of(serde_json::to_value(&e.transport).unwrap_or_default()["type"].clone());
@@ -3826,6 +3884,24 @@ mod tests {
                     ],
                     Structure::Modal(_) => vec![("modes", json!(4.0)), ("damping_ratio", json!(0.02)), ("density", json!(2700.0)), ("modes_from", json!("file")), ("file", json!("other.json"))],
                     Structure::SpringMount(_) => vec![("mass", json!(2.0)), ("free.0", json!(true)), ("stiffness", json!([50.0, 100.0, 0.0])), ("damping", json!([0.0, 0.5, 0.0]))],
+                    Structure::Solid(_) => vec![
+                        ("corner", json!([0.1, 0.0, 0.0])),
+                        ("size", json!([0.5, 0.03, 0.04])),
+                        ("divisions", json!([12.0, 3.0, 1.0])),
+                        ("clamped.y_min", json!(true)),
+                        ("clamped.x_min", json!(false)),
+                        ("plane_strain", json!("z")),
+                        ("density", json!(1100.0)),
+                        ("youngs_modulus", json!(3e6)),
+                        ("poisson_ratio", json!(0.3)),
+                        ("material", json!("neo_hookean")),
+                        ("gravity", json!([0.0, -9.81, 0.0])),
+                        ("damping_ratio", json!(0.02)),
+                        ("rho_inf", json!(0.9)),
+                        ("load_steps", json!(5.0)),
+                        ("newton_iterations", json!(30.0)),
+                        ("newton_tolerance", json!(1e-8)),
+                    ],
                     Structure::External(_) => vec![("timeout", json!(60.0)), ("address", json!("127.0.0.1:6000")), ("transport", json!("process")), ("command", json!("fieldcraft-fsi"))],
                 });
                 v
@@ -4195,7 +4271,7 @@ mod tests {
             assert!(r.json["node"].as_str().unwrap().starts_with("fsi/Structure"), "{}", r.json);
         }
         let nodes: Vec<SetupNode> = outline(&session.case.setup).into_iter().map(|(n, _)| n).filter(|n| matches!(n, SetupNode::Fsi(_))).collect();
-        assert_eq!(nodes.len(), 4);
+        assert_eq!(nodes.len(), 5);
         (session, nodes)
     }
 
@@ -4258,6 +4334,18 @@ mod tests {
             "Second moment of area",
             "Second moment, sideways",
             "Beam elements",
+            "Solid corner",
+            "Solid size",
+            "Solid elements",
+            "Clamped sides",
+            "Plane strain",
+            "Material law",
+            "Poisson's ratio",
+            "Solid gravity",
+            "Spectral radius",
+            "Load steps",
+            "Newton iterations",
+            "Newton tolerance",
             "Damping ratio",
             "Modes from",
             "Mode file",

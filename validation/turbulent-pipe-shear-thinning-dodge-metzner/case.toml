@@ -1,0 +1,25 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "turbulent-pipe-shear-thinning-dodge-metzner"
+title = "Turbulent pipe flow of a shear-thinning fluid: friction factor (Dodge and Metzner)"
+
+# Physical set-up of the skeleton's quick run (fv/tests/local_viscosity.rs)
+channel = "plane channel, height 0.02 m, length 1 m, 40 x 20 cells, 1 m/s entering"
+fluid = "power law, K = 1.5e-5, n = 0.6 (kinematic, density 1), Re_MR = 2e4"
+solver = "steady SIMPLE, k-omega SST with the all-y+ wall treatment, 300 iterations"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-LOCAL-VISCOSITY"
+tests = "Skeleton: the quick run is the solver's own test of the per-cell molecular viscosity of a non-Newtonian fluid in the turbulence model on a plane channel; the pipe of the reference is not simulated yet"
+doc = "docs/models/turbulence-local-viscosity.md"
+runner = "cargo-test"
+
+# Quick: the friction of a shear-thinning fluid moves towards Dodge and Metzner's correlation
+# when the turbulence takes the cells' viscosity, compared with the reference viscosity.
+[[harness.run]]
+grid = "40x20"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "local_viscosity"
+filter = "a_shear_thinning_fluid_moves_towards_dodge_and_metzner"

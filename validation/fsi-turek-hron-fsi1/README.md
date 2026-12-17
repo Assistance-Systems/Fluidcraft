@@ -7,7 +7,7 @@ Steady fluid-structure interaction: laminar flow (Re 20) bends an elastic flag f
 cylinder a little (tip deflection about 0.8 mm, 0.2 % of its length). It checks the load transfer
 from the fluid to the structure (pressure and friction on the flag), the structure's static
 response, the mesh morphing and the steady coupling (the structure solved statically every few
-flow iterations). The small deflection suits FluidCraft's linear beam.
+flow iterations). The small deflection suits FluidCraft's linear beam; the finite-element solid (`model = "solid"`, as in fsi-turek-hron-csm1) can be used as well.
 
 ## Reference
 - Turek, S. and Hron, J. (2006), Proposal for numerical benchmarking of fluid-structure interaction between an elastic object and laminar incompressible flow, in: Bungartz, H.-J. and Schaefer, M. (eds.), Fluid-Structure Interaction: Modelling, Simulation, Optimisation, Lecture Notes in Computational Science and Engineering 53, Springer, 371-385: the benchmark's definition (geometry, Table 1 parameters) and its results for
