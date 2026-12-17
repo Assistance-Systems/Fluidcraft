@@ -106,3 +106,21 @@ fn a_lattice_run_continues_from_its_restart_file() {
     assert!(st.to_string().contains("continued from"), "{st}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn a_refined_lattice_says_why_it_cannot_continue_instead_of_picking_another_grids_restart_file() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-api-restart-refined-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let stl = dir.join("ball.stl");
+    fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 2)).unwrap();
+    let mut s = Session::default();
+    execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
+    execute(&mut s, "case.set", json!({"speed": 1.0, "cells": 32, "out": dir.join("out")})).unwrap();
+    execute(&mut s, "case.set", json!({"refinement": {"mode": "auto"}})).unwrap_or_default();
+    assert!(s.refined_lattice(), "32 cells with auto refinement are a refined lattice");
+    let e = execute(&mut s, "run.resume", json!({})).err().expect("a refined lattice cannot be continued");
+    assert!(e.message.contains("refined lattice"), "{}", e.message);
+    execute(&mut s, "case.set", json!({"refinement": {"mode": "off"}})).unwrap_or_default();
+    assert!(!s.refined_lattice());
+}
