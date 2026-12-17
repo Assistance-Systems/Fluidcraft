@@ -1,0 +1,25 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "eulerian-heated-particles-relaxation"
+title = "Uniform heated particles relaxing in a hot liquid (Ranz-Marshall, exact)"
+
+[harness]
+solver = "fv"
+status = "verified"
+work_package = "VAL-EULERIAN-06"
+tests = "Eulerian two-fluid model with heat between the phases: uniform sand at 300 K in water at 350 K, still, relaxes with the Ranz-Marshall time constant (Nu = 2), the heat-capacity-weighted mean temperature stays (exact for the model)"
+doc = ""
+runner = "cargo-test"
+
+# Exact check (README): the closed 3 x 3 box of the Eulerian tests, seconds.
+[[harness.run]]
+grid = "box-3x3"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "eulerian_second"
+filter = "heated_particles_relax_with_the_ranz_marshall_time_constant"
+
+[setup]
+box = "closed 2-D box 0.03 m by 0.03 m, 3 x 3 cells, adiabatic walls, no gravity"
+phases = "water (998.2 kg/m3, c_p 4182 J/(kg K), k 0.598 W/(m K)) at 350 K; sand spheres of 1 mm (2650 kg/m3, c_p 800, k 1.4) at 300 K, volume fraction 0.1; still, so Nu = 2"
+model = "Eulerian multiphase with heat between the phases (Ranz-Marshall), laminar, 30 steps to 1.5 time constants"
+measured = "temperature difference of the phases at the end against exp(-t/tau) times the start; heat-capacity-weighted mean temperature"

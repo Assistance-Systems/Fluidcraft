@@ -1,0 +1,20 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-interface-damping-stratified"
+title = "Interface damping in a sheared stratified channel (Fabre, Masbernat and Suzanne)"
+
+[harness]
+solver = "vof"
+status = "not-validated"
+work_package = "VAL-VOF-DAMP"
+tests = "Skeleton: the quick run is the solver's smoke test for turbulence with a free surface; the experiment is not simulated yet"
+doc = "docs/models/free-surface-des.md"
+runner = "cargo-test"
+
+# Quick: the smoke test of the free-surface turbulence (a closed box, 20 steps). It does not
+# compare with the reference; the full set-up of README.md is still to be built.
+[[harness.run]]
+grid = "smoke-box"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_scale"
+filter = "damping_at_the_interface_lowers_the_eddy_viscosity_there"

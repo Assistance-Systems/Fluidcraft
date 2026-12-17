@@ -1,8 +1,8 @@
 //! The SIMPLEC iteration on the device: [`GpuSimple`].
 //!
 //! The incompressible flow solver of [`crate::simple::Simple`], steady or transient (time stepping with outer
-//! iterations), laminar or with the k-ω SST
-//! model, with its fields on the GPU. One [`GpuSimple::iterate`] is `Simple::iterate`, step for step, with the host seeing
+//! iterations), laminar or with the k-ω SST model, its detached-eddy variants or the large-eddy models WALE and Smagorinsky
+//! (periodic channels included), with its fields on the GPU. One [`GpuSimple::iterate`] is `Simple::iterate`, step for step, with the host seeing
 //! nothing but the convergence scalars of the linear solvers and the residuals:
 //!
 //! 1. the momentum predictor: for each velocity component the boundary values and gradients, the
@@ -23,7 +23,11 @@
 //! 5. with a turbulence model ([`GpuTurbulence`]): the velocity gradients, the wall state, the
 //!    blending functions, the k and ω equations assembled with the device operators and solved by
 //!    BiCGStab, and the eddy viscosity, with the new flux and velocity; the viscosity of the next
-//!    iteration's momentum faces is `ν + ν_t` (the wall treatment's on the wall faces).
+//!    iteration's momentum faces is `ν + ν_t` (the wall treatment's on the wall faces). With a detached-eddy
+//!    variant of SST the k equation's destruction carries the length-scale factor and the hybrid convection of
+//!    the next momentum assembly the upwind weight of this update. With a large-eddy model ([`GpuLes`]) there is
+//!    no transported field: the eddy viscosity is a function of the velocity gradient, the filter width and the
+//!    wall distance.
 //!
 //! The arithmetic is the CPU's, operation for operation (the operators are those of
 //! [`FvDevice`]; the kernels of `simple.wgsl` are the loops of `Simple::iterate`): with 64-bit
@@ -77,10 +81,14 @@
 //! unsupported rest ([`Simple::gpu_blockers`]) makes `new` return an `Err` that names it, and the
 //! caller runs the case on the CPU: moving walls ([`FlowBc::MovingWall`]), total-pressure inlets,
 //! flow-split outlets, backflow prevention and target flows at outlets, turbulence
-//! other than k-ω SST (with the wall treatments [`WallTreatment`]: low-y+, all-y+ and wall functions; not its
-//! transition variants, DES and SAS, the curvature correction, QCR and rough walls), scalars, buoyancy, momentum sources, overset constraints, non-Newtonian or temperature-dependent
-//! viscosity, variable density, the mixture model, radiation, phase change, moving meshes, frozen
-//! equations, boundary values that follow time (transient runs are on the device), and meshes with coupled faces (periodic).
+//! other than k-ω SST, SST-DES, SST-DDES, SST-IDDES, WALE and Smagorinsky (with the wall treatments [`WallTreatment`]: low-y+, all-y+ and wall functions;
+//! not its transition variants, SAS, detached-eddy simulation on Spalart–Allmaras, the dynamic Smagorinsky model, the curvature
+//! correction, QCR and rough walls), scalars, buoyancy, momentum sources other than the fixed pressure gradient of a periodic
+//! channel (`MomentumSource::uniform_force`; a drive that holds the bulk velocity or the flow rate adjusts it from the flux of every iteration and stays on the CPU),
+//! overset constraints, a viscosity or other property that follows the temperature (a viscosity that follows the shear rate is on the
+//! device: see [`GpuViscosity`]), variable density, the mixture model, radiation, phase change, moving meshes, frozen
+//! equations, boundary values that follow time (transient runs are on the device), and meshes with rotational
+//! periodic pairs or non-conformal interfaces (a translational periodic pair is on the device: see the head of the `geom` module).
 //!
 //! # Vector fields
 //!
@@ -90,12 +98,16 @@
 //! arrays that are not fields (gradients, face velocities) are in planes, as in the rest of this
 //! module.
 
+#![allow(clippy::needless_range_loop)]
+
 use super::context::GpuContext;
 use super::field::{DeviceMatrix, GpuArray, GpuField};
 use super::fvk::Role::*;
 use super::fvops::{Ddt, FvDevice, Op, Plan, SolveAround, SolveJob, Step};
 use super::krylov::DeviceMethod;
+use super::les::GpuLes;
 use super::turb::GpuTurbulence;
+use super::viscosity::GpuViscosity;
 use super::Precision;
 use crate::amg::AmgSettings;
 use crate::ops::{ddt_coefficients, TimeScheme};
@@ -188,8 +200,12 @@ pub struct GpuSimple {
     pub settings: Settings,
     pub linear: LinearControls,
     pub options: GpuSimpleOptions,
-    /// The k-ω SST model, when the case has one ([`GpuTurbulence`]).
+    /// The k-ω SST model (with its detached-eddy variants), when the case has one ([`GpuTurbulence`]).
     pub turb: Option<GpuTurbulence>,
+    /// The subgrid model of a large-eddy simulation, when the case has one ([`GpuLes`]).
+    pub les: Option<GpuLes>,
+    /// The shear-rate-dependent viscosity of a non-Newtonian fluid, when the case has one ([`GpuViscosity`]).
+    pub visc: Option<GpuViscosity>,
     pub dims: usize,
     /// Limit the convection gradient by Barth-Jespersen even on a good mesh (as
     /// [`Simple::limit_convection`]).
@@ -297,8 +313,20 @@ impl GpuSimple {
         let p = dev.field_from(&s.p)?;
         let flux = dev.face_scalar("flux")?;
         flux.upload(&s.flux)?;
-        let nu = dev.face_scalar("nu")?;
-        nu.upload(&vec![st.nu; nf])?;
+        // a non-Newtonian fluid's laminar flow takes the face viscosity of the law as it is, a turbulence model's
+        // momentum viscosity is made from it (and from ν_t) every iteration
+        let visc = match &s.laminar_viscosity {
+            Some(v) => Some(GpuViscosity::new(&dev, v, &u)?),
+            None => None,
+        };
+        let nu = match &visc {
+            Some(v) if s.turbulence.is_none() => v.face.clone(),
+            _ => {
+                let nu = dev.face_scalar("nu")?;
+                nu.upload(&vec![st.nu; nf])?;
+                nu
+            }
+        };
         // the faces a symmetry plane closes, one per boundary face
         let closed = boundary_scalar("closed")?;
         closed.upload(&s.no_flux.iter().map(|&c| if c { 1.0 } else { 0.0 }).collect::<Vec<f64>>())?;
@@ -327,7 +355,11 @@ impl GpuSimple {
         let bs: Vec<GpuArray> = (0..dims).map(|i| dev.cell_scalar(&format!("rhs{i}"))).collect::<Result<_, _>>()?;
         let b: Vec<DeviceMatrix> = (0..dims).map(|i| DeviceMatrix { diag: a[i].diag.clone(), upper: a[i].upper.clone(), lower: a[i].lower.clone(), source: bs[i].clone() }).collect();
         let ap = dev.matrix()?;
-        let mut turb = if s.turbulence.is_some() { Some(GpuTurbulence::new(&dev, s, &u, &flux)?) } else { None };
+        let is_les = s.turbulence.as_ref().is_some_and(|t| t.les().is_some());
+        let mut turb = if s.turbulence.is_some() && !is_les { Some(GpuTurbulence::new(&dev, s, &u, &flux, visc.as_ref())?) } else { None };
+        let mut les = if is_les { Some(GpuLes::new(&dev, s, &u, visc.as_ref())?) } else { None };
+        // the uniform forces of the sources (a periodic channel's pressure gradient), per unit mass
+        let drive = s.sources.iter().filter_map(|src| src.uniform_force()).fold([0.0f64; 3], |a, f| [a[0] + f[0], a[1] + f[1], a[2] + f[2]]);
 
         let step = |plan: &mut Plan, op: Result<Op, String>| -> Result<(), String> {
             plan.push(Step::Dispatch(op?));
@@ -340,9 +372,15 @@ impl GpuSimple {
         let mut relax_ops = Vec::new();
         let mut assemble = [Plan::new(), Plan::new()];
         for (lim, plan) in assemble.iter_mut().enumerate() {
+            // a non-Newtonian viscosity follows the latest velocity (Simple::iterate: before the momentum equations)
+            if let Some(v) = &visc {
+                plan.extend(v.update_plan());
+            }
             // with a turbulence model the viscosity of the faces is ν + ν_t of the latest update
             if let Some(t) = turb.as_mut() {
                 plan.push(t.viscosity_step(&dev, &nu)?);
+            } else if let Some(l) = les.as_mut() {
+                plan.push(l.viscosity_step(&dev, &nu)?);
             }
             // the pressure gradient of the iteration (the CPU computes it before the loop)
             dev.grad_least_squares(plan, &p, &gp)?;
@@ -358,8 +396,19 @@ impl GpuSimple {
                     continue;
                 }
                 dev.zero_matrix(plan, &a[i]);
-                dev.convection(plan, &a[i], &flux, &u[i], st.convection, Some(&gl))?;
+                // detached-eddy simulation blends central and upwind with the model's weights of the last update
+                match turb.as_ref().and_then(|t| t.sigma()).filter(|_| st.convection == crate::ops::Convection::Hybrid) {
+                    Some(sigma) => dev.convection_hybrid(plan, &a[i], &flux, &u[i], &gl, sigma)?,
+                    None => dev.convection(plan, &a[i], &flux, &u[i], st.convection, Some(&gl))?,
+                }
                 dev.laplacian(plan, &a[i], &nu, &u[i], Some(&gtmp))?;
+                if drive[i] != 0.0 {
+                    dev.add_source_uniform(plan, &a[i], drive[i])?;
+                }
+                // the force a varying viscosity adds, (∇u)ᵀ·∇ν
+                if let Some(v) = &visc {
+                    plan.push(v.transpose_step(&dev, i, &a[i].source)?);
+                }
                 if transient {
                     ddts.push((i, dev.ddt(plan, &a[i], &u[i])?));
                 }
@@ -404,7 +453,7 @@ impl GpuSimple {
                     plan,
                     dev.op(
                         "k_flux_vf",
-                        &[Own, Nbr, Fpat, Wt, Cc, Fc],
+                        &[Own, Nbr, Fpat, Wt, Cc, Fc, Fcn],
                         &[(Ia, &hbya[i].buf), (Ib, &bnd[i].buf), (Ic, &u[i].bc_table), (Id, &closed.buf), (Ie, &gtmp.buf), (Oa, &fv.buf)],
                         &[],
                         &[i as u32, internal_zero],
@@ -460,7 +509,7 @@ impl GpuSimple {
                         &mut plan,
                         dev.op(
                             "k_flux_vf",
-                            &[Own, Nbr, Fpat, Wt, Cc, Fc],
+                            &[Own, Nbr, Fpat, Wt, Cc, Fc, Fcn],
                             &[(Ia, &olds[i].buf), (Ib, &bnd[i].buf), (Ic, &u[i].bc_table), (Id, &closed.buf), (Ie, &gtmp.buf), (Oa, &fv.buf)],
                             &[],
                             &[i as u32, (i >= dims) as u32],
@@ -558,6 +607,8 @@ impl GpuSimple {
             linear: s.linear,
             options: GpuSimpleOptions::default(),
             turb,
+            les,
+            visc,
             dims,
             limit_convection: s.limit_convection,
             non_orth_correctors: st.non_orth_correctors,
@@ -608,6 +659,13 @@ impl GpuSimple {
         if let Some(t) = self.turb.as_mut() {
             t.set_viscosity(nu);
         }
+        if let Some(l) = self.les.as_mut() {
+            l.set_viscosity(nu);
+        }
+        // a non-Newtonian fluid's face viscosity is the law's, whatever the reference value is
+        if self.visc.is_some() {
+            return Ok(());
+        }
         self.nu.upload(&vec![nu; self.dev.n_faces()])
     }
 
@@ -624,9 +682,17 @@ impl GpuSimple {
         }
         self.p.load(&s.p)?;
         self.flux.upload(&s.flux)?;
-        if self.turb.is_some() {
-            let dev = &self.dev;
-            self.turb.as_mut().unwrap().load(dev, s)?;
+        if let Some(t) = self.turb.as_mut() {
+            t.load(&self.dev, s)?;
+        }
+        if let Some(l) = self.les.as_mut() {
+            l.load(&self.dev, s)?;
+        }
+        match (&self.visc, &s.laminar_viscosity) {
+            (Some(g), Some(v)) => g.load(v)?,
+            (None, None) => {}
+            (Some(_), None) => return Err("the solver has a non-Newtonian viscosity and the case has none".into()),
+            (None, Some(_)) => return Err("the case has a non-Newtonian viscosity and the solver was made from one without".into()),
         }
         if let (Some(t), Some(h)) = (self.tr.as_mut(), &s.transient) {
             t.dt = h.dt;
@@ -655,10 +721,34 @@ impl GpuSimple {
         if let Some(t) = &self.turb {
             t.to_host(s)?;
         }
+        if let Some(l) = &self.les {
+            l.to_host(s)?;
+        }
+        if let (Some(g), Some(v)) = (&self.visc, s.laminar_viscosity.as_mut()) {
+            g.to_host(v)?;
+            // the turbulence model sees the viscosity of the last update, as the host's transport step leaves it
+            s.sync_turbulence_viscosity();
+        }
         if let Some(t) = &self.tr {
             let level = |has: bool, a: &GpuArray| -> Result<Option<Vec<f64>>, String> { if has { a.download().map(Some) } else { Ok(None) } };
             s.transient = Some(Transient { dt: t.dt, scheme: t.scheme, time: t.time, flux_old: level(t.has_flux_old, &t.flux_old)?, flux_old_old: level(t.has_flux_old_old, &t.flux_old_old)? });
         }
+        Ok(())
+    }
+
+    /// Add the fields at the end of the step just made to the time statistics `stats` (mean and second moments of the
+    /// velocity and the pressure, [`TimeStatistics::add`](crate::stats::TimeStatistics::add) with the time and time
+    /// step the solver is at): the velocity and pressure are read back (one wait, four cell arrays) and added on the
+    /// host by the CPU's own code, so the statistics are the CPU's arithmetic on the device's fields. That is the simple
+    /// way to it, and the cost is one read-back per sample: next to a step it is small, and `every` steps of a run can
+    /// be skipped by calling this less often (a step of a statistic is weighted by the time step, so a sample every
+    /// few steps is a coarser sampling of the same average). Accumulating on the device would save the read-back, not
+    /// the arithmetic, which is trivial next to a step.
+    pub fn add_statistics(&self, stats: &mut crate::stats::TimeStatistics) -> Result<(), String> {
+        let t = self.tr.as_ref().ok_or("the solver is not transient: there is no time to average over")?;
+        let u = self.velocity()?;
+        let p = self.pressure()?;
+        stats.add(t.time, t.dt, [&u[0], &u[1], &u[2]], &p);
         Ok(())
     }
 
@@ -872,6 +962,9 @@ impl GpuSimple {
         if let Some(t) = &self.turb {
             v.extend(t.plans());
         }
+        if let Some(l) = &self.les {
+            v.extend(l.plans());
+        }
         v
     }
 
@@ -925,7 +1018,7 @@ impl GpuSimple {
         let around = SolveAround { before: merged.then_some(&before), after: (merged && last).then_some(&self.after_pressure), read: if merged && last { &[(&self.res, &self.res_stage)] } else { &[] } };
         let job = |m| SolveJob { a: &self.ap, x: &self.p.cells, method: m, c };
         let (mut infos, mut read) = match self.dev.solve_with(&[job(method)], &around) {
-            Err(e) if matches!(method, DeviceMethod::PcgAmg(_)) => {
+            Err(e) if method.is_amg() => {
                 self.pressure_fallback = Some(e);
                 self.dev.solve_with(&[job(DeviceMethod::Pcg)], &around)?
             }
@@ -1020,6 +1113,9 @@ impl GpuSimple {
         let mut res_t = [0.0; 2];
         if let Some(tb) = self.turb.as_mut() {
             res_t = tb.step(&mut self.dev)?;
+            self.phase(&mut t, |x| &mut x.turbulence, &mut times);
+        } else if let Some(l) = self.les.as_mut() {
+            res_t = l.step(&mut self.dev)?;
             self.phase(&mut t, |x| &mut x.turbulence, &mut times);
         }
         self.info = info;

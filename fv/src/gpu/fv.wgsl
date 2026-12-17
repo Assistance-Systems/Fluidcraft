@@ -43,6 +43,12 @@ fn negv(a: V) -> V { return V(-a.x, -a.y, -a.z); }
 
 fn sf_at(f: u32) -> V { return V(sf[f], sf[p.nf + f], sf[2u * p.nf + f]); }
 fn fc_at(f: u32) -> V { return V(fc[f], fc[p.nf + f], fc[2u * p.nf + f]); }
+// the centre of face f as cell c, one of its two cells, sees it: the neighbour of a periodic face sees it across the
+// period (`fcn` is the face centres themselves on a mesh without periodic faces)
+fn fcv_at(f: u32, c: u32) -> V {
+    if (own[f] == c) { return fc_at(f); }
+    return V(fcn[f], fcn[p.nf + f], fcn[2u * p.nf + f]);
+}
 fn dl_at(f: u32) -> V { return V(dlt[f], dlt[p.nf + f], dlt[2u * p.nf + f]); }
 fn cc_at(c: u32) -> V { return V(cc[c], cc[p.nc + c], cc[2u * p.nc + c]); }
 fn gr_at(c: u32) -> V { return V(ie[c], ie[p.nc + c], ie[2u * p.nc + c]); }
@@ -155,6 +161,131 @@ fn k_grad_ls(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     oa[2u * p.nc + c] = r.z;
 }
 
+// ---- the least-squares gradient with its matrix made once per mesh ----------------------------------------------
+//
+// The 3 x 3 matrix A_c = sum_f w d d^T of a cell's least-squares fit depends on the geometry only (and on which patches
+// are empty), so it is made once per mesh and kept inverted; a gradient is then `A^-1 b` with b = sum_f w d dphi, three
+// multiply-adds per face (the weighted difference vectors `w d`, w = 1/(d.d), are kept too: no division, no dot product
+// in the loop of the cells' faces). `k_grad_ls` is the same fit with everything made on the way.
+
+// the inverse of the symmetric matrix [[a0 a1 a2] [a1 a4 a5] [a2 a5 a8]] as its six distinct entries (xx, xy, xz, yy,
+// yz, zz), zero where it is singular as solve3 has it
+fn inv_sym3(a0: real, a1: real, a2: real, a4: real, a5: real, a8: real) -> array<real, 6> {
+    let c00 = a4 * a8 - a5 * a5;
+    let c01 = a2 * a5 - a1 * a8;
+    let c02 = a1 * a5 - a2 * a4;
+    let det = a0 * c00 + a1 * c01 + a2 * c02;
+    let sc3 = abs(a0) + abs(a4) + abs(a8);
+    var r = array<real, 6>(real(0), real(0), real(0), real(0), real(0), real(0));
+    if (!(abs(det) <= real(1e-12) * sc3 * sc3 * sc3)) {
+        let c11 = a0 * a8 - a2 * a2;
+        let c12 = a1 * a2 - a0 * a5;
+        let c22 = a0 * a4 - a1 * a1;
+        r = array<real, 6>(c00 / det, c01 / det, c02 / det, c11 / det, c12 / det, c22 / det);
+    }
+    return r;
+}
+
+// the weighted difference vector w d of every face (thread f, p.n = nf); dlt; oa three planes of nf
+@compute @workgroup_size(256)
+fn k_ls_wd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    let d = dl_at(f);
+    let w = real(1) / dotv(d, d);
+    oa[f] = w * d.x;
+    oa[p.nf + f] = w * d.y;
+    oa[2u * p.nf + f] = w * d.z;
+}
+
+// the inverse of A_c for every cell (thread c), six planes of nc (xx, xy, xz, yy, yz, zz), zero where the matrix is
+// singular as solve3 has it.  cst, cfc, fpat, sf, dlt; ia the weighted difference vectors, ic the conditions (only
+// which patches are empty matters); oa the inverse.
+@compute @workgroup_size(256)
+fn k_ls_inv(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    var a: array<real, 9>;
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        let dd = dl_at(f);
+        if (f >= p.ni && bc_kind(f) == K_EMPTY) {
+            // no variation across the thickness of a 2D mesh: d phi / dn = 0
+            let s = sf_at(f);
+            let l = sqrt(dotv(s, s));
+            let nrm = V(s.x / l, s.y / l, s.z / l);
+            let dd2 = dotv(dd, dd);
+            let w = real(1) / dd2;
+            a[0] = a[0] + w * nrm.x * nrm.x * dd2;
+            a[1] = a[1] + w * nrm.x * nrm.y * dd2;
+            a[2] = a[2] + w * nrm.x * nrm.z * dd2;
+            a[4] = a[4] + w * nrm.y * nrm.y * dd2;
+            a[5] = a[5] + w * nrm.y * nrm.z * dd2;
+            a[8] = a[8] + w * nrm.z * nrm.z * dd2;
+            continue;
+        }
+        let wd = V(ia[f], ia[p.nf + f], ia[2u * p.nf + f]);
+        a[0] = a[0] + wd.x * dd.x;
+        a[1] = a[1] + wd.x * dd.y;
+        a[2] = a[2] + wd.x * dd.z;
+        a[4] = a[4] + wd.y * dd.y;
+        a[5] = a[5] + wd.y * dd.z;
+        a[8] = a[8] + wd.z * dd.z;
+    }
+    let r = inv_sym3(a[0], a[1], a[2], a[4], a[5], a[8]);
+    for (var i = 0u; i < 6u; i = i + 1u) { oa[i * p.nc + c] = r[i]; }
+}
+
+// the gradient of cell c from the kept inverse: ia phi, ib boundary values, ic conditions, id the weighted difference
+// vectors, ie the inverse; oa gradient
+fn ls_apply(c: u32) {
+    var b0 = real(0);
+    var b1 = real(0);
+    var b2 = real(0);
+    let vc = ia[c];
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        var dphi: real;
+        var s = real(1);
+        if (f < p.ni) {
+            if (own[f] == c) {
+                dphi = ia[nbr[f]] - vc;
+            } else {
+                dphi = ia[own[f]] - vc;
+                s = real(-1);
+            }
+        } else if (bc_kind(f) == K_EMPTY) {
+            continue;
+        } else {
+            dphi = ib[f - p.ni] - vc;
+        }
+        b0 = b0 + s * id[f] * dphi;
+        b1 = b1 + s * id[p.nf + f] * dphi;
+        b2 = b2 + s * id[2u * p.nf + f] * dphi;
+    }
+    let n = p.nc;
+    oa[c] = ie[c] * b0 + ie[n + c] * b1 + ie[2u * n + c] * b2;
+    oa[n + c] = ie[n + c] * b0 + ie[3u * n + c] * b1 + ie[4u * n + c] * b2;
+    oa[2u * n + c] = ie[2u * n + c] * b0 + ie[4u * n + c] * b1 + ie[5u * n + c] * b2;
+}
+
+// least-squares gradient with the kept inverse, every cell (thread c)
+@compute @workgroup_size(256)
+fn k_grad_lsi(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    ls_apply(c);
+}
+
+// the same for the cells of a list only (thread i is cell ig[i], a whole number in a real): the cells next to the
+// boundary, whose gradient changes when the boundary values do
+@compute @workgroup_size(256)
+fn k_grad_lsl(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    ls_apply(u32(ig[i]));
+}
+
 // Green-Gauss gradient (grad::green_gauss).  ia phi, ib boundary values, ic conditions; oa gradient.
 @compute @workgroup_size(256)
 fn k_grad_gg(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
@@ -216,7 +347,7 @@ fn k_bj(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw
     var psi = real(1);
     for (var k = s0; k < s1; k = k + 1u) {
         let f = cfc[k];
-        let x = fc_at(f);
+        let x = fcv_at(f, c);
         let d = gc.x * (x.x - cv.x) + gc.y * (x.y - cv.y) + gc.z * (x.z - cv.z);
         var r: real;
         if (d > TINY) {
@@ -490,7 +621,7 @@ fn k_conv_lu(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     let fl = id[f];
     var up = nbr[f];
     if (fl >= real(0)) { up = own[f]; }
-    conv_store(f, fl, dotv(gr_at(up), subv(fc_at(f), cc_at(up))));
+    conv_store(f, fl, dotv(gr_at(up), subv(fcv_at(f, up), cc_at(up))));
 }
 
 // inner faces, central differencing.  ia phi, id flux.
@@ -578,9 +709,67 @@ fn k_conv_hybrid(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
     let w = wt[f];
     let gu = gr_at(up);
     let c_corr = bounded_weight(ia[up], ia[dn], dotv(gu, d)) * (w * ia[po] + (real(1) - w) * ia[q] - ia[up]);
-    let u_corr = dotv(gu, subv(fc_at(f), cc_at(up)));
+    let u_corr = dotv(gu, subv(fcv_at(f, up), cc_at(up)));
     let s = clamp(max(ig[po], ig[q]), real(0), real(1));
     let corr = (real(1) - s) * c_corr + s * u_corr;
+    oe[f] = -fl * corr;
+}
+
+// The correction (face value minus the upwind one) of the scheme `code` on inner face f, from the gradient `gv` of the
+// upwind cell (vof/scale.rs face_correction): 0 upwind, 1 linear upwind, 2 central, 3 bounded central (or hybrid's
+// central part), 4 limited linear. ia phi.
+fn split_corr(code: u32, f: u32, fl: real, po: u32, q: u32, gv: V) -> real {
+    var up = q;
+    var dn = po;
+    var d = negv(dl_at(f));
+    if (fl >= real(0)) {
+        up = po;
+        dn = q;
+        d = dl_at(f);
+    }
+    let w = wt[f];
+    let central = w * ia[po] + (real(1) - w) * ia[q] - ia[up];
+    if (code == 0u) { return real(0); }
+    if (code == 1u) { return dotv(gv, subv(fcv_at(f, up), cc_at(up))); }
+    if (code == 2u) { return central; }
+    if (code == 3u) { return bounded_weight(ia[up], ia[dn], dotv(gv, d)) * central; }
+    let jump = ia[dn] - ia[up];
+    if (abs(jump) <= TINY) { return real(0); }
+    let r = real(2) * dotv(gv, d) / jump - real(1);
+    return clamp(real(2) * r, real(0), real(1)) * central;
+}
+
+// The explicit correction of the momentum convection of a scale-resolving free-surface run (vof::scale::convection), in the
+// owner's source scratch `oe` only (run after `k_conv_up`): on the faces of cells the surface cuts and the ones beside them
+// (the split array `ih` is negative in the cells the surface cuts) the correction of the scheme p.i0 (the codes of
+// `split_corr`) with the gradient `ie`; on the others the low-dissipation scheme p.i1 (3 bounded central, 5 the hybrid
+// blend (1 - s) central + s linear upwind with s the larger of the cells' `ih`) with the limited gradient `ig`.
+// own, nbr, wt, dlt, fc, fcn, cc; ia phi, id flux, ie gradient, ig limited gradient, ih split.
+@compute @workgroup_size(256)
+fn k_conv_split(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    let fl = id[f];
+    let po = own[f];
+    let q = nbr[f];
+    var up = q;
+    if (fl >= real(0)) { up = po; }
+    let sp = ih[po];
+    let sn = ih[q];
+    var corr: real;
+    if (sp < real(0) || sn < real(0)) {
+        corr = split_corr(p.i0, f, fl, po, q, V(ie[up], ie[p.nc + up], ie[2u * p.nc + up]));
+    } else {
+        let gl = V(ig[up], ig[p.nc + up], ig[2u * p.nc + up]);
+        if (p.i1 == 5u) {
+            let c_corr = split_corr(3u, f, fl, po, q, gl);
+            let u_corr = dotv(gl, subv(fcv_at(f, up), cc_at(up)));
+            let s = clamp(max(sp, sn), real(0), real(1));
+            corr = (real(1) - s) * c_corr + s * u_corr;
+        } else {
+            corr = split_corr(p.i1, f, fl, po, q, gl);
+        }
+    }
     oe[f] = -fl * corr;
 }
 
@@ -630,6 +819,50 @@ fn k_gather(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
     }
     oa[c] = oa[c] + d;
     ob[c] = ob[c] + s;
+}
+
+// The source of the plain matrix of a transport equation: upwind convection and diffusion without the non-orthogonal part
+// (`k_conv_up` + `k_conv_bnd` + `k_lap_int` + `k_lap_bnd` and their gathers on a zeroed matrix), which is made of the boundary
+// faces' shares only (the inner faces' are exact zeros), summed in the same order: the convection's, then the diffusion's.
+// So the equations that need only this source (`k_t_loss`) do not have to assemble the matrix.
+// own, fpat, cst, cfc, sf, dlt; ia phi, ib boundary values, ic conditions, id flux, ie gamma (per face); oa the source.
+@compute @workgroup_size(256)
+fn k_plain_src(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    var sc = real(0);
+    var sl = real(0);
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        if (f < p.ni) { continue; }
+        let i = f - p.ni;
+        let kind = bc_kind(f);
+        let fl = id[f];
+        var src = real(0);
+        if (kind == K_EMPTY) {
+            // nothing crosses
+        } else if (kind == K_FIXED) {
+            src = -fl * ib[i];
+        } else if (fl >= real(0)) {
+            src = -fl * (ib[i] - ia[own[f]]);
+        } else {
+            src = -fl * ib[i];
+        }
+        sc = sc + src;
+        let s = sf_at(f);
+        let ss = dotv(s, s);
+        var sr = real(0);
+        if (kind == K_FIXED) {
+            let d = dl_at(f);
+            let ds = dotv(d, s);
+            let coef = ie[f] * ss / ds;
+            sr = coef * ib[i];
+        } else if (kind == K_GRAD) {
+            sr = ie[f] * bc_grad(f) * sqrt(ss);
+        }
+        sl = sl + sr;
+    }
+    oa[c] = (real(0) + sc) + sl;
 }
 
 // the time term (ops::ddt): diag += c0 k, source += c1 k old - c2 k old_old with k = coef vol / dt.

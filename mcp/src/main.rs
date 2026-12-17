@@ -37,7 +37,7 @@ lattice Boltzmann method or a finite-volume RANS solver (steady or transient, on
 k-ω SST, Spalart–Allmaras, realizable k-ε or Wilcox k-ω; validation is partial: read the Validated
 range at the end before you rely on a number). For supersonic flow with shock waves, solver_set
 {method: {method: fv_density, flux: hllc|hlle|ausm_plus_up|rusanov}} picks the density-based
-solver: an ideal gas, steady, inviscid (the default) or laminar (physics_set {name, turbulence:
+solver: an ideal gas, steady or transient (physics_set {name, time: transient}: time-accurate, sub-cycled at the stable time step; set the physics' time step and a time limit), inviscid (the default) or laminar (physics_set {name, turbulence:
 laminar}: walls hold the gas and take a temperature or heat flux, forces add friction, scenes
 get Wall heat flux, Wall shear stress and Wall temperature); make the inlet a free stream with
 boundary_set {region, name, kind: {type: free_stream, mach, direction, temperature}}.
@@ -143,7 +143,14 @@ chosen from what the phases are, and eulerian_interaction {physics, phase, inter
 eulerian: {type: inflow, phases: [{phase, fraction, velocity}]} or {type: degassing}} says what
 an inlet brings in, or lets a top wall release the gas. Scenes show Volume fraction of <phase>,
 Velocity of <phase>, Slip velocity and Interphase drag force; the run notes give each phase's
-mass balance and the gas hold-up.
+mass balance and the gas hold-up. Second round: eulerian_population {physics, population:
+{classes, breakup: {type: luo_svendsen}, coalescence: {type: prince_blanch}, dissipation_floor}}
+lets the bubble sizes change (size classes; null off; Scenes show Sauter mean diameter and
+Interfacial area density), eulerian_expansion {physics, enabled} makes the gas an ideal gas at the
+local pressure, and with the physics' energy equation each phase has a temperature (Temperature of
+<phase>, Interphase heat transfer) exchanged by Ranz-Marshall (eulerian_heat {physics, heat});
+phases take temperature, thermal {specific_heat, conductivity} and inflows take temperature and
+diameter.
 Far-field noise: acoustics_set {acoustics: {method: fwh|curle, max_frequency}}, acoustics_source
 {name, source: {type: walls, surfaces: [\"<part>/*\"]} or a permeable sphere, cylinder or box round
 the part and its wake}, acoustics_receiver {name, receiver: {type: point|line|arc|sphere, ...}};

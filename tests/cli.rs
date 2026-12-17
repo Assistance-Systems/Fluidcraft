@@ -267,7 +267,7 @@ fn a_finite_volume_case_is_refused_by_run_and_study() {
         assert!(r.out().is_empty(), "{cmd}: {}", r.out());
     }
     // the density-based method is named too
-    c.solver.method = SolverMethod::FvDensity { flux: Default::default() };
+    c.solver.method = SolverMethod::FvDensity { flux: Default::default(), time: Default::default() };
     c.save(Path::new(file)).unwrap();
     let r = s.run(&["run", file]);
     assert_eq!(r.code(), Some(1), "{}", r.err());

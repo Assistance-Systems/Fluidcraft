@@ -320,7 +320,7 @@ impl RansModel for EllipticBlending {
 
     fn update(&mut self, flow: &FlowState) {
         let m = flow.m;
-        let nu = flow.nu;
+        let nu = |c: usize| flow.nu_at(c);
         let n = m.n_cells();
         let ni = m.n_internal();
         let s2 = flow.strain_rate_squared();
@@ -329,7 +329,7 @@ impl RansModel for EllipticBlending {
 
         // α, with the length scale of the last fields
         let l2: Vec<f64> = (0..n)
-            .map(|c| length_scale(self.k.cells[c], self.epsilon.cells[c], nu).powi(2))
+            .map(|c| length_scale(self.k.cells[c], self.epsilon.cells[c], nu(c)).powi(2))
             .collect();
         let ra = solve_blending(m, &mut self.blending, &l2);
         let alpha = &self.blending.cells;
@@ -339,7 +339,7 @@ impl RansModel for EllipticBlending {
         let gk0 = grad::least_squares(m, &self.k);
         self.k.update_boundary(m, Some(&gk0));
         let gk = grad::least_squares(m, &self.k);
-        let gam_k: Vec<f64> = (0..n).map(|c| 0.5 * nu + self.nut[c] / SIGMA_K).collect();
+        let gam_k: Vec<f64> = (0..n).map(|c| 0.5 * nu(c) + self.nut[c] / SIGMA_K).collect();
         let gam_kf = ops::interpolate(m, &gam_k);
         let sp_k: Vec<f64> = (0..n)
             .map(|c| {
@@ -349,7 +349,7 @@ impl RansModel for EllipticBlending {
                 );
                 // E/k = 2 C_k (1 − α)³ ν ν_t |∂²U/∂n²|² / ε
                 let near = (1.0 - alpha[c]).powi(3);
-                e / k + 2.0 * C_K * near * nu * self.nut[c] * d2[c] / e
+                e / k + 2.0 * C_K * near * nu(c) * self.nut[c] * d2[c] / e
             })
             .collect();
         let rk = solve_transport(
@@ -365,21 +365,21 @@ impl RansModel for EllipticBlending {
         );
 
         // ε: the wall value ν k_P / y_P² from the new k; source C_ε1 P/T, sink C_ε2 ε/T
-        for w in &flow.wall.faces {
+        for (i, w) in flow.wall.faces.iter().enumerate() {
             self.epsilon.boundary[w.face - ni] =
-                (nu * self.k.cells[w.cell] / (w.d * w.d)).max(EPS_FLOOR);
+                (flow.nu_wall(i) * self.k.cells[w.cell] / (w.d * w.d)).max(EPS_FLOOR);
         }
         let mut su_e = vec![0.0; n];
         let mut sp_e = vec![0.0; n];
         for c in 0..n {
-            let t = time_scale(self.k.cells[c], self.epsilon.cells[c], nu);
+            let t = time_scale(self.k.cells[c], self.epsilon.cells[c], nu(c));
             su_e[c] = C_EPS1 * prod[c] / t;
             sp_e[c] = C_EPS2 / t;
         }
         let ge0 = grad::least_squares(m, &self.epsilon);
         self.epsilon.update_boundary(m, Some(&ge0));
         let ge = grad::least_squares(m, &self.epsilon);
-        let gam_e: Vec<f64> = (0..n).map(|c| 0.5 * nu + self.nut[c] / SIGMA_EPS).collect();
+        let gam_e: Vec<f64> = (0..n).map(|c| 0.5 * nu(c) + self.nut[c] / SIGMA_EPS).collect();
         let gam_ef = ops::interpolate(m, &gam_e);
         let re = solve_transport(
             flow,
@@ -401,7 +401,7 @@ impl RansModel for EllipticBlending {
                 self.k.cells[c].max(K_FLOOR),
                 self.epsilon.cells[c].max(EPS_FLOOR),
             );
-            let t = time_scale(k, e, nu);
+            let t = time_scale(k, e, nu(c));
             let a3 = alpha[c].powi(3);
             let homogeneous = (C1 - 1.0 + C2 * prod[c] / e) / t;
             su_p[c] = a3 * homogeneous * PHI_ISOTROPIC;
@@ -410,7 +410,7 @@ impl RansModel for EllipticBlending {
         let gp0 = grad::least_squares(m, &self.phi);
         self.phi.update_boundary(m, Some(&gp0));
         let gp = grad::least_squares(m, &self.phi);
-        let gam_p: Vec<f64> = (0..n).map(|c| 0.5 * nu + self.nut[c] / SIGMA_PHI).collect();
+        let gam_p: Vec<f64> = (0..n).map(|c| 0.5 * nu(c) + self.nut[c] / SIGMA_PHI).collect();
         let gam_pf = ops::interpolate(m, &gam_p);
         let rp = solve_transport(
             flow,
@@ -434,7 +434,7 @@ impl RansModel for EllipticBlending {
                 self.epsilon.cells[c],
                 self.phi.cells[c],
                 s2[c].max(0.0).sqrt(),
-                nu,
+                nu(c),
             );
         }
         self.residuals = [rk, re, rp, ra];

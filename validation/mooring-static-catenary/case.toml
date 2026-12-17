@@ -21,7 +21,7 @@ horizontal_distance = 837.5            # m, fairlead on the seabed, 2 m past the
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "PHYS mooring"
 tests = "Quasi-static catenary of a mooring line: fairlead and anchor tensions, length on the seabed, seabed friction, elastic stretch, against the exact solution"
 doc = ""

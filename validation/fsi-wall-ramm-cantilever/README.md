@@ -23,7 +23,7 @@ flow; a time step that resolves both the square's vortex shedding and the 3 Hz b
 more steps per period.
 
 ## Results
-None yet: the case has not been run as the benchmark (status `not-validated`). The quick tier
+None yet: the case has not been run as the benchmark (status `not-validated`). Re-run 2026-12-17 (release build): the smoke test passes in 0.5 s (once built). reference.csv holds no published numbers yet, and the square cylinder and cantilever mesh is not in the repository, so nothing is compared with Wall and Ramm's measurements. The quick tier
 runs the coupled solver's smoke test instead (`aitken_and_explicit_coupling_stay_finite`: Aitken and explicit coupling of a panel in a channel stay bounded).
 
 ## Tolerances

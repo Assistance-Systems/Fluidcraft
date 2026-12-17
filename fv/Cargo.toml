@@ -46,3 +46,11 @@ required-features = ["gpu"]
 [[example]]
 name = "gpu_twophase_bench"
 required-features = ["gpu"]
+
+[[example]]
+name = "gpu_les_bench"
+required-features = ["gpu"]
+
+[[example]]
+name = "gpu_amg_profile"
+required-features = ["gpu"]

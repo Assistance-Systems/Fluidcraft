@@ -1,0 +1,49 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fsi-turek-hron-csm2"
+title = "Turek & Hron CSM2: flag under gravity, static (mu_s 2 MPa)"
+mu_s = 2.0e6
+
+[harness]
+solver = "fv"
+status = "validated"
+work_package = "FSI"
+tests = "Finite-element solid: static tip displacement of a stiffer flag, refinement on four meshes (three in the standard tier) against the benchmark's finest level"
+doc = "VALIDATION.md#finite-element-solid-for-fsi-turek--hron-csm-and-the-coupled-panel"
+runner = "cargo-test"
+
+# 16 x 2 elements: ux within 6 % and uy within 2 % of the benchmark (measured -1.590 % and -0.916 %).
+[[harness.run]]
+grid = "coarse"
+tier = "quick"
+package = "fluidcraft-fsi"
+test = "solid_csm"
+filter = "csm2_static_tip_displacement"
+
+# 16 x 2, 32 x 4 and 64 x 8 elements (CSM1 and CSM2 together, 35 s): the error falls to under 0.3 of the coarse one at 32 x 4 and
+# the finest is within 0.35 % (ux) and 0.2 % (uy) of the benchmark.
+[[harness.run]]
+grid = "mesh-study"
+tier = "standard"
+package = "fluidcraft-fsi"
+test = "solid_csm"
+filter = "csm1_and_csm2_converge_with_the_mesh"
+ignored = true
+
+# The benchmark's tip displacement lies between that of a straight-rooted block 0.35 m long and one 0.35101 m long (64 x 8, 58 s).
+[[harness.run]]
+grid = "arc-root"
+tier = "standard"
+package = "fluidcraft-fsi"
+test = "solid_csm"
+filter = "the_benchmarks_arc_root_lies_between_the_two_straight_roots"
+ignored = true
+
+# 128 x 16 elements, the two blocks, CSM1 and CSM2 together on two threads (342 s, 720 MB peak): the benchmark lies between them, 60 to 95 % of
+# the way to the longer one (measured 78 %).
+[[harness.run]]
+grid = "128x16-roots"
+tier = "full"
+package = "fluidcraft-fsi"
+test = "solid_csm_fine"
+filter = "csm1_and_csm2_on_the_128_by_16_mesh_with_the_two_straight_roots"
+ignored = true

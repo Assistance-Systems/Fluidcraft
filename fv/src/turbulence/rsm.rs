@@ -421,7 +421,7 @@ impl Rsm {
         for (i, w) in flow.wall.faces.iter().enumerate() {
             let c = w.cell;
             let (d, y_plus) = flow.wall.effective(i, flow.nu);
-            let w_vis = 6.0 * flow.nu / (beta * d * d);
+            let w_vis = 6.0 * flow.nu_wall(i) / (beta * d * d);
             let w_log = flow.wall.u_tau[i] / (C_MU.sqrt() * KAPPA * d);
             let (w_cell, w_face, g) = match flow.wall.treatment_at(i) {
                 WallTreatment::LowYPlus => (w_vis, 10.0 * w_vis, 0.0),
@@ -451,7 +451,7 @@ impl RansModel for Rsm {
 
     fn update(&mut self, flow: &FlowState) {
         let m = flow.m;
-        let nu = flow.nu;
+        let nu = |c: usize| flow.nu_at(c);
         let n = m.n_cells();
         if self.sym.is_none() {
             let sym = stress::symmetry_axes(m, flow.u, &self.kinds);
@@ -479,7 +479,7 @@ impl RansModel for Rsm {
             .map(|c| [0, 1, 2].map(|x| 0.5 * (gr[0][c][x] + gr[1][c][x] + gr[2][c][x])))
             .collect();
         let mut g = stress::cell_gradients(flow.grad_u, n);
-        stress::wall_gradients(m, flow.u, flow.wall, nu, &mut g);
+        stress::wall_gradients(m, flow.u, flow.wall, flow.nu, &mut g);
 
         // Blending, and the sources from the stresses as they stand.
         let eps_set = Coefficients::EPSILON;
@@ -492,7 +492,7 @@ impl RansModel for Rsm {
             let kw = dot(gk[c], gw[c]);
             let cd = (eps_set.sigma_d / w * kw).max(1e-20);
             let zeta = (k.sqrt() / (C_MU * w * y))
-                .max(500.0 * nu / (w * y * y))
+                .max(500.0 * nu(c) / (w * y * y))
                 .min(4.0 * eps_set.sigma_w * k / (cd * y * y));
             f1[c] = zeta.powi(4).tanh();
             let co = Coefficients::blend(f1[c]);
@@ -523,7 +523,7 @@ impl RansModel for Rsm {
         // The six stress equations, with the simple-diffusion diffusivity.
         let gam: Vec<f64> = (0..n)
             .map(|c| {
-                nu + Coefficients::blend(f1[c]).stress_diffusivity() * self.k[c]
+                nu(c) + Coefficients::blend(f1[c]).stress_diffusivity() * self.k[c]
                     / self.omega.cells[c]
             })
             .collect();
@@ -556,7 +556,7 @@ impl RansModel for Rsm {
 
         // ω equation.
         let gam_w: Vec<f64> = (0..n)
-            .map(|c| nu + Coefficients::blend(f1[c]).sigma_w * self.k[c] / self.omega.cells[c])
+            .map(|c| nu(c) + Coefficients::blend(f1[c]).sigma_w * self.k[c] / self.omega.cells[c])
             .collect();
         let mut gam_wf = ops::interpolate(m, &gam_w);
         super::sst::near_wall_flux(m, flow.y, &self.omega.cells, &mut gam_wf);

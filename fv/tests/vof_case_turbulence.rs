@@ -166,10 +166,10 @@ fn laminar_physics_has_no_turbulence_and_a_mesh_without_a_wall_stays_laminar_wit
 /// node and what to do, for a case that skipped the check.
 #[test]
 fn a_model_the_free_surface_solver_does_not_run_is_refused() {
-    for t in ["les", "des", "spalart_allmaras", "realizable_k_epsilon", "k_omega", "k_omega_sst_sas", "k_omega_earsm", "inviscid", "k_omega_sst_gamma"] {
+    for t in ["k_omega_earsm", "inviscid", "k_omega_sst_gamma"] {
         let setup = box_setup(t, false, json!({}));
         let e = free_surface_run(&setup, "Tank", box_mesh()).err().unwrap_or_else(|| panic!("{t} was built"));
-        assert!(e.message.contains("laminar flow or k-ω SST"), "{t}: {}", e.message);
+        assert!(e.message.contains(fluidcraft_case::turbulence_options::FREE_SURFACE_MODELS), "{t}: {}", e.message);
         assert_eq!(e.node.as_ref().map(|n| n.0.as_str()), Some("physics/Flow"), "{t}");
         assert!(e.hint.as_deref().is_some_and(|h| h.contains("k-ω SST")), "{t}");
     }

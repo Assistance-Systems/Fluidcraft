@@ -140,12 +140,15 @@ pub struct Restart {
 
 /// A restart file of a finite-volume run: the solver, the free body when there is one, and
 /// the run's step count.
-fn restart_writer(solver: &dyn Solver, body: Option<&SixDof>, steps: usize) -> Writer {
+fn restart_writer(solver: &dyn Solver, body: Option<&SixDof>, mooring: Option<&crate::mooring::MooringRun>, steps: usize) -> Writer {
     let mut w = fluidcraft_case::restart::writer(steps as u64, solver.time());
     w.str("run/solver", "fv");
     w.scope("flow", |w| solver.save(w));
     if let Some(b) = body {
         w.object("body", b);
+    }
+    if let Some(m) = mooring {
+        m.save(&mut w);
     }
     w
 }
@@ -357,7 +360,7 @@ pub fn run_live(
             }
             Err(e) => Err(e),
         }
-    } else if let fluidcraft::case::SolverMethod::FvDensity { flux } = case.solver.method {
+    } else if let fluidcraft::case::SolverMethod::FvDensity { flux, .. } = case.solver.method {
         let flux = match flux {
             fluidcraft::case::GasFlux::Hllc => FluxScheme::Hllc,
             fluidcraft::case::GasFlux::Hlle => FluxScheme::Hlle,
@@ -861,6 +864,14 @@ fn run_solver(
                 Some(_) => Err(fluidcraft_case::CheckpointError::Mismatch("the restart file has no free body; this case has one".into())),
                 None => Ok(()),
             })
+            .and_then(|_| match mooring.as_mut() {
+                Some(m) => m.load(&mut r).map(|note| {
+                    if let Some(n) = note {
+                        sink(RunEvent::Note(n));
+                    }
+                }),
+                None => Ok(()),
+            })
         };
         if let Err(e) = loaded {
             return fail(&mut rec, format!("cannot continue from {}: {e}", path.display()));
@@ -907,9 +918,9 @@ fn run_solver(
     }
     let steps0 = steps;
     let mut autosave = fluidcraft_case::restart::Autosave::new(if rec.is_some() { restart.autosave } else { fluidcraft_case::restart::AutosaveSettings::OFF }, steps as u64);
-    let save_restart = |rec: &mut Option<(RunWriter, SaveFieldsSettings)>, solver: &dyn Solver, body: Option<&SixDof>, steps: usize| {
+    let save_restart = |rec: &mut Option<(RunWriter, SaveFieldsSettings)>, solver: &dyn Solver, body: Option<&SixDof>, mooring: Option<&crate::mooring::MooringRun>, steps: usize| {
         if let Some((w, _)) = rec.as_mut() {
-            if let Err(e) = w.save_restart(steps as u64, solver.time(), restart_writer(solver, body, steps), restart.autosave.keep) {
+            if let Err(e) = w.save_restart(steps as u64, solver.time(), restart_writer(solver, body, mooring, steps), restart.autosave.keep) {
                 sink(RunEvent::Note(format!("could not save the restart file: {e}")));
             }
         }
@@ -1284,7 +1295,7 @@ fn run_solver(
                 }
             }
             if autosave.due(steps as u64) {
-                save_restart(&mut rec, solver.as_ref(), body.as_ref(), steps);
+                save_restart(&mut rec, solver.as_ref(), body.as_ref(), mooring.as_ref(), steps);
                 autosave.saved(steps as u64);
                 restart_at = steps;
             }
@@ -1358,7 +1369,7 @@ fn run_solver(
             sink(RunEvent::Note(n));
         }
         if restart.autosave.enabled() && steps > restart_at {
-            save_restart(&mut rec, solver.as_ref(), body.as_ref(), steps);
+            save_restart(&mut rec, solver.as_ref(), body.as_ref(), mooring.as_ref(), steps);
             restart_at = steps;
         }
         if let Some((w, _)) = rec.as_mut() {

@@ -1,0 +1,24 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "eulerian-subsea-plume-expansion"
+title = "Deep bubble plume with expanding gas (Milgram 1983)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-EULERIAN-07"
+tests = "Eulerian two-fluid model with gas expansion: gas released at depth expands as it rises; the gas volume flux grows with the pressure ratio (exact for the model in a 1-D column), and a round plume's centreline velocity and width against height with the expansion included"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test (README): the 20 m column with expanding gas, gas volume flux against the pressure ratio.
+[[harness.run]]
+grid = "column-2x40"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "eulerian_second"
+filter = "expanding_gas_in_a_deep_column_has_a_volume_flux_that_grows_with_the_pressure_ratio"
+
+[setup]
+source = "air released from a small source on the floor of a deep body of still water (round plume); plume heights 3.66 to 50 m, gas flow rates 0.0002 to 0.59 normal m3/s (Milgram 1983)"
+model = "Eulerian multiphase, air bubbles in water, gas expansion on, automatic interaction, Sato bubble-induced turbulence, transient, k-epsilon or SST; source an inlet with the gas mass flow, water surface a degassing slip wall (or an outlet at atmospheric pressure)"
+measured = "mean vertical water velocity on the plume's centreline and the plume width against height"

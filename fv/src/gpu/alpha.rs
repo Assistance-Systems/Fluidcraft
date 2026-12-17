@@ -157,6 +157,9 @@ impl GpuAlpha {
     /// The transport of `alpha` by the face flux `flux` (volume flux through every face, positive out of the owner;
     /// the array is shared: write the next step's flux into it before [`GpuAlpha::advance`]) on the operators `dev`.
     pub fn new(dev: &FvDevice, alpha: GpuField, flux: &GpuArray, settings: AlphaSettings) -> Result<GpuAlpha, String> {
+        if dev.has_periodic_faces() {
+            return Err("the free-surface transport is not on the device for a mesh with periodic faces (the compressive flux compares the centres of the two cells of a face without the period): run the case on the CPU".into());
+        }
         let (nc, nf, nb) = (dev.n_cells(), dev.n_faces(), dev.n_boundary());
         if alpha.cells.len != nc || alpha.boundary.len != nb || alpha.cells.prec != dev.prec {
             return Err(format!("the field {} does not belong to this mesh and precision", alpha.name));

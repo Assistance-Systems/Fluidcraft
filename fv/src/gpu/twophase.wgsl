@@ -322,12 +322,12 @@ fn k_tp_nocorr(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
 
 // The pressure equation's source: each cell adds its faces' corrections in face order (the owner's sign for the
 // owner, the opposite for the neighbour, boundary faces only for their owner), then -div.
-// own, cst, cfc; ia the corrections, ib div; oa the source (in place).
+// own, cst, cfc; ia the corrections, ib div, ic the source the matrix's other terms made (the base); oa the source.
 @compute @workgroup_size(256)
 fn k_tp_psrc(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
     if (c >= p.n) { return; }
-    var s = oa[c];
+    var s = ic[c];
     for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
         let f = cfc[k];
         if (own[f] == c) {
@@ -353,6 +353,63 @@ fn k_tp_diff(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     let i = gid(g, nw);
     if (i >= p.n) { return; }
     oa[i] = ia[i] - ib[i];
+}
+
+// The area |S_f| of every face (thread f, p.n = nf), for k_tp_recon_i.  sf; oa the area.
+@compute @workgroup_size(256)
+fn k_tp_area(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    let s = sf_at(f);
+    oa[f] = sqrt(dotv(s, s));
+}
+
+// The inverse of the matrix sum S_f S_f^T / |S_f| of every cell that `k_tp_recon` solves with (thread c), six planes of nc
+// (xx, xy, xz, yy, yz, zz), zero where it is singular.  cst, cfc, sf; ia the areas; oa the inverse.
+@compute @workgroup_size(256)
+fn k_tp_recon_inv(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    var t: array<real, 6>;
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        let s = sf_at(f);
+        let a = ia[f];
+        t[0] = t[0] + s.x * s.x / a;
+        t[1] = t[1] + s.x * s.y / a;
+        t[2] = t[2] + s.x * s.z / a;
+        t[3] = t[3] + s.y * s.y / a;
+        t[4] = t[4] + s.y * s.z / a;
+        t[5] = t[5] + s.z * s.z / a;
+    }
+    let r = inv_sym3(t[0], t[1], t[2], t[3], t[4], t[5]);
+    for (var i = 0u; i < 6u; i = i + 1u) { oa[i * p.nc + c] = r[i]; }
+}
+
+// `k_tp_recon` with the inverse of the cell's matrix and the areas kept (made once for the mesh by the two kernels above):
+// only the right-hand side is summed over the faces.  cst, cfc, sf; ia phig, ib the pressure flux, ic rAUf, id the areas,
+// ie the inverse; oa the vector (3 planes of nc).
+@compute @workgroup_size(256)
+fn k_tp_recon_i(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    var b0 = real(0);
+    var b1 = real(0);
+    var b2 = real(0);
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        let s = sf_at(f);
+        let a = id[f];
+        var fo = real(0);
+        if (ic[f] > real(0)) { fo = (ia[f] - ib[f]) / ic[f]; }
+        b0 = b0 + s.x * fo / a;
+        b1 = b1 + s.y * fo / a;
+        b2 = b2 + s.z * fo / a;
+    }
+    let n = p.nc;
+    oa[c] = ie[c] * b0 + ie[n + c] * b1 + ie[2u * n + c] * b2;
+    oa[n + c] = ie[n + c] * b0 + ie[3u * n + c] * b1 + ie[4u * n + c] * b2;
+    oa[2u * n + c] = ie[2u * n + c] * b0 + ie[4u * n + c] * b1 + ie[5u * n + c] * b2;
 }
 
 // The cell vectors from the face forces (phig - p_flux) / rAUf (TwoPhase::reconstruct): the least-squares inverse of
@@ -501,5 +558,22 @@ fn k_tp_wsum2(@builtin(local_invocation_id) l: vec3<u32>) {
         }
         if (l.x == 0u) { oa[plane] = tp_s[0]; }
         workgroupBarrier();
+    }
+}
+
+// The split of the momentum convection of a scale-resolving free-surface run (the `ih` of `k_conv_split`): -1 in the cells the
+// surface cuts (sc[0] < alpha < sc[1]), else the upwind weight sigma of the hybrid scheme (p.i0 = 1) or 0.
+// ia alpha (cells), ib sigma (cells); sc [0.01, 0.99]; oa the split.
+@compute @workgroup_size(256)
+fn k_tp_split(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let a = ia[c];
+    if (a > sc[0] && a < sc[1]) {
+        oa[c] = real(-1);
+    } else if (p.i0 == 1u) {
+        oa[c] = ib[c];
+    } else {
+        oa[c] = real(0);
     }
 }

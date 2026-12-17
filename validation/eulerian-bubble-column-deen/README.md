@@ -1,5 +1,8 @@
 # Square bubble column, two-fluid model (Deen, Solberg & Hjertager 2001) (`eulerian-bubble-column-deen`)
 
+**Status: not validated.** No published number could be read: Deen, Solberg & Hjertager (2001) give their PIV profiles in figures, and no open table of them was found (searched 2026-12-17; the HZDR data set found is another loop and restricted), so the case has no benchmark leg and the full 3-D run is not set up. The quick run, a small 2-D column held to the drift-flux balance and to the phases' mass balances, passes (re-run 2026-12-17; numbers in Results from the earlier run).
+
+
 ## Purpose
 Validation of the Eulerian (two-fluid) model in the standard laboratory bubble column: air rises
 from a sparger in the middle of the floor of a square column of water, the bubble plume

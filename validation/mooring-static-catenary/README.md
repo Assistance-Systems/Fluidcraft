@@ -2,10 +2,13 @@
 
 <!-- Validation write-up in the style of a published validation manual. Keep every section. -->
 
-**Status: not validated (skeleton).** The quick run is a check of the catenary solver against
-the exact solution that passes (code verification). What is not set up yet is the same check
-through a run: a body held at rest in calm water by one line in a free-surface run, with the
-tension the run records in `mooring.csv` against the exact catenary at its fairlead.
+**Status: verified.** The quick run checks the catenary solver against the exact solution and
+passes with errors of at most 6.3e-12 (re-run 2026-12-17, release build): code verification, no
+published measurement is involved. The same check through a run (a body held at rest in calm
+water by one line in a free-surface run, with the tension the run records in `mooring.csv`
+against the exact catenary at its fairlead) is not set up; the dynamic line's rest state is
+compared with the same catenary in `mooring-dynamic-static-catenary`, and a line with a moving
+upper end against measurements in `mooring-dynamic-oscillated-cable`.
 
 ## Purpose
 Every catenary mooring line in FluidCraft is solved as a quasi-static elastic catenary at each
@@ -42,7 +45,7 @@ The numbers in reference.csv are these formulas evaluated in double precision.
   and `body.mooring_curve` show the tension at the start without a run.
 
 ## Results
-Measured on 2026-12-04 (`cargo test -p fluidcraft-motion --test mooring static_catenary -- --nocapture`):
+Measured on 2026-12-04 and re-run unchanged on 2026-12-17 (`cargo test --release -p fluidcraft-motion --test mooring static_catenary -- --nocapture`):
 
 | Metric | FluidCraft | Exact | Relative error | Tolerance |
 | --- | --- | --- | --- | --- |

@@ -61,6 +61,8 @@
 //! Written from the papers and books cited, not from any CFD code.
 
 pub mod case;
+pub mod popbal;
+pub mod thermo;
 
 use crate::field::{Bc, ScalarField};
 use crate::matrix::LduMatrix;
@@ -122,11 +124,31 @@ pub struct Settings {
     pub correctors: usize,
     /// Courant number of the automatic time step ([`TwoFluid::max_dt`]).
     pub courant: f64,
+    /// A population balance of the dispersed phase ([`popbal`]); None: one diameter.
+    pub population: Option<popbal::PopSettings>,
+    /// Bubble sizes coming in through inlets that give their own, by patch name, m.
+    pub inlet_diameters: Vec<(String, f64)>,
+    /// Heat between the phases ([`thermo`]); None: no temperatures.
+    pub heat: Option<thermo::HeatSettings>,
+    /// The dispersed gas as an ideal gas ([`thermo`]); None: constant density.
+    pub gas: Option<thermo::GasSettings>,
 }
 
 impl Settings {
     pub fn new(pair: Pair, gravity: V3) -> Settings {
-        Settings { pair, gravity, bit: 0.0, dispersed_turbulent: true, dispersed_no_slip: false, correctors: 3, courant: 0.5 }
+        Settings {
+            pair,
+            gravity,
+            bit: 0.0,
+            dispersed_turbulent: true,
+            dispersed_no_slip: false,
+            correctors: 3,
+            courant: 0.5,
+            population: None,
+            inlet_diameters: vec![],
+            heat: None,
+            gas: None,
+        }
     }
 }
 
@@ -221,6 +243,12 @@ pub struct TwoFluid {
     /// The face fluxes come from a pressure solve (else the first step makes them so before it
     /// moves the volume fractions).
     pub(crate) projected: bool,
+    /// The population balance's classes, when on.
+    pub pop: Option<popbal::PopBal>,
+    /// Heat between the phases, when on.
+    pub heat: Option<thermo::HeatState>,
+    /// Expanding gas, when on.
+    pub gas: Option<thermo::GasState>,
 }
 
 /// Unit vector against gravity (+z without gravity).
@@ -369,8 +397,26 @@ impl TwoFluid {
             ledger: Ledger { dispersed0, continuous0, ..Default::default() },
             last: StepStats::default(),
             projected: false,
+            pop: None,
+            heat: None,
+            gas: None,
             m,
         };
+        if let Some(ps) = s.settings.population.clone() {
+            let mut pop = popbal::PopBal::new(ps, &s.alpha, s.m.mesh.patches().len());
+            for (k, p) in s.m.mesh.patches().iter().enumerate() {
+                if let Some((_, d)) = s.settings.inlet_diameters.iter().find(|(n, _)| *n == p.name) {
+                    pop.inlet[k] = popbal::PopBal::share_of(&pop.x, *d);
+                }
+            }
+            s.pop = Some(pop);
+        }
+        if let Some(h) = s.settings.heat.clone() {
+            s.heat = Some(thermo::HeatState::new(h, n));
+        }
+        if let Some(g) = s.settings.gas {
+            s.gas = Some(thermo::GasState::new(g, n));
+        }
         s.start_fluxes();
         s.last.alpha_min = s.alpha.iter().copied().fold(f64::INFINITY, f64::min);
         s.last.alpha_max = s.alpha.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -470,12 +516,19 @@ impl TwoFluid {
                 (0..m.n_cells())
                     .map(|c| {
                         let ur = norm(sub(self.ud_at(c), self.uc_at(c)));
-                        coefficient * pr.rho_c * k[c] / pr.drag_per_fraction(self.alpha[c], ur).max(1e-300)
+                        coefficient * pr.rho_c * k[c] / self.pair_at(c).drag_per_fraction(self.alpha[c], ur).max(1e-300)
                     })
                     .collect()
             }
         };
         Some((0..ni).map(|f| m.weight[f] * cell[own[f]] + (1.0 - m.weight[f]) * cell[nb[f]]).collect())
+    }
+
+    /// The cell highest against gravity (where the surface's pressure is held with expanding gas).
+    fn top_cell(&self) -> usize {
+        let up = up_of(self.settings.gravity);
+        let cc = self.m.mesh.cell_centres();
+        (0..cc.len()).max_by(|&a, &b| dot(cc[a], up).total_cmp(&dot(cc[b], up))).unwrap_or(0)
     }
 
     pub fn uc_at(&self, c: usize) -> V3 {
@@ -563,8 +616,22 @@ impl TwoFluid {
             let now_d: [Vec<f64>; 3] = [0, 1, 2].map(|i| self.ud[i].cells.clone());
             self.correct(dt, &now_c, &now_d, &mut st)?;
             self.projected = true;
+            self.init_gas();
         }
+        let alpha_old = if self.gas.is_some() || self.heat.is_some() { self.alpha.clone() } else { vec![] };
         st.substeps = self.transport(dt);
+        if self.gas.is_some() {
+            self.gas_update(&alpha_old, dt);
+            if let Some(pop) = self.pop.as_mut() {
+                pop.renormalise(&self.alpha);
+            }
+        }
+        if self.pop.is_some() {
+            self.population_step(dt);
+        }
+        if self.heat.is_some() {
+            self.heat_step(dt, &alpha_old);
+        }
         let old_c: [Vec<f64>; 3] = [0, 1, 2].map(|i| self.uc[i].cells.clone());
         let old_d: [Vec<f64>; 3] = [0, 1, 2].map(|i| self.ud[i].cells.clone());
         if let Some(t) = self.turbulence.as_mut() {
@@ -688,6 +755,12 @@ impl TwoFluid {
             for (d, gf) in self.gd.iter_mut().zip(&g).take(nf) {
                 *d += w * gf;
             }
+            if let Some(pop) = self.pop.as_mut() {
+                pop.advect(m, &self.alpha, &self.bcs, &g, h);
+            }
+            if let Some(gas) = self.gas.as_mut() {
+                thermo::gas_advect(m, &self.bcs, gas, self.heat.as_ref(), &g, h);
+            }
             let mut change = vec![0.0; n];
             for f in 0..nf {
                 change[own[f]] -= g[f];
@@ -706,6 +779,9 @@ impl TwoFluid {
                     a = 1.0;
                 }
                 self.alpha[c] = a;
+            }
+            if let Some(pop) = self.pop.as_mut() {
+                pop.renormalise(&self.alpha);
             }
         }
         // the continuous phase's flux through the inside faces: the mixture's less the dispersed
@@ -755,19 +831,22 @@ impl TwoFluid {
         let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
         let sf = m.mesh.face_areas();
         let vol = m.mesh.cell_volumes();
-        let pr = self.settings.pair;
-        let (rc, rd) = (pr.rho_c, pr.rho_d);
+        let pr0 = self.settings.pair;
+        let (rc, rd0) = (pr0.rho_c, pr0.rho_d);
         let g = self.settings.gravity;
         // the dispersed phase's buoyancy per unit mass (the continuous phase's weight is in the
-        // pressure)
-        let fb = scale(g, 1.0 - rc / rd);
+        // pressure); with expanding gas the factor 1 − ρ_c/ρ_d of each cell
+        let fb = scale(g, 1.0 - rc / rd0);
+        let var_rho = self.gas.as_ref().is_some_and(|g| g.started);
+        let fbs: Vec<f64> = if var_rho { (0..n).map(|c| 1.0 - rc / self.pair_at(c).rho_d).collect() } else { vec![] };
+        let fb_cell = |c: usize| if var_rho { scale(g, fbs[c]) } else { fb };
         let ac: Vec<f64> = self.alpha.iter().map(|a| (1.0 - a).max(ALPHA_MIN)).collect();
         let ad: Vec<f64> = self.alpha.iter().map(|a| a.max(ALPHA_MIN)).collect();
         let guc: [Vec<V3>; 3] = [0, 1, 2].map(|i| grad::least_squares(m, &self.uc[i]));
         let gud: [Vec<V3>; 3] = [0, 1, 2].map(|i| grad::least_squares(m, &self.ud[i]));
         // the turbulence and bubble-induced eddy viscosities
         let nut: Vec<f64> = self.turbulence.as_ref().map_or_else(|| vec![0.0; n], |t| t.nut().to_vec());
-        let (nu_c0, nu_d0) = (pr.mu_c / rc, pr.mu_d / rd);
+        let nu_c0 = pr0.mu_c / rc;
         let mut nu_c = vec![0.0; n];
         let mut nu_d = vec![0.0; n];
         // drag and virtual mass of each cell: B_k (1/s) and the virtual-mass factor c_v,k
@@ -776,6 +855,8 @@ impl TwoFluid {
         // explicit forces per unit mass, m/s²
         let (mut fc, mut fdx) = (vec![[0.0; 3]; n], vec![[0.0; 3]; n]);
         for c in 0..n {
+            let pr = self.pair_at(c);
+            let rd = pr.rho_d;
             let (u_c, u_d) = (self.uc_at(c), self.ud_at(c));
             let ur = sub(u_d, u_c);
             let urm = norm(ur);
@@ -788,7 +869,7 @@ impl TwoFluid {
             self.drag[c] = scale(sub(u_c, u_d), kd * a);
             self.nu_bit[c] = self.settings.bit * a * pr.diameter * urm;
             nu_c[c] = nu_c0 + nut[c] + self.nu_bit[c];
-            nu_d[c] = nu_d0 + if self.settings.dispersed_turbulent { nut[c] } else { 0.0 };
+            nu_d[c] = pr.mu_d / rd + if self.settings.dispersed_turbulent { nut[c] } else { 0.0 };
             let (mut f_c, mut f_d) = ([0.0; 3], [0.0; 3]);
             // virtual mass: the convective parts of the other phase's acceleration
             if pr.virtual_mass > 0.0 {
@@ -846,6 +927,7 @@ impl TwoFluid {
                 hbya_c[c][i] = (a_d * h_c + b_c * h_d) / det;
                 hbya_d[c][i] = (a_c * h_d + b_d * h_c) / det;
             }
+            let rd = if var_rho { self.pair_at(c).rho_d } else { rd0 };
             dc[c] = v * (a_d / rc + b_c / rd) / det;
             dd[c] = v * (a_c / rd + b_d / rc) / det;
             rcf[c] = v * b_c / det;
@@ -887,7 +969,8 @@ impl TwoFluid {
         }
         // spread the level flux over the degassing faces by the continuous phase's fraction
         let has_degassing = self.bcs.contains(&PatchBc::Degassing);
-        let level_total = if !self.fixed_pressure && has_degassing { -(boundary_in + degas_out) } else { 0.0 };
+        let expansion: f64 = self.gas.as_ref().map_or(0.0, |g| (0..n).map(|c| g.dilatation[c] * vol[c]).sum());
+        let level_total = if !self.fixed_pressure && has_degassing { expansion - (boundary_in + degas_out) } else { 0.0 };
         let total_area: f64 = (ni..nf).filter(|&f| self.bcs[m.face_patch[f - ni]] == PatchBc::Degassing).map(|f| norm(sf[f])).sum();
         for f in ni..nf {
             let b = f - ni;
@@ -900,7 +983,12 @@ impl TwoFluid {
         }
         for f in 0..nf {
             let p = own[f];
-            let sb = dot(fb, sf[f]);
+            let sb = if var_rho {
+                let fq = if f < ni { lerp(m.weight[f], fbs[p], fbs[nb[f]]) } else { fbs[p] };
+                fq * dot(g, sf[f])
+            } else {
+                dot(fb, sf[f])
+            };
             if f < ni {
                 let q = nb[f];
                 let w = m.weight[f];
@@ -937,11 +1025,32 @@ impl TwoFluid {
                 _ => a.source[p] -= fixed_flux[b],
             }
         }
+        if let Some(gas) = &self.gas {
+            // the gas's expansion the liquid must make room for: ∇·Φ = S
+            #[allow(clippy::needless_range_loop)]
+            for c in 0..n {
+                a.source[c] += gas.dilatation[c] * vol[c];
+            }
+            if gas.p_used.len() == n {
+                // … and the gas's response to the correction's pressure change, implicitly
+                #[allow(clippy::needless_range_loop)]
+                for c in 0..n {
+                    let k = gas.compress[c] * vol[c] / dt;
+                    a.diag[c] += k;
+                    a.source[c] += k * gas.p_used[c];
+                }
+            }
+        }
         if !self.fixed_pressure {
-            // hold the pressure's level in cell 0 where it is
-            let d0 = a.diag[0];
-            a.diag[0] += d0;
-            a.source[0] += d0 * self.p.cells[0];
+            // hold the pressure's level in cell `held` where it is (with expanding gas the
+            // pressure's level matters: the highest cell holds the surface's pressure)
+            let (held, level) = match &self.gas {
+                Some(_) => (self.top_cell(), 0.0),
+                None => (0, self.p.cells[0]),
+            };
+            let d0 = a.diag[held];
+            a.diag[held] += d0;
+            a.source[held] += d0 * level;
         }
         let info = solve::pcg(&a, m, &mut self.p.cells, &Controls { tolerance: 1e-12, rel_tol: 0.0, max_iter: 2000 });
         st.pressure_initial = info.initial_residual;
@@ -993,7 +1102,7 @@ impl TwoFluid {
                 PatchBc::Empty => self.p.boundary[b] = self.p.cells[p],
                 _ => {
                     let af = alpha_f[f];
-                    let sb = dot(fb, sf[f]);
+                    let sb = if var_rho { fbs[p] * dot(g, sf[f]) } else { dot(fb, sf[f]) };
                     let ext = (1.0 - af) * (dot(hbya_c[p], sf[f]) + rcf[p] * sb) + af * (dot(hbya_d[p], sf[f]) + rdf[p] * sb);
                     let gamma = ((1.0 - af) * dc[p] + af * dd[p]) * coef[f];
                     self.p.boundary[b] = self.p.cells[p] + if gamma > 0.0 { (ext - fixed_flux[b]) / gamma } else { 0.0 };
@@ -1003,8 +1112,9 @@ impl TwoFluid {
         let gp = grad::least_squares(m, &self.p);
         for c in 0..n {
             for i in 0..3 {
-                self.uc[i].cells[c] = hbya_c[c][i] - dc[c] * gp[c][i] + rcf[c] * fb[i];
-                self.ud[i].cells[c] = hbya_d[c][i] - dd[c] * gp[c][i] + rdf[c] * fb[i];
+                let fbi = fb_cell(c)[i];
+                self.uc[i].cells[c] = hbya_c[c][i] - dc[c] * gp[c][i] + rcf[c] * fbi;
+                self.ud[i].cells[c] = hbya_d[c][i] - dd[c] * gp[c][i] + rdf[c] * fbi;
             }
         }
         for u in self.uc.iter_mut().chain(self.ud.iter_mut()) {

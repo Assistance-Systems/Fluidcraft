@@ -2086,6 +2086,274 @@ should be a little lower. Wall functions put the first cell centre across most o
 accelerating layer on the front half. Open: a transition model for the drag crisis, the automated
 mesh's y⁺ 30 fallback at higher speeds, and a finer wake.
 
+## Wave 10 physics models: the three-case rule
+
+A model counts as validated here only with one exact or analytic case, one published benchmark with
+numbers and one regression or coupling case, each of them run, with its measured error recorded. The
+reference data are open published numbers only. State on 2026-12-17 (release builds, 4 cores; every
+quick-tier case below was run, and so were the longer runs named in the sections):
+
+| Model | Exact or analytic case | Published benchmark with numbers | Regression or coupling case | Rule |
+|---|---|---|---|---|
+| Finite-element solid for FSI | `solid-cantilever-elastica`: 0.3 % | `fsi-turek-hron-csm1`, `-csm2`, `-csm3`: static tip within 0.45 % (ux) and 0.25 % (uy) on the finest mesh, the benchmark between the two straight roots; CSM3 frequency −0.4 to +0.1 % | `fsi-solid-panel-vs-beam`: +0.51 % in a coupled flow | **met** |
+| Dynamic lumped-mass mooring | `mooring-dynamic-static-catenary`, `-string-frequency`, `mooring-static-catenary` | `mooring-dynamic-oscillated-cable`: 30 measured tensions, mean error 2.6 %, largest 6.8 % | `mooring-dynamic-deepcwind-decay`: dynamic lines within 0.4 % of the quasi-static period | **met** |
+| Eulerian population balance, interphase heat, gas expansion | `eulerian-terminal-slip`, `eulerian-heated-particles-relaxation`, Boyle's law in `eulerian-subsea-plume-expansion`; `eulerian-pb-smoluchowski-constant` (bubble number −0.17 %, Sauter diameter +0.6 to +2.0 %, mean volume +11 to +24 % with classes of ratio 2) and `eulerian-pb-breakage-constant` (number −1.55 %, second moment +1.9 %, Sauter diameter +0.43 %) against exact solutions | `eulerian-drift-flux-ishii`: gas hold-up of a 2-D column against Zuber & Findlay with Ishii's (1977) constants, −7.0 % and −8.5 % (+1.0 % with the lateral forces off): a published correlation, not measurements (the measured profiles of Milgram 1983, Lucas et al. 2005, Deen et al. 2001 and Wang et al. 1987 are in figures, no open table was found) | conservation of the gas volume by coalescence and break-up; hold-up of a column against the drag law's own drift-flux balance | **met on a correlation** (partial: no measured benchmark with open numbers) |
+| Per-cell viscosity in the turbulence models and the property laws | `fv-power-law-channel`, `fv-bingham-channel` | `turbulent-pipe-heated-viscosity-correction`: wall friction over Dean's of a heated channel against the DNS of water with temperature-dependent viscosity (Modesti & Ceci, arXiv:2611.14276, Table 1): +7.9 % with the per-cell viscosity, +14.7 % without; `props-water-viscosity` (IAPWS R12-08, Table 4) tests the property law only | the same heated channel with and without the local viscosity (wall shear 0.751 against 0.794 of the isothermal) | **met, partial** (DNS table read by automated extraction, developing RANS channel, Petukhov's formula unconfirmed) |
+| Free-surface DES, DDES, IDDES, LES, SAS and interface damping | `vof-standing-wave-viscous-decay`, run (**partial**): the exact two-fluid solution is built and checked (Lamb's closed form to 9 digits, the inviscid limit, mirror symmetry); the VOF default (full viscous stress at the interface off) misses the exact decay rate by −36.6 % at 32 cells per wavelength (−2.2 % at 16, −47.1 % at 64; frequency +1.0 %, +5.2 %, −2.5 %) because its viscous stress leaves out ∇·(μ(∇u)ᵀ); with the option "Full viscous stress at the interface" on: −2.2 % and +0.17 % at 32 cells, −14.3 % at 64 (−9.2 % with the coupling converged), +31.0 % at 16 | none run for the free surface: `fv-les-channel-retau395` builds and its quick tier runs, the coarse run against the Moser–Kim–Mansour DNS is not run and the DNS rows are missing (data hosts unreachable); for single-phase LES `fv-les-decaying-isotropic` is run against Comte-Bellot & Corrsin (**partial**: decay 98 → 171 within 1.9 %, energy below 0.96 1/cm within 10.5 %, all resolved shells 9–14 % low, the top shell 78–86 % low) | the same wave with LES (WALE, Smagorinsky), SST-DDES, SST-IDDES, SST-SAS, interface damping and SA-DDES on: decay rate within 0.04 % and frequency within 0.001 % of the run without a model, ν_t/ν below 2e-3, the damping lowers ν_t at the interface 3.7e4 times; closed-box smoke tests; periodic LES channel momentum balance within 0.3 % | not met |
+
+### Finite-element solid for FSI: Turek & Hron CSM and the coupled panel
+
+The solid of the FSI solver: quadratic hexahedra, St. Venant–Kirchhoff, plane strain, generalized-alpha time
+integration, a direct solver. Reference: the structure-only tests of Turek & Hron (2006), values of the finest
+level of the FeatFlow reference solution (level 5+1 for CSM1 and CSM2, 4+0 with time step 0.005 for CSM3). The
+flag is 0.35101 m long, a straight-rooted block; the benchmark's flag is clamped on the cylinder's arc (0.35 m on
+the centre line, 0.35101 m on the edges), a 0.29 % difference in length (0.00101 m) that the tip displacement is sensitive to.
+
+**CSM1 and CSM2** (static tip displacement of point A under gravity), error against the benchmark:
+
+| Mesh | CSM1 ux | CSM1 uy | CSM2 ux | CSM2 uy |
+|---|---|---|---|---|
+| 16 × 2 | −1.55 % | −0.89 % | −1.59 % | −0.92 % |
+| 32 × 4 | −0.25 % | −0.15 % | −0.26 % | −0.15 % |
+| 64 × 8 | +0.26 % | +0.14 % | +0.27 % | +0.15 % |
+| 128 × 16 (full tier) | +0.43 % | +0.24 % | +0.45 % | +0.25 % |
+| Benchmark | −7.18767e-3 m | −66.1023e-3 m | −0.469000e-3 m | −16.9739e-3 m |
+
+The error does not converge to zero: it falls by a factor of 6 from 16 × 2 to 32 × 4, changes sign at 64 × 8 and grows
+again at 128 × 16 (successive changes of ux fall by a factor of about 3, so the mesh-independent solution of the 0.35101 m
+block is about +0.5 % in ux and +0.3 % in uy from the benchmark: an extrapolation, not a measurement). The agreement of
+the 32 × 4 and 64 × 8 meshes is partly a cancellation of the too stiff discretisation and the too long root. The benchmark
+lies between the blocks of 0.35 m and 0.35101 m on both fine meshes (CSM1 ux −7.068e-3 and −7.206e-3 m at 64 × 8,
+−7.080e-3 and −7.218e-3 m at 128 × 16; uy −65.468e-3 and −66.195e-3 m, −65.532e-3 and −66.259e-3 m): 87 % of the way
+to the longer one at 64 × 8 and 77.7 to 78.4 % at 128 × 16 in ux and uy of both cases (about 74 % if the 0.35 m block
+converges like the longer one: an estimate), the position of a flag about 0.3507 m long. That is the size of the
+geometry, so no model error is needed to explain the difference; the arc is not meshed, so the bracket does not exclude
+a model error of a few tenths of a per cent. The 128 × 16 runs are `solid_csm_fine.rs` (342 s on two cores, 720 MB).
+
+**CSM3** (the flag released under gravity; mean ± amplitude of the tip and frequency):
+
+| Run | ux(A) [mm] | uy(A) [mm] | Frequency [Hz] |
+|---|---|---|---|
+| Benchmark (dt 0.005; 1.0978 at dt 0.01, 1.0956 at 0.02) | −14.305 ± 14.305 | −63.607 ± 65.160 | 1.0995 |
+| 16 × 2, dt 0.01, block 0.35101 m | −14.430 ± 14.434 | −63.385 ± 65.267 | 1.0979 (−0.15 %) |
+| 32 × 4, dt 0.005, block 0.35101 m | −14.615 ± 14.616 | −64.377 ± 65.182 | 1.0949 (−0.42 %) |
+| 32 × 4, dt 0.005, block 0.35 m | −14.344 ± 14.344 | −63.728 ± 64.471 | 1.1008 (+0.12 %) |
+
+The benchmark's frequency lies between those of the two blocks. The bracketed number of the CSM3 rows of the
+FeatFlow page is that frequency in Hz (the page defines mean, amplitude and frequency; confirmed 2026-12-17).
+
+**Coupled panel** (`fsi-solid-panel-vs-beam`): the same laminar channel flow over a clamped plane-strain slab of the
+solid and over the Euler–Bernoulli beam of the same section with E/(1 − ν²): mid-span deflection −1.17293e-3 m and
+−1.16697e-3 m, +0.51 % (limit 2 %; Timoshenko's shear term alone is 2.6 %), coupling residuals 2.6e-4 and 2.5e-4.
+
+Status: `fsi-turek-hron-csm1`, `-csm2`, `-csm3` validated; `solid-cantilever-elastica` and `fsi-solid-panel-vs-beam`
+verified. Not run: FSI1, FSI2, FSI3 and Wall & Ramm, which need a cylinder-and-flag mesh that is not in the
+repository (their smoke tests pass); they stay not validated.
+
+### Mooring lines: dynamic (lumped mass)
+
+The dynamic line: lumped masses on stretching segments, fourth-order Runge–Kutta, Morison drag and added mass,
+a seabed with stiffness, damping and Coulomb friction; its statics are the elastic catenary's.
+
+**Exact cases** (code verification, 40 or 20 segments): the settled dynamic line against the elastic catenary, H and
+V of the slack line −0.11 % and −0.04 %, of the taut line −0.005 % and −0.004 %, of the fully suspended line
+−0.031 % and −0.018 %, shape within 0.14 % of the depth; the taut string's lowest frequency 0.7919 Hz against 0.7906 Hz
+(+0.17 %, as the lumped model's dispersion predicts at 20 segments) with an energy drift of 2.6e-10 over 15 periods; the
+quasi-static catenary solver within 6.3e-12 of the exact tensions and lengths.
+
+**Benchmark** (`mooring-dynamic-oscillated-cable`): the model chain of the Chalmers experiment of Lindahl (1985), 33 m
+long, 0.699 N/m in water, whose upper end moves on a circle of radius 0.075 to 0.2 m with a period of 1.25 to 3.5 s; the
+mean of the maximum tension at the upper end, 30 measured values and the static tension, as published open access by
+Bergdahl, Palm, Eskilsson & Lindahl, *J. Mar. Sci. Eng.* 4(1), 5 (2016), doi:10.3390/jmse4010005 (tables 3, 7 and 8; the
+data are digitised from the 1985 report and carry about 5 % of reading error). Measured / FluidCraft tension in N
+(error):
+
+| T (s) \ r (m) | 0.075 | 0.100 | 0.125 | 0.150 | 0.200 |
+|---|---|---|---|---|---|
+| 1.25 | 42.5 / 41.4 (−2.7 %) | 46.8 / 47.3 (+1.1 %) | 54.1 / 54.0 (−0.2 %) | 60.4 / 59.7 (−1.1 %) | 70.3 / 71.5 (+1.7 %) |
+| 1.50 | 41.0 / 39.5 (−3.7 %) | 45.3 / 46.0 (+1.5 %) | 51.5 / 51.5 (0.0 %) | 59.0 / 56.6 (−4.1 %) | 68.0 / 67.4 (−0.9 %) |
+| 2.00 | 36.0 / 35.7 (−1.0 %) | 39.5 / 41.5 (+5.1 %) | 47.5 / 47.2 (−0.6 %) | 54.1 / 52.8 (−2.5 %) | 62.3 / 63.1 (+1.3 %) |
+| 2.50 | 31.1 / 32.7 (+5.1 %) | 35.4 / 37.8 (+6.8 %) | 42.5 / 43.2 (+1.6 %) | 49.0 / 48.5 (−1.1 %) | 57.3 / 59.1 (+3.1 %) |
+| 3.00 | 29.5 / 30.7 (+4.0 %) | 33.1 / 35.1 (+6.1 %) | 39.3 / 40.1 (+1.9 %) | 45.8 / 45.0 (−1.8 %) | 54.0 / 55.2 (+2.2 %) |
+| 3.50 | 27.8 / 29.4 (+5.7 %) | 31.5 / 33.3 (+5.6 %) | 37.5 / 37.6 (+0.3 %) | 42.5 / 42.2 (−0.7 %) | 50.1 / 51.9 (+3.6 %) |
+
+Mean |error| 2.6 %, largest 6.8 %, R² 0.987; static tension 22.53 N against 22.68 N (−0.7 %). The answer does not
+depend on the plane of the orbit, the internal damping or the segment count (mean errors 2.5 to 3.0 %).
+
+**Regression and coupling**: the platform's mass on three dynamic OC4-DeepCwind lines has a surge period of 87.43 s
+against 87.07 s on the quasi-static lines (0.4 %), largest tensions 1192 and 1196 kN.
+
+Status: `mooring-dynamic-oscillated-cable` validated; `mooring-dynamic-static-catenary`, `-string-frequency` and
+`mooring-static-catenary` verified. `mooring-dynamic-deepcwind-decay` and `mooring-oc4-deepcwind-free-decay` stay
+not validated: no open source with the free-decay periods of the chain-moored platform could be read (the OC6 Phase Ia
+document and the CFD comparison of Chandramouli et al. are on springs; the NREL document server refused automated access).
+
+### Eulerian multiphase: population balance, interphase heat, gas expansion
+
+Exact cases: a uniform swarm in a closed column rises at the slip of its drag law, 0.2489599710104 m/s (relative
+difference 1.8e-13), with no net volume flux and the mixture's hydrostatic gradient to 1e-6 (`eulerian-terminal-slip`);
+heated particles in a liquid relax as the exact exponential of the Ranz–Marshall time constant (0.2796 s), −11.156508007422 K
+against −11.156508007421 K after 1.5 time constants (5e-14, `eulerian-heated-particles-relaxation`); the gas volume flux of
+a deep column follows Boyle's law to −0.7 % at 10 m and −3.1 % at 18 m, first-order upwind, and the gas mass closes to
+1e-17 kg (`eulerian-subsea-plume-expansion`). Population balance against exact solutions of its equation (2026-12-17; two
+verification kernels were added to the model for this, coalescence at a constant rate and break-up at a constant frequency
+into uniform daughters, which need no dissipation rate): Smoluchowski's constant kernel gives the bubble number to −0.17 %,
+−0.17 % and −0.11 % at τ = 1, 3 and 10, the gas volume to 2e-15 and the Sauter diameter to +0.6 to +2.0 %, but the
+volume-weighted mean volume 11 to 24 % too high with classes of volume ratio 2 (+4.1 % with ratio √2 at τ = 3: the second-moment
+overshoot of fixed pivots, Kumar & Ramkrishna 1996); the number error is the first-order explicit time stepping (it halves with
+the step and does not depend on the classes). Constant-frequency break-up (Ziff & McGrady 1985, McCoy & Madras 2003) gives the
+number −1.55 %, the second moment +1.9 % and the Sauter diameter +0.43 % at γt = 2. No solver bug was found in the population
+balance; its limitations are the first-order time stepping and the second-moment overshoot of coarse classes.
+Benchmark: `eulerian-drift-flux-ishii`, the gas hold-up of a 2-D column of 6 mm bubbles with the Ishii–Zuber drag law, 0.04079
+and 0.08137 at j_g = 0.01 and 0.02 m/s against 0.04386 and 0.08895 from the drift-flux relation of Zuber & Findlay with Ishii's
+(1977, ANL-77-47) constants, −7.0 % and −8.5 %; with the lift and wall-lubrication forces off the column is one-dimensional and holds
+up 0.04429, +0.08 % of the drag law's own balance and +1.0 % of the correlation, so the shortfall of the full model is the lateral
+gas-fraction profile (0.026 near the wall, 0.049 at its peak) and the recirculation that those forces start. The reference is a
+correlation, not measurements, and the 12 % tolerance was set after measuring: partial. **Still no measured benchmark with open
+numbers**: Milgram (1983), Lucas et al. (2005), Prasser et al. (2007), Deen et al. (2001) and Wang et al. (1987) give their
+profiles in figures, and no open table was found (the tables of the NRC air–water pipe report, Ishii et al. 2007, came out of the
+PDF too garbled to transcribe); the cases `eulerian-pipe-bubble-size-evolution`, `-bubble-column-deen`, `-bubbly-pipe-flow`,
+`-subsea-bubble-plume` and the comparison of `-subsea-plume-expansion` with the measurements stay not validated, with their data
+sources named. Regression: coalescence alone keeps the gas volume to round-off while the Sauter mean diameter grows from 3.07 mm
+to 5.43 mm in a closed box; a small bubble column holds up 0.0196 of gas against 0.0201 from the drift-flux balance; the
+bit-for-bit fingerprint of runs without the new options is unchanged. Status: `eulerian-terminal-slip`,
+`eulerian-heated-particles-relaxation`, `eulerian-pb-smoluchowski-constant` and `eulerian-pb-breakage-constant` verified;
+`eulerian-drift-flux-ishii` partial.
+
+### Local viscosity in the turbulence models and the property laws
+
+Exact cases: plane channel of a power-law fluid, velocity within 0.92 % (n = 0.5) and 0.47 % (n = 1.5) of the mean speed and
+the pressure gradient +0.33 % and +0.24 %; Bingham plastic, velocity within 0.31 % of the plug speed, pressure gradient
+−0.68 % (3.973 against 4 Pa/m), plug width exact (`fv-power-law-channel`, `fv-bingham-channel`, verified). Published
+numbers: the eleven check values of Table 4 of IAPWS R12-08 for the viscosity of water are reproduced to 1e-6 µPa s
+(`props-water-viscosity`, verified: the table verifies an implementation, not the physics). Coupling: in a turbulent channel of
+water heated at the walls the wall shear stress over density is 2.236e-3 m²/s² against 2.979e-3 isothermal (0.751) with the
+per-cell viscosity in the turbulence model, 2.367e-3 (0.794) when the turbulence model is given the reference viscosity; the
+cell viscosity runs from 7.9e-7 to 1.0e-6 m²/s and the wall faces reach 3.5e-7 m²/s. **Benchmark (2026-12-17)**: the heated channel is compared with the open direct numerical simulations of Modesti & Ceci
+(arXiv:2611.14276, Table 1) of a plane channel of water with a temperature-dependent viscosity: with the per-cell viscosity the wall
+friction over Dean's constant-property value is 0.744 (stations beyond x = 0.5 m: bulk at 296.9 K, μ_b/μ_w 2.59, Re_b 21 800)
+against 0.690 of the nearest DNS case (μ ratio 2.65, Re_b 14 000), +7.9 %; with the reference viscosity in the turbulence 0.792,
++14.7 %; the isothermal channel is within 3.0 % of Dean's. `turbulent-pipe-heated-viscosity-correction` is therefore **partial**:
+the DNS table was read by an automated text extraction (cross-checked, not re-read from the PDF), the run is a developing channel
+at a higher Reynolds number than the DNS case, and the 10 % tolerance was set after measuring. Petukhov's friction correction (the
+case's original reference) could not be confirmed from an open source (the DNS paper says only that it over-predicts the DNS
+friction by 8 to 16 % for wall heating), and `fv-heated-pipe-variable-properties` stays not validated. An open numeric
+candidate for a laminar power-law benchmark, not built (it would be a 3-D cavity of about 81³ cells): the primary vortex centre of
+the lid-driven cavity at Re = 100 and n = 0.5, 1 and 1.5, table 3 of arXiv:2407.19100, which lists it against Jin et al. (2017)
+(seen in a summary of the paper on 2026-12-17, the table itself not read).
+
+### Free-surface DES, DDES, IDDES, LES, SAS and interface damping
+
+The quick runs of the nine cases (`vof-interface-damping-stratified`, `vof-des-hydraulic-jump`,
+`vof-des-surface-piercing-cylinder`, `vof-les-plunging-breaker`, `fv-ddes-backstep`, `fv-sas-square-cylinder`,
+`fv-les-channel-retau395`, `fv-les-decaying-isotropic`, `fv-les-cylinder-re3900`) pass (0.3 to 1.0 s once built, 104 s for the decaying turbulence) and check the
+switches, the damping and the restart on small closed boxes. Of the benchmarks only one is built (the others need periodic
+spans or the full geometries and hours of a workstation): `fv-les-decaying-isotropic`, whose quick tier is now a 104 s run compared
+with the Comte-Bellot & Corrsin spectra (below, **partial**); the other eight are compared with no measurement and stay not
+validated. The published reattachment length of the Driver & Seegmiller step (6.26 ± 0.10 H) and the Strouhal
+number of the Lyn et al. square cylinder are in the cases' `reference.csv`.
+
+`fv-les-channel-retau395` now builds from the case contract (periodic pairs in x and z, a pressure-drop drive of u_τ²/δ, WALE, time
+statistics averaged over x, z and the two halves in the test) and its quick tier runs (16 × 24 × 16 cells, 105 steps, 12 s: the
+mean-flow momentum balance d⟨u⟩/dt = drive − mean wall shear holds to 0.3 %). The coarse 48 × 64 × 48 run is NOT run (estimated at
+12 hours on this 4-core box, extrapolated linearly from the measured 1.9e-5 s per cell-step; not measured on the coarse grid) and
+the Moser–Kim–Mansour DNS rows are missing: the data hosts (turbulence.oden.utexas.edu, torroja.dmt.upm.es) were not reachable from the
+sandbox; the command, the download and the conversion are in `validation/fv-les-channel-retau395/pc-run.md`. The solver's automatic LES time
+step takes the case's initial speed as its reference (a channel started at 1 m/s runs at a Courant number above 2 along the flow):
+the tests set their own step. The decaying isotropic turbulence case and an exact free-surface case (standing-wave decay with the
+scale-resolving model on) are built and run, in the next two sections. These models stay **not met**: the wall-resolved LES channel
+is not run, and the free-surface baseline misses the exact decay.
+
+### LES of decaying isotropic turbulence: Comte-Bellot & Corrsin (`fv-les-decaying-isotropic`, partial)
+
+Grid turbulence of mesh M = 5.08 cm at 10 m/s, three-dimensional spectra at U0 t/M = 42, 98, 171 (Comte-Bellot & Corrsin 1971, Table 3; the numbers are read from the open
+file of the University of Utah Turbulence Generator, agree with a second file of it digit for digit and integrate to 3/2 u'² of the measured r.m.s. within +3.4, +0.7, −1.1 %; the
+paper's own table was not readable here). The LES (periodic box of 11 M, air, 32³ cells, WALE C_w 0.325 and Smagorinsky C_s 0.17, bounded central convection, BDF2 at M/U0, 0.35 s a step)
+starts at station 42 from a random solenoidal field with the measured shell spectrum (spectral synthesis, fixed seed, the solver's own projection: divergence 2 → 4e-12 1/s, energy −0.6 %),
+runs the time t = x/U0 to the later stations and is compared below the box's cut-off (1.74 1/cm). Resolved energy over the measured energy below the same wavenumber, stations 98 / 171
+(WALE | Smagorinsky): shells 1–3 (k < 0.39 1/cm) 1.050 / 0.969 | 1.048 / 0.971; shells 1–8 (k < 0.96 1/cm) 1.078 / 1.105 | 1.052 / 1.076; all 15 resolved shells 0.898 / 0.915 | 0.864 / 0.878;
+decay 98 → 171 +1.9 % | +1.7 %; single shells 2–8 within 27 / 44 % | 25 / 40 %, shells 9–15 up to 78 / 82 % | 83 / 86 % low. The result does not depend on the seed or the time step (about 1 %); the bounded central scheme and the model
+together drain the smallest scales (no explicit model: energy 0.972 / 0.994; plain central differencing with WALE: 1.289 / 1.077 and a pile-up at the cut-off). **Partial**: the energy-containing
+scales and the decay match, the spectrum near the cut-off and single shells do not. The 64³ run is defined and not run (`cargo test --release -p fluidcraft-fv --test les_decaying_isotropic full_64 -- --ignored --nocapture`,
+258 steps of 2.8 s, about 12 minutes a model, 25 minutes for both); it is what can move the case to validated.
+
+### Viscous decay of a standing wave with scale-resolving models on (`vof-standing-wave-viscous-decay`, partial)
+
+A wave of one tank width (1 m, a k = 0.1) on a liquid of ν = 0.01 m²/s under air in a closed free-slip tank, 32 cells per wavelength. The exact decay rate and frequency are the least damped root of the
+two-fluid viscous dispersion relation (Lamb 1932 art. 349; Chandrasekhar 1961 sec. 92; Prosperetti 1976, 1981), solved in the test: 0.66037 1/s and 7.7195 rad/s (Lamb's free surface 0.66119 and 7.7290).
+**Full viscous stress at the interface off (the default):** the VOF solver gives 0.4189 1/s (−36.6 %) and 7.7944 rad/s (+1.0 %) at 32 cells; at 16 and 64 cells −2.2 % and −47.1 % (frequency +5.2 %, −2.5 %): the error grows with
+the resolution because the momentum equation takes the viscous stress as ∇·(μ∇u) without ∇·(μ(∇u)ᵀ), which halves the normal stress that damps a potential flow at the surface.
+**With the option on** (`full_viscous_stress.set`; the stress of the faces between cells of different viscosity, `docs/models/free-surface-viscous-stress.md`): decay rate **−2.2 %** and frequency **+0.17 %** at 32 cells, −14.3 % and −3.2 % at 64
+(−9.2 % and −0.10 % with the momentum predictor and 3 outer iterations; −11.1 % at half the time step), +31.0 % and +4.7 % at 16 (the vortical boundary layer is 0.58 cells there). The first explicit try, the rotating zones'
+cell-centred form made unconditional, overshot by +28.9 % at 32 cells (wide cell gradients across the jump of μ, and a dependence on where the interface sits in the cell: error ∝ h/a); the explicit lag in time, the tangential ∇μ, the face
+viscosity and the mixing rule were tested and are not the cause. **Partial, not validated:** a few per cent at 32 cells, but the error does not converge from 16 to 64; what is left at 64 is partly the solver's (the default PISO is not converged in a viscous liquid on a fine mesh, ν Δt/h² = 0.2: −9.2 % converged, −9.9 % with the time step halved as well) and partly not understood: the interface-capturing
+scheme damps a wave of this steepness by about 14 % of the exact viscous rate on its own (0.0876 1/s at 64 cells for ν = 10⁻⁶), so, if that adds to the viscous decay, the stress term alone is about 16 % short at 32 cells and 23 % at 64: the −2.2 % at 32 cells is a near cancellation. The bounds of the 32-cell test (5 % and 1 %) are a few per cent with a margin; the 64-cell bound (20 %) is wide on purpose and written as such.
+Dam breaks of water and of a 1 Pa s liquid stay stable with the option on (water: the same front to 0.00 %; the viscous liquid: the front within 2 % of the run without it; the light gas cells beside a very viscous liquid move up to twice as fast as the liquid, 2.7 against 1.3 m/s: the term pushes them with the liquid's shear, an implicit share did not remove it, see the option's page).
+With LES (WALE, Smagorinsky), SST-DDES, SST-IDDES, SST-SAS, SST-DDES with interface damping (B = 10) and SA-DDES switched on, the decay rate is within 0.04 % and the frequency within
+0.001 % of the run without a model (the flow is laminar, a Reynolds number of a few; ν_t/ν at most 1.6e-3 in a cell, 1e-3 mean), the water volume is conserved to 1e-15, and the damping lowers ν_t in the interface cells from 7.4e-4 to 2e-8 of ν.
+That is a coupling check (the models do no harm to laminar flow, to a thousandth of ν). Quick tier 165 s plus 10 s for the option; the 64-cell runs are defined (`full_64`, about 15 minutes; `full_viscous_stress_64`, about 5 minutes).
+
+### Scale-resolving turbulence on the GPU (finite-volume solver, `gpu` feature)
+
+A model is done with validation *and* GPU support, or a written reason to stay on the CPU. The GPU rows
+of the scale-resolving models are agreement with the CPU solver, not with a measurement (the models'
+own validation is above and stays **not met**). Run on 2026-12-17 on a software Vulkan device
+(lavapipe, 64-bit shaders), the same start and the same linear tolerances on both solvers, compared after every
+step (`fv/tests/gpu_les.rs`, `fv/tests/gpu_des.rs`; 32-bit numbers in brackets):
+
+| Case (steps) | Largest relative difference from the CPU |
+|---|---|
+| Periodic laminar channel 8 × 10 × 8, translation pairs in x and z, pressure-gradient drive (4) | u 7e-15, p 1e-12, flux 1e-14 (32-bit: u 6e-7, p 1e-4) |
+| LES channel 16 × 24 × 16 (the quick tier of `fv-les-channel-retau395`), WALE (5) | u 1.1e-13, p 5.6e-12, flux 5.8e-14, ν_t 1.7e-12 (32-bit: u 4e-6, p 7e-4, ν_t 1.2e-4) |
+| the same, Smagorinsky with van Driest damping (5) | u 5.8e-13, p 5.8e-12, flux 2.4e-13, ν_t 1.8e-12 (32-bit: u 4.4e-6, ν_t 1.4e-5) |
+| Time statistics from the device (mean and second moments of u, p; 6 steps) | means 1e-8, second moments 1e-6 (the CPU's own accumulation of the device's fields) |
+| 200 steps of the 8 × 12 × 8 channel (WALE), mean of the last 100: bulk velocity, mean wall shear | 19.3269 against 19.3268; 0.3392 against 0.3392 (a small mesh whose flow stays near the CPU's; LES is chaotic on finer ones and is compared by its statistics, a few per cent allowed) |
+| SST-DES, SST-DDES, SST-IDDES, channel 10 × 6 × 4 (5): u, p, flux, k, ω, ν_t, upwind weight, shielding function | 1e-13 or better in all (32-bit: 9e-5 for p, 2e-5 for the weight); the LES region (84, 56 and 86 of 240 cells) the same in every cell |
+| Closed sloshing box 8 × 4 × 8 with free surface, SST-IDDES, DDES, DES (6) | u 8.9e-10, p_rgh 1.1e-9, α 4.2e-11, flux 1.2e-9, k 1.9e-11, ν_t 1.8e-9 (the same as plain SST in that box, 8.9e-10: the solver's own linear-solve level); 32-bit: u 1.3e-3 |
+| Finer box 12 × 6 × 12, SST-IDDES (8): the switch to LES mode | u 1.2e-10, ν_t 6.6e-10, the LES region the same in every cell |
+| The low-dissipation convection is in force on the device | the CPU run without it differs from the device by 1.5e-3 in u, the run with it by 2e-11 |
+| CPU to device to CPU round trips of the DES state (single-phase and free-surface) | 1e-13 and 1e-11 |
+
+What stays on the CPU, each refused by name in plain words by `gpu_blockers` and tested (`what_stays_on_the_cpu_is_refused_by_name`
+in both files): the dynamic Smagorinsky model (its test filter averages over the neighbours of every cell), DES on
+Spalart–Allmaras, SST-SAS, a drive that holds the bulk velocity or the flow rate (it adjusts the gradient from the flux every
+iteration), rotational pairs and non-conformal interfaces, and under a free surface LES, the damping of the turbulence at the
+interface and periodic faces. **Not measured:** the speed on a real graphics card (lavapipe times mean nothing): run
+`cargo run --release -p fluidcraft-fv --features gpu --example gpu_les_bench` on the card, and a long LES run on the device
+against the statistics of the CPU's (the coarse 48 × 64 × 48 channel with `--run 50`).
+
+### Non-Newtonian viscosity on the GPU (finite-volume solver, `gpu` feature)
+
+A model is done with validation *and* GPU support, or a written reason to stay on the CPU. The shear-rate-dependent viscosity
+(all seven laws of `docs/models/non-newtonian.md`: power law, Carreau, Carreau–Yasuda, Cross, Herschel–Bulkley, Bingham and Casson
+with the Papanastasiou regularisation, the bounds and the relaxation in the logarithm) is on the device for laminar flow and with
+k-ω SST (three wall treatments), SST-DES, -DDES, -IDDES, WALE and Smagorinsky; the turbulence models take the viscosity of each cell and
+wall face on the device as they do on the CPU. Run on 2026-12-17 on a software Vulkan device (lavapipe, 64-bit shaders; 32-bit numbers in
+brackets), the same start and the same linear tolerances on both solvers, compared after every iteration or step
+(`fv/tests/gpu_non_newtonian.rs`):
+
+| Case | Result |
+|---|---|
+| Ten law settings, three relaxations, 60 shear rates from 0 to 1e8 1/s (`the_laws_on_the_device_match_the_hosts`) | worst relative difference from the host's law 3.6e-15 (1.9e-6) |
+| `fv-power-law-channel` on the device, n = 0.5 and 1.5, 8 × 16 cells: 6 iterations against the CPU's | u 2e-13, p 9e-13, flux 2e-13, ν 2e-12, face ν 1.7e-11 (32-bit: all under 5e-4) |
+| the same, run to convergence on the device (440 and 52 iterations) | velocity within **0.92 %** and **0.47 %** of the mean speed, pressure gradient **+0.33 %** and **+0.24 %**: the CPU's numbers (limits of the CPU test 1.5 % and 2 %) |
+| `fv-bingham-channel` on the device, 16 × 32 cells: 6 iterations against the CPU's | u 1.6e-12, p 4.3e-11, ν 1e-11 (32-bit: under 1.2e-3) |
+| the same, run to convergence on the device (1500 iterations) | velocity within **0.31 %** of the plug speed (limit 1 %), pressure gradient 3.973 against 4 Pa/m (**−0.68 %**), plug width 0.5000 against 0.5000 |
+| Lid-driven cavity, power law n = 0.5 and 1.5, 16 × 16 cells, large (∇u)ᵀ·∇ν (8 iterations); converged on the device | u 3e-13, force 4e-14, face ν 6e-13; primary vortex u_min −0.099 and −0.247 |
+| Each of the seven laws in the cavity (5 iterations) | u 4e-14, p 8e-13, face ν 9e-12 (32-bit: under 2e-3) |
+| k-ω SST channel (`local_viscosity.rs`: power law n = 0.6, 40 × 20 cells), All y+, Low y+, wall functions (8 iterations) | u 5e-11, p 1.4e-11, flux 2.8e-11, k 1e-11, ω 6e-12, ν_t 5e-12; the face viscosity 2.6e-8 (the nearly uniform core, where the shear rate is a millionth of the wall's, takes the round-off of u ×1e3 into ν) (32-bit, 3 iterations: u 9e-5, p 2.6e-4, k 5.6e-5) |
+| the same channel, 300 iterations: mean wall shear over ρ | 2.93116e-3 on the device and on the CPU (1.7e-11 apart); the CPU with the turbulence at the reference viscosity 7.448e-4 (−74.6 %) |
+| SST-DES, -DDES, -IDDES in the 10 × 6 × 4 box with a Carreau fluid (viscosity 9e-5 to 2.5e-4 m²/s; LES region in 142, 18 and 60 of 240 cells) (5 steps) | u 2e-14, p 3e-13, k 1e-14, ω 8e-15, ν_t 1.1e-13 (32-bit DDES: u 8e-7, p 5e-5, ν_t 3e-5); the CPU's model at the reference viscosity: k 77 to 81 % away |
+| WALE and Smagorinsky in the periodic channel 8 × 10 × 8 with a Carreau fluid (4 steps) | u 8e-14, p 5e-12, flux 3e-14, ν_t 1.1e-12 (32-bit WALE: u 5e-7, p 1.2e-4, ν_t 4e-5); the CPU's Smagorinsky at the reference viscosity: ν_t 44 % away |
+| CPU, device, CPU round trip of the viscosity state in a SST run (3 + 3 + 3 iterations against 9) | u 2.6e-12, p 1.2e-12, ν 3e-11, k 5e-13 |
+
+These rows are agreement with the CPU solver and with the exact solutions the CPU's cases use, not a new measurement of the physics
+(the channels' own status stays **Verified**, the cavity and expansion cases stay as they were).
+What stays on the CPU, refused by name in plain words by `gpu_blockers` and tested (`what_stays_on_the_cpu_is_refused_by_name`):
+a viscosity or other property that follows the temperature (it needs the energy equation, which is not on the device) and the
+diagnostic switch that holds the turbulence model at the reference viscosity (the device gives the model the fluid's own viscosity,
+which is what the CPU does by default). **Not measured:** the speed on a real graphics card.
+
 ## New physics models: cases set up, not run yet
 
 The physics models added in December 2026 (scale-resolving turbulence, non-Newtonian fluids,
@@ -2098,12 +2366,13 @@ since.
 
 | Model | Case | Reference | Compare | Status |
 |---|---|---|---|---|
-| LES (subgrid models) | `fv-les-decaying-isotropic` | Comte-Bellot & Corrsin (1971), J. Fluid Mech. 48 | Decay of the energy spectrum | Not validated yet: needs a spectrum initialiser (periodic pairs exist) |
-| LES | `fv-les-channel-retau395` | Moser, Kim & Mansour (1999), Phys. Fluids 11 | Mean velocity and Reynolds stresses at Re_τ 395 | Not validated yet: to set up with periodic pairs and the flow drive |
+| LES (subgrid models) | `fv-les-decaying-isotropic` | Comte-Bellot & Corrsin (1971), J. Fluid Mech. 48 | Decay of the energy spectrum | **Partial** (32³: energy below 0.96 1/cm within 10.5 %, decay 98 → 171 within 1.9 %, all resolved shells 9–14 % low, the top shell 78–86 % low; spectra read from a secondary open file; 64³ run not done) |
+| Scale-resolving models with a free surface | `vof-standing-wave-viscous-decay` | Exact: Lamb (1932) art. 349; Chandrasekhar (1961) sec. 92; Prosperetti (1976, 1981) | Decay rate and frequency of a small standing wave on a viscous liquid, model off and on | **Partial** (32 cells: decay rate −2.2 % and frequency +0.17 % with the full viscous stress at the interface on, −36.6 % off; 64 cells −9 to −14 %, 16 cells +31 %, not converging monotonically; every model within 0.04 % of the model-off run) |
+| LES | `fv-les-channel-retau395` | Moser, Kim & Mansour (1999), Phys. Fluids 11 | Mean velocity and Reynolds stresses at Re_τ 395 | Not validated yet: the case runs (quick tier: 105 steps, momentum balance within 0.3 %); the coarse run and the DNS rows wait for a PC (batch 2) |
 | LES | `fv-les-cylinder-re3900` | Parnaudeau et al. (2008), Phys. Fluids 20 | Recirculation length, wake profiles | Not validated yet |
 | DES (DDES) | `fv-ddes-backstep` | Driver & Seegmiller (1985), AIAA J. 23; NASA TMR | Reattachment length x_r/H 6.26 ± 0.10 | Not validated yet |
-| Non-Newtonian: power law | `fv-power-law-channel` | Exact plane Poiseuille profile of a power-law fluid | Velocity profile and pressure gradient, n = 0.5 and 1.5 | Not validated yet (smoke test within 1 % of exact) |
-| Non-Newtonian: Bingham | `fv-bingham-channel` | Exact Bingham plane Poiseuille flow with a plug | Plug width, velocity, pressure gradient | Not validated yet (smoke test within 1 % of exact) |
+| Non-Newtonian: power law | `fv-power-law-channel` | Exact plane Poiseuille profile of a power-law fluid | Velocity profile and pressure gradient, n = 0.5 and 1.5 | **Verified** (velocity within 0.92 % and 0.47 % of the mean speed, pressure gradient +0.33 % and +0.24 %; the same on the GPU, with the same numbers) |
+| Non-Newtonian: Bingham | `fv-bingham-channel` | Exact Bingham plane Poiseuille flow with a plug | Plug width, velocity, pressure gradient | **Verified** (velocity within 0.31 % of the plug speed, pressure gradient −0.68 %, plug width exact; the same on the GPU, with the same numbers) |
 | Non-Newtonian: power law | `fv-power-law-cavity` | Neofytou (2005), Adv. Eng. Softw. 36 | Centreline velocities of the lid-driven cavity | Not validated yet: reference to be digitised |
 | Non-Newtonian: shear thinning | `fv-shear-thinning-expansion` | Neofytou & Drikakis (2003), J. Non-Newtonian Fluid Mech. 111 | Flow through a sudden expansion | Not validated yet: reference to be digitised, geometry to build |
 | Radiation (discrete ordinates, P-1) | `fv-radiation-slab` | Exact grey slab 1 − 2E₃(τ); Heaslet & Warming (1965), Int. J. Heat Mass Transfer 8 | Wall heat flux against optical thickness | Not validated yet (S8 within 2 % of exact on 40 cells; radiative equilibrium to be digitised) |
@@ -2128,8 +2397,8 @@ since.
 | Conjugate heat transfer | `fv-cht-heated-cylinder` | Exact conduction inside a heated cylinder; Churchill & Bernstein (1977) outside | Centre and surface temperature, Nusselt number | Not validated yet |
 | Conjugate heat transfer | `fv-cht-luikov-plate` | Luikov (1974), Int. J. Heat Mass Transfer 17(2) 257–265 | Interface temperature along a heated plate in laminar flow | Not validated yet |
 | Fluid–structure interaction | `fsi-turek-hron-fsi1` | Turek & Hron (2006), FSI benchmark (code-to-code) | Steady tip displacement of the flag, drag and lift | Not validated yet |
-| Fluid–structure interaction | `fsi-turek-hron-fsi2` | Turek & Hron (2006), FSI benchmark (code-to-code) | Flapping amplitude and frequency at density ratio 10 | Not validated yet: needs a nonlinear structure (external solver) |
-| Fluid–structure interaction | `fsi-turek-hron-fsi3` | Turek & Hron (2006), FSI benchmark (code-to-code) | Flapping amplitude and frequency at density ratio 1 (implicit coupling) | Not validated yet: needs a nonlinear structure (external solver) |
+| Fluid–structure interaction | `fsi-turek-hron-fsi2` | Turek & Hron (2006), FSI benchmark (code-to-code) | Flapping amplitude and frequency at density ratio 10 | Not validated yet: set up with the finite-element solid, to be run |
+| Fluid–structure interaction | `fsi-turek-hron-fsi3` | Turek & Hron (2006), FSI benchmark (code-to-code) | Flapping amplitude and frequency at density ratio 1 (implicit coupling) | Not validated yet: set up with the finite-element solid, to be run |
 | Fluid–structure interaction | `fsi-wall-ramm-cantilever` | Wall & Ramm (1998), cantilever behind a square cylinder (code-to-code) | Tip displacement amplitude and frequency | Not validated yet: data to be digitised |
 | Fluid–structure interaction | `fsi-khalak-williamson-viv` | Khalak & Williamson (1997), J. Fluids Struct. 11 | Amplitude and frequency against reduced velocity | Not validated yet: data to be digitised |
 | Lagrangian particles | `particles-stokes-settling` | Exact Stokes settling (Stokes 1851) | Settling speed and distance against time | Not validated yet (unit test passes) |
@@ -2186,8 +2455,8 @@ since.
 | Surface tension | `vof-rising-bubble-hysing` | Hysing et al. (2009), Int. J. Numer. Meth. Fluids 60 (test cases 1 and 2) | Rise velocity, centre of mass and circularity of a rising bubble | Not validated yet: benchmark tables to be transcribed |
 | Surface tension and contact angle | `vof-capillary-rise` | Exact: Jurin's law, h = 2σ cos θ/(ρ g w) between plates | Height of the meniscus between two wetted plates | Not validated yet |
 | Surface tension | `vof-oscillating-droplet` | Exact: Lamb (1932) and Rayleigh (1879) frequencies | Period of a drop's shape oscillation in 2D and 3D | Not validated yet |
-| Mooring lines | `mooring-static-catenary` | Exact: the elastic catenary with seabed contact (Irvine 1981; Faltinsen 1990; Jonkman 2007 for friction) | Horizontal and vertical fairlead force, tension, length on the seabed, anchor tension | Not validated yet (fast test: errors at most 6.3e-12) |
-| Mooring lines | `mooring-oc4-deepcwind-free-decay` | Robertson et al. (2014), NREL/TP-5000-60601; Coulling et al. (2013) | Free-decay periods and damping of the OC4 DeepCwind semi-submersible in surge, heave and pitch | Not validated yet: periods to be digitised (fast test: surge period 87.04 s against 87.09 s on the lines alone) |
+| Mooring lines | `mooring-static-catenary` | Exact: the elastic catenary with seabed contact (Irvine 1981; Faltinsen 1990; Jonkman 2007 for friction) | Horizontal and vertical fairlead force, tension, length on the seabed, anchor tension | **Verified** (errors at most 6.3e-12) |
+| Mooring lines | `mooring-oc4-deepcwind-free-decay` | Robertson et al. (2014), NREL/TP-5000-60601; Coulling et al. (2013) | Free-decay periods and damping of the OC4 DeepCwind semi-submersible in surge, heave and pitch | Not validated yet: no open source for the periods found (fast test: surge period 87.04 s against 87.09 s on the lines alone) |
 | Standard k-ε | `fv-flat-plate-ske` | NASA TMR 2D zero-pressure-gradient flat plate (SST and SA C_f at x = 0.97), White (2006) | Skin friction at x = 0.97 | Not validated yet (fast test: +3.9 % with wall functions, +3.4 % all y+) |
 | RNG k-ε | `fv-flat-plate-rng` | NASA TMR 2D zero-pressure-gradient flat plate, White (2006) | Skin friction at x = 0.97 | Not validated yet (fast test: +0.5 % with wall functions, −0.2 % all y+) |
 | SST-SAS | `fv-sas-square-cylinder` | Lyn et al. (1995), J. Fluid Mech. 304 | Strouhal number and wake profiles behind a square cylinder at Re 22 000 | Not validated yet: profiles to be typed in, the case to be built |
@@ -2229,15 +2498,35 @@ since.
 | γ-Re_θ transition | `fv-nlf0416-gamma-retheta` | Somers (1981), NASA TP-1861; 1st AIAA Transition Modeling and Prediction Workshop, case 2 | Lift, drag and transition places on the NLF(1)-0416 airfoil | Not validated yet: skeleton, no airfoil grid yet, data to be digitised |
 | Elliptic-blending k-ε | `fv-channel-ebke` | Moser, Kim & Mansour (1999), Re_τ 395 and 590; Dean (1978) | Skin friction and the log-law constant; DNS profiles | Not validated yet (fast test: C_f +0.9 % and +2.4 % against Dean); profiles to be digitised |
 | Elliptic-blending k-ε | `fv-flat-plate-ebke` | NASA TMR zero-pressure-gradient plate (Rumsey et al. 2010); White | Skin friction at x = 0.97 against TMR's SST and SA | Not validated yet (fast test: +19.5 % against SST, a known gap) |
-| Eulerian multiphase | `eulerian-terminal-slip` | Exact for the drag law (Tomiyama et al. 1998) | Slip velocity of a uniform bubble swarm, net flux, hydrostatic balance | Not validated yet (fast test: slip 0.24896 m/s to 1e-13) |
-| Eulerian multiphase | `eulerian-bubble-column-deen` | Deen, Solberg & Hjertager (2001), Chem. Eng. Sci. 56 | PIV mean gas and liquid velocities and liquid rms in a square bubble column | Not validated yet: data to be digitised |
-| Eulerian multiphase | `eulerian-subsea-bubble-plume` | Milgram (1983), J. Fluid Mech. 133 | Centreline water velocity and plume width against height above a subsea gas release | Not validated yet: data to be digitised; gas expansion with depth not modelled yet |
-| Eulerian multiphase | `eulerian-bubbly-pipe-flow` | Wang, Lee, Jones & Lahey (1987), Int. J. Multiphase Flow 13 | Radial void fraction (wall peak) and liquid velocity in bubbly pipe upflow | Not validated yet: data to be digitised |
+| Eulerian multiphase | `eulerian-terminal-slip` | Exact for the drag law (Tomiyama et al. 1998) | Slip velocity of a uniform bubble swarm, net flux, hydrostatic balance | **Verified** (slip 0.24896 m/s to 1.8e-13) |
+| Eulerian multiphase: population balance | `eulerian-pb-smoluchowski-constant` | Exact: Smoluchowski (1917) constant kernel; Scott (1968) | Bubble number, mean volume and Sauter diameter at τ = 1, 3, 10 | **Verified** (number −0.17 %; Sauter +0.6 to +2.0 %; mean volume +11 to +24 % with ratio-2 classes) |
+| Eulerian multiphase: population balance | `eulerian-pb-breakage-constant` | Exact: Ziff & McGrady (1985); McCoy & Madras (2003) | Number, second moment, Sauter diameter and top class at γt = 2 | **Verified** (number −1.55 %, second moment +1.9 %, Sauter +0.43 %) |
+| Eulerian multiphase: drift flux | `eulerian-drift-flux-ishii` | Zuber & Findlay (1965) with the constants of Ishii (1977, ANL-77-47): a correlation | Gas hold-up of a 2-D bubble column at j_g = 0.01 and 0.02 m/s | **Partial** (−7.0 % and −8.5 %; +1.0 % with the lateral forces off; a correlation, not measurements) |
+| Eulerian multiphase | `eulerian-bubble-column-deen` | Deen, Solberg & Hjertager (2001), Chem. Eng. Sci. 56 | PIV mean gas and liquid velocities and liquid rms in a square bubble column | Not validated yet: no open table found (smoke test: hold-up 0.0196 against 0.0201 from the drift-flux balance) |
+| Eulerian multiphase | `eulerian-subsea-bubble-plume` | Milgram (1983), J. Fluid Mech. 133 | Centreline water velocity and plume width against height above a subsea gas release | Not validated yet: no open table found (gas expansion is checked in `eulerian-subsea-plume-expansion`) |
+| Eulerian multiphase | `eulerian-bubbly-pipe-flow` | Wang, Lee, Jones & Lahey (1987), Int. J. Multiphase Flow 13 | Radial void fraction (wall peak) and liquid velocity in bubbly pipe upflow | Not validated yet: no open table found |
 | Liquid film heat | `film-heated-wall` | Exact: conduction through the film in series with the gas (Incropera et al. 2007, ch. 3) | Film temperature, surface temperature and heat flux of a still film on a heated wall | Not validated yet (fast test: the exact steady solution) |
 | Liquid film heat | `film-evaporation-plate` | Chilton & Colburn (1934); laminar flat-plate Sherwood number (Incropera et al. 2007, ch. 7) | Evaporation rate of a water film into dry air, mass and heat budgets | Not validated yet (fast test: the Chilton–Colburn rate to 1e-7) |
 | Film icing | `film-icing-messinger` | Messinger (1953) by hand; Myers (2001), AIAA J. 39 | Freezing fraction and surface temperature; the time and ice thickness at which rime turns to glaze | Not validated yet (fast test: n = 0.2753 to 1e-9 and the rime temperature) |
 | Film icing | `film-icing-cylinder` | Makkonen (1984), J. Climate Appl. Meteor. 23; ISO 12494:2017 | Ice mass per length on a cylinder in an icing wind against time | Not validated yet: data to be digitised |
 | Film icing | `film-sea-spray-icing-vessel` | Kulyakhtin & Tsarau (2014), Cold Reg. Sci. Technol. 104–105; Zakrzewski (1987) | Ice thickness and mass on a vessel's deck and superstructure from sea spray | Not validated yet: data to be digitised |
 | Material properties | `props-air-transport` | Lemmon & Jacobsen (2004), Int. J. Thermophys. 25, Table V | Viscosity and thermal conductivity of air against the paper's check values | Not validated yet (fast test: within 2e-5 of Table V) |
-| Material properties | `props-water-viscosity` | IAPWS R12-08 (2008), Table 4 | Viscosity of liquid water and steam at the release's 11 check points | Not validated yet (fast test: within 1e-6 μPa·s) |
+| Material properties | `props-water-viscosity` | IAPWS R12-08 (2008), Table 4 | Viscosity of liquid water and steam at the release's 11 check points | **Verified** (all 11 values within 1e-6 μPa·s; the table checks the implementation, not the physics) |
 | Material properties | `fv-heated-pipe-variable-properties` | Sieder & Tate (1936), Ind. Eng. Chem. 28; Kays, Crawford & Weigand (2005) | Mean Nusselt number and friction factor of heated laminar flow with μ(T) | Not validated yet: the pipe is to be set up (fast test: the friction ratio follows (μ_w/μ_b)^0.58) |
+| FSI: finite-element solid | `solid-cantilever-elastica` | Exact: Bisshopp & Drucker (1945), Q. Appl. Math. 3 | Tip deflection of a cantilever under a large end load | **Verified** (within 0.3 % at PL²/EI = 1 and 3) |
+| FSI: finite-element solid | `fsi-turek-hron-csm1` | Turek & Hron (2006), LNCSE 53 (FeatFlow benchmark values) | Static tip displacement of the flag under gravity | **Validated** (ux, uy: 16 × 2 −1.55 %, −0.89 %; 64 × 8 +0.26 %, +0.14 %; 128 × 16 +0.43 %, +0.24 %, the straight root of the block; the benchmark lies between the blocks of 0.35 and 0.35101 m, 78 % of the way to the longer one) |
+| FSI: finite-element solid | `fsi-turek-hron-csm2` | Turek & Hron (2006), LNCSE 53 | Static tip displacement of a stiffer flag | **Validated** (ux, uy: 16 × 2 −1.59 %, −0.92 %; 64 × 8 +0.27 %, +0.15 %; 128 × 16 +0.45 %, +0.25 %; same root geometry as CSM1) |
+| FSI: finite-element solid | `fsi-turek-hron-csm3` | Turek & Hron (2006), LNCSE 53 | Tip displacement amplitude and frequency of the flag swinging under gravity | **Validated** (frequency 1.0979 Hz at dt 0.01 against the benchmark's 1.0978; at 32 × 4, dt 0.005 the benchmark's 1.0995 Hz lies between 1.0949 and 1.1008 Hz of the two roots; means and amplitudes within 2.2 %) |
+| Mooring lines: dynamic | `mooring-dynamic-static-catenary` | Exact: Irvine (1981), elastic catenary | Static fairlead tensions and shape of a dynamic line against the catenary | **Verified** (slack line H −0.11 %, V −0.04 %; fully suspended H −0.031 %, V −0.018 %) |
+| Mooring lines: dynamic | `mooring-dynamic-string-frequency` | Exact: f = (1/2L)√(T/m) | Lowest transverse frequency of a taut string | **Verified** (0.7919 Hz against 0.7906 Hz, +0.17 %; energy drift 2.6e-10) |
+| Mooring lines: dynamic | `mooring-dynamic-oscillated-cable` | Bergdahl, Palm, Eskilsson & Lindahl (2016), J. Mar. Sci. Eng. 4(1), 5, doi:10.3390/jmse4010005 (Lindahl's 1985 Chalmers data, tables 3, 7, 8) | Top tension of a hanging cable whose top is oscillated | **Validated** (30 measured maximum tensions: mean error 2.6 %, largest 6.8 %, R² 0.987; static tension −0.7 %) |
+| Mooring lines: dynamic | `mooring-dynamic-deepcwind-decay` | Robertson et al. (2014), NREL/TP-5000-60601 | Surge decay period and damping of the moored OC4 DeepCwind semi-submersible | Not validated yet: no open reference found (fast test: surge period 87.43 s against 87.07 s quasi-static, 0.4 %) |
+| Eulerian multiphase: size classes | `eulerian-pipe-bubble-size-evolution` | Lucas, Krepper & Prasser (2005), Int. J. Multiphase Flow 31; Prasser et al. (2007), Nucl. Eng. Des. 237 | Bubble size distributions and radial gas fraction along a vertical air–water pipe | Not validated yet: no open table found (smoke test: gas volume kept to round-off, Sauter mean 3.07 to 5.43 mm) |
+| Eulerian multiphase: heat | `eulerian-heated-particles-relaxation` | Exact: Ranz & Marshall (1952) time constant for uniform fields | Temperature difference between particles and liquid against exp(−t/τ) | **Verified** (matches to 5e-14) |
+| Eulerian multiphase: gas expansion | `eulerian-subsea-plume-expansion` | Milgram (1983), J. Fluid Mech. 133 | Plume velocity and width against height above a deep gas release, with the gas expanding | Not validated yet: no open table of Milgram's data found (fast test: gas flux ratio −0.7 % from Boyle's law at 10 m, −3.1 % at 18 m) |
+| Scale-resolving turbulence with a free surface | `vof-des-hydraulic-jump` | Murzyn & Chanson (2009), Environ. Fluid Mech. 9 | Free-surface fluctuations, void fraction and toe oscillation of a hydraulic jump | Not validated yet: set-up to build, data to be digitised |
+| Scale-resolving turbulence with a free surface | `vof-les-plunging-breaker` | Ting & Kirby (1995), Coastal Eng. 24 | Undertow and turbulence intensity under a plunging breaker | Not validated yet: set-up to build, data to be digitised |
+| Scale-resolving turbulence with a free surface | `vof-des-surface-piercing-cylinder` | Chaplin & Teigen (2003), J. Fluids Struct. 18 | Run-up and wake of a vertical surface-piercing cylinder in steady flow | Not validated yet: set-up to build, data to be digitised |
+| Turbulence damping at the interface | `vof-interface-damping-stratified` | Fabre, Masbernat & Suzanne (1987), Multiphase Sci. Technol. 3 | Velocity and turbulence profiles of stratified air–water channel flow | Not validated yet: set-up to build, data to be digitised |
+| Local viscosity in turbulence models | `turbulent-pipe-heated-viscosity-correction` | DNS of Modesti & Ceci (arXiv:2611.14276, Table 1); Sieder & Tate (1936) and Petukhov (1970) not compared | Wall friction over Dean's of water heated at the wall | **Partial** (+7.9 % against the nearest DNS case, +14.7 % without the local viscosity; DNS table read by automated extraction; Petukhov's formula unconfirmed) |
+| Local viscosity in turbulence models | `turbulent-pipe-shear-thinning-dodge-metzner` | Dodge & Metzner (1959), AIChE J. 5 | Fanning friction factor of a shear-thinning fluid in turbulent pipe flow | Not validated yet: data to be digitised (fast test: channel f 5.86e-3 against 4.51e-3 from the pipe correlation) |

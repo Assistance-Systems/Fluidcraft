@@ -1,0 +1,44 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fsi-solid-panel-vs-beam"
+title = "FSI: finite-element solid panel in a laminar flow against the beam of its plane-strain modulus"
+
+# Set-up: a 1 m x 0.04 m plane-strain slab (E = 1 MPa, nu = 0.4), clamped at both ends, as the floor of a laminar channel
+# (liquid of 1000 kg/m3 and 1 Pa s at 0.1 m/s), steady coupled run; the same flow over the Euler-Bernoulli beam of the same
+# section with E / (1 - nu^2). See README.md.
+[panel]
+length = 1.0                           # m
+thickness = 0.04                       # m
+youngs_modulus = 1.0e6                 # Pa
+poisson_ratio = 0.4
+solid_elements = [20, 2, 1]
+beam_elements = 10
+
+[flow]
+density = 1000.0                       # kg/m3
+viscosity = 1.0                        # Pa s
+speed = 0.1                            # m/s
+cells = [20, 10]                       # in the 1 m x 0.5 m channel
+
+[harness]
+solver = "fv"
+status = "verified"
+work_package = "FSI"
+tests = "Finite-element solid coupled to a laminar flow (IQN-ILS): the steady deflection of a clamped slab against the Euler-Bernoulli beam of its plane-strain modulus in the same flow; the transient run converges and restarts"
+doc = "VALIDATION.md#finite-element-solid-for-fsi-turek--hron-csm-and-the-coupled-panel"
+runner = "cargo-test"
+
+# The steady panel: the solid's mid-span deflection within 2 % of the beam's (measured +0.51 %), 1.6 s.
+[[harness.run]]
+grid = "steady"
+tier = "quick"
+package = "fluidcraft-fsi"
+test = "solid"
+filter = "a_solid_panel_deflects_like_the_beam_of_its_plane_strain_modulus_in_the_same_flow"
+
+# The transient panel: three coupled steps converge (no unconverged step), the saved state restarts to the same displacement.
+[[harness.run]]
+grid = "transient-restart"
+tier = "quick"
+package = "fluidcraft-fsi"
+test = "solid"
+filter = "a_solid_panel_in_a_channel_converges_and_restarts"

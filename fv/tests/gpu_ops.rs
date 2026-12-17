@@ -266,6 +266,116 @@ fn least_squares_is_exact_for_linear_fields() {
     }
 }
 
+/// The least-squares geometry kept on the device (`lsq_kept`, the default) gives the CPU's gradient on every mesh, as making the
+/// matrix of every cell in every gradient does; the second gradient after the boundary update, which makes only the
+/// cells with a boundary face again, is the full gradient; a field with other empty patches than the mesh is served by
+/// the kernel that makes the matrix itself, and gets the CPU's gradient too.
+#[test]
+fn kept_least_squares_geometry() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for (name, m) in meshes() {
+            let mut d = dev_for(&ctx, &m, p);
+            d.attach_topology(&m);
+            let t = tol(p);
+            let tag = format!("{name} {p:?}");
+            // on by default in 64-bit numbers only (see `FvDevice::lsq_kept`)
+            assert_eq!(d.lsq_kept, p == Precision::F64, "{tag}");
+            d.lsq_kept = true;
+            let phi = mixed_field(&m, rough);
+            let gp = d.field_from(&phi).unwrap();
+            let out = d.cell_vector("g").unwrap();
+            let cpu = grad::least_squares(&m, &phi);
+
+            gpu::reset_kernel_stats();
+            d.exec(|pl| d.grad_least_squares(pl, &gp, &out)).unwrap();
+            let used: Vec<_> = gpu::kernel_stats().into_iter().map(|(n, s)| (n, s.dispatches)).filter(|(n, _)| n.starts_with("k_grad")).collect();
+            assert_eq!(used, vec![("k_grad_lsi", 1)], "{tag}: the kept matrices are used");
+            let kept = out.download_vectors().unwrap();
+            check_vectors(&kept, &cpu, t, &format!("{tag}: kept"));
+            // made again in place (a mesh whose geometry changed): the plan made before still works, with the same numbers
+            let mut plan = gpu::Plan::new();
+            d.grad_least_squares(&mut plan, &gp, &out).unwrap();
+            d.refresh_geometry().unwrap();
+            d.run(&plan);
+            d.wait();
+            check_vectors(&out.download_vectors().unwrap(), &kept, t * 1e-3, &format!("{tag}: after refresh_geometry"));
+
+            d.lsq_kept = false;
+            gpu::reset_kernel_stats();
+            d.exec(|pl| d.grad_least_squares(pl, &gp, &out)).unwrap();
+            let used: Vec<_> = gpu::kernel_stats().into_iter().map(|(n, s)| (n, s.dispatches)).filter(|(n, _)| n.starts_with("k_grad")).collect();
+            assert_eq!(used, vec![("k_grad_ls", 1)], "{tag}: the matrices made in the gradient");
+            check_vectors(&out.download_vectors().unwrap(), &cpu, t, &format!("{tag}: made in the gradient"));
+            d.lsq_kept = true;
+
+            // the second gradient: the cells change, the first gradient updates the boundary values, the cells of the boundary
+            // are made again (the CPU solver's sequence)
+            let mut moved = phi.clone();
+            for (c, v) in moved.cells.iter_mut().enumerate() {
+                *v += 0.05 * ((c % 7) as f64 - 3.0);
+            }
+            let gm = d.field_from(&moved).unwrap();
+            let first = grad::least_squares(&m, &moved);
+            moved.update_boundary(&m, Some(&first));
+            let want = grad::least_squares(&m, &moved);
+            let again = d.cell_vector("again").unwrap();
+            d.exec(|pl| {
+                d.grad_least_squares(pl, &gm, &again)?;
+                d.update_boundary(pl, &gm, Some(&again))?;
+                d.grad_least_squares_again(pl, &gm, &again)
+            })
+            .unwrap();
+            check_vectors(&again.download_vectors().unwrap(), &want, t, &format!("{tag}: the gradient again"));
+            let full = d.cell_vector("full").unwrap();
+            d.exec(|pl| d.grad_least_squares(pl, &gm, &full)).unwrap();
+            check_vectors(&again.download_vectors().unwrap(), &full.download_vectors().unwrap(), t, &format!("{tag}: the gradient again against the full one"));
+
+            // another empty patch in the field than the mesh has: the matrix of the cells at it is another one, which the kept
+            // geometry (the mesh's) does not have
+            if m.mesh.patch("zmin").is_some() {
+                let mut other = phi.clone();
+                other.set_bc(&m, "zmin", Bc::Empty);
+                let go = d.field_from(&other).unwrap();
+                gpu::reset_kernel_stats();
+                d.exec(|pl| d.grad_least_squares(pl, &go, &out)).unwrap();
+                let used: Vec<_> = gpu::kernel_stats().into_iter().map(|(n, s)| (n, s.dispatches)).filter(|(n, _)| n.starts_with("k_grad")).collect();
+                assert_eq!(used, vec![("k_grad_ls", 1)], "{tag}: a field with other empty patches");
+                check_vectors(&out.download_vectors().unwrap(), &grad::least_squares(&m, &other), t, &format!("{tag}: other empty patches"));
+            }
+        }
+    }
+}
+
+/// `plain_boundary_source` is the source of the plain matrix (zero, upwind convection, Laplacian without a gradient) that
+/// the boundary faces make, without the coefficients.
+#[test]
+fn plain_boundary_source_is_the_source_of_the_plain_matrix() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for (name, m) in meshes() {
+            let d = dev_for(&ctx, &m, p);
+            let phi = mixed_field(&m, rough);
+            let gp = d.field_from(&phi).unwrap();
+            let fx = upload_faces(&d, &flux(&m));
+            let ga = upload_faces(&d, &gamma(&m));
+            let mat = d.matrix().unwrap();
+            d.exec(|pl| {
+                d.zero_matrix(pl, &mat);
+                d.convection(pl, &mat, &fx, &gp, Convection::Upwind, None)?;
+                d.laplacian(pl, &mat, &ga, &gp, None)
+            })
+            .unwrap();
+            let src = d.cell_scalar("plain source").unwrap();
+            d.exec(|pl| d.plain_boundary_source(pl, &src, &fx, &ga, &gp)).unwrap();
+            let (got, want) = (src.download().unwrap(), mat.download().unwrap().source);
+            // the same additions in the same order: the same numbers, up to what a compiler may do with a multiply and an add
+            check(&got, &want, 1e-3 * tol(p), &format!("{name} {p:?}: plain source"));
+            assert!(want.iter().any(|v| *v != 0.0), "{name} {p:?}: the boundary makes a source");
+        }
+    }
+}
+
 // ---- interpolation, fluxes, divergence --------------------------------------------------------------
 
 #[test]
@@ -935,13 +1045,34 @@ fn geometry_cache_limits_and_unsupported_meshes() {
     println!("{e}");
     assert!(e.contains("KiB") && e.contains("face vectors"), "{e}");
 
-    // periodic pairs are not supported
+    // a periodic pair of a translation is taken (the geometry holds the face centres as the cells across the pair see them: see
+    // gpu_les.rs for the operators on it); the other coupled faces are refused by name
     let spec = PeriodicSpec { name: "period".into(), side_a: vec!["left".into()], side_b: vec!["right".into()], kind: PeriodicKind::Translation { offset: None } };
     let strip = BlockMesh::new_2d(6, 4, [0.0, 0.0], [1.0, 1.0], 0.1).side(0, "left", PatchKind::Patch).side(1, "right", PatchKind::Patch).build().unwrap();
     let j = couple(&strip, &[spec]).unwrap();
     let periodic = FvMesh::new(j.mesh);
-    let e = GpuGeom::upload(&ctx, &periodic, p).err().expect("periodic meshes are not supported");
-    assert!(e.contains("coupled"), "{e}");
+    let g = GpuGeom::upload(&ctx, &periodic, p).expect("a translational periodic pair is on the device");
+    assert_eq!(g.n_coupled, 4, "one coupled face per row of cells");
+    assert!(g.fcn.is_some());
+    // a mesh without coupled faces needs no second set of face centres
+    assert!(GpuGeom::upload(&ctx, &mesh([3, 3, 3], [1.0; 3], CellShape::Hex, 0.0), p).unwrap().fcn.is_none());
+    // a pair that turns the vectors is not
+    let mut turned = BlockMesh::new([3, 4, 1], [1.0, 0.0, 0.0], [2.0, 1.0, 0.2])
+        .side(0, "inner", PatchKind::Wall)
+        .side(1, "outer", PatchKind::Wall)
+        .side(2, "theta0", PatchKind::Patch)
+        .side(3, "theta1", PatchKind::Patch)
+        .side(4, "frontAndBack", PatchKind::Empty)
+        .side(5, "frontAndBack", PatchKind::Empty)
+        .build()
+        .unwrap();
+    let a = 60.0f64.to_radians();
+    let points = turned.points().iter().map(|q| [q[0] * (q[1] * a).cos(), q[0] * (q[1] * a).sin(), q[2]]).collect();
+    turned.set_points(points);
+    let spec = PeriodicSpec { name: "sector".into(), side_a: vec!["theta0".into()], side_b: vec!["theta1".into()], kind: PeriodicKind::Rotation { axis: [0.0, 0.0, 1.0], origin: [0.0; 3], angle: None } };
+    let rotational = FvMesh::new(couple(&turned, &[spec]).unwrap().mesh);
+    let e = GpuGeom::upload(&ctx, &rotational, p).err().expect("a rotational pair is not on the device");
+    assert!(e.contains("rotational") && e.contains("CPU"), "{e}");
 }
 
 /// The device solve and the host solve entry share one mesh upload and give the same answer; a matrix

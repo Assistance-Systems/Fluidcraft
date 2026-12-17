@@ -1,0 +1,30 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "mooring-dynamic-string-frequency"
+title = "Mooring: dynamic line as a taut string, lowest transverse frequency and energy (exact solution)"
+
+# Set-up: a horizontal string of 20 segments between two fixed ends 20 m apart, 2 kg/m, EA = 0.4 MN,
+# stretched 0.5 % (tension T = 2 kN), no weight, no drag, no damping, no seabed. Released from rest
+# in the shape of its lowest mode, 2 cm high. f = (1/2L) sqrt(T/mu) = 0.790569 Hz.
+[string]
+span = 20.0                            # m
+mass_per_length = 2.0                  # kg/m
+ea = 4.0e5                             # N
+strain = 0.005
+segments = 20
+amplitude = 0.02                       # m
+
+[harness]
+solver = "fv"
+status = "verified"
+work_package = "PHYS mooring"
+tests = "Dynamic (lumped-mass) mooring line as a taut string: lowest transverse frequency and conservation of energy"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "20 segments"
+tier = "quick"
+package = "fluidcraft-motion"
+test = "mooring_dynamic"
+filter = "taut_string_vibrates_at_its_analytic_frequency_and_keeps_its_energy"
+# Runs as `cargo test --release -p fluidcraft-motion --test mooring_dynamic taut_string_vibrates_at_its_analytic_frequency_and_keeps_its_energy`.

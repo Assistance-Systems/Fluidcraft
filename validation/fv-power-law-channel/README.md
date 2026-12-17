@@ -1,5 +1,8 @@
 # Plane channel flow of a power-law fluid (`fv-power-law-channel`)
 
+**Status: verified.** Against the exact Poiseuille solution of a power-law fluid in a plane channel the velocity profile is within 0.92 % (n = 0.5) and 0.47 % (n = 1.5) of the mean speed and the pressure gradient within 0.33 % and 0.24 % (re-run 2026-12-17). Exact solution: no measurement is involved.
+
+
 ## Purpose
 Checks the non-Newtonian viscosity of the pressure-based finite-volume solver
 (`fv/src/viscosity.rs`): the shear rate γ̇ = √(2 S:S) from the velocity gradients, the law
@@ -35,6 +38,11 @@ Waele)", laminar steady physics on the finite-volume solver.
 
 No cell reaches a viscosity bound. The largest velocity error sits at the first cell off the
 wall, from the wall gradient over half a cell, as for a Newtonian fluid.
+
+**On the GPU** (`fv/tests/gpu_non_newtonian.rs`, `the_power_law_channel_on_the_device`, software Vulkan with
+64-bit numbers): the device's first six iterations equal the CPU's to 2e-13 in the velocity, 9e-13 in the pressure
+and 1.7e-11 in the face viscosity, and the case run to convergence on the device (440 and 52 iterations) gives
+the same errors as the table: velocity 0.92 % and 0.47 % of U, G +0.33 % and +0.24 %, no cell at a bound.
 
 ## Tolerances
 Asserted by the test: velocity within 1.5 % of U and G within 2 % on 8 × 16 cells, about

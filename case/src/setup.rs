@@ -961,6 +961,18 @@ pub struct Continuum {
     /// one fluid). See [`crate::eulerian`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eulerian: Option<crate::eulerian::Eulerian>,
+    /// Options of the turbulence model in free-surface (VOF) runs: turbulence damping at the
+    /// interface (None: none; the model the physics picks runs either way). A file with an `on`
+    /// field from an earlier version loads, the field is ignored. See [`crate::free_surface_turbulence`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_surface_turbulence: Option<crate::free_surface_turbulence::FreeSurfaceTurbulence>,
+    /// The full viscous stress at the interface (the free surface): the momentum equation takes the transposed
+    /// part ∇·(μ (∇u)ᵀ) of the viscous stress too, which matters where the viscosity jumps (the
+    /// interface) and waves are damped by a viscous liquid (false: the Laplacian ∇·(μ ∇u)
+    /// alone, which is right in each fluid but halves the damping of waves). A file from an
+    /// earlier version has it off. See [`crate::viscous_stress`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub full_viscous_stress: bool,
     #[serde(default)]
     pub provenance: Provenance,
 }
@@ -1395,7 +1407,7 @@ impl Continuum {
         // picking LES switches the run to transient (see resolve), so it is allowed unless the
         // free-surface solver does not run the model
         for t in Turbulence::ALL {
-            let free_surface = (self.free_surface() && !crate::turbulence_options::free_surface_turbulence_supported(t)).then_some("the free-surface solver runs laminar flow or k-ω SST");
+            let free_surface = (self.free_surface() && !crate::turbulence_options::free_surface_turbulence_supported(t)).then_some("the free-surface solver does not run this model (it runs laminar flow, k-ω SST, Spalart–Allmaras, the k-ε and k-ω models, LES, DES and SST-SAS)");
             add("turbulence", t.id(), free_surface);
         }
         let no_wall_model = (!self.turbulence.uses_wall_treatment()).then_some("only RANS models (k-ω SST, Spalart–Allmaras, k-ε, k-ω) and DES use a wall treatment");
@@ -4264,13 +4276,8 @@ impl Setup {
             v.extend(crate::turbulence_options::issues(c, &node));
             v.extend(crate::turbulence_options::free_surface_issues(self, c, &node));
             v.extend(crate::reynolds_stress::issues(self, c, &node));
-            if c.turbulence == Turbulence::Des && c.free_surface() {
-                v.push(
-                    Issue::error(node.clone(), "DES runs in the single-phase finite-volume solver; the free-surface solver runs laminar flow or k-ω SST")
-                        .rule("physics.des_free_surface")
-                        .fix("Use k-ω SST", "physics.set", json!({"name": c.name, "turbulence": Turbulence::KOmegaSst.id()})),
-                );
-            }
+            v.extend(crate::free_surface_turbulence::issues(c, &node));
+            v.extend(crate::viscous_stress::issues(c, &node));
             if let Phases::FreeSurface { liquid, gas, compressible_gas: true } = &c.phases {
                 v.push(
                     Issue::warning(node.clone(), "\"compressible gas\" is on, but it is not active yet: no solver reads it, so the gas stays incompressible and trapped air does not cushion an impact")
@@ -5116,6 +5123,25 @@ pub enum SetupEdit {
     /// stagnates; Kato & Launder 1993). See [`crate::turbulence_options`].
     #[serde(rename = "kato_launder.set")]
     SetKatoLaunder { physics: String, on: bool },
+    /// Switch the full viscous stress at the interface of a physics on or off (on: the momentum
+    /// equation takes the transposed part ∇·(μ (∇u)ᵀ) of the viscous stress where the viscosity
+    /// jumps, which a viscous liquid's wave damping needs; off: the Laplacian alone). See
+    /// [`crate::viscous_stress`].
+    #[serde(rename = "full_viscous_stress.set")]
+    SetFullViscousStress { physics: String, on: bool },
+    /// Turbulence options of a free-surface (VOF) physics (the model it picks always runs there if
+    /// the solver takes it): `interface_damping` switches the damping of turbulence at the interface on or off (a source in ω of k-ω SST,
+    /// DES and SAS that stops the velocity jump at the surface from producing turbulence;
+    /// Egorov 2004) and `damping_factor` is its factor B (a factor switches the damping on;
+    /// reset it with value.reset). See [`crate::free_surface_turbulence`].
+    #[serde(rename = "free_surface_turbulence.set")]
+    SetFreeSurfaceTurbulence {
+        physics: String,
+        #[serde(default)]
+        interface_damping: Option<bool>,
+        #[serde(default)]
+        damping_factor: Option<f64>,
+    },
     /// Add a passive scalar to a physics (or replace the one with its name).
     #[serde(rename = "scalar.add")]
     AddScalar { physics: String, scalar: PassiveScalar },
@@ -5254,6 +5280,19 @@ pub enum SetupEdit {
     /// automatic).
     #[serde(rename = "eulerian.interaction")]
     SetEulerianInteraction { physics: String, phase: String, interaction: crate::eulerian::Interaction },
+    /// Bubble or drop sizes that change: a population balance of size classes with break-up and
+    /// coalescence on the Eulerian model's dispersed phase (None: one diameter again). See
+    /// [`crate::eulerian_pop::PopulationBalance`].
+    #[serde(rename = "eulerian.population")]
+    SetEulerianPopulation { physics: String, population: Option<crate::eulerian_pop::PopulationBalance> },
+    /// Heat between the phases of the Eulerian model (the physics' energy equation gives each
+    /// phase a temperature): the Nusselt number model of the interphase heat transfer.
+    #[serde(rename = "eulerian.heat")]
+    SetEulerianHeat { physics: String, heat: crate::eulerian_pop::HeatTransfer },
+    /// Gas that expands: the Eulerian model's dispersed gas as an ideal gas at the local
+    /// pressure and temperature, so bubbles grow as they rise.
+    #[serde(rename = "eulerian.expansion")]
+    SetEulerianExpansion { physics: String, enabled: bool },
     /// What a boundary does with the Eulerian model's phases: each dispersed phase's volume
     /// fraction and velocity coming in through an inlet, or degassing on the liquid's surface
     /// (None: the default for its kind).
@@ -5434,6 +5473,17 @@ pub enum SetupEdit {
     /// Remove a mooring line from a body.
     #[serde(rename = "body.mooring_remove")]
     RemoveMooring { body: String, name: String },
+    /// Add a clump weight or a buoy (`clump`: `name`, `distance` along the line from the anchor
+    /// m, `mass` kg, `volume` m³) to a body's dynamic mooring line.
+    #[serde(rename = "body.mooring_clump_add")]
+    AddMooringClump { body: String, line: String, clump: crate::mooring::Clump },
+    /// Remove a clump weight or buoy from a body's dynamic mooring line.
+    #[serde(rename = "body.mooring_clump_remove")]
+    RemoveMooringClump { body: String, line: String, name: String },
+    /// Make a body's catenary or taut mooring line a dynamic (lumped-mass) line: it keeps its
+    /// ends, length, weight and stiffness; `segments` optional (default: from its length).
+    #[serde(rename = "body.mooring_make_dynamic")]
+    MakeMooringDynamic { body: String, line: String, #[serde(default)] segments: Option<usize> },
     #[serde(rename = "panels.add")]
     AddPanels { panels: Panels },
     #[serde(rename = "frame.add")]
@@ -5628,6 +5678,8 @@ impl SetupEdit {
             SetupEdit::SetDirectionFrame { .. } => "boundary.direction_frame",
             SetupEdit::SetQcr { .. } => "qcr.set",
             SetupEdit::SetKatoLaunder { .. } => "kato_launder.set",
+            SetupEdit::SetFullViscousStress { .. } => "full_viscous_stress.set",
+            SetupEdit::SetFreeSurfaceTurbulence { .. } => "free_surface_turbulence.set",
             SetupEdit::AddScalar { .. } => "scalar.add",
             SetupEdit::RemoveScalar { .. } => "scalar.remove",
             SetupEdit::SetBoundaryThermal { .. } => "boundary.thermal",
@@ -5659,6 +5711,9 @@ impl SetupEdit {
             SetupEdit::SetEulerian { .. } => "eulerian.set",
             SetupEdit::SetEulerianPhase { .. } => "eulerian.phase",
             SetupEdit::SetEulerianInteraction { .. } => "eulerian.interaction",
+            SetupEdit::SetEulerianPopulation { .. } => "eulerian.population",
+            SetupEdit::SetEulerianHeat { .. } => "eulerian.heat",
+            SetupEdit::SetEulerianExpansion { .. } => "eulerian.expansion",
             SetupEdit::SetBoundaryEulerian { .. } => "boundary.eulerian",
             SetupEdit::AddMaterial { .. } => "material.add",
             SetupEdit::SetNonNewtonian { .. } => "material.non_newtonian",
@@ -5687,6 +5742,9 @@ impl SetupEdit {
             SetupEdit::AddMooring { .. } => "body.mooring_add",
             SetupEdit::SetMooring { .. } => "body.mooring_set",
             SetupEdit::RemoveMooring { .. } => "body.mooring_remove",
+            SetupEdit::AddMooringClump { .. } => "body.mooring_clump_add",
+            SetupEdit::RemoveMooringClump { .. } => "body.mooring_clump_remove",
+            SetupEdit::MakeMooringDynamic { .. } => "body.mooring_make_dynamic",
             SetupEdit::AddPanels { .. } => "panels.add",
             SetupEdit::AddFrame { .. } => "frame.add",
             SetupEdit::SetPanels { .. } => "panels.set",
@@ -6038,9 +6096,21 @@ impl Setup {
                 c.provenance.touch();
                 NodePath::new(&["physics", &physics, "qcr"])
             }
+            SetupEdit::SetFreeSurfaceTurbulence { physics, interface_damping, damping_factor } => {
+                let c = find(&mut self.physics, &physics, "physics")?;
+                crate::free_surface_turbulence::set(c, interface_damping, damping_factor)?;
+                c.provenance.touch();
+                NodePath::new(&["physics", &physics, "free_surface_turbulence"])
+            }
             SetupEdit::SetKatoLaunder { physics, on } => {
                 let c = find(&mut self.physics, &physics, "physics")?;
                 c.kato_launder = on;
+                c.provenance.touch();
+                NodePath::new(&["physics", &physics])
+            }
+            SetupEdit::SetFullViscousStress { physics, on } => {
+                let c = find(&mut self.physics, &physics, "physics")?;
+                c.full_viscous_stress = on;
                 c.provenance.touch();
                 NodePath::new(&["physics", &physics])
             }
@@ -6783,6 +6853,9 @@ impl Setup {
             SetupEdit::AddMooring { body, line } => crate::mooring::add(self, &body, line)?,
             SetupEdit::SetMooring { body, line } => crate::mooring::set(self, &body, line)?,
             SetupEdit::RemoveMooring { body, name } => crate::mooring::remove(self, &body, &name)?,
+            SetupEdit::AddMooringClump { body, line, clump } => crate::mooring::add_clump(self, &body, &line, clump)?,
+            SetupEdit::RemoveMooringClump { body, line, name } => crate::mooring::remove_clump(self, &body, &line, &name)?,
+            SetupEdit::MakeMooringDynamic { body, line, segments } => crate::mooring::make_dynamic(self, &body, &line, segments)?,
             SetupEdit::AddPanels { panels } => {
                 let i = self.panels.add(panels);
                 NodePath::new(&["panels", self.panels.get(i).unwrap().name()])
@@ -6837,6 +6910,9 @@ impl Setup {
             SetupEdit::SetEulerian { physics, eulerian } => crate::eulerian::set(self, &physics, eulerian)?,
             SetupEdit::SetEulerianPhase { physics, phase } => crate::eulerian::set_phase(self, &physics, phase)?,
             SetupEdit::SetEulerianInteraction { physics, phase, interaction } => crate::eulerian::set_interaction(self, &physics, &phase, interaction)?,
+            SetupEdit::SetEulerianPopulation { physics, population } => crate::eulerian::set_population(self, &physics, population)?,
+            SetupEdit::SetEulerianHeat { physics, heat } => crate::eulerian::set_heat(self, &physics, heat)?,
+            SetupEdit::SetEulerianExpansion { physics, enabled } => crate::eulerian::set_expansion(self, &physics, enabled)?,
             SetupEdit::SetBoundaryEulerian { region, name, eulerian } => crate::eulerian::set_boundary(self, &region, &name, eulerian)?,
             SetupEdit::SetAcousticSource { name, source, panel_size } => crate::acoustics::set_source(self, &name, source, panel_size)?,
             SetupEdit::SetAcousticReceiver { name, receiver } => crate::acoustics::set_receiver(self, &name, receiver)?,
@@ -7179,6 +7255,8 @@ pub mod templates {
                 evaporation: None,
                 film: None,
                 eulerian: None,
+                free_surface_turbulence: None,
+                full_viscous_stress: false,
                 provenance: p.clone(),
             }]
             .into_iter()
@@ -7323,6 +7401,8 @@ pub mod templates {
                 evaporation: None,
                 film: None,
                 eulerian: None,
+                free_surface_turbulence: None,
+                full_viscous_stress: false,
                 provenance: p.clone(),
             }]
             .into_iter()

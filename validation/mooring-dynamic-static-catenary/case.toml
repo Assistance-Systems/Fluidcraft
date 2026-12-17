@@ -1,0 +1,35 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "mooring-dynamic-static-catenary"
+title = "Mooring: dynamic (lumped-mass) line at rest against the elastic catenary (exact solution)"
+
+# Set-up: a dynamic line of 40 segments, settled onto its own equilibrium with its fairlead held,
+# against the elastic catenary of the same line (Irvine 1981, ch. 2): the fairlead's horizontal and
+# vertical tension and the shape of the line. Three lines: a slack one with part of it on the
+# seabed, a taut one, and a fully suspended one whose numbers are in reference.csv.
+[line]
+length = 1000.0                        # m (the suspended line)
+weight_in_water = 1000.0               # N/m
+ea = 1.0e9                             # N
+segments = 40
+
+[geometry]
+horizontal_distance = 818.2830238304506   # m, anchor to fairlead
+fairlead_height = 542.9460324627738       # m above the anchor
+
+[harness]
+solver = "fv"
+status = "verified"
+work_package = "PHYS mooring"
+tests = "Dynamic (lumped-mass) mooring line at rest: fairlead tension and shape against the exact elastic catenary"
+doc = ""
+runner = "cargo-test"
+
+# The quick tier settles the dynamic line and compares it with the catenary solver (the test
+# asserts the 1 % limits itself and prints the differences).
+[[harness.run]]
+grid = "40 segments"
+tier = "quick"
+package = "fluidcraft-motion"
+test = "mooring_dynamic"
+filter = "static_equilibrium_matches_the_elastic_catenary_slack_and_taut"
+# Runs as `cargo test --release -p fluidcraft-motion --test mooring_dynamic static_equilibrium_matches_the_elastic_catenary_slack_and_taut`.

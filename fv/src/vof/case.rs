@@ -11,12 +11,12 @@ use super::help;
 use super::inter::{DampingZone, FreeSurfaceBc, Phases, Settings, TwoPhase};
 use super::run::{FreeSurfaceRun, TimeStepControl};
 use super::waves::{ForcingTarget, ForcingZone};
-use crate::turbulence::{Inflow, Model};
+use crate::turbulence::Inflow;
 use crate::{FvMesh, V3};
 use fluidcraft_case::motion::RigidBodyState;
 use fluidcraft_case::setup::WaveStart;
 use fluidcraft_case::setup::{
-    BodyMotion, Boundary, BoundaryKind, InletTurbulence, Initial, Phases as CasePhases, Setup, WallTreatment,
+    BodyMotion, Boundary, BoundaryKind, InletTurbulence, Initial, Phases as CasePhases, Setup,
 };
 use fluidcraft_case::setup::{Continuum, Multiphase as CaseMultiphase, StartRegion};
 use fluidcraft_case::solver::SolverError;
@@ -146,7 +146,7 @@ fn build(
     // the check the case makes (`physics.free_surface_turbulence`), for a case that skips it
     if !free_surface_turbulence_supported(phys.turbulence) {
         return Err(err(
-            format!("the free-surface solver runs laminar flow or k-ω SST, not {}", phys.turbulence.label()),
+            format!("the free-surface solver runs {}, not {}", fluidcraft_case::turbulence_options::FREE_SURFACE_MODELS, phys.turbulence.label()),
             &pnode,
             "choose laminar flow or k-ω SST",
         ));
@@ -341,6 +341,8 @@ fn build(
         } else {
             Settings::default().time_scheme
         },
+        // the transposed part of the viscous stress at the interface (off unless the case asks)
+        full_viscous_stress: phys.full_viscous_stress,
         ..Default::default()
     };
     // more fluids: the level-surface gravity term knows one liquid under one gas
@@ -500,9 +502,6 @@ fn build(
     s.rotation = super::rotation::build(&mut s, reg, sliding.as_ref(), &node, moving)?;
     // the physics' turbulence model, with the start values and the wall velocities in place
     // (laminar physics goes on as it was)
-    if phys.turbulence != fluidcraft_case::setup::Turbulence::Laminar {
-        names.turbulence_note = turbulence(&mut s, phys, &inlet_turbulence, inlet_speed, nu, overset.is_some(), &pnode)?;
-    }
     // surface tension, with the contact angle of each wall
     if let Some(st) = &phys.surface_tension {
         s.surface_tension = Some(surface_tension(&s, st, reg, &names, &bcs, liquid, gas, &pnode)?);
@@ -516,6 +515,11 @@ fn build(
             h.reset_monitor(&s.m, &alpha);
         }
     }
+    // turbulence: scale-resolving models, RANS models the physics asks for, damping, statistics
+    names.turbulence_note = match turbulence_guard(&s, phys, overset.is_some()) {
+        Some(note) => Some(note),
+        None => super::scale_case::attach(&mut s, reg, phys, &bcs, &inlet_turbulence, nu, &pnode)?,
+    };
     let patches = s.m.mesh.patches().len();
     let mut run = FreeSurfaceRun::new(s, TimeStepControl::default());
     run.sliding = sliding.map(|z| super::sliding::VofSliding::new(z, patches));
@@ -546,57 +550,26 @@ fn build(
     Ok((run, names))
 }
 
-/// Switch on the turbulence model of the physics `phys` in run `s`: k-ω SST (the only model the
-/// free-surface solver runs besides laminar flow, [`free_surface_turbulence_supported`]) with
-/// the physics' wall treatment, each inlet's own turbulence (`inlets`, by patch) and a start
-/// from the physics' initial turbulence, else the first inlet's, else 1 % and ν_t/ν = 10 at the
-/// speed of the fastest inlet (`inlet_speed`); `nu` is the liquid's kinematic viscosity. The
-/// start speed is the fastest cell at the start, as the single-phase solver takes it. Returns
-/// the reason the run stays laminar instead: on an overset sea (the wall distance is not
-/// measured across the meshes) and on a mesh without a no-slip wall (the wall distance is not
-/// defined).
-fn turbulence(
-    s: &mut TwoPhase,
-    phys: &Continuum,
-    inlets: &[(String, Inflow)],
-    inlet_speed: f64,
-    nu: f64,
-    overset: bool,
-    pnode: &str,
-) -> Result<Option<String>, SolverError> {
-    let Some(model) = Model::of(phys.turbulence) else {
-        return Ok(None);
-    };
+/// Why a run of physics `phys` stays laminar although the physics has a turbulence model: on an
+/// overset sea (the wall distance is not measured across the meshes) and on a mesh without a
+/// no-slip wall (the wall distance is not defined). `None` when the model can run (see
+/// [`super::scale_case::attach`], which switches it on).
+fn turbulence_guard(s: &TwoPhase, phys: &Continuum, overset: bool) -> Option<String> {
+    if !fluidcraft_case::free_surface_turbulence::takes(phys.turbulence) {
+        return None;
+    }
     let label = phys.turbulence.label();
     if overset {
-        return Ok(Some(format!(
+        return Some(format!(
             "{label} is on in the physics, but the run is laminar: on an overset sea the wall distance is not measured across the meshes yet (set the physics laminar to leave this note out)"
-        )));
+        ));
     }
     if !s.has_wall() {
-        return Ok(Some(format!(
+        return Some(format!(
             "{label} is on in the physics, but the run is laminar: the mesh has no no-slip wall to measure the wall distance from (give a surface a no-slip wall boundary, or set the physics laminar to leave this note out)"
-        )));
+        ));
     }
-    let treatment = match phys.wall_treatment {
-        WallTreatment::AllYPlus => crate::turbulence::WallTreatment::AllYPlus,
-        WallTreatment::LowYPlus => crate::turbulence::WallTreatment::LowYPlus,
-        WallTreatment::WallFunctions => crate::turbulence::WallTreatment::WallFunctions,
-    };
-    let start_speed = (0..s.m.n_cells())
-        .map(|c| (0..3).map(|i| s.u[i].cells[c].powi(2)).sum::<f64>().sqrt())
-        .filter(|v| v.is_finite())
-        .fold(0.0, f64::max);
-    let start = match phys.initial_turbulence {
-        Some(t) => Inflow::from_intensity(if start_speed > 0.0 { start_speed } else { inlet_speed.max(1e-6) }, t.intensity, t.viscosity_ratio, nu),
-        None => inlets.first().map(|t| t.1).unwrap_or_else(|| {
-            Inflow::from_intensity(inlet_speed.max(1e-6), InletTurbulence::INTENSITY, InletTurbulence::VISCOSITY_RATIO, nu)
-        }),
-    };
-    let per_inlet: Vec<(&str, Inflow)> = inlets.iter().map(|(n, t)| (n.as_str(), *t)).collect();
-    s.enable_turbulence(model, treatment, start, &per_inlet)
-        .map_err(|e| err(e, pnode, "choose laminar flow or k-ω SST"))?;
-    Ok(None)
+    None
 }
 
 /// Glue the mesh interfaces of region `reg` (physics `phys`, node `node`) into `mesh` and set
@@ -718,6 +691,8 @@ fn heat(
     let reference = lee.as_ref().map_or(t0, |l| l.t_sat);
     let mut h = VofHeat::new(&s.m, fl, fg, hbcs, t0, reference).map_err(|m| err(m, &enode, "check the materials' heat properties"))?;
     h.turbulent_prandtl = e.turbulent_prandtl;
+    // viscosity, conductivity and specific heat that follow the temperature (the densities stay constant)
+    h.laws = super::laws::PhaseLaws::new(liquid, gas, reference);
     h.buoyancy = e.buoyancy.then(|| e.reference());
     h.lee = lee;
     Ok(h)

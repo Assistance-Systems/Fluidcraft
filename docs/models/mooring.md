@@ -281,6 +281,152 @@ in class 1; 1.40 and 2.10 in class 2) are quoted in the rule's explanation; Flui
 are quasi-static, so the rule uses the quasi-static factors. A short CFD run's largest tension
 is not the extreme of a design storm; the rule says so.
 
+## Dynamic (lumped-mass) lines
+
+The **dynamic line** (*Dynamic line (lumped mass)* in Studio, `type = "dynamic"`) is a catenary
+that has a motion of its own: it is cut into segments with point masses at the nodes, so it holds
+the inertia of the line and the water's drag on it, swings and sags as its fairlead moves, and
+snaps taut when it goes slack. Use it where the quasi-static catenary is not enough: a fairlead
+that accelerates at a tenth of gravity or more, a line in waves, snap loads, a clump weight or a
+buoy on the line. It needs the same line data as a catenary (length, weight in water, EA, ends)
+plus its diameter for the water's loads; everything else has an automatic value that says where
+it comes from (hover the *Automatic values* row of the line, or read the start note of the run).
+
+| FluidCraft | STAR-CCM+ | Other tools |
+| --- | --- | --- |
+| Dynamic line (lumped mass) | DFBI mooring coupling with a dynamic (lumped-mass) line | MoorDyn line; OrcaFlex line (segments) |
+| Line segments | Number of segments of the line | Number of segments / elements |
+| Normal and tangential drag coefficient | Drag coefficients (normal, tangential) | C_dn, C_dt |
+| Normal and tangential added-mass coefficient | Added-mass coefficients | C_an, C_at |
+| Seabed contact | Seabed stiffness and damping | Seabed stiffness and damping |
+| Clump weight or buoy | Point mass / buoyancy on the line | Clump weight / buoy (point) |
+
+### Settings (case file: `[bodies.mooring.dynamic]`, all optional)
+
+| Key | Meaning | Automatic value |
+| --- | --- | --- |
+| `segments` | segments the line is cut into | one per 40 m, at least 20, at most 100 |
+| `mass_per_length` | kg/m in air | solid rod from `diameter` and `density`, else from the weight in water for steel (7850 kg/m³) |
+| `drag_normal`, `drag_tangential` | Morison drag coefficients on the line's `diameter` | 2.4 and 1.15: studless chain on its nominal diameter (DNV-OS-E301) |
+| `added_mass_normal`, `added_mass_tangential` | added-mass coefficients | 1.0 (circular cylinder across the flow) and 0 (slender body along it) |
+| `damping_ratio` or `internal_damping` | internal damping of the segments, a share of critical or BA in N·s | 5 % of critical (Wendt et al. 2016) |
+| `seabed_stiffness`, `seabed_damping`, `slip_speed` | seabed spring (Pa/m), its damping (share of critical), friction's slip speed | 3e6 Pa/m, 1, 0.01 m/s |
+| `current` | uniform current, m/s | none |
+| `settle` | settle the start onto the line's equilibrium | on |
+| `clumps` | clump weights and buoys: `name`, `distance` along the line from the anchor, `mass`, `volume` | none |
+
+The line's `diameter` is the diameter its drag and added mass are worked out on. The drag
+coefficients of chain in DNV-OS-E301 refer to the nominal diameter; with the volume-equivalent
+diameter (about 1.8 times as large) use the transverse coefficient divided by that ratio. The
+seabed friction coefficient is the line's `seabed_friction` (as for a catenary).
+
+Commands: `body.mooring_add` (a line with `type = "dynamic"`), `body.mooring_set`,
+`body.mooring_make_dynamic` (`body`, `line`, optional `segments`: a catenary or taut line keeps its ends,
+length, weight and EA and becomes dynamic), `body.mooring_clump_add` (`body`, `line`, `clump`),
+`body.mooring_clump_remove` (`body`, `line`, `name`). `body.mooring_curve` gives the shapes of
+the lines at the start (`summary.shapes`: horizontal distance from the anchor and height) and,
+for a dynamic line, the tension of the catenary it starts on.
+
+### The model
+
+The line of length L is cut into N segments of length l = L/N, with point masses at the N + 1
+nodes (Hall & Goupee 2015; the same family as Huang 1994). Node 0 is the anchor, fixed; the last
+node is the fairlead and follows the body. For each free node
+
+(m_i I + A_i) r̈_i = T_i e_i − T_(i−1) e_(i−1) + W_i + D_i + B_i + C_i
+
+* **Mass** m_i: the line's mass per length times half of each adjacent segment, plus a clump or
+  buoy at the node (the node nearest to its distance along the line).
+* **Segments**: tension-only axial springs and dampers, T = EA ε + BA ε̇ for the strain
+  ε = |Δr|/l − 1 > 0 and no force at all for a slack segment (ε ≤ 0), so a slack line carries
+  nothing and snaps taut when it is pulled out. The damping BA comes from a damping ratio ζ of the
+  segment's critical damping, BA = ζ l √(2 EA μ_a), μ_a the mass per length with the axial added mass.
+* **Weight W_i**: the line's weight in water (weight less buoyancy) of its half segments, and
+  (m_c − ρ V_c) g for a clump or buoy.
+* **Drag D_i** (Morison; Faltinsen 1990, sec. 3.4): ½ ρ d l_i [C_dn |u_n| u_n + C_dt |u_t| u_t] on the
+  velocity u of the water relative to the node, split along and across the node's tangent q.
+  The water's velocity is zero in calm water (plus the line's current), or the wave solver's
+  kinematics (`fluidcraft-waves`, the case's waves with their ramp, below their surface; above
+  it the line is in air) plus the current.
+* **Added mass A_i** = ρ (π d²/4) l_i [C_an (I − q qᵀ) + C_at q qᵀ]; a clump adds half the mass of
+  the water it displaces (a sphere's C_a = 0.5).
+* **Seabed B_i**: the seabed is level at the anchor's height. A node below it feels a vertical
+  spring and damper, K d l_i δ − c v_z (never pulling the node down; c a share of the node's
+  critical damping), and Coulomb friction μ F_n smoothed by a law linear in the sliding speed
+  below the slip speed: −μ F_n v_h / max(|v_h|, v_s).
+* Not in the model: bending stiffness and torsion, and the water's own acceleration loads (the
+  inertia part of Morison's equation and Froude–Krylov force) on the line.
+
+**Time integration.** The line is advanced with the classical fourth-order Runge–Kutta scheme in
+sub-steps below the stability limit set by the axial wave speed c = √(EA/μ): the highest
+frequency of the chain of masses is about 2c/l and RK4 is stable for ωh < 2.8; the sub-step is
+1.2/(ω_max (1 + 2ζ)), so a coupling time step takes as many sub-steps as that needs. This is
+why the number of segments matters for cost: 20 segments of a 835 m chain (EA 753.6 MN,
+113 kg/m) give sub-steps of about 3 ms. Within each coupling iteration the line starts from its
+state at the beginning of the time step and its fairlead moves to the body's current estimate on the
+cubic Hermite path through the start and trial positions and velocities; the force on the body
+is the line's pull at the end (the tension of the last segment, the weight and drag of its
+half segment), so it follows the iterations and the coupling stays implicit. The state at the
+start of the step is kept until the step is accepted. The nodes' positions and velocities are
+in the restart file; a run continued from it carries on exactly.
+
+**Start from equilibrium.** The nodes start on the quasi-static elastic catenary of the same
+line (with its stretch and the part on the seabed), found with the catenary solver above, and are
+then settled onto the lumped model's own equilibrium with the fairlead held (Newton iterations
+on the force balance with Levenberg–Marquardt damping, rounds of dynamic relaxation where the
+line starts slack). A line with `settle = false` starts on the catenary as it is. The run starts
+without a snap; the discretisation's own equilibrium differs from the continuous catenary by
+well under 1 % of the tension for 40 segments.
+
+**Statics without a run.** Pretension, the offset curve, stiffness and periods of a body with
+dynamic lines use the catenary of the same line (clump weights are not in them: they enter the
+dynamic line only).
+
+### What the run records, and the checks
+
+`mooring.csv` keeps its columns; for each dynamic line one column, *tension rise rate [N/s]*,
+is added at the end of the row (after the columns of all the lines). The run's notes say, at the
+start, each dynamic line's segments, its own time step and whether it was settled, and at the
+end, with the line's largest tension against its breaking load, the **snap load**: the largest
+rate at which its tension rose over a coupling time step, with its time, and how often it went
+slack and took up its load again. The tension of a dynamic line is the size of the force it exerts on the
+fairlead.
+
+Checks with fixes (case problems): fewer than 2 segments, or fewer than 10 given by hand; a segment shorter than
+5 diameters; a time step so far above the segments' own that a step takes more than 200
+sub-steps; a clump outside the line; negative coefficients. The breaking load is checked
+against the pretension at the start by the advisor, with DNV-OS-E301's factors.
+
+Advisor rules (each cites its source): `bp.mooring.dynamic_segments` (fewer than the 20 of
+Wendt et al. 2016), `bp.mooring.dynamic_drag` (no drag in waves),
+`bp.mooring.dynamic_wavelength` (fewer than about ten segments to the wavelength of the waves on the line),
+`bp.mooring.dynamic_mbl` (the run's mean and dynamic tension against the breaking load with the
+dynamic-analysis factors of DNV-OS-E301), and `bp.mooring.quasi_static` now offers *Make it a
+dynamic line* as its fix.
+
+### Dynamic-line validation
+
+| Case | Reference | Compare |
+| --- | --- | --- |
+| `mooring-dynamic-static-catenary` | Irvine (1981), elastic catenary; exact | fairlead H and V, shape of a settled dynamic line (verified: slack line H −0.11 %, V −0.04 %; taut and suspended lines within 0.04 %) |
+| `mooring-dynamic-string-frequency` | taut string, f = (1/2L)√(T/μ); exact | lowest transverse frequency of a free vibration (verified: 0.7919 against 0.7906 Hz, +0.17 %, of which 0.16 % is the 20-segment model's own dispersion; energy drift 3e-10) |
+| `mooring-dynamic-oscillated-cable` | Bergdahl, Palm, Eskilsson & Lindahl (2016), J. Mar. Sci. Eng. 4(1), 5, open access, table 7 (data of Lindahl 1985) | maximum upper-end tension of a 33 m model chain whose upper end circles (validated: mean error 2.6 %, largest 6.8 %, R² 0.987 over 30 measured maxima; the data carry about 5 % reading error) |
+| `mooring-dynamic-deepcwind-decay` | Robertson et al. (2014), OC4 phase II; Hall & Goupee (2015) | surge decay of the moored semi-submersible (not validated: no open table of the reference periods was found; the dynamic line's surge period is 0.4 % from the quasi-static one, 87.43 against 87.07 s) |
+
+The unit tests (`cargo test -p fluidcraft-motion --profile fast --test mooring_dynamic`) check
+the equilibrium against the elastic catenary for a slack line (fairlead H and V within 0.2 %, shape
+within 0.2 % of the depth) and a taut line (within 0.01 %), the lowest frequency of a taut string
+(0.16 % off the exact value, 20 segments), the conservation of energy of the string over 15 periods
+(drift 3e-10 of its energy), a periodic tension of a harmonically driven fairlead, the sag
+of a clump weight against the statics (exact to 4 digits), a restart that continues exactly, and
+that runs with catenary, spring and taut lines are unchanged bit for bit.
+
+Limitations of the dynamic line: no bending stiffness; no wave-acceleration (Froude–Krylov, inertia)
+loads on the line, only drag, so the line's response to waves is drag-driven; one uniform current;
+the seabed is level at the anchor's height; a clump weight sits on the nearest node and is
+not in the static offset curve; the line must sink (positive weight in water); the line
+dynamics are explicit, so the cost grows with the number of segments and the stiffness.
+
 ## Verification and validation
 
 * `motion/src/mooring/catenary.rs` (unit tests): the inverse of the elastic catenary in every
@@ -298,9 +444,11 @@ is not the extreme of a design storm; the rule says so.
 * `api/tests/mooring_run.rs`: lines added by command hold a floating body in a VOF run; every
   tension in `mooring.csv` is the line's at the position `body.csv` records; the run notes and
   the advisor read the run; a case without lines writes no record and its motion is unchanged.
-* Validation cases (`validation/`, status *not-validated*, each with a quick run on the tests
-  above): `mooring-static-catenary` (exact solution) and `mooring-oc4-deepcwind-free-decay`
-  (Robertson et al. 2014; reference periods still to be digitised).
+* Validation cases (`validation/`, each with a quick run on the tests above):
+  `mooring-static-catenary` (exact solution; verified) and `mooring-oc4-deepcwind-free-decay`
+  (Robertson et al. 2014; not validated: the reference periods are not in an open table that was
+  found, so the lines' surge period, 87.04 against 87.09 s from 2π √(m/K), is checked against its
+  own formula only).
 
 ## Limitations
 
@@ -339,3 +487,16 @@ is not the extreme of a design storm; the rule says so.
 * Robertson, A., Jonkman, J., Masciola, M., Song, H., Goupee, A., Coulling, A. & Luan, C.
   (2014). *Definition of the Semisubmersible Floating System for Phase II of OC4*.
   NREL/TP-5000-60601.
+* Huang, S. (1994). Dynamic analysis of three-dimensional marine cables. *Ocean Engineering*
+  21(6), 587–605.
+* Wendt, F. F., Andersen, M. T., Robertson, A. N. & Jonkman, J. M. (2016). Verification and
+  Validation of the New Dynamic Mooring Modules Available in FAST v8. ISOPE 2016, Rhodes,
+  Greece, NREL/CP-5000-65822.
+* Bergdahl, L., Palm, J., Eskilsson, C. & Lindahl, J. (2016). Dynamically scaled model experiment
+  of a mooring cable. *J. Mar. Sci. Eng.* 4(1), 5, doi:10.3390/jmse4010005 (open access; the
+  measured maximum tensions of Lindahl's 1985 Chalmers experiment, table 7, are the data of the
+  `mooring-dynamic-oscillated-cable` case).
+* Cundall, P. A. (1976). Explicit finite-difference methods in geomechanics, and Barnes, M. R.
+  (1977). Dynamic relaxation analysis of tension networks (dynamic relaxation with kinetic damping).
+* DNV-OS-E301 Position Mooring: drag coefficients of studless chain on the nominal diameter, 2.4 across and
+  1.15 along (clause to be confirmed against the standard).

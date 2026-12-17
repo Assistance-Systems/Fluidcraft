@@ -390,6 +390,12 @@ fn known(id: &str, p: &Value, out: Option<&Value>) -> Option<String> {
         },
         "eulerian.phase" => format!("change phase {} of physics {}", quoted(p.get("phase")?.get("name")?.as_str()?), quoted(s(p, "physics")?)),
         "eulerian.interaction" => format!("change how phase {} interacts with the continuous phase in physics {}", quoted(s(p, "phase")?), quoted(s(p, "physics")?)),
+        "eulerian.population" => match p.get("population") {
+            Some(Value::Null) | None => format!("switch the bubble-size population balance of physics {} off", quoted(s(p, "physics")?)),
+            Some(_) => format!("change the bubble-size population balance of physics {}", quoted(s(p, "physics")?)),
+        },
+        "eulerian.heat" => format!("change the heat transfer between the phases of physics {}", quoted(s(p, "physics")?)),
+        "eulerian.expansion" => format!("{} gas expansion in physics {}", if p.get("enabled").and_then(Value::as_bool).unwrap_or(false) { "switch on" } else { "switch off" }, quoted(s(p, "physics")?)),
         "boundary.eulerian" => format!("change the phase conditions of boundary {}", quoted(s(p, "name")?)),
         "acoustics.source" => format!("change noise source {}", quoted(s(p, "name")?)),
         "acoustics.receiver" => format!("change receiver {}", quoted(s(p, "name")?)),

@@ -164,6 +164,9 @@ pub enum Structure {
     /// An external structural solver (FieldCraft, CalculiX with an adapter, ...) speaking
     /// FluidCraft's FSI exchange protocol (docs/models/fsi.md).
     External(ExternalSpec),
+    /// A block of elastic material meshed with quadratic hexahedra, with large displacements
+    /// and rotations ("Solid Stress" in STAR-CCM+): flaps, flags, membranes-as-solids.
+    Solid(crate::fsi_solid::SolidSpec),
 }
 
 /// How a beam is held at its ends.
@@ -410,6 +413,7 @@ impl Structure {
             Structure::Modal(_) => "Modal model",
             Structure::SpringMount(_) => "Spring-mounted rigid body",
             Structure::External(_) => "External structural solver",
+            Structure::Solid(_) => "Solid (finite elements)",
         }
     }
 
@@ -450,6 +454,7 @@ impl Structure {
                 }
                 None
             }
+            Structure::Solid(sd) => sd.problem(),
             Structure::External(e) => {
                 let empty = match &e.transport {
                     Transport::Listen { address } | Transport::Connect { address } => {
@@ -479,6 +484,7 @@ impl Structure {
                 .filter(|&i| s.free[i] && finite_pos(s.stiffness[i]))
                 .map(|i| (s.stiffness[i] / s.mass).sqrt() / (2.0 * std::f64::consts::PI))
                 .reduce(f64::min),
+            Structure::Solid(sd) => (sd.problem().is_none()).then(|| sd.estimate_first_frequency()).flatten(),
             _ => None,
         }
     }
@@ -490,6 +496,7 @@ impl Structure {
                 .problem()
                 .is_none()
                 .then(|| b.added_mass_ratio(fluid_density)),
+            Structure::Solid(sd) => sd.problem().is_none().then(|| sd.added_mass_ratio(fluid_density)).flatten(),
             _ => None,
         }
     }
@@ -500,6 +507,7 @@ impl Structure {
             Structure::Beam(b) | Structure::Modal(ModalSpec { beam: Some(b), .. }) => {
                 Some(b.density)
             }
+            Structure::Solid(sd) => Some(sd.density),
             _ => None,
         }
     }
@@ -616,6 +624,9 @@ pub fn issues(s: &Setup) -> Vec<Issue> {
                         .rule("fsi.surface_on_body"),
                 );
             }
+        }
+        if let Structure::Solid(sd) = &c.structure {
+            v.extend(crate::fsi_solid::issues(c, sd));
         }
         if let Some(p) = c.structure.problem() {
             v.push(

@@ -618,8 +618,8 @@ cases set up for each and what they will compare.
 * [Conjugate heat transfer](models/conjugate-heat-transfer.md): solids that conduct heat between a
   flow and their surroundings: heat sinks, pipe walls, heated blocks and thin walls.
 * [Fluid–structure interaction](models/fsi.md): flags, fins, panels and cylinders on springs that
-  bend or move with the flow, with a built-in beam, modal or spring model or an external structural
-  solver.
+  bend or move with the flow, with a built-in beam, modal or spring model, a large-deflection
+  finite-element solid, or an external structural solver.
 * [Lagrangian particles](models/particles.md): droplets, dust, sand and bubbles carried by the
   flow, with injectors, boundary fates, particle tracks and two-way coupling.
 * [Far-field noise](models/acoustics.md): the sound a flow makes far from the body (Ffowcs
@@ -654,7 +654,8 @@ cases set up for each and what they will compare.
 * [Surface tension](models/surface-tension.md): surface tension and contact angles on a free
   surface; physics zones (porous zones, nets, propeller disks, fans) also act in free-surface runs.
 * [Mooring lines](models/mooring.md): catenary, spring and taut lines that hold a moving body, with
-  pretension, offset curves and line tensions.
+  pretension, offset curves and line tensions, and dynamic (lumped-mass) lines with clump weights
+  and buoys.
 * [Turbulence models](models/turbulence-models.md): standard and RNG k-ε, SST-SAS, the quadratic
   constitutive relation (QCR) and Kato–Launder production, and how to pick among the RANS models.
 * [Heat, evaporation and condensation in free-surface
@@ -675,16 +676,23 @@ cases set up for each and what they will compare.
   spray, with splashing.
 * [Rotating zones with a free surface](models/free-surface-rotation.md): frozen rotors and sliding
   meshes in free-surface runs, with what each does to the surface.
+* [Full viscous stress at the free surface](models/free-surface-viscous-stress.md): an option of free-surface
+  runs for the viscous damping of waves on viscous liquids, with the standing wave it was tried on.
 * [γ-Re_θ transition](models/gamma-re-theta-transition.md): k-ω SST with Langtry & Menter's
   four-equation transition model.
 * [Elliptic-blending k-ε](models/elliptic-blending-k-epsilon.md): Billard & Laurence's near-wall
   k-ε, always at low y+.
 * [Eulerian multiphase](models/eulerian-multiphase.md): the two-fluid model for bubbles, drops and
-  particles, with drag, lift, virtual mass and turbulent dispersion.
+  particles, with drag, lift, virtual mass and turbulent dispersion, bubble size classes, heat
+  between the phases and gas that expands as it rises.
 * [Film heat, evaporation and icing](models/film-icing.md): a liquid film's temperature, its
   evaporation into the gas, and ice from freezing droplets and sea spray.
 * [Material properties](models/material-properties.md): densities, viscosities, conductivities and
   specific heats that follow the temperature, and the transport of gas mixtures.
+* [Scale-resolving turbulence with a free surface](models/free-surface-des.md): DES, LES and SAS in
+  free-surface runs, damping of turbulence at the interface, and time statistics.
+* [Local viscosity in the turbulence models](models/turbulence-local-viscosity.md): what the models
+  take when the viscosity varies with temperature, shear rate or composition.
 
 ### Best practice and the validity ladder
 
@@ -1292,10 +1300,11 @@ Ready-made packages for Windows, macOS and Linux are attached to each
 `fluidcraft-studio` (Windows: `fluidcraft-studio.exe`, macOS: `FluidCraft Studio.app`). Nothing
 needs to be compiled or installed.
 
-* **Windows:** SmartScreen may say "Windows protected your PC" about a program that few people
-  have downloaded yet. Choose *More info*, then *Run anyway*. The alpha builds are not
-  code-signed yet, so on Windows 11 with Smart App Control turned on they may not start at all:
-  Smart App Control has no *Run anyway* choice.
+* **Windows:** from version 0.11.0 the programs are signed by ASSISTANCE SYSTEMS AS (right-click
+  a program, then *Properties*, then *Digital Signatures*). SmartScreen may still say "Windows
+  protected your PC" about a program that few people have downloaded yet. Choose *More info*,
+  then *Run anyway*. Version 0.10.0 was not signed, so on Windows 11 with Smart App Control turned
+  on it may not start at all: Smart App Control has no *Run anyway* choice.
 * **macOS:** the app is not notarised yet. The first time, try to open it, then allow it under
   System Settings > Privacy & Security > Open Anyway.
 * **Linux:** needs a Vulkan driver (Mesa or the NVIDIA driver) and `libxkbcommon-x11`, which

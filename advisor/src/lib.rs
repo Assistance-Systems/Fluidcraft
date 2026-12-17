@@ -29,6 +29,7 @@ mod curvature;
 mod dem;
 mod elliptic_blending;
 mod eulerian;
+mod eulerian_size;
 mod facts;
 mod film;
 mod film_icing;
@@ -38,6 +39,8 @@ mod fire;
 mod mixing;
 mod mixture;
 mod mooring;
+mod plain;
+mod mooring_dynamic;
 mod porous;
 mod pressure_solver;
 mod properties;
@@ -47,9 +50,12 @@ mod load_parts;
 mod roughness;
 mod rules;
 mod solar;
+mod solid;
 mod spray;
 mod transition;
+mod free_surface_scale;
 mod turbulence_options;
+mod viscous_stress;
 mod ventilation;
 mod vof;
 mod wall_layers;
@@ -69,6 +75,7 @@ pub use fire::{FireFacts, OneFire};
 pub use mixing::{parse_note as parse_mixing_note, MixingFacts, MixingPlaneFacts, MixingRunFacts};
 pub use mixture::{MixtureFacts, SingleParticle};
 pub use mooring::{MooringFacts, MooringLineFacts, MooringRunFacts};
+pub use mooring_dynamic::DynamicLineFacts;
 pub use porous::PorousFacts;
 pub use pressure_solver::{ForcedSolver, PressureSolverFacts, AMG_SMALL_CELLS, DIC_SLOW_CELLS};
 pub use properties::PropertyFacts;
@@ -77,7 +84,9 @@ pub use load_parts::LoadPartFacts;
 pub use roughness::{FirstCells, GroundWall, HullWall, RoughWall, RoughnessFacts, WindOverGround};
 pub use solar::SolarFacts;
 pub use spray::{breakup_time_scale, DropletFacts, ErosionRunFacts, SprayFacts, IMPACTS_PER_FACE};
+pub use free_surface_scale::FreeSurfaceScaleFacts;
 pub use turbulence_options::TurbulenceOptionFacts;
+pub use viscous_stress::ViscousStressFacts;
 pub use ventilation::VentilationFacts;
 pub use vof::{SurfaceTensionFacts, SurfaceZoneFacts, SurfaceZoneKind};
 
@@ -144,6 +153,8 @@ pub struct RuleInfo {
     /// The published guideline or paper it follows.
     pub source: &'static str,
 }
+
+pub use plain::{category_intro, main_problem, missing_plain, plain, plain_for};
 
 /// Every rule of the advisor, in category order.
 pub const RULES: &[RuleInfo] = rules::CATALOG;

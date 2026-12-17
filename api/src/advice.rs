@@ -273,6 +273,8 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         curvature: fluidcraft_advisor::CurvatureFacts::of(&c.setup),
         mixing: fluidcraft_advisor::MixingFacts::of(&c.setup),
         turbulence_options: fluidcraft_advisor::TurbulenceOptionFacts::of(&c.setup),
+        free_surface_scale: fluidcraft_advisor::FreeSurfaceScaleFacts::of(&c.setup),
+        viscous_stress: fluidcraft_advisor::ViscousStressFacts::of(&c.setup),
         waves,
         cavitation,
         multiphase,
@@ -576,7 +578,7 @@ fn stream_of(c: &Case) -> Option<StreamFacts> {
             });
             (name.clone(), fastest, c.setup.material(name)?.density)
         }
-        SolverMethod::FvDensity { flux } => {
+        SolverMethod::FvDensity { flux, .. } => {
             let Phases::Single { material } = &p.phases else { return None };
             let r = region?;
             let free = c.setup.free_stream(r)?;

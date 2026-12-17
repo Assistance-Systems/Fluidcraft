@@ -105,7 +105,11 @@ fn fingerprints() -> [u64; 2] {
 
 /// Computed with the code before reactions went in (8cb925e), on the reference machine's floating
 /// point (see `golden/mod.rs`).
-const BEFORE: [u64; 2] = [2335355248016412054, 3880038435279477564];
+///
+/// The channel is turbulent with a density that varies: its turbulence model now takes the
+/// molecular viscosity of each cell (mu/rho of the mixture), not one reference value, so its
+/// fingerprint was renewed with the local-viscosity change. The laminar room is untouched.
+const BEFORE: [u64; 2] = [2335355248016412054, 6523626640501148257];
 
 /// Species runs without reactions give the same results as before, bit for bit.
 #[test]

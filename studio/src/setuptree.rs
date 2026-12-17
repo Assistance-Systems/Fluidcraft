@@ -198,9 +198,21 @@ impl Model {
                 "bp.surface_tension.needed",
                 "bp.surface_tension.negligible",
                 "bp.surface_tension.cells",
+                "physics.full_viscous_stress_unused",
+                "bp.vof_viscous_damping.wave",
             ],
             Model::Time => &["physics.needs_transient", "phase_change.needs_transient", "bp.phase_change.time_step", "bp.lee.time_step"],
-            Model::Turbulence => &["physics.scale_resolving", "physics.des_free_surface", "physics.free_surface_turbulence", "physics.free_surface_overset_turbulence", "bp.phase_change.turbulence"],
+            Model::Turbulence => &[
+                "physics.scale_resolving",
+                "physics.free_surface_turbulence",
+                "physics.free_surface_overset_turbulence",
+                "physics.vof_synthetic_inflow",
+                "physics.vof_scale_resolving_mixture",
+                "physics.interface_damping_unused",
+                "physics.interface_damping_factor",
+                "physics.free_surface_turbulence_unused",
+                "bp.phase_change.turbulence",
+            ],
             Model::Gravity => &["physics.vof_gravity"],
             Model::Initial => &["physics.calm_water_single", "initial.field", "initial.no_inlet"],
             Model::Waves => &["waves.no_free_surface", "waves.no_level", "waves.spectrum", "waves.depth"],
@@ -430,7 +442,12 @@ impl Model {
                 "eulerian.steady",
                 "eulerian.compressible",
                 "eulerian.density_model",
-                "eulerian.energy",
+                "eulerian.energy_buoyancy",
+                "eulerian.energy_radiation",
+                "eulerian.energy_properties",
+                "eulerian.particles_thermal",
+                "eulerian.heat_unused",
+                "eulerian.population_laminar",
                 "eulerian.species",
                 "eulerian.particles",
                 "eulerian.unsupported",
@@ -452,6 +469,9 @@ impl Model {
                 "bp.eulerian.bubbles_and_cells",
                 "bp.eulerian.mixture_would_do",
                 "bp.eulerian.crossing_trajectories",
+                "bp.eulerian.single_size_bubbles",
+                "bp.eulerian.gas_expansion",
+                "bp.eulerian.coarse_classes",
             ],
             Model::Film => &[
                 "film.settings",
@@ -1239,8 +1259,9 @@ pub fn new_solids(s: &Setup) -> Vec<(String, Value)> {
 }
 
 /// The kinds of structure an FSI coupling can have: (model, menu entry).
-pub const FSI_MODELS: [(&str, &str); 4] = [
+pub const FSI_MODELS: [(&str, &str); 5] = [
     ("beam", "Beam (flag, fin, cantilever)"),
+    ("solid", "Solid (finite elements, large deflection)"),
     ("spring_mount", "Spring-mounted body (vortex-induced vibration)"),
     ("modal", "Modal model (modes of a beam or from a mode file)"),
     ("external", "External structural solver"),
@@ -1267,6 +1288,8 @@ pub fn new_structure(model: &str) -> Option<Structure> {
     };
     Some(match model {
         "beam" => Structure::Beam(beam),
+        // a flap 0.35 m long, 0.02 m thick and 0.05 m wide, clamped at x min: rubber-like (E = 1.4 MPa)
+        "solid" => Structure::Solid(fluidcraft_case::fsi_solid::SolidSpec::new([0.0; 3], [0.35, 0.02, 0.05], [14, 2, 2], 1000.0, 1.4e6, 0.4)),
         "modal" => Structure::Modal(ModalSpec { file: None, beam: Some(beam), modes: 6, damping_ratio: 0.0 }),
         "spring_mount" => Structure::SpringMount(MountSpec { mass: 1.0, free: [false, true, false], stiffness: [0.0, 100.0, 0.0], damping: [0.0; 3] }),
         "external" => Structure::External(ExternalSpec { transport: Transport::Listen { address: "127.0.0.1:50211".into() }, timeout: 600.0 }),
@@ -1305,6 +1328,7 @@ fn structure_word(st: &Structure) -> &'static str {
         Structure::Modal(_) => "modal model",
         Structure::SpringMount(_) => "spring-mounted body",
         Structure::External(_) => "external solver",
+        Structure::Solid(_) => "solid (finite elements)",
     }
 }
 
@@ -1781,7 +1805,7 @@ pub fn model_text(c: &fluidcraft_case::setup::Continuum, m: Model) -> String {
     match m {
         Model::Phases => match &c.phases {
             Phases::Single { material, .. } => format!("One fluid: {material}"),
-            Phases::FreeSurface { liquid, gas, .. } => format!("Free surface: {liquid} and {gas}"),
+            Phases::FreeSurface { liquid, gas, .. } => format!("Free surface: {liquid} and {gas}{}", if c.full_viscous_stress { ", full viscous stress" } else { "" }),
         },
         Model::Time => format!("Time model: {}", word(serde_json::to_value(c.time).unwrap_or_default()).to_lowercase()),
         Model::Turbulence => {
@@ -2255,7 +2279,7 @@ mod tests {
             assert!(matches!(node_of(&s.case, node), Some(NodeId::Setup(SetupNode::Fsi(_)))), "{node}");
         }
         let fsi: Vec<SetupNode> = outline(&s.case.setup).into_iter().filter(|(_, f)| *f == "FSI").map(|(n, _)| n).collect();
-        assert_eq!(fsi.iter().map(|n| n.label()).collect::<Vec<_>>(), ["Structure", "Structure 2", "Structure 3", "Structure 4"]);
+        assert_eq!(fsi.iter().map(|n| n.label()).collect::<Vec<_>>(), ["Structure", "Structure 2", "Structure 3", "Structure 4", "Structure 5"]);
         for n in &fsi {
             assert_eq!(SetupNode::from_path(&s.case.setup, &n.path()).as_ref(), Some(n));
             assert_eq!(n.word(&s.case.setup), "FSI coupling");

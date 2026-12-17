@@ -1,0 +1,11 @@
+# Acceptance criteria. None here: the quick tier's tests (runner = "cargo-test") assert their own
+# (motion/tests/mooring_orbit.rs), against the 30 measured maxima of reference.csv:
+#   mean |error| below 5 %, largest |error| below 10 %, R^2 above 0.95
+#   the static tension within 3 % of 22.68 N
+# Measured 2026-12-17 (40 segments, internal damping 5 % of critical, orbit in the vertical plane through the chain):
+#   mean |error| 2.6 %, largest 6.8 % (T = 2.5 s, r = 0.1 m), R^2 0.987; static tension 22.53 N (-0.7 %).
+# Why these values: the table is digitised from a report and carries about 5 % of reading error (the paper's own figure), so
+# an error below that is no better than the data; a missing term (the line's added mass, the drag, the seabed, a wrong
+# chain stiffness) moves the maxima by 20 % or more. The sensitivity run (--tier standard) shows the answer does not depend on
+# the plane of the orbit (2.5 to 3.0 % mean error), the internal damping (0 to 20 % of critical: 2.5 to 2.6 %) or the
+# segment count (20, 40 and 80: 2.5 to 2.6 %).

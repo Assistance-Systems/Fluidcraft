@@ -1,0 +1,20 @@
+# Acceptance criteria. None here: the tests named in case.toml (runner = "cargo-test") assert their own
+# (fsi/tests/solid_csm.rs), against ux_A and uy_A of reference.csv:
+#   coarse (16 x 2):  ux within 6 %, uy within 2 %
+#   mesh-study:       the error of ux and of uy at 32 x 4 under 0.3 of the 16 x 2 error; at 64 x 8 ux within 0.35 %, uy within 0.2 %
+#   arc-root:         the benchmark lies between the block of 0.35 m and the block of 0.35101 m
+#   128 x 16 (full, fsi/tests/solid_csm_fine.rs): the same, and 60 to 95 % of the way to the longer block in ux and uy
+# Measured 2026-12-17 (release build), error against the benchmark, ux | uy:
+#   16 x 2   -1.590 % | -0.916 %
+#   32 x 4   -0.258 % | -0.153 %
+#   64 x 8   +0.267 % | +0.146 %
+#   128 x 16 +0.445 % | +0.248 %   (full tier; the mesh-independent solution, extrapolated: about +0.5 % | +0.3 %, an estimate)
+# Why these values: the benchmark's flag is clamped on the cylinder's arc (0.35 m long on its centre line, 0.35101 m on its two
+# edges); a straight-rooted block cannot be both, so the finest mesh does not converge to the benchmark exactly. The benchmark's
+# numbers lie between the blocks of 0.35 m and 0.35101 m at 64 x 8 (ux -0.460890e-3 and -0.470252e-3 against -0.469000e-3;
+# uy -16.8046e-3 and -16.9987e-3 against -16.9739e-3), 87 % of the way to the longer block in all four numbers of CSM1
+# and CSM2, and at 128 x 16 78 % (77.7 to 78.4 %; about 74 % extrapolated, an estimate). The 64 x 8 limits are the measured values with a
+# margin; the error of the 0.35101 m block keeps growing with the mesh (+0.43 % in ux of CSM1 at 128 x 16) which the bracket attributes
+# to the root and not to the solid, so the full-tier test asserts the bracket and the 60 to 95 % window and no limit on that error: one below +0.5 % in ux would test the
+# straight root and not the solid. The 16 x 2 mesh is stiff by 1.5 % (ux) and 0.9 % (uy);
+# to first order a linear solid gives ux(A) = 0 (the tip centre lies on the neutral axis), so ux tests the geometric nonlinearity.

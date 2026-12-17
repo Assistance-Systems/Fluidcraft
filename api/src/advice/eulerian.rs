@@ -77,6 +77,8 @@ pub(super) fn eulerian_facts(case: &Case, p: &Continuum, part: Option<[f64; 3]>)
         no_slip_walls,
         cell,
         ignored_by,
+        head: pair.filter(|s| s.gravity > 0.0).and_then(|s| length.map(|l| s.rho_c * s.gravity * l)),
+        reference_pressure: p.reference_pressure.value,
     })
 }
 

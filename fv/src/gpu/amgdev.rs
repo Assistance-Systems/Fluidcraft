@@ -39,7 +39,7 @@
 //! Cholesky, in the same order of operations) and writes the inverse. A solve that is converged
 //! by its set-up (the start vector already solves the equation) does none of it.
 
-use super::amg::{dense_inverse, AmgGpu, ProgKey};
+use super::amg::{dense_inverse, prog_key, AmgGpu, ProgKey};
 use super::context::{read_staging, GpuContext};
 use super::field::{DeviceMatrix, GpuArray};
 use super::geom::pack;
@@ -80,16 +80,16 @@ pub(super) struct FillOp {
 /// What the device has besides the structure to fill the hierarchy's values.
 pub(super) struct FillG {
     /// The refill in order: the fine level, then every level's sums and row sums.
-    ops: Vec<FillOp>,
+    pub(super) ops: Vec<FillOp>,
     /// The check of the fine level's strong connections.
-    flags_op: FillOp,
+    pub(super) flags_op: FillOp,
     /// `[matrix unsuitable, strong entries flipped, rows changed, 0]` (unsigned counters).
-    flags: wgpu::Buffer,
+    pub(super) flags: wgpu::Buffer,
     /// Where the flags and the coarsest level's values are copied to be read.
     stage: wgpu::Buffer,
     /// Slots (entries and diagonal) of the coarsest level, 0 when it has no dense inverse.
-    coarse_slots: usize,
-    nnz0: usize,
+    pub(super) coarse_slots: usize,
+    pub(super) nnz0: usize,
     /// Buffers behind the bind groups.
     _keep: Vec<wgpu::Buffer>,
 }
@@ -97,16 +97,23 @@ pub(super) struct FillG {
 /// The hierarchy of a matrix on the device: the CPU structure it was made from, its copy on the
 /// device and the kernels that fill it.
 pub(super) struct DevAmg {
-    s: amg::Structure,
-    set: AmgSettings,
+    pub(super) s: amg::Structure,
+    pub(super) set: AmgSettings,
     pub(super) g: AmgGpu,
-    fill: FillG,
+    pub(super) fill: FillG,
     /// Solves since the structure was made.
-    solves: usize,
+    pub(super) solves: usize,
+}
+
+impl FillG {
+    /// Bytes of the lists and buffers the fill kernels read (Galerkin sums, aggregate members, the fine level's sources).
+    pub(super) fn keep_bytes(&self) -> u64 {
+        self._keep.iter().map(|b| b.size()).sum()
+    }
 }
 
 impl DevAmg {
-    fn fits(&self, st: &AmgSettings) -> bool {
+    pub(super) fn fits(&self, st: &AmgSettings) -> bool {
         self.set.theta == st.theta && self.set.max_coarse == st.max_coarse
     }
 }
@@ -214,7 +221,7 @@ impl Work {
 
     /// The structure and its copy on the device, made from the matrix in the workspace (read back:
     /// its diagonal and its two triangles).
-    fn build_dev_amg(&self, st: &AmgSettings, topo: &HostTopology) -> Result<DevAmg, String> {
+    pub(super) fn build_dev_amg(&self, st: &AmgSettings, topo: &HostTopology) -> Result<DevAmg, String> {
         let (n, ni) = (self.n, self.mesh.n_internal);
         let a = LduMatrix { diag: self.read_real(&self.diag, n)?, upper: self.read_real(&self.upper, ni)?, lower: self.read_real(&self.lower, ni)?, source: Vec::new() };
         if !amg::suitable(&a) {
@@ -341,7 +348,7 @@ impl Work {
         Ok(FillG { ops, flags_op, flags, stage, coarse_slots, nnz0, _keep: keep })
     }
 
-    fn encode_fill(pass: &mut wgpu::ComputePass<'_>, ops: &[&FillOp]) {
+    pub(super) fn encode_fill(pass: &mut wgpu::ComputePass<'_>, ops: &[&FillOp]) {
         super::context::note_dispatches(ops.len());
         for op in ops {
             pass.set_pipeline(&op.pipe);
@@ -363,7 +370,8 @@ impl Work {
             let direct = dev.s.direct;
             let set = *st;
             // optimistic: the coarsest matrix factorises (it does unless it is singular)
-            let key: ProgKey = (set.cycle, set.pre_sweeps, set.post_sweeps, direct);
+            self.ensure_poly(&mut dev.g, &set);
+            let key: ProgKey = prog_key(&set, direct);
             let prog = match dev.g.prog.take() {
                 Some((k, p)) if k == key => p,
                 _ => self.build_pcg_amg(&dev.g, &set, direct),
@@ -457,7 +465,7 @@ impl Work {
             let job = Job { prog: &prog, c: *c, mean: None, load: None, store: Some(x) };
             let r = run_jobs_from(&mut [&mut *self], &[job], &Around { before: None, after: around.after, extras: around.extras }, Some(vec![sc]));
             times.solve = t.elapsed().as_secs_f64();
-            dev.g.prog = Some(((set.cycle, set.pre_sweeps, set.post_sweeps, dense), prog));
+            dev.g.prog = Some((prog_key(&set, dense), prog));
             let (mut infos, extras) = r?;
             return Ok((infos.remove(0), extras));
         }

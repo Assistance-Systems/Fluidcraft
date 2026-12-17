@@ -1081,7 +1081,7 @@ mod tests {
         let f = mach(&case, Lang::Nb).unwrap();
         assert!(f.fix.as_deref().unwrap().starts_with("Les krefter og trykk som et første anslag"), "{:?}", f.fix);
         // the density-based solver lets the gas compress: no Mach finding, but it is inviscid
-        case.solver.method = SolverMethod::FvDensity { flux: Default::default() };
+        case.solver.method = SolverMethod::FvDensity { flux: Default::default(), time: Default::default() };
         let all = |case: &Case, lang| build(Inputs { case, case_path: None, part_size: Some([0.3, 0.1, 0.1]), run: None, figures: vec![], lang, title: None, hidden_plots: vec![] }).findings;
         let en = all(&case, Lang::En);
         assert!(en.iter().all(|f| !f.message.contains("density constant")), "{en:?}");

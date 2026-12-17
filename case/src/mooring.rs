@@ -13,6 +13,12 @@
 //!   a model-test spring, a soft hawser); with "tension only" it is a rope that goes slack.
 //! * **taut**: a straight, weightless elastic line (a taut-leg polyester line, a tether), slack
 //!   below its unstretched length.
+//! * **dynamic** (lumped mass): the line cut into segments with point masses at the nodes, each
+//!   segment an axial spring and damper that carries tension only, with drag and added mass on
+//!   the water's motion (Morison), the seabed under the line and optional clump weights and
+//!   buoys; it has its own motion, so it holds inertia, drag and snap loads the quasi-static
+//!   catenary leaves out. Starts from the equilibrium of the catenary of the same line. Its
+//!   settings are in [`DynamicSettings`].
 //!
 //! The anchor is in world coordinates, the fairlead in the body's geometry coordinates (the
 //! frame of its centre of gravity). The lines live in their body ([`crate::setup::Body`]'s
@@ -50,10 +56,12 @@ pub enum LineType {
     Spring,
     /// A straight, weightless elastic line, slack below its unstretched length.
     Taut,
+    /// A lumped-mass line with its own motion: inertia, drag, seabed contact, clump weights.
+    Dynamic,
 }
 
 impl LineType {
-    pub const ALL: [LineType; 3] = [LineType::Catenary, LineType::Spring, LineType::Taut];
+    pub const ALL: [LineType; 4] = [LineType::Catenary, LineType::Spring, LineType::Taut, LineType::Dynamic];
 
     /// The word in the interface.
     pub fn label(self) -> &'static str {
@@ -61,6 +69,7 @@ impl LineType {
             LineType::Catenary => "Catenary line",
             LineType::Spring => "Spring",
             LineType::Taut => "Taut line",
+            LineType::Dynamic => "Dynamic line (lumped mass)",
         }
     }
 
@@ -70,6 +79,7 @@ impl LineType {
             LineType::Catenary => "catenary",
             LineType::Spring => "spring",
             LineType::Taut => "taut",
+            LineType::Dynamic => "dynamic",
         }
     }
 }
@@ -80,6 +90,161 @@ fn is_zero(x: &f64) -> bool {
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A clump weight or a buoy on a dynamic line: a point mass with a displaced volume at a
+/// distance along the line. The node nearest to it carries it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Clump {
+    pub name: String,
+    /// Distance along the line from the anchor (unstretched), m.
+    pub distance: f64,
+    /// Mass in air, kg.
+    pub mass: f64,
+    /// Displaced volume, m³: 0 for a dense clump weight (its buoyancy is then left out), large
+    /// for a buoy. The net weight in water is (mass − ρ volume) g, negative for a buoy.
+    #[serde(default)]
+    pub volume: f64,
+}
+
+crate::objects::named!(Clump);
+
+/// The settings of a dynamic (lumped-mass) line; `None` values are chosen by the rules of
+/// [`MooringLine::resolve_dynamic`], which say where each comes from. SI units.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct DynamicSettings {
+    /// Segments the line is cut into. None: one per 40 m, at least 20 and at most 100 (the OC4
+    /// DeepCwind chains take 20, chosen from a convergence study: Wendt et al. 2016).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments: Option<usize>,
+    /// Mass per metre in air, kg/m. None: from `diameter` and `density` as a solid rod, else
+    /// from the weight in water assuming steel (7850 kg/m³).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mass_per_length: Option<f64>,
+    /// Drag coefficients on the velocity relative to the water, normal and along the line, on
+    /// the line's `diameter`. None: studless chain on its nominal diameter, DNV-OS-E301: 2.4 and
+    /// 1.15.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drag_normal: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drag_tangential: Option<f64>,
+    /// Added-mass coefficients, normal and along the line. None: 1.0 (a circular cylinder across
+    /// the flow) and 0 (a slender body along it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_mass_normal: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_mass_tangential: Option<f64>,
+    /// Internal damping of the segments as a share of their critical damping. None: 0.05 (5 %,
+    /// as in Wendt et al. 2016).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damping_ratio: Option<f64>,
+    /// Internal damping BA, N·s (force = BA × strain rate); instead of `damping_ratio`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub internal_damping: Option<f64>,
+    /// Seabed stiffness, N/m per m² of the line's projected area and per m of depth. None: 3e6.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seabed_stiffness: Option<f64>,
+    /// Seabed damping as a share of the critical damping of a node on it. None: 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seabed_damping: Option<f64>,
+    /// Speed below which seabed friction grows linearly with it, m/s. None: 0.01.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slip_speed: Option<f64>,
+    /// A uniform current the line sits in, m/s (world axes), added to the waves' motion.
+    #[serde(default, skip_serializing_if = "is_zero_vec")]
+    pub current: [f64; 3],
+    /// Settle the start onto the line's own equilibrium before the flow starts, so a run starts
+    /// without a snap.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub settle: bool,
+    /// Clump weights and buoys.
+    #[serde(default, skip_serializing_if = "ObjectList::is_empty")]
+    pub clumps: ObjectList<Clump>,
+}
+
+fn is_zero_vec(v: &[f64; 3]) -> bool {
+    v.iter().all(|c| *c == 0.0)
+}
+
+impl Default for DynamicSettings {
+    fn default() -> DynamicSettings {
+        DynamicSettings {
+            segments: None,
+            mass_per_length: None,
+            drag_normal: None,
+            drag_tangential: None,
+            added_mass_normal: None,
+            added_mass_tangential: None,
+            damping_ratio: None,
+            internal_damping: None,
+            seabed_stiffness: None,
+            seabed_damping: None,
+            slip_speed: None,
+            current: [0.0; 3],
+            settle: true,
+            clumps: ObjectList::default(),
+        }
+    }
+}
+
+impl DynamicSettings {
+    pub fn is_default(&self) -> bool {
+        *self == DynamicSettings::default()
+    }
+}
+
+/// Density of steel assumed where a line's mass is not given, kg/m³.
+pub const STEEL_DENSITY: f64 = 7850.0;
+/// Drag coefficients of studless chain on its nominal diameter, DNV-OS-E301 (normal 2.4,
+/// along the chain 1.15).
+pub const CHAIN_DRAG: [f64; 2] = [2.4, 1.15];
+/// Nominal diameter of the OC4 DeepCwind chain, m (Robertson et al. 2014, table 5-1).
+pub const CHAIN_DIAMETER: f64 = 0.0766;
+
+/// A dynamic line's numbers as the run uses them, each with where it came from.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DynamicResolved {
+    pub segments: usize,
+    pub mass_per_length: f64,
+    pub weight: f64,
+    pub diameter: f64,
+    pub drag_normal: f64,
+    pub drag_tangential: f64,
+    pub added_mass_normal: f64,
+    pub added_mass_tangential: f64,
+    /// BA, N·s.
+    pub internal_damping: f64,
+    pub damping_ratio: f64,
+    pub seabed_stiffness: f64,
+    pub seabed_damping: f64,
+    pub slip_speed: f64,
+    /// (name, where it came from) for the values chosen automatically.
+    pub sources: Vec<(String, String)>,
+}
+
+impl DynamicResolved {
+    /// The length of a segment, m.
+    pub fn segment_length(&self, length: f64) -> f64 {
+        length / self.segments as f64
+    }
+
+    /// The largest explicit substep of the line's time stepping, s: 1.2 / (ω_max (1 + 2 ζ)) with
+    /// the highest axial frequency ω_max = 2 c / l of a chain of masses and springs, c = √(EA/μ).
+    pub fn stable_step(&self, length: f64, ea: f64) -> f64 {
+        let l0 = self.segment_length(length);
+        let c = (ea / self.mass_per_length.max(1e-12)).sqrt();
+        0.6 * l0 / c.max(1e-12) / (1.0 + 2.0 * self.damping_ratio.min(5.0))
+    }
 }
 
 /// One mooring line or spring coupling of a body. SI units.
@@ -125,6 +290,9 @@ pub struct MooringLine {
     /// Friction coefficient of the part of a catenary resting on the seabed (0: none).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub seabed_friction: f64,
+    /// The settings of a dynamic line (segments, drag, added mass, seabed, clump weights).
+    #[serde(default, skip_serializing_if = "DynamicSettings::is_default")]
+    pub dynamic: DynamicSettings,
 }
 
 crate::objects::named!(MooringLine);
@@ -147,7 +315,85 @@ impl MooringLine {
             mbl: None,
             tension_only: false,
             seabed_friction: 0.0,
+            dynamic: DynamicSettings::default(),
         }
+    }
+
+    /// A dynamic (lumped-mass) line with these ends, length, weight in water, EA and (nominal)
+    /// diameter; the rest is chosen by [`MooringLine::resolve_dynamic`].
+    pub fn dynamic(name: &str, anchor: [f64; 3], fairlead: [f64; 3], length: f64, weight: f64, ea: f64, diameter: f64) -> MooringLine {
+        MooringLine { kind: LineType::Dynamic, diameter: Some(diameter), ..MooringLine::catenary(name, anchor, fairlead, length, weight, ea) }
+    }
+
+    /// The dynamic line's numbers with the rules for the ones not given. Err says what is missing.
+    pub fn resolve_dynamic(&self, sea: &Sea) -> Result<DynamicResolved, String> {
+        let d = &self.dynamic;
+        let what = format!("mooring line \"{}\"", self.name);
+        let g = sea.g();
+        let mut sources = vec![];
+        let weight = self.weight_in_water(sea.density, g).ok_or_else(|| format!("{what}: give its weight in water per metre (N/m), or its diameter and density"))?;
+        let segments = d.segments.unwrap_or_else(|| {
+            sources.push((
+                "segments".into(),
+                format!("one per 40 m of the {:.0} m line, at least 20 and at most 100 (20 for the OC4 DeepCwind chains: Wendt et al. 2016)", self.length),
+            ));
+            ((self.length / 40.0).ceil() as usize).clamp(20, 100)
+        });
+        let mass_per_length = match (d.mass_per_length, self.diameter.zip(self.density)) {
+            (Some(m), _) => m,
+            (None, Some((dia, rho))) => {
+                sources.push(("mass per length".into(), format!("a solid rod of {dia} m and {rho} kg/m³")));
+                rho * std::f64::consts::PI * dia * dia / 4.0
+            }
+            (None, None) => {
+                sources
+                    .push(("mass per length".into(), format!("the weight in water, {weight:.0} N/m, for a steel line ({STEEL_DENSITY} kg/m³): w/g × ρ_steel/(ρ_steel − ρ_water)")));
+                (weight / g).abs() * STEEL_DENSITY / (STEEL_DENSITY - sea.density)
+            }
+        };
+        let diameter = match self.diameter {
+            Some(x) => x,
+            None => {
+                sources.push(("diameter".into(), "a solid steel rod of the line's mass".into()));
+                (4.0 * mass_per_length / (std::f64::consts::PI * STEEL_DENSITY)).sqrt()
+            }
+        };
+        let mut pick = |v: Option<f64>, default: f64, name: &str, from: &str| match v {
+            Some(x) => x,
+            None => {
+                sources.push((name.to_string(), from.to_string()));
+                default
+            }
+        };
+        let drag_normal = pick(d.drag_normal, CHAIN_DRAG[0], "normal drag coefficient", "studless chain on its nominal diameter (DNV-OS-E301)");
+        let drag_tangential = pick(d.drag_tangential, CHAIN_DRAG[1], "tangential drag coefficient", "studless chain on its nominal diameter (DNV-OS-E301)");
+        let added_mass_normal = pick(d.added_mass_normal, 1.0, "normal added-mass coefficient", "a circular cylinder across the flow (Faltinsen 1990, ch. 3)");
+        let added_mass_tangential = pick(d.added_mass_tangential, 0.0, "tangential added-mass coefficient", "a slender body along the flow (Faltinsen 1990, ch. 3)");
+        let damping_ratio = pick(d.damping_ratio, 0.05, "internal damping", "5 % of critical (Wendt et al. 2016)");
+        let seabed_stiffness = pick(d.seabed_stiffness, 3.0e6, "seabed stiffness", "3e6 N/m per m² and per m of depth: a chain sinks a few millimetres");
+        let seabed_damping = pick(d.seabed_damping, 1.0, "seabed damping", "critical damping of a node on the seabed");
+        let slip_speed = pick(d.slip_speed, 0.01, "friction slip speed", "friction is linear in the speed below 1 cm/s");
+        // BA: given, or from the ratio of the segment's critical damping
+        let area = std::f64::consts::PI * diameter * diameter / 4.0;
+        let mu_axial = mass_per_length + sea.density * area * added_mass_tangential;
+        let l0 = self.length / segments as f64;
+        let internal_damping = d.internal_damping.unwrap_or(damping_ratio * l0 * (2.0 * self.ea * mu_axial).sqrt());
+        Ok(DynamicResolved {
+            segments,
+            mass_per_length,
+            weight,
+            diameter,
+            drag_normal,
+            drag_tangential,
+            added_mass_normal,
+            added_mass_tangential,
+            internal_damping,
+            damping_ratio,
+            seabed_stiffness,
+            seabed_damping,
+            slip_speed,
+            sources,
+        })
     }
 
     /// A linear spring of stiffness `k` (N/m) and rest length `rest` (m).
@@ -172,7 +418,26 @@ impl MooringLine {
     /// The numbers that make no sense whatever the case (NaN, infinite): a command that gives
     /// one is refused.
     pub fn problem(&self) -> Option<String> {
+        let d = &self.dynamic;
         let mut all = vec![self.length, self.ea, self.stiffness, self.damping, self.seabed_friction];
+        all.extend(d.current);
+        all.extend(
+            [
+                d.mass_per_length,
+                d.drag_normal,
+                d.drag_tangential,
+                d.added_mass_normal,
+                d.added_mass_tangential,
+                d.damping_ratio,
+                d.internal_damping,
+                d.seabed_stiffness,
+                d.seabed_damping,
+                d.slip_speed,
+            ]
+            .into_iter()
+            .flatten(),
+        );
+        all.extend(d.clumps.iter().flat_map(|c| [c.distance, c.mass, c.volume]));
         all.extend(self.anchor);
         all.extend(self.fairlead);
         all.extend([self.weight, self.diameter, self.density, self.mbl].into_iter().flatten());
@@ -301,6 +566,7 @@ pub fn new_line(s: &Setup, body: &Body, kind: LineType) -> MooringLine {
     let name = body.mooring.unique_name(match kind {
         LineType::Spring => "Spring",
         LineType::Taut => "Taut line",
+        LineType::Dynamic => "Dynamic line",
         LineType::Catenary => "Line",
     });
     let reach = norm(sub(anchor, cg));
@@ -310,6 +576,8 @@ pub fn new_line(s: &Setup, body: &Body, kind: LineType) -> MooringLine {
         // distance, so part of it lies on the seabed
         LineType::Catenary => MooringLine::catenary(&name, anchor, cg, 1.12 * reach, CHAIN_WEIGHT, CHAIN_EA),
         LineType::Taut => MooringLine::taut(&name, anchor, cg, 0.99 * reach, 1.0e8),
+        // the same chain as a lumped-mass line on its nominal diameter
+        LineType::Dynamic => MooringLine::dynamic(&name, anchor, cg, 1.12 * reach, CHAIN_WEIGHT, CHAIN_EA, CHAIN_DIAMETER),
         LineType::Spring => MooringLine::spring(&name, anchor, cg, reach, 1.0e4),
     }
 }
@@ -362,12 +630,13 @@ fn line_issues(s: &Setup, b: &Body, l: &MooringLine, sea: &Sea) -> Vec<Issue> {
         v.push(Issue::error(node.clone(), p).rule("mooring.numbers"));
         return v;
     }
-    let catenary = l.kind == LineType::Catenary;
+    let dynamic = l.kind == LineType::Dynamic;
+    let catenary = l.kind == LineType::Catenary || dynamic;
     if l.length <= 0.0 && !(l.kind == LineType::Spring && l.length == 0.0) {
         v.push(Issue::error(node.clone(), format!("{what}: its length must be above zero (it is {} m)", l.length)).rule("mooring.length"));
     }
     match l.kind {
-        LineType::Catenary | LineType::Taut if l.ea <= 0.0 => {
+        LineType::Catenary | LineType::Taut | LineType::Dynamic if l.ea <= 0.0 => {
             v.push(
                 Issue::error(node.clone(), format!("{what}: its axial stiffness EA must be above zero (it is {} N); EA is Young's modulus times the cross-section: 7.536e8 N for the 0.0766 m chain of the OC4 DeepCwind platform", l.ea))
                     .rule("mooring.stiffness"),
@@ -463,6 +732,9 @@ fn line_issues(s: &Setup, b: &Body, l: &MooringLine, sea: &Sea) -> Vec<Issue> {
             .at(l.fairlead),
         );
     }
+    if dynamic {
+        v.extend(dynamic_issues(s, b, l, sea, &node, &what));
+    }
     let Some(f) = fairlead_world else { return v };
     let d = sub(f, l.anchor);
     let dist = norm(d);
@@ -475,6 +747,18 @@ fn line_issues(s: &Setup, b: &Body, l: &MooringLine, sea: &Sea) -> Vec<Issue> {
             )
             .rule("mooring.fairlead_below")
             .at(f),
+        );
+    } else if dynamic && dist >= l.length && l.length > 0.0 {
+        v.push(
+            Issue::info(
+                node.clone(),
+                format!(
+                    "{what} is {:.2} m long and its ends are {dist:.2} m apart: it starts pulled straight and stretched by {:.2} %, like a taut leg",
+                    l.length,
+                    100.0 * (dist / l.length - 1.0)
+                ),
+            )
+            .rule("mooring.taut"),
         );
     } else if catenary && dist >= l.length && l.length > 0.0 {
         // too short to hang: it starts stretched
@@ -525,6 +809,180 @@ fn line_issues(s: &Setup, b: &Body, l: &MooringLine, sea: &Sea) -> Vec<Issue> {
         );
     }
     v
+}
+
+/// Problems with a dynamic line's own settings.
+fn dynamic_issues(s: &Setup, b: &Body, l: &MooringLine, sea: &Sea, node: &NodePath, what: &str) -> Vec<Issue> {
+    let mut v = vec![];
+    let d = &l.dynamic;
+    let fix_auto = |i: Issue, label: &str, f: &dyn Fn(&mut MooringLine)| {
+        let mut nl = l.clone();
+        f(&mut nl);
+        set_fix(i, label, &b.name, nl)
+    };
+    if let Some(n) = d.segments.filter(|n| *n < 2) {
+        v.push(fix_auto(
+            Issue::error(node.clone(), format!("{what}: a dynamic line needs at least 2 segments (it has {n})")).rule("mooring.dynamic_segments"),
+            "Choose the number of segments automatically",
+            &|x| x.dynamic.segments = None,
+        ));
+    }
+    for (name, val) in [
+        ("drag_normal", d.drag_normal),
+        ("drag_tangential", d.drag_tangential),
+        ("added_mass_normal", d.added_mass_normal),
+        ("added_mass_tangential", d.added_mass_tangential),
+        ("damping_ratio", d.damping_ratio),
+        ("internal_damping", d.internal_damping),
+        ("seabed_stiffness", d.seabed_stiffness),
+        ("seabed_damping", d.seabed_damping),
+    ] {
+        if let Some(x) = val.filter(|x| *x < 0.0) {
+            v.push(Issue::error(node.clone(), format!("{what}: {} cannot be negative (it is {x})", name.replace('_', " "))).rule("mooring.dynamic_coefficient").fix(
+                "Choose it automatically",
+                "body.mooring_set",
+                {
+                    let mut nl = l.clone();
+                    match name {
+                        "drag_normal" => nl.dynamic.drag_normal = None,
+                        "drag_tangential" => nl.dynamic.drag_tangential = None,
+                        "added_mass_normal" => nl.dynamic.added_mass_normal = None,
+                        "added_mass_tangential" => nl.dynamic.added_mass_tangential = None,
+                        "damping_ratio" => nl.dynamic.damping_ratio = None,
+                        "internal_damping" => nl.dynamic.internal_damping = None,
+                        "seabed_stiffness" => nl.dynamic.seabed_stiffness = None,
+                        _ => nl.dynamic.seabed_damping = None,
+                    }
+                    json!({"body": b.name, "line": nl})
+                },
+            ));
+        }
+    }
+    if let Some(x) = d.mass_per_length.filter(|x| *x <= 0.0) {
+        v.push(fix_auto(
+            Issue::error(node.clone(), format!("{what}: its mass per metre must be above zero (it is {x} kg/m)")).rule("mooring.dynamic_mass"),
+            "Choose it automatically",
+            &|x| x.dynamic.mass_per_length = None,
+        ));
+    }
+    for c in d.clumps.iter() {
+        if !(c.distance > 0.0 && c.distance < l.length) {
+            let mut nl = l.clone();
+            if let Some(k) = nl.dynamic.clumps.find(&c.name).and_then(|i| nl.dynamic.clumps.get_mut(i)) {
+                k.distance = c.distance.clamp(0.05 * l.length, 0.95 * l.length);
+            }
+            v.push(set_fix(
+                Issue::error(
+                    node.clone(),
+                    format!("{what}: its clump \"{}\" is {} m along a line of {} m: it must lie between the anchor and the fairlead", c.name, c.distance, l.length),
+                )
+                .rule("mooring.dynamic_clump"),
+                "Move it inside the line",
+                &b.name,
+                nl,
+            ));
+        }
+        if c.mass < 0.0 || c.volume < 0.0 {
+            v.push(Issue::error(node.clone(), format!("{what}: the mass and the volume of its clump \"{}\" cannot be negative", c.name)).rule("mooring.dynamic_clump"));
+        }
+    }
+    let Ok(r) = l.resolve_dynamic(sea) else { return v };
+    let l0 = r.segment_length(l.length);
+    if d.segments.is_some() && r.segments < 10 && r.segments >= 2 {
+        v.push(fix_auto(
+            Issue::warning(
+                node.clone(),
+                format!(
+                    "{what} has only {} segments: too few to follow its shape and its waves; the OC4 DeepCwind chains use 20, chosen from a convergence study (Wendt et al. 2016)",
+                    r.segments
+                ),
+            )
+            .rule("mooring.dynamic_segments"),
+            "Choose the number of segments automatically",
+            &|x| x.dynamic.segments = None,
+        ));
+    }
+    if r.diameter > 0.0 && l0 < 5.0 * r.diameter {
+        let n = ((l.length / (5.0 * r.diameter)).floor() as usize).max(2);
+        v.push(fix_auto(
+            Issue::warning(
+                node.clone(),
+                format!(
+                    "{what}: a segment is {l0:.2} m long, less than 5 diameters ({:.2} m): the drag and added mass of a node stand for a piece of line too short for a cylinder",
+                    5.0 * r.diameter
+                ),
+            )
+            .rule("mooring.dynamic_short_segment"),
+            &format!("Use {n} segments"),
+            &|x| x.dynamic.segments = Some(n),
+        ));
+    }
+    // the explicit substeps: a time step far above the segment's stable step takes many of them
+    let dt_user = s.physics.iter().find(|c| c.free_surface()).filter(|c| c.time_step.locked && c.time_step.value > 0.0).map(|c| c.time_step.value);
+    if let (Some(dt), true) = (dt_user, l.ea > 0.0) {
+        let h = r.stable_step(l.length, l.ea);
+        let n = (dt / h).ceil();
+        if n > 200.0 {
+            // 100 sub-steps a time step: the stable step goes with the segment length, so with 1/N
+            let target = ((r.segments as f64 * 100.0 * h / dt).floor() as usize).clamp(10, r.segments);
+            v.push(fix_auto(
+                Issue::warning(node.clone(), format!("{what}: its segments are {l0:.2} m long, so the line's own explicit time step is {h:.1e} s and each time step of {dt:.1e} s takes {n:.0} sub-steps of it: the run slows down; fewer, longer segments cost less")).rule("mooring.dynamic_substeps"),
+                &format!("Use {target} segments"),
+                &|x| x.dynamic.segments = Some(target),
+            ));
+        }
+    }
+    v
+}
+
+/// `body.mooring_clump_add`: add a clump weight or buoy to a dynamic line of a body (renamed if
+/// its name is taken).
+pub fn add_clump(s: &mut Setup, body: &str, line: &str, clump: Clump) -> Result<NodePath, String> {
+    if !(clump.distance.is_finite() && clump.mass.is_finite() && clump.volume.is_finite()) || clump.name.trim().is_empty() || clump.name.contains('/') {
+        return Err("a clump needs a name without \"/\" and finite numbers".into());
+    }
+    let b = find_body(s, body)?;
+    let i = b.mooring.find(line).ok_or_else(|| format!("body \"{body}\" has no mooring line named \"{line}\""))?;
+    let l = b.mooring.get_mut(i).expect("found");
+    if l.kind != LineType::Dynamic {
+        return Err(format!(
+            "mooring line \"{line}\" is a {}: clump weights and buoys belong to dynamic lines (make it dynamic with body.mooring_make_dynamic)",
+            l.kind.label().to_lowercase()
+        ));
+    }
+    let j = l.dynamic.clumps.add(clump);
+    let name = l.dynamic.clumps.get(j).expect("added").name.clone();
+    b.provenance.touch();
+    Ok(NodePath::new(&["bodies", body, "mooring", line, &name]))
+}
+
+/// `body.mooring_clump_remove`: remove a clump from a dynamic line.
+pub fn remove_clump(s: &mut Setup, body: &str, line: &str, name: &str) -> Result<NodePath, String> {
+    let b = find_body(s, body)?;
+    let i = b.mooring.find(line).ok_or_else(|| format!("body \"{body}\" has no mooring line named \"{line}\""))?;
+    let l = b.mooring.get_mut(i).expect("found");
+    let j = l.dynamic.clumps.find(name).ok_or_else(|| format!("line \"{line}\" has no clump named \"{name}\""))?;
+    l.dynamic.clumps.remove(j);
+    b.provenance.touch();
+    Ok(NodePath::new(&["bodies", body, "mooring", line]))
+}
+
+/// `body.mooring_make_dynamic`: change a catenary or taut line of a body to a dynamic one,
+/// keeping its ends, length, weight, EA and breaking load; optionally with `segments`.
+pub fn make_dynamic(s: &mut Setup, body: &str, line: &str, segments: Option<usize>) -> Result<NodePath, String> {
+    let b = find_body(s, body)?;
+    let i = b.mooring.find(line).ok_or_else(|| format!("body \"{body}\" has no mooring line named \"{line}\""))?;
+    let l = b.mooring.get_mut(i).expect("found");
+    if l.kind == LineType::Spring {
+        return Err(format!("mooring line \"{line}\" is a spring: a dynamic line is a line with mass; add one with body.mooring_add"));
+    }
+    l.kind = LineType::Dynamic;
+    l.dynamic.segments = segments.or(l.dynamic.segments);
+    if l.diameter.is_none() {
+        l.diameter = Some(CHAIN_DIAMETER);
+    }
+    b.provenance.touch();
+    Ok(NodePath::new(&["bodies", body, "mooring", line]))
 }
 
 /// The bodies' lines, flattened: (body, line), for lists and reports.
@@ -724,5 +1182,78 @@ mod tests {
         dd.density = Some(7850.0);
         let w = dd.weight_in_water(sea.density, sea.g()).unwrap();
         assert!((w - (7850.0 - sea.density) * sea.g() * std::f64::consts::PI * 0.01 / 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dynamic_lines_round_trip_take_clumps_and_say_where_their_numbers_come_from() {
+        let mut s = moored();
+        let mut l = MooringLine::dynamic("Dyn", [-200.0, 0.0, -50.0], [0.0, 0.0, -0.5], 230.0, 1065.3, 7.536e8, 0.0766);
+        l.mbl = Some(6.0e6);
+        add(&mut s, "Buoy", l.clone()).unwrap();
+        assert!(issues(&s).is_empty(), "{:?}", issues(&s));
+        // a file written without the dynamic settings reads as before; with them it round-trips
+        let toml = toml::to_string(&s).unwrap();
+        assert!(!toml.contains("segments"), "{toml}");
+        let e: SetupEdit =
+            serde_json::from_value(json!({"command": "body.mooring_clump_add", "body": "Buoy", "line": "Dyn", "clump": {"name": "Clump", "distance": 100.0, "mass": 5000.0}}))
+                .unwrap();
+        assert_eq!(e.id(), "body.mooring_clump_add");
+        s.apply(e).unwrap();
+        let toml = toml::to_string(&s).unwrap();
+        assert_eq!(toml::from_str::<Setup>(&toml).unwrap(), s, "{toml}");
+        assert!(s
+            .apply(SetupEdit::AddMooringClump { body: "Buoy".into(), line: "Nope".into(), clump: Clump { name: "x".into(), distance: 1.0, mass: 1.0, volume: 0.0 } })
+            .is_err());
+        // the numbers: weight 1065.3 N/m → mass per length of a steel line, 20 segments for 230 m
+        let r = s.bodies.by_name("Buoy").unwrap().mooring.by_name("Dyn").unwrap().resolve_dynamic(&Sea::of(&s)).unwrap();
+        assert_eq!(r.segments, 20);
+        assert_eq!((r.drag_normal, r.drag_tangential, r.added_mass_normal), (2.4, 1.15, 1.0));
+        assert!((r.mass_per_length - 1065.3 / 9.80665 * 7850.0 / (7850.0 - 1025.0)).abs() < 0.2, "{}", r.mass_per_length);
+        assert!(r.sources.iter().any(|(n, w)| n == "segments" && w.contains("Wendt")));
+        assert!(r.internal_damping > 0.0 && r.stable_step(230.0, 7.536e8) > 1e-4);
+        s.apply(SetupEdit::RemoveMooringClump { body: "Buoy".into(), line: "Dyn".into(), name: "Clump".into() }).unwrap();
+        assert!(s.bodies.by_name("Buoy").unwrap().mooring.by_name("Dyn").unwrap().dynamic.clumps.is_empty());
+        // a catenary becomes dynamic, a spring cannot
+        let cat = MooringLine::catenary("Cat", [200.0, 0.0, -50.0], [0.0, 0.0, -0.5], 230.0, 1065.0, 7.536e8);
+        add(&mut s, "Buoy", cat).unwrap();
+        s.apply(SetupEdit::MakeMooringDynamic { body: "Buoy".into(), line: "Cat".into(), segments: Some(30) }).unwrap();
+        let k = s.bodies.by_name("Buoy").unwrap().mooring.by_name("Cat").unwrap().clone();
+        assert_eq!((k.kind, k.dynamic.segments), (LineType::Dynamic, Some(30)));
+    }
+
+    #[test]
+    fn dynamic_line_checks_find_the_usual_mistakes() {
+        let mut s = moored();
+        let good = MooringLine::dynamic("D", [-200.0, 0.0, -50.0], [0.0, 0.0, -0.5], 230.0, 1065.3, 7.536e8, 0.0766);
+        add(&mut s, "Buoy", good.clone()).unwrap();
+        // too few segments
+        let mut few = good.clone();
+        few.dynamic.segments = Some(4);
+        set(&mut s, "Buoy", few).unwrap();
+        assert!(rules(&s).contains(&"mooring.dynamic_segments".to_string()));
+        apply_fix(&mut s, "mooring.dynamic_segments");
+        assert!(rules(&s).is_empty(), "{:?}", issues(&s));
+        // a segment shorter than 5 diameters: 230 m in 800 segments
+        let mut many = good.clone();
+        many.dynamic.segments = Some(800);
+        set(&mut s, "Buoy", many).unwrap();
+        assert!(rules(&s).contains(&"mooring.dynamic_short_segment".to_string()));
+        apply_fix(&mut s, "mooring.dynamic_short_segment");
+        assert!(!rules(&s).contains(&"mooring.dynamic_short_segment".to_string()), "{:?}", issues(&s));
+        // a clump beyond the line's end
+        set(&mut s, "Buoy", good.clone()).unwrap();
+        add_clump(&mut s, "Buoy", "D", Clump { name: "C".into(), distance: 400.0, mass: 100.0, volume: 0.0 }).unwrap();
+        assert!(rules(&s).contains(&"mooring.dynamic_clump".to_string()));
+        apply_fix(&mut s, "mooring.dynamic_clump");
+        assert!(rules(&s).is_empty(), "{:?}", issues(&s));
+        // a time step far above the segments' own: many sub-steps
+        let p = s.physics.0[0].name.clone();
+        s.physics.get_mut(0).unwrap().time_step.set(1.0);
+        assert!(s.physics.0[0].free_surface());
+        let _ = p;
+        let v = rules(&s);
+        assert!(v.contains(&"mooring.dynamic_substeps".to_string()), "{v:?}");
+        apply_fix(&mut s, "mooring.dynamic_substeps");
+        assert!(!rules(&s).contains(&"mooring.dynamic_substeps".to_string()), "{:?}", issues(&s));
     }
 }

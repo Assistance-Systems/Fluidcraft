@@ -2,10 +2,11 @@
 
 <!-- Validation write-up in the style of a published validation manual. Keep every section. -->
 
-**Status: not validated (skeleton).** The quick run checks the platform's mooring as a run uses
-it (the three chains alone, no water) and passes. The benchmark itself, a free-surface run of
-the platform let go in calm water, is not set up yet, and its reference periods are still to be
-digitised.
+**Status: not validated.** The quick run checks the platform's mooring as a run uses
+it (the three chains alone, no water) and passes (surge period 87.04 s against 87.09 s from the
+lines' stiffness, -0.06 %; re-run 2026-12-17). The benchmark itself, a free-surface run of
+the platform let go in calm water, is not set up, and no reference period could be read from
+an open source (searched 2026-12-17, see Reference).
 
 ## Purpose
 A floating platform on catenary moorings, let go from an offset, swings back and forth with the
@@ -26,6 +27,7 @@ plane dominates and the lines add a little.
   whichever matches the run's set-up (the platform alone, or with the turbine and tower). The
   definition report has no table of periods; it names the whole system's platform-pitch natural
   frequency, 0.037 Hz (section 6), with the turbine and tower.
+* Searched again on 2026-12-17 for open numbers (no value was entered, none read matches this set-up): the OC6 Phase Ia definition document (Robertson, Mucha, Wendt & Jonkman 2022, NREL/TP-5000-80803) gives the free-decay offsets of its MARIN tests (table 14: surge -1.86 and -3.39 m, heave -1.06 and -1.57 m, pitch -2.21 and -3.95 degrees) but no periods, and its model is moored on taut springs in 180 m of water, not on catenary chains; the CFD comparison of Chandramouli et al. (MARINE 2021 conference, University of Edinburgh) reports surge and sway periods of a 1:72.73 model on four linear springs (tables 8 and 9), which is not the chain system either; the OC4 definition report and the DeepCwind tank-test paper (Coulling et al. 2013) are the sources the case still needs to be read from (the NREL document server refused automated access, the journal is paywalled).
 
 ## Set-up
 * Platform: 1.3473e7 kg with ballast, centre of mass 13.46 m below the still water, inertia
@@ -45,7 +47,7 @@ plane dominates and the lines add a little.
 
 ## Results
 None yet for the benchmark. The quick tier
-(`oc4_platform_swings_in_surge_with_the_period_of_its_lines`, measured 2026-12-04): the three
+(`oc4_platform_swings_in_surge_with_the_period_of_its_lines`, measured 2026-12-04 and again 2026-12-17): the three
 lines balance at the start, each with a pretension of 1098.5 kN and 245.1 m on the seabed;
 their surge stiffness is 70.12 kN/m, which gives the platform's mass a period of 87.09 s on the
 lines alone; a free decay from 2 m without water swings with 87.04 s (−0.06 %).

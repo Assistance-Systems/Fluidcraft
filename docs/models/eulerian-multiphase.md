@@ -71,6 +71,77 @@ The advisor says when a case is on the wrong side of these lines (below).
   now, imbalance), which closes to round-off.
 * **Reports**: volume integrals and averages of any field, forces on walls (pressure).
 
+## Bubble sizes that change (population balance)
+
+Switch on *Bubble size classes* on the Eulerian node (`eulerian.population`). The dispersed phase is
+split into size classes (10 by default) whose volumes grow by a constant factor from the smallest
+to the largest (automatic: a quarter to four times the phase's diameter, which is the size at the
+start and at the inlets; an inlet can give its own `diameter`). The classes share the dispersed
+phase's velocity (the homogeneous discrete method, STAR-CCM+ "MUSIG"-type size groups, Fluent's
+discrete population balance). Each class's volume fraction is carried by the dispersed phase's
+volume flux in the share of the donor cell, so the classes always add up to the dispersed fraction;
+in every cell and every step break-up and coalescence then move volume between the classes with the
+fixed-pivot scheme of Kumar & Ramkrishna (1996), which keeps the volume of the gas to round-off and
+the number of bubbles wherever a new bubble falls between two classes. The **Sauter mean diameter**
+d₃₂ = Σα_i / Σ(α_i/d_i) of each cell takes the place of the one diameter in drag, lift, virtual
+mass, turbulent dispersion, wall lubrication, Sato's bubble-induced turbulence and the heat
+transfer.
+
+* **Break-up** (`breakup`: `luo_svendsen`, default): Luo & Svendsen (1996). A bubble of diameter d
+  breaks into daughters of volume fractions f and 1 − f (f up to ½) at the rate per bubble
+  γ(f) = 0.923 (1 − α_d) (ε/d²)^⅓ ∫ (1 + ξ)² ξ^(−11/3) exp(−12 c_f σ / (β ρ_c ε^⅔ d^(5/3) ξ^(11/3))) dξ
+  from ξ_min = 11.4 η/d to 1 (η the Kolmogorov length), c_f = f^⅔ + (1 − f)^⅔ − 1, β = 2.0.
+* **Coalescence** (`coalescence`: `prince_blanch`, default): Prince & Blanch (1990). Two bubbles of
+  diameters d_j and d_k merge at the rate θ λ per pair of bubbles per volume: the turbulent collision
+  rate θ = (π/4)(d_j + d_k)² (u_j² + u_k²)^½ with u = 1.4 ε^⅓ d^⅓, times the efficiency
+  λ = exp(−t_drain/τ), t_drain = (r³ρ_c/(16σ))^½ ln(h₀/h_f) (h₀ = 10⁻⁴ m, h_f = 10⁻⁸ m) and the contact
+  time τ = r^⅔/ε^⅓, r = ½(1/r_j + 1/r_k)⁻¹. A `factor` scales the whole rate (1 as published).
+* **Verification kernels** (`breakup`: `constant`, `coalescence`: `constant`): break-up at the frequency
+  `frequency` (1/s) of every bubble into two daughters of uniformly distributed sizes, and coalescence of every
+  pair at the rate `rate` (m³/s). They have exact solutions (McCoy & Madras 2003, Smoluchowski 1917) and are
+  there to check the size classes and the bookkeeping, not to predict bubble sizes; they need no dissipation rate.
+* The dissipation rate ε comes from the continuous phase's turbulence model (0.09 k²/ν_t); a laminar
+  run has none, so there is no break-up or coalescence by the Luo–Svendsen and Prince–Blanch kernels unless you hold
+  a least dissipation rate (`dissipation_floor`, m²/s³; the set-up check offers 0.01).
+* Fields: *Sauter mean diameter* and *Interfacial area density* (a_i = 6α_d/d₃₂). The run notes give
+  the classes and the volume-averaged d₃₂ with its range.
+
+## Heat between the phases
+
+With the physics' energy equation on (`energy.set`), each phase has its own temperature: *Temperature
+of \<continuous\>* and *Temperature of \<phase\>*, and *Interphase heat transfer* (W/m³, from the
+continuous to the dispersed phase). Each step: convection with the phases' volume fluxes (implicit
+upwind in the form that keeps α·T conserved) and conduction (the continuous phase's k plus the eddy
+part ρ c_p ν_t/Pr_t; the dispersed phase's eddy part when it follows the continuous phase's
+turbulence), then the exchange Q = h a_i (T_c − T_d), a_i = 6α_d/d₃₂, h = Nu k_c/d₃₂ with
+Nu = 2 + 0.6 Re^½ Pr^⅓ (Ranz & Marshall 1952; `heat`: `ranz_marshall` or a constant Nusselt number),
+Re from the slip, integrated exactly over the step in each cell: the heat-capacity-weighted mean
+temperature stays and the difference decays as exp(−Δt/τ), 1/τ = h a_i (1/C_c + 1/C_d). A uniform
+case therefore relaxes at the exact Ranz–Marshall time constant at any time step.
+
+* Dispersed heat properties: a gas from the gas library's specific heat with k = μ c_p/0.71; drops
+  from their material; solid particles need `thermal` {specific_heat, conductivity} on the phase
+  (the set-up check says so).
+* Boundaries: walls hold the continuous phase at a temperature, a heat flux (W/m², into the fluid) or
+  a convection condition (`boundary.thermal`; adiabatic otherwise); inlets bring the continuous phase
+  at the boundary's temperature and each dispersed phase at its `temperature` in the inflow (default:
+  the phase's starting temperature, `temperature` on the phase, else the physics' starting
+  temperature).
+
+## Gas that expands
+
+Switch on *Gas expansion* (`eulerian.expansion`, bubbles of a library gas). The dispersed gas is an
+ideal gas, ρ_d = p M/(R T_d), at the absolute pressure p = reference pressure + the static pressure
+(and its own temperature with heat). Its mass α_d ρ_d is what is conserved and carried (to
+round-off; the run notes give the gas mass balance); α_d follows from the mass and the density. The
+liquid is incompressible, so what the gas gains in volume the mixture's volume flux must carry away,
+∇·(α_c u_c + α_d u_d) = S, which the pressure equation takes as its source, with the gas's response
+to the pressure change of each correction implicit (otherwise the lag makes pressure waves unstable).
+The phase's diameter is the one at the standard atmosphere and the starting temperature; a bubble
+follows the density as d ∝ ρ^(−1/3), class by class with the population balance. With a surface
+without a pressure outlet the pressure level is held at the highest cell (gauge zero at the liquid's
+surface). Fields: *Density of \<phase\>*.
+
 ## Equations
 
 Each phase k (c continuous, d dispersed) with constant density ρ_k:
@@ -177,7 +248,10 @@ mixture model is on too), `eulerian.free_surface`, `eulerian.steady`, `eulerian.
 `eulerian.density_model`, `eulerian.energy`, `eulerian.species`, `eulerian.particles`,
 `eulerian.unsupported`, `eulerian.turbulence`, `eulerian.gravity_off`,
 `eulerian.material_unknown`, `eulerian.gas_in_gas`, `eulerian.no_slip`,
-`eulerian.no_degassing` (offers degassing on the top), `eulerian.no_way_out`, and on boundaries
+`eulerian.no_degassing` (offers degassing on the top), `eulerian.no_way_out`,
+`eulerian.energy_buoyancy`, `eulerian.energy_radiation`, `eulerian.energy_properties`,
+`eulerian.particles_thermal`, `eulerian.heat_unused`, `eulerian.population_laminar` (offers a
+least dissipation rate), and on boundaries
 `boundary.eulerian_unused`, `boundary.eulerian_settings`, `boundary.eulerian_degassing`,
 `boundary.eulerian_inflow`, `boundary.eulerian_phase_unknown`. Two checks of other models stop
 a case that has the Eulerian model on: `solid.eulerian` (conducting solids) and `fsi.eulerian`
@@ -190,7 +264,9 @@ al. 2002), `bp.eulerian.turbulent_dispersion` (Burns et al. 2004), `bp.eulerian.
 `bp.eulerian.bubble_induced_turbulence` (Sato & Sekoguchi 1975), `bp.eulerian.fraction_range`
 (Mishima & Ishii 1984; Scott & Kilgour 1969), `bp.eulerian.bubbles_and_cells` (Ishii & Hibiki
 2011), `bp.eulerian.mixture_would_do` (Manninen et al. 1996) and
-`bp.eulerian.crossing_trajectories` (Crowe et al. 2012).
+`bp.eulerian.crossing_trajectories` (Crowe et al. 2012), `bp.eulerian.single_size_bubbles` (Lucas
+et al. 2005; Prasser et al. 2007; Krepper et al. 2008), `bp.eulerian.gas_expansion` (ideal gas law;
+Milgram 1983) and `bp.eulerian.coarse_classes` (Kumar & Ramkrishna 1996).
 
 ## Verification and validation
 
@@ -208,27 +284,55 @@ Tests (`cargo test -p fluidcraft-fv --profile fast --test eulerian`, seconds):
 * a turbulent column (k-ω SST, Burns and Sato automatic) with an outlet holds up its gas
   (0.0193 against 0.0201);
 * a checkpoint continues the run exactly;
+* second round (`--test eulerian_second`): runs without the new options are unchanged bit for bit
+  (fingerprint of a one-diameter bubble column); coalescence alone in a closed box keeps the gas
+  volume to round-off (relative change below 10⁻¹²) and grows d₃₂ from 3.07 mm to 5.43 mm; break-up
+  alone keeps the volume, multiplies the number of bubbles by 8 (2.83 to 23.5) and takes d₃₂ from
+  6.14 mm to 3.42 mm; uniform sand at 300 K in water at 350 K relaxes with the Ranz–Marshall time
+  constant (0.2796 s) to a relative difference of 10⁻¹³ with the weighted mean unchanged; in a 20 m
+  column fed at the bottom the gas volume flux grows with height as p(bottom)/p(height) (2.18
+  against 2.25 at 18 m, 1.38 against 1.39 at 10 m) and the gas mass balance closes to 10⁻¹⁷ kg;
 * runs without the model are unchanged bit for bit (fingerprints of single-phase, mixture and
   free-surface runs taken before the model went in).
 
-Validation cases (folders under `validation/`, status not-validated until their full runs are
-done):
+Validation cases (folders under `validation/`). The four with exact reference values are
+*verified*, the drift-flux case is *partial* (a published correlation, not measurements); the others are
+*not validated*: no open table of their published numbers was found (searched 2026-12-17), and their
+full runs are not built. See VALIDATION.md, *Eulerian multiphase*.
 
-* `eulerian-terminal-slip`: a uniform swarm in a closed column against the exact slip of its
+* `eulerian-pb-smoluchowski-constant` (verified): coalescence at a constant rate against Smoluchowski's exact solution
+  (bubble number −0.17 %, mean volume +11 to +24 % with classes of volume ratio 2, Sauter diameter +0.6 to +2.0 %; the
+  number error is the first-order time stepping);
+* `eulerian-pb-breakage-constant` (verified): break-up at a constant frequency into uniform daughters against the exact
+  solution of McCoy & Madras (number −1.55 %, second moment +1.9 %, Sauter diameter +0.43 % at γt = 2);
+* `eulerian-drift-flux-ishii` (partial): the gas hold-up of a 2-D bubble column against Zuber & Findlay's relation with
+  Ishii's (1977) constants, −7.0 % and −8.5 % at j_g = 0.01 and 0.02 m/s (+1.0 % with the lift and wall-lubrication forces off);
+
+* `eulerian-terminal-slip` (verified): a uniform swarm in a closed column against the exact slip of its
   drag law (the reference values are exact);
 * `eulerian-bubble-column-deen`: Deen, Solberg & Hjertager's (2001) square bubble column, Chem.
   Eng. Sci. 56, 6341–6349;
 * `eulerian-subsea-bubble-plume`: Milgram's (1983) round bubble plumes, J. Fluid Mech. 133,
   345–376;
+* `eulerian-pipe-bubble-size-evolution`: bubble sizes along a vertical air–water pipe (Lucas,
+  Krepper & Prasser 2005, Int. J. Multiphase Flow 31, 1304–1328; Prasser et al. 2007, Nucl. Eng. Des.
+  237, 1848–1861), to compare with the population balance (values to digitise);
+* `eulerian-heated-particles-relaxation` (verified): the exact exponential relaxation of uniform heated
+  particles (the reference values are exact);
+* `eulerian-subsea-plume-expansion`: Milgram's (1983) plumes, where the gas's expansion matters
+  (values to digitise);
 * `eulerian-bubbly-pipe-flow`: Wang, Lee, Jones & Lahey's (1987) bubbly upflow in a pipe with its
   wall peak of gas, Int. J. Multiphase Flow 13(3), 327–343.
 
 ## Limitations
 
-* **One dispersed phase, one diameter**: no size distribution, break-up, coalescence or mass
-  transfer; the gas keeps its density as it rises.
-* **Constant densities**, no heat, no gas mixtures, no free surface, no Lagrangian particles
-  with the model; the lattice Boltzmann and density-based solvers do not carry it.
+* **One dispersed phase**; its sizes change only with the population balance (below), which has
+  no mass transfer between the phases (no evaporation, condensation, dissolution).
+* **Constant densities** of the continuous phase, drops and particles (only gas bubbles expand);
+  heat is the phases' temperatures with the interphase exchange: no buoyancy from temperature, no
+  radiation, no pressure work or viscous heating, no phase change; no gas mixtures, no free
+  surface, no Lagrangian particles with the model; the lattice Boltzmann and density-based
+  solvers do not carry it.
 * **Transient only**; first-order upwind convection and implicit Euler time stepping; no
   non-orthogonal correction of the pressure equation.
 * **Turbulence of the continuous phase only**, not weighted by its volume fraction (exact in the
@@ -285,3 +389,17 @@ done):
 * Milgram (1983), Mean flow in round bubble plumes, J. Fluid Mech. 133, 345–376.
 * Wang, Lee, Jones & Lahey (1987), 3-D turbulence structure and phase distribution measurements
   in bubbly two-phase flows, Int. J. Multiphase Flow 13(3), 327–343.
+* Kumar & Ramkrishna (1996), On the solution of population balance equations by discretization –
+  I. A fixed pivot technique, Chem. Eng. Sci. 51(8), 1311–1332.
+* Luo & Svendsen (1996), Theoretical model for drop and bubble breakup in turbulent dispersions,
+  AIChE J. 42(5), 1225–1233.
+* Prince & Blanch (1990), Bubble coalescence and break-up in air-sparged bubble columns, AIChE J.
+  36(10), 1485–1499.
+* Ranz & Marshall (1952), Evaporation from drops, Chem. Eng. Prog. 48(3), 141–146 and 48(4),
+  173–180.
+* Lucas, Krepper & Prasser (2005), Development of co-current air-water flow in a vertical pipe,
+  Int. J. Multiphase Flow 31, 1304–1328.
+* Prasser et al. (2007), Evolution of the structure of a gas–liquid two-phase flow in a large
+  vertical pipe, Nucl. Eng. Des. 237(15–17), 1848–1861.
+* Krepper, Lucas, Frank, Prasser & Zwart (2008), The inhomogeneous MUSIG model for the simulation
+  of polydispersed flows, Nucl. Eng. Des. 238, 1690–1702.

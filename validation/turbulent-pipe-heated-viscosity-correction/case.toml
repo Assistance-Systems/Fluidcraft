@@ -1,0 +1,33 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "turbulent-pipe-heated-viscosity-correction"
+title = "Heated water in a turbulent channel: wall friction against DNS with variable viscosity (Modesti and Ceci)"
+
+# Physical set-up of the skeleton's quick run (fv/tests/local_viscosity.rs)
+channel = "plane channel, height 0.02 m, length 1 m, 40 x 20 cells, 1 m/s of water entering at 20 C, both walls at 80 C"
+fluid = "water, viscosity by the IAPWS 2008 law (material laws), constant density"
+solver = "steady SIMPLEC, k-omega SST with the all-y+ wall treatment, 250 iterations"
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-LOCAL-VISCOSITY"
+tests = "Per-cell molecular viscosity in the turbulence model on a developing plane channel of heated water: wall friction over Dean's constant-property value against the direct numerical simulations of Modesti and Ceci (water, temperature-dependent viscosity, wall heating); the Petukhov and Sieder-Tate corrections are not compared (formula not confirmed from an open source)"
+doc = "docs/models/turbulence-local-viscosity.md"
+runner = "cargo-test"
+
+# Quick: heated water in a turbulent channel has less wall friction than the isothermal run
+# (Petukhov's trend), and differs from the run that gives the turbulence the reference viscosity.
+[[harness.run]]
+grid = "40x20"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "local_viscosity"
+filter = "heated_water_in_a_turbulent_channel"
+
+# Quick: the friction over Dean's against the DNS database of water with a variable viscosity (reference.csv), within 10 %.
+[[harness.run]]
+grid = "40x20"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "local_viscosity"
+filter = "the_heated_channels_friction_is_near_the_dns"

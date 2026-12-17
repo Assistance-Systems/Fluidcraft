@@ -1895,7 +1895,7 @@ mod tests {
         let e = require_lattice(&c).unwrap_err().to_string();
         assert!(e.contains(&c.solver.method.describe()), "{e}");
         assert!(e.contains("lattice Boltzmann cases only") && e.contains("FluidCraft Studio") && e.contains("fluidcraft-mcp --headless"), "{e}");
-        c.solver.method = crate::case::SolverMethod::FvDensity { flux: Default::default() };
+        c.solver.method = crate::case::SolverMethod::FvDensity { flux: Default::default(), time: Default::default() };
         let e = require_lattice(&c).unwrap_err().to_string();
         assert!(e.contains("density-based"), "{e}");
         // run_from stops at it before it reads anything

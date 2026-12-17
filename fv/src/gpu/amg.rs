@@ -67,6 +67,28 @@
 //! the first sweep of a level starts from a zero vector (the pre-smoothing of every level below the
 //! finest), the zeroing and the first colour are one kernel (`a_zero_smooth`).
 //!
+//! # The Chebyshev smoother (optional)
+//!
+//! A Gauss–Seidel sweep is one dispatch per colour, and a level of an unstructured mesh has 4 to 10 colours (2 on a
+//! structured box, 6 to 8 on the coarse levels of one): a level of a V cycle is `2 c + 2` dispatches, each with its launch
+//! and the barrier before the next. With [`AmgSettings::smoother`] set to [`Smoother::Chebyshev`] the levels above the fused
+//! coarse part (the fused part and the coarsest level keep what they have) smooth with the Chebyshev polynomial of degree
+//! `d` in `D⁻¹A` instead, on the interval `[2/ratio, 2]` (2 is Gershgorin's bound for the diagonally dominant matrices
+//! the AMG accepts: no eigenvalue is estimated), the same polynomial before and after the coarse correction so that the
+//! cycle stays symmetric. A step is one dispatch (`a_cheb`: the residual of a row, `D⁻¹` times it, the recurrence of the
+//! direction); it reads its neighbours' values, so it writes another vector than it reads (`x` and the level's second
+//! vector `x2`, swapped by the steps; the direction `d` is a third) where a sweep updates in place, and it needs neither a
+//! colour list nor the colours' order. From the zero start the first step needs no matrix (`a_cheb_zero`), so the
+//! pre-smoothing is `d - 1` reads of the matrix, the post-smoothing `d`. A level is `2 d + 2` dispatches, 3 for `d = 1`
+//! where the prolongation is fused into the post step (`a_prolong_cheb`: the step works on `x + P xc`, made where it is
+//! read, which is the same numbers as the two dispatches, bit for bit on the software device the tests ran on).
+//! `d = 1` is damped Jacobi with `ω = 1/(1 + 1/ratio)`; the l1-Jacobi smoother of a matrix whose rows sum to zero is `ω = 1/2`,
+//! a ratio of 1, which the setting does not allow (degree 1 at ratio 1.5, `ω = 0.6`, is the nearest). The coefficients of the steps
+//! are f32 bit patterns in the dispatch's parameters ([`cheb_coefficients`] has the recurrence, and a test checks it
+//! against the minimax polynomial); the vectors `x2` and `d` are made when a solve asks for the smoother and cost two
+//! vectors a level (the Gauss–Seidel cycle's memory is what it was). What it costs and gains is in the `gpu` module's
+//! documentation.
+//!
 //! # Chunks
 //!
 //! A level's entries (`col`, `val`) are bound in windows of at most [`Work::amg_budget`] bytes
@@ -83,7 +105,7 @@ use super::kernels::{slot, AMG_STORAGE_BUFFERS};
 use super::krylov::Prog;
 use super::mesh::mesh_key;
 use super::work::{AmgTimes, Op, Params, Work};
-use crate::amg::{self, Amg, AmgSettings, Cycle, LevelS, Numeric, Real, Structure};
+use crate::amg::{self, Amg, AmgSettings, Cycle, LevelS, Numeric, Real, Smoother, Structure};
 use crate::matrix::LduMatrix;
 use crate::solve::{Controls, SolveInfo};
 use crate::FvMesh;
@@ -137,11 +159,22 @@ pub(super) struct LevelG {
     r: Option<wgpu::Buffer>,
     e: Option<wgpu::Buffer>,
     t: Option<wgpu::Buffer>,
+    /// The Chebyshev smoother's second solution vector and direction vector, and the group 1 of the fused
+    /// prolongation and first step (single chunk): made by [`Work::ensure_poly`] for the levels above the fused
+    /// part, when a solve asks for that smoother.
+    x2: Option<wgpu::Buffer>,
+    d: Option<wgpu::Buffer>,
+    jprolong: Option<wgpu::BindGroup>,
 }
 
-/// What the dispatch list was made for: the cycle, the sweeps, and whether the coarsest level has
-/// its dense inverse.
-pub(super) type ProgKey = (Cycle, usize, usize, bool);
+/// What the dispatch list was made for: the cycle, the sweeps, whether the coarsest level has its dense inverse, the
+/// smoother, and the fusion of the mixed-precision conversion.
+pub(super) type ProgKey = (Cycle, usize, usize, bool, Smoother, bool);
+
+/// The key of the program for the settings `set` and a coarsest level with (`dense`) or without a dense inverse.
+pub(super) fn prog_key(set: &AmgSettings, dense: bool) -> ProgKey {
+    (set.cycle, set.pre_sweeps, set.post_sweeps, dense, set.smoother, set.fuse_convert)
+}
 
 /// The hierarchy of one structure on the device.
 pub(super) struct AmgGpu {
@@ -157,6 +190,25 @@ pub(super) struct AmgGpu {
     pub(super) fused: Option<FusedG>,
     /// Bytes of device memory the structure takes.
     pub bytes: u64,
+}
+
+impl LevelG {
+    /// Whether the level has the bind group of the fused prolongation and first Chebyshev step.
+    pub(super) fn has_fused_prolong(&self) -> bool {
+        self.jprolong.is_some()
+    }
+}
+
+impl AmgGpu {
+    /// The colours of level `l`'s Gauss-Seidel sweeps.
+    pub(super) fn colours(&self, l: usize) -> usize {
+        self.levels[l].ncol
+    }
+
+    /// The first level of the fused coarse part, if the hierarchy has one.
+    pub(super) fn fused_first(&self) -> Option<usize> {
+        self.fused.as_ref().map(|f| f.first)
+    }
 }
 
 /// The coarse levels of a hierarchy that the cycle runs in one dispatch of one workgroup
@@ -335,6 +387,7 @@ impl Work {
             Some(g) if g.id == s.id => g,
             _ => self.upload_amg(s)?,
         };
+        self.ensure_poly(&mut g, &set);
         times.structure = t.elapsed().as_secs_f64();
         let have_chol = match self.prec {
             Precision::F64 => h.values64().chol.is_some(),
@@ -348,7 +401,7 @@ impl Work {
             Precision::F32 => self.write_amg_values(&mut g, s, h.values32())?,
         };
         times.values = t.elapsed().as_secs_f64() - times.inverse;
-        let key: ProgKey = (set.cycle, set.pre_sweeps, set.post_sweeps, dense);
+        let key: ProgKey = prog_key(&set, dense);
         let prog = match g.prog.take() {
             Some((k, p)) if k == key => p,
             _ => self.build_pcg_amg(&g, &set, dense),
@@ -517,6 +570,9 @@ impl Work {
                 r,
                 e,
                 t,
+                x2: None,
+                d: None,
+                jprolong: None,
             });
         }
         let plain = bg([dummy, dummy, dummy, dummy, dummy, dummy]);
@@ -529,6 +585,53 @@ impl Work {
             None => None,
         };
         Ok(AmgGpu { id: s.id, levels, dense: None, plain, prog: None, fused, bytes })
+    }
+
+    /// The levels whose smoothing the cycle can do with a polynomial smoother: those above the fused coarse part (the
+    /// coarsest level has its own solve).
+    fn poly_levels(g: &AmgGpu) -> usize {
+        g.fused_first().unwrap_or(g.levels.len().saturating_sub(1))
+    }
+
+    /// Make what a polynomial smoother ([`Smoother::Chebyshev`]) needs besides the Gauss–Seidel cycle's buffers, if the
+    /// settings ask for one and the hierarchy does not have it yet: a second solution vector and a direction vector for
+    /// each level above the fused part, and the bind group of the fused prolongation for those in one chunk. (Nothing
+    /// of it is made for the Gauss–Seidel cycle: its memory is what it was.)
+    pub(super) fn ensure_poly(&self, g: &mut AmgGpu, st: &AmgSettings) {
+        if !st.smoother.is_polynomial() {
+            return;
+        }
+        let ctx = &self.ctx;
+        let rs = self.prec.bytes() as u64;
+        let layouts = self.kernels.amg_layouts();
+        let dummy = &self.dummy_ro;
+        let top = Self::poly_levels(g);
+        let mut added = 0u64;
+        for lv in g.levels.iter_mut().take(top) {
+            if lv.x2.is_some() {
+                continue;
+            }
+            let vec = |label: &str| ctx.storage(label, (lv.n + 1) as u64 * rs);
+            lv.x2 = Some(vec("amg-x2"));
+            lv.d = Some(vec("amg-d"));
+            added += 2 * (lv.n + 1) as u64 * rs;
+            if let (1, Some(ag)) = (lv.chunks.len(), &lv.agg) {
+                let ch = lv.chunks[0];
+                lv.jprolong = Some(ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("fv-amg-prolong-cheb"),
+                    layout: &layouts.bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: lv.start.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Buffer(win(&lv.col, ch.e_base as usize, ch.e_len as usize, 4)) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Buffer(win(&lv.val, ch.e_base as usize, ch.e_len as usize, rs)) },
+                        wgpu::BindGroupEntry { binding: 3, resource: lv.ei.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 4, resource: ag.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 5, resource: dummy.as_entire_binding() },
+                    ],
+                }));
+            }
+        }
+        g.bytes += added;
     }
 
     /// The first level of the fused part of the cycle: the first from which every level has at most
@@ -692,6 +795,9 @@ enum V {
     X,
     R,
     E,
+    /// The Chebyshev smoother's second solution vector, and its direction.
+    X2,
+    D,
 }
 
 /// What the recursion emits: a dispatch, or one visit of the fused coarse part (the list of
@@ -699,6 +805,25 @@ enum V {
 enum Item {
     Op(Op),
     Fused(usize),
+}
+
+/// The Chebyshev iteration of the polynomial smoother on `D⁻¹A`, whose spectrum lies in `[λ/ratio, λ]` with `λ = 2`: the
+/// coefficients `(cd, cr)` of its steps `0 .. degree`, so that step `k` is `d_k = cd d_(k-1) + cr D⁻¹ (b - A x_k)`,
+/// `x_(k+1) = x_k + d_k`. (Step 0 has no earlier direction: `cd = 0`, `cr = 1/θ`, the centre of the interval, which with
+/// `degree` 1 is damped Jacobi.) With `θ = (hi + lo)/2`, `δ = (hi - lo)/2`, `σ = θ/δ`: `ρ_0 = 1/σ`,
+/// `ρ_k = 1 / (2σ - ρ_(k-1))`, `cd = ρ_k ρ_(k-1)`, `cr = 2 ρ_k / δ`.
+pub(super) fn cheb_coefficients(degree: usize, ratio: f64) -> Vec<(f64, f64)> {
+    let (hi, lo) = (2.0, 2.0 / ratio);
+    let (theta, delta) = (0.5 * (hi + lo), 0.5 * (hi - lo));
+    let sigma = theta / delta;
+    let mut out = vec![(0.0, 1.0 / theta)];
+    let mut rho = 1.0 / sigma;
+    for _ in 1..degree.max(1) {
+        let next = 1.0 / (2.0 * sigma - rho);
+        out.push((next * rho, 2.0 * next / delta));
+        rho = next;
+    }
+    out
 }
 
 /// The recursion that emits the dispatches of one application `z = B r` of the cycle.
@@ -734,6 +859,8 @@ impl<'a> Emit<'a> {
             return match v {
                 V::B => &self.w.r,
                 V::X => self.z,
+                V::X2 => self.g.levels[0].x2.as_ref().expect("polynomial smoother vectors"),
+                V::D => self.g.levels[0].d.as_ref().expect("polynomial smoother vectors"),
                 _ => unreachable!("the finest level has no residual or correction vector"),
             };
         }
@@ -743,13 +870,16 @@ impl<'a> Emit<'a> {
             V::X => lv.x.as_ref(),
             V::R => lv.r.as_ref(),
             V::E => lv.e.as_ref(),
+            V::X2 => lv.x2.as_ref(),
+            V::D => lv.d.as_ref(),
         }
         .expect("level vector")
     }
 
     fn emit(&mut self, key: (u8, u32, u32, u8, u8, u8), make: impl FnOnce(&Emit<'a>) -> Op) {
         if !self.made.contains_key(&key) {
-            let op = make(self);
+            let mut op = make(self);
+            op.level = key.1 as u16;
             self.made.insert(key, op);
         }
         self.out.push(Item::Op(self.made[&key].clone()));
@@ -966,8 +1096,94 @@ impl<'a> Emit<'a> {
         self.sweep_from(l, b, x, true, 1);
     }
 
+    /// Whether level `l` of the cycle smooths with the Chebyshev polynomial (the fused coarse part and the coarsest level
+    /// never do).
+    fn poly(&self, l: usize) -> bool {
+        self.rec.is_none() && self.st.smoother.is_polynomial() && l < Work::poly_levels(self.g)
+    }
+
+    /// The coefficients `(cd, cr)` of step `k` of the Chebyshev iteration of the smoother, as f32 (see
+    /// [`cheb_coefficients`]).
+    fn coef(&self, k: usize) -> (f32, f32) {
+        let Smoother::Chebyshev { degree, ratio, .. } = self.st.smoother else { unreachable!("not a polynomial smoother") };
+        let c = cheb_coefficients(degree, ratio)[k];
+        (c.0 as f32, c.1 as f32)
+    }
+
+    /// Step 0 of the Chebyshev iteration from a zero start, into `dst` (and the direction, if `store`).
+    fn cheb_zero(&mut self, l: usize, b: V, dst: V, store: bool) {
+        let (_, cr) = self.coef(0);
+        let key = (9, l as u32, 0, vi(b), vi(dst), store as u8);
+        self.emit(key, |e| {
+            let lv = &e.g.levels[l];
+            let p = Params { n: lv.n as u32, guard: 1, b1: cr.to_bits(), b2: store as u32, ..Default::default() };
+            e.w.amg_op_part("a_cheb_zero", Some(e.buf(l, b)), None, Some(e.buf(l, dst)), e.buf(l, V::D), p, lv.n, &lv.mat[0])
+        });
+    }
+
+    /// Step `step` of the Chebyshev iteration on the iterate `src`, into `dst`; `use_d` adds the previous direction,
+    /// `store_d` keeps this one for the next step.
+    #[allow(clippy::too_many_arguments)]
+    fn cheb_step(&mut self, l: usize, b: V, src: V, dst: V, step: usize, use_d: bool, store_d: bool) {
+        let (cd, cr) = self.coef(step);
+        for k in 0..self.g.levels[l].chunks.len() {
+            let flags = vi(dst) | (use_d as u8) << 4 | (store_d as u8) << 5;
+            let key = (10, l as u32, (step * 4096 + k) as u32, vi(b), vi(src), flags);
+            self.emit(key, |e| {
+                let lv = &e.g.levels[l];
+                let ch = lv.chunks[k];
+                let p = Params { n: ch.c1 - ch.c0, i0: ch.c0, i1: ch.e_base, guard: 1, b0: cd.to_bits(), b1: cr.to_bits(), b2: store_d as u32, b3: use_d as u32, ..Default::default() };
+                e.w.amg_op_part("a_cheb", Some(e.buf(l, b)), Some(e.buf(l, src)), Some(e.buf(l, dst)), e.buf(l, V::D), p, (ch.c1 - ch.c0) as usize, &lv.mat[k])
+            });
+        }
+    }
+
+    /// The prolongation of the coarse correction into `src` and step 0 on the sum, into `dst`, in one dispatch.
+    fn prolong_cheb(&mut self, l: usize, b: V, src: V, dst: V) {
+        let (_, cr) = self.coef(0);
+        let key = (11, l as u32, 0, vi(b), vi(src), vi(dst));
+        self.emit(key, |e| {
+            let lv = &e.g.levels[l];
+            let p = Params { n: lv.n as u32, i1: lv.chunks[0].e_base, guard: 1, b1: cr.to_bits(), ..Default::default() };
+            e.w.amg_op_part("a_prolong_cheb", Some(e.buf(l, b)), Some(e.buf(l, src)), Some(e.buf(l, dst)), e.buf(l + 1, V::X), p, lv.n, lv.jprolong.as_ref().unwrap())
+        });
+    }
+
+    /// A cycle on level `l` with the Chebyshev smoother of degree `d`: from a zero start the first step of the polynomial
+    /// needs no matrix (`d - 1` products in all), and the `d` steps after the correction start again from step 0. Every
+    /// step writes the vector it did not read, `x` and the level's second vector `x2` in turn; the first step writes `x2`,
+    /// so that the vector the correction is added to is the one the last step ends in `x` from, whatever the parity of `d`.
+    fn cycle_poly(&mut self, l: usize, kind: Cycle, b: V, x: V) {
+        let Smoother::Chebyshev { degree: deg, fuse_prolong, .. } = self.st.smoother else { unreachable!("not a polynomial smoother") };
+        let other = |c: V| if c == V::X2 { x } else { V::X2 };
+        let mut cur = V::X2;
+        self.cheb_zero(l, b, cur, deg > 1);
+        for k in 1..deg {
+            let nxt = other(cur);
+            self.cheb_step(l, b, cur, nxt, k, true, k + 1 < deg);
+            cur = nxt;
+        }
+        self.restrict(l, b, cur);
+        self.coarse(l + 1, kind);
+        if deg == 1 && fuse_prolong && self.g.levels[l].jprolong.is_some() {
+            self.prolong_cheb(l, b, cur, x);
+            cur = x;
+        } else {
+            self.prolong(l, cur);
+            for k in 0..deg {
+                let nxt = other(cur);
+                self.cheb_step(l, b, cur, nxt, k, k > 0, k + 1 < deg);
+                cur = nxt;
+            }
+        }
+        debug_assert!(cur == x, "the smoother's last step does not end in the solution vector");
+    }
+
     /// A cycle on level `l` (not the coarsest) from a zero start: `x ≈ A_l⁻¹ b`.
     fn cycle(&mut self, l: usize, kind: Cycle, b: V, x: V) {
+        if self.poly(l) {
+            return self.cycle_poly(l, kind, b, x);
+        }
         self.zero_and_first_colour(l, b, x);
         for _ in 1..self.st.pre_sweeps {
             self.sweep(l, b, x, true);
@@ -1023,7 +1239,9 @@ impl Work {
             .enumerate()
             .map(|(k, ch)| {
                 let p = Params { n: ch.c1 - ch.c0, i0: ch.c0, i1: ch.e_base, guard: guard as u32, ..Default::default() };
-                self.amg_op("a_spmv", Some(x), None, Some(y), p, (ch.c1 - ch.c0) as usize, &lv.mat[k])
+                let mut op = self.amg_op("a_spmv", Some(x), None, Some(y), p, (ch.c1 - ch.c0) as usize, &lv.mat[k]);
+                op.level = 0;
+                op
             })
             .collect()
     }
@@ -1074,7 +1292,9 @@ impl Work {
                 Item::Op(o) => o,
                 Item::Fused(k) => {
                     let (start, count) = spans[k];
-                    self.amg_op("c_fused", Some(ub), None, Some(wb), Params { n: count, i0: start, guard: 1, ..Default::default() }, 1, &bind)
+                    let mut op = self.amg_op("c_fused", Some(ub), None, Some(wb), Params { n: count, i0: start, guard: 1, ..Default::default() }, 1, &bind);
+                    op.level = f.first as u16;
+                    op
                 }
             })
             .collect()
@@ -1129,6 +1349,38 @@ mod tests {
         let four = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
         let (a, b) = (one.install(|| dense_inverse(150, &l)), four.install(|| dense_inverse(150, &l)));
         assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
+    }
+
+    /// The Chebyshev recurrence applied to a scalar `λ` (an eigenvalue of `D⁻¹A`), from a zero start and the right-hand side 1:
+    /// the error `1 - λ x` after `degree` steps.
+    fn cheb_error(degree: usize, ratio: f64, lambda: f64) -> f64 {
+        let (mut x, mut d) = (0.0, 0.0);
+        for (k, (cd, cr)) in cheb_coefficients(degree, ratio).into_iter().enumerate() {
+            let res = 1.0 - lambda * x;
+            d = if k == 0 { cr * res } else { cd * d + cr * res };
+            x += d;
+        }
+        1.0 - lambda * x
+    }
+
+    #[test]
+    fn the_chebyshev_coefficients_make_the_minimax_polynomial() {
+        for ratio in [1.5, 4.0, 30.0] {
+            let (lo, hi) = (2.0 / ratio, 2.0f64);
+            let sigma = (hi + lo) / (hi - lo);
+            for degree in 1..=4usize {
+                // the best polynomial of degree d with value 1 at 0 on [lo, hi] has the size 1 / T_d((hi + lo) / (hi - lo))
+                let want = 1.0 / (degree as f64 * sigma.acosh()).cosh();
+                let worst = (0..=2000).map(|i| cheb_error(degree, ratio, lo + (hi - lo) * i as f64 / 2000.0).abs()).fold(0.0, f64::max);
+                assert!((worst - want).abs() < 1e-9, "degree {degree} ratio {ratio}: {worst} against {want}");
+                // and it is a polynomial of degree d in lambda with value 1 at 0
+                assert!((cheb_error(degree, ratio, 0.0) - 1.0).abs() < 1e-14);
+            }
+        }
+        // degree 1 is damped Jacobi with omega = 2 / (hi + lo)
+        let c = cheb_coefficients(1, 4.0);
+        assert_eq!(c.len(), 1);
+        assert!((c[0].1 - 0.8).abs() < 1e-15 && c[0].0 == 0.0);
     }
 
     /// A chain of `n` rows with `k` entries each.
