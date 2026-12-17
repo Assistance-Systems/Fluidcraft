@@ -36,8 +36,6 @@ the ones that do not match the published data yet.
 * **Experimental, not validated yet:** LES and DES, Reynolds stress models, combustion, radiation,
   conjugate heat transfer, particles, fluid–structure interaction and more; full list with the
   status of each in [docs/models](docs/models/) and [VALIDATION.md](VALIDATION.md).
-* **Moving bodies (in development):** 6-DOF motion, overset meshes and a morphing mesh, aimed
-  at free-fall lifeboat drops and hull resistance. These are not validated for those uses yet.
 * **A best-practice advisor** that warns when a setup goes against published guidance (ITTC,
   ERCOFTAC, NASA TMR, …), explains why, and offers a fix. It is rule-based and runs locally.
 * **AI agents welcome:** an [MCP](https://modelcontextprotocol.io) server lets Claude, Codex,
@@ -55,7 +53,7 @@ software under the AGPL. Its sister program is
 [SolidCraft](https://solidcraft.io), an open-source CAD program: a SolidCraft design can be the part
 you run a simulation on.
 
-**One workbench, two kinds of solver, GPU and CPU.**
+**The two solvers.**
 
 * The **lattice Boltzmann** solver is built for the GPU (Vulkan, Metal or DirectX 12, so NVIDIA,
   AMD, Intel and Apple cards) and also runs on the CPU. It needs no meshing step and refines the
@@ -65,22 +63,18 @@ you run a simulation on.
   and a first transient free-surface step also run on the GPU, when built from source; not in the
   downloadable packages yet, where finite volume runs on the CPU. The first measurements are
   several times faster than the CPU; moving the rest over is under way.
-* Both share one app, one case file and one validation suite, so a case can be set up once and
-  tried with the method that suits it. Today a single fluid run uses one of them.
+* Both share one app, one case file and one validation suite. Today a single fluid run uses one of them.
 
-**Multi-domain: simulations across fields of physics.** FluidCraft is built to couple solvers
-from different fields of physics in one simulation, each with its own method. Built today, with
-validation still to be run: fluid–structure interaction (flow and structure exchange loads and
-displacements), conjugate heat transfer (flow and solid), and particles carried by the flow, and
-a moving body with its own 6-DOF motion in the flow. The aim is to take this further: for
-example, a lattice Boltzmann and a finite-volume solver running side by side in the same
-simulation, each on the part of the problem it suits. That coupling is not built yet. The
+**Multi-domain.** FluidCraft is built to couple solvers from different fields of physics in one
+simulation. Built today, validation still to be run: fluid–structure interaction, conjugate heat
+transfer, particles carried by the flow, and moving bodies (6-DOF, overset and morphing meshes; not
+validated for free-fall drops or hull resistance yet). Coupling a lattice
+Boltzmann and a finite-volume solver in one simulation is an aim, not built yet. The
 [model pages](docs/models/) and [VALIDATION.md](VALIDATION.md) say what exists and what is checked.
 
-**Where it is going.** More physics and more validation first, then more speed: the whole
-finite-volume solver on the GPU, several GPUs in one machine, and clusters. Further out, a
-finite-element solver for structures (today's fluid–structure coupling uses simple structural
-models), coupled to the flow solvers like the rest, and other simulation tools. See [ROADMAP.md](ROADMAP.md); none of it is promised.
+**Where it is going.** More physics and validation first, then more speed: the whole
+finite-volume solver on the GPU, several GPUs in one machine, and clusters; further out, a
+finite-element solver for structures. See [ROADMAP.md](ROADMAP.md); none of it is promised.
 
 ## Status
 
