@@ -97,10 +97,10 @@ impl AdvisorWindow {
                             act = Some((f.command.clone(), f.params.clone()));
                         }
                     }
-                    ui.weak("Open the group below for the technical detail, the reason and the source.");
+                    ui.weak("Expand the group for the technical detail, the reason and the source.");
                 });
             } else {
-                ui.weak("Nothing to fix right now.");
+                ui.weak("Nothing to fix for now.");
             }
             ui.checkbox(&mut self.tips, "Show tips too");
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {

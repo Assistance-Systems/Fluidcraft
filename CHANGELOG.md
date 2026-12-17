@@ -5,7 +5,7 @@ All notable changes to FluidCraft are listed here. Versions follow
 format or the command layer. The Windows package carries the newest version's notes as
 `WHATS_NEW.txt`.
 
-## [Unreleased]
+## [0.11.1] – 2026-12-18
 
 ### Fixed
 - **Start-page examples open at Draft fidelity.** The ball and the wing opened with 64 cells across the part (about 34 million cells,
