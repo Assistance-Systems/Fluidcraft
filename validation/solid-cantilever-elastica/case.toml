@@ -1,0 +1,17 @@
+id = "solid-cantilever-elastica"
+title = "Cantilever under a tip load: the elastica (exact)"
+
+[harness]
+solver = "fv"
+status = "verified"
+work_package = "FSI"
+tests = "Finite-element solid against the exact large-deflection solution of a cantilever"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "coarse"
+tier = "quick"
+package = "fluidcraft-fsi"
+test = "solid_csm"
+filter = "cantilever_elastica_tip"

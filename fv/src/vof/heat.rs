@@ -175,6 +175,9 @@ pub struct VofHeat {
     /// Conductivity of the fluid next to each boundary face along its normal, W/(m K), from
     /// the last solve (0 before it).
     face_k: Vec<f64>,
+    /// Laws of the temperature of the fluids' viscosity, conductivity and specific heat
+    /// ([`super::laws`]); None: the constants of `liquid` and `gas` (the default).
+    pub laws: Option<super::laws::PhaseLaws>,
     pub last: HeatStats,
 }
 
@@ -224,6 +227,7 @@ impl VofHeat {
             energy0: 0.0,
             wall_flux: vec![f64::NAN; nb],
             face_k: vec![0.0; nb],
+            laws: None,
             last: HeatStats { min: initial, max: initial, ..Default::default() },
         })
     }
@@ -260,6 +264,17 @@ impl VofHeat {
         let latent = self.lee.as_ref().map_or(0.0, |l| l.latent_heat);
         // the latent heat already taken for the mass the next α step converts
         let pending = self.lee.as_ref().map_or(0.0, |l| l.latent_heat * l.pending.iter().sum::<f64>());
+        if let Some(l) = self.laws.as_ref().filter(|l| l.specific_heat_acts()) {
+            // the enthalpies of the fluids' specific-heat laws
+            return (0..m.n_cells())
+                .map(|c| {
+                    let a = alpha[c].clamp(0.0, 1.0);
+                    let t = self.t.cells[c];
+                    (a * self.liquid.rho * l.enthalpy(0, t, self.liquid.cp) + (1.0 - a) * self.gas.rho * (l.enthalpy(1, t, self.gas.cp) + latent)) * vol[c]
+                })
+                .sum::<f64>()
+                + pending;
+        }
         (0..m.n_cells())
             .map(|c| {
                 let a = alpha[c].clamp(0.0, 1.0);
@@ -304,8 +319,13 @@ impl VofHeat {
     /// for a cell without a surface direction) at liquid fraction `a`: the laminate rule of the
     /// module documentation.
     pub fn directional_conductivity(&self, a: f64, n: [f64; 3], e: [f64; 3]) -> f64 {
+        self.directional_conductivity_of(a, n, e, self.liquid.k, self.gas.k)
+    }
+
+    /// [`VofHeat::directional_conductivity`] for conductivities `kl` and `kg` of the two fluids
+    /// (those of the cell's temperature where they follow a law).
+    pub fn directional_conductivity_of(&self, a: f64, n: [f64; 3], e: [f64; 3], kl: f64, kg: f64) -> f64 {
         let a = a.clamp(0.0, 1.0);
-        let (kl, kg) = (self.liquid.k, self.gas.k);
         let parallel = a * kl + (1.0 - a) * kg;
         let series = 1.0 / (a / kl + (1.0 - a) / kg);
         let nn = dot(n, n);
@@ -368,21 +388,90 @@ impl VofHeat {
             }
         };
         let normals: Vec<[f64; 3]> = (0..n).map(normal).collect();
+        // Laws of the temperature ([`super::laws`]), at each cell's temperature as the step
+        // starts: the conductivities of the fluids, and the specific heats through the
+        // enthalpies (the secant c̄ = h/(T − T_ref) in the convection, the tangent c_p in the
+        // time term, and the enthalpy itself for the old state).
+        let laws = self.laws.clone();
+        let cond_law = laws.as_ref().filter(|l| l.conductivity_acts());
+        let cap_law = laws.as_ref().filter(|l| l.specific_heat_acts());
+        let (kl_cell, kg_cell): (Vec<f64>, Vec<f64>) = match cond_law {
+            Some(l) => (0..n).map(|c| (l.conductivity(0, self.t.cells[c], self.liquid.k), l.conductivity(1, self.t.cells[c], self.gas.k))).unzip(),
+            None => (Vec::new(), Vec::new()),
+        };
+        let (rho_l, rho_g, cp_l0, cp_g0) = (self.liquid.rho, self.gas.rho, self.liquid.cp, self.gas.cp);
+        // ρ c̄ of the liquid and the gas at temperature `t`
+        let secant = |t: f64| -> (f64, f64) {
+            match cap_law {
+                Some(l) => (rho_l * l.secant_specific_heat(0, t, cp_l0), rho_g * l.secant_specific_heat(1, t, cp_g0)),
+                None => (cl, cg),
+            }
+        };
+        let secant_cells: Vec<(f64, f64)> = if cap_law.is_some() { self.t.cells.iter().map(|&t| secant(t)).collect() } else { Vec::new() };
+        // ρ c_p of the mixture at each cell's tangent specific heat, at fraction `a`
+        let tangent = |c: usize, a: f64| -> f64 {
+            let l = cap_law.expect("a specific heat law");
+            let a = a.clamp(0.0, 1.0);
+            a * rho_l * l.specific_heat(0, self.t.cells[c], cp_l0) + (1.0 - a) * rho_g * l.specific_heat(1, self.t.cells[c], cp_g0)
+        };
+        let capacity_now = |c: usize| -> f64 {
+            if cap_law.is_some() {
+                tangent(c, alpha.cells[c])
+            } else {
+                self.capacity(alpha.cells[c])
+            }
+        };
         let eddy: Vec<f64> = match nut {
-            Some(nut) => (0..n).map(|c| self.capacity(alpha.cells[c]) * nut[c].max(0.0) / self.turbulent_prandtl).collect(),
+            Some(nut) => (0..n).map(|c| capacity_now(c) * nut[c].max(0.0) / self.turbulent_prandtl).collect(),
             None => vec![0.0; n],
         };
-        let k_dir = |c: usize, e: [f64; 3]| self.directional_conductivity(alpha.cells[c], normals[c], e) + eddy[c];
+        let k_dir = |c: usize, e: [f64; 3]| {
+            let (kl, kg) = if cond_law.is_some() { (kl_cell[c], kg_cell[c]) } else { (self.liquid.k, self.gas.k) };
+            self.directional_conductivity_of(alpha.cells[c], normals[c], e, kl, kg) + eddy[c]
+        };
 
         let mut a = LduMatrix::zeros(m);
         let theta_old: Vec<f64> = self.t.cells.iter().map(|t| t - t_ref).collect();
         for c in 0..n {
             let v_old = vol_old.map_or(vol[c], |v| v[c]);
+            if let Some(l) = cap_law {
+                // E = C* θ + R*: the old state's enthalpy less the part of the new state that
+                // does not change with θ (zero for a constant specific heat)
+                let (a_new, a_old, t) = (alpha.cells[c].clamp(0.0, 1.0), alpha_old[c].clamp(0.0, 1.0), self.t.cells[c]);
+                let (hl, hg) = (l.enthalpy(0, t, cp_l0), l.enthalpy(1, t, cp_g0));
+                let th = t - t_ref;
+                let cstar = tangent(c, a_new);
+                let r_star = a_new * rho_l * (hl - l.specific_heat(0, t, cp_l0) * th) + (1.0 - a_new) * rho_g * (hg - l.specific_heat(1, t, cp_g0) * th);
+                let e_old = (a_old * rho_l * hl + (1.0 - a_old) * rho_g * hg) * v_old;
+                a.diag[c] = cstar * vol[c] / dt;
+                a.source[c] = (e_old - r_star * vol[c]) / dt;
+                continue;
+            }
             a.diag[c] = self.capacity(alpha.cells[c]) * vol[c] / dt;
             a.source[c] = self.capacity(alpha_old[c]) * v_old * theta_old[c] / dt;
         }
-        // the heat capacity flux of each face: what the α step moved
-        let fe = |f: usize| cg * flux[f] + (cl - cg) * alpha_flux[f];
+        // the heat capacity flux of each face: what the α step moved (with specific heats that
+        // follow a law, the secant ρ c̄ of the upwind side: the enthalpy flux ρ φ h = ρ c̄ θ φ)
+        let bcs = self.bcs.clone();
+        let fe_with = |f: usize, c: (f64, f64)| c.1 * flux[f] + (c.0 - c.1) * alpha_flux[f];
+        let fe = |f: usize| -> f64 {
+            if cap_law.is_none() {
+                return fe_with(f, (cl, cg));
+            }
+            let p = own[f];
+            let fp = fe_with(f, secant_cells[p]);
+            if fp >= 0.0 {
+                return fp;
+            }
+            if f < ni {
+                return fe_with(f, secant_cells[nb[f]]).min(0.0);
+            }
+            // fluid coming in through a boundary brings the boundary's temperature
+            match bcs[m.face_patch[f - ni]] {
+                HeatBc::Temperature(tb) | HeatBc::Opening(tb) => fe_with(f, secant(tb)).min(0.0),
+                _ => fp,
+            }
+        };
         let mut boundary_heat = 0.0;
         let mut convected = 0.0;
         let mut wall_coef = vec![0.0; nf - ni];

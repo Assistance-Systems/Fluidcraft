@@ -143,7 +143,14 @@ chosen from what the phases are, and eulerian_interaction {physics, phase, inter
 eulerian: {type: inflow, phases: [{phase, fraction, velocity}]} or {type: degassing}} says what
 an inlet brings in, or lets a top wall release the gas. Scenes show Volume fraction of <phase>,
 Velocity of <phase>, Slip velocity and Interphase drag force; the run notes give each phase's
-mass balance and the gas hold-up.
+mass balance and the gas hold-up. Second round: eulerian_population {physics, population:
+{classes, breakup: {type: luo_svendsen}, coalescence: {type: prince_blanch}, dissipation_floor}}
+lets the bubble sizes change (size classes; null off; Scenes show Sauter mean diameter and
+Interfacial area density), eulerian_expansion {physics, enabled} makes the gas an ideal gas at the
+local pressure, and with the physics' energy equation each phase has a temperature (Temperature of
+<phase>, Interphase heat transfer) exchanged by Ranz-Marshall (eulerian_heat {physics, heat});
+phases take temperature, thermal {specific_heat, conductivity} and inflows take temperature and
+diameter.
 Far-field noise: acoustics_set {acoustics: {method: fwh|curle, max_frequency}}, acoustics_source
 {name, source: {type: walls, surfaces: [\"<part>/*\"]} or a permeable sphere, cylinder or box round
 the part and its wake}, acoustics_receiver {name, receiver: {type: point|line|arc|sphere, ...}};

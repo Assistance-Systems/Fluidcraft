@@ -1,0 +1,11 @@
+case,metric,value,lo,hi,source
+# Exact: the elastic catenary equations (Irvine 1981, Cable Structures, ch. 2; the fully suspended
+# line) with w = 1000 N/m, L = 1000 m, EA = 1e9 N and the tensions chosen as H = 1 MN and V = 1.2 MN
+# at the fairlead (V - wL = 0.2 MN at the anchor): x = H/w [asinh(V/H) - asinh(V_A/H)] + H L / EA,
+# z = H/w [sqrt(1 + (V/H)^2) - sqrt(1 + (V_A/H)^2)] + (V L - w L^2 / 2) / EA. Double precision.
+suspended,horizontal_distance_m,818.283023830,,,"exact: x from the equations above, the run's input"
+suspended,fairlead_height_m,542.946032463,,,"exact: z from the equations above, the run's input"
+suspended,horizontal_tension_n,1000000,,,"exact: H, chosen"
+suspended,vertical_tension_n,1200000,,,"exact: V, chosen"
+suspended,fairlead_tension_n,1562049.935181,,,"exact: sqrt(H^2 + V^2)"
+suspended,anchor_tension_n,1019803.902719,,,"exact: sqrt(H^2 + V_A^2), V_A = V - w L"

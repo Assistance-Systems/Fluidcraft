@@ -1,0 +1,18 @@
+id = "fsi-turek-hron-csm3"
+title = "Turek & Hron CSM3: flag released under gravity, dynamic"
+mu_s = 0.5e6
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "FSI"
+tests = "Finite-element solid: dynamic response (amplitude and frequency) with generalized-alpha"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "coarse"
+tier = "quick"
+package = "fluidcraft-fsi"
+test = "solid_csm"
+filter = "csm3_flag_released_under_gravity_oscillates_about_the_static_value"

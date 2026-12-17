@@ -153,7 +153,6 @@ impl Intermittency {
     ) -> Coupling {
         let m = flow.m;
         let n = m.n_cells();
-        let nu = flow.nu;
         if self.normal.len() != n {
             self.normal = Intermittency::normals(flow);
         }
@@ -163,6 +162,7 @@ impl Intermittency {
         let mut re_v = vec![0.0; n];
         for c in 0..n {
             let (d, kc, w) = (flow.y[c], k[c].max(0.0), omega[c].max(1e-300));
+            let nu = flow.nu_at(c);
             let (s, vort) = (s2[c].max(0.0).sqrt(), w2[c].max(0.0).sqrt());
             let nc = self.normal[c];
             let mut dvdy = 0.0;
@@ -188,7 +188,7 @@ impl Intermittency {
         let g0 = grad::least_squares(m, &self.gamma);
         self.gamma.update_boundary(m, Some(&g0));
         let gg = grad::least_squares(m, &self.gamma);
-        let diff: Vec<f64> = (0..n).map(|c| nu + nut[c] / SIGMA_GAMMA).collect();
+        let diff: Vec<f64> = (0..n).map(|c| flow.nu_at(c) + nut[c] / SIGMA_GAMMA).collect();
         let diff_f = ops::interpolate(m, &diff);
         self.residual = solve_transport(flow, &mut self.gamma, &gg, &diff_f, &su, &sp, alpha, None, 0.0);
         for v in self.gamma.cells.iter_mut() {
@@ -206,6 +206,7 @@ impl Intermittency {
             let on_lim = (re_v[c] / (2.2 * RE_THETA_C_LIM) - 1.0).clamp(0.0, 3.0);
             let s = s2[c].max(0.0).sqrt();
             let vort = w2[c].max(0.0).sqrt();
+            let nu = flow.nu_at(c);
             coupling.extra[c] =
                 5.0 * C_K * (g - 0.2).max(0.0) * (1.0 - g) * on_lim * (3.0 * C_SEP * nu - nut[c]).max(0.0) * s * vort;
         }

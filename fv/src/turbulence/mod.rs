@@ -235,8 +235,14 @@ pub struct FlowState<'a> {
     pub u: &'a [ScalarField; 3],
     /// Velocity gradients in the cells: `grad_u[i][c]` = ∇u_i.
     pub grad_u: &'a [Vec<V3>],
-    /// Kinematic viscosity, m²/s.
+    /// Kinematic viscosity, m²/s: the reference value, which every cell takes where
+    /// [`FlowState::nu_cells`] is `None`.
     pub nu: f64,
+    /// The molecular kinematic viscosity μ/ρ of every cell, m²/s, when it varies from cell to
+    /// cell (a temperature law, a non-Newtonian law, a variable density); `None`: `nu`
+    /// everywhere. Models read it through [`FlowState::nu_at`]. A wall face's value is in
+    /// [`WallState::nu_mol`].
+    pub nu_cells: Option<&'a [f64]>,
     /// (Δt, scheme) of a transient run.
     pub time: Option<(f64, TimeScheme)>,
     /// Cell volumes of the two previous time levels on a moving mesh.
@@ -254,6 +260,21 @@ pub struct FlowState<'a> {
 }
 
 impl FlowState<'_> {
+    /// The molecular kinematic viscosity of cell `c`, m²/s.
+    #[inline]
+    pub fn nu_at(&self, c: usize) -> f64 {
+        match self.nu_cells {
+            Some(v) => v[c],
+            None => self.nu,
+        }
+    }
+
+    /// The molecular kinematic viscosity at wall face number `i` of [`WallState::faces`], m²/s.
+    #[inline]
+    pub fn nu_wall(&self, i: usize) -> f64 {
+        self.wall.nu_mol_at(i, self.nu)
+    }
+
     /// S² = 2 S_ij S_ij in every cell (S the strain-rate magnitude).
     pub fn strain_rate_squared(&self) -> Vec<f64> {
         strain_rate_squared(self.grad_u, self.m.n_cells())
@@ -380,7 +401,7 @@ pub trait RansModel: Send + Sync {
     /// along the line between the cells instead, the exact flux of its own inner layer. The wall
     /// treatment's viscosity replaces the value on no-slip wall faces. `nu` is the kinematic
     /// viscosity, m²/s.
-    fn face_nut(&self, _m: &FvMesh, _nu: f64) -> Option<Vec<f64>> {
+    fn face_nut(&self, _m: &FvMesh, _nu: f64, _nu_cells: Option<&[f64]>) -> Option<Vec<f64>> {
         None
     }
     /// The law of the wall that gives u_τ, y+ and the momentum wall flux with the `AllYPlus` and
@@ -400,6 +421,13 @@ pub trait RansModel: Send + Sync {
     /// (Travin et al. 2000), for models that compute one (DES); `None` by default.
     fn convection_blend(&self) -> Option<&[f64]> {
         None
+    }
+    /// Give the model an extra source (1/s²) in its ω equation, per cell, from now on (`None`:
+    /// none): the damping of turbulence at a free-surface interface
+    /// (`crate::vof::scale`). Returns whether the model has an ω equation to take it (k-ω SST
+    /// and the DES and SAS built on it); the default does not.
+    fn set_interface_source(&mut self, _source: Option<Vec<f64>>) -> bool {
+        false
     }
     /// Take the case's settings of a scale-resolving model ([`ScaleResolvingSettings`]).
     /// Ignored by default.
@@ -438,6 +466,21 @@ pub struct Turbulence {
     pub curvature: Option<curvature::Curvature>,
     /// The quadratic constitutive relation of SA and SST (None: off), [`qcr`].
     pub qcr: Option<qcr::Qcr>,
+    /// The molecular viscosity of every cell and boundary face when it varies (None: the
+    /// scalar `nu` everywhere), set by the flow before each update ([`Turbulence::set_local_nu`]).
+    pub local_nu: Option<LocalNu>,
+}
+
+/// The molecular kinematic viscosity μ/ρ where it varies from place to place (m²/s): a
+/// temperature law of the viscosity, a non-Newtonian law, a density that follows the
+/// temperature or composition. The turbulence models take their ν from it cell by cell and the
+/// wall treatment from the boundary value of each wall face.
+#[derive(Clone, Debug, Default)]
+pub struct LocalNu {
+    /// In every cell.
+    pub cells: Vec<f64>,
+    /// On every boundary face (index: face minus the number of internal faces).
+    pub boundary: Vec<f64>,
 }
 
 /// What a time step changes in a [`Turbulence`]: the model's fields with their old time levels
@@ -454,6 +497,12 @@ pub struct TurbulenceState {
 }
 
 impl Turbulence {
+    /// Hand the models the molecular viscosity that varies from cell to cell (None: the scalar
+    /// reference value everywhere, which is what every run without a varying viscosity has).
+    pub fn set_local_nu(&mut self, nu: Option<LocalNu>) {
+        self.local_nu = nu;
+    }
+
     /// Give inlet patch `patch` turbulence that varies over it (an atmospheric boundary layer):
     /// each face takes `f` at its centre, in the quantities the model carries (`nu`: the
     /// fluid's kinematic viscosity, for Spalart–Allmaras' ν̃).
@@ -513,7 +562,7 @@ impl Turbulence {
             Model::EllipticBlendingKEpsilon => Box::new(ebke::EllipticBlending::new(m, bcs, start, nu)),
         };
         wall.law = model.wall_law();
-        Ok(Turbulence { model, y, wall, convection: Convection::LimitedLinear, curvature: None, qcr: None })
+        Ok(Turbulence { model, y, wall, convection: Convection::LimitedLinear, curvature: None, qcr: None, local_nu: None })
     }
 
     pub fn nut(&self) -> &[f64] {
@@ -647,8 +696,17 @@ impl Turbulence {
     /// Viscosity (m²/s) of the momentum flux through boundary face `b` (face index minus the
     /// number of internal faces) of a no-slip wall: ν where the mesh resolves the sublayer,
     /// more where a wall law carries the shear.
+    ///
+    /// With a molecular viscosity that varies ([`LocalNu`]) the wall's value of ν is part of
+    /// this and the momentum assembly's substitution of the reference ν by the local one
+    /// (laminar law, property law, density) takes it out again: the result is shifted by
+    /// `nu` less the wall's ν so that substitution lands on the wall treatment's value.
     pub fn wall_nu(&self, b: usize, nu: f64) -> f64 {
-        self.wall.nu_wall(b, nu)
+        let w = self.wall.nu_wall(b, nu);
+        match (&self.local_nu, self.wall.position(b)) {
+            (Some(l), Some(_)) => w + (nu - l.boundary[b]),
+            _ => w,
+        }
     }
 
     /// Update the wall state from the velocity and solve the model's equations once.
@@ -657,7 +715,7 @@ impl Turbulence {
     /// state, so a restart calls this to continue exactly where the run stopped.
     pub fn refresh_wall(&mut self, m: &FvMesh, u: &[ScalarField; 3], nu: f64) {
         let grad_u: Vec<Vec<V3>> = (0..3).map(|i| crate::periodic::velocity_gradient(m, u, i)).collect();
-        self.wall.update(m, u, &grad_u, nu);
+        self.wall.update(m, u, &grad_u, nu, self.local_nu.as_ref().map(|l| l.boundary.as_slice()));
     }
 
     pub fn update(
@@ -670,7 +728,7 @@ impl Turbulence {
         old_volumes: (Option<&[f64]>, Option<&[f64]>),
     ) {
         let grad_u: Vec<Vec<V3>> = (0..3).map(|i| crate::periodic::velocity_gradient(m, u, i)).collect();
-        self.wall.update(m, u, &grad_u, nu);
+        self.wall.update(m, u, &grad_u, nu, self.local_nu.as_ref().map(|l| l.boundary.as_slice()));
         // the curvature correction's factor on the production, from the flow as it stands
         if let Some(c) = self.curvature.as_mut() {
             let omega = (c.form == curvature::Form::Sst).then(|| self.model.omega()).flatten();
@@ -682,6 +740,7 @@ impl Turbulence {
             u,
             grad_u: &grad_u,
             nu,
+            nu_cells: self.local_nu.as_ref().map(|l| l.cells.as_slice()),
             time,
             old_volumes,
             y: &self.y,
@@ -835,6 +894,7 @@ mod tests {
             u: &vel,
             grad_u: &grad_u,
             nu: 1e-6,
+            nu_cells: None,
             time: None,
             old_volumes: (None, None),
             y: &y,

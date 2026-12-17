@@ -126,7 +126,9 @@ the latest composition):
 
 Without heat the laws stay at their values at the reference temperature. The density-based
 solver takes the viscosity's method (its conductivity follows the viscosity at the material's
-Prandtl number, as before), and the free-surface solver takes constant properties.
+Prandtl number, as before). The free-surface solver takes the viscosity, conductivity and
+specific heat methods of its two fluids with heat (its densities stay constant, see
+[Free-surface heat and evaporation](free-surface-heat-and-evaporation.md)).
 
 Runs whose materials have no method and whose mixtures have no transport build none of this:
 their results are bit-for-bit what they were (`fv/tests/properties_unchanged.rs`). A material's
@@ -184,8 +186,9 @@ Fluent's words where they have one.
 
 The case checks (`case.check`) say when a method does not act:
 
-* `properties.free_surface`: the free-surface solver takes constant properties (fix: make them
-  constant again);
+* `properties.free_surface_density`: a free-surface run keeps each fluid's density constant (its
+  laws of the viscosity, conductivity and specific heat act with heat); `properties.no_energy`
+  also covers a free-surface physics without heat;
 * `properties.compressible`: the density-based solver takes only the viscosity's method;
 * `properties.mixture_overrides`: mixture transport gives the viscosity, conductivity and
   specific heat from the gases;
@@ -227,15 +230,16 @@ The advisor:
 
 ## Limitations
 
-* The turbulence models take the laminar viscosity at the reference temperature in their own
-  equations (their wall functions and damping); the momentum equation and the wall shear take
-  μ(T).
+* The turbulence models take the local molecular viscosity μ(T)/ρ of each cell and wall face
+  (see [Local molecular viscosity in the turbulence models](turbulence-local-viscosity.md)). The
+  Eulerian two-fluid and the density-based solvers' turbulence still take one viscosity.
 * The density's method acts only in a physics of constant density with heat; with the
   Boussinesq or variable-density model the density model gives the density.
 * A gas's properties do not follow its pressure.
 * The overset, free-surface, lattice Boltzmann and density-based solvers take what is said
-  above: overset meshes take constant density, the free surface constant properties, the
-  lattice Boltzmann method no heat, the density-based solver the viscosity's method.
+  above: overset meshes take constant density, the free surface the viscosity, conductivity and
+  specific heat methods of its two fluids with heat (constant densities), the lattice
+  Boltzmann method no heat, the density-based solver the viscosity's method.
 
 ## Tests and validation
 

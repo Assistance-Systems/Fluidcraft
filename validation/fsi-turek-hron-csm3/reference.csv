@@ -1,0 +1,6 @@
+case,metric,value,lo,hi,source
+csm3,ux_A_mean,-14.305e-3,,,"FeatFlow benchmark page, CSM tests, finest level (https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/fsi_benchmark/fsi_tests/fsi_csm_tests.html)"
+csm3,ux_A_amplitude,14.305e-3,,,"FeatFlow benchmark page, CSM tests, finest level (https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/fsi_benchmark/fsi_tests/fsi_csm_tests.html)"
+csm3,uy_A_mean,-63.607e-3,,,"FeatFlow benchmark page, CSM tests, finest level (https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/fsi_benchmark/fsi_tests/fsi_csm_tests.html)"
+csm3,uy_A_amplitude,65.160e-3,,,"FeatFlow benchmark page, CSM tests, finest level (https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/fsi_benchmark/fsi_tests/fsi_csm_tests.html)"
+csm3,frequency,1.0995,,,"FeatFlow benchmark page, CSM tests, finest level (https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/fsi_benchmark/fsi_tests/fsi_csm_tests.html); reading of the bracketed value, to be confirmed"

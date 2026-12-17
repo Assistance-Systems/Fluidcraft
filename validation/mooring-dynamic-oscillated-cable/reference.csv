@@ -1,0 +1,7 @@
+case,metric,value,lo,hi,source
+# Lindahl & Sjoberg (1983), Dynamic analysis of mooring cables, Chalmers University of Technology:
+# the measured tension at the top of a cable hanging from an oscillated top. To be digitised: the
+# cable's data and the tension amplitude (and phase) against the top's amplitude and period, with
+# the report's table or figure number for each value. The alternative is the DeepCwind mooring-line
+# tensions of Hall & Goupee (2015), Ocean Engineering 104, 590-603. No row is entered until a value
+# is read off the source and matches the run's set-up.

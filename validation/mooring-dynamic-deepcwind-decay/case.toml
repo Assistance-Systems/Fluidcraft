@@ -1,0 +1,20 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "mooring-dynamic-deepcwind-decay"
+title = "Mooring: OC4-DeepCwind semi-submersible on dynamic lines, surge decay"
+
+# Set-up: see README.md. The reference values are still to be digitised (reference.csv).
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS mooring"
+tests = "Moored semi-submersible on dynamic lines: surge decay period and damping (to be digitised; quick tier: period against the quasi-static lines)"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "20 segments"
+tier = "quick"
+package = "fluidcraft-motion"
+test = "mooring_dynamic"
+filter = "oc4_dynamic_lines_hold_the_platform_like_the_quasi_static_ones_in_a_slow_decay"
+# Runs as `cargo test --profile fast -p fluidcraft-motion --test mooring_dynamic oc4_dynamic_lines_hold_the_platform_like_the_quasi_static_ones_in_a_slow_decay`.

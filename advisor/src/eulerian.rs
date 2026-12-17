@@ -50,6 +50,12 @@ pub struct EulerianFacts {
     /// solver"); None when the model runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ignored_by: Option<String>,
+    /// The liquid's hydrostatic pressure over the part's size, ρ_c g L, Pa (None: no gravity or
+    /// not known), and the physics' reference pressure, Pa (0: not known, the atmosphere).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<f64>,
+    #[serde(default)]
+    pub reference_pressure: f64,
 }
 
 /// Below this Stokes number the dispersed phase follows the flow at once: the mixture model's
@@ -303,6 +309,8 @@ mod tests {
             no_slip_walls: true,
             cell: Some(0.01),
             ignored_by: None,
+            head: None,
+            reference_pressure: 0.0,
         }
     }
 

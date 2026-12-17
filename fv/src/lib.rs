@@ -74,6 +74,7 @@ pub mod fire;
 pub mod gpu;
 pub mod grad;
 pub mod interface;
+pub mod local_viscosity;
 pub mod matrix;
 pub mod mixing;
 pub mod mixture;

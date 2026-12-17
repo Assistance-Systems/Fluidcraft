@@ -18,7 +18,7 @@ use fluidcraft_advisor::{MooringFacts, MooringLineFacts, MooringRunFacts};
 use fluidcraft_case::mooring::{LineType, Sea};
 use fluidcraft_case::motion::MotionModel;
 use fluidcraft_case::setup::Setup;
-pub use fluidcraft_motion::mooring::setup::{summary, LineSummary, Summary};
+pub use fluidcraft_motion::mooring::setup::{summary, LineShape, LineSummary, Summary};
 pub use fluidcraft_motion::mooring::OffsetPoint;
 use fluidcraft_motion::mooring::{setup as lines, Moored, MooringSystem};
 use fluidcraft_motion::{Kinematics, SixDof, Vec3};
@@ -30,6 +30,9 @@ use std::path::Path;
 
 /// The record of a run's lines, in its folder.
 pub const FILE: &str = "mooring.csv";
+/// The column dynamic lines add at the end of each row, one per dynamic line after all the lines'
+/// own columns: the rate at which its tension rose over the time step (snap loads).
+const RISE: &str = "tension rise rate [N/s]";
 /// Columns of each line in [`FILE`], after the time.
 const COLUMNS: [&str; 9] = ["tension [N]", "anchor tension [N]", "fairlead x [m]", "fairlead y [m]", "fairlead z [m]", "fairlead acceleration [m/s²]", "laid [m]", "slack", "taut"];
 
@@ -63,6 +66,11 @@ pub struct LineRecord {
     /// When it first went slack, or was first pulled straight, s.
     pub first_slack: Option<f64>,
     pub first_taut: Option<f64>,
+    /// Dynamic lines: the largest rate of rise of the tension over a time step, N/s, and when.
+    pub max_rise: f64,
+    pub max_rise_at: f64,
+    /// A dynamic line.
+    pub dynamic: bool,
     /// Times it took up its load again after being slack.
     pub reengaged: usize,
     /// Largest acceleration of its fairlead, m/s².
@@ -76,7 +84,13 @@ impl LineRecord {
         LineRecord { name: name.into(), max: f64::NEG_INFINITY, ..Default::default() }
     }
 
-    fn add(&mut self, t: f64, tension: f64, acc: f64, slack: bool, taut: bool) {
+    fn add(&mut self, t: f64, tension: f64, acc: f64, slack: bool, taut: bool, rise: Option<f64>) {
+        if let Some(r) = rise.filter(|r| r.is_finite()) {
+            self.dynamic = true;
+            if r > self.max_rise {
+                (self.max_rise, self.max_rise_at) = (r, t);
+            }
+        }
         if tension.is_finite() {
             if tension > self.max {
                 (self.max, self.max_at) = (tension, t);
@@ -116,7 +130,8 @@ pub fn read(dir: &Path) -> Option<Record> {
     let text = std::fs::read_to_string(dir.join(FILE)).ok()?;
     let mut rows = text.split_inclusive('\n').filter(|l| l.ends_with('\n'));
     let head: Vec<&str> = rows.next()?.trim_end().split(',').collect();
-    let n = (head.len().checked_sub(1)?) / COLUMNS.len();
+    let n = head.iter().filter(|h| h.trim().ends_with(" anchor tension [N]")).count();
+    let extra: Vec<usize> = (1 + n * COLUMNS.len()..head.len()).collect();
     let mut r = Record {
         lines: (0..n).map(|k| LineRecord::new(head[1 + k * COLUMNS.len()].trim().strip_suffix(" tension [N]").unwrap_or(head[1 + k * COLUMNS.len()]))).collect(),
         ..Default::default()
@@ -124,7 +139,7 @@ pub fn read(dir: &Path) -> Option<Record> {
     let mut last: Option<f64> = None;
     for line in rows {
         let v: Vec<f64> = line.trim_end().split(',').map(|x| x.trim().parse().unwrap_or(f64::NAN)).collect();
-        if v.len() != 1 + n * COLUMNS.len() || !v[0].is_finite() {
+        if v.len() != head.len() || !v[0].is_finite() {
             continue;
         }
         let t = v[0];
@@ -138,7 +153,8 @@ pub fn read(dir: &Path) -> Option<Record> {
         r.rows += 1;
         for (k, l) in r.lines.iter_mut().enumerate() {
             let c = &v[1 + k * COLUMNS.len()..1 + (k + 1) * COLUMNS.len()];
-            l.add(t, c[0], c[5], c[7] != 0.0, c[8] != 0.0);
+            let rise = extra.iter().find(|&&j| head[j].trim().strip_suffix(&format!(" {RISE}")) == Some(l.name.as_str())).map(|&j| v[j]);
+            l.add(t, c[0], c[5], c[7] != 0.0, c[8] != 0.0, rise);
         }
     }
     Some(r)
@@ -153,6 +169,8 @@ pub struct MooringRun {
     out: Option<std::io::BufWriter<std::fs::File>>,
     record: Record,
     last: Option<f64>,
+    /// Indices of the dynamic lines.
+    dynamic: Vec<usize>,
 }
 
 impl MooringRun {
@@ -162,17 +180,21 @@ impl MooringRun {
         let Some(body) = moving.and_then(|m| setup.bodies.by_name(m)) else { return Ok(None) };
         let Some(system) = lines::system(setup, body)? else { return Ok(None) };
         let names: Vec<String> = system.lines.iter().map(|l| l.name.replace(',', ";")).collect();
+        let dynamic: Vec<usize> = system.lines.iter().enumerate().filter(|(_, l)| matches!(l.kind, fluidcraft_motion::mooring::LineKind::Dynamic { .. })).map(|(i, _)| i).collect();
         let out = match dir {
             Some(d) => {
                 let mut f = std::io::BufWriter::new(std::fs::File::create(d.join(FILE)).map_err(|e| format!("could not write the mooring record: {e}"))?);
-                let head: Vec<String> = std::iter::once("time [s]".to_string()).chain(names.iter().flat_map(|n| COLUMNS.iter().map(move |c| format!("{n} {c}")))).collect();
+                let head: Vec<String> = std::iter::once("time [s]".to_string())
+                    .chain(names.iter().flat_map(|n| COLUMNS.iter().map(move |c| format!("{n} {c}"))))
+                    .chain(dynamic.iter().map(|&i| format!("{} {RISE}", names[i])))
+                    .collect();
                 writeln!(f, "{}", head.join(",")).map_err(|e| format!("could not write the mooring record: {e}"))?;
                 Some(f)
             }
             None => None,
         };
         let record = Record { lines: names.iter().map(|n| LineRecord::new(n)).collect(), ..Default::default() };
-        Ok(Some(MooringRun { cg: body.cg.into(), system, body: body.name.clone(), out, record, last: None }))
+        Ok(Some(MooringRun { cg: body.cg.into(), system, body: body.name.clone(), out, record, last: None, dynamic }))
     }
 
     /// Start: the body's first accelerations take the lines' loads (not on a run that continues
@@ -186,7 +208,32 @@ impl MooringRun {
         }
         self.record(body.time(), &body.committed());
         let each: Vec<String> = self.system.lines.iter().zip(self.system.states()).map(|(l, s)| format!("{} {}", l.name, force(s.tension))).collect();
-        format!("body \"{}\" is held by {} mooring line{} (tension at the start: {})", self.body, each.len(), if each.len() == 1 { "" } else { "s" }, each.join(", "))
+        let mut note =
+            format!("body \"{}\" is held by {} mooring line{} (tension at the start: {})", self.body, each.len(), if each.len() == 1 { "" } else { "s" }, each.join(", "));
+        for l in &self.system.lines {
+            if let fluidcraft_motion::mooring::LineKind::Dynamic { line: d } = &l.kind {
+                note.push_str(&format!(
+                    "; dynamic line \"{}\": {} segments of {:.1} m, own time step {:.1e} s{}{}",
+                    l.name,
+                    d.segments,
+                    d.l0(),
+                    d.stable_dt(),
+                    if resumed {
+                        ", state from the restart file"
+                    } else if d.settle {
+                        ", settled on its own equilibrium"
+                    } else {
+                        ", started on its catenary"
+                    },
+                    if d.clumps.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", {} clump weight{} or buoy{}", d.clumps.len(), if d.clumps.len() == 1 { "" } else { "s" }, if d.clumps.len() == 1 { "" } else { "s" })
+                    }
+                ));
+            }
+        }
+        note
     }
 
     /// Record the lines after a committed time step at kinematics `k` (the lines were evaluated
@@ -202,17 +249,49 @@ impl MooringRun {
         self.last = Some(time);
         self.record.rows += 1;
         let mut row = format!("{time:e}");
-        for ((l, s), r) in self.system.lines.iter().zip(self.system.states()).zip(self.record.lines.iter_mut()) {
+        let mut extra = String::new();
+        for (i, ((l, s), r)) in self.system.lines.iter().zip(self.system.states()).zip(self.record.lines.iter_mut()).enumerate() {
             let acc = k.point_acceleration(l.fairlead - self.cg).norm();
-            r.add(time, s.tension, acc, s.slack, s.taut);
+            let dynamic = self.dynamic.contains(&i);
+            r.add(time, s.tension, acc, s.slack, s.taut, dynamic.then_some(s.rise_rate));
+            if dynamic {
+                extra.push_str(&format!(",{:e}", s.rise_rate));
+            }
             for v in [s.tension, s.anchor_tension, s.fairlead.x, s.fairlead.y, s.fairlead.z, acc, s.laid, f64::from(u8::from(s.slack)), f64::from(u8::from(s.taut))] {
                 row.push_str(&format!(",{v:e}"));
             }
         }
+        row.push_str(&extra);
         if let Some(f) = self.out.as_mut() {
             let _ = writeln!(f, "{row}");
         }
         self.system.take_notes()
+    }
+
+    /// Whether a restart file needs the lines' state (a dynamic line has its own).
+    pub fn has_state(&self) -> bool {
+        self.system.has_dynamic()
+    }
+
+    /// The lines' state for a restart file.
+    pub fn save(&self, w: &mut fluidcraft_case::checkpoint::Writer) {
+        if self.has_state() {
+            w.object("mooring", &self.system);
+        }
+    }
+
+    /// Continue from a restart file's lines (a file without them leaves the lines to start on
+    /// their catenaries, which is said).
+    pub fn load(&mut self, r: &mut fluidcraft_case::checkpoint::Reader) -> Result<Option<String>, fluidcraft_case::checkpoint::CheckpointError> {
+        if !self.has_state() {
+            return Ok(None);
+        }
+        if r.has("mooring/lines") {
+            r.object("mooring", &mut self.system)?;
+            Ok(None)
+        } else {
+            Ok(Some("the restart file has no state of the dynamic mooring lines: they start on their catenaries".into()))
+        }
     }
 
     /// What the run's notes say about the lines at its end: each line's largest tension and its
@@ -237,6 +316,9 @@ impl MooringRun {
                 if r.reengaged > 0 {
                     n.push_str(&format!(", taking up its load again {} time{} (snap loads)", r.reengaged, if r.reengaged == 1 { "" } else { "s" }));
                 }
+            }
+            if r.dynamic {
+                n.push_str(&format!("; snap load: tension rose by up to {}/s at t = {:.4} s", force(r.max_rise), r.max_rise_at));
             }
             if let Some(t) = r.first_taut {
                 n.push_str(&format!("; pulled straight in {:.0} % of the time steps, first at t = {t:.4} s", pct(r.taut)));
@@ -269,7 +351,23 @@ pub fn advice_facts(setup: &Setup, physics: Option<&fluidcraft_case::setup::Cont
             .mooring
             .iter()
             .zip(&s.lines)
-            .map(|(l, st)| MooringLineFacts { name: l.name.clone(), kind: l.kind.key().into(), mbl: l.mbl, pretension: st.pretension, ..Default::default() })
+            .map(|(l, st)| MooringLineFacts {
+                name: l.name.clone(),
+                kind: l.kind.key().into(),
+                mbl: l.mbl,
+                pretension: st.pretension,
+                dynamic: (l.kind == LineType::Dynamic).then(|| l.resolve_dynamic(&Sea::of(setup)).ok()).flatten().map(|r| fluidcraft_advisor::DynamicLineFacts {
+                    segments: r.segments,
+                    segment_length: r.segment_length(l.length),
+                    mass_per_length: r.mass_per_length,
+                    drag_normal: r.drag_normal,
+                    drag_tangential: r.drag_tangential,
+                    diameter: r.diameter,
+                    wave_period: physics.and_then(|p| p.waves.as_ref()).map(|w| w.period()),
+                    max_rise_rate: None,
+                }),
+                ..Default::default()
+            })
             .collect();
         out.push(MooringFacts { body: b.name.clone(), physics: physics.map(|p| p.name.clone()), lines, period, waves: physics.is_some_and(|p| p.waves.is_some()), run: None });
     }
@@ -291,6 +389,9 @@ pub fn add_run(facts: &mut [MooringFacts], setup: &Setup, dir: &Path) {
             l.taut_steps = x.taut;
             l.reengaged = x.reengaged;
             l.fairlead_acceleration = Some(x.max_acceleration);
+            if let Some(d) = l.dynamic.as_mut() {
+                d.max_rise_rate = x.dynamic.then_some(x.max_rise);
+            }
         }
     }
 }

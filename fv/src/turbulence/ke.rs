@@ -259,7 +259,6 @@ impl RansModel for KEpsilon {
 
     fn update(&mut self, flow: &FlowState) {
         let m = flow.m;
-        let nu = flow.nu;
         let n = m.n_cells();
         let cst = self.variant.constants();
         let cmu = cst.c_mu;
@@ -299,13 +298,14 @@ impl RansModel for KEpsilon {
         let gk0 = grad::least_squares(m, &self.k);
         self.k.update_boundary(m, Some(&gk0));
         let gk = grad::least_squares(m, &self.k);
-        let gam_k: Vec<f64> = (0..n).map(|c| nu + self.nut[c] / cst.sigma_k).collect();
+        let gam_k: Vec<f64> = (0..n).map(|c| flow.nu_at(c) + self.nut[c] / cst.sigma_k).collect();
         let gam_kf = ops::interpolate(m, &gam_k);
         // dissipation linearised about the current k (see the realizable model)
         let mut sp_k = vec![0.0; n];
         for c in 0..n {
             let (k, e) = (self.k.cells[c].max(K_FLOOR), self.epsilon.cells[c]);
             let y = flow.y[c] + flow.wall.cell_origin(c);
+            let nu = flow.nu_at(c);
             let d = match (two_layer, wall.is_wall[c]) {
                 (true, true) => two_layer_slope(k, e, y, nu, false, cmu).max(e / k),
                 (true, false) => two_layer_slope(k, e, y, nu, true, cmu).max(e / k),
@@ -334,6 +334,7 @@ impl RansModel for KEpsilon {
         if two_layer {
             for c in 0..n {
                 let (k, y) = (self.k.cells[c], flow.y[c] + flow.wall.cell_origin(c));
+                let nu = flow.nu_at(c);
                 let re_y = k.sqrt() * y / nu;
                 lambda[c] = self.lambda[c] + LAMBDA_RELAX * (blend(re_y) - self.lambda[c]);
                 eps_2l[c] = two_layer_epsilon(k, y, nu, cmu);
@@ -356,7 +357,7 @@ impl RansModel for KEpsilon {
         let ge0 = grad::least_squares(m, &self.epsilon);
         self.epsilon.update_boundary(m, Some(&ge0));
         let ge = grad::least_squares(m, &self.epsilon);
-        let gam_e: Vec<f64> = (0..n).map(|c| nu + self.nut[c] / cst.sigma_eps).collect();
+        let gam_e: Vec<f64> = (0..n).map(|c| flow.nu_at(c) + self.nut[c] / cst.sigma_eps).collect();
         let gam_ef = ops::interpolate(m, &gam_e);
         let mut su = vec![0.0; n];
         let mut sp = vec![0.0; n];
@@ -701,6 +702,7 @@ mod tests {
                 u: &vel,
                 grad_u: &grad_u,
                 nu,
+                nu_cells: None,
                 time: None,
                 old_volumes: (None, None),
                 y: &y,

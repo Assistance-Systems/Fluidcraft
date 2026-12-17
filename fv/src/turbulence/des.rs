@@ -312,10 +312,10 @@ impl Des {
             let l_rans = k[c].max(0.0).sqrt() / (BETA_STAR * omega[c].max(1e-300));
             let c_des = f1[c] * C_DES_SST[0] + (1.0 - f1[c]) * C_DES_SST[1];
             let uij = velocity_gradient_norm(s2[c], w2[c]);
-            let l = self.length(c, l_rans, c_des, 1.0, nut[c], flow.nu, uij, flow.y[c]);
+            let l = self.length(c, l_rans, c_des, 1.0, nut[c], flow.nu_at(c), uij, flow.y[c]);
             factor[c] = if l_rans > 0.0 { l_rans / l } else { 1.0 };
             self.blend[c] = hybrid_blend(
-                flow.nu,
+                flow.nu_at(c),
                 nut[c],
                 s2[c].max(0.0).sqrt(),
                 w2[c].max(0.0).sqrt(),
@@ -338,11 +338,11 @@ impl Des {
         let n = flow.m.n_cells();
         let mut d = vec![0.0; n];
         for c in 0..n {
-            let psi = sa_psi(nu_tilde[c].max(0.0) / flow.nu);
+            let psi = sa_psi(nu_tilde[c].max(0.0) / flow.nu_at(c));
             let uij = velocity_gradient_norm(s2[c], w2[c]);
-            d[c] = self.length(c, flow.y[c], C_DES_SA, psi, nut[c], flow.nu, uij, flow.y[c]);
+            d[c] = self.length(c, flow.y[c], C_DES_SA, psi, nut[c], flow.nu_at(c), uij, flow.y[c]);
             self.blend[c] = hybrid_blend(
-                flow.nu,
+                flow.nu_at(c),
                 nut[c],
                 s2[c].max(0.0).sqrt(),
                 w2[c].max(0.0).sqrt(),

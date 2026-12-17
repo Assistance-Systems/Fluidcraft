@@ -618,8 +618,8 @@ cases set up for each and what they will compare.
 * [Conjugate heat transfer](models/conjugate-heat-transfer.md): solids that conduct heat between a
   flow and their surroundings: heat sinks, pipe walls, heated blocks and thin walls.
 * [Fluid–structure interaction](models/fsi.md): flags, fins, panels and cylinders on springs that
-  bend or move with the flow, with a built-in beam, modal or spring model or an external structural
-  solver.
+  bend or move with the flow, with a built-in beam, modal or spring model, a large-deflection
+  finite-element solid, or an external structural solver.
 * [Lagrangian particles](models/particles.md): droplets, dust, sand and bubbles carried by the
   flow, with injectors, boundary fates, particle tracks and two-way coupling.
 * [Far-field noise](models/acoustics.md): the sound a flow makes far from the body (Ffowcs
@@ -654,7 +654,8 @@ cases set up for each and what they will compare.
 * [Surface tension](models/surface-tension.md): surface tension and contact angles on a free
   surface; physics zones (porous zones, nets, propeller disks, fans) also act in free-surface runs.
 * [Mooring lines](models/mooring.md): catenary, spring and taut lines that hold a moving body, with
-  pretension, offset curves and line tensions.
+  pretension, offset curves and line tensions, and dynamic (lumped-mass) lines with clump weights
+  and buoys.
 * [Turbulence models](models/turbulence-models.md): standard and RNG k-ε, SST-SAS, the quadratic
   constitutive relation (QCR) and Kato–Launder production, and how to pick among the RANS models.
 * [Heat, evaporation and condensation in free-surface
@@ -680,11 +681,16 @@ cases set up for each and what they will compare.
 * [Elliptic-blending k-ε](models/elliptic-blending-k-epsilon.md): Billard & Laurence's near-wall
   k-ε, always at low y+.
 * [Eulerian multiphase](models/eulerian-multiphase.md): the two-fluid model for bubbles, drops and
-  particles, with drag, lift, virtual mass and turbulent dispersion.
+  particles, with drag, lift, virtual mass and turbulent dispersion, bubble size classes, heat
+  between the phases and gas that expands as it rises.
 * [Film heat, evaporation and icing](models/film-icing.md): a liquid film's temperature, its
   evaporation into the gas, and ice from freezing droplets and sea spray.
 * [Material properties](models/material-properties.md): densities, viscosities, conductivities and
   specific heats that follow the temperature, and the transport of gas mixtures.
+* [Scale-resolving turbulence with a free surface](models/free-surface-des.md): DES, LES and SAS in
+  free-surface runs, damping of turbulence at the interface, and time statistics.
+* [Local viscosity in the turbulence models](models/turbulence-local-viscosity.md): what the models
+  take when the viscosity varies with temperature, shear rate or composition.
 
 ### Best practice and the validity ladder
 

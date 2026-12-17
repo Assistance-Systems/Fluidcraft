@@ -1,0 +1,18 @@
+id = "fsi-turek-hron-csm1"
+title = "Turek & Hron CSM1: flag under gravity, static (mu_s 0.5 MPa)"
+mu_s = 0.5e6
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "FSI"
+tests = "Finite-element solid: static tip displacement of the flag (geometric nonlinearity)"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "coarse"
+tier = "quick"
+package = "fluidcraft-fsi"
+test = "solid_csm"
+filter = "csm1_static_tip_displacement"

@@ -4,7 +4,7 @@
 //! [`crate::setup::Turbulence::SsgLrrRsm`], the SSG/LRR-ω Reynolds stress transport model of
 //! Eisfeld, Rumsey & Togiti 2016), each with a fix:
 //!
-//! * either model with a free surface: the free-surface solver runs laminar flow or k-ω SST
+//! * either model with a free surface: the free-surface solver runs the RANS models of the k-ω, k-ε and Spalart–Allmaras families, LES, DES and SST-SAS
 //!   (`physics.reynolds_stress_free_surface`, an error; fix: k-ω SST);
 //! * the Reynolds stress model with wall functions: it is made and calibrated for a resolved
 //!   sublayer, the first cell at y+ of about 1, and its wall-function form is a plain
@@ -46,7 +46,7 @@ pub fn issues(setup: &Setup, c: &Continuum, node: &NodePath) -> Vec<Issue> {
         v.push(
             Issue::error(
                 node.clone(),
-                format!("{} runs in the single-phase finite-volume solver; the free-surface solver runs laminar flow or k-ω SST", c.turbulence.label()),
+                format!("{} runs in the single-phase finite-volume solver; the free-surface solver runs {}", c.turbulence.label(), crate::turbulence_options::FREE_SURFACE_MODELS),
             )
             .rule("physics.reynolds_stress_free_surface")
             .fix("Use k-ω SST", "physics.set", json!({"name": c.name, "turbulence": Turbulence::KOmegaSst.id()})),

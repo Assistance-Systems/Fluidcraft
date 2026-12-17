@@ -178,7 +178,6 @@ impl KOmega2006 {
     fn near_wall(&mut self, flow: &FlowState) -> NearWall {
         let n = flow.m.n_cells();
         let ni = flow.m.n_internal();
-        let nu = flow.nu;
         let mut nw = NearWall {
             fixed: vec![false; n],
             omega: vec![0.0; n],
@@ -190,6 +189,7 @@ impl KOmega2006 {
             let c = w.cell;
             // a rough face: the values of a smooth wall at the distance from the virtual origin,
             // d + y₀, and Spalding's law at the speed measured from there ([`super::rough`])
+            let nu = flow.nu_wall(i);
             let (d, y_plus) = flow.wall.effective(i, nu);
             let w_vis = 6.0 * nu / (BETA_0 * d * d);
             let (dudy, tau_t) = spalding_equilibrium(flow.wall.shifted_speed(i), flow.wall.u_tau[i], nu);
@@ -263,7 +263,7 @@ impl RansModel for KOmega2006 {
 
     fn update(&mut self, flow: &FlowState) {
         let m = flow.m;
-        let nu = flow.nu;
+        let nu = |c: usize| flow.nu_at(c);
         let n = m.n_cells();
         let g_u = flow.grad_u;
         let s2 = flow.strain_rate_squared();
@@ -310,7 +310,7 @@ impl RansModel for KOmega2006 {
         let k_over_w: Vec<f64> = (0..n).map(|c| self.k.cells[c].max(0.0) / self.omega.cells[c]).collect();
 
         // k equation.
-        let gam_k: Vec<f64> = (0..n).map(|c| nu + SIGMA_K * k_over_w[c]).collect();
+        let gam_k: Vec<f64> = (0..n).map(|c| nu(c) + SIGMA_K * k_over_w[c]).collect();
         let gam_kf = ops::interpolate(m, &gam_k);
         let sp_k: Vec<f64> = (0..n).map(|c| BETA_STAR * self.omega.cells[c]).collect();
         let rk = solve_transport(
@@ -326,7 +326,7 @@ impl RansModel for KOmega2006 {
         );
 
         // ω equation.
-        let gam_w: Vec<f64> = (0..n).map(|c| nu + SIGMA_W * k_over_w[c]).collect();
+        let gam_w: Vec<f64> = (0..n).map(|c| nu(c) + SIGMA_W * k_over_w[c]).collect();
         let mut gam_wf = ops::interpolate(m, &gam_w);
         near_wall_flux(m, flow.y, &self.omega.cells, &mut gam_wf);
         let mut su = vec![0.0; n];
@@ -508,6 +508,7 @@ mod tests {
             u: &vel,
             grad_u: &grad_u,
             nu,
+            nu_cells: None,
             time: None,
             old_volumes: (None, None),
             y: &y,

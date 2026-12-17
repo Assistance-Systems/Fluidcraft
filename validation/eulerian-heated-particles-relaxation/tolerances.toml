@@ -1,0 +1,6 @@
+# Acceptance criteria. The quick run is a cargo test that asserts itself (README.md): no
+# [[check]] here, as the harness reads no metrics from a cargo-test run.
+#
+# The test's own tolerances, which are a promise (tighten them, never loosen them silently):
+#   temperature difference over the exact exponential: within 1e-6 (measured 4e-14)
+#   weighted mean temperature: within 1e-9 K

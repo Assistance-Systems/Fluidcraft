@@ -978,6 +978,7 @@ name = "fluidcraft-motion"
 version = "0.10.0"
 dependencies = [
  "fluidcraft-case",
+ "fluidcraft-waves",
  "schemars",
  "serde",
  "serde_json",
