@@ -159,14 +159,32 @@ pub fn table_series(case: &Case, m: &Monitor) -> Vec<Series> {
         .collect()
 }
 
+/// The plot called `name`: the exact name, else the one plot whose name starts with it or that draws
+/// only the report of that name (both ignoring case), so "Drag coefficient" finds
+/// "Drag coefficient monitor". Several matches are an error that lists them.
+fn monitor_named<'a>(s: &'a Session, name: &str) -> Result<&'a Monitor, String> {
+    if let Some(m) = s.case.monitors.by_name(name) {
+        return Ok(m);
+    }
+    let q = name.trim().to_lowercase();
+    let near: Vec<&Monitor> = if q.is_empty() {
+        Vec::new()
+    } else {
+        s.case.monitors.iter().filter(|m| m.name.to_lowercase().starts_with(&q) || (m.reports.len() == 1 && m.reports[0].to_lowercase() == q)).collect()
+    };
+    let names = |v: Vec<&str>| if v.is_empty() { "none".to_string() } else { v.join(", ") };
+    match near.as_slice() {
+        [m] => Ok(*m),
+        [] => Err(format!("no plot named \"{name}\"; the case's plots are {}", names(s.case.monitors.iter().map(|m| m.name.as_str()).collect()))),
+        many => Err(format!("\"{name}\" fits more than one plot: {}; give the whole name", names(many.iter().map(|m| m.name.as_str()).collect()))),
+    }
+}
+
 /// Plot `name` of the session's case, from the session's run (as far as it has gone) or, with
 /// `run`, from a stored run of the output folder (results.list); in a case opened again that has
 /// not run since, from its newest stored run ([`Session::stored_run`]).
 pub fn plot_of(s: &Session, name: &str, run: Option<u32>) -> Result<Plot, String> {
-    let m = s.case.monitors.by_name(name).ok_or_else(|| {
-        let names: Vec<&str> = s.case.monitors.iter().map(|m| m.name.as_str()).collect();
-        format!("no plot named \"{name}\"; the case's plots are {}", if names.is_empty() { "none".to_string() } else { names.join(", ") })
-    })?;
+    let m = monitor_named(s, name)?;
     // fields on parts, from the flow or saved steps
     if let Some(xy) = &m.xy {
         let sets = crate::xyplot::sources(s, xy, run)?;
@@ -200,6 +218,25 @@ mod tests {
     use super::*;
     use fluidcraft_case::plotstyle::Axis;
     use fluidcraft_case::Residual;
+
+    #[test]
+    fn a_plot_is_found_by_a_unique_prefix_or_its_only_report() {
+        let mut s = Session::default();
+        let names: Vec<String> = s.case.monitors.iter().map(|m| m.name.clone()).collect();
+        assert!(!names.is_empty());
+        // the exact name
+        assert_eq!(monitor_named(&s, &names[0]).unwrap().name, names[0]);
+        // a prefix of it, in other case
+        let prefix = names[0][..names[0].len() - 1].to_uppercase();
+        if names.iter().filter(|n| n.to_lowercase().starts_with(&prefix.to_lowercase())).count() == 1 {
+            assert_eq!(monitor_named(&s, &prefix).unwrap().name, names[0]);
+        }
+        // several plots that fit: an error naming them
+        s.case.monitors.0.push(Monitor::of("Drag coefficient history", &["Drag coefficient", "Lift coefficient"]));
+        assert_eq!(monitor_named(&s, "drag coefficient m").unwrap().name, "Drag coefficient monitor");
+        assert!(monitor_named(&s, "Drag coefficient").unwrap_err().contains("more than one plot"));
+        assert!(monitor_named(&s, "nothing like it").unwrap_err().contains("no plot named"));
+    }
 
     #[test]
     fn a_plot_draws_every_nth_sample_from_a_step_with_a_running_mean_and_keeps_two_thousand_points() {
