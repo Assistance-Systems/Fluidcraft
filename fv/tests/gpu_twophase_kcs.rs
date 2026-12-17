@@ -254,7 +254,7 @@ fn kcs_mesh(kind: Mesh) -> PolyMesh {
     // the wet and the dry hull, as the KCS case splits them
     let mesh = mesh.split_patch("hull", "hull-dry", |c| c[2] > LEVEL + 0.02).expect("split the hull");
     if kind == Mesh::PolyLayers {
-        let spec = LayerSpec { patches: vec!["hull".into()], layers: 2, first: 0.004, ratio: 1.3, max_fraction: 0.5, max_lean_deg: 90.0, triangulate_walls: false };
+        let spec = LayerSpec { patches: vec!["hull".into()], layers: 2, first: 0.004, ratio: 1.3, max_fraction: 0.5, max_lean_deg: 90.0, max_non_orthogonality: 89.0 };
         match add_layers(&mesh, &spec) {
             Ok((m, r)) => {
                 println!("prism layers: {r:?}");

@@ -96,10 +96,26 @@ pub(crate) fn face_geometry(m: &PolyMesh) -> (Vec<V3>, Vec<V3>) {
         .unzip()
 }
 
+/// Is the face not flat: some point of it off the plane through the face centre with the face's
+/// area vector by more than a billionth of the face's size?
+fn warped(m: &PolyMesh, f: usize, centre: V3, area: V3) -> bool {
+    let pts = m.face(f);
+    if pts.len() < 4 {
+        return false;
+    }
+    let a = norm(area);
+    if a <= 0.0 {
+        return false;
+    }
+    let (p, size) = (m.points(), a.sqrt());
+    pts.iter().any(|&q| (dot(sub(p[q], centre), area) / a).abs() > 1e-9 * size)
+}
+
 pub(crate) fn cell_geometry(m: &PolyMesh) -> (Vec<V3>, Vec<f64>) {
     let fc = m.face_centres();
     let fa = m.face_areas();
     let own = m.owner();
+    let pts = m.points();
     // each cell sees a coupled face (periodic, interface) from its own side
     let seen = |f: usize, c: usize| -> (V3, V3) {
         if own[f] == c {
@@ -119,9 +135,33 @@ pub(crate) fn cell_geometry(m: &PolyMesh) -> (Vec<V3>, Vec<f64>) {
                 est = add(est, seen(f, c).0);
             }
             est = scale(est, 1.0 / faces.len() as f64);
+            // A flat face is one pyramid. A warped one (a snapped wall quad, the side of a prism
+            // over a curved wall) is cut into the triangles round its points' mean that its area
+            // vector and centre are made of, a pyramid on each: the plane through the centre
+            // misplaces the centre of a thin cell by more than its thickness, and the first
+            // prism layer's centre then lies behind the wall it grows from.
+            let exact = faces.iter().any(|&f| (own[f] == c || m.coupled_face(f).is_none()) && warped(m, f, fc[f], fa[f]));
             let mut vol3 = 0.0;
             let mut ctr = [0.0; 3];
             for &f in faces {
+                if exact && (own[f] == c || m.coupled_face(f).is_none()) {
+                    let sign = if own[f] == c { 0.5 } else { -0.5 };
+                    let fp = m.face(f);
+                    let mut mean = [0.0; 3];
+                    for &q in fp {
+                        mean = add(mean, pts[q]);
+                    }
+                    mean = scale(mean, 1.0 / fp.len() as f64);
+                    for i in 0..fp.len() {
+                        let (a, b) = (pts[fp[i]], pts[fp[(i + 1) % fp.len()]]);
+                        let s = scale(cross(sub(a, mean), sub(b, mean)), sign);
+                        let x = scale(add(add(a, b), mean), 1.0 / 3.0);
+                        let v = dot(s, sub(x, est));
+                        vol3 += v;
+                        ctr = add(ctr, scale(add(scale(x, 0.75), scale(est, 0.25)), v));
+                    }
+                    continue;
+                }
                 let (x, s) = seen(f, c);
                 // Three times the pyramid volume, and the pyramid centroid.
                 let v = dot(s, sub(x, est));

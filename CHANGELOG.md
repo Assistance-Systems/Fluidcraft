@@ -15,6 +15,21 @@ format or the command layer. The Windows package carries the newest version's no
   scheme. Without a time step of yours the run takes the stable one. Restart files carry the time.
   Before, the run was refused with "steady flow only".
 
+### Fixed
+- **The automated mesher grows prism layers on a snapped wall where it used to give up.** On the
+  Rudolph and sleigh demo (10 m/s, y⁺ 1, 14 layers) it made no layers at all ("NO PRISM LAYERS");
+  it now makes all 14 on 92 % of the wall, adds no cell above 70° non-orthogonality, and warns how
+  many wall faces stay bare. Three causes, each found by measuring the mesh: the centre of a thin
+  prism over a warped wall face was computed from one plane per face and landed behind the face
+  (cell geometry is now exact for such cells); a stepped wall snapped onto a shallow surface had
+  sliver faces that layers cannot stand on (the snapped wall points now slide along the surface
+  until the faces are even); and a few failing faces made the whole stack thinner or dropped it
+  (layers now end where a prism would fold or leave a cell above 70°, thinning out over a few
+  faces so no wedge-shaped gap is left; two ways of thinning a stack are tried and the one that
+  leaves fewer faces bare is kept). The snapping also puts wall points on the part's sharp edges
+  and corners, so an edge is a ridge of the wall and not a chamfer (`FC_FEATURE_ANGLE=0` turns
+  it off). See [the user guide](docs/user-guide.md#meshes-for-the-finite-volume-solver).
+
 ## [0.11.0] – 2026-12-17
 
 ### Added

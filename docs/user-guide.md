@@ -1646,6 +1646,15 @@ sharper than 60° are corners and are left to the snapping). Both stay between t
 size and the surface cell size, and both are off until you set them, so existing meshes do not
 change. Agents set `curvature`, `proximity` and `min_surface_size` with `value.set`.
 
+**Where prism layers stop.** The layers stand on the snapped wall. The snapping puts wall points
+on the part's sharp edges (where its surface turns by more than 40°) and corners, so an edge is a
+ridge of the wall and not a chamfer, and slides the other wall points along the surface until the
+wall faces are even. Where a stack would still fold, or leave a cell beside it above 70°
+non-orthogonality (a sharp convex edge, a thin part, a skewed wall cell), the layers are left off
+those wall faces and thin out over a few faces towards them, so no wedge-shaped gap is left. The
+mesh's warnings say how many wall faces have no layers and why; a smaller surface size gives
+more even wall faces and fewer bare ones.
+
 The **wake refinement** (STAR-CCM+'s Wake Refinement, Fluent's body of influence behind the body)
 reaches from the middle of the parts along its direction to its length past them, as wide as the
 parts plus a tenth of their length all round; with a spread angle it widens as it goes, as a

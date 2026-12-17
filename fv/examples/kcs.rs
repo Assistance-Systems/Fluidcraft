@@ -530,7 +530,7 @@ fn main() {
                 max_fraction: 0.5,
                 // KCS_LEAN: largest lean of a wall prism before its layers are retracted
                 max_lean_deg: env("KCS_LEAN", fluidcraft_mesh::layers::DEFAULT_MAX_LEAN),
-                triangulate_walls: false,
+                max_non_orthogonality: 89.0,
             },
         ) {
             Ok((m, r)) => {

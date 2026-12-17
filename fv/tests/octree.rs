@@ -168,7 +168,7 @@ fn dfg_2d1_snapped() {
         2.0 * f[0] / (ubar * ubar * d * t)
     };
     // and with four prism layers on the snapped cylinder (D/400 first, ratio 1.3)
-    let ls = fluidcraft_mesh::layers::LayerSpec { patches: vec!["cylinder".into()], layers: 4, first: d / 400.0, ratio: 1.3, max_fraction: 0.5, max_lean_deg: 90.0, triangulate_walls: false };
+    let ls = fluidcraft_mesh::layers::LayerSpec { patches: vec!["cylinder".into()], layers: 4, first: d / 400.0, ratio: 1.3, max_fraction: 0.5, max_lean_deg: 90.0, max_non_orthogonality: 89.0 };
     let (layered, lrep) = fluidcraft_mesh::layers::add_layers(&snapped, &ls).unwrap();
     println!("{lrep:?}");
     assert_eq!(layered.patch("frontAndBack").map(|p| p.len), snapped.patch("frontAndBack").map(|p| p.len + 2 * lrep.prism_cells));

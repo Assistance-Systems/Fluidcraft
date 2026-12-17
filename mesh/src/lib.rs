@@ -32,6 +32,7 @@ pub mod block;
 pub mod build;
 pub mod clip;
 pub mod coupled;
+pub mod features;
 pub mod foam;
 pub mod geom;
 pub mod gmsh;

@@ -104,7 +104,7 @@ fn prism_layers_on_the_snapped_sphere() {
         ratio: 1.2,
         max_fraction: 0.5,
         max_lean_deg: 90.0,
-        triangulate_walls: false,
+        max_non_orthogonality: 89.0,
     };
     let (l, rep) = add_layers(&m, &ls).unwrap();
     println!("{rep:?}");
@@ -123,4 +123,52 @@ fn prism_layers_on_the_snapped_sphere() {
     assert!(first_cells.iter().all(|v| *v > 0.0));
     // where snapping left a wall cell thin the stack is thinned, but never below half
     assert!(rep.min_share > 0.5, "{rep:?}");
+}
+
+/// The 12 triangles of the box `lo`..`hi`, outward-facing.
+fn cuboid(lo: V3, hi: V3) -> Vec<[V3; 3]> {
+    let p = |x: usize, y: usize, z: usize| [[lo[0], hi[0]][x], [lo[1], hi[1]][y], [lo[2], hi[2]][z]];
+    let quads = [
+        [p(0, 0, 0), p(0, 1, 0), p(1, 1, 0), p(1, 0, 0)],
+        [p(0, 0, 1), p(1, 0, 1), p(1, 1, 1), p(0, 1, 1)],
+        [p(0, 0, 0), p(1, 0, 0), p(1, 0, 1), p(0, 0, 1)],
+        [p(0, 1, 0), p(0, 1, 1), p(1, 1, 1), p(1, 1, 0)],
+        [p(0, 0, 0), p(0, 0, 1), p(0, 1, 1), p(0, 1, 0)],
+        [p(1, 0, 0), p(1, 1, 0), p(1, 1, 1), p(1, 0, 1)],
+    ];
+    quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]).collect()
+}
+
+/// Wall points that lie on one of the box's 12 edges, and the corners that have a point on them.
+fn on_edges(m: &fluidcraft_mesh::PolyMesh, patch: &str, lo: V3, hi: V3) -> (usize, usize) {
+    let tol = 1e-9;
+    let mut pts: Vec<usize> = m.patch(patch).unwrap().faces().flat_map(|f| m.face(f).to_vec()).collect();
+    pts.sort_unstable();
+    pts.dedup();
+    // a point is on an edge when two of its coordinates are on the box's faces
+    let on_face = |v: f64, k: usize| (v - lo[k]).abs() < tol || (v - hi[k]).abs() < tol;
+    let edge = |x: V3| (0..3).filter(|&k| on_face(x[k], k)).count() >= 2;
+    let corner = |x: V3| (0..3).all(|k| on_face(x[k], k));
+    let on = pts.iter().filter(|&&p| edge(m.points()[p])).count();
+    let corners = pts.iter().filter(|&&p| corner(m.points()[p])).count();
+    (on, corners)
+}
+
+#[test]
+fn the_edges_and_corners_of_a_box_get_wall_points_on_them() {
+    // a box that sits off the grid: its edges run through the cells
+    let (lo, hi) = ([-0.63, -0.41, -0.52], [0.58, 0.37, 0.44]);
+    let tris = cuboid(lo, hi);
+    let mut spec = OctreeSpec::new([-2.0; 3], [2.0; 3], 0.5);
+    spec.surfaces.push(Surface { name: "box".into(), triangles: tris.clone(), size: Some(0.0625), remove_inside: true });
+    let mut m = generate(&spec).unwrap().mesh;
+    let rep = fluidcraft_mesh::snap::snap_features(&mut m, &[("box", &tris)], 3, 10, 40.0, &fluidcraft_mesh::progress::Progress::NONE).unwrap();
+    let (on, corners) = on_edges(&m, "box", lo, hi);
+    let q = fluidcraft_mesh::quality::check(&m);
+    println!("{rep:?}: {on} wall points on the 12 edges, {corners} of 8 corners\n{q}");
+    assert!(q.ok() && q.n_negative_volumes == 0, "{q}");
+    // the edges are 1.2 + 0.8 + 1.0 m long (four times each) in 0.0625 m cells: a ridge of points
+    // along most of each, not a chamfer cut across it
+    assert!(on >= 150, "{on} wall points on the edges");
+    assert_eq!(corners, 8);
 }

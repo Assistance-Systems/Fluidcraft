@@ -412,7 +412,7 @@ fn meshing_reports_its_stages_and_stops_when_cancelled() {
     let p = Progress::new(&report, &cancel).expecting(20_000);
     let mut m = generate_with(&s, &p).unwrap();
     snap_with(&mut m.mesh, &[("ball", tris.as_slice())], 3, &p).unwrap();
-    let spec = LayerSpec { patches: vec!["ball".into()], layers: 2, first: 0.005, ratio: 1.2, max_fraction: 0.5, max_lean_deg: 90.0, triangulate_walls: false };
+    let spec = LayerSpec { patches: vec!["ball".into()], layers: 2, first: 0.005, ratio: 1.2, max_fraction: 0.5, max_lean_deg: 90.0, max_non_orthogonality: 89.0 };
     add_layers_with(&m.mesh, &spec, &p).unwrap();
     // each stage in turn, its fraction going up from 0
     let seen = seen.lock().unwrap().clone();
