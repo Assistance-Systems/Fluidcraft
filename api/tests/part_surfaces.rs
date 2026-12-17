@@ -122,6 +122,73 @@ fn the_cases_one_stl_part_becomes_a_part_of_its_own_on_its_first_operation() {
 }
 
 #[test]
+fn the_cases_one_stl_part_answers_to_the_name_its_setup_gives_its_surface() {
+    // the tree and the surface panel name the one surface of the case's STL part as the setup
+    // does (`surface`), whatever the file's solid is called; Preview, Split, Rename and what
+    // names the surface must all work with that name
+    let dir = std::env::temp_dir().join(format!("fluidcraft-part-surfaces-alias-{}", std::process::id()));
+    let stl = cube_stl(&dir, "cube.stl");
+    let mut s = Session::default();
+    execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
+    s.case.sync_setup();
+    let part = s.case.setup.parts.get(0).unwrap().clone();
+    assert_eq!(part.surfaces, ["surface"], "the setup's name for the one surface");
+    let on = format!("{}/surface", part.name);
+    execute(&mut s, "report.add", json!({"report": {"type": "force", "name": "Drag of the cube", "direction": [1, 0, 0], "surfaces": [on]}})).unwrap();
+    let surfaces_of_report = |s: &Session| s.case.reports.0.iter().find(|r| r.name == "Drag of the cube").unwrap().surfaces.clone();
+    assert_eq!(surfaces_of_report(&s), [on.clone()]);
+
+    // Preview counts the pieces and changes nothing
+    let before = s.case.clone();
+    let p = execute(&mut s, "part.surface.preview", json!({"part": part.name, "surface": "surface"})).unwrap().json;
+    assert_eq!(p["pieces"], 6, "{p}");
+    assert!(s.case == before);
+
+    // Split by angle: the pieces come, and the report on the surface takes all of them
+    let r = execute(&mut s, "part.surface.split", json!({"part": part.name, "surface": "surface"})).unwrap().json;
+    assert_eq!(r["pieces"], 6, "{r}");
+    assert_eq!(s.case.tunnel.parts.len(), 1);
+    let pieces: Vec<String> = (1..=6).map(|i| format!("{}/box_{i}", part.name)).collect();
+    assert_eq!(surfaces_of_report(&s), pieces, "the report follows the split");
+    s.case.sync_setup();
+    assert_eq!(s.case.setup.parts.get(0).unwrap().surfaces, ["box_1", "box_2", "box_3", "box_4", "box_5", "box_6"]);
+
+    // Undo takes the split back, and the one surface answers to the setup's name again (the names
+    // the part gave while it was split are not remembered for it)
+    execute(&mut s, "case.undo", json!({})).unwrap();
+    assert!(s.case.tunnel.parts.is_empty());
+    assert_eq!(surfaces_of_report(&s), [on.clone()]);
+    let p = execute(&mut s, "part.surface.preview", json!({"part": part.name, "surface": "surface"})).unwrap().json;
+    assert_eq!(p["pieces"], 6, "{p}");
+    execute(&mut s, "part.surface.rename", json!({"part": part.name, "from": "surface", "to": "cube"})).unwrap();
+    assert_eq!(surfaces_of_report(&s), [format!("{}/cube", part.name)]);
+}
+
+#[test]
+fn the_setups_name_of_the_one_surface_also_renames_it_and_the_files_name_still_works() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-part-surfaces-alias-rename-{}", std::process::id()));
+    let stl = cube_stl(&dir, "cube.stl");
+    let mut s = Session::default();
+    execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
+    s.case.sync_setup();
+    let name = s.case.setup.parts.get(0).unwrap().name.clone();
+    execute(&mut s, "report.add", json!({"report": {"type": "force", "name": "Drag of the cube", "direction": [1, 0, 0], "surfaces": [format!("{name}/surface")]}})).unwrap();
+    // Rename by the setup's name: the surface and what names it take the new name
+    execute(&mut s, "part.surface.rename", json!({"part": name, "from": "surface", "to": "cube"})).unwrap();
+    assert_eq!(s.case.reports.0.iter().find(|r| r.name == "Drag of the cube").unwrap().surfaces, [format!("{name}/cube")]);
+    assert_eq!(s.case.tunnel.parts[0].surface_names(Path::new(".")).unwrap(), ["cube"]);
+    // a name that is neither is refused in words
+    let e = execute(&mut s, "part.surface.preview", json!({"part": name, "surface": "nope"})).unwrap_err().to_string();
+    assert!(e.contains("no surface \"nope\""), "{e}");
+    // the file's own name works for a case that has not been touched yet
+    let mut t = Session::default();
+    execute(&mut t, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
+    t.case.sync_setup();
+    let name = t.case.setup.parts.get(0).unwrap().name.clone();
+    assert_eq!(execute(&mut t, "part.surface.preview", json!({"part": name, "surface": "box"})).unwrap().json["pieces"], 6);
+}
+
+#[test]
 fn feature_angle_is_automatic_30_until_set_and_feature_curves_follow_it() {
     let (mut s, _dir) = session("feature");
     let c = execute(&mut s, "part.feature_curves", json!({"part": "Cube"})).unwrap().json;

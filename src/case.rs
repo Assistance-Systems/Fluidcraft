@@ -3396,10 +3396,25 @@ impl Case {
         for r in self.reports.iter().filter(|r| r.solver_key().is_some()) {
             let node = node_path(Kind::Report, &r.name);
             if lbm {
-                v.push(
+                // a force or moment on the parts' surfaces is the lattice solver's too; what it cannot give is the
+                // split of that load (a value for each surface, the pressure's share or the friction's)
+                let load = r.load_of().is_some() || matches!(r.kind, ReportKind::CentreOfPressure { .. });
+                let fv = SolverMethod::FvRans { time: TimeScheme::Steady, turbulence: RansModel::KOmegaSst };
+                let issue = if load {
+                    let what = match (r.per_surface, r.part.is_total()) {
+                        (true, true) => "a value for each surface".to_string(),
+                        (true, false) => "a value for each surface and the pressure's or the friction's share alone".to_string(),
+                        _ => "the pressure's or the friction's share alone".to_string(),
+                    };
+                    CaseIssue::warning(node.clone(), format!("report \"{}\" asks for {what}, which the lattice Boltzmann solver does not give: it gives the total force on the surfaces you tick, so it has no value until the finite-volume solver runs", r.name))
+                        .rule("report.needs_finite_volume")
+                        .fix("Use the finite-volume solver", "solver.set", json!({ "method": fv }))
+                        .hint("To keep the lattice solver, switch Per surface off and make one report for each part you want the load on, with its surfaces ticked (\"Drag force: wheels\"): the lattice solver takes up to 8 of them")
+                } else {
                     CaseIssue::warning(node.clone(), format!("report \"{}\" is taken on boundary faces and derived parts, which the lattice Boltzmann solver does not give: it needs the finite-volume solver and has no value until then", r.name))
-                        .rule("report.needs_finite_volume"),
-                );
+                        .rule("report.needs_finite_volume")
+                };
+                v.push(issue);
             }
             match &r.kind {
                 ReportKind::Surface { parts, .. } if parts.is_empty() => {

@@ -232,7 +232,7 @@ impl NewCaseDialog {
         }
         let mut made = None;
         let mut cancel = false;
-        let m = egui::Modal::new(egui::Id::unique("new case dialog")).show(ctx, |ui| {
+        let m = crate::modal::new("new case dialog").show(ctx, |ui| {
             ui.set_width(660.0);
             ui.label(RichText::new("New case").size(20.0).strong());
             ui.weak("A template makes the geometry, physics, regions, bodies and meshes for that kind of case, with values you can change later.");

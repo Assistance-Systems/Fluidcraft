@@ -73,7 +73,7 @@ impl ImportDialog {
         let mut go = None;
         let mut close = false;
         let mut changed = false;
-        egui::Modal::new(egui::Id::unique("import settings dialog")).show(ctx, |ui| {
+        crate::modal::new("import settings dialog").show(ctx, |ui| {
             ui.set_width(560.0);
             ui.label(RichText::new("Import settings from a case").size(20.0).strong());
             if let Some(p) = &self.path {

@@ -626,12 +626,13 @@ impl Part {
         known.get(&self.names_key(base))?.as_ref().err().cloned()
     }
 
-    /// The key of the part's names in [`KNOWN`]: its name and source, and its file as last
-    /// changed (its time and length: a copy can keep the time).
+    /// The key of the part's names in [`KNOWN`]: its name, source and the operations kept on its
+    /// surfaces (the same part without its last one, after an undo, has other names), and its
+    /// file as last changed (its time and length: a copy can keep the time).
     fn names_key(&self, base: &Path) -> String {
         let file = self.file(base);
         let changed = file.as_ref().and_then(|f| std::fs::metadata(f).ok()).map(|m| (m.modified().ok(), m.len()));
-        format!("{}|{file:?}|{changed:?}", serde_json::to_string(&(&self.name, &self.source)).unwrap_or_default())
+        format!("{}|{file:?}|{changed:?}", serde_json::to_string(&(&self.name, &self.source, &self.surface_ops)).unwrap_or_default())
     }
 
     /// The key of the names the part's file gave last ([`LAST`]): the part's name, its source
@@ -1247,6 +1248,24 @@ mod tests {
         std::fs::File::options().write(true).open(&stl).unwrap().set_modified(t).unwrap();
         assert_eq!(std::fs::metadata(&stl).unwrap().modified().unwrap(), t);
         assert_eq!(p.surface_names(&d).unwrap(), ["main", "slat", "tab"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The names a part has depend on the operations kept on its surfaces: the same part and
+    /// file without them (an undo took them away) has the file's own names, whatever was made
+    /// last.
+    #[test]
+    fn surface_names_follow_the_operations_kept_on_the_part() {
+        let d = tmp("ops-key");
+        let stl = d.join("w.stl");
+        std::fs::write(&stl, "solid main\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid main\n").unwrap();
+        let plain = Part { name: "W".into(), source: PartSource::Discrete { file: stl, unit: LengthUnit::M, solid: None }, placement: Placement::default(), surface_ops: vec![], feature_angle: auto_feature_angle() };
+        let renamed = Part { surface_ops: vec![crate::surfaceops::SurfaceOp::Rename { from: "main".into(), to: "body".into() }], ..plain.clone() };
+        renamed.surface(&d).unwrap();
+        assert_eq!(renamed.surface_names(&d).unwrap(), ["body"]);
+        assert_eq!(plain.surface_names(&d).unwrap(), ["main"], "without the operation: the file's name");
+        plain.surface(&d).unwrap();
+        assert_eq!(renamed.surface_names(&d).unwrap(), ["body"], "made the other way last: still its own");
         let _ = std::fs::remove_dir_all(&d);
     }
 

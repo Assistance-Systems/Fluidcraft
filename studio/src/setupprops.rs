@@ -1301,7 +1301,9 @@ fn viscosity_curve(ui: &mut egui::Ui, nn: &NonNewtonian, id: egui::Id) {
 /// A read-only row.
 fn text(ui: &mut egui::Ui, label: &str, value: impl Into<egui::WidgetText>) {
     crate::app::field(ui, label);
-    ui.label(value);
+    // a long note (a wall's roughness help, the note under a turning wall) wraps at the edge of the
+    // panel: a row on one unbroken line made the panel wider than the window and pushed it out of it
+    ui.add(egui::Label::new(value).wrap());
     ui.end_row();
 }
 

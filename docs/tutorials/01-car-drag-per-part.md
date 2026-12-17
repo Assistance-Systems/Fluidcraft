@@ -1,114 +1,161 @@
 # Tutorial 1: A car in the wind tunnel, and the drag on each part
 
-You will set up a car in a wind tunnel, run it, and read the drag of the whole car and of its
-parts: the body, the wheels and the mirrors. About 45 minutes the first time, most of it the run.
+You will set up a car in a wind tunnel, run it, and read the drag on the whole car and on its
+parts: the body, the wheels and the mirrors. About 30 minutes the first time, most of it the run.
 
-**You need:** FluidCraft Studio, and an STL of a car in millimetres or metres (any model; a
-simplified one runs fastest). The tutorial calls the file `car.stl`.
+**You need:** FluidCraft Studio and an STL file of a car, in metres or millimetres (any model; a
+simplified one runs fastest). The tutorial calls the file `car.stl`. The pictures come from a simple
+box-shaped test car with eight parts, so your numbers will be different.
 
-**The idea.** An STL file is a bag of triangles with no names. To ask "how much of the drag is
-the wheels?" you first cut the car into named surfaces, then ask for a force report that gives
-one value per surface. Everything else is an ordinary wind-tunnel case.
+**The idea.** An STL file is a bag of triangles. To ask "how much of the drag is the wheels?" you
+first cut the car into named *surfaces*, then ask for a force report that gives one value for each
+surface. Two things follow. The lattice Boltzmann solver, which Studio starts with, gives only the
+total force, so the value for each surface needs the finite-volume solver (step 3). And a car needs
+a road that moves with the wind (step 4). Everything else is an ordinary wind-tunnel case.
 
 ## 1. Start a case and import the car
 
-1. **File > New case** (Ctrl+N). Pick a wind tunnel, **Air**, and a speed of 30 m/s. Leave the rest.
-2. **Geometry > Import part** and pick `car.stl`. The dialog shows the size it makes in the unit it
-   guessed: if the car comes out 4.5 mm long, change the unit to mm.
-3. If the file holds each part as its own solid (body, wheels, mirrors), tick **One part per solid**.
-   You get one part for each, with the names from the file, and can skip to step 3.
+1. **File > New case** (Ctrl+N; Studio asks first if you have unsaved changes). Pick **Wind
+   tunnel**. Next to **Part** press **Browse…** and choose `car.stl`. Leave **Units** on *guess
+   from the part's size*, set **Velocity** to 30 m/s, leave the fluid on **Air**, and press
+   **Create**.
+2. Select **Geometry > Parts > Part** in the tree. Its panel shows the **Size** the unit guess
+   gave. If the car comes out 4 500 m long, set **Units** to mm.
 
-**You should see** the car in the Geometry view and, in the simulation tree, the part under
-**Geometry > Parts**. Press **Run** now only to see what the advisor says: it will tell you
-what is missing. Do not run yet.
+**You should see** the car in the Geometry view and, in the tree, **Part (car.stl)** with
+**Surfaces (N)** under it. If the file has each part as its own named solid (`solid Wheel_FL` and
+so on) you already have N named surfaces and can go to step 3. If it is one solid you have one
+surface, named after the solid (`surface` in some cases), and step 2 cuts it up.
 
 ## 2. Cut the car into surfaces
 
-If the car is one part, open **Geometry > Parts > Car > Surfaces**. A single STL gives one surface.
-The advisor says so under the part ("A part that is one surface") once a force report exists, and
-offers the fix below.
+Click the surface under **Surfaces**. Its panel holds the cutting tools:
 
-1. Right-click the surface and pick **Split by angle…**. Start with 89° and press **Preview**: it
-   counts the pieces. A car is typically a handful at 89°: a big body and a piece for each sharp-edged
-   part.
-2. If the wheels stay part of the body, lower the angle (try 60°, then 45°) and Preview again. If the body
-   falls into dozens of slivers, raise it. Pick the angle where the wheels are separate pieces and
-   the body is a few.
-3. If a piece is several things that touch nothing (the four wheels), use **Split apart**: one
-   surface for each piece that shares no edge with another.
-4. Click a surface in the tree: it lights up in the 3D view. Rename it with F2: `Body`, `Wheel FL`,
-   `Wheel FR`, … Pieces you do not care about can be combined (**Combine with**).
+![The surface panel: Name, Split by angle with Preview, Split apart, Combine with](images/01-split-surface-panel.png)
 
-The surfaces are kept on the part and replayed if you import the file again.
-*Agent commands:* `part.surface.preview`, `part.surface.split`, `part.surface.rename`, `part.surface.combine`.
+* **Split apart** makes one surface for each piece that shares no edge with another. A car whose
+  body, wheels and mirrors are separate shells falls apart into exactly those. **Start here.**
+  The test car gives 8 surfaces.
+* **Split by angle** cuts a surface where neighbouring triangles' normals differ by more than the
+  angle (89° to start with). Press **Preview** first: it counts the pieces without changing
+  anything ("Makes 36 surfaces"). Use it for what Split apart cannot separate, such as wheels that
+  share edges with the body: lower the angle until the wheels are separate pieces, and raise it if
+  the body falls into slivers. On the box-shaped test car 89° gives 36 pieces, one for each flat
+  side, which is more than you want: Split apart is the right tool for that car.
+* **Combine with** joins two surfaces into one, for pieces you do not care about.
 
-## 3. The tunnel, the road and the walls
+Click a surface in the tree to see which piece it is: it is drawn in colour in the Geometry view.
+Give it a name in **Name** and press **Rename** (or select it and press F2): `Body`, `Cabin`,
+`Wheel_FL`, `Wheel_FR`, … A surface that sits inside the others (a wheel behind the body) has no
+outline in the view; guess from its place in the list, or Split by angle on the body to see the
+pieces one at a time.
 
-1. Under **Regions**, look at the **Tunnel** region. Its domain is sized from the car by default:
-   about 5 car lengths behind and 2 in front. Leave it.
-2. Select the inlet and check the speed: 30 m/s. The advisor will warn about a very short tunnel or one
-   where the car blocks more than a few percent of the cross-section.
-3. **The road moves.** On the tunnel's **Tunnel sides**, split them per surface, pick the −Z face
-   (the floor) and press **Moving ground at the free-stream speed**. Without it the floor grows a
-   boundary layer a road does not have, and the underbody flow is wrong.
-4. The wheels should turn too: select each wheel surface's boundary and set **Wall moves** to
-   *Rotates about an axis* with the axis through the wheel's centre along Y, at the rate
-   that gives the road speed at the tyre (speed ÷ tyre radius, in rpm).
-   Skip this for a first run: the drag changes a few percent but the numbers work.
+![After Split apart: eight surfaces in the tree, the selected one drawn in colour](images/01-split-apart.png)
 
-## 4. Choose the solver and the mesh
+The cuts and names are kept on the part and replayed if you import the file again.
+*Agent commands:* `part.surface.preview`, `part.surface.split`, `part.surface.rename`,
+`part.surface.combine`.
 
-1. **Physics**: leave **Steady**, k-ω SST. Turbulent flow at this speed is what this model is for.
-2. **Mesh > Generate**. The automatic mesher makes cells around the car with prism layers on its
-   walls. Look at the mesh scene: the cells should be small near the wheels and the underbody.
-3. For a first run, set **Fidelity** to *Draft*. Draft is fast and rough: good for finding mistakes,
-   not for numbers you will quote.
+## 3. Choose the solver
 
-## 5. Ask for the drag, per part
+The value on each surface needs the finite-volume solver (FV).
 
-1. Right-click **Reports > New report > Force**. Name it `Drag`, direction X (flow runs along +X).
-2. In its panel, tick **Per surface**. The run then gives one value for each surface besides the total.
-   (Without it you get the total only. The advisor reminds you: "Load on the whole body only".)
-3. Add a **Force coefficient** report the same way. Its panel shows the reference area and where it
-   comes from: the car's frontal area along X unless you set another.
-4. Right-click the report and make a monitor plot of it so you can watch the drag settle.
+1. In the tree open **Solvers** and click **Flow solver**. Set **Solver** to *Finite volume RANS,
+   steady*.
+2. Set **Turbulence** to *k-ω SST*. FluidCraft may have chosen *k-ω SST + γ transition* ("Chosen
+   by: FluidCraft (automatic)"). The transition model needs the first cell next to the wall to be
+   very thin, which the automatic mesh does not make by default, so for a car pick plain k-ω SST.
+   "Chosen by" then reads *you (locked)*.
 
-## 6. Run and read
+You can also let Studio do the first part: once step 6 asks for a value for each surface while the
+lattice solver is on, the **Next** box above the tree says so and offers a button **Use the
+finite-volume solver**.
 
-1. Press **Run**. The *Before you run* window shows the estimate and the advisor's remarks. Read
-   them, then go on. Residuals, the drag and the coefficient update live.
-2. A steady run stops when its residuals reach their limits. Check that the **Drag** curve is
-   flat before you believe the number: the advisor's convergence check (*settled*) says so.
-3. **Results > Report values** opens a table: the total drag, and under it each surface's drag and
-   its share in %. On a road car the wheels often carry a good fifth to a third of the drag and the mirrors a few
-   percent; yours will differ with the model.
-4. Make a scene to see why: **Results > New scene > Scalar** with *Pressure coefficient* on the car's surfaces
-   shows where the pressure pushes.
+## 4. The tunnel, the road and the wheels
 
-## 7. Make it a number you can trust
+1. **Regions > Tunnel.** The domain is sized from the car: 2 part lengths towards −X, 6 towards
+   +X and 2 to each side. **Tick "Ground at the part's lowest point".** Without it the floor of
+   the tunnel is two car lengths below the car, and a moving road there does nothing for the
+   wheels.
+2. **The road moves with the wind.** Right-click **Tunnel sides** in the tree and pick **Split by
+   surface (4)**: you get Tunnel sides −Y, +Y, −Z and +Z. Select **Tunnel sides −Z** (the floor) and press **Moving
+   ground at the free-stream speed**. The side becomes a wall that slides at the inlet speed
+   (*Wall moves: Slides*, velocity 30 0 0 m/s). Press it after you have set the speed. Without a
+   moving road the floor grows a boundary layer a road does not have, and the flow under the car is wrong.
 
-* Re-run with **Fidelity** *Standard*, then *Final*. A drag that moves more than a few percent between
-  two fidelities is not converged in the mesh: the **Parameter study** (Study tab) runs the grids and
-  gives an uncertainty.
-* **Create HTML report** (Results) writes the setup, the plots and the advisor's remarks into one page.
-* **Save as macro…** (Edit > History) keeps the commands that worked as a file, which **Play macro…**
-  runs on another car.
+   ![Tunnel sides −Z as a wall that slides at 30 m/s](images/01-moving-ground.png)
+3. **The wheels turn** (skip this for a first run: the drag changes by a few percent, but the
+   numbers work). Right-click **Part surface (wall)** and pick **Split by surface**, select a
+   wheel's boundary and set **Wall moves** to *Rotates about an axis*. Give the **Axis origin**
+   (the wheel's centre, X, Y and Z in metres), an **Axis direction** of `0 -1 0` (the bottom of
+   the tyre then moves towards +X, like the road) and the **Rotation rate** in rpm: speed ÷ tyre
+   radius × 9.55. At 30 m/s and a radius of 0.33 m that is 868 rpm. Repeat for each wheel.
+
+## 5. The mesh
+
+The finite-volume solver makes its mesh from **Meshes > Automated mesh**: a *Base size*, the cell
+size on the surfaces and the prism layers on the walls. The defaults give about 200 000 cells for the
+test car: quick and rough. Press **Generate** on the **Mesh** tab to look at it before you run
+(Run makes it anyway), and **Check** to find the worst cells.
+
+The advisor keeps a note that "the cells next to the wall are the wrong size for the wall
+treatment" on the default mesh. For a first run read it as "this drag is a rough number": thinner
+prism layers and a finer mesh are for the numbers you will quote (step 8).
+
+## 6. Ask for the drag, per part
+
+**Reports** already holds *Drag force*, *Drag coefficient*, *Lift force* and *Side force*.
+
+1. Select **Drag force**. The direction is +X, the way the wind blows. Tick **Per surface**: the
+   run then gives one value for each surface besides the total.
+
+   ![The Drag force report with Per surface ticked](images/01-drag-per-surface.png)
+2. Do the same on **Drag coefficient**. Its panel shows the reference area it divides by: the car's
+   frontal area along X (1.97 m² for the test car).
+3. The **Force monitor** plot under **Plots** has **Show each surface**: one line for each surface.
+
+## 7. Run and read
+
+1. Press **Run** (Solve tab, or Ctrl+R). FluidCraft makes the mesh, then iterates. The bar at the
+   bottom shows the iteration, seconds per iteration, memory and time left. The plots and the
+   scenes update as it goes. The run stops at 2000 iterations or when the residuals reach 1e-5.
+2. **Results > Values** opens a table: the total drag, and under it each surface's drag and its
+   share in %. *Mean*, *Minimum* and *Maximum* are over the last quarter of the run.
+
+   ![The Report values table: the total and each surface's value and share](images/01-report-values.png)
+3. Look at the **Force monitor**: the total and each surface as lines. Check that the total has
+   stopped moving before you believe the number.
+
+   ![The Force monitor with a line for each surface](images/01-force-per-surface.png)
+4. **Results > New scene > Pressure** shows where the pressure pushes on the car.
+
+A steady run on a blunt car often never settles into one state, because the wake sheds vortices.
+The advisor then says so ("The flow never settles into one state …") and offers **Make the run
+transient**: the run then follows the flow in time and the report gives its mean.
+
+## 8. Make it a number you can trust
+
+* Make the mesh finer and run again (**Meshes > Automated mesh**: halve the *Base size*, make the
+  prism layers thinner). A drag that moves more than a few percent between two meshes is not
+  converged in the mesh.
+* **Tools > Create HTML report** writes the setup, the plots and the advisor's remarks into one
+  page.
+* **Edit > History… > Journal** keeps what you did and can **Save as macro…** for **Play macro…**
+  on another car.
 
 ## If it does not look right
 
 | You see | Probably | Do |
 |---|---|---|
-| Drag 5× too high | Car in mm read as metres | Fix the unit on the part |
-| Drag too low, flow under the car looks stuck | Fixed floor | Moving ground (step 3) |
-| Wheels and body in one surface | Angle too high | Split by angle with a lower angle |
-| Residuals do not fall | Mesh poor at sharp edges | **Mesh > Check**: look at the worst cells |
-| Per-surface values add up to less than the total | Some surfaces are not in the report | The total includes every surface of the part |
+| A car 4 500 m long in the view | Millimetres read as metres | Set **Units** on the part to mm |
+| "…which the lattice Boltzmann solver does not give" in the Next box | A value for each surface asked of the lattice solver | Press **Use the finite-volume solver** (step 3) |
+| Drag low and no flow under the car | The floor is far below, or does not move | **Ground at the part's lowest point** and **Moving ground** (step 4) |
+| The wheels and the body are one surface | Wheels share edges with the body | Split by angle with a lower angle (step 2) |
+| Residuals do not fall | Poor cells at sharp edges | **Mesh > Check**: look at the worst cells |
+| The drag curve keeps wobbling | A steady run on a blunt body | **Make the run transient** (step 7) |
 
 ## Do it with an AI agent
 
 Give the agent the file and say: "Set up this car in a 30 m/s wind tunnel with a moving ground, split the
 car into body, wheels and mirrors, and report drag per part." It uses the same commands as above,
 and the advisor checks it as it goes. See [AI agents](../ai-agents.md).
-
----
-*Status: written from the user guide and the command layer; screenshots to be added after a full run of this case in Studio.*
