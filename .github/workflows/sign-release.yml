@@ -1,0 +1,131 @@
+# Signs the Windows programs of a release that is already published, without building anything
+# again. Runs only when started by hand (Actions tab → Sign release → Run workflow); start it on
+# `main`, which the Azure federated credential matches.
+#
+# It takes the `windows-x64` zip from the release with the given tag, signs every .exe in it with
+# Azure Artifact Signing (the same steps as the job sign-windows in release.yml: keep the two in
+# step), checks the signatures, packs the zip again and puts it on the release in place of the
+# unsigned one. The tag, the release text and the other files are not touched. A copy of the
+# signed zip is also kept as an artifact of the run. Needs the six AZURE_* secrets
+# (packaging/README.md, "Code signing").
+name: Sign release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the published release whose Windows zip is signed, for example v0.10.0"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sign-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    runs-on: windows-latest
+    permissions:
+      contents: write # replaces the Windows zip on the release
+      id-token: write # OpenID Connect sign-in to Azure
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Check the tag and the Azure secrets
+        shell: bash
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID || vars.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID || vars.AZURE_SUBSCRIPTION_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT || vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT || vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE || vars.AZURE_SIGNING_PROFILE }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error title=Wrong tag::The tag must look like v0.10.0, not '$TAG'"
+            exit 1
+          fi
+          missing=""
+          for name in AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_SUBSCRIPTION_ID AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT AZURE_SIGNING_PROFILE; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error title=Azure signing is not set up::Missing:$missing (packaging/README.md, Code signing)"
+            exit 1
+          fi
+      - name: Get the Windows zip from the release
+        shell: bash
+        run: |
+          mkdir dist
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*-windows-x64.zip' --dir dist
+          ls -l dist
+          FILES=(dist/*-windows-x64.zip)
+          if [ "${#FILES[@]}" != 1 ] || [ ! -f "${FILES[0]}" ]; then
+            echo "::error title=Wrong number of files::Expected one *-windows-x64.zip on release $TAG"
+            exit 1
+          fi
+      - name: Unpack the Windows package
+        shell: bash
+        run: |
+          mkdir unpacked
+          # 7z reports its errors on stdout: show them when it fails
+          LOG=$(7z x dist/*-windows-x64.zip -ounpacked 2>&1) || { echo "$LOG" >&2; exit 1; }
+          ls unpacked
+      - name: Sign in to Azure
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID || vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID || vars.AZURE_SUBSCRIPTION_ID }}
+      # signs every .exe in the package: the three programs, the quick-test program and the reference-case programs
+      - name: Sign the Windows programs
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT || vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT || vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE || vars.AZURE_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\unpacked
+          files-folder-filter: exe
+          files-folder-recurse: true
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: FluidCraft
+          description-url: https://fluidcraft.io
+      - name: Check that every program is signed
+        shell: pwsh
+        run: |
+          $bad = 0
+          Get-ChildItem -Path unpacked -Recurse -Filter *.exe | ForEach-Object {
+            $sig = Get-AuthenticodeSignature -FilePath $_.FullName
+            "{0,-10} {1}  {2}" -f $sig.Status, $_.Name, $sig.SignerCertificate.Subject
+            if ($sig.Status -ne 'Valid') { $bad++ }
+          }
+          if ($bad -gt 0) { throw "$bad program(s) are not validly signed" }
+      - name: Pack the signed Windows package
+        shell: bash
+        run: |
+          ZIP=$(ls dist/*-windows-x64.zip)
+          NAME=$(basename "$ZIP" .zip)
+          rm "$ZIP"
+          # same layout as the unsigned zip: one folder, named like the zip, at the top
+          LOG=$(cd unpacked && 7z a "../dist/$NAME.zip" "$NAME" 2>&1) || { echo "$LOG" >&2; exit 1; }
+          ls -l "dist/$NAME.zip"
+          sha256sum "dist/$NAME.zip"
+      # a copy to fall back on: the next step deletes the unsigned file from the release before it uploads this one
+      - name: Keep a copy of the signed zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-signed
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 30
+      - name: Put the signed zip on the release
+        shell: bash
+        run: |
+          gh release upload "$TAG" dist/*-windows-x64.zip --repo "$GITHUB_REPOSITORY" --clobber
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | "\(.name)  \(.size) bytes  \(.updatedAt)"'

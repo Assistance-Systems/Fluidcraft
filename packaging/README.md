@@ -126,7 +126,7 @@ by accident.
 | `AZURE_TENANT_ID` | Directory (tenant) ID of the Microsoft Entra tenant |
 | `AZURE_CLIENT_ID` | Application (client) ID of the app registration that the workflow signs in as |
 | `AZURE_SUBSCRIPTION_ID` | ID of the Azure subscription that holds the signing account |
-| `AZURE_SIGNING_ENDPOINT` | endpoint of the signing account's region, for example `https://weu.codesigning.azure.net/` (West Europe) |
+| `AZURE_SIGNING_ENDPOINT` | endpoint of the signing account's region, for example `https://neu.codesigning.azure.net` (North Europe) |
 | `AZURE_SIGNING_ACCOUNT` | name of the Artifact Signing account |
 | `AZURE_SIGNING_PROFILE` | name of its Public Trust certificate profile |
 
@@ -147,6 +147,14 @@ Set up in Azure, once:
    credential.
 5. Give that app the role **Artifact Signing Certificate Profile Signer** on the signing account
    (or on the certificate profile).
+
+**Sign release** (Actions tab → Sign release → Run workflow, on `main`) signs a release that is
+already published, for example the first one, which was made before the signing was set up. Give
+the tag, for example `v0.10.0`. It downloads the `windows-x64` zip of that release, signs every
+`.exe` in it as above, checks the signatures, packs the zip again and replaces the file on the
+release. Nothing is built again, and the tag, the release text and the other files stay as they
+are. A copy of the signed zip is kept for 30 days as an artifact of the run. The federated
+credential matches a run on `main`: do not start it on a tag.
 
 A signature names the publisher, and Windows trusts it, but Microsoft says SmartScreen's
 reputation for a file still builds up with downloads, so a warning can remain for a while. When
