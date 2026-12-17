@@ -42,8 +42,16 @@ the next time Studio starts. Nothing is sent by itself.
 The advisor notices a part that is one surface, and a force report that takes the whole
 body only, and says how to get a force on each surface.
 
+Mesher
+------
+The mesher retries prism layers that fail with fewer layers (two thirds, down to 2), and
+warns in capital letters when none fit.
+
 More physics
 ------------
+Most of these are new and not validated yet: their validation cases are set up, and
+VALIDATION.md says where each one stands.
+
 Free-surface runs take the turbulence model that the physics picks, and DES, DDES, IDDES,
 LES (WALE, Smagorinsky) and SST-SAS run with a free surface, with optional damping of the
 turbulence at the interface. A model the free-surface solver does not have is now an error
@@ -54,15 +62,12 @@ between the phases and gas that expands as the pressure falls.
 
 Mooring lines can be dynamic (lumped mass), with clump weights and buoys.
 
-A finite-element solid for fluid-structure interaction handles large deflections. It is
-checked against Turek and Hron's flag benchmarks (CSM1 to CSM3).
+A finite-element solid for fluid-structure interaction handles large deflections. Turek and
+Hron's flag (CSM1 to CSM3) is set up as validation cases.
 
 The turbulence models take each cell's own molecular viscosity, so water heated at a wall
 and shear-thinning fluids now follow the published wall-friction correlations (Petukhov;
 Dodge and Metzner) more closely.
-
-The mesher retries prism layers that fail with fewer layers, and warns in capital letters
-when none fit.
 
 Results that change
 -------------------
