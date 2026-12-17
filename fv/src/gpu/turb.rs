@@ -220,7 +220,8 @@ impl GpuTurbulence {
         let grad_omega = dev.cell_vector("grad-omega")?;
         let k_matrix = dev.matrix()?;
         let omega_matrix = dev.matrix()?;
-        let plain = dev.matrix()?;
+        // the source of the plain (upwind, no non-orthogonal part) matrix the linearisation of the explicit parts compares with
+        let plain = dev.cell_scalar("plain-source")?;
         let gam_k = dev.cell_scalar("gamma-k")?;
         let gam_w = dev.cell_scalar("gamma-omega")?;
         let gam_kf = dev.face_scalar("gamma-k-face")?;
@@ -286,7 +287,7 @@ impl GpuTurbulence {
             for i in 0..3 {
                 dev.grad_least_squares(plan, &u[i], &tb.grad_u[i])?;
                 dev.update_boundary(plan, &u[i], Some(&tb.grad_u[i]))?;
-                dev.grad_least_squares(plan, &u[i], &tb.grad_u[i])?;
+                dev.grad_least_squares_again(plan, &u[i], &tb.grad_u[i])?;
             }
             step(plan, dev.op("k_t_strain", &[], &[(Ia, &tb.grad_u[0].buf), (Ib, &tb.grad_u[1].buf), (Ic, &tb.grad_u[2].buf), (Oa, &tb.s2.buf)], &[], &[], n))?;
             // 2. the wall state
@@ -343,8 +344,8 @@ impl GpuTurbulence {
             dev.update_boundary(plan, &tb.k, Some(&tb.grad_k))?;
             dev.grad_least_squares(plan, &tb.omega, &tb.grad_omega)?;
             dev.update_boundary(plan, &tb.omega, Some(&tb.grad_omega))?;
-            dev.grad_least_squares(plan, &tb.k, &tb.grad_k)?;
-            dev.grad_least_squares(plan, &tb.omega, &tb.grad_omega)?;
+            dev.grad_least_squares_again(plan, &tb.k, &tb.grad_k)?;
+            dev.grad_least_squares_again(plan, &tb.omega, &tb.grad_omega)?;
             let op = dev.op(
                 "k_t_f1",
                 &[],
@@ -378,10 +379,8 @@ impl GpuTurbulence {
             dev.zero_matrix(plan, &tb.k_matrix);
             dev.convection(plan, &tb.k_matrix, flux, &tb.k, scheme, Some(&tb.grad_k))?;
             dev.laplacian(plan, &tb.k_matrix, &gam_kf, &tb.k, Some(&tb.grad_k))?;
-            dev.zero_matrix(plan, &plain);
-            dev.convection(plan, &plain, flux, &tb.k, Convection::Upwind, None)?;
-            dev.laplacian(plan, &plain, &gam_kf, &tb.k, None)?;
-            step(plan, dev.op("k_t_loss", &[], &[(Ia, &plain.source.buf), (Ib, &tb.k.cells.buf), (Oa, &tb.k_matrix.source.buf), (Ob, &tb.k_matrix.diag.buf)], &[], &[], n))?;
+            dev.plain_boundary_source(plan, &plain, flux, &gam_kf, &tb.k)?;
+            step(plan, dev.op("k_t_loss", &[], &[(Ia, &plain.buf), (Ib, &tb.k.cells.buf), (Oa, &tb.k_matrix.source.buf), (Ob, &tb.k_matrix.diag.buf)], &[], &[], n))?;
             // the time term comes after the linearisation of the explicit parts (`solve_transport`)
             if transient {
                 ddts.push(dev.ddt(plan, &tb.k_matrix, &tb.k)?);
@@ -393,10 +392,8 @@ impl GpuTurbulence {
             dev.zero_matrix(plan, &tb.omega_matrix);
             dev.convection(plan, &tb.omega_matrix, flux, &tb.omega, scheme, Some(&tb.grad_omega))?;
             dev.laplacian(plan, &tb.omega_matrix, &gam_wf, &tb.omega, Some(&tb.grad_omega))?;
-            dev.zero_matrix(plan, &plain);
-            dev.convection(plan, &plain, flux, &tb.omega, Convection::Upwind, None)?;
-            dev.laplacian(plan, &plain, &gam_wf, &tb.omega, None)?;
-            step(plan, dev.op("k_t_loss", &[], &[(Ia, &plain.source.buf), (Ib, &tb.omega.cells.buf), (Oa, &tb.omega_matrix.source.buf), (Ob, &tb.omega_matrix.diag.buf)], &[], &[], n))?;
+            dev.plain_boundary_source(plan, &plain, flux, &gam_wf, &tb.omega)?;
+            step(plan, dev.op("k_t_loss", &[], &[(Ia, &plain.buf), (Ib, &tb.omega.cells.buf), (Oa, &tb.omega_matrix.source.buf), (Ob, &tb.omega_matrix.diag.buf)], &[], &[], n))?;
             if transient {
                 ddts.push(dev.ddt(plan, &tb.omega_matrix, &tb.omega)?);
             }

@@ -925,7 +925,7 @@ impl GpuSimple {
         let around = SolveAround { before: merged.then_some(&before), after: (merged && last).then_some(&self.after_pressure), read: if merged && last { &[(&self.res, &self.res_stage)] } else { &[] } };
         let job = |m| SolveJob { a: &self.ap, x: &self.p.cells, method: m, c };
         let (mut infos, mut read) = match self.dev.solve_with(&[job(method)], &around) {
-            Err(e) if matches!(method, DeviceMethod::PcgAmg(_)) => {
+            Err(e) if method.is_amg() => {
                 self.pressure_fallback = Some(e);
                 self.dev.solve_with(&[job(DeviceMethod::Pcg)], &around)?
             }

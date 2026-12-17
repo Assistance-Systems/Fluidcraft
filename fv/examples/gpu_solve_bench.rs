@@ -13,7 +13,11 @@
 //! (the GPU's Jacobi), `--no-f32`, `--no-f64`, `--cycle V|W|F` and `--max-coarse N` (the AMG settings
 //! of the CPU's and the GPU's cycle), `--every N` (the most iterations between read-backs of the GPU's
 //! convergence scalars), `--unfused` (the GPU's programs without the fused Krylov kernels and the
-//! fused coarse part of the AMG cycle, to compare the dispatches an iteration; the answers are the same).
+//! fused coarse part of the AMG cycle, to compare the dispatches an iteration; the answers are the same),
+//! `--mixed` (two more rows in 64-bit numbers on a device matrix, as the pressure solves of `GpuTwoPhase` and `GpuSimple` run them:
+//! the AMG-PCG with the 64-bit cycle (`DeviceMethod::PcgAmg`) and with the mixed-precision solve (`DeviceMethod::PcgAmgMixed`: the
+//! recurrences and the residual in 64-bit numbers, only the multigrid cycle in 32-bit numbers; the same tolerance, the answer to
+//! it); under each row the host's cost of the solve (submissions, read-backs, dispatches) and the device's memory and bytes the cycle moves).
 //!
 //! One row per solver and mesh. The GPU rows are the solve with the mesh upload, workspace and pipelines
 //! made ("1st"), and again with them kept ("reuse", the best of three). The CPU AMG's row is the second
@@ -37,7 +41,7 @@ fn main() {
     let mut sizes = Vec::new();
     let (mut jump, mut tol) = (1.0, 1e-8);
     let (mut dic, mut amg_on, mut jacobi, mut f32_on, mut f64_on, mut every) = (true, true, true, true, true, 0usize);
-    let mut unfused = false;
+    let (mut unfused, mut mixed) = (false, false);
     let mut settings = AmgSettings::default();
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -70,6 +74,7 @@ fn main() {
                 i += 1
             }
             "--unfused" => unfused = true,
+            "--mixed" => mixed = true,
             "--no-dic" => dic = false,
             "--no-amg" => amg_on = false,
             "--no-jacobi" => jacobi = false,
@@ -132,6 +137,70 @@ fn main() {
             row("CPU AMG", info.iterations, t1, t.elapsed().as_secs_f64(), diff, first.converged && info.converged);
             if reference.is_none() {
                 reference = Some(x);
+            }
+        }
+        if mixed && f64_on && amg_on {
+            // the pressure solves of the time steppers: a matrix on the device, the cycle in 64-bit numbers and in 32-bit numbers
+            let c = Controls { tolerance: tol, rel_tol: 0.0, max_iter: 20000 };
+            let mut rows = Vec::new();
+            for (name, mixed_cycle) in [("GPU f64 AMG dev", false), ("GPU f64 AMG mixed", true)] {
+                let method = if mixed_cycle { gpu::DeviceMethod::PcgAmgMixed(settings) } else { gpu::DeviceMethod::PcgAmg(settings) };
+                gpu::clear_cache();
+                let mut d = gpu::FvDevice::new(&ctx, &m, Precision::F64).unwrap_or_else(|e| panic!("device operators: {e}"));
+                if unfused {
+                    d.set_fuse(gpu::Fuse { krylov: false, coarse_rows: 0 });
+                }
+                let mat = d.matrix().unwrap();
+                mat.upload(&a).unwrap();
+                let x = d.cell_scalar("x").unwrap();
+                let zero = vec![0.0; nc];
+                let run = |d: &mut gpu::FvDevice| {
+                    x.upload(&zero).unwrap();
+                    let before = gpu::stats();
+                    let t = Instant::now();
+                    let info = d.solve(&mat, &x, method, &c).unwrap_or_else(|e| panic!("GPU solve: {e}"));
+                    (info, t.elapsed().as_secs_f64(), gpu::stats().since(before))
+                };
+                let (info, first, first_cost) = run(&mut d);
+                let x1 = x.download().unwrap();
+                let (mut best, mut cost) = (f64::INFINITY, first_cost);
+                for _ in 0..3 {
+                    let (_, s, k) = run(&mut d);
+                    if s < best {
+                        best = s;
+                        cost = k;
+                    }
+                }
+                let diff = reference.as_ref().map_or(f64::NAN, |r| rel_diff(&x1, r));
+                row(name, info.iterations, first, best, diff, info.converged);
+                let w = d.work.as_ref().unwrap();
+                let mib = |b: u64| b as f64 / 1048576.0;
+                let (disp, hier, cyc, extra) = if mixed_cycle {
+                    (w.mixed_dispatches(), w.mixed_hierarchy_bytes(), w.mixed_cycle_bytes(), w.mixed_workspace_bytes())
+                } else {
+                    (w.damg_dispatches(), w.damg_hierarchy_bytes(), w.damg_cycle_bytes(), 0)
+                };
+                println!(
+                    "{:>9} {:>4}  {:<16} 1st solve: {first_cost}; reuse solve: {cost}; {disp} dispatches an iteration; hierarchy {:.2} MiB{}, model of the bytes a cycle moves {:.2} MiB",
+                    "",
+                    "",
+                    "  host cost:",
+                    mib(hier),
+                    if extra > 0 { format!(" (+ {:.2} MiB of 32-bit matrix and vectors)", mib(extra)) } else { String::new() },
+                    mib(cyc)
+                );
+                rows.push((info.iterations, hier + extra, cyc));
+            }
+            if let [(i64, h64, b64), (imx, hmx, bmx)] = rows[..] {
+                println!(
+                    "{:>9} {:>4}  {:<16} iterations {imx} against {i64} ({:.2}), hierarchy bytes {:.2} of the 64-bit cycle's, cycle bytes {:.2}",
+                    "",
+                    "",
+                    "  mixed / 64-bit:",
+                    imx as f64 / i64.max(1) as f64,
+                    hmx as f64 / h64.max(1) as f64,
+                    bmx as f64 / b64.max(1) as f64
+                );
             }
         }
         for (on, prec) in [(f64_on, Precision::F64), (f32_on, Precision::F32)] {
