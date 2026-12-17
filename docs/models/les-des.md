@@ -253,16 +253,23 @@ resolved, and a RANS-quality grid in the boundary layers (Spalart 2001).
 
 ## Validation
 
-Not validated yet. Skeletons with set-ups and sources: `validation/fv-les-decaying-isotropic`
-(Comte-Bellot & Corrsin 1971), `validation/fv-les-channel-retau395` (Moser, Kim & Mansour
-1999), `validation/fv-les-cylinder-re3900` (Parnaudeau et al. 2008) and
-`validation/fv-ddes-backstep` (Driver & Seegmiller 1985). The channel now runs as a periodic,
-pressure-gradient-driven case (`fv/tests/les_channel_retau395.rs`; its quick tier, a small mesh over
-three flow-through times, holds the mean-flow momentum balance to 0.3 %), but its coarse-grid run
-(an estimated 12 hours) and the DNS rows are not done; the decaying isotropic turbulence needs a
-spectrum initialiser. Their quick tier runs the smoke tests in `fv/tests/les_des.rs`; the models'
-unit tests are in `fv/src/turbulence/les.rs` and `des.rs` (Smagorinsky viscosity in linear
-shear, WALE zero in pure shear, DDES shielding of an attached boundary layer, and more).
+**LES: partial; DES, DDES, IDDES and SAS: not validated yet.**
+
+* `validation/fv-les-decaying-isotropic` (Comte-Bellot & Corrsin 1971) runs: 32³ cells, WALE and Smagorinsky, a random solenoidal start with the
+  measured spectrum at x/M = 42, compared at 98 and 171 below the box's cut-off (`fv/tests/les_decaying_isotropic.rs`, 104 s). The energy of
+  the shells below 0.96 1/cm is within 10.5 % of the experiment's and the decay between the stations within 1.9 %; all resolved shells hold 9–14 % too little energy
+  and the top shell 78–86 % too little: the bounded central scheme (upwind at local extrema) and the model drain the smallest resolved scales (without an explicit
+  model the resolved energy is within 3 %; plain central differencing piles energy up at the cut-off). The 64³ run is defined, not run. Status **partial**.
+* `validation/fv-les-channel-retau395` (Moser, Kim & Mansour 1999) runs as a periodic, pressure-gradient-driven case (`fv/tests/les_channel_retau395.rs`; its quick tier,
+  a small mesh over three flow-through times, holds the mean-flow momentum balance to 0.3 %), but its coarse-grid run (an estimated 12 hours) and the DNS rows are not done.
+* `validation/fv-les-cylinder-re3900` (Parnaudeau et al. 2008) and `validation/fv-ddes-backstep` (Driver & Seegmiller 1985) are skeletons whose quick tier runs the
+  smoke tests in `fv/tests/les_des.rs`.
+* With a free surface: `validation/vof-standing-wave-viscous-decay` (exact viscous decay of a standing wave, Lamb; Chandrasekhar; Prosperetti) runs every model on a
+  laminar wave: each leaves the decay of the run without a model alone (0.04 %), but the run without a model misses the exact decay by −37 % (see
+  [free-surface-des.md](free-surface-des.md)).
+
+The models' unit tests are in `fv/src/turbulence/les.rs` and `des.rs` (Smagorinsky viscosity in linear shear, WALE zero in pure shear, DDES shielding of an
+attached boundary layer, and more).
 
 ## Limitations
 
@@ -279,7 +286,8 @@ shear, WALE zero in pure shear, DDES shielding of an attached boundary layer, an
 * The dynamic model averages its coefficient locally (no homogeneous directions) and clips
   backscatter.
 * The statistics are cell fields: no wall-face means (mean friction), spectra or spanwise
-  averaging yet.
+  averaging yet. (The spectrum of a periodic box is estimated by a small FFT inside the
+  decaying-turbulence test, together with the spectral synthesis of its start field; neither is a solver feature.)
 
 ## References
 

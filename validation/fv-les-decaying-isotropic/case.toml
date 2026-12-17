@@ -11,9 +11,9 @@ u0 = 10.0                      # m/s, the tunnel speed (time t = x / U0)
 nu = 1.5e-5                    # m^2/s, air
 stations_tU0_over_M = [42.0, 98.0, 171.0]
 start_station = 42.0
-model = "LES: WALE (default), Smagorinsky with C_s = 0.17 (Lilly's value for isotropic turbulence), dynamic Smagorinsky"
+model = "LES: WALE (C_w 0.325) and Smagorinsky with C_s = 0.17 (Lilly's value for isotropic turbulence)"
 convection_momentum = "bounded central differencing"
-time_scheme = "BDF2 (PIMPLE), automatic time step at Courant 0.5"
+time_scheme = "BDF2 (PIMPLE), 3 outer iterations, time step M/U0 (32^3) or M/(2 U0) (64^3)"
 
 [domain]
 shape = "cube with periodic boundaries in all three directions"
@@ -30,17 +30,33 @@ cells = [64, 64, 64]
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "partial"
 work_package = "VAL-LES"
-tests = "Subgrid models of LES on homogeneous decaying turbulence: energy spectra and the decay of kinetic energy; the quick tier runs a few LES steps with each subgrid model on a tiny channel"
+tests = "LES (WALE, Smagorinsky) of decaying isotropic turbulence in a periodic box against the spectra of Comte-Bellot and Corrsin at U0 t/M = 98 and 171: energy of the resolved shells, the decay between the stations and the shell spectrum, started from the measured spectrum at 42"
 doc = ""
 runner = "cargo-test"
 
-# Not built yet (periodic pairs exist; needs a spectrum initialiser and the box's spectrum after
-# the run): the quick tier runs the smoke test of the three subgrid models instead.
+# Quick: the initialiser (small FFT, spectral synthesis of the start field, the table against the measured r.m.s., the solver's projection).
 [[harness.run]]
-grid = "smoke-subgrid-models"
+grid = "initialiser"
 tier = "quick"
 package = "fluidcraft-fv"
-test = "les_des"
-filter = "les_subgrid_models_run_a_few_finite_steps"
+test = "les_decaying_isotropic"
+filter = "initialiser_"
+
+# Quick: 32^3 cells, WALE and Smagorinsky, 129 steps each (about 100 s on 4 cores).
+[[harness.run]]
+grid = "32-cubed"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "les_decaying_isotropic"
+filter = "quick_32_cubed"
+
+# Full: 64^3 cells, the same two models (workstation: about 25 minutes on 4 cores, 2.8 s per step, 258 steps per model).
+[[harness.run]]
+grid = "64-cubed"
+tier = "full"
+package = "fluidcraft-fv"
+test = "les_decaying_isotropic"
+filter = "full_64"
+ignored = true

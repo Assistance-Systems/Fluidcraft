@@ -1,0 +1,25 @@
+# Acceptance criteria. The runs are cargo tests that assert themselves (README.md): no [[check]] here, as the harness
+# reads no metrics from a cargo-test run. Bounds are in fv/tests/vof_standing_wave_decay.rs; each is above what was measured
+# at 32 cells per wavelength by a margin, and the reason is written here.
+#
+# The exact solver (always asserted):
+#   free-surface limit equals Lamb's closed form: 1e-7 relative (measured 1e-9)
+#   inviscid limit equals sqrt(g k (rho1 - rho2)/(rho1 + rho2)) and the capillary-gravity value: 1e-6 (measured 5e-10)
+#   gas layer: the excess decay over Lamb's within 12 % of 4 beta_gas (measured 2.8 %): thin-layer theory is an estimate, order sqrt(epsilon) = 1 % off
+#   mirror symmetry (fluids swapped, gravity reversed): 1e-9 (measured below 1e-10)
+#   rows of reference.csv equal the solver's roots: 1e-6 (the digits written there)
+# The runs with a model against the baseline without one (asserted, 32 cells per wavelength; the flow is laminar, a few in Reynolds number,
+# so a model must not change what the baseline does):
+#   decay rate within 1 % of the baseline's (measured at most 0.04 %); above the fit's own sensitivity to its window (0.6 % of the exact rate between two windows)
+#   frequency within 0.2 % of the baseline's (measured at most 0.001 %)
+#   mean nu_t/nu over the liquid below 1 % and the largest cell below 5 % (measured 1.0e-3 and 1.6e-3; the k-omega models start from nu_t/nu = 1e-3)
+#   water volume conserved to 1e-10 (measured 1e-15); the damped-cosine fit leaves under 2 % of the initial amplitude as r.m.s. residual (measured 0.3 %)
+#   interface damping (B = 10): nu_t in the cells the surface cuts below 1 % of the undamped run's (measured 3e-5)
+# NOT asserted, and why the case is `not-validated`: the baseline against the exact decay rate and frequency. Measured with no model:
+#   cells per wavelength:        16        32        64
+#   decay rate error:         -2.2 %   -36.6 %   -47.1 %   (exact 0.66037 1/s)
+#   frequency error:          +5.2 %    +1.0 %    -2.5 %   (exact 7.71954 rad/s)
+# The error grows with the resolution: the solver's momentum equation takes the viscous stress as div(mu grad u) without div(mu (grad u)^T), which halves the
+# normal viscous stress that damps a wave across the interface (the leading decay is the half of 2 nu k^2 = 0.79 1/s, plus the interface layer); numerical
+# damping compensates at 16 cells and fades at 64. Adding the omitted term explicitly ((grad u)^T grad mu, as the rotating zones do) gave +29 % at 32 cells (decay)
+# and -1.2 % (frequency): an overshoot, not the exact value, so it is not offered as a fix. No bound on the baseline is set until the interface stress is right.

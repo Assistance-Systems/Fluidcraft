@@ -2099,7 +2099,7 @@ quick-tier case below was run, and so were the longer runs named in the sections
 | Dynamic lumped-mass mooring | `mooring-dynamic-static-catenary`, `-string-frequency`, `mooring-static-catenary` | `mooring-dynamic-oscillated-cable`: 30 measured tensions, mean error 2.6 %, largest 6.8 % | `mooring-dynamic-deepcwind-decay`: dynamic lines within 0.4 % of the quasi-static period | **met** |
 | Eulerian population balance, interphase heat, gas expansion | `eulerian-terminal-slip`, `eulerian-heated-particles-relaxation`, Boyle's law in `eulerian-subsea-plume-expansion`; `eulerian-pb-smoluchowski-constant` (bubble number −0.17 %, Sauter diameter +0.6 to +2.0 %, mean volume +11 to +24 % with classes of ratio 2) and `eulerian-pb-breakage-constant` (number −1.55 %, second moment +1.9 %, Sauter diameter +0.43 %) against exact solutions | `eulerian-drift-flux-ishii`: gas hold-up of a 2-D column against Zuber & Findlay with Ishii's (1977) constants, −7.0 % and −8.5 % (+1.0 % with the lateral forces off): a published correlation, not measurements (the measured profiles of Milgram 1983, Lucas et al. 2005, Deen et al. 2001 and Wang et al. 1987 are in figures, no open table was found) | conservation of the gas volume by coalescence and break-up; hold-up of a column against the drag law's own drift-flux balance | **met on a correlation** (partial: no measured benchmark with open numbers) |
 | Per-cell viscosity in the turbulence models and the property laws | `fv-power-law-channel`, `fv-bingham-channel` | `turbulent-pipe-heated-viscosity-correction`: wall friction over Dean's of a heated channel against the DNS of water with temperature-dependent viscosity (Modesti & Ceci, arXiv:2611.14276, Table 1): +7.9 % with the per-cell viscosity, +14.7 % without; `props-water-viscosity` (IAPWS R12-08, Table 4) tests the property law only | the same heated channel with and without the local viscosity (wall shear 0.751 against 0.794 of the isothermal) | **met, partial** (DNS table read by automated extraction, developing RANS channel, Petukhov's formula unconfirmed) |
-| Free-surface DES, DDES, IDDES, LES, SAS and interface damping | none (a small standing wave against the exact viscous decay is planned, not built) | none run: `fv-les-channel-retau395` builds and its quick tier runs, the coarse run against the Moser–Kim–Mansour DNS is not run and the DNS rows are missing (data hosts unreachable) | closed-box smoke tests of the switches and the damping; periodic LES channel momentum balance within 0.3 % | not met |
+| Free-surface DES, DDES, IDDES, LES, SAS and interface damping | `vof-standing-wave-viscous-decay`, run: the exact two-fluid solution is built and checked (Lamb's closed form to 9 digits, the inviscid limit, mirror symmetry), but the VOF baseline without a model misses the exact decay rate by −36.6 % at 32 cells per wavelength (−2.2 % at 16, −47.1 % at 64; frequency +1.0 %, +5.2 %, −2.5 %): the solver's viscous stress leaves out ∇·(μ(∇u)ᵀ) | none run for the free surface: `fv-les-channel-retau395` builds and its quick tier runs, the coarse run against the Moser–Kim–Mansour DNS is not run and the DNS rows are missing (data hosts unreachable); for single-phase LES `fv-les-decaying-isotropic` is run against Comte-Bellot & Corrsin (**partial**: decay 98 → 171 within 1.9 %, energy below 0.96 1/cm within 10.5 %, all resolved shells 9–14 % low, the top shell 78–86 % low) | the same wave with LES (WALE, Smagorinsky), SST-DDES, SST-IDDES, SST-SAS, interface damping and SA-DDES on: decay rate within 0.04 % and frequency within 0.001 % of the run without a model, ν_t/ν below 2e-3, the damping lowers ν_t at the interface 3.7e4 times; closed-box smoke tests; periodic LES channel momentum balance within 0.3 % | not met |
 
 ### Finite-element solid for FSI: Turek & Hron CSM and the coupled panel
 
@@ -2246,10 +2246,11 @@ the lid-driven cavity at Re = 100 and n = 0.5, 1 and 1.5, table 3 of arXiv:2407.
 
 The quick runs of the nine cases (`vof-interface-damping-stratified`, `vof-des-hydraulic-jump`,
 `vof-des-surface-piercing-cylinder`, `vof-les-plunging-breaker`, `fv-ddes-backstep`, `fv-sas-square-cylinder`,
-`fv-les-channel-retau395`, `fv-les-decaying-isotropic`, `fv-les-cylinder-re3900`) pass (0.3 to 1.0 s once built) and check the
-switches, the damping and the restart on small closed boxes. None of the benchmarks is built (they need periodic
-spans or the full geometries and hours of a workstation), so nothing is compared with a measurement; all nine stay
-not validated. The published reattachment length of the Driver & Seegmiller step (6.26 ± 0.10 H) and the Strouhal
+`fv-les-channel-retau395`, `fv-les-decaying-isotropic`, `fv-les-cylinder-re3900`) pass (0.3 to 1.0 s once built, 104 s for the decaying turbulence) and check the
+switches, the damping and the restart on small closed boxes. Of the benchmarks only one is built (the others need periodic
+spans or the full geometries and hours of a workstation): `fv-les-decaying-isotropic`, whose quick tier is now a 104 s run compared
+with the Comte-Bellot & Corrsin spectra (below, **partial**); the other eight are compared with no measurement and stay not
+validated. The published reattachment length of the Driver & Seegmiller step (6.26 ± 0.10 H) and the Strouhal
 number of the Lyn et al. square cylinder are in the cases' `reference.csv`.
 
 `fv-les-channel-retau395` now builds from the case contract (periodic pairs in x and z, a pressure-drop drive of u_τ²/δ, WALE, time
@@ -2260,7 +2261,33 @@ the Moser–Kim–Mansour DNS rows are missing: the data hosts (turbulence.oden.
 sandbox; the command, the download and the conversion are in `validation/fv-les-channel-retau395/pc-run.md`. The solver's automatic LES time
 step takes the case's initial speed as its reference (a channel started at 1 m/s runs at a Courant number above 2 along the flow):
 the tests set their own step. The decaying isotropic turbulence case and an exact free-surface case (standing-wave decay with the
-scale-resolving model on) are not built. These models stay **not met**.
+scale-resolving model on) are built and run, in the next two sections. These models stay **not met**: the wall-resolved LES channel
+is not run, and the free-surface baseline misses the exact decay.
+
+### LES of decaying isotropic turbulence: Comte-Bellot & Corrsin (`fv-les-decaying-isotropic`, partial)
+
+Grid turbulence of mesh M = 5.08 cm at 10 m/s, three-dimensional spectra at U0 t/M = 42, 98, 171 (Comte-Bellot & Corrsin 1971, Table 3; the numbers are read from the open
+file of the University of Utah Turbulence Generator, agree with a second file of it digit for digit and integrate to 3/2 u'² of the measured r.m.s. within +3.4, +0.7, −1.1 %; the
+paper's own table was not readable here). The LES (periodic box of 11 M, air, 32³ cells, WALE C_w 0.325 and Smagorinsky C_s 0.17, bounded central convection, BDF2 at M/U0, 0.35 s a step)
+starts at station 42 from a random solenoidal field with the measured shell spectrum (spectral synthesis, fixed seed, the solver's own projection: divergence 2 → 4e-12 1/s, energy −0.6 %),
+runs the time t = x/U0 to the later stations and is compared below the box's cut-off (1.74 1/cm). Resolved energy over the measured energy below the same wavenumber, stations 98 / 171
+(WALE | Smagorinsky): shells 1–3 (k < 0.39 1/cm) 1.050 / 0.969 | 1.048 / 0.971; shells 1–8 (k < 0.96 1/cm) 1.078 / 1.105 | 1.052 / 1.076; all 15 resolved shells 0.898 / 0.915 | 0.864 / 0.878;
+decay 98 → 171 +1.9 % | +1.7 %; single shells 2–8 within 27 / 44 % | 25 / 40 %, shells 9–15 up to 78 / 82 % | 83 / 86 % low. The result does not depend on the seed or the time step (about 1 %); the bounded central scheme and the model
+together drain the smallest scales (no explicit model: energy 0.972 / 0.994; plain central differencing with WALE: 1.289 / 1.077 and a pile-up at the cut-off). **Partial**: the energy-containing
+scales and the decay match, the spectrum near the cut-off and single shells do not. The 64³ run is defined and not run (`cargo test --release -p fluidcraft-fv --test les_decaying_isotropic full_64 -- --ignored --nocapture`,
+258 steps of 2.8 s, about 12 minutes a model, 25 minutes for both); it is what can move the case to validated.
+
+### Viscous decay of a standing wave with scale-resolving models on (`vof-standing-wave-viscous-decay`, not validated yet)
+
+A wave of one tank width (1 m, a k = 0.1) on a liquid of ν = 0.01 m²/s under air in a closed free-slip tank, 32 cells per wavelength. The exact decay rate and frequency are the least damped root of the
+two-fluid viscous dispersion relation (Lamb 1932 art. 349; Chandrasekhar 1961 sec. 92; Prosperetti 1976, 1981), solved in the test: 0.66037 1/s and 7.7195 rad/s (Lamb's free surface 0.66119 and 7.7290).
+Without a turbulence model the VOF solver gives 0.4189 1/s (−36.6 %) and 7.7944 rad/s (+1.0 %); at 16 and 64 cells −2.2 % and −47.1 % (frequency +5.2 %, −2.5 %): the error grows with
+the resolution because the momentum equation takes the viscous stress as ∇·(μ∇u) without ∇·(μ(∇u)ᵀ), which halves the normal stress that damps a potential flow at the surface (the
+omission is documented in the solver's header). Adding the term explicitly in a throw-away experiment gave +28.9 % in the decay rate and −1.2 % in the frequency: an overshoot, not
+the exact value, so no fix was made. With LES (WALE, Smagorinsky), SST-DDES, SST-IDDES, SST-SAS, SST-DDES with interface damping (B = 10) and SA-DDES switched on, the decay rate is within 0.04 % and the frequency within
+0.001 % of the run without a model (the flow is laminar, a Reynolds number of a few; ν_t/ν at most 1.6e-3 in a cell, 1e-3 mean), the water volume is conserved to 1e-15, and the damping lowers ν_t in the interface cells from 7.4e-4 to 2e-8 of ν.
+That is a coupling check (the models do no harm to laminar flow, to a thousandth of ν), not a validation: the baseline misses the exact solution, so the case is **not validated yet**.
+Quick tier 165 s; the 64-cell run is defined (`full_64`, about 15 minutes).
 
 ### Scale-resolving turbulence on the GPU (finite-volume solver, `gpu` feature)
 
@@ -2303,7 +2330,8 @@ since.
 
 | Model | Case | Reference | Compare | Status |
 |---|---|---|---|---|
-| LES (subgrid models) | `fv-les-decaying-isotropic` | Comte-Bellot & Corrsin (1971), J. Fluid Mech. 48 | Decay of the energy spectrum | Not validated yet: needs a spectrum initialiser (periodic pairs exist) |
+| LES (subgrid models) | `fv-les-decaying-isotropic` | Comte-Bellot & Corrsin (1971), J. Fluid Mech. 48 | Decay of the energy spectrum | **Partial** (32³: energy below 0.96 1/cm within 10.5 %, decay 98 → 171 within 1.9 %, all resolved shells 9–14 % low, the top shell 78–86 % low; spectra read from a secondary open file; 64³ run not done) |
+| Scale-resolving models with a free surface | `vof-standing-wave-viscous-decay` | Exact: Lamb (1932) art. 349; Chandrasekhar (1961) sec. 92; Prosperetti (1976, 1981) | Decay rate and frequency of a small standing wave on a viscous liquid, model off and on | Not validated yet (model off misses the decay rate by −36.6 % at 32 cells per wavelength: the VOF viscous stress lacks ∇·(μ(∇u)ᵀ); every model within 0.04 % of the model-off run) |
 | LES | `fv-les-channel-retau395` | Moser, Kim & Mansour (1999), Phys. Fluids 11 | Mean velocity and Reynolds stresses at Re_τ 395 | Not validated yet: the case runs (quick tier: 105 steps, momentum balance within 0.3 %); the coarse run and the DNS rows wait for a PC (batch 2) |
 | LES | `fv-les-cylinder-re3900` | Parnaudeau et al. (2008), Phys. Fluids 20 | Recirculation length, wake profiles | Not validated yet |
 | DES (DDES) | `fv-ddes-backstep` | Driver & Seegmiller (1985), AIAA J. 23; NASA TMR | Reattachment length x_r/H 6.26 ± 0.10 | Not validated yet |
