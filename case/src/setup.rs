@@ -2550,12 +2550,38 @@ impl MeshLength {
     }
 }
 
+/// What kind of cells the automated mesh is made of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum Mesher {
+    /// Hexahedral cells from an octree cut by the parts and snapped onto them (trimmed mesh): the
+    /// fastest per cell, and the one with prism layers.
+    #[default]
+    Trimmed,
+    /// Tetrahedra: the octree's lattice cut along the parts. Robust round any shape, but needs
+    /// several times the cells of a polyhedral mesh for the same accuracy.
+    Tet,
+    /// Polyhedral cells of 12 to 14 faces (the dual of the tetrahedra): about the accuracy of the
+    /// trimmed mesh with fewer cells, at a higher cost per cell.
+    Polyhedral,
+}
+
+impl Mesher {
+    pub fn is_default(&self) -> bool {
+        *self == Mesher::Trimmed
+    }
+}
+
 /// The automated mesh's settings beyond its base size and prism layer count, each automatic
 /// (`None`) until you set it. FluidCraft works the automatic ones out from the part, the flow
 /// and the settings you made; a case written before they existed has them all automatic.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AutoMeshControls {
+    /// The kind of cells (automatic: trimmed hexahedra).
+    #[serde(default, skip_serializing_if = "Mesher::is_default")]
+    pub mesher: Mesher,
     /// Cell size on the parts' surfaces (automatic: the base size halved four times).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_size: Option<MeshLength>,

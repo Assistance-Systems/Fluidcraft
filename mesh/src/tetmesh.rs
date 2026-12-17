@@ -11,18 +11,24 @@
 //!    take the sign of a near node they share an edge with, since an edge shorter than a node's
 //!    distance cannot cross the surface.
 //! 2. **Warping.** A node whose edge to a node on the other side of the surface is crossed
-//!    closer than `warp` of its length moves onto the surface (its closest point). It is then
-//!    "on" the surface and none of its edges are cut. This keeps the cut points away from the
-//!    nodes, so no sliver is made by a cut next to a node. It is the vertex warping of Labelle
-//!    and Shewchuk's isosurface stuffing (ACM Trans. Graphics 26(3), 2007), on this lattice.
-//! 3. **Cutting.** An edge between a node outside and one inside gets a cut node at the zero of
-//!    the linearly interpolated distance, moved onto the surface. The part of every tetrahedron
-//!    on the outside is a convex polytope of at most six nodes, cut into tetrahedra by *pulling*:
+//!    closer than `warp` of its length moves along that edge to the crossing, so it lies on the
+//!    surface and none of its edges are cut. This keeps the cut points away from the nodes, so no
+//!    sliver is made by a cut next to a node. It is the vertex warping of Labelle and Shewchuk's
+//!    isosurface stuffing (ACM Trans. Graphics 26(3), 2007), on this lattice. (Moving the node to
+//!    the closest point of the surface instead, or moving the cut nodes there, tilts the tetrahedra
+//!    around them into slivers: it was tried first and left 300 bad tetrahedra on a reindeer.)
+//! 3. **Cutting.** An edge between a node outside and one inside gets a cut node where the edge
+//!    crosses the triangles of the body. The part of every tetrahedron on the outside is a convex
+//!    polytope of at most six nodes, cut into tetrahedra by *pulling*:
 //!    the cone from the node with the lowest number over the faces that do not contain it, each
 //!    face fanned from its own lowest node. Two tetrahedra that share a face cut it into the same
 //!    triangles, so the mesh conforms, and no cut needs a decision about its neighbours.
 //! 4. The faces that belong to one tetrahedron only are the boundary: those on a side of the
 //!    domain are that side's patch, the others are the body's, named for the nearest surface.
+//!
+//! 5. **Smoothing.** The few tetrahedra the cut leaves flat (a node close to the plane of three
+//!    nodes on the surface) are straightened by [`crate::optimise::improve`], which moves the nodes
+//!    that are not on the surface.
 //!
 //! Thin parts (thinner than the lattice) that no edge crosses twice are not seen, as with any cell
 //! size: the surface size and the curvature and gap refinement of the plan are what resolve them.
@@ -43,14 +49,17 @@ pub struct TetOptions {
     /// A node moves onto the surface when an edge from it is crossed within this fraction of its
     /// length (0 for never; below 0.5).
     pub warp: f64,
-    /// Move the cut nodes onto the surface (they sit at the linear zero of the distance
-    /// otherwise).
-    pub project: bool,
+    /// Sweeps of [`crate::optimise::improve`] over the faces above [`SMOOTH_LIMIT`] degrees of
+    /// non-orthogonality (0 for none).
+    pub smooth: usize,
 }
+
+/// The non-orthogonality (degrees) the smoothing brings the faces below, where it can.
+pub const SMOOTH_LIMIT: f64 = 60.0;
 
 impl Default for TetOptions {
     fn default() -> TetOptions {
-        TetOptions { warp: 0.3, project: true }
+        TetOptions { warp: 0.3, smooth: 30 }
     }
 }
 
@@ -67,6 +76,8 @@ pub struct TetReport {
     pub cuts: usize,
     /// Tetrahedra whose volume is nearly zero.
     pub flat: usize,
+    /// What the smoothing did.
+    pub smoothing: crate::optimise::OptimiseReport,
 }
 
 /// A tetrahedral mesh of the domain with the bodies cut out.
@@ -106,6 +117,52 @@ impl Bodies {
     fn inside(&self, p: V3) -> bool {
         self.solids.iter().any(|s| s.inside(p))
     }
+
+    /// Where the segment from `a` to `b` crosses the triangles: the fractions of its length of
+    /// the first and of the last crossing.
+    fn crossings(&self, a: V3, b: V3) -> Option<(f64, f64)> {
+        let pad = 1e-9 * norm(sub(b, a));
+        let q = Aabb {
+            lo: [a[0].min(b[0]) - pad, a[1].min(b[1]) - pad, a[2].min(b[2]) - pad],
+            hi: [a[0].max(b[0]) + pad, a[1].max(b[1]) + pad, a[2].max(b[2]) + pad],
+        };
+        let (mut first, mut last) = (f64::INFINITY, f64::NEG_INFINITY);
+        self.bvh.query_box(&q, |i| {
+            if let Some(t) = segment_hits(a, b, &self.tris[i]) {
+                first = first.min(t);
+                last = last.max(t);
+            }
+        });
+        first.is_finite().then_some((first, last))
+    }
+}
+
+/// The fraction of the segment from `a` to `b` at which it crosses triangle `t`, if it does (the
+/// Möller–Trumbore test, a hair of slack at the edges of the triangle so a segment through an
+/// edge is seen by both of its triangles).
+fn segment_hits(a: V3, b: V3, t: &[V3; 3]) -> Option<f64> {
+    let d = sub(b, a);
+    let e1 = sub(t[1], t[0]);
+    let e2 = sub(t[2], t[0]);
+    let h = cross(d, e2);
+    let det = dot(e1, h);
+    if det.abs() <= 1e-14 * norm(e1) * norm(e2) * norm(d) {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let s = sub(a, t[0]);
+    let u = dot(s, h) * inv;
+    const EPS: f64 = 1e-9;
+    if !(-EPS..=1.0 + EPS).contains(&u) {
+        return None;
+    }
+    let q = cross(s, e1);
+    let v = dot(d, q) * inv;
+    if v < -EPS || u + v > 1.0 + EPS {
+        return None;
+    }
+    let f = dot(e2, q) * inv;
+    (-EPS..=1.0 + EPS).contains(&f).then(|| f.clamp(0.0, 1.0))
 }
 
 /// Mesh the domain of `spec` with tetrahedra, the bodies of `spec` (its surfaces that remove
@@ -237,68 +294,76 @@ pub fn generate_with(spec: &OctreeSpec, opts: &TetOptions, progress: &Progress) 
     };
     let side: Vec<u8> = x.iter().map(|&p| on_side(p)).collect();
 
-    // warping: the node of a crossed edge that the crossing is near moves onto the surface
+    // where the surface crosses every edge that has a node outside and one inside, as fractions
+    // of the edge from its outside node to the first and to the last crossing
+    let crossed: Vec<usize> = (0..edges.len())
+        .filter(|&k| {
+            let (a, b) = ends(edges[k]);
+            sign[a] != sign[b]
+        })
+        .collect();
+    let outside_first = |k: usize| {
+        let (a, b) = ends(edges[k]);
+        if sign[a] > 0 {
+            (a, b)
+        } else {
+            (b, a)
+        }
+    };
+    let hit: Vec<(f64, f64)> = crossed
+        .par_iter()
+        .map(|&k| {
+            let (p, m) = outside_first(k);
+            bodies.crossings(x[p], x[m]).unwrap_or_else(|| {
+                // no triangle found on the segment: the zero of the interpolated distance
+                let t = match (near[p], near[m]) {
+                    (Some((dp, _, _)), Some((dm, _, _))) => dp / (dp + dm).max(1e-300),
+                    _ => 0.5,
+                };
+                (t, t)
+            })
+        })
+        .collect();
+    let along = |x: &[V3], p: usize, m: usize, t: f64| add(x[p], scale(sub(x[m], x[p]), t));
+
+    // warping: a node moves along its edge to the crossing when the crossing is near it
     let mut state: Vec<i8> = sign.clone();
-    let mut warp = vec![false; n];
-    for i in 0..n {
-        if let Some((d, _, _)) = near[i] {
-            if d < 1e-12 * lmax[i] {
-                warp[i] = true;
-            }
-        }
-    }
+    let mut warp_to: Vec<Option<(f64, V3)>> = vec![None; n];
     if opts.warp > 0.0 {
-        for &e in &edges {
-            let (a, b) = ends(e);
-            if sign[a] == sign[b] {
-                continue;
+        for (&k, &(tf, tl)) in crossed.iter().zip(&hit) {
+            let (p, m) = outside_first(k);
+            let len = norm(sub(x[p], x[m]));
+            if tf < opts.warp && side[p] == 0 && warp_to[p].is_none_or(|w| tf * len < w.0) {
+                warp_to[p] = Some((tf * len, along(&x, p, m, tf)));
             }
-            let (Some((da, _, _)), Some((db, _, _))) = (near[a], near[b]) else { continue };
-            let t = da / (da + db).max(1e-300);
-            if t < opts.warp && side[a] == 0 {
-                warp[a] = true;
-            }
-            if 1.0 - t < opts.warp && side[b] == 0 {
-                warp[b] = true;
+            if 1.0 - tl < opts.warp && side[m] == 0 && warp_to[m].is_none_or(|w| (1.0 - tl) * len < w.0) {
+                warp_to[m] = Some(((1.0 - tl) * len, along(&x, p, m, tl)));
             }
         }
     }
-    let phi_old = x.clone();
     for i in 0..n {
-        if warp[i] {
-            if let Some((_, q, _)) = near[i] {
-                if side[i] == 0 {
-                    x[i] = q;
-                }
+        let on_surface = near[i].is_some_and(|(d, _, _)| d < 1e-12 * lmax[i]);
+        if on_surface || warp_to[i].is_some() {
+            if let (false, Some((_, at))) = (on_surface, warp_to[i]) {
+                x[i] = at;
             }
             state[i] = 0;
             report.warped += 1;
         }
     }
-    drop(phi_old);
 
     // the cut nodes, one on every edge between a node outside and a node inside
     let mut cut_of = vec![u32::MAX; edges.len()];
     let mut cut_nodes = 0usize;
-    for (k, &e) in edges.iter().enumerate() {
-        let (a, b) = ends(e);
-        if state[a] * state[b] != -1 {
+    let first_cut = x.len();
+    for (&k, &(tf, _)) in crossed.iter().zip(&hit) {
+        let (p, m) = outside_first(k);
+        if state[p] * state[m] != -1 {
             continue;
         }
-        let (Some((da, _, _)), Some((db, _, _))) = (near[a], near[b]) else { continue };
-        // from the node outside to the one inside
-        let (p, m, dp, dm) = if state[a] > 0 { (a, b, da, db) } else { (b, a, db, da) };
-        let t = dp / (dp + dm).max(1e-300);
-        let lin = add(x[p], scale(sub(x[m], x[p]), t));
-        let len = norm(sub(x[p], x[m]));
-        let mut at = lin;
-        if opts.project && (side[a] & side[b]) == 0 {
-            if let Some((_, q, _)) = bodies.nearest(lin, 0.25 * len) {
-                at = q;
-            }
-        }
-        cut_of[k] = (n + cut_nodes) as u32;
+        cut_of[k] = (first_cut + cut_nodes) as u32;
         cut_nodes += 1;
+        let at = along(&x, p, m, tf);
         x.push(at);
     }
     report.cuts = cut_nodes;
@@ -401,6 +466,14 @@ pub fn generate_with(spec: &OctreeSpec, opts: &TetOptions, progress: &Progress) 
             r *= 4.0;
         }
     })?;
+    progress.at(Stage::Snap, 0.95);
+    let mesh = if opts.smooth > 0 {
+        let (mesh, smoothing) = crate::optimise::improve(&mesh, SMOOTH_LIMIT, opts.smooth);
+        report.smoothing = smoothing;
+        mesh
+    } else {
+        mesh
+    };
     Ok(TetMesh { mesh, sizes: lattice.sizes, report, warnings: lattice.warnings })
 }
 
@@ -502,6 +575,31 @@ mod tests {
             .collect();
         let patches = [PatchSpec::new("all", PatchKind::Patch)];
         let m = build(x.clone(), &cells, &patches, |_, _| 0).unwrap();
+        let area: f64 = m.face_areas()[m.n_internal_faces()..].iter().map(|&a| norm(a)).sum();
+        assert!((area - 6.0).abs() < 1e-9, "{area}");
+    }
+
+    #[test]
+    fn the_lattice_fills_a_domain_with_flat_band_cells_next_to_cubic_ones() {
+        // flat cells (fine in z, coarse in x and y) next to refined cubes: a leaf has the same
+        // neighbour across several rectangles of one face, which must make one interface
+        use crate::octree::FreeSurfaceBand;
+        let mut spec = OctreeSpec::new([0.0; 3], [1.0; 3], 0.25);
+        spec.band = Some(FreeSurfaceBand { z: 0.5, half_thickness: 0.1, dz: 0.03125, dx: 0.125, horizontal: Some([0.25, 0.25, 0.75, 0.75]), wave_height: 0.0 });
+        spec.band_flat_outside = true;
+        spec.spheres.push(RefinementSphere { centre: [0.3, 0.5, 0.5], radius: 0.12, size: 0.0625 });
+        let lat = bcc_lattice(&spec, &Progress::NONE).unwrap();
+        let x = &lat.points;
+        let vol: f64 = lat.tets.iter().map(|t| volume(x, t).abs()).sum();
+        assert!((vol - 1.0).abs() < 1e-9, "{vol}");
+        assert!(lat.tets.iter().all(|t| volume(x, t).abs() > 1e-12), "flat tets");
+        assert!(lat.sizes.len() > 3, "{:?}", lat.sizes);
+        let cells: Vec<Vec<Vec<usize>>> = lat
+            .tets
+            .iter()
+            .map(|t| vec![vec![t[1], t[2], t[3]], vec![t[0], t[3], t[2]], vec![t[0], t[1], t[3]], vec![t[0], t[2], t[1]]])
+            .collect();
+        let m = build(x.clone(), &cells, &[PatchSpec::new("all", PatchKind::Patch)], |_, _| 0).unwrap();
         let area: f64 = m.face_areas()[m.n_internal_faces()..].iter().map(|&a| norm(a)).sum();
         assert!((area - 6.0).abs() < 1e-9, "{area}");
     }

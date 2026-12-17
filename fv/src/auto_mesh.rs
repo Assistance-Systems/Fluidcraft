@@ -19,7 +19,7 @@
 //! "Generate mesh" and the run engine both mesh through these two functions.
 
 use crate::sea_mesh::buffer_layers;
-use fluidcraft_case::setup::{AutoMeshControls, AxisDirection, Domain, MeshZone, SurfaceLayers, ZoneRefine, ZoneShape};
+use fluidcraft_case::setup::{AutoMeshControls, AxisDirection, Domain, MeshZone, Mesher, SurfaceLayers, ZoneRefine, ZoneShape};
 use fluidcraft_case::zones::PhysicsZone;
 use fluidcraft_case::{Input, Resolved, Source};
 use fluidcraft_mesh::layers::{add_layers_with, LayerReport, LayerSpec};
@@ -895,6 +895,9 @@ fn mesh_error(e: MeshError) -> String {
 /// stopping with "meshing was cancelled" when it is cancelled.
 pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, String> {
     let spec = plan.spec();
+    if plan.controls.mesher != Mesher::Trimmed {
+        return generate_cut(plan, &spec, progress);
+    }
     let mut out = fluidcraft_mesh::octree::generate_with(&spec, progress).map_err(mesh_error)?;
     let mut warnings = plan.warnings();
     warnings.extend(out.warnings);
@@ -1028,6 +1031,32 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
         layers,
         warnings,
     })
+}
+
+/// The tetrahedral or polyhedral mesh of a plan ([`Mesher`]): the octree's lattice of
+/// tetrahedra cut along the parts ([`fluidcraft_mesh::tetmesh`]), and for polyhedral cells its
+/// dual. The cut puts nodes on the part surface, so there is no snapping.
+fn generate_cut(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Result<AutoMesh, String> {
+    let mut warnings = plan.warnings();
+    let tm = fluidcraft_mesh::tetmesh::generate_with(spec, &fluidcraft_mesh::tetmesh::TetOptions::default(), progress).map_err(mesh_error)?;
+    warnings.extend(tm.warnings);
+    let mesh = if plan.controls.mesher == Mesher::Polyhedral {
+        progress.at(Stage::Check, 0.0);
+        fluidcraft_mesh::polyhedral::dual(&tm.mesh).map_err(mesh_error)?
+    } else {
+        tm.mesh
+    };
+    if plan.prism_layers.value > 0 {
+        warnings.push("prism layers are not made on tetrahedral and polyhedral meshes yet: the walls have none".to_string());
+    }
+    progress.check().map_err(mesh_error)?;
+    progress.at(Stage::Check, 0.5);
+    let quality = summary(&mesh);
+    if quality.bad_cells > 0 {
+        warnings.push(format!("{} cells have a face above 70° non-orthogonality or no volume", quality.bad_cells));
+    }
+    progress.at(Stage::Check, 1.0);
+    Ok(AutoMesh { mesh, quality, snap: SnapReport::default(), layers: LayerReport::default(), warnings })
 }
 
 /// The quality summary of any polyhedral mesh.

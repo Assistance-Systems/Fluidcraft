@@ -24,7 +24,7 @@ pub const CASE_VERSION: u32 = 2;
 
 pub use fluidcraft_case::objects::{Named, ObjectList};
 pub use fluidcraft_case::plotstyle::PlotStyle;
-pub use fluidcraft_case::setup::{AutoMeshControls, AxisDirection, MeshLength, MeshZone, SurfaceControl, SurfaceLayers, WakeRefinement, ZoneShape};
+pub use fluidcraft_case::setup::{AutoMeshControls, AxisDirection, MeshLength, MeshZone, Mesher, SurfaceControl, SurfaceLayers, WakeRefinement, ZoneShape};
 
 macro_rules! named {
     ($($t:ty),*) => {$(

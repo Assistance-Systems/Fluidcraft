@@ -479,6 +479,19 @@ impl Tree {
         }
         out
     }
+    /// [`Tree::across`] with every leaf once: `across` splits the face by what it found first, so a
+    /// large neighbour can come in several adjacent pieces. Its pieces make up the whole
+    /// rectangle it shares with `c`, which is what is returned for it.
+    fn across_whole(&self, lat: &Lattice, c: &Leaf, axis: usize, plus: bool) -> Vec<(Leaf, [u64; 4])> {
+        let mut out: Vec<(Leaf, [u64; 4])> = Vec::new();
+        for (n, r) in self.across(lat, c, axis, plus) {
+            match out.iter_mut().find(|(m, _)| *m == n) {
+                Some((_, q)) => *q = [q[0].min(r[0]), q[1].max(r[1]), q[2].min(r[2]), q[3].max(r[3])],
+                None => out.push((n, r)),
+            }
+        }
+        out
+    }
 }
 
 /// Distance of the integer `[lo, hi)` interval, in physical units, from `[z0, z1]`.
@@ -958,6 +971,11 @@ pub fn bcc_lattice(spec: &OctreeSpec, progress: &Progress) -> Result<BccLattice,
     }
     let (lat, tree) = refine_tree(spec, progress)?;
     progress.at(Stage::Refine, 0.8);
+    lattice_of(&lat, &tree, band_warnings(spec), progress)
+}
+
+/// The tetrahedral lattice of the leaves of `tree`.
+fn lattice_of(lat: &Lattice, tree: &Tree, warnings: Vec<String>, progress: &Progress) -> Result<BccLattice, MeshError> {
     let mut leaves: Vec<Leaf> = tree.leaves.iter().copied().collect();
     leaves.sort_by_key(|c| (c.lo(2), c.lo(1), c.lo(0), c.l));
     let index: HashMap<Leaf, usize> = leaves.iter().enumerate().map(|(i, c)| (*c, i)).collect();
@@ -982,7 +1000,9 @@ pub fn bcc_lattice(spec: &OctreeSpec, progress: &Progress) -> Result<BccLattice,
                 faces.push(Face { axis, at: c.hi(axis), r: full, a: ia, b: None });
                 continue;
             }
-            for (n, r) in tree.across(&lat, c, axis, true) {
+            // the bipyramid over a shared rectangle needs the whole of it (its axis would lie on
+            // the edge between two pieces)
+            for (n, r) in tree.across_whole(lat, c, axis, true) {
                 faces.push(Face { axis, at: c.hi(axis), r, a: ia, b: Some(index[&n]) });
             }
         }
@@ -1086,7 +1106,7 @@ pub fn bcc_lattice(spec: &OctreeSpec, progress: &Progress) -> Result<BccLattice,
         .map(|(l, n)| ([0, 1, 2].map(|a| lat.h0[a] / 2f64.powi(l[a] as i32)), n))
         .collect();
     sizes.sort_by(|a, b| (a.0[0] * a.0[1] * a.0[2]).total_cmp(&(b.0[0] * b.0[1] * b.0[2])));
-    Ok(BccLattice { points, tets, sizes, warnings: band_warnings(spec) })
+    Ok(BccLattice { points, tets, sizes, warnings })
 }
 
 /// Separating-axis test of a triangle against a box (Akenine-Möller).
@@ -1161,4 +1181,62 @@ fn point_triangle(p: V3, t: &[V3; 3]) -> f64 {
         }
     };
     norm(sub(p, q))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::{build, PatchSpec};
+    use crate::PatchKind;
+
+    /// A unit cube whose left half is one leaf and whose right half has two leaves split in y
+    /// below z = 1/2 and one whole-y leaf above it, as a 2:1 balanced tree can: the leaf above
+    /// meets the left half's face in two pieces, one on each side of the split below.
+    fn staggered() -> (Lattice, Tree) {
+        let lat = Lattice { min: [0.0; 3], n0: [1, 1, 1], h0: [1.0; 3], max_level: [L as u8; 3] };
+        let mut tree = Tree { leaves: HashSet::new(), levels: HashSet::new() };
+        for (l, i) in [
+            ([1, 0, 0], [0, 0, 0]), // x < 1/2
+            ([1, 1, 1], [1, 0, 0]), // x > 1/2, y < 1/2, z < 1/2
+            ([1, 1, 1], [1, 1, 0]), // x > 1/2, y > 1/2, z < 1/2
+            ([1, 0, 1], [1, 0, 1]), // x > 1/2, all y, z > 1/2
+        ] {
+            tree.insert(Leaf { l, i });
+        }
+        (lat, tree)
+    }
+
+    #[test]
+    fn a_large_neighbour_comes_in_two_pieces_from_across_and_whole_from_across_whole() {
+        let (lat, tree) = staggered();
+        let left = Leaf { l: [1, 0, 0], i: [0, 0, 0] };
+        let above = Leaf { l: [1, 0, 1], i: [1, 0, 1] };
+        let pieces: Vec<_> = tree.across(&lat, &left, 0, true).into_iter().filter(|(n, _)| *n == above).collect();
+        assert_eq!(pieces.len(), 2, "{pieces:?}");
+        let whole = tree.across_whole(&lat, &left, 0, true);
+        assert_eq!(whole.len(), 3, "{whole:?}");
+        let half = 1u64 << (L - 1);
+        let w = whole.iter().find(|(n, _)| *n == above).unwrap().1;
+        assert_eq!(w, [0, 2 * half, half, 2 * half]);
+    }
+
+    #[test]
+    fn the_lattice_of_staggered_leaves_has_no_flat_tetrahedra_and_conforms() {
+        let (lat, tree) = staggered();
+        let b = lattice_of(&lat, &tree, vec![], &Progress::NONE).unwrap();
+        let vol = |t: &[usize; 4]| {
+            let x = &b.points;
+            dot(cross(sub(x[t[1]], x[t[0]]), sub(x[t[2]], x[t[0]])), sub(x[t[3]], x[t[0]])) / 6.0
+        };
+        assert!((b.tets.iter().map(|t| vol(t).abs()).sum::<f64>() - 1.0).abs() < 1e-9);
+        assert!(b.tets.iter().all(|t| vol(t).abs() > 1e-9), "flat tetrahedra");
+        let cells: Vec<Vec<Vec<usize>>> = b
+            .tets
+            .iter()
+            .map(|t| vec![vec![t[1], t[2], t[3]], vec![t[0], t[3], t[2]], vec![t[0], t[1], t[3]], vec![t[0], t[2], t[1]]])
+            .collect();
+        let m = build(b.points.clone(), &cells, &[PatchSpec::new("all", PatchKind::Patch)], |_, _| 0).unwrap();
+        let area: f64 = m.face_areas()[m.n_internal_faces()..].iter().map(|&a| norm(a)).sum();
+        assert!((area - 6.0).abs() < 1e-9, "{area}");
+    }
 }
