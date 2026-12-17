@@ -206,6 +206,18 @@ format or the command layer. The Windows package carries the newest version's no
   hull of 146 000 cells on the software device (6 steps, `--gpu` and `--gpu-f32`, a restart and a `--resume`): C_T
   and C_F agree with the CPU run's to 6e-5 in 64-bit numbers. The speed on a real GPU is not yet measured, and the
   KCS hull file itself was not run on the device.
+- **Where the time of the GPU's pressure solve goes, and two optional ways to cut dispatches (experimental).** The example
+  `gpu_amg_profile` times each kernel of one AMG-PCG iteration (64-bit and mixed-precision solves, a box with a
+  coefficient jump or a KCS-like octree mesh with prism layers): dispatches, time and the model's bytes per kernel and level,
+  the sum against the whole iteration replayed, the cost of an empty dispatch, on the GPU's timestamp queries where the
+  adapter has them (`GpuContext::new_profiling`). Two new settings of `AmgSettings`, both off by default and ignored by the CPU:
+  `smoother = Smoother::Chebyshev { degree, ratio, fuse_prolong }` smooths the levels above the fused coarse part with a Chebyshev
+  polynomial of degree 1 to 4 in `D⁻¹A` (one dispatch a degree, no colours: `2 d + 2` dispatches a level, 3 for degree 1, against
+  `2 c + 2` for `c` colours of Gauss–Seidel), and `fuse_convert` puts the mixed solve's conversion up, the copy of the old `z` and the
+  flexible CG's dot products into one kernel (two dispatches and a vector copy fewer, the same numbers). Both reach the 64-bit
+  tolerance and the same answer to 1e-10 as the default on the pressure matrices of the tests; the iterations, dispatches and model's bytes
+  of an iteration are in the `gpu` module's documentation (a 1.73 M cell box: Chebyshev 1 takes 24 dispatches an iteration against 67
+  and 1.16 times the iterations). Counted on a software Vulkan device (`gpu_smoother`); whether either is faster on a real GPU is not measured.
 - **Mixed-precision pressure solve on the GPU (experimental).** `DeviceMethod::PcgAmgMixed` (feature `gpu` of
   `fluidcraft-fv`) solves a pressure matrix on the device by CG in 64-bit numbers (matrix, solution, residual,
   recurrences and stopping rule as before) preconditioned by the multigrid cycle in 32-bit numbers, on a 32-bit copy of the
@@ -224,6 +236,21 @@ format or the command layer. The Windows package carries the newest version's no
   --gpu` and `--gpu-mixed` on a synthetic box hull with the coarse grid (1.72 M cells; C_T of the sixth step differs by
   2e-4, the pressure iterations per step are the same within one). Whether it is faster than the 64-bit cycle on a real
   GPU is not yet measured, and the KCS hull itself was not run with it.
+- **Fewer bytes in the non-pressure phases of the GPU two-phase step (experimental).** `GpuTwoPhase` counted and cut the
+  assembly of its step outside the pressure solves. `gpu::kernel_stats()` gives the dispatches of every kernel name and a
+  byte model (`FvDevice::traffic`); `gpu_twophase_bench --kernels` prints them by phase with a table of the kernels
+  (replay time and rate against the model, `--reps`), and `--case kcs` makes a mesh of the towing-tank pattern (octree,
+  prism layers, SST, level gravity). On that pattern at 38 011 cells the plans of a step went from 308 to 255 dispatches
+  and from 1369 to 1105 MiB of modelled traffic (the tank with SST: 274 to 221 and 325 to 256 MiB; the 3D tank without a
+  model: 165 to 151 and 219 to 203 MiB): the device keeps the inverse of every cell's least-squares matrix
+  (`FvDevice::lsq_kept`, on in 64-bit numbers; `refresh_geometry` makes it again for a changed mesh) instead of making it
+  in each of 19 gradients; the turbulence model's second gradient is made only for the cells with a boundary face; the
+  pressure matrix's coefficients are assembled once per outer iteration instead of for each of its 6 solves; the source of
+  k and ω that the boundary faces make is made without two matrices; the force reconstruction keeps its inverse. The
+  answers are the CPU's to the existing tests' tolerances and the bench's difference from the CPU is unchanged (7.3e-9
+  on the pattern, 1.9e-8 on the tank with SST). The submissions per step, the multigrid solves' two reads each
+  and the heavy level-gravity kernel are not changed. Checked on a software Vulkan device; speed on a real GPU is not yet
+  measured.
 - **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
   now gives the log law on the inlet and in the starting field, on the CPU and the GPU; before,
   the whole inlet took the speed at the reference height. A profile whose speed high up would

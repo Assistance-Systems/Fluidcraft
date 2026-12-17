@@ -48,6 +48,38 @@ pub struct Op {
     bg1: Option<wgpu::BindGroup>,
     groups: (u32, u32),
     _params: wgpu::Buffer,
+    /// The kernel's entry point, the items it was made for (`Params::n`) and, for the dispatches of the AMG
+    /// cycle, the level of the hierarchy: what the per-kernel profile (`prof`) says about the dispatch.
+    pub(super) kernel: &'static str,
+    pub(super) items: u32,
+    pub(super) level: u16,
+    /// Of a Chebyshev step (`amg_op_part`): bit 0 stores the direction, bit 1 reads the previous one.
+    pub(super) aux: u8,
+}
+
+/// The `level` of an op that belongs to no level of the hierarchy.
+pub(super) const NO_LEVEL: u16 = u16::MAX;
+
+impl Op {
+    /// The entry point of the kernel this dispatch runs.
+    pub fn kernel(&self) -> &'static str {
+        self.kernel
+    }
+
+    /// The level of the AMG hierarchy the dispatch works on (`None` for the CG's own kernels).
+    pub fn level(&self) -> Option<usize> {
+        (self.level != NO_LEVEL).then_some(self.level as usize)
+    }
+
+    /// A handle that tells dispatches apart (the dispatch's parameter buffer: a dispatch the cycle visits again is a clone).
+    pub(super) fn id(&self) -> &wgpu::Buffer {
+        &self._params
+    }
+
+    /// The items (`Params::n`: rows, aggregates, vector entries) the dispatch was made for.
+    pub fn items(&self) -> usize {
+        self.items as usize
+    }
 }
 
 /// Seconds the last AMG solve of a workspace spent on its parts (the CPU's work is the hierarchy
@@ -429,7 +461,7 @@ impl Work {
             contents: bytemuck::cast_slice(&p.words()),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        Op { pipe: self.kernels.pipe(kernel), bg0: self.bind(u, v, w, &prm), mat, bg1: None, groups, _params: prm }
+        Op { pipe: self.kernels.pipe(kernel), bg0: self.bind(u, v, w, &prm), mat, bg1: None, groups, _params: prm, kernel, items: p.n, level: NO_LEVEL, aux: 0 }
     }
 
     /// [`Work::op`] with binding 4 (the partial sums) a buffer of the caller's (see `bind_with`).
@@ -440,7 +472,7 @@ impl Work {
             contents: bytemuck::cast_slice(&p.words()),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        Op { pipe: self.kernels.pipe(kernel), bg0: self.bind_with(u, v, w, part, &prm), mat: None, bg1: None, groups, _params: prm }
+        Op { pipe: self.kernels.pipe(kernel), bg0: self.bind_with(u, v, w, part, &prm), mat: None, bg1: None, groups, _params: prm, kernel, items: p.n, level: NO_LEVEL, aux: 0 }
     }
 
     /// An op of an AMG kernel (amg.wgsl): group 1 is `level`, a bind group of one level of the hierarchy.
@@ -457,6 +489,26 @@ impl Work {
     ) -> Op {
         let mut op = self.op(kernel, u, v, w, p, dispatch_dims(self.max_groups, n_groups), None);
         op.bg1 = Some(level.clone());
+        op
+    }
+
+    /// [`Work::amg_op`] with binding 4 of the vector group (`part`) a buffer of the caller's: the Chebyshev smoother's
+    /// direction vector, or the coarse solution the fused prolongation reads.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn amg_op_part(
+        &self,
+        kernel: &'static str,
+        u: Option<&wgpu::Buffer>,
+        v: Option<&wgpu::Buffer>,
+        w: Option<&wgpu::Buffer>,
+        part: &wgpu::Buffer,
+        p: Params,
+        n_groups: usize,
+        level: &wgpu::BindGroup,
+    ) -> Op {
+        let mut op = self.op_with_part(kernel, u, v, w, part, p, dispatch_dims(self.max_groups, n_groups));
+        op.bg1 = Some(level.clone());
+        op.aux = (p.b2 != 0) as u8 | ((p.b3 != 0) as u8) << 1;
         op
     }
 

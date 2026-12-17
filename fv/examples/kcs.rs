@@ -1407,7 +1407,40 @@ mod device {
             if !ctx.supports(prec) {
                 return Err(format!("{} has no 64-bit floats in shaders (SHADER_F64): try --gpu-f32", ctx.adapter_name));
             }
-            let options = GpuTwoPhaseOptions { pressure: DeviceMethod::amg(mixed && !f32), ..GpuTwoPhaseOptions::default() };
+            // Options of the device's multigrid cycle for measurements (the defaults are the tested ones):
+            // KCS_GPU_SMOOTHER = gs | cheb1 | cheb2 | cheb3, KCS_GPU_FUSE_CONVERT = 1 (mixed solves), KCS_GPU_MAX_COARSE = N,
+            // KCS_GPU_CYCLE = v | w | f.
+            let pressure = {
+                use fluidcraft_fv::solve::{Cycle, Smoother};
+                let tune = |mut st: fluidcraft_fv::solve::AmgSettings| {
+                    match std::env::var("KCS_GPU_SMOOTHER").as_deref() {
+                        Ok("gs") | Err(_) => {}
+                        Ok("cheb1") => st.smoother = Smoother::chebyshev(1),
+                        Ok("cheb2") => st.smoother = Smoother::chebyshev(2),
+                        Ok("cheb3") => st.smoother = Smoother::chebyshev(3),
+                        Ok(o) => panic!("KCS_GPU_SMOOTHER {o}: gs, cheb1, cheb2 or cheb3"),
+                    }
+                    if std::env::var("KCS_GPU_FUSE_CONVERT").is_ok() {
+                        st.fuse_convert = true;
+                    }
+                    if let Ok(n) = std::env::var("KCS_GPU_MAX_COARSE") {
+                        st.max_coarse = n.parse().expect("KCS_GPU_MAX_COARSE N");
+                    }
+                    match std::env::var("KCS_GPU_CYCLE").as_deref() {
+                        Ok("v") | Err(_) => {}
+                        Ok("w") => st.cycle = Cycle::W,
+                        Ok("f") => st.cycle = Cycle::F,
+                        Ok(o) => panic!("KCS_GPU_CYCLE {o}: v, w or f"),
+                    }
+                    st
+                };
+                match DeviceMethod::amg(mixed && !f32) {
+                    DeviceMethod::PcgAmg(st) => DeviceMethod::PcgAmg(tune(st)),
+                    DeviceMethod::PcgAmgMixed(st) => DeviceMethod::PcgAmgMixed(tune(st)),
+                    m => m,
+                }
+            };
+            let options = GpuTwoPhaseOptions { pressure, ..GpuTwoPhaseOptions::default() };
             let mut g = GpuTwoPhase::with_options(&ctx, s, prec, options)?;
             let mut note = String::new();
             // 32-bit residuals do not get below a few 1e-7: a tolerance beyond them is run out to the iteration limit

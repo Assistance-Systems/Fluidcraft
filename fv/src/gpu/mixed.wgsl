@@ -16,13 +16,17 @@ struct P { n: u32, i0: u32, i1: u32, i2: u32, sgn: i32, guard: u32, b0: u32, b1:
 
 @group(0) @binding(0) var<storage, read> u64s: array<f64>;
 @group(0) @binding(0) var<storage, read> u32s: array<f32>;
+@group(0) @binding(1) var<storage, read> v64s: array<f64>;
 @group(0) @binding(2) var<storage, read_write> w64s: array<f64>;
 @group(0) @binding(2) var<storage, read_write> w32s: array<f32>;
 @group(0) @binding(3) var<storage, read_write> sc: array<f64>;
 @group(0) @binding(4) var<storage, read_write> isc: array<f32>;
+@group(0) @binding(4) var<storage, read_write> part: array<f64>;
 @group(0) @binding(5) var<uniform> p: P;
 
 const WG: u32 = 256u;
+var<workgroup> sh: array<f64, 256>;
+var<workgroup> sh2: array<f64, 256>;
 
 fn gid(g: vec3<u32>, nw: vec3<u32>) -> u32 {
     return g.x + g.y * nw.x * WG;
@@ -65,4 +69,39 @@ fn m_up(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw
     let i = gid(g, nw);
     if (i >= p.n || stopped()) { return; }
     w64s[i] = f64(u32s[i]) * scale();
+}
+
+// The correction back and the two dot products of the flexible CG in one pass (what `m_up`, the copy of the old
+// z and `k_dot2` of kernels.wgsl do in three): z_old = w64[i], z = f64(u32[i]) * scale written to w64[i], and the
+// partial sums of v . z into part[0 ..] and of v . z_old into part[p.b2 ..] (v = the residual), reduced as k_dot2
+// reduces them: the same numbers bit for bit, one dispatch for three and a vector copy less.
+@compute @workgroup_size(256)
+fn m_up_dot2(@builtin(global_invocation_id) g: vec3<u32>, @builtin(local_invocation_id) l: vec3<u32>,
+             @builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    var a = f64(0);
+    var b = f64(0);
+    if (i < p.n && !stopped()) {
+        let zo = w64s[i];
+        let zn = f64(u32s[i]) * scale();
+        w64s[i] = zn;
+        let ri = v64s[i];
+        a = ri * zn;
+        b = ri * zo;
+    }
+    sh[l.x] = a;
+    sh2[l.x] = b;
+    workgroupBarrier();
+    for (var s = 128u; s > 0u; s = s >> 1u) {
+        if (l.x < s) {
+            sh[l.x] = sh[l.x] + sh[l.x + s];
+            sh2[l.x] = sh2[l.x] + sh2[l.x + s];
+        }
+        workgroupBarrier();
+    }
+    if (l.x == 0u) {
+        let wgi = wid.x + wid.y * nw.x;
+        part[wgi] = sh[0];
+        part[p.b2 + wgi] = sh2[0];
+    }
 }

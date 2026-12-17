@@ -383,6 +383,163 @@
 //! The tests (`gpu_mixed`, and the `mixed_` variants of `gpu_twophase` and `gpu_simple`) are in the 64-bit tolerances:
 //! see the file headers.
 //!
+//! # Where the time of an AMG-PCG iteration goes, and what can be done about it (work package 8a)
+//!
+//! **The profile.** The example `gpu_amg_profile` (module `prof`: [`AmgProfile`], [`Work::profile_amg_iteration`]) makes a
+//! pressure-like matrix (a box of hexahedra with a coefficient jump of `--jump`, 800 by default, or `--mesh kcs`: an octree
+//! mesh of a box in a tank with two prism layers), solves it with the 64-bit cycle and with the mixed-precision solve, and
+//! prints, for one CG iteration, one row per kernel and level: dispatches, the time of one and of all of them (replayed alone,
+//! `--reps` repetitions in one compute pass, the slope between two repetition counts, so the submission cancels; on the GPU's
+//! timestamp queries where the adapter has them, else on the host's clock), the model's bytes and the rate they imply, the sum of the rows
+//! against the whole iteration replayed (what is not the kernels' own time), and the time of an empty dispatch replayed (the floor:
+//! what the launch and the barrier before the next dispatch cost whatever the kernel does). It was run on the software device
+//! only; **its times are not a GPU's**. What it says there is what the program is made of (below). The times are for the card.
+//!
+//! **What an iteration is made of** (a box of 120 cubed = 1.73 M cells, jump 800, V cycle with `AmgSettings::gpu()`, tolerance
+//! 1e-10; 7 levels, the last two fused; colours 2, 2, 2, 8, 10 on the five unfused levels of the 64-bit hierarchy): 67 dispatches in
+//! the 64-bit solve (59 of the cycle, 8 of the CG), 70 in the mixed one; the dispatches of a level are `2 c + 2` for `c` colours (6 on the
+//! three fine levels, 18 and 22 on the next two), so that the two coarse unfused levels, which have 2 % of the entries,
+//! are 40 of the cycle's 59 dispatches. A KCS-like octree mesh with prism layers of 1.2 M cells has 104 in the mixed solve
+//! (the real KCS case of the brief: 128).
+//!
+//! **What was done, each optional and off by default** (every one of them leaves the default program as it was):
+//! * `AmgSettings::smoother = Smoother::Chebyshev { degree, ratio, fuse_prolong }` (`Smoother::chebyshev(d)`): the levels above
+//!   the fused coarse part smooth with a Chebyshev polynomial in `D⁻¹A` instead of colour sweeps: one dispatch per degree and
+//!   no colour list ("The Chebyshev smoother" in the `amg` module). A level is `2 d + 2` dispatches, 3 for `d = 1` (the prolongation
+//!   fused into the post step), against `2 c + 2`.
+//! * `AmgSettings::fuse_convert`: in the mixed-precision solve, the conversion of the correction up, the copy of the old `z` of the flexible CG
+//!   and its two dot products are one kernel (`m_up_dot2`): two dispatches and 24 bytes a cell less, the same numbers (tested: the same
+//!   iterations and final residual to the last bit, the answers equal to 1e-14; on the software device they are equal bit for bit).
+//!
+//! What they gave, counted on the software device (the iterations are the arithmetic's, the dispatches and the model's bytes the
+//! program's; the model counts the cycle's and the CG's passes per iteration, the gathers of neighbours' values taken from the cache):
+//!
+//! | 120³ box, jump 800, V | iterations | dispatches | model MiB | | iterations | dispatches | model MiB |
+//! |---|---|---|---|---|---|---|---|
+//! | | *64-bit cycle* | | | | *mixed* | | |
+//! | Gauss–Seidel (default) | 98 | 67 | 1295 | | 122 | 70 | 1031 |
+//! | + `fuse_convert` | | | | | 122 | 68 | 991 |
+//! | Chebyshev 1 | 114 | 24 | 1009 | | 141 | 27 (25 with `fuse_convert`) | 842 (802) |
+//! | Chebyshev 2 | 83 | 39 | 1688 | | 104 | 42 (40) | 1249 (1210) |
+//! | Chebyshev 3 | 75 | 49 | 2329 | | 93 | 52 | 1637 |
+//!
+//! | KCS-like, 1.2 M cells, mixed, V | iterations | dispatches | model MiB |
+//! |---|---|---|---|
+//! | Gauss–Seidel (default) | 118 | 104 | 631 |
+//! | + `fuse_convert` | 118 | 102 | 604 |
+//! | Chebyshev 1 (+ `fuse_convert`) | 131 | 24 (22) | 544 (517) |
+//! | Chebyshev 2 | 110 | 36 | 785 |
+//! | Chebyshev 3 | 98 | 44 | 1014 |
+//!
+//! On the matrices of the tests (`gpu_smoother`: Poisson on hexahedra, tetrahedra and polyhedra, pinned Neumann, 4:1 and 40:1 flat
+//! and graded cells, jumps of 800 and 1000, the p_rgh matrices of a dam break and a standing wave) the polynomial of degree 2 takes
+//! 0.7 to 0.9 of Gauss–Seidel's iterations when nothing is fused (the smoother on every level but the coarsest), degree 3 0.55 to
+//! 0.8, degree 1 1.0 to 1.2; with the coarse levels fused as by default, where only the larger matrices have a level to smooth,
+//! degree 1 takes 1.0 to 1.06. Both reach the 64-bit tolerance and the same answer to 1e-10.
+//!
+//! **What the model says about time, and what it does not.** The iteration of the brief's measurement (5.5 ms for the 64-bit and
+//! 4.3 ms for the mixed solve of a 1.73 M cell box, 81 dispatches) is not told apart by the V cycles alone: with the CG's passes counted
+//! in the bytes (about 360 MiB of the box's 1295, from the profile's model) the 64-bit and the mixed iteration fit the bytes alone at 245 GB/s,
+//! with only the cycle's bytes counted (the brief's 920 and 579 MiB) a cost of 28 µs a dispatch and 300 GB/s; the W cycle (599 more dispatches, 14.6 ms
+//! more, about 0.7 GiB more bytes) says the dispatches cost about 20 µs each. If a share `f` of the iteration of
+//! Gauss–Seidel is the dispatches and the rest the bytes at one rate, the relative time of a solve (iterations times the time
+//! of an iteration) of the 120³ box is, from the table: Chebyshev 1 0.91 / 0.81 / 0.71 for `f` = 0 / 0.2 / 0.4 in the 64-bit solve and 0.94 / 0.84 / 0.74
+//! in the mixed one (0.90 / 0.80 / 0.70 with `fuse_convert`); Chebyshev 2 1.10 / 0.98 / 0.86 and 1.03 / 0.93 / 0.82; Chebyshev 3 1.38 / 1.21 / 1.05 and
+//! 1.21 / 1.08 / 0.95; `fuse_convert` alone 0.96 to 0.97; on the KCS-like case Chebyshev 1 0.96 / 0.82 / 0.68 (0.91 / 0.77 / 0.64 with
+//! `fuse_convert`). `f` is what the empty-dispatch floor of the profile (the time of an empty dispatch times the dispatches, over the
+//! iteration) measures on the card; the brief's own numbers put it at 0.3 to 0.4 for the box (20 to 28 µs, 81 dispatches, 5.5 ms)
+//! and about a quarter for the KCS (24 µs, 128 dispatches, 12 ms).
+//! These are predictions of a two-term model fitted to three numbers, not measurements: the replayed levels' data stay in the
+//! cache of a card, the polynomial's out-of-place steps and its direction vectors are in the byte model but the model does not know
+//! the cache, and the gathers of the neighbours may cost differently in the two smoothers. A card decides.
+//!
+//! **Other findings of the counts** (64³ box, mixed): the coarsest level at most 512 unknowns instead of the GPU's 128 takes
+//! 57 iterations against 70 with Gauss–Seidel (62 against 72 with Chebyshev 1; the 120³ box 114 against 122, 135 against 141; a
+//! 83 k cell KCS-like mesh 55 against 63), the same dispatches, a dense inverse of 1 MiB (32-bit) to read each cycle, and 5 to 9 ms
+//! more host time per solve in two of the profile's runs (none in a third) (the inverse on the CPU; this includes the software device's fill, which is not
+//! the host's cost on a card): `--max-coarse 512` in the example is the way to see it. The W and F cycles halve the iterations (32 and 33 against 70, 64³ box)
+//! at four times the dispatches (196 and 203 against 46) and 1.45 to 1.7 times the bytes; with the Chebyshev degree 1 the W cycle
+//! is 35 iterations of 78 dispatches and 182 MiB, which is fewer dispatches (2730 against 3220) and fewer bytes (6.2 GiB against 10.7)
+//! in all than the V cycle of Gauss–Seidel (70 iterations of 46 and 156 MiB; the model's bytes are the iteration's, the CG's
+//! passes included): the example prints these totals. `--fuse-rows` 512 to 4096 changes nothing on that box; with none fused (0) it
+//! takes 20 dispatches more (66 against 46) and 65 iterations against 70.
+//!
+//! **Not done.** Colour-contiguous numbering of the rows (so that a colour's rows are a contiguous range and the sweeps read
+//! `start`, `ei` and `b` in order, without the colour list's indirection) was analysed and not made: it permutes the level's
+//! structure, the fine level's vectors in and out and the coarse levels' value fill; the Chebyshev smoother does not use a colour list at all. Workgroup
+//! sizes other than 256 and vector loads were not tried (nothing in the counts decides them; a card does). The `kcs` example has no
+//! `--gpu-profile-kernels` table: `gpu_amg_profile --mesh kcs` makes the pressure matrix of such a mesh
+//! (the profile is of the pressure solve alone). Nothing here was timed on a real GPU.
+//!
+//! # What a two-phase step spends outside the pressure solves (work package 8b)
+//!
+//! The step of [`GpuTwoPhase`] was counted before it was cut. [`kernel_stats`] gives the dispatches of every kernel name
+//! that the plans of a thread encoded since [`reset_kernel_stats`], with the bytes of the model of `FvDevice::traffic`
+//! (every array a dispatch binds once, a face array of a boundary-face or inner-face kernel at its share of the faces, the
+//! face arrays that a cell reads in a gather twice, a kernel over a list of cells at its share of the cells; no cache, so
+//! an upper bound of the traffic and silent about the arithmetic); [`GpuTwoPhase::plans`] lists the plans of a step with
+//! the runs of each; the bench `gpu_twophase_bench --kernels` prints the dispatches, copies and modelled MiB of every phase
+//! of a profiled step and a table of the kernels with the replay time of each (`--reps`, as `gpu_simple_bench` does) and
+//! the rate against the model, and `--case kcs` makes a mesh of the pattern of the towing-tank case (octree cells, prism
+//! layers on a hull patch, SST, level gravity). The solves' own programs are counted in `gpu::stats()` only: of the
+//! 5242 dispatches of a step on the pattern at n = 16 (38011 cells), 4934 were the pressure solves'.
+//!
+//! What the count found, and what was done about it:
+//! - The least-squares gradient (19 calls per step, the largest item at 287 MiB of 1370) made the 3 x 3 matrix of every cell
+//!   again in every call, with a division per face. The matrix is the mesh's (and the empty patches'), so the device keeps
+//!   the weighted difference of every face and the inverse of every cell's matrix ([`FvDevice::grad_least_squares`],
+//!   kernels `k_ls_wd`, `k_ls_inv`, `k_grad_lsi`): a gradient is three multiply-adds a face. They are made by two dispatches
+//!   when the first gradient asks, [`FvDevice::refresh_geometry`] (and [`GpuTwoPhase::refresh_geometry`]) makes them again in
+//!   place for a mesh whose geometry buffers changed, and a field with other empty patches than the mesh's, a binding too
+//!   small for the arrays, or [`FvDevice::lsq_kept`] off give the old kernel. Kept by default in 64-bit numbers only: in
+//!   32-bit numbers the stored inverse rounds differently from the solve of the matrix and took the pressure of the
+//!   boundary-layer test of `gpu_transient` from 2.8e-3 to 3.5e-3 from the CPU's (its tolerance 3e-3); with 64-bit numbers
+//!   the two agree to 1e-14 (`kept_least_squares_geometry`).
+//! - After the boundary values were brought up to date with the first gradient the turbulence model made the whole gradient
+//!   again for the velocity, k and ω; only the cells with a boundary face on a patch that is not empty can differ
+//!   ([`FvDevice::grad_least_squares_again`], `k_grad_lsl`: 5 calls, each over the list of the cells that have such a face).
+//! - The p_rgh matrix's coefficients (zero, Laplacian, gather, 4 arrays cleared) were assembled for every one of the 6
+//!   pressure solves of a step with the same face values: they are made once per outer iteration and the source they leave is
+//!   the base of the others (`matrix_once`, `matrix`; the pin of a closed domain is split in two, `k_pin` modes 1 and 2;
+//!   `k_tp_psrc` reads the base). The numbers are the same ones.
+//! - The k and ω equations assembled two matrices of zero, upwind convection and Laplacian only for their boundary source:
+//!   [`FvDevice::plain_boundary_source`] (`k_plain_src`) makes that source in one dispatch, the same numbers.
+//! - The force reconstruction (`k_tp_recon_i`) reads the faces' areas and the inverse of the cells' matrices it kept, and the
+//!   forces after turbulence reuse the model's velocity gradients (the same inputs).
+//!
+//! The counts of the plans of a profiled step (kernel dispatches, then the modelled MiB), before and after, on a software
+//! device (nothing here was timed on a real card):
+//!
+//! | case | dispatches | copies | MiB model |
+//! |---|---|---|---|
+//! | pattern of the towing tank, n = 16, 38011 cells, SST, level gravity, 3 correctors, 1 non-orthogonal | 308 to 255 | 18 to 19 | 1369.5 to 1105.0 |
+//! | tank 64 x 64, SST, 1 non-orthogonal | 274 to 221 | 17 to 18 | 325.4 to 256.3 |
+//! | tank 24 x 24 x 24, no model, no non-orthogonal | 165 to 151 | 14 to 15 | 219.0 to 202.6 |
+//!
+//! In the pattern case, by phase (dispatches, MiB): momentum assembly 57 and 259 to 57 and 248, pressure assembly 84 and 439
+//! to 49 and 301, turbulence 81 and 376 to 63 and 250, the correction 49 and 117 to 49 and 128 (the kept inverse reads
+//! more and computes less), the phase fraction 33 and 167 and the outputs 4 and 12 unchanged. The answers are the
+//! same ones: the tests of the CPU comparisons are unchanged, and the bench's difference from the CPU of the pattern case
+//! (7.3e-9 at n = 8) and of the tank with SST (1.9e-8 at n = 40) are the same as before.
+//!
+//! Counted and not done:
+//! - The three momentum components share their off-diagonals and, where the conditions are the same, the diagonal: about
+//!   4 % of the bytes, for an assembly that would then differ by component; not done.
+//! - The kernels of the correctors that bind many arrays (`k_tp_hbya`, `k_tp_ucorr`, `k_tp_nocorr`) are held to the 13
+//!   storage buffers a stage may bind: `k_tp_nocorr` binds 13, so fusing `k_tp_gw` into it needs a 14th, and one kernel for
+//!   the three components of `k_tp_hbya` needs more than a stage has.
+//! - The kept inverse for the phase fraction's gradient (`k_a_grad`, 3 calls, 45 MiB) was tried and left out: it needs the
+//!   boundary values in a dispatch of its own, which makes 7 dispatches a sub-step where `gpu_alpha` counts 6, for the matrix
+//!   it saves.
+//! - Host round trips: 16.5 submissions and read-backs per step on the pattern at n = 4: one for the phase fraction, two
+//!   for each of the 6 pressure solves (the multigrid cycle reads the coarsest matrix back for its inverse, then the
+//!   convergence scalars) and one for the turbulence solves, the rest the first blocks of a solve that were too short. The
+//!   two reads of a solve belong to the solver's two-phase start (`amgdev.rs`) and were not changed; the phase fraction's
+//!   submission, the only one before the pressure solves, was not merged into theirs.
+//! - The kernel of the level gravity flux (`k_lg_level`, one dispatch) took 11 % of the replay time of the plan kernels on the
+//!   software device at n = 4: much arithmetic for few bytes, which a card with a slow 64-bit rate would show in the
+//!   "momentum assembly" phase whatever is done about the bytes. Not touched (its file belongs to work package 6c).
+//!
 //! # Precision
 //!
 //! [`Precision::F64`] needs a device with `SHADER_F64` and gives the CPU solver's answer to
@@ -433,6 +590,7 @@ mod kernels;
 mod krylov;
 mod levelgrav;
 mod mesh;
+mod prof;
 mod simple;
 mod transport;
 mod turb;
@@ -445,12 +603,13 @@ pub use amgdev::HostTopology;
 pub use context::{reset_stats, shared_instance, stats, GpuContext, GpuStats, Precision};
 pub use field::{bc_code, DeviceMatrix, GpuArray, GpuField};
 pub use fvk::{FvKernels, Role, P};
-pub use fvops::{Ddt, FvDevice, Op as FvOp, Plan, SolveAround, SolveJob, Step};
+pub use fvops::{kernel_stats, reset_kernel_stats, Ddt, COPY_NAME, FvDevice, KernelStat, Op as FvOp, Plan, SolveAround, SolveJob, Step};
 pub use geom::{geom_key, GeomKey, GpuGeom};
 pub use kernels::{slot, Kernels, N_SCALARS};
 pub use krylov::DeviceMethod;
 pub use levelgrav::{AsBuf, GpuLevelGravity, MAX_GROUP as LEVEL_MAX_GROUP};
 pub use mesh::{mesh_key, Chunk, GpuMesh, MeshKey};
+pub use prof::{AmgProfile, KernelRow, LevelInfo, ProfileOptions};
 pub use simple::{GpuSimple, GpuSimpleOptions, IterationInfo, PhaseTimes};
 pub use transport::{Transport, TransportOptions};
 pub use turb::GpuTurbulence;
