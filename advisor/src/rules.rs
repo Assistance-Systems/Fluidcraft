@@ -366,7 +366,7 @@ pub const CATALOG: &[RuleInfo] = &[
     },
     RuleInfo {
         id: "bp.reports.split_parts",
-        category: Category::Convergence,
+        category: Category::Mesh,
         title: "A part that is one surface",
         why: "An STL file holds triangles and no names, so the part is one surface and a force report on it gives the load on all of it. To see where the drag comes from (wheels, mirrors, the body) the part has to be cut into surfaces; cutting where neighbouring triangles bend sharply follows the edges a designer drew, and each piece can then be renamed and reported on.",
         source: "Siemens STAR-CCM+ user guide (Surfaces: Split by Angle, Split Non-Contiguous), the usual way to get loads per component of an imported surface mesh; ERCOFTAC BPG (post-processing of integral quantities)",

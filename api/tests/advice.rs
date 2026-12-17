@@ -543,6 +543,16 @@ fn a_lattice_result_the_grid_cannot_resolve_is_against_best_practice() {
     let a = advice(&mut s);
     let i = find(&a, "bp.mesh.lattice_under_resolved").unwrap_or_else(|| panic!("the under-resolved lattice is flagged: {a}"));
     assert_eq!((i["severity"].as_str(), i["category"].as_str(), i["node"].as_str()), (Some("warning"), Some("mesh"), Some("meshes/Lattice")), "{i}");
+    // warnings come before tips in the list
+    let rank = |i: &Value| match i["severity"].as_str() {
+        Some("error") => 0,
+        Some("warning") => 1,
+        _ => 2,
+    };
+    let ranks: Vec<i32> = a["advice"].as_array().unwrap().iter().map(rank).collect();
+    assert!(ranks.windows(2).all(|w| w[0] <= w[1]) && ranks.contains(&1) && ranks.contains(&2), "{ranks:?}");
+    // a plain one-body part's "split it into surfaces" tip is about the geometry, not convergence
+    assert_eq!(find(&a, "bp.reports.split_parts").map(|i| i["category"].clone()), Some(json!("mesh")), "{a}");
     let message = i["message"].as_str().unwrap();
     for want in ["24 cells across the body", "indicative, not validated", "0.75 against about 0.44", "70 % high"] {
         assert!(message.contains(want), "{want} missing from {message}");

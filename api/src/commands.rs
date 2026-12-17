@@ -1909,9 +1909,16 @@ fn whole_case(s: &Session) -> Value {
 
 fn advice_list(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
     let list = s.issues();
-    let advice: Vec<Value> = list
-        .iter()
-        .filter(|i| fluidcraft_advisor::is_advice(&i.rule))
+    // errors first, then warnings, then tips (each group keeps the order of the tree)
+    let rank = |i: &&fluidcraft::case::CaseIssue| match i.severity {
+        fluidcraft::case::Severity::Error => 0,
+        fluidcraft::case::Severity::Warning => 1,
+        fluidcraft::case::Severity::Info => 2,
+    };
+    let mut ranked: Vec<&fluidcraft::case::CaseIssue> = list.iter().filter(|i| fluidcraft_advisor::is_advice(&i.rule)).collect();
+    ranked.sort_by_key(rank);
+    let advice: Vec<Value> = ranked
+        .into_iter()
         .map(|i| {
             let mut v = serde_json::to_value(i).unwrap_or_default();
             if let Some(r) = fluidcraft_advisor::rule(&i.rule) {
