@@ -46,6 +46,11 @@ format or the command layer. The Windows package carries the newest version's no
 ## [0.11.0] – 2026-12-17
 
 ### Added
+- **Best-practice advisor in plain words.** Every one of the 247 rules now has a short everyday-language
+  explanation that is shown first; the technical message, reason and source sit under "Technical
+  detail". The advisor window opens with a "Start here" box (the one most important thing, with its fix
+  button) and a one-line introduction to each category. `advice.list` gives `plain` and `main_problem`,
+  `advice.rules` gives `plain` per rule.
 - **The Windows programs are code-signed.** The Release workflow signs `fluidcraft.exe`,
   `fluidcraft-studio.exe`, `fluidcraft-mcp.exe` and the other programs of the Windows package with
   Azure Artifact Signing and a trusted timestamp; the publisher is ASSISTANCE SYSTEMS AS. SmartScreen

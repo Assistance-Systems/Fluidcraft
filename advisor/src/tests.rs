@@ -2216,3 +2216,22 @@ fn one_surface_part_with_a_force_report_is_offered_a_split_and_many_surfaces_a_b
     f.load_parts = Some(LoadPartFacts { parts: vec![("Car".into(), 5, "Body_1".into())], total_only: vec![], loads: 1 });
     assert!(!rules(&f).iter().any(|r| r.starts_with("bp.reports.")));
 }
+
+#[test]
+fn every_rule_has_plain_words() {
+    assert!(missing_plain(RULES).is_empty(), "rules without plain words: {:?}", missing_plain(RULES));
+    for r in RULES {
+        let t = plain(r.id).unwrap();
+        assert!(t.len() > 25 && t.len() < 400, "{}: plain text of odd length", r.id);
+    }
+}
+
+#[test]
+fn main_problem_is_the_worst_open_issue() {
+    use fluidcraft_case::{Issue, NodePath};
+    let n = NodePath::new(&["physics"]);
+    let issues = vec![Issue::warning(n.clone(), "w").rule("bp.physics.compressibility"), Issue::error(n.clone(), "e"), Issue::info(n, "i")];
+    assert_eq!(main_problem(&issues).unwrap().message, "e");
+    assert_eq!(main_problem(&issues[..1]).unwrap().message, "w");
+    assert!(main_problem(&issues[2..]).is_none());
+}
