@@ -28,6 +28,16 @@
 //! of every iteration's momentum plan. The wall distance is the CPU's ([`crate::turbulence::wall_distance`],
 //! computed once when the model is enabled on the host) uploaded with the case.
 //!
+//! # A viscosity that varies
+//!
+//! With a non-Newtonian fluid ([`GpuViscosity`]) the model takes the laminar viscosity of each cell and of each wall face where the
+//! host's does ([`Turbulence::local_nu`](crate::turbulence::Turbulence)): the kernels with the suffix `_v` (the wall state, the near-wall
+//! ω, F1 and the cross diffusion, the diffusivities, F2 and ν_t, the detached-eddy length scale and shielding) read the viscosity of
+//! the cell, or of the boundary face, from the device's own copy of the fluid's viscosity of the latest iteration, instead of the
+//! scalar `nu` of the other kernels, which stay as they were for a fluid with one viscosity. The momentum equations take the
+//! turbulent face viscosity (the wall state's on wall faces) with the fluid's own laminar viscosity of the face in place of
+//! the reference one (`k_t_nu_eff_v`), as the host's momentum equations do.
+//!
 //! # Arithmetic
 //!
 //! The arithmetic is the CPU's, operation for operation, except for the transcendental functions: a
@@ -71,6 +81,7 @@ use super::field::{DeviceMatrix, GpuArray, GpuField};
 use super::fvk::Role::*;
 use super::fvops::{Ddt, FvDevice, Op, Plan, SolveAround, SolveJob, Step};
 use super::krylov::DeviceMethod;
+use super::viscosity::GpuViscosity;
 use crate::ops::{Convection, TimeScheme};
 use crate::simple::Simple;
 use crate::solve::{Controls, SolveInfo};
@@ -176,6 +187,8 @@ pub struct GpuTurbulence {
     pub des: Option<GpuDes>,
     alpha: f64,
     nu: f64,
+    /// With a non-Newtonian fluid: the laminar viscosity the model and the momentum viscosity are made from.
+    variable: Option<VariableViscosity>,
     relax: Vec<Op>,
     nu_ops: Vec<Op>,
     /// The time terms of the k and ω equations (in that order) when the case is transient.
@@ -183,6 +196,15 @@ pub struct GpuTurbulence {
     plan_a: Plan,
     plan_b: Plan,
     wall_faces: Vec<usize>,
+}
+
+/// What a model on a non-Newtonian fluid needs besides the viscosity's own arrays ([`GpuViscosity`]): the molecular viscosity the
+/// last wall state used on every boundary face (`WallState::nu_mol`; the momentum viscosity of the wall faces is moved by
+/// it), and the laminar viscosity of every face the momentum viscosity replaces the reference by.
+#[derive(Clone)]
+pub(super) struct VariableViscosity {
+    pub(super) nu_mol: GpuArray,
+    pub(super) face: GpuArray,
 }
 
 /// What a detached-eddy simulation on SST keeps on the device (cells): the upwind weight σ of the hybrid convection, the
@@ -211,15 +233,32 @@ impl GpuTurbulence {
     /// the host's case, the equations use the velocity components `u` and the face flux `flux` of the
     /// flow solver (buffers the plans are bound to). `Err` for what the device does not have
     /// ([`Turbulence::gpu_blockers`]).
-    pub fn new(dev: &FvDevice, s: &Simple, u: &[GpuField; 3], flux: &GpuArray) -> Result<GpuTurbulence, String> {
+    pub fn new(dev: &FvDevice, s: &Simple, u: &[GpuField; 3], flux: &GpuArray, visc: Option<&GpuViscosity>) -> Result<GpuTurbulence, String> {
         let t = s.turbulence.as_ref().ok_or("the case has no turbulence model")?;
-        Self::from_turbulence(dev, t, s.settings.nu, s.transient.as_ref().map(|tr| (tr.dt, tr.scheme)), u, flux)
+        Self::with_viscosity(dev, t, s.settings.nu, s.transient.as_ref().map(|tr| (tr.dt, tr.scheme)), u, flux, visc)
     }
 
     /// The model `t` on the device for a flow solver that is not a [`Simple`] ([`GpuTwoPhase`](super::GpuTwoPhase)
     /// runs it in the kinematic form with the water's viscosity `nu`): as [`GpuTurbulence::new`], with the time
     /// step and scheme of the time terms (`None`: steady) given directly.
     pub fn from_turbulence(dev: &FvDevice, t: &Turbulence, nu: f64, time: Option<(f64, TimeScheme)>, u: &[GpuField; 3], flux: &GpuArray) -> Result<GpuTurbulence, String> {
+        Self::with_viscosity(dev, t, nu, time, u, flux, None)
+    }
+
+    /// [`GpuTurbulence::from_turbulence`] for a fluid whose molecular viscosity varies from cell to cell and from wall face to
+    /// face (`visc`: a non-Newtonian fluid, [`GpuViscosity`]): the model takes the viscosity of the cell in its blending and
+    /// damping functions and diffusivities, the wall treatment that of each wall face, and the momentum viscosity replaces the
+    /// reference value by the face's own, all as the host's do with [`Turbulence::local_nu`]. `nu` is the reference viscosity
+    /// ([`Simple::settings`](crate::simple::Simple)), which the momentum viscosity is built from before the replacement.
+    pub fn with_viscosity(
+        dev: &FvDevice,
+        t: &Turbulence,
+        nu: f64,
+        time: Option<(f64, TimeScheme)>,
+        u: &[GpuField; 3],
+        flux: &GpuArray,
+        visc: Option<&GpuViscosity>,
+    ) -> Result<GpuTurbulence, String> {
         let blockers = t.gpu_blockers();
         if !blockers.is_empty() {
             return Err(format!("the GPU solver does not have: {}", blockers.join("; ")));
@@ -279,6 +318,10 @@ impl GpuTurbulence {
         let nw_weight_face = boundary("near-wall-weight")?;
         let nw_prod_face = boundary("near-wall-production")?;
         let wdu = GpuArray::new(&ctx, prec, "wall-velocity-difference", nb, 3)?;
+        let variable = match visc {
+            Some(v) => Some(VariableViscosity { nu_mol: boundary("wall-molecular-viscosity")?, face: v.face.clone() }),
+            None => None,
+        };
 
         let mut tb = GpuTurbulence {
             k,
@@ -304,6 +347,7 @@ impl GpuTurbulence {
             des,
             alpha: sst.alpha,
             nu,
+            variable,
             relax: Vec::new(),
             nu_ops: Vec::new(),
             ddts: Vec::new(),
@@ -345,36 +389,62 @@ impl GpuTurbulence {
                     dev.op("k_t_wall_du", &[Own, Sf, Dlt], &[(Ia, &tb.wall_mask.buf), (Ib, &u[i].cells.buf), (Ic, &u[i].boundary.buf), (Ie, &tb.grad_u[i].buf), (Oa, &wdu.buf)], &[], &[i as u32], nb),
                 )?;
             }
-            let op = dev.op(
-                "k_t_wall_state",
-                &[Sf, Dlt],
-                &[(Ia, &tb.wall_mask.buf), (Ib, &wdu.buf), (Oa, &tb.wall_u_tau.buf), (Ob, &tb.wall_y_plus.buf), (Oc, &tb.wall_nu.buf), (Od, &tb.wall_u_t.buf)],
-                &[nu, ekb],
-                &[code],
-                nb,
-            )?;
-            nu_ops.push(op.clone());
+            let op = match (visc, &tb.variable) {
+                (Some(v), Some(var)) => dev.op(
+                    "k_t_wall_state_v",
+                    &[Sf, Dlt],
+                    &[
+                        (Ia, &tb.wall_mask.buf),
+                        (Ib, &wdu.buf),
+                        (Ic, &v.field.boundary.buf),
+                        (Oa, &tb.wall_u_tau.buf),
+                        (Ob, &tb.wall_y_plus.buf),
+                        (Oc, &tb.wall_nu.buf),
+                        (Od, &tb.wall_u_t.buf),
+                        (Oe, &var.nu_mol.buf),
+                    ],
+                    &[ekb],
+                    &[code],
+                    nb,
+                )?,
+                _ => {
+                    let op = dev.op(
+                        "k_t_wall_state",
+                        &[Sf, Dlt],
+                        &[(Ia, &tb.wall_mask.buf), (Ib, &wdu.buf), (Oa, &tb.wall_u_tau.buf), (Ob, &tb.wall_y_plus.buf), (Oc, &tb.wall_nu.buf), (Od, &tb.wall_u_t.buf)],
+                        &[nu, ekb],
+                        &[code],
+                        nb,
+                    )?;
+                    nu_ops.push(op.clone());
+                    op
+                }
+            };
             plan.push(Step::Dispatch(op));
             // 3. the near-wall values: faces, then the cells that are held at them
-            let op = dev.op(
-                "k_t_nw_face",
-                &[Own, Sf, Dlt],
-                &[
-                    (Ia, &tb.wall_mask.buf),
-                    (Ib, &tb.wall_u_tau.buf),
-                    (Ic, &tb.wall_y_plus.buf),
-                    (Id, &tb.k.cells.buf),
-                    (Oa, &tb.omega.boundary.buf),
-                    (Ob, &tb.k.boundary.buf),
-                    (Oc, &nw_omega_face.buf),
-                    (Od, &nw_weight_face.buf),
-                    (Oe, &nw_prod_face.buf),
-                ],
-                &[nu],
-                &[code],
-                nb,
-            )?;
-            nu_ops.push(op.clone());
+            let nw_io = [
+                (Ia, &tb.wall_mask.buf),
+                (Ib, &tb.wall_u_tau.buf),
+                (Ic, &tb.wall_y_plus.buf),
+                (Id, &tb.k.cells.buf),
+                (Oa, &tb.omega.boundary.buf),
+                (Ob, &tb.k.boundary.buf),
+                (Oc, &nw_omega_face.buf),
+                (Od, &nw_weight_face.buf),
+                (Oe, &nw_prod_face.buf),
+            ];
+            let op = match visc {
+                Some(v) => {
+                    let mut io = nw_io.to_vec();
+                    io.push((Ie, &v.field.boundary.buf));
+                    dev.op("k_t_nw_face_v", &[Own, Sf, Dlt], &io, &[], &[code], nb)?
+                }
+                None => {
+                    let op = dev.op("k_t_nw_face", &[Own, Sf, Dlt], &nw_io, &[nu], &[code], nb)?;
+                    nu_ops.push(op.clone());
+                    op
+                }
+            };
             plan.push(Step::Dispatch(op));
             step(
                 plan,
@@ -394,15 +464,19 @@ impl GpuTurbulence {
             dev.update_boundary(plan, &tb.omega, Some(&tb.grad_omega))?;
             dev.grad_least_squares_again(plan, &tb.k, &tb.grad_k)?;
             dev.grad_least_squares_again(plan, &tb.omega, &tb.grad_omega)?;
-            let op = dev.op(
-                "k_t_f1",
-                &[],
-                &[(Ia, &tb.k.cells.buf), (Ib, &tb.omega.cells.buf), (Ic, &tb.y.buf), (Ie, &tb.grad_k.buf), (Ig, &tb.grad_omega.buf), (Oa, &tb.f1.buf), (Ob, &cross.buf)],
-                &[nu],
-                &[],
-                n,
-            )?;
-            nu_ops.push(op.clone());
+            let f1_io = [(Ia, &tb.k.cells.buf), (Ib, &tb.omega.cells.buf), (Ic, &tb.y.buf), (Ie, &tb.grad_k.buf), (Ig, &tb.grad_omega.buf), (Oa, &tb.f1.buf), (Ob, &cross.buf)];
+            let op = match visc {
+                Some(v) => {
+                    let mut io = f1_io.to_vec();
+                    io.push((Ih, &v.field.cells.buf));
+                    dev.op("k_t_f1_v", &[], &io, &[], &[], n)?
+                }
+                None => {
+                    let op = dev.op("k_t_f1", &[], &f1_io, &[nu], &[], n)?;
+                    nu_ops.push(op.clone());
+                    op
+                }
+            };
             plan.push(Step::Dispatch(op));
             // detached-eddy simulation: the factor on the destruction of k, σ, from k, ω, the last ν_t, F1, S² and W²
             if let Some(d) = tb.des.as_mut() {
@@ -412,28 +486,26 @@ impl GpuTurbulence {
                     _ => 2,
                 };
                 let tau = sst.des.as_ref().map_or(1.0, |x| x.time_scale);
-                let op = dev.op(
-                    "k_t_des",
-                    &[],
-                    &[
-                        (Ia, &tb.k.cells.buf),
-                        (Ib, &tb.omega.cells.buf),
-                        (Ic, &tb.nut.buf),
-                        (Id, &tb.f1.buf),
-                        (Ie, &tb.s2.buf),
-                        (Ig, &d.w2.buf),
-                        (Ih, &tb.y.buf),
-                        (Ii, &d.h_max.buf),
-                        (Oa, &d.factor.buf),
-                        (Ob, &d.sigma.buf),
-                        (Oc, &d.shielding.buf),
-                        (Od, &d.les_region.buf),
-                    ],
-                    &[nu, tau, crate::turbulence::C_MU.powf(1.5)],
-                    &[variant],
-                    n,
-                )?;
-                nu_ops.push(op.clone());
+                let cmu15 = crate::turbulence::C_MU.powf(1.5);
+                let des_io =
+                    [(Ia, &tb.k.cells.buf), (Ib, &tb.omega.cells.buf), (Ic, &tb.nut.buf), (Id, &tb.f1.buf), (Ie, &tb.s2.buf), (Ig, &d.w2.buf), (Ih, &tb.y.buf), (Ii, &d.h_max.buf)];
+                let op = match visc {
+                    Some(v) => {
+                        // two kernels: the factor, the shielding and the LES region; the upwind weight
+                        let mut io = des_io.to_vec();
+                        io.extend([(Ij, &v.field.cells.buf), (Oa, &d.factor.buf), (Oc, &d.shielding.buf), (Od, &d.les_region.buf)]);
+                        plan.push(Step::Dispatch(dev.op("k_t_des_v", &[], &io, &[], &[variant], n)?));
+                        let sigma_io = [(Ic, &tb.nut.buf), (Id, &tb.f1.buf), (Ie, &tb.s2.buf), (Ig, &d.w2.buf), (Ii, &d.h_max.buf), (Ij, &v.field.cells.buf), (Oa, &d.sigma.buf)];
+                        dev.op("k_t_des_sigma_v", &[], &sigma_io, &[tau, cmu15], &[], n)?
+                    }
+                    None => {
+                        let mut io = des_io.to_vec();
+                        io.extend([(Oa, &d.factor.buf), (Ob, &d.sigma.buf), (Oc, &d.shielding.buf), (Od, &d.les_region.buf)]);
+                        let op = dev.op("k_t_des", &[], &io, &[nu, tau, cmu15], &[variant], n)?;
+                        nu_ops.push(op.clone());
+                        op
+                    }
+                };
                 d.op = Some(op.clone());
                 plan.push(Step::Dispatch(op));
             }
@@ -449,8 +521,14 @@ impl GpuTurbulence {
                 ),
             )?;
             // 5. the diffusivities on the faces, and the two matrices
-            let op = dev.op("k_t_gam", &[], &[(Ia, &tb.f1.buf), (Ib, &tb.nut.buf), (Oa, &gam_k.buf), (Ob, &gam_w.buf)], &[nu], &[], n)?;
-            nu_ops.push(op.clone());
+            let op = match visc {
+                Some(v) => dev.op("k_t_gam_v", &[], &[(Ia, &tb.f1.buf), (Ib, &tb.nut.buf), (Ic, &v.field.cells.buf), (Oa, &gam_k.buf), (Ob, &gam_w.buf)], &[], &[], n)?,
+                None => {
+                    let op = dev.op("k_t_gam", &[], &[(Ia, &tb.f1.buf), (Ib, &tb.nut.buf), (Oa, &gam_k.buf), (Ob, &gam_w.buf)], &[nu], &[], n)?;
+                    nu_ops.push(op.clone());
+                    op
+                }
+            };
             plan.push(Step::Dispatch(op));
             dev.interpolate(plan, &gam_k, &gam_kf)?;
             dev.interpolate(plan, &gam_w, &gam_wf)?;
@@ -515,8 +593,19 @@ impl GpuTurbulence {
             let plan = &mut b;
             step(plan, dev.op("k_t_floor", &[], &[(Oa, &tb.k.cells.buf)], &[1e-16], &[], n))?;
             step(plan, dev.op("k_t_floor", &[], &[(Oa, &tb.omega.cells.buf)], &[1e-10], &[], n))?;
-            let op = dev.op("k_t_nut", &[], &[(Ia, &tb.k.cells.buf), (Ib, &tb.omega.cells.buf), (Ic, &tb.y.buf), (Id, &tb.s2.buf), (Oa, &tb.nut.buf)], &[nu], &[], n)?;
-            nu_ops.push(op.clone());
+            let nut_io = [(Ia, &tb.k.cells.buf), (Ib, &tb.omega.cells.buf), (Ic, &tb.y.buf), (Id, &tb.s2.buf), (Oa, &tb.nut.buf)];
+            let op = match visc {
+                Some(v) => {
+                    let mut io = nut_io.to_vec();
+                    io.push((Ie, &v.field.cells.buf));
+                    dev.op("k_t_nut_v", &[], &io, &[], &[], n)?
+                }
+                None => {
+                    let op = dev.op("k_t_nut", &[], &nut_io, &[nu], &[], n)?;
+                    nu_ops.push(op.clone());
+                    op
+                }
+            };
             plan.push(Step::Dispatch(op));
         }
         tb.nu_ops = nu_ops;
@@ -532,14 +621,25 @@ impl GpuTurbulence {
     /// The step that makes the viscosity of the momentum flux on every face, `ν + ν_t` (see the module
     /// head), into `nu_face`: put it first in the plan that assembles the momentum matrices.
     pub fn viscosity_step(&mut self, dev: &FvDevice, nu_face: &GpuArray) -> Result<Step, String> {
-        let op = dev.op(
-            "k_t_nu_eff",
-            &[Own, Nbr, Wt],
-            &[(Ia, &self.nut.buf), (Ib, &self.wall_mask.buf), (Ic, &self.wall_nu.buf), (Oa, &nu_face.buf)],
-            &[self.nu],
-            &[],
-            dev.n_faces(),
-        )?;
+        let op = match &self.variable {
+            // a non-Newtonian fluid: the face's own laminar viscosity replaces the reference one
+            Some(var) => dev.op(
+                "k_t_nu_eff_v",
+                &[Own, Nbr, Wt],
+                &[(Ia, &self.nut.buf), (Ib, &self.wall_mask.buf), (Ic, &self.wall_nu.buf), (Id, &var.nu_mol.buf), (Ie, &var.face.buf), (Oa, &nu_face.buf)],
+                &[self.nu],
+                &[],
+                dev.n_faces(),
+            )?,
+            None => dev.op(
+                "k_t_nu_eff",
+                &[Own, Nbr, Wt],
+                &[(Ia, &self.nut.buf), (Ib, &self.wall_mask.buf), (Ic, &self.wall_nu.buf), (Oa, &nu_face.buf)],
+                &[self.nu],
+                &[],
+                dev.n_faces(),
+            )?,
+        };
         self.nu_ops.push(op.clone());
         Ok(Step::Dispatch(op))
     }
@@ -662,7 +762,12 @@ impl GpuTurbulence {
                 d.shielding.upload(&h.shielding)?;
                 d.les_region.upload(&h.les_region)?;
                 if let Some(op) = &d.op {
-                    op.set_scalars(&[self.nu, h.time_scale, crate::turbulence::C_MU.powf(1.5)]);
+                    let cmu15 = crate::turbulence::C_MU.powf(1.5);
+                    if self.variable.is_some() {
+                        op.set_scalars(&[h.time_scale, cmu15]);
+                    } else {
+                        op.set_scalars(&[self.nu, h.time_scale, cmu15]);
+                    }
                 }
             }
         }
@@ -672,6 +777,7 @@ impl GpuTurbulence {
         let mut y_plus = vec![0.0; nb];
         let mut nu_w = vec![self.nu; nb];
         let mut u_t = vec![0.0; nb];
+        let mut nu_mol = vec![self.nu; nb];
         for (i, w) in t.wall.faces.iter().enumerate() {
             let b = w.face - ni;
             mask[b] = 1.0;
@@ -679,6 +785,10 @@ impl GpuTurbulence {
             y_plus[b] = t.wall.y_plus[i];
             nu_w[b] = t.wall.nu_w[i];
             u_t[b] = t.wall.u_t[i];
+            nu_mol[b] = t.wall.nu_mol_at(i, self.nu);
+        }
+        if let Some(var) = &self.variable {
+            var.nu_mol.upload(&nu_mol)?;
         }
         self.wall_mask.upload(&mask)?;
         self.wall_u_tau.upload(&u_tau)?;
@@ -707,12 +817,19 @@ impl GpuTurbulence {
             t.model.set_des_state(d.sigma.download()?, d.shielding.download()?, d.les_region.download()?);
         }
         let (u_tau, y_plus, nu_w, u_t) = (self.wall_u_tau.download()?, self.wall_y_plus.download()?, self.wall_nu.download()?, self.wall_u_t.download()?);
+        let nu_mol = match &self.variable {
+            Some(var) => Some(var.nu_mol.download()?),
+            None => None,
+        };
         for i in 0..t.wall.faces.len() {
             let b = t.wall.faces[i].face - ni;
             t.wall.u_tau[i] = u_tau[b];
             t.wall.y_plus[i] = y_plus[b];
             t.wall.nu_w[i] = nu_w[b];
             t.wall.u_t[i] = u_t[b];
+            if let Some(m) = &nu_mol {
+                t.wall.nu_mol[i] = m[b];
+            }
         }
         Ok(())
     }

@@ -101,12 +101,32 @@
 //! moving walls that follow the mesh, total-pressure inlets, flow-split outlets and outlets with
 //! backflow prevention or a target flow, turbulence models other than k-ω SST, its detached-eddy variants and the
 //! LES models WALE and Smagorinsky, scalars, buoyancy, momentum sources other than the fixed pressure gradient of a
-//! periodic channel, overset constraints, non-Newtonian viscosity, variable density, the mixture
+//! periodic channel, overset constraints, a viscosity or other property that follows the temperature, variable density, the mixture
 //! model, radiation, phase change, moving meshes, frozen equations, timed boundary values,
-//! rotational periodic pairs and non-conformal interfaces), and the caller runs the case on the CPU. The velocity is three scalar
+//! rotational periodic pairs and non-conformal interfaces), and the caller runs the case on the CPU. A viscosity that follows the
+//! shear rate (a non-Newtonian fluid, [`Simple::set_non_newtonian`](crate::simple::Simple::set_non_newtonian)) is on the device,
+//! laminar and with the turbulence models ([`GpuViscosity`]; see "Non-Newtonian viscosity" below). The velocity is three scalar
 //! [`GpuField`]s, one per component with its own conditions (see the `simple` module). The tests
 //! (`gpu_simple`) compare iteration histories and fields with the CPU's, to 1e-8 (32-bit: 1e-3), and
 //! the steady states; the example `gpu_simple_bench` times both.
+//!
+//! # Non-Newtonian viscosity
+//!
+//! [`GpuViscosity`] is [`crate::viscosity::LaminarViscosity::update`] on the device, once at the start of every outer iteration of a
+//! [`GpuSimple`] made from a case with [`Simple::set_non_newtonian`](crate::simple::Simple::set_non_newtonian): the strain rate from the
+//! device's own velocity gradients, the viscosity of each cell from any of the seven laws of `fluidcraft_case::rheology` (power law,
+//! Carreau, Carreau-Yasuda, Cross, Herschel-Bulkley, Bingham, Casson; the Papanastasiou regularisation, the bounds and the relaxation in the
+//! logarithm are in the kernels too), the viscosity of each face as the host does it (the strain rate of the gradients interpolated to the
+//! face with the compact-difference correction; at a no-slip wall the face's own shear rate from the tangential velocity over the wall
+//! distance) and the force `(∇u)ᵀ·∇ν` that a varying viscosity adds to the momentum equation. The turbulence models on the device
+//! (k-ω SST, SST-DES, -DDES, -IDDES, WALE and Smagorinsky) take the viscosity of each cell and wall face from it where the host's do
+//! ([`crate::local_viscosity`]): kernels with a `_v` suffix in `turb.wgsl` and `les.wgsl`, used only when the case has a law (a case without one
+//! runs the kernels it ran before, unchanged). Not on the device: a viscosity that follows the temperature (the energy equation is not
+//! on the device) and the host's diagnostic switch `turbulence_reference_viscosity`, which holds the models at the reference viscosity.
+//! The tests are in `fv/tests/gpu_non_newtonian.rs`: the laws against the host's, the validation channels
+//! `fv-power-law-channel` and `fv-bingham-channel` against their exact solutions, every iteration against the CPU's (1e-11 in 64-bit
+//! numbers for the flow, 1e-8 for the viscosity of the nearly uniform core of a turbulent channel, which takes the round-off of the
+//! velocity several orders of magnitude larger), SST, detached-eddy and large-eddy runs, the round trip of the host's state.
 //!
 //! # Transient runs (work package 6a)
 //!
@@ -627,6 +647,7 @@ mod simple;
 mod transport;
 mod turb;
 mod twophase;
+mod viscosity;
 mod work;
 
 pub use alpha::{GpuAlpha, GpuMixture};
@@ -647,6 +668,7 @@ pub use simple::{GpuSimple, GpuSimpleOptions, IterationInfo, PhaseTimes};
 pub use transport::{Transport, TransportOptions};
 pub use turb::{GpuDes, GpuTurbulence};
 pub use twophase::{GpuTwoPhase, GpuTwoPhaseOptions, GravityFlux, LevelGravityFactory, LevelGravityPlan, TwoPhaseTimes};
+pub use viscosity::{evaluate_law, GpuViscosity};
 pub use work::{dispatch_dims, AmgTimes, Fuse, Op, Params, Work, DEFAULT_FUSE_ROWS};
 
 use crate::amg::AmgSettings;

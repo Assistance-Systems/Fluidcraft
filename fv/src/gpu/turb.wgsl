@@ -92,12 +92,8 @@ fn k_t_wall_du(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
 // sf, dlt; ia 1 on wall faces; ib the velocity differences (3 planes of nb); sc [nu, exp(-kappa B)];
 // p.i0 the treatment (0 low y+, 1 all y+, 2 wall functions); oa u_tau, ob y+, oc nu_w (nu on the
 // other faces), od u_t.
-@compute @workgroup_size(256)
-fn k_t_wall_state(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-    let i = gid(g, nw);
-    if (i >= p.n) { return; }
+fn t_wall_state_at(i: u32, nu: real, ekb: real) {
     let nb = p.nf - p.ni;
-    let nu = sc[0];
     if (ia[i] == real(0)) {
         oa[i] = real(0);
         ob[i] = real(0);
@@ -114,7 +110,7 @@ fn k_t_wall_state(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_work
     if (p.i0 == 0u) {
         utau = sqrt(nu * ut / w.d);
     } else {
-        utau = friction_velocity(ut, w.d, nu, sc[1]);
+        utau = friction_velocity(ut, w.d, nu, ekb);
     }
     var nuw = nu;
     if (p.i0 != 0u && ut > TINY) {
@@ -124,6 +120,26 @@ fn k_t_wall_state(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_work
     ob[i] = w.d * utau / nu;
     oc[i] = nuw;
     od[i] = ut;
+}
+
+@compute @workgroup_size(256)
+fn k_t_wall_state(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    t_wall_state_at(i, sc[0], sc[1]);
+}
+
+// The same with a molecular viscosity that varies from face to face (a non-Newtonian fluid): the viscosity at every boundary
+// face is the array ic (the wall state of the host takes the viscosity of each wall face, WallState::update) and the kernel
+// keeps it in oe (WallState::nu_mol).  sf, dlt; ia 1 on wall faces; ib the velocity differences; ic the viscosity of the
+// boundary faces; sc [exp(-kappa B)]; oa u_tau, ob y+, oc nu_w, od u_t, oe the viscosity.
+@compute @workgroup_size(256)
+fn k_t_wall_state_v(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    let nu = ic[i];
+    t_wall_state_at(i, nu, sc[0]);
+    oe[i] = nu;
 }
 
 // ---- strain rate --------------------------------------------------------------------------------------
@@ -176,14 +192,10 @@ fn k_t_vort(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
 // own, sf, dlt; ia 1 on wall faces, ib u_tau, ic y+, id k (cells); sc [nu]; p.i0 the treatment;
 // oa omega on the face, ob k on the face (only wall faces are written), oc omega of the cell, od
 // weight, oe production (boundary arrays).
-@compute @workgroup_size(256)
-fn k_t_nw_face(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-    let i = gid(g, nw);
-    if (i >= p.n) { return; }
+fn t_nw_face_at(i: u32, nu: real) {
     if (ia[i] == real(0)) { return; }
     let f = p.ni + i;
     let c = own[f];
-    let nu = sc[0];
     let d = wall_geom(f).d;
     let utau = ib[i];
     let yp = ic[i];
@@ -220,6 +232,21 @@ fn k_t_nw_face(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
     oe[i] = utau * utau * utau / (T_KAPPA * d);
 }
 
+@compute @workgroup_size(256)
+fn k_t_nw_face(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    t_nw_face_at(i, sc[0]);
+}
+
+// The same with the molecular viscosity of every wall face from the array ie (a non-Newtonian fluid; boundary array).
+@compute @workgroup_size(256)
+fn k_t_nw_face_v(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    t_nw_face_at(i, ie[i]);
+}
+
 // The cells next to walls: held at omega of the wall treatment (the largest of their wall faces'), with
 // the weight and the production of the largest.
 // own, cst, cfc; ia 1 on wall faces, ib omega of the cell per face, ic weight, id production (boundary
@@ -253,11 +280,7 @@ fn k_t_nw_cell(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
 
 // F1 and the cross-diffusion term.  ia k, ib omega, ic the wall distance (cells), ie grad k, ig grad
 // omega (3 planes of nc); sc [nu]; oa F1, ob the cross diffusion term.
-@compute @workgroup_size(256)
-fn k_t_f1(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-    let c = gid(g, nw);
-    if (c >= p.n) { return; }
-    let nu = sc[0];
+fn t_f1_at(c: u32, nu: real) {
     let k = max(ia[c], real(0));
     let w = ib[c];
     let y = ic[c];
@@ -268,6 +291,21 @@ fn k_t_f1(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) 
     let f = rtanh(a2 * a2);
     oa[c] = f;
     ob[c] = real(2) * (real(1) - f) * T_SIGMA_W1 / w * kw;
+}
+
+@compute @workgroup_size(256)
+fn k_t_f1(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    t_f1_at(c, sc[0]);
+}
+
+// The same with the molecular viscosity of every cell from the array ih (a non-Newtonian fluid).
+@compute @workgroup_size(256)
+fn k_t_f1_v(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    t_f1_at(c, ih[c]);
 }
 
 // The production of k, limited, blended with the log layer's in the wall cells.
@@ -290,6 +328,16 @@ fn k_t_gam(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups)
     let f = ia[c];
     oa[c] = sc[0] + t_blend(f, T_SIGMA_K0, T_SIGMA_K1) * ib[c];
     ob[c] = sc[0] + t_blend(f, T_SIGMA_W0, T_SIGMA_W1) * ib[c];
+}
+
+// The same with the molecular viscosity of every cell from the array ic (a non-Newtonian fluid).
+@compute @workgroup_size(256)
+fn k_t_gam_v(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let f = ia[c];
+    oa[c] = ic[c] + t_blend(f, T_SIGMA_K0, T_SIGMA_K1) * ib[c];
+    ob[c] = ic[c] + t_blend(f, T_SIGMA_W0, T_SIGMA_W1) * ib[c];
 }
 
 // The near-wall flux factor of the omega diffusivity on the inner faces (sst::near_wall_flux): the
@@ -421,16 +469,28 @@ fn k_t_floor(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
 }
 
 // nu_t = a1 k / max(a1 omega, F2 S).  ia k, ib omega, ic the wall distance, id S^2 (cells); sc [nu]; oa nu_t.
+fn t_nut_at(c: u32, nu: real) {
+    let k = ia[c];
+    let w = ib[c];
+    let y = ic[c];
+    let arg2 = max(real(2) * sqrt(k) / (T_BETA_STAR * w * y), real(500) * nu / (y * y * w));
+    let f2 = rtanh(arg2 * arg2);
+    oa[c] = T_A1 * k / max(T_A1 * w, f2 * sqrt(id[c]));
+}
+
 @compute @workgroup_size(256)
 fn k_t_nut(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
     if (c >= p.n) { return; }
-    let k = ia[c];
-    let w = ib[c];
-    let y = ic[c];
-    let arg2 = max(real(2) * sqrt(k) / (T_BETA_STAR * w * y), real(500) * sc[0] / (y * y * w));
-    let f2 = rtanh(arg2 * arg2);
-    oa[c] = T_A1 * k / max(T_A1 * w, f2 * sqrt(id[c]));
+    t_nut_at(c, sc[0]);
+}
+
+// The same with the molecular viscosity of every cell from the array ie (a non-Newtonian fluid).
+@compute @workgroup_size(256)
+fn k_t_nut_v(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    t_nut_at(c, ie[c]);
 }
 
 // The viscosity of the momentum flux on every face: nu + nu_t interpolated linearly on inner faces,
@@ -450,6 +510,29 @@ fn k_t_nu_eff(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     } else {
         oa[f] = nu + ia[own[f]];
     }
+}
+
+// The viscosity of the momentum flux on every face when the molecular viscosity varies (a non-Newtonian fluid), as the
+// host makes it (Simple::iterate): nu + nu_t of the reference viscosity nu on the faces as above, and on the wall faces the wall
+// state's viscosity moved by the reference less the molecular viscosity the wall state used (Turbulence::wall_nu); then the
+// reference taken out and the face's own laminar viscosity put in (LaminarViscosity::replace).
+// own, nbr, wt; ia nu_t (cells), ib 1 on wall faces, ic nu_w, id the molecular viscosity of the wall state (boundary arrays),
+// ie the laminar viscosity of every face; sc [nu]; oa the face viscosity.
+@compute @workgroup_size(256)
+fn k_t_nu_eff_v(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    let nu = sc[0];
+    var t: real;
+    if (f < p.ni) {
+        let w = wt[f];
+        t = w * (nu + ia[own[f]]) + (real(1) - w) * (nu + ia[nbr[f]]);
+    } else if (ib[f - p.ni] != real(0)) {
+        t = ic[f - p.ni] + (nu - id[f - p.ni]);
+    } else {
+        t = nu + ia[own[f]];
+    }
+    oa[f] = t - nu + ie[f];
 }
 
 // ---- detached-eddy simulation on SST (turbulence/des.rs) ----------------------------------------------------
@@ -490,15 +573,10 @@ fn d_hybrid_blend(nu: real, nut: real, s: real, w: real, c_des_delta: real, tau:
     return rtanh(d_cube(a));
 }
 
-// The factor l_RANS / l of the destruction of k, the upwind weight of the hybrid convection, the shielding and the LES
-// region of every cell (Des::sst); p.i0 the variant (0 DES, 1 DDES, 2 IDDES).
-// ia k, ib omega, ic nu_t of the last update, id F1, ie S^2, ig W^2, ih the wall distance, ii h_max (cells);
-// sc [nu, tau, C_mu^1.5]; oa factor, ob sigma, oc shielding, od LES region.
-@compute @workgroup_size(256)
-fn k_t_des(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-    let c = gid(g, nw);
-    if (c >= p.n) { return; }
-    let nu = sc[0];
+// The factor l_RANS / l of the destruction of k, the shielding and the LES region of every cell (Des::sst); p.i0 the variant
+// (0 DES, 1 DDES, 2 IDDES).  ia k, ib omega, ic nu_t of the last update, id F1, ie S^2, ig W^2, ih the wall distance, ii h_max
+// (cells); oa factor, oc shielding, od LES region.
+fn t_des_core(c: u32, nu: real) {
     let k = ia[c];
     let nut = ic[c];
     let f1 = id[c];
@@ -545,7 +623,41 @@ fn k_t_des(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups)
     if (l < real(0.999) * l_rans) { od[c] = real(1); } else { od[c] = real(0); }
     l = max(l, TINY);
     if (l_rans > real(0)) { oa[c] = l_rans / l; }
-    ob[c] = d_hybrid_blend(nu, nut, sqrt(max(s2, real(0))), sqrt(max(w2, real(0))), c_des * h, sc[1], sc[2]);
+}
+
+// The upwind weight of the hybrid convection of the cell (the sigma of Des::sst).  ic nu_t, id F1, ie S^2, ig W^2, ii h_max.
+fn t_des_sigma(c: u32, nu: real, tau: real, cmu15: real) -> real {
+    let f1 = id[c];
+    let c_des = f1 * D_C_DES0 + (real(1) - f1) * D_C_DES1;
+    return d_hybrid_blend(nu, ic[c], sqrt(max(ie[c], real(0))), sqrt(max(ig[c], real(0))), c_des * ii[c], tau, cmu15);
+}
+
+// ia k, ib omega, ic nu_t of the last update, id F1, ie S^2, ig W^2, ih the wall distance, ii h_max (cells);
+// sc [nu, tau, C_mu^1.5]; oa factor, ob sigma, oc shielding, od LES region.
+@compute @workgroup_size(256)
+fn k_t_des(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    t_des_core(c, sc[0]);
+    ob[c] = t_des_sigma(c, sc[0], sc[1], sc[2]);
+}
+
+// The same with the molecular viscosity of every cell from the array ij (a non-Newtonian fluid), in two kernels (the first
+// binds one array more than the second and no constants, so neither goes over the 13 storage buffers the device operators
+// stay within): the factor, shielding and LES region here, with the roles of k_t_des but for sc and ob; ij the viscosity.
+@compute @workgroup_size(256)
+fn k_t_des_v(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    t_des_core(c, ij[c]);
+}
+
+// ... and the upwind weight here: ic nu_t, id F1, ie S^2, ig W^2, ii h_max, ij the viscosity (cells); sc [tau, C_mu^1.5]; oa sigma.
+@compute @workgroup_size(256)
+fn k_t_des_sigma_v(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    oa[c] = t_des_sigma(c, ij[c], sc[0], sc[1]);
 }
 
 // ---- tests of the math library ------------------------------------------------------------------------------

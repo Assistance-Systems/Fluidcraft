@@ -141,6 +141,19 @@ Fluent *Molecular Viscosity*) and **Shear rate** (1/s; Fluent *Strain Rate*). Wa
 forces and y⁺ take the viscosity at each wall. A checkpoint keeps the viscosity, so a run that
 continues from one carries on exactly where it stopped.
 
+## On the GPU
+
+Built with the `gpu` feature, the finite-volume solver runs a fluid with any of the laws on the
+graphics card: laminar, and with k-ω SST (all three wall treatments), SST-DES, SST-DDES, SST-IDDES,
+WALE and Smagorinsky. The card does the same steps each outer iteration (strain rate from its own
+velocity gradients, the law in every cell, the viscosity of each face, the viscosity at each wall, the
+force (∇u)ᵀ·∇ν), and the turbulence models take the viscosity of each cell and wall face there too. The
+exact channels of the validation cases run to the same errors on the card as on the CPU, and its iterations equal the CPU's to
+round-off in 64-bit numbers (see [Local molecular viscosity in the turbulence
+models](turbulence-local-viscosity.md) and the section "Non-Newtonian viscosity on the GPU" of VALIDATION.md).
+A viscosity that follows the temperature stays on the CPU (the energy equation is not on the card), and
+the case is then run on the CPU with the reason named.
+
 ## Commands and case files
 
 `material.non_newtonian` gives a material a law, or makes it Newtonian again with `null`. A
