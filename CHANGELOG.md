@@ -22,6 +22,7 @@ format or the command layer. The Windows package carries the newest version's no
 - The Best practice, User guide and Report a problem windows open below the ribbon.
 - The scenes a case has prepared are listed in the Next box, one click opens them.
 - The ribbon tab "View" is called "Scene"; "Gases and density: constant density" shows as a normal row; File > New case starts at the first set-up tab; the New case dialog says what it does not offer.
+- **Importing a Fluent, CGNS, STAR-CCM+ or binary Gmsh mesh** now says what the file is and what to do, instead of "no $MeshFormat section". An STL import counts open and non-manifold edges and reports them in the import result and Studio's import dialog ("Surface is closed" / "Surface has N open edges: the mesher may leak"). The dialog lists the supported formats, and the OBJ message says to export STL or 3MF. New page `docs/known-limits.md`.
 
 ### Added
 - **`fluidcraft-mcp --toolset core`** lists about 35 tools for the basic loop instead of more than 300, for agent clients with a tool limit; `command_call {command, params}` reaches every other command and `command_search {query}` finds one. `fluidcraft-mcp --version` prints the version.

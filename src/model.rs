@@ -868,6 +868,10 @@ pub fn poly_mesh(
         }
         PolySource::File { path, unit, thickness_2d, .. } => {
             let scale = unit.metres();
+            if path.is_file() {
+                // a Fluent, CGNS or STAR-CCM+ file: say what it is and what to do
+                fluidcraft_mesh::gmsh::check_format(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            }
             let r = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("msh")) {
                 // 2D files are extruded one cell thick, in the file's unit before it is scaled
                 fluidcraft_mesh::gmsh::read(path, thickness_2d.unwrap_or(crate::case::THICKNESS_2D) / scale)

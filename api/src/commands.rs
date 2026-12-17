@@ -2906,6 +2906,7 @@ fn import_files(s: &mut Session, files: Vec<ImportFile>, per: ImportParts) -> Re
     tunnel_case(s)?;
     let mut sources = vec![];
     let mut guessed = vec![];
+    let mut checks = vec![];
     for f in files {
         let file = resolve(s, &f.path);
         if !file.is_file() {
@@ -2916,6 +2917,11 @@ fn import_files(s: &mut Session, files: Vec<ImportFile>, per: ImportParts) -> Re
             true => fluidcraft::parts::stl_solids(&file).map_err(bad)?,
             false => vec![],
         };
+        if stl {
+            let all: Vec<_> = solids.iter().flat_map(|(_, t)| t.iter().copied()).collect();
+            let c = fluidcraft::surfaceops::closure(&all);
+            checks.push(json!({"file": file, "open_edges": c.open_edges, "non_manifold_edges": c.non_manifold_edges, "surface_check": c.line()}));
+        }
         let unit = match f.unit {
             Some(u) => u.length(),
             None if stl => {
@@ -2968,7 +2974,7 @@ fn import_files(s: &mut Session, files: Vec<ImportFile>, per: ImportParts) -> Re
             }
         }
     }
-    let mut out = json!({"added": added, "parts": part_names(s), "node": "geometry/parts", "derived": derived(s)});
+    let mut out = json!({"added": added, "parts": part_names(s), "node": "geometry/parts", "derived": derived(s), "surface_checks": checks});
     if !notes.is_empty() {
         out["note"] = json!(notes.join("; "));
     }
@@ -2994,9 +3000,14 @@ fn geometry_import(s: &mut Session, p: Import) -> Result<Output, ApiError> {
     if let Some(u) = p.unit {
         s.case.tunnel.scale = u.scale();
     }
-    let note = s.import_stl(&path, p.unit.is_some()).map_err(io)?;
+    let (note, closure) = s.import_stl_checked(&path, p.unit.is_some(), true).map_err(io)?;
+    let closure = closure.unwrap_or_default();
     let part = s.part.as_ref().unwrap();
-    Ok(json!({"imported": path, "triangles": part.triangles, "note": note, "tunnel": tunnel(s), "derived": derived(s)}).into())
+    Ok(json!({
+        "imported": path, "triangles": part.triangles, "note": note, "tunnel": tunnel(s), "derived": derived(s),
+        "open_edges": closure.open_edges, "non_manifold_edges": closure.non_manifold_edges, "surface_check": closure.line(),
+    })
+    .into())
 }
 
 #[derive(Deserialize, JsonSchema)]
