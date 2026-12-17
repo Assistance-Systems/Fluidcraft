@@ -3679,9 +3679,13 @@ impl Studio {
                         set = Some(SolverMethod::FvRans { time: t, turbulence: m });
                     }
                 }
-                SolverMethod::FvDensity { flux } => {
-                    field(ui, "Time");
-                    ui.label("Steady (local time steps)");
+                SolverMethod::FvDensity { flux, time } => {
+                    field(ui, "Time").on_hover_text("Steady: iterations with local time steps to a steady state. Transient: time-accurate steps of the physics' time step (the solver sub-cycles at its stable time step).");
+                    let mut t = *time;
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut t, TimeScheme::Steady, "Steady");
+                        ui.selectable_value(&mut t, TimeScheme::Transient, "Transient");
+                    });
                     ui.end_row();
                     let now = flow_now;
                     field(ui, "Flow").on_hover_text("Inviscid: no viscosity (the Euler equations), walls slip and forces are pressure forces. Laminar: viscosity and heat conduction (Navier–Stokes), walls hold the gas and take a temperature or a heat flux, and forces add friction; the boundary layers need prism layers. (STAR-CCM+: Inviscid / Laminar; Fluent: Viscous model)");
@@ -3701,8 +3705,8 @@ impl Studio {
                         }
                     });
                     ui.end_row();
-                    if f != *flux {
-                        set = Some(SolverMethod::FvDensity { flux: f });
+                    if f != *flux || t != *time {
+                        set = Some(SolverMethod::FvDensity { flux: f, time: t });
                     }
                 }
             }

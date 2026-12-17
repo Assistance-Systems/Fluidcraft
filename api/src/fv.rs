@@ -360,7 +360,7 @@ pub fn run_live(
             }
             Err(e) => Err(e),
         }
-    } else if let fluidcraft::case::SolverMethod::FvDensity { flux } = case.solver.method {
+    } else if let fluidcraft::case::SolverMethod::FvDensity { flux, .. } = case.solver.method {
         let flux = match flux {
             fluidcraft::case::GasFlux::Hllc => FluxScheme::Hllc,
             fluidcraft::case::GasFlux::Hlle => FluxScheme::Hlle,

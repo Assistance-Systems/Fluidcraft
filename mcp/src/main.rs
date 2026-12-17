@@ -37,7 +37,7 @@ lattice Boltzmann method or a finite-volume RANS solver (steady or transient, on
 k-ω SST, Spalart–Allmaras, realizable k-ε or Wilcox k-ω; validation is partial: read the Validated
 range at the end before you rely on a number). For supersonic flow with shock waves, solver_set
 {method: {method: fv_density, flux: hllc|hlle|ausm_plus_up|rusanov}} picks the density-based
-solver: an ideal gas, steady, inviscid (the default) or laminar (physics_set {name, turbulence:
+solver: an ideal gas, steady or transient (physics_set {name, time: transient}: time-accurate, sub-cycled at the stable time step; set the physics' time step and a time limit), inviscid (the default) or laminar (physics_set {name, turbulence:
 laminar}: walls hold the gas and take a temperature or heat flux, forces add friction, scenes
 get Wall heat flux, Wall shear stress and Wall temperature); make the inlet a free stream with
 boundary_set {region, name, kind: {type: free_stream, mach, direction, temperature}}.

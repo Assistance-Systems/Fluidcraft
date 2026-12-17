@@ -7,6 +7,14 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+### Added
+- **The density-based (compressible) solver runs in time.** Set the physics to transient (or pick
+  "transient" in Solver > Time, the solver menu, `physics_set {time: transient}` or
+  `solver_set {method: fv_density, time: transient}`): each time step advances the flow by the
+  physics' time step, time-accurate (SSP-RK3), sub-cycled at the largest stable step of the explicit
+  scheme. Without a time step of yours the run takes the stable one. Restart files carry the time.
+  Before, the run was refused with "steady flow only".
+
 ## [0.11.0] – 2026-12-17
 
 ### Added

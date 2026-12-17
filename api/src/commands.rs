@@ -2589,7 +2589,7 @@ fn session_info(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
         "unsaved_changes": s.dirty(),
         "autosave": s.autosave.as_ref().map(|a| a.dir.clone()),
         "versions": s.versions.len(),
-        "solvers": {"lbm": "runs", "fv_rans": "runs steady and transient, laminar or RANS (k-omega SST and others), on block meshes, mesh files and the automated mesh (octree snapped to the part, with prism layers)", "fv_density": "runs steady, inviscid, compressible flow of an ideal gas (Euler equations; HLLC, HLLE, AUSM+-up or Rusanov flux) with free-stream, inlet, outlet and slip-wall boundaries, on the same meshes"},
+        "solvers": {"lbm": "runs", "fv_rans": "runs steady and transient, laminar or RANS (k-omega SST and others), on block meshes, mesh files and the automated mesh (octree snapped to the part, with prism layers)", "fv_density": "runs steady or transient (physics_set time), inviscid or laminar, compressible flow of an ideal gas (Euler equations; HLLC, HLLE, AUSM+-up or Rusanov flux) with free-stream, inlet, outlet and slip-wall boundaries, on the same meshes"},
     })
     .into())
 }

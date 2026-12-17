@@ -635,6 +635,9 @@ impl Case {
         };
         let (t, time) = (c.turbulence, c.time);
         let before = self.solver.method.run_kind();
+        if let SolverMethod::FvDensity { time: st, .. } = &mut self.solver.method {
+            *st = if time == fluidcraft_case::setup::Time::Steady { TimeScheme::Steady } else { TimeScheme::Transient };
+        }
         if let SolverMethod::FvRans { time: st, turbulence } = &mut self.solver.method {
             if let Some(m) = RansModel::of(t) {
                 *turbulence = m;
