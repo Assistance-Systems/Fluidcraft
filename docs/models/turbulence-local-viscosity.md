@@ -59,18 +59,20 @@ For Spalart–Allmaras the inlet's ν̃ follows from the inlet's own ν_t/ν.
 
 * A turbulent channel of water between walls at 80 °C, inlet at 20 °C, with k-ω SST and a wall
   law (`fv/tests/local_viscosity.rs`): the wall friction is 0.75 of the isothermal run's, as heating
-  a liquid lowers it (Sieder & Tate 1936; Petukhov 1970: f/f_iso = (7 − μ_b/μ_w)/6 = 0.75 for
-  μ_b/μ_w = 2.5). A run that gives the turbulence the reference viscosity has 0.79. The
-  correction factor is recalled from Petukhov and was not confirmed against an open table (searched
-  2026-12-17), and the run is a developing channel, not a developed pipe: this is a check of
-  direction and size, not a validation.
+  a liquid lowers it. Over Dean's constant-property friction at the same bulk Reynolds number it is 0.744
+  (μ_b/μ_w 2.59, Re_b 21 800), against 0.690 of the nearest case (μ ratio 2.65, Re_b 14 000) of the open
+  DNS of water with a temperature-dependent viscosity (Modesti & Ceci, arXiv:2611.14276, Table 1): +7.9 %;
+  a run that gives the turbulence the reference viscosity has 0.792 (+14.7 %). The run is a developing
+  channel of a RANS model at a higher Reynolds number than the DNS case, the DNS table was read by an automated
+  text extraction, and Petukhov's (1970) correction f/f_iso = (7 − μ_b/μ_w)/6, recalled, could not be
+  confirmed from an open source (searched 2026-12-17): partial.
 * A shear-thinning power-law fluid (n = 0.6, Re_MR = 2·10⁴) in a turbulent channel: Fanning
   friction 5.9·10⁻³ with the cells' viscosity, 1.5·10⁻³ with the reference viscosity, against
   4.5·10⁻³ from Dodge & Metzner's (1959) pipe correlation at the channel's hydraulic diameter.
 * The inlet's ω for water at 80 °C is 2.83 times that at 20 °C for the same intensity and
   viscosity ratio, as ν is.
 
-Validation cases: `turbulent-pipe-heated-viscosity-correction` and
+Validation cases: `turbulent-pipe-heated-viscosity-correction` (partial: the DNS comparison above) and
 `turbulent-pipe-shear-thinning-dodge-metzner` (not validated: no pipe is built, the solver has no
 axisymmetric mode; see their READMEs). What is verified is the per-cell viscosity itself, on laminar
 channels with exact solutions: `fv-power-law-channel` and `fv-bingham-channel`, and the water

@@ -222,8 +222,11 @@ resolved, and a RANS-quality grid in the boundary layers (Spalart 2001).
 Not validated yet. Skeletons with set-ups and sources: `validation/fv-les-decaying-isotropic`
 (Comte-Bellot & Corrsin 1971), `validation/fv-les-channel-retau395` (Moser, Kim & Mansour
 1999), `validation/fv-les-cylinder-re3900` (Parnaudeau et al. 2008) and
-`validation/fv-ddes-backstep` (Driver & Seegmiller 1985). The first three need periodic
-boundaries. Their quick tier runs the smoke tests in `fv/tests/les_des.rs`; the models'
+`validation/fv-ddes-backstep` (Driver & Seegmiller 1985). The channel now runs as a periodic,
+pressure-gradient-driven case (`fv/tests/les_channel_retau395.rs`; its quick tier, a small mesh over
+three flow-through times, holds the mean-flow momentum balance to 0.3 %), but its coarse-grid run
+(an estimated 12 hours) and the DNS rows are not done; the decaying isotropic turbulence needs a
+spectrum initialiser. Their quick tier runs the smoke tests in `fv/tests/les_des.rs`; the models'
 unit tests are in `fv/src/turbulence/les.rs` and `des.rs` (Smagorinsky viscosity in linear
 shear, WALE zero in pure shear, DDES shielding of an attached boundary layer, and more).
 

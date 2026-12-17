@@ -1,0 +1,20 @@
+case,metric,value,lo,hi,source
+# Exact solution of Smoluchowski's coagulation equation for a constant kernel beta from monodisperse
+# particles of volume x0 (number density N0). tau = beta N0 t / 2. All values are closed-form (EXACT,
+# not measured); nothing here was digitised.
+#   N(t)  = N0 / (1 + tau)                                  (Smoluchowski 1916/1917)
+#   n_k   = N0 tau^(k-1) / (1 + tau)^(k+1),  k = 1, 2, ...  (k-mers of volume k x0; Scott 1968)
+#   first moment (volume) constant; second moment M2 = M2(0) + beta M1^2 t, so M2/M1 = x0 (1 + 2 tau)
+#   Sauter diameter d32/d0 = 1 / sum_k k^(2/3) n_k/N0       (the sum of Scott's distribution, evaluated numerically to 6000 terms)
+smoluchowski,number_ratio_tau1,0.5,,,"N/N0 = 1/(1+tau) at tau = 1: Smoluchowski (1917), Z. Phys. Chem. 92, 129-168; closed form (EXACT)"
+smoluchowski,number_ratio_tau3,0.25,,,"N/N0 = 1/(1+tau) at tau = 3: Smoluchowski (1917); closed form (EXACT)"
+smoluchowski,number_ratio_tau10,0.0909090909090909,,,"N/N0 = 1/(1+tau) at tau = 10: Smoluchowski (1917); closed form (EXACT)"
+smoluchowski,mean_volume_over_x0_tau1,3.0,,,"volume-weighted mean volume M2/(M1 x0) = 1 + 2 tau at tau = 1: from dM2/dt = beta M1^2 (closed form, EXACT)"
+smoluchowski,mean_volume_over_x0_tau3,7.0,,,"1 + 2 tau at tau = 3 (closed form, EXACT)"
+smoluchowski,mean_volume_over_x0_tau10,21.0,,,"1 + 2 tau at tau = 10 (closed form, EXACT)"
+smoluchowski,sauter_over_d0_tau1,1.3161122121805864,,,"d32/d0 = 1/sum_k k^(2/3) tau^(k-1)/(1+tau)^(k+1) at tau = 1: sum of Scott (1968), J. Atmos. Sci. 25, 54-65, evaluated numerically (EXACT to the 15 digits shown)"
+smoluchowski,sauter_over_d0_tau3,1.7021167861678053,,,"same sum at tau = 3 (EXACT to the digits shown)"
+smoluchowski,sauter_over_d0_tau10,2.431457772728563,,,"same sum at tau = 10 (EXACT to the digits shown)"
+smoluchowski,volume_ratio,1.0,,,"the dispersed volume is the first moment of the volumes: conserved by coalescence (closed form, EXACT)"
+# Runs as `cargo test --release -p fluidcraft-fv --test eulerian_pop_exact`; the tests read the
+# numbers above (so a number cannot drift in the test without its source changing) and assert.

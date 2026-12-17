@@ -1547,7 +1547,7 @@ pub fn issues(setup: &Setup) -> Vec<Issue> {
         }
         if let Some(pop) = &e.population {
             let laminar = c.turbulence == Turbulence::Laminar;
-            if laminar && pop.dissipation_floor <= 0.0 {
+            if laminar && pop.dissipation_floor <= 0.0 && pop.needs_dissipation() {
                 let mut with_floor = pop.clone();
                 with_floor.dissipation_floor = 0.01;
                 v.push(

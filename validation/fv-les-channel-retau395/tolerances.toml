@@ -1,6 +1,12 @@
-# No checks yet: the case does not run (it needs periodic boundaries and a driving pressure
-# gradient). The quick tier's smoke test asserts its own checks. Planned checks once it runs,
-# informational at first:
-#   * Re_tau from the mean wall shear stress at a fixed bulk velocity, |error| below 5 %
-#   * U+ against the DNS at y+ = 5, 30 and 100 and at the centre, |error| below 5 %
-#   * peak u'_rms+ and its y+, and the peak of -u'v'+, against the DNS
+# Acceptance criteria. The runs are cargo tests that assert themselves (README.md): no [[check]] here, as the harness
+# reads no metrics from a cargo-test run.
+#
+# Quick run (asserts, a promise: tighten, never loosen silently):
+#   mean-flow momentum balance d<u>/dt = drive - mean wall shear: within 1 % (measured 0.3 % over 105 steps, 1 time unit)
+#   the drive is the one asked (-dp/dx = 1): within 1e-9; fields finite, eddy viscosity >= 0
+#   the averaged profile has one row per layer of a half, rises from the wall to the centre
+# Full run (not run yet; it only prints until the DNS rows exist and the first run has been measured, then the bounds are
+# set from that run with the reason written here): planned, informational at first
+#   bulk velocity within 5 % of the DNS value (u_bulk_plus in reference.csv)
+#   U+ at y+ = 5, 10, 15, 30, 50, 100, 200, 300 within 5 % of the DNS; u'_rms+, v'_rms+, w'_rms+, -u'v'+ at the same stations
+#   (printed with the worst error; the bound will be set from the first run)

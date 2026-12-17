@@ -99,6 +99,100 @@ fn heated_water_in_a_turbulent_channel_has_less_friction_with_the_cells_viscosit
     assert!((f_hot / f_old - 1.0).abs() > 0.005, "{f_hot} {f_old}");
 }
 
+/// A number of the case's `reference.csv`: the row of `case` and `metric`.
+fn reference(case: &str, metric: &str) -> f64 {
+    let path = format!("{}/../validation/turbulent-pipe-heated-viscosity-correction/reference.csv", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    for line in text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).skip(1) {
+        let mut f = line.splitn(4, ',');
+        let (c, m, v) = (f.next().unwrap(), f.next().unwrap(), f.next().unwrap());
+        if c == case && m == metric {
+            return v.parse().unwrap_or_else(|_| panic!("{path}: {case} {metric}: {v}"));
+        }
+    }
+    panic!("{path}: no row for {case} {metric}");
+}
+
+/// What the heated channel has at the stations beyond x = 0.5 m, in the terms of the DNS
+/// database of water with a temperature-dependent viscosity (Modesti & Ceci, arXiv:2611.14276):
+/// the friction coefficient C_f = 2 τ_w/(ρ u_b²), the bulk Reynolds number Re_b = ρ u_b (2h)/μ_b
+/// with the viscosity at the mixed-mean temperature, the viscosity ratio μ_b/μ_w, and C_f over
+/// Dean's (1978) constant-property C_f0 = 0.073 Re_b^(−1/4) at the same Re_b. Averaged over the
+/// stations (the temperature of the bulk rises along the channel).
+struct Heated {
+    cf: f64,
+    re_b: f64,
+    mu_ratio: f64,
+    t_bulk: f64,
+}
+
+impl Heated {
+    fn over_dean(&self) -> f64 {
+        self.cf / (0.073 * self.re_b.powf(-0.25))
+    }
+}
+
+fn station_averages(s: &FvSolver, t_wall: f64) -> Heated {
+    use fluidcraft_case::properties::Property;
+    let m = &s.flow.m.mesh;
+    let (cc, vol) = (m.cell_centres(), m.cell_volumes());
+    let t = &s.flow.scalars[s.flow.scalar_index("T").expect("temperature")].field.cells;
+    let u = &s.flow.u[0].cells;
+    let rho = material("Water").unwrap().density;
+    let n_col = 40;
+    let (mut num, mut den) = (vec![0.0; n_col], vec![0.0; n_col]);
+    for c in 0..cc.len() {
+        let k = ((cc[c][0] / LENGTH * n_col as f64) as usize).min(n_col - 1);
+        num[k] += u[c] * t[c] * vol[c];
+        den[k] += u[c] * vol[c];
+    }
+    let columns: Vec<usize> = (0..n_col).filter(|k| (*k as f64 + 0.5) / n_col as f64 > 0.5).collect();
+    let mu_w = Fluid::Water.value(Property::Viscosity, t_wall);
+    let (mut re, mut ratio, mut tb) = (0.0, 0.0, 0.0);
+    for k in &columns {
+        let t_b = num[*k] / den[*k];
+        let mu_b = Fluid::Water.value(Property::Viscosity, t_b);
+        re += rho * 1.0 * HEIGHT / mu_b / columns.len() as f64;
+        ratio += mu_b / mu_w / columns.len() as f64;
+        tb += t_b / columns.len() as f64;
+    }
+    Heated { cf: 2.0 * mean_shear(s), re_b: re, mu_ratio: ratio, t_bulk: tb }
+}
+
+/// The friction of the heated channel against the direct numerical simulations of Modesti & Ceci
+/// (arXiv:2611.14276, Table 1) of a plane channel of water with a temperature-dependent
+/// viscosity, walls hotter than the bulk (the viscosity ratio at the wall of 1.7 to 2.9): their
+/// C_f over Dean's constant-property C_f0 is 0.64 to 0.69 at a ratio of 2.65 to 2.9 and a bulk
+/// Reynolds number of 5 000 to 14 000, 0.82 at a ratio of 1.7 and 27 000. The channel here is a
+/// developing flow of a RANS model at Re_b about 2e4, so the comparison is made at the nearest
+/// DNS case and with a wide tolerance, and the case is only `partial`.
+#[test]
+fn the_heated_channels_friction_is_near_the_dns_of_water_with_variable_viscosity() {
+    let hot = heated_channel(Some(353.15), false, 250);
+    let old = heated_channel(Some(353.15), true, 250);
+    let iso = heated_channel(None, false, 250);
+    let (h, r, i) = (station_averages(&hot, 353.15), station_averages(&old, 353.15), station_averages(&iso, 353.15));
+    eprintln!("beyond x = 0.5 m: bulk {:.1} K, μ_b/μ_w {:.2}, Re_b {:.0}; C_f/C_f0(Dean): cells' viscosity {:.3}, reference viscosity in the turbulence {:.3}; isothermal run: C_f/C_f0 {:.3} (C_f {:.3e}, Dean {:.3e})",
+        h.t_bulk, h.mu_ratio, h.re_b, h.over_dean(), r.over_dean(), i.over_dean(), i.cf, 0.073 * i.re_b.powf(-0.25));
+    for case in ["L083", "H083", "H085", "H09"] {
+        eprintln!("  DNS {case}: μ_m/μ_w {:.2}, Re_b {:.0}, C_f/C_f0 {:.3}", reference(case, "viscosity_ratio"), reference(case, "re_b"), reference(case, "cf_over_dean"));
+    }
+    // the nearest DNS case: H083 (μ ratio 2.65, Re_b 14 000, C_f/C_f0 0.690)
+    let dns = reference("H083", "cf_over_dean");
+    let (e_local, e_ref) = (h.over_dean() / dns - 1.0, r.over_dean() / dns - 1.0);
+    eprintln!("against the DNS case H083: cells' viscosity {:+.1} %, reference viscosity in the turbulence {:+.1} %", 100.0 * e_local, 100.0 * e_ref);
+    // the stations are comparable with the DNS case: the same viscosity ratio to within 0.3
+    assert!((h.mu_ratio - reference("H083", "viscosity_ratio")).abs() < 0.3, "{}", h.mu_ratio);
+    // the isothermal channel's friction is Dean's to within 5 % (measured -3.0 %): the reference of the ratio is sound
+    assert!((i.over_dean() - 1.0).abs() < 0.05, "{}", i.over_dean());
+    // within 10 % of the DNS (measured +7.9 %: the Reynolds number is 1.6 times the DNS case's, the flow is developing)
+    assert!(e_local.abs() < 0.10, "{e_local}");
+    // and the turbulence given the reference viscosity is farther from it (measured +14.7 %, outside the band)
+    assert!(e_ref.abs() > e_local.abs() && e_ref.abs() > 0.10, "{e_ref} {e_local}");
+    // heating lowers the friction by the wall viscosity as the DNS finds (C_f below Dean's by more than 15 %)
+    assert!(h.over_dean() < 0.85, "{}", h.over_dean());
+}
+
 // ---- a shear-thinning fluid in turbulent channel flow ----
 
 use fluidcraft_case::rheology::{NonNewtonian, ViscosityLaw};
