@@ -283,6 +283,16 @@ fn diverged(s: &Sample) -> String {
     format!("{} (step {})", fluidcraft::tunnel::DIVERGED, s.step)
 }
 
+/// The one-click fix of a diverged lattice run: the finite-volume solver, which the case's
+/// speed and viscosity do not limit the way a lattice grid is.
+fn diverged_fix() -> fluidcraft_case::issue::Fix {
+    fluidcraft_case::issue::Fix {
+        label: "Switch to the finite-volume solver".into(),
+        command: "solver.set".into(),
+        params: serde_json::json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}}),
+    }
+}
+
 fn fail(rec: &mut Option<Rec>, sink: &dyn Fn(RunEvent), e: String) {
     if let Some(r) = rec.as_mut() {
         Rec::warn(r.w.finish("failed", Some(e.clone())));
@@ -1119,7 +1129,10 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
             }
             if let Some(s) = pump.next(&mut case, sink, false) {
                 if s.diverged() {
+                    {
+                    sink(RunEvent::Fix(diverged_fix()));
                     return fail(&mut rec, sink, diverged(&s));
+                }
                 }
                 samples.push(s.clone());
                 if let Some(r) = rec.as_mut() {
@@ -1131,7 +1144,10 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
         // the chunk still queued finishes; report it so the samples match the final field
         while let Some(s) = pump.next(&mut case, sink, true) {
             if s.diverged() {
-                return fail(&mut rec, sink, diverged(&s));
+                {
+                    sink(RunEvent::Fix(diverged_fix()));
+                    return fail(&mut rec, sink, diverged(&s));
+                }
             }
             samples.push(s.clone());
             if let Some(r) = rec.as_mut() {

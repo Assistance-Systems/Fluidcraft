@@ -4533,7 +4533,8 @@ impl Setup {
             // a side of the region no boundary takes (after a boundary was deleted, or a surface
             // taken off one) is a no-slip wall, as a part's surface no boundary takes is: both
             // solvers run it so ([`Setup::default_boundary`])
-            let open: Vec<&str> = DOMAIN_SURFACES.iter().copied().filter(|s| !used.contains(*s)).collect();
+            // (a mesh read from a file has its own patches and no tunnel sides: nothing is open)
+            let open: Vec<&str> = if self.mesh_surfaces.is_empty() { DOMAIN_SURFACES.iter().copied().filter(|s| !used.contains(*s)).collect() } else { vec![] };
             if !open.is_empty() {
                 let sides: Vec<String> = open.iter().map(|s| surface_label(s)).collect();
                 let (sides, one) = match sides.split_last() {
@@ -7702,6 +7703,9 @@ mod tests {
         let fix = i.fix.unwrap();
         assert_eq!((fix.label.as_str(), fix.command.as_str()), ("Add them to Floor", "boundary.set"));
         assert_eq!(fix.params["surfaces"], json!(["domain/z-", "domain/y-", "domain/y+", "domain/z+"]));
+        // a mesh from a file has its own patches: the tunnel's sides are not open there
+        s.mesh_surfaces = vec!["inlet".into(), "walls".into()];
+        assert!(open(&s).is_none(), "{:?}", s.issues());
     }
 
     /// SET-17: a new region, and parts assigned to it with a boundary for each surface or one

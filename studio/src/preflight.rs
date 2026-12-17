@@ -127,6 +127,10 @@ pub fn device_chip(ui: &mut egui::Ui, est: Option<&Estimate>, running_on: Option
 /// The rule that says the solver's generated mesh is out of date: a tip the summary shows too.
 pub const OUT_OF_DATE: &str = "mesh.out_of_date";
 
+/// The advisor's rule for a lattice grid that cannot resolve the Reynolds number: a tip at the
+/// Draft level, shown here in plain text, a warning above it.
+const LATTICE_UNDER_RESOLVED: &str = "bp.mesh.lattice_under_resolved";
+
 /// True when the summary should be shown before the run: something is yellow, or the run is
 /// long.
 pub fn needs_summary(issues: &[CaseIssue], est: Option<&Estimate>) -> bool {
@@ -190,7 +194,8 @@ pub fn summary(ctx: &egui::Context, open: &mut bool, s: &Session, est: Option<&E
             } else if let Some(p) = e.gpu.problem() {
                 ui.colored_label(WARN, p);
             }
-            if e.under_resolved {
+            // the advisor's rule says the same, with its fix: it is listed below, once
+            if e.under_resolved && !issues.iter().any(|i| i.rule == LATTICE_UNDER_RESOLVED) {
                 ui.colored_label(
                     WARN,
                     format!("The grid is coarse for this flow (Reynolds number {:.1e}): a turbulence model (LES) is switched on and the result is indicative.", e.reynolds),
@@ -200,9 +205,21 @@ pub fn summary(ctx: &egui::Context, open: &mut bool, s: &Session, est: Option<&E
                 ui.colored_label(WARN, "No stopping criterion limits the run: it goes on until you press Stop.");
             }
         }
-        for i in issues.iter().filter(|i| i.severity != fluidcraft::case::Severity::Info || i.rule == OUT_OF_DATE) {
+        // each rule once per node: the same advice is not shown twice
+        let mut seen: Vec<(&str, &str)> = Vec::new();
+        for i in issues.iter().filter(|i| i.severity != fluidcraft::case::Severity::Info || i.rule == OUT_OF_DATE || i.rule == LATTICE_UNDER_RESOLVED) {
+            if !i.rule.is_empty() {
+                if seen.contains(&(i.rule.as_str(), i.node.0.as_str())) {
+                    continue;
+                }
+                seen.push((i.rule.as_str(), i.node.0.as_str()));
+            }
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(if i.is_error() { ERR } else { WARN }, &i.message);
+                if i.severity == fluidcraft::case::Severity::Info {
+                    ui.label(&i.message);
+                } else {
+                    ui.colored_label(if i.is_error() { ERR } else { WARN }, &i.message);
+                }
                 if let Some(f) = &i.fix {
                     if ui.small_button(&f.label).on_hover_text(format!("command {}", f.command)).clicked() {
                         out = Some(Action::Fix(i.rule.clone(), i.node.0.clone()));
