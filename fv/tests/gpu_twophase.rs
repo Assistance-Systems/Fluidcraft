@@ -41,7 +41,10 @@ fn device() -> Option<Arc<GpuContext>> {
 }
 
 fn precisions(c: &GpuContext) -> Vec<Precision> {
-    if c.f64 {
+    if c.f64 && MIXED.with(|m| m.get()) {
+        // the mixed-precision pressure solve is a 64-bit workspace's (a 32-bit one has a 32-bit cycle already)
+        vec![Precision::F64]
+    } else if c.f64 {
         vec![Precision::F64, Precision::F32]
     } else {
         println!("no SHADER_F64 on this device: only f32 is tested");
@@ -70,13 +73,23 @@ fn dev_for(ctx: &Arc<GpuContext>, m: &FvMesh, p: Precision) -> FvDevice {
 /// The device solver for `s`, the compiled kernels shared between cases.
 fn gpu_for(ctx: &Arc<GpuContext>, s: &TwoPhase, p: Precision) -> GpuTwoPhase {
     let dev = dev_for(ctx, &s.m, p);
-    let options = GpuTwoPhaseOptions { pressure: DeviceMethod::PcgAmg(amg()), ..GpuTwoPhaseOptions::default() };
+    let pressure = if MIXED.with(|m| m.get()) { DeviceMethod::PcgAmgMixed(amg()) } else { DeviceMethod::PcgAmg(amg()) };
+    let options = GpuTwoPhaseOptions { pressure, ..GpuTwoPhaseOptions::default() };
     GpuTwoPhase::from_device(dev, s, options).unwrap_or_else(|e| panic!("the device did not take the case: {e}"))
 }
 
 thread_local! {
     /// Whether the comparisons of this test run with `Settings::level_gravity` on ([`level`]).
     static LEVEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the pressure solves of this test are the mixed-precision ones ([`mixed`]): the 64-bit tolerances unchanged.
+    static MIXED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run a test of this file with the mixed-precision pressure solve (`DeviceMethod::PcgAmgMixed`: the 32-bit multigrid cycle in the
+/// 64-bit CG) in 64-bit numbers: the comparisons with the CPU, with the same tolerances.
+fn mixed(test: fn()) {
+    MIXED.with(|m| m.set(true));
+    test();
 }
 
 /// Run a test of this file with the level gravity on, on both solvers (`GpuLevelGravity` on the device).
@@ -748,6 +761,54 @@ fn host_cost_of_a_step() {
     }
 }
 
+/// What the plans of a step do per kernel (`gpu::kernel_stats`, the counts of the dispatches the solver encodes, not the solves' own): the
+/// least-squares matrices are the mesh's, kept; the pressure matrix's coefficients are assembled once for the
+/// correctors of an outer iteration, not once for each; the other settings of the step give the same answer.
+#[test]
+fn the_step_assembles_what_does_not_change_once() {
+    let Some(ctx) = device() else { return };
+    let p = Precision::F64;
+    let counts = |correctors: usize, kept: bool| -> (HashMap<&'static str, u64>, Vec<f64>) {
+        let settings = Settings { correctors, non_orth_correctors: 1, level_gravity: false, ..Settings::default() };
+        let s = dam_break(p, settings);
+        let mut dev = dev_for(&ctx, &s.m, p);
+        dev.lsq_kept = kept;
+        let mut g = GpuTwoPhase::from_device(dev, &s, GpuTwoPhaseOptions { pressure: DeviceMethod::PcgAmg(amg()), ..GpuTwoPhaseOptions::default() }).unwrap();
+        for _ in 0..2 {
+            g.step(1e-3);
+        }
+        // the geometry made again in place changes nothing
+        g.refresh_geometry().unwrap();
+        gpu::reset_kernel_stats();
+        g.step(1e-3);
+        let stats = gpu::kernel_stats().into_iter().map(|(n, k)| (n, k.dispatches)).collect();
+        (stats, g.velocity().unwrap().concat())
+    };
+    let n = |c: &HashMap<&'static str, u64>, k: &str| c.get(k).copied().unwrap_or(0);
+    let (c1, v1) = counts(1, true);
+    let (c3, v3) = counts(3, true);
+    let (c3_made, v3_made) = counts(3, false);
+    println!("1 corrector: {c1:?}\n3 correctors: {c3:?}");
+    // the coefficients of the Laplacian of the pressure: once for the step's outer iteration, whatever the correctors
+    assert_eq!(n(&c1, "k_lap_int"), n(&c3, "k_lap_int"), "the pressure matrix's coefficients are assembled once");
+    assert!(n(&c3, "k_lap_int") >= 1);
+    // what the correctors repeat: the gradients of the pressure's matrix and the correction
+    assert!(n(&c3, "k_grad_lsi") > n(&c1, "k_grad_lsi"));
+    assert!(n(&c3, "k_tp_recon_i") > n(&c1, "k_tp_recon_i"));
+    // the kept matrices and areas are used, and the old kernels are not
+    for k in ["k_grad_ls", "k_tp_recon"] {
+        assert_eq!(n(&c3, k), 0, "{k} makes in every call what the mesh keeps");
+        assert_eq!(n(&c1, k), 0, "{k} makes in every call what the mesh keeps");
+    }
+    // switched off: the old kernels, the same number of gradients, and the same answer
+    assert_eq!(n(&c3_made, "k_grad_lsi") + n(&c3_made, "k_grad_lsl"), 0);
+    assert_eq!(n(&c3_made, "k_grad_ls"), n(&c3, "k_grad_lsi") + n(&c3, "k_grad_lsl"));
+    assert_eq!((n(&c3_made, "k_tp_recon_i"), n(&c3_made, "k_tp_recon")), (0, n(&c3, "k_tp_recon_i")));
+    let d = maxdiff(&v3, &v3_made, 0.1);
+    println!("kept against made matrices: {d:.1e}; 1 against 3 correctors differ by {:.1e}", maxdiff(&v1, &v3, 0.1));
+    assert!(d < 1e-9, "{d}");
+}
+
 #[test]
 fn a_profiled_step_gives_the_answer_of_a_merged_one() {
     let Some(ctx) = device() else { return };
@@ -912,4 +973,122 @@ fn level_gravity_three_dimensional_dam_break() {
 #[test]
 fn level_gravity_sst_under_a_free_surface() {
     level(sst_under_a_free_surface);
+}
+
+// ---- the same comparisons with the mixed-precision pressure solve (64-bit CG, 32-bit multigrid cycle) -----------------------
+// The linear tolerances are the 64-bit ones (`tight`: 1e-13), the limits on the fields the 64-bit comparisons': the mixed solve
+// reaches the tolerance, so the steps agree with the CPU's as the 64-bit cycle's do.
+
+#[test]
+fn mixed_still_water_stays_still() {
+    mixed(still_water_stays_still);
+}
+
+#[test]
+fn mixed_hydrostatic_column_with_an_atmosphere() {
+    mixed(hydrostatic_column_with_an_atmosphere);
+}
+
+#[test]
+fn mixed_hydrostatic_outlet_and_slip_walls() {
+    mixed(hydrostatic_outlet_and_slip_walls);
+}
+
+#[test]
+fn mixed_channel_with_an_inlet_level_and_a_hydrostatic_outlet() {
+    mixed(channel_with_an_inlet_level_and_a_hydrostatic_outlet);
+}
+
+#[test]
+fn mixed_dam_break_euler_and_bdf2() {
+    mixed(dam_break_euler_and_bdf2);
+}
+
+#[test]
+fn mixed_dam_break_with_a_changing_step() {
+    mixed(dam_break_with_a_changing_step);
+}
+
+#[test]
+fn mixed_dam_break_predictor_correctors_and_outer_iterations() {
+    mixed(dam_break_predictor_correctors_and_outer_iterations);
+}
+
+#[test]
+fn mixed_non_orthogonal_correctors_on_a_distorted_mesh() {
+    mixed(non_orthogonal_correctors_on_a_distorted_mesh);
+}
+
+#[test]
+fn mixed_standing_wave_euler_and_bdf2() {
+    mixed(standing_wave_euler_and_bdf2);
+}
+
+#[test]
+fn mixed_three_dimensional_dam_break() {
+    mixed(three_dimensional_dam_break);
+}
+
+#[test]
+fn mixed_sst_under_a_free_surface() {
+    mixed(sst_under_a_free_surface);
+}
+
+#[test]
+fn mixed_level_gravity_dam_break_euler_and_bdf2() {
+    level(|| mixed(dam_break_euler_and_bdf2));
+}
+
+#[test]
+fn mixed_level_gravity_standing_wave_euler_and_bdf2() {
+    level(|| mixed(standing_wave_euler_and_bdf2));
+}
+
+/// The host's cost of a step with the mixed solve is the 64-bit multigrid solve's: the same submissions and read-backs (two per
+/// pressure solve whose first block of iterations is enough, one for the phase fraction, one for the predictor's), and the same
+/// iterations of the solves, with the production tolerances (relative drops of 0.01).
+#[test]
+fn mixed_host_cost_of_a_step() {
+    let Some(ctx) = device() else { return };
+    if !ctx.f64 {
+        println!("needs 64-bit floats: skipped");
+        return;
+    }
+    let p = Precision::F64;
+    for (cfg, settings, solves, predictor) in [
+        ("3 correctors", Settings::default(), 3u64, 0u64),
+        ("2 correctors, predictor", Settings { correctors: 2, momentum_predictor: true, ..Settings::default() }, 2, 1),
+        ("2 correctors, 1 non-orthogonal corrector", Settings { correctors: 2, non_orth_correctors: 1, ..Settings::default() }, 4, 0),
+    ] {
+        let mut rows = Vec::new();
+        for method in [DeviceMethod::PcgAmg(amg()), DeviceMethod::PcgAmgMixed(amg())] {
+            let mut s = dam_break(p, Settings { level_gravity: false, ..settings });
+            s.settings.pressure_tolerance = 1e-9;
+            s.settings.corrector_rel_tol = 0.01;
+            s.settings.predictor_rel_tol = 0.01;
+            s.settings.pressure_final_rel_tol = 0.01;
+            let dev = dev_for(&ctx, &s.m, p);
+            let mut g = GpuTwoPhase::from_device(dev, &s, GpuTwoPhaseOptions { pressure: method, ..GpuTwoPhaseOptions::default() }).unwrap();
+            for _ in 0..8 {
+                g.step(1e-3);
+            }
+            let (mut submits, mut reads, mut iterations) = (0u64, 0u64, 0usize);
+            let n = 8;
+            for _ in 0..n {
+                let before = gpu::stats();
+                iterations += g.step(1e-3).pressure_iterations;
+                let d = gpu::stats().since(before);
+                submits += d.submits;
+                reads += d.readbacks;
+            }
+            let ideal = 1 + predictor + 2 * solves;
+            println!("{cfg}, {}: {:.2} submissions and {:.2} read-backs per step ({ideal} when every solve's first block is enough), {:.1} pressure iterations per step", if matches!(method, DeviceMethod::PcgAmg(_)) { "64-bit cycle" } else { "32-bit cycle" }, submits as f64 / n as f64, reads as f64 / n as f64, iterations as f64 / n as f64);
+            assert!(submits <= (ideal + 1) * n, "{cfg}: {submits} submissions in {n} steps");
+            assert_eq!(submits, reads, "{cfg}: every submission is waited for once, and none else");
+            rows.push((submits, reads, iterations));
+        }
+        // the iterations of the solves are the 64-bit cycle's within a few, and so the host's cost
+        assert!(rows[1].0 <= rows[0].0 + 2, "{cfg}: {} submissions in 8 steps against the 64-bit cycle's {}", rows[1].0, rows[0].0);
+        assert!(rows[1].2 as f64 <= rows[0].2 as f64 * 1.3 + 8.0, "{cfg}: {} pressure iterations against {}", rows[1].2, rows[0].2);
+    }
 }

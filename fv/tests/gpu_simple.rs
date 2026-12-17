@@ -34,7 +34,10 @@ fn device() -> Option<Arc<GpuContext>> {
 }
 
 fn precisions(c: &GpuContext) -> Vec<Precision> {
-    if c.f64 {
+    if c.f64 && MIXED.with(|m| m.get()) {
+        // the mixed-precision pressure solve is a 64-bit workspace's (a 32-bit one has a 32-bit cycle already)
+        vec![Precision::F64]
+    } else if c.f64 {
         vec![Precision::F64, Precision::F32]
     } else {
         println!("no SHADER_F64 on this device: only f32 is tested");
@@ -43,6 +46,18 @@ fn precisions(c: &GpuContext) -> Vec<Precision> {
 }
 
 type Cache = HashMap<Precision, (Arc<FvKernels>, Arc<Kernels>)>;
+
+thread_local! {
+    /// Whether the pressure solves of this test are the mixed-precision ones ([`mixed`]): the 64-bit tolerances unchanged.
+    static MIXED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run a test of this file with the mixed-precision pressure solve (`DeviceMethod::PcgAmgMixed`: the 32-bit multigrid cycle in the
+/// 64-bit CG) in 64-bit numbers: the comparisons with the CPU, with the same tolerances.
+fn mixed(test: fn()) {
+    MIXED.with(|m| m.set(true));
+    test();
+}
 
 /// The device solver for `s`, the compiled kernels shared between cases.
 fn gpu_for(ctx: &Arc<GpuContext>, s: &Simple, p: Precision, amg: AmgSettings) -> GpuSimple {
@@ -65,7 +80,8 @@ fn gpu_for_grid(ctx: &Arc<GpuContext>, s: &Simple, p: Precision, amg: AmgSetting
         dev.max_groups = m;
     }
     let mut g = GpuSimple::from_device(dev, s).unwrap();
-    g.options = GpuSimpleOptions { pressure: gpu::DeviceMethod::PcgAmg(amg), ..GpuSimpleOptions::default() };
+    let pressure = if MIXED.with(|m| m.get()) { gpu::DeviceMethod::PcgAmgMixed(amg) } else { gpu::DeviceMethod::PcgAmg(amg) };
+    g.options = GpuSimpleOptions { pressure, ..GpuSimpleOptions::default() };
     g
 }
 
@@ -545,4 +561,92 @@ fn flow_conditions_the_device_does_not_have_are_refused_by_name() {
             assert!(e.to_lowercase().contains(&what.to_lowercase()) && e.contains("CPU"), "{what}: {e}");
         }
     }
+}
+
+// ---- the mixed-precision pressure solve (the 32-bit multigrid cycle in the 64-bit CG) ------------------
+//
+// The comparisons above again in 64-bit numbers, the same tolerances (residual histories 1e-8, fields 1e-8,
+// linear solves taken to 1e-13): the pressure solve of every iteration is `DeviceMethod::PcgAmgMixed`.
+
+#[test]
+fn mixed_cavity_2d_iterates_like_the_cpu() {
+    mixed(cavity_2d_iterates_like_the_cpu);
+}
+
+#[test]
+fn mixed_cavity_3d_iterates_like_the_cpu() {
+    mixed(cavity_3d_iterates_like_the_cpu);
+}
+
+#[test]
+fn mixed_channels_with_inlet_profile_and_pressure_outlet_iterate_like_the_cpu() {
+    mixed(channels_with_inlet_profile_and_pressure_outlet_iterate_like_the_cpu);
+}
+
+#[test]
+fn mixed_duct_with_symmetry_planes_iterates_like_the_cpu() {
+    mixed(duct_with_symmetry_planes_iterates_like_the_cpu);
+}
+
+#[test]
+fn mixed_backward_facing_step_iterates_like_the_cpu() {
+    mixed(backward_facing_step_iterates_like_the_cpu);
+}
+
+#[test]
+fn mixed_the_steady_states_are_the_cpus() {
+    mixed(the_steady_states_are_the_cpus);
+}
+
+#[test]
+fn mixed_the_backward_facing_step_reaches_the_cpus_steady_state() {
+    mixed(the_backward_facing_step_reaches_the_cpus_steady_state);
+}
+
+#[test]
+fn mixed_convection_schemes_limiter_and_correctors_are_the_cpus() {
+    mixed(convection_schemes_limiter_and_correctors_are_the_cpus);
+}
+
+#[test]
+fn mixed_the_host_state_goes_to_the_device_and_back() {
+    mixed(the_host_state_goes_to_the_device_and_back);
+}
+
+/// The host's cost of an iteration does not grow with the 32-bit cycle: the same submissions and read-backs per iteration as the
+/// 64-bit cycle's (within the few the extra pressure-solve iterations may need), the same pressure iterations within a few.
+#[test]
+fn mixed_host_cost_of_an_iteration() {
+    let Some(ctx) = device() else { return };
+    if !ctx.f64 {
+        println!("needs 64-bit floats: skipped");
+        return;
+    }
+    let p = Precision::F64;
+    let n = 10u64;
+    let mut rows = Vec::new();
+    for mixed in [false, true] {
+        MIXED.with(|m| m.set(mixed));
+        let mut s = cavity_2d(20, 0.01);
+        // the production controls: a solve ends at a tenth of its start residual
+        s.linear.pressure = Controls { tolerance: 1e-9, rel_tol: 0.05, max_iter: 3000 };
+        let mut g = gpu_for(&ctx, &s, p, amg());
+        for _ in 0..5 {
+            g.iterate();
+        }
+        let (mut submits, mut reads, mut dispatches) = (0u64, 0u64, 0u64);
+        for _ in 0..n {
+            let before = gpu::stats();
+            g.iterate();
+            let d = gpu::stats().since(before);
+            submits += d.submits;
+            reads += d.readbacks;
+            dispatches += d.dispatches;
+        }
+        println!("cavity 20x20, {} cycle: {:.2} submissions, {:.2} read-backs and {:.0} dispatches per iteration", if mixed { "32-bit" } else { "64-bit" }, submits as f64 / n as f64, reads as f64 / n as f64, dispatches as f64 / n as f64);
+        assert_eq!(submits, reads, "every submission is waited for once, and none else");
+        rows.push((submits, reads));
+    }
+    MIXED.with(|m| m.set(false));
+    assert!(rows[1].0 <= rows[0].0 + n, "{} submissions in {n} iterations against the 64-bit cycle's {}", rows[1].0, rows[0].0);
 }

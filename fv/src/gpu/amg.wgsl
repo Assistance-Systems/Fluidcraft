@@ -231,3 +231,68 @@ fn a_dense(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) wi
     }
     if (l.x == 0u && row < p.n && !off()) { w[row] = sh[0]; }
 }
+
+// ---- the Chebyshev smoother (AmgSettings::smoother, see amg.rs)
+//
+// A step of the Chebyshev iteration on D^-1 A: d = cd d_old + cr D^-1 (b - A x), x_new = x + d. The matrix is read
+// through the neighbours' values, so a step writes a second vector (x and x_new are two buffers that the cycle
+// swaps) where a Gauss-Seidel sweep updates in place. The coefficients are f32 bit patterns in p.b0 (cd) and p.b1
+// (cr); p.b2 != 0 stores d (the next step reads it), p.b3 != 0 reads the old d (`part`, the level's direction).
+
+fn coef(bits: u32) -> real {
+    return real(bitcast<f32>(bits));
+}
+
+// The first step from a zero start: d = cr D^-1 b, x_new = d. u = b, w = x_new, part = d (stored when p.b2 != 0).
+@compute @workgroup_size(256)
+fn a_cheb_zero(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n || off()) { return; }
+    let dn = coef(p.b1) * (u[i] * ei[2u * i + 1u]);
+    w[i] = dn;
+    if (p.b2 != 0u) { part[i] = dn; }
+}
+
+// A step on the rows p.i0 .. p.i0 + p.n (one chunk of the level): u = b, v = x, w = x_new, part = d.
+@compute @workgroup_size(256)
+fn a_cheb(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n || off()) { return; }
+    let r = p.i0 + i;
+    let xi = v[r];
+    var s = real(0);
+    let hi = start[r + 1u] - p.i1;
+    for (var k = start[r] - p.i1; k < hi; k = k + 1u) {
+        s = s + val[k] * (v[col[k]] - xi);
+    }
+    let res = u[r] - ei[2u * r] * xi - s;
+    var dn = coef(p.b1) * (res * ei[2u * r + 1u]);
+    if (p.b3 != 0u) { dn = dn + coef(p.b0) * part[r]; }
+    if (p.b2 != 0u) { part[r] = dn; }
+    w[r] = xi + dn;
+}
+
+// The prolongation of the coarse correction and the first step after it (the step of a degree 1 smoother) in one
+// dispatch, of a level in one chunk: the step works on x~ = v + P (coarse x), which is made where it is read (the
+// row's own value and each neighbour's). u = b, v = x before the correction, w = x_new, part = the coarse x, ax =
+// the aggregates. The numbers are those of a_prolong followed by a_cheb with p.b2 = p.b3 = 0.
+@compute @workgroup_size(256)
+fn a_prolong_cheb(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let r = gid(g, nw);
+    if (r >= p.n || off()) { return; }
+    var xi = v[r];
+    let ar = ax[r];
+    if (ar != NONE) { xi = xi + part[ar]; }
+    var s = real(0);
+    let hi = start[r + 1u] - p.i1;
+    for (var k = start[r] - p.i1; k < hi; k = k + 1u) {
+        let c = col[k];
+        var xc = v[c];
+        let ac = ax[c];
+        if (ac != NONE) { xc = xc + part[ac]; }
+        s = s + val[k] * (xc - xi);
+    }
+    let res = u[r] - ei[2u * r] * xi - s;
+    let dn = coef(p.b1) * (res * ei[2u * r + 1u]);
+    w[r] = xi + dn;
+}
