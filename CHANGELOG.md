@@ -286,6 +286,10 @@ format or the command layer. The Windows package carries the newest version's no
   automatic precision after opening it; it also left a recovery file behind.
 - Debug builds showed a red "internal: a panel changed the case without a command" line on the
   start page.
+- **Continue says why a refined lattice cannot be continued.** A refined lattice run saves no
+  restart files, so Continue (`run.resume`) and the ribbon button fell back on the newest restart
+  file of an earlier run, which is for another grid, and failed with "the checkpoint does not fit
+  this case". A refined case now gets a clear message and a greyed button.
 
 ## [0.10.0] – 2026-12-14 (first public alpha)
 
