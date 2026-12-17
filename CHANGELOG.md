@@ -7,6 +7,14 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+### Fixed (Studio)
+- An internal error now shows a message box before Studio closes, and says where the crash file is.
+- Help: first steps, website and questions (GitHub Discussions) added; Render test moved to Tools.
+- A case that was never saved writes its results to Documents/FluidCraft/Untitled/out, not to the folder Studio was started from.
+- The Best practice, User guide and Report a problem windows open below the ribbon.
+- The scenes a case has prepared are listed in the Next box, one click opens them.
+- The ribbon tab "View" is called "Scene"; "Gases and density: constant density" shows as a normal row; File > New case starts at the first set-up tab; the New case dialog says what it does not offer.
+
 ### Added
 - **Full viscous stress at the free surface (option, off by default).** The free-surface solver's momentum
   equation takes the viscous force as ∇·(μ∇u) and leaves out ∇·(μ(∇u)ᵀ), which is zero where μ is uniform but, where μ jumps at the

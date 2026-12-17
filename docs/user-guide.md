@@ -40,7 +40,7 @@ for each part of the work holds its buttons in named groups:
 | **Solve** | Initialize, Step, Start over, Continue, Clear solution, Jobs; the Step count, **Fidelity** and **Run on** GPU or CPU |
 | **Results** | New scenes (section, pressure on the part, streamlines, vectors, vortices), the plots, the report values, HTML report, export, animation, Render in Blender, saved states |
 | **Study** | Parameter study, parameters, best practice, compare, versions, history |
-| **View** | Split or one view, light or dark, the user guide and the keyboard shortcuts |
+| **Scene** | Split or one view, light or dark, the user guide and the keyboard shortcuts |
 
 The dot on the first four tabs says how the case stands there: red for an error, orange for a
 warning, green when there is neither. A greyed button says why when the mouse is on it. The row

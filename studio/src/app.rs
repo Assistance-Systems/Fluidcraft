@@ -338,6 +338,12 @@ impl Studio {
         let (tx, run_rx) = channel();
         let repaint = cc.egui_ctx.clone();
         let mut session = Session::new(Arc::new(|| {}));
+        // a case that was never saved writes its results to Documents, not to the working folder
+        session.unsaved_output_root = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(|h| std::path::PathBuf::from(h).join("Documents"))
+            .filter(|d| d.is_dir())
+            .map(|d| d.join("FluidCraft"));
         if fluidcraft_api::recovery::autosave_wanted() {
             session.enable_autosave(fluidcraft_api::recovery::recovery_dir());
         }
@@ -837,6 +843,7 @@ impl Studio {
         self.slice_xy = None;
         self.slice_xz = None;
         self.clear_part();
+        self.ribbon_tab = Some(crate::ribbon::Tab::Geometry);
         // a new wind tunnel starts at Draft: the first run gives a rough answer in minutes
         if !crate::setuptree::is_setup_case(&self.session.case) {
             let _ = fluidcraft::preflight::set_level(&mut self.session.case, fluidcraft::preflight::Level::Draft);
@@ -6876,6 +6883,7 @@ impl Studio {
         let mut fix = None;
         let mut import = false;
         let mut go_to = None;
+        let mut open_scene = None;
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
@@ -6908,10 +6916,28 @@ impl Studio {
                     ui.colored_label(crate::preflight::OK, "Ready: press Run.");
                 }
             });
+            // the scenes the case has prepared (streamlines, vortices ...), one click away
+            let prepared: Vec<String> = self.session.case.scenes.iter().filter(|s| s.kind != SceneKind::Geometry).map(|s| s.name.clone()).collect();
+            if !prepared.is_empty() && (self.run.is_some() || self.session.case_path.is_some()) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Scenes:");
+                    for (i, n) in prepared.iter().enumerate() {
+                        if i > 0 {
+                            ui.label("·");
+                        }
+                        if ui.link(n).on_hover_text("Open this scene").clicked() {
+                            open_scene = Some(n.clone());
+                        }
+                    }
+                });
+            }
             if self.part.is_some() && crate::advisor::ladder(ui, &self.session.verdict()) {
                 self.advisor.open = true;
             }
         });
+        if let Some(n) = open_scene {
+            self.open_tab(NodeId::obj(Kind::Scene, &n));
+        }
         if import {
             self.import_dialog();
         }
