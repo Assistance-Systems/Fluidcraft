@@ -68,6 +68,7 @@ pub(super) fn encode_steps(ctx: &GpuContext, enc: &mut wgpu::CommandEncoder, ste
                 let mut pass = ctx.begin_pass(enc);
                 while let Some(Step::Dispatch(op)) = steps.get(i) {
                     super::context::note_dispatches(1);
+                    note_kernel(op);
                     pass.set_pipeline(&op.pipe);
                     pass.set_bind_group(0, &op.bg, &[]);
                     pass.dispatch_workgroups(op.groups.0, op.groups.1, 1);
@@ -79,11 +80,70 @@ pub(super) fn encode_steps(ctx: &GpuContext, enc: &mut wgpu::CommandEncoder, ste
                 i += 1;
             }
             Step::Copy { src, dst, bytes } => {
+                note_copy(*bytes);
                 enc.copy_buffer_to_buffer(src, 0, dst, 0, *bytes);
                 i += 1;
             }
         }
     }
+}
+
+/// What the dispatches of one kernel asked of the device since [`reset_kernel_stats`]: how many, and the bytes they move by
+/// the model of [`FvDevice::op`] (every array a kernel binds counted once, a gather over the cells' faces reading the
+/// face arrays twice, a kernel over the boundary faces only the share of the face arrays that is boundary; no cache).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KernelStat {
+    pub dispatches: u64,
+    /// Modelled bytes read.
+    pub read: u64,
+    /// Modelled bytes written.
+    pub written: u64,
+}
+
+impl KernelStat {
+    /// Modelled bytes moved, read plus written.
+    pub fn bytes(&self) -> u64 {
+        self.read + self.written
+    }
+}
+
+thread_local! {
+    static KERNELS: std::cell::RefCell<std::collections::BTreeMap<&'static str, KernelStat>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+fn note_kernel(op: &Op) {
+    KERNELS.with(|k| {
+        let mut k = k.borrow_mut();
+        let e = k.entry(op.kernel).or_default();
+        e.dispatches += 1;
+        e.read += op.model.0;
+        e.written += op.model.1;
+    });
+}
+
+/// A buffer copy of a plan is counted under the name `(copy)`, with the bytes read and the same written.
+pub const COPY_NAME: &str = "(copy)";
+
+fn note_copy(bytes: u64) {
+    KERNELS.with(|k| {
+        let mut k = k.borrow_mut();
+        let e = k.entry(COPY_NAME).or_default();
+        e.dispatches += 1;
+        e.read += bytes;
+        e.written += bytes;
+    });
+}
+
+/// The calling thread's per-kernel counts of the dispatches of plans ([`Plan`]s, so the operators, the flow, the phase
+/// fraction and the turbulence; not the Krylov solvers' and the multigrid cycle's own programs, which [`stats`](super::stats)
+/// counts as dispatches only), by kernel name.
+pub fn kernel_stats() -> Vec<(&'static str, KernelStat)> {
+    KERNELS.with(|k| k.borrow().iter().map(|(n, s)| (*n, *s)).collect())
+}
+
+/// Set the calling thread's per-kernel counts to zero.
+pub fn reset_kernel_stats() {
+    KERNELS.with(|k| k.borrow_mut().clear());
 }
 
 fn chain<'a>(a: &[(Role, &'a wgpu::Buffer)], b: &[(Role, &'a wgpu::Buffer)]) -> Vec<(Role, &'a wgpu::Buffer)> {
@@ -102,9 +162,16 @@ pub struct Op {
     _params: wgpu::Buffer,
     ctx: Arc<GpuContext>,
     prec: Precision,
+    /// The modelled bytes one dispatch reads and writes (see [`KernelStat`]).
+    model: (u64, u64),
 }
 
 impl Op {
+    /// The modelled bytes one dispatch of the op reads and writes (see [`KernelStat`]).
+    pub fn modelled_bytes(&self) -> (u64, u64) {
+        self.model
+    }
+
     /// Write the real constants of the op (what [`FvDevice::op`] was given as `scalars`).
     pub fn set_scalars(&self, v: &[f64]) {
         self.ctx.write(&self.sc, 0, &pack(self.prec, v));
@@ -200,6 +267,27 @@ pub struct FvDevice {
     lanes: Vec<Work>,
     /// The fusions of the solvers' programs (see [`Fuse`]).
     fuse: Fuse,
+    /// The least-squares gradient's matrices, made once from the geometry when the first gradient asks ([`Lsq`]); `None`
+    /// inside when they do not fit a binding.
+    lsq: OnceLock<Option<Lsq>>,
+    /// Use the kept least-squares matrices (the weighted differences and the inverses of `k_ls_inv`) in the gradients, or make the cell's matrix again in every gradient (what
+    /// the kernel `k_grad_ls` does: for tests and for timing the difference). On by default in 64-bit numbers, where the two
+    /// agree to round-off (1e-14 of the gradient) and the CPU's answer to the tests' tolerances; off by default in 32-bit
+    /// numbers, where the kept inverse rounds differently from the solve of the matrix, which moved the pressure of a
+    /// boundary layer mesh at Courant numbers of 25 from 2.8e-3 to 3.5e-3 from the CPU's in `gpu_transient` (its tolerance is
+    /// 3e-3): set it for 32-bit speed. Read when a plan (or a [`GpuTwoPhase`](super::GpuTwoPhase)) is made.
+    pub lsq_kept: bool,
+    /// The first face and the number of faces of every patch, from [`FvDevice::attach_topology`].
+    patch_faces: Vec<(usize, usize)>,
+}
+
+/// The geometry of the least-squares gradient ([`grad::least_squares`](crate::grad::least_squares)) kept on the device: the
+/// weighted difference vector `w d` of every face (three planes of faces) and the inverse of every cell's 3 x 3 matrix
+/// `sum w d d^T` (six planes of cells: xx, xy, xz, yy, yz, zz), see `k_ls_inv` in fv.wgsl. They depend on the mesh and on
+/// which patches are empty, not on the field.
+struct Lsq {
+    wd: GpuArray,
+    inv: GpuArray,
 }
 
 /// One solve of [`FvDevice::solve_with`]: `a x = a.source` from the start vector in `x`.
@@ -242,6 +330,7 @@ impl FvDevice {
     /// [`FvDevice::new`] and [`with_fv`](super::with_fv) do it.
     pub fn attach_topology(&mut self, m: &FvMesh) {
         self.topology = Some(Arc::new(HostTopology::of(m)));
+        self.patch_faces = m.mesh.patches().iter().map(|p| (p.start, p.len)).collect();
     }
 
     /// Drop the host's copy of the mesh topology: an AMG solve then reads the lists back from the
@@ -258,6 +347,7 @@ impl FvDevice {
         if mesh.n_cells != geom.n_cells || mesh.n_faces != geom.n_faces || mesh.n_internal != geom.n_internal {
             return Err("the mesh topology and the geometry belong to different meshes".into());
         }
+        let prec = geom.prec;
         Ok(FvDevice {
             ctx: ctx.clone(),
             prec: geom.prec,
@@ -274,6 +364,9 @@ impl FvDevice {
             history: HashMap::new(),
             lanes: Vec::new(),
             fuse: Fuse::default(),
+            lsq: OnceLock::new(),
+            lsq_kept: prec == Precision::F64,
+            patch_faces: Vec::new(),
         })
     }
 
@@ -399,7 +492,51 @@ impl FvDevice {
         }
         entries.push(wgpu::BindGroupEntry { binding: super::fvk::PARAMS_BINDING, resource: params.as_entire_binding() });
         let bg = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some(kernel), layout: &bgl, entries: &entries });
-        Ok(Op { kernel, pipe, bg, groups: dispatch_dims(self.max_groups, threads), sc, _params: params, ctx: self.ctx.clone(), prec: self.prec })
+        let model = self.traffic(geo, io, threads);
+        Ok(Op { kernel, pipe, bg, groups: dispatch_dims(self.max_groups, threads), sc, _params: params, ctx: self.ctx.clone(), prec: self.prec, model })
+    }
+
+    /// The model of the bytes one dispatch moves (see [`KernelStat`]): each array it binds once; a face array (a multiple of
+    /// the number of faces) in a kernel over the boundary faces or over the inner faces only for that share of it, a cell
+    /// array in a kernel over the boundary faces for at most that many cells; the face arrays a gather over the cells'
+    /// faces reads (the topology, the geometry and the face values) twice, once from each side of an inner face.
+    fn traffic(&self, geo: &[Role], io: &[(Role, &wgpu::Buffer)], threads: usize) -> (u64, u64) {
+        let (nc, nf, ni, nb) = (self.n_cells() as u64, self.n_faces() as u64, self.n_internal() as u64, self.n_boundary() as u64);
+        let t = threads as u64;
+        let gather = geo.contains(&Cfc);
+        let (mut read, mut written) = (0.0f64, 0.0f64);
+        let all = geo.iter().map(|r| (*r, self.geo(*r))).chain(io.iter().map(|(r, b)| (*r, *b)));
+        for (r, b) in all {
+            let size = b.size();
+            if size <= 64 {
+                continue;
+            }
+            let elem = if matches!(r, Own | Nbr | Cst | Cfc | Fpat) { 4 } else { self.prec.bytes() as u64 };
+            let items = size / elem;
+            let face_sized = nf > 0 && items >= nf && items % nf == 0 && items / nf <= 3;
+            let cell_sized = nc > 0 && items >= nc && items % nc == 0 && items / nc <= 3;
+            let mut share = 1.0;
+            if t == nb && nb < nf && face_sized {
+                share = nb as f64 / nf as f64;
+            } else if t == nb && nb < nc && cell_sized && !face_sized {
+                share = nb as f64 / nc as f64;
+            } else if t == ni && ni < nf && face_sized {
+                share = ni as f64 / nf as f64;
+            } else if t > 1 && t < nc && t != nb && t != ni && t != nf && items != t {
+                // a kernel over a list of cells: its share of every array that is not the list
+                share = t as f64 / nc as f64;
+            }
+            let mut bytes = size as f64 * share;
+            if gather && t == nc && !r.writable() && (face_sized || items == ni) {
+                bytes *= 2.0;
+            }
+            if r.writable() {
+                written += bytes;
+            } else {
+                read += bytes;
+            }
+        }
+        (read as u64, written as u64)
     }
 
     fn push(&self, plan: &mut Plan, op: Result<Op, String>) -> Result<(), String> {
@@ -447,7 +584,7 @@ impl FvDevice {
                 let name = match s {
                     Step::Dispatch(o) => o.kernel.to_string(),
                     Step::Clear(_) => "clear".to_string(),
-                    Step::Copy { .. } => "copy".to_string(),
+                    Step::Copy { .. } => COPY_NAME.to_string(),
                 };
                 let once = std::slice::from_ref(s);
                 let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("fv-warm") });
@@ -537,18 +674,120 @@ impl FvDevice {
 
     // ---- gradients --------------------------------------------------------------------------------
 
+    /// The kept least-squares geometry ([`Lsq`]) when it can serve `phi`: made on the first call (two dispatches and a wait),
+    /// `None` when [`FvDevice::lsq_kept`] is off, when the field has other empty patches than the mesh (the matrix of a
+    /// cell depends on which of its patches are empty, and the kept one is the mesh's) or when the arrays do not fit.
+    fn lsq_for(&self, phi: &GpuField) -> Option<&Lsq> {
+        if !self.lsq_kept {
+            return None;
+        }
+        if phi.bcs.len() != self.geom.patches.len() || phi.bcs.iter().zip(&self.geom.patches).any(|(b, (_, kind))| (*b == Bc::Empty) != (*kind == PatchKind::Empty)) {
+            return None;
+        }
+        if let Some(l) = self.lsq.get() {
+            return l.as_ref();
+        }
+        let made = self.make_lsq().ok();
+        self.lsq.get_or_init(|| made).as_ref()
+    }
+
+    fn make_lsq(&self) -> Result<Lsq, String> {
+        let (nc, nf) = (self.n_cells(), self.n_faces());
+        let l = Lsq { wd: GpuArray::new(&self.ctx, self.prec, "ls-weighted-differences", nf, 3)?, inv: GpuArray::new(&self.ctx, self.prec, "ls-inverse", nc, 6)? };
+        self.fill_lsq(&l)?;
+        Ok(l)
+    }
+
+    /// Make the kept arrays from the geometry on the device (two dispatches and a wait), into the buffers they have, so that
+    /// the plans that bind them stay valid.
+    fn fill_lsq(&self, l: &Lsq) -> Result<(), String> {
+        let (nc, nf) = (self.n_cells(), self.n_faces());
+        // the conditions of the mesh: only which patches are empty matters to the matrix
+        let table: Vec<f64> = self.geom.patches.iter().flat_map(|(_, kind)| [if *kind == PatchKind::Empty { 3.0 } else { 1.0 }, 0.0]).collect();
+        let conditions = self.ctx.storage_from("ls-conditions", &pack(self.prec, &table));
+        let mut plan = Plan::new();
+        self.push(&mut plan, self.op("k_ls_wd", &[Dlt], &[(Oa, &l.wd.buf)], &[], &[], nf))?;
+        self.push(&mut plan, self.op("k_ls_inv", &[Cst, Cfc, Fpat, Sf, Dlt], &[(Ia, &l.wd.buf), (Ic, &conditions), (Oa, &l.inv.buf)], &[], &[], nc))?;
+        self.run(&plan);
+        self.wait();
+        Ok(())
+    }
+
+    /// Make what the device keeps of the mesh's geometry again, for a mesh whose geometry buffers have changed (a moving
+    /// mesh): the least-squares matrices, in place, so that plans made before stay valid. Nothing to do (and no
+    /// dispatch) while no gradient has asked for them yet.
+    pub fn refresh_geometry(&self) -> Result<(), String> {
+        match self.lsq.get() {
+            Some(Some(l)) => self.fill_lsq(l),
+            _ => Ok(()),
+        }
+    }
+
     /// The weighted least-squares gradient of `phi` into the cell vector `out`
-    /// ([`grad::least_squares`](crate::grad::least_squares)).
+    /// ([`grad::least_squares`](crate::grad::least_squares)). The matrix of every cell's fit is made once for the mesh
+    /// and kept inverted ([`FvDevice::lsq_kept`]): a gradient is then three multiply-adds a face; the answer is the
+    /// CPU's to round-off either way.
     pub fn grad_least_squares(&self, plan: &mut Plan, phi: &GpuField, out: &GpuArray) -> Result<(), String> {
         self.expect_field(phi)?;
         self.expect("gradient", out, self.n_cells(), 3)?;
+        let op = match self.lsq_for(phi) {
+            Some(l) => self.op(
+                "k_grad_lsi",
+                &[Own, Nbr, Cst, Cfc, Fpat],
+                &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Id, &l.wd.buf), (Ie, &l.inv.buf), (Oa, &out.buf)],
+                &[],
+                &[],
+                self.n_cells(),
+            ),
+            None => self.op(
+                "k_grad_ls",
+                &[Own, Nbr, Cst, Cfc, Fpat, Sf, Dlt],
+                &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Oa, &out.buf)],
+                &[],
+                &[],
+                self.n_cells(),
+            ),
+        };
+        self.push(plan, op)
+    }
+
+    /// The least-squares gradient of `phi` again after [`FvDevice::update_boundary`] with that gradient has changed the
+    /// boundary values the gradient `out` was made with: only the cells with a boundary face can differ, so only they are
+    /// made again (the other cells' gradients stay as they are, which is what making them again would give). Call it
+    /// where the full gradient would follow `grad_least_squares(phi, out)` and `update_boundary(phi, Some(out))`; with
+    /// the kept least-squares geometry unavailable, or without the host's copy of the mesh topology, it is the full
+    /// gradient. A mesh with no boundary cell that has a non-empty boundary face costs no dispatch.
+    pub fn grad_least_squares_again(&self, plan: &mut Plan, phi: &GpuField, out: &GpuArray) -> Result<(), String> {
+        let (Some(l), Some(topo)) = (self.lsq_for(phi), self.topology.as_ref()) else {
+            return self.grad_least_squares(plan, phi, out);
+        };
+        self.expect_field(phi)?;
+        self.expect("gradient", out, self.n_cells(), 3)?;
+        // a whole number is exact in a 32-bit real up to 2^24
+        if self.prec == Precision::F32 && self.n_cells() >= 1 << 24 {
+            return self.grad_least_squares(plan, phi, out);
+        }
+        // the cells with a boundary face on a patch that is not empty, whatever the conditions of the patch are now
+        // (a plan outlives a change of them)
+        let mut cells: Vec<usize> = Vec::new();
+        for ((start, len), (_, kind)) in self.patch_faces.iter().zip(&self.geom.patches) {
+            if *kind != PatchKind::Empty {
+                cells.extend((*start..*start + *len).map(|f| topo.own[f]));
+            }
+        }
+        cells.sort_unstable();
+        cells.dedup();
+        if cells.is_empty() {
+            return Ok(());
+        }
+        let list = self.ctx.storage_from("ls-boundary-cells", &pack(self.prec, &cells.iter().map(|&c| c as f64).collect::<Vec<_>>()));
         let op = self.op(
-            "k_grad_ls",
-            &[Own, Nbr, Cst, Cfc, Fpat, Sf, Dlt],
-            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Oa, &out.buf)],
+            "k_grad_lsl",
+            &[Own, Nbr, Cst, Cfc, Fpat],
+            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Id, &l.wd.buf), (Ie, &l.inv.buf), (Ig, &list), (Oa, &out.buf)],
             &[],
             &[],
-            self.n_cells(),
+            cells.len(),
         );
         self.push(plan, op)
     }
@@ -783,6 +1022,26 @@ impl FvDevice {
         );
         self.push(plan, bnd)?;
         self.gather(plan, a)
+    }
+
+    /// The source of the plain matrix of a transport equation, `out`: the one that [`FvDevice::convection`] with
+    /// [`Convection::Upwind`] and [`FvDevice::laplacian`] without a gradient leave in the source of a zeroed matrix, which the
+    /// boundary faces alone make. For the equations that need that source and not the matrix (the linearisation of the
+    /// explicit parts of k and ω): the same numbers, bit for bit, without assembling the coefficients.
+    pub fn plain_boundary_source(&self, plan: &mut Plan, out: &GpuArray, flux: &GpuArray, gamma: &GpuArray, phi: &GpuField) -> Result<(), String> {
+        self.expect_field(phi)?;
+        self.expect("flux", flux, self.n_faces(), 1)?;
+        self.expect("gamma", gamma, self.n_faces(), 1)?;
+        self.expect("source", out, self.n_cells(), 1)?;
+        let op = self.op(
+            "k_plain_src",
+            &[Own, Fpat, Cst, Cfc, Sf, Dlt],
+            &[(Ia, &phi.cells.buf), (Ib, &phi.boundary.buf), (Ic, &phi.bc_table), (Id, &flux.buf), (Ie, &gamma.buf), (Oa, &out.buf)],
+            &[],
+            &[],
+            self.n_cells(),
+        );
+        self.push(plan, op)
     }
 
     /// Add `∇·(F φ)` with the hybrid scheme of detached-eddy simulation to `a`

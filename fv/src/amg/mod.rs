@@ -86,6 +86,45 @@ pub enum Cycle {
     F,
 }
 
+/// The smoother of the multigrid cycle **on the device** (feature `gpu`). The CPU's cycle always smooths with multicolour
+/// Gauss–Seidel and ignores this setting.
+///
+/// A device pays for every dispatch, and a Gauss–Seidel sweep is one dispatch per colour (4 to 8 on a level of an
+/// unstructured mesh, twice per cycle and level); a polynomial smoother is one dispatch per degree. See the `gpu` module
+/// for the numbers.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Smoother {
+    /// Multicolour symmetric Gauss–Seidel: `pre_sweeps` forward and `post_sweeps` backward sweeps, as the CPU's.
+    #[default]
+    GaussSeidel,
+    /// The Chebyshev polynomial of degree `degree` (1 to 4; the same before and after the coarse correction, so the cycle stays
+    /// symmetric) in the Jacobi-preconditioned matrix `D⁻¹A`, on the interval `[λ/ratio, λ]` with `λ = 2` (the bound of
+    /// Gershgorin's theorem for a matrix with a dominant diagonal: no estimate of the largest eigenvalue is made). Degree 1
+    /// is damped Jacobi with `ω = 2 / (λ (1 + 1/ratio))`. The sweep counts of [`AmgSettings`] do not apply to it. A
+    /// level's smoothing from a zero start costs `degree − 1` reads of its matrix, after the coarse correction `degree`.
+    /// `fuse_prolong` (degree 1 only): the prolongation and the post-smoothing step are one dispatch, with the same numbers
+    /// (bit for bit on the software device the tests ran on).
+    Chebyshev { degree: usize, ratio: f64, fuse_prolong: bool },
+}
+
+impl Smoother {
+    /// The interval ratio of [`Smoother::chebyshev`]: the iterations of the device's solves were within a few per cent of
+    /// their least for ratios from 4 to 12 on the pressure matrices of the tests (a jump of 800, anisotropic and graded
+    /// cells, a free surface); a larger ratio helps degree 3 and hurts degree 1 on anisotropic cells.
+    pub const DEFAULT_RATIO: f64 = 6.0;
+
+    /// Chebyshev smoothing of `degree` for the device's cycle with the interval ratio [`Smoother::DEFAULT_RATIO`], the
+    /// prolongation fused into the first post-smoothing step where that is possible.
+    pub fn chebyshev(degree: usize) -> Smoother {
+        Smoother::Chebyshev { degree, ratio: Smoother::DEFAULT_RATIO, fuse_prolong: true }
+    }
+
+    /// Whether this is a polynomial smoother.
+    pub fn is_polynomial(&self) -> bool {
+        matches!(self, Smoother::Chebyshev { .. })
+    }
+}
+
 /// Settings of the AMG preconditioner (per thread, see [`crate::solve::set_amg_settings`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AmgSettings {
@@ -101,6 +140,13 @@ pub struct AmgSettings {
     pub max_coarse: usize,
     /// Strength-of-connection threshold θ of the aggregation.
     pub theta: f64,
+    /// The smoother of the cycle on the device (the CPU's is Gauss–Seidel whatever this says).
+    pub smoother: Smoother,
+    /// Mixed-precision solves on the device (`DeviceMethod::PcgAmgMixed`): the conversion of the cycle's correction to 64-bit
+    /// numbers, the copy of the old preconditioned residual and the two dot products of the flexible CG are one kernel (two
+    /// dispatches and a vector copy fewer per iteration; the same numbers bit for bit). Ignored by the CPU and by the other
+    /// device methods.
+    pub fuse_convert: bool,
 }
 
 impl Default for AmgSettings {
@@ -112,6 +158,8 @@ impl Default for AmgSettings {
             auto_min_cells: 200_000,
             max_coarse: 500,
             theta: 0.25,
+            smoother: Smoother::GaussSeidel,
+            fuse_convert: false,
         }
     }
 }
@@ -150,6 +198,12 @@ impl AmgSettings {
             post_sweeps: self.post_sweeps.max(1),
             max_coarse: self.max_coarse.max(1),
             theta: if self.theta.is_finite() { self.theta.clamp(0.0, 1.0) } else { 0.25 },
+            smoother: match self.smoother {
+                Smoother::Chebyshev { degree, ratio, fuse_prolong } => {
+                    Smoother::Chebyshev { degree: degree.clamp(1, 4), ratio: if ratio.is_finite() { ratio.clamp(1.5, 100.0) } else { 4.0 }, fuse_prolong }
+                }
+                s => s,
+            },
             ..self
         }
     }

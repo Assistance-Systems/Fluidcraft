@@ -1145,6 +1145,21 @@ fn main() {
                     s.m.mesh.cell_volumes()[ci],
                     run.dt.explain("dt")
                 );
+                // the five cells of the largest flow Courant number anywhere: where the time step really comes from
+                let mut order: Vec<usize> = (0..co_c.len()).filter(|&c| co_c[c].is_finite()).collect();
+                order.sort_by(|&x, &y| co_c[y].total_cmp(&co_c[x]));
+                let above_one = co_c.iter().filter(|v| **v > 1.0).count();
+                println!("  flow Co: {above_one} of {} cells above 1; the largest five:", co_c.len());
+                for &c in order.iter().take(5) {
+                    let uc = (0..3).map(|i| s.u[i].cells[c].powi(2)).sum::<f64>().sqrt();
+                    println!(
+                        "    Co {:.2} in cell {c} at {:?}: |u| {uc:.3} m/s, α {:.3}, volume {:.2e} m³",
+                        co_c[c],
+                        s.m.mesh.cell_centres()[c],
+                        a[c],
+                        s.m.mesh.cell_volumes()[c]
+                    );
+                }
             }
             if let (true, Some(t)) = (host_diag, &run.solver.turbulence) {
                 println!("  wall y+ (min, max, mean): {:?}", t.wall.y_plus_summary(&run.solver.m));
@@ -1407,7 +1422,40 @@ mod device {
             if !ctx.supports(prec) {
                 return Err(format!("{} has no 64-bit floats in shaders (SHADER_F64): try --gpu-f32", ctx.adapter_name));
             }
-            let options = GpuTwoPhaseOptions { pressure: DeviceMethod::amg(mixed && !f32), ..GpuTwoPhaseOptions::default() };
+            // Options of the device's multigrid cycle for measurements (the defaults are the tested ones):
+            // KCS_GPU_SMOOTHER = gs | cheb1 | cheb2 | cheb3, KCS_GPU_FUSE_CONVERT = 1 (mixed solves), KCS_GPU_MAX_COARSE = N,
+            // KCS_GPU_CYCLE = v | w | f.
+            let pressure = {
+                use fluidcraft_fv::solve::{Cycle, Smoother};
+                let tune = |mut st: fluidcraft_fv::solve::AmgSettings| {
+                    match std::env::var("KCS_GPU_SMOOTHER").as_deref() {
+                        Ok("gs") | Err(_) => {}
+                        Ok("cheb1") => st.smoother = Smoother::chebyshev(1),
+                        Ok("cheb2") => st.smoother = Smoother::chebyshev(2),
+                        Ok("cheb3") => st.smoother = Smoother::chebyshev(3),
+                        Ok(o) => panic!("KCS_GPU_SMOOTHER {o}: gs, cheb1, cheb2 or cheb3"),
+                    }
+                    if std::env::var("KCS_GPU_FUSE_CONVERT").is_ok() {
+                        st.fuse_convert = true;
+                    }
+                    if let Ok(n) = std::env::var("KCS_GPU_MAX_COARSE") {
+                        st.max_coarse = n.parse().expect("KCS_GPU_MAX_COARSE N");
+                    }
+                    match std::env::var("KCS_GPU_CYCLE").as_deref() {
+                        Ok("v") | Err(_) => {}
+                        Ok("w") => st.cycle = Cycle::W,
+                        Ok("f") => st.cycle = Cycle::F,
+                        Ok(o) => panic!("KCS_GPU_CYCLE {o}: v, w or f"),
+                    }
+                    st
+                };
+                match DeviceMethod::amg(mixed && !f32) {
+                    DeviceMethod::PcgAmg(st) => DeviceMethod::PcgAmg(tune(st)),
+                    DeviceMethod::PcgAmgMixed(st) => DeviceMethod::PcgAmgMixed(tune(st)),
+                    m => m,
+                }
+            };
+            let options = GpuTwoPhaseOptions { pressure, ..GpuTwoPhaseOptions::default() };
             let mut g = GpuTwoPhase::with_options(&ctx, s, prec, options)?;
             let mut note = String::new();
             // 32-bit residuals do not get below a few 1e-7: a tolerance beyond them is run out to the iteration limit

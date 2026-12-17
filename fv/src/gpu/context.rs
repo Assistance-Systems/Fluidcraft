@@ -113,16 +113,27 @@ pub struct GpuContext {
     pub backend: wgpu::Backend,
     /// The device computes in 64-bit floats in shaders (`SHADER_F64`): [`Precision::F64`] runs here.
     pub f64: bool,
+    /// The device was opened with `TIMESTAMP_QUERY` (only by [`GpuContext::new_profiling`]): a compute pass can
+    /// be timed on the GPU's own clock (see the `prof` module).
+    pub timestamps: bool,
 }
 
 impl GpuContext {
     /// Open the adapter the environment asks for (high-performance by default), with `SHADER_F64`
     /// when it has it and all the adapter's limits. An error says why there is no device.
     pub fn new() -> Result<GpuContext, String> {
-        pollster::block_on(Self::open())
+        pollster::block_on(Self::open(false))
     }
 
-    async fn open() -> Result<GpuContext, String> {
+    /// [`GpuContext::new`] with `TIMESTAMP_QUERY` as well when the adapter has it (the per-kernel profile of
+    /// the `prof` module times compute passes on the GPU's clock then; without it, it times submissions on the
+    /// host's). If the device does not open with the feature it opens without it ([`GpuContext::timestamps`]
+    /// says which). Not the shared context: the profile examples make their own.
+    pub fn new_profiling() -> Result<GpuContext, String> {
+        pollster::block_on(Self::open(true))
+    }
+
+    async fn open(timestamps: bool) -> Result<GpuContext, String> {
         let instance = shared_instance();
         // `WGPU_ADAPTER_NAME` picks an adapter by name; otherwise the high-performance one (or what
         // `WGPU_POWER_PREF` says)
@@ -139,16 +150,19 @@ impl GpuContext {
         let info = adapter.get_info();
         let limits = adapter.limits();
         let f64 = adapter.features().contains(wgpu::Features::SHADER_F64);
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("fluidcraft-fv"),
-                required_features: if f64 { wgpu::Features::SHADER_F64 } else { wgpu::Features::empty() },
-                required_limits: limits.clone(),
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| format!("could not open the GPU device: {e}"))?;
-        Ok(GpuContext { device, queue, limits, adapter_name: format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type), backend: info.backend, f64 })
+        let base = if f64 { wgpu::Features::SHADER_F64 } else { wgpu::Features::empty() };
+        let open = |features: wgpu::Features| {
+            adapter.request_device(&wgpu::DeviceDescriptor { label: Some("fluidcraft-fv"), required_features: features, required_limits: limits.clone(), ..Default::default() })
+        };
+        let want_ts = timestamps && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        let (device, queue, timestamps) = match if want_ts { open(base | wgpu::Features::TIMESTAMP_QUERY).await.ok() } else { None } {
+            Some((d, q)) => (d, q, true),
+            None => {
+                let (d, q) = open(base).await.map_err(|e| format!("could not open the GPU device: {e}"))?;
+                (d, q, false)
+            }
+        };
+        Ok(GpuContext { device, queue, limits, adapter_name: format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type), backend: info.backend, f64, timestamps })
     }
 
     /// The process-wide context, opened on first use. Failure is remembered too, so a machine
