@@ -57,6 +57,16 @@ pub enum Breakup {
         #[serde(default = "Breakup::beta_default")]
         beta: f64,
     },
+    /// A kernel for checking the scheme against exact solutions, not for flows: every bubble
+    /// breaks at the same frequency whatever its size and turbulence, into two daughters whose
+    /// volume fractions f and 1 − f are uniformly distributed over (0, 1). The moments of the
+    /// sizes then follow in closed form (Ziff & McGrady 1985; McCoy & Madras 2003): the number
+    /// of bubbles grows as exp(γt), the volume stays, the k-th moment of the volumes changes as
+    /// exp(−γ t (k − 1)/(k + 1)). It needs no dissipation rate.
+    Constant {
+        /// Breaks per bubble per second, 1/s.
+        frequency: f64,
+    },
 }
 
 impl Breakup {
@@ -74,13 +84,19 @@ impl Breakup {
         match self {
             Breakup::None => "none",
             Breakup::LuoSvendsen { .. } => "luo_svendsen",
+            Breakup::Constant { .. } => "constant",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             Breakup::None => "no break-up",
             Breakup::LuoSvendsen { .. } => "turbulent break-up (Luo & Svendsen 1996)",
+            Breakup::Constant { .. } => "break-up at a constant frequency into uniformly distributed daughters (a check against exact solutions)",
         }
+    }
+    /// Whether the rate depends on the turbulent dissipation rate.
+    pub fn needs_dissipation(self) -> bool {
+        matches!(self, Breakup::LuoSvendsen { .. })
     }
 }
 
@@ -111,6 +127,14 @@ pub enum Coalescence {
         #[serde(default = "Coalescence::factor_default")]
         factor: f64,
     },
+    /// A kernel for checking the scheme against exact solutions, not for flows: every pair of
+    /// bubbles meets at the same rate coefficient whatever the sizes and the turbulence
+    /// (Smoluchowski 1917). The number of bubbles then follows N = N₀/(1 + β N₀ t/2) and the
+    /// volume stays; Scott (1968) gives the whole distribution. It needs no dissipation rate.
+    Constant {
+        /// The rate coefficient β of a pair per unit volume, m³/s.
+        rate: f64,
+    },
 }
 
 impl Coalescence {
@@ -131,13 +155,19 @@ impl Coalescence {
         match self {
             Coalescence::None => "none",
             Coalescence::PrinceBlanch { .. } => "prince_blanch",
+            Coalescence::Constant { .. } => "constant",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             Coalescence::None => "no coalescence",
             Coalescence::PrinceBlanch { .. } => "turbulent collisions with film drainage (Prince & Blanch 1990)",
+            Coalescence::Constant { .. } => "coalescence at a constant rate (Smoluchowski's kernel, a check against exact solutions)",
         }
+    }
+    /// Whether the rate depends on the turbulent dissipation rate.
+    pub fn needs_dissipation(self) -> bool {
+        matches!(self, Coalescence::PrinceBlanch { .. })
     }
 }
 
@@ -188,6 +218,12 @@ impl PopulationBalance {
         DEFAULT_CLASSES
     }
 
+    /// Whether break-up or coalescence take their rate from the turbulent dissipation rate (the
+    /// constant kernels of the code checks do not).
+    pub fn needs_dissipation(&self) -> bool {
+        self.breakup.needs_dissipation() || self.coalescence.needs_dissipation()
+    }
+
     /// The smallest class's diameter for a phase of diameter `d`, with where it came from.
     pub fn d_min(&self, d: f64) -> Resolved<f64> {
         match self.smallest {
@@ -227,6 +263,16 @@ impl PopulationBalance {
         if let Breakup::LuoSvendsen { coefficient, beta } = self.breakup {
             if !(coefficient.is_finite() && coefficient > 0.0 && beta.is_finite() && beta > 0.0) {
                 return Some("Luo & Svendsen's coefficient (0.923) and β (2.0) must be above zero".into());
+            }
+        }
+        if let Breakup::Constant { frequency } = self.breakup {
+            if !(frequency.is_finite() && frequency >= 0.0) {
+                return Some("the constant break-up frequency must be zero or more (1/s)".into());
+            }
+        }
+        if let Coalescence::Constant { rate } = self.coalescence {
+            if !(rate.is_finite() && rate >= 0.0) {
+                return Some("the constant coalescence rate coefficient must be zero or more (m³/s)".into());
             }
         }
         if let Coalescence::PrinceBlanch { initial_film, final_film, factor } = self.coalescence {

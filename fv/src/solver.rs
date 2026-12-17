@@ -480,6 +480,29 @@ pub fn inward_normals(mesh: &PolyMesh, patch: &fluidcraft_mesh::Patch) -> (std::
 }
 
 impl FvSolver {
+    /// What of this case the GPU solver ([`crate::gpu::GpuSimple`], cargo feature `gpu`) does not have, in plain words;
+    /// empty when the flow runs on the device. A runner that offers the GPU asks this first and, when the list is not
+    /// empty, runs the case on the CPU and says why. It is the blockers of the flow ([`Simple::gpu_blockers`]: the
+    /// turbulence model, the periodic pairs and their drive, the boundary conditions, the sources) and the parts of the
+    /// case that the solver runs on the host around the steps: synthetic inflow turbulence, solids that conduct heat,
+    /// gas mixtures, a sliding zone, fires and reactions, a body mesh that follows the bodies. A free-surface case asks
+    /// [`crate::vof::TwoPhase::gpu_blockers`].
+    pub fn gpu_blockers(&self) -> Vec<String> {
+        let mut v = self.flow.gpu_blockers();
+        let mut no = |cond: bool, what: &str| {
+            if cond {
+                v.push(what.to_string());
+            }
+        };
+        no(!self.inlet_eddies.is_empty(), "synthetic inflow turbulence at the inlets (the eddies are made on the host in every step)");
+        no(self.cht.is_some(), "solids that conduct heat with the fluid");
+        no(self.gases.is_some(), "a gas mixture");
+        no(self.sliding.is_some(), "a sliding zone");
+        no(self.fire.is_some() || self.reactions.is_some(), "fires or reactions");
+        no(self.overset.is_some(), "a body mesh that follows the bodies");
+        v
+    }
+
     /// Build the solver for region `region` of `setup` on `mesh`, whose patch names are the
     /// case's surface names (or boundary names).
     pub fn new(setup: &Setup, region: &str, mesh: PolyMesh) -> Result<FvSolver, SolverError> {

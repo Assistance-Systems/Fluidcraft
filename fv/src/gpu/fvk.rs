@@ -37,6 +37,9 @@ pub enum Role {
     Dlt,
     /// Interpolation weight of the owner value on each internal face.
     Wt,
+    /// Face centres as the neighbour cell sees them: across the period for a periodic face, the
+    /// face centre itself elsewhere (planes).
+    Fcn,
     Ia,
     Ib,
     Ic,
@@ -60,7 +63,7 @@ pub enum Role {
     Sc,
 }
 
-const N_ROLES: usize = 31;
+const N_ROLES: usize = 32;
 
 const ALL: [Role; N_ROLES] = [
     Role::Own,
@@ -74,6 +77,7 @@ const ALL: [Role; N_ROLES] = [
     Role::Fc,
     Role::Dlt,
     Role::Wt,
+    Role::Fcn,
     Role::Ia,
     Role::Ib,
     Role::Ic,
@@ -117,6 +121,7 @@ impl Role {
             Role::Fc => "fc",
             Role::Dlt => "dlt",
             Role::Wt => "wt",
+            Role::Fcn => "fcn",
             Role::Ia => "ia",
             Role::Ib => "ib",
             Role::Ic => "ic",
@@ -190,12 +195,15 @@ impl P {
     }
 }
 
+/// A compiled kernel: the roles of its bindings in order, the layout of its bind group and its pipeline.
+type Pipe = (Vec<Role>, wgpu::BindGroupLayout, wgpu::ComputePipeline);
+
 /// The shader module of one precision and its pipelines.
 pub struct FvKernels {
     pub prec: Precision,
     ctx: Arc<GpuContext>,
     module: wgpu::ShaderModule,
-    pipes: Mutex<HashMap<&'static str, (Vec<Role>, wgpu::BindGroupLayout, wgpu::ComputePipeline)>>,
+    pipes: Mutex<HashMap<&'static str, Pipe>>,
 }
 
 impl FvKernels {
@@ -204,6 +212,7 @@ impl FvKernels {
             return Err(format!("{} has no 64-bit floats in shaders (SHADER_F64): use Precision::F32", ctx.adapter_name));
         }
         let mut src = format!("{}{}{}{}{}", head(prec), super::turb::prelude(prec), include_str!("fv.wgsl"), include_str!("simple.wgsl"), include_str!("turb.wgsl"));
+        src.push_str(include_str!("les.wgsl"));
         src.push_str(include_str!("levelgrav.wgsl"));
         src.push_str(include_str!("alpha.wgsl"));
         src.push_str(include_str!("twophase.wgsl"));

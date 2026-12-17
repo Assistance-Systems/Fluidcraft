@@ -80,8 +80,21 @@
 //!
 //! [`TwoPhase::gpu_blockers`] names it: a moving mesh, overset constraints, cavitation, heat, more than two fluids, physics
 //! zones, surface tension, rotating zones, forcing zones (wave making; the damping zones are on the device), wave inlets, a
-//! liquid outside a pressure boundary, and the turbulence models other than k-ω SST. [`GpuTwoPhase::new`] returns an error with those names, and
+//! liquid outside a pressure boundary, periodic faces, and the turbulence models other than k-ω SST and its detached-eddy
+//! variants (SST-DES, SST-DDES, SST-IDDES; large-eddy simulation, SA-DES and SST-SAS stay on the CPU in a free-surface run, as does
+//! the damping of the turbulence at the interface). [`GpuTwoPhase::new`] returns an error with those names, and
 //! the caller runs the case on the CPU.
+//!
+//! # Detached-eddy simulation under a free surface
+//!
+//! With SST-DES, DDES or IDDES the model runs on the device as in a single-phase run ([`GpuTurbulence`] with its DES state), and
+//! momentum is convected as the CPU's `vof::scale` does it: the upwind scheme implicit, and an explicit correction to the
+//! scheme the VOF solver uses (linear upwind with the limited gradient of the settings) in the interface cells (0.01 < α < 0.99)
+//! and their neighbours, to the low-dissipation scheme of the scale-resolving model (the hybrid scheme with the upwind weight σ of
+//! the model, with the cell-limited gradient) everywhere else. The step's first kernel (`k_tp_split`) marks the interface cells
+//! and takes the weights from the model; [`FvDevice::convection_split`] does the convection of every component. The tests
+//! (`gpu_des`) compare the closed sloshing box of `vof_scale` with the CPU's to 1e-9 in 64-bit numbers and show that the scheme
+//! is in force (a CPU run without it differs by 1e-3).
 
 #![allow(clippy::needless_range_loop)]
 
@@ -96,7 +109,7 @@ use super::turb::GpuTurbulence;
 use crate::amg::AmgSettings;
 use crate::field::Bc;
 use crate::FvMesh;
-use crate::ops::TimeScheme;
+use crate::ops::{Convection, TimeScheme};
 use crate::solve::{Controls, SolveInfo};
 use crate::vof::inter::{up_axis, GradientLimiter, PreviousLevel, Settings, StepReport, TwoPhase};
 use fluidcraft_mesh::geom::{dot, norm};
@@ -366,6 +379,9 @@ struct Outputs {
     courant: Option<(f64, f64)>,
 }
 
+/// The kernels one phase of a profiled step dispatched, with their statistics.
+type PhaseMark = (&'static str, Vec<(&'static str, KernelStat)>);
+
 /// The two-phase flow of a [`TwoPhase`] case, stepped on the device.
 // the arrays the plans use without the struct reading them again are kept here by name
 #[allow(dead_code)]
@@ -409,7 +425,7 @@ pub struct GpuTwoPhase {
     hits_base: u64,
     times: TwoPhaseTimes,
     /// The kernels each phase of the last profiled step dispatched (see [`GpuTwoPhase::phase_kernels`]).
-    marks: Mutex<Vec<(&'static str, Vec<(&'static str, KernelStat)>)>>,
+    marks: Mutex<Vec<PhaseMark>>,
     // arrays: the plans hold the buffers, the handles are the ones the steps address (and keep the rest named)
     rel: GpuArray,
     flux_old: GpuArray,
@@ -546,6 +562,15 @@ impl GpuTwoPhase {
         let ghf = face("g.x-face")?;
         let gu = dev.cell_vector("grad-u")?;
         let gl = dev.cell_vector("grad-u-limited")?;
+        // a scale-resolving model (SST-DES, the one on the device) convects momentum by the low-dissipation scheme away from the
+        // interface (vof::scale): its limited gradient, and the split between the interface cells and the upwind weights
+        let low: Option<(Convection, GpuArray, GpuArray)> = match (&s.scale, &s.turbulence) {
+            (Some(sc), Some(t)) if sc.low_dissipation => match crate::scale_resolving::convection(t.model.model()) {
+                Some(scheme) => Some((scheme, dev.cell_vector("grad-u-limited-low")?, dev.cell_scalar("convection-split")?)),
+                None => None,
+            },
+            _ => None,
+        };
         let gp = dev.cell_vector("grad-p")?;
         let gw = dev.cell_vector("grad-p-weighted")?;
         let fc = dev.cell_vector("cell-force")?;
@@ -612,6 +637,15 @@ impl GpuTwoPhase {
 
         // the momentum matrices
         let mut momentum = Plan::new();
+        if let Some((scheme, _, split)) = &low {
+            let sigma = turb.as_ref().and_then(|t| t.sigma());
+            if *scheme == Convection::Hybrid && sigma.is_none() {
+                return Err("the hybrid convection of the model needs the upwind weights of detached-eddy simulation, which the device model does not have".into());
+            }
+            let sigma_buf = sigma.map_or(&alpha.alpha.cells.buf, |a| &a.buf);
+            let (lo, hi) = fluidcraft_case::free_surface_turbulence::INTERFACE_BAND;
+            push(&mut momentum, dev.op("k_tp_split", &[], &[(Ia, &alpha.alpha.cells.buf), (Ib, sigma_buf), (Oa, &split.buf)], &[lo, hi], &[sigma.is_some() as u32], n))?;
+        }
         for i in 0..dims {
             let plan = &mut momentum;
             dev.grad_least_squares(plan, &u[i], &gu)?;
@@ -627,7 +661,14 @@ impl GpuTwoPhase {
                 GradientLimiter::Off => &gu,
             };
             dev.zero_matrix(plan, &a[i]);
-            dev.convection(plan, &a[i], &rho_flux, &u[i], st.convection, Some(gconv))?;
+            match &low {
+                Some((scheme, gl2, split)) => {
+                    // the limited gradient of the (limited) gradient of the model's scheme, as the CPU takes it
+                    dev.cell_limited(plan, &u[i], gconv, gl2)?;
+                    dev.convection_split(plan, &a[i], &rho_flux, &u[i], gconv, gl2, split, st.convection, *scheme)?;
+                }
+                None => dev.convection(plan, &a[i], &rho_flux, &u[i], st.convection, Some(gconv))?,
+            }
             dev.laplacian(plan, &a[i], &mixture.mu_face, &u[i], Some(&gu))?;
             push(
                 plan,

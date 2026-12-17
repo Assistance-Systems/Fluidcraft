@@ -96,9 +96,13 @@ transfer.
   rate θ = (π/4)(d_j + d_k)² (u_j² + u_k²)^½ with u = 1.4 ε^⅓ d^⅓, times the efficiency
   λ = exp(−t_drain/τ), t_drain = (r³ρ_c/(16σ))^½ ln(h₀/h_f) (h₀ = 10⁻⁴ m, h_f = 10⁻⁸ m) and the contact
   time τ = r^⅔/ε^⅓, r = ½(1/r_j + 1/r_k)⁻¹. A `factor` scales the whole rate (1 as published).
+* **Verification kernels** (`breakup`: `constant`, `coalescence`: `constant`): break-up at the frequency
+  `frequency` (1/s) of every bubble into two daughters of uniformly distributed sizes, and coalescence of every
+  pair at the rate `rate` (m³/s). They have exact solutions (McCoy & Madras 2003, Smoluchowski 1917) and are
+  there to check the size classes and the bookkeeping, not to predict bubble sizes; they need no dissipation rate.
 * The dissipation rate ε comes from the continuous phase's turbulence model (0.09 k²/ν_t); a laminar
-  run has none, so there is no break-up or coalescence unless you hold a least dissipation rate
-  (`dissipation_floor`, m²/s³; the set-up check offers 0.01).
+  run has none, so there is no break-up or coalescence by the Luo–Svendsen and Prince–Blanch kernels unless you hold
+  a least dissipation rate (`dissipation_floor`, m²/s³; the set-up check offers 0.01).
 * Fields: *Sauter mean diameter* and *Interfacial area density* (a_i = 6α_d/d₃₂). The run notes give
   the classes and the volume-averaged d₃₂ with its range.
 
@@ -291,9 +295,18 @@ Tests (`cargo test -p fluidcraft-fv --profile fast --test eulerian`, seconds):
 * runs without the model are unchanged bit for bit (fingerprints of single-phase, mixture and
   free-surface runs taken before the model went in).
 
-Validation cases (folders under `validation/`). The two with exact reference values are
-*verified*; the others are *not validated*: no open table of their published numbers was found
-(searched 2026-12-17), and their full runs are not built. See VALIDATION.md, *Eulerian multiphase*.
+Validation cases (folders under `validation/`). The four with exact reference values are
+*verified*, the drift-flux case is *partial* (a published correlation, not measurements); the others are
+*not validated*: no open table of their published numbers was found (searched 2026-12-17), and their
+full runs are not built. See VALIDATION.md, *Eulerian multiphase*.
+
+* `eulerian-pb-smoluchowski-constant` (verified): coalescence at a constant rate against Smoluchowski's exact solution
+  (bubble number −0.17 %, mean volume +11 to +24 % with classes of volume ratio 2, Sauter diameter +0.6 to +2.0 %; the
+  number error is the first-order time stepping);
+* `eulerian-pb-breakage-constant` (verified): break-up at a constant frequency into uniform daughters against the exact
+  solution of McCoy & Madras (number −1.55 %, second moment +1.9 %, Sauter diameter +0.43 % at γt = 2);
+* `eulerian-drift-flux-ishii` (partial): the gas hold-up of a 2-D bubble column against Zuber & Findlay's relation with
+  Ishii's (1977) constants, −7.0 % and −8.5 % at j_g = 0.01 and 0.02 m/s (+1.0 % with the lift and wall-lubrication forces off);
 
 * `eulerian-terminal-slip` (verified): a uniform swarm in a closed column against the exact slip of its
   drag law (the reference values are exact);

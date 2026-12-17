@@ -148,6 +148,26 @@ fn k_t_strain(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     oa[c] = s;
 }
 
+// W^2 = 2 W_ij W_ij, W the rotation-rate tensor (FlowState::vorticity_squared); the gradients as in k_t_strain.
+// ia, ib, ic gradients of the three components; oa W^2.
+@compute @workgroup_size(256)
+fn k_t_vort(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    var gu = array<real, 9>(
+        ia[c], ia[p.nc + c], ia[2u * p.nc + c],
+        ib[c], ib[p.nc + c], ib[2u * p.nc + c],
+        ic[c], ic[p.nc + c], ic[2u * p.nc + c]);
+    var s = real(0);
+    for (var i = 0u; i < 3u; i = i + 1u) {
+        for (var j = 0u; j < 3u; j = j + 1u) {
+            let wij = real(0.5) * (gu[3u * i + j] - gu[3u * j + i]);
+            s = s + real(2) * wij * wij;
+        }
+    }
+    oa[c] = s;
+}
+
 // ---- near-wall values (KOmegaSst::near_wall) --------------------------------------------------------------
 
 // What the wall treatment sets on each wall face: omega's and k's values on the face, and the cell's
@@ -322,6 +342,16 @@ fn k_t_srck(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
     oa[c] = oa[c] + vol[c] * (T_BETA_STAR * ib[c]);
 }
 
+// The sources of the k equation of a detached-eddy simulation: the destruction beta* omega k takes the factor l_RANS / l of the
+// hybrid length (sst.rs: sp_k = (beta* omega) factor).  vol; ia production, ib omega, ic the factor; oa diagonal, ob source.
+@compute @workgroup_size(256)
+fn k_t_srck_des(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    ob[c] = ob[c] + vol[c] * ia[c];
+    oa[c] = oa[c] + vol[c] * (T_BETA_STAR * ib[c] * ic[c]);
+}
+
 // The sources of the omega equation: gamma P / nu_t + max(cross, 0) and beta omega + max(-cross, 0) / omega.
 // vol; ia F1, ib production, ic nu_t, id S^2, ie cross diffusion, ig omega (cells); oa diagonal, ob source.
 @compute @workgroup_size(256)
@@ -420,6 +450,102 @@ fn k_t_nu_eff(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     } else {
         oa[f] = nu + ia[own[f]];
     }
+}
+
+// ---- detached-eddy simulation on SST (turbulence/des.rs) ----------------------------------------------------
+
+const D_C_DES0: real = 0.78;
+const D_C_DES1: real = 0.61;
+// the constants of the shielding and IDDES functions of SST (Gritskevich et al. 2012) and C_w
+const D_C_D1: real = 20.0;
+const D_C_DT1: real = 20.0;
+const D_C_L: real = 5.0;
+const D_C_T: real = 1.87;
+const D_C_W: real = 0.15;
+
+fn d_cube(x: real) -> real { return x * x * x; }
+fn d_pow10(x: real) -> real {
+    let x2 = x * x;
+    let x4 = x2 * x2;
+    let x8 = x4 * x4;
+    return x8 * x2;
+}
+
+// r_of: viscosity / (kappa^2 d^2 max(uij, 1e-10))
+fn d_r(viscosity: real, uij: real, d: real) -> real {
+    return viscosity / (T_KAPPA * T_KAPPA * d * d * max(uij, real(1e-10)));
+}
+
+// The upwind weight of the hybrid convection (des::hybrid_blend); cmu15 = C_mu^1.5.
+fn d_hybrid_blend(nu: real, nut: real, s: real, w: real, c_des_delta: real, tau: real, cmu15: real) -> real {
+    let sw = real(0.5) * (s * s + w * w);
+    let kk = max(sqrt(sw), real(0.1) / max(tau, TINY));
+    let l_turb = sqrt((nu + max(nut, real(0))) / (cmu15 * kk));
+    let b = real(2) * w * max(w, s) / max(sw, real(1e-20));
+    let b2 = b * b;
+    let gg = rtanh(b2 * b2);
+    let lg = l_turb * gg;
+    if (lg <= TINY) { return real(1); }
+    let a = max(c_des_delta / lg - real(0.5), real(0));
+    return rtanh(d_cube(a));
+}
+
+// The factor l_RANS / l of the destruction of k, the upwind weight of the hybrid convection, the shielding and the LES
+// region of every cell (Des::sst); p.i0 the variant (0 DES, 1 DDES, 2 IDDES).
+// ia k, ib omega, ic nu_t of the last update, id F1, ie S^2, ig W^2, ih the wall distance, ii h_max (cells);
+// sc [nu, tau, C_mu^1.5]; oa factor, ob sigma, oc shielding, od LES region.
+@compute @workgroup_size(256)
+fn k_t_des(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let nu = sc[0];
+    let k = ia[c];
+    let nut = ic[c];
+    let f1 = id[c];
+    let s2 = ie[c];
+    let w2 = ig[c];
+    let d = ih[c];
+    let h = ii[c];
+    let l_rans = sqrt(max(k, real(0))) / (T_BETA_STAR * max(ib[c], TINY));
+    let c_des = f1 * D_C_DES0 + (real(1) - f1) * D_C_DES1;
+    let uij = sqrt(real(0.5) * (max(s2, real(0)) + max(w2, real(0))));
+    var l: real;
+    var shield: real;
+    if (p.i0 == 0u) {
+        l = min(l_rans, c_des * h);
+        shield = real(1);
+    } else if (p.i0 == 1u) {
+        let fd = real(1) - rtanh(d_cube(D_C_D1 * d_r(nut + nu, uij, d)));
+        l = l_rans - fd * max(l_rans - c_des * h, real(0));
+        shield = fd;
+    } else {
+        let r_dt = d_r(nut, uij, d);
+        let r_dl = d_r(nu, uij, d);
+        let alpha = real(0.25) - d / h;
+        let f_b = min(real(2) * rexp(real(-9) * alpha * alpha), real(1));
+        let f_dt = real(1) - rtanh(d_cube(D_C_DT1 * r_dt));
+        let ft = max(real(1) - f_dt, f_b);
+        var f_e1: real;
+        if (alpha >= real(0)) {
+            f_e1 = real(2) * rexp(real(-11.09) * alpha * alpha);
+        } else {
+            f_e1 = real(2) * rexp(real(-9) * alpha * alpha);
+        }
+        let f_t = rtanh(d_cube(D_C_T * D_C_T * r_dt));
+        let f_l = rtanh(d_pow10(D_C_L * D_C_L * r_dl));
+        let f_e2 = real(1) - max(f_t, f_l);
+        let fe = max(f_e1 - real(1), real(0)) * f_e2;
+        let delta = min(D_C_W * max(d, h), h);
+        let l_les = c_des * delta;
+        l = ft * (real(1) + fe) * l_rans + (real(1) - ft) * l_les;
+        shield = real(1) - ft;
+    }
+    oc[c] = shield;
+    oa[c] = real(1);
+    if (l < real(0.999) * l_rans) { od[c] = real(1); } else { od[c] = real(0); }
+    l = max(l, TINY);
+    if (l_rans > real(0)) { oa[c] = l_rans / l; }
+    ob[c] = d_hybrid_blend(nu, nut, sqrt(max(s2, real(0))), sqrt(max(w2, real(0))), c_des * h, sc[1], sc[2]);
 }
 
 // ---- tests of the math library ------------------------------------------------------------------------------

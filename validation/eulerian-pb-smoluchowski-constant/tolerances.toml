@@ -1,0 +1,18 @@
+# Acceptance criteria. The quick run is a cargo test that asserts itself (README.md): no
+# [[check]] here, as the harness reads no metrics from a cargo-test run.
+#
+# The tests' own tolerances, which are a promise (tighten them, never loosen them silently).
+# Every number is measured first, then the bound is set just above it, with the reason:
+#   bubble number over the exact N0/(1 + tau), tau = 1, 3, 10: within 0.3 % (measured 0.17 %, 0.17 %, 0.11 %)
+#       reason: the explicit Euler stepping of the sources is first order in the time step; the
+#       error halves with the step (3.47e-3, 1.73e-3, 8.67e-4 at 0.02, 0.01, 0.005 s) and does not
+#       depend on the number of classes (40 classes of ratio sqrt(2) give the same number)
+#   number against the explicit Euler recursion of the same step: within 1e-9 (the recursion is the discrete solution)
+#   gas volume: conserved within 1e-12 of the start (measured 2e-15)
+#   volume-weighted mean volume over the exact 1 + 2 tau: within 27 % (measured +11.3 %, +18.9 %, +23.6 % with classes of volume ratio 2)
+#       reason: a fixed-pivot discretisation of Kumar & Ramkrishna (1996) conserves the number and the volume
+#       of every event but overshoots the second moment; with classes of ratio sqrt(2) the overshoot at tau = 3
+#       falls to +4.1 % (the second test asserts the fall). A property of the class grid, not of the time step.
+#   Sauter diameter over the exact value: within 3 % (measured +0.63 %, +1.35 %, +2.00 %; +0.33 % at ratio sqrt(2), tau = 3)
+#   first-order convergence in the time step: error ratio 2 +- 0.15 when the step is halved
+#   constant kernels run in laminar flow with no dissipation-rate floor and no advisory; the turbulent kernels still need one

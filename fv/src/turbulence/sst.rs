@@ -479,6 +479,18 @@ impl RansModel for KOmegaSst {
         self.des.as_ref().map(|d| &d.blend[..])
     }
 
+    fn set_des_state(&mut self, blend: Vec<f64>, shielding: Vec<f64>, les_region: Vec<f64>) -> bool {
+        match self.des.as_mut() {
+            Some(d) => {
+                d.blend = blend;
+                d.shielding = shielding;
+                d.les_region = les_region;
+                true
+            }
+            None => false,
+        }
+    }
+
     fn configure(&mut self, settings: &super::ScaleResolvingSettings) {
         if let (Some(d), Some(t)) = (self.des.as_mut(), settings.time_scale.filter(|t| t.is_finite() && *t > 0.0)) {
             d.time_scale = t;

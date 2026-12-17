@@ -311,6 +311,9 @@ impl GpuLevelGravity {
     /// [`GpuLevelGravity::new`] with a limit of `max_group` distinct cells per group (at most [`MAX_GROUP`]; a small
     /// one makes the error of a mesh with a large group, for tests).
     pub fn new_with_group_limit(dev: &FvDevice, m: &FvMesh, gravity: V3, rho_water: f64, rho_air: f64, max_group: usize) -> Result<GpuLevelGravity, String> {
+        if dev.has_periodic_faces() {
+            return Err("level gravity is not on the device for a mesh with periodic faces (a cell's faces are read at its own side of the period): run the case on the CPU".into());
+        }
         if norm(gravity) == 0.0 {
             return Err("level gravity needs a non-zero gravity (the CPU's `level_gravity()` is off without it): use the plain gravity flux".into());
         }
