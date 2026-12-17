@@ -110,6 +110,9 @@ impl SceneEditor {
         });
 
         ui.add_space(6.0);
+        let sel_now = self.selected.entry(name.to_string()).or_insert(0);
+        parts_ui(ui, f, cx, sel_now);
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Displayers").strong());
             ui.menu_button("Add…", |ui| {
@@ -181,6 +184,86 @@ impl SceneEditor {
         let i = *sel;
         ui.separator();
         ui.push_id(("displayer", i), |ui| displayer_ui(ui, &mut f.displayers[i], cx));
+    }
+}
+
+/// The scene's parts as one list (STAR-CCM+: the scene's Parts): every wall and every derived
+/// surface with a tick for whether the scene draws it. Ticking a part gives it a displayer of its
+/// own, coloured like the scene's first, so each part can have its own colour, opacity and
+/// edges; clicking a part's name opens that displayer's properties below.
+fn parts_ui(ui: &mut egui::Ui, f: &mut FieldScene, cx: &Context, sel: &mut usize) {
+    let mut names: Vec<(String, bool)> = cx.surfaces.iter().map(|s| (s.clone(), false)).collect();
+    names.extend(cx.parts.iter().filter(|p| p.2).map(|p| (p.0.clone(), true)));
+    if names.is_empty() {
+        return;
+    }
+    // the displayer that draws `n` as a surface, and whether it draws every wall
+    let find = |f: &FieldScene, n: &str, derived: bool| {
+        f.displayers.iter().position(|d| matches!(&d.shape, Shape::Surfaces { names } if names.iter().any(|x| x == n) || (names.is_empty() && !derived)))
+    };
+    ui.label(RichText::new("Parts").strong()).on_hover_text("Tick the walls and derived parts this scene draws. Each ticked part has a displayer of its own: click its name to give it its own colour, opacity or cell edges.");
+    let mut change: Option<(String, bool, bool)> = None;
+    egui::ScrollArea::vertical().id_salt("scene_parts").max_height(180.0).show(ui, |ui| {
+        for (n, derived) in &names {
+            let at = find(f, n, *derived);
+            let mut on = at.is_some_and(|i| f.displayers[i].visible);
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut on, "").changed() {
+                    change = Some((n.clone(), *derived, on));
+                }
+                let text = if *derived { format!("{n}  (derived part)") } else { n.clone() };
+                match at {
+                    Some(i) => {
+                        if ui.selectable_label(*sel == i, text).on_hover_text("open this part's displayer in the editor").clicked() {
+                            *sel = i;
+                        }
+                    }
+                    None => {
+                        ui.weak(text);
+                    }
+                }
+            });
+        }
+    });
+    if let Some((n, derived, on)) = change {
+        set_part(f, cx, &n, derived, on, sel);
+    }
+}
+
+/// Tick (`on`) or untick part `n` in the scene; `sel` follows to the displayer made or shown.
+fn set_part(f: &mut FieldScene, cx: &Context, n: &str, derived: bool, on: bool, sel: &mut usize) {
+    let n = n.to_string();
+    let find = |f: &FieldScene, n: &str, derived: bool| {
+        f.displayers.iter().position(|d| matches!(&d.shape, Shape::Surfaces { names } if names.iter().any(|x| x == n) || (names.is_empty() && !derived)))
+    };
+    if on {
+        match find(f, &n, derived) {
+            // a hidden displayer of it: show it again
+            Some(i) => {
+                f.displayers[i].visible = true;
+                *sel = i;
+            }
+            None => {
+                let color = f.displayers.iter().find(|d| matches!(d.color, ColorBy::Field { .. })).map(|d| d.color.clone()).unwrap_or_else(|| colored("Pressure", Component::Magnitude, Colormap::CoolWarm));
+                let d = Displayer::new(unique(&f.displayers, &n), Shape::Surfaces { names: vec![n] }, color);
+                f.displayers.push(d);
+                *sel = f.displayers.len() - 1;
+            }
+        }
+    } else if let Some(i) = find(f, &n, derived) {
+        let Shape::Surfaces { names: on_names } = &mut f.displayers[i].shape else { return };
+        if on_names.is_empty() {
+            // "every wall": all the others, by name
+            *on_names = cx.surfaces.iter().filter(|s| **s != n).cloned().collect();
+            if on_names.is_empty() {
+                f.displayers.remove(i);
+            }
+        } else if on_names.len() == 1 {
+            f.displayers.remove(i);
+        } else {
+            on_names.retain(|x| *x != n);
+        }
+        *sel = (*sel).min(f.displayers.len().saturating_sub(1));
     }
 }
 
@@ -1511,6 +1594,30 @@ mod tests {
             assert_eq!((shown.name.as_str(), &scale.map), (field, &map), "{s:?}");
             assert!(matches!(f.displayers[1].shape, Shape::Section { .. }), "{s:?}");
         }
+    }
+
+    #[test]
+    fn ticking_a_part_gives_it_its_own_displayer_and_unticking_takes_it_away() {
+        let catalog = [info("Pressure", Origin::Solver, FieldKind::Scalar)];
+        let surfaces = vec!["Hull".to_string(), "Deck".to_string()];
+        let cx = Context { catalog: &catalog, surfaces: &surfaces, parts: &[], centre: [0.0; 3], size: 1.0, speed: 5.0, domain: None, reports: &[], symmetry: &[] };
+        let mut f = FieldScene::default();
+        f.displayers.push(Displayer::new("Walls", Shape::Surfaces { names: vec![] }, colored("Pressure", Component::Magnitude, Colormap::CoolWarm)));
+        let names = |f: &FieldScene, i: usize| match &f.displayers[i].shape {
+            Shape::Surfaces { names } => names.clone(),
+            _ => panic!(),
+        };
+        let mut sel = 0;
+        // every wall drawn: unticking Deck leaves the others by name
+        set_part(&mut f, &cx, "Deck", false, false, &mut sel);
+        assert_eq!(names(&f, 0), ["Hull"]);
+        // ticking Deck again: a displayer of its own, coloured like the first
+        set_part(&mut f, &cx, "Deck", false, true, &mut sel);
+        assert_eq!((f.displayers.len(), sel, names(&f, 1)), (2, 1, vec!["Deck".to_string()]));
+        assert_eq!(f.displayers[1].color, f.displayers[0].color);
+        // unticking a part with a displayer of its own removes it
+        set_part(&mut f, &cx, "Deck", false, false, &mut sel);
+        assert_eq!((f.displayers.len(), sel), (1, 0));
     }
 
     #[test]
