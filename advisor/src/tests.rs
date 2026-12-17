@@ -2243,3 +2243,23 @@ fn main_problem_is_the_worst_open_issue() {
     assert_eq!(main_problem(&issues[..1]).unwrap().message, "w");
     assert!(main_problem(&issues[2..]).is_none());
 }
+
+#[test]
+fn an_all_y_plus_wall_a_little_past_the_log_layer_is_a_tip_not_a_warning() {
+    // the default finite-volume run: y+ 11–313, median 70, on the all-y+ treatment
+    let mut f = fv(Turbulence::KOmegaSst, 10.0);
+    let range = WallTreatment::AllYPlus.y_plus_range();
+    let mut values = vec![11.27, 313.0, 312.86, 312.0];
+    values.extend([60.0, 70.37, 80.0]);
+    f.run = Some(RunFacts { finished: true, wall_y_plus: YPlus::of(&values, range), ..Default::default() });
+    let y = advise(&f).into_iter().find(|i| i.rule == "bp.mesh.wall_y_plus").expect("a tip");
+    assert_eq!(y.severity, Severity::Info, "{}", y.message);
+    assert!(y.message.contains("range the automatic wall treatment handles"), "{}", y.message);
+    // low-y+ keeps its warning, and so does a wall far beyond the log layer
+    f.physics.as_mut().unwrap().wall_treatment = WallTreatment::LowYPlus;
+    f.run = Some(RunFacts { finished: true, wall_y_plus: YPlus::of(&values, WallTreatment::LowYPlus.y_plus_range()), ..Default::default() });
+    assert_eq!(advise(&f).into_iter().find(|i| i.rule == "bp.mesh.wall_y_plus").unwrap().severity, Severity::Warning);
+    f.physics.as_mut().unwrap().wall_treatment = WallTreatment::AllYPlus;
+    f.run = Some(RunFacts { finished: true, wall_y_plus: YPlus::of(&[200.0, 800.0, 900.0, 1000.0], range), ..Default::default() });
+    assert_eq!(advise(&f).into_iter().find(|i| i.rule == "bp.mesh.wall_y_plus").unwrap().severity, Severity::Warning);
+}

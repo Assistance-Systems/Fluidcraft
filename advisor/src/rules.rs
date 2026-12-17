@@ -3273,6 +3273,12 @@ fn inlet(f: &Facts, v: &mut Vec<Issue>) {
     }
 }
 
+/// Largest median wall y+ at which the all-y+ treatment's edge past the log layer is a tip, not a
+/// warning (VALIDATION.md: the flat plate is within a few per cent up to y+ 100).
+const ALL_Y_PLUS_TIP_MEDIAN: f64 = 100.0;
+/// Largest y+ of the wall, as a multiple of the log layer's end, for the same tip.
+const ALL_Y_PLUS_TIP_MAX_FACTOR: f64 = 1.5;
+
 fn mesh(f: &Facts, v: &mut Vec<Issue>) {
     if let Some(l) = &f.lattice {
         let node = NodePath::new(&["meshes", &l.mesh]);
@@ -3340,6 +3346,13 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
         _ if p.free_surface && p.wall_treatment != WallTreatment::LowYPlus && y.median > crate::wall_layers::SHIP_MAX_Y_PLUS => Some(Issue::warning(
             mesh.as_str(),
             format!("{what}: for a hull in a free surface the ITTC guideline asks for y+ 30–100 on a wall law; {}", layer("make the first prism layer thinner")),
+        )),
+        // the all-y+ treatment blends into the log law, and VALIDATION.md's flat plate holds it
+        // within a few per cent up to y+ 100: a median there with the top edge only a little
+        // above the log layer's end (300) is a coarser wall mesh, not an error
+        _ if p.wall_treatment == WallTreatment::AllYPlus && f.sea.is_none() && y.median <= ALL_Y_PLUS_TIP_MEDIAN && y.max <= ALL_Y_PLUS_TIP_MAX_FACTOR * hi => Some(Issue::info(
+            mesh.as_str(),
+            format!("{what}: y+ is in the range the automatic wall treatment handles; results near the walls are less precise than with a fine layer mesh. For friction or heat transfer at the walls, make the first prism layer thinner"),
         )),
         _ if y.above > 0.1 => Some(Issue::warning(mesh.as_str(), format!("{what}: {} of the wall is above y+ {hi}, beyond the log layer; {}", pct(y.above), layer("make the first prism layer thinner")))),
         _ if p.turbulence == Turbulence::SpalartAllmaras && (3.0..10.0).contains(&y.median) => Some(Issue::info(
