@@ -73,7 +73,7 @@ impl AdvisorWindow {
         let verdict = fluidcraft_advisor::verdict(&issues, facts.run.as_ref(), &facts.study);
         let mut act: Option<(String, Value)> = None;
         let mut open = self.open;
-        egui::Window::new("Best practice").open(&mut open).default_size([560.0, 520.0]).min_height(480.0).show(ctx, |ui| {
+        egui::Window::new("Best practice").open(&mut open).default_pos([160.0, 140.0]).default_size([560.0, 520.0]).min_height(480.0).show(ctx, |ui| {
             ui.label("FluidCraft checks the whole case against published CFD guidelines and helps you to a valid simulation. Advice never blocks a run; accept a deliberate deviation with your reason, and it is kept with the case.");
             ui.add_space(4.0);
             egui::Frame::group(ui.style()).show(ui, |ui| {

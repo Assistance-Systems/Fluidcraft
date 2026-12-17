@@ -1785,6 +1785,9 @@ impl Studio {
                 if ui.button("Render in Blender…").on_hover_text("A photo-realistic picture or video of a scene, rendered by Blender").clicked() {
                     self.blender.open = true;
                 }
+                if ui.button("Render test").on_hover_text("A made-up scene that shows what the 3D view draws, and how fast: to check the graphics card").clicked() {
+                    self.open_tab(NodeId::RenderTest);
+                }
                 if ui.button("Field functions…").on_hover_text("Fields made from others by an expression, such as mag($Velocity) / 10, to colour scenes by").clicked() {
                     self.field_functions.open = true;
                 }
@@ -1811,8 +1814,14 @@ impl Studio {
                     self.keys_window.open = true;
                 }
                 ui.separator();
-                if ui.button("Render test").on_hover_text("A made-up scene that shows what the 3D view draws, and how fast: to check the graphics card").clicked() {
-                    self.open_tab(NodeId::RenderTest);
+                if ui.button("Getting started").on_hover_text("The first steps in the user guide: import a part, set the speed, press Run").clicked() {
+                    self.guide.open_at("fluidcraft-studio-desktop-app");
+                }
+                if ui.button("Website (fluidcraft.io)").on_hover_text("Tutorials, downloads and news").clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab("https://fluidcraft.io"));
+                }
+                if ui.button("Ask a question (GitHub Discussions)").on_hover_text("Ask the community and the developers; opens GitHub in your browser").clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab("https://github.com/Assistance-Systems/Fluidcraft/discussions"));
                 }
                 if ui.button("Report a problem…").on_hover_text("Build a bug report you can read, copy or open as a GitHub issue; nothing is sent by itself").clicked() {
                     self.bug_report.open_new();
