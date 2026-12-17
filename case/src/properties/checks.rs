@@ -53,11 +53,23 @@ pub fn issues(s: &Setup, c: &Continuum) -> Vec<Issue> {
         let node = NodePath::new(&["materials", &m.name]);
         let has = |p: Property| m.laws.law(p).is_some_and(|l| *l != PropertyLaw::Constant);
         if c.free_surface() {
-            v.push(
-                Issue::warning(node.clone(), format!("{} has laws of the temperature, but the free-surface solver takes the materials' constant properties", m.name))
-                    .rule("properties.free_surface")
-                    .fix("Make the properties constant again", "material.set", constant_again(&m, None)),
-            );
+            // the free-surface solver takes the viscosity, conductivity and specific heat laws of
+            // both fluids with heat; the densities stay constant
+            if c.energy.is_none() {
+                v.push(
+                    Issue::warning(
+                        node.clone(),
+                        format!("{}'s properties follow the temperature, but this free-surface physics has no heat: they stay at the material's constant values", m.name),
+                    )
+                    .rule("properties.no_energy")
+                    .fix("Switch heat on", "energy.set", json!({"physics": c.name, "energy": {"initial_temperature": 293.15}})),
+                );
+            } else if has(Property::Density) {
+                v.push(
+                    Issue::info(node.clone(), format!("a free-surface run keeps {}'s density constant; its laws of the viscosity, conductivity and specific heat act with heat", m.name))
+                        .rule("properties.free_surface_density"),
+                );
+            }
             continue;
         }
         if !c.equation_of_state.is_constant_density() {

@@ -1,0 +1,11 @@
+# Acceptance criteria. None for the experiment yet (status not-validated): the quick run is a
+# smoke test that asserts itself (README.md).
+#
+# The test's own tolerances, which are a promise (tighten them, never loosen them silently):
+#   gas volume flux ratio over the pressure ratio at 10 m and 18 m: within 5 % (measured 0.6 % and 3 %)
+#   gas mass balance: below 1e-9 of the gas mass (measured 1e-15)
+#   bubble diameter ratio: the density ratio's -1/3 power within 1e-3
+#
+# Target once the profiles are digitised: the centreline velocity within the scatter of the
+# measurements at each height away from the source and the surface layer; the plume width
+# within 20 %.

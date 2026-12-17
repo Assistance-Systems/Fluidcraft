@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 fluidcraft-case = { path = "../case" }
+fluidcraft-waves = { path = "../waves" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1"
 schemars = { version = "1.2.3", optional = true }

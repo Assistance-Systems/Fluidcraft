@@ -1,0 +1,20 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "mooring-dynamic-oscillated-cable"
+title = "Mooring: hanging cable with an oscillated top (Lindahl & Sjöberg 1983)"
+
+# Set-up: see README.md. The reference values are still to be digitised (reference.csv).
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "PHYS mooring"
+tests = "Dynamic mooring line with an oscillated top: tension amplitude and phase (experiment to be digitised; quick tier: periodic tension smoke test)"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "20 segments"
+tier = "quick"
+package = "fluidcraft-motion"
+test = "mooring_dynamic"
+filter = "a_driven_fairlead_gives_a_periodic_tension"
+# Runs as `cargo test --profile fast -p fluidcraft-motion --test mooring_dynamic a_driven_fairlead_gives_a_periodic_tension`.

@@ -216,6 +216,10 @@ pub struct Simple {
     /// set with [`Simple::set_non_newtonian`]); `None` for a Newtonian fluid, whose viscosity
     /// is `settings.nu`.
     pub laminar_viscosity: Option<crate::viscosity::LaminarViscosity>,
+    /// Give the turbulence models the reference viscosity `settings.nu` everywhere, as they
+    /// had before they took the cells' own ([`crate::local_viscosity`]), whatever varies the
+    /// viscosity of the momentum equation. Off by default; for comparisons.
+    pub turbulence_reference_viscosity: bool,
     /// The angular velocity of each boundary face's wall (index face − internal faces) for
     /// walls that turn as a rigid body ([`crate::mrf`]), zero elsewhere; None when none turns.
     /// Their viscous traction is taken relative to that motion (see [`Simple::force`]).
@@ -431,6 +435,7 @@ impl Simple {
             sources: Vec::new(),
             frame_flux: None,
             laminar_viscosity: None,
+            turbulence_reference_viscosity: false,
             radiation: None,
             phase_change: None,
             wall_spin: None,
@@ -819,7 +824,7 @@ impl Simple {
             Some(t) => {
                 // ν + ν_t on the faces: the model's own face values of ν_t where it has them, else
                 // the cell values interpolated.
-                let mut g = match t.model.face_nut(m, st.nu) {
+                let mut g = match t.model.face_nut(m, st.nu, t.local_nu.as_ref().map(|l| l.cells.as_slice())) {
                     Some(nut_f) => nut_f.iter().map(|v| st.nu + v).collect(),
                     None => ops::interpolate(m, &t.nut().iter().map(|v| st.nu + v).collect::<Vec<f64>>()),
                 };
@@ -919,6 +924,7 @@ impl Simple {
                 }
             }
             if let Some(ff) = &face_force {
+                #[allow(clippy::needless_range_loop)]
                 for c in 0..n {
                     a.source[c] += vol[c] * ff.cell[c][i];
                 }
@@ -1209,6 +1215,10 @@ impl Simple {
         // 5. Turbulence, with the new fluxes and velocities.
         let mut res_t = [0.0; 2];
         let turb_flux = if self.turbulence.is_some() { self.convective_flux().into_owned() } else { vec![] };
+        if !self.freeze.turbulence {
+            // the molecular viscosity the models see follows the latest temperature, shear rate and density
+            self.sync_turbulence_viscosity();
+        }
         if let Some(t) = self.turbulence.as_mut().filter(|_| !self.freeze.turbulence) {
             let time = self.transient.as_ref().map(|tr| (tr.dt, tr.scheme));
             for c in self.u.iter_mut() {

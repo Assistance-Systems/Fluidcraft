@@ -34,6 +34,7 @@ pub mod morph;
 pub mod mount;
 pub mod protocol;
 pub mod setup;
+pub mod solid;
 pub mod structure;
 pub mod transfer;
 

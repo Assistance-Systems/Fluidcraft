@@ -20,10 +20,10 @@
 //!   and the plain models produce far too much turbulence there (Durbin 1996). Fluent:
 //!   *Production Kato-Launder*. Off by default.
 //!
-//! The checks: an option the run would not apply (another model, the free-surface or the
-//! density-based solver), SST-SAS with a free surface, and the other models the free-surface
-//! solver does not run ([`free_surface_turbulence_supported`]: it runs laminar flow and k-ω
-//! SST), each with a fix.
+//! The checks: an option the run would not apply (another model or the density-based solver),
+//! and the models the free-surface solver does not run ([`free_surface_turbulence_supported`]),
+//! each with a fix. With a free surface the options run: QCR and the Kato–Launder production
+//! switch the RANS model on there ([`crate::free_surface_turbulence`]).
 //!
 //! Sources:
 //! * P. R. Spalart (2000), "Strategies for turbulence modelling and simulations", *Int. J. Heat
@@ -129,14 +129,17 @@ pub fn kato_launder_applies(t: Turbulence) -> bool {
     matches!(t, Turbulence::StandardKEpsilon | Turbulence::RngKEpsilon)
 }
 
-/// Whether the free-surface (VOF) solver runs turbulence model `t`: laminar flow and k-ω SST.
-/// k-ω SST is the model the two-phase solver is tested with (a flat plate against the NASA
-/// Turbulence Modeling Resource, the KCS hull); the others construct but are not tested with
-/// a free surface, and LES, DES, SST-SAS and the Reynolds stress models need what the solver
-/// does not have (their own convection, the stresses in the momentum equation). The case
-/// checks and the free-surface run builder both read this.
+/// What the free-surface solver runs, in words, for the messages that say it does not run a model.
+pub const FREE_SURFACE_MODELS: &str = "laminar flow, k-ω SST, Spalart–Allmaras, the k-ε and k-ω models, LES, DES or SST-SAS";
+
+/// Whether the free-surface (VOF) solver runs turbulence model `t`: laminar flow and the models
+/// it takes ([`crate::free_surface_turbulence::takes`]: the RANS models of the k-ω, k-ε and
+/// Spalart–Allmaras families, LES, DES and SST-SAS). The Reynolds stress, algebraic stress,
+/// elliptic-blending and transition models need what the solver does not have (the stresses in
+/// the momentum equation, more transport equations). The case checks and the free-surface run
+/// builder both read this.
 pub fn free_surface_turbulence_supported(t: Turbulence) -> bool {
-    matches!(t, Turbulence::Laminar | Turbulence::KOmegaSst)
+    t == Turbulence::Laminar || crate::free_surface_turbulence::takes(t)
 }
 
 /// Switch QCR of physics `c` on or off (`on`) and pick its form (`variant`; a form switches it
@@ -157,8 +160,8 @@ pub(crate) fn set_qcr(c: &mut Continuum, on: Option<bool>, variant: Option<QcrVa
 /// Why the run would go without an option of physics `c` that `applies` to some models, if it
 /// would: the free-surface or the density-based solver, or a model it is not made for.
 fn unused(c: &Continuum, applies: fn(Turbulence) -> bool, made_for: &str) -> Option<String> {
-    if c.free_surface() {
-        Some("the free-surface (VOF) solver does not apply it yet".to_string())
+    if c.free_surface() && !crate::free_surface_turbulence::takes(c.turbulence) {
+        Some(format!("the free-surface (VOF) solver does not take {}", c.turbulence.label()))
     } else if !c.equation_of_state.is_constant_density() {
         Some("the density-based solver runs without a turbulence model".to_string())
     } else if !applies(c.turbulence) {
@@ -206,30 +209,23 @@ pub fn issues(c: &Continuum, node: &NodePath) -> Vec<Issue> {
             );
         }
     }
-    if c.turbulence == Turbulence::KOmegaSstSas && c.free_surface() {
-        v.push(
-            Issue::error(node.clone(), "SST-SAS runs in the single-phase finite-volume solver; the free-surface solver runs laminar flow or k-ω SST")
-                .rule("physics.sas_free_surface")
-                .fix("Use k-ω SST", "physics.set", json!({"name": c.name, "turbulence": Turbulence::KOmegaSst.id()})),
-        );
-    }
     v
 }
 
 /// The case checks of the turbulence model of a free-surface physics `c` (`node`: its tree
 /// node) in `setup`: a model the free-surface solver does not run (an error, with k-ω SST as the
-/// fix; DES, SST-SAS and the Reynolds stress models have rules of their own), and k-ω SST on an
-/// overset sea, which runs laminar for now (a warning, with laminar as the fix).
+/// fix; the Reynolds stress models have a rule of their own), and a model on an overset sea,
+/// which runs laminar for now (a warning, with laminar as the fix).
 pub fn free_surface_issues(setup: &Setup, c: &Continuum, node: &NodePath) -> Vec<Issue> {
     let mut v = vec![];
     if !c.free_surface() {
         return v;
     }
     let t = c.turbulence;
-    let own_rule = matches!(t, Turbulence::Des | Turbulence::KOmegaSstSas) || crate::reynolds_stress::is_reynolds_stress(t);
+    let own_rule = crate::reynolds_stress::is_reynolds_stress(t);
     if !free_surface_turbulence_supported(t) && !own_rule {
         v.push(
-            Issue::error(node.clone(), format!("the free-surface solver runs laminar flow or k-ω SST, not {}", t.label()))
+            Issue::error(node.clone(), format!("the free-surface solver runs {FREE_SURFACE_MODELS}, not {}", t.label()))
                 .rule("physics.free_surface_turbulence")
                 .fix("Use k-ω SST", "physics.set", json!({"name": c.name, "turbulence": Turbulence::KOmegaSst.id()})),
         );
@@ -425,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn sas_needs_a_transient_single_phase_run() {
+    fn sas_needs_a_transient_run() {
         let mut s = tunnel(Turbulence::KOmegaSst);
         let e: SetupEdit = serde_json::from_value(json!({"command": "physics.set", "name": "Fluid", "time": "steady", "turbulence": "k_omega_sst_sas"})).unwrap();
         s.apply(e).unwrap();
@@ -450,18 +446,13 @@ mod tests {
             "{steady:?}"
         );
         assert!(rules(&s).is_empty(), "{:?}", rules(&s));
-        // with a free surface: an error whose fix is k-ω SST
+        // with a free surface SAS runs too (the free-surface solver takes it)
         s.physics.0[0].phases = crate::setup::Phases::FreeSurface {
             liquid: "Water".into(),
             gas: "Air".into(),
             compressible_gas: false,
         };
-        let i = s
-            .issues()
-            .into_iter()
-            .find(|i| i.rule == "physics.sas_free_surface")
-            .unwrap();
-        assert_eq!(i.fix.unwrap().params["turbulence"], json!("k_omega_sst"));
+        assert!(rules(&s).is_empty(), "{:?}", rules(&s));
         // the k-ε models are RANS models with a wall treatment and carry k and ε
         for t in [Turbulence::StandardKEpsilon, Turbulence::RngKEpsilon] {
             assert!(t.is_rans() && t.uses_wall_treatment() && !t.is_scale_resolving());
@@ -501,23 +492,22 @@ mod tests {
     }
 
     #[test]
-    fn the_free_surface_solver_runs_laminar_flow_and_k_omega_sst_only() {
+    fn the_free_surface_solver_refuses_the_models_it_does_not_run() {
         for t in Turbulence::ALL {
             let s = lifeboat(t);
             let issues: Vec<_> = s.issues().into_iter().filter(|i| free_surface_rules(&s).contains(&i.rule)).collect();
             if free_surface_turbulence_supported(t) {
                 assert!(issues.is_empty(), "{t}: {issues:?}");
-                assert!(matches!(t, Turbulence::Laminar | Turbulence::KOmegaSst));
                 continue;
             }
-            // one error for every other model: its own rule for DES, SST-SAS and the Reynolds
-            // stress models, the new one for the rest, never two
+            // one error for every other model: its own rule for the Reynolds stress models, the
+            // free-surface rule for the rest, never two
             assert_eq!(issues.len(), 1, "{t}: {issues:?}");
             let i = &issues[0];
-            let own = matches!(t, Turbulence::Des | Turbulence::KOmegaSstSas | Turbulence::KOmegaEarsm | Turbulence::SsgLrrRsm);
+            let own = matches!(t, Turbulence::KOmegaEarsm | Turbulence::SsgLrrRsm);
             assert_eq!(i.rule == "physics.free_surface_turbulence", !own, "{t}: {}", i.rule);
             assert!(i.is_error(), "{t}");
-            assert!(i.message.contains("laminar flow or k-ω SST"), "{t}: {}", i.message);
+            assert!(i.message.contains(FREE_SURFACE_MODELS), "{t}: {}", i.message);
             assert_eq!(i.node.to_string(), "physics/Water and air", "{t}");
             let fix = i.fix.clone().unwrap();
             assert_eq!((fix.label.as_str(), fix.command.as_str()), ("Use k-ω SST", "physics.set"), "{t}");
@@ -546,7 +536,7 @@ mod tests {
             assert_eq!(c.allowed, free_surface_turbulence_supported(t), "{t}: {c:?}");
             assert_eq!(c.why_not.is_some(), !c.allowed, "{t}: {c:?}");
             if let Some(why) = &c.why_not {
-                assert!(why.contains("laminar flow or k-ω SST"), "{t}: {why}");
+                assert!(why.contains("laminar flow"), "{t}: {why}");
             }
         }
     }
@@ -574,6 +564,6 @@ mod tests {
         whole.regions.0.iter_mut().find_map(|r| r.sea_mesh.as_mut()).unwrap().body_mesh_motion.value = BodyMeshMotion::WholeDomain;
         assert!(free_surface_rules(&whole).is_empty());
         // a model it does not run at all has the error, not this warning too
-        assert_eq!(free_surface_rules(&overset(Turbulence::SpalartAllmaras)), ["physics.free_surface_turbulence"]);
+        assert_eq!(free_surface_rules(&overset(Turbulence::KOmegaSstGammaReTheta)), ["physics.free_surface_turbulence"]);
     }
 }

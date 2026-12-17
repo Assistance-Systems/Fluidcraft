@@ -1,0 +1,1 @@
+# Acceptance criteria. None yet: the case is not-validated and the quick tier's test (runner = "cargo-test") asserts its own: the surge decay period of the platform's mass on three dynamic lines within 3 % of the quasi-static lines' and the largest tension within 5 %. The checks against reference.csv come when its values are digitised.

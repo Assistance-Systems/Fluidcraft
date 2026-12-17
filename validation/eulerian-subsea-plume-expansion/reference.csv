@@ -1,0 +1,10 @@
+case,metric,value,lo,hi,source
+# Milgram, J. H. (1983), Mean flow in round bubble plumes, J. Fluid Mech. 133, 345-376.
+# Still to be digitised: the centreline mean water velocity and the plume width against height
+# for the deepest runs (where the gas expands several-fold), each row with the paper's figure or
+# table number and the digitising tool in the source column. No numbers are entered until they
+# are taken from the paper itself.
+#
+# Exact for the model (ideal gas, isothermal, steady column; run by the quick test): the gas mass
+# flux is the same at every height, so the gas volume flux j_g(z) = j_g(0) p(0)/p(z).
+column,volume_flux_over_pressure_ratio,1.0,,,"Mass conservation of an ideal gas at constant temperature: rho_g j_g constant, rho_g proportional to p (Boyle's law)"

@@ -456,6 +456,9 @@ impl Checkpointable for FreeSurfaceRun {
                 w.f64s(&format!("turbulence.state.{name}"), v);
             }
         }
+        if let Some(st) = s.scale.as_ref().and_then(|x| x.statistics.as_ref()) {
+            st.save(w);
+        }
         if self.motion.is_some() || self.overset.is_some() {
             let pts: Vec<f64> = s.m.mesh.points().iter().flatten().copied().collect();
             w.f64s("points", &pts);
@@ -582,6 +585,9 @@ impl Checkpointable for FreeSurfaceRun {
                 }
             }
         }
+        if let Some(st) = s.scale.as_mut().and_then(|x| x.statistics.as_mut()) {
+            st.load(r)?;
+        }
         if r.has("mass.volume0") {
             s.set_mass_monitor(r.f64("mass.volume0")?, r.f64("mass.outflow")?);
             s.overset_volume_correction = r.f64("mass.overset_correction")?;
@@ -693,6 +699,7 @@ impl FieldSource for TwoPhase {
             v
         }))
         .chain(self.zone_field_names().into_iter().map(|(n, u, k)| f(n, u, k)))
+        .chain(self.scale_fields().into_iter().map(|(n, u, k, _)| f(n, u, k)))
         .chain(self.surface_tension.iter().flat_map(|_| {
             [f("Interface curvature", "1/m", 1), f("Surface tension force", "N/m³", 3)]
         }))
@@ -756,6 +763,10 @@ impl FieldSource for TwoPhase {
                 .map(|r| Cow::Owned(r.relative_velocity(&self.m, &self.u).into_iter().flatten().collect())),
             "Interface curvature" => self.interface_curvature().map(Cow::Owned),
             "Surface tension force" => self.surface_tension_force().map(Cow::Owned),
+            // the scale-resolving run's statistics, damping source and the model's own fields
+            _ if self.scale.is_some() && self.scale_fields().iter().any(|x| x.0 == name) => {
+                self.scale_fields().into_iter().find(|x| x.0 == name).map(|x| Cow::Owned(x.3))
+            }
             // the physics zones' fields ("Zone resistance", "Propeller force", "Fan force")
             _ => self.zone_field(name).map(Cow::Owned),
         }
@@ -1016,6 +1027,8 @@ impl Solver for FreeSurfaceRun {
         if self.sliding.is_some() || self.solver.rotation.is_some() {
             self.check_rotation();
         }
+        // time statistics (a scale-resolving run or one that asks for them)
+        self.solver.add_statistics(r.time, r.dt);
         self.refresh_dt();
         let mut residuals = vec![
             Residual {

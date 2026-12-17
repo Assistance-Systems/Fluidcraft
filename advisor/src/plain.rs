@@ -44,6 +44,17 @@ pub fn missing_plain(rules: &[RuleInfo]) -> Vec<&'static str> {
 }
 
 const PLAIN: &[(&str, &str)] = &[
+    ("bp.eulerian.single_size_bubbles", "In a crowded bubbly flow, bubbles merge and split, so their size changes along the way. The model assumes one fixed size. Use size classes (population balance)."),
+    ("bp.eulerian.gas_expansion", "A bubble swells as it rises and the pressure around it falls. The model treats the gas as not expanding, so the gas amount near the surface is off. Switch on gas expansion."),
+    ("bp.eulerian.coarse_classes", "The bubble size classes are too far apart, so the size distribution gets smeared. Use more, closer classes."),
+    ("bp.fsi.low_density_ratio", "The structure is about as light as the fluid it moves (thin flaps in water). Simple coupling struggles with that. Use the quasi-Newton coupling."),
+    ("bp.fsi.solid_incompressible", "This rubber-like material hardly changes volume, and the chosen elements then act far too stiff. Use elements made for nearly incompressible solids."),
+    ("bp.mooring.dynamic_segments", "The mooring line has too few segments, so it acts too stiff and misses tension peaks. Use more segments."),
+    ("bp.mooring.dynamic_drag", "The line has no water drag, which is its main damping. It will ring and show tension peaks that are too high. Switch drag on."),
+    ("bp.mooring.dynamic_wavelength", "The segments are too long for the waves travelling along the line. Use about ten segments per wave."),
+    ("bp.mooring.dynamic_mbl", "The line tension is too close to what the line can take once the safety factors are applied. Check the safety margin."),
+    ("bp.vof_scale.courant", "With a water surface and resolved turbulence, the time step is too long, so swirls move more than a cell per step. Shorten it."),
+    ("bp.vof_damping.stratified", "Along a water surface this turbulence model makes too much turbulence at the surface. Switch on interface damping."),
     ("bp.reports.split_parts", "The part is one single surface, so the force report gives one total. To see where the drag comes from (wheels, mirrors, body), split the part into surfaces."),
     ("bp.reports.per_surface", "The force report gives only the total for the whole body. Switch on the breakdown per surface to see which parts carry the load."),
     ("bp.physics.compressibility", "The air is going so fast that it gets squeezed together, and this solver treats air as if it can't be squeezed. Results will be off. Pick the solver made for fast gas flow."),

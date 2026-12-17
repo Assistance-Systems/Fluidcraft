@@ -7,8 +7,8 @@ Flapping of an elastic flag behind a cylinder at Re 200 with a structure as dens
 the added mass of the fluid is as large as the flag's own, so one exchange per step (explicit
 coupling) is unstable and the coupling must iterate (Causin, Gerbeau & Nobile 2005). It is the
 test of the implicit coupling's acceleration (IQN-ILS) and of the coupling at small time steps
-(the flag flaps at about 5 Hz). Status not-validated: the built-in beam is linear, and this
-deflection needs a geometrically nonlinear structure.
+(the flag flaps at about 5 Hz). Status not-validated: the case is meant for FluidCraft's
+geometrically nonlinear finite-element solid; the full run has not been made.
 
 ## Reference
 - Turek, S. and Hron, J. (2006), Proposal for numerical benchmarking of fluid-structure interaction between an elastic object and laminar incompressible flow, in: Bungartz, H.-J. and Schaefer, M. (eds.), Fluid-Structure Interaction: Modelling, Simulation, Optimisation, Lecture Notes in Computational Science and Engineering 53, Springer, 371-385: the benchmark's definition (geometry, Table 1 parameters) and its results for
@@ -23,8 +23,7 @@ off the channel's centre line) and an elastic flag 0.35 m x 0.02 m fixed to its 
 tip A at (0.6, 0.2) m. Parabolic inflow (1.5 x the mean speed at the centre), zero gauge pressure
 at the outlet, no slip elsewhere. Fluid and structure as in case.toml ([flow], [structure]).
 In FluidCraft: a 2D polyhedral mesh one cell deep, the flag's three surfaces in one FSI coupling
-with a cantilever beam from the cylinder to A (`root` (0.249, 0.2, z), `tip` (0.6, 0.2, z),
-`normal` (0, 1, 0)), its area and second moment per the mesh's depth.
+with a finite-element solid (`model = "solid"`: `corner` (0.24899, 0.19, 0), `size` (0.35101, 0.02, mesh depth), `divisions` 16 x 2 x 1 or finer, `clamped` x_min, `plane_strain` z, St. Venant-Kirchhoff).
 Mean inflow 2 m/s, ramped up over the first 2 s; a time step of 0.0005 s or less (at least 40 steps
 per period of the 10.9 Hz drag oscillation); the values are taken over periods of the settled
 oscillation.
@@ -38,11 +37,7 @@ None yet. tolerances.toml gets the metrics of reference.csv with their tolerance
 case is run.
 
 ## Known limitations
-- The built-in beam is linear (Euler-Bernoulli, small rotations); the benchmark's flag is a
-  St. Venant-Kirchhoff solid. Deflections of more than a few per cent of the flag's length need a
-  geometrically nonlinear structure (an external solver over the FSI protocol).
-- The flag is modelled as a beam along its centre line, carrying the surfaces of the flag; the
-  short part inside the cylinder and the thickness's own bending are not modelled.
+- The solid is a block meshed with quadratic hexahedra, plane strain; its clamped end is a straight face at x = 0.24899 (the benchmark's is the cylinder's arc, a 0.1 % difference in length).
 - Mesh morphing only: the flapping of FSI3 (tip moving about 0.035 m across a 0.41 m channel)
   is near what radial basis function morphing of a 2D mesh can follow without remeshing.
 

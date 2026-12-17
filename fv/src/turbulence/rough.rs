@@ -321,6 +321,8 @@ impl WallState {
     /// (m), and its y⁺: the smooth law's arguments there. d and the stored y⁺ on smooth faces.
     pub fn effective(&self, i: usize, nu: f64) -> (f64, f64) {
         let d = self.faces[i].d;
+        // the wall face's own molecular viscosity where it varies, else the reference
+        let nu = self.nu_mol_at(i, nu);
         if self.is_rough(i) {
             let de = d + self.origin(i);
             (de, de * self.u_tau[i] / nu)
@@ -342,6 +344,7 @@ impl WallState {
     /// The roughness Reynolds number k_s⁺ = k_s u_τ/ν of wall face `i` (None on a smooth face).
     pub fn roughness_reynolds(&self, i: usize, nu: f64) -> Option<f64> {
         let r = self.roughness.get(i).copied().flatten()?;
+        let nu = self.nu_mol_at(i, nu);
         Some(r.sand_grain_height() * self.u_tau[i] / nu)
     }
 

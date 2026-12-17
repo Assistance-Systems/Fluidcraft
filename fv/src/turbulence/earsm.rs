@@ -282,7 +282,7 @@ impl Earsm {
         for (i, w) in flow.wall.faces.iter().enumerate() {
             let c = w.cell;
             let (d, y_plus) = flow.wall.effective(i, flow.nu);
-            let w_vis = 6.0 * flow.nu / (BETA[0] * d * d);
+            let w_vis = 6.0 * flow.nu_wall(i) / (BETA[0] * d * d);
             let u_tau = flow.wall.u_tau[i];
             let w_log = u_tau / (BETA_STAR.sqrt() * KAPPA * d);
             let (w_cell, w_face, g) = match flow.wall.treatment_at(i) {
@@ -326,7 +326,7 @@ impl RansModel for Earsm {
 
     fn update(&mut self, flow: &FlowState) {
         let m = flow.m;
-        let nu = flow.nu;
+        let nu = |c: usize| flow.nu_at(c);
         let n = m.n_cells();
         let wall = self.near_wall(flow);
         for c in 0..n {
@@ -340,7 +340,7 @@ impl RansModel for Earsm {
         self.omega.update_boundary(m, Some(&gw0));
         let gk = grad::least_squares(m, &self.k);
         let gw = grad::least_squares(m, &self.omega);
-        let g = Earsm::gradients(m, flow.u, flow.grad_u, flow.wall, nu);
+        let g = Earsm::gradients(m, flow.u, flow.grad_u, flow.wall, flow.nu);
 
         // Blending function, and the production per unit k from the anisotropy as it stands.
         let mut f = vec![0.0; n];
@@ -349,7 +349,7 @@ impl RansModel for Earsm {
             let (k, w, y) = (self.k.cells[c].max(0.0), self.omega.cells[c], flow.y[c]);
             let kw = dot(gk[c], gw[c]);
             let g1 = k.sqrt() / (BETA_STAR * w * y);
-            let g2 = 500.0 * nu / (w * y * y);
+            let g2 = 500.0 * nu(c) / (w * y * y);
             let g3 = 20.0 * k / (y * y * kw / w).max(200.0 * self.k_inf);
             let gam = g1.max(g2).min(g3);
             f[c] = (1.5 * gam.powi(4)).tanh();
@@ -369,7 +369,7 @@ impl RansModel for Earsm {
         // k equation; a negative production (rare: strong rotation against the strain) is
         // implicit, so k stays positive.
         let gam_k: Vec<f64> = (0..n)
-            .map(|c| nu + blend(f[c], SIGMA_K) * self.nut[c])
+            .map(|c| nu(c) + blend(f[c], SIGMA_K) * self.nut[c])
             .collect();
         let gam_kf = ops::interpolate(m, &gam_k);
         let su_k: Vec<f64> = prod.iter().map(|p| p.max(0.0)).collect();
@@ -393,7 +393,7 @@ impl RansModel for Earsm {
         // ω equation: γ (ω/k) P with P/k from the anisotropy (the log layer's in wall cells,
         // which are held anyway).
         let gam_w: Vec<f64> = (0..n)
-            .map(|c| nu + blend(f[c], SIGMA_W) * self.nut[c])
+            .map(|c| nu(c) + blend(f[c], SIGMA_W) * self.nut[c])
             .collect();
         let mut gam_wf = ops::interpolate(m, &gam_w);
         super::sst::near_wall_flux(m, flow.y, &self.omega.cells, &mut gam_wf);

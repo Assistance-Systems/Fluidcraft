@@ -32,13 +32,15 @@ the ones that do not match the published data yet.
   and a finite-volume solver (steady and transient RANS with k-ω SST, Spalart–Allmaras,
   realizable k-ε and Wilcox k-ω, γ transition, VOF free surface, energy and buoyancy).
 * **More physics, built but not validated yet:** more turbulence models (standard and RNG k-ε,
-  SST-SAS, EARSM and Reynolds stress, LES and DES, γ-Re_θ transition, elliptic-blending k-ε), gas
-  mixtures and reacting flow, temperature-dependent properties, radiation and solar loads,
-  conjugate heat transfer, solidification and melting, porous zones and nets, rotating zones,
-  sliding meshes and mixing planes, propeller and blade-element disks, actuator lines and fans,
-  cavitation and heat in the free surface, the mixture and Eulerian multiphase models, Lagrangian
-  particles with spray and colliding spheres, liquid wall films with icing, far-field and broadband
-  noise, fluid–structure interaction, fires, ventilation and comfort, and mooring lines. Each has a
+  SST-SAS, EARSM and Reynolds stress, LES and DES, also with a free surface, γ-Re_θ transition,
+  elliptic-blending k-ε), gas mixtures and reacting flow, temperature-dependent and non-Newtonian
+  viscosity that the turbulence models also see, radiation and solar loads, conjugate heat
+  transfer, solidification and melting, porous zones and nets, rotating zones, sliding meshes and
+  mixing planes, propeller and blade-element disks, actuator lines and fans, cavitation and heat in
+  the free surface, the mixture and Eulerian multiphase models with bubble sizes and heat between
+  the phases, Lagrangian particles with spray and colliding spheres, liquid wall films with icing,
+  far-field and broadband noise, fluid–structure interaction with a large-deflection elastic
+  solid, fires, ventilation and comfort, and static and dynamic mooring lines. Each has a
   page in [docs/models](docs/models/) and validation cases set up in [VALIDATION.md](VALIDATION.md);
   most are still to be run.
 * **Moving bodies (in development):** 6-DOF motion, overset meshes and a morphing mesh, aimed

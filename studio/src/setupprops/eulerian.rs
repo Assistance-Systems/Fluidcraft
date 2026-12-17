@@ -15,6 +15,7 @@ use fluidcraft_case::eulerian::{
     BubbleInducedTurbulence, Contamination, DispersedPhase, DispersedTurbulence, DispersedWall, DragLaw, Eulerian, Interaction, LiftModel, PhaseBc, PhaseInflow,
     TurbulentDispersion, WallLubrication,
 };
+use fluidcraft_case::eulerian_pop::{Breakup, Coalescence, HeatTransfer, PopulationBalance};
 use fluidcraft_case::mixture::{Dispersed, FractionStart};
 use fluidcraft_case::multiphase::StartRegion;
 use fluidcraft_case::resolved::Resolved;
@@ -124,6 +125,52 @@ pub(super) fn edit(s: &Setup, c: &Continuum, key: &str, new: Value) -> Option<(&
                 Some(())
             });
         }
+        // the population balance, gas expansion and heat between the phases
+        "population" => {
+            let mut pop = e.population.clone();
+            match parts.as_slice() {
+                ["population"] => pop = if new.as_bool()? { Some(PopulationBalance::default()) } else { None },
+                ["population", f] => {
+                    let p = pop.as_mut()?;
+                    match *f {
+                        "classes" => p.classes = new.as_f64()?.round().max(0.0) as usize,
+                        "smallest" => p.smallest = new.as_f64(),
+                        "largest" => p.largest = new.as_f64(),
+                        "breakup" => {
+                            p.breakup = match new.as_str()? {
+                                "none" => Breakup::None,
+                                "luo_svendsen" => Breakup::luo_svendsen(),
+                                _ => return None,
+                            }
+                        }
+                        "coalescence" => {
+                            p.coalescence = match new.as_str()? {
+                                "none" => Coalescence::None,
+                                "prince_blanch" => Coalescence::prince_blanch(),
+                                _ => return None,
+                            }
+                        }
+                        "dissipation_floor" => p.dissipation_floor = new.as_f64()?,
+                        _ => return None,
+                    }
+                }
+                _ => return None,
+            }
+            return Some(("eulerian.population", json!({"physics": physics, "population": pop})));
+        }
+        "expansion" => return Some(("eulerian.expansion", json!({"physics": physics, "enabled": new.as_bool()?}))),
+        "heat" => {
+            let h = match parts.as_slice() {
+                ["heat"] => match new.as_str()? {
+                    "ranz_marshall" => HeatTransfer::RanzMarshall,
+                    "constant" => HeatTransfer::Constant { value: 2.0 },
+                    _ => return None,
+                },
+                ["heat", "nusselt"] => HeatTransfer::Constant { value: new.as_f64()? },
+                _ => return None,
+            };
+            return Some(("eulerian.heat", json!({"physics": physics, "heat": h})));
+        }
         // a new kind of dispersed phase: its usual name, size and models
         "dispersed" => {
             let fresh = match new.as_str()? {
@@ -178,6 +225,24 @@ pub(super) fn edit(s: &Setup, c: &Continuum, key: &str, new: Value) -> Option<(&
         }
         ["initial"] => {
             p.initial = new.as_f64()?;
+            as_phase(p)
+        }
+        ["temperature"] => {
+            p.temperature = new.as_f64();
+            as_phase(p)
+        }
+        [f @ ("specific_heat" | "conductivity")] => {
+            match new.as_f64() {
+                None => p.thermal = None,
+                Some(v) => {
+                    let t = p.thermal.get_or_insert(fluidcraft_case::setup::ThermalProperties { specific_heat: 1000.0, conductivity: 1.0, expansion: 0.0 });
+                    if *f == "specific_heat" {
+                        t.specific_heat = v;
+                    } else {
+                        t.conductivity = v;
+                    }
+                }
+            }
             as_phase(p)
         }
         ["packing_limit", ..] => {
@@ -295,18 +360,21 @@ pub(super) fn boundary_edit(s: &Setup, region: &str, name: &str, key: &str, new:
     let phase = e.phases.first()?;
     let b = r.boundaries.by_name(name)?;
     let inflow = b.eulerian.as_ref().and_then(|bc| bc.inflow(&phase.name)).cloned();
+    let base = inflow.clone().unwrap_or(PhaseInflow { phase: phase.name.clone(), fraction: phase.initial, velocity: None, temperature: None, diameter: None });
+    let one = |i: PhaseInflow| Some(PhaseBc::Inflow { phases: vec![i] });
     let bc = match key {
         "eulerian.degassing" => new.as_bool()?.then_some(PhaseBc::Degassing),
         "eulerian.fraction" => match new.as_f64() {
-            Some(f) => Some(PhaseBc::Inflow { phases: vec![PhaseInflow { phase: phase.name.clone(), fraction: f, velocity: inflow.and_then(|i| i.velocity) }] }),
+            Some(f) => one(PhaseInflow { fraction: f, ..base }),
             // the default: no inflow of the phase's own
             None => None,
         },
         "eulerian.velocity" => {
-            let fraction = inflow.as_ref().map_or(phase.initial, |i| i.fraction);
             let velocity: Option<[f64; 3]> = serde_json::from_value(new).ok();
-            Some(PhaseBc::Inflow { phases: vec![PhaseInflow { phase: phase.name.clone(), fraction, velocity }] })
+            one(PhaseInflow { velocity, ..base })
         }
+        "eulerian.temperature" => one(PhaseInflow { temperature: new.as_f64(), ..base }),
+        "eulerian.inlet_diameter" => one(PhaseInflow { diameter: new.as_f64(), ..base }),
         _ => return None,
     };
     Some(("boundary.eulerian", json!({"region": region, "name": name, "eulerian": bc})))
@@ -331,8 +399,8 @@ impl Panel<'_> {
             Some("the Eulerian model carries a dispersed phase in one fluid, not with a free surface")
         } else if c.mixture.is_some() {
             Some("this physics has the mixture model: switch it off first (one or the other)")
-        } else if c.energy.is_some() {
-            Some("heat is not carried with the Eulerian model yet: switch heat off first")
+        } else if c.energy.as_ref().is_some_and(|e| e.buoyancy) {
+            Some("temperature-driven buoyancy is not carried with the Eulerian model yet: switch it off first")
         } else if c.species.is_some() {
             Some("gas mixtures and the Eulerian model do not go together yet: remove the gases first")
         } else {
@@ -416,6 +484,44 @@ impl Panel<'_> {
         let walls = options(&[("free_slip", "Slides along them (free slip)"), ("no_slip", "Sticks to them (no slip)")]);
         let at_walls = if e.dispersed_at_walls == DispersedWall::FreeSlip { "free_slip" } else { "no_slip" };
         self.pick(ui, "eulerian.dispersed_at_walls", "Dispersed phase at walls", at_walls, &walls);
+        // sizes that change, gas that expands, heat between the phases
+        if !matches!(phase.material, Dispersed::Particles { .. }) {
+            self.check(ui, "eulerian.population", "Bubble size classes", e.population.is_some(), None);
+            if let Some(pop) = &e.population {
+                self.num(ui, "eulerian.population.classes", "   Number of size classes", pop.classes as f64, "", Dim::NONE);
+                let (lo, hi) = (pop.d_min(phase.diameter), pop.d_max(phase.diameter));
+                self.resolved_num_mm(ui, "eulerian.population.smallest", "   Smallest class", &lo);
+                self.resolved_num_mm(ui, "eulerian.population.largest", "   Largest class", &hi);
+                let br = options(&[("luo_svendsen", "Turbulent splitting (Luo & Svendsen 1996)"), ("none", "None")]);
+                self.pick(ui, "eulerian.population.breakup", "   Splitting", pop.breakup.id(), &br);
+                let co = options(&[("prince_blanch", "Turbulent collisions with film drainage (Prince & Blanch 1990)"), ("none", "None")]);
+                self.pick(ui, "eulerian.population.coalescence", "   Coalescence", pop.coalescence.id(), &co);
+                self.num(ui, "eulerian.population.dissipation_floor", "   Least dissipation rate", pop.dissipation_floor, "m²/s³", Dim([2, 0, -3, 0, 0, 0]));
+            }
+        }
+        if matches!(phase.material, Dispersed::Bubbles { .. }) {
+            self.check(ui, "eulerian.expansion", "Gas expansion", e.gas_expansion, None);
+        }
+        if c.energy.is_some() {
+            let hs = options(&[("ranz_marshall", "Ranz–Marshall"), ("constant", "Constant Nusselt number")]);
+            self.pick(ui, "eulerian.heat", "Heat transfer between the phases", e.heat.id(), &hs);
+            if let HeatTransfer::Constant { value } = e.heat {
+                self.num(ui, "eulerian.heat.nusselt", "   Nusselt number", value, "", Dim::NONE);
+            }
+            crate::app::field(ui, &format!("Starting temperature of {}", phase.name));
+            ui.horizontal(|ui| {
+                let hint = "the physics' starting temperature";
+                if let Some(v) = self.num_box(ui, "eulerian.temperature", "Starting temperature", phase.temperature, "K", Dim::TEMPERATURE, 90.0, hint) {
+                    self.change("eulerian.temperature", json!(v));
+                }
+            });
+            ui.end_row();
+            if !matches!(phase.material, Dispersed::Bubbles { .. }) {
+                let t = phase.thermal;
+                self.num(ui, "eulerian.specific_heat", "   Specific heat", t.map_or(0.0, |t| t.specific_heat), "J/(kg·K)", Dim::SPECIFIC_HEAT);
+                self.num(ui, "eulerian.conductivity", "   Conductivity", t.map_or(0.0, |t| t.conductivity), "W/(m·K)", Dim::CONDUCTIVITY);
+            }
+        }
         // what the run takes for one of them alone in the still continuous phase
         if let Ok(pair) = phase.pair(self.s, c) {
             if pair.gravity > 0.0 && pair.rho_d != pair.rho_c {
@@ -443,6 +549,22 @@ impl Panel<'_> {
                 self.change(key, json!(v));
             }
             self.auto_or_reset(ui, key, auto, explain);
+        });
+        ui.end_row();
+    }
+
+    /// A diameter in mm of an automatic choice.
+    fn resolved_num_mm(&mut self, ui: &mut egui::Ui, key: &str, label: &str, r: &Resolved<f64>) {
+        crate::app::field(ui, label);
+        ui.horizontal(|ui| {
+            if let Some(v) = self.num_box(ui, key, label, Some(r.value), "mm", Dim::LENGTH, 90.0, "") {
+                self.change(key, json!(v));
+            }
+            if r.is_auto() {
+                ui.weak("Auto").on_hover_text(r.explain(label.trim()));
+            } else if ui.small_button("Reset").on_hover_text("Back to the automatic size").clicked() {
+                self.change(key, Value::Null);
+            }
         });
         ui.end_row();
     }
@@ -535,6 +657,27 @@ impl Panel<'_> {
                 });
                 ui.end_row();
                 if matches!(b.kind, BoundaryKind::Inlet { .. }) {
+                    if c.energy.is_some() {
+                        let label = format!("Temperature of {}", phase.name);
+                        crate::app::field(ui, &label);
+                        ui.horizontal(|ui| {
+                            let hint = "its starting temperature";
+                            if let Some(v) = self.num_box(ui, "eulerian.temperature", &label, inflow.and_then(|i| i.temperature), "K", Dim::TEMPERATURE, 90.0, hint) {
+                                self.change("eulerian.temperature", json!(v));
+                            }
+                        });
+                        ui.end_row();
+                    }
+                    if c.eulerian.as_ref().is_some_and(|e| e.population.is_some()) {
+                        let label = format!("Bubble diameter of {}", phase.name);
+                        crate::app::field(ui, &label);
+                        ui.horizontal(|ui| {
+                            if let Some(v) = self.num_box(ui, "eulerian.inlet_diameter", &label, inflow.and_then(|i| i.diameter), "mm", Dim::LENGTH, 90.0, "the phase's diameter") {
+                                self.change("eulerian.inlet_diameter", json!(v));
+                            }
+                        });
+                        ui.end_row();
+                    }
                     let label = format!("Velocity of {}", phase.name);
                     match inflow.and_then(|i| i.velocity) {
                         Some(v) => {
@@ -622,6 +765,18 @@ mod tests {
             (&bin, "eulerian.velocity", json!([0.0, 0.0, 0.2])),
             (&bin, "eulerian.velocity", Value::Null),
             (&bin, "eulerian.fraction", Value::Null),
+            (&node, "eulerian.population", json!(true)),
+            (&node, "eulerian.population.classes", json!(12)),
+            (&node, "eulerian.population.smallest", json!(0.001)),
+            (&node, "eulerian.population.smallest", Value::Null),
+            (&node, "eulerian.population.breakup", json!("none")),
+            (&node, "eulerian.population.coalescence", json!("none")),
+            (&node, "eulerian.population.dissipation_floor", json!(0.05)),
+            (&bin, "eulerian.inlet_diameter", json!(0.003)),
+            (&bin, "eulerian.inlet_diameter", Value::Null),
+            (&node, "eulerian.population", json!(false)),
+            (&node, "eulerian.expansion", json!(true)),
+            (&node, "eulerian.expansion", json!(false)),
             (&bwall, "eulerian.degassing", json!(true)),
             (&bwall, "eulerian.degassing", json!(false)),
             (&node, "eulerian.dispersed", json!("particles")),
@@ -652,6 +807,22 @@ mod tests {
             }
         }
         assert!(session.case.setup.physics.by_name(&p).unwrap().eulerian.is_none());
+    }
+
+    #[test]
+    fn heat_between_the_phases_is_set_through_commands() {
+        let mut session = session();
+        let p = session.case.setup.physics.get(0).unwrap().name.clone();
+        let node = SetupNode::Model(p.clone(), Model::Eulerian);
+        fluidcraft_api::execute(&mut session, "energy.set", json!({"physics": p, "energy": {"initial_temperature": 300.0}})).unwrap();
+        fluidcraft_api::execute(&mut session, "eulerian.set", json!({"physics": p, "eulerian": Eulerian::air_bubbles()})).unwrap();
+        for (key, v) in [("eulerian.heat", json!("constant")), ("eulerian.heat.nusselt", json!(4.0)), ("eulerian.heat", json!("ranz_marshall")), ("eulerian.temperature", json!(350.0))] {
+            let (id, params) = edit_for(&session.case.setup, &node, key, v.clone()).unwrap_or_else(|| panic!("no setting {key}"));
+            fluidcraft_api::execute(&mut session, id, params).unwrap_or_else(|e| panic!("{key} = {v}: {}", e.message));
+        }
+        let e = session.case.setup.physics.by_name(&p).unwrap().eulerian.clone().unwrap();
+        assert_eq!(e.heat, HeatTransfer::RanzMarshall);
+        assert_eq!(e.phases[0].temperature, Some(350.0));
     }
 
     #[test]
@@ -706,6 +877,9 @@ mod tests {
             "Dispersed phase at walls",
             "Packing limit",
             "Degassing boundary",
+            "Bubble size classes",
+            "Gas expansion",
+            "Heat transfer between the phases",
         ] {
             assert!(fluidcraft_api::glossary::lookup(l).is_some(), "\"{l}\" has no glossary entry");
         }

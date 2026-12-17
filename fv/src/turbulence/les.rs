@@ -416,7 +416,7 @@ impl Les {
         (0..n)
             .map(|c| match near[c] {
                 usize::MAX => 1.0,
-                i => van_driest(flow.y[c] * flow.wall.u_tau[i] / flow.nu),
+                i => van_driest(flow.y[c] * flow.wall.u_tau[i] / flow.nu_wall(i)),
             })
             .collect()
     }
@@ -556,6 +556,7 @@ mod tests {
             u: &u,
             grad_u: &grad_u,
             nu: 1e-5,
+            nu_cells: None,
             time: None,
             old_volumes: (None, None),
             y: &y,

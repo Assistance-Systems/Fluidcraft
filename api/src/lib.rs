@@ -20,6 +20,7 @@ pub mod ensight;
 pub mod export;
 pub mod fields;
 pub mod foldertable;
+pub mod free_surface_scale;
 pub mod fv;
 pub mod given;
 pub mod histogram;

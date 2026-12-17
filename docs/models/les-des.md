@@ -233,8 +233,9 @@ shear, WALE zero in pure shear, DDES shielding of an attached boundary layer, an
   inlet; the Cholesky scaling of Jarrin et al. is not applied) and not on wind inlets; the
   fluctuations change the inflow's mass flux by a little.
 * No periodic boundaries on this branch (channel, cylinder span, isotropic box).
-* The free-surface (VOF) solver does not run LES or DES (it runs laminar flow or k-ω SST); LES and
-  DES with a free surface are errors.
+* The free-surface (VOF) solver runs LES, DES and SAS too; see
+  [Scale-resolving turbulence with a free surface](free-surface-des.md) for what it does and what
+  it leaves out.
 * IDDES uses Gritskevich et al.'s cell size without the wall-normal step of Shur et al.
 * The dynamic model averages its coefficient locally (no homogeneous directions) and clips
   backscatter.
