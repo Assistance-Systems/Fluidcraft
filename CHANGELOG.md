@@ -217,7 +217,7 @@ format or the command layer. The Windows package carries the newest version's no
   flexible CG's dot products into one kernel (two dispatches and a vector copy fewer, the same numbers). Both reach the 64-bit
   tolerance and the same answer to 1e-10 as the default on the pressure matrices of the tests; the iterations, dispatches and model's bytes
   of an iteration are in the `gpu` module's documentation (a 1.73 M cell box: Chebyshev 1 takes 24 dispatches an iteration against 67
-  and 1.16 times the iterations). Counted on a software Vulkan device (`gpu_smoother`); whether either is faster on a real GPU is not measured.
+  and 1.16 times the iterations). Counted on a software Vulkan device (`gpu_smoother`) and timed on an RTX 4070 Ti (Mesa dzn): on a KCS-like mesh of 1.2 M cells the mixed solve with Chebyshev 1 and `fuse_convert` takes 321 ms against 572 ms with Gauss–Seidel (22 against 104 dispatches an iteration, 126 against 120 iterations); on the KCS coarse grid (1.72 M cells, hull locked, `kcs --gpu --gpu-mixed`) a step is 323 ms with Chebyshev 2 and `fuse_convert` (`KCS_GPU_SMOOTHER=cheb2 KCS_GPU_FUSE_CONVERT=1`) against 408 ms with Gauss–Seidel; the cycle's other settings of `kcs` (`KCS_GPU_MAX_COARSE`, `KCS_GPU_CYCLE`) did not help there (a coarsest level of 512 and the W cycle were slower).
 - **Mixed-precision pressure solve on the GPU (experimental).** `DeviceMethod::PcgAmgMixed` (feature `gpu` of
   `fluidcraft-fv`) solves a pressure matrix on the device by CG in 64-bit numbers (matrix, solution, residual,
   recurrences and stopping rule as before) preconditioned by the multigrid cycle in 32-bit numbers, on a 32-bit copy of the
@@ -249,8 +249,8 @@ format or the command layer. The Windows package carries the newest version's no
   k and ω that the boundary faces make is made without two matrices; the force reconstruction keeps its inverse. The
   answers are the CPU's to the existing tests' tolerances and the bench's difference from the CPU is unchanged (7.3e-9
   on the pattern, 1.9e-8 on the tank with SST). The submissions per step, the multigrid solves' two reads each
-  and the heavy level-gravity kernel are not changed. Checked on a software Vulkan device; speed on a real GPU is not yet
-  measured.
+  and the heavy level-gravity kernel are not changed. Checked on a software Vulkan device; on the RTX 4070 Ti the KCS coarse grid step went from 511 to 408 ms
+  (same C_T to 0.2 %).
 - **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
   now gives the log law on the inlet and in the starting field, on the CPU and the GPU; before,
   the whole inlet took the speed at the reference height. A profile whose speed high up would
