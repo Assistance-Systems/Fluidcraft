@@ -128,7 +128,7 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.boundary.wind_profile", "Real wind is slower near the ground. A flat inflow gives too much wind low down. Use a wind profile."),
     ("bp.boundary.ground_roughness", "The inflow wind profile was made for a different ground roughness than the ground in your model. It will change along the way."),
     ("bp.mesh.lattice_resolution", "Too few cells across the body. Drag only becomes reliable with enough cells; add more."),
-    ("bp.mesh.lattice_under_resolved", "At this speed the mesh is too coarse for the lattice method to stay stable. Refine the mesh or lower the speed."),
+    ("bp.mesh.lattice_under_resolved", "Good for pictures and flow patterns. At this speed the quick lattice solver cannot resolve the turbulence, so the forces it gives are indicative, not validated. For forces, switch to the finite-volume solver, and compare any result with a reference."),
     ("bp.mesh.block_for_body", "A plain block mesh has no fine cells at the body, so the flow near the surface is not captured. Add refinement around the body."),
     ("bp.mesh.pressure_solver", "The pressure solver you picked is slow for this mesh size. Let FluidCraft choose."),
     ("bp.mesh.wall_y_plus", "The cells next to the wall are the wrong size for the wall treatment. Make them thinner or thicker to match."),

@@ -544,7 +544,7 @@ fn a_lattice_result_the_grid_cannot_resolve_is_against_best_practice() {
     let i = find(&a, "bp.mesh.lattice_under_resolved").unwrap_or_else(|| panic!("the under-resolved lattice is flagged: {a}"));
     assert_eq!((i["severity"].as_str(), i["category"].as_str(), i["node"].as_str()), (Some("warning"), Some("mesh"), Some("meshes/Lattice")), "{i}");
     let message = i["message"].as_str().unwrap();
-    for want in ["24 cells across the body", "indicative only", "0.75 against about 0.44", "70 % high"] {
+    for want in ["24 cells across the body", "indicative, not validated", "0.75 against about 0.44", "70 % high"] {
         assert!(message.contains(want), "{want} missing from {message}");
     }
     assert!(i["why"].as_str().unwrap().contains("0.75") && i["source"].as_str().unwrap().contains("VALIDATION.md"), "{i}");

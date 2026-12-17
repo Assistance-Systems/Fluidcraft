@@ -1991,7 +1991,9 @@ fn a_lattice_grid_that_cannot_resolve_the_reynolds_number_is_not_ready_to_run() 
     let all = advise(&f);
     let i = all.iter().find(|i| i.rule == "bp.mesh.lattice_under_resolved").expect("under-resolved lattice flagged");
     assert_eq!((i.severity, i.node.0.as_str()), (Severity::Warning, "meshes/Lattice"));
-    for want in ["24 cells across the body", "Reynolds number 1370", "indicative only", "0.75 against about 0.44", "70 % high"] {
+    let fix = i.fix.as_ref().expect("a one-click fix");
+    assert_eq!((fix.label.as_str(), fix.command.as_str(), &fix.params["method"]["method"]), ("Switch to the finite-volume solver", "solver.set", &serde_json::json!("fv_rans")));
+    for want in ["Good for pictures and flow patterns", "24 cells across the body", "Reynolds number 1370", "indicative, not validated", "0.75 against about 0.44", "70 % high"] {
         assert!(i.message.contains(want), "{want} missing from {}", i.message);
     }
     let hint = i.hint.as_deref().unwrap();
@@ -2017,6 +2019,12 @@ fn a_lattice_grid_that_cannot_resolve_the_reynolds_number_is_not_ready_to_run() 
     let mut on_fv = lattice(24, Some(1370.0));
     on_fv.solver = SolverKind::Fv;
     assert!(!rules(&on_fv).contains(&"bp.mesh.lattice_under_resolved".to_string()));
+    // the default Draft level (16 cells across) is a tip: the new case is ready to run
+    let draft = advise(&lattice(16, Some(82000.0)));
+    let d = draft.iter().find(|i| i.rule == "bp.mesh.lattice_under_resolved").unwrap();
+    assert_eq!(d.severity, Severity::Info);
+    assert!(d.fix.is_some() && d.message.contains("not validated"), "{d:?}");
+    assert_eq!(verdict(&draft, None, &lattice(16, Some(82000.0)).study).stage, Stage::ReadyToRun);
     // a big Reynolds number reads as a power of ten, and 99 800 is not "10.0·10^4"
     let big = advise(&lattice(32, Some(46562.0)));
     assert!(big.iter().any(|i| i.message.contains("Reynolds number 4.7·10^4")), "{big:?}");
