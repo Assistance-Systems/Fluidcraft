@@ -953,13 +953,20 @@ fn the_device_solver_refuses_what_it_does_not_have_by_name() {
         .expect("the mixed solve is refused on a device made from parts");
     println!("{e}");
     assert!(e.contains("mixed-precision"), "{e}");
-    // the lift force is on the device since work package E3: what is refused is what is still missing
+    // the lift force is on the device since work package E3, the bubble-induced viscosity and the turbulent dispersion since E4: what is refused
+    // is what is still missing (here a k-epsilon model; the population balance, the heat and the gas expansion are named in eulerian_gpu_blockers.rs)
     run.solver.settings.pair.lift = fluidcraft_case::eulerian::LiftModel::Constant { coefficient: 0.1 };
     run.solver.settings.pair.dispersion = fluidcraft_case::eulerian::TurbulentDispersion::Burns { prandtl: 0.9 };
     run.solver.settings.bit = 0.6;
-    let e = gpu_with(&ctx, &run.solver, GpuTwoFluidOptions::default()).err().expect("dispersion and bubble-induced turbulence are refused");
+    gpu_with(&ctx, &run.solver, GpuTwoFluidOptions::default()).map(|_| ()).expect("the lift force, the dispersion and the bubble-induced viscosity are on the device");
+    let mut s = swarm();
+    s.physics.0[0].turbulence = fluidcraft_case::setup::Turbulence::StandardKEpsilon;
+    s.refresh_auto();
+    let (mut run, _) = eulerian_run(&s, "Column", column(2, 6, 0.02, 0.06)).unwrap();
+    run.solver.settings.pair.lift = fluidcraft_case::eulerian::LiftModel::Constant { coefficient: 0.1 };
+    let e = gpu_with(&ctx, &run.solver, GpuTwoFluidOptions::default()).err().expect("the k-epsilon model is refused");
     println!("{e}");
-    assert!(e.contains("turbulent dispersion") && e.contains("bubble-induced turbulence") && e.contains("CPU") && !e.contains("lift force"), "{e}");
+    assert!(e.contains("the turbulence model") && e.contains("k-ω SST") && e.contains("CPU") && !e.contains("lift force"), "{e}");
 }
 
 /// No kernel of the solver binds more than `MAX_BOUND_ARRAYS` arrays (the limit of storage buffers per shader stage that every device has).

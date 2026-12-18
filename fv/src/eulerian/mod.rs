@@ -68,7 +68,7 @@ use crate::field::{Bc, ScalarField};
 use crate::matrix::LduMatrix;
 use crate::ops::TimeScheme;
 use crate::solve::{self, Controls};
-use crate::turbulence::Turbulence;
+use crate::turbulence::{Model, Turbulence};
 use crate::{grad, FvMesh, PatchKind, V3};
 use fluidcraft_case::eulerian::{Pair, TurbulentDispersion, WallLubrication};
 use fluidcraft_mesh::geom::{cross, dot, norm, scale, sub};
@@ -509,7 +509,9 @@ impl TwoFluid {
 
     /// Face diffusivity of the volume fraction from turbulent dispersion, m²/s (the drift flux
     /// is −D ∇α_d·S), from the cells' eddy viscosity `nut` and turbulent kinetic energy `k`.
-    fn dispersion_diffusivity(&self) -> Option<Vec<f64>> {
+    /// Public (and hidden) so that the tests of the device solver can compare it.
+    #[doc(hidden)]
+    pub fn dispersion_diffusivity(&self) -> Option<Vec<f64>> {
         let t = self.turbulence.as_ref()?;
         let pr = &self.settings.pair;
         let m = &self.m;
@@ -612,14 +614,18 @@ impl TwoFluid {
         self.settings.courant / c.max(hint).max(1e-300)
     }
 
-    /// What the solver on the device (`gpu::GpuTwoFluid`, cargo feature `gpu`) does not have yet, one entry
-    /// in words per feature this case uses: empty when the case can run there. The device runs laminar flow with
-    /// wall, slip, empty, inlet, pressure-outlet and degassing patches (and the ledger of what crosses them), one
-    /// bubble or particle diameter at constant densities, the five drag laws with the packing limit, the virtual
-    /// mass, the lift force (none, constant or Tomiyama's) and Antal's wall lubrication, and it controls the time
-    /// step ([`TwoFluid::max_dt`]); everything else is named here (the name of the feature and, in brackets, the
-    /// setting that asks for it) and the caller runs the case on the CPU. The list shrinks as the device solver
-    /// gains features; turbulence models that will never be on the device are named by [`Turbulence::gpu_blockers`].
+    /// What the solver on the device (`gpu::GpuTwoFluid`, cargo feature `gpu`) does not have, one entry in words
+    /// per feature this case uses: empty when the case can run there. The device runs laminar flow or the k-ω SST
+    /// model of the continuous phase (with the bubble-induced viscosity, the turbulent dispersion of Burns and of
+    /// Lopez de Bertodano, and the continuous phase's eddy viscosity in the dispersed phase), with wall, slip,
+    /// empty, inlet, pressure-outlet and degassing patches (and the ledger of what crosses them), one bubble or
+    /// particle diameter at constant densities, the five drag laws with the packing limit, the virtual mass, the
+    /// lift force (none, constant or Tomiyama's) and Antal's wall lubrication, and it controls the time step
+    /// ([`TwoFluid::max_dt`]); everything else is named here (the name of the feature and, in brackets, the setting
+    /// that asks for it) and the caller runs the case on the CPU. The turbulence models and options that are not
+    /// on the device (the k-ε family, Wilcox's k-ω, the curvature correction, the quadratic constitutive relation,
+    /// rough walls) are named by [`Turbulence::gpu_blockers`]; the detached-eddy and large-eddy variants it accepts
+    /// for other solvers are named here, since the two-fluid solver on the device has the plain SST only.
     pub fn gpu_blockers(&self) -> Vec<String> {
         let mut v = Vec::new();
         let mut no = |cond: bool, what: &str| {
@@ -627,17 +633,18 @@ impl TwoFluid {
                 v.push(what.to_string());
             }
         };
-        let (st, pr) = (&self.settings, &self.settings.pair);
-        no(self.turbulence.is_some(), "a turbulence model of the continuous phase (TwoFluid::turbulence)");
-        no(st.bit != 0.0, "bubble-induced turbulence (Settings::bit)");
-        no(!matches!(pr.dispersion, TurbulentDispersion::None), "turbulent dispersion (Pair::dispersion)");
-        no(self.turbulence.is_some() && st.dispersed_turbulent, "the continuous phase's eddy viscosity in the dispersed phase (Settings::dispersed_turbulent)");
+        let st = &self.settings;
         no(st.population.is_some() || self.pop.is_some(), "a population balance of the dispersed phase (Settings::population)");
         no(st.heat.is_some() || self.heat.is_some(), "interphase heat transfer (Settings::heat)");
         no(st.gas.is_some() || self.gas.is_some(), "gas expansion (Settings::gas)");
         no(self.m.mesh.coupled().is_some(), "periodic faces or interfaces (the device has no periodic pairs in this solver)");
         if let Some(t) = &self.turbulence {
-            v.extend(t.gpu_blockers());
+            let b = t.gpu_blockers();
+            let sst = t.model.model() == Model::KOmegaSst;
+            if b.is_empty() && !sst {
+                v.push(format!("the turbulence model {} (the two-fluid solver on the device has the plain k-ω SST only)", t.model.model().label()));
+            }
+            v.extend(b);
         }
         v
     }
@@ -832,8 +839,10 @@ impl TwoFluid {
         steps
     }
 
-    /// The face diffusivity α_k,f ν_eff,k,f of each phase's momentum (index by face).
-    fn viscous(&self, nu_c: &[f64], nu_d: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    /// The face diffusivity α_k,f ν_eff,k,f of each phase's momentum (index by face). Public
+    /// (and hidden) so that the tests of the device solver can compare it.
+    #[doc(hidden)]
+    pub fn viscous(&self, nu_c: &[f64], nu_d: &[f64]) -> (Vec<f64>, Vec<f64>) {
         let m = &self.m;
         let ni = m.n_internal();
         let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
@@ -1167,8 +1176,10 @@ impl TwoFluid {
     }
 
     /// The continuous phase's turbulence, once per time step, on its velocity with the mixture's
-    /// volume flux.
-    fn update_turbulence(&mut self, dt: f64) {
+    /// volume flux. Public (and hidden) so that the tests of the device solver can run this
+    /// stage alone from a state.
+    #[doc(hidden)]
+    pub fn update_turbulence(&mut self, dt: f64) {
         let nu = self.settings.pair.mu_c / self.settings.pair.rho_c;
         if let Some(t) = self.turbulence.as_mut() {
             t.update(&self.m, &self.flux, &self.uc, nu, Some((dt, TimeScheme::Euler)), (None, None));

@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What the Eulerian two-fluid solver on the device does not have, as `TwoFluid::gpu_blockers` names it (the function needs no GPU and
-//! no cargo feature): laminar flow with one bubble or particle size, with walls, symmetry sides, inlets, pressure outlets and degassing
-//! surfaces, with or without the lift force and Antal's wall lubrication, has no blockers, and every feature the device solver lacks is
-//! named in plain words, one entry each, so that a case that uses it is told why it runs on the CPU.
+//! no cargo feature): laminar flow or k-omega SST turbulence of the continuous phase, with its bubble-induced viscosity, turbulent
+//! dispersion and eddy viscosity in the dispersed phase, with one bubble or particle size, with walls, symmetry sides, inlets, pressure
+//! outlets and degassing surfaces, with or without the lift force and Antal's wall lubrication, has no blockers, and every feature the
+//! device solver lacks is named in plain words, one entry each, so that a case that uses it is told why it runs on the CPU.
 
 use fluidcraft_case::eulerian::{LiftModel, TurbulentDispersion, WallLubrication};
 use fluidcraft_case::setup::Setup;
 use fluidcraft_fv::eulerian::case::eulerian_run;
 use fluidcraft_fv::eulerian::PatchBc;
+use fluidcraft_fv::turbulence::curvature::Curvature;
 use fluidcraft_mesh::block::BlockMesh;
 use fluidcraft_mesh::PatchKind;
 use serde_json::{json, Value};
@@ -140,23 +142,38 @@ fn the_population_balance_and_heat_between_the_phases_are_named() {
 }
 
 #[test]
-fn dispersion_and_bubble_induced_turbulence_are_named() {
+fn k_omega_sst_with_its_dispersion_and_bubble_induced_viscosity_is_on_the_device() {
+    // laminar: the bubble-induced viscosity works without an eddy viscosity and the dispersion has nothing to act on; the device has both
     let s = setup(bubbles(), json!({}), walls());
     let (mut run, _) = eulerian_run(&s, "Column", column(2, 6, 0.02, 0.06)).unwrap();
-    assert!(run.solver.gpu_blockers().is_empty());
+    assert!(run.solver.turbulence.is_none() && run.solver.gpu_blockers().is_empty());
     run.solver.settings.pair.dispersion = TurbulentDispersion::Burns { prandtl: 0.9 };
     run.solver.settings.bit = 0.6;
     let b = run.solver.gpu_blockers();
-    println!("{b:#?}");
-    assert_eq!(b.len(), 2, "{b:?}");
-    assert!(named(&b, "turbulent dispersion"), "{b:?}");
-    assert!(named(&b, "bubble-induced turbulence"), "{b:?}");
-    // each entry is a feature in words with the setting that asks for it in brackets
-    assert!(b.iter().all(|x| x.contains(" (") && x.ends_with(')') && !x.contains('\n')), "{b:?}");
+    assert!(b.is_empty(), "{b:?}");
+
+    // k-omega SST: every combination of the dispersion models, the bubble-induced viscosity and the eddy viscosity in the dispersed phase
+    let sst = setup(bubbles(), json!({"turbulence": "k_omega_sst"}), walls());
+    let (mut run, _) = eulerian_run(&sst, "Column", column(2, 6, 0.02, 0.06)).unwrap();
+    assert!(run.solver.turbulence.is_some());
+    let mut tried = 0;
+    for dispersion in [TurbulentDispersion::None, TurbulentDispersion::Burns { prandtl: 0.9 }, TurbulentDispersion::LopezDeBertodano { coefficient: 0.1 }] {
+        for bit in [0.0, 0.6] {
+            for dispersed_turbulent in [false, true] {
+                run.solver.settings.pair.dispersion = dispersion;
+                run.solver.settings.bit = bit;
+                run.solver.settings.dispersed_turbulent = dispersed_turbulent;
+                let b = run.solver.gpu_blockers();
+                assert!(b.is_empty(), "{dispersion:?}, bit {bit}, dispersed_turbulent {dispersed_turbulent}: {b:?}");
+                tried += 1;
+            }
+        }
+    }
+    assert_eq!(tried, 12);
 }
 
 #[test]
-fn the_lift_force_and_wall_lubrication_are_on_the_device_and_still_refused_with_turbulence() {
+fn the_lift_force_and_wall_lubrication_are_on_the_device_with_sst_and_k_epsilon_is_refused() {
     // the lateral forces the phases' interaction has by itself (Tomiyama's lift and Antal's wall lubrication for bubbles in water) and the ones
     // set by hand: nothing the device lacks
     let by_hand = |lift: Value| {
@@ -177,21 +194,44 @@ fn the_lift_force_and_wall_lubrication_are_on_the_device_and_still_refused_with_
     assert!(matches!(pr.lift, LiftModel::Tomiyama) && matches!(pr.lubrication, WallLubrication::Antal { .. }), "{pr:?}");
     assert!(run.solver.gpu_blockers().is_empty());
 
-    // with a turbulence model the case is refused all the same, and the forces are not what it is refused for
+    // with k-omega SST the forces are on the device with the turbulence (work package E4)
+    let sst = setup(by_hand(json!({"type": "tomiyama"})), json!({"turbulence": "k_omega_sst"}), walls());
+    let b = blockers(&sst);
+    assert!(b.is_empty(), "{b:?}");
+
+    // with k-epsilon the case is refused, and the forces are not what it is refused for
     let turbulent = setup(by_hand(json!({"type": "tomiyama"})), json!({"turbulence": "standard_k_epsilon"}), walls());
     let b = blockers(&turbulent);
     println!("{b:#?}");
-    assert!(named(&b, "turbulence model of the continuous phase"), "{b:?}");
+    assert!(named(&b, "the turbulence model"), "{b:?}");
     assert!(!b.iter().any(|x| x.contains("lift force") || x.contains("wall lubrication")), "{b:?}");
 }
 
 #[test]
-fn a_turbulence_model_is_named_and_the_patch_kinds_are_not() {
-    let s = setup(bubbles(), json!({"turbulence": "standard_k_epsilon"}), walls());
-    let b = blockers(&s);
+fn a_turbulence_model_other_than_sst_is_named_and_the_patch_kinds_are_not() {
+    // the k-epsilon family and Wilcox's k-omega: named by the turbulence model's own text (the one every device solver uses), one entry
+    // each and nothing else (the dispersion, the bubble-induced viscosity and the dispersed phase's eddy viscosity are on the device)
+    for model in ["standard_k_epsilon", "realizable_k_epsilon", "rng_k_epsilon", "k_omega"] {
+        let s = setup(bubbles(), json!({"turbulence": model}), walls());
+        let (run, _) = eulerian_run(&s, "Column", column(2, 6, 0.02, 0.06)).unwrap();
+        let b = run.solver.gpu_blockers();
+        println!("{model}: {b:#?}");
+        assert!(named(&b, "the turbulence model"), "{model}: {b:?}");
+        assert_eq!(b, run.solver.turbulence.as_ref().unwrap().gpu_blockers(), "{model}: the entries are the turbulence model's own");
+        assert!(b[0].contains("k-ω SST") && b[0].contains("are on the device"), "{model}: {b:?}");
+    }
+    // k-omega SST itself is not named, with the options of the model the device does not have named one by one
+    let s = setup(bubbles(), json!({"turbulence": "k_omega_sst"}), walls());
+    let (mut run, _) = eulerian_run(&s, "Column", column(2, 6, 0.02, 0.06)).unwrap();
+    assert!(run.solver.gpu_blockers().is_empty());
+    let n = run.solver.m.n_cells();
+    let t = run.solver.turbulence.as_mut().unwrap();
+    t.curvature = Curvature::new(t.model.model(), n, 1.0);
+    assert!(t.curvature.is_some());
+    let b = run.solver.gpu_blockers();
     println!("{b:#?}");
-    assert!(named(&b, "turbulence model of the continuous phase"), "{b:?}");
-    assert!(b.len() >= 2, "the model's own entries follow: {b:?}");
+    assert!(named(&b, "curvature correction"), "{b:?}");
+    assert_eq!(b.len(), 1, "{b:?}");
 
     // the patch kinds are read from the patches themselves: every kind the solver has is on the device
     let s = setup(bubbles(), json!({}), walls());

@@ -15,9 +15,12 @@
 //    e2      the diagonal of each phase's momentum operator without the coupling (2 planes of nc)
 //    h6      H of each phase and component (6 planes of nc)
 //    hbya6   H/A of the two phases after the partial elimination of drag (6 planes), d4 its D_c, D_d, R_c, R_d (4 planes of nc)
-//    ik      (the open boundaries, work package E2) per boundary face, two planes of nb: the kind of its patch as a whole number (0 wall, slip or
+//    ik      (the open boundaries, work package E2) per boundary face, three planes of nb: the kind of its patch as a whole number (0 wall, slip or
 //            empty: nothing crosses it, 1 inlet, 2 pressure outlet, 3 degassing), then the dispersed fraction the patch carries (an inlet's, an
-//            outlet's for what flows back in)
+//            outlet's for what flows back in), then (turbulence, work package E4) 1 on the faces of no-slip walls
+//    nub     (turbulence) the continuous phase's viscosity of the momentum flux through each boundary face: the wall treatment's on a no-slip wall's,
+//            the owner cell's elsewhere (`TwoFluid::viscous`), nb
+//    dcell   (turbulent dispersion) the cells' diffusivity of the volume fraction, m^2/s, and dcf its face value times |S|^2/(d.S) on the inner faces
 //    afb     the dispersed fraction the pressure equation weights the phases with on each boundary face (`TwoFluid::face_alpha`), nb
 //    ffix    the flux through each boundary face that the pressure does not decide (`fixed_flux` of the CPU): an inlet's, a degassing
 //            face's with its share of the level flux, an outlet's predicted flux; nb
@@ -34,7 +37,7 @@
 //              23 .. 28 the level flux of the last corrector: the dispersed phase's outflow through the degassing faces, the inlets' inflow, the
 //              level weight, the degassing area, the expansion of the gas (0 until the gas is on the device), the level flux of the whole surface
 //              29 30 the volumes of the dispersed and the continuous phase (`volumes`)
-//              14 15 31 are free
+//              14 15 31 are free (work package E4 took none)
 //
 // Every kernel that is encoded for a sub-step index k (`p.i0`) does nothing when k >= n (the host encodes the number of sub-steps it
 // expects before it knows the count).  No float atomics: a cell gathers its faces in increasing face order, which is the order of the
@@ -50,6 +53,8 @@ const BK_DEGAS: u32 = 3u;
 // the kind and the fraction of the patch of boundary face i (the i-th after the inner faces)
 fn bk_kind(i: u32) -> u32 { return u32(ik[i]); }
 fn bk_alpha(i: u32) -> real { return ik[p.nf - p.ni + i]; }
+// 1 on the faces of no-slip walls (the third plane of the kinds)
+fn bk_wall(i: u32) -> real { return ik[2u * (p.nf - p.ni) + i]; }
 
 // ---- packing ---------------------------------------------------------------------------------------------------------------
 
@@ -164,8 +169,10 @@ fn k_eu_dragsweep(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_work
     oa[i] = eu_drag(ia[i], ib[i]);
 }
 
-// The drag, the virtual-mass factors and the viscosities of the cells (the first loop of `TwoFluid::correct`).  ia u6, ib alpha;
-// oa pair8.  The eddy viscosity is zero here (laminar flow), so nu_c = mu_c / rho_c + nu_bit and nu_d = mu_d / rho_d.
+// The drag, the virtual-mass factors and the viscosities of the cells (the first loop of `TwoFluid::correct`).  ia u6, ib alpha, ic the
+// turbulence's eddy viscosity (read when p.i2 is 1, any array otherwise); oa pair8.  The continuous phase's viscosity is
+// (mu_c / rho_c + nu_t) + nu_bit, Sato's bubble-induced part last as on the host, and the dispersed phase's mu_d / rho_d, plus nu_t when p.i3 is 1
+// (the continuous phase's eddy viscosity in the dispersed phase).
 @compute @workgroup_size(256)
 fn k_eu_pair(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
@@ -179,14 +186,65 @@ fn k_eu_pair(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     let rd = sc[2];
     let kd = eu_drag(a, urm);
     let nu_bit = sc[9] * a * sc[4] * urm;
+    var nut = real(0);
+    if (p.i2 == 1u) { nut = ic[c]; }
+    var nu_d = sc[3] / rd;
+    if (p.i3 == 1u) { nu_d = nu_d + nut; }
     oa[c] = kd / rd;
     oa[n + c] = kd * a / ac / rc;
     oa[2u * n + c] = sc[8] * rc / rd;
     oa[3u * n + c] = sc[8] * a / ac;
-    oa[4u * n + c] = sc[1] / rc + nu_bit;
-    oa[5u * n + c] = sc[3] / rd;
+    oa[4u * n + c] = (sc[1] / rc + nut) + nu_bit;
+    oa[5u * n + c] = nu_d;
     oa[6u * n + c] = nu_bit;
     oa[7u * n + c] = kd;
+}
+
+// The continuous phase's viscosity of the momentum flux through every boundary face (`TwoFluid::viscous`): the wall treatment's on the faces of
+// no-slip walls (the turbulence's `wall_nu`), the owner cell's elsewhere.  Thread i is boundary face i, p.n = nb.  own; ia the turbulence's wall
+// viscosity of the boundary faces, ib pair8, ik the kinds; oa the viscosities.
+@compute @workgroup_size(256)
+fn k_eu_bnu(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    var nu = ib[4u * p.nc + own[p.ni + i]];
+    if (bk_wall(i) > real(0.5)) { nu = ia[i]; }
+    oa[i] = nu;
+}
+
+// ---- turbulent dispersion (`TwoFluid::dispersion_diffusivity`) -----------------------------------------------------------------
+//
+// The diffusivity of the volume fraction in the cells, m^2/s: Burns et al.'s nu_t / sigma / max(alpha_c, 0.2), or Lopez de Bertodano's
+// C rho_c k / (K / alpha_d) with the drag law's K / alpha_d at the cell's slip speed.  ia ib ic the continuous phase's velocity components, id ie ig
+// the dispersed phase's, ih alpha, ii nu_t, ij k; oa the cells' numbers; sc the pair's constants (see k_eu_pair) and, in slot 12, sigma or C;
+// p.i0 and p.i1 the drag law as in k_eu_pair, p.i2 the model (1 Burns, 2 Lopez de Bertodano).
+const EU_TD_ALPHA_C_FLOOR: real = 0.2;
+
+@compute @workgroup_size(256)
+fn k_eu_dcell(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let a = ih[c];
+    var d: real;
+    if (p.i2 == 1u) {
+        d = ii[c] / sc[12] / max(real(1) - a, EU_TD_ALPHA_C_FLOOR);
+    } else {
+        let ur = V(id[c] - ia[c], ie[c] - ib[c], ig[c] - ic[c]);
+        let kd = eu_drag(a, sqrt(dotv(ur, ur)));
+        d = sc[12] * sc[0] * ij[c] / max(kd, TINY);
+    }
+    oa[c] = d;
+}
+
+// The face diffusivity of the inner faces times |S|^2/(d.S), the weighted mean of the two cells' (`TwoFluid::dispersion_diffusivity`, then
+// `d[f] * coef[f]` as the transport forms it).  Thread f, p.n = ni.  own, nbr, wt; ia the cells' diffusivities, ib coef; oa the numbers.
+@compute @workgroup_size(256)
+fn k_eu_dface(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    let w = wt[f];
+    let d = w * ia[own[f]] + (real(1) - w) * ia[nbr[f]];
+    oa[f] = d * ib[f];
 }
 
 // u . grad(u_i) of the three components
@@ -350,8 +408,9 @@ fn k_eu_opface(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
 // The boundary faces (thread i is face ni + i, p.n = nb): what flows in is convected with the face's velocity, and a fixed-velocity
 // patch adds the diffusion; the share of the diagonal t (plane p.i0 of oa) and of the source of each component (t times the boundary
 // velocity, planes 3 p.i0 + k of ob).  Empty faces do nothing.  The diffusivity takes the face's fraction (an inlet's own), the division
-// the cell's.  own, fpat; ia alpha, ib pair8, ic the phase's conditions, id the phase's flux, ie coef, ig the boundary velocities (6 planes
-// of nb), ih afb; oa t, ob t u_b.
+// the cell's.  The continuous phase's viscosity is the one of the owner cell (pair8), or with a turbulence model (p.i1 = 1) the face's own
+// (ii, from `k_eu_bnu`: the wall treatment's on a no-slip wall).  own, fpat; ia alpha, ib pair8, ic the phase's conditions, id the phase's flux,
+// ie coef, ig the boundary velocities (6 planes of nb), ih afb, ii the faces' viscosities (read when p.i1 is 1); oa t, ob t u_b.
 @compute @workgroup_size(256)
 fn k_eu_opbnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = gid(g, nw);
@@ -367,7 +426,8 @@ fn k_eu_opbnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
         let po = own[f];
         let ap = ia[po];
         let af = ih[i];
-        let nu = ib[(4u + ph) * p.nc + po];
+        var nu = ib[(4u + ph) * p.nc + po];
+        if (ph == 0u && p.i1 == 1u) { nu = ii[i]; }
         var gam: real;
         var fp: real;
         if (ph == 0u) {
@@ -791,7 +851,7 @@ fn k_eu_ucorr(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
 // How fast each cell's fluxes change with its fractions, times dt / V: sum of |flux| + lip |phi_d - phi_c| over the inner faces and the
 // pressure outlets, and what a degassing face lets the dispersed phase out with, max(phi_d, 0) (the other boundary faces carry nothing that
 // depends on the cell's fraction).  own, cst, cfc, vol; ia flux, ib phi_c, ic phi_d, ig ctl (dt, largest alpha), ik kinds; sc [packing
-// limit, ramp]; oa the numbers.
+// limit, ramp]; oa the numbers.  With turbulent dispersion (p.i0 = 1) an inner face adds 2 D |S|^2/(d.S) (id: the face's number, `k_eu_dface`).
 @compute @workgroup_size(256)
 fn k_eu_rate(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
@@ -804,7 +864,9 @@ fn k_eu_rate(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
         let f = cfc[k];
         if (f < p.ni) {
-            rate = rate + (abs(ia[f]) + lip * abs(ic[f] - ib[f]));
+            var r = abs(ia[f]) + lip * abs(ic[f] - ib[f]);
+            if (p.i0 == 1u) { r = r + real(2) * id[f]; }
+            rate = rate + r;
         } else {
             let kind = bk_kind(f - p.ni);
             if (kind == BK_OUTLET) {
@@ -851,7 +913,9 @@ fn eu_drift(ap: real, an: real, phi_r: real) -> real {
 }
 
 // The face flux of the volume fraction in sub-step p.i0 (the upwind flux of the mixture and the monotone drift flux), and the step's mean of
-// it, gd += w g.  Thread f, p.n = ni.  own, nbr; ia alpha, ib flux, ic phi_c, id phi_d, ig ctl; sc [packing limit, ramp]; oa g, ob gd.
+// it, gd += w g.  Thread f, p.n = ni.  With turbulent dispersion (p.i1 = 1) the flux also has the drift down the gradient, D |S|^2/(d.S) (aq - ap)
+// less (ih: the face's number, `k_eu_dface`; any array otherwise).  own, nbr; ia alpha, ib flux, ic phi_c, id phi_d, ig ctl, ih the dispersion's
+// face numbers; sc [packing limit, ramp]; oa g, ob gd.
 @compute @workgroup_size(256)
 fn k_eu_aface(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
@@ -862,7 +926,8 @@ fn k_eu_aface(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     let fl = ib[f];
     var up = aq;
     if (fl >= real(0)) { up = ap; }
-    let gf = up * fl + eu_drift(ap, aq, id[f] - ic[f]);
+    var gf = up * fl + eu_drift(ap, aq, id[f] - ic[f]);
+    if (p.i1 == 1u) { gf = gf - ih[f] * (aq - ap); }
     oa[f] = gf;
     ob[f] = ob[f] + ig[8] * gf;
 }

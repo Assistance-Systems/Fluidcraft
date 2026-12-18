@@ -1,17 +1,18 @@
 //! The Eulerian two-fluid solver on the device: [`GpuTwoFluid`] runs [`TwoFluid::step`] (volume-fraction transport, the
-//! momentum operators of both phases, the partial elimination of drag, the pressure equation with its three correctors) on
-//! fields that stay on the device (work packages E1, the closed box, E2, the open boundaries and the ledger, and E3, the lateral
-//! forces and the time-step control, of the Eulerian port).
+//! momentum operators of both phases, the partial elimination of drag, the pressure equation with its three correctors, and the
+//! turbulence of the continuous phase) on fields that stay on the device (work packages E1, the closed box, E2, the open
+//! boundaries and the ledger, E3, the lateral forces and the time-step control, and E4, the turbulence, of the Eulerian port).
 //!
-//! What runs on the device: laminar flow with wall, slip, empty, inlet, pressure-outlet and degassing patches, one bubble or particle
-//! diameter at constant densities, the five drag laws with the packing limit, virtual mass with its convective parts, the lift force
-//! (none, a constant coefficient, or Tomiyama's) and Antal's wall lubrication, the pinned pressure
-//! of a domain without a pressure outlet and the pressure held by the outlets of one with, the level flux of the degassing surface, and
-//! the ledger of what crosses the boundaries ([`GpuTwoFluid::ledger`], [`GpuTwoFluid::volumes`], [`GpuTwoFluid::holdup`],
-//! [`GpuTwoFluid::imbalance`]); the time step is controlled on the device ([`GpuTwoFluid::max_dt`], [`GpuTwoFluid::courant`]).
-//! [`TwoFluid::gpu_blockers`] names everything else (turbulence, bubble-induced turbulence, turbulent dispersion, the population
-//! balance, heat, gas expansion, periodic faces) and [`GpuTwoFluid::new`] refuses such a case; 32-bit numbers and the mixed-precision
-//! pressure solve are refused too.
+//! What runs on the device: laminar flow or the k-ω SST model of the continuous phase, with wall, slip, empty, inlet, pressure-outlet
+//! and degassing patches, one bubble or particle diameter at constant densities, the five drag laws with the packing limit, virtual
+//! mass with its convective parts, the lift force (none, a constant coefficient, or Tomiyama's) and Antal's wall lubrication, Sato's
+//! bubble-induced viscosity, the turbulent dispersion of Burns and of Lopez de Bertodano, the continuous phase's eddy viscosity in the
+//! dispersed phase, the pinned pressure of a domain without a pressure outlet and the pressure held by the outlets of one with, the
+//! level flux of the degassing surface, and the ledger of what crosses the boundaries ([`GpuTwoFluid::ledger`],
+//! [`GpuTwoFluid::volumes`], [`GpuTwoFluid::holdup`], [`GpuTwoFluid::imbalance`]); the time step is controlled on the device
+//! ([`GpuTwoFluid::max_dt`], [`GpuTwoFluid::courant`]). [`TwoFluid::gpu_blockers`] names everything else (the other turbulence models and
+//! the options of the turbulence that the device does not have, the population balance, heat, gas expansion, periodic faces) and
+//! [`GpuTwoFluid::new`] refuses such a case; 32-bit numbers and the mixed-precision pressure solve are refused too.
 //!
 //! A time step is the CPU's, operation for operation (the equations and their discretisation are those of `eulerian/mod.rs`,
 //! which is the specification):
@@ -23,9 +24,16 @@
 //!    A sub-step is the inner faces' flux (`k_eu_aface`), the boundary faces' (`k_eu_abnd`: an inlet's own phase fluxes, an outlet's
 //!    upwind flux and drift, a degassing face's dispersed outflow) with the booking of what crossed in per-face accumulators, split by
 //!    sign per face and sub-step as the CPU's ledger does, and the update of the cells (`k_eu_aupd`); the step's last submission sums the
-//!    accumulators over the faces into the control block, which the host adds to the ledger;
+//!    accumulators over the faces into the control block, which the host adds to the ledger. With turbulent dispersion the diffusivity
+//!    of the volume fraction (Burns': the eddy viscosity over the turbulent Prandtl number and the larger of the continuous fraction
+//!    and 0.2; Lopez de Bertodano's: the coefficient times the density and k over the drag per fraction) is formed once per step from the
+//!    eddy viscosity, k, the fractions and the velocities of its start (`k_eu_dcell`, then `k_eu_dface` with the face's geometry factor),
+//!    adds `- D |S|^2/(d.S) (alpha_N - alpha_P)` to each inner face's flux in every sub-step and `2 D |S|^2/(d.S)` to the face's rate in
+//!    the count of sub-steps (`k_eu_rate`), so that the device decides the CPU's count;
 //! 3. three pressure correctors (`TwoFluid::settings.correctors`): the drag, virtual-mass and viscosity of every cell
-//!    (`k_eu_pair`), the explicit forces (`k_eu_force`: the virtual mass's convective parts, the lift force from the curl of the continuous
+//!    (`k_eu_pair`: the continuous phase's is the molecular one plus the eddy viscosity plus Sato's `bit alpha d |u_r|` of the corrector's own
+//!    velocities, the dispersed phase's the molecular one plus, when the setting is on, the eddy viscosity; `k_eu_bnu` makes the boundary
+//!    faces' viscosity, the wall treatment's `wall_nu` of the turbulence on no-slip walls), the explicit forces (`k_eu_force`: the virtual mass's convective parts, the lift force from the curl of the continuous
 //!    phase's velocity, Antal's wall lubrication from the wall distance and normal that the host uploads once), the momentum operators of the phases (`k_eu_opface`, `k_eu_opbnd`, `k_eu_opcell`: upwind
 //!    convection in non-conservative form, diffusion, boundary shares, the diagonal and H), the elimination
 //!    (`k_eu_elim`), the face fluxes and the pressure matrix (`k_eu_pface` for the inner faces; for the boundary faces `k_eu_afb`, the
@@ -34,7 +42,14 @@
 //!    outlet holds the pressure, the pin of its level), the solve (the pressure matrix is symmetric: [`DeviceMethod::PcgAmg`] with
 //!    Jacobi-preconditioned CG as the fall-back) and the correction of fluxes (`k_eu_flux`, `k_eu_fout`), boundary pressures and velocities.
 //!    The assembly runs in the first submission of the solve and the correction in its last one, so a corrector costs the solve's own
-//!    submissions and read-backs and nothing else.
+//!    submissions and read-backs and nothing else;
+//! 4. with turbulence, the update of k and ω after the last corrector (`TwoFluid::update_turbulence`): [`GpuTurbulence`] (the k-ω SST of
+//!    `gpu_sst`, made from the host's model without rebuilding its boundary values from the velocity gradient, which the CPU's two-fluid
+//!    solver does not do) takes one Euler step of the step's `dt` with the mixture flux and the continuous phase's velocity of the last
+//!    correction; k and ω shift their old levels once per step in the first corrector's first submission, as the CPU's `store_old`, and the
+//!    eddy viscosity stays what the step began with through the correctors. The two linear solves run side by side in one submission and
+//!    the statistics of the end of the step ride on their read-back, so a turbulent step costs one submission and one read-back more than a
+//!    laminar one.
 //!
 //! No kernel binds more than 13 arrays (the six velocity components, the packed fields and the planes of the face arrays make
 //! that possible: see `eulerian.wgsl`; the boundary faces' kernels split the kinds of boundary between them for the same reason);
@@ -46,8 +61,8 @@
 //!
 //! The 64-bit results are the CPU's to round-off in the stages (the same state in, the same arithmetic in the same order: the
 //! transport and its ledger to 1e-13, an operator and its elimination to 1e-12 of the largest entry, the five sums of the level flux
-//! to 1e-13) and to 1e-9 over a run (the linear solves stop at a tolerance, and the CPU's and the device's agree to that, not to the
-//! bit).
+//! to 1e-13, the dispersion's diffusivity to 1e-12) and to 1e-9 over a run (the linear solves stop at a tolerance, and the CPU's and the
+//! device's agree to that, not to the bit; the volume fraction to 1e-8 and the turbulence's fields to 1e-7 with the turbulence).
 
 use super::context::{read_staging, GpuContext, Precision};
 use super::field::{DeviceMatrix, GpuArray, GpuField};
@@ -56,11 +71,13 @@ use super::fvk::Role::*;
 use super::fvops::{FvDevice, Op, Plan, SolveAround, SolveJob, Step};
 use super::geom::{pack, unpack};
 use super::krylov::DeviceMethod;
+use super::turb::GpuTurbulence;
 use crate::amg::AmgSettings;
 use crate::eulerian::{Ledger, PatchBc, Settings, StepStats, TwoFluid};
 use crate::field::Bc;
+use crate::ops::TimeScheme;
 use crate::solve::{Controls, SolveInfo};
-use fluidcraft_case::eulerian::{Contamination, DragLaw, LiftModel, Pair, WallLubrication, PACKING_DRAG, PACKING_RAMP};
+use fluidcraft_case::eulerian::{Contamination, DragLaw, LiftModel, Pair, TurbulentDispersion, WallLubrication, PACKING_DRAG, PACKING_RAMP};
 use std::sync::{Arc, Mutex};
 
 /// The most arrays a kernel of this solver binds (the parameters aside): what every device with the usual limit of storage buffers
@@ -160,6 +177,11 @@ struct Inner {
     ctl: GpuArray,
     ctl_stage: wgpu::Buffer,
     wall4: GpuArray,
+    /// The continuous phase's viscosity of the momentum flux on every boundary face (turbulence: the wall treatment's on no-slip walls), the
+    /// dispersion's diffusivity in the cells, and its face value times |S|^2/(d.S) on the inner faces (one number when the case has none).
+    nub: GpuArray,
+    dcell: GpuArray,
+    dcf: GpuArray,
     ap: DeviceMatrix,
     decide: Plan,
     finish: Plan,
@@ -167,6 +189,8 @@ struct Inner {
     before_first: Plan,
     after: Plan,
     after_last: Plan,
+    /// The statistics of the end of the step (the part of `after_last` after `after`): with a turbulence model they ride on the turbulence's solves.
+    stats: Plan,
     volumes: Plan,
     /// The Courant number of the current fluxes at a step of 1 s, into the control block (for the time-step control of a state that no
     /// step has just ended in).
@@ -175,6 +199,8 @@ struct Inner {
     has_inlet: bool,
     has_outlet: bool,
     has_degassing: bool,
+    /// The case has turbulent dispersion (its diffusivity enters the sub-steps' count and fluxes).
+    dispersion: bool,
     /// The ops of each sub-step: the inner faces, the boundary faces (when the case has open ones) and the update of the cells.
     sub_ops: Vec<Vec<Op>>,
     sub_scalars: [f64; 2],
@@ -203,6 +229,10 @@ pub struct GpuTwoFluid {
     pub flux: GpuArray,
     pub gc: GpuArray,
     pub gd: GpuArray,
+    /// The k-ω SST model of the continuous phase (`None` for laminar flow): the turbulence update of [`GpuTwoFluid::step`] after the
+    /// correctors, and the eddy viscosity and kinetic energy the viscosities and the dispersion read. Its `controls` are those of the linear
+    /// solves of k and ω (the CPU's by default).
+    pub turb: Option<GpuTurbulence>,
     /// Set when the AMG pressure solve failed and Jacobi took over (the reason).
     pub pressure_fallback: Option<String>,
     /// The volumes of each phase that entered and left through the boundaries since the start (the CPU's `TwoFluid::ledger`): the
@@ -225,7 +255,17 @@ pub struct GpuTwoFluid {
 }
 
 fn key_of(s: &TwoFluid) -> String {
-    format!("{:?}|{:?}|{}|{:?}|{}", s.settings.pair, s.settings.gravity, s.settings.dispersed_no_slip, s.bcs, s.m.n_cells())
+    format!(
+        "{:?}|{:?}|{}|{:?}|{}|{:?}|{}|{}",
+        s.settings.pair,
+        s.settings.gravity,
+        s.settings.dispersed_no_slip,
+        s.bcs,
+        s.m.n_cells(),
+        s.settings.bit,
+        s.settings.dispersed_turbulent,
+        s.turbulence.is_some()
+    )
 }
 
 /// The constants of the phase pair's kernels (the twelve numbers of the scalar block of `k_eu_pair`) and the drag law's code and
@@ -260,6 +300,20 @@ fn pair_constants(pr: &Pair, bit: f64) -> (Vec<f64>, [u32; 2]) {
         1.0 / PACKING_DRAG,
     ];
     (scalars, [law, contamination])
+}
+
+/// The constants of `k_eu_dcell`: the pair's (see [`pair_constants`]) with the model's own in slot 12 (Burns' turbulent Prandtl number or Lopez
+/// de Bertodano's coefficient), and the integers of the op (the drag law's two and the model, 1 Burns, 2 Lopez de Bertodano); `None` without
+/// turbulent dispersion.
+fn dispersion_constants(pr: &Pair, bit: f64) -> Option<(Vec<f64>, [u32; 3])> {
+    let (mut scalars, [law, contamination]) = pair_constants(pr, bit);
+    let (model, constant) = match pr.dispersion {
+        TurbulentDispersion::None => return None,
+        TurbulentDispersion::Burns { prandtl } => (1u32, prandtl),
+        TurbulentDispersion::LopezDeBertodano { coefficient } => (2, coefficient),
+    };
+    scalars.push(constant);
+    Some((scalars, [law, contamination, model]))
 }
 
 /// The constants of the explicit forces' kernels (the eight numbers of the scalar block of `k_eu_force` and `k_eu_liftsweep`: the two
@@ -355,6 +409,15 @@ impl GpuTwoFluid {
         let open = has_inlet || has_outlet || has_degassing;
         let alpha = arr("alpha", n, 1)?;
         let (phi_c, phi_d, flux, gc, gd) = (arr("phi-c", nf, 1)?, arr("phi-d", nf, 1)?, arr("flux", nf, 1)?, arr("gc", nf, 1)?, arr("gd", nf, 1)?);
+        // the continuous phase's turbulence: the k-ω SST model on the velocity and the mixture's flux, with the velocity's boundary values as the
+        // host's update takes them (the cells' on a boundary that holds no velocity); the dispersion, when the case has it, needs its eddy viscosity
+        // and kinetic energy
+        let turbulent = s.turbulence.is_some();
+        let dispersion = turbulent && !matches!(pr.dispersion, TurbulentDispersion::None);
+        let mut turb = match &s.turbulence {
+            Some(t) => Some(GpuTurbulence::from_turbulence_as_given(&dev, t, pr.mu_c / pr.rho_c, Some((1.0, TimeScheme::Euler)), &uc, &flux)?),
+            None => None,
+        };
         let u6 = arr("u6", n, 6)?;
         let old6 = arr("old6", n, 6)?;
         let ub6 = arr("ub6", nb, 6)?;
@@ -377,7 +440,10 @@ impl GpuTwoFluid {
         let ffix = arr("fixed-flux", nb, 1)?;
         let afb = arr("boundary-alpha", nb, 1)?;
         let level = arr("level-flux", nb, 1)?;
-        let bpar = arr("boundary-kind", nb, 2)?;
+        let bpar = arr("boundary-kind", nb, 3)?;
+        let nub = arr("boundary-viscosity", if turbulent { nb } else { 1 }, 1)?;
+        let dcell = arr("dispersion-cells", if dispersion { n } else { 1 }, 1)?;
+        let dcf = arr("dispersion-faces", if dispersion { ni.max(1) } else { 1 }, 1)?;
         let bsum = arr("level-terms", nb, 4)?;
         let bacc = arr("ledger-terms", nb, 6)?;
         let gface = arr("alpha-flux", nf, 1)?;
@@ -421,9 +487,10 @@ impl GpuTwoFluid {
             dev.run(&plan);
             dev.wait();
         }
-        // the kind of every boundary face (0 closed, 1 inlet, 2 pressure outlet, 3 degassing) and the fraction its patch carries
+        // the kind of every boundary face (0 closed, 1 inlet, 2 pressure outlet, 3 degassing), the fraction its patch carries and whether it
+        // is a no-slip wall (the continuous phase's turbulence has its wall treatment there)
         {
-            let mut kinds = vec![0.0; 2 * nb];
+            let mut kinds = vec![0.0; 3 * nb];
             for b in 0..nb {
                 let (kind, a) = match &s.bcs[s.m.face_patch[b]] {
                     PatchBc::Inlet { alpha, .. } => (1.0, *alpha),
@@ -433,6 +500,7 @@ impl GpuTwoFluid {
                 };
                 kinds[b] = kind;
                 kinds[nb + b] = a;
+                kinds[2 * nb + b] = if s.bcs[s.m.face_patch[b]] == PatchBc::Wall { 1.0 } else { 0.0 };
             }
             bpar.upload(&kinds)?;
         }
@@ -456,15 +524,43 @@ impl GpuTwoFluid {
         }
         push(&mut decide, eop(&dev, "k_red_max", &[], &[(Ia, &alpha.buf), (Oa, &part.buf)], &[], &[], n))?;
         push(&mut decide, eop(&dev, "k_red_maxfin", &[], &[(Ia, &part.buf), (Oa, &ctl.buf)], &[], &[CTL_ALPHA_MAX, groups as u32], 256))?;
+        if let (Some(tb), Some((dscalars, [dlaw, dcont, dmodel]))) = (&turb, dispersion_constants(&pr, s.settings.bit)) {
+            // turbulent dispersion: the diffusivity of the cells from the start of the step's eddy viscosity, kinetic energy, fractions and velocities
+            // (the host forms it once per step, before the sub-steps), then the inner faces' times |S|^2/(d.S)
+            push(
+                &mut decide,
+                eop(
+                    &dev,
+                    "k_eu_dcell",
+                    &[],
+                    &[
+                        (Ia, &uc[0].cells.buf),
+                        (Ib, &uc[1].cells.buf),
+                        (Ic, &uc[2].cells.buf),
+                        (Id, &ud[0].cells.buf),
+                        (Ie, &ud[1].cells.buf),
+                        (Ig, &ud[2].cells.buf),
+                        (Ih, &alpha.buf),
+                        (Ii, &tb.nut.buf),
+                        (Ij, &tb.k.cells.buf),
+                        (Oa, &dcell.buf),
+                    ],
+                    &dscalars,
+                    &[dlaw, dcont, dmodel],
+                    n,
+                ),
+            )?;
+            push(&mut decide, eop(&dev, "k_eu_dface", &[Own, Nbr, Wt], &[(Ia, &dcell.buf), (Ib, &coef.buf), (Oa, &dcf.buf)], &[], &[], ni))?;
+        }
         push(
             &mut decide,
             eop(
                 &dev,
                 "k_eu_rate",
                 &[Own, Cst, Cfc, Vol],
-                &[(Ia, &flux.buf), (Ib, &phi_c.buf), (Ic, &phi_d.buf), (Ig, &ctl.buf), (Ik, &bpar.buf), (Oa, &rate.buf)],
+                &[(Ia, &flux.buf), (Ib, &phi_c.buf), (Ic, &phi_d.buf), (Id, &dcf.buf), (Ig, &ctl.buf), (Ik, &bpar.buf), (Oa, &rate.buf)],
                 &sub_scalars,
-                &[],
+                &[u32::from(dispersion)],
                 n,
             ),
         )?;
@@ -500,6 +596,10 @@ impl GpuTwoFluid {
             ),
         )?;
         dev.copy(&mut snapshot, &u6, &old6)?;
+        // the turbulence's levels shift once per step, before the correctors (`Turbulence::store_old`)
+        if let Some(tb) = turb.as_mut() {
+            tb.store_old(&dev, &mut snapshot)?;
+        }
         let mut before = Plan::new();
         push(
             &mut before,
@@ -535,7 +635,20 @@ impl GpuTwoFluid {
         )?;
         // the dispersed fraction on the boundary faces, from the mixture flux of the last correction (an outlet's depends on its direction)
         push(&mut before, eop(&dev, "k_eu_afb", &[Own], &[(Ia, &alpha.buf), (Ib, &flux.buf), (Ik, &bpar.buf), (Oa, &afb.buf)], &[], &[], nb))?;
-        push(&mut before, eop(&dev, "k_eu_pair", &[], &[(Ia, &u6.buf), (Ib, &alpha.buf), (Oa, &pair8.buf)], &pair_scalars, &[law, contamination], n))?;
+        // the viscosities of the cells with the eddy viscosity of the turbulence (the host's `nu_c`, `nu_d`), then the boundary faces' of the continuous
+        // phase (the wall treatment's on no-slip walls)
+        let nut_in = match &turb {
+            Some(tb) => &tb.nut.buf,
+            None => &nub.buf,
+        };
+        let td = u32::from(turbulent && s.settings.dispersed_turbulent);
+        push(
+            &mut before,
+            eop(&dev, "k_eu_pair", &[], &[(Ia, &u6.buf), (Ib, &alpha.buf), (Ic, nut_in), (Oa, &pair8.buf)], &pair_scalars, &[law, contamination, u32::from(turbulent), td], n),
+        )?;
+        if let Some(tb) = &turb {
+            push(&mut before, eop(&dev, "k_eu_bnu", &[Own], &[(Ia, &tb.wall_nu.buf), (Ib, &pair8.buf), (Ik, &bpar.buf), (Oa, &nub.buf)], &[], &[], nb))?;
+        }
         if vm_on || lift_on || lubrication_on {
             for i in 0..3 {
                 if vm_on || lift_on {
@@ -604,11 +717,12 @@ impl GpuTwoFluid {
                         (Ie, &coef.buf),
                         (Ig, &ub6.buf),
                         (Ih, &afb.buf),
+                        (Ii, &nub.buf),
                         (Oa, &bt2.buf),
                         (Ob, &bs6.buf),
                     ],
                     &[],
-                    &[ph as u32],
+                    &[ph as u32, u32::from(turbulent)],
                     nb,
                 ),
             )?;
@@ -808,12 +922,14 @@ impl GpuTwoFluid {
             &[],
             n,
         )?;
-        let mut after_last = after.clone();
-        after_last.push(Step::Dispatch(cstat.clone()));
+        let mut stats = Plan::new();
+        stats.push(Step::Dispatch(cstat.clone()));
         for (src, slot) in [(&co, CTL_COURANT), (&cont, CTL_CONTINUITY), (&bad, CTL_BAD), (&co1, CTL_COURANT1)] {
-            push(&mut after_last, eop(&dev, "k_red_max", &[], &[(Ia, &src.buf), (Oa, &part.buf)], &[], &[], n))?;
-            push(&mut after_last, eop(&dev, "k_red_maxfin", &[], &[(Ia, &part.buf), (Oa, &ctl.buf)], &[], &[slot as u32, groups as u32], 256))?;
+            push(&mut stats, eop(&dev, "k_red_max", &[], &[(Ia, &src.buf), (Oa, &part.buf)], &[], &[], n))?;
+            push(&mut stats, eop(&dev, "k_red_maxfin", &[], &[(Ia, &part.buf), (Oa, &ctl.buf)], &[], &[slot as u32, groups as u32], 256))?;
         }
+        let mut after_last = after.clone();
+        after_last.extend(&stats);
         // the same for a state that no step has just ended in (loaded, or after one correction): the Courant number of the fluxes at a step of 1 s
         // alone, into its slot of the control block
         let mut courant = Plan::new();
@@ -849,6 +965,9 @@ impl GpuTwoFluid {
             ctl,
             ctl_stage,
             wall4,
+            nub,
+            dcell,
+            dcf,
             ap,
             decide,
             finish,
@@ -856,11 +975,13 @@ impl GpuTwoFluid {
             before_first,
             after,
             after_last,
+            stats,
             volumes,
             courant,
             has_inlet,
             has_outlet,
             has_degassing,
+            dispersion,
             sub_ops: Vec::new(),
             sub_scalars,
         };
@@ -877,6 +998,7 @@ impl GpuTwoFluid {
             flux,
             gc,
             gd,
+            turb,
             pressure_fallback: None,
             ledger: s.ledger,
             last: s.last,
@@ -895,8 +1017,8 @@ impl GpuTwoFluid {
     // ---- state ------------------------------------------------------------------------------------------------------------------------
 
     /// Write the state of `s` to the device: the fractions, the velocities with their boundary values and conditions, the pressure
-    /// (its cell and boundary values), the fluxes, the time, the ledger and the `projected` flag. `s` must be the case the device was
-    /// made from or one with the same mesh, patches, pair and gravity.
+    /// (its cell and boundary values), the fluxes, the turbulence model's fields and wall state, the time, the ledger and the `projected`
+    /// flag. `s` must be the case the device was made from or one with the same mesh, patches, pair, gravity and turbulence model.
     pub fn load(&mut self, s: &TwoFluid) -> Result<(), String> {
         Self::check(s)?;
         if s.m.n_cells() != self.dev.n_cells() || s.m.mesh.n_faces() != self.dev.n_faces() {
@@ -922,6 +1044,11 @@ impl GpuTwoFluid {
         self.gc.upload(&s.gc)?;
         self.gd.upload(&s.gd)?;
         self.w.level.upload(&s.level)?;
+        match (self.turb.as_mut(), s.turbulence.as_ref()) {
+            (Some(tb), Some(t)) => tb.load_turbulence(&self.dev, t)?,
+            (None, None) => {}
+            _ => return Err("the case has a turbulence model and the device does not (or the other way round)".into()),
+        }
         self.time = s.time;
         self.ledger = s.ledger;
         self.last = s.last;
@@ -934,7 +1061,8 @@ impl GpuTwoFluid {
 
     /// Copy the device's state into `s` (the inverse of [`GpuTwoFluid::load`]), so that the host can go on from here
     /// (`TwoFluid::step`), write a checkpoint or read the fields. The drag force and the bubble-induced viscosity are those of the
-    /// last corrector (formed here from the velocities it was made from).
+    /// last corrector (formed here from the velocities it was made from); the turbulence model's fields (k, ω, the eddy viscosity and the
+    /// wall state) are the last update's.
     pub fn to_host(&self, s: &mut TwoFluid) -> Result<(), String> {
         let n = self.dev.n_cells();
         s.alpha = self.alpha.download()?;
@@ -950,6 +1078,11 @@ impl GpuTwoFluid {
         s.gc = self.gc.download()?;
         s.gd = self.gd.download()?;
         s.level = self.w.level.download()?;
+        // the turbulence: k, ω and the eddy viscosity (with the wall state), as of the last step's update
+        let ni = s.m.n_internal();
+        if let (Some(tb), Some(t)) = (self.turb.as_ref(), s.turbulence.as_mut()) {
+            tb.to_host_turbulence(t, ni)?;
+        }
         s.time = self.time;
         s.ledger = self.ledger;
         s.last = self.last;
@@ -1030,9 +1163,18 @@ impl GpuTwoFluid {
                 &self.dev,
                 "k_eu_aface",
                 &[Own, Nbr],
-                &[(Ia, &self.alpha.buf), (Ib, &self.flux.buf), (Ic, &self.phi_c.buf), (Id, &self.phi_d.buf), (Ig, &w.ctl.buf), (Oa, &w.gface.buf), (Ob, &self.gd.buf)],
+                &[
+                    (Ia, &self.alpha.buf),
+                    (Ib, &self.flux.buf),
+                    (Ic, &self.phi_c.buf),
+                    (Id, &self.phi_d.buf),
+                    (Ig, &w.ctl.buf),
+                    (Ih, &w.dcf.buf),
+                    (Oa, &w.gface.buf),
+                    (Ob, &self.gd.buf),
+                ],
                 &w.sub_scalars,
-                &[k],
+                &[k, u32::from(w.dispersion)],
                 ni,
             )?];
             if open {
@@ -1161,6 +1303,27 @@ impl GpuTwoFluid {
         Ok(st)
     }
 
+    /// The turbulence of the continuous phase over `dt` s with the fluxes and velocities of the last correction (`TwoFluid::update_turbulence`):
+    /// the k and ω equations, the floors and the eddy viscosity. The two linear solves run side by side in one submission (the matrices
+    /// before them, the floors and the eddy viscosity after them), so the update costs one submission and one read-back when the first block
+    /// of iterations is enough, which a laminar step does not have. The statistics of the end of the step (the Courant numbers, the
+    /// continuity error, the non-finite flag) and the read-back of the control block ride on that read-back and cost nothing more.
+    /// Returns the control block.
+    fn turbulence_step(&mut self, dt: f64) -> Result<Vec<f64>, String> {
+        let tb = self.turb.as_mut().ok_or("the solver has no turbulence model")?;
+        tb.set_time(dt, TimeScheme::Euler);
+        let (_, mut reads) = tb.step_around(&mut self.dev, Some(&self.w.stats), &[(&self.w.ctl, &self.w.ctl_stage)])?;
+        Ok(reads.pop().unwrap_or_default())
+    }
+
+    /// The turbulence update of a step alone, from the current state (`TwoFluid::update_turbulence`), for the stage tests.
+    #[doc(hidden)]
+    pub fn update_turbulence(&mut self, dt: f64) -> Result<(), String> {
+        self.set_dt(dt);
+        let ctx = self.dev.ctx.clone();
+        ctx.guarded(|| self.turbulence_step(dt).map(|_| ()))
+    }
+
     /// One time step of `dt` s (`TwoFluid::step`).
     pub fn step(&mut self, dt: f64) -> Result<StepStats, String> {
         if !(dt.is_finite() && dt > 0.0) {
@@ -1180,9 +1343,14 @@ impl GpuTwoFluid {
         }
         st.substeps = self.transport(dt)?;
         let correctors = self.settings.correctors.max(1);
+        let turbulent = self.turb.is_some();
         let mut ctl = Vec::new();
         for k in 0..correctors {
-            ctl = self.corrector(&mut st, k == 0, k + 1 == correctors)?;
+            // with a turbulence model the statistics of the end of the step ride on its solves, after the last correction, not on the correction's
+            ctl = self.corrector(&mut st, k == 0, k + 1 == correctors && !turbulent)?;
+        }
+        if turbulent {
+            ctl = self.turbulence_step(dt)?;
         }
         self.time += dt;
         if ctl.len() < CTL_LEN {
@@ -1236,10 +1404,13 @@ impl GpuTwoFluid {
     /// `e2`, `h6`, `hbya6`, `d4` (D_c, D_d, R_c, R_d), `gradp`, `star_c`, `star_d`, `gamma`, `phi`, `upper_c`, `lower_c`, `upper_d`,
     /// `lower_d`, the pressure matrix `diag`, `upper`, `lower`, `source`, `ctl`, and the arrays of the open boundaries: `afb` (the dispersed
     /// fraction the pressure equation weights the phases with on each boundary face), `ffix` (the fluxes the pressure does not decide),
-    /// `level` (the level flux of each degassing face), `bpar` (the kind of each boundary face, then its patch's fraction), `bsum` (the
+    /// `level` (the level flux of each degassing face), `bpar` (the kind of each boundary face, then its patch's fraction, then 1 on a no-slip wall), `bsum` (the
     /// faces' shares of the level flux's sums), `bacc` (the ledger's per-face accumulators of the last step), `gface` (the face fluxes
     /// of the volume fraction in the last sub-step) and `wall4` (the wall lubrication's distance of each cell from the nearest no-slip
-    /// wall, 0 where there is none, then the unit normal away from it: four planes; one number only when the case has no lubrication).
+    /// wall, 0 where there is none, then the unit normal away from it: four planes; one number only when the case has no lubrication), and
+    /// with turbulence `nub` (the continuous phase's viscosity of the momentum flux through each boundary face: the wall treatment's on a
+    /// no-slip wall, the owner cell's elsewhere), with turbulent dispersion `dcell` (the cells' diffusivity of the volume fraction of the last
+    /// step's transport) and `dcf` (the inner faces' times |S|^2/(d.S)); one number each when the case has none.
     #[doc(hidden)]
     pub fn internal(&self, name: &str) -> Result<Vec<f64>, String> {
         let w = &self.w;
@@ -1275,6 +1446,9 @@ impl GpuTwoFluid {
             "bacc" => &w.bacc,
             "gface" => &w.gface,
             "wall4" => &w.wall4,
+            "nub" => &w.nub,
+            "dcell" => &w.dcell,
+            "dcf" => &w.dcf,
             _ => return Err(format!("no internal array named {name}")),
         };
         a.download()
@@ -1310,5 +1484,31 @@ impl GpuTwoFluid {
         let (scalars, [_, lift, _]) = force_constants(pair);
         self.dev.exec(|plan| push(plan, eop(&self.dev, "k_eu_liftsweep", &[], &[(Ia, &u.buf), (Oa, &k.buf)], &scalars, &[0, lift, 0], n)))?;
         k.download()
+    }
+
+    /// The cells' diffusivity of the volume fraction from the turbulent dispersion of `pair` (`TwoFluid::dispersion_diffusivity` before its
+    /// weighting onto the faces) at the volume fractions `alpha`, eddy viscosities `nut`, turbulent kinetic energies `k` and slip speeds `ur` (one
+    /// number of each per item; the dispersed phase moves at `ur` along x, the continuous phase is at rest): the kernel the transport uses,
+    /// alone, for the sweep of the models. Any pair with a model will do (the kernel's constants are the pair's).
+    #[doc(hidden)]
+    pub fn dispersion_sweep(&self, pair: &Pair, alpha: &[f64], nut: &[f64], k: &[f64], ur: &[f64]) -> Result<Vec<f64>, String> {
+        let n = alpha.len();
+        if [nut.len(), k.len(), ur.len()].iter().any(|&l| l != n) {
+            return Err("one eddy viscosity, kinetic energy and slip speed per volume fraction".into());
+        }
+        let (scalars, ints) = dispersion_constants(pair, self.settings.bit).ok_or("the pair has no turbulent dispersion")?;
+        let (ctx, prec) = (&self.dev.ctx, self.dev.prec);
+        let made = |label: &str, v: &[f64]| -> Result<GpuArray, String> {
+            let a = GpuArray::new(ctx, prec, label, n, 1)?;
+            a.upload(v)?;
+            Ok(a)
+        };
+        let zero = vec![0.0; n];
+        let (ucx, ucy, ucz, udy, udz) = (made("sweep-ucx", &zero)?, made("sweep-ucy", &zero)?, made("sweep-ucz", &zero)?, made("sweep-udy", &zero)?, made("sweep-udz", &zero)?);
+        let (udx, a, nu_t, kk) = (made("sweep-speed", ur)?, made("sweep-alpha", alpha)?, made("sweep-nut", nut)?, made("sweep-k", k)?);
+        let out = GpuArray::new(ctx, prec, "sweep-dispersion", n, 1)?;
+        let io = [(Ia, &ucx.buf), (Ib, &ucy.buf), (Ic, &ucz.buf), (Id, &udx.buf), (Ie, &udy.buf), (Ig, &udz.buf), (Ih, &a.buf), (Ii, &nu_t.buf), (Ij, &kk.buf), (Oa, &out.buf)];
+        self.dev.exec(|plan| push(plan, eop(&self.dev, "k_eu_dcell", &[], &io, &scalars, &ints, n)))?;
+        out.download()
     }
 }

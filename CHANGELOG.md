@@ -8,6 +8,27 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **The Eulerian two-fluid model on the GPU path takes k-ω SST turbulence of the liquid, the bubble-induced viscosity and the turbulent
+  dispersion.** `GpuTwoFluid` now runs cases with the k-ω SST model of the continuous phase (the code of the single-phase solver on the
+  device, advanced after the last pressure correction as the CPU does, with the wall treatment's viscosity on no-slip walls), Sato's
+  bubble-induced viscosity, the turbulent dispersion of Burns and of Lopez de Bertodano (a diffusion of the volume fraction that enters the
+  sub-stepped transport and the rate that decides how many sub-steps a step takes, so the device takes the CPU's number) and the liquid's
+  eddy viscosity in the dispersed phase; `to_host` hands over the eddy viscosity, k, ω, the wall state and the bubble-induced viscosity,
+  and `load` takes a state with turbulence. `TwoFluid::gpu_blockers()` no longer names SST turbulence, bubble-induced turbulence,
+  turbulent dispersion or the eddy viscosity in the dispersed phase; the other turbulence models (the k-ε family, Wilcox's k-ω, the
+  detached-eddy and large-eddy variants), the curvature correction, the quadratic constitutive relation, rough walls, the population
+  balance, heat between the phases, gas expansion and periodic faces still send the run to the CPU, named. A turbulent step costs one
+  submission and one read-back more than a laminar one. The CPU's results are unchanged, bit for bit. On a software Vulkan device in
+  64-bit the dispersion's diffusivity is the CPU's formula to the last bit (192 cells, volume fractions from 0 to 1, slips up to 20 m/s),
+  the transport with it takes the CPU's number of sub-steps (up to 149) and equals its fractions to the last bit, the viscosities and
+  operators assembled from a common state are the CPU's to the last bit, one pressure correction agrees to 7.5e-12 and one turbulence
+  update to 4.5e-13; the turbulent bubble column of the CPU's test (8 x 32 cells, a sparger, an outlet, 40 steps) agrees to 6.3e-13 in the
+  volume fraction, 4.3e-12 in the eddy viscosity, 1.1e-15 in the hold-up and 3.3e-13 in the ledger with the CPU's number of sub-steps in
+  every step (with the production stopping rule of the turbulence's solves, a tenth of the initial residual, on both sides: 8.6e-8 in the
+  volume fraction and 2.4e-5 in the eddy viscosity); Lopez de Bertodano's dispersion, the lift force with the turbulence and a distorted
+  three-dimensional box agree as closely (at most 8.7e-12 in the eddy viscosity), and each model moves the CPU's own volume fraction by 7.7e-5 or more over 30 steps, thousands
+  of times the tolerance of the comparison, so the agreement shows it is on the device. Tests in `fv/tests/gpu_eulerian_turb.rs` and `fv/tests/eulerian_gpu_blockers.rs`. The speed on a real card is not measured yet.
+  See [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
 - **The Eulerian two-fluid model on the GPU path takes the lift force and the wall lubrication, and controls its own time step.**
   `GpuTwoFluid` now runs cases with the lift force (none, a constant coefficient, or Tomiyama's, which changes sign with the bubble's
   size) and Antal's wall lubrication, and `max_dt()` and `courant(dt)` are the CPU's, read off the device: after a step they cost no

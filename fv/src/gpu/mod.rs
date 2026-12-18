@@ -12,7 +12,8 @@
 //! "The phase fraction" below) and work package 7 the mixed-precision pressure solve ([`DeviceMethod::PcgAmgMixed`], see
 //! "The mixed-precision pressure solve" below), and the Eulerian two-fluid solver ([`GpuTwoFluid`], see "The Eulerian two-fluid
 //! solver" below), closed boxes of laminar flow (work package E1), their inlets, pressure outlets, degassing surfaces and ledger
-//! (work package E2), and the lift force, wall lubrication and time-step control (work package E3). Nothing here is
+//! (work package E2), the lift force, wall lubrication and time-step control (work package E3), and the k-ω SST turbulence of the
+//! continuous phase with the bubble-induced viscosity and the turbulent dispersion (work package E4). Nothing here is
 //! used unless asked for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`]
 //! never picks the GPU.
 //!
@@ -593,7 +594,7 @@
 //!   software device at n = 4: much arithmetic for few bytes, which a card with a slow 64-bit rate would show in the
 //!   "momentum assembly" phase whatever is done about the bytes. Not touched (its file belongs to work package 6c).
 //!
-//! # The Eulerian two-fluid solver (work packages E1, E2 and E3)
+//! # The Eulerian two-fluid solver (work packages E1 to E4)
 //!
 //! [`GpuTwoFluid`] is [`TwoFluid::step`](crate::eulerian::TwoFluid::step) on the device (`eulerian.rs`, `eulerian.wgsl`, kernels `k_eu_*`;
 //! the model is `docs/models/eulerian-multiphase.md`). The case is built on the host as always
@@ -613,20 +614,25 @@
 //! * **On the device, work package E3** (the lateral forces and the time-step control): the lift force (none, a constant coefficient, or
 //!   Tomiyama's), Antal's wall lubrication, [`GpuTwoFluid::max_dt`] and [`GpuTwoFluid::courant`], see "The lateral forces and the
 //!   time-step control" below.
+//! * **On the device, work package E4** (the turbulence): the k-ω SST model of the continuous phase, Sato's bubble-induced viscosity, the
+//!   turbulent dispersion of Burns and of Lopez de Bertodano, and the continuous phase's eddy viscosity in the dispersed phase, see "The
+//!   turbulence of the continuous phase" below.
 //! * **Refused by name** ([`TwoFluid::gpu_blockers`](crate::eulerian::TwoFluid::gpu_blockers); [`GpuTwoFluid::new`] returns an `Err`
-//!   that lists them and says to run the case on the CPU): any turbulence model of the continuous phase, bubble-induced turbulence,
-//!   turbulent dispersion, the continuous phase's eddy viscosity in the dispersed phase, the population balance, heat between the
-//!   phases, gas expansion, and periodic faces or interfaces. 32-bit numbers ([`Precision::F32`]) and [`DeviceMethod::PcgAmgMixed`] are
-//!   refused as well. Each later package of the port lifts its own entries from the list (package E1 refused the inlet, outlet and
-//!   degassing patches too, and package E2 lifted them; package E1 and E2 refused the lift force and the wall lubrication, and package E3
-//!   lifted them).
+//!   that lists them and says to run the case on the CPU): any turbulence model of the continuous phase other than the plain k-ω SST (the
+//!   k-ε family, Wilcox's k-ω, the detached-eddy and large-eddy variants), the SST's curvature correction, quadratic constitutive relation
+//!   and rough walls, the population balance, heat between the phases, gas expansion, and periodic faces or interfaces. 32-bit numbers
+//!   ([`Precision::F32`]) and [`DeviceMethod::PcgAmgMixed`] are refused as well. Each later package of the port lifts its own entries from
+//!   the list (package E1 refused the inlet, outlet and degassing patches too, and package E2 lifted them; package E1 and E2 refused the
+//!   lift force and the wall lubrication, and package E3 lifted them; package E1 to E3 refused every turbulence model, bubble-induced
+//!   turbulence, turbulent dispersion and the continuous phase's eddy viscosity in the dispersed phase, and package E4 lifted the k-ω SST
+//!   with those three).
 //! * **The step**: the transport (one submission, one read-back of the control block: the host encodes the last step's count of
 //!   sub-steps plus one, each guarded on the device by `k < n`, and asks for more in a second submission only when the guess was
 //!   low), then three correctors, each one [`FvDevice::solve_with`] whose first submission assembles the equation (the drag, virtual mass
 //!   and viscosity of every cell, the operators of the phases with their boundary shares, the elimination, the predicted fluxes, the
 //!   pressure matrix with its source and pin) and whose last one corrects the fluxes, the boundary pressures and the velocities. A
 //!   step costs the host 7 to 8 submissions and as many read-backs (the transport's and the three solves' own), on a column of 120 cells
-//!   as on one of 2000.
+//!   as on one of 2000, and one more of each with turbulence (the solves of k and ω).
 //! * **The kernels** bind at most [`MAX_BOUND_ARRAYS`] (13) arrays each, the limit of storage buffers a stage may bind on every device
 //!   (the two velocities of both phases are packed in one array of six planes, the drag and virtual-mass factors in one of eight, the
 //!   operators' sources and diagonals in planes of one array each); [`widest_kernel`] reports the widest this process built (`k_eu_opcell`,
@@ -719,11 +725,10 @@
 //! * **The fields**: [`GpuTwoFluid::to_host`] fills everything the laminar case's list of fields needs (`FieldSource::names`: the velocities,
 //!   the pressure, both fractions, the slip velocity, the interphase drag force and the mixture density come from the fractions, the
 //!   velocities, the pressure and the drag force it forms from the last correction's own velocities), and the pressure force on the walls
-//!   (`EulerianRun::wall_force`, which needs the boundary pressures only and stays on the host). **Not filled yet, because the feature is
-//!   not on the device:** the turbulent viscosity and kinetic energy (the continuous phase's turbulence model), the bubble-induced
-//!   viscosity when it is on (the factor is formed with the drag but bubble-induced turbulence is refused), the Sauter mean diameter and
-//!   interfacial area density (population balance, gas expansion), the dispersed phase's density (gas expansion), and the temperatures
-//!   and the interphase heat transfer (heat).
+//!   (`EulerianRun::wall_force`, which needs the boundary pressures only and stays on the host). The turbulent viscosity, the kinetic
+//!   energy and the bubble-induced viscosity come with the turbulence (work package E4, below). **Not filled yet, because the feature is
+//!   not on the device:** the Sauter mean diameter and interfacial area density (population balance, gas expansion), the dispersed
+//!   phase's density (gas expansion), and the temperatures and the interphase heat transfer (heat).
 //! * **Agreement with the CPU**, measured on the same software Vulkan device, `fv/tests/gpu_eulerian_forces.rs`: the three lift models
 //!   (2941 values: constants of both signs, Tomiyama's for bubbles from 0.2 to 20 mm, three viscosities and three surface tensions, the
 //!   slip speed from 0 to 100 m/s, every branch of the model in play) to 1.7e-15 relative; the assembly of a corrector from a swirling flow
@@ -747,6 +752,69 @@
 //!   fluxes decide, and with the hint far below and far above), and on a state with fluxes a few hundred times the real ones on the empty
 //!   faces (counting them would make the Courant number about 400 times larger); after each of the steps of the runs it is the CPU's to
 //!   3.7e-13 (the two solvers' states differ by the solves' tolerance).
+//!
+//! ## The turbulence of the continuous phase (work package E4)
+//!
+//! * **What runs** (the CPU's formulas, `eulerian/mod.rs`; the plain k-ω SST is the one model): after the last corrector the update of
+//!   `TwoFluid::update_turbulence`, [`GpuTurbulence`] (the code of the single-phase SST of [`GpuSimple`]) advancing k and ω by one Euler
+//!   step of the step's `dt` with the mixture flux and the continuous phase's velocity of the last correction and the continuous phase's
+//!   molecular viscosity. `store_old` of k and ω runs once per step in the first corrector's first submission (the CPU does it after the
+//!   transport; the first step's projection stores once more, the same values, which an Euler term does not see), and the eddy viscosity is
+//!   held through the three correctors, as on the CPU. The turbulence is made from the host's model by
+//!   `GpuTurbulence::from_turbulence_as_given`, a second way in next to `from_turbulence`: it keeps the velocity's boundary values as the case
+//!   holds them, where the plan of the single-phase solvers forms them from the gradient and takes the gradient again, which the two-fluid
+//!   solver on the host does not do (the two differ on a mesh whose faces are not normal to the lines between the cells; the single-phase,
+//!   two-phase and LES solvers are unchanged).
+//! * **The viscosities**: `k_eu_pair` forms `nu_c = (molecular + nut) + nu_bit` and `nu_d = molecular (+ nut when Settings::dispersed_turbulent)`
+//!   with Sato's `nu_bit = bit alpha d |u_r|` from the corrector's own velocities (it is not in the turbulence's equations, and it is added
+//!   without a turbulence model too, as on the CPU, where a laminar case may set it; the dispersion and the eddy viscosity of the dispersed
+//!   phase need a turbulence model on both sides); they stay in
+//!   planes 4, 5 and 6 of `pair8`, whose eight planes are full. `k_eu_bnu` forms the viscosity of the momentum flux through each boundary
+//!   face (`nub`): on a no-slip wall the turbulence's `wall_nu`, the wall treatment's (`TwoFluid::viscous`), elsewhere the owner cell's
+//!   `nu_c`; `k_eu_opbnd` takes it from there. The kinds of the boundary faces (`ik`) gained a third plane, 1 on a no-slip wall.
+//! * **The turbulent dispersion**: `k_eu_dcell` forms Burns' `nut / sigma / max(1 - alpha, 0.2)` or Lopez de Bertodano's
+//!   `C rho_c k / (K / alpha)` in every cell (the drag per fraction from the drag kernel's own formulas; the continuous fraction's floor is
+//!   the CPU's `TD_ALPHA_C_FLOOR`) from the eddy viscosity, k and the fractions and velocities at the start of the transport, and `k_eu_dface`
+//!   the face's weighted mean times |S|^2/(d.S) (`dcf`), both in the transport's first submission, once per step as the CPU does.
+//!   `k_eu_rate` adds `2 D |S|^2/(d.S)` to the rate of a face and `k_eu_aface` subtracts `D |S|^2/(d.S) (alpha_N - alpha_P)` from its flux in every
+//!   sub-step, so the count of sub-steps is decided from the same rate as the CPU's.
+//! * **The step**: the statistics of the end of the step (`k_eu_cstat` and its reductions) and the read-back of the control block ride on the
+//!   read-back of the turbulence's solves, not on the last corrector's, so a turbulent step costs one submission and one read-back more
+//!   than a laminar one (the k and ω solves run side by side in one submission, with the assembly of both matrices before them and the
+//!   floors and the eddy viscosity after them: 9 against 8 on the test column), and `max_dt` after a step still costs nothing. The new
+//!   arrays are `nub` (one number per boundary face), `dcell` and `dcf`; a case without turbulence or dispersion makes them one number long.
+//! * **Binding counts**: no kernel binds more than 13 arrays as before (`k_eu_opcell` and `k_eu_cstat` 13; new or changed: `k_eu_dcell` 11,
+//!   `k_eu_rate` 12, `k_eu_aface` 11, `k_eu_opbnd` 12, `k_eu_bnu` 5, `k_eu_pair` 5); the control slots 14, 15 and 31 are still free.
+//! * **The fields**: [`GpuTwoFluid::to_host`] fills the eddy viscosity, k, ω and the wall state of the host's turbulence and the bubble-induced
+//!   viscosity; [`GpuTwoFluid::load`] takes a host state with turbulence (a state of another turbulence setting than the device was built for
+//!   is an error).
+//! * **Agreement with the CPU**, measured on the same software Vulkan device, `fv/tests/gpu_eulerian_turb.rs` (the turbulence's own solves
+//!   taken to the tightest tolerance on both sides, as the production stopping rule, a tenth of the initial residual, ends the two
+//!   at different iterates): the dispersion's diffusivity of both models over a table of 192 cells (volume fractions from 0 to 1 on both
+//!   sides of the floor, eddy viscosities up to 0.5 m2/s, k up to 4 m2/s2, slips up to 20 m/s) equal to the CPU's formula to the last bit in
+//!   the cells and to 3.7e-16 on the faces; the transport with it (up to 149 sub-steps, two rounds) the same count, the same fractions to
+//!   the last bit and the mean fluxes to 4e-21 of the largest; from a common state of a turbulent column the viscosities of the cells and of the boundary faces (the wall treatment's on
+//!   the walls), the operators and H to the last bit, one pressure correction to 7.5e-12 (fluxes), 6.0e-12 (pressure) and 2.0e-13
+//!   (velocities), and one update of k and ω to 4.5e-13 (eddy viscosity), 2.0e-14 (k) and 1.4e-13 (ω), the wall state's viscosity to 8.1e-14.
+//!   The CPU test's own column (`a_turbulent_column_with_an_outlet_runs_and_keeps_its_gas`: 8 x 32 cells, k-ω SST, Burns' dispersion, Sato's
+//!   viscosity, a sparger, walls, an outlet) for 40 steps on the CPU's time steps: the fields at step 40 to 6.3e-13 (volume fraction),
+//!   1.7e-12 (velocities), 5.7e-13 (pressure), 2.7e-11 (the continuous phase's flux, against its own largest entry), 4.3e-12 (eddy
+//!   viscosity), 1.2e-12 (k), 7.8e-13 (ω) and 6.6e-13 (the bubble-induced viscosity), the hold-up to 1.1e-15, the ledger to 3.3e-13, each phase's
+//!   volume what the ledger says to 8e-19 m3, and the count of sub-steps the CPU's in every step; Lopez de Bertodano's dispersion with a
+//!   coefficient of 1 and the eddy viscosity in the dispersed phase (30 steps) 4.6e-13 in the volume fraction and 4.7e-12 in the eddy
+//!   viscosity; Burns' with a laminar dispersed phase (20 steps) 3.0e-13 and 5.4e-12; the lift force and the wall lubrication with the
+//!   turbulence (30 steps) 5.4e-13 and 8.7e-12; a distorted three-dimensional box (the faces not normal to the lines between the cells) under
+//!   a tilted gravity with a sparger, an outlet, a symmetry side and walls (12 steps) 3.2e-13 and 1.9e-12; Sato's viscosity in a laminar
+//!   column (15 steps) 2.4e-13 in the volume fraction; a longer run of the 40-step column (120 steps, 2.25 s) 7.5e-13 in the volume
+//!   fraction, 1.0e-11 in the velocities and 1.5e-11 in the eddy viscosity at its end. With the production stopping rule of the turbulence's
+//!   solves on both sides (the residual down to a tenth of its initial value, reached at different iterates by the two solvers) the 40
+//!   steps agree to 8.6e-8 (volume fraction), 9.2e-7 (velocities) and 2.4e-5 (eddy viscosity), with the CPU's count of sub-steps in every
+//!   step. The CPU alone shows how much each
+//!   model matters: without Burns' dispersion its volume fraction differs by 8.4e-4 after 30 steps, without Sato's viscosity by 5.3e-3,
+//!   without the dispersed phase's eddy viscosity by 7.7e-5 and without Lopez de Bertodano's dispersion by 9.2e-5, thousands of times the
+//!   tolerance of the comparison (1e-8). A state goes to the host and the CPU goes on from it, and a CPU state with turbulence is loaded
+//!   back, to 5e-12. **Not measured:** the speed on a real graphics card, and the number of read-backs per step with the production
+//!   stopping rule of a case whose turbulence solves need a second block of iterations.
 //!
 //! # Precision
 //!

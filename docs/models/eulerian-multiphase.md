@@ -220,14 +220,16 @@ two velocities, the pressure and the fluxes stay on the device between the steps
 does not have is refused by name (in plain words, ending "run the case on the CPU") and runs on the CPU as
 before. The CPU path does not change: its results are the same, bit for bit. The port is done in slices; the
 closed box was the first, the open boundaries (inlets, pressure outlets, degassing surfaces) and the ledger
-of what crosses them the second, the lift force, the wall lubrication and the control of the time step the third.
+of what crosses them the second, the lift force, the wall lubrication and the control of the time step the third,
+the k-ω SST turbulence of the liquid with the bubble-induced viscosity and the turbulent dispersion the fourth.
 
 | On the GPU | On the CPU only (named when the run is refused) |
 |---|---|
-| walls, slip and symmetry sides, empty patches (2-D columns and a distorted 3-D box are tested) | any turbulence model, bubble-induced turbulence, turbulent dispersion, the eddy viscosity in the dispersed phase |
+| walls, slip and symmetry sides, empty patches (2-D columns and a distorted 3-D box are tested) | the turbulence models other than k-ω SST (the k-ε family, Wilcox's k-ω, the detached-eddy and large-eddy variants), and the SST's curvature correction, quadratic constitutive relation and rough walls |
 | inlets (each phase's velocity and the fraction coming in), pressure outlets (what flows back in carries the patch's fraction), degassing surfaces (the gas leaves, the liquid's level swells and settles); a case may have all three | the population balance, gas that expands, heat between the phases |
 | the ledger of the volumes of each phase that came in and left, the hold-up and the imbalance, the level flux of the degassing surface | periodic faces and mesh interfaces |
-| laminar flow; one bubble or particle diameter at constant densities | 32-bit numbers and the mixed-precision pressure solve |
+| laminar flow, or the k-ω SST model of the liquid (wall treatment as on the CPU); one bubble or particle diameter at constant densities | 32-bit numbers and the mixed-precision pressure solve |
+| Sato's bubble-induced viscosity, the turbulent dispersion of Burns and of Lopez de Bertodano, the liquid's eddy viscosity in the dispersed phase | |
 | all five drag laws and the packing limit's growth of the drag; virtual mass with its convective parts | |
 | the lift force (none, a constant coefficient, or Tomiyama's, which changes sign with the bubble's size) and Antal's wall lubrication | |
 | the time step from the Courant number (`max_dt`, `courant`), read off the device at no extra cost between steps | |
@@ -235,7 +237,8 @@ of what crosses them the second, the lift force, the wall lubrication and the co
 
 Each step costs the host about 7 to 8 submissions and read-backs (the volume fraction's, the three pressure
 solves' own; measured on columns of 120, 256 and 2000 cells, with and without open boundaries: the ledger is summed
-on the device and comes back with the volume fraction's read-back); the pressure equation is solved by conjugate gradients with the
+on the device and comes back with the volume fraction's read-back), and one more of each with turbulence (the solves of k and ω);
+the pressure equation is solved by conjugate gradients with the
 aggregation multigrid cycle on the device and falls back to Jacobi-preconditioned conjugate gradients when
 the hierarchy does not suit the matrix. `GpuTwoFluid::to_host` gives the CPU the device's state (a
 checkpoint, output, or a host step from there: the ledger and the level flux of the degassing surface go with it), and `load` takes a
@@ -248,11 +251,25 @@ setting over the larger of the fluxes' Courant number and the speed the flow wil
 nothing, because the Courant number of the fluxes comes back with the numbers the step reads anyway; the same goes for everything the
 step reports (the Courant number, the sub-steps, the pressure solve's residuals, the range of the volume fraction, the continuity error).
 `to_host` fills every field of the output list of a laminar case (the velocities, the pressure, both volume fractions, the slip velocity,
-the interphase drag force, the mixture density) and the pressure force on the walls follows from it. **Not on the device yet,** and so not
-filled: the turbulent viscosity and kinetic energy, the bubble-induced viscosity, the Sauter mean diameter and interfacial area density,
-the dispersed phase's density and the temperatures and heat transfer; each comes with its feature.
+the interphase drag force, the mixture density) and the pressure force on the walls follows from it, and with turbulence the turbulent
+viscosity, the kinetic energy, ω, the wall state and the bubble-induced viscosity as well (`load` takes a host state with turbulence back).
+**Not on the device yet,** and so not filled: the Sauter mean diameter and interfacial area density, the dispersed phase's density and the
+temperatures and heat transfer; each comes with its feature.
 
-How well it agrees: the automated tests (`fv/tests/gpu_eulerian.rs`, `fv/tests/gpu_eulerian_open.rs`, `fv/tests/gpu_eulerian_forces.rs`) compare
+With turbulence the k and ω equations are advanced after the last pressure correction as on the CPU: one implicit Euler step with the
+mixture flux and the liquid's velocity of that correction, by the same device code as the single-phase k-ω SST (`GpuTurbulence`), the two
+linear solves side by side in one submission; the old levels of k and ω are stored once per step, before the first correction. The eddy
+viscosity of the start of the step is held through the three corrections; it is added to the liquid's viscosity and, when the setting is on,
+to the dispersed phase's, and on a no-slip wall the momentum flux takes the turbulence's wall viscosity (the wall treatment's), as the CPU's does.
+Sato's bubble-induced viscosity (the setting times the volume fraction, the diameter and the slip speed of each correction's own velocities)
+is added to the liquid's viscosity, with or without a turbulence model as on the CPU, and does not enter the equations of k and ω. The turbulent dispersion is a diffusion of the volume
+fraction, formed on the device once per step from the eddy viscosity, k, the fractions and the velocities of the start of the step: Burns'
+diffusivity is the eddy viscosity over the turbulent Prandtl number and over the larger of the liquid's fraction and 0.2, Lopez de
+Bertodano's the coefficient times the liquid's density and k over the drag per fraction. It enters the face flux of every sub-step and the rate
+that decides how many sub-steps the step takes, so the device takes the CPU's count.
+
+How well it agrees: the automated tests (`fv/tests/gpu_eulerian.rs`, `fv/tests/gpu_eulerian_open.rs`, `fv/tests/gpu_eulerian_forces.rs`,
+`fv/tests/gpu_eulerian_turb.rs`) compare
 the device with the CPU on a software Vulkan device with 64-bit numbers. The drag laws agree to 1.8e-15 relative (16016 values over
 the fraction, the slip speed and the packing limit); from the same state the volume fraction's transport
 gives the same sub-steps and the same fractions to the last bit, the operators, their H, the elimination
@@ -279,8 +296,24 @@ constant lift coefficient and with Tomiyama's, agrees to 4.3e-12 over 20 steps. 
 alone, with the device's own time-step control, holds up 7.0 % and 8.5 % less gas than Zuber and Findlay's relation with Ishii's constants at
 the two gas flows (the CPU test allows 12 %), the same as the CPU's run to 1.2e-13, and the two controls' time steps differ by 1.6e-12.
 `max_dt` of the device is the CPU's to the last bit on a state at rest with an inlet, on a developed column and on a state with large
-fluxes on the empty faces (which no sum may count). **Not measured:** the speed on a real graphics card (a software
-device says nothing about it).
+fluxes on the empty faces (which no sum may count). With turbulence: the dispersion's diffusivity of both
+models is the CPU's formula to the last bit in the cells (192 cells with volume fractions from 0 to 1, the liquid's fraction on both sides
+of its floor of 0.2, eddy viscosities from 0 to 0.5 m2/s, k from 0 to 4 m2/s2, slips from 0 to 20 m/s) and agrees to 4e-16 on the faces;
+the transport with it takes the CPU's number of sub-steps (up to 149) and agrees to the last bit in the fractions; the viscosities of the cells and of the wall faces, the operators and H from a
+common state of a turbulent column are the CPU's to the last bit, one pressure correction agrees to 7.5e-12 in the fluxes and 6.0e-12 in the
+pressure, and one update of k and ω to 4.5e-13 in the eddy viscosity. The turbulent bubble column of the CPU's test (8 x 32 cells, k-ω SST,
+Burns' dispersion, Sato's viscosity, a sparger, an outlet, 40 steps) agrees to 6.3e-13 in the volume fraction, 4.3e-12 in the eddy viscosity
+and 2.7e-11 in the liquid's flux (against its own largest entry), the hold-up to 1.1e-15 and the ledger to 3.3e-13, with the same number of
+sub-steps in every step; with Lopez de Bertodano's dispersion and the eddy viscosity in the dispersed phase, and with the lift force and
+the wall lubrication, the differences are as small, a run three times as long (2.25 s) stays within 1.5e-11, and a distorted 3-D box under a
+tilted gravity agrees to 1.9e-12 in the eddy viscosity. These comparisons take the linear solves of k and ω to the tightest tolerance on both
+sides; with the production stopping rule (the residual down to a tenth of its initial value, which the two solvers reach at different
+iterates) the 40 steps agree to 8.6e-8 in the volume fraction, 9.2e-7 in the velocities and 2.4e-5 in the eddy viscosity, with the same number
+of sub-steps in every step. Each
+of the models moves the CPU's own result by far more than that (over 30 steps the volume fraction differs by 8.4e-4 without Burns'
+dispersion, by 5.3e-3 without Sato's viscosity, by 7.7e-5 without the eddy viscosity in the dispersed phase and by 9.2e-5 without Lopez de
+Bertodano's dispersion), so the agreement shows they are on the device. **Not
+measured:** the speed on a real graphics card (a software device says nothing about it).
 
 ## In a case
 
@@ -412,9 +445,9 @@ full runs are not built. See VALIDATION.md, *Eulerian multiphase*.
 * **Wall lubrication only at no-slip walls**; forces on walls report the pressure part.
 * **Granular beds** are held at the packing limit, not computed: no granular temperature,
   collisions or friction (kinetic theory).
-* **On the graphics card** laminar flow with walls, inlets, pressure outlets and degassing surfaces runs for now, with the lift force and the
-  wall lubrication (see "On the GPU"); everything else (turbulence, bubble-induced turbulence and turbulent dispersion, the population
-  balance, heat, expanding gas) runs on the CPU, with the reason named.
+* **On the graphics card** laminar flow and the k-ω SST model with walls, inlets, pressure outlets and degassing surfaces run for now, with
+  the lift force, the wall lubrication, the bubble-induced viscosity and the turbulent dispersion (see "On the GPU"); everything else (the
+  other turbulence models, the population balance, heat, expanding gas) runs on the CPU, with the reason named.
 
 ## Sources
 
