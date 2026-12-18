@@ -28,6 +28,10 @@ have to find them by trial. Each one is checked against the code or the docs of 
 * Prism layers: where a layer would fold or lean too far (sharp corners, twisted snapped faces),
   the layers are removed from those wall faces, up to a quarter of the wall faces by default.
   Inviscid flow gets no prism layers, since it has no boundary layer.
+* The tetrahedral and polyhedral meshers (the Mesher row of an automated mesh; trimmed is the
+  default) make no prism layers yet, and the advisor says so. At the same sizes polyhedra make
+  about 2.3 times the cells of a trimmed mesh and tetrahedra about 12 times. Nothing is measured
+  yet on how their accuracy or run time compares with the trimmed mesh.
 
 ## Solvers and packages
 
