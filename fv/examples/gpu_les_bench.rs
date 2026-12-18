@@ -17,7 +17,8 @@
 //! central), `--constant C` (the subgrid constant, 0: no subgrid model), `--amp A` and `--u0 S` (scale the start's disturbance
 //! and mean profile; 1 and 1 are the validation case's), `--stats-from T` (the statistics of `--stats-every` start at T) and
 //! `--profile` (print the profiles of the statistics and their error against the DNS rows of `reference.csv` at the end of `--run`),
-//! `--stats N` (the cost of N samples of the time statistics: the device's velocity and pressure are read back
+//! `--cpu-run T` (the same run, `--report` and statistics, with the CPU solver instead of a device: for a machine without a real card; add
+//! `--no-f64 --no-f32 --cpu-steps 0` to skip the device rows), `--stats N` (the cost of N samples of the time statistics: the device's velocity and pressure are read back
 //! and added on the host, `GpuSimple::add_statistics`; 3), `--run T [--report R]` (after the timed steps go on with the 64-bit
 //! device (the 32-bit one without) to the time T in delta/u_tau and print the bulk velocity and the mean wall shear every R
 //! steps (200): the quick tier of the validation case on the device, or with T = 50 its full run with the statistics of
@@ -153,6 +154,8 @@ struct Options {
     f64: bool,
     stats: usize,
     run: Option<f64>,
+    /// go on with the CPU solver (not a device) to this time in delta/u_tau, with the same reports and statistics as `--run`
+    cpu_run: Option<f64>,
     report: usize,
     stats_every: usize,
     /// the momentum convection scheme instead of the one the LES model selects (bounded central)
@@ -181,6 +184,7 @@ fn parse() -> Options {
         f64: true,
         stats: 3,
         run: None,
+        cpu_run: None,
         report: 200,
         stats_every: 0,
         scheme: None,
@@ -229,6 +233,10 @@ fn parse() -> Options {
             }
             "--run" => {
                 o.run = Some(num(i + 1));
+                i += 1;
+            }
+            "--cpu-run" => {
+                o.cpu_run = Some(num(i + 1));
                 i += 1;
             }
             "--report" => {
@@ -383,6 +391,39 @@ fn main() {
         );
         let nut = s.turbulence.as_ref().map(|t| t.nut().to_vec()).unwrap_or_default();
         reference = Some((s.u.clone().map(|f| f.cells), s.p.cells.clone(), nut));
+    }
+
+    // the CPU solver to a time: the diagnosis of the case where a device is not at hand (the software device of a build machine is slower than the CPU)
+    if let Some(t_end) = o.cpu_run {
+        let mut s = make(&o, dt);
+        let mut st = TimeStatistics::new(cells, 0.0);
+        let started = Instant::now();
+        let mut steps = 0usize;
+        println!("running the CPU to t = {t_end} delta/u_tau (statistics every {} steps)", o.stats_every);
+        loop {
+            let r = s.step(o.outer, 0.0);
+            steps += 1;
+            if o.stats_every > 0 && steps.is_multiple_of(o.stats_every) && r.time >= o.stats_from {
+                st.add(r.time, dt, [&s.u[0].cells, &s.u[1].cells, &s.u[2].cells], &s.p.cells);
+            }
+            if steps.is_multiple_of(o.report) || r.time >= t_end {
+                let (ub, tau) = bulk_and_shear(&s);
+                println!(
+                    "t = {:.2}, {steps} steps, {:.0} s: bulk velocity {ub:.3}, mean wall shear {tau:.3} (u_tau^2 = 1 when the flow has settled)",
+                    r.time,
+                    started.elapsed().as_secs_f64()
+                );
+            }
+            if r.time >= t_end {
+                break;
+            }
+        }
+        if o.stats_every > 0 {
+            println!("{} samples of the statistics over {:.2} delta/u_tau", st.samples, st.time * o.stats_every as f64);
+            if o.profile && st.samples > 0 {
+                print_profile(&s, &st, o.n[1]);
+            }
+        }
     }
 
     let mut precisions = Vec::new();
