@@ -16,7 +16,7 @@
 //! continuous phase with the bubble-induced viscosity and the turbulent dispersion (work package E4), and 32-bit numbers, the
 //! mixed-precision pressure solve, the ladder of pressure solvers and the cost of a step (work package E5), the transport of the size
 //! classes of a population balance with the Sauter mean diameter in the forces (work package E6), their break-up and coalescence
-//! (work package E7) and the heat between the phases (work package E8). Nothing here is
+//! (work package E7), the heat between the phases (work package E8) and the gas that expands with the pressure (work package E9). Nothing here is
 //! used unless asked for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`]
 //! never picks the GPU.
 //!
@@ -597,7 +597,7 @@
 //!   software device at n = 4: much arithmetic for few bytes, which a card with a slow 64-bit rate would show in the
 //!   "momentum assembly" phase whatever is done about the bytes. Not touched (its file belongs to work package 6c).
 //!
-//! # The Eulerian two-fluid solver (work packages E1 to E8)
+//! # The Eulerian two-fluid solver (work packages E1 to E9)
 //!
 //! [`GpuTwoFluid`] is [`TwoFluid::step`](crate::eulerian::TwoFluid::step) on the device (`eulerian.rs`, `eulerian.wgsl`, kernels `k_eu_*`;
 //! the model is `docs/models/eulerian-multiphase.md`). The case is built on the host as always
@@ -630,12 +630,17 @@
 //!   implicit upwind convection and the conduction of each phase, the five thermal conditions of the patches, the Nusselt number of Ranz and
 //!   Marshall or a constant one, and the exchange of heat integrated over the step, in 64-bit numbers (and with the mixed-precision pressure
 //!   solve), see "Heat between the phases" below.
+//! * **On the device, work package E9** (the expanding gas): the dispersed phase as an ideal gas whose density follows the absolute pressure and its
+//!   temperature, its mass carried with the dispersed volume flux, the dilatation and the compressibility in the pressure equation, the pressure's level
+//!   held in the cell highest against gravity where no outlet holds it, the degassing surface's level flux with the expansion in it, the bubbles'
+//!   diameter that follows the density; with or without the population balance, the heat and the SST model; in 64-bit numbers, with the mixed-precision
+//!   pressure solve and (without heat) in 32-bit numbers, see "Expanding gas" below.
 //! * **Refused by name** ([`TwoFluid::gpu_blockers`](crate::eulerian::TwoFluid::gpu_blockers); [`GpuTwoFluid::new`] returns an `Err`
 //!   that lists them and says to run the case on the CPU): any turbulence model of the continuous phase other than the plain k-ω SST (the
 //!   k-ε family, Wilcox's k-ω, the detached-eddy and large-eddy variants), the SST's curvature correction, quadratic constitutive relation
 //!   and rough walls, more than [`NC_MAX`] (64) size classes of a population balance and, where it has a break-up or a coalescence kernel,
 //!   more than [`POP_SRC_MAX`] (40), thermal conditions that do not fit the case's patches or hold a number the device cannot take (the
-//!   heat's table), gas expansion, and periodic faces or interfaces; and, by the precision it is built in and not by the case, heat
+//!   heat's table), and periodic faces or interfaces; and, by the precision it is built in and not by the case, heat
 //!   between the phases in 32-bit numbers (see the decision table). Each later
 //!   package of the port lifts its own entries from the list (package E1 refused the inlet, outlet and degassing patches too, and package E2
 //!   lifted them; package E1 and E2 refused the lift force and the wall lubrication, and package E3 lifted them; package E1 to E3 refused
@@ -644,7 +649,8 @@
 //!   [`DeviceMethod::PcgAmgMixed`], and package E5 lifted both: precision is a choice of how the solver is built, not a feature of the
 //!   case, so it is not in the list; package E1 to E5 refused every population balance, package E6 lifted the ones with neither
 //!   break-up nor coalescence, and package E7 the four kernels; package E1 to E7 refused heat between the phases and package E8 lifted it, in
-//!   64-bit numbers). A stopping rule or a first-choice budget that cannot work is refused by name as well
+//!   64-bit numbers; package E1 to E8 refused the gas that expands with the pressure and package E9 lifted it, with or without heat and the population
+//!   balance, in 64-bit and in 32-bit numbers where there is no heat). A stopping rule or a first-choice budget that cannot work is refused by name as well
 //!   ([`GpuTwoFluidOptions`]).
 //! * **The step**: the transport (one submission, one read-back of the control block: the host encodes the last step's count of
 //!   sub-steps plus one, each guarded on the device by `k < n`, and asks for more in a second submission only when the guess was
@@ -657,8 +663,9 @@
 //!   the iterations the same corrector needed in the step before, which makes it 7 and 8 in steady state without heat (8 and 9 before), see below.
 //! * **The kernels** bind at most [`MAX_BOUND_ARRAYS`] (13) arrays each, the limit of storage buffers a stage may bind on every device
 //!   (the two velocities of both phases are packed in one array of six planes, the drag and virtual-mass factors in one of eight, the
-//!   operators' sources and diagonals in planes of one array each); [`widest_kernel`] reports the widest this process built (`k_eu_opcell`,
-//!   13). A phase's operator is three kernels (faces, boundary faces, cells) that gather in increasing face order, so its sums are the
+//!   operators' sources and diagonals in planes of one array each); [`widest_kernel`] reports the widest this process built (the first of the kernels
+//!   with 13 to be built: `k_eu_gas` since work package E9; `k_eu_gasadv`, `k_eu_force`, `k_eu_opcell`, `k_eu_pface`, `k_eu_pbnd` and `k_eu_ucorr` bind 13
+//!   too, and [`kernel_bindings`] gives every kernel's number). A phase's operator is three kernels (faces, boundary faces, cells) that gather in increasing face order, so its sums are the
 //!   CPU's, operation for operation. [`FvDevice::laplacian`] makes the pressure matrix from the face coefficient without the factor
 //!   |S|²/(d·S), which it applies itself (diagonal the sum of the coefficients, off-diagonals their negatives, the CPU's convention).
 //! * **Agreement with the CPU**, measured on a software Vulkan device (lavapipe, 64-bit numbers), `fv/tests/gpu_eulerian.rs`: the five
@@ -750,8 +757,9 @@
 //!   (`EulerianRun::wall_force`, which needs the boundary pressures only and stays on the host). The turbulent viscosity, the kinetic
 //!   energy and the bubble-induced viscosity come with the turbulence (work package E4, below), the Sauter mean diameter and the
 //!   interfacial area density of a population balance with its classes (work package E6, below), the temperatures of both phases and the
-//!   interphase heat transfer with the heat (work package E8, below). **Not filled yet, because the feature is not on the device:** the
-//!   dispersed phase's density and the Sauter mean diameter of gas that expands (gas expansion).
+//!   interphase heat transfer with the heat (work package E8, below), the gas's density, mass, dilatation and compressibility with the expanding
+//!   gas (work package E9, below: the dispersed phase's density and the Sauter mean diameter of the cells, which follow it, are derived from the gas's
+//!   density as the host's `pair_at` does).
 //! * **Agreement with the CPU**, measured on the same software Vulkan device, `fv/tests/gpu_eulerian_forces.rs`: the three lift models
 //!   (2941 values: constants of both signs, Tomiyama's for bubbles from 0.2 to 20 mm, three viscosities and three surface tensions, the
 //!   slip speed from 0 to 100 m/s, every branch of the model in play) to 1.7e-15 relative; the assembly of a corrector from a swirling flow
@@ -938,7 +946,8 @@
 //!   turbulence adds 14 ms (15 percent of a step). The phases add up to the step's wall time to 0.5 percent, and a profiled run gives the
 //!   unprofiled run's fields to the last bit. The times of a software device say nothing about a card; they show where the work is.
 //! * **The decision** (design risk R4): which precision each class of case may use. The differences are those above, on a software device, in
-//!   steps of at most 20 ms (1 to 3 s); a longer run of a flow that amplifies small differences needs a looser reading.
+//!   steps of at most 20 ms (1 to 3 s; the expanding gas's runs take steps of 50 to 100 ms over 2 to 4 s, and its deep column steps of up to 1 s over 150 s);
+//!   a longer run of a flow that amplifies small differences needs a looser reading.
 //!
 //!   | Class of case | May use | Measured difference to the CPU | Reason |
 //!   |---|---|---|---|
@@ -948,6 +957,8 @@
 //!   | Bubble column with a population balance (the size classes carried with the gas, no break-up or coalescence), laminar or with SST, lift, lubrication and dispersion | 32-bit, mixed or 64-bit | 32-bit, 30 steps: classes 4.1e-7 (of the largest volume fraction), Sauter diameter 1.9e-7, every field 9.7e-5, hold-up 1.2e-7, ledger 1.5e-6; with SST, lift, lubrication and Lopez de Bertodano's dispersion (20 steps) 2.0e-7, 1.5e-7 and 5.6e-6. Mixed 3.6e-13 (classes, 20 steps), 64-bit 2.2e-13 (classes, 30 steps) and 1.0e-10 (every field) | The classes move with the volume fraction's flux by the same donor rule and are scaled to the cell's fraction in every sub-step, so they add up to it to 2.7e-9 in 32-bit numbers however many sub-steps ran; the Sauter diameter is a ratio of two sums over the classes, good to 2e-7 in 32-bit numbers, where the population moves the flow by 9e-2 (a column whose sparger makes larger bubbles than the water starts with). Compare the classes and the diameter as the volume fraction |
 //!   | Bubble column whose population balance breaks up and coalesces (Luo and Svendsen's and Prince and Blanch's kernels or the constant ones, the dissipation rate from the SST's k and eddy viscosity or a floor), laminar or with SST | 32-bit, mixed or 64-bit | 32-bit, SST column of ten classes, 20 steps, with the SST's own dissipation rate and with a floor of 0.3 W/kg: classes 2.6e-7 (of the largest volume fraction), Sauter diameter 2.4e-7, the classes' sum 4.4e-9 off the volume fraction, every field 7.9e-6 (the eddy viscosity, k and ω 3.2e-6), hold-up 2.9e-8, ledger 3.6e-7; the sources alone from a CPU state 1.4e-7 (the dissipation rate 5.2e-8). Cell by cell, 27648 results of random classes (bubbles of 0.5 to 12 mm and of 10 microns to 1 mm, dissipation rates 1e-4 to 50 W/kg, volume fractions 1e-9 to 0.4, 6 to 40 classes, steps of 1 ms to 0.1 s): 27622 within 1e-4 of the cell's volume fraction (the single-kernel sets of the larger bubbles within 8.9e-6, typically 1e-7), 26 (14 different cells) 1e-4 to 2.4e-3 off; the classes' sum within 6.0e-7 of what went in. Mixed 3.6e-13 (constant kernels, 20 steps), 64-bit 3.0e-13 (classes, 30 steps) and 1.4e-11 (every field) | The sources are sums over the classes of one cell and a loop whose steps are a fifth of the fastest loss time, and the classes are scaled to the cell's volume fraction at the end, so the volume is kept to 32-bit round-off whatever happens inside. The number of bubbles in a cubic metre (7.6e14 for 10 microns at a volume fraction of 0.4) and its products stay far below the largest 32-bit number (3.4e38: the squares overflow below bubbles of about 0.3 micron), so the counts are not scaled. The 26 results are cells in which the CPU's own inner loop runs out its 400 steps (tens of W/kg at steps of 10 ms for the larger bubbles, small bubbles at a high volume fraction at 10 ms and 0.1 s) and takes what is left of the step in one explicit step several times the stable one: the round-off of the 32-bit classes grows into 1e-4 to 2.4e-3 there, and the host's own arithmetic in 32-bit numbers is as far from its 64-bit result in the same cells (2.44e-3 against the device's 2.44e-3 in the worst). The column's runs (dissipation rates up to 0.3 W/kg, steps of 20 ms) do not reach the guard. Compare the classes as the volume fraction |
 //!   | Heat between the phases (the temperatures of both phases with their convection, conduction, the thermal conditions of the walls and inlets and the exchange of heat; with the flow of any row above, laminar or with SST, with or without a population balance) | 64-bit or mixed (a 64-bit state); **32-bit is refused by name** (`GpuTwoFluid::new`) | 32-bit, measured with the refusal lifted (`GpuTwoFluidOptions::measure_heat_in_32_bit`) on the flowing column of 6 x 16 cells (water at 330 K and air at 360 K coming in to a column at 300 K, at most 30 K of difference): the temperatures 1.2e-4 K from the CPU's after 1 step, 4.6e-4 after 20, 7.4e-4 after 40 and 1.3e-3 after 60 (about 2e-5 K a step); the heat balance (what the walls and inlets brought in against the change of the stored heat) off by 6.3e-2 J, 2.3e-4 of the heat that came in after 20 steps (5.1e-5 after 60 steps, 7.9e-2 J); the SST column over 30 steps 3.6e-4 K at most (3.1e-4 at the end) and a balance of 3.9e-5 (1.5e-2 J); the flow, the classes and the interphase heat as without heat (1.8e-5 and 2.4e-5 in the fields, 5.5e-7 in the classes, 2.4e-5 in the heat). 64-bit: 1e-10 K and better in a stage and 2.8e-10 K after 30 steps, the heat balance equal to the CPU's to 5.3e-12 | The decision asks the temperatures within 1e-3 K and the heat balance within 1e-4 of the heat that came in: the balance fails after 20 steps and the temperatures after 60, and both depend on the length of the run, since the error is a few hundredths of a joule however large the heat is. The temperatures sit near 300 K, where a 32-bit number is 3e-5 K, and every step rounds each cell's temperature and with it its heat (4e6 J/(m3 K) times the temperature) to that spacing: the drift is about one spacing a step. The solves' rule is not the limit (a 32-bit BiCGStab reports a recurrence residual of 1e-13 after 6 and 11 iterations, below what the numbers hold, as the CG of the pressure does). Not tried: the temperatures as differences from a reference, which is another scheme than the CPU's conservative one on absolute temperatures and would not be the CPU's operation for operation |
+//!   | Gas that expands with the pressure (`gas_expansion`: an ideal gas whose density follows the absolute pressure and its temperature, its mass carried with the dispersed volume flux, the dilatation and the compressibility in the pressure equation, the bubbles' diameter that follows the density, the pressure's level held in the cell highest against gravity or the degassing surface's level flux with the expansion in it), without heat, laminar or with SST, with or without a population balance, closed, with a pressure outlet or a degassing surface | 32-bit, mixed or 64-bit | 32-bit: the kernels alone 2.5e-7 at the worst (the start of the gas: density 2.0e-7, mass 2.5e-7; the update: volume fraction 1.8e-7, density 2.0e-7, dilatation 1.1e-7, compressibility 1.7e-7; the mass transport 1.4e-7, what crossed the boundary 9.4e-8). The stage from the CPU's state (one step, 6 x 30 cells 6 m deep, the dilatation up to 5e-4 and in the closed column 1.7e-3 1/s): volume fraction 2.6e-7, density 1.8e-7, mass 1.0e-7, dilatation 2.1e-4, pressure 1.7e-5, velocities 1.8e-4, fluxes 4.7e-4, diameters 4.2e-7. Runs of 30 to 40 steps (the closed column with its level held in the top cell, the degassing surface, the classes with the constant kernels, SST with the turbulent kernels): volume fraction 9.7e-7 to 3.6e-6, every field 1.4e-4 to 2.9e-4, pressure 1.7e-5 to 3.0e-5, density 3.2e-7, mass 3.7e-6, dilatation 4.1e-4, classes 1.1e-6, the gas's ledger 8.4e-8, the sub-steps the CPU's in every step, **the gas mass kept to 4.6e-8 of itself at the worst** (the decision asks 1e-6), the volume fraction the mass over the density to 3.7e-9. The deep column of the CPU's test (20 m, 150 s, 158 steps) on the device alone: **the flux of the gas against the pressure ratio** 1.3788 against 1.3871 at 10 m and 2.1799 against 2.2474 at 18 m, **the CPU's own numbers (0.6 and 3.0 percent, the decision asks 5)**, the gas mass kept to 6.3e-8 of itself, the diameters' ratio to 3.6e-7 of `rho^(-1/3)`; step by step against the CPU: volume fraction 8.8e-6, the continuous phase's velocity 7.2e-4 and the dispersed phase's 4.0e-5, pressure 1.4e-4, density 5.6e-7, mass 1.5e-5, the ledger 6.7e-6, `max_dt` 9.3e-6, the sub-steps the CPU's in all 158 steps (the continuous phase's flux, which nearly cancels along the column, 2.1e-2). With the mixed-precision pressure solve (a 64-bit state): the deep column 1.1e-8 in the volume fraction, 5.7e-10 in the pressure, 3.4e-6 in the velocities, 7.6e-15 in the ledger; 64-bit: 1e-13 in a stage to 9.9e-9 (volume fraction) and 3.2e-6 (velocity) after the 158 steps of the deep column, which is the plume's amplification of the differences between the two sides' pressure solves (the CPU's own run with its solves stopped at 1e-12 and at 1e-17 differs from itself by as much, and both sides stopped at 1e-17 end 30 times closer), and 1e-11 and better in the runs of 30 to 40 steps | The density comes from a reference pressure of 1e5 Pa and the pressure the solve leaves, where a 32-bit number is 0.01 Pa apart: a relative 1e-7 in the density, which is what the kernels show. The volume fraction is the gas mass over the density (a ratio, good to a few 32-bit round-offs) and the mass moves by the donor rule with the fluxes: it is kept to 6e-8 of itself over 158 steps, so nothing drifts; the dilatation is the change of the volume fraction over the step plus the divergence of the dispersed flux, a difference that loses three or four of the seven digits of a 32-bit number (a few 1e-8 1/s against 5e-4 to 2e-3), so it is good to 1e-4 to 4e-4 of its largest value, and moves the pressure by 1e-5 and the velocities by 2e-4 and no more. The plume of the deep column keeps the CPU's flux ratios, which are the physics of the density (the pressure ratio), to four digits; the trajectory itself is held to 1e-3 in the velocities and 1e-5 in the volume fraction over 150 s, which the 64-bit and mixed runs hold to 3e-6 and 1e-8 (as far as the CPU's own repeatability goes). Compare a field with the CPU or a reference below 1e-3 in 32-bit numbers and 1e-5 in 64-bit or mixed ones, the gas mass and the flux ratios to 1e-4 in any |
+//!   | Gas that expands, with the heat between the phases (the gas's temperature is the heat's `td` of the cell, the heat takes the gas's density and the diameters that follow it) | 64-bit or mixed (a 64-bit state); **32-bit is refused by name** (the heat's refusal, `GpuTwoFluid::new`) | 64-bit, 30 steps of the heated outlet column (water at 330 K, bubbles at 300 K to start with and 400 K from the sparger, the bubbles' temperature moving by 30 K and the water's by 0.13 K): volume fraction 4.3e-13, the temperatures 9.8e-11 K, the interphase heat 3.1e-12; the heated SST column with the turbulent population 7.5e-13, 1.4e-10 K and 6.0e-12; mixed pressure solve, 20 steps with the classes 4.2e-13, 9.4e-11 K. The kernels that read the heat's temperature in 32-bit numbers (the gas's start and update with the refusal lifted) 2.5e-7, as without heat | The refusal is the heat's (temperatures near 300 K are 3e-5 K apart in 32-bit numbers and drift by about 2e-5 K a step, see the row above), not the gas's: the gas's kernels hold in 32-bit numbers with the heat's temperatures as without. A heated column with gas runs in 64-bit numbers or with the mixed-precision pressure solve |
 //!   | Packed or settling sand and particle beds (volume fraction above 0.5, towards the packing limit) | Mixed or 64-bit; 32-bit only with the default absolute pressure rule and for statistics | 32-bit 2.1e-4 (a box of sand, 100 steps), 1.1e-4 after 60 and 7.9e-4 after 150 steps of the packed bed (400 cells, 3 s), 1.8e-4 (2000 cells, 10 steps); 9.2e-2 with a relative pressure rule. Mixed 4.2e-11 (20 steps), 64-bit 1.1e-10 (100 steps) | The velocities of packed cells react to what the pressure solve leaves: a loose rule leaves 9 percent. At the absolute 1e-7 the 32-bit bed is within a part in a thousand, but the error grows with time (1e-4 at 60 steps, 8e-4 at 150) and the margin is thin, so the beds that matter use the mixed solve, which has the 64-bit answer |
 //!
 //!   Nothing in the table is about speed: how much faster a card runs 32-bit numbers than 64-bit and mixed ones (an RTX 4070 Ti has 64-bit
@@ -962,9 +973,10 @@
 //!   (the case file takes 2 to 40) and with inlets that bring bubbles of their own sizes; more classes are refused by name
 //!   ([`TwoFluid::gpu_blockers`](crate::eulerian::TwoFluid::gpu_blockers): `a population balance of more than 64 size classes`). Package E6 refused the
 //!   four kernels by name, as they move volume between the classes (package E7 lifted that, see below); the CPU's own step with both kernels
-//!   none does what the device does (`PopBal::sources` then leaves the classes alone and makes the Sauter diameters). Gas expansion is refused
-//!   as before (work package E9), so the volume scale of the gas is 1 and the diameter of the forces is the Sauter diameter itself; the line of
-//!   `k_eu_d32` where a cell's own scale comes in is marked, and `VOLUME_SCALE_CBRT` is the constant the load of a state uses.
+//!   none does what the device does (`PopBal::sources` then leaves the classes alone and makes the Sauter diameters). Gas expansion was refused
+//!   in this package, so the volume scale of the gas was 1 and the diameter of the forces was the Sauter diameter itself; since work package E9 the
+//!   diameter of the forces is the Sauter diameter times the cube root of the cell's volume scale of the gas (`k_eu_d32`, plane 1 of the cells'
+//!   diameters), which is 1 without expanding gas.
 //! * **The data**: the classes' volume fractions are kept eight to an array, `ceil(classes / 8)` arrays of eight planes of the cells
 //!   (class `8 k + j` is plane `j` of chunk `k`; the planes of a last chunk past the last class are zero), so that a kernel works on one
 //!   chunk with the eight changes of a cell in registers, and a kernel that needs every class of a cell reads `frac[k][j * nc + c]` for
@@ -1050,8 +1062,8 @@
 //!   and the `k_eu_d32` dispatches of the chunks make a plan of `3 + chunks` dispatches:
 //!   * `k_eu_popeps` (binds 3 arrays): the dissipation rate of every cell, `0.09 k^2 / nu_t` of the turbulence model's own fields where the
 //!     eddy viscosity is above `TINY` and 0 where it is not and in a laminar case (`popbal::dissipation`), in an array of two planes whose
-//!     second, the volume of a bubble against its reference volume, is 1 until the gas expands on the device (work package E9: the line where a
-//!     cell's own comes in). The floor of the settings is applied in the next kernel, as `PopBal::sources` does.
+//!     second, the volume of a bubble against its reference volume, is 1 without expanding gas and the cell's own `rho_d,settings / rho` with it (work
+//!     package E9). The floor of the settings is applied in the next kernel, as `PopBal::sources` does.
 //!   * `k_eu_pop_src` (binds 9 arrays): one thread for each cell, `PopBal::cell_sources` of the host. A cell with less than 1e-12 of dispersed
 //!     volume, or without a dissipation rate (after the floor) where a kernel needs one (`needs_dissipation`: Prince and Blanch's and Luo and
 //!     Svendsen's, not the constant ones), is left alone to the bit, and so is one in which no rate is above zero (the host's early return).
@@ -1139,10 +1151,11 @@
 //!   ends 4.7e-2 away in the classes and 1.3e-2 in the Sauter diameter of some cell with the SST's own dissipation rate (1.8e-3 in the
 //!   volume fraction), 4.8e-1 and 1.4e-1 (2.7e-2) with the floor, 4.4e-1, 2.5e-1 and 7.6e-2 for the laminar column. **Not measured:** the speed
 //!   on a real graphics card (the kernel keeps 12 kB of private memory a thread at 40 classes in 64-bit numbers, which a card may spill), the
-//!   time of 40 classes on a large mesh, runs longer than 30 steps, and the coupling of the sources with gas expansion (work package E9).
-//! * **What the packages after this one must know**: the control block's slots 14, 15 and 31 and the class table's slot 3 are still free.
-//!   Gas expansion (E9) brings each cell's volume scale in at the second plane of `popeps` (`k_eu_popeps` writes 1 there) and at
-//!   `VOLUME_SCALE_CBRT` (the diameter of the forces): the kernel multiplies the class volumes and diameters by the cell's scale as the host
+//!   time of 40 classes on a large mesh, and runs longer than 30 steps (the coupling of the sources with gas expansion was measured in work package E9).
+//! * **What the packages after this one must know**: the class table's slot 3 is still free (the control block's slots 14, 15 and 31 that this package
+//!   left free are the gas's, work package E9).
+//!   Gas expansion (E9) brought each cell's volume scale in at the second plane of `popeps` (`k_eu_popeps` wrote 1 there) and in the diameter of
+//!   the forces (`k_eu_d32`): the kernel multiplies the class volumes and diameters by the cell's scale as the host
 //!   does (its test passes volume scales between 0.5 and 1.5 and agrees to 1.3e-14), but the table's destinations of the new bubbles are made
 //!   from the unscaled volumes, which the host's `distribute` of the scaled ones gives up to round-off (the weights are ratios of volumes and
 //!   the destination of a bubble whose volume sits on a class boundary can differ by one class, with a weight of round-off size there, since
@@ -1240,23 +1253,121 @@
 //!   SST run 1.9e-12 and 6.3e-13, and the device's three numbers (the change, the heat brought in and the error) are the CPU's to 5.3e-12 (laminar), 8.9e-13
 //!   (SST) and 5.1e-12 (mixed solve) of the larger of the first two (bound 1e-9). **Not measured:** the speed on a real graphics card, runs on meshes larger than 96 cells
 //!   (the runs are 96 cells; the stage is measured on 4900 cells above, and the solves' iterations grow with the size), runs longer than 30 steps in 64-bit numbers
-//!   (60 in 32-bit), the dispersed phase's temperature of a gas that expands and the coupling of the heat with gas expansion (work package E9), and a
+//!   (60 in 32-bit), and a
 //!   dispersed phase with a heat capacity so small that the exchange is finished within a step in every cell (air bubbles: then `td = tc`, which the
 //!   runs above are, and `q` is the heat of the bubbles' own capacity).
-//! * **What the packages after this one must know** (gas expansion, work package E9): the CPU's order of a step is `transport`, `gas_update`, the classes'
-//!   renormalisation, `population_step`, `heat_step`, then the correctors; on the device the transport's plan ends the transport, and the heat stage
-//!   (`heat_stage`) is where the population balance's sources and the heat run, so the gas's update has to go ahead of both, at the head of the
-//!   heat stage's first submission (the plan `before` of `heat_stage`) or at the end of the transport's, and it has to run whether or not the case has heat. The
-//!   gas's update needs the dispersed phase's temperature **of the step before** (`td_at(c)` reads `HeatState::td` before the heat has made the new
-//!   one): the array `td` of the heat (`internal("td")`) holds it until the heat's exchange writes it, and `alpha_old` (`internal("alpha_old")`, filled by the
-//!   first command of the transport's plan, so it is the fraction before the transport as `heat_step`'s argument is) is there for the update's dilatation.
-//!   The heat takes three things from the gas: the dispersed density `rho_d` of the cell in the heat capacity `C_d = alpha rho_d c_pd` of the exchange (the
-//!   second plane of `hcell`, written by `k_eu_hprep` from the constant `rho_d c_pd` of the pair: the one place to change, `k_eu_hexch` reads the plane),
-//!   the cell's diameter in `H` (`k_eu_hprep` reads the second plane of `dia`, the diameter the forces use, which with the volume scale of the gas
-//!   is the Sauter diameter times its cube root, so E9 need only keep that plane right) and the fraction after the update in both time terms (they read
-//!   `alpha`, which the update changes). The dispersed phase's matrix does not hold the heat capacity (the CPU divides it out), so the density is
-//!   nowhere else. The control block's slots 14, 15 and 31 are free (the heat took none: `dt` is slot 0). The heat has no hook for the pressure's source terms
-//!   of the expansion: the expansion's dilatation enters the pressure equation (work package E1's assembly), not the heat.
+//! * **What the packages after this one must know**: with expanding gas (work package E9, below) the gas's update runs at the head of the heat stage's first
+//!   submission, ahead of the population balance's sources and of the assembly; the heat reads from the gas the dispersed phase's density of the cell
+//!   (`k_eu_hprep`: plane 4 of the cells' diameters, in the heat capacity `C_d = alpha rho_d c_pd` of the exchange), the diameter the forces use
+//!   (plane 1: the Sauter diameter times the cube root of the gas's volume scale, in `H`) and the volume fraction after the update (in both time terms);
+//!   the gas takes from the heat the dispersed phase's temperature of the step before (`td`: the update reads it before the exchange writes the new one) and
+//!   the volume fraction before the transport (`alpha_old`).
+//!
+//! ## Expanding gas (work package E9)
+//!
+//! * **What runs** (the CPU's formulas, `eulerian/thermo.rs`: `init_gas`, `gas_advect` and `gas_update`, and the gas's terms of `TwoFluid::correct`; the model
+//!   is "Gas expansion" in `docs/models/eulerian-multiphase.md`): the dispersed phase is an ideal gas, `rho_d = p_abs M / (R T_d)` with `p_abs = p_ref + p +
+//!   rho_c |g| (x_top - x.up)`, `T_d` the heat's temperature of the dispersed phase in the cell where the case has heat and the settings' temperature where it has
+//!   not (the settings of the host's own gas state, which the host reads); its mass `alpha rho` is carried with the dispersed volume flux and the donor cell's
+//!   density; the volume fraction follows from the mass; the dilatation and the compressibility enter the pressure equation; and the bubbles' diameter follows the
+//!   density. The device's state is the host's: [`GpuTwoFluid::load`] and [`GpuTwoFluid::to_host`] carry the gas's density, mass, dilatation, compressibility,
+//!   the pressure the density was taken at, the flag that says the gas has started and the ledger of its mass (`mass0`, `mass_in`, `mass_out`), bit for bit in
+//!   64-bit numbers (`gpu_eulerian_gas.rs`), and [`GpuTwoFluid::gas_mass`] and [`GpuTwoFluid::gas_mass_imbalance`] are the host's.
+//! * **Where it is in the step**: the host's order of a step is the transport (the gas's mass in every sub-step), `gas_update`, the classes' renormalisation,
+//!   `population_step`, `heat_step`, then the correctors with the gas's terms, and the device's is the same. The *start* (`init_gas`: the density of every cell
+//!   from the hydrostatic pressure of the first projection, the mass `alpha rho`, the gas mass in the domain; `k_eu_gasinit`, `k_eu_wsum`, `k_red_fin`, and the
+//!   diameters again) is the head of the first transport's first plan, ahead of the count of sub-steps, and only when it is due (the step after the first
+//!   projection of a state whose gas has not started: `decide_plan`); a loaded state whose gas has started starts nothing. The *mass* moves in each
+//!   sub-step slot of the transport's plan after the fluxes and before the update of the volume fraction (`k_eu_gasadv`; the slots beyond the sub-steps the step
+//!   needs return at once, as the other sub-step kernels do); the boundary faces book what the sub-steps carried in and out, which `k_eu_bsum` sums into the
+//!   control block's slots 14 and 15 at the end of the step and the host adds to the ledger. The *update* (`k_eu_gas`) is the head of the first corrector's first
+//!   submission, ahead of the population balance's sources, or of the heat's first submission where the case has heat, followed with a population balance by the
+//!   totals and the renormalisation of the classes (`k_eu_ctot`, `k_eu_renorm`, one of each for a chunk of eight classes) and by the diameters again (`k_eu_d32`).
+//!   It is idempotent from the same state (the plan that a pressure solve runs again after a block of iterations may run it more than once:
+//!   `gpu_eulerian_gas.rs` runs it three times and gets the state of the first, to 1e-14). The *pressure equation*: after the face fluxes and the matrix, `k_eu_gasp`
+//!   adds the dilatation the liquid has to make room for to the source (`source += dilatation V`) and the gas's response to the correction's own pressure change,
+//!   implicitly (`diag += compress V / dt`, `source += compress V / dt p_used`, with the pressure the density was taken at); where no outlet holds the pressure its
+//!   level is held in the cell highest against gravity (`k_eu_gpin`, the host's `held`, replaces the first cell's pin), and the degassing surface's level flux has
+//!   the expansion in it, the sum of the dilatation times the cell volumes (`k_eu_wsum` and `k_red_fin` into the control block's slot 27), only where no outlet
+//!   holds the pressure, as on the host. The kernels that have the dispersed phase's density use the cell's own (plane 4 of the cells' diameters): the pair's
+//!   drag and virtual mass (`k_eu_pair`), the forces (`k_eu_force`), the elimination (`k_eu_elim`), the inner and boundary faces' fluxes (`k_eu_pface`,
+//!   `k_eu_obnd`, `k_eu_pbnd`), the velocity correction with the buoyancy `1 - rho_c / rho_d` of the cell (`k_eu_ucorr`) and the heat (`k_eu_hprep`); the diameters
+//!   the forces use are `d_32 (rho_d,settings / rho)^(1/3)` and the Eotvos numbers follow (`k_eu_d32`; the cube root is the exponential of a third of the
+//!   logarithm and one Newton step, 1e-16 to 2.4e-16 of the diameter from the host's `cbrt`), and the population balance's sources have the cell's volume scale
+//!   in the second plane of `k_eu_popeps`.
+//! * **The data**: `gst`, five planes of the cells (the gas mass, the dilatation, the compressibility, the pressure the density was taken at, the static
+//!   pressure's offset), the cells' diameters `dia`, now six planes (the population balance's when it has one: the Sauter mean diameter, the diameter the forces
+//!   use, the two Eotvos numbers, the dispersed phase's density of the cell, the flags: the gas has started, the compressibility's pressure is valid), the faces'
+//!   accumulators of the gas mass that crossed the boundary (in, out), and the control block's slots 14, 15 (the gas mass that came in and went out in the step),
+//!   27 and 31 (the gas mass at the start). [`GpuTwoFluid::internal`] names `alpha_old`, `gst`, `gasdia` (the six planes) and `gacc`.
+//! * **The kernels bind** `k_eu_gas` 13 and `k_eu_gasadv` 13 (the widest there is, like `k_eu_force`, `k_eu_opcell`, `k_eu_pface`, `k_eu_pbnd` and `k_eu_ucorr`),
+//!   `k_eu_gasinit` 6, `k_eu_gasp` 6, `k_eu_wsum` 3, `k_eu_gpin` 2 and `k_eu_ctot` 2; of those the gas changed `k_eu_pair` 6, `k_eu_elim` 11, `k_eu_obnd` 12,
+//!   `k_eu_renorm` 5, `k_eu_d32` 4, `k_eu_popeps` 5 and `k_eu_hprep` 10 ([`kernel_bindings`] gives the number of every kernel built; `no_kernel_binds_more_arrays_
+//!   than_the_limit_with_the_gas` runs the heated SST column with the population balance, the closed column, the degassing surface and the 32-bit ones).
+//! * **The count for the host: the gas adds no submission and no read-back to a step**, with or without heat, SST and the classes, in both precisions
+//!   (`gpu_eulerian_gas.rs`, 8 steps of 10 ms after 3 of warming up, the column of 6 x 16 cells, the pressure matrix solved directly, 2 sub-steps a step): 7 and 7
+//!   laminar, 8 and 8 with SST, 8 and 8 and 9 and 9 with heat, as without the gas, and the first step 13, 14 and 15 submissions with it as without. It adds
+//!   **9 dispatches a step, 11 with the eight classes of a population balance**, by name: `k_eu_gasadv` 3 (one for each sub-step slot: the last step's count plus
+//!   one), `k_eu_bsum`, `k_eu_gas`, `k_eu_d32` and `k_eu_gasp` 3 (one for each of the three correctors), with the classes `k_eu_ctot` and `k_eu_renorm` as well,
+//!   and one buffer copy (the volume fraction the transport starts from, which the heat keeps without the gas too): 264 dispatches a step against 255 laminar,
+//!   280 against 269 with the classes, 408 against 399 with SST and 424 against 413 with both. With heat the totals differ by more (536 against 490, 686 against
+//!   631: 46 to 57 a step) because the heat's solves iterate otherwise in a run with gas, which is another problem, not because of the gas's kernels (the named
+//!   ones are the same 9 and 11).
+//! * **Agreement with the CPU**, measured on the same software Vulkan device, `fv/tests/gpu_eulerian_gas.rs`. *64-bit numbers.* The kernels alone: the start of
+//!   the gas on 576 cells (the static pressure from -2e4 to 5e5 Pa, the dispersed phase's temperature from 270 to 420 K with heat and a constant 345 K without,
+//!   volume fractions from 0 to 0.6) the density and the mass 0.0 (bit for bit), the gas mass in the domain 1.8e-16 and 5.5e-16; the update on the same cells (85 of
+//!   them at the clamp 1 - 1e-9, 83 empty, the dilatation from -329 to 411 1/s) every field 0.0; the transport of the mass on 72 x 72 cells (5184 cells, 20880
+//!   faces, fluxes of both signs, two inlets with and without the thermal condition, an outlet, a wall, 2535 and 2468 cells at the clamp at 0) the mass 0.0 and
+//!   what crossed the boundary 4.2e-16 and 3.5e-16 (in and out; 2.3e-16 and 4.1e-16 without heat). The stage (the CPU's state after 12 or 16 steps loaded onto the
+//!   device: the transport, the update, the sources, the heat and one correction on the 6 x 30 cells of a column 6 m deep, so that the gas expands by 1.6 from the floor to
+//!   the top): the volume fraction, density, mass, dilatation, compressibility and pressure of the density 0.0 (bit for bit) in the outlet column, the closed
+//!   column with its level held in the top cell, the degassing surface, the heated column, the population balance, the SST column and the SST column with the
+//!   turbulent population and heat; the pressure 2.1e-14 (heated) to 2.5e-13 (SST), the velocities to 3.2e-11 and the fluxes to 7.5e-11 (the bound is 1e-9: the two
+//!   sides' pressure solves stop at a residual of 1e-12, and with both stopped at 1e-17, measured for the purpose, the seven stages agree to 2.3e-14 in the
+//!   pressure, 4.5e-13 in the velocities and 1.8e-12 in the fluxes at the worst, the SST column's 1.4e-14, 4.5e-13 and 1.5e-12 against 2.5e-13, 3.2e-11 and 7.5e-11 with
+//!   1e-12), the diameters and Eotvos numbers 1e-15, the temperatures 1.1e-13 K, `q` 5.1e-13,
+//!   the classes 1.7e-16, the level flux of the degassing faces 1.3e-15 (6 faces, an expansion of 1.3e-5 m3/s). The terms are in play: without the gas's terms
+//!   in the pressure equation the host's pressure of the same stage differs by 7 to 9 percent and the dispersed velocity by 1.0 to 2.9 percent. **Runs on both
+//!   sides on the CPU's time steps**, 20 to 40 steps of at most 0.05 to 0.1 s: the closed column 7.9e-13 in the volume fraction, 2.5e-11 in the fields and 1.2e-13 in
+//!   the pressure, the hold-up the host's to 10 digits (3.5307641984e-2) and the top cell's pressure the same to 9 digits (8.53446710 Pa), the gas density moving by
+//!   1.5e-2; the degassing surface 1.2e-13, 2.7e-11 and a level flux of 5.1e-13 (the density moved by 1.1e-1); the population balance with the constant kernels
+//!   1.4e-13, the classes 7.0e-14; the SST column with the turbulent kernels 2.8e-13, 4.8e-11 and the classes 2.4e-13; with heat 4.3e-13, the temperatures
+//!   9.8e-11 K and `q` 3.1e-12; the heated SST column with the turbulent population 7.5e-13, the classes 6.8e-13, the temperatures 1.4e-10 K, `q` 6.0e-12; the volume
+//!   fraction is the gas's mass over its density to 0.0 in all of them, the gas mass is kept to 4e-16 of itself and the sub-steps are the CPU's in every step.
+//!   **The deep column** of the CPU's test (2 x 40 cells, 20 m, air bubbles of 4 mm sparged at 2 percent and 0.2 m/s, a pressure outlet, steps of at most 1 s, 150 s
+//!   in 158 steps, a few seconds of wall time on the software device): the flux of the gas against the pressure ratio (the CPU's own 5 percent) 1.3788 against 1.3871 at 10 m
+//!   and 2.1798 against 2.2474 at 18 m, the CPU's numbers to the last digit, the gas mass kept to 4.5e-16 of itself (the CPU's bound is 1e-9) and the bubbles'
+//!   diameter ratio 1.30986 against `rho^(-1/3)` to 4.0e-8 (1e-3). Step by step against the CPU: the device's `max_dt` to 9.3e-12, the sub-steps 519 against 519 and the
+//!   same in every step, the ledger to 2.1e-14, and the fields from 9e-14 in the pressure and 5.5e-16 in the volume fraction after the first step to the volume
+//!   fraction 9.9e-9, the continuous phase's velocity 3.2e-6, the dispersed phase's 2.5e-7, the pressure 5.4e-10 and the continuous phase's flux 1.6e-4 at the end:
+//!   **that growth is the plume's, not the scheme's**: the CPU's own run with its pressure solves stopped at 1e-12 and at 1e-17 (the same time steps) differs from
+//!   itself by 9.5e-9, 3.1e-6, 2.4e-7, 5.1e-10 and 1.5e-4, as much as the device from the CPU, and with both sides' solves stopped at 1e-17 the device differs from
+//!   the CPU by 3.4e-10, 1.1e-7, 8.6e-9, 1.9e-11 and 5.5e-6 (30 times closer; these probes changed the solves' stopping rule on both sides for the purpose and are not
+//!   in the tests), so the plume reaching the top amplifies the differences of the two sides' solves (the volume fraction's grows from 5.5e-16 to 9.9e-9 over the
+//!   run); the bounds of the test are those of the E-series (1e-9) up to step 30, 1e-8 up to step 60 and then 30 times what was measured. With the mixed-precision pressure solve
+//!   the same run: the volume fraction 1.1e-8, the mass 1.0e-8, the velocities 3.4e-6, the pressure 5.7e-10, the density 2.7e-11, the dilatation 2.6e-7, the
+//!   ledger 7.6e-15, `max_dt` 7.1e-12 and the CPU's sub-steps in all 158 steps, the flux ratios the CPU's and the gas mass kept to 1.2e-15; the heated outlet column
+//!   with the classes (20 steps) 4.2e-13 in the volume fraction, 6.1e-13 in the pressure and 9.4e-11 K, the three solves taking 48 iterations of the multigrid,
+//!   none falling back. *32-bit numbers* (without heat): see the decision table.
+//! * **The precision decision**: the expanding gas is on the device in 64-bit numbers, with the mixed-precision pressure solve and **in 32-bit numbers
+//!   where there is no heat**; with heat the earlier package's refusal stands (the temperatures near 300 K). The measurements and the reason are in the
+//!   decision table of "Precision, the pressure solver and the cost of a step" above. [`GpuTwoFluid::new`] does not refuse the gas in any precision.
+//! * **Not measured**: the speed on a real graphics card (nothing in this section is about speed), columns deeper than 20 m or with a pressure ratio above
+//!   2.9 (floor to top of the deep column's), runs longer than 158 steps of the deep column (150 s) or 40 steps of the 6 x 30 cells, three-dimensional meshes and meshes of
+//!   more than a few thousand cells with gas (the stages' are 180 cells, the deep column's 80, the kernel tables' 576 and 5184), the gas in 32-bit numbers
+//!   on a card whose `exp` and `log` are not the software device's (the diameters' cube root and the density of a 32-bit run rest on them: a few ulp), a gas with
+//!   heat in 32-bit numbers (refused), the dilatation of a gas that expands in a run with the heat's solves at a looser rule, and a fallback of the pressure
+//!   solve down the ladder in a run with gas (only the mixed-precision run's report is looked at: 3 solves, 48 iterations, all with the multigrid cycle, none fell back;
+//!   the corrector's plan zeroes the matrix and builds it again before `k_eu_gasp` adds the gas's terms, so a rerun adds them once, but no test makes it rerun with gas).
+//! * **What the packages after this one must know** (work package E10): the case for a bench is the deep column (`gas_expansion` on, the mesh as deep as the
+//!   test's 20 m or deeper, a pressure outlet, a sparger in the floor) in 64-bit numbers, with the mixed-precision pressure solve and in 32-bit ones, with and
+//!   without the heat (64-bit and mixed only), the SST model and the classes of a population balance; the cost of the gas is 9 dispatches a step and a buffer copy
+//!   on top of the step it is in (11 with eight classes, 3 more of `k_eu_ctot`, `k_eu_renorm` and `k_eu_d32` for each further chunk of eight), the first step
+//!   adds none; the gas's update is idempotent and may be run again; the control block has no free slots left (14, 15, 27 and 31 are the gas's); the pair's
+//!   `rho_d` of the settings is still the constant of the kernels' scalars (the scale of the gas is the ratio to the cell's own); `GpuTwoFluid::new` reads the
+//!   gas settings from the host's gas state (`TwoFluid::gas`), as the host's own methods do, so a test that changes the temperature has to change that one;
+//!   `TwoFluid::gpu_blockers` now names the turbulence models and options the device does not have, more classes than it carries, a table of thermal
+//!   conditions that does not fit the patches and periodic faces or interfaces, nothing about the gas.
 //!
 //! # Precision
 //!
@@ -1326,7 +1437,7 @@ pub use alpha::{GpuAlpha, GpuMixture};
 pub use amg::RowChunk;
 pub use amgdev::HostTopology;
 pub use context::{reset_stats, shared_instance, stats, GpuContext, GpuStats, Precision};
-pub use eulerian::{widest_kernel, EulerianTimes, GpuTwoFluid, GpuTwoFluidOptions, PressureReport, MAX_BOUND_ARRAYS, NC_MAX, POP_SRC_MAX};
+pub use eulerian::{kernel_bindings, widest_kernel, EulerianTimes, GpuTwoFluid, GpuTwoFluidOptions, PressureReport, MAX_BOUND_ARRAYS, NC_MAX, POP_SRC_MAX};
 pub use field::{bc_code, DeviceMatrix, GpuArray, GpuField};
 pub use fvk::{FvKernels, Role, P};
 pub use fvops::{kernel_stats, reset_kernel_stats, Ddt, COPY_NAME, FvDevice, KernelStat, Op as FvOp, Plan, SolveAround, SolveJob, Step};

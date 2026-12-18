@@ -141,8 +141,10 @@ impl GasState {
     }
 }
 
-/// Carry the gas's mass with the dispersed volume flux `g` over `h` s (donor cell's density).
-pub(crate) fn gas_advect(m: &FvMesh, bcs: &[PatchBc], gas: &mut GasState, heat: Option<&HeatState>, g: &[f64], h: f64) {
+/// Carry the gas's mass with the dispersed volume flux `g` over `h` s (donor cell's density). Public (and hidden) so that the tests of the device solver can
+/// run this stage alone from a state.
+#[doc(hidden)]
+pub fn gas_advect(m: &FvMesh, bcs: &[PatchBc], gas: &mut GasState, heat: Option<&HeatState>, g: &[f64], h: f64) {
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
     let ni = m.n_internal();
     let vol = m.mesh.cell_volumes();
@@ -196,7 +198,8 @@ impl TwoFluid {
     /// The phase pair of cell `c`: the diameter (Sauter mean of the size classes, following the
     /// gas's density) and the dispersed density of the cell. The pair of the settings where
     /// neither the population balance nor gas expansion is on.
-    pub(crate) fn pair_at(&self, c: usize) -> Pair {
+    #[doc(hidden)]
+    pub fn pair_at(&self, c: usize) -> Pair {
         let mut p = self.settings.pair;
         if self.pop.is_none() && !self.gas.as_ref().is_some_and(|g| g.started) {
             return p;
@@ -218,8 +221,10 @@ impl TwoFluid {
         p_abs * g.molar_mass / (R_UNIVERSAL * t)
     }
 
-    /// Start the gas's mass from the first (hydrostatic) pressure.
-    pub(crate) fn init_gas(&mut self) {
+    /// Start the gas's mass from the first (hydrostatic) pressure. Public (and hidden) so that the tests of the device solver can run this stage alone from
+    /// a state.
+    #[doc(hidden)]
+    pub fn init_gas(&mut self) {
         if self.gas.as_ref().is_none_or(|g| g.started) {
             return;
         }
@@ -235,8 +240,10 @@ impl TwoFluid {
     }
 
     /// After the transport: the gas density from the present pressure and temperature, the
-    /// volume fraction from the mass, and the dilatation the pressure equation carries.
-    pub(crate) fn gas_update(&mut self, alpha_old: &[f64], dt: f64) {
+    /// volume fraction from the mass, and the dilatation the pressure equation carries. Public
+    /// (and hidden) so that the tests of the device solver can run this stage alone from a state.
+    #[doc(hidden)]
+    pub fn gas_update(&mut self, alpha_old: &[f64], dt: f64) {
         let ps = self.static_pressure();
         let p_ref = self.gas.as_ref().expect("gas").s.p_ref;
         let rho: Vec<f64> = (0..ps.len()).map(|c| self.gas_density(p_ref + ps[c], self.td_at(c))).collect();

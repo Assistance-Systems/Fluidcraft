@@ -8,6 +8,39 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **The Eulerian two-fluid model on the GPU path runs gas that expands.** `GpuTwoFluid` now takes cases with *Gas expansion*: the dispersed gas as an ideal
+  gas whose density follows the absolute pressure (and, with heat, the phase's own temperature), its mass carried in every sub-step of the volume fraction's
+  transport with the dispersed volume flux, the dilatation and the compressibility in the pressure equation (the source and the implicit response of each
+  correction), the bubbles' diameter that follows the density (class by class with a population balance) in the forces and their Eötvös numbers, the
+  pressure level held in the cell highest against gravity where no outlet holds it, and the level flux of a degassing surface with the expansion in it,
+  all with the CPU's formulas and the CPU's order of a step. The gas's state (density, mass, dilatation, compressibility, the pressure the density was
+  taken at, the flag that says it has started, and the ledger of its mass) is taken by `load` and handed over by `to_host`, bit for bit in 64-bit numbers
+  (so the output field "Density of the dispersed phase" is filled from a device run), and `gas_mass` and `gas_mass_imbalance` are the CPU's.
+  `TwoFluid::gpu_blockers()` no longer names the gas expansion; the turbulence models and options the device does not have, more classes than it
+  carries, a table of thermal conditions that does not fit and periodic faces or interfaces still send the run to the CPU, named. **The gas adds no
+  submission and no read-back to a step**, with or without heat, SST and the size classes, in either precision (7 and 7 laminar, 8 and 8 with SST or heat,
+  9 and 9 with both; the first step 13 to 15, as without the gas), 9 dispatches and one buffer copy (11 dispatches with eight classes: 264 against 255 a
+  step on the test column of 6 x 16 cells, 408 against 399 with SST), and no kernel binds more than the 13 arrays the solver's widest ones do.
+  **Gas that expands is on the device in 64-bit numbers, with the mixed-precision pressure solve, and in 32-bit numbers where the case has no heat;
+  with heat it is refused in 32-bit numbers for the heat's reason** (the table of the precisions in `docs/models/eulerian-multiphase.md` has the
+  measurements: in 32-bit numbers the gas's mass is kept to 4.6e-8 of itself in the runs and 6.3e-8 in the deep column of 150 s, the flux of the gas
+  against the pressure ratio is the CPU's own, 1.3788 against 1.3871 at 10 m and 2.1799 against 2.2474 at 18 m, the fields of runs of 30 to 40 steps agree to
+  2.9e-4 and the deep column's velocities, step by step against the CPU, to 7.2e-4).
+  On a software Vulkan device in 64-bit numbers the start of the gas and its update on 576 cells (pressures from -2e4 to 5e5 Pa, temperatures from 270 to
+  420 K, 85 cells at the volume fraction's clamp, 83 empty) agree with the CPU's to the last bit in every field, and the transport of its mass over 5184
+  cells to the last bit in the mass and to 4.2e-16 in what crossed the boundaries; from the CPU's state one step of a column 6 m deep (the gas expands by
+  1.6 from the floor to the top) agrees to the last bit in the volume fraction, the density, the mass, the dilatation and the compressibility and to 2.8e-13
+  in the pressure (2.5e-13 at the worst), 3.2e-11 in the velocities and 7.5e-11 in the fluxes (the two sides' linear solves stop at a residual of 1e-12), with a pressure outlet, a
+  closed top held in its top cell, a degassing surface, heat, a population balance and the SST model (the CPU's own pressure without the gas's terms ends
+  7 to 9 percent away); runs of 20 to 40 steps on the CPU's time steps agree to 7.9e-13 in the volume fraction and 2.5e-11 in the fields (closed top, the
+  hold-up equal to 10 digits), 1.2e-13 and 2.7e-11 (degassing surface), 4.3e-13 and 9.8e-11 K (heat), 7.5e-13, 6.8e-13 in the classes and 1.4e-10 K (SST,
+  the turbulent population and heat), with the same sub-steps in every step. The CPU's deep column (20 m, bubbles of 4 mm, 150 s in 158 steps) has on the
+  device the CPU's flux ratios (1.3788 against 1.3871 at 10 m and 2.1798 against 2.2474 at 18 m) and the gas mass kept to 4.5e-16 of itself; step by step
+  against the CPU the sub-steps are the same in all 158 steps and the difference of the volume fraction grows from 5.5e-16 after the first step to 9.9e-9 (the
+  liquid's velocity 3.2e-6 at the end), which is the plume's amplification of the differences between the two sides' pressure solves (the CPU's own run with
+  its solves stopped at 1e-12 and at 1e-17 differs from itself by as much, and both sides stopped at 1e-17 end 30 times closer). The CPU's results are unchanged, bit for bit (`TwoFluid::init_gas`, `gas_update`, `gas_advect`, `pair_at` and `population_step`
+  are public and hidden, for the tests). Tests in `fv/tests/gpu_eulerian_gas.rs` and `fv/tests/eulerian_gpu_blockers.rs`. The speed on a real card is
+  not measured yet. See [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
 - **The Eulerian two-fluid model on the GPU path runs the heat between the phases.** `GpuTwoFluid` now takes cases with the energy equation: the
   temperatures of both phases and the heat they exchange (W/m^3) are on the device, taken by `load` and handed over by `to_host` (so the fields
   of the case's output that come from them are filled from a device run). `TwoFluid::gpu_blockers()` no longer names the heat; it names a table

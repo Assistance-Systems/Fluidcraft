@@ -634,13 +634,16 @@ impl TwoFluid {
     /// Svendsen's or the constant break-up, Prince and Blanch's or the constant coalescence: up to
     /// [`GPU_POP_SOURCES_CLASSES_MAX`] classes), the heat between the phases ([`thermo`]: the temperatures of both
     /// phases with the five thermal conditions of the patches, the Ranz and Marshall or a constant Nusselt number),
+    /// the dispersed gas that expands ([`thermo`]: its ideal-gas density from the pressure and its temperature, its mass carried with the
+    /// dispersed flux, the dilatation and the compressibility in the pressure equation, the diameter that follows the density, with and
+    /// without the population balance and the heat; with it the pressure's level is held in the cell highest against gravity),
     /// the five drag laws with the packing limit, the virtual
     /// mass, the lift force (none, constant or Tomiyama's) and Antal's wall lubrication, and it controls the time
     /// step ([`TwoFluid::max_dt`]). Everything else is named here (the name of the feature and, in brackets, the
     /// setting that asks for it) and the caller runs the case on the CPU: of a population balance more classes than the
     /// device carries, and more than the kernels of its sources take where it has any; of the heat the thermal conditions
     /// that do not fit the case's patches or hold a number the device cannot take;
-    /// gas expansion and periodic faces or interfaces. The turbulence models and options that
+    /// periodic faces or interfaces. The turbulence models and options that
     /// are not on the device (the k-ε family, Wilcox's k-ω, the curvature correction, the quadratic constitutive relation,
     /// rough walls) are named by [`Turbulence::gpu_blockers`]; the detached-eddy and large-eddy variants it accepts
     /// for other solvers are named here, since the two-fluid solver on the device has the plain SST only. The precision of
@@ -655,8 +658,6 @@ impl TwoFluid {
                 v.push(what.to_string());
             }
         };
-        let st = &self.settings;
-        no(st.gas.is_some() || self.gas.is_some(), "gas expansion (Settings::gas)");
         no(self.m.mesh.coupled().is_some(), "periodic faces or interfaces (the device has no periodic pairs in this solver)");
         if let Some(t) = &self.turbulence {
             let b = t.gpu_blockers();

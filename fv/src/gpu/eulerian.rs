@@ -2,8 +2,8 @@
 //! momentum operators of both phases, the partial elimination of drag, the pressure equation with its three correctors, and the
 //! turbulence of the continuous phase) on fields that stay on the device (work packages E1, the closed box, E2, the open
 //! boundaries and the ledger, E3, the lateral forces and the time-step control, E4, the turbulence, E5, the precision and the
-//! robustness of the pressure solve, E6, the size classes of a population balance, E7, their break-up and coalescence, and E8, the heat
-//! between the phases, of the Eulerian port).
+//! robustness of the pressure solve, E6, the size classes of a population balance, E7, their break-up and coalescence, E8, the heat
+//! between the phases, and E9, the expanding gas, of the Eulerian port).
 //!
 //! What runs on the device: laminar flow or the k-ω SST model of the continuous phase, with wall, slip, empty, inlet, pressure-outlet
 //! and degassing patches, one bubble or particle diameter at constant densities or the size classes of a population balance carried
@@ -11,7 +11,10 @@
 //! the interphase forces, with the break-up and coalescence of the classes (Luo and Svendsen's and Prince and Blanch's kernels or the
 //! constant ones, up to [`POP_SRC_MAX`] classes), the heat between the phases (the temperatures of both phases with their convection, conduction and
 //! the five thermal conditions of the patches, and the exchange of heat of the Ranz and Marshall or a constant Nusselt number; 64-bit numbers only),
-//! the five drag laws with the packing limit, virtual mass with its convective parts, the lift force (none, a
+//! the dispersed gas that expands (an ideal gas whose density follows the absolute pressure and its temperature, its mass carried with the dispersed
+//! volume flux, the dilatation and the compressibility in the pressure equation, the bubbles' diameter that follows the density, the pressure's level held
+//! in the cell highest against gravity where no outlet holds it; with or without the population balance, the heat and the SST model; both precisions where
+//! there is no heat), the five drag laws with the packing limit, virtual mass with its convective parts, the lift force (none, a
 //! constant coefficient, or Tomiyama's) and Antal's wall lubrication, Sato's bubble-induced viscosity, the turbulent dispersion of Burns
 //! and of Lopez de Bertodano, the continuous phase's eddy viscosity in the dispersed phase, the pinned pressure of a domain without a
 //! pressure outlet and the pressure held by the outlets of one with, the level flux of the degassing surface, and the ledger of what
@@ -19,7 +22,7 @@
 //! time step is controlled on the device ([`GpuTwoFluid::max_dt`], [`GpuTwoFluid::courant`]). [`TwoFluid::gpu_blockers`] names everything
 //! else (the other turbulence models and the options of the turbulence that the device does not have, more size classes than the device
 //! carries and than its break-up and coalescence kernels take, thermal conditions that do not fit the patches or hold a number the device cannot
-//! take, gas expansion, periodic faces) and
+//! take, periodic faces) and
 //! [`GpuTwoFluid::new`] refuses such a case. Both precisions run (`Precision::F64` and `Precision::F32`; heat between the phases only in the first,
 //! [`GpuTwoFluid::new`] refuses it in 32-bit numbers by name), and the pressure equation can be
 //! solved with the mixed-precision multigrid ([`DeviceMethod::PcgAmgMixed`]); which precision suits which case is the decision table of
@@ -105,8 +108,8 @@
 //!
 //! No kernel binds more than 13 arrays (the six velocity components, the packed fields and the planes of the face arrays make
 //! that possible: see `eulerian.wgsl`; the boundary faces' kernels split the kinds of boundary between them for the same reason; the heat's
-//! kernels bind 7 to 11: `k_eu_hface` 11, `k_eu_hprep` 10, `k_eu_hcell`, `k_eu_hbnd` and `k_eu_hexch` 9, `k_eu_hterm` 7);
-//! [`widest_kernel`] reports the widest kernel this process has built.
+//! kernels bind 7 to 11: `k_eu_hface` 11, `k_eu_hprep` 10, `k_eu_hcell`, `k_eu_hbnd` and `k_eu_hexch` 9, `k_eu_hterm` 7; the gas's below);
+//! [`widest_kernel`] reports the widest kernel this process has built (the first of the kernels with 13 that it built).
 //!
 //! The cost of the heat for the host (work package E8, `gpu_eulerian_heat.rs`, on a software device): a step is 7 submissions and 7 read-backs
 //! laminar and 8 and 8 with SST without heat (the same in both precisions), and **with heat 8 and 8, 9 and 9**: one more of each, the heat's one
@@ -117,6 +120,52 @@
 //! of the 304 a step the laminar column takes more (312 with SST; 559 against 255 and 712 against 399 a step) are the two solves' blocks
 //! (6 and 10 iterations a step on average at the 1e-12 rule). On the software device the heat takes 41 to 47 percent of a laminar step (22 to 33 ms of 55 to 76 ms) and 33 to 36 percent of an SST step in
 //! 64-bit numbers ([`EulerianTimes::heat`]); what it costs on a card is not measured.
+//!
+//! **The expanding gas** (work package E9: the host's `init_gas`, `gas_advect` and `gas_update` of `eulerian/thermo.rs`, which are the specification, and the
+//! gas's terms in `TwoFluid::correct`). The dispersed phase is an ideal gas, `rho_d = p_abs M / (R T_d)` with `p_abs = p_ref + p + rho_c |g| (x_top - x.up)` and
+//! `T_d` the heat's `td` of the cell where the case has heat and the settings' temperature where it has not (the settings of the host's gas state, which the
+//! host reads, not the case's). What lives on the device: the gas state `gst` (five planes of the cells: the gas mass `alpha rho`, the dilatation, the
+//! compressibility `alpha / p_abs`, the pressure the density was taken at, the static pressure's offset), the cells' diameters `dia` (six planes, shared with the
+//! population balance's: the Sauter mean diameter, the diameter the forces use, the two Eotvos numbers, the dispersed phase's density of the cell, the flags that
+//! say the gas is started and the compressibility's pressure is valid), the faces' accumulators of the gas mass that crossed the boundary (in and out, summed
+//! over the sub-steps) and the control block's slots 14 and 15 (the step's gas mass in and out), 27 (the expansion) and 31 (the gas mass at the start). What runs:
+//!
+//! * the **start** (`init_gas`, after the first projection: the density of every cell from the hydrostatic pressure and the temperature, the mass `alpha rho`,
+//!   the mass in the domain) is the head of the first transport's first plan, ahead of the count of sub-steps, and only when it is due (`k_eu_gasinit`,
+//!   `k_eu_wsum` and `k_red_fin`, then the diameters again); [`GpuTwoFluid::load`] of a state whose gas has started does not run it again;
+//! * the **mass** is carried in every sub-step of the transport after the fluxes and before the update of the volume fraction (`k_eu_gasadv`: each cell
+//!   gathers its faces in increasing face order, an inner face carries the density of the donor cell, a boundary face the cell's, times the cell's temperature
+//!   over the inlet's on an inlet with a thermal condition; the mass is not below 0; the boundary faces book what they carried in and out), as `gas_advect`;
+//! * the **update** (`gas_update`: the density from the present pressure, the volume fraction `clamp(mass / rho, 0, 1 - 1e-9)`, the dilatation
+//!   `(alpha - alpha_old) / dt + div(gd) / V` with the divergence of the dispersed fluxes of the step gathered in the host's order, the compressibility, the
+//!   pressure the density was taken at; `k_eu_gas`) is the head of the first corrector's first submission, or of the heat's with heat, followed with
+//!   a population balance by the classes scaled to the new fraction (`k_eu_ctot`, `k_eu_renorm`: the host's `renormalise`, with the guard of the
+//!   sub-steps' renormalisation off) and by the diameters again (`k_eu_d32`). It is idempotent from the same state, so that the plan that a pressure solve
+//!   runs again after a block of iterations does no harm;
+//! * the **pressure equation** has the dilatation the liquid must make room for (`source += dilatation V`) and the gas's response to the correction's own
+//!   pressure change, implicitly (`diag += compress V / dt`, `source += compress V / dt p_used`; `k_eu_gasp` after `k_eu_psrc`); where no outlet holds the
+//!   pressure its level is held in the cell highest against gravity (`k_eu_gpin` in place of the first cell's pin), and the degassing surface's level flux
+//!   has the gas's expansion in it, the sum of the dilatation times the cell volumes (`k_eu_wsum`, `k_red_fin`; only where no outlet holds the pressure);
+//! * every kernel that has the dispersed phase's density takes the **cell's own** (plane 4 of `dia`): the drag's and virtual mass's pair (`k_eu_pair`), the
+//!   forces (`k_eu_force`), the elimination (`k_eu_elim`), the face fluxes (`k_eu_pface`) and the boundary faces' (`k_eu_obnd`, `k_eu_pbnd`), the velocity
+//!   correction (`k_eu_ucorr`: the buoyancy `1 - rho_c / rho_d` of the cell), and the heat's volumetric heat capacity (`k_eu_hprep`: from `rho`);
+//! * the **bubbles' diameter** follows the density, `d = d_32 (rho_d,settings / rho)^(1/3)` (the host's `pair_at`; `eu_cbrt`: the exponential of a third of the
+//!   logarithm and a Newton step, 1e-16 to 2.4e-16 of the diameter from the host's `cbrt`), and so do the Eotvos numbers; the population balance's sources take the
+//!   volume scale of the cell's gas (the second plane of `k_eu_popeps`).
+//!
+//! The gas costs the host nothing: **no submission and no read-back** (a step is 7 and 7 laminar, 8 and 8 with SST, 8 and 8 and 9 and 9 with heat, with and
+//! without the gas, in both precisions, and the first step the same number of submissions), and by name 9 dispatches a step (11 with the one chunk of eight
+//! classes of a population balance): `k_eu_gasadv` in each of the sub-step slots of the transport's plan (the count of the last step plus one: 3 for a step of
+//! 2 sub-steps; the slots a step does not use return at once), `k_eu_bsum` for the mass at the boundaries, `k_eu_gas`, `k_eu_d32`, `k_eu_gasp` in each of the three
+//! correctors, and with the classes `k_eu_ctot` and `k_eu_renorm`; and one buffer copy (the volume fraction the transport starts from, which the heat keeps without
+//! the gas as well). With heat a step with gas takes more dispatches than without (the heat's solves iterate otherwise: another problem). The kernels bind
+//! 13 arrays (`k_eu_gas`, `k_eu_gasadv`, the widest there is; `k_eu_force`, `k_eu_opcell`, `k_eu_pface`, `k_eu_pbnd` and `k_eu_ucorr` bind 13 too),
+//! `k_eu_gasinit` and `k_eu_gasp` 6, `k_eu_wsum` 3, `k_eu_gpin` and `k_eu_ctot` 2 ([`kernel_bindings`] gives the tally of every kernel built).
+//!
+//! The expanding gas runs in both precisions where there is no heat (heat stays 64-bit): the kernels alone agree with the host to 2.5e-7, the stages to 2e-4
+//! in the dilatation, 2e-4 in the velocities and 5e-4 in the fluxes, the runs of 30 to 40 steps to 3e-4 in every field, and the deep column of the CPU's test
+//! (20 m, 150 s) has the CPU's flux ratios, a gas mass that is kept to 6e-8 and diameters that follow the density to 4e-7: the decision table of the module
+//! documentation of `gpu` has the numbers.
 //!
 //! Precision (work package E5): every kernel, the packing of the arrays, the control block, the ledger's sums and the constants run in 64-bit
 //! numbers (`Precision::F64`, the CPU's to round-off) and in 32-bit ones (`Precision::F32`, which needs no 64-bit floats in shaders; the
@@ -147,12 +196,13 @@ use super::turb::GpuTurbulence;
 use crate::amg::AmgSettings;
 use crate::eulerian::popbal::{PopBal, PopSettings};
 use crate::eulerian::thermo::{HeatSettings, ThermalPatch};
-use crate::eulerian::{Ledger, PatchBc, Settings, StepStats, TwoFluid, GPU_POP_CLASSES_MAX, GPU_POP_SOURCES_CLASSES_MAX};
+use crate::eulerian::{up_of, Ledger, PatchBc, Settings, StepStats, TwoFluid, GPU_POP_CLASSES_MAX, GPU_POP_SOURCES_CLASSES_MAX};
 use crate::field::Bc;
 use crate::ops::TimeScheme;
 use crate::solve::{Controls, SolveInfo};
 use fluidcraft_case::eulerian::{Contamination, DragLaw, LiftModel, Pair, TurbulentDispersion, WallLubrication, G0, PACKING_DRAG, PACKING_RAMP};
 use fluidcraft_case::eulerian_pop::{Breakup, Coalescence, HeatTransfer};
+use fluidcraft_mesh::geom::{dot, norm};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -191,16 +241,30 @@ const SRC_NODES: usize = 10;
 /// The first entry of the source table after its constants (see the head of the section in `eulerian.wgsl`).
 const SRC_HEAD: usize = 16;
 
-/// The cube root of the volume of a bubble against its reference volume that goes into the diameter the interphase forces use
-/// (`TwoFluid::pair_at`): 1 until the expansion of the gas is on the device (work package E9), where each cell's own comes in instead.
-const VOLUME_SCALE_CBRT: f64 = 1.0;
+/// The molar gas constant of the host's ideal gas (`thermo.rs`, private there): J/(mol K).
+const R_UNIVERSAL: f64 = 8.314_462_618_153_24;
+
+/// The planes of the cells' diameters `dia` (the population balance's, or the expanding gas's alone): the Sauter mean diameter, the diameter the interphase forces
+/// use, the Eotvos numbers of that diameter and of the bubble's largest horizontal size, the dispersed phase's density of the cell (work package E9) and the
+/// flags of the expanding gas (number 0: started, number 1: the compressibility's pressure is valid).
+const DIA_PLANES: usize = 6;
 
 static WIDEST: Mutex<(usize, &'static str)> = Mutex::new((0, ""));
+
+/// The most arrays each kernel has had bound in this process (work package E9: the tally of every kernel, `widest_kernel` is the largest of them).
+static BINDINGS: Mutex<Vec<(&'static str, usize)>> = Mutex::new(Vec::new());
 
 /// The most arrays one kernel of this solver has bound in this process (the storage buffers: the geometry, the arrays and the
 /// constants, as the device's limit counts them) and its name.
 pub fn widest_kernel() -> (usize, &'static str) {
     *WIDEST.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The most arrays each kernel of this solver has had bound in this process, by the kernel's name in the order they were first built (the tally behind
+/// [`widest_kernel`]; the kernels' own header comments in `eulerian.wgsl` give the same numbers).
+#[doc(hidden)]
+pub fn kernel_bindings() -> Vec<(&'static str, usize)> {
+    BINDINGS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// One op, refused when it binds more arrays than [`MAX_BOUND_ARRAYS`] (whatever the device would allow), noting the widest.
@@ -210,6 +274,11 @@ fn eop(dev: &FvDevice, kernel: &'static str, geo: &[Role], io: &[(Role, &wgpu::B
         let mut w = WIDEST.lock().unwrap_or_else(|e| e.into_inner());
         if bound > w.0 {
             *w = (bound, kernel);
+        }
+        let mut b = BINDINGS.lock().unwrap_or_else(|e| e.into_inner());
+        match b.iter_mut().find(|(k, _)| *k == kernel) {
+            Some(e) => e.1 = e.1.max(bound),
+            None => b.push((kernel, bound)),
         }
     }
     if bound > MAX_BOUND_ARRAYS {
@@ -318,6 +387,9 @@ pub struct EulerianTimes {
     /// The heat transfer between the phases (work package E8): the matrices of the two phases, their solves and the exchange, one submission (the
     /// population balance's sources that run ahead of it are in `population`); 0 without heat.
     pub heat: f64,
+    /// The expanding gas's update after the transport (work package E9: the density, the volume fraction and the dilatation from the mass, the classes' scaling
+    /// and the diameters again; in a profiled step a submission of its own, ahead of the first corrector); 0 without expanding gas.
+    pub gas: f64,
     /// The whole step, from the first command to the last result (the phases and what the host does between them).
     pub step: f64,
 }
@@ -334,6 +406,11 @@ const CTL_BAD: usize = 12;
 /// The Courant number of the face fluxes at a step of 1 s (`TwoFluid::courant(1.0)`), which the time-step control takes the largest of.
 const CTL_COURANT1: usize = 13;
 const CTL_ALPHA_MAX: u32 = 16;
+/// The gas mass that came in and went out through the boundaries in the step's sub-steps (work package E9), the gas mass at the start, and the expansion of
+/// the gas (the sum of dilatation times volume, which the level flux of the degassing surface takes in).
+const CTL_GAS: usize = 14;
+const CTL_GAS_START: usize = 31;
+const CTL_EXPANSION: usize = 27;
 /// The first of six slots with the volumes that crossed the boundaries in the step's sub-steps (dispersed in, dispersed out, continuous in,
 /// continuous out, level in, level out), the first of the six sums of the level flux (see the head of `eulerian.wgsl`) and the two volumes.
 const CTL_LEDGER: usize = 17;
@@ -347,13 +424,15 @@ const CTL_LEN: usize = 32;
 struct SubOps {
     flux: Vec<Op>,
     advect: Vec<Op>,
+    /// The gas mass's advection (work package E9): one op, after the classes' and before the update of the fractions; empty without expanding gas.
+    gas: Vec<Op>,
     update: Op,
     renormalise: Vec<Op>,
 }
 
 impl SubOps {
     fn push_to(&self, plan: &mut Plan) {
-        for op in self.flux.iter().chain(&self.advect) {
+        for op in self.flux.iter().chain(&self.advect).chain(&self.gas) {
             plan.push(Step::Dispatch(op.clone()));
         }
         plan.push(Step::Dispatch(self.update.clone()));
@@ -375,8 +454,8 @@ struct PopDev {
     /// The donors' class shares of the chunk in the sub-step (8 planes of the cells), and the running total of a cell's classes.
     share: GpuArray,
     total: GpuArray,
-    /// The cells' diameters (4 planes): the Sauter mean diameter, the diameter of the interphase forces, and the Eotvos numbers of that diameter
-    /// and of the bubble's largest horizontal size.
+    /// The cells' diameters ([`DIA_PLANES`] planes): the Sauter mean diameter, the diameter of the interphase forces, the Eotvos numbers of that diameter
+    /// and of the bubble's largest horizontal size, and (work package E9) the dispersed phase's density of the cell and the expanding gas's flags.
     dia: GpuArray,
     /// The class table (the diameter of the settings, the constants of the Eotvos numbers, the classes' diameters and volumes, the default
     /// and the inlet shares, the patches' flags).
@@ -387,6 +466,43 @@ struct PopDev {
     d32: Plan,
     /// The break-up and coalescence (work package E7); `None` when the case has neither kernel.
     src: Option<SrcDev>,
+}
+
+/// The acceleration of the Eotvos numbers (`Pair::g`, private there): gravity, or standard gravity without it.
+fn eotvos_g(pr: &Pair) -> f64 {
+    if pr.gravity > 0.0 {
+        pr.gravity
+    } else {
+        G0
+    }
+}
+
+/// The constants of `k_eu_d32` that the cell's own density needs: rho_c, the acceleration of the Eotvos numbers and the settings' rho_d.
+fn d32_scalars(pr: &Pair) -> Vec<f64> {
+    vec![pr.rho_c, eotvos_g(pr), pr.rho_d]
+}
+
+/// The cells' diameters `dia` ([`DIA_PLANES`] planes) as the host has them, made with its `pair_at` (the Sauter mean diameter of the classes, or the settings'
+/// diameter without a population balance, the diameter the forces use and its Eotvos numbers, which follow the gas's density once it is started), the dispersed
+/// phase's density of the cell, and the expanding gas's two flags.
+fn dia_planes(s: &TwoFluid, tomiyama: bool) -> Vec<f64> {
+    let n = s.m.n_cells();
+    let pr = s.settings.pair;
+    let mut dia = vec![0.0; DIA_PLANES * n];
+    for c in 0..n {
+        let q = s.pair_at(c);
+        dia[c] = s.pop.as_ref().map_or(pr.diameter, |p| p.d32_ref[c]);
+        dia[n + c] = q.diameter;
+        dia[2 * n + c] = q.eotvos();
+        dia[3 * n + c] = if tomiyama { q.eotvos_horizontal() } else { 0.0 };
+        // the gas's density as the host holds it (zero before the gas is started), else the pair's
+        dia[4 * n + c] = s.gas.as_ref().map_or(q.rho_d, |g| g.rho[c]);
+    }
+    if let Some(g) = &s.gas {
+        dia[5 * n] = f64::from(u8::from(g.started));
+        dia[5 * n + 1] = f64::from(u8::from(g.p_used.len() == n));
+    }
+    dia
 }
 
 /// The 10-point Gauss-Legendre rule on [-1, 1], the half of it with positive nodes (the host's `GL10` in `popbal.rs`, which is private there).
@@ -544,16 +660,18 @@ impl PopDev {
         let frac = (0..chunks).map(|k| GpuArray::new(&ctx, prec, &format!("pop-fractions-{k}"), n, POP_CHUNK)).collect::<Result<Vec<_>, _>>()?;
         let share = GpuArray::new(&ctx, prec, "pop-shares", n, POP_CHUNK)?;
         let total = GpuArray::new(&ctx, prec, "pop-total", n, 1)?;
-        let dia = GpuArray::new(&ctx, prec, "pop-diameters", n, 4)?;
+        let dia = GpuArray::new(&ctx, prec, "pop-diameters", n, DIA_PLANES)?;
         let tab = GpuArray::new(&ctx, prec, "pop-table", Self::table_len(classes, patches), 1)?;
         let tomiyama = matches!(s.settings.pair.lift, LiftModel::Tomiyama);
         let mut pd = PopDev { classes, patches, diameters: pop.s.diameters.clone(), frac, share, total, dia, tab, tomiyama, d32: Plan::new(), src: None };
         let mut d32 = Plan::new();
+        let pr = &s.settings.pair;
+        let scalars = d32_scalars(pr);
         for ch in 0..chunks {
-            let flags = u32::from(ch + 1 == chunks) | (u32::from(tomiyama) << 1);
+            let flags = u32::from(ch + 1 == chunks) | (u32::from(tomiyama) << 1) | (u32::from(s.gas.is_some()) << 2);
             let mut ints = pd.ints(ch, 0);
             ints[5] = flags;
-            push(&mut d32, eop(dev, "k_eu_d32", &[], &[(Ia, &pd.frac[ch].buf), (Ic, &pd.tab.buf), (Oa, &pd.dia.buf)], &[], &ints, n))?;
+            push(&mut d32, eop(dev, "k_eu_d32", &[], &[(Ia, &pd.frac[ch].buf), (Ic, &pd.tab.buf), (Oa, &pd.dia.buf)], &scalars, &ints, n))?;
         }
         pd.d32 = d32;
         Ok(pd)
@@ -583,7 +701,9 @@ impl PopDev {
             None => (&dummy.buf, &dummy.buf),
         };
         let mut plan = Plan::new();
-        push(&mut plan, eop(dev, "k_eu_popeps", &[], &[(Ia, k_buf), (Ib, nut_buf), (Oa, &eps.buf)], &[], &[u32::from(turb.is_some())], n))?;
+        // the volume scale of the bubbles (plane 2) is the settings' density over the cell's own once the expanding gas is started (work package E9)
+        let eps_io = [(Ia, k_buf), (Ib, nut_buf), (Ic, &self.dia.buf), (Oa, &eps.buf)];
+        push(&mut plan, eop(dev, "k_eu_popeps", &[], &eps_io, &[s.settings.pair.rho_d], &[u32::from(turb.is_some()), u32::from(s.gas.is_some())], n))?;
         let chunk = |k: usize| if k < self.frac.len() { &self.frac[k].buf } else { &spare[k - self.frac.len()].buf };
         let io = [(Oa, chunk(0)), (Ob, chunk(1)), (Oc, chunk(2)), (Od, chunk(3)), (Oe, chunk(4)), (Ia, &eps.buf), (Ib, &table.buf), (Ic, &ctl.buf), (Id, &done.buf)];
         push(&mut plan, eop(dev, "k_eu_pop_src", &[], &io, &[], &[self.classes as u32, kinds.0, kinds.1, u32::from(pop.s.needs_dissipation())], n))?;
@@ -685,18 +805,7 @@ impl PopDev {
         }
         // the Sauter mean diameter as the host has it (it is not made again: a state between the transport and the host's update of the diameter
         // keeps its own), then the diameter of the forces and the Eotvos numbers as `pair_at` has them
-        let pr = s.settings.pair;
-        let mut dia = vec![0.0; 4 * n];
-        for c in 0..n {
-            let d32 = pop.d32_ref[c];
-            let d = d32 * VOLUME_SCALE_CBRT;
-            let q = Pair { diameter: d, ..pr };
-            dia[c] = d32;
-            dia[n + c] = d;
-            dia[2 * n + c] = q.eotvos();
-            dia[3 * n + c] = if self.tomiyama { q.eotvos_horizontal() } else { 0.0 };
-        }
-        self.dia.upload(&dia)
+        self.dia.upload(&dia_planes(s, self.tomiyama))
     }
 
     /// Copy the classes and the Sauter mean diameters to the host's population balance.
@@ -742,7 +851,7 @@ struct HeatConsts {
     nu_c: f64,
     /// The cube root of the Prandtl number of the continuous phase, mu_c c_pc / k_c (Ranz and Marshall's).
     cbrt_pr: f64,
-    /// rho_d c_pd of the dispersed phase, J/(m^3 K): the pair's density until the gas is on the device (work package E9, where each cell has its own).
+    /// rho_d c_pd of the dispersed phase, J/(m^3 K): the pair's density (with expanding gas, work package E9, each cell's own once the gas is started).
     rcp_d: f64,
     /// The Nusselt number of the constant model (0 for Ranz and Marshall's) and the model (0 Ranz and Marshall, 1 constant).
     nusselt: f64,
@@ -761,7 +870,7 @@ impl HeatConsts {
 
     /// The constants of `k_eu_hprep` (see the head of the kernel).
     fn prep(&self, pr: &Pair, hs: &HeatSettings) -> Vec<f64> {
-        vec![pr.rho_c, pr.mu_c, hs.k_c, self.cbrt_pr, pr.diameter, self.nusselt, self.rcp_d]
+        vec![pr.rho_c, pr.mu_c, hs.k_c, self.cbrt_pr, pr.diameter, self.nusselt, self.rcp_d, hs.cp_d]
     }
 }
 
@@ -802,9 +911,13 @@ struct HeatLinks<'a> {
     ud: &'a [GpuField; 3],
     ctl: &'a GpuArray,
     coef: &'a GpuArray,
-    /// The cells' diameters of the population balance (any array without one: `pop` says whether they are read).
+    /// The cells' diameters of the population balance or of the expanding gas (any array without either: `pop` says whether they are read, `gas` whether the
+    /// dispersed phase's density of the cell is).
     dia: &'a wgpu::Buffer,
     pop: bool,
+    gas: bool,
+    /// The dispersed fraction before the transport (shared with the expanding gas).
+    alpha_old: &'a GpuArray,
     /// The turbulence's eddy viscosity of the cells and wall viscosity of the boundary faces (any arrays without turbulence).
     nut: &'a wgpu::Buffer,
     wall_nu: &'a wgpu::Buffer,
@@ -818,8 +931,6 @@ struct HeatDev {
     tc: GpuArray,
     td: GpuArray,
     q: GpuArray,
-    /// The dispersed fraction before the transport: the transport's first command copies it (the host's `alpha_old`); `load` sets it to the loaded one.
-    alpha_old: GpuArray,
     /// The unknowns of the two solves: they start from the old temperatures (the assembly copies them) and the exchange reads what they hold.
     xc: GpuArray,
     xd: GpuArray,
@@ -845,7 +956,7 @@ impl HeatDev {
         let (ctx, prec) = (dev.ctx.clone(), dev.prec);
         let arr = |label: &str, len: usize, comps: usize| GpuArray::new(&ctx, prec, label, len, comps);
         let (tc, td, q) = (arr("heat-tc", n, 1)?, arr("heat-td", n, 1)?, arr("heat-q", n, 1)?);
-        let alpha_old = arr("alpha-old", n, 1)?;
+        let alpha_old = l.alpha_old.clone();
         let (xc, xd) = (arr("heat-xc", n, 1)?, arr("heat-xd", n, 1)?);
         let a = [dev.matrix()?, dev.matrix()?];
         let dface = arr("heat-conduction", ni.max(1), 1)?;
@@ -869,7 +980,7 @@ impl HeatDev {
             (Ii, l.dia),
             (Oa, &hcell.buf),
         ];
-        push(&mut before, eop(dev, "k_eu_hprep", &[], &vel, &k.prep(pr, hs), &[u32::from(l.pop), k.model], n))?;
+        push(&mut before, eop(dev, "k_eu_hprep", &[], &vel, &k.prep(pr, hs), &[u32::from(l.pop), k.model, u32::from(l.gas)], n))?;
         for (ph, m) in a.iter().enumerate() {
             let (flux, told) = if ph == 0 { (l.gc, &tc) } else { (l.gd, &td) };
             push(
@@ -896,11 +1007,11 @@ impl HeatDev {
         let mut after = Plan::new();
         let exch_io = [(Ia, &xc.buf), (Ib, &xd.buf), (Ic, &l.alpha.buf), (Id, &hcell.buf), (Ie, &l.ctl.buf), (Oa, &tc.buf), (Ob, &td.buf), (Oc, &q.buf)];
         push(&mut after, eop(dev, "k_eu_hexch", &[], &exch_io, &[k.rcp_c], &[], n))?;
-        Ok(HeatDev { tc, td, q, alpha_old, xc, xd, a, dface, shares, tpar, hcell, before, after })
+        Ok(HeatDev { tc, td, q, xc, xd, a, dface, shares, tpar, hcell, before, after })
     }
 
-    /// Write the host's temperatures and heat, the thermal conditions of the patches, and the dispersed fraction as the one before the transport (a
-    /// state between steps has no other: the host's `heat_step` takes `alpha_old` as an argument).
+    /// Write the host's temperatures and heat and the thermal conditions of the patches (the dispersed fraction before the transport is the solver's: a
+    /// state between steps has no other, the host's `heat_step` takes `alpha_old` as an argument).
     fn load(&self, s: &TwoFluid) -> Result<(), String> {
         let hs = s.heat.as_ref().ok_or("the device has heat transfer and the case has none")?;
         let n = self.tc.len;
@@ -910,8 +1021,7 @@ impl HeatDev {
         self.tpar.upload(&thermal_table(s)?)?;
         self.tc.upload(&hs.tc)?;
         self.td.upload(&hs.td)?;
-        self.q.upload(&hs.q)?;
-        self.alpha_old.upload(&s.alpha)
+        self.q.upload(&hs.q)
     }
 
     /// Copy the temperatures and the heat of the last step to the host's state.
@@ -930,6 +1040,192 @@ impl HeatDev {
 /// The stopping rule of the heat solves of a step: the host's (a normalised residual of 1e-12 and at most 1000 iterations, `TwoFluid::heat_step`).
 fn heat_controls(_prec: Precision) -> Controls {
     Controls { tolerance: 1e-12, rel_tol: 0.0, max_iter: 1000 }
+}
+
+// ---- expanding gas (work package E9) ---------------------------------------------------------------------------------------------
+
+/// The offset of the static pressure of every cell, rho_c |g| (top - x.up) (the host's `static_pressure` without the pressure: `top` and the cells' places are
+/// the host's), and the cell highest against gravity, where the pressure's level is held without a pressure outlet (`top_cell`). Both are the host's expressions,
+/// which are private there.
+fn gas_geometry(s: &TwoFluid) -> (Vec<f64>, usize) {
+    let g = s.settings.gravity;
+    let up = up_of(g);
+    let rho = s.settings.pair.rho_c;
+    let gn = norm(g);
+    let cc = s.m.mesh.cell_centres();
+    let top = s.m.mesh.points().iter().map(|x| dot(*x, up)).fold(f64::NEG_INFINITY, f64::max);
+    let hyd = cc.iter().map(|x| rho * gn * (top - dot(*x, up))).collect();
+    let held = (0..cc.len()).max_by(|&a, &b| dot(cc[a], up).total_cmp(&dot(cc[b], up))).unwrap_or(0);
+    (hyd, held)
+}
+
+/// The arrays of the solver the gas plans read.
+struct GasLinks<'a> {
+    alpha: &'a GpuArray,
+    alpha_old: &'a GpuArray,
+    gd: &'a GpuArray,
+    p: &'a GpuArray,
+    ctl: &'a GpuArray,
+    /// The heat's temperature of the dispersed phase (any array without heat: `heat` says whether it is read).
+    td: &'a GpuArray,
+    heat: bool,
+    part: &'a GpuArray,
+    dummy: &'a GpuArray,
+    groups: usize,
+    /// The cells' diameters with the gas's density and flags: the population balance's, or the gas's own.
+    dia: &'a GpuArray,
+    pop: Option<&'a PopDev>,
+}
+
+/// The expanding gas on the device (work package E9): the ideal gas's density in every cell, the mass that is carried, the dilatation and the compressibility the
+/// pressure equation takes, the flags, the ledger of what crossed the boundaries, and the plans that start the gas, update it after the transport and sum the
+/// expansion for the level flux of the degassing surface.
+struct GasDev {
+    /// The gas state of the cells, 5 planes (see `eulerian.wgsl`): the mass, the dilatation, the compressibility, the pressure the density was taken at, and the
+    /// static pressure's offset.
+    gst: GpuArray,
+    /// The cells' diameters with the density and flags (planes 4 and 5): the population balance's array when the case has one.
+    dia: GpuArray,
+    /// The mass that crossed each boundary face in the step's sub-steps: carried in, carried out (2 planes of the boundary faces).
+    gacc: GpuArray,
+    /// The class table of a case without a population balance (its diameter and Eotvos constants), kept for the kernel that makes the diameters.
+    _tab: Option<GpuArray>,
+    /// The static pressure's offset of every cell and the cell that holds the pressure's level (the host's geometry).
+    hyd: Vec<f64>,
+    held: usize,
+    /// The cells' volumes (the host's, for the gas mass).
+    vol: Vec<f64>,
+    tomiyama: bool,
+    /// The start of the gas (`init_gas`), run once at the head of the first transport, and the update after every transport (`gas_update`, the classes' renormalisation
+    /// and the diameters again); `expansion` sums the dilatation times the volume into the control block for the level flux of the degassing surface.
+    init: Plan,
+    update: Plan,
+    expansion: Plan,
+    /// The host's view of what the device did: the gas is started, the start is due in the next transport, the gas mass at the start and what crossed the
+    /// boundaries since.
+    started: bool,
+    due: bool,
+    mass0: f64,
+    mass_in: f64,
+    mass_out: f64,
+}
+
+impl GasDev {
+    fn new(dev: &FvDevice, s: &TwoFluid, l: &GasLinks) -> Result<GasDev, String> {
+        // the state's own settings are what the host's methods read (`gas_density`, `td_at`); they are the case's, unless a test changed them
+        let gs = s.gas.as_ref().map(|g| g.s).or(s.settings.gas).ok_or("the case has no expanding gas")?;
+        let (n, nb) = (dev.n_cells(), dev.n_boundary());
+        let (ctx, prec) = (dev.ctx.clone(), dev.prec);
+        let pr = &s.settings.pair;
+        let gst = GpuArray::new(&ctx, prec, "gas-state", n, 5)?;
+        let gacc = GpuArray::new(&ctx, prec, "gas-ledger-terms", nb, 2)?;
+        let (hyd, held) = gas_geometry(s);
+        let tomiyama = matches!(pr.lift, LiftModel::Tomiyama);
+        let heat = u32::from(l.heat);
+        let scalars = [gs.p_ref, gs.molar_mass, R_UNIVERSAL, gs.temperature];
+        // the diameters again from the cells' density: the population balance's own plan, or the same kernel with no classes
+        let mut refresh = Plan::new();
+        let mut tab = None;
+        match l.pop {
+            Some(pd) => refresh.extend(&pd.d32),
+            None => {
+                let t = GpuArray::new(&ctx, prec, "gas-table", 4, 1)?;
+                t.upload(&[pr.diameter, eotvos_g(pr) * (pr.rho_c - pr.rho_d).abs(), pr.surface_tension, 0.0])?;
+                let flags = 1 | (u32::from(tomiyama) << 1) | 4;
+                push(&mut refresh, eop(dev, "k_eu_d32", &[], &[(Ia, &l.dummy.buf), (Ic, &t.buf), (Oa, &l.dia.buf)], &d32_scalars(pr), &[0, 0, 0, 0, 0, flags], n))?;
+                tab = Some(t);
+            }
+        }
+        let mut init = Plan::new();
+        push(&mut init, eop(dev, "k_eu_gasinit", &[], &[(Ia, &l.p.buf), (Ib, &l.td.buf), (Ic, &l.alpha.buf), (Oa, &gst.buf), (Ob, &l.dia.buf)], &scalars, &[heat], n))?;
+        push(&mut init, eop(dev, "k_eu_wsum", &[Vol], &[(Ia, &gst.buf), (Oa, &l.part.buf)], &[], &[0], n))?;
+        push(&mut init, eop(dev, "k_red_fin", &[], &[(Ia, &l.part.buf), (Oa, &l.ctl.buf)], &[], &[CTL_GAS_START as u32, l.groups as u32], 256))?;
+        init.extend(&refresh);
+        let mut update = Plan::new();
+        let upd_io = [(Ia, &l.p.buf), (Ib, &l.td.buf), (Ic, &l.alpha_old.buf), (Id, &l.gd.buf), (Ie, &l.ctl.buf), (Oa, &l.dia.buf), (Ob, &l.alpha.buf), (Og, &gst.buf)];
+        push(&mut update, eop(dev, "k_eu_gas", &[Own, Cst, Cfc, Vol], &upd_io, &scalars, &[heat], n))?;
+        if let Some(pd) = l.pop {
+            // the classes scaled to the new fraction (`PopBal::renormalise`): the totals of every cell first, then the chunks
+            for ch in 0..pd.chunks() {
+                push(&mut update, eop(dev, "k_eu_ctot", &[], &[(Ia, &pd.frac[ch].buf), (Oa, &pd.total.buf)], &[], &pd.ints(ch, 0), n))?;
+            }
+            for ch in 0..pd.chunks() {
+                let mut ints = pd.ints(ch, 0);
+                ints[3] = u32::MAX;
+                let norm_io = [(Ia, &l.alpha.buf), (Ib, &pd.total.buf), (Ic, &pd.tab.buf), (Ig, &l.ctl.buf), (Oa, &pd.frac[ch].buf)];
+                push(&mut update, eop(dev, "k_eu_renorm", &[], &norm_io, &[], &ints, n))?;
+            }
+        }
+        update.extend(&refresh);
+        let mut expansion = Plan::new();
+        push(&mut expansion, eop(dev, "k_eu_wsum", &[Vol], &[(Ia, &gst.buf), (Oa, &l.part.buf)], &[], &[1], n))?;
+        push(&mut expansion, eop(dev, "k_red_fin", &[], &[(Ia, &l.part.buf), (Oa, &l.ctl.buf)], &[], &[CTL_EXPANSION as u32, l.groups as u32], 256))?;
+        let vol = s.m.mesh.cell_volumes().to_vec();
+        Ok(GasDev {
+            gst,
+            dia: l.dia.clone(),
+            gacc,
+            _tab: tab,
+            hyd,
+            held,
+            vol,
+            tomiyama,
+            init,
+            update,
+            expansion,
+            started: false,
+            due: false,
+            mass0: 0.0,
+            mass_in: 0.0,
+            mass_out: 0.0,
+        })
+    }
+
+    /// Write the host's gas state: the mass, the dilatation, the compressibility and the pressure the density was taken at (when the host has one), and the
+    /// geometry; the density and the flags are in the cells' diameters, which `PopDev::load` writes with a population balance and this does without.
+    fn load(&mut self, s: &TwoFluid, pop: bool) -> Result<(), String> {
+        let g = s.gas.as_ref().ok_or("the device has expanding gas and the case has none")?;
+        let n = self.hyd.len();
+        let valid = g.p_used.len() == n;
+        if g.rho.len() != n || g.mass.len() != n || g.dilatation.len() != n || g.compress.len() != n || !(valid || g.p_used.is_empty()) {
+            return Err("the case's gas state does not fit the mesh".into());
+        }
+        let mut st = vec![0.0; 5 * n];
+        st[..n].copy_from_slice(&g.mass);
+        st[n..2 * n].copy_from_slice(&g.dilatation);
+        st[2 * n..3 * n].copy_from_slice(&g.compress);
+        if valid {
+            st[3 * n..4 * n].copy_from_slice(&g.p_used);
+        }
+        st[4 * n..].copy_from_slice(&self.hyd);
+        self.gst.upload(&st)?;
+        if !pop {
+            self.dia.upload(&dia_planes(s, self.tomiyama))?;
+        }
+        self.started = g.started;
+        self.due = false;
+        self.mass0 = g.mass0;
+        self.mass_in = g.mass_in;
+        self.mass_out = g.mass_out;
+        Ok(())
+    }
+
+    /// Copy the gas state to the host's.
+    fn to_host(&self, s: &mut TwoFluid) -> Result<(), String> {
+        let g = s.gas.as_mut().ok_or("the device has expanding gas and the case has none")?;
+        let n = self.hyd.len();
+        let (st, dia) = (self.gst.download()?, self.dia.download()?);
+        g.mass = st[..n].to_vec();
+        g.dilatation = st[n..2 * n].to_vec();
+        g.compress = st[2 * n..3 * n].to_vec();
+        g.p_used = if dia[5 * n + 1] > 0.5 { st[3 * n..4 * n].to_vec() } else { Vec::new() };
+        g.rho = dia[4 * n..5 * n].to_vec();
+        g.started = dia[5 * n] > 0.5;
+        g.mass0 = self.mass0;
+        g.mass_in = self.mass_in;
+        g.mass_out = self.mass_out;
+        Ok(())
+    }
 }
 
 /// The arrays and plans of the solver that the tests and the host do not address by name.
@@ -971,8 +1267,8 @@ struct Inner {
     finish: Plan,
     before: Plan,
     before_first: Plan,
-    /// `before_first` with the population balance's sources ahead of it (work package E7): the first corrector of a step runs this one when the
-    /// case has break-up or coalescence; `None` without them.
+    /// `before_first` with the expanding gas's update (work package E9) and the population balance's sources (work package E7) ahead of it: the first corrector
+    /// of a step runs this one when the case has either; `None` without them.
     before_first_src: Option<Plan>,
     after: Plan,
     after_last: Plan,
@@ -995,6 +1291,12 @@ struct Inner {
     pop: Option<PopDev>,
     /// The heat transfer between the phases (work package E8), when the case has it.
     heat: Option<HeatDev>,
+    /// The expanding gas (work package E9), when the case has it.
+    gas: Option<GasDev>,
+    /// The dispersed fraction before the transport (the host's `alpha_old`): copied by the transport's first command with heat or expanding gas, else one number.
+    alpha_old: GpuArray,
+    /// An array of one number for the roles a case does not use.
+    dummy: GpuArray,
 }
 
 /// The two-fluid solver on one mesh, on the device.
@@ -1061,8 +1363,9 @@ fn key_of(s: &TwoFluid) -> String {
     // the heat's constants are built into the kernels' scalars (the temperatures, the thermal conditions of the patches and the initial temperatures are
     // data that `load` writes: they are not part of the key)
     let heat = s.heat.as_ref().map(|h| (h.s.model, h.s.cp_c, h.s.k_c, h.s.cp_d, h.s.prandtl_t));
+    // the gas's constants are built into the kernels' scalars too
     format!(
-        "{:?}|{:?}|{}|{:?}|{}|{:?}|{}|{}|{:?}",
+        "{:?}|{:?}|{}|{:?}|{}|{:?}|{}|{}|{:?}|{:?}",
         s.settings.pair,
         s.settings.gravity,
         s.settings.dispersed_no_slip,
@@ -1071,7 +1374,8 @@ fn key_of(s: &TwoFluid) -> String {
         s.settings.bit,
         s.settings.dispersed_turbulent,
         s.turbulence.is_some(),
-        heat
+        heat,
+        s.gas.as_ref().map(|g| g.s).or(s.settings.gas)
     )
 }
 
@@ -1211,7 +1515,9 @@ impl GpuTwoFluid {
     /// absolute temperatures, so every step rounds each cell's temperature and its share of the continuity defect times 300 K to them: a heated
     /// column drifts from the CPU's by about 2e-5 K a step (1.3e-3 K after 60 steps) and its heat balance is off by a few hundredths of a joule
     /// (2.3e-4 of the heat that came in after 20 steps), against the 1e-3 K and 1e-4 that a precision for heat has to hold (`gpu_eulerian_heat.rs`
-    /// repeats the measurements with `GpuTwoFluidOptions::measure_heat_in_32_bit`).
+    /// repeats the measurements with `GpuTwoFluidOptions::measure_heat_in_32_bit`). The expanding gas (work package E9) is not refused in 32-bit numbers: the
+    /// kernels agree with the host's to 2.5e-7, the runs to 3e-4 in every field, the deep column keeps its gas mass to 6e-8 of itself and has the CPU's flux
+    /// ratios, against the 1e-6 and the 5 percent the decision asked (`gpu_eulerian_gas.rs`); with heat it is the heat's refusal that applies.
     fn check_precision(s: &TwoFluid, prec: Precision, options: &GpuTwoFluidOptions) -> Result<(), String> {
         if s.heat.is_some() && prec == Precision::F32 && !options.measure_heat_in_32_bit {
             return Err("the GPU solver does not have heat between the phases in 32-bit numbers (Precision::F32): the temperatures near 300 K are 3e-5 K apart in them, a heated column drifts from the CPU's by 1.3e-3 K in 60 steps and its heat balance is off by 2.3e-4 of the heat that came in after 20 steps (the decision asks 1e-3 K and 1e-4; the decision table of the gpu module has the measurements); use Precision::F64 or run the case on the CPU".into());
@@ -1253,6 +1559,7 @@ impl GpuTwoFluid {
         let open = has_inlet || has_outlet || has_degassing;
         let alpha = arr("alpha", n, 1)?;
         let heat_on = s.heat.is_some();
+        let gas_on = s.gas.is_some();
         let (phi_c, phi_d, flux, gc, gd) = (arr("phi-c", nf, 1)?, arr("phi-d", nf, 1)?, arr("flux", nf, 1)?, arr("gc", nf, 1)?, arr("gd", nf, 1)?);
         // the continuous phase's turbulence: the k-ω SST model on the velocity and the mixture's flux, with the velocity's boundary values as the
         // host's update takes them (the cells' on a boundary that holds no velocity); the dispersion, when the case has it, needs its eddy viscosity
@@ -1310,6 +1617,8 @@ impl GpuTwoFluid {
         let cont = arr("continuity", n, 1)?;
         let bad = arr("non-finite", n, 1)?;
         let dummy = arr("dummy", 1, 1)?;
+        // the dispersed fraction before the transport (the host's `alpha_old`), which the heat's time terms and the gas's dilatation need
+        let alpha_old = arr("alpha-old", if heat_on || gas_on { n } else { 1 }, 1)?;
         // the population balance (work package E6): the classes, and the cells' diameters the interphase kernels read (any array of the right kind
         // without a population: they take the pair's diameter then)
         let mut pop = if s.pop.is_some() { Some(PopDev::new(&dev, s)?) } else { None };
@@ -1317,8 +1626,13 @@ impl GpuTwoFluid {
             // break-up and coalescence (work package E7), when the case has them
             pd.attach_sources(&dev, s, turb.as_ref(), &ctl, &dummy)?;
         }
-        let dia_buf = pop.as_ref().map_or(&dummy.buf, |pd| &pd.dia.buf);
-        let pop_on = u32::from(pop.is_some());
+        // the cells' diameters, which carry each cell's own diameter and Eotvos numbers: the population balance's, or, with expanding gas alone (work package E9),
+        // the gas's own (the diameter follows the density); with the gas they also carry the density and the flags the kernels read
+        let gas_dia = if gas_on && pop.is_none() { Some(arr("gas-diameters", n, DIA_PLANES)?) } else { None };
+        let dia_arr: Option<GpuArray> = pop.as_ref().map(|pd| pd.dia.clone()).or(gas_dia);
+        let dia_buf = dia_arr.as_ref().map_or(&dummy.buf, |a| &a.buf);
+        let pop_on = u32::from(dia_arr.is_some());
+        let gas_flag = u32::from(gas_on);
         let ap = dev.matrix()?;
         let ctl_stage = ctx.staging("eulerian-control", ctl.bytes());
         // the explicit forces: the cell gradients of the continuous phase's velocity (the virtual mass's convective part and the lift force's curl
@@ -1361,12 +1675,27 @@ impl GpuTwoFluid {
                 ctl: &ctl,
                 coef: &coef,
                 dia: dia_buf,
-                pop: pop.is_some(),
+                pop: dia_arr.is_some(),
+                gas: gas_on,
+                alpha_old: &alpha_old,
                 nut: nut_buf,
                 wall_nu: wall_nu_buf,
                 turbulent,
             };
             Some(HeatDev::new(&dev, s, &links)?)
+        } else {
+            None
+        };
+        // the expanding gas (work package E9): its state, the plans that start it and update it after the transport
+        let gas = if gas_on {
+            let dia = dia_arr.as_ref().ok_or("the expanding gas has no array of the cells' diameters")?;
+            let (td, with_heat) = match &heat {
+                Some(hd) => (&hd.td, true),
+                None => (&dummy, false),
+            };
+            let links =
+                GasLinks { alpha: &alpha, alpha_old: &alpha_old, gd: &gd, p: &p.cells, ctl: &ctl, td, heat: with_heat, part: &part, dummy: &dummy, groups, dia, pop: pop.as_ref() };
+            Some(GasDev::new(&dev, s, &links)?)
         } else {
             None
         };
@@ -1394,13 +1723,14 @@ impl GpuTwoFluid {
         let sub_scalars = [pk, PACKING_RAMP.min(0.5 * pk).max(1e-6)];
         let g = s.settings.gravity;
         let kb = 1.0 - pr.rho_c / pr.rho_d;
-        let fb = [g[0] * kb, g[1] * kb, g[2] * kb];
+        // the dispersed phase's buoyancy per unit mass, then gravity and rho_c for the cells' own of the expanding gas (work package E9)
+        let fb = [g[0] * kb, g[1] * kb, g[2] * kb, g[0], g[1], g[2], pr.rho_c];
 
         // ---- the volume fraction's transport: the count of sub-steps, then the sub-steps and the finish -------------------------------
         let mut decide = Plan::new();
-        if let Some(hd) = &heat {
-            // the heat's time terms need the dispersed fraction before it moves (the host's `alpha_old`)
-            dev.copy(&mut decide, &alpha, &hd.alpha_old)?;
+        if heat_on || gas_on {
+            // the heat's time terms and the gas's dilatation need the dispersed fraction before it moves (the host's `alpha_old`)
+            dev.copy(&mut decide, &alpha, &alpha_old)?;
         }
         decide.push(Step::Clear(gd.buf.clone()));
         decide.push(Step::Clear(clipc.buf.clone()));
@@ -1412,6 +1742,10 @@ impl GpuTwoFluid {
             // the boundary faces' means of the continuous phase's flux and the ledger's accumulators of the step start from nothing
             decide.push(Step::Clear(gc.buf.clone()));
             decide.push(Step::Clear(bacc.buf.clone()));
+            if let Some(gd) = &gas {
+                // the gas mass that crossed the boundary faces in the step's sub-steps
+                decide.push(Step::Clear(gd.gacc.buf.clone()));
+            }
         }
         push(&mut decide, eop(&dev, "k_red_max", &[], &[(Ia, &alpha.buf), (Oa, &part.buf)], &[], &[], n))?;
         push(&mut decide, eop(&dev, "k_red_maxfin", &[], &[(Ia, &part.buf), (Oa, &ctl.buf)], &[], &[CTL_ALPHA_MAX, groups as u32], 256))?;
@@ -1467,6 +1801,10 @@ impl GpuTwoFluid {
         if open {
             // what crossed the boundaries in the step: the six sums of the faces' accumulators
             push(&mut finish, eop(&dev, "k_eu_bsum", &[], &[(Ia, &bacc.buf), (Oa, &ctl.buf)], &[], &[nb as u32, 6, CTL_LEDGER as u32], 256))?;
+            if let Some(gd) = &gas {
+                // the gas mass that came in and went out (control slots 14 and 15)
+                push(&mut finish, eop(&dev, "k_eu_bsum", &[], &[(Ia, &gd.gacc.buf), (Oa, &ctl.buf)], &[], &[nb as u32, 2, CTL_GAS as u32], 256))?;
+            }
         }
         // the volumes of the two phases (the host's `volumes`)
         let mut volumes = Plan::new();
@@ -1542,7 +1880,7 @@ impl GpuTwoFluid {
                 &[],
                 &[(Ia, &u6.buf), (Ib, &alpha.buf), (Ic, nut_in), (Id, dia_buf), (Oa, &pair8.buf)],
                 &pair_scalars,
-                &[law, contamination, u32::from(turbulent), td, pop_on],
+                &[law, contamination, u32::from(turbulent), td, pop_on, gas_flag],
                 n,
             ),
         )?;
@@ -1584,7 +1922,7 @@ impl GpuTwoFluid {
                         (Oa, &f6.buf),
                     ],
                     &force_scalars,
-                    &[force_ints[0], force_ints[1], force_ints[2], pop_on],
+                    &[force_ints[0], force_ints[1], force_ints[2], pop_on, gas_flag],
                     n,
                 ),
             )?;
@@ -1646,9 +1984,9 @@ impl GpuTwoFluid {
                 &dev,
                 "k_eu_elim",
                 &[Vol],
-                &[(Ia, &h6.buf), (Ib, &e2.buf), (Ic, &pair8.buf), (Id, &old6.buf), (Ie, &f6.buf), (Ig, &ctl.buf), (Oa, &hbya6.buf), (Ob, &d4.buf)],
+                &[(Ia, &h6.buf), (Ib, &e2.buf), (Ic, &pair8.buf), (Id, &old6.buf), (Ie, &f6.buf), (Ig, &ctl.buf), (Ih, dia_buf), (Oa, &hbya6.buf), (Ob, &d4.buf)],
                 &[pr.rho_c, pr.rho_d],
-                &[],
+                &[gas_flag],
                 n,
             ),
         )?;
@@ -1658,9 +1996,9 @@ impl GpuTwoFluid {
                 &dev,
                 "k_eu_pface",
                 &[Own, Nbr, Wt, Sf],
-                &[(Ia, &hbya6.buf), (Ib, &d4.buf), (Ic, &alpha.buf), (Oa, &star_c.buf), (Ob, &star_d.buf), (Oc, &gam.buf), (Od, &phat.buf)],
+                &[(Ia, &hbya6.buf), (Ib, &d4.buf), (Ic, &alpha.buf), (Id, dia_buf), (Oa, &star_c.buf), (Ob, &star_d.buf), (Oc, &gam.buf), (Od, &phat.buf)],
                 &fb,
-                &[],
+                &[gas_flag],
                 ni,
             ),
         )?;
@@ -1672,9 +2010,9 @@ impl GpuTwoFluid {
                     &dev,
                     "k_eu_obnd",
                     &[Own, Sf],
-                    &[(Ia, &hbya6.buf), (Ib, &d4.buf), (Ic, &afb.buf), (Ik, &bpar.buf), (Oa, &star_c.buf), (Ob, &star_d.buf), (Oc, &gam.buf), (Od, &ffix.buf)],
+                    &[(Ia, &hbya6.buf), (Ib, &d4.buf), (Ic, &afb.buf), (Id, dia_buf), (Ik, &bpar.buf), (Oa, &star_c.buf), (Ob, &star_d.buf), (Oc, &gam.buf), (Od, &ffix.buf)],
                     &fb,
-                    &[],
+                    &[gas_flag],
                     nb,
                 ),
             )?;
@@ -1695,7 +2033,11 @@ impl GpuTwoFluid {
                 ),
             )?;
             push(&mut before, eop(&dev, "k_eu_bsum", &[], &[(Ia, &bsum.buf), (Oa, &ctl.buf)], &[], &[nb as u32, 4, CTL_LEVEL as u32], 256))?;
-            // the level flux of the degassing surface: only without a boundary that holds the pressure
+            // the level flux of the degassing surface: only without a boundary that holds the pressure; the expanding gas's volume is part of it (the sum of
+            // the dilatation times the volume of the cells, which the update of the gas leaves in the arrays)
+            if let (Some(gd), true) = (&gas, has_degassing && !has_outlet) {
+                before.extend(&gd.expansion);
+            }
             push(&mut before, eop(&dev, "k_eu_lvl", &[], &[(Oa, &ctl.buf)], &[], &[u32::from(!has_outlet)], 1))?;
             push(
                 &mut before,
@@ -1724,20 +2066,39 @@ impl GpuTwoFluid {
         dev.zero_matrix(&mut before, &ap);
         dev.laplacian(&mut before, &ap, &gam, &p, None)?;
         push(&mut before, eop(&dev, "k_eu_psrc", &[Own, Cst, Cfc, Fpat], &[(Ia, &phat.buf), (Ib, &ffix.buf), (Ic, &p.bc_table), (Oa, &ap.source.buf)], &[], &[], n))?;
+        if let Some(gd) = &gas {
+            // the expanding gas's terms: the dilatation the liquid makes room for, and the gas's response to the correction's pressure change, implicitly
+            let io = [(Ia, &gd.gst.buf), (Ib, &gd.dia.buf), (Ic, &ctl.buf), (Oa, &ap.source.buf), (Ob, &ap.diag.buf)];
+            push(&mut before, eop(&dev, "k_eu_gasp", &[Vol], &io, &[], &[], n))?;
+        }
         if !has_outlet {
-            // no boundary holds the pressure: its level is held in cell 0 where it is (the pinned value is the pressure before the solve, which
-            // `before` runs ahead of)
-            push(&mut before, eop(&dev, "k_pin", &[], &[(Ia, &p.cells.buf), (Oa, &ap.source.buf), (Ob, &ap.diag.buf)], &[], &[0], 1))?;
+            match &gas {
+                // no boundary holds the pressure: with expanding gas its level matters, and the cell highest against gravity holds it at 0 (the host's `held`)
+                Some(gd) => push(&mut before, eop(&dev, "k_eu_gpin", &[], &[(Oa, &ap.source.buf), (Ob, &ap.diag.buf)], &[], &[gd.held as u32], 1))?,
+                // its level is held in cell 0 where it is (the pinned value is the pressure before the solve, which `before` runs ahead of)
+                None => push(&mut before, eop(&dev, "k_pin", &[], &[(Ia, &p.cells.buf), (Oa, &ap.source.buf), (Ob, &ap.diag.buf)], &[], &[0], 1))?,
+            }
         }
         let mut before_first = snapshot.clone();
         before_first.extend(&before);
         // the step's first corrector begins with the population balance's sources, when the case has them: after the transport, before the
         // velocities are kept as the old ones and the phase pair's terms are made (the host's `population_step` is there)
-        let before_first_src = pop.as_ref().and_then(|pd| pd.src.as_ref()).map(|src| {
-            let mut plan = src.plan.clone();
+        // and, with expanding gas (work package E9), the gas's update ahead of them: the host's order is the transport, the gas, the classes' renormalisation,
+        // the population balance's sources
+        let src_plan = pop.as_ref().and_then(|pd| pd.src.as_ref()).map(|src| src.plan.clone());
+        let before_first_src = if gas.is_some() || src_plan.is_some() {
+            let mut plan = Plan::new();
+            if let Some(gd) = &gas {
+                plan.extend(&gd.update);
+            }
+            if let Some(sp) = &src_plan {
+                plan.extend(sp);
+            }
             plan.extend(&before_first);
-            plan
-        });
+            Some(plan)
+        } else {
+            None
+        };
 
         let mut after = Plan::new();
         push(
@@ -1784,9 +2145,9 @@ impl GpuTwoFluid {
                 &dev,
                 "k_eu_pbnd",
                 &[Own, Fpat, Sf],
-                &[(Ia, &p.cells.buf), (Ib, &hbya6.buf), (Ic, &p.bc_table), (Id, &d4.buf), (Ie, &afb.buf), (Ig, &coef.buf), (Ih, &ffix.buf), (Oa, &p.boundary.buf)],
+                &[(Ia, &p.cells.buf), (Ib, &hbya6.buf), (Ic, &p.bc_table), (Id, &d4.buf), (Ie, &afb.buf), (Ig, &coef.buf), (Ih, &ffix.buf), (Ii, dia_buf), (Oa, &p.boundary.buf)],
                 &fb,
-                &[],
+                &[gas_flag],
                 nb,
             ),
         )?;
@@ -1802,6 +2163,7 @@ impl GpuTwoFluid {
                     (Ib, &d4.buf),
                     (Ic, &gp3.buf),
                     (Id, &p.cells.buf),
+                    (Ie, dia_buf),
                     (Oa, &uc[0].cells.buf),
                     (Ob, &uc[1].cells.buf),
                     (Oc, &uc[2].cells.buf),
@@ -1811,7 +2173,7 @@ impl GpuTwoFluid {
                     (Oh, &bad.buf),
                 ],
                 &fb,
-                &[],
+                &[gas_flag],
                 n,
             ),
         )?;
@@ -1895,6 +2257,9 @@ impl GpuTwoFluid {
             sub_scalars,
             pop,
             heat,
+            gas,
+            alpha_old,
+            dummy,
         };
         Ok(GpuTwoFluid {
             dev,
@@ -1955,6 +2320,10 @@ impl GpuTwoFluid {
         self.h_min = s.h_min;
         self.forget_courant();
         self.alpha.upload(&s.alpha)?;
+        if self.w.heat.is_some() || self.w.gas.is_some() {
+            // a state between steps has no other dispersed fraction before the transport (the host's `heat_step` and `gas_update` take `alpha_old` as an argument)
+            self.w.alpha_old.upload(&s.alpha)?;
+        }
         for i in 0..3 {
             self.uc[i].load(&s.uc[i])?;
             self.ud[i].load(&s.ud[i])?;
@@ -1981,6 +2350,13 @@ impl GpuTwoFluid {
             (None, None) => {}
             (Some(_), None) => return Err("the device has heat transfer between the phases and the case has none".into()),
             (None, Some(_)) => return Err("the case has heat transfer between the phases and the device has none".into()),
+        }
+        // the expanding gas: its state, the density and the flags (the cells' diameters), and the ledger of its mass
+        match (self.w.gas.as_mut(), s.gas.as_ref()) {
+            (Some(gd), Some(_)) => gd.load(s, self.w.pop.is_some())?,
+            (None, None) => {}
+            (Some(_), None) => return Err("the device has expanding gas and the case has none".into()),
+            (None, Some(_)) => return Err("the case has expanding gas and the device has none".into()),
         }
         self.heat_info = None;
         self.time = s.time;
@@ -2026,6 +2402,10 @@ impl GpuTwoFluid {
         // the temperatures of the two phases and the heat of the last step
         if let Some(hd) = &self.w.heat {
             hd.to_host(s)?;
+        }
+        // the expanding gas: the density, the mass, the dilatation, the compressibility and the pressure of the density, with the ledger of its mass
+        if let Some(gd) = &self.w.gas {
+            gd.to_host(s)?;
         }
         s.time = self.time;
         s.ledger = self.ledger;
@@ -2158,7 +2538,17 @@ impl GpuTwoFluid {
                     renormalise.push(eop(&self.dev, "k_eu_renorm", &[], &norm_io, &[], &ints, nc)?);
                 }
             }
-            self.w.sub_ops.push(SubOps { flux, advect, update, renormalise });
+            // the gas mass moves with the same fluxes (work package E9)
+            let mut gas_ops = Vec::new();
+            if let Some(gd) = &w.gas {
+                let (td, tpar) = match &w.heat {
+                    Some(hd) => (&hd.td.buf, &hd.tpar.buf),
+                    None => (&w.dummy.buf, &w.dummy.buf),
+                };
+                let io = [(Ia, &w.gface.buf), (Ib, &gd.dia.buf), (Ic, td), (Ie, tpar), (Ig, &w.ctl.buf), (Ik, &w.bpar.buf), (Oa, &gd.gst.buf), (Ob, &gd.gacc.buf)];
+                gas_ops.push(eop(&self.dev, "k_eu_gasadv", &[Own, Nbr, Cst, Cfc, Vol], &io, &[], &[k, u32::from(w.heat.is_some())], nc)?);
+            }
+            self.w.sub_ops.push(SubOps { flux, advect, gas: gas_ops, update, renormalise });
         }
         Ok(())
     }
@@ -2190,6 +2580,27 @@ impl GpuTwoFluid {
             l.level_in += ctl[CTL_LEDGER + 4];
             l.level_out += ctl[CTL_LEDGER + 5];
         }
+        // the gas mass at the start (the first transport made it) and what crossed the boundaries in this step's sub-steps
+        if let Some(gd) = self.w.gas.as_mut() {
+            if gd.due {
+                gd.mass0 = ctl[CTL_GAS_START];
+                gd.started = true;
+                gd.due = false;
+            }
+            gd.mass_in += ctl[CTL_GAS];
+            gd.mass_out += ctl[CTL_GAS + 1];
+        }
+    }
+
+    /// The first plan of a transport: the start of the expanding gas when it is due (the host's `init_gas`, after the first projection), then the count of
+    /// sub-steps and the housekeeping of the step.
+    fn decide_plan(&self) -> Plan {
+        let mut head = Plan::new();
+        if let Some(gd) = self.w.gas.as_ref().filter(|g| g.due) {
+            head.extend(&gd.init);
+        }
+        head.extend(&self.w.decide);
+        head
     }
 
     /// Move the volume fractions over `dt` with the fluxes of the last step (`TwoFluid::transport`); returns the number of
@@ -2204,7 +2615,7 @@ impl GpuTwoFluid {
         self.set_dt(dt);
         let guess = (self.nsub_last + 1).clamp(1, MAX_SUBSTEPS);
         self.ensure_sub_ops(guess)?;
-        let plan = self.transport_plan(self.w.decide.clone(), 0, guess);
+        let plan = self.transport_plan(self.decide_plan(), 0, guess);
         let mut ctl = self.run_read_control(&plan)?;
         let n = (ctl[CTL_N] as usize).clamp(1, MAX_SUBSTEPS);
         if n > guess {
@@ -2222,7 +2633,7 @@ impl GpuTwoFluid {
     /// the classes' share can be told from the rest ([`EulerianTimes::population`]).
     fn transport_timed(&mut self, dt: f64) -> Result<usize, String> {
         self.set_dt(dt);
-        let ctl = self.run_read_control(&self.w.decide)?;
+        let ctl = self.run_read_control(&self.decide_plan())?;
         let n = (ctl[CTL_N] as usize).clamp(1, MAX_SUBSTEPS);
         self.ensure_sub_ops(n)?;
         let run_timed = |ops: &[Op]| -> f64 {
@@ -2242,6 +2653,7 @@ impl GpuTwoFluid {
         for sub in &self.w.sub_ops[..n] {
             run_timed(&sub.flux);
             classes += run_timed(&sub.advect);
+            run_timed(&sub.gas);
             run_timed(std::slice::from_ref(&sub.update));
             classes += run_timed(&sub.renormalise);
         }
@@ -2290,6 +2702,84 @@ impl GpuTwoFluid {
         })
     }
 
+    /// The expanding gas's start from the current state (the host's `init_gas`: the density of every cell from the hydrostatic pressure, the mass alpha rho, the
+    /// gas mass at the start), for the stage tests; a step does it at the head of its first transport, after the first projection. Does nothing when the gas
+    /// has started.
+    #[doc(hidden)]
+    pub fn init_gas(&mut self) -> Result<(), String> {
+        let gd = self.w.gas.as_ref().ok_or("the solver has no expanding gas")?;
+        if gd.started {
+            return Ok(());
+        }
+        let plan = gd.init.clone();
+        let ctx = self.dev.ctx.clone();
+        let ctl = ctx.guarded(|| self.run_read_control(&plan))?;
+        let gd = self.w.gas.as_mut().ok_or("the solver has no expanding gas")?;
+        gd.mass0 = ctl[CTL_GAS_START];
+        gd.started = true;
+        gd.due = false;
+        Ok(())
+    }
+
+    /// The expanding gas's update over `dt` s from the current state (the host's `gas_update` with the dispersed fraction before the transport that the transport's
+    /// first command kept, or that `load` and [`GpuTwoFluid::set_alpha_old`] set, and with a population balance the classes' renormalisation and the diameters
+    /// again): the density of every cell from the present pressure and temperature, the volume fraction from the mass, the dilatation and the compressibility.
+    /// A step runs the same plan ahead of its first corrector's assembly (after the heat stage's start when there is heat); for the stage tests.
+    #[doc(hidden)]
+    pub fn gas_update(&mut self, dt: f64) -> Result<(), String> {
+        if !(dt.is_finite() && dt > 0.0) {
+            return Err(format!("the time step must be a positive number, not {dt}"));
+        }
+        let plan = self.w.gas.as_ref().ok_or("the solver has no expanding gas")?.update.clone();
+        self.set_dt(dt);
+        self.dev.exec(|p| {
+            p.extend(&plan);
+            Ok(())
+        })
+    }
+
+    /// The gas mass carried over `h` s with the dispersed volume fluxes `g` (one number per face, as `TwoFluid::transport`'s sub-step makes them; the boundary
+    /// faces' as the host's `gas_advect` takes them) from the current state: the host's `thermo::gas_advect`, one sub-step. Returns what crossed the boundary
+    /// faces, the mass that came in and the mass that went out, kg. For the stage tests; the state's fluxes of the transport (`gface`) are overwritten.
+    #[doc(hidden)]
+    pub fn gas_advect_stage(&mut self, g: &[f64], h: f64) -> Result<(f64, f64), String> {
+        let gd = self.w.gas.as_ref().ok_or("the solver has no expanding gas")?;
+        if g.len() != self.dev.n_faces() {
+            return Err(format!("{} face fluxes for a mesh of {} faces", g.len(), self.dev.n_faces()));
+        }
+        let acc = gd.gacc.clone();
+        self.ensure_sub_ops(1)?;
+        self.w.gface.upload(g)?;
+        // one sub-step of h s in the control block
+        let prec = self.dev.prec;
+        self.dev.ctx.write(&self.w.ctl.buf, (CTL_N * prec.bytes()) as u64, &pack(prec, &[1.0, h]));
+        let mut plan = Plan::new();
+        plan.push(Step::Clear(acc.buf.clone()));
+        for op in &self.w.sub_ops[0].gas {
+            plan.push(Step::Dispatch(op.clone()));
+        }
+        let nb = self.dev.n_boundary();
+        push(&mut plan, eop(&self.dev, "k_eu_bsum", &[], &[(Ia, &acc.buf), (Oa, &self.w.ctl.buf)], &[], &[nb as u32, 2, CTL_GAS as u32], 256))?;
+        let ctx = self.dev.ctx.clone();
+        let ctl = ctx.guarded(|| self.run_read_control(&plan))?;
+        Ok((ctl[CTL_GAS], ctl[CTL_GAS + 1]))
+    }
+
+    /// The gas mass in the domain, kg (the host's `gas_mass`, from the device's mass: `None` without expanding gas) and how far it is from the start plus what the
+    /// boundaries carried (`gas_mass_imbalance`): round-off.
+    pub fn gas_mass(&self) -> Result<Option<f64>, String> {
+        let Some(gd) = &self.w.gas else { return Ok(None) };
+        let n = self.dev.n_cells();
+        let st = gd.gst.download()?;
+        Ok(Some(st[..n].iter().zip(&gd.vol).map(|(m, v)| m * v).sum()))
+    }
+
+    /// See [`GpuTwoFluid::gas_mass`]: the gas mass less the start's and what crossed the boundaries since, kg.
+    pub fn gas_mass_imbalance(&self) -> Result<Option<f64>, String> {
+        let (Some(gd), Some(mass)) = (&self.w.gas, self.gas_mass()?) else { return Ok(None) };
+        Ok(Some(mass - (gd.mass0 + gd.mass_in - gd.mass_out)))
+    }
+
     /// The heat transfer between the phases over `dt` s from the current state (the host's `heat_step`, with the dispersed fraction before the transport
     /// that the transport's first command kept, or that `load` and [`GpuTwoFluid::set_alpha_old`] set): the population balance's sources first when the
     /// case has them (the Sauter mean diameters the Nusselt number reads are the ones after them: the host's order), then the matrices of the two phases,
@@ -2309,7 +2799,10 @@ impl GpuTwoFluid {
     /// sets it to the loaded fraction, the transport to the one it started from).
     #[doc(hidden)]
     pub fn set_alpha_old(&self, alpha_old: &[f64]) -> Result<(), String> {
-        self.w.heat.as_ref().ok_or("the solver has no heat transfer")?.alpha_old.upload(alpha_old)
+        if self.w.heat.is_none() && self.w.gas.is_none() {
+            return Err("the solver has neither heat transfer nor expanding gas".into());
+        }
+        self.w.alpha_old.upload(alpha_old)
     }
 
     /// What the two heat solves of the last step did (the continuous and the dispersed phase's: iterations, residuals), `None` before the first or without heat.
@@ -2322,6 +2815,18 @@ impl GpuTwoFluid {
     /// are, and the two agree to the solves' tolerance) and the exchange after them. A profiled step runs the sources in a submission of their own.
     fn heat_stage(&mut self) -> Result<(), String> {
         let mut before = Plan::new();
+        // the expanding gas's update comes first (the host's order: the transport, the gas, the classes' renormalisation, the population balance's sources, the
+        // heat): the heat's coefficients take the gas density and the diameters it leaves
+        if let Some(gd) = &self.w.gas {
+            if self.profile {
+                let t = Instant::now();
+                self.dev.run(&gd.update);
+                self.dev.wait();
+                self.times.gas += t.elapsed().as_secs_f64();
+            } else {
+                before.extend(&gd.update);
+            }
+        }
         if let Some(src) = self.w.pop.as_ref().and_then(|pd| pd.src.as_ref()) {
             // the sources have not run in this step (the transport's first command cleared the flag, and a stage test starts from a state that no step ended in)
             let mut sources = Plan::new();
@@ -2475,12 +2980,19 @@ impl GpuTwoFluid {
     /// One pressure correction (`TwoFluid::correct`): `snapshot` makes the old velocities the current ones first, `last` reads back
     /// the control block with the statistics of the end of the step. `index` is the corrector's place in the step (`None` for a correction
     /// outside the steps' pattern): the solve's first block of iterations is sized by what the corrector of that place needed the step before.
-    /// `sources` is the first corrector of a step: the population balance's break-up and coalescence (work package E7) run ahead of its assembly,
-    /// in its first submission, when the case has them (a profiled step runs them in a submission of their own and times them).
+    /// `sources` is the first corrector of a step: the expanding gas's update (work package E9) and the population balance's break-up and coalescence
+    /// (work package E7) run ahead of its assembly, in its first submission, when the case has them (a profiled step runs them in a submission of their own
+    /// and times them).
     fn corrector(&mut self, st: &mut StepStats, snapshot: bool, last: bool, index: Option<usize>, sources: bool) -> Result<Vec<f64>, String> {
         let mut before = if snapshot { self.w.before_first.clone() } else { self.w.before.clone() };
         if sources && snapshot {
             if self.profile {
+                if let Some(gd) = &self.w.gas {
+                    let t = Instant::now();
+                    self.dev.run(&gd.update);
+                    self.dev.wait();
+                    self.times.gas += t.elapsed().as_secs_f64();
+                }
                 if let Some(src) = self.w.pop.as_ref().and_then(|pd| pd.src.as_ref()) {
                     let t = Instant::now();
                     self.dev.run(&src.plan);
@@ -2582,6 +3094,10 @@ impl GpuTwoFluid {
             // the starting velocities' fluxes need not balance: one correction makes them so before the volume fractions move with them
             self.corrector(&mut st, true, false, None, false)?;
             self.projected = true;
+            // the expanding gas starts from the hydrostatic pressure of that projection, at the head of the transport (the host's `init_gas`)
+            if let Some(gd) = self.w.gas.as_mut() {
+                gd.due = !gd.started;
+            }
         }
         let t = Instant::now();
         st.substeps = self.transport(dt)?;
@@ -2589,8 +3105,8 @@ impl GpuTwoFluid {
             // the population balance's share of it is timed inside
             self.times.transport = t.elapsed().as_secs_f64() - self.times.population;
         }
-        // the heat between the phases (after the transport and, with a population balance, after its sources, which the heat stage runs ahead of its own
-        // assembly: the host's order), then the correctors
+        // the heat between the phases (after the transport and, with expanding gas and a population balance, after their updates, which the heat stage runs ahead
+        // of its own assembly: the host's order), then the correctors
         let heat_on = self.w.heat.is_some();
         if heat_on {
             self.heat_stage()?;
@@ -2600,7 +3116,7 @@ impl GpuTwoFluid {
         let mut ctl = Vec::new();
         for k in 0..correctors {
             // with a turbulence model the statistics of the end of the step ride on its solves, after the last correction, not on the correction's; the
-            // population balance's sources are in the first corrector's plan unless the heat stage has run them
+            // gas's update and the population balance's sources are in the first corrector's plan unless the heat stage has run them
             ctl = self.corrector(&mut st, k == 0, k + 1 == correctors && !turbulent, Some(k), k == 0 && !heat_on)?;
         }
         if turbulent {
@@ -2685,9 +3201,14 @@ impl GpuTwoFluid {
     /// step's transport) and `dcf` (the inner faces' times |S|^2/(d.S)); one number each when the case has none. With a population balance
     /// (work package E6): `popfrac0`, `popfrac1`, ... (the chunks of 8 classes' volume fractions, 8 planes each), `popshare` (the donors'
     /// shares of the last chunk in the last sub-step), `poptotal` (the total of the classes), `popdia` (the cells' Sauter mean diameter, the
-    /// diameter of the interphase forces and the Eotvos numbers of that diameter and of the largest horizontal size: four planes) and `poptab`
+    /// diameter of the interphase forces and the Eotvos numbers of that diameter and of the largest horizontal size, then, since work package E9, the
+    /// dispersed phase's density of the cell and the flags of the expanding gas: six planes) and `poptab`
     /// (the class table); with break-up or coalescence (work package E7) `popeps` (the cells' dissipation rate, then the volume scale of their
-    /// bubbles: two planes), `popsrctab` (the source table) and `popdone` (the flag that says the sources ran in this step).
+    /// bubbles: two planes), `popsrctab` (the source table) and `popdone` (the flag that says the sources ran in this step). With heat or expanding
+    /// gas `alpha_old` (the volume fraction before the transport); with expanding gas (work package E9) `gst` (five planes of the cells: the gas mass, the
+    /// dilatation, the compressibility, the pressure the density was taken at, the static pressure's offset), `gasdia` (the cells' diameters of the gas, the
+    /// six planes of `popdia`; the same array with a population balance) and `gacc` (the boundary faces' gas mass carried in and out, summed over the
+    /// step's sub-steps: two planes).
     #[doc(hidden)]
     pub fn internal(&self, name: &str) -> Result<Vec<f64>, String> {
         let w = &self.w;
@@ -2726,14 +3247,22 @@ impl GpuTwoFluid {
             "nub" => &w.nub,
             "dcell" => &w.dcell,
             "dcf" => &w.dcf,
-            "tc" | "td" | "hq" | "alpha_old" | "hxc" | "hxd" | "hcell" | "hpar" | "hface" | "hshares" | "hdiag_c" | "hupper_c" | "hlower_c" | "hsource_c" | "hdiag_d"
-            | "hupper_d" | "hlower_d" | "hsource_d" => {
+            "alpha_old" => &w.alpha_old,
+            "gst" | "gasdia" | "gacc" => {
+                let gd = w.gas.as_ref().ok_or("the solver has no expanding gas")?;
+                match name {
+                    "gst" => &gd.gst,
+                    "gasdia" => &gd.dia,
+                    _ => &gd.gacc,
+                }
+            }
+            "tc" | "td" | "hq" | "hxc" | "hxd" | "hcell" | "hpar" | "hface" | "hshares" | "hdiag_c" | "hupper_c" | "hlower_c" | "hsource_c" | "hdiag_d" | "hupper_d"
+            | "hlower_d" | "hsource_d" => {
                 let hd = w.heat.as_ref().ok_or("the solver has no heat transfer")?;
                 match name {
                     "tc" => &hd.tc,
                     "td" => &hd.td,
                     "hq" => &hd.q,
-                    "alpha_old" => &hd.alpha_old,
                     "hxc" => &hd.xc,
                     "hxd" => &hd.xd,
                     "hcell" => &hd.hcell,

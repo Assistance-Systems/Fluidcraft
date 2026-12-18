@@ -414,8 +414,10 @@ pub fn dissipation(s: &TwoFluid) -> Vec<f64> {
 }
 
 impl TwoFluid {
-    /// Break-up and coalescence over one time step (after the transport of the classes).
-    pub(crate) fn population_step(&mut self, dt: f64) {
+    /// Break-up and coalescence over one time step (after the transport of the classes). Public (and hidden) so that the tests of the device solver can run
+    /// this stage alone from a state.
+    #[doc(hidden)]
+    pub fn population_step(&mut self, dt: f64) {
         let eps = dissipation(self);
         let scale = self.volume_scale();
         let pr = self.settings.pair;

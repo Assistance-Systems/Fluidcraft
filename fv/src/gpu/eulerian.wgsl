@@ -27,10 +27,16 @@
 //    level   the level flux of each degassing face (the CPU's `level`), nb
 //    bsum    the faces' shares of the five sums of the level flux (degassing outflow, inflow, level weight, area), 4 planes of nb
 //    bacc    the ledger's per-face accumulators of a step (dispersed in, dispersed out, continuous in, continuous out, level in, level out), 6 planes of nb
+//    dia     (work packages E6 and E9) six planes of nc; see `frac` below for the first four; plane 4 the gas density of the cell (the pair's constant until the gas
+//            is started) and plane 5 the two flags of the expanding gas (work package E9): number 0 says the gas is started, number 1 that the compressibility's pressure
+//            `p_used` is valid.  Every kernel that takes the gas's density from the cell (the pair, the forces, the elimination, the buoyancy of the pressure equation,
+//            the heat's heat capacity, the diameters and the volume scale) reads these two planes when its gas flag is on.
+//    gst     (work package E9) the gas state of the cells, five planes of nc: 0 the gas mass per volume of mixture alpha rho, 1 the dilatation, 2 the compressibility,
+//            3 the pressure the density was taken at, 4 the offset rho_c |g| (top - x.up) that makes the static pressure of the pressure p (a geometry: the host writes it)
 //    frac    (the population balance, work package E6) the volume fraction of the size classes, 8 classes to an array, 8 planes of nc each (class 8 k + j of
 //            chunk k is plane j; the planes of a last chunk past the last class are zero); share the donor shares of the chunk in the sub-step, 8 planes of nc;
 //            tot the running total of the classes of a cell; dia the cells' diameters, 4 planes of nc: the Sauter mean diameter d32, the diameter the
-//            interphase forces use (d32 times the cube root of the volume scale of the gas, 1 until the gas is on the device), and the Eotvos numbers of that
+//            interphase forces use (d32 times the cube root of the volume scale of the gas, 1 without gas expansion), and the Eotvos numbers of that
 //            diameter and of the bubble's largest horizontal size (Tomiyama's lift); poptab the class table: 0 the diameter of the settings (cells without
 //            dispersed phase), 1 g |rho_c - rho_d|, 2 the surface tension, 3 free, then the class diameters (ncl), their volumes (ncl), the default
 //            shares (ncl), each patch's inlet shares (ncl per patch) and one flag per patch (1 where the patch has shares of its own)
@@ -42,9 +48,10 @@
 //              17 .. 22 what crossed the boundaries in the step's sub-steps (volumes, split by sign per face and sub-step as the CPU's ledger
 //              does): dispersed in, dispersed out, continuous in, continuous out, level in, level out
 //              23 .. 28 the level flux of the last corrector: the dispersed phase's outflow through the degassing faces, the inlets' inflow, the
-//              level weight, the degassing area, the expansion of the gas (0 until the gas is on the device), the level flux of the whole surface
+//              level weight, the degassing area, the expansion of the gas (sum of dilatation times volume; 0 without gas), the level flux of the whole surface
 //              29 30 the volumes of the dispersed and the continuous phase (`volumes`)
-//              14 15 31 are free (work package E4 took none)
+//              14 15 the gas mass that came in and went out through the boundaries in the step's sub-steps (work package E9)   31 the gas mass at the start
+
 //
 // Every kernel that is encoded for a sub-step index k (`p.i0`) does nothing when k >= n (the host encodes the number of sub-steps it
 // expects before it knows the count).  No float atomics: a cell gathers its faces in increasing face order, which is the order of the
@@ -177,8 +184,9 @@ fn k_eu_dragsweep(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_work
 
 // The drag, the virtual-mass factors and the viscosities of the cells (the first loop of `TwoFluid::correct`).  ia u6, ib alpha, ic the
 // turbulence's eddy viscosity (read when p.i2 is 1, any array otherwise), id the cells' diameters `dia` (read when p.i4 is 1, any array otherwise: with a
-// population balance the diameter and the Eotvos number of a cell are its own, planes 1 and 2 of `dia`; else the pair's, sc[4] and sc[5]); oa pair8.  The
-// continuous phase's viscosity is (mu_c / rho_c + nu_t) + nu_bit, Sato's bubble-induced part last as on the host, and the dispersed phase's mu_d / rho_d,
+// population balance the diameter and the Eotvos number of a cell are its own, planes 1 and 2 of `dia`; else the pair's, sc[4] and sc[5]); oa pair8.  With
+// expanding gas (p.i5 = 1, work package E9) the dispersed phase's density is the cell's own, plane 4 of `dia`, from the moment the flag in plane 5 says the gas
+// is started (the pair's sc[2] before).  The continuous phase's viscosity is (mu_c / rho_c + nu_t) + nu_bit, Sato's bubble-induced part last as on the host, and the dispersed phase's mu_d / rho_d,
 // plus nu_t when p.i3 is 1 (the continuous phase's eddy viscosity in the dispersed phase).
 @compute @workgroup_size(256)
 fn k_eu_pair(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
@@ -190,7 +198,8 @@ fn k_eu_pair(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     let ur = V(ia[3u * n + c] - ia[c], ia[4u * n + c] - ia[n + c], ia[5u * n + c] - ia[2u * n + c]);
     let urm = sqrt(dotv(ur, ur));
     let rc = sc[0];
-    let rd = sc[2];
+    var rd = sc[2];
+    if (p.i5 == 1u && id[5u * n] > real(0.5)) { rd = id[4u * n + c]; }
     var diam = sc[4];
     var eotv = sc[5];
     if (p.i4 == 1u) {
@@ -323,7 +332,8 @@ fn k_eu_liftsweep(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_work
 // alpha_d rho_c |u_r,par|^2 / d max(0, C_w1 + C_w2 d / y).  ia u6, ib pair8, ic id ie the gradients of uc x y z, ig ih ii the gradients of ud x y z
 // (3 planes each; the first three only are read without virtual mass), ij alpha, ik wall4, il the cells' diameters `dia` (read when p.i3 is 1, a
 // population balance: then the cell's own diameter, plane 1, and Eotvos number of the largest horizontal size, plane 3, replace sc[2] and sc[5]; any
-// array otherwise); sc and p.i0 .. p.i2 as above; oa f6.
+// array otherwise); sc and p.i0 .. p.i2 as above, p.i4 1 with expanding gas (work package E9: the dispersed phase's density is the cell's own, plane 4 of
+// `dia`, once the flag in its plane 5 says the gas is started); oa f6.
 @compute @workgroup_size(256)
 fn k_eu_force(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
@@ -334,7 +344,8 @@ fn k_eu_force(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     let a = ij[c];
     let ac = max(real(1) - a, EU_ALPHA_MIN);
     let rc = sc[0];
-    let rd = sc[1];
+    var rd = sc[1];
+    if (p.i4 == 1u && il[5u * n] > real(0.5)) { rd = il[4u * n + c]; }
     var diam = sc[2];
     var eodh = sc[5];
     if (p.i3 == 1u) {
@@ -535,8 +546,8 @@ fn k_eu_opcell(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
 // ---- the partial elimination of drag ---------------------------------------------------------------------------------------------
 //
 // Each cell's 2 x 2 system of the two phases' velocities with drag and the virtual-mass acceleration is solved in terms of the pressure
-// gradient: u_k = HbyA_k - D_k grad p + R_k f_b.  vol; ia h6, ib e2, ic pair8, id old6, ie f6, ig ctl (dt); sc [rho_c, rho_d];
-// oa hbya6, ob d4 (D_c, D_d, R_c, R_d).
+// gradient: u_k = HbyA_k - D_k grad p + R_k f_b.  vol; ia h6, ib e2, ic pair8, id old6, ie f6, ig ctl (dt), ih dia (read when p.i0 is 1, expanding gas: the
+// dispersed phase's density is the cell's own, plane 4, once the flag in plane 5 says the gas is started); sc [rho_c, rho_d]; oa hbya6, ob d4 (D_c, D_d, R_c, R_d).
 @compute @workgroup_size(256)
 fn k_eu_elim(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
@@ -544,7 +555,8 @@ fn k_eu_elim(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     let n = p.nc;
     let dt = ig[0];
     let rc = sc[0];
-    let rd = sc[1];
+    var rd = sc[1];
+    if (p.i0 == 1u && ih[5u * n] > real(0.5)) { rd = ih[4u * n + c]; }
     let v = vol[c];
     let bd = ic[c];
     let bc = ic[n + c];
@@ -575,7 +587,9 @@ fn k_eu_elim(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
 //
 // The predicted face fluxes of the phases, the coefficient of the pressure equation's face (the fraction-weighted sum of the phases'
 // D, without |S|^2/(d.S), which the Laplacian operator multiplies in) and the mixture's predicted flux.  Thread f, p.n = ni.
-// own, nbr, wt, sf; ia hbya6, ib d4, ic alpha; sc the buoyancy per unit mass f_b (3); oa star_c, ob star_d, oc gamma, od phi.
+// own, nbr, wt, sf; ia hbya6, ib d4, ic alpha; sc the buoyancy per unit mass f_b (3), gravity (3) and rho_c; with expanding gas (p.i0 = 1, work package E9) and
+// the gas started (the flag in plane 5 of id, `dia`) the face's buoyancy is the cells' 1 - rho_c / rho_d weighted to the face, times g.S (the host's `fbs`); oa
+// star_c, ob star_d, oc gamma, od phi.
 @compute @workgroup_size(256)
 fn k_eu_pface(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let f = gid(g, nw);
@@ -588,7 +602,11 @@ fn k_eu_pface(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     let s = sf_at(f);
     let hc = V(w * ia[po] + v * ia[q], w * ia[n + po] + v * ia[n + q], w * ia[2u * n + po] + v * ia[2u * n + q]);
     let hd = V(w * ia[3u * n + po] + v * ia[3u * n + q], w * ia[4u * n + po] + v * ia[4u * n + q], w * ia[5u * n + po] + v * ia[5u * n + q]);
-    let sb = sc[0] * s.x + sc[1] * s.y + sc[2] * s.z;
+    var sb = sc[0] * s.x + sc[1] * s.y + sc[2] * s.z;
+    if (p.i0 == 1u && id[5u * n] > real(0.5)) {
+        let fq = w * (real(1) - sc[6] / id[4u * n + po]) + v * (real(1) - sc[6] / id[4u * n + q]);
+        sb = fq * (sc[3] * s.x + sc[4] * s.y + sc[5] * s.z);
+    }
     let rcf = w * ib[2u * n + po] + v * ib[2u * n + q];
     let rdf = w * ib[3u * n + po] + v * ib[3u * n + q];
     let star_c = dotv(hc, s) + rcf * sb;
@@ -733,8 +751,8 @@ fn k_eu_bfix(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
 
 // The pressure outlets (thread i is face ni + i, p.n = nb; the other faces do nothing): the face's predicted fluxes from its cell's HbyA, the
 // coefficient of the pressure equation there (the pressure on the face is the patch's, a fixed value of the Laplacian) and the predicted
-// mixture flux, which the source takes off.  own, sf; ia hbya6, ib d4, ic afb, ik kinds; sc the buoyancy per unit mass f_b (3); oa star_c,
-// ob star_d, oc gamma, od ffix.
+// mixture flux, which the source takes off.  own, sf; ia hbya6, ib d4, ic afb, id dia (the density and the flag of the gas), ik kinds; sc the buoyancy per unit
+// mass f_b (3), gravity (3) and rho_c, p.i0 1 with expanding gas (as in k_eu_pface; an outlet's buoyancy is its cell's); oa star_c, ob star_d, oc gamma, od ffix.
 @compute @workgroup_size(256)
 fn k_eu_obnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = gid(g, nw);
@@ -744,7 +762,10 @@ fn k_eu_obnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     let n = p.nc;
     let po = own[f];
     let s = sf_at(f);
-    let sb = sc[0] * s.x + sc[1] * s.y + sc[2] * s.z;
+    var sb = sc[0] * s.x + sc[1] * s.y + sc[2] * s.z;
+    if (p.i0 == 1u && id[5u * n] > real(0.5)) {
+        sb = (real(1) - sc[6] / id[4u * n + po]) * (sc[3] * s.x + sc[4] * s.y + sc[5] * s.z);
+    }
     let hc = V(ia[po], ia[n + po], ia[2u * n + po]);
     let hd = V(ia[3u * n + po], ia[4u * n + po], ia[5u * n + po]);
     let star_c = dotv(hc, s) + ib[2u * n + po] * sb;
@@ -820,7 +841,7 @@ fn k_eu_flux(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
 // The pressure on the boundary faces, for the cell gradient: what makes the face's flux the fixed one (the cell's value plus
 // (ext - fixed flux) / (D_f |S|^2/(d.S))), the cell's on empty faces, the patch's own on the faces of a pressure outlet (a fixed value of
 // the pressure's field, left as it is).  Thread i is face ni + i, p.n = nb.  own, fpat, sf; ia p, ib hbya6, ic the pressure's conditions,
-// id d4, ie afb, ig coef, ih the fixed fluxes; sc f_b (3); oa the boundary values.
+// id d4, ie afb, ig coef, ih the fixed fluxes, ii dia (as in k_eu_obnd); sc f_b (3), gravity (3) and rho_c, p.i0 1 with expanding gas; oa the boundary values.
 @compute @workgroup_size(256)
 fn k_eu_pbnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = gid(g, nw);
@@ -836,7 +857,10 @@ fn k_eu_pbnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     }
     let s = sf_at(f);
     let af = ie[i];
-    let sb = sc[0] * s.x + sc[1] * s.y + sc[2] * s.z;
+    var sb = sc[0] * s.x + sc[1] * s.y + sc[2] * s.z;
+    if (p.i0 == 1u && ii[5u * n] > real(0.5)) {
+        sb = (real(1) - sc[6] / ii[4u * n + po]) * (sc[3] * s.x + sc[4] * s.y + sc[5] * s.z);
+    }
     let hc = V(ib[po], ib[n + po], ib[2u * n + po]);
     let hd = V(ib[3u * n + po], ib[4u * n + po], ib[5u * n + po]);
     let ext = (real(1) - af) * (dotv(hc, s) + id[2u * n + po] * sb) + af * (dotv(hd, s) + id[3u * n + po] * sb);
@@ -847,8 +871,8 @@ fn k_eu_pbnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
 }
 
 // The velocities from HbyA and the pressure gradient: u_k = HbyA_k - D_k grad p + R_k f_b, into the six component arrays of the cells,
-// and the flag of a cell with a number that is not finite.  ia hbya6, ib d4, ic gp, id p; sc f_b (3); oa .. og the components
-// (uc x y z, ud x y z), oh the flag.
+// and the flag of a cell with a number that is not finite.  ia hbya6, ib d4, ic gp, id p, ie dia (the gas's density and flag); sc f_b (3), gravity (3) and
+// rho_c, p.i0 1 with expanding gas (the cell's own buoyancy 1 - rho_c / rho_d times g once the gas is started); oa .. og the components (uc x y z, ud x y z), oh the flag.
 @compute @workgroup_size(256)
 fn k_eu_ucorr(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
@@ -858,12 +882,21 @@ fn k_eu_ucorr(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     let dd = ib[n + c];
     let rcf = ib[2u * n + c];
     let rdf = ib[3u * n + c];
-    let ux = ia[c] - dc * ic[c] + rcf * sc[0];
-    let uy = ia[n + c] - dc * ic[n + c] + rcf * sc[1];
-    let uz = ia[2u * n + c] - dc * ic[2u * n + c] + rcf * sc[2];
-    let vx = ia[3u * n + c] - dd * ic[c] + rdf * sc[0];
-    let vy = ia[4u * n + c] - dd * ic[n + c] + rdf * sc[1];
-    let vz = ia[5u * n + c] - dd * ic[2u * n + c] + rdf * sc[2];
+    var fx = sc[0];
+    var fy = sc[1];
+    var fz = sc[2];
+    if (p.i0 == 1u && ie[5u * n] > real(0.5)) {
+        let k = real(1) - sc[6] / ie[4u * n + c];
+        fx = sc[3] * k;
+        fy = sc[4] * k;
+        fz = sc[5] * k;
+    }
+    let ux = ia[c] - dc * ic[c] + rcf * fx;
+    let uy = ia[n + c] - dc * ic[n + c] + rcf * fy;
+    let uz = ia[2u * n + c] - dc * ic[2u * n + c] + rcf * fz;
+    let vx = ia[3u * n + c] - dd * ic[c] + rdf * fx;
+    let vy = ia[4u * n + c] - dd * ic[n + c] + rdf * fy;
+    let vz = ia[5u * n + c] - dd * ic[2u * n + c] + rdf * fz;
     oa[c] = ux;
     ob[c] = uy;
     oc[c] = uz;
@@ -1132,12 +1165,13 @@ fn k_eu_popadv(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
 
 // The classes of a chunk scaled to sum to the cell's new volume fraction (`PopBal::renormalise`), after the update of the fractions: by alpha over the
 // total of the classes, or where the total is nothing (below TINY) and there is dispersed volume, alpha times the default shares.  ia alpha (new),
-// ib tot, ig ctl, ic poptab; oa frac.
+// ib tot, ig ctl, ic poptab; oa frac.  p.i3 is the sub-step (nothing happens when it is not below the count of the control block), or 0xffffffff for a
+// renormalisation outside the sub-steps (the gas's, work package E9, which runs once after the transport).
 @compute @workgroup_size(256)
 fn k_eu_renorm(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
     if (c >= p.n) { return; }
-    if (real(p.i3) >= ig[2]) { return; }
+    if (p.i3 != 0xffffffffu && real(p.i3) >= ig[2]) { return; }
     let a = ia[c];
     let t = ib[c];
     if (t > TINY) {
@@ -1152,7 +1186,9 @@ fn k_eu_renorm(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
     }
 }
 
-// The cube root of x >= 1 (the host's `cbrt`): the exponential of a third of the logarithm and a Newton step.
+// The cube root of x > 0 (the host's `cbrt`): the exponential of a third of the logarithm and a Newton step.  The prelude's logarithm takes 1e-30 to 1e30; the
+// ratios of densities of the gas's volume scale and the class sizes' ratios are far inside that, and below 1 the result is as good as above it (measured against
+// the host's `cbrt` on the diameters of 6 x 30 cells, 1e-16 to 2.4e-16 of the diameter in 64-bit numbers).
 fn eu_cbrt(x: real) -> real {
     let y = rexp(rlog(x) / real(3));
     return y - (y * y * y - x) / (real(3) * y * y);
@@ -1161,10 +1197,12 @@ fn eu_cbrt(x: real) -> real {
 // The Sauter mean diameter of the cells and what follows from it (`PopBal::update_d32`, `TwoFluid::pair_at`), chunk by chunk: the sums of the
 // classes' fractions and of fractions over diameters run on in planes 2 and 3 of `dia` from the chunk before in class order (chunk 0 starts them), and
 // the last chunk (bit 0 of p.i5) ends them: d32 = sum / sum of fractions over diameters, the diameter of the settings (poptab 0) where that is not above
-// TINY, into plane 0.  Plane 1 is the diameter the interphase forces use, d32 times the cube root of the volume scale of the gas (1 without gas
-// expansion, which is not on the device: this is where its per-cell scale comes in), plane 2 its Eotvos number g |rho_c - rho_d| d^2 / sigma (poptab
-// 1 and 2, the host's order of operations) and plane 3, with Tomiyama's lift (bit 1 of p.i5), the Eotvos number of the bubble's largest horizontal size
-// d (1 + 0.163 Eo^0.757)^(1/3) (`Pair::eotvos_horizontal`), else 0.  ia frac, ic poptab; oa dia.
+// TINY, into plane 0.  Plane 1 is the diameter the interphase forces use, d32 times the cube root of the volume scale of the gas (rho_d of the settings over the
+// cell's own, plane 4 of `dia`, once the flag in plane 5 says the gas is started, and with the flag of bit 2 of p.i5; 1 without gas expansion), plane 2 its Eotvos
+// number g |rho_c - rho_d| d^2 / sigma (poptab 1 and 2, the host's order of operations; with the gas started g |rho_c - rho_d| of the cell, from the scalars
+// rho_c, g and rho_d of the settings) and plane 3, with Tomiyama's lift (bit 1 of p.i5), the Eotvos number of the bubble's largest horizontal size
+// d (1 + 0.163 Eo^0.757)^(1/3) (`Pair::eotvos_horizontal`), else 0.  A case with gas expansion and no population balance runs it with no classes (p.i1 = 0): the
+// diameter is then the settings' (poptab 0).  ia frac, ic poptab; sc [rho_c, g, rho_d] (read with the flag of bit 2); oa dia.
 @compute @workgroup_size(256)
 fn k_eu_d32(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
@@ -1188,13 +1226,19 @@ fn k_eu_d32(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
     }
     var d32 = ic[0];
     if (a > TINY) { d32 = v / a; }
-    let scale_cbrt = real(1);
+    var scale_cbrt = real(1);
+    var gdr = ic[1];
+    if ((p.i5 & 4u) != 0u && oa[5u * n] > real(0.5)) {
+        let rho = oa[4u * n + c];
+        scale_cbrt = eu_cbrt(sc[2] / rho);
+        gdr = sc[1] * abs(sc[0] - rho);
+    }
     let d = d32 * scale_cbrt;
-    let eo = ic[1] * d * d / ic[2];
+    let eo = gdr * d * d / ic[2];
     var eoh = real(0);
     if ((p.i5 & 2u) != 0u) {
         let dh = d * eu_cbrt(real(1) + real(0.163) * eu_pow(eo, real(0.757)));
-        eoh = ic[1] * dh * dh / ic[2];
+        eoh = gdr * dh * dh / ic[2];
     }
     oa[c] = d32;
     oa[n + c] = d;
@@ -1208,9 +1252,9 @@ fn k_eu_d32(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
 // every cell over the step.  Three kernels, then the Sauter diameters again (`k_eu_d32`):
 //
 //   k_eu_popeps   per cell the dissipation rate the kernels take, eps = 0.09 k^2 / nu_t where nu_t is above TINY and 0 else (`popbal::dissipation`; 0
-//                 without turbulence: p.i0 = 0), and in a second plane the volume of a bubble against its reference volume, `scale` (1 until the gas
-//                 expands on the device, work package E9: this is the line where each cell's own comes in).  ia k, ib nu_t; oa popeps (2 planes of the
-//                 p.n items).
+//                 without turbulence: p.i0 = 0), and in a second plane the volume of a bubble against its reference volume, `scale` (1 without expanding
+//                 gas; with it, once the gas is started, the cell's own: the dispersed density of the settings over the cell's own, plane 4 of `dia`;
+//                 work package E9).  ia k, ib nu_t; oa popeps (2 planes of the p.n items).
 //   k_eu_pop_src  one thread per cell, `cell_sources` of the host: the cell's classes (up to PS_NC) in private arrays, the coalescence rates of the pairs
 //                 (Prince and Blanch's from the cell's dissipation rate and the diameters, or the constant one), the break-up rates of each class at the
 //                 quadrature's nodes of the daughters' volume fraction (Luo and Svendsen's integral, or the constant frequency), then the adaptive inner
@@ -1252,7 +1296,8 @@ var<private> ps_g: array<real, 400>;
 var<private> ps_q1: array<real, 10>;
 var<private> ps_q2: array<real, 10>;
 
-// The dissipation rate of each cell (and the volume scale of its bubbles, 1: work package E9).  ia k, ib nu_t; oa popeps.
+// The dissipation rate of each cell and the volume scale of its bubbles, rho_d of the settings (sc[0]) over the cell's own (plane 4 of `dia`, ic) once the gas is
+// started (p.i1 = 1 with expanding gas and the flag in plane 5 of ic: work package E9), else 1 (`TwoFluid::volume_scale`).  ia k, ib nu_t, ic dia; oa popeps.
 @compute @workgroup_size(256)
 fn k_eu_popeps(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
@@ -1263,7 +1308,9 @@ fn k_eu_popeps(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
         if (nut > TINY) { e = real(0.09) * ia[c] * ia[c] / nut; }
     }
     oa[c] = e;
-    oa[p.n + c] = real(1);
+    var scale = real(1);
+    if (p.i1 == 1u && ic[5u * p.n] > real(0.5)) { scale = sc[0] / ic[4u * p.n + c]; }
+    oa[p.n + c] = scale;
 }
 
 // Class i of cell c in the chunks.
@@ -1584,9 +1631,9 @@ fn k_eu_cstat(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
 // Per cell (the planes of the arrays have p.n = nc items, which a sweep of the tests may change): the interphase coefficient H = Nu k_c / d 6 alpha / d, with the particle Reynolds number of the cell's slip speed, rho_c |u_r| d / mu_c, and
 // the Nusselt number of Ranz and Marshall, 2 + 0.6 Re^(1/2) Pr^(1/3) (p.i1 = 0; the cube root of Pr is a constant), or a constant one (p.i1 = 1); the
 // diameter is the Sauter mean diameter the interphase forces use (the second plane of `dia`) with a population balance (p.i0 = 1) and the pair's otherwise;
-// rho_d c_pd is the pair's constant until the density of the gas is the cell's own (work package E9).  ia ib ic the continuous phase's velocity, id ie ig the
-// dispersed phase's, ih alpha, ii dia (read when p.i0 is 1); oa hcell; sc 0 rho_c, 1 mu_c, 2 k_c, 3 Pr^(1/3), 4 d, 5 Nu (constant model), 6 rho_d c_pd.
-// Binds 9 arrays and the constants.
+// rho_d c_pd is the pair's constant, or with expanding gas (p.i2 = 1, work package E9) the cell's own density (plane 4 of `dia`) times c_pd (sc[7]) once the flag
+// in plane 5 says the gas is started.  ia ib ic the continuous phase's velocity, id ie ig the dispersed phase's, ih alpha, ii dia (read when p.i0 is 1 or p.i2
+// is 1); oa hcell; sc 0 rho_c, 1 mu_c, 2 k_c, 3 Pr^(1/3), 4 d, 5 Nu (constant model), 6 rho_d c_pd, 7 c_pd.  Binds 9 arrays and the constants.
 @compute @workgroup_size(256)
 fn k_eu_hprep(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
@@ -1599,7 +1646,9 @@ fn k_eu_hprep(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     var nu = sc[5];
     if (p.i1 == 0u) { nu = real(2) + real(0.6) * sqrt(max(re, real(0))) * sc[3]; }
     oa[c] = nu * sc[2] / d * real(6) * ih[c] / d;
-    oa[p.n + c] = sc[6];
+    var rcp = sc[6];
+    if (p.i2 == 1u && ii[5u * p.n] > real(0.5)) { rcp = ii[4u * p.n + c] * sc[7]; }
+    oa[p.n + c] = rcp;
 }
 
 // The time term of a phase's matrix: its fraction (1 - alpha, or alpha) floored, times the volume over dt, as the diagonal, and the same of the fraction
@@ -1777,4 +1826,150 @@ fn k_eu_hexch(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     oa[c] = t_cn;
     ob[c] = t_dn;
     oc[c] = cd * (t_dn - before) / dt;
+}
+
+// ---- expanding gas (work package E9: `GasState`, `init_gas`, `gas_update` and `gas_advect` in eulerian/thermo.rs) -----------------------------------------
+//
+// The dispersed phase is an ideal gas, rho_d = p_abs M / (R T_d) with p_abs = p_ref + the static pressure p + rho_c |g| (top - x.up); its mass alpha rho is
+// carried with the dispersed volume flux and the donor cell's density, and the volume fraction follows from it.  The state is `gst` (see the head of this file) and
+// planes 4 and 5 of `dia`: the density of every cell and the flags.  sc of the kernels that make the density: 0 p_ref, 1 M, 2 R, 3 the temperature of the
+// settings (T_d is the heat's `td` of the cell where p.i0 is 1).
+//
+//   k_eu_gasinit  (`init_gas`, once, after the first projection) the density from the hydrostatic pressure, the mass alpha rho, and the flag that says it started.
+//                 ia p, ib td, ic alpha; sc; oa gst (the mass, the offset), ob dia (the density, the flag).
+//   k_eu_gas      (`gas_update`, after the transport) the density from the present pressure, the volume fraction from the mass (not above 1 - 1e-9), the dilatation
+//                 (alpha - alpha_old) / dt + div(gd) / V with the divergence of the dispersed fluxes accumulated over the step (gathered over the cell's faces in increasing
+//                 face order as the host's loop over the faces adds them), the compressibility alpha / p_abs, and the pressure the density was taken at.  Idempotent from
+//                 the same pressure, mass, alpha_old and gd.  own, cst, cfc, vol; ia p, ib td, ic alpha_old, id gd, ie ctl (dt); sc; oa dia, ob alpha, og gst.  Binds 13.
+//   k_eu_gasp     the gas's terms of the pressure equation: the dilatation the liquid must make room for, source += dilatation V, and, where the compressibility's
+//                 pressure is valid (the flag of plane 5 of dia, number 1), the gas's response to the correction's pressure change, implicitly: diag += k,
+//                 source += k p_used with k = compress V / dt.  vol; ia gst, ib dia, ic ctl (dt); oa source, ob diag.
+//   k_eu_gpin     the pressure's level held in cell p.i0 (the cell highest against gravity) at the level 0: diag += diag, source += diag 0 (the host's `held`).  oa
+//                 source, ob diag; one thread.
+//   k_eu_gasadv   the gas mass carried in a sub-step with the sub-step's volume fluxes of the dispersed phase (`gas_advect`): each cell gathers its faces in increasing
+//                 face order, an inner face carries the donor cell's density (the owner's where the flux is not negative), a boundary face the owner's, times
+//                 td / td_in on an inlet that has a thermal condition (p.i1 = 1: the heat's temperature of the cell over the inlet's, `tpar`); the new mass is not
+//                 below 0; each boundary face books what it carried in and out in its two accumulators (a sum over the sub-steps, split by the sign of the face's mass
+//                 flux).  Nothing happens when the sub-step p.i0 is not below the count of the control block.  own, nbr, cst, cfc, vol; ia the face fluxes of the
+//                 sub-step, ib dia, ic td, ie tpar, ig ctl (n and h in 2 and 3), ik kinds; oa gst (mass), ob the accumulators (2 planes of nb: in, out).  Binds 13.
+//   k_eu_ctot     the running total of a cell's classes over a chunk (chunk 0 starts it): what the host's `renormalise` divides the new fraction by.  ia frac; oa tot.
+//   k_eu_wsum     the sum over each workgroup of ia (plane p.i0 of the arrays of p.nc cells) times the cell's volume: oa[group].  vol.
+
+@compute @workgroup_size(256)
+fn k_eu_gasinit(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let n = p.nc;
+    let ps = ia[c] + oa[4u * n + c];
+    var t = sc[3];
+    if (p.i0 == 1u) { t = ib[c]; }
+    let rho = ((sc[0] + ps) * sc[1]) / (sc[2] * t);
+    ob[4u * n + c] = rho;
+    oa[c] = ic[c] * rho;
+    if (c == 0u) { ob[5u * n] = real(1); }
+}
+
+@compute @workgroup_size(256)
+fn k_eu_gas(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let n = p.nc;
+    let ps = ia[c] + og[4u * n + c];
+    var t = sc[3];
+    if (p.i0 == 1u) { t = ib[c]; }
+    let p_abs = sc[0] + ps;
+    let rho = (p_abs * sc[1]) / (sc[2] * t);
+    var div = real(0);
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        if (own[f] == c) { div = div + id[f]; } else { div = div - id[f]; }
+    }
+    let a = clamp(og[c] / rho, real(0), real(1) - real(1e-9));
+    og[n + c] = (a - ic[c]) / ie[0] + div / vol[c];
+    og[2u * n + c] = a / p_abs;
+    og[3u * n + c] = ia[c];
+    ob[c] = a;
+    oa[4u * n + c] = rho;
+    if (c == 0u) { oa[5u * n + 1u] = real(1); }
+}
+
+@compute @workgroup_size(256)
+fn k_eu_gasp(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let n = p.nc;
+    var s = oa[c] + ia[n + c] * vol[c];
+    if (ib[5u * n + 1u] > real(0.5)) {
+        let k = ia[2u * n + c] * vol[c] / ic[0];
+        ob[c] = ob[c] + k;
+        s = s + k * ia[3u * n + c];
+    }
+    oa[c] = s;
+}
+
+@compute @workgroup_size(256)
+fn k_eu_gpin(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= 1u) { return; }
+    let d0 = ob[p.i0];
+    ob[p.i0] = d0 + d0;
+    oa[p.i0] = oa[p.i0] + d0 * real(0);
+}
+
+@compute @workgroup_size(256)
+fn k_eu_gasadv(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    if (real(p.i0) >= ig[2]) { return; }
+    let n = p.nc;
+    let nbf = p.nf - p.ni;
+    let h = ig[3];
+    var change = real(0);
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        let gf = ia[f];
+        if (gf == real(0)) { continue; }
+        if (f < p.ni) {
+            var donor = own[f];
+            if (gf < real(0)) { donor = nbr[f]; }
+            let mf = gf * ib[4u * n + donor];
+            if (own[f] == c) { change = change - mf; } else { change = change + mf; }
+        } else {
+            let i = f - p.ni;
+            var rho = ib[4u * n + c];
+            if (p.i1 == 1u && bk_kind(i) == BK_INLET && ie[i] == real(5)) {
+                rho = rho * ic[c] / ie[2u * nbf + i];
+            }
+            let mf = gf * rho;
+            change = change - mf;
+            if (mf >= real(0)) {
+                ob[nbf + i] = ob[nbf + i] + mf * h;
+            } else {
+                ob[i] = ob[i] - mf * h;
+            }
+        }
+    }
+    oa[c] = max(oa[c] + h * change / vol[c], real(0));
+}
+
+@compute @workgroup_size(256)
+fn k_eu_ctot(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    var total = real(0);
+    if (p.i0 > 0u) { total = oa[c]; }
+    for (var j = 0u; j < p.i1; j = j + 1u) {
+        total = total + ia[j * p.nc + c];
+    }
+    oa[c] = total;
+}
+
+@compute @workgroup_size(256)
+fn k_eu_wsum(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let grp = wg.x + wg.y * nw.x;
+    let c = grp * WG + l.x;
+    a_s0[l.x] = real(0);
+    if (c < p.n) { a_s0[l.x] = ia[p.i0 * p.nc + c] * vol[c]; }
+    a_reduce_sum(l.x);
+    if (l.x == 0u && grp * WG < p.n) { oa[grp] = a_s0[0]; }
 }

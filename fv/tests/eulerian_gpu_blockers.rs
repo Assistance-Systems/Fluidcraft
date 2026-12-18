@@ -6,11 +6,13 @@
 //! coalescence of the classes, Luo and Svendsen's and Prince and Blanch's or the constant ones), with walls, symmetry sides, inlets, pressure
 //! outlets and degassing surfaces, with or without the lift force
 //! and Antal's wall lubrication, and with heat between the phases (the five thermal conditions of the patches, work package E8), has no
-//! blockers, and every feature the device solver lacks (expanding gas, periodic faces, a table of thermal conditions that does not fit the
+//! blockers, and every feature the device solver lacks (periodic faces, a table of thermal conditions that does not fit the
 //! patches or holds a number the device cannot take) is named in plain words, one entry each, so that a case that uses it is told why it runs
-//! on the CPU. The precision of the device's arithmetic (64-bit, 32-bit, the mixed-precision pressure solve) is not among the entries: since
+//! on the CPU. The dispersed gas that expands with the pressure and its temperature (work package E9), alone or with a population balance, with heat
+//! between the phases, with SST, with a pressure outlet, a degassing surface or neither, is on the device and is not named. The precision of the device's arithmetic (64-bit, 32-bit, the mixed-precision pressure solve) is not among the entries: since
 //! work package E5 it is a choice made when the device solver is built, not a feature of the case (heat between the phases in 32-bit numbers is
-//! refused by `GpuTwoFluid::new`, by name, for the reason the decision table of the `gpu` module gives; `gpu_eulerian_heat.rs` tests that).
+//! refused by `GpuTwoFluid::new`, by name, for the reason the decision table of the `gpu` module gives; `gpu_eulerian_heat.rs` tests that; expanding
+//! gas without heat is on the device in 32-bit numbers, `gpu_eulerian_gas.rs`).
 
 use fluidcraft_case::eulerian::{LiftModel, TurbulentDispersion, WallLubrication};
 use fluidcraft_case::setup::Setup;
@@ -18,6 +20,7 @@ use fluidcraft_fv::eulerian::case::eulerian_run;
 use fluidcraft_fv::eulerian::PatchBc;
 use fluidcraft_fv::turbulence::curvature::Curvature;
 use fluidcraft_mesh::block::BlockMesh;
+use fluidcraft_mesh::periodic::{couple, PeriodicKind, PeriodicSpec};
 use fluidcraft_mesh::PatchKind;
 use serde_json::{json, Value};
 
@@ -80,7 +83,7 @@ fn a_closed_laminar_box_has_nothing_the_device_lacks() {
 }
 
 #[test]
-fn inlets_outlets_and_degassing_are_not_named_but_expanding_gas_is() {
+fn inlets_outlets_degassing_and_expanding_gas_are_not_named() {
     // a sparger, walls and a degassing surface (the bubble column of the tests of the CPU's solver) and a pressure outlet column: the device has both
     let column_with_sparger = setup(
         json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.004,
@@ -108,7 +111,7 @@ fn inlets_outlets_and_degassing_are_not_named_but_expanding_gas_is() {
     println!("{b:#?}");
     assert!(b.is_empty(), "{b:?}");
 
-    // the gas that expands with the depth is the one thing of such a column the device does not have yet
+    // the gas that expands with the depth is on the device (work package E9): nothing is named
     let deep = setup(
         json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.004,
                            "interaction": {"lift": {"type": "none"}, "wall_lubrication": {"type": "none"}}}], "gas_expansion": true}),
@@ -120,8 +123,7 @@ fn inlets_outlets_and_degassing_are_not_named_but_expanding_gas_is() {
     );
     let b = blockers(&deep);
     println!("{b:#?}");
-    assert_eq!(b.len(), 1, "{b:?}");
-    assert!(named(&b, "gas expansion"), "{b:?}");
+    assert!(b.is_empty(), "{b:?}");
 }
 
 /// The bubble column's gas with a population balance of the given settings (the `population` object of the model) and the case's boundaries.
@@ -241,16 +243,15 @@ fn heated(boundaries: Value) -> Setup {
 }
 
 #[test]
-fn gas_expansion_is_named_and_heat_between_the_phases_is_not() {
-    // the gas that expands with the depth is not on the device (work package E9), with a population balance or without: it is named, and
-    // the classes with their transport and their sources are not
-    let deep = |population: Option<Value>, energy: bool| {
+fn expanding_gas_and_heat_between_the_phases_are_not_named() {
+    // the gas that expands with the depth is on the device (work package E9), with a population balance or without, with heat or without: nothing is named
+    let deep = |population: Option<Value>, energy: bool, turbulence: &str| {
         let mut e = json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.004,
                                        "interaction": {"lift": {"type": "none"}, "wall_lubrication": {"type": "none"}}}], "gas_expansion": true});
         if let Some(p) = population {
             e["population"] = p;
         }
-        let extra = if energy { json!({"energy": {"initial_temperature": 300.0}}) } else { json!({}) };
+        let extra = if energy { json!({"energy": {"initial_temperature": 300.0}, "turbulence": turbulence}) } else { json!({"turbulence": turbulence}) };
         setup(
             e,
             extra,
@@ -260,20 +261,67 @@ fn gas_expansion_is_named_and_heat_between_the_phases_is_not() {
                    {"name": "Top", "surfaces": ["top"], "type": "outlet", "pressure": 0.0}]),
         )
     };
-    let b = blockers(&deep(Some(transport_only(10)), false));
-    println!("{b:#?}");
-    assert_eq!(b.len(), 1, "{b:?}");
-    assert!(named(&b, "gas expansion"), "{b:?}");
-    // the kernels are on the device (work package E7): with them it is still the one entry
-    let b = blockers(&deep(Some(json!({"classes": 10})), false));
-    println!("{b:#?}");
-    assert_eq!(b.len(), 1, "{b:?}");
-    assert!(named(&b, "gas expansion") && !b.iter().any(|x| x.contains("population")), "{b:?}");
-    // the heat between the phases is on the device (work package E8): the gas that expands with the heat of its phase is still the one entry
-    let b = blockers(&deep(Some(json!({"classes": 10})), true));
-    println!("{b:#?}");
-    assert_eq!(b.len(), 1, "{b:?}");
-    assert!(named(&b, "gas expansion") && !b.iter().any(|x| x.contains("heat")), "{b:?}");
+    for (what, setup) in [
+        ("gas", deep(None, false, "laminar")),
+        ("gas with the classes' transport", deep(Some(transport_only(10)), false, "laminar")),
+        ("gas with the classes' sources", deep(Some(json!({"classes": 10})), false, "laminar")),
+        ("gas with heat between the phases", deep(None, true, "laminar")),
+        ("gas with the classes' sources and heat", deep(Some(json!({"classes": 10})), true, "laminar")),
+        ("gas with SST", deep(None, false, "k_omega_sst")),
+        ("gas with SST, the classes' sources and heat", deep(Some(json!({"classes": 10})), true, "k_omega_sst")),
+    ] {
+        let b = blockers(&setup);
+        println!("{what}: {b:?}");
+        assert!(b.is_empty(), "{what}: {b:?}");
+    }
+    // the gas in a closed column (the pressure held in the top cell) and under a degassing surface
+    for (what, boundaries) in [
+        ("a closed column", json!([{"name": "Walls", "surfaces": ["left", "right", "bottom", "top"], "type": "wall"}])),
+        (
+            "a degassing surface",
+            json!([{"name": "Sparger", "surfaces": ["bottom"], "type": "inlet", "speed": 0.0, "direction": [0.0, 1.0, 0.0],
+                    "eulerian": {"type": "inflow", "phases": [{"phase": "Air", "fraction": 0.02, "velocity": [0.0, 0.2, 0.0]}]}},
+                   {"name": "Walls", "surfaces": ["left", "right"], "type": "wall"},
+                   {"name": "Surface", "surfaces": ["top"], "type": "wall", "slip": true, "eulerian": {"type": "degassing"}}]),
+        ),
+    ] {
+        let s = setup(
+            json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.004, "initial": 0.02,
+                               "interaction": {"lift": {"type": "none"}, "wall_lubrication": {"type": "none"}}}], "gas_expansion": true}),
+            json!({}),
+            boundaries,
+        );
+        let b = blockers(&s);
+        println!("gas, {what}: {b:?}");
+        assert!(b.is_empty(), "{what}: {b:?}");
+    }
+    // what is left of the gas's entries is the mesh's: periodic faces are named, with the gas or without it
+    let periodic = || {
+        let m = BlockMesh::new_2d(2, 6, [0.0, 0.0], [0.02, 0.06], 0.01)
+            .side(0, "left", PatchKind::Patch)
+            .side(1, "right", PatchKind::Patch)
+            .side(2, "bottom", PatchKind::Wall)
+            .side(3, "top", PatchKind::Wall)
+            .build()
+            .unwrap();
+        couple(&m, &[PeriodicSpec { name: "period".into(), side_a: vec!["left".into()], side_b: vec!["right".into()], kind: PeriodicKind::Translation { offset: None } }])
+            .unwrap()
+            .mesh
+    };
+    for (what, gas) in [("with expanding gas", true), ("without it", false)] {
+        let mut e = json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.004, "initial": 0.02,
+                                       "interaction": {"lift": {"type": "none"}, "wall_lubrication": {"type": "none"}}}]});
+        if gas {
+            e["gas_expansion"] = json!(true);
+        }
+        let s = setup(e, json!({}), json!([{"name": "Ends", "surfaces": ["bottom", "top"], "type": "wall"}]));
+        let (run, _) = eulerian_run(&s, "Column", periodic()).unwrap();
+        let b = run.solver.gpu_blockers();
+        println!("periodic faces, {what}: {b:?}");
+        assert_eq!(b.len(), 1, "{what}: {b:?}");
+        assert!(named(&b, "periodic faces"), "{what}: {b:?}");
+        assert!(!b.iter().any(|x| x.contains("gas expansion")), "{what}: {b:?}");
+    }
 
     // heat between the phases of a closed box: the walls adiabatic, at a temperature, with a heat flux, with convection: nothing is named
     for (what, boundaries) in [
@@ -299,7 +347,7 @@ fn gas_expansion_is_named_and_heat_between_the_phases_is_not() {
     println!("heat with an inlet: {b:?}");
     assert!(b.is_empty(), "{b:?}");
     // the precision of the device's arithmetic is a choice of the device solver, never a feature of the case that the blockers name (work package E5)
-    let everything = blockers(&deep(Some(json!({"classes": 10})), true)).into_iter().chain(blockers(&heated(walls())));
+    let everything = blockers(&deep(Some(json!({"classes": 10})), true, "laminar")).into_iter().chain(blockers(&heated(walls())));
     assert!(!everything.into_iter().any(|x| x.contains("precision") || x.contains("32-bit") || x.contains("mixed")));
 }
 
