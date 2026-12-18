@@ -827,7 +827,7 @@ impl Case {
                 if let Some((nu, rho)) = w.fluid.as_deref().and_then(WindTunnel::fluid_properties) {
                     (o.nu, o.rho) = (nu, rho);
                 }
-                Case::from_tunnel(o)
+                Case::starting(o)
             }
             TemplateInputs::FreeFallLifeboat(l) => {
                 let mut o = TunnelOpts { stl: l.hull.clone(), scale: l.scale, ..TunnelOpts::default() };
@@ -1093,7 +1093,7 @@ mod tests {
     #[test]
     fn wind_tunnel_template_takes_its_inputs() {
         let t: TemplateInputs = serde_json::from_value(serde_json::json!({"template": "wind_tunnel"})).unwrap();
-        assert_eq!(Case::from_template(&t), Case::default(), "no inputs: the default tunnel");
+        assert_eq!(Case::from_template(&t), Case::starting(Default::default()), "no inputs: the default tunnel, on the finite-volume solver");
         let t: TemplateInputs = serde_json::from_value(serde_json::json!({"template": "wind_tunnel", "part": "car.stl", "scale": 0.001, "speed": 30.0, "fluid": "Water"})).unwrap();
         let c = Case::from_template(&t);
         assert_eq!(c.tunnel.stl, std::path::PathBuf::from("car.stl"));

@@ -2708,6 +2708,16 @@ impl Case {
         }
     }
 
+    /// A case a person starts: [`Case::from_tunnel`] on the pressure-based finite-volume solver
+    /// (the established engineering method) with its automated mesh. The lattice Boltzmann
+    /// solver stays one pick away (Solver > Method), and [`Case::default`] stays on it.
+    pub fn starting(o: TunnelOpts) -> Case {
+        let mut c = Case::from_tunnel(o);
+        let method = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
+        let _ = c.apply(Edit::SetSolver { method });
+        c
+    }
+
     /// Whether the first region has a sea mesh plan: the automated mesh is then made from it,
     /// as one sea with the hull cut in (whole-domain motion) or as the sea and a hull zone
     /// (overset).
