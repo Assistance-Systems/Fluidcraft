@@ -240,6 +240,14 @@ format or the command layer. The Windows package carries the newest version's no
   [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
 
 ### Changed
+- **The mesh builder is about three times faster.** Every prism-layer try rebuilds the whole layered
+  mesh, and 90 % of a try was `build()`, the step that matches the faces of the cells and sorts them
+  into owner, neighbour and boundary lists. It now hashes and sorts the faces and runs the passes on all
+  cores: on the Rudolph and sleigh demo a build takes 2 s where it took 6 s, and the layer step 76 s
+  where it took 159 s (under the same load). The mesh is the same: faces, owner, neighbour and boundary
+  lists are identical, and the points differ in the sixteenth digit in 45 of a million where the old
+  code summed in hash order. Six tests build meshes of hexahedra, prisms, polygon-capped cylinders,
+  non-convex cells and honeycombs with the new and the old code and compare them.
 - **Large-eddy simulation convects momentum with plain central differencing instead of the bounded central scheme.** The bounded scheme (a Gamma-type
   limiter that turns to upwind at every local extremum of the velocity) adds a viscosity of about |U|Δx/2 there, and U is the whole velocity through
   the face, not the fluctuation: with a mean flow ten to twenty-five times the eddies (a channel, a wake) that is hundreds of times the molecular
@@ -273,6 +281,12 @@ format or the command layer. The Windows package carries the newest version's no
   every other model do not, and no validated case depends on it (the pipe bubble-size case is not run yet). A new test
   (`eulerian_pb_efficiency`) checks the pair rate of eight (dissipation rate, bubble size, scale, factor, film) cases against the formulas
   written out, to 1e-6, and that it can tell the two forms apart. The device solver's kernel had copied the old form and has the fix too.
+- **A wall the snapping left right at the angle limit got no prism layers.** The sleigh alone, meshed
+  by itself, got no layers at all (an hour of retries, then "NO PRISM LAYERS"): one core face stood at
+  69.9997° after snapping, and the tail of the push of a stack thinned to a 128th of its height moved it
+  to 70.12°, which no thinning of the wall cures. A push under 0.3 % of the length of the edge it moves
+  along is now dropped, so the core stays where it was. The sleigh alone gets its layers (158 of 39 127
+  wall faces stay bare, no cell above 70°); the Rudolph and sleigh demo is unchanged.
 - **The automated mesher grows prism layers on a snapped wall where it used to give up.** On the
   Rudolph and sleigh demo (10 m/s, y⁺ 1, 14 layers) it made no layers at all ("NO PRISM LAYERS");
   it now makes all 14 on 99 % of the wall faces, and on a Mach 3.5 variant (a first layer of
