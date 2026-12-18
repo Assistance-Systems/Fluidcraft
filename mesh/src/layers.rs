@@ -122,6 +122,9 @@ fn push_cells() -> usize {
     std::env::var("FC_LAYER_PUSH").ok().and_then(|v| v.parse().ok()).unwrap_or(3)
 }
 
+/// A push of the core under this share of the length of the edge it moves along is dropped.
+const PUSH_DUST: f64 = 3e-3;
+
 /// Push the core mesh back from the wall: each moved wall point (its new position in `points`
 /// minus its old one) passes its displacement to the points `push` edges deep, falling off
 /// linearly, so every cell along the way gives up a share of the stack's room instead of the
@@ -192,6 +195,14 @@ fn push_core(mesh: &PolyMesh, points: &mut [V3], np: usize, is_wall: &[bool], wa
                 for u in ns {
                     d = sub(d, scale(*u, dot(d, *u)));
                 }
+            }
+            // A push of a sliver of the cell's size gives the stack no room worth having, but a
+            // face the snapping left right at the angle limit crosses it for any push at all, and
+            // no thinning can then cure it: the tail of a stack thinned to the floor is dropped,
+            // so that such a stack leaves the core alone.
+            let h = near.iter().map(|&r| norm(sub(old[q], old[r]))).sum::<f64>() / near.len().max(1) as f64;
+            if norm(d) < PUSH_DUST * h {
+                d = [0.0; 3];
             }
             disp[q] = d;
         }
@@ -1264,6 +1275,42 @@ mod tests {
     fn a_wall_without_pinched_edges_is_left_alone() {
         let m = BlockMesh::new([3, 3, 3], [0.0; 3], [1.0; 3]).side(4, "wall", PatchKind::Wall).build().unwrap();
         assert!(unpinch(&m, &["wall".to_string()]).unwrap().is_none());
+    }
+
+    /// A 6 x 6 x 6 block with a wall at the bottom: the wall points moved up by `share` of a cell
+    /// edge, pushed three cells into the core.
+    fn pushed_by(share: f64) -> (PolyMesh, Vec<V3>, Vec<bool>) {
+        let m = BlockMesh::new([6, 6, 6], [0.0; 3], [1.0; 3]).side(4, "wall", PatchKind::Wall).build().unwrap();
+        let np = m.n_points();
+        let mut is_wall = vec![false; np];
+        for f in m.patch("wall").unwrap().faces() {
+            for &p in m.face(f) {
+                is_wall[p] = true;
+            }
+        }
+        let mut points = m.points().to_vec();
+        for p in (0..np).filter(|&p| is_wall[p]) {
+            points[p][2] += share / 6.0;
+        }
+        push_core(&m, &mut points, np, &is_wall, &[], 3);
+        (m, points, is_wall)
+    }
+
+    #[test]
+    fn a_push_of_a_sliver_of_a_cell_leaves_the_core_exactly_where_it_was() {
+        // the tail of a stack thinned to a hundredth of its height: on a cell this size every
+        // ring of the push is far under the dust, so no core point moves, not even by rounding
+        let (m, points, is_wall) = pushed_by(0.01 * 0.25);
+        assert!((0..m.n_points()).filter(|&p| !is_wall[p]).all(|p| points[p] == m.points()[p]));
+        // a push of a third of a cell moves the first rings
+        let (m, points, is_wall) = pushed_by(0.3);
+        let moved = (0..m.n_points()).filter(|&p| !is_wall[p] && points[p] != m.points()[p]).count();
+        assert_eq!(moved, 3 * 7 * 7, "the three rings of the push, 7 x 7 points each");
+        // and the point next to the wall by three quarters of what the wall moved
+        let p = (0..m.n_points()).find(|&p| !is_wall[p] && (m.points()[p][2] - 1.0 / 6.0).abs() < 1e-12 && m.points()[p][0] == 0.5 && m.points()[p][1] == 0.5);
+        if let Some(p) = p {
+            assert!((points[p][2] - m.points()[p][2] - 0.75 * 0.3 / 6.0).abs() < 1e-12, "{:?}", points[p]);
+        }
     }
 
     #[test]
