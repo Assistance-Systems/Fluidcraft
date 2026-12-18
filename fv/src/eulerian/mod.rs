@@ -68,9 +68,10 @@ use crate::field::{Bc, ScalarField};
 use crate::matrix::LduMatrix;
 use crate::ops::TimeScheme;
 use crate::solve::{self, Controls};
-use crate::turbulence::Turbulence;
+use crate::turbulence::{Model, Turbulence};
 use crate::{grad, FvMesh, PatchKind, V3};
 use fluidcraft_case::eulerian::{Pair, TurbulentDispersion, WallLubrication};
+use fluidcraft_case::eulerian_pop::{Breakup, Coalescence};
 use fluidcraft_mesh::geom::{cross, dot, norm, scale, sub};
 
 /// The smallest volume fraction a phase's momentum equation is divided by: where a phase is
@@ -83,6 +84,14 @@ const TD_ALPHA_C_FLOOR: f64 = 0.2;
 const SUBSTEP_COURANT: f64 = 0.45;
 /// At most this many volume-fraction sub-steps per time step.
 const MAX_SUBSTEPS: usize = 1000;
+/// The most size classes of a population balance the solver on the device carries (`gpu::NC_MAX`, cargo feature `gpu`); a case with more is
+/// named by [`TwoFluid::gpu_blockers`]. The case file takes 2 to 40.
+pub const GPU_POP_CLASSES_MAX: usize = 64;
+/// The most size classes the break-up and coalescence kernels on the device take (`gpu::POP_SRC_MAX`): the case file's own most. The kernels
+/// of a cell keep the classes, the coalescence rates of their pairs and the break-up rates in private memory; a case with a population balance
+/// that has a kernel and more classes than this is named by [`TwoFluid::gpu_blockers`], one without a kernel carries up to
+/// [`GPU_POP_CLASSES_MAX`].
+pub const GPU_POP_SOURCES_CLASSES_MAX: usize = 40;
 
 /// What a mesh patch does with the two phases.
 #[derive(Clone, Debug, PartialEq)]
@@ -216,8 +225,10 @@ pub struct TwoFluid {
     pub gc: Vec<f64>,
     pub gd: Vec<f64>,
     /// Continuous-phase volume flux of each degassing face as the column swells or settles,
-    /// m³/s (by boundary face, `f − n_internal`; zero elsewhere).
-    level: Vec<f64>,
+    /// m³/s (by boundary face, `f − n_internal`; zero elsewhere). Public (and hidden) so that the
+    /// solver on the device can fill it when it hands its state back.
+    #[doc(hidden)]
+    pub level: Vec<f64>,
     pub time: f64,
     /// The continuous phase's turbulence model, if the flow is turbulent.
     pub turbulence: Option<Turbulence>,
@@ -227,17 +238,24 @@ pub struct TwoFluid {
     /// correction.
     pub drag: Vec<V3>,
     /// Distance to the nearest no-slip wall and the unit vector away from it, for wall
-    /// lubrication.
-    wall_y: Vec<f64>,
-    wall_n: Vec<V3>,
+    /// lubrication. Public (and hidden) so that the solver on the device can upload them once
+    /// (they are set-up work of the mesh) and the tests of it can form the force.
+    #[doc(hidden)]
+    pub wall_y: Vec<f64>,
+    #[doc(hidden)]
+    pub wall_n: Vec<V3>,
     /// A boundary holds the pressure (else one cell does).
     fixed_pressure: bool,
     /// Height of the top of the domain along −g, m.
     top: f64,
     /// A speed the flow will reach (the terminal slip, the inlets'), for the first time step.
-    speed_hint: f64,
-    /// The smallest distance between neighbouring cell centres, m.
-    h_min: f64,
+    /// Public (and hidden) for the time-step control of the solver on the device.
+    #[doc(hidden)]
+    pub speed_hint: f64,
+    /// The smallest distance between neighbouring cell centres, m. Public (and hidden) as
+    /// `speed_hint` is.
+    #[doc(hidden)]
+    pub h_min: f64,
     pub ledger: Ledger,
     pub last: StepStats,
     /// The face fluxes come from a pressure solve (else the first step makes them so before it
@@ -500,7 +518,9 @@ impl TwoFluid {
 
     /// Face diffusivity of the volume fraction from turbulent dispersion, m²/s (the drift flux
     /// is −D ∇α_d·S), from the cells' eddy viscosity `nut` and turbulent kinetic energy `k`.
-    fn dispersion_diffusivity(&self) -> Option<Vec<f64>> {
+    /// Public (and hidden) so that the tests of the device solver can compare it.
+    #[doc(hidden)]
+    pub fn dispersion_diffusivity(&self) -> Option<Vec<f64>> {
         let t = self.turbulence.as_ref()?;
         let pr = &self.settings.pair;
         let m = &self.m;
@@ -603,6 +623,128 @@ impl TwoFluid {
         self.settings.courant / c.max(hint).max(1e-300)
     }
 
+    /// What the solver on the device (`gpu::GpuTwoFluid`, cargo feature `gpu`) does not have, one entry in words
+    /// per feature this case uses: empty when the case can run there. The device runs laminar flow or the k-ω SST
+    /// model of the continuous phase (with the bubble-induced viscosity, the turbulent dispersion of Burns and of
+    /// Lopez de Bertodano, and the continuous phase's eddy viscosity in the dispersed phase), with wall, slip,
+    /// empty, inlet, pressure-outlet and degassing patches (and the ledger of what crosses them), one bubble or
+    /// particle diameter at constant densities or the size classes of a population balance carried with the
+    /// dispersed phase (up to [`GPU_POP_CLASSES_MAX`] of them, with the inlets' own class shares) and the Sauter
+    /// mean diameter of each cell in the interphase forces, with the break-up and coalescence of its classes (Luo and
+    /// Svendsen's or the constant break-up, Prince and Blanch's or the constant coalescence: up to
+    /// [`GPU_POP_SOURCES_CLASSES_MAX`] classes), the heat between the phases ([`thermo`]: the temperatures of both
+    /// phases with the five thermal conditions of the patches, the Ranz and Marshall or a constant Nusselt number),
+    /// the dispersed gas that expands ([`thermo`]: its ideal-gas density from the pressure and its temperature, its mass carried with the
+    /// dispersed flux, the dilatation and the compressibility in the pressure equation, the diameter that follows the density, with and
+    /// without the population balance and the heat; with it the pressure's level is held in the cell highest against gravity),
+    /// the five drag laws with the packing limit, the virtual
+    /// mass, the lift force (none, constant or Tomiyama's) and Antal's wall lubrication, and it controls the time
+    /// step ([`TwoFluid::max_dt`]). Everything else is named here, one entry for each: what the case has, and in brackets
+    /// the setting that asks for it and what to put there. What stays on the CPU by design says so in the entry ("stays on the
+    /// CPU: ..."): every turbulence model but the plain k-ω SST (the k-ε family, which bubble columns often use, Wilcox's k-ω, the
+    /// detached- and large-eddy models), the curvature correction, the quadratic constitutive relation and the rough walls of the
+    /// turbulence, and periodic faces or interfaces. The limits of what the device carries are named with the limit: of a
+    /// population balance more classes than the device carries, and more than the kernels of its sources take where it has any; of the
+    /// heat the thermal conditions that do not fit the case's patches or hold a number the device cannot take. The precision of
+    /// the device's arithmetic (64-bit, 32-bit, or the mixed-precision pressure solve) is not a feature of the case but a
+    /// choice made when the device solver is built, so it is never named here (heat between the phases, which the device
+    /// does not run in 32-bit numbers, is refused by name by `GpuTwoFluid::new` when that precision is asked for).
+    pub fn gpu_blockers(&self) -> Vec<String> {
+        let mut v = self.population_blockers();
+        v.extend(self.heat_blockers());
+        if self.m.mesh.coupled().is_some() {
+            v.push(
+                "periodic faces or interfaces (stays on the CPU: the two-fluid solver on the GPU has no periodic pairs; remove the region's periodic pairs and interfaces)"
+                    .to_string(),
+            );
+        }
+        if let Some(t) = &self.turbulence {
+            if t.model.model() != Model::KOmegaSst {
+                v.push(format!(
+                    "the turbulence model {} (stays on the CPU: the two-fluid solver on the GPU runs laminar flow and k-ω SST only; set the physics' turbulence to one of them)",
+                    t.model.model().label()
+                ));
+            }
+            if t.curvature.is_some() {
+                v.push(
+                    "the curvature correction of the turbulence model (stays on the CPU: k-ω SST runs on the GPU without it; remove the physics' curvature_correction)".to_string(),
+                );
+            }
+            if t.qcr.is_some() {
+                v.push(
+                    "the quadratic constitutive relation (QCR) of the turbulence model (stays on the CPU: k-ω SST runs on the GPU without it; remove the physics' qcr)".to_string(),
+                );
+            }
+            if t.wall.has_roughness() {
+                v.push(
+                    "rough walls (stays on the CPU: the wall treatment of the two-fluid solver on the GPU takes smooth walls only; remove the roughness of the boundaries)"
+                        .to_string(),
+                );
+            }
+        }
+        v
+    }
+
+    /// What of the heat transfer between the phases the device does not have ([`TwoFluid::gpu_blockers`]): a table of thermal conditions that does
+    /// not hold one for each patch of the case, and a condition of a kind the device does not know or with a number it cannot take (not finite; a
+    /// negative heat transfer coefficient). The device has the five kinds there are ([`thermo::ThermalPatch`]); the `match` has no catch-all arm, so a
+    /// kind added to the enum has to be decided here, and in the device's table of the patches, before the code compiles.
+    fn heat_blockers(&self) -> Vec<String> {
+        use thermo::ThermalPatch as Tp;
+        let Some(hs) = self.heat.as_ref().map(|h| &h.s).or(self.settings.heat.as_ref()) else { return Vec::new() };
+        let mut out: Vec<String> = Vec::new();
+        if hs.patches.len() != self.bcs.len() {
+            out.push(format!("thermal conditions for {} patches, the case has {} (HeatSettings::patches: one for each patch)", hs.patches.len(), self.bcs.len()));
+        }
+        let finite = |xs: &[f64]| xs.iter().all(|x| x.is_finite());
+        for (k, th) in hs.patches.iter().enumerate() {
+            let ok = match th {
+                Tp::Adiabatic => true,
+                Tp::Temperature(t) => finite(&[*t]),
+                Tp::Flux(q) => finite(&[*q]),
+                Tp::Convection { htc, ambient } => finite(&[*htc, *ambient]) && *htc >= 0.0,
+                Tp::Inlet { tc, td } => finite(&[*tc, *td]),
+            };
+            if !ok {
+                out.push(format!(
+                    "a thermal condition of patch {k} that the device does not take ({th:?}; HeatSettings::patches: finite numbers, and a heat transfer coefficient of zero or more)"
+                ));
+            }
+        }
+        if !finite(&[hs.cp_c, hs.k_c, hs.cp_d, hs.prandtl_t]) || hs.cp_c <= 0.0 || hs.k_c <= 0.0 || hs.cp_d <= 0.0 || hs.prandtl_t <= 0.0 {
+            out.push("heat properties that are not positive finite numbers (HeatSettings::cp_c, k_c, cp_d, prandtl_t)".to_string());
+        }
+        out
+    }
+
+    /// What of the population balance the device does not have ([`TwoFluid::gpu_blockers`]): more classes than it carries, and more than
+    /// the break-up and coalescence kernels take where the population has one (the kernels of a cell keep the classes and their rates in
+    /// private memory; the case file takes 2 to 40 classes, which is what they take).
+    fn population_blockers(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for ps in self.pop.iter().map(|p| &p.s).chain(self.settings.population.iter()) {
+            let mut named = Vec::new();
+            if ps.diameters.len() > GPU_POP_CLASSES_MAX {
+                named.push(format!(
+                    "a population balance of more than {GPU_POP_CLASSES_MAX} size classes (PopSettings::diameters: the device carries {GPU_POP_CLASSES_MAX} at most)"
+                ));
+            }
+            let kernels = !matches!(ps.breakup, Breakup::None) || !matches!(ps.coalescence, Coalescence::None);
+            if kernels && ps.diameters.len() > GPU_POP_SOURCES_CLASSES_MAX {
+                named.push(format!(
+                    "break-up or coalescence with more than {GPU_POP_SOURCES_CLASSES_MAX} size classes (PopSettings::diameters: the kernels on the device take {GPU_POP_SOURCES_CLASSES_MAX} at most; \
+                     a population without a kernel carries {GPU_POP_CLASSES_MAX})"
+                ));
+            }
+            for what in named {
+                if !out.contains(&what) {
+                    out.push(what);
+                }
+            }
+        }
+        out
+    }
+
     /// One time step of `dt` s.
     pub fn step(&mut self, dt: f64) -> Result<StepStats, String> {
         if !(dt.is_finite() && dt > 0.0) {
@@ -656,8 +798,10 @@ impl TwoFluid {
     }
 
     /// Move the volume fractions over `dt` with the face fluxes of the last step (explicit,
-    /// conservative, sub-cycled); returns the number of sub-steps.
-    fn transport(&mut self, dt: f64) -> usize {
+    /// conservative, sub-cycled); returns the number of sub-steps. Public (and hidden) so that
+    /// the tests of the device solver can run this stage alone from a state.
+    #[doc(hidden)]
+    pub fn transport(&mut self, dt: f64) -> usize {
         let m = &self.m;
         let n = m.n_cells();
         let nf = m.mesh.n_faces();
@@ -791,8 +935,10 @@ impl TwoFluid {
         steps
     }
 
-    /// The face diffusivity α_k,f ν_eff,k,f of each phase's momentum (index by face).
-    fn viscous(&self, nu_c: &[f64], nu_d: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    /// The face diffusivity α_k,f ν_eff,k,f of each phase's momentum (index by face). Public
+    /// (and hidden) so that the tests of the device solver can compare it.
+    #[doc(hidden)]
+    pub fn viscous(&self, nu_c: &[f64], nu_d: &[f64]) -> (Vec<f64>, Vec<f64>) {
         let m = &self.m;
         let ni = m.n_internal();
         let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
@@ -822,8 +968,10 @@ impl TwoFluid {
 
     /// One pressure correction: the momentum operators of both phases with the current
     /// velocities, the partial elimination of drag, the pressure equation, and the corrected
-    /// fluxes and velocities.
-    fn correct(&mut self, dt: f64, old_c: &[Vec<f64>; 3], old_d: &[Vec<f64>; 3], st: &mut StepStats) -> Result<(), String> {
+    /// fluxes and velocities. Public (and hidden) so that the tests of the device solver can
+    /// run this stage alone from a state.
+    #[doc(hidden)]
+    pub fn correct(&mut self, dt: f64, old_c: &[Vec<f64>; 3], old_d: &[Vec<f64>; 3], st: &mut StepStats) -> Result<(), String> {
         let m = &self.m;
         let n = m.n_cells();
         let nf = m.mesh.n_faces();
@@ -1124,8 +1272,10 @@ impl TwoFluid {
     }
 
     /// The continuous phase's turbulence, once per time step, on its velocity with the mixture's
-    /// volume flux.
-    fn update_turbulence(&mut self, dt: f64) {
+    /// volume flux. Public (and hidden) so that the tests of the device solver can run this
+    /// stage alone from a state.
+    #[doc(hidden)]
+    pub fn update_turbulence(&mut self, dt: f64) {
         let nu = self.settings.pair.mu_c / self.settings.pair.rho_c;
         if let Some(t) = self.turbulence.as_mut() {
             t.update(&self.m, &self.flux, &self.uc, nu, Some((dt, TimeScheme::Euler)), (None, None));

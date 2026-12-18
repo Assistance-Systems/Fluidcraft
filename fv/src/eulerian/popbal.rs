@@ -263,8 +263,12 @@ impl PopBal {
         self.update_d32();
     }
 
+    /// The sources of one cell over `dt` (what [`PopBal::sources`] does to each cell it does not skip): the classes `a` after break-up and
+    /// coalescence, scaled to the cell's fraction `alpha`; `a` as it is when no kernel has a rate above zero. Public (and hidden) so that
+    /// the tests of the device solver can compare its kernel with it cell by cell.
+    #[doc(hidden)]
     #[allow(clippy::too_many_arguments)]
-    fn cell_sources(&self, mut a: Vec<f64>, dt: f64, eps: f64, scale: f64, alpha: f64, rho_c: f64, nu_c: f64, sigma: f64) -> Vec<f64> {
+    pub fn cell_sources(&self, mut a: Vec<f64>, dt: f64, eps: f64, scale: f64, alpha: f64, rho_c: f64, nu_c: f64, sigma: f64) -> Vec<f64> {
         let nc = self.x.len();
         let xl: Vec<f64> = self.x.iter().map(|x| x * scale).collect();
         let d: Vec<f64> = self.s.diameters.iter().map(|d| d * scale.cbrt()).collect();
@@ -281,7 +285,8 @@ impl PopBal {
                     let r = 0.5 / (1.0 / (0.5 * dj) + 1.0 / (0.5 * dk));
                     let t_drain = (r.powi(3) * rho_c / (16.0 * sigma.max(1e-12))).sqrt() * ln_film;
                     let tau = r.powf(2.0 / 3.0) / eps.cbrt();
-                    let lam = (-(t_drain / tau).sqrt()).exp();
+                    // the efficiency of Prince & Blanch (1990): exp(-t_drain/tau), the plain ratio of the film's drainage time to the contact time
+                    let lam = (-(t_drain / tau)).exp();
                     hjk[j][k] = factor * theta * lam;
                     hjk[k][j] = hjk[j][k];
                 }
@@ -409,8 +414,10 @@ pub fn dissipation(s: &TwoFluid) -> Vec<f64> {
 }
 
 impl TwoFluid {
-    /// Break-up and coalescence over one time step (after the transport of the classes).
-    pub(crate) fn population_step(&mut self, dt: f64) {
+    /// Break-up and coalescence over one time step (after the transport of the classes). Public (and hidden) so that the tests of the device solver can run
+    /// this stage alone from a state.
+    #[doc(hidden)]
+    pub fn population_step(&mut self, dt: f64) {
         let eps = dissipation(self);
         let scale = self.volume_scale();
         let pr = self.settings.pair;
