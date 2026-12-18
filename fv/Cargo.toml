@@ -58,3 +58,7 @@ required-features = ["gpu"]
 [[example]]
 name = "gpu_eulerian_bench"
 required-features = ["gpu"]
+
+[[example]]
+name = "gpu_leak_probe"
+required-features = ["gpu"]
