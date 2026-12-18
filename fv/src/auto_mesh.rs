@@ -1140,16 +1140,9 @@ fn grow_layers_on_cut(plan: &MeshPlan, mesh: PolyMesh, progress: &Progress, warn
     if plan.prism_layers.value == 0 || layered.is_empty() {
         return Ok((mesh, LayerReport::default()));
     }
-    let spec = LayerSpec {
-        patches: layered,
-        layers: plan.prism_layers.value,
-        first: plan.first_layer.value,
-        ratio: plan.prism_ratio.value,
-        max_fraction: 0.5,
-        max_lean_deg: 90.0,
-        // layers retract where a cell next to them would pass 70°
-        max_non_orthogonality: 70.0,
-    };
+    // the automated mesher's settings: a stack may take half a wall cell, no prism is retracted
+    // for leaning, and the stacks thin where a cell next to them would pass 70°
+    let spec = LayerSpec::new(layered, plan.prism_layers.value, plan.first_layer.value, plan.prism_ratio.value);
     // fewer layers, a thinner stack, where the stack does not fit the wall
     let mut counts = vec![spec.layers];
     let mut n = spec.layers;
