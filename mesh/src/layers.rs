@@ -1,19 +1,32 @@
 //! Prism layers: thin cells stacked on a wall, for the steep velocity profile near it.
 //!
-//! Every face of the chosen wall patches is extruded into the fluid along the wall's point
-//! normals: the wall points move out by the stack's thickness (shrinking the first fluid cells)
-//! and `layers` cells fill the gap, the first `first` thick and each next one `ratio` times
-//! thicker. Where the stack would take more than `max_fraction` of the wall cell it sits in, it
-//! is thinned there (all layers in proportion), so the shrunk cell keeps its shape. If the
-//! result has an invalid cell the whole stack is thinned again (up to three times); a mesh is
-//! never handed back with an invalid cell.
+//! Every face of the chosen wall patches is extruded into the fluid along the growth directions of
+//! its points (the area-weighted normal, turned toward the middle of the cone of the normals
+//! around a sharp edge): the wall points move out by the stack's thickness (shrinking the first
+//! fluid cells) and `layers` cells fill the gap, the first `first` thick and each next one `ratio`
+//! times thicker. Where the stack would take more than `max_fraction` of the wall cell it sits in,
+//! it is thinned there (all layers in proportion), so the shrunk cell keeps its shape.
+//!
+//! Where the prisms of a stack would fold, or leave a cell beside them above
+//! [`LayerSpec::max_non_orthogonality`], the stacks at those wall faces are thinned (down to a
+//! 128th of their height) and everything is grown again. Only a wall face whose stacks are
+//! already that thin and still make trouble goes without layers, and its neighbours' stacks end
+//! at it. That leaves the faces at knife-sharp wedges, where the size of the wall faces jumps
+//! across the edge and no prism of any thickness stands, and faces the surface left too skewed.
+//! A mesh is never handed back with an invalid cell.
 
 use crate::build::{build, PatchSpec};
 use crate::geom::{add, dot, norm, scale, sub};
 use crate::progress::{Progress, Stage};
+use crate::search::{Aabb, Bvh};
 use crate::{MeshError, PatchKind, PolyMesh};
 use crate::V3;
 use std::collections::{HashMap, HashSet};
+
+/// What is wrong with the cells next to the stacks: the pairs of wall points between which prisms
+/// stand on a face above the limit, the wall faces under the faces across a stack, and the core
+/// cells (centre, size) the layers pushed out of shape.
+type Offenders = (HashSet<(usize, usize)>, HashSet<usize>, Vec<(V3, f64)>);
 
 /// Which walls get layers and how thick.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +47,68 @@ pub struct LayerSpec {
     /// 90 keeps every prism that is not folded (the automatic mesher's choice: at the edges of
     /// a box, leaning prisms are expected); [`DEFAULT_MAX_LEAN`] suits a snapped curved hull.
     pub max_lean_deg: f64,
+    /// Largest non-orthogonality, degrees, a cell next to a stack may have. Where a stack would
+    /// make a face above it the stacks at the wall faces there are thinned, face by face, and a
+    /// wall face that still makes one with its stacks at their thinnest (a wall face too skewed
+    /// for prisms to stand on) goes without layers. 89 only thins where a cell would be folded.
+    pub max_non_orthogonality: f64,
+}
+
+impl LayerSpec {
+    /// `layers` prisms on `patches`, the first `first` thick and each `ratio` times the one below
+    /// it, with the automated mesher's other settings: a stack may take half a wall cell, no prism
+    /// is retracted for leaning, and no cell next to a stack passes 70° (the wall faces where that
+    /// cannot be kept go bare). A caller that sets every field by hand stops compiling when one
+    /// is added; this one does not.
+    pub fn new(patches: Vec<String>, layers: usize, first: f64, ratio: f64) -> Self {
+        LayerSpec { patches, layers, first, ratio, max_fraction: 0.5, max_lean_deg: 90.0, max_non_orthogonality: 70.0 }
+    }
+}
+
+/// The share of its height a stack keeps at its very end: a stack thinned to nothing would
+/// leave tetrahedra of collapsed prisms (skewness in the hundreds), and at a tenth of it the wall
+/// points shared with the bare face are lifted off the surface by 10 % of the stack at most.
+const TAPER_FLOOR: f64 = 0.12;
+
+/// A stack's end is thinned out only where the stack is at least this share of the size of the
+/// wall faces under it.
+const TAPER_MIN_RATIO: f64 = 0.02;
+
+/// The thinnest the smoothing of neighbouring stacks makes a stack, as a share of the height its
+/// point may have: below it the layer on the wall would have to thin too (see [`stack_offsets`]).
+const MIN_SHARE: f64 = 0.06;
+
+/// Largest factor between the heights of neighbouring stacks: a thin layer whose thickness
+/// changes across it has its centre moved sideways (see [`stack_offsets`]), and an abrupt change
+/// makes wedge-shaped prisms whose centres sit far off their faces' normals.
+const SMOOTHING_RATIO: f64 = 1.4;
+
+/// A wall point's growth direction starts to turn from the area-weighted one when the faces'
+/// normals around it spread wider than this angle from it, degrees.
+const SPREAD_FROM: f64 = 25.0;
+
+/// ... and has turned all the way to the middle of the cone of the normals at this spread.
+const SPREAD_FULL: f64 = 50.0;
+
+/// Each try thins the stacks at the faces that make trouble to this share of what they had.
+const THIN_STEP: f64 = 0.3;
+
+/// The thinnest a stack gets by those tries, as a share of what it would have been.
+const LIMIT_FLOOR: f64 = 1.0 / 128.0;
+
+/// With at most this many percent of the wall faces left bare the first way of thinning the
+/// stacks is kept without trying the other.
+const HARDLY_ANY_BARE_PERCENT: usize = 3;
+
+/// How a stack that must be thinned loses its height (see [`stack_offsets`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Profile {
+    /// Every layer thinned in the same proportion: the stack keeps its shape, and the layers
+    /// of neighbouring stacks sit on the same levels.
+    Alike,
+    /// The layer on the wall keeps its thickness and each layer above it is thinned more than
+    /// the one below, so the thin stacks are not too thin at the wall.
+    Graded,
 }
 
 /// Largest share of the wall faces whose layers may be retracted for leaning.
@@ -153,6 +228,106 @@ fn point_faces(mesh: &PolyMesh) -> (Vec<usize>, Vec<usize>) {
     (start, list)
 }
 
+/// Split the points where two parts of the wall touch with no face between them: two cells whose
+/// wall faces meet along an edge (the corners of two snapped wall cells pressed against each
+/// other), or at a point. Each group of cells around such a point that share faces gets a copy of
+/// it, so the stacks of each group grow in their own direction and every wall edge belongs to two
+/// wall faces at most. The copies sit where the point does and the groups stay as unconnected as
+/// they were. `None` when there is nothing to split.
+fn unpinch(mesh: &PolyMesh, walls: &[String]) -> Result<Option<PolyMesh>, MeshError> {
+    let wall_faces: Vec<usize> = mesh.patches().iter().filter(|p| walls.contains(&p.name)).flat_map(|p| p.faces()).collect();
+    let mut count: HashMap<(usize, usize), usize> = HashMap::new();
+    for &f in &wall_faces {
+        let pts = mesh.face(f);
+        for i in 0..pts.len() {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            *count.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    let mut candidates: Vec<usize> = count.iter().filter(|(_, &n)| n > 2).flat_map(|(&(a, b), _)| [a, b]).collect();
+    candidates.sort_unstable();
+    candidates.dedup();
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    let (start, list) = point_faces(mesh);
+    let (own, nb, ni) = (mesh.owner(), mesh.neighbour(), mesh.n_internal_faces());
+    let mut points = mesh.points().to_vec();
+    // the copy of a point that a cell uses, where it is not the point itself
+    let mut copy: HashMap<(usize, usize), usize> = HashMap::new();
+    fn root(group: &mut [usize], mut i: usize) -> usize {
+        while group[i] != i {
+            group[i] = group[group[i]];
+            i = group[i];
+        }
+        i
+    }
+    for p in candidates {
+        let faces = &list[start[p]..start[p + 1]];
+        let mut cells: Vec<usize> = faces.iter().flat_map(|&f| if f < ni { vec![own[f], nb[f]] } else { vec![own[f]] }).collect();
+        cells.sort_unstable();
+        cells.dedup();
+        // the cells around the point, joined by the faces that hold it
+        let mut group: Vec<usize> = (0..cells.len()).collect();
+        for &f in faces.iter().filter(|&&f| f < ni) {
+            if let (Ok(a), Ok(b)) = (cells.binary_search(&own[f]), cells.binary_search(&nb[f])) {
+                let (ra, rb) = (root(&mut group, a), root(&mut group, b));
+                group[ra.max(rb)] = ra.min(rb);
+            }
+        }
+        let roots: Vec<usize> = (0..cells.len()).map(|i| root(&mut group, i)).collect();
+        let mut distinct = roots.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        // the first group keeps the point, each other one gets a copy
+        for &r in distinct.iter().skip(1) {
+            let id = points.len();
+            points.push(mesh.points()[p]);
+            for (i, &c) in cells.iter().enumerate() {
+                if roots[i] == r {
+                    copy.insert((c, p), id);
+                }
+            }
+        }
+    }
+    if copy.is_empty() {
+        return Ok(None);
+    }
+    let touched: HashSet<usize> = copy.keys().map(|&(c, _)| c).collect();
+    let cells: Vec<Vec<Vec<usize>>> = (0..mesh.n_cells())
+        .map(|c| {
+            let swap = touched.contains(&c);
+            mesh.cell_faces(c)
+                .iter()
+                .map(|&f| mesh.face(f).iter().map(|&q| if swap { copy.get(&(c, q)).copied().unwrap_or(q) } else { q }).collect())
+                .collect()
+        })
+        .collect();
+    // the boundary faces keep their patch, found by their points
+    let mut patch_of: HashMap<Vec<usize>, usize> = HashMap::new();
+    for (pi, pt) in mesh.patches().iter().enumerate() {
+        for f in pt.faces() {
+            let mut key: Vec<usize> = mesh.face(f).iter().map(|&q| copy.get(&(own[f], q)).copied().unwrap_or(q)).collect();
+            key.sort_unstable();
+            patch_of.insert(key, pi);
+        }
+    }
+    let specs: Vec<PatchSpec> = mesh.patches().iter().map(|p| PatchSpec::new(p.name.clone(), p.kind)).collect();
+    let missed = std::cell::Cell::new(0usize);
+    let m = build(points, &cells, &specs, |f, _| {
+        let mut key = f.to_vec();
+        key.sort_unstable();
+        patch_of.get(&key).copied().unwrap_or_else(|| {
+            missed.set(missed.get() + 1);
+            0
+        })
+    })?;
+    if missed.get() > 0 {
+        return Err(MeshError::Topology("prism layers: a boundary face lost its patch when the pinched points were split".into()));
+    }
+    Ok(Some(m))
+}
+
 /// Default for [`LayerSpec::max_lean_deg`].
 pub const DEFAULT_MAX_LEAN: f64 = 55.0;
 
@@ -163,14 +338,18 @@ pub struct LayerReport {
     pub prism_cells: usize,
     /// The stack's planned thickness, m.
     pub thickness: f64,
-    /// Wall points where the stack was thinned to fit its wall cell.
+    /// Wall points where the stack is thinner than planned (thinned to fit a thin wall cell, or
+    /// where the prisms of the full stack would not stand).
     pub thinned_points: usize,
     /// Smallest share of the planned thickness used anywhere.
     pub min_share: f64,
+    /// Layered wall faces whose stacks are on average under half the planned thickness.
+    pub thin_faces: usize,
     /// Thickness of the last layer over the height of the cell above it, the smallest anywhere
     /// (near 1 is a smooth hand-over; small values mean a jump in size).
     pub min_last_to_cell: f64,
-    /// Wall faces left without layers because their prisms folded or leaned too far.
+    /// Wall faces left without layers because their prisms would fold, lean too far or leave a
+    /// cell above the limit beside them even in the thinnest stack.
     pub unlayered_faces: usize,
 }
 
@@ -182,180 +361,519 @@ pub fn add_layers(mesh: &PolyMesh, spec: &LayerSpec) -> Result<(PolyMesh, LayerR
 /// [`add_layers`], reporting the prism layer stage to `progress` and stopping when it is
 /// cancelled.
 pub fn add_layers_with(mesh: &PolyMesh, spec: &LayerSpec, progress: &Progress) -> Result<(PolyMesh, LayerReport), MeshError> {
-    let mut fraction = spec.max_fraction;
-    let n_wall: usize = mesh.patches().iter().filter(|p| spec.patches.contains(&p.name)).map(|p| p.len).sum();
-    // wall faces left without layers because their prisms folded
-    let mut skip: HashSet<usize> = HashSet::new();
+    let dbg = std::env::var("FC_DBG_LEAN").is_ok();
+    let unpinched = unpinch(mesh, &spec.patches)?;
+    if dbg {
+        if let Some(u) = &unpinched {
+            eprintln!("layers: split {} points where wall parts touch", u.n_points() - mesh.n_points());
+        }
+    }
+    let mesh = unpinched.as_ref().unwrap_or(mesh);
+    let wall_faces: Vec<usize> = mesh.patches().iter().filter(|p| spec.patches.contains(&p.name)).flat_map(|p| p.faces()).collect();
+    let n_wall = wall_faces.len();
+    // the wall face a face of a layered mesh stands on, by the points it had before the layers
+    let by_points: HashMap<Vec<usize>, usize> = wall_faces
+        .iter()
+        .map(|&f| {
+            let mut key = mesh.face(f).to_vec();
+            key.sort_unstable();
+            (key, f)
+        })
+        .collect();
+    // the wall faces by position, to find those near a core cell the layers pushed out of shape
+    let wall_bvh = Bvh::new(wall_faces.iter().map(|&f| Aabb::of_points(mesh.face(f).iter().map(|&p| &mesh.points()[p]))).collect());
+    // the wall faces on each wall edge, and their areas
+    let edge_faces: HashMap<(usize, usize), Vec<usize>> = {
+        let mut edges: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+        for &f in &wall_faces {
+            let pts = mesh.face(f);
+            for i in 0..pts.len() {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                edges.entry((a.min(b), a.max(b))).or_default().push(f);
+            }
+        }
+        edges
+    };
+    let base_area: Vec<f64> = mesh.face_areas().iter().map(|&a| norm(a)).collect();
+    let base_face = |pts: &[usize], origin: &[usize]| -> Option<usize> {
+        let mut key: Vec<usize> = pts.iter().map(|&p| origin[p]).collect();
+        key.sort_unstable();
+        by_points.get(&key).copied()
+    };
     // Wall edges shared by more than two wall faces (snapping can pinch two wall cells against
     // each other where the refinement level changes): their prism sides would be shared by
     // three stacks. Those faces go without layers from the start.
-    {
+    let pinched: HashSet<usize> = {
         let mut count: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
-        for p in mesh.patches().iter().filter(|p| spec.patches.contains(&p.name)) {
-            for f in p.faces() {
-                let pts = mesh.face(f);
-                for i in 0..pts.len() {
-                    let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
-                    count.entry((a.min(b), a.max(b))).or_default().push(f);
-                }
+        for &f in &wall_faces {
+            let pts = mesh.face(f);
+            for i in 0..pts.len() {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                count.entry((a.min(b), a.max(b))).or_default().push(f);
             }
         }
-        for fs in count.values().filter(|fs| fs.len() > 2) {
-            skip.extend(fs.iter().copied());
-        }
-        if std::env::var("FC_DBG_LEAN").is_ok() {
-            eprintln!("layers: {} wall faces at pinched edges", skip.len());
-        }
+        count.values().filter(|fs| fs.len() > 2).flat_map(|fs| fs.iter().copied()).collect()
+    };
+    if dbg {
+        eprintln!("layers: {} wall faces at pinched edges", pinched.len());
     }
-    // the last valid mesh before a retraction of leaning prisms: kept when retracting more
-    // would need a thinner stack (thin prisms over warped faces lean the most)
-    let mut good: Option<(PolyMesh, LayerReport)> = None;
-    let mut k = 0;
-    while k < 4 {
-        // each thinner try takes half the share of the stage the one before took
-        let (from, span) = (1.0 - 0.5f64.powi(k), 0.5f64.powi(k + 1));
-        progress.check()?;
-        progress.at(Stage::Layers, from);
-        let (m, mut r, origin) = layer(mesh, spec, fraction, &skip, progress)?;
-        progress.check()?;
-        progress.at(Stage::Layers, from + 0.7 * span);
-        // valid for the solver: positive volumes, closed cells, and every internal face crossed
-        // forwards by the line between its cell centres (the top prism and the shrunk cell above
-        // it inherit the snapped wall face's tilt, which the quality summary reports). Thin
-        // layers over a warped wall face may have concave face-centre tetrahedra; the volumes
-        // and fluxes stay well defined, as they do in other finite-volume codes.
-        let q = crate::quality::check(&m);
-        // the quality check measures internal faces; a boundary face whose cell centre lies on
-        // its outer side (a folded prism at a thinned stack) is just as fatal
-        let folded: Vec<usize> = {
-            let (fa, fc, cc, own) = (m.face_areas(), m.face_centres(), m.cell_centres(), m.owner());
-            (m.n_internal_faces()..m.n_faces()).filter(|&f| dot(sub(fc[f], cc[own[f]]), fa[f]) <= 0.0).collect()
-        };
-        let cells_ok = q.ok() && q.n_negative_volumes == 0 && q.max_non_orthogonality < 89.0;
-        // the points of the invalid cells (inverted, or a face at 89° or more), to retract the
-        // layers at them as at folded faces
-        let bad_points: HashSet<usize> = if cells_ok {
-            HashSet::new()
-        } else {
-            let (fa, cc, vol, own, nb) = (m.face_areas(), m.cell_centres(), m.cell_volumes(), m.owner(), m.neighbour());
-            let cos89 = 89f64.to_radians().cos();
-            let mut bad: Vec<usize> = (0..m.n_cells()).filter(|&c| vol[c] <= 0.0).collect();
-            for f in 0..m.n_internal_faces() {
+    // the faces of the mesh above the limit before the layers, by their points: they are not the
+    // layers' doing, and only a face made worse than it was counts
+    let base_bad: HashMap<Vec<usize>, f64> = if spec.max_non_orthogonality < 89.0 {
+        let (fa, cc, own, nb) = (mesh.face_areas(), mesh.cell_centres(), mesh.owner(), mesh.neighbour());
+        let cos_lim = spec.max_non_orthogonality.to_radians().cos();
+        (0..mesh.n_internal_faces())
+            .filter_map(|f| {
                 let d = sub(cc[nb[f]], cc[own[f]]);
-                if dot(d, fa[f]) <= cos89 * norm(d) * norm(fa[f]) {
-                    bad.push(own[f]);
-                    bad.push(nb[f]);
-                }
-            }
-            bad.iter().flat_map(|&c| m.cell_faces(c).iter().flat_map(|&f| m.face(f).iter().map(|&p| origin[p]))).collect()
-        };
-        // prisms that lean more than the limit, retracted like folded ones while few
-        let leaning: Vec<usize> = if cells_ok && folded.is_empty() && spec.max_lean_deg < 90.0 {
-            let (fa, fc, cc, own, nb) = (m.face_areas(), m.face_centres(), m.cell_centres(), m.owner(), m.neighbour());
-            let ni = m.n_internal_faces();
-            let cos_max = spec.max_lean_deg.to_radians().cos();
-            let wall: HashSet<&str> = spec.patches.iter().map(|s| s.as_str()).collect();
-            m.patches()
-                .iter()
-                .filter(|p| wall.contains(p.name.as_str()))
-                .flat_map(|p| p.faces())
-                .filter(|&f| {
-                    let c = own[f];
-                    let d = sub(fc[f], cc[c]);
-                    if dot(d, fa[f]) / (norm(d) * norm(fa[f])).max(1e-300) < cos_max {
-                        return true;
-                    }
-                    // a sheared stack: the bottom prism's faces to its neighbours (the layer
-                    // above) at the same limit
-                    m.cell_faces(c).iter().any(|&g| {
-                        if g >= ni {
-                            return false;
-                        }
-                        let d = sub(cc[nb[g]], cc[own[g]]);
-                        dot(d, fa[g]) / (norm(d) * norm(fa[g])).max(1e-300) < cos_max
-                    })
+                let c = dot(d, fa[f]) / (norm(d) * norm(fa[f])).max(1e-300);
+                (c < cos_lim).then(|| {
+                    let mut key = mesh.face(f).to_vec();
+                    key.sort_unstable();
+                    (key, c)
                 })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        if std::env::var("FC_DBG_LEAN").is_ok() {
-            eprintln!("layers try k={k}: cells_ok {cells_ok} folded {} leaning {} skip {}", folded.len(), leaning.len(), skip.len());
-        }
-        if !(cells_ok && folded.is_empty()) {
-            if let Some(g) = good.take() {
-                return Ok(g);
-            }
-        }
-        // invalid cells at a few places: retract the layers there and try again at the same
-        // thickness, like folded faces
-        if !cells_ok && !bad_points.is_empty() {
-            let before = skip.len();
-            let fpts: HashSet<usize> = folded.iter().flat_map(|&f| m.face(f).iter().map(|&p| origin[p])).collect();
-            for p in mesh.patches().iter().filter(|p| spec.patches.contains(&p.name)) {
-                for f in p.faces() {
-                    if mesh.face(f).iter().any(|q| bad_points.contains(q) || fpts.contains(q)) {
-                        skip.insert(f);
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    // faces above this thin the stacks there (and take them off a face in trouble at the thinnest)
+    let strict = spec.max_non_orthogonality < 89.0;
+    // One run with one way of thinning the stacks, in the part `base..base + part` of the stage:
+    // grow the stacks on the wall faces that are not bare, find the wall faces whose prisms are no
+    // good, thin the stacks there (and take the layers off a face whose stacks are as thin as they
+    // get), and grow again until nothing is left to fix.
+    let retract = |profile: Profile, base: f64, part: f64| -> Result<(PolyMesh, LayerReport), MeshError> {
+        let mut fraction = spec.max_fraction;
+        // the last valid mesh before a retraction of leaning prisms: kept when retracting more
+        // would need a thinner stack (thin prisms over warped faces lean the most)
+        let mut good: Option<(PolyMesh, LayerReport)> = None;
+        for k in 0..4 {
+            // each thinner try takes half the share of the stage the one before took
+            let (from, span) = (base + part * (1.0 - 0.5f64.powi(k)), part * 0.5f64.powi(k + 1));
+            // Wall faces left without layers. Each try grows the stacks on the rest, finds the wall
+            // faces whose prisms fold, lean past the limit or make an invalid cell beside them, and
+            // thins the stacks there; only a face still in trouble at the thinnest goes bare.
+            let mut skip = pinched.clone();
+            let mut why: HashMap<usize, u8> = pinched.iter().map(|&f| (f, 1u8)).collect();
+            // how much of its share each wall point's stack keeps (thinned where it makes trouble)
+            let mut limit = vec![1.0f64; mesh.n_points()];
+            for it in 0..60 {
+                progress.check()?;
+                progress.at(Stage::Layers, from + span * 0.7 * (1.0 - 0.85f64.powi(it)));
+                let (m, mut r, origin) = layer(mesh, spec, fraction, &skip, &limit, profile, progress)?;
+                progress.check()?;
+                // valid for the solver: positive volumes, closed cells, and every internal face crossed
+                // forwards by the line between its cell centres (the top prism and the shrunk cell above
+                // it inherit the snapped wall face's tilt, which the quality summary reports). Thin
+                // layers over a warped wall face may have concave face-centre tetrahedra; the volumes
+                // and fluxes stay well defined, as they do in other finite-volume codes.
+                let q = crate::quality::check(&m);
+                // the quality check measures internal faces; a boundary face whose cell centre lies on
+                // its outer side (a folded prism at a thinned stack) is just as fatal
+                let folded: Vec<usize> = {
+                    let (fa, fc, cc, own) = (m.face_areas(), m.face_centres(), m.cell_centres(), m.owner());
+                    (m.n_internal_faces()..m.n_faces()).filter(|&f| dot(sub(fc[f], cc[own[f]]), fa[f]) <= 0.0).collect()
+                };
+                // Every cell the stacks touch must stay under the limit and have a volume: the wall
+                // faces under the faces that do not (the pairs of wall points, as in the mesh before the
+                // stacks, for those between two stacks) are where the stacks are thinned.
+                let (strict_pairs, strict_faces, core_bad): Offenders = if strict {
+                    let np0 = mesh.n_points();
+                    let (fa, fc, cc, vol, own, nb) = (m.face_areas(), m.face_centres(), m.cell_centres(), m.cell_volumes(), m.owner(), m.neighbour());
+                    // prisms (cells with a point the layers added), and the cells whose points moved:
+                    // the core pushed back over the stacks takes the skew of any wall point's move
+                    let moved: Vec<bool> = (0..m.n_points()).map(|p| p >= np0 || m.points()[p] != mesh.points()[p]).collect();
+                    let mut prism = vec![false; m.n_cells()];
+                    let mut touched = vec![false; m.n_cells()];
+                    for c in 0..m.n_cells() {
+                        let pts = m.cell_points(c);
+                        prism[c] = pts.iter().any(|&p| p >= np0 && origin[p] != p);
+                        touched[c] = pts.iter().any(|&p| moved[p]);
+                    }
+                    let cos70 = spec.max_non_orthogonality.to_radians().cos();
+                    let mut pairs = HashSet::new();
+                    let mut faces = HashSet::new();
+                    let mut core = Vec::new();
+                    let mut add_pairs = |pts: Vec<usize>| {
+                        let mut o: Vec<usize> = pts.iter().map(|&p| origin[p]).collect();
+                        o.sort_unstable();
+                        o.dedup();
+                        // a face across a stack (between two layers, or the top of the stack) stands on
+                        // one wall face, and that one loses its layers; a side face between two stacks
+                        // is the edge between their wall faces, and both lose theirs
+                        if o.len() >= 3 {
+                            if let Some(&f) = by_points.get(&o) {
+                                faces.insert(f);
+                                return;
+                            }
+                        }
+                        for i in 0..o.len() {
+                            for j in i + 1..o.len() {
+                                pairs.insert((o[i], o[j]));
+                            }
+                        }
+                    };
+                    for f in 0..m.n_internal_faces() {
+                        if !(touched[own[f]] || touched[nb[f]]) {
+                            continue;
+                        }
+                        let d = sub(cc[nb[f]], cc[own[f]]);
+                        let c = dot(d, fa[f]) / (norm(d) * norm(fa[f])).max(1e-300);
+                        if c < cos70 {
+                            if prism[own[f]] || prism[nb[f]] {
+                                add_pairs(m.face(f).to_vec());
+                            } else {
+                                // a face that was above the limit already counts only if worse
+                                let mut key = m.face(f).to_vec();
+                                key.sort_unstable();
+                                if base_bad.get(&key).is_some_and(|&c0| c >= c0 - 0.005) {
+                                    continue;
+                                }
+                                core.push((fc[f], norm(fa[f]).sqrt()));
+                            }
+                        }
+                    }
+                    for c in 0..m.n_cells() {
+                        if vol[c] <= 0.0 && touched[c] {
+                            if prism[c] {
+                                add_pairs(m.cell_points(c));
+                            } else {
+                                core.push((cc[c], vol[c].abs().cbrt()));
+                            }
+                        }
+                    }
+                    (pairs, faces, core)
+                } else {
+                    (HashSet::new(), HashSet::new(), Vec::new())
+                };
+                if dbg && strict {
+                    // which faces are above the limit: inside a stack, between two stacks, between
+                    // the top of a stack and the core; by how far (70-80, 80-90, beyond 90 degrees)
+                    let np0 = mesh.n_points();
+                    let (fa, cc, own, nb) = (m.face_areas(), m.cell_centres(), m.owner(), m.neighbour());
+                    let prism = |c: usize| m.cell_points(c).iter().any(|&p| p >= np0 && origin[p] != p);
+                    let base = |c: usize| {
+                        let mut o: Vec<usize> = m.cell_points(c).iter().map(|&p| origin[p]).collect();
+                        o.sort_unstable();
+                        o.dedup();
+                        o
+                    };
+                    let cos70 = spec.max_non_orthogonality.to_radians().cos();
+                    let mut kinds = [[0usize; 3]; 3];
+                    let mut worst = 0.0f64;
+                    for f in 0..m.n_internal_faces() {
+                        let (a, b) = (prism(own[f]), prism(nb[f]));
+                        if !(a || b) {
+                            continue;
+                        }
+                        let d = sub(cc[nb[f]], cc[own[f]]);
+                        let c = dot(d, fa[f]) / (norm(d) * norm(fa[f])).max(1e-300);
+                        if c < cos70 {
+                            let kind = if !(a && b) { 2 } else if base(own[f]) == base(nb[f]) { 0 } else { 1 };
+                            let deg = c.clamp(-1.0, 1.0).acos().to_degrees();
+                            kinds[kind][if deg < 80.0 { 0 } else if deg < 90.0 { 1 } else { 2 }] += 1;
+                            worst = worst.max(deg);
+                        }
+                    }
+                    eprintln!("layers: faces above the limit (70-80, 80-90, beyond 90°): inside stacks {:?}, between stacks {:?}, stack to core {:?}, worst {worst:.1}°", kinds[0], kinds[1], kinds[2]);
+                }
+                let cells_ok = q.ok() && q.n_negative_volumes == 0 && q.max_non_orthogonality < 89.0 && strict_pairs.is_empty() && strict_faces.is_empty() && core_bad.is_empty();
+                // the points of the invalid cells (inverted, or a face at 89° or more), to retract the
+                // layers at them as at folded faces
+                let bad_points: HashSet<usize> = if strict || (q.ok() && q.n_negative_volumes == 0 && q.max_non_orthogonality < 89.0) {
+                    HashSet::new()
+                } else {
+                    let (fa, cc, vol, own, nb) = (m.face_areas(), m.cell_centres(), m.cell_volumes(), m.owner(), m.neighbour());
+                    let cos89 = 89f64.to_radians().cos();
+                    let mut bad: Vec<usize> = (0..m.n_cells()).filter(|&c| vol[c] <= 0.0).collect();
+                    for f in 0..m.n_internal_faces() {
+                        let d = sub(cc[nb[f]], cc[own[f]]);
+                        if dot(d, fa[f]) <= cos89 * norm(d) * norm(fa[f]) {
+                            bad.push(own[f]);
+                            bad.push(nb[f]);
+                        }
+                    }
+                    bad.iter().flat_map(|&c| m.cell_faces(c).iter().flat_map(|&f| m.face(f).iter().map(|&p| origin[p]))).collect()
+                };
+                // prisms that lean more than the limit, retracted like folded ones while few
+                let leaning: Vec<usize> = if cells_ok && folded.is_empty() && spec.max_lean_deg < 90.0 {
+                    let (fa, fc, cc, own, nb) = (m.face_areas(), m.face_centres(), m.cell_centres(), m.owner(), m.neighbour());
+                    let ni = m.n_internal_faces();
+                    let cos_max = spec.max_lean_deg.to_radians().cos();
+                    let wall: HashSet<&str> = spec.patches.iter().map(|s| s.as_str()).collect();
+                    m.patches()
+                        .iter()
+                        .filter(|p| wall.contains(p.name.as_str()))
+                        .flat_map(|p| p.faces())
+                        .filter(|&f| {
+                            let c = own[f];
+                            let d = sub(fc[f], cc[c]);
+                            if dot(d, fa[f]) / (norm(d) * norm(fa[f])).max(1e-300) < cos_max {
+                                return true;
+                            }
+                            // a sheared stack: the bottom prism's faces to its neighbours (the layer
+                            // above) at the same limit
+                            m.cell_faces(c).iter().any(|&g| {
+                                if g >= ni {
+                                    return false;
+                                }
+                                let d = sub(cc[nb[g]], cc[own[g]]);
+                                dot(d, fa[g]) / (norm(d) * norm(fa[g])).max(1e-300) < cos_max
+                            })
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                if dbg {
+                    eprintln!(
+                        "layers try {k}.{it}: cells_ok {cells_ok} (quality ok {}, negative volumes {}, max {:.1}°, {} pairs, {} core cells) folded {} leaning {} skip {} (of {n_wall} wall faces)",
+                        q.ok(),
+                        q.n_negative_volumes,
+                        q.max_non_orthogonality,
+                        strict_pairs.len(),
+                        core_bad.len(),
+                        folded.len(),
+                        leaning.len(),
+                        skip.len()
+                    );
+                }
+                if cells_ok && folded.is_empty() {
+                    if !leaning.is_empty() {
+                        // the original wall face under each leaning one: the same points, back on the wall
+                        let mut more = skip.clone();
+                        more.extend(leaning.iter().filter_map(|&f| base_face(m.face(f), &origin)));
+                        if more.len() > skip.len() && (more.len() as f64) <= lean_cap() * n_wall as f64 {
+                            r.unlayered_faces = skip.len();
+                            good = Some((m, r));
+                            skip = more;
+                            continue;
+                        }
+                    }
+                    r.unlayered_faces = skip.len();
+                    if let Ok(path) = std::env::var("FC_DBG_BARE") {
+                        // where the wall faces without layers are (FC_DBG_BARE=path writes path_<profile>.csv)
+                        let (fc, fa) = (mesh.face_centres(), mesh.face_areas());
+                        let mut csv = String::from("x,y,z,size,why\n");
+                        for &f in &skip {
+                            csv += &format!("{},{},{},{},{}\n", fc[f][0], fc[f][1], fc[f][2], norm(fa[f]).sqrt(), why.get(&f).copied().unwrap_or(0));
+                        }
+                        let _ = std::fs::write(format!("{path}_{profile:?}.csv"), csv);
+                    }
+                    return Ok((m, r));
+                }
+                if let Some(g) = good.take() {
+                    return Ok(g);
+                }
+                // Where the trouble is: the wall faces whose stacks the offenders belong to. Most of
+                // what goes wrong depends on how thick the stacks are (a core cell squeezed by them, a
+                // layer that folds, a prism sheared by the stack next to it), so the stacks at those
+                // faces are thinned and grown again. Only a face whose stacks are already as thin as
+                // they get and still make trouble has a shape layers cannot stand on, and goes bare.
+                // `trouble` are the faces whose stacks are thinned, `culprits` those among them that go
+                // bare when thinning does not help
+                let mut trouble: HashMap<usize, u8> = HashMap::new();
+                let mut culprits: HashSet<usize> = HashSet::new();
+                for &f in &strict_faces {
+                    trouble.entry(f).or_insert(2);
+                    culprits.insert(f);
+                }
+                let mut loose: HashSet<usize> = HashSet::new();
+                for &f in &folded {
+                    match base_face(m.face(f), &origin) {
+                        // a bare face that folds: its neighbours' stacks lean over it
+                        Some(b) if skip.contains(&b) => loose.extend(mesh.face(b).iter().copied()),
+                        Some(b) => {
+                            trouble.entry(b).or_insert(6);
+                            culprits.insert(b);
+                        }
+                        // the end of a stack at a bare face or another boundary, folded: the wall face
+                        // the stack stands on
+                        None => {
+                            let mut o: Vec<usize> = m.cell_points(m.owner()[f]).iter().map(|&p| origin[p]).collect();
+                            o.sort_unstable();
+                            o.dedup();
+                            match by_points.get(&o) {
+                                Some(&w) if !skip.contains(&w) => {
+                                    trouble.entry(w).or_insert(6);
+                                    culprits.insert(w);
+                                }
+                                _ => loose.extend(m.face(f).iter().map(|&p| origin[p])),
+                            }
+                        }
                     }
                 }
-            }
-            if std::env::var("FC_DBG_LEAN").is_ok() {
-                eprintln!("layers: {} wall faces retracted at invalid cells", skip.len() - before);
-            }
-            if skip.len() > before && skip.len() * 20 <= n_wall {
-                continue;
-            }
-        }
-        if cells_ok && folded.is_empty() && !leaning.is_empty() {
-            // the original wall face under each leaning one: the same points, back on the wall
-            let key = |pts: &mut Vec<usize>| {
-                pts.sort_unstable();
-                pts.clone()
-            };
-            let lean: HashSet<Vec<usize>> = leaning.iter().map(|&f| key(&mut m.face(f).iter().map(|&p| origin[p]).collect())).collect();
-            let mut more = skip.clone();
-            for p in mesh.patches().iter().filter(|p| spec.patches.contains(&p.name)) {
-                for f in p.faces() {
-                    if lean.contains(&key(&mut mesh.face(f).to_vec())) {
-                        more.insert(f);
+                if dbg && folded.len() <= 12 {
+                    for &f in &folded {
+                        let (fa, fc, cc, own, vol) = (m.face_areas(), m.face_centres(), m.cell_centres(), m.owner(), m.cell_volumes());
+                        let a = norm(fa[f]);
+                        let patch = m.patches().iter().find(|p| p.faces().contains(&f)).map(|p| p.name.clone()).unwrap_or_default();
+                        eprintln!(
+                            "layers: folded face {f} on {patch} at {:.4?}: size {:.4}, height {:.3e}, centre {:.3e} behind, base face {:?}",
+                            fc[f],
+                            a.sqrt(),
+                            vol[own[f]] / a,
+                            dot(sub(fc[f], cc[own[f]]), fa[f]) / a,
+                            base_face(m.face(f), &origin)
+                        );
                     }
                 }
-            }
-            if more.len() > skip.len() && (more.len() as f64) <= lean_cap() * n_wall as f64 {
-                r.unlayered_faces = skip.len();
-                good = Some((m, r));
-                skip = more;
-                continue;
-            }
-        }
-        if cells_ok && folded.is_empty() {
-            r.unlayered_faces = skip.len();
-            return Ok((m, r));
-        }
-        // A few folded wall faces (a wall meeting a symmetry plane edge-on, a sharp corner):
-        // leave the wall faces at their points without layers, as other meshers do, and try
-        // again at the same thickness. Thinning would not help there: the thinner the prism
-        // over a warped face, the sooner its centre falls behind the face.
-        if cells_ok && !folded.is_empty() {
-            let pts: HashSet<usize> = folded.iter().flat_map(|&f| m.face(f).iter().map(|&p| origin[p])).collect();
-            let before = skip.len();
-            for p in mesh.patches().iter().filter(|p| spec.patches.contains(&p.name)) {
-                for f in p.faces() {
-                    if mesh.face(f).iter().any(|q| pts.contains(q)) {
-                        skip.insert(f);
+                // the wall faces near each core cell that the push left above the limit
+                for &(c, size) in &core_bad {
+                    let q = Aabb { lo: [c[0] - 3.0 * size, c[1] - 3.0 * size, c[2] - 3.0 * size], hi: [c[0] + 3.0 * size, c[1] + 3.0 * size, c[2] + 3.0 * size] };
+                    wall_bvh.query_box(&q, |i| {
+                        trouble.entry(wall_faces[i]).or_insert(5);
+                        culprits.insert(wall_faces[i]);
+                    });
+                }
+                // a side face between two stacks above the limit: both stacks are thinned, and the
+                // smaller of the two faces goes bare if that is not enough (its neighbour's stack then
+                // ends there, and the side face is gone)
+                for &(a, b) in &strict_pairs {
+                    let live: Vec<usize> = edge_faces.get(&(a.min(b), a.max(b))).map(|v| v.iter().copied().filter(|f| !skip.contains(f)).collect()).unwrap_or_default();
+                    for &f in &live {
+                        trouble.entry(f).or_insert(3);
+                    }
+                    if let Some(&small) = live.iter().min_by(|&&x, &&y| base_area[x].total_cmp(&base_area[y])) {
+                        culprits.insert(small);
                     }
                 }
+                for &f in &wall_faces {
+                    if mesh.face(f).iter().any(|p| bad_points.contains(p) || loose.contains(p)) {
+                        trouble.entry(f).or_insert(4);
+                        culprits.insert(f);
+                    }
+                }
+                trouble.retain(|f, _| !skip.contains(f));
+                // the faces whose stacks are all at their thinnest go bare; the stacks at the points
+                // of the others are thinned
+                let at_floor = |l: f64| l <= LIMIT_FLOOR * 1.000_001;
+                let bare: Vec<usize> = trouble.keys().copied().filter(|f| culprits.contains(f) && mesh.face(*f).iter().all(|&p| at_floor(limit[p]))).collect();
+                let points: HashSet<usize> = trouble.keys().flat_map(|&f| mesh.face(f).iter().copied()).collect();
+                let mut thinned = 0;
+                for &p in &points {
+                    if !at_floor(limit[p]) {
+                        limit[p] = (limit[p] * THIN_STEP).max(LIMIT_FLOOR);
+                        thinned += 1;
+                    }
+                }
+                let before = skip.len();
+                for &f in &bare {
+                    skip.insert(f);
+                    why.entry(f).or_insert(trouble[&f]);
+                }
+                if dbg {
+                    eprintln!("layers: {} wall faces in trouble, {thinned} stack points thinned, {} faces bare ({} in all)", trouble.len(), bare.len(), skip.len());
+                }
+                if (thinned == 0 && skip.len() == before) || skip.len() * 2 > n_wall {
+                    break;
+                }
             }
-            if skip.len() > before && skip.len() * 20 <= n_wall {
-                continue;
-            }
+            fraction *= 0.5;
         }
-        fraction *= 0.5;
-        k += 1;
+        Err(MeshError::Topology("prism layers: no thickness gave valid cells".into()))
+    };
+    // The two profiles leave different faces bare (see [`Profile`]): keep the one with fewer, and
+    // do not try the second when the first leaves hardly any.
+    let mut best: Option<(PolyMesh, LayerReport)> = None;
+    let mut failed = None;
+    for (i, profile) in [Profile::Alike, Profile::Graded].into_iter().enumerate() {
+        match retract(profile, 0.5 * i as f64, 0.5) {
+            Ok((m, r)) => {
+                if dbg {
+                    eprintln!("layers: {profile:?} profile: {} of {n_wall} wall faces left bare", r.unlayered_faces);
+                }
+                // no stack thinned: the other profile would grow the same stacks
+                let hardly_any = r.unlayered_faces * 100 <= HARDLY_ANY_BARE_PERCENT * n_wall || r.thinned_points == 0;
+                if best.as_ref().is_none_or(|(_, b)| r.unlayered_faces < b.unlayered_faces) {
+                    best = Some((m, r));
+                }
+                if hardly_any {
+                    break;
+                }
+            }
+            Err(MeshError::Cancelled) => return Err(MeshError::Cancelled),
+            Err(e) => failed = Some(e),
+        }
     }
-    Err(MeshError::Topology(
-        "prism layers: no thickness gave valid cells".into(),
-    ))
+    match best {
+        Some(b) => Ok(b),
+        None => Err(failed.unwrap_or_else(|| MeshError::Topology("prism layers: no thickness gave valid cells".into()))),
+    }
+}
+
+/// Distances from the wall of the points of a stack thinned to `share` of its planned height.
+///
+/// A thin cell whose thickness changes across it has its centre moved sideways by about a
+/// twelfth of the change times its size, and that must stay below the thickness of the cell.
+/// With [`Profile::Alike`] every layer is scaled by the share, so the layers of neighbouring
+/// stacks stay level with each other but the layer on a warped wall face can get so thin that
+/// its centre ends up behind the face. With [`Profile::Graded`] every layer above the first is
+/// scaled by σ raised to a power that grows from 0 on the first layer to 1 on the last, σ chosen
+/// for the height: the layer on the wall keeps its planned thickness, and the thinning between
+/// neighbouring stacks (which ends at a stack's end, where the next face has none) grows
+/// smoothly with the height. Keeping the first layer with a changed growth ratio instead shifts
+/// the centres of each layer from the one below it by far more than the thin layers are thick.
+fn stack_offsets(t: &[f64], share: f64, profile: Profile) -> Vec<f64> {
+    let n = t.len() - 1;
+    if share >= 1.0 - 1e-12 || n < 2 || profile == Profile::Alike {
+        return t.iter().map(|v| v * share).collect();
+    }
+    let w: Vec<f64> = (0..n).map(|k| (k as f64 / (n - 1) as f64).powi(2)).collect();
+    let height = share * t[n];
+    let sum = |sigma: f64| -> f64 { (0..n).map(|k| (t[k + 1] - t[k]) * sigma.powf(w[k])).sum() };
+    // the first layer stays, the others cannot be thinner than a thousandth of themselves
+    let (mut lo, mut hi) = (1e-3f64, 1.0f64);
+    if height <= sum(lo) {
+        return t.iter().map(|v| v * share).collect();
+    }
+    for _ in 0..50 {
+        let mid = 0.5 * (lo + hi);
+        if sum(mid) < height {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let sigma = 0.5 * (lo + hi);
+    let mut out = vec![0.0; n + 1];
+    for k in 0..n {
+        out[k + 1] = out[k] + (t[k + 1] - t[k]) * sigma.powf(w[k]);
+    }
+    let fix = height / out[n];
+    out.iter_mut().for_each(|v| *v *= fix);
+    out
+}
+
+/// The direction the stack at a wall point grows in, given the sum of the area vectors of the
+/// faces around it (into the fluid) and their unit normals.
+///
+/// The area-weighted direction suits a smooth wall, but at a sharp edge between a large face and
+/// a small one it leans so close to the large face that the prism over the small one stands
+/// almost flat or upside down, whatever its thickness. Where the normals around the point spread
+/// wide the direction turns toward the middle of the smallest cone that holds them all, the more
+/// the wider they spread (fully from [`SPREAD_FULL`] degrees).
+fn growth_direction(area_sum: V3, normals: &[V3]) -> V3 {
+    let l = norm(area_sum);
+    if l <= 0.0 || normals.len() < 2 {
+        return area_sum;
+    }
+    let n0 = scale(area_sum, 1.0 / l);
+    let spread = |n: V3| normals.iter().map(|u| dot(n, *u)).fold(1.0f64, f64::min).clamp(-1.0, 1.0).acos().to_degrees();
+    let wide = spread(n0);
+    if wide <= SPREAD_FROM {
+        return area_sum;
+    }
+    // the middle of the cone: step toward the farthest normal, in smaller steps each time
+    let unit = |v: V3| scale(v, 1.0 / norm(v).max(1e-300));
+    let mut c = n0;
+    for i in 0..64 {
+        let far = normals.iter().copied().min_by(|a, b| dot(c, *a).total_cmp(&dot(c, *b))).unwrap_or(c);
+        let w = 1.0 / (i as f64 + 2.0);
+        c = unit(add(scale(c, 1.0 - w), scale(far, w)));
+    }
+    let t = ((wide - SPREAD_FROM) / (SPREAD_FULL - SPREAD_FROM)).clamp(0.0, 1.0);
+    scale(unit(add(scale(n0, 1.0 - t), scale(c, t))), l)
 }
 
 fn layer(
@@ -363,6 +881,8 @@ fn layer(
     spec: &LayerSpec,
     max_fraction: f64,
     skip: &HashSet<usize>,
+    limit: &[f64],
+    profile: Profile,
     progress: &Progress,
 ) -> Result<(PolyMesh, LayerReport, Vec<usize>), MeshError> {
     let n = spec.layers;
@@ -392,14 +912,39 @@ fn layer(
     let mut normal = vec![[0.0; 3]; np];
     let mut height = vec![f64::INFINITY; np];
     let mut is_wall = vec![false; np];
+    // the mean size of the wall faces around each point, to tell where a stack's end matters
+    let mut size_sum = vec![0.0; np];
+    let mut size_n = vec![0.0f64; np];
+    // the unit normals of the wall faces around each wall point
+    let mut around: HashMap<usize, Vec<V3>> = HashMap::new();
     for &(f, _) in &wall_faces {
         // twice the wall-normal distance from the face to its cell's centre
         let a = norm(fa[f]);
+        for &p in mesh.face(f) {
+            size_sum[p] += a.sqrt();
+            size_n[p] += 1.0;
+        }
         let h = 2.0 * (dot(sub(cc[own[f]], fc[f]), fa[f]) / a.max(1e-300)).abs();
         for &p in mesh.face(f) {
             normal[p] = add(normal[p], scale(fa[f], -1.0));
+            if a > 0.0 {
+                around.entry(p).or_default().push(scale(fa[f], -1.0 / a));
+            }
             height[p] = height[p].min(h);
             is_wall[p] = true;
+        }
+    }
+    for (p, normals) in &around {
+        normal[*p] = growth_direction(normal[*p], normals);
+    }
+    // a wall face left bare lifts at the points it shares with stacks, and the cell above it
+    // must not be squeezed more than any other: its height counts too
+    for &wi in &walls {
+        for f in mesh.patches()[wi].faces().filter(|f| skip.contains(f)) {
+            let h = 2.0 * (dot(sub(cc[own[f]], fc[f]), fa[f]) / norm(fa[f]).max(1e-300)).abs();
+            for &p in mesh.face(f) {
+                height[p] = height[p].min(h);
+            }
         }
     }
     // a wall point that also lies on another boundary (a symmetry plane the hull crosses, the
@@ -436,23 +981,52 @@ fn layer(
         min_last_to_cell: f64::INFINITY,
         ..Default::default()
     };
-    // each point's share of the planned stack, then smoothed along the wall so neighbours
-    // differ by at most 30 %: an abrupt change makes wedge-shaped prisms whose centres sit far
-    // off their faces' normals
+    // each point's share of the planned stack, then smoothed along the wall (below)
     // with the core pushed back over `push` cells, the first cell gives up only 1/(push+1) of
     // the stack, so the room it leaves grows by that factor
     let push = push_cells();
     let room = (push + 1) as f64;
-    let mut share: Vec<f64> = (0..np).map(|p| if is_wall[p] { (room * max_fraction * height[p] / total).min(1.0) } else { 1.0 }).collect();
-    for _ in 0..50 {
+    let mut share: Vec<f64> = (0..np).map(|p| if is_wall[p] { (room * max_fraction * height[p] / total).min(1.0) * limit[p] } else { 1.0 }).collect();
+    // Where the stacks end (at wall faces left without layers, at another wall) the wall points
+    // shared with the bare face keep only a small share of the height: a stack that stops abruptly
+    // lifts those points off the surface (a wedge of missing fluid) and leaves a prism side
+    // facing the bare wall. The smoothing below then thins the stacks out over the faces before.
+    // A stack much thinner than its faces leaves no wedge worth the name, and thinning it would
+    // only skew its prisms (see [`stack_offsets`]), so it ends as it is.
+    let end = |p: usize, share: &mut [f64]| {
+        let size = size_sum[p] / size_n[p].max(1.0);
+        if share[p] * total > TAPER_MIN_RATIO * size {
+            share[p] = share[p].min(TAPER_FLOOR);
+        }
+    };
+    for &pi in &walls {
+        for f in mesh.patches()[pi].faces().filter(|f| skip.contains(f)) {
+            for &p in mesh.face(f) {
+                end(p, &mut share);
+            }
+        }
+    }
+    for (pi, pt) in mesh.patches().iter().enumerate() {
+        if !walls.contains(&pi) && pt.kind == PatchKind::Wall {
+            for f in pt.faces() {
+                for &p in mesh.face(f) {
+                    if is_wall[p] {
+                        end(p, &mut share);
+                    }
+                }
+            }
+        }
+    }
+    // neighbouring stacks differ by at most SMOOTHING_RATIO in height
+    for _ in 0..200 {
         let mut changed = false;
         for &(f, _) in &wall_faces {
             let pts = mesh.face(f);
             for i in 0..pts.len() {
                 let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
                 for (x, y) in [(a, b), (b, a)] {
-                    if share[x] > 1.3 * share[y] {
-                        share[x] = 1.3 * share[y];
+                    if share[x] > SMOOTHING_RATIO * share[y] {
+                        share[x] = SMOOTHING_RATIO * share[y];
                         changed = true;
                     }
                 }
@@ -460,6 +1034,19 @@ fn layer(
         }
         if !changed {
             break;
+        }
+    }
+    // a stack is never thinner than this share of its planned height: below it the layer on the
+    // wall would have to thin too (see [`stack_offsets`])
+    for p in 0..np {
+        if is_wall[p] {
+            share[p] = share[p].max(MIN_SHARE * limit[p]);
+        }
+    }
+    for &(f, _) in &wall_faces {
+        let pts = mesh.face(f);
+        if pts.iter().map(|&p| share[p]).sum::<f64>() < 0.5 * pts.len() as f64 {
+            report.thin_faces += 1;
         }
     }
     // new points: layer k = 0..n-1 of wall point p; the old point becomes the top of the stack
@@ -480,17 +1067,18 @@ fn layer(
             report.thinned_points += 1;
         }
         report.min_share = report.min_share.min(share);
-        let last = share * (t[n] - t[n - 1]);
+        let offs = stack_offsets(&t, share, profile);
+        let last = offs[n] - offs[n - 1];
         report.min_last_to_cell = report
             .min_last_to_cell
             .min(last / (height[p] - share * total / room).max(1e-300));
         let x = points[p];
-        for tk in &t[..n] {
+        for tk in &offs[..n] {
             lay[p].push(points.len());
             origin.push(p);
-            points.push(add(x, scale(nrm, share * tk)));
+            points.push(add(x, scale(nrm, *tk)));
         }
-        points[p] = add(x, scale(nrm, share * total));
+        points[p] = add(x, scale(nrm, offs[n]));
     }
     if push > 0 {
         push_core(mesh, &mut points, np, &is_wall, &walls, push);
@@ -579,4 +1167,115 @@ fn layer(
         fallback
     })?;
     Ok((m, report, origin))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::block::{hex_faces, BlockMesh};
+
+    fn unit(v: V3) -> V3 {
+        scale(v, 1.0 / norm(v))
+    }
+
+    fn angle(a: V3, b: V3) -> f64 {
+        dot(unit(a), unit(b)).clamp(-1.0, 1.0).acos().to_degrees()
+    }
+
+    /// The unit normal in the x-z plane that stands `deg` degrees from +z toward +x.
+    fn tilted(deg: f64) -> V3 {
+        [deg.to_radians().sin(), 0.0, deg.to_radians().cos()]
+    }
+
+    #[test]
+    fn a_spec_made_with_new_has_the_automated_meshers_settings() {
+        let s = LayerSpec::new(vec!["wall".into()], 12, 1e-4, 1.3);
+        assert_eq!((s.patches.as_slice(), s.layers, s.first, s.ratio), (&["wall".to_string()][..], 12, 1e-4, 1.3));
+        assert_eq!((s.max_fraction, s.max_lean_deg, s.max_non_orthogonality), (0.5, 90.0, 70.0));
+    }
+
+    #[test]
+    fn a_smooth_wall_grows_along_the_area_weighted_normal() {
+        let n = [tilted(-10.0), tilted(0.0), tilted(10.0)];
+        let sum = add(add(scale(n[0], 2.0), scale(n[1], 5.0)), scale(n[2], 1.0));
+        assert_eq!(growth_direction(sum, &n), sum);
+    }
+
+    #[test]
+    fn a_symmetric_ridge_grows_along_the_middle_of_its_normals() {
+        let n = [tilted(-60.0), tilted(60.0)];
+        let sum = add(scale(n[0], 3.0), scale(n[1], 3.0));
+        let g = growth_direction(sum, &n);
+        assert!(angle(g, sum) < 0.5, "{g:?} against {sum:?}");
+        assert!((norm(g) - norm(sum)).abs() < 1e-12, "the weight is kept");
+    }
+
+    #[test]
+    fn a_ridge_of_a_large_and_a_small_face_grows_between_their_normals() {
+        // normals 100° apart, twenty times the area on one side: the area-weighted direction stands
+        // 5° from the large face's normal, so the small face's prism would stand on its side
+        let (big, small) = (tilted(0.0), tilted(100.0));
+        let sum = add(scale(big, 20.0), small);
+        assert!(angle(sum, small) > 90.0);
+        let g = growth_direction(sum, &[big, small]);
+        assert!((angle(g, big) - 50.0).abs() < 3.0 && (angle(g, small) - 50.0).abs() < 3.0, "{:.1}° and {:.1}°", angle(g, big), angle(g, small));
+        assert!((norm(g) - norm(sum)).abs() < 1e-12 * norm(sum), "the weight is kept");
+    }
+
+    /// Two unit cubes that meet along one vertical edge, as two snapped wall cells pressed against each
+    /// other do, with every boundary face on one wall patch.
+    fn two_cubes_on_an_edge() -> PolyMesh {
+        let mut points: Vec<V3> = Vec::new();
+        for z in [0.0, 1.0] {
+            for (x, y) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (2.0, 1.0), (2.0, 2.0), (1.0, 2.0)] {
+                points.push([x, y, z]);
+            }
+        }
+        // 0..7 are the bottom points, 7..14 the top ones, in the order above
+        let (a, b) = ([0, 1, 2, 3, 7, 8, 9, 10], [2, 4, 5, 6, 9, 11, 12, 13]);
+        build(points, &[hex_faces(&a), hex_faces(&b)], &[PatchSpec::new("wall", PatchKind::Wall)], |_, _| 0).unwrap()
+    }
+
+    #[test]
+    fn two_wall_cells_that_touch_along_an_edge_get_a_point_each() {
+        let m = two_cubes_on_an_edge();
+        assert_eq!(m.n_internal_faces(), 0);
+        let walls = vec!["wall".to_string()];
+        let split = unpinch(&m, &walls).unwrap().expect("the edge is shared by four wall faces");
+        // the two points of the edge are copied for the second cube, and nothing else changes
+        assert_eq!(split.n_points(), m.n_points() + 2);
+        assert_eq!((split.n_cells(), split.n_faces()), (m.n_cells(), m.n_faces()));
+        assert_eq!(split.patch("wall").unwrap().len, m.patch("wall").unwrap().len);
+        assert!((split.volume() - m.volume()).abs() < 1e-12);
+        let mut edges: HashMap<(usize, usize), usize> = HashMap::new();
+        for f in split.patch("wall").unwrap().faces() {
+            let pts = split.face(f);
+            for i in 0..pts.len() {
+                let (p, q) = (pts[i], pts[(i + 1) % pts.len()]);
+                *edges.entry((p.min(q), p.max(q))).or_default() += 1;
+            }
+        }
+        assert!(edges.values().all(|&n| n <= 2), "every wall edge now has at most two wall faces");
+        // nothing left to split
+        assert!(unpinch(&split, &walls).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_wall_without_pinched_edges_is_left_alone() {
+        let m = BlockMesh::new([3, 3, 3], [0.0; 3], [1.0; 3]).side(4, "wall", PatchKind::Wall).build().unwrap();
+        assert!(unpinch(&m, &["wall".to_string()]).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_report_counts_the_wall_faces_whose_stacks_are_under_half_the_plan() {
+        let wall = BlockMesh::new([4, 4, 8], [0.0; 3], [1.0; 3]).side(4, "wall", PatchKind::Wall).build().unwrap();
+        let spec = |first: f64| LayerSpec { patches: vec!["wall".into()], layers: 5, first, ratio: 1.3, max_fraction: 0.5, max_lean_deg: 90.0, max_non_orthogonality: 70.0 };
+        // a stack that fits the wall cells (0.125 tall) is not thinned anywhere
+        let (_, r) = add_layers(&wall, &spec(1e-3)).unwrap();
+        assert_eq!((r.prism_cells, r.unlayered_faces, r.thinned_points, r.thin_faces), (16 * 5, 0, 0, 0), "{r:?}");
+        // a thicker one is thinned to fit them, to under half of the plan on every face
+        let (_, r) = add_layers(&wall, &spec(0.06)).unwrap();
+        assert_eq!((r.prism_cells, r.unlayered_faces, r.thinned_points, r.thin_faces), (16 * 5, 0, 25, 16), "{r:?}");
+        assert!(r.min_share < 0.5 && r.min_share > 0.4, "{r:?}");
+    }
 }
