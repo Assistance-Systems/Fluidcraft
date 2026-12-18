@@ -16,9 +16,10 @@ format or the command layer. The Windows package carries the newest version's no
   out of it the way an isosurface is cut out of a field (`fluidcraft_mesh::tetmesh`: the surface's crossings of the lattice
   edges become nodes, nodes close to the surface move along their edge onto it, and the few flat tetrahedra that remain are
   straightened by the existing point optimiser), and a polyhedral mesh is the dual of that
-  (`fluidcraft_mesh::polyhedral::dual`). Their points lie on the part, so there is no snapping. On the Rudolph part
-  (surface cells 37 mm): trimmed 95 k cells in 26 s, polyhedra 215 k cells (14.1 faces each) in 20 s with 7 small cells on
-  the wall above 70° of 215 k, tetrahedra 1.2 M cells in 14 s with none. **No prism layers on these meshes yet** (the mesh says
+  (`fluidcraft_mesh::polyhedral::dual`; a wall cell has one wall face, a polygon through the midpoints and centroids of the
+  surface triangles round its point, as in STAR-CCM+). Their points lie on the part, so there is no snapping. On the Rudolph part
+  (surface cells 37 mm): trimmed 95 k cells in 26 s, polyhedra 215 k cells (13.6 faces each) in about 25 s with 2 cells above
+  70°, tetrahedra 1.2 M cells in about 18 s with none. **No prism layers on these meshes yet** (the mesh says
   so); the planned-cell estimate and the cell limit follow the number of cells each kind makes.
   Fixed on the way: a large octree neighbour across a face came in two pieces and made 104 flat tetrahedra in the lattice.
 - **Full viscous stress at the free surface (option, off by default).** The free-surface solver's momentum
