@@ -7,14 +7,6 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
-### Added
-- **The density-based (compressible) solver runs in time.** Set the physics to transient (or pick
-  "transient" in Solver > Time, the solver menu, `physics_set {time: transient}` or
-  `solver_set {method: fv_density, time: transient}`): each time step advances the flow by the
-  physics' time step, time-accurate (SSP-RK3), sub-cycled at the largest stable step of the explicit
-  scheme. Without a time step of yours the run takes the stable one. Restart files carry the time.
-  Before, the run was refused with "steady flow only".
-
 ### Fixed
 - **The automated mesher grows prism layers on a snapped wall where it used to give up.** On the
   Rudolph and sleigh demo (10 m/s, y⁺ 1, 14 layers) it made no layers at all ("NO PRISM LAYERS");
@@ -38,9 +30,103 @@ format or the command layer. The Windows package carries the newest version's no
   the wall faces whose stack is under half the planned thickness, not the thinnest point. See
   [the user guide](docs/user-guide.md#meshes-for-the-finite-volume-solver).
 
+## [0.11.1] – 2026-12-18
+
+### Fixed
+- **Start-page examples open at Draft fidelity.** The ball and the wing opened with 64 cells across the part (about 34 million cells,
+  "Custom" fidelity, hours on a PC without a strong GPU) under a card that said "Ready to run". They now open at the Draft level (16 cells across the
+  part, 2 flow-throughs; a few minutes), and their card says so and how to get the finer picture. A test in `start_examples` opens each and checks the level and a cell count under 3 million.
+- **Linux and macOS packages hold the examples and the documentation.** The tar.gz, the AppImage and the macOS tar.gz had only the programs, so Studio's
+  start page showed no examples; they now ship `examples/` and `documentation/` where Studio looks (new search paths for an AppImage and a macOS app), and
+  a README.txt for Linux and one for macOS (`scripts/package-unix-extras.sh`).
+- The sphere example reads its STL in centimetres, so Studio no longer asks for its unit first; the Windows README.txt and WHATS_NEW.txt point at the start page's example cards.
+### Fixed (Studio)
+- An internal error now shows a message box before Studio closes, and says where the crash file is.
+- Help: first steps, website and questions (GitHub Discussions) added; Render test moved to Tools.
+- A case that was never saved writes its results to Documents/FluidCraft/Untitled/out, not to the folder Studio was started from.
+- The Best practice, User guide and Report a problem windows open below the ribbon.
+- The scenes a case has prepared are listed in the Next box, one click opens them.
+- The ribbon tab "View" is called "Scene"; "Gases and density: constant density" shows as a normal row; File > New case starts at the first set-up tab; the New case dialog says what it does not offer.
+- **Importing a Fluent, CGNS, STAR-CCM+ or binary Gmsh mesh** now says what the file is and what to do, instead of "no $MeshFormat section". An STL import counts open and non-manifold edges and reports them in the import result and Studio's import dialog ("Surface is closed" / "Surface has N open edges: the mesher may leak"). The dialog lists the supported formats, and the OBJ message says to export STL or 3MF. New page `docs/known-limits.md`.
+
+### Added
+- **`fluidcraft-mcp --toolset core`** lists about 35 tools for the basic loop instead of more than 300, for agent clients with a tool limit; `command_call {command, params}` reaches every other command and `command_search {query}` finds one. `fluidcraft-mcp --version` prints the version.
+- **Plots are found by a unique prefix or their only report's name** (`plot_render {name: "Drag coefficient"}` finds "Drag coefficient monitor").
+- **Full viscous stress at the free surface (option, off by default).** The free-surface solver's momentum
+  equation takes the viscous force as ∇·(μ∇u) and leaves out ∇·(μ(∇u)ᵀ), which is zero where μ is uniform but, where μ jumps at the
+  interface, is half of the normal viscous stress that damps a wave: a small standing wave on a viscous liquid decayed
+  36.6 % too slowly at 32 cells per wavelength (−2.2 % at 16, −47.1 % at 64). The option "Full viscous stress at the interface" (case field
+  `full_viscous_stress`, command `full_viscous_stress.set`, Studio: Physics > Phases, glossary entry, case check
+  `physics.full_viscous_stress_unused`, advisor rule `bp.vof_viscous_damping.wave` for waves with a wave Reynolds number ω/(νk²) of 1000 or
+  less) adds the term explicitly from the faces between cells of different viscosity
+  (`fluidcraft_fv::vof::inter::Settings::full_viscous_stress`): decay rate −2.2 % and frequency +0.17 % at 32 cells per wavelength
+  (−14.3 % at 64, −9.2 % with the velocity-pressure coupling converged, +31 % at 16 where the boundary layer is not resolved); validation case
+  `vof-standing-wave-viscous-decay` is now *partial* (the agreement at 32 cells is helped by the interface-capturing scheme's own damping, about 14 % of the exact
+  rate for that wave; the term alone falls about 16 % short there and 23 % at 64 cells, why is not found). A first explicit cell-centred form overshot (+28.9 %) because of wide gradients across the jump of μ.
+  Off, every run is bit for bit what it was; on, the run is refused by the GPU solver by name and goes to the CPU. See
+  [docs/models/free-surface-viscous-stress.md](docs/models/free-surface-viscous-stress.md).
+- **Scale-resolving turbulence runs on the GPU path.** Built with the `gpu` feature, the finite-volume
+  solver now takes the LES channel and the SST-based DES cases to the graphics card, as it does k-ω
+  SST: periodic pairs of a translation (with the drive by a fixed pressure gradient), the LES
+  models WALE and Smagorinsky, the bounded central convection of momentum, and SST-DES, SST-DDES
+  and SST-IDDES with the hybrid convection, in single-phase runs and under a free surface (with the
+  low-dissipation convection of the interface solver). The time statistics are gathered from the
+  device's fields by the CPU's own code (`GpuSimple::add_statistics`). What the device does not
+  have is refused by name and the run stays on the CPU: the dynamic Smagorinsky model (its test
+  filter), DES on Spalart–Allmaras, SST-SAS, rotational pairs and mesh interfaces, drives that hold
+  the bulk velocity, LES and interface damping under a free surface. The CPU's results are
+  unchanged. On a software Vulkan device with 64-bit numbers the device agrees with the CPU to
+  1e-11 or better after five steps of the quick LES channel and the DES channel, and to 1e-9 on the
+  closed sloshing box (tests `gpu_les`, `gpu_des`); the speed on a real card is measured with
+  `cargo run --release -p fluidcraft-fv --features gpu --example gpu_les_bench`. See
+  [docs/models/les-des.md](docs/models/les-des.md).
+- **Non-Newtonian fluids run on the GPU path.** Built with the `gpu` feature, the finite-volume solver now takes a
+  fluid whose viscosity follows the shear rate to the graphics card, laminar and with k-ω SST (all wall
+  treatments), SST-DES, -DDES, -IDDES, WALE and Smagorinsky: each outer iteration the card computes the strain rate
+  from its own velocity gradients, the viscosity of each cell from any of the seven laws (with the yield-stress
+  regularisation, the bounds and the relaxation in the logarithm), the viscosity of each face and of each no-slip
+  wall as the CPU does, and the force (∇u)ᵀ·∇ν; the turbulence models take the viscosity of each cell and wall
+  face there too. What stays on the CPU is named by the run (a viscosity or other property that follows the
+  temperature, which needs the energy equation, and the test switch that holds the turbulence model at the
+  reference viscosity). The CPU's results are unchanged, bit for bit. On a software Vulkan device with 64-bit
+  numbers the card's iterations equal the CPU's to 1e-11 (laminar channels and cavities) and 1e-13 to 1e-10
+  (turbulence models), and the validation channels `fv-power-law-channel` and `fv-bingham-channel` run to
+  convergence on the card to the same errors as on the CPU (velocity 0.92 %, 0.47 % and 0.31 %, pressure
+  gradient +0.33 %, +0.24 % and −0.68 %); tests in `fv/tests/gpu_non_newtonian.rs`. See
+  [docs/models/non-newtonian.md](docs/models/non-newtonian.md) and
+  [docs/models/turbulence-local-viscosity.md](docs/models/turbulence-local-viscosity.md).
+- **The density-based (compressible) solver runs in time.** Set the physics to transient (or pick
+  "transient" in Solver > Time, the solver menu, `physics_set {time: transient}` or
+  `solver_set {method: fv_density, time: transient}`): each time step advances the flow by the
+  physics' time step, time-accurate (SSP-RK3), sub-cycled at the largest stable step of the explicit
+  scheme. Without a time step of yours the run takes the stable one. Restart files carry the time.
+  Before, the run was refused with "steady flow only".
+
+### Fixed
+- **Advisor, first impressions.** A new default lattice case is no longer flagged orange "against best practice": at the
+  Draft level the note that the quick solver's forces are indicative, not validated, is a tip in calm words, with a one-click
+  "Switch to the finite-volume solver" (a finer lattice stays a warning). The "Before you run" window no longer shows that
+  warning twice. An imported volume mesh no longer gets the false "sides in no boundary" warning. A finite-volume wall y+ a
+  little past the log layer on the all-y+ treatment (median up to 100) is a tip, not a warning. One new tip,
+  `bp.physics.unvalidated_models`, names the models in use that VALIDATION.md lists as not validated yet. The advice list puts
+  warnings before tips, and the "split it into surfaces" tip is filed under Mesh.
+- **Clearer messages.** A diverged lattice run says what to do (a finer Fidelity level, a lower speed, or the finite-volume
+  solver) and offers the switch as a fix; opening a case from a newer version says where to get the update; a part
+  read at a scale that is no unit says where to click to pick its unit.
+- **The command line rejects an unknown option** (`fluidcraft tunnel part.stl --cell 64` no longer runs the default grid in silence): `error: unknown option --cell`, exit code 2. `fluidcraft --help` starts with example commands.
+- **`fluidcraft-mcp` names an unknown option** before its usage, and `--connect` with a port where no Studio listens says so in plain words. **`fluidcraft-studio --version` and `--help`** print and exit without a window; with no display Studio says so plainly.
+- **Documentation.** A first-run tutorial that needs no file of your own (`docs/tutorials/00-first-run.md`), a FAQ (`docs/faq.md`),
+  a "What you need" table with a memory rule of thumb, and downloads for Linux and macOS on the README and the web site. The texts
+  now say that the finite-volume solver runs on the CPU in the packages, and count the validation cases by status.
+
 ## [0.11.0] – 2026-12-17
 
 ### Added
+- **Best-practice advisor in plain words.** Every one of the 247 rules now has a short everyday-language
+  explanation that is shown first; the technical message, reason and source sit under "Technical
+  detail". The advisor window opens with a "Start here" box (the one most important thing, with its fix
+  button) and a one-line introduction to each category. `advice.list` gives `plain` and `main_problem`,
+  `advice.rules` gives `plain` per rule.
 - **The Windows programs are code-signed.** The Release workflow signs `fluidcraft.exe`,
   `fluidcraft-studio.exe`, `fluidcraft-mcp.exe` and the other programs of the Windows package with
   Azure Artifact Signing and a trusted timestamp; the publisher is ASSISTANCE SYSTEMS AS. SmartScreen

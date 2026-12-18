@@ -107,27 +107,34 @@ jobs:
               scripts/package-windows.sh --no-build --bin-dir "$BIN" --version "$VERSION" --out dist
               ;;
             macos-*)
-              cp README.md LICENSE VALIDATION.md "dist/$OUT/"
+              cp LICENSE VALIDATION.md "dist/$OUT/"
               cargo run -q -p xtask -- licenses --target ${{ matrix.target }} --out "dist/$OUT/THIRD_PARTY_LICENSES.txt"
               APP="dist/$OUT/FluidCraft Studio.app"
               mkdir -p "$APP/Contents/MacOS"
               cp "$BIN/fluidcraft-studio" "$APP/Contents/MacOS/"
               sed "s/@VERSION@/$VERSION/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
               cp "$BIN/fluidcraft" "$BIN/fluidcraft-mcp" "dist/$OUT/"
+              # examples/ and documentation/ beside the .app (Studio looks for ../../../examples from inside it) and README.txt
+              scripts/package-unix-extras.sh --dest "dist/$OUT" --target ${{ matrix.target }} --readme packaging/macos/README.txt --version "$VERSION"
               # ad-hoc signature so Apple silicon will run it (not notarised yet)
               codesign --force --deep -s - "$APP"
               (cd dist && tar czf "$OUT.tar.gz" "$OUT")
               ;;
             linux-*)
-              cp README.md LICENSE VALIDATION.md "dist/$OUT/"
+              cp LICENSE VALIDATION.md "dist/$OUT/"
               cargo run -q -p xtask -- licenses --target ${{ matrix.target }} --out "dist/$OUT/THIRD_PARTY_LICENSES.txt"
               cp "$BIN/fluidcraft" "$BIN/fluidcraft-studio" "$BIN/fluidcraft-mcp" "dist/$OUT/"
+              # examples/ and documentation/ beside the programs (where Studio looks) and README.txt
+              scripts/package-unix-extras.sh --dest "dist/$OUT" --target ${{ matrix.target }} --readme packaging/linux/README.txt --version "$VERSION"
               (cd dist && tar czf "$OUT.tar.gz" "$OUT")
               # AppImage: one file that starts Studio; the command-line programs and the MCP server
               # sit beside it in ./usr/bin of the extracted image (--appimage-extract)
               APPDIR="$RUNNER_TEMP/FluidCraft.AppDir"
               mkdir -p "$APPDIR/usr/bin"
               cp "$BIN/fluidcraft" "$BIN/fluidcraft-studio" "$BIN/fluidcraft-mcp" "$APPDIR/usr/bin/"
+              # examples and documentation inside the image: Studio looks in ../share/fluidcraft/examples from usr/bin
+              mkdir -p "$APPDIR/usr/share/fluidcraft"
+              cp -r "dist/$OUT/examples" "dist/$OUT/documentation" "dist/$OUT/README.txt" "dist/$OUT/VALIDATION.md" "dist/$OUT/THIRD_PARTY_LICENSES.txt" "$APPDIR/usr/share/fluidcraft/"
               cp LICENSE "$APPDIR/LICENSE"
               cp site/favicon.svg "$APPDIR/fluidcraft.svg"
               printf '[Desktop Entry]\nType=Application\nName=FluidCraft Studio\nComment=Open-source CFD workbench\nExec=fluidcraft-studio\nIcon=fluidcraft\nCategories=Science;Education;\nTerminal=false\n' > "$APPDIR/fluidcraft.desktop"
@@ -297,9 +304,9 @@ jobs:
           cat > notes.md <<'EOF'
           **Windows:** unzip the `windows-x64` zip anywhere and run `fluidcraft-studio.exe`. The programs are signed by ASSISTANCE SYSTEMS AS. Windows SmartScreen builds its trust in a file from the downloads it sees, so it can still say "Windows protected your PC" about a new version for a while: choose *More info*, then *Run anyway*.
 
-          **Linux:** make the AppImage executable and run it, or unpack the `linux-x64` tar.gz.
+          **Linux:** make the AppImage executable and run it (recent Ubuntu needs `libfuse2`, or run it with `--appimage-extract`), or unpack the `linux-x64` tar.gz. Both hold the examples and the documentation; the tar.gz has a README.txt.
 
-          **macOS:** unpack the tar.gz for your Mac (`arm64` is Apple silicon). The app is not notarised yet: try to open it, then allow it under System Settings → Privacy & Security → Open Anyway.
+          **macOS (untested, feedback wanted):** unpack the tar.gz for your Mac (`arm64` is Apple silicon). The app is not notarised yet: right-click it and choose Open, or allow it under System Settings → Privacy & Security → Open Anyway. README.txt in the package has the details.
 
           The [README](https://github.com/Assistance-Systems/Fluidcraft#download-and-quick-start-windows) has the quick start. This is an alpha: the Windows package is the one that has been tested most.
           EOF

@@ -1,9 +1,6 @@
 # Wall-resolved LES of turbulent channel flow, Re_τ = 395 (`fv-les-channel-retau395`)
 
-Status: **not validated; does not run yet.** Periodic boundary pairs and a flow drive (a mass
-flow or a mean pressure gradient) exist now; the channel still has to be set up as a case file
-with them, and the statistics averaged over the homogeneous directions. The quick tier runs an
-LES smoke test instead. Re-run 2026-12-17 (release build): the quick run passes in 0.3 s (once built). reference.csv holds no published numbers yet and the channel's set-up is not built, so nothing is compared with the DNS of Moser, Kim and Mansour.
+Status: **not validated.** The channel now builds from the case contract (two periodic pairs, the streamwise one driven by a pressure drop of 1 Pa/m, WALE, time statistics averaged over x, z and the two halves) and its quick tier runs (re-run 2026-12-17, release build, about 13 s): a 16 x 24 x 16 smoke channel over one time unit (105 steps at a Courant number of 0.5 along the flow), the mean-flow momentum balance d<u>/dt = drive - mean wall shear holding to 0.3 % (tolerance 1 %), the drive exactly the one asked, finite fields. That is a check of the set-up and the bookkeeping, not a validation: the coarse 48 x 64 x 48 run against the Moser-Kim-Mansour (MKM) profiles has NOT been run (an estimated 12 hours on this 4-core box: 15 700 steps of 3.2e-3 at 2.8 s each, extrapolated linearly from the measured 1.9e-5 s per cell-step of the quick run, not measured on the coarse grid; see validation/fv-les-channel-retau395/pc-run.md for the PC command) and `reference.csv` has no DNS rows: the data hosts (turbulence.oden.utexas.edu, torroja.dmt.upm.es) were not reachable from the sandbox that built this case, and numbers are never typed from memory. Whether the start (Reichardt's profile with a modest disturbance) sustains turbulence on the coarse grid is also not known yet.
 
 ## Purpose
 
@@ -44,24 +41,47 @@ statistics (mean velocity, RMS, resolved shear stress), against DNS.
 
 ## Results
 
-None yet.
+Quick tier only (the full run is not done):
+
+| Check | Result |
+|---|---|
+| d<u>/dt against drive - mean wall shear (105 steps, t = 1.006) | 0.4396 against 0.4408 (0.3 %) |
+| Pressure gradient reported by the drive | -1 (as asked) |
+| Cost | 1.9e-5 s per cell-step with 3 outer iterations on 6 144 cells (12.3 s for 105 steps) |
+
+The wall shear of the smoke channel falls from 1.0 to 0.43 within the time unit and the first cell
+centre (y+ 2.4) has U+ 1.3 (a developed profile has 2.4): the start does not carry turbulence over that short a run, as expected
+for a smoke test; nothing is concluded about the full run from it.
 
 ## Tolerances
 
-None yet (see `tolerances.toml` for the planned checks).
+`tolerances.toml`: the quick run's bounds with their reasons; the full run's bounds are to be set
+from its first measured result.
 
 ## Known limitations
 
-* The channel is not set up with periodic pairs and the flow drive yet (both exist: see
-  [docs/models/periodic-and-interfaces.md](../../docs/models/periodic-and-interfaces.md)).
-* The time statistics average in time only; averaging over the homogeneous directions (x, z)
-  and the two halves is post-processing still to write.
+* The full run (coarse grid, 50 time units) is not run and its DNS reference rows are missing.
+* The solver's automatic LES time step takes the case's initial speed (here 1) as the reference speed and the
+  smallest cell as the length: for this channel it would run at a Courant number above 2 along the flow. The tests
+  pass their own step (Courant 0.5 at the centreline speed of about 20.5 u_tau). A case that sets the bulk speed as
+  the initial velocity gets a safe but over-small step from the solver.
+* The start may not stay turbulent (a perturbed Reichardt profile): if the wall shear decays and
+  does not recover within about 10 time units, seed it harder or start from a precursor.
+* The averages use the resolved statistics only (the subgrid stress is not added; it is small at
+  a wall-resolved grid but not zero), over layers of cells (a stretched grid in y has the mean at
+  cell centres, with no interpolation to the DNS stations beyond the linear one in the test).
+* The statistics are in time and, in the test, over x, z and the two halves of the channel; the
+  halves enter with the proper signs (-u'v' flips) and the first layers are compared in wall units
+  with u_tau = 1 (the drive), not with the measured friction velocity.
 
 ## How to run
 
-`cargo xtask validate fv-les-channel-retau395` runs the quick tier: the smoke test
-`les_restart_continues_the_statistics_exactly` in `fv/tests/les_des.rs` (an LES on a tiny
-channel, its time statistics and an exact restart from a checkpoint; seconds).
+`cargo xtask validate fv-les-channel-retau395` runs the quick tier: the periodic-channel smoke
+test `quick_a_small_periodic_channel_runs_and_its_momentum_balances` in
+`fv/tests/les_channel_retau395.rs` (seconds) and the earlier LES statistics and restart smoke test.
+The full tier is an ignored test (`cargo test --release -p fluidcraft-fv --test les_channel_retau395 -- --ignored --nocapture`,
+`LES_T_SPIN` and `LES_T_STATS` set the lengths in time units; defaults 25 and 25); it needs the DNS rows of
+`reference.csv`, which the conversion in validation/fv-les-channel-retau395/pc-run.md writes from the authors' data files.
 
 ## Sources (clean-room)
 

@@ -1045,13 +1045,34 @@ fn geometry_cache_limits_and_unsupported_meshes() {
     println!("{e}");
     assert!(e.contains("KiB") && e.contains("face vectors"), "{e}");
 
-    // periodic pairs are not supported
+    // a periodic pair of a translation is taken (the geometry holds the face centres as the cells across the pair see them: see
+    // gpu_les.rs for the operators on it); the other coupled faces are refused by name
     let spec = PeriodicSpec { name: "period".into(), side_a: vec!["left".into()], side_b: vec!["right".into()], kind: PeriodicKind::Translation { offset: None } };
     let strip = BlockMesh::new_2d(6, 4, [0.0, 0.0], [1.0, 1.0], 0.1).side(0, "left", PatchKind::Patch).side(1, "right", PatchKind::Patch).build().unwrap();
     let j = couple(&strip, &[spec]).unwrap();
     let periodic = FvMesh::new(j.mesh);
-    let e = GpuGeom::upload(&ctx, &periodic, p).err().expect("periodic meshes are not supported");
-    assert!(e.contains("coupled"), "{e}");
+    let g = GpuGeom::upload(&ctx, &periodic, p).expect("a translational periodic pair is on the device");
+    assert_eq!(g.n_coupled, 4, "one coupled face per row of cells");
+    assert!(g.fcn.is_some());
+    // a mesh without coupled faces needs no second set of face centres
+    assert!(GpuGeom::upload(&ctx, &mesh([3, 3, 3], [1.0; 3], CellShape::Hex, 0.0), p).unwrap().fcn.is_none());
+    // a pair that turns the vectors is not
+    let mut turned = BlockMesh::new([3, 4, 1], [1.0, 0.0, 0.0], [2.0, 1.0, 0.2])
+        .side(0, "inner", PatchKind::Wall)
+        .side(1, "outer", PatchKind::Wall)
+        .side(2, "theta0", PatchKind::Patch)
+        .side(3, "theta1", PatchKind::Patch)
+        .side(4, "frontAndBack", PatchKind::Empty)
+        .side(5, "frontAndBack", PatchKind::Empty)
+        .build()
+        .unwrap();
+    let a = 60.0f64.to_radians();
+    let points = turned.points().iter().map(|q| [q[0] * (q[1] * a).cos(), q[0] * (q[1] * a).sin(), q[2]]).collect();
+    turned.set_points(points);
+    let spec = PeriodicSpec { name: "sector".into(), side_a: vec!["theta0".into()], side_b: vec!["theta1".into()], kind: PeriodicKind::Rotation { axis: [0.0, 0.0, 1.0], origin: [0.0; 3], angle: None } };
+    let rotational = FvMesh::new(couple(&turned, &[spec]).unwrap().mesh);
+    let e = GpuGeom::upload(&ctx, &rotational, p).err().expect("a rotational pair is not on the device");
+    assert!(e.contains("rotational") && e.contains("CPU"), "{e}");
 }
 
 /// The device solve and the host solve entry share one mesh upload and give the same answer; a matrix

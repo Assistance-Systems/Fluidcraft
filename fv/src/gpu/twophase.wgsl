@@ -560,3 +560,20 @@ fn k_tp_wsum2(@builtin(local_invocation_id) l: vec3<u32>) {
         workgroupBarrier();
     }
 }
+
+// The split of the momentum convection of a scale-resolving free-surface run (the `ih` of `k_conv_split`): -1 in the cells the
+// surface cuts (sc[0] < alpha < sc[1]), else the upwind weight sigma of the hybrid scheme (p.i0 = 1) or 0.
+// ia alpha (cells), ib sigma (cells); sc [0.01, 0.99]; oa the split.
+@compute @workgroup_size(256)
+fn k_tp_split(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let a = ia[c];
+    if (a > sc[0] && a < sc[1]) {
+        oa[c] = real(-1);
+    } else if (p.i0 == 1u) {
+        oa[c] = ib[c];
+    } else {
+        oa[c] = real(0);
+    }
+}

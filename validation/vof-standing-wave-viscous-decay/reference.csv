@@ -1,0 +1,31 @@
+case,metric,value,lo,hi,source
+# Exact linear answer for a small standing wave on the interface between a viscous liquid (below) and a gas (above), both deep, no surface tension.
+# Wave e^{ikx + st}, s = -beta + i omega the least damped gravity-wave root of the 4 x 4 determinant of the two-fluid problem: a potential and a vortical
+# part in each fluid, continuity of the velocity, of the shear stress and of the normal stress at the interface. Sources (books and papers only):
+# H. Lamb, Hydrodynamics, 6th ed. (1932), art. 349 (free surface; closed form (s + 2 nu k^2)^2 + g k = 4 nu^2 k^3 sqrt(k^2 + s/nu));
+# S. Chandrasekhar, Hydrodynamic and Hydromagnetic Stability (1961), sec. 92 (two superposed viscous fluids);
+# A. Prosperetti, Phys. Fluids 19, 195 (1976) and 24, 1217 (1981) (the initial-value problem: the normal mode is the late-time answer).
+# The numbers are COMPUTED, not read: by fv/tests/vof_standing_wave_decay.rs (complex secant on the determinant), which checks the solver before using it:
+#  1. the free-surface limit (gas of 1e-12 times the liquid's density and viscosity) equals the root of Lamb's closed form to 1e-7 (agreement to 9 digits);
+#  2. the inviscid limit equals sqrt(g k (rho1 - rho2)/(rho1 + rho2)) (and the capillary-gravity value with surface tension) to 1e-6;
+#  3. the gas's viscous layer raises the decay of a thin-layer wave over Lamb's by 4 beta_gas, beta_gas = rho2 w^2 sqrt(2 nu2 w)/(4 rho1 g) (Stokes layer dissipation over
+#     the wave energy; the tangential velocity of the gas's potential flow is minus the interface's), measured 2.8 % apart;
+#  4. the problem with the fluids swapped and gravity reversed has the same root to 1e-9 (mirror symmetry of the viscous gas terms).
+# The test asserts these rows against its own solver to 1e-6.
+#
+# Parameters of the run (the case's choice, not measurements): wavelength 1 m (the tank's width), liquid depth 1 m, gas depth 0.5 m, g = 9.81 m/s^2,
+# liquid rho 998.2 kg/m^3 and nu 0.01 m^2/s (a silicone oil of 10 000 cSt: epsilon = nu k^2/omega_0 = 0.05, laminar, Reynolds number of a few),
+# gas rho 1.204 kg/m^3 and mu 1.813e-5 Pa s (air at 20 C), initial steepness a k = 0.1 from rest.
+vof-standing-wave,wavelength_m,1,,,"case choice: the tank's width"
+vof-standing-wave,liquid_density_kg_m3,998.2,,,"case choice: water at 20 C"
+vof-standing-wave,liquid_kinematic_viscosity_m2_s,0.01,,,"case choice: silicone oil of 10 000 cSt"
+vof-standing-wave,gas_density_kg_m3,1.204,,,"case choice: air at 20 C"
+vof-standing-wave,gas_dynamic_viscosity_pa_s,1.813e-5,,,"case choice: air at 20 C"
+vof-standing-wave,steepness_ak,0.1,,,"case choice: small enough for the linear theory (the nonlinear shift of a standing wave is of order (a k)^2, about 1 %)"
+vof-standing-wave,inviscid_angular_frequency_rad_per_s,7.84152631,,,"sqrt(g k (rho1 - rho2)/(rho1 + rho2)), computed (Lamb 1932 art. 230 with the gas's inertia: Lord Rayleigh)"
+vof-standing-wave,exact_decay_rate_1_per_s,0.66036802,,,"beta = -Re s of the two-fluid determinant, computed (Chandrasekhar 1961 sec. 92; Lamb 1932 art. 349; Prosperetti 1976, 1981)"
+vof-standing-wave,exact_angular_frequency_rad_per_s,7.71953686,,,"omega = Im s of the same root, computed"
+vof-standing-wave,exact_period_s,0.81393294,,,"2 pi / omega, computed"
+vof-standing-wave,epsilon_nu_k2_over_omega0,0.05034532,,,"nu k^2 / omega_0, computed (the wave is in the weakly damped regime epsilon < 0.1 but beyond Lamb's 2 nu k^2 = 0.7896 1/s, which is 19.6 % above the exact rate)"
+vof-standing-wave,free_surface_decay_rate_1_per_s,0.661194529,,,"Lamb 1932 art. 349, the closed form for a free surface (vacuum above), root computed; the gas lowers it by 0.12 %"
+vof-standing-wave,free_surface_angular_frequency_rad_per_s,7.728994011,,,"Lamb 1932 art. 349, same root"

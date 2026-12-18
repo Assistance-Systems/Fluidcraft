@@ -28,10 +28,13 @@
 //! gravity flux); S. K. Choi, *Note on the use of momentum interpolation method for unsteady
 //! flows*, Numer. Heat Transfer A 36, 1999.
 //!
-//! Not yet included: the ∇·(μ (∇u)ᵀ) part of the viscous stress (zero for constant μ, small
-//! next to inertia in slamming; taken while a rotating zone turns, see
-//! [`TwoPhase::transpose_stress`]) and the damping of turbulence at the interface. Surface
-//! tension ([`super::surface_tension`]) is included. An eddy-viscosity RANS model can be switched
+//! The ∇·(μ (∇u)ᵀ) part of the viscous stress is zero for constant μ, small next to inertia in
+//! slamming and at high Reynolds numbers, and so left out by default (taken while a rotating zone
+//! turns, see [`TwoPhase::transpose_stress`]); where the viscosity of a liquid is large its
+//! omission halves the damping of waves, and [`Settings::full_viscous_stress`] adds it
+//! ([`TwoPhase::interface_stress`]). Not yet included: the damping of turbulence at the
+//! interface of RANS runs beyond the ω source of [`super::scale`]. Surface tension
+//! ([`super::surface_tension`]) is included. An eddy-viscosity RANS model can be switched
 //! on with [`TwoPhase::enable_turbulence`]: a run built from a case (`vof::case::free_surface_run`)
 //! does for k-ω SST, the physics' default, and stays laminar for laminar physics, on an overset
 //! sea (its wall distance is not measured across the meshes) and on a mesh without a no-slip
@@ -55,6 +58,7 @@ use std::sync::Arc;
 
 mod frame;
 mod remesh;
+mod stress;
 
 /// Densities and dynamic viscosities of the two phases.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -194,6 +198,16 @@ pub struct Settings {
     /// Drop of the residual that ends the linear solves of the momentum predictor (default 0.01;
     /// see [`Settings::momentum_predictor`]). Their absolute tolerance is 1e-10.
     pub predictor_rel_tol: f64,
+    /// The full viscous stress at the interface (default off). The momentum equation takes the
+    /// viscous force as ∇·(μ ∇u) and leaves out ∇·(μ (∇u)ᵀ): zero where μ is uniform, but at the
+    /// interface μ jumps (a factor 55 for water and air, 10⁵ and more for oils) and the stress
+    /// the interface passes from one fluid to the other is then wrong: a small wave on a
+    /// viscous liquid decays at about half its rate and a wave of wavelength λ on a liquid of
+    /// kinematic viscosity ν is not damped as 2νk² (k = 2π/λ; Lamb 1932 art. 349). On: the
+    /// term is added from the faces of the cells where μ differs ([`TwoPhase::interface_stress`]).
+    /// At high Reynolds numbers it is small and the default leaves the run as it was. Not on the
+    /// GPU ([`TwoPhase::gpu_blockers`]).
+    pub full_viscous_stress: bool,
 }
 
 /// Which cells' convection gradients are limited (Barth–Jespersen: the face values a cell
@@ -230,6 +244,7 @@ impl Default for Settings {
             pressure_final_rel_tol: 0.0,
             corrector_rel_tol: 0.01,
             predictor_rel_tol: 0.01,
+            full_viscous_stress: false,
         }
     }
 }
@@ -1725,11 +1740,14 @@ impl TwoPhase {
     /// boundaries to the atmosphere or to calm water, 2D (empty patches) or 3D, Euler or BDF2, the
     /// momentum predictor, outer iterations, the non-orthogonal correctors, the plain or the level
     /// gravity flux, damping zones (with their target velocity), the uniform acceleration of the
-    /// frame, and laminar flow or k-ω SST. Not on the device: a moving mesh, overset
-    /// constraints, cavitation, heat (evaporation and condensation), more than two fluids, physics
-    /// zones, surface tension, rotating zones, forcing zones, wave inlets, a liquid outside a
-    /// pressure boundary, and the turbulence models and options [`Turbulence::gpu_blockers`]
-    /// names. The caller runs such a case on the CPU.
+    /// frame, and laminar flow, k-ω SST or its detached-eddy variants (DES, DDES and IDDES, with
+    /// the low-dissipation convection of momentum away from the interface). Not on the device: a
+    /// moving mesh, overset constraints, cavitation, heat (evaporation and condensation), more
+    /// than two fluids, physics zones, surface tension, rotating zones, forcing zones, wave
+    /// inlets, a liquid outside a pressure boundary, periodic faces, large-eddy simulation, the
+    /// damping of the turbulence at the interface, the full viscous stress at the interface
+    /// ([`Settings::full_viscous_stress`]), and the turbulence models and options
+    /// [`Turbulence::gpu_blockers`] names. The caller runs such a case on the CPU.
     pub fn gpu_blockers(&self) -> Vec<String> {
         let mut v = Vec::new();
         let mut no = |cond: bool, what: &str| {
@@ -1748,8 +1766,15 @@ impl TwoPhase {
         no(!self.forcing_zones.is_empty(), "forcing zones (wave making and absorbing)");
         no(!self.wave_inlets.is_empty(), "wave inlets (FreeSurfaceBc::Wave)");
         no(self.liquid_outside, "liquid outside a pressure boundary (liquid_outside)");
+        no(self.m.mesh.coupled().is_some(), "periodic faces or interfaces in a free-surface case (the transport of the volume fraction has no periodic pairs on the device)");
+        no(self.scale.as_ref().is_some_and(|s| s.damping.is_some()), "damping of the turbulence at the interface (the source in the ω equation of a free-surface run)");
+        no(self.settings.full_viscous_stress, "the full viscous stress at the interface (the transposed part of the viscous stress, Settings::full_viscous_stress)");
         if let Some(t) = &self.turbulence {
             v.extend(t.gpu_blockers());
+            // large-eddy simulation is on the device for single-phase flow only
+            if t.gpu_blockers().is_empty() && t.les().is_some() {
+                v.push("large-eddy simulation in a free-surface case (the subgrid models are on the device for single-phase flow)".to_string());
+            }
         }
         v
     }
@@ -2458,7 +2483,7 @@ impl TwoPhase {
         let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
         // fluids whose viscosity follows the temperature: α μ_l(T) + (1 − α) μ_g(T)
         let laws_mu = self.law_viscosity();
-        let mu_cells: Vec<f64> = match (&self.turbulence, &laws_mu) {
+        let mut mu_cells: Vec<f64> = match (&self.turbulence, &laws_mu) {
             // μ + ρ ν_t: the eddy viscosity of the model carried by the mixture density.
             (Some(t), None) => {
                 let nut = t.nut();
@@ -2489,6 +2514,7 @@ impl TwoPhase {
             }
             mu_f = ops::interpolate(m, &cells);
             mu_f[ni..].copy_from_slice(&faces);
+            mu_cells = cells;
         }
         if self.turbulence.is_some() {
             for &k in &self.walls {
@@ -2524,9 +2550,15 @@ impl TwoPhase {
             }
             None => (0.0, 0.0, 0.0),
         };
-        // Rotating zones: the (∇u)ᵀ part of the viscous stress, which a rigid rotation under a
-        // surface that is not level needs (see `frame`).
-        let stress_t = self.transpose_stress(&mu_f);
+        // The (∇u)ᵀ part of the viscous stress: the whole of it where the viscosity jumps when
+        // the full stress at the interface is on (see `stress`; it is also what a rigid rotation
+        // under a surface that is not level needs, so the rotating zones' own term, see `frame`,
+        // is not added to it); else only in rotating zones.
+        let stress_t = if st.full_viscous_stress {
+            Some(self.interface_stress(&mu_f, &mu_cells))
+        } else {
+            self.transpose_stress(&mu_f)
+        };
         let mut mats: Vec<LduMatrix> = Vec::with_capacity(3);
         // a scale-resolving model: the low-dissipation convection away from the interface; the
         // quadratic constitutive relation's force

@@ -385,7 +385,11 @@ pub fn eulerian_run(setup: &Setup, region: &str, mesh: PolyMesh) -> Result<(Eule
             if pop.smallest.is_none() && pop.largest.is_none() { "; range automatic: a quarter to four times the phase's diameter" } else { "" },
             pop.breakup.label(),
             pop.coalescence.label(),
-            if turbulence_model.is_none() && pop.dissipation_floor <= 0.0 { "; laminar flow with no dissipation-rate floor: no break-up or coalescence" } else { "" }
+            if turbulence_model.is_none() && pop.dissipation_floor <= 0.0 && pop.needs_dissipation() {
+                "; laminar flow with no dissipation-rate floor: no break-up or coalescence"
+            } else {
+                ""
+            }
         ));
     }
     if let Some((en, tc, td)) = &heat_props {

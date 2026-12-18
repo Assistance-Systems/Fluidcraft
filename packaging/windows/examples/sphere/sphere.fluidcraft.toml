@@ -2,7 +2,7 @@ fluidcraft_case = 1
 
 [tunnel]
 stl = "sphere.stl"
-scale = 0.1
+scale = 0.01
 speed = 10.0
 nu = 1.5e-5
 rho = 1.2

@@ -37,11 +37,31 @@ tests = "Wall-resolved LES of a turbulent channel: mean velocity in wall units, 
 doc = ""
 runner = "cargo-test"
 
-# Not built yet (periodic pairs and the flow drive exist; the channel is still to be set up with
-# them): the quick tier runs the LES smoke test with its time statistics and restart instead.
+# Quick: the small periodic channel (16 x 24 x 16, about three flow-through times, about 13 s): the case builds from the
+# contract, the drive is the one asked, the fields stay finite, the statistics are averaged over x, z and both halves,
+# and the mean-flow momentum balance (bulk acceleration = drive - mean wall shear) holds to 1 %.
+[[harness.run]]
+grid = "smoke-16x24x16"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "les_channel_retau395"
+filter = "quick_a_small_periodic_channel_runs_and_its_momentum_balances"
+
+# The earlier smoke run of the LES statistics and the exact restart, kept.
 [[harness.run]]
 grid = "smoke-les-statistics-restart"
 tier = "quick"
 package = "fluidcraft-fv"
 test = "les_des"
 filter = "les_restart_continues_the_statistics_exactly"
+
+# Full: the coarse grid 48 x 64 x 48 against the Moser-Kim-Mansour profiles of reference.csv. NOT RUN so far: it needs
+# the DNS rows (the data hosts were not reachable from the sandbox) and an estimated 12 hours on this 4-core machine (extrapolated, not measured)
+# (README.md, validation/fv-les-channel-retau395/pc-run.md).
+[[harness.run]]
+grid = "coarse-48x64x48"
+tier = "full"
+package = "fluidcraft-fv"
+test = "les_channel_retau395"
+filter = "full_coarse_grid_against_the_moser_kim_mansour_profiles"
+ignored = true

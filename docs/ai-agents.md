@@ -1,8 +1,8 @@
 # AI agents (MCP)
 
-FluidCraft comes with an MCP server, `fluidcraft-mcp`. Connect an AI agent to it (Claude Code,
-Claude Desktop, Codex, Cursor, VS Code or any other client of the
-[Model Context Protocol](https://modelcontextprotocol.io)) and ask in plain words: *"What is the
+FluidCraft comes with an MCP server, `fluidcraft-mcp`. Connect an AI agent to it (any client of the
+[Model Context Protocol](https://modelcontextprotocol.io) that starts servers over stdio; the
+sections below show Claude Code, Claude Desktop, Codex, Cursor and VS Code) and ask in plain words: *"What is the
 drag on this bracket at 30 m/s?"* The agent imports the part, sets up the case, checks it with
 the best-practice advisor, runs it and reads the results, through the same commands as the
 buttons in FluidCraft Studio. When Studio is open, you watch it happen in the window and can take
@@ -31,6 +31,17 @@ it knows the rules it has, not your problem.
 package. It speaks MCP on stdin and stdout, so a client starts it as a program; nothing listens on
 the network. Use the full path to the program in the examples below, for instance
 `C:\FluidCraft\fluidcraft-mcp.exe` if you unzipped the Windows package to `C:\FluidCraft`.
+
+Inside the Linux AppImage the program is reachable only after
+`./FluidCraft-*.AppImage --appimage-extract`, which makes `squashfs-root/usr/bin/fluidcraft-mcp`.
+An agent on Linux is easier to set up from the tar.gz package, where `fluidcraft-mcp` sits next
+to the app: prefer that one.
+
+**Which clients we have tried.** The recorded session below was played by a script over the
+headless server, not by any of the clients named here. We have not tested Claude Code, Claude
+Desktop, Codex, Cursor or VS Code against FluidCraft: the configuration snippets follow each
+client's documented way of starting an stdio MCP server. Any client that does follow the protocol
+should work; if one does not, please open an issue.
 
 ### Claude Code
 
@@ -97,7 +108,8 @@ Settings → MCP → Add new MCP server, or `~/.cursor/mcp.json`:
 ### Other clients
 
 Any client that starts MCP servers over stdio works the same way: the command is the path to
-`fluidcraft-mcp`, with no arguments.
+`fluidcraft-mcp`, with no arguments (or with the options in the table below). `fluidcraft-mcp
+--version` prints the version.
 
 ### With Studio, or headless
 
@@ -106,6 +118,7 @@ Any client that starts MCP servers over stdio works the same way: the command is
 | `fluidcraft-mcp` | the FluidCraft Studio window open on this computer, if there is one, else its own case without a window |
 | `fluidcraft-mcp --headless` | always its own case, without a window (servers, scripts, a second agent beside you) |
 | `fluidcraft-mcp --connect PORT` | the Studio listening on PORT (when several are open) |
+| `fluidcraft-mcp --toolset core` | as above, with a short tool list (see [Clients with a tool limit](#clients-with-a-tool-limit-start-with---toolset-core)) |
 
 With Studio open, every change the agent makes appears in the simulation tree as it happens,
 each command shows in the Output panel (`agent: run.start`), and Undo takes back the agent's
@@ -114,7 +127,12 @@ client after you open Studio.
 
 ## Your first session
 
-Open FluidCraft Studio, then ask your agent something like:
+Open FluidCraft Studio, then ask your agent something like this. The first needs no file of
+yours:
+
+> Run the bundled sphere example at Draft quality and tell me the drag coefficient.
+
+or, with your own part:
 
 > Import `bracket.stl` (it is in millimetres) and tell me its drag in air at 30 m/s. Check the
 > setup with FluidCraft's advisor before you run it, and tell me how far I can trust the number.
@@ -150,8 +168,11 @@ played the agent: it chose a coarse setup on purpose (12 cells across a 10 mm ba
 flow-throughs), and it sent the advisor's fix exactly as the advisor gave it. Every answer below
 is FluidCraft's own output, cut to the lines that matter.
 
+The part is the bundled `sphere.stl`: `examples/sphere/sphere.stl` inside the package folder
+(give the agent its absolute path, as above; the server needs absolute paths).
+
 ```text
-→ geometry_import {"path": "sphere.stl", "unit": "cm"}
+→ geometry_import {"path": "/path/to/FluidCraft/examples/sphere/sphere.stl", "unit": "cm"}
 ← part 10 x 10 x 10 mm; 5120 triangles
 → case_set {"speed": 0.15, "cells": 12, "flow_throughs": 1.5, "device": "cpu"}
 ← Re 102.7; grid 97 x 49 x 49 = 232 897 cells
@@ -290,10 +311,11 @@ With Studio, relative paths start where Studio does.
 
 ### How big the tool list is
 
-There are 310 tools. Their full JSON Schemas come to about 1 059 000 characters (roughly 265 000
-tokens), because every tool's schema repeats the definitions of the objects it takes. A client that
+There are more than 300 tools. Their full JSON Schemas come to over a million characters (more
+than 250 000 tokens), because every tool's schema repeats the definitions of the objects it takes. A client that
 puts every tool in the model's context at the start of a conversation could not fit that. So
-`tools/list` sends compact schemas, about 279 000 characters (roughly 70 000 tokens): every
+`tools/list` sends compact schemas, a little under 300 000 characters (roughly 70 000 tokens or
+more, and growing with each release): every
 parameter keeps its name, type, description and default, and a big nested object (a physics, a
 boundary, a report) is shown as an object whose description ends with
 `Full schema: tool_schema {tool: "physics_add"}`. The agent calls `tool_schema` for that one tool
@@ -302,6 +324,27 @@ before it fills the object in; the server's instructions tell it to.
 Claude Code can hold MCP tools back and load each one when it is needed, so the size matters less there. Start the server
 with `--full-schemas` if your client and model have room for the full list and you would rather
 the agent never had to ask.
+
+### Clients with a tool limit: start with --toolset core
+
+Some clients cap the number of tools or degrade long before 300 of them (the limits differ by
+client and change; we have not measured them). For those, start the server with `--toolset core`:
+
+```json
+{
+  "mcpServers": {
+    "fluidcraft": { "command": "/path/to/fluidcraft-mcp", "args": ["--toolset", "core"] }
+  }
+}
+```
+
+(Claude Code: `claude mcp add fluidcraft -- /path/to/fluidcraft-mcp --toolset core`.) The list is
+then about 35 tools for the whole basic loop: session info, case new, open, save, get, set and
+level, geometry import, the advisor, run start, status and stop, reports, plots, scenes, exports
+and `tool_schema`. Every other command is one tool away: `command_call {command, params}` calls
+any command by name, `command_search {query}` finds commands by a word, and `tool_schema {tool}`
+gives the input schema to fill in. The server's instructions tell the agent so. The default
+stays the full list. `--toolset core` goes with `--headless` and `--connect PORT`.
 
 ## Things to ask
 
@@ -337,6 +380,6 @@ the agent never had to ask.
 | The client cannot start the server | Give the full path to `fluidcraft-mcp`. On Windows, unblock the file if SmartScreen stopped it (*More info*, then *Run anyway*); version 0.10.0 is not signed, so with Smart App Control on it may not start at all. On macOS, allow it once under System Settings → Privacy & Security. |
 | The agent works headless while Studio is open | Studio was opened after the server started: restart the server in the client (Claude Code: `/mcp`), or start the server with `--connect PORT` (Studio's Output panel shows the port). |
 | "Is FluidCraft Studio still open?" | Studio was closed during the session. Open it again and restart the server, or start it with `--headless`. |
-| The client says the tool list is too large, or the model's context fills up quickly | Check that the server runs without `--full-schemas`: the compact list is about 70 000 tokens. With a small context window, turn off the other MCP servers you do not need for the session. |
+| The client says the tool list is too large, or the model's context fills up quickly | Check that the server runs without `--full-schemas`: the compact list is about 70 000 tokens, or start with `--toolset core` (about 35 tools). With a small context window, turn off the other MCP servers you do not need for the session. |
 | A long run makes the tool call time out | Runs go on in the background; ask the agent to call `run_status` again. For runs of hours, use jobs (`job_submit`). |
 | "Permission denied" at the first run, or `case_save` puts the file somewhere unexpected | The client started the server in a folder that cannot be written to or that you did not expect. Look at `working_folder` in `session_info` (headless only; the headless server moves to `FluidCraft` in your home folder when its own folder takes no files) and ask the agent for absolute paths. |

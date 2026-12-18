@@ -464,12 +464,17 @@ impl Simple {
     /// [`FlowBc::Symmetry`], [`FlowBc::Empty`] and [`FlowBc::Overset`] (a zero-gradient boundary).
     /// Not on the device: [`FlowBc::MovingWall`], [`FlowBc::TotalPressure`], [`FlowBc::Outflow`]
     /// (flow splits), outlets that prevent backflow or aim at a flow, transported
-    /// scalars and buoyancy, momentum sources, an overset constraint, non-Newtonian
-    /// or property-dependent viscosity, variable density, the mixture model, radiation, phase change,
+    /// scalars and buoyancy, momentum sources other than the fixed pressure gradient of a periodic channel
+    /// ([`crate::sources::MomentumSource::uniform_force`]), an overset constraint, a viscosity or other
+    /// property that follows the temperature (the energy equation is not on the device; a non-Newtonian
+    /// viscosity that follows the shear rate is, laminar and with the turbulence models listed next), variable density,
+    /// the mixture model, radiation, phase change,
     /// moving meshes, frozen equations, boundary values that follow time ([`Simple::follow_time`]), spinning
-    /// walls. Turbulence: k-ω SST
-    /// ([`Model::KOmegaSst`]) with any [`WallTreatment`] is on the device; the other models, the
-    /// transition, DES and SAS variants of SST, the curvature correction, QCR and rough walls are not
+    /// walls, rotational periodic pairs and non-conformal interfaces (translational periodic pairs are on the
+    /// device). Turbulence: k-ω SST
+    /// ([`Model::KOmegaSst`]) with any [`WallTreatment`], SST-DES, -DDES and -IDDES, and the LES models WALE and Smagorinsky
+    /// are on the device; the other models, the transition and SAS variants of SST, the dynamic Smagorinsky
+    /// model, SA-DES, the curvature correction, QCR and rough walls are not
     /// ([`Turbulence::gpu_blockers`]).
     pub fn gpu_blockers(&self) -> Vec<String> {
         let mut v = Vec::new();
@@ -486,10 +491,22 @@ impl Simple {
         no(!self.outlets.targets.is_empty(), "an outlet with a target flow");
         no(!self.scalars.is_empty(), "transported scalars");
         no(self.buoyancy.is_some(), "buoyancy");
-        no(!self.sources.is_empty(), "momentum sources");
+        for src in self.sources.iter().filter(|s| s.uniform_force().is_none()) {
+            no(true, &format!("the momentum source {} (the device has the fixed pressure gradient of a periodic channel only)", src.name()));
+        }
+        if let Some(c) = self.m.mesh.coupled() {
+            no(c.faces().iter().any(|f| !f.derived), "non-conformal mesh interfaces (only periodic pairs are on the device)");
+            no(c.rotates(), "a rotational periodic pair (only translational pairs are on the device)");
+        }
         no(self.constraint.is_some(), "an overset constraint");
-        no(self.laminar_viscosity.is_some(), "a non-Newtonian viscosity");
-        no(self.properties.is_some(), "temperature-dependent properties");
+        // a viscosity that follows the shear rate is on the device, laminar and with the turbulence models (which then take the
+        // viscosity of each cell and wall face, as the host's do); only the diagnostic switch that holds the turbulence at the
+        // reference viscosity is not
+        no(
+            self.laminar_viscosity.is_some() && self.turbulence.is_some() && self.turbulence_reference_viscosity,
+            "a non-Newtonian fluid whose turbulence model is held at the reference viscosity (a diagnostic switch for tests: the device gives the model the fluid's own viscosity)",
+        );
+        no(self.properties.is_some(), "a viscosity or other property that follows the temperature (it needs the energy equation, which is not on the device)");
         no(self.density.is_some(), "variable density");
         no(self.mixture.is_some(), "the mixture model");
         no(self.radiation.is_some(), "radiation");

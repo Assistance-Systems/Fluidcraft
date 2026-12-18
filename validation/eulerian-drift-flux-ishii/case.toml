@@ -1,0 +1,38 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "eulerian-drift-flux-ishii"
+title = "Bubble column hold-up against the drift-flux correlation of Zuber, Findlay and Ishii"
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-EULERIAN-10"
+tests = "Eulerian two-fluid model with the Ishii-Zuber drag law: the gas hold-up of a 2-D bubble column against the drift-flux relation of Zuber & Findlay (1965) with the constants of Ishii (1977, ANL-77-47), and the same column with the lateral forces off against the drag law's own balance"
+doc = ""
+runner = "cargo-test"
+
+# Benchmark (README): a 2-D column of 8 x 32 cells, two gas flow rates for 6 s each, about 10 s for the file.
+[[harness.run]]
+grid = "column-8x32"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "eulerian_drift_flux"
+filter = "a_bubble_column_holds_up_what_zuber_and_findlay_with_ishiis_constants_say"
+
+[[harness.run]]
+grid = "column-8x32"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "eulerian_drift_flux"
+filter = "without_the_lateral_forces_the_column_is_one_dimensional_and_holds_up_the_drag_balance"
+
+[[harness.run]]
+grid = "column-8x32"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "eulerian_drift_flux"
+filter = "the_reference_numbers_are_the_correlation_of_the_published_constants"
+
+[setup]
+column = "2-D column 0.08 m wide and 0.32 m tall, 8 x 32 cells, walls at the sides, air through the whole floor at the superficial velocity j_g, a degassing top, still water at the start"
+bubbles = "air bubbles of 6 mm in water at 1 atm (Eotvos number 4.8, distorted-bubble regime), Ishii-Zuber drag law, the automatic lift (Tomiyama), wall lubrication (Antal) and virtual mass, laminar"
+measured = "volume-averaged gas hold-up after 6 s (the column has been in steady state since about 3 s) at j_g = 0.01 and 0.02 m/s against alpha = j_g / (C0 j + V_gj), C0 = 1.2 - 0.2 sqrt(rho_g/rho_f), V_gj = sqrt(2) (sigma g (rho_f - rho_g)/rho_f^2)^(1/4) (1 - alpha)^(3/2)"

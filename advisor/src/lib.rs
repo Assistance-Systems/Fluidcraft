@@ -39,6 +39,7 @@ mod fire;
 mod mixing;
 mod mixture;
 mod mooring;
+mod plain;
 mod mooring_dynamic;
 mod porous;
 mod pressure_solver;
@@ -52,8 +53,10 @@ mod solar;
 mod solid;
 mod spray;
 mod transition;
+mod unvalidated;
 mod free_surface_scale;
 mod turbulence_options;
+mod viscous_stress;
 mod ventilation;
 mod vof;
 mod wall_layers;
@@ -83,7 +86,9 @@ pub use roughness::{FirstCells, GroundWall, HullWall, RoughWall, RoughnessFacts,
 pub use solar::SolarFacts;
 pub use spray::{breakup_time_scale, DropletFacts, ErosionRunFacts, SprayFacts, IMPACTS_PER_FACE};
 pub use free_surface_scale::FreeSurfaceScaleFacts;
+pub use unvalidated::{Validation, FAMILIES as UNVALIDATED_FAMILIES};
 pub use turbulence_options::TurbulenceOptionFacts;
+pub use viscous_stress::ViscousStressFacts;
 pub use ventilation::VentilationFacts;
 pub use vof::{SurfaceTensionFacts, SurfaceZoneFacts, SurfaceZoneKind};
 
@@ -150,6 +155,8 @@ pub struct RuleInfo {
     /// The published guideline or paper it follows.
     pub source: &'static str,
 }
+
+pub use plain::{category_intro, main_problem, missing_plain, plain, plain_for};
 
 /// Every rule of the advisor, in category order.
 pub const RULES: &[RuleInfo] = rules::CATALOG;

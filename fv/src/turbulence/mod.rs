@@ -362,6 +362,13 @@ pub trait RansModel: Send + Sync {
     fn fields(&self) -> Vec<&ScalarField>;
     fn fields_mut(&mut self) -> Vec<&mut ScalarField>;
 
+    /// Replace the per-cell state of a detached-eddy simulation (the upwind weight σ of the hybrid convection, the
+    /// shielding function and the LES region of the last update) by values made elsewhere, the GPU solver's.
+    /// Returns whether the model has that state (`false`, the default, for the others).
+    fn set_des_state(&mut self, _blend: Vec<f64>, _shielding: Vec<f64>, _les_region: Vec<f64>) -> bool {
+        false
+    }
+
     /// Turbulent kinetic energy (m²/s²), if the model has it.
     fn k(&self) -> Option<&[f64]> {
         None
@@ -591,18 +598,32 @@ impl Turbulence {
         self.model.as_any().downcast_ref()
     }
 
+    /// The large-eddy simulation subgrid model, if that is the one running.
+    pub fn les(&self) -> Option<&les::Les> {
+        self.model.as_any().downcast_ref()
+    }
+
     /// What of this turbulence set-up the GPU solver ([`crate::gpu::GpuSimple`], cargo feature `gpu`)
     /// does not have; empty when it runs on the device. On the device: k-ω SST ([`Model::KOmegaSst`])
     /// with the wall treatments [`WallTreatment::LowYPlus`], [`WallTreatment::AllYPlus`] and
     /// [`WallTreatment::WallFunctions`], with the inflow, zero-gradient and wall conditions of
-    /// [`TurbBc`]. Not on the device: every other model (Spalart–Allmaras, the k-ε family, Wilcox k-ω,
-    /// LES, the EARSM and Reynolds stress models), SST's transition (γ, γ-Re_θ), DES and SAS
-    /// variants, the curvature correction, the quadratic constitutive relation and rough walls.
+    /// [`TurbBc`]; the detached-eddy simulation on it ([`Model::SstDes`]: DES, DDES and IDDES, with the hybrid
+    /// convection of momentum); and the large-eddy simulation models WALE and Smagorinsky
+    /// ([`Model::Les`]), which have no transported field. Not on the device: every other model
+    /// (Spalart–Allmaras, the k-ε family, Wilcox k-ω, the EARSM and Reynolds stress models), the dynamic
+    /// Smagorinsky model (its test filter averages over the neighbours of every cell), SA-DES, SST-SAS,
+    /// SST's transition (γ, γ-Re_θ), the curvature correction, the quadratic constitutive relation and rough walls.
     pub fn gpu_blockers(&self) -> Vec<String> {
         let mut v = Vec::new();
         let model = self.model.model();
-        if model != Model::KOmegaSst {
-            v.push(format!("the turbulence model {} (only k-ω SST is on the device)", model.label()));
+        match model {
+            Model::KOmegaSst | Model::SstDes(_) | Model::Les(les::Subgrid::Wale | les::Subgrid::Smagorinsky) => {}
+            Model::Les(les::Subgrid::DynamicSmagorinsky) => {
+                v.push("the dynamic Smagorinsky model (its test filter averages over the neighbours of every cell and stays on the CPU: WALE and Smagorinsky are on the device)".to_string())
+            }
+            Model::SaDes(_) => v.push(format!("{} (detached-eddy simulation on Spalart–Allmaras stays on the CPU: the SST-based DES, DDES and IDDES are on the device)", model.label())),
+            Model::SstSas => v.push(format!("{} (scale-adaptive simulation stays on the CPU)", model.label())),
+            _ => v.push(format!("the turbulence model {} (k-ω SST, its detached-eddy variants and the LES models WALE and Smagorinsky are on the device)", model.label())),
         }
         if self.curvature.is_some() {
             v.push("the curvature correction of the turbulence model".to_string());

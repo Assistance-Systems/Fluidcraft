@@ -7,7 +7,10 @@ mode away from the walls; interface damping lowers the eddy viscosity in the int
 time statistics of a steady field equal the field. A laminar free-surface run, a free-surface run with a model
 enabled directly through the API, and a single-phase LES or DES run are bit for bit what they
 were; a free-surface run from a case now runs the physics' model. Nothing has been compared with an
-experiment yet: the validation cases below are skeletons.
+experiment yet: the benchmark cases below are skeletons. One exact case runs,
+`vof-standing-wave-viscous-decay`: with any model on, a laminar viscous standing wave decays as it does without
+one (0.04 %), but the run without a model misses the exact decay rate by −37 % at 32 cells per wavelength, and −2 % with the
+full viscous stress at the interface on (see below and [the option's page](free-surface-viscous-stress.md)).
 
 ## What it does
 
@@ -99,12 +102,37 @@ The case file holds the block `free_surface_turbulence` of the physics (absent: 
 | `bp.vof_scale.courant` | advice | a scale-resolving free-surface run with a Courant limit above 1. Sources: Menter (2012); Strelets (2001); Ubbink (1997) |
 | `bp.vof_damping.stratified` | advice | an SST-family model with an inlet of 1 m/s or more and damping off. Sources: Egorov (2004); Frederix et al. (2018); Fan & Anglart (2019) |
 
+## On the GPU
+
+A free-surface run with SST-DES, SST-DDES or SST-IDDES runs on the graphics card (the `gpu`
+feature), with the low-dissipation convection above: the interface cells and their neighbours
+keep the free-surface solver's own scheme, the rest of the flow takes the hybrid scheme with the model's
+upwind weight. The closed sloshing box of the smoke tests agrees with the CPU to 1e-9 in the
+velocity, pressure, volume fraction and flux in 64-bit numbers, and the tests show that the scheme is in
+force (a CPU run without it differs by 1e-3). Large-eddy simulation, DES on Spalart–Allmaras,
+SST-SAS, the damping at the interface and periodic faces stay on the CPU in a free-surface run: the
+device refuses the case by name and the run goes on the CPU. The time statistics of a free-surface
+run are gathered on the host (read the state back with `GpuTwoPhase::to_host`, then
+`TwoPhase::add_statistics`).
+
 ## Validation cases
 
-Status *not-validated*. Each case has a quick run on a closed-box test that passes (re-run 2026-12-17), but none of the benchmarks is built, so no published number has been compared. The references to compare against are in each README:
+Status *not-validated*. Each benchmark case has a quick run on a closed-box test that passes (re-run 2026-12-17), but none of the benchmarks is built, so no published number has been compared. The references to compare against are in each README:
 `vof-des-hydraulic-jump` (Murzyn & Chanson 2009), `vof-les-plunging-breaker` (Ting & Kirby
 1995), `vof-des-surface-piercing-cylinder` (Chaplin & Teigen 2003) and
 `vof-interface-damping-stratified` (Fabre, Masbernat & Suzanne 1987).
+
+**`vof-standing-wave-viscous-decay`** (exact: Lamb 1932 art. 349, Chandrasekhar 1961 sec. 92, Prosperetti 1976, 1981; status *partial*) is built and run
+(`fv/tests/vof_standing_wave_decay.rs`, quick tier 165 s). A standing wave of one tank width (a k = 0.1) on a liquid of ν = 0.01 m²/s under air, in a closed free-slip
+tank, 32 cells per wavelength; the exact decay rate 0.66037 1/s and frequency 7.7195 rad/s are the root of the two-fluid viscous dispersion relation, solved in the test
+and checked against Lamb's closed form (nine digits), the inviscid limit and mirror symmetry. Run with LES (WALE, Smagorinsky), SST-DDES, SST-IDDES, SST-SAS, SST-DDES with
+interface damping (B = 10) and SA-DDES, the decay rate is within 0.04 % and the frequency within 0.001 % of the run without a model, the eddy viscosity stays below 2e-3 of ν, and the damping lowers it in the
+interface cells from 7.4e-4 to 2e-8 of ν: the models do no harm to a laminar flow (and a model that is wrong in ν_t by 100 % would pass, as ν_t is a thousandth of ν). The run without a model, however,
+misses the exact solution: decay rate −2.2 %, −36.6 %, −47.1 % and frequency +5.2 %, +1.0 %, −2.5 % at 16, 32, 64 cells per wavelength. The error grows with resolution: the VOF momentum
+equation takes the viscous stress as ∇·(μ∇u) without ∇·(μ(∇u)ᵀ), which halves the normal stress that damps a potential flow at the interface of a viscous liquid (water and air are much less
+sensitive). The option "Full viscous stress at the interface" (off by default; [free-surface-viscous-stress.md](free-surface-viscous-stress.md)) adds the omitted term from the faces across the interface:
+decay rate +31.0 %, −2.2 %, −14.3 % (−9.2 % at 64 with the velocity-pressure coupling converged) and frequency +4.7 %, +0.17 %, −3.2 %. An explicit cell-centred form of the term, tried first, overshot (+28.9 % at 32 cells) because
+it used the wide cell gradients across the jump of μ; the face form does not. The case is *partial*. The 64-cell run for a workstation is `cargo test --release -p fluidcraft-fv --test vof_standing_wave_decay full_64 -- --ignored --nocapture` (about 15 minutes).
 
 ## Limitations
 
@@ -120,6 +148,9 @@ Status *not-validated*. Each case has a quick run on a closed-box test that pass
 * No wall functions for LES in the free-surface solver beyond the physics' wall treatment; the
   mesh must resolve the wall layer for wall-resolved LES.
 * The effect of the damping factor is mesh-dependent and not calibrated.
+* The free-surface momentum equation has no ∇·(μ(∇u)ᵀ) term unless "Full viscous stress at the interface" is switched on (and in rotating zones):
+  without it the viscous decay of waves on a viscous liquid is wrong by tens of per cent (see the standing-wave case above and
+  [the option's page](free-surface-viscous-stress.md): −37 % at 32 cells per wavelength off, −2 % on).
 
 ## Sources
 

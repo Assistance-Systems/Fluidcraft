@@ -82,7 +82,7 @@ fn k_shift_bnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
 // with its gradient (so that linear fields are exact on skewed faces); on a boundary face the
 // boundary value, 0 on a closed (symmetry) face and on an empty patch. p.i1 = 1: the component is not
 // solved (a 2D mesh's z), its inner face values are 0.
-// own, nbr, fpat, wt, cc, fc; ia HbyA, ib boundary values, ic conditions, id 1 on the closed faces
+// own, nbr, fpat, wt, cc, fc, fcn; ia HbyA, ib boundary values, ic conditions, id 1 on the closed faces
 // (one per boundary face), ie the gradient of the field (3 planes of nc); oa out (3 planes of nf).
 @compute @workgroup_size(256)
 fn k_flux_vf(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
@@ -94,11 +94,12 @@ fn k_flux_vf(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
             let pc = own[f];
             let q = nbr[f];
             let w = wt[f];
-            let x = fc_at(f);
+            let xp = fc_at(f);
+            let xn = fcv_at(f, q);
             let gp = V(ie[pc], ie[p.nc + pc], ie[2u * p.nc + pc]);
             let gq = V(ie[q], ie[p.nc + q], ie[2u * p.nc + q]);
-            let ep = dotv(gp, subv(x, cc_at(pc)));
-            let en = dotv(gq, subv(x, cc_at(q)));
+            let ep = dotv(gp, subv(xp, cc_at(pc)));
+            let en = dotv(gq, subv(xn, cc_at(q)));
             v = w * (ia[pc] + ep) + (real(1) - w) * (ia[q] + en);
         }
     } else {

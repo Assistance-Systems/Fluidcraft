@@ -143,6 +143,44 @@ correction Ψ of Spalart et al. (2006). The shielding constants are C_d1 = 20, C
   boundary layers and wakes make their own eddies, unless synthetic inflow turbulence is on
   (below).
 
+## On the GPU
+
+Built with the `gpu` feature, the finite-volume solver can run the single-phase step of a
+scale-resolving case on the graphics card, the way it runs k-ω SST: the case is built on the
+host and handed over, the fields stay on the device between the steps, and a case the device
+does not have is refused by name (in plain words, with "run the case on the CPU") and runs on the
+CPU as before. The CPU path does not change: its results are the same, bit for bit.
+
+| On the GPU | On the CPU only |
+|---|---|
+| WALE and Smagorinsky (with the van Driest damping next to walls) | the dynamic Smagorinsky model: its test filter averages over the neighbours of every cell |
+| SST-DES, SST-DDES and SST-IDDES, with the hybrid convection of momentum | DES on Spalart–Allmaras, SST-SAS |
+| the bounded central convection of momentum of an LES | |
+| periodic pairs of a translation (the x and z sides of a channel) and their drive by a fixed pressure gradient | pairs that rotate, non-conformal interfaces, a drive that holds the bulk velocity or a flow rate |
+| time statistics (see below) | |
+
+A fluid with a viscosity law of the shear rate (see [Non-Newtonian fluids](non-newtonian.md)) runs
+on the GPU with these models too: the models take the viscosity of each cell and wall face from the
+card's own copy of the law, and the card's steps equal the CPU's to 1e-13 to 1e-11 in 64-bit numbers.
+
+The time statistics read the velocity and pressure back from the device at the steps you ask
+for and add them on the host with the same code as on the CPU, so they are the CPU's
+arithmetic on the device's fields; the read-back is a small part of a step, and sampling every
+few steps makes it smaller. Large-eddy simulation under a free surface runs on the CPU only
+(SST-DES with a free surface is on the GPU: see
+[Scale-resolving turbulence with a free surface](free-surface-des.md)).
+
+How well it agrees: the automated tests compare the device with the CPU on a software Vulkan
+device with 64-bit numbers, step by step from the same start (`fv/tests/gpu_les.rs`,
+`gpu_des.rs`). After five steps of the quick channel (16 × 24 × 16 cells) the velocity, pressure,
+face flux and eddy viscosity agree to 1e-13 to 1e-11 (WALE and Smagorinsky); on the small DES
+channel the velocity, k, ω, ν_t, the hybrid blending and the shielding function agree to 1e-13 (the three variants, and the
+LES region is the same in every cell). In 32-bit numbers the agreement is about 1e-4 to 1e-5.
+LES is chaotic, so a long run does not follow the CPU's in detail, and the comparison of a long run is by its statistics
+(the bulk velocity and mean wall shear of 200 steps of a small channel agree to 1e-4; finer meshes and longer runs are not compared yet). The speed on a real graphics card
+is not measured yet: `cargo run --release -p fluidcraft-fv --features gpu --example gpu_les_bench`
+times a step of the coarse 48 × 64 × 48 channel on it.
+
 ## Synthetic inflow turbulence
 
 With `synthetic_inflow = true` every uniform inlet of an LES or DES gets velocity fluctuations
@@ -219,20 +257,32 @@ resolved, and a RANS-quality grid in the boundary layers (Spalart 2001).
 
 ## Validation
 
-Not validated yet. Skeletons with set-ups and sources: `validation/fv-les-decaying-isotropic`
-(Comte-Bellot & Corrsin 1971), `validation/fv-les-channel-retau395` (Moser, Kim & Mansour
-1999), `validation/fv-les-cylinder-re3900` (Parnaudeau et al. 2008) and
-`validation/fv-ddes-backstep` (Driver & Seegmiller 1985). The first three need periodic
-boundaries. Their quick tier runs the smoke tests in `fv/tests/les_des.rs`; the models'
-unit tests are in `fv/src/turbulence/les.rs` and `des.rs` (Smagorinsky viscosity in linear
-shear, WALE zero in pure shear, DDES shielding of an attached boundary layer, and more).
+**LES: partial; DES, DDES, IDDES and SAS: not validated yet.**
+
+* `validation/fv-les-decaying-isotropic` (Comte-Bellot & Corrsin 1971) runs: 32³ cells, WALE and Smagorinsky, a random solenoidal start with the
+  measured spectrum at x/M = 42, compared at 98 and 171 below the box's cut-off (`fv/tests/les_decaying_isotropic.rs`, 104 s). The energy of
+  the shells below 0.96 1/cm is within 10.5 % of the experiment's and the decay between the stations within 1.9 %; all resolved shells hold 9–14 % too little energy
+  and the top shell 78–86 % too little: the bounded central scheme (upwind at local extrema) and the model drain the smallest resolved scales (without an explicit
+  model the resolved energy is within 3 %; plain central differencing piles energy up at the cut-off). The 64³ run is defined, not run. Status **partial**.
+* `validation/fv-les-channel-retau395` (Moser, Kim & Mansour 1999) runs as a periodic, pressure-gradient-driven case (`fv/tests/les_channel_retau395.rs`; its quick tier,
+  a small mesh over three flow-through times, holds the mean-flow momentum balance to 0.3 %), but its coarse-grid run (an estimated 12 hours) and the DNS rows are not done.
+* `validation/fv-les-cylinder-re3900` (Parnaudeau et al. 2008) and `validation/fv-ddes-backstep` (Driver & Seegmiller 1985) are skeletons whose quick tier runs the
+  smoke tests in `fv/tests/les_des.rs`.
+* With a free surface: `validation/vof-standing-wave-viscous-decay` (exact viscous decay of a standing wave, Lamb; Chandrasekhar; Prosperetti) runs every model on a
+  laminar wave: each leaves the decay of the run without a model alone (0.04 %), but the run without a model misses the exact decay by −37 % (see
+  [free-surface-des.md](free-surface-des.md)).
+
+The models' unit tests are in `fv/src/turbulence/les.rs` and `des.rs` (Smagorinsky viscosity in linear shear, WALE zero in pure shear, DDES shielding of an
+attached boundary layer, and more).
 
 ## Limitations
 
 * Synthetic inflow turbulence is isotropic (no Reynolds-stress tensor or profile across the
   inlet; the Cholesky scaling of Jarrin et al. is not applied) and not on wind inlets; the
   fluctuations change the inflow's mass flux by a little.
-* No periodic boundaries on this branch (channel, cylinder span, isotropic box).
+* Periodic pairs (channel, cylinder span, isotropic box) are on the CPU solver (see
+  [Periodic pairs and mesh interfaces](periodic-and-interfaces.md)); on the GPU only the pairs of a
+  translation are.
 * The free-surface (VOF) solver runs LES, DES and SAS too; see
   [Scale-resolving turbulence with a free surface](free-surface-des.md) for what it does and what
   it leaves out.
@@ -240,7 +290,8 @@ shear, WALE zero in pure shear, DDES shielding of an attached boundary layer, an
 * The dynamic model averages its coefficient locally (no homogeneous directions) and clips
   backscatter.
 * The statistics are cell fields: no wall-face means (mean friction), spectra or spanwise
-  averaging yet.
+  averaging yet. (The spectrum of a periodic box is estimated by a small FFT inside the
+  decaying-turbulence test, together with the spectral synthesis of its start field; neither is a solver feature.)
 
 ## References
 

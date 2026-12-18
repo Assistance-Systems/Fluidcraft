@@ -185,7 +185,10 @@ The advisor's rules: `cargo test -p fluidcraft-advisor --profile fast --lib rota
   physics: k-ω SST with a rotating zone (the relative flux carries k and ω) is not validated
   with this, so treat a turbulent rotating free-surface run as untested.
 * The transposed viscous stress is added only while something turns, so runs without turning
-  zones or walls stay bit for bit what they were.
+  zones or walls stay bit for bit what they were. With the option "Full viscous stress at the
+  interface" on ([the page of the option](free-surface-viscous-stress.md)) its face form takes the
+  place of this cell-centred form (it cancels a rigid rotation's Laplacian just the same), so
+  nothing is counted twice.
 * Walls that turn are now honoured in free-surface runs (before, they stood still): a
   free-surface case with a wall motion changes its result.
 * One sliding zone per region, not beside a frozen rotor; no rotating zone on a mesh that moves

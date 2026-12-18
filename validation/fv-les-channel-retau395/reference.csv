@@ -1,5 +1,11 @@
 case,metric,value,lo,hi,source
-# Still to be typed in: the mean velocity U+(y+) and the Reynolds stresses (u'u'+, v'v'+, w'w'+,
-# u'v'+) of the Re_tau = 395 DNS of Moser, R. D., Kim, J. and Mansour, N. N. (1999), Phys. Fluids
-# 11(4), 943-945, from the authors' published data files (mean and Reynolds-stress profiles of the
-# 395 case), each row with the file it came from; and the friction Reynolds number the DNS reached.
+# NO DNS ROWS YET. The Re_tau = 395 DNS of Moser, R. D., Kim, J. and Mansour, N. N. (1999), Phys. Fluids 11(4), 943-945, is published as
+# data files by the authors (mean velocity `chan395.means`, Reynolds stresses `chan395.reystress`; the profile directory also has
+# `.flat`, `.skew`, `.velp`, `.vortvar`). The hosts that serve them (turbulence.oden.utexas.edu and torroja.dmt.upm.es) were not reachable
+# from the sandbox that built this case, and numbers are never typed from memory.
+# The conversion in validation/fv-les-channel-retau395/pc-run.md writes the rows the full test reads, each with the file and the line it came from:
+#   mkm395,u_bulk_plus                  bulk velocity over u_tau (integral of the mean profile over the half height)
+#   mkm395,u_plus_yp<Y>                 mean velocity U+ at y+ = <Y>, Y in 5, 10, 15, 30, 50, 100, 200, 300 (linear interpolation of the file)
+#   mkm395,urms_plus_yp<Y>, vrms_plus_yp<Y>, wrms_plus_yp<Y>   RMS velocities over u_tau (square root of R_uu, R_vv, R_ww)
+#   mkm395,uv_plus_yp<Y>                -u'v'+ (the Reynolds shear stress over u_tau^2, positive)
+# Runs as `cargo test --release -p fluidcraft-fv --test les_channel_retau395 -- --ignored --nocapture` (hours).

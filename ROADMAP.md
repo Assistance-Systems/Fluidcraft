@@ -1,9 +1,9 @@
 # FluidCraft roadmap
 
-The goal is an open-source CFD platform that can, over time, stand next to STAR-CCM+ and
-Ansys Fluent: the best user interface we can build, ready-made packages for Windows, macOS
-and Linux, GPU speed from the start, and a public validation suite so anyone can check that
-the results are right.
+The long-term goal is an open-source CFD platform that could one day stand next to STAR-CCM+ and
+Ansys Fluent. Today it is an alpha with much less validated physics. The aim: the clearest user
+interface we can build, ready-made packages for Windows, macOS and Linux, GPU speed, and a public
+validation suite so anyone can check that the results are right.
 
 ## Architecture
 
@@ -46,8 +46,9 @@ the results are right.
    static and dynamic mooring lines, LES and DES with a free surface and more turbulence models
    ([docs/models](docs/models/)). Open: running those validation cases, and validating the
    free-fall drop and ship resistance.
-6. **Scale-out (not started).** Several GPUs in one machine, then MPI across machines with domain
-   decomposition.
+6. **Scale-out (started).** The finite-volume solver is being moved onto the GPU (linear solvers and
+   operators done, a first transient free-surface step in review). Next: the rest of the solver,
+   then several GPUs in one machine, then MPI across machines with domain decomposition.
 7. **Finite-volume solver (done, being validated).** An incompressible, pressure-based solver
    (SIMPLEC and PIMPLE) on polyhedral meshes with k-ω SST, Spalart–Allmaras, realizable k-ε and
    Wilcox k-ω, γ transition, VOF, energy and buoyancy, and an octree mesher with prism layers
@@ -62,6 +63,11 @@ the results are right.
    flow, a stagnation point that settles on large blunt bodies, a pressure-based solver for all
    Mach numbers, transient runs, real gases, a compressible air cushion for the free surface,
    and domain size advice for supersonic flow.
+
+9. **Structures and other simulation tools (idea, not started).** A finite-element solver for
+   structures, so that fluid–structure interaction does not depend on simple structural models,
+   and other simulation tools that fit the same workbench. Not planned in detail; the order
+   follows what users ask for.
 
 ## Known limits today
 

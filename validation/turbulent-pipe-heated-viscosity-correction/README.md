@@ -1,6 +1,6 @@
-# Turbulent pipe flow of heated water: the friction correction for variable viscosity (`turbulent-pipe-heated-viscosity-correction`)
+# Heated water in a turbulent channel: wall friction against DNS with variable viscosity (`turbulent-pipe-heated-viscosity-correction`)
 
-**Status: not validated.** The case has no reference value: the formulas it is to be compared with could not be confirmed from an open source (searched 2026-12-17: an open collection of heat-transfer correlations, citing Incropera et al. 7th ed., gives Sieder and Tate's Nu = 0.027 Re^0.8 Pr^(1/3) (mu/mu_w)^0.14 for Re of 10 000 and more, and Petukhov's smooth-tube friction factor f = (0.790 ln Re - 1.64)^-2, but no friction correction for variable viscosity; the (7 - mu_b/mu_w)/6 below is the form recalled from Petukhov 1970 and is not confirmed). The pipe below is not built. The quick run, a plane channel of heated water, passes (re-run 2026-12-17): the wall shear stress over density is 2.236e-3 m2/s2 heated against 2.979e-3 isothermal (ratio 0.751), and 2.367e-3 (ratio 0.794) when the turbulence model is given the reference viscosity, so the per-cell viscosity lowers the friction of the heated liquid further, as it should; the cell viscosity runs from 7.9e-7 to 1.0e-6 m2/s and the wall faces reach 3.5e-7 m2/s. For orientation only: the recalled correction gives 0.70 at the inlet viscosity ratio of 2.8 and 0.80 at a ratio of 2.2, and the run's ratio of 0.751 lies between; the run is a developing channel flow, not a developed pipe, so this is a plausibility check and not a comparison with a reference value.
+**Status: partial.** The heated channel's wall friction over Dean's constant-property value is 0.744 (mean over the stations beyond x = 0.5 m, where the bulk is at 296.9 K, mu_b/mu_w = 2.59 and Re_b = 21 800), +7.9 % above the nearest case (H083: 0.690 at a ratio of 2.65, Re_b 14 000) of the open direct numerical simulations of water with a temperature-dependent viscosity (Modesti & Ceci, arXiv:2611.14276, Table 1); with the turbulence given the reference viscosity (the behaviour before per-cell viscosity) the ratio is 0.792, +14.7 %. Measured 2026-12-17, release build, about 13 s for the four tests of `local_viscosity`. Partial because the DNS is plane channel at lower Reynolds numbers (5 071 to 27 000, nearest 14 000), the model run is a developing flow with wall functions, the 10 % tolerance was set after measuring (the DNS table gives no uncertainty), the DNS numbers were read from the arXiv page by an automated text extraction and cross-checked but not re-read from the PDF by a person, and Petukhov's and Sieder-Tate's friction corrections (the original reference of the case) are not compared: the form (7 - mu_b/mu_w)/6 could not be confirmed from an open source (searched 2026-12-17; the DNS paper states that Petukhov's correction over-predicts its friction by 8 to 16 % for wall heating but does not write the formula). The isothermal run is within 3.0 % of Dean's friction (5.96e-3 against 6.14e-3).
 
 ## Purpose
 Checks that the turbulence models see the viscosity the fluid has at each cell's temperature
@@ -8,27 +8,74 @@ and at the wall: the wall friction of a liquid heated at the wall, against the p
 property-ratio corrections. Model page: docs/models/turbulence-local-viscosity.md.
 
 ## Reference
+* Modesti & Ceci, Direct numerical simulation of turbulent heat transfer in water with temperature-dependent
+  viscosity and conductivity, arXiv:2611.14276, Table 1 (the numbers compared with).
 * E. N. Sieder, G. E. Tate, "Heat transfer and pressure drop of liquids in tubes", Industrial &
   Engineering Chemistry 28(12), 1429-1435, 1936, doi:10.1021/ie50324a027.
 * B. S. Petukhov, "Heat transfer and friction in turbulent pipe flow with variable physical
   properties", Advances in Heat Transfer 6, 503-564, 1970, doi:10.1016/S0065-2717(08)70153-9.
 
 ## What to compare
-The ratio f/f_iso of the friction factor of the heated pipe to that of the isothermal pipe at the
-same Reynolds number, against the viscosity ratio mu_b/mu_w. Petukhov's correction for the
-heating of liquids is f/f_iso = (7 - mu_b/mu_w)/6 (its range of validity is to be
-checked against the source); the exponent form (mu_w/mu_b)^m of the Sieder-Tate type is
-the other published correction. Check the formula, the range and the exponents against the
-paper (or Kakac, Shah & Aung, Handbook of Single-Phase Convective Heat Transfer, 1987, ch. 4)
-before entering numbers in reference.csv.
+The ratio C_f/C_f0 of the friction coefficient C_f = 2 tau_w/(rho u_b^2) of the heated channel
+to Dean's (1978) constant-property C_f0 = 0.073 Re_b^(-1/4) at the same bulk Reynolds number
+Re_b = rho u_b (2h)/mu_b (mu_b at the mixed-mean temperature), as the DNS paper does, at the
+viscosity ratio mu_b/mu_w of the run. Done for the nearest DNS case. Petukhov's correction for
+the heating of liquids, recalled as f/f_iso = (7 - mu_b/mu_w)/6, and the exponent form of the
+Sieder-Tate type remain to be compared once a formula can be confirmed from an open source
+(Kakac, Shah & Aung, Handbook of Single-Phase Convective Heat Transfer, 1987, ch. 4, or
+the 1970 chapter; a person with the book can add rows to reference.csv).
 
 ## Set-up
-A smooth pipe (or plane channel) of water at Re 2e4 to 1e5, inlet at 20 C and walls at 40, 60
-and 80 C (mu_b/mu_w from 1.4 to 2.5), long enough for the temperature profile to develop; SST
-with the all-y+ or the low-y+ wall treatment; the friction factor from the wall shear stress
-averaged over the developed part; the isothermal run at the bulk temperature. The viscosity
-follows the IAPWS law (material.laws.viscosity = reference water).
+Plane channel of height 2h = 0.02 m and length 1 m, 40 x 20 cells, water entering at 1 m/s and
+20 C, both walls at 80 C (353.15 K); steady SIMPLEC, 250 iterations, k-omega SST with the all-y+
+wall treatment; the viscosity follows the IAPWS law (material.laws.viscosity = reference
+water). The friction is the mean wall shear stress over density of the faces beyond x = 0.5 m,
+both walls; the bulk temperature is the velocity-weighted mean of each column of cells, from
+which mu_b and Re_b follow. Three runs: heated, heated with the reference viscosity in the
+turbulence, and adiabatic walls.
 
 ## Reference data
-reference.csv holds no values yet: the correction is to be read from the sources above, with
-its stated range and scatter, before the case can be called anything but not-validated.
+reference.csv: Table 1 of Modesti & Ceci (arXiv:2611.14276), the four wall-heating cases (Re_b,
+C_f, the viscosity ratio from the paper's VFT law, C_f/C_f0). The sources above (Sieder & Tate,
+Petukhov) hold no numbers in the file yet.
+
+## Results
+| | mu_b/mu_w | Re_b | C_f/C_f0 | Against H083 |
+|---|---|---|---|---|
+| DNS L083 | 2.65 | 5 071 | 0.639 | |
+| DNS H083 | 2.65 | 14 006 | 0.690 | (reference) |
+| DNS H085 | 2.88 | 12 507 | 0.684 | |
+| DNS H09 | 1.66 | 26 947 | 0.820 | |
+| FluidCraft, per-cell viscosity | 2.59 | 21 800 | 0.744 | +7.9 % |
+| FluidCraft, reference viscosity in the turbulence | 2.59 | 21 800 | 0.792 | +14.7 % |
+| FluidCraft, adiabatic walls | 1 | 19 900 | 0.970 | (Dean's: -3.0 %) |
+
+The wall shear over density is 2.236e-3 m2/s2 heated, 2.367e-3 with the reference viscosity and
+2.979e-3 isothermal (ratios 0.751 and 0.794 to the isothermal run); the cells' viscosity runs
+from 7.9e-7 to 1.0e-6 m2/s and the wall faces reach 3.5e-7 m2/s.
+
+## Tolerances
+In `tolerances.toml` with the reasons: within 10 % of the nearest DNS case (measured +7.9 %), the
+reference-viscosity run outside that band and farther from the DNS, the isothermal run within
+5 % of Dean's, the station viscosity ratio within 0.3 of the DNS case's.
+
+## Known limitations
+* The DNS cases have Re_b of 5 000 to 27 000 and the model's stations 21 800: the closest ratio of
+  viscosities (H083) has a lower Re_b; the DNS ratio rises with Re_b, so the true gap at equal Re_b
+  is smaller than +7.9 % if that trend holds (not confirmed).
+* A developing 2-D channel with a fixed wall temperature, not a developed channel with the DNS's
+  thermal condition; the stations beyond x = 0.5 m are 25 to 50 channel heights from the inlet.
+* One viscosity ratio only; the other DNS cases (2.88, 1.66) differ in Re_b too and are listed, not run.
+* The IAPWS viscosity law of the model and the VFT fit of the paper differ slightly (both are
+  water; the ratio from the VFT law at 300 K and 360 K is 2.65, the model's 2.59 is at 296.9 K and 353.15 K).
+
+## How to run
+`cargo xtask validate turbulent-pipe-heated-viscosity-correction` (quick tier), or
+`cargo test --release -p fluidcraft-fv --test local_viscosity -- --nocapture`.
+
+## Sources
+* Modesti & Ceci, Direct numerical simulation of turbulent heat transfer in water with
+  temperature-dependent viscosity and conductivity, arXiv:2611.14276 (Table 1; open access).
+* Dean (1978), Reynolds number dependence of skin friction and other bulk flow variables in two-dimensional
+  rectangular duct flow, J. Fluids Eng. 100, 215-223 (the constant-property correlation C_f0 = 0.073 Re_b^(-1/4)
+  that the DNS paper uses as its reference; the form is from the paper's text, the original not re-read).

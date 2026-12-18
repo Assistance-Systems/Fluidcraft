@@ -50,7 +50,9 @@
 //!   face centres, the owner-to-neighbour vectors, interpolation weights, the patch of each boundary
 //!   face), in 32- or 64-bit numbers, cached per mesh geometry ([`geom_key`]: the topology key plus
 //!   a sample of volumes, weights and distances, so a mesh whose points moved is uploaded again).
-//!   Meshes with coupled faces (periodic, rotational, non-conformal) are refused with an error.
+//!   The periodic pairs of a translation are on the device (the face centres as the cell across the pair sees them are
+//!   a second array, [`GpuGeom::fcn`], and exist only for such meshes); rotational pairs and non-conformal interfaces are
+//!   refused with an error that says to run the case on the CPU ([`coupled_check`]).
 //! * [`GpuArray`] and [`GpuField`]: arrays and scalar fields on the device. A vector array is
 //!   stored in component planes (all x, then all y, then all z): loads are coalesced, there is no
 //!   `vec3<f64>` padding, and the same code serves 32- and 64-bit numbers. A [`GpuField`] holds the
@@ -97,13 +99,34 @@
 //! device. The case is built on the host as always and handed over: [`GpuSimple::new`] returns an
 //! error naming what the device does not have ([`Simple::gpu_blockers`](crate::simple::Simple::gpu_blockers):
 //! moving walls that follow the mesh, total-pressure inlets, flow-split outlets and outlets with
-//! backflow prevention or a target flow, turbulence models other than k-ω SST, scalars, buoyancy,
-//! momentum sources, overset constraints, non-Newtonian viscosity, variable density, the mixture
+//! backflow prevention or a target flow, turbulence models other than k-ω SST, its detached-eddy variants and the
+//! LES models WALE and Smagorinsky, scalars, buoyancy, momentum sources other than the fixed pressure gradient of a
+//! periodic channel, overset constraints, a viscosity or other property that follows the temperature, variable density, the mixture
 //! model, radiation, phase change, moving meshes, frozen equations, timed boundary values,
-//! periodic faces), and the caller runs the case on the CPU. The velocity is three scalar
+//! rotational periodic pairs and non-conformal interfaces), and the caller runs the case on the CPU. A viscosity that follows the
+//! shear rate (a non-Newtonian fluid, [`Simple::set_non_newtonian`](crate::simple::Simple::set_non_newtonian)) is on the device,
+//! laminar and with the turbulence models ([`GpuViscosity`]; see "Non-Newtonian viscosity" below). The velocity is three scalar
 //! [`GpuField`]s, one per component with its own conditions (see the `simple` module). The tests
 //! (`gpu_simple`) compare iteration histories and fields with the CPU's, to 1e-8 (32-bit: 1e-3), and
 //! the steady states; the example `gpu_simple_bench` times both.
+//!
+//! # Non-Newtonian viscosity
+//!
+//! [`GpuViscosity`] is [`crate::viscosity::LaminarViscosity::update`] on the device, once at the start of every outer iteration of a
+//! [`GpuSimple`] made from a case with [`Simple::set_non_newtonian`](crate::simple::Simple::set_non_newtonian): the strain rate from the
+//! device's own velocity gradients, the viscosity of each cell from any of the seven laws of `fluidcraft_case::rheology` (power law,
+//! Carreau, Carreau-Yasuda, Cross, Herschel-Bulkley, Bingham, Casson; the Papanastasiou regularisation, the bounds and the relaxation in the
+//! logarithm are in the kernels too), the viscosity of each face as the host does it (the strain rate of the gradients interpolated to the
+//! face with the compact-difference correction; at a no-slip wall the face's own shear rate from the tangential velocity over the wall
+//! distance) and the force `(∇u)ᵀ·∇ν` that a varying viscosity adds to the momentum equation. The turbulence models on the device
+//! (k-ω SST, SST-DES, -DDES, -IDDES, WALE and Smagorinsky) take the viscosity of each cell and wall face from it where the host's do
+//! ([`crate::local_viscosity`]): kernels with a `_v` suffix in `turb.wgsl` and `les.wgsl`, used only when the case has a law (a case without one
+//! runs the kernels it ran before, unchanged). Not on the device: a viscosity that follows the temperature (the energy equation is not
+//! on the device) and the host's diagnostic switch `turbulence_reference_viscosity`, which holds the models at the reference viscosity.
+//! The tests are in `fv/tests/gpu_non_newtonian.rs`: the laws against the host's, the validation channels
+//! `fv-power-law-channel` and `fv-bingham-channel` against their exact solutions, every iteration against the CPU's (1e-11 in 64-bit
+//! numbers for the flow, 1e-8 for the viscosity of the nearly uniform core of a turbulent channel, which takes the round-off of the
+//! velocity several orders of magnitude larger), SST, detached-eddy and large-eddy runs, the round trip of the host's state.
 //!
 //! # Transient runs (work package 6a)
 //!
@@ -134,11 +157,39 @@
 //! all there ([`crate::turbulence::WallTreatment`]: low-y+, all-y+, wall functions), with the inlet
 //! values and wall values of k and ω of the case; the wall distance is the CPU's, uploaded once. Not
 //! on the device ([`crate::turbulence::Turbulence::gpu_blockers`]): the other models, SST's transition
-//! variants, DES and SAS, the curvature correction, QCR, rough walls. A 64-bit shader has no `exp`,
+//! variants, SAS, detached-eddy simulation on Spalart–Allmaras, the dynamic Smagorinsky model, the curvature correction, QCR, rough walls. A 64-bit shader has no `exp`,
 //! `log` or `tanh`, so the shaders carry their own (a few units in the last place). The tests
 //! (`gpu_sst`) compare iteration histories and fields with the CPU's (64-bit: 1e-8, reached: 1e-10;
 //! 32-bit: 1e-3 for U and p, 3e-3 for k, ω and ν_t on a mesh of aspect ratio 10⁴) and the steady states;
 //! the example `gpu_simple_bench --case sst-plate` times both.
+//!
+//! # Scale-resolving turbulence (work package 10)
+//!
+//! * **Periodic pairs.** A translational pair (the x and z sides of a channel) is a pair of ordinary internal faces to the
+//!   device operators: the mesh's topology, weights and owner-to-neighbour vectors already carry the translation. The
+//!   only kernels that need the neighbour's view of a face centre (the least-squares gradient's boundary and the
+//!   second-order upwind and hybrid convection and the flux of the mixture's volume fraction) read it from [`GpuGeom::fcn`]
+//!   (the role [`Role::Fcn`]). A mesh without coupled faces binds the ordinary face centres there, so every other case is
+//!   bit for bit what it was. The drive of a periodic channel by a fixed pressure gradient
+//!   ([`MomentumSource::uniform_force`](crate::sources::MomentumSource::uniform_force)) is a uniform source of the momentum
+//!   equations; the drives that hold a bulk velocity or a flow rate adjust the gradient from the flux of every iteration
+//!   and stay on the CPU (named by [`Simple::gpu_blockers`](crate::simple::Simple::gpu_blockers)).
+//! * **Large-eddy simulation** ([`GpuLes`]): WALE and Smagorinsky (with the van Driest damping next to walls) from the velocity
+//!   gradient, the wall distance and the nearest wall face of each cell the host finds once; no transported field. The wall
+//!   treatment is the SST's wall state (all-y+). The bounded central convection of momentum that a scale-resolving model
+//!   selects ([`crate::scale_resolving::convection`]) is the device's `convection(Convection::BoundedCentral)`. The dynamic
+//!   Smagorinsky model filters over the neighbours of every cell and stays on the CPU.
+//! * **Detached-eddy simulation** ([`GpuDes`], inside [`GpuTurbulence`]): SST-DES, SST-DDES and SST-IDDES: the length-scale
+//!   factor of the k equation's destruction, the shielding function, the LES region and the upwind weight of the hybrid
+//!   convection of momentum (the weight of one update acts in the next momentum assembly, as on the CPU). In a free-surface
+//!   run ([`GpuTwoPhase`]) the momentum is convected by the low-dissipation scheme away from the interface and by the VOF
+//!   solver's own scheme in the interface cells and their neighbours ([`FvDevice::convection_split`]).
+//! * **Time statistics.** [`GpuSimple::add_statistics`] reads the velocity and pressure back and adds them on the host with
+//!   the CPU's own [`TimeStatistics`](crate::stats::TimeStatistics): one read-back per sample, which `every N steps` makes
+//!   cheap, and the CPU's arithmetic, so the statistics need no second implementation.
+//! * Tests: `gpu_les` (a periodic laminar channel, the 16 x 24 x 16 LES channel with WALE and Smagorinsky, the statistics, the
+//!   refusals) and `gpu_des` (the three variants on a channel, the closed sloshing box of `vof_scale` through [`GpuTwoPhase`], the
+//!   round trips, the refusals); the example `gpu_les_bench` times the coarse 48 x 64 x 48 channel.
 //!
 //! The kernels name their buffers by *role* (the owner array, the face areas, the first input, ...):
 //! each role has one binding number and a kernel's layout holds only the roles it uses, so no
@@ -146,7 +197,7 @@
 //! limits are requested; the WebGPU default of 8 would be too few) is checked when a pipeline is
 //! made, with an error that names the kernel.
 //!
-//! Not on the device: coupled faces, `ddt_moving` (the old volumes), `LduMatrix::freeze` (overset
+//! Not on the device: rotational and non-conformal coupled faces, `ddt_moving` (the old volumes), `LduMatrix::freeze` (overset
 //! couplings), and vector fields' boundary conditions (the CPU has none; the flow solver keeps the
 //! velocity as three scalar fields).
 //! The geometry and operator arrays are not cut into chunks: a vector over the faces is one
@@ -588,6 +639,7 @@ mod fvops;
 mod geom;
 mod kernels;
 mod krylov;
+mod les;
 mod levelgrav;
 mod mesh;
 mod prof;
@@ -595,6 +647,7 @@ mod simple;
 mod transport;
 mod turb;
 mod twophase;
+mod viscosity;
 mod work;
 
 pub use alpha::{GpuAlpha, GpuMixture};
@@ -604,16 +657,18 @@ pub use context::{reset_stats, shared_instance, stats, GpuContext, GpuStats, Pre
 pub use field::{bc_code, DeviceMatrix, GpuArray, GpuField};
 pub use fvk::{FvKernels, Role, P};
 pub use fvops::{kernel_stats, reset_kernel_stats, Ddt, COPY_NAME, FvDevice, KernelStat, Op as FvOp, Plan, SolveAround, SolveJob, Step};
-pub use geom::{geom_key, GeomKey, GpuGeom};
+pub use geom::{coupled_check, geom_key, GeomKey, GpuGeom};
 pub use kernels::{slot, Kernels, N_SCALARS};
 pub use krylov::DeviceMethod;
+pub use les::GpuLes;
 pub use levelgrav::{AsBuf, GpuLevelGravity, MAX_GROUP as LEVEL_MAX_GROUP};
 pub use mesh::{mesh_key, Chunk, GpuMesh, MeshKey};
 pub use prof::{AmgProfile, KernelRow, LevelInfo, ProfileOptions};
 pub use simple::{GpuSimple, GpuSimpleOptions, IterationInfo, PhaseTimes};
 pub use transport::{Transport, TransportOptions};
-pub use turb::GpuTurbulence;
+pub use turb::{GpuDes, GpuTurbulence};
 pub use twophase::{GpuTwoPhase, GpuTwoPhaseOptions, GravityFlux, LevelGravityFactory, LevelGravityPlan, TwoPhaseTimes};
+pub use viscosity::{evaluate_law, GpuViscosity};
 pub use work::{dispatch_dims, AmgTimes, Fuse, Op, Params, Work, DEFAULT_FUSE_ROWS};
 
 use crate::amg::AmgSettings;

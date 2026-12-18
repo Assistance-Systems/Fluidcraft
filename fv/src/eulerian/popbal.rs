@@ -33,6 +33,12 @@
 //!   λ = exp(−t_drain/τ_contact), t_drain = (r³ρ_c/(16σ))^{1/2} ln(h₀/h_f), τ = r^{2/3}/ε^{1/3},
 //!   r = ½(1/r_j + 1/r_k)^{−1}.
 //!
+//! * Two constant kernels check the scheme against exact solutions and need no turbulence:
+//!   coalescence at a constant rate β for every pair (Smoluchowski 1917: N = N₀/(1 + β N₀ t/2),
+//!   the volume stays) and break-up at a constant frequency γ per bubble into two daughters whose
+//!   volume fractions are uniformly distributed (Ziff & McGrady 1985; McCoy & Madras 2003: N =
+//!   N₀ exp(γ t), the k-th moment of the volumes changes as exp(−γ t (k − 1)/(k + 1))).
+//!
 //! The Sauter mean diameter d₃₂ = Σα_i / Σ(α_i/d_i) of each cell is what the interphase forces use.
 //!
 //! Written from the papers cited, not from any CFD code.
@@ -56,6 +62,14 @@ pub struct PopSettings {
     pub eps_floor: f64,
     /// Diameter of the bubbles at the start and coming in without their own, m.
     pub diameter: f64,
+}
+
+impl PopSettings {
+    /// Whether break-up or coalescence take their rate from the turbulent dissipation rate (the
+    /// constant kernels do not).
+    pub fn needs_dissipation(&self) -> bool {
+        self.breakup.needs_dissipation() || self.coalescence.needs_dissipation()
+    }
 }
 
 /// Gauss–Legendre nodes and weights on [-1, 1] (10 points).
@@ -232,7 +246,7 @@ impl PopBal {
             .map(|c| {
                 let total: f64 = (0..nc).map(|i| this.frac[i][c]).sum();
                 let e = eps[c].max(this.s.eps_floor);
-                if total < 1e-12 || e <= 0.0 {
+                if total < 1e-12 || (e <= 0.0 && this.s.needs_dissipation()) {
                     return None;
                 }
                 let a: Vec<f64> = (0..nc).map(|i| this.frac[i][c]).collect();
@@ -273,6 +287,9 @@ impl PopBal {
                 }
             }
         }
+        if let Coalescence::Constant { rate } = self.s.coalescence {
+            hjk.iter_mut().for_each(|r| r.iter_mut().for_each(|v| *v = rate));
+        }
         // break-up: per parent class k, the daughters: rate per bubble at each node of f
         let mut brk: Vec<Vec<(f64, f64)>> = vec![vec![]; nc];
         if let Breakup::LuoSvendsen { coefficient, beta } = self.s.breakup {
@@ -296,6 +313,12 @@ impl PopBal {
                         .sum();
                     brk[k].push((f, w * pre * integral));
                 }
+            }
+        }
+        if let Breakup::Constant { frequency } = self.s.breakup {
+            // uniform daughters on (0, 1): the pair (f, 1 − f) with f up to ½ has twice the density
+            for k in 0..nc {
+                brk[k] = self.nodes.iter().map(|&(f, w)| (f, w * 2.0 * frequency)).collect();
             }
         }
         let any_brk = brk.iter().any(|b| !b.is_empty());

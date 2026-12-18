@@ -15,6 +15,13 @@ const SRS_PRACTICE: &str = "Menter (2015), Best practice: scale-resolving simula
 
 pub const CATALOG: &[RuleInfo] = &[
     RuleInfo {
+        id: "bp.physics.unvalidated_models",
+        category: Category::Physics,
+        title: "Models that are not validated yet",
+        why: "A model counts as validated only when its results have been matched to a published reference within a stated tolerance. Several models run and pass their own tests, but VALIDATION.md still lists them as not validated yet (thermal radiation, porous zones and nets, conjugate heat transfer, Lagrangian particles, far-field noise, propeller disks and fans, cavitation). The case uses at least one: its results are worth comparing with a reference or a measurement before you rely on them.",
+        source: "FluidCraft VALIDATION.md, section \"New physics models: cases set up, not run yet\"",
+    },
+    RuleInfo {
         id: "bp.physics.compressibility",
         category: Category::Physics,
         title: "Fast enough for the gas to compress",
@@ -359,7 +366,7 @@ pub const CATALOG: &[RuleInfo] = &[
     },
     RuleInfo {
         id: "bp.reports.split_parts",
-        category: Category::Convergence,
+        category: Category::Mesh,
         title: "A part that is one surface",
         why: "An STL file holds triangles and no names, so the part is one surface and a force report on it gives the load on all of it. To see where the drag comes from (wheels, mirrors, the body) the part has to be cut into surfaces; cutting where neighbouring triangles bend sharply follows the edges a designer drew, and each piece can then be renamed and reported on.",
         source: "Siemens STAR-CCM+ user guide (Surfaces: Split by Angle, Split Non-Contiguous), the usual way to get loads per component of an imported surface mesh; ERCOFTAC BPG (post-processing of integral quantities)",
@@ -1834,6 +1841,13 @@ pub const CATALOG: &[RuleInfo] = &[
         why: "At a sharp interface the velocity changes over a cell or two. A k-ω model sees only that shear, produces turbulent kinetic energy from it and builds an eddy viscosity in the interface cells, while a real interface between two fluids of very different density suppresses the turbulence across it: the heavier fluid cannot be stirred into the lighter one by eddies smaller than the surface's own restoring force allows. The result is a thickened interface layer, too much drag on the surface and waves that die out, worst in stratified (layered) flows such as air over water in a channel, a calm surface under wind or a stratified pipe flow. Damping of turbulence at the interface adds a source to ω in the interface cells that holds the eddy viscosity down there; the best strength depends on the mesh, so check the surface's velocity profile against a measurement if you have one.",
         source: "Egorov (2004), Contribution to the validation of CFD for two-phase flows (the damping source); Frederix, Mathur, Dovizio, Geurts & Komen (2018), Reynolds-averaged modeling of turbulence damping near a large-scale interface in two-phase flow, Nucl. Eng. Des. 333, 122–130; Fan & Anglart (2019), Progress in phenomenological modeling of turbulence damping around a two-phase interface, Fluids 4(3), 136",
     },
+    RuleInfo {
+        id: "bp.vof_viscous_damping.wave",
+        category: Category::Physics,
+        title: "Waves with a low wave Reynolds number, without the full viscous stress at the interface",
+        why: "A small gravity wave on a viscous liquid loses its amplitude at the rate 2νk² (k the wavenumber, ν the liquid's kinematic viscosity), and almost all of it is work of the viscous stress at the interface: the wave Reynolds number ω/(νk²) is the ratio of the wave's frequency to that rate (over 4π, so 1000 is a loss of 1.3 % of the amplitude in each period). The momentum equation of a free-surface run takes the viscous force as the Laplacian ∇·(μ∇u), which is the whole force inside each fluid but at the interface, where μ jumps, leaves out the transposed part ∇·(μ(∇u)ᵀ): half of the normal viscous stress and the rest of the tangential stress. Without it a wave on a viscous liquid decays at about half its rate (the standing wave of validation case vof-standing-wave-viscous-decay: 37 % too slowly at 32 cells per wavelength; 2 % with it). Water waves at the scale of ships and sea have wave Reynolds numbers of 10⁵ and more and need none of this; oils, glycerol, melts and ripples of a few centimetres do. The full viscous stress is explicit, costs three velocity gradients per iteration, and runs on the CPU only.",
+        source: "Lamb (1932), Hydrodynamics, 6th ed., Cambridge University Press, arts. 348–349 (damping of waves by viscosity, the rate 2νk², the normal stress at the free surface); Landau & Lifshitz (1987), Fluid Mechanics, 2nd ed., Pergamon, §15 (the stress tensor) and §25 (damping of gravity waves, γ = 2νk²); Batchelor (1967), An Introduction to Fluid Dynamics, Cambridge University Press, §3.3 (the stress in a Newtonian fluid); Prosperetti (1976), Phys. Fluids 19, 195 and (1981) 24, 1217 (the viscous wave as an initial-value problem); FluidCraft fv/tests/vof_standing_wave_decay.rs",
+    },
 ];
 
 /// Every rule's findings.
@@ -1849,6 +1863,7 @@ pub fn all(f: &Facts) -> Vec<Issue> {
     crate::mixing::rules(f, &mut v);
     crate::turbulence_options::rules(f, &mut v);
     crate::free_surface_scale::rules(f, &mut v);
+    crate::viscous_stress::rules(f, &mut v);
     crate::reynolds_stress::rules(f, &mut v);
     crate::wall_layers::rules(f, &mut v);
     crate::transition::rules(f, &mut v);
@@ -1900,6 +1915,7 @@ pub fn all(f: &Facts) -> Vec<Issue> {
     crate::solar::rules(f, &mut v);
     crate::mooring::rules(f, &mut v);
     crate::mooring_dynamic::rules(f, &mut v);
+    crate::unvalidated::rules(f, &mut v);
     v
 }
 
@@ -3265,6 +3281,12 @@ fn inlet(f: &Facts, v: &mut Vec<Issue>) {
     }
 }
 
+/// Largest median wall y+ at which the all-y+ treatment's edge past the log layer is a tip, not a
+/// warning (VALIDATION.md: the flat plate is within a few per cent up to y+ 100).
+const ALL_Y_PLUS_TIP_MEDIAN: f64 = 100.0;
+/// Largest y+ of the wall, as a multiple of the log layer's end, for the same tip.
+const ALL_Y_PLUS_TIP_MAX_FACTOR: f64 = 1.5;
+
 fn mesh(f: &Facts, v: &mut Vec<Issue>) {
     if let Some(l) = &f.lattice {
         let node = NodePath::new(&["meshes", &l.mesh]);
@@ -3332,6 +3354,13 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
         _ if p.free_surface && p.wall_treatment != WallTreatment::LowYPlus && y.median > crate::wall_layers::SHIP_MAX_Y_PLUS => Some(Issue::warning(
             mesh.as_str(),
             format!("{what}: for a hull in a free surface the ITTC guideline asks for y+ 30–100 on a wall law; {}", layer("make the first prism layer thinner")),
+        )),
+        // the all-y+ treatment blends into the log law, and VALIDATION.md's flat plate holds it
+        // within a few per cent up to y+ 100: a median there with the top edge only a little
+        // above the log layer's end (300) is a coarser wall mesh, not an error
+        _ if p.wall_treatment == WallTreatment::AllYPlus && f.sea.is_none() && y.median <= ALL_Y_PLUS_TIP_MEDIAN && y.max <= ALL_Y_PLUS_TIP_MAX_FACTOR * hi => Some(Issue::info(
+            mesh.as_str(),
+            format!("{what}: y+ is in the range the automatic wall treatment handles; results near the walls are less precise than with a fine layer mesh. For friction or heat transfer at the walls, make the first prism layer thinner"),
         )),
         _ if y.above > 0.1 => Some(Issue::warning(mesh.as_str(), format!("{what}: {} of the wall is above y+ {hi}, beyond the log layer; {}", pct(y.above), layer("make the first prism layer thinner")))),
         _ if p.turbulence == Turbulence::SpalartAllmaras && (3.0..10.0).contains(&y.median) => Some(Issue::info(

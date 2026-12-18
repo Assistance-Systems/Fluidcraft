@@ -198,6 +198,8 @@ impl Model {
                 "bp.surface_tension.needed",
                 "bp.surface_tension.negligible",
                 "bp.surface_tension.cells",
+                "physics.full_viscous_stress_unused",
+                "bp.vof_viscous_damping.wave",
             ],
             Model::Time => &["physics.needs_transient", "phase_change.needs_transient", "bp.phase_change.time_step", "bp.lee.time_step"],
             Model::Turbulence => &[
@@ -1774,7 +1776,7 @@ pub fn model_on(c: &fluidcraft_case::setup::Continuum, m: Model) -> bool {
         Model::Waves => c.free_surface() || c.waves.is_some(),
         _ => {
             let t = model_text(c, m);
-            !(t.ends_with(": off") || t.ends_with(": none") || t.ends_with(": constant density"))
+            !(t.ends_with(": off") || t.ends_with(": none"))
         }
     }
 }
@@ -1803,7 +1805,7 @@ pub fn model_text(c: &fluidcraft_case::setup::Continuum, m: Model) -> String {
     match m {
         Model::Phases => match &c.phases {
             Phases::Single { material, .. } => format!("One fluid: {material}"),
-            Phases::FreeSurface { liquid, gas, .. } => format!("Free surface: {liquid} and {gas}"),
+            Phases::FreeSurface { liquid, gas, .. } => format!("Free surface: {liquid} and {gas}{}", if c.full_viscous_stress { ", full viscous stress" } else { "" }),
         },
         Model::Time => format!("Time model: {}", word(serde_json::to_value(c.time).unwrap_or_default()).to_lowercase()),
         Model::Turbulence => {

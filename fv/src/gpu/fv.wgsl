@@ -43,6 +43,12 @@ fn negv(a: V) -> V { return V(-a.x, -a.y, -a.z); }
 
 fn sf_at(f: u32) -> V { return V(sf[f], sf[p.nf + f], sf[2u * p.nf + f]); }
 fn fc_at(f: u32) -> V { return V(fc[f], fc[p.nf + f], fc[2u * p.nf + f]); }
+// the centre of face f as cell c, one of its two cells, sees it: the neighbour of a periodic face sees it across the
+// period (`fcn` is the face centres themselves on a mesh without periodic faces)
+fn fcv_at(f: u32, c: u32) -> V {
+    if (own[f] == c) { return fc_at(f); }
+    return V(fcn[f], fcn[p.nf + f], fcn[2u * p.nf + f]);
+}
 fn dl_at(f: u32) -> V { return V(dlt[f], dlt[p.nf + f], dlt[2u * p.nf + f]); }
 fn cc_at(c: u32) -> V { return V(cc[c], cc[p.nc + c], cc[2u * p.nc + c]); }
 fn gr_at(c: u32) -> V { return V(ie[c], ie[p.nc + c], ie[2u * p.nc + c]); }
@@ -341,7 +347,7 @@ fn k_bj(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw
     var psi = real(1);
     for (var k = s0; k < s1; k = k + 1u) {
         let f = cfc[k];
-        let x = fc_at(f);
+        let x = fcv_at(f, c);
         let d = gc.x * (x.x - cv.x) + gc.y * (x.y - cv.y) + gc.z * (x.z - cv.z);
         var r: real;
         if (d > TINY) {
@@ -615,7 +621,7 @@ fn k_conv_lu(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     let fl = id[f];
     var up = nbr[f];
     if (fl >= real(0)) { up = own[f]; }
-    conv_store(f, fl, dotv(gr_at(up), subv(fc_at(f), cc_at(up))));
+    conv_store(f, fl, dotv(gr_at(up), subv(fcv_at(f, up), cc_at(up))));
 }
 
 // inner faces, central differencing.  ia phi, id flux.
@@ -703,9 +709,67 @@ fn k_conv_hybrid(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
     let w = wt[f];
     let gu = gr_at(up);
     let c_corr = bounded_weight(ia[up], ia[dn], dotv(gu, d)) * (w * ia[po] + (real(1) - w) * ia[q] - ia[up]);
-    let u_corr = dotv(gu, subv(fc_at(f), cc_at(up)));
+    let u_corr = dotv(gu, subv(fcv_at(f, up), cc_at(up)));
     let s = clamp(max(ig[po], ig[q]), real(0), real(1));
     let corr = (real(1) - s) * c_corr + s * u_corr;
+    oe[f] = -fl * corr;
+}
+
+// The correction (face value minus the upwind one) of the scheme `code` on inner face f, from the gradient `gv` of the
+// upwind cell (vof/scale.rs face_correction): 0 upwind, 1 linear upwind, 2 central, 3 bounded central (or hybrid's
+// central part), 4 limited linear. ia phi.
+fn split_corr(code: u32, f: u32, fl: real, po: u32, q: u32, gv: V) -> real {
+    var up = q;
+    var dn = po;
+    var d = negv(dl_at(f));
+    if (fl >= real(0)) {
+        up = po;
+        dn = q;
+        d = dl_at(f);
+    }
+    let w = wt[f];
+    let central = w * ia[po] + (real(1) - w) * ia[q] - ia[up];
+    if (code == 0u) { return real(0); }
+    if (code == 1u) { return dotv(gv, subv(fcv_at(f, up), cc_at(up))); }
+    if (code == 2u) { return central; }
+    if (code == 3u) { return bounded_weight(ia[up], ia[dn], dotv(gv, d)) * central; }
+    let jump = ia[dn] - ia[up];
+    if (abs(jump) <= TINY) { return real(0); }
+    let r = real(2) * dotv(gv, d) / jump - real(1);
+    return clamp(real(2) * r, real(0), real(1)) * central;
+}
+
+// The explicit correction of the momentum convection of a scale-resolving free-surface run (vof::scale::convection), in the
+// owner's source scratch `oe` only (run after `k_conv_up`): on the faces of cells the surface cuts and the ones beside them
+// (the split array `ih` is negative in the cells the surface cuts) the correction of the scheme p.i0 (the codes of
+// `split_corr`) with the gradient `ie`; on the others the low-dissipation scheme p.i1 (3 bounded central, 5 the hybrid
+// blend (1 - s) central + s linear upwind with s the larger of the cells' `ih`) with the limited gradient `ig`.
+// own, nbr, wt, dlt, fc, fcn, cc; ia phi, id flux, ie gradient, ig limited gradient, ih split.
+@compute @workgroup_size(256)
+fn k_conv_split(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    let fl = id[f];
+    let po = own[f];
+    let q = nbr[f];
+    var up = q;
+    if (fl >= real(0)) { up = po; }
+    let sp = ih[po];
+    let sn = ih[q];
+    var corr: real;
+    if (sp < real(0) || sn < real(0)) {
+        corr = split_corr(p.i0, f, fl, po, q, V(ie[up], ie[p.nc + up], ie[2u * p.nc + up]));
+    } else {
+        let gl = V(ig[up], ig[p.nc + up], ig[2u * p.nc + up]);
+        if (p.i1 == 5u) {
+            let c_corr = split_corr(3u, f, fl, po, q, gl);
+            let u_corr = dotv(gl, subv(fcv_at(f, up), cc_at(up)));
+            let s = clamp(max(sp, sn), real(0), real(1));
+            corr = (real(1) - s) * c_corr + s * u_corr;
+        } else {
+            corr = split_corr(p.i1, f, fl, po, q, gl);
+        }
+    }
     oe[f] = -fl * corr;
 }
 
