@@ -680,7 +680,11 @@ impl TreeFilter {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 let on = self.active();
-                let width = (ui.available_width() - if on { 24.0 } else { 0.0 }).max(60.0);
+                // the clear button and the space before it come out of the line's width: with too
+                // little left for them the row is wider than the panel, and the panel grows a bit
+                // on every frame up to its largest size
+                let clear_button = ui.spacing().item_spacing.x + 2.0 * ui.spacing().button_padding.x + 16.0;
+                let width = (ui.available_width() - if on { clear_button } else { 0.0 }).max(60.0);
                 let line = egui::TextEdit::singleline(&mut self.text).id(id).hint_text("Filter the tree (Ctrl+F)").desired_width(width);
                 let r = ui.add(line).on_hover_text(
                     "Show only the nodes with these words, with what they are in: in their name or what is beside it, else in their kind, its other names or what STAR-CCM+ and Fluent call it (\"velocity inlet\" finds the inlet). Enter goes to the tree, Esc clears the words. F1 says more.",

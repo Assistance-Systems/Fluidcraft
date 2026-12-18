@@ -17,9 +17,32 @@ const H: f64 = 300.0;
 /// Fraction of the x range at the start left out of the y range (start-up transient).
 pub const SKIP: f64 = 0.1;
 /// Series colours of the light theme: the HTML report's `c0`…`c5`.
-pub const PALETTE: [[u8; 3]; 6] = [[0x1f, 0x6f, 0xeb], [0xd1, 0x42, 0x0b], [0x1a, 0x7f, 0x37], [0x82, 0x50, 0xdf], [0xbf, 0x39, 0x89], [0x0a, 0x7f, 0x8c]];
+pub const PALETTE: [[u8; 3]; 10] = [
+    [0x1f, 0x6f, 0xeb],
+    [0xd1, 0x42, 0x0b],
+    [0x1a, 0x7f, 0x37],
+    [0x82, 0x50, 0xdf],
+    [0xbf, 0x39, 0x89],
+    [0x0a, 0x7f, 0x8c],
+    // the curves from the seventh on: a plot with a curve for each surface of a part has more than six
+    [0x9a, 0x67, 0x00],
+    [0x6e, 0x77, 0x81],
+    [0xa4, 0x0e, 0x26],
+    [0x0a, 0x30, 0x69],
+];
 /// The same colours on a dark background.
-pub const PALETTE_DARK: [[u8; 3]; 6] = [[0x58, 0xa6, 0xff], [0xff, 0x8a, 0x4c], [0x3f, 0xb9, 0x50], [0xbc, 0x8c, 0xff], [0xff, 0x7e, 0xb6], [0x39, 0xc5, 0xcf]];
+pub const PALETTE_DARK: [[u8; 3]; 10] = [
+    [0x58, 0xa6, 0xff],
+    [0xff, 0x8a, 0x4c],
+    [0x3f, 0xb9, 0x50],
+    [0xbc, 0x8c, 0xff],
+    [0xff, 0x7e, 0xb6],
+    [0x39, 0xc5, 0xcf],
+    [0xe3, 0xb3, 0x41],
+    [0x9e, 0xa7, 0xb0],
+    [0xff, 0x6a, 0x69],
+    [0xa5, 0xd6, 0xff],
+];
 /// A series' line width when its style sets none, pixels.
 pub const LINE_WIDTH: f64 = 1.6;
 const BG: [u8; 3] = [0xff, 0xff, 0xff];
@@ -142,7 +165,7 @@ pub struct Drawn {
 impl Drawn {
     /// Its colour on a light (or dark) background.
     pub fn rgb(&self, dark: bool) -> [u8; 3] {
-        self.colour.unwrap_or(if dark { PALETTE_DARK } else { PALETTE }[self.palette % 6])
+        self.colour.unwrap_or(if dark { PALETTE_DARK } else { PALETTE }[self.palette % PALETTE.len()])
     }
 }
 
@@ -659,7 +682,7 @@ fn rgb(paint: Paint) -> [u8; 3] {
         Paint::Grid => GRID,
         Paint::Frame | Paint::Muted => MUTED,
         Paint::Fg => FG,
-        Paint::Series(i, own) => own.unwrap_or(PALETTE[i % 6]),
+        Paint::Series(i, own) => own.unwrap_or(PALETTE[i % PALETTE.len()]),
     }
 }
 
@@ -1003,5 +1026,19 @@ mod tests {
         let (head, rows) = data(&q);
         assert_eq!(head, ["Physical time [s] (Drag force)", "Drag force [N]", "Physical time [s] (Cd, total)", "Cd, total [-]"]);
         assert_eq!(rows[5][2], None);
+    }
+
+    #[test]
+    fn ten_curves_have_ten_colours_and_the_first_six_are_the_old_ones() {
+        // a plot with a curve for each surface of a part has more than six: no colour repeats until the eleventh
+        for palette in [PALETTE, PALETTE_DARK] {
+            for (i, a) in palette.iter().enumerate() {
+                assert!(palette.iter().skip(i + 1).all(|b| a != b), "colour {i} appears twice");
+            }
+        }
+        assert_eq!(PALETTE[..6], [[0x1f, 0x6f, 0xeb], [0xd1, 0x42, 0x0b], [0x1a, 0x7f, 0x37], [0x82, 0x50, 0xdf], [0xbf, 0x39, 0x89], [0x0a, 0x7f, 0x8c]]);
+        let d = drawn(&plot((0..10).map(|k| series(&format!("Curve {k}"), "N", |t| t)).collect()));
+        let colours: Vec<[u8; 3]> = d.iter().map(|x| x.rgb(false)).collect();
+        assert!(colours.iter().enumerate().all(|(i, a)| colours.iter().skip(i + 1).all(|b| a != b)), "{colours:?}");
     }
 }

@@ -405,12 +405,14 @@ impl FieldScene {
         self.annotations.iter().any(|a| a.text == TIME_AND_STEP)
     }
 
-    /// Add or remove the ready-made annotation that shows the time and step, under the other texts.
+    /// Add or remove the ready-made annotation that shows the time and step. It sits at the top
+    /// in the middle: the colour bars take the bottom in the middle, and the line would be drawn
+    /// across their numbers.
     pub fn show_time_and_step(&mut self, on: bool) {
         if !on {
             self.annotations.retain(|a| a.text != TIME_AND_STEP);
         } else if !self.shows_time_and_step() {
-            self.annotations.push(Annotation { y: 0.95, x: 0.5, size: 14.0, text: TIME_AND_STEP.into() });
+            self.annotations.push(Annotation { y: 0.05, x: 0.5, size: 14.0, text: TIME_AND_STEP.into() });
         }
     }
 

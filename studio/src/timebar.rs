@@ -57,12 +57,20 @@ impl Default for TimeBar {
     }
 }
 
-/// "step 400, t = 1.250 s" for the label.
-fn moment(st: &SavedState) -> String {
-    match st.step {
-        Some(n) => format!("step {n}, t = {:.4} s", st.time),
-        None => format!("t = {:.4} s", st.time),
+/// "step 400, t = 1.250 s" for the label. A steady run has no time: its states are iterations
+/// (the saved "time" is only the count), so they read "iteration 400".
+fn moment(st: &SavedState, steady: bool) -> String {
+    match (st.step, steady) {
+        (Some(n), true) => format!("iteration {n}"),
+        (None, true) => format!("iteration {}", st.time.round()),
+        (Some(n), false) => format!("step {n}, t = {:.4} s", st.time),
+        (None, false) => format!("t = {:.4} s", st.time),
     }
+}
+
+/// Whether the case's runs count iterations, not time.
+fn steady(case: &Case) -> bool {
+    case.solver.method.run_kind() == fluidcraft::case::RunKind::Steady
 }
 
 impl TimeBar {
@@ -205,7 +213,7 @@ impl TimeBar {
                 }
             }
             ui.label(format!("State {} of {}", k, n));
-            ui.label(moment(&self.history.states[k - 1]));
+            ui.label(moment(&self.history.states[k - 1], steady(&s.case)));
             ui.checkbox(&mut self.looping, "Loop").on_hover_text("Start again from the first state after the last");
             ui.add(egui::DragValue::new(&mut self.speed).range(0.2..=60.0).speed(0.1).suffix(" states/s")).on_hover_text("How fast Play goes");
             if here.is_some() {
@@ -286,7 +294,7 @@ impl TimeBar {
                 let size = if r.hovered() || here == Some(i) { 6.0 } else { 4.5 };
                 let diamond = vec![c - egui::vec2(0.0, size), c + egui::vec2(size, 0.0), c + egui::vec2(0.0, size), c - egui::vec2(size, 0.0)];
                 ui.painter().add(egui::Shape::convex_polygon(diamond, if here == Some(i) { shown } else { mark }, egui::Stroke::NONE));
-                if r.on_hover_text(format!("Saved state: {}. Click to show it.", moment(state))).clicked() {
+                if r.on_hover_text(format!("Saved state: {}. Click to show it.", moment(state, steady(&s.case)))).clicked() {
                     go = Some(i);
                 }
             }
@@ -392,7 +400,7 @@ impl ExportWindow {
         let last = history.last().and_then(|s| s.step);
         let count = animation::select(&history, self.from, self.to, self.every).len();
         let mut open = self.open;
-        egui::Window::new("Export animation").open(&mut open).default_width(520.0).show(ctx, |ui| {
+        crate::modal::window(ctx, "Export animation").open(&mut open).default_width(520.0).show(ctx, |ui| {
             ui.label("Draw a scene at the states a run saved, one picture each, and make a video of them. The pictures are numbered PNG files; the MP4 is made when ffmpeg is installed. (STAR-CCM+: Export Animation; Fluent: Solution Animation video)");
             ui.add_space(6.0);
             let busy = self.job.is_some();
@@ -567,8 +575,11 @@ mod tests {
 
     #[test]
     fn the_bar_names_a_moment_by_step_and_time() {
-        assert_eq!(moment(&state(Some(400))), "step 400, t = 1.2500 s");
-        assert_eq!(moment(&state(None)), "t = 1.2500 s");
+        assert_eq!(moment(&state(Some(400)), false), "step 400, t = 1.2500 s");
+        assert_eq!(moment(&state(None), false), "t = 1.2500 s");
+        // a steady run's states are iterations: no time to quote
+        assert_eq!(moment(&state(Some(400)), true), "iteration 400");
+        assert_eq!(moment(&state(None), true), "iteration 1");
     }
 
     #[test]

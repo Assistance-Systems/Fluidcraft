@@ -137,7 +137,7 @@ fn input(template: &str, name: &str, prop: &Value, required: bool) -> Value {
 /// The order inputs are asked in.
 fn order(template: &str) -> &'static [&'static str] {
     match template {
-        "wind_tunnel" => &["part", "scale", "speed", "fluid"],
+        "wind_tunnel" => &["part", "scale", "speed", "fluid", "ground"],
         "free_fall_lifeboat" => &["hull", "scale", "hull_length", "mass", "cg", "inertia", "drop_height", "ramp_angle", "slide_length", "water"],
         _ => &[],
     }
@@ -149,7 +149,8 @@ fn units(guess: bool) -> Value {
     if guess {
         v.push(json!({"label": "guess from the part's size", "value": null}));
     }
-    v.extend([("m", 1.0), ("mm", 1e-3), ("cm", 1e-2), ("in", 0.0254)].map(|(l, s)| json!({"label": l, "value": s})));
+    // the units of the part's own panel, in its order
+    v.extend([("m", 1.0), ("mm", 1e-3), ("cm", 1e-2), ("µm", 1e-6), ("in", 0.0254), ("ft", 0.3048)].map(|(l, s)| json!({"label": l, "value": s})));
     Value::Array(v)
 }
 
@@ -163,6 +164,12 @@ fn look(template: &str, name: &str) -> Value {
             let choices = ["Air", "Water", "Sea water"].map(|m| json!({"label": m, "value": m}));
             json!({"label": "Fluid", "kind": "choice", "choices": choices, "default": "Air", "help": "A material of the library: its density and viscosity are the tunnel's fluid."})
         }
+        ("wind_tunnel", "ground") => json!({
+            "label": "Ground at the part's lowest point",
+            "kind": "bool",
+            "default": false,
+            "help": "On: the part stands on the ground (a car on the road, a building) and the floor of the tunnel touches its lowest point. Off: the part floats in the middle of the tunnel, as a ball or a wing does."
+        }),
         ("free_fall_lifeboat", "hull") => json!({"label": "Hull file", "kind": "file", "help": "The hull geometry (an STL file), in the boat's own coordinates."}),
         ("free_fall_lifeboat", "scale") => {
             json!({"label": "Units", "kind": "choice", "choices": units(false), "default": 1.0, "help": "The length unit the hull file was written in."})
@@ -212,7 +219,9 @@ mod tests {
         assert!(get("drop_height")["help"].as_str().unwrap().contains("calm water"), "help comes from the doc comments");
         let tunnel = f.iter().find(|t| t["template"] == "wind_tunnel").unwrap();
         assert!(tunnel["purpose"].as_str().unwrap().ends_with('.') && !tunnel["purpose"].as_str().unwrap().contains("Inputs"));
-        assert_eq!(tunnel["inputs"].as_array().unwrap().len(), 4);
+        assert_eq!(tunnel["inputs"].as_array().unwrap().len(), 5);
+        let ground = tunnel["inputs"].as_array().unwrap().iter().find(|i| i["name"] == "ground").unwrap();
+        assert_eq!((ground["kind"].as_str(), ground["default"].as_bool(), ground["required"].as_bool()), (Some("bool"), Some(false), Some(false)));
         // every label explains itself on hover
         for i in f.iter().flat_map(|t| t["inputs"].as_array().unwrap()) {
             let l = i["label"].as_str().unwrap();

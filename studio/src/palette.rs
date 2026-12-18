@@ -37,6 +37,8 @@ pub enum Act {
     ImportMesh,
     Glossary,
     Guide,
+    /// Tutorial `k`, a lesson from the start (a place in [`crate::help::TUTORIALS`]).
+    Tutorial(usize),
     About,
     ReportProblem,
     Jobs,
@@ -142,6 +144,9 @@ fn actions() -> Vec<Entry> {
         e("Report a problem…", "bug report, crash, something wrong: a report you can copy or open as a GitHub issue", "help bug feil error crash report issue feedback problem", Act::ReportProblem),
         e("About FluidCraft", "version, licence, commercial licence and trademarks", "help version licence license credits", Act::About),
     ];
+    for (k, t) in crate::help::TUTORIALS.iter().enumerate() {
+        v.push(e(&format!("Tutorial {k}: {}", t.title()), "a lesson that does one case from the start, step by step", "help learn lesson tutorial training course opplæring lære how to guide first run example car drag per part wheels mirrors", Act::Tutorial(k)));
+    }
     // the fields behind "More settings" are found too, and open it
     for h in crate::more::hidden() {
         v.push(e(h.label, h.where_, "more settings advanced hidden field expert", Act::More(h.panel)));
@@ -405,7 +410,7 @@ impl GlossaryWindow {
     pub fn show(&mut self, ctx: &egui::Context) -> Option<&'static str> {
         let mut open = self.open;
         let mut guide = None;
-        let shown = egui::Window::new("Glossary").open(&mut open).default_size([460.0, 420.0]).show(ctx, |ui| {
+        let shown = crate::modal::window(ctx, "Glossary").open(&mut open).default_size([460.0, 420.0]).show(ctx, |ui| {
             ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Search, also by STAR-CCM+ or Fluent name").desired_width(f32::INFINITY));
             ui.separator();
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -494,6 +499,9 @@ mod tests {
         assert_eq!(first("save a copy"), Some(Act::SaveCopy));
         assert!(matches(&c, true, "save as").iter().any(|e| e.act == Act::SaveAs));
         assert!(matches(&c, true, "manual").iter().any(|e| e.act == Act::Guide));
+        // a lesson is found by what it teaches
+        assert!(matches(&c, true, "tutorial").iter().any(|e| e.act == Act::Tutorial(1)));
+        assert!(matches(&c, true, "drag per part").iter().any(|e| e.act == Act::Tutorial(1)));
     }
 
     /// What the selected node's menu offers is found too, by its words and its keys' words;

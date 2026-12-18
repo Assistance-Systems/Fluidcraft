@@ -13,5 +13,8 @@ the order in which to use them.
 Start with tutorial 0. More are planned: a ship hull in a towing tank (the KCS case), flow in a pipe, a heated room,
 and setting a case up with an AI agent. Tell us which you want first by opening an issue.
 
+The tutorials are inside Studio too, as text without the pictures: **Help > Tutorials**, or **Learn** on the
+start page.
+
 Every tutorial can also be done with an AI agent: the commands named in the text
 (`part.surface.split`, `report.add`, …) are the ones the agent calls, see [AI agents](../ai-agents.md).

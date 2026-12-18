@@ -1007,10 +1007,10 @@ fn domain_rule(case: &fluidcraft::case::Case) -> &'static str {
 
 /// The six sides of each region's domain (not of a region a sea mesh plan sizes).
 pub fn domain_rows(case: &fluidcraft::case::Case, changed_only: bool) -> Vec<Value> {
-    use fluidcraft_case::setup::{Domain, DomainUnit, AXIS_SIDES};
+    use fluidcraft_case::setup::{DomainUnit, AXIS_SIDES};
     let mut out = vec![];
     for r in case.setup.regions.iter().filter(|r| r.sea_mesh.is_none()) {
-        let d = if r.domain.automatic { Domain::automatic() } else { r.domain.clone() };
+        let d = if r.domain.automatic { r.domain.automatic_like() } else { r.domain.clone() };
         let unit = match d.unit {
             DomainUnit::PartLengths => "part lengths",
             DomainUnit::Metres => "m",
@@ -1019,7 +1019,9 @@ pub fn domain_rows(case: &fluidcraft::case::Case, changed_only: bool) -> Vec<Val
         for (i, field) in DOMAIN_FIELDS.iter().enumerate() {
             let v = d.sides()[i];
             let side = AXIS_SIDES[i];
-            let explain = if r.domain.automatic {
+            let explain = if r.domain.automatic && i == 4 && v == 0.0 {
+                format!("The free length towards {side} is 0: the floor is at the part's lowest point (\"Ground at the part's lowest point\"). The other sides are automatic: each solver sizes the domain itself, {}. Set one length to set all six.", domain_rule(case))
+            } else if r.domain.automatic {
                 format!("The free length towards {side} is automatic: each solver sizes the domain itself, {}. Set one length to set all six.", domain_rule(case))
             } else {
                 format!("The free length towards {side}, {v} {unit}, was set by you; reset it to let each solver size the domain again (all six sides).")
@@ -1044,7 +1046,7 @@ fn domain_change(case: &mut fluidcraft::case::Case, node: &str, field: &str, new
         r.domain = Domain::automatic();
         return Some(Ok(()));
     };
-    let mut d = if r.domain.automatic { Domain { automatic: false, ..Domain::automatic() } } else { r.domain.clone() };
+    let mut d = if r.domain.automatic { Domain { automatic: false, ..r.domain.automatic_like() } } else { r.domain.clone() };
     let dim = if d.unit == DomainUnit::Metres { Dim::LENGTH } else { Dim::NONE };
     let x = match number_in(v, dim) {
         Ok(x) if x >= 0.0 => x,

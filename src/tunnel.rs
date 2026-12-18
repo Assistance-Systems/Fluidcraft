@@ -326,13 +326,16 @@ impl TunnelOpts {
 /// The tunnel's free length on each side of a part of `size` (m), m: `[[−X, +X], [−Y, +Y],
 /// [−Z, +Z]]`. The region's `domain` when you set one; else the lattice's own tunnel: 2 frontal
 /// sizes towards −X, 5 towards +X and 1.5 towards ±Y and ±Z, a frontal size being the larger of
-/// the part's sizes along Y and Z.
+/// the part's sizes along Y and Z. An automatic `domain` with its floor at the part's lowest
+/// point ([`fluidcraft_case::setup::Domain::automatic_on_ground`]) keeps the lattice's own
+/// tunnel but for the floor: 0 towards −Z.
 pub fn extents(size: [f64; 3], domain: Option<&fluidcraft_case::setup::Domain>) -> [[f64; 2]; 3] {
     match domain.filter(|d| !d.automatic) {
         Some(d) => d.metres(size),
         None => {
             let l = size[1].max(size[2]);
-            [[2.0 * l, 5.0 * l], [1.5 * l; 2], [1.5 * l; 2]]
+            let floor = if domain.is_some_and(|d| d.z_min == 0.0) { 0.0 } else { 1.5 * l };
+            [[2.0 * l, 5.0 * l], [1.5 * l; 2], [floor, 1.5 * l]]
         }
     }
 }

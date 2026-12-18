@@ -115,7 +115,7 @@ impl ImportDialog {
         // a case of the setup tree, not made of parts, takes one STL file
         let one_file = crate::setuptree::is_setup_case(case) && case.tunnel.parts.is_empty();
         let (mut run, mut cancel) = (None, false);
-        let m = egui::Modal::new(egui::Id::unique("import parts dialog")).show(ctx, |ui| {
+        let m = crate::modal::new("import parts dialog").show(ctx, |ui| {
             ui.set_width(560.0);
             ui.label(RichText::new(if self.rows.len() == 1 { "Import a part" } else { "Import parts" }).size(18.0).strong());
             ui.add_space(4.0);

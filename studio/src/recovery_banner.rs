@@ -69,7 +69,7 @@ impl Banner {
     /// "Discard all?" with the count, and Cancel.
     fn ask(&mut self, ctx: &egui::Context, n: usize, act: &mut Option<Act>) {
         let mut answer = None;
-        let m = egui::Modal::new(egui::Id::unique("discard all recovered work")).show(ctx, |ui| {
+        let m = crate::modal::new("discard all recovered work").show(ctx, |ui| {
             ui.set_width(400.0);
             ui.heading("Discard all recovered work?");
             ui.add_space(4.0);

@@ -83,6 +83,67 @@ fn reports_on_each_part_add_up_to_the_whole_tunnel() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The force on "the whole part" is the force on the part: a no-slip floor of the tunnel (a road
+/// that moves with the wind is one too) is not in it, nor in the rows that break it down, and
+/// pressure and shear still add up to it. A report on the floor by name gives its friction.
+#[test]
+fn the_whole_part_leaves_out_the_tunnels_own_no_slip_floor() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-whole-part-floor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut s = Session::default();
+    execute(&mut s, "parts.add", json!({"name": "Front", "source": {"type": "sphere", "radius": 0.5}})).unwrap();
+    execute(&mut s, "parts.add", json!({"name": "Back", "source": {"type": "sphere", "radius": 0.5}, "placement": {"translate": [1.5, 0.0, 0.0]}})).unwrap();
+    execute(&mut s, "case.set", json!({"speed": 1.5e-3, "out": dir.join("out")})).unwrap();
+    execute(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "laminar"}})).unwrap();
+    execute(&mut s, "physics.set", json!({"name": "Fluid", "time": "steady", "turbulence": "laminar"})).unwrap();
+    let name = s.case.solver.mesh.clone();
+    for m in s.case.meshes.0.iter_mut().filter(|m| m.name == name) {
+        if let fluidcraft::case::MeshKind::Polyhedral { source: fluidcraft::case::PolySource::Automated { base_size, prism_layers, .. } } = &mut m.kind {
+            *base_size = 0.5;
+            *prism_layers = 1;
+        }
+    }
+    // the tunnel's −Z face on its own, a wall with no slip
+    let region = s.case.setup.regions.0[0].name.clone();
+    execute(&mut s, "boundary.split", json!({"region": region, "name": "Tunnel sides"})).unwrap();
+    execute(&mut s, "boundary.set", json!({"region": region, "name": "Tunnel sides \u{2212}Z", "kind": {"type": "wall", "slip": false}})).unwrap();
+
+    execute(&mut s, "stopping.add", json!({"criterion": {"name": "Twenty", "type": "steps", "steps": 20}})).unwrap();
+    for (name, extra) in [
+        ("Drag", json!({})),
+        ("Pressure drag", json!({"part": "pressure"})),
+        ("Shear drag", json!({"part": "shear"})),
+        ("Both balls", json!({"surfaces": ["*/Surface"]})),
+        ("Floor", json!({"surfaces": ["domain/z-"]})),
+        ("Drag by surface", json!({"per_surface": true})),
+    ] {
+        let mut r = json!({"name": name, "type": "force", "direction": [1, 0, 0]});
+        r.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        execute(&mut s, "report.add", json!({ "report": r })).unwrap();
+    }
+    // the rows of "the whole part" are the part's surfaces
+    s.case.sync_setup();
+    let rows = s.case.breakdown_surfaces(s.case.reports.by_name("Drag by surface").unwrap());
+    assert_eq!(rows, ["Front/Surface", "Back/Surface"], "the tunnel's floor is not a surface of the part");
+
+    execute(&mut s, "run.start", json!({})).unwrap();
+    let st = execute(&mut s, "run.status", json!({"wait_s": 300, "until_end": true})).unwrap().json;
+    assert_eq!(st["state"], "finished", "{st}");
+    let r = execute(&mut s, "report.get", json!({})).unwrap().json;
+    let v = |n: &str| r["reports"][n]["latest"].as_f64().unwrap_or(f64::NAN);
+    println!("drag {:.4e} N, both balls {:.4e} N, floor {:.4e} N", v("Drag"), v("Both balls"), v("Floor"));
+    assert!(v("Drag").is_finite() && v("Drag") > 0.0, "the run stayed bounded: drag {}", v("Drag"));
+    assert!(v("Floor").abs() > 1e-3 * v("Drag").abs(), "the floor has friction of its own: {} against the drag {}", v("Floor"), v("Drag"));
+    assert!((v("Drag") - v("Both balls")).abs() < 1e-9 * v("Drag").abs(), "the whole part is the balls, not the floor: {} against {}", v("Drag"), v("Both balls"));
+    assert!((v("Pressure drag") + v("Shear drag") - v("Drag")).abs() < 1e-6 * v("Drag").abs(), "{} + {} against {}", v("Pressure drag"), v("Shear drag"), v("Drag"));
+    let table = execute(&mut s, "report.get", json!({})).unwrap().json["table"].as_array().unwrap().clone();
+    let names: Vec<&str> = table.iter().map(|r| r["name"].as_str().unwrap()).collect();
+    assert!(!names.iter().any(|n| n.starts_with("Drag by surface: domain/")), "{names:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A wind tunnel's one STL part that you renamed keeps its name when a setting changes, and the
 /// automated mesh names its patch after it. A part added then keeps the STL part under that
 /// name. In a tunnel made of parts the setup's parts are the tunnel's: they are renamed, added

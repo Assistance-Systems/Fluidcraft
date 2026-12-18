@@ -285,3 +285,78 @@ fn a_generated_block_mesh_is_out_of_date_once_the_domain_changes() {
     let (lo, hi) = made.mesh.bounds();
     assert!((lo[0] + 14.0).abs() < 1e-9 && (hi[0] - 34.0).abs() < 1e-9, "{lo:?} {hi:?}");
 }
+
+/// A box of `size` (m) as one ASCII solid, in `dir`.
+fn box_stl(dir: &std::path::Path, size: [f64; 3]) -> std::path::PathBuf {
+    use std::io::Write;
+    std::fs::create_dir_all(dir).unwrap();
+    let stl = dir.join("box.stl");
+    let q = |a: [f64; 3], b: [f64; 3], c: [f64; 3], d: [f64; 3]| [[a, b, c], [a, c, d]];
+    let faces = [
+        q([0., 0., 0.], [0., 1., 0.], [1., 1., 0.], [1., 0., 0.]),
+        q([0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]),
+        q([0., 0., 0.], [1., 0., 0.], [1., 0., 1.], [0., 0., 1.]),
+        q([0., 1., 0.], [0., 1., 1.], [1., 1., 1.], [1., 1., 0.]),
+        q([0., 0., 0.], [0., 0., 1.], [0., 1., 1.], [0., 1., 0.]),
+        q([1., 0., 0.], [1., 1., 0.], [1., 1., 1.], [1., 0., 1.]),
+    ];
+    let mut f = std::fs::File::create(&stl).unwrap();
+    writeln!(f, "solid box").unwrap();
+    for t in faces.iter().flatten() {
+        writeln!(f, "facet normal 0 0 0\nouter loop").unwrap();
+        for v in t {
+            writeln!(f, "vertex {} {} {}", v[0] * size[0], v[1] * size[1], v[2] * size[2]).unwrap();
+        }
+        writeln!(f, "endloop\nendfacet").unwrap();
+    }
+    writeln!(f, "endsolid box").unwrap();
+    stl
+}
+
+/// A part that stands on the ground (a car, a building) is a choice of the new case: the floor
+/// of the tunnel touches its lowest point, with the other sides as the solver gives them.
+#[test]
+fn a_part_on_the_ground_has_the_floor_at_its_lowest_point() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-ground-{}", std::process::id()));
+    let stl = box_stl(&dir, [4.0, 1.0, 2.0]);
+    let domain = |s: &Session| s.case.setup.regions.get(0).unwrap().domain.clone();
+    // left out, the part floats in the middle of the tunnel
+    let mut s = Session::default();
+    ok(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "part": stl, "scale": 1.0}}));
+    assert_eq!(domain(&s), Domain::automatic());
+    // on: the domain stays automatic, each solver's own but for the floor, which is at the part
+    let mut s = Session::default();
+    let r = ok(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "part": stl, "scale": 1.0, "ground": true}}));
+    assert_eq!(domain(&s), Domain::automatic_on_ground());
+    assert!(r.get("notes").is_none(), "{r}");
+    // its floor row says why it is 0, the others stay automatic
+    let all = ok(&mut s, "value.list", json!({}));
+    let rows: Vec<&serde_json::Value> = all["values"].as_array().unwrap().iter().filter(|r| r["node"] == "regions/Tunnel").collect();
+    let floor = rows.iter().find(|r| r["field"] == "domain.z_min").unwrap();
+    assert_eq!((floor["value"].clone(), floor["auto"].clone()), (json!(0.0), json!(true)), "{floor}");
+    assert!(floor["explain"].as_str().unwrap().contains("floor is at the part's lowest point"), "{floor}");
+    assert!(rows.iter().filter(|r| r["field"] != "domain.z_min").all(|r| r["auto"] == true && r["explain"].as_str().unwrap().contains("automatic")), "{rows:?}");
+    // the lattice Boltzmann tunnel keeps its 2, 5 and 1.5 frontal sizes (2 m) but for the floor
+    assert_eq!(fluidcraft::tunnel::extents([4.0, 1.0, 2.0], s.case.tunnel_opts().domain.as_ref()), [[4.0, 10.0], [3.0, 3.0], [0.0, 3.0]]);
+    // and the finite-volume solver its own 2 and 6 part lengths (4 m) and 2 to the sides, with the floor at the part
+    ok(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "laminar"}}));
+    assert_eq!(domain(&s).metres([4.0, 1.0, 2.0]), [[8.0, 24.0], [8.0, 8.0], [0.0, 8.0]]);
+    // the floor survives saving and opening the case
+    let again = fluidcraft::case::Case::from_toml(&s.case.to_toml().unwrap()).unwrap();
+    assert_eq!(again.setup.regions.get(0).unwrap().domain, Domain::automatic_on_ground());
+    // a part in millimetres: no size is read, the same domain
+    let mm = box_stl(&dir.join("mm"), [4000.0, 1000.0, 2000.0]);
+    let mut s = Session::default();
+    ok(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "part": mm, "ground": true}}));
+    assert_eq!(domain(&s), Domain::automatic_on_ground());
+    // no part yet: nothing to read, and nothing to say: the floor is at the part once it is there
+    let mut s = Session::default();
+    let r = ok(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "ground": true}}));
+    assert_eq!(domain(&s), Domain::automatic_on_ground());
+    assert!(r.get("notes").is_none(), "{r}");
+    // the form asks for it
+    let forms = ok(&mut s, "template.list", json!({}));
+    let tunnel = forms["templates"].as_array().unwrap().iter().find(|t| t["template"] == "wind_tunnel").unwrap().clone();
+    assert!(tunnel["inputs"].as_array().unwrap().iter().any(|i| i["name"] == "ground" && i["kind"] == "bool"), "{tunnel}");
+    std::fs::remove_dir_all(&dir).ok();
+}

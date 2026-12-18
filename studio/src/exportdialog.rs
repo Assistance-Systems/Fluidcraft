@@ -221,7 +221,7 @@ impl ExportWindow {
         let catalog = self.catalog(s, now);
         let mut go = false;
         let mut open = self.open;
-        egui::Window::new("Export flow field").open(&mut open).default_width(480.0).show(ctx, |ui| {
+        crate::modal::window(ctx, "Export flow field").open(&mut open).default_width(480.0).show(ctx, |ui| {
             ui.label("Write the flow field for ParaView: every cell with its fields (.vtu; a .vtm groups several zones). Any saved state of any run can be written, also with no run in memory, and every saved step of a run as a time series that ParaView plays (.pvd). (STAR-CCM+: export of a saved state; Fluent: File > Export > Solution Data)");
             ui.add_space(6.0);
             egui::Grid::new("export_source").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {

@@ -124,6 +124,18 @@ pub fn device_chip(ui: &mut egui::Ui, est: Option<&Estimate>, running_on: Option
     }
 }
 
+/// What an issue says first: the plain-words sentence of its rule when it has one, as the Best
+/// practice window shows it, else its message. The message follows as [`details`].
+pub fn lead(i: &CaseIssue) -> &str {
+    fluidcraft_advisor::plain_for(i).unwrap_or(&i.message)
+}
+
+/// The message with the numbers, under the plain sentence that leads; none when the message
+/// itself leads.
+pub fn details(i: &CaseIssue) -> Option<&str> {
+    fluidcraft_advisor::plain_for(i).map(|_| i.message.as_str())
+}
+
 /// The rule that says the solver's generated mesh is out of date: a tip the summary shows too.
 pub const OUT_OF_DATE: &str = "mesh.out_of_date";
 
@@ -215,10 +227,11 @@ pub fn summary(ctx: &egui::Context, open: &mut bool, s: &Session, est: Option<&E
                 seen.push((i.rule.as_str(), i.node.0.as_str()));
             }
             ui.horizontal_wrapped(|ui| {
+                // a tip reads as plain text, a warning or an error in colour; the plain sentence leads
                 if i.severity == fluidcraft::case::Severity::Info {
-                    ui.label(&i.message);
+                    ui.label(lead(i));
                 } else {
-                    ui.colored_label(if i.is_error() { ERR } else { WARN }, &i.message);
+                    ui.colored_label(if i.is_error() { ERR } else { WARN }, lead(i));
                 }
                 if let Some(f) = &i.fix {
                     if ui.small_button(&f.label).on_hover_text(format!("command {}", f.command)).clicked() {
@@ -226,6 +239,9 @@ pub fn summary(ctx: &egui::Context, open: &mut bool, s: &Session, est: Option<&E
                     }
                 }
             });
+            if let Some(d) = details(i) {
+                ui.weak(d);
+            }
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {

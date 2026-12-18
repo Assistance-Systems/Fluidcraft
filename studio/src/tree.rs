@@ -1483,12 +1483,17 @@ fn tunnel_folders(ui: &mut egui::Ui, case: &Case, cx: &mut Cx) {
                     if !case.tunnel.parts.is_empty() {
                         tunnel_part_leaves(ui, case, cx.st, &mut cx.out);
                     } else if cx.st.has_part {
-                        let name = case.tunnel.stl.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Part".into());
+                        // the name reports, boundaries and the 3D view use for its surfaces ("Part/Body"), and the
+                        // file it comes from beside it
+                        let own = fluidcraft_api::commands::stl_part_name_of(case);
+                        let name = match case.tunnel.stl.file_name() {
+                            Some(f) => format!("{own}  ({})", f.to_string_lossy()),
+                            None => own.clone(),
+                        };
                         if let Some(r) = leaf(ui, NodeId::Part, RichText::new(name), cx.st, &mut cx.out) {
                             let (st, o) = (state(cx.st), &mut cx.out);
                             r.context_menu(|ui| crate::nodeactions::menu(ui, case, &NodeId::Part, st, o, &mut |ui, slot, o| part_menus(ui, case, slot, o)));
                         }
-                        let own = fluidcraft_api::commands::stl_part_name_of(case);
                         part_surface_leaves(ui, case, cx.st, &mut cx.out, &NodeId::Part, &own);
                     } else {
                         ui.weak("  (none: press Import part, or right-click Parts to import an STL or add a part)");
@@ -1536,7 +1541,13 @@ pub(crate) fn tunnel_part_leaves(ui: &mut egui::Ui, case: &Case, st: &mut TreeSt
     for p in &case.tunnel.parts {
         let node = NodeId::TunnelPart(p.name.clone());
         let word = part_word(&p.source);
-        if let Some(r) = leaf_with(ui, node.clone(), RichText::new(format!("{}  ({word})", p.name)), Some(word), st, out) {
+        // a part read from a file says which file, as the case's one STL part does before it is cut up
+        let label = match &p.source {
+            PartSource::Discrete { file, .. } => file.file_name().map(|f| f.to_string_lossy().into_owned()),
+            _ => None,
+        };
+        let label = format!("{}  ({})", p.name, label.as_deref().unwrap_or(word));
+        if let Some(r) = leaf_with(ui, node.clone(), RichText::new(label), Some(word), st, out) {
             let s = state(st);
             r.context_menu(|ui| crate::nodeactions::menu(ui, case, &node, s, out, &mut |ui, slot, o| part_menus(ui, case, slot, o)));
         }

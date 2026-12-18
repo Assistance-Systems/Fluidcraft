@@ -161,6 +161,30 @@ fn made(p: &Part) -> Result<fluidcraft::parts::Surface, ApiError> {
     p.surface(Path::new(".")).map_err(bad)
 }
 
+/// The one surface of the case's STL part under both of its names, when they differ: the one its
+/// setup gave it (`surface`, whatever the file's solid is called) and the one the part made from
+/// the file gives it (the solid's name, `Surface` for a solid without one).
+fn alias(was: Option<&[String]>, k: &Part) -> Option<(String, String)> {
+    let (Some([from]), Ok(names)) = (was, k.surface_names(Path::new("."))) else { return None };
+    match names.as_slice() {
+        [to] if to != from => Some((from.clone(), to.clone())),
+        _ => None,
+    }
+}
+
+/// The name part `part` has for the surface `surface`, which is what the setup calls it: the
+/// setup's `surface` of the case's one STL part is the file's one solid. Every other name is its
+/// own.
+fn own_surface(s: &Session, part: &str, surface: &str) -> String {
+    match find(s, part) {
+        Ok((_, _, Some((_, k, was)))) => match alias(was.as_deref(), &k) {
+            Some((from, to)) if from == surface => to,
+            _ => surface.to_string(),
+        },
+        _ => surface.to_string(),
+    }
+}
+
 /// What the surface names of a list become: each name in `map` is replaced by its list, and a
 /// name that comes twice is kept once.
 fn rewrite(list: &mut Vec<String>, head: &str, map: &[(String, Vec<String>)]) -> bool {
@@ -241,17 +265,17 @@ fn run(s: &mut Session, name: &str, op: SurfaceOp, map: impl Fn(&[String], &[Str
     let (old_names, new_names) = (strip(&before.groups), strip(&after.groups));
     parts[i].surface_ops.push(op.clone());
     let backup = s.case.clone();
+    // the case's one STL part: its setup names the one surface `surface`, the part names it after
+    // the file's solid; what names it takes the part's name first, then follows the operation
+    if let Some((_, k, was)) = &kept {
+        if let Some((from, to)) = alias(was.as_deref(), k) {
+            follow(&mut s.case, name, &[(from.clone(), vec![to.clone()])]);
+            s.case.rename_surface(&format!("{name}/{from}"), &format!("{name}/{to}"));
+        }
+    }
     // the case's own references follow first, so the setup finds the names it has
     let mapped = map(&old_names, &new_names);
     follow(&mut s.case, name, &mapped);
-    if let Some((_, k, was)) = &kept {
-        // the STL part's single surface may be named differently as a part than as the setup had it
-        if let (Some([from]), Ok([to])) = (was.as_deref(), k.surface_names(Path::new(".")).as_deref()) {
-            if from != to {
-                s.case.rename_surface(&format!("{name}/{from}"), &format!("{name}/{to}"));
-            }
-        }
-    }
     let old_parts = s.case.tunnel.parts.clone();
     if let Err(e) = crate::commands::set_parts_pub(s, parts.clone()) {
         s.case = backup;
@@ -269,12 +293,13 @@ fn run(s: &mut Session, name: &str, op: SurfaceOp, map: impl Fn(&[String], &[Str
 }
 
 fn rename(s: &mut Session, p: Rename) -> Result<Output, ApiError> {
-    if p.from == p.to {
+    let from = own_surface(s, &p.part, &p.from);
+    if from == p.to {
         return Err(bad("the surface has that name already"));
     }
-    let (from, to) = (p.from.clone(), p.to.clone());
+    let to = p.to.clone();
     let part = p.part.clone();
-    let mut out = run(s, &p.part, SurfaceOp::Rename { from: p.from, to: p.to.clone() }, move |_, _| vec![(from.clone(), vec![to.clone()])])?;
+    let mut out = run(s, &p.part, SurfaceOp::Rename { from: from.clone(), to: p.to.clone() }, move |_, _| vec![(from.clone(), vec![to.clone()])])?;
     out.json["node"] = json!(format!("geometry/parts/{part}/surfaces/{}", p.to));
     Ok(out)
 }
@@ -293,20 +318,20 @@ fn angle_of(s: &Session, part: &str, angle: Option<f64>, feature: bool) -> Resul
 }
 
 fn split(s: &mut Session, p: Split) -> Result<Output, ApiError> {
+    let surface = own_surface(s, &p.part, &p.surface);
     let (op, angle) = match p.by {
         SplitBy::Angle => {
             let a = angle_of(s, &p.part, p.angle_deg, p.use_feature_angle)?;
-            (SurfaceOp::SplitByAngle { surface: p.surface.clone(), angle_deg: a }, Some(a))
+            (SurfaceOp::SplitByAngle { surface: surface.clone(), angle_deg: a }, Some(a))
         }
-        SplitBy::Apart => (SurfaceOp::SplitApart { surface: p.surface.clone() }, None),
+        SplitBy::Apart => (SurfaceOp::SplitApart { surface: surface.clone() }, None),
     };
     // one piece: nothing to keep
     let (parts, i, _) = find(s, &p.part)?;
-    let n = ops::split_count(&format!("{}/", p.part), &made(&parts[i])?, &p.surface, angle).map_err(|e| bad(format!("part \"{}\": {e}", p.part)))?;
+    let n = ops::split_count(&format!("{}/", p.part), &made(&parts[i])?, &surface, angle).map_err(|e| bad(format!("part \"{}\": {e}", p.part)))?;
     if n < 2 {
         return Ok(json!({"part": p.part, "pieces": 1, "changed": [], "note": "the surface is one piece at this angle: nothing was split"}).into());
     }
-    let surface = p.surface.clone();
     let mut out = run(s, &p.part, op, move |old, new| {
         // the pieces are the names that are new, or the surface's own (the first piece is named so)
         let pieces: Vec<String> = new.iter().filter(|n| !old.contains(n)).cloned().collect();
@@ -323,9 +348,10 @@ fn combine(s: &mut Session, p: Combine) -> Result<Output, ApiError> {
     if p.surfaces.len() < 2 {
         return Err(bad("give two or more surfaces to combine"));
     }
-    let (from, into) = (p.surfaces.clone(), p.into.clone());
+    let surfaces: Vec<String> = p.surfaces.iter().map(|x| own_surface(s, &p.part, x)).collect();
+    let (from, into) = (surfaces.clone(), p.into.clone());
     let (part, name) = (p.part.clone(), p.into.clone());
-    let mut out = run(s, &p.part, SurfaceOp::Combine { surfaces: p.surfaces, into: p.into }, move |_, _| from.iter().map(|f| (f.clone(), vec![into.clone()])).collect())?;
+    let mut out = run(s, &p.part, SurfaceOp::Combine { surfaces, into: p.into }, move |_, _| from.iter().map(|f| (f.clone(), vec![into.clone()])).collect())?;
     out.json["node"] = json!(format!("geometry/parts/{part}/surfaces/{name}"));
     Ok(out)
 }
@@ -337,7 +363,7 @@ fn preview(s: &mut Session, p: Split) -> Result<Output, ApiError> {
         SplitBy::Angle => Some(angle_of(s, &p.part, p.angle_deg, p.use_feature_angle)?),
         SplitBy::Apart => None,
     };
-    let n = ops::split_count(&format!("{}/", p.part), &surface, &p.surface, angle).map_err(|e| bad(format!("part \"{}\": {e}", p.part)))?;
+    let n = ops::split_count(&format!("{}/", p.part), &surface, &own_surface(s, &p.part, &p.surface), angle).map_err(|e| bad(format!("part \"{}\": {e}", p.part)))?;
     Ok(json!({"part": p.part, "surface": p.surface, "pieces": n, "angle_deg": angle}).into())
 }
 

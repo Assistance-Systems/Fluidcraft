@@ -304,7 +304,7 @@ fn annotations_row(ui: &mut egui::Ui, f: &mut FieldScene, cx: &Context) {
     );
     ui.vertical(|ui| {
         let mut on = f.shows_time_and_step();
-        if ui.checkbox(&mut on, "Show time and step").on_hover_text("A line of text with the time and step of the fields shown, under the scene; it follows the run").changed() {
+        if ui.checkbox(&mut on, "Show time and step").on_hover_text("A line of text with the time and step of the fields shown, centred along the picture's first rows (height fraction 0.05); it follows the run").changed() {
             f.show_time_and_step(on);
         }
         let mut gone = None;
