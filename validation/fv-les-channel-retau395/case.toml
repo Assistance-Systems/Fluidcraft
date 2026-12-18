@@ -31,7 +31,7 @@ first_cell_y_plus = 0.5
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "partial"   # full-size run on the 4070 Ti: bulk velocity -2.7 %, U+ within 4.1 %, -u'v' within 3.5 % at y+ 15 to 300, the fluctuations 11 to 28 % off (README)
 work_package = "VAL-LES"
 tests = "Wall-resolved LES of a turbulent channel: mean velocity in wall units, Reynolds stresses and the friction against DNS; the quick tier runs a few LES steps on a tiny channel"
 doc = ""
@@ -55,9 +55,8 @@ package = "fluidcraft-fv"
 test = "les_des"
 filter = "les_restart_continues_the_statistics_exactly"
 
-# Full: the coarse grid 48 x 64 x 48 against the Moser-Kim-Mansour profiles of reference.csv. NOT RUN so far: it needs
-# the DNS rows (the data hosts were not reachable from the sandbox) and an estimated 12 hours on this 4-core machine (extrapolated, not measured)
-# (README.md, validation/fv-les-channel-retau395/pc-run.md).
+# Full: the coarse grid 48 x 64 x 48 against the Moser-Kim-Mansour profiles of reference.csv, on the CPU (about 15 hours on 4 cores, not run). The same run
+# was made on the 4070 Ti on 2026-12-18 (gpu_les_bench, 5 539 s, validation/fv-les-channel-retau395/pc-run.md section 3) and the bounds of tolerances.toml were set from it.
 [[harness.run]]
 grid = "coarse-48x64x48"
 tier = "full"
