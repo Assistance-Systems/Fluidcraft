@@ -1,7 +1,8 @@
 //! The Eulerian two-fluid solver on the device: [`GpuTwoFluid`] runs [`TwoFluid::step`] (volume-fraction transport, the
 //! momentum operators of both phases, the partial elimination of drag, the pressure equation with its three correctors, and the
 //! turbulence of the continuous phase) on fields that stay on the device (work packages E1, the closed box, E2, the open
-//! boundaries and the ledger, E3, the lateral forces and the time-step control, and E4, the turbulence, of the Eulerian port).
+//! boundaries and the ledger, E3, the lateral forces and the time-step control, E4, the turbulence, and E5, the precision and the
+//! robustness of the pressure solve, of the Eulerian port).
 //!
 //! What runs on the device: laminar flow or the k-ω SST model of the continuous phase, with wall, slip, empty, inlet, pressure-outlet
 //! and degassing patches, one bubble or particle diameter at constant densities, the five drag laws with the packing limit, virtual
@@ -12,7 +13,9 @@
 //! [`GpuTwoFluid::volumes`], [`GpuTwoFluid::holdup`], [`GpuTwoFluid::imbalance`]); the time step is controlled on the device
 //! ([`GpuTwoFluid::max_dt`], [`GpuTwoFluid::courant`]). [`TwoFluid::gpu_blockers`] names everything else (the other turbulence models and
 //! the options of the turbulence that the device does not have, the population balance, heat, gas expansion, periodic faces) and
-//! [`GpuTwoFluid::new`] refuses such a case; 32-bit numbers and the mixed-precision pressure solve are refused too.
+//! [`GpuTwoFluid::new`] refuses such a case. Both precisions run (`Precision::F64` and `Precision::F32`), and the pressure equation can be
+//! solved with the mixed-precision multigrid ([`DeviceMethod::PcgAmgMixed`]); which precision suits which case is the decision table of
+//! the module documentation of `gpu` (work package E5).
 //!
 //! A time step is the CPU's, operation for operation (the equations and their discretisation are those of `eulerian/mod.rs`,
 //! which is the specification):
@@ -39,10 +42,13 @@
 //!    (`k_eu_elim`), the face fluxes and the pressure matrix (`k_eu_pface` for the inner faces; for the boundary faces `k_eu_afb`, the
 //!    fraction the phases are weighted with, `k_eu_obnd` for the outlets, `k_eu_bstar`, `k_eu_bsum`, `k_eu_lvl` and `k_eu_bfix` for the
 //!    inlets and the degassing surface with the five sums of its level flux; then [`FvDevice::laplacian`], `k_eu_psrc` and, when no
-//!    outlet holds the pressure, the pin of its level), the solve (the pressure matrix is symmetric: [`DeviceMethod::PcgAmg`] with
-//!    Jacobi-preconditioned CG as the fall-back) and the correction of fluxes (`k_eu_flux`, `k_eu_fout`), boundary pressures and velocities.
-//!    The assembly runs in the first submission of the solve and the correction in its last one, so a corrector costs the solve's own
-//!    submissions and read-backs and nothing else;
+//!    outlet holds the pressure, the pin of its level), the solve (the pressure matrix is symmetric: [`DeviceMethod::PcgAmg`], or the
+//!    mixed-precision [`DeviceMethod::PcgAmgMixed`], with Jacobi-preconditioned CG and then BiCGStab as the ladder it goes down when a solve
+//!    is refused or does not meet its rule: see [`GpuTwoFluidOptions`]) and the correction of fluxes (`k_eu_flux`, `k_eu_fout`), boundary
+//!    pressures and velocities. The assembly runs in the first submission of the solve and the correction in its last one, so a corrector
+//!    costs the solve's own submissions and read-backs and nothing else. The first block of iterations of a corrector's solve is sized by
+//!    what the same corrector needed in the step before (the three differ), so that one block is enough: a step is 7 submissions and
+//!    read-backs, 8 with turbulence;
 //! 4. with turbulence, the update of k and ω after the last corrector (`TwoFluid::update_turbulence`): [`GpuTurbulence`] (the k-ω SST of
 //!    `gpu_sst`, made from the host's model without rebuilding its boundary values from the velocity gradient, which the CPU's two-fluid
 //!    solver does not do) takes one Euler step of the step's `dt` with the mixture flux and the continuous phase's velocity of the last
@@ -54,6 +60,15 @@
 //! No kernel binds more than 13 arrays (the six velocity components, the packed fields and the planes of the face arrays make
 //! that possible: see `eulerian.wgsl`; the boundary faces' kernels split the kinds of boundary between them for the same reason);
 //! [`widest_kernel`] reports the widest kernel this process has built.
+//!
+//! Precision (work package E5): every kernel, the packing of the arrays, the control block, the ledger's sums and the constants run in 64-bit
+//! numbers (`Precision::F64`, the CPU's to round-off) and in 32-bit ones (`Precision::F32`, which needs no 64-bit floats in shaders; the
+//! literals that need a 64-bit range are the prelude's `TINY`). The stopping rule of the pressure solves is [`GpuTwoFluid::default_pressure_controls`]
+//! unless the options set one; the turbulence's linear solves have the CPU's controls with the absolute tolerance floored at 1e-7 in 32-bit
+//! numbers (the SST column stops on the relative part and the floor changes nothing there; a tolerance of 1e-18 is reached in 32-bit
+//! numbers as well and agrees no closer after 40 steps). [`GpuTwoFluid::pressure_report`] says what the pressure solves of the last step did
+//! (the iterations, the rungs of the ladder, the solves that did not meet their rule, the builds of the multigrid structure) and
+//! [`GpuTwoFluid::phase_times`] where the time of a step went.
 //!
 //! The step's Courant number comes from the control block the step reads anyway; [`GpuTwoFluid::max_dt`] is the CPU's `max_dt` (the
 //! Courant number of the fluxes at a step of 1 s, taken from that read-back, or from one submission of its own when the state was just
@@ -79,10 +94,15 @@ use crate::ops::TimeScheme;
 use crate::solve::{Controls, SolveInfo};
 use fluidcraft_case::eulerian::{Contamination, DragLaw, LiftModel, Pair, TurbulentDispersion, WallLubrication, PACKING_DRAG, PACKING_RAMP};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// The most arrays a kernel of this solver binds (the parameters aside): what every device with the usual limit of storage buffers
 /// per shader stage can run.
 pub const MAX_BOUND_ARRAYS: usize = 13;
+
+/// A pressure solve that ends without meeting its stopping rule but within this factor of the rule's residual is kept as it is (it is counted
+/// as not converged); a worse one goes down the ladder of methods.
+const LADDER_GRACE: f64 = 10.0;
 
 /// The most sub-steps of the volume fraction's transport in a step (the CPU's; their Courant number, 0.45, is in `eulerian.wgsl`).
 const MAX_SUBSTEPS: usize = 1000;
@@ -116,17 +136,89 @@ fn push(plan: &mut Plan, op: Result<Op, String>) -> Result<(), String> {
 }
 
 /// How the device solves the pressure equation.
+#[derive(Clone, Copy, Debug)]
 pub struct GpuTwoFluidOptions {
-    /// The pressure equation's solver (symmetric): [`DeviceMethod::PcgAmg`] with the GPU's multigrid settings by default; when the
-    /// hierarchy does not suit the matrix or fit the device the step goes on with [`DeviceMethod::Pcg`] and says so in
-    /// [`GpuTwoFluid::pressure_fallback`].
+    /// The pressure equation's solver (symmetric): [`DeviceMethod::PcgAmg`] with the GPU's multigrid settings by default, or
+    /// [`DeviceMethod::PcgAmgMixed`] (in a 64-bit run the multigrid cycle in 32-bit numbers and everything else in 64-bit ones, so that the
+    /// answer is the 64-bit solve's to its tolerance; in a 32-bit run it is `PcgAmg`). When the hierarchy does not suit the matrix or fit
+    /// the device the solve goes on with [`DeviceMethod::Pcg`] for the rest of the run and says so in [`GpuTwoFluid::pressure_fallback`]; when
+    /// a solve ends without meeting its stopping rule the next method takes it on from where it stopped (Jacobi-preconditioned CG, then
+    /// BiCGStab), and [`GpuTwoFluid::pressure_report`] counts it.
     pub pressure: DeviceMethod,
+    /// The stopping rule of every pressure solve; `None` is [`GpuTwoFluid::default_pressure_controls`] of the run's precision.
+    pub pressure_controls: Option<Controls>,
+    /// The most iterations the first choice of method may take before the next one goes on from where it stopped (`None`: the stopping
+    /// rule's own `max_iter`). A multigrid solve takes tens of iterations; a budget of a few hundred bounds what a hierarchy that does not
+    /// suit the matrix costs before the ladder takes over.
+    pub first_choice_iterations: Option<usize>,
 }
 
 impl Default for GpuTwoFluidOptions {
     fn default() -> Self {
-        GpuTwoFluidOptions { pressure: DeviceMethod::PcgAmg(AmgSettings::gpu()) }
+        GpuTwoFluidOptions { pressure: DeviceMethod::PcgAmg(AmgSettings::gpu()), pressure_controls: None, first_choice_iterations: None }
     }
+}
+
+/// What the pressure solves of the last step did ([`GpuTwoFluid::pressure_report`]): the three correctors (and the projection of the first
+/// step), each of them a solve down the ladder of methods (the options' choice, Jacobi-preconditioned CG, BiCGStab).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PressureReport {
+    /// Solves of the step (one per corrector, whatever method they ended with).
+    pub solves: usize,
+    /// Iterations of all of them, whatever the method.
+    pub iterations: usize,
+    /// Times a solve went down a rung: the first choice was refused by the matrix or the device, or it ended without meeting its rule and
+    /// the next method took the solve on from there.
+    pub fallbacks: usize,
+    /// Solves whose last method ended without meeting the rule (the step went on with the best pressure it had, as the CPU's does).
+    pub unconverged: usize,
+    /// How many solves ended with each method: the multigrid-preconditioned CG (64-bit or mixed-precision cycle), Jacobi-preconditioned CG,
+    /// BiCGStab. The three add up to `solves`.
+    pub with_multigrid: usize,
+    pub with_cg: usize,
+    pub with_bicgstab: usize,
+    /// Times the structure of the multigrid hierarchy was built on the host in the step (the aggregation of the matrix and the dense inverse of
+    /// its coarsest level): the first solve of a run builds one, and more than 3 percent of the strong connections turning weak or
+    /// the other way round build another ([`crate::amg`]).
+    pub amg_builds: usize,
+    /// The largest final residual of the step's solves (normalised as [`crate::solve`] does).
+    pub worst_residual: f64,
+}
+
+impl PressureReport {
+    /// This report with `other` added (the counts summed, the worst residual the larger one).
+    pub fn plus(&self, other: &PressureReport) -> PressureReport {
+        PressureReport {
+            solves: self.solves + other.solves,
+            iterations: self.iterations + other.iterations,
+            fallbacks: self.fallbacks + other.fallbacks,
+            unconverged: self.unconverged + other.unconverged,
+            with_multigrid: self.with_multigrid + other.with_multigrid,
+            with_cg: self.with_cg + other.with_cg,
+            with_bicgstab: self.with_bicgstab + other.with_bicgstab,
+            amg_builds: self.amg_builds + other.amg_builds,
+            worst_residual: self.worst_residual.max(other.worst_residual),
+        }
+    }
+}
+
+/// Wall time of the phases of one step in seconds, from [`GpuTwoFluid::phase_times`]: filled by a step run with [`GpuTwoFluid::profile`] set,
+/// which waits for every phase (the submissions that a normal step merges are then separate: the sum is more than the unprofiled step's time).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EulerianTimes {
+    /// The transport of the volume fraction: its sub-steps with the ledger and the read-back of the control block.
+    pub transport: f64,
+    /// The assembly of the correctors: the phase pair's terms, the forces, the momentum operators, the elimination of drag and the pressure
+    /// matrix (all correctors, and the projection of the first step).
+    pub assembly: f64,
+    /// The pressure solves (all correctors): the matrix's copy, the multigrid set-up and the iterations, the ladder's later rungs included.
+    pub pressure_solve: f64,
+    /// The correction of the fluxes, the boundary values and the velocities, and the statistics of the end of the step with the read-back.
+    pub correction: f64,
+    /// The turbulence update (k and omega, their solves, the eddy viscosity) with the statistics of the end of the step; 0 for laminar flow.
+    pub turbulence: f64,
+    /// The whole step, from the first command to the last result (the phases and what the host does between them).
+    pub step: f64,
 }
 
 /// The slots of the control block (see the head of `eulerian.wgsl`).
@@ -233,8 +325,12 @@ pub struct GpuTwoFluid {
     /// correctors, and the eddy viscosity and kinetic energy the viscosities and the dispersion read. Its `controls` are those of the linear
     /// solves of k and ω (the CPU's by default).
     pub turb: Option<GpuTurbulence>,
-    /// Set when the AMG pressure solve failed and Jacobi took over (the reason).
+    /// Set when the AMG pressure solve was refused (the hierarchy does not suit the matrix or fit the device) and Jacobi took over for the
+    /// rest of the run (the reason). A solve that only ends without meeting its rule does not set it: the next method takes that one on
+    /// ([`GpuTwoFluid::pressure_report`]).
     pub pressure_fallback: Option<String>,
+    /// Time the phases of the next steps ([`GpuTwoFluid::phase_times`]): every phase is waited for, so a step costs more than usual.
+    pub profile: bool,
     /// The volumes of each phase that entered and left through the boundaries since the start (the CPU's `TwoFluid::ledger`): the
     /// transport books them on the device, split by sign per face and sub-step, and adds each step's to this one; `clipped` is the volume
     /// added or removed by keeping the fraction between 0 and 1.
@@ -246,6 +342,12 @@ pub struct GpuTwoFluid {
     key: String,
     nsub_last: usize,
     pair_ready: bool,
+    /// What the pressure solves of the last step did, and the phases' wall times of the last profiled step.
+    report: PressureReport,
+    times: EulerianTimes,
+    /// The iterations the pressure solve of each corrector of a step needed the step before (they differ: the first corrector starts from the
+    /// pressure of the step before, the later ones from an almost converged one), to size the first block of its solve ([`FvDevice::expect_iterations`]).
+    expected: Vec<usize>,
     /// The host's speed the flow will reach and the smallest cell spacing (`TwoFluid::speed_hint`, `h_min`), for the time-step control.
     speed_hint: f64,
     h_min: f64,
@@ -335,8 +437,9 @@ fn force_constants(pr: &Pair) -> (Vec<f64>, [u32; 3]) {
 }
 
 impl GpuTwoFluid {
-    /// The case `s` on the device in precision `prec` (64-bit only for now): uploads the mesh and its geometry, compiles the kernels
-    /// and loads the state. `Err` names what the device does not have ([`TwoFluid::gpu_blockers`]).
+    /// The case `s` on the device in precision `prec` (`Precision::F64`, the CPU's to round-off, or `Precision::F32`: the decision table
+    /// of the module documentation of `gpu` says which cases may use which): uploads the mesh and its geometry, compiles the kernels and
+    /// loads the state. `Err` names what the device does not have ([`TwoFluid::gpu_blockers`]).
     pub fn new(ctx: &Arc<GpuContext>, s: &TwoFluid, prec: Precision) -> Result<GpuTwoFluid, String> {
         Self::with_options(ctx, s, prec, GpuTwoFluidOptions::default())
     }
@@ -344,23 +447,21 @@ impl GpuTwoFluid {
     /// [`GpuTwoFluid::new`] with the options.
     pub fn with_options(ctx: &Arc<GpuContext>, s: &TwoFluid, prec: Precision, options: GpuTwoFluidOptions) -> Result<GpuTwoFluid, String> {
         Self::check(s)?;
-        if prec != Precision::F64 {
-            return Err("the Eulerian two-fluid solver is on the device in 64-bit numbers only for now (Precision::F64): 32-bit numbers are not there yet".into());
-        }
         Self::check_options(&options)?;
+        if !ctx.supports(prec) {
+            return Err(format!("{} does not run {prec:?} numbers", ctx.adapter_name));
+        }
         let dev = FvDevice::new(ctx, &s.m, prec)?;
         Self::from_device(dev, s, options)
     }
 
-    /// The case on the operators `dev` of the same mesh (kernels and the uploaded mesh shared: see [`FvDevice::from_parts`]).
+    /// The case on the operators `dev` of the same mesh (kernels and the uploaded mesh shared: see [`FvDevice::from_parts`]), in the
+    /// precision of `dev`.
     pub fn from_device(mut dev: FvDevice, s: &TwoFluid, options: GpuTwoFluidOptions) -> Result<GpuTwoFluid, String> {
         Self::check(s)?;
         Self::check_options(&options)?;
         if dev.n_cells() != s.m.n_cells() || dev.n_faces() != s.m.mesh.n_faces() {
             return Err("the device operators belong to another mesh than the case".into());
-        }
-        if dev.prec != Precision::F64 {
-            return Err("the Eulerian two-fluid solver is on the device in 64-bit numbers only for now (Precision::F64)".into());
         }
         dev.attach_topology(&s.m);
         let mut g = Self::build(dev, s, options)?;
@@ -368,9 +469,32 @@ impl GpuTwoFluid {
         Ok(g)
     }
 
+    /// The stopping rule of the pressure solves when the options give none. In 64-bit numbers it is the CPU's (a normalised residual of
+    /// 1e-12 and at most 2000 iterations): the device and the host then agree to the round-off of their different solvers. In 32-bit
+    /// numbers it is an absolute 1e-7 and at most 1000 iterations. The residual a 32-bit conjugate-gradient solve reports is the
+    /// recurrence's, which goes on falling below what 32-bit numbers resolve, so a tighter rule is reachable and buys nothing: on the
+    /// packed bed of `gpu_eulerian_f32.rs` (150 steps) an absolute 1e-9 costs 45 percent more iterations and 1e-12 costs 110 percent more,
+    /// and neither agrees better with the host (7.9e-4 at 1e-7, 3.0e-4 at 1e-9, 2.0e-3 at 1e-12: what is left is the 32-bit arithmetic of
+    /// the rest of the step). A rule relative to the initial residual does clearly worse: stopped at a thousandth of it (a few 1e-6, where
+    /// the velocities of the packed cells are still wrong) the same run is 9 percent off the host. `rel_tol` stays available through
+    /// [`GpuTwoFluidOptions::pressure_controls`]. A solve that ends within ten times its rule is kept, counted as not converged
+    /// ([`PressureReport::unconverged`]), and not sent down the ladder.
+    pub fn default_pressure_controls(prec: Precision) -> Controls {
+        match prec {
+            Precision::F64 => Controls { tolerance: 1e-12, rel_tol: 0.0, max_iter: 2000 },
+            Precision::F32 => Controls { tolerance: 1e-7, rel_tol: 0.0, max_iter: 1000 },
+        }
+    }
+
     fn check_options(options: &GpuTwoFluidOptions) -> Result<(), String> {
-        if matches!(options.pressure, DeviceMethod::PcgAmgMixed(_)) {
-            return Err("the mixed-precision pressure solve is not on the device for the two-fluid solver yet: use DeviceMethod::PcgAmg or DeviceMethod::Pcg".into());
+        if let Some(c) = options.pressure_controls {
+            let ok = c.tolerance.is_finite() && c.rel_tol.is_finite() && c.tolerance >= 0.0 && c.rel_tol >= 0.0 && (c.tolerance > 0.0 || c.rel_tol > 0.0) && c.max_iter >= 1;
+            if !ok {
+                return Err(format!("the pressure solves' stopping rule {c:?} is not usable: it needs a positive tolerance or relative tolerance and at least one iteration"));
+            }
+        }
+        if options.first_choice_iterations == Some(0) {
+            return Err("the first choice of pressure solver needs at least one iteration (use DeviceMethod::Pcg to leave the multigrid out)".into());
         }
         Ok(())
     }
@@ -418,6 +542,13 @@ impl GpuTwoFluid {
             Some(t) => Some(GpuTurbulence::from_turbulence_as_given(&dev, t, pr.mu_c / pr.rho_c, Some((1.0, TimeScheme::Euler)), &uc, &flux)?),
             None => None,
         };
+        if let (Some(t), Precision::F32) = (turb.as_mut(), prec) {
+            // the CPU's default absolute tolerance of the turbulence's solves (1e-14) is far below what 32-bit numbers hold. In the cases measured
+            // (`gpu_eulerian_f32.rs`, the SST column) the relative part, a tenth of the initial residual, decides, and the floor changes nothing; it is
+            // there so that the rule never asks for less than 32-bit numbers hold in fields of order one. 1e-7 is the tolerance `gpu_twophase.rs`
+            // takes for its transport equations in 32-bit numbers.
+            t.controls.tolerance = t.controls.tolerance.max(1e-7);
+        }
         let u6 = arr("u6", n, 6)?;
         let old6 = arr("old6", n, 6)?;
         let ub6 = arr("ub6", nb, 6)?;
@@ -1000,6 +1131,7 @@ impl GpuTwoFluid {
             gd,
             turb,
             pressure_fallback: None,
+            profile: false,
             ledger: s.ledger,
             last: s.last,
             time: s.time,
@@ -1007,6 +1139,9 @@ impl GpuTwoFluid {
             key: key_of(s),
             nsub_last: 0,
             pair_ready: false,
+            report: PressureReport::default(),
+            times: EulerianTimes::default(),
+            expected: Vec::new(),
             speed_hint: s.speed_hint,
             h_min: s.h_min,
             courant1: Mutex::new(None),
@@ -1056,6 +1191,8 @@ impl GpuTwoFluid {
         self.nsub_last = s.last.substeps;
         self.pair_ready = false;
         self.pressure_fallback = None;
+        self.report = PressureReport::default();
+        self.expected.clear();
         Ok(())
     }
 
@@ -1102,7 +1239,7 @@ impl GpuTwoFluid {
     // ---- running ----------------------------------------------------------------------------------------------------------------------
 
     fn set_dt(&self, dt: f64) {
-        self.dev.ctx.write(&self.w.ctl.buf, (CTL_DT * Precision::F64.bytes()) as u64, &pack(self.dev.prec, &[dt]));
+        self.dev.ctx.write(&self.w.ctl.buf, (CTL_DT * self.dev.prec.bytes()) as u64, &pack(self.dev.prec, &[dt]));
     }
 
     /// The Courant number of the face fluxes is not known any more (the fluxes changed without a step that read it back).
@@ -1247,29 +1384,149 @@ impl GpuTwoFluid {
         Ok(n)
     }
 
-    fn solve_pressure(&mut self, before: &Plan, after: &Plan, with_read: bool) -> Result<(SolveInfo, Vec<Vec<f64>>), String> {
-        let method = if self.pressure_fallback.is_some() { DeviceMethod::Pcg } else { self.options.pressure };
-        let c = Controls { tolerance: 1e-12, rel_tol: 0.0, max_iter: 2000 };
-        let read: Vec<(&GpuArray, &wgpu::Buffer)> = if with_read { vec![(&self.w.ctl, &self.w.ctl_stage)] } else { Vec::new() };
-        let around = SolveAround { before: Some(before), after: Some(after), read: &read };
-        let job = |m| SolveJob { a: &self.w.ap, x: &self.p.cells, method: m, c };
-        let (mut infos, reads) = match self.dev.solve_with(&[job(method)], &around) {
-            Err(e) if method.is_amg() => {
-                self.pressure_fallback = Some(e);
-                self.dev.solve_with(&[job(DeviceMethod::Pcg)], &around)?
+    /// The stopping rule of the pressure solves: the options' or the precision's default.
+    fn pressure_rule(&self) -> Controls {
+        self.options.pressure_controls.unwrap_or_else(|| Self::default_pressure_controls(self.dev.prec))
+    }
+
+    /// The numbers of the structures the multigrid hierarchies in the workspace were made from now (the 64-bit cycle's, then the 32-bit
+    /// cycle's of the mixed-precision solve): they change when the structure is built again.
+    fn amg_structures(&self) -> [Option<u64>; 2] {
+        self.dev.work.as_ref().map_or([None, None], |w| [w.damg_structure(), w.mixed_structure()])
+    }
+
+    /// The pressure solve of one corrector down the ladder of methods: the options' choice, Jacobi-preconditioned CG, BiCGStab. A method that
+    /// is refused (an `Err` before the first iteration: the multigrid hierarchy does not suit the matrix or does not fit the device) gives
+    /// way for the rest of the run ([`GpuTwoFluid::pressure_fallback`]); one that ends without meeting the stopping rule gives way for this
+    /// solve only, and the next goes on from the pressure the last one left (the matrix is assembled by then, so the work done counts).
+    /// `before` (the assembly) runs in the first submission and `after` (the correction) in the submission of the last block of iterations of
+    /// every rung (it gives the same result run again: see [`SolveAround`]); the returned numbers are the solve's whole: the iterations of every
+    /// rung, the first rung's initial residual and the last one's final residual. Counts what happened in [`GpuTwoFluid::pressure_report`].
+    fn pressure_ladder(&mut self, before: Option<&Plan>, after: Option<&Plan>, with_read: bool) -> Result<(SolveInfo, Vec<Vec<f64>>), String> {
+        let rule = self.pressure_rule();
+        let structures = self.amg_structures();
+        let rungs = |first: DeviceMethod| {
+            let mut v = vec![first];
+            for m in [DeviceMethod::Pcg, DeviceMethod::BiCgStab] {
+                if !v.contains(&m) {
+                    v.push(m);
+                }
             }
-            r => r?,
+            v
         };
-        Ok((infos.remove(0), reads))
+        let mut ladder = rungs(if self.pressure_fallback.is_some() { DeviceMethod::Pcg } else { self.options.pressure });
+        let read: Vec<(&GpuArray, &wgpu::Buffer)> = if with_read { vec![(&self.w.ctl, &self.w.ctl_stage)] } else { Vec::new() };
+        let mut assembled = before.is_none();
+        let mut rung = 0;
+        let mut fallbacks = 0;
+        let mut total = SolveInfo { iterations: 0, initial_residual: 0.0, final_residual: 0.0, converged: false };
+        let mut started = false;
+        let (total, reads, ended) = loop {
+            let method = ladder[rung];
+            let mut c = rule;
+            if let (0, Some(budget)) = (rung, self.options.first_choice_iterations) {
+                c.max_iter = c.max_iter.min(budget);
+            }
+            let around = SolveAround { before: if assembled { None } else { before }, after, read: &read };
+            let job = SolveJob { a: &self.w.ap, x: &self.p.cells, method, c };
+            match self.dev.solve_with(&[job], &around) {
+                Ok((mut infos, reads)) => {
+                    let info = infos.remove(0);
+                    if !started {
+                        total.initial_residual = info.initial_residual;
+                        started = true;
+                    }
+                    total.iterations += info.iterations;
+                    total.final_residual = info.final_residual;
+                    total.converged = info.converged;
+                    assembled = true;
+                    // a solve that stopped within a factor of ten of what it was asked for (out of iterations just short of its rule) is nearly
+                    // converged: another method started from there would cost a solve more for a pressure that is no better, so it is not tried
+                    let target = rule.tolerance.max(rule.rel_tol * total.initial_residual);
+                    if info.converged || info.final_residual <= LADDER_GRACE * target || rung + 1 == ladder.len() {
+                        break (total, reads, method);
+                    }
+                    rung += 1;
+                    fallbacks += 1;
+                }
+                Err(e) if method.is_amg() => {
+                    // refused before any iteration: the assembly may have run in its submission and the correction has not, so `before` runs again
+                    // in the next attempt's (it makes the same matrix from the same state)
+                    self.pressure_fallback = Some(e);
+                    ladder = rungs(DeviceMethod::Pcg);
+                    rung = 0;
+                    fallbacks += 1;
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        if fallbacks > 0 {
+            // the iterations of the last rung are not what the multigrid solve of the next corrector will need: no prediction for its first block
+            self.dev.expect_iterations(&self.p.cells, 0);
+        }
+        let now = self.amg_structures();
+        let r = &mut self.report;
+        r.solves += 1;
+        r.iterations += total.iterations;
+        r.fallbacks += fallbacks;
+        r.unconverged += usize::from(!total.converged);
+        match ended {
+            m if m.is_amg() => r.with_multigrid += 1,
+            DeviceMethod::Pcg => r.with_cg += 1,
+            _ => r.with_bicgstab += 1,
+        }
+        r.amg_builds += (0..2).filter(|&k| now[k].is_some() && now[k] != structures[k]).count();
+        r.worst_residual = r.worst_residual.max(total.final_residual);
+        Ok((total, reads))
+    }
+
+    /// The pressure solve of one corrector with the work around it: the assembly in its first submission and the correction (with the read-back
+    /// of the control block when `with_read`) in its last. A profiled step ([`GpuTwoFluid::profile`]) runs the three one after the other and
+    /// times them.
+    fn solve_pressure(&mut self, before: &Plan, after: &Plan, with_read: bool) -> Result<(SolveInfo, Vec<Vec<f64>>), String> {
+        if !self.profile {
+            return self.pressure_ladder(Some(before), Some(after), with_read);
+        }
+        let t = Instant::now();
+        self.dev.run(before);
+        self.dev.wait();
+        self.times.assembly += t.elapsed().as_secs_f64();
+        let t = Instant::now();
+        let (info, _) = self.pressure_ladder(None, None, false)?;
+        self.times.pressure_solve += t.elapsed().as_secs_f64();
+        let t = Instant::now();
+        let reads = if with_read {
+            vec![self.run_read_control(after)?]
+        } else {
+            self.dev.run(after);
+            self.dev.wait();
+            Vec::new()
+        };
+        self.times.correction += t.elapsed().as_secs_f64();
+        Ok((info, reads))
     }
 
     /// One pressure correction (`TwoFluid::correct`): `snapshot` makes the old velocities the current ones first, `last` reads back
-    /// the control block with the statistics of the end of the step.
-    fn corrector(&mut self, st: &mut StepStats, snapshot: bool, last: bool) -> Result<Vec<f64>, String> {
+    /// the control block with the statistics of the end of the step. `index` is the corrector's place in the step (`None` for a correction
+    /// outside the steps' pattern): the solve's first block of iterations is sized by what the corrector of that place needed the step before.
+    fn corrector(&mut self, st: &mut StepStats, snapshot: bool, last: bool, index: Option<usize>) -> Result<Vec<f64>, String> {
         let before = if snapshot { self.w.before_first.clone() } else { self.w.before.clone() };
         let after = if last { self.w.after_last.clone() } else { self.w.after.clone() };
         self.forget_courant();
+        let guess = index.and_then(|k| self.expected.get(k).copied());
+        if let Some(n) = guess {
+            self.dev.expect_iterations(&self.p.cells, n);
+        }
+        let fallbacks = self.report.fallbacks;
         let (info, mut reads) = self.solve_pressure(&before, &after, last)?;
+        if let Some(k) = index {
+            // what a solve that went down the ladder needed says nothing about the first rung's count: that corrector goes without a prediction
+            let n = if self.report.fallbacks == fallbacks { info.iterations } else { 0 };
+            if self.expected.len() <= k {
+                self.expected.resize(k + 1, 0);
+            }
+            self.expected[k] = n;
+        }
         st.pressure_initial = info.initial_residual;
         st.pressure_final = info.final_residual;
         st.pressure_iterations = info.iterations;
@@ -1299,7 +1556,7 @@ impl GpuTwoFluid {
         self.set_dt(dt);
         let mut st = StepStats::default();
         let ctx = self.dev.ctx.clone();
-        ctx.guarded(|| self.corrector(&mut st, true, false).map(|_| ()))?;
+        ctx.guarded(|| self.corrector(&mut st, true, false, None).map(|_| ()))?;
         Ok(st)
     }
 
@@ -1334,23 +1591,36 @@ impl GpuTwoFluid {
     }
 
     fn step_inner(&mut self, dt: f64) -> Result<StepStats, String> {
+        let started = Instant::now();
         let mut st = StepStats::default();
         self.set_dt(dt);
+        self.report = PressureReport::default();
+        if self.profile {
+            self.times = EulerianTimes::default();
+        }
         if !self.projected {
             // the starting velocities' fluxes need not balance: one correction makes them so before the volume fractions move with them
-            self.corrector(&mut st, true, false)?;
+            self.corrector(&mut st, true, false, None)?;
             self.projected = true;
         }
+        let t = Instant::now();
         st.substeps = self.transport(dt)?;
+        if self.profile {
+            self.times.transport = t.elapsed().as_secs_f64();
+        }
         let correctors = self.settings.correctors.max(1);
         let turbulent = self.turb.is_some();
         let mut ctl = Vec::new();
         for k in 0..correctors {
             // with a turbulence model the statistics of the end of the step ride on its solves, after the last correction, not on the correction's
-            ctl = self.corrector(&mut st, k == 0, k + 1 == correctors && !turbulent)?;
+            ctl = self.corrector(&mut st, k == 0, k + 1 == correctors && !turbulent, Some(k))?;
         }
         if turbulent {
+            let t = Instant::now();
             ctl = self.turbulence_step(dt)?;
+            if self.profile {
+                self.times.turbulence = t.elapsed().as_secs_f64();
+            }
         }
         self.time += dt;
         if ctl.len() < CTL_LEN {
@@ -1362,11 +1632,25 @@ impl GpuTwoFluid {
         st.alpha_min = ctl[CTL_MIN];
         st.alpha_max = ctl[CTL_MAX];
         st.continuity = ctl[CTL_CONTINUITY];
+        if self.profile {
+            self.times.step = started.elapsed().as_secs_f64();
+        }
         if ctl[CTL_BAD] > 0.0 {
             return Err(format!("the Eulerian solution diverged in cell {}", self.first_bad_cell()?));
         }
         self.last = st;
         Ok(st)
+    }
+
+    /// What the pressure solves of the last step did: how many, their iterations, how often the ladder of methods was used, how often the
+    /// multigrid structure was built on the host.
+    pub fn pressure_report(&self) -> PressureReport {
+        self.report
+    }
+
+    /// Wall time of the phases of the last step that ran with [`GpuTwoFluid::profile`] set (all zero before one).
+    pub fn phase_times(&self) -> EulerianTimes {
+        self.times
     }
 
     /// Volume of each phase in the domain, m^3 (dispersed, continuous): `TwoFluid::volumes` summed on the device (waits for the device).

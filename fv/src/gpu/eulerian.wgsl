@@ -339,7 +339,7 @@ fn k_eu_force(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     if (p.i2 == 1u) {
         // y is 0 where the case has no no-slip wall
         let y = ik[c];
-        let strength = max(sc[6] + sc[7] * sc[2] / max(y, real(1e-300)), real(0));
+        let strength = max(sc[6] + sc[7] * sc[2] / max(y, TINY), real(0));
         if (strength > real(0) && y > real(0)) {
             let nl = V(ik[n + c], ik[2u * n + c], ik[3u * n + c]);
             let un = dotv(ur, nl);
@@ -689,7 +689,7 @@ fn k_eu_bfix(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
         if (weight > real(1e-12) * area) {
             share = (real(1) - ap) * len / weight;
         } else {
-            share = len / max(area, real(1e-300));
+            share = len / max(area, TINY);
         }
         lv = ie[28] * share;
         fixed = ap * ic[f] + lv;

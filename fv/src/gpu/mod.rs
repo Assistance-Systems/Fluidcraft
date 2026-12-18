@@ -12,8 +12,9 @@
 //! "The phase fraction" below) and work package 7 the mixed-precision pressure solve ([`DeviceMethod::PcgAmgMixed`], see
 //! "The mixed-precision pressure solve" below), and the Eulerian two-fluid solver ([`GpuTwoFluid`], see "The Eulerian two-fluid
 //! solver" below), closed boxes of laminar flow (work package E1), their inlets, pressure outlets, degassing surfaces and ledger
-//! (work package E2), the lift force, wall lubrication and time-step control (work package E3), and the k-ω SST turbulence of the
-//! continuous phase with the bubble-induced viscosity and the turbulent dispersion (work package E4). Nothing here is
+//! (work package E2), the lift force, wall lubrication and time-step control (work package E3), the k-ω SST turbulence of the
+//! continuous phase with the bubble-induced viscosity and the turbulent dispersion (work package E4), and 32-bit numbers, the
+//! mixed-precision pressure solve, the ladder of pressure solvers and the cost of a step (work package E5). Nothing here is
 //! used unless asked for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`]
 //! never picks the GPU.
 //!
@@ -594,7 +595,7 @@
 //!   software device at n = 4: much arithmetic for few bytes, which a card with a slow 64-bit rate would show in the
 //!   "momentum assembly" phase whatever is done about the bytes. Not touched (its file belongs to work package 6c).
 //!
-//! # The Eulerian two-fluid solver (work packages E1 to E4)
+//! # The Eulerian two-fluid solver (work packages E1 to E5)
 //!
 //! [`GpuTwoFluid`] is [`TwoFluid::step`](crate::eulerian::TwoFluid::step) on the device (`eulerian.rs`, `eulerian.wgsl`, kernels `k_eu_*`;
 //! the model is `docs/models/eulerian-multiphase.md`). The case is built on the host as always
@@ -620,19 +621,22 @@
 //! * **Refused by name** ([`TwoFluid::gpu_blockers`](crate::eulerian::TwoFluid::gpu_blockers); [`GpuTwoFluid::new`] returns an `Err`
 //!   that lists them and says to run the case on the CPU): any turbulence model of the continuous phase other than the plain k-ω SST (the
 //!   k-ε family, Wilcox's k-ω, the detached-eddy and large-eddy variants), the SST's curvature correction, quadratic constitutive relation
-//!   and rough walls, the population balance, heat between the phases, gas expansion, and periodic faces or interfaces. 32-bit numbers
-//!   ([`Precision::F32`]) and [`DeviceMethod::PcgAmgMixed`] are refused as well. Each later package of the port lifts its own entries from
-//!   the list (package E1 refused the inlet, outlet and degassing patches too, and package E2 lifted them; package E1 and E2 refused the
-//!   lift force and the wall lubrication, and package E3 lifted them; package E1 to E3 refused every turbulence model, bubble-induced
-//!   turbulence, turbulent dispersion and the continuous phase's eddy viscosity in the dispersed phase, and package E4 lifted the k-ω SST
-//!   with those three).
+//!   and rough walls, the population balance, heat between the phases, gas expansion, and periodic faces or interfaces. Each later
+//!   package of the port lifts its own entries from the list (package E1 refused the inlet, outlet and degassing patches too, and package E2
+//!   lifted them; package E1 and E2 refused the lift force and the wall lubrication, and package E3 lifted them; package E1 to E3 refused
+//!   every turbulence model, bubble-induced turbulence, turbulent dispersion and the continuous phase's eddy viscosity in the dispersed
+//!   phase, and package E4 lifted the k-ω SST with those three; package E1 to E4 refused 32-bit numbers ([`Precision::F32`]) and
+//!   [`DeviceMethod::PcgAmgMixed`], and package E5 lifted both: precision is a choice of how the solver is built, not a feature of the
+//!   case, so it is not in the list). A stopping rule or a first-choice budget that cannot work is refused by name as well
+//!   ([`GpuTwoFluidOptions`]).
 //! * **The step**: the transport (one submission, one read-back of the control block: the host encodes the last step's count of
 //!   sub-steps plus one, each guarded on the device by `k < n`, and asks for more in a second submission only when the guess was
 //!   low), then three correctors, each one [`FvDevice::solve_with`] whose first submission assembles the equation (the drag, virtual mass
 //!   and viscosity of every cell, the operators of the phases with their boundary shares, the elimination, the predicted fluxes, the
 //!   pressure matrix with its source and pin) and whose last one corrects the fluxes, the boundary pressures and the velocities. A
 //!   step costs the host 7 to 8 submissions and as many read-backs (the transport's and the three solves' own), on a column of 120 cells
-//!   as on one of 2000, and one more of each with turbulence (the solves of k and ω).
+//!   as on one of 2000, and one more of each with turbulence (the solves of k and ω); since work package E5 each corrector's solve is sized by
+//!   the iterations the same corrector needed in the step before, which makes it 7 and 8 in steady state (8 and 9 before), see below.
 //! * **The kernels** bind at most [`MAX_BOUND_ARRAYS`] (13) arrays each, the limit of storage buffers a stage may bind on every device
 //!   (the two velocities of both phases are packed in one array of six planes, the drag and virtual-mass factors in one of eight, the
 //!   operators' sources and diagonals in planes of one array each); [`widest_kernel`] reports the widest this process built (`k_eu_opcell`,
@@ -816,19 +820,135 @@
 //!   back, to 5e-12. **Not measured:** the speed on a real graphics card, and the number of read-backs per step with the production
 //!   stopping rule of a case whose turbulence solves need a second block of iterations.
 //!
+//! ## Precision, the pressure solver and the cost of a step (work package E5)
+//!
+//! * **What runs**: [`GpuTwoFluid::new`], [`GpuTwoFluid::with_options`] and [`GpuTwoFluid::from_device`] take [`Precision::F32`] as well as
+//!   [`Precision::F64`] (a precision the device lacks is refused with the device's name), and [`GpuTwoFluidOptions::pressure`] may be
+//!   [`DeviceMethod::PcgAmgMixed`]. Every kernel, the packing of the arrays, the control block, the ledger's sums and the test helpers work in
+//!   both: the two literals that needed the 64-bit range (`1e-300` in Antal's lubrication and in the kernel that shares the level flux over
+//!   the degassing surface) are the prelude's `TINY` (1e-30 in 32-bit numbers, 1e-300 in 64-bit ones), and the time step is written into the
+//!   control block in the run's own precision. The volume fraction keeps the CPU's floor of 1e-6 (`ALPHA_MIN`), which 32-bit numbers
+//!   resolve to 6 percent in `1 - alpha`: it matters only above a gas fraction of 0.999.
+//! * **The stopping rules** ([`GpuTwoFluid::default_pressure_controls`], [`GpuTwoFluidOptions::pressure_controls`]): in 64-bit numbers the
+//!   CPU's (an absolute residual of 1e-12, at most 2000 iterations), in 32-bit numbers an absolute 1e-7 and at most 1000 iterations. The
+//!   residual that a 32-bit conjugate-gradient solve reports is the recurrence's, which goes on falling below what 32-bit numbers resolve:
+//!   a tighter rule is reachable and buys nothing (on the packed bed of 400 cells for 150 steps an absolute 1e-9 takes 45 percent more
+//!   iterations and 1e-12 takes 110 percent more, and neither agrees better with the CPU: 7.9e-4 at 1e-7, 3.0e-4 at 1e-9, 2.0e-3 at 1e-12),
+//!   and a rule relative to the initial residual does clearly worse (a thousandth of it leaves the bed 9.2e-2 away from the CPU's, because the
+//!   solves stop where the velocities of the packed cells are still wrong). The linear solves of k and ω (BiCGStab) report a recurrence
+//!   residual as well, so the tolerance of the 64-bit comparisons (an absolute 1e-18) is reached in 32-bit numbers too, at more iterations
+//!   (the SST column of the comparisons below agrees with the CPU to 3.0e-5 after 40 steps either way, and closer in the first steps: a tight
+//!   rule is possible and buys little). What the device uses is the CPU's production rule (a tenth of the initial residual, at most 200
+//!   iterations) with the absolute tolerance floored at 1e-7 in 32-bit numbers, far above the CPU's 1e-14: in the SST column the relative
+//!   part decides and the floor changes nothing (the CPU's own rule gives the same fields to the last bit); it is there so that the rule never
+//!   asks for less than 32-bit numbers hold in fields of order one. The comparisons below take an absolute 1e-7 with no relative part (at
+//!   most 400 iterations) unless they say otherwise.
+//! * **The mixed-precision pressure solve** ([`DeviceMethod::PcgAmgMixed`]: the 64-bit state with the multigrid cycle in 32-bit numbers as the
+//!   preconditioner of a 64-bit flexible conjugate gradient), `fv/tests/gpu_eulerian_f32.rs`: its pressure agrees with the 64-bit multigrid
+//!   solve's to 1.3e-13 of its largest entry after each of six steps at a tight tolerance (1e-13; the bound is 1e-8), on a bubble column of
+//!   256 cells and on the packed bed of 400, with the iteration counts within one of each other; runs of 20 steps agree with the CPU to
+//!   6.2e-12 (a column with a degassing top), 1.4e-11 (with an outlet) and 4.2e-11 (the packed bed), the ledger to 1.4e-13, the hold-up to
+//!   2e-15 and the volumes to 5e-15 (the bound is 1e-9). In a 32-bit workspace `PcgAmgMixed` is `PcgAmg`, bit for bit.
+//! * **32-bit numbers against the CPU**, the same file, on the software Vulkan device (the fields are the worst over the volume fraction, both
+//!   velocities, the pressure, the three flux arrays and, with turbulence, the eddy viscosity, k and ω, each against its own largest entry;
+//!   the ledger is the worst of its nine entries against what crossed the boundaries, the hold-up is relative, and the imbalance is the
+//!   distance of each phase's volume from what the start and the boundary fluxes say, against the domain's volume): the uniform swarm
+//!   (2 x 60 cells, 40 steps) 5.2e-6, hold-up 3.0e-8, imbalance 6.5e-8, its slip within 1e-7 of the drag law's; settling sand (6 x 20, 100
+//!   steps) 2.1e-4, imbalance 1.8e-8, nothing clipped; the bubble columns of work package E2 (8 x 32 cells, 60 steps) 3.6e-4 with a degassing
+//!   top, 1.8e-4 with gas to start, 7.7e-4 with an outlet, the ledger 1.3e-8 to 1.0e-7, the hold-up 6.6e-9 to 7.1e-8; lift and lubrication of
+//!   6 mm bubbles (100 steps) 2.5e-6, the unstable plume without them (jg 0.02 m/s) 5.1e-4, the ledger 5.0e-8; the SST column (40 steps)
+//!   3.8e-5 (6.2e-6 with the lift force and the lubrication, 3.3e-5 with the production controls of the turbulence's solves, 3.0e-5 with the solves at an
+//!   absolute 1e-18), the ledger 1.6e-7;
+//!   the packed bed (400 cells, volume fractions up to 0.617) 1.1e-4 after 60 steps and 7.9e-4 after 150; a column of 2000 cells of sand 1.8e-4
+//!   after 10 steps (the absolute 1e-7 is reached by every solve there too). The count of sub-steps is the CPU's in every step of every run.
+//!   The 64-bit ledger and volumes are tested with the mixed runs above and in work package E2 (the imbalance 5e-15 or better).
+//! * **The multigrid structure's rebuilds** (design risk R2): the host builds the structure of the hierarchy (the aggregation of the matrix and
+//!   the dense inverse of the coarsest level) at the first solve of a run and again when more than 3 percent of the matrix's strong
+//!   connections turned weak or the other way round (`FLIP_LIMIT`) or the settings changed; [`PressureReport::amg_builds`] counts them per step.
+//!   Measured on the 8 x 32 bubble columns (degassing top, outlet, lift and lubrication, SST; 40 steps each, both precisions) and on the
+//!   packed bed (400 cells, 150 steps, both precisions): exactly one build, in the first step. The premise of the risk, a face coefficient of
+//!   the pressure equation that jumps by 1e3 to 1e6 where sand packs, does not occur in this formulation: the inner faces' coefficient of
+//!   the packed bed after 150 steps goes from 9.6e-6 to 2.0e-5 (a factor of 2.1; the test asserts under 20), and beds loaded abruptly, rows of
+//!   0.6 beside 0.02, and layers of gas of 0.5 beside 0.001 gave factors of 1.9 and 3.0 at most while this package was prepared, because the
+//!   drag couples the two phases' velocities, so that the mixture's mobility follows the density of the mixture and not the dispersed fraction
+//!   alone. What does rebuild is a mesh whose cells are twice as tall as wide (12 x 24 cells on 0.08 x 0.32 m): the coupling across a long face
+//!   is a quarter of the other's, which is the aggregation's strength threshold (0.25), so the smallest change of the face coefficients moves
+//!   connections across it, and the structure is built again in most steps (12 steps measured, a swarm and then gas loaded into it in three
+//!   layered patterns: 2, 1, 2, 1, 1, 1, 1, 0, 0, 1, 1, 1 builds, never more than one per pressure solve) while the run keeps agreeing with the CPU's
+//!   to 1.6e-10. Cells as tall as wide (10 x 40 on the same box) build once, and so do the tall ones with the threshold at 0.15
+//!   (`AmgSettings::theta`). A rebuild costs the host the read-back of the matrix, the aggregation and the upload of the structure, once per
+//!   pressure solve at most (three per step, four in the first); what that costs on a large mesh is not measured here.
+//! * **The ladder of pressure solvers** ([`GpuTwoFluidOptions`], [`GpuTwoFluid::pressure_report`]): the solve of each corrector goes down three
+//!   rungs, the options' choice (the multigrid-preconditioned CG), Jacobi-preconditioned CG and BiCGStab. A method that is refused before its
+//!   first iteration (the hierarchy does not suit the matrix or does not fit the device: an `Err` of [`FvDevice::solve_with`]) gives way for
+//!   the rest of the run ([`GpuTwoFluid::pressure_fallback`] says why; the assembly runs again in the next attempt's submission); one that
+//!   ends without meeting its rule gives way for that solve only, and the next goes on from the pressure the last one left, and a solve that
+//!   ends within ten times its rule (nearly converged) is kept as it is, counted as not converged. [`PressureReport`] counts per
+//!   step the solves, their iterations, the rungs gone down, the solves that ended unconverged, the method each ended with, the structure
+//!   builds and the worst final residual: the flags of the ladder are there, in a type of this solver, and the CPU's
+//!   [`StepStats`](crate::eulerian::StepStats) is unchanged. A step whose last rung fails completes with the best pressure it has, as the CPU's
+//!   does when its solve ends at its iteration limit, and is flagged. Tested on 10 steps of the packed bed: a multigrid solve given one
+//!   iteration (`first_choice_iterations`) falls back to Jacobi CG in all 31 solves and the run agrees with the CPU to 1.0e-11 (4.6e-4 in
+//!   32-bit numbers); CG given ten iterations hands all 31 solves to BiCGStab, 2.9e-10; with 30 iterations at most for every method all 31
+//!   solves are flagged unconverged (the worst residual 7e-3) and the step completes; a hierarchy refused at its set-up (the host's copy of
+//!   the topology is another mesh's) is refused once, the run goes on with CG and agrees to 1e-11.
+//! * **The cost of a step for the host** (design risk R2), from `gpu::stats()` on the 8 x 32 column with an outlet over 8 steps after 3 of
+//!   warming up: laminar 7.00 submissions and 7.00 read-backs per step in both precisions (724 dispatches in 64-bit numbers, 440 in 32-bit
+//!   ones), with the k-ω SST model 8.00 and 8.00 (864 and 582), at most the 8 and 9 submissions and the 784 and 924 dispatches measured in
+//!   work package E4, and one fewer of each. A step is one submission for the transport (its read-back carries the ledger) and two for each
+//!   pressure solve (the set-up of the multigrid solve, which its coarsest level needs the host for, with the assembly in it, and the block of
+//!   iterations with the correction in it), 7; the turbulence's solves add one. The saving is the first block of iterations: the three
+//!   correctors of a step need different numbers of iterations (the first starts from the pressure of the step before, the others from a
+//!   nearly converged one), and the solver's history of the last solve into the same vector sized all three by the last corrector's count, so
+//!   that the first one of the next step needed a second block; [`GpuTwoFluid`] now remembers each corrector's count of the step before
+//!   (as [`GpuTwoPhase`] does for its solves), and a solve that went down the ladder leaves no memory. The first step costs 14 or 15 (15 or 16
+//!   with k-ω SST: the projection of the starting fluxes and the first build of the multigrid structure); a run whose iteration counts change quickly
+//!   (the packed bed) pays one more submission in a step now and then.
+//!   **The turbulence's submission is not merged into the last corrector's final one** (the `after` plan of [`FvDevice::solve_with`], which
+//!   would make a turbulent step cost what a laminar one does, one submission and one read-back less): the matrices of k and ω are made
+//!   from the velocities and fluxes that the last corrector's correction writes in that same plan, and that plan runs again after every block
+//!   of iterations of the pressure solve (the host learns whether another block is needed only from the block before), so what is queued
+//!   behind the correction would run once per block, not once; the linear solves of k and ω continue from their last iterate in every block (they
+//!   are not idempotent, as the correction is), so they cannot sit in a plan that runs again; and a multigrid solve takes a submission of its
+//!   own for the set-up of its coarsest level, so k and ω cannot be later jobs of the same call. The saving is one submission and one
+//!   read-back per step for new machinery in the solve loop: left undone.
+//! * **Where the time of a step goes** ([`GpuTwoFluid::phase_times`], [`EulerianTimes`]): with [`GpuTwoFluid::profile`] set, a step waits for
+//!   every phase and times it: the transport, the assembly (the work of the first submission of each solve), the pressure solve, the
+//!   correction (the work of its last) and the turbulence. On the software device the 8 x 32 column with an outlet spends, in 64-bit numbers,
+//!   4 percent of its step in the transport, 13 in the assembly, 74 in the pressure solve and 7 in the correction (a step of 80 ms); the
+//!   turbulence adds 14 ms (15 percent of a step). The phases add up to the step's wall time to 0.5 percent, and a profiled run gives the
+//!   unprofiled run's fields to the last bit. The times of a software device say nothing about a card; they show where the work is.
+//! * **The decision** (design risk R4): which precision each class of case may use. The differences are those above, on a software device, in
+//!   steps of at most 20 ms (1 to 3 s); a longer run of a flow that amplifies small differences needs a looser reading.
+//!
+//!   | Class of case | May use | Measured difference to the CPU | Reason |
+//!   |---|---|---|---|
+//!   | Dilute bubble column, laminar (a few percent gas: sparger, degassing top or outlet, the uniform swarm) | 32-bit, mixed or 64-bit | 32-bit 5.2e-6 (swarm, 40 steps) to 7.7e-4 (outlet, 60 steps) in every field; hold-up, volumes and ledger 1.0e-7 or better. Mixed 6e-12 to 1.4e-11 (20 steps), 64-bit 1e-9 and better | The pressure matrix is well conditioned (face coefficients within a factor of 3), so 32-bit gives the statistics a column is run for (hold-up, ledger, profiles) and the fields to a part in a thousand over seconds. Compare a field with the CPU or a reference below 1e-3 in 64-bit or mixed |
+//!   | Dilute bubble column with k-ω SST | 32-bit, mixed or 64-bit | 32-bit 3.8e-5 in every field including the eddy viscosity, k and ω (40 steps; 3.3e-5 with the production controls of the turbulence's solves); 64-bit 3e-11 (work package E4) | The turbulence's solves keep an absolute floor of 1e-7 in 32-bit numbers (a tolerance of 1e-18 is reachable too and agrees as closely, see above); the eddy viscosity, k and ω come out within 4e-5 of the CPU's |
+//!   | Columns with the lift force, wall lubrication or turbulent dispersion | 32-bit while the plume is steady, mixed or 64-bit for pointwise fields of a plume that meanders | Lift and lubrication of 6 mm bubbles 2.5e-6 (100 steps), with SST 6.2e-6 (40 steps). The unstable plume (jg 0.02 m/s, no lateral forces) 5.1e-4 at 100 steps, hold-up 4.2e-8 and ledger 5.0e-8; the column with an outlet grows from 6e-6 at step 20 to 7.7e-4 at step 60 | A meandering plume amplifies any difference in the last bits (about a factor of ten in 20 steps once it starts), so 32-bit holds the statistics and not the trajectory, which 64-bit and mixed hold as far as the CPU's own repeatability goes |
+//!   | Packed or settling sand and particle beds (volume fraction above 0.5, towards the packing limit) | Mixed or 64-bit; 32-bit only with the default absolute pressure rule and for statistics | 32-bit 2.1e-4 (a box of sand, 100 steps), 1.1e-4 after 60 and 7.9e-4 after 150 steps of the packed bed (400 cells, 3 s), 1.8e-4 (2000 cells, 10 steps); 9.2e-2 with a relative pressure rule. Mixed 4.2e-11 (20 steps), 64-bit 1.1e-10 (100 steps) | The velocities of packed cells react to what the pressure solve leaves: a loose rule leaves 9 percent. At the absolute 1e-7 the 32-bit bed is within a part in a thousand, but the error grows with time (1e-4 at 60 steps, 8e-4 at 150) and the margin is thin, so the beds that matter use the mixed solve, which has the 64-bit answer |
+//!
+//!   Nothing in the table is about speed: how much faster a card runs 32-bit numbers than 64-bit and mixed ones (an RTX 4070 Ti has 64-bit
+//!   units at a small fraction of its 32-bit rate) is **not measured** here and no number is given; it comes with work package E10, which may
+//!   move the line between the rows.
+//!
 //! # Precision
 //!
 //! [`Precision::F64`] needs a device with `SHADER_F64` and gives the CPU solver's answer to
 //! round-off (up to the difference in preconditioner: the Jacobi solver's iteration counts are not
 //! the CPU DIC's, the AMG solver's are the CPU AMG's). With
 //! [`Precision::F32`] the device works in 32-bit numbers, which reaches a normalised residual of
-//! about 1e-6 and no further; ask for more and the solve runs to `max_iter`. The 32-bit AMG solver
+//! about 1e-6 and no further; ask for more and the solve runs to `max_iter` (that is the residual of the
+//! solution itself: the residual a conjugate-gradient solve reports is its recurrence's and goes on falling, which is why the Eulerian solver's
+//! 32-bit stopping rule is chosen by what the fields do, "The stopping rules" above). The 32-bit AMG solver
 //! uses the hierarchy in 32-bit numbers and a matrix product in the form of the residual
 //! (`e_i x_i + Σ a_ij (x_j − x_i)`, as the CPU's 32-bit cycle does), so that the constants of a
 //! singular pressure matrix stay exact; its answers agree with the CPU's to about 1e-6 on the
 //! test problems, stiff ones included. (The Jacobi solver's 32-bit matrix product is the plain
 //! one, and stalls on stiff problems.) Between the two is the mixed-precision pressure solve (the 64-bit CG with the
-//! 32-bit cycle, "The mixed-precision pressure solve" above), which has the 64-bit answer and tolerance.
+//! 32-bit cycle, "The mixed-precision pressure solve" above), which has the 64-bit answer and tolerance. The Eulerian two-fluid solver
+//! runs in both precisions and with the mixed solve; the table of "Precision, the pressure solver and the cost of a step" above says which
+//! precision suits which class of case.
 //!
 //! # The CPU solver's hook
 //!
@@ -880,7 +1000,7 @@ pub use alpha::{GpuAlpha, GpuMixture};
 pub use amg::RowChunk;
 pub use amgdev::HostTopology;
 pub use context::{reset_stats, shared_instance, stats, GpuContext, GpuStats, Precision};
-pub use eulerian::{widest_kernel, GpuTwoFluid, GpuTwoFluidOptions, MAX_BOUND_ARRAYS};
+pub use eulerian::{widest_kernel, EulerianTimes, GpuTwoFluid, GpuTwoFluidOptions, PressureReport, MAX_BOUND_ARRAYS};
 pub use field::{bc_code, DeviceMatrix, GpuArray, GpuField};
 pub use fvk::{FvKernels, Role, P};
 pub use fvops::{kernel_stats, reset_kernel_stats, Ddt, COPY_NAME, FvDevice, KernelStat, Op as FvOp, Plan, SolveAround, SolveJob, Step};

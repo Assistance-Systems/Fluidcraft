@@ -28,7 +28,7 @@ use fluidcraft_fv::gpu::{
     self, widest_kernel, DeviceMethod, FvDevice, FvKernels, GpuContext, GpuGeom, GpuMesh, GpuTwoFluid, GpuTwoFluidOptions, Kernels, Precision, MAX_BOUND_ARRAYS,
 };
 use fluidcraft_fv::grad;
-use fluidcraft_fv::solve::AmgSettings;
+use fluidcraft_fv::solve::{AmgSettings, Controls};
 use fluidcraft_fv::{Bc, ScalarField, V3};
 use fluidcraft_mesh::block::BlockMesh;
 use fluidcraft_mesh::geom::dot;
@@ -933,26 +933,28 @@ fn a_solution_that_diverges_is_reported_like_the_cpus() {
 
 // ---- 4. what the device refuses -----------------------------------------------------------------------------------------------------------
 
-/// The device solver refuses a case with what it lacks by name (`TwoFluid::gpu_blockers`), 32-bit numbers, and the mixed-precision pressure
-/// solve; and it says so before it builds anything.
+/// The device solver refuses a case with what it lacks by name (`TwoFluid::gpu_blockers`) and options it cannot use, and it says so before it
+/// builds anything. 32-bit numbers and the mixed-precision pressure solve are not refused since work package E5 (`gpu_eulerian_f32.rs` runs
+/// them against the host); a stopping rule that cannot stop and a budget of no iterations are.
 #[test]
 fn the_device_solver_refuses_what_it_does_not_have_by_name() {
     let Some(ctx) = device() else { return };
     let _g = serial();
     let (mut run, _) = eulerian_run(&swarm(), "Column", column(2, 6, 0.02, 0.06)).unwrap();
-    let e = GpuTwoFluid::new(&ctx, &run.solver, Precision::F32).err().expect("32-bit numbers are refused");
+    GpuTwoFluid::new(&ctx, &run.solver, Precision::F32).map(|_| ()).expect("32-bit numbers are on the device");
+    GpuTwoFluid::with_options(&ctx, &run.solver, Precision::F64, GpuTwoFluidOptions { pressure: DeviceMethod::PcgAmgMixed(AmgSettings::gpu()), ..GpuTwoFluidOptions::default() })
+        .map(|_| ())
+        .expect("the mixed-precision pressure solve is on the device");
+    gpu_with(&ctx, &run.solver, GpuTwoFluidOptions { pressure: DeviceMethod::PcgAmgMixed(AmgSettings::gpu()), ..GpuTwoFluidOptions::default() })
+        .map(|_| ())
+        .expect("the mixed-precision pressure solve is on the device made from parts");
+    let never = Controls { tolerance: 0.0, rel_tol: 0.0, max_iter: 10 };
+    let e = gpu_with(&ctx, &run.solver, GpuTwoFluidOptions { pressure_controls: Some(never), ..GpuTwoFluidOptions::default() }).err().expect("a rule that cannot stop is refused");
     println!("{e}");
-    assert!(e.contains("64-bit"), "{e}");
-    let e = GpuTwoFluid::with_options(&ctx, &run.solver, Precision::F64, GpuTwoFluidOptions { pressure: DeviceMethod::PcgAmgMixed(AmgSettings::gpu()) })
-        .err()
-        .expect("the mixed solve is refused");
+    assert!(e.contains("stopping rule"), "{e}");
+    let e = gpu_with(&ctx, &run.solver, GpuTwoFluidOptions { first_choice_iterations: Some(0), ..GpuTwoFluidOptions::default() }).err().expect("no iterations is refused");
     println!("{e}");
-    assert!(e.contains("mixed-precision"), "{e}");
-    let e = gpu_with(&ctx, &run.solver, GpuTwoFluidOptions { pressure: DeviceMethod::PcgAmgMixed(AmgSettings::gpu()) })
-        .err()
-        .expect("the mixed solve is refused on a device made from parts");
-    println!("{e}");
-    assert!(e.contains("mixed-precision"), "{e}");
+    assert!(e.contains("at least one iteration"), "{e}");
     // the lift force is on the device since work package E3, the bubble-induced viscosity and the turbulent dispersion since E4: what is refused
     // is what is still missing (here a k-epsilon model; the population balance, the heat and the gas expansion are named in eulerian_gpu_blockers.rs)
     run.solver.settings.pair.lift = fluidcraft_case::eulerian::LiftModel::Constant { coefficient: 0.1 };

@@ -8,6 +8,35 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **The Eulerian two-fluid model on the GPU path runs in 32-bit numbers and with the mixed-precision pressure solve, falls back when its
+  multigrid solve fails, and costs the host a submission less per step.** `GpuTwoFluid` no longer refuses `Precision::F32` or
+  `DeviceMethod::PcgAmgMixed` (64-bit state, the multigrid cycle in 32-bit numbers as the preconditioner of a 64-bit conjugate-gradient
+  solve): every kernel, pack, control block, ledger sum and test helper runs in both precisions, and `GpuTwoFluidOptions` (its default is
+  what the solver did before) chooses the pressure method, the pressure's stopping rule and the iterations the first choice gets. The
+  pressure's rule is the CPU's absolute 1e-12 in 64-bit numbers and an absolute 1e-7 in 32-bit ones: a rule relative to the initial residual
+  leaves packed sand 9 % away from the CPU's result where the absolute one is 0.08 % away, and tighter absolute rules are reachable (the
+  residual a 32-bit conjugate-gradient solve reports is its recurrence's, which keeps falling) but cost 45 % (1e-9) and 110 % (1e-12) more
+  iterations and are not reliably better (3.0e-4 and 2.0e-3 away against 7.9e-4); the turbulence's solves keep a floor of 1e-7 in 32-bit
+  numbers, and a rule that cannot stop a solve is refused by name. A pressure solve that fails goes down a ladder (multigrid-preconditioned
+  CG, Jacobi-preconditioned CG from the pressure it left, BiCGStab), a multigrid set-up that is refused hands the rest of the run to CG, a
+  step whose last rung fails completes and is flagged, and `GpuTwoFluid::pressure_report()` counts per step the solves, their iterations, the
+  rungs gone down, the solves left unconverged, the builds of the multigrid structure and the worst residual; `phase_times()` times the
+  transport, the assembly, the pressure solve, the correction and the turbulence of a step run with `profile` set. A step costs 7
+  submissions and 7 read-backs, and 8 and 8 with k-ω SST, in both precisions (one fewer of each than before; the first step costs 14 to 16),
+  because each corrector's solve is now sized by the iterations that corrector needed the step before; the turbulence's submission stays
+  apart, since its solves need the last correction in the same submission and that correction runs again after every block of the pressure
+  solve. The CPU's results are unchanged, bit for bit. On a software Vulkan device the 32-bit solver agrees with the CPU's 64-bit run to
+  5.2e-6 (a uniform swarm, 40 steps), 2.1e-4 (settling sand, 100 steps), 3.6e-4 and 7.7e-4 (a degassing and an outlet column, 60 steps),
+  2.5e-6 (lift and lubrication), 5.1e-4 (an unstable plume, whose difference grows tenfold in 20 steps), 3.8e-5 (a k-ω SST column) and
+  7.9e-4 (a packed bed of 400 cells with volume fractions past 0.6, 150 steps), the hold-up and the volumes to 7.1e-8 and the ledger to 1.5e-7
+  (the tests' bound is 1e-5); the mixed solve gives the 64-bit multigrid solve's pressure to 1.3e-13 and 20-step runs agree with the CPU to
+  4.2e-11 in the fields and 1.4e-13 in the ledger. The multigrid structure is built once in bubble columns and in packed sand, in both
+  precisions (the face coefficient of the packed bed's pressure equation varies by a factor of 2.1 in 150 steps, not by the 1e3 to 1e6 the
+  design feared: the drag couples the phases), and again in most steps in cells twice as tall as wide, where a coupling of 0.25 sits on
+  the aggregation's strength threshold of 0.25 (a threshold of 0.15 builds once; the run agrees with the CPU to 1.6e-10 all the same).
+  Which precision each class of case may use is in [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md) and in the `gpu`
+  module's documentation. Tests in `fv/tests/gpu_eulerian_f32.rs`, `fv/tests/gpu_eulerian.rs` and `fv/tests/eulerian_gpu_blockers.rs`. The
+  speed on a real card is not measured yet.
 - **The Eulerian two-fluid model on the GPU path takes k-ω SST turbulence of the liquid, the bubble-induced viscosity and the turbulent
   dispersion.** `GpuTwoFluid` now runs cases with the k-ω SST model of the continuous phase (the code of the single-phase solver on the
   device, advanced after the last pressure correction as the CPU does, with the wall treatment's viscosity on no-slip walls), Sato's

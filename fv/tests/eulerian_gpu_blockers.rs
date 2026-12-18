@@ -3,7 +3,9 @@
 //! no cargo feature): laminar flow or k-omega SST turbulence of the continuous phase, with its bubble-induced viscosity, turbulent
 //! dispersion and eddy viscosity in the dispersed phase, with one bubble or particle size, with walls, symmetry sides, inlets, pressure
 //! outlets and degassing surfaces, with or without the lift force and Antal's wall lubrication, has no blockers, and every feature the
-//! device solver lacks is named in plain words, one entry each, so that a case that uses it is told why it runs on the CPU.
+//! device solver lacks is named in plain words, one entry each, so that a case that uses it is told why it runs on the CPU. The precision of
+//! the device's arithmetic (64-bit, 32-bit, the mixed-precision pressure solve) is not among the entries: since work package E5 it is a choice
+//! made when the device solver is built, not a feature of the case, and no case is refused for it.
 
 use fluidcraft_case::eulerian::{LiftModel, TurbulentDispersion, WallLubrication};
 use fluidcraft_case::setup::Setup;
@@ -139,6 +141,9 @@ fn the_population_balance_and_heat_between_the_phases_are_named() {
     let b = blockers(&heated);
     println!("{b:#?}");
     assert!(named(&b, "interphase heat transfer"), "{b:?}");
+    // the precision of the device's arithmetic is a choice of the device solver, never a reason to run a case on the CPU (work package E5)
+    let wants_everything = blockers(&pop).into_iter().chain(b);
+    assert!(!wants_everything.into_iter().any(|x| x.contains("precision") || x.contains("32-bit") || x.contains("mixed")));
 }
 
 #[test]

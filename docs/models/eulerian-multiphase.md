@@ -221,26 +221,31 @@ does not have is refused by name (in plain words, ending "run the case on the CP
 before. The CPU path does not change: its results are the same, bit for bit. The port is done in slices; the
 closed box was the first, the open boundaries (inlets, pressure outlets, degassing surfaces) and the ledger
 of what crosses them the second, the lift force, the wall lubrication and the control of the time step the third,
-the k-ω SST turbulence of the liquid with the bubble-induced viscosity and the turbulent dispersion the fourth.
+the k-ω SST turbulence of the liquid with the bubble-induced viscosity and the turbulent dispersion the fourth, and the choice of
+precision (64-bit, 32-bit, or the mixed-precision pressure solve) with a pressure solve that falls back by itself the fifth.
 
 | On the GPU | On the CPU only (named when the run is refused) |
 |---|---|
 | walls, slip and symmetry sides, empty patches (2-D columns and a distorted 3-D box are tested) | the turbulence models other than k-ω SST (the k-ε family, Wilcox's k-ω, the detached-eddy and large-eddy variants), and the SST's curvature correction, quadratic constitutive relation and rough walls |
 | inlets (each phase's velocity and the fraction coming in), pressure outlets (what flows back in carries the patch's fraction), degassing surfaces (the gas leaves, the liquid's level swells and settles); a case may have all three | the population balance, gas that expands, heat between the phases |
 | the ledger of the volumes of each phase that came in and left, the hold-up and the imbalance, the level flux of the degassing surface | periodic faces and mesh interfaces |
-| laminar flow, or the k-ω SST model of the liquid (wall treatment as on the CPU); one bubble or particle diameter at constant densities | 32-bit numbers and the mixed-precision pressure solve |
+| laminar flow, or the k-ω SST model of the liquid (wall treatment as on the CPU); one bubble or particle diameter at constant densities | |
+| 64-bit numbers, 32-bit numbers, and the mixed-precision pressure solve (64-bit state, 32-bit multigrid cycle): a choice made when the device solver is built, not a feature of the case | |
 | Sato's bubble-induced viscosity, the turbulent dispersion of Burns and of Lopez de Bertodano, the liquid's eddy viscosity in the dispersed phase | |
 | all five drag laws and the packing limit's growth of the drag; virtual mass with its convective parts | |
 | the lift force (none, a constant coefficient, or Tomiyama's, which changes sign with the bubble's size) and Antal's wall lubrication | |
 | the time step from the Courant number (`max_dt`, `courant`), read off the device at no extra cost between steps | |
 | the volume fraction's sub-cycled transport, the momentum of both phases, the partial elimination of drag, the pressure equation with three correctors, the first step's projection | |
 
-Each step costs the host about 7 to 8 submissions and read-backs (the volume fraction's, the three pressure
-solves' own; measured on columns of 120, 256 and 2000 cells, with and without open boundaries: the ledger is summed
-on the device and comes back with the volume fraction's read-back), and one more of each with turbulence (the solves of k and ω);
+Each step costs the host 7 submissions and read-backs (the volume fraction's, two for each of the three pressure
+solves: measured on a column of 256 cells, in both precisions, with the ledger summed
+on the device and coming back with the volume fraction's read-back), and one more of each with turbulence (the solves of k and ω); the
+first step costs 14 or 15 (15 or 16 with turbulence), and a flow whose pressure solves change in their iteration counts now and then costs one more;
 the pressure equation is solved by conjugate gradients with the
-aggregation multigrid cycle on the device and falls back to Jacobi-preconditioned conjugate gradients when
-the hierarchy does not suit the matrix. `GpuTwoFluid::to_host` gives the CPU the device's state (a
+aggregation multigrid cycle on the device and goes down a ladder when that does not work: Jacobi-preconditioned conjugate gradients, and then
+BiCGStab. A hierarchy that does not suit the matrix or does not fit the device hands the rest of the run to the conjugate gradients; a solve
+that does not meet its stopping rule goes down a rung for that solve alone; a solve that no method can finish is counted and flagged in
+`pressure_report()` and the step completes with the best pressure it has, as the CPU's does at its iteration limit. `GpuTwoFluid::to_host` gives the CPU the device's state (a
 checkpoint, output, or a host step from there: the ledger and the level flux of the degassing surface go with it), and `load` takes a
 host state back; `volumes`, `holdup` and `imbalance` are the CPU's.
 
@@ -267,6 +272,32 @@ fraction, formed on the device once per step from the eddy viscosity, k, the fra
 diffusivity is the eddy viscosity over the turbulent Prandtl number and over the larger of the liquid's fraction and 0.2, Lopez de
 Bertodano's the coefficient times the liquid's density and k over the drag per fraction. It enters the face flux of every sub-step and the rate
 that decides how many sub-steps the step takes, so the device takes the CPU's count.
+
+**Which precision.** The device runs in 64-bit numbers (the CPU's answer to round-off), in 32-bit numbers (which every card has), or with the mixed-precision pressure solve (the 64-bit state, with the multigrid cycle, the
+expensive part of the pressure solve, in 32-bit numbers as the preconditioner of a 64-bit conjugate gradient: the 64-bit answer to the
+solve's tolerance). The pressure solve of a 64-bit run stops at the CPU's residual of 1e-12; in 32-bit numbers it stops at an absolute 1e-7:
+a tighter rule is reached by the solver but does not bring the result closer to the CPU's, and a rule relative to the first residual leaves
+a packed bed 9 percent away. The linear solves of k and ω keep the CPU's rule in 32-bit numbers with the absolute tolerance floored at
+1e-7 (an absolute 1e-18 is reached too and agrees no closer after 40 steps). What each class of case may
+use, from the runs against the CPU on a software Vulkan device (`fv/tests/gpu_eulerian_f32.rs`; the differences are of every field, each
+against its own largest entry):
+
+| Class of case | May use | Measured difference to the CPU | Reason |
+|---|---|---|---|
+| Dilute bubble column, laminar (a few percent gas: sparger, degassing top or outlet) | 32-bit, mixed or 64-bit | 32-bit 5e-6 (a uniform swarm, 40 steps) to 8e-4 (a column with an outlet, 60 steps); the hold-up, the volumes of the phases and the ledger of what crossed the boundaries 1e-7 or better. Mixed 6e-12 to 1.4e-11 (20 steps), 64-bit 1e-9 and better | The pressure matrix is well conditioned (the face coefficients stay within a factor of 3), so 32-bit gives the statistics a column is run for (hold-up, ledger, profiles) and the fields to a part in a thousand over seconds. Compare a field with a reference below 1e-3 in 64-bit or mixed |
+| Dilute bubble column with the k-ω SST model | 32-bit, mixed or 64-bit | 32-bit 4e-5 in every field including the eddy viscosity, k and ω (40 steps); 64-bit 3e-11 | The turbulence's solves keep an absolute floor of 1e-7 in 32-bit numbers; the eddy viscosity, k and ω come out within 4e-5 of the CPU's |
+| Columns with the lift force, wall lubrication or turbulent dispersion | 32-bit while the plume is steady; mixed or 64-bit for the pointwise fields of a plume that meanders | Lift and lubrication of 6 mm bubbles 2.5e-6 (100 steps), with SST 6e-6 (40 steps). A plume that meanders (jg 0.02 m/s without the lateral forces) 5e-4 at 100 steps with the hold-up 4e-8 and the ledger 5e-8 | A meandering plume amplifies any difference in the last bits (about a factor of ten in 20 steps once it starts): 32-bit holds the statistics, not the trajectory |
+| Packed or settling sand and particle beds (volume fraction above 0.5, towards the packing limit) | Mixed or 64-bit; 32-bit only with the default absolute pressure rule, and for statistics | 32-bit 2e-4 (a box of sand, 100 steps), 1e-4 after 60 and 8e-4 after 150 steps of a packed bed of 400 cells (3 s), 2e-4 (2000 cells, 10 steps); 9e-2 with a relative pressure rule. Mixed 4e-11 (20 steps), 64-bit 1e-10 (100 steps) | The velocities of packed cells react to what the pressure solve leaves; the 32-bit bed is within a part in a thousand but the error grows with time and the margin is thin, so the beds that matter use the mixed solve |
+
+The multigrid hierarchy's structure is built on the host once, in the first step, in the columns and the packed bed (counted per step in
+`pressure_report()`); the jumps of the pressure equation's face coefficient at packed sand that the design feared (1e3 to 1e6) do not occur
+here, because the drag couples the phases (the largest factor measured between faces is 3). The structure is built again in most steps on a
+mesh whose cells are twice as tall as wide, where the coupling across the long faces sits exactly on the aggregation's strength threshold
+(0.25); a threshold of 0.15 (`AmgSettings::theta`) or any other shape of cell does not. With `phase_times()` a run can see where a step's time
+goes (the transport, the assembly of the equations, the pressure solve, the correction and the turbulence: on the software device the pressure
+solve takes three quarters of a laminar step). **Not measured:** how much faster a card runs 32-bit numbers than 64-bit and mixed ones (the
+64-bit units of consumer cards run at a small fraction of their 32-bit rate); that comes with the speed measurements of the port, and may
+move the lines of the table.
 
 How well it agrees: the automated tests (`fv/tests/gpu_eulerian.rs`, `fv/tests/gpu_eulerian_open.rs`, `fv/tests/gpu_eulerian_forces.rs`,
 `fv/tests/gpu_eulerian_turb.rs`) compare
@@ -446,8 +477,9 @@ full runs are not built. See VALIDATION.md, *Eulerian multiphase*.
 * **Granular beds** are held at the packing limit, not computed: no granular temperature,
   collisions or friction (kinetic theory).
 * **On the graphics card** laminar flow and the k-ω SST model with walls, inlets, pressure outlets and degassing surfaces run for now, with
-  the lift force, the wall lubrication, the bubble-induced viscosity and the turbulent dispersion (see "On the GPU"); everything else (the
-  other turbulence models, the population balance, heat, expanding gas) runs on the CPU, with the reason named.
+  the lift force, the wall lubrication, the bubble-induced viscosity and the turbulent dispersion, in 64-bit or 32-bit numbers or with the
+  mixed-precision pressure solve (see "On the GPU", which says which precision suits which case); everything else (the other turbulence
+  models, the population balance, heat, expanding gas) runs on the CPU, with the reason named.
 
 ## Sources
 

@@ -625,7 +625,9 @@ impl TwoFluid {
     /// that asks for it) and the caller runs the case on the CPU. The turbulence models and options that are not
     /// on the device (the k-ε family, Wilcox's k-ω, the curvature correction, the quadratic constitutive relation,
     /// rough walls) are named by [`Turbulence::gpu_blockers`]; the detached-eddy and large-eddy variants it accepts
-    /// for other solvers are named here, since the two-fluid solver on the device has the plain SST only.
+    /// for other solvers are named here, since the two-fluid solver on the device has the plain SST only. The precision of
+    /// the device's arithmetic (64-bit, 32-bit, or the mixed-precision pressure solve) is not a feature of the case but a
+    /// choice made when the device solver is built, so it is never named here.
     pub fn gpu_blockers(&self) -> Vec<String> {
         let mut v = Vec::new();
         let mut no = |cond: bool, what: &str| {
