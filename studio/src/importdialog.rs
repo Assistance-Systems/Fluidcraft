@@ -17,25 +17,30 @@ struct Row {
     /// What was read: its size in its own units (in metres for a 3MF file; none for a STEP file,
     /// which SolidCraft reads on import) and the names of an STL file's solids; or why not.
     read: Result<(Option<[f64; 3]>, Vec<String>), String>,
+    /// How closed an STL file's surface is (all its solids together); none for other files.
+    closure: Option<fluidcraft::surfaceops::Closure>,
 }
 
 impl Row {
     fn new(path: PathBuf) -> Row {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let mut closure = None;
         let read = match ext.as_str() {
             "stl" => fluidcraft::parts::stl_solids(&path).and_then(|solids| {
+                let all: Vec<_> = solids.iter().flat_map(|(_, t)| t.iter().copied()).collect();
+                closure = Some(fluidcraft::surfaceops::closure(&all));
                 let s = size(solids.iter().flat_map(|(_, t)| t.iter())).ok_or_else(|| format!("{} has no triangles", name_of(&path)))?;
                 Ok((Some(s), solids.into_iter().map(|(n, _)| n).collect()))
             }),
             "3mf" => fluidcraft::threemf::read(&path).map_err(|e| e.to_string()).map(|bodies| (size(bodies.iter().flat_map(|b| b.tris.iter())), vec![])),
             "step" | "stp" => Ok((None, vec![])),
-            other => Err(format!("{}: FluidCraft reads STL, 3MF and STEP files, not .{other}", name_of(&path))),
+            other => Err(format!("{}: FluidCraft reads STL, 3MF and STEP files, not .{other}. Export the part as STL or 3MF from your CAD or mesh program and import that.", name_of(&path))),
         };
         let unit = (!file_has_unit(&path)).then(|| match &read {
             Ok((Some(s), _)) => LengthUnit::guess(s.iter().copied().fold(0.0, f64::max)),
             _ => LengthUnit::M,
         });
-        Row { path, unit, read }
+        Row { path, unit, read, closure }
     }
 
     /// The size it makes, in metres, as words; or what is known instead.
@@ -115,6 +120,7 @@ impl ImportDialog {
             ui.label(RichText::new(if self.rows.len() == 1 { "Import a part" } else { "Import parts" }).size(18.0).strong());
             ui.add_space(4.0);
             ui.label("Pick the unit each STL file's coordinates are in: the size shows what it makes. CAD programs often write millimetres. A 3MF or STEP file carries its own unit.");
+            ui.weak("Supported: STL (text or binary), 3MF and STEP. Not OBJ: export it as STL or 3MF first.");
             ui.add_space(6.0);
             egui::ScrollArea::vertical().id_salt("import parts files").max_height(260.0).show(ui, |ui| {
                 egui::Grid::new("import parts grid").num_columns(4).striped(true).spacing([10.0, 6.0]).show(ui, |ui| {
@@ -165,6 +171,17 @@ impl ImportDialog {
             });
             if !several {
                 self.per_solid = false;
+            }
+            // one line per STL file: closed, or how many open edges it has
+            for r in self.rows.iter().filter(|r| r.read.is_ok()) {
+                if let Some(c) = r.closure {
+                    let line = if self.rows.len() > 1 { format!("{}: {}", name_of(&r.path), c.line()) } else { c.line() };
+                    if c.open_edges == 0 && c.non_manifold_edges == 0 {
+                        ui.weak(line);
+                    } else {
+                        ui.colored_label(crate::preflight::WARN, line);
+                    }
+                }
             }
             let problem = if let Some(r) = self.rows.iter().find(|r| r.read.is_err()) {
                 Some(format!("{} cannot be read.", name_of(&r.path)))
@@ -267,6 +284,8 @@ mod tests {
             assert!(text.iter().any(|x| x == t), "{t}: {text:?}");
         }
         assert!(text.iter().any(|x| x.starts_with("0.0002 × ")), "{text:?}");
+        assert!(text.iter().any(|x| x.ends_with("Surface is closed")), "{text:?}");
+        assert!(text.iter().any(|x| x.starts_with("Supported: STL")), "{text:?}");
         std::fs::remove_dir_all(&d).ok();
     }
 }

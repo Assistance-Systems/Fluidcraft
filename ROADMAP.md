@@ -1,9 +1,9 @@
 # FluidCraft roadmap
 
-The goal is an open-source CFD platform that can, over time, stand next to STAR-CCM+ and
-Ansys Fluent: the best user interface we can build, ready-made packages for Windows, macOS
-and Linux, GPU speed from the start, and a public validation suite so anyone can check that
-the results are right.
+The long-term goal is an open-source CFD platform that could one day stand next to STAR-CCM+ and
+Ansys Fluent. Today it is an alpha with much less validated physics. The aim: the clearest user
+interface we can build, ready-made packages for Windows, macOS and Linux, GPU speed, and a public
+validation suite so anyone can check that the results are right.
 
 ## Architecture
 

@@ -543,8 +543,18 @@ fn a_lattice_result_the_grid_cannot_resolve_is_against_best_practice() {
     let a = advice(&mut s);
     let i = find(&a, "bp.mesh.lattice_under_resolved").unwrap_or_else(|| panic!("the under-resolved lattice is flagged: {a}"));
     assert_eq!((i["severity"].as_str(), i["category"].as_str(), i["node"].as_str()), (Some("warning"), Some("mesh"), Some("meshes/Lattice")), "{i}");
+    // warnings come before tips in the list
+    let rank = |i: &Value| match i["severity"].as_str() {
+        Some("error") => 0,
+        Some("warning") => 1,
+        _ => 2,
+    };
+    let ranks: Vec<i32> = a["advice"].as_array().unwrap().iter().map(rank).collect();
+    assert!(ranks.windows(2).all(|w| w[0] <= w[1]) && ranks.contains(&1) && ranks.contains(&2), "{ranks:?}");
+    // a plain one-body part's "split it into surfaces" tip is about the geometry, not convergence
+    assert_eq!(find(&a, "bp.reports.split_parts").map(|i| i["category"].clone()), Some(json!("mesh")), "{a}");
     let message = i["message"].as_str().unwrap();
-    for want in ["24 cells across the body", "indicative only", "0.75 against about 0.44", "70 % high"] {
+    for want in ["24 cells across the body", "indicative, not validated", "0.75 against about 0.44", "70 % high"] {
         assert!(message.contains(want), "{want} missing from {message}");
     }
     assert!(i["why"].as_str().unwrap().contains("0.75") && i["source"].as_str().unwrap().contains("VALIDATION.md"), "{i}");
@@ -575,6 +585,30 @@ fn a_lattice_result_the_grid_cannot_resolve_is_against_best_practice() {
     let i = find(&a, "bp.mesh.lattice_under_resolved").unwrap();
     assert_eq!((i["severity"].as_str(), i["accepted"].as_bool()), (Some("info"), Some(true)), "{i}");
     assert!(i["message"].as_str().unwrap().contains("a first look at the wake"), "{i}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A new case at the default Draft level (16 cells across) is not flagged for being the program's
+/// own default: the quick solver's indicative forces are a tip with a one-click switch to the
+/// finite-volume solver, and the models that are not validated yet are named only when used.
+#[test]
+fn the_default_lattice_case_is_a_tip_with_a_switch_to_the_finite_volume_solver() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-advice-default-{}", std::process::id()));
+    // a ball of 0.5 m radius in air at 20 m/s: Reynolds number about 1.3e6 on 16 cells
+    let mut s = lattice_ball(&dir, 0.5, 20.0, 16);
+    let a = advice(&mut s);
+    let i = find(&a, "bp.mesh.lattice_under_resolved").unwrap_or_else(|| panic!("the quick solver's forces are noted: {a}"));
+    assert_eq!(i["severity"], "info", "{i}");
+    assert!(i["message"].as_str().unwrap().starts_with("Good for pictures and flow patterns"), "{i}");
+    assert_eq!(i["fix"]["label"], "Switch to the finite-volume solver", "{i}");
+    assert_ne!(a["verdict"]["stage"], "against_best_practice", "{a}");
+    assert!(find(&a, "bp.physics.unvalidated_models").is_none(), "{a}");
+    // the fix is a command that works as is, and the tip is gone with the lattice
+    let fix = i["fix"].clone();
+    execute(&mut s, fix["command"].as_str().unwrap(), fix["params"].clone()).unwrap();
+    let a = advice(&mut s);
+    assert!(find(&a, "bp.mesh.lattice_under_resolved").is_none(), "{a}");
+    assert!(find(&a, "bp.physics.unvalidated_models").is_none(), "{a}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

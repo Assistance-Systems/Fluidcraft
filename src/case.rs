@@ -4130,7 +4130,10 @@ impl Case {
         let bad = |e: String| io::Error::new(io::ErrorKind::InvalidData, e);
         let mut f: CaseFile = toml::from_str(text).map_err(|e| bad(e.to_string()))?;
         if f.fluidcraft_case > CASE_VERSION {
-            return Err(bad(format!("case file version {} is newer than this FluidCraft", f.fluidcraft_case)));
+            return Err(bad(format!(
+                "case file version {} is newer than this FluidCraft. Update FluidCraft (Help > About shows your version): https://github.com/Assistance-Systems/Fluidcraft/releases/latest",
+                f.fluidcraft_case
+            )));
         }
         if let Some(base) = base {
             from_folder(base, &mut f.tunnel.stl);

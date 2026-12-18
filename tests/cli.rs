@@ -24,6 +24,11 @@ impl Scratch {
         Run(o)
     }
 
+    /// A small sphere as `ball.stl`.
+    fn write_stl(&self) {
+        fluidcraft::stl::write_stl(&self.0.join("ball.stl"), &fluidcraft::stl::icosphere([0.0; 3], 0.5, 1)).unwrap();
+    }
+
     fn path(&self) -> &Path {
         &self.0
     }
@@ -84,7 +89,7 @@ fn help_goes_to_stdout_and_exits_0() {
     for a in ["--help", "-h", "help"] {
         let r = s.run(&[a]);
         assert_eq!(r.code(), Some(0), "{a}: {}", r.err());
-        assert!(r.out().starts_with("fluidcraft — a virtual wind tunnel (lattice Boltzmann CFD)"), "{a}: {}", r.out());
+        assert!(r.out().starts_with("fluidcraft — a virtual wind tunnel: finite-volume and lattice Boltzmann CFD"), "{a}: {}", r.out());
         assert!(r.out().contains("USAGE:") && r.out().contains("fluidcraft --help") && r.out().contains("fluidcraft --version"), "{a}");
         assert!(r.out().contains("EXIT CODES"), "{a}");
         assert!(r.err().is_empty(), "{a}: {}", r.err());
@@ -116,6 +121,38 @@ fn an_unknown_command_is_named_and_the_usage_follows() {
     let s = Scratch::new("unknown");
     s.run(&["frobnicate"]).assert_usage_error("error: unknown command \"frobnicate\"", true);
     s.run(&["--frobnicate"]).assert_usage_error("error: unknown command \"--frobnicate\"", true);
+}
+
+#[test]
+fn help_starts_with_example_commands() {
+    let r = Scratch::new("start-here").run(&["--help"]);
+    let out = r.out();
+    let start = out.find("START HERE:").expect("a start block");
+    assert!(start < out.find("USAGE:").unwrap());
+    assert!(out[start..out.find("USAGE:").unwrap()].contains("fluidcraft tunnel part.stl"));
+}
+
+#[test]
+fn an_unknown_option_is_named_and_stops_before_any_run() {
+    let s = Scratch::new("unknown-option");
+    s.write_stl();
+    s.run(&["tunnel", "ball.stl", "--bogus", "1"]).assert_usage_error("error: unknown option --bogus", false);
+    s.run(&["tunnel", "ball.stl", "--cell", "64"]).assert_usage_error("error: unknown option --cell", false);
+    let r = s.run(&["tunnel", "ball.stl", "--bogus"]);
+    assert!(r.err().contains("--help"), "{}", r.err());
+    s.run(&["validate", "sphere", "--bogus"]).assert_usage_error("error: unknown option --bogus", false);
+    s.run(&["validate", "cylinder", "--span", "2"]).assert_usage_error("error: unknown option --span", false);
+    s.run(&["validate", "poiseuille", "-x"]).assert_usage_error("error: unknown option -x", false);
+    let case = s.lattice_case();
+    let case = case.to_str().unwrap();
+    s.run(&["run", case, "--bogus"]).assert_usage_error("error: unknown option --bogus", false);
+    s.run(&["study", case, "--bogus"]).assert_usage_error("error: unknown option --bogus", false);
+    s.run(&["parts", case, "--bogus"]).assert_usage_error("error: unknown option --bogus", false);
+    s.run(&["mesh", "block", "2", "2", "2", "--bogus"]).assert_usage_error("error: unknown option --bogus", false);
+    s.run(&["mesh", "check", "x.msh", "--size", "1"]).assert_usage_error("error: unknown option --size", false);
+    s.run(&["solidcraft-params", "d.sc", "--bogus"]).assert_usage_error("error: unknown option --bogus", false);
+    // nothing ran: no results folder
+    assert!(!s.path().join("out").exists());
 }
 
 #[test]

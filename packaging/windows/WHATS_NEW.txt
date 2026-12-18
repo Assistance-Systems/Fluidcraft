@@ -1,5 +1,35 @@
-FluidCraft 0.11.0  (17 December 2026)
+FluidCraft 0.11.1  (18 December 2026)
 ===================================================================
+
+Fixes after the first public feedback round
+-------------------------------------------
+The examples on the start page now open at the Draft fidelity level, which finishes in
+minutes on an ordinary PC. In 0.11.0 the ball and the wing opened at a far finer grid
+(about 34 million cells for the ball, "Custom" fidelity, hours on a PC without a strong
+graphics card). Their cards now say so: raise Fidelity to get the picture shown on the
+card. The Santa example runs on the CPU; its card says how large it is.
+The sphere example now reads its file in centimetres, so Studio no longer asks you to
+pick its unit first.
+The Linux and macOS packages now hold the same examples and documentation as the Windows
+zip, so "Try an example" shows there too. They also carry a short README.txt on how to
+start FluidCraft on that system.
+README.txt now points at the start page's example cards instead of a file path.
+
+Other fixes in this round:
+- A new wind-tunnel case no longer starts as "Against best practice": the note about the
+  quick lattice solver is a tip at Draft, with a button to switch to the finite-volume solver.
+- If Studio hits an internal error it now says so in a message box before it closes.
+- Help has Getting started, the website and a place to ask questions; an unsaved case writes
+  its results under Documents\FluidCraft; the scenes a case has prepared are listed in Next.
+- Importing a mesh from Fluent, CGNS or STAR-CCM+ says plainly that it is not read yet; an
+  STL import tells you if the surface is open.
+- The command line refuses an option it does not know; fluidcraft-mcp has --version and a
+  short tool list for agent clients with a tool limit (--toolset core).
+- New since 0.11.0: the density-based (compressible) solver runs in time (steady before).
+  See CHANGELOG.md for the full list.
+
+0.11.0 (17 December 2026), still valid
+-------------------------------------------------------------------
 
 The Windows programs are signed
 -------------------------------

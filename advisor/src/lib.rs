@@ -53,6 +53,7 @@ mod solar;
 mod solid;
 mod spray;
 mod transition;
+mod unvalidated;
 mod free_surface_scale;
 mod turbulence_options;
 mod viscous_stress;
@@ -85,6 +86,7 @@ pub use roughness::{FirstCells, GroundWall, HullWall, RoughWall, RoughnessFacts,
 pub use solar::SolarFacts;
 pub use spray::{breakup_time_scale, DropletFacts, ErosionRunFacts, SprayFacts, IMPACTS_PER_FACE};
 pub use free_surface_scale::FreeSurfaceScaleFacts;
+pub use unvalidated::{Validation, FAMILIES as UNVALIDATED_FAMILIES};
 pub use turbulence_options::TurbulenceOptionFacts;
 pub use viscous_stress::ViscousStressFacts;
 pub use ventilation::VentilationFacts;

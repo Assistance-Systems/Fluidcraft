@@ -87,7 +87,52 @@ mod worker;
 mod xyplot;
 mod xyz;
 
+const HELP: &str = "\
+FluidCraft Studio: set up, run and inspect a virtual wind tunnel.
+
+USAGE:
+  fluidcraft-studio [case.fluidcraft.toml]   open the window (with a case, when one is given)
+  fluidcraft-studio --version                print the version and exit
+  fluidcraft-studio --help                   this text
+
+Studio needs a display. On a server without one use fluidcraft (the command line) or
+fluidcraft-mcp --headless (for an AI agent).
+";
+
+const NO_DISPLAY: &str = "FluidCraft Studio needs a display. On a server use fluidcraft or fluidcraft-mcp --headless.";
+
+/// Whether this computer has a display to open a window on (always assumed on Windows and macOS).
+fn has_display() -> bool {
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+        set("DISPLAY") || set("WAYLAND_DISPLAY")
+    } else {
+        true
+    }
+}
+
 fn main() -> eframe::Result {
+    // before any window: --version and --help print and exit
+    match std::env::args().nth(1).as_deref() {
+        Some("--version" | "-V") => {
+            println!("fluidcraft-studio {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("--help" | "-h") => {
+            print!("{HELP}");
+            return Ok(());
+        }
+        Some(other) if other.starts_with('-') => {
+            eprintln!("error: unknown option {other}\n");
+            eprint!("{HELP}");
+            std::process::exit(2);
+        }
+        _ => {}
+    }
+    if !has_display() {
+        eprintln!("{NO_DISPLAY}");
+        std::process::exit(1);
+    }
     bugreport::install_panic_hook();
     let opts = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
@@ -97,5 +142,14 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     let start = std::env::args().nth(1).map(std::path::PathBuf::from);
-    eframe::run_native("FluidCraft Studio", opts, Box::new(move |cc| Ok(Box::new(app::Studio::new(cc, start)))))
+    let run = eframe::run_native("FluidCraft Studio", opts, Box::new(move |cc| Ok(Box::new(app::Studio::new(cc, start)))));
+    if let Err(e) = &run {
+        // the event loop could not start: no display server answered, say so in plain words
+        let text = format!("{e:?}");
+        if text.contains("WinitEventLoop") || text.contains("EventLoop") {
+            eprintln!("{NO_DISPLAY}");
+            std::process::exit(1);
+        }
+    }
+    run
 }
