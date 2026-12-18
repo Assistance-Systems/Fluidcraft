@@ -7,6 +7,238 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+### Added
+- **A benchmark of the Eulerian two-fluid model on the GPU path, and the final wording of what the device refuses.** The new example
+  `gpu_eulerian_bench` (`cargo run --release -p fluidcraft-fv --features gpu --example gpu_eulerian_bench`) steps a three-dimensional bubble column (cells of
+  10 mm, 64 x 64 x 128 by default and 96 x 96 x 160 for 1.5 M cells, a sparger in the middle of the floor, a degassing surface or, with `--gas`, a pressure
+  outlet) on the CPU and on the device in 64-bit numbers, with the mixed-precision pressure solve (`--mixed`) and in 32-bit numbers (`--f32`), laminar or with
+  `--sst`, `--classes N` (with `--kernels turbulent` for break-up and coalescence), `--heat` and `--gas`. For each row it prints the set-up, the first step and the
+  mean, minimum and maximum of the timed steps in cell-steps per second, the differences of the volume fraction, both velocities and the pressure from the CPU's
+  after the same steps, what a step costs the host (submissions, read-backs, dispatches), the pressure iterations, the device memory the library can name and the
+  largest buffer against the binding limit; `--profile` adds the phases of a step and the kernels that move the most bytes, `--run T` a run with the hold-up, the
+  ledger and the Courant number, and a case the device does not take is printed in full and the next row is tried. **Run on a software Vulkan device only, so
+  the speed on a real graphics card is not measured** (the times there mean nothing): on 16 x 16 x 32 cells every option agrees with the CPU's after 2 steps to
+  1.5e-11 at the worst in 64-bit and mixed numbers (the continuous phase's velocity, with SST) and to 1.0e-5 in 32-bit ones, and on 524 288 cells laminar to
+  2.8e-11, with 1.59 kB of device buffers a cell. **The refusals of `GpuTwoFluid::new` are reworded in plain words:** each says what the case has and, in brackets, the
+  setting to change and what to put there, what stays on the CPU by design says "stays on the CPU" (periodic faces or interfaces, every turbulence model but k-ω
+  SST, its curvature correction and quadratic constitutive relation, rough walls), the limits are named with the limit (64 size classes, 40 with break-up or
+  coalescence, a mesh whose face vectors do not fit one 128 MiB buffer: about 1.8 M cells in 64-bit numbers), and no text mentions a work package; a device that
+  is out of memory while the case is built answers with an error instead of a panic of the graphics library. The CPU's results are unchanged, bit for bit.
+  The section "On the GPU" of the model document (`docs/models/eulerian-multiphase.md`) is rewritten for the user: what runs on the device, what does not and
+  why, which precision suits which case, what a step costs the host and how to measure the speed; the numbers of each test stay in `VALIDATION.md` and in the
+  documentation of the `gpu` module. The Studio and the case runner do not have a switch to run on the GPU: the device solver is the library's
+  (`fluidcraft-fv` with the `gpu` feature).
+- **The Eulerian two-fluid model on the GPU path runs gas that expands.** `GpuTwoFluid` now takes cases with *Gas expansion*: the dispersed gas as an ideal
+  gas whose density follows the absolute pressure (and, with heat, the phase's own temperature), its mass carried in every sub-step of the volume fraction's
+  transport with the dispersed volume flux, the dilatation and the compressibility in the pressure equation (the source and the implicit response of each
+  correction), the bubbles' diameter that follows the density (class by class with a population balance) in the forces and their Eötvös numbers, the
+  pressure level held in the cell highest against gravity where no outlet holds it, and the level flux of a degassing surface with the expansion in it,
+  all with the CPU's formulas and the CPU's order of a step. The gas's state (density, mass, dilatation, compressibility, the pressure the density was
+  taken at, the flag that says it has started, and the ledger of its mass) is taken by `load` and handed over by `to_host`, bit for bit in 64-bit numbers
+  (so the output field "Density of the dispersed phase" is filled from a device run), and `gas_mass` and `gas_mass_imbalance` are the CPU's.
+  `TwoFluid::gpu_blockers()` no longer names the gas expansion; the turbulence models and options the device does not have, more classes than it
+  carries, a table of thermal conditions that does not fit and periodic faces or interfaces still send the run to the CPU, named. **The gas adds no
+  submission and no read-back to a step**, with or without heat, SST and the size classes, in either precision (7 and 7 laminar, 8 and 8 with SST or heat,
+  9 and 9 with both; the first step 13 to 15, as without the gas), 9 dispatches and one buffer copy (11 dispatches with eight classes: 264 against 255 a
+  step on the test column of 6 x 16 cells, 408 against 399 with SST), and no kernel binds more than the 13 arrays the solver's widest ones do.
+  **Gas that expands is on the device in 64-bit numbers, with the mixed-precision pressure solve, and in 32-bit numbers where the case has no heat;
+  with heat it is refused in 32-bit numbers for the heat's reason** (the table of the precisions in `docs/models/eulerian-multiphase.md` has the
+  measurements: in 32-bit numbers the gas's mass is kept to 4.6e-8 of itself in the runs and 6.3e-8 in the deep column of 150 s, the flux of the gas
+  against the pressure ratio is the CPU's own, 1.3788 against 1.3871 at 10 m and 2.1799 against 2.2474 at 18 m, the fields of runs of 30 to 40 steps agree to
+  2.9e-4 and the deep column's velocities, step by step against the CPU, to 7.2e-4).
+  On a software Vulkan device in 64-bit numbers the start of the gas and its update on 576 cells (pressures from -2e4 to 5e5 Pa, temperatures from 270 to
+  420 K, 85 cells at the volume fraction's clamp, 83 empty) agree with the CPU's to the last bit in every field, and the transport of its mass over 5184
+  cells to the last bit in the mass and to 4.2e-16 in what crossed the boundaries; from the CPU's state one step of a column 6 m deep (the gas expands by
+  1.6 from the floor to the top) agrees to the last bit in the volume fraction, the density, the mass, the dilatation and the compressibility and to 2.8e-13
+  in the pressure (2.5e-13 at the worst), 3.2e-11 in the velocities and 7.5e-11 in the fluxes (the two sides' linear solves stop at a residual of 1e-12), with a pressure outlet, a
+  closed top held in its top cell, a degassing surface, heat, a population balance and the SST model (the CPU's own pressure without the gas's terms ends
+  7 to 9 percent away); runs of 20 to 40 steps on the CPU's time steps agree to 7.9e-13 in the volume fraction and 2.5e-11 in the fields (closed top, the
+  hold-up equal to 10 digits), 1.2e-13 and 2.7e-11 (degassing surface), 4.3e-13 and 9.8e-11 K (heat), 7.5e-13, 6.8e-13 in the classes and 1.4e-10 K (SST,
+  the turbulent population and heat), with the same sub-steps in every step. The CPU's deep column (20 m, bubbles of 4 mm, 150 s in 158 steps) has on the
+  device the CPU's flux ratios (1.3788 against 1.3871 at 10 m and 2.1798 against 2.2474 at 18 m) and the gas mass kept to 4.5e-16 of itself; step by step
+  against the CPU the sub-steps are the same in all 158 steps and the difference of the volume fraction grows from 5.5e-16 after the first step to 9.9e-9 (the
+  liquid's velocity 3.2e-6 at the end), which is the plume's amplification of the differences between the two sides' pressure solves (the CPU's own run with
+  its solves stopped at 1e-12 and at 1e-17 differs from itself by as much, and both sides stopped at 1e-17 end 30 times closer). The CPU's results are unchanged, bit for bit (`TwoFluid::init_gas`, `gas_update`, `gas_advect`, `pair_at` and `population_step`
+  are public and hidden, for the tests). Tests in `fv/tests/gpu_eulerian_gas.rs` and `fv/tests/eulerian_gpu_blockers.rs`. The speed on a real card is
+  not measured yet. See [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
+- **The Eulerian two-fluid model on the GPU path runs the heat between the phases.** `GpuTwoFluid` now takes cases with the energy equation: the
+  temperatures of both phases and the heat they exchange (W/m^3) are on the device, taken by `load` and handed over by `to_host` (so the fields
+  of the case's output that come from them are filled from a device run). `TwoFluid::gpu_blockers()` no longer names the heat; it names a table
+  of thermal conditions that does not hold one for each patch of the case, a condition with a number the device cannot take (not finite, a
+  negative heat transfer coefficient) and heat properties that are not positive finite numbers, and gas expansion and periodic faces still send
+  the run to the CPU, named. After the transport and the population balance's sources, each phase's temperature equation is assembled with the
+  CPU's formulas (the time term of the heat content, implicit upwind convection with the phase's volume flux of the transport, conduction with
+  the continuous phase's conductivity plus the eddy part, the dispersed phase's eddy part where the case sets it, the five thermal conditions
+  of the patches: adiabatic, a wall's temperature, heat flux and convection, and the inlets' temperatures), the two are solved side by side
+  (BiCGStab to the CPU's normalised residual of 1e-12) and the exchange of Ranz and Marshall, or of a constant Nusselt number, follows in every
+  cell with the cell's Sauter diameter, exact over the step. The population balance's sources are the first dispatches of the heat's submission,
+  so they run once and ahead of the heat, as on the CPU. A step with heat costs one submission and one read-back more than one without: 8 and 8
+  (9 and 9 with k-ω SST) against 7 and 7 (8 and 8), also with a population balance, and about 300 dispatches more in the test column of 6 x 16
+  cells (559 against 255 a step); `phase_times()` has the heat as its own share (41 to 47 percent of a laminar step on the software device).
+  **In 32-bit numbers heat is refused by name** (`GpuTwoFluid::new` and `from_device`): the temperatures sit near 300 K, where a 32-bit number is
+  3e-5 K apart from the next, and a heated column drifts from the CPU's by 4.6e-4 K in 20 steps and 1.3e-3 K in 60, its heat balance off by
+  2.3e-4 of the heat that came in after 20 steps (the decision asked for 1e-3 K and 1e-4), so 64-bit numbers and the mixed-precision pressure
+  solve take it. The CPU's results are unchanged, bit for bit (`TwoFluid::heat_step` is public and hidden, for the tests). On a software Vulkan
+  device in 64-bit numbers the exchange alone agrees with the CPU's formulas on 28800 cells to 1.2e-14 of the cell's temperature difference
+  and uniform sand in water relaxes with Ranz and Marshall's time constant to 1.4e-13 (the device's run is the CPU's to 0.0 K); from the CPU's
+  state one heat stage of a closed laminar column agrees to 9.1e-13 K in the temperatures and 2.5e-14 in the heat, each thermal condition of a wall
+  (a temperature, a heat flux of either sign, convection, the four sides with one each) to 8.5e-13 K, an inlet with a pressure outlet to 1.2e-11 K,
+  sand through an inlet to 2.4e-10 K (which is the host's own linear solve: with its tolerance at 1e-16 on both sides 2.8e-13 K), the k-ω SST
+  column to 4.1e-12 K, a mesh of 4900 cells (every kernel in many workgroups) to 2.6e-11 K, and the population balance's sources ahead of the heat to
+  1.7e-13 K, where the other order ends 6.4 K away; flowing columns
+  of 6 x 16 cells over 30 steps agree to 2.8e-10 K in the temperatures, 7.0e-12 in the heat and 1.1e-12 in the fields (laminar, wall temperature and
+  heat flux, constant kernels of the population balance), 9.6e-11 K, 9.3e-12 and 3.6e-13 (k-ω SST, convection wall, the turbulent kernels) and
+  1.7e-10 K (the mixed-precision pressure solve, 20 steps), and the heat balance (the phases' stored heat against what the walls and inlets
+  brought) closes to 1e-12 of the heat that moved. Tests in `fv/tests/gpu_eulerian_heat.rs` and `fv/tests/eulerian_gpu_blockers.rs`. The speed on
+  a real card is not measured yet. See [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
+- **The Eulerian two-fluid model on the GPU path runs the break-up and coalescence of the population balance.** `GpuTwoFluid` now takes
+  cases whose population balance has Luo and Svendsen's or the constant break-up and Prince and Blanch's or the constant coalescence
+  (2 to 40 classes, the case file's own range): once in a step, after the transport of the classes and before the first pressure correction,
+  one kernel per cell computes the dissipation rate from the SST model's k and eddy viscosity (the floor `dissipation_floor` alone in a laminar
+  run), the coalescence rate of every pair of classes and the break-up rate of every class at the quadrature's ten daughter sizes, runs the
+  CPU's adaptive inner loop (steps of a fifth of the fastest loss time, at most 400, the fixed-pivot distribution of the new bubbles read from
+  a table the host makes once) and scales the classes to the cell's volume fraction, and the Sauter diameters are made again for the step's
+  forces. A flag makes the sources run once in a step even when a refused multigrid solve runs the first correction's assembly again.
+  `TwoFluid::gpu_blockers()` no longer names the four kernels; it names more than 64 classes and, with a kernel, more than 40. A step still
+  costs 7 submissions and 7 read-backs, and 8 and 8 with k-ω SST, in both precisions (the sources ride on the first correction's first
+  submission); they add `3 + g` dispatches, g the groups of eight classes (5 with ten classes). The CPU's results are unchanged, bit for
+  bit (`PopBal::cell_sources` is public and hidden, for the tests). On a software Vulkan device in 64-bit numbers the kernel agrees with
+  `PopBal::sources` cell by cell, for random classes at dissipation rates of 1e-4 to 50 W/kg, volume fractions of 1e-9 to 0.4 and steps of
+  0.1 ms to 1 s, to 7.6e-16 (Prince and Blanch), 3.0e-15 (Luo and Svendsen) and 1.3e-14 (both, with a floor and a volume scale of the
+  bubbles) of the cell's volume fraction and bit for bit for the constant kernels, also where the inner loop runs out its 400 steps (up to
+  30558 asked); from the state of the CPU's SST column after 8 steps one step of the sources gives the classes to 1.6e-16 and the dissipation
+  rate to the last bit; Smoluchowski's constant coalescence and McCoy and Madras's constant break-up run on the device with the CPU's classes
+  to the last bit (the number of bubbles 0.17 and 1.55 percent from the exact solutions, the scheme's own departure); the SST column
+  with both kernels (30 steps) agrees to 1.4e-11 in the fields, 4.1e-13 in the volume fraction, 3.0e-13 in the classes and 4.6e-14 in the Sauter
+  diameter, and the same case without the sources ends 5e-2 to 5e-1 away in the classes. In 32-bit numbers (allowed) the column agrees to 7.9e-6
+  in the fields and 2.6e-7 in the classes (20 steps) and the sources from a CPU state to 1.4e-7; in 27648 cell-by-cell results 26 (14 cells) are
+  1e-4 to 2.4e-3 off, all of them cells in which the CPU's own inner loop runs out its 400 steps, where its own 32-bit arithmetic is as far
+  off. Tests in `fv/tests/gpu_eulerian_popsrc.rs`, `fv/tests/gpu_eulerian_pop.rs` and `fv/tests/eulerian_gpu_blockers.rs`. The speed on a real
+  card is not measured yet. See [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
+- **The Eulerian two-fluid model on the GPU path carries the size classes of a population balance and uses the Sauter diameter in every
+  interphase force.** `GpuTwoFluid` now runs cases with a population balance whose break-up and coalescence are both `none` (a case file
+  takes 2 to 40 size classes, the device up to 64): the classes are carried with the dispersed volume flux in the sub-stepped transport
+  exactly as the CPU does (the face value each class gets is the CPU's, the classes are scaled back to the cell's volume fraction after each
+  sub-step), each cell's Sauter mean diameter is set once per step after the transport and is the diameter the drag, the lift, the
+  lubrication, the bubble-induced viscosity and the dispersion read, the inlets take their own class shares, and the device keeps the
+  classes in chunks of eight per cell. `to_host` hands over the class fractions and the Sauter diameters, `load` takes them (a state whose
+  class count or class diameters differ from the device's is refused by name), and the Sauter diameter and the interfacial area density in
+  the field output follow from them. `TwoFluid::gpu_blockers()` no longer names a population balance without kernels; the break-up (Luo and
+  Svendsen's, a constant frequency), the coalescence (Prince and Blanch's, a constant rate) and more than 64 classes are named one by one,
+  and gas expansion, heat between the phases and periodic faces still send the run to the CPU, named. A step still costs 7 submissions and
+  7 read-backs, and 8 and 8 with k-ω SST, in both precisions; the population adds only dispatches (three per chunk of classes and planned
+  sub-step, one per chunk for the diameter: 20 more in the test column of 8 x 32 cells with ten classes, 752 against 732 laminar and 894
+  against 874 with SST in 64-bit numbers, 462 against 442 and 606 against 586 in 32-bit ones) and about 2 to 4 % of a step's time on a
+  software Vulkan device. The CPU's results are unchanged, bit for bit. On that device in 64-bit numbers the transport stage on a stirred
+  swarm (clipping at a full cell included) gives the CPU's volume fraction, every class and the Sauter diameter to the last bit for 2, 8,
+  9, 17 and 64 classes and the same number of sub-steps (up to 108), and the classes add up to the cell's volume fraction to 6.7e-16.
+  Runs against the CPU's own time steps agree to the following: bubble columns of 8 x 32 cells with ten classes (30 steps) to 1.0e-10 in
+  the fields, 6.2e-13 in the volume fraction, 2.2e-13 in the classes, 4.6e-14 in the Sauter diameter and 2.8e-11 in the ledger (with the
+  mixed-precision pressure solve over 20 steps 6.4e-11, 3.6e-13 and 3.7e-14 in the fields, the classes and the diameter); a k-ω SST column
+  with Tomiyama's lift, Antal's lubrication and Lopez de Bertodano's dispersion (20 steps) to 9.6e-12 in the fields, 6.2e-12 in the
+  turbulence, 3.6e-13 in the classes and 3.6e-14 in the diameter; a distorted three-dimensional box under a tilted gravity (12 steps) to
+  1.8e-12 in the fields and 1.4e-13 in the classes. The population moves the device's own volume fraction by 9.2e-2 in the columns, 0.13 in
+  the SST column and 6.1e-2 in the box, so the agreement shows that it is at work, and a population whose volume sits in one class of the
+  phase's own diameter reproduces the run without a population to 4.4e-13. In 32-bit numbers the columns agree to 9.7e-5 in the fields,
+  6.7e-7 in the volume fraction, 4.1e-7 in the classes and 1.9e-7 in the diameter. A state with a population goes to the host, round
+  trips unchanged in both precisions, and the CPU goes on from it to 2e-13. Tests in `fv/tests/gpu_eulerian_pop.rs` and
+  `fv/tests/eulerian_gpu_blockers.rs`. The speed on a real card is not measured yet. See
+  [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
+- **The Eulerian two-fluid model on the GPU path runs in 32-bit numbers and with the mixed-precision pressure solve, falls back when its
+  multigrid solve fails, and costs the host a submission less per step.** `GpuTwoFluid` no longer refuses `Precision::F32` or
+  `DeviceMethod::PcgAmgMixed` (64-bit state, the multigrid cycle in 32-bit numbers as the preconditioner of a 64-bit conjugate-gradient
+  solve): every kernel, pack, control block, ledger sum and test helper runs in both precisions, and `GpuTwoFluidOptions` (its default is
+  what the solver did before) chooses the pressure method, the pressure's stopping rule and the iterations the first choice gets. The
+  pressure's rule is the CPU's absolute 1e-12 in 64-bit numbers and an absolute 1e-7 in 32-bit ones: a rule relative to the initial residual
+  leaves packed sand 9 % away from the CPU's result where the absolute one is 0.08 % away, and tighter absolute rules are reachable (the
+  residual a 32-bit conjugate-gradient solve reports is its recurrence's, which keeps falling) but cost 45 % (1e-9) and 110 % (1e-12) more
+  iterations and are not reliably better (3.0e-4 and 2.0e-3 away against 7.9e-4); the turbulence's solves keep a floor of 1e-7 in 32-bit
+  numbers, and a rule that cannot stop a solve is refused by name. A pressure solve that fails goes down a ladder (multigrid-preconditioned
+  CG, Jacobi-preconditioned CG from the pressure it left, BiCGStab), a multigrid set-up that is refused hands the rest of the run to CG, a
+  step whose last rung fails completes and is flagged, and `GpuTwoFluid::pressure_report()` counts per step the solves, their iterations, the
+  rungs gone down, the solves left unconverged, the builds of the multigrid structure and the worst residual; `phase_times()` times the
+  transport, the assembly, the pressure solve, the correction and the turbulence of a step run with `profile` set. A step costs 7
+  submissions and 7 read-backs, and 8 and 8 with k-ω SST, in both precisions (one fewer of each than before; the first step costs 14 to 16),
+  because each corrector's solve is now sized by the iterations that corrector needed the step before; the turbulence's submission stays
+  apart, since its solves need the last correction in the same submission and that correction runs again after every block of the pressure
+  solve. The CPU's results are unchanged, bit for bit. On a software Vulkan device the 32-bit solver agrees with the CPU's 64-bit run to
+  5.2e-6 (a uniform swarm, 40 steps), 2.1e-4 (settling sand, 100 steps), 3.6e-4 and 7.7e-4 (a degassing and an outlet column, 60 steps),
+  2.5e-6 (lift and lubrication), 5.1e-4 (an unstable plume, whose difference grows tenfold in 20 steps), 3.8e-5 (a k-ω SST column) and
+  7.9e-4 (a packed bed of 400 cells with volume fractions past 0.6, 150 steps), the hold-up and the volumes to 7.1e-8 and the ledger to 1.5e-7
+  (the tests' bound is 1e-5); the mixed solve gives the 64-bit multigrid solve's pressure to 1.3e-13 and 20-step runs agree with the CPU to
+  4.2e-11 in the fields and 1.4e-13 in the ledger. The multigrid structure is built once in bubble columns and in packed sand, in both
+  precisions (the face coefficient of the packed bed's pressure equation varies by a factor of 2.1 in 150 steps, not by the 1e3 to 1e6 the
+  design feared: the drag couples the phases), and again in most steps in cells twice as tall as wide, where a coupling of 0.25 sits on
+  the aggregation's strength threshold of 0.25 (a threshold of 0.15 builds once; the run agrees with the CPU to 1.6e-10 all the same).
+  Which precision each class of case may use is in [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md) and in the `gpu`
+  module's documentation. Tests in `fv/tests/gpu_eulerian_f32.rs`, `fv/tests/gpu_eulerian.rs` and `fv/tests/eulerian_gpu_blockers.rs`. The
+  speed on a real card is not measured yet.
+- **The Eulerian two-fluid model on the GPU path takes k-ω SST turbulence of the liquid, the bubble-induced viscosity and the turbulent
+  dispersion.** `GpuTwoFluid` now runs cases with the k-ω SST model of the continuous phase (the code of the single-phase solver on the
+  device, advanced after the last pressure correction as the CPU does, with the wall treatment's viscosity on no-slip walls), Sato's
+  bubble-induced viscosity, the turbulent dispersion of Burns and of Lopez de Bertodano (a diffusion of the volume fraction that enters the
+  sub-stepped transport and the rate that decides how many sub-steps a step takes, so the device takes the CPU's number) and the liquid's
+  eddy viscosity in the dispersed phase; `to_host` hands over the eddy viscosity, k, ω, the wall state and the bubble-induced viscosity,
+  and `load` takes a state with turbulence. `TwoFluid::gpu_blockers()` no longer names SST turbulence, bubble-induced turbulence,
+  turbulent dispersion or the eddy viscosity in the dispersed phase; the other turbulence models (the k-ε family, Wilcox's k-ω, the
+  detached-eddy and large-eddy variants), the curvature correction, the quadratic constitutive relation, rough walls, the population
+  balance, heat between the phases, gas expansion and periodic faces still send the run to the CPU, named. A turbulent step costs one
+  submission and one read-back more than a laminar one. The CPU's results are unchanged, bit for bit. On a software Vulkan device in
+  64-bit the dispersion's diffusivity is the CPU's formula to the last bit (192 cells, volume fractions from 0 to 1, slips up to 20 m/s),
+  the transport with it takes the CPU's number of sub-steps (up to 149) and equals its fractions to the last bit, the viscosities and
+  operators assembled from a common state are the CPU's to the last bit, one pressure correction agrees to 7.5e-12 and one turbulence
+  update to 4.5e-13; the turbulent bubble column of the CPU's test (8 x 32 cells, a sparger, an outlet, 40 steps) agrees to 6.3e-13 in the
+  volume fraction, 4.3e-12 in the eddy viscosity, 1.1e-15 in the hold-up and 3.3e-13 in the ledger with the CPU's number of sub-steps in
+  every step (with the production stopping rule of the turbulence's solves, a tenth of the initial residual, on both sides: 8.6e-8 in the
+  volume fraction and 2.4e-5 in the eddy viscosity); Lopez de Bertodano's dispersion, the lift force with the turbulence and a distorted
+  three-dimensional box agree as closely (at most 8.7e-12 in the eddy viscosity), and each model moves the CPU's own volume fraction by 7.7e-5 or more over 30 steps, thousands
+  of times the tolerance of the comparison, so the agreement shows it is on the device. Tests in `fv/tests/gpu_eulerian_turb.rs` and `fv/tests/eulerian_gpu_blockers.rs`. The speed on a real card is not measured yet.
+  See [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
+- **The Eulerian two-fluid model on the GPU path takes the lift force and the wall lubrication, and controls its own time step.**
+  `GpuTwoFluid` now runs cases with the lift force (none, a constant coefficient, or Tomiyama's, which changes sign with the bubble's
+  size) and Antal's wall lubrication, and `max_dt()` and `courant(dt)` are the CPU's, read off the device: after a step they cost no
+  read-back of their own, because the Courant number of the fluxes comes back with the numbers the step reads anyway (everything the step
+  reports now comes from that one read-back). `TwoFluid::gpu_blockers()` no longer names the lift force and the wall lubrication; any turbulence model,
+  bubble-induced turbulence, turbulent dispersion, the population balance, heat between the phases, gas expansion and periodic faces still
+  send the run to the CPU, named. The CPU's results are unchanged, bit for bit. On a software Vulkan device in 64-bit the lift coefficient
+  of the three models agrees with the CPU to 1.7e-15 relative (2941 values); the assembly of a corrector from a swirling flow (twelve
+  combinations of virtual mass, lift model and lubrication, walls, no walls, a distorted three-dimensional box under a tilted gravity) to
+  3.9e-15 of the largest entry and one pressure correction to 3e-12; the bubble column of the drift-flux test (bubbles of 6 mm with both forces
+  on) over 100 steps to 3.6e-12 in the fields, its hold-up to 8e-15, every field of the output list to 2.7e-12; the same column over 6 s on
+  the device alone, with its own time-step control, holds up 7.0 % and 8.5 % less gas than Zuber and Findlay's relation with Ishii's
+  constants (the CPU test allows 12 %) and equals the CPU's run to 1.2e-13; `max_dt` is the CPU's to the last bit on a state at rest with an
+  inlet, a developed column and a state with large fluxes on the empty faces. Tests in `fv/tests/gpu_eulerian_forces.rs` and
+  `fv/tests/eulerian_gpu_blockers.rs`. The speed on a real card is not measured yet. See
+  [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
+- **The Eulerian two-fluid model on the GPU path takes inlets, pressure outlets and degassing surfaces.** `GpuTwoFluid` now runs cases
+  with inlet patches (each phase's velocity and the fraction coming in), pressure outlets (what flows back in carries the patch's fraction)
+  and degassing surfaces (the gas leaves, the liquid's level swells and settles), alone or together, and keeps the ledger of what crosses
+  the boundaries on the device (`ledger`, `volumes`, `holdup`, `imbalance`; `to_host` hands over the ledger and the level flux of the
+  degassing surface). `TwoFluid::gpu_blockers()` no longer names those three; lift, wall lubrication, any turbulence model, bubble-induced
+  turbulence, turbulent dispersion, the population balance, heat between the phases, gas expansion and periodic faces still send the run
+  to the CPU, named. The CPU's results are unchanged, bit for bit. On a software Vulkan device in 64-bit the bubble column of the CPU's test
+  (8 x 32 cells, a sparger, a degassing top, 60 steps) agrees with the CPU to 5.6e-10 in the fields, its hold-up to 8e-16 and the six
+  entries of its ledger to 1.2e-14 of what crossed, and each phase's volume is what the ledger says to 3e-15; the same column open
+  through a pressure outlet agrees to 5.2e-10, settling sand under an outlet that the water enters as well as leaves to 7e-11, a distorted
+  three-dimensional box with a sparger, a degassing side and an outlet to 2.2e-12 (closed at the top 5.7e-12), a column of 2000 cells to
+  1.5e-10; the transport from a state whose boundary fluxes go both ways has the CPU's sub-steps and fractions to the last bit and its
+  ledger to 1.3e-14, and the five sums that make the level flux of the degassing surface agree to 2e-16. Tests in
+  `fv/tests/gpu_eulerian_open.rs` and `fv/tests/eulerian_gpu_blockers.rs`. The speed on a real card is not measured yet. See
+  [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
+- **The Eulerian two-fluid model has a first slice on the GPU path.** Built with the `gpu` feature, the finite-volume solver can take
+  a closed box of laminar bubbly or particle-laden flow to the graphics card (`GpuTwoFluid`): the volume-fraction transport with its
+  sub-steps, the momentum of both phases, the partial elimination of drag, the pressure equation with three correctors and the first
+  step's projection, with the five drag laws and their packing limit, virtual mass with its convective parts, and the pinned pressure
+  of a closed domain, all on 64-bit numbers. What the device does not have yet is named in plain words by `TwoFluid::gpu_blockers()` and
+  the run goes to the CPU: inlet, outlet and degassing patches, lift, wall lubrication, any turbulence model, bubble-induced turbulence,
+  turbulent dispersion, the population balance, heat between the phases, gas expansion, periodic faces; 32-bit numbers and the
+  mixed-precision pressure solve are refused too. The CPU's results are unchanged, bit for bit. On a software Vulkan device the device
+  agrees with the CPU to 1.8e-15 in the drag laws (16016 values), to the last bit in the volume fraction's transport from a common state,
+  to 1e-15 of the largest entry in the assembled operators and pressure matrix, to 9e-13 over 40 steps of a bubble swarm and to 1.1e-10
+  over 100 steps of settling sand, and a swarm rises at the drag law's slip as on the CPU; tests in `fv/tests/gpu_eulerian.rs` and
+  `fv/tests/eulerian_gpu_blockers.rs`. The speed on a real card is not measured yet. See
+  [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
+
 ### Changed
 - **The mesh builder is about three times faster.** Every prism-layer try rebuilds the whole layered
   mesh, and 90 % of a try was `build()`, the step that matches the faces of the cells and sorts them
@@ -18,6 +250,14 @@ format or the command layer. The Windows package carries the newest version's no
   non-convex cells and honeycombs with the new and the old code and compare them.
 
 ### Fixed
+- **Prince and Blanch's coalescence efficiency in the population balance was the square root of what the paper gives.** The efficiency of two
+  bubbles meeting in turbulence is exp(−t/τ), t the time the liquid film between them needs to drain and τ the time they stay in contact
+  (Prince & Blanch 1990; the model's documentation always said so); the code took exp(−√(t/τ)). A pair of 4 mm bubbles at
+  1 W/kg merged 19 % less often than published, and pairs that need longer to drain than they stay in contact merged more often, up to
+  four times at a ratio of 3. Runs with the default coalescence kernel (`prince_blanch`) change; the constant kernels, the break-up and
+  every other model do not, and no validated case depends on it (the pipe bubble-size case is not run yet). A new test
+  (`eulerian_pb_efficiency`) checks the pair rate of eight (dissipation rate, bubble size, scale, factor, film) cases against the formulas
+  written out, to 1e-6, and that it can tell the two forms apart. The device solver's kernel had copied the old form and has the fix too.
 - **A wall the snapping left right at the angle limit got no prism layers.** The sleigh alone, meshed
   by itself, got no layers at all (an hour of retries, then "NO PRISM LAYERS"): one core face stood at
   69.9997° after snapping, and the tail of the push of a stack thinned to a 128th of its height moved it

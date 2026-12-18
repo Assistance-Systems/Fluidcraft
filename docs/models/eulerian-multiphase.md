@@ -212,6 +212,87 @@ the reported *Pressure* has it back. The time step follows a Courant number of 0
 faster phase every step (and from the terminal velocity or the inlets at the start) unless you
 set one. A run starts from a pressure that balances the starting fractions and inflows.
 
+## On the GPU
+
+Built with the `gpu` feature, the finite-volume solver can run the time step of an Eulerian case on a graphics card
+(`fluidcraft_fv::gpu::GpuTwoFluid`). The case is built on the host as always and handed over; the volume fractions, both velocities, the
+pressure and the fluxes then stay on the device from step to step and come back for output or a checkpoint (`to_host`; `load` takes a host
+state back). A case the device does not have is refused by name, in plain words with the setting to change in brackets, and runs on the CPU
+as before: the CPU path is untouched and its results are the same, bit for bit. **The Studio and the case runner have no "run on the GPU"
+switch for the finite-volume solvers yet**: the device solver is reached through the Rust API and the benchmark examples.
+
+### What runs on the device
+
+| Physics | On the GPU |
+|---|---|
+| Flow | laminar flow; the volume fraction's sub-cycled transport, the momentum of both phases with the partial elimination of drag, the pressure equation (three correctors; conjugate gradients with an aggregation multigrid cycle, which goes down to simpler solvers by itself when it does not work), the first step's projection, the time step from the Courant number (`max_dt`, `courant`) |
+| Forces | the five drag laws with the packing limit, virtual mass, buoyancy, the lift force (none, a constant coefficient or Tomiyama's), Antal's wall lubrication |
+| Turbulence | the k-ω SST model of the liquid with the CPU's wall treatments, Sato's bubble-induced viscosity, the turbulent dispersion of Burns and of Lopez de Bertodano, the liquid's eddy viscosity in the dispersed phase |
+| Population balance | size classes carried with the gas (2 to 40 in the case file; up to 64 through the API where nothing breaks up or coalesces), the inlets' own bubble sizes, the Sauter mean diameter of every cell in all the forces; break-up (Luo and Svendsen's or a constant rate) and coalescence (Prince and Blanch's or a constant rate) with the SST model's dissipation rate or the floor |
+| Heat between the phases | the temperature of each phase (convection, conduction, the five thermal conditions of the patches), the exchange of Ranz and Marshall or with a constant Nusselt number; in 64-bit numbers or with the mixed pressure solve |
+| Gas that expands | the ideal-gas density from the absolute pressure (and, with heat, the gas's own temperature), its mass and its ledger, the dilatation and compressibility in the pressure equation, the bubbles' diameter that follows the density, the pressure level held in the highest cell or by the degassing surface; with the classes, SST and heat |
+| Boundaries | no-slip and slip walls, symmetry, empty patches, inlets, pressure outlets, degassing surfaces, and the ledger of the volumes that crossed them (`volumes`, `holdup`, `imbalance`) |
+
+### What is refused, and why
+
+`GpuTwoFluid::new` returns an error that lists what the case has and the device does not, one entry each ("the GPU solver does not have: ...;
+run the case on the CPU"); `TwoFluid::gpu_blockers()` gives the same list without a card.
+
+- **Stays on the CPU by design** (the entry says so): every turbulence model but laminar and k-ω SST, among them the k-ε family that bubble
+  columns often use (so many such cases run on the CPU for now), Wilcox's k-ω and the detached-eddy and large-eddy models; the SST's curvature
+  correction, quadratic constitutive relation and rough walls; periodic faces and mesh interfaces. The port took one RANS model and checked it.
+- **Limits of the device** (the entry names the limit): more than 64 size classes, or more than 40 where break-up or coalescence is on
+  (the case file takes 2 to 40); a table of thermal conditions that does not fit the patches or holds a number the device cannot take; a mesh
+  whose face vectors do not fit in one buffer the driver binds (128 MiB through Direct3D 12: about 1.8 million hexahedra in 64-bit numbers,
+  3.6 million in 32-bit ones, by the size of the face vectors; the refusal says "use 32-bit numbers or a smaller mesh").
+- **By measurement**: heat between the phases in 32-bit numbers (see the table below).
+
+### Which precision
+
+Precision is a choice made when the device solver is built, not a feature of the case. Differences are against the CPU, on a software
+Vulkan device, of every field against its own largest entry (the per-test numbers are in `VALIDATION.md` and in the module documentation of `fv/src/gpu/mod.rs`).
+
+| Precision | What it is | Measured | Use it for |
+|---|---|---|---|
+| 64-bit (`Precision::F64`) | the CPU's arithmetic | 1e-11 to 1e-13 over 20 to 100 steps of the columns, 1e-9 or better in every such test; the 158 steps of the deep gas column 1e-8 (below) | everything; needs 64-bit floats in shaders (`SHADER_F64`) |
+| mixed (`DeviceMethod::PcgAmgMixed`) | 64-bit state; only the pressure solve's multigrid cycle in 32-bit, as the preconditioner of a 64-bit conjugate gradient | 6e-12 to 1.4e-11 (columns, 20 steps), 1.1e-8 (the deep gas column, 158 steps), 1.7e-10 K (heat) | everything, where 64-bit is slow: the answer is the 64-bit solve's to its tolerance |
+| 32-bit (`Precision::F32`) | what every card has | dilute columns 5e-6 to 8e-4 in the fields (hold-up, volumes and ledger 1e-7 or better), SST 4e-5, classes 4e-7, break-up and coalescence 8e-6, gas without heat 1.4e-4 to 2.9e-4 (gas mass kept to 4.6e-8), packed beds 2e-4 to 8e-4 and growing | statistics (hold-up, ledger, profiles), not the trajectory of a plume that meanders; beds that matter use the mixed solve |
+
+**Heat between the phases is refused in 32-bit numbers**: temperatures near 300 K are 3e-5 K apart there, a heated column drifts from the CPU's by
+1.3e-3 K in 60 steps and its heat balance is off by 2.3e-4 of the heat that came in after 20 steps, against the 1e-3 K and 1e-4 asked. Gas that expands with heat takes the
+same refusal. Which precision is faster on a card is not measured (the 64-bit units of consumer cards run at a small fraction of their 32-bit rate).
+
+### What a step costs the host
+
+7 submissions and 7 read-backs (the volume fraction's, two for each of the three pressure solves), 8 with SST, one more of each with heat; the first
+step 14 to 16, more on a big mesh where the pressure solves need more blocks of iterations. The population balance and the gas add dispatches, no submissions.
+On the software device at 0.5 million cells a step is about 20 000 dispatches, three pressure solves of about 100 multigrid iterations each, and the pressure solve is 97 percent of the step's time there.
+
+### How the agreement was checked
+
+The tests `fv/tests/gpu_eulerian*.rs` run the same case on the CPU and on a software Vulkan device in 64-bit numbers. Headline numbers: the five drag laws
+1.8e-15 (16016 values); the bubble column with a sparger and a degassing top (60 steps) 5.6e-10 in every field, hold-up 8e-16, the ledger 1.2e-14; the lateral forces
+(100 steps) 3.6e-12; the SST column (40 steps) 6.3e-13 in the volume fraction and 4.3e-12 in the eddy viscosity; the population balance (30 steps) 1e-10 in every field and 2e-13 in the classes,
+with break-up and coalescence 1e-11; heat (30 steps) 2.8e-10 K; gas that expands (20 to 40 steps) 7.9e-13 in the volume fraction and 2.5e-11 in every field. The deep gas column (20 m, 158 steps) ends
+9.9e-9 in the volume fraction and 3.2e-6 in the velocity apart: the plume amplifies the difference between the two sides' pressure solves (each stops at a residual of 1e-12), as much as the CPU's own run does
+when its solves are stopped at 1e-12 and at 1e-17. With the production stopping rule of the SST model's own linear solves in place of the tightest tolerance the 40 steps of the SST column end 8.6e-8 apart in the volume fraction and 2.4e-5 in the eddy viscosity (the two solvers stop at different iterates of the same rule). The bench example repeats the check on the column it times: 8192 cells, 2 steps, 64-bit 1e-14 to 4e-13 (volume fraction, velocities, pressure), 32-bit 4e-7 to 1e-5; 524288 cells, 2 steps, 64-bit 6.4e-12 in the volume fraction, 2.8e-11 in the velocity.
+
+### What is not measured
+
+**The speed on a real card** (a software device's times mean nothing) and how much 32-bit gains over 64-bit and mixed there; meshes of more than 0.5 million cells (the
+tests' meshes have up to a few thousand cells, the bench example ran 0.5 million for 2 steps on the software device); and long runs (the longest are 400 steps of the drift-flux column and 158 of the deep gas column).
+The device holds about 1.6 kB a cell for a laminar case in 64-bit numbers (measured at 0.5 million cells: 0.8 GB), 2.2 kB with SST, four classes, heat and gas, and about 0.95 kB in 32-bit numbers (at 8192 cells): the buffers the library can name, so at least that.
+
+### How to measure it
+
+```text
+cargo run --release -p fluidcraft-fv --features gpu --example gpu_eulerian_bench -- --n 64 64 128 --sst --classes 10 --kernels turbulent --mixed --f32 --profile
+```
+
+The example builds a three-dimensional bubble column (default 0.5 million cells, water with 4 mm bubbles, a sparger in the floor, a degassing top or with `--gas` a pressure outlet and expanding gas),
+times the first step and the next `--steps` on the device in each precision (and with `--mixed` the mixed solve) against `--cpu-steps` steps of the CPU, compares the fields after the same steps, and prints the host's cost of a step,
+the phases and kernels (`--profile`), the device memory the library can name, the largest buffer against the driver's limit, and any refusal in full; `--heat`, `--gas`, `--sst`, `--classes N` and `--run T` choose the physics and a longer run.
+
 ## In a case
 
 ```json
@@ -342,6 +423,10 @@ full runs are not built. See VALIDATION.md, *Eulerian multiphase*.
 * **Wall lubrication only at no-slip walls**; forces on walls report the pressure part.
 * **Granular beds** are held at the packing limit, not computed: no granular temperature,
   collisions or friction (kinetic theory).
+* **On the graphics card** the solver runs laminar flow and the k-ω SST model with walls, inlets, pressure outlets and degassing surfaces, the lift force, the
+  wall lubrication, the bubble-induced viscosity and the turbulent dispersion, the size classes with their break-up and coalescence, the heat between the phases
+  and gas that expands (see "On the GPU" for which precision suits which case); everything else (the other turbulence models, periodic faces and interfaces) runs
+  on the CPU, with the reason named. How fast it is on a real card has not been measured yet.
 
 ## Sources
 

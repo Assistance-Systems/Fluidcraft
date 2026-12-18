@@ -149,7 +149,7 @@ impl GpuGeom {
         let coupled = coupled_check(m)?;
         let (n, nf, ni) = (m.n_cells(), m.mesh.n_faces(), m.n_internal());
         if nf >= 1 << 31 || n >= 1 << 31 {
-            return Err(format!("mesh with {n} cells and {nf} faces does not fit 32-bit indices on the GPU"));
+            return Err(format!("mesh with {n} cells and {nf} faces does not fit 32-bit indices on the GPU (stays on the CPU: the device solvers index with 32-bit integers)"));
         }
         let rs = prec.bytes() as u64;
         let fit = |what: &str, count: usize| -> Result<(), String> {

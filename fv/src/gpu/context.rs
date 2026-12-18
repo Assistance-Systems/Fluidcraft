@@ -232,7 +232,7 @@ impl GpuContext {
         let o = pollster::block_on(oom.pop());
         match (v, o) {
             (Some(e), _) => Err(format!("GPU validation error: {e}")),
-            (_, Some(e)) => Err(format!("GPU out of memory: {e}")),
+            (_, Some(e)) => Err(format!("GPU out of memory: {e} (a smaller mesh, or 32-bit numbers where the solver runs in 64-bit ones, takes less)")),
             _ => result,
         }
     }
