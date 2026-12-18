@@ -9,8 +9,8 @@ format or the command layer. The Windows package carries the newest version's no
 
 ### Added
 - **2D mode and a NACA airfoil.** `mesh.airfoil` (Studio: Meshes > **NACA airfoil, 2D…**, the command palette) makes a 2D
-  O-grid of quadrilaterals around a NACA four-digit section (`fluidcraft_mesh::airfoil`: sharp trailing edge as NASA's
-  Turbulence Modeling Resource has it, or the blunt original; first cell from y+ and the Reynolds number, growth capped at the
+  O-grid of quadrilaterals around a NACA four-digit section (`fluidcraft_mesh::airfoil`: the original formula's trailing edge, 0.25 % of the
+  chord thick, or with `sharp` NASA's Turbulence Modeling Resource edge, which an O-grid skews; first cell from y+ and the Reynolds number, growth capped at the
   width of the cells round the wall; no cell above 70° non-orthogonality), writes it as a Gmsh file next to the case, imports
   it and makes the finite-volume solver run on it with the inlet at the Reynolds number and the angle of attack. **A 2D mesh
   knows its reference values**: the body is the walls shorter than half the domain along X (each imported surface now keeps its

@@ -462,7 +462,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "mesh.airfoil",
                 false,
-                "Make a 2D mesh around a NACA four-digit airfoil (\"0012\", \"2412\") and make it the case's 2D region: an O-grid of quadrilaterals around the wall (`wall_airfoil`) out to a circle `radius_chords` chords away, whose upstream half is `inlet` and downstream half `outlet`, one cell `thickness` thick along Z with empty front and back (a Gmsh file written next to the case, imported as by mesh.import). The airfoil lies along X with its leading edge at the origin; `alpha_deg` turns the flow at the inlet, not the airfoil. The first cell is `first_cell`, or from `y_plus` (1 when left out) and the Reynolds number: `reynolds` (which also sets the inlet speed from the fluid's viscosity and the chord) or the case's own. `chord` (1 m), `growth` (1.15), `points_around` (240), `blunt` (the original formula's blunt trailing edge instead of the sharp one NASA's Turbulence Modeling Resource uses) and `name` are optional. The finite-volume solver takes the mesh (steady k-omega SST if the case did not have it) and the coefficients of the 2D case divide by chord × thickness, so Cd and Cl are those of the section for any thickness. Returns what mesh.import returns, plus the file, the first cell, layers, chord and Reynolds number.",
+                "Make a 2D mesh around a NACA four-digit airfoil (\"0012\", \"2412\") and make it the case's 2D region: an O-grid of quadrilaterals around the wall (`wall_airfoil`) out to a circle `radius_chords` chords away, whose upstream half is `inlet` and downstream half `outlet`, one cell `thickness` thick along Z with empty front and back (a Gmsh file written next to the case, imported as by mesh.import). The airfoil lies along X with its leading edge at the origin; `alpha_deg` turns the flow at the inlet, not the airfoil. The first cell is `first_cell`, or from `y_plus` (1 when left out) and the Reynolds number: `reynolds` (which also sets the inlet speed from the fluid's viscosity and the chord) or the case's own. `chord` (1 m), `growth` (1.15), `points_around` (240), `sharp` (NASA's Turbulence Modeling Resource sharp trailing edge instead of the original formula's, 0.25 % of the chord thick, which an O-grid meshes much better) and `name` are optional. The finite-volume solver takes the mesh (steady k-omega SST if the case did not have it) and the coefficients of the 2D case divide by chord × thickness, so Cd and Cl are those of the section for any thickness. Returns what mesh.import returns, plus the file, the first cell, layers, chord and Reynolds number.",
                 mesh_airfoil,
             ),
             cmd(
@@ -1664,9 +1664,11 @@ pub struct MeshAirfoil {
     /// Points around the wall (240 when left out).
     #[serde(default)]
     pub points_around: Option<usize>,
-    /// The original formula's blunt trailing edge.
+    /// A sharp trailing edge, as NASA's Turbulence Modeling Resource has it, instead of the
+    /// original formula's, 0.25 % of the chord thick. An O-grid is skewed at a sharp edge, so the
+    /// default is the blunt one.
     #[serde(default)]
-    pub blunt: bool,
+    pub sharp: bool,
     /// How thick the 2D mesh is along Z; 0.01 m when left out.
     #[serde(default)]
     pub thickness: Option<Value>,
@@ -1702,7 +1704,7 @@ fn mesh_airfoil(s: &mut Session, p: MeshAirfoil) -> Result<Output, ApiError> {
         }
     };
     let mut spec = fluidcraft_mesh::airfoil::AirfoilSpec::new(&code, chord);
-    spec.sharp = !p.blunt;
+    spec.sharp = p.sharp;
     spec.first = first;
     spec.alpha_deg = p.alpha_deg.unwrap_or(0.0);
     if let Some(g) = p.growth {

@@ -49,10 +49,13 @@ Reynolds number 190.
 
 ## 4. Read the answer
 
-RESULT_PLACEHOLDER
+On the default mesh (240 points around, domain radius 20 chords, 1200 iterations, k-omega SST, Re 6e6, alpha 0) the drag coefficient settles slowly near **0.0116** (about 55 000 cells, 3 minutes on a laptop-class CPU). Cl stays near zero, as it must for a symmetric section.
+
+NASA's Turbulence Modeling Resource gives **0.00828** for the same case, computed on a mesh of about 230 000 cells with a *sharp* trailing edge. So this coarse run is about 40 % high. That is the honest state of the quick mesh, not a reason to trust the number: more points around the section (`points_around`), a smaller first cell and a longer run all bring it down. Treat this tutorial as a check that the whole route works, and run a mesh study (halve the cell size twice) before you quote a drag value. Cl and the pressure distribution are much less sensitive than Cd.
 
 ## What to do if it does not look like that
 
+* **The trailing edge.** The mesh uses the original NACA formula, whose trailing edge is 0.25 % of the chord thick. NASA's reference grids have a sharp one: `mesh.airfoil` takes `sharp: true` for that, but an O-grid is skewed at a sharp edge (two cells of 173°), and the advisor's mesh check will say so. Expect the drag within a few counts of the sharp-edge reference, not equal to it.
 * **The drag is far off.** Look at **Wall y+** in the run's notes: the first cell must be near 1
   for the low-y+ wall treatment. Make the mesh again with a smaller **Reynolds number** or give
   `first_cell` to `mesh.airfoil`.

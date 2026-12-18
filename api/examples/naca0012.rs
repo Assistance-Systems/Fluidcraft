@@ -16,7 +16,7 @@ fn main() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = Session::default();
     execute(&mut s, "case.set", json!({"out": dir.join("out")})).unwrap();
-    let r = execute(&mut s, "mesh.airfoil", json!({"naca": std::env::var("NACA").unwrap_or("0012".into()), "reynolds": std::env::var("RE").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(6.0e6), "alpha_deg": alpha, "points_around": around, "radius_chords": radius, "blunt": std::env::var("BLUNT").is_ok(), "first_cell": std::env::var("FIRST").ok().and_then(|v| v.parse::<f64>().ok())})).unwrap().json;
+    let r = execute(&mut s, "mesh.airfoil", json!({"naca": std::env::var("NACA").unwrap_or("0012".into()), "reynolds": std::env::var("RE").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(6.0e6), "alpha_deg": alpha, "points_around": around, "radius_chords": radius, "sharp": std::env::var("SHARP").is_ok(), "first_cell": std::env::var("FIRST").ok().and_then(|v| v.parse::<f64>().ok())})).unwrap().json;
     println!("{}", r["airfoil"]);
     if std::env::var("BND").is_ok() {
         for b in s.case.setup.regions.get(0).unwrap().boundaries.iter() {

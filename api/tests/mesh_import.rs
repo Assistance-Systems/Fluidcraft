@@ -147,7 +147,8 @@ fn each_surface_gets_a_boundary_and_one_without_is_caught_before_a_run() {
     }
     let empty = row("frontAndBack");
     assert_eq!((&empty["boundary"], &empty["type"], &empty["added"]), (&Value::Null, &json!("empty"), &json!(false)), "{r}");
-    assert_eq!(names(&s).len(), before.len() + 4);
+    // four new boundaries, and the tunnel's own default inlet gives way to the mesh's
+    assert_eq!(names(&s).len(), before.len() + 3);
     // the new inlet takes the flow in normal to it, at the tunnel's speed
     let inlet = s.case.setup.regions.get(0).unwrap().boundaries.by_name("inlet").unwrap().clone();
     assert!(matches!(inlet.kind, BoundaryKind::Inlet { given: InletGiven::Normal, speed, .. } if speed == s.case.tunnel.speed), "{inlet:?}");
@@ -156,7 +157,8 @@ fn each_surface_gets_a_boundary_and_one_without_is_caught_before_a_run() {
     execute(&mut s, "case.undo", json!({})).unwrap();
     assert_eq!(names(&s), before);
     execute(&mut s, "case.redo", json!({})).unwrap();
-    assert_eq!(names(&s).len(), before.len() + 4);
+    // four new boundaries, and the tunnel's own default inlet gives way to the mesh's
+    assert_eq!(names(&s).len(), before.len() + 3);
 
     // the finite-volume solver on it: nothing to say about its surfaces
     execute(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "laminar"}})).unwrap();

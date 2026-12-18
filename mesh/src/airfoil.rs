@@ -3,16 +3,14 @@
 //! (the 2D mesh [`crate::gmsh`] extrudes one cell thick). The wall is `wall_airfoil`, the outer
 //! circle is split into `inlet` (the half the flow comes from) and `outlet`.
 //!
-//! The grid is algebraic: layer `j` of point `i` lies a distance `d_j` out along the surface
-//! normal (so the first layers are orthogonal to the wall), blended into the point of the outer
-//! circle at the same angle as the layers get farther out. The distances grow geometrically from
-//! the first cell height, and never faster than the cells around the airfoil are wide.
+//! The grid is marched out layer by layer: each step goes along the normal of the layer before it
+//! (smoothed more the farther out, so the corners of the wall round off), turning towards the
+//! direction away from the centre as the layers go out, and the last layers are stretched onto the
+//! circle. The distances grow geometrically from the first cell height, and never faster than the
+//! cells around the airfoil are wide.
 
 use crate::geom::V3;
 use std::fmt::Write as _;
-
-/// Passes of smoothing of the wall normals.
-const SMOOTHING: usize = 0;
 
 /// What to make.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,7 +20,10 @@ pub struct AirfoilSpec {
     /// The chord, m; the leading edge is at the origin and the trailing edge at (chord, 0).
     pub chord: f64,
     /// A sharp trailing edge (the last coefficient of the thickness −0.1036, as NASA's Turbulence
-    /// Modeling Resource has it) instead of the blunt one of the original formula (−0.1015).
+    /// Modeling Resource has it) instead of the blunt one of the original formula (−0.1015), which
+    /// is 0.25 % of the chord thick. The default is the blunt one: an O-grid has only two cells at a
+    /// sharp edge, each with an angle of 173°, and they come out skewed (skewness 3.4, a wall cell
+    /// at 64° non-orthogonality); the blunt edge has two corners of about 90°.
     pub sharp: bool,
     /// Points around the wall (even, at least 40; a blunt trailing edge adds one).
     pub around: usize,
@@ -39,7 +40,7 @@ pub struct AirfoilSpec {
 
 impl AirfoilSpec {
     pub fn new(code: &str, chord: f64) -> AirfoilSpec {
-        AirfoilSpec { code: code.into(), chord, sharp: true, around: 240, first: 1e-5 * chord, growth: 1.15, radius: 100.0, alpha_deg: 0.0 }
+        AirfoilSpec { code: code.into(), chord, sharp: false, around: 240, first: 1e-5 * chord, growth: 1.15, radius: 100.0, alpha_deg: 0.0 }
     }
 }
 
@@ -128,26 +129,6 @@ pub fn generate(spec: &AirfoilSpec) -> Result<Airfoil, String> {
     let c = spec.chord;
     let s: Vec<[f64; 2]> = unit.iter().map(|p| [p[0] * c, p[1] * c]).collect();
     let n = s.len();
-    // outward unit normals; at the trailing edge the average of both sides, along +X
-    let mut nrm: Vec<[f64; 2]> = (0..n)
-        .map(|i| {
-            let (a, b) = (s[(i + n - 1) % n], s[(i + 1) % n]);
-            let t = [b[0] - a[0], b[1] - a[1]];
-            let l = t[0].hypot(t[1]).max(1e-300);
-            // the points go counter-clockwise (over the top towards the leading edge), so outward is the tangent turned by -90 degrees
-            [t[1] / l, -t[0] / l]
-        })
-        .collect();
-    // a few passes of smoothing along the wall make the layers fan out gently at the edges
-    for _ in 0..SMOOTHING {
-        let old = nrm.clone();
-        for i in 0..n {
-            let (a, b, k) = (old[(i + n - 1) % n], old[(i + 1) % n], old[i]);
-            let v = [a[0] + 2.0 * k[0] + b[0], a[1] + 2.0 * k[1] + b[1]];
-            let l = v[0].hypot(v[1]).max(1e-300);
-            nrm[i] = [v[0] / l, v[1] / l];
-        }
-    }
     let centre = [0.5 * c, 0.0];
     let r_out = spec.radius * c;
     // wall-normal distances: geometric, never much taller than wide
