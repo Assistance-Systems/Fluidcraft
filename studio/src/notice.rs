@@ -58,6 +58,12 @@ impl Notices {
         self.log_from = from;
     }
 
+    /// A case was opened or made: the notices of Studio's own runs are about the case before,
+    /// so they go (a background job goes on with its own).
+    pub fn case_changed(&mut self) {
+        self.list.retain(|n| !matches!(n.source, Source::Run { .. }));
+    }
+
     /// Studio's run ended by itself: finished (`why` is the stopping criterion that ended it) or
     /// `failed` (`why` is the error).
     pub fn run_ended(&mut self, ctx: &egui::Context, failed: bool, why: &str) {
@@ -284,5 +290,18 @@ mod tests {
         let log = vec![(false, "before".to_string()), (false, "older".to_string()), (false, "run started".to_string())];
         let out = ctx.run_ui(egui::RawInput::default(), |ui| assert_eq!(n.show(ui.ctx(), &log), None));
         out.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn a_new_case_takes_the_notices_of_the_runs_before_it() {
+        let ctx = egui::Context::default();
+        let mut n = Notices::default();
+        n.run_ended(&ctx, false, "report converged");
+        n.push(&ctx, Notice { title: "Job \"case c\" failed".into(), detail: String::new(), failed: true, source: Source::Job { id: "c".into(), run_dir: None } });
+        n.run_ended(&ctx, true, "diverged");
+        n.case_changed();
+        // the jobs run on in the background, whatever case is open
+        assert_eq!(n.list().len(), 1);
+        assert_eq!(n.list()[0].source, Source::Job { id: "c".into(), run_dir: None });
     }
 }

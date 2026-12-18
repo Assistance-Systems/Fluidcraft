@@ -732,6 +732,7 @@ impl Studio {
             Ok(r) => {
                 self.notes(&r);
                 self.run = None;
+                self.notices.case_changed();
                 self.slice_xy = None;
                 self.slice_xz = None;
                 self.clear_part();
@@ -840,6 +841,7 @@ impl Studio {
         };
         self.notes(&r);
         self.run = None;
+        self.notices.case_changed();
         self.slice_xy = None;
         self.slice_xz = None;
         self.clear_part();
