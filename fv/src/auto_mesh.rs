@@ -19,7 +19,7 @@
 //! "Generate mesh" and the run engine both mesh through these two functions.
 
 use crate::sea_mesh::buffer_layers;
-use fluidcraft_case::setup::{AutoMeshControls, AxisDirection, Domain, MeshZone, SurfaceLayers, ZoneRefine, ZoneShape};
+use fluidcraft_case::setup::{AutoMeshControls, AxisDirection, Domain, MeshZone, Mesher, SurfaceLayers, ZoneRefine, ZoneShape};
 use fluidcraft_case::zones::PhysicsZone;
 use fluidcraft_case::{Input, Resolved, Source};
 use fluidcraft_mesh::layers::{add_layers_with, LayerReport, LayerSpec};
@@ -895,6 +895,9 @@ fn mesh_error(e: MeshError) -> String {
 /// stopping with "meshing was cancelled" when it is cancelled.
 pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, String> {
     let spec = plan.spec();
+    if plan.controls.mesher != Mesher::Trimmed {
+        return generate_cut(plan, &spec, progress);
+    }
     let mut out = fluidcraft_mesh::octree::generate_with(&spec, progress).map_err(mesh_error)?;
     let mut warnings = plan.warnings();
     warnings.extend(out.warnings);
@@ -1052,6 +1055,163 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
         layers,
         warnings,
     })
+}
+
+/// How many cells a mesher makes to a cube of the octree, about, as measured on a sphere and on
+/// the sleigh: one for the trimmed mesh, 2.3 for the dual of the tetrahedra (a cell at the centre
+/// of every cube and one at a corner), 12 and a bit for the tetrahedra (the cut and the parts
+/// take some away, and the finer cells next to the parts some more).
+pub fn cells_per_cube(mesher: Mesher) -> f64 {
+    match mesher {
+        Mesher::Trimmed => 1.0,
+        Mesher::Polyhedral => 2.3,
+        Mesher::Tet => 12.5,
+    }
+}
+
+/// Tetrahedra to a cube of the octree the cap on the tetrahedra is made for: a cube makes 12.5, and
+/// 13 leaves room.
+const CUT_TETS_PER_CUBE: usize = 13;
+
+/// The most cubes of the octree a mesher cuts up. Both the tetrahedral and the polyhedral mesher
+/// make the tetrahedra first and hold a few hundred bytes for each while they do (the dual is
+/// made from them), so one cap on the tetrahedra holds for both: the polyhedral mesher's limit
+/// in cells is then the lower one.
+pub fn cube_limit(mesher: Mesher) -> usize {
+    match mesher {
+        Mesher::Trimmed => fluidcraft_mesh::octree::MAX_CELLS,
+        Mesher::Polyhedral | Mesher::Tet => (fluidcraft_mesh::octree::MAX_CELLS / CUT_TETS_PER_CUBE).max(1),
+    }
+}
+
+/// The most cells a mesher makes: above it meshing stops with an error (20 million for the
+/// trimmed mesh, 19 million tetrahedra, 3.5 million polyhedra).
+pub fn cell_limit(mesher: Mesher) -> usize {
+    (cube_limit(mesher) as f64 * cells_per_cube(mesher)).round() as usize
+}
+
+/// The tetrahedral or polyhedral mesh of a plan ([`Mesher`]): the octree's lattice of
+/// tetrahedra cut along the parts ([`fluidcraft_mesh::tetmesh`]), and for polyhedral cells its
+/// dual, with prism layers grown on its walls. The cut puts nodes on the part surface, so there
+/// is no snapping.
+fn generate_cut(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Result<AutoMesh, String> {
+    let mut warnings = plan.warnings();
+    // The cap counts the octree's cubes ([`cube_limit`]); the words of its error and the progress
+    // of refining speak of the cells of the mesh made.
+    let spec = &{
+        let mut s = spec.clone();
+        s.max_cells = s.max_cells.min(cube_limit(plan.controls.mesher));
+        s.cells_per_cube = cells_per_cube(plan.controls.mesher);
+        s
+    };
+    let tm = fluidcraft_mesh::tetmesh::generate_with(spec, &fluidcraft_mesh::tetmesh::TetOptions::default(), progress).map_err(mesh_error)?;
+    warnings.extend(tm.warnings);
+    let mesh = if plan.controls.mesher == Mesher::Polyhedral {
+        progress.at(Stage::Check, 0.0);
+        fluidcraft_mesh::polyhedral::dual(&tm.mesh).map_err(mesh_error)?
+    } else {
+        tm.mesh
+    };
+    let (mesh, layers) = grow_layers_on_cut(plan, mesh, progress, &mut warnings)?;
+    progress.check().map_err(mesh_error)?;
+    progress.at(Stage::Check, 0.5);
+    let quality = summary(&mesh);
+    if quality.bad_cells > 0 {
+        warnings.push(format!("{} cells have a face above 70° non-orthogonality or no volume", quality.bad_cells));
+    }
+    if let Some(q) = quality.detail.as_ref().filter(|q| !q.ok()) {
+        warnings.push(format!(
+            "the mesh has cells that are not closed (the faces of a cell leave a gap of up to {:.0e} of their area): the solver cannot use it; try the other mesher or another base size",
+            q.max_open_ratio
+        ));
+    }
+    progress.at(Stage::Check, 1.0);
+    Ok(AutoMesh { mesh, quality, snap: SnapReport::default(), layers, warnings })
+}
+
+/// The prism layers of the plan on the walls of a tetrahedral or polyhedral mesh: its stack
+/// (first layer, stretching, count) on every part surface a surface control leaves them on,
+/// grown over the triangles of a tetrahedral wall or the polygons of a polyhedral one. A stack
+/// that adds a cell above 70° non-orthogonality to the wall it grows from is tried again with
+/// fewer layers, as for the trimmed mesh; the mesh is handed back without layers, and says so,
+/// when none fits.
+fn grow_layers_on_cut(plan: &MeshPlan, mesh: PolyMesh, progress: &Progress, warnings: &mut Vec<String>) -> Result<(PolyMesh, LayerReport), String> {
+    let layered: Vec<String> = plan.parts.iter().enumerate().filter(|(i, _)| plan.surfaces.get(*i).is_none_or(|s| s.layers)).map(|(_, (n, _))| n.clone()).collect();
+    if plan.prism_layers.value == 0 || layered.is_empty() {
+        return Ok((mesh, LayerReport::default()));
+    }
+    // the automated mesher's settings: a stack may take half a wall cell, no prism is retracted
+    // for leaning, and the stacks thin where a cell next to them would pass 70°
+    let spec = LayerSpec::new(layered, plan.prism_layers.value, plan.first_layer.value, plan.prism_ratio.value);
+    // fewer layers, a thinner stack, where the stack does not fit the wall
+    let mut counts = vec![spec.layers];
+    let mut n = spec.layers;
+    while n > 2 {
+        n = (n * 2 / 3).max(2);
+        counts.push(n);
+    }
+    let bad_before = summary(&mesh).bad_cells;
+    let (mut grown, mut worse, mut failed) = (None, 0, None);
+    // FC_DBG_LEAN, as in the layers module: say what each stack tried came to
+    let dbg = std::env::var("FC_DBG_LEAN").is_ok();
+    for &n in &counts {
+        match add_layers_with(&mesh, &LayerSpec { layers: n, ..spec.clone() }, progress) {
+            Ok((g, r)) if summary(&g).bad_cells <= bad_before => {
+                if dbg {
+                    eprintln!("layers on the cut mesh: {n} layers fit ({} bad cells against {bad_before} without them); {r:?}", summary(&g).bad_cells);
+                }
+                grown = Some((g, r, n));
+                break;
+            }
+            Ok((g, r)) => {
+                if dbg {
+                    eprintln!("layers on the cut mesh: {n} layers leave {} bad cells against {bad_before} without them; {r:?}", summary(&g).bad_cells);
+                }
+                worse = n;
+            }
+            Err(MeshError::Cancelled) => return Err(MeshError::Cancelled.to_string()),
+            Err(e) => failed = Some(e),
+        }
+    }
+    let Some((grown, r, kept)) = grown else {
+        warnings.push(match (worse, failed) {
+            (n, _) if n > 0 => format!("prism layers with up to {} layers left cells above 70° non-orthogonality, so they were left out", counts[0]),
+            (_, Some(e)) => format!("NO PRISM LAYERS were made, the wall has none: {e}; a smaller surface size or fewer layers may fit"),
+            _ => "NO PRISM LAYERS were made, the wall has none".to_string(),
+        });
+        return Ok((mesh, LayerReport::default()));
+    };
+    if kept < spec.layers {
+        warnings.push(format!("the prism layers failed with {} layers and were made with {kept}: a smaller surface size or fewer layers gives a stack that fits", spec.layers));
+    }
+    // every layered wall face carries `kept` prism cells
+    let layered = r.prism_cells / r.layers.max(1);
+    if r.thin_faces * 10 > layered {
+        warnings.push(format!(
+            "the prism layers are under half their planned thickness on {} of {layered} wall faces ({:.0}%): the wall cells of the {} are thin there, so the stack was thinned to fit and its first layer is thinner than planned",
+            r.thin_faces,
+            100.0 * r.thin_faces as f64 / layered.max(1) as f64,
+            if plan.controls.mesher == Mesher::Polyhedral { "polyhedra" } else { "tetrahedra" }
+        ));
+    }
+    // the size jump from the last layer to the (shrunk) wall cell above it
+    let (h, ratio, first) = (plan.surface_size.value, plan.prism_ratio.value, plan.first_layer.value);
+    let last = first * ratio.powi(kept as i32 - 1);
+    let above = h - stack(first, ratio, kept).min(0.5 * h);
+    if last < 0.2 * above {
+        let fix = if plan.prism_layers.is_auto() { "use a smaller base size" } else { "let FluidCraft choose the layer count (0)" };
+        warnings.push(format!("the last prism layer ({}) is {:.0} times thinner than the wall cell above it ({}): {fix}, or use a larger target y⁺ with wall functions", m(last), above / last, m(above)));
+    }
+    if r.unlayered_faces > 0 {
+        // every layered wall face carries `layers` prism cells
+        let walls = r.unlayered_faces + r.prism_cells / r.layers.max(1);
+        warnings.push(format!(
+            "{} of {walls} wall faces ({:.0}%) have no prism layers: their prisms would fold or leave a cell beside them above 70° non-orthogonality (sharp edges, thin parts); a smaller surface size gives more even wall faces",
+            r.unlayered_faces,
+            100.0 * r.unlayered_faces as f64 / walls as f64
+        ));
+    }
+    Ok((grown, r))
 }
 
 /// The quality summary of any polyhedral mesh.
@@ -1326,6 +1486,67 @@ mod tests {
         // the cube is cut out
         let fluid = (p.max[0] - p.min[0]) * (p.max[1] - p.min[1]) * (p.max[2] - p.min[2]) - 0.16;
         assert!((a.mesh.volume() - fluid).abs() < 0.05, "{} vs {fluid}", a.mesh.volume());
+    }
+
+    #[test]
+    fn the_cell_limits_follow_what_each_mesher_makes_of_a_cube() {
+        assert_eq!(cell_limit(Mesher::Trimmed), 20_000_000);
+        let (tet, poly) = (cell_limit(Mesher::Tet), cell_limit(Mesher::Polyhedral));
+        assert!((19_000_000..20_000_000).contains(&tet) && (3_400_000..3_700_000).contains(&poly), "{tet} {poly}");
+        // the dual is made of the tetrahedra: one cap on the cubes holds for both
+        assert_eq!(cube_limit(Mesher::Tet), cube_limit(Mesher::Polyhedral));
+        assert_eq!(cube_limit(Mesher::Trimmed), 20_000_000);
+    }
+
+    #[test]
+    fn tetrahedral_and_polyhedral_meshers_cut_the_part_out_of_the_same_octree() {
+        let parts = vec![("Part/surface".to_string(), cube([0.0; 3], [1.0, 0.4, 0.4]))];
+        let flow = Flow { speed: 10.0, nu: 1.5e-5, y_plus: 1.0, resolve_wall: false, inviscid: false };
+        let make = |m: Mesher, layers: usize| {
+            let c = AutoMeshControls { mesher: m, ..Default::default() };
+            let p = plan_with(&parts, &domain(), 1.0, layers, &c, flow).unwrap();
+            let fluid = (p.max[0] - p.min[0]) * (p.max[1] - p.min[1]) * (p.max[2] - p.min[2]) - 0.16;
+            (generate(&p).unwrap(), fluid)
+        };
+        let (trimmed, _) = make(Mesher::Trimmed, 0);
+        let (poly, fluid) = make(Mesher::Polyhedral, 3);
+        let (tet, _) = make(Mesher::Tet, 3);
+        for (name, a) in [("polyhedral", &poly), ("tet", &tet)] {
+            assert!((a.mesh.volume() - fluid).abs() < 0.05, "{name}: {} vs {fluid}", a.mesh.volume());
+            assert!(a.quality.min_volume > 0.0, "{name}: {:?}", a.quality);
+            assert!(a.mesh.patch("Part/surface").is_some_and(|p| p.len > 0), "{name}");
+            for s in fluidcraft_case::setup::DOMAIN_SURFACES {
+                assert!(a.mesh.patch(s).is_some(), "{name} {s}");
+            }
+        }
+        // the same octree: a polyhedral mesh has two cells where the trimmed one has one (the dual
+        // has a cell at the centre of every cube and one at a corner), and a tetrahedral one 12
+        let ratio = poly.quality.cells as f64 / trimmed.quality.cells as f64;
+        assert!(ratio > 1.3 && ratio < 3.5, "{ratio}: {} polyhedra against {} hexahedra", poly.quality.cells, trimmed.quality.cells);
+        let faces = |a: &AutoMesh| {
+            let h = a.mesh.face_count_histogram();
+            h.iter().map(|x| x.0 * x.1).sum::<usize>() as f64 / h.iter().map(|x| x.1).sum::<usize>() as f64
+        };
+        // tetrahedra with prisms (three-sided, five faces) on the wall
+        assert!(faces(&poly) > 10.0, "{}", faces(&poly));
+        let hist = tet.mesh.face_count_histogram();
+        assert!(hist.iter().all(|&(f, _)| f == 4 || f == 5), "{hist:?}");
+        // the solver's rule for a mesh of polyhedra (no extra pressure pass) takes the dual and nothing else
+        let per_cell = |a: &AutoMesh| crate::FvMesh::new(a.mesh.clone()).faces_per_cell();
+        assert!(
+            per_cell(&poly) > 8.0 && per_cell(&trimmed) < 8.0 && per_cell(&tet) < 8.0,
+            "{} {} {}",
+            per_cell(&poly),
+            per_cell(&trimmed),
+            per_cell(&tet)
+        );
+        // prism layers stand on the walls of both: a stack of three on nearly every wall face (not
+        // where a prism would fold, at the box's edges), the mesh's volume unchanged
+        for (name, a) in [("polyhedral", &poly), ("tet", &tet)] {
+            let walls = a.layers.unlayered_faces + a.layers.prism_cells / a.layers.layers.max(1);
+            assert!(a.layers.layers == 3 && a.layers.prism_cells > 0 && a.layers.unlayered_faces * 4 < walls, "{name}: {:?}", a.layers);
+            assert!(!a.warnings.iter().any(|w| w.contains("NO PRISM LAYERS") || w.contains("not made")), "{name}: {:?}", a.warnings);
+        }
     }
 
     #[test]

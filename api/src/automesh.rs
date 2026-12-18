@@ -128,6 +128,24 @@ fn wake_rows(p: &MeshPlan) -> Vec<PlanRow> {
     vec![onoff, dir, len, spread]
 }
 
+/// What the three meshers are good for, for the row's hover text.
+const MESHER_HELP: &str = "Trimmed hexahedra are the fastest per cell. Polyhedra (mostly 14 faces) come from the same octree with about 2.3 times the cells, each with 14 neighbours instead of 6, and cost more per cell. Tetrahedra are the most robust round difficult shapes, about 12 to every cube of the octree. Prism layers are grown on all three. The last two stop at fewer cells than the trimmed mesh's 20 million: about 19 million tetrahedra, 3.5 million polyhedra.";
+
+/// The choice of mesher: trimmed unless you picked another.
+fn mesher_row(c: &AutoMeshControls) -> PlanRow {
+    use fluidcraft::case::Mesher;
+    let m = c.mesher;
+    let r = if m.is_default() {
+        Resolved::auto(m, "mesh.mesher", "trimmed hexahedral cells, the choice for most cases", vec![])
+    } else {
+        Resolved::user(m)
+    };
+    let mut row = row("mesher", "Mesher", &r, Mesher::ALL.iter().position(|x| *x == m).unwrap_or(0) as f64, m.label().to_string());
+    row.word = Some(m.word().to_string());
+    row.explain = format!("{} {MESHER_HELP}", row.explain);
+    row
+}
+
 /// The plan's sizes in the order the mesher uses them.
 pub fn plan_rows(p: &MeshPlan) -> Vec<PlanRow> {
     let b = p.base_size.value;
@@ -155,6 +173,7 @@ pub fn plan_rows(p: &MeshPlan) -> Vec<PlanRow> {
         row(field, label, r, on.unwrap_or(0.0), text)
     };
     let mut rows = vec![
+        mesher_row(c),
         len("base_size", "Base size", &p.base_size),
         share("surface_size", "Surface cell size", &p.surface_size, c.surface_size),
         local("curvature", "Curvature refinement", &p.curvature, "points per circle"),
@@ -423,8 +442,8 @@ pub fn plan_json(name: &str, p: &MeshPlan) -> Value {
         "surface_controls": surface_controls_json(p),
         "warnings": p.warnings(),
         "planned_cells": crate::mesh::estimate_cells(p),
-        "cell_limit": fluidcraft_mesh::octree::MAX_CELLS,
-        "cell_limit_text": crate::mesh::cell_limit_text(Some(crate::mesh::estimate_cells(p)), fluidcraft_mesh::octree::MAX_CELLS),
+        "cell_limit": fluidcraft_fv::auto_mesh::cell_limit(p.controls.mesher),
+        "cell_limit_text": crate::mesh::cell_limit_text(Some(crate::mesh::estimate_cells(p)), fluidcraft_fv::auto_mesh::cell_limit(p.controls.mesher)),
         "change": format!("set any size with value.set on node \"meshes/{name}\" and the field of its row (\"0.4 m\", or \"5 %\" of the base size for the surface and wake cell sizes and the total thickness; prism_layers 0 makes none; wake \"off\" or \"on\", wake_direction \"+x\" … \"-z\", wake_length in part lengths, wake_spread in degrees), and hand it back with value.reset: what you leave automatic follows what you set. Give some surfaces a cell size of their own or no prism layers with mesh.control.add. Add refinement zones (a sphere, box or cylinder with a cell size, in metres) for finer cells where the flow needs them with mesh.zone.add, and change or delete them with mesh.zone.set and mesh.zone.delete. A physics zone refines its own shape by its model (physics_zones); its refine, set with zone.set, is \"auto\", \"off\" or {{\"size\": m}}"),
     })
 }

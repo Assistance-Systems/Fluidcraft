@@ -125,6 +125,9 @@ pub struct FvSolver {
     sliding: Option<crate::interface::case::SlidingZone>,
     /// Steady iterations that limit the convection gradient (the robust start).
     start_iterations: usize,
+    /// The mesh is made of tetrahedra: the convection gradient stays limited for the whole run
+    /// (see [`FvSolver::new`]).
+    tetrahedral: bool,
     /// The time discretisation of a run in time: BDF2 unless the numerics ask for first order.
     time_scheme: crate::ops::TimeScheme,
     /// The solver's own numerics, as built: what a value you hand back returns to.
@@ -1093,6 +1096,41 @@ impl FvSolver {
         // sphere's automated mesh diverged at 0.8 and at 0.7); a transient one converges within
         // each step.
         flow.settings.alpha_u = if transient { 0.9 } else { 0.6 };
+        // Pressure passes: a run on a mesh of polyhedra (the dual of a tetrahedral mesh, or one
+        // made by another mesher; more than 8 faces to a cell on average) takes no extra pass.
+        // Its faces are warped and its wall cells thin next to tall ones, and with the second solve
+        // of an iteration the explicit non-orthogonal correction outgrew the orthogonal part: the
+        // Re 100 sphere diverged within 8 iterations on a mesh whose worst face was 57° off, and
+        // started from uniform flow in time it diverged within 6 steps (at a step of 20 s and of
+        // 5 s). One solve to an iteration, whose correction the outer iterations converge, holds in
+        // both, and a steady run ends on the same answer with either.
+        let per_cell = flow.m.faces_per_cell();
+        if per_cell > 8.0 {
+            flow.settings.non_orth_correctors = 0;
+        }
+        // Pressure relaxation: a steady run on a mesh of tetrahedra or polyhedra (fewer than 5 or
+        // more than 8 faces to a cell; hexahedra have 6 to 7) takes 0.7 where SIMPLEC takes 1.0.
+        // At 1.0 the iteration sits on the edge of stability there: the Re 100 sphere on a coarse
+        // polyhedral mesh (36 thousand cells, worst face 61° off, one root-cell size of several
+        // that run) diverged within 70 iterations, and on tetrahedra a disturbance from the
+        // inlet grew to 32 times the free stream before it died away. At 0.9 and below both
+        // converge, with the drag's path the same to four digits at 1.0, 0.8 and 0.5 where both
+        // converge: the pressure follows the velocity, which the momentum relaxation sets the
+        // pace of, so nothing is lost. (The trimmed mesh without prism layers diverges at 1.0
+        // the same way and converges at 0.8; its automatic value is left as it was until the
+        // steady validation cases have been run with the change.) A run in time keeps 1.0: its
+        // time term holds the iteration.
+        if !transient && !(5.0..=8.0).contains(&per_cell) {
+            flow.settings.alpha_p = 0.7;
+        }
+        // Convection gradient: on a mesh of tetrahedra (4 faces to every cell) it stays limited
+        // (Barth–Jespersen) for the whole run, steady or in time; on other meshes the limiter is
+        // released after the robust start. Unlimited, a disturbance grew upstream of the Re 100
+        // sphere at the edge of the refinement after about 300 iterations (3 U at 450, with the
+        // drag falling 3 % and no sign of stopping), and in time after about 130 steps; limited,
+        // the same sphere holds for 700 iterations and settles. The numerics' robust start
+        // still sets the limiter's length for a steady run.
+        let tetrahedral = per_cell < 5.0;
         crate::periodic::add_drivers(&mut flow, reg, &node, &pairs, rho)?;
         let mut mixing = match mixing_plan {
             Some(p) => Some(p.build(&flow, &wall_patches)?),
@@ -1185,7 +1223,8 @@ impl FvSolver {
             solid_notes,
             gases,
             sliding,
-            start_iterations: LIMITED_START,
+            start_iterations: if tetrahedral { usize::MAX } else { LIMITED_START },
+            tetrahedral,
             time_scheme: crate::ops::TimeScheme::Bdf2,
             own_numerics: None,
             fire,
@@ -2049,7 +2088,7 @@ impl Solver for FvSolver {
         // start_iterations (LIMITED_START unless set) it runs on to the unlimited (and more accurate) solution
         // (with a turbulence model the face values are bounded per face as well, see
         // momentum_convection)
-        self.flow.limit_convection = !self.transient && self.steps < self.start_iterations;
+        self.flow.limit_convection = if self.transient { self.tetrahedral } else { self.steps < self.start_iterations };
         // a fire's fuel comes in at the surroundings' temperature, against the latest one
         if let Some(f) = &self.fire {
             f.refresh(&mut self.flow);
@@ -2168,7 +2207,7 @@ impl Solver for FvSolver {
         if let Some(t) = self.flow.turbulence.as_mut() {
             t.convection = if n.turbulence_convection == Some(Order::First) { Convection::Upwind } else { Convection::LimitedLinear };
         }
-        self.start_iterations = n.start_iterations.unwrap_or(LIMITED_START);
+        self.start_iterations = n.start_iterations.unwrap_or(if self.tetrahedral { usize::MAX } else { LIMITED_START });
         // the expert settings of the linear solvers (their defaults are what the solver always used)
         let own = crate::simple::LinearControls::default();
         self.flow.linear.pressure.rel_tol = n.pressure_tolerance.unwrap_or(own.pressure.rel_tol);

@@ -2583,12 +2583,69 @@ impl MeshLength {
     }
 }
 
+/// What kind of cells the automated mesh is made of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum Mesher {
+    /// Hexahedral cells from an octree cut by the parts and snapped onto them (trimmed mesh): the
+    /// fastest per cell, and the one with prism layers.
+    #[default]
+    Trimmed,
+    /// Tetrahedra: the octree's lattice cut along the parts, 12 to every cube of the octree.
+    /// Robust round any shape.
+    Tet,
+    /// Polyhedral cells of mostly 14 faces (the dual of the tetrahedra): two to every cube of the
+    /// octree, each with 14 neighbours instead of 6.
+    Polyhedral,
+}
+
+impl Mesher {
+    pub const ALL: [Mesher; 3] = [Mesher::Trimmed, Mesher::Tet, Mesher::Polyhedral];
+
+    pub fn is_default(&self) -> bool {
+        *self == Mesher::Trimmed
+    }
+
+    /// The word of the case file and of `value.set`: "trimmed", "tet" or "polyhedral".
+    pub fn word(self) -> &'static str {
+        match self {
+            Mesher::Trimmed => "trimmed",
+            Mesher::Tet => "tet",
+            Mesher::Polyhedral => "polyhedral",
+        }
+    }
+
+    /// The name Studio shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Mesher::Trimmed => "Trimmed (hexahedra)",
+            Mesher::Tet => "Tetrahedra",
+            Mesher::Polyhedral => "Polyhedra",
+        }
+    }
+
+    /// The mesher a word or another name for it stands for ("hex", "tetrahedral", "poly" …).
+    pub fn parse(text: &str) -> Option<Mesher> {
+        let t = text.trim().to_lowercase().replace([' ', '-', '_'], "");
+        Some(match t.as_str() {
+            "trimmed" | "trim" | "hex" | "hexa" | "hexahedra" | "hexahedral" | "hexdominant" | "cartesian" | "auto" => Mesher::Trimmed,
+            "tet" | "tets" | "tetra" | "tetrahedra" | "tetrahedral" | "tetrahedron" => Mesher::Tet,
+            "polyhedral" | "polyhedra" | "polyhedron" | "poly" | "polyhedralmesh" => Mesher::Polyhedral,
+            _ => return None,
+        })
+    }
+}
+
 /// The automated mesh's settings beyond its base size and prism layer count, each automatic
 /// (`None`) until you set it. FluidCraft works the automatic ones out from the part, the flow
 /// and the settings you made; a case written before they existed has them all automatic.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AutoMeshControls {
+    /// The kind of cells (automatic: trimmed hexahedra).
+    #[serde(default, skip_serializing_if = "Mesher::is_default")]
+    pub mesher: Mesher,
     /// Cell size on the parts' surfaces (automatic: the base size halved four times).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_size: Option<MeshLength>,

@@ -8,6 +8,35 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **Polyhedral and tetrahedral meshers for the automated mesh.** A new row "Mesher" (case field
+  `controls.mesher`, `value.set` field `mesher`, glossary entry, Studio: the mesh's panel) picks the kind of cells:
+  **Trimmed** hexahedra (as before, the default), **Polyhedra** (mostly 14 faces, each cell with 14 neighbours instead of 6)
+  or **Tetrahedra**. All start from the octree's refinement. The octree's cubes become a lattice of tetrahedra
+  (`fluidcraft_mesh::octree::bcc_lattice`: a node at each cube's centre, a bipyramid over each shared face), the part is cut
+  out of it the way an isosurface is cut out of a field (`fluidcraft_mesh::tetmesh`: the surface's crossings of the lattice
+  edges become nodes, nodes close to the surface move along their edge onto it, and the few flat tetrahedra that remain are
+  straightened by the existing point optimiser), and a polyhedral mesh is the dual of that
+  (`fluidcraft_mesh::polyhedral::dual`; a wall cell has one wall face, a polygon through the midpoints and centroids of the
+  surface triangles round its point, as in STAR-CCM+). Their points lie on the part, so there is no snapping. On the Rudolph part
+  (surface cells 37 mm): trimmed 95 k cells in 26 s, polyhedra 215 k cells (13.6 faces each) in about 25 s with 2 cells above
+  70°, tetrahedra 1.2 M cells in about 18 s with none. **Prism layers are grown on their walls** like on the trimmed mesh
+  (`layers::add_layers_with`, over the triangles of a tetrahedral wall and over the wall polygons of a polyhedral one; a stack
+  that would add a bad cell is tried again with fewer layers). On the Rudolph part with the automatic plan (14 layers, the
+  first 36 µm): tetrahedra 1.51 M cells with layers on all 20 386 wall faces and no cell above 70° in 47 s; polyhedra 358 k
+  cells with layers on all but 43 of 10 221 wall faces and 5 cells above 70° (74° at the worst) in 321 s, nearly all of it the
+  layers' 26 rebuilds. **A polyhedral wall cell is thin** (the dual of one wall point), so its stack is thinned to fit: 98 % of
+  those wall faces carry under half the planned thickness (61 % of the tetrahedral ones), and the mesh's warning says how many. The planned-cell estimate follows the number of cells each kind makes (2.3 polyhedra or 12.5 tetrahedra to a cube
+  of the octree), and so does the cell limit: both build the tetrahedra first, so they stop at about 19 million
+  tetrahedra or 3.5 million polyhedra, against the trimmed mesh's 20 million. The mesher says so when every cell is inside a
+  part or no cell touches any (a size in the wrong unit), when one part is missing from the mesh, when a part's wall has
+  an unlikely area, when the warping turned tetrahedra inside out, and when the polyhedral mesher meets two parts, or a part and a side of the domain, touching
+  along a line (it stops there; the tetrahedral and the trimmed mesher can).
+  Fixed on the way: a large octree neighbour across a face came in two pieces and made 104 flat tetrahedra in the lattice.
+  Parts that cross or rest on a side of the domain (a half model on its symmetry plane, a box on the floor) are cut cleanly
+  there: nodes in a side move along it onto the part, and the nodes of a face lying flat on the side count as inside. A half
+  ball had 61 cells above 70° and a skewness of 15, and now none and 1.2; a box on the floor had a footprint 15 % too small
+  (tests in `mesh/tests/cut_meshers.rs`: a box on the floor, a half ball, a pipe through the domain, a thin plate, parts that
+  touch at a point or along a line, a box standing on an edge of the floor, an open surface, degenerate triangles, any unit).
 - **A benchmark of the Eulerian two-fluid model on the GPU path, and the final wording of what the device refuses.** The new example
   `gpu_eulerian_bench` (`cargo run --release -p fluidcraft-fv --features gpu --example gpu_eulerian_bench`) steps a three-dimensional bubble column (cells of
   10 mm, 64 x 64 x 128 by default and 96 x 96 x 160 for 1.5 M cells, a sparger in the middle of the floor, a degassing surface or, with `--gas`, a pressure
@@ -273,6 +302,29 @@ format or the command layer. The Windows package carries the newest version's no
 - **`gpu_les_bench --constant 0` did not switch the subgrid model off.** The case layer drops a constant of 0 and the model keeps its own (C_w 0.325),
   so a run meant to show the convection scheme alone still had the model's dissipation. The option now stops with a message unless the constant is above
   0 (1e-6 leaves the scheme alone), and the header of the run prints the convection scheme that the model selects.
+- **Meshes of polyhedra and tetrahedra no longer diverge or swing in the flow solver.** Three rules in `FvSolver::new`, found by
+  running the Re 100 sphere on the new meshers (`api/tests/mesher_sphere_fv.rs`); numerics you set yourself still win. (1) *No
+  extra pressure pass on polyhedra.* The sphere diverged within 8 iterations on the polyhedral mesher's mesh although its worst
+  face was only 57° off orthogonal: the second pressure solve of an iteration made the explicit non-orthogonal correction outgrow
+  the orthogonal part, at the thin wall cells next to tall ones. A run on a mesh with more than 8 faces to a cell on average
+  (`FvMesh::faces_per_cell`) now takes no extra pressure pass when "Mesh correction passes" is automatic (the outer iterations
+  converge the correction; the limited correction holds it too); started from uniform flow in time the same sphere diverged
+  within 6 steps, at a step of 20 s and of 5 s, and runs without the pass. (2) *Pressure relaxation 0.7 in a steady run on
+  polyhedra or tetrahedra* (SIMPLEC's 1.0 before): at 1.0 the iteration sits on the edge of stability there. The sphere on a
+  coarse polyhedral mesh (root cell 1.4 m, 36 k cells, worst face 61°; the root cells 1.2, 1.3, 1.45, 1.5, 1.6 and 2.0 ran)
+  diverged within 70 iterations, with first-order convection too, and on tetrahedra (191 k cells) a disturbance from the inlet
+  grew to 32 times the free stream before it died away; at 0.9 and below both converge. The drag's path is the same to four
+  digits at 1.0, 0.8 and 0.5 on the meshes that converge at all (the pressure follows the velocity, which the momentum
+  relaxation sets the pace of), so the answer and the iterations it takes stay. A run in time keeps 1.0. (3) *Tetrahedra keep
+  the convection gradient limited for the whole run*, steady or in time. Released from the limiter after the robust start, a
+  disturbance grew upstream of the sphere at the edge of the refinement after about 300 iterations (3 U at 450 and rising, the
+  drag falling 3 % with it; in time after about 130 steps), where the limited run holds for 700 iterations and settles; polyhedra
+  and hexahedra ran 700 iterations and 300 steps without the limiter. The steady run now ends on C_D 1.137 on 87 k polyhedra
+  and 1.143 on 184 k tetrahedra (they take about 400 iterations to settle), against the literature's 1.087 (the mesh and the domain's blockage account for part of the
+  difference). Hexahedral meshes run as before. Not changed here: the trimmed mesh without prism layers
+  (`controls.no_prism_layers`) diverges at a pressure relaxation of 1.0 the same way at Re 100 (within 30 iterations on 36 k
+  cells) and converges at 0.8; its automatic value stays 1.0 until the steady validation cases have been run with the change
+  (set "Pressure under-relaxation" to 0.8 for such a run).
 - **Prince and Blanch's coalescence efficiency in the population balance was the square root of what the paper gives.** The efficiency of two
   bubbles meeting in turbulence is exp(−t/τ), t the time the liquid film between them needs to drain and τ the time they stay in contact
   (Prince & Blanch 1990; the model's documentation always said so); the code took exp(−√(t/τ)). A pair of 4 mm bubbles at

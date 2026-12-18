@@ -1634,6 +1634,7 @@ you** with **Reset**, as STAR-CCM+'s default controls do; type a value of your o
 
 | Row | Automatic | Yours to set |
 |---|---|---|
+| Mesher | Trimmed (hexahedra) | **Polyhedra** or **Tetrahedra** |
 | Base size | a quarter of the part's length | in metres; every other size follows it |
 | Surface cell size | the base size halved four times (6.25 %) | in mm, or **% of base**, which follows the base size |
 | Curvature refinement | off | points per circle, 4 to 200 (36 is common) |
@@ -1650,6 +1651,23 @@ you** with **Reset**, as STAR-CCM+'s default controls do; type a value of your o
 | First layer thickness | from the y+ and a flat plate's skin friction | in mm; the y+ follows |
 | Prism layer ratio (stretching) | what fills the total thickness (1.05 to 1.5) | 1 to 2; the layer count follows |
 | Prism layer total thickness | up to 0.45 of the surface cell | in mm or % of base; the ratio, else the first layer, follows |
+
+**Mesher** picks the kind of cells (STAR-CCM+'s Trimmer, Polyhedral and Tetrahedral meshers).
+All three start from the same octree of cubes, refined by the same sizes. **Trimmed** (the
+default) makes hexahedra: the fastest per cell.
+**Polyhedra** make a cell round every corner and every centre of the octree's cubes (about 2.3
+times as many cells as the trimmed mesh at the same sizes), mostly of 14 faces, so each has 14
+neighbours instead of 6; they cost more per cell. **Tetrahedra** cut the octree's lattice into 12
+to every cube and are the most robust round difficult shapes. Both put their points on the part's
+surface, so there is no snapping (a polyhedral cell at the wall has one wall face), and the cut can
+leave a few small cells on the wall that the quality check reports. Both build the tetrahedra
+first, so they stop at fewer cells than the trimmed mesh's 20 million: about 19 million
+tetrahedra or 3.5 million polyhedra (`cell_limit` in the plan says which). Prism layers are
+grown on the walls of all three: on a tetrahedral wall over its triangles, on a polyhedral one over
+its wall polygons. A polyhedral wall cell is thin (the dual of one wall point), so its stack is
+often thinned to fit: the mesh's warnings say on how many wall faces it carries under half the
+planned thickness. Agents set the choice with `value.set`
+field `mesher` (`"trimmed"`, `"tet"` or `"polyhedral"`); in the case file it is `controls.mesher`.
 
 **Curvature refinement** (STAR-CCM+'s Surface Curvature, Fluent's curvature size function) and
 **gap refinement** (Surface Proximity, Fluent's proximity) give finer surface cells where the
