@@ -918,7 +918,7 @@ impl FvDevice {
 
     /// The step that makes every cell add the shares of its faces (written by the face kernels
     /// into the scratch arrays) to the matrix's diagonal and source.
-    fn gather(&self, plan: &mut Plan, a: &DeviceMatrix) -> Result<(), String> {
+    pub(crate) fn gather(&self, plan: &mut Plan, a: &DeviceMatrix) -> Result<(), String> {
         let s = self.scratch()?;
         let op = self.op("k_gather", &[Own, Cst, Cfc], &[(Ia, &s.fa.buf), (Ib, &s.fb.buf), (Ic, &s.fs.buf), (Oa, &a.diag.buf), (Ob, &a.source.buf)], &[], &[], self.n_cells());
         self.push(plan, op)

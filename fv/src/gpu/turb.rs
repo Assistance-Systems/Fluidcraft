@@ -245,6 +245,15 @@ impl GpuTurbulence {
         Self::with_viscosity(dev, t, nu, time, u, flux, None)
     }
 
+    /// [`GpuTurbulence::from_turbulence`] for a flow solver whose host update takes the boundary values of the velocity as they are
+    /// ([`GpuTwoFluid`](super::GpuTwoFluid): the two-fluid solver ends a correction with the plain boundary values, the cell's on a boundary
+    /// that holds no velocity, and the model's gradient uses them as they stand). The update then does not rebuild the boundary values of
+    /// the velocity components from their gradient (the tangential correction of the faces that are not normal to the line from the cell, which
+    /// the flow solvers of the free surface and the single phase do before the model runs), and leaves the velocity fields untouched.
+    pub fn from_turbulence_as_given(dev: &FvDevice, t: &Turbulence, nu: f64, time: Option<(f64, TimeScheme)>, u: &[GpuField; 3], flux: &GpuArray) -> Result<GpuTurbulence, String> {
+        Self::build(dev, t, nu, time, u, flux, None, false)
+    }
+
     /// [`GpuTurbulence::from_turbulence`] for a fluid whose molecular viscosity varies from cell to cell and from wall face to
     /// face (`visc`: a non-Newtonian fluid, [`GpuViscosity`]): the model takes the viscosity of the cell in its blending and
     /// damping functions and diffusivities, the wall treatment that of each wall face, and the momentum viscosity replaces the
@@ -258,6 +267,21 @@ impl GpuTurbulence {
         u: &[GpuField; 3],
         flux: &GpuArray,
         visc: Option<&GpuViscosity>,
+    ) -> Result<GpuTurbulence, String> {
+        Self::build(dev, t, nu, time, u, flux, visc, true)
+    }
+
+    /// The constructors' common part; `boundary_from_gradient` says whether the update rebuilds the velocity's boundary values from its gradient.
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        dev: &FvDevice,
+        t: &Turbulence,
+        nu: f64,
+        time: Option<(f64, TimeScheme)>,
+        u: &[GpuField; 3],
+        flux: &GpuArray,
+        visc: Option<&GpuViscosity>,
+        boundary_from_gradient: bool,
     ) -> Result<GpuTurbulence, String> {
         let blockers = t.gpu_blockers();
         if !blockers.is_empty() {
@@ -375,8 +399,10 @@ impl GpuTurbulence {
             // 1. the velocity gradients with the boundary values from them, and S²
             for i in 0..3 {
                 dev.grad_least_squares(plan, &u[i], &tb.grad_u[i])?;
-                dev.update_boundary(plan, &u[i], Some(&tb.grad_u[i]))?;
-                dev.grad_least_squares_again(plan, &u[i], &tb.grad_u[i])?;
+                if boundary_from_gradient {
+                    dev.update_boundary(plan, &u[i], Some(&tb.grad_u[i]))?;
+                    dev.grad_least_squares_again(plan, &u[i], &tb.grad_u[i])?;
+                }
             }
             step(plan, dev.op("k_t_strain", &[], &[(Ia, &tb.grad_u[0].buf), (Ib, &tb.grad_u[1].buf), (Ic, &tb.grad_u[2].buf), (Oa, &tb.s2.buf)], &[], &[], n))?;
             if let Some(d) = &tb.des {
