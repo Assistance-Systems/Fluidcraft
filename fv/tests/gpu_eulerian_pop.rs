@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The population balance's size classes on the device (`GpuTwoFluid`, work package E6) against the CPU's (`TwoFluid`): the transport of the classes
 //! with the dispersed phase's volume flux, their renormalisation to the cell's volume fraction, the Sauter mean diameter of every cell in the interphase
-//! forces, the inlets' own class shares and the default share. Break-up and coalescence stay on the CPU (work package E7): a population with neither
-//! is on the device, any kernel is refused by name.
+//! forces, the inlets' own class shares and the default share. Break-up and coalescence are the device's since work package E7 (their own test file,
+//! `gpu_eulerian_popsrc`): the runs here have a population with neither kernel, the transport of the classes alone.
 //!
 //! * the transport stage from one common state (a stirred one, whose boundary fluxes go both ways through two inlets that bring bubbles of other
 //!   diameters than the default, through outlets and a degassing face): the count of sub-steps, the volume fraction, every class's fraction and the Sauter
@@ -15,7 +15,7 @@
 //!   Bertodano's dispersion; in a distorted three-dimensional box under a tilted gravity;
 //! * the state: to the host and back (`to_host`, `load`) in both precisions, the host going on from a device state, the Sauter diameter and
 //!   interfacial area fields of the host's solver, a state with other classes refused by name;
-//! * the refusals by name (the break-up and coalescence kernels, more classes than the device carries);
+//! * the refusals by name (more classes than the device carries, and than its break-up and coalescence kernels take) and the kernels taken;
 //! * what the population costs: the submissions and read-backs of a step are those of the column without it (7 and 7 laminar, 8 and 8 with SST), the
 //!   dispatches it adds (three per chunk of classes and planned sub-step, one per chunk and run of the diameter, counted exactly), the phase times, and
 //!   a population whose volume sits in the one class of the phase's own diameter, which changes nothing in the flow.
@@ -32,7 +32,7 @@ use fluidcraft_case::setup::Setup;
 use fluidcraft_fv::eulerian::case::{eulerian_run, EulerianRun};
 use fluidcraft_fv::eulerian::popbal::{PopBal, PopSettings};
 use fluidcraft_fv::eulerian::{Ledger, StepStats, TwoFluid};
-use fluidcraft_fv::gpu::{self, DeviceMethod, FvDevice, FvKernels, GpuContext, GpuGeom, GpuMesh, GpuTwoFluid, GpuTwoFluidOptions, Kernels, Precision, NC_MAX};
+use fluidcraft_fv::gpu::{self, DeviceMethod, FvDevice, FvKernels, GpuContext, GpuGeom, GpuMesh, GpuTwoFluid, GpuTwoFluidOptions, Kernels, Precision, NC_MAX, POP_SRC_MAX};
 use fluidcraft_fv::solve::{AmgSettings, Controls};
 use fluidcraft_fv::turbulence::with_transport_controls;
 use fluidcraft_fv::ScalarField;
@@ -1107,50 +1107,68 @@ fn a_state_with_other_classes_is_refused_by_name_and_the_same_classes_are_taken(
 
 // ---- 4. what the device refuses ----------------------------------------------------------------------------------------------------------
 
-/// The break-up and coalescence kernels are the CPU's (work package E7): the device refuses each by the name the CPU's `gpu_blockers()` gives it,
-/// and more size classes than it carries, before it builds anything; the transport of the classes alone (both kernels none) is accepted, with the
-/// number of classes up to the most it carries.
+/// The break-up and coalescence kernels are the device's since work package E7 (their agreement with the CPU is the business of `gpu_eulerian_popsrc`):
+/// every kernel, alone and together, is taken in both precisions with the number of classes the case file takes, the model's defaults too; what is
+/// refused is what the CPU's `gpu_blockers()` names: more size classes than the device carries (64) and, where the population has a kernel, more than
+/// the sources take (40), before it builds anything; the transport of the classes alone takes up to 64 and the sources up to 40, in a step that keeps
+/// the classes adding up to the volume fraction.
 #[test]
-fn the_device_refuses_break_up_and_coalescence_by_name_and_takes_the_transport_alone() {
+fn the_device_takes_the_break_up_and_coalescence_kernels_and_refuses_more_classes_than_it_carries_by_name() {
     let Some(ctx) = device() else { return };
     let _g = serial();
     let cases = [
-        (json!({"type": "luo_svendsen"}), json!({"type": "none"}), "population break-up (Breakup::LuoSvendsen)"),
-        (json!({"type": "constant", "frequency": 0.5}), json!({"type": "none"}), "population break-up at a constant frequency (Breakup::Constant)"),
-        (json!({"type": "none"}), json!({"type": "prince_blanch"}), "population coalescence (Coalescence::PrinceBlanch)"),
-        (json!({"type": "none"}), json!({"type": "constant", "rate": 1e-6}), "population coalescence at a constant rate (Coalescence::Constant)"),
+        (json!({"type": "luo_svendsen"}), json!({"type": "none"})),
+        (json!({"type": "constant", "frequency": 0.5}), json!({"type": "none"})),
+        (json!({"type": "none"}), json!({"type": "prince_blanch"})),
+        (json!({"type": "none"}), json!({"type": "constant", "rate": 1e-6})),
+        (json!({"type": "luo_svendsen"}), json!({"type": "prince_blanch"})),
     ];
-    for (breakup, coalescence, name) in cases {
+    for (breakup, coalescence) in cases {
         let mut e = air(0.02, false, false);
         e["population"] = json!({"classes": 10, "smallest": 0.0015, "largest": 0.009, "breakup": breakup, "coalescence": coalescence});
         let s = setup_with(e, json!([sparger(JG, None), side_walls(), outlet_top()]), "laminar");
         let (run, _) = eulerian_run(&s, "Column", column_mesh()).unwrap();
+        assert!(run.solver.gpu_blockers().is_empty(), "{breakup} and {coalescence}: {:?}", run.solver.gpu_blockers());
         for prec in [Precision::F32, Precision::F64] {
             if !ctx.supports(prec) {
                 continue;
             }
-            let e = GpuTwoFluid::new(&ctx, &run.solver, prec).err().unwrap_or_else(|| panic!("{name} is refused ({prec:?})"));
-            println!("{prec:?}: {e}");
-            assert!(e.contains(name) && e.contains("CPU"), "{prec:?}: {e}");
+            GpuTwoFluid::new(&ctx, &run.solver, prec).unwrap_or_else(|e| panic!("{breakup} and {coalescence} ({prec:?}): {e}"));
         }
     }
-    // the defaults of the case's population (Luo and Svendsen's break-up, Prince and Blanch's coalescence) are both refused, in one message
+    // the defaults of the case's population (Luo and Svendsen's break-up, Prince and Blanch's coalescence) are taken too
     let mut e = air(0.02, false, false);
     e["population"] = json!({"classes": 10});
     let s = setup_with(e, json!([sparger(JG, None), side_walls(), outlet_top()]), "laminar");
     let (run, _) = eulerian_run(&s, "Column", column_mesh()).unwrap();
-    let err = GpuTwoFluid::new(&ctx, &run.solver, Precision::F32).err().expect("the default kernels are refused");
-    assert!(err.contains("population break-up (Breakup::LuoSvendsen)") && err.contains("population coalescence (Coalescence::PrinceBlanch)"), "{err}");
+    GpuTwoFluid::new(&ctx, &run.solver, Precision::F32).unwrap_or_else(|e| panic!("the defaults: {e}"));
     // more classes than the device carries
     let mut many = fresh();
     make_classes(&mut many.solver, NC_MAX + 1, 0.001);
     let err = GpuTwoFluid::new(&ctx, &many.solver, Precision::F32).err().expect("more classes than the device carries are refused");
     println!("{err}");
     assert!(err.contains("a population balance of more than 64 size classes") && err.contains("CPU"), "{err}");
-    // the most it carries, and the fewest
-    for n in [2, NC_MAX] {
+    // more classes than the sources take, with a kernel (the transport alone takes them)
+    let mut many = fresh();
+    make_classes(&mut many.solver, POP_SRC_MAX + 1, 0.001);
+    GpuTwoFluid::new(&ctx, &many.solver, Precision::F32).unwrap_or_else(|e| panic!("{} classes, no kernel: {e}", POP_SRC_MAX + 1));
+    let kernel = fluidcraft_case::eulerian_pop::Breakup::Constant { frequency: 0.5 };
+    many.solver.settings.population.as_mut().unwrap().breakup = kernel;
+    many.solver.pop.as_mut().unwrap().s.breakup = kernel;
+    let err = GpuTwoFluid::new(&ctx, &many.solver, Precision::F32).err().expect("more classes than the sources take are refused");
+    println!("{err}");
+    assert!(err.contains("population sources with more than 40 size classes") && err.contains("CPU"), "{err}");
+    // the most it carries, and the fewest: the transport alone up to 64, the sources up to 40
+    for (n, with_kernels) in [(2, false), (NC_MAX, false), (2, true), (POP_SRC_MAX, true)] {
         let mut some = fresh();
         make_classes(&mut some.solver, n, 0.001);
+        if with_kernels {
+            let (b, c) = (kernel, fluidcraft_case::eulerian_pop::Coalescence::Constant { rate: 1e-7 });
+            for ps in [some.solver.settings.population.as_mut().unwrap(), &mut some.solver.pop.as_mut().unwrap().s] {
+                ps.breakup = b;
+                ps.coalescence = c;
+            }
+        }
         let mut g = GpuTwoFluid::new(&ctx, &some.solver, Precision::F32).unwrap_or_else(|e| panic!("{n} classes: {e}"));
         g.step(0.01).unwrap();
         g.to_host(&mut some.solver).unwrap();

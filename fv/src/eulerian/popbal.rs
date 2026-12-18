@@ -263,8 +263,12 @@ impl PopBal {
         self.update_d32();
     }
 
+    /// The sources of one cell over `dt` (what [`PopBal::sources`] does to each cell it does not skip): the classes `a` after break-up and
+    /// coalescence, scaled to the cell's fraction `alpha`; `a` as it is when no kernel has a rate above zero. Public (and hidden) so that
+    /// the tests of the device solver can compare its kernel with it cell by cell.
+    #[doc(hidden)]
     #[allow(clippy::too_many_arguments)]
-    fn cell_sources(&self, mut a: Vec<f64>, dt: f64, eps: f64, scale: f64, alpha: f64, rho_c: f64, nu_c: f64, sigma: f64) -> Vec<f64> {
+    pub fn cell_sources(&self, mut a: Vec<f64>, dt: f64, eps: f64, scale: f64, alpha: f64, rho_c: f64, nu_c: f64, sigma: f64) -> Vec<f64> {
         let nc = self.x.len();
         let xl: Vec<f64> = self.x.iter().map(|x| x * scale).collect();
         let d: Vec<f64> = self.s.diameters.iter().map(|d| d * scale.cbrt()).collect();

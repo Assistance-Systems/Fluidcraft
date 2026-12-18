@@ -14,8 +14,9 @@
 //! solver" below), closed boxes of laminar flow (work package E1), their inlets, pressure outlets, degassing surfaces and ledger
 //! (work package E2), the lift force, wall lubrication and time-step control (work package E3), the k-ω SST turbulence of the
 //! continuous phase with the bubble-induced viscosity and the turbulent dispersion (work package E4), and 32-bit numbers, the
-//! mixed-precision pressure solve, the ladder of pressure solvers and the cost of a step (work package E5), and the transport of the size
-//! classes of a population balance with the Sauter mean diameter in the forces (work package E6). Nothing here is
+//! mixed-precision pressure solve, the ladder of pressure solvers and the cost of a step (work package E5), the transport of the size
+//! classes of a population balance with the Sauter mean diameter in the forces (work package E6) and their break-up and coalescence
+//! (work package E7). Nothing here is
 //! used unless asked for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`]
 //! never picks the GPU.
 //!
@@ -596,7 +597,7 @@
 //!   software device at n = 4: much arithmetic for few bytes, which a card with a slow 64-bit rate would show in the
 //!   "momentum assembly" phase whatever is done about the bytes. Not touched (its file belongs to work package 6c).
 //!
-//! # The Eulerian two-fluid solver (work packages E1 to E6)
+//! # The Eulerian two-fluid solver (work packages E1 to E7)
 //!
 //! [`GpuTwoFluid`] is [`TwoFluid::step`](crate::eulerian::TwoFluid::step) on the device (`eulerian.rs`, `eulerian.wgsl`, kernels `k_eu_*`;
 //! the model is `docs/models/eulerian-multiphase.md`). The case is built on the host as always
@@ -620,21 +621,23 @@
 //!   turbulent dispersion of Burns and of Lopez de Bertodano, and the continuous phase's eddy viscosity in the dispersed phase, see "The
 //!   turbulence of the continuous phase" below.
 //! * **On the device, work package E6** (the population balance's transport): the size classes of a population balance carried with the
-//!   dispersed phase, with the inlets' own class shares, and the Sauter mean diameter of every cell in the interphase forces; break-up and
-//!   coalescence stay on the CPU, see "The size classes of a population balance" below.
+//!   dispersed phase, with the inlets' own class shares, and the Sauter mean diameter of every cell in the interphase forces, see "The size
+//!   classes of a population balance" below.
+//! * **On the device, work package E7** (the population balance's sources): the break-up and the coalescence of the classes, Luo and
+//!   Svendsen's and Prince and Blanch's kernels and the two constant ones, with the dissipation rate of the turbulence model, see "Break-up
+//!   and coalescence of the population balance" below.
 //! * **Refused by name** ([`TwoFluid::gpu_blockers`](crate::eulerian::TwoFluid::gpu_blockers); [`GpuTwoFluid::new`] returns an `Err`
 //!   that lists them and says to run the case on the CPU): any turbulence model of the continuous phase other than the plain k-ω SST (the
 //!   k-ε family, Wilcox's k-ω, the detached-eddy and large-eddy variants), the SST's curvature correction, quadratic constitutive relation
-//!   and rough walls, the break-up and the coalescence of a population balance (the four kernels by name: Luo and Svendsen's and the
-//!   constant break-up, Prince and Blanch's and the constant coalescence) and more than [`NC_MAX`] (64) size classes, heat between the
-//!   phases, gas expansion, and periodic faces or interfaces. Each later
+//!   and rough walls, more than [`NC_MAX`] (64) size classes of a population balance and, where it has a break-up or a coalescence kernel,
+//!   more than [`POP_SRC_MAX`] (40), heat between the phases, gas expansion, and periodic faces or interfaces. Each later
 //!   package of the port lifts its own entries from the list (package E1 refused the inlet, outlet and degassing patches too, and package E2
 //!   lifted them; package E1 and E2 refused the lift force and the wall lubrication, and package E3 lifted them; package E1 to E3 refused
 //!   every turbulence model, bubble-induced turbulence, turbulent dispersion and the continuous phase's eddy viscosity in the dispersed
 //!   phase, and package E4 lifted the k-ω SST with those three; package E1 to E4 refused 32-bit numbers ([`Precision::F32`]) and
 //!   [`DeviceMethod::PcgAmgMixed`], and package E5 lifted both: precision is a choice of how the solver is built, not a feature of the
-//!   case, so it is not in the list; package E1 to E5 refused every population balance, and package E6 lifted the ones with neither
-//!   break-up nor coalescence). A stopping rule or a first-choice budget that cannot work is refused by name as well
+//!   case, so it is not in the list; package E1 to E5 refused every population balance, package E6 lifted the ones with neither
+//!   break-up nor coalescence, and package E7 the four kernels). A stopping rule or a first-choice budget that cannot work is refused by name as well
 //!   ([`GpuTwoFluidOptions`]).
 //! * **The step**: the transport (one submission, one read-back of the control block: the host encodes the last step's count of
 //!   sub-steps plus one, each guarded on the device by `k < n`, and asks for more in a second submission only when the guess was
@@ -935,6 +938,7 @@
 //!   | Dilute bubble column with k-ω SST | 32-bit, mixed or 64-bit | 32-bit 3.8e-5 in every field including the eddy viscosity, k and ω (40 steps; 3.3e-5 with the production controls of the turbulence's solves); 64-bit 3e-11 (work package E4) | The turbulence's solves keep an absolute floor of 1e-7 in 32-bit numbers (a tolerance of 1e-18 is reachable too and agrees as closely, see above); the eddy viscosity, k and ω come out within 4e-5 of the CPU's |
 //!   | Columns with the lift force, wall lubrication or turbulent dispersion | 32-bit while the plume is steady, mixed or 64-bit for pointwise fields of a plume that meanders | Lift and lubrication of 6 mm bubbles 2.5e-6 (100 steps), with SST 6.2e-6 (40 steps). The unstable plume (jg 0.02 m/s, no lateral forces) 5.1e-4 at 100 steps, hold-up 4.2e-8 and ledger 5.0e-8; the column with an outlet grows from 6e-6 at step 20 to 7.7e-4 at step 60 | A meandering plume amplifies any difference in the last bits (about a factor of ten in 20 steps once it starts), so 32-bit holds the statistics and not the trajectory, which 64-bit and mixed hold as far as the CPU's own repeatability goes |
 //!   | Bubble column with a population balance (the size classes carried with the gas, no break-up or coalescence), laminar or with SST, lift, lubrication and dispersion | 32-bit, mixed or 64-bit | 32-bit, 30 steps: classes 4.1e-7 (of the largest volume fraction), Sauter diameter 1.9e-7, every field 9.7e-5, hold-up 1.2e-7, ledger 1.5e-6; with SST, lift, lubrication and Lopez de Bertodano's dispersion (20 steps) 2.0e-7, 1.5e-7 and 5.6e-6. Mixed 3.6e-13 (classes, 20 steps), 64-bit 2.2e-13 (classes, 30 steps) and 1.0e-10 (every field) | The classes move with the volume fraction's flux by the same donor rule and are scaled to the cell's fraction in every sub-step, so they add up to it to 2.7e-9 in 32-bit numbers however many sub-steps ran; the Sauter diameter is a ratio of two sums over the classes, good to 2e-7 in 32-bit numbers, where the population moves the flow by 9e-2 (a column whose sparger makes larger bubbles than the water starts with). Compare the classes and the diameter as the volume fraction |
+//!   | Bubble column whose population balance breaks up and coalesces (Luo and Svendsen's and Prince and Blanch's kernels or the constant ones, the dissipation rate from the SST's k and eddy viscosity or a floor), laminar or with SST | 32-bit, mixed or 64-bit | 32-bit, SST column of ten classes, 20 steps, with the SST's own dissipation rate and with a floor of 0.3 W/kg: classes 2.8e-7 (of the largest volume fraction), Sauter diameter 1.9e-7, the classes' sum 4.8e-9 off the volume fraction, every field 8.2e-6 (the eddy viscosity, k and ω 2.4e-6), hold-up 2.1e-8, ledger 3.1e-7; the sources alone from a CPU state 1.4e-7 (the dissipation rate 5.4e-8). Cell by cell, 27648 results of random classes (bubbles of 0.5 to 12 mm and of 10 microns to 1 mm, dissipation rates 1e-4 to 50 W/kg, volume fractions 1e-9 to 0.4, 6 to 40 classes, steps of 1 ms to 0.1 s): 27618 within 1e-4 of the cell's volume fraction (those of the larger bubbles within 1.2e-5, typically 1e-7), 30 (16 different cells) 1e-4 to 1.3e-3 off; the classes' sum within 6.0e-7 of what went in. Mixed 3.6e-13 (constant kernels, 20 steps), 64-bit 3.0e-13 (classes, 30 steps) and 1.4e-11 (every field) | The sources are sums over the classes of one cell and a loop whose steps are a fifth of the fastest loss time, and the classes are scaled to the cell's volume fraction at the end, so the volume is kept to 32-bit round-off whatever happens inside. The number of bubbles in a cubic metre (7.6e14 for 10 microns at a volume fraction of 0.4) and its products stay far below the largest 32-bit number (3.4e38: the squares overflow below bubbles of about 0.3 micron), so the counts are not scaled. The 30 results are cells in which the CPU's own inner loop runs out its 400 steps (tens of W/kg at steps of 10 ms, or small bubbles at a high volume fraction and 0.1 s) and takes what is left of the step in one explicit step several times the stable one: the round-off of the 32-bit classes grows into 1e-3 there, and the host's own arithmetic in 32-bit numbers is as far from its 64-bit result in the same cells (1.33e-3 against the device's 1.33e-3). The column's runs (dissipation rates up to 0.3 W/kg, steps of 20 ms) do not reach the guard. Compare the classes as the volume fraction |
 //!   | Packed or settling sand and particle beds (volume fraction above 0.5, towards the packing limit) | Mixed or 64-bit; 32-bit only with the default absolute pressure rule and for statistics | 32-bit 2.1e-4 (a box of sand, 100 steps), 1.1e-4 after 60 and 7.9e-4 after 150 steps of the packed bed (400 cells, 3 s), 1.8e-4 (2000 cells, 10 steps); 9.2e-2 with a relative pressure rule. Mixed 4.2e-11 (20 steps), 64-bit 1.1e-10 (100 steps) | The velocities of packed cells react to what the pressure solve leaves: a loose rule leaves 9 percent. At the absolute 1e-7 the 32-bit bed is within a part in a thousand, but the error grows with time (1e-4 at 60 steps, 8e-4 at 150) and the margin is thin, so the beds that matter use the mixed solve, which has the 64-bit answer |
 //!
 //!   Nothing in the table is about speed: how much faster a card runs 32-bit numbers than 64-bit and mixed ones (an RTX 4070 Ti has 64-bit
@@ -946,14 +950,12 @@
 //! * **What runs** (the CPU's formulas, `eulerian/popbal.rs` and `TwoFluid::transport`): the size classes of the dispersed phase are carried
 //!   with its volume flux, scaled to each cell's volume fraction, and the Sauter mean diameter of every cell is the diameter of the
 //!   interphase forces. A case whose population balance has no break-up and no coalescence is on the device, with up to [`NC_MAX`] (64) classes
-//!   (the case file takes 2 to 40) and with inlets that bring bubbles of their own sizes. A kernel of either is refused by name
-//!   ([`TwoFluid::gpu_blockers`](crate::eulerian::TwoFluid::gpu_blockers): `population break-up (Breakup::LuoSvendsen)`, `population break-up at a constant frequency
-//!   (Breakup::Constant)`, `population coalescence (Coalescence::PrinceBlanch)`, `population coalescence at a constant rate
-//!   (Coalescence::Constant)`, and more than 64 classes), as they move volume between the classes, which is work package E7; the CPU's own
-//!   step with both kernels none does what the device does (`PopBal::sources` then leaves the classes alone and makes the Sauter
-//!   diameters). Gas expansion is refused as before (work package E9), so the volume scale of the gas is 1 and the diameter of the forces
-//!   is the Sauter diameter itself; the line of `k_eu_d32` where a cell's own scale comes in is marked, and `VOLUME_SCALE_CBRT` is the
-//!   constant the load of a state uses.
+//!   (the case file takes 2 to 40) and with inlets that bring bubbles of their own sizes; more classes are refused by name
+//!   ([`TwoFluid::gpu_blockers`](crate::eulerian::TwoFluid::gpu_blockers): `a population balance of more than 64 size classes`). Package E6 refused the
+//!   four kernels by name, as they move volume between the classes (package E7 lifted that, see below); the CPU's own step with both kernels
+//!   none does what the device does (`PopBal::sources` then leaves the classes alone and makes the Sauter diameters). Gas expansion is refused
+//!   as before (work package E9), so the volume scale of the gas is 1 and the diameter of the forces is the Sauter diameter itself; the line of
+//!   `k_eu_d32` where a cell's own scale comes in is marked, and `VOLUME_SCALE_CBRT` is the constant the load of a state uses.
 //! * **The data**: the classes' volume fractions are kept eight to an array, `ceil(classes / 8)` arrays of eight planes of the cells
 //!   (class `8 k + j` is plane `j` of chunk `k`; the planes of a last chunk past the last class are zero), so that a kernel works on one
 //!   chunk with the eight changes of a cell in registers, and a kernel that needs every class of a cell reads `frac[k][j * nc + c]` for
@@ -982,7 +984,7 @@
 //!   whatever the case. The transport of a step uses the diameters the step before ended with, as the host does.
 //! * **Binding counts**: `k_eu_popadv` binds 12 arrays, `k_eu_popshare` and `k_eu_renorm` 5 each, `k_eu_d32` 3; the three kernels that
 //!   gained the diameters are `k_eu_pair` (6), `k_eu_dcell` (12) and `k_eu_force` (13, which was 12); no kernel binds more than 13. The
-//!   control slots 14, 15 and 31 are still free (the population took none).
+//!   control slots 14, 15 and 31 are still free (the population took none, and the sources of package E7 took none either).
 //! * **The state**: [`GpuTwoFluid::to_host`] fills the host's classes and Sauter diameters (and with them the host's fields "Sauter mean
 //!   diameter" and "Interfacial area density"); [`GpuTwoFluid::load`] takes them, with the inlets' shares and the default shares rebuilt
 //!   from the host's population balance on every load (a state whose host changed them is the new truth), and the Sauter diameters as the
@@ -1028,6 +1030,115 @@
 //!   shares (they move the classes by 1.3e-1 in that step on the CPU alone). **Not measured:** the speed on a real graphics card, the time
 //!   and memory of 64 classes on a large mesh, and runs longer than 30 steps (the unstable plume's pointwise fields need the looser
 //!   reading of the table).
+//!
+//! ## Break-up and coalescence of the population balance (work package E7)
+//!
+//! * **What runs** (the CPU's formulas, `eulerian/popbal.rs`: `PopBal::sources`, `PopBal::cell_sources`, `distribute`, `dissipation`, and
+//!   `TwoFluid::population_step`): once in a step, after the transport of the classes and before the first corrector's assembly, in every
+//!   cell the volume moves between the classes by coalescence (Prince and Blanch's kernel, or the constant rate) and break-up (Luo and
+//!   Svendsen's kernel, or the constant frequency), and the Sauter mean diameters are made again, so the forces of the step's correctors have
+//!   the diameters the sources left, as on the CPU. A case with neither kernel runs none of it (nothing is added to its step). Three kernels
+//!   and the `k_eu_d32` dispatches of the chunks make a plan of `3 + chunks` dispatches:
+//!   * `k_eu_popeps` (binds 3 arrays): the dissipation rate of every cell, `0.09 k^2 / nu_t` of the turbulence model's own fields where the
+//!     eddy viscosity is above `TINY` and 0 where it is not and in a laminar case (`popbal::dissipation`), in an array of two planes whose
+//!     second, the volume of a bubble against its reference volume, is 1 until the gas expands on the device (work package E9: the line where a
+//!     cell's own comes in). The floor of the settings is applied in the next kernel, as `PopBal::sources` does.
+//!   * `k_eu_pop_src` (binds 9 arrays): one thread for each cell, `PopBal::cell_sources` of the host. A cell with less than 1e-12 of dispersed
+//!     volume, or without a dissipation rate (after the floor) where a kernel needs one (`needs_dissipation`: Prince and Blanch's and Luo and
+//!     Svendsen's, not the constant ones), is left alone to the bit, and so is one in which no rate is above zero (the host's early return).
+//!     Else the cell's classes, the coalescence rate of every pair of classes (Prince and Blanch's from the cell's dissipation rate, the
+//!     diameters and the film drainage and contact times, with the host's `exp(-sqrt(t_drain / tau))`, or the constant rate) and the break-up
+//!     rate of every class at the ten nodes of the daughters' volume fraction (Luo and Svendsen's integral over the eddy size, a 10-point rule
+//!     whose nodes are in the table, with the host's `xi_min >= 1` rule that leaves the small parents alone, or the constant frequency) live in
+//!     private memory (one thread keeps 1520 numbers at the 40 classes it takes: 12 kB in 64-bit numbers), and the inner loop is the host's:
+//!     the rates of change of the bubble numbers of the classes from the pairs and the nodes in the host's order, a step of a fifth of the
+//!     fastest loss time or what is left of the step, at most 400 steps and the 400th takes all that is left, the classes kept above zero in
+//!     every step, and at the end the classes are scaled to the cell's volume fraction. Where the new bubbles go (the fixed-pivot distribution:
+//!     the two classes whose volumes enclose the new bubble's, with the weights that keep both its number and its volume) depends on the class
+//!     volumes only, so the host makes it once (the table `popsrctab`: the destination of every pair of classes and of every daughter at every
+//!     node, three numbers each) and the kernel reads it. Two of the host's expressions are written another way (`xi^(-11/3)` as
+//!     `exp(-11 t / 3)` of the integration variable, and the Kolmogorov length as two square roots), which moves the result by round-off.
+//!     The classes are read and written in place in five arrays of eight planes (the chunks of the transport: a case with fewer classes binds
+//!     one-number arrays for the chunks it has none of, which the kernel never reads, so that the kernel's bindings are the same whatever the
+//!     case), so the kernel is one for 2 to 40 classes.
+//!   * `k_eu_popdone` (binds 1 array): sets the flag that says the sources ran in this step, which `k_eu_pop_src` reads first. The first
+//!     corrector's plan can run twice in a step (a multigrid solve that is refused after its assembly has run and before its first iteration
+//!     makes the next attempt's submission carry the assembly again, see `pressure_ladder`), and the sources are not repeatable; the
+//!     transport's plan clears the flag at the start of every step. The tests cannot make that late refusal happen: the refusal they can make
+//!     (the topology of the host's copy is that of another mesh) comes before the first submission, so the plan runs once there, and the run
+//!     with it agrees with the CPU's as any other. The test of the flag queues the sources' plan twice after one clearing of the flag, which
+//!     is what the late refusal makes of the first corrector's plan, and finds it the plan queued once, bit for bit; it fails when the kernel
+//!     does not read the flag (checked by taking the reading out).
+//! * **Where it is in the step**: the plan is in front of the first corrector's first submission (`before_first_src` is the plan of the
+//!   first corrector's assembly with the sources before it), so it costs no submission and no read-back. A profiled step
+//!   ([`GpuTwoFluid::profile`]) runs it in a submission of its own and counts it in [`EulerianTimes::population`]. [`GpuTwoFluid::population_sources`]
+//!   (hidden) runs the plan alone from the current state for the stage tests (clearing the flag first), and [`GpuTwoFluid::sources_sweep`] (hidden) runs the
+//!   kernel alone on a table of cells given by the test (its own arrays: the classes of each cell, the dissipation rate, the volume scale, the step,
+//!   the class table of the host's population balance), which is what the cell-by-cell comparisons with `PopBal::cell_sources` are made on.
+//! * **The limits**: the kernel takes 2 to [`POP_SRC_MAX`] (40) classes, the case file's own most (the transport alone takes up to
+//!   [`NC_MAX`] (64)); a case that has a kernel and more is refused by name (`population sources with more than 40 size classes
+//!   (PopSettings::diameters)`), which a case made from a case file cannot be. A state loaded with other kernels than the solver was built
+//!   for is refused by name like one with other classes; the source table is made again from the host's population balance on every load.
+//! * **The cost of a step** for the host (design risk R2): the same submissions and read-backs per step as without the sources, 7.00 and 7.00
+//!   laminar and 8.00 and 8.00 with SST in both precisions (the first step the same 14 to 16 submissions, the same buffer writes), and
+//!   `3 + chunks` dispatches more whatever the number of sub-steps and pressure iterations (five with ten classes: 40 more in 8 steps in each
+//!   of the four cases of the test, 757 against 752 dispatches a step laminar and 900 against 894 with SST in 64-bit numbers, 468 against 462
+//!   and 612 against 606 in 32-bit numbers, as averages of the 8 steps, within the 784 and 924 of work package E4). The stage alone is one
+//!   submission without a read-back and `3 + chunks` dispatches (4 for up to 8 classes, 8 for 40) against `chunks` for a case with no kernel.
+//!   With [`GpuTwoFluid::profile`] set the sources take 10 to 15 ms of a laminar step of 85 to 120 ms in 64-bit numbers with the floor of the
+//!   dissipation rate on in every cell that has gas (3.6 to 6.8 ms of 85 to 147 ms with SST, whose own dissipation rate is below 1e-3 W/kg,
+//!   where break-up moves little) and 2.4 to 3.5 ms of 42 to 76 ms in 32-bit numbers; a profiled run gives the
+//!   unprofiled run's classes, Sauter diameters and fields to the last bit. The times of a software device say where the work is, not how
+//!   fast a card is.
+//! * **The precision decision**: 32-bit numbers hold, see the row of the table above: the classes of the SST column are within 2.8e-7 of the
+//!   CPU's after 20 steps, with the exception of the cells in which the CPU's inner loop gives up (400 steps) in the sweeps of random cells,
+//!   which no step of the column's runs reached. The brief's worry that the counts of bubbles want scaling is measured, not assumed: bubbles of
+//!   10 microns to 1 mm at volume fractions up to 0.4 give no overflow and no number that is not one in 9216 results, the same agreement as
+//!   larger bubbles, so the counts are not scaled.
+//! * **Agreement with the CPU**, measured on the same software Vulkan device, `fv/tests/gpu_eulerian_popsrc.rs`. The kernel alone, cell by cell
+//!   (`PopBal::sources` against the device's kernel from the same classes, dissipation rate and step: 256 random cells a sweep, volume fractions
+//!   from 1e-9 to 0.4 with cells below 1e-12, none, all in the first class and in the last, and without a dissipation rate; dissipation rates
+//!   from 1e-4 to 50 W/kg; 6 to 40 classes; steps from 1e-4 to 1 s), 64-bit numbers, the largest difference of any class over the cell's volume
+//!   fraction: the constant kernels (coalescence, break-up and both, rates up to the ones whose loop runs out its 400 steps) 0.0, that is
+//!   bit for bit; Prince and Blanch's coalescence 2.7e-15; Luo and Svendsen's break-up 3.0e-15; both with a floor of the dissipation rate and a
+//!   volume scale of the bubbles between 0.5 and 1.5 (the hook of the expansion of the gas) 1.2e-14; the cells whose loops are the guard's
+//!   (a break-up frequency of 3000 per second asks for 15000 steps, a coalescence rate of 1e-6 m3/s in a cell of 0.4 of small bubbles for 30558)
+//!   0.0, the device taking the same last step. The stage: the state of the CPU's column after 8 steps loaded onto the device, then the
+//!   sources on both sides (`population_sources` against the host's `population_step`, the SST column with each turbulent kernel alone and both,
+//!   with and without a floor of 0.3 W/kg, and the laminar column with the floor and with the constant kernels): the classes within 1.6e-16 of
+//!   the largest volume fraction, the Sauter diameter 2.6e-16, the classes' sum 1.4e-17 off the volume fraction, the dissipation rate the host's
+//!   to the bit (the sources moved the classes by 5.7e-3 to 4.5e-2 of the largest volume fraction); in 32-bit numbers 1.4e-7, 1.4e-7, 5.5e-9 and
+//!   5.4e-8. The exact solutions on the device (the validation cases' own set-ups): coalescence alone in a closed box keeps the gas volume (+0.0)
+//!   and grows the Sauter diameter 1.77 times, break-up alone makes 8.3 times the bubbles of 0.56 times the diameter in the same volume (+0.0),
+//!   the constant coalescence kernel follows Smoluchowski's solution (the number of bubbles is the explicit Euler recursion's to 1e-9 and
+//!   0.17, 0.17 and 0.11 percent from the exact solution at tau = 1, 3 and 10, the scheme's own departure, the CPU's: the volume
+//!   is kept to 2.4e-15, the mean volume grows by 11.3, 18.9 and 23.6 percent, the Sauter diameter by 0.63, 1.35 and 2.00 percent), and the constant
+//!   break-up frequency follows McCoy and Madras's (the number of bubbles 1.55 percent, the second moment 1.92, the Sauter diameter 0.43 and the
+//!   largest class 3.38 percent from the exact values), and in each the device's classes are the CPU's to the last bit (0.0e0, per class
+//!   over its own largest fraction). Runs on both sides on the CPU's time steps (the column of 8 x 32 cells, the sparger's 7 mm bubbles
+//!   between classes 7 and 8 of ten from 1.5 to 9 mm, 3 mm bubbles to start with): the k-ω SST column with both turbulent kernels, 30 steps,
+//!   with the SST's own dissipation rate (at most 9.4e-4 W/kg in the run, where Luo and Svendsen's break-up acts on the classes above 6.5 mm
+//!   only and Prince and Blanch's coalescence moves the rest) and with a floor of 0.3 W/kg: the fields 1.4e-11 and 1.1e-11 (every one, the continuous phase's flux against its own
+//!   largest entry), the volume fraction 4.1e-13 and 4.7e-13, the eddy viscosity, k and ω 9.9e-12 and 8.0e-12, the classes 3.0e-13 and 1.6e-13
+//!   (of the largest volume fraction), the Sauter diameter 4.6e-14 and 4.3e-14, the classes' sum 6.9e-18 and 1.0e-17 off the volume fraction,
+//!   the ledger 2.4e-13 and 5.2e-13, the hold-up 4.9e-15 and 8.2e-15, the count of sub-steps the CPU's in every step; the laminar column with a
+//!   floor of 0.3 W/kg 1.4e-10 (fields), 5.8e-13 (volume fraction), 2.5e-13 (classes) and 5.3e-14 (Sauter diameter); the constant kernels with the
+//!   mixed-precision pressure solve (20 steps) 6.3e-11, 4.8e-13, 3.6e-13 and 3.1e-14; the run in which a multigrid solve is refused
+//!   (6 steps) 6.8e-14 in the classes; in 32-bit numbers (SST, 20 steps, both floors) 8.2e-6 in the fields, 2.8e-7 in the volume fraction, 2.4e-6 in the
+//!   turbulence, 2.8e-7 in the classes, 1.9e-7 in the Sauter diameter, 4.8e-9 in the sum, 3.1e-7 in the ledger and 2.1e-8 in the hold-up (the
+//!   bounds are 1e-3, 1e-4 and 1e-5). The sources are in play: the same case without them (no break-up, no coalescence) on the same time steps
+//!   ends 4.0e-2 away in the classes and 1.1e-2 in the Sauter diameter of some cell with the SST's own dissipation rate (1.6e-3 in the
+//!   volume fraction), 4.7e-1 and 1.1e-1 (2.2e-2) with the floor, 4.3e-1, 2.0e-1 and 6.5e-2 for the laminar column. **Not measured:** the speed
+//!   on a real graphics card (the kernel keeps 12 kB of private memory a thread at 40 classes in 64-bit numbers, which a card may spill), the
+//!   time of 40 classes on a large mesh, runs longer than 30 steps, and the coupling of the sources with gas expansion (work package E9).
+//! * **What the packages after this one must know**: the control block's slots 14, 15 and 31 and the class table's slot 3 are still free.
+//!   Gas expansion (E9) brings each cell's volume scale in at the second plane of `popeps` (`k_eu_popeps` writes 1 there) and at
+//!   `VOLUME_SCALE_CBRT` (the diameter of the forces): the kernel multiplies the class volumes and diameters by the cell's scale as the host
+//!   does (its test passes volume scales between 0.5 and 1.5 and agrees to 1.2e-14), but the table's destinations of the new bubbles are made
+//!   from the unscaled volumes, which the host's `distribute` of the scaled ones gives up to round-off (the weights are ratios of volumes and
+//!   the destination of a bubble whose volume sits on a class boundary can differ by one class, with a weight of round-off size there, since
+//!   the weights are continuous across the boundary). Heat between the phases (E8) has no part in the sources. The flag `popdone` must stay
+//!   cleared by the transport's plan, and the sources must stay in the first corrector's plan, which `pressure_ladder` may run again.
 //!
 //! # Precision
 //!
@@ -1097,7 +1208,7 @@ pub use alpha::{GpuAlpha, GpuMixture};
 pub use amg::RowChunk;
 pub use amgdev::HostTopology;
 pub use context::{reset_stats, shared_instance, stats, GpuContext, GpuStats, Precision};
-pub use eulerian::{widest_kernel, EulerianTimes, GpuTwoFluid, GpuTwoFluidOptions, PressureReport, MAX_BOUND_ARRAYS, NC_MAX};
+pub use eulerian::{widest_kernel, EulerianTimes, GpuTwoFluid, GpuTwoFluidOptions, PressureReport, MAX_BOUND_ARRAYS, NC_MAX, POP_SRC_MAX};
 pub use field::{bc_code, DeviceMatrix, GpuArray, GpuField};
 pub use fvk::{FvKernels, Role, P};
 pub use fvops::{kernel_stats, reset_kernel_stats, Ddt, COPY_NAME, FvDevice, KernelStat, Op as FvOp, Plan, SolveAround, SolveJob, Step};

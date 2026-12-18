@@ -2,19 +2,21 @@
 //! momentum operators of both phases, the partial elimination of drag, the pressure equation with its three correctors, and the
 //! turbulence of the continuous phase) on fields that stay on the device (work packages E1, the closed box, E2, the open
 //! boundaries and the ledger, E3, the lateral forces and the time-step control, E4, the turbulence, E5, the precision and the
-//! robustness of the pressure solve, and E6, the size classes of a population balance, of the Eulerian port).
+//! robustness of the pressure solve, E6, the size classes of a population balance, and E7, their break-up and coalescence, of the
+//! Eulerian port).
 //!
 //! What runs on the device: laminar flow or the k-ω SST model of the continuous phase, with wall, slip, empty, inlet, pressure-outlet
 //! and degassing patches, one bubble or particle diameter at constant densities or the size classes of a population balance carried
 //! with the dispersed phase (up to [`NC_MAX`] of them, with the inlets' own class shares) and the Sauter mean diameter of every cell in
-//! the interphase forces, the five drag laws with the packing limit, virtual mass with its convective parts, the lift force (none, a
+//! the interphase forces, with the break-up and coalescence of the classes (Luo and Svendsen's and Prince and Blanch's kernels or the
+//! constant ones, up to [`POP_SRC_MAX`] classes), the five drag laws with the packing limit, virtual mass with its convective parts, the lift force (none, a
 //! constant coefficient, or Tomiyama's) and Antal's wall lubrication, Sato's bubble-induced viscosity, the turbulent dispersion of Burns
 //! and of Lopez de Bertodano, the continuous phase's eddy viscosity in the dispersed phase, the pinned pressure of a domain without a
 //! pressure outlet and the pressure held by the outlets of one with, the level flux of the degassing surface, and the ledger of what
 //! crosses the boundaries ([`GpuTwoFluid::ledger`], [`GpuTwoFluid::volumes`], [`GpuTwoFluid::holdup`], [`GpuTwoFluid::imbalance`]); the
 //! time step is controlled on the device ([`GpuTwoFluid::max_dt`], [`GpuTwoFluid::courant`]). [`TwoFluid::gpu_blockers`] names everything
-//! else (the other turbulence models and the options of the turbulence that the device does not have, the break-up and coalescence of the
-//! population balance and more classes than the device carries, heat, gas expansion, periodic faces) and
+//! else (the other turbulence models and the options of the turbulence that the device does not have, more size classes than the device
+//! carries and than its break-up and coalescence kernels take, heat, gas expansion, periodic faces) and
 //! [`GpuTwoFluid::new`] refuses such a case. Both precisions run (`Precision::F64` and `Precision::F32`), and the pressure equation can be
 //! solved with the mixed-precision multigrid ([`DeviceMethod::PcgAmgMixed`]); which precision suits which case is the decision table of
 //! the module documentation of `gpu` (work package E5).
@@ -38,7 +40,19 @@
 //!    `k_eu_dface` with the face's geometry factor), adds `- D |S|^2/(d.S) (alpha_N - alpha_P)` to each inner face's flux in every
 //!    sub-step and `2 D |S|^2/(d.S)` to the face's rate in the count of sub-steps (`k_eu_rate`), so that the device decides the CPU's
 //!    count;
-//! 3. three pressure correctors (`TwoFluid::settings.correctors`): the drag, virtual-mass and viscosity of every cell
+//! 3. with a population balance that has a break-up or a coalescence kernel (work package E7), once in the step, after the transport and
+//!    before the first corrector (`TwoFluid::population_step`): the dissipation rate of every cell (`k_eu_popeps`: `0.09 k^2 / nu_t` of the
+//!    turbulence model's fields where the eddy viscosity is above zero, 0 where it is not and without turbulence), the sources of every
+//!    cell (`k_eu_pop_src`, one thread a cell: the CPU's `PopBal::cell_sources` over the step, the coalescence rates of the pairs of
+//!    classes (Prince and Blanch's from the dissipation rate or the constant one), the break-up rates at the quadrature's nodes (Luo and
+//!    Svendsen's integral or the constant frequency), then the adaptive inner loop, at most 400 steps of a fifth of the fastest loss time,
+//!    with the fixed-pivot distribution of the new bubbles read from the class table, and the classes scaled to the cell's volume
+//!    fraction at the end; a cell with less than 1e-12 of dispersed volume, or without a dissipation rate where a kernel needs one, is
+//!    left alone), the flag that says they ran (`k_eu_popdone`: the plan can run twice in a step when a multigrid solve is refused, and the
+//!    sources must not) and the Sauter mean diameters again (`k_eu_d32`), which the forces of the step's correctors use, as on the CPU.
+//!    These dispatches are the first ones of the first corrector's first submission, ahead of its assembly (they cost no submission and
+//!    no read-back of their own: `3 + chunks` dispatches a step);
+//! 4. three pressure correctors (`TwoFluid::settings.correctors`): the drag, virtual-mass and viscosity of every cell
 //!    (`k_eu_pair`: the continuous phase's is the molecular one plus the eddy viscosity plus Sato's `bit alpha d |u_r|` of the corrector's own
 //!    velocities, the dispersed phase's the molecular one plus, when the setting is on, the eddy viscosity; with a population balance the
 //!    diameter `d` and the Eotvos number of the drag laws are each cell's own, from `k_eu_d32`, in the drag, the viscosity, the lift force,
@@ -56,7 +70,7 @@
 //!    costs the solve's own submissions and read-backs and nothing else. The first block of iterations of a corrector's solve is sized by
 //!    what the same corrector needed in the step before (the three differ), so that one block is enough: a step is 7 submissions and
 //!    read-backs, 8 with turbulence;
-//! 4. with turbulence, the update of k and ω after the last corrector (`TwoFluid::update_turbulence`): [`GpuTurbulence`] (the k-ω SST of
+//! 5. with turbulence, the update of k and ω after the last corrector (`TwoFluid::update_turbulence`): [`GpuTurbulence`] (the k-ω SST of
 //!    `gpu_sst`, made from the host's model without rebuilding its boundary values from the velocity gradient, which the CPU's two-fluid
 //!    solver does not do) takes one Euler step of the step's `dt` with the mixture flux and the continuous phase's velocity of the last
 //!    correction; k and ω shift their old levels once per step in the first corrector's first submission, as the CPU's `store_old`, and the
@@ -95,12 +109,13 @@ use super::geom::{pack, unpack};
 use super::krylov::DeviceMethod;
 use super::turb::GpuTurbulence;
 use crate::amg::AmgSettings;
-use crate::eulerian::popbal::PopBal;
-use crate::eulerian::{Ledger, PatchBc, Settings, StepStats, TwoFluid, GPU_POP_CLASSES_MAX};
+use crate::eulerian::popbal::{PopBal, PopSettings};
+use crate::eulerian::{Ledger, PatchBc, Settings, StepStats, TwoFluid, GPU_POP_CLASSES_MAX, GPU_POP_SOURCES_CLASSES_MAX};
 use crate::field::Bc;
 use crate::ops::TimeScheme;
 use crate::solve::{Controls, SolveInfo};
 use fluidcraft_case::eulerian::{Contamination, DragLaw, LiftModel, Pair, TurbulentDispersion, WallLubrication, G0, PACKING_DRAG, PACKING_RAMP};
+use fluidcraft_case::eulerian_pop::{Breakup, Coalescence};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -122,6 +137,22 @@ pub const NC_MAX: usize = GPU_POP_CLASSES_MAX;
 
 /// The classes in one array of the population balance's fractions (the planes of one chunk).
 const POP_CHUNK: usize = 8;
+
+/// The most size classes the break-up and coalescence kernels take (work package E7): the case file's own most, 40. The kernel of a cell keeps the
+/// classes, the coalescence rates of their pairs and the break-up rates at the quadrature's nodes in private memory, which grows with the square of
+/// the classes (820 pairs, 400 break-up rates, 280 numbers of one per class and a few more at 40: about 1500 numbers a thread, 12 kB in 64-bit
+/// numbers); a case that has a kernel and more classes is refused by name ([`TwoFluid::gpu_blockers`]), and one without carries [`NC_MAX`].
+pub const POP_SRC_MAX: usize = GPU_POP_SOURCES_CLASSES_MAX;
+
+/// The arrays of classes the source kernel binds: it reads and writes every class of a cell, `POP_SRC_MAX / POP_CHUNK` chunks of them (the
+/// kernel's layout is the same whatever the case: chunks the case has no classes for are one-number arrays that it never reads).
+const SRC_CHUNKS: usize = POP_SRC_MAX / POP_CHUNK;
+
+/// The nodes of the quadrature of the daughters' volume fraction on (0, 1/2) (the host's `PopBal` nodes: a 10-point Gauss rule).
+const SRC_NODES: usize = 10;
+
+/// The first entry of the source table after its constants (see the head of the section in `eulerian.wgsl`).
+const SRC_HEAD: usize = 16;
 
 /// The cube root of the volume of a bubble against its reference volume that goes into the diameter the interphase forces use
 /// (`TwoFluid::pair_at`): 1 until the expansion of the gas is on the device (work package E9), where each cell's own comes in instead.
@@ -229,8 +260,10 @@ pub struct EulerianTimes {
     /// The transport of the volume fraction: its sub-steps with the ledger and the read-back of the control block (the population balance's
     /// part of them is in `population`).
     pub transport: f64,
-    /// The population balance's part of the transport: the size classes' advection and renormalisation in every sub-step and the Sauter mean
-    /// diameter of the step's end; 0 without a population balance.
+    /// The population balance's part of the step: the size classes' advection and renormalisation in every sub-step and the Sauter mean
+    /// diameter of the transport's end, and, with a break-up or a coalescence kernel (work package E7), the dissipation rate, the sources and the
+    /// Sauter mean diameters after them (in a profiled step they run as a submission of their own, ahead of the first corrector); 0 without a
+    /// population balance.
     pub population: f64,
     /// The assembly of the correctors: the phase pair's terms, the forces, the momentum operators, the elimination of drag and the pressure
     /// matrix (all correctors, and the projection of the first step).
@@ -308,6 +341,150 @@ struct PopDev {
     tomiyama: bool,
     /// The Sauter mean diameters of the cells from the classes (one op per chunk), which the end of every transport runs.
     d32: Plan,
+    /// The break-up and coalescence (work package E7); `None` when the case has neither kernel.
+    src: Option<SrcDev>,
+}
+
+/// The 10-point Gauss-Legendre rule on [-1, 1], the half of it with positive nodes (the host's `GL10` in `popbal.rs`, which is private there).
+const SRC_GL10: [(f64, f64); 5] = [
+    (0.148_874_338_981_631_2, 0.295_524_224_714_752_9),
+    (0.433_395_394_129_247_2, 0.269_266_719_309_996_4),
+    (0.679_409_568_299_024_4, 0.219_086_362_515_982),
+    (0.865_063_366_688_984_5, 0.149_451_349_150_580_6),
+    (0.973_906_528_517_171_7, 0.066_671_344_308_688_14),
+];
+
+/// The nodes and weights of the 10-point rule on [a, b] in the order of the host's `gauss` (`popbal.rs`): for each of the five the node below the
+/// middle, then the one above it.
+fn src_gauss(a: f64, b: f64) -> Vec<(f64, f64)> {
+    let (h, m) = (0.5 * (b - a), 0.5 * (a + b));
+    let mut v = Vec::with_capacity(2 * SRC_GL10.len());
+    for (x, w) in SRC_GL10 {
+        v.push((m - h * x, h * w));
+        v.push((m + h * x, h * w));
+    }
+    v
+}
+
+/// Where a new bubble of volume `v` goes among the classes of volumes `x` (the host's `distribute`: the two classes either side take it, in shares of
+/// the number that keep its volume): the first class and the weights of the bubble in it and in the next class (0 where there is no next one).
+fn src_destination(x: &[f64], v: f64) -> (usize, f64, f64) {
+    let n = x.len();
+    if v <= x[0] {
+        (0, v / x[0], 0.0)
+    } else if v >= x[n - 1] {
+        (n - 1, v / x[n - 1], 0.0)
+    } else {
+        let i = x.partition_point(|&xi| xi <= v) - 1;
+        let hi = (v - x[i]) / (x[i + 1] - x[i]);
+        (i, 1.0 - hi, hi)
+    }
+}
+
+/// The kernels of the population balance as the source kernels number them: coalescence (0 none, 1 the constant rate, 2 Prince and Blanch's) and
+/// break-up (0 none, 1 the constant frequency, 2 Luo and Svendsen's).
+fn src_kinds(ps: &PopSettings) -> (u32, u32) {
+    let coalescence = match ps.coalescence {
+        Coalescence::None => 0,
+        Coalescence::Constant { .. } => 1,
+        Coalescence::PrinceBlanch { .. } => 2,
+    };
+    let breakup = match ps.breakup {
+        Breakup::None => 0,
+        Breakup::Constant { .. } => 1,
+        Breakup::LuoSvendsen { .. } => 2,
+    };
+    (coalescence, breakup)
+}
+
+/// The numbers in the source table of `nc` classes (see the head of the section in `eulerian.wgsl`): the constants, the classes' volumes and
+/// diameters, the quadrature's numbers, and the destination (three numbers) of every pair of classes and of every daughter of every class at every
+/// node.
+fn src_table_len(nc: usize) -> usize {
+    SRC_HEAD + 2 * nc + 4 * SRC_NODES + 3 * (nc * (nc + 1) / 2) + 3 * nc * SRC_NODES * 2
+}
+
+/// The source table from the host's population balance and the continuous phase's density, kinematic viscosity and the surface tension (what the
+/// host's `population_step` hands to `PopBal::sources`).
+fn src_table(pop: &PopBal, rho_c: f64, nu_c: f64, sigma: f64) -> Result<Vec<f64>, String> {
+    let nc = pop.n_classes();
+    if nc == 0 || nc > POP_SRC_MAX || pop.s.diameters.len() != nc {
+        return Err(format!("the source kernels take 1 to {POP_SRC_MAX} size classes, the population balance has {nc}"));
+    }
+    let ps = &pop.s;
+    let mut t = vec![0.0; src_table_len(nc)];
+    t[0] = rho_c;
+    t[1] = sigma;
+    t[2] = sigma.max(1e-12);
+    t[3] = nu_c;
+    t[4] = ps.eps_floor;
+    if let Coalescence::PrinceBlanch { initial_film, final_film, factor } = ps.coalescence {
+        t[5] = (initial_film / final_film).ln();
+        t[6] = factor;
+    }
+    if let Coalescence::Constant { rate } = ps.coalescence {
+        t[7] = rate;
+    }
+    if let Breakup::Constant { frequency } = ps.breakup {
+        t[8] = frequency;
+    }
+    if let Breakup::LuoSvendsen { coefficient, beta } = ps.breakup {
+        t[9] = coefficient;
+        t[10] = beta;
+    }
+    t[SRC_HEAD..SRC_HEAD + nc].copy_from_slice(&pop.x);
+    t[SRC_HEAD + nc..SRC_HEAD + 2 * nc].copy_from_slice(&ps.diameters);
+    // the quadrature of the daughters' volume fraction f on (0, 1/2): f, the weight, f^(2/3) + (1 - f)^(2/3) - 1; then the inner rule's half nodes
+    let nodes = SRC_HEAD + 2 * nc;
+    let rule = src_gauss(0.0, 0.5);
+    for (m, &(f, w)) in rule.iter().enumerate() {
+        t[nodes + m] = f;
+        t[nodes + SRC_NODES + m] = w;
+        t[nodes + 2 * SRC_NODES + m] = f.powf(2.0 / 3.0) + (1.0 - f).powf(2.0 / 3.0) - 1.0;
+    }
+    for (q, &(x, w)) in SRC_GL10.iter().enumerate() {
+        t[nodes + 3 * SRC_NODES + q] = x;
+        t[nodes + 3 * SRC_NODES + SRC_GL10.len() + q] = w;
+    }
+    // the destination of the bubble two classes make when they coalesce, row by row for j <= k
+    let pairs = nodes + 4 * SRC_NODES;
+    let mut at = pairs;
+    for j in 0..nc {
+        for k in j..nc {
+            let (i, w0, w1) = src_destination(&pop.x, pop.x[j] + pop.x[k]);
+            t[at..at + 3].copy_from_slice(&[i as f64, w0, w1]);
+            at += 3;
+        }
+    }
+    // and of the two daughters (f x_k, then (1 - f) x_k) of every class at every node
+    for k in 0..nc {
+        for (m, &(f, _)) in rule.iter().enumerate() {
+            for (side, v) in [f * pop.x[k], (1.0 - f) * pop.x[k]].into_iter().enumerate() {
+                let (i, w0, w1) = src_destination(&pop.x, v);
+                let at = at + 3 * ((k * SRC_NODES + m) * 2 + side);
+                t[at..at + 3].copy_from_slice(&[i as f64, w0, w1]);
+            }
+        }
+    }
+    Ok(t)
+}
+
+/// The break-up and coalescence of the population balance on the device (work package E7): per step the dissipation rate of the cells, the sources
+/// of every cell and the Sauter mean diameters again, in one plan that rides on the first corrector's.
+struct SrcDev {
+    /// The kernels the plan was made for (see [`src_kinds`]): a state with other kernels needs a new solver.
+    kinds: (u32, u32),
+    /// The dissipation rate of the cells and the volume of their bubbles against the reference volume (two planes).
+    eps: GpuArray,
+    /// The source table, from the host's classes and the continuous phase (see the head of the section in `eulerian.wgsl`).
+    table: GpuArray,
+    /// 1 once the sources ran in this step (the transport's first command clears it): the plan can run again in a step (a refused pressure solve
+    /// runs the assembly again) and the sources are not repeatable.
+    done: GpuArray,
+    /// The arrays of classes the kernel binds in place of the chunks the case's classes do not fill.
+    _spare: Vec<GpuArray>,
+    /// The dissipation rate, the sources, the flag and the Sauter mean diameters.
+    plan: Plan,
 }
 
 impl PopDev {
@@ -326,7 +503,7 @@ impl PopDev {
         let dia = GpuArray::new(&ctx, prec, "pop-diameters", n, 4)?;
         let tab = GpuArray::new(&ctx, prec, "pop-table", Self::table_len(classes, patches), 1)?;
         let tomiyama = matches!(s.settings.pair.lift, LiftModel::Tomiyama);
-        let mut pd = PopDev { classes, patches, diameters: pop.s.diameters.clone(), frac, share, total, dia, tab, tomiyama, d32: Plan::new() };
+        let mut pd = PopDev { classes, patches, diameters: pop.s.diameters.clone(), frac, share, total, dia, tab, tomiyama, d32: Plan::new(), src: None };
         let mut d32 = Plan::new();
         for ch in 0..chunks {
             let flags = u32::from(ch + 1 == chunks) | (u32::from(tomiyama) << 1);
@@ -336,6 +513,40 @@ impl PopDev {
         }
         pd.d32 = d32;
         Ok(pd)
+    }
+
+    /// The break-up and coalescence of the case's population balance (work package E7): the arrays and the plan that run once in a step, after the
+    /// transport and before the first corrector (`TwoFluid::population_step`): the cells' dissipation rate from the turbulence's k and eddy viscosity
+    /// (`k_eu_popeps`), the sources of every cell (`k_eu_pop_src`), the flag that says they ran, and the Sauter mean diameters again. Nothing when the
+    /// case has neither kernel.
+    fn attach_sources(&mut self, dev: &FvDevice, s: &TwoFluid, turb: Option<&GpuTurbulence>, ctl: &GpuArray, dummy: &GpuArray) -> Result<(), String> {
+        let pop = s.pop.as_ref().ok_or("the case has no population balance")?;
+        let kinds = src_kinds(&pop.s);
+        if kinds == (0, 0) {
+            return Ok(());
+        }
+        if self.classes > POP_SRC_MAX {
+            return Err(format!("break-up and coalescence of {} size classes (the device's kernels take at most {POP_SRC_MAX})", self.classes));
+        }
+        let n = dev.n_cells();
+        let (ctx, prec) = (dev.ctx.clone(), dev.prec);
+        let eps = GpuArray::new(&ctx, prec, "pop-dissipation", n, 2)?;
+        let table = GpuArray::new(&ctx, prec, "pop-source-table", src_table_len(self.classes), 1)?;
+        let done = GpuArray::new(&ctx, prec, "pop-sources-done", 1, 1)?;
+        let spare = (self.chunks()..SRC_CHUNKS).map(|k| GpuArray::new(&ctx, prec, &format!("pop-spare-{k}"), 1, 1)).collect::<Result<Vec<_>, _>>()?;
+        let (k_buf, nut_buf) = match turb {
+            Some(t) => (&t.k.cells.buf, &t.nut.buf),
+            None => (&dummy.buf, &dummy.buf),
+        };
+        let mut plan = Plan::new();
+        push(&mut plan, eop(dev, "k_eu_popeps", &[], &[(Ia, k_buf), (Ib, nut_buf), (Oa, &eps.buf)], &[], &[u32::from(turb.is_some())], n))?;
+        let chunk = |k: usize| if k < self.frac.len() { &self.frac[k].buf } else { &spare[k - self.frac.len()].buf };
+        let io = [(Oa, chunk(0)), (Ob, chunk(1)), (Oc, chunk(2)), (Od, chunk(3)), (Oe, chunk(4)), (Ia, &eps.buf), (Ib, &table.buf), (Ic, &ctl.buf), (Id, &done.buf)];
+        push(&mut plan, eop(dev, "k_eu_pop_src", &[], &io, &[], &[self.classes as u32, kinds.0, kinds.1, u32::from(pop.s.needs_dissipation())], n))?;
+        push(&mut plan, eop(dev, "k_eu_popdone", &[], &[(Oa, &done.buf)], &[], &[], 1))?;
+        plan.extend(&self.d32);
+        self.src = Some(SrcDev { kinds, eps, table, done, _spare: spare, plan });
+        Ok(())
     }
 
     fn chunks(&self) -> usize {
@@ -398,6 +609,11 @@ impl PopDev {
         if pop.s.diameters != self.diameters {
             return Err("the population balance's class diameters differ from the device's: make a new GpuTwoFluid".into());
         }
+        // the kinds of break-up and coalescence are built into the plans (their rates and the film thicknesses are not: they are in the table)
+        let kinds = src_kinds(&pop.s);
+        if kinds != self.src.as_ref().map_or((0, 0), |src| src.kinds) {
+            return Err("the population balance's break-up and coalescence kernels differ from the device's: make a new GpuTwoFluid".into());
+        }
         Ok(())
     }
 
@@ -410,6 +626,11 @@ impl PopDev {
             return Err("the population balance's fields do not fit the mesh".into());
         }
         self.tab.upload(&Self::table(s, pop)?)?;
+        if let Some(src) = &self.src {
+            // what `population_step` hands to `PopBal::sources`
+            let pr = &s.settings.pair;
+            src.table.upload(&src_table(pop, pr.rho_c, pr.mu_c / pr.rho_c, pr.surface_tension)?)?;
+        }
         for (ch, a) in self.frac.iter().enumerate() {
             let (first, m) = self.span(ch);
             let mut v = vec![0.0; POP_CHUNK * n];
@@ -494,6 +715,9 @@ struct Inner {
     finish: Plan,
     before: Plan,
     before_first: Plan,
+    /// `before_first` with the population balance's sources ahead of it (work package E7): the first corrector of a step runs this one when the
+    /// case has break-up or coalescence; `None` without them.
+    before_first_src: Option<Plan>,
     after: Plan,
     after_last: Plan,
     /// The statistics of the end of the step (the part of `after_last` after `after`): with a turbulence model they ride on the turbulence's solves.
@@ -808,7 +1032,11 @@ impl GpuTwoFluid {
         let dummy = arr("dummy", 1, 1)?;
         // the population balance (work package E6): the classes, and the cells' diameters the interphase kernels read (any array of the right kind
         // without a population: they take the pair's diameter then)
-        let pop = if s.pop.is_some() { Some(PopDev::new(&dev, s)?) } else { None };
+        let mut pop = if s.pop.is_some() { Some(PopDev::new(&dev, s)?) } else { None };
+        if let Some(pd) = pop.as_mut() {
+            // break-up and coalescence (work package E7), when the case has them
+            pd.attach_sources(&dev, s, turb.as_ref(), &ctl, &dummy)?;
+        }
         let dia_buf = pop.as_ref().map_or(&dummy.buf, |pd| &pd.dia.buf);
         let pop_on = u32::from(pop.is_some());
         let ap = dev.matrix()?;
@@ -870,6 +1098,10 @@ impl GpuTwoFluid {
         let mut decide = Plan::new();
         decide.push(Step::Clear(gd.buf.clone()));
         decide.push(Step::Clear(clipc.buf.clone()));
+        if let Some(src) = pop.as_ref().and_then(|pd| pd.src.as_ref()) {
+            // the sources of the step to come have not run
+            decide.push(Step::Clear(src.done.buf.clone()));
+        }
         if open {
             // the boundary faces' means of the continuous phase's flux and the ledger's accumulators of the step start from nothing
             decide.push(Step::Clear(gc.buf.clone()));
@@ -1193,6 +1425,13 @@ impl GpuTwoFluid {
         }
         let mut before_first = snapshot.clone();
         before_first.extend(&before);
+        // the step's first corrector begins with the population balance's sources, when the case has them: after the transport, before the
+        // velocities are kept as the old ones and the phase pair's terms are made (the host's `population_step` is there)
+        let before_first_src = pop.as_ref().and_then(|pd| pd.src.as_ref()).map(|src| {
+            let mut plan = src.plan.clone();
+            plan.extend(&before_first);
+            plan
+        });
 
         let mut after = Plan::new();
         push(
@@ -1336,6 +1575,7 @@ impl GpuTwoFluid {
             finish,
             before,
             before_first,
+            before_first_src,
             after,
             after_last,
             stats,
@@ -1698,6 +1938,38 @@ impl GpuTwoFluid {
         Ok(n)
     }
 
+    /// The population balance's break-up and coalescence over `dt` s from the current state (the host's `population_step`: the dissipation rate of
+    /// the cells from the turbulence's k and eddy viscosity as they are, the sources of every cell, the Sauter mean diameters again), for the stage
+    /// tests. A step runs the same plan ahead of its first corrector's assembly ([`GpuTwoFluid::step`]); without break-up and coalescence only the
+    /// diameters are made again.
+    #[doc(hidden)]
+    pub fn population_sources(&mut self, dt: f64) -> Result<(), String> {
+        self.population_sources_runs(dt, 1)
+    }
+
+    /// [`GpuTwoFluid::population_sources`] with the plan queued `runs` times after the one clearing of the flag that says the sources ran in this
+    /// step (what the pressure ladder does to the first corrector's plan when a multigrid solve is refused after the assembly has run): the
+    /// sources must take effect once, whatever `runs` is. For the tests.
+    #[doc(hidden)]
+    pub fn population_sources_runs(&mut self, dt: f64, runs: usize) -> Result<(), String> {
+        let pd = self.w.pop.as_ref().ok_or("the solver has no population balance")?;
+        let mut plan = Plan::new();
+        match &pd.src {
+            Some(src) => {
+                plan.push(Step::Clear(src.done.buf.clone()));
+                for _ in 0..runs {
+                    plan.extend(&src.plan);
+                }
+            }
+            None => plan.extend(&pd.d32),
+        }
+        self.set_dt(dt);
+        self.dev.exec(|p| {
+            p.extend(&plan);
+            Ok(())
+        })
+    }
+
     /// The stopping rule of the pressure solves: the options' or the precision's default.
     fn pressure_rule(&self) -> Controls {
         self.options.pressure_controls.unwrap_or_else(|| Self::default_pressure_controls(self.dev.prec))
@@ -1823,8 +2095,22 @@ impl GpuTwoFluid {
     /// One pressure correction (`TwoFluid::correct`): `snapshot` makes the old velocities the current ones first, `last` reads back
     /// the control block with the statistics of the end of the step. `index` is the corrector's place in the step (`None` for a correction
     /// outside the steps' pattern): the solve's first block of iterations is sized by what the corrector of that place needed the step before.
-    fn corrector(&mut self, st: &mut StepStats, snapshot: bool, last: bool, index: Option<usize>) -> Result<Vec<f64>, String> {
-        let before = if snapshot { self.w.before_first.clone() } else { self.w.before.clone() };
+    /// `sources` is the first corrector of a step: the population balance's break-up and coalescence (work package E7) run ahead of its assembly,
+    /// in its first submission, when the case has them (a profiled step runs them in a submission of their own and times them).
+    fn corrector(&mut self, st: &mut StepStats, snapshot: bool, last: bool, index: Option<usize>, sources: bool) -> Result<Vec<f64>, String> {
+        let mut before = if snapshot { self.w.before_first.clone() } else { self.w.before.clone() };
+        if sources && snapshot {
+            if self.profile {
+                if let Some(src) = self.w.pop.as_ref().and_then(|pd| pd.src.as_ref()) {
+                    let t = Instant::now();
+                    self.dev.run(&src.plan);
+                    self.dev.wait();
+                    self.times.population += t.elapsed().as_secs_f64();
+                }
+            } else if let Some(plan) = &self.w.before_first_src {
+                before = plan.clone();
+            }
+        }
         let after = if last { self.w.after_last.clone() } else { self.w.after.clone() };
         self.forget_courant();
         let guess = index.and_then(|k| self.expected.get(k).copied());
@@ -1870,7 +2156,7 @@ impl GpuTwoFluid {
         self.set_dt(dt);
         let mut st = StepStats::default();
         let ctx = self.dev.ctx.clone();
-        ctx.guarded(|| self.corrector(&mut st, true, false, None).map(|_| ()))?;
+        ctx.guarded(|| self.corrector(&mut st, true, false, None, false).map(|_| ()))?;
         Ok(st)
     }
 
@@ -1914,7 +2200,7 @@ impl GpuTwoFluid {
         }
         if !self.projected {
             // the starting velocities' fluxes need not balance: one correction makes them so before the volume fractions move with them
-            self.corrector(&mut st, true, false, None)?;
+            self.corrector(&mut st, true, false, None, false)?;
             self.projected = true;
         }
         let t = Instant::now();
@@ -1928,7 +2214,7 @@ impl GpuTwoFluid {
         let mut ctl = Vec::new();
         for k in 0..correctors {
             // with a turbulence model the statistics of the end of the step ride on its solves, after the last correction, not on the correction's
-            ctl = self.corrector(&mut st, k == 0, k + 1 == correctors && !turbulent, Some(k))?;
+            ctl = self.corrector(&mut st, k == 0, k + 1 == correctors && !turbulent, Some(k), k == 0)?;
         }
         if turbulent {
             let t = Instant::now();
@@ -2013,7 +2299,8 @@ impl GpuTwoFluid {
     /// (work package E6): `popfrac0`, `popfrac1`, ... (the chunks of 8 classes' volume fractions, 8 planes each), `popshare` (the donors'
     /// shares of the last chunk in the last sub-step), `poptotal` (the total of the classes), `popdia` (the cells' Sauter mean diameter, the
     /// diameter of the interphase forces and the Eotvos numbers of that diameter and of the largest horizontal size: four planes) and `poptab`
-    /// (the class table).
+    /// (the class table); with break-up or coalescence (work package E7) `popeps` (the cells' dissipation rate, then the volume scale of their
+    /// bubbles: two planes), `popsrctab` (the source table) and `popdone` (the flag that says the sources ran in this step).
     #[doc(hidden)]
     pub fn internal(&self, name: &str) -> Result<Vec<f64>, String> {
         let w = &self.w;
@@ -2059,6 +2346,14 @@ impl GpuTwoFluid {
                     "popshare" => &pd.share,
                     "poptotal" => &pd.total,
                     _ => &pd.tab,
+                }
+            }
+            "popeps" | "popsrctab" | "popdone" => {
+                let src = w.pop.as_ref().and_then(|pd| pd.src.as_ref()).ok_or("the solver has no break-up or coalescence")?;
+                match name {
+                    "popeps" => &src.eps,
+                    "popsrctab" => &src.table,
+                    _ => &src.done,
                 }
             }
             _ if name.starts_with("popfrac") => {
@@ -2141,5 +2436,56 @@ impl GpuTwoFluid {
         ];
         self.dev.exec(|plan| push(plan, eop(&self.dev, "k_eu_dcell", &[], &io, &scalars, &[ints[0], ints[1], ints[2], 0], n)))?;
         out.download()
+    }
+
+    /// The break-up and coalescence of the population balance `pop` (its kernels, classes and fractions `pop.frac[class][item]`; one item is one
+    /// cell) over `dt` s with each item's dissipation rate `eps` (before the floor of the settings) and bubble volume scale `scale`, in the
+    /// continuous phase of density `rho_c`, kinematic viscosity `nu_c` and surface tension `sigma`: the kernel the steps use, alone
+    /// (`PopBal::sources` of the host on the same numbers), for the sweeps of the models. Returns the classes after it, `[class][item]`, the
+    /// ones of the items the sources leave alone as they were. Any case will do (the kernel's constants are the arguments).
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn sources_sweep(&self, pop: &PopBal, dt: f64, eps: &[f64], scale: &[f64], rho_c: f64, nu_c: f64, sigma: f64) -> Result<Vec<Vec<f64>>, String> {
+        let (nc, n) = (pop.n_classes(), eps.len());
+        if scale.len() != n || pop.frac.len() != nc || pop.frac.iter().any(|f| f.len() != n) {
+            return Err("one dissipation rate and one volume scale per item, and one fraction of every class per item".into());
+        }
+        let (ctx, prec) = (&self.dev.ctx, self.dev.prec);
+        let table = GpuArray::new(ctx, prec, "sweep-source-table", src_table_len(nc), 1)?;
+        table.upload(&src_table(pop, rho_c, nu_c, sigma)?)?;
+        let chunks = (0..SRC_CHUNKS).map(|k| GpuArray::new(ctx, prec, &format!("sweep-classes-{k}"), n, POP_CHUNK)).collect::<Result<Vec<_>, _>>()?;
+        for (ch, a) in chunks.iter().enumerate() {
+            let mut v = vec![0.0; POP_CHUNK * n];
+            for j in 0..POP_CHUNK.min(nc.saturating_sub(ch * POP_CHUNK)) {
+                v[j * n..(j + 1) * n].copy_from_slice(&pop.frac[ch * POP_CHUNK + j]);
+            }
+            a.upload(&v)?;
+        }
+        let planes = GpuArray::new(ctx, prec, "sweep-dissipation", n, 2)?;
+        planes.upload(&[eps, scale].concat())?;
+        let (step, done) = (GpuArray::new(ctx, prec, "sweep-step", 1, 1)?, GpuArray::new(ctx, prec, "sweep-done", 1, 1)?);
+        step.upload(&[dt])?;
+        let kinds = src_kinds(&pop.s);
+        let io = [
+            (Oa, &chunks[0].buf),
+            (Ob, &chunks[1].buf),
+            (Oc, &chunks[2].buf),
+            (Od, &chunks[3].buf),
+            (Oe, &chunks[4].buf),
+            (Ia, &planes.buf),
+            (Ib, &table.buf),
+            (Ic, &step.buf),
+            (Id, &done.buf),
+        ];
+        let ints = [nc as u32, kinds.0, kinds.1, u32::from(pop.s.needs_dissipation())];
+        self.dev.exec(|plan| push(plan, eop(&self.dev, "k_eu_pop_src", &[], &io, &[], &ints, n)))?;
+        let mut out = vec![Vec::new(); nc];
+        for (ch, a) in chunks.iter().enumerate() {
+            let v = a.download()?;
+            for j in 0..POP_CHUNK.min(nc.saturating_sub(ch * POP_CHUNK)) {
+                out[ch * POP_CHUNK + j] = v[j * n..(j + 1) * n].to_vec();
+            }
+        }
+        Ok(out)
     }
 }

@@ -8,6 +8,30 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **The Eulerian two-fluid model on the GPU path runs the break-up and coalescence of the population balance.** `GpuTwoFluid` now takes
+  cases whose population balance has Luo and Svendsen's or the constant break-up and Prince and Blanch's or the constant coalescence
+  (2 to 40 classes, the case file's own range): once in a step, after the transport of the classes and before the first pressure correction,
+  one kernel per cell computes the dissipation rate from the SST model's k and eddy viscosity (the floor `dissipation_floor` alone in a laminar
+  run), the coalescence rate of every pair of classes and the break-up rate of every class at the quadrature's ten daughter sizes, runs the
+  CPU's adaptive inner loop (steps of a fifth of the fastest loss time, at most 400, the fixed-pivot distribution of the new bubbles read from
+  a table the host makes once) and scales the classes to the cell's volume fraction, and the Sauter diameters are made again for the step's
+  forces. A flag makes the sources run once in a step even when a refused multigrid solve runs the first correction's assembly again.
+  `TwoFluid::gpu_blockers()` no longer names the four kernels; it names more than 64 classes and, with a kernel, more than 40. A step still
+  costs 7 submissions and 7 read-backs, and 8 and 8 with k-ω SST, in both precisions (the sources ride on the first correction's first
+  submission); they add `3 + g` dispatches, g the groups of eight classes (5 with ten classes). The CPU's results are unchanged, bit for
+  bit (`PopBal::cell_sources` is public and hidden, for the tests). On a software Vulkan device in 64-bit numbers the kernel agrees with
+  `PopBal::sources` cell by cell, for random classes at dissipation rates of 1e-4 to 50 W/kg, volume fractions of 1e-9 to 0.4 and steps of
+  0.1 ms to 1 s, to 2.7e-15 (Prince and Blanch), 3.0e-15 (Luo and Svendsen) and 1.2e-14 (both, with a floor and a volume scale of the
+  bubbles) of the cell's volume fraction and bit for bit for the constant kernels, also where the inner loop runs out its 400 steps (up to
+  30558 asked); from the state of the CPU's SST column after 8 steps one step of the sources gives the classes to 1.6e-16 and the dissipation
+  rate to the last bit; Smoluchowski's constant coalescence and McCoy and Madras's constant break-up run on the device with the CPU's classes
+  to the last bit (the number of bubbles 0.17 and 1.55 percent from the exact solutions, the scheme's own departure); the SST column
+  with both kernels (30 steps) agrees to 1.4e-11 in the fields, 4.7e-13 in the volume fraction, 3.0e-13 in the classes and 4.6e-14 in the Sauter
+  diameter, and the same case without the sources ends 4e-2 to 5e-1 away in the classes. In 32-bit numbers (allowed) the column agrees to 8.2e-6
+  in the fields and 2.8e-7 in the classes (20 steps) and the sources from a CPU state to 1.4e-7; in 27648 cell-by-cell results 30 (16 cells) are
+  1e-4 to 1.3e-3 off, all of them cells in which the CPU's own inner loop runs out its 400 steps, where its own 32-bit arithmetic is as far
+  off. Tests in `fv/tests/gpu_eulerian_popsrc.rs`, `fv/tests/gpu_eulerian_pop.rs` and `fv/tests/eulerian_gpu_blockers.rs`. The speed on a real
+  card is not measured yet. See [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
 - **The Eulerian two-fluid model on the GPU path carries the size classes of a population balance and uses the Sauter diameter in every
   interphase force.** `GpuTwoFluid` now runs cases with a population balance whose break-up and coalescence are both `none` (a case file
   takes 2 to 40 size classes, the device up to 64): the classes are carried with the dispersed volume flux in the sub-stepped transport

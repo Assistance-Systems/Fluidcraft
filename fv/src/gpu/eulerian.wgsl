@@ -1202,6 +1202,293 @@ fn k_eu_d32(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
     oa[3u * n + c] = eoh;
 }
 
+// ---- the sources of the population balance (work package E7, `PopBal::sources` and `cell_sources` in eulerian/popbal.rs) -----------------
+//
+// Once in a step, after the transport and before the first corrector (`population_step`), coalescence and break-up move volume between the classes of
+// every cell over the step.  Three kernels, then the Sauter diameters again (`k_eu_d32`):
+//
+//   k_eu_popeps   per cell the dissipation rate the kernels take, eps = 0.09 k^2 / nu_t where nu_t is above TINY and 0 else (`popbal::dissipation`; 0
+//                 without turbulence: p.i0 = 0), and in a second plane the volume of a bubble against its reference volume, `scale` (1 until the gas
+//                 expands on the device, work package E9: this is the line where each cell's own comes in).  ia k, ib nu_t; oa popeps (2 planes of the
+//                 p.n items).
+//   k_eu_pop_src  one thread per cell, `cell_sources` of the host: the cell's classes (up to PS_NC) in private arrays, the coalescence rates of the pairs
+//                 (Prince and Blanch's from the cell's dissipation rate and the diameters, or the constant one), the break-up rates of each class at the
+//                 quadrature's nodes of the daughters' volume fraction (Luo and Svendsen's integral, or the constant frequency), then the adaptive inner
+//                 loop (at most 400 steps of the length 0.2 / the fastest loss rate, the last one takes what is left of the step), where the fixed-pivot
+//                 destination of a new bubble is read from the table (it depends on the class volumes only, and its weights are ratios), and at the end the
+//                 classes are scaled to the cell's dispersed fraction.  A cell with a total of the classes below 1e-12, or without a dissipation rate where a
+//                 kernel needs one, is left alone, and so is one in which no rate is above zero (the host's early return).
+//                 p.i0 the number of classes, p.i1 the coalescence kernel (0 none, 1 constant, 2 Prince and Blanch), p.i2 the break-up kernel (0 none, 1
+//                 constant, 2 Luo and Svendsen), p.i3 1 where a kernel needs the dissipation rate.  The classes are read and written in place in the chunks
+//                 (the five arrays oa .. oe of 8 planes each: class 8 k + j is plane j of chunk k; the chunks past the case's last are any arrays of
+//                 the same kind); the item count p.n is the planes' stride.  ia popeps, ib the table, ic ctl (dt in slot 0), id the flag that says the
+//                 sources ran in this step (they do nothing when it is not 0: the first corrector's plan can run twice, a solve that is refused runs its
+//                 assembly again, and the sources are not idempotent).
+//   k_eu_popdone  sets the flag (one thread).  oa the flag.
+//
+// The table (`ib`), in the solver's precision: 0 rho_c, 1 the surface tension, 2 the larger of it and 1e-12, 3 nu_c, 4 the floor of the dissipation rate,
+// 5 ln(initial film / final film), 6 Prince and Blanch's factor, 7 the constant coalescence rate, 8 the constant break-up frequency, 9 Luo and Svendsen's
+// coefficient, 10 their beta; from PS_HEAD: the class volumes (nc), the diameters (nc), the 10 nodes f of the daughters' volume fraction on (0, 1/2) with
+// their weights and the numbers f^(2/3) + (1 - f)^(2/3) - 1, the 5 nodes and weights of the 10-point Gauss rule on [-1, 1] (the inner rule's), then per
+// pair j <= k (row by row) the destination of a bubble of the two classes' volumes, (class, weight there, weight in the next class), and per class k, node m
+// and daughter (f, then 1 - f) the destination of the daughter (the same three numbers).
+
+const PS_NC: u32 = 40u;
+const PS_NT: u32 = 820u;
+const PS_NB: u32 = 10u;
+const PS_NQ: u32 = 10u;
+const PS_HEAD: u32 = 16u;
+const PS_PI: real = 3.141592653589793;
+
+var<private> ps_a: array<real, 40>;
+var<private> ps_n: array<real, 40>;
+var<private> ps_dn: array<real, 40>;
+var<private> ps_loss: array<real, 40>;
+var<private> ps_xl: array<real, 40>;
+var<private> ps_d: array<real, 40>;
+var<private> ps_u2: array<real, 40>;
+var<private> ps_h: array<real, 820>;
+var<private> ps_g: array<real, 400>;
+var<private> ps_q1: array<real, 10>;
+var<private> ps_q2: array<real, 10>;
+
+// The dissipation rate of each cell (and the volume scale of its bubbles, 1: work package E9).  ia k, ib nu_t; oa popeps.
+@compute @workgroup_size(256)
+fn k_eu_popeps(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    var e = real(0);
+    if (p.i0 != 0u) {
+        let nut = ib[c];
+        if (nut > TINY) { e = real(0.09) * ia[c] * ia[c] / nut; }
+    }
+    oa[c] = e;
+    oa[p.n + c] = real(1);
+}
+
+// Class i of cell c in the chunks.
+fn ps_get(i: u32, c: u32) -> real {
+    let at = (i % 8u) * p.n + c;
+    var v = real(0);
+    switch (i / 8u) {
+        case 0u: { v = oa[at]; }
+        case 1u: { v = ob[at]; }
+        case 2u: { v = oc[at]; }
+        case 3u: { v = od[at]; }
+        default: { v = oe[at]; }
+    }
+    return v;
+}
+
+fn ps_put(i: u32, c: u32, v: real) {
+    let at = (i % 8u) * p.n + c;
+    switch (i / 8u) {
+        case 0u: { oa[at] = v; }
+        case 1u: { ob[at] = v; }
+        case 2u: { oc[at] = v; }
+        case 3u: { od[at] = v; }
+        default: { oe[at] = v; }
+    }
+}
+
+@compute @workgroup_size(256)
+fn k_eu_pop_src(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    if (id[0] != real(0)) { return; }
+    let nc = p.i0;
+    if (nc > PS_NC) { return; }
+    // the classes of the cell and their total, in class order
+    var total = real(0);
+    for (var i = 0u; i < nc; i = i + 1u) {
+        let v = ps_get(i, c);
+        ps_a[i] = v;
+        total = total + v;
+    }
+    let e = max(ia[c], ib[4]);
+    if (total < real(1e-12) || (e <= real(0) && p.i3 != 0u)) { return; }
+    let scale = ia[p.n + c];
+    let dt = ic[0];
+    let rho_c = ib[0];
+    let cs = eu_cbrt(scale);
+    for (var i = 0u; i < nc; i = i + 1u) {
+        ps_xl[i] = ib[PS_HEAD + i] * scale;
+        ps_d[i] = ib[PS_HEAD + nc + i] * cs;
+    }
+    let nodes = PS_HEAD + 2u * nc;
+    let pairs = nodes + 40u;
+    let brk = pairs + 3u * (nc * (nc + 1u) / 2u);
+
+    // the coalescence rate of every pair of classes, h_jk (j <= k, row by row)
+    var any_coal = false;
+    if (p.i1 == 1u) { any_coal = ib[7] > real(0); }
+    if (p.i1 == 2u) {
+        let ce = eu_cbrt(e);
+        for (var i = 0u; i < nc; i = i + 1u) {
+            let u = real(1.4) * ce * eu_cbrt(ps_d[i]);
+            ps_u2[i] = u * u;
+        }
+        var idx = 0u;
+        for (var j = 0u; j < nc; j = j + 1u) {
+            for (var k = j; k < nc; k = k + 1u) {
+                let dj = ps_d[j];
+                let dk = ps_d[k];
+                let s = dj + dk;
+                let theta = real(0.25) * PS_PI * (s * s) * sqrt(ps_u2[j] + ps_u2[k]);
+                let r = real(0.5) / (real(1) / (real(0.5) * dj) + real(1) / (real(0.5) * dk));
+                let t_drain = sqrt(r * r * r * rho_c / (real(16) * ib[2])) * ib[5];
+                let tau = eu_pow(r, real(2) / real(3)) / ce;
+                let lam = rexp(-sqrt(t_drain / tau));
+                let h = ib[6] * theta * lam;
+                ps_h[idx] = h;
+                if (h > real(0)) { any_coal = true; }
+                idx = idx + 1u;
+            }
+        }
+    }
+
+    // the break-up rate of every class at the nodes of the daughters' volume fraction, g_km at ps_g[10 k + m]
+    var any_brk = false;
+    if (p.i2 == 1u) {
+        any_brk = true;
+        for (var k = 0u; k < nc; k = k + 1u) {
+            for (var m = 0u; m < PS_NB; m = m + 1u) {
+                ps_g[PS_NB * k + m] = ib[nodes + PS_NB + m] * real(2) * ib[8];
+            }
+        }
+    }
+    if (p.i2 == 2u) {
+        let nu = ib[3];
+        let eta = sqrt(sqrt(nu * nu * nu / e));
+        let e23 = eu_pow(e, real(2) / real(3));
+        for (var k = 0u; k < nc; k = k + 1u) {
+            let dk = ps_d[k];
+            let xi_min = real(11.4) * eta / dk;
+            if (xi_min >= real(1)) {
+                for (var m = 0u; m < PS_NB; m = m + 1u) { ps_g[PS_NB * k + m] = real(0); }
+                continue;
+            }
+            any_brk = true;
+            let pre = ib[9] * max(real(1) - total, real(0)) * eu_cbrt(e / (dk * dk));
+            let chi = real(12) * ib[1] / (ib[10] * rho_c * e23 * eu_pow(dk, real(5) / real(3)));
+            // the inner rule on [ln xi_min, 0]: each node's weight times xi (1 + xi)^2 xi^(-11/3), and xi^(-11/3), with xi = exp(t) and
+            // xi^(-11/3) = exp(-11 t / 3) (the same for every outer node)
+            let lo = rlog(xi_min);
+            let hh = real(0.5) * (real(0) - lo);
+            let mm = real(0.5) * (lo + real(0));
+            for (var q = 0u; q < 5u; q = q + 1u) {
+                let gx = ib[nodes + 30u + q];
+                let gw = ib[nodes + 35u + q];
+                for (var side = 0u; side < 2u; side = side + 1u) {
+                    var tq = mm - hh * gx;
+                    if (side == 1u) { tq = mm + hh * gx; }
+                    let wt = hh * gw;
+                    let xi = rexp(tq);
+                    let xm = rexp(tq * (real(-11) / real(3)));
+                    let opx = real(1) + xi;
+                    ps_q1[2u * q + side] = wt * xi * (opx * opx) * xm;
+                    ps_q2[2u * q + side] = xm;
+                }
+            }
+            for (var m = 0u; m < PS_NB; m = m + 1u) {
+                let cf = ib[nodes + 2u * PS_NB + m];
+                var integral = real(0);
+                for (var q = 0u; q < PS_NQ; q = q + 1u) {
+                    integral = integral + ps_q1[q] * rexp(-chi * cf * ps_q2[q]);
+                }
+                ps_g[PS_NB * k + m] = ib[nodes + PS_NB + m] * pre * integral;
+            }
+        }
+    }
+    if (!any_coal && !any_brk) { return; }
+
+    // the inner loop
+    var t = real(0);
+    var guard = 0u;
+    loop {
+        if (!(t < dt && guard < 400u)) { break; }
+        guard = guard + 1u;
+        for (var i = 0u; i < nc; i = i + 1u) {
+            ps_n[i] = ps_a[i] / ps_xl[i];
+            ps_dn[i] = real(0);
+            ps_loss[i] = real(0);
+        }
+        if (any_coal) {
+            var idx = 0u;
+            for (var j = 0u; j < nc; j = j + 1u) {
+                let nj = ps_n[j];
+                for (var k = j; k < nc; k = k + 1u) {
+                    var hv = ib[7];
+                    if (p.i1 == 2u) { hv = ps_h[idx]; }
+                    // the loss rates, in the order of the host's sum over the partners k = 0, 1, ...
+                    ps_loss[j] = ps_loss[j] + hv * ps_n[k];
+                    if (k > j) { ps_loss[k] = ps_loss[k] + hv * nj; }
+                    var half = real(1);
+                    if (j == k) { half = real(0.5); }
+                    let r = hv * nj * ps_n[k] * half;
+                    if (r > real(0)) {
+                        ps_dn[j] = ps_dn[j] - r;
+                        ps_dn[k] = ps_dn[k] - r;
+                        let at = pairs + 3u * idx;
+                        let i0 = u32(ib[at]);
+                        ps_dn[i0] = ps_dn[i0] + r * ib[at + 1u];
+                        let w1 = ib[at + 2u];
+                        if (w1 != real(0)) { ps_dn[i0 + 1u] = ps_dn[i0 + 1u] + r * w1; }
+                    }
+                    idx = idx + 1u;
+                }
+            }
+        }
+        if (any_brk) {
+            for (var k = 0u; k < nc; k = k + 1u) {
+                let nk = ps_n[k];
+                for (var m = 0u; m < PS_NB; m = m + 1u) {
+                    let gk = ps_g[PS_NB * k + m];
+                    let r = gk * nk;
+                    if (r > real(0)) {
+                        ps_dn[k] = ps_dn[k] - r;
+                        for (var side = 0u; side < 2u; side = side + 1u) {
+                            let at = brk + 3u * ((PS_NB * k + m) * 2u + side);
+                            let i0 = u32(ib[at]);
+                            ps_dn[i0] = ps_dn[i0] + r * ib[at + 1u];
+                            let w1 = ib[at + 2u];
+                            if (w1 != real(0)) { ps_dn[i0 + 1u] = ps_dn[i0 + 1u] + r * w1; }
+                        }
+                        ps_loss[k] = ps_loss[k] + gk;
+                    }
+                }
+            }
+        }
+        var fastest = real(0);
+        for (var i = 0u; i < nc; i = i + 1u) { fastest = max(fastest, ps_loss[i]); }
+        var h = dt - t;
+        if (fastest > real(0)) { h = min(real(0.2) / fastest, dt - t); }
+        if (guard == 400u) { h = dt - t; }
+        for (var i = 0u; i < nc; i = i + 1u) {
+            ps_a[i] = max(ps_a[i] + h * ps_dn[i] * ps_xl[i], real(0));
+        }
+        t = t + h;
+    }
+    // the scheme conserves the volume: scale away the round-off
+    var after = real(0);
+    for (var i = 0u; i < nc; i = i + 1u) { after = after + ps_a[i]; }
+    var scale_back = real(1);
+    if (after > real(0)) { scale_back = total / after; }
+    for (var i = 0u; i < nc; i = i + 1u) {
+        var v = ps_a[i];
+        if (after > real(0)) { v = v * scale_back; }
+        ps_put(i, c, v);
+    }
+}
+
+// The flag that says the sources ran in this step.  oa the flag; one thread.
+@compute @workgroup_size(256)
+fn k_eu_popdone(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    oa[0] = real(1);
+}
+
 // ---- statistics ------------------------------------------------------------------------------------------------------------------------
 
 // The sum of ia over each workgroup of 256 items (i < p.n): oa[group].

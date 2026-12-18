@@ -223,15 +223,17 @@ closed box was the first, the open boundaries (inlets, pressure outlets, degassi
 of what crosses them the second, the lift force, the wall lubrication and the control of the time step the third,
 the k-ω SST turbulence of the liquid with the bubble-induced viscosity and the turbulent dispersion the fourth, the choice of
 precision (64-bit, 32-bit, or the mixed-precision pressure solve) with a pressure solve that falls back by itself the fifth, and the
-transport of a population balance's size classes with the Sauter mean diameter in the forces the sixth.
+transport of a population balance's size classes with the Sauter mean diameter in the forces the sixth, and the break-up and coalescence
+of those classes the seventh.
 
 | On the GPU | On the CPU only (named when the run is refused) |
 |---|---|
 | walls, slip and symmetry sides, empty patches (2-D columns and a distorted 3-D box are tested) | the turbulence models other than k-ω SST (the k-ε family, Wilcox's k-ω, the detached-eddy and large-eddy variants), and the SST's curvature correction, quadratic constitutive relation and rough walls |
-| inlets (each phase's velocity and the fraction coming in), pressure outlets (what flows back in carries the patch's fraction), degassing surfaces (the gas leaves, the liquid's level swells and settles); a case may have all three | the break-up and coalescence of the population balance (its size classes are on the GPU), gas that expands, heat between the phases |
+| inlets (each phase's velocity and the fraction coming in), pressure outlets (what flows back in carries the patch's fraction), degassing surfaces (the gas leaves, the liquid's level swells and settles); a case may have all three | gas that expands, heat between the phases |
 | the ledger of the volumes of each phase that came in and left, the hold-up and the imbalance, the level flux of the degassing surface | periodic faces and mesh interfaces |
 | laminar flow, or the k-ω SST model of the liquid (wall treatment as on the CPU); one bubble or particle diameter at constant densities | |
-| the size classes of a population balance with no break-up and no coalescence (2 to 40 in the case file, up to 64 on the device), carried with the gas, with the inlets' own bubble sizes, and the Sauter mean diameter of every cell in all the forces | |
+| the size classes of a population balance (2 to 40 in the case file, up to 64 on the device where there is no break-up or coalescence), carried with the gas, with the inlets' own bubble sizes, and the Sauter mean diameter of every cell in all the forces | |
+| the break-up and coalescence of the classes (Luo and Svendsen's and the constant break-up, Prince and Blanch's and the constant coalescence), with the dissipation rate of the SST model or the floor | |
 | 64-bit numbers, 32-bit numbers, and the mixed-precision pressure solve (64-bit state, 32-bit multigrid cycle): a choice made when the device solver is built, not a feature of the case | |
 | Sato's bubble-induced viscosity, the turbulent dispersion of Burns and of Lopez de Bertodano, the liquid's eddy viscosity in the dispersed phase | |
 | all five drag laws and the packing limit's growth of the drag; virtual mass with its convective parts | |
@@ -276,21 +278,41 @@ diffusivity is the eddy viscosity over the turbulent Prandtl number and over the
 Bertodano's the coefficient times the liquid's density and k over the drag per fraction. It enters the face flux of every sub-step and the rate
 that decides how many sub-steps the step takes, so the device takes the CPU's count.
 
-**The size classes.** With a population balance whose break-up and coalescence are both off, the device carries the classes: in every
+**The size classes.** The device carries the classes of a population balance: in every
 sub-step of the volume fraction's transport each class's volume fraction moves with the dispersed phase's volume flux in the share of the
 donor cell, and the classes are then scaled to the cell's new volume fraction, so they keep adding up to it (to round-off in 64-bit
 numbers, to 3e-9 in 32-bit ones). An inlet whose bubbles have a diameter of their own brings its own class shares in; gas that comes back
 in through any other boundary brings the start's shares. The Sauter mean diameter of every cell is made again at the end of each step's
 transport and is the diameter of the drag laws and their Eötvös number, of Sato's viscosity, of the lift force (and the Eötvös number of the
 bubble's largest horizontal size, where Tomiyama's coefficient changes sign), of the wall lubrication and of Lopez de Bertodano's
-dispersion, as on the CPU. The classes are kept in groups of eight (up to 64 of them: a case with more is refused by name, as is one whose
-population balance has a break-up or coalescence kernel, the two published ones and the two verification kernels each by its own name),
+dispersion, as on the CPU. The classes are kept in groups of eight (up to 64 of them where there is no break-up or coalescence kernel and 40 where
+there is one: a case with more is refused by name),
 and a step costs the host the same submissions and read-backs as without them (7, or 8 with turbulence) with three more dispatches for each
 group of eight classes and sub-step and one more for each group for the Sauter diameters: 20 more in a step of 730 on the test column with
 ten classes. `to_host` gives the host the classes and
 the Sauter diameters (so the fields "Sauter mean diameter" and "Interfacial area density" of a run on the card are filled) and `load` takes
-them back, with the inlets' shares as the host has them; a state with other classes is refused by name. **Break-up and coalescence stay on
-the CPU** for now: they are the next slice of the port.
+them back, with the inlets' shares as the host has them; a state with other classes is refused by name.
+
+**Break-up and coalescence.** Once in a step, after the transport and before the first pressure correction, the sources of the population
+balance move volume between the classes in every cell, with the CPU's own formulas: the dissipation rate of each cell from the SST model's
+k and eddy viscosity (0.09 k²/ν_t; none in a laminar run, where only the floor `dissipation_floor` applies), Prince and Blanch's coalescence
+rate of every pair of classes and Luo and Svendsen's break-up rate of every class at ten daughter sizes (or the two constant verification
+kernels), and the CPU's inner loop of steps of a fifth of the fastest loss time (at most 400), with the new bubbles shared between the two
+classes whose volumes enclose theirs so that the gas volume and the number of bubbles are kept; the classes are then scaled to the cell's volume
+fraction and the Sauter mean diameters made again, so the forces of the step's pressure corrections have them, as on the CPU. A cell with
+less than 1e-12 of gas, or without a dissipation rate where the kernel needs one, is left alone. The sources are in the first submission of
+the first pressure correction, so a step costs the host the same submissions and read-backs (7, or 8 with turbulence) and `3 + g` dispatches
+more, g being the groups of eight classes (five with ten classes: the dissipation rate, the sources, a flag that makes them run once even
+when a pressure solve is refused and run again, and the Sauter diameters of each group). In 64-bit numbers the kernel is the CPU's to
+round-off: cell by cell, for random classes at dissipation rates of 1e-4 to 50 W/kg, volume fractions of 1e-9 to 0.4 and steps of 0.1 ms to
+1 s, to 3e-15 of the cell's volume fraction for Prince and Blanch's and Luo and Svendsen's kernels and 1e-14 for both with a floor and a
+volume scale of the bubbles, and bit for bit for the constant kernels, also where the inner loop runs out its 400 steps; the SST column with both
+kernels (30 steps) to 3e-13 in the classes and 1e-11 in every field; and the box with Smoluchowski's constant coalescence and McCoy and
+Madras's constant break-up follows the exact solutions as the CPU does (the device's classes equal the CPU's to the last bit). In 32-bit
+numbers the classes of the column are within 3e-7 of the CPU's after 20 steps and the cell-by-cell results within 1e-5 but where the
+inner loop runs out its 400 steps (tens of W/kg at steps of 10 ms and more, or bubbles of tens of microns at a high gas fraction): the
+CPU's last step is then one explicit step several times the stable one, which grows the round-off of 32-bit numbers to 1e-3 (the CPU's own
+arithmetic in 32-bit numbers does the same in the same cells), and a column's runs do not get there.
 
 **Which precision.** The device runs in 64-bit numbers (the CPU's answer to round-off), in 32-bit numbers (which every card has), or with the mixed-precision pressure solve (the 64-bit state, with the multigrid cycle, the
 expensive part of the pressure solve, in 32-bit numbers as the preconditioner of a 64-bit conjugate gradient: the 64-bit answer to the
@@ -307,6 +329,7 @@ against its own largest entry):
 | Dilute bubble column with the k-ω SST model | 32-bit, mixed or 64-bit | 32-bit 4e-5 in every field including the eddy viscosity, k and ω (40 steps); 64-bit 3e-11 | The turbulence's solves keep an absolute floor of 1e-7 in 32-bit numbers; the eddy viscosity, k and ω come out within 4e-5 of the CPU's |
 | Columns with the lift force, wall lubrication or turbulent dispersion | 32-bit while the plume is steady; mixed or 64-bit for the pointwise fields of a plume that meanders | Lift and lubrication of 6 mm bubbles 2.5e-6 (100 steps), with SST 6e-6 (40 steps). A plume that meanders (jg 0.02 m/s without the lateral forces) 5e-4 at 100 steps with the hold-up 4e-8 and the ledger 5e-8 | A meandering plume amplifies any difference in the last bits (about a factor of ten in 20 steps once it starts): 32-bit holds the statistics, not the trajectory |
 | Bubble column with a population balance (the size classes carried, no break-up or coalescence), laminar or with SST, lift, lubrication and dispersion | 32-bit, mixed or 64-bit | 32-bit: classes 4e-7 (of the largest volume fraction), Sauter diameter 2e-7, every field 1e-4 (30 steps); with SST, lift, lubrication and dispersion 2e-7, 2e-7 and 6e-6 (20 steps). Mixed 4e-13 in the classes, 64-bit 2e-13 in the classes and 1e-10 in every field | The classes move with the volume fraction's flux by the same rule and are scaled to it in every sub-step, so they add up to it to 3e-9 in 32-bit numbers; the Sauter diameter is a ratio of two sums over the classes, good to 2e-7 in 32-bit numbers, where the size classes move the flow by 9e-2 in the test column (a sparger whose bubbles are larger than the water's). Compare the classes and the diameter as the volume fraction |
+| Bubble column whose population balance breaks up and coalesces (the published kernels or the constant ones), laminar or with SST | 32-bit, mixed or 64-bit | 32-bit, SST column of ten classes, 20 steps: classes 3e-7 (of the largest volume fraction), Sauter diameter 2e-7, the classes' sum 5e-9 off the volume fraction, every field 8e-6, hold-up 2e-8; the sources alone from a CPU state 1e-7. Cell by cell, 27648 random results (bubbles of 10 microns to 12 mm, dissipation rates of 1e-4 to 50 W/kg, steps of 1 ms to 0.1 s): 27618 within 1e-4 of the cell's volume fraction, 30 (16 cells) 1e-4 to 1.3e-3 off. Mixed 4e-13 (classes, 20 steps), 64-bit 3e-13 (classes, 30 steps) and 1e-11 (every field) | The sources are sums over the classes of one cell and the classes are scaled to the cell's volume fraction at the end, so the volume is kept to 6e-7 whatever happens inside; the counts of bubbles need no scaling down to bubbles of a micron. The 30 results are cells in which the CPU's inner loop runs out its 400 steps (tens of W/kg at 10 ms, or small bubbles at a high gas fraction and 0.1 s), where 32-bit round-off grows to 1e-3 as it does in the CPU's own 32-bit arithmetic; the column's runs (up to 0.3 W/kg, steps of 20 ms) do not reach that. Compare the classes as the volume fraction |
 | Packed or settling sand and particle beds (volume fraction above 0.5, towards the packing limit) | Mixed or 64-bit; 32-bit only with the default absolute pressure rule, and for statistics | 32-bit 2e-4 (a box of sand, 100 steps), 1e-4 after 60 and 8e-4 after 150 steps of a packed bed of 400 cells (3 s), 2e-4 (2000 cells, 10 steps); 9e-2 with a relative pressure rule. Mixed 4e-11 (20 steps), 64-bit 1e-10 (100 steps) | The velocities of packed cells react to what the pressure solve leaves; the 32-bit bed is within a part in a thousand but the error grows with time and the margin is thin, so the beds that matter use the mixed solve |
 
 The multigrid hierarchy's structure is built on the host once, in the first step, in the columns and the packed bed (counted per step in
@@ -367,7 +390,11 @@ transport gives the CPU's count of sub-steps (1 to 108), and the volume fraction
 5e-14 in the Sauter diameter, with the classes adding up to the volume fraction to 7e-18, and with the k-ω SST model, the lift force, the lubrication and Lopez de
 Bertodano's dispersion (20 steps) to 1e-11, 4e-13 and 4e-14, and a distorted three-dimensional box under a tilted gravity (12 steps) to 2e-12,
 1e-13 and 1e-14; the same cases without the size classes end 9e-2 (with SST 1.3e-1, in the box 6e-2) away in the volume fraction, so the Sauter
-diameter is in the forces. Each
+diameter is in the forces. With break-up and coalescence in the same column (the k-ω SST model, Luo and Svendsen's and Prince and
+Blanch's kernels, with the SST's own dissipation rate and with a floor of 0.3 W/kg, 30 steps) the fields agree to 1e-11, the volume fraction
+to 5e-13, the classes to 3e-13 and the Sauter diameter to 5e-14, with the same sub-steps in every step, and the same case without the sources ends 4e-2
+to 5e-1 away in the classes, so the sources are in the run; from the state of the CPU's column after 8 steps one step of the sources gives the
+classes to 2e-16 and the dissipation rate to the last bit. Each
 of the models moves the CPU's own result by far more than that (over 30 steps the volume fraction differs by 8.4e-4 without Burns'
 dispersion, by 5.3e-3 without Sato's viscosity, by 7.7e-5 without the eddy viscosity in the dispersed phase and by 9.2e-5 without Lopez de
 Bertodano's dispersion), so the agreement shows they are on the device. **Not
@@ -506,8 +533,8 @@ full runs are not built. See VALIDATION.md, *Eulerian multiphase*.
 * **On the graphics card** laminar flow and the k-ω SST model with walls, inlets, pressure outlets and degassing surfaces run for now, with
   the lift force, the wall lubrication, the bubble-induced viscosity and the turbulent dispersion, in 64-bit or 32-bit numbers or with the
   mixed-precision pressure solve (see "On the GPU", which says which precision suits which case), and with the size classes of a population
-  balance carried with the gas (up to 64); everything else (the other turbulence models, the break-up and coalescence of the population
-  balance, heat, expanding gas) runs on the CPU, with the reason named.
+  balance carried with the gas and their break-up and coalescence (up to 40 classes with a kernel, 64 without); everything else (the other
+  turbulence models, heat, expanding gas) runs on the CPU, with the reason named.
 
 ## Sources
 
