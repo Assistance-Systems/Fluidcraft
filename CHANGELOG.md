@@ -302,6 +302,19 @@ format or the command layer. The Windows package carries the newest version's no
 - **`gpu_les_bench --constant 0` did not switch the subgrid model off.** The case layer drops a constant of 0 and the model keeps its own (C_w 0.325),
   so a run meant to show the convection scheme alone still had the model's dissipation. The option now stops with a message unless the constant is above
   0 (1e-6 leaves the scheme alone), and the header of the run prints the convection scheme that the model selects.
+- **The mesh optimiser no longer makes a layered mesh worse.** The pass that straightens the worst faces after the prism
+  layers (and the tetrahedral mesher's smoothing) worked out each cell's centre and volume with a pyramid formula of its
+  own, while the mesh itself has taken the centre of a thin cell where its faces are, and its exact volume, since the layer
+  work of #31. What the pass improved was not the mesh the flow solver sees, and over thin warped layers it left that mesh
+  worse than it found it. Found by the PC check of the KCS hull (coarse grid, 7 layers, `kcs --mesh-only`): after the
+  optimiser 556 cells above 70° and 87.6° at the worst, against 2 and 73.1° before #31. The pass now takes every cell
+  from the mesh's own rule (`geom::cell_centre_volume`, one rule for both), and makes each trial face once instead of
+  over and over. On the Rudolph part and the sleigh with 7 layers (first layer 1.2 mm, ratio 1.3, up to 89°): 655 cells
+  above 70° and skewness 19.5 after the layers; after the old pass 12 278 cells, 114° and skewness 22.3 (195 s); after
+  the new one 198 cells, 82.5° and skewness 3.9 (16 s). With 14 layers of 33 µm and ratio 1.46: 1 130 cells and skewness
+  30.4 after the layers; after the old pass 25 844, 96° and 60.8 (608 s); after the new one 596, 84.4° and 4.0 (38 s).
+  Tests in `mesh/src/optimise.rs`: the optimiser's cell centres and volumes are the mesh's, bit for bit, on thin
+  tapered layers where the pyramids are wrong; what `improve` reports is what the mesh it returns has.
 - **Meshes of polyhedra and tetrahedra no longer diverge or swing in the flow solver.** Three rules in `FvSolver::new`, found by
   running the Re 100 sphere on the new meshers (`api/tests/mesher_sphere_fv.rs`); numerics you set yourself still win. (1) *No
   extra pressure pass on polyhedra.* The sphere diverged within 8 iterations on the polyhedral mesher's mesh although its worst
