@@ -16,13 +16,31 @@ fn main() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = Session::default();
     execute(&mut s, "case.set", json!({"out": dir.join("out")})).unwrap();
-    let r = execute(&mut s, "mesh.airfoil", json!({"naca": "0012", "reynolds": 6.0e6, "alpha_deg": alpha, "points_around": around, "radius_chords": radius})).unwrap().json;
+    let r = execute(&mut s, "mesh.airfoil", json!({"naca": std::env::var("NACA").unwrap_or("0012".into()), "reynolds": std::env::var("RE").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(6.0e6), "alpha_deg": alpha, "points_around": around, "radius_chords": radius, "blunt": std::env::var("BLUNT").is_ok(), "first_cell": std::env::var("FIRST").ok().and_then(|v| v.parse::<f64>().ok())})).unwrap().json;
     println!("{}", r["airfoil"]);
+    if std::env::var("BND").is_ok() {
+        for b in s.case.setup.regions.get(0).unwrap().boundaries.iter() {
+            println!("{} {:?} {:?}", b.name, b.surfaces, b.kind);
+        }
+        println!("tunnel speed {}", s.case.tunnel.speed);
+    }
+    if std::env::var("CHECK").is_ok() {
+        println!("{}", execute(&mut s, "mesh.check", json!({"worst": 8})).unwrap().json);
+    }
+    if let Ok(g) = std::env::var("GIVEN") {
+        let sp = r["airfoil"]["inlet_speed"].as_f64().unwrap();
+        execute(&mut s, "boundary.set", json!({"region": "Tunnel", "name": "inlet", "kind": {"type": "inlet", "speed": sp, "direction": [1.0, 0.0, 0.0], "given": g}})).unwrap();
+    }
     execute(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": model}})).unwrap();
     execute(&mut s, "physics.set", json!({"name": "Fluid", "time": "steady", "turbulence": model, "wall_treatment": "low_y_plus"})).unwrap();
     let al = alpha.to_radians();
     execute(&mut s, "report.add", json!({"report": {"name": "Cd", "type": "force_coefficient", "direction": [al.cos(), al.sin(), 0.0]}})).unwrap();
     execute(&mut s, "report.add", json!({"report": {"name": "Cl", "type": "force_coefficient", "direction": [-al.sin(), al.cos(), 0.0]}})).unwrap();
+    if std::env::var("STATS").is_ok() {
+        for (n, st, f) in [("Umax", "maximum", "Velocity magnitude"), ("pmax", "maximum", "Pressure"), ("pmin", "minimum", "Pressure")] {
+            execute(&mut s, "report.add", json!({"report": {"name": n, "type": "volume", "statistic": st, "field": f, "parts": ["Tunnel"]}})).unwrap();
+        }
+    }
     execute(&mut s, "stopping.add", json!({"criterion": {"name": "Steps", "type": "steps", "steps": iters}})).unwrap();
     let c = execute(&mut s, "case.check", json!({})).unwrap().json;
     println!("can_run {} ; {}", c["can_run"], c["issues"].as_array().map(|v| v.iter().map(|i| i["message"].as_str().unwrap_or("").chars().take(110).collect::<String>()).collect::<Vec<_>>().join(" | ")).unwrap_or_default());

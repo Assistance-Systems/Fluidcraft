@@ -1592,6 +1592,16 @@ fn mesh_import(s: &mut Session, p: MeshImport) -> Result<Output, ApiError> {
     let surfaces = crate::meshimport::surfaces_of(&made.mesh, unit);
     crate::meshimport::keep_surfaces(&mut c, &name, surfaces.clone());
     let boundaries = crate::meshimport::map_surfaces(&mut c, &surfaces);
+    // the tunnel's own inlet (on the domain's X- side) means nothing to a mesh with an inlet of its
+    // own, and would be taken for the case's main inlet: it goes
+    if let Some(r) = c.setup.regions.0.first_mut() {
+        let of_mesh = |b: &fluidcraft_case::setup::Boundary| matches!(b.kind, fluidcraft_case::setup::BoundaryKind::Inlet { .. }) && !b.surfaces.iter().any(|x| x.starts_with("domain/"));
+        if r.boundaries.iter().any(of_mesh) {
+            while let Some(i) = r.boundaries.iter().position(|b| matches!(b.kind, fluidcraft_case::setup::BoundaryKind::Inlet { .. }) && !b.surfaces.is_empty() && b.surfaces.iter().all(|x| x.starts_with("domain/"))) {
+                r.boundaries.remove(i);
+            }
+        }
+    }
     s.case = c;
     // an imported mesh is for the finite-volume solver: it takes it, so the case runs as it is
     // (steady, k-omega SST when the case was a lattice one), with no part needed
@@ -1728,6 +1738,8 @@ fn mesh_airfoil(s: &mut Session, p: MeshAirfoil) -> Result<Output, ApiError> {
     let mut r = mesh_import(s, MeshImport { path: file.clone(), unit: None, thickness_2d: p.thickness.clone(), name: Some(name.clone()) })?.json;
     // the flow comes in along the angle of attack at the speed the Reynolds number asks for
     let alpha = spec.alpha_deg.to_radians();
+    // the run starts from the case's own speed: the same as the inlet's
+    s.case.tunnel.speed = speed;
     if let Some(reg) = s.case.setup.regions.0.first_mut() {
         if let Some(i) = reg.boundaries.find("inlet") {
             if let Some(b) = reg.boundaries.get_mut(i) {

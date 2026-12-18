@@ -165,25 +165,39 @@ pub fn generate(spec: &AirfoilSpec) -> Result<Airfoil, String> {
     let m = dist.len() - 1;
     let top = *dist.last().unwrap();
     let sigma: Vec<f64> = dist.iter().map(|d| d / top).collect();
-    // march out from the wall: the direction turns from the wall normal to the outer circle's
-    // radial one as the layers go out, then the last layers are stretched onto the circle
-    let dir_out: Vec<[f64; 2]> = (0..n)
-        .map(|i| {
-            let ang = std::f64::consts::TAU * i as f64 / n as f64;
-            [ang.cos(), ang.sin()]
-        })
-        .collect();
+    // march out from the wall layer by layer, each step along the normal of the layer before
+    // (smoothed more the farther out, so the corners of the wall round off into a circle), turning
+    // towards the direction away from the centre as the layers go out
     let mut at: Vec<Vec<[f64; 2]>> = vec![s.clone()];
     for j in 1..=m {
         let sg = 0.5 * (sigma[j] + sigma[j - 1]);
         let w = sg * sg * sg * (sg * (6.0 * sg - 15.0) + 10.0);
         let step = dist[j] - dist[j - 1];
         let prev = &at[j - 1];
+        let mut dir: Vec<[f64; 2]> = (0..n)
+            .map(|i| {
+                let (a, b) = (prev[(i + n - 1) % n], prev[(i + 1) % n]);
+                let t = [b[0] - a[0], b[1] - a[1]];
+                let l = t[0].hypot(t[1]).max(1e-300);
+                [t[1] / l, -t[0] / l]
+            })
+            .collect();
+        for _ in 0..(2 + j / 3).min(60) {
+            let old = dir.clone();
+            for i in 0..n {
+                let (a, b, k) = (old[(i + n - 1) % n], old[(i + 1) % n], old[i]);
+                let v = [a[0] + 2.0 * k[0] + b[0], a[1] + 2.0 * k[1] + b[1]];
+                let l = v[0].hypot(v[1]).max(1e-300);
+                dir[i] = [v[0] / l, v[1] / l];
+            }
+        }
         let row: Vec<[f64; 2]> = (0..n)
             .map(|i| {
-                let v = [(1.0 - w) * nrm[i][0] + w * dir_out[i][0], (1.0 - w) * nrm[i][1] + w * dir_out[i][1]];
-                let l = v[0].hypot(v[1]).max(1e-300);
-                [prev[i][0] + step * v[0] / l, prev[i][1] + step * v[1] / l]
+                let away = [prev[i][0] - centre[0], prev[i][1] - centre[1]];
+                let l = away[0].hypot(away[1]).max(1e-300);
+                let v = [(1.0 - w) * dir[i][0] + w * away[0] / l, (1.0 - w) * dir[i][1] + w * away[1] / l];
+                let lv = v[0].hypot(v[1]).max(1e-300);
+                [prev[i][0] + step * v[0] / lv, prev[i][1] + step * v[1] / lv]
             })
             .collect();
         at.push(row);
