@@ -28,6 +28,10 @@
 //! refinement, from about iteration 300 (or step 130 in time) while the flow round the sphere had
 //! long settled. A solver on tetrahedra keeps the limiter for the whole run. The two long tests
 //! at the end (ignored by default) guard that.
+//!
+//! The meshes carry the plan's prism layers, as in any case (two for this laminar sphere), and
+//! the helper asserts that they stand on every wall face. The coarse polyhedral mesh of root
+//! cell 1.4 m diverged with layers on it as well, and runs with the rules above.
 
 use fluidcraft::case::{MeshKind, Mesher, PolySource};
 use fluidcraft_api::{execute, Session};
@@ -80,6 +84,8 @@ fn sphere(speed: f64, mesher: Mesher, base_size: f64, time: &str) -> (fluidcraft
         auto.layers
     );
     assert_eq!(q.bad_cells, 0, "{}: cells the solver cannot use: {q:?}", mesher.word());
+    // the plan's prism layers stand on the whole wall (a sphere has no edge to fold them at)
+    assert!(auto.layers.prism_cells > 0 && auto.layers.unlayered_faces == 0, "{}: {:?}", mesher.word(), auto.layers);
     let n = auto.mesh.n_cells();
     let mut case = s.case.clone();
     case.sync_setup();

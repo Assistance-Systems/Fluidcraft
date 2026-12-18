@@ -1664,7 +1664,9 @@ leave a few small cells on the wall that the quality check reports. Both build t
 first, so they stop at fewer cells than the trimmed mesh's 20 million: about 19 million
 tetrahedra or 3.5 million polyhedra (`cell_limit` in the plan says which). Prism layers are
 grown on the walls of all three: on a tetrahedral wall over its triangles, on a polyhedral one over
-its wall polygons. Agents set the choice with `value.set`
+its wall polygons. A polyhedral wall cell is thin (the dual of one wall point), so its stack is
+often thinned to fit: the mesh's warnings say on how many wall faces it carries under half the
+planned thickness. Agents set the choice with `value.set`
 field `mesher` (`"trimmed"`, `"tet"` or `"polyhedral"`); in the case file it is `controls.mesher`.
 
 **Curvature refinement** (STAR-CCM+'s Surface Curvature, Fluent's curvature size function) and

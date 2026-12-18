@@ -1152,13 +1152,23 @@ fn grow_layers_on_cut(plan: &MeshPlan, mesh: PolyMesh, progress: &Progress, warn
     }
     let bad_before = summary(&mesh).bad_cells;
     let (mut grown, mut worse, mut failed) = (None, 0, None);
+    // FC_DBG_LEAN, as in the layers module: say what each stack tried came to
+    let dbg = std::env::var("FC_DBG_LEAN").is_ok();
     for &n in &counts {
         match add_layers_with(&mesh, &LayerSpec { layers: n, ..spec.clone() }, progress) {
             Ok((g, r)) if summary(&g).bad_cells <= bad_before => {
+                if dbg {
+                    eprintln!("layers on the cut mesh: {n} layers fit ({} bad cells against {bad_before} without them); {r:?}", summary(&g).bad_cells);
+                }
                 grown = Some((g, r, n));
                 break;
             }
-            Ok(_) => worse = n,
+            Ok((g, r)) => {
+                if dbg {
+                    eprintln!("layers on the cut mesh: {n} layers leave {} bad cells against {bad_before} without them; {r:?}", summary(&g).bad_cells);
+                }
+                worse = n;
+            }
             Err(MeshError::Cancelled) => return Err(MeshError::Cancelled.to_string()),
             Err(e) => failed = Some(e),
         }
@@ -1174,8 +1184,15 @@ fn grow_layers_on_cut(plan: &MeshPlan, mesh: PolyMesh, progress: &Progress, warn
     if kept < spec.layers {
         warnings.push(format!("the prism layers failed with {} layers and were made with {kept}: a smaller surface size or fewer layers gives a stack that fits", spec.layers));
     }
-    if r.min_share < 0.999 {
-        warnings.push(format!("the prism layers were thinned to {:.0}% where the wall cells are thin", 100.0 * r.min_share));
+    // every layered wall face carries `kept` prism cells
+    let layered = r.prism_cells / r.layers.max(1);
+    if r.thin_faces * 10 > layered {
+        warnings.push(format!(
+            "the prism layers are under half their planned thickness on {} of {layered} wall faces ({:.0}%): the wall cells of the {} are thin there, so the stack was thinned to fit and its first layer is thinner than planned",
+            r.thin_faces,
+            100.0 * r.thin_faces as f64 / layered.max(1) as f64,
+            if plan.controls.mesher == Mesher::Polyhedral { "polyhedra" } else { "tetrahedra" }
+        ));
     }
     // the size jump from the last layer to the (shrunk) wall cell above it
     let (h, ratio, first) = (plan.surface_size.value, plan.prism_ratio.value, plan.first_layer.value);

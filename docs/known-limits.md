@@ -29,7 +29,14 @@ have to find them by trial. Each one is checked against the code or the docs of 
   the layers are removed from those wall faces, up to a quarter of the wall faces by default.
   Inviscid flow gets no prism layers, since it has no boundary layer.
 * The tetrahedral and polyhedral meshers (the Mesher row of an automated mesh; trimmed is the
-  default) make no prism layers yet, and the advisor says so. At the same sizes polyhedra make
+  default) grow prism layers on their walls, but their wall cells take them less well than the
+  trimmed mesh's. A polyhedral wall cell is the dual of one wall point and thin, so its stack is
+  thinned to fit: on the Rudolph part 98 % of the wall faces carry under half the planned
+  thickness (a first layer thinner than planned) and 43 of 10 221 carry none; tetrahedral wall
+  cells take them better (every one of 20 386 wall faces has its layers, 61 % of them under half
+  the planned thickness). The mesh's warnings and the quality rows say how many. The layers
+  make the polyhedral mesh slow on a part like that: 470 s, against 85 s for tetrahedra (26
+  rebuilds of the layer cells at 17 s). At the same sizes polyhedra make
   about 2.3 times the cells of a trimmed mesh and tetrahedra about 12 times, and they stop at
   fewer cells than the trimmed mesh's 20 million (about 3.5 million polyhedra, 19 million
   tetrahedra: both build the tetrahedra first). A run on polyhedra takes no extra pressure
@@ -40,10 +47,13 @@ have to find them by trial. Each one is checked against the code or the docs of 
   steady validation cases have been run with the change: set Pressure under-relaxation to 0.8
   there if a run diverges). A run on tetrahedra, steady or in time, keeps the convection gradient
   limited throughout (unlimited, a disturbance grew upstream of the sphere after about 300
-  iterations). Nothing is measured yet on how their accuracy or
-  run time compares with the trimmed mesh. The polyhedral mesher stops where two parts, or a
-  part and a side of the domain, touch along a line (it says where; the tetrahedral and the
-  trimmed mesher make that mesh).
+  iterations). One case is measured on how their accuracy compares with the trimmed mesh, the
+  laminar sphere at Re 100 in a box 5 diameters wide: every mesher converged at every root cell
+  size tried, and none was clearly more accurate per cell (drag coefficients 1.11 to 1.15 on
+  trimmed meshes, 1.13 to 1.17 on polyhedral and 1.14 to 1.16 on tetrahedral ones, with the
+  prism layers; 1.087 in the literature for a sphere in unbounded flow). Their run times are not
+  compared yet. The polyhedral mesher stops where two parts, or a part and a side of the domain,
+  touch along a line (it says where; the tetrahedral and the trimmed mesher make that mesh).
 
 ## Solvers and packages
 
