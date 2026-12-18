@@ -1720,7 +1720,10 @@ fn mesh_airfoil(s: &mut Session, p: MeshAirfoil) -> Result<Output, ApiError> {
         made.msh.hash(&mut h);
         dir.join(format!("naca{code}-{:08x}.msh", h.finish() as u32))
     };
-    std::fs::write(&file, &made.msh).map_err(|e| state(format!("cannot write {}: {e}", file.display())))?;
+    // written whole under another name and moved into place, so a reader never sees half of it
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let part = file.with_extension(format!("tmp{}-{}", std::process::id(), WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    std::fs::write(&part, &made.msh).and_then(|_| std::fs::rename(&part, &file)).map_err(|e| state(format!("cannot write {}: {e}", file.display())))?;
     let name = p.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("NACA {code}"));
     let mut r = mesh_import(s, MeshImport { path: file.clone(), unit: None, thickness_2d: p.thickness.clone(), name: Some(name.clone()) })?.json;
     // the flow comes in along the angle of attack at the speed the Reynolds number asks for

@@ -4002,12 +4002,13 @@ impl Setup {
     /// The speed of the flow into a region: its free stream's when it is compressible, else
     /// its first inlet's.
     pub fn inflow_speed(&self, region: &Region) -> Option<f64> {
-        self.free_stream(region).map(|f| f.speed()).or_else(|| {
-            region.boundaries.iter().find_map(|b| match b.kind {
-                BoundaryKind::Inlet { speed, .. } => Some(speed),
-                _ => None,
-            })
-        })
+        let speed = |b: &Boundary| match b.kind {
+            BoundaryKind::Inlet { speed, .. } => Some(speed),
+            _ => None,
+        };
+        // an imported mesh's own inlet comes before the tunnel's that the new case starts with
+        let on_mesh = |b: &Boundary| self.mesh_surfaces.iter().any(|m| *m == b.name || b.surfaces.contains(m));
+        self.free_stream(region).map(|f| f.speed()).or_else(|| region.boundaries.iter().filter(|b| on_mesh(b)).find_map(speed)).or_else(|| region.boundaries.iter().find_map(speed))
     }
 
     /// The boundary a surface has when no boundary of its region takes it: a no-slip wall named

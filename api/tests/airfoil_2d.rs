@@ -72,3 +72,16 @@ fn an_imported_2d_mesh_runs_without_a_part_and_each_surface_has_its_boundary() {
     let t = s.case.two_d().unwrap();
     assert!((t.chord.unwrap() - 0.1).abs() < 1e-6, "{t:?}");
 }
+
+#[test]
+fn the_reference_speed_is_the_inlets_after_the_solver_and_physics_are_set() {
+    let mut s = Session::default();
+    execute(&mut s, "mesh.airfoil", json!({"naca": "0012", "reynolds": 6.0e6, "points_around": 120, "radius_chords": 50})).unwrap();
+    execute(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})).unwrap();
+    execute(&mut s, "physics.set", json!({"name": "Fluid", "time": "steady", "turbulence": "k_omega_sst", "wall_treatment": "low_y_plus"})).unwrap();
+    let reg = s.case.setup.regions.get(0).unwrap();
+    let inlet = reg.boundaries.by_name("inlet").unwrap();
+    println!("{:?} {:?}", inlet.kind, s.case.setup.inflow_speed(reg));
+    let ctx = s.report_context().unwrap();
+    assert!((ctx.speed - 87.6).abs() < 0.5, "{ctx:?} {:?}", inlet.kind);
+}
