@@ -196,6 +196,12 @@ impl FvMesh {
     pub fn n_internal(&self) -> usize {
         self.mesh.n_internal_faces()
     }
+    /// How many faces a cell has on average: 6 to 7 on a mesh of hexahedra, 4 on tetrahedra, 14
+    /// on the dual of a tetrahedral mesh.
+    pub fn faces_per_cell(&self) -> f64 {
+        // an internal face belongs to two cells, a boundary face to one
+        (self.mesh.n_faces() + self.n_internal()) as f64 / self.n_cells().max(1) as f64
+    }
     /// Patch kind of a boundary face.
     pub fn boundary_kind(&self, f: usize) -> PatchKind {
         self.mesh.patches()[self.face_patch[f - self.n_internal()]].kind

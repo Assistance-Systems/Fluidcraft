@@ -159,8 +159,12 @@ pub struct OctreeSpec {
     pub buffer_layers: usize,
     /// One cell layer between z = min and z = max, never refined in z.
     pub two_d: bool,
-    /// Stop with an error above this many cells.
+    /// Stop with an error above this many cubes of the octree (the cells of the trimmed mesh).
     pub max_cells: usize,
+    /// How many cells of the mesh made a cube of the octree comes to, about: 1 for the trimmed
+    /// mesh, more for the meshers that cut the cubes up. Only the words of the "too many cells"
+    /// error and the progress of refining use it, which speak of cells of the mesh.
+    pub cells_per_cube: f64,
     /// Surfaces (indices into `surfaces`) that close one solid only together: a part split
     /// into named faces, each its own patch. A body surface in no group closes a solid alone.
     pub joined: Vec<Vec<usize>>,
@@ -184,6 +188,7 @@ impl OctreeSpec {
             buffer_layers: 3,
             two_d: false,
             max_cells: MAX_CELLS,
+            cells_per_cube: 1.0,
             joined: vec![],
         }
     }
@@ -228,7 +233,7 @@ impl OctreeSpec {
 
 /// The triangles of each solid whose inside is removed: a body surface alone, or the
 /// surfaces of a joined group together.
-fn solid_triangles(spec: &OctreeSpec) -> Vec<Vec<[V3; 3]>> {
+pub(crate) fn solid_triangles(spec: &OctreeSpec) -> Vec<Vec<[V3; 3]>> {
     let group_of = |i: usize| spec.joined.iter().position(|g| g.contains(&i));
     let mut out = vec![];
     let mut done = vec![false; spec.joined.len()];
@@ -479,6 +484,19 @@ impl Tree {
         }
         out
     }
+    /// [`Tree::across`] with every leaf once: `across` splits the face by what it found first, so a
+    /// large neighbour can come in several adjacent pieces. Its pieces make up the whole
+    /// rectangle it shares with `c`, which is what is returned for it.
+    fn across_whole(&self, lat: &Lattice, c: &Leaf, axis: usize, plus: bool) -> Vec<(Leaf, [u64; 4])> {
+        let mut out: Vec<(Leaf, [u64; 4])> = Vec::new();
+        for (n, r) in self.across(lat, c, axis, plus) {
+            match out.iter_mut().find(|(m, _)| *m == n) {
+                Some((_, q)) => *q = [q[0].min(r[0]), q[1].max(r[1]), q[2].min(r[2]), q[3].max(r[3])],
+                None => out.push((n, r)),
+            }
+        }
+        out
+    }
 }
 
 /// Distance of the integer `[lo, hi)` interval, in physical units, from `[z0, z1]`.
@@ -590,7 +608,8 @@ pub fn generate(spec: &OctreeSpec) -> Result<OctreeMesh, MeshError> {
 
 /// Make the castellated mesh, reporting the refine stage to `progress` and stopping when it is
 /// cancelled (it looks every few thousand cells).
-pub fn generate_with(spec: &OctreeSpec, progress: &Progress) -> Result<OctreeMesh, MeshError> {
+/// The refined leaves of a spec: the root grid, halved where the sources ask, 2:1 balanced.
+fn refine_tree(spec: &OctreeSpec, progress: &Progress) -> Result<(Lattice, Tree), MeshError> {
     progress.at(Stage::Refine, 0.0);
     for a in 0..3 {
         if spec.max[a].is_nan() || spec.min[a].is_nan() || spec.max[a] <= spec.min[a] {
@@ -631,8 +650,16 @@ pub fn generate_with(spec: &OctreeSpec, progress: &Progress) -> Result<OctreeMes
         }
     }
     let too_many = |n: usize| {
+        // the limit is on cubes; the words are about cells of the mesh made
         let n = spec.max_cells.min(n);
-        let limit = if n >= 1_000_000 && n.is_multiple_of(1_000_000) { format!("{} million", n / 1_000_000) } else { n.to_string() };
+        let cells = (n as f64 * spec.cells_per_cube.max(1.0)).round() as usize;
+        let limit = if cells >= 1_000_000 && cells.is_multiple_of(1_000_000) {
+            format!("{} million", cells / 1_000_000)
+        } else if cells >= 1_000_000 {
+            format!("{:.1} million", cells as f64 / 1e6)
+        } else {
+            cells.to_string()
+        };
         MeshError::Topology(format!("the mesh would have more than {limit} cells, the mesher's limit: a larger base size or larger refinement sizes keep it under"))
     };
     // how far refining is, against the cells expected (when they are known)
@@ -643,7 +670,7 @@ pub fn generate_with(spec: &OctreeSpec, progress: &Progress) -> Result<OctreeMes
         if popped.is_multiple_of(4096) {
             progress.check()?;
             if expected > 0 {
-                progress.at(Stage::Refine, 0.6 * (tree.leaves.len() as f64 / expected as f64).min(1.0));
+                progress.at(Stage::Refine, 0.6 * (tree.leaves.len() as f64 * spec.cells_per_cube.max(1.0) / expected as f64).min(1.0));
             }
         }
         let axes = sources.split_axes(&lat, &c);
@@ -689,6 +716,11 @@ pub fn generate_with(spec: &OctreeSpec, progress: &Progress) -> Result<OctreeMes
         }
     }
     tree.levels.retain(|l| tree.leaves.iter().any(|c| c.l == *l));
+    Ok((lat, tree))
+}
+
+pub fn generate_with(spec: &OctreeSpec, progress: &Progress) -> Result<OctreeMesh, MeshError> {
+    let (lat, tree) = refine_tree(spec, progress)?;
 
     // remove cells inside bodies
     progress.check()?;
@@ -925,6 +957,171 @@ pub fn generate_with(spec: &OctreeSpec, progress: &Progress) -> Result<OctreeMes
     })
 }
 
+/// The leaves of the octree as a lattice of tetrahedra, before any surface cuts it.
+///
+/// Each leaf has a node at its centre. Across every face between two leaves, the segment between
+/// their centres is the axis of a bipyramid whose equator is the shared face (the smaller one of
+/// the two where the leaves differ in size, with the hanging nodes on its edges): the bipyramid
+/// is cut into one tetrahedron for each edge of the equator. At the domain boundary the leaf's
+/// pyramid over its face gets a node at the face centre as its second apex. Every face is
+/// triangulated by its own nodes, so the tetrahedra of neighbouring leaves meet exactly. Where
+/// the leaves are all one size this is the body-centred cubic lattice, whose dual cells are the
+/// 14-sided truncated octahedra.
+#[derive(Debug)]
+pub struct BccLattice {
+    pub points: Vec<V3>,
+    pub tets: Vec<[usize; 4]>,
+    /// Number of leaves of each size, as in [`OctreeMesh::sizes`].
+    pub sizes: Vec<(V3, usize)>,
+    pub warnings: Vec<String>,
+}
+
+/// Refine the octree of `spec` (sizes, buffer layers, 2:1 balance) and make its tetrahedral
+/// lattice. The bodies of the spec play no part here: the lattice covers the whole domain.
+pub fn bcc_lattice(spec: &OctreeSpec, progress: &Progress) -> Result<BccLattice, MeshError> {
+    if spec.two_d {
+        return Err(MeshError::Topology("the tetrahedral lattice has no 2D form".into()));
+    }
+    let (lat, tree) = refine_tree(spec, progress)?;
+    progress.at(Stage::Refine, 0.8);
+    lattice_of(&lat, &tree, band_warnings(spec), progress)
+}
+
+/// The tetrahedral lattice of the leaves of `tree`.
+fn lattice_of(lat: &Lattice, tree: &Tree, warnings: Vec<String>, progress: &Progress) -> Result<BccLattice, MeshError> {
+    let mut leaves: Vec<Leaf> = tree.leaves.iter().copied().collect();
+    leaves.sort_by_key(|c| (c.lo(2), c.lo(1), c.lo(0), c.l));
+    let index: HashMap<Leaf, usize> = leaves.iter().enumerate().map(|(i, c)| (*c, i)).collect();
+    // the faces: one for every pair of leaves that share a rectangle, and one for every leaf
+    // face on the domain boundary
+    struct Face {
+        axis: usize,
+        at: u64,
+        r: [u64; 4],
+        a: usize,
+        b: Option<usize>,
+    }
+    let mut faces: Vec<Face> = Vec::new();
+    for (ia, c) in leaves.iter().enumerate() {
+        for axis in 0..3 {
+            let (b, cc) = ((axis + 1) % 3, (axis + 2) % 3);
+            let full = [c.lo(b), c.hi(b), c.lo(cc), c.hi(cc)];
+            if c.lo(axis) == 0 {
+                faces.push(Face { axis, at: 0, r: full, a: ia, b: None });
+            }
+            if c.hi(axis) == lat.end(axis) {
+                faces.push(Face { axis, at: c.hi(axis), r: full, a: ia, b: None });
+                continue;
+            }
+            // the bipyramid over a shared rectangle needs the whole of it (its axis would lie on
+            // the edge between two pieces)
+            for (n, r) in tree.across_whole(lat, c, axis, true) {
+                faces.push(Face { axis, at: c.hi(axis), r, a: ia, b: Some(index[&n]) });
+            }
+        }
+    }
+    progress.check()?;
+    // the nodes of the face rectangles, and the nodes on every lattice line (the hanging ones)
+    let corner = |f: &Face, u: u64, v: u64| -> [u64; 3] {
+        let mut x = [0; 3];
+        x[f.axis] = f.at;
+        x[(f.axis + 1) % 3] = u;
+        x[(f.axis + 2) % 3] = v;
+        x
+    };
+    let corners = |f: &Face| [(f.r[0], f.r[2]), (f.r[1], f.r[2]), (f.r[1], f.r[3]), (f.r[0], f.r[3])];
+    let mut seen: HashSet<[u64; 3]> = HashSet::new();
+    let mut lines: HashMap<(usize, u64, u64), Vec<u64>> = HashMap::new();
+    for f in &faces {
+        for (u, v) in corners(f) {
+            let x = corner(f, u, v);
+            if seen.insert(x) {
+                for a in 0..3 {
+                    lines.entry((a, x[(a + 1) % 3], x[(a + 2) % 3])).or_default().push(x[a]);
+                }
+            }
+        }
+    }
+    for l in lines.values_mut() {
+        l.sort_unstable();
+        l.dedup();
+    }
+    let mut pid: HashMap<[u64; 3], usize> = HashMap::new();
+    let mut points: Vec<V3> = Vec::new();
+    for f in &faces {
+        for (u, v) in corners(f) {
+            let x = corner(f, u, v);
+            pid.entry(x).or_insert_with(|| {
+                points.push([0, 1, 2].map(|a| lat.coord(a, x[a])));
+                points.len() - 1
+            });
+        }
+    }
+    let on_line = |a: usize, x: [u64; 3], from: u64, to: u64, out: &mut Vec<usize>| {
+        let l = &lines[&(a, x[(a + 1) % 3], x[(a + 2) % 3])];
+        let mut y = x;
+        if from < to {
+            let s = l.partition_point(|&v| v < from);
+            for &v in l[s..].iter().take_while(|&&v| v < to) {
+                y[a] = v;
+                out.push(pid[&y]);
+            }
+        } else {
+            let s = l.partition_point(|&v| v <= from);
+            for &v in l[..s].iter().rev().take_while(|&&v| v > to) {
+                y[a] = v;
+                out.push(pid[&y]);
+            }
+        }
+    };
+    // a node at the centre of every leaf
+    let centre_of: Vec<usize> = leaves
+        .iter()
+        .map(|c| {
+            points.push([0, 1, 2].map(|a| 0.5 * (lat.coord(a, c.lo(a)) + lat.coord(a, c.hi(a)))));
+            points.len() - 1
+        })
+        .collect();
+    let mut tets: Vec<[usize; 4]> = Vec::with_capacity(12 * leaves.len());
+    for (k, f) in faces.iter().enumerate() {
+        if k % 8192 == 0 {
+            progress.check()?;
+        }
+        let (b, cc) = ((f.axis + 1) % 3, (f.axis + 2) % 3);
+        let [b0, b1, c0, c1] = f.r;
+        let mut poly = Vec::new();
+        on_line(b, corner(f, b0, c0), b0, b1, &mut poly);
+        on_line(cc, corner(f, b1, c0), c0, c1, &mut poly);
+        on_line(b, corner(f, b1, c1), b1, b0, &mut poly);
+        on_line(cc, corner(f, b0, c1), c1, c0, &mut poly);
+        let apex = match f.b {
+            Some(n) => centre_of[n],
+            None => {
+                let mut x = [0.0; 3];
+                x[f.axis] = lat.coord(f.axis, f.at);
+                x[b] = 0.5 * (lat.coord(b, b0) + lat.coord(b, b1));
+                x[cc] = 0.5 * (lat.coord(cc, c0) + lat.coord(cc, c1));
+                points.push(x);
+                points.len() - 1
+            }
+        };
+        let m = poly.len();
+        for i in 0..m {
+            tets.push([centre_of[f.a], apex, poly[i], poly[(i + 1) % m]]);
+        }
+    }
+    let mut count: HashMap<[u8; 3], usize> = HashMap::new();
+    for c in &leaves {
+        *count.entry(c.l).or_default() += 1;
+    }
+    let mut sizes: Vec<(V3, usize)> = count
+        .into_iter()
+        .map(|(l, n)| ([0, 1, 2].map(|a| lat.h0[a] / 2f64.powi(l[a] as i32)), n))
+        .collect();
+    sizes.sort_by(|a, b| (a.0[0] * a.0[1] * a.0[2]).total_cmp(&(b.0[0] * b.0[1] * b.0[2])));
+    Ok(BccLattice { points, tets, sizes, warnings })
+}
+
 /// Separating-axis test of a triangle against a box (Akenine-Möller).
 fn tri_box(t: &[V3; 3], b: &Aabb) -> bool {
     let c = b.centre();
@@ -997,4 +1194,62 @@ fn point_triangle(p: V3, t: &[V3; 3]) -> f64 {
         }
     };
     norm(sub(p, q))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::{build, PatchSpec};
+    use crate::PatchKind;
+
+    /// A unit cube whose left half is one leaf and whose right half has two leaves split in y
+    /// below z = 1/2 and one whole-y leaf above it, as a 2:1 balanced tree can: the leaf above
+    /// meets the left half's face in two pieces, one on each side of the split below.
+    fn staggered() -> (Lattice, Tree) {
+        let lat = Lattice { min: [0.0; 3], n0: [1, 1, 1], h0: [1.0; 3], max_level: [L as u8; 3] };
+        let mut tree = Tree { leaves: HashSet::new(), levels: HashSet::new() };
+        for (l, i) in [
+            ([1, 0, 0], [0, 0, 0]), // x < 1/2
+            ([1, 1, 1], [1, 0, 0]), // x > 1/2, y < 1/2, z < 1/2
+            ([1, 1, 1], [1, 1, 0]), // x > 1/2, y > 1/2, z < 1/2
+            ([1, 0, 1], [1, 0, 1]), // x > 1/2, all y, z > 1/2
+        ] {
+            tree.insert(Leaf { l, i });
+        }
+        (lat, tree)
+    }
+
+    #[test]
+    fn a_large_neighbour_comes_in_two_pieces_from_across_and_whole_from_across_whole() {
+        let (lat, tree) = staggered();
+        let left = Leaf { l: [1, 0, 0], i: [0, 0, 0] };
+        let above = Leaf { l: [1, 0, 1], i: [1, 0, 1] };
+        let pieces: Vec<_> = tree.across(&lat, &left, 0, true).into_iter().filter(|(n, _)| *n == above).collect();
+        assert_eq!(pieces.len(), 2, "{pieces:?}");
+        let whole = tree.across_whole(&lat, &left, 0, true);
+        assert_eq!(whole.len(), 3, "{whole:?}");
+        let half = 1u64 << (L - 1);
+        let w = whole.iter().find(|(n, _)| *n == above).unwrap().1;
+        assert_eq!(w, [0, 2 * half, half, 2 * half]);
+    }
+
+    #[test]
+    fn the_lattice_of_staggered_leaves_has_no_flat_tetrahedra_and_conforms() {
+        let (lat, tree) = staggered();
+        let b = lattice_of(&lat, &tree, vec![], &Progress::NONE).unwrap();
+        let vol = |t: &[usize; 4]| {
+            let x = &b.points;
+            dot(cross(sub(x[t[1]], x[t[0]]), sub(x[t[2]], x[t[0]])), sub(x[t[3]], x[t[0]])) / 6.0
+        };
+        assert!((b.tets.iter().map(|t| vol(t).abs()).sum::<f64>() - 1.0).abs() < 1e-9);
+        assert!(b.tets.iter().all(|t| vol(t).abs() > 1e-9), "flat tetrahedra");
+        let cells: Vec<Vec<Vec<usize>>> = b
+            .tets
+            .iter()
+            .map(|t| vec![vec![t[1], t[2], t[3]], vec![t[0], t[3], t[2]], vec![t[0], t[1], t[3]], vec![t[0], t[2], t[1]]])
+            .collect();
+        let m = build(b.points.clone(), &cells, &[PatchSpec::new("all", PatchKind::Patch)], |_, _| 0).unwrap();
+        let area: f64 = m.face_areas()[m.n_internal_faces()..].iter().map(|&a| norm(a)).sum();
+        assert!((area - 6.0).abs() < 1e-9, "{area}");
+    }
 }

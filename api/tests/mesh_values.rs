@@ -240,6 +240,58 @@ fn the_wake_refinement_is_yours_to_set() {
 }
 
 #[test]
+fn the_mesher_is_a_value_of_an_automated_mesh_and_another_one_makes_the_mesh_out_of_date() {
+    let dir = temp("mesh-values-mesher");
+    let mut s = ball(&dir);
+    // automatic: trimmed cells, in words, with why
+    let m = value(&mut s, "mesher");
+    assert_eq!((&m["value"], &m["auto"], &m["label"]), (&json!("trimmed"), &json!(true), &json!("Mesher")), "{m}");
+    assert!(m["explain"].as_str().unwrap().contains("trimmed"), "{m}");
+    // what it cannot be is refused, with the choices, and changes nothing
+    let e = execute(&mut s, "value.set", json!({"node": NODE, "field": "mesher", "value": "voxel"})).unwrap_err();
+    assert!(e.message.contains("not a mesher") && e.message.contains("polyhedral"), "{e}");
+    assert_eq!(value(&mut s, "mesher")["auto"], true);
+
+    // coarse, quick to make: trimmed, with a layer
+    set(&mut s, "base_size", json!(0.5));
+    set(&mut s, "surface_size", json!("50 %"));
+    set(&mut s, "wake", json!("off"));
+    set(&mut s, "prism_layers", json!(1));
+    let trimmed = execute(&mut s, "mesh.make", json!({})).unwrap().json;
+    let st = execute(&mut s, "mesh.status", json!({})).unwrap().json;
+    assert_eq!((&st["up_to_date"], &st["cell_limit"]), (&json!(true), &json!(20_000_000)), "{st}");
+
+    // another one, by another name, and the mesh made is out of date
+    let r = set(&mut s, "mesher", json!("poly"));
+    assert_eq!((&r["value"], &r["auto"]), (&json!("polyhedral"), &json!(false)), "{r}");
+    let st = execute(&mut s, "mesh.status", json!({})).unwrap().json;
+    assert_eq!(st["up_to_date"], false, "{st}");
+    assert!(st["why"].as_array().unwrap().iter().any(|w| w == "mesher changed: Trimmed (hexahedra) → Polyhedra"), "{st}");
+    // the limit is in cells of the mesh it makes: the polyhedra stop at fewer than the hexahedra (the tetrahedra come first)
+    let limit = st["cell_limit"].as_u64().unwrap();
+    assert!((3_000_000..4_000_000).contains(&limit), "{st}");
+    assert!(st["cell_limit_text"].as_str().unwrap().contains("3.5 M"), "{st}");
+    let changed = execute(&mut s, "value.list", json!({"changed_only": true})).unwrap().json;
+    assert!(changed["values"].as_array().unwrap().iter().any(|r| r["node"] == NODE && r["field"] == "mesher" && r["value"] == "polyhedral"), "{changed}");
+
+    // the mesh made with it has the polyhedra's many faces to a cell, with layers on its wall
+    let poly = execute(&mut s, "mesh.make", json!({})).unwrap().json;
+    let faces_per_cell = |m: &Value| m["faces"].as_f64().unwrap() / m["cells"].as_f64().unwrap();
+    assert!(faces_per_cell(&poly) > 1.6 * faces_per_cell(&trimmed), "faces to a cell: {} against {}", faces_per_cell(&poly), faces_per_cell(&trimmed));
+    assert!(poly["warnings"].as_array().unwrap().iter().all(|w| !w.as_str().unwrap().contains("NO PRISM LAYERS")), "{poly}");
+    assert_eq!(execute(&mut s, "mesh.status", json!({})).unwrap().json["up_to_date"], true);
+
+    // kept in the case file as the mesh's controls; handed back, the trimmed mesher is the automatic one again
+    let m = execute(&mut s, "object.get", json!({"kind": "mesh", "name": "Automated mesh"})).unwrap().json;
+    assert_eq!(m["object"]["controls"]["mesher"], json!("polyhedral"), "{m}");
+    let r = execute(&mut s, "value.reset", json!({"node": NODE, "field": "mesher"})).unwrap().json;
+    assert_eq!((&r["value"], &r["auto"]), (&json!("trimmed"), &json!(true)), "{r}");
+    let m = execute(&mut s, "object.get", json!({"kind": "mesh", "name": "Automated mesh"})).unwrap().json;
+    assert!(m["object"]["controls"].get("mesher").is_none(), "{m}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn a_case_written_before_the_controls_opens_unchanged() {
     // a mesh object as FluidCraft wrote it before: no controls, all automatic
     let old = json!({"name": "Automated mesh", "type": "polyhedral", "source": "automated", "base_size": 0.0, "prism_layers": 0});

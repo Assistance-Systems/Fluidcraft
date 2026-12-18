@@ -458,4 +458,11 @@ fn the_cell_limit_says_what_to_do() {
     let e = generate(&s).err().map(|e| e.to_string()).unwrap_or_default();
     assert!(e.contains("more than 1000 cells, the mesher's limit") && e.contains("larger base size"), "{e}");
     assert_eq!(fluidcraft_mesh::octree::MAX_CELLS, OctreeSpec::new([0.0; 3], [1.0; 3], 0.5).max_cells);
+    // a mesher that makes several cells to a cube says its limit in cells of the mesh it makes
+    s.cells_per_cube = 12.5;
+    let e = generate(&s).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(e.contains("more than 12500 cells, the mesher's limit"), "{e}");
+    s.cells_per_cube = 2300.0;
+    let e = generate(&s).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(e.contains("more than 2.3 million cells, the mesher's limit"), "{e}");
 }

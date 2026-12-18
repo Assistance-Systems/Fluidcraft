@@ -44,10 +44,12 @@ pub mod merge;
 pub mod octree;
 pub mod optimise;
 pub mod periodic;
+pub mod polyhedral;
 pub mod progress;
 pub mod quality;
 pub mod search;
 pub mod snap;
+pub mod tetmesh;
 pub mod solid;
 pub mod vtk;
 
