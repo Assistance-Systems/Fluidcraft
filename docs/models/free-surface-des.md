@@ -116,6 +116,15 @@ device refuses the case by name and the run goes on the CPU. The time statistics
 run are gathered on the host (read the state back with `GpuTwoPhase::to_host`, then
 `TwoPhase::add_statistics`).
 
+The speed on a real graphics card (one RTX 4070 Ti, Direct3D 12 and Mesa's Dozen layer in WSL2, against the 32 threads of the same PC;
+the cube-shaped tank of `gpu_twophase_bench --case tank3d --sst --des`, the mean of 5 steps after the first): at 97 336 cells
+(46³) a step of SST-IDDES takes 1 950 ms on the CPU and 98 ms on the card in 64-bit numbers (20 times), 87 ms with the mixed-precision pressure
+solve and 92 ms in 32-bit numbers; at 1 000 000 cells (100³) 3 945 ms against 428 ms (9.2 times), 358 ms mixed and 308 ms in 32-bit numbers. Plain SST
+costs the same (1 955 and 4 085 ms on the CPU, 108 and 442 ms on the card): a DES adds nothing to the step that shows, and the pressure solve is 80 to 90 % of
+it either way. The tank stays in RANS mode almost everywhere, so this is the cost of a step and not a test of the eddies. A step costs about 2 500
+dispatches at 97 336 cells and 6 500 at a million. After the five steps the fields differ from the CPU's by 1.3e-4 (97 336 cells) and 9.4e-6 (1 000 000) in 64-bit numbers, the level of the linear
+solvers' tolerances that plain SST has too (32-bit numbers: 1.3e-4 and 2.3e-4).
+
 ## Validation cases
 
 Status *partial*. Each benchmark case below has a quick run on a closed-box test that passes (re-run 2026-12-17), but none of those benchmarks is built, so no published number has been compared for them. The references to compare against are in each README:

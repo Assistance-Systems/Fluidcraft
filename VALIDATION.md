@@ -2352,9 +2352,29 @@ What stays on the CPU, each refused by name in plain words by `gpu_blockers` and
 in both files): the dynamic Smagorinsky model (its test filter averages over the neighbours of every cell), DES on
 Spalart–Allmaras, SST-SAS, a drive that holds the bulk velocity or the flow rate (it adjusts the gradient from the flux every
 iteration), rotational pairs and non-conformal interfaces, and under a free surface LES, the damping of the turbulence at the
-interface and periodic faces. **Not measured:** the speed on a real graphics card (lavapipe times mean nothing): run
-`cargo run --release -p fluidcraft-fv --features gpu --example gpu_les_bench` on the card, and a long LES run on the device
-against the statistics of the CPU's (the coarse 48 × 64 × 48 channel with `--run 50`).
+interface and periodic faces.
+
+The speed on a real graphics card, measured on 2026-12-18 (one RTX 4070 Ti through Direct3D 12 and Mesa's Dozen layer in WSL2, against
+the 32 threads of the same PC; `gpu_les_bench` and `gpu_twophase_bench --des`, one process at a time; milliseconds a step, the speed-up
+in brackets):
+
+| Case | CPU | Card, 64-bit numbers | Card, mixed precision and 32-bit numbers |
+|---|---|---|---|
+| SST-DDES channel 48 × 64 × 48 (147 456 cells), the card's mean of 3 steps, the CPU's of 2 (5 329 ms the first, about 5 275 the second) | 5 302 | 322 (16 times; 22 submissions, 21 read-backs and 10 268 dispatches a step; the pressure solves are 90 of the 107 ms of an outer iteration; set-up 1.4 s, first step 1.3 s) | not run |
+| LES (WALE) channel, the same mesh, 15 656 steps of the full run (PR #48) | not run | 0.35 s a step with a second run sharing the card most of the time, about 0.25 s alone: 5 539 s | not run |
+| Free-surface tank `tank3d` with SST, 97 336 cells (46³), mean of 5 steps | 1 955 | 108 (18) | 92 (21) and 91 (21) |
+| the same with SST-IDDES | 1 950 | 98 (20) | 87 (22) and 92 (21) |
+| Free-surface tank with SST, 1 000 000 cells (100³) | 4 085 | 442 (9.2) | 355 (11.5) and 345 (11.8) |
+| the same with SST-IDDES | 3 945 | 428 (9.2) | 358 (11.0) and 308 (12.8) |
+
+A detached-eddy simulation costs no more than SST in the same free-surface step (the hybrid scheme adds nothing that shows; the pressure
+solve is 80 to 90 % of a step either way, 2 500 dispatches a step at 97 336 cells and 6 500 at 1 000 000). The tank stays in RANS
+mode almost everywhere, so those rows are the cost of a step, not a test of the eddies. The fields after the steps differ from the CPU's by
+1.3e-4 at 97 336 cells and 9.4e-6 at 1 000 000 in 64-bit numbers (the linear solvers' default tolerances, the level the SST step has
+without a DES; 32-bit numbers 1.3e-4 and 2.0e-4 to 2.3e-4), and the SST-DDES channel by u 8.4e-4, p 1.5e-4, ν_t 4.9e-4 after two steps
+from one start (on the software device the same box with LES and DES: u 1.1e-3 and 1.5e-3). **Not measured:** a long LES or DES run
+on the device against the statistics of the CPU's own run of the same channel (the device's runs are compared with the DNS in
+`fv-les-channel-retau395` and `fv-des-channel-retau395`), and the speed on other cards or a native Windows or Linux Vulkan driver.
 
 ### Non-Newtonian viscosity on the GPU (finite-volume solver, `gpu` feature)
 
