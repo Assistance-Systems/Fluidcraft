@@ -22,9 +22,9 @@ format or the command layer. The Windows package carries the newest version's no
   70°, tetrahedra 1.2 M cells in about 18 s with none. **Prism layers are grown on their walls** like on the trimmed mesh
   (`layers::add_layers_with`, over the triangles of a tetrahedral wall and over the wall polygons of a polyhedral one; a stack
   that would add a bad cell is tried again with fewer layers). On the Rudolph part with the automatic plan (14 layers, the
-  first 36 µm): tetrahedra 1.51 M cells with layers on all 20 386 wall faces and no cell above 70° in 85 s; polyhedra 358 k
-  cells with layers on all but 43 of 10 221 wall faces and 5 cells above 70° (74° at the worst) in 470 s, nearly all of it the
-  layers' 26 rebuilds of 17 s. **A polyhedral wall cell is thin** (the dual of one wall point), so its stack is thinned to fit: 98 % of
+  first 36 µm): tetrahedra 1.51 M cells with layers on all 20 386 wall faces and no cell above 70° in 47 s; polyhedra 358 k
+  cells with layers on all but 43 of 10 221 wall faces and 5 cells above 70° (74° at the worst) in 321 s, nearly all of it the
+  layers' 26 rebuilds. **A polyhedral wall cell is thin** (the dual of one wall point), so its stack is thinned to fit: 98 % of
   those wall faces carry under half the planned thickness (61 % of the tetrahedral ones), and the mesh's warning says how many. The planned-cell estimate follows the number of cells each kind makes (2.3 polyhedra or 12.5 tetrahedra to a cube
   of the octree), and so does the cell limit: both build the tetrahedra first, so they stop at about 19 million
   tetrahedra or 3.5 million polyhedra, against the trimmed mesh's 20 million. The mesher says so when every cell is inside a

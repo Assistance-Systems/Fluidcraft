@@ -35,8 +35,8 @@ have to find them by trial. Each one is checked against the code or the docs of 
   thickness (a first layer thinner than planned) and 43 of 10 221 carry none; tetrahedral wall
   cells take them better (every one of 20 386 wall faces has its layers, 61 % of them under half
   the planned thickness). The mesh's warnings and the quality rows say how many. The layers
-  make the polyhedral mesh slow on a part like that: 470 s, against 85 s for tetrahedra (26
-  rebuilds of the layer cells at 17 s). At the same sizes polyhedra make
+  make the polyhedral mesh slow on a part like that: 321 s, against 47 s for tetrahedra (26
+  rebuilds of the layer cells). At the same sizes polyhedra make
   about 2.3 times the cells of a trimmed mesh and tetrahedra about 12 times, and they stop at
   fewer cells than the trimmed mesh's 20 million (about 3.5 million polyhedra, 19 million
   tetrahedra: both build the tetrahedra first). A run on polyhedra takes no extra pressure
