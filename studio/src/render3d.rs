@@ -1854,7 +1854,7 @@ impl Render3d {
         let Some(mut d) = self.dialog.take() else { return };
         let mut open = true;
         let mut act = None;
-        egui::Window::new("Save picture").open(&mut open).collapsible(false).resizable(false).default_width(360.0).show(ctx, |ui| {
+        crate::modal::window(ctx, "Save picture").open(&mut open).collapsible(false).resizable(false).default_width(360.0).show(ctx, |ui| {
             let tip = |t: &str| fluidcraft_api::glossary::lookup(t).map(fluidcraft_api::glossary::tooltip).unwrap_or_default();
             egui::Grid::new("save_picture").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                 crate::app::field(ui, "Picture size");

@@ -35,14 +35,64 @@ fn value(a: &AxisStyle, c: f64) -> f64 {
 /// coordinates read as values, to lock the range in view.
 pub struct Shown {
     pub bounds: PlotBounds,
+    /// The first axis's range FluidCraft put in view this frame (plot coordinates); none when
+    /// the range is locked, or you took it over.
+    y_set: Option<[f64; 2]>,
+    /// You dragged or zoomed the plot: its first axis keeps your range (a double click gives it back).
+    manual: bool,
 }
+
+/// What the plot's first axis was doing at the end of the last frame: the range put in view, and
+/// whether you have taken it over by dragging or zooming.
+#[derive(Clone, Copy, Default)]
+struct YRange {
+    set: Option<[f64; 2]>,
+    manual: bool,
+}
+
+/// A plot with more curves than this names them in a list beside it: the legend in its corner
+/// would cover the curves it names.
+const LEGEND_BESIDE: usize = 4;
+/// The width of that list, points.
+const LEGEND_WIDTH: f32 = 210.0;
 
 /// Draw `plot` (and `before`, the simplified initialisation run's samples, dimmed) in its style,
 /// with `marks` (name, value on the first axis) as dashed lines across it, such as a steady
-/// run's residual limits. A sliding window or a locked range holds the view; otherwise it fits
-/// the data and can be zoomed and dragged (double-click fits it again). A click on a name in
-/// the legend hides or shows its curve.
+/// run's residual limits. A sliding window or a locked range holds the view; otherwise it shows
+/// the range the report draws (without the run's start-up transient) until you zoom or drag it
+/// (a double click gives it back). A click on a name in the legend hides or shows its curve; a
+/// plot with many curves has the legend in a list beside it, not over the curves.
 pub fn draw(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, marks: &[(String, f64)], dark: bool) -> egui_plot::PlotResponse<Shown> {
+    let d = drawn(plot);
+    let listed: Vec<usize> = (0..plot.series.len()).filter(|&i| d[i].visible).collect();
+    let beside = listed.len() > LEGEND_BESIDE;
+    if !beside {
+        return draw_curves(ui, id, plot, before, marks, dark, false);
+    }
+    // the curves a click in the list hid are neither drawn nor in the range
+    let key = egui::Id::unique(("plot legend hidden", id));
+    let hidden: Vec<String> = ui.data(|m| m.get_temp(key)).unwrap_or_default();
+    let named: Vec<(&str, Color32)> = listed
+        .iter()
+        .map(|&i| {
+            let c = d[i].rgb(dark);
+            (plot.series[i].name.as_str(), Color32::from_rgb(c[0], c[1], c[2]))
+        })
+        .collect();
+    let hidden = legend_beside(ui, id, &named, hidden);
+    ui.data_mut(|m| m.insert_temp(key, hidden.clone()));
+    if hidden.is_empty() {
+        return draw_curves(ui, id, plot, before, marks, dark, true);
+    }
+    let mut view = plot.clone();
+    for name in hidden {
+        view.style.series.entry(name).or_default().visible = false;
+    }
+    draw_curves(ui, id, &view, before, marks, dark, true)
+}
+
+/// The curves of `draw`; `beside`: their names are listed beside the plot, so it has no legend.
+fn draw_curves(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, marks: &[(String, f64)], dark: bool, beside: bool) -> egui_plot::PlotResponse<Shown> {
     let d = drawn(plot);
     let rg = ranges(plot);
     let sx = plot.style.x.clone();
@@ -87,7 +137,8 @@ pub fn draw(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, mar
         y_axes.push(AxisHints::new_y().label(axis_label(plot, Some(Axis::Second))).placement(HPlacement::Right).formatter(move |m, _| tick_label(value(&fs2, from_first(m.value)), &fs2)));
     }
     let palette = |i: usize, own: Option<[u8; 3]>| {
-        let c = own.unwrap_or(if dark { fluidcraft_report::plot::PALETTE_DARK } else { fluidcraft_report::plot::PALETTE }[i % 6]);
+        let colours = if dark { fluidcraft_report::plot::PALETTE_DARK } else { fluidcraft_report::plot::PALETTE };
+        let c = own.unwrap_or(colours[i % colours.len()]);
         Color32::from_rgb(c[0], c[1], c[2])
     };
     // the series as plot points, thinned to keep peaks, on their axis
@@ -129,8 +180,16 @@ pub fn draw(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, mar
     let styled = d.clone();
     // the marks in first-axis coordinates
     let marks: Vec<(String, f64)> = marks.iter().filter_map(|(n, v)| Some((n.clone(), coord(&a1, *v)?))).collect();
-    egui_plot::Plot::new(format!("monitor-{id}"))
-        .legend(Legend::default())
+    // the first axis's range: the one the report draws, without the run's start-up transient
+    // (which would flatten the part that matters; the curve is clipped instead), until you drag or
+    // zoom; a double click gives it back
+    let y_key = egui::Id::unique(("plot y range", id));
+    let y_state: YRange = ui.data(|d| d.get_temp(y_key)).unwrap_or_default();
+    let mut plot_widget = egui_plot::Plot::new(format!("monitor-{id}"));
+    if !beside {
+        plot_widget = plot_widget.legend(Legend::default());
+    }
+    let shown = plot_widget
         .x_axis_label(axis_label(plot, None))
         .x_axis_formatter(move |m, _| tick_label(value(&fsx, m.value), &fsx))
         .custom_y_axes(y_axes)
@@ -159,11 +218,59 @@ pub fn draw(ui: &mut egui::Ui, id: &str, plot: &Plot, before: Option<&Plot>, mar
             if let (true, Some(x0), Some(x1)) = (hold_x, x0, x1) {
                 p.set_plot_bounds_x(x0..=x1);
             }
-            if let (true, Some(y0), Some(y1)) = (hold_y, y0, y1) {
-                p.set_plot_bounds_y(y0.min(y1)..=y0.max(y1));
+            let (mut y_set, mut manual) = (None, y_state.manual && !hold_y);
+            if let (Some(y0), Some(y1)) = (y0, y1) {
+                let (lo, hi) = (y0.min(y1), y0.max(y1));
+                if hold_y {
+                    p.set_plot_bounds_y(lo..=hi);
+                } else {
+                    // the bounds in view are not the ones put there last frame: you dragged or zoomed
+                    if let Some(last) = y_state.set {
+                        let (now, tol) = (p.plot_bounds(), 1e-6 * (last[1] - last[0]).abs());
+                        if (now.min()[1] - last[0]).abs() > tol || (now.max()[1] - last[1]).abs() > tol {
+                            manual = true;
+                        }
+                    }
+                    if p.response().double_clicked() {
+                        manual = false;
+                    }
+                    if !manual {
+                        p.set_plot_bounds_y(lo..=hi);
+                        y_set = Some([lo, hi]);
+                    }
+                }
             }
-            Shown { bounds: p.plot_bounds() }
-        })
+            Shown { bounds: p.plot_bounds(), y_set, manual }
+        });
+    ui.data_mut(|d| d.insert_temp(y_key, YRange { set: shown.inner.y_set, manual: shown.inner.manual }));
+    shown
+}
+
+/// The list beside a plot with many curves: a line in each curve's colour and its name, a click
+/// hides or shows it. `hidden`: the names hidden now; gives the names hidden after this frame's clicks.
+fn legend_beside(ui: &mut egui::Ui, id: &str, named: &[(&str, Color32)], hidden: Vec<String>) -> Vec<String> {
+    let mut now = hidden;
+    egui::Panel::right(egui::Id::unique(("plot legend", id))).resizable(false).exact_size(LEGEND_WIDTH).frame(egui::Frame::new()).show_separator_line(false).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt(("plot legend scroll", id)).auto_shrink([false, false]).show(ui, |ui| {
+            for &(name, colour) in named {
+                let off = now.iter().any(|h| h == name);
+                ui.horizontal(|ui| {
+                    let (swatch, _) = ui.allocate_exact_size(egui::vec2(16.0, ui.text_style_height(&egui::TextStyle::Body)), egui::Sense::hover());
+                    ui.painter().line_segment([swatch.left_center(), swatch.right_center()], egui::Stroke::new(3.0, if off { colour.gamma_multiply(0.3) } else { colour }));
+                    let text = if off { RichText::new(name).weak().strikethrough() } else { RichText::new(name) };
+                    let tip = format!("{name}\nClick to {} this curve", if off { "show" } else { "hide" });
+                    if ui.add(egui::Label::new(text).truncate().sense(egui::Sense::click())).on_hover_text(tip).clicked() {
+                        if off {
+                            now.retain(|h| h != name);
+                        } else {
+                            now.push(name.to_string());
+                        }
+                    }
+                });
+            }
+        });
+    });
+    now
 }
 
 /// The range in view of `bounds` as values: horizontal and first axis, to lock them.
@@ -335,4 +442,63 @@ pub fn series_rows(ui: &mut egui::Ui, plot: &Plot, style: &mut PlotStyle, dark: 
 /// mouse is down (dragging a value or a colour). A copy of a style is set when they are not.
 pub fn editing(ctx: &egui::Context) -> bool {
     ctx.memory(|m| m.focused().is_some()) || ctx.input(|i| i.pointer.any_down())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fluidcraft_report::model::Series;
+
+    /// A force plot of a run: `curves` curves that start at about 1000 N and settle near 100 N.
+    fn plot(curves: usize) -> Plot {
+        let x: Vec<f64> = (1..=400).map(f64::from).collect();
+        let series = (0..curves)
+            .map(|k| Series { name: format!("Force {k}"), x: x.clone(), y: x.iter().map(|&i| 100.0 + k as f64 + (900.0 * (20.0 - i) / 20.0).max(0.0)).collect(), unit: "N".into() })
+            .collect();
+        Plot { title: "Drag".into(), x_label: "Iteration".into(), y_label: String::new(), series, style: Default::default() }
+    }
+
+    /// The bounds the plot is in after a few frames of `ctx`.
+    fn settle(ctx: &egui::Context, plot: &Plot, frames: usize) -> PlotBounds {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 500.0));
+        let mut bounds = None;
+        for _ in 0..frames {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                bounds = Some(draw(ui, "test", plot, None, &[], false).inner.bounds);
+            });
+            // nothing is drawn on screen: the textures the frame made are not wanted
+            out.textures_delta.clear();
+        }
+        bounds.expect("a frame was drawn")
+    }
+
+    #[test]
+    fn the_range_leaves_out_the_start_up_transient() {
+        // the run starts at 1000 N and settles near 100 N: the first tenth of it is clipped, as in the report
+        let b = settle(&egui::Context::default(), &plot(2), 4);
+        assert!(b.max()[1] < 200.0 && b.min()[1] > 50.0, "{b:?}");
+    }
+
+    #[test]
+    fn a_curve_hidden_in_the_list_beside_the_plot_leaves_the_range() {
+        // more than four curves are named in a list beside the plot
+        let ctx = egui::Context::default();
+        let mut p = plot(6);
+        p.series[0].y.iter_mut().for_each(|y| *y += 5000.0);
+        let all = settle(&ctx, &p, 4);
+        assert!(all.max()[1] > 5000.0, "{all:?}");
+        // what a click on its name does
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("plot legend hidden", "test")), vec!["Force 0".to_string()]));
+        let without = settle(&ctx, &p, 4);
+        assert!(without.max()[1] < 300.0, "{without:?}");
+    }
+
+    #[test]
+    fn a_locked_range_stays_where_it_was_locked() {
+        let mut p = plot(2);
+        p.style.y.min = Some(0.0);
+        p.style.y.max = Some(2000.0);
+        let b = settle(&egui::Context::default(), &p, 4);
+        assert_eq!((b.min()[1], b.max()[1]), (0.0, 2000.0));
+    }
 }

@@ -96,10 +96,30 @@ pub(crate) fn face_geometry(m: &PolyMesh) -> (Vec<V3>, Vec<V3>) {
         .unzip()
 }
 
+/// Is the face not flat: some point of it off the plane through the face centre with the face's
+/// area vector by more than a billionth of the face's size?
+fn warped(m: &PolyMesh, f: usize, centre: V3, area: V3) -> bool {
+    let pts = m.face(f);
+    if pts.len() < 4 {
+        return false;
+    }
+    let a = norm(area);
+    if a <= 0.0 {
+        return false;
+    }
+    let (p, size) = (m.points(), a.sqrt());
+    pts.iter().any(|&q| (dot(sub(p[q], centre), area) / a).abs() > 1e-9 * size)
+}
+
+/// A cell is thin when its volume is under this fraction of its largest face's area times that
+/// area's square root: its thickness is under a tenth of its width.
+const THIN_CELL: f64 = 0.1;
+
 pub(crate) fn cell_geometry(m: &PolyMesh) -> (Vec<V3>, Vec<f64>) {
     let fc = m.face_centres();
     let fa = m.face_areas();
     let own = m.owner();
+    let pts = m.points();
     // each cell sees a coupled face (periodic, interface) from its own side
     let seen = |f: usize, c: usize| -> (V3, V3) {
         if own[f] == c {
@@ -129,6 +149,67 @@ pub(crate) fn cell_geometry(m: &PolyMesh) -> (Vec<V3>, Vec<f64>) {
                 vol3 += v;
                 ctr = add(ctr, scale(pc, v));
             }
+            // A thin cell (a prism layer: its thickness under a tenth of its width) is the one
+            // case where the pyramids above fail when its faces are warped (a snapped or merged
+            // wall, the sides of a prism over a curved wall): one plane per warped face misplaces
+            // the volume of a cell by more than its thickness, and the volume centroid of a thin
+            // cell lies off the surface by more than the cell is thick (the triangles of a warped
+            // face weigh differently in the volume than in the area), so the first layer's centre
+            // can lie behind the wall it grows from. And where a thin cell is thicker on one side
+            // than on the other, its volume centroid sits to the thick side of the centre of the
+            // faces round it: between two such layers the line of the cells' centres then misses the
+            // face between them by far more than the cells are thick. A thin cell has its volume
+            // from the triangles round each warped face's points' mean (the ones its area vector
+            // and centre are made of), and its centre where its faces' centres are: the mean of
+            // them weighted by area, half a thickness from the wall face. The same rule for every
+            // thin cell of a stack keeps the centres of neighbouring layers consistent. Thick
+            // cells are left as they were, with warped faces or not: the pyramids are close
+            // enough there.
+            let mut exact3 = vol3;
+            if faces.iter().any(|&f| (own[f] == c || m.coupled_face(f).is_none()) && warped(m, f, fc[f], fa[f])) {
+                exact3 = 0.0;
+                for &f in faces {
+                    if own[f] == c || m.coupled_face(f).is_none() {
+                        let sign = if own[f] == c { 0.5 } else { -0.5 };
+                        let fp = m.face(f);
+                        let mut mean = [0.0; 3];
+                        for &q in fp {
+                            mean = add(mean, pts[q]);
+                        }
+                        mean = scale(mean, 1.0 / fp.len() as f64);
+                        for i in 0..fp.len() {
+                            let (a, b) = (pts[fp[i]], pts[fp[(i + 1) % fp.len()]]);
+                            let s = scale(cross(sub(a, mean), sub(b, mean)), sign);
+                            let x = scale(add(add(a, b), mean), 1.0 / 3.0);
+                            exact3 += dot(s, sub(x, est));
+                        }
+                    } else {
+                        let (x, s) = seen(f, c);
+                        exact3 += dot(s, sub(x, est));
+                    }
+                }
+            }
+            if exact3 > 0.0 {
+                let (mut widest, mut total, mut mid) = (0.0f64, 0.0f64, [0.0; 3]);
+                for &f in faces {
+                    let (x, s) = seen(f, c);
+                    let a = norm(s);
+                    widest = widest.max(a);
+                    total += a;
+                    mid = add(mid, scale(x, a));
+                }
+                if total > 0.0 && exact3 / 3.0 < THIN_CELL * widest * widest.sqrt() {
+                    let centre = scale(mid, 1.0 / total);
+                    // Where the pyramids give the same volume and a centre within a tenth of the
+                    // cell's thickness of this one (a box or a slab with parallel faces: any
+                    // thin cell of a structured mesh), they stay: their result is the cell's own.
+                    let thickness = exact3 / 3.0 / widest;
+                    let same = vol3 > 0.0 && (vol3 - exact3).abs() <= 0.1 * exact3 && norm(sub(centre, scale(ctr, 1.0 / vol3))) <= 0.1 * thickness;
+                    if !same {
+                        return (centre, exact3 / 3.0);
+                    }
+                }
+            }
             if vol3.abs() > 1e-300 {
                 (scale(ctr, 1.0 / vol3), vol3 / 3.0)
             } else {
@@ -136,4 +217,149 @@ pub(crate) fn cell_geometry(m: &PolyMesh) -> (Vec<V3>, Vec<f64>) {
             }
         })
         .unzip()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::{build, PatchSpec};
+    use crate::PatchKind;
+
+    /// One hexahedron on the points `pts` (bottom quad 0-3, top quad 4-7 above it, as a wall cell).
+    fn one_cell(pts: Vec<V3>) -> PolyMesh {
+        let cell = vec![
+            vec![0, 3, 2, 1],
+            vec![4, 5, 6, 7],
+            vec![0, 1, 5, 4],
+            vec![1, 2, 6, 5],
+            vec![2, 3, 7, 6],
+            vec![3, 0, 4, 7],
+        ];
+        build(pts, &[cell], &[PatchSpec::new("wall", PatchKind::Wall)], |_, _| 0).unwrap()
+    }
+
+    /// A hexahedron over a warped quad, `t` thick (the top is the base lifted by `t`, with a slope).
+    fn slab(t: f64) -> PolyMesh {
+        let base = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.05], [1.0, 1.0, 0.45], [0.0, 1.0, 0.0]];
+        let mut pts: Vec<V3> = base.to_vec();
+        // the thickness grows across the slab, as a wall's prism does where the stack is thinned
+        for (i, b) in base.iter().enumerate() {
+            pts.push([b[0], b[1], b[2] + t * (0.7 + 0.2 * i as f64)]);
+        }
+        one_cell(pts)
+    }
+
+    #[test]
+    fn the_centre_of_a_thin_cell_over_a_warped_face_lies_between_its_faces() {
+        for t in [1e-2, 1e-3, 1e-5] {
+            let m = slab(t);
+            let (fc, fa, cc) = (m.face_centres(), m.face_areas(), m.cell_centres()[0]);
+            let (mut bottom, mut top) = (None, None);
+            for (f, a) in fa.iter().enumerate() {
+                let n = scale(*a, 1.0 / norm(*a));
+                if n[2] < -0.5 {
+                    bottom = Some(f);
+                } else if n[2] > 0.5 {
+                    top = Some(f);
+                }
+            }
+            let (b, u) = (bottom.unwrap(), top.unwrap());
+            // along the normal of the wall face, from its centre to the cell's centre
+            let up = scale(fa[u], 1.0 / norm(fa[u]));
+            let height = dot(sub(cc, fc[b]), up);
+            let gap = dot(sub(fc[u], fc[b]), up);
+            assert!(height > 0.0 && height < gap, "t = {t}: centre {height:e} above the wall face, the faces are {gap:e} apart");
+            assert!(m.cell_volumes()[0] > 0.0);
+        }
+    }
+
+    /// A thin slab with parallel faces, skewed and not square: the centre of the faces round it
+    /// is its volume centroid, and it keeps what the pyramids on its faces give, bit for bit.
+    #[test]
+    fn a_thin_slab_with_parallel_faces_keeps_the_centre_of_its_pyramids() {
+        for t in [1e-2, 1e-5] {
+            let base = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.5, 1.0, 0.0], [0.5, 1.0, 0.0]];
+            let mut pts: Vec<V3> = base.to_vec();
+            for b in base {
+                pts.push([b[0] + 0.3 * t, b[1], b[2] + t]);
+            }
+            let m = one_cell(pts);
+            let (c, v) = (m.cell_centres()[0], m.cell_volumes()[0]);
+            let (est, vol3, ctr) = pyramids(&m);
+            let _ = est;
+            assert_eq!(v, vol3 / 3.0);
+            assert_eq!(c, scale(ctr, 1.0 / vol3));
+        }
+    }
+
+    /// Two thin layers over a flat wall that are twice as thick at x = 1 as at x = 0, the upper
+    /// 1.5 times the lower: the volume centroid of such a layer lies to its thick side, a tenth of
+    /// the width from the centre of its faces, and the line between the two centres would miss the
+    /// face between them by thousands of times the layers' thickness. The centres lie where the
+    /// faces' centres are, and the face between them is hit near its middle.
+    #[test]
+    fn two_thin_tapered_layers_have_their_centres_in_line_with_the_face_between_them() {
+        for t in [1e-3, 1e-6] {
+            let mut pts: Vec<V3> = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+            for k in [1.0, 2.5] {
+                for (x, y) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                    pts.push([x, y, k * t * (1.0 + x)]);
+                }
+            }
+            let lower = vec![
+                vec![0, 3, 2, 1],
+                vec![4, 5, 6, 7],
+                vec![0, 1, 5, 4],
+                vec![1, 2, 6, 5],
+                vec![2, 3, 7, 6],
+                vec![3, 0, 4, 7],
+            ];
+            let upper = vec![
+                vec![4, 7, 6, 5],
+                vec![8, 9, 10, 11],
+                vec![4, 5, 9, 8],
+                vec![5, 6, 10, 9],
+                vec![6, 7, 11, 10],
+                vec![7, 4, 8, 11],
+            ];
+            let m = build(pts, &[lower, upper], &[PatchSpec::new("wall", PatchKind::Wall)], |_, _| 0).unwrap();
+            assert_eq!(m.n_internal_faces(), 1);
+            let (fc, fa, cc) = (m.face_centres(), m.face_areas(), m.cell_centres());
+            let d = sub(m.neighbour_centre(0), cc[m.owner()[0]]);
+            let s = fa[0];
+            // where the line of the centres crosses the plane of the face between the layers
+            let along = dot(sub(fc[0], cc[m.owner()[0]]), s) / dot(d, s);
+            let hit = add(cc[m.owner()[0]], scale(d, along));
+            let skew = norm(sub(fc[0], hit)) / norm(d);
+            assert!(skew < 1.0, "t = {t}: the line of the centres misses the face between the layers by {skew:e} times the distance between them");
+        }
+    }
+
+    /// What the pyramids on the faces' planes give for the first cell of `m`: their apex, three
+    /// times their volume and the volume-weighted sum of their centroids.
+    fn pyramids(m: &PolyMesh) -> (V3, f64, V3) {
+        let (fc, fa) = (m.face_centres(), m.face_areas());
+        let mut est = [0.0; 3];
+        for x in fc {
+            est = add(est, *x);
+        }
+        est = scale(est, 1.0 / fc.len() as f64);
+        let (mut vol3, mut ctr) = (0.0, [0.0; 3]);
+        for (x, s) in fc.iter().zip(fa) {
+            let v = dot(*s, sub(*x, est));
+            vol3 += v;
+            ctr = add(ctr, scale(add(scale(*x, 0.75), scale(est, 0.25)), v));
+        }
+        (est, vol3, ctr)
+    }
+
+    /// A cell with a warped face that is not thin keeps what the pyramids on its faces' planes give.
+    #[test]
+    fn a_thick_cell_with_a_warped_face_keeps_the_centre_of_its_pyramids() {
+        let m = slab(0.5);
+        let (_, vol3, ctr) = pyramids(&m);
+        let (c, v) = (m.cell_centres()[0], m.cell_volumes()[0]);
+        assert_eq!(v, vol3 / 3.0);
+        assert_eq!(c, scale(ctr, 1.0 / vol3));
+    }
 }

@@ -35,6 +35,7 @@ mod more;
 mod meshimport;
 mod meshscene;
 mod meshstatus;
+mod modal;
 mod naming;
 mod newcase;
 mod settingsimport;

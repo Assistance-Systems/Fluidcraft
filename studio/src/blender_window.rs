@@ -107,7 +107,7 @@ impl BlenderWindow {
             self.scene = names.first().cloned().unwrap_or_default();
         }
         let mut open = self.open;
-        egui::Window::new("Render in Blender").open(&mut open).default_width(520.0).show(ctx, |ui| {
+        crate::modal::window(ctx, "Render in Blender").open(&mut open).default_width(520.0).show(ctx, |ui| {
             ui.label("A photo-realistic picture or video of a scene, rendered by Blender (Cycles): water on the free surface, painted parts, the colour maps as materials, light and shadows. The colour bars and the time go over every frame.");
             ui.add_space(6.0);
             let busy = self.job.is_some();

@@ -104,7 +104,7 @@ impl StatesWindow {
         let mut resume = None;
         let mut close = false;
         let mut window_open = self.open;
-        egui::Window::new("Saved states").open(&mut window_open).default_size([700.0, 420.0]).show(ctx, |ui| {
+        crate::modal::window(ctx, "Saved states").open(&mut window_open).default_size([700.0, 420.0]).show(ctx, |ui| {
             ui.label("Every moment the runs saved: their fields (as Solver > Save fields says) and their restart files. Open one to look at it in the field scenes; the files are only read, so a run that is still going is not disturbed. (STAR-CCM+: the simulation files of Auto Save; solution history)");
             ui.horizontal(|ui| {
                 ui.label("Folder:");

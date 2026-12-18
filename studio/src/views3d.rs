@@ -67,8 +67,10 @@ pub struct Views3d {
     /// The window's GPU, when eframe draws with wgpu.
     rs: Option<RenderState>,
     geometry: Render3d,
-    /// The part the geometry drawing was made from, and the tunnel drawn around it.
+    /// The part the geometry drawing was made from, its box and the tunnel drawn around it
+    /// (drawing units).
     part: Option<PartTris>,
+    bounds: (V3, V3),
     tunnel: (V3, V3),
     /// The see-through preview drawn with it (a refinement zone picked in the tree).
     preview: Option<Preview>,
@@ -90,6 +92,7 @@ impl Views3d {
             rs: cc.wgpu_render_state.clone(),
             geometry: Render3d::new(),
             part: None,
+            bounds: ([0.0; 3], [0.0; 3]),
             tunnel: ([0.0; 3], [0.0; 3]),
             preview: None,
             bvh: None,
@@ -103,16 +106,21 @@ impl Views3d {
 
     /// Draw the geometry scene on the GPU, with what `highlight` covers in the pick colour,
     /// `preview` see-through over the part and the case's derived parts over it, and find what
-    /// the mouse is on; None when there is no GPU (paint it the old way).
+    /// the mouse is on; None when there is no GPU (paint it the old way). The tunnel is drawn as
+    /// the case's domain says ([`tunnel_box`]) and follows when you change it.
     pub fn geometry(&mut self, ui: &mut egui::Ui, part: &PartShown, highlight: &Highlight, case: &Case, preview: Option<&Preview>) -> Option<GeometryView> {
         let rs = self.rs.clone()?;
         let new_part = !self.part.as_ref().is_some_and(|p| Arc::ptr_eq(p, &part.tris));
-        if new_part || self.preview.as_ref() != preview {
+        if new_part {
+            self.bounds = part_bounds(&part.tris);
+        }
+        let tunnel = tunnel_box(case, self.bounds);
+        if new_part || self.preview.as_ref() != preview || self.tunnel != tunnel {
             let again = self.part.is_some() && new_part;
             self.part = Some(part.tris.clone());
-            self.tunnel = tunnel_box(part_bounds(&part.tris));
+            self.tunnel = tunnel;
             self.preview = preview.cloned();
-            let mut d = geometry_drawing(part);
+            let mut d = geometry_drawing(part, tunnel);
             d.primitives.extend(preview.map(preview_primitives).into_iter().flatten());
             self.geometry.set_drawing(Arc::new(d));
             if again {
@@ -334,17 +342,35 @@ fn part_bounds(tris: &[[[f64; 3]; 3]]) -> (V3, V3) {
     }
 }
 
-/// The wind tunnel drawn around a part whose box is `lo`–`hi`, laid out as the CPU view lays it
-/// out: 2 part sizes towards −X, 5 towards +X and 1.5 to the other sides, a part size being the
-/// larger of its sizes along Y and Z.
-fn tunnel_box((lo, hi): (V3, V3)) -> (V3, V3) {
+/// The domain drawn around a part whose box is `lo`–`hi` (drawing units): the case's first
+/// region's domain as its panel shows it ([`Case::shown_domain`]), so the outline has the floor
+/// at the part when you ticked "Ground at the part's lowest point", the lengths you set on each
+/// side, and while the domain is automatic the solver's own: the lattice's tunnel (2 part sizes
+/// towards −X, 5 towards +X, 1.5 to the other sides, a part size being the larger of its sizes
+/// along Y and Z) or the finite-volume mesh's. A case without a wind tunnel region gets the
+/// lattice's.
+fn tunnel_box(case: &Case, (lo, hi): (V3, V3)) -> (V3, V3) {
     let l = (hi[1] - lo[1]).max(hi[2] - lo[2]).max(1e-30);
-    ([lo[0] - 2.0 * l, lo[1] - 1.5 * l, lo[2] - 1.5 * l], [hi[0] + 5.0 * l, hi[1] + 1.5 * l, hi[2] + 1.5 * l])
+    let own = ([lo[0] - 2.0 * l, lo[1] - 1.5 * l, lo[2] - 1.5 * l], [hi[0] + 5.0 * l, hi[1] + 1.5 * l, hi[2] + 1.5 * l]);
+    // metres per drawing unit, and the part's box in metres
+    let m = case.tunnel.scale;
+    let size = [0, 1, 2].map(|a| (hi[a] - lo[a]) as f64 * m);
+    let Some(region) = case.setup.regions.get(0).filter(|_| case.is_tunnel_region()) else { return own };
+    if !(m.is_finite() && m > 0.0 && fluidcraft_case::setup::part_length(size) > 0.0) {
+        return own;
+    }
+    let e = case.shown_domain(region, Some(size)).metres(size);
+    if !e.iter().flatten().all(|v| v.is_finite()) {
+        return own;
+    }
+    let side = |a: usize, s: usize| (e[a][s].max(0.0) / m) as f32;
+    ([0, 1, 2].map(|a| lo[a] - side(a, 0)), [0, 1, 2].map(|a| hi[a] + side(a, 1)))
 }
 
-/// The part in its wind tunnel ([`tunnel_box`]), a primitive per surface of the part, with the
-/// tunnel faces and edges a highlight shows (hidden until then) and the inflow arrow.
-pub fn geometry_drawing(part: &PartShown) -> Drawing {
+/// The part in its wind tunnel (`tunnel`, see [`tunnel_box`]), a primitive per surface of the
+/// part, with the tunnel faces and edges a highlight shows (hidden until then) and the inflow
+/// arrow.
+pub fn geometry_drawing(part: &PartShown, tunnel: (V3, V3)) -> Drawing {
     let tris = &part.tris;
     let n = part.surfaces.len().max(1);
     let mut counts = vec![0usize; n];
@@ -362,7 +388,7 @@ pub fn geometry_drawing(part: &PartShown) -> Drawing {
     let (lo, hi) = part_bounds(tris);
     let l = (hi[1] - lo[1]).max(hi[2] - lo[2]).max(1e-30);
     let (c1, c2) = (0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2]));
-    let (blo, bhi) = tunnel_box((lo, hi));
+    let (blo, bhi) = tunnel;
     let corner = |i: usize| [if i & 1 == 0 { blo[0] } else { bhi[0] }, if i & 2 == 0 { blo[1] } else { bhi[1] }, if i & 4 == 0 { blo[2] } else { bhi[2] }];
     // the twelve edges, one polyline each
     let mut edge_points = vec![];
@@ -651,7 +677,8 @@ mod tests {
 
     #[test]
     fn the_geometry_drawing_holds_the_part_and_its_tunnel() {
-        let d = geometry_drawing(&cube());
+        let part = cube();
+        let d = geometry_drawing(&part, tunnel_box(&Case::default(), part_bounds(&part.tris)));
         // a primitive per surface of the part, after the tunnel
         assert_eq!(d.primitives.len(), SURFACES + 2);
         let Primitive::Triangles(bottom) = &d.primitives[SURFACES] else { panic!("the part's first surface") };
@@ -675,7 +702,47 @@ mod tests {
         }
         // an STL file read as one surface: one primitive for all of it
         let one = PartShown { tri_surface: Arc::new(vec![]), surfaces: Arc::new(vec![String::new()]), plain: true, ..cube() };
-        assert_eq!(geometry_drawing(&one).primitives.len(), SURFACES + 1);
+        assert_eq!(geometry_drawing(&one, tunnel_box(&Case::default(), part_bounds(&one.tris))).primitives.len(), SURFACES + 1);
+    }
+
+    /// The outline is the domain the case has: its floor at the part when you ground it, the
+    /// lengths you set, the finite-volume mesh's own for an automatic domain when that solver
+    /// runs, in the part's units.
+    #[test]
+    fn the_tunnel_follows_the_domain() {
+        use fluidcraft_case::setup::{Domain, SetupEdit};
+        let part = ([0.0f32; 3], [1.0f32; 3]);
+        let near = |a: (V3, V3), lo: V3, hi: V3| (0..3).all(|k| (a.0[k] - lo[k]).abs() < 1e-4 && (a.1[k] - hi[k]).abs() < 1e-4);
+        // the lattice's own tunnel: 2 sizes towards −X, 5 towards +X, 1.5 to the other sides
+        let mut case = Case::default();
+        let t = tunnel_box(&case, part);
+        assert!(near(t, [-2.0, -1.5, -1.5], [6.0, 2.5, 2.5]), "{t:?}");
+        // the floor at the part's lowest point, the rest the lattice's
+        case.ground_parts().unwrap();
+        let t = tunnel_box(&case, part);
+        assert!(near(t, [-2.0, -1.5, 0.0], [6.0, 2.5, 2.5]), "{t:?}");
+        // lengths you set, in part lengths
+        let name = case.setup.regions.get(0).unwrap().name.clone();
+        let set = |case: &mut Case, domain: Domain| case.setup.apply(SetupEdit::SetRegion { name: name.clone(), physics: None, domain: Some(domain) }).unwrap();
+        set(&mut case, Domain::part_lengths([1.0, 2.0, 3.0, 4.0, 0.0, 5.0]));
+        let t = tunnel_box(&case, part);
+        assert!(near(t, [-1.0, -3.0, 0.0], [3.0, 5.0, 6.0]), "{t:?}");
+        // the part in millimetres (a thousand drawing units a part length of 1 m): the same box in them
+        case.tunnel.scale = 0.001;
+        let t = tunnel_box(&case, ([0.0; 3], [1000.0; 3]));
+        assert!(near(t, [-1000.0, -3000.0, 0.0], [3000.0, 5000.0, 6000.0]), "{t:?}");
+        case.tunnel.scale = 1.0;
+        // the finite-volume mesh's lengths for an automatic domain: 2, 6, 2, 2, 2, 2 part lengths
+        set(&mut case, Domain::automatic());
+        case.solver.method = fluidcraft::case::SolverMethod::FvRans { time: fluidcraft::case::TimeScheme::Steady, turbulence: fluidcraft::case::RansModel::KOmegaSst };
+        let t = tunnel_box(&case, part);
+        assert!(near(t, [-2.0, -2.0, -2.0], [7.0, 3.0, 3.0]), "{t:?}");
+        case.ground_parts().unwrap();
+        let t = tunnel_box(&case, part);
+        assert!(near(t, [-2.0, -2.0, 0.0], [7.0, 3.0, 3.0]), "{t:?}");
+        // a part without a size has the lattice's tunnel around it (no lengths to scale)
+        let flat = tunnel_box(&case, ([0.0; 3], [0.0; 3]));
+        assert!(flat.0.iter().chain(flat.1.iter()).all(|v| v.is_finite()));
     }
 
     #[test]

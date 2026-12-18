@@ -273,12 +273,17 @@ impl Recorder {
 }
 
 /// The force (N) and its moment about the origin (N m) of the loads on the surfaces `patterns`
-/// match (every wall when none), as `part` takes them.
+/// match (the whole part when none: its walls, and the tunnel's own no-slip sides such as a moving
+/// road only when the case has no other, as the solver's total takes them), as `part` takes them.
 fn load_of(loads: &[SurfaceLoad], patterns: &[String], part: ForcePart) -> Result<([f64; 3], [f64; 3]), String> {
     if loads.is_empty() {
         return Err("this solver gives no forces on the surfaces of the part".into());
     }
-    let picked: Vec<&SurfaceLoad> = loads.iter().filter(|l| patterns.is_empty() || patterns.iter().any(|p| fluidcraft::case::surface_matches(p, &l.surface))).collect();
+    let part_has_walls = loads.iter().any(|l| !l.surface.starts_with("domain/"));
+    let picked: Vec<&SurfaceLoad> = loads
+        .iter()
+        .filter(|l| if patterns.is_empty() { !part_has_walls || !l.surface.starts_with("domain/") } else { patterns.iter().any(|p| fluidcraft::case::surface_matches(p, &l.surface)) })
+        .collect();
     if picked.is_empty() {
         let walls: Vec<&str> = loads.iter().take(8).map(|l| l.surface.as_str()).collect();
         return Err(format!("no wall surface matches {} (the walls are {})", patterns.join(", "), walls.join(", ")));

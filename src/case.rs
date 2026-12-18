@@ -2769,9 +2769,10 @@ impl Case {
     }
 
     /// The lattice Boltzmann tunnel's size when you set it: the wind tunnel region's domain,
-    /// unless it is automatic (then the tunnel is the lattice's own, [`crate::tunnel::extents`]).
+    /// unless it is automatic (then the tunnel is the lattice's own, [`crate::tunnel::extents`],
+    /// with its floor at the part when the domain says so).
     pub fn tunnel_domain(&self) -> Option<fluidcraft_case::setup::Domain> {
-        self.setup.regions.get(0).filter(|r| self.is_tunnel_region() && !r.domain.automatic).map(|r| r.domain.clone())
+        self.setup.regions.get(0).filter(|r| self.is_tunnel_region() && (!r.domain.automatic || r.domain.z_min == 0.0)).map(|r| r.domain.clone())
     }
 
     /// Write every direction and placement that refers to a frame as the lab one it means, and
@@ -3396,10 +3397,25 @@ impl Case {
         for r in self.reports.iter().filter(|r| r.solver_key().is_some()) {
             let node = node_path(Kind::Report, &r.name);
             if lbm {
-                v.push(
+                // a force or moment on the parts' surfaces is the lattice solver's too; what it cannot give is the
+                // split of that load (a value for each surface, the pressure's share or the friction's)
+                let load = r.load_of().is_some() || matches!(r.kind, ReportKind::CentreOfPressure { .. });
+                let fv = SolverMethod::FvRans { time: TimeScheme::Steady, turbulence: RansModel::KOmegaSst };
+                let issue = if load {
+                    let what = match (r.per_surface, r.part.is_total()) {
+                        (true, true) => "a value for each surface".to_string(),
+                        (true, false) => "a value for each surface and the pressure's or the friction's share alone".to_string(),
+                        _ => "the pressure's or the friction's share alone".to_string(),
+                    };
+                    CaseIssue::warning(node.clone(), format!("report \"{}\" asks for {what}, which the lattice Boltzmann solver does not give: it gives the total force on the surfaces you tick, so it has no value until the finite-volume solver runs", r.name))
+                        .rule("report.needs_finite_volume")
+                        .fix("Use the finite-volume solver", "solver.set", json!({ "method": fv }))
+                        .hint("To keep the lattice solver, switch Per surface off and make one report for each part you want the load on, with its surfaces ticked (\"Drag force: wheels\"): the lattice solver takes up to 8 of them")
+                } else {
                     CaseIssue::warning(node.clone(), format!("report \"{}\" is taken on boundary faces and derived parts, which the lattice Boltzmann solver does not give: it needs the finite-volume solver and has no value until then", r.name))
-                        .rule("report.needs_finite_volume"),
-                );
+                        .rule("report.needs_finite_volume")
+                };
+                v.push(issue);
             }
             match &r.kind {
                 ReportKind::Surface { parts, .. } if parts.is_empty() => {
@@ -3599,12 +3615,17 @@ impl Case {
             }
             known.extend(b.surfaces.iter().cloned());
         }
+        // the setup and the boundaries both name the part's surfaces: each name once, so that a
+        // pattern such as `Part/*` counts the surfaces and not the lists
+        let mut seen = std::collections::HashSet::new();
+        known.retain(|k| seen.insert(k.clone()));
         known
     }
 
     /// The surfaces a report with `per_surface` gives a value for besides its total, as the
-    /// finite-volume mesh names them: those of [`Case::report_surfaces`] its `surfaces` match (all
-    /// of them when it names none), or for a surface statistic each of its parts, a pattern with
+    /// finite-volume mesh names them: those of [`Case::report_surfaces`] its `surfaces` match (the
+    /// whole part's when it names none: its own surfaces, and the tunnel's sides only when the
+    /// case has no other), or for a surface statistic each of its parts, a pattern with
     /// `*` giving the surfaces it matches. Empty when the report is not one that can be
     /// broken down, or has fewer than two surfaces.
     pub fn breakdown_surfaces(&self, r: &Report) -> Vec<String> {
@@ -3620,7 +3641,10 @@ impl Case {
         };
         match &r.kind {
             ReportKind::Force { .. } | ReportKind::ForceCoefficient { .. } | ReportKind::Moment { .. } | ReportKind::MomentCoefficient { .. } | ReportKind::CentreOfPressure { .. } => {
-                for k in known.iter().filter(|k| r.surfaces.is_empty() || r.surfaces.iter().any(|p| surface_matches(p, k))) {
+                // naming none is the whole part: its own surfaces, not the tunnel's sides (the
+                // solver's total leaves them out), unless the case has no others
+                let sides_count = !known.iter().any(|k| !k.starts_with("domain/"));
+                for k in known.iter().filter(|k| if r.surfaces.is_empty() { sides_count || !k.starts_with("domain/") } else { r.surfaces.iter().any(|p| surface_matches(p, k)) }) {
                     push(k.clone());
                 }
             }

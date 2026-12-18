@@ -371,6 +371,8 @@ pub fn layer_rows(l: &LayerReport) -> Vec<QualityRow> {
         return vec![];
     }
     let v = l.min_last_to_cell;
+    // every layered wall face carries `layers` prism cells
+    let layered = l.prism_cells / l.layers.max(1);
     vec![
         QualityRow {
             field: "prism_cells",
@@ -385,14 +387,14 @@ pub fn layer_rows(l: &LayerReport) -> Vec<QualityRow> {
             field: "layer_thickness",
             label: "Prism layer thickness",
             value: l.thickness,
-            text: if l.thinned_points == 0 {
-                format!("{} everywhere", length(l.thickness))
+            text: if l.thin_faces == 0 {
+                format!("{}, on no wall face under half of it", length(l.thickness))
             } else {
-                format!("{}, thinned to {:.0}% at {} points", length(l.thickness), 100.0 * l.min_share, l.thinned_points)
+                format!("{}, under half of it on {} of {} wall faces", length(l.thickness), l.thin_faces, layered)
             },
-            ok: l.min_share >= 0.5,
-            limit: "at least half the planned thickness",
-            hint: "the planned stack; where snapping left a wall cell thin, the stack is thinned to fit it, and below half its thickness it covers less of the boundary layer than planned",
+            ok: l.thin_faces * 10 <= layered,
+            limit: "at least half the planned thickness on nine in ten wall faces",
+            hint: "the planned stack; where snapping left a wall cell thin, or the full stack's prisms would not stand on the wall's shape, the stack is thinned there, and under half its thickness it covers less of the boundary layer than planned",
         },
         QualityRow {
             field: "last_layer",

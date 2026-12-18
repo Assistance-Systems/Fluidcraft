@@ -25,6 +25,10 @@ pub enum StartAct {
     Discard(String),
     /// Back to the case that is open.
     Back,
+    /// Read tutorial `k` (a place in [`crate::help::TUTORIALS`]).
+    Tutorial(usize),
+    /// Read the user guide.
+    Guide,
 }
 
 /// A card with the example's picture, title and description.
@@ -105,6 +109,18 @@ pub fn show(ui: &mut egui::Ui, forms: &[Form], examples: &[Example], recent: &Re
                         }
                     });
                 }
+
+                section(ui, "Learn");
+                ui.horizontal_wrapped(|ui| {
+                    for (k, t) in crate::help::TUTORIALS.iter().enumerate() {
+                        if ui.button(format!("Tutorial {k}: {}", t.title())).on_hover_text("A lesson that does one case from the start, step by step; opens inside Studio").clicked() {
+                            act = Some(StartAct::Tutorial(k));
+                        }
+                    }
+                    if ui.button("User guide").on_hover_text("Every setting, one by one (Help > User guide)").clicked() {
+                        act = Some(StartAct::Guide);
+                    }
+                });
 
                 section(ui, "New case");
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {

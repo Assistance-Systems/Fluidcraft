@@ -213,7 +213,7 @@ impl SolutionUi {
 pub fn clear_dialog(ctx: &egui::Context, sol: &mut SolutionUi, run: u64) -> Option<(bool, bool)> {
     let (mut fields, mut history) = sol.clear?;
     let mut answer = None;
-    let m = egui::Modal::new(egui::Id::unique("clear solution")).show(ctx, |ui| {
+    let m = crate::modal::new("clear solution").show(ctx, |ui| {
         ui.set_width(420.0);
         ui.heading("Clear solution");
         ui.add_space(4.0);

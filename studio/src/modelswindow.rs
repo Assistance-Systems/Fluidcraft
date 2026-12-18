@@ -93,7 +93,7 @@ impl ModelsWindow {
         };
         let mut asked = None;
         let mut open = true;
-        egui::Window::new(format!("Models: {name}")).open(&mut open).default_width(460.0).show(ctx, |ui| {
+        crate::modal::window(ctx, format!("Models: {name}")).open(&mut open).default_width(460.0).show(ctx, |ui| {
             ui.weak("The chosen model of each group; the others greyed with the reason. \"auto\": FluidCraft chose it from the flow (set it to make it yours).");
             ui.add_space(4.0);
             for g in groups(c, s.moving_bodies()) {

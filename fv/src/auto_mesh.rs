@@ -902,7 +902,10 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
     let mut warnings = plan.warnings();
     warnings.extend(out.warnings);
     let surfaces: Vec<(&str, &[[V3; 3]])> = plan.parts.iter().map(|(n, t)| (n.as_str(), t.as_slice())).collect();
-    let snap = fluidcraft_mesh::snap::snap_with(&mut out.mesh, &surfaces, 3, progress).map_err(mesh_error)?;
+    // the snapped wall's points then slide along the surface until its faces are even (no
+    // slivers where a step of the staircase met a shallow surface)
+    let relax = std::env::var("FC_RELAX").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+    let snap = fluidcraft_mesh::snap::snap_relaxed(&mut out.mesh, &surfaces, 3, relax, progress).map_err(mesh_error)?;
     if snap.max_gap_ratio > 0.25 {
         warnings.push(format!(
             "the wall could not reach the part surface everywhere without spoiling cells: {} points stay up to {:.0}% of a wall cell off it; a finer surface size helps",
@@ -917,6 +920,12 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
     // a merged corner face is slightly warped; a first layer much thinner than that warp folds
     // over it, so layers that fail on the merged wall are tried again on the snapped one
     let snapped = std::mem::replace(&mut out.mesh, merged);
+    if let Ok(dir) = std::env::var("FC_DBG_DUMP") {
+        // the meshes before the layers, to try the layers on alone (mesh/examples/layer_probe.rs)
+        let dir = std::path::Path::new(&dir);
+        let _ = fluidcraft_mesh::foam::write(&dir.join("merged"), &out.mesh);
+        let _ = fluidcraft_mesh::foam::write(&dir.join("snapped"), &snapped);
+    }
     let mut layers = LayerReport::default();
     // the surfaces that get layers: all but those a surface control keeps them off
     let layered: Vec<String> = plan.parts.iter().enumerate().filter(|(i, _)| plan.surfaces.get(*i).is_none_or(|s| s.layers)).map(|(_, (n, _))| n.clone()).collect();
@@ -928,6 +937,8 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
             ratio: plan.prism_ratio.value,
             max_fraction: 0.5,
             max_lean_deg: 90.0,
+            // the stacks thin (and at worst end) where a cell next to them would pass 70°
+            max_non_orthogonality: 70.0,
         };
         // layers that fail even thinned (a stack folding over warped snapped faces) are tried
         // again with fewer layers, a thinner stack, before the wall is left without
@@ -980,12 +991,16 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
         match grown {
             Ok((mesh, r)) => {
                 out.mesh = mesh;
-                if r.min_share < 0.999 {
+                // every layered wall face carries `layers` prism cells
+                let layered = r.prism_cells / r.layers.max(1);
+                if r.thin_faces * 10 > layered {
                     // a surface control's finer cells thin them too (its own warning says so)
                     let finer = plan.surfaces.iter().any(|s| s.layers && s.size < plan.surface_size.value);
                     warnings.push(format!(
-                        "the prism layers were thinned to {:.0}% where {} left the wall cells thin",
-                        100.0 * r.min_share,
+                        "the prism layers are under half their planned thickness on {} of {} wall faces ({:.0}%): {} left the wall cells thin there, or the full stack's prisms would not stand on the wall's shape; a smaller surface size or a thinner stack (fewer layers) fits",
+                        r.thin_faces,
+                        layered,
+                        100.0 * r.thin_faces as f64 / layered.max(1) as f64,
                         if finer { "snapping or a surface control's finer cells" } else { "snapping" }
                     ));
                 }
@@ -1006,6 +1021,15 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
                         m(last),
                         above / last,
                         m(above)
+                    ));
+                }
+                if r.unlayered_faces > 0 {
+                    let walls = r.unlayered_faces + layered;
+                    warnings.push(format!(
+                        "{} of {} wall faces ({:.0}%) have no prism layers: their prisms would fold or leave a cell beside them above 70° non-orthogonality (sharp edges, thin parts, a skewed wall); a smaller surface size gives more even wall faces",
+                        r.unlayered_faces,
+                        walls,
+                        100.0 * r.unlayered_faces as f64 / walls as f64
                     ));
                 }
                 layers = r;
@@ -1533,7 +1557,8 @@ mod tests {
         assert!(p.warnings().is_empty(), "{:?}", p.warnings());
         let a = generate(&p).unwrap();
         let (walls, fins) = (a.mesh.patch("Box/surface").unwrap().len, a.mesh.patch("Fin/surface").unwrap().len);
-        assert!(fins > 0 && a.layers.prism_cells == 2 * walls, "{walls} {fins} {:?}", a.layers);
+        // every wall face has its two layers, but the few at the box's edges that a flat triangular base cannot hold within 70°
+        assert!(fins > 0 && a.layers.prism_cells * 50 >= 2 * walls * 49 && a.layers.unlayered_faces * 50 <= walls, "{walls} {fins} {:?}", a.layers);
         // what a control does not do: cover a surface, refine below the base size, keep layers whole
         let p = with(vec![
             control("Wing", &["Wing/*"], Some(MeshLength::Metres(0.01)), SurfaceLayers::Same),

@@ -48,7 +48,7 @@ impl ReportWindow {
         }
         let mut asked = None;
         let mut open = self.open;
-        egui::Window::new("Create HTML report").open(&mut open).default_width(440.0).show(ctx, |ui| {
+        crate::modal::window(ctx, "Create HTML report").open(&mut open).default_width(440.0).show(ctx, |ui| {
             ui.label("One page with the results, every setting with its source, the plots, the scenes and a QA stamp, to hand over or keep with the case.");
             ui.add_space(6.0);
             ui.label(RichText::new("Scenes").strong()).on_hover_text("Each ticked scene is drawn from the run's saved fields, 1600 × 900 pixels, as scene.render draws it");
