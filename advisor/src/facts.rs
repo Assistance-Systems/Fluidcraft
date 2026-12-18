@@ -733,10 +733,6 @@ pub struct PlannedLayers {
     /// The mesh control that sets it: `y_plus` or `first_layer` (a first layer thickness is
     /// turned into y+ with a flat plate's skin friction at the body length).
     pub set_by: Option<String>,
-    /// The mesher that makes the mesh, when it puts no prism layers on the walls (yet): "tet" or
-    /// "polyhedral". None for the trimmed mesher, which does.
-    #[serde(default)]
-    pub mesher: Option<String>,
 }
 
 /// The fluid domain of a region: its free length towards each side of the parts, in body

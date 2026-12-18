@@ -1092,7 +1092,8 @@ pub fn cell_limit(mesher: Mesher) -> usize {
 
 /// The tetrahedral or polyhedral mesh of a plan ([`Mesher`]): the octree's lattice of
 /// tetrahedra cut along the parts ([`fluidcraft_mesh::tetmesh`]), and for polyhedral cells its
-/// dual. The cut puts nodes on the part surface, so there is no snapping.
+/// dual, with prism layers grown on its walls. The cut puts nodes on the part surface, so there
+/// is no snapping.
 fn generate_cut(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Result<AutoMesh, String> {
     let mut warnings = plan.warnings();
     // The cap counts the octree's cubes ([`cube_limit`]); the words of its error and the progress
@@ -1111,9 +1112,7 @@ fn generate_cut(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Resu
     } else {
         tm.mesh
     };
-    if plan.prism_layers.value > 0 {
-        warnings.push("prism layers are not made on tetrahedral and polyhedral meshes yet: the walls have none".to_string());
-    }
+    let (mesh, layers) = grow_layers_on_cut(plan, mesh, progress, &mut warnings)?;
     progress.check().map_err(mesh_error)?;
     progress.at(Stage::Check, 0.5);
     let quality = summary(&mesh);
@@ -1127,7 +1126,82 @@ fn generate_cut(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Resu
         ));
     }
     progress.at(Stage::Check, 1.0);
-    Ok(AutoMesh { mesh, quality, snap: SnapReport::default(), layers: LayerReport::default(), warnings })
+    Ok(AutoMesh { mesh, quality, snap: SnapReport::default(), layers, warnings })
+}
+
+/// The prism layers of the plan on the walls of a tetrahedral or polyhedral mesh: its stack
+/// (first layer, stretching, count) on every part surface a surface control leaves them on,
+/// grown over the triangles of a tetrahedral wall or the polygons of a polyhedral one. A stack
+/// that adds a cell above 70° non-orthogonality to the wall it grows from is tried again with
+/// fewer layers, as for the trimmed mesh; the mesh is handed back without layers, and says so,
+/// when none fits.
+fn grow_layers_on_cut(plan: &MeshPlan, mesh: PolyMesh, progress: &Progress, warnings: &mut Vec<String>) -> Result<(PolyMesh, LayerReport), String> {
+    let layered: Vec<String> = plan.parts.iter().enumerate().filter(|(i, _)| plan.surfaces.get(*i).is_none_or(|s| s.layers)).map(|(_, (n, _))| n.clone()).collect();
+    if plan.prism_layers.value == 0 || layered.is_empty() {
+        return Ok((mesh, LayerReport::default()));
+    }
+    let spec = LayerSpec {
+        patches: layered,
+        layers: plan.prism_layers.value,
+        first: plan.first_layer.value,
+        ratio: plan.prism_ratio.value,
+        max_fraction: 0.5,
+        max_lean_deg: 90.0,
+        // layers retract where a cell next to them would pass 70°
+        max_non_orthogonality: 70.0,
+    };
+    // fewer layers, a thinner stack, where the stack does not fit the wall
+    let mut counts = vec![spec.layers];
+    let mut n = spec.layers;
+    while n > 2 {
+        n = (n * 2 / 3).max(2);
+        counts.push(n);
+    }
+    let bad_before = summary(&mesh).bad_cells;
+    let (mut grown, mut worse, mut failed) = (None, 0, None);
+    for &n in &counts {
+        match add_layers_with(&mesh, &LayerSpec { layers: n, ..spec.clone() }, progress) {
+            Ok((g, r)) if summary(&g).bad_cells <= bad_before => {
+                grown = Some((g, r, n));
+                break;
+            }
+            Ok(_) => worse = n,
+            Err(MeshError::Cancelled) => return Err(MeshError::Cancelled.to_string()),
+            Err(e) => failed = Some(e),
+        }
+    }
+    let Some((grown, r, kept)) = grown else {
+        warnings.push(match (worse, failed) {
+            (n, _) if n > 0 => format!("prism layers with up to {} layers left cells above 70° non-orthogonality, so they were left out", counts[0]),
+            (_, Some(e)) => format!("NO PRISM LAYERS were made, the wall has none: {e}; a smaller surface size or fewer layers may fit"),
+            _ => "NO PRISM LAYERS were made, the wall has none".to_string(),
+        });
+        return Ok((mesh, LayerReport::default()));
+    };
+    if kept < spec.layers {
+        warnings.push(format!("the prism layers failed with {} layers and were made with {kept}: a smaller surface size or fewer layers gives a stack that fits", spec.layers));
+    }
+    if r.min_share < 0.999 {
+        warnings.push(format!("the prism layers were thinned to {:.0}% where the wall cells are thin", 100.0 * r.min_share));
+    }
+    // the size jump from the last layer to the (shrunk) wall cell above it
+    let (h, ratio, first) = (plan.surface_size.value, plan.prism_ratio.value, plan.first_layer.value);
+    let last = first * ratio.powi(kept as i32 - 1);
+    let above = h - stack(first, ratio, kept).min(0.5 * h);
+    if last < 0.2 * above {
+        let fix = if plan.prism_layers.is_auto() { "use a smaller base size" } else { "let FluidCraft choose the layer count (0)" };
+        warnings.push(format!("the last prism layer ({}) is {:.0} times thinner than the wall cell above it ({}): {fix}, or use a larger target y⁺ with wall functions", m(last), above / last, m(above)));
+    }
+    if r.unlayered_faces > 0 {
+        // every layered wall face carries `layers` prism cells
+        let walls = r.unlayered_faces + r.prism_cells / r.layers.max(1);
+        warnings.push(format!(
+            "{} of {walls} wall faces ({:.0}%) have no prism layers: their prisms would fold or leave a cell beside them above 70° non-orthogonality (sharp edges, thin parts); a smaller surface size gives more even wall faces",
+            r.unlayered_faces,
+            100.0 * r.unlayered_faces as f64 / walls as f64
+        ));
+    }
+    Ok((grown, r))
 }
 
 /// The quality summary of any polyhedral mesh.
@@ -1425,8 +1499,8 @@ mod tests {
             (generate(&p).unwrap(), fluid)
         };
         let (trimmed, _) = make(Mesher::Trimmed, 0);
-        let (poly, fluid) = make(Mesher::Polyhedral, 0);
-        let (tet, _) = make(Mesher::Tet, 5);
+        let (poly, fluid) = make(Mesher::Polyhedral, 3);
+        let (tet, _) = make(Mesher::Tet, 3);
         for (name, a) in [("polyhedral", &poly), ("tet", &tet)] {
             assert!((a.mesh.volume() - fluid).abs() < 0.05, "{name}: {} vs {fluid}", a.mesh.volume());
             assert!(a.quality.min_volume > 0.0, "{name}: {:?}", a.quality);
@@ -1443,7 +1517,10 @@ mod tests {
             let h = a.mesh.face_count_histogram();
             h.iter().map(|x| x.0 * x.1).sum::<usize>() as f64 / h.iter().map(|x| x.1).sum::<usize>() as f64
         };
-        assert!(faces(&poly) > 10.0 && (faces(&tet) - 4.0).abs() < 1e-12, "{} {}", faces(&poly), faces(&tet));
+        // tetrahedra with prisms (three-sided, five faces) on the wall
+        assert!(faces(&poly) > 10.0, "{}", faces(&poly));
+        let hist = tet.mesh.face_count_histogram();
+        assert!(hist.iter().all(|&(f, _)| f == 4 || f == 5), "{hist:?}");
         // the solver's rule for a mesh of polyhedra (no extra pressure pass) takes the dual and nothing else
         let per_cell = |a: &AutoMesh| crate::FvMesh::new(a.mesh.clone()).faces_per_cell();
         assert!(
@@ -1453,9 +1530,13 @@ mod tests {
             per_cell(&trimmed),
             per_cell(&tet)
         );
-        // no layers on these meshes yet, and it says so (for the tetrahedra, where five were asked for)
-        assert_eq!(tet.layers.prism_cells, 0);
-        assert!(tet.warnings.iter().any(|w| w.contains("prism layers are not made")), "{:?}", tet.warnings);
+        // prism layers stand on the walls of both: a stack of three on nearly every wall face (not
+        // where a prism would fold, at the box's edges), the mesh's volume unchanged
+        for (name, a) in [("polyhedral", &poly), ("tet", &tet)] {
+            let walls = a.layers.unlayered_faces + a.layers.prism_cells / a.layers.layers.max(1);
+            assert!(a.layers.layers == 3 && a.layers.prism_cells > 0 && a.layers.unlayered_faces * 4 < walls, "{name}: {:?}", a.layers);
+            assert!(!a.warnings.iter().any(|w| w.contains("NO PRISM LAYERS") || w.contains("not made")), "{name}: {:?}", a.warnings);
+        }
     }
 
     #[test]

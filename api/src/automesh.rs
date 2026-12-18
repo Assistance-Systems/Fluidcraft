@@ -129,7 +129,7 @@ fn wake_rows(p: &MeshPlan) -> Vec<PlanRow> {
 }
 
 /// What the three meshers are good for, for the row's hover text.
-const MESHER_HELP: &str = "Trimmed hexahedra are the fastest per cell, and the only ones that get prism layers today. Polyhedra (mostly 14 faces) come from the same octree with about 2.3 times the cells, each with 14 neighbours instead of 6, and cost more per cell. Tetrahedra are the most robust round difficult shapes, about 12 to every cube of the octree. Both stop at fewer cells than the trimmed mesh's 20 million: about 19 million tetrahedra, 3.5 million polyhedra.";
+const MESHER_HELP: &str = "Trimmed hexahedra are the fastest per cell. Polyhedra (mostly 14 faces) come from the same octree with about 2.3 times the cells, each with 14 neighbours instead of 6, and cost more per cell. Tetrahedra are the most robust round difficult shapes, about 12 to every cube of the octree. Prism layers are grown on all three. The last two stop at fewer cells than the trimmed mesh's 20 million: about 19 million tetrahedra, 3.5 million polyhedra.";
 
 /// The choice of mesher: trimmed unless you picked another.
 fn mesher_row(c: &AutoMeshControls) -> PlanRow {

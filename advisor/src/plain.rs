@@ -135,7 +135,6 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.mesh.pressure_solver", "The pressure solver you picked is slow for this mesh size. Let FluidCraft choose."),
     ("bp.mesh.wall_y_plus", "The cells next to the wall are the wrong size for the wall treatment. Make them thinner or thicker to match."),
     ("bp.mesh.prism_layers", "Without thin layers of cells along the walls, friction and flow separation are poorly captured. Add prism layers."),
-    ("bp.mesh.mesher_layers", "Tetrahedral and polyhedral meshes have no thin layers of cells along the walls yet, so friction and flow separation are poorly captured. Use the trimmed mesher, which makes them."),
     ("bp.mesh.planned_y_plus", "The first layer of cells next to the wall would be the wrong thickness for this model. Adjust the first layer height."),
     ("bp.mesh.roughness_first_cell", "The cells at a rough wall are thinner than the roughness bumps. Make the first cell thicker."),
     ("bp.time.step", "The time step is long compared with how fast the flow passes the body, so changes get smeared. Shorten it."),

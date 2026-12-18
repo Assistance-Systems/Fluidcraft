@@ -261,10 +261,9 @@ fn the_mesher_is_a_value_of_an_automated_mesh_and_another_one_makes_the_mesh_out
     let st = execute(&mut s, "mesh.status", json!({})).unwrap().json;
     assert_eq!((&st["up_to_date"], &st["cell_limit"]), (&json!(true), &json!(20_000_000)), "{st}");
 
-    // another one, by another name: it says what the walls lose, and the mesh made is out of date
+    // another one, by another name, and the mesh made is out of date
     let r = set(&mut s, "mesher", json!("poly"));
     assert_eq!((&r["value"], &r["auto"]), (&json!("polyhedral"), &json!(false)), "{r}");
-    assert!(r["notes"][0].as_str().unwrap().contains("prism layers are not made"), "{r}");
     let st = execute(&mut s, "mesh.status", json!({})).unwrap().json;
     assert_eq!(st["up_to_date"], false, "{st}");
     assert!(st["why"].as_array().unwrap().iter().any(|w| w == "mesher changed: Trimmed (hexahedra) → Polyhedra"), "{st}");
@@ -275,11 +274,11 @@ fn the_mesher_is_a_value_of_an_automated_mesh_and_another_one_makes_the_mesh_out
     let changed = execute(&mut s, "value.list", json!({"changed_only": true})).unwrap().json;
     assert!(changed["values"].as_array().unwrap().iter().any(|r| r["node"] == NODE && r["field"] == "mesher" && r["value"] == "polyhedral"), "{changed}");
 
-    // the mesh made with it has the polyhedra's many faces to a cell, and no layers
+    // the mesh made with it has the polyhedra's many faces to a cell, with layers on its wall
     let poly = execute(&mut s, "mesh.make", json!({})).unwrap().json;
     let faces_per_cell = |m: &Value| m["faces"].as_f64().unwrap() / m["cells"].as_f64().unwrap();
     assert!(faces_per_cell(&poly) > 1.6 * faces_per_cell(&trimmed), "faces to a cell: {} against {}", faces_per_cell(&poly), faces_per_cell(&trimmed));
-    assert!(poly["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("prism layers are not made")), "{poly}");
+    assert!(poly["warnings"].as_array().unwrap().iter().all(|w| !w.as_str().unwrap().contains("NO PRISM LAYERS")), "{poly}");
     assert_eq!(execute(&mut s, "mesh.status", json!({})).unwrap().json["up_to_date"], true);
 
     // kept in the case file as the mesh's controls; handed back, the trimmed mesher is the automatic one again

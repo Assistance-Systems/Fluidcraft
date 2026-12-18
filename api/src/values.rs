@@ -872,9 +872,6 @@ pub fn mesh_change(case: &mut fluidcraft::case::Case, node: &str, field: &str, n
             ("mesher", Some(v)) => {
                 let t = v.as_str().unwrap_or_default();
                 next.mesher = fluidcraft::case::Mesher::parse(t).ok_or_else(|| format!("{v} is not a mesher: give \"trimmed\", \"tet\" or \"polyhedral\""))?;
-                if next.mesher != fluidcraft::case::Mesher::Trimmed && layers > 0 {
-                    notes.push("prism layers are not made on tetrahedral and polyhedral meshes yet: the walls will have none".to_string());
-                }
             }
             ("prism_layers", Some(v)) => {
                 let n = mesh_number(v)?;

@@ -1654,7 +1654,7 @@ you** with **Reset**, as STAR-CCM+'s default controls do; type a value of your o
 
 **Mesher** picks the kind of cells (STAR-CCM+'s Trimmer, Polyhedral and Tetrahedral meshers).
 All three start from the same octree of cubes, refined by the same sizes. **Trimmed** (the
-default) makes hexahedra: the fastest per cell, and the only kind with prism layers today.
+default) makes hexahedra: the fastest per cell.
 **Polyhedra** make a cell round every corner and every centre of the octree's cubes (about 2.3
 times as many cells as the trimmed mesh at the same sizes), mostly of 14 faces, so each has 14
 neighbours instead of 6; they cost more per cell. **Tetrahedra** cut the octree's lattice into 12
@@ -1663,7 +1663,8 @@ surface, so there is no snapping (a polyhedral cell at the wall has one wall fac
 leave a few small cells on the wall that the quality check reports. Both build the tetrahedra
 first, so they stop at fewer cells than the trimmed mesh's 20 million: about 19 million
 tetrahedra or 3.5 million polyhedra (`cell_limit` in the plan says which). Prism layers are
-not made on tetrahedra and polyhedra yet: the mesh says so. Agents set the choice with `value.set`
+grown on the walls of all three: on a tetrahedral wall over its triangles, on a polyhedral one over
+its wall polygons. Agents set the choice with `value.set`
 field `mesher` (`"trimmed"`, `"tet"` or `"polyhedral"`); in the case file it is `controls.mesher`.
 
 **Curvature refinement** (STAR-CCM+'s Surface Curvature, Fluent's curvature size function) and

@@ -7,8 +7,6 @@
 //!   sea mesh without layers had its first cells at y+ of about 2000 and gave half the ITTC-57
 //!   friction, C_T 33 % low. The automated mesh's layers can be switched back on; the sea mesh
 //!   of a ship or lifeboat case makes none yet, so that one gets a hint.
-//! * `bp.mesh.mesher_layers`: the same for a tetrahedral or polyhedral automated mesh, which makes
-//!   no prism layers yet; the fix is the trimmed mesher.
 //! * `bp.mesh.planned_y_plus`: a first layer you size yourself (its y+ or its thickness) that
 //!   misses what the model and the wall treatment are made for. The transition models, the
 //!   elliptic-blending k-ε model and the low-y+ treatment resolve the viscous sublayer: y+ of
@@ -89,21 +87,6 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     let Some(m) = &f.fv_mesh else { return };
     let Some(l) = &m.layers else { return };
     let node = format!("meshes/{}", m.mesh);
-    if let Some(kind) = &l.mesher {
-        let what = if kind == "tet" { "tetrahedral" } else { "polyhedral" };
-        v.push(
-            Issue::warning(
-                node.as_str(),
-                format!(
-                    "the {what} mesh has no prism layers (they are made on the trimmed mesh only so far), so the first cells at the walls are the surface cells, far above the y+ the {} model's wall treatment is made for: skin friction, separation and drag come out wrong",
-                    p.turbulence.label()
-                ),
-            )
-            .rule("bp.mesh.mesher_layers")
-            .fix("Use the trimmed mesher", "value.set", json!({"node": node, "field": "mesher", "value": "trimmed"})),
-        );
-        return;
-    }
     if l.none {
         v.push(
             Issue::warning(
@@ -186,7 +169,6 @@ mod tests {
             none: false,
             y_plus: Some(y),
             set_by: Some("y_plus".into()),
-            mesher: None,
         }
     }
 
@@ -224,22 +206,6 @@ mod tests {
             "bp.mesh.prism_layers"
         )
         .is_none());
-    }
-
-    #[test]
-    fn a_tetrahedral_or_polyhedral_mesh_warns_that_it_has_no_layers_and_offers_the_trimmed_mesher() {
-        let l = |m: &str| PlannedLayers { mesher: Some(m.into()), ..Default::default() };
-        for (kind, word) in [("tet", "tetrahedral"), ("polyhedral", "polyhedral")] {
-            let i = mine(&facts(Turbulence::KOmegaSst, WallTreatment::AllYPlus, false, l(kind)), "bp.mesh.mesher_layers").expect(kind);
-            assert!(i.message.contains(word), "{}", i.message);
-            let fix = i.fix.unwrap();
-            assert_eq!((fix.command.as_str(), fix.params["field"].as_str(), fix.params["value"].as_str()), ("value.set", Some("mesher"), Some("trimmed")));
-        }
-        // it is the one warning: not also "no prism layers" with a fix that would not bring them back
-        let f = facts(Turbulence::KOmegaSst, WallTreatment::AllYPlus, false, PlannedLayers { none: true, mesher: Some("tet".into()), ..Default::default() });
-        assert!(mine(&f, "bp.mesh.prism_layers").is_none());
-        // laminar flow is not judged
-        assert!(mine(&facts(Turbulence::Laminar, WallTreatment::AllYPlus, false, l("tet")), "bp.mesh.mesher_layers").is_none());
     }
 
     #[test]

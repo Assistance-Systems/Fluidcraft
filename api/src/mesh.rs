@@ -533,7 +533,7 @@ pub fn estimate_cells(p: &MeshPlan) -> usize {
     let zones: f64 = p.all_zones().map(|z| z.volume() / z.cell_size(b).powi(3)).sum();
     // the cubes of the octree; the other meshers cut them into tetrahedra (12 and a bit to a cube,
     // where the cut and the bodies take some away) or make a polyhedron at each cube's centre and
-    // corner (2.3 to a cube, as measured), and make no prism layers yet
+    // corner (2.3 to a cube, as measured); the prism layers add a few per cent more, not counted
     let cubes = far + shell + wake + zones;
     let per_cube = fluidcraft_fv::auto_mesh::cells_per_cube(p.controls.mesher);
     match p.controls.mesher {

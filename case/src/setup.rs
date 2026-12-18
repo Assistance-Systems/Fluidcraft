@@ -2593,10 +2593,10 @@ pub enum Mesher {
     #[default]
     Trimmed,
     /// Tetrahedra: the octree's lattice cut along the parts, 12 to every cube of the octree.
-    /// Robust round any shape; no prism layers yet.
+    /// Robust round any shape.
     Tet,
     /// Polyhedral cells of mostly 14 faces (the dual of the tetrahedra): two to every cube of the
-    /// octree, each with 14 neighbours instead of 6; no prism layers yet.
+    /// octree, each with 14 neighbours instead of 6.
     Polyhedral,
 }
 
