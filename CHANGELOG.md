@@ -8,6 +8,18 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **The finite-volume RANS solver runs on the GPU from Studio, scripts and MCP.** The solver's "Run on" row
+  (`value.set` / `value.reset` on `solvers/solver`, field `device`; Studio: the ribbon and the solver's properties, node
+  action "Run on") is **Auto**, **GPU** or **CPU** for the pressure-based solver. Auto takes the GPU when the case runs on it
+  and has at least 50 000 cells, else the CPU as before. A case the GPU cannot take (what the device does not have is
+  named: Spalart–Allmaras and the other RANS models than k-ω SST, buoyancy and heat, moving walls, solids, overset,
+  free surface, …), a computer without a GPU or with one without 64-bit floats, or a mesh that does not fit its memory
+  runs on the CPU, and the run's device says so ("CPU (GPU not used: …)"). On the GPU the iterations of every step run on
+  the device and the host's fields are read back at the end of each step, so scenes, reports, forces, restart files and
+  the stopping criteria work as on the CPU. Single precision (mixed) puts the pressure solve's multigrid cycle in 32-bit
+  numbers. Laminar, k-ω SST (all three wall treatments), and the LES and DES models of the device are on it, steady
+  and in time. On the software GPU of the test machine (lavapipe) the probes of a steady and a transient SST run agree
+  with the CPU to 1e-6 (relative to the largest probe); `api/tests/fv_gpu_run.rs`.
 - **Polyhedral and tetrahedral meshers for the automated mesh.** A new row "Mesher" (case field
   `controls.mesher`, `value.set` field `mesher`, glossary entry, Studio: the mesh's panel) picks the kind of cells:
   **Trimmed** hexahedra (as before, the default), **Polyhedra** (mostly 14 faces, each cell with 14 neighbours instead of 6)

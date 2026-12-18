@@ -238,6 +238,15 @@ pub trait Solver: Checkpointable {
     fn report_lines(&self) -> Vec<String> {
         Vec::new()
     }
+    /// Where the solver computes, in plain words ("GPU: …", or "CPU (GPU not used: why)"), when it is not the plain CPU
+    /// run the output window says by default. None by default.
+    fn device_label(&self) -> Option<String> {
+        None
+    }
+    /// A change of device in the middle of a run (the GPU failed and the run went on the CPU), once. None by default.
+    fn take_device_note(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// The load on one wall patch, as [`Solver::surface_loads`] gives it, in the global frame.

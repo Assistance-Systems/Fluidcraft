@@ -402,6 +402,12 @@ pub fn run_live(
         };
         FvSolver::with_solids(&case.setup, &region, mesh, solids).map(|mut s| {
             notes.extend(s.solid_notes().iter().cloned());
+            // the GPU: yours, or by the numerics' automatic rule. What keeps a case on the CPU is said in the device
+            // the run starts with ("CPU (GPU not used: why)"), and the case runs on the CPU as it always did.
+            if case.solver.numerics.wants_gpu(cells) {
+                let mixed = case.solver.precision() == fluidcraft::case::Precision::Single;
+                let _ = s.use_gpu(mixed, case.solver.numerics.device.is_some());
+            }
             // the liquid film on the walls: the droplets join it, a steady run settles it at the end
             film = s.film().cloned();
             if let (Some(p), Some(f)) = (particles.as_mut(), film.clone()) {
@@ -1019,10 +1025,15 @@ fn run_solver(
     for n in notes.iter().chain(&built) {
         summary.push_str(&format!("; warning: {n}"));
     }
-    let device = match fluidcraft_fv::solve::arith() {
-        fluidcraft_fv::solve::Arith::Mixed => "CPU, mixed precision",
-        fluidcraft_fv::solve::Arith::Double => "CPU, double precision",
+    let device = match solver.device_label() {
+        Some(d) => d.as_str().to_owned(),
+        None => match fluidcraft_fv::solve::arith() {
+            fluidcraft_fv::solve::Arith::Mixed => "CPU, mixed precision",
+            fluidcraft_fv::solve::Arith::Double => "CPU, double precision",
+        }
+        .to_owned(),
     };
+    let device = device.as_str();
     sink(RunEvent::Ready { summary: summary.clone(), device: device.into(), total, ctx, precursor: false });
     if let Some((w, _)) = rec.as_mut() {
         w.manifest.solver = if matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. }) { "fv_density" } else { "fv_rans" }.into();
@@ -1167,6 +1178,9 @@ fn run_solver(
             };
             steps += 1;
             last_dt = step_dt;
+            if let Some(n) = solver.take_device_note() {
+                sink(RunEvent::Note(n));
+            }
             // the Courant numbers of the step (the largest from the solver's step when it gives no
             // mean); adaptive time steps follow them
             let courant = if transient { solver.courant(step_dt).or(info.cfl_flow.map(|m| (m, f64::NAN))) } else { None };
