@@ -8,7 +8,10 @@
 //    u6      the velocities of the cells, continuous x y z then dispersed x y z (6 planes of nc); old6 the same at the start of the step
 //    ub6     the same on the boundary faces (6 planes of nb)
 //    pair8   per cell: 0 B_d = K/rho_d   1 B_c = K a/(ac rho_c)   2 c_vm,d   3 c_vm,c   4 nu_c   5 nu_d   6 nu_bit   7 K  (K = K/alpha_d times ... as `drag_per_fraction`)
-//    f6      the explicit forces per unit mass, continuous (3 planes) then dispersed (3)
+//    f6      the explicit forces per unit mass, continuous (3 planes) then dispersed (3): the convective parts of the virtual mass, the lift and the
+//            wall lubrication (work packages E1 and E3)
+//    wall4   (wall lubrication, work package E3) per cell, four planes of nc: the distance to the nearest no-slip wall (0 where there is none)
+//            and the unit vector away from the wall, from the CPU solver's set-up (`TwoFluid::wall_y`, `wall_n`), uploaded once
 //    e2      the diagonal of each phase's momentum operator without the coupling (2 planes of nc)
 //    h6      H of each phase and component (6 planes of nc)
 //    hbya6   H/A of the two phases after the partial elimination of drag (6 planes), d4 its D_c, D_d, R_c, R_d (4 planes of nc)
@@ -24,13 +27,14 @@
 //    ctl     the control block of the step (real numbers):
 //              0 dt   1 largest sub-step Courant number   2 sub-steps n   3 dt / n   4 smallest alpha   5 largest alpha   6 volume of the
 //              dispersed phase   7 0   8 (dt / n) / dt   9 volume added by keeping alpha in [0, 1]   10 Courant number of the step
-//              11 largest |div flux| dt / V   12 non-finite flag   16 largest alpha before the sub-steps
+//              11 largest |div flux| dt / V   12 non-finite flag   13 Courant number of the face fluxes at a step of 1 s (`courant(1)`, for
+//              the time-step control `max_dt`)   16 largest alpha before the sub-steps
 //              17 .. 22 what crossed the boundaries in the step's sub-steps (volumes, split by sign per face and sub-step as the CPU's ledger
 //              does): dispersed in, dispersed out, continuous in, continuous out, level in, level out
 //              23 .. 28 the level flux of the last corrector: the dispersed phase's outflow through the degassing faces, the inlets' inflow, the
 //              level weight, the degassing area, the expansion of the gas (0 until the gas is on the device), the level flux of the whole surface
 //              29 30 the volumes of the dispersed and the continuous phase (`volumes`)
-//              13 14 15 31 are free
+//              14 15 31 are free
 //
 // Every kernel that is encoded for a sub-step index k (`p.i0`) does nothing when k >= n (the host encodes the number of sub-steps it
 // expects before it knows the count).  No float atomics: a cell gathers its faces in increasing face order, which is the order of the
@@ -188,26 +192,114 @@ fn k_eu_pair(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
 // u . grad(u_i) of the three components
 fn eu_conv(u: V, g0: V, g1: V, g2: V) -> V { return V(dotv(u, g0), dotv(u, g1), dotv(u, g2)); }
 
-// The explicit forces per unit mass of the virtual mass: the convective parts of the other phase's acceleration (f_d from the
-// continuous phase's velocity and gradient, f_c from the dispersed phase's).  ia u6, ib pair8, ic id ie the gradients of uc x y z,
-// ig ih ii the gradients of ud x y z (3 planes each); oa f6.
+// ---- the explicit forces: virtual mass, lift, wall lubrication (the first loop of `TwoFluid::correct`) --------------------------------------
+//
+// sc of k_eu_force and k_eu_liftsweep: 0 rho_c  1 rho_d  2 d  3 mu_c  4 the lift coefficient of the constant model  5 Eo_d, the Eotvos number of the
+// bubble's largest horizontal size (`Pair::eotvos_horizontal`, set up on the host)  6 C_w1  7 C_w2 (Antal's)
+// p.i0 1 with virtual mass, p.i1 the lift model (0 none, 1 constant, 2 Tomiyama's), p.i2 1 with wall lubrication
+
+// tanh.  The prelude's `rtanh` is made of exp and loses its relative accuracy for small arguments (1 - 2 / (e^2x + 1) cancels), so below 0.1 the
+// series of tanh stands in (its terms to x^15: the next is below 1e-19 of the value at 0.1).
+fn eu_tanh(x: real) -> real {
+    if (abs(x) >= real(0.1)) { return rtanh(x); }
+    let z = x * x;
+    var s = real(-929569) / real(638512875);
+    s = real(21844) / real(6081075) + z * s;
+    s = real(-1382) / real(155925) + z * s;
+    s = real(62) / real(2835) + z * s;
+    s = real(-17) / real(315) + z * s;
+    s = real(2) / real(15) + z * s;
+    s = real(-1) / real(3) + z * s;
+    return x * (real(1) + z * s);
+}
+
+// Tomiyama's f(Eo_d) = 0.00105 Eo_d^3 - 0.0159 Eo_d^2 - 0.0204 Eo_d + 0.474 (`tomiyama_f`)
+fn eu_tomiyama_f(eod: real) -> real {
+    return real(0.00105) * (eod * eod * eod) - real(0.0159) * eod * eod - real(0.0204) * eod + real(0.474);
+}
+
+// The lift coefficient C_L at the slip speed ur >= 0 (`Pair::lift_coefficient`): none, the constant, or Tomiyama et al.'s
+// min(0.288 tanh(0.121 Re), f(Eo_d)) below Eo_d = 4 and f(min(Eo_d, 10.7)) above (`tomiyama_lift`).
+fn eu_lift(ur: real) -> real {
+    if (p.i1 == 1u) { return sc[4]; }
+    if (p.i1 != 2u) { return real(0); }
+    let eod = sc[5];
+    if (eod < real(4)) {
+        let re = sc[0] * ur * sc[2] / sc[3];
+        return min(real(0.288) * eu_tanh(real(0.121) * max(re, real(0))), eu_tomiyama_f(eod));
+    }
+    return eu_tomiyama_f(min(eod, real(10.7)));
+}
+
+// The lift coefficient at one slip speed per item (for the tests: the sweep of the models).  ia |u_r|; oa C_L.
+@compute @workgroup_size(256)
+fn k_eu_liftsweep(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    oa[i] = eu_lift(abs(ia[i]));
+}
+
+// The explicit forces per unit mass, added in the CPU's order: the convective parts of the virtual mass (the other phase's acceleration: f_d from
+// the continuous phase's velocity and gradient, f_c from the dispersed phase's), the lift force -C_L alpha_d rho_c (u_d - u_c) x curl u_c (on the
+// dispersed phase, the opposite share on the continuous one) and Antal's wall lubrication along the unit vector away from the nearest no-slip wall,
+// alpha_d rho_c |u_r,par|^2 / d max(0, C_w1 + C_w2 d / y).  ia u6, ib pair8, ic id ie the gradients of uc x y z, ig ih ii the gradients of ud x y z
+// (3 planes each; the first three only are read without virtual mass), ij alpha, ik wall4; sc and p.i0 .. p.i2 as above; oa f6.
 @compute @workgroup_size(256)
 fn k_eu_force(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
     if (c >= p.n) { return; }
     let n = p.nc;
-    let uc = V(ia[c], ia[n + c], ia[2u * n + c]);
-    let ud = V(ia[3u * n + c], ia[4u * n + c], ia[5u * n + c]);
-    let cvd = ib[2u * n + c];
-    let cvc = ib[3u * n + c];
-    let fd = eu_conv(uc, V(ic[c], ic[n + c], ic[2u * n + c]), V(id[c], id[n + c], id[2u * n + c]), V(ie[c], ie[n + c], ie[2u * n + c]));
-    let fc = eu_conv(ud, V(ig[c], ig[n + c], ig[2u * n + c]), V(ih[c], ih[n + c], ih[2u * n + c]), V(ii[c], ii[n + c], ii[2u * n + c]));
-    oa[c] = real(0) + fc.x * cvc;
-    oa[n + c] = real(0) + fc.y * cvc;
-    oa[2u * n + c] = real(0) + fc.z * cvc;
-    oa[3u * n + c] = real(0) + fd.x * cvd;
-    oa[4u * n + c] = real(0) + fd.y * cvd;
-    oa[5u * n + c] = real(0) + fd.z * cvd;
+    let u_c = V(ia[c], ia[n + c], ia[2u * n + c]);
+    let u_d = V(ia[3u * n + c], ia[4u * n + c], ia[5u * n + c]);
+    let a = ij[c];
+    let ac = max(real(1) - a, EU_ALPHA_MIN);
+    let rc = sc[0];
+    let rd = sc[1];
+    var f_c = V(real(0), real(0), real(0));
+    var f_d = V(real(0), real(0), real(0));
+    if (p.i0 == 1u) {
+        let cvd = ib[2u * n + c];
+        let cvc = ib[3u * n + c];
+        let conv_d = eu_conv(u_c, V(ic[c], ic[n + c], ic[2u * n + c]), V(id[c], id[n + c], id[2u * n + c]), V(ie[c], ie[n + c], ie[2u * n + c]));
+        let conv_c = eu_conv(u_d, V(ig[c], ig[n + c], ig[2u * n + c]), V(ih[c], ih[n + c], ih[2u * n + c]), V(ii[c], ii[n + c], ii[2u * n + c]));
+        f_d = V(f_d.x + conv_d.x * cvd, f_d.y + conv_d.y * cvd, f_d.z + conv_d.z * cvd);
+        f_c = V(f_c.x + conv_c.x * cvc, f_c.y + conv_c.y * cvc, f_c.z + conv_c.z * cvc);
+    }
+    let ur = subv(u_d, u_c);
+    if (p.i1 != 0u) {
+        let cl = eu_lift(sqrt(dotv(ur, ur)));
+        if (cl != real(0)) {
+            // the curl of the continuous phase's velocity: gradient i, plane j is d u_i / d x_j
+            let w = V(ie[n + c] - id[2u * n + c], ic[2u * n + c] - ie[c], id[c] - ic[n + c]);
+            let lift = V(ur.y * w.z - ur.z * w.y, ur.z * w.x - ur.x * w.z, ur.x * w.y - ur.y * w.x);
+            let kd = -cl * rc / rd;
+            let kc = cl * a / ac;
+            f_d = V(f_d.x + lift.x * kd, f_d.y + lift.y * kd, f_d.z + lift.z * kd);
+            f_c = V(f_c.x + lift.x * kc, f_c.y + lift.y * kc, f_c.z + lift.z * kc);
+        }
+    }
+    if (p.i2 == 1u) {
+        // y is 0 where the case has no no-slip wall
+        let y = ik[c];
+        let strength = max(sc[6] + sc[7] * sc[2] / max(y, real(1e-300)), real(0));
+        if (strength > real(0) && y > real(0)) {
+            let nl = V(ik[n + c], ik[2u * n + c], ik[3u * n + c]);
+            let un = dotv(ur, nl);
+            let par = V(ur.x - nl.x * un, ur.y - nl.y * un, ur.z - nl.z * un);
+            let mag = dotv(par, par) / sc[2] * strength;
+            let fw = V(nl.x * mag, nl.y * mag, nl.z * mag);
+            let kd = rc / rd;
+            let kc = -a / ac;
+            f_d = V(f_d.x + fw.x * kd, f_d.y + fw.y * kd, f_d.z + fw.z * kd);
+            f_c = V(f_c.x + fw.x * kc, f_c.y + fw.y * kc, f_c.z + fw.z * kc);
+        }
+    }
+    oa[c] = f_c.x;
+    oa[n + c] = f_c.y;
+    oa[2u * n + c] = f_c.z;
+    oa[3u * n + c] = f_d.x;
+    oa[4u * n + c] = f_d.y;
+    oa[5u * n + c] = f_d.z;
 }
 
 // ---- the momentum operator of a phase (`operator` in eulerian/mod.rs) ----------------------------------------------------------
@@ -900,9 +992,10 @@ fn k_eu_vfin(@builtin(local_invocation_id) l: vec3<u32>) {
     }
 }
 
-// Per cell: the Courant number of the step, 0.5 max(sum |phi_c|, sum |phi_d|) dt / V over the faces that are not empty, and the
-// continuity error |div flux| dt / V.  own, cst, cfc, fpat, vol; ia phi_c, ib phi_d, ic the pressure's conditions, id flux, ig ctl (dt);
-// oa the Courant numbers, ob the continuity errors.
+// Per cell: the Courant number of the step, 0.5 max(sum |phi_c|, sum |phi_d|) dt / V over the faces that are not empty, the same at a step of
+// 1 s (`courant(1)`, which the time-step control `max_dt` takes the largest of), and the continuity error |div flux| dt / V.  own, cst, cfc,
+// fpat, vol; ia phi_c, ib phi_d, ic the pressure's conditions, id flux, ig ctl (dt); oa the Courant numbers, ob the continuity errors, oc the
+// Courant numbers at a step of 1 s.
 @compute @workgroup_size(256)
 fn k_eu_cstat(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
@@ -924,4 +1017,5 @@ fn k_eu_cstat(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     }
     oa[c] = real(0.5) * max(sc_, sd_) * ig[0] / vol[c];
     ob[c] = abs(dv * ig[0] / vol[c]);
+    oc[c] = real(0.5) * max(sc_, sd_) * real(1) / vol[c];
 }

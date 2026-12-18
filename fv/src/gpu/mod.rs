@@ -11,8 +11,8 @@
 //! below) and work package 6b the VOF phase-fraction transport ([`GpuAlpha`], [`GpuMixture`], see
 //! "The phase fraction" below) and work package 7 the mixed-precision pressure solve ([`DeviceMethod::PcgAmgMixed`], see
 //! "The mixed-precision pressure solve" below), and the Eulerian two-fluid solver ([`GpuTwoFluid`], see "The Eulerian two-fluid
-//! solver" below), closed boxes of laminar flow (work package E1) and their inlets, pressure outlets, degassing surfaces and ledger
-//! (work package E2). Nothing here is
+//! solver" below), closed boxes of laminar flow (work package E1), their inlets, pressure outlets, degassing surfaces and ledger
+//! (work package E2), and the lift force, wall lubrication and time-step control (work package E3). Nothing here is
 //! used unless asked for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`]
 //! never picks the GPU.
 //!
@@ -593,7 +593,7 @@
 //!   software device at n = 4: much arithmetic for few bytes, which a card with a slow 64-bit rate would show in the
 //!   "momentum assembly" phase whatever is done about the bytes. Not touched (its file belongs to work package 6c).
 //!
-//! # The Eulerian two-fluid solver (work packages E1 and E2)
+//! # The Eulerian two-fluid solver (work packages E1, E2 and E3)
 //!
 //! [`GpuTwoFluid`] is [`TwoFluid::step`](crate::eulerian::TwoFluid::step) on the device (`eulerian.rs`, `eulerian.wgsl`, kernels `k_eu_*`;
 //! the model is `docs/models/eulerian-multiphase.md`). The case is built on the host as always
@@ -610,12 +610,16 @@
 //!   continuity error, a non-finite flag).
 //! * **On the device, work package E2** (the open boundaries and the ledger): inlets, pressure outlets and degassing surfaces, see
 //!   "The open boundaries" below.
+//! * **On the device, work package E3** (the lateral forces and the time-step control): the lift force (none, a constant coefficient, or
+//!   Tomiyama's), Antal's wall lubrication, [`GpuTwoFluid::max_dt`] and [`GpuTwoFluid::courant`], see "The lateral forces and the
+//!   time-step control" below.
 //! * **Refused by name** ([`TwoFluid::gpu_blockers`](crate::eulerian::TwoFluid::gpu_blockers); [`GpuTwoFluid::new`] returns an `Err`
-//!   that lists them and says to run the case on the CPU): lift, wall lubrication, any turbulence model of the continuous phase,
-//!   bubble-induced turbulence, turbulent dispersion, the continuous phase's eddy viscosity in the dispersed phase, the population
-//!   balance, heat between the phases, gas expansion, and periodic faces or interfaces. 32-bit numbers ([`Precision::F32`]) and
-//!   [`DeviceMethod::PcgAmgMixed`] are refused as well. Each later package of the port lifts its own entries from the list (package E1
-//!   refused the inlet, outlet and degassing patches too; package E2 lifted them).
+//!   that lists them and says to run the case on the CPU): any turbulence model of the continuous phase, bubble-induced turbulence,
+//!   turbulent dispersion, the continuous phase's eddy viscosity in the dispersed phase, the population balance, heat between the
+//!   phases, gas expansion, and periodic faces or interfaces. 32-bit numbers ([`Precision::F32`]) and [`DeviceMethod::PcgAmgMixed`] are
+//!   refused as well. Each later package of the port lifts its own entries from the list (package E1 refused the inlet, outlet and
+//!   degassing patches too, and package E2 lifted them; package E1 and E2 refused the lift force and the wall lubrication, and package E3
+//!   lifted them).
 //! * **The step**: the transport (one submission, one read-back of the control block: the host encodes the last step's count of
 //!   sub-steps plus one, each guarded on the device by `k < n`, and asks for more in a second submission only when the guess was
 //!   low), then three correctors, each one [`FvDevice::solve_with`] whose first submission assembles the equation (the drag, virtual mass
@@ -682,6 +686,67 @@
 //!   Where the pressure solve falls back from the multigrid cycle to Jacobi after a block of iterations of a corrector has run, the
 //!   assembly runs again and the outlets' weighting of the phases (`k_eu_afb`) can be formed from the fluxes the failed attempt left, not
 //!   the last correction's: a case of its own that the CPU does not have and the tests do not reach.
+//!
+//! ## The lateral forces and the time-step control (work package E3)
+//!
+//! * **The lift force** is the CPU's block of the first loop of `TwoFluid::correct`, term for term: `-C_L alpha_d rho_c (u_d - u_c) x (curl u_c)`
+//!   on the dispersed phase and the opposite share on the continuous one, with the curl from the least-squares cell gradient of the
+//!   continuous phase's velocity (the gradient arrays now exist for the lift force as well as for the virtual mass: the continuous phase's
+//!   when either is on, the dispersed phase's for the virtual mass only). `C_L` is the pair's [`LiftModel`](fluidcraft_case::eulerian::LiftModel):
+//!   none, a constant, or Tomiyama's, `min(0.288 tanh(0.121 Re), f(Eo_d))` below `Eo_d = 4` and `f(min(Eo_d, 10.7))` above, with the slip
+//!   speed's Reynolds number formed on the device from the cell's own slip and `Eo_d` (the Eotvos number of the bubble's largest
+//!   horizontal size) set on the host once. The 64-bit shaders have no `tanh`: the prelude's `rtanh` (made of `exp`) loses its relative
+//!   accuracy at small arguments, so `eu_tanh` uses the series of `tanh` below 0.1 and `rtanh` above.
+//! * **Antal's wall lubrication** takes the distance to the nearest no-slip wall and the unit normal away from it that the host computed
+//!   (`TwoFluid::wall_y`, `wall_n`, public and hidden for it), uploaded once at construction in four planes of one array (`wall4`; a cell of
+//!   a case without a no-slip wall has the distance 0 there, where the CPU has infinity, and the force is skipped).
+//! * **The kernel** (`k_eu_force`) binds 12 arrays: the six velocity components (`u6`), the factors of the drag and virtual mass (`pair8`),
+//!   the three gradient arrays of the continuous phase's velocity and the three of the dispersed phase's, the volume fraction, `wall4`,
+//!   and the six force planes (`f6`); its eight constants (the densities, the diameter, the viscosity, the constant lift coefficient,
+//!   `Eo_d` and Antal's two) are one scalar block, and three integers say which of the three forces are on. It binds the same arrays
+//!   whatever the case: a gradient array the case does not need is bound to any array of the right kind and not read. Without a force
+//!   on it is not dispatched at all and `f6` stays zero, as before. The kernel does the CPU's additions in the CPU's order.
+//! * **The time step** is controlled on the device. `k_eu_cstat`, the statistics kernel of a step's last correction, makes a second plane,
+//!   the Courant number of the fluxes at a step of 1 s (`TwoFluid::courant(1.0)`: half the larger of the two phases' summed volume fluxes
+//!   over the cell's faces, the faces of empty patches left out, over the cell's volume), which is reduced to its largest into slot 13
+//!   of the control block that the step reads back anyway. [`GpuTwoFluid::max_dt`] is the CPU's: the Courant setting over the larger of
+//!   that number and the speed hint over the smallest cell spacing (`TwoFluid::speed_hint` and `h_min`, which [`GpuTwoFluid::load`] takes
+//!   from the host). After a step it costs nothing (no submission, no read-back); on a state that was loaded, or after a single correction,
+//!   it costs one submission and one read-back, once ([`GpuTwoFluid::courant`] is the same number at a step of `dt`). Everything
+//!   [`StepStats`](crate::eulerian::StepStats) carries (the Courant number of the step, the sub-steps, the pressure solve's residuals
+//!   and iterations, the range of the fraction, the continuity error) comes from the step's one read-back of the control block; a step still costs
+//!   7 to 8 submissions and read-backs.
+//! * **The fields**: [`GpuTwoFluid::to_host`] fills everything the laminar case's list of fields needs (`FieldSource::names`: the velocities,
+//!   the pressure, both fractions, the slip velocity, the interphase drag force and the mixture density come from the fractions, the
+//!   velocities, the pressure and the drag force it forms from the last correction's own velocities), and the pressure force on the walls
+//!   (`EulerianRun::wall_force`, which needs the boundary pressures only and stays on the host). **Not filled yet, because the feature is
+//!   not on the device:** the turbulent viscosity and kinetic energy (the continuous phase's turbulence model), the bubble-induced
+//!   viscosity when it is on (the factor is formed with the drag but bubble-induced turbulence is refused), the Sauter mean diameter and
+//!   interfacial area density (population balance, gas expansion), the dispersed phase's density (gas expansion), and the temperatures
+//!   and the interphase heat transfer (heat).
+//! * **Agreement with the CPU**, measured on the same software Vulkan device, `fv/tests/gpu_eulerian_forces.rs`: the three lift models
+//!   (2941 values: constants of both signs, Tomiyama's for bubbles from 0.2 to 20 mm, three viscosities and three surface tensions, the
+//!   slip speed from 0 to 100 m/s, every branch of the model in play) to 1.7e-15 relative; the assembly of a corrector from a swirling flow
+//!   (the forces, the operators, H, the elimination and the pressure matrix, against a reference formed in the test from the CPU's formulas)
+//!   to 3.9e-15 of each array's largest entry for the twelve combinations of virtual mass, lift model and lubrication, bubbles that stick
+//!   to the walls and bubbles that slip, a box without a no-slip wall, and a distorted three-dimensional box under a tilted gravity; one
+//!   pressure correction from there to 2.0e-13 in the fluxes, 3.0e-12 in the pressure and 1.2e-13 in the velocities. The bubble columns
+//!   of `eulerian_drift_flux.rs` (8 x 32 cells, a sparger in the whole floor, a degassing top, bubbles of 6 mm, the lift force of Tomiyama's
+//!   model, which pushes bubbles of this size towards the middle, and Antal's lubrication) for 100 steps at both superficial velocities:
+//!   fields to 3.6e-12 at steps 1, 5 and 100, the hold-up to 7.9e-15, its 5 x 8 profile to 5.2e-13, the ledger to 1.3e-14, every field
+//!   of the case's list to 2.7e-12 and the pressure force on the walls to 3e-15 N; the same steps without the two forces end 36 % (the
+//!   profile) and 100 % (the liquid's velocity) away, so the forces are in play. With the forces off the column is one-dimensional and the
+//!   CPU's to 1.8e-10 in 60 steps (the eighths of the width differ by 5e-4 in their hold-up, the wall layer of the liquid). A constant lift
+//!   coefficient and Tomiyama's in a distorted three-dimensional box of 160 cells under a tilted gravity (the lateral force on the bubbles
+//!   has all three components, 63, 13 and 24 % of its size) for 20 steps to 4.3e-12, the force on the walls to 2e-15 N. The CPU test's
+//!   own assertions hold on the device alone, with the device's own time-step control (6 s, 411 and 467 steps): the hold-up is 7.0 % and
+//!   8.5 % below Zuber and Findlay's with Ishii's constants (the CPU test allows 12 %) and 7.8 % and 10.3 % below the drag law's own balance
+//!   (it allows 15 %), equal to the CPU run's to 1.2e-13, its state to 1.5e-10, the time steps of the two controls to 1.6e-12 of each other,
+//!   what came in left or is held up to 7e-19 m3.
+//!   `max_dt` of the device is the CPU's to the last bit on a state at rest with an inlet (the speed hint decides), on a developed column (the
+//!   fluxes decide, and with the hint far below and far above), and on a state with fluxes a few hundred times the real ones on the empty
+//!   faces (counting them would make the Courant number about 400 times larger); after each of the steps of the runs it is the CPU's to
+//!   3.7e-13 (the two solvers' states differ by the solves' tolerance).
 //!
 //! # Precision
 //!

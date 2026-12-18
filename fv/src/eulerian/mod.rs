@@ -70,7 +70,7 @@ use crate::ops::TimeScheme;
 use crate::solve::{self, Controls};
 use crate::turbulence::Turbulence;
 use crate::{grad, FvMesh, PatchKind, V3};
-use fluidcraft_case::eulerian::{LiftModel, Pair, TurbulentDispersion, WallLubrication};
+use fluidcraft_case::eulerian::{Pair, TurbulentDispersion, WallLubrication};
 use fluidcraft_mesh::geom::{cross, dot, norm, scale, sub};
 
 /// The smallest volume fraction a phase's momentum equation is divided by: where a phase is
@@ -229,17 +229,24 @@ pub struct TwoFluid {
     /// correction.
     pub drag: Vec<V3>,
     /// Distance to the nearest no-slip wall and the unit vector away from it, for wall
-    /// lubrication.
-    wall_y: Vec<f64>,
-    wall_n: Vec<V3>,
+    /// lubrication. Public (and hidden) so that the solver on the device can upload them once
+    /// (they are set-up work of the mesh) and the tests of it can form the force.
+    #[doc(hidden)]
+    pub wall_y: Vec<f64>,
+    #[doc(hidden)]
+    pub wall_n: Vec<V3>,
     /// A boundary holds the pressure (else one cell does).
     fixed_pressure: bool,
     /// Height of the top of the domain along −g, m.
     top: f64,
     /// A speed the flow will reach (the terminal slip, the inlets'), for the first time step.
-    speed_hint: f64,
-    /// The smallest distance between neighbouring cell centres, m.
-    h_min: f64,
+    /// Public (and hidden) for the time-step control of the solver on the device.
+    #[doc(hidden)]
+    pub speed_hint: f64,
+    /// The smallest distance between neighbouring cell centres, m. Public (and hidden) as
+    /// `speed_hint` is.
+    #[doc(hidden)]
+    pub h_min: f64,
     pub ledger: Ledger,
     pub last: StepStats,
     /// The face fluxes come from a pressure solve (else the first step makes them so before it
@@ -608,10 +615,11 @@ impl TwoFluid {
     /// What the solver on the device (`gpu::GpuTwoFluid`, cargo feature `gpu`) does not have yet, one entry
     /// in words per feature this case uses: empty when the case can run there. The device runs laminar flow with
     /// wall, slip, empty, inlet, pressure-outlet and degassing patches (and the ledger of what crosses them), one
-    /// bubble or particle diameter at constant densities, the five drag laws with the packing limit and the virtual
-    /// mass; everything else is named here (the name of the feature and, in brackets, the setting that asks for it)
-    /// and the caller runs the case on the CPU. The list shrinks as the device solver gains features; turbulence
-    /// models that will never be on the device are named by [`Turbulence::gpu_blockers`].
+    /// bubble or particle diameter at constant densities, the five drag laws with the packing limit, the virtual
+    /// mass, the lift force (none, constant or Tomiyama's) and Antal's wall lubrication, and it controls the time
+    /// step ([`TwoFluid::max_dt`]); everything else is named here (the name of the feature and, in brackets, the
+    /// setting that asks for it) and the caller runs the case on the CPU. The list shrinks as the device solver
+    /// gains features; turbulence models that will never be on the device are named by [`Turbulence::gpu_blockers`].
     pub fn gpu_blockers(&self) -> Vec<String> {
         let mut v = Vec::new();
         let mut no = |cond: bool, what: &str| {
@@ -620,8 +628,6 @@ impl TwoFluid {
             }
         };
         let (st, pr) = (&self.settings, &self.settings.pair);
-        no(!matches!(pr.lift, LiftModel::None), "lift force (Pair::lift)");
-        no(!matches!(pr.lubrication, WallLubrication::None), "wall lubrication (Pair::lubrication)");
         no(self.turbulence.is_some(), "a turbulence model of the continuous phase (TwoFluid::turbulence)");
         no(st.bit != 0.0, "bubble-induced turbulence (Settings::bit)");
         no(!matches!(pr.dispersion, TurbulentDispersion::None), "turbulent dispersion (Pair::dispersion)");

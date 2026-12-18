@@ -220,15 +220,17 @@ two velocities, the pressure and the fluxes stay on the device between the steps
 does not have is refused by name (in plain words, ending "run the case on the CPU") and runs on the CPU as
 before. The CPU path does not change: its results are the same, bit for bit. The port is done in slices; the
 closed box was the first, the open boundaries (inlets, pressure outlets, degassing surfaces) and the ledger
-of what crosses them the second.
+of what crosses them the second, the lift force, the wall lubrication and the control of the time step the third.
 
 | On the GPU | On the CPU only (named when the run is refused) |
 |---|---|
-| walls, slip and symmetry sides, empty patches (2-D columns and a distorted 3-D box are tested) | lift and wall lubrication |
-| inlets (each phase's velocity and the fraction coming in), pressure outlets (what flows back in carries the patch's fraction), degassing surfaces (the gas leaves, the liquid's level swells and settles); a case may have all three | any turbulence model, bubble-induced turbulence, turbulent dispersion, the eddy viscosity in the dispersed phase |
-| the ledger of the volumes of each phase that came in and left, the hold-up and the imbalance, the level flux of the degassing surface | the population balance, gas that expands, heat between the phases |
-| laminar flow; one bubble or particle diameter at constant densities | periodic faces and mesh interfaces |
-| all five drag laws and the packing limit's growth of the drag; virtual mass with its convective parts | 32-bit numbers and the mixed-precision pressure solve |
+| walls, slip and symmetry sides, empty patches (2-D columns and a distorted 3-D box are tested) | any turbulence model, bubble-induced turbulence, turbulent dispersion, the eddy viscosity in the dispersed phase |
+| inlets (each phase's velocity and the fraction coming in), pressure outlets (what flows back in carries the patch's fraction), degassing surfaces (the gas leaves, the liquid's level swells and settles); a case may have all three | the population balance, gas that expands, heat between the phases |
+| the ledger of the volumes of each phase that came in and left, the hold-up and the imbalance, the level flux of the degassing surface | periodic faces and mesh interfaces |
+| laminar flow; one bubble or particle diameter at constant densities | 32-bit numbers and the mixed-precision pressure solve |
+| all five drag laws and the packing limit's growth of the drag; virtual mass with its convective parts | |
+| the lift force (none, a constant coefficient, or Tomiyama's, which changes sign with the bubble's size) and Antal's wall lubrication | |
+| the time step from the Courant number (`max_dt`, `courant`), read off the device at no extra cost between steps | |
 | the volume fraction's sub-cycled transport, the momentum of both phases, the partial elimination of drag, the pressure equation with three correctors, the first step's projection | |
 
 Each step costs the host about 7 to 8 submissions and read-backs (the volume fraction's, the three pressure
@@ -239,8 +241,19 @@ the hierarchy does not suit the matrix. `GpuTwoFluid::to_host` gives the CPU the
 checkpoint, output, or a host step from there: the ledger and the level flux of the degassing surface go with it), and `load` takes a
 host state back; `volumes`, `holdup` and `imbalance` are the CPU's.
 
-How well it agrees: the automated tests (`fv/tests/gpu_eulerian.rs`, `fv/tests/gpu_eulerian_open.rs`) compare the device with the CPU on a
-software Vulkan device with 64-bit numbers. The drag laws agree to 1.8e-15 relative (16016 values over
+The lift force and the wall lubrication are the CPU's formulas on the device: the lift force needs the curl of the liquid's velocity, so the
+velocity gradient is formed there for it as well, and the wall lubrication uses the distance to the nearest no-slip wall and the direction
+away from it, which the host works out once and hands over. The time step is controlled on the device: `max_dt` is the CPU's (the Courant
+setting over the larger of the fluxes' Courant number and the speed the flow will reach over the smallest cell), and after a step it costs
+nothing, because the Courant number of the fluxes comes back with the numbers the step reads anyway; the same goes for everything the
+step reports (the Courant number, the sub-steps, the pressure solve's residuals, the range of the volume fraction, the continuity error).
+`to_host` fills every field of the output list of a laminar case (the velocities, the pressure, both volume fractions, the slip velocity,
+the interphase drag force, the mixture density) and the pressure force on the walls follows from it. **Not on the device yet,** and so not
+filled: the turbulent viscosity and kinetic energy, the bubble-induced viscosity, the Sauter mean diameter and interfacial area density,
+the dispersed phase's density and the temperatures and heat transfer; each comes with its feature.
+
+How well it agrees: the automated tests (`fv/tests/gpu_eulerian.rs`, `fv/tests/gpu_eulerian_open.rs`, `fv/tests/gpu_eulerian_forces.rs`) compare
+the device with the CPU on a software Vulkan device with 64-bit numbers. The drag laws agree to 1.8e-15 relative (16016 values over
 the fraction, the slip speed and the packing limit); from the same state the volume fraction's transport
 gives the same sub-steps and the same fractions to the last bit, the operators, their H, the elimination
 and the pressure matrix agree to 1.1e-15 of the largest entry, and one pressure correction to 1.7e-12 in
@@ -255,7 +268,18 @@ distorted 3-D box with a sparger, a degassing side and an outlet, and the same c
 whose boundary fluxes go both ways (one to 108 sub-steps) is the CPU's to the last bit in the fractions and fluxes and to 1.3e-14 in the
 ledger, and the five sums that make the level flux of the degassing surface agree to 2e-16. The differences that grow are those of the linear
 solves, which stop at a residual of 1e-12 on both sides (the largest, the continuous phase's flux measured against its own largest
-entry, is the CPU's: a device solve to 1e-15 leaves it where it is). **Not measured:** the speed on a real graphics card (a software
+entry, is the CPU's: a device solve to 1e-15 leaves it where it is). With the lift force and the wall lubrication: the lift
+coefficient of the three models agrees to 1.7e-15 relative (2941 values, every branch of Tomiyama's model); the assembly of a corrector
+from a swirling flow between walls, in a box without a no-slip wall, and in a distorted 3-D box under a tilted gravity, for every
+combination of virtual mass, lift model and lubrication, to 3.9e-15 of the largest entry, and one pressure correction to 2e-13 in the
+fluxes and 3e-12 in the pressure; the bubble column of the drift-flux test (bubbles of 6 mm, the lift force and the lubrication on, both
+gas flows, 100 steps) agrees to 3.6e-12 in every field, its hold-up to 8e-15 and the force on the walls to 3e-15 N, and without
+the two forces the same steps end far from it (the liquid's velocity by as much as itself), so the forces are in play; a distorted 3-D box under a tilted gravity, with a
+constant lift coefficient and with Tomiyama's, agrees to 4.3e-12 over 20 steps. The CPU test's own run (6 s, about 400 steps) on the device
+alone, with the device's own time-step control, holds up 7.0 % and 8.5 % less gas than Zuber and Findlay's relation with Ishii's constants at
+the two gas flows (the CPU test allows 12 %), the same as the CPU's run to 1.2e-13, and the two controls' time steps differ by 1.6e-12.
+`max_dt` of the device is the CPU's to the last bit on a state at rest with an inlet, on a developed column and on a state with large
+fluxes on the empty faces (which no sum may count). **Not measured:** the speed on a real graphics card (a software
 device says nothing about it).
 
 ## In a case
@@ -388,8 +412,9 @@ full runs are not built. See VALIDATION.md, *Eulerian multiphase*.
 * **Wall lubrication only at no-slip walls**; forces on walls report the pressure part.
 * **Granular beds** are held at the packing limit, not computed: no granular temperature,
   collisions or friction (kinetic theory).
-* **On the graphics card** laminar flow with walls, inlets, pressure outlets and degassing surfaces runs for now (see "On the GPU"); everything
-  else (lift, turbulence, the population balance, heat, expanding gas) runs on the CPU, with the reason named.
+* **On the graphics card** laminar flow with walls, inlets, pressure outlets and degassing surfaces runs for now, with the lift force and the
+  wall lubrication (see "On the GPU"); everything else (turbulence, bubble-induced turbulence and turbulent dispersion, the population
+  balance, heat, expanding gas) runs on the CPU, with the reason named.
 
 ## Sources
 

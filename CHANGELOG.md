@@ -8,6 +8,22 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **The Eulerian two-fluid model on the GPU path takes the lift force and the wall lubrication, and controls its own time step.**
+  `GpuTwoFluid` now runs cases with the lift force (none, a constant coefficient, or Tomiyama's, which changes sign with the bubble's
+  size) and Antal's wall lubrication, and `max_dt()` and `courant(dt)` are the CPU's, read off the device: after a step they cost no
+  read-back of their own, because the Courant number of the fluxes comes back with the numbers the step reads anyway (everything the step
+  reports now comes from that one read-back). `TwoFluid::gpu_blockers()` no longer names the lift force and the wall lubrication; any turbulence model,
+  bubble-induced turbulence, turbulent dispersion, the population balance, heat between the phases, gas expansion and periodic faces still
+  send the run to the CPU, named. The CPU's results are unchanged, bit for bit. On a software Vulkan device in 64-bit the lift coefficient
+  of the three models agrees with the CPU to 1.7e-15 relative (2941 values); the assembly of a corrector from a swirling flow (twelve
+  combinations of virtual mass, lift model and lubrication, walls, no walls, a distorted three-dimensional box under a tilted gravity) to
+  3.9e-15 of the largest entry and one pressure correction to 3e-12; the bubble column of the drift-flux test (bubbles of 6 mm with both forces
+  on) over 100 steps to 3.6e-12 in the fields, its hold-up to 8e-15, every field of the output list to 2.7e-12; the same column over 6 s on
+  the device alone, with its own time-step control, holds up 7.0 % and 8.5 % less gas than Zuber and Findlay's relation with Ishii's
+  constants (the CPU test allows 12 %) and equals the CPU's run to 1.2e-13; `max_dt` is the CPU's to the last bit on a state at rest with an
+  inlet, a developed column and a state with large fluxes on the empty faces. Tests in `fv/tests/gpu_eulerian_forces.rs` and
+  `fv/tests/eulerian_gpu_blockers.rs`. The speed on a real card is not measured yet. See
+  [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
 - **The Eulerian two-fluid model on the GPU path takes inlets, pressure outlets and degassing surfaces.** `GpuTwoFluid` now runs cases
   with inlet patches (each phase's velocity and the fraction coming in), pressure outlets (what flows back in carries the patch's fraction)
   and degassing surfaces (the gas leaves, the liquid's level swells and settles), alone or together, and keeps the ledger of what crosses

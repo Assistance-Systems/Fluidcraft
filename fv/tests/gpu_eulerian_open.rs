@@ -69,7 +69,7 @@ fn pair_of(s: &Setup) -> Pair {
     e.phases[0].pair(s, phys).unwrap()
 }
 
-/// The 3 mm air bubbles of the CPU tests' column (the lift and the wall lubrication none: the device has neither), with `initial` of them
+/// The 3 mm air bubbles of the CPU tests' column (the lift and the wall lubrication none, as in those tests), with `initial` of them
 /// in the water to start with.
 fn air(initial: f64) -> Value {
     json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.003, "initial": initial,

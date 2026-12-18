@@ -2356,13 +2356,15 @@ which is what the CPU does by default). **Not measured:** the speed on a real gr
 
 ### Eulerian multiphase on the GPU (finite-volume solver, `gpu` feature)
 
-A model is done with validation *and* GPU support, or a written reason to stay on the CPU. The first two slices of the Eulerian two-fluid
+A model is done with validation *and* GPU support, or a written reason to stay on the CPU. The first three slices of the Eulerian two-fluid
 solver on the device (`GpuTwoFluid`: laminar flow, one bubble or particle diameter at constant densities, the five drag laws with the
 packing limit, virtual mass; walls, symmetry sides, inlets, pressure outlets and degassing surfaces, the pinned pressure of a domain
-without an outlet, and the ledger of what crosses the boundaries) are checked against the CPU solver, not against a measurement (the
-model's own validation is in the Eulerian rows above and is unchanged). Run on 2026-12-17 on a software Vulkan device (lavapipe, 64-bit
+without an outlet, and the ledger of what crosses the boundaries; the lift force, the wall lubrication and the control of the time step)
+are checked against the CPU solver, not against a measurement (the model's own validation is in the Eulerian rows above and is unchanged).
+The first two slices were run on 2026-12-17, the third on 2026-12-18, on a software Vulkan device (lavapipe, 64-bit
 shaders), the same start and, in the runs, the CPU's own time steps (`max_dt` of the CPU run, capped), compared at the steps named
-(`fv/tests/gpu_eulerian.rs` for the closed box, `fv/tests/gpu_eulerian_open.rs` for the open boundaries; the agreement is relative to the
+(`fv/tests/gpu_eulerian.rs` for the closed box, `fv/tests/gpu_eulerian_open.rs` for the open boundaries, `fv/tests/gpu_eulerian_forces.rs`
+for the lateral forces and the time-step control; the agreement is relative to the
 largest entry of each array, the velocities to the largest component, the mixture's and the phases' mean fluxes to the largest phase flux,
 the ledger's entries to the largest of what crossed):
 
@@ -2389,14 +2391,28 @@ the ledger's entries to the largest of what crossed):
 | One pressure correction from a common state for each kind of boundary (sparger and degassing top; sparger and outlet; the outlet fed both ways; sand under an outlet; all kinds at once; a degassing surface that is all gas, whose level flux is shared by area; one with a billionth of water, below the floor of the continuous fraction) | fluxes at most 6.7e-11 (the continuous phase's, against its own largest entry; the others 4.2e-13 or better), pressure 4.9e-14 to 1.5e-12, velocities 1.2e-12 or better; the level flux of the degassing faces 2.7e-16 or better and the five sums it comes from (the dispersed phase's outflow, the inflow, the level weight, the area, the expansion) 2e-16, against the CPU's formulas formed in the test; with the device's solve tightened to 1e-15 the difference stays at 3.5e-11 in the fluxes of the outlet column: the CPU's own solver tolerance |
 | Device to host to CPU with open boundaries (degassing top, outlet, all kinds at once): 6 device steps, 4 more on both sides, then the CPU state loaded back and one more step | fields 9.2e-11 or better after the 4 steps (the continuous phase's flux with the outlet; the others 3.2e-13 or better), ledger and level flux 8.4e-12 or better; after the loaded step 6.8e-11 or better and the ledger 8.7e-16 |
 | The CPU test's own run on the device alone: 8 x 32 cells to t = 4.02 s (202 steps) | hold-up 0.02012 against the drift-flux balance's 0.02008 (the CPU test's bound is 15 %); each phase against the ledger 4.7e-20 and 7.0e-19 m3 (3e-15 of what came in; bound 1e-12) |
+| *Lateral forces and the time step.* The lift coefficient of the three models (none; constants of both signs; Tomiyama's for bubbles from 0.2 to 20 mm, three viscosities and three surface tensions) at 17 slip speeds from 0 to 100 m/s: 2941 values, every branch of Tomiyama's model in play | 1.7e-15 relative |
+| The assembly of one corrector from a swirling flow against a reference formed in the test from the CPU's formulas: Tomiyama's lift with 3 mm bubbles stuck to the walls, with 6 mm bubbles (the lift reversed) that slip, a constant coefficient, a box without a no-slip wall (the lubrication has nothing to act on), a distorted 3-D box of 160 cells under a tilted gravity with a constant coefficient and with Tomiyama's; the forces change HbyA by 1.7e-2 to 9.7e-2 of its largest entry, so the comparison sees them | 1.6e-16, 3.9e-15, 3.2e-16, 3.3e-16, 8.6e-16 and 4.3e-16 of the largest entry |
+| The same for each of the twelve combinations of virtual mass (0, 0.5), lift model (none, constant, Tomiyama's) and wall lubrication (none, Antal's), which the one kernel serves with the same bound arrays | 3.3e-16 or better |
+| One pressure correction from those states | fluxes 6.6e-14 (2-D) and 2.0e-13 (3-D), pressure 7.8e-13 and 3.0e-12, velocities 6.3e-14 and 1.2e-13 |
+| The bubble column of the drift-flux test (`eulerian_drift_flux.rs`: 8 x 32 cells, a sparger in the whole floor, a degassing top, bubbles of 6 mm, Ishii-Zuber drag, Tomiyama's lift and Antal's lubrication on), both gas flows (0.01 and 0.02 m/s), 100 steps | fields 1.1e-12 at step 1, 3.6e-12 at 5 and 2.7e-12 at 100; hold-up 7.9e-15 and 6.7e-15 apart, its 5 x 8 profile 4.5e-13 and 5.2e-13; ledger 1.3e-14; all nine fields of the output list 2.7e-12; the pressure force on the walls 3e-15 N; `max_dt` after each step 3.7e-13; the same steps without the two forces end 36 % (the profile) and 100 % (the liquid's velocity) away |
+| The same column with the lift force and the lubrication off (one-dimensional), 60 steps | 1.1e-12 at step 1, 4.4e-12 at 5, 1.8e-10 at 60 (the continuous phase's flux); hold-up 3.6e-15 apart; the eighths of the width differ by 5e-4 in their hold-up |
+| A distorted 3-D box of 160 hexahedra under a tilted gravity with bubbles of 3 mm that stick to the walls, from a swirl, with a constant lift coefficient (0.4) and with Tomiyama's, 20 steps each (the lateral force has all three components: 63, 13 and 24 % of its size) | 1.1e-12 at step 1, 1.6e-12 at 5, 4.3e-12 at 20; all nine fields 2.7e-13; the pressure force on the walls 1.8e-15 N and the moment 9.2e-17 N m; without the lift and the lubrication the dispersed phase's velocity ends 7.6e-2 and 6.6e-2 of its largest value away |
+| The CPU test's own run (`a_bubble_column_holds_up_what_zuber_and_findlay_with_ishiis_constants_say`: to t = 6 s) on the device alone, with the device's own `max_dt` for the time step: 411 steps at 0.01 m/s, 467 at 0.02 m/s | hold-up 0.04079 and 0.08137 against Zuber and Findlay's relation with Ishii's constants 0.04386 and 0.08895 (-7.0 % and -8.5 %; the CPU test's bound is 12 %) and the drag law's own balance 0.04426 and 0.09075 (-7.8 % and -10.3 %; bound 15 %); the CPU's own run to the same time: hold-up 8.2e-15 and 1.2e-13 apart, profile 4.7e-13 and 3.4e-11, state 9.5e-12 and 1.5e-10; the time steps of the two controls 6.8e-13 and 1.6e-12 apart; each phase against the ledger 7e-19 m3 |
+| `max_dt` and `courant` on a state at rest with an inlet (the speed hint decides), a developed column (the fluxes decide; and with the hint set far below and far above), and a state with fluxes a few hundred times the real ones on the 512 empty faces (counting them gives a Courant number 390 times larger) | equal to the last bit; the cost: after a step no submission and no read-back (a step still costs 8 submissions and 8 read-backs), on a loaded state one of each, once |
 
 The differences that grow with the steps are those of the linear solves: the CPU's conjugate gradients stop at an absolute residual of
 1e-12 and the device's multigrid-preconditioned ones reach 1e-15 or less where the pressure matrix is small (a hierarchy of one level
 is a direct solve; the open-boundary cases of 128 to 256 cells and the 2000-cell columns use the cycle). What stays on the CPU, refused by name in
 plain words by `TwoFluid::gpu_blockers` and tested (`fv/tests/eulerian_gpu_blockers.rs` without a device,
-`the_device_solver_refuses_what_it_does_not_have_by_name` with one): lift, wall lubrication, any turbulence model of the continuous phase,
+`the_device_solver_refuses_what_it_does_not_have_by_name` with one): any turbulence model of the continuous phase,
 bubble-induced turbulence, turbulent dispersion, the eddy viscosity in the dispersed phase, the population balance, heat between the
-phases, gas expansion, periodic faces and interfaces; 32-bit numbers and the mixed-precision pressure solve are refused too. (The level flux
+phases, gas expansion, periodic faces and interfaces; 32-bit numbers and the mixed-precision pressure solve are refused too. (A case with the lift force
+or the wall lubrication is accepted, and refused all the same when it also has a turbulence model: `the_lift_force_and_wall_lubrication_are_on_the_device_and_still_refused_with_turbulence`.)
+The output fields `to_host` fills are those of a laminar case (the velocities, the pressure, the two fractions, the slip velocity, the
+interphase drag force and the mixture density); the turbulent viscosity and kinetic energy, the bubble-induced viscosity, the Sauter diameter and
+interfacial area, the gas density and the temperatures and heat transfer wait for their features, and the pressure force on the walls is formed
+on the host from the pressure. (The level flux
 of a degassing surface over a gas that expands is part of the gas expansion and comes with it; its sum is zero on the device until then.)
 Where the pressure solve falls back from the multigrid cycle to Jacobi after a block of iterations of a corrector has run, the outlets'
 weighting of the phases can be formed from the fluxes the failed attempt left, not the last correction's (the assembly runs again on the

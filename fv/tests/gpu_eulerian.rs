@@ -953,11 +953,13 @@ fn the_device_solver_refuses_what_it_does_not_have_by_name() {
         .expect("the mixed solve is refused on a device made from parts");
     println!("{e}");
     assert!(e.contains("mixed-precision"), "{e}");
+    // the lift force is on the device since work package E3: what is refused is what is still missing
     run.solver.settings.pair.lift = fluidcraft_case::eulerian::LiftModel::Constant { coefficient: 0.1 };
+    run.solver.settings.pair.dispersion = fluidcraft_case::eulerian::TurbulentDispersion::Burns { prandtl: 0.9 };
     run.solver.settings.bit = 0.6;
-    let e = gpu_with(&ctx, &run.solver, GpuTwoFluidOptions::default()).err().expect("lift is refused");
+    let e = gpu_with(&ctx, &run.solver, GpuTwoFluidOptions::default()).err().expect("dispersion and bubble-induced turbulence are refused");
     println!("{e}");
-    assert!(e.contains("lift force") && e.contains("bubble-induced turbulence") && e.contains("CPU"), "{e}");
+    assert!(e.contains("turbulent dispersion") && e.contains("bubble-induced turbulence") && e.contains("CPU") && !e.contains("lift force"), "{e}");
 }
 
 /// No kernel of the solver binds more than `MAX_BOUND_ARRAYS` arrays (the limit of storage buffers per shader stage that every device has).

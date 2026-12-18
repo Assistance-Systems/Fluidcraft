@@ -1,14 +1,17 @@
 //! The Eulerian two-fluid solver on the device: [`GpuTwoFluid`] runs [`TwoFluid::step`] (volume-fraction transport, the
 //! momentum operators of both phases, the partial elimination of drag, the pressure equation with its three correctors) on
-//! fields that stay on the device (work packages E1, the closed box, and E2, the open boundaries and the ledger, of the Eulerian port).
+//! fields that stay on the device (work packages E1, the closed box, E2, the open boundaries and the ledger, and E3, the lateral
+//! forces and the time-step control, of the Eulerian port).
 //!
 //! What runs on the device: laminar flow with wall, slip, empty, inlet, pressure-outlet and degassing patches, one bubble or particle
-//! diameter at constant densities, the five drag laws with the packing limit, virtual mass with its convective parts, the pinned pressure
+//! diameter at constant densities, the five drag laws with the packing limit, virtual mass with its convective parts, the lift force
+//! (none, a constant coefficient, or Tomiyama's) and Antal's wall lubrication, the pinned pressure
 //! of a domain without a pressure outlet and the pressure held by the outlets of one with, the level flux of the degassing surface, and
 //! the ledger of what crosses the boundaries ([`GpuTwoFluid::ledger`], [`GpuTwoFluid::volumes`], [`GpuTwoFluid::holdup`],
-//! [`GpuTwoFluid::imbalance`]). [`TwoFluid::gpu_blockers`] names everything else (lift, wall lubrication, turbulence, bubble-induced
-//! turbulence, turbulent dispersion, the population balance, heat, gas expansion, periodic faces) and [`GpuTwoFluid::new`] refuses such a
-//! case; 32-bit numbers and the mixed-precision pressure solve are refused too.
+//! [`GpuTwoFluid::imbalance`]); the time step is controlled on the device ([`GpuTwoFluid::max_dt`], [`GpuTwoFluid::courant`]).
+//! [`TwoFluid::gpu_blockers`] names everything else (turbulence, bubble-induced turbulence, turbulent dispersion, the population
+//! balance, heat, gas expansion, periodic faces) and [`GpuTwoFluid::new`] refuses such a case; 32-bit numbers and the mixed-precision
+//! pressure solve are refused too.
 //!
 //! A time step is the CPU's, operation for operation (the equations and their discretisation are those of `eulerian/mod.rs`,
 //! which is the specification):
@@ -22,7 +25,8 @@
 //!    sign per face and sub-step as the CPU's ledger does, and the update of the cells (`k_eu_aupd`); the step's last submission sums the
 //!    accumulators over the faces into the control block, which the host adds to the ledger;
 //! 3. three pressure correctors (`TwoFluid::settings.correctors`): the drag, virtual-mass and viscosity of every cell
-//!    (`k_eu_pair`, `k_eu_force`), the momentum operators of the phases (`k_eu_opface`, `k_eu_opbnd`, `k_eu_opcell`: upwind
+//!    (`k_eu_pair`), the explicit forces (`k_eu_force`: the virtual mass's convective parts, the lift force from the curl of the continuous
+//!    phase's velocity, Antal's wall lubrication from the wall distance and normal that the host uploads once), the momentum operators of the phases (`k_eu_opface`, `k_eu_opbnd`, `k_eu_opcell`: upwind
 //!    convection in non-conservative form, diffusion, boundary shares, the diagonal and H), the elimination
 //!    (`k_eu_elim`), the face fluxes and the pressure matrix (`k_eu_pface` for the inner faces; for the boundary faces `k_eu_afb`, the
 //!    fraction the phases are weighted with, `k_eu_obnd` for the outlets, `k_eu_bstar`, `k_eu_bsum`, `k_eu_lvl` and `k_eu_bfix` for the
@@ -35,6 +39,10 @@
 //! No kernel binds more than 13 arrays (the six velocity components, the packed fields and the planes of the face arrays make
 //! that possible: see `eulerian.wgsl`; the boundary faces' kernels split the kinds of boundary between them for the same reason);
 //! [`widest_kernel`] reports the widest kernel this process has built.
+//!
+//! The step's Courant number comes from the control block the step reads anyway; [`GpuTwoFluid::max_dt`] is the CPU's `max_dt` (the
+//! Courant number of the fluxes at a step of 1 s, taken from that read-back, or from one submission of its own when the state was just
+//! loaded, against the host's speed hint over the smallest cell spacing).
 //!
 //! The 64-bit results are the CPU's to round-off in the stages (the same state in, the same arithmetic in the same order: the
 //! transport and its ledger to 1e-13, an operator and its elimination to 1e-12 of the largest entry, the five sums of the level flux
@@ -52,7 +60,7 @@ use crate::amg::AmgSettings;
 use crate::eulerian::{Ledger, PatchBc, Settings, StepStats, TwoFluid};
 use crate::field::Bc;
 use crate::solve::{Controls, SolveInfo};
-use fluidcraft_case::eulerian::{Contamination, DragLaw, Pair, PACKING_DRAG, PACKING_RAMP};
+use fluidcraft_case::eulerian::{Contamination, DragLaw, LiftModel, Pair, WallLubrication, PACKING_DRAG, PACKING_RAMP};
 use std::sync::{Arc, Mutex};
 
 /// The most arrays a kernel of this solver binds (the parameters aside): what every device with the usual limit of storage buffers
@@ -113,6 +121,8 @@ const CTL_CLIPPED: usize = 9;
 const CTL_COURANT: usize = 10;
 const CTL_CONTINUITY: usize = 11;
 const CTL_BAD: usize = 12;
+/// The Courant number of the face fluxes at a step of 1 s (`TwoFluid::courant(1.0)`), which the time-step control takes the largest of.
+const CTL_COURANT1: usize = 13;
 const CTL_ALPHA_MAX: u32 = 16;
 /// The first of six slots with the volumes that crossed the boundaries in the step's sub-steps (dispersed in, dispersed out, continuous in,
 /// continuous out, level in, level out), the first of the six sums of the level flux (see the head of `eulerian.wgsl`) and the two volumes.
@@ -149,6 +159,7 @@ struct Inner {
     bacc: GpuArray,
     ctl: GpuArray,
     ctl_stage: wgpu::Buffer,
+    wall4: GpuArray,
     ap: DeviceMatrix,
     decide: Plan,
     finish: Plan,
@@ -157,6 +168,9 @@ struct Inner {
     after: Plan,
     after_last: Plan,
     volumes: Plan,
+    /// The Courant number of the current fluxes at a step of 1 s, into the control block (for the time-step control of a state that no
+    /// step has just ended in).
+    courant: Plan,
     /// The boundary kinds of the case: some inlet, some pressure outlet, some degassing patch.
     has_inlet: bool,
     has_outlet: bool,
@@ -202,6 +216,11 @@ pub struct GpuTwoFluid {
     key: String,
     nsub_last: usize,
     pair_ready: bool,
+    /// The host's speed the flow will reach and the smallest cell spacing (`TwoFluid::speed_hint`, `h_min`), for the time-step control.
+    speed_hint: f64,
+    h_min: f64,
+    /// The Courant number of the current face fluxes at a step of 1 s: known from the read-back of the last step, else read from the device.
+    courant1: Mutex<Option<f64>>,
     w: Inner,
 }
 
@@ -241,6 +260,24 @@ fn pair_constants(pr: &Pair, bit: f64) -> (Vec<f64>, [u32; 2]) {
         1.0 / PACKING_DRAG,
     ];
     (scalars, [law, contamination])
+}
+
+/// The constants of the explicit forces' kernels (the eight numbers of the scalar block of `k_eu_force` and `k_eu_liftsweep`: the two
+/// densities, the diameter, the continuous phase's viscosity, the constant lift coefficient, the Eotvos number of the bubble's largest
+/// horizontal size, and Antal's two constants) and the integers of the op: whether the virtual mass is on, the lift model (0 none, 1 constant,
+/// 2 Tomiyama's) and whether the wall lubrication is on. See the head of the force kernel in `eulerian.wgsl`.
+fn force_constants(pr: &Pair) -> (Vec<f64>, [u32; 3]) {
+    let (lift, coefficient, eod) = match pr.lift {
+        LiftModel::None => (0u32, 0.0, 0.0),
+        LiftModel::Constant { coefficient } => (1, coefficient, 0.0),
+        // a host number of the pair (it needs the bubble's size and the fluid's properties, nothing of the flow)
+        LiftModel::Tomiyama => (2, 0.0, pr.eotvos_horizontal()),
+    };
+    let (lubrication, c1, c2) = match pr.lubrication {
+        WallLubrication::None => (0u32, 0.0, 0.0),
+        WallLubrication::Antal { c1, c2 } => (1, c1, c2),
+    };
+    (vec![pr.rho_c, pr.rho_d, pr.diameter, pr.mu_c, coefficient, eod, c1, c2], [u32::from(pr.virtual_mass > 0.0), lift, lubrication])
 }
 
 impl GpuTwoFluid {
@@ -351,12 +388,31 @@ impl GpuTwoFluid {
         let part2 = arr("partial-volumes", 2 * groups, 1)?;
         let rate = arr("sub-step-rate", n, 1)?;
         let co = arr("courant", n, 1)?;
+        let co1 = arr("courant-1", n, 1)?;
         let cont = arr("continuity", n, 1)?;
         let bad = arr("non-finite", n, 1)?;
         let dummy = arr("dummy", 1, 1)?;
         let ap = dev.matrix()?;
         let ctl_stage = ctx.staging("eulerian-control", ctl.bytes());
-        let grads: Vec<GpuArray> = if pr.virtual_mass > 0.0 { (0..6).map(|i| dev.cell_vector(&format!("grad-u{i}"))).collect::<Result<_, _>>()? } else { Vec::new() };
+        // the explicit forces: the cell gradients of the continuous phase's velocity (the virtual mass's convective part and the lift force's curl
+        // read them) and of the dispersed phase's (the virtual mass only), and the wall distance and unit normal of every cell for the wall lubrication
+        let vm_on = pr.virtual_mass > 0.0;
+        let lift_on = !matches!(pr.lift, LiftModel::None);
+        let lubrication_on = !matches!(pr.lubrication, WallLubrication::None);
+        let grads_c: Vec<GpuArray> = if vm_on || lift_on { (0..3).map(|i| dev.cell_vector(&format!("grad-uc{i}"))).collect::<Result<_, _>>()? } else { Vec::new() };
+        let grads_d: Vec<GpuArray> = if vm_on { (0..3).map(|i| dev.cell_vector(&format!("grad-ud{i}"))).collect::<Result<_, _>>()? } else { Vec::new() };
+        let wall4 = arr("wall-distance", if lubrication_on { n } else { 1 }, 4)?;
+        if lubrication_on {
+            // planes: the distance to the nearest no-slip wall (0 where the case has none: the CPU's infinity), then the unit normal away from it
+            let mut w = vec![0.0; 4 * n];
+            for c in 0..n {
+                w[c] = if s.wall_y[c].is_finite() { s.wall_y[c] } else { 0.0 };
+                for k in 0..3 {
+                    w[(1 + k) * n + c] = s.wall_n[c][k];
+                }
+            }
+            wall4.upload(&w)?;
+        }
 
         // |S|^2 / (d.S) of every face, once
         {
@@ -480,12 +536,20 @@ impl GpuTwoFluid {
         // the dispersed fraction on the boundary faces, from the mixture flux of the last correction (an outlet's depends on its direction)
         push(&mut before, eop(&dev, "k_eu_afb", &[Own], &[(Ia, &alpha.buf), (Ib, &flux.buf), (Ik, &bpar.buf), (Oa, &afb.buf)], &[], &[], nb))?;
         push(&mut before, eop(&dev, "k_eu_pair", &[], &[(Ia, &u6.buf), (Ib, &alpha.buf), (Oa, &pair8.buf)], &pair_scalars, &[law, contamination], n))?;
-        if pr.virtual_mass > 0.0 {
+        if vm_on || lift_on || lubrication_on {
             for i in 0..3 {
-                dev.grad_least_squares(&mut before, &uc[i], &grads[i])?;
-                dev.grad_least_squares(&mut before, &ud[i], &grads[3 + i])?;
+                if vm_on || lift_on {
+                    dev.grad_least_squares(&mut before, &uc[i], &grads_c[i])?;
+                }
+                if vm_on {
+                    dev.grad_least_squares(&mut before, &ud[i], &grads_d[i])?;
+                }
             }
-            // the virtual mass's convective parts read the factors of k_eu_pair
+            // the kernel always binds the same arrays: a gradient it does not read in this case (the dispersed phase's without virtual mass, both
+            // without it and without lift) is any array of the right kind
+            let (gcb, gdb) = (|i: usize| &grads_c.get(i).unwrap_or(&gp3).buf, |i: usize| &grads_d.get(i).unwrap_or(&gp3).buf);
+            let (force_scalars, force_ints) = force_constants(&pr);
+            // the explicit forces read the factors of k_eu_pair
             push(
                 &mut before,
                 eop(
@@ -495,16 +559,18 @@ impl GpuTwoFluid {
                     &[
                         (Ia, &u6.buf),
                         (Ib, &pair8.buf),
-                        (Ic, &grads[0].buf),
-                        (Id, &grads[1].buf),
-                        (Ie, &grads[2].buf),
-                        (Ig, &grads[3].buf),
-                        (Ih, &grads[4].buf),
-                        (Ii, &grads[5].buf),
+                        (Ic, gcb(0)),
+                        (Id, gcb(1)),
+                        (Ie, gcb(2)),
+                        (Ig, gdb(0)),
+                        (Ih, gdb(1)),
+                        (Ii, gdb(2)),
+                        (Ij, &alpha.buf),
+                        (Ik, &wall4.buf),
                         (Oa, &f6.buf),
                     ],
-                    &[],
-                    &[],
+                    &force_scalars,
+                    &force_ints,
                     n,
                 ),
             )?;
@@ -731,23 +797,29 @@ impl GpuTwoFluid {
             dev.update_boundary(&mut after, &uc[i], None)?;
             dev.update_boundary(&mut after, &ud[i], None)?;
         }
-        let mut after_last = after.clone();
-        push(
-            &mut after_last,
-            eop(
-                &dev,
-                "k_eu_cstat",
-                &[Own, Cst, Cfc, Fpat, Vol],
-                &[(Ia, &phi_c.buf), (Ib, &phi_d.buf), (Ic, &p.bc_table), (Id, &flux.buf), (Ig, &ctl.buf), (Oa, &co.buf), (Ob, &cont.buf)],
-                &[],
-                &[],
-                n,
-            ),
+        // the statistics of the end of the step: the Courant number of the step (the dt of the control block), the same at a step of 1 s (what the
+        // time-step control needs: the CPU's `courant(1.0)`), the mass imbalance of the cells and the non-finite flag
+        let cstat = eop(
+            &dev,
+            "k_eu_cstat",
+            &[Own, Cst, Cfc, Fpat, Vol],
+            &[(Ia, &phi_c.buf), (Ib, &phi_d.buf), (Ic, &p.bc_table), (Id, &flux.buf), (Ig, &ctl.buf), (Oa, &co.buf), (Ob, &cont.buf), (Oc, &co1.buf)],
+            &[],
+            &[],
+            n,
         )?;
-        for (src, slot) in [(&co, CTL_COURANT), (&cont, CTL_CONTINUITY), (&bad, CTL_BAD)] {
+        let mut after_last = after.clone();
+        after_last.push(Step::Dispatch(cstat.clone()));
+        for (src, slot) in [(&co, CTL_COURANT), (&cont, CTL_CONTINUITY), (&bad, CTL_BAD), (&co1, CTL_COURANT1)] {
             push(&mut after_last, eop(&dev, "k_red_max", &[], &[(Ia, &src.buf), (Oa, &part.buf)], &[], &[], n))?;
             push(&mut after_last, eop(&dev, "k_red_maxfin", &[], &[(Ia, &part.buf), (Oa, &ctl.buf)], &[], &[slot as u32, groups as u32], 256))?;
         }
+        // the same for a state that no step has just ended in (loaded, or after one correction): the Courant number of the fluxes at a step of 1 s
+        // alone, into its slot of the control block
+        let mut courant = Plan::new();
+        courant.push(Step::Dispatch(cstat));
+        push(&mut courant, eop(&dev, "k_red_max", &[], &[(Ia, &co1.buf), (Oa, &part.buf)], &[], &[], n))?;
+        push(&mut courant, eop(&dev, "k_red_maxfin", &[], &[(Ia, &part.buf), (Oa, &ctl.buf)], &[], &[CTL_COURANT1 as u32, groups as u32], 256))?;
 
         let inner = Inner {
             u6,
@@ -776,6 +848,7 @@ impl GpuTwoFluid {
             bacc,
             ctl,
             ctl_stage,
+            wall4,
             ap,
             decide,
             finish,
@@ -784,6 +857,7 @@ impl GpuTwoFluid {
             after,
             after_last,
             volumes,
+            courant,
             has_inlet,
             has_outlet,
             has_degassing,
@@ -811,6 +885,9 @@ impl GpuTwoFluid {
             key: key_of(s),
             nsub_last: 0,
             pair_ready: false,
+            speed_hint: s.speed_hint,
+            h_min: s.h_min,
+            courant1: Mutex::new(None),
             w: inner,
         })
     }
@@ -829,6 +906,9 @@ impl GpuTwoFluid {
             return Err("the case differs from the one the device was made from in a setting that is built into the device's plans (the phase pair, gravity, the patches): make a new GpuTwoFluid".into());
         }
         self.settings = s.settings.clone();
+        self.speed_hint = s.speed_hint;
+        self.h_min = s.h_min;
+        self.forget_courant();
         self.alpha.upload(&s.alpha)?;
         for i in 0..3 {
             self.uc[i].load(&s.uc[i])?;
@@ -890,6 +970,40 @@ impl GpuTwoFluid {
 
     fn set_dt(&self, dt: f64) {
         self.dev.ctx.write(&self.w.ctl.buf, (CTL_DT * Precision::F64.bytes()) as u64, &pack(self.dev.prec, &[dt]));
+    }
+
+    /// The Courant number of the face fluxes is not known any more (the fluxes changed without a step that read it back).
+    fn forget_courant(&self) {
+        *self.courant1.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// The Courant number of the current face fluxes at a step of 1 s (`TwoFluid::courant(1.0)`): after a step the one its read-back of the
+    /// control block brought, else (a loaded state) one submission and read-back of its own, kept until the fluxes change.
+    fn courant_unit(&self) -> Result<f64, String> {
+        let mut known = self.courant1.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = *known {
+            return Ok(c);
+        }
+        let ctl = self.dev.ctx.guarded(|| self.run_read_control(&self.w.courant))?;
+        let c = *ctl.get(CTL_COURANT1).ok_or("the control block of the Courant number did not come back")?;
+        *known = Some(c);
+        Ok(c)
+    }
+
+    /// The Courant number of the current face fluxes at a time step of `dt` s (`TwoFluid::courant`): the largest over the cells of half the
+    /// larger of the two phases' volume fluxes added up over the cell's faces (the empty patches' left out) times `dt` over the cell's volume.
+    /// Free after a step; the first call on a loaded state costs one submission with a read-back.
+    pub fn courant(&self, dt: f64) -> Result<f64, String> {
+        Ok(self.courant_unit()? * dt)
+    }
+
+    /// The largest time step at the Courant number of the settings, from the flow, or before it moves from the speed it will reach (terminal
+    /// slip, inlets): `TwoFluid::max_dt` on the device. The Courant number is the one the last step read back with its control block, so the
+    /// time-step control costs no read-back of its own between steps.
+    pub fn max_dt(&self) -> Result<f64, String> {
+        let c = self.courant_unit()?;
+        let hint = self.speed_hint / self.h_min.max(1e-300);
+        Ok(self.settings.courant / c.max(hint).max(1e-300))
     }
 
     /// Run `plan` with the control block copied to the staging buffer, wait, read it: one submission.
@@ -1012,6 +1126,7 @@ impl GpuTwoFluid {
     fn corrector(&mut self, st: &mut StepStats, snapshot: bool, last: bool) -> Result<Vec<f64>, String> {
         let before = if snapshot { self.w.before_first.clone() } else { self.w.before.clone() };
         let after = if last { self.w.after_last.clone() } else { self.w.after.clone() };
+        self.forget_courant();
         let (info, mut reads) = self.solve_pressure(&before, &after, last)?;
         st.pressure_initial = info.initial_residual;
         st.pressure_final = info.final_residual;
@@ -1025,6 +1140,7 @@ impl GpuTwoFluid {
     #[doc(hidden)]
     pub fn assemble(&mut self, dt: f64) -> Result<(), String> {
         self.set_dt(dt);
+        self.forget_courant();
         let plan = self.w.before_first.clone();
         self.dev.exec(|p| {
             p.extend(&plan);
@@ -1072,6 +1188,8 @@ impl GpuTwoFluid {
         if ctl.len() < CTL_LEN {
             return Err("the control block of the step did not come back".into());
         }
+        // the Courant number at a step of 1 s came in the same read-back: the time-step control of the next step needs no read of its own
+        *self.courant1.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctl[CTL_COURANT1]);
         st.courant = ctl[CTL_COURANT];
         st.alpha_min = ctl[CTL_MIN];
         st.alpha_max = ctl[CTL_MAX];
@@ -1119,8 +1237,9 @@ impl GpuTwoFluid {
     /// `lower_d`, the pressure matrix `diag`, `upper`, `lower`, `source`, `ctl`, and the arrays of the open boundaries: `afb` (the dispersed
     /// fraction the pressure equation weights the phases with on each boundary face), `ffix` (the fluxes the pressure does not decide),
     /// `level` (the level flux of each degassing face), `bpar` (the kind of each boundary face, then its patch's fraction), `bsum` (the
-    /// faces' shares of the level flux's sums), `bacc` (the ledger's per-face accumulators of the last step) and `gface` (the face fluxes
-    /// of the volume fraction in the last sub-step).
+    /// faces' shares of the level flux's sums), `bacc` (the ledger's per-face accumulators of the last step), `gface` (the face fluxes
+    /// of the volume fraction in the last sub-step) and `wall4` (the wall lubrication's distance of each cell from the nearest no-slip
+    /// wall, 0 where there is none, then the unit normal away from it: four planes; one number only when the case has no lubrication).
     #[doc(hidden)]
     pub fn internal(&self, name: &str) -> Result<Vec<f64>, String> {
         let w = &self.w;
@@ -1155,6 +1274,7 @@ impl GpuTwoFluid {
             "bsum" => &w.bsum,
             "bacc" => &w.bacc,
             "gface" => &w.gface,
+            "wall4" => &w.wall4,
             _ => return Err(format!("no internal array named {name}")),
         };
         a.download()
@@ -1175,6 +1295,20 @@ impl GpuTwoFluid {
         u.upload(ur)?;
         let (scalars, law) = pair_constants(pair, self.settings.bit);
         self.dev.exec(|plan| push(plan, eop(&self.dev, "k_eu_dragsweep", &[], &[(Ia, &a.buf), (Ib, &u.buf), (Oa, &k.buf)], &scalars, &law, n)))?;
+        k.download()
+    }
+
+    /// The lift coefficient C_L of the lift model of `pair` (none, constant, Tomiyama's) at the slip speeds `ur`: the kernel the correctors
+    /// use, alone, for the sweep of the models (`Pair::lift_coefficient`). Any pair will do (the kernel's constants are the pair's).
+    #[doc(hidden)]
+    pub fn lift_sweep(&self, pair: &Pair, ur: &[f64]) -> Result<Vec<f64>, String> {
+        let n = ur.len();
+        let ctx = &self.dev.ctx;
+        let prec = self.dev.prec;
+        let (u, k) = (GpuArray::new(ctx, prec, "sweep-speed", n, 1)?, GpuArray::new(ctx, prec, "sweep-lift", n, 1)?);
+        u.upload(ur)?;
+        let (scalars, [_, lift, _]) = force_constants(pair);
+        self.dev.exec(|plan| push(plan, eop(&self.dev, "k_eu_liftsweep", &[], &[(Ia, &u.buf), (Oa, &k.buf)], &scalars, &[0, lift, 0], n)))?;
         k.download()
     }
 }

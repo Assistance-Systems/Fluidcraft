@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What the Eulerian two-fluid solver on the device does not have, as `TwoFluid::gpu_blockers` names it (the function needs no GPU and
 //! no cargo feature): laminar flow with one bubble or particle size, with walls, symmetry sides, inlets, pressure outlets and degassing
-//! surfaces, has no blockers, and every feature the device solver lacks is named in plain words, one entry each, so that a case that
-//! uses it is told why it runs on the CPU.
+//! surfaces, with or without the lift force and Antal's wall lubrication, has no blockers, and every feature the device solver lacks is
+//! named in plain words, one entry each, so that a case that uses it is told why it runs on the CPU.
 
 use fluidcraft_case::eulerian::{LiftModel, TurbulentDispersion, WallLubrication};
 use fluidcraft_case::setup::Setup;
@@ -140,22 +140,49 @@ fn the_population_balance_and_heat_between_the_phases_are_named() {
 }
 
 #[test]
-fn lift_lubrication_dispersion_and_bubble_induced_turbulence_are_named() {
+fn dispersion_and_bubble_induced_turbulence_are_named() {
     let s = setup(bubbles(), json!({}), walls());
     let (mut run, _) = eulerian_run(&s, "Column", column(2, 6, 0.02, 0.06)).unwrap();
     assert!(run.solver.gpu_blockers().is_empty());
-    run.solver.settings.pair.lift = LiftModel::Constant { coefficient: 0.1 };
-    run.solver.settings.pair.lubrication = WallLubrication::Antal { c1: -0.01, c2: 0.05 };
     run.solver.settings.pair.dispersion = TurbulentDispersion::Burns { prandtl: 0.9 };
     run.solver.settings.bit = 0.6;
     let b = run.solver.gpu_blockers();
     println!("{b:#?}");
-    assert!(named(&b, "lift force"), "{b:?}");
-    assert!(named(&b, "wall lubrication"), "{b:?}");
+    assert_eq!(b.len(), 2, "{b:?}");
     assert!(named(&b, "turbulent dispersion"), "{b:?}");
     assert!(named(&b, "bubble-induced turbulence"), "{b:?}");
     // each entry is a feature in words with the setting that asks for it in brackets
     assert!(b.iter().all(|x| x.contains(" (") && x.ends_with(')') && !x.contains('\n')), "{b:?}");
+}
+
+#[test]
+fn the_lift_force_and_wall_lubrication_are_on_the_device_and_still_refused_with_turbulence() {
+    // the lateral forces the phases' interaction has by itself (Tomiyama's lift and Antal's wall lubrication for bubbles in water) and the ones
+    // set by hand: nothing the device lacks
+    let by_hand = |lift: Value| {
+        json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.003, "initial": 0.02,
+                                                  "interaction": {"lift": lift, "wall_lubrication": {"type": "antal", "c1": -0.02, "c2": 0.07}}}]})
+    };
+    for lift in [json!({"type": "constant", "coefficient": 0.1}), json!({"type": "tomiyama"})] {
+        let s = setup(by_hand(lift), json!({}), walls());
+        let (run, _) = eulerian_run(&s, "Column", column(2, 6, 0.02, 0.06)).unwrap();
+        let pr = &run.solver.settings.pair;
+        assert!(!matches!(pr.lift, LiftModel::None) && matches!(pr.lubrication, WallLubrication::Antal { .. }), "{pr:?}");
+        let b = run.solver.gpu_blockers();
+        assert!(b.is_empty(), "{b:?}");
+    }
+    let automatic = setup(json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.003, "initial": 0.02}]}), json!({}), walls());
+    let (run, _) = eulerian_run(&automatic, "Column", column(2, 6, 0.02, 0.06)).unwrap();
+    let pr = &run.solver.settings.pair;
+    assert!(matches!(pr.lift, LiftModel::Tomiyama) && matches!(pr.lubrication, WallLubrication::Antal { .. }), "{pr:?}");
+    assert!(run.solver.gpu_blockers().is_empty());
+
+    // with a turbulence model the case is refused all the same, and the forces are not what it is refused for
+    let turbulent = setup(by_hand(json!({"type": "tomiyama"})), json!({"turbulence": "standard_k_epsilon"}), walls());
+    let b = blockers(&turbulent);
+    println!("{b:#?}");
+    assert!(named(&b, "turbulence model of the continuous phase"), "{b:?}");
+    assert!(!b.iter().any(|x| x.contains("lift force") || x.contains("wall lubrication")), "{b:?}");
 }
 
 #[test]
