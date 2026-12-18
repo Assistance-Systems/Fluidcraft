@@ -264,15 +264,29 @@ format or the command layer. The Windows package carries the newest version's no
   [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
 
 ### Fixed
-- **A mesh of polyhedra no longer diverges in the pressure-velocity coupling.** The Re 100 sphere on the polyhedral mesher's
-  mesh diverged within 8 iterations although its worst face was only 57° off orthogonal: the second pressure solve of an
-  iteration made the explicit non-orthogonal correction outgrow the orthogonal part, at the thin wall cells next to tall ones. A run on a mesh with
-  more than 8 faces to a cell on average (`FvMesh::faces_per_cell`) now takes no extra pressure pass when the numerics leave
-  "Mesh correction passes" automatic (the outer iterations converge the correction; the limited correction
-  holds it too); the same sphere started from uniform flow in time diverged within 6 steps on the polyhedra, at a step of 20 s and of 5 s, and runs without the pass (the tetrahedra run with it). The steady run then converges to C_D 1.137 on 87 k polyhedra and 1.144 on 184 k tetrahedra (still falling by 0.25 % per 25 iterations),
-  against the literature's 1.087 (the mesh and the domain's blockage account for part of the difference); tests in `api/tests/mesher_sphere_fv.rs`.
-  Hexahedral and tetrahedral meshes run as before. Not changed here: the trimmed mesh without prism layers
-  (`controls.no_prism_layers`) diverges the same way at Re 100, slowly, and converges with 0 passes.
+- **Meshes of polyhedra and tetrahedra no longer diverge or swing in the flow solver.** Three rules in `FvSolver::new`, found by
+  running the Re 100 sphere on the new meshers (`api/tests/mesher_sphere_fv.rs`); numerics you set yourself still win. (1) *No
+  extra pressure pass on polyhedra.* The sphere diverged within 8 iterations on the polyhedral mesher's mesh although its worst
+  face was only 57° off orthogonal: the second pressure solve of an iteration made the explicit non-orthogonal correction outgrow
+  the orthogonal part, at the thin wall cells next to tall ones. A run on a mesh with more than 8 faces to a cell on average
+  (`FvMesh::faces_per_cell`) now takes no extra pressure pass when "Mesh correction passes" is automatic (the outer iterations
+  converge the correction; the limited correction holds it too); started from uniform flow in time the same sphere diverged
+  within 6 steps, at a step of 20 s and of 5 s, and runs without the pass. (2) *Pressure relaxation 0.7 in a steady run on
+  polyhedra or tetrahedra* (SIMPLEC's 1.0 before): at 1.0 the iteration sits on the edge of stability there. The sphere on a
+  coarse polyhedral mesh (root cell 1.4 m, 36 k cells, worst face 61°; the root cells 1.2, 1.3, 1.45, 1.5, 1.6 and 2.0 ran)
+  diverged within 70 iterations, with first-order convection too, and on tetrahedra (191 k cells) a disturbance from the inlet
+  grew to 32 times the free stream before it died away; at 0.9 and below both converge. The drag's path is the same to four
+  digits at 1.0, 0.8 and 0.5 on the meshes that converge at all (the pressure follows the velocity, which the momentum
+  relaxation sets the pace of), so the answer and the iterations it takes stay. A run in time keeps 1.0. (3) *Tetrahedra keep
+  the convection gradient limited for the whole run*, steady or in time. Released from the limiter after the robust start, a
+  disturbance grew upstream of the sphere at the edge of the refinement after about 300 iterations (3 U at 450 and rising, the
+  drag falling 3 % with it; in time after about 130 steps), where the limited run holds for 700 iterations and settles; polyhedra
+  and hexahedra ran 700 iterations and 300 steps without the limiter. The steady run now ends on C_D 1.137 on 87 k polyhedra
+  and 1.143 on 184 k tetrahedra (they take about 400 iterations to settle), against the literature's 1.087 (the mesh and the domain's blockage account for part of the
+  difference). Hexahedral meshes run as before. Not changed here: the trimmed mesh without prism layers
+  (`controls.no_prism_layers`) diverges at a pressure relaxation of 1.0 the same way at Re 100 (within 30 iterations on 36 k
+  cells) and converges at 0.8; its automatic value stays 1.0 until the steady validation cases have been run with the change
+  (set "Pressure under-relaxation" to 0.8 for such a run).
 - **Prince and Blanch's coalescence efficiency in the population balance was the square root of what the paper gives.** The efficiency of two
   bubbles meeting in turbulence is exp(−t/τ), t the time the liquid film between them needs to drain and τ the time they stay in contact
   (Prince & Blanch 1990; the model's documentation always said so); the code took exp(−√(t/τ)). A pair of 4 mm bubbles at

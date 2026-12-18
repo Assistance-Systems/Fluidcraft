@@ -33,7 +33,14 @@ have to find them by trial. Each one is checked against the code or the docs of 
   about 2.3 times the cells of a trimmed mesh and tetrahedra about 12 times, and they stop at
   fewer cells than the trimmed mesh's 20 million (about 3.5 million polyhedra, 19 million
   tetrahedra: both build the tetrahedra first). A run on polyhedra takes no extra pressure
-  pass, steady or in time (with it the sphere diverged in both). Nothing is measured yet on how their accuracy or
+  pass, steady or in time (with it the sphere diverged in both), and a steady run on polyhedra
+  or tetrahedra relaxes the pressure by 0.7 instead of 1.0 (at 1.0 a coarse polyhedral sphere
+  diverged and a tetrahedral one swung to 32 times the free stream before it settled; the trimmed
+  mesh without prism layers diverges at 1.0 too, converges at 0.8, and keeps 1.0 until the
+  steady validation cases have been run with the change: set Pressure under-relaxation to 0.8
+  there if a run diverges). A run on tetrahedra, steady or in time, keeps the convection gradient
+  limited throughout (unlimited, a disturbance grew upstream of the sphere after about 300
+  iterations). Nothing is measured yet on how their accuracy or
   run time compares with the trimmed mesh. The polyhedral mesher stops where two parts, or a
   part and a side of the domain, touch along a line (it says where; the tetrahedral and the
   trimmed mesher make that mesh).

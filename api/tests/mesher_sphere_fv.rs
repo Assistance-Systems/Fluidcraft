@@ -14,6 +14,20 @@
 //! of polyhedra now takes one pass (`FvMesh::faces_per_cell`, in `FvSolver::new`), in a run in
 //! time as well: the same sphere started from uniform flow diverged within 6 steps with the
 //! second pass (at a step of 20 s and of 5 s), and ran on without it.
+//!
+//! A second finding, on coarse meshes: the polyhedral mesh of root cell 1.4 m (36 thousand cells,
+//! no face worse than 61° off) diverged within 70 iterations although the root cells 1.2 to 1.6
+//! on both sides of it ran, and the tetrahedral one of the same root cell had a disturbance
+//! from the inlet that grew to 32 times the free stream. SIMPLEC's pressure relaxation of 1.0 is
+//! on the edge of stability there; a steady run on either kind of mesh takes 0.7
+//! (`FvSolver::new`), and the answer and the path to it are the same. The two `stays_bounded`
+//! tests guard that: they look at the speed in every iteration, not at the drag's convergence.
+//!
+//! A third, in long runs on tetrahedra: once the convection gradient is released from its limiter
+//! (after the robust start) a disturbance grew upstream of the sphere, at the edge of the
+//! refinement, from about iteration 300 (or step 130 in time) while the flow round the sphere had
+//! long settled. A solver on tetrahedra keeps the limiter for the whole run. The two long tests
+//! at the end (ignored by default) guard that.
 
 use fluidcraft::case::{MeshKind, Mesher, PolySource};
 use fluidcraft_api::{execute, Session};
@@ -158,4 +172,53 @@ fn a_sphere_started_in_time_runs_on_the_polyhedral_mesh() {
 #[test]
 fn a_sphere_started_in_time_runs_on_the_tetrahedral_mesh() {
     start(Mesher::Tet, 1.0, 8);
+}
+
+/// A steady run that must keep the speed of every cell below `limit` free streams in every iteration
+/// from the tenth on (the flow round a sphere is at most 1.3 U): the speed is the first thing to
+/// go in a run that swings, which the drag's convergence would only see at the end.
+fn stays_bounded(mesher: Mesher, base_size: f64, iterations: usize, limit: f64) {
+    let speed = 1.5e-3;
+    let (mut solver, cells) = sphere(speed, mesher, base_size, "steady");
+    for i in 0..iterations {
+        solver.begin_step(1.0).unwrap();
+        solver.outer_iter(&[]).unwrap_or_else(|e| panic!("iteration {i}: {e}"));
+        solver.end_step().unwrap();
+        let (cd, top) = (drag(&solver, speed), fastest(&solver, speed));
+        if i % 25 == 24 {
+            println!("{} on {cells} cells, iteration {i:3}: C_D {cd:.4}, fastest cell {top:.2} U", mesher.word());
+        }
+        assert!(cd.is_finite() && top.is_finite(), "{} on {cells} cells, iteration {i}: C_D {cd}, fastest cell {top} U", mesher.word());
+        assert!(i < 10 || top < limit, "{} on {cells} cells, iteration {i}: fastest cell {top} U (limit {limit})", mesher.word());
+    }
+}
+
+#[test]
+fn a_coarse_polyhedral_sphere_stays_bounded() {
+    // 36 thousand polyhedra: with the pressure relaxation at 1.0 the speed reached 1300 U by
+    // iteration 71
+    stays_bounded(Mesher::Polyhedral, 1.4, 150, 3.0);
+}
+
+#[test]
+fn a_coarse_tetrahedral_sphere_stays_bounded() {
+    // 191 thousand tetrahedra: with the pressure relaxation at 1.0 a disturbance from the inlet
+    // reached 5 U by iteration 50 and 32 U by iteration 80
+    stays_bounded(Mesher::Tet, 1.4, 100, 3.0);
+}
+
+#[test]
+#[ignore = "about 5 minutes with --release: run with --release -- --ignored"]
+fn a_tetrahedral_sphere_stays_bounded_over_a_long_steady_run() {
+    // 78 thousand tetrahedra: with the convection gradient released from its limiter after the 60
+    // start iterations, a disturbance grew upstream from about iteration 300 (2 U at 365, 3 U at
+    // 424)
+    stays_bounded(Mesher::Tet, 2.0, 400, 2.0);
+}
+
+#[test]
+#[ignore = "about 4 minutes with --release: run with --release -- --ignored"]
+fn a_tetrahedral_sphere_stays_bounded_over_many_steps_in_time() {
+    // the same disturbance in time, 3 outer iterations to a step: 2 U by step 160, 2.7 U by step 180
+    start(Mesher::Tet, 2.0, 190);
 }

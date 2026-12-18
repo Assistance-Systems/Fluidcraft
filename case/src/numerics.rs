@@ -525,7 +525,7 @@ impl FvNumerics {
             "pressure_relaxation" => (
                 "pressure_relaxation",
                 self.pressure_relaxation,
-                Resolved::auto(1.0, "fv.relax.pressure", "1.0: SIMPLEC's velocity correction is consistent with the pressure correction, which then needs no under-relaxation", vec![]),
+                Resolved::auto(1.0, "fv.relax.pressure", "1.0: SIMPLEC's velocity correction is consistent with the pressure correction, which then needs no under-relaxation (0.7 in a steady run on a mesh of tetrahedra or polyhedra: at 1.0 the iteration is at the edge of stability there, and nothing is lost at 0.7)", vec![]),
                 true,
                 Kind::Factor,
             ),
@@ -556,7 +556,7 @@ impl FvNumerics {
                 Resolved::auto(
                     60.0,
                     "fv.robust_start",
-                    "a steady run limits the convection gradient (towards first-order upwinding where the flow is steep) for its first 60 iterations, until the flow has settled from its start; then it runs on to the more accurate unlimited solution",
+                    "a steady run limits the convection gradient (towards first-order upwinding where the flow is steep) for its first 60 iterations, until the flow has settled from its start; then it runs on to the more accurate unlimited solution (a mesh of tetrahedra keeps the limiter for the whole run, in time too: without it a disturbance grew upstream after about 300 iterations)",
                     vec![],
                 ),
                 steady,
