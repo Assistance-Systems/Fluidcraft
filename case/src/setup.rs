@@ -2571,17 +2571,48 @@ pub enum Mesher {
     /// fastest per cell, and the one with prism layers.
     #[default]
     Trimmed,
-    /// Tetrahedra: the octree's lattice cut along the parts. Robust round any shape, but needs
-    /// several times the cells of a polyhedral mesh for the same accuracy.
+    /// Tetrahedra: the octree's lattice cut along the parts, 12 to every cube of the octree.
+    /// Robust round any shape; no prism layers yet.
     Tet,
-    /// Polyhedral cells of 12 to 14 faces (the dual of the tetrahedra): about the accuracy of the
-    /// trimmed mesh with fewer cells, at a higher cost per cell.
+    /// Polyhedral cells of mostly 14 faces (the dual of the tetrahedra): two to every cube of the
+    /// octree, each with 14 neighbours instead of 6; no prism layers yet.
     Polyhedral,
 }
 
 impl Mesher {
+    pub const ALL: [Mesher; 3] = [Mesher::Trimmed, Mesher::Tet, Mesher::Polyhedral];
+
     pub fn is_default(&self) -> bool {
         *self == Mesher::Trimmed
+    }
+
+    /// The word of the case file and of `value.set`: "trimmed", "tet" or "polyhedral".
+    pub fn word(self) -> &'static str {
+        match self {
+            Mesher::Trimmed => "trimmed",
+            Mesher::Tet => "tet",
+            Mesher::Polyhedral => "polyhedral",
+        }
+    }
+
+    /// The name Studio shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Mesher::Trimmed => "Trimmed (hexahedra)",
+            Mesher::Tet => "Tetrahedra",
+            Mesher::Polyhedral => "Polyhedra",
+        }
+    }
+
+    /// The mesher a word or another name for it stands for ("hex", "tetrahedral", "poly" …).
+    pub fn parse(text: &str) -> Option<Mesher> {
+        let t = text.trim().to_lowercase().replace([' ', '-', '_'], "");
+        Some(match t.as_str() {
+            "trimmed" | "trim" | "hex" | "hexa" | "hexahedra" | "hexahedral" | "hexdominant" | "cartesian" | "auto" => Mesher::Trimmed,
+            "tet" | "tets" | "tetra" | "tetrahedra" | "tetrahedral" | "tetrahedron" => Mesher::Tet,
+            "polyhedral" | "polyhedra" | "polyhedron" | "poly" | "polyhedralmesh" => Mesher::Polyhedral,
+            _ => return None,
+        })
     }
 }
 

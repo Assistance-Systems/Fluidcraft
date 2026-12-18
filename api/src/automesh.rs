@@ -128,6 +128,24 @@ fn wake_rows(p: &MeshPlan) -> Vec<PlanRow> {
     vec![onoff, dir, len, spread]
 }
 
+/// What the three meshers are good for, for the row's hover text.
+const MESHER_HELP: &str = "Trimmed hexahedra are the fastest per cell, and the only ones that get prism layers today. Polyhedra (mostly 14 faces) come from the same octree with about twice the cells, each with 14 neighbours instead of 6, and cost more per cell: a base size 1.26 times larger gives about as many cells as the trimmed mesh. Tetrahedra are the most robust round difficult shapes, 12 to every cube of the octree.";
+
+/// The choice of mesher: trimmed unless you picked another.
+fn mesher_row(c: &AutoMeshControls) -> PlanRow {
+    use fluidcraft::case::Mesher;
+    let m = c.mesher;
+    let r = if m.is_default() {
+        Resolved::auto(m, "mesh.mesher", "trimmed hexahedral cells, the choice for most cases", vec![])
+    } else {
+        Resolved::user(m)
+    };
+    let mut row = row("mesher", "Mesher", &r, Mesher::ALL.iter().position(|x| *x == m).unwrap_or(0) as f64, m.label().to_string());
+    row.word = Some(m.word().to_string());
+    row.explain = format!("{} {MESHER_HELP}", row.explain);
+    row
+}
+
 /// The plan's sizes in the order the mesher uses them.
 pub fn plan_rows(p: &MeshPlan) -> Vec<PlanRow> {
     let b = p.base_size.value;
@@ -155,6 +173,7 @@ pub fn plan_rows(p: &MeshPlan) -> Vec<PlanRow> {
         row(field, label, r, on.unwrap_or(0.0), text)
     };
     let mut rows = vec![
+        mesher_row(c),
         len("base_size", "Base size", &p.base_size),
         share("surface_size", "Surface cell size", &p.surface_size, c.surface_size),
         local("curvature", "Curvature refinement", &p.curvature, "points per circle"),

@@ -1373,7 +1373,9 @@ fn planned_layers(c: &fluidcraft_case::setup::AutoMeshControls, flow: Option<&Fl
         (None, Some(y)) => (Some(y), Some("y_plus")),
         (None, None) => (None, None),
     };
-    PlannedLayers { none: c.no_prism_layers, y_plus, set_by: y_plus.and(set_by).map(str::to_string) }
+    use fluidcraft_case::setup::Mesher;
+    let mesher = (c.mesher != Mesher::Trimmed).then(|| c.mesher.word().to_string());
+    PlannedLayers { none: c.no_prism_layers, y_plus, set_by: y_plus.and(set_by).map(str::to_string), mesher }
 }
 
 /// The parts' surfaces and the force and moment reports on them, for `bp.reports.*`.

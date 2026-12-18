@@ -1033,11 +1033,26 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
     })
 }
 
+/// Polyhedra to a cube of the octree, about (with room for the finer cells next to the parts),
+/// for the cap on the cells of a polyhedral mesh.
+const POLYHEDRA_PER_LEAF: usize = 3;
+
+/// Tetrahedra to a cube of the octree, about, for the cap on the cells of a tetrahedral mesh.
+const TETS_PER_LEAF: usize = 13;
+
 /// The tetrahedral or polyhedral mesh of a plan ([`Mesher`]): the octree's lattice of
 /// tetrahedra cut along the parts ([`fluidcraft_mesh::tetmesh`]), and for polyhedral cells its
 /// dual. The cut puts nodes on the part surface, so there is no snapping.
 fn generate_cut(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Result<AutoMesh, String> {
     let mut warnings = plan.warnings();
+    // The cap on the cells counts the octree's cubes, and a cube makes 2 polyhedra (the dual has a
+    // cell at the centre of every cube and one at a corner) or 12 tetrahedra: the cap is on the
+    // cells of the mesh made.
+    let spec = &{
+        let mut s = spec.clone();
+        s.max_cells = (s.max_cells / if plan.controls.mesher == Mesher::Polyhedral { POLYHEDRA_PER_LEAF } else { TETS_PER_LEAF }).max(1);
+        s
+    };
     let tm = fluidcraft_mesh::tetmesh::generate_with(spec, &fluidcraft_mesh::tetmesh::TetOptions::default(), progress).map_err(mesh_error)?;
     warnings.extend(tm.warnings);
     let mesh = if plan.controls.mesher == Mesher::Polyhedral {
@@ -1331,6 +1346,41 @@ mod tests {
         // the cube is cut out
         let fluid = (p.max[0] - p.min[0]) * (p.max[1] - p.min[1]) * (p.max[2] - p.min[2]) - 0.16;
         assert!((a.mesh.volume() - fluid).abs() < 0.05, "{} vs {fluid}", a.mesh.volume());
+    }
+
+    #[test]
+    fn tetrahedral_and_polyhedral_meshers_cut_the_part_out_of_the_same_octree() {
+        let parts = vec![("Part/surface".to_string(), cube([0.0; 3], [1.0, 0.4, 0.4]))];
+        let flow = Flow { speed: 10.0, nu: 1.5e-5, y_plus: 1.0, resolve_wall: false, inviscid: false };
+        let make = |m: Mesher, layers: usize| {
+            let c = AutoMeshControls { mesher: m, ..Default::default() };
+            let p = plan_with(&parts, &domain(), 1.0, layers, &c, flow).unwrap();
+            let fluid = (p.max[0] - p.min[0]) * (p.max[1] - p.min[1]) * (p.max[2] - p.min[2]) - 0.16;
+            (generate(&p).unwrap(), fluid)
+        };
+        let (trimmed, _) = make(Mesher::Trimmed, 0);
+        let (poly, fluid) = make(Mesher::Polyhedral, 0);
+        let (tet, _) = make(Mesher::Tet, 5);
+        for (name, a) in [("polyhedral", &poly), ("tet", &tet)] {
+            assert!((a.mesh.volume() - fluid).abs() < 0.05, "{name}: {} vs {fluid}", a.mesh.volume());
+            assert!(a.quality.min_volume > 0.0, "{name}: {:?}", a.quality);
+            assert!(a.mesh.patch("Part/surface").is_some_and(|p| p.len > 0), "{name}");
+            for s in fluidcraft_case::setup::DOMAIN_SURFACES {
+                assert!(a.mesh.patch(s).is_some(), "{name} {s}");
+            }
+        }
+        // the same octree: a polyhedral mesh has two cells where the trimmed one has one (the dual
+        // has a cell at the centre of every cube and one at a corner), and a tetrahedral one 12
+        let ratio = poly.quality.cells as f64 / trimmed.quality.cells as f64;
+        assert!(ratio > 1.3 && ratio < 3.5, "{ratio}: {} polyhedra against {} hexahedra", poly.quality.cells, trimmed.quality.cells);
+        let faces = |a: &AutoMesh| {
+            let h = a.mesh.face_count_histogram();
+            h.iter().map(|x| x.0 * x.1).sum::<usize>() as f64 / h.iter().map(|x| x.1).sum::<usize>() as f64
+        };
+        assert!(faces(&poly) > 10.0 && (faces(&tet) - 4.0).abs() < 1e-12, "{} {}", faces(&poly), faces(&tet));
+        // no layers on these meshes yet, and it says so (for the tetrahedra, where five were asked for)
+        assert_eq!(tet.layers.prism_cells, 0);
+        assert!(tet.warnings.iter().any(|w| w.contains("prism layers are not made")), "{:?}", tet.warnings);
     }
 
     #[test]

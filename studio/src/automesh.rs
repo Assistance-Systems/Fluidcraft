@@ -141,15 +141,17 @@ fn is_advanced(field: &str) -> bool {
 /// The wake rows that only count while the wake refinement is on.
 const WAKE_SHAPE: [&str; 4] = ["wake_direction", "wake_length", "wake_spread", "wake_size"];
 
-/// The rows that are words, not numbers: the wake refinement on or off, and its direction.
-const WORDS: [&str; 2] = ["wake", "wake_direction"];
+/// The rows that are words, not numbers: the mesher, the wake refinement on or off, and its
+/// direction.
+const WORDS: [&str; 3] = ["mesher", "wake", "wake_direction"];
 
-/// A row's own widget instead of a number box: On and Off for the wake refinement, the six
-/// axis directions for its direction, with "Auto" or "set by you" after them. True when it drew
-/// one.
+/// A row's own widget instead of a number box: the three meshers, On and Off for the wake
+/// refinement, the six axis directions for its direction, with "Auto" or "set by you" after
+/// them. True when it drew one.
 fn word_row(ui: &mut egui::Ui, r: &PlanRow, explain: &str, out: &mut Vec<Change>) -> bool {
     let now = r.word.as_deref().unwrap_or("");
     let options: Vec<(String, String)> = match r.field {
+        "mesher" => fluidcraft_case::setup::Mesher::ALL.iter().map(|m| (m.word().to_string(), m.label().to_string())).collect(),
         "wake" => vec![("on".into(), "On".into()), ("off".into(), "Off".into())],
         "wake_direction" => fluidcraft_case::setup::AxisDirection::ALL
             .iter()

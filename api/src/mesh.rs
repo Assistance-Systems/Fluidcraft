@@ -162,6 +162,8 @@ impl Inputs {
             "mesh unit" => Some("m".to_string()),
             // an automated mesh's wake, when you did not set it
             "wake refinement" => Some("automatic".to_string()),
+            // and its kind of cells
+            "mesher" => Some(fluidcraft::case::Mesher::Trimmed.label().to_string()),
             "2D thickness" => Some(format!("{} m", fluidcraft::case::THICKNESS_2D)),
             _ => None,
         };
@@ -297,6 +299,11 @@ impl Recipe {
         match self {
             Recipe::Auto(p) => {
                 i.add("mesh type", "automated".into());
+                // the kind of cells, only when it is not the trimmed one (so a mesh made before
+                // stays up to date)
+                if !p.controls.mesher.is_default() {
+                    i.add("mesher", p.controls.mesher.label().to_string());
+                }
                 let mut g = Digest::default();
                 for (n, t) in &p.parts {
                     g.text(n).tris(t);
@@ -519,7 +526,15 @@ pub fn estimate_cells(p: &MeshPlan) -> usize {
     let w = cell(p.wake_size.value);
     let wake: f64 = p.wake_boxes().into_iter().map(|(lo, hi)| vol(lo, hi)).sum::<f64>() / (w * w * w);
     let zones: f64 = p.all_zones().map(|z| z.volume() / z.cell_size(b).powi(3)).sum();
-    (far + shell + wake + zones + prisms).round() as usize
+    // the cubes of the octree; the other meshers cut them into tetrahedra (12 and a bit to a cube,
+    // where the cut and the bodies take some away) or make a polyhedron at each cube's centre and
+    // corner (2.3 to a cube, as measured), and make no prism layers yet
+    let cubes = far + shell + wake + zones;
+    match p.controls.mesher {
+        fluidcraft::case::Mesher::Trimmed => (cubes + prisms).round() as usize,
+        fluidcraft::case::Mesher::Polyhedral => (2.3 * cubes).round() as usize,
+        fluidcraft::case::Mesher::Tet => (12.5 * cubes).round() as usize,
+    }
 }
 
 // ---------------------------------------------------------------------------------------- made
@@ -1045,6 +1060,13 @@ mod tests {
         e.add("prism layers on Ball/Surface", "none".into());
         assert_eq!(e.changes(&d.map()), ["cell size on Ball/Surface changed: 31.25 mm → 20.00 mm", "prism layers on Ball/Surface changed: as the mesh → none"]);
         assert_eq!(d.changes(&e.map()), ["cell size on Ball/Surface changed: 20.00 mm → 31.25 mm", "prism layers on Ball/Surface changed: none → as the mesh"]);
+        // the kind of cells is an input only when it is not the trimmed one: a mesh made before
+        // it could be chosen stays up to date, and the trimmed mesher is what a missing one means
+        let mut m = a.clone();
+        m.add("mesher", fluidcraft::case::Mesher::Polyhedral.label().into());
+        assert_ne!(a.hash(), m.hash());
+        assert_eq!(m.changes(&a.map()), ["mesher changed: Trimmed (hexahedra) → Polyhedra"]);
+        assert_eq!(a.changes(&m.map()), ["mesher changed: Polyhedra → Trimmed (hexahedra)"]);
         // every digit counts: a tiny change is a change
         let mut c = a.clone();
         c.0[1].1 = format!("{} m", 0.25 + 1e-12);

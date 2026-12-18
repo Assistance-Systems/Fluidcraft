@@ -561,6 +561,13 @@ pub const CATALOG: &[RuleInfo] = &[
         source: "ITTC 7.5-03-02-03 Practical Guidelines for Ship CFD Applications; ERCOFTAC BPG; FluidCraft KCS Case 2.1 run (2026-12-07)",
     },
     RuleInfo {
+        id: "bp.mesh.mesher_layers",
+        category: Category::Mesh,
+        title: "Tetrahedral or polyhedral mesh without prism layers",
+        why: "The tetrahedral and polyhedral automated meshes make no prism layers yet (the trimmed mesh does), so the first cells at a wall are the surface cells, far above the y+ every RANS wall treatment is made for: skin friction, separation and drag come out wrong. The trimmed mesher puts the layers on.",
+        source: "ITTC 7.5-03-02-03 Practical Guidelines for Ship CFD Applications; ERCOFTAC BPG; FluidCraft KCS Case 2.1 run (2026-12-07)",
+    },
+    RuleInfo {
         id: "bp.mesh.planned_y_plus",
         category: Category::Mesh,
         title: "First prism layer sized for the model and the problem",

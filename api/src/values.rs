@@ -672,8 +672,8 @@ fn change_precision(case: &mut fluidcraft::case::Case, new: Option<&Value>) -> R
 
 /// The fields of an automated mesh's node ("meshes/<name>") for `value.*`, in the order the
 /// mesher uses them: the rows of `mesh.plan`.
-pub const MESH_FIELDS: [&str; 16] =
-    ["base_size", "surface_size", "curvature", "proximity", "min_surface_size", "wake", "wake_direction", "wake_length", "wake_spread", "wake_size", "growth", "prism_layers", "y_plus", "first_layer", "prism_ratio", "total_thickness"];
+pub const MESH_FIELDS: [&str; 17] =
+    ["mesher", "base_size", "surface_size", "curvature", "proximity", "min_surface_size", "wake", "wake_direction", "wake_length", "wake_spread", "wake_size", "growth", "prism_layers", "y_plus", "first_layer", "prism_ratio", "total_thickness"];
 
 /// The mesh name of a node "meshes/<name>".
 pub(crate) fn mesh_of(node: &str) -> Option<&str> {
@@ -685,6 +685,7 @@ pub(crate) fn mesh_of(node: &str) -> Option<&str> {
 pub(crate) fn mesh_field(f: &str) -> Option<&'static str> {
     let k = f.trim().to_lowercase().replace('+', "_plus").replace([' ', '-'], "_");
     Some(match k.trim_end_matches('_') {
+        "mesher" | "mesh_type" | "mesher_type" | "mesh_kind" | "cell_type" | "cell_shape" | "element_type" | "mesh_cells" => "mesher",
         "base_size" | "base" | "base_cell_size" => "base_size",
         "surface_size" | "surface_cell_size" | "target_surface_size" => "surface_size",
         "curvature" | "curvature_refinement" | "points_per_circle" | "surface_curvature" | "curvature_points" => "curvature",
@@ -744,7 +745,8 @@ fn mesh_values(case: &fluidcraft::case::Case, name: &str) -> Result<Vec<Value>, 
             // what you set, as you set it; the rest is worked out once there is a plan
             let len = |l: Option<fluidcraft::case::MeshLength>| l.map(|l| json!(l));
             let w = c.wake;
-            let set: [(&str, Option<Value>); 16] = [
+            let set: [(&str, Option<Value>); 17] = [
+                ("mesher", (!c.mesher.is_default()).then(|| json!(c.mesher.word()))),
                 ("base_size", (base_size > 0.0).then(|| json!(base_size))),
                 ("surface_size", len(c.surface_size)),
                 ("curvature", c.curvature.map(|v| json!(v))),
@@ -866,6 +868,14 @@ pub fn mesh_change(case: &mut fluidcraft::case::Case, node: &str, field: &str, n
                 base = mesh_length(v, false)?.metres(0.0);
             }
             ("base_size", None) => base = 0.0,
+            ("mesher", None) => next.mesher = Default::default(),
+            ("mesher", Some(v)) => {
+                let t = v.as_str().unwrap_or_default();
+                next.mesher = fluidcraft::case::Mesher::parse(t).ok_or_else(|| format!("{v} is not a mesher: give \"trimmed\", \"tet\" or \"polyhedral\""))?;
+                if next.mesher != fluidcraft::case::Mesher::Trimmed && layers > 0 {
+                    notes.push("prism layers are not made on tetrahedral and polyhedral meshes yet: the walls will have none".to_string());
+                }
+            }
             ("prism_layers", Some(v)) => {
                 let n = mesh_number(v)?;
                 if !((0.0..=50.0).contains(&n) && n.fract() == 0.0) {
