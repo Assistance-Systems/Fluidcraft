@@ -328,6 +328,10 @@ format or the command layer. The Windows package carries the newest version's no
   initial height, the largest eddy viscosity in the water 27 to 67 times the water's, the water volume kept to 1e-14. The front hardly depends on the model, so the case is
   *partial*: a check that a model does no harm to a measured free-surface flow, not of its turbulence (the benchmarks where the turbulence decides have no open table). The
   wave-10 table in `VALIDATION.md` moves the free-surface models from not met to met, partial. See [free-surface scale-resolving models](docs/models/free-surface-des.md).
+- **`gpu_twophase_bench --des sst-des|sst-ddes|sst-iddes`: the free-surface step with a detached-eddy simulation, timed on the card.** The bench (the dam-break tank in 2D or 3D, the KCS
+  pattern) took the plain SST model only; with `--des` the tank runs with the DES variant and its hybrid convection scheme on the CPU and on the device, so that the speed of the
+  free-surface scale-resolving step is measured next to the agreement (on the software device the difference from the CPU is that of plain SST in the same box: 5e-6 with the
+  production controls, 1e-8 with `--tight`).
 - **`gpu_leak_probe`, a probe of which GPU operation makes the host memory grow.** On the WSL path (Mesa's dzn driver) the channel run grows by about 1.2 MB of resident memory
   per step; the example repeats one operation at a time and prints the growth per repetition (the growth is linear in the number of dispatches, about 48 bytes for each dispatch with its set-pipeline and set-bind-group, however they are split into passes,
   command buffers and submissions, and nothing for the first one of a command buffer; read-backs, buffer writes, map and unmap and object creation do not grow). `cargo run --release -p fluidcraft-fv --features gpu --example gpu_leak_probe -- --list`.

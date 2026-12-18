@@ -22,7 +22,9 @@
 //! production controls: the pressure correctors before the last and the predictor stop at a hundredth of the
 //! residual they started from, the last corrector at the tolerance, the turbulence equations at a tenth), `--cg` (the
 //! pressure equation with the Jacobi-preconditioned CG instead of the multigrid cycle), `--no-cpu`, `--no-f32`,
-//! `--no-f64`, `--kernels` (after the timed steps, the counts of a step kernel by kernel: the dispatches and the modelled
+//! `--no-f64`, `--des sst-des|sst-ddes|sst-iddes` (a detached-eddy simulation on the k-ω SST model in place of the plain
+//! SST: its hybrid convection scheme, `TwoPhase::enable_turbulence_with`; the time scale of that scheme is the tank's height
+//! over the speed a column of that height falls with, the hull's length over the speed in the KCS pattern), `--kernels` (after the timed steps, the counts of a step kernel by kernel: the dispatches and the modelled
 //! bytes of every phase and of every kernel in the plans of a profiled step, and, with the replay method of `gpu_simple_bench`, the
 //! wall time of each kernel: every dispatch of the plans a step runs is repeated `--reps` times (20) in one
 //! submission and the time is divided, then multiplied by how often a step runs the plan; `--no-timing` leaves the
@@ -41,8 +43,9 @@
 use fluidcraft_fv::gpu::{self, DeviceMethod, GpuTwoPhase, GpuTwoPhaseOptions, Precision};
 use fluidcraft_fv::ops::TimeScheme;
 use fluidcraft_fv::solve::Controls;
-use fluidcraft_fv::turbulence::{self, Inflow, Model, WallTreatment};
+use fluidcraft_fv::turbulence::{self, des, Inflow, Model, WallTreatment};
 use fluidcraft_fv::vof::inter::{DampingZone, Phases, Settings};
+use fluidcraft_fv::vof::scale::ScaleSettings;
 use fluidcraft_fv::vof::{FreeSurfaceBc, TwoPhase};
 use fluidcraft_fv::FvMesh;
 use fluidcraft_mesh::block::BlockMesh;
@@ -75,6 +78,8 @@ struct Options {
     steps: usize,
     co: f64,
     sst: bool,
+    /// a detached-eddy simulation on the SST model (its variant) in place of the plain SST
+    des: Option<(Model, &'static str)>,
     predictor: bool,
     correctors: usize,
     non_orth: usize,
@@ -174,7 +179,12 @@ fn kcs_case(o: &Options, n: usize, p: Option<Precision>) -> (TwoPhase, f64) {
     s.set_damping_target(u);
     s.add_damping_zone(DampingZone { start: [0.8, 0.0, 0.0], direction: [-1.0, 0.0, 0.0], length: 0.8, strength: 4.0 });
     s.add_damping_zone(DampingZone { start: [0.0, 0.5, 0.0], direction: [0.0, 1.0, 0.0], length: 0.3, strength: 4.0 });
-    s.enable_turbulence(Model::KOmegaSst, WallTreatment::AllYPlus, Inflow::from_intensity(KCS_SPEED, 0.01, 10.0, 1e-6), &[]).expect("SST");
+    let inflow = Inflow::from_intensity(KCS_SPEED, 0.01, 10.0, 1e-6);
+    match o.des {
+        // the hull's length over the speed is the flow's time scale for the blend of the DES's convection
+        Some((m, _)) => s.enable_turbulence_with(m, WallTreatment::AllYPlus, inflow, &[], &ScaleSettings { time_scale: Some(0.6 / KCS_SPEED), ..Default::default() }).expect("DES"),
+        None => s.enable_turbulence(Model::KOmegaSst, WallTreatment::AllYPlus, inflow, &[]).expect("SST"),
+    }
     // the time step of a flow Courant number of `co` at the hull's cells (a quarter of the base cell) at the inlet speed
     // and the waves' speed
     let dx = 0.8 / n as f64 / 4.0;
@@ -228,7 +238,11 @@ fn make(o: &Options, n: usize, p: Option<Precision>) -> (TwoPhase, f64) {
         _ => (0.4, 0.6),
     };
     s.set_water(|x| x[0] < cx && x[1] < cy);
-    if o.sst {
+    if let Some((m, _)) = o.des {
+        // the column's height over the speed it falls with is the flow's time scale for the blend of the DES's convection
+        let settings = ScaleSettings { time_scale: Some(ly / (G * ly).sqrt()), ..Default::default() };
+        s.enable_turbulence_with(m, WallTreatment::AllYPlus, Inflow { k: 1e-4, omega: 50.0 }, &[], &settings).unwrap();
+    } else if o.sst {
         s.enable_turbulence(Model::KOmegaSst, WallTreatment::AllYPlus, Inflow { k: 1e-4, omega: 50.0 }, &[]).unwrap();
     }
     // the time step of a gravity-wave Courant number: dt = co dx / sqrt(g H)
@@ -254,7 +268,7 @@ fn transport_controls(tight: bool, p: Option<Precision>) -> Option<Controls> {
 
 fn main() {
     let mut sizes = Vec::new();
-    let mut o = Options { case: Case::Tank2d, steps: 5, co: 0.3, sst: false, predictor: false, correctors: 3, non_orth: 0, scheme: TimeScheme::Bdf2, tight: false, cg: false, level: false, kernels: false, timing: true, reps: 20 };
+    let mut o = Options { case: Case::Tank2d, steps: 5, co: 0.3, sst: false, des: None, predictor: false, correctors: 3, non_orth: 0, scheme: TimeScheme::Bdf2, tight: false, cg: false, level: false, kernels: false, timing: true, reps: 20 };
     let (mut cpu_on, mut f32_on, mut f64_on, mut mixed) = (true, true, true, false);
     let (mut plain, mut non_orth_given) = (false, false);
     let mut args = std::env::args().skip(1);
@@ -289,6 +303,15 @@ fn main() {
                 }
             }
             "--sst" => o.sst = true,
+            "--des" => {
+                o.des = Some(match value("--des").as_str() {
+                    "sst-des" => (Model::SstDes(des::Variant::Des), "SST-DES"),
+                    "sst-ddes" => (Model::SstDes(des::Variant::Ddes), "SST-DDES"),
+                    "sst-iddes" => (Model::SstDes(des::Variant::Iddes), "SST-IDDES"),
+                    other => panic!("--des wants sst-des, sst-ddes or sst-iddes (the others stay on the CPU under a free surface), not {other:?}"),
+                });
+                o.sst = true;
+            }
             "--predictor" => o.predictor = true,
             "--tight" => o.tight = true,
             "--cg" => o.cg = true,
@@ -326,7 +349,7 @@ fn main() {
         precisions.push(Precision::F32);
     }
     println!(
-        "{} steps of a gravity-wave Courant number {} after the first, {:?} time stepping, {} correctors, {} non-orthogonal, predictor {}, SST {}, linear solves {}, pressure {}",
+        "{} steps of a gravity-wave Courant number {} after the first, {:?} time stepping, {} correctors, {} non-orthogonal, predictor {}, SST {}{}, linear solves {}, pressure {}",
         o.steps,
         o.co,
         o.scheme,
@@ -334,6 +357,7 @@ fn main() {
         o.non_orth,
         o.predictor,
         o.sst,
+        o.des.map(|d| format!(" ({})", d.1)).unwrap_or_default(),
         if o.tight { "tight" } else { "with the production controls" },
         if o.cg { "Jacobi CG" } else { "CG with the multigrid cycle" }
     );
