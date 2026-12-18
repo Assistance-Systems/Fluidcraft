@@ -7,7 +7,23 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+### Changed
+- **The mesh builder is about three times faster.** Every prism-layer try rebuilds the whole layered
+  mesh, and 90 % of a try was `build()`, the step that matches the faces of the cells and sorts them
+  into owner, neighbour and boundary lists. It now hashes and sorts the faces and runs the passes on all
+  cores: on the Rudolph and sleigh demo a build takes 2 s where it took 6 s, and the layer step 76 s
+  where it took 159 s (under the same load). The mesh is the same: faces, owner, neighbour and boundary
+  lists are identical, and the points differ in the sixteenth digit in 45 of a million where the old
+  code summed in hash order. Six tests build meshes of hexahedra, prisms, polygon-capped cylinders,
+  non-convex cells and honeycombs with the new and the old code and compare them.
+
 ### Fixed
+- **A wall the snapping left right at the angle limit got no prism layers.** The sleigh alone, meshed
+  by itself, got no layers at all (an hour of retries, then "NO PRISM LAYERS"): one core face stood at
+  69.9997° after snapping, and the tail of the push of a stack thinned to a 128th of its height moved it
+  to 70.12°, which no thinning of the wall cures. A push under 0.3 % of the length of the edge it moves
+  along is now dropped, so the core stays where it was. The sleigh alone gets its layers (158 of 39 127
+  wall faces stay bare, no cell above 70°); the Rudolph and sleigh demo is unchanged.
 - **The automated mesher grows prism layers on a snapped wall where it used to give up.** On the
   Rudolph and sleigh demo (10 m/s, y⁺ 1, 14 layers) it made no layers at all ("NO PRISM LAYERS");
   it now makes all 14 on 99 % of the wall faces, and on a Mach 3.5 variant (a first layer of
