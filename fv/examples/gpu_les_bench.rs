@@ -13,7 +13,11 @@
 //! (the device steps timed, 10; the first step is made before them to make the pipelines and the AMG hierarchy and is timed
 //! on its own), `--outer M` (outer iterations per step, 3: the full run's), `--courant C` (0.5), `--cpu-steps K` (the steps
 //! the CPU makes for its row and the comparison with the device after the same K steps, 2; 0: no CPU row), `--no-f32`,
-//! `--no-f64`, `--stats N` (the cost of N samples of the time statistics: the device's velocity and pressure are read back
+//! `--no-f64`, `--scheme bounded|central|linear-upwind|limited-linear` (the momentum convection; the LES model selects bounded
+//! central), `--constant C` (the subgrid constant, 0: no subgrid model), `--amp A` and `--u0 S` (scale the start's disturbance
+//! and mean profile; 1 and 1 are the validation case's), `--stats-from T` (the statistics of `--stats-every` start at T) and
+//! `--profile` (print the profiles of the statistics and their error against the DNS rows of `reference.csv` at the end of `--run`),
+//! `--stats N` (the cost of N samples of the time statistics: the device's velocity and pressure are read back
 //! and added on the host, `GpuSimple::add_statistics`; 3), `--run T [--report R]` (after the timed steps go on with the 64-bit
 //! device (the 32-bit one without) to the time T in delta/u_tau and print the bulk velocity and the mean wall shear every R
 //! steps (200): the quick tier of the validation case on the device, or with T = 50 its full run with the statistics of
@@ -30,7 +34,7 @@ use fluidcraft_case::periodic::{FlowDrive, PeriodicPair};
 use fluidcraft_case::scale_resolving::{ScaleResolving, Statistics, SubgridModel};
 use fluidcraft_case::setup::{Setup, SetupEdit};
 use fluidcraft_fv::gpu::{self, GpuSimple, Precision};
-use fluidcraft_fv::ops::TimeScheme;
+use fluidcraft_fv::ops::{Convection, TimeScheme};
 use fluidcraft_fv::simple::Simple;
 use fluidcraft_fv::solver::FvSolver;
 use fluidcraft_fv::stats::TimeStatistics;
@@ -75,7 +79,7 @@ fn channel_mesh(n: [usize; 3], dy1: f64) -> fluidcraft_mesh::PolyMesh {
     m
 }
 
-fn setup(subgrid: SubgridModel) -> Setup {
+fn setup(subgrid: SubgridModel, constant: Option<f64>) -> Setup {
     let mut s: Setup = serde_json::from_value(json!({
         "materials": [{"name": "Fluid", "density": 1.0, "viscosity": 1.0 / RE_TAU}],
         "physics": [{"name": "Flow", "phases": {"type": "single", "material": "Fluid"}, "time": "transient", "turbulence": "les", "gravity": null,
@@ -86,6 +90,9 @@ fn setup(subgrid: SubgridModel) -> Setup {
     .unwrap();
     let mut sr = ScaleResolving { subgrid, statistics: Statistics::On, ..ScaleResolving::default() };
     sr.statistics_start.set(0.0);
+    if let Some(c) = constant {
+        sr.constant.set(c);
+    }
     sr.refresh();
     s.physics.0[0].scale_resolving = Some(sr);
     let mut streamwise = PeriodicPair::translation("Streamwise", &["xmin"], &["xmax"]);
@@ -100,21 +107,24 @@ fn reichardt(yp: f64) -> f64 {
     (1.0 + 0.41 * yp).ln() / 0.41 + 7.8 * (1.0 - (-yp / 11.0).exp() - yp / 11.0 * (-yp / 3.0).exp())
 }
 
-/// The channel as a `Simple`: Reichardt's mean profile with a repeatable disturbance (as the validation case's start), ready for
-/// the transient steps `dt` (BDF2).
-fn make(n: [usize; 3], subgrid: SubgridModel, dt: f64) -> Simple {
-    let mut s = FvSolver::new(&setup(subgrid), "Channel", channel_mesh(n, 1.6 / RE_TAU)).unwrap_or_else(|e| panic!("{e}"));
+/// The channel as a `Simple`: Reichardt's mean profile (scaled by `--u0`) with a repeatable disturbance (scaled by `--amp`; as the
+/// validation case's start with both 1), ready for the transient steps `dt` (BDF2).
+fn make(o: &Options, dt: f64) -> Simple {
+    let mut s = FvSolver::new(&setup(o.subgrid, o.constant), "Channel", channel_mesh(o.n, 1.6 / RE_TAU)).unwrap_or_else(|e| panic!("{e}"));
     let cc = s.flow.m.mesh.cell_centres().to_vec();
     for (c, x) in cc.iter().enumerate() {
         let d = x[1].min(2.0 - x[1]);
-        s.flow.u[0].cells[c] = reichardt(d * RE_TAU);
+        s.flow.u[0].cells[c] = o.u0 * reichardt(d * RE_TAU);
         let (a, b) = (2.0 * x[0], 4.0 * x[2]);
-        let w = (d * RE_TAU / 30.0).min(1.0) * (1.0 - d).max(0.0);
+        let w = o.amp * (d * RE_TAU / 30.0).min(1.0) * (1.0 - d).max(0.0);
         s.flow.u[1].cells[c] = 0.5 * w * (a.sin() * b.cos());
         s.flow.u[2].cells[c] = 0.5 * w * (a.cos() * b.sin());
         s.flow.u[0].cells[c] += 1.5 * w * (a.cos() * b.cos());
     }
     let mut flow = s.flow;
+    if let Some(scheme) = o.scheme {
+        flow.settings.convection = scheme;
+    }
     flow.start_transient(dt, TimeScheme::Bdf2);
     flow
 }
@@ -145,6 +155,18 @@ struct Options {
     run: Option<f64>,
     report: usize,
     stats_every: usize,
+    /// the momentum convection scheme instead of the one the LES model selects (bounded central)
+    scheme: Option<Convection>,
+    /// the subgrid model's constant instead of the model's published value (0: no subgrid model)
+    constant: Option<f64>,
+    /// scale of the disturbance of the start (1: the validation case's)
+    amp: f64,
+    /// scale of the mean profile of the start (1: Reichardt's law)
+    u0: f64,
+    /// the statistics of `--stats-every` start at this time in delta/u_tau
+    stats_from: f64,
+    /// print the profiles of the statistics at the end of `--run`
+    profile: bool,
 }
 
 fn parse() -> Options {
@@ -161,6 +183,12 @@ fn parse() -> Options {
         run: None,
         report: 200,
         stats_every: 0,
+        scheme: None,
+        constant: None,
+        amp: 1.0,
+        u0: 1.0,
+        stats_from: 0.0,
+        profile: false,
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -211,6 +239,33 @@ fn parse() -> Options {
                 o.stats_every = num(i + 1) as usize;
                 i += 1;
             }
+            "--scheme" => {
+                o.scheme = Some(match args.get(i + 1).map(|s| s.as_str()) {
+                    Some("bounded") => Convection::BoundedCentral,
+                    Some("central") => Convection::Central,
+                    Some("linear-upwind") => Convection::LinearUpwind,
+                    Some("limited-linear") => Convection::LimitedLinear,
+                    other => panic!("--scheme wants bounded, central, linear-upwind or limited-linear, not {other:?}"),
+                });
+                i += 1;
+            }
+            "--constant" => {
+                o.constant = Some(num(i + 1));
+                i += 1;
+            }
+            "--amp" => {
+                o.amp = num(i + 1);
+                i += 1;
+            }
+            "--u0" => {
+                o.u0 = num(i + 1);
+                i += 1;
+            }
+            "--stats-from" => {
+                o.stats_from = num(i + 1);
+                i += 1;
+            }
+            "--profile" => o.profile = true,
             "--no-f32" => o.f32 = false,
             "--no-f64" => o.f64 = false,
             other => panic!("unknown option {other} (see the head of examples/gpu_les_bench.rs)"),
@@ -218,6 +273,69 @@ fn parse() -> Options {
         i += 1;
     }
     o
+}
+
+/// A number of the validation case's `reference.csv` (the DNS rows of Moser, Kim & Mansour), if it has them.
+fn reference(metric: &str) -> Option<f64> {
+    let path = format!("{}/../validation/fv-les-channel-retau395/reference.csv", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(path).ok()?;
+    for line in text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).skip(1) {
+        let mut f = line.splitn(4, ',');
+        let (_, m, v) = (f.next()?, f.next()?, f.next()?);
+        if m == metric {
+            return v.parse().ok();
+        }
+    }
+    None
+}
+
+/// The profiles of the time statistics averaged over x, z and the two halves of the channel (the test's `profile`): per layer of a
+/// half the distance from the wall in wall units, the mean velocity, the three RMS values and the Reynolds shear stress -u'v'.
+/// Printed whole, then compared with the DNS rows of `reference.csv` where it has them.
+fn print_profile(host: &Simple, st: &TimeStatistics, ny: usize) {
+    let cc = host.m.mesh.cell_centres();
+    let vol = host.m.mesh.cell_volumes();
+    let mut ys: Vec<f64> = cc.iter().map(|p| p[1]).collect();
+    ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    ys.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    assert_eq!(ys.len(), ny, "{} layers", ys.len());
+    let mut sum = vec![[0.0f64; 5]; ny];
+    let mut w = vec![0.0f64; ny];
+    for c in 0..cc.len() {
+        let j = ys.partition_point(|y| *y < cc[c][1] - 1e-9);
+        sum[j][0] += vol[c] * st.mean_u[0][c];
+        for k in 0..4 {
+            sum[j][k + 1] += vol[c] * st.covariance(k, c);
+        }
+        w[j] += vol[c];
+    }
+    let mut rows: Vec<[f64; 6]> = Vec::new();
+    for j in 0..ny / 2 {
+        let (a, b) = (j, ny - 1 - j);
+        let f = |k: usize| 0.5 * (sum[a][k] / w[a] + sum[b][k] / w[b]);
+        rows.push([ys[a] * RE_TAU, f(0), f(1).max(0.0).sqrt(), f(2).max(0.0).sqrt(), f(3).max(0.0).sqrt(), 0.5 * (-sum[a][4] / w[a] + sum[b][4] / w[b])]);
+    }
+    println!("profile of the statistics (half channel): y+, U+, urms+, vrms+, wrms+, -u'v'+");
+    for r in &rows {
+        println!("  {:8.2} {:8.4} {:8.4} {:8.4} {:8.4} {:8.4}", r[0], r[1], r[2], r[3], r[4], r[5]);
+    }
+    let at = |col: usize, yp: f64| {
+        let i = rows.partition_point(|r| r[0] < yp).clamp(1, rows.len() - 1);
+        let (y0, y1) = (rows[i - 1][0], rows[i][0]);
+        rows[i - 1][col] + (rows[i][col] - rows[i - 1][col]) * ((yp - y0) / (y1 - y0)).clamp(0.0, 1.0)
+    };
+    let mut worst: f64 = 0.0;
+    for (name, col) in [("u_plus", 1), ("urms_plus", 2), ("vrms_plus", 3), ("wrms_plus", 4), ("uv_plus", 5)] {
+        for yp in [5.0, 10.0, 15.0, 30.0, 50.0, 100.0, 200.0, 300.0] {
+            let Some(want) = reference(&format!("{name}_yp{yp}")) else { continue };
+            let got = at(col, yp);
+            println!("{name} at y+ = {yp}: {got:.4} against {want:.4} ({:+.1} %)", 100.0 * (got / want - 1.0));
+            worst = worst.max((got / want - 1.0).abs());
+        }
+    }
+    if worst > 0.0 {
+        println!("worst error against the DNS rows {:.1} %", 100.0 * worst);
+    }
 }
 
 fn main() {
@@ -236,11 +354,18 @@ fn main() {
         "LES channel at Re_tau 395, {:?}, {}x{}x{} = {cells} cells, dt {dt:.5} (Courant {}), {} outer iterations per step, BDF2",
         o.subgrid, o.n[0], o.n[1], o.n[2], o.courant, o.outer
     );
+    println!(
+        "momentum convection {:?}, subgrid constant {}, start: profile x {}, disturbance x {}",
+        o.scheme.unwrap_or(Convection::BoundedCentral),
+        o.constant.map(|c| c.to_string()).unwrap_or_else(|| "the model's".into()),
+        o.u0,
+        o.amp
+    );
 
     // the CPU: a few steps, and the state to compare the device's with
     let mut reference = None;
     if o.cpu_steps > 0 {
-        let mut s = make(o.n, o.subgrid, dt);
+        let mut s = make(&o, dt);
         let mut times = Vec::new();
         for _ in 0..o.cpu_steps {
             let t = Instant::now();
@@ -272,7 +397,7 @@ fn main() {
     let mut last_device: Option<(Precision, GpuSimple)> = None;
     for p in precisions {
         let name = format!("GPU {p:?}");
-        let flow = make(o.n, o.subgrid, dt);
+        let flow = make(&o, dt);
         let t = Instant::now();
         let mut g = match GpuSimple::new(&ctx, &flow, p) {
             Ok(g) => g,
@@ -375,7 +500,7 @@ fn main() {
 
     // go on with the device to a time, as the quick tier of the validation case does on the CPU
     if let (Some(t_end), Some((p, mut g))) = (o.run, last_device) {
-        let mut host = make(o.n, o.subgrid, dt);
+        let mut host = make(&o, dt);
         let mut st = TimeStatistics::new(cells, 0.0);
         let started = Instant::now();
         let mut steps = 0usize;
@@ -383,7 +508,7 @@ fn main() {
         loop {
             let r = g.step(o.outer, 0.0).unwrap_or_else(|e| panic!("{e}"));
             steps += 1;
-            if o.stats_every > 0 && steps.is_multiple_of(o.stats_every) {
+            if o.stats_every > 0 && steps.is_multiple_of(o.stats_every) && r.time >= o.stats_from {
                 g.add_statistics(&mut st).unwrap_or_else(|e| panic!("{e}"));
             }
             if steps.is_multiple_of(o.report) || r.time >= t_end {
@@ -401,6 +526,9 @@ fn main() {
         }
         if o.stats_every > 0 {
             println!("{} samples of the statistics over {:.2} delta/u_tau", st.samples, st.time * o.stats_every as f64);
+            if o.profile && st.samples > 0 {
+                print_profile(&host, &st, o.n[1]);
+            }
         }
     }
 }
