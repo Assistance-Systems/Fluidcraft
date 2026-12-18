@@ -544,12 +544,14 @@ fn main() {
         }
     };
     // move the points of the worst cells (prisms over the snapped hull) to bring the worst
-    // non-orthogonality down; KCS_NO_OPT keeps the mesh as layered
+    // non-orthogonality down (KCS_OPT_LIMIT degrees, KCS_OPT_SWEEPS rounds); KCS_NO_OPT keeps
+    // the mesh as layered
     let mesh = if std::env::var("KCS_NO_OPT").is_ok() {
         mesh
     } else {
         let to = Instant::now();
-        let (m, r) = fluidcraft_mesh::optimise::improve(&mesh, env("KCS_OPT_LIMIT", 65.0), 30);
+        let sweeps = env("KCS_OPT_SWEEPS", 30.0) as usize;
+        let (m, r) = fluidcraft_mesh::optimise::improve(&mesh, env("KCS_OPT_LIMIT", 65.0), sweeps);
         println!("optimise: {r:?} in {:.1} s", to.elapsed().as_secs_f64());
         m
     };
