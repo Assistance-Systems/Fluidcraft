@@ -30,8 +30,13 @@ have to find them by trial. Each one is checked against the code or the docs of 
   Inviscid flow gets no prism layers, since it has no boundary layer.
 * The tetrahedral and polyhedral meshers (the Mesher row of an automated mesh; trimmed is the
   default) make no prism layers yet, and the advisor says so. At the same sizes polyhedra make
-  about 2.3 times the cells of a trimmed mesh and tetrahedra about 12 times. Nothing is measured
-  yet on how their accuracy or run time compares with the trimmed mesh.
+  about 2.3 times the cells of a trimmed mesh and tetrahedra about 12 times, and they stop at
+  fewer cells than the trimmed mesh's 20 million (about 3.5 million polyhedra, 19 million
+  tetrahedra: both build the tetrahedra first). A steady run on polyhedra takes no extra pressure
+  pass; a run in time on them has not been tried. Nothing is measured yet on how their accuracy or
+  run time compares with the trimmed mesh. The polyhedral mesher stops where two parts, or a
+  part and a side of the domain, touch along a line (it says where; the tetrahedral and the
+  trimmed mesher make that mesh).
 
 ## Solvers and packages
 

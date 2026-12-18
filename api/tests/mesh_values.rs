@@ -258,7 +258,8 @@ fn the_mesher_is_a_value_of_an_automated_mesh_and_another_one_makes_the_mesh_out
     set(&mut s, "wake", json!("off"));
     set(&mut s, "prism_layers", json!(1));
     let trimmed = execute(&mut s, "mesh.make", json!({})).unwrap().json;
-    assert_eq!(execute(&mut s, "mesh.status", json!({})).unwrap().json["up_to_date"], true);
+    let st = execute(&mut s, "mesh.status", json!({})).unwrap().json;
+    assert_eq!((&st["up_to_date"], &st["cell_limit"]), (&json!(true), &json!(20_000_000)), "{st}");
 
     // another one, by another name: it says what the walls lose, and the mesh made is out of date
     let r = set(&mut s, "mesher", json!("poly"));
@@ -267,6 +268,10 @@ fn the_mesher_is_a_value_of_an_automated_mesh_and_another_one_makes_the_mesh_out
     let st = execute(&mut s, "mesh.status", json!({})).unwrap().json;
     assert_eq!(st["up_to_date"], false, "{st}");
     assert!(st["why"].as_array().unwrap().iter().any(|w| w == "mesher changed: Trimmed (hexahedra) → Polyhedra"), "{st}");
+    // the limit is in cells of the mesh it makes: the polyhedra stop at fewer than the hexahedra (the tetrahedra come first)
+    let limit = st["cell_limit"].as_u64().unwrap();
+    assert!((3_000_000..4_000_000).contains(&limit), "{st}");
+    assert!(st["cell_limit_text"].as_str().unwrap().contains("3.5 M"), "{st}");
     let changed = execute(&mut s, "value.list", json!({"changed_only": true})).unwrap().json;
     assert!(changed["values"].as_array().unwrap().iter().any(|r| r["node"] == NODE && r["field"] == "mesher" && r["value"] == "polyhedral"), "{changed}");
 

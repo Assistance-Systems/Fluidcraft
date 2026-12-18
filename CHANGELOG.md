@@ -20,16 +20,26 @@ format or the command layer. The Windows package carries the newest version's no
   surface triangles round its point, as in STAR-CCM+). Their points lie on the part, so there is no snapping. On the Rudolph part
   (surface cells 37 mm): trimmed 95 k cells in 26 s, polyhedra 215 k cells (13.6 faces each) in about 25 s with 2 cells above
   70°, tetrahedra 1.2 M cells in about 18 s with none. **No prism layers on these meshes yet** (the mesh says
-  so); the planned-cell estimate and the cell limit follow the number of cells each kind makes.
+  so); the planned-cell estimate follows the number of cells each kind makes (2.3 polyhedra or 12.5 tetrahedra to a cube
+  of the octree), and so does the cell limit: both build the tetrahedra first, so they stop at about 19 million
+  tetrahedra or 3.5 million polyhedra, against the trimmed mesh's 20 million. The mesher says so when every cell is inside a
+  part or no cell touches any (a size in the wrong unit), when one part is missing from the mesh, when a part's wall has
+  an unlikely area, when the warping turned tetrahedra inside out, and when the polyhedral mesher meets two parts, or a part and a side of the domain, touching
+  along a line (it stops there; the tetrahedral and the trimmed mesher can).
   Fixed on the way: a large octree neighbour across a face came in two pieces and made 104 flat tetrahedra in the lattice.
+  Parts that cross or rest on a side of the domain (a half model on its symmetry plane, a box on the floor) are cut cleanly
+  there: nodes in a side move along it onto the part, and the nodes of a face lying flat on the side count as inside. A half
+  ball had 61 cells above 70° and a skewness of 15, and now none and 1.2; a box on the floor had a footprint 15 % too small
+  (tests in `mesh/tests/cut_meshers.rs`: a box on the floor, a half ball, a pipe through the domain, a thin plate, parts that
+  touch at a point or along a line, a box standing on an edge of the floor, an open surface, degenerate triangles, any unit).
 
 ### Fixed
 - **A mesh of polyhedra no longer diverges in the pressure-velocity coupling.** The Re 100 sphere on the polyhedral mesher's
   mesh diverged within 8 iterations although its worst face was only 57° off orthogonal: the second pressure solve of an
-  iteration made the explicit non-orthogonal correction outgrow the orthogonal part, at the thin wall cells next to tall ones. A mesh with
+  iteration made the explicit non-orthogonal correction outgrow the orthogonal part, at the thin wall cells next to tall ones. A steady run on a mesh with
   more than 8 faces to a cell on average (`FvMesh::faces_per_cell`) now takes no extra pressure pass when the numerics leave
   "Mesh correction passes" automatic (the outer iterations converge the correction; the limited correction
-  holds it too). The run then converges to C_D 1.137 on 87 k polyhedra and 1.144 on 184 k tetrahedra (still falling by 0.25 % per 25 iterations),
+  holds it too); a run in time keeps its passes (not tried on polyhedra). The run then converges to C_D 1.137 on 87 k polyhedra and 1.144 on 184 k tetrahedra (still falling by 0.25 % per 25 iterations),
   against the literature's 1.087 (the mesh and the domain's blockage account for part of the difference); tests in `api/tests/mesher_sphere_fv.rs`.
   Hexahedral and tetrahedral meshes run as before. Not changed here: the trimmed mesh without prism layers
   (`controls.no_prism_layers`) diverges the same way at Re 100, slowly, and converges with 0 passes.

@@ -159,8 +159,12 @@ pub struct OctreeSpec {
     pub buffer_layers: usize,
     /// One cell layer between z = min and z = max, never refined in z.
     pub two_d: bool,
-    /// Stop with an error above this many cells.
+    /// Stop with an error above this many cubes of the octree (the cells of the trimmed mesh).
     pub max_cells: usize,
+    /// How many cells of the mesh made a cube of the octree comes to, about: 1 for the trimmed
+    /// mesh, more for the meshers that cut the cubes up. Only the words of the "too many cells"
+    /// error and the progress of refining use it, which speak of cells of the mesh.
+    pub cells_per_cube: f64,
     /// Surfaces (indices into `surfaces`) that close one solid only together: a part split
     /// into named faces, each its own patch. A body surface in no group closes a solid alone.
     pub joined: Vec<Vec<usize>>,
@@ -184,6 +188,7 @@ impl OctreeSpec {
             buffer_layers: 3,
             two_d: false,
             max_cells: MAX_CELLS,
+            cells_per_cube: 1.0,
             joined: vec![],
         }
     }
@@ -645,8 +650,16 @@ fn refine_tree(spec: &OctreeSpec, progress: &Progress) -> Result<(Lattice, Tree)
         }
     }
     let too_many = |n: usize| {
+        // the limit is on cubes; the words are about cells of the mesh made
         let n = spec.max_cells.min(n);
-        let limit = if n >= 1_000_000 && n.is_multiple_of(1_000_000) { format!("{} million", n / 1_000_000) } else { n.to_string() };
+        let cells = (n as f64 * spec.cells_per_cube.max(1.0)).round() as usize;
+        let limit = if cells >= 1_000_000 && cells.is_multiple_of(1_000_000) {
+            format!("{} million", cells / 1_000_000)
+        } else if cells >= 1_000_000 {
+            format!("{:.1} million", cells as f64 / 1e6)
+        } else {
+            cells.to_string()
+        };
         MeshError::Topology(format!("the mesh would have more than {limit} cells, the mesher's limit: a larger base size or larger refinement sizes keep it under"))
     };
     // how far refining is, against the cells expected (when they are known)
@@ -657,7 +670,7 @@ fn refine_tree(spec: &OctreeSpec, progress: &Progress) -> Result<(Lattice, Tree)
         if popped.is_multiple_of(4096) {
             progress.check()?;
             if expected > 0 {
-                progress.at(Stage::Refine, 0.6 * (tree.leaves.len() as f64 / expected as f64).min(1.0));
+                progress.at(Stage::Refine, 0.6 * (tree.leaves.len() as f64 * spec.cells_per_cube.max(1.0) / expected as f64).min(1.0));
             }
         }
         let axes = sources.split_axes(&lat, &c);

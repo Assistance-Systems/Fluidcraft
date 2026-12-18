@@ -685,7 +685,7 @@ pub(crate) fn mesh_of(node: &str) -> Option<&str> {
 pub(crate) fn mesh_field(f: &str) -> Option<&'static str> {
     let k = f.trim().to_lowercase().replace('+', "_plus").replace([' ', '-'], "_");
     Some(match k.trim_end_matches('_') {
-        "mesher" | "mesh_type" | "mesher_type" | "mesh_kind" | "cell_type" | "cell_shape" | "element_type" | "mesh_cells" => "mesher",
+        "mesher" | "mesh_type" | "mesher_type" | "mesh_kind" | "cell_shape" | "element_type" => "mesher",
         "base_size" | "base" | "base_cell_size" => "base_size",
         "surface_size" | "surface_cell_size" | "target_surface_size" => "surface_size",
         "curvature" | "curvature_refinement" | "points_per_circle" | "surface_curvature" | "curvature_points" => "curvature",

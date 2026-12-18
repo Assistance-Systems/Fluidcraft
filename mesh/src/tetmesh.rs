@@ -76,6 +76,12 @@ pub struct TetReport {
     pub cuts: usize,
     /// Tetrahedra whose volume is nearly zero.
     pub flat: usize,
+    /// Tetrahedra of the lattice the warping turned inside out (the node moved through the
+    /// opposite face).
+    pub inverted: usize,
+    /// Cut positions found from the distances to the surface, not from where a triangle crosses
+    /// the edge (a surface that is open or crosses itself, or an edge that grazes it).
+    pub guessed: usize,
     /// What the smoothing did.
     pub smoothing: crate::optimise::OptimiseReport,
 }
@@ -294,6 +300,25 @@ pub fn generate_with(spec: &OctreeSpec, opts: &TetOptions, progress: &Progress) 
     };
     let side: Vec<u8> = x.iter().map(|&p| on_side(p)).collect();
 
+    // a node on a side of the domain and on a part's surface, with the part on the domain's side
+    // of it (a part resting on the floor, its face flat on it): only the part is round the node
+    // inside the domain, and the node is inside. Left on the surface, the wall would reach the
+    // floor at the nearest node, up to half a cell off
+    let mut covered = vec![false; n];
+    for i in 0..n {
+        if side[i] != 0 && near[i].is_some_and(|(d, _, _)| d < 1e-12 * lmax[i]) {
+            let mut inward = [0.0; 3];
+            for (a, v) in inward.iter_mut().enumerate() {
+                *v = f64::from(side[i] >> (2 * a) & 1) - f64::from(side[i] >> (2 * a + 1) & 1);
+            }
+            let probe = add(x[i], scale(inward, 1e-6 * lmax[i] / norm(inward).max(1.0)));
+            if bodies.inside(probe) {
+                sign[i] = -1;
+                covered[i] = true;
+            }
+        }
+    }
+
     // where the surface crosses every edge that has a node outside and one inside, as fractions
     // of the edge from its outside node to the first and to the last crossing
     let crossed: Vec<usize> = (0..edges.len())
@@ -310,12 +335,14 @@ pub fn generate_with(spec: &OctreeSpec, opts: &TetOptions, progress: &Progress) 
             (b, a)
         }
     };
+    let guessed = std::sync::atomic::AtomicUsize::new(0);
     let hit: Vec<(f64, f64)> = crossed
         .par_iter()
         .map(|&k| {
             let (p, m) = outside_first(k);
             bodies.crossings(x[p], x[m]).unwrap_or_else(|| {
                 // no triangle found on the segment: the zero of the interpolated distance
+                guessed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let t = match (near[p], near[m]) {
                     (Some((dp, _, _)), Some((dm, _, _))) => dp / (dp + dm).max(1e-300),
                     _ => 0.5,
@@ -324,25 +351,30 @@ pub fn generate_with(spec: &OctreeSpec, opts: &TetOptions, progress: &Progress) 
             })
         })
         .collect();
+    report.guessed = guessed.into_inner();
     let along = |x: &[V3], p: usize, m: usize, t: f64| add(x[p], scale(sub(x[m], x[p]), t));
 
     // warping: a node moves along its edge to the crossing when the crossing is near it
+    let in_side = |a: usize, b: usize| side[a] & side[b] == side[a];
+    let lattice_x = x.clone();
     let mut state: Vec<i8> = sign.clone();
     let mut warp_to: Vec<Option<(f64, V3)>> = vec![None; n];
     if opts.warp > 0.0 {
         for (&k, &(tf, tl)) in crossed.iter().zip(&hit) {
             let (p, m) = outside_first(k);
             let len = norm(sub(x[p], x[m]));
-            if tf < opts.warp && side[p] == 0 && warp_to[p].is_none_or(|w| tf * len < w.0) {
+            // a node on a side of the domain moves only along an edge that lies in that side
+            if tf < opts.warp && in_side(p, m) && warp_to[p].is_none_or(|w| tf * len < w.0) {
                 warp_to[p] = Some((tf * len, along(&x, p, m, tf)));
             }
-            if 1.0 - tl < opts.warp && side[m] == 0 && warp_to[m].is_none_or(|w| (1.0 - tl) * len < w.0) {
+            if 1.0 - tl < opts.warp && in_side(m, p) && warp_to[m].is_none_or(|w| (1.0 - tl) * len < w.0) {
                 warp_to[m] = Some(((1.0 - tl) * len, along(&x, p, m, tl)));
             }
         }
     }
     for i in 0..n {
-        let on_surface = near[i].is_some_and(|(d, _, _)| d < 1e-12 * lmax[i]);
+        // (a covered node is inside, and moves onto the surface like the others, when it is near it)
+        let on_surface = !covered[i] && near[i].is_some_and(|(d, _, _)| d < 1e-12 * lmax[i]);
         if on_surface || warp_to[i].is_some() {
             if let (false, Some((_, at))) = (on_surface, warp_to[i]) {
                 x[i] = at;
@@ -351,6 +383,11 @@ pub fn generate_with(spec: &OctreeSpec, opts: &TetOptions, progress: &Progress) 
             report.warped += 1;
         }
     }
+
+    // a warp must not turn a tetrahedron of the lattice inside out (one that is inside a part, all
+    // its nodes inside or on the surface, is cut away and does not matter)
+    report.inverted = lat_tets.par_iter().filter(|t| t.iter().any(|&i| state[i] > 0) && volume(&lattice_x, t) * volume(&x, t) < 0.0).count();
+    drop(lattice_x);
 
     // the cut nodes, one on every edge between a node outside and a node inside
     let mut cut_of = vec![u32::MAX; edges.len()];
@@ -392,6 +429,11 @@ pub fn generate_with(spec: &OctreeSpec, opts: &TetOptions, progress: &Progress) 
         pull_cut(t, &s, &edge_cut, &mut tets);
     }
     progress.at(Stage::Snap, 0.9);
+    if tets.is_empty() {
+        return Err(MeshError::Topology(
+            "every cell of the domain is inside a part: the part is larger than the domain, or its size is in the wrong unit (a size in mm read as m)".into(),
+        ));
+    }
 
     // orient them, and set aside the flat ones' count
     let mut flat = 0;
@@ -474,7 +516,47 @@ pub fn generate_with(spec: &OctreeSpec, opts: &TetOptions, progress: &Progress) 
     } else {
         mesh
     };
-    Ok(TetMesh { mesh, sizes: lattice.sizes, report, warnings: lattice.warnings })
+    // what the cut did, in words, and whether every part is in the mesh
+    let mut warnings = lattice.warnings;
+    if report.inverted > 0 {
+        warnings.push(format!(
+            "the warping turned {} tetrahedra of the lattice inside out: cells next to the surface may overlap",
+            report.inverted
+        ));
+    }
+    if report.guessed * 100 > crossed.len().max(1) {
+        warnings.push(format!(
+            "{} of the {} places where a part's surface crosses the lattice were found from the distances, not from the triangles: is the surface open, or does it cross itself?",
+            report.guessed,
+            crossed.len()
+        ));
+    }
+    let mut missing: Vec<&str> = Vec::new();
+    for (k, body) in bodies_spec.iter().enumerate() {
+        let patch = &mesh.patches()[first_body + k];
+        if patch.len == 0 {
+            missing.push(&body.name);
+            continue;
+        }
+        let surface: f64 = body.triangles.iter().map(|t| 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0])))).sum();
+        let wall: f64 = patch.faces().map(|f| norm(mesh.face_areas()[f])).sum();
+        if surface > 0.0 && !(0.4 * surface..=2.5 * surface).contains(&wall) {
+            warnings.push(format!(
+                "the wall of {} has {:.3e} m² in the mesh against {:.3e} m² in the part's surface: check the mesh at the part",
+                body.name, wall, surface
+            ));
+        }
+    }
+    if !bodies_spec.is_empty() && missing.len() == bodies_spec.len() {
+        return Err(MeshError::Topology(format!(
+            "no cell of the mesh touches {}: the part is smaller than the cells around it, outside the domain, or its size is in the wrong unit",
+            missing.join(", ")
+        )));
+    }
+    for name in missing {
+        warnings.push(format!("{name} is not in the mesh: it is smaller than the cells around it, or outside the domain, so it has no wall"));
+    }
+    Ok(TetMesh { mesh, sizes: lattice.sizes, report, warnings })
 }
 
 /// Signed volume of a tetrahedron (positive when its fourth node lies on the side of the triangle
@@ -620,6 +702,40 @@ mod tests {
         assert!((area - exact).abs() / exact < 0.03, "{area} {exact}");
         let q = crate::quality::check(m);
         println!("tets {} nonorth {:.1} skew {:.2} bad {}", m.n_cells(), q.max_non_orthogonality, q.max_skewness, q.n_bad_cells);
+        // closed cells with volume, no warp through a neighbour, and nothing to warn about
+        assert!(q.ok(), "{q:?}");
+        assert_eq!(tm.report.inverted, 0, "{:?}", tm.report);
+        assert!(tm.report.guessed * 100 <= tm.report.cuts.max(1), "{:?}", tm.report);
+        assert!(tm.warnings.is_empty(), "{:?}", tm.warnings);
+    }
+
+    #[test]
+    fn a_part_larger_than_the_domain_is_an_error_that_says_so() {
+        // the whole domain lies inside a ball of radius 5
+        let spec = sphere_spec(0.5, 0.5, 5.0);
+        let e = generate(&spec, &TetOptions::default()).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(e.contains("inside a part") && e.contains("unit"), "{e:?}");
+    }
+
+    #[test]
+    fn a_part_smaller_than_the_cells_is_an_error_when_it_is_alone_and_a_warning_beside_another() {
+        let speck = |c: V3, r: f64| Surface {
+            name: "Speck".into(),
+            triangles: triangulate(&|p| norm(sub(p, c)) - r, c.map(|v| v - 1.2 * r), c.map(|v| v + 1.2 * r), r / 6.0),
+            size: Some(0.5),
+            remove_inside: true,
+        };
+        // a speck inside one lattice cell: no edge crosses it
+        let mut spec = OctreeSpec::new([-1.0; 3], [1.0; 3], 0.5);
+        spec.surfaces.push(speck([0.11, 0.07, 0.05], 0.01));
+        let e = generate(&spec, &TetOptions::default()).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(e.contains("no cell of the mesh touches Speck") && e.contains("smaller than the cells"), "{e:?}");
+        // beside a ball that is cut out, it is named, and the ball is meshed
+        let mut spec = sphere_spec(0.5, 0.1, 0.3);
+        spec.surfaces.push(speck([0.61, 0.57, 0.55], 0.01));
+        let tm = generate(&spec, &TetOptions::default()).unwrap();
+        assert!(tm.warnings.iter().any(|w| w.starts_with("Speck is not in the mesh")), "{:?}", tm.warnings);
+        assert!(tm.mesh.patch("Ball").is_some_and(|p| p.len > 0));
     }
 
     #[test]
@@ -636,5 +752,8 @@ mod tests {
         let mean = hist.iter().map(|h| h.0 * h.1).sum::<usize>() as f64 / total as f64;
         println!("cells {} mean faces {:.1} nonorth {:.1} skew {:.2} bad {}", d.n_cells(), mean, q.max_non_orthogonality, q.max_skewness, q.n_bad_cells);
         println!("hist {:?}", hist);
+        // the cells are closed, and are polyhedra: nothing of the tetrahedra is left
+        assert!(q.ok(), "{q:?}");
+        assert!(mean > 10.0 && hist.iter().all(|&(faces, _)| faces != 4), "{hist:?}");
     }
 }

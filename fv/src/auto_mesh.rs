@@ -1033,24 +1033,50 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
     })
 }
 
-/// Polyhedra to a cube of the octree, about (with room for the finer cells next to the parts),
-/// for the cap on the cells of a polyhedral mesh.
-const POLYHEDRA_PER_LEAF: usize = 3;
+/// How many cells a mesher makes to a cube of the octree, about, as measured on a sphere and on
+/// the sleigh: one for the trimmed mesh, 2.3 for the dual of the tetrahedra (a cell at the centre
+/// of every cube and one at a corner), 12 and a bit for the tetrahedra (the cut and the parts
+/// take some away, and the finer cells next to the parts some more).
+pub fn cells_per_cube(mesher: Mesher) -> f64 {
+    match mesher {
+        Mesher::Trimmed => 1.0,
+        Mesher::Polyhedral => 2.3,
+        Mesher::Tet => 12.5,
+    }
+}
 
-/// Tetrahedra to a cube of the octree, about, for the cap on the cells of a tetrahedral mesh.
-const TETS_PER_LEAF: usize = 13;
+/// Tetrahedra to a cube of the octree the cap on the tetrahedra is made for: a cube makes 12.5, and
+/// 13 leaves room.
+const CUT_TETS_PER_CUBE: usize = 13;
+
+/// The most cubes of the octree a mesher cuts up. Both the tetrahedral and the polyhedral mesher
+/// make the tetrahedra first and hold a few hundred bytes for each while they do (the dual is
+/// made from them), so one cap on the tetrahedra holds for both: the polyhedral mesher's limit
+/// in cells is then the lower one.
+pub fn cube_limit(mesher: Mesher) -> usize {
+    match mesher {
+        Mesher::Trimmed => fluidcraft_mesh::octree::MAX_CELLS,
+        Mesher::Polyhedral | Mesher::Tet => (fluidcraft_mesh::octree::MAX_CELLS / CUT_TETS_PER_CUBE).max(1),
+    }
+}
+
+/// The most cells a mesher makes: above it meshing stops with an error (20 million for the
+/// trimmed mesh, 19 million tetrahedra, 3.5 million polyhedra).
+pub fn cell_limit(mesher: Mesher) -> usize {
+    (cube_limit(mesher) as f64 * cells_per_cube(mesher)).round() as usize
+}
 
 /// The tetrahedral or polyhedral mesh of a plan ([`Mesher`]): the octree's lattice of
 /// tetrahedra cut along the parts ([`fluidcraft_mesh::tetmesh`]), and for polyhedral cells its
 /// dual. The cut puts nodes on the part surface, so there is no snapping.
 fn generate_cut(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Result<AutoMesh, String> {
     let mut warnings = plan.warnings();
-    // The cap on the cells counts the octree's cubes, and a cube makes 2 polyhedra (the dual has a
-    // cell at the centre of every cube and one at a corner) or 12 tetrahedra: the cap is on the
-    // cells of the mesh made.
+    // The cap counts the octree's cubes ([`cube_limit`]); the words of its error and the progress
+    // of refining speak of the cells of the mesh made.
     let spec = &{
         let mut s = spec.clone();
-        s.max_cells = (s.max_cells / if plan.controls.mesher == Mesher::Polyhedral { POLYHEDRA_PER_LEAF } else { TETS_PER_LEAF }).max(1);
+        s.max_cells = s.max_cells.min(cube_limit(plan.controls.mesher));
+        s.cells_per_cube = cells_per_cube(plan.controls.mesher);
         s
     };
     let tm = fluidcraft_mesh::tetmesh::generate_with(spec, &fluidcraft_mesh::tetmesh::TetOptions::default(), progress).map_err(mesh_error)?;
@@ -1069,6 +1095,12 @@ fn generate_cut(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Resu
     let quality = summary(&mesh);
     if quality.bad_cells > 0 {
         warnings.push(format!("{} cells have a face above 70° non-orthogonality or no volume", quality.bad_cells));
+    }
+    if let Some(q) = quality.detail.as_ref().filter(|q| !q.ok()) {
+        warnings.push(format!(
+            "the mesh has cells that are not closed (the faces of a cell leave a gap of up to {:.0e} of their area): the solver cannot use it; try the other mesher or another base size",
+            q.max_open_ratio
+        ));
     }
     progress.at(Stage::Check, 1.0);
     Ok(AutoMesh { mesh, quality, snap: SnapReport::default(), layers: LayerReport::default(), warnings })
@@ -1346,6 +1378,16 @@ mod tests {
         // the cube is cut out
         let fluid = (p.max[0] - p.min[0]) * (p.max[1] - p.min[1]) * (p.max[2] - p.min[2]) - 0.16;
         assert!((a.mesh.volume() - fluid).abs() < 0.05, "{} vs {fluid}", a.mesh.volume());
+    }
+
+    #[test]
+    fn the_cell_limits_follow_what_each_mesher_makes_of_a_cube() {
+        assert_eq!(cell_limit(Mesher::Trimmed), 20_000_000);
+        let (tet, poly) = (cell_limit(Mesher::Tet), cell_limit(Mesher::Polyhedral));
+        assert!((19_000_000..20_000_000).contains(&tet) && (3_400_000..3_700_000).contains(&poly), "{tet} {poly}");
+        // the dual is made of the tetrahedra: one cap on the cubes holds for both
+        assert_eq!(cube_limit(Mesher::Tet), cube_limit(Mesher::Polyhedral));
+        assert_eq!(cube_limit(Mesher::Trimmed), 20_000_000);
     }
 
     #[test]

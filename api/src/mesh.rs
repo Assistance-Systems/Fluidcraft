@@ -414,9 +414,14 @@ impl Recipe {
     }
 
     /// The most cells the mesher makes, for a mesh made by the octree mesher (automated, sea):
-    /// above it meshing stops with an error.
+    /// above it meshing stops with an error. The tetrahedral and polyhedral meshers stop sooner
+    /// than the trimmed one ([`fluidcraft_fv::auto_mesh::cell_limit`]).
     pub fn cell_limit(&self) -> Option<usize> {
-        matches!(self, Recipe::Auto(_) | Recipe::Sea { .. }).then_some(fluidcraft_mesh::octree::MAX_CELLS)
+        match self {
+            Recipe::Auto(p) => Some(fluidcraft_fv::auto_mesh::cell_limit(p.controls.mesher)),
+            Recipe::Sea { .. } => Some(fluidcraft_mesh::octree::MAX_CELLS),
+            _ => None,
+        }
     }
 
     /// Make the mesh now and check it.
@@ -530,10 +535,10 @@ pub fn estimate_cells(p: &MeshPlan) -> usize {
     // where the cut and the bodies take some away) or make a polyhedron at each cube's centre and
     // corner (2.3 to a cube, as measured), and make no prism layers yet
     let cubes = far + shell + wake + zones;
+    let per_cube = fluidcraft_fv::auto_mesh::cells_per_cube(p.controls.mesher);
     match p.controls.mesher {
         fluidcraft::case::Mesher::Trimmed => (cubes + prisms).round() as usize,
-        fluidcraft::case::Mesher::Polyhedral => (2.3 * cubes).round() as usize,
-        fluidcraft::case::Mesher::Tet => (12.5 * cubes).round() as usize,
+        _ => (per_cube * cubes).round() as usize,
     }
 }
 
@@ -925,7 +930,11 @@ pub struct MeshStatus {
 /// What the mesher's cell limit means for a mesh planned with about `planned` cells: "the mesher
 /// stops above 20 M cells", and what to do when the plan comes near it.
 pub fn cell_limit_text(planned: Option<usize>, limit: usize) -> String {
-    let m = |n: usize| if n >= 1_000_000 { format!("{:.0} M", n as f64 / 1e6) } else { crate::meshcheck::count(n) };
+    let m = |n: usize| match n {
+        10_000_000.. => format!("{:.0} M", n as f64 / 1e6),
+        1_000_000.. => format!("{:.1} M", n as f64 / 1e6),
+        _ => crate::meshcheck::count(n),
+    };
     match planned {
         Some(n) if n > limit => format!("about {} cells planned, above the mesher's limit of {} cells: meshing would stop; a larger base size or larger refinement sizes keep it under", m(n), m(limit)),
         Some(n) if n as f64 > 0.8 * limit as f64 => format!("about {} cells planned, near the mesher's limit of {} cells (the count is an estimate): meshing stops above it", m(n), m(limit)),

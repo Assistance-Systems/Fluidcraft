@@ -96,6 +96,14 @@ pub fn dual(tets: &PolyMesh) -> Result<PolyMesh, MeshError> {
             (o[0], o[1])
         };
         let ring = order_ring(around, &link);
+        if ring.len() != around.len() {
+            // two chains round the edge: a line where parts, or a part and a side of the domain, touch
+            let m = scale(add(x[a], x[b]), 0.5);
+            return Err(MeshError::Topology(format!(
+                "the tetrahedra round an edge near ({:.4}, {:.4}, {:.4}) do not make one ring or one chain: two parts, or a part and a side of the domain, touch along a line there, which the polyhedral mesher cannot make cells at (the tetrahedral and the trimmed mesher can); a gap of a cell between them lets it",
+                m[0], m[1], m[2]
+            )));
+        }
         let mut face: Vec<usize> = Vec::new();
         let is_boundary = bedge_tris.contains_key(&(a, b));
         if is_boundary {
@@ -180,11 +188,19 @@ pub fn dual(tets: &PolyMesh) -> Result<PolyMesh, MeshError> {
     }
     let pts: Vec<V3> = old_of_new.iter().map(|&o| pts[o]).collect();
     let specs: Vec<PatchSpec> = tets.patches().iter().map(|p| PatchSpec::new(p.name.clone(), p.kind)).collect();
-    build(pts, &cells, &specs, |face, _| {
+    let unmatched = std::cell::Cell::new(0usize);
+    let mesh = build(pts, &cells, &specs, |face, _| {
         let mut k: Vec<usize> = face.iter().map(|&n| old_of_new[n]).collect();
         k.sort_unstable();
-        boundary_faces.get(&k).copied().unwrap_or(0)
-    })
+        boundary_faces.get(&k).copied().unwrap_or_else(|| {
+            unmatched.set(unmatched.get() + 1);
+            0
+        })
+    })?;
+    if unmatched.get() > 0 {
+        return Err(MeshError::Topology(format!("{} faces of the dual belong to no patch of the tetrahedral mesh: its boundary is not closed", unmatched.get())));
+    }
+    Ok(mesh)
 }
 
 /// The point id of the centroid of boundary triangle `f` (face of `tets`), made when first needed.
@@ -356,6 +372,16 @@ mod tests {
         let sizes: Vec<usize> = d.patch("all").unwrap().faces().map(|f| d.face(f).len()).collect();
         assert_eq!((sizes.iter().filter(|&&n| n == 6).count(), sizes.iter().filter(|&&n| n == 4).count(), sizes.len()), (6, 6, 12), "{sizes:?}");
         assert!(d.cell_volumes().iter().all(|&v| v > 0.0));
+    }
+
+    #[test]
+    fn two_parts_touching_along_a_line_are_an_error_that_says_where() {
+        // two tetrahedra with only an edge in common (the z axis from 0 to 1), one on each side of x = 0
+        let x = vec![[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.3], [0.5, 0.8, 0.6], [-1.0, 0.0, 0.3], [-0.5, -0.8, 0.6]];
+        let tet = |t: [usize; 4]| vec![vec![t[1], t[2], t[3]], vec![t[0], t[3], t[2]], vec![t[0], t[1], t[3]], vec![t[0], t[2], t[1]]];
+        let m = build(x, &[tet([0, 1, 2, 3]), tet([0, 1, 4, 5])], &[PatchSpec::new("all", crate::PatchKind::Wall)], |_, _| 0).unwrap();
+        let e = dual(&m).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(e.contains("touch along a line") && e.contains("(0.0000, 0.0000, 0.5000)"), "{e:?}");
     }
 
     #[test]
