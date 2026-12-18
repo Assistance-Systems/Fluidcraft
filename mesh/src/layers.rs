@@ -54,6 +54,17 @@ pub struct LayerSpec {
     pub max_non_orthogonality: f64,
 }
 
+impl LayerSpec {
+    /// `layers` prisms on `patches`, the first `first` thick and each `ratio` times the one below
+    /// it, with the automated mesher's other settings: a stack may take half a wall cell, no prism
+    /// is retracted for leaning, and no cell next to a stack passes 70° (the wall faces where that
+    /// cannot be kept go bare). A caller that sets every field by hand stops compiling when one
+    /// is added; this one does not.
+    pub fn new(patches: Vec<String>, layers: usize, first: f64, ratio: f64) -> Self {
+        LayerSpec { patches, layers, first, ratio, max_fraction: 0.5, max_lean_deg: 90.0, max_non_orthogonality: 70.0 }
+    }
+}
+
 /// The share of its height a stack keeps at its very end: a stack thinned to nothing would
 /// leave tetrahedra of collapsed prisms (skewness in the hundreds), and at a tenth of it the wall
 /// points shared with the bare face are lifted off the surface by 10 % of the stack at most.
@@ -1174,6 +1185,13 @@ mod tests {
     /// The unit normal in the x-z plane that stands `deg` degrees from +z toward +x.
     fn tilted(deg: f64) -> V3 {
         [deg.to_radians().sin(), 0.0, deg.to_radians().cos()]
+    }
+
+    #[test]
+    fn a_spec_made_with_new_has_the_automated_meshers_settings() {
+        let s = LayerSpec::new(vec!["wall".into()], 12, 1e-4, 1.3);
+        assert_eq!((s.patches.as_slice(), s.layers, s.first, s.ratio), (&["wall".to_string()][..], 12, 1e-4, 1.3));
+        assert_eq!((s.max_fraction, s.max_lean_deg, s.max_non_orthogonality), (0.5, 90.0, 70.0));
     }
 
     #[test]

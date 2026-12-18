@@ -23,8 +23,9 @@ format or the command layer. The Windows package carries the newest version's no
   non-orthogonality and warns how many wall faces stay bare. Causes, each found by measuring the
   mesh: the centre of a thin prism over a warped wall face was computed from one plane per face and
   landed behind the face, and even the volume centroid of such a cell lies far off the surface
-  (cell geometry is now exact for warped cells, and a cell thinner than a tenth of its width has
-  its centre at the middle of its faces); a stepped wall snapped onto a shallow surface had sliver
+  (a cell thinner than a tenth of its width now has its centre at the middle of its faces and,
+  with a warped face, its volume from the triangles of that face; thick cells and the thin cells
+  of structured meshes keep what they had); a stepped wall snapped onto a shallow surface had sliver
   faces that layers cannot stand on (the snapped wall points now slide along the surface until the
   faces are even); and a few failing faces made the whole stack thinner or dropped it (the stacks
   are now thinned only at the wall faces whose prisms would fold or leave a cell above 70°, down to

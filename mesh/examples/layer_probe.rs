@@ -1,5 +1,6 @@
 //! Grow prism layers on a mesh saved by the automated mesher (FC_DBG_DUMP=dir) and report what
 //! happens: `layer_probe <polyMesh dir> <patch,patch> <first> <ratio> <layers> [fraction] [max non-orthogonality]`.
+//! `FC_DBG_SKEW=1` also counts the faces by skewness and lists the worst.
 use fluidcraft_mesh::layers::{add_layers, LayerSpec};
 use fluidcraft_mesh::{foam, quality};
 use std::path::Path;
@@ -34,6 +35,42 @@ fn main() {
                 r.layers, r.prism_cells, r.unlayered_faces, n_wall, 100.0 * r.unlayered_faces as f64 / n_wall.max(1) as f64, r.thinned_points, r.min_share, r.thin_faces
             );
             println!("after: cells {} bad cells {} max non-orthogonality {:.1} max skewness {:.1}", g.n_cells(), q.n_bad_cells, q.max_non_orthogonality, q.max_skewness);
+            if std::env::var("FC_DBG_SKEW").is_ok() {
+                let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+                let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+                let norm = |a: [f64; 3]| dot(a, a).sqrt();
+                let (fc, fa, cc, vol) = (g.face_centres(), g.face_areas(), g.cell_centres(), g.cell_volumes());
+                let (own, nb) = (g.owner(), g.neighbour());
+                let thin = |c: usize| -> f64 {
+                    let w = g.cell_faces(c).iter().map(|&f| norm(fa[f])).fold(0.0, f64::max);
+                    vol[c] / (w * w.sqrt()).max(1e-300)
+                };
+                let mut rows = Vec::new();
+                for f in 0..g.n_internal_faces() {
+                    let d = sub(cc[nb[f]], cc[own[f]]);
+                    let s = fa[f];
+                    let denom = dot(d, s);
+                    let skew = if denom.abs() > 1e-300 {
+                        let t = dot(sub(fc[f], cc[own[f]]), s) / denom;
+                        let x = [cc[own[f]][0] + t * d[0], cc[own[f]][1] + t * d[1], cc[own[f]][2] + t * d[2]];
+                        norm(sub(fc[f], x)) / norm(d).max(1e-300)
+                    } else {
+                        0.0
+                    };
+                    rows.push((skew, f));
+                }
+                for lim in [1.0, 10.0, 100.0, 1e3, 1e4] {
+                    println!("faces with skewness above {lim}: {}", rows.iter().filter(|r| r.0 > lim).count());
+                }
+                rows.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+                for &(skew, f) in rows.iter().take(15) {
+                    let (o, n) = (own[f], nb[f]);
+                    println!(
+                        "skew {skew:.1} face {f} ({} points, area {:e}) at {:?}: owner {o} thin {:.4} vol {:e} faces {}; nbr {n} thin {:.4} vol {:e} faces {}; |d| {:e}",
+                        g.face(f).len(), norm(fa[f]), fc[f], thin(o), vol[o], g.cell_faces(o).len(), thin(n), vol[n], g.cell_faces(n).len(), norm(sub(cc[n], cc[o]))
+                    );
+                }
+            }
             // where the bad cells are: prisms (a point added by the layers), or core cells that
             // the layers pushed (a point moved), or cells the layers never touched
             let np0 = m.n_points();
