@@ -21,15 +21,15 @@ format or the command layer. The Windows package carries the newest version's no
   submission); they add `3 + g` dispatches, g the groups of eight classes (5 with ten classes). The CPU's results are unchanged, bit for
   bit (`PopBal::cell_sources` is public and hidden, for the tests). On a software Vulkan device in 64-bit numbers the kernel agrees with
   `PopBal::sources` cell by cell, for random classes at dissipation rates of 1e-4 to 50 W/kg, volume fractions of 1e-9 to 0.4 and steps of
-  0.1 ms to 1 s, to 2.7e-15 (Prince and Blanch), 3.0e-15 (Luo and Svendsen) and 1.2e-14 (both, with a floor and a volume scale of the
+  0.1 ms to 1 s, to 7.6e-16 (Prince and Blanch), 3.0e-15 (Luo and Svendsen) and 1.3e-14 (both, with a floor and a volume scale of the
   bubbles) of the cell's volume fraction and bit for bit for the constant kernels, also where the inner loop runs out its 400 steps (up to
   30558 asked); from the state of the CPU's SST column after 8 steps one step of the sources gives the classes to 1.6e-16 and the dissipation
   rate to the last bit; Smoluchowski's constant coalescence and McCoy and Madras's constant break-up run on the device with the CPU's classes
   to the last bit (the number of bubbles 0.17 and 1.55 percent from the exact solutions, the scheme's own departure); the SST column
-  with both kernels (30 steps) agrees to 1.4e-11 in the fields, 4.7e-13 in the volume fraction, 3.0e-13 in the classes and 4.6e-14 in the Sauter
-  diameter, and the same case without the sources ends 4e-2 to 5e-1 away in the classes. In 32-bit numbers (allowed) the column agrees to 8.2e-6
-  in the fields and 2.8e-7 in the classes (20 steps) and the sources from a CPU state to 1.4e-7; in 27648 cell-by-cell results 30 (16 cells) are
-  1e-4 to 1.3e-3 off, all of them cells in which the CPU's own inner loop runs out its 400 steps, where its own 32-bit arithmetic is as far
+  with both kernels (30 steps) agrees to 1.4e-11 in the fields, 4.1e-13 in the volume fraction, 3.0e-13 in the classes and 4.6e-14 in the Sauter
+  diameter, and the same case without the sources ends 5e-2 to 5e-1 away in the classes. In 32-bit numbers (allowed) the column agrees to 7.9e-6
+  in the fields and 2.6e-7 in the classes (20 steps) and the sources from a CPU state to 1.4e-7; in 27648 cell-by-cell results 26 (14 cells) are
+  1e-4 to 2.4e-3 off, all of them cells in which the CPU's own inner loop runs out its 400 steps, where its own 32-bit arithmetic is as far
   off. Tests in `fv/tests/gpu_eulerian_popsrc.rs`, `fv/tests/gpu_eulerian_pop.rs` and `fv/tests/eulerian_gpu_blockers.rs`. The speed on a real
   card is not measured yet. See [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
 - **The Eulerian two-fluid model on the GPU path carries the size classes of a population balance and uses the Sauter diameter in every
@@ -204,6 +204,16 @@ format or the command layer. The Windows package carries the newest version's no
   physics' time step, time-accurate (SSP-RK3), sub-cycled at the largest stable step of the explicit
   scheme. Without a time step of yours the run takes the stable one. Restart files carry the time.
   Before, the run was refused with "steady flow only".
+
+### Fixed
+- **Prince and Blanch's coalescence efficiency in the population balance was the square root of what the paper gives.** The efficiency of two
+  bubbles meeting in turbulence is exp(−t/τ), t the time the liquid film between them needs to drain and τ the time they stay in contact
+  (Prince & Blanch 1990; the model's documentation always said so); the code took exp(−√(t/τ)). A pair of 4 mm bubbles at
+  1 W/kg merged 19 % less often than published, and pairs that need longer to drain than they stay in contact merged more often, up to
+  four times at a ratio of 3. Runs with the default coalescence kernel (`prince_blanch`) change; the constant kernels, the break-up and
+  every other model do not, and no validated case depends on it (the pipe bubble-size case is not run yet). A new test
+  (`eulerian_pb_efficiency`) checks the pair rate of eight (dissipation rate, bubble size, scale, factor, film) cases against the formulas
+  written out, to 1e-6, and that it can tell the two forms apart. The device solver's kernel had copied the old form and has the fix too.
 
 ## [0.11.0] – 2026-12-17
 

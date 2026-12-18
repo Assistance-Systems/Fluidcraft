@@ -285,7 +285,8 @@ impl PopBal {
                     let r = 0.5 / (1.0 / (0.5 * dj) + 1.0 / (0.5 * dk));
                     let t_drain = (r.powi(3) * rho_c / (16.0 * sigma.max(1e-12))).sqrt() * ln_film;
                     let tau = r.powf(2.0 / 3.0) / eps.cbrt();
-                    let lam = (-(t_drain / tau).sqrt()).exp();
+                    // the efficiency of Prince & Blanch (1990): exp(-t_drain/tau), the plain ratio of the film's drainage time to the contact time
+                    let lam = (-(t_drain / tau)).exp();
                     hjk[j][k] = factor * theta * lam;
                     hjk[k][j] = hjk[j][k];
                 }

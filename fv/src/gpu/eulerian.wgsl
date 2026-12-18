@@ -1338,7 +1338,7 @@ fn k_eu_pop_src(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgr
                 let r = real(0.5) / (real(1) / (real(0.5) * dj) + real(1) / (real(0.5) * dk));
                 let t_drain = sqrt(r * r * r * rho_c / (real(16) * ib[2])) * ib[5];
                 let tau = eu_pow(r, real(2) / real(3)) / ce;
-                let lam = rexp(-sqrt(t_drain / tau));
+                let lam = rexp(-(t_drain / tau));
                 let h = ib[6] * theta * lam;
                 ps_h[idx] = h;
                 if (h > real(0)) { any_coal = true; }

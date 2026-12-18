@@ -1523,7 +1523,7 @@ macro_rules! cell_sources_in {
                     let r = 0.5 / (1.0 / (0.5 * dj) + 1.0 / (0.5 * dk));
                     let t_drain = (r.powi(3) * rho_c / (16.0 * sigma.max(1e-12))).sqrt() * ln_film;
                     let tau = r.powf(2.0 / 3.0) / eps.cbrt();
-                    let lam = (-(t_drain / tau).sqrt()).exp();
+                    let lam = (-(t_drain / tau)).exp();
                     hjk[j][k] = theta * lam;
                     hjk[k][j] = hjk[j][k];
                 }
@@ -1690,7 +1690,7 @@ fn the_kernels_in_32_bit_numbers_need_no_scaling_of_the_counts_down_to_bubbles_o
 /// takes what is left of the step in one go: an explicit step of several times the stable one, which turns the round-off of the 32-bit classes into a
 /// difference of 1e-3 to 1e-4), and the host's own 32-bit arithmetic (the same expressions in `f32`) is as far from its 64-bit result as the device is, in
 /// the same cell: it is the 32-bit numbers, not the kernel. Every such cell of the sweeps of both turbulent kernels together, bubbles of 0.5 to 12 mm
-/// (steps of 10 ms, where there are two of them in 6 sweeps of 256 cells) and of 10 microns to 1 mm (steps of 10 ms and 0.1 s: 28 of 9216 cells in
+/// (steps of 10 ms, where there are two of them in 6 sweeps of 256 cells) and of 10 microns to 1 mm (steps of 10 ms and 0.1 s: 24 of 9216 cells in
 /// the sweeps of the test above), is checked: 400 steps of the host's loop in 64-bit and in 32-bit numbers, and the host's 32-bit result as far from
 /// its 64-bit one as the device's, within a factor of three.
 #[test]
