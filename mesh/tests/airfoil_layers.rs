@@ -79,5 +79,5 @@ fn a_wing_gets_layers_on_most_wall_faces_and_no_bad_cell() {
     assert!(fluidcraft_mesh::quality::bad_cells(&l).iter().filter(|b| **b).count() <= fluidcraft_mesh::quality::bad_cells(&m).iter().filter(|b| **b).count());
     // every layered wall face has all its layers; some at the sharp trailing edge stay bare
     assert_eq!(r.prism_cells, 10 * (walls - r.unlayered_faces));
-    assert!(r.unlayered_faces * 10 <= walls, "{} of {walls} wall faces without layers", r.unlayered_faces);
+    assert!(r.unlayered_faces * 100 <= 6 * walls, "{} of {walls} wall faces without layers", r.unlayered_faces);
 }

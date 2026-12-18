@@ -33,7 +33,9 @@ fn ball_stl(dir: &Path) -> PathBuf {
     stl
 }
 
-/// Make the case's automated mesh coarse: 0.5 m cells, one prism layer.
+/// Make the case's automated mesh coarse: 0.5 m cells, six prism layers. (A single layer, 0.3 mm
+/// under cells of 30 mm, makes the first outer iterations diverge, and the forces the tests check
+/// are then the sign of a blown-up solution.)
 fn coarse_mesh(s: &mut Session) {
     let name = s.case.solver.mesh.clone();
     for m in s.case.meshes.0.iter_mut().filter(|m| m.name == name) {
@@ -47,7 +49,7 @@ fn coarse_mesh(s: &mut Session) {
         } = &mut m.kind
         {
             *base_size = 0.5;
-            *prism_layers = 1;
+            *prism_layers = 6;
         }
     }
 }

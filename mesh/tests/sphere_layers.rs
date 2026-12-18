@@ -49,16 +49,17 @@ fn spec(first: f64, max_non_orthogonality: f64) -> LayerSpec {
 }
 
 #[test]
-fn micrometre_layers_on_a_snapped_sphere_leave_a_few_wall_faces_bare() {
+fn micrometre_layers_on_a_snapped_sphere_cover_every_wall_face() {
     // a first layer of a micrometre is thinner than the warp of the snapped wall faces: the
-    // prisms over the worst faces fold and those faces go without layers
+    // centre of such a thin cell must stay between its faces (it sits at their mean, not at the
+    // volume centroid, which lies far off the wall), or the prisms over the worst faces fold
     let m = snapped_sphere(0);
     let (l, r) = add_layers(&m, &spec(1e-6, 89.0)).unwrap();
     let q = fluidcraft_mesh::quality::check(&l);
     println!("{r:?}\n{q}");
     assert!(q.ok() && q.n_negative_volumes == 0, "{q}");
-    assert!(r.unlayered_faces * 20 <= m.patch("ball").unwrap().len, "{} bare faces", r.unlayered_faces);
-    assert_eq!(r.prism_cells + 8 * r.unlayered_faces, 8 * m.patch("ball").unwrap().len);
+    assert_eq!(r.unlayered_faces, 0, "{r:?}");
+    assert_eq!(r.prism_cells, 8 * m.patch("ball").unwrap().len);
 }
 
 #[test]

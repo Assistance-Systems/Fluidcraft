@@ -30,8 +30,8 @@ fn main() {
             let n_wall: usize = m.patches().iter().filter(|p| spec.patches.contains(&p.name)).map(|p| p.len).sum();
             let q = quality::check(&g);
             println!(
-                "layers {} prism cells {} unlayered {} of {} wall faces ({:.1}%), thinned points {}, min share {:.3}",
-                r.layers, r.prism_cells, r.unlayered_faces, n_wall, 100.0 * r.unlayered_faces as f64 / n_wall.max(1) as f64, r.thinned_points, r.min_share
+                "layers {} prism cells {} unlayered {} of {} wall faces ({:.1}%), thinned points {}, min share {:.3}, faces under half the plan {}",
+                r.layers, r.prism_cells, r.unlayered_faces, n_wall, 100.0 * r.unlayered_faces as f64 / n_wall.max(1) as f64, r.thinned_points, r.min_share, r.thin_faces
             );
             println!("after: cells {} bad cells {} max non-orthogonality {:.1} max skewness {:.1}", g.n_cells(), q.n_bad_cells, q.max_non_orthogonality, q.max_skewness);
             // where the bad cells are: prisms (a point added by the layers), or core cells that

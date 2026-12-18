@@ -934,7 +934,7 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
             ratio: plan.prism_ratio.value,
             max_fraction: 0.5,
             max_lean_deg: 90.0,
-            // layers retract where a cell next to them would pass 70°
+            // the stacks thin (and at worst end) where a cell next to them would pass 70°
             max_non_orthogonality: 70.0,
         };
         // layers that fail even thinned (a stack folding over warped snapped faces) are tried
@@ -988,12 +988,16 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
         match grown {
             Ok((mesh, r)) => {
                 out.mesh = mesh;
-                if r.min_share < 0.999 {
+                // every layered wall face carries `layers` prism cells
+                let layered = r.prism_cells / r.layers.max(1);
+                if r.thin_faces * 10 > layered {
                     // a surface control's finer cells thin them too (its own warning says so)
                     let finer = plan.surfaces.iter().any(|s| s.layers && s.size < plan.surface_size.value);
                     warnings.push(format!(
-                        "the prism layers were thinned to {:.0}% where {} left the wall cells thin",
-                        100.0 * r.min_share,
+                        "the prism layers are under half their planned thickness on {} of {} wall faces ({:.0}%): {} left the wall cells thin there, or the full stack's prisms would not stand on the wall's shape; a smaller surface size or a thinner stack (fewer layers) fits",
+                        r.thin_faces,
+                        layered,
+                        100.0 * r.thin_faces as f64 / layered.max(1) as f64,
                         if finer { "snapping or a surface control's finer cells" } else { "snapping" }
                     ));
                 }
@@ -1017,8 +1021,7 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
                     ));
                 }
                 if r.unlayered_faces > 0 {
-                    // every layered wall face carries `layers` prism cells
-                    let walls = r.unlayered_faces + r.prism_cells / r.layers.max(1);
+                    let walls = r.unlayered_faces + layered;
                     warnings.push(format!(
                         "{} of {} wall faces ({:.0}%) have no prism layers: their prisms would fold or leave a cell beside them above 70° non-orthogonality (sharp edges, thin parts, a skewed wall); a smaller surface size gives more even wall faces",
                         r.unlayered_faces,

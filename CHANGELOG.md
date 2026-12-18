@@ -18,17 +18,24 @@ format or the command layer. The Windows package carries the newest version's no
 ### Fixed
 - **The automated mesher grows prism layers on a snapped wall where it used to give up.** On the
   Rudolph and sleigh demo (10 m/s, y⁺ 1, 14 layers) it made no layers at all ("NO PRISM LAYERS");
-  it now makes all 14 on 92 % of the wall, adds no cell above 70° non-orthogonality, and warns how
-  many wall faces stay bare. Three causes, each found by measuring the mesh: the centre of a thin
-  prism over a warped wall face was computed from one plane per face and landed behind the face
-  (cell geometry is now exact for such cells); a stepped wall snapped onto a shallow surface had
-  sliver faces that layers cannot stand on (the snapped wall points now slide along the surface
-  until the faces are even); and a few failing faces made the whole stack thinner or dropped it
-  (layers now end where a prism would fold or leave a cell above 70°, thinning out over a few
-  faces so no wedge-shaped gap is left; two ways of thinning a stack are tried and the one that
-  leaves fewer faces bare is kept). The snapping also puts wall points on the part's sharp edges
-  and corners, so an edge is a ridge of the wall and not a chamfer (`FC_FEATURE_ANGLE=0` turns
-  it off). See [the user guide](docs/user-guide.md#meshes-for-the-finite-volume-solver).
+  it now makes all 14 on 99 % of the wall faces, and on a Mach 3.5 variant (a first layer of
+  0.4 µm, 20 layers) on 99 % where 53 % had layers before. It adds no cell above 70°
+  non-orthogonality and warns how many wall faces stay bare. Causes, each found by measuring the
+  mesh: the centre of a thin prism over a warped wall face was computed from one plane per face and
+  landed behind the face, and even the volume centroid of such a cell lies far off the surface
+  (cell geometry is now exact for warped cells, and a cell thinner than a tenth of its width has
+  its centre at the middle of its faces); a stepped wall snapped onto a shallow surface had sliver
+  faces that layers cannot stand on (the snapped wall points now slide along the surface until the
+  faces are even); and a few failing faces made the whole stack thinner or dropped it (the stacks
+  are now thinned only at the wall faces whose prisms would fold or leave a cell above 70°, down to
+  a 128th of their height, and only a face that still fails there goes bare; the growth direction
+  at a sharp edge turns toward the middle of the surrounding normals; parts of the wall that touch
+  along an edge get points of their own). The snapping also puts wall points on the part's sharp
+  edges and corners, so an edge is a ridge of the wall and not a chamfer (`FC_FEATURE_ANGLE=0`
+  turns it off). The wall faces that stay bare sit at knife-sharp wedges and on overlapping or
+  skewed parts of the surface, where no prism of any thickness stands. The mesh's checks now count
+  the wall faces whose stack is under half the planned thickness, not the thinnest point. See
+  [the user guide](docs/user-guide.md#meshes-for-the-finite-volume-solver).
 
 ## [0.11.0] – 2026-12-17
 

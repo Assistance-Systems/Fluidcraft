@@ -111,6 +111,10 @@ fn warped(m: &PolyMesh, f: usize, centre: V3, area: V3) -> bool {
     pts.iter().any(|&q| (dot(sub(p[q], centre), area) / a).abs() > 1e-9 * size)
 }
 
+/// A cell is thin when its volume is under this fraction of its largest face's area times that
+/// area's square root: its thickness is under a tenth of its width.
+const THIN_CELL: f64 = 0.1;
+
 pub(crate) fn cell_geometry(m: &PolyMesh) -> (Vec<V3>, Vec<f64>) {
     let fc = m.face_centres();
     let fa = m.face_areas();
@@ -170,10 +174,78 @@ pub(crate) fn cell_geometry(m: &PolyMesh) -> (Vec<V3>, Vec<f64>) {
                 ctr = add(ctr, scale(pc, v));
             }
             if vol3.abs() > 1e-300 {
+                // The volume centroid of a thin cell over a warped face lies off the face's
+                // surface by more than the cell is thick (the triangles of the warped faces
+                // weigh differently in the volume than in the area), and may lie behind the
+                // wall. The thin cell's centre is where its faces' centres are: the mean of
+                // them weighted by area, half a thickness from the wall face.
+                if vol3 > 0.0 {
+                    let (mut widest, mut total, mut mid) = (0.0f64, 0.0f64, [0.0; 3]);
+                    for &f in faces {
+                        let (x, s) = seen(f, c);
+                        let a = norm(s);
+                        widest = widest.max(a);
+                        total += a;
+                        mid = add(mid, scale(x, a));
+                    }
+                    if total > 0.0 && vol3 / 3.0 < THIN_CELL * widest * widest.sqrt() {
+                        return (scale(mid, 1.0 / total), vol3 / 3.0);
+                    }
+                }
                 (scale(ctr, 1.0 / vol3), vol3 / 3.0)
             } else {
                 (est, 0.0)
             }
         })
         .unzip()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::{build, PatchSpec};
+    use crate::PatchKind;
+
+    /// A hexahedron over a warped quad, `t` thick (the top is the base lifted by `t`, with a slope).
+    fn slab(t: f64) -> PolyMesh {
+        let base = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.05], [1.0, 1.0, 0.45], [0.0, 1.0, 0.0]];
+        let mut pts: Vec<V3> = base.to_vec();
+        // the thickness grows across the slab, as a wall's prism does where the stack is thinned
+        for (i, b) in base.iter().enumerate() {
+            pts.push([b[0], b[1], b[2] + t * (0.7 + 0.2 * i as f64)]);
+        }
+        let cell = vec![
+            vec![0, 3, 2, 1],
+            vec![4, 5, 6, 7],
+            vec![0, 1, 5, 4],
+            vec![1, 2, 6, 5],
+            vec![2, 3, 7, 6],
+            vec![3, 0, 4, 7],
+        ];
+        build(pts, &[cell], &[PatchSpec::new("wall", PatchKind::Wall)], |_, _| 0).unwrap()
+    }
+
+    #[test]
+    fn the_centre_of_a_thin_cell_over_a_warped_face_lies_between_its_faces() {
+        for t in [1e-2, 1e-3, 1e-5] {
+            let m = slab(t);
+            let (fc, fa, cc) = (m.face_centres(), m.face_areas(), m.cell_centres()[0]);
+            let (mut bottom, mut top) = (None, None);
+            for (f, a) in fa.iter().enumerate() {
+                let n = scale(*a, 1.0 / norm(*a));
+                if n[2] < -0.5 {
+                    bottom = Some(f);
+                } else if n[2] > 0.5 {
+                    top = Some(f);
+                }
+            }
+            let (b, u) = (bottom.unwrap(), top.unwrap());
+            // along the normal of the wall face, from its centre to the cell's centre
+            let up = scale(fa[u], 1.0 / norm(fa[u]));
+            let height = dot(sub(cc, fc[b]), up);
+            let gap = dot(sub(fc[u], fc[b]), up);
+            assert!(height > 0.0 && height < gap, "t = {t}: centre {height:e} above the wall face, the faces are {gap:e} apart");
+            assert!(m.cell_volumes()[0] > 0.0);
+        }
+    }
 }
