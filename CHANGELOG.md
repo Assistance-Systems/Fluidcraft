@@ -8,6 +8,36 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **The Eulerian two-fluid model on the GPU path runs the heat between the phases.** `GpuTwoFluid` now takes cases with the energy equation: the
+  temperatures of both phases and the heat they exchange (W/m^3) are on the device, taken by `load` and handed over by `to_host` (so the fields
+  of the case's output that come from them are filled from a device run). `TwoFluid::gpu_blockers()` no longer names the heat; it names a table
+  of thermal conditions that does not hold one for each patch of the case, a condition with a number the device cannot take (not finite, a
+  negative heat transfer coefficient) and heat properties that are not positive finite numbers, and gas expansion and periodic faces still send
+  the run to the CPU, named. After the transport and the population balance's sources, each phase's temperature equation is assembled with the
+  CPU's formulas (the time term of the heat content, implicit upwind convection with the phase's volume flux of the transport, conduction with
+  the continuous phase's conductivity plus the eddy part, the dispersed phase's eddy part where the case sets it, the five thermal conditions
+  of the patches: adiabatic, a wall's temperature, heat flux and convection, and the inlets' temperatures), the two are solved side by side
+  (BiCGStab to the CPU's normalised residual of 1e-12) and the exchange of Ranz and Marshall, or of a constant Nusselt number, follows in every
+  cell with the cell's Sauter diameter, exact over the step. The population balance's sources are the first dispatches of the heat's submission,
+  so they run once and ahead of the heat, as on the CPU. A step with heat costs one submission and one read-back more than one without: 8 and 8
+  (9 and 9 with k-ω SST) against 7 and 7 (8 and 8), also with a population balance, and about 300 dispatches more in the test column of 6 x 16
+  cells (559 against 255 a step); `phase_times()` has the heat as its own share (41 to 47 percent of a laminar step on the software device).
+  **In 32-bit numbers heat is refused by name** (`GpuTwoFluid::new` and `from_device`): the temperatures sit near 300 K, where a 32-bit number is
+  3e-5 K apart from the next, and a heated column drifts from the CPU's by 4.6e-4 K in 20 steps and 1.3e-3 K in 60, its heat balance off by
+  2.3e-4 of the heat that came in after 20 steps (the decision asked for 1e-3 K and 1e-4), so 64-bit numbers and the mixed-precision pressure
+  solve take it. The CPU's results are unchanged, bit for bit (`TwoFluid::heat_step` is public and hidden, for the tests). On a software Vulkan
+  device in 64-bit numbers the exchange alone agrees with the CPU's formulas on 28800 cells to 1.2e-14 of the cell's temperature difference
+  and uniform sand in water relaxes with Ranz and Marshall's time constant to 1.4e-13 (the device's run is the CPU's to 0.0 K); from the CPU's
+  state one heat stage of a closed laminar column agrees to 9.1e-13 K in the temperatures and 2.5e-14 in the heat, each thermal condition of a wall
+  (a temperature, a heat flux of either sign, convection, the four sides with one each) to 8.5e-13 K, an inlet with a pressure outlet to 1.2e-11 K,
+  sand through an inlet to 2.4e-10 K (which is the host's own linear solve: with its tolerance at 1e-16 on both sides 2.8e-13 K), the k-ω SST
+  column to 4.1e-12 K, a mesh of 4900 cells (every kernel in many workgroups) to 2.6e-11 K, and the population balance's sources ahead of the heat to
+  1.7e-13 K, where the other order ends 6.4 K away; flowing columns
+  of 6 x 16 cells over 30 steps agree to 2.8e-10 K in the temperatures, 7.0e-12 in the heat and 1.1e-12 in the fields (laminar, wall temperature and
+  heat flux, constant kernels of the population balance), 9.6e-11 K, 9.3e-12 and 3.6e-13 (k-ω SST, convection wall, the turbulent kernels) and
+  1.7e-10 K (the mixed-precision pressure solve, 20 steps), and the heat balance (the phases' stored heat against what the walls and inlets
+  brought) closes to 1e-12 of the heat that moved. Tests in `fv/tests/gpu_eulerian_heat.rs` and `fv/tests/eulerian_gpu_blockers.rs`. The speed on
+  a real card is not measured yet. See [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
 - **The Eulerian two-fluid model on the GPU path runs the break-up and coalescence of the population balance.** `GpuTwoFluid` now takes
   cases whose population balance has Luo and Svendsen's or the constant break-up and Prince and Blanch's or the constant coalescence
   (2 to 40 classes, the case file's own range): once in a step, after the transport of the classes and before the first pressure correction,

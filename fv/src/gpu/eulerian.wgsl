@@ -1563,3 +1563,218 @@ fn k_eu_cstat(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     ob[c] = abs(dv * ig[0] / vol[c]);
     oc[c] = real(0.5) * max(sc_, sd_) * real(1) / vol[c];
 }
+
+// ---- heat between the phases (work package E8: `TwoFluid::heat_step` in eulerian/thermo.rs) -------------------------------------------------
+//
+// Once per step, after the transport and the population balance's sources and before the correctors: for each phase p.i0 (0 continuous, 1
+// dispersed) the matrix of the implicit upwind convection with the phase's volume flux of the transport (`gc`, `gd`: the boundary faces' too) and the
+// conduction between the cells, with the time term of the heat content (the fraction, floored at EU_ALPHA_MIN, times the volume over dt), two solves,
+// and the exchange between the phases, integrated exactly over the step in each cell.  The matrices are made as the host makes them, in the order of
+// its face loop: the inner faces' kernel makes the off-diagonals and the conduction coefficient d of the face, the boundary faces' the diagonal and
+// source shares of every boundary face (its flux's, then its wall's), the cell kernel adds them to the time term in increasing face order.
+//
+//    tc td   the temperatures of the continuous and the dispersed phase (cells); q the heat of the last step, W/m^3; alpha_old the dispersed fraction before the
+//            transport (the host's `alpha_old`)
+//    tpar    the thermal condition of every boundary face, three planes of nb: the kind (0 none: an empty patch; 1 nothing but the phase's flux crosses; 2 a wall at a
+//            given temperature; 3 a wall with a heat flux; 4 a wall with convection to the surroundings; 5 an inlet), then two numbers: the temperature of the
+//            wall, its heat flux, or its heat transfer coefficient and the ambient temperature; the continuous and the dispersed phase's temperature of the inlet
+//    hcell   two planes of nc: H = h a_i, W/(m^3 K), of the cell's slip and Sauter diameter (`interphase_coefficient`), and rho_d c_pd of the dispersed phase there
+//    shares  three planes of nb: what the boundary face adds to the diagonal with the phase's flux, what it adds to the diagonal as a wall, what it adds to the source
+
+// Per cell (the planes of the arrays have p.n = nc items, which a sweep of the tests may change): the interphase coefficient H = Nu k_c / d 6 alpha / d, with the particle Reynolds number of the cell's slip speed, rho_c |u_r| d / mu_c, and
+// the Nusselt number of Ranz and Marshall, 2 + 0.6 Re^(1/2) Pr^(1/3) (p.i1 = 0; the cube root of Pr is a constant), or a constant one (p.i1 = 1); the
+// diameter is the Sauter mean diameter the interphase forces use (the second plane of `dia`) with a population balance (p.i0 = 1) and the pair's otherwise;
+// rho_d c_pd is the pair's constant until the density of the gas is the cell's own (work package E9).  ia ib ic the continuous phase's velocity, id ie ig the
+// dispersed phase's, ih alpha, ii dia (read when p.i0 is 1); oa hcell; sc 0 rho_c, 1 mu_c, 2 k_c, 3 Pr^(1/3), 4 d, 5 Nu (constant model), 6 rho_d c_pd.
+// Binds 9 arrays and the constants.
+@compute @workgroup_size(256)
+fn k_eu_hprep(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let ur = V(id[c] - ia[c], ie[c] - ib[c], ig[c] - ic[c]);
+    let urm = sqrt(dotv(ur, ur));
+    var d = sc[4];
+    if (p.i0 == 1u) { d = ii[p.n + c]; }
+    let re = sc[0] * abs(urm) * d / sc[1];
+    var nu = sc[5];
+    if (p.i1 == 0u) { nu = real(2) + real(0.6) * sqrt(max(re, real(0))) * sc[3]; }
+    oa[c] = nu * sc[2] / d * real(6) * ih[c] / d;
+    oa[p.n + c] = sc[6];
+}
+
+// The time term of a phase's matrix: its fraction (1 - alpha, or alpha) floored, times the volume over dt, as the diagonal, and the same of the fraction
+// before the transport times the old temperature as the source.  vol; ia alpha, ib alpha_old, ic the phase's old temperature, id ctl (dt); oa diag, ob
+// source; p.i0 the phase.  Binds 7 arrays.
+@compute @workgroup_size(256)
+fn k_eu_hterm(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    var a_new = ia[c];
+    var a_old = ib[c];
+    if (p.i0 == 0u) {
+        a_new = real(1) - a_new;
+        a_old = real(1) - a_old;
+    }
+    oa[c] = max(a_new, EU_ALPHA_MIN) * vol[c] / id[0];
+    ob[c] = max(a_old, EU_ALPHA_MIN) * vol[c] / id[0] * ic[c];
+}
+
+// The inner faces (thread f, p.n = ni): the upwind convection, only what leaves a cell is on its diagonal and only what comes in is off it, and the
+// conduction d = (the face's fraction of the phase) (the diffusivity per unit heat capacity, linear between the cells) |S|^2/(d.S) on both diagonals and
+// in both triangles.  The continuous phase's diffusivity is k_c / (rho_c c_pc) plus the eddy viscosity over the turbulent Prandtl number (p.i1 = 1: id
+// holds it), the dispersed phase's the eddy part alone and only where the case has it (p.i2 = 1).  own, nbr, wt; ia alpha, ib the phase's flux, ic coef,
+// id nut; oa upper, ob lower, oc d; sc 0 k_c / (rho_c c_pc), 1 turbulent Prandtl number; p.i0 the phase.  Binds 11 arrays.
+@compute @workgroup_size(256)
+fn k_eu_hface(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.n) { return; }
+    let po = own[f];
+    let q = nbr[f];
+    let w = wt[f];
+    let gf = ib[f];
+    let fa = w * ia[po] + (real(1) - w) * ia[q];
+    var af = fa;
+    var dp = real(0);
+    var dq = real(0);
+    if (p.i0 == 0u) {
+        af = real(1) - fa;
+        dp = sc[0];
+        dq = sc[0];
+        if (p.i1 == 1u) {
+            dp = dp + id[po] / sc[1];
+            dq = dq + id[q] / sc[1];
+        }
+    } else if (p.i1 == 1u && p.i2 == 1u) {
+        dp = id[po] / sc[1];
+        dq = id[q] / sc[1];
+    }
+    let d = af * (w * dp + (real(1) - w) * dq) * ic[f];
+    var up = real(0);
+    var lo = real(0);
+    if (gf >= real(0)) { lo = -gf; } else { up = gf; }
+    if (d > real(0)) {
+        up = up - d;
+        lo = lo - d;
+    }
+    oa[f] = up;
+    ob[f] = lo;
+    oc[f] = d;
+}
+
+// The boundary faces (thread i is face ni + i, p.n = nb): nothing on the faces of empty patches; an inlet brings its temperature in with what flows in
+// (a source, -g T) and otherwise what flows through carries the cell's temperature out (g on the diagonal, whatever its sign); a wall of the continuous phase
+// adds its condition with the face's conduction through the wall treatment's effective conductivity, k_c plus rho_c c_pc (nu_w - nu_c)+ / Pr_t: a wall
+// temperature T_w (cond on the diagonal, cond T_w on the source), a heat flux q (q |S| / (rho_c c_pc) on the source), or convection to the surroundings
+// (the conductances of the outside, h |S|, and of the fluid next to the wall in series, g_eff / (rho_c c_pc) on the diagonal and times the ambient
+// temperature on the source).  own, sf; ia alpha, ib the phase's flux, ic coef, id tpar, ie the turbulence's wall viscosity of the boundary faces (read
+// when p.i1 = 1; nu_c otherwise); oa the shares; sc 0 rho_c c_pc, 1 k_c, 2 turbulent Prandtl number, 3 nu_c; p.i0 the phase.  Binds 9 arrays.
+@compute @workgroup_size(256)
+fn k_eu_hbnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    let f = p.ni + i;
+    let kind = u32(id[i]);
+    var dg = real(0);
+    var dw = real(0);
+    var s = real(0);
+    if (kind != 0u) {
+        let po = own[f];
+        let gf = ib[f];
+        if (kind == 5u && gf < real(0)) {
+            var tin = id[p.n + i];
+            if (p.i0 == 1u) { tin = id[2u * p.n + i]; }
+            s = -(gf * tin);
+        } else {
+            dg = gf;
+        }
+        if (p.i0 == 0u && kind >= 2u && kind <= 4u) {
+            let af = real(1) - ia[po];
+            let sv = sf_at(f);
+            let area = sqrt(dotv(sv, sv));
+            var nuw = sc[3];
+            if (p.i1 == 1u) { nuw = ie[i]; }
+            let kw = sc[1] + sc[0] * max(nuw - sc[3], real(0)) / sc[2];
+            let cond = af * kw * ic[f] / sc[0];
+            if (kind == 2u) {
+                dw = cond;
+                s = cond * id[p.n + i];
+            } else if (kind == 3u) {
+                s = id[p.n + i] * area / sc[0];
+            } else {
+                let htc = id[p.n + i];
+                var geff = real(0);
+                if (htc * area > real(0)) {
+                    geff = real(1) / (real(1) / (htc * area) + real(1) / max(af * kw * ic[f], TINY));
+                }
+                dw = geff / sc[0];
+                s = geff / sc[0] * id[2u * p.n + i];
+            }
+        }
+    }
+    oa[i] = dg;
+    oa[p.n + i] = dw;
+    oa[2u * p.n + i] = s;
+}
+
+// The diagonal and the source of a phase's matrix: the time term (`k_eu_hterm`) and what every face of the cell adds to it, in increasing face order,
+// as the host's loop over the faces does: the flux that leaves (the owner's side, g >= 0) or the one that comes in with its sign changed (the neighbour's
+// side, g < 0) and the face's conduction d where it is above zero; a boundary face's shares.  own, nbr, cst, cfc; ia the phase's flux, ib d (inner faces),
+// ic the shares of the boundary faces; oa diag, ob source (they hold the time term).  Binds 9 arrays.
+@compute @workgroup_size(256)
+fn k_eu_hcell(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let nb = p.nf - p.ni;
+    var diag = oa[c];
+    var src = ob[c];
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        if (f < p.ni) {
+            let gf = ia[f];
+            if (own[f] == c) {
+                if (gf >= real(0)) { diag = diag + gf; }
+            } else {
+                if (gf < real(0)) { diag = diag - gf; }
+            }
+            let d = ib[f];
+            if (d > real(0)) { diag = diag + d; }
+        } else {
+            let i = f - p.ni;
+            diag = diag + ic[i];
+            diag = diag + ic[nb + i];
+            src = src + ic[2u * nb + i];
+        }
+    }
+    oa[c] = diag;
+    ob[c] = src;
+}
+
+// The exchange between the phases over the step, exactly, in each cell (`heat_step`'s last loop): the heat-capacity-weighted mean of the two solved
+// temperatures stays and their difference decays as exp(-dt H (1/C_c + 1/C_d)), C = alpha rho c_p; a cell without dispersed phase gives it the
+// continuous phase's temperature; the heat of the cell is C_d times the change of the dispersed phase's temperature over dt.  Reads what the solves
+// left and writes the answer elsewhere, so it can run again after every block of iterations.  ia the solved continuous temperature, ib the dispersed
+// phase's, ic alpha, id hcell, ie ctl (dt); oa tc, ob td, oc q; sc 0 rho_c c_pc.  Binds 9 arrays.
+@compute @workgroup_size(256)
+fn k_eu_hexch(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let ad = ic[c];
+    let t_c = ia[c];
+    let before = ib[c];
+    if (ad <= real(0)) {
+        oa[c] = t_c;
+        ob[c] = t_c;
+        oc[c] = real(0);
+        return;
+    }
+    let dt = ie[0];
+    let cc = (real(1) - ad) * sc[0];
+    let cd = ad * id[p.n + c];
+    let mean = (cc * t_c + cd * before) / (cc + cd);
+    let dtemp = (before - t_c) * rexp(-dt * id[c] * (real(1) / cc + real(1) / cd));
+    let t_cn = mean - cd / (cc + cd) * dtemp;
+    let t_dn = mean + cc / (cc + cd) * dtemp;
+    oa[c] = t_cn;
+    ob[c] = t_dn;
+    oc[c] = cd * (t_dn - before) / dt;
+}

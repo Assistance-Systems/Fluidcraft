@@ -5,10 +5,12 @@
 //! (carried with the dispersed phase, with the inlets' own class shares, the Sauter mean diameter in the interphase forces and the break-up and
 //! coalescence of the classes, Luo and Svendsen's and Prince and Blanch's or the constant ones), with walls, symmetry sides, inlets, pressure
 //! outlets and degassing surfaces, with or without the lift force
-//! and Antal's wall lubrication, has no blockers, and every feature the device solver lacks is named in plain words, one entry each, so that
-//! a case that uses it is told why it runs on the CPU. The precision of the device's arithmetic (64-bit, 32-bit, the mixed-precision
-//! pressure solve) is not among the entries: since work package E5 it is a choice made when the device solver is built, not a feature of
-//! the case, and no case is refused for it.
+//! and Antal's wall lubrication, and with heat between the phases (the five thermal conditions of the patches, work package E8), has no
+//! blockers, and every feature the device solver lacks (expanding gas, periodic faces, a table of thermal conditions that does not fit the
+//! patches or holds a number the device cannot take) is named in plain words, one entry each, so that a case that uses it is told why it runs
+//! on the CPU. The precision of the device's arithmetic (64-bit, 32-bit, the mixed-precision pressure solve) is not among the entries: since
+//! work package E5 it is a choice made when the device solver is built, not a feature of the case (heat between the phases in 32-bit numbers is
+//! refused by `GpuTwoFluid::new`, by name, for the reason the decision table of the `gpu` module gives; `gpu_eulerian_heat.rs` tests that).
 
 use fluidcraft_case::eulerian::{LiftModel, TurbulentDispersion, WallLubrication};
 use fluidcraft_case::setup::Setup;
@@ -228,47 +230,152 @@ fn more_size_classes_than_the_device_carries_are_named_once_and_the_most_it_carr
     assert_eq!(fluidcraft_fv::eulerian::GPU_POP_SOURCES_CLASSES_MAX, 40);
 }
 
+/// Sand of 1 mm at a volume fraction of 0.1 and 300 K in water at 350 K: the heat between the phases with the thermal conditions `boundaries`.
+fn heated(boundaries: Value) -> Setup {
+    setup(
+        json!({"phases": [{"name": "Sand", "material": {"type": "particles", "name": "Sand", "density": 2650.0}, "diameter": 1e-3, "initial": 0.1,
+                           "thermal": {"specific_heat": 800.0, "conductivity": 1.4, "expansion": 0.0}, "temperature": 300.0}]}),
+        json!({"gravity": [0.0, 0.0, 0.0], "energy": {"initial_temperature": 350.0}}),
+        boundaries,
+    )
+}
+
 #[test]
-fn gas_expansion_with_a_population_balance_and_heat_between_the_phases_are_named() {
+fn gas_expansion_is_named_and_heat_between_the_phases_is_not() {
     // the gas that expands with the depth is not on the device (work package E9), with a population balance or without: it is named, and
     // the classes with their transport and their sources are not
-    let deep = |population: Option<Value>| {
+    let deep = |population: Option<Value>, energy: bool| {
         let mut e = json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.004,
                                        "interaction": {"lift": {"type": "none"}, "wall_lubrication": {"type": "none"}}}], "gas_expansion": true});
         if let Some(p) = population {
             e["population"] = p;
         }
+        let extra = if energy { json!({"energy": {"initial_temperature": 300.0}}) } else { json!({}) };
         setup(
             e,
-            json!({}),
+            extra,
             json!([{"name": "Sparger", "surfaces": ["bottom"], "type": "inlet", "speed": 0.0, "direction": [0.0, 1.0, 0.0],
                     "eulerian": {"type": "inflow", "phases": [{"phase": "Air", "fraction": 0.02, "velocity": [0.0, 0.2, 0.0]}]}},
                    {"name": "Sides", "surfaces": ["left", "right"], "type": "symmetry"},
                    {"name": "Top", "surfaces": ["top"], "type": "outlet", "pressure": 0.0}]),
         )
     };
-    let b = blockers(&deep(Some(transport_only(10))));
+    let b = blockers(&deep(Some(transport_only(10)), false));
     println!("{b:#?}");
     assert_eq!(b.len(), 1, "{b:?}");
     assert!(named(&b, "gas expansion"), "{b:?}");
     // the kernels are on the device (work package E7): with them it is still the one entry
-    let b = blockers(&deep(Some(json!({"classes": 10}))));
+    let b = blockers(&deep(Some(json!({"classes": 10})), false));
     println!("{b:#?}");
     assert_eq!(b.len(), 1, "{b:?}");
     assert!(named(&b, "gas expansion") && !b.iter().any(|x| x.contains("population")), "{b:?}");
-
-    let heated = setup(
-        json!({"phases": [{"name": "Sand", "material": {"type": "particles", "name": "Sand", "density": 2650.0}, "diameter": 1e-3, "initial": 0.1,
-                           "thermal": {"specific_heat": 800.0, "conductivity": 1.4, "expansion": 0.0}, "temperature": 300.0}]}),
-        json!({"gravity": [0.0, 0.0, 0.0], "energy": {"initial_temperature": 350.0}}),
-        walls(),
-    );
-    let b = blockers(&heated);
+    // the heat between the phases is on the device (work package E8): the gas that expands with the heat of its phase is still the one entry
+    let b = blockers(&deep(Some(json!({"classes": 10})), true));
     println!("{b:#?}");
-    assert!(named(&b, "interphase heat transfer"), "{b:?}");
-    // the precision of the device's arithmetic is a choice of the device solver, never a reason to run a case on the CPU (work package E5)
-    let everything = blockers(&deep(Some(json!({"classes": 10})))).into_iter().chain(b);
+    assert_eq!(b.len(), 1, "{b:?}");
+    assert!(named(&b, "gas expansion") && !b.iter().any(|x| x.contains("heat")), "{b:?}");
+
+    // heat between the phases of a closed box: the walls adiabatic, at a temperature, with a heat flux, with convection: nothing is named
+    for (what, boundaries) in [
+        ("adiabatic walls", walls()),
+        ("a wall temperature", json!([{"name": "Walls", "surfaces": ["left", "right", "bottom", "top"], "type": "wall", "thermal": {"type": "temperature", "value": 320.0}}])),
+        ("a wall heat flux", json!([{"name": "Walls", "surfaces": ["left", "right", "bottom", "top"], "type": "wall", "thermal": {"type": "heat_flux", "value": 1.0e4}}])),
+        (
+            "convection",
+            json!([{"name": "Walls", "surfaces": ["left", "right", "bottom", "top"], "type": "wall", "thermal": {"type": "convection", "htc": 100.0, "ambient": 290.0}}]),
+        ),
+    ] {
+        let b = blockers(&heated(boundaries));
+        println!("heat, {what}: {b:?}");
+        assert!(b.is_empty(), "{what}: {b:?}");
+    }
+    // the inlet's temperatures, with a pressure outlet and a wall with a thermal condition of its own
+    let b = blockers(&heated(json!([
+        {"name": "Inlet", "surfaces": ["bottom"], "type": "inlet", "speed": 0.1, "direction": [0.0, 1.0, 0.0], "thermal": {"type": "temperature", "value": 330.0},
+         "eulerian": {"type": "inflow", "phases": [{"phase": "Sand", "fraction": 0.05, "velocity": [0.0, 0.1, 0.0], "temperature": 360.0}]}},
+        {"name": "Sides", "surfaces": ["left", "right"], "type": "wall", "thermal": {"type": "convection", "htc": 100.0, "ambient": 290.0}},
+        {"name": "Top", "surfaces": ["top"], "type": "outlet", "pressure": 0.0}
+    ])));
+    println!("heat with an inlet: {b:?}");
+    assert!(b.is_empty(), "{b:?}");
+    // the precision of the device's arithmetic is a choice of the device solver, never a feature of the case that the blockers name (work package E5)
+    let everything = blockers(&deep(Some(json!({"classes": 10})), true)).into_iter().chain(blockers(&heated(walls())));
     assert!(!everything.into_iter().any(|x| x.contains("precision") || x.contains("32-bit") || x.contains("mixed")));
+}
+
+#[test]
+fn a_table_of_thermal_conditions_the_device_cannot_take_is_named() {
+    // all five kinds of thermal conditions of a patch are on the device, so what is named is a table that does not fit the case's patches and
+    // numbers the device cannot take
+    use fluidcraft_fv::eulerian::thermo::ThermalPatch;
+    let boundaries = json!([
+        {"name": "Inlet", "surfaces": ["bottom"], "type": "inlet", "speed": 0.1, "direction": [0.0, 1.0, 0.0], "thermal": {"type": "temperature", "value": 330.0},
+         "eulerian": {"type": "inflow", "phases": [{"phase": "Sand", "fraction": 0.05, "velocity": [0.0, 0.1, 0.0], "temperature": 360.0}]}},
+        {"name": "Left", "surfaces": ["left"], "type": "wall", "thermal": {"type": "heat_flux", "value": 1.0e4}},
+        {"name": "Right", "surfaces": ["right"], "type": "wall", "thermal": {"type": "convection", "htc": 100.0, "ambient": 290.0}},
+        {"name": "Top", "surfaces": ["top"], "type": "outlet", "pressure": 0.0}
+    ]);
+    let (mut run, _) = eulerian_run(&heated(boundaries), "Column", column(2, 6, 0.02, 0.06)).unwrap();
+    assert!(run.solver.gpu_blockers().is_empty(), "{:?}", run.solver.gpu_blockers());
+    let patches = run.solver.heat.as_ref().unwrap().s.patches.clone();
+    println!("the thermal conditions of the patches: {patches:?}");
+    assert!(
+        patches.iter().any(|p| matches!(p, ThermalPatch::Inlet { .. }))
+            && patches.iter().any(|p| matches!(p, ThermalPatch::Flux(_)))
+            && patches.iter().any(|p| matches!(p, ThermalPatch::Convection { .. }))
+    );
+    fn heat(run: &mut fluidcraft_fv::eulerian::case::EulerianRun) -> &mut fluidcraft_fv::eulerian::thermo::HeatState {
+        run.solver.heat.as_mut().unwrap()
+    }
+
+    // a table with a patch too few, and one too many
+    heat(&mut run).s.patches.pop();
+    let b = run.solver.gpu_blockers();
+    println!("{b:#?}");
+    assert!(b.len() == 1 && named(&b, "thermal conditions for") && b[0].contains("HeatSettings::patches"), "{b:?}");
+    heat(&mut run).s.patches = patches.clone();
+    heat(&mut run).s.patches.push(ThermalPatch::Adiabatic);
+    let b = run.solver.gpu_blockers();
+    assert!(b.len() == 1 && named(&b, "thermal conditions for"), "{b:?}");
+    heat(&mut run).s.patches = patches.clone();
+
+    // a number the device cannot take: not finite (each kind), a negative heat transfer coefficient
+    for (k, bad) in [
+        (0, ThermalPatch::Inlet { tc: f64::NAN, td: 300.0 }),
+        (0, ThermalPatch::Inlet { tc: 300.0, td: f64::INFINITY }),
+        (1, ThermalPatch::Flux(f64::NAN)),
+        (2, ThermalPatch::Convection { htc: -1.0, ambient: 290.0 }),
+        (2, ThermalPatch::Convection { htc: 100.0, ambient: f64::NAN }),
+        (3, ThermalPatch::Temperature(f64::INFINITY)),
+    ] {
+        heat(&mut run).s.patches[k] = bad;
+        let b = run.solver.gpu_blockers();
+        println!("{bad:?}: {b:?}");
+        assert!(b.len() == 1 && b[0].contains(&format!("patch {k}")) && b[0].contains("HeatSettings::patches"), "{bad:?}: {b:?}");
+        heat(&mut run).s.patches = patches.clone();
+    }
+    assert!(run.solver.gpu_blockers().is_empty());
+
+    // heat properties that are not positive finite numbers
+    for (what, set) in [
+        (
+            "c_p of the continuous phase",
+            Box::new(|h: &mut fluidcraft_fv::eulerian::thermo::HeatSettings| h.cp_c = 0.0) as Box<dyn Fn(&mut fluidcraft_fv::eulerian::thermo::HeatSettings)>,
+        ),
+        ("conductivity", Box::new(|h| h.k_c = f64::NAN)),
+        ("c_p of the dispersed phase", Box::new(|h| h.cp_d = -1.0)),
+        ("turbulent Prandtl number", Box::new(|h| h.prandtl_t = 0.0)),
+    ] {
+        set(&mut heat(&mut run).s);
+        let b = run.solver.gpu_blockers();
+        println!("{what}: {b:?}");
+        assert!(b.len() == 1 && named(&b, "heat properties that are not positive finite numbers"), "{what}: {b:?}");
+        heat(&mut run).s.cp_c = 4182.0;
+        heat(&mut run).s.k_c = 0.598;
+        heat(&mut run).s.cp_d = 800.0;
+        heat(&mut run).s.prandtl_t = 0.85;
+    }
+    assert!(run.solver.gpu_blockers().is_empty(), "{:?}", run.solver.gpu_blockers());
 }
 
 #[test]

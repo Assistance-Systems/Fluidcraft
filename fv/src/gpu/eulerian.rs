@@ -2,22 +2,26 @@
 //! momentum operators of both phases, the partial elimination of drag, the pressure equation with its three correctors, and the
 //! turbulence of the continuous phase) on fields that stay on the device (work packages E1, the closed box, E2, the open
 //! boundaries and the ledger, E3, the lateral forces and the time-step control, E4, the turbulence, E5, the precision and the
-//! robustness of the pressure solve, E6, the size classes of a population balance, and E7, their break-up and coalescence, of the
-//! Eulerian port).
+//! robustness of the pressure solve, E6, the size classes of a population balance, E7, their break-up and coalescence, and E8, the heat
+//! between the phases, of the Eulerian port).
 //!
 //! What runs on the device: laminar flow or the k-ω SST model of the continuous phase, with wall, slip, empty, inlet, pressure-outlet
 //! and degassing patches, one bubble or particle diameter at constant densities or the size classes of a population balance carried
 //! with the dispersed phase (up to [`NC_MAX`] of them, with the inlets' own class shares) and the Sauter mean diameter of every cell in
 //! the interphase forces, with the break-up and coalescence of the classes (Luo and Svendsen's and Prince and Blanch's kernels or the
-//! constant ones, up to [`POP_SRC_MAX`] classes), the five drag laws with the packing limit, virtual mass with its convective parts, the lift force (none, a
+//! constant ones, up to [`POP_SRC_MAX`] classes), the heat between the phases (the temperatures of both phases with their convection, conduction and
+//! the five thermal conditions of the patches, and the exchange of heat of the Ranz and Marshall or a constant Nusselt number; 64-bit numbers only),
+//! the five drag laws with the packing limit, virtual mass with its convective parts, the lift force (none, a
 //! constant coefficient, or Tomiyama's) and Antal's wall lubrication, Sato's bubble-induced viscosity, the turbulent dispersion of Burns
 //! and of Lopez de Bertodano, the continuous phase's eddy viscosity in the dispersed phase, the pinned pressure of a domain without a
 //! pressure outlet and the pressure held by the outlets of one with, the level flux of the degassing surface, and the ledger of what
 //! crosses the boundaries ([`GpuTwoFluid::ledger`], [`GpuTwoFluid::volumes`], [`GpuTwoFluid::holdup`], [`GpuTwoFluid::imbalance`]); the
 //! time step is controlled on the device ([`GpuTwoFluid::max_dt`], [`GpuTwoFluid::courant`]). [`TwoFluid::gpu_blockers`] names everything
 //! else (the other turbulence models and the options of the turbulence that the device does not have, more size classes than the device
-//! carries and than its break-up and coalescence kernels take, heat, gas expansion, periodic faces) and
-//! [`GpuTwoFluid::new`] refuses such a case. Both precisions run (`Precision::F64` and `Precision::F32`), and the pressure equation can be
+//! carries and than its break-up and coalescence kernels take, thermal conditions that do not fit the patches or hold a number the device cannot
+//! take, gas expansion, periodic faces) and
+//! [`GpuTwoFluid::new`] refuses such a case. Both precisions run (`Precision::F64` and `Precision::F32`; heat between the phases only in the first,
+//! [`GpuTwoFluid::new`] refuses it in 32-bit numbers by name), and the pressure equation can be
 //! solved with the mixed-precision multigrid ([`DeviceMethod::PcgAmgMixed`]); which precision suits which case is the decision table of
 //! the module documentation of `gpu` (work package E5).
 //!
@@ -52,7 +56,28 @@
 //!    sources must not) and the Sauter mean diameters again (`k_eu_d32`), which the forces of the step's correctors use, as on the CPU.
 //!    These dispatches are the first ones of the first corrector's first submission, ahead of its assembly (they cost no submission and
 //!    no read-back of their own: `3 + chunks` dispatches a step);
-//! 4. three pressure correctors (`TwoFluid::settings.correctors`): the drag, virtual-mass and viscosity of every cell
+//! 4. with heat between the phases (work package E8), once in the step, after the transport and the population balance's sources and before
+//!    the first corrector (`TwoFluid::heat_step`): the cells' interphase coefficient `H = Nu k_c / d 6 alpha / d` (`k_eu_hprep`: the Nusselt number
+//!    of Ranz and Marshall of the particle Reynolds number of the slip, or a constant one, and the Sauter mean diameter of the cell **after**
+//!    the sources, which is why the sources run ahead of the heat), the matrices of the two phases (`k_eu_hterm`: the time term with the
+//!    dispersed fraction before the transport, which the transport's first command keeps, and after it; `k_eu_hface`: the implicit upwind convection
+//!    with the phases' volume fluxes of the transport and the conduction `(1 - alpha_f) (k_c / rho_c c_pc + nu_t / Pr_t) |S|^2/(d.S)` of the
+//!    continuous phase and `alpha_f nu_t / Pr_t` of the dispersed phase when it follows the continuous phase's eddies; `k_eu_hbnd`: the boundary
+//!    faces' shares, the flux the phase carries out of the cell or in from the inlet at the inlet's temperature, and on a no-slip wall the
+//!    continuous phase's conductance at a fixed temperature, a heat flux or convection to the surroundings (two resistances in series), with
+//!    the conductivity the wall treatment's viscosity gives; `k_eu_hcell`: the cell gathers the faces in increasing face order, so the sums are
+//!    the CPU's), the two solves side by side (BiCGStab with the Jacobi preconditioner, the CPU's rule of a normalised residual of 1e-12 and 1000
+//!    iterations; the host takes the conjugate gradients where a matrix is symmetric, and the two agree to the solves' tolerance) and the exchange
+//!    between the phases, exact over the step (`k_eu_hexch`: the heat-capacity-weighted mean of a cell stays, the difference of the two
+//!    temperatures decays as `exp(-dt H (1/C_c + 1/C_d))`, and `q` is the heat the dispersed phase took over the step). The population's
+//!    sources (when it has them) are the first dispatches of the heat's first submission, the assembly follows them, and the exchange is
+//!    the plan that runs after the solves: the heat is one submission and one read-back more than a step without it (the read-back carries
+//!    the solves' residuals), a second submission only when a solve needs more iterations than its first block (sized, as the pressure's, by
+//!    the iterations of the step before). With heat on the first corrector's plan has no sources in it. The temperatures `tc`, `td` and the
+//!    heat `q` of the last step, in W/m^3, live on the device and are loaded by [`GpuTwoFluid::load`] and returned by [`GpuTwoFluid::to_host`];
+//!    the thermal condition of every boundary face is a table of three planes made from the host's (`thermal_table`: an empty patch none, an
+//!    inlet condition an inlet's, a wall's temperature, flux and convection a wall's only on a wall patch, as the host reads them);
+//! 5. three pressure correctors (`TwoFluid::settings.correctors`): the drag, virtual-mass and viscosity of every cell
 //!    (`k_eu_pair`: the continuous phase's is the molecular one plus the eddy viscosity plus Sato's `bit alpha d |u_r|` of the corrector's own
 //!    velocities, the dispersed phase's the molecular one plus, when the setting is on, the eddy viscosity; with a population balance the
 //!    diameter `d` and the Eotvos number of the drag laws are each cell's own, from `k_eu_d32`, in the drag, the viscosity, the lift force,
@@ -70,7 +95,7 @@
 //!    costs the solve's own submissions and read-backs and nothing else. The first block of iterations of a corrector's solve is sized by
 //!    what the same corrector needed in the step before (the three differ), so that one block is enough: a step is 7 submissions and
 //!    read-backs, 8 with turbulence;
-//! 5. with turbulence, the update of k and ω after the last corrector (`TwoFluid::update_turbulence`): [`GpuTurbulence`] (the k-ω SST of
+//! 6. with turbulence, the update of k and ω after the last corrector (`TwoFluid::update_turbulence`): [`GpuTurbulence`] (the k-ω SST of
 //!    `gpu_sst`, made from the host's model without rebuilding its boundary values from the velocity gradient, which the CPU's two-fluid
 //!    solver does not do) takes one Euler step of the step's `dt` with the mixture flux and the continuous phase's velocity of the last
 //!    correction; k and ω shift their old levels once per step in the first corrector's first submission, as the CPU's `store_old`, and the
@@ -79,8 +104,19 @@
 //!    laminar one.
 //!
 //! No kernel binds more than 13 arrays (the six velocity components, the packed fields and the planes of the face arrays make
-//! that possible: see `eulerian.wgsl`; the boundary faces' kernels split the kinds of boundary between them for the same reason);
+//! that possible: see `eulerian.wgsl`; the boundary faces' kernels split the kinds of boundary between them for the same reason; the heat's
+//! kernels bind 7 to 11: `k_eu_hface` 11, `k_eu_hprep` 10, `k_eu_hcell`, `k_eu_hbnd` and `k_eu_hexch` 9, `k_eu_hterm` 7);
 //! [`widest_kernel`] reports the widest kernel this process has built.
+//!
+//! The cost of the heat for the host (work package E8, `gpu_eulerian_heat.rs`, on a software device): a step is 7 submissions and 7 read-backs
+//! laminar and 8 and 8 with SST without heat (the same in both precisions), and **with heat 8 and 8, 9 and 9**: one more of each, the heat's one
+//! submission with its read-back; the population balance's sources add dispatches and nothing else in either case. In steady state that is
+//! `7 + 1` and `8 + 1` (the first step takes 15 to 16 submissions with heat against 14 to 15 without);
+//! a solve that needs more iterations than its predicted block (the heat's blocks are sized by the step before's iterations: `n + 1 + n/8`)
+//! costs a submission more. The dispatches: the assembly and the exchange are 10 (`k_eu_hprep`, four for each phase, `k_eu_hexch`) and the rest
+//! of the 304 a step the laminar column takes more (312 with SST; 559 against 255 and 712 against 399 a step) are the two solves' blocks
+//! (6 and 10 iterations a step on average at the 1e-12 rule). On the software device the heat takes 41 to 47 percent of a laminar step (22 to 33 ms of 55 to 76 ms) and 33 to 36 percent of an SST step in
+//! 64-bit numbers ([`EulerianTimes::heat`]); what it costs on a card is not measured.
 //!
 //! Precision (work package E5): every kernel, the packing of the arrays, the control block, the ledger's sums and the constants run in 64-bit
 //! numbers (`Precision::F64`, the CPU's to round-off) and in 32-bit ones (`Precision::F32`, which needs no 64-bit floats in shaders; the
@@ -110,12 +146,13 @@ use super::krylov::DeviceMethod;
 use super::turb::GpuTurbulence;
 use crate::amg::AmgSettings;
 use crate::eulerian::popbal::{PopBal, PopSettings};
+use crate::eulerian::thermo::{HeatSettings, ThermalPatch};
 use crate::eulerian::{Ledger, PatchBc, Settings, StepStats, TwoFluid, GPU_POP_CLASSES_MAX, GPU_POP_SOURCES_CLASSES_MAX};
 use crate::field::Bc;
 use crate::ops::TimeScheme;
 use crate::solve::{Controls, SolveInfo};
 use fluidcraft_case::eulerian::{Contamination, DragLaw, LiftModel, Pair, TurbulentDispersion, WallLubrication, G0, PACKING_DRAG, PACKING_RAMP};
-use fluidcraft_case::eulerian_pop::{Breakup, Coalescence};
+use fluidcraft_case::eulerian_pop::{Breakup, Coalescence, HeatTransfer};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -202,11 +239,15 @@ pub struct GpuTwoFluidOptions {
     /// rule's own `max_iter`). A multigrid solve takes tens of iterations; a budget of a few hundred bounds what a hierarchy that does not
     /// suit the matrix costs before the ladder takes over.
     pub first_choice_iterations: Option<usize>,
+    /// Lifts the refusal of heat between the phases in 32-bit numbers ([`GpuTwoFluid::new`] names it: the decision table of the module
+    /// documentation of `gpu` has the measurements), so that the tests that made the measurements can repeat them. Not for runs.
+    #[doc(hidden)]
+    pub measure_heat_in_32_bit: bool,
 }
 
 impl Default for GpuTwoFluidOptions {
     fn default() -> Self {
-        GpuTwoFluidOptions { pressure: DeviceMethod::PcgAmg(AmgSettings::gpu()), pressure_controls: None, first_choice_iterations: None }
+        GpuTwoFluidOptions { pressure: DeviceMethod::PcgAmg(AmgSettings::gpu()), pressure_controls: None, first_choice_iterations: None, measure_heat_in_32_bit: false }
     }
 }
 
@@ -274,6 +315,9 @@ pub struct EulerianTimes {
     pub correction: f64,
     /// The turbulence update (k and omega, their solves, the eddy viscosity) with the statistics of the end of the step; 0 for laminar flow.
     pub turbulence: f64,
+    /// The heat transfer between the phases (work package E8): the matrices of the two phases, their solves and the exchange, one submission (the
+    /// population balance's sources that run ahead of it are in `population`); 0 without heat.
+    pub heat: f64,
     /// The whole step, from the first command to the last result (the phases and what the host does between them).
     pub step: f64,
 }
@@ -676,6 +720,218 @@ impl PopDev {
     }
 }
 
+// ---- heat between the phases (work package E8) ---------------------------------------------------------------------------------
+
+/// The kinds of the thermal condition of a boundary face as the heat kernels read them (the first plane of the table, see the head of the section in
+/// `eulerian.wgsl`): nothing at all (an empty patch), only what the phase's flux carries, a wall at a temperature, a wall with a heat flux, a wall with
+/// convection to the surroundings, an inlet.
+const TK_NONE: f64 = 0.0;
+const TK_FLUX_ONLY: f64 = 1.0;
+const TK_TEMPERATURE: f64 = 2.0;
+const TK_HEAT_FLUX: f64 = 3.0;
+const TK_CONVECTION: f64 = 4.0;
+const TK_INLET: f64 = 5.0;
+
+/// The constants of the heat kernels from the phase pair and the heat settings, made as the host's `heat_step` and `interphase_coefficient` make them.
+#[derive(Clone, Copy, Debug)]
+struct HeatConsts {
+    /// rho_c c_pc, J/(m^3 K), and the continuous phase's diffusivity per unit heat capacity k_c / (rho_c c_pc).
+    rcp_c: f64,
+    kdiff: f64,
+    /// The continuous phase's kinematic viscosity (what the wall treatment's viscosity is measured against).
+    nu_c: f64,
+    /// The cube root of the Prandtl number of the continuous phase, mu_c c_pc / k_c (Ranz and Marshall's).
+    cbrt_pr: f64,
+    /// rho_d c_pd of the dispersed phase, J/(m^3 K): the pair's density until the gas is on the device (work package E9, where each cell has its own).
+    rcp_d: f64,
+    /// The Nusselt number of the constant model (0 for Ranz and Marshall's) and the model (0 Ranz and Marshall, 1 constant).
+    nusselt: f64,
+    model: u32,
+}
+
+impl HeatConsts {
+    fn new(pr: &Pair, hs: &HeatSettings) -> HeatConsts {
+        let rcp_c = pr.rho_c * hs.cp_c;
+        let (nusselt, model) = match hs.model {
+            HeatTransfer::RanzMarshall => (0.0, 0),
+            HeatTransfer::Constant { value } => (value, 1),
+        };
+        HeatConsts { rcp_c, kdiff: hs.k_c / rcp_c, nu_c: pr.mu_c / pr.rho_c, cbrt_pr: (pr.mu_c * hs.cp_c / hs.k_c).max(0.0).cbrt(), rcp_d: pr.rho_d * hs.cp_d, nusselt, model }
+    }
+
+    /// The constants of `k_eu_hprep` (see the head of the kernel).
+    fn prep(&self, pr: &Pair, hs: &HeatSettings) -> Vec<f64> {
+        vec![pr.rho_c, pr.mu_c, hs.k_c, self.cbrt_pr, pr.diameter, self.nusselt, self.rcp_d]
+    }
+}
+
+/// The thermal condition of every boundary face for the heat kernels (three planes of the boundary faces, see the head of the section in `eulerian.wgsl`),
+/// from the host's thermal conditions of the patches and the kinds of the patches: an empty patch has none, an inlet condition is an inlet's wherever it is,
+/// a wall's temperature, flux and convection are a wall's only on a wall patch (the host takes them nowhere else), and the rest only has its flux carry the
+/// temperature out.
+fn thermal_table(s: &TwoFluid) -> Result<Vec<f64>, String> {
+    let hs = &s.heat.as_ref().ok_or("the case has no heat transfer")?.s;
+    if hs.patches.len() != s.bcs.len() {
+        return Err(format!("thermal conditions for {} patches, the case has {}", hs.patches.len(), s.bcs.len()));
+    }
+    let nb = s.m.mesh.n_faces() - s.m.n_internal();
+    let mut t = vec![0.0; 3 * nb];
+    for b in 0..nb {
+        let patch = s.m.face_patch[b];
+        let (kind, x, y) = match (&s.bcs[patch], hs.patches[patch]) {
+            (PatchBc::Empty, _) => (TK_NONE, 0.0, 0.0),
+            (_, ThermalPatch::Inlet { tc, td }) => (TK_INLET, tc, td),
+            (PatchBc::Wall, ThermalPatch::Temperature(tw)) => (TK_TEMPERATURE, tw, 0.0),
+            (PatchBc::Wall, ThermalPatch::Flux(q)) => (TK_HEAT_FLUX, q, 0.0),
+            (PatchBc::Wall, ThermalPatch::Convection { htc, ambient }) => (TK_CONVECTION, htc, ambient),
+            _ => (TK_FLUX_ONLY, 0.0, 0.0),
+        };
+        t[b] = kind;
+        t[nb + b] = x;
+        t[2 * nb + b] = y;
+    }
+    Ok(t)
+}
+
+/// The arrays of the solver the heat plans read.
+struct HeatLinks<'a> {
+    alpha: &'a GpuArray,
+    gc: &'a GpuArray,
+    gd: &'a GpuArray,
+    uc: &'a [GpuField; 3],
+    ud: &'a [GpuField; 3],
+    ctl: &'a GpuArray,
+    coef: &'a GpuArray,
+    /// The cells' diameters of the population balance (any array without one: `pop` says whether they are read).
+    dia: &'a wgpu::Buffer,
+    pop: bool,
+    /// The turbulence's eddy viscosity of the cells and wall viscosity of the boundary faces (any arrays without turbulence).
+    nut: &'a wgpu::Buffer,
+    wall_nu: &'a wgpu::Buffer,
+    turbulent: bool,
+}
+
+/// The heat transfer between the phases on the device (work package E8): the temperatures of the two phases and the heat of the last step, the matrices of
+/// the two phases and the two plans of a step's heat (the assembly, run in the first submission of the solves, and the exchange that follows them).
+struct HeatDev {
+    /// The temperatures of the continuous and the dispersed phase and the interphase heat of the last step, W/m^3 (cells).
+    tc: GpuArray,
+    td: GpuArray,
+    q: GpuArray,
+    /// The dispersed fraction before the transport: the transport's first command copies it (the host's `alpha_old`); `load` sets it to the loaded one.
+    alpha_old: GpuArray,
+    /// The unknowns of the two solves: they start from the old temperatures (the assembly copies them) and the exchange reads what they hold.
+    xc: GpuArray,
+    xd: GpuArray,
+    /// The matrices of the continuous and the dispersed phase.
+    a: [DeviceMatrix; 2],
+    /// The conduction coefficient of every inner face (one phase at a time) and the shares of the boundary faces (see the head of the section in `eulerian.wgsl`).
+    dface: GpuArray,
+    shares: GpuArray,
+    /// The thermal condition of every boundary face and the cells' H and rho_d c_pd.
+    tpar: GpuArray,
+    hcell: GpuArray,
+    /// The start vectors, the cells' coefficients and the two phases' matrices.
+    before: Plan,
+    /// The exchange between the phases, from the solutions to the temperatures and the heat of the step.
+    after: Plan,
+}
+
+impl HeatDev {
+    fn new(dev: &FvDevice, s: &TwoFluid, l: &HeatLinks) -> Result<HeatDev, String> {
+        let hs = &s.heat.as_ref().ok_or("the case has no heat transfer")?.s;
+        let pr = &s.settings.pair;
+        let (n, ni, nb) = (dev.n_cells(), dev.n_internal(), dev.n_boundary());
+        let (ctx, prec) = (dev.ctx.clone(), dev.prec);
+        let arr = |label: &str, len: usize, comps: usize| GpuArray::new(&ctx, prec, label, len, comps);
+        let (tc, td, q) = (arr("heat-tc", n, 1)?, arr("heat-td", n, 1)?, arr("heat-q", n, 1)?);
+        let alpha_old = arr("alpha-old", n, 1)?;
+        let (xc, xd) = (arr("heat-xc", n, 1)?, arr("heat-xd", n, 1)?);
+        let a = [dev.matrix()?, dev.matrix()?];
+        let dface = arr("heat-conduction", ni.max(1), 1)?;
+        let shares = arr("heat-shares", nb, 3)?;
+        let tpar = arr("heat-boundary", nb, 3)?;
+        let hcell = arr("heat-cell", n, 2)?;
+        let k = HeatConsts::new(pr, hs);
+        let (turbulent, dispersed_turbulent) = (u32::from(l.turbulent), u32::from(l.turbulent && s.settings.dispersed_turbulent));
+        let mut before = Plan::new();
+        // the solves start from the old temperatures, which the time terms' sources read too
+        dev.copy(&mut before, &tc, &xc)?;
+        dev.copy(&mut before, &td, &xd)?;
+        let vel = [
+            (Ia, &l.uc[0].cells.buf),
+            (Ib, &l.uc[1].cells.buf),
+            (Ic, &l.uc[2].cells.buf),
+            (Id, &l.ud[0].cells.buf),
+            (Ie, &l.ud[1].cells.buf),
+            (Ig, &l.ud[2].cells.buf),
+            (Ih, &l.alpha.buf),
+            (Ii, l.dia),
+            (Oa, &hcell.buf),
+        ];
+        push(&mut before, eop(dev, "k_eu_hprep", &[], &vel, &k.prep(pr, hs), &[u32::from(l.pop), k.model], n))?;
+        for (ph, m) in a.iter().enumerate() {
+            let (flux, told) = if ph == 0 { (l.gc, &tc) } else { (l.gd, &td) };
+            push(
+                &mut before,
+                eop(
+                    dev,
+                    "k_eu_hterm",
+                    &[Vol],
+                    &[(Ia, &l.alpha.buf), (Ib, &alpha_old.buf), (Ic, &told.buf), (Id, &l.ctl.buf), (Oa, &m.diag.buf), (Ob, &m.source.buf)],
+                    &[],
+                    &[ph as u32],
+                    n,
+                ),
+            )?;
+            let face_io = [(Ia, &l.alpha.buf), (Ib, &flux.buf), (Ic, &l.coef.buf), (Id, l.nut), (Oa, &m.upper.buf), (Ob, &m.lower.buf), (Oc, &dface.buf)];
+            push(&mut before, eop(dev, "k_eu_hface", &[Own, Nbr, Wt], &face_io, &[k.kdiff, hs.prandtl_t], &[ph as u32, turbulent, dispersed_turbulent], ni))?;
+            let bnd_io = [(Ia, &l.alpha.buf), (Ib, &flux.buf), (Ic, &l.coef.buf), (Id, &tpar.buf), (Ie, l.wall_nu), (Oa, &shares.buf)];
+            push(&mut before, eop(dev, "k_eu_hbnd", &[Own, Sf], &bnd_io, &[k.rcp_c, hs.k_c, hs.prandtl_t, k.nu_c], &[ph as u32, turbulent], nb))?;
+            push(
+                &mut before,
+                eop(dev, "k_eu_hcell", &[Own, Nbr, Cst, Cfc], &[(Ia, &flux.buf), (Ib, &dface.buf), (Ic, &shares.buf), (Oa, &m.diag.buf), (Ob, &m.source.buf)], &[], &[], n),
+            )?;
+        }
+        let mut after = Plan::new();
+        let exch_io = [(Ia, &xc.buf), (Ib, &xd.buf), (Ic, &l.alpha.buf), (Id, &hcell.buf), (Ie, &l.ctl.buf), (Oa, &tc.buf), (Ob, &td.buf), (Oc, &q.buf)];
+        push(&mut after, eop(dev, "k_eu_hexch", &[], &exch_io, &[k.rcp_c], &[], n))?;
+        Ok(HeatDev { tc, td, q, alpha_old, xc, xd, a, dface, shares, tpar, hcell, before, after })
+    }
+
+    /// Write the host's temperatures and heat, the thermal conditions of the patches, and the dispersed fraction as the one before the transport (a
+    /// state between steps has no other: the host's `heat_step` takes `alpha_old` as an argument).
+    fn load(&self, s: &TwoFluid) -> Result<(), String> {
+        let hs = s.heat.as_ref().ok_or("the device has heat transfer and the case has none")?;
+        let n = self.tc.len;
+        if hs.tc.len() != n || hs.td.len() != n || hs.q.len() != n || s.alpha.len() != n {
+            return Err("the case's temperatures do not fit the mesh".into());
+        }
+        self.tpar.upload(&thermal_table(s)?)?;
+        self.tc.upload(&hs.tc)?;
+        self.td.upload(&hs.td)?;
+        self.q.upload(&hs.q)?;
+        self.alpha_old.upload(&s.alpha)
+    }
+
+    /// Copy the temperatures and the heat of the last step to the host's state.
+    fn to_host(&self, s: &mut TwoFluid) -> Result<(), String> {
+        let hs = s.heat.as_mut().ok_or("the device has heat transfer and the case has none")?;
+        if hs.tc.len() != self.tc.len {
+            return Err("the case's temperatures do not fit the mesh".into());
+        }
+        hs.tc = self.tc.download()?;
+        hs.td = self.td.download()?;
+        hs.q = self.q.download()?;
+        Ok(())
+    }
+}
+
+/// The stopping rule of the heat solves of a step: the host's (a normalised residual of 1e-12 and at most 1000 iterations, `TwoFluid::heat_step`).
+fn heat_controls(_prec: Precision) -> Controls {
+    Controls { tolerance: 1e-12, rel_tol: 0.0, max_iter: 1000 }
+}
+
 /// The arrays and plans of the solver that the tests and the host do not address by name.
 struct Inner {
     u6: GpuArray,
@@ -737,6 +993,8 @@ struct Inner {
     sub_scalars: [f64; 2],
     /// The population balance's classes, when the case has one.
     pop: Option<PopDev>,
+    /// The heat transfer between the phases (work package E8), when the case has it.
+    heat: Option<HeatDev>,
 }
 
 /// The two-fluid solver on one mesh, on the device.
@@ -786,6 +1044,8 @@ pub struct GpuTwoFluid {
     /// What the pressure solves of the last step did, and the phases' wall times of the last profiled step.
     report: PressureReport,
     times: EulerianTimes,
+    /// The two heat solves of the last step (continuous, dispersed phase), `None` before the first.
+    heat_info: Option<[SolveInfo; 2]>,
     /// The iterations the pressure solve of each corrector of a step needed the step before (they differ: the first corrector starts from the
     /// pressure of the step before, the later ones from an almost converged one), to size the first block of its solve ([`FvDevice::expect_iterations`]).
     expected: Vec<usize>,
@@ -798,8 +1058,11 @@ pub struct GpuTwoFluid {
 }
 
 fn key_of(s: &TwoFluid) -> String {
+    // the heat's constants are built into the kernels' scalars (the temperatures, the thermal conditions of the patches and the initial temperatures are
+    // data that `load` writes: they are not part of the key)
+    let heat = s.heat.as_ref().map(|h| (h.s.model, h.s.cp_c, h.s.k_c, h.s.cp_d, h.s.prandtl_t));
     format!(
-        "{:?}|{:?}|{}|{:?}|{}|{:?}|{}|{}",
+        "{:?}|{:?}|{}|{:?}|{}|{:?}|{}|{}|{:?}",
         s.settings.pair,
         s.settings.gravity,
         s.settings.dispersed_no_slip,
@@ -807,7 +1070,8 @@ fn key_of(s: &TwoFluid) -> String {
         s.m.n_cells(),
         s.settings.bit,
         s.settings.dispersed_turbulent,
-        s.turbulence.is_some()
+        s.turbulence.is_some(),
+        heat
     )
 }
 
@@ -889,6 +1153,7 @@ impl GpuTwoFluid {
     pub fn with_options(ctx: &Arc<GpuContext>, s: &TwoFluid, prec: Precision, options: GpuTwoFluidOptions) -> Result<GpuTwoFluid, String> {
         Self::check(s)?;
         Self::check_options(&options)?;
+        Self::check_precision(s, prec, &options)?;
         if !ctx.supports(prec) {
             return Err(format!("{} does not run {prec:?} numbers", ctx.adapter_name));
         }
@@ -901,6 +1166,7 @@ impl GpuTwoFluid {
     pub fn from_device(mut dev: FvDevice, s: &TwoFluid, options: GpuTwoFluidOptions) -> Result<GpuTwoFluid, String> {
         Self::check(s)?;
         Self::check_options(&options)?;
+        Self::check_precision(s, dev.prec, &options)?;
         if dev.n_cells() != s.m.n_cells() || dev.n_faces() != s.m.mesh.n_faces() {
             return Err("the device operators belong to another mesh than the case".into());
         }
@@ -940,6 +1206,19 @@ impl GpuTwoFluid {
         Ok(())
     }
 
+    /// The cases the precision `prec` does not hold (the decision table of the module documentation of `gpu`): heat between the phases is
+    /// 64-bit only. The temperatures sit near 300 K, where 32-bit numbers are 3e-5 K apart, and the matrices are in the conservative form on
+    /// absolute temperatures, so every step rounds each cell's temperature and its share of the continuity defect times 300 K to them: a heated
+    /// column drifts from the CPU's by about 2e-5 K a step (1.3e-3 K after 60 steps) and its heat balance is off by a few hundredths of a joule
+    /// (2.3e-4 of the heat that came in after 20 steps), against the 1e-3 K and 1e-4 that a precision for heat has to hold (`gpu_eulerian_heat.rs`
+    /// repeats the measurements with `GpuTwoFluidOptions::measure_heat_in_32_bit`).
+    fn check_precision(s: &TwoFluid, prec: Precision, options: &GpuTwoFluidOptions) -> Result<(), String> {
+        if s.heat.is_some() && prec == Precision::F32 && !options.measure_heat_in_32_bit {
+            return Err("the GPU solver does not have heat between the phases in 32-bit numbers (Precision::F32): the temperatures near 300 K are 3e-5 K apart in them, a heated column drifts from the CPU's by 1.3e-3 K in 60 steps and its heat balance is off by 2.3e-4 of the heat that came in after 20 steps (the decision asks 1e-3 K and 1e-4; the decision table of the gpu module has the measurements); use Precision::F64 or run the case on the CPU".into());
+        }
+        Ok(())
+    }
+
     fn check(s: &TwoFluid) -> Result<(), String> {
         let b = s.gpu_blockers();
         if b.is_empty() {
@@ -973,6 +1252,7 @@ impl GpuTwoFluid {
         let has_degassing = s.bcs.iter().any(|b| matches!(b, PatchBc::Degassing));
         let open = has_inlet || has_outlet || has_degassing;
         let alpha = arr("alpha", n, 1)?;
+        let heat_on = s.heat.is_some();
         let (phi_c, phi_d, flux, gc, gd) = (arr("phi-c", nf, 1)?, arr("phi-d", nf, 1)?, arr("flux", nf, 1)?, arr("gc", nf, 1)?, arr("gd", nf, 1)?);
         // the continuous phase's turbulence: the k-ω SST model on the velocity and the mixture's flux, with the velocity's boundary values as the
         // host's update takes them (the cells' on a boundary that holds no velocity); the dispersion, when the case has it, needs its eddy viscosity
@@ -1068,6 +1348,28 @@ impl GpuTwoFluid {
             dev.run(&plan);
             dev.wait();
         }
+        // the heat transfer between the phases (work package E8): its arrays and the two plans of a step's heat
+        let heat = if heat_on {
+            let nut_buf = turb.as_ref().map_or(&dummy.buf, |t| &t.nut.buf);
+            let wall_nu_buf = turb.as_ref().map_or(&dummy.buf, |t| &t.wall_nu.buf);
+            let links = HeatLinks {
+                alpha: &alpha,
+                gc: &gc,
+                gd: &gd,
+                uc: &uc,
+                ud: &ud,
+                ctl: &ctl,
+                coef: &coef,
+                dia: dia_buf,
+                pop: pop.is_some(),
+                nut: nut_buf,
+                wall_nu: wall_nu_buf,
+                turbulent,
+            };
+            Some(HeatDev::new(&dev, s, &links)?)
+        } else {
+            None
+        };
         // the kind of every boundary face (0 closed, 1 inlet, 2 pressure outlet, 3 degassing), the fraction its patch carries and whether it
         // is a no-slip wall (the continuous phase's turbulence has its wall treatment there)
         {
@@ -1096,6 +1398,10 @@ impl GpuTwoFluid {
 
         // ---- the volume fraction's transport: the count of sub-steps, then the sub-steps and the finish -------------------------------
         let mut decide = Plan::new();
+        if let Some(hd) = &heat {
+            // the heat's time terms need the dispersed fraction before it moves (the host's `alpha_old`)
+            dev.copy(&mut decide, &alpha, &hd.alpha_old)?;
+        }
         decide.push(Step::Clear(gd.buf.clone()));
         decide.push(Step::Clear(clipc.buf.clone()));
         if let Some(src) = pop.as_ref().and_then(|pd| pd.src.as_ref()) {
@@ -1588,6 +1894,7 @@ impl GpuTwoFluid {
             sub_ops: Vec::new(),
             sub_scalars,
             pop,
+            heat,
         };
         Ok(GpuTwoFluid {
             dev,
@@ -1614,6 +1921,7 @@ impl GpuTwoFluid {
             pair_ready: false,
             report: PressureReport::default(),
             times: EulerianTimes::default(),
+            heat_info: None,
             expected: Vec::new(),
             speed_hint: s.speed_hint,
             h_min: s.h_min,
@@ -1667,6 +1975,14 @@ impl GpuTwoFluid {
         if let Some(pd) = &self.w.pop {
             pd.load(s)?;
         }
+        // the temperatures and the heat of the last step, the thermal conditions of the patches
+        match (self.w.heat.as_ref(), s.heat.as_ref()) {
+            (Some(hd), Some(_)) => hd.load(s)?,
+            (None, None) => {}
+            (Some(_), None) => return Err("the device has heat transfer between the phases and the case has none".into()),
+            (None, Some(_)) => return Err("the case has heat transfer between the phases and the device has none".into()),
+        }
+        self.heat_info = None;
         self.time = s.time;
         self.ledger = s.ledger;
         self.last = s.last;
@@ -1706,6 +2022,10 @@ impl GpuTwoFluid {
         // the population balance: the classes and the Sauter mean diameters (what the Sauter diameter and interfacial area fields of the host read)
         if let Some(pd) = &self.w.pop {
             pd.to_host(s)?;
+        }
+        // the temperatures of the two phases and the heat of the last step
+        if let Some(hd) = &self.w.heat {
+            hd.to_host(s)?;
         }
         s.time = self.time;
         s.ledger = self.ledger;
@@ -1970,6 +2290,66 @@ impl GpuTwoFluid {
         })
     }
 
+    /// The heat transfer between the phases over `dt` s from the current state (the host's `heat_step`, with the dispersed fraction before the transport
+    /// that the transport's first command kept, or that `load` and [`GpuTwoFluid::set_alpha_old`] set): the population balance's sources first when the
+    /// case has them (the Sauter mean diameters the Nusselt number reads are the ones after them: the host's order), then the matrices of the two phases,
+    /// their two solves side by side and the exchange between the phases, in one submission and one read-back when the first block of iterations is
+    /// enough. A step runs the same stage between the transport and its first corrector ([`GpuTwoFluid::step`]); for the stage tests.
+    #[doc(hidden)]
+    pub fn heat(&mut self, dt: f64) -> Result<(), String> {
+        if !(dt.is_finite() && dt > 0.0) {
+            return Err(format!("the time step must be a positive number, not {dt}"));
+        }
+        let ctx = self.dev.ctx.clone();
+        self.set_dt(dt);
+        ctx.guarded(|| self.heat_stage())
+    }
+
+    /// The dispersed fraction before the transport as the heat stage takes it, for the stage tests that run it without a transport before it (`load`
+    /// sets it to the loaded fraction, the transport to the one it started from).
+    #[doc(hidden)]
+    pub fn set_alpha_old(&self, alpha_old: &[f64]) -> Result<(), String> {
+        self.w.heat.as_ref().ok_or("the solver has no heat transfer")?.alpha_old.upload(alpha_old)
+    }
+
+    /// What the two heat solves of the last step did (the continuous and the dispersed phase's: iterations, residuals), `None` before the first or without heat.
+    pub fn heat_solves(&self) -> Option<[SolveInfo; 2]> {
+        self.heat_info
+    }
+
+    /// The heat stage of a step (`dt` is in the control block): the population balance's sources, the assembly of the two matrices in the first
+    /// submission of the solves, the solves (BiCGStab: the matrices are not symmetric, the host's `solve` takes the conjugate gradients only when they
+    /// are, and the two agree to the solves' tolerance) and the exchange after them. A profiled step runs the sources in a submission of their own.
+    fn heat_stage(&mut self) -> Result<(), String> {
+        let mut before = Plan::new();
+        if let Some(src) = self.w.pop.as_ref().and_then(|pd| pd.src.as_ref()) {
+            // the sources have not run in this step (the transport's first command cleared the flag, and a stage test starts from a state that no step ended in)
+            let mut sources = Plan::new();
+            sources.push(Step::Clear(src.done.buf.clone()));
+            sources.extend(&src.plan);
+            if self.profile {
+                let t = Instant::now();
+                self.dev.run(&sources);
+                self.dev.wait();
+                self.times.population += t.elapsed().as_secs_f64();
+            } else {
+                before.extend(&sources);
+            }
+        }
+        let started_solves = Instant::now();
+        let hd = self.w.heat.as_ref().ok_or("the solver has no heat transfer")?;
+        before.extend(&hd.before);
+        let c = heat_controls(self.dev.prec);
+        let jobs = [SolveJob { a: &hd.a[0], x: &hd.xc, method: DeviceMethod::BiCgStab, c }, SolveJob { a: &hd.a[1], x: &hd.xd, method: DeviceMethod::BiCgStab, c }];
+        let around = SolveAround { before: Some(&before), after: Some(&hd.after), read: &[] };
+        let (infos, _) = self.dev.solve_with(&jobs, &around)?;
+        self.heat_info = Some([infos[0], infos[1]]);
+        if self.profile {
+            self.times.heat = started_solves.elapsed().as_secs_f64();
+        }
+        Ok(())
+    }
+
     /// The stopping rule of the pressure solves: the options' or the precision's default.
     fn pressure_rule(&self) -> Controls {
         self.options.pressure_controls.unwrap_or_else(|| Self::default_pressure_controls(self.dev.prec))
@@ -2209,12 +2589,19 @@ impl GpuTwoFluid {
             // the population balance's share of it is timed inside
             self.times.transport = t.elapsed().as_secs_f64() - self.times.population;
         }
+        // the heat between the phases (after the transport and, with a population balance, after its sources, which the heat stage runs ahead of its own
+        // assembly: the host's order), then the correctors
+        let heat_on = self.w.heat.is_some();
+        if heat_on {
+            self.heat_stage()?;
+        }
         let correctors = self.settings.correctors.max(1);
         let turbulent = self.turb.is_some();
         let mut ctl = Vec::new();
         for k in 0..correctors {
-            // with a turbulence model the statistics of the end of the step ride on its solves, after the last correction, not on the correction's
-            ctl = self.corrector(&mut st, k == 0, k + 1 == correctors && !turbulent, Some(k), k == 0)?;
+            // with a turbulence model the statistics of the end of the step ride on its solves, after the last correction, not on the correction's; the
+            // population balance's sources are in the first corrector's plan unless the heat stage has run them
+            ctl = self.corrector(&mut st, k == 0, k + 1 == correctors && !turbulent, Some(k), k == 0 && !heat_on)?;
         }
         if turbulent {
             let t = Instant::now();
@@ -2339,6 +2726,30 @@ impl GpuTwoFluid {
             "nub" => &w.nub,
             "dcell" => &w.dcell,
             "dcf" => &w.dcf,
+            "tc" | "td" | "hq" | "alpha_old" | "hxc" | "hxd" | "hcell" | "hpar" | "hface" | "hshares" | "hdiag_c" | "hupper_c" | "hlower_c" | "hsource_c" | "hdiag_d"
+            | "hupper_d" | "hlower_d" | "hsource_d" => {
+                let hd = w.heat.as_ref().ok_or("the solver has no heat transfer")?;
+                match name {
+                    "tc" => &hd.tc,
+                    "td" => &hd.td,
+                    "hq" => &hd.q,
+                    "alpha_old" => &hd.alpha_old,
+                    "hxc" => &hd.xc,
+                    "hxd" => &hd.xd,
+                    "hcell" => &hd.hcell,
+                    "hpar" => &hd.tpar,
+                    "hface" => &hd.dface,
+                    "hshares" => &hd.shares,
+                    "hdiag_c" => &hd.a[0].diag,
+                    "hupper_c" => &hd.a[0].upper,
+                    "hlower_c" => &hd.a[0].lower,
+                    "hsource_c" => &hd.a[0].source,
+                    "hdiag_d" => &hd.a[1].diag,
+                    "hupper_d" => &hd.a[1].upper,
+                    "hlower_d" => &hd.a[1].lower,
+                    _ => &hd.a[1].source,
+                }
+            }
             "popdia" | "popshare" | "poptotal" | "poptab" => {
                 let pd = w.pop.as_ref().ok_or("the solver has no population balance")?;
                 match name {
@@ -2436,6 +2847,52 @@ impl GpuTwoFluid {
         ];
         self.dev.exec(|plan| push(plan, eop(&self.dev, "k_eu_dcell", &[], &io, &scalars, &[ints[0], ints[1], ints[2], 0], n)))?;
         out.download()
+    }
+
+    /// The exchange between the phases of the heat settings `hs` in the continuous phase of `pair` over `dt` s: each item has its dispersed volume fraction
+    /// `alpha`, slip speed `ur` (the dispersed phase moves at `ur` along x, the continuous phase is at rest) and the temperatures `tc` and `td` the solves
+    /// left, and its Sauter mean diameter `diameters` when given (the pair's otherwise): the kernels of the heat stage (`k_eu_hprep` for the interphase
+    /// coefficient, `k_eu_hexch` for the exchange) alone, for the sweeps of the models (the host's `heat_step` on the same numbers). Returns the continuous
+    /// phase's temperatures, the dispersed phase's and the heat, one number per item each. Any solver will do (the kernels' constants are the arguments).
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn exchange_sweep(
+        &self,
+        pair: &Pair,
+        hs: &HeatSettings,
+        dt: f64,
+        alpha: &[f64],
+        ur: &[f64],
+        tc: &[f64],
+        td: &[f64],
+        diameters: Option<&[f64]>,
+    ) -> Result<[Vec<f64>; 3], String> {
+        let n = alpha.len();
+        if [ur.len(), tc.len(), td.len()].iter().any(|&l| l != n) || diameters.is_some_and(|d| d.len() != n) {
+            return Err("one slip speed, temperature of each phase and diameter per volume fraction".into());
+        }
+        let (ctx, prec) = (&self.dev.ctx, self.dev.prec);
+        let made = |label: &str, v: &[f64]| -> Result<GpuArray, String> {
+            let a = GpuArray::new(ctx, prec, label, v.len().max(1), 1)?;
+            a.upload(v)?;
+            Ok(a)
+        };
+        let zero = made("sweep-zero", &vec![0.0; n])?;
+        let (udx, a, xc, xd, step) = (made("sweep-speed", ur)?, made("sweep-alpha", alpha)?, made("sweep-tc", tc)?, made("sweep-td", td)?, made("sweep-step", &[dt])?);
+        let dia = GpuArray::new(ctx, prec, "sweep-diameters", n, 4)?;
+        if let Some(d) = diameters {
+            dia.upload(&[d, d, &vec![0.0; n], &vec![0.0; n]].concat())?;
+        }
+        let hcell = GpuArray::new(ctx, prec, "sweep-heat-cell", n, 2)?;
+        let (oc, od, oq) = (GpuArray::new(ctx, prec, "sweep-tc-out", n, 1)?, GpuArray::new(ctx, prec, "sweep-td-out", n, 1)?, GpuArray::new(ctx, prec, "sweep-q", n, 1)?);
+        let k = HeatConsts::new(pair, hs);
+        let vel = [(Ia, &zero.buf), (Ib, &zero.buf), (Ic, &zero.buf), (Id, &udx.buf), (Ie, &zero.buf), (Ig, &zero.buf), (Ih, &a.buf), (Ii, &dia.buf), (Oa, &hcell.buf)];
+        let exch = [(Ia, &xc.buf), (Ib, &xd.buf), (Ic, &a.buf), (Id, &hcell.buf), (Ie, &step.buf), (Oa, &oc.buf), (Ob, &od.buf), (Oc, &oq.buf)];
+        self.dev.exec(|plan| {
+            push(plan, eop(&self.dev, "k_eu_hprep", &[], &vel, &k.prep(pair, hs), &[u32::from(diameters.is_some()), k.model], n))?;
+            push(plan, eop(&self.dev, "k_eu_hexch", &[], &exch, &[k.rcp_c], &[], n))
+        })?;
+        Ok([oc.download()?, od.download()?, oq.download()?])
     }
 
     /// The break-up and coalescence of the population balance `pop` (its kernels, classes and fractions `pop.frac[class][item]`; one item is one

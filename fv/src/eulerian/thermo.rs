@@ -291,8 +291,10 @@ impl TwoFluid {
     }
 
     /// One time step of the temperatures: convection and conduction of each phase, then the
-    /// exchange between them. `alpha_old` is the dispersed fraction before the transport.
-    pub(crate) fn heat_step(&mut self, dt: f64, alpha_old: &[f64]) {
+    /// exchange between them. `alpha_old` is the dispersed fraction before the transport. Public
+    /// (and hidden) so that the tests of the device solver can run this stage alone from a state.
+    #[doc(hidden)]
+    pub fn heat_step(&mut self, dt: f64, alpha_old: &[f64]) {
         let Some(mut hs) = self.heat.take() else { return };
         let m = &self.m;
         let n = m.n_cells();
