@@ -321,6 +321,16 @@ format or the command layer. The Windows package carries the newest version's no
   y⁺ = 3 or coarser, but **with a wall-resolved first cell the SST model's k is 2.5 % of its largest value off the CPU's after the first step and
   16 % after four** (the flow is within 1e-5 either way); the cause is not found, and a wall-resolved DES should run in 64-bit numbers. See
   [LES and DES](docs/models/les-des.md).
+- **A free-surface benchmark with numbers for the scale-resolving models: the dam break of Martin & Moyce with DES, DDES, IDDES, LES, SAS and interface damping on.**
+  New validation case `vof-dam-break-scale-resolving` and test `fv/tests/vof_dam_break_scale.rs`: the column of `vof-dam-break` (16 cells per width) run with SST-DES,
+  SST-DDES, SST-IDDES, LES (WALE, Smagorinsky), SST-SAS and SST-IDDES with the damping (B = 10 and 10000), the surge front and the residual column height compared with the
+  record as the laminar test does. The front is within 4.4 to 4.9 % of the record with a model on (4.1 % without), the column height within 0.022 to 0.035 of the
+  initial height, the largest eddy viscosity in the water 27 to 67 times the water's, the water volume kept to 1e-14. The front hardly depends on the model, so the case is
+  *partial*: a check that a model does no harm to a measured free-surface flow, not of its turbulence (the benchmarks where the turbulence decides have no open table). The
+  wave-10 table in `VALIDATION.md` moves the free-surface models from not met to met, partial. See [free-surface scale-resolving models](docs/models/free-surface-des.md).
+- **`gpu_leak_probe`, a probe of which GPU operation makes the host memory grow.** On the WSL path (Mesa's dzn driver) the channel run grows by about 1.2 MB of resident memory
+  per step; the example repeats one operation at a time and prints the growth per repetition (the growth is linear in the number of dispatches, about 48 bytes for each set-pipeline, set-bind-group and dispatch, however they are split into passes,
+  command buffers and submissions, and nothing for the first one of a command buffer; read-backs, buffer writes, map and unmap and object creation do not grow). `cargo run --release -p fluidcraft-fv --features gpu --example gpu_leak_probe -- --list`.
 
 ### Changed
 - **New cases start on the finite-volume solver.** A wind-tunnel case from the template, Studio's start-up case and its empty
