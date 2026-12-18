@@ -8,6 +8,26 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **A benchmark of the Eulerian two-fluid model on the GPU path, and the final wording of what the device refuses.** The new example
+  `gpu_eulerian_bench` (`cargo run --release -p fluidcraft-fv --features gpu --example gpu_eulerian_bench`) steps a three-dimensional bubble column (cells of
+  10 mm, 64 x 64 x 128 by default and 96 x 96 x 160 for 1.5 M cells, a sparger in the middle of the floor, a degassing surface or, with `--gas`, a pressure
+  outlet) on the CPU and on the device in 64-bit numbers, with the mixed-precision pressure solve (`--mixed`) and in 32-bit numbers (`--f32`), laminar or with
+  `--sst`, `--classes N` (with `--kernels turbulent` for break-up and coalescence), `--heat` and `--gas`. For each row it prints the set-up, the first step and the
+  mean, minimum and maximum of the timed steps in cell-steps per second, the differences of the volume fraction, both velocities and the pressure from the CPU's
+  after the same steps, what a step costs the host (submissions, read-backs, dispatches), the pressure iterations, the device memory the library can name and the
+  largest buffer against the binding limit; `--profile` adds the phases of a step and the kernels that move the most bytes, `--run T` a run with the hold-up, the
+  ledger and the Courant number, and a case the device does not take is printed in full and the next row is tried. **Run on a software Vulkan device only, so
+  the speed on a real graphics card is not measured** (the times there mean nothing): on 16 x 16 x 32 cells every option agrees with the CPU's after 2 steps to
+  1.5e-11 at the worst in 64-bit and mixed numbers (the continuous phase's velocity, with SST) and to 1.0e-5 in 32-bit ones, and on 524 288 cells laminar to
+  2.8e-11, with 1.59 kB of device buffers a cell. **The refusals of `GpuTwoFluid::new` are reworded in plain words:** each says what the case has and, in brackets, the
+  setting to change and what to put there, what stays on the CPU by design says "stays on the CPU" (periodic faces or interfaces, every turbulence model but k-ω
+  SST, its curvature correction and quadratic constitutive relation, rough walls), the limits are named with the limit (64 size classes, 40 with break-up or
+  coalescence, a mesh whose face vectors do not fit one 128 MiB buffer: about 1.8 M cells in 64-bit numbers), and no text mentions a work package; a device that
+  is out of memory while the case is built answers with an error instead of a panic of the graphics library. The CPU's results are unchanged, bit for bit.
+  The section "On the GPU" of the model document (`docs/models/eulerian-multiphase.md`) is rewritten for the user: what runs on the device, what does not and
+  why, which precision suits which case, what a step costs the host and how to measure the speed; the numbers of each test stay in `VALIDATION.md` and in the
+  documentation of the `gpu` module. The Studio and the case runner do not have a switch to run on the GPU: the device solver is the library's
+  (`fluidcraft-fv` with the `gpu` feature).
 - **The Eulerian two-fluid model on the GPU path runs gas that expands.** `GpuTwoFluid` now takes cases with *Gas expansion*: the dispersed gas as an ideal
   gas whose density follows the absolute pressure (and, with heat, the phase's own temperature), its mass carried in every sub-step of the volume fraction's
   transport with the dispersed volume flux, the dilatation and the compressibility in the pressure equation (the source and the implicit response of each

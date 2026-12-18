@@ -96,7 +96,7 @@ impl GpuMesh {
         let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
         let (n, ni, nf) = (m.n_cells(), m.n_internal(), own.len());
         if nf >= 1 << 31 || n >= 1 << 31 {
-            return Err(format!("mesh with {n} cells and {nf} faces does not fit 32-bit indices on the GPU"));
+            return Err(format!("mesh with {n} cells and {nf} faces does not fit 32-bit indices on the GPU (stays on the CPU: the device solvers index with 32-bit integers)"));
         }
         // the topology in 32-bit numbers
         let owner: Vec<u32> = own.iter().map(|&c| c as u32).collect();
@@ -123,7 +123,7 @@ impl GpuMesh {
         row_start.push((entries.len() / 2) as u32);
         let n_entries = entries.len() / 2;
         if cell_faces.len() >= u32::MAX as usize {
-            return Err("the cells' faces do not fit 32-bit indices on the GPU".into());
+            return Err("the cells' faces do not fit 32-bit indices on the GPU (stays on the CPU: the device solvers index with 32-bit integers)".into());
         }
 
         // windows
@@ -136,7 +136,7 @@ impl GpuMesh {
         let max_buffer = ctx.limits.max_buffer_size;
         let sized = |name: &str, bytes: usize| -> Result<(), String> {
             if bytes as u64 > max_buffer {
-                Err(format!("{name} needs {} MiB but the device allows buffers of {} MiB", bytes >> 20, max_buffer >> 20))
+                Err(format!("{name} needs {} MiB but the device allows buffers of {} MiB (use a smaller mesh)", bytes >> 20, max_buffer >> 20))
             } else {
                 Ok(())
             }

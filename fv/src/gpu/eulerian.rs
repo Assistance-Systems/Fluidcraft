@@ -1459,7 +1459,7 @@ impl GpuTwoFluid {
         Self::check_options(&options)?;
         Self::check_precision(s, prec, &options)?;
         if !ctx.supports(prec) {
-            return Err(format!("{} does not run {prec:?} numbers", ctx.adapter_name));
+            return Err(format!("{} has no 64-bit floats in shaders (SHADER_F64): use Precision::F32 or run the case on the CPU", ctx.adapter_name));
         }
         let dev = FvDevice::new(ctx, &s.m, prec)?;
         Self::from_device(dev, s, options)
@@ -1472,12 +1472,16 @@ impl GpuTwoFluid {
         Self::check_options(&options)?;
         Self::check_precision(s, dev.prec, &options)?;
         if dev.n_cells() != s.m.n_cells() || dev.n_faces() != s.m.mesh.n_faces() {
-            return Err("the device operators belong to another mesh than the case".into());
+            return Err("the device operators were made for another mesh than the case's: make them from the case's mesh (FvDevice::new)".into());
         }
-        dev.attach_topology(&s.m);
-        let mut g = Self::build(dev, s, options)?;
-        g.load(s)?;
-        Ok(g)
+        // a device that is out of memory or refuses a buffer answers with an error here, not with a panic of the graphics library
+        let ctx = dev.ctx.clone();
+        ctx.guarded(|| {
+            dev.attach_topology(&s.m);
+            let mut g = Self::build(dev, s, options)?;
+            g.load(s)?;
+            Ok(g)
+        })
     }
 
     /// The stopping rule of the pressure solves when the options give none. In 64-bit numbers it is the CPU's (a normalised residual of
@@ -1501,11 +1505,15 @@ impl GpuTwoFluid {
         if let Some(c) = options.pressure_controls {
             let ok = c.tolerance.is_finite() && c.rel_tol.is_finite() && c.tolerance >= 0.0 && c.rel_tol >= 0.0 && (c.tolerance > 0.0 || c.rel_tol > 0.0) && c.max_iter >= 1;
             if !ok {
-                return Err(format!("the pressure solves' stopping rule {c:?} is not usable: it needs a positive tolerance or relative tolerance and at least one iteration"));
+                return Err(format!(
+                    "the stopping rule of the pressure solves {c:?} is not usable (GpuTwoFluidOptions::pressure_controls): it needs a positive tolerance or relative tolerance and at least one iteration"
+                ));
             }
         }
         if options.first_choice_iterations == Some(0) {
-            return Err("the first choice of pressure solver needs at least one iteration (use DeviceMethod::Pcg to leave the multigrid out)".into());
+            return Err(
+                "the first choice of pressure solver needs at least one iteration (GpuTwoFluidOptions::first_choice_iterations; DeviceMethod::Pcg leaves the multigrid out)".into(),
+            );
         }
         Ok(())
     }
@@ -1520,7 +1528,7 @@ impl GpuTwoFluid {
     /// ratios, against the 1e-6 and the 5 percent the decision asked (`gpu_eulerian_gas.rs`); with heat it is the heat's refusal that applies.
     fn check_precision(s: &TwoFluid, prec: Precision, options: &GpuTwoFluidOptions) -> Result<(), String> {
         if s.heat.is_some() && prec == Precision::F32 && !options.measure_heat_in_32_bit {
-            return Err("the GPU solver does not have heat between the phases in 32-bit numbers (Precision::F32): the temperatures near 300 K are 3e-5 K apart in them, a heated column drifts from the CPU's by 1.3e-3 K in 60 steps and its heat balance is off by 2.3e-4 of the heat that came in after 20 steps (the decision asks 1e-3 K and 1e-4; the decision table of the gpu module has the measurements); use Precision::F64 or run the case on the CPU".into());
+            return Err("the GPU solver does not have heat between the phases in 32-bit numbers (Precision::F32): the temperatures near 300 K are only 3e-5 K apart in them, so a heated column drifts from the CPU's by 1.3e-3 K in 60 steps and its heat balance is off by 2.3e-4 of the heat that came in after 20 steps, against the 1e-3 K and 1e-4 the GPU solver is held to (the measurements are in docs/models/eulerian-multiphase.md, On the GPU); use Precision::F64, with or without the mixed-precision pressure solve (DeviceMethod::PcgAmgMixed), or run the case on the CPU".into());
         }
         Ok(())
     }
@@ -3211,6 +3219,16 @@ impl GpuTwoFluid {
     /// step's sub-steps: two planes).
     #[doc(hidden)]
     pub fn internal(&self, name: &str) -> Result<Vec<f64>, String> {
+        self.internal_array(name)?.download()
+    }
+
+    /// The bytes an internal array of [`GpuTwoFluid::internal`] takes on the device (no read-back); an error for a name the case has no array of.
+    #[doc(hidden)]
+    pub fn internal_bytes(&self, name: &str) -> Result<u64, String> {
+        Ok(self.internal_array(name)?.bytes())
+    }
+
+    fn internal_array(&self, name: &str) -> Result<&GpuArray, String> {
         let w = &self.w;
         let a: &GpuArray = match name {
             "pair8" => &w.pair8,
@@ -3303,7 +3321,7 @@ impl GpuTwoFluid {
             }
             _ => return Err(format!("no internal array named {name}")),
         };
-        a.download()
+        Ok(a)
     }
 
     /// K / α_d of the drag law of `pair` at the volume fractions `alpha` and slip speeds `ur` (one pair of numbers per item): the

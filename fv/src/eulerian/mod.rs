@@ -639,33 +639,48 @@ impl TwoFluid {
     /// without the population balance and the heat; with it the pressure's level is held in the cell highest against gravity),
     /// the five drag laws with the packing limit, the virtual
     /// mass, the lift force (none, constant or Tomiyama's) and Antal's wall lubrication, and it controls the time
-    /// step ([`TwoFluid::max_dt`]). Everything else is named here (the name of the feature and, in brackets, the
-    /// setting that asks for it) and the caller runs the case on the CPU: of a population balance more classes than the
-    /// device carries, and more than the kernels of its sources take where it has any; of the heat the thermal conditions
-    /// that do not fit the case's patches or hold a number the device cannot take;
-    /// periodic faces or interfaces. The turbulence models and options that
-    /// are not on the device (the k-ε family, Wilcox's k-ω, the curvature correction, the quadratic constitutive relation,
-    /// rough walls) are named by [`Turbulence::gpu_blockers`]; the detached-eddy and large-eddy variants it accepts
-    /// for other solvers are named here, since the two-fluid solver on the device has the plain SST only. The precision of
+    /// step ([`TwoFluid::max_dt`]). Everything else is named here, one entry for each: what the case has, and in brackets
+    /// the setting that asks for it and what to put there. What stays on the CPU by design says so in the entry ("stays on the
+    /// CPU: ..."): every turbulence model but the plain k-ω SST (the k-ε family, which bubble columns often use, Wilcox's k-ω, the
+    /// detached- and large-eddy models), the curvature correction, the quadratic constitutive relation and the rough walls of the
+    /// turbulence, and periodic faces or interfaces. The limits of what the device carries are named with the limit: of a
+    /// population balance more classes than the device carries, and more than the kernels of its sources take where it has any; of the
+    /// heat the thermal conditions that do not fit the case's patches or hold a number the device cannot take. The precision of
     /// the device's arithmetic (64-bit, 32-bit, or the mixed-precision pressure solve) is not a feature of the case but a
     /// choice made when the device solver is built, so it is never named here (heat between the phases, which the device
     /// does not run in 32-bit numbers, is refused by name by `GpuTwoFluid::new` when that precision is asked for).
     pub fn gpu_blockers(&self) -> Vec<String> {
         let mut v = self.population_blockers();
         v.extend(self.heat_blockers());
-        let mut no = |cond: bool, what: &str| {
-            if cond {
-                v.push(what.to_string());
-            }
-        };
-        no(self.m.mesh.coupled().is_some(), "periodic faces or interfaces (the device has no periodic pairs in this solver)");
+        if self.m.mesh.coupled().is_some() {
+            v.push(
+                "periodic faces or interfaces (stays on the CPU: the two-fluid solver on the GPU has no periodic pairs; remove the region's periodic pairs and interfaces)"
+                    .to_string(),
+            );
+        }
         if let Some(t) = &self.turbulence {
-            let b = t.gpu_blockers();
-            let sst = t.model.model() == Model::KOmegaSst;
-            if b.is_empty() && !sst {
-                v.push(format!("the turbulence model {} (the two-fluid solver on the device has the plain k-ω SST only)", t.model.model().label()));
+            if t.model.model() != Model::KOmegaSst {
+                v.push(format!(
+                    "the turbulence model {} (stays on the CPU: the two-fluid solver on the GPU runs laminar flow and k-ω SST only; set the physics' turbulence to one of them)",
+                    t.model.model().label()
+                ));
             }
-            v.extend(b);
+            if t.curvature.is_some() {
+                v.push(
+                    "the curvature correction of the turbulence model (stays on the CPU: k-ω SST runs on the GPU without it; remove the physics' curvature_correction)".to_string(),
+                );
+            }
+            if t.qcr.is_some() {
+                v.push(
+                    "the quadratic constitutive relation (QCR) of the turbulence model (stays on the CPU: k-ω SST runs on the GPU without it; remove the physics' qcr)".to_string(),
+                );
+            }
+            if t.wall.has_roughness() {
+                v.push(
+                    "rough walls (stays on the CPU: the wall treatment of the two-fluid solver on the GPU takes smooth walls only; remove the roughness of the boundaries)"
+                        .to_string(),
+                );
+            }
         }
         v
     }
@@ -679,7 +694,7 @@ impl TwoFluid {
         let Some(hs) = self.heat.as_ref().map(|h| &h.s).or(self.settings.heat.as_ref()) else { return Vec::new() };
         let mut out: Vec<String> = Vec::new();
         if hs.patches.len() != self.bcs.len() {
-            out.push(format!("thermal conditions for {} patches (HeatSettings::patches), the case has {} patches", hs.patches.len(), self.bcs.len()));
+            out.push(format!("thermal conditions for {} patches, the case has {} (HeatSettings::patches: one for each patch)", hs.patches.len(), self.bcs.len()));
         }
         let finite = |xs: &[f64]| xs.iter().all(|x| x.is_finite());
         for (k, th) in hs.patches.iter().enumerate() {
@@ -691,7 +706,9 @@ impl TwoFluid {
                 Tp::Inlet { tc, td } => finite(&[*tc, *td]),
             };
             if !ok {
-                out.push(format!("a thermal condition of patch {k} that the device does not take ({th:?}: HeatSettings::patches)"));
+                out.push(format!(
+                    "a thermal condition of patch {k} that the device does not take ({th:?}; HeatSettings::patches: finite numbers, and a heat transfer coefficient of zero or more)"
+                ));
             }
         }
         if !finite(&[hs.cp_c, hs.k_c, hs.cp_d, hs.prandtl_t]) || hs.cp_c <= 0.0 || hs.k_c <= 0.0 || hs.cp_d <= 0.0 || hs.prandtl_t <= 0.0 {
@@ -708,11 +725,16 @@ impl TwoFluid {
         for ps in self.pop.iter().map(|p| &p.s).chain(self.settings.population.iter()) {
             let mut named = Vec::new();
             if ps.diameters.len() > GPU_POP_CLASSES_MAX {
-                named.push(format!("a population balance of more than {GPU_POP_CLASSES_MAX} size classes (PopSettings::diameters)"));
+                named.push(format!(
+                    "a population balance of more than {GPU_POP_CLASSES_MAX} size classes (PopSettings::diameters: the device carries {GPU_POP_CLASSES_MAX} at most)"
+                ));
             }
             let kernels = !matches!(ps.breakup, Breakup::None) || !matches!(ps.coalescence, Coalescence::None);
             if kernels && ps.diameters.len() > GPU_POP_SOURCES_CLASSES_MAX {
-                named.push(format!("population sources with more than {GPU_POP_SOURCES_CLASSES_MAX} size classes (PopSettings::diameters)"));
+                named.push(format!(
+                    "break-up or coalescence with more than {GPU_POP_SOURCES_CLASSES_MAX} size classes (PopSettings::diameters: the kernels on the device take {GPU_POP_SOURCES_CLASSES_MAX} at most; \
+                     a population without a kernel carries {GPU_POP_CLASSES_MAX})"
+                ));
             }
             for what in named {
                 if !out.contains(&what) {

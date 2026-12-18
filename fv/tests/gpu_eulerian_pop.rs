@@ -1157,7 +1157,7 @@ fn the_device_takes_the_break_up_and_coalescence_kernels_and_refuses_more_classe
     many.solver.pop.as_mut().unwrap().s.breakup = kernel;
     let err = GpuTwoFluid::new(&ctx, &many.solver, Precision::F32).err().expect("more classes than the sources take are refused");
     println!("{err}");
-    assert!(err.contains("population sources with more than 40 size classes") && err.contains("CPU"), "{err}");
+    assert!(err.contains("break-up or coalescence with more than 40 size classes") && err.contains("CPU"), "{err}");
     // the most it carries, and the fewest: the transport alone up to 64, the sources up to 40
     for (n, with_kernels) in [(2, false), (NC_MAX, false), (2, true), (POP_SRC_MAX, true)] {
         let mut some = fresh();

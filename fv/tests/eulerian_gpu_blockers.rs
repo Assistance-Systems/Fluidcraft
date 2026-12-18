@@ -16,9 +16,11 @@
 
 use fluidcraft_case::eulerian::{LiftModel, TurbulentDispersion, WallLubrication};
 use fluidcraft_case::setup::Setup;
+use fluidcraft_case::turbulence_options::QcrVariant;
 use fluidcraft_fv::eulerian::case::eulerian_run;
 use fluidcraft_fv::eulerian::PatchBc;
 use fluidcraft_fv::turbulence::curvature::Curvature;
+use fluidcraft_fv::turbulence::qcr::Qcr;
 use fluidcraft_mesh::block::BlockMesh;
 use fluidcraft_mesh::periodic::{couple, PeriodicKind, PeriodicSpec};
 use fluidcraft_mesh::PatchKind;
@@ -198,8 +200,9 @@ fn a_population_balance_with_its_break_up_and_coalescence_is_on_the_device() {
 #[test]
 fn more_size_classes_than_the_device_carries_are_named_once_and_the_most_it_carries_are_not() {
     let diameters = |n: usize| -> Vec<f64> { (0..n).map(|i| 0.001 * 12.0f64.powf(i as f64 / (n - 1) as f64)).collect() };
-    let many = "a population balance of more than 64 size classes (PopSettings::diameters)";
-    let many_sources = "population sources with more than 40 size classes (PopSettings::diameters)";
+    let many = "a population balance of more than 64 size classes (PopSettings::diameters: the device carries 64 at most)";
+    let many_sources =
+        "break-up or coalescence with more than 40 size classes (PopSettings::diameters: the kernels on the device take 40 at most; a population without a kernel carries 64)";
     // the model allows 40 classes; the settings of a solver made by hand can have more, which the device refuses by name, the case's settings
     // and the state's population balance counted as one entry: the transport of the classes alone up to 64 of them
     let s = with_population(transport_only(10), walls());
@@ -494,16 +497,19 @@ fn the_lift_force_and_wall_lubrication_are_on_the_device_with_sst_and_k_epsilon_
 
 #[test]
 fn a_turbulence_model_other_than_sst_is_named_and_the_patch_kinds_are_not() {
-    // the k-epsilon family and Wilcox's k-omega: named by the turbulence model's own text (the one every device solver uses), one entry
-    // each and nothing else (the dispersion, the bubble-induced viscosity and the dispersed phase's eddy viscosity are on the device)
+    // the k-epsilon family and Wilcox's k-omega: named by the name the CPU gives the model, one entry each and nothing else (the dispersion, the
+    // bubble-induced viscosity and the dispersed phase's eddy viscosity are on the device); the entry says that this stays on the CPU by design
+    // and what the device does run
     for model in ["standard_k_epsilon", "realizable_k_epsilon", "rng_k_epsilon", "k_omega"] {
         let s = setup(bubbles(), json!({"turbulence": model}), walls());
         let (run, _) = eulerian_run(&s, "Column", column(2, 6, 0.02, 0.06)).unwrap();
         let b = run.solver.gpu_blockers();
         println!("{model}: {b:#?}");
         assert!(named(&b, "the turbulence model"), "{model}: {b:?}");
-        assert_eq!(b, run.solver.turbulence.as_ref().unwrap().gpu_blockers(), "{model}: the entries are the turbulence model's own");
-        assert!(b[0].contains("k-ω SST") && b[0].contains("are on the device"), "{model}: {b:?}");
+        assert_eq!(b.len(), 1, "{model}: {b:?}");
+        let label = run.solver.turbulence.as_ref().unwrap().model.model().label();
+        assert!(b[0].contains(label), "{model}: the entry names the model as {label}: {b:?}");
+        assert!(b[0].contains("stays on the CPU") && b[0].contains("laminar flow and k-ω SST only"), "{model}: {b:?}");
     }
     // k-omega SST itself is not named, with the options of the model the device does not have named one by one
     let s = setup(bubbles(), json!({"turbulence": "k_omega_sst"}), walls());
@@ -517,6 +523,17 @@ fn a_turbulence_model_other_than_sst_is_named_and_the_patch_kinds_are_not() {
     println!("{b:#?}");
     assert!(named(&b, "curvature correction"), "{b:?}");
     assert_eq!(b.len(), 1, "{b:?}");
+    assert!(b[0].contains("stays on the CPU") && b[0].contains("k-ω SST runs on the GPU without it"), "{b:?}");
+    // the quadratic constitutive relation is named in the same way (one entry for the option, none for the model)
+    let t = run.solver.turbulence.as_mut().unwrap();
+    t.curvature = None;
+    t.qcr = Some(Qcr::new(QcrVariant::default()));
+    let b = run.solver.gpu_blockers();
+    println!("{b:#?}");
+    assert!(named(&b, "quadratic constitutive relation (QCR)"), "{b:?}");
+    assert!(b.len() == 1 && b[0].contains("stays on the CPU"), "{b:?}");
+    run.solver.turbulence.as_mut().unwrap().qcr = None;
+    assert!(run.solver.gpu_blockers().is_empty());
 
     // the patch kinds are read from the patches themselves: every kind the solver has is on the device
     let s = setup(bubbles(), json!({}), walls());

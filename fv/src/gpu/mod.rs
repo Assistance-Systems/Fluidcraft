@@ -597,7 +597,7 @@
 //!   software device at n = 4: much arithmetic for few bytes, which a card with a slow 64-bit rate would show in the
 //!   "momentum assembly" phase whatever is done about the bytes. Not touched (its file belongs to work package 6c).
 //!
-//! # The Eulerian two-fluid solver (work packages E1 to E9)
+//! # The Eulerian two-fluid solver (work packages E1 to E10)
 //!
 //! [`GpuTwoFluid`] is [`TwoFluid::step`](crate::eulerian::TwoFluid::step) on the device (`eulerian.rs`, `eulerian.wgsl`, kernels `k_eu_*`;
 //! the model is `docs/models/eulerian-multiphase.md`). The case is built on the host as always
@@ -635,13 +635,15 @@
 //!   held in the cell highest against gravity where no outlet holds it, the degassing surface's level flux with the expansion in it, the bubbles'
 //!   diameter that follows the density; with or without the population balance, the heat and the SST model; in 64-bit numbers, with the mixed-precision
 //!   pressure solve and (without heat) in 32-bit numbers, see "Expanding gas" below.
-//! * **Refused by name** ([`TwoFluid::gpu_blockers`](crate::eulerian::TwoFluid::gpu_blockers); [`GpuTwoFluid::new`] returns an `Err`
-//!   that lists them and says to run the case on the CPU): any turbulence model of the continuous phase other than the plain k-ω SST (the
+//! * **Refused by name** ([`TwoFluid::gpu_blockers`](crate::eulerian::TwoFluid::gpu_blockers); [`GpuTwoFluid::new`] returns an `Err` that lists them,
+//!   one entry each, and says to run the case on the CPU: what the case has and, in brackets, the setting to change and what to put there). What stays
+//!   on the CPU by design says so in its entry ("stays on the CPU: ..."): any turbulence model of the continuous phase other than the plain k-ω SST (the
 //!   k-ε family, Wilcox's k-ω, the detached-eddy and large-eddy variants), the SST's curvature correction, quadratic constitutive relation
-//!   and rough walls, more than [`NC_MAX`] (64) size classes of a population balance and, where it has a break-up or a coalescence kernel,
-//!   more than [`POP_SRC_MAX`] (40), thermal conditions that do not fit the case's patches or hold a number the device cannot take (the
-//!   heat's table), and periodic faces or interfaces; and, by the precision it is built in and not by the case, heat
-//!   between the phases in 32-bit numbers (see the decision table). Each later
+//!   and rough walls, and periodic faces or interfaces. A limit of the device is named with the limit: more than [`NC_MAX`] (64) size classes of a
+//!   population balance and, where it has a break-up or a coalescence kernel, more than [`POP_SRC_MAX`] (40), and thermal conditions that do not fit
+//!   the case's patches or hold a number the device cannot take (the heat's table). By the precision it is built in and not by the case, heat
+//!   between the phases in 32-bit numbers is refused by measurement (see the decision table), and a mesh whose face vectors do not fit one buffer of the
+//!   driver by its size ("The final wording of the refusals" below has every text). Each later
 //!   package of the port lifts its own entries from the list (package E1 refused the inlet, outlet and degassing patches too, and package E2
 //!   lifted them; package E1 and E2 refused the lift force and the wall lubrication, and package E3 lifted them; package E1 to E3 refused
 //!   every turbulence model, bubble-induced turbulence, turbulent dispersion and the continuous phase's eddy viscosity in the dispersed
@@ -962,8 +964,8 @@
 //!   | Packed or settling sand and particle beds (volume fraction above 0.5, towards the packing limit) | Mixed or 64-bit; 32-bit only with the default absolute pressure rule and for statistics | 32-bit 2.1e-4 (a box of sand, 100 steps), 1.1e-4 after 60 and 7.9e-4 after 150 steps of the packed bed (400 cells, 3 s), 1.8e-4 (2000 cells, 10 steps); 9.2e-2 with a relative pressure rule. Mixed 4.2e-11 (20 steps), 64-bit 1.1e-10 (100 steps) | The velocities of packed cells react to what the pressure solve leaves: a loose rule leaves 9 percent. At the absolute 1e-7 the 32-bit bed is within a part in a thousand, but the error grows with time (1e-4 at 60 steps, 8e-4 at 150) and the margin is thin, so the beds that matter use the mixed solve, which has the 64-bit answer |
 //!
 //!   Nothing in the table is about speed: how much faster a card runs 32-bit numbers than 64-bit and mixed ones (an RTX 4070 Ti has 64-bit
-//!   units at a small fraction of its 32-bit rate) is **not measured** here and no number is given; it comes with work package E10, which may
-//!   move the line between the rows.
+//!   units at a small fraction of its 32-bit rate) is **not measured** here and no number is given; it is measured on a real card with the example of
+//!   work package E10 ("The benchmark and the final wording of the refusals" below), which may move the line between the rows.
 //!
 //! ## The size classes of a population balance (work package E6)
 //!
@@ -1097,8 +1099,8 @@
 //!   kernel alone on a table of cells given by the test (its own arrays: the classes of each cell, the dissipation rate, the volume scale, the step,
 //!   the class table of the host's population balance), which is what the cell-by-cell comparisons with `PopBal::cell_sources` are made on.
 //! * **The limits**: the kernel takes 2 to [`POP_SRC_MAX`] (40) classes, the case file's own most (the transport alone takes up to
-//!   [`NC_MAX`] (64)); a case that has a kernel and more is refused by name (`population sources with more than 40 size classes
-//!   (PopSettings::diameters)`), which a case made from a case file cannot be. A state loaded with other kernels than the solver was built
+//!   [`NC_MAX`] (64)); a case that has a kernel and more is refused by name (`break-up or coalescence with more than 40 size classes
+//!   (PopSettings::diameters: the kernels on the device take 40 at most; a population without a kernel carries 64)`), which a case made from a case file cannot be. A state loaded with other kernels than the solver was built
 //!   for is refused by name like one with other classes; the source table is made again from the host's population balance on every load.
 //! * **The cost of a step** for the host (design risk R2): the same submissions and read-backs per step as without the sources, 7.00 and 7.00
 //!   laminar and 8.00 and 8.00 with SST in both precisions (the first step the same 14 to 16 submissions, the same buffer writes), and
@@ -1369,6 +1371,103 @@
 //!   `TwoFluid::gpu_blockers` now names the turbulence models and options the device does not have, more classes than it carries, a table of thermal
 //!   conditions that does not fit the patches and periodic faces or interfaces, nothing about the gas.
 //!
+//! ## The benchmark and the final wording of the refusals (work package E10)
+//!
+//! * **The example** (`fv/examples/gpu_eulerian_bench.rs`, feature `gpu`; its head lists the options): a three-dimensional bubble column of cells of 10 mm
+//!   made from the case contract (64 x 64 x 128 = 524 288 cells by default, 96 x 96 x 160 = 1 474 560; water with 4 mm air bubbles at 2 percent to start with,
+//!   walls on the sides, a sparger in the middle half of the floor made with `PolyMesh::split_patch` that brings in 2 percent air at 0.2 m/s, a degassing surface
+//!   at the top or, with `--gas`, a pressure outlet), stepped on the CPU for `--cpu-steps` steps (2; 0 leaves the row out, which is what to do after the first
+//!   run: a CPU step takes 18 s at 0.5 M cells on the machine of the software-device runs below) and on the device in 64-bit numbers (`--no-f64` leaves it out), with the
+//!   mixed-precision pressure solve (`--mixed`) and in 32-bit numbers (`--f32`), with the physics chosen by `--sst`, `--classes N` with `--kernels turbulent|constant`
+//!   (the case file takes 2 to 40 classes), `--heat` and `--gas`. A row has the set-up and the first step on their own, the mean, minimum and maximum of the `--steps`
+//!   timed steps with the cell-steps per second and the multiple of the CPU's row, the differences of the volume fraction, both velocities and the pressure from
+//!   the CPU's after the same steps (of the largest value), the host's cost of a step (`gpu::stats`: submissions, read-backs, compute passes, dispatches, buffer
+//!   writes), the pressure solves ([`GpuTwoFluid::pressure_report`]), the device memory the library can name and the largest buffer a shader binds against the
+//!   device's limit and the 128 MiB of a Direct3D 12 driver. `--profile` adds the phases of one more step ([`GpuTwoFluid::phase_times`], each waited for) and the
+//!   ten kernels of that step with the most modelled bytes and the five with the most dispatches (the library counts the dispatches and the bytes its model says a
+//!   kernel moves, not time; the multigrid's and the Krylov solvers' own dispatches are in the host's counts only). `--run T` goes on with the first row that works to T
+//!   seconds and prints the hold-up, the volume imbalance (the gas mass imbalance with `--gas`), the largest Courant number and the pressure iterations every `--report`
+//!   steps. An option the example does not know is a panic that says where they are described; a case the device does not take (a blocker, a binding or memory limit)
+//!   is printed in full and the next row is tried. On a software device it says that the times mean nothing.
+//! * **Run on the software device** (lavapipe, release; **the times mean nothing** and the agreement is the point; **not measured on a real card**). Every option once on
+//!   16 x 16 x 32 cells (8192), 2 steps against the CPU's, the differences of the volume fraction, the continuous and the dispersed phase's velocity and the pressure
+//!   (of the largest value):
+//!
+//!   | Options | Row | Volume fraction | Continuous velocity | Dispersed velocity | Pressure |
+//!   |---|---|---|---|---|---|
+//!   | laminar | 64-bit | 1.0e-14 | 4.0e-13 | 1.2e-14 | 1.1e-13 |
+//!   | `--sst` | 64-bit | 3.9e-12 | 1.5e-11 | 1.8e-13 | 4.0e-13 |
+//!   | `--sst` | mixed | 3.9e-12 | 1.5e-11 | 1.9e-13 | 5.1e-13 |
+//!   | `--sst` | 32-bit | 8.8e-7 | 1.0e-5 | 3.8e-7 | 9.2e-7 |
+//!   | `--sst --classes 6 --kernels turbulent` | 64-bit | 3.9e-12 | 1.5e-11 | 2.5e-13 | 4.1e-13 |
+//!   | `--classes 6` (the constant kernels) | 64-bit | 1.2e-14 | 2.8e-13 | 9.2e-15 | 1.1e-13 |
+//!   | `--heat` | 64-bit | 1.6e-14 | 5.8e-13 | 2.0e-14 | 1.8e-13 |
+//!   | `--heat` | mixed | 1.1e-14 | 3.7e-13 | 1.7e-14 | 1.3e-13 |
+//!   | `--heat` | 32-bit | refused by name, the text printed | | | |
+//!   | `--gas --classes 4` | 64-bit | 9.2e-14 | 3.2e-12 | 8.6e-14 | 5.2e-13 |
+//!   | `--heat --gas --sst --classes 4 --kernels turbulent --dt 0.005` | 64-bit | 9.5e-14 | 3.6e-12 | 1.4e-13 | 2.2e-13 |
+//!   | the same | mixed | 7.7e-14 | 4.7e-12 | 1.6e-13 | 2.3e-13 |
+//!   | the same | 32-bit | refused by name, the text printed | | | |
+//!   | `--no-f64 --f32 --cpu-steps 1` | 32-bit | 9.7e-7 | 1.0e-5 | 4.0e-7 | 8.6e-7 |
+//!
+//!   The host's cost of a step is the one the sections above count: 7.0 submissions and 7.0 read-backs a step laminar (the first step 17 and 16, 3110 dispatches; 2081
+//!   dispatches a step after it, 105 pressure iterations in 3 solves), 8.0 and 8.0 with SST or with heat (the heat's two solves took 2 and 9 iterations), 9.0 and 9.0 with
+//!   both and the gas and the classes on. `--cpu-steps 0 --steps 3 --gas --run 0.5 --report 10` on the same mesh: 46 steps after the 4 timed ones, the hold-up 0.0185 at 0.14 s and
+//!   0.0145 at 0.5 s, the gas mass imbalance 1.0e-14 of the gas at the worst, the largest Courant number 0.24 to 0.28, 85 to 93 pressure iterations a step, no fallback and nothing unconverged. `--n 130 130 130` is refused (see
+//!   "Memory and the binding"), `--no-f64` alone is "no device configuration to run", `--classes 70` is the case file's refusal (2 to 40 classes) and an unknown
+//!   option is a panic.
+//! * **64 x 64 x 128 cells on the software device** (524 288 cells, laminar, 64-bit, `--steps 2 --profile`, on a machine busy with other jobs: what the example prints,
+//!   not a speed of a card): the CPU 18.4 s a step, the device 51.7 s a step with its set-up 1.21 s and its first step 68.7 s; the host's cost of a step 7.0 submissions, 7.0
+//!   read-backs, 14 compute passes, 19 854 dispatches and 6.5 buffer writes (the first step 23 submissions, 22 read-backs, 28 912 dispatches and 78 writes); 297 pressure
+//!   iterations in 3 solves, no fallback; the fields after 2 steps within 6.4e-12 (volume fraction), 2.8e-11, 8.7e-13 and 4.5e-12 of the CPU's; the device memory the
+//!   library names 795.7 MiB (geometry 137.4, mesh 51.7, flow state 151.0, 35 work arrays 350.7, multigrid 104.9), with the face area vectors the largest buffer at 36.5 MiB
+//!   (28.5 percent of 128 MiB). The profiled step: the pressure solves 38.5 s of 39.6 s, the assembly 0.75 s, the correction 0.19 s, the transport 0.16 s; the kernels with
+//!   the most modelled bytes `k_grad_lsi` (33.3 percent of 9562 MiB in 21 dispatches), `k_eu_opcell` (9.3) and `k_eu_opface` (6.7). The process held 2.2 GB of the host's
+//!   memory at its peak (two copies of the case and the software device's buffers). That the pressure solves are 97 percent of a step here is the software device's: on a card
+//!   the example is what shows the split.
+//! * **Memory and the binding**: the library has no allocation counter, so the example adds up the buffers it can name (the geometry, the mesh, the flow state, the
+//!   work arrays by `GpuTwoFluid::internal_bytes`, the multigrid's hierarchy): a lower bound, and `nvidia-smi` shows more. Per cell that is 1.59 kB laminar in 64-bit numbers
+//!   (795.7 MiB at 0.5 M cells; about 2.3 GiB at 1.5 M cells, scaled by the number of cells: an estimate), 2.2 kB with SST, classes, heat and gas (17.4 MiB at 8192 cells) and
+//!   0.95 kB laminar in 32-bit numbers (7.4 MiB at 8192). A case takes about 1.2 kB a cell on the host (2.69 GB at the peak for the one case of 2 197 000 cells without a
+//!   device), twice that with the CPU row. The tightest binding is the face area vectors (3 numbers a face, about 3 faces a cell): at 24 bytes a face in 64-bit numbers a
+//!   128 MiB binding holds 5.6 M faces, about 1.8 M hexahedra (96 x 96 x 160, 4 463 616 faces, takes 102.2 MiB, 80 percent), and in 32-bit numbers about 3.6 M; a larger mesh is
+//!   refused by name (130 x 130 x 130, 2 197 000 cells and 6 641 700 faces, on the software device: the text below). A device that refuses a buffer or runs out of memory while
+//!   the case is built answers with an `Err` as well, since `GpuTwoFluid::from_device` builds under the context's guard (not provoked here: the software device does not run out).
+//! * **The final wording of the refusals** (plain words; the case's setting in brackets and what to put there; "stays on the CPU" for what the device does not have by design;
+//!   no work package in any text): `GpuTwoFluid::new` and `from_device` return `the GPU solver does not have: ENTRY; ENTRY; run the case on the CPU` with an entry for each of
+//!   (`TwoFluid::gpu_blockers`)
+//!   - `periodic faces or interfaces (stays on the CPU: the two-fluid solver on the GPU has no periodic pairs; remove the region's periodic pairs and interfaces)`
+//!   - `the turbulence model LABEL (stays on the CPU: the two-fluid solver on the GPU runs laminar flow and k-ω SST only; set the physics' turbulence to one of them)`
+//!   - `the curvature correction of the turbulence model (stays on the CPU: k-ω SST runs on the GPU without it; remove the physics' curvature_correction)`
+//!   - `the quadratic constitutive relation (QCR) of the turbulence model (stays on the CPU: k-ω SST runs on the GPU without it; remove the physics' qcr)`
+//!   - `rough walls (stays on the CPU: the wall treatment of the two-fluid solver on the GPU takes smooth walls only; remove the roughness of the boundaries)`
+//!   - `thermal conditions for A patches, the case has B (HeatSettings::patches: one for each patch)`
+//!   - `a thermal condition of patch K that the device does not take (CONDITION; HeatSettings::patches: finite numbers, and a heat transfer coefficient of zero or more)`
+//!   - `heat properties that are not positive finite numbers (HeatSettings::cp_c, k_c, cp_d, prandtl_t)`
+//!   - `a population balance of more than 64 size classes (PopSettings::diameters: the device carries 64 at most)`
+//!   - `break-up or coalescence with more than 40 size classes (PopSettings::diameters: the kernels on the device take 40 at most; a population without a kernel carries 64)`
+//!
+//!   and, from the precision and the options and not from the case: `the GPU solver does not have heat between the phases in 32-bit numbers (Precision::F32): the temperatures
+//!   near 300 K are only 3e-5 K apart in them, so a heated column drifts from the CPU's by 1.3e-3 K in 60 steps and its heat balance is off by 2.3e-4 of the heat that came in
+//!   after 20 steps, against the 1e-3 K and 1e-4 the GPU solver is held to (the measurements are in docs/models/eulerian-multiphase.md, On the GPU); use Precision::F64, with or
+//!   without the mixed-precision pressure solve (DeviceMethod::PcgAmgMixed), or run the case on the CPU`;
+//!   `ADAPTER has no 64-bit floats in shaders (SHADER_F64): use Precision::F32 or run the case on the CPU`;
+//!   `the stopping rule of the pressure solves RULE is not usable (GpuTwoFluidOptions::pressure_controls): it needs a positive tolerance or relative tolerance and at least one iteration`;
+//!   `the first choice of pressure solver needs at least one iteration (GpuTwoFluidOptions::first_choice_iterations; DeviceMethod::Pcg leaves the multigrid out)`;
+//!   `the device operators were made for another mesh than the case's: make them from the case's mesh (FvDevice::new)`; from the mesh and the device:
+//!   `the face vectors of this mesh (N cells, M faces) take X MiB in 8 bytes per number, over the 128 MiB a shader binds in one buffer on ADAPTER; use 32-bit numbers or a smaller mesh`,
+//!   `NAME needs X MiB but the device allows buffers of Y MiB (use a smaller mesh)`,
+//!   `mesh with N cells and M faces does not fit 32-bit indices on the GPU (stays on the CPU: the device solvers index with 32-bit integers)` (the same, with "the cells' faces", for the
+//!   cell-face table) and `GPU out of memory: ERROR (a smaller mesh, or 32-bit numbers where the solver runs in 64-bit ones, takes less)`. The turbulence models that
+//!   [`Turbulence::gpu_blockers`](crate::turbulence::Turbulence::gpu_blockers) names are not forwarded any more (that function is unchanged: the single-phase, the free-surface
+//!   and the large-eddy solvers on the device use it); the two-fluid solver's entries are its own. The texts behind these (a state of another shape, `load` after a change of the case: "make a new
+//!   GpuTwoFluid") are for a program that mixes a device and a case that do not belong together and were left as they were.
+//! * **Not measured**: everything about speed on a real graphics card, in the three precisions and with any physics (the example and the recipe `eulerian-bench-pc.md` of the
+//!   work package are what to measure it with, and no number of speed goes into the documentation until it has been measured with them); the memory a card really takes
+//!   (`nvidia-smi`; the example's figure is a lower bound); the time of the kernels one by one (the profile ranks them by the bytes the model says they move); a
+//!   mesh of 0.5 M cells with anything but the laminar column (SST, the classes, the heat, the gas, the mixed solve and 32-bit numbers were run at 8192 cells), a mesh of 1.5 M cells in any
+//!   configuration, more than 6 classes with the turbulent kernels, a `--run` longer than 50 steps and a `--run` with a mesh above 8192 cells.
+//!
 //! # Precision
 //!
 //! [`Precision::F64`] needs a device with `SHADER_F64` and gives the CPU solver's answer to
@@ -1407,8 +1506,9 @@
 //! over the limit is cut into chunks of rows, and the cycle runs one dispatch per colour and chunk).
 //! The dense inverse of the coarsest matrix is bound whole (at most about 4000 unknowns in 64-bit
 //! numbers at 128 MiB; the default coarsest level has 500). The AMG kernels bind 11 storage buffers
-//! per stage, those of the Eulerian two-fluid solver at most 13. Overset extra couplings ([`crate::solve::bicgstab_with`]) are not supported on the
-//! device.
+//! per stage, those of the Eulerian two-fluid solver at most 13. The tightest binding of the Eulerian solver is the face area vectors (3 numbers a face, about 3 faces a
+//! cell): about 1.8 M hexahedra in 64-bit numbers and 3.6 M in 32-bit ones on a device with 128 MiB bindings, beyond which `GpuTwoFluid::new` refuses the mesh by name.
+//! Overset extra couplings ([`crate::solve::bicgstab_with`]) are not supported on the device.
 
 mod alpha;
 mod amg;
