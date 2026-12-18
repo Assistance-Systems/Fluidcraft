@@ -35,7 +35,7 @@ impl Tab {
             Tab::Solve => "Solve",
             Tab::Results => "Results",
             Tab::Study => "Study",
-            Tab::View => "View",
+            Tab::View => "Scene",
         }
     }
 }

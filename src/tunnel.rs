@@ -312,7 +312,7 @@ impl TunnelOpts {
     pub fn from_toml(text: &str) -> io::Result<TunnelOpts> {
         let cf: CaseFile = toml::from_str(text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
         if cf.fluidcraft_case > crate::case::CASE_VERSION {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("case file version {} is newer than this FluidCraft", cf.fluidcraft_case)));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("case file version {} is newer than this FluidCraft. Update FluidCraft (Help > About shows your version): https://github.com/Assistance-Systems/Fluidcraft/releases/latest", cf.fluidcraft_case)));
         }
         Ok(cf.tunnel)
     }
@@ -1455,7 +1455,7 @@ pub struct RunSummary {
 }
 
 /// What is said of a lattice run that has blown up.
-pub const DIVERGED: &str = "the flow diverged (forces are not finite): the lattice is too coarse for this speed and viscosity; add cells across the part or lower the speed";
+pub const DIVERGED: &str = "the flow diverged (forces are not finite): the lattice is too coarse for this speed and viscosity. Use a finer Fidelity level, lower the speed, or switch to the finite-volume solver";
 
 impl Sample {
     /// Whether the run has blown up: a lattice that cannot carry its flow ends in forces that are

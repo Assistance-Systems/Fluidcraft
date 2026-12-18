@@ -1909,9 +1909,16 @@ fn whole_case(s: &Session) -> Value {
 
 fn advice_list(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
     let list = s.issues();
-    let advice: Vec<Value> = list
-        .iter()
-        .filter(|i| fluidcraft_advisor::is_advice(&i.rule))
+    // errors first, then warnings, then tips (each group keeps the order of the tree)
+    let rank = |i: &&fluidcraft::case::CaseIssue| match i.severity {
+        fluidcraft::case::Severity::Error => 0,
+        fluidcraft::case::Severity::Warning => 1,
+        fluidcraft::case::Severity::Info => 2,
+    };
+    let mut ranked: Vec<&fluidcraft::case::CaseIssue> = list.iter().filter(|i| fluidcraft_advisor::is_advice(&i.rule)).collect();
+    ranked.sort_by_key(rank);
+    let advice: Vec<Value> = ranked
+        .into_iter()
         .map(|i| {
             let mut v = serde_json::to_value(i).unwrap_or_default();
             if let Some(r) = fluidcraft_advisor::rule(&i.rule) {
@@ -2899,6 +2906,7 @@ fn import_files(s: &mut Session, files: Vec<ImportFile>, per: ImportParts) -> Re
     tunnel_case(s)?;
     let mut sources = vec![];
     let mut guessed = vec![];
+    let mut checks = vec![];
     for f in files {
         let file = resolve(s, &f.path);
         if !file.is_file() {
@@ -2909,6 +2917,11 @@ fn import_files(s: &mut Session, files: Vec<ImportFile>, per: ImportParts) -> Re
             true => fluidcraft::parts::stl_solids(&file).map_err(bad)?,
             false => vec![],
         };
+        if stl {
+            let all: Vec<_> = solids.iter().flat_map(|(_, t)| t.iter().copied()).collect();
+            let c = fluidcraft::surfaceops::closure(&all);
+            checks.push(json!({"file": file, "open_edges": c.open_edges, "non_manifold_edges": c.non_manifold_edges, "surface_check": c.line()}));
+        }
         let unit = match f.unit {
             Some(u) => u.length(),
             None if stl => {
@@ -2961,7 +2974,7 @@ fn import_files(s: &mut Session, files: Vec<ImportFile>, per: ImportParts) -> Re
             }
         }
     }
-    let mut out = json!({"added": added, "parts": part_names(s), "node": "geometry/parts", "derived": derived(s)});
+    let mut out = json!({"added": added, "parts": part_names(s), "node": "geometry/parts", "derived": derived(s), "surface_checks": checks});
     if !notes.is_empty() {
         out["note"] = json!(notes.join("; "));
     }
@@ -2987,9 +3000,14 @@ fn geometry_import(s: &mut Session, p: Import) -> Result<Output, ApiError> {
     if let Some(u) = p.unit {
         s.case.tunnel.scale = u.scale();
     }
-    let note = s.import_stl(&path, p.unit.is_some()).map_err(io)?;
+    let (note, closure) = s.import_stl_checked(&path, p.unit.is_some(), true).map_err(io)?;
+    let closure = closure.unwrap_or_default();
     let part = s.part.as_ref().unwrap();
-    Ok(json!({"imported": path, "triangles": part.triangles, "note": note, "tunnel": tunnel(s), "derived": derived(s)}).into())
+    Ok(json!({
+        "imported": path, "triangles": part.triangles, "note": note, "tunnel": tunnel(s), "derived": derived(s),
+        "open_edges": closure.open_edges, "non_manifold_edges": closure.non_manifold_edges, "surface_check": closure.line(),
+    })
+    .into())
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -3239,7 +3257,11 @@ pub fn stl_part_placeable(c: &fluidcraft::case::Case) -> Result<(), String> {
     }
     if !stl_part(&name, &c.tunnel.stl, c.tunnel.scale).placement.is_identity() {
         let units: Vec<&str> = fluidcraft::parts::LengthUnit::ALL.iter().map(|u| u.label()).collect();
-        return Err(format!("Part \"{name}\" is read at a scale of {} m per unit, which is not one of the units ({}): pick its unit first.", c.tunnel.scale, units.join(", ")));
+        return Err(format!(
+            "Part \"{name}\" is read at a scale of {} m per unit, which is not one of the units ({}). Click the part in the tree, open its Units list (it says \"custom\") and pick the unit the file was made in (usually mm for CAD, m otherwise); case.set with \"unit\" does the same.",
+            c.tunnel.scale,
+            units.join(", ")
+        ));
     }
     Ok(())
 }
