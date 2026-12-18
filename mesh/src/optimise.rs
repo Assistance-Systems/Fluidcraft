@@ -16,8 +16,14 @@
 //!
 //! The worst face can only get better: each accepted move lowers the worst face around the
 //! point it moves, and the faces it touches are all around that point.
+//!
+//! The centre and volume of each cell a trial move touches come from the rule the mesh itself
+//! uses ([`cell_centre_volume`]: pyramids, and for a thin cell with warped faces the mid-surface
+//! centre and the exact volume), not from a formula of this module's own. Prism layers are thin
+//! cells over warped faces: with a formula of its own the pass improved a mesh nobody sees and
+//! left the mesh the solver sees worse than it found it.
 
-use crate::geom::{add, dot, norm, polygon, scale, sub};
+use crate::geom::{add, cell_centre_volume, dot, norm, polygon, scale, sub, CellSource};
 use crate::{PatchKind, PolyMesh, V3};
 
 /// A move may leave a face's skewness at most this large, or as large as it was.
@@ -108,34 +114,11 @@ impl<'a> Local<'a> {
         polygon(&fp)
     }
 
-    fn cell_geo(&self, c: usize, fc: &dyn Fn(usize) -> (V3, V3)) -> (V3, f64) {
-        let own = self.m.owner();
-        let faces = self.m.cell_faces(c);
-        let seen = |f: usize| {
-            let (x, s) = fc(f);
-            if own[f] == c {
-                (x, s)
-            } else {
-                (x, scale(s, -1.0))
-            }
-        };
-        let mut est = [0.0; 3];
-        for &f in faces {
-            est = add(est, seen(f).0);
-        }
-        est = scale(est, 1.0 / faces.len() as f64);
-        let (mut vol3, mut ctr) = (0.0, [0.0; 3]);
-        for &f in faces {
-            let (x, s) = seen(f);
-            let v = dot(s, sub(x, est));
-            vol3 += v;
-            ctr = add(ctr, scale(add(scale(x, 0.75), scale(est, 0.25)), v));
-        }
-        if vol3.abs() > 1e-300 {
-            (scale(ctr, 1.0 / vol3), vol3 / 3.0)
-        } else {
-            (est, 0.0)
-        }
+    /// Centre and volume of cell `c` with its faces as `geo` gives them and its points as `pt`
+    /// gives them: the mesh's own rule.
+    fn cell_geo(&self, c: usize, geo: &dyn Fn(usize) -> (V3, V3), pt: &dyn Fn(usize) -> V3) -> (V3, f64) {
+        let cell = Trial { m: self.m, geo, pt };
+        cell_centre_volume(&cell, c, self.m.cell_faces(c))
     }
 
     /// Non-orthogonality (degrees) and skewness of internal face `f`, from the given centres.
@@ -180,19 +163,26 @@ impl<'a> Local<'a> {
         let own = self.m.owner();
         let nb = self.m.neighbour();
         let ni = self.m.n_internal_faces();
-        let moved: Vec<usize> = row(&self.pf, p).to_vec();
-        let geo_of = |f: usize| -> (V3, V3) {
-            if moved.contains(&f) {
+        // the faces round `p` as they are with it at `x`, made once
+        let moved: Vec<(usize, V3, V3)> = row(&self.pf, p)
+            .iter()
+            .map(|&f| {
                 let fp: Vec<V3> = self.m.face(f).iter().map(|&q| if q == p { x } else { self.pts[q] }).collect();
-                polygon(&fp)
-            } else {
-                (self.fc[f], self.fa[f])
+                let (c, a) = polygon(&fp);
+                (f, c, a)
+            })
+            .collect();
+        let geo_of = |f: usize| -> (V3, V3) {
+            match moved.iter().find(|g| g.0 == f) {
+                Some(&(_, c, a)) => (c, a),
+                None => (self.fc[f], self.fa[f]),
             }
         };
+        let pt_of = |q: usize| if q == p { x } else { self.pts[q] };
         let cells: &[usize] = row(&self.pc, p);
         let mut cgeo: Vec<(usize, V3, f64)> = Vec::with_capacity(cells.len());
         for &c in cells {
-            let (cc, cv) = self.cell_geo(c, &geo_of);
+            let (cc, cv) = self.cell_geo(c, &geo_of, &pt_of);
             if cv <= 0.0 {
                 return None;
             }
@@ -228,10 +218,47 @@ impl<'a> Local<'a> {
             self.fa[f] = a;
         }
         for &c in row(&self.pc, p).to_vec().iter() {
-            let (cc, cv) = self.cell_geo(c, &|f| (self.fc[f], self.fa[f]));
+            let (cc, cv) = self.cell_geo(c, &|f| (self.fc[f], self.fa[f]), &|q| self.pts[q]);
             self.cc[c] = cc;
             self.cv[c] = cv;
         }
+    }
+}
+
+/// The faces and points of a mesh while the optimiser tries a move: the faces from `geo`, the
+/// points from `pt`. Coupled faces (periodic, interface) are seen from each side, as the mesh
+/// itself sees them.
+struct Trial<'a> {
+    m: &'a PolyMesh,
+    geo: &'a dyn Fn(usize) -> (V3, V3),
+    pt: &'a dyn Fn(usize) -> V3,
+}
+
+impl CellSource for Trial<'_> {
+    fn seen(&self, f: usize, c: usize) -> (V3, V3) {
+        if self.m.owner()[f] == c {
+            (self.geo)(f)
+        } else if let Some(cf) = self.m.coupled_face(f) {
+            (cf.centre, scale(cf.area, -1.0))
+        } else {
+            let (x, s) = (self.geo)(f);
+            (x, scale(s, -1.0))
+        }
+    }
+    fn face(&self, f: usize) -> (V3, V3) {
+        (self.geo)(f)
+    }
+    fn own_points(&self, f: usize, c: usize) -> bool {
+        self.m.owner()[f] == c || self.m.coupled_face(f).is_none()
+    }
+    fn owns(&self, f: usize, c: usize) -> bool {
+        self.m.owner()[f] == c
+    }
+    fn face_points(&self, f: usize) -> &[usize] {
+        self.m.face(f)
+    }
+    fn point(&self, q: usize) -> V3 {
+        (self.pt)(q)
     }
 }
 
@@ -429,5 +456,85 @@ mod tests {
             }
         }
         assert!(fixed.cell_volumes().iter().all(|&v| v > 0.0));
+    }
+
+    /// Three layers of thin cells over a flat wall (zmin), twice as thick at x = 1 as at x = 0:
+    /// the prism layers of a wall where the stacks are thinned along it.
+    fn thin_tapered_block(t: f64) -> PolyMesh {
+        let mut b = BlockMesh::new([4, 4, 3], [0.0; 3], [1.0; 3]);
+        for side in 0..6 {
+            b = b.side(side, &format!("s{side}"), if side == 4 { PatchKind::Wall } else { PatchKind::Patch });
+        }
+        let mut m = b.build().unwrap();
+        let pts: Vec<V3> = m.points().iter().map(|p| [p[0], p[1], p[2] * t * (1.0 + p[0])]).collect();
+        m.set_points(pts);
+        m
+    }
+
+    /// What the pyramids on the faces' planes give for cell `c`: the formula this module used to
+    /// have of its own.
+    fn pyramids(m: &PolyMesh, c: usize) -> V3 {
+        let (fc, fa, own) = (m.face_centres(), m.face_areas(), m.owner());
+        let faces = m.cell_faces(c);
+        let seen = |f: usize| if own[f] == c { (fc[f], fa[f]) } else { (fc[f], scale(fa[f], -1.0)) };
+        let mut est = [0.0; 3];
+        for &f in faces {
+            est = add(est, seen(f).0);
+        }
+        est = scale(est, 1.0 / faces.len() as f64);
+        let (mut vol3, mut ctr) = (0.0, [0.0; 3]);
+        for &f in faces {
+            let (x, s) = seen(f);
+            let v = dot(s, sub(x, est));
+            vol3 += v;
+            ctr = add(ctr, scale(add(scale(x, 0.75), scale(est, 0.25)), v));
+        }
+        scale(ctr, 1.0 / vol3)
+    }
+
+    /// The optimiser has to see a cell as the mesh does: the thin cells of a tapered stack have
+    /// their centre where their faces' centres are, not at their volume centroid.
+    #[test]
+    fn the_optimiser_sees_each_cell_as_the_mesh_does() {
+        for t in [1e-3, 1e-5] {
+            let m = thin_tapered_block(t);
+            let l = Local::new(&m);
+            let mut not_the_pyramids = 0;
+            for c in 0..m.n_cells() {
+                let (cc, cv) = l.cell_geo(c, &|f| (l.fc[f], l.fa[f]), &|q| l.pts[q]);
+                assert_eq!(cc, m.cell_centres()[c], "t = {t}, cell {c}");
+                assert_eq!(cv, m.cell_volumes()[c], "t = {t}, cell {c}");
+                // more than a tenth of a layer's thickness away from where the pyramids put it
+                if norm(sub(cc, pyramids(&m, c))) > 0.1 * t / 3.0 {
+                    not_the_pyramids += 1;
+                }
+            }
+            assert!(not_the_pyramids > 0, "t = {t}: no cell of the block is one the pyramids get wrong");
+        }
+    }
+
+    /// What `improve` reports is what the mesh it returns has: no point of the optimiser's own
+    /// geometry is left over that the mesh does not share.
+    #[test]
+    fn what_the_optimiser_reports_is_what_the_mesh_it_returns_has() {
+        let m = thin_tapered_block(1e-3);
+        let mut pts = m.points().to_vec();
+        // an inner point of the lowest layer pushed sideways: the faces round it go far off orthogonal
+        let inner = (0..pts.len())
+            .filter(|&p| (pts[p][0] - 0.5).abs() < 1e-9 && (pts[p][1] - 0.5).abs() < 1e-9 && pts[p][2] > 0.0)
+            .min_by(|&a, &b| pts[a][2].total_cmp(&pts[b][2]))
+            .unwrap();
+        pts[inner] = add(pts[inner], [0.06, 0.05, 0.0]);
+        let mut bent = m.clone();
+        bent.set_points(pts);
+        let limit = 10.0;
+        let (out, r) = improve(&bent, limit, 30);
+        let seen = Local::new(&out);
+        let worst = (0..out.n_faces()).map(|f| seen.angle(f)).fold(0.0f64, f64::max);
+        let bad = (0..out.n_faces()).filter(|&f| seen.angle(f) > limit).count();
+        assert!(r.worst_before > 60.0 && r.moves > 0, "{r:?}");
+        assert!(worst < r.worst_before, "{r:?}, the mesh it returns has {worst}");
+        assert!((r.worst_after - worst).abs() < 1e-9, "{r:?}, the mesh it returns has {worst}");
+        assert_eq!(r.bad_after, bad, "{r:?}");
     }
 }
