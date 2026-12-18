@@ -1,7 +1,8 @@
 # SST-DDES of the backward-facing step (`fv-ddes-backstep`)
 
 Status: **not validated; does not run yet.** The case needs the backstep mesh of
-`fv-backstep` extruded over a periodic span (periodic boundaries are not on this branch).
+`fv-backstep` extruded over a periodic span. The periodic pairs themselves exist (the channel cases `fv-les-channel-retau395` and
+`fv-des-channel-retau395` run with them, on the card too); what is missing is the extruded mesh with its spanwise pair and a three-dimensional run of a size that needs the card.
 The quick tier runs a DES smoke test instead. Re-run 2026-12-17 (release build): the quick run passes in 0.8 s (once built). reference.csv holds the published reattachment length (6.26 +- 0.10 H, Driver and Seegmiller 1985, NASA TMR); the full run is not built, so nothing is compared with it.
 
 ## Purpose
@@ -51,7 +52,7 @@ None yet (see `tolerances.toml` for the planned checks).
 
 ## Known limitations
 
-* Periodic boundaries are not available on this branch.
+* The extruded mesh with a periodic span is not built (the periodic pairs are available, the channel cases use them).
 * The inflow carries no resolved turbulence: with DDES the incoming boundary layer is RANS, so
   this is the intended set-up, but the shear layer's first eddies form from its own
   instability (the grey area), which delays them on coarse grids.

@@ -963,9 +963,10 @@
 //!   | Gas that expands, with the heat between the phases (the gas's temperature is the heat's `td` of the cell, the heat takes the gas's density and the diameters that follow it) | 64-bit or mixed (a 64-bit state); **32-bit is refused by name** (the heat's refusal, `GpuTwoFluid::new`) | 64-bit, 30 steps of the heated outlet column (water at 330 K, bubbles at 300 K to start with and 400 K from the sparger, the bubbles' temperature moving by 30 K and the water's by 0.13 K): volume fraction 4.3e-13, the temperatures 9.8e-11 K, the interphase heat 3.1e-12; the heated SST column with the turbulent population 7.5e-13, 1.4e-10 K and 6.0e-12; mixed pressure solve, 20 steps with the classes 4.2e-13, 9.4e-11 K. The kernels that read the heat's temperature in 32-bit numbers (the gas's start and update with the refusal lifted) 2.5e-7, as without heat | The refusal is the heat's (temperatures near 300 K are 3e-5 K apart in 32-bit numbers and drift by about 2e-5 K a step, see the row above), not the gas's: the gas's kernels hold in 32-bit numbers with the heat's temperatures as without. A heated column with gas runs in 64-bit numbers or with the mixed-precision pressure solve |
 //!   | Packed or settling sand and particle beds (volume fraction above 0.5, towards the packing limit) | Mixed or 64-bit; 32-bit only with the default absolute pressure rule and for statistics | 32-bit 2.1e-4 (a box of sand, 100 steps), 1.1e-4 after 60 and 7.9e-4 after 150 steps of the packed bed (400 cells, 3 s), 1.8e-4 (2000 cells, 10 steps); 9.2e-2 with a relative pressure rule. Mixed 4.2e-11 (20 steps), 64-bit 1.1e-10 (100 steps) | The velocities of packed cells react to what the pressure solve leaves: a loose rule leaves 9 percent. At the absolute 1e-7 the 32-bit bed is within a part in a thousand, but the error grows with time (1e-4 at 60 steps, 8e-4 at 150) and the margin is thin, so the beds that matter use the mixed solve, which has the 64-bit answer |
 //!
-//!   Nothing in the table is about speed: how much faster a card runs 32-bit numbers than 64-bit and mixed ones (an RTX 4070 Ti has 64-bit
-//!   units at a small fraction of its 32-bit rate) is **not measured** here and no number is given; it is measured on a real card with the example of
-//!   work package E10 ("The benchmark and the final wording of the refusals" below), which may move the line between the rows.
+//!   Nothing in the table is about speed. The speed was measured on a real card with the example of work package E10 ("The benchmark and the final
+//!   wording of the refusals" below, an RTX 4070 Ti): 32-bit numbers run a step of the 0.5-million-cell column 2.9 to 3.5 times faster than 64-bit ones
+//!   and 2.3 to 2.8 times faster than the mixed solve, which is 1.16 to 1.35 times faster than 64-bit numbers; the measurement did not move the line
+//!   between the rows (the agreement draws it).
 //!
 //! ## The size classes of a population balance (work package E6)
 //!
@@ -1389,7 +1390,7 @@
 //!   seconds and prints the hold-up, the volume imbalance (the gas mass imbalance with `--gas`), the largest Courant number and the pressure iterations every `--report`
 //!   steps. An option the example does not know is a panic that says where they are described; a case the device does not take (a blocker, a binding or memory limit)
 //!   is printed in full and the next row is tried. On a software device it says that the times mean nothing.
-//! * **Run on the software device** (lavapipe, release; **the times mean nothing** and the agreement is the point; **not measured on a real card**). Every option once on
+//! * **Run on the software device** (lavapipe, release; **the times mean nothing** and the agreement is the point; the card's rows are in "Run on the card" below). Every option once on
 //!   16 x 16 x 32 cells (8192), 2 steps against the CPU's, the differences of the volume fraction, the continuous and the dispersed phase's velocity and the pressure
 //!   (of the largest value):
 //!
@@ -1462,11 +1463,37 @@
 //!   [`Turbulence::gpu_blockers`](crate::turbulence::Turbulence::gpu_blockers) names are not forwarded any more (that function is unchanged: the single-phase, the free-surface
 //!   and the large-eddy solvers on the device use it); the two-fluid solver's entries are its own. The texts behind these (a state of another shape, `load` after a change of the case: "make a new
 //!   GpuTwoFluid") are for a program that mixes a device and a case that do not belong together and were left as they were.
-//! * **Not measured**: everything about speed on a real graphics card, in the three precisions and with any physics (the example and the recipe `eulerian-bench-pc.md` of the
-//!   work package are what to measure it with, and no number of speed goes into the documentation until it has been measured with them); the memory a card really takes
-//!   (`nvidia-smi`; the example's figure is a lower bound); the time of the kernels one by one (the profile ranks them by the bytes the model says they move); a
-//!   mesh of 0.5 M cells with anything but the laminar column (SST, the classes, the heat, the gas, the mixed solve and 32-bit numbers were run at 8192 cells), a mesh of 1.5 M cells in any
-//!   configuration, more than 6 classes with the turbulent kernels, a `--run` longer than 50 steps and a `--run` with a mesh above 8192 cells.
+//! * **Run on the card** (an NVIDIA GeForce RTX 4070 Ti, 12 GB, through Direct3D 12 and Mesa's Dozen Vulkan layer 25.2.8 in WSL2, 2026-12-18, commit 62578cc, release build, one process at a
+//!   time; the CPU is the same solver on the same machine's 32 threads at low priority). The example's column at 524 288 cells (1 474 560 where marked), a time step of 0.01 s; each entry is the
+//!   mean time of a step over 20 timed steps after the first two (10 at 1.47 M cells) with the device alone in memory (`--cpu-steps 0 --steps 20`), and the multiple of the CPU's
+//!   second step (its first costs 35 to 78 percent more, as it carries the set-up of the solvers and the projection of the starting state; the example's "CPU row" is the mean of the two, which would make
+//!   every multiple 17 to 39 percent higher). The tests of the files `gpu_eulerian*.rs` were not run on the card by this measurement.
+//!
+//!   | Options | CPU step | 64-bit | mixed | 32-bit |
+//!   |---|---|---|---|---|
+//!   | laminar | 8.5 s | 781 ms (0.67 M cell-steps a second; 10.9 x) | 621 ms (13.7 x) | 270 ms (1.95 M; 31.6 x) |
+//!   | `--sst` | 9.0 s | 854 ms (10.6 x) | 699 ms (12.9 x) | 283 ms (32.0 x) |
+//!   | `--sst --classes 10 --kernels turbulent` | 9.0 s | 971 ms (9.3 x) | 789 ms (11.4 x) | 280 ms (32.2 x) |
+//!   | the same with `--heat` | 13.1 s | 1021 ms (12.8 x) | 830 ms (15.7 x) | refused by name |
+//!   | `--gas` | 9.4 s | 756 ms (12.4 x) | 587 ms (16.0 x) | 221 ms (42.3 x) |
+//!   | `--gas --sst` | 8.0 s | 732 ms (10.9 x) | 543 ms (14.8 x) | 231 ms (34.7 x) |
+//!   | 1.47 M cells, `--sst --classes 10 --kernels turbulent` | 24.8 s | 2380 ms (10.4 x) | 2050 ms (12.1 x) | no row made |
+//!   | 1.47 M cells, `--gas --sst` | 15.3 s | 1651 ms (9.3 x) | 1286 ms (11.9 x) | 536 ms (28.5 x) |
+//!
+//!   9 to 13 times the CPU in 64-bit numbers, 11 to 16 with the mixed solve, 28 to 42 in 32-bit ones; 32-bit numbers are 2.9 to 3.5 times faster than 64-bit ones and 2.3 to 2.8 times faster than the
+//!   mixed solve, which is 1.16 to 1.35 times faster than 64-bit numbers (the gain is far below the ratio of the card's arithmetic units: the pressure solve is 75 to 95 percent of a profiled 64-bit step).
+//!   The same row in the run that had the CPU's case in memory too came out from 5 percent faster to 18 percent slower, and the slowest timed step of a row is 16 to 64 percent above the fastest:
+//!   read the multiples to two figures. The fields after 2 steps against the CPU's 64-bit run: 64-bit 3.6e-13 to 4.2e-11 in the volume fraction, 1.0e-11 to 2.7e-10 in the continuous velocity, 4.8e-13 to
+//!   7.5e-12 in the dispersed velocity and 1.1e-12 to 2.7e-11 in the pressure (the mixed solve's in the same ranges); 32-bit 6.2e-6 to 1.2e-5, 5.8e-5 to 1.2e-4, 1.8e-6 to 4.9e-6 and 5.6e-6 to 2.0e-5; no
+//!   fallback of the pressure solve and nothing unconverged. A profiled step in 64-bit numbers (0.5 M cells): laminar 637 ms of which the pressure solve 602, SST 729 (671), ten classes 1038 (820; the
+//!   population balance 165 ms, and 10 ms in 32-bit numbers), with heat 963 (725; heat 12 ms), gas 564 (523), gas with SST 702 (642); at 1.47 M cells 2369 (1771; population 471) and 1489 (1359);
+//!   7 submissions and about 17 800 dispatches a step with 266 multigrid iterations in the three solves (laminar, 64-bit); `nvidia-smi` showed at most 4.7 GB (0.5 M cells) and 8.6 GB (1.47 M) of the
+//!   card's 12, the desktop holding 3.4 GB before any run, against 795.7 MiB the library names for the laminar column in 64-bit numbers (453 MiB in 32-bit ones). The rows are in `VALIDATION.md`
+//!   ("Eulerian multiphase on the GPU", tenth slice) and the user's reading in `docs/models/eulerian-multiphase.md` ("Speed on a card").
+//! * **Not measured**: the speed on other cards and on a native Windows or Linux Vulkan driver; the memory a card really takes beyond the `nvidia-smi` figures above (the example's figure is a
+//!   lower bound); the time of the kernels one by one (the profile ranks them by the bytes the model says they move; the phases of a step are timed); 32-bit numbers at 1.47 M cells with the size classes
+//!   (no row was made); more than 10 classes with the turbulent kernels (the software-device rows had 6, the card's 10); and runs: a `--run` longer than 50 steps and any `--run` with a mesh above 8192
+//!   cells (the card's rows are timed steps, at most 21 of a configuration).
 //!
 //! # Precision
 //!
