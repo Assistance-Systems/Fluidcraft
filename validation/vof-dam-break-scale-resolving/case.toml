@@ -1,0 +1,46 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "vof-dam-break-scale-resolving"
+title = "Dam break of Martin & Moyce (1952) with the scale-resolving turbulence models on: DES, DDES, IDDES, LES, SAS and interface damping"
+
+# Physical set-up (free-form; read by the test that runs this case, fv/tests/vof_dam_break_scale.rs). The set-up is that of the
+# laminar case vof-dam-break (VAL-05c), whose measured record this case is compared with.
+[flow]
+column_width = 0.05715               # a = 2.25 in
+column_height = 0.1143               # 2a, n^2 = 2
+domain = [[0.0, 0.0], [0.3429, 0.142875]]   # 6a long and 2.5a high, one cell thick (2D); open at the top
+cells_per_a = 16
+liquid = "water, rho 998.2 kg/m^3, mu 1.0e-3 Pa s"
+gas = "air: rho 1.204 kg/m^3, mu 1.813e-5 Pa s"
+surface_tension = "none"
+gravity = [0.0, -9.81, 0.0]
+models = "no model (the laminar baseline of vof-dam-break), SST-DES, SST-DDES, SST-IDDES, LES WALE and Smagorinsky, SST-SAS, SST-IDDES with interface damping (B = 10 and B = 10000)"
+walls = "no slip, all-y+ wall treatment for the models"
+initial_turbulence = "for the models with transport equations: speed sqrt(2 g a), intensity 2 %, viscosity ratio 10"
+convection_momentum = "the VOF solver's scheme at the interface, the low-dissipation scheme of the scale-resolving model away from it"
+time_scheme = "implicit Euler, PISO, flow Courant number 0.5, interface Courant number 0.25, time step at most 1 ms"
+end_T = 3.4
+
+[harness]
+solver = "vof"
+status = "partial"   # front and column height within the record's gates with every model on, but they hardly depend on the model (README): a check of the coupling, not of the turbulence modelling
+work_package = "VAL-VOF-DAMP"
+tests = "Collapsing water column with DES, DDES, IDDES, LES (WALE, Smagorinsky), SAS and interface damping on: surge front and residual column height against Martin & Moyce (1952), the models on, the water volume kept"
+doc = "VALIDATION.md#dam-break-with-the-scale-resolving-models-on-vof-dam-break-scale-resolving-partial"
+runner = "cargo-test"
+
+# Quick: the laminar baseline, SST-IDDES, LES (WALE) and SST-IDDES with the interface damping B = 10 (about 50 s in a release build).
+[[harness.run]]
+grid = "n16-three-models"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vof_dam_break_scale"
+filter = "the_dam_break_with_iddes_les_and_the_interface_damping"
+
+# Full: all the models of the table, eight runs (about 2 minutes in a release build).
+[[harness.run]]
+grid = "n16-every-model"
+tier = "full"
+package = "fluidcraft-fv"
+test = "vof_dam_break_scale"
+filter = "the_dam_break_with_every_scale_resolving_model"
+ignored = true

@@ -1,0 +1,13 @@
+# Acceptance criteria. The runs are cargo tests that assert themselves (README.md): no [[check]] here, as the harness reads no
+# metrics from a cargo-test run. The bounds are in fv/tests/vof_dam_break_scale.rs, each a margin above what was measured
+# (16 cells per a, release build, 2026-12-18; the run without a model first, as in vof-dam-break):
+#   water volume change of every run: below 1e-9 (measured 7e-15 to 1.1e-14)
+#   the laminar baseline: front within 5 % of the record (measured 4.13 %), column height within 0.08 of the initial height (measured 0.035) -- the gates of vof-dam-break
+#   every model: front within 5.5 % of the record (measured 4.43 to 4.91 %) and within 1.5 percentage points of the laminar run's (measured +0.30 to +0.78),
+#     column height within 0.08 of the initial height (measured 0.022 to 0.035), time shift below 0.5 (measured 0.291 to 0.293)
+#   the model is on: the largest eddy viscosity in the water above 2 nu (measured 26.7 to 67.4 nu) and below 1e-2 m^2/s (measured 6.7e-5 at most)
+max_relative_Z_error = 0.055
+max_front_error_above_laminar = 0.015
+max_time_shift = 0.5
+max_height_error = 0.08     # of the initial column height, records with H >= 0.2
+volume_change = 1e-9
