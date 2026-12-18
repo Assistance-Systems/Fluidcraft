@@ -1,5 +1,9 @@
 # FluidCraft user guide
 
+**Start here.** New to FluidCraft? Do the [first run in 10 minutes](tutorials/00-first-run.md): it
+needs no file of your own. Common questions are in the [FAQ](faq.md), and what FluidCraft cannot
+do yet is in the [known limits](known-limits.md).
+
 This guide covers FluidCraft Studio, the case file, the command line, the AI-agent (MCP) server
 and the finite-volume meshes. For what FluidCraft is, its status and how to install it, see the
 [README](../README.md); for the validation results, see [VALIDATION.md](../VALIDATION.md).
@@ -40,7 +44,7 @@ for each part of the work holds its buttons in named groups:
 | **Solve** | Initialize, Step, Start over, Continue, Clear solution, Jobs; the Step count, **Fidelity** and **Run on** GPU or CPU |
 | **Results** | New scenes (section, pressure on the part, streamlines, vectors, vortices), the plots, the report values, HTML report, export, animation, Render in Blender, saved states |
 | **Study** | Parameter study, parameters, best practice, compare, versions, history |
-| **View** | Split or one view, light or dark, the user guide and the keyboard shortcuts |
+| **Scene** | Split or one view, light or dark, the user guide and the keyboard shortcuts |
 
 The dot on the first four tabs says how the case stands there: red for an error, orange for a
 warning, green when there is neither. A greyed button says why when the mouse is on it. The row
@@ -51,6 +55,12 @@ Under the views, a track shows how far the latest run is, with a diamond for eac
 click one to look at it, **Live** to come back. **Output** opens the messages; while it is closed, the latest one stands in the status bar, and a new error opens them
 by itself. Studio is dark; **View > Theme** picks light, or follows the computer. On a window
 narrower than 1100 points the properties sit under the tree.
+
+**Settings** (the cog at the top right, **File > Settings…** or Ctrl+,) holds every preference of
+Studio in one window, a page per kind, with a search line: *Appearance* (theme, description
+strip, Output panel), *3D views and mouse* (mouse style, layout, linked cameras), *Units* and
+*Keyboard* (every shortcut). They are kept on this computer between sessions, not in the case;
+only the units can be saved with a case, on the Units page.
 
 ### The simulation tree
 
@@ -270,7 +280,7 @@ the run can go on (`can_go_on`) and the step it went on from (`went_on_from_step
 
 In the tree the finite-volume **Solver** has children for the parts of the run that have numerics: *Time stepping* and *Flow* always, *Turbulence* with a RANS model (or DES) and *Energy* with heat or scalars. Selecting one shows its rows of the numerics below.
 
-**Numerics (optional)** in the Solver panel of a finite-volume run holds the controls that
+**Numerics** in the Solver panel of a finite-volume run holds the controls that
 STAR-CCM+ keeps on its solver nodes and Fluent under Solution Methods and Solution Controls:
 *Momentum convection* and *Turbulence convection* (*First order (robust)*, upwind, which smears
 the flow, or *Second order (accurate)*), *Time discretization* of a run in time (*First order
@@ -293,7 +303,7 @@ with its solution when Run or Step goes on; the output window says from which it
 A run that diverges also offers a one-click fix in the output window (a lower under-relaxation, a
 halved time step, a robust flux for supersonic flow): it changes the value through `value.set` and
 starts the run again; `run.status` gives it as `error_fix`.
-The **Expert** fold holds the linear solvers' *Pressure solver tolerance* (0.01), *Momentum solver
+The **Linear solvers (expert)** fold holds the linear solvers' *Pressure solver tolerance* (0.01), *Momentum solver
 tolerance* (0.1), *Pressure solver maximum iterations* (1000) and *Momentum solver maximum iterations*
 (200), set like the rest.
 **CPU threads** (Solver panel; `value.set` field `threads`) is automatic: the environment variable
@@ -346,7 +356,7 @@ asks why one is what it is with `value.explain`, and sets or hands back one with
 
 ### Preferred units
 
-**Tools > Units…** sets the unit each kind of quantity (length, speed, area, mass, temperature,
+**Settings > Units** (Ctrl+, then Units) sets the unit each kind of quantity (length, speed, area, mass, temperature,
 force, pressure, angle) is shown and typed in, in every number box, in report values, on plot
 axes, in probe readouts and in the HTML report. Pick a unit system at once, **SI**, **SI (mm,
 km/h, °C, kN)** or **US (ft, kn, °F, lbf, psi)**, or a unit per kind from its drop-down, which
@@ -585,6 +595,11 @@ with local refinement at the nose.
 
 ### Physics models
 
+In the tree a physics shows the models it runs: phases, time, turbulence, gravity and initial
+conditions always, the others (heat, particles, gases, films and the rest) once they are on.
+**+ Turn on a model** under them lists the ones that are off; pick one to see it and switch it on
+in its properties. With the tree filter on, every model shows.
+
 Besides laminar flow, RANS turbulence, heat and free surfaces, the finite-volume solver has the
 models below. Each has its own page. None is validated yet: VALIDATION.md lists the reference
 cases set up for each and what they will compare.
@@ -607,8 +622,8 @@ cases set up for each and what they will compare.
 * [Conjugate heat transfer](models/conjugate-heat-transfer.md): solids that conduct heat between a
   flow and their surroundings: heat sinks, pipe walls, heated blocks and thin walls.
 * [Fluid–structure interaction](models/fsi.md): flags, fins, panels and cylinders on springs that
-  bend or move with the flow, with a built-in beam, modal or spring model or an external structural
-  solver.
+  bend or move with the flow, with a built-in beam, modal or spring model, a large-deflection
+  finite-element solid, or an external structural solver.
 * [Lagrangian particles](models/particles.md): droplets, dust, sand and bubbles carried by the
   flow, with injectors, boundary fates, particle tracks and two-way coupling.
 * [Far-field noise](models/acoustics.md): the sound a flow makes far from the body (Ffowcs
@@ -643,7 +658,8 @@ cases set up for each and what they will compare.
 * [Surface tension](models/surface-tension.md): surface tension and contact angles on a free
   surface; physics zones (porous zones, nets, propeller disks, fans) also act in free-surface runs.
 * [Mooring lines](models/mooring.md): catenary, spring and taut lines that hold a moving body, with
-  pretension, offset curves and line tensions.
+  pretension, offset curves and line tensions, and dynamic (lumped-mass) lines with clump weights
+  and buoys.
 * [Turbulence models](models/turbulence-models.md): standard and RNG k-ε, SST-SAS, the quadratic
   constitutive relation (QCR) and Kato–Launder production, and how to pick among the RANS models.
 * [Heat, evaporation and condensation in free-surface
@@ -664,16 +680,23 @@ cases set up for each and what they will compare.
   spray, with splashing.
 * [Rotating zones with a free surface](models/free-surface-rotation.md): frozen rotors and sliding
   meshes in free-surface runs, with what each does to the surface.
+* [Full viscous stress at the free surface](models/free-surface-viscous-stress.md): an option of free-surface
+  runs for the viscous damping of waves on viscous liquids, with the standing wave it was tried on.
 * [γ-Re_θ transition](models/gamma-re-theta-transition.md): k-ω SST with Langtry & Menter's
   four-equation transition model.
 * [Elliptic-blending k-ε](models/elliptic-blending-k-epsilon.md): Billard & Laurence's near-wall
   k-ε, always at low y+.
 * [Eulerian multiphase](models/eulerian-multiphase.md): the two-fluid model for bubbles, drops and
-  particles, with drag, lift, virtual mass and turbulent dispersion.
+  particles, with drag, lift, virtual mass and turbulent dispersion, bubble size classes, heat
+  between the phases and gas that expands as it rises.
 * [Film heat, evaporation and icing](models/film-icing.md): a liquid film's temperature, its
   evaporation into the gas, and ice from freezing droplets and sea spray.
 * [Material properties](models/material-properties.md): densities, viscosities, conductivities and
   specific heats that follow the temperature, and the transport of gas mixtures.
+* [Scale-resolving turbulence with a free surface](models/free-surface-des.md): DES, LES and SAS in
+  free-surface runs, damping of turbulence at the interface, and time statistics.
+* [Local viscosity in the turbulence models](models/turbulence-local-viscosity.md): what the models
+  take when the viscosity varies with temperature, shear rate or composition.
 
 ### Best practice and the validity ladder
 
@@ -1091,7 +1114,7 @@ Each kind of node has a small icon in the tree; boundaries show their type (inle
 slip wall, symmetry, free stream, sea). A **dot** on the icon says you changed something there (a value you set, an object
 you edited); a **ring** says it is not up to date, for example a mesh older than its settings.
 
-**Tools > Options…** picks the **Mouse style** of the 3D views (kept between sessions, not part of
+**Settings > 3D views and mouse** picks the **Mouse style** of the 3D views (kept between sessions, not part of
 the case). *FluidCraft*: left-drag turns, right- or middle-drag pans. *STAR-CCM+* and *Fluent*: left-drag turns,
 middle-drag zooms, right-drag pans. In every style Ctrl+left-drag rolls the view, the wheel zooms about the cursor, F
 or a double-click fits, **Save view** (the view's toolbar) keeps the view and **R** comes back to it.
@@ -1236,7 +1259,7 @@ with `help.glossary`; its answer gives the section of this guide as `guide`.
 
 #### Keyboard shortcuts
 
-**Help > Keyboard shortcuts** lists every key, from the same table the keys and the menus take
+**Help > Keyboard shortcuts** (the Keyboard page of Settings) lists every key, from the same table the keys and the menus take
 theirs from. Ctrl is ⌘ on a Mac.
 
 | Keys | What | Where |
@@ -1247,6 +1270,7 @@ theirs from. Ctrl is ⌘ on a Mac.
 | Ctrl+Shift+S | Save case as… | anywhere |
 | Ctrl+K or Ctrl+Shift+P | Search… | anywhere |
 | Ctrl+F | Find in the tree | anywhere |
+| Ctrl+, | Settings… | anywhere |
 | F1 | What is this? | anywhere |
 | Ctrl+Z | Undo | outside fields |
 | Ctrl+Y or Ctrl+Shift+Z | Redo | outside fields |
@@ -1280,10 +1304,11 @@ Ready-made packages for Windows, macOS and Linux are attached to each
 `fluidcraft-studio` (Windows: `fluidcraft-studio.exe`, macOS: `FluidCraft Studio.app`). Nothing
 needs to be compiled or installed.
 
-* **Windows:** SmartScreen may say "Windows protected your PC" about a program that few people
-  have downloaded yet. Choose *More info*, then *Run anyway*. The alpha builds are not
-  code-signed yet, so on Windows 11 with Smart App Control turned on they may not start at all:
-  Smart App Control has no *Run anyway* choice.
+* **Windows:** from version 0.11.0 the programs are signed by ASSISTANCE SYSTEMS AS (right-click
+  a program, then *Properties*, then *Digital Signatures*). SmartScreen may still say "Windows
+  protected your PC" about a program that few people have downloaded yet. Choose *More info*,
+  then *Run anyway*. Version 0.10.0 was not signed, so on Windows 11 with Smart App Control turned
+  on it may not start at all: Smart App Control has no *Run anyway* choice.
 * **macOS:** the app is not notarised yet. The first time, try to open it, then allow it under
   System Settings > Privacy & Security > Open Anyway.
 * **Linux:** needs a Vulkan driver (Mesa or the NVIDIA driver) and `libxkbcommon-x11`, which
@@ -1337,19 +1362,21 @@ the name):
   run, and explains the results and their limits.
 
 **Compact tool schemas.** A client that puts every tool definition in the model's context at the
-start of a conversation has no room for the full JSON Schemas: the list of the 310 command tools
-would be about 1 059 000 characters (roughly 265 000 tokens, at about 4 characters per token: an
+start of a conversation has no room for the full JSON Schemas: the list of the more than 300 command tools
+would be over a million characters (more than 250 000 tokens, at about 4 characters per token: an
 approximation), because the schema of every tool repeats the definitions of the objects it takes
 (`physics_add` alone is about 128 000 characters). By default `tools/list` therefore carries compact
 input schemas: every parameter keeps its name, type, description and default, a choice from a short
 list keeps its values, and a small object is written out; a parameter that is a big object (a
 report, a boundary, a physics) is shown as an object with no properties, and its description ends
-with `Full schema: tool_schema {tool: "report_add"}`. The whole list is then about 279 000
-characters (roughly 70 000 tokens), of which about 110 000 are the tools' descriptions. The tool
+with `Full schema: tool_schema {tool: "report_add"}`. The whole list is then a little under
+300 000 characters (roughly 70 000 tokens or more, growing with each release), of which over a third are the tools' descriptions. The tool
 `tool_schema {tool}` returns the full JSON Schema of one tool, with its definitions, exactly as the
 command layer defines it, and the server's instructions tell an agent to read it before it fills in
 such a parameter. `fluidcraft-mcp --full-schemas` sends the full schemas in the list instead, for a
-client that can take them; `--tools` prints them either way.
+client that can take them; `--tools` prints them either way. For a client with a tool limit,
+`fluidcraft-mcp --toolset core` lists about 35 tools and reaches every other command through
+`command_call` (see [AI agents](ai-agents.md)).
 
 Every tool is a command of the shared command layer (`api/`, crate `fluidcraft-api`), the same
 commands FluidCraft Studio uses, so an agent can do what a person can do:

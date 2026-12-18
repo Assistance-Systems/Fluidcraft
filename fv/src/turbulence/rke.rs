@@ -223,7 +223,6 @@ impl RansModel for RealizableKEpsilon {
 
     fn update(&mut self, flow: &FlowState) {
         let m = flow.m;
-        let nu = flow.nu;
         let n = m.n_cells();
         // rough walls take the wall law on any mesh: low y+ runs as all y+ (the same on a mesh
         // at y+ ≈ 1), and the wall distance counts from the virtual origin ([`super::rough`])
@@ -259,7 +258,7 @@ impl RansModel for RealizableKEpsilon {
         let gk0 = grad::least_squares(m, &self.k);
         self.k.update_boundary(m, Some(&gk0));
         let gk = grad::least_squares(m, &self.k);
-        let gam_k: Vec<f64> = (0..n).map(|c| nu + self.nut[c] / SIGMA_K).collect();
+        let gam_k: Vec<f64> = (0..n).map(|c| flow.nu_at(c) + self.nut[c] / SIGMA_K).collect();
         let gam_kf = ops::interpolate(m, &gam_k);
         // Dissipation ε(k) linearised about the current k: implicit coefficient
         // max(ε/k, dε/dk), the rest explicit. With two layers ε depends on k through λ and
@@ -268,6 +267,7 @@ impl RansModel for RealizableKEpsilon {
         let mut sp_k = vec![0.0; n];
         for c in 0..n {
             let (k, e) = (self.k.cells[c].max(K_FLOOR), self.epsilon.cells[c]);
+            let nu = flow.nu_at(c);
             let d = match (two_layer, wall.is_wall[c]) {
                 // held at ε_2layer(k)
                 (true, true) => two_layer_slope(k, e, flow.y[c] + flow.wall.cell_origin(c), nu, false).max(e / k),
@@ -288,6 +288,7 @@ impl RansModel for RealizableKEpsilon {
         if two_layer {
             for c in 0..n {
                 let (k, y) = (self.k.cells[c], flow.y[c] + flow.wall.cell_origin(c));
+                let nu = flow.nu_at(c);
                 let re_y = k.sqrt() * y / nu;
                 lambda[c] = self.lambda[c] + LAMBDA_RELAX * (blend(re_y) - self.lambda[c]);
                 eps_2l[c] = two_layer_epsilon(k, y, nu);
@@ -310,12 +311,13 @@ impl RansModel for RealizableKEpsilon {
         let ge0 = grad::least_squares(m, &self.epsilon);
         self.epsilon.update_boundary(m, Some(&ge0));
         let ge = grad::least_squares(m, &self.epsilon);
-        let gam_e: Vec<f64> = (0..n).map(|c| nu + self.nut[c] / SIGMA_EPS).collect();
+        let gam_e: Vec<f64> = (0..n).map(|c| flow.nu_at(c) + self.nut[c] / SIGMA_EPS).collect();
         let gam_ef = ops::interpolate(m, &gam_e);
         let mut su = vec![0.0; n];
         let mut sp = vec![0.0; n];
         for c in 0..n {
             let (k, e) = (self.k.cells[c], self.epsilon.cells[c]);
+            let nu = flow.nu_at(c);
             let s = s2[c].sqrt();
             let eta = s * k / e;
             su[c] = C1_MIN.max(eta / (eta + 5.0)) * s * e;
@@ -510,12 +512,13 @@ impl WallCells {
             let c = f.cell;
             // rough faces: from the virtual origin (d + y₀, the speed u_P + u_τ ΔB)
             let (d, _) = w.effective(i, flow.nu);
+            let nu = flow.nu_wall(i);
             count[c] += 1;
             inv_ky[c] += 1.0 / (KAPPA * d);
             if ut > 0.0 && ut.is_finite() {
-                let g = ut * ut / (flow.nu * spalding_slope(w.shifted_speed(i) / ut));
+                let g = ut * ut / (nu * spalding_slope(w.shifted_speed(i) / ut));
                 shear[c] += g;
-                p_all[c] += c_mu4 * (ut * ut - flow.nu * g).max(0.0) * g / ut;
+                p_all[c] += c_mu4 * (ut * ut - nu * g).max(0.0) * g / ut;
                 p_log[c] += c_mu4 * ut * ut / (KAPPA * d);
             }
         }

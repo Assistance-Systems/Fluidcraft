@@ -5,9 +5,190 @@ All notable changes to FluidCraft are listed here. Versions follow
 format or the command layer. The Windows package carries the newest version's notes as
 `WHATS_NEW.txt`.
 
-## [Unreleased]
+## [0.11.1] – 2026-12-18
+
+### Fixed
+- **Start-page examples open at Draft fidelity.** The ball and the wing opened with 64 cells across the part (about 34 million cells,
+  "Custom" fidelity, hours on a PC without a strong GPU) under a card that said "Ready to run". They now open at the Draft level (16 cells across the
+  part, 2 flow-throughs; a few minutes), and their card says so and how to get the finer picture. A test in `start_examples` opens each and checks the level and a cell count under 3 million.
+- **Linux and macOS packages hold the examples and the documentation.** The tar.gz, the AppImage and the macOS tar.gz had only the programs, so Studio's
+  start page showed no examples; they now ship `examples/` and `documentation/` where Studio looks (new search paths for an AppImage and a macOS app), and
+  a README.txt for Linux and one for macOS (`scripts/package-unix-extras.sh`).
+- The sphere example reads its STL in centimetres, so Studio no longer asks for its unit first; the Windows README.txt and WHATS_NEW.txt point at the start page's example cards.
+### Fixed (Studio)
+- An internal error now shows a message box before Studio closes, and says where the crash file is.
+- Help: first steps, website and questions (GitHub Discussions) added; Render test moved to Tools.
+- A case that was never saved writes its results to Documents/FluidCraft/Untitled/out, not to the folder Studio was started from.
+- The Best practice, User guide and Report a problem windows open below the ribbon.
+- The scenes a case has prepared are listed in the Next box, one click opens them.
+- The ribbon tab "View" is called "Scene"; "Gases and density: constant density" shows as a normal row; File > New case starts at the first set-up tab; the New case dialog says what it does not offer.
+- **Importing a Fluent, CGNS, STAR-CCM+ or binary Gmsh mesh** now says what the file is and what to do, instead of "no $MeshFormat section". An STL import counts open and non-manifold edges and reports them in the import result and Studio's import dialog ("Surface is closed" / "Surface has N open edges: the mesher may leak"). The dialog lists the supported formats, and the OBJ message says to export STL or 3MF. New page `docs/known-limits.md`.
 
 ### Added
+- **`fluidcraft-mcp --toolset core`** lists about 35 tools for the basic loop instead of more than 300, for agent clients with a tool limit; `command_call {command, params}` reaches every other command and `command_search {query}` finds one. `fluidcraft-mcp --version` prints the version.
+- **Plots are found by a unique prefix or their only report's name** (`plot_render {name: "Drag coefficient"}` finds "Drag coefficient monitor").
+- **Full viscous stress at the free surface (option, off by default).** The free-surface solver's momentum
+  equation takes the viscous force as ∇·(μ∇u) and leaves out ∇·(μ(∇u)ᵀ), which is zero where μ is uniform but, where μ jumps at the
+  interface, is half of the normal viscous stress that damps a wave: a small standing wave on a viscous liquid decayed
+  36.6 % too slowly at 32 cells per wavelength (−2.2 % at 16, −47.1 % at 64). The option "Full viscous stress at the interface" (case field
+  `full_viscous_stress`, command `full_viscous_stress.set`, Studio: Physics > Phases, glossary entry, case check
+  `physics.full_viscous_stress_unused`, advisor rule `bp.vof_viscous_damping.wave` for waves with a wave Reynolds number ω/(νk²) of 1000 or
+  less) adds the term explicitly from the faces between cells of different viscosity
+  (`fluidcraft_fv::vof::inter::Settings::full_viscous_stress`): decay rate −2.2 % and frequency +0.17 % at 32 cells per wavelength
+  (−14.3 % at 64, −9.2 % with the velocity-pressure coupling converged, +31 % at 16 where the boundary layer is not resolved); validation case
+  `vof-standing-wave-viscous-decay` is now *partial* (the agreement at 32 cells is helped by the interface-capturing scheme's own damping, about 14 % of the exact
+  rate for that wave; the term alone falls about 16 % short there and 23 % at 64 cells, why is not found). A first explicit cell-centred form overshot (+28.9 %) because of wide gradients across the jump of μ.
+  Off, every run is bit for bit what it was; on, the run is refused by the GPU solver by name and goes to the CPU. See
+  [docs/models/free-surface-viscous-stress.md](docs/models/free-surface-viscous-stress.md).
+- **Scale-resolving turbulence runs on the GPU path.** Built with the `gpu` feature, the finite-volume
+  solver now takes the LES channel and the SST-based DES cases to the graphics card, as it does k-ω
+  SST: periodic pairs of a translation (with the drive by a fixed pressure gradient), the LES
+  models WALE and Smagorinsky, the bounded central convection of momentum, and SST-DES, SST-DDES
+  and SST-IDDES with the hybrid convection, in single-phase runs and under a free surface (with the
+  low-dissipation convection of the interface solver). The time statistics are gathered from the
+  device's fields by the CPU's own code (`GpuSimple::add_statistics`). What the device does not
+  have is refused by name and the run stays on the CPU: the dynamic Smagorinsky model (its test
+  filter), DES on Spalart–Allmaras, SST-SAS, rotational pairs and mesh interfaces, drives that hold
+  the bulk velocity, LES and interface damping under a free surface. The CPU's results are
+  unchanged. On a software Vulkan device with 64-bit numbers the device agrees with the CPU to
+  1e-11 or better after five steps of the quick LES channel and the DES channel, and to 1e-9 on the
+  closed sloshing box (tests `gpu_les`, `gpu_des`); the speed on a real card is measured with
+  `cargo run --release -p fluidcraft-fv --features gpu --example gpu_les_bench`. See
+  [docs/models/les-des.md](docs/models/les-des.md).
+- **Non-Newtonian fluids run on the GPU path.** Built with the `gpu` feature, the finite-volume solver now takes a
+  fluid whose viscosity follows the shear rate to the graphics card, laminar and with k-ω SST (all wall
+  treatments), SST-DES, -DDES, -IDDES, WALE and Smagorinsky: each outer iteration the card computes the strain rate
+  from its own velocity gradients, the viscosity of each cell from any of the seven laws (with the yield-stress
+  regularisation, the bounds and the relaxation in the logarithm), the viscosity of each face and of each no-slip
+  wall as the CPU does, and the force (∇u)ᵀ·∇ν; the turbulence models take the viscosity of each cell and wall
+  face there too. What stays on the CPU is named by the run (a viscosity or other property that follows the
+  temperature, which needs the energy equation, and the test switch that holds the turbulence model at the
+  reference viscosity). The CPU's results are unchanged, bit for bit. On a software Vulkan device with 64-bit
+  numbers the card's iterations equal the CPU's to 1e-11 (laminar channels and cavities) and 1e-13 to 1e-10
+  (turbulence models), and the validation channels `fv-power-law-channel` and `fv-bingham-channel` run to
+  convergence on the card to the same errors as on the CPU (velocity 0.92 %, 0.47 % and 0.31 %, pressure
+  gradient +0.33 %, +0.24 % and −0.68 %); tests in `fv/tests/gpu_non_newtonian.rs`. See
+  [docs/models/non-newtonian.md](docs/models/non-newtonian.md) and
+  [docs/models/turbulence-local-viscosity.md](docs/models/turbulence-local-viscosity.md).
+- **The density-based (compressible) solver runs in time.** Set the physics to transient (or pick
+  "transient" in Solver > Time, the solver menu, `physics_set {time: transient}` or
+  `solver_set {method: fv_density, time: transient}`): each time step advances the flow by the
+  physics' time step, time-accurate (SSP-RK3), sub-cycled at the largest stable step of the explicit
+  scheme. Without a time step of yours the run takes the stable one. Restart files carry the time.
+  Before, the run was refused with "steady flow only".
+
+### Fixed
+- **Advisor, first impressions.** A new default lattice case is no longer flagged orange "against best practice": at the
+  Draft level the note that the quick solver's forces are indicative, not validated, is a tip in calm words, with a one-click
+  "Switch to the finite-volume solver" (a finer lattice stays a warning). The "Before you run" window no longer shows that
+  warning twice. An imported volume mesh no longer gets the false "sides in no boundary" warning. A finite-volume wall y+ a
+  little past the log layer on the all-y+ treatment (median up to 100) is a tip, not a warning. One new tip,
+  `bp.physics.unvalidated_models`, names the models in use that VALIDATION.md lists as not validated yet. The advice list puts
+  warnings before tips, and the "split it into surfaces" tip is filed under Mesh.
+- **Clearer messages.** A diverged lattice run says what to do (a finer Fidelity level, a lower speed, or the finite-volume
+  solver) and offers the switch as a fix; opening a case from a newer version says where to get the update; a part
+  read at a scale that is no unit says where to click to pick its unit.
+- **The command line rejects an unknown option** (`fluidcraft tunnel part.stl --cell 64` no longer runs the default grid in silence): `error: unknown option --cell`, exit code 2. `fluidcraft --help` starts with example commands.
+- **`fluidcraft-mcp` names an unknown option** before its usage, and `--connect` with a port where no Studio listens says so in plain words. **`fluidcraft-studio --version` and `--help`** print and exit without a window; with no display Studio says so plainly.
+- **Documentation.** A first-run tutorial that needs no file of your own (`docs/tutorials/00-first-run.md`), a FAQ (`docs/faq.md`),
+  a "What you need" table with a memory rule of thumb, and downloads for Linux and macOS on the README and the web site. The texts
+  now say that the finite-volume solver runs on the CPU in the packages, and count the validation cases by status.
+
+## [0.11.0] – 2026-12-17
+
+### Added
+- **Best-practice advisor in plain words.** Every one of the 247 rules now has a short everyday-language
+  explanation that is shown first; the technical message, reason and source sit under "Technical
+  detail". The advisor window opens with a "Start here" box (the one most important thing, with its fix
+  button) and a one-line introduction to each category. `advice.list` gives `plain` and `main_problem`,
+  `advice.rules` gives `plain` per rule.
+- **The Windows programs are code-signed.** The Release workflow signs `fluidcraft.exe`,
+  `fluidcraft-studio.exe`, `fluidcraft-mcp.exe` and the other programs of the Windows package with
+  Azure Artifact Signing and a trusted timestamp; the publisher is ASSISTANCE SYSTEMS AS. SmartScreen
+  builds its trust in a file from the downloads it sees, so it can still warn about a new file for
+  a while. Version 0.10.0 was not signed. The setup is in
+  [packaging/README.md](packaging/README.md#code-signing-windows).
+- **The turbulence models take each cell's own molecular viscosity.** Where the viscosity varies
+  from cell to cell (a temperature law, a non-Newtonian law, or a gas whose density varies), every
+  turbulence model and the wall treatment now use the cell's ν = μ/ρ (and each wall face's) instead
+  of the reference state's single value: SST and the k-ω family, Spalart–Allmaras, the k-ε family,
+  elliptic-blending k-ε, EARSM, Reynolds stress, γ and γ-Re_θ, LES damping and DES shielding. Inlet
+  turbulence takes the inlet's own viscosity. Water heated at a wall now lowers the turbulent wall
+  friction by a factor 0.751, as Petukhov's correction gives (0.794 with the reference viscosity),
+  and a shear-thinning fluid's friction moves from far below to near Dodge & Metzner's correlation.
+  Free-surface runs with heat now take each phase's μ(T), k(T) and c_p(T) laws. Runs in which
+  nothing varies the viscosity are bit for bit unchanged; turbulent runs with a variable-density
+  gas change slightly. See
+  [docs/models/turbulence-local-viscosity.md](docs/models/turbulence-local-viscosity.md).
+- **Free-surface runs use the turbulence model the physics picks, and DES, LES and SAS run with a
+  free surface.** A free-surface run from a case (Studio, MCP or a case file) now runs the physics'
+  turbulence model: before, the case path never switched the model on, so such runs were laminar
+  whatever the physics said (the free-fall lifeboat template's k-ω SST included; the KCS example
+  and the packaged reference cases set their model themselves and are not affected). A case-driven
+  SST run gives the same bits as the same run with the model switched on by hand. New with a free
+  surface: DES, DDES and IDDES on SST and Spalart–Allmaras, LES (WALE, Smagorinsky) and SST-SAS,
+  with low-dissipation momentum convection away from the surface (bounded central for LES and SAS,
+  the hybrid blend for DES) and the bounded upwind-biased scheme where the surface cuts a cell
+  (0.01 < α < 0.99); optional *interface damping* of turbulence (an ω source at the interface,
+  factor B = 10 by default, STAR-CCM+ and Fluent's turbulence damping) for the SST family; QCR and
+  Kato–Launder production; and time statistics (mean and rms velocity, mean pressure, mean and rms
+  water fraction) that survive a restart. Models the free-surface solver does not take (Reynolds
+  stress, EARSM, elliptic blending, transition) are now a case error instead of a silent laminar
+  run. Command `free_surface_turbulence.set` (interface damping); Studio rows on the turbulence
+  panel; advisor rules `bp.vof_scale.courant` and `bp.vof_damping.stratified`. See
+  [docs/models/free-surface-des.md](docs/models/free-surface-des.md).
+- **Eulerian multiphase: bubble size classes, heat between the phases and gas that expands.** The
+  dispersed phase can carry *bubble size classes* (a population balance with 10 classes by default,
+  d/4 to 4d, sharing the phase's velocity): turbulent break-up (Luo & Svendsen 1996) and
+  coalescence (Prince & Blanch 1990) move volume between classes with Kumar & Ramkrishna's fixed
+  pivot, so the gas volume is kept to round-off, and each cell's Sauter mean diameter drives drag,
+  lift, virtual mass, turbulent dispersion, wall lubrication and bubble-induced turbulence. *Heat
+  transfer between the phases* gives each phase its own temperature, exchanged with the
+  Ranz–Marshall Nusselt number (or a constant one), with wall and inlet temperatures. *Gas
+  expansion* makes the dispersed gas an ideal gas at the local pressure, so bubbles grow as they
+  rise (deep subsea releases), with the gas mass conserved. In tests a closed box keeps its gas
+  volume to 1e-12 while coalescence grows d32 from 3.07 to 5.43 mm, heated particles relax with the
+  exact Ranz–Marshall time constant, and a 20 m column's gas flux grows with height within 3 % of
+  Boyle's law. Commands `eulerian.population`, `eulerian.heat`, `eulerian.expansion`; Studio rows
+  on the Eulerian node and per-phase temperature and bubble size on inlets; fields *Sauter mean
+  diameter*, *Interfacial area density*, *Density* and *Temperature* of each phase, *Interphase
+  heat transfer*; advisor rules `bp.eulerian.single_size_bubbles`, `bp.eulerian.gas_expansion`,
+  `bp.eulerian.coarse_classes`. See
+  [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
+- **Dynamic mooring lines (lumped mass), clump weights and buoys.** A mooring line can now be
+  *Dynamic (lumped mass)*: the line is split into segments with lumped masses, tension-only axial
+  spring–dampers, Morison drag and added mass in the water (normal and tangential coefficients,
+  chain and wire defaults with their sources), seabed contact with smoothed Coulomb friction, and
+  the water's velocity from the waves and a current. It is integrated with RK4 at its own stable
+  step inside each coupling iteration, starts from the quasi-static catenary and settles before the
+  flow starts, keeps its state in restart files, and computes snap loads instead of flagging them.
+  Clump weights and buoys sit along a dynamic line. In tests its static shape is within 0.1 % of
+  the elastic catenary, a taut string vibrates at 0.7919 Hz against the exact 0.7906 Hz, and the
+  OC4 DeepCwind surge decay period is 87.4 s (87.1 s quasi-static). mooring.csv gains a tension
+  rise rate per dynamic line at the end. Commands `body.mooring_make_dynamic`,
+  `body.mooring_clump_add`, `body.mooring_clump_remove`; Studio rows, a clump panel and a plot of
+  the starting line shapes; checks `mooring.dynamic_*` and advisor rules `bp.mooring.dynamic_*`.
+  See [docs/models/mooring.md](docs/models/mooring.md).
+- **A finite-element solid for fluid–structure interaction (large deflection).** A new structural
+  model, *Solid (finite elements)*, next to the beam, modal model and spring mount: a block of
+  27-node hexahedra (Q2, which does not lock in bending) in a total Lagrangian formulation with St.
+  Venant–Kirchhoff or compressible neo-Hookean material, solved by Newton's method with an energy
+  line search on a skyline LDLᵀ factorisation; load stepping for steady coupling and generalized-α
+  time stepping (ρ∞ = 1 by default, energy-conserving) for transient coupling; clamped sides, plane
+  strain for 2-D cases, gravity, Rayleigh damping, the lowest natural frequencies at rest, the flag
+  tip as the monitor point and an exact restart. Wet faces take the fluid's loads through the
+  solid's shape functions (or the nearest node). Turek & Hron's flag (CSM1) deflects (−7.08, −65.5)
+  mm on 16 × 2 elements and (−7.17, −66.00) mm on 32 × 4 against the benchmark's (−7.188, −66.10)
+  mm; CSM2 and CSM3 agree as closely, and a cantilever follows the elastica within 0.3 %. Case key
+  `{"model": "solid", ...}` through `fsi.add`/`fsi.set`; Studio *Solid (finite elements, large
+  deflection)* in the FSI menu; set-up checks `fsi.solid_*` and advisor rules
+  `bp.fsi.low_density_ratio` (IQN-ILS for light structures) and `bp.fsi.solid_incompressible`.
+  Turek & Hron's FSI2 and FSI3 no longer need an external solver. See
+  [docs/models/fsi.md](docs/models/fsi.md).
+- **Settings in one place.** File > Settings…, Tools > Settings…, the cog at the top right or
+  Ctrl+, open one window with a page per kind and a search line: Appearance (theme, description
+  strip, Output panel), 3D views and mouse (mouse style, layout, linked cameras), Units and
+  Keyboard. Tools > Units…, Tools > Options… and Help > Keyboard shortcuts open it at their page.
 - **Examples on the start page.** "Try an example" shows a card with a picture for each folder
   under `examples\` next to the program that holds an `example.txt` (title on the first line, a
   one-line description on the second). Clicking one opens a copy in `Documents\FluidCraft
@@ -19,10 +200,190 @@ format or the command layer. The Windows package carries the newest version's no
   open as a prefilled GitHub issue. If Studio crashes, the crash is saved on your computer and
   offered the next time Studio starts. Nothing is sent by itself; home folder and user name are
   replaced by `~` and `<user>`.
+- **Scenes like STAR-CCM+.** Scalar, Vector, Streamline and Mesh scenes: the part and the field are
+  picked in the scene's panel, and ready-made views are in a submenu. Dragging a derived part onto
+  a scene adds a displayer for it; dragging it onto the Scenes folder makes a new scene. In the
+  scene editor, a Parts list has a tick for each wall and derived part, and each ticked part has
+  its own displayer.
+- **Smooth geometry for isosurfaces.** An isosurface, or a derived part's isosurface (a vortex
+  surface, for example), can be drawn smoothed (Taubin smoothing; the boundary stays fixed).
+- **The advisor looks at how forces are reported per part.** It notices a part that is one surface
+  (`bp.reports.split_parts`), which cannot give a force per surface, and a load report that takes
+  the whole body only (`bp.reports.per_surface`). Tutorial 1,
+  [a car in the wind tunnel and the drag on each part](docs/tutorials/01-car-drag-per-part.md),
+  walks through it.
+- **Time stepping on the GPU (experimental).** `GpuSimple` now takes a `Simple` case with
+  `start_transient` and steps it on the device as `Simple::step` does: Euler or BDF2, outer
+  iterations to a residual tolerance, `set_dt`, `begin_step` and `end_step`, the old and old-old
+  levels of the velocity, the face fluxes and (with k-ω SST) k and ω as device buffers, the time
+  term in the momentum and turbulence matrices, the transient Rhie–Chow correction of the flux of
+  HbyA with the old fluxes, and the Courant number of the step's report as a reduction on the
+  device. An outer iteration costs the host what a steady one does (5 submissions and 5 waits on a
+  laminar cavity), a step one submission more; the k and ω equations are now solved side by side in
+  one submission (a turbulent iteration went from 9.3 submissions and 7.3 waits to 7.0 and 6.7).
+  `GpuSimple::to_host` and `load` carry the old levels, fluxes and time, so a run goes from the
+  device to the CPU and back, or from the CPU to the device at any step. Boundary values that follow
+  time (`follow_time`) and moving meshes are still refused by name (`Simple::gpu_blockers`). The
+  steps, reports and fields of a lid-driven cavity from rest (2D and 3D), a channel, the DFG
+  cylinder on its coarse mesh and a turbulent flat plate and half channel agree with the CPU's to
+  1e-8 in 64-bit numbers (1e-3 in 32-bit; every linear solve taken to the same tight tolerance), an
+  impulsively started Couette flow follows its series solution (BDF2 within 1.2e-4, Euler within
+  4.4e-3) and the two schemes converge at their orders (1.0 and 2.3). Checked on a software
+  Vulkan device; speed is not yet measured on a real GPU. Example:
+  `gpu_simple_bench --transient --steps 5 --dt 0.05`.
+- **Free-surface (VOF) phase-fraction transport on the GPU (experimental).** `GpuAlpha` (feature `gpu`
+  of `fluidcraft-fv`) is `vof::alpha` on the device: `advance`, `advance_substeps` and
+  `advance_divergent` (the HRIC, CICSAM or upwind face value, Zalesak's flux limiter that keeps α in
+  [0, 1] and the water volume conserved to round-off, the CPU's sub-cycling and its `AlphaStats`), the
+  cell and the free-surface Courant numbers (two-pass reductions, one scalar read back), the cells at
+  the free surface, and `GpuMixture` for the mixture density and viscosity (and the mass flux) from α.
+  The flux is a face array and α a `GpuField` on the device. The number of sub-steps is decided on the
+  device from the Courant number and every sub-step does nothing when it is not needed, so a flow
+  step's whole sub-cycle is one submission and one read-back (of the statistics), and a caller with its
+  own plan appends the transport to it (`plan_advance`) without any. Checked against the CPU on
+  hexahedra, graded and skewed hexahedra, tetrahedra, polyhedra and triangles with Zalesak's slotted
+  disk, Rider and Kothe's single vortex and a translating step with inflow, 20 to 24 steps with
+  sub-stepping: 1e-12 in 64-bit numbers, 1e-4 in 32-bit; checked on a software Vulkan device, speed is not
+  yet measured on a real GPU. Not on the device: the multi-fluid transport and the Lee and cavitation
+  mass-transfer sources around α. Example: `gpu_alpha_bench`.
+- **Level gravity flux of the free-surface step on the GPU (experimental).** `GpuLevelGravity` (feature
+  `gpu` of `fluidcraft-fv`) is the CPU's `TwoPhase::level_gravity_flux` on the device, the part of the
+  VOF step that was a hot spot of large meshes (`cut_level`, `cell_points`): for every cell at the
+  free surface the local level of the horizontal plane that holds the water of the cell and of its
+  neighbours above and below (regula falsi with the Illinois step on the water volume, every cell
+  clipped exactly by the plane, on hexahedra, tetrahedra, prisms and polyhedra), then the gravity
+  flux of the two cells' hydrostatic potentials on every face. Two kernels (one thread per cell
+  with the cut cells gathered into the first threads of each workgroup, one thread per face, no
+  atomics), encoded into the caller's command encoder or appended to a plan: no submission and no
+  read-back of its own. A cell whose group has more than 32 distinct cells is refused by naming
+  it. Checked against the CPU on flat, tilted, curved and slotted surfaces and noisy fields over
+  uniform, graded, skewed and rotated hexahedra, tetrahedra, polyhedra and prisms, with gravity
+  along an axis and tilted: 3e-15 of the largest face flux in 64-bit numbers and 5e-7 in 32-bit
+  numbers; a flat surface gives every cut cell its plane's height (1e-14 of a cell height) and
+  the balanced flux of that plane. Checked on a software Vulkan device; speed is not yet measured on
+  a real GPU. `TwoPhase::level_gravity_flux` is public. Example: `gpu_levelgrav_bench`.
+- **Two-phase free-surface time step on the GPU (experimental).** `GpuTwoPhase` (feature `gpu` of
+  `fluidcraft-fv`) is `TwoPhase::step` on the device: the α transport with the BDF2-extrapolated flux, the
+  mixture, the conservative momentum equations with Euler or variable-step BDF2, the optional momentum predictor,
+  the PISO pressure correctors on p_rgh (CG with the multigrid cycle on the device, non-orthogonal correctors,
+  atmosphere and hydrostatic-outlet patches), outer iterations with relaxation and the k-ω SST model. A time
+  step is one submission and one read-back for α and one or two per pressure solve (the assembly and the
+  correction share the solve's submissions); the state goes from the CPU to the device and back at any step
+  (`load`, `to_host`, with BDF2's previous level and the mass-error monitor). What the device does not have is
+  refused by name (`TwoPhase::gpu_blockers`): a moving mesh, overset, cavitation, heat, more than two fluids,
+  zones, surface tension, rotation, forcing zones, wave inlets, other turbulence models, and level
+  gravity until its device module is wired in (`GravityFlux`). `Settings::corrector_rel_tol` and
+  `predictor_rel_tol` are the 0.01 the CPU step had built in (same defaults), so two implementations can be
+  compared at one tight tolerance. Checked against the CPU step by step on a software Vulkan device: still
+  water, the hydrostatic column, a hydrostatic outlet with slip walls, dam breaks (Euler, BDF2, a changing step,
+  predictor, correctors, outer iterations, α sub-steps), distorted hexahedra and polyhedra, standing waves, a
+  channel with an inlet level, a 3D dam break and the SST model on a flat plate and under a free surface: 1e-10
+  and better in 64-bit numbers, 1e-3 in 32-bit (a few percent in the air of surface cells in violent flows);
+  speed is not yet measured on a real GPU. Example: `gpu_twophase_bench`.
+- **A towing-tank run on the GPU (experimental).** `GpuTwoPhase` now has what the `kcs` example asks of the
+  solver every step: damping zones (the CPU's implicit sink toward a target velocity) and a frame acceleration in
+  the momentum equations, `set_patch_velocity` (the inlet ramp, a queued write of the patch's face values),
+  `set_damping_target` and `set_frame_acceleration`, and the numbers a step loop reads: the Courant numbers of the
+  next step (`courant`), `stable_dt`, `auto_alpha_substeps`, the maximum speed, `mass_error` and `water_volume`, and
+  the force on named wall patches, pressure and viscous parts (`set_force_patches`, `wall_force_parts`; the CPU's
+  `wall_tractions` on the device, summed by two reduction kernels). The force and the Courant numbers are computed
+  inside the step's submissions and come back with the solver's scalars that the step reads anyway: they cost no
+  submission and no read-back of their own. `to_host` is needed only to write files. `kcs --fixed --gpu` (or
+  `--gpu-f32`) runs the free-surface hull case with every step on the device and prints the CPU run's history; a
+  case the device cannot take falls back to the CPU with the list `gpu_blockers()` gives. Checked against the CPU
+  step by step on a software Vulkan device in a small tank with a submerged body, an inlet ramp, damping zones
+  and level gravity, on hexahedra, polyhedra and prism layers, Euler and BDF2, with and without the SST model
+  (fields, report, hull force and Courant numbers: 1e-9 and better in 64-bit numbers; the SST turbulence
+  fields differ by up to 3e-6 relative on thin prism layers). The example also ran end to end on a synthetic
+  hull of 146 000 cells on the software device (6 steps, `--gpu` and `--gpu-f32`, a restart and a `--resume`): C_T
+  and C_F agree with the CPU run's to 6e-5 in 64-bit numbers. The speed on a real GPU is not yet measured, and the
+  KCS hull file itself was not run on the device.
+- **Where the time of the GPU's pressure solve goes, and two optional ways to cut dispatches (experimental).** The example
+  `gpu_amg_profile` times each kernel of one AMG-PCG iteration (64-bit and mixed-precision solves, a box with a
+  coefficient jump or a KCS-like octree mesh with prism layers): dispatches, time and the model's bytes per kernel and level,
+  the sum against the whole iteration replayed, the cost of an empty dispatch, on the GPU's timestamp queries where the
+  adapter has them (`GpuContext::new_profiling`). Two new settings of `AmgSettings`, both off by default and ignored by the CPU:
+  `smoother = Smoother::Chebyshev { degree, ratio, fuse_prolong }` smooths the levels above the fused coarse part with a Chebyshev
+  polynomial of degree 1 to 4 in `D⁻¹A` (one dispatch a degree, no colours: `2 d + 2` dispatches a level, 3 for degree 1, against
+  `2 c + 2` for `c` colours of Gauss–Seidel), and `fuse_convert` puts the mixed solve's conversion up, the copy of the old `z` and the
+  flexible CG's dot products into one kernel (two dispatches and a vector copy fewer, the same numbers). Both reach the 64-bit
+  tolerance and the same answer to 1e-10 as the default on the pressure matrices of the tests; the iterations, dispatches and model's bytes
+  of an iteration are in the `gpu` module's documentation (a 1.73 M cell box: Chebyshev 1 takes 24 dispatches an iteration against 67
+  and 1.16 times the iterations). Counted on a software Vulkan device (`gpu_smoother`) and timed on an RTX 4070 Ti (Mesa dzn): on a KCS-like mesh of 1.2 M cells the mixed solve with Chebyshev 1 and `fuse_convert` takes 321 ms against 572 ms with Gauss–Seidel (22 against 104 dispatches an iteration, 126 against 120 iterations); on the KCS coarse grid (1.72 M cells, hull locked, `kcs --gpu --gpu-mixed`) a step is 323 ms with Chebyshev 2 and `fuse_convert` (`KCS_GPU_SMOOTHER=cheb2 KCS_GPU_FUSE_CONVERT=1`) against 408 ms with Gauss–Seidel; the cycle's other settings of `kcs` (`KCS_GPU_MAX_COARSE`, `KCS_GPU_CYCLE`) did not help there (a coarsest level of 512 and the W cycle were slower).
+- **Mixed-precision pressure solve on the GPU (experimental).** `DeviceMethod::PcgAmgMixed` (feature `gpu` of
+  `fluidcraft-fv`) solves a pressure matrix on the device by CG in 64-bit numbers (matrix, solution, residual,
+  recurrences and stopping rule as before) preconditioned by the multigrid cycle in 32-bit numbers, on a 32-bit copy of the
+  matrix and a 32-bit hierarchy that reuse the device, the mesh buffers and the structure logic of `PcgAmg`; the
+  residual is scaled by its norm on the way into the cycle, so the units of the equation do not matter, and the CG is the
+  flexible one. The solves reach the 64-bit tolerances (1e-12 and tighter) and agree with the 64-bit cycle's to 1e-10, in
+  the same number of iterations within a few (at most 1.14 times, on 800:1 free-surface matrices), with the same
+  submissions and read-backs per solve, step and iteration. The hierarchy takes 0.54 to 0.76 of the memory of the
+  64-bit one (0.65 to 0.95 with the 32-bit copy of the matrix) and the model of the bytes a cycle moves is 0.6 of the
+  64-bit cycle's; three dispatches per iteration are added for the conversions and the flexible recurrence. It is chosen
+  with `GpuTwoPhaseOptions::pressure` and `GpuSimpleOptions::pressure` (`DeviceMethod::amg(true)`), `--mixed` of
+  `gpu_solve_bench`, `gpu_twophase_bench` and `gpu_simple_bench`, and `--gpu-mixed` of the `kcs` example (the `--gpu` run
+  with the 32-bit cycle; `--mixed` there is still the CPU's); the default stays the 64-bit cycle. Checked against the CPU and
+  the 64-bit cycle on a software Vulkan device (`gpu_mixed`, and the dam break, standing wave, channel, level-gravity and
+  cavity tests of `gpu_twophase` and `gpu_simple` in their 64-bit tolerances) and, end to end, by six steps of `kcs --fixed
+  --gpu` and `--gpu-mixed` on a synthetic box hull with the coarse grid (1.72 M cells; C_T of the sixth step differs by
+  2e-4, the pressure iterations per step are the same within one). Whether it is faster than the 64-bit cycle on a real
+  GPU is not yet measured, and the KCS hull itself was not run with it.
+- **Fewer bytes in the non-pressure phases of the GPU two-phase step (experimental).** `GpuTwoPhase` counted and cut the
+  assembly of its step outside the pressure solves. `gpu::kernel_stats()` gives the dispatches of every kernel name and a
+  byte model (`FvDevice::traffic`); `gpu_twophase_bench --kernels` prints them by phase with a table of the kernels
+  (replay time and rate against the model, `--reps`), and `--case kcs` makes a mesh of the towing-tank pattern (octree,
+  prism layers, SST, level gravity). On that pattern at 38 011 cells the plans of a step went from 308 to 255 dispatches
+  and from 1369 to 1105 MiB of modelled traffic (the tank with SST: 274 to 221 and 325 to 256 MiB; the 3D tank without a
+  model: 165 to 151 and 219 to 203 MiB): the device keeps the inverse of every cell's least-squares matrix
+  (`FvDevice::lsq_kept`, on in 64-bit numbers; `refresh_geometry` makes it again for a changed mesh) instead of making it
+  in each of 19 gradients; the turbulence model's second gradient is made only for the cells with a boundary face; the
+  pressure matrix's coefficients are assembled once per outer iteration instead of for each of its 6 solves; the source of
+  k and ω that the boundary faces make is made without two matrices; the force reconstruction keeps its inverse. The
+  answers are the CPU's to the existing tests' tolerances and the bench's difference from the CPU is unchanged (7.3e-9
+  on the pattern, 1.9e-8 on the tank with SST). The submissions per step, the multigrid solves' two reads each
+  and the heavy level-gravity kernel are not changed. Checked on a software Vulkan device; on the RTX 4070 Ti the KCS coarse grid step went from 511 to 408 ms
+  (same C_T to 0.2 %).
 
 ### Changed
+- **Free-surface runs from a case run the physics' turbulence model.** Before, the case path left the
+  model off, so free-surface runs from Studio, MCP and case files were laminar even with k-ω SST
+  chosen (the free-fall lifeboat template); they now run the model and give different results.
+  A model the free-surface solver does not take is a case error. See
+  [docs/models/free-surface-des.md](docs/models/free-surface-des.md).
+- **Turbulent runs whose gas density varies (gas mixtures, reacting flow) change slightly**: the
+  turbulence models take each cell's μ/ρ instead of the reference viscosity. See
+  [docs/models/turbulence-local-viscosity.md](docs/models/turbulence-local-viscosity.md).
+- **The tree shows the physics models a case runs.** Phases, time, turbulence, gravity and initial
+  conditions always; heat, particles, gases, films and the rest once they are on.
+  "+ Turn on a model" under them lists those that are off. A model with a problem, the selected one
+  and every model while the tree filter is on still show.
+- The "Next:" box above the tree shows the first clause of a long message, the whole message on
+  hover, and a click on it selects the node it is about.
+- The tree and the properties stop at a share of the window, so a long line in a panel no longer
+  squeezes the 3D view. Solver folds are named *Numerics*, *Linear solvers (expert)* and
+  *Multigrid (expert)*. The Solve tab says "Step runs N". Render test moved to Help; Create HTML
+  report is in File only.
 - The free-fall lifeboat template is no longer offered in the New case dialog or on the start page.
   It is still there for `template.apply`, agents and case files made from it.
+- **The tree hides empty optional folders.** Solids, Bodies, Panels, Frames, FSI, Far-field noise,
+  Plots, Field functions, Derived parts, Parameters, Tables and a region's Physics zones and
+  Periodic pairs stay out of the tree while they are empty; "+ Add to the set-up" lists them.
+- **Mesh section:** cells too small for their edges to be drawn are drawn as dark areas instead of
+  being left out.
+- **The mesher retries failed prism layers with fewer layers.** When no thickness of the full stack
+  made valid cells, the layer step gave up and left the wall without layers, with only a quiet
+  warning. It now retries with two thirds of the layers, down to 2, keeps the layers only where
+  they add no bad cells, and warns in capitals when nothing fits.
+
+### Fixed
+- A case just opened (or a new empty case) showed as unsaved, because Studio filled in its
+  automatic precision after opening it; it also left a recovery file behind.
+- Debug builds showed a red "internal: a panel changed the case without a command" line on the
+  start page.
+- **Continue says why a refined lattice cannot be continued.** A refined lattice run saves no
+  restart files, so Continue (`run.resume`) and the ribbon button fell back on the newest restart
+  file of an earlier run, which is for another grid, and failed with "the checkpoint does not fit
+  this case". A refined case now gets a clear message and a greyed button.
 
 ## [0.10.0] – 2026-12-14 (first public alpha)
 
@@ -120,92 +481,6 @@ format or the command layer. The Windows package carries the newest version's no
   to a tight tolerance for such comparisons (`turbulence::with_transport_controls`). Checked on a
   software Vulkan device; speed is not yet measured on a real GPU. Example:
   `gpu_simple_bench --case sst-plate`.
-- **Time stepping on the GPU (experimental).** `GpuSimple` now takes a `Simple` case with
-  `start_transient` and steps it on the device as `Simple::step` does: Euler or BDF2, outer
-  iterations to a residual tolerance, `set_dt`, `begin_step` and `end_step`, the old and old-old
-  levels of the velocity, the face fluxes and (with k-ω SST) k and ω as device buffers, the time
-  term in the momentum and turbulence matrices, the transient Rhie–Chow correction of the flux of
-  HbyA with the old fluxes, and the Courant number of the step's report as a reduction on the
-  device. An outer iteration costs the host what a steady one does (5 submissions and 5 waits on a
-  laminar cavity), a step one submission more; the k and ω equations are now solved side by side in
-  one submission (a turbulent iteration went from 9.3 submissions and 7.3 waits to 7.0 and 6.7).
-  `GpuSimple::to_host` and `load` carry the old levels, fluxes and time, so a run goes from the
-  device to the CPU and back, or from the CPU to the device at any step. Boundary values that follow
-  time (`follow_time`) and moving meshes are still refused by name (`Simple::gpu_blockers`). The
-  steps, reports and fields of a lid-driven cavity from rest (2D and 3D), a channel, the DFG
-  cylinder on its coarse mesh and a turbulent flat plate and half channel agree with the CPU's to
-  1e-8 in 64-bit numbers (1e-3 in 32-bit; every linear solve taken to the same tight tolerance), an
-  impulsively started Couette flow follows its series solution (BDF2 within 1.2e-4, Euler within
-  4.4e-3) and the two schemes converge at their orders (1.0 and 2.3). Checked on a software
-  Vulkan device; speed is not yet measured on a real GPU. Example:
-  `gpu_simple_bench --transient --steps 5 --dt 0.05`.
-- **Free-surface (VOF) phase-fraction transport on the GPU (experimental).** `GpuAlpha` (feature `gpu`
-  of `fluidcraft-fv`) is `vof::alpha` on the device: `advance`, `advance_substeps` and
-  `advance_divergent` (the HRIC, CICSAM or upwind face value, Zalesak's flux limiter that keeps α in
-  [0, 1] and the water volume conserved to round-off, the CPU's sub-cycling and its `AlphaStats`), the
-  cell and the free-surface Courant numbers (two-pass reductions, one scalar read back), the cells at
-  the free surface, and `GpuMixture` for the mixture density and viscosity (and the mass flux) from α.
-  The flux is a face array and α a `GpuField` on the device. The number of sub-steps is decided on the
-  device from the Courant number and every sub-step does nothing when it is not needed, so a flow
-  step's whole sub-cycle is one submission and one read-back (of the statistics), and a caller with its
-  own plan appends the transport to it (`plan_advance`) without any. Checked against the CPU on
-  hexahedra, graded and skewed hexahedra, tetrahedra, polyhedra and triangles with Zalesak's slotted
-  disk, Rider and Kothe's single vortex and a translating step with inflow, 20 to 24 steps with
-  sub-stepping: 1e-12 in 64-bit numbers, 1e-4 in 32-bit; checked on a software Vulkan device, speed is not
-  yet measured on a real GPU. Not on the device: the multi-fluid transport and the Lee and cavitation
-  mass-transfer sources around α. Example: `gpu_alpha_bench`.
-- **Level gravity flux of the free-surface step on the GPU (experimental).** `GpuLevelGravity` (feature
-  `gpu` of `fluidcraft-fv`) is the CPU's `TwoPhase::level_gravity_flux` on the device, the part of the
-  VOF step that was a hot spot of large meshes (`cut_level`, `cell_points`): for every cell at the
-  free surface the local level of the horizontal plane that holds the water of the cell and of its
-  neighbours above and below (regula falsi with the Illinois step on the water volume, every cell
-  clipped exactly by the plane, on hexahedra, tetrahedra, prisms and polyhedra), then the gravity
-  flux of the two cells' hydrostatic potentials on every face. Two kernels (one thread per cell
-  with the cut cells gathered into the first threads of each workgroup, one thread per face, no
-  atomics), encoded into the caller's command encoder or appended to a plan: no submission and no
-  read-back of its own. A cell whose group has more than 32 distinct cells is refused by naming
-  it. Checked against the CPU on flat, tilted, curved and slotted surfaces and noisy fields over
-  uniform, graded, skewed and rotated hexahedra, tetrahedra, polyhedra and prisms, with gravity
-  along an axis and tilted: 3e-15 of the largest face flux in 64-bit numbers and 5e-7 in 32-bit
-  numbers; a flat surface gives every cut cell its plane's height (1e-14 of a cell height) and
-  the balanced flux of that plane. Checked on a software Vulkan device; speed is not yet measured on
-  a real GPU. `TwoPhase::level_gravity_flux` is public. Example: `gpu_levelgrav_bench`.
-- **Two-phase free-surface time step on the GPU (experimental).** `GpuTwoPhase` (feature `gpu` of
-  `fluidcraft-fv`) is `TwoPhase::step` on the device: the α transport with the BDF2-extrapolated flux, the
-  mixture, the conservative momentum equations with Euler or variable-step BDF2, the optional momentum predictor,
-  the PISO pressure correctors on p_rgh (CG with the multigrid cycle on the device, non-orthogonal correctors,
-  atmosphere and hydrostatic-outlet patches), outer iterations with relaxation and the k-ω SST model. A time
-  step is one submission and one read-back for α and one or two per pressure solve (the assembly and the
-  correction share the solve's submissions); the state goes from the CPU to the device and back at any step
-  (`load`, `to_host`, with BDF2's previous level and the mass-error monitor). What the device does not have is
-  refused by name (`TwoPhase::gpu_blockers`): a moving mesh, overset, cavitation, heat, more than two fluids,
-  zones, surface tension, rotation, forcing zones, wave inlets, other turbulence models, and level
-  gravity until its device module is wired in (`GravityFlux`). `Settings::corrector_rel_tol` and
-  `predictor_rel_tol` are the 0.01 the CPU step had built in (same defaults), so two implementations can be
-  compared at one tight tolerance. Checked against the CPU step by step on a software Vulkan device: still
-  water, the hydrostatic column, a hydrostatic outlet with slip walls, dam breaks (Euler, BDF2, a changing step,
-  predictor, correctors, outer iterations, α sub-steps), distorted hexahedra and polyhedra, standing waves, a
-  channel with an inlet level, a 3D dam break and the SST model on a flat plate and under a free surface: 1e-10
-  and better in 64-bit numbers, 1e-3 in 32-bit (a few percent in the air of surface cells in violent flows);
-  speed is not yet measured on a real GPU. Example: `gpu_twophase_bench`.
-- **A towing-tank run on the GPU (experimental).** `GpuTwoPhase` now has what the `kcs` example asks of the
-  solver every step: damping zones (the CPU's implicit sink toward a target velocity) and a frame acceleration in
-  the momentum equations, `set_patch_velocity` (the inlet ramp, a queued write of the patch's face values),
-  `set_damping_target` and `set_frame_acceleration`, and the numbers a step loop reads: the Courant numbers of the
-  next step (`courant`), `stable_dt`, `auto_alpha_substeps`, the maximum speed, `mass_error` and `water_volume`, and
-  the force on named wall patches, pressure and viscous parts (`set_force_patches`, `wall_force_parts`; the CPU's
-  `wall_tractions` on the device, summed by two reduction kernels). The force and the Courant numbers are computed
-  inside the step's submissions and come back with the solver's scalars that the step reads anyway: they cost no
-  submission and no read-back of their own. `to_host` is needed only to write files. `kcs --fixed --gpu` (or
-  `--gpu-f32`) runs the free-surface hull case with every step on the device and prints the CPU run's history; a
-  case the device cannot take falls back to the CPU with the list `gpu_blockers()` gives. Checked against the CPU
-  step by step on a software Vulkan device in a small tank with a submerged body, an inlet ramp, damping zones
-  and level gravity, on hexahedra, polyhedra and prism layers, Euler and BDF2, with and without the SST model
-  (fields, report, hull force and Courant numbers: 1e-9 and better in 64-bit numbers; the SST turbulence
-  fields differ by up to 3e-6 relative on thin prism layers). The example also ran end to end on a synthetic
-  hull of 146 000 cells on the software device (6 steps, `--gpu` and `--gpu-f32`, a restart and a `--resume`): C_T
-  and C_F agree with the CPU run's to 6e-5 in 64-bit numbers. The speed on a real GPU is not yet measured, and the
-  KCS hull file itself was not run on the device.
 - **Atmospheric wind in the lattice Boltzmann solver.** An inlet's wind profile (`boundary.wind`)
   now gives the log law on the inlet and in the starting field, on the CPU and the GPU; before,
   the whole inlet took the speed at the reference height. A profile whose speed high up would

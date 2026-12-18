@@ -99,6 +99,9 @@ pub struct KOmegaSst {
     pub des: Option<Des>,
     /// The scale-adaptive simulation's source of the ω equation, if the model is SST-SAS.
     pub sas: Option<Sas>,
+    /// An extra source in the ω equation (1/s²) per cell: the damping of turbulence at a
+    /// free-surface interface ([`RansModel::set_interface_source`]).
+    pub interface_source: Option<Vec<f64>>,
 }
 
 impl KOmegaSst {
@@ -140,6 +143,7 @@ impl KOmegaSst {
             re_theta: None,
             des: None,
             sas: None,
+            interface_source: None,
         }
     }
 
@@ -189,7 +193,7 @@ impl KOmegaSst {
             // a rough face: the values of a smooth wall at the distance from the virtual origin,
             // d + y₀, which takes the wall law on any mesh ([`super::rough`])
             let (d, y_plus) = flow.wall.effective(i, flow.nu);
-            let w_vis = 6.0 * flow.nu / (BETA[0] * d * d);
+            let w_vis = 6.0 * flow.nu_wall(i) / (BETA[0] * d * d);
             let u_tau = flow.wall.u_tau[i];
             let w_log = u_tau / (BETA_STAR.sqrt() * KAPPA * d);
             let (w_cell, w_face, g) = match flow.wall.treatment_at(i) {
@@ -229,7 +233,7 @@ impl RansModel for KOmegaSst {
 
     fn update(&mut self, flow: &FlowState) {
         let m = flow.m;
-        let nu = flow.nu;
+        let nu = |c: usize| flow.nu_at(c);
         let n = m.n_cells();
         let s2 = flow.strain_rate_squared();
         // the transition model's production is ν_t S Ω (Kato–Launder)
@@ -257,11 +261,11 @@ impl RansModel for KOmegaSst {
                 let (k, w, y) = (kc[c].max(0.0), wc[c], flow.y[c]);
                 let kw = dot(gk[c], gw[c]);
                 let cd = (2.0 * SIGMA_W[1] / w * kw).max(1e-10);
-                let a = ((k.sqrt() / (BETA_STAR * w * y)).max(500.0 * nu / (y * y * w)))
+                let a = ((k.sqrt() / (BETA_STAR * w * y)).max(500.0 * nu(c) / (y * y * w)))
                     .min(4.0 * SIGMA_W[1] * k / (cd * y * y));
                 let mut f = a.powi(4).tanh();
                 if transition {
-                    f = f.max(gamma::f3(y, k, nu));
+                    f = f.max(gamma::f3(y, k, nu(c)));
                 }
                 (f, 2.0 * (1.0 - f) * SIGMA_W[1] / w * kw)
             })
@@ -297,7 +301,7 @@ impl RansModel for KOmegaSst {
         }
 
         // k equation.
-        let gam_k: Vec<f64> = (0..n).map(|c| nu + blend(f1[c], SIGMA_K) * self.nut[c]).collect();
+        let gam_k: Vec<f64> = (0..n).map(|c| nu(c) + blend(f1[c], SIGMA_K) * self.nut[c]).collect();
         let gam_kf = ops::interpolate(m, &gam_k);
         let mut prod_k = prod.clone();
         let mut sp_k: Vec<f64> = (0..n).map(|c| BETA_STAR * self.omega.cells[c]).collect();
@@ -318,7 +322,7 @@ impl RansModel for KOmegaSst {
         let rk = solve_transport(flow, &mut self.k, &gk, &gam_kf, &prod_k, &sp_k, self.alpha, None, 1e-16);
 
         // ω equation.
-        let gam_w: Vec<f64> = (0..n).map(|c| nu + blend(f1[c], SIGMA_W) * self.nut[c]).collect();
+        let gam_w: Vec<f64> = (0..n).map(|c| nu(c) + blend(f1[c], SIGMA_W) * self.nut[c]).collect();
         let mut gam_wf = ops::interpolate(m, &gam_w);
         near_wall_flux(m, flow.y, &self.omega.cells, &mut gam_wf);
         let (mut su, sp): (Vec<f64>, Vec<f64>) = (0..n)
@@ -348,6 +352,12 @@ impl RansModel for KOmegaSst {
                 su[c] += q[c];
             }
         }
+        // damping of turbulence at a free-surface interface: an extra source in ω
+        if let Some(q) = &self.interface_source {
+            for c in 0..n {
+                su[c] += q[c];
+            }
+        }
         let rw = solve_transport(
             flow,
             &mut self.omega,
@@ -364,7 +374,7 @@ impl RansModel for KOmegaSst {
         let (kc, wc) = (&self.k.cells, &self.omega.cells);
         par::update(&mut self.nut, |c, _| {
             let (k, w, y) = (kc[c], wc[c], flow.y[c]);
-            let arg2 = (2.0 * k.sqrt() / (BETA_STAR * w * y)).max(500.0 * nu / (y * y * w));
+            let arg2 = (2.0 * k.sqrt() / (BETA_STAR * w * y)).max(500.0 * nu(c) / (y * y * w));
             let f2 = (arg2 * arg2).tanh();
             A1 * k / (A1 * w).max(f2 * s2[c].sqrt())
         });
@@ -374,6 +384,11 @@ impl RansModel for KOmegaSst {
 
     fn nut(&self) -> &[f64] {
         &self.nut
+    }
+
+    fn set_interface_source(&mut self, source: Option<Vec<f64>>) -> bool {
+        self.interface_source = source;
+        true
     }
 
     fn nut_mut(&mut self) -> &mut Vec<f64> {
@@ -462,6 +477,18 @@ impl RansModel for KOmegaSst {
 
     fn convection_blend(&self) -> Option<&[f64]> {
         self.des.as_ref().map(|d| &d.blend[..])
+    }
+
+    fn set_des_state(&mut self, blend: Vec<f64>, shielding: Vec<f64>, les_region: Vec<f64>) -> bool {
+        match self.des.as_mut() {
+            Some(d) => {
+                d.blend = blend;
+                d.shielding = shielding;
+                d.les_region = les_region;
+                true
+            }
+            None => false,
+        }
     }
 
     fn configure(&mut self, settings: &super::ScaleResolvingSettings) {

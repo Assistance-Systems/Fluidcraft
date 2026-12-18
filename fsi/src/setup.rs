@@ -7,6 +7,7 @@ use crate::flow::FsiSolver;
 use crate::modal::Modal;
 use crate::mount::SpringMount;
 use crate::protocol::ExternalStructure;
+use crate::solid::Solid;
 use crate::structure::StructuralSolver;
 use fluidcraft_case::fsi::{FsiCoupling, Structure};
 use fluidcraft_case::issue::NodePath;
@@ -23,6 +24,7 @@ pub fn make_structure(c: &FsiCoupling, dir: &Path) -> Result<Box<dyn StructuralS
         Structure::Beam(b) => Box::new(Beam::new(b)?),
         Structure::Modal(m) => Box::new(Modal::new(m, dir)?),
         Structure::SpringMount(m) => Box::new(SpringMount::new(m)?),
+        Structure::Solid(s) => Box::new(Solid::new(s)?),
         Structure::External(e) => Box::new(ExternalStructure::open(e, &c.name)?),
     })
 }

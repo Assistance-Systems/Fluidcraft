@@ -216,6 +216,10 @@ pub struct Simple {
     /// set with [`Simple::set_non_newtonian`]); `None` for a Newtonian fluid, whose viscosity
     /// is `settings.nu`.
     pub laminar_viscosity: Option<crate::viscosity::LaminarViscosity>,
+    /// Give the turbulence models the reference viscosity `settings.nu` everywhere, as they
+    /// had before they took the cells' own ([`crate::local_viscosity`]), whatever varies the
+    /// viscosity of the momentum equation. Off by default; for comparisons.
+    pub turbulence_reference_viscosity: bool,
     /// The angular velocity of each boundary face's wall (index face − internal faces) for
     /// walls that turn as a rigid body ([`crate::mrf`]), zero elsewhere; None when none turns.
     /// Their viscous traction is taken relative to that motion (see [`Simple::force`]).
@@ -431,6 +435,7 @@ impl Simple {
             sources: Vec::new(),
             frame_flux: None,
             laminar_viscosity: None,
+            turbulence_reference_viscosity: false,
             radiation: None,
             phase_change: None,
             wall_spin: None,
@@ -459,12 +464,17 @@ impl Simple {
     /// [`FlowBc::Symmetry`], [`FlowBc::Empty`] and [`FlowBc::Overset`] (a zero-gradient boundary).
     /// Not on the device: [`FlowBc::MovingWall`], [`FlowBc::TotalPressure`], [`FlowBc::Outflow`]
     /// (flow splits), outlets that prevent backflow or aim at a flow, transported
-    /// scalars and buoyancy, momentum sources, an overset constraint, non-Newtonian
-    /// or property-dependent viscosity, variable density, the mixture model, radiation, phase change,
+    /// scalars and buoyancy, momentum sources other than the fixed pressure gradient of a periodic channel
+    /// ([`crate::sources::MomentumSource::uniform_force`]), an overset constraint, a viscosity or other
+    /// property that follows the temperature (the energy equation is not on the device; a non-Newtonian
+    /// viscosity that follows the shear rate is, laminar and with the turbulence models listed next), variable density,
+    /// the mixture model, radiation, phase change,
     /// moving meshes, frozen equations, boundary values that follow time ([`Simple::follow_time`]), spinning
-    /// walls. Turbulence: k-ω SST
-    /// ([`Model::KOmegaSst`]) with any [`WallTreatment`] is on the device; the other models, the
-    /// transition, DES and SAS variants of SST, the curvature correction, QCR and rough walls are not
+    /// walls, rotational periodic pairs and non-conformal interfaces (translational periodic pairs are on the
+    /// device). Turbulence: k-ω SST
+    /// ([`Model::KOmegaSst`]) with any [`WallTreatment`], SST-DES, -DDES and -IDDES, and the LES models WALE and Smagorinsky
+    /// are on the device; the other models, the transition and SAS variants of SST, the dynamic Smagorinsky
+    /// model, SA-DES, the curvature correction, QCR and rough walls are not
     /// ([`Turbulence::gpu_blockers`]).
     pub fn gpu_blockers(&self) -> Vec<String> {
         let mut v = Vec::new();
@@ -481,10 +491,22 @@ impl Simple {
         no(!self.outlets.targets.is_empty(), "an outlet with a target flow");
         no(!self.scalars.is_empty(), "transported scalars");
         no(self.buoyancy.is_some(), "buoyancy");
-        no(!self.sources.is_empty(), "momentum sources");
+        for src in self.sources.iter().filter(|s| s.uniform_force().is_none()) {
+            no(true, &format!("the momentum source {} (the device has the fixed pressure gradient of a periodic channel only)", src.name()));
+        }
+        if let Some(c) = self.m.mesh.coupled() {
+            no(c.faces().iter().any(|f| !f.derived), "non-conformal mesh interfaces (only periodic pairs are on the device)");
+            no(c.rotates(), "a rotational periodic pair (only translational pairs are on the device)");
+        }
         no(self.constraint.is_some(), "an overset constraint");
-        no(self.laminar_viscosity.is_some(), "a non-Newtonian viscosity");
-        no(self.properties.is_some(), "temperature-dependent properties");
+        // a viscosity that follows the shear rate is on the device, laminar and with the turbulence models (which then take the
+        // viscosity of each cell and wall face, as the host's do); only the diagnostic switch that holds the turbulence at the
+        // reference viscosity is not
+        no(
+            self.laminar_viscosity.is_some() && self.turbulence.is_some() && self.turbulence_reference_viscosity,
+            "a non-Newtonian fluid whose turbulence model is held at the reference viscosity (a diagnostic switch for tests: the device gives the model the fluid's own viscosity)",
+        );
+        no(self.properties.is_some(), "a viscosity or other property that follows the temperature (it needs the energy equation, which is not on the device)");
         no(self.density.is_some(), "variable density");
         no(self.mixture.is_some(), "the mixture model");
         no(self.radiation.is_some(), "radiation");
@@ -819,7 +841,7 @@ impl Simple {
             Some(t) => {
                 // ν + ν_t on the faces: the model's own face values of ν_t where it has them, else
                 // the cell values interpolated.
-                let mut g = match t.model.face_nut(m, st.nu) {
+                let mut g = match t.model.face_nut(m, st.nu, t.local_nu.as_ref().map(|l| l.cells.as_slice())) {
                     Some(nut_f) => nut_f.iter().map(|v| st.nu + v).collect(),
                     None => ops::interpolate(m, &t.nut().iter().map(|v| st.nu + v).collect::<Vec<f64>>()),
                 };
@@ -919,6 +941,7 @@ impl Simple {
                 }
             }
             if let Some(ff) = &face_force {
+                #[allow(clippy::needless_range_loop)]
                 for c in 0..n {
                     a.source[c] += vol[c] * ff.cell[c][i];
                 }
@@ -1209,6 +1232,10 @@ impl Simple {
         // 5. Turbulence, with the new fluxes and velocities.
         let mut res_t = [0.0; 2];
         let turb_flux = if self.turbulence.is_some() { self.convective_flux().into_owned() } else { vec![] };
+        if !self.freeze.turbulence {
+            // the molecular viscosity the models see follows the latest temperature, shear rate and density
+            self.sync_turbulence_viscosity();
+        }
         if let Some(t) = self.turbulence.as_mut().filter(|_| !self.freeze.turbulence) {
             let time = self.transient.as_ref().map(|tr| (tr.dt, tr.scheme));
             for c in self.u.iter_mut() {

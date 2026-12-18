@@ -1,5 +1,89 @@
 case,metric,value,lo,hi,source
-# Still to be digitised: the three-dimensional energy spectrum E(k) at t U0/M = 42, 98 and 171 from
-# Comte-Bellot, G. and Corrsin, S. (1971), J. Fluid Mech. 48(2), 273-337 (the paper tabulates the
-# corrected spectra). Type them in with their table number and units (k in 1/cm, E in cm^3/s^2), and
-# the kinetic energy of each station from the integral of the spectrum.
+# Comte-Bellot, G. and Corrsin, S. (1971), "Simple Eulerian time correlation of full- and narrow-band velocity signals in grid-generated,
+# 'isotropic' turbulence", J. Fluid Mech. 48(2), 273-337. Grid turbulence behind the 2 in. (M = 5.08 cm) grid, U0 = 10 m/s, stations
+# U0 t / M = x / M = 42, 98, 171 (t = x / U0).
+#
+# E_s<station>_k<k>: the three-dimensional energy spectrum E(k) in cm^3/s^2 at wavenumber k (1/cm, in the metric name), CBC Table 3
+# ("numerical data for three-dimensional spectra behind the 2 in. grid, computed from the one-dimensional spectra" under isotropy).
+# int E dk = 1/2 <u_i u_i> = 3/2 u'^2.
+#
+# WHERE THE NUMBERS CAME FROM (read 2026-12-17). The paper's own tables could not be used (the copies on the web are OCR scans with garbled
+# columns, and the AGARD AR-345 data sheet HOM00, Hom00.dat "Table 3 of Comte-Bellot and Corrsin", is on a host the sandbox cannot reach:
+# torroja.dmt.upm.es, HTTP 403 for the shell, and the fetch tool does not read .dat files). They are copied from the open data file of the
+# University of Utah Turbulence Generator, https://turbulence.utah.edu/cgi-files/turbogenc/util/cbc_spectrum.txt (38 lines: k in 1/cm and E42,
+# E98, E171 in cm^3/s^2; the rows with k >= 30 are zero padding of the generator and are not copied). The file was read through the fetch tool
+# (text extraction), not downloaded. Checks that the digits are those of the paper's table:
+#  1. the E42 column agrees digit for digit with a second file of the same site, https://turbulence.utah.edu/wordpress/wp-content/uploads/2015/06/cbc_spectrum1.txt
+#     ("original spectrum reported by the classic CBC paper"; k in 1/m, E in m^3/s^2), fetched on its own;
+#  2. the integrals of the three columns (piecewise power law between the nodes, k^4 below the first node) give 3/2 u'^2 of the measured r.m.s. below
+#     to +3.4 %, +0.7 % and -1.1 % at stations 42, 98, 171 (tests/les_decaying_isotropic.rs, `initialiser_table_integrates_to_the_measured_energy`, which
+#     asserts 8 %), and decay exponents of the energy of 1.33 (42 to 98) and 1.32 (98 to 171), the grid-turbulence value;
+#  3. every column is smooth and the peak moves to lower k from station to station.
+# A cell with 0.0 in the file (k = 0.15 for stations 42 and 98, k = 17.5 and 20 for station 171) has no entry in the table and is not written here.
+# Not yet done (needs a machine that can reach torroja.dmt.upm.es): compare these rows with Hom00.dat of the AGARD AR-345 CD-ROM (see README).
+#
+# u_rms_s<station>: the measured r.m.s. of one velocity component, m/s (the experiment's "sigma_u (exp.)"). Source: Bechmann, A. (2006), Large-Eddy
+# Simulation of Atmospheric Flow over Complex Terrain, Risoe-PhD-28(EN), DTU (open access, https://backend.orbit.dtu.dk/ws/files/4717092/Andreas.pdf),
+# Table 2, row "sigma_u (exp.)" (the thesis takes them from Comte-Bellot and Corrsin). Read through the fetch tool; the isotropic energy is 3/2 u'^2.
+#
+# run constants (not measurements of this work): M = 0.0508 m and U0 = 10 m/s (the experiment: grid mesh and tunnel speed, as in every LES study of it);
+# nu = 1.5e-5 m^2/s is air at room temperature, the value LES studies use (not read in the paper here; a 5 % change in nu changes Re_lambda by about 2 %).
+cbc,E_s42_k0.20,129,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s42_k0.25,230,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s42_k0.30,322,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s42_k0.40,435,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s42_k0.50,457,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s42_k0.70,380,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s42_k1.00,270,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s42_k1.50,168,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s42_k2.00,120,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s42_k2.50,89.0,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s42_k3.00,70.3,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s42_k4.00,47.0,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s42_k6.00,24.7,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s42_k8.00,12.6,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s42_k10.00,7.42,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s42_k12.50,3.96,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s42_k15.00,2.33,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s42_k17.50,1.34,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s42_k20.00,0.8,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s98_k0.20,106,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s98_k0.25,196,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s98_k0.30,195,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s98_k0.40,202,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s98_k0.50,168,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s98_k0.70,127,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s98_k1.00,79.2,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s98_k1.50,47.8,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s98_k2.00,34.6,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s98_k2.50,28.6,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s98_k3.00,23.1,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s98_k4.00,14.3,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s98_k6.00,5.95,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s98_k8.00,2.23,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s98_k10.00,0.9,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s98_k12.50,0.363,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s98_k15.00,0.162,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s98_k17.50,0.066,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s98_k20.00,0.033,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s171_k0.15,49.7,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s171_k0.20,92.0,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s171_k0.25,120,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s171_k0.30,125,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s171_k0.40,98.0,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s171_k0.50,81.5,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s171_k0.70,60.2,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s171_k1.00,39.4,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s171_k1.50,24.1,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s171_k2.00,16.5,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s171_k2.50,12.5,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s171_k3.00,9.12,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s171_k4.00,5.62,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s171_k6.00,1.69,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s171_k8.00,0.52,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s171_k10.00,0.161,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s171_k12.50,0.052,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,E_s171_k15.00,0.0141,,,"Comte-Bellot & Corrsin (1971) J. Fluid Mech. 48, Table 3 (3-D spectrum, 2 in. grid), as listed in cbc_spectrum.txt of turbulence.utah.edu; see the header comments for the checks"
+cbc,u_rms_s42,0.222,,,"Bechmann (2006) Risoe-PhD-28(EN), DTU, Table 2, row sigma_u (exp.), from Comte-Bellot & Corrsin (1971); read through the fetch tool"
+cbc,u_rms_s98,0.128,,,"Bechmann (2006) Risoe-PhD-28(EN), DTU, Table 2, row sigma_u (exp.), from Comte-Bellot & Corrsin (1971); read through the fetch tool"
+cbc,u_rms_s171,0.0895,,,"Bechmann (2006) Risoe-PhD-28(EN), DTU, Table 2, row sigma_u (exp.), from Comte-Bellot & Corrsin (1971); read through the fetch tool"

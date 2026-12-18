@@ -1,5 +1,8 @@
 # Uniform swarm at its terminal slip (two-fluid model, exact) (`eulerian-terminal-slip`)
 
+**Status: verified.** A uniform swarm in a closed column rises at the exact slip of its drag law (0.2489599710104 m/s, relative difference 1.8e-13), with no net volume flux and the mixture's hydrostatic pressure gradient to 1e-6 (re-run 2026-12-17, release build). Exact for the model: it checks the discretisation of the two-fluid equations, not the drag law against measurements. No open table of a bubble-plume or bubble-column measurement could be found for the model's published-benchmark leg (see `eulerian-subsea-plume-expansion`).
+
+
 ## Purpose
 Verification of the Eulerian (two-fluid) model's core balance: a uniform swarm of bubbles in a
 closed column of still water rises at the slip where the interphase drag balances buoyancy,
@@ -43,7 +46,7 @@ dimensionless ratios. No uncertainty: the comparison is with the model's own exa
 | Net volume flux / slip | below 10⁻⁹ | 0 | – |
 | dp/dy over −ρ_m g | 1 within 10⁻⁶ | 1 | – |
 
-(single grid; the balance holds on any grid where the swarm is uniform).
+(single grid; the balance holds on any grid where the swarm is uniform). Re-run unchanged on 2026-12-17.
 
 ## Tolerances
 The test asserts the slip within 10⁻⁶ of the exact balance, the net volume flux below 10⁻⁹ of
@@ -58,7 +61,7 @@ tighter bounds; these leave room for other compilers and processors.
 
 ## How to run
 `cargo xtask validate eulerian-terminal-slip` (quick tier: the test, under a second), or
-`cargo test -p fluidcraft-fv --profile fast --test eulerian a_uniform_swarm_rises_at_the_slip_of_its_drag_law`.
+`cargo test --release -p fluidcraft-fv --test eulerian a_uniform_swarm_rises_at_the_slip_of_its_drag_law`.
 
 ## Sources (clean-room)
 * Ishii & Hibiki (2011), *Thermo-Fluid Dynamics of Two-Phase Flow*, 2nd ed., Springer (the

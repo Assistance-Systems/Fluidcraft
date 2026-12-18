@@ -82,7 +82,7 @@ fn k_shift_bnd(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgro
 // with its gradient (so that linear fields are exact on skewed faces); on a boundary face the
 // boundary value, 0 on a closed (symmetry) face and on an empty patch. p.i1 = 1: the component is not
 // solved (a 2D mesh's z), its inner face values are 0.
-// own, nbr, fpat, wt, cc, fc; ia HbyA, ib boundary values, ic conditions, id 1 on the closed faces
+// own, nbr, fpat, wt, cc, fc, fcn; ia HbyA, ib boundary values, ic conditions, id 1 on the closed faces
 // (one per boundary face), ie the gradient of the field (3 planes of nc); oa out (3 planes of nf).
 @compute @workgroup_size(256)
 fn k_flux_vf(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
@@ -94,11 +94,12 @@ fn k_flux_vf(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
             let pc = own[f];
             let q = nbr[f];
             let w = wt[f];
-            let x = fc_at(f);
+            let xp = fc_at(f);
+            let xn = fcv_at(f, q);
             let gp = V(ie[pc], ie[p.nc + pc], ie[2u * p.nc + pc]);
             let gq = V(ie[q], ie[p.nc + q], ie[2u * p.nc + q]);
-            let ep = dotv(gp, subv(x, cc_at(pc)));
-            let en = dotv(gq, subv(x, cc_at(q)));
+            let ep = dotv(gp, subv(xp, cc_at(pc)));
+            let en = dotv(gq, subv(xn, cc_at(q)));
             v = w * (ia[pc] + ep) + (real(1) - w) * (ia[q] + en);
         }
     } else {
@@ -116,13 +117,21 @@ fn k_sub(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) n
     oa[i] = oa[i] - ia[i];
 }
 
-// Pin the level of a pressure without a fixed value in cell 0: source += diag p_old, diag *= 2.
+// Pin the level of a pressure without a fixed value in cell 0: source += diag p_old, diag *= 2. With p.i0 = 1 only the
+// diagonal is doubled and with p.i0 = 2 only the source is changed, with the diagonal of the pinned matrix (twice the
+// unpinned one: the product is the same as the first form's), so the two halves can be made apart.
 // ia p_old; oa source; ob diag. One thread.
 @compute @workgroup_size(256)
 fn k_pin(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = gid(g, nw);
     if (i >= 1u) { return; }
-    oa[0] = oa[0] + ob[0] * ia[0];
+    if (p.i0 == 2u) {
+        oa[0] = oa[0] + ob[0] * real(0.5) * ia[0];
+        return;
+    }
+    if (p.i0 == 0u) {
+        oa[0] = oa[0] + ob[0] * ia[0];
+    }
     ob[0] = ob[0] * real(2);
 }
 

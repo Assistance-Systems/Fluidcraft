@@ -225,6 +225,43 @@ pub fn edge_map(tris: &[[V3; 3]]) -> HashMap<(u32, u32), Vec<u32>> {
     m
 }
 
+/// How closed a surface is: edges (between welded corners) that only one triangle has (open),
+/// and edges that three or more have (non-manifold). A closed solid has none of either. One pass
+/// over the triangles with one hash map, so it costs about what the weld does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Closure {
+    pub open_edges: usize,
+    pub non_manifold_edges: usize,
+}
+
+impl Closure {
+    /// The one line that says it, for the import dialog and messages.
+    pub fn line(&self) -> String {
+        match (self.open_edges, self.non_manifold_edges) {
+            (0, 0) => "Surface is closed".to_string(),
+            (n, 0) => format!("Surface has {n} open edges: the mesher may leak. Repair it in your CAD program or mesh tool first."),
+            (n, m) => format!("Surface has {n} open edges and {m} edges shared by three or more triangles: the mesher may leak. Repair it in your CAD program or mesh tool first."),
+        }
+    }
+}
+
+/// Count the open and non-manifold edges of a triangle soup (corners at the same position are one).
+pub fn closure(tris: &[[V3; 3]]) -> Closure {
+    let mut count: HashMap<(u32, u32), u32> = HashMap::with_capacity(tris.len() * 3 / 2);
+    for c in weld(tris) {
+        for e in 0..3 {
+            let (a, b) = (c[e], c[(e + 1) % 3]);
+            if a != b {
+                *count.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+            }
+        }
+    }
+    Closure {
+        open_edges: count.values().filter(|&&n| n == 1).count(),
+        non_manifold_edges: count.values().filter(|&&n| n >= 3).count(),
+    }
+}
+
 fn unit_normal(t: &[V3; 3]) -> Option<V3> {
     let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
     let l = dot(n, n).sqrt();
@@ -377,6 +414,21 @@ mod tests {
             }
         }
         s
+    }
+
+    #[test]
+    fn a_closed_cube_has_no_open_edges_and_one_face_less_has_four() {
+        let mut s = cube();
+        assert_eq!(closure(&s.tris), Closure::default());
+        assert_eq!(closure(&s.tris).line(), "Surface is closed");
+        s.tris.truncate(10); // the last face's two triangles removed
+        let c = closure(&s.tris);
+        assert_eq!((c.open_edges, c.non_manifold_edges), (4, 0));
+        assert!(c.line().starts_with("Surface has 4 open edges: the mesher may leak."), "{}", c.line());
+        // a third triangle on an edge is non-manifold
+        let mut t = cube().tris;
+        t.push([[0., 0., 0.], [1., 0., 0.], [0.5, -1., 0.5]]);
+        assert_eq!(closure(&t).non_manifold_edges, 1);
     }
 
     #[test]

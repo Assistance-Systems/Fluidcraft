@@ -324,7 +324,6 @@ impl GammaReTheta {
     ) -> Coupling {
         let m = flow.m;
         let n = m.n_cells();
-        let nu = flow.nu;
         let gu = flow.grad_u;
         let inlet = self.inlet_values(flow, k);
         // speed, turbulence intensity and acceleration along the streamlines of every cell
@@ -360,6 +359,7 @@ impl GammaReTheta {
         let mut sp = vec![0.0; n];
         for c in 0..n {
             let (y, w) = (flow.y[c], omega[c].max(1e-300));
+            let nu = flow.nu_at(c);
             let re_omega = w * y * y / nu;
             let vort = w2[c].max(0.0).sqrt();
             let re = self.re_theta.cells[c];
@@ -378,7 +378,7 @@ impl GammaReTheta {
         let gr0 = grad::least_squares(m, &self.re_theta);
         self.re_theta.update_boundary(m, Some(&gr0));
         let gr = grad::least_squares(m, &self.re_theta);
-        let diff: Vec<f64> = (0..n).map(|c| SIGMA_THETA_T * (nu + nut[c])).collect();
+        let diff: Vec<f64> = (0..n).map(|c| SIGMA_THETA_T * (flow.nu_at(c) + nut[c])).collect();
         let diff_f = ops::interpolate(m, &diff);
         let r_theta = solve_transport(
             flow,
@@ -399,6 +399,7 @@ impl GammaReTheta {
         for c in 0..n {
             let (y, kc, w) = (flow.y[c], k.cells[c].max(0.0), omega[c].max(1e-300));
             let (s, vort) = (s2[c].max(0.0).sqrt(), w2[c].max(0.0).sqrt());
+            let nu = flow.nu_at(c);
             re_v[c] = y * y * s / nu;
             r_t[c] = kc / (nu * w);
             let re = self.re_theta.cells[c];
@@ -416,7 +417,7 @@ impl GammaReTheta {
         let gg0 = grad::least_squares(m, &self.gamma);
         self.gamma.update_boundary(m, Some(&gg0));
         let gg = grad::least_squares(m, &self.gamma);
-        let diff: Vec<f64> = (0..n).map(|c| nu + nut[c] / SIGMA_F).collect();
+        let diff: Vec<f64> = (0..n).map(|c| flow.nu_at(c) + nut[c] / SIGMA_F).collect();
         let diff_f = ops::interpolate(m, &diff);
         let r_gamma = solve_transport(
             flow,
@@ -441,6 +442,7 @@ impl GammaReTheta {
         };
         for c in 0..n {
             let (y, w) = (flow.y[c], omega[c].max(1e-300));
+            let nu = flow.nu_at(c);
             let vort = w2[c].max(0.0).sqrt();
             let re = self.re_theta.cells[c];
             let delta = if speed[c] > 1e-12 {

@@ -1,5 +1,30 @@
-# No checks yet: the case does not run (it needs periodic boundaries and an initial field with the
-# measured spectrum). The quick tier's smoke test asserts its own checks (finite fields, a subgrid
-# viscosity, statistics fields). Planned checks once it runs, informational at first:
-#   * E(k) at t U0/M = 98 and 171 within the experiment's scatter up to the grid's cut-off k = pi/dx
-#   * the resolved plus subgrid kinetic energy at the two stations, |error| below 10 %
+# Acceptance criteria. The runs are cargo tests that assert themselves (README.md): no [[check]] here, as the harness
+# reads no metrics from a cargo-test run. The bounds are in fv/tests/les_decaying_isotropic.rs (TOL_*); never loosen one
+# without writing the reason here.
+#
+# What the experiment supports: the spectra of Comte-Bellot and Corrsin are derived from one-dimensional ones under
+# isotropy; the time-space mapping t = x/U0 is good to u'/U0 = 2 %; the table's integrals match 3/2 u'^2 to +3.4 %, +0.7 %,
+# -1.1 % (reference.csv). So no bound below about 5 % claims anything on the large scales.
+#
+# Initialiser (always asserted)
+#   FFT equals the discrete Fourier transform to 1e-12; Parseval to 1e-12; one plane wave in its own bin
+#   synthesised field: shell energies equal the prescription to 1e-10, spectral divergence below 1e-20 of |k||u|^2,
+#     same seed same field, component energies within 10 % of their mean (measured 3 %: one random draw)
+#   table: integral of E against 3/2 u'^2 within 8 % (measured 3.4 %, 0.7 %, 1.1 %), decay exponents between 1.1 and 1.5 (1.33, 1.32)
+#   the solver's projection (16^3): divergence of the face flux down by 1e-6 (measured 1e-12), shells 1 and 2 changed by under 1 %
+#     (measured 0.02 %); the highest shells lose energy to the discrete projection (4 % at j = 7 of 8)
+# Quick run, 32^3, WALE and Smagorinsky 0.17, stations 98 and 171 (asserted; the measured worst of the two models in brackets)
+#   start energy after the projection within 2 % of the prescribed (-0.62 %); divergence of the flux below 1e-6 of its start (1e-12)
+#   mean nu_t/nu at step 1 between 1 and 100 (6.5 and 9.8); Courant number below 0.6 (0.37); the energy never grows
+#   TOL_LARGE_SCALES 10 %: energy of the shells 1-3 (k < 0.39 1/cm) over the measured (5.0 %): a bound twice the measured keeps it above the
+#     3 % of the table's own integral and the 1 % between seeds
+#   TOL_ENERGY_CONTAINING 15 %: shells 1-8 (k < 0.96 1/cm, about three quarters of the resolved energy) (10.5 %)
+#   TOL_RESOLVED 20 %: all 15 resolved shells (13.6 %): includes the top shells that a second-order scheme drains, so it is the loosest
+#   TOL_DECAY 6 %: decay of the resolved energy from station 98 to 171 over the measured decay (1.9 %); the table's two integrals are
+#     0.7 % and -1.1 % from the measured r.m.s., so 2 % is the least the data support and 6 % leaves room for the seed (1 %)
+#   TOL_SHELL 55 %: any one shell with 2 <= j <= 8 (44 % at j = 4, 5 at station 171): the random-phase start has not yet built the
+#     phase correlations of the experiment's turbulence, so the energy-containing shells decay too slowly; a bound this loose is a guard, not a claim
+#   NOT asserted: the shells above j = 8, which are 20 to 85 % low (second-order scheme and subgrid model drain the smallest resolved scales),
+#     and the comparison with the experiment's total energy (it includes scales the box does not resolve)
+# Full run, 64^3 (workstation, not run yet): finite fields, the energy never grows, shells 1-3 within TOL_LARGE_SCALES. Its error bounds are
+#   to be set from its first measured result, with the reason written here, before the case can be called validated.

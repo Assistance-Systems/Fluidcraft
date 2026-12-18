@@ -1,0 +1,17 @@
+# Acceptance criteria. The quick run is a cargo test that asserts itself (README.md): no
+# [[check]] here, as the harness reads no metrics from a cargo-test run.
+#
+# The tests' own tolerances, which are a promise (tighten them, never loosen them silently).
+# Every number is measured first, then the bound is set just above it, with the reason:
+#   hold-up over the correlation (Zuber-Findlay with Ishii's constants), j_g = 0.01 and 0.02 m/s: within 12 % (measured -7.0 %, -8.5 %)
+#       reason: the full model develops a lateral profile (gas fraction 0.026 against 0.049 near the wall and in the
+#       core at j_g = 0.01) and a liquid recirculation under the default lift and wall-lubrication forces, which make the gas
+#       rise faster than in the uniform 1-D relation. The bound is set above the measured error and is not the scatter of
+#       the data behind the correlation (that was not available); the case is `partial` for this reason.
+#   hold-up over the drag law's own 1-D balance (Pair::uniform_slip), same runs: within 15 % (measured -7.8 %, -10.3 %); the
+#       existing column test of `eulerian.rs` allows the same 15 %
+#   lateral forces off, j_g = 0.01 m/s: within 2 % of the drag law's own balance (measured +0.08 %) and within 5 % of the
+#       correlation (measured +1.0 %); the gas fraction across the width within 5 % of uniform (measured 3.3 %)
+#   the reference numbers of reference.csv against the correlation evaluated with the model's fluid properties: C0 and V_gj
+#       within 0.1 %, the hold-ups within 0.2 %
+#   gas and liquid ledgers close to 1e-12 of what came in, 0 <= alpha <= 1 everywhere

@@ -15,6 +15,13 @@ const SRS_PRACTICE: &str = "Menter (2015), Best practice: scale-resolving simula
 
 pub const CATALOG: &[RuleInfo] = &[
     RuleInfo {
+        id: "bp.physics.unvalidated_models",
+        category: Category::Physics,
+        title: "Models that are not validated yet",
+        why: "A model counts as validated only when its results have been matched to a published reference within a stated tolerance. Several models run and pass their own tests, but VALIDATION.md still lists them as not validated yet (thermal radiation, porous zones and nets, conjugate heat transfer, Lagrangian particles, far-field noise, propeller disks and fans, cavitation). The case uses at least one: its results are worth comparing with a reference or a measurement before you rely on them.",
+        source: "FluidCraft VALIDATION.md, section \"New physics models: cases set up, not run yet\"",
+    },
+    RuleInfo {
         id: "bp.physics.compressibility",
         category: Category::Physics,
         title: "Fast enough for the gas to compress",
@@ -151,7 +158,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.physics.non_newtonian_reynolds",
         category: Category::Physics,
         title: "Reference viscosity of a non-Newtonian fluid",
-        why: "A non-Newtonian fluid has no one viscosity, so its Reynolds number takes the viscosity it has at the flow's own shear rate. Metzner & Reed's, from the law at the nominal wall shear rate 8V/D, puts the end of laminar pipe flow near 2100, as for a Newtonian fluid; FluidCraft judges laminar or turbulent flow by it. The turbulence model, its wall treatment and the inlet turbulence take the material's one reference viscosity, so with a turbulence model that value should be the one the fluid has in this flow.",
+        why: "A non-Newtonian fluid has no one viscosity, so its Reynolds number takes the viscosity it has at the flow's own shear rate. Metzner & Reed's, from the law at the nominal wall shear rate 8V/D, puts the end of laminar pipe flow near 2100, as for a Newtonian fluid; FluidCraft judges laminar or turbulent flow by it. The turbulence model itself takes the law's viscosity cell by cell, but the start values of a run and the viscosity ratio of an inlet's turbulence with no shear rate to go by take the material's one reference viscosity, so with a turbulence model that value should be the one the fluid has in this flow.",
         source: "Metzner & Reed (1955), AIChE J. 1, 434–440; Dodge & Metzner (1959), AIChE J. 5, 189–204; Chhabra & Richardson (2008), Non-Newtonian Flow and Applied Rheology, 2nd ed., ch. 3",
     },
     RuleInfo {
@@ -356,6 +363,20 @@ pub const CATALOG: &[RuleInfo] = &[
         title: "Points along an actuator line",
         why: "An actuator line computes its force at points along each blade. Points farther apart than the Gaussian is wide leave the force rippling along the line, by about 2 exp(−π² ε²/Δr²) (17 % at twice ε). Fewer than about 25 points leave the tip loss's fall over the outer fifth of the blade to four or five of them.",
         source: "Sørensen & Shen (2002), Numerical modeling of wind turbine wakes, Journal of Fluids Engineering 124(2), 393–399 (the actuator line); Troldborg (2008), PhD thesis, DTU (30 grid points per rotor radius)",
+    },
+    RuleInfo {
+        id: "bp.reports.split_parts",
+        category: Category::Mesh,
+        title: "A part that is one surface",
+        why: "An STL file holds triangles and no names, so the part is one surface and a force report on it gives the load on all of it. To see where the drag comes from (wheels, mirrors, the body) the part has to be cut into surfaces; cutting where neighbouring triangles bend sharply follows the edges a designer drew, and each piece can then be renamed and reported on.",
+        source: "Siemens STAR-CCM+ user guide (Surfaces: Split by Angle, Split Non-Contiguous), the usual way to get loads per component of an imported surface mesh; ERCOFTAC BPG (post-processing of integral quantities)",
+    },
+    RuleInfo {
+        id: "bp.reports.per_surface",
+        category: Category::Convergence,
+        title: "Load on the whole body only",
+        why: "A force report on a body of several surfaces gives the sum. The breakdown per surface shows which surface carries the load, which the total hides: two cars with the same drag can lose it in different places.",
+        source: "ERCOFTAC BPG (post-processing of integral quantities); Hucho, Aerodynamics of Road Vehicles (drag contributions of components)",
     },
     RuleInfo {
         id: "bp.physics.roughness_solver",
@@ -1646,6 +1667,27 @@ pub const CATALOG: &[RuleInfo] = &[
         source: "Crowe, Schwarzkopf, Sommerfeld & Tsuji (2012), Multiphase Flows with Droplets and Particles, 2nd ed., CRC Press, ch. 1 and 9 (Eulerian and Lagrangian descriptions of the dispersed phase)",
     },
     RuleInfo {
+        id: "bp.eulerian.single_size_bubbles",
+        category: Category::Physics,
+        title: "One bubble size in a crowded bubbly flow (Eulerian)",
+        why: "Bubble sizes in a bubbly flow are not constant: bubbles coalesce when turbulence presses them together and break up in strong eddies, so the size distribution changes along a pipe or up a column, and the drag, lift and the gas fraction profile follow the size. Measured air–water pipe flows show the size distribution shifting with distance from the inlet. At gas fractions of a tenth or more collisions are frequent and one fixed diameter is a poor stand-in; the population balance (size classes with break-up and coalescence) lets the Sauter mean diameter follow the flow. The threshold is a rule of thumb of FluidCraft's, not a published limit.",
+        source: "Lucas, Krepper & Prasser (2005), Development of co-current air-water flow in a vertical pipe, Int. J. Multiphase Flow 31, 1304–1328 (gas fraction and bubble size along a pipe); Prasser et al. (2007), Evolution of the structure of a gas–liquid two-phase flow in a large vertical pipe, Nucl. Eng. Des. 237(15–17), 1848–1861; Krepper, Lucas, Frank, Prasser & Zwart (2008), The inhomogeneous MUSIG model for the simulation of polydispersed flows, Nucl. Eng. Des. 238, 1690–1702; Ishii & Hibiki (2011), Thermo-Fluid Dynamics of Two-Phase Flow, 2nd ed., Springer, ch. 5 (interfacial area transport)",
+    },
+    RuleInfo {
+        id: "bp.eulerian.gas_expansion",
+        category: Category::Physics,
+        title: "Gas that expands as it rises (Eulerian)",
+        why: "A gas bubble's volume follows the pressure around it: at constant temperature p V is constant, so a bubble released at 10 m of water (twice atmospheric pressure) doubles its volume on the way to the surface, and its rise speed and the gas fraction change with it. When the hydrostatic pressure over the domain is a tenth or more of the reference pressure, a model of bubbles of constant density misses the growth that deep releases and tall columns show.",
+        source: "Ideal gas law (Boyle's law); Milgram (1983), Mean flow in round bubble plumes, J. Fluid Mech. 133, 345–376 (plumes in which expansion of the gas matters); Clift, Grace & Weber (1978), Bubbles, Drops, and Particles, Academic Press",
+    },
+    RuleInfo {
+        id: "bp.eulerian.coarse_classes",
+        category: Category::Physics,
+        title: "Size classes too far apart (population balance)",
+        why: "The fixed-pivot discretisation keeps the number and the volume of bubbles exactly, but a bubble that breaks or coalesces to a size between two classes is shared between them, which smears the size distribution towards larger and smaller classes; the coarser the classes, the more. Kumar and Ramkrishna's tests used classes whose volumes grow by a factor of 2. When the volume ratio between neighbouring classes exceeds about 4 (a few classes over a wide range) the predicted Sauter mean diameter depends more on the grid of classes than on the break-up and coalescence kernels. The threshold is a rule of thumb of FluidCraft's.",
+        source: "Kumar & Ramkrishna (1996), On the solution of population balance equations by discretization – I. A fixed pivot technique, Chem. Eng. Sci. 51(8), 1311–1332",
+    },
+    RuleInfo {
         id: "bp.verification.grid_study",
         category: Category::Verification,
         title: "Numerical uncertainty from a grid study",
@@ -1679,6 +1721,20 @@ pub const CATALOG: &[RuleInfo] = &[
         title: "FSI coupling stopped before it converged",
         why: "A time step that ends at the coupling iteration limit leaves loads and motion out of balance: the structure gains or loses energy that is not physical, which can grow from step to step. A quasi-Newton method (IQN-ILS) converges in a few iterations where relaxation needs many.",
         source: "Küttler & Wall (2008), Comput. Mech. 43:61–72; Degroote, Bathe & Vierendeels (2009), Computers & Structures 87:793–801",
+    },
+    RuleInfo {
+        id: "bp.fsi.low_density_ratio",
+        category: Category::Physics,
+        title: "Light structure coupled without a quasi-Newton method",
+        why: "When the fluid a structure moves weighs as much as the structure (a low density ratio: thin flaps in water, blood vessels), the loads depend strongly on the structure's motion and the coupling iterations of a fixed or Aitken relaxation converge slowly or diverge, however small the time step. A quasi-Newton method (IQN-ILS) learns how the loads respond to the motion and converges in a few iterations.",
+        source: "Causin, Gerbeau & Nobile (2005), Comput. Methods Appl. Mech. Engrg. 194:4506–4527; Degroote, Bathe & Vierendeels (2009), Computers & Structures 87:793–801",
+    },
+    RuleInfo {
+        id: "bp.fsi.solid_incompressible",
+        category: Category::Physics,
+        title: "Nearly incompressible solid with displacement-based elements",
+        why: "Elements whose only unknowns are displacements resist the near-zero volume change of a nearly incompressible material (Poisson's ratio close to 0.5) with spurious stiffness: volumetric locking. The quadratic hexahedra lock far less than trilinear ones, but a Poisson's ratio of 0.48 or more still stiffens the solid noticeably; mixed displacement–pressure elements remove it.",
+        source: "Zienkiewicz, Taylor & Fox (2014), The Finite Element Method for Solid and Structural Mechanics, 7th ed., Butterworth-Heinemann (incompressible materials and mixed formulations); Bathe (2014), Finite Element Procedures, 2nd ed. (incompressible media, displacement/pressure elements)",
     },
     RuleInfo {
         id: "bp.mooring.solver",
@@ -1716,6 +1772,34 @@ pub const CATALOG: &[RuleInfo] = &[
         source: "Hall & Goupee (2015), Validation of a lumped-mass mooring line model with DeepCwind semisubmersible model test data, Ocean Engineering 104:590–603; Masciola, Jonkman & Robertson (2014), Extending the capabilities of the Mooring Analysis Program: a survey of dynamic mooring line theories for integration into FAST, OMAE 2014 (NREL/CP-5000-61159)",
     },
     RuleInfo {
+        id: "bp.mooring.dynamic_segments",
+        category: Category::Physics,
+        title: "Segments of a dynamic mooring line",
+        why: "A lumped-mass line follows its shape and the waves along it only as well as its segments resolve them: too few and the line is too stiff in bending-like motion and misses the tension peaks, and the answer changes as segments are added. The published lumped-mass model of the OC4 DeepCwind semi-submersible's chains uses 20 segments per line, chosen from a convergence study of the fairlead loads; check yours the same way, by doubling the segments and watching the fairlead tension.",
+        source: "Wendt, Andersen, Robertson & Jonkman (2016), Verification and Validation of the New Dynamic Mooring Modules Available in FAST v8, ISOPE 2016, NREL/CP-5000-65822, table 3; Hall & Goupee (2015), Ocean Engineering 104:590–603",
+    },
+    RuleInfo {
+        id: "bp.mooring.dynamic_drag",
+        category: Category::Physics,
+        title: "A dynamic mooring line without drag",
+        why: "The water's drag on a mooring line, Morison's drag on the velocity of the line against the water, is the main damping of the line's motion in waves. Left out, the line rings: its tension peaks come out too high and the body it holds moves too freely. Studless chain takes a drag coefficient of 2.4 across the line and 1.15 along it on its nominal diameter.",
+        source: "Hall & Goupee (2015), Validation of a lumped-mass mooring line model with DeepCwind semisubmersible model test data, Ocean Engineering 104:590–603; DNV-OS-E301 Position Mooring (drag coefficients of studless chain on the nominal diameter; clause to be confirmed against the standard); Faltinsen (1990), Sea Loads on Ships and Offshore Structures, ch. 3 (Morison's equation)",
+    },
+    RuleInfo {
+        id: "bp.mooring.dynamic_wavelength",
+        category: Category::Mesh,
+        title: "Segments against the waves along a dynamic line",
+        why: "A transverse wave on a line under tension T of mass μ per length travels at √(T/μ), so at the waves' period T_w it is T_w √(T/μ) long. A model that resolves a travelling wave needs about ten elements to the wavelength (a rule of thumb of structural dynamics); coarser, the wave is slowed and distorted and the tension it carries at the fairlead is wrong.",
+        source: "Irvine (1981), Cable Structures, MIT Press (transverse waves on a taut cable); Cook, Malkus, Plesha & Witt (2002), Concepts and Applications of Finite Element Analysis, 4th ed., Wiley (element size against the wavelength in structural dynamics)",
+    },
+    RuleInfo {
+        id: "bp.mooring.dynamic_mbl",
+        category: Category::Physics,
+        title: "Dynamic line tension against its breaking load",
+        why: "DNV's position mooring standard splits the tension of a dynamic analysis into its mean and dynamic parts with their own partial safety factors, 1.10 and 1.50 in consequence class 1 (failure without unacceptable consequences) and 1.40 and 2.10 in class 2, and asks that the sum stay below the line's characteristic strength, 0.95 times its minimum breaking strength. A short CFD run's largest tension is not yet the extreme value of a design storm.",
+        source: "DNV-OS-E301 Position Mooring (2013), Ch. 2 Sec. 2, ULS partial safety factors, as reproduced in Bergdahl & Kofoed (2015), Simplified Design Procedures for Moorings of Wave-Energy Converters, DCE Technical Report No. 172, Aalborg University, table 2-1 and eq. 2-2",
+    },
+    RuleInfo {
         id: "bp.properties.constant_over_range",
         category: Category::Physics,
         title: "Constant properties over a large temperature range",
@@ -1743,6 +1827,27 @@ pub const CATALOG: &[RuleInfo] = &[
         why: "A laminar flame's speed is set by how fast heat and the gases diffuse ahead of it into the fresh mixture: S_L goes with the square root of the thermal diffusivity times the reaction rate. A gas's conductivity and diffusivities grow with its temperature (the diffusivities about as T^1.7), several times over across a flame. Kept at their cold values they make the flame burn too slowly: FluidCraft's one-step methane flame runs at about half the speed it has with mixture-averaged transport, which gives every gas its properties at the local temperature and composition.",
         source: "Poinsot & Veynante (2005), Theoretical and Numerical Combustion, 2nd ed., R.T. Edwards, ch. 2 (laminar premixed flames: the scaling of the flame speed with the diffusivity); Kee, Coltrin & Glarborg (2003), Chemically Reacting Flow, Wiley, ch. 12 (mixture-averaged transport); FluidCraft fv/tests/combustion.rs (premixed_flame_with_mixture_transport_burns_faster)",
     },
+    RuleInfo {
+        id: "bp.vof_scale.courant",
+        category: Category::Time,
+        title: "A scale-resolving run under a free surface with a large Courant number",
+        why: "LES, DES and SAS carry their resolved eddies through time, so the time step has to resolve their motion: a Courant number of about 1 or less in the cells where the eddies live (LES: about 0.5), more than that smears the eddies and the hybrid models' switch between RANS and LES. A free surface asks for less still, because the surface moves with the flow and its volume fraction is advanced explicitly; the free-surface solver's own limit is 0.5 for the flow and 0.25 at the surface.",
+        source: "Menter (2012), Best practice: scale-resolving simulations in ANSYS CFD, ANSYS Germany GmbH, version 1.0 (Courant number about 1 in the LES region of a DES, less for LES); Strelets (2001), Detached eddy simulation of massively separated flows, AIAA 2001-0879; Ubbink (1997), Numerical prediction of two fluid systems with sharp interfaces, PhD thesis, Imperial College (the Courant limit of the interface scheme)",
+    },
+    RuleInfo {
+        id: "bp.vof_damping.stratified",
+        category: Category::Physics,
+        title: "A k-ω model under a free surface with a flow along it, without interface damping",
+        why: "At a sharp interface the velocity changes over a cell or two. A k-ω model sees only that shear, produces turbulent kinetic energy from it and builds an eddy viscosity in the interface cells, while a real interface between two fluids of very different density suppresses the turbulence across it: the heavier fluid cannot be stirred into the lighter one by eddies smaller than the surface's own restoring force allows. The result is a thickened interface layer, too much drag on the surface and waves that die out, worst in stratified (layered) flows such as air over water in a channel, a calm surface under wind or a stratified pipe flow. Damping of turbulence at the interface adds a source to ω in the interface cells that holds the eddy viscosity down there; the best strength depends on the mesh, so check the surface's velocity profile against a measurement if you have one.",
+        source: "Egorov (2004), Contribution to the validation of CFD for two-phase flows (the damping source); Frederix, Mathur, Dovizio, Geurts & Komen (2018), Reynolds-averaged modeling of turbulence damping near a large-scale interface in two-phase flow, Nucl. Eng. Des. 333, 122–130; Fan & Anglart (2019), Progress in phenomenological modeling of turbulence damping around a two-phase interface, Fluids 4(3), 136",
+    },
+    RuleInfo {
+        id: "bp.vof_viscous_damping.wave",
+        category: Category::Physics,
+        title: "Waves with a low wave Reynolds number, without the full viscous stress at the interface",
+        why: "A small gravity wave on a viscous liquid loses its amplitude at the rate 2νk² (k the wavenumber, ν the liquid's kinematic viscosity), and almost all of it is work of the viscous stress at the interface: the wave Reynolds number ω/(νk²) is the ratio of the wave's frequency to that rate (over 4π, so 1000 is a loss of 1.3 % of the amplitude in each period). The momentum equation of a free-surface run takes the viscous force as the Laplacian ∇·(μ∇u), which is the whole force inside each fluid but at the interface, where μ jumps, leaves out the transposed part ∇·(μ(∇u)ᵀ): half of the normal viscous stress and the rest of the tangential stress. Without it a wave on a viscous liquid decays at about half its rate (the standing wave of validation case vof-standing-wave-viscous-decay: 37 % too slowly at 32 cells per wavelength; 2 % with it). Water waves at the scale of ships and sea have wave Reynolds numbers of 10⁵ and more and need none of this; oils, glycerol, melts and ripples of a few centimetres do. The full viscous stress is explicit, costs three velocity gradients per iteration, and runs on the CPU only.",
+        source: "Lamb (1932), Hydrodynamics, 6th ed., Cambridge University Press, arts. 348–349 (damping of waves by viscosity, the rate 2νk², the normal stress at the free surface); Landau & Lifshitz (1987), Fluid Mechanics, 2nd ed., Pergamon, §15 (the stress tensor) and §25 (damping of gravity waves, γ = 2νk²); Batchelor (1967), An Introduction to Fluid Dynamics, Cambridge University Press, §3.3 (the stress in a Newtonian fluid); Prosperetti (1976), Phys. Fluids 19, 195 and (1981) 24, 1217 (the viscous wave as an initial-value problem); FluidCraft fv/tests/vof_standing_wave_decay.rs",
+    },
 ];
 
 /// Every rule's findings.
@@ -1753,9 +1858,12 @@ pub fn all(f: &Facts) -> Vec<Issue> {
     rheology(f, &mut v);
     crate::rotation::rules(f, &mut v);
     crate::roughness::rules(f, &mut v);
+    crate::load_parts::rules(f, &mut v);
     crate::curvature::rules(f, &mut v);
     crate::mixing::rules(f, &mut v);
     crate::turbulence_options::rules(f, &mut v);
+    crate::free_surface_scale::rules(f, &mut v);
+    crate::viscous_stress::rules(f, &mut v);
     crate::reynolds_stress::rules(f, &mut v);
     crate::wall_layers::rules(f, &mut v);
     crate::transition::rules(f, &mut v);
@@ -1783,6 +1891,7 @@ pub fn all(f: &Facts) -> Vec<Issue> {
     crate::dem::rules(f, &mut v);
     crate::mixture::rules(f, &mut v);
     crate::eulerian::rules(f, &mut v);
+    crate::eulerian_size::rules(f, &mut v);
     crate::film::rules(f, &mut v);
     inlet(f, &mut v);
     mesh(f, &mut v);
@@ -1793,6 +1902,7 @@ pub fn all(f: &Facts) -> Vec<Issue> {
     run_outdated(f, &mut v);
     verification(f, &mut v);
     fsi(f, &mut v);
+    crate::solid::rules(f, &mut v);
     acoustics(f, &mut v);
     crate::disk::disks(f, &mut v);
     crate::blade::rules(f, &mut v);
@@ -1804,6 +1914,8 @@ pub fn all(f: &Facts) -> Vec<Issue> {
     crate::courant::rules(f, &mut v);
     crate::solar::rules(f, &mut v);
     crate::mooring::rules(f, &mut v);
+    crate::mooring_dynamic::rules(f, &mut v);
+    crate::unvalidated::rules(f, &mut v);
     v
 }
 
@@ -2147,7 +2259,7 @@ fn physics(f: &Facts, v: &mut Vec<Issue>) {
     }
 }
 
-/// A turbulence model's reference viscosity may be this far (either way) from the one a
+/// A run's reference viscosity may be this far (either way) from the one a
 /// non-Newtonian fluid has in the flow before it is worth changing.
 const REFERENCE_VISCOSITY_FACTOR: f64 = 2.0;
 /// A regularisation exponent m below this many times 1/γ̇_y lets a yield-stress fluid creep at
@@ -2157,7 +2269,7 @@ const WEAK_REGULARISATION: f64 = 100.0;
 const AT_BOUNDS_SHARE: f64 = 0.1;
 const UNYIELDED_SHARE: f64 = 0.01;
 
-/// A non-Newtonian fluid: the reference viscosity a turbulence model takes, wall functions, a
+/// A non-Newtonian fluid: the reference viscosity of the start values, wall functions, a
 /// regularised yield stress and the viscosity bounds.
 fn rheology(f: &Facts, v: &mut Vec<Issue>) {
     let Some(r) = &f.rheology else { return };
@@ -2165,7 +2277,7 @@ fn rheology(f: &Facts, v: &mut Vec<Issue>) {
     let name = &r.material.name;
     let mat = NodePath::new(&["materials", name]);
     let rans = f.solver == SolverKind::Fv && f.physics.as_ref().is_some_and(|p| p.turbulence.is_rans() && !p.free_surface);
-    // the reference viscosity, which the turbulence model takes, against the flow's own
+    // the reference viscosity, which the start values and the advisor's Reynolds number take, against the flow's own
     if let (true, Some((mu, re))) = (rans, r.metzner_reed()) {
         let ratio = r.material.viscosity / mu;
         if !(1.0 / REFERENCE_VISCOSITY_FACTOR..=REFERENCE_VISCOSITY_FACTOR).contains(&ratio) {
@@ -2175,7 +2287,7 @@ fn rheology(f: &Facts, v: &mut Vec<Issue>) {
                 Issue::warning(
                     mat.clone(),
                     format!(
-                        "the turbulence model takes the reference viscosity of \"{name}\", {} Pa·s, but at this flow's shear rate (about {} 1/s) the fluid has {} Pa·s (Metzner–Reed Reynolds number {})",
+                        "the run starts from the reference viscosity of \"{name}\", {} Pa·s, but at this flow's shear rate (about {} 1/s) the fluid has {} Pa·s (Metzner–Reed Reynolds number {})",
                         sci(r.material.viscosity),
                         sci(g),
                         sci(mu),
@@ -3169,6 +3281,12 @@ fn inlet(f: &Facts, v: &mut Vec<Issue>) {
     }
 }
 
+/// Largest median wall y+ at which the all-y+ treatment's edge past the log layer is a tip, not a
+/// warning (VALIDATION.md: the flat plate is within a few per cent up to y+ 100).
+const ALL_Y_PLUS_TIP_MEDIAN: f64 = 100.0;
+/// Largest y+ of the wall, as a multiple of the log layer's end, for the same tip.
+const ALL_Y_PLUS_TIP_MAX_FACTOR: f64 = 1.5;
+
 fn mesh(f: &Facts, v: &mut Vec<Issue>) {
     if let Some(l) = &f.lattice {
         let node = NodePath::new(&["meshes", &l.mesh]);
@@ -3236,6 +3354,13 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
         _ if p.free_surface && p.wall_treatment != WallTreatment::LowYPlus && y.median > crate::wall_layers::SHIP_MAX_Y_PLUS => Some(Issue::warning(
             mesh.as_str(),
             format!("{what}: for a hull in a free surface the ITTC guideline asks for y+ 30–100 on a wall law; {}", layer("make the first prism layer thinner")),
+        )),
+        // the all-y+ treatment blends into the log law, and VALIDATION.md's flat plate holds it
+        // within a few per cent up to y+ 100: a median there with the top edge only a little
+        // above the log layer's end (300) is a coarser wall mesh, not an error
+        _ if p.wall_treatment == WallTreatment::AllYPlus && f.sea.is_none() && y.median <= ALL_Y_PLUS_TIP_MEDIAN && y.max <= ALL_Y_PLUS_TIP_MAX_FACTOR * hi => Some(Issue::info(
+            mesh.as_str(),
+            format!("{what}: y+ is in the range the automatic wall treatment handles; results near the walls are less precise than with a fine layer mesh. For friction or heat transfer at the walls, make the first prism layer thinner"),
         )),
         _ if y.above > 0.1 => Some(Issue::warning(mesh.as_str(), format!("{what}: {} of the wall is above y+ {hi}, beyond the log layer; {}", pct(y.above), layer("make the first prism layer thinner")))),
         _ if p.turbulence == Turbulence::SpalartAllmaras && (3.0..10.0).contains(&y.median) => Some(Issue::info(

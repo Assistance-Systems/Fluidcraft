@@ -48,6 +48,9 @@ pub struct Session {
     pub versions: Vec<crate::recovery::Version>,
     /// Write each run's results to `<output>/runs/<NNN>/` (on by default).
     pub record_results: bool,
+    /// Where a case that has no file yet writes its results: `<this>/Untitled/<out>`. None (the
+    /// default, as for the MCP server and library use): the working folder. Studio sets it.
+    pub unsaved_output_root: Option<PathBuf>,
     /// Save the fields every this many seconds of physical time during a run, overriding the
     /// case's saved-states setting (run.start's history_every_s; None: the case's setting).
     pub history_every: Option<f64>,
@@ -74,7 +77,7 @@ impl Session {
     /// `notify` is called from the solver thread whenever the run has news (Studio passes a
     /// repaint request).
     pub fn new(notify: Arc<dyn Fn() + Send + Sync>) -> Session {
-        let mut s = Session { case: Case::default(), case_path: None, part: None, run: None, study: None, notify, tap: None, run_id: 0, history: History::default(), saved: Case::default(), autosave: None, versions: vec![], record_results: true, history_every: None, run_dir: None, opened: None, case_at_run: None, run_facts_cache: Default::default() };
+        let mut s = Session { case: Case::default(), case_path: None, part: None, run: None, study: None, notify, tap: None, run_id: 0, history: History::default(), saved: Case::default(), autosave: None, versions: vec![], record_results: true, unsaved_output_root: None, history_every: None, run_dir: None, opened: None, case_at_run: None, run_facts_cache: Default::default() };
         // start with the automatic values filled in, so undoing every command returns to this
         // state and a fresh session has no unsaved changes
         s.refresh_auto();
@@ -88,11 +91,18 @@ impl Session {
 
     /// Read an STL part. Returns a note when the units were guessed.
     pub fn import_stl(&mut self, p: &Path, unit_given: bool) -> Result<Option<String>, String> {
+        self.import_stl_checked(p, unit_given, false).map(|(note, _)| note)
+    }
+
+    /// [`Self::import_stl`], and with `check` how closed the surface is (open and non-manifold
+    /// edges, counted on the same triangles that were read).
+    pub fn import_stl_checked(&mut self, p: &Path, unit_given: bool, check: bool) -> Result<(Option<String>, Option<fluidcraft::surfaceops::Closure>), String> {
         let tris = fluidcraft::stl::read_stl(p).map_err(|e| format!("{}: {e}", absolute(p).display()))?;
         if tris.is_empty() {
             return Err(format!("{}: no triangles", absolute(p).display()));
         }
         let n = tris.len();
+        let closure = check.then(|| fluidcraft::surfaceops::closure(&tris));
         let (lo, hi) = TriMesh::new(tris).aabb();
         let size = [0, 1, 2].map(|a| hi[a] - lo[a]);
         self.part = Some(Part { path: p.to_path_buf(), triangles: n, size });
@@ -101,9 +111,9 @@ impl Session {
         // certainly is one (the same rule as Studio)
         if !unit_given && self.case.tunnel.scale == 1.0 && size.iter().cloned().fold(0.0, f64::max) > 20.0 {
             self.case.tunnel.scale = 1e-3;
-            return Ok(Some("the part looks like it is in millimetres; unit set to mm".into()));
+            return Ok((Some("the part looks like it is in millimetres; unit set to mm".into()), closure));
         }
-        Ok(None)
+        Ok((None, closure))
     }
 
     pub fn open_case(&mut self, p: &Path) -> Result<Vec<String>, String> {
@@ -116,6 +126,9 @@ impl Session {
                 notes.push(format!("the case's named versions could not be read: {e}"));
             }
         }
+        // the automatic values (precision, collision, turbulence) a file may leave out are filled
+        // in now, so a case just opened has no unsaved changes
+        self.refresh_auto();
         self.mark_saved();
         Ok(notes)
     }
@@ -316,6 +329,16 @@ impl Session {
     /// What a run of the case still needs before it can start, in words; `None` when nothing is
     /// missing. A mesh read from a file holds the geometry, so a finite-volume run on one needs
     /// no part; every other mesh is made around the part.
+    /// Whether the case runs on a refined lattice (several grid levels): such a run saves no
+    /// restart files yet, and a restart file of an earlier run is for another grid.
+    pub fn refined_lattice(&self) -> bool {
+        if self.case.solver.method.is_fv() {
+            return false;
+        }
+        let o = self.case.tunnel_opts();
+        o.refinement.levels_for(o.cells) > 0
+    }
+
     pub fn missing_for_run(&self) -> Option<String> {
         use fluidcraft::case::{MeshKind, PolySource};
         let kind = self.case.active_mesh().map(|m| &m.kind);
@@ -539,11 +562,15 @@ pub struct OpenedState {
 
 impl Session {
     /// The case's output folder: `tunnel.out`, relative to the case file's folder (or the
-    /// working folder when the case has no file).
+    /// working folder, or `unsaved_output_root`, when the case has no file).
     pub fn output_dir(&self) -> PathBuf {
         let out = &self.case.tunnel.out;
         match self.case_path.as_deref().and_then(Path::parent) {
             Some(base) if out.is_relative() => base.join(out),
+            None if out.is_relative() => match &self.unsaved_output_root {
+                Some(root) => root.join("Untitled").join(out),
+                None => out.clone(),
+            },
             _ => out.clone(),
         }
     }

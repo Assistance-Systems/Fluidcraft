@@ -28,6 +28,23 @@ condensing at a free surface.
 
 Runs without heat are bit for bit what they were before this model existed.
 
+**Properties that follow the temperature.** A fluid's material can give its viscosity,
+conductivity or specific heat a law of the temperature (Material.laws, as in
+[Material properties](material-properties.md)): water's viscosity falls to a third from 20 to
+80 °C. The free-surface run then takes each fluid's value at each cell's temperature and mixes
+the fluids by the volume fraction as it mixes the constant ones: the momentum equation's
+μ = α μ_l(T) + (1 − α) μ_g(T) in the cells, on the faces and in the wall shear; the conductivity
+of each fluid in the laminate rule of the conduction; and the specific heats through each
+fluid's enthalpy ∫ c_p dT, so the energy equation conserves ρ h (the specific heat is taken at
+the temperature the step starts from: the energy balance closes to the change of c_p within one
+step, about 10⁻⁵ of the energy turned over in the tests; with a viscosity or a conductivity law
+alone it closes to round-off). The densities stay constant for each fluid, whatever laws the
+materials hold. A RANS turbulence model in the run takes the liquid's viscosity μ_l(T)/ρ_l in
+every cell and on every wall face
+([Local molecular viscosity in the turbulence models](turbulence-local-viscosity.md)). The laws
+need heat; without it the properties stay constant (the case check says so). Runs whose
+materials have no law are bit for bit what they were.
+
 STAR-CCM+ calls these the energy model (segregated fluid temperature) with the VOF multiphase
 model and the "Evaporation and condensation" phase interaction; Fluent the energy equation with
 the VOF model and the "Evaporation-Condensation" mass transfer mechanism (Lee model) between the
@@ -251,8 +268,10 @@ by the free surface (Welch & Wilson 2000).
   wall is not validated; with the low-y+ treatment the wall conducts laminar.
 * Walls take a temperature, a heat flux or none. There is no convective condition with a heat
   transfer coefficient, and no conduction into solids (conjugate heat transfer is single-phase).
-* Both densities are constant: the vapour does not expand with temperature or pressure, and
-  only the Boussinesq option lets the temperature act on buoyancy.
+* Both densities are constant, whatever laws the materials hold: the vapour does not expand with
+  temperature or pressure, and only the Boussinesq option lets the temperature act on buoyancy.
+  The laws of the viscosity, conductivity and specific heat act (see above); the Lee model's
+  saturation and latent heat stay those of its settings.
 * The Lee model's gas is the pure vapour. Evaporation into air (by the vapour's partial
   pressure and diffusion) is not modelled.
 * The surface temperature is that of the surface cell; there is no sharp-interface temperature

@@ -1,0 +1,23 @@
+case,metric,value,lo,hi,source
+# Drift-flux relation of Zuber & Findlay (1965) with the bubbly-flow constants of Ishii (1977), for air bubbles in
+# water at 1 atm and the model's own fluid properties (water 998.2 kg/m3, air 1.225 kg/m3, sigma = 0.0727 N/m, g = 9.80665 m/s2).
+# These are values of a PUBLISHED CORRELATION (a fit to many measurements with a scatter of its own), not tabulated
+# measurements; nothing here was digitised from a figure. Computed from the closed forms below with 15 digits:
+#   <alpha> = <j_g> / (C0 <j> + V_gj)                       Zuber & Findlay (1965), J. Heat Transfer 87, 453-468
+#   C0      = 1.2 - 0.2 sqrt(rho_g / rho_f)                 round tubes, Ishii (1977), ANL-77-47, eq. (68)
+#   V_gj    = sqrt(2) (sigma g (rho_f - rho_g) / rho_f^2)^(1/4) (1 - alpha)^(3/2)   distorted-bubble regime, ANL-77-47
+# For a still liquid <j> = <j_g>. The hold-ups solve the relation by fixed-point iteration. The exponent of (1 - alpha) is 3/2
+# in ANL-77-47; the later review of Ishii & Hibiki (2011) gives 1.75, which moves the hold-ups by less than 2.5 % at j_g <= 0.02 m/s
+# (values for 1.75: 0.04436 at 0.01, 0.09117 at 0.02) and C0 = 1 (no profile effect) by less than 4 % (0.04426, 0.09075).
+drift_flux,c0_round_tube,1.1929936914822223,,,"1.2 - 0.2 sqrt(1.225/998.2): Ishii (1977), ANL-77-47, eq. (68) (closed form)"
+drift_flux,vgj_distorted_m_per_s,0.2311218758528901,,,"sqrt(2) (sigma g (rho_f - rho_g)/rho_f^2)^(1/4), the single-bubble limit of the distorted regime: Ishii (1977), ANL-77-47 (closed form)"
+drift_flux,holdup_jg0.005,0.02178,,,"Zuber-Findlay with C0 and V_gj above, j_l = 0, j_g = 0.005 m/s (fixed point; not run: reference only)"
+drift_flux,holdup_jg0.01,0.04386,,,"same, j_g = 0.01 m/s (fixed point; RUN by the case)"
+drift_flux,holdup_jg0.02,0.08895,,,"same, j_g = 0.02 m/s (fixed point; RUN by the case)"
+drift_flux,holdup_jg0.04,0.18321,,,"same, j_g = 0.04 m/s (fixed point; not run: the bubbles at this hold-up leave the distorted-bubble range)"
+# Co-current cases from the same relation, listed for documentation and NOT run: the profile parameter C0 describes the radial
+# distribution of gas and liquid velocity across a pipe, which the uniform 2-D column of the case does not have.
+drift_flux,holdup_jg0.02_jl0.1_not_run,0.05633,,,"j_g = 0.02, j_l = 0.1 m/s, same relation (documentation only)"
+drift_flux,holdup_jg0.02_jl0.3_not_run,0.03325,,,"j_g = 0.02, j_l = 0.3 m/s, same relation (documentation only)"
+drift_flux,holdup_jg0.05_jl0.5_not_run,0.05763,,,"j_g = 0.05, j_l = 0.5 m/s, same relation (documentation only)"
+# Runs as `cargo test --release -p fluidcraft-fv --test eulerian_drift_flux`; the tests read the numbers above.

@@ -5,7 +5,7 @@ small fixes are as valuable as new features.
 
 ## Ways to help
 
-* **Report a bug** with the bug report template. Attach the case file (`*.fluidcraft.toml`) and
+* **Report a bug** with the bug report template, or from Studio with *Help > Report a problem*. Attach the case file (`*.fluidcraft.toml`) and
   the Output panel text if you can.
 * **Check a result against a benchmark you know.** A new validation case (published reference
   data and a documented setup) is one of the most useful contributions.
@@ -79,5 +79,6 @@ scripts and agents share), `fv/` (finite volume), `mesh/`, `case/` (shared contr
 
 ## Questions
 
-Open a GitHub issue with the "question" label. For commercial licensing, write to
-contact@fluidcraft.io.
+Ask in [GitHub Discussions](https://github.com/Assistance-Systems/Fluidcraft/discussions); it is
+also the place to show what you made. Bugs go in issues (or Studio's *Help > Report a problem*).
+For commercial licensing, write to contact@fluidcraft.io.

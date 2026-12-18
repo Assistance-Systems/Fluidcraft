@@ -266,7 +266,7 @@ impl Solver for LbmSolver {
             if !s.force.iter().all(|f| f.is_finite()) {
                 return Err(SolverError {
                     node: Some("solvers/solver".into()),
-                    hint: Some("the lattice is too coarse for this speed and viscosity; add cells across the part or lower the speed".into()),
+                    hint: Some("the lattice is too coarse for this speed and viscosity; use a finer Fidelity level, lower the speed, or switch to the finite-volume solver".into()),
                     ..SolverError::new("the flow diverged (forces are not finite)")
                 });
             }

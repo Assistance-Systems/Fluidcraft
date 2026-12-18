@@ -34,12 +34,12 @@ enum TabAct {
 }
 
 impl Studio {
-    fn tab_keys(&self) -> Vec<String> {
+    pub(super) fn tab_keys(&self) -> Vec<String> {
         self.tabs.iter().map(|t| t.path()).collect()
     }
 
     /// The pane that has the focus shows the active tab, and the active tab follows the focus.
-    fn follow_focus(&mut self) {
+    pub(super) fn follow_focus(&mut self) {
         if let Some(k) = self.layout.focused().map(str::to_string) {
             if let Some(i) = self.tabs.iter().position(|t| t.path() == k) {
                 self.active = i;

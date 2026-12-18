@@ -37,7 +37,7 @@ lattice Boltzmann method or a finite-volume RANS solver (steady or transient, on
 k-ω SST, Spalart–Allmaras, realizable k-ε or Wilcox k-ω; validation is partial: read the Validated
 range at the end before you rely on a number). For supersonic flow with shock waves, solver_set
 {method: {method: fv_density, flux: hllc|hlle|ausm_plus_up|rusanov}} picks the density-based
-solver: an ideal gas, steady, inviscid (the default) or laminar (physics_set {name, turbulence:
+solver: an ideal gas, steady or transient (physics_set {name, time: transient}: time-accurate, sub-cycled at the stable time step; set the physics' time step and a time limit), inviscid (the default) or laminar (physics_set {name, turbulence:
 laminar}: walls hold the gas and take a temperature or heat flux, forces add friction, scenes
 get Wall heat flux, Wall shear stress and Wall temperature); make the inlet a free stream with
 boundary_set {region, name, kind: {type: free_stream, mach, direction, temperature}}.
@@ -143,7 +143,14 @@ chosen from what the phases are, and eulerian_interaction {physics, phase, inter
 eulerian: {type: inflow, phases: [{phase, fraction, velocity}]} or {type: degassing}} says what
 an inlet brings in, or lets a top wall release the gas. Scenes show Volume fraction of <phase>,
 Velocity of <phase>, Slip velocity and Interphase drag force; the run notes give each phase's
-mass balance and the gas hold-up.
+mass balance and the gas hold-up. Second round: eulerian_population {physics, population:
+{classes, breakup: {type: luo_svendsen}, coalescence: {type: prince_blanch}, dissipation_floor}}
+lets the bubble sizes change (size classes; null off; Scenes show Sauter mean diameter and
+Interfacial area density), eulerian_expansion {physics, enabled} makes the gas an ideal gas at the
+local pressure, and with the physics' energy equation each phase has a temperature (Temperature of
+<phase>, Interphase heat transfer) exchanged by Ranz-Marshall (eulerian_heat {physics, heat});
+phases take temperature, thermal {specific_heat, conductivity} and inflows take temperature and
+diameter.
 Far-field noise: acoustics_set {acoustics: {method: fwh|curle, max_frequency}}, acoustics_source
 {name, source: {type: walls, surfaces: [\"<part>/*\"]} or a permeable sphere, cylinder or box round
 the part and its wake}, acoustics_receiver {name, receiver: {type: point|line|arc|sphere, ...}};
@@ -653,6 +660,8 @@ struct FluidCraft {
     backend: Backend,
     /// Send every tool's full input schema in the tool list (`--full-schemas`), not the compact one.
     full_schemas: bool,
+    /// List only the core tools (`--toolset core`); every command stays reachable through `command_call`.
+    core: bool,
 }
 
 fn result(json_v: Value, images: Vec<String>) -> CallToolResult {
@@ -1035,25 +1044,161 @@ fn tool_schema_result(arguments: Option<&JsonObject>) -> Result<CallToolResult, 
 
 /// The tool list: a tool for every command, with its input schema compact, or full when
 /// `full_schemas`, and `tool_schema`.
-fn tools(full_schemas: bool) -> Vec<Tool> {
+fn tools(full_schemas: bool, core: bool) -> Vec<Tool> {
     let mut list: Vec<Tool> = registry()
         .iter()
+        .filter(|c| !core || CORE_TOOLS.contains(&tool_name(c.id).as_str()))
         .map(|c| {
             let schema: JsonObject = match c.input_schema().clone() {
                 Value::Object(m) => m,
                 _ => JsonObject::new(),
             };
             let name = tool_name(c.id);
-            let schema = if full_schemas { schema } else { compact_schema(&name, &schema) };
+            let schema = if full_schemas {
+                schema
+            } else {
+                compact_schema(&name, &schema)
+            };
             let mut ann = ToolAnnotations::new();
             ann.read_only_hint = Some(c.read_only);
             ann.destructive_hint = Some(false);
             ann.open_world_hint = Some(false);
-            Tool::new(name, c.summary.clone(), schema).with_title(c.id).with_annotations(ann)
+            Tool::new(name, c.summary.clone(), schema)
+                .with_title(c.id)
+                .with_annotations(ann)
         })
         .collect();
     list.push(tool_schema_tool());
+    if core {
+        list.push(command_search_tool());
+        list.push(command_call_tool());
+    }
     list
+}
+
+/// The tools the core tool list (`--toolset core`) carries: the whole basic loop of opening or
+/// making a case, importing a part, checking it with the advisor, running, reading the results and
+/// exporting them. Any other command is reached with `command_call`.
+const CORE_TOOLS: [&str; 34] = [
+    "session_info",
+    "case_new",
+    "case_open",
+    "case_save",
+    "case_get",
+    "case_set",
+    "case_level",
+    "case_check",
+    "case_undo",
+    "case_batch",
+    "geometry_import",
+    "parts_list",
+    "solver_set",
+    "physics_set",
+    "stopping_add",
+    "report_add",
+    "advice_list",
+    "advice_accept",
+    "run_preflight",
+    "run_start",
+    "run_status",
+    "run_stop",
+    "run_log",
+    "report_get",
+    "report_compute",
+    "report_html",
+    "plot_render",
+    "plot_export",
+    "scene_render",
+    "results_list",
+    "export_results",
+    "export_forces",
+    "export_vtk",
+    "help_glossary",
+];
+
+fn server_tool(name: &str, description: &str, schema: Value, read_only: bool) -> Tool {
+    let mut ann = ToolAnnotations::new();
+    ann.read_only_hint = Some(read_only);
+    ann.destructive_hint = Some(false);
+    ann.open_world_hint = Some(false);
+    Tool::new(
+        name.to_string(),
+        description.to_string(),
+        schema.as_object().cloned().unwrap_or_default(),
+    )
+    .with_title(name.to_string())
+    .with_annotations(ann)
+}
+
+/// The server's own tool of the core list: call any command by its name.
+fn command_call_tool() -> Tool {
+    server_tool(
+        "command_call",
+        "Call any FluidCraft command by name, with its parameters: command_call {command: \"physics_add\", params: {...}}. The name is a tool name (dots may be written as underscores or dots). This reaches every command, also those this short tool list does not carry; find one with command_search {query} and read its input schema with tool_schema {tool} before filling in params. The result is the command's own.",
+        json!({
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "The command's name, for example physics_add or boundary_set."},
+                "params": {"type": "object", "description": "The command's parameters, as tool_schema {tool: command} gives them; {} when it has none."},
+            },
+            "required": ["command"],
+        }),
+        false,
+    )
+}
+
+/// The server's own tool of the core list: find commands by a word of their name or summary.
+fn command_search_tool() -> Tool {
+    server_tool(
+        "command_search",
+        "Find commands (for command_call) by a word of their name or description: command_search {query: \"boundary\"} lists the matching commands with a short summary, at most 25. An empty query lists the first 25 commands.",
+        json!({
+            "type": "object",
+            "properties": {"query": {"type": "string", "description": "One or more words; a command must contain all of them in its name or summary (case does not matter)."}},
+        }),
+        true,
+    )
+}
+
+/// The answer to `command_search {query}`.
+fn command_search_result(arguments: Option<&JsonObject>) -> CallToolResult {
+    let query = arguments
+        .and_then(|a| a.get("query"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase();
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let mut hits: Vec<&CommandSpec> = registry()
+        .iter()
+        .filter(|c| {
+            let hay = format!("{} {} {}", c.id, tool_name(c.id), c.summary).to_lowercase();
+            words.iter().all(|w| hay.contains(w))
+        })
+        .collect();
+    // commands whose own name holds every word first
+    hits.sort_by_key(|c| {
+        let name = tool_name(c.id).to_lowercase();
+        !words.iter().all(|w| name.contains(w))
+    });
+    let shown: Vec<Value> = hits
+        .iter()
+        .take(25)
+        .map(|c| {
+            let summary: String = c
+                .summary
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(200)
+                .collect();
+            json!({"command": tool_name(c.id), "summary": summary, "read_only": c.read_only})
+        })
+        .collect();
+    result(
+        json!({"matches": hits.len(), "shown": shown.len(), "commands": shown, "next": "tool_schema {tool: <command>} gives the input schema; command_call {command, params} calls it"}),
+        vec![],
+    )
 }
 
 /// The prompts clients offer as slash commands (Claude Code: `/mcp__fluidcraft__wind_tunnel`).
@@ -1136,38 +1281,88 @@ impl ServerHandler for FluidCraft {
                     }
                     Backend::Studio { port } => format!("{INSTRUCTIONS}\nThis server drives the FluidCraft Studio window open on this computer (port {port}): the person sees every change, and the case is the one open in Studio."),
                 },
-                if self.full_schemas { "\nThis tool list carries the full input schemas (--full-schemas), not compact ones." } else { "" }
-            ))
+                if self.full_schemas { "\nThis tool list carries the full input schemas (--full-schemas), not compact ones." } else { "" },
+            ) + if self.core { CORE_NOTE } else { "" })
     }
 
-    async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListToolsResult, McpError> {
-        Ok(ListToolsResult::with_all_items(tools(self.full_schemas)))
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        Ok(ListToolsResult::with_all_items(tools(
+            self.full_schemas,
+            self.core,
+        )))
     }
 
-    async fn list_prompts(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListPromptsResult, McpError> {
+    async fn list_prompts(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, McpError> {
         Ok(ListPromptsResult::with_all_items(prompts()))
     }
 
-    async fn get_prompt(&self, req: GetPromptRequestParams, _: RequestContext<RoleServer>) -> Result<GetPromptResponse, McpError> {
+    async fn get_prompt(
+        &self,
+        req: GetPromptRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, McpError> {
         Ok(get_prompt_result(&req)?.into())
     }
 
-    async fn call_tool(&self, req: CallToolRequestParams, _: RequestContext<RoleServer>) -> Result<CallToolResponse, McpError> {
-        // the server's own tool, not a command: it reads the registry and needs neither a session nor Studio
+    async fn call_tool(
+        &self,
+        req: CallToolRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        // the server's own tools, not commands: they read the registry and need neither a session nor Studio
         if req.name == "tool_schema" {
             return Ok(tool_schema_result(req.arguments.as_ref())?.into());
         }
-        // a name with dots (`case.level`, as the advisor's fixes write it) is the tool too
-        let Some(c) = find_command(&req.name) else {
-            return Err(McpError::invalid_params(unknown_tool(&req.name), None));
+        if req.name == "command_search" {
+            return Ok(command_search_result(req.arguments.as_ref()).into());
+        }
+        let (name, arguments) = if req.name == "command_call" {
+            let args = req.arguments.unwrap_or_default();
+            let Some(command) = args
+                .get("command")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+            else {
+                return Err(McpError::invalid_params("command_call needs the argument `command`: the name of a command, such as physics_add (command_search {query} finds one)", None));
+            };
+            let params = match args.get("params") {
+                Some(Value::Object(m)) => m.clone(),
+                Some(Value::String(s)) if !s.trim().is_empty() => match serde_json::from_str::<Value>(s) {
+                    Ok(Value::Object(m)) => m,
+                    _ => return Err(McpError::invalid_params("command_call: `params` must be an object (or a string holding a JSON object)", None)),
+                },
+                None | Some(Value::Null) | Some(Value::String(_)) => JsonObject::new(),
+                Some(_) => return Err(McpError::invalid_params("command_call: `params` must be an object", None)),
+            };
+            (command.to_string(), Some(params))
+        } else {
+            (req.name.to_string(), req.arguments)
         };
-        let mut params = req.arguments.map(Value::Object).unwrap_or(json!({}));
+        // a name with dots (`case.level`, as the advisor's fixes write it) is the tool too
+        let Some(c) = find_command(&name) else {
+            return Err(McpError::invalid_params(unknown_tool(&name), None));
+        };
+        let mut params = arguments.map(Value::Object).unwrap_or(json!({}));
         parse_nested_json(c, &mut params);
         let me = self.clone();
-        let r = tokio::task::spawn_blocking(move || me.call(c.id, params)).await.map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let r = tokio::task::spawn_blocking(move || me.call(c.id, params))
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         Ok(r.into())
     }
 }
+
+/// Added to the instructions when the server lists only the core tools.
+const CORE_NOTE: &str = "\nThis tool list is the core set (--toolset core): about 35 tools for the basic loop (case, part, advisor, run, results, export). All other commands (more than 300: boundaries, materials, physics, meshing, scenes, particles, acoustics, studies, …) are reachable through command_call {command, params}, with the same names and parameters as the tools in these instructions. Find a command with command_search {query: a word}, read its input schema with tool_schema {tool: name}, then call it with command_call. A tool of this list needs no command_call.";
 
 const USAGE: &str = "\
 fluidcraft-mcp — FluidCraft MCP server for AI agents (stdio)
@@ -1181,6 +1376,10 @@ USAGE:
   fluidcraft-mcp --tools         print the tools and their full input schemas as JSON, and exit
   fluidcraft-mcp --full-schemas  serve as the first line does, but send every tool's full input
                                  schema in the tool list; also goes with --headless or --connect PORT
+  fluidcraft-mcp --toolset core  list about 35 tools (the basic loop) instead of all of them, for
+                                 clients with a tool limit; every other command is reached with the
+                                 tool command_call; also goes with --headless or --connect PORT
+  fluidcraft-mcp --version       print the version and exit
 
 The tool list carries compact input schemas: the name, type and description of every parameter,
 but not what is inside an object. A client that sends the whole list to the model needs this, as
@@ -1191,25 +1390,75 @@ Claude Code:  claude mcp add fluidcraft -- /path/to/fluidcraft-mcp
 Other clients: {\"mcpServers\": {\"fluidcraft\": {\"command\": \"/path/to/fluidcraft-mcp\"}}}
 ";
 
+/// What to tell the person when no Studio answers on `port` (instead of a raw file error).
+fn no_studio_message(port: u16) -> String {
+    format!("No FluidCraft Studio is listening on port {port}. Studio's Output panel shows its port; or start with --headless.")
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    // --full-schemas goes with any way of serving, wherever it stands
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("fluidcraft-mcp {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{USAGE}");
+        return Ok(());
+    }
+    // --full-schemas and --toolset go with any way of serving, wherever they stand
     let full_schemas = args.iter().any(|a| a == "--full-schemas");
     args.retain(|a| a != "--full-schemas");
-    let headless = || Backend::Headless(Arc::new(Mutex::new({
-        work_in_a_writable_folder();
-        let mut s = Session::default();
-        s.history.by = "agent".into();
-        if fluidcraft_api::recovery::autosave_wanted() {
-            s.enable_autosave(fluidcraft_api::recovery::recovery_dir());
+    let mut core = false;
+    while let Some(i) = args
+        .iter()
+        .position(|a| a == "--toolset" || a.starts_with("--toolset="))
+    {
+        let value = if let Some(v) = args[i].strip_prefix("--toolset=") {
+            let v = v.to_string();
+            args.remove(i);
+            v
+        } else {
+            args.remove(i);
+            if i < args.len() {
+                args.remove(i)
+            } else {
+                String::new()
+            }
+        };
+        match value.as_str() {
+            "core" => core = true,
+            "full" => core = false,
+            other => {
+                eprintln!("error: --toolset takes core or full, not {other:?}\n");
+                eprint!("{USAGE}");
+                std::process::exit(2);
+            }
         }
-        s
-    })));
-    let backend = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+    }
+    let headless = || {
+        Backend::Headless(Arc::new(Mutex::new({
+            work_in_a_writable_folder();
+            let mut s = Session::default();
+            s.history.by = "agent".into();
+            if fluidcraft_api::recovery::autosave_wanted() {
+                s.enable_autosave(fluidcraft_api::recovery::recovery_dir());
+            }
+            s
+        })))
+    };
+    let backend = match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
         [] => match Client::connect(None) {
             Ok(c) => {
-                eprintln!("fluidcraft-mcp: driving FluidCraft Studio on port {}", c.port);
+                eprintln!(
+                    "fluidcraft-mcp: driving FluidCraft Studio on port {}",
+                    c.port
+                );
                 Backend::Studio { port: c.port }
             }
             Err(_) => headless(),
@@ -1217,11 +1466,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ["--headless"] => headless(),
         ["--connect", p] => {
             let port: u16 = p.parse().unwrap_or_else(|_| {
+                eprintln!("error: --connect takes a port number, not {p:?}\n");
                 eprint!("{USAGE}");
                 std::process::exit(2)
             });
-            if let Err(e) = Client::connect(Some(port)) {
-                eprintln!("fluidcraft-mcp: {e}");
+            if Client::connect(Some(port)).is_err() {
+                eprintln!("fluidcraft-mcp: {}", no_studio_message(port));
                 std::process::exit(1);
             }
             Backend::Studio { port }
@@ -1233,15 +1483,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         ["--tools"] => {
-            println!("{}", serde_json::to_string_pretty(&tools(true))?);
+            println!("{}", serde_json::to_string_pretty(&tools(true, core))?);
             return Ok(());
         }
-        _ => {
+        other => {
+            match other.iter().find(|a| a.starts_with('-')) {
+                Some(bad) => eprintln!("error: unknown option {bad}\n"),
+                None => eprintln!(
+                    "error: unexpected argument {}\n",
+                    other.first().copied().unwrap_or("")
+                ),
+            }
             eprint!("{USAGE}");
             std::process::exit(2);
         }
     };
-    let service = FluidCraft { backend, full_schemas }.serve(rmcp::transport::stdio()).await?;
+    let service = FluidCraft {
+        backend,
+        full_schemas,
+        core,
+    }
+    .serve(rmcp::transport::stdio())
+    .await?;
     service.waiting().await?;
     Ok(())
 }
@@ -1449,5 +1712,53 @@ mod tests {
         assert!(!can_write_in(&home.join("missing")));
         assert_eq!(std::fs::read_dir(&home).unwrap().filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().starts_with(".fluidcraft-write-test")).count(), 0);
         std::fs::remove_dir_all(&home).ok();
+    }
+
+    #[test]
+    fn the_core_tools_are_a_short_list_of_real_tools() {
+        let full = tools(false, false);
+        let core = tools(false, true);
+        assert!(core.len() < 45, "{} core tools", core.len());
+        assert!(core.len() > 25);
+        let full_names: Vec<String> = full.iter().map(|t| t.name.to_string()).collect();
+        for n in CORE_TOOLS {
+            assert!(
+                full_names.iter().any(|f| f == n),
+                "core tool {n} is not a command"
+            );
+        }
+        let core_names: Vec<String> = core.iter().map(|t| t.name.to_string()).collect();
+        for n in [
+            "command_call",
+            "command_search",
+            "tool_schema",
+            "run_start",
+            "advice_list",
+            "plot_render",
+            "scene_render",
+            "geometry_import",
+        ] {
+            assert!(
+                core_names.iter().any(|c| c == n),
+                "{n} missing from the core list"
+            );
+        }
+        assert!(!core_names.iter().any(|c| c == "physics_add"));
+        assert!(full_names.len() > 300);
+    }
+
+    #[test]
+    fn command_search_finds_commands_by_a_word() {
+        let mut a = JsonObject::new();
+        a.insert("query".into(), json!("boundary set"));
+        let r = serde_json::to_value(command_search_result(Some(&a))).unwrap();
+        let text = r["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("boundary_set"), "{text}");
+    }
+
+    #[test]
+    fn the_no_studio_message_names_the_port_and_the_way_out() {
+        let m = no_studio_message(9);
+        assert!(m.contains("port 9") && m.contains("--headless"), "{m}");
     }
 }

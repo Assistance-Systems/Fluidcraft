@@ -1,5 +1,8 @@
 # Plane channel flow of a Bingham plastic (`fv-bingham-channel`)
 
+**Status: verified.** Against the exact solution of a Bingham plastic in a plane channel the velocity is within 0.31 % of the plug speed over the middle half, the pressure gradient within 0.68 % (3.973 against 4 Pa/m) and the plug width exact, 0.5000 m (re-run 2026-12-17). Exact solution: no measurement is involved.
+
+
 ## Purpose
 Checks a yield-stress fluid in the pressure-based finite-volume solver: the Papanastasiou
 regularisation, the automatic regularisation exponent and viscosity bounds, the viscosity
@@ -29,6 +32,11 @@ lies on a face of the mesh. In Studio: a material with the viscosity model "Bing
 ## Results
 Velocity within 0.31 % of the plug speed over the middle half, G = 3.973 Pa/m against 4
 (−0.68 %), plug width 0.5000 m against 0.5 m (cells whose stress μγ̇ stays below τ_y).
+
+**On the GPU** (`fv/tests/gpu_non_newtonian.rs`, `the_bingham_channel_on_the_device`, software Vulkan with
+64-bit numbers): the device's first six iterations equal the CPU's to 1.6e-12 in the velocity, 4.3e-11 in the pressure
+and 1e-11 in the viscosity, and the case run to convergence on the device (1500 iterations) gives the same numbers:
+velocity within 0.31 % of the plug speed, G = 3.9726 Pa/m (−0.68 %), plug width 0.5000 m.
 
 ## Tolerances
 Asserted by the test: velocity within 1 %, G within 2 %, plug width within one cell. On a mesh

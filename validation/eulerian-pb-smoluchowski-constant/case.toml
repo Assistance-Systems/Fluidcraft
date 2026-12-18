@@ -1,0 +1,46 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "eulerian-pb-smoluchowski-constant"
+title = "Population balance: coalescence at a constant rate against Smoluchowski's exact solution"
+
+[harness]
+solver = "fv"
+status = "verified"
+work_package = "VAL-EULERIAN-08"
+tests = "Eulerian population balance (fixed-pivot size classes): coalescence at a constant rate in a closed box against Smoluchowski's exact solution (bubble number N(t) = N0/(1 + tau), mean volume 1 + 2 tau, Sauter diameter from Scott's distribution, gas volume kept), the first-order time error, and that the constant kernels need no dissipation rate"
+doc = ""
+runner = "cargo-test"
+
+# Exact checks (README): a closed 4 x 4 box, 21 size classes, seconds. The whole file of five tests runs in about 5 s.
+[[harness.run]]
+grid = "box-4x4"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "eulerian_pop_exact"
+filter = "constant_kernel_coalescence_follows_smoluchowski"
+
+[[harness.run]]
+grid = "box-4x4"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "eulerian_pop_exact"
+filter = "the_number_error_of_the_coalescence_falls_with_the_step_not_with_the_classes"
+
+[[harness.run]]
+grid = "box-4x4"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "eulerian_pop_exact"
+filter = "finer_classes_bring_the_second_moment_and_the_sauter_diameter_closer"
+
+[[harness.run]]
+grid = "box-4x4"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "eulerian_pop_exact"
+filter = "constant_kernels_need_no_dissipation_rate_and_the_turbulent_ones_still_do"
+
+[setup]
+box = "closed 2-D box 0.04 m on a side, 4 x 4 cells, walls, no gravity, laminar, still water"
+bubbles = "monodisperse air bubbles of 2 mm, volume fraction 0.01 (N0 = 2.4e6 per m3), 21 size classes of volume ratio 2 (2 mm to about 20 mm in diameter)"
+kernel = "coalescence at the constant rate beta with beta N0 = 1 per second (Coalescence::Constant), break-up off; time step 0.01 s, explicit sub-stepping of the sources"
+measured = "bubble number over its start, volume-weighted mean volume over the start volume and Sauter diameter over the start diameter at tau = beta N0 t / 2 = 1, 3 and 10, against the closed forms; gas volume conserved"

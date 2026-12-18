@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
+  - name: Question or show-and-tell
+    url: https://github.com/Assistance-Systems/Fluidcraft/discussions
+    about: Ask how to do something, or show what you made. Issues are for bugs and requests.
   - name: Security problem
     url: https://github.com/Assistance-Systems/fluidcraft/security/advisories/new
     about: Report vulnerabilities privately, not as a public issue.

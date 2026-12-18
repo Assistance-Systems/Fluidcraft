@@ -1,0 +1,30 @@
+case,metric,value,lo,hi,source
+# Direct numerical simulations of turbulent plane-channel flow of water with a temperature-dependent viscosity (wall-heating cases):
+# Modesti & Ceci, "Direct numerical simulation of turbulent heat transfer in water with temperature-dependent viscosity and
+# conductivity", arXiv:2611.14276, Table 1. Plane channel, half height h, viscosity mu(T) = 2.414e-5 * 10^(247.8/(T - 140)) Pa s (VFT form),
+# Re_b = 2 rho u_b h / mu_m, C_f = 2 tau_w / (rho u_b^2), mu_m the viscosity at the mixed-mean temperature T_m, T_w the wall temperature.
+# The table was read through an automated text extraction of the arXiv page on 2026-12-17, NOT by eye from the PDF: the numbers were
+# cross-checked (Re_tau against C_f and Re_b and the viscosity ratio of the VFT law at T_m and T_w, which agree), but a person should re-read
+# Table 1 before the status of the case is raised. The viscosity ratios mu_m/mu_w are computed here from the VFT law at (T_m, T_w) of the
+# case (T_w = 360 K with T_m/T_w = 0.8333 for L083 and H083, 0.90 for H09; T_w = 330 K with 0.85 for H085).
+# cf_over_dean = C_f / (0.073 Re_b^(-1/4)), Dean's (1978) constant-property correlation at the same Re_b (the paper compares with Dean's the same way);
+# computed here from the table's C_f and Re_b (L083 0.639, H083 0.690, H085 0.684, H09 0.820).
+# The paper states that Petukhov's variable-property friction correction over-predicts the DNS friction by 8 to 16 % for wall heating
+# (it does not write Petukhov's formula, so the recalled (7 - mu_b/mu_w)/6 of Petukhov 1970 is still not confirmed from an open source).
+L083,re_b,5071,,,"Modesti & Ceci arXiv:2611.14276 Table 1 (case L083, T_m/T_w = 0.8333, T_w = 360 K)"
+L083,cf_x1000,5.53,,,"same table: 10^3 C_f"
+L083,viscosity_ratio,2.65,,,"mu_m/mu_w from the VFT law at T_m = 300 K, T_w = 360 K (computed)"
+L083,cf_over_dean,0.639,,,"C_f over 0.073 Re_b^(-1/4) (computed from the two rows above)"
+H083,re_b,14006,,,"same Table 1 (case H083, T_m/T_w = 0.8333, T_w = 360 K)"
+H083,cf_x1000,4.63,,,"same table: 10^3 C_f"
+H083,viscosity_ratio,2.65,,,"mu_m/mu_w from the VFT law at T_m = 300 K, T_w = 360 K (computed)"
+H083,cf_over_dean,0.690,,,"C_f over 0.073 Re_b^(-1/4) (computed)"
+H085,re_b,12507,,,"same Table 1 (case H085, T_m/T_w = 0.85, T_w = 330 K)"
+H085,cf_x1000,4.72,,,"same table: 10^3 C_f"
+H085,viscosity_ratio,2.88,,,"mu_m/mu_w from the VFT law at T_m = 280.5 K, T_w = 330 K (computed)"
+H085,cf_over_dean,0.684,,,"C_f over 0.073 Re_b^(-1/4) (computed)"
+H09,re_b,26947,,,"same Table 1 (case H09, T_m/T_w = 0.90, T_w = 360 K)"
+H09,cf_x1000,4.67,,,"same table: 10^3 C_f"
+H09,viscosity_ratio,1.66,,,"mu_m/mu_w from the VFT law at T_m = 324 K, T_w = 360 K (computed)"
+H09,cf_over_dean,0.820,,,"C_f over 0.073 Re_b^(-1/4) (computed)"
+# Runs as `cargo test --release -p fluidcraft-fv --test local_viscosity`; the tests read the numbers above.

@@ -11,7 +11,7 @@ solver = "pressure-based SIMPLEC, laminar, steady; momentum and viscosity relaxa
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "Non-Newtonian fluids"
 tests = "Regularised yield stress: velocity profile, plug width and pressure gradient of a Bingham plastic between plates against the exact solution"
 doc = ""

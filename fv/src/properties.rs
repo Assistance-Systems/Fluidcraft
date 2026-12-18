@@ -116,6 +116,12 @@ fn material_laws(phys: &Continuum, mat: &Material) -> bool {
         && phys.species.as_ref().is_none_or(|s| s.transport.is_none())
 }
 
+/// The dynamic viscosity (Pa·s) of material `mat` at `t` K in physics `phys`, when its viscosity
+/// follows a law of the temperature there (None: the constant one applies).
+pub fn viscosity_at(phys: &Continuum, mat: &Material, t: f64) -> Option<f64> {
+    (material_laws(phys, mat) && phys.energy.is_some() && acts(mat, Property::Viscosity) && mat.non_newtonian.is_none()).then(|| evaluated(mat).viscosity_at_temperature(t))
+}
+
 /// Whether property `p` of `mat` has a law other than `Constant`.
 fn acts(mat: &Material, p: Property) -> bool {
     mat.laws.law(p).is_some_and(|l| *l != PropertyLaw::Constant)
@@ -412,6 +418,18 @@ impl Properties {
             return self.nu_face.clone();
         }
         nu_f.iter().zip(&self.nu_face).map(|(t, l)| t - nu + l).collect()
+    }
+
+    /// Whether the viscosity follows the temperature (or the composition).
+    pub(crate) fn varies_viscosity(&self) -> bool {
+        self.viscosity
+    }
+
+    /// The kinematic viscosity μ/ρ_ref in the cells and on the boundary faces, m²/s (constant
+    /// density: what the turbulence models take as the molecular viscosity,
+    /// [`crate::local_viscosity`]).
+    pub(crate) fn kinematic_viscosity(&self, _m: &crate::FvMesh) -> (Vec<f64>, Vec<f64>) {
+        (self.mu.iter().map(|v| v / self.rho_ref).collect(), self.mu_b.iter().map(|v| v / self.rho_ref).collect())
     }
 
     /// Add the (∇u)ᵀ·∇ν force of velocity component `i` to the momentum matrix `a`.

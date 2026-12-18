@@ -453,7 +453,7 @@ fn a_laminar_compressible_case_runs_with_friction_and_wall_heat() {
     assert_eq!(flux["node"], "solvers/solver", "{flux}");
     assert!(flux["message"].as_str().unwrap().contains("HLLE"), "{flux}");
     execute(&mut s, flux["fix"]["command"].as_str().unwrap(), flux["fix"]["params"].clone()).unwrap();
-    assert_eq!(s.case.solver.method, fluidcraft::case::SolverMethod::FvDensity { flux: fluidcraft::case::GasFlux::Hllc });
+    assert_eq!(s.case.solver.method, fluidcraft::case::SolverMethod::FvDensity { flux: fluidcraft::case::GasFlux::Hllc, time: Default::default() });
     assert_eq!(s.case.setup.physics.get(0).unwrap().turbulence, Turbulence::Laminar, "the fix keeps the flow laminar");
     let again = execute(&mut s, "advice.list", json!({})).unwrap().json;
     assert!(!again["advice"].as_array().unwrap().iter().any(|i| i["rule"] == "bp.physics.laminar_gas_flux"), "{again}");
@@ -500,4 +500,27 @@ fn les_and_des_run_through_the_commands() {
         }
         std::fs::remove_dir_all(&dir).ok();
     }
+}
+
+/// The density-based solver runs in time: the physics' time makes the method transient, the run
+/// takes time steps (sub-cycled at the stable step) and the time advances.
+#[test]
+fn a_compressible_case_runs_in_time() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-fv-gas-transient-{}", std::process::id()));
+    let mut s = steady_ball(&dir);
+    execute(&mut s, "solver.set", json!({"method": {"method": "fv_density", "flux": "hllc"}})).unwrap();
+    execute(&mut s, "boundary.set", json!({"region": "Tunnel", "name": "Inlet", "kind": {"type": "free_stream", "mach": 2.0, "direction": [1.0, 0.0, 0.0], "temperature": 288.15}})).unwrap();
+    execute(&mut s, "boundary.set", json!({"region": "Tunnel", "name": "Tunnel sides", "kind": {"type": "free_stream", "mach": 2.0, "direction": [1.0, 0.0, 0.0], "temperature": 288.15}})).unwrap();
+    execute(&mut s, "physics.set", json!({"name": "Fluid", "time": "transient", "turbulence": "inviscid"})).unwrap();
+    assert_eq!(s.case.solver.method.run_kind(), fluidcraft::case::RunKind::Transient);
+    let check = execute(&mut s, "case.check", json!({})).unwrap().json;
+    assert_eq!(check["can_run"], true, "{check}");
+    execute(&mut s, "run.start", json!({})).unwrap();
+    let st = execute(&mut s, "run.status", json!({"wait_s": 120, "until_end": true})).unwrap().json;
+    assert_eq!(st["state"], "finished", "{st}");
+    assert!(st["summary"].as_str().unwrap().contains("transient"), "{st}");
+    // back to steady
+    execute(&mut s, "physics.set", json!({"name": "Fluid", "time": "steady"})).unwrap();
+    assert_eq!(s.case.solver.method.run_kind(), fluidcraft::case::RunKind::Steady);
+    std::fs::remove_dir_all(&dir).ok();
 }

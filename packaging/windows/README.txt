@@ -4,8 +4,10 @@ FluidCraft @VERSION@ for Windows (x64)   (built from @COMMIT@, @DATE@)
 Start the program:   double-click fluidcraft-studio.exe
 
 New case:            File -> New case... (Ctrl+N), pick a template and fill in the form.
-Try an example:      File -> Open case... and pick examples\sphere\sphere.fluidcraft.toml
-                     (or drop an STL file on the window). Press Run.
+Try an example:      on the start page, click a card under "Try an example" (the ball, the
+                     wing, Santa), then press Run. Examples open at Draft quality, a few
+                     minutes on an ordinary PC; raise Fidelity for a finer picture.
+                     (File -> Open case... or dropping an STL file on the window also works.)
 Look at the fields:  right-click Scenes -> New scene -> Field scene, and pick for example Scalar.
 Finite volume:       Solvers -> Flow solver: pick Finite volume RANS, a turbulence model and a
                      wall treatment.
@@ -32,8 +34,9 @@ FluidCraft is alpha software. Do not base safety, design-approval or certificati
 on its results. The validation pages (documentation\validation\index.html) say what is
 validated and what is not yet.
 
-Windows may show "Windows protected your PC" because the program is not signed yet.
-Choose "More info" -> "Run anyway".
-On Windows 11 with Smart App Control turned on, Windows can block programs that are not
-signed, and Smart App Control has no "Run anyway" choice. The unsigned alpha may not start
-there until the builds are code-signed.
+The programs are signed by ASSISTANCE SYSTEMS AS (right-click a program, choose Properties,
+then Digital Signatures). Windows may still show "Windows protected your PC" about a program
+that few people have downloaded yet: choose "More info" -> "Run anyway".
+On Windows 11 with Smart App Control turned on, Windows blocks programs that are not signed,
+and Smart App Control has no "Run anyway" choice. Signed programs are meant to start there;
+if one does not, please tell us (an issue on GitHub, or Help -> Report a problem in Studio).

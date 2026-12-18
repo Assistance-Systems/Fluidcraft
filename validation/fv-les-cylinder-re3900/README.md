@@ -2,7 +2,7 @@
 
 Status: **not validated; does not run yet.** The case needs a spanwise-periodic mesh around
 the cylinder (periodic boundaries are not on this branch) and a few hours of a workstation
-per grid. The quick tier runs an LES smoke test instead.
+per grid. The quick tier runs an LES smoke test instead. Re-run 2026-12-17 (release build): the quick run passes in 0.5 s (once built). reference.csv holds no published numbers yet and the cylinder's set-up is not built, so nothing is compared with the measurements and simulations the case names.
 
 ## Purpose
 

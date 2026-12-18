@@ -480,6 +480,29 @@ pub fn inward_normals(mesh: &PolyMesh, patch: &fluidcraft_mesh::Patch) -> (std::
 }
 
 impl FvSolver {
+    /// What of this case the GPU solver ([`crate::gpu::GpuSimple`], cargo feature `gpu`) does not have, in plain words;
+    /// empty when the flow runs on the device. A runner that offers the GPU asks this first and, when the list is not
+    /// empty, runs the case on the CPU and says why. It is the blockers of the flow ([`Simple::gpu_blockers`]: the
+    /// turbulence model, the periodic pairs and their drive, the boundary conditions, the sources) and the parts of the
+    /// case that the solver runs on the host around the steps: synthetic inflow turbulence, solids that conduct heat,
+    /// gas mixtures, a sliding zone, fires and reactions, a body mesh that follows the bodies. A free-surface case asks
+    /// [`crate::vof::TwoPhase::gpu_blockers`].
+    pub fn gpu_blockers(&self) -> Vec<String> {
+        let mut v = self.flow.gpu_blockers();
+        let mut no = |cond: bool, what: &str| {
+            if cond {
+                v.push(what.to_string());
+            }
+        };
+        no(!self.inlet_eddies.is_empty(), "synthetic inflow turbulence at the inlets (the eddies are made on the host in every step)");
+        no(self.cht.is_some(), "solids that conduct heat with the fluid");
+        no(self.gases.is_some(), "a gas mixture");
+        no(self.sliding.is_some(), "a sliding zone");
+        no(self.fire.is_some() || self.reactions.is_some(), "fires or reactions");
+        no(self.overset.is_some(), "a body mesh that follows the bodies");
+        v
+    }
+
     /// Build the solver for region `region` of `setup` on `mesh`, whose patch names are the
     /// case's surface names (or boundary names).
     pub fn new(setup: &Setup, region: &str, mesh: PolyMesh) -> Result<FvSolver, SolverError> {
@@ -565,6 +588,8 @@ impl FvSolver {
                 "add the material or pick a built-in one",
             )
         })?;
+        // the material as the case has it, with its laws, for the viscosity at an inlet
+        let original_mat = mat.clone();
         // fires: their products join the mixture (None without fires: the physics as it is)
         let with_fires = fluidcraft_case::fire::with_products(phys).map_err(|e| err(e, &format!("{pnode}/fires"), "check the fires"))?;
         let gas_phys = with_fires.as_ref().unwrap_or(phys);
@@ -647,6 +672,8 @@ impl FvSolver {
         let mut timed_inlets: Vec<(String, TimedVelocity)> = Vec::new();
         let mut turbulence_profiles: Vec<TurbulenceInlet> = Vec::new();
         let mut inlet_speed: f64 = 0.0;
+        // the viscosity at each inlet, m²/s
+        let mut inlet_nus: Vec<(String, f64)> = Vec::new();
         let rho = mat.density;
         // periodic pairs and mesh interfaces join their surfaces into internal faces (those
         // around a sliding zone again every time step)
@@ -690,6 +717,16 @@ impl FvSolver {
                 })?;
             let bnode = format!("{node}/boundaries/{}", b.name);
             patch_boundary.push((patch.name.clone(), b.clone()));
+            // the viscosity of the fluid coming in at this boundary: where it differs from the
+            // reference (a temperature law at the inlet's temperature, a non-Newtonian law at the
+            // inlet's shear rate), the inlet's turbulence is sized by it
+            let nu_in = {
+                let sf = mesh.face_areas();
+                let area: f64 = patch.faces().map(|f| fluidcraft_mesh::geom::norm(sf[f])).sum();
+                let d = (4.0 * area / std::f64::consts::PI).sqrt();
+                let (phys, original, reference, boundary) = (gas_phys, &original_mat, &mat, b);
+                move |speed: f64| crate::local_viscosity::inlet_viscosity(phys, original, reference, boundary, speed, d)
+            };
             let bc = match &b.kind {
                 BoundaryKind::Inlet { speed, direction, given } => {
                     // a profile file gives the velocity at each face; its mean speed stands for
@@ -729,8 +766,9 @@ impl FvSolver {
                     }
                     inlet_speed = inlet_speed.max(speed.abs());
                     if let Some((table, method)) = profile {
-                        let t = b.turbulence.clone().unwrap_or_else(|| InletTurbulence::auto(*speed, mat.nu()));
-                        let (k, omega) = t.k_omega(speed.abs().max(1e-6), mat.nu());
+                        let t = b.turbulence.clone().unwrap_or_else(|| InletTurbulence::auto(*speed, nu_in(*speed)));
+                        let (k, omega) = t.k_omega(speed.abs().max(1e-6), nu_in(*speed));
+                        inlet_nus.push((patch.name.clone(), nu_in(*speed)));
                         inlet_turbulence.push((patch.name.clone(), crate::turbulence::Inflow { k, omega }));
                         FlowBc::inlet(move |x| table.at(x, method))
                     } else if let Some(w) = b.wind {
@@ -757,8 +795,9 @@ impl FvSolver {
                         // run, each time step sets the value at its end; the turbulence and the
                         // time step are sized from the table's largest speed
                         let (now, peak) = (tt.at(0.0).unwrap_or(0.0), tt.rows().iter().map(|r| r[1]).fold(0.0, f64::max));
-                        let t = b.turbulence.clone().unwrap_or_else(|| InletTurbulence::auto(peak, mat.nu()));
-                        let (k, omega) = t.k_omega(peak.max(1e-6), mat.nu());
+                        let t = b.turbulence.clone().unwrap_or_else(|| InletTurbulence::auto(peak, nu_in(peak)));
+                        let (k, omega) = t.k_omega(peak.max(1e-6), nu_in(peak));
+                        inlet_nus.push((patch.name.clone(), nu_in(peak)));
                         inlet_turbulence.push((patch.name.clone(), crate::turbulence::Inflow { k, omega }));
                         inlet_speed = inlet_speed.max(peak);
                         let tt = tt.clone();
@@ -769,8 +808,9 @@ impl FvSolver {
                         let t = b
                             .turbulence
                             .clone()
-                            .unwrap_or_else(|| InletTurbulence::auto(*speed, mat.nu()));
-                        let (k, omega) = t.k_omega(speed.abs().max(1e-6), mat.nu());
+                            .unwrap_or_else(|| InletTurbulence::auto(*speed, nu_in(*speed)));
+                        let (k, omega) = t.k_omega(speed.abs().max(1e-6), nu_in(*speed));
+                        inlet_nus.push((patch.name.clone(), nu_in(*speed)));
                         inlet_turbulence.push((patch.name.clone(), crate::turbulence::Inflow { k, omega }));
                         if let (true, Some(e)) = (synthetic, e) {
                             sem_inlets.push((patch.name.clone(), e.map(|d| d * speed), t.intensity.value, t.length_scale.value));
@@ -789,8 +829,9 @@ impl FvSolver {
                         first_inlet.get_or_insert((e, speed, patch.name.clone()));
                     }
                     inlet_speed = inlet_speed.max(speed);
-                    let t = b.turbulence.clone().unwrap_or_else(|| InletTurbulence::auto(speed, mat.nu()));
-                    let (k, omega) = t.k_omega(speed.max(1e-6), mat.nu());
+                    let t = b.turbulence.clone().unwrap_or_else(|| InletTurbulence::auto(speed, nu_in(speed)));
+                    let (k, omega) = t.k_omega(speed.max(1e-6), nu_in(speed));
+                    inlet_nus.push((patch.name.clone(), nu_in(speed)));
                     inlet_turbulence.push((patch.name.clone(), crate::turbulence::Inflow { k, omega }));
                     FlowBc::inlet(move |x| along(x).map(|d| d * speed))
                 }
@@ -804,8 +845,9 @@ impl FvSolver {
                         inlet_direction.get_or_insert(e);
                         first_inlet.get_or_insert((e, est, patch.name.clone()));
                     }
-                    let t = b.turbulence.clone().unwrap_or_else(|| InletTurbulence::auto(est, mat.nu()));
-                    let (k, omega) = t.k_omega(est.max(1e-6), mat.nu());
+                    let t = b.turbulence.clone().unwrap_or_else(|| InletTurbulence::auto(est, nu_in(est)));
+                    let (k, omega) = t.k_omega(est.max(1e-6), nu_in(est));
+                    inlet_nus.push((patch.name.clone(), nu_in(est)));
                     inlet_turbulence.push((patch.name.clone(), crate::turbulence::Inflow { k, omega }));
                     FlowBc::TotalPressure(total_pressure / rho)
                 }
@@ -945,6 +987,14 @@ impl FvSolver {
                 inlet_turbulence.iter().map(|(n, t)| (n.as_str(), *t)).collect();
             flow.enable_turbulence(model, treatment, start, &per_inlet)
                 .map_err(|e| err(e, &pnode, "choose k-ω SST"))?;
+            // an inlet whose fluid has another viscosity than the reference (a temperature law, a
+            // non-Newtonian law): Spalart–Allmaras' ν̃ from its own ν_t/ν
+            for (name, nu_in) in inlet_nus.iter().filter(|(_, v)| *v != mat.nu()) {
+                let inflow = inlet_turbulence.iter().find(|(n, _)| n == name).map(|(_, t)| *t);
+                if let (Some(k), Some(t), Some(inflow)) = (flow.m.mesh.patches().iter().position(|p| &p.name == name), flow.turbulence.as_mut(), inflow) {
+                    t.set_inflow(&flow.m, k, *nu_in, &move |_| inflow);
+                }
+            }
             // a wind inlet's turbulence follows the height too
             for (name, w, u) in &wind_inlets {
                 if let (Some(k), Some(t)) =
@@ -1270,9 +1320,10 @@ impl FvSolver {
                 info("Turbulent viscosity", "Pa·s", 1),
                 t.nut().iter().map(|v| v * rho).collect(),
             ));
+            // (against the cell's own molecular viscosity where it varies)
             cells.push((
                 info("Turbulent viscosity ratio", "", 1),
-                t.nut().iter().map(|v| v / nu).collect(),
+                t.nut().iter().enumerate().map(|(c, v)| v / t.local_nu.as_ref().map_or(nu, |l| l.cells[c])).collect(),
             ));
             for (name, unit, v) in tm.output_fields() {
                 cells.push((info(name, unit, 1), v.into_owned()));
@@ -1348,6 +1399,8 @@ impl FvSolver {
             let mut cell_yplus = vec![f64::NAN; n];
             // the wall shear in the wall cells (summed over the cell's wall faces), for fields made from it
             let mut cell_tau = vec![f64::NAN; 3 * n];
+            // (what the turbulence model sees; a laminar run reports with the reference value, as before)
+            let local_nu = self.flow.turbulence.as_ref().and_then(|t| t.local_nu.as_ref());
             for (f, t) in &shear {
                 let b = f - ni;
                 tau[3 * b..3 * b + 3].copy_from_slice(&t.map(|v| v * rho));
@@ -1356,6 +1409,8 @@ impl FvSolver {
                 let ut = fluidcraft_mesh::geom::norm(*t).sqrt();
                 // (a non-Newtonian fluid: the viscosity at the wall)
                 let nu = self.flow.laminar_viscosity.as_ref().map_or(nu, |v| v.nu_face[*f]);
+                // (a viscosity that varies: the wall face's)
+                let nu = local_nu.map_or(nu, |l| l.boundary[b]);
                 yplus[b] = d * ut / nu;
                 let c = own[*f];
                 for k in 0..3 {
@@ -1773,6 +1828,7 @@ impl Checkpointable for FvSolver {
         // the wall state is not in the checkpoint: rebuild it from the velocity, as the last
         // iteration left it
         let nu = self.flow.settings.nu;
+        self.flow.sync_turbulence_viscosity();
         if let Some(t) = self.flow.turbulence.as_mut() {
             t.refresh_wall(&self.flow.m, &self.flow.u, nu);
         }

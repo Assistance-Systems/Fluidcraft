@@ -1,0 +1,13 @@
+# Acceptance criteria. The quick run is a cargo test that asserts itself (README.md): no
+# [[check]] here, as the harness reads no metrics from a cargo-test run.
+#
+# The test's own tolerances, which are a promise (tighten them, never loosen them silently).
+# Every number is measured first, then the bound is set just above it, with the reason:
+#   bubble number over N0 exp(gamma t) at gamma t = 2: within 2.5 % (measured -1.55 %)
+#       reason: first-order explicit Euler stepping of the sources (the coalescence case shows the same first-order fall with the step)
+#   volume-weighted second moment over exp(-gamma t / 3): within 3 % (measured +1.92 %)
+#   Sauter diameter over exp(-gamma t / 5): within 1 % (measured +0.43 %)
+#   number held by the largest class over the closed form of the fixed-pivot hat weights, 0.218415 N0: within 5 % (measured +3.38 %)
+#       reason: the exact solution has a delta peak of unbroken bubbles (exp(-gamma t) = 0.135 N0); the fixed-pivot hats
+#       put the daughters just below the top class into it as well (0.082 N0), so the reference is the hat-weighted sum, not 0.135
+#   gas volume: conserved within 1e-12 of the start (measured 2e-15)

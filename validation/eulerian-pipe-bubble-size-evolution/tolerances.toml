@@ -1,0 +1,7 @@
+# Acceptance criteria. None yet (status not-validated): the quick run is a smoke test that
+# asserts itself (README.md), and the harness reads no metrics from a cargo-test run.
+#
+# Target once the data are digitised: the Sauter mean diameter within 30 % of the measurements at
+# each measuring plane away from the injection, and the trend (growth by coalescence at high gas
+# fraction, shrinking by break-up at high liquid flow) right. Break-up and coalescence kernels
+# are uncertain to a factor of a few in the literature: do not tune below the scatter.

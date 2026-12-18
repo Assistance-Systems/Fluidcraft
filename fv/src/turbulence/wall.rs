@@ -190,6 +190,9 @@ pub struct WallState {
     /// Viscosity of the momentum flux through the face, m²/s: ν with a resolved sublayer
     /// ([`WallTreatment::LowYPlus`]), u_τ² d / u_t from the wall law otherwise (ν y+/u+).
     pub nu_w: Vec<f64>,
+    /// The molecular kinematic viscosity at the face, m²/s: the reference value, or the wall's
+    /// own where it varies ([`super::LocalNu`]).
+    pub nu_mol: Vec<f64>,
     /// Boundary face index → position in `faces` (usize::MAX for other faces).
     index: Vec<usize>,
     /// The rough wall patches with their roughness ([`super::rough`]).
@@ -279,6 +282,7 @@ impl WallState {
             u_tau: vec![0.0; nf],
             y_plus: vec![0.0; nf],
             nu_w: vec![nu; nf],
+            nu_mol: vec![nu; nf],
             index,
             rough_patches: Vec::new(),
             roughness: Vec::new(),
@@ -298,6 +302,13 @@ impl WallState {
         }
     }
 
+    /// The molecular viscosity at wall face number `i` of [`WallState::faces`] as of the last
+    /// update; `nu` before any.
+    #[inline]
+    pub fn nu_mol_at(&self, i: usize, nu: f64) -> f64 {
+        self.nu_mol.get(i).copied().unwrap_or(nu)
+    }
+
     /// Position of boundary face `b` in [`WallState::faces`].
     pub fn position(&self, b: usize) -> Option<usize> {
         self.index.get(b).copied().filter(|&i| i != usize::MAX)
@@ -305,9 +316,14 @@ impl WallState {
 
     /// Friction velocity and y+ on every wall face from the current velocity, by the wall law
     /// [`WallState::law`] (by the sublayer's u+ = y+ with `LowYPlus`).
-    pub fn update(&mut self, m: &FvMesh, u: &[ScalarField; 3], grad_u: &[Vec<V3>], nu: f64) {
+    ///
+    /// `nu_b`: the molecular viscosity on every boundary face when it varies (a heated wall's
+    /// μ(T_w)/ρ), else the scalar `nu` is every wall's.
+    pub fn update(&mut self, m: &FvMesh, u: &[ScalarField; 3], grad_u: &[Vec<V3>], nu: f64, nu_b: Option<&[f64]>) {
         let ni = m.n_internal();
         for (i, w) in self.faces.iter().enumerate() {
+            let nu = nu_b.map_or(nu, |b| b[w.face - ni]);
+            self.nu_mol[i] = nu;
             let du: V3 = [0, 1, 2].map(|k| u[k].cells[w.cell] + dot(grad_u[k][w.cell], w.t) - u[k].boundary[w.face - ni]);
             let dn = dot(du, w.n);
             let ut = norm([0, 1, 2].map(|k| du[k] - dn * w.n[k]));

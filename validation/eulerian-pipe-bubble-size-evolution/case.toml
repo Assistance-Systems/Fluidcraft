@@ -1,0 +1,25 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "eulerian-pipe-bubble-size-evolution"
+title = "Bubble size evolution along a vertical air-water pipe (population balance)"
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-EULERIAN-05"
+tests = "Eulerian two-fluid model with the population balance (Luo-Svendsen break-up, Prince-Blanch coalescence): Sauter mean diameter and bubble size distribution along a vertical pipe against wire-mesh sensor measurements"
+doc = ""
+runner = "cargo-test"
+
+# Smoke test only (README): coalescence alone in a closed box keeps the gas volume to
+# round-off and grows the Sauter mean diameter.
+[[harness.run]]
+grid = "box-4x4"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "eulerian_second"
+filter = "coalescence_alone_keeps_the_gas_volume_and_grows_the_bubbles"
+
+[setup]
+pipe = "vertical pipe of 51.2 mm inner diameter, about 3 m long (Lucas et al. 2005), or 195 mm and 8 m (Prasser et al. 2007); air-water at near-atmospheric pressure; gas injected through the wall or the floor at the pipe's start"
+model = "Eulerian multiphase, air bubbles in water, automatic interaction, population balance with 10 to 20 size classes, Luo-Svendsen break-up and Prince-Blanch coalescence, k-omega SST or k-epsilon, gas expansion on for the long pipe, transient or averaged"
+measured = "cross-section-averaged gas fraction and Sauter mean diameter against distance from the gas injection; bubble size distribution at the measuring planes"

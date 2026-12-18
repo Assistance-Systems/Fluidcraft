@@ -149,11 +149,42 @@ Set up in Azure, once:
    (or on the certificate profile).
 
 A signature names the publisher, and Windows trusts it, but Microsoft says SmartScreen's
-reputation for a file still builds up with downloads, so a warning can remain for a while. When
-the first signed release is out, change the paragraphs that say the builds are unsigned: README.md
-(Download, step 2), docs/user-guide.md (Download) and packaging/windows/README.txt.
+reputation for a file still builds up with downloads, so a warning can remain for a while. The
+texts say that the programs are signed from version 0.11.0 on (0.10.0 was not): README.md
+(Download, step 2), docs/user-guide.md (Download), packaging/windows/README.txt, the
+troubleshooting table in docs/ai-agents.md and the notes text in release.yml. Change them if the
+signing is ever stopped.
 
 ## macOS and Linux
 
-`.github/workflows/release.yml` still packages these inline (binaries, README, licence,
-VALIDATION.md). `packaging/macos/Info.plist` is the app bundle template.
+`.github/workflows/release.yml` packages these inline (the programs, licence, VALIDATION.md,
+licence list), and `scripts/package-unix-extras.sh` adds what Studio's start page and the user
+need, so that they match the Windows zip as far as it makes sense on those systems:
+
+```
+fluidcraft-<version>-linux-x64/            (tar.gz)
+  fluidcraft-studio, fluidcraft, fluidcraft-mcp
+  examples/            start-page examples (santa, sphere-wake, wing-vortices) and the sphere and
+                       ellipsoid case files; generated like the Windows ones, but no .bat files,
+                       no reference cases (their programs are Windows programs)
+  documentation/       from `cargo xtask docs` (the validation/ and tests/ folders it also
+                       writes are Windows-only and are left out)
+  README.txt           from packaging/linux/README.txt
+  LICENSE, VALIDATION.md, THIRD_PARTY_LICENSES.txt
+fluidcraft-<version>-macos-<arch>/         (tar.gz)
+  FluidCraft Studio.app/, fluidcraft, fluidcraft-mcp
+  examples/, documentation/, README.txt (packaging/macos/README.txt), LICENSE, ...
+FluidCraft-<version>-x86_64.AppImage
+  usr/bin/             the three programs
+  usr/share/fluidcraft/  examples/, documentation/, README.txt, VALIDATION.md
+```
+
+Studio finds the examples at `<program folder>/examples` (Windows zip, Linux tar.gz),
+`<program folder>/../share/fluidcraft/examples` (AppImage), `<program folder>/../Resources/examples`
+(inside a macOS .app) and `<program folder>/../../../examples` (a .app beside `examples/`, the
+macOS tar.gz): `studio/src/examples.rs`, `search_roots`. The macOS packages are untested on a Mac;
+their README.txt says so. `packaging/macos/Info.plist` is the app bundle template.
+
+A new start-page example needs `example.txt` (title, then one line that says honestly what the
+example is: its fidelity and run time), a `preview.png`, and must open at Draft or Standard fidelity
+with under 3 million cells (the test in `api/examples/start_examples.rs` checks the ball and the wing).

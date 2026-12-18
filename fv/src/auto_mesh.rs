@@ -926,16 +926,54 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
             max_fraction: 0.5,
             max_lean_deg: 90.0,
         };
-        let grown = add_layers_with(&out.mesh, &spec, progress).or_else(|e| {
-            if matches!(e, MeshError::Cancelled) {
-                return Err(e);
+        // layers that fail even thinned (a stack folding over warped snapped faces) are tried
+        // again with fewer layers, a thinner stack, before the wall is left without
+        let mut counts = vec![spec.layers];
+        let mut n = spec.layers;
+        while n > 2 {
+            n = (n * 2 / 3).max(2);
+            counts.push(n);
+        }
+        // a stack is kept only when it adds no bad cell to the wall it grows from: layers over a
+        // wall snapping could not reach turn into cells above 70° non-orthogonality
+        let merged = out.mesh.clone();
+        let bad_merged = summary(&merged).bad_cells;
+        let bad_snapped = summary(&snapped).bad_cells;
+        let mut grown: Result<(PolyMesh, LayerReport), MeshError> = Err(MeshError::Topology("no layer count gave a mesh without bad cells".into()));
+        let mut kept = spec.layers;
+        let mut worse = 0;
+        for &n in &counts {
+            let try_spec = LayerSpec { layers: n, ..spec.clone() };
+            let mut r = add_layers_with(&merged, &try_spec, progress).map(|g| (g, bad_merged));
+            if let Err(e) = &r {
+                if matches!(e, MeshError::Cancelled) {
+                    return Err(MeshError::Cancelled.to_string());
+                }
+                r = add_layers_with(&snapped, &try_spec, progress).map(|g| (g, bad_snapped));
             }
-            let r = add_layers_with(&snapped, &spec, progress);
-            if r.is_ok() {
-                out.mesh = snapped;
+            match r {
+                Ok((g, bad_before)) => {
+                    if summary(&g.0).bad_cells <= bad_before {
+                        grown = Ok(g);
+                        kept = n;
+                        break;
+                    }
+                    worse = n;
+                }
+                Err(MeshError::Cancelled) => return Err(MeshError::Cancelled.to_string()),
+                Err(e) => grown = Err(e),
             }
-            r
-        });
+        }
+        if grown.is_err() && worse > 0 {
+            warnings.push(format!("prism layers with up to {} layers left cells above 70° non-orthogonality where the wall does not reach the surface, so they were left out", counts[0]));
+        }
+        if grown.is_ok() && kept < spec.layers {
+            warnings.push(format!(
+                "the prism layers failed with {} layers (they folded over the snapped wall) and were made with {kept}: a smaller surface size or fewer layers gives a stack that fits",
+                spec.layers
+            ));
+        }
+        let spec = LayerSpec { layers: kept, ..spec };
         match grown {
             Ok((mesh, r)) => {
                 out.mesh = mesh;
@@ -970,7 +1008,7 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
                 layers = r;
             }
             Err(MeshError::Cancelled) => return Err(MeshError::Cancelled.to_string()),
-            Err(e) => warnings.push(format!("no prism layers: {e}")),
+            Err(e) => warnings.push(format!("NO PRISM LAYERS were made, the wall has none: {e}; a smaller surface size or fewer layers may fit")),
         }
     }
     progress.check().map_err(mesh_error)?;

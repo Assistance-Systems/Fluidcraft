@@ -1,0 +1,12 @@
+case,metric,value,lo,hi,source
+# Tip point A of the flag released under gravity: mean = (max + min) / 2 and amplitude = (max - min) / 2 of the displacement, and
+# the frequency 1 / T of the oscillation, as the page's quantities page defines them. Finest level of the FeatFlow reference solution
+# (level 4+0, time step 0.005); the bracketed number in the page's CSM3 rows is the frequency in Hz (confirmed 2026-12-17 against the
+# page's definition of the quantities). Read on the page on 2026-12-17.
+csm3,ux_A_mean,-14.305e-3,,,"FeatFlow benchmark page, CSM tests, finest level, dt 0.005 (https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/fsi_benchmark/fsi_tests/fsi_csm_tests.html)"
+csm3,ux_A_amplitude,14.305e-3,,,"FeatFlow benchmark page, CSM tests, finest level, dt 0.005 (https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/fsi_benchmark/fsi_tests/fsi_csm_tests.html)"
+csm3,uy_A_mean,-63.607e-3,,,"FeatFlow benchmark page, CSM tests, finest level, dt 0.005 (https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/fsi_benchmark/fsi_tests/fsi_csm_tests.html)"
+csm3,uy_A_amplitude,65.160e-3,,,"FeatFlow benchmark page, CSM tests, finest level, dt 0.005 (https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/fsi_benchmark/fsi_tests/fsi_csm_tests.html)"
+csm3,frequency,1.0995,,,"FeatFlow benchmark page, CSM tests, finest level, dt 0.005 (https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/fsi_benchmark/fsi_tests/fsi_csm_tests.html)"
+csm3,frequency_dt0.01,1.0978,,,"FeatFlow benchmark page, CSM tests, same level, dt 0.01 (https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/fsi_benchmark/fsi_tests/fsi_csm_tests.html)"
+csm3,frequency_dt0.02,1.0956,,,"FeatFlow benchmark page, CSM tests, same level, dt 0.02 (https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/fsi_benchmark/fsi_tests/fsi_csm_tests.html)"

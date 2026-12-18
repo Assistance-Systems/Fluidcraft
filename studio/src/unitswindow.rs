@@ -64,71 +64,77 @@ impl UnitsWindow {
         }
         let mut err = None;
         let mut open = self.open;
-        egui::Window::new("Units").open(&mut open).default_width(470.0).show(ctx, |ui| {
-            let own = s.case.units.is_some();
-            let now = units::active();
-            ui.label("The units numbers are shown and typed in: fields, report values, plots, probes and the HTML report. Values are stored in SI whatever is shown.");
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Unit system");
-                for p in PRESETS {
-                    if ui.selectable_label(now.preset_name() == p, p).clicked() {
-                        err = err.take().or(set(s, json!({"preset": p, "scope": if own { "case" } else { "user" }})));
-                    }
-                }
-                if now.preset_name() == "Custom" {
-                    ui.weak("Custom");
-                }
-            });
-            ui.separator();
-            egui::Grid::new("units-table").num_columns(3).spacing([12.0, 5.0]).show(ui, |ui| {
-                ui.strong("Quantity");
-                ui.strong("Shown in");
-                ui.strong("Example");
-                ui.end_row();
-                for k in KINDS {
-                    let chosen = now.unit_for(k.dim);
-                    let label = chosen.map(str::to_string).unwrap_or_else(|| "default (SI)".to_string());
-                    let mut pick = None;
-                    ui.label(k.name);
-                    egui::ComboBox::from_id_salt(("units", k.name)).selected_text(label).width(110.0).show_ui(ui, |ui| {
-                        if ui.selectable_label(chosen.is_none(), "default (SI)").on_hover_text("Each field and report as it is: SI, or the unit its field has by itself").clicked() {
-                            pick = Some("default");
-                        }
-                        for c in k.choices {
-                            if ui.selectable_label(chosen == Some(*c), *c).clicked() {
-                                pick = Some(*c);
-                            }
-                        }
-                    });
-                    ui.label(RichText::new(k.example(chosen.unwrap_or(k.si))).weak());
-                    ui.end_row();
-                    if let Some(u) = pick {
-                        err = err.take().or(set(s, json!({"quantity": k.name, "unit": u, "scope": if own { "case" } else { "user" }})));
-                    }
-                }
-            });
-            ui.separator();
-            let mut case_own = own;
-            if ui
-                .checkbox(&mut case_own, "Use these units for this case")
-                .on_hover_text("Saves them in the case file, so it opens in its author's units whoever opens it. Off: the case is shown in your own units.")
-                .changed()
-            {
-                if case_own {
-                    // start from yours
-                    let mine = units::user();
-                    err = err.take().or(set(s, json!({"scope": "case", "preset": "SI"})));
-                    for (q, u) in &mine.by_quantity {
-                        err = err.take().or(set(s, json!({"scope": "case", "quantity": q, "unit": u})));
-                    }
-                } else {
-                    err = err.take().or(set(s, json!({"scope": "case", "reset": true})));
-                }
-            }
-            ui.weak("Right-click a number > Show speeds in… changes one kind. Type any unit into a field (\"60 km/h\", \"2 in\") whatever is shown. (STAR-CCM+: Tools > Units; Fluent: Set Units)");
-        });
+        egui::Window::new("Units").open(&mut open).default_width(470.0).show(ctx, |ui| err = body(ui, s));
         self.open = open;
         err
     }
+}
+
+/// The units page: the unit system, a unit per kind of quantity and whether the case keeps its
+/// own; in the Units window and on the Units page of Settings. Returns a refused change.
+pub fn body(ui: &mut egui::Ui, s: &mut Session) -> Option<String> {
+    let mut err = None;
+    let own = s.case.units.is_some();
+    let now = units::active();
+    ui.label("The units numbers are shown and typed in: fields, report values, plots, probes and the HTML report. Values are stored in SI whatever is shown.");
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Unit system");
+        for p in PRESETS {
+            if ui.selectable_label(now.preset_name() == p, p).clicked() {
+                err = err.take().or(set(s, json!({"preset": p, "scope": if own { "case" } else { "user" }})));
+            }
+        }
+        if now.preset_name() == "Custom" {
+            ui.weak("Custom");
+        }
+    });
+    ui.separator();
+    egui::Grid::new("units-table").num_columns(3).spacing([12.0, 5.0]).show(ui, |ui| {
+        ui.strong("Quantity");
+        ui.strong("Shown in");
+        ui.strong("Example");
+        ui.end_row();
+        for k in KINDS {
+            let chosen = now.unit_for(k.dim);
+            let label = chosen.map(str::to_string).unwrap_or_else(|| "default (SI)".to_string());
+            let mut pick = None;
+            ui.label(k.name);
+            egui::ComboBox::from_id_salt(("units", k.name)).selected_text(label).width(110.0).show_ui(ui, |ui| {
+                if ui.selectable_label(chosen.is_none(), "default (SI)").on_hover_text("Each field and report as it is: SI, or the unit its field has by itself").clicked() {
+                    pick = Some("default");
+                }
+                for c in k.choices {
+                    if ui.selectable_label(chosen == Some(*c), *c).clicked() {
+                        pick = Some(*c);
+                    }
+                }
+            });
+            ui.label(RichText::new(k.example(chosen.unwrap_or(k.si))).weak());
+            ui.end_row();
+            if let Some(u) = pick {
+                err = err.take().or(set(s, json!({"quantity": k.name, "unit": u, "scope": if own { "case" } else { "user" }})));
+            }
+        }
+    });
+    ui.separator();
+    let mut case_own = own;
+    if ui
+        .checkbox(&mut case_own, "Use these units for this case")
+        .on_hover_text("Saves them in the case file, so it opens in its author's units whoever opens it. Off: the case is shown in your own units.")
+        .changed()
+    {
+        if case_own {
+            // start from yours
+            let mine = units::user();
+            err = err.take().or(set(s, json!({"scope": "case", "preset": "SI"})));
+            for (q, u) in &mine.by_quantity {
+                err = err.take().or(set(s, json!({"scope": "case", "quantity": q, "unit": u})));
+            }
+        } else {
+            err = err.take().or(set(s, json!({"scope": "case", "reset": true})));
+        }
+    }
+    ui.weak("Right-click a number > Show speeds in… changes one kind. Type any unit into a field (\"60 km/h\", \"2 in\") whatever is shown. (STAR-CCM+: Tools > Units; Fluent: Set Units)");
+    err
 }

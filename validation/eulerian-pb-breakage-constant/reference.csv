@@ -1,0 +1,19 @@
+case,metric,value,lo,hi,source
+# Exact solution of the fragmentation equation for a constant breakage frequency gamma per particle
+# and binary breakage into two daughters with uniformly distributed volume fractions f and 1 - f,
+# from monodisperse particles of volume x0. Moment k of the volumes: dM_k/dt = gamma (2/(k+1) - 1) M_k
+# = -gamma (k-1)/(k+1) M_k, so with gamma t = 2 (all values closed form, EXACT, not measured):
+#   N/N0   = exp(gamma t)                  k = 0   (every break makes one more particle)
+#   M1     = const                         k = 1
+#   M2/M2(0) = exp(-gamma t / 3)           k = 2
+#   M_(2/3)/M_(2/3)(0) = exp(+gamma t / 5) k = 2/3, so the Sauter diameter d32 = M1/M_(2/3) (up to a constant) falls as exp(-gamma t / 5)
+#   the whole distribution c(x,t) = N0 exp(-gamma t) [delta(x - 1) + sqrt(2 gamma t/(-ln x)) I_1(2 sqrt(-2 gamma t ln x))], x = volume/x0
+# The closed-form solution with Bessel functions of the whole distribution is the one of Ziff & McGrady
+# (1985) and McCoy & Madras (2003); the moments above follow from the same equation in two lines.
+breakage,number_ratio_gt2,7.38905609893065,,,"N/N0 = exp(gamma t) at gamma t = 2 (EXACT). Equation: Ziff and McGrady (1985), J. Phys. A 18, 3027-3037; McCoy and Madras (2003), Chem. Eng. Sci. 58, 3049-3059"
+breakage,second_moment_ratio_gt2,0.513417119032592,,,"M2/M2(0) = exp(-gamma t/3) at gamma t = 2 (EXACT, from the moment equation of the same fragmentation equation)"
+breakage,sauter_ratio_gt2,0.6703200460356393,,,"d32/d32(0) = exp(-gamma t/5) at gamma t = 2 (EXACT, moment k = 2/3: 2/(k+1) - 1 = 1/5)"
+breakage,top_class_ratio_gt2,0.218415,,,"number in the largest of 40 size classes (volume ratio 1.3434 per class, 1e5 over all) over N0 at gamma t = 2 (EXACT): the unbroken bubbles exp(-gamma t) = 0.135335 plus the bubbles of the continuous part c(x,t) = exp(-t) sqrt(2t/(-ln x)) I_1(2 sqrt(-2 t ln x)) weighted with the fixed pivot's hat function of that class, 0.082080; evaluated by Simpson's rule, 4000 intervals. Closed-form distribution: Ziff and McGrady (1985), McCoy and Madras (2003); checked here by its volume, the integral of x c(x,t) = 1 to 5e-5"
+breakage,volume_ratio,1.0,,,"the dispersed volume is conserved by breakage (EXACT)"
+# Runs as `cargo test --release -p fluidcraft-fv --test eulerian_pop_exact`; the test reads the
+# numbers above and asserts.

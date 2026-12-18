@@ -28,10 +28,13 @@
 //! gravity flux); S. K. Choi, *Note on the use of momentum interpolation method for unsteady
 //! flows*, Numer. Heat Transfer A 36, 1999.
 //!
-//! Not yet included: the ∇·(μ (∇u)ᵀ) part of the viscous stress (zero for constant μ, small
-//! next to inertia in slamming; taken while a rotating zone turns, see
-//! [`TwoPhase::transpose_stress`]) and the damping of turbulence at the interface. Surface
-//! tension ([`super::surface_tension`]) is included. An eddy-viscosity RANS model can be switched
+//! The ∇·(μ (∇u)ᵀ) part of the viscous stress is zero for constant μ, small next to inertia in
+//! slamming and at high Reynolds numbers, and so left out by default (taken while a rotating zone
+//! turns, see [`TwoPhase::transpose_stress`]); where the viscosity of a liquid is large its
+//! omission halves the damping of waves, and [`Settings::full_viscous_stress`] adds it
+//! ([`TwoPhase::interface_stress`]). Not yet included: the damping of turbulence at the
+//! interface of RANS runs beyond the ω source of [`super::scale`]. Surface tension
+//! ([`super::surface_tension`]) is included. An eddy-viscosity RANS model can be switched
 //! on with [`TwoPhase::enable_turbulence`]: a run built from a case (`vof::case::free_surface_run`)
 //! does for k-ω SST, the physics' default, and stays laminar for laminar physics, on an overset
 //! sea (its wall distance is not measured across the meshes) and on a mesh without a no-slip
@@ -55,6 +58,7 @@ use std::sync::Arc;
 
 mod frame;
 mod remesh;
+mod stress;
 
 /// Densities and dynamic viscosities of the two phases.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -194,6 +198,16 @@ pub struct Settings {
     /// Drop of the residual that ends the linear solves of the momentum predictor (default 0.01;
     /// see [`Settings::momentum_predictor`]). Their absolute tolerance is 1e-10.
     pub predictor_rel_tol: f64,
+    /// The full viscous stress at the interface (default off). The momentum equation takes the
+    /// viscous force as ∇·(μ ∇u) and leaves out ∇·(μ (∇u)ᵀ): zero where μ is uniform, but at the
+    /// interface μ jumps (a factor 55 for water and air, 10⁵ and more for oils) and the stress
+    /// the interface passes from one fluid to the other is then wrong: a small wave on a
+    /// viscous liquid decays at about half its rate and a wave of wavelength λ on a liquid of
+    /// kinematic viscosity ν is not damped as 2νk² (k = 2π/λ; Lamb 1932 art. 349). On: the
+    /// term is added from the faces of the cells where μ differs ([`TwoPhase::interface_stress`]).
+    /// At high Reynolds numbers it is small and the default leaves the run as it was. Not on the
+    /// GPU ([`TwoPhase::gpu_blockers`]).
+    pub full_viscous_stress: bool,
 }
 
 /// Which cells' convection gradients are limited (Barth–Jespersen: the face values a cell
@@ -230,6 +244,7 @@ impl Default for Settings {
             pressure_final_rel_tol: 0.0,
             corrector_rel_tol: 0.01,
             predictor_rel_tol: 0.01,
+            full_viscous_stress: false,
         }
     }
 }
@@ -361,6 +376,10 @@ pub struct TwoPhase {
     /// zone that turns as a sliding mesh, with the rotors' walls ([`super::rotation`]). `None`:
     /// nothing turns.
     pub rotation: Option<super::rotation::VofRotation>,
+    /// What a scale-resolving or damped turbulence run adds: the low-dissipation convection
+    /// away from the interface, damping of turbulence at the interface and the time statistics
+    /// ([`super::scale`]). `None`: a RANS model as before, or laminar flow.
+    pub scale: Option<super::scale::VofScale>,
 }
 
 /// Velocity and face fluxes of an earlier time level and the step that led from it.
@@ -557,6 +576,7 @@ impl TwoPhase {
             surface_tension: None,
             heat: None,
             rotation: None,
+            scale: None,
         };
         s.update_properties();
         s.update_boundaries();
@@ -1720,11 +1740,14 @@ impl TwoPhase {
     /// boundaries to the atmosphere or to calm water, 2D (empty patches) or 3D, Euler or BDF2, the
     /// momentum predictor, outer iterations, the non-orthogonal correctors, the plain or the level
     /// gravity flux, damping zones (with their target velocity), the uniform acceleration of the
-    /// frame, and laminar flow or k-ω SST. Not on the device: a moving mesh, overset
-    /// constraints, cavitation, heat (evaporation and condensation), more than two fluids, physics
-    /// zones, surface tension, rotating zones, forcing zones, wave inlets, a liquid outside a
-    /// pressure boundary, and the turbulence models and options [`Turbulence::gpu_blockers`]
-    /// names. The caller runs such a case on the CPU.
+    /// frame, and laminar flow, k-ω SST or its detached-eddy variants (DES, DDES and IDDES, with
+    /// the low-dissipation convection of momentum away from the interface). Not on the device: a
+    /// moving mesh, overset constraints, cavitation, heat (evaporation and condensation), more
+    /// than two fluids, physics zones, surface tension, rotating zones, forcing zones, wave
+    /// inlets, a liquid outside a pressure boundary, periodic faces, large-eddy simulation, the
+    /// damping of the turbulence at the interface, the full viscous stress at the interface
+    /// ([`Settings::full_viscous_stress`]), and the turbulence models and options
+    /// [`Turbulence::gpu_blockers`] names. The caller runs such a case on the CPU.
     pub fn gpu_blockers(&self) -> Vec<String> {
         let mut v = Vec::new();
         let mut no = |cond: bool, what: &str| {
@@ -1743,8 +1766,15 @@ impl TwoPhase {
         no(!self.forcing_zones.is_empty(), "forcing zones (wave making and absorbing)");
         no(!self.wave_inlets.is_empty(), "wave inlets (FreeSurfaceBc::Wave)");
         no(self.liquid_outside, "liquid outside a pressure boundary (liquid_outside)");
+        no(self.m.mesh.coupled().is_some(), "periodic faces or interfaces in a free-surface case (the transport of the volume fraction has no periodic pairs on the device)");
+        no(self.scale.as_ref().is_some_and(|s| s.damping.is_some()), "damping of the turbulence at the interface (the source in the ω equation of a free-surface run)");
+        no(self.settings.full_viscous_stress, "the full viscous stress at the interface (the transposed part of the viscous stress, Settings::full_viscous_stress)");
         if let Some(t) = &self.turbulence {
             v.extend(t.gpu_blockers());
+            // large-eddy simulation is on the device for single-phase flow only
+            if t.gpu_blockers().is_empty() && t.les().is_some() {
+                v.push("large-eddy simulation in a free-surface case (the subgrid models are on the device for single-phase flow)".to_string());
+            }
         }
         v
     }
@@ -2137,6 +2167,35 @@ impl TwoPhase {
         Ok(())
     }
 
+    /// The turbulence kind of every patch (for the quadratic constitutive relation).
+    pub(super) fn turbulence_kinds(&self) -> &[TurbBc] {
+        &self.turb_kinds
+    }
+
+    /// The viscosity of the mixture, α μ_l(T) + (1 − α) μ_g(T), in every cell and on every
+    /// boundary face (Pa·s), when a fluid's viscosity follows a law of the temperature
+    /// ([`super::laws`]); `None` for the constant viscosities of [`Phases`].
+    pub fn law_viscosity(&self) -> Option<(Vec<f64>, Vec<f64>)> {
+        let h = self.heat.as_ref()?;
+        let l = h.laws.as_ref().filter(|l| l.viscosity_acts())?;
+        let cells = (0..self.m.n_cells()).map(|c| l.mixture_viscosity(self.alpha.cells[c], h.t.cells[c])).collect();
+        let boundary = (0..self.alpha.boundary.len()).map(|b| l.mixture_viscosity(self.alpha.boundary[b], h.t.boundary[b])).collect();
+        Some((cells, boundary))
+    }
+
+    /// The liquid's kinematic viscosity μ_l(T)/ρ_l in every cell and on every boundary face,
+    /// m²/s, when it follows a law of the temperature: what the turbulence models take as the
+    /// molecular viscosity ([`crate::local_viscosity`]).
+    pub fn law_liquid_nu(&self) -> Option<crate::turbulence::LocalNu> {
+        let h = self.heat.as_ref()?;
+        let l = h.laws.as_ref().filter(|l| l.viscosity_acts())?;
+        let rho = self.settings.phases.rho_water;
+        Some(crate::turbulence::LocalNu {
+            cells: h.t.cells.iter().map(|&t| l.viscosity(0, t) / rho).collect(),
+            boundary: h.t.boundary.iter().map(|&t| l.viscosity(0, t) / rho).collect(),
+        })
+    }
+
     /// Dynamic viscosity of the momentum flux through wall face `f`: the phase mixture's μ,
     /// scaled by the wall treatment where a wall law carries the shear.
     fn wall_mu(&self, f: usize) -> f64 {
@@ -2145,13 +2204,20 @@ impl TwoPhase {
         let a = self.alpha.boundary[f - ni];
         let mu = match &self.multiphase {
             Some(mp) => mp.boundary_viscosity(f - ni),
-            None => ph.mu(a),
+            None => match self.heat.as_ref().and_then(|h| h.laws.as_ref().filter(|l| l.viscosity_acts()).map(|l| l.mixture_viscosity(a, h.t.boundary[f - ni]))) {
+                Some(mu) => mu,
+                None => ph.mu(a),
+            },
         };
         match &self.turbulence {
-            Some(t) => {
-                let nu_w = ph.mu_water / ph.rho_water;
-                mu * t.wall_nu(f - ni, nu_w) / nu_w
-            }
+            Some(t) => match &t.local_nu {
+                // the wall treatment's share against the liquid's viscosity at the wall
+                Some(l) => mu * t.wall.nu_wall(f - ni, l.boundary[f - ni]) / l.boundary[f - ni],
+                None => {
+                    let nu_w = ph.mu_water / ph.rho_water;
+                    mu * t.wall_nu(f - ni, nu_w) / nu_w
+                }
+            },
             None => mu,
         }
     }
@@ -2415,17 +2481,27 @@ impl TwoPhase {
         let m = &self.m;
         let vol = m.mesh.cell_volumes().to_vec();
         let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
-        let mu_cells: Vec<f64> = match &self.turbulence {
+        // fluids whose viscosity follows the temperature: α μ_l(T) + (1 − α) μ_g(T)
+        let laws_mu = self.law_viscosity();
+        let mut mu_cells: Vec<f64> = match (&self.turbulence, &laws_mu) {
             // μ + ρ ν_t: the eddy viscosity of the model carried by the mixture density.
-            Some(t) => {
+            (Some(t), None) => {
                 let nut = t.nut();
                 par::map(n, |c| ph.mu(self.alpha.cells[c]) + self.rho[c] * nut[c])
             }
-            None => self.alpha.cells.iter().map(|&a| ph.mu(a)).collect(),
+            (None, None) => self.alpha.cells.iter().map(|&a| ph.mu(a)).collect(),
+            (Some(t), Some((mu, _))) => {
+                let nut = t.nut();
+                par::map(n, |c| mu[c] + self.rho[c] * nut[c])
+            }
+            (None, Some((mu, _))) => mu.clone(),
         };
         let mut mu_f = ops::interpolate(m, &mu_cells);
         for f in ni..nf {
-            mu_f[f] = ph.mu(self.alpha.boundary[f - ni]);
+            mu_f[f] = match &laws_mu {
+                Some((_, b)) => b[f - ni],
+                None => ph.mu(self.alpha.boundary[f - ni]),
+            };
         }
         // More fluids: the mixture's viscosity Σ β_k μ_k from their fractions (not a function
         // of α).
@@ -2438,6 +2514,7 @@ impl TwoPhase {
             }
             mu_f = ops::interpolate(m, &cells);
             mu_f[ni..].copy_from_slice(&faces);
+            mu_cells = cells;
         }
         if self.turbulence.is_some() {
             for &k in &self.walls {
@@ -2473,10 +2550,20 @@ impl TwoPhase {
             }
             None => (0.0, 0.0, 0.0),
         };
-        // Rotating zones: the (∇u)ᵀ part of the viscous stress, which a rigid rotation under a
-        // surface that is not level needs (see `frame`).
-        let stress_t = self.transpose_stress(&mu_f);
+        // The (∇u)ᵀ part of the viscous stress: the whole of it where the viscosity jumps when
+        // the full stress at the interface is on (see `stress`; it is also what a rigid rotation
+        // under a surface that is not level needs, so the rotating zones' own term, see `frame`,
+        // is not added to it); else only in rotating zones.
+        let stress_t = if st.full_viscous_stress {
+            Some(self.interface_stress(&mu_f, &mu_cells))
+        } else {
+            self.transpose_stress(&mu_f)
+        };
         let mut mats: Vec<LduMatrix> = Vec::with_capacity(3);
+        // a scale-resolving model: the low-dissipation convection away from the interface; the
+        // quadratic constitutive relation's force
+        let low = self.low_dissipation();
+        let qcr = self.qcr_force();
         for i in 0..3 {
             let gu = grad::least_squares(m, &self.u[i]);
             let gc = match st.gradient_limiter {
@@ -2484,7 +2571,15 @@ impl TwoPhase {
                 GradientLimiter::Always => grad::barth_jespersen(m, &self.u[i], &gu),
                 GradientLimiter::Off => gu.clone(),
             };
-            let mut a = ops::convection(m, &rho_flux, &self.u[i], st.convection, Some(&gc));
+            let mut a = match &low {
+                Some(l) => super::scale::convection(m, &rho_flux, &self.u[i], &gc, st.convection, l),
+                None => ops::convection(m, &rho_flux, &self.u[i], st.convection, Some(&gc)),
+            };
+            if let Some(q) = &qcr {
+                for c in 0..n {
+                    a.source[c] += vol[c] * q[c][i];
+                }
+            }
             a.add(&ops::laplacian(m, &mu_f, &self.u[i], Some(&gu)));
             let (rho, damping) = (&self.rho, &self.damping);
             let (damping_target, frame_acceleration) =
@@ -2825,7 +2920,11 @@ impl TwoPhase {
         } else {
             Vec::new()
         };
+        self.apply_interface_damping();
+        // the liquid's viscosity at each cell's temperature, where it follows a law
+        let local_nu = self.law_liquid_nu();
         if let Some(t) = self.turbulence.as_mut() {
+            t.set_local_nu(local_nu);
             let nu_w = ph.mu_water / ph.rho_water;
             t.update(
                 &self.m,

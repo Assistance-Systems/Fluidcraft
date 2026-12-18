@@ -1,0 +1,25 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "eulerian-pb-breakage-constant"
+title = "Population balance: break-up at a constant frequency against McCoy and Madras's exact solution"
+
+[harness]
+solver = "fv"
+status = "verified"
+work_package = "VAL-EULERIAN-09"
+tests = "Eulerian population balance (fixed-pivot size classes): binary break-up at a constant frequency into uniformly distributed daughters against the exact solution of Ziff & McGrady (1985) and McCoy & Madras (2003): bubble number N0 exp(gamma t), second moment exp(-gamma t / 3), Sauter diameter exp(-gamma t / 5), the largest class, gas volume kept"
+doc = ""
+runner = "cargo-test"
+
+# Exact check (README): a closed 4 x 4 box, 40 size classes over a volume ratio of 1e5, seconds.
+[[harness.run]]
+grid = "box-4x4"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "eulerian_pop_exact"
+filter = "constant_frequency_breakage_follows_mccoy_and_madras"
+
+[setup]
+box = "closed 2-D box 0.04 m on a side, 4 x 4 cells, walls, no gravity, laminar, still water"
+bubbles = "air bubbles of 6 mm in the largest of 40 size classes spanning a volume ratio of 1e5, volume fraction 0.02, nothing smaller at the start"
+kernel = "binary break-up at the constant frequency gamma = 1 per second into uniformly distributed daughters (Breakup::Constant), coalescence off; time step 0.005 s"
+measured = "bubble number, volume-weighted second moment and Sauter diameter over their start values and the number held by the largest class at gamma t = 2, against the closed forms; gas volume conserved"

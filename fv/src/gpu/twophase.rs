@@ -80,8 +80,22 @@
 //!
 //! [`TwoPhase::gpu_blockers`] names it: a moving mesh, overset constraints, cavitation, heat, more than two fluids, physics
 //! zones, surface tension, rotating zones, forcing zones (wave making; the damping zones are on the device), wave inlets, a
-//! liquid outside a pressure boundary, and the turbulence models other than k-ω SST. [`GpuTwoPhase::new`] returns an error with those names, and
-//! the caller runs the case on the CPU.
+//! liquid outside a pressure boundary, periodic faces, and the turbulence models other than k-ω SST and its detached-eddy
+//! variants (SST-DES, SST-DDES, SST-IDDES; large-eddy simulation, SA-DES and SST-SAS stay on the CPU in a free-surface run, as does
+//! the damping of the turbulence at the interface), and the full viscous stress at the interface
+//! ([`crate::vof::inter::Settings::full_viscous_stress`]: the transposed part of the viscous stress is not ported; off, a run is as it
+//! was). [`GpuTwoPhase::new`] returns an error with those names, and the caller runs the case on the CPU.
+//!
+//! # Detached-eddy simulation under a free surface
+//!
+//! With SST-DES, DDES or IDDES the model runs on the device as in a single-phase run ([`GpuTurbulence`] with its DES state), and
+//! momentum is convected as the CPU's `vof::scale` does it: the upwind scheme implicit, and an explicit correction to the
+//! scheme the VOF solver uses (linear upwind with the limited gradient of the settings) in the interface cells (0.01 < α < 0.99)
+//! and their neighbours, to the low-dissipation scheme of the scale-resolving model (the hybrid scheme with the upwind weight σ of
+//! the model, with the cell-limited gradient) everywhere else. The step's first kernel (`k_tp_split`) marks the interface cells
+//! and takes the weights from the model; [`FvDevice::convection_split`] does the convection of every component. The tests
+//! (`gpu_des`) compare the closed sloshing box of `vof_scale` with the CPU's to 1e-9 in 64-bit numbers and show that the scheme
+//! is in force (a CPU run without it differs by 1e-3).
 
 #![allow(clippy::needless_range_loop)]
 
@@ -89,14 +103,14 @@ use super::alpha::{GpuAlpha, GpuMixture};
 use super::context::{read_staging, GpuContext, Precision};
 use super::field::{DeviceMatrix, GpuArray, GpuField};
 use super::fvk::Role::*;
-use super::fvops::{FvDevice, Op, Plan, SolveAround, SolveJob, Step};
+use super::fvops::{kernel_stats, reset_kernel_stats, FvDevice, KernelStat, Op, Plan, SolveAround, SolveJob, Step};
 use super::geom::{pack, unpack};
 use super::krylov::DeviceMethod;
 use super::turb::GpuTurbulence;
 use crate::amg::AmgSettings;
 use crate::field::Bc;
 use crate::FvMesh;
-use crate::ops::TimeScheme;
+use crate::ops::{Convection, TimeScheme};
 use crate::solve::{Controls, SolveInfo};
 use crate::vof::inter::{up_axis, GradientLimiter, PreviousLevel, Settings, StepReport, TwoPhase};
 use fluidcraft_mesh::geom::{dot, norm};
@@ -328,7 +342,8 @@ struct Plans {
     after_predictor: Plan,
     /// The start of a corrector: HbyA, its flux, the divergence.
     corrector: Plan,
-    /// The p_rgh matrix of a solve.
+    /// The p_rgh matrix's coefficients, once per outer iteration (with its first solve), and the source of every solve.
+    matrix_once: Plan,
     matrix: Plan,
     /// The flux, the velocity and the boundary values from the solved pressure.
     correct: Plan,
@@ -337,6 +352,12 @@ struct Plans {
     /// The outputs of the end of a step that are not the report's: the Courant numbers of the new flux (and, with the
     /// force patches set, the force of the fluid on them): `[without, with the force]`.
     outputs: [Plan; 2],
+    /// The same for the end of a step with turbulence: the force's velocity gradients are the model's, made in the same
+    /// submission just before.
+    outputs_after_turbulence: [Plan; 2],
+    /// What the solver keeps of the mesh's geometry beyond the operators' (the areas and the inverse matrices of the force
+    /// reconstruction), made again by [`GpuTwoPhase::refresh_geometry`].
+    geometry: Plan,
 }
 
 /// One patch of the mesh: where its faces are among the boundary faces.
@@ -358,6 +379,9 @@ struct Outputs {
     /// step left.
     courant: Option<(f64, f64)>,
 }
+
+/// The kernels one phase of a profiled step dispatched, with their statistics.
+type PhaseMark = (&'static str, Vec<(&'static str, KernelStat)>);
 
 /// The two-phase flow of a [`TwoPhase`] case, stepped on the device.
 // the arrays the plans use without the struct reading them again are kept here by name
@@ -401,6 +425,8 @@ pub struct GpuTwoPhase {
     hits_total: u64,
     hits_base: u64,
     times: TwoPhaseTimes,
+    /// The kernels each phase of the last profiled step dispatched (see [`GpuTwoPhase::phase_kernels`]).
+    marks: Mutex<Vec<PhaseMark>>,
     // arrays: the plans hold the buffers, the handles are the ones the steps address (and keep the rest named)
     rel: GpuArray,
     flux_old: GpuArray,
@@ -537,6 +563,15 @@ impl GpuTwoPhase {
         let ghf = face("g.x-face")?;
         let gu = dev.cell_vector("grad-u")?;
         let gl = dev.cell_vector("grad-u-limited")?;
+        // a scale-resolving model (SST-DES, the one on the device) convects momentum by the low-dissipation scheme away from the
+        // interface (vof::scale): its limited gradient, and the split between the interface cells and the upwind weights
+        let low: Option<(Convection, GpuArray, GpuArray)> = match (&s.scale, &s.turbulence) {
+            (Some(sc), Some(t)) if sc.low_dissipation => match crate::scale_resolving::convection(t.model.model()) {
+                Some(scheme) => Some((scheme, dev.cell_vector("grad-u-limited-low")?, dev.cell_scalar("convection-split")?)),
+                None => None,
+            },
+            _ => None,
+        };
         let gp = dev.cell_vector("grad-p")?;
         let gw = dev.cell_vector("grad-p-weighted")?;
         let fc = dev.cell_vector("cell-force")?;
@@ -603,6 +638,15 @@ impl GpuTwoPhase {
 
         // the momentum matrices
         let mut momentum = Plan::new();
+        if let Some((scheme, _, split)) = &low {
+            let sigma = turb.as_ref().and_then(|t| t.sigma());
+            if *scheme == Convection::Hybrid && sigma.is_none() {
+                return Err("the hybrid convection of the model needs the upwind weights of detached-eddy simulation, which the device model does not have".into());
+            }
+            let sigma_buf = sigma.map_or(&alpha.alpha.cells.buf, |a| &a.buf);
+            let (lo, hi) = fluidcraft_case::free_surface_turbulence::INTERFACE_BAND;
+            push(&mut momentum, dev.op("k_tp_split", &[], &[(Ia, &alpha.alpha.cells.buf), (Ib, sigma_buf), (Oa, &split.buf)], &[lo, hi], &[sigma.is_some() as u32], n))?;
+        }
         for i in 0..dims {
             let plan = &mut momentum;
             dev.grad_least_squares(plan, &u[i], &gu)?;
@@ -618,7 +662,14 @@ impl GpuTwoPhase {
                 GradientLimiter::Off => &gu,
             };
             dev.zero_matrix(plan, &a[i]);
-            dev.convection(plan, &a[i], &rho_flux, &u[i], st.convection, Some(gconv))?;
+            match &low {
+                Some((scheme, gl2, split)) => {
+                    // the limited gradient of the (limited) gradient of the model's scheme, as the CPU takes it
+                    dev.cell_limited(plan, &u[i], gconv, gl2)?;
+                    dev.convection_split(plan, &a[i], &rho_flux, &u[i], gconv, gl2, split, st.convection, *scheme)?;
+                }
+                None => dev.convection(plan, &a[i], &rho_flux, &u[i], st.convection, Some(gconv))?,
+            }
             dev.laplacian(plan, &a[i], &mixture.mu_face, &u[i], Some(&gu))?;
             push(
                 plan,
@@ -673,10 +724,37 @@ impl GpuTwoPhase {
             push(&mut near, dev.op("k_tp_near1", &[Own, Nbr, Cst, Cfc], &[(Ia, &from.buf), (Oa, &to.buf)], &[], &[], n))?;
         }
 
+        // the cell force of the balanced face forces (`reconstruct`): the 3 x 3 matrix of a cell's fit is the geometry's, so its
+        // inverse and the faces' areas are made once (the kept ones, unless [`FvDevice::lsq_kept`] is off or the arrays do not fit a
+        // binding)
+        let mut geometry = Plan::new();
+        let kept = if dev.lsq_kept { Some((GpuArray::new(&ctx, prec, "reconstruction-areas", nf, 1), GpuArray::new(&ctx, prec, "reconstruction-inverse", n, 6))) } else { None };
+        let recon_kept = match kept {
+            Some((Ok(area), Ok(inv))) => {
+                let mut once = Plan::new();
+                push(&mut once, dev.op("k_tp_area", &[Sf], &[(Oa, &area.buf)], &[], &[], nf))?;
+                push(&mut once, dev.op("k_tp_recon_inv", &[Cst, Cfc, Sf], &[(Ia, &area.buf), (Oa, &inv.buf)], &[], &[], n))?;
+                dev.run(&once);
+                dev.wait();
+                geometry = once;
+                Some((area, inv))
+            }
+            _ => None,
+        };
+        let recon = |plan: &mut Plan| -> Result<(), String> {
+            match &recon_kept {
+                Some((area, inv)) => push(
+                    plan,
+                    dev.op("k_tp_recon_i", &[Cst, Cfc, Sf], &[(Ia, &phig.buf), (Ib, &p_flux.buf), (Ic, &r_auf.buf), (Id, &area.buf), (Ie, &inv.buf), (Oa, &fc.buf)], &[], &[], n),
+                ),
+                None => push(plan, dev.op("k_tp_recon", &[Cst, Cfc, Sf], &[(Ia, &phig.buf), (Ib, &p_flux.buf), (Ic, &r_auf.buf), (Oa, &fc.buf)], &[], &[], n)),
+            }
+        };
+
         // the momentum predictor: the cell force of the balanced face forces, a matrix per component
         let mut predictor = Plan::new();
         dev.laplacian_flux(&mut predictor, &p_flux, &r_auf, &p_rgh, None)?;
-        push(&mut predictor, dev.op("k_tp_recon", &[Cst, Cfc, Sf], &[(Ia, &phig.buf), (Ib, &p_flux.buf), (Ic, &r_auf.buf), (Oa, &fc.buf)], &[], &[], n))?;
+        recon(&mut predictor)?;
         for i in 0..dims {
             push(
                 &mut predictor,
@@ -738,8 +816,20 @@ impl GpuTwoPhase {
         )?;
         dev.divergence(&mut corrector, &phi_hbya, &div)?;
 
-        // the p_rgh matrix: −∇·(rAUf ∇p_rgh), the explicit non-orthogonal correction in the source, minus the divergence
+        // the p_rgh matrix: −∇·(rAUf ∇p_rgh), the explicit non-orthogonal correction in the source, minus the divergence.
+        // The coefficients (and the source of the boundary conditions) are rAUf's and the patches' values: the same for every
+        // solve of an outer iteration, so `matrix_once` makes them at its first solve and keeps the source it made as the base
+        // of the others; `matrix` makes what changes from solve to solve: the correction from the pressure so far and the
+        // divergence of HbyA's flux (and, where no patch fixes the level, the pin's source).
         let non_orth = st.non_orth_correctors > 0;
+        let src_base = cell("pressure-source-base")?;
+        let mut matrix_once = Plan::new();
+        dev.zero_matrix(&mut matrix_once, &ap);
+        dev.laplacian(&mut matrix_once, &ap, &r_auf, &p_rgh, None)?;
+        matrix_once.push(Step::Copy { src: ap.source.buf.clone(), dst: src_base.buf.clone(), bytes: src_base.bytes() });
+        if !pressure_fixed {
+            push(&mut matrix_once, dev.op("k_pin", &[], &[(Ia, &p_ref.buf), (Oa, &ap.source.buf), (Ob, &ap.diag.buf)], &[], &[1], 1))?;
+        }
         let mut matrix = Plan::new();
         if non_orth {
             dev.grad_least_squares(&mut matrix, &p_rgh, &gp)?;
@@ -756,15 +846,14 @@ impl GpuTwoPhase {
                 ),
             )?;
         }
-        dev.zero_matrix(&mut matrix, &ap);
-        dev.laplacian(&mut matrix, &ap, &r_auf, &p_rgh, None)?;
+        // the source of the solve: the base, the correction's share of the faces (with the correction) and less the divergence
         if non_orth {
-            push(&mut matrix, dev.op("k_tp_psrc", &[Own, Cst, Cfc], &[(Ia, &corr_f.buf), (Ib, &div.buf), (Oa, &ap.source.buf)], &[], &[], n))?;
+            push(&mut matrix, dev.op("k_tp_psrc", &[Own, Cst, Cfc], &[(Ia, &corr_f.buf), (Ib, &div.buf), (Ic, &src_base.buf), (Oa, &ap.source.buf)], &[], &[], n))?;
         } else {
-            push(&mut matrix, dev.op("k_sub", &[], &[(Ia, &div.buf), (Oa, &ap.source.buf)], &[], &[], n))?;
+            push(&mut matrix, dev.op("k_tp_diff", &[], &[(Ia, &src_base.buf), (Ib, &div.buf), (Oa, &ap.source.buf)], &[], &[], n))?;
         }
         if !pressure_fixed {
-            push(&mut matrix, dev.op("k_pin", &[], &[(Ia, &p_ref.buf), (Oa, &ap.source.buf), (Ob, &ap.diag.buf)], &[], &[], 1))?;
+            push(&mut matrix, dev.op("k_pin", &[], &[(Ia, &p_ref.buf), (Oa, &ap.source.buf), (Ob, &ap.diag.buf)], &[], &[2], 1))?;
         }
 
         // the correction: the boundary values of p_rgh, the pressure flux (with the correction), the corrected flux, the
@@ -776,7 +865,7 @@ impl GpuTwoPhase {
             push(&mut correct, dev.op("k_tp_add", &[], &[(Ia, &corr_f.buf), (Oa, &p_flux.buf)], &[], &[], nf))?;
         }
         push(&mut correct, dev.op("k_tp_diff", &[], &[(Ia, &phi_hbya.buf), (Ib, &p_flux.buf), (Oa, &flux.buf)], &[], &[], nf))?;
-        push(&mut correct, dev.op("k_tp_recon", &[Cst, Cfc, Sf], &[(Ia, &phig.buf), (Ib, &p_flux.buf), (Ic, &r_auf.buf), (Oa, &fc.buf)], &[], &[], n))?;
+        recon(&mut correct)?;
         for i in 0..dims {
             push(&mut correct, dev.op("k_tp_ucorr", &[], &[(Ia, &hbya[i].buf), (Ib, &r_au.buf), (Ic, &fc.buf), (Oa, &u[i].cells.buf)], &[], &[i as u32], n))?;
             dev.update_boundary(&mut correct, &u[i], None)?;
@@ -816,30 +905,49 @@ impl GpuTwoPhase {
             Some(t) => t.wall_nu.clone(),
             None => boundary("wall-viscosity-none", 1)?,
         };
-        let mut forces = Plan::new();
-        push(
-            &mut forces,
-            dev.op(
-                "k_tp_wprep",
-                &[Own, Sf],
-                &[(Ia, &p_rgh.boundary.buf), (Ib, &mixture.rho.buf), (Ic, &ghf.buf), (Id, &wmask.buf), (Ie, &alpha.alpha.boundary.buf), (Ig, &wall_nu.buf), (Oa, &wplanes.buf), (Ob, &wvisc.buf)],
-                &[ph.mu_water, ph.mu_air, ph.mu_water / ph.rho_water, if turb.is_some() { 1.0 } else { 0.0 }],
-                &[],
-                nb,
-            ),
-        )?;
-        for i in 0..3 {
-            dev.grad_least_squares(&mut forces, &u[i], &gu)?;
+        // the force sums: the pressure part's and the viscous part's per face, then six sums. The viscous part takes the
+        // gradients of the velocity components: after the turbulence update the model's own (made from the same cells
+        // and boundary values: it ends with the least-squares gradient of the velocity after its boundary update, which is
+        // the gradient this would make again), else made here.
+        let forces_with = |gradients: Option<&[GpuArray; 3]>| -> Result<Plan, String> {
+            let mut forces = Plan::new();
             push(
                 &mut forces,
-                dev.op("k_tp_wvisc", &[Own, Sf, Dlt], &[(Ia, &u[i].cells.buf), (Ib, &u[i].boundary.buf), (Ic, &gu.buf), (Id, &wvisc.buf), (Oa, &wplanes.buf)], &[], &[i as u32], nb),
+                dev.op(
+                    "k_tp_wprep",
+                    &[Own, Sf],
+                    &[(Ia, &p_rgh.boundary.buf), (Ib, &mixture.rho.buf), (Ic, &ghf.buf), (Id, &wmask.buf), (Ie, &alpha.alpha.boundary.buf), (Ig, &wall_nu.buf), (Oa, &wplanes.buf), (Ob, &wvisc.buf)],
+                    &[ph.mu_water, ph.mu_air, ph.mu_water / ph.rho_water, if turb.is_some() { 1.0 } else { 0.0 }],
+                    &[],
+                    nb,
+                ),
             )?;
-        }
-        push(&mut forces, dev.op("k_tp_wsum1", &[], &[(Ia, &wplanes.buf), (Oa, &wpart.buf)], &[], &[nb as u32, wgroups as u32], 6 * wgroups * 256))?;
-        push(&mut forces, dev.op("k_tp_wsum2", &[], &[(Ia, &wpart.buf), (Oa, &fout.buf)], &[], &[0, wgroups as u32], 256))?;
+            for i in 0..3 {
+                let g = match gradients {
+                    Some(g) => &g[i],
+                    None => {
+                        dev.grad_least_squares(&mut forces, &u[i], &gu)?;
+                        &gu
+                    }
+                };
+                push(&mut forces, dev.op("k_tp_wvisc", &[Own, Sf, Dlt], &[(Ia, &u[i].cells.buf), (Ib, &u[i].boundary.buf), (Ic, &g.buf), (Id, &wvisc.buf), (Oa, &wplanes.buf)], &[], &[i as u32], nb))?;
+            }
+            push(&mut forces, dev.op("k_tp_wsum1", &[], &[(Ia, &wplanes.buf), (Oa, &wpart.buf)], &[], &[nb as u32, wgroups as u32], 6 * wgroups * 256))?;
+            push(&mut forces, dev.op("k_tp_wsum2", &[], &[(Ia, &wpart.buf), (Oa, &fout.buf)], &[], &[0, wgroups as u32], 256))?;
+            Ok(forces)
+        };
+        let forces = forces_with(None)?;
         let mut with_force = courants.clone();
         with_force.extend(&forces);
-        let outputs = [courants, with_force];
+        let outputs = [courants.clone(), with_force];
+        let outputs_after_turbulence = match &turb {
+            Some(t) => {
+                let mut with_force = courants.clone();
+                with_force.extend(&forces_with(Some(&t.grad_u))?);
+                [courants, with_force]
+            }
+            None => outputs.clone(),
+        };
         let spans: Vec<PatchSpan> = s.m.mesh.patches().iter().map(|p| PatchSpan { name: p.name.clone(), wall: p.kind == PatchKind::Wall, first: p.start - ni, count: p.len }).collect();
 
         let mut correct_report = correct.clone();
@@ -849,7 +957,7 @@ impl GpuTwoPhase {
             c.extend(&outputs[k]);
             c
         });
-        let plans = Plans { boundaries, wall_mu, momentum, rau: [rau0, rau1], near, predictor, after_predictor, corrector, matrix, correct, report, outputs };
+        let plans = Plans { boundaries, wall_mu, momentum, rau: [rau0, rau1], near, predictor, after_predictor, corrector, matrix_once, matrix, correct, report, outputs, outputs_after_turbulence, geometry };
         let key = settings_key(s);
         let ctl_stage = alpha.control().staging();
         Ok(GpuTwoPhase {
@@ -879,6 +987,7 @@ impl GpuTwoPhase {
             hits_total: 0,
             hits_base: 0,
             times: TwoPhaseTimes::default(),
+            marks: Mutex::new(Vec::new()),
             rel,
             flux_old,
             flux_prev,
@@ -939,6 +1048,16 @@ impl GpuTwoPhase {
     /// The case's time (the host's `TwoPhase::time` after [`GpuTwoPhase::load`], advanced by every step).
     pub fn time(&self) -> f64 {
         self.time
+    }
+
+    /// Make what the solver keeps of the mesh's geometry again (the device's least-squares matrices and the force
+    /// reconstruction's inverse matrices), for a mesh whose geometry buffers have changed: the buffers stay, so the plans
+    /// stay valid. A step does not need it on a fixed mesh.
+    pub fn refresh_geometry(&mut self) -> Result<(), String> {
+        self.dev.refresh_geometry()?;
+        self.dev.run(&self.plans.geometry);
+        self.dev.wait();
+        Ok(())
     }
 
     /// Wall time of the phases of the last step (filled when [`GpuTwoPhase::profile`] is set).
@@ -1275,12 +1394,91 @@ impl GpuTwoPhase {
         Ok(unpack(ctl.prec, &bytes))
     }
 
-    fn phase(&self, t: &mut Instant, slot: impl FnOnce(&mut TwoPhaseTimes) -> &mut f64, times: &mut TwoPhaseTimes) {
+    fn phase(&self, t: &mut Instant, name: &'static str, slot: impl FnOnce(&mut TwoPhaseTimes) -> &mut f64, times: &mut TwoPhaseTimes) {
         if self.profile {
             self.dev.wait();
             *slot(times) += t.elapsed().as_secs_f64();
+            // the kernels the phase dispatched (plans only: the pressure solver's own programs are in `stats()`)
+            let k = kernel_stats();
+            reset_kernel_stats();
+            if !k.is_empty() {
+                let mut marks = self.marks.lock().unwrap_or_else(|e| e.into_inner());
+                match marks.iter_mut().find(|m| m.0 == name) {
+                    Some(m) => {
+                        for (kn, st) in k {
+                            match m.1.iter_mut().find(|e| e.0 == kn) {
+                                Some(e) => {
+                                    e.1.dispatches += st.dispatches;
+                                    e.1.read += st.read;
+                                    e.1.written += st.written;
+                                }
+                                None => m.1.push((kn, st)),
+                            }
+                        }
+                    }
+                    None => marks.push((name, k)),
+                }
+            }
             *t = Instant::now();
         }
+    }
+
+    /// The kernels of the plans each phase of the last profiled step ([`GpuTwoPhase::profile`]) dispatched, by phase name
+    /// (`alpha`, `momentum assembly`, `momentum solve`, `pressure assembly`, `pressure solve`, `correction`, `turbulence`,
+    /// `outputs`) and kernel name, with the dispatches and the modelled bytes ([`KernelStat`]). The dispatches of the
+    /// linear solvers' own programs (the Krylov iterations, the multigrid cycle) are not in it: [`stats`](super::stats)
+    /// counts them as dispatches.
+    pub fn phase_kernels(&self) -> Vec<(&'static str, Vec<(&'static str, KernelStat)>)> {
+        self.marks.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The plans of a step in the order it runs them with how many times a step runs each (the outer iterations, the
+    /// correctors and the non-orthogonal corrections multiply the counts), for timing kernel by kernel
+    /// ([`FvDevice::time_steps`]): the matrix terms add to what they find, so timing them is not a result. The pressure
+    /// solves' programs are not plans.
+    pub fn plans(&mut self) -> Result<Vec<(&'static str, Plan, usize)>, String> {
+        let st = self.settings;
+        let outers = st.outer_iterations.max(1);
+        let correctors = st.correctors;
+        let solves = correctors * (st.non_orth_correctors + 1);
+        let mut v: Vec<(&'static str, Plan, usize)> = Vec::new();
+        let mut a = Plan::new();
+        a.extend(&self.alpha.plan_courants());
+        a.extend(&self.plans.boundaries);
+        a.extend(&self.rel_step);
+        let n = self.n_sub_last.max(1);
+        a.extend(&self.alpha.plan_advance(&self.dev, n, false)?);
+        v.push(("alpha", a, 1));
+        let mut mix = Plan::new();
+        mix.extend(&self.mixture.plan_cells());
+        mix.extend(&self.plans.boundaries);
+        mix.extend(&self.mixture.plan_faces());
+        mix.extend(&self.mixture.plan_mass());
+        mix.extend(&self.plans.wall_mu);
+        v.push(("mixture", mix, 1));
+        v.push(("momentum matrices", self.plans.momentum.clone(), outers));
+        let mut rau = self.plans.rau[self.prev_valid as usize].clone();
+        rau.extend(&self.phig_plan);
+        v.push(("rAU, Rhie-Chow term, gravity flux", rau, outers));
+        if st.non_orth_correctors > 0 {
+            v.push(("cells near the surface", self.plans.near.clone(), 1));
+        }
+        if st.momentum_predictor {
+            v.push(("predictor matrices", self.plans.predictor.clone(), outers));
+            v.push(("after the predictor", self.plans.after_predictor.clone(), outers));
+        }
+        v.push(("corrector start", self.plans.corrector.clone(), outers * correctors));
+        v.push(("pressure matrix, once per outer iteration", self.plans.matrix_once.clone(), outers));
+        v.push(("pressure matrix", self.plans.matrix.clone(), outers * solves));
+        v.push(("correction", self.plans.correct.clone(), outers * correctors));
+        v.push(("report", self.plans.report.clone(), 1));
+        if let Some(t) = &self.turb {
+            for (name, p) in t.plans() {
+                v.push((name, p, 1));
+            }
+        }
+        v.push(("outputs", self.plans.outputs[self.force_on as usize].clone(), 1));
+        Ok(v)
     }
 
     /// One time step of size `dt`; panics on a device error (use [`GpuTwoPhase::try_step`] to get it as an error and go on
@@ -1318,7 +1516,7 @@ impl GpuTwoPhase {
         let around = SolveAround { before: merged.then_some(before), after: if merged { after } else { None }, read: &read };
         let job = |m| SolveJob { a: &self.ap, x: &self.p_rgh.cells, method: m, c };
         let (mut infos, reads) = match self.dev.solve_with(&[job(method)], &around) {
-            Err(e) if matches!(method, DeviceMethod::PcgAmg(_)) => {
+            Err(e) if method.is_amg() => {
                 self.pressure_fallback = Some(e);
                 self.dev.solve_with(&[job(DeviceMethod::Pcg)], &around)?
             }
@@ -1334,6 +1532,11 @@ impl GpuTwoPhase {
             return Err(format!("the time step must be positive, not {dt}"));
         }
         let mut times = TwoPhaseTimes::default();
+        if self.profile {
+            self.dev.wait();
+            reset_kernel_stats();
+            self.marks.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
         let mut t = Instant::now();
         let merged = !self.profile;
         let bdf2 = st.time_scheme == TimeScheme::Bdf2;
@@ -1381,7 +1584,7 @@ impl GpuTwoPhase {
         self.alpha.note_substeps(false, n_sub);
         self.n_sub_last = n_sub;
         self.outflow += astats.boundary_outflow;
-        self.phase(&mut t, |x| &mut x.alpha, &mut times);
+        self.phase(&mut t, "alpha", |x| &mut x.alpha, &mut times);
 
         // ---- 2.–3. the mixture, momentum, the correctors, repeated over the outer iterations --------------------------------
         // `pending` is the work queued for the next solve's first submission.
@@ -1413,7 +1616,7 @@ impl GpuTwoPhase {
             if !merged {
                 self.dev.run(&pending);
                 pending = Plan::new();
-                self.phase(&mut t, |x| &mut x.momentum_assembly, &mut times);
+                self.phase(&mut t, "momentum assembly", |x| &mut x.momentum_assembly, &mut times);
             }
             // the momentum predictor
             if st.momentum_predictor {
@@ -1424,13 +1627,13 @@ impl GpuTwoPhase {
                 if !merged {
                     self.dev.run(&before);
                     before = Plan::new();
-                    self.phase(&mut t, |x| &mut x.momentum_assembly, &mut times);
+                    self.phase(&mut t, "momentum assembly", |x| &mut x.momentum_assembly, &mut times);
                 }
                 let c = Controls { tolerance: 1e-10, rel_tol: st.predictor_rel_tol, max_iter: 200 };
                 let jobs: Vec<SolveJob> = (0..dims).map(|i| SolveJob { a: &self.bp[i], x: &self.u[i].cells, method: self.options.momentum, c }).collect();
                 let around = SolveAround { before: merged.then_some(&before), after: Some(&self.plans.after_predictor), read: &[] };
                 self.dev.solve_with(&jobs, &around)?;
-                self.phase(&mut t, |x| &mut x.momentum_solve, &mut times);
+                self.phase(&mut t, "momentum solve", |x| &mut x.momentum_solve, &mut times);
             }
             // the PISO correctors
             for corr in 0..st.correctors {
@@ -1441,11 +1644,14 @@ impl GpuTwoPhase {
                     if k == 0 {
                         before.extend(&self.plans.corrector);
                     }
+                    if corr == 0 && k == 0 {
+                        before.extend(&self.plans.matrix_once);
+                    }
                     before.extend(&self.plans.matrix);
                     if !merged {
                         self.dev.run(&before);
                         before = Plan::new();
-                        self.phase(&mut t, |x| &mut x.pressure_assembly, &mut times);
+                        self.phase(&mut t, "pressure assembly", |x| &mut x.pressure_assembly, &mut times);
                     }
                     let final_k = k == st.non_orth_correctors;
                     let report = final_k && last && last_outer;
@@ -1462,7 +1668,7 @@ impl GpuTwoPhase {
                     let (info, s) = self.solve_pressure(ctl, &before, final_k.then_some(&correct), merged, report, outputs_here)?;
                     history.push(info.iterations);
                     solve_index += 1;
-                    self.phase(&mut t, |x| &mut x.pressure_solve, &mut times);
+                    self.phase(&mut t, "pressure solve", |x| &mut x.pressure_solve, &mut times);
                     if report && merged {
                         reads = s;
                     }
@@ -1477,7 +1683,7 @@ impl GpuTwoPhase {
                     }
                     if final_k && !merged {
                         self.dev.run(&correct);
-                        self.phase(&mut t, |x| &mut x.correction, &mut times);
+                        self.phase(&mut t, "correction", |x| &mut x.correction, &mut times);
                     }
                 }
             }
@@ -1496,7 +1702,7 @@ impl GpuTwoPhase {
             let sums = it.next().expect("the report's sums");
             (sums, it.collect::<Vec<_>>())
         };
-        self.phase(&mut t, |x| &mut x.correction, &mut times);
+        self.phase(&mut t, "correction", |x| &mut x.correction, &mut times);
 
         // ---- 4. turbulence with the new fluxes ---------------------------------------------------------------------------
         if let Some(tb) = self.turb.as_mut() {
@@ -1509,18 +1715,18 @@ impl GpuTwoPhase {
                     read.push((&self.fout, &self.fout_stage));
                 }
                 read.push((self.alpha.control(), &self.ctl_stage));
-                let (_, r) = tb.step_around(&mut self.dev, Some(&self.plans.outputs[self.force_on as usize]), &read)?;
+                let (_, r) = tb.step_around(&mut self.dev, Some(&self.plans.outputs_after_turbulence[self.force_on as usize]), &read)?;
                 out_reads = r;
             } else {
                 tb.step(&mut self.dev)?;
             }
         }
-        self.phase(&mut t, |x| &mut x.turbulence, &mut times);
+        self.phase(&mut t, "turbulence", |x| &mut x.turbulence, &mut times);
         // the outputs: with the last read-back of a merged step, else (a profiled step, a step without correctors) in
         // a submission of their own
         let outs = if out_reads.is_empty() {
             let o = self.read_outputs(dt)?;
-            self.phase(&mut t, |x| &mut x.outputs, &mut times);
+            self.phase(&mut t, "outputs", |x| &mut x.outputs, &mut times);
             o
         } else {
             let ctl = out_reads.pop().expect("the control block");

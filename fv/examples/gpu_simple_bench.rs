@@ -16,7 +16,10 @@
 //! of a tenth for momentum and a hundredth for pressure, and for the turbulence equations a tenth), `--reps R` (repetitions of each kernel in the
 //! per-kernel timing, 20), `--no-cpu`, `--no-f32`, `--no-f64`, `--no-kernels`, `--unfused` (the
 //! solvers' programs without the fused Krylov kernels and the fused coarse part of the AMG cycle: the
-//! dispatch counts of the unfused programs, for comparison; the answers are the same).
+//! dispatch counts of the unfused programs, for comparison; the answers are the same), `--mixed` (one more GPU row in
+//! 64-bit numbers, "GPU F64 mixed": the pressure solves with the mixed-precision `DeviceMethod::PcgAmgMixed`, the CG and
+//! the residual in 64-bit numbers and only the multigrid cycle in 32-bit numbers, the same tolerances; the host's counts
+//! of its iteration are printed for both, and the memory and the model of the bytes of one cycle of the pressure hierarchy).
 //!
 //! Output: the device and the CPU threads, then per mesh one row for the CPU's iteration and one for each
 //! precision of the GPU: milliseconds per iteration (the mean over the timed iterations), the first
@@ -140,6 +143,19 @@ fn make(case: Case, n: usize) -> Simple {
     }
 }
 
+/// The name of a row of the GPU's: its precision, and "mixed" for the 64-bit one with the 32-bit multigrid cycle.
+fn engine_name(p: Precision, mixed_cycle: bool) -> String {
+    format!("GPU {p:?}{}", if mixed_cycle { " mixed" } else { "" })
+}
+
+/// The pressure solves of `g` with the mixed-precision solve (the multigrid cycle in 32-bit numbers, the CG in 64-bit
+/// numbers) of the same multigrid settings.
+fn mix_pressure(g: &mut GpuSimple) {
+    if let gpu::DeviceMethod::PcgAmg(s) = g.options.pressure {
+        g.options.pressure = gpu::DeviceMethod::PcgAmgMixed(s);
+    }
+}
+
 fn maxdiff(a: &[f64], b: &[f64]) -> f64 {
     let scale = b.iter().map(|v| v.abs()).fold(1e-300, f64::max);
     a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max) / scale
@@ -148,7 +164,7 @@ fn maxdiff(a: &[f64], b: &[f64]) -> f64 {
 fn main() {
     let mut sizes = Vec::new();
     let (mut iters, mut reps) = (10usize, 20usize);
-    let (mut cpu_on, mut f32_on, mut f64_on, mut kernels_on, mut tight) = (true, true, true, true, false);
+    let (mut cpu_on, mut f32_on, mut f64_on, mut kernels_on, mut tight, mut mixed) = (true, true, true, true, false, false);
     let mut case = Case::Cavity;
     let mut unfused = false;
     let (mut transient, mut steps, mut outer, mut dt, mut scheme) = (false, 5usize, 4usize, 0.05f64, TimeScheme::Bdf2);
@@ -202,6 +218,7 @@ fn main() {
             "--no-f64" => f64_on = false,
             "--no-kernels" => kernels_on = false,
             "--unfused" => unfused = true,
+            "--mixed" => mixed = true,
             n => sizes.push(n.parse::<usize>().unwrap_or_else(|_| panic!("a mesh size, not {n}"))),
         }
         i += 1;
@@ -233,9 +250,17 @@ fn main() {
         if tight { "tight" } else { "with the production controls" }
     );
     let precisions: Vec<Precision> = [(Precision::F64, f64_on && ctx.f64), (Precision::F32, f32_on)].into_iter().filter(|(_, on)| *on).map(|(p, _)| p).collect();
+    // the engines: a precision, and with `--mixed` the 64-bit one again with the mixed-precision pressure solve
+    let mut engines: Vec<(Precision, bool)> = precisions.iter().map(|&p| (p, false)).collect();
+    if mixed {
+        match engines.iter().position(|e| e.0 == Precision::F64) {
+            Some(at) => engines.insert(at + 1, (Precision::F64, true)),
+            None => println!("--mixed needs the 64-bit rows (a device with 64-bit floats, without --no-f64)"),
+        }
+    }
     if transient {
         let run = Transient { case, sizes: &sizes, steps, outer, dt, scheme, tight, cpu_on, unfused };
-        run.go(&ctx, &precisions);
+        run.go(&ctx, &engines);
         return;
     }
     println!("{:>9} {:>4}  {:<10} {:>10} {:>10} {:>9} {:>14} {:>10} {:>10}   {}", "cells", "n", "engine", "ms/iter", "1st ms", "setup s", "linear iters", "continuity", "diff", "split per iteration (ms)");
@@ -287,7 +312,8 @@ fn main() {
             let turb = s.turbulence.as_ref().map(|t| vec![t.k().unwrap().to_vec(), t.omega().unwrap().to_vec(), t.nut().to_vec()]).unwrap_or_default();
             reference = Some(((0..3).map(|i| s.u[i].cells.clone()).collect(), s.p.cells.clone(), turb));
         }
-        for &p in &precisions {
+        for &(p, mixed_cycle) in &engines {
+            let name = engine_name(p, mixed_cycle);
             let t = Instant::now();
             let mut s = make(case, n);
             if let Some(c) = controls(Some(p)) {
@@ -297,10 +323,13 @@ fn main() {
             let mut g = match GpuSimple::new(&ctx, &s, p) {
                 Ok(g) => g,
                 Err(e) => {
-                    println!("{nc:>9} {n:>4}  {:<10} not run: {e}", format!("GPU {p:?}"));
+                    println!("{nc:>9} {n:>4}  {name:<10} not run: {e}");
                     continue;
                 }
             };
+            if mixed_cycle {
+                mix_pressure(&mut g);
+            }
             if unfused {
                 g.dev.set_fuse(gpu::Fuse { krylov: false, coarse_rows: 0 });
             }
@@ -343,7 +372,7 @@ fn main() {
             let lin = format!("{:?}/{:?}", &info.momentum_iterations, &info.pressure_iterations[..info.pressure_solves]).replace(' ', "");
             println!(
                 "{nc:>9} {n:>4}  {:<10} {:>10.2} {:>10.2} {:>9.2} {:>14} {:>10.1e} {:>10}   momentum matrices {:.2}, momentum solves {:.2}, HbyA {:.2}, pressure matrices {:.2}, pressure solves {:.2}, correction {:.2}, turbulence {:.2}",
-                format!("GPU {p:?}"),
+                name,
                 mean * 1e3,
                 times[0] * 1e3,
                 setup,
@@ -368,7 +397,23 @@ fn main() {
                 per(host.writes)
             );
             if let Some(w) = &g.dev.work {
-                println!("          AMG: {} dispatches per CG iteration (cycle and CG)", w.damg_dispatches());
+                let mib = |b: u64| b as f64 / 1048576.0;
+                if mixed_cycle {
+                    println!(
+                        "          AMG: {} dispatches per CG iteration (cycle, conversions and CG); hierarchy {:.2} MiB (+ {:.2} MiB of 32-bit matrix and vectors) in 32-bit numbers, a cycle moves {:.2} MiB (model)",
+                        w.mixed_dispatches(),
+                        mib(w.mixed_hierarchy_bytes()),
+                        mib(w.mixed_workspace_bytes()),
+                        mib(w.mixed_cycle_bytes())
+                    );
+                } else {
+                    println!(
+                        "          AMG: {} dispatches per CG iteration (cycle and CG); hierarchy {:.2} MiB, a cycle moves {:.2} MiB (model)",
+                        w.damg_dispatches(),
+                        mib(w.damg_hierarchy_bytes()),
+                        mib(w.damg_cycle_bytes())
+                    );
+                }
                 let a = w.amg_times;
                 println!(
                     "          last AMG solve: structure {:.2} ms, fill and set-up {:.2}, coarsest inverse {:.2}, iterations {:.2} ms",
@@ -414,7 +459,7 @@ struct Transient<'a> {
 }
 
 impl Transient<'_> {
-    fn go(&self, ctx: &std::sync::Arc<gpu::GpuContext>, precisions: &[Precision]) {
+    fn go(&self, ctx: &std::sync::Arc<gpu::GpuContext>, engines: &[(Precision, bool)]) {
         println!(
             "transient: {} steps of {} after the first, {} outer iterations each (no early exit), {:?} time stepping, linear solves {}",
             self.steps,
@@ -459,7 +504,8 @@ impl Transient<'_> {
                 let turb = s.turbulence.as_ref().map(|t| vec![t.k().unwrap().to_vec(), t.omega().unwrap().to_vec(), t.nut().to_vec()]).unwrap_or_default();
                 reference = Some(((0..3).map(|i| s.u[i].cells.clone()).collect(), s.p.cells.clone(), turb));
             }
-            for &p in precisions {
+            for &(p, mixed_cycle) in engines {
+                let name = engine_name(p, mixed_cycle);
                 let mut s = make(self.case, n);
                 s.start_transient(self.dt, self.scheme);
                 if let Some(c) = controls(Some(p)) {
@@ -469,10 +515,13 @@ impl Transient<'_> {
                 let mut g = match GpuSimple::new(ctx, &s, p) {
                     Ok(g) => g,
                     Err(e) => {
-                        println!("{nc:>9} {n:>4}  {:<10} not run: {e}", format!("GPU {p:?}"));
+                        println!("{nc:>9} {n:>4}  {name:<10} not run: {e}");
                         continue;
                     }
                 };
+                if mixed_cycle {
+                    mix_pressure(&mut g);
+                }
                 if self.unfused {
                     g.dev.set_fuse(gpu::Fuse { krylov: false, coarse_rows: 0 });
                 }
@@ -506,7 +555,7 @@ impl Transient<'_> {
                 let per_outer = |v: u64| per_step(v) / self.outer as f64;
                 println!(
                     "{nc:>9} {n:>4}  {:<10} {:>10.2} {:>12.2} {:>9.1} {:>9}  {:.1} ({:.1}), {:.1} ({:.1}), {:.1} ({:.1}), {:.0} ({:.0}), {:.1} ({:.1}); Courant {:.2}",
-                    format!("GPU {p:?}"),
+                    name,
                     mean * 1e3,
                     mean * 1e3 / self.outer as f64,
                     times[0] * 1e3,
