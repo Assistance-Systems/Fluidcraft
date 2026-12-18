@@ -2769,9 +2769,10 @@ impl Case {
     }
 
     /// The lattice Boltzmann tunnel's size when you set it: the wind tunnel region's domain,
-    /// unless it is automatic (then the tunnel is the lattice's own, [`crate::tunnel::extents`]).
+    /// unless it is automatic (then the tunnel is the lattice's own, [`crate::tunnel::extents`],
+    /// with its floor at the part when the domain says so).
     pub fn tunnel_domain(&self) -> Option<fluidcraft_case::setup::Domain> {
-        self.setup.regions.get(0).filter(|r| self.is_tunnel_region() && !r.domain.automatic).map(|r| r.domain.clone())
+        self.setup.regions.get(0).filter(|r| self.is_tunnel_region() && (!r.domain.automatic || r.domain.z_min == 0.0)).map(|r| r.domain.clone())
     }
 
     /// Write every direction and placement that refers to a frame as the lab one it means, and

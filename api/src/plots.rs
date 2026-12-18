@@ -123,7 +123,7 @@ pub fn monitor_plot(case: &Case, m: &Monitor, kind: RunKind, samples: &[Sample],
                 let mean: Vec<f64> = picked.iter().filter_map(|&i| mean_all.get(i).copied()).collect();
                 let at = out.len();
                 let own = format!("{} (mean of {})", r.name, w.describe());
-                let colour = style.series.get(&r.name).and_then(|s| s.colour.clone()).unwrap_or_else(|| fluidcraft_case::plotstyle::colour_hex(fluidcraft_report::plot::PALETTE[at % 6]));
+                let colour = style.series.get(&r.name).and_then(|s| s.colour.clone()).unwrap_or_else(|| fluidcraft_case::plotstyle::colour_hex(fluidcraft_report::plot::PALETTE[at % fluidcraft_report::plot::PALETTE.len()]));
                 style.series.entry(r.name.clone()).or_default().colour.get_or_insert(colour.clone());
                 let st = style.series.entry(own.clone()).or_default();
                 st.dashed = true;

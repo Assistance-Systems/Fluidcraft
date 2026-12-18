@@ -233,7 +233,7 @@ pub struct KeysWindow {
 impl KeysWindow {
     pub fn show(&mut self, ctx: &egui::Context) {
         let mut open = self.open;
-        egui::Window::new("Keyboard shortcuts").open(&mut open).default_size([560.0, 520.0]).show(ctx, |ui| {
+        crate::modal::window(ctx, "Keyboard shortcuts").open(&mut open).default_size([560.0, 520.0]).show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, list);
         });
         self.open = open;

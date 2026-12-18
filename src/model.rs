@@ -132,6 +132,12 @@ pub struct WindTunnel {
     /// The fluid, a material of the library: "Air" (when left out), "Water" or "Sea water".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fluid: Option<String>,
+    /// The part stands on the ground (a car on the road, a building): the floor of the tunnel
+    /// touches the part's lowest point, as the region's "Ground at the part's lowest point" does.
+    /// Off when left out: the part then floats in the middle of the tunnel, as a ball or a wing
+    /// does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ground: Option<bool>,
 }
 
 impl WindTunnel {
@@ -392,6 +398,38 @@ impl Case {
     /// (also renamed or changed), so its outer faces are the tunnel's.
     pub fn is_tunnel_region(&self) -> bool {
         self.setup.regions.get(0).is_some_and(|r| from_tunnel(&r.provenance))
+    }
+
+    /// True when the lattice Boltzmann solver runs region `name`: the wind tunnel's region.
+    pub fn lattice_region(&self, name: &str) -> bool {
+        matches!(self.solver.method, SolverMethod::Lbm { .. }) && self.is_tunnel_region() && self.setup.regions.get(0).is_some_and(|r| r.name == name)
+    }
+
+    /// The domain of region `r` as its panel shows it: an automatic domain in the lengths the
+    /// solver that runs takes, the lattice Boltzmann tunnel's own (in part lengths of parts whose
+    /// box is `size`, m) or the finite-volume mesh's.
+    pub fn shown_domain(&self, r: &fluidcraft_case::setup::Region, size: Option<[f64; 3]>) -> fluidcraft_case::setup::Domain {
+        use fluidcraft_case::setup::{part_length, Domain};
+        match size.filter(|s| part_length(*s) > 0.0) {
+            Some(s) if r.domain.automatic && self.lattice_region(&r.name) => {
+                let e = crate::tunnel::extents(s, Some(&r.domain));
+                let l = part_length(s);
+                Domain { automatic: true, ..Domain::part_lengths([e[0][0], e[0][1], e[1][0], e[1][1], e[2][0], e[2][1]].map(|v| v / l)) }
+            }
+            _ => r.domain.clone(),
+        }
+    }
+
+    /// Put the floor of the tunnel at the parts' lowest point, as the domain's "Ground at the
+    /// part's lowest point" does. An automatic domain stays automatic, with only its floor at the
+    /// parts: the other sides stay each solver's own, so the case has its right size whichever
+    /// solver runs it (a car goes from the lattice to the finite-volume solver for the force on
+    /// each part). A domain you have set keeps its lengths but the floor. Needs no part yet.
+    pub fn ground_parts(&mut self) -> Result<(), String> {
+        let r = self.setup.regions.get(0).ok_or("the case has no region")?;
+        let domain = if r.domain.automatic { fluidcraft_case::setup::Domain::automatic_on_ground() } else { fluidcraft_case::setup::Domain { z_min: 0.0, ..r.domain.clone() } };
+        let name = r.name.clone();
+        self.setup.apply(fluidcraft_case::setup::SetupEdit::SetRegion { name, physics: None, domain: Some(domain) }).map(|_| ())
     }
 
     /// A wind tunnel's free-stream speed is its main inlet's ([`main_inlet`]): after you set the

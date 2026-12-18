@@ -16,8 +16,11 @@ struct Row {
 }
 
 impl Row {
-    fn default_row() -> Row {
-        Row { key: "speed".into(), values: "5, 10, 20".into() }
+    /// The first row of a table: the inlet speed, from 80 % to 120 % of the case's (the same
+    /// spread a part's value gets), so the table starts around the case instead of at numbers
+    /// that have nothing to do with it.
+    fn speed_row(speed: f64) -> Row {
+        Row { key: "speed".into(), values: if speed > 0.0 { format!("{}, {}, {}", short(0.8 * speed), short(speed), short(1.2 * speed)) } else { "5, 10, 20".into() } }
     }
 }
 
@@ -48,6 +51,9 @@ fn short(x: f64) -> String {
 pub struct StudyWindow {
     pub open: bool,
     rows: Vec<Row>,
+    /// The speed (m/s) the first row was made from while it is untouched: it follows the case's
+    /// speed until you change it.
+    seed: f64,
     one_at_a_time: bool,
     /// The last plan (study.plan) or the reason it failed, for the current table.
     plan: Result<Value, String>,
@@ -60,7 +66,8 @@ impl Default for StudyWindow {
     fn default() -> Self {
         StudyWindow {
             open: false,
-            rows: vec![Row::default_row()],
+            rows: vec![Row::speed_row(10.0)],
+            seed: 10.0,
             one_at_a_time: false,
             plan: Err(String::new()),
             planned_for: String::new(),
@@ -100,7 +107,7 @@ impl StudyWindow {
         if self.rows.iter().any(|r| r.key == target) {
             return;
         }
-        if self.rows.len() == 1 && self.rows[0] == Row::default_row() {
+        if self.rows.len() == 1 && self.rows[0] == Row::speed_row(self.seed) {
             self.rows.clear();
         }
         let now = target.split_once('/').and_then(|(part, var)| {
@@ -122,8 +129,16 @@ impl StudyWindow {
         if !self.open {
             return log;
         }
+        // the untouched first row follows the case's speed
+        let speed = s.case.tunnel.speed;
+        if speed != self.seed {
+            if self.rows.len() == 1 && self.rows[0] == Row::speed_row(self.seed) {
+                self.rows[0] = Row::speed_row(speed);
+            }
+            self.seed = speed;
+        }
         let mut open = self.open;
-        egui::Window::new("Parameter study").open(&mut open).default_width(640.0).show(ctx, |ui| {
+        crate::modal::window(ctx, "Parameter study").open(&mut open).default_width(640.0).show(ctx, |ui| {
             ui.label("Vary inputs of the case and run every variant on a copy of it. The case itself is not changed.");
             ui.label(RichText::new("Values: a list (5, 10, 20) or a range (10..30 / 5 gives 5 values). Inputs: the case's speed, fluid, grid and run length, and any value of a part (sizes, design parameters, position). STAR-CCM+: Design Manager.").weak());
             ui.add_space(4.0);
@@ -325,7 +340,7 @@ impl StudyWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_values;
+    use super::{parse_values, Row, StudyWindow};
     use serde_json::json;
 
     #[test]
@@ -335,5 +350,22 @@ mod tests {
         assert_eq!(parse_values("10..30 / 5").unwrap(), json!({"from": 10.0, "to": 30.0, "count": 5}));
         assert!(parse_values("").is_err());
         assert!(parse_values("ten").unwrap_err().contains("not a number"));
+    }
+
+    #[test]
+    fn the_first_row_starts_around_the_cases_speed() {
+        assert_eq!(Row::speed_row(30.0).values, "24, 30, 36");
+        assert_eq!(Row::speed_row(10.0).values, "8, 10, 12");
+        // a case without a speed gets the old example
+        assert_eq!(Row::speed_row(0.0).values, "5, 10, 20");
+        // a part's input takes the untouched row's place; one you changed stays
+        let case = fluidcraft::case::Case::default();
+        let mut w = StudyWindow::default();
+        w.add_input("Part/x", &case);
+        assert_eq!(w.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["Part/x"]);
+        let mut w = StudyWindow::default();
+        w.rows[0].values = "1, 2".into();
+        w.add_input("Part/x", &case);
+        assert_eq!(w.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["speed", "Part/x"]);
     }
 }

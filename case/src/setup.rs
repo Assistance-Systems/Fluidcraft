@@ -2184,7 +2184,10 @@ impl Boundary {
 /// sizes for itself: the finite-volume mesh takes the lengths it keeps, 2 part lengths towards
 /// −X, 6 towards +X and 2 to the other sides ([`Domain::automatic`]); the lattice Boltzmann
 /// tunnel takes 2 frontal sizes (the larger of the parts' sizes along Y and Z) towards −X, 5
-/// towards +X and 1.5 to the other sides. Lengths you set are both solvers'.
+/// towards +X and 1.5 to the other sides. Lengths you set are both solvers'. An automatic domain
+/// can have its floor at the parts' lowest point ([`Domain::automatic_on_ground`], `z_min` 0): a
+/// car on the road, a building; the other five sides stay each solver's own, so the case keeps
+/// its right size when the solver changes.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Domain {
@@ -2232,6 +2235,23 @@ impl Domain {
     /// lengths: 2 part lengths towards −X, 6 towards +X and 2 to the other sides.
     pub fn automatic() -> Domain {
         Domain { automatic: true, ..Domain::part_lengths([2.0, 6.0, 2.0, 2.0, 2.0, 2.0]) }
+    }
+
+    /// The automatic domain with the floor at the parts' lowest point (`z_min` 0): each solver
+    /// sizes the other five sides itself.
+    pub fn automatic_on_ground() -> Domain {
+        Domain { z_min: 0.0, ..Domain::automatic() }
+    }
+
+    /// The automatic domain as this one has it: it keeps no length of its own but the floor,
+    /// which is at the parts' lowest point or not ([`Domain::automatic`] or
+    /// [`Domain::automatic_on_ground`]).
+    pub fn automatic_like(&self) -> Domain {
+        if self.z_min == 0.0 {
+            Domain::automatic_on_ground()
+        } else {
+            Domain::automatic()
+        }
     }
 
     /// A domain you set, in part lengths: `sides` towards −X, +X, −Y, +Y, −Z and +Z.
@@ -2312,7 +2332,8 @@ impl<'de> Deserialize<'de> for Domain {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Domain, D::Error> {
         let f = DomainIn::deserialize(d)?;
         if f.automatic == Some(true) {
-            return Ok(Domain::automatic());
+            // an automatic domain keeps nothing of its lengths but the floor at the parts
+            return Ok(if f.z_min == Some(0.0) { Domain::automatic_on_ground() } else { Domain::automatic() });
         }
         let side = |new: Option<f64>, old: Option<f64>, key: &'static str| new.or(old).ok_or_else(|| serde::de::Error::missing_field(key));
         let sides = [
@@ -7443,6 +7464,26 @@ pub mod templates {
 mod tests {
     use super::templates::*;
     use super::*;
+
+    /// An automatic domain keeps nothing of its lengths but its floor: at the parts' lowest point
+    /// or not, in a case file and through the other solver.
+    #[test]
+    fn an_automatic_domain_keeps_only_its_floor() {
+        let on = Domain::automatic_on_ground();
+        assert_eq!((on.automatic, on.sides()), (true, [2.0, 6.0, 2.0, 2.0, 0.0, 2.0]));
+        assert_eq!(Domain::automatic().automatic_like(), Domain::automatic());
+        assert_eq!(on.automatic_like(), on);
+        // written and read again, the floor stays; any other length of an automatic domain is forgotten
+        let back: Domain = serde_json::from_value(serde_json::to_value(&on).unwrap()).unwrap();
+        assert_eq!(back, on);
+        let back: Domain = serde_json::from_value(serde_json::to_value(Domain::automatic()).unwrap()).unwrap();
+        assert_eq!(back, Domain::automatic());
+        let odd: Domain = serde_json::from_value(serde_json::json!({"x_min": 9.0, "x_max": 9.0, "y_min": 9.0, "y_max": 9.0, "z_min": 4.0, "z_max": 9.0, "automatic": true})).unwrap();
+        assert_eq!(odd, Domain::automatic());
+        // a domain you set has its floor where you set it, automatic or not
+        let set: Domain = serde_json::from_value(serde_json::json!({"x_min": 1.0, "x_max": 2.0, "y_min": 3.0, "y_max": 3.0, "z_min": 0.0, "z_max": 3.0})).unwrap();
+        assert_eq!((set.automatic, set.sides()), (false, [1.0, 2.0, 3.0, 3.0, 0.0, 3.0]));
+    }
 
     #[test]
     fn a_wake_refinement_is_written_only_when_set_and_reads_its_direction_as_people_write_it() {

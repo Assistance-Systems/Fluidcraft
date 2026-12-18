@@ -252,7 +252,7 @@ impl NewCaseDialog {
                 self.select(p);
             }
             ui.add_space(4.0);
-            ui.label(RichText::new("Ships, free surface, compressible flow and more: open a reference case from the examples folder, or see the tutorials at fluidcraft.io.").small().weak());
+            ui.label(RichText::new("Ships, free surface, compressible flow and more: open a reference case from the examples folder. Step-by-step lessons are under Help > Tutorials.").small().weak());
             ui.label(RichText::new("External flow around a part is meshed automatically. Internal flow (pipes, valves) needs an imported volume mesh for now.").small().weak());
             ui.add_space(8.0);
             ui.separator();

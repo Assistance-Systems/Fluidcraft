@@ -154,7 +154,7 @@ impl Notices {
     fn log_window(&mut self, ctx: &egui::Context) {
         let Some((title, lines)) = &self.log else { return };
         let mut open = true;
-        egui::Window::new(title.as_str()).id(egui::Id::unique("run_log")).open(&mut open).default_size([520.0, 300.0]).show(ctx, |ui| {
+        crate::modal::window(ctx, title.as_str()).id(egui::Id::unique("run_log")).open(&mut open).default_size([520.0, 300.0]).show(ctx, |ui| {
             egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
                 if lines.is_empty() {
                     ui.weak("The run wrote nothing to the log.");

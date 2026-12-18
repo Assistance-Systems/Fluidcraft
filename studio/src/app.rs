@@ -1824,6 +1824,13 @@ impl Studio {
                 if ui.button("Getting started").on_hover_text("The first steps in the user guide: import a part, set the speed, press Run").clicked() {
                     self.guide.open_at("fluidcraft-studio-desktop-app");
                 }
+                ui.menu_button("Tutorials", |ui| {
+                    for (k, t) in crate::help::TUTORIALS.iter().enumerate() {
+                        if ui.button(format!("{k}. {}", t.title())).on_hover_text("A lesson that does one case from the start, step by step; opens inside Studio").clicked() {
+                            self.guide.open_tutorial(k);
+                        }
+                    }
+                });
                 if ui.button("Website (fluidcraft.io)").on_hover_text("Tutorials, downloads and news").clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab("https://fluidcraft.io"));
                 }
@@ -2815,6 +2822,7 @@ impl Studio {
             Act::ImportMesh => self.command(ctx, Command::ImportMesh),
             Act::Glossary => self.glossary.open = true,
             Act::Guide => self.guide.open_at(""),
+            Act::Tutorial(k) => self.guide.open_tutorial(k),
             Act::About => self.about_open = true,
             Act::ReportProblem => self.bug_report.open_new(),
             Act::NewCase => self.ask(Pending::NewCase(Some(0))),
@@ -5926,7 +5934,7 @@ impl Studio {
         let (plot, _) = self.studio_plot(&m);
         let mut open = true;
         let mut act = None;
-        egui::Window::new(format!("Data table: {name}")).id(egui::Id::unique("plot data table")).open(&mut open).default_size([560.0, 420.0]).show(ctx, |ui| {
+        crate::modal::window(ctx, format!("Data table: {name}")).id(egui::Id::unique("plot data table")).open(&mut open).default_size([560.0, 420.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("Copy").on_hover_text("Tab-separated, to paste into a spreadsheet").clicked() {
                     act = Some(PlotAct::CopyData);
@@ -6422,6 +6430,8 @@ impl eframe::App for Studio {
         if !self.start_page {
             egui::Panel::top("ribbon").show(ui, |ui| self.ribbon(ui));
         }
+        // the windows open below the menu and the ribbon, not over them
+        crate::modal::set_work_area_top(&ctx, ui.available_rect_before_wrap().top());
         if self.start_page {
             egui::CentralPanel::default().show(ui, |ui| self.start_page_ui(ui));
         } else {
@@ -6862,6 +6872,8 @@ impl Studio {
             Some(StartAct::Restore(id)) => self.recover("recovery.open", id),
             Some(StartAct::Discard(id)) => self.recover("recovery.discard", id),
             Some(StartAct::Back) => self.start_page = false,
+            Some(StartAct::Tutorial(k)) => self.guide.open_tutorial(k),
+            Some(StartAct::Guide) => self.guide.open_at(""),
             None => {}
         }
     }
@@ -7236,7 +7248,7 @@ fn pressure_solver_advanced(ui: &mut egui::Ui, case: &fluidcraft::case::Case) ->
 
 /// Help → About FluidCraft: version, licence, commercial licence, third-party licences and trademarks.
 fn show_about(ctx: &egui::Context, open: &mut bool) {
-    egui::Window::new("About FluidCraft").open(open).collapsible(false).resizable(false).default_width(440.0).show(ctx, |ui| {
+    crate::modal::window(ctx, "About FluidCraft").open(open).collapsible(false).resizable(false).default_width(440.0).show(ctx, |ui| {
         ui.heading(format!("FluidCraft Studio {}", env!("CARGO_PKG_VERSION")));
         ui.label("Open-source CFD: lattice Boltzmann and finite-volume solvers, checked against published benchmarks.");
         ui.add_space(6.0);

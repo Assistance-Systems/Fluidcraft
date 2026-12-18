@@ -84,7 +84,7 @@ impl JobsWindow {
         let mut submit = false;
         let mut act: Option<Row> = None;
         let mut open = self.open;
-        egui::Window::new("Jobs").open(&mut open).default_size([760.0, 320.0]).show(ctx, |ui| {
+        crate::modal::window(ctx, "Jobs").open(&mut open).default_size([760.0, 320.0]).show(ctx, |ui| {
             ui.label("Runs in the background: they go on when Studio is closed, one after the other. (STAR-CCM+: batch run; Fluent: batch mode / queue)");
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("name (default: the case file's name)").desired_width(240.0));
@@ -206,7 +206,7 @@ impl JobsWindow {
     fn log_window(&mut self, ctx: &egui::Context) {
         let Some((_, name)) = &self.log_of else { return };
         let mut open = true;
-        egui::Window::new(format!("Job log: {name}")).open(&mut open).default_size([640.0, 360.0]).show(ctx, |ui| {
+        crate::modal::window(ctx, format!("Job log: {name}")).open(&mut open).default_size([640.0, 360.0]).show(ctx, |ui| {
             if self.log_lines.is_empty() {
                 ui.weak("No output yet: the job is waiting in the queue, or it was submitted before jobs kept a log.");
             } else if ui.button("Copy").clicked() {
@@ -251,7 +251,7 @@ impl VersionsWindow {
         }
         let mut act = None;
         let mut open = self.open;
-        egui::Window::new("Versions").open(&mut open).default_size([520.0, 380.0]).show(ctx, |ui| {
+        crate::modal::window(ctx, "Versions").open(&mut open).default_size([520.0, 380.0]).show(ctx, |ui| {
             ui.label("Keep the case as it is now under a name, compare it later and go back to it. Versions are stored next to the case file when you save.");
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("name, e.g. before finer mesh").desired_width(180.0));

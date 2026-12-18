@@ -17,8 +17,8 @@ a road that moves with the wind (step 4). Everything else is an ordinary wind-tu
 
 1. **File > New case** (Ctrl+N; Studio asks first if you have unsaved changes). Pick **Wind
    tunnel**. Next to **Part** press **Browse…** and choose `car.stl`. Leave **Units** on *guess
-   from the part's size*, set **Velocity** to 30 m/s, leave the fluid on **Air**, and press
-   **Create**.
+   from the part's size*, set **Velocity** to 30 m/s, leave the fluid on **Air**, tick **Ground
+   at the part's lowest point** (the car stands on the road) and press **Create**.
 2. Select **Geometry > Parts > Part** in the tree. Its panel shows the **Size** the unit guess
    gave. If the car comes out 4 500 m long, set **Units** to mm.
 
@@ -74,9 +74,10 @@ finite-volume solver**.
 ## 4. The tunnel, the road and the wheels
 
 1. **Regions > Tunnel.** The domain is sized from the car: 2 part lengths towards −X, 6 towards
-   +X and 2 to each side. **Tick "Ground at the part's lowest point".** Without it the floor of
-   the tunnel is two car lengths below the car, and a moving road there does nothing for the
-   wheels.
+   +X and 2 to each side. **Ground at the part's lowest point** should be ticked: you ticked it
+   in step 1, and if you did not, tick it now. Without it the floor of the tunnel is two car
+   lengths below the car, and a moving road there does nothing for the wheels; the panel says
+   so when the floor is far from the car.
 2. **The road moves with the wind.** Right-click **Tunnel sides** in the tree and pick **Split by
    surface (4)**: you get Tunnel sides −Y, +Y, −Z and +Z. Select **Tunnel sides −Z** (the floor)
    and press **Moving ground at the free-stream speed**. The side becomes a wall that slides at
@@ -136,10 +137,13 @@ prism layers and a finer mesh are for the numbers you will quote (step 8).
 
    ![The Report values table: the total and each surface's value and share](images/01-report-values.png)
 3. Look at the **Force monitor**: the total and each surface as lines. Check that the total has
-   stopped moving before you believe the number. The first iterations swing wildly and stretch the
-   axis, so that the curves you care about look flat: under **Start at** choose *Step* and type 150.
+   stopped moving before you believe the number. The first tenth of the run swings wildly, so the
+   vertical axis leaves it out and the curves you care about fill the plot. Drag or zoom the plot
+   to see the start or to look closer; a double-click gives the automatic range back. With more
+   than four lines the names stand in a list beside the plot: click a name to hide its line, and
+   the axis fits the lines that are left.
 
-   ![The Force monitor with a line for each surface, from step 150](images/01-force-per-surface.png)
+   ![The Force monitor with a line for each surface and their names beside it](images/01-force-per-surface.png)
 4. **Results > New scene > Pressure** shows where the pressure pushes on the car.
 
 A steady run on a blunt car often never settles into one state, because the wake sheds vortices.
@@ -167,7 +171,7 @@ transient**: the run then follows the flow in time and the report gives its mean
 | The wheels and the body are one surface | Wheels share edges with the body | Split by angle with a lower angle (step 2) |
 | Residuals do not fall | Poor cells at sharp edges | **Mesh > Check**: look at the worst cells |
 | The drag curve keeps wobbling | A steady run on a blunt body | **Make the run transient** (step 7) |
-| The plot is a flat line at the top with empty space below | The first iterations stretch the axis | **Start at**: *Step*, 150, in the plot's panel (step 7) |
+| The first iterations are not on the plot | The axis leaves out the first tenth of the run, where the numbers swing wildly | Drag or zoom the plot to see them; double-click gives the automatic range back (step 7) |
 
 ## Do it with an AI agent
 

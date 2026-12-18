@@ -400,7 +400,7 @@ impl ExportWindow {
         let last = history.last().and_then(|s| s.step);
         let count = animation::select(&history, self.from, self.to, self.every).len();
         let mut open = self.open;
-        egui::Window::new("Export animation").open(&mut open).default_width(520.0).show(ctx, |ui| {
+        crate::modal::window(ctx, "Export animation").open(&mut open).default_width(520.0).show(ctx, |ui| {
             ui.label("Draw a scene at the states a run saved, one picture each, and make a video of them. The pictures are numbered PNG files; the MP4 is made when ffmpeg is installed. (STAR-CCM+: Export Animation; Fluent: Solution Animation video)");
             ui.add_space(6.0);
             let busy = self.job.is_some();

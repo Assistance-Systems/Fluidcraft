@@ -64,7 +64,7 @@ impl HistoryWindow {
         }
         let mut act = None;
         let mut open = self.open;
-        egui::Window::new("History").open(&mut open).default_size([560.0, 420.0]).show(ctx, |ui| {
+        crate::modal::window(ctx, "History").open(&mut open).default_size([560.0, 420.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::Steps, "Undo history").on_hover_text("The steps Undo and Redo go through");
                 ui.selectable_value(&mut self.tab, Tab::Journal, "Journal").on_hover_text("Every command of this session, also those that failed or changed nothing");
