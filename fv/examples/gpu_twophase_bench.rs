@@ -129,7 +129,7 @@ fn kcs_mesh(n: usize) -> PolyMesh {
     spec.band_flat_outside = true;
     let mesh = generate(&spec).expect("octree mesh").mesh;
     let mesh = mesh.split_patch("hull", "hull-dry", |c| c[2] > KCS_LEVEL + 0.02).expect("split the hull");
-    let spec = LayerSpec { patches: vec!["hull".into()], layers: 2, first: 0.004 * base / 0.2, ratio: 1.3, max_fraction: 0.5, max_lean_deg: 90.0 };
+    let spec = LayerSpec { patches: vec!["hull".into()], layers: 2, first: 0.004 * base / 0.2, ratio: 1.3, max_fraction: 0.5, max_lean_deg: 90.0, max_non_orthogonality: 89.0 };
     match add_layers(&mesh, &spec) {
         Ok((m, _)) => m,
         Err(e) => {

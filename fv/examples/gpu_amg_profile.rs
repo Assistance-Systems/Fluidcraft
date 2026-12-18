@@ -349,7 +349,7 @@ fn kcs_mesh(base: f64) -> fluidcraft_mesh::PolyMesh {
     spec.band = Some(FreeSurfaceBand { z: 0.5, half_thickness: base / 2.0, dz: base / 4.0, dx: base / 2.0, horizontal: None, wave_height: 0.0 });
     spec.band_flat_outside = true;
     let mesh = generate(&spec).expect("octree mesh").mesh;
-    let layers = LayerSpec { patches: vec!["hull".into()], layers: 2, first: base / 25.0, ratio: 1.3, max_fraction: 0.5, max_lean_deg: 90.0 };
+    let layers = LayerSpec { patches: vec!["hull".into()], layers: 2, first: base / 25.0, ratio: 1.3, max_fraction: 0.5, max_lean_deg: 90.0, max_non_orthogonality: 89.0 };
     match add_layers(&mesh, &layers) {
         Ok((m, _)) => m,
         Err(e) => {
