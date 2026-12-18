@@ -546,7 +546,7 @@ impl FvNumerics {
             "mesh_correction_passes" => (
                 "mesh_correction_passes",
                 self.mesh_correction_passes.map(|n| n as f64),
-                Resolved::auto(1.0, "fv.mesh_correction", "one extra pressure-correction pass for the non-orthogonal part of the face gradients", vec![]),
+                Resolved::auto(1.0, "fv.mesh_correction", "one extra pressure-correction pass for the non-orthogonal part of the face gradients (none on a mesh of polyhedra, more than 8 faces to a cell: there the second pass made the explicit correction unstable)", vec![]),
                 true,
                 Kind::Count,
             ),

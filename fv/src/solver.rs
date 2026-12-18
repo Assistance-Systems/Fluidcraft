@@ -1093,6 +1093,15 @@ impl FvSolver {
         // sphere's automated mesh diverged at 0.8 and at 0.7); a transient one converges within
         // each step.
         flow.settings.alpha_u = if transient { 0.9 } else { 0.6 };
+        // Pressure passes: a mesh of polyhedra (the dual of a tetrahedral mesh, or one made by
+        // another mesher; more than 8 faces to a cell on average) takes no extra pass. Its faces
+        // are warped and its wall cells thin next to tall ones, and with the second solve of an
+        // iteration the explicit non-orthogonal correction outgrew the orthogonal part: the Re
+        // 100 sphere diverged within 8 iterations on a mesh whose worst face was 57° off. One
+        // solve to an iteration, whose correction the outer iterations converge, holds.
+        if flow.m.faces_per_cell() > 8.0 {
+            flow.settings.non_orth_correctors = 0;
+        }
         crate::periodic::add_drivers(&mut flow, reg, &node, &pairs, rho)?;
         let mut mixing = match mixing_plan {
             Some(p) => Some(p.build(&flow, &wall_patches)?),
