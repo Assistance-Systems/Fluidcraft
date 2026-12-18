@@ -35,6 +35,7 @@ pub enum Act {
     GenerateMesh,
     ClearMesh,
     ImportMesh,
+    NewAirfoil,
     Glossary,
     Guide,
     /// Tutorial `k`, a lesson from the start (a place in [`crate::help::TUTORIALS`]).
@@ -111,6 +112,7 @@ fn actions() -> Vec<Entry> {
         e("Generate mesh", "make the selected or the solver's mesh, keep it with the case and show it", "mesher volume mesh grid lattice execute", Act::GenerateMesh),
         e("Clear generated mesh", "forget the kept mesh: the next run meshes first", "delete remove mesh reset", Act::ClearMesh),
         e("Import mesh file…", "a Gmsh or OpenFOAM mesh as a new mesh", "msh gmsh openfoam polymesh read mesh", Act::ImportMesh),
+        e("NACA airfoil, 2D…", "a 2D mesh around a NACA four-digit section, with the flow at its Reynolds number and angle", "naca airfoil wing section 2d profile mesh lift drag", Act::NewAirfoil),
         e("Create HTML report…", "results, settings and their sources on one page", "export pdf print document", Act::Report),
         e(
             "Show report values",

@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn the_surface_table_shows_each_surface_with_its_boundary_or_how_to_give_it_one() {
-        let surface = |name: &str, kind: &str, faces: usize| MeshSurface { name: name.into(), kind: kind.into(), faces };
+        let surface = |name: &str, kind: &str, faces: usize| MeshSurface { name: name.into(), kind: kind.into(), faces, x_extent: None };
         let surfaces = vec![surface("inlet", "patch", 12), surface("outlet", "patch", 12), surface("frontAndBack", "empty", 400)];
         let mut c = Case::default();
         let source = PolySource::File { path: "channel.msh".into(), unit: LengthUnit::M, thickness_2d: None, surfaces: surfaces.clone() };
@@ -303,5 +303,63 @@ mod tests {
             }
             assert!(asks.is_empty(), "drawing alone asks for nothing");
         }
+    }
+}
+
+/// The NACA airfoil window (the Meshes folder): a 2D mesh around a NACA four-digit section,
+/// made by `mesh.airfoil` and taken by the finite-volume solver with the flow at its Reynolds
+/// number and angle of attack.
+pub struct AirfoilDialog {
+    code: String,
+    chord: f64,
+    alpha: f64,
+    reynolds: f64,
+    thickness_mm: f64,
+}
+
+impl Default for AirfoilDialog {
+    fn default() -> Self {
+        AirfoilDialog { code: "0012".into(), chord: 1.0, alpha: 0.0, reynolds: 6.0e6, thickness_mm: THICKNESS_2D * 1e3 }
+    }
+}
+
+impl AirfoilDialog {
+    /// Draw the window; the parameters of `mesh.airfoil` when Make is pressed.
+    pub fn show(&mut self, ctx: &egui::Context) -> Outcome {
+        let mut out = Outcome::Open;
+        let mut open = true;
+        crate::modal::window(ctx, "NACA airfoil (2D)").id(egui::Id::unique("airfoil window")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            egui::Grid::new("airfoil grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                crate::app::field(ui, "NACA section").on_hover_text("Four digits: 0012 is symmetric and 12 % thick, 2412 has 2 % camber at 40 % of the chord");
+                ui.add(egui::TextEdit::singleline(&mut self.code).desired_width(70.0));
+                ui.end_row();
+                crate::app::field(ui, "Chord");
+                ui.add(egui::DragValue::new(&mut self.chord).range(1e-3..=1e3).speed(0.01).suffix(" m"));
+                ui.end_row();
+                crate::app::field(ui, "Reynolds number").on_hover_text("On the chord. The inlet speed follows from it and the fluid's viscosity; the first cell is made y+ 1");
+                ui.add(egui::DragValue::new(&mut self.reynolds).range(1.0..=1e9).speed(1e4).custom_formatter(|v, _| format!("{v:.0}")));
+                ui.end_row();
+                crate::app::field(ui, "Angle of attack").on_hover_text("Turns the direction of the flow at the inlet; the airfoil stays along X");
+                ui.add(egui::DragValue::new(&mut self.alpha).range(-30.0..=30.0).speed(0.1).suffix("°"));
+                ui.end_row();
+                crate::app::field(ui, "2D thickness").on_hover_text("The mesh is one cell this thick along Z with empty front and back faces; the coefficients are those of the section for any thickness");
+                ui.add(egui::DragValue::new(&mut self.thickness_mm).range(1e-3..=1e6).speed(0.1).suffix(" mm"));
+                ui.end_row();
+            });
+            ui.weak("Coefficients divide by chord × thickness. Two dimensions are a section of a long wing: good for checking a profile against a reference.");
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("Make").on_hover_text("Add the mesh to the case (Ctrl+Z takes it out again)").clicked() {
+                    out = Outcome::Import(json!({"naca": self.code, "chord": self.chord, "reynolds": self.reynolds, "alpha_deg": self.alpha, "thickness": format!("{} mm", self.thickness_mm)}));
+                }
+                if ui.button("Cancel").clicked() {
+                    out = Outcome::Cancel;
+                }
+            });
+        });
+        if !open {
+            out = Outcome::Cancel;
+        }
+        out
     }
 }

@@ -98,8 +98,23 @@ pub fn is_2d(path: &Path, m: &PolyMesh) -> bool {
 }
 
 /// The surfaces of mesh `m`, as an imported mesh keeps them.
-pub fn surfaces_of(m: &PolyMesh) -> Vec<MeshSurface> {
-    m.patches().iter().map(|p| MeshSurface { name: p.name.clone(), kind: p.kind.foam_name().to_string(), faces: p.len }).collect()
+/// `unit` is the one the mesh was read in: the reach of each along X is kept in file units.
+pub fn surfaces_of(m: &PolyMesh, unit: LengthUnit) -> Vec<MeshSurface> {
+    m.patches()
+        .iter()
+        .map(|p| {
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for f in p.faces() {
+                for &i in m.face(f) {
+                    let x = m.points()[i][0];
+                    lo = lo.min(x);
+                    hi = hi.max(x);
+                }
+            }
+            let x_extent = (lo <= hi).then(|| [lo / unit.metres(), hi / unit.metres()]);
+            MeshSurface { name: p.name.clone(), kind: p.kind.foam_name().to_string(), faces: p.len, x_extent }
+        })
+        .collect()
 }
 
 /// Keep `surfaces` with imported mesh `name`, so boundaries may list them and the case check

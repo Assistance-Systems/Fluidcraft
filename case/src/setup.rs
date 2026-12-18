@@ -2130,6 +2130,10 @@ impl Boundary {
             BoundaryKind::Symmetry
         } else if file_kind == "wall" {
             BoundaryKind::Wall { slip: has(&["slip"]) }
+        } else if has(&["farfield", "far_field", "far-field", "freestream", "free_stream", "free-stream"]) {
+            // the undisturbed flow far away; a pressure outlet is what an incompressible solver
+            // can make of it (a compressible gas has the Free stream type to pick)
+            BoundaryKind::Outlet { pressure: 0.0 }
         } else if has(&["inlet", "inflow"]) || word(&["in"]) {
             BoundaryKind::Inlet { speed: if speed > 0.0 { speed } else { 1.0 }, direction: [1.0, 0.0, 0.0], given: InletGiven::Normal }
         } else if has(&["outlet", "outflow", "exit"]) || word(&["out"]) {
@@ -7613,7 +7617,7 @@ mod tests {
         for name in ["inlet", "Air_Inlet", "velocity-inlet-1", "INFLOW", "in"] {
             assert_eq!(kind(name, "patch"), normal, "{name}");
         }
-        for name in ["outlet", "pressure-outlet", "Outflow", "exit", "out"] {
+        for name in ["outlet", "pressure-outlet", "Outflow", "exit", "out", "farfield", "Far_Field", "freestream"] {
             assert_eq!(kind(name, "patch"), BoundaryKind::Outlet { pressure: 0.0 }, "{name}");
         }
         for (name, file) in [("symmetry", "patch"), ("sym", "patch"), ("midplane", "symmetryPlane"), ("symmetry_wall", "wall")] {

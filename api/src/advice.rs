@@ -260,6 +260,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         dem,
         ventilation: phys.and_then(|p| crate::ventilation::advice_facts(p, region)),
         pressure_solver: pressure_solver_facts(&c),
+        two_d: two_d_facts(&c),
         broadband: phys.and_then(|p| crate::broadband::advice_facts(&c.setup, p)),
         solar: phys.and_then(|p| crate::solar::advice_facts(p, region)),
         mixture: phys.and_then(|p| mixture::mixture_facts(&c, p, part)),
@@ -1344,6 +1345,15 @@ impl Session {
         *cache = Some((key, f.clone()));
         f
     }
+}
+
+/// A 2D case's thickness and chord, and the Reynolds number on the chord.
+fn two_d_facts(c: &Case) -> Option<fluidcraft_advisor::TwoDFacts> {
+    let t = c.two_d()?;
+    let ctx = crate::fv::context(c, None);
+    let nu = crate::fields::fv_viscosity(c);
+    let reynolds = t.chord.filter(|_| nu > 0.0 && ctx.speed > 0.0).map(|l| ctx.speed * l / nu);
+    Some(fluidcraft_advisor::TwoDFacts { thickness: t.thickness, chord: t.chord, reynolds })
 }
 
 /// The pressure solver the user forced, with the cells of the mesh (none while it is automatic).
