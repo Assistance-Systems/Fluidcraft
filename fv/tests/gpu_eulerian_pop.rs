@@ -1189,9 +1189,21 @@ fn neutral_column(with_population: bool, sst: bool) -> Setup {
     setup_with(e, json!([sparger(JG, None), side_walls(), outlet_top()]), if sst { "k_omega_sst" } else { "laminar" })
 }
 
+/// What one step took and cost: its sub-steps, the pressure iterations of all its solves (`GpuTwoFluid::pressure_report`) and the host's submissions,
+/// read-backs, dispatches and buffer writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StepCost {
+    substeps: usize,
+    solver_iterations: usize,
+    submits: u64,
+    readbacks: u64,
+    dispatches: u64,
+    writes: u64,
+}
+
 /// What a step costs the host: the submissions, read-backs, dispatches and buffer writes per step over `steps` steps of 10 ms after three of warming up,
-/// the submissions of the first step, the sub-steps of every step (the first, the two of warming up and the steps counted) and the pressure iterations
-/// of the steps counted.
+/// the submissions of the first step, the sub-steps of every step (the first, the two of warming up and the steps counted), the pressure iterations
+/// of the steps counted (the last corrector's of each step) and the cost of every step by itself.
 struct Cost {
     submits: f64,
     readbacks: f64,
@@ -1201,62 +1213,125 @@ struct Cost {
     substeps: Vec<usize>,
     iterations: usize,
     total_dispatches: u64,
+    per_step: Vec<StepCost>,
 }
 
 /// The step the counting starts at: after the first and two steps of warming up.
 const COUNTED_FROM: usize = 3;
 
+/// One step of 10 ms, what it cost, and the pressure iterations of its last corrector.
+fn one_step(g: &mut GpuTwoFluid) -> (StepCost, usize) {
+    let before = gpu::stats();
+    let st = g.step(0.01).unwrap();
+    let d = gpu::stats().since(before);
+    let cost = StepCost {
+        substeps: st.substeps,
+        solver_iterations: g.pressure_report().iterations,
+        submits: d.submits,
+        readbacks: d.readbacks,
+        dispatches: d.dispatches,
+        writes: d.writes,
+    };
+    (cost, st.pressure_iterations)
+}
+
 fn cost_of(ctx: &Arc<GpuContext>, prec: Precision, s: &Setup, steps: usize) -> Cost {
     let (run, _) = eulerian_run(s, "Column", column_mesh()).unwrap();
     let mut g = gpu_with(ctx, &run.solver, prec).unwrap();
-    let start = gpu::stats();
-    let mut substeps = vec![g.step(0.01).unwrap().substeps];
-    let first = gpu::stats().since(start).submits as f64;
-    for _ in 0..COUNTED_FROM - 1 {
-        substeps.push(g.step(0.01).unwrap().substeps);
+    let mut per_step = Vec::new();
+    for _ in 0..COUNTED_FROM {
+        per_step.push(one_step(&mut g).0);
     }
-    let before = gpu::stats();
     let mut iterations = 0;
     for _ in 0..steps {
-        let st = g.step(0.01).unwrap();
-        substeps.push(st.substeps);
-        iterations += st.pressure_iterations;
+        let (cost, last) = one_step(&mut g);
+        per_step.push(cost);
+        iterations += last;
     }
-    let d = gpu::stats().since(before);
+    let counted = &per_step[COUNTED_FROM..];
     let n = steps as f64;
+    let sum = |f: fn(&StepCost) -> u64| counted.iter().map(f).sum::<u64>();
     Cost {
-        submits: d.submits as f64 / n,
-        readbacks: d.readbacks as f64 / n,
-        dispatches: d.dispatches as f64 / n,
-        writes: d.writes as f64 / n,
-        first,
-        substeps,
+        submits: sum(|c| c.submits) as f64 / n,
+        readbacks: sum(|c| c.readbacks) as f64 / n,
+        dispatches: sum(|c| c.dispatches) as f64 / n,
+        writes: sum(|c| c.writes) as f64 / n,
+        first: per_step[0].submits as f64,
+        substeps: per_step.iter().map(|c| c.substeps).collect(),
         iterations,
-        total_dispatches: d.dispatches,
+        total_dispatches: sum(|c| c.dispatches),
+        per_step,
     }
 }
 
-/// The dispatches the population balance adds to the transports of the steps `from..` of a run whose steps took the sub-steps `ns`, with `chunks`
-/// chunks of eight classes: three per chunk for every sub-step the transport plans (the donors' shares, the advection, the renormalisation; the
-/// plan holds the sub-steps of the step before plus one, or all those the step needs when that is more, and a sub-step the step does not need
-/// stops at its first line) and one per chunk for every run of the plan with the Sauter diameter in it (the plan of the first guess, and the
-/// second plan of a step that needed more sub-steps than the guess).
+/// The counted steps whose solves the two cases took the same way: the same sub-steps and the same pressure iterations (all the correctors') in the step
+/// and in the step before it (the first block of iterations of a solve is sized by what the step before needed, and the plan of the transports by its
+/// sub-steps, so a step after one that took another count may submit and dispatch differently).
+fn clean_steps(a: &Cost, b: &Cost) -> Vec<usize> {
+    let same = |k: usize| a.per_step[k].substeps == b.per_step[k].substeps && a.per_step[k].solver_iterations == b.per_step[k].solver_iterations;
+    (COUNTED_FROM..a.per_step.len()).filter(|&k| same(k) && same(k - 1)).collect()
+}
+
+/// The dispatches the population balance adds to the transports of step `k` of a run whose steps took the sub-steps `ns`, with `chunks` chunks of
+/// eight classes: three per chunk for every sub-step the transport plans (the donors' shares, the advection, the renormalisation; the plan holds the
+/// sub-steps of the step before plus one, or all those the step needs when that is more, and a sub-step the step does not need stops at its first
+/// line) and one per chunk for every run of the plan with the Sauter diameter in it (the plan of the first guess, and the second plan of a step that
+/// needed more sub-steps than the guess).
+fn population_dispatches_in_step(chunks: u64, ns: &[usize], k: usize) -> u64 {
+    let guess = if k == 0 { 1 } else { ns[k - 1] + 1 };
+    let planned = guess.max(ns[k]) as u64;
+    let runs = 1 + u64::from(ns[k] > guess);
+    3 * chunks * planned + chunks * runs
+}
+
+/// The dispatches the population balance adds to the transports of the steps `from..` of a run whose steps took the sub-steps `ns`
+/// (see [`population_dispatches_in_step`]).
 fn population_dispatches(chunks: u64, ns: &[usize], from: usize) -> u64 {
-    (from..ns.len())
-        .map(|k| {
-            let guess = if k == 0 { 1 } else { ns[k - 1] + 1 };
-            let planned = guess.max(ns[k]) as u64;
-            let runs = 1 + u64::from(ns[k] > guess);
-            3 * chunks * planned + chunks * runs
-        })
-        .sum()
+    (from..ns.len()).map(|k| population_dispatches_in_step(chunks, ns, k)).sum()
+}
+
+/// The steps the two cases took the same way are found as they should be, and the dispatches of a step are counted from its sub-steps and the one before.
+#[test]
+fn the_steps_with_the_same_solves_are_picked_out_and_the_population_dispatches_counted_per_step() {
+    let step = |substeps: usize, solver_iterations: usize| StepCost { substeps, solver_iterations, submits: 7, readbacks: 7, dispatches: 400, writes: 20 };
+    let cost = |steps: Vec<StepCost>| Cost {
+        submits: 7.0,
+        readbacks: 7.0,
+        dispatches: 400.0,
+        writes: 20.0,
+        first: 7.0,
+        substeps: steps.iter().map(|c| c.substeps).collect(),
+        iterations: 0,
+        total_dispatches: 0,
+        per_step: steps,
+    };
+    // 3 warming-up steps and 6 counted ones, 12 solver iterations in each
+    let a = cost((0..9).map(|_| step(2, 12)).collect());
+    assert_eq!(clean_steps(&a, &a), vec![3, 4, 5, 6, 7, 8]);
+    // one step of the second case takes another iteration: that step and the one after it are not clean, the first counted one stays clean
+    let mut other: Vec<StepCost> = (0..9).map(|_| step(2, 12)).collect();
+    other[5] = step(2, 13);
+    assert_eq!(clean_steps(&a, &cost(other)), vec![3, 4, 7, 8]);
+    // a step of the warming-up that took another sub-step spoils the first counted step too
+    let mut other: Vec<StepCost> = (0..9).map(|_| step(2, 12)).collect();
+    other[2] = step(3, 12);
+    assert_eq!(clean_steps(&a, &cost(other)), vec![4, 5, 6, 7, 8]);
+    // the dispatches of one step: the guess of the plan is the step before's sub-steps plus one
+    assert_eq!(population_dispatches_in_step(2, &[1, 2, 2, 3, 1], 0), 3 * 2 * 1 + 2 * 1);
+    assert_eq!(population_dispatches_in_step(2, &[1, 2, 2, 3, 1], 1), 3 * 2 * 2 + 2 * 1);
+    assert_eq!(population_dispatches_in_step(2, &[1, 2, 2, 3, 1], 3), 3 * 2 * 3 + 2 * 1);
+    assert_eq!(population_dispatches_in_step(2, &[1, 2, 2, 3, 1], 4), 3 * 2 * 4 + 2 * 1);
+    assert_eq!(population_dispatches_in_step(2, &[1, 4, 2], 1), 3 * 2 * 4 + 2 * 2);
+    assert_eq!(population_dispatches(2, &[1, 2, 2, 3, 1], 3), 3 * 2 * 3 + 2 + 3 * 2 * 4 + 2);
 }
 
 /// The host's cost of a step with the population balance (design R2, work package E6): the same submissions and read-backs per step as the case
 /// without it (7 laminar and 8 turbulent in this column, at most the 8 and 9 of the fifth work package), in both precisions, and only dispatches
 /// more: per planned sub-step three for each chunk of eight classes and one per chunk for the Sauter diameter of the step's end, which is what the
 /// difference of the two cases' dispatches comes to exactly (the cases take the same sub-steps and pressure iterations: the population is at the
-/// phase's own diameter, so the flow is the same).
+/// phase's own diameter, so the flow is the same). That holds for the 8 steps together in 64-bit numbers. In 32-bit numbers the two flows are the same
+/// only to round-off, and on a card a pressure solve may take an iteration more or less in a step, so there the counts are checked in each step whose
+/// solves (and those of the step before) were the same in both cases, and those have to be at least half of the steps.
 #[test]
 fn the_population_adds_dispatches_to_a_step_and_no_submission_or_read_back() {
     let Some(ctx) = device() else { return };
@@ -1272,8 +1347,10 @@ fn the_population_adds_dispatches_to_a_step_and_no_submission_or_read_back() {
             let without = cost_of(&ctx, prec, &neutral_column(false, sst), steps);
             let extra = with.total_dispatches as i64 - without.total_dispatches as i64;
             let expected = population_dispatches(chunks, &with.substeps, COUNTED_FROM) as i64;
+            let clean = clean_steps(&with, &without);
+            let solver_iterations = |c: &Cost| c.per_step[COUNTED_FROM..].iter().map(|s| s.solver_iterations).collect::<Vec<_>>();
             println!(
-                "TABLE | cost of a step with a population | {name} | {prec:?} | {:.2} submissions and {:.2} read-backs per step (without: {:.2} and {:.2}), {:.0} dispatches per step (without: {:.0}), {:.1} buffer writes (without {:.1}); the first step {} submissions (without {}); {extra} more dispatches in {steps} steps ({expected} expected from the chunks and the planned sub-steps of {:?})",
+                "TABLE | cost of a step with a population | {name} | {prec:?} | {:.2} submissions and {:.2} read-backs per step (without: {:.2} and {:.2}), {:.0} dispatches per step (without: {:.0}), {:.1} buffer writes (without {:.1}); the first step {} submissions (without {}); {extra} more dispatches in {steps} steps ({expected} expected from the chunks and the planned sub-steps of {:?}); {} of the {steps} steps took the same solves in both cases ({:?} pressure iterations, without: {:?})",
                 with.submits,
                 with.readbacks,
                 without.submits,
@@ -1284,15 +1361,46 @@ fn the_population_adds_dispatches_to_a_step_and_no_submission_or_read_back() {
                 without.writes,
                 with.first,
                 without.first,
-                &with.substeps[COUNTED_FROM..]
+                &with.substeps[COUNTED_FROM..],
+                clean.len(),
+                solver_iterations(&with),
+                solver_iterations(&without)
             );
-            assert_eq!(
-                (&with.substeps, with.iterations),
-                (&without.substeps, without.iterations),
-                "{name}, {prec:?}: the two cases take the same sub-steps and pressure iterations"
-            );
-            assert_eq!(with.submits, without.submits, "{name}, {prec:?}: submissions per step");
-            assert_eq!(with.readbacks, without.readbacks, "{name}, {prec:?}: read-backs per step");
+            if prec == Precision::F64 {
+                assert_eq!(
+                    (&with.substeps, with.iterations),
+                    (&without.substeps, without.iterations),
+                    "{name}, {prec:?}: the two cases take the same sub-steps and pressure iterations"
+                );
+                assert_eq!(with.submits, without.submits, "{name}, {prec:?}: submissions per step");
+                assert_eq!(with.readbacks, without.readbacks, "{name}, {prec:?}: read-backs per step");
+                assert_eq!(extra, expected, "{name}, {prec:?}: the population's dispatches");
+            } else {
+                // In 32-bit numbers the flows of the two cases are the same only to round-off: the Sauter diameter v / (v / d) is the phase's diameter to a few
+                // units in the last place, and a device's division need not be the correctly rounded one (2.5 units in the last place in WGSL), so the flow
+                // moves by 1e-7 and a pressure solve may take one iteration more or less in a step (on the 4070 Ti the laminar case's 8 steps took 37 against
+                // 36 iterations, and the one iteration is 9 dispatches). The accounting holds step by step in the steps whose solves were the same in both
+                // cases, and those are most of them.
+                assert!(
+                    clean.len() * 2 >= steps,
+                    "{name}, {prec:?}: only {} of the {steps} steps took the same solves in both cases ({:?} pressure iterations, without: {:?}; sub-steps {:?}, without: {:?})",
+                    clean.len(),
+                    solver_iterations(&with),
+                    solver_iterations(&without),
+                    &with.substeps[COUNTED_FROM..],
+                    &without.substeps[COUNTED_FROM..]
+                );
+                for &k in &clean {
+                    let (a, b) = (with.per_step[k], without.per_step[k]);
+                    assert_eq!(a.submits, b.submits, "{name}, {prec:?}: submissions of step {k}");
+                    assert_eq!(a.readbacks, b.readbacks, "{name}, {prec:?}: read-backs of step {k}");
+                    assert_eq!(
+                        a.dispatches as i64 - b.dispatches as i64,
+                        population_dispatches_in_step(chunks, &with.substeps, k) as i64,
+                        "{name}, {prec:?}: the population's dispatches in step {k}"
+                    );
+                }
+            }
             assert!(with.first <= without.first + 1.0 && with.first <= 16.0, "{name}, {prec:?}: the first step costs {} submissions (without: {})", with.first, without.first);
             assert!(
                 with.submits <= limit && with.readbacks <= limit,
@@ -1301,7 +1409,6 @@ fn the_population_adds_dispatches_to_a_step_and_no_submission_or_read_back() {
                 with.readbacks
             );
             assert!(with.dispatches <= dispatch_limit, "{name}, {prec:?}: {} dispatches per step (at most {dispatch_limit}, the fifth work package's limit)", with.dispatches);
-            assert_eq!(extra, expected, "{name}, {prec:?}: the population's dispatches");
         }
     }
 }

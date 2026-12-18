@@ -1467,7 +1467,12 @@
 //!   time; the CPU is the same solver on the same machine's 32 threads at low priority). The example's column at 524 288 cells (1 474 560 where marked), a time step of 0.01 s; each entry is the
 //!   mean time of a step over 20 timed steps after the first two (10 at 1.47 M cells) with the device alone in memory (`--cpu-steps 0 --steps 20`), and the multiple of the CPU's
 //!   second step (its first costs 35 to 78 percent more, as it carries the set-up of the solvers and the projection of the starting state; the example's "CPU row" is the mean of the two, which would make
-//!   every multiple 17 to 39 percent higher). The tests of the files `gpu_eulerian*.rs` were not run on the card by this measurement.
+//!   every multiple 17 to 39 percent higher). The nine test files `gpu_eulerian*.rs` were run on the card in the same session (commit 62578cc, one process, `--test-threads=1`, no test
+//!   skipped): the 118 tests of `gpu_eulerian`, `_open`, `_f32`, `_forces`, `_gas`, `_heat` and `_turb` passed, 64-bit and 32-bit, and so did all of `gpu_eulerian_pop` and
+//!   `gpu_eulerian_popsrc` but three 32-bit assertions that took the software device's rounding for granted: that a column with and without a population (or the population's sources) takes the same
+//!   pressure iterations in 32-bit numbers (the card took 37 against 36 in 8 steps, and an iteration is 9 dispatches) and that the host's own 32-bit arithmetic is within a factor of three of the device in the
+//!   cells that disagree (3.08 in one cell, the device the closer). Those assertions now count the 32-bit steps one by one where the two cases took the same solves, and allow a factor of ten; they pass
+//!   on the software device and have not been run on the card since.
 //!
 //!   | Options | CPU step | 64-bit | mixed | 32-bit |
 //!   |---|---|---|---|---|
