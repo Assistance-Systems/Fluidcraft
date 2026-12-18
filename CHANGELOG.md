@@ -239,7 +239,32 @@ format or the command layer. The Windows package carries the newest version's no
   `fv/tests/eulerian_gpu_blockers.rs`. The speed on a real card is not measured yet. See
   [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
 
+### Changed
+- **Large-eddy simulation convects momentum with plain central differencing instead of the bounded central scheme.** The bounded scheme (a Gamma-type
+  limiter that turns to upwind at every local extremum of the velocity) adds a viscosity of about |U|Δx/2 there, and U is the whole velocity through
+  the face, not the fluctuation: with a mean flow ten to twenty-five times the eddies (a channel, a wake) that is hundreds of times the molecular
+  viscosity where the WALE model's eddy viscosity is one to three times it, so the scheme and not the model set the dissipation, and it changed when
+  the same turbulence was seen from a moving frame. It was the reason the coarse LES of the channel at Re_τ = 395 ran 38 % too fast on the CPU and on
+  the GPU alike. Measured: a coarse 24 × 32 × 24 channel (WALE, 20 time units of statistics, CPU) gave a bulk velocity of 29.65 u_τ with the bounded
+  scheme (+69 % over the DNS's 17.54, the near-wall cycle broken) and 19.25 (+9.8 %) with plain central differencing; a 32 × 48 × 32 channel gave 17.78 (+1.3 %) with it, with the mean velocity within 6 % of the DNS (the streamwise fluctuations near the wall are still 23 to 36 % high); and the new exact test
+  `fv/tests/les_translating_vortex.rs` (a two-dimensional Taylor–Green vortex of 8 cells per wavelength, at rest and carried along at ten times its own
+  speed) keeps 0.972 and 0.972 of the exact energy with central differencing and 0.815 and 0.131 with the bounded scheme. `scale_resolving::convection`
+  gives `Convection::Central` for LES (CPU, GPU and the free-surface solver; the device kernels were already there); SAS keeps the bounded central scheme
+  and DES its blend, whose central part still uses the bounded weight (open, written under the limitations of `docs/models/les-des.md`). **Runs of an LES
+  change**, and plain central differencing does not dissipate by itself: on a grid too coarse for the model the energy piles up at the cut-off. On the 32³
+  box of `fv-les-decaying-isotropic` (decaying turbulence of Comte-Bellot and Corrsin) the shells next to the cut-off hold 1.5 to 2.7 times the measured
+  energy, the resolved energy decays about 15 % too fast between the stations, and the bounds of the case were moved out (shells 1–3 from 10 % to 40 %, 1–8
+  from 15 % to 30 %, all shells from 20 % to 35 %, the decay from 6 % to 25 %), with the numbers of both schemes in its README. At 64³ WALE piles up less
+  but still holds 1.1 to 1.8 times the measured energy next to its cut-off and decays 23 % too fast, and Smagorinsky (C_s 0.17) is within 22 % in every shell and
+  decays 14 % too fast; the status stays partial.
+  The fingerprints of the LES runs in `local_viscosity_unchanged`, `turbulence_zoo_case` and `vof_turbulence_unchanged` were taken again (the others,
+  SAS, DES and the RANS models among them, kept theirs); the case file has no setting for the scheme (a model's property), and
+  `flow.settings.convection` takes any of them in the Rust API. See [LES and DES](docs/models/les-des.md).
+
 ### Fixed
+- **`gpu_les_bench --constant 0` did not switch the subgrid model off.** The case layer drops a constant of 0 and the model keeps its own (C_w 0.325),
+  so a run meant to show the convection scheme alone still had the model's dissipation. The option now stops with a message unless the constant is above
+  0 (1e-6 leaves the scheme alone), and the header of the run prints the convection scheme that the model selects.
 - **Prince and Blanch's coalescence efficiency in the population balance was the square root of what the paper gives.** The efficiency of two
   bubbles meeting in turbulence is exp(−t/τ), t the time the liquid film between them needs to drain and τ the time they stay in contact
   (Prince & Blanch 1990; the model's documentation always said so); the code took exp(−√(t/τ)). A pair of 4 mm bubbles at

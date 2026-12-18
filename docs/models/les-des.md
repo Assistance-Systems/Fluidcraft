@@ -126,9 +126,7 @@ correction Ψ of Spalart et al. (2006). The shielding constants are C_d1 = 20, C
 
 ## Numerics
 
-* **Convection of momentum.** LES takes bounded central differencing: central differencing,
-  biased towards upwind only where the normalised variable shows a sharp jump (the NVD
-  scheme of Jasak, Weller & Gosman 1999 with β_m = 0.1, its least diffusive setting). DES
+* **Convection of momentum.** LES takes plain central differencing (see "Why LES takes plain central differencing" below). DES
   takes the hybrid scheme of Travin et al. (2000): per face a blend σ of upwind-biased
   (linear upwind) and central differencing, σ → 0 where the eddies are resolved and σ → 1 in
   the RANS regions and in irrotational flow, with the blending function of Strelets (2001)
@@ -139,9 +137,38 @@ correction Ψ of Spalart et al. (2006). The shielding constants are C_d1 = 20, C
   the Courant number: ½ for LES in the smallest cell (V^(1/3)) at the reference speed (the
   fastest inlet, or the starting velocity), 1 for DES in the smallest cell of its LES region
   (cells farther from walls than their longest edge). A time step set on the physics is kept.
+  The time scheme is not loss-free: a Taylor–Green vortex of 8 cells per wavelength that decays
+  for one time unit (the exact solution loses 1.6 % of its energy) loses 3 % more at a Courant
+  number of 0.15 and 5 % more at 0.3, and 10 % more when it is carried along at ten times its own
+  speed; the loss halves with the time step, and tighter linear tolerances or more outer
+  iterations leave it alone (see `fv/tests/les_translating_vortex.rs`).
 * **Inflow.** Inlets carry a steady velocity (and RANS turbulence for DES), so an LES's
   boundary layers and wakes make their own eddies, unless synthetic inflow turbulence is on
   (below).
+
+**Why LES takes plain central differencing.** Until this was changed LES used the bounded
+central scheme (a Gamma-type limiter that turns to upwind at every local extremum of the
+velocity). An upwind face adds a viscosity of about |U| Δx / 2, and U is the whole velocity
+through the face, not its fluctuation. With a mean flow 10 to 25 times the fluctuations (a
+channel, a wake) the scheme's viscosity is hundreds of times the molecular one, where the
+eddy viscosity of the model is 1 to 3 times it, so the scheme, not the model, sets the
+dissipation, and it changes when the same turbulence is seen from a frame that moves
+(Galilean invariance is lost). Measured with the exact solution of a decaying 2D Taylor–Green
+vortex (8 cells per wavelength, `fv/tests/les_translating_vortex.rs`): the bounded scheme
+keeps 0.81 of the exact energy for a vortex at rest and 0.13 when the same vortex is carried
+along at ten times its own speed, plain central differencing 0.97 for both. On the Re_τ = 395
+channel at a coarse 24 × 32 × 24 grid (WALE, 20 time units of statistics, CPU) the bounded
+scheme gave a bulk velocity of 29.65 u_τ against the DNS's 17.54 (+69 %, the near-wall cycle
+broken: u′ 115 % high and v′ 80 % low at y⁺ ≈ 30), plain central differencing 19.25 (+9.8 %).
+Central differencing is the usual choice for LES for this reason: the dissipation of an upwind-biased
+scheme is far larger than the model's (Mittal & Moin 1997), and the numerical errors of low-order
+schemes compete with the subgrid model in any case (Kravchenko & Moin 1997). It does not dissipate,
+so the model has to, and on a grid that is too coarse for it the energy piles up at the cut-off (the shells next to it hold 1.5 to 2.7 times
+the measured energy on the 32³ box of the decaying-turbulence case, and the streamwise
+fluctuations of the coarse channels are 23 to 58 % high at y⁺ 5 to 50 on 24 × 32 × 24 cells and 23 to 36 % on 32 × 48 × 32). The scheme is a property of the
+model, not a setting of the case: LES = central, DES = the blend above, SAS = the bounded
+central scheme (the best-practice guide of Menter 2015 asks for it), and `flow.settings.convection` in the Rust API still
+takes any of them.
 
 ## On the GPU
 
@@ -155,7 +182,7 @@ CPU as before. The CPU path does not change: its results are the same, bit for b
 |---|---|
 | WALE and Smagorinsky (with the van Driest damping next to walls) | the dynamic Smagorinsky model: its test filter averages over the neighbours of every cell |
 | SST-DES, SST-DDES and SST-IDDES, with the hybrid convection of momentum | DES on Spalart–Allmaras, SST-SAS |
-| the bounded central convection of momentum of an LES | |
+| the central convection of momentum of an LES | |
 | periodic pairs of a translation (the x and z sides of a channel) and their drive by a fixed pressure gradient | pairs that rotate, non-conformal interfaces, a drive that holds the bulk velocity or a flow rate |
 | time statistics (see below) | |
 
@@ -260,12 +287,18 @@ resolved, and a RANS-quality grid in the boundary layers (Spalart 2001).
 **LES: partial; DES, DDES, IDDES and SAS: not validated yet.**
 
 * `validation/fv-les-decaying-isotropic` (Comte-Bellot & Corrsin 1971) runs: 32³ cells, WALE and Smagorinsky, a random solenoidal start with the
-  measured spectrum at x/M = 42, compared at 98 and 171 below the box's cut-off (`fv/tests/les_decaying_isotropic.rs`, 104 s). The energy of
-  the shells below 0.96 1/cm is within 10.5 % of the experiment's and the decay between the stations within 1.9 %; all resolved shells hold 9–14 % too little energy
-  and the top shell 78–86 % too little: the bounded central scheme (upwind at local extrema) and the model drain the smallest resolved scales (without an explicit
-  model the resolved energy is within 3 %; plain central differencing piles energy up at the cut-off). The 64³ run is defined, not run. Status **partial**.
+  measured spectrum at x/M = 42, compared at 98 and 171 below the box's cut-off (`fv/tests/les_decaying_isotropic.rs`, about 4 minutes). With the plain central
+  differencing LES takes, the energy of the shells below 0.96 1/cm is 9.6 % high at station 98 and 21.3 % low at 171 with WALE (9.5 % high and 11.7 % low with
+  Smagorinsky), the shells below 0.39 1/cm are 5.6 % and 31.8 % low (3.2 % and 23.6 %), the energy of all resolved shells 28.9 % and 7.7 % high (18.6 % and
+  1.5 %: a pile-up next to the cut-off, where the shells hold 1.5 to 2.7 times the measured energy), and the decay between the stations is 16.5 % (14.5 %) too
+  fast. The bounded central scheme LES had before gave 10.5 % and 1.9 % on the same run, but it drains eddies by the speed of the mean flow (see "Why LES takes
+  plain central differencing"), and this box has no mean flow. At 64³ (WALE, 258 steps) the pile-up in the range the 32³ box resolves is gone (the shells 9–15 hold 0.93 to 1.12 times the measured energy at station 98), the shells 1–8
+  are 7 % low at station 98 and 27 % low at 171, the shells next to the 64³ cut-off hold 1.1 to 1.8 times the measured energy, and the decay between the stations is 23 % too fast. With Smagorinsky (C_s 0.17) at 64³ every shell up to the cut-off is within 18 % (station 98) and 22 % (station 171) of the measured energy and the decay is 13.8 % too fast: the pile-up of the WALE run is its weak eddy viscosity at the cut-off on this grid, not the scheme alone. Status **partial**.
 * `validation/fv-les-channel-retau395` (Moser, Kim & Mansour 1999) runs as a periodic, pressure-gradient-driven case (`fv/tests/les_channel_retau395.rs`; its quick tier,
-  a small mesh over three flow-through times, holds the mean-flow momentum balance to 0.3 %), but its coarse-grid run (an estimated 12 hours) and the DNS rows are not done.
+  a small mesh over three flow-through times, holds the mean-flow momentum balance to 0.3 %), and its DNS rows are in `reference.csv`. On 32 × 48 × 32 cells (Δx⁺ ≈ 78, WALE, CPU, 15 time units of statistics) the bulk velocity is 17.78 u_τ against the DNS's 17.54 (+1.3 %; 19.25 on 24 × 32 × 24 and 29.65 with the bounded scheme), the mean velocity is within 6 % and −u′v′ within 7 % of the DNS over y⁺ 5 to 300, the streamwise fluctuations are 23 to 36 % high and the wall-normal ones 12 to 45 % low near the wall. Not validated: the full-size run (48 × 64 × 48) is waiting for the workstation.
+* The exact test of the momentum convection of an LES is `fv/tests/les_translating_vortex.rs` (no validation case of its own): a Taylor–Green vortex of 8 cells per
+  wavelength, decaying as the exact solution does, at rest and carried along at ten times its own speed. Plain central differencing keeps 0.972 of the exact energy
+  at both speeds, the bounded central scheme 0.815 and 0.131.
 * `validation/fv-les-cylinder-re3900` (Parnaudeau et al. 2008) and `validation/fv-ddes-backstep` (Driver & Seegmiller 1985) are skeletons whose quick tier runs the
   smoke tests in `fv/tests/les_des.rs`.
 * With a free surface: `validation/vof-standing-wave-viscous-decay` (exact viscous decay of a standing wave, Lamb; Chandrasekhar; Prosperetti) runs every model on a
@@ -286,6 +319,11 @@ attached boundary layer, and more).
 * The free-surface (VOF) solver runs LES, DES and SAS too; see
   [Scale-resolving turbulence with a free surface](free-surface-des.md) for what it does and what
   it leaves out.
+* The central part of the DES hybrid convection still uses the bounded central weight (upwind at
+  local extrema of the velocity), the scheme LES left for the reasons under "Why LES takes plain
+  central differencing". Where the blend σ is 0 (resolved eddies) the face value is the bounded
+  central one, so a DES with a fast mean flow through its LES region may be drained the way an
+  LES was. This has not been measured for DES and has not been changed.
 * IDDES uses Gritskevich et al.'s cell size without the wall-normal step of Shur et al.
 * The dynamic model averages its coefficient locally (no homogeneous directions) and clips
   backscatter.
@@ -309,6 +347,8 @@ attached boundary layer, and more).
 * Jarrin, N., Benhamadouche, S., Laurence, D. and Prosser, R., "A synthetic-eddy-method for
   generating inflow conditions for large-eddy simulations", Int. J. Heat Fluid Flow 27,
   585–593, 2006.
+* Kravchenko, A. G. and Moin, P., "On the effect of numerical errors in large eddy simulations
+  of turbulent flows", J. Comput. Phys. 131, 310–322, 1997.
 * Lilly, D. K., "The representation of small-scale turbulence in numerical simulation
   experiments", Proc. IBM Scientific Computing Symposium on Environmental Sciences, 195–210,
   1967; "A proposed modification of the Germano subgrid-scale closure method", Phys. Fluids A
@@ -318,6 +358,8 @@ attached boundary layer, and more).
 * Menter, F. R. and Kuntz, M., "Adaptation of eddy-viscosity turbulence models to unsteady
   separated flow behind vehicles", in The Aerodynamics of Heavy Vehicles: Trucks, Buses, and
   Trains, Lecture Notes in Applied and Computational Mechanics 19, Springer, 339–352, 2004.
+* Mittal, R. and Moin, P., "Suitability of upwind-biased finite difference schemes for
+  large-eddy simulation of turbulent flows", AIAA J. 35(8), 1415–1417, 1997.
 * Mockett, C., Knacke, T. and Thiele, F., "Detection of initial transient and estimation of
   statistical error in time-resolved turbulent flow data", 8th Int. ERCOFTAC Symposium on
   Engineering Turbulence Modelling and Measurements (ETMM8), Marseille, 2010.
@@ -340,6 +382,8 @@ attached boundary layer, and more).
   Comput. Fluid Dyn. 20, 181–195, 2006.
 * Spalart, P. R., "Detached-eddy simulation", Annu. Rev. Fluid Mech. 41, 181–202, 2009.
 * Strelets, M., "Detached eddy simulation of massively separated flows", AIAA 2001-0879, 2001.
+* Taylor, G. I. and Green, A. E., "Mechanism of the production of small eddies from large
+  ones", Proc. R. Soc. Lond. A 158, 499–521, 1937 (the exact vortex of `les_translating_vortex.rs`).
 * Travin, A., Shur, M., Strelets, M. and Spalart, P. R., "Physical and numerical upgrades in the
   detached-eddy simulation of complex turbulent flows", in Advances in LES of Complex Flows,
   Kluwer, 239–254, 2002.

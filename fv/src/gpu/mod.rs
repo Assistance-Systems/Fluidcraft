@@ -182,8 +182,8 @@
 //!   and stay on the CPU (named by [`Simple::gpu_blockers`](crate::simple::Simple::gpu_blockers)).
 //! * **Large-eddy simulation** ([`GpuLes`]): WALE and Smagorinsky (with the van Driest damping next to walls) from the velocity
 //!   gradient, the wall distance and the nearest wall face of each cell the host finds once; no transported field. The wall
-//!   treatment is the SST's wall state (all-y+). The bounded central convection of momentum that a scale-resolving model
-//!   selects ([`crate::scale_resolving::convection`]) is the device's `convection(Convection::BoundedCentral)`. The dynamic
+//!   treatment is the SST's wall state (all-y+). The convection of momentum that a scale-resolving model
+//!   selects ([`crate::scale_resolving::convection`]: central for LES) is the device's `convection(Convection::Central)`. The dynamic
 //!   Smagorinsky model filters over the neighbours of every cell and stays on the CPU.
 //! * **Detached-eddy simulation** ([`GpuDes`], inside [`GpuTurbulence`]): SST-DES, SST-DDES and SST-IDDES: the length-scale
 //!   factor of the k equation's destruction, the shielding function, the LES region and the upwind weight of the hybrid

@@ -11,7 +11,7 @@ separates laminar, the separated shear layers turn turbulent a short way behind 
 and the length of the mean recirculation bubble, the shape of the mean velocity just behind it
 and the shedding frequency all depend on where that transition happens. That makes the case
 sensitive to the subgrid model's eddy viscosity in laminar and transitional flow (where WALE
-is designed to vanish), to numerical dissipation (bounded central differencing) and to the
+is designed to vanish), to numerical dissipation (plain central differencing has none of its own: the model's eddy viscosity is all the dissipation there is) and to the
 length of the time statistics.
 
 ## Reference
@@ -40,8 +40,8 @@ length of the time statistics.
   cells around the cylinder, 32 and 48 across the span, the first cell at y⁺ ≤ 1 (the
   advisor checks it, `bp.les.wall_resolution`), cells in the near wake with sides of about
   equal length.
-* Physics: transient, LES (WALE; dynamic Smagorinsky for comparison), bounded central
-  differencing, automatic time step (Courant 0.5 in the smallest cells).
+* Physics: transient, LES (WALE; dynamic Smagorinsky for comparison), plain central
+  differencing (the LES default since 2026-12-18), automatic time step (Courant 0.5 in the smallest cells).
 * Statistics: automatic start after two flow-throughs; average over at least 50 shedding
   periods (about 240 D/U), spanwise averaging in post-processing.
 
