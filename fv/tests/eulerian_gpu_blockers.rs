@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What the Eulerian two-fluid solver on the device does not have, as `TwoFluid::gpu_blockers` names it (the function needs no GPU and
 //! no cargo feature): laminar flow or k-omega SST turbulence of the continuous phase, with its bubble-induced viscosity, turbulent
-//! dispersion and eddy viscosity in the dispersed phase, with one bubble or particle size, with walls, symmetry sides, inlets, pressure
-//! outlets and degassing surfaces, with or without the lift force and Antal's wall lubrication, has no blockers, and every feature the
-//! device solver lacks is named in plain words, one entry each, so that a case that uses it is told why it runs on the CPU. The precision of
-//! the device's arithmetic (64-bit, 32-bit, the mixed-precision pressure solve) is not among the entries: since work package E5 it is a choice
-//! made when the device solver is built, not a feature of the case, and no case is refused for it.
+//! dispersion and eddy viscosity in the dispersed phase, with one bubble or particle size or with the size classes of a population balance
+//! (carried with the dispersed phase, with the inlets' own class shares and the Sauter mean diameter in the interphase forces, but with neither
+//! break-up nor coalescence), with walls, symmetry sides, inlets, pressure outlets and degassing surfaces, with or without the lift force
+//! and Antal's wall lubrication, has no blockers, and every feature the device solver lacks is named in plain words, one entry each, so that
+//! a case that uses it is told why it runs on the CPU. The precision of the device's arithmetic (64-bit, 32-bit, the mixed-precision
+//! pressure solve) is not among the entries: since work package E5 it is a choice made when the device solver is built, not a feature of
+//! the case, and no case is refused for it.
 
 use fluidcraft_case::eulerian::{LiftModel, TurbulentDispersion, WallLubrication};
 use fluidcraft_case::setup::Setup;
@@ -119,18 +121,129 @@ fn inlets_outlets_and_degassing_are_not_named_but_expanding_gas_is() {
     assert!(named(&b, "gas expansion"), "{b:?}");
 }
 
-#[test]
-fn the_population_balance_and_heat_between_the_phases_are_named() {
-    let pop = setup(
+/// The bubble column's gas with a population balance of the given settings (the `population` object of the model) and the case's boundaries.
+fn with_population(population: Value, boundaries: Value) -> Setup {
+    setup(
         json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.003, "initial": 0.05,
                            "interaction": {"lift": {"type": "none"}, "wall_lubrication": {"type": "none"}}}],
-               "population": {"breakup": {"type": "none"}, "dissipation_floor": 0.1}}),
+               "population": population}),
         json!({}),
-        walls(),
-    );
-    let b = blockers(&pop);
+        boundaries,
+    )
+}
+
+/// The population balance with no break-up and no coalescence, `classes` of them.
+fn transport_only(classes: usize) -> Value {
+    json!({"classes": classes, "breakup": {"type": "none"}, "coalescence": {"type": "none"}, "dissipation_floor": 0.1})
+}
+
+#[test]
+fn the_transport_of_a_population_balance_is_on_the_device_and_its_kernels_are_named() {
+    // the size classes carried with the dispersed phase: from the fewest to the most the model allows (the device carries up to 64), with the
+    // diameters given or automatic
+    for population in [
+        transport_only(2),
+        transport_only(10),
+        transport_only(40),
+        json!({"classes": 12, "smallest": 0.001, "largest": 0.008, "breakup": {"type": "none"}, "coalescence": {"type": "none"}}),
+    ] {
+        let s = with_population(population.clone(), walls());
+        let (run, _) = eulerian_run(&s, "Column", column(2, 6, 0.02, 0.06)).unwrap();
+        assert!(run.solver.pop.is_some() && run.solver.settings.population.is_some());
+        let b = run.solver.gpu_blockers();
+        assert!(b.is_empty(), "{population}: {b:?}");
+    }
+    // with inlets that bring bubbles of their own sizes, an outlet and a degassing surface
+    let inlets = json!([{"name": "Sparger", "surfaces": ["bottom"], "type": "inlet", "speed": 0.0, "direction": [0.0, 1.0, 0.0],
+                         "eulerian": {"type": "inflow", "phases": [{"phase": "Air", "fraction": 1.0, "velocity": [0.0, 0.1, 0.0], "diameter": 0.0055}]}},
+                        {"name": "Sides", "surfaces": ["left", "right"], "type": "symmetry"},
+                        {"name": "Top", "surfaces": ["top"], "type": "outlet", "pressure": 0.0}]);
+    let s = with_population(transport_only(10), inlets);
+    let (run, _) = eulerian_run(&s, "Column", column(2, 6, 0.02, 0.06)).unwrap();
+    assert!(!run.solver.settings.inlet_diameters.is_empty(), "the inlet has its own bubble size");
+    assert_eq!(run.solver.gpu_blockers(), Vec::<String>::new());
+
+    // each kernel is named by its own words, one entry for each: the break-up and the coalescence of the model's defaults (Luo and Svendsen,
+    // Prince and Blanch) and the two constant kernels of the checks against exact solutions
+    let kernels = [
+        (json!({"type": "luo_svendsen"}), json!({"type": "none"}), vec!["population break-up (Breakup::LuoSvendsen)"]),
+        (json!({"type": "constant", "frequency": 0.5}), json!({"type": "none"}), vec!["population break-up at a constant frequency (Breakup::Constant)"]),
+        (json!({"type": "none"}), json!({"type": "prince_blanch"}), vec!["population coalescence (Coalescence::PrinceBlanch)"]),
+        (json!({"type": "none"}), json!({"type": "constant", "rate": 1e-6}), vec!["population coalescence at a constant rate (Coalescence::Constant)"]),
+        (
+            json!({"type": "luo_svendsen"}),
+            json!({"type": "prince_blanch"}),
+            vec!["population break-up (Breakup::LuoSvendsen)", "population coalescence (Coalescence::PrinceBlanch)"],
+        ),
+        (
+            json!({"type": "constant", "frequency": 0.5}),
+            json!({"type": "constant", "rate": 1e-6}),
+            vec!["population break-up at a constant frequency (Breakup::Constant)", "population coalescence at a constant rate (Coalescence::Constant)"],
+        ),
+    ];
+    for (breakup, coalescence, want) in kernels {
+        let s = with_population(json!({"classes": 10, "breakup": breakup, "coalescence": coalescence}), walls());
+        let (run, _) = eulerian_run(&s, "Column", column(2, 6, 0.02, 0.06)).unwrap();
+        let b = run.solver.gpu_blockers();
+        println!("{breakup} and {coalescence}: {b:#?}");
+        assert_eq!(b, want, "{breakup} and {coalescence}");
+    }
+    // the model's own defaults of the two kernels (a population with no kernel given)
+    let s = with_population(json!({"classes": 10}), walls());
+    let (run, _) = eulerian_run(&s, "Column", column(2, 6, 0.02, 0.06)).unwrap();
+    let b = run.solver.gpu_blockers();
+    assert!(named(&b, "population break-up (Breakup::LuoSvendsen)") && named(&b, "population coalescence (Coalescence::PrinceBlanch)") && b.len() == 2, "{b:?}");
+}
+
+#[test]
+fn more_size_classes_than_the_device_carries_are_named_once_and_the_most_it_carries_are_not() {
+    let s = with_population(transport_only(10), walls());
+    let (mut run, _) = eulerian_run(&s, "Column", column(2, 6, 0.02, 0.06)).unwrap();
+    assert!(run.solver.gpu_blockers().is_empty());
+    let diameters = |n: usize| -> Vec<f64> { (0..n).map(|i| 0.001 * 12.0f64.powf(i as f64 / (n - 1) as f64)).collect() };
+    // the model allows 40 classes; the settings of a solver made by hand can have more, which the device refuses by name, the case's settings
+    // and the state's population balance counted as one entry
+    for (n, named_too_many) in [(fluidcraft_fv::eulerian::GPU_POP_CLASSES_MAX, false), (fluidcraft_fv::eulerian::GPU_POP_CLASSES_MAX + 1, true), (100, true)] {
+        run.solver.settings.population.as_mut().unwrap().diameters = diameters(n);
+        run.solver.pop.as_mut().unwrap().s.diameters = diameters(n);
+        let b = run.solver.gpu_blockers();
+        println!("{n} classes: {b:?}");
+        assert_eq!(b.len(), usize::from(named_too_many), "{n} classes: {b:?}");
+        if named_too_many {
+            assert!(named(&b, "a population balance of more than 64 size classes (PopSettings::diameters)"), "{b:?}");
+        }
+    }
+    assert_eq!(fluidcraft_fv::eulerian::GPU_POP_CLASSES_MAX, 64);
+}
+
+#[test]
+fn gas_expansion_with_a_population_balance_and_heat_between_the_phases_are_named() {
+    // the gas that expands with the depth is not on the device (work package E9), with a population balance or without: it is named, and
+    // the transport of the classes is not
+    let deep = |population: Option<Value>| {
+        let mut e = json!({"phases": [{"name": "Air", "material": {"type": "bubbles", "gas": "air"}, "diameter": 0.004,
+                                       "interaction": {"lift": {"type": "none"}, "wall_lubrication": {"type": "none"}}}], "gas_expansion": true});
+        if let Some(p) = population {
+            e["population"] = p;
+        }
+        setup(
+            e,
+            json!({}),
+            json!([{"name": "Sparger", "surfaces": ["bottom"], "type": "inlet", "speed": 0.0, "direction": [0.0, 1.0, 0.0],
+                    "eulerian": {"type": "inflow", "phases": [{"phase": "Air", "fraction": 0.02, "velocity": [0.0, 0.2, 0.0]}]}},
+                   {"name": "Sides", "surfaces": ["left", "right"], "type": "symmetry"},
+                   {"name": "Top", "surfaces": ["top"], "type": "outlet", "pressure": 0.0}]),
+        )
+    };
+    let b = blockers(&deep(Some(transport_only(10))));
     println!("{b:#?}");
-    assert!(named(&b, "population balance"), "{b:?}");
+    assert_eq!(b.len(), 1, "{b:?}");
+    assert!(named(&b, "gas expansion"), "{b:?}");
+    // with the kernels too, each is named as well
+    let b = blockers(&deep(Some(json!({"classes": 10}))));
+    println!("{b:#?}");
+    assert_eq!(b.len(), 3, "{b:?}");
+    assert!(named(&b, "gas expansion") && named(&b, "population break-up") && named(&b, "population coalescence"), "{b:?}");
 
     let heated = setup(
         json!({"phases": [{"name": "Sand", "material": {"type": "particles", "name": "Sand", "density": 2650.0}, "diameter": 1e-3, "initial": 0.1,
@@ -142,8 +255,8 @@ fn the_population_balance_and_heat_between_the_phases_are_named() {
     println!("{b:#?}");
     assert!(named(&b, "interphase heat transfer"), "{b:?}");
     // the precision of the device's arithmetic is a choice of the device solver, never a reason to run a case on the CPU (work package E5)
-    let wants_everything = blockers(&pop).into_iter().chain(b);
-    assert!(!wants_everything.into_iter().any(|x| x.contains("precision") || x.contains("32-bit") || x.contains("mixed")));
+    let everything = blockers(&deep(Some(json!({"classes": 10})))).into_iter().chain(b);
+    assert!(!everything.into_iter().any(|x| x.contains("precision") || x.contains("32-bit") || x.contains("mixed")));
 }
 
 #[test]

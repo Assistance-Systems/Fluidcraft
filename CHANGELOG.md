@@ -8,6 +8,35 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **The Eulerian two-fluid model on the GPU path carries the size classes of a population balance and uses the Sauter diameter in every
+  interphase force.** `GpuTwoFluid` now runs cases with a population balance whose break-up and coalescence are both `none` (a case file
+  takes 2 to 40 size classes, the device up to 64): the classes are carried with the dispersed volume flux in the sub-stepped transport
+  exactly as the CPU does (the face value each class gets is the CPU's, the classes are scaled back to the cell's volume fraction after each
+  sub-step), each cell's Sauter mean diameter is set once per step after the transport and is the diameter the drag, the lift, the
+  lubrication, the bubble-induced viscosity and the dispersion read, the inlets take their own class shares, and the device keeps the
+  classes in chunks of eight per cell. `to_host` hands over the class fractions and the Sauter diameters, `load` takes them (a state whose
+  class count or class diameters differ from the device's is refused by name), and the Sauter diameter and the interfacial area density in
+  the field output follow from them. `TwoFluid::gpu_blockers()` no longer names a population balance without kernels; the break-up (Luo and
+  Svendsen's, a constant frequency), the coalescence (Prince and Blanch's, a constant rate) and more than 64 classes are named one by one,
+  and gas expansion, heat between the phases and periodic faces still send the run to the CPU, named. A step still costs 7 submissions and
+  7 read-backs, and 8 and 8 with k-ω SST, in both precisions; the population adds only dispatches (three per chunk of classes and planned
+  sub-step, one per chunk for the diameter: 20 more in the test column of 8 x 32 cells with ten classes, 752 against 732 laminar and 894
+  against 874 with SST in 64-bit numbers, 462 against 442 and 606 against 586 in 32-bit ones) and about 2 to 4 % of a step's time on a
+  software Vulkan device. The CPU's results are unchanged, bit for bit. On that device in 64-bit numbers the transport stage on a stirred
+  swarm (clipping at a full cell included) gives the CPU's volume fraction, every class and the Sauter diameter to the last bit for 2, 8,
+  9, 17 and 64 classes and the same number of sub-steps (up to 108), and the classes add up to the cell's volume fraction to 6.7e-16.
+  Runs against the CPU's own time steps agree to the following: bubble columns of 8 x 32 cells with ten classes (30 steps) to 1.0e-10 in
+  the fields, 6.2e-13 in the volume fraction, 2.2e-13 in the classes, 4.6e-14 in the Sauter diameter and 2.8e-11 in the ledger (with the
+  mixed-precision pressure solve over 20 steps 6.4e-11, 3.6e-13 and 3.7e-14 in the fields, the classes and the diameter); a k-ω SST column
+  with Tomiyama's lift, Antal's lubrication and Lopez de Bertodano's dispersion (20 steps) to 9.6e-12 in the fields, 6.2e-12 in the
+  turbulence, 3.6e-13 in the classes and 3.6e-14 in the diameter; a distorted three-dimensional box under a tilted gravity (12 steps) to
+  1.8e-12 in the fields and 1.4e-13 in the classes. The population moves the device's own volume fraction by 9.2e-2 in the columns, 0.13 in
+  the SST column and 6.1e-2 in the box, so the agreement shows that it is at work, and a population whose volume sits in one class of the
+  phase's own diameter reproduces the run without a population to 4.4e-13. In 32-bit numbers the columns agree to 9.7e-5 in the fields,
+  6.7e-7 in the volume fraction, 4.1e-7 in the classes and 1.9e-7 in the diameter. A state with a population goes to the host, round
+  trips unchanged in both precisions, and the CPU goes on from it to 2e-13. Tests in `fv/tests/gpu_eulerian_pop.rs` and
+  `fv/tests/eulerian_gpu_blockers.rs`. The speed on a real card is not measured yet. See
+  [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
 - **The Eulerian two-fluid model on the GPU path runs in 32-bit numbers and with the mixed-precision pressure solve, falls back when its
   multigrid solve fails, and costs the host a submission less per step.** `GpuTwoFluid` no longer refuses `Precision::F32` or
   `DeviceMethod::PcgAmgMixed` (64-bit state, the multigrid cycle in 32-bit numbers as the preconditioner of a 64-bit conjugate-gradient

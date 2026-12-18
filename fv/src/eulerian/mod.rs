@@ -71,6 +71,7 @@ use crate::solve::{self, Controls};
 use crate::turbulence::{Model, Turbulence};
 use crate::{grad, FvMesh, PatchKind, V3};
 use fluidcraft_case::eulerian::{Pair, TurbulentDispersion, WallLubrication};
+use fluidcraft_case::eulerian_pop::{Breakup, Coalescence};
 use fluidcraft_mesh::geom::{cross, dot, norm, scale, sub};
 
 /// The smallest volume fraction a phase's momentum equation is divided by: where a phase is
@@ -83,6 +84,9 @@ const TD_ALPHA_C_FLOOR: f64 = 0.2;
 const SUBSTEP_COURANT: f64 = 0.45;
 /// At most this many volume-fraction sub-steps per time step.
 const MAX_SUBSTEPS: usize = 1000;
+/// The most size classes of a population balance the solver on the device carries (`gpu::NC_MAX`, cargo feature `gpu`); a case with more is
+/// named by [`TwoFluid::gpu_blockers`]. The case file takes 2 to 40.
+pub const GPU_POP_CLASSES_MAX: usize = 64;
 
 /// What a mesh patch does with the two phases.
 #[derive(Clone, Debug, PartialEq)]
@@ -619,24 +623,28 @@ impl TwoFluid {
     /// model of the continuous phase (with the bubble-induced viscosity, the turbulent dispersion of Burns and of
     /// Lopez de Bertodano, and the continuous phase's eddy viscosity in the dispersed phase), with wall, slip,
     /// empty, inlet, pressure-outlet and degassing patches (and the ledger of what crosses them), one bubble or
-    /// particle diameter at constant densities, the five drag laws with the packing limit, the virtual mass, the
-    /// lift force (none, constant or Tomiyama's) and Antal's wall lubrication, and it controls the time step
-    /// ([`TwoFluid::max_dt`]); everything else is named here (the name of the feature and, in brackets, the setting
-    /// that asks for it) and the caller runs the case on the CPU. The turbulence models and options that are not
-    /// on the device (the k-ε family, Wilcox's k-ω, the curvature correction, the quadratic constitutive relation,
+    /// particle diameter at constant densities or the size classes of a population balance carried with the
+    /// dispersed phase (up to [`GPU_POP_CLASSES_MAX`] of them, with the inlets' own class shares) and the Sauter
+    /// mean diameter of each cell in the interphase forces, the five drag laws with the packing limit, the virtual
+    /// mass, the lift force (none, constant or Tomiyama's) and Antal's wall lubrication, and it controls the time
+    /// step ([`TwoFluid::max_dt`]). Everything else is named here (the name of the feature and, in brackets, the
+    /// setting that asks for it) and the caller runs the case on the CPU: of a population balance the break-up and the
+    /// coalescence kernel it uses (Luo and Svendsen's or the constant break-up, Prince and Blanch's or the constant
+    /// coalescence: nothing moves volume between the classes on the device) and more classes than the device carries;
+    /// heat between the phases, gas expansion and periodic faces or interfaces. The turbulence models and options that
+    /// are not on the device (the k-ε family, Wilcox's k-ω, the curvature correction, the quadratic constitutive relation,
     /// rough walls) are named by [`Turbulence::gpu_blockers`]; the detached-eddy and large-eddy variants it accepts
     /// for other solvers are named here, since the two-fluid solver on the device has the plain SST only. The precision of
     /// the device's arithmetic (64-bit, 32-bit, or the mixed-precision pressure solve) is not a feature of the case but a
     /// choice made when the device solver is built, so it is never named here.
     pub fn gpu_blockers(&self) -> Vec<String> {
-        let mut v = Vec::new();
+        let mut v = self.population_blockers();
         let mut no = |cond: bool, what: &str| {
             if cond {
                 v.push(what.to_string());
             }
         };
         let st = &self.settings;
-        no(st.population.is_some() || self.pop.is_some(), "a population balance of the dispersed phase (Settings::population)");
         no(st.heat.is_some() || self.heat.is_some(), "interphase heat transfer (Settings::heat)");
         no(st.gas.is_some() || self.gas.is_some(), "gas expansion (Settings::gas)");
         no(self.m.mesh.coupled().is_some(), "periodic faces or interfaces (the device has no periodic pairs in this solver)");
@@ -649,6 +657,35 @@ impl TwoFluid {
             v.extend(b);
         }
         v
+    }
+
+    /// What of the population balance the device does not have ([`TwoFluid::gpu_blockers`]): the break-up and coalescence kernels (the device
+    /// carries the classes with the dispersed phase and makes the Sauter mean diameters, nothing moves volume between the classes there) and
+    /// more classes than it carries.
+    fn population_blockers(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for ps in self.pop.iter().map(|p| &p.s).chain(self.settings.population.iter()) {
+            let mut named = Vec::new();
+            match ps.breakup {
+                Breakup::None => {}
+                Breakup::LuoSvendsen { .. } => named.push("population break-up (Breakup::LuoSvendsen)".to_string()),
+                Breakup::Constant { .. } => named.push("population break-up at a constant frequency (Breakup::Constant)".to_string()),
+            }
+            match ps.coalescence {
+                Coalescence::None => {}
+                Coalescence::PrinceBlanch { .. } => named.push("population coalescence (Coalescence::PrinceBlanch)".to_string()),
+                Coalescence::Constant { .. } => named.push("population coalescence at a constant rate (Coalescence::Constant)".to_string()),
+            }
+            if ps.diameters.len() > GPU_POP_CLASSES_MAX {
+                named.push(format!("a population balance of more than {GPU_POP_CLASSES_MAX} size classes (PopSettings::diameters)"));
+            }
+            for what in named {
+                if !out.contains(&what) {
+                    out.push(what);
+                }
+            }
+        }
+        out
     }
 
     /// One time step of `dt` s.

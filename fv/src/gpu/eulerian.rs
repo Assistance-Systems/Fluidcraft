@@ -1,18 +1,20 @@
 //! The Eulerian two-fluid solver on the device: [`GpuTwoFluid`] runs [`TwoFluid::step`] (volume-fraction transport, the
 //! momentum operators of both phases, the partial elimination of drag, the pressure equation with its three correctors, and the
 //! turbulence of the continuous phase) on fields that stay on the device (work packages E1, the closed box, E2, the open
-//! boundaries and the ledger, E3, the lateral forces and the time-step control, E4, the turbulence, and E5, the precision and the
-//! robustness of the pressure solve, of the Eulerian port).
+//! boundaries and the ledger, E3, the lateral forces and the time-step control, E4, the turbulence, E5, the precision and the
+//! robustness of the pressure solve, and E6, the size classes of a population balance, of the Eulerian port).
 //!
 //! What runs on the device: laminar flow or the k-ω SST model of the continuous phase, with wall, slip, empty, inlet, pressure-outlet
-//! and degassing patches, one bubble or particle diameter at constant densities, the five drag laws with the packing limit, virtual
-//! mass with its convective parts, the lift force (none, a constant coefficient, or Tomiyama's) and Antal's wall lubrication, Sato's
-//! bubble-induced viscosity, the turbulent dispersion of Burns and of Lopez de Bertodano, the continuous phase's eddy viscosity in the
-//! dispersed phase, the pinned pressure of a domain without a pressure outlet and the pressure held by the outlets of one with, the
-//! level flux of the degassing surface, and the ledger of what crosses the boundaries ([`GpuTwoFluid::ledger`],
-//! [`GpuTwoFluid::volumes`], [`GpuTwoFluid::holdup`], [`GpuTwoFluid::imbalance`]); the time step is controlled on the device
-//! ([`GpuTwoFluid::max_dt`], [`GpuTwoFluid::courant`]). [`TwoFluid::gpu_blockers`] names everything else (the other turbulence models and
-//! the options of the turbulence that the device does not have, the population balance, heat, gas expansion, periodic faces) and
+//! and degassing patches, one bubble or particle diameter at constant densities or the size classes of a population balance carried
+//! with the dispersed phase (up to [`NC_MAX`] of them, with the inlets' own class shares) and the Sauter mean diameter of every cell in
+//! the interphase forces, the five drag laws with the packing limit, virtual mass with its convective parts, the lift force (none, a
+//! constant coefficient, or Tomiyama's) and Antal's wall lubrication, Sato's bubble-induced viscosity, the turbulent dispersion of Burns
+//! and of Lopez de Bertodano, the continuous phase's eddy viscosity in the dispersed phase, the pinned pressure of a domain without a
+//! pressure outlet and the pressure held by the outlets of one with, the level flux of the degassing surface, and the ledger of what
+//! crosses the boundaries ([`GpuTwoFluid::ledger`], [`GpuTwoFluid::volumes`], [`GpuTwoFluid::holdup`], [`GpuTwoFluid::imbalance`]); the
+//! time step is controlled on the device ([`GpuTwoFluid::max_dt`], [`GpuTwoFluid::courant`]). [`TwoFluid::gpu_blockers`] names everything
+//! else (the other turbulence models and the options of the turbulence that the device does not have, the break-up and coalescence of the
+//! population balance and more classes than the device carries, heat, gas expansion, periodic faces) and
 //! [`GpuTwoFluid::new`] refuses such a case. Both precisions run (`Precision::F64` and `Precision::F32`), and the pressure equation can be
 //! solved with the mixed-precision multigrid ([`DeviceMethod::PcgAmgMixed`]); which precision suits which case is the decision table of
 //! the module documentation of `gpu` (work package E5).
@@ -27,15 +29,20 @@
 //!    A sub-step is the inner faces' flux (`k_eu_aface`), the boundary faces' (`k_eu_abnd`: an inlet's own phase fluxes, an outlet's
 //!    upwind flux and drift, a degassing face's dispersed outflow) with the booking of what crossed in per-face accumulators, split by
 //!    sign per face and sub-step as the CPU's ledger does, and the update of the cells (`k_eu_aupd`); the step's last submission sums the
-//!    accumulators over the faces into the control block, which the host adds to the ledger. With turbulent dispersion the diffusivity
-//!    of the volume fraction (Burns': the eddy viscosity over the turbulent Prandtl number and the larger of the continuous fraction
-//!    and 0.2; Lopez de Bertodano's: the coefficient times the density and k over the drag per fraction) is formed once per step from the
-//!    eddy viscosity, k, the fractions and the velocities of its start (`k_eu_dcell`, then `k_eu_dface` with the face's geometry factor),
-//!    adds `- D |S|^2/(d.S) (alpha_N - alpha_P)` to each inner face's flux in every sub-step and `2 D |S|^2/(d.S)` to the face's rate in
-//!    the count of sub-steps (`k_eu_rate`), so that the device decides the CPU's count;
+//!    accumulators over the faces into the control block, which the host adds to the ledger. With a population balance the size classes
+//!    move in the same sub-steps (`k_eu_popshare` and `k_eu_popadv` after the fluxes and before the update, `k_eu_renorm` after it, once
+//!    for each chunk of eight classes) and the Sauter mean diameters of the cells are made again (`k_eu_d32`) at the end of the transport.
+//!    With turbulent dispersion the diffusivity of the volume fraction (Burns': the eddy viscosity over the turbulent Prandtl number and
+//!    the larger of the continuous fraction and 0.2; Lopez de Bertodano's: the coefficient times the density and k over the drag per
+//!    fraction) is formed once per step from the eddy viscosity, k, the fractions and the velocities of its start (`k_eu_dcell`, then
+//!    `k_eu_dface` with the face's geometry factor), adds `- D |S|^2/(d.S) (alpha_N - alpha_P)` to each inner face's flux in every
+//!    sub-step and `2 D |S|^2/(d.S)` to the face's rate in the count of sub-steps (`k_eu_rate`), so that the device decides the CPU's
+//!    count;
 //! 3. three pressure correctors (`TwoFluid::settings.correctors`): the drag, virtual-mass and viscosity of every cell
 //!    (`k_eu_pair`: the continuous phase's is the molecular one plus the eddy viscosity plus Sato's `bit alpha d |u_r|` of the corrector's own
-//!    velocities, the dispersed phase's the molecular one plus, when the setting is on, the eddy viscosity; `k_eu_bnu` makes the boundary
+//!    velocities, the dispersed phase's the molecular one plus, when the setting is on, the eddy viscosity; with a population balance the
+//!    diameter `d` and the Eotvos number of the drag laws are each cell's own, from `k_eu_d32`, in the drag, the viscosity, the lift force,
+//!    the wall lubrication and the dispersion; `k_eu_bnu` makes the boundary
 //!    faces' viscosity, the wall treatment's `wall_nu` of the turbulence on no-slip walls), the explicit forces (`k_eu_force`: the virtual mass's convective parts, the lift force from the curl of the continuous
 //!    phase's velocity, Antal's wall lubrication from the wall distance and normal that the host uploads once), the momentum operators of the phases (`k_eu_opface`, `k_eu_opbnd`, `k_eu_opcell`: upwind
 //!    convection in non-conservative form, diffusion, boundary shares, the diagonal and H), the elimination
@@ -88,11 +95,12 @@ use super::geom::{pack, unpack};
 use super::krylov::DeviceMethod;
 use super::turb::GpuTurbulence;
 use crate::amg::AmgSettings;
-use crate::eulerian::{Ledger, PatchBc, Settings, StepStats, TwoFluid};
+use crate::eulerian::popbal::PopBal;
+use crate::eulerian::{Ledger, PatchBc, Settings, StepStats, TwoFluid, GPU_POP_CLASSES_MAX};
 use crate::field::Bc;
 use crate::ops::TimeScheme;
 use crate::solve::{Controls, SolveInfo};
-use fluidcraft_case::eulerian::{Contamination, DragLaw, LiftModel, Pair, TurbulentDispersion, WallLubrication, PACKING_DRAG, PACKING_RAMP};
+use fluidcraft_case::eulerian::{Contamination, DragLaw, LiftModel, Pair, TurbulentDispersion, WallLubrication, G0, PACKING_DRAG, PACKING_RAMP};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -106,6 +114,18 @@ const LADDER_GRACE: f64 = 10.0;
 
 /// The most sub-steps of the volume fraction's transport in a step (the CPU's; their Courant number, 0.45, is in `eulerian.wgsl`).
 const MAX_SUBSTEPS: usize = 1000;
+
+/// The most size classes of a population balance the device carries (work package E6). The classes are kept 8 to an array of 8 planes of the
+/// cells (`ceil(classes / 8)` arrays, 8 bytes a class and cell in 64-bit numbers), and the class table, the shares and the diameters of the
+/// cells add a few numbers per cell; a case with more classes is refused by name ([`TwoFluid::gpu_blockers`]). The case file takes 2 to 40.
+pub const NC_MAX: usize = GPU_POP_CLASSES_MAX;
+
+/// The classes in one array of the population balance's fractions (the planes of one chunk).
+const POP_CHUNK: usize = 8;
+
+/// The cube root of the volume of a bubble against its reference volume that goes into the diameter the interphase forces use
+/// (`TwoFluid::pair_at`): 1 until the expansion of the gas is on the device (work package E9), where each cell's own comes in instead.
+const VOLUME_SCALE_CBRT: f64 = 1.0;
 
 static WIDEST: Mutex<(usize, &'static str)> = Mutex::new((0, ""));
 
@@ -206,8 +226,12 @@ impl PressureReport {
 /// which waits for every phase (the submissions that a normal step merges are then separate: the sum is more than the unprofiled step's time).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EulerianTimes {
-    /// The transport of the volume fraction: its sub-steps with the ledger and the read-back of the control block.
+    /// The transport of the volume fraction: its sub-steps with the ledger and the read-back of the control block (the population balance's
+    /// part of them is in `population`).
     pub transport: f64,
+    /// The population balance's part of the transport: the size classes' advection and renormalisation in every sub-step and the Sauter mean
+    /// diameter of the step's end; 0 without a population balance.
+    pub population: f64,
     /// The assembly of the correctors: the phase pair's terms, the forces, the momentum operators, the elimination of drag and the pressure
     /// matrix (all correctors, and the projection of the first step).
     pub assembly: f64,
@@ -239,6 +263,197 @@ const CTL_LEDGER: usize = 17;
 const CTL_LEVEL: usize = 23;
 const CTL_VOLUMES: usize = 29;
 const CTL_LEN: usize = 32;
+
+/// The ops of one sub-step of the volume fraction's transport, in the order they run: the fluxes (the inner faces', and the boundary faces' when
+/// the case has open ones), the advection of the size classes (a population balance: per chunk the donors' shares, then the advection, which need
+/// the fractions the sub-step began with), the update of the volume fraction and the renormalisation of the classes to the new fraction.
+struct SubOps {
+    flux: Vec<Op>,
+    advect: Vec<Op>,
+    update: Op,
+    renormalise: Vec<Op>,
+}
+
+impl SubOps {
+    fn push_to(&self, plan: &mut Plan) {
+        for op in self.flux.iter().chain(&self.advect) {
+            plan.push(Step::Dispatch(op.clone()));
+        }
+        plan.push(Step::Dispatch(self.update.clone()));
+        for op in &self.renormalise {
+            plan.push(Step::Dispatch(op.clone()));
+        }
+    }
+}
+
+/// The population balance on the device (work package E6): the volume fractions of the size classes and what the transport and the interphase
+/// forces make of them. The classes are kept in chunks of [`POP_CHUNK`] (see the head of `eulerian.wgsl`).
+struct PopDev {
+    classes: usize,
+    patches: usize,
+    /// The class diameters of the case the device was made from (a state with other classes is refused).
+    diameters: Vec<f64>,
+    /// The volume fraction of the classes: chunk k holds classes 8 k to 8 k + 7 in 8 planes of the cells (planes past the last class stay zero).
+    frac: Vec<GpuArray>,
+    /// The donors' class shares of the chunk in the sub-step (8 planes of the cells), and the running total of a cell's classes.
+    share: GpuArray,
+    total: GpuArray,
+    /// The cells' diameters (4 planes): the Sauter mean diameter, the diameter of the interphase forces, and the Eotvos numbers of that diameter
+    /// and of the bubble's largest horizontal size.
+    dia: GpuArray,
+    /// The class table (the diameter of the settings, the constants of the Eotvos numbers, the classes' diameters and volumes, the default
+    /// and the inlet shares, the patches' flags).
+    tab: GpuArray,
+    /// Tomiyama's lift is on: the cells' Eotvos number of the bubble's largest horizontal size is wanted.
+    tomiyama: bool,
+    /// The Sauter mean diameters of the cells from the classes (one op per chunk), which the end of every transport runs.
+    d32: Plan,
+}
+
+impl PopDev {
+    fn new(dev: &FvDevice, s: &TwoFluid) -> Result<PopDev, String> {
+        let pop = s.pop.as_ref().ok_or("the case has no population balance")?;
+        let classes = pop.n_classes();
+        if classes > NC_MAX {
+            return Err(format!("a population balance of {classes} size classes (the device carries at most {NC_MAX})"));
+        }
+        let (n, patches) = (dev.n_cells(), s.bcs.len());
+        let (ctx, prec) = (dev.ctx.clone(), dev.prec);
+        let chunks = classes.div_ceil(POP_CHUNK);
+        let frac = (0..chunks).map(|k| GpuArray::new(&ctx, prec, &format!("pop-fractions-{k}"), n, POP_CHUNK)).collect::<Result<Vec<_>, _>>()?;
+        let share = GpuArray::new(&ctx, prec, "pop-shares", n, POP_CHUNK)?;
+        let total = GpuArray::new(&ctx, prec, "pop-total", n, 1)?;
+        let dia = GpuArray::new(&ctx, prec, "pop-diameters", n, 4)?;
+        let tab = GpuArray::new(&ctx, prec, "pop-table", Self::table_len(classes, patches), 1)?;
+        let tomiyama = matches!(s.settings.pair.lift, LiftModel::Tomiyama);
+        let mut pd = PopDev { classes, patches, diameters: pop.s.diameters.clone(), frac, share, total, dia, tab, tomiyama, d32: Plan::new() };
+        let mut d32 = Plan::new();
+        for ch in 0..chunks {
+            let flags = u32::from(ch + 1 == chunks) | (u32::from(tomiyama) << 1);
+            let mut ints = pd.ints(ch, 0);
+            ints[5] = flags;
+            push(&mut d32, eop(dev, "k_eu_d32", &[], &[(Ia, &pd.frac[ch].buf), (Ic, &pd.tab.buf), (Oa, &pd.dia.buf)], &[], &ints, n))?;
+        }
+        pd.d32 = d32;
+        Ok(pd)
+    }
+
+    fn chunks(&self) -> usize {
+        self.frac.len()
+    }
+
+    /// The first class of chunk `ch` and how many classes it holds.
+    fn span(&self, ch: usize) -> (usize, usize) {
+        let first = ch * POP_CHUNK;
+        (first, POP_CHUNK.min(self.classes - first))
+    }
+
+    /// The integers of the population kernels (see the head of the section in `eulerian.wgsl`): the chunk's first class and class count, the
+    /// number of classes and of patches, the sub-step `k`, the flags (0).
+    fn ints(&self, ch: usize, k: u32) -> [u32; 6] {
+        let (first, m) = self.span(ch);
+        [first as u32, m as u32, self.classes as u32, k, self.patches as u32, 0]
+    }
+
+    fn table_len(classes: usize, patches: usize) -> usize {
+        4 + 3 * classes + patches * classes + patches
+    }
+
+    /// The class table from the host's state: the settings' diameter (what a cell without dispersed volume has), g |rho_c - rho_d| and the surface
+    /// tension (the Eotvos numbers, in the host's order of operations), the classes' diameters and volumes, the default shares, and the shares of the
+    /// patches that bring their own (an inlet whose bubbles have a diameter of their own) with a flag each.
+    fn table(s: &TwoFluid, pop: &PopBal) -> Result<Vec<f64>, String> {
+        let (ncl, np) = (pop.n_classes(), s.bcs.len());
+        if pop.inlet.len() != np || pop.default_share.len() != ncl || pop.x.len() != ncl {
+            return Err("the population balance's shares do not fit its classes and the case's patches".into());
+        }
+        let pr = &s.settings.pair;
+        let g = if pr.gravity > 0.0 { pr.gravity } else { G0 };
+        let mut t = vec![0.0; Self::table_len(ncl, np)];
+        t[0] = pop.s.diameter;
+        t[1] = g * (pr.rho_c - pr.rho_d).abs();
+        t[2] = pr.surface_tension;
+        t[4..4 + ncl].copy_from_slice(&pop.s.diameters);
+        t[4 + ncl..4 + 2 * ncl].copy_from_slice(&pop.x);
+        t[4 + 2 * ncl..4 + 3 * ncl].copy_from_slice(&pop.default_share);
+        for (k, share) in pop.inlet.iter().enumerate() {
+            // the host takes a patch's own shares only on an inlet (`PopBal::advect`)
+            if matches!(s.bcs[k], PatchBc::Inlet { .. }) && !share.is_empty() {
+                if share.len() != ncl {
+                    return Err(format!("the inlet shares of patch {k} are for {} classes, the population has {ncl}", share.len()));
+                }
+                let at = 4 + 3 * ncl + k * ncl;
+                t[at..at + ncl].copy_from_slice(share);
+                t[4 + 3 * ncl + np * ncl + k] = 1.0;
+            }
+        }
+        Ok(t)
+    }
+
+    /// The population balance of the host must be the device's: the same classes.
+    fn check(&self, pop: &PopBal) -> Result<(), String> {
+        if pop.n_classes() != self.classes {
+            return Err(format!("the population balance has {} size classes and the device's has {}: make a new GpuTwoFluid", pop.n_classes(), self.classes));
+        }
+        if pop.s.diameters != self.diameters {
+            return Err("the population balance's class diameters differ from the device's: make a new GpuTwoFluid".into());
+        }
+        Ok(())
+    }
+
+    /// Write the host's classes, the Sauter mean diameters as they are and what the interphase forces make of them, and the class table.
+    fn load(&self, s: &TwoFluid) -> Result<(), String> {
+        let pop = s.pop.as_ref().ok_or("the device has a population balance and the case has none")?;
+        self.check(pop)?;
+        let n = self.dia.len;
+        if pop.d32_ref.len() != n || pop.frac.iter().any(|f| f.len() != n) {
+            return Err("the population balance's fields do not fit the mesh".into());
+        }
+        self.tab.upload(&Self::table(s, pop)?)?;
+        for (ch, a) in self.frac.iter().enumerate() {
+            let (first, m) = self.span(ch);
+            let mut v = vec![0.0; POP_CHUNK * n];
+            for j in 0..m {
+                v[j * n..(j + 1) * n].copy_from_slice(&pop.frac[first + j]);
+            }
+            a.upload(&v)?;
+        }
+        // the Sauter mean diameter as the host has it (it is not made again: a state between the transport and the host's update of the diameter
+        // keeps its own), then the diameter of the forces and the Eotvos numbers as `pair_at` has them
+        let pr = s.settings.pair;
+        let mut dia = vec![0.0; 4 * n];
+        for c in 0..n {
+            let d32 = pop.d32_ref[c];
+            let d = d32 * VOLUME_SCALE_CBRT;
+            let q = Pair { diameter: d, ..pr };
+            dia[c] = d32;
+            dia[n + c] = d;
+            dia[2 * n + c] = q.eotvos();
+            dia[3 * n + c] = if self.tomiyama { q.eotvos_horizontal() } else { 0.0 };
+        }
+        self.dia.upload(&dia)
+    }
+
+    /// Copy the classes and the Sauter mean diameters to the host's population balance.
+    fn to_host(&self, s: &mut TwoFluid) -> Result<(), String> {
+        let pop = s.pop.as_mut().ok_or("the device has a population balance and the case has none")?;
+        self.check(pop)?;
+        let n = self.dia.len;
+        if pop.d32_ref.len() != n || pop.frac.iter().any(|f| f.len() != n) {
+            return Err("the population balance's fields do not fit the mesh".into());
+        }
+        for (ch, a) in self.frac.iter().enumerate() {
+            let (first, m) = self.span(ch);
+            let v = a.download()?;
+            for j in 0..m {
+                pop.frac[first + j].copy_from_slice(&v[j * n..(j + 1) * n]);
+            }
+        }
+        let d = self.dia.download()?;
+        pop.d32_ref.copy_from_slice(&d[..n]);
+        Ok(())
+    }
+}
 
 /// The arrays and plans of the solver that the tests and the host do not address by name.
 struct Inner {
@@ -293,9 +508,11 @@ struct Inner {
     has_degassing: bool,
     /// The case has turbulent dispersion (its diffusivity enters the sub-steps' count and fluxes).
     dispersion: bool,
-    /// The ops of each sub-step: the inner faces, the boundary faces (when the case has open ones) and the update of the cells.
-    sub_ops: Vec<Vec<Op>>,
+    /// The ops of each sub-step (the fluxes, the classes' advection, the update of the cells and the classes' renormalisation).
+    sub_ops: Vec<SubOps>,
     sub_scalars: [f64; 2],
+    /// The population balance's classes, when the case has one.
+    pop: Option<PopDev>,
 }
 
 /// The two-fluid solver on one mesh, on the device.
@@ -589,6 +806,11 @@ impl GpuTwoFluid {
         let cont = arr("continuity", n, 1)?;
         let bad = arr("non-finite", n, 1)?;
         let dummy = arr("dummy", 1, 1)?;
+        // the population balance (work package E6): the classes, and the cells' diameters the interphase kernels read (any array of the right kind
+        // without a population: they take the pair's diameter then)
+        let pop = if s.pop.is_some() { Some(PopDev::new(&dev, s)?) } else { None };
+        let dia_buf = pop.as_ref().map_or(&dummy.buf, |pd| &pd.dia.buf);
+        let pop_on = u32::from(pop.is_some());
         let ap = dev.matrix()?;
         let ctl_stage = ctx.staging("eulerian-control", ctl.bytes());
         // the explicit forces: the cell gradients of the continuous phase's velocity (the virtual mass's convective part and the lift force's curl
@@ -674,10 +896,11 @@ impl GpuTwoFluid {
                         (Ih, &alpha.buf),
                         (Ii, &tb.nut.buf),
                         (Ij, &tb.k.cells.buf),
+                        (Ik, dia_buf),
                         (Oa, &dcell.buf),
                     ],
                     &dscalars,
-                    &[dlaw, dcont, dmodel],
+                    &[dlaw, dcont, dmodel, pop_on],
                     n,
                 ),
             )?;
@@ -775,7 +998,15 @@ impl GpuTwoFluid {
         let td = u32::from(turbulent && s.settings.dispersed_turbulent);
         push(
             &mut before,
-            eop(&dev, "k_eu_pair", &[], &[(Ia, &u6.buf), (Ib, &alpha.buf), (Ic, nut_in), (Oa, &pair8.buf)], &pair_scalars, &[law, contamination, u32::from(turbulent), td], n),
+            eop(
+                &dev,
+                "k_eu_pair",
+                &[],
+                &[(Ia, &u6.buf), (Ib, &alpha.buf), (Ic, nut_in), (Id, dia_buf), (Oa, &pair8.buf)],
+                &pair_scalars,
+                &[law, contamination, u32::from(turbulent), td, pop_on],
+                n,
+            ),
         )?;
         if let Some(tb) = &turb {
             push(&mut before, eop(&dev, "k_eu_bnu", &[Own], &[(Ia, &tb.wall_nu.buf), (Ib, &pair8.buf), (Ik, &bpar.buf), (Oa, &nub.buf)], &[], &[], nb))?;
@@ -811,10 +1042,11 @@ impl GpuTwoFluid {
                         (Ii, gdb(2)),
                         (Ij, &alpha.buf),
                         (Ik, &wall4.buf),
+                        (Il, dia_buf),
                         (Oa, &f6.buf),
                     ],
                     &force_scalars,
-                    &force_ints,
+                    &[force_ints[0], force_ints[1], force_ints[2], pop_on],
                     n,
                 ),
             )?;
@@ -1115,6 +1347,7 @@ impl GpuTwoFluid {
             dispersion,
             sub_ops: Vec::new(),
             sub_scalars,
+            pop,
         };
         Ok(GpuTwoFluid {
             dev,
@@ -1159,6 +1392,13 @@ impl GpuTwoFluid {
         if s.m.n_cells() != self.dev.n_cells() || s.m.mesh.n_faces() != self.dev.n_faces() {
             return Err("the case has another mesh than the device".into());
         }
+        // the population balance's classes are built into the device: another number of classes or other diameters need a new solver
+        match (self.w.pop.as_ref(), s.pop.as_ref()) {
+            (Some(pd), Some(pop)) => pd.check(pop)?,
+            (None, None) => {}
+            (Some(_), None) => return Err("the device has a population balance of the dispersed phase and the case has none".into()),
+            (None, Some(_)) => return Err("the case has a population balance of the dispersed phase and the device has none".into()),
+        }
         if key_of(s) != self.key {
             return Err("the case differs from the one the device was made from in a setting that is built into the device's plans (the phase pair, gravity, the patches): make a new GpuTwoFluid".into());
         }
@@ -1183,6 +1423,9 @@ impl GpuTwoFluid {
             (Some(tb), Some(t)) => tb.load_turbulence(&self.dev, t)?,
             (None, None) => {}
             _ => return Err("the case has a turbulence model and the device does not (or the other way round)".into()),
+        }
+        if let Some(pd) = &self.w.pop {
+            pd.load(s)?;
         }
         self.time = s.time;
         self.ledger = s.ledger;
@@ -1219,6 +1462,10 @@ impl GpuTwoFluid {
         let ni = s.m.n_internal();
         if let (Some(tb), Some(t)) = (self.turb.as_ref(), s.turbulence.as_mut()) {
             tb.to_host_turbulence(t, ni)?;
+        }
+        // the population balance: the classes and the Sauter mean diameters (what the Sauter diameter and interfacial area fields of the host read)
+        if let Some(pd) = &self.w.pop {
+            pd.to_host(s)?;
         }
         s.time = self.time;
         s.ledger = self.ledger;
@@ -1288,15 +1535,17 @@ impl GpuTwoFluid {
         Ok(unpack(ctl.prec, &bytes))
     }
 
-    /// The ops of sub-steps up to `n` (the face fluxes and the update of every sub-step have their own index): the inner faces', the
-    /// boundary faces' (when the case has an inlet, an outlet or a degassing patch: they also book the ledger) and the cells'.
+    /// The ops of sub-steps up to `n` (every sub-step's ops have their own index): the face fluxes (the inner faces', the boundary faces' when
+    /// the case has an inlet, an outlet or a degassing patch: they also book the ledger), with a population balance the advection of the size
+    /// classes (their donors' shares and the advection, which read the fractions as the sub-step begins), the update of the cells and the
+    /// renormalisation of the classes to the new fractions.
     fn ensure_sub_ops(&mut self, n: usize) -> Result<(), String> {
         let (nc, ni, nb) = (self.dev.n_cells(), self.dev.n_internal(), self.dev.n_boundary());
         let open = self.w.has_inlet || self.w.has_outlet || self.w.has_degassing;
         while self.w.sub_ops.len() < n {
             let k = self.w.sub_ops.len() as u32;
             let w = &self.w;
-            let mut ops = vec![eop(
+            let mut flux = vec![eop(
                 &self.dev,
                 "k_eu_aface",
                 &[Own, Nbr],
@@ -1315,7 +1564,7 @@ impl GpuTwoFluid {
                 ni,
             )?];
             if open {
-                ops.push(eop(
+                flux.push(eop(
                     &self.dev,
                     "k_eu_abnd",
                     &[Own],
@@ -1336,40 +1585,40 @@ impl GpuTwoFluid {
                     nb,
                 )?);
             }
-            ops.push(eop(&self.dev, "k_eu_aupd", &[Own, Cst, Cfc, Vol], &[(Ia, &w.gface.buf), (Ig, &w.ctl.buf), (Oa, &self.alpha.buf), (Ob, &w.clipc.buf)], &[], &[k], nc)?);
-            self.w.sub_ops.push(ops);
+            let update = eop(&self.dev, "k_eu_aupd", &[Own, Cst, Cfc, Vol], &[(Ia, &w.gface.buf), (Ig, &w.ctl.buf), (Oa, &self.alpha.buf), (Ob, &w.clipc.buf)], &[], &[k], nc)?;
+            let (mut advect, mut renormalise) = (Vec::new(), Vec::new());
+            if let Some(pd) = &w.pop {
+                for ch in 0..pd.chunks() {
+                    let ints = pd.ints(ch, k);
+                    let share_io = [(Ia, &self.alpha.buf), (Ib, &pd.frac[ch].buf), (Ic, &pd.tab.buf), (Ig, &w.ctl.buf), (Oa, &pd.share.buf)];
+                    advect.push(eop(&self.dev, "k_eu_popshare", &[], &share_io, &[], &ints, nc)?);
+                    let adv_io = [(Ia, &w.gface.buf), (Ib, &pd.share.buf), (Ic, &pd.tab.buf), (Ig, &w.ctl.buf), (Oa, &pd.frac[ch].buf), (Ob, &pd.total.buf)];
+                    advect.push(eop(&self.dev, "k_eu_popadv", &[Own, Nbr, Cst, Cfc, Fpat, Vol], &adv_io, &[], &ints, nc)?);
+                    let norm_io = [(Ia, &self.alpha.buf), (Ib, &pd.total.buf), (Ic, &pd.tab.buf), (Ig, &w.ctl.buf), (Oa, &pd.frac[ch].buf)];
+                    renormalise.push(eop(&self.dev, "k_eu_renorm", &[], &norm_io, &[], &ints, nc)?);
+                }
+            }
+            self.w.sub_ops.push(SubOps { flux, advect, update, renormalise });
         }
         Ok(())
     }
 
-    /// Move the volume fractions over `dt` with the fluxes of the last step (`TwoFluid::transport`); returns the number of
-    /// sub-steps. The device decides the count; the host encodes last step's plus one and asks for more when that is too few.
-    #[doc(hidden)]
-    pub fn transport(&mut self, dt: f64) -> Result<usize, String> {
-        self.set_dt(dt);
-        let guess = (self.nsub_last + 1).clamp(1, MAX_SUBSTEPS);
-        self.ensure_sub_ops(guess)?;
-        let mut plan = self.w.decide.clone();
-        for ops in &self.w.sub_ops[..guess] {
-            for op in ops {
-                plan.push(Step::Dispatch(op.clone()));
-            }
+    /// `plan` followed by the ops of the sub-steps `from..to` of the transport, its finish and, with a population balance, the Sauter mean
+    /// diameters of the end of it.
+    fn transport_plan(&self, mut plan: Plan, from: usize, to: usize) -> Plan {
+        for sub in &self.w.sub_ops[from..to] {
+            sub.push_to(&mut plan);
         }
         plan.extend(&self.w.finish);
-        let mut ctl = self.run_read_control(&plan)?;
-        let n = (ctl[CTL_N] as usize).clamp(1, MAX_SUBSTEPS);
-        if n > guess {
-            self.ensure_sub_ops(n)?;
-            let mut more = Plan::new();
-            for ops in &self.w.sub_ops[guess..n] {
-                for op in ops {
-                    more.push(Step::Dispatch(op.clone()));
-                }
-            }
-            more.extend(&self.w.finish);
-            ctl = self.run_read_control(&more)?;
+        if let Some(pd) = &self.w.pop {
+            plan.extend(&pd.d32);
         }
-        self.nsub_last = n;
+        plan
+    }
+
+    /// Add what crossed the boundaries and what clipping took in the step's sub-steps (the control block of the transport's last submission) to the
+    /// ledger.
+    fn book_transport(&mut self, ctl: &[f64]) {
         let l = &mut self.ledger;
         l.clipped += ctl[CTL_CLIPPED];
         if self.w.has_inlet || self.w.has_outlet || self.w.has_degassing {
@@ -1381,6 +1630,71 @@ impl GpuTwoFluid {
             l.level_in += ctl[CTL_LEDGER + 4];
             l.level_out += ctl[CTL_LEDGER + 5];
         }
+    }
+
+    /// Move the volume fractions over `dt` with the fluxes of the last step (`TwoFluid::transport`); returns the number of
+    /// sub-steps. The device decides the count; the host encodes last step's plus one and asks for more when that is too few. With a
+    /// population balance the size classes move with them, and the Sauter mean diameters of the cells are made again at the end (what the
+    /// host's `population_step` does after its transport when break-up and coalescence are off).
+    #[doc(hidden)]
+    pub fn transport(&mut self, dt: f64) -> Result<usize, String> {
+        if self.profile && self.w.pop.is_some() {
+            return self.transport_timed(dt);
+        }
+        self.set_dt(dt);
+        let guess = (self.nsub_last + 1).clamp(1, MAX_SUBSTEPS);
+        self.ensure_sub_ops(guess)?;
+        let plan = self.transport_plan(self.w.decide.clone(), 0, guess);
+        let mut ctl = self.run_read_control(&plan)?;
+        let n = (ctl[CTL_N] as usize).clamp(1, MAX_SUBSTEPS);
+        if n > guess {
+            self.ensure_sub_ops(n)?;
+            let more = self.transport_plan(Plan::new(), guess, n);
+            ctl = self.run_read_control(&more)?;
+        }
+        self.nsub_last = n;
+        self.book_transport(&ctl);
+        Ok(n)
+    }
+
+    /// The transport of a profiled step with a population balance: the same operations as [`GpuTwoFluid::transport`], in submissions of their own
+    /// per sub-step and group (the volume fraction's fluxes, the classes' advection, the update, the classes' renormalisation), so that the time of
+    /// the classes' share can be told from the rest ([`EulerianTimes::population`]).
+    fn transport_timed(&mut self, dt: f64) -> Result<usize, String> {
+        self.set_dt(dt);
+        let ctl = self.run_read_control(&self.w.decide)?;
+        let n = (ctl[CTL_N] as usize).clamp(1, MAX_SUBSTEPS);
+        self.ensure_sub_ops(n)?;
+        let run_timed = |ops: &[Op]| -> f64 {
+            if ops.is_empty() {
+                return 0.0;
+            }
+            let mut plan = Plan::new();
+            for op in ops {
+                plan.push(Step::Dispatch(op.clone()));
+            }
+            let t = Instant::now();
+            self.dev.run(&plan);
+            self.dev.wait();
+            t.elapsed().as_secs_f64()
+        };
+        let mut classes = 0.0;
+        for sub in &self.w.sub_ops[..n] {
+            run_timed(&sub.flux);
+            classes += run_timed(&sub.advect);
+            run_timed(std::slice::from_ref(&sub.update));
+            classes += run_timed(&sub.renormalise);
+        }
+        let finish = self.run_read_control(&self.w.finish)?;
+        if let Some(pd) = &self.w.pop {
+            let t = Instant::now();
+            self.dev.run(&pd.d32);
+            self.dev.wait();
+            classes += t.elapsed().as_secs_f64();
+        }
+        self.times.population += classes;
+        self.nsub_last = n;
+        self.book_transport(&finish);
         Ok(n)
     }
 
@@ -1606,7 +1920,8 @@ impl GpuTwoFluid {
         let t = Instant::now();
         st.substeps = self.transport(dt)?;
         if self.profile {
-            self.times.transport = t.elapsed().as_secs_f64();
+            // the population balance's share of it is timed inside
+            self.times.transport = t.elapsed().as_secs_f64() - self.times.population;
         }
         let correctors = self.settings.correctors.max(1);
         let turbulent = self.turb.is_some();
@@ -1694,7 +2009,11 @@ impl GpuTwoFluid {
     /// wall, 0 where there is none, then the unit normal away from it: four planes; one number only when the case has no lubrication), and
     /// with turbulence `nub` (the continuous phase's viscosity of the momentum flux through each boundary face: the wall treatment's on a
     /// no-slip wall, the owner cell's elsewhere), with turbulent dispersion `dcell` (the cells' diffusivity of the volume fraction of the last
-    /// step's transport) and `dcf` (the inner faces' times |S|^2/(d.S)); one number each when the case has none.
+    /// step's transport) and `dcf` (the inner faces' times |S|^2/(d.S)); one number each when the case has none. With a population balance
+    /// (work package E6): `popfrac0`, `popfrac1`, ... (the chunks of 8 classes' volume fractions, 8 planes each), `popshare` (the donors'
+    /// shares of the last chunk in the last sub-step), `poptotal` (the total of the classes), `popdia` (the cells' Sauter mean diameter, the
+    /// diameter of the interphase forces and the Eotvos numbers of that diameter and of the largest horizontal size: four planes) and `poptab`
+    /// (the class table).
     #[doc(hidden)]
     pub fn internal(&self, name: &str) -> Result<Vec<f64>, String> {
         let w = &self.w;
@@ -1733,6 +2052,20 @@ impl GpuTwoFluid {
             "nub" => &w.nub,
             "dcell" => &w.dcell,
             "dcf" => &w.dcf,
+            "popdia" | "popshare" | "poptotal" | "poptab" => {
+                let pd = w.pop.as_ref().ok_or("the solver has no population balance")?;
+                match name {
+                    "popdia" => &pd.dia,
+                    "popshare" => &pd.share,
+                    "poptotal" => &pd.total,
+                    _ => &pd.tab,
+                }
+            }
+            _ if name.starts_with("popfrac") => {
+                let pd = w.pop.as_ref().ok_or("the solver has no population balance")?;
+                let k: usize = name["popfrac".len()..].parse().map_err(|_| format!("no internal array named {name}"))?;
+                pd.frac.get(k).ok_or_else(|| format!("no internal array named {name}: the population balance has {} chunks", pd.frac.len()))?
+            }
             _ => return Err(format!("no internal array named {name}")),
         };
         a.download()
@@ -1788,11 +2121,25 @@ impl GpuTwoFluid {
             Ok(a)
         };
         let zero = vec![0.0; n];
+        let zero_dia = made("sweep-diameters", &zero)?;
         let (ucx, ucy, ucz, udy, udz) = (made("sweep-ucx", &zero)?, made("sweep-ucy", &zero)?, made("sweep-ucz", &zero)?, made("sweep-udy", &zero)?, made("sweep-udz", &zero)?);
         let (udx, a, nu_t, kk) = (made("sweep-speed", ur)?, made("sweep-alpha", alpha)?, made("sweep-nut", nut)?, made("sweep-k", k)?);
         let out = GpuArray::new(ctx, prec, "sweep-dispersion", n, 1)?;
-        let io = [(Ia, &ucx.buf), (Ib, &ucy.buf), (Ic, &ucz.buf), (Id, &udx.buf), (Ie, &udy.buf), (Ig, &udz.buf), (Ih, &a.buf), (Ii, &nu_t.buf), (Ij, &kk.buf), (Oa, &out.buf)];
-        self.dev.exec(|plan| push(plan, eop(&self.dev, "k_eu_dcell", &[], &io, &scalars, &ints, n)))?;
+        // the kernel's cells' diameters are not read (the pair's are)
+        let io = [
+            (Ia, &ucx.buf),
+            (Ib, &ucy.buf),
+            (Ic, &ucz.buf),
+            (Id, &udx.buf),
+            (Ie, &udy.buf),
+            (Ig, &udz.buf),
+            (Ih, &a.buf),
+            (Ii, &nu_t.buf),
+            (Ij, &kk.buf),
+            (Ik, &zero_dia.buf),
+            (Oa, &out.buf),
+        ];
+        self.dev.exec(|plan| push(plan, eop(&self.dev, "k_eu_dcell", &[], &io, &scalars, &[ints[0], ints[1], ints[2], 0], n)))?;
         out.download()
     }
 }

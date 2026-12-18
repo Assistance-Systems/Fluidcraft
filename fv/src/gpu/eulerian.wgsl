@@ -27,6 +27,13 @@
 //    level   the level flux of each degassing face (the CPU's `level`), nb
 //    bsum    the faces' shares of the five sums of the level flux (degassing outflow, inflow, level weight, area), 4 planes of nb
 //    bacc    the ledger's per-face accumulators of a step (dispersed in, dispersed out, continuous in, continuous out, level in, level out), 6 planes of nb
+//    frac    (the population balance, work package E6) the volume fraction of the size classes, 8 classes to an array, 8 planes of nc each (class 8 k + j of
+//            chunk k is plane j; the planes of a last chunk past the last class are zero); share the donor shares of the chunk in the sub-step, 8 planes of nc;
+//            tot the running total of the classes of a cell; dia the cells' diameters, 4 planes of nc: the Sauter mean diameter d32, the diameter the
+//            interphase forces use (d32 times the cube root of the volume scale of the gas, 1 until the gas is on the device), and the Eotvos numbers of that
+//            diameter and of the bubble's largest horizontal size (Tomiyama's lift); poptab the class table: 0 the diameter of the settings (cells without
+//            dispersed phase), 1 g |rho_c - rho_d|, 2 the surface tension, 3 free, then the class diameters (ncl), their volumes (ncl), the default
+//            shares (ncl), each patch's inlet shares (ncl per patch) and one flag per patch (1 where the patch has shares of its own)
 //    ctl     the control block of the step (real numbers):
 //              0 dt   1 largest sub-step Courant number   2 sub-steps n   3 dt / n   4 smallest alpha   5 largest alpha   6 volume of the
 //              dispersed phase   7 0   8 (dt / n) / dt   9 volume added by keeping alpha in [0, 1]   10 Courant number of the step
@@ -107,17 +114,16 @@ fn eu_sn(re: real) -> real {
     return real(24) * (real(1) + real(0.15) * eu_pow(re, real(0.687)));
 }
 
-// C_D Re of the laws at the Reynolds number re0 (`Pair::cd_re`)
-fn eu_cd_re(re0: real, law: u32, contamination: u32) -> real {
+// C_D Re of the laws at the Reynolds number re0 and the Eotvos number eo (`Pair::cd_re`)
+fn eu_cd_re(re0: real, law: u32, contamination: u32, eo: real) -> real {
     let re = max(re0, real(0));
     if (law == 1u) {
         let viscous = real(24) * (real(1) + real(0.1) * eu_pow(re, real(0.75)));
         var inertial = real(0.45);
-        if (sc[10] > real(0.5)) { inertial = min(real(2) / real(3) * sqrt(sc[5]), real(8) / real(3)); }
+        if (sc[10] > real(0.5)) { inertial = min(real(2) / real(3) * sqrt(eo), real(8) / real(3)); }
         return max(viscous, inertial * re);
     }
     if (law == 2u) {
-        let eo = sc[5];
         let deformed = real(8) / real(3) * eo / (eo + real(4)) * re;
         let v = real(1) + real(0.15) * eu_pow(re, real(0.687));
         var viscous: real;
@@ -141,22 +147,22 @@ fn eu_packing_factor(a: real) -> real {
     return real(1) / r;
 }
 
-// K / alpha_d at the dispersed fraction alpha_d and the slip speed ur0 (`Pair::drag_per_fraction`)
-fn eu_drag(alpha_d: real, ur0: real) -> real {
+// K / alpha_d at the dispersed fraction alpha_d and the slip speed ur0 of bubbles of diameter d and Eotvos number eo (`Pair::drag_per_fraction`;
+// the constants of the pair are sc[4] and sc[5], the cells of a population balance have their own)
+fn eu_drag(alpha_d: real, ur0: real, d: real, eo: real) -> real {
     let law = p.i0;
     let a = clamp(alpha_d, real(0), real(1));
     let ac = max(real(1) - a, EU_ALPHA_MIN);
     let ur = abs(ur0);
-    let d = sc[4];
     let d2 = d * d;
     let re = sc[0] * ur * d / sc[1];
     var k: real;
     if (law == 3u || (law == 4u && ac > real(0.8))) {
-        k = real(0.75) * eu_cd_re(ac * re, law, p.i1) * sc[1] / (d * d) * eu_pow(ac, real(-2.65));
+        k = real(0.75) * eu_cd_re(ac * re, law, p.i1, eo) * sc[1] / (d * d) * eu_pow(ac, real(-2.65));
     } else if (law == 4u) {
         k = real(150) * a * sc[1] / (ac * d2) + real(1.75) * sc[0] * ur / d;
     } else {
-        k = real(0.75) * eu_cd_re(re, law, p.i1) * sc[1] / d2;
+        k = real(0.75) * eu_cd_re(re, law, p.i1, eo) * sc[1] / d2;
     }
     return k * eu_packing_factor(a);
 }
@@ -166,13 +172,14 @@ fn eu_drag(alpha_d: real, ur0: real) -> real {
 fn k_eu_dragsweep(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = gid(g, nw);
     if (i >= p.n) { return; }
-    oa[i] = eu_drag(ia[i], ib[i]);
+    oa[i] = eu_drag(ia[i], ib[i], sc[4], sc[5]);
 }
 
 // The drag, the virtual-mass factors and the viscosities of the cells (the first loop of `TwoFluid::correct`).  ia u6, ib alpha, ic the
-// turbulence's eddy viscosity (read when p.i2 is 1, any array otherwise); oa pair8.  The continuous phase's viscosity is
-// (mu_c / rho_c + nu_t) + nu_bit, Sato's bubble-induced part last as on the host, and the dispersed phase's mu_d / rho_d, plus nu_t when p.i3 is 1
-// (the continuous phase's eddy viscosity in the dispersed phase).
+// turbulence's eddy viscosity (read when p.i2 is 1, any array otherwise), id the cells' diameters `dia` (read when p.i4 is 1, any array otherwise: with a
+// population balance the diameter and the Eotvos number of a cell are its own, planes 1 and 2 of `dia`; else the pair's, sc[4] and sc[5]); oa pair8.  The
+// continuous phase's viscosity is (mu_c / rho_c + nu_t) + nu_bit, Sato's bubble-induced part last as on the host, and the dispersed phase's mu_d / rho_d,
+// plus nu_t when p.i3 is 1 (the continuous phase's eddy viscosity in the dispersed phase).
 @compute @workgroup_size(256)
 fn k_eu_pair(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
@@ -184,8 +191,14 @@ fn k_eu_pair(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     let urm = sqrt(dotv(ur, ur));
     let rc = sc[0];
     let rd = sc[2];
-    let kd = eu_drag(a, urm);
-    let nu_bit = sc[9] * a * sc[4] * urm;
+    var diam = sc[4];
+    var eotv = sc[5];
+    if (p.i4 == 1u) {
+        diam = id[n + c];
+        eotv = id[2u * n + c];
+    }
+    let kd = eu_drag(a, urm, diam, eotv);
+    let nu_bit = sc[9] * a * diam * urm;
     var nut = real(0);
     if (p.i2 == 1u) { nut = ic[c]; }
     var nu_d = sc[3] / rd;
@@ -216,8 +229,9 @@ fn k_eu_bnu(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
 //
 // The diffusivity of the volume fraction in the cells, m^2/s: Burns et al.'s nu_t / sigma / max(alpha_c, 0.2), or Lopez de Bertodano's
 // C rho_c k / (K / alpha_d) with the drag law's K / alpha_d at the cell's slip speed.  ia ib ic the continuous phase's velocity components, id ie ig
-// the dispersed phase's, ih alpha, ii nu_t, ij k; oa the cells' numbers; sc the pair's constants (see k_eu_pair) and, in slot 12, sigma or C;
-// p.i0 and p.i1 the drag law as in k_eu_pair, p.i2 the model (1 Burns, 2 Lopez de Bertodano).
+// the dispersed phase's, ih alpha, ii nu_t, ij k, ik the cells' diameters `dia` (read when p.i3 is 1, a population balance: then the drag law has the
+// cell's own diameter and Eotvos number as in k_eu_pair; any array otherwise); oa the cells' numbers; sc the pair's constants (see k_eu_pair) and, in
+// slot 12, sigma or C; p.i0 and p.i1 the drag law as in k_eu_pair, p.i2 the model (1 Burns, 2 Lopez de Bertodano).
 const EU_TD_ALPHA_C_FLOOR: real = 0.2;
 
 @compute @workgroup_size(256)
@@ -230,7 +244,13 @@ fn k_eu_dcell(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
         d = ii[c] / sc[12] / max(real(1) - a, EU_TD_ALPHA_C_FLOOR);
     } else {
         let ur = V(id[c] - ia[c], ie[c] - ib[c], ig[c] - ic[c]);
-        let kd = eu_drag(a, sqrt(dotv(ur, ur)));
+        var diam = sc[4];
+        var eotv = sc[5];
+        if (p.i3 == 1u) {
+            diam = ik[p.nc + c];
+            eotv = ik[2u * p.nc + c];
+        }
+        let kd = eu_drag(a, sqrt(dotv(ur, ur)), diam, eotv);
         d = sc[12] * sc[0] * ij[c] / max(kd, TINY);
     }
     oa[c] = d;
@@ -276,14 +296,14 @@ fn eu_tomiyama_f(eod: real) -> real {
     return real(0.00105) * (eod * eod * eod) - real(0.0159) * eod * eod - real(0.0204) * eod + real(0.474);
 }
 
-// The lift coefficient C_L at the slip speed ur >= 0 (`Pair::lift_coefficient`): none, the constant, or Tomiyama et al.'s
-// min(0.288 tanh(0.121 Re), f(Eo_d)) below Eo_d = 4 and f(min(Eo_d, 10.7)) above (`tomiyama_lift`).
-fn eu_lift(ur: real) -> real {
+// The lift coefficient C_L at the slip speed ur >= 0 of bubbles of diameter d whose largest horizontal size has the Eotvos number eod
+// (`Pair::lift_coefficient`; the pair's are sc[2] and sc[5]): none, the constant, or Tomiyama et al.'s min(0.288 tanh(0.121 Re), f(Eo_d)) below
+// Eo_d = 4 and f(min(Eo_d, 10.7)) above (`tomiyama_lift`).
+fn eu_lift(ur: real, d: real, eod: real) -> real {
     if (p.i1 == 1u) { return sc[4]; }
     if (p.i1 != 2u) { return real(0); }
-    let eod = sc[5];
     if (eod < real(4)) {
-        let re = sc[0] * ur * sc[2] / sc[3];
+        let re = sc[0] * ur * d / sc[3];
         return min(real(0.288) * eu_tanh(real(0.121) * max(re, real(0))), eu_tomiyama_f(eod));
     }
     return eu_tomiyama_f(min(eod, real(10.7)));
@@ -294,14 +314,16 @@ fn eu_lift(ur: real) -> real {
 fn k_eu_liftsweep(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = gid(g, nw);
     if (i >= p.n) { return; }
-    oa[i] = eu_lift(abs(ia[i]));
+    oa[i] = eu_lift(abs(ia[i]), sc[2], sc[5]);
 }
 
 // The explicit forces per unit mass, added in the CPU's order: the convective parts of the virtual mass (the other phase's acceleration: f_d from
 // the continuous phase's velocity and gradient, f_c from the dispersed phase's), the lift force -C_L alpha_d rho_c (u_d - u_c) x curl u_c (on the
 // dispersed phase, the opposite share on the continuous one) and Antal's wall lubrication along the unit vector away from the nearest no-slip wall,
 // alpha_d rho_c |u_r,par|^2 / d max(0, C_w1 + C_w2 d / y).  ia u6, ib pair8, ic id ie the gradients of uc x y z, ig ih ii the gradients of ud x y z
-// (3 planes each; the first three only are read without virtual mass), ij alpha, ik wall4; sc and p.i0 .. p.i2 as above; oa f6.
+// (3 planes each; the first three only are read without virtual mass), ij alpha, ik wall4, il the cells' diameters `dia` (read when p.i3 is 1, a
+// population balance: then the cell's own diameter, plane 1, and Eotvos number of the largest horizontal size, plane 3, replace sc[2] and sc[5]; any
+// array otherwise); sc and p.i0 .. p.i2 as above; oa f6.
 @compute @workgroup_size(256)
 fn k_eu_force(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
@@ -313,6 +335,12 @@ fn k_eu_force(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     let ac = max(real(1) - a, EU_ALPHA_MIN);
     let rc = sc[0];
     let rd = sc[1];
+    var diam = sc[2];
+    var eodh = sc[5];
+    if (p.i3 == 1u) {
+        diam = il[n + c];
+        eodh = il[3u * n + c];
+    }
     var f_c = V(real(0), real(0), real(0));
     var f_d = V(real(0), real(0), real(0));
     if (p.i0 == 1u) {
@@ -325,7 +353,7 @@ fn k_eu_force(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     }
     let ur = subv(u_d, u_c);
     if (p.i1 != 0u) {
-        let cl = eu_lift(sqrt(dotv(ur, ur)));
+        let cl = eu_lift(sqrt(dotv(ur, ur)), diam, eodh);
         if (cl != real(0)) {
             // the curl of the continuous phase's velocity: gradient i, plane j is d u_i / d x_j
             let w = V(ie[n + c] - id[2u * n + c], ic[2u * n + c] - ie[c], id[c] - ic[n + c]);
@@ -339,12 +367,12 @@ fn k_eu_force(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     if (p.i2 == 1u) {
         // y is 0 where the case has no no-slip wall
         let y = ik[c];
-        let strength = max(sc[6] + sc[7] * sc[2] / max(y, TINY), real(0));
+        let strength = max(sc[6] + sc[7] * diam / max(y, TINY), real(0));
         if (strength > real(0) && y > real(0)) {
             let nl = V(ik[n + c], ik[2u * n + c], ik[3u * n + c]);
             let un = dotv(ur, nl);
             let par = V(ur.x - nl.x * un, ur.y - nl.y * un, ur.z - nl.z * un);
-            let mag = dotv(par, par) / sc[2] * strength;
+            let mag = dotv(par, par) / diam * strength;
             let fw = V(nl.x * mag, nl.y * mag, nl.z * mag);
             let kd = rc / rd;
             let kc = -a / ac;
@@ -1008,6 +1036,170 @@ fn k_eu_gc(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups)
     let f = gid(g, nw);
     if (f >= p.n) { return; }
     oa[f] = ia[f] - ib[f];
+}
+
+// ---- the size classes of a population balance (work package E6, `PopBal` in eulerian/popbal.rs) ----------------------------------
+//
+// The transport of the classes in a sub-step and the Sauter mean diameter.  The classes are carried in chunks of 8: chunk k holds classes 8 k to 8 k + 7
+// in the 8 planes of its array `frac`, one op per chunk with p.i0 the first class of the chunk, p.i1 the number of classes in it (8, fewer in the last
+// chunk), p.i2 the number of classes in all (`ncl`), p.i3 the sub-step (as in k_eu_aface: nothing happens when it is not below the count n of the control
+// block), p.i4 the number of patches, p.i5 the flags of `k_eu_d32`.  Every kernel binds the class table `poptab` as `ic` (see the head of this file).
+//
+// A sub-step is `k_eu_popshare` and `k_eu_popadv` for every chunk, run after the fluxes of the volume fraction and before its update (they need the
+// fractions the sub-step began with), then, after the update, `k_eu_renorm` for every chunk.  The host's `advect` changes every cell by what flows
+// through its faces in the shares of the donor cells, with the fractions the sub-step began with; the donors' shares are made first (`k_eu_popshare`)
+// because the cells next to a donor change the classes of their own cells in the same dispatch.
+
+const PT_HEAD: u32 = 4u;
+
+// the class table: the diameter of class i, its default share, the share of patch pt's inlet, and 1 where the patch has shares of its own
+fn pt_dia(i: u32) -> real { return ic[PT_HEAD + i]; }
+fn pt_def(i: u32) -> real { return ic[PT_HEAD + 2u * p.i2 + i]; }
+fn pt_inlet(pt: u32, i: u32) -> real { return ic[PT_HEAD + 3u * p.i2 + pt * p.i2 + i]; }
+fn pt_has(pt: u32) -> real { return ic[PT_HEAD + (3u + p.i4) * p.i2 + pt]; }
+
+// The share of each class in each cell's dispersed volume at the start of the sub-step (`PopBal::share_at`): the class's fraction over the cell's,
+// the default share where there is no dispersed volume to speak of (above 1e-12).  ia alpha, ib frac, ig ctl, ic poptab; oa share.
+@compute @workgroup_size(256)
+fn k_eu_popshare(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    if (real(p.i3) >= ig[2]) { return; }
+    let a = ia[c];
+    for (var j = 0u; j < p.i1; j = j + 1u) {
+        if (a > real(1e-12)) {
+            oa[j * p.nc + c] = ib[j * p.nc + c] / a;
+        } else {
+            oa[j * p.nc + c] = pt_def(p.i0 + j);
+        }
+    }
+}
+
+// The classes of a chunk carried with the dispersed volume flux of the faces (`PopBal::advect`): every face with a flux gives its class shares to the
+// cell the flux goes into and takes them from the cell it comes out of, in increasing face order as the host's loop over the faces does.  The donor
+// of an inner face is the owner when the flux is out of it (g >= 0), else the neighbour; a boundary face lets what flows out take the owner's shares
+// and what flows in bring the patch's inlet shares where it has some (an inlet) and the default shares else.  The new fraction is
+// max(0, frac + (h change) / V), h the sub-step; the cell's total of the classes, kept for `k_eu_renorm`, runs on from the chunk before (chunk 0
+// starts it) in class order.  own, nbr, cst, cfc, fpat, vol; ia g (the face fluxes of the sub-step, `k_eu_aface` and `k_eu_abnd`), ib share, ig ctl,
+// ic poptab; oa frac (read and written: a cell changes only its own classes), ob tot.
+@compute @workgroup_size(256)
+fn k_eu_popadv(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    if (real(p.i3) >= ig[2]) { return; }
+    let n = p.nc;
+    let m = p.i1;
+    var change = array<real, 8>(real(0), real(0), real(0), real(0), real(0), real(0), real(0), real(0));
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        let gf = ia[f];
+        if (gf == real(0)) { continue; }
+        let mine = own[f] == c;
+        if (f < p.ni) {
+            var donor = own[f];
+            if (gf < real(0)) { donor = nbr[f]; }
+            for (var j = 0u; j < m; j = j + 1u) {
+                let q = gf * ib[j * n + donor];
+                if (mine) { change[j] = change[j] - q; } else { change[j] = change[j] + q; }
+            }
+        } else if (gf >= real(0)) {
+            for (var j = 0u; j < m; j = j + 1u) {
+                let q = gf * ib[j * n + c];
+                change[j] = change[j] - q;
+            }
+        } else {
+            let pt = fpat[f - p.ni];
+            let own_shares = pt_has(pt) > real(0.5);
+            for (var j = 0u; j < m; j = j + 1u) {
+                var share = pt_def(p.i0 + j);
+                if (own_shares) { share = pt_inlet(pt, p.i0 + j); }
+                let q = gf * share;
+                change[j] = change[j] - q;
+            }
+        }
+    }
+    let h = ig[3];
+    let v = vol[c];
+    var total = real(0);
+    if (p.i0 > 0u) { total = ob[c]; }
+    for (var j = 0u; j < m; j = j + 1u) {
+        let fr = max(oa[j * n + c] + (h * change[j]) / v, real(0));
+        oa[j * n + c] = fr;
+        total = total + fr;
+    }
+    ob[c] = total;
+}
+
+// The classes of a chunk scaled to sum to the cell's new volume fraction (`PopBal::renormalise`), after the update of the fractions: by alpha over the
+// total of the classes, or where the total is nothing (below TINY) and there is dispersed volume, alpha times the default shares.  ia alpha (new),
+// ib tot, ig ctl, ic poptab; oa frac.
+@compute @workgroup_size(256)
+fn k_eu_renorm(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    if (real(p.i3) >= ig[2]) { return; }
+    let a = ia[c];
+    let t = ib[c];
+    if (t > TINY) {
+        let k = a / t;
+        for (var j = 0u; j < p.i1; j = j + 1u) {
+            oa[j * p.nc + c] = oa[j * p.nc + c] * k;
+        }
+    } else if (a > real(0)) {
+        for (var j = 0u; j < p.i1; j = j + 1u) {
+            oa[j * p.nc + c] = a * pt_def(p.i0 + j);
+        }
+    }
+}
+
+// The cube root of x >= 1 (the host's `cbrt`): the exponential of a third of the logarithm and a Newton step.
+fn eu_cbrt(x: real) -> real {
+    let y = rexp(rlog(x) / real(3));
+    return y - (y * y * y - x) / (real(3) * y * y);
+}
+
+// The Sauter mean diameter of the cells and what follows from it (`PopBal::update_d32`, `TwoFluid::pair_at`), chunk by chunk: the sums of the
+// classes' fractions and of fractions over diameters run on in planes 2 and 3 of `dia` from the chunk before in class order (chunk 0 starts them), and
+// the last chunk (bit 0 of p.i5) ends them: d32 = sum / sum of fractions over diameters, the diameter of the settings (poptab 0) where that is not above
+// TINY, into plane 0.  Plane 1 is the diameter the interphase forces use, d32 times the cube root of the volume scale of the gas (1 without gas
+// expansion, which is not on the device: this is where its per-cell scale comes in), plane 2 its Eotvos number g |rho_c - rho_d| d^2 / sigma (poptab
+// 1 and 2, the host's order of operations) and plane 3, with Tomiyama's lift (bit 1 of p.i5), the Eotvos number of the bubble's largest horizontal size
+// d (1 + 0.163 Eo^0.757)^(1/3) (`Pair::eotvos_horizontal`), else 0.  ia frac, ic poptab; oa dia.
+@compute @workgroup_size(256)
+fn k_eu_d32(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let n = p.nc;
+    var v = real(0);
+    var a = real(0);
+    if (p.i0 > 0u) {
+        v = oa[2u * n + c];
+        a = oa[3u * n + c];
+    }
+    for (var j = 0u; j < p.i1; j = j + 1u) {
+        let fr = ia[j * n + c];
+        v = v + fr;
+        a = a + fr / pt_dia(p.i0 + j);
+    }
+    if ((p.i5 & 1u) == 0u) {
+        oa[2u * n + c] = v;
+        oa[3u * n + c] = a;
+        return;
+    }
+    var d32 = ic[0];
+    if (a > TINY) { d32 = v / a; }
+    let scale_cbrt = real(1);
+    let d = d32 * scale_cbrt;
+    let eo = ic[1] * d * d / ic[2];
+    var eoh = real(0);
+    if ((p.i5 & 2u) != 0u) {
+        let dh = d * eu_cbrt(real(1) + real(0.163) * eu_pow(eo, real(0.757)));
+        eoh = ic[1] * dh * dh / ic[2];
+    }
+    oa[c] = d32;
+    oa[n + c] = d;
+    oa[2u * n + c] = eo;
+    oa[3u * n + c] = eoh;
 }
 
 // ---- statistics ------------------------------------------------------------------------------------------------------------------------

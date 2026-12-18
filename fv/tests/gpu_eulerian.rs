@@ -956,7 +956,8 @@ fn the_device_solver_refuses_what_it_does_not_have_by_name() {
     println!("{e}");
     assert!(e.contains("at least one iteration"), "{e}");
     // the lift force is on the device since work package E3, the bubble-induced viscosity and the turbulent dispersion since E4: what is refused
-    // is what is still missing (here a k-epsilon model; the population balance, the heat and the gas expansion are named in eulerian_gpu_blockers.rs)
+    // is what is still missing (here a k-epsilon model; the population balance's break-up and coalescence, the heat and the gas expansion are named in
+    // eulerian_gpu_blockers.rs)
     run.solver.settings.pair.lift = fluidcraft_case::eulerian::LiftModel::Constant { coefficient: 0.1 };
     run.solver.settings.pair.dispersion = fluidcraft_case::eulerian::TurbulentDispersion::Burns { prandtl: 0.9 };
     run.solver.settings.bit = 0.6;
