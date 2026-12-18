@@ -1378,6 +1378,15 @@ mod tests {
             h.iter().map(|x| x.0 * x.1).sum::<usize>() as f64 / h.iter().map(|x| x.1).sum::<usize>() as f64
         };
         assert!(faces(&poly) > 10.0 && (faces(&tet) - 4.0).abs() < 1e-12, "{} {}", faces(&poly), faces(&tet));
+        // the solver's rule for a mesh of polyhedra (no extra pressure pass) takes the dual and nothing else
+        let per_cell = |a: &AutoMesh| crate::FvMesh::new(a.mesh.clone()).faces_per_cell();
+        assert!(
+            per_cell(&poly) > 8.0 && per_cell(&trimmed) < 8.0 && per_cell(&tet) < 8.0,
+            "{} {} {}",
+            per_cell(&poly),
+            per_cell(&trimmed),
+            per_cell(&tet)
+        );
         // no layers on these meshes yet, and it says so (for the tetrahedra, where five were asked for)
         assert_eq!(tet.layers.prism_cells, 0);
         assert!(tet.warnings.iter().any(|w| w.contains("prism layers are not made")), "{:?}", tet.warnings);

@@ -72,6 +72,17 @@ format or the command layer. The Windows package carries the newest version's no
   scheme. Without a time step of yours the run takes the stable one. Restart files carry the time.
   Before, the run was refused with "steady flow only".
 
+### Fixed
+- **A mesh of polyhedra no longer diverges in the pressure-velocity coupling.** The Re 100 sphere on the polyhedral mesher's
+  mesh diverged within 8 iterations although its worst face was only 57° off orthogonal: the second pressure solve of an
+  iteration made the explicit non-orthogonal correction outgrow the orthogonal part, at the thin wall cells next to tall ones. A mesh with
+  more than 8 faces to a cell on average (`FvMesh::faces_per_cell`) now takes no extra pressure pass when the numerics leave
+  "Mesh correction passes" automatic (the outer iterations converge the correction; the limited correction
+  holds it too). The run then converges to C_D 1.137 on 87 k polyhedra and 1.144 on 184 k tetrahedra (still falling by 0.25 % per 25 iterations),
+  against the literature's 1.087 (the mesh and the domain's blockage account for part of the difference); tests in `api/tests/mesher_sphere_fv.rs`.
+  Hexahedral and tetrahedral meshes run as before. Not changed here: the trimmed mesh without prism layers
+  (`controls.no_prism_layers`) diverges the same way at Re 100, slowly, and converges with 0 passes.
+
 ## [0.11.0] – 2026-12-17
 
 ### Added
