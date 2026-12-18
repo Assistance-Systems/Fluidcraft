@@ -312,6 +312,15 @@ format or the command layer. The Windows package carries the newest version's no
   over 100 steps of settling sand, and a swarm rises at the drag law's slip as on the CPU; tests in `fv/tests/gpu_eulerian.rs` and
   `fv/tests/eulerian_gpu_blockers.rs`. The speed on a real card is not measured yet. See
   [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
+- **A detached-eddy simulation in the channel benchmark, and the DES in a pressure-driven periodic channel tested on the device.**
+  `gpu_les_bench --des sst-des|sst-ddes|sst-iddes` (and the Spalart–Allmaras ones, on the CPU with `--cpu-run`) runs the Re_τ = 395 channel with a DES in
+  place of the LES (the hybrid convection a DES selects, an initial turbulence of 5 % and a viscosity ratio of 10 for the RANS model), and the benchmark
+  now compares the device's eddy viscosity with the CPU's for a DES too. A new test in `fv/tests/gpu_des.rs` steps SST-DES, DDES and IDDES in a small
+  channel of that case (periodic in x and z, driven by a pressure drop, the first cell at y⁺ = 0.8) on the device and on the CPU: in 64-bit numbers
+  velocity 4e-13, pressure 3e-12, k 3e-10 and the blending 3e-13 after four steps. In 32-bit numbers it agrees to 1e-4 and better with the first cell at
+  y⁺ = 3 or coarser, but **with a wall-resolved first cell the SST model's k is 2.5 % of its largest value off the CPU's after the first step and
+  16 % after four** (the flow is within 1e-5 either way); the cause is not found, and a wall-resolved DES should run in 64-bit numbers. See
+  [LES and DES](docs/models/les-des.md).
 
 ### Changed
 - **New cases start on the finite-volume solver.** A wind-tunnel case from the template, Studio's start-up case and its empty

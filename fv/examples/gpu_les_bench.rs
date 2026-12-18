@@ -9,7 +9,9 @@
 //!
 //! The default is the coarse grid of the validation case, 48 x 64 x 48 cells (147 456), whose first cell centre is at y+ = 0.8, at a
 //! Courant number of 0.5 (the time step is the full run's). Options: `--n NX NY NZ` (the cells; the first cell of the wall-clustered
-//! y spacing is 1.6/395 tall as in the validation case, whatever the mesh), `--subgrid wale|smagorinsky` (WALE), `--steps N`
+//! y spacing is 1.6/395 tall as in the validation case, whatever the mesh), `--subgrid wale|smagorinsky` (WALE), `--des sst-des|sst-ddes|sst-iddes|sa-des|sa-ddes|sa-iddes`
+//! (the same channel with a DES in place of the LES: its RANS model and variant, and the hybrid convection scheme a DES selects; the
+//! Spalart-Allmaras ones are not on the device, run them with `--cpu-run`), `--steps N`
 //! (the device steps timed, 10; the first step is made before them to make the pipelines and the AMG hierarchy and is timed
 //! on its own), `--outer M` (outer iterations per step, 3: the full run's), `--courant C` (0.5), `--cpu-steps K` (the steps
 //! the CPU makes for its row and the comparison with the device after the same K steps, 2; 0: no CPU row), `--no-f32`,
@@ -32,7 +34,7 @@
 //! device (lavapipe) the times mean nothing: the point there is that the answers agree.
 
 use fluidcraft_case::periodic::{FlowDrive, PeriodicPair};
-use fluidcraft_case::scale_resolving::{ScaleResolving, Statistics, SubgridModel};
+use fluidcraft_case::scale_resolving::{DesBase, DesVariant, ScaleResolving, Statistics, SubgridModel};
 use fluidcraft_case::setup::{Setup, SetupEdit};
 use fluidcraft_fv::gpu::{self, GpuSimple, Precision};
 use fluidcraft_fv::ops::{Convection, TimeScheme};
@@ -80,18 +82,28 @@ fn channel_mesh(n: [usize; 3], dy1: f64) -> fluidcraft_mesh::PolyMesh {
     m
 }
 
-fn setup(subgrid: SubgridModel, constant: Option<f64>) -> Setup {
-    let mut s: Setup = serde_json::from_value(json!({
+fn setup(o: &Options) -> Setup {
+    let turbulence = if o.des.is_some() { "des" } else { "les" };
+    let mut case = json!({
         "materials": [{"name": "Fluid", "density": 1.0, "viscosity": 1.0 / RE_TAU}],
-        "physics": [{"name": "Flow", "phases": {"type": "single", "material": "Fluid"}, "time": "transient", "turbulence": "les", "gravity": null,
+        "physics": [{"name": "Flow", "phases": {"type": "single", "material": "Fluid"}, "time": "transient", "turbulence": turbulence, "gravity": null,
                      "wall_treatment": "all_y_plus", "initial": {"type": "uniform", "velocity": [1.0, 0.0, 0.0]}}],
         "regions": [{"name": "Channel", "physics": "Flow", "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
                      "boundaries": [{"name": "Walls", "surfaces": ["walls"], "type": "wall"}]}]
-    }))
-    .unwrap();
-    let mut sr = ScaleResolving { subgrid, statistics: Statistics::On, ..ScaleResolving::default() };
+    });
+    if o.des.is_some() {
+        // the RANS model of a DES starts from a turbulence of its own (5 % of the speed of the start, a viscosity ratio of 10: an eddy
+        // viscosity of 0.025 = 10 nu, the order of a RANS channel's), else it starts from none and grows it from the shear
+        case["physics"][0]["initial_turbulence"] = json!({"intensity": 0.05, "viscosity_ratio": 10.0});
+    }
+    let mut s: Setup = serde_json::from_value(case).unwrap();
+    let mut sr = ScaleResolving { subgrid: o.subgrid, statistics: Statistics::On, ..ScaleResolving::default() };
+    if let Some((base, variant)) = o.des {
+        sr.des_base = base;
+        sr.des = variant;
+    }
     sr.statistics_start.set(0.0);
-    if let Some(c) = constant {
+    if let Some(c) = o.constant {
         sr.constant.set(c);
     }
     sr.refresh();
@@ -111,7 +123,7 @@ fn reichardt(yp: f64) -> f64 {
 /// The channel as a `Simple`: Reichardt's mean profile (scaled by `--u0`) with a repeatable disturbance (scaled by `--amp`; as the
 /// validation case's start with both 1), ready for the transient steps `dt` (BDF2).
 fn make(o: &Options, dt: f64) -> Simple {
-    let mut s = FvSolver::new(&setup(o.subgrid, o.constant), "Channel", channel_mesh(o.n, 1.6 / RE_TAU)).unwrap_or_else(|e| panic!("{e}"));
+    let mut s = FvSolver::new(&setup(o), "Channel", channel_mesh(o.n, 1.6 / RE_TAU)).unwrap_or_else(|e| panic!("{e}"));
     let cc = s.flow.m.mesh.cell_centres().to_vec();
     for (c, x) in cc.iter().enumerate() {
         let d = x[1].min(2.0 - x[1]);
@@ -146,6 +158,8 @@ fn maxdiff(a: &[f64], b: &[f64]) -> f64 {
 struct Options {
     n: [usize; 3],
     subgrid: SubgridModel,
+    /// a DES (its RANS model and variant) instead of an LES: the same channel, the model's hybrid convection scheme
+    des: Option<(DesBase, DesVariant)>,
     steps: usize,
     outer: usize,
     courant: f64,
@@ -176,6 +190,7 @@ fn parse() -> Options {
     let mut o = Options {
         n: [48, 64, 48],
         subgrid: SubgridModel::Wale,
+        des: None,
         steps: 10,
         outer: 3,
         courant: 0.5,
@@ -209,6 +224,20 @@ fn parse() -> Options {
                     Some("smagorinsky") => SubgridModel::Smagorinsky,
                     other => panic!("--subgrid wants wale or smagorinsky (the dynamic Smagorinsky model stays on the CPU), not {other:?}"),
                 };
+                i += 1;
+            }
+            "--des" => {
+                o.des = Some(match args.get(i + 1).map(|s| s.as_str()) {
+                    Some("sst-des") => (DesBase::KOmegaSst, DesVariant::Des),
+                    Some("sst-ddes") => (DesBase::KOmegaSst, DesVariant::Ddes),
+                    Some("sst-iddes") => (DesBase::KOmegaSst, DesVariant::Iddes),
+                    Some("sa-des") => (DesBase::SpalartAllmaras, DesVariant::Des),
+                    Some("sa-ddes") => (DesBase::SpalartAllmaras, DesVariant::Ddes),
+                    Some("sa-iddes") => (DesBase::SpalartAllmaras, DesVariant::Iddes),
+                    other => panic!(
+                        "--des wants sst-des, sst-ddes, sst-iddes, sa-des, sa-ddes or sa-iddes (the Spalart-Allmaras ones stay on the CPU: use --cpu-run T --no-f64 --no-f32 --cpu-steps 0), not {other:?}"
+                    ),
+                });
                 i += 1;
             }
             "--steps" => {
@@ -282,6 +311,7 @@ fn parse() -> Options {
         }
         i += 1;
     }
+    assert!(o.des.is_none() || o.constant.is_none(), "--constant is the constant of an LES subgrid model; a DES has none");
     o
 }
 
@@ -360,17 +390,15 @@ fn main() {
     let dt = o.courant * (LX / o.n[0] as f64) / 20.5;
     let cells = o.n[0] * o.n[1] * o.n[2];
     println!("device: {} (f64 {}); CPU threads {}", ctx.adapter_name, ctx.f64, rayon::current_num_threads());
-    println!(
-        "LES channel at Re_tau 395, {:?}, {}x{}x{} = {cells} cells, dt {dt:.5} (Courant {}), {} outer iterations per step, BDF2",
-        o.subgrid, o.n[0], o.n[1], o.n[2], o.courant, o.outer
-    );
-    println!(
-        "momentum convection {:?}, subgrid constant {}, start: profile x {}, disturbance x {}",
-        o.scheme.unwrap_or(Convection::Central),
-        o.constant.map(|c| c.to_string()).unwrap_or_else(|| "the model's".into()),
-        o.u0,
-        o.amp
-    );
+    let model = match o.des {
+        Some((base, variant)) => format!("DES ({}, {})", base.label(), variant.id()),
+        None => format!("LES, {:?}", o.subgrid),
+    };
+    println!("channel at Re_tau 395, {model}, {}x{}x{} = {cells} cells, dt {dt:.5} (Courant {}), {} outer iterations per step, BDF2", o.n[0], o.n[1], o.n[2], o.courant, o.outer);
+    // the scheme each model selects: an LES takes central differencing, a DES its hybrid blend of central and linear upwind
+    let selected = if o.des.is_some() { Convection::Hybrid } else { Convection::Central };
+    let constant = if o.des.is_some() { "none (a DES)".to_string() } else { o.constant.map(|c| c.to_string()).unwrap_or_else(|| "the model's".into()) };
+    println!("momentum convection {:?}, subgrid constant {constant}, start: profile x {}, disturbance x {}", o.scheme.unwrap_or(selected), o.u0, o.amp);
 
     // the CPU: a few steps, and the state to compare the device's with
     let mut reference = None;
@@ -461,8 +489,16 @@ fn main() {
         let diff = reference.as_ref().filter(|_| o.cpu_steps > 0).map(|(u, pr, nut)| {
             let uu = g.velocity().unwrap();
             let du = (0..3).map(|i| maxdiff(&uu[i], &u[i])).fold(0.0, f64::max);
-            let dn = g.les.as_ref().map(|l| maxdiff(&l.eddy_viscosity().unwrap(), nut)).unwrap_or(0.0);
-            format!("after {first_steps} steps the fields differ from the CPU's by u {du:.1e}, p {:.1e}, nu_t {dn:.1e}", maxdiff(&g.pressure().unwrap(), pr))
+            // a DES keeps its eddy viscosity in the turbulence model (and has an LES block too, whose own is zero); an LES only in the LES block
+            let device_nut = match (&g.turb, &g.les) {
+                (Some(t), _) => Some(t.eddy_viscosity().unwrap()),
+                (None, Some(l)) => Some(l.eddy_viscosity().unwrap()),
+                (None, None) => None,
+            };
+            let dn = device_nut.as_ref().map(|v| maxdiff(v, nut)).unwrap_or(0.0);
+            let top = |v: &[f64]| v.iter().cloned().fold(0.0, f64::max);
+            let tops = device_nut.as_ref().map(|v| format!(" (largest {:.3e} against the CPU's {:.3e})", top(v), top(nut))).unwrap_or_default();
+            format!("after {first_steps} steps the fields differ from the CPU's by u {du:.1e}, p {:.1e}, nu_t {dn:.1e}{tops}", maxdiff(&g.pressure().unwrap(), pr))
         });
         let first = times[0];
         let mut timed = Vec::new();

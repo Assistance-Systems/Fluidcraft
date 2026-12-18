@@ -208,7 +208,12 @@ device with 64-bit numbers, step by step from the same start (`fv/tests/gpu_les.
 `gpu_des.rs`). After five steps of the quick channel (16 × 24 × 16 cells) the velocity, pressure,
 face flux and eddy viscosity agree to 1e-13 to 1e-11 (WALE and Smagorinsky); on the small DES
 channel the velocity, k, ω, ν_t, the hybrid blending and the shielding function agree to 1e-13 (the three variants, and the
-LES region is the same in every cell). In 32-bit numbers the agreement is about 1e-4 to 1e-5.
+LES region is the same in every cell); the same holds for the periodic channel of the Re_τ = 395 case in small, driven by a pressure
+gradient (12 × 16 × 8 cells, first cell at y⁺ = 0.8, SST-DES, DDES and IDDES: velocity 4e-13, pressure 3e-12, k 3e-10). In 32-bit numbers the agreement is about 1e-4 to 1e-5,
+with one exception: **a wall-resolved DES in 32-bit numbers** (a first cell below y⁺ of about 1) has the SST model's k off the CPU's
+by 2.5 % of its largest value after the first step and by 16 % after four, from a start far from the channel's own turbulence (with the
+first cell at y⁺ = 3 or coarser it agrees to 1e-4). The cause is not found; run a wall-resolved DES in 64-bit numbers, which is what
+`gpu_les_bench --run` does when the card has them.
 LES is chaotic, so a long run does not follow the CPU's in detail, and the comparison of a long run is by its statistics
 (the bulk velocity and mean wall shear of 200 steps of a small channel agree to 1e-4; finer meshes and longer runs are not compared yet). The speed on a real graphics card: the coarse 48 × 64 × 48 channel (147 456 cells, 64-bit numbers, 3 outer iterations) ran 15 656 steps in 5 539 s on a 4070 Ti through WSL, 0.35 s a step with a second run sharing the card most of the time (about 0.25 s alone, the later minutes of the run); `cargo run --release -p fluidcraft-fv --features gpu --example gpu_les_bench`
 times a step and runs the case. A run on that path (WSL with the dzn driver) grows by about 1.2 MB of host memory per step (12 to 14 GB after 10 000 steps; a software device stays flat): run one at a time.
