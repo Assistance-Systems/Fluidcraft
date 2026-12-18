@@ -114,9 +114,11 @@ prism layers and a finer mesh are for the numbers you will quote (step 8).
    ![The Drag force report with Per surface ticked](images/01-drag-per-surface.png)
 
    With no surface ticked the report takes **the whole part**: all of the car's own surfaces, and
-   not the tunnel's walls, so the friction on the moving road is not counted as drag on the car.
-   (Release 0.11.0 still counted it, about 2 % of the drag here: with that version type `Part/*`
-   under **Surfaces** and press **Add**, which takes every surface of the part and nothing else.)
+   not the tunnel's walls, so the road is not counted as part of the car. (Release 0.11.0 still
+   counted it: about 2 % of the drag here, and a lift force several times too large, because the
+   road also carries the pressure from under the car. With that version type `Part/*` under
+   **Surfaces** of each force report and press **Add**, which takes every surface of the part and
+   nothing else.)
 2. Do the same on **Drag coefficient**. Its panel shows the reference area it divides by: the car's
    frontal area along X (1.97 m² for the test car). The coefficient is the force divided by
    ½ρU² times that area.
