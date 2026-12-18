@@ -41,7 +41,7 @@ turbulence is resolved, and a bounded one at the interface. The solver splits th
 * in a cell touching the interface (0.01 < α < 0.99) the free-surface solver's own bounded,
   upwind-biased scheme runs, as in a RANS run, so that the sharp density jump does not make
   oscillations (Ubbink 1997);
-* elsewhere LES uses central differences, SAS bounded central differences, and DES blends bounded central
+* elsewhere LES uses central differences, SAS bounded central differences, and DES blends central
   differences with linear upwind, `(1 − σ) central + σ upwind`, where σ is the DES blending
   function that is 0 in LES mode and 1 in the RANS layer (Travin et al. 2000; Strelets 2001).
 

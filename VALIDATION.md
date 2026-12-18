@@ -2262,6 +2262,14 @@ the tests set their own step. The decaying isotropic turbulence case and an exac
 scale-resolving model on) are built and run, in the next two sections. These models stay **not met**: the wall-resolved LES channel
 is partial (the full-size run, above), and the free-surface baseline misses the exact decay.
 
+The momentum convection of LES and DES is checked against an exact solution that does not depend on the speed of the mean flow: a two-dimensional
+Taylor–Green vortex of 8 cells per wavelength that decays by viscosity, at rest and carried along at ten times its own speed
+(`fv/tests/les_translating_vortex.rs` and `fv/tests/des_translating_vortex.rs`, release builds, about a minute each). LES with plain central differencing
+keeps 0.972 of the exact energy at both speeds (the bounded central scheme it had before 0.815 and 0.131). The hybrid scheme of SST-DDES, in a box whose
+model viscosity is ten times the fluid's (the blend σ is 0.25 on average there), keeps 0.799 and 0.425 against 0.851 and 0.852 for plain central differencing
+with the same model (0.729 and 0.075 with the bounded central part it had before 2026-12-18); SST-DES and SST-IDDES at ten times the speed 0.428 and 0.425
+(central 0.864 and 0.852). Spalart–Allmaras DES takes the same blend through the same operator and was not measured (the blend is mostly upwind in that box).
+
 ### LES of decaying isotropic turbulence: Comte-Bellot & Corrsin (`fv-les-decaying-isotropic`, partial)
 
 Grid turbulence of mesh M = 5.08 cm at 10 m/s, three-dimensional spectra at U0 t/M = 42, 98, 171 (Comte-Bellot & Corrsin 1971, Table 3; the numbers are read from the open

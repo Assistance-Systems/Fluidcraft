@@ -128,7 +128,7 @@ correction Ψ of Spalart et al. (2006). The shielding constants are C_d1 = 20, C
 
 * **Convection of momentum.** LES takes plain central differencing (see "Why LES takes plain central differencing" below). DES
   takes the hybrid scheme of Travin et al. (2000): per face a blend σ of upwind-biased
-  (linear upwind) and central differencing, σ → 0 where the eddies are resolved and σ → 1 in
+  (linear upwind) and plain central differencing, σ → 0 where the eddies are resolved and σ → 1 in
   the RANS regions and in irrotational flow, with the blending function of Strelets (2001)
   and the flow's convective time (body length over the reference speed) as its floor. The
   turbulence quantities, heat and scalars keep their bounded (limited linear) scheme. RANS and
@@ -169,6 +169,12 @@ fluctuations of the coarse channels are 23 to 58 % high at y⁺ 5 to 50 on 24 ×
 model, not a setting of the case: LES = central, DES = the blend above, SAS = the bounded
 central scheme (the best-practice guide of Menter 2015 asks for it), and `flow.settings.convection` in the Rust API still
 takes any of them.
+
+The central part of the DES blend was the bounded central scheme too, until the same day. In a box where the blend σ is 0.25 on average
+(0 in the cores of the vortices, 1 at the saddles between them; `fv/tests/des_translating_vortex.rs`, SST-DDES, a model viscosity ten times the
+fluid's) the same vortex carried along at ten times its own speed keeps 0.425 of the exact energy with the plain central part and 0.075 with the
+bounded one (plain central differencing everywhere, with the same model: 0.852; the bounded scheme everywhere: 0.114). What stays below plain
+central differencing is the blend's own upwind part: linear upwind damps with the speed of the mean flow too, and σ decides where it acts.
 
 ## On the GPU
 
@@ -298,6 +304,11 @@ resolved, and a RANS-quality grid in the boundary layers (Spalart 2001).
 * The exact test of the momentum convection of an LES is `fv/tests/les_translating_vortex.rs` (no validation case of its own): a Taylor–Green vortex of 8 cells per
   wavelength, decaying as the exact solution does, at rest and carried along at ten times its own speed. Plain central differencing keeps 0.972 of the exact energy
   at both speeds, the bounded central scheme 0.815 and 0.131.
+* The same test for the hybrid scheme of a DES is `fv/tests/des_translating_vortex.rs`: SST-DDES in a periodic box that starts with a turbulence of viscosity ratio 10
+  (a laminar vortex gives the model no eddy viscosity and the blend then goes to upwind, which says nothing about the central part), so the reference is plain central
+  differencing with the same model. Energy at the end over the exact solution's (molecular viscosity only), at rest and carried along at ten times the vortex's speed:
+  the blend 0.799 and 0.425 (0.729 and 0.075 with the bounded central part it had until 2026-12-18), plain central differencing 0.851 and 0.852, the bounded scheme
+  0.713 and 0.114; SST-DES and SST-IDDES at ten times the speed 0.428 and 0.425 against 0.864 and 0.852.
 * `validation/fv-les-cylinder-re3900` (Parnaudeau et al. 2008) and `validation/fv-ddes-backstep` (Driver & Seegmiller 1985) are skeletons whose quick tier runs the
   smoke tests in `fv/tests/les_des.rs`.
 * With a free surface: `validation/vof-standing-wave-viscous-decay` (exact viscous decay of a standing wave, Lamb; Chandrasekhar; Prosperetti) runs every model on a
@@ -318,11 +329,10 @@ attached boundary layer, and more).
 * The free-surface (VOF) solver runs LES, DES and SAS too; see
   [Scale-resolving turbulence with a free surface](free-surface-des.md) for what it does and what
   it leaves out.
-* The central part of the DES hybrid convection still uses the bounded central weight (upwind at
-  local extrema of the velocity), the scheme LES left for the reasons under "Why LES takes plain
-  central differencing". Where the blend σ is 0 (resolved eddies) the face value is the bounded
-  central one, so a DES with a fast mean flow through its LES region may be drained the way an
-  LES was. This has not been measured for DES and has not been changed.
+* The upwind part of the DES blend still damps with the speed of the mean flow where σ is above zero: in the box of `fv/tests/des_translating_vortex.rs`
+  (σ 0.25 on average) a vortex carried along at ten times its own speed keeps 0.425 of the exact energy, half of what plain central differencing keeps. Whether
+  that matters in a real shear layer is what `validation/fv-ddes-backstep` is for; it is not run yet. DES on Spalart–Allmaras takes the same blend through the
+  same operator and was not measured in the box (its initial turbulence gives the box almost no eddy viscosity, so the blend is mostly upwind there).
 * IDDES uses Gritskevich et al.'s cell size without the wall-normal step of Shur et al.
 * The dynamic model averages its coefficient locally (no homogeneous directions) and clips
   backscatter.

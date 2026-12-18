@@ -336,7 +336,7 @@ format or the command layer. The Windows package carries the newest version's no
   `fv/tests/les_translating_vortex.rs` (a two-dimensional Taylor–Green vortex of 8 cells per wavelength, at rest and carried along at ten times its own
   speed) keeps 0.972 and 0.972 of the exact energy with central differencing and 0.815 and 0.131 with the bounded scheme. `scale_resolving::convection`
   gives `Convection::Central` for LES (CPU, GPU and the free-surface solver; the device kernels were already there); SAS keeps the bounded central scheme
-  and DES its blend, whose central part still uses the bounded weight (open, written under the limitations of `docs/models/les-des.md`). **Runs of an LES
+  and DES its blend, whose central part is plain central differencing too (the next entry). **Runs of an LES
   change**, and plain central differencing does not dissipate by itself: on a grid too coarse for the model the energy piles up at the cut-off. On the 32³
   box of `fv-les-decaying-isotropic` (decaying turbulence of Comte-Bellot and Corrsin) the shells next to the cut-off hold 1.5 to 2.7 times the measured
   energy, the resolved energy decays about 15 % too fast between the stations, and the bounds of the case were moved out (shells 1–3 from 10 % to 40 %, 1–8
@@ -344,8 +344,18 @@ format or the command layer. The Windows package carries the newest version's no
   but still holds 1.1 to 1.8 times the measured energy next to its cut-off and decays 23 % too fast, and Smagorinsky (C_s 0.17) is within 22 % in every shell and
   decays 14 % too fast; the status stays partial.
   The fingerprints of the LES runs in `local_viscosity_unchanged`, `turbulence_zoo_case` and `vof_turbulence_unchanged` were taken again (the others,
-  SAS, DES and the RANS models among them, kept theirs); the case file has no setting for the scheme (a model's property), and
+  SAS and the RANS models among them, kept theirs; the DES ones change in the next entry); the case file has no setting for the scheme (a model's property), and
   `flow.settings.convection` takes any of them in the Rust API. See [LES and DES](docs/models/les-des.md).
+- **The central part of the DES blend is plain central differencing too.** The hybrid scheme of detached-eddy simulation (Travin et al. 2000) blends central
+  differencing with linear upwind by the upwind weight σ of the model, and its central part was the bounded central scheme that LES had until the entry above: it
+  goes to upwind at every local extremum of the velocity and so damps resolved eddies by the speed of the mean flow wherever σ is small. Plain central differencing
+  replaces it on the CPU (`ops::convection_hybrid` and across rotational periodic pairs), in the free-surface solver and on the device (`k_conv_hybrid`, `k_conv_split`);
+  SAS keeps the bounded scheme. Measured with the exact moving vortex of the new test `fv/tests/des_translating_vortex.rs` (SST-DDES in a periodic box that
+  starts with a turbulence of viscosity ratio 10, so σ is 0.25 on average: 0 in the vortex cores, 1 at the saddles): carried along at ten times its own speed the
+  vortex keeps 0.425 of the exact energy with the new blend and 0.075 with the old one (plain central differencing with the same model 0.852, the bounded scheme
+  0.114); at rest 0.799 against 0.729 (central 0.851). What stays below plain central differencing is the blend's own upwind part. **Runs of a DES change.** The
+  fingerprints of the three DES runs in `local_viscosity_unchanged` and the DES runs in `turbulence_zoo_case` and `vof_turbulence_unchanged` were taken again
+  (the others kept theirs). The DES backstep (`fv-ddes-backstep`) that shows what it does in a shear layer is not run yet. See [LES and DES](docs/models/les-des.md).
 
 ### Fixed
 - **`gpu_les_bench --constant 0` did not switch the subgrid model off.** The case layer drops a constant of 0 and the model keeps its own (C_w 0.325),

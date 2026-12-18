@@ -251,8 +251,8 @@ pub fn turn_explicit(m: &FvMesh, u: &[ScalarField; 3], i: usize, a: &mut LduMatr
                     a.source[p] -= fl * (t.rotate_back(du)[i] - du[i]);
                 }
             }
-            // (the hybrid scheme's blend towards linear upwind is not known here: its bounded
-            // central part turns, which is all of it in the eddy-resolving region)
+            // (the hybrid scheme's blend towards linear upwind is not known here: its central
+            // part turns, which is all of it in the eddy-resolving region)
             Convection::Central | Convection::LimitedLinear | Convection::BoundedCentral | Convection::Hybrid => {
                 // the upwind cell's change towards the downwind one, in the upwind cell's frame
                 let du = if from_p { times(&limited(p, gp), m.delta_from(f, p)) } else { times(&limited(n, gn), m.delta_from(f, n)) };
@@ -260,8 +260,8 @@ pub fn turn_explicit(m: &FvMesh, u: &[ScalarField; 3], i: usize, a: &mut LduMatr
                     let (x_up, x_dn) = if from_p { (xp, xn) } else { (xn, xp) };
                     let linear = w * xp + (1.0 - w) * xn - x_up;
                     match scheme {
-                        Convection::Central => return linear,
-                        Convection::BoundedCentral | Convection::Hybrid => return ops::bounded_central_weight(x_up, x_dn, dd) * linear,
+                        Convection::Central | Convection::Hybrid => return linear,
+                        Convection::BoundedCentral => return ops::bounded_central_weight(x_up, x_dn, dd) * linear,
                         _ => {}
                     }
                     let jump = x_dn - x_up;

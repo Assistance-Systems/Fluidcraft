@@ -158,9 +158,10 @@ fn run_one(r: &Run) -> u64 {
 const REFERENCE_PLATFORM: bool = cfg!(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"));
 
 /// Taken with the code before the per-cell viscosity went in (deeb3d0), in the order of `runs`, except the three LES runs ("les wale",
-/// "les smagorinsky", "les dynamic"): LES took plain central differencing for the momentum on 2026-12-18 (it had the bounded central scheme),
-/// so their fingerprints were taken again then (they were 0xc2d8126e293f63f7, 0xd9d7c1c2243a042c and 0x4b5182b8210d6e78); every other run,
-/// SAS, DES and the steady ones among them, kept its fingerprint.
+/// "les smagorinsky", "les dynamic") and the three DES runs ("sst ddes", "sst iddes", "sa ddes"): LES took plain central differencing for
+/// the momentum on 2026-12-18 (it had the bounded central scheme), and so did the central part of the DES blend, so their fingerprints were
+/// taken again then (the LES ones were 0xc2d8126e293f63f7, 0xd9d7c1c2243a042c and 0x4b5182b8210d6e78, the DES ones 0x9c7012b50d92584e,
+/// 0x45dd368b7f667b0a and 0xd4bd9c39e916cd8b); every other run, SAS and the steady ones among them, kept its fingerprint.
 const BEFORE: [u64; 27] = [
     0xee4cc7736ccf1433,
     0xeeec88e1d52cb1b,
@@ -185,9 +186,9 @@ const BEFORE: [u64; 27] = [
     0xaaf15c0eb0e2a09b,
     0x3d8c1b4870cf5c30,
     0xb750dc5664bd400d,
-    0x9c7012b50d92584e,
-    0x45dd368b7f667b0a,
-    0xd4bd9c39e916cd8b,
+    0x599b5b78f2ab0177,
+    0x29eaacb7fd035da2,
+    0x743746bead5a8611,
     0xac8328c6a07f4f5f,
 ];
 

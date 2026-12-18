@@ -1081,7 +1081,7 @@ impl FvDevice {
     /// Add `∇·(F φ)` for the momentum of a scale-resolving free-surface run to `a`
     /// ([`vof::scale::convection`](crate::vof::scale::convection)): upwind in the matrix, and the explicit correction
     /// of `biased` with the gradient `grad` on the faces of the cells the surface cuts and the ones beside them, that
-    /// of `low` ([`Convection::BoundedCentral`], or [`Convection::Hybrid`] with the weights of the cells) with the
+    /// of `low` ([`Convection::Central`] of an LES, [`Convection::BoundedCentral`] of SAS, or [`Convection::Hybrid`] of a DES with the weights of the cells) with the
     /// limited gradient `grad_low` on the others. `split` is one number per cell: negative in the cells the surface cuts,
     /// else the upwind weight σ of the hybrid scheme.
     #[allow(clippy::too_many_arguments)]
