@@ -899,7 +899,7 @@ fn discrete(part: &str, file: &Path, unit: LengthUnit, solid: Option<&str>) -> R
                 s.append(body_surface(part, &b.body, &b.face_names));
             }
         }
-        other => return Err(format!("{}: FluidCraft reads STL, 3MF and STEP files, not .{other}", file.display())),
+        other => return Err(format!("{}: FluidCraft reads STL, 3MF and STEP files, not .{other}. Export the part as STL or 3MF from your CAD or mesh program and import that.", file.display())),
     }
     Ok(s)
 }

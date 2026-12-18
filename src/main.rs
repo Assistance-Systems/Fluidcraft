@@ -3,7 +3,13 @@ use std::io::Write as _;
 use std::path::PathBuf;
 
 const USAGE: &str = "\
-fluidcraft — a virtual wind tunnel (lattice Boltzmann CFD), with parts, parameter studies and meshes
+fluidcraft — a virtual wind tunnel: finite-volume and lattice Boltzmann CFD for one part, with parameter studies and meshes
+
+START HERE:
+  fluidcraft tunnel part.stl --speed 10 --cells 32 --save case.fluidcraft.toml   run a part in a wind tunnel
+  fluidcraft run case.fluidcraft.toml                                          run a saved case
+  fluidcraft validate sphere                                                   check the solver against a benchmark
+  (fluidcraft-studio is the window; fluidcraft-mcp lets an AI agent drive it. This program is the command line.)
 
 USAGE:
   fluidcraft --help                         (this text; also -h and help)
@@ -144,6 +150,43 @@ fn max_error_limits(args: &[String]) -> Vec<(String, f64)> {
     limits
 }
 
+/// The options (`--name`) each command knows, besides `--gpu`, `--cumulant`, `--double` and `--help`.
+/// `None` for a command or subcommand with none to check (it is reported by its own code).
+fn known_options(args: &[String]) -> Option<&'static [&'static str]> {
+    Some(match (args.first()?.as_str(), args.get(1).map(String::as_str)) {
+        ("validate", Some("poiseuille")) => &["--max-error"],
+        ("validate", Some("cylinder")) => &["--max-error", "--case", "--n", "--u"],
+        ("validate", Some("sphere")) => &["--max-error", "--n", "--re", "--width", "--up", "--stl"],
+        ("validate", Some("square")) => &["--max-error", "--n", "--span", "--cs"],
+        ("validate", _) => &["--max-error"],
+        ("tunnel", _) => &[
+            "--scale", "--speed", "--nu", "--rho", "--cells", "--passes", "--out", "--save", "--init", "--init-coarsen", "--init-re", "--init-passes", "--refine", "--refine-wake", "--refine-follow", "--refine-threshold",
+            "--refine-every", "--refine-max-cells",
+        ],
+        ("run", _) => &["--resume"],
+        ("study" | "parts" | "solidcraft-params", _) => &[],
+        ("mesh", Some("check")) => &["--thickness", "--vtu", "--foam"],
+        ("mesh", Some("block")) => &["--size", "--shape", "--distort", "--vtu", "--foam"],
+        _ => return None,
+    })
+}
+
+/// An option the command does not know is a usage error, so a typo such as `--cell 64` does not start
+/// a run with the default grid.
+fn reject_unknown_options(args: &[String]) {
+    const GLOBAL: [&str; 6] = ["--gpu", "--cumulant", "--double", "--help", "-h", "--version"];
+    let Some(known) = known_options(args) else { return };
+    for a in args.iter().skip(1) {
+        // a value such as -1 or -.5 is no option; only --name and -x are
+        let is_option = a.starts_with("--") || (a.len() > 1 && a.starts_with('-') && a[1..].starts_with(|c: char| c.is_ascii_alphabetic()));
+        if is_option && !known.contains(&a.as_str()) && !GLOBAL.contains(&a.as_str()) {
+            eprintln!("error: unknown option {a}");
+            eprintln!("Run `fluidcraft --help` to see the options of each command.");
+            std::process::exit(2);
+        }
+    }
+}
+
 fn flag(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
 }
@@ -161,6 +204,7 @@ fn main() {
         }
         _ => {}
     }
+    reject_unknown_options(&args);
     if flag(&args, "--gpu") {
         if !cfg!(feature = "gpu") {
             eprintln!("error: this build has no GPU support: rebuild with `cargo build --release --features gpu`");

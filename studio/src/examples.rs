@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The example cases on the start page: each folder under `examples\` next to the program (or the
-//! folder `FLUIDCRAFT_EXAMPLES` names) that holds an `example.txt` is one card. `example.txt` has
+//! folder `FLUIDCRAFT_EXAMPLES` names; [`search_roots`] lists the places) that holds an `example.txt` is one card. `example.txt` has
 //! the title on its first line and a one-line description on its second; the folder holds one
 //! `*.fluidcraft.toml` and may hold a `preview.png` the card shows.
 //!
@@ -21,18 +21,34 @@ pub struct Example {
     pub preview: Option<PathBuf>,
 }
 
+/// The folders that may hold the examples, in the order they are searched (the first with a card of
+/// a title wins): the folder `FLUIDCRAFT_EXAMPLES` names, then the places the packages put them
+/// relative to the program `exe`:
+///
+/// * `<program folder>/examples`: the Windows zip and the Linux tar.gz (the programs sit at the top),
+/// * `<program folder>/../share/fluidcraft/examples`: inside an AppImage (`usr/bin` and `usr/share`),
+/// * `<program folder>/../Resources/examples`: inside a macOS `.app` (`Contents/MacOS` and `Contents/Resources`),
+/// * `<program folder>/../../../examples`: a macOS `.app` that sits beside the `examples` folder, as
+///   in the macOS tar.gz.
+pub fn search_roots(exe: Option<&Path>, env: Option<PathBuf>) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = env.into_iter().collect();
+    if let Some(dir) = exe.and_then(Path::parent) {
+        roots.push(dir.join("examples"));
+        roots.push(dir.join("../share/fluidcraft/examples"));
+        roots.push(dir.join("../Resources/examples"));
+        roots.push(dir.join("../../../examples"));
+    }
+    roots
+}
+
 /// The examples there are, in the order of their folder names.
 pub fn find() -> Vec<Example> {
-    let mut roots: Vec<PathBuf> = vec![];
-    if let Some(p) = std::env::var_os("FLUIDCRAFT_EXAMPLES") {
-        roots.push(p.into());
-    }
-    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
-        roots.push(dir.join("examples"));
-    }
+    let roots = search_roots(std::env::current_exe().ok().as_deref(), std::env::var_os("FLUIDCRAFT_EXAMPLES").map(PathBuf::from));
     let mut found = vec![];
     for root in roots {
-        let Ok(rd) = std::fs::read_dir(&root) else { continue };
+        let Ok(rd) = std::fs::read_dir(&root) else {
+            continue;
+        };
         let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
         dirs.sort();
         for d in dirs {
@@ -51,7 +67,8 @@ fn read(folder: &Path) -> Option<Example> {
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     let title = lines.next()?.to_string();
     let description = lines.next().unwrap_or("").to_string();
-    let case_file = std::fs::read_dir(folder).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".fluidcraft.toml")))?;
+    let case_file =
+        std::fs::read_dir(folder).ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".fluidcraft.toml")))?;
     let preview = Some(folder.join("preview.png")).filter(|p| p.is_file());
     Some(Example { title, description, folder: folder.to_path_buf(), case_file, preview })
 }
@@ -121,6 +138,22 @@ fn decode(path: &Path) -> Option<egui::ColorImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_examples_are_found_in_every_package_layout() {
+        let roots = |exe: &str| search_roots(Some(Path::new(exe)), None);
+        let has = |r: &[PathBuf], want: &str| r.iter().any(|p| p.components().collect::<PathBuf>() == Path::new(want).components().collect::<PathBuf>());
+        // Linux tar.gz and Windows zip: examples beside the program
+        assert!(has(&roots("/p/fluidcraft-studio"), "/p/examples"));
+        // AppImage: usr/bin and usr/share/fluidcraft/examples
+        assert!(has(&roots("/mnt/usr/bin/fluidcraft-studio"), "/mnt/usr/bin/../share/fluidcraft/examples"));
+        // macOS: examples beside the .app, or inside it
+        let mac = roots("/p/FluidCraft Studio.app/Contents/MacOS/fluidcraft-studio");
+        assert!(has(&mac, "/p/FluidCraft Studio.app/Contents/MacOS/../../../examples"));
+        assert!(has(&mac, "/p/FluidCraft Studio.app/Contents/MacOS/../Resources/examples"));
+        // an environment folder comes first
+        assert_eq!(search_roots(None, Some("/x".into())), vec![PathBuf::from("/x")]);
+    }
 
     #[test]
     fn an_example_folder_becomes_a_card_and_is_copied_without_its_results() {

@@ -328,7 +328,7 @@ impl GuideWindow {
         let heads = guide_headings();
         let mut open = self.open;
         let mut go = None;
-        let shown = egui::Window::new("User guide").open(&mut open).default_size([600.0, 520.0]).show(ctx, |ui| {
+        let shown = egui::Window::new("User guide").open(&mut open).default_pos([160.0, 140.0]).default_size([600.0, 520.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let now = heads.iter().find(|h| h.anchor == self.section).map_or("The whole guide", |h| h.title.as_str());
                 egui::ComboBox::from_id_salt("guide_section").width(360.0).selected_text(plain(now)).show_ui(ui, |ui| {

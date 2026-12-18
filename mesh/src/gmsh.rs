@@ -34,8 +34,80 @@ struct Raw {
 
 /// Read a Gmsh mesh. `thickness` is the extrusion depth used if the file is 2D.
 pub fn read(path: &Path, thickness: f64) -> Result<PolyMesh, MeshError> {
-    let text = std::fs::read_to_string(path).map_err(|e| MeshError::Io(format!("{}: {e}", path.display())))?;
+    let bytes =
+        std::fs::read(path).map_err(|e| MeshError::Io(format!("{}: {e}", path.display())))?;
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if let Some(msg) = foreign_format(&bytes[..bytes.len().min(HEAD)], ext) {
+        return Err(MeshError::Parse(msg));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| {
+        MeshError::Parse(format!(
+            "{} is not a text file. {SUPPORTED}",
+            path.display()
+        ))
+    })?;
     parse(&text, thickness)
+}
+
+/// How many bytes of a file's start the format check looks at.
+const HEAD: usize = 512;
+
+/// What FluidCraft reads, as the last sentence of the messages about files it cannot read.
+const SUPPORTED: &str = "FluidCraft reads Gmsh (.msh, text format 2.2 or 4.1) and OpenFOAM polyMesh folders for now. Convert it with a mesh converter (for example Gmsh or meshio) or let FluidCraft mesh the geometry itself.";
+
+/// Check the start of the file `path` (any extension) for a mesh format FluidCraft does not read.
+/// `Err` has the message to show; a file that cannot be opened passes (the reader reports that).
+pub fn check_format(path: &Path) -> Result<(), MeshError> {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(HEAD);
+    if let Ok(f) = std::fs::File::open(path) {
+        let _ = f.take(HEAD as u64).read_to_end(&mut head);
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    foreign_format(&head, ext).map_or(Ok(()), |m| Err(MeshError::Parse(m)))
+}
+
+/// Recognise, from the first bytes of a file and its extension, a mesh format FluidCraft does not
+/// read, and say so in plain words. `None` for a file that may be a Gmsh text file.
+pub fn foreign_format(head: &[u8], ext: &str) -> Option<String> {
+    let ext = ext.to_ascii_lowercase();
+    let this = |what: &str| Some(format!("This looks like {what}. {SUPPORTED}"));
+    if head.starts_with(b"\x89HDF\r\n\x1a\n")
+        || head.windows(12).take(64).any(|w| w == b"ADF Database")
+        || ext == "cgns"
+    {
+        return this("a CGNS file");
+    }
+    if matches!(ext.as_str(), "ccm" | "ccmg" | "sim") {
+        return this("a STAR-CCM+ file");
+    }
+    let text = String::from_utf8_lossy(head);
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    if first == "$MeshFormat" {
+        // "version file-type data-size": file-type 1 is binary
+        let l = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .nth(1)
+            .unwrap_or("");
+        if l.split_whitespace().nth(1) == Some("1") {
+            return Some("This is a binary Gmsh file. FluidCraft reads Gmsh (.msh) in text format 2.2 or 4.1 only. Save it again as text (in Gmsh, untick Binary when saving the mesh), or let FluidCraft mesh the geometry itself.".into());
+        }
+        return None;
+    }
+    // Fluent mesh and case files are text made of numbered sections: (0 "comment"), (2 3), (10 ...)
+    if let Some(rest) = first.strip_prefix('(') {
+        let digits = rest.chars().take_while(char::is_ascii_digit).count();
+        if digits > 0 && (rest.len() == digits || rest[digits..].starts_with([' ', '\t', '"'])) {
+            return this("a Fluent mesh");
+        }
+    }
+    None
 }
 
 pub fn parse(text: &str, thickness: f64) -> Result<PolyMesh, MeshError> {
@@ -88,7 +160,7 @@ fn parse_raw(text: &str) -> Result<Raw, MeshError> {
                 let f: Vec<&str> = l.split_whitespace().collect();
                 version = num(f[0])?;
                 if f.get(1) != Some(&"0") {
-                    return Err(perr("binary .msh files are not supported; save as ASCII"));
+                    return Err(perr("This is a binary Gmsh file. FluidCraft reads Gmsh (.msh) in text format 2.2 or 4.1 only. Save it again as text (in Gmsh, untick Binary when saving the mesh), or let FluidCraft mesh the geometry itself."));
                 }
                 if !(2.0..3.0).contains(&version) && !(4.0..5.0).contains(&version) {
                     return Err(perr(&format!("unsupported .msh version {version}; use 2.2 or 4.1")));
@@ -227,7 +299,7 @@ fn parse_raw(text: &str) -> Result<Raw, MeshError> {
         }
     }
     if version == 0.0 {
-        return Err(perr("no $MeshFormat section; is this a Gmsh .msh file?"));
+        return Err(perr(&format!("no $MeshFormat section, so this is not a Gmsh text file. {SUPPORTED}")));
     }
     Ok(raw)
 }
@@ -421,4 +493,65 @@ fn drop_empty_default(m: PolyMesh) -> PolyMesh {
     out.cell_zones = m.cell_zones.clone();
     out.face_zones = m.face_zones.clone();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn foreign_mesh_formats_are_named_from_their_first_bytes() {
+        let fluent = foreign_format(b"(0 \"Grid:\")\n(2 3)\n(10 (0 1 5 1 3))\n", "msh").unwrap();
+        assert!(
+            fluent.starts_with("This looks like a Fluent mesh. FluidCraft reads Gmsh"),
+            "{fluent}"
+        );
+        assert!(foreign_format(b"\n(2 3)\n", "cas")
+            .unwrap()
+            .contains("Fluent mesh"));
+        assert!(foreign_format(b"\x89HDF\r\n\x1a\n\0\0", "cgns")
+            .unwrap()
+            .contains("CGNS"));
+        assert!(foreign_format(b"@(#)ADF Database Version 2", "bin")
+            .unwrap()
+            .contains("CGNS"));
+        assert!(foreign_format(b"", "cgns").unwrap().contains("CGNS"));
+        assert!(foreign_format(b"\0\0", "ccm")
+            .unwrap()
+            .contains("STAR-CCM+"));
+        let bin = foreign_format(b"$MeshFormat\n4.1 1 8\n\x01\0\0\0", "msh").unwrap();
+        assert!(bin.contains("binary Gmsh") && bin.contains("text"), "{bin}");
+        // Gmsh text files and plain junk pass the check
+        assert_eq!(
+            foreign_format(b"$MeshFormat\n4.1 0 8\n$EndMeshFormat\n", "msh"),
+            None
+        );
+        assert_eq!(foreign_format(b"$MeshFormat\n2.2 0 8\n", "msh"), None);
+        assert_eq!(foreign_format(b"hello", "msh"), None);
+    }
+
+    #[test]
+    fn reading_a_foreign_file_gives_the_plain_message() {
+        let d =
+            std::env::temp_dir().join(format!("fluidcraft-gmsh-foreign-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("pipe.msh");
+        std::fs::write(&f, "(0 \"Fluent mesh\")\n(2 3)\n").unwrap();
+        let e = read(&f, 1.0).unwrap_err().to_string();
+        assert!(
+            e.contains("This looks like a Fluent mesh") && e.contains("meshio"),
+            "{e}"
+        );
+        assert!(check_format(&f).is_err());
+        let b = d.join("bin.msh");
+        std::fs::write(&b, b"$MeshFormat\n4.1 1 8\n\xff\xfe\x00").unwrap();
+        assert!(read(&b, 1.0)
+            .unwrap_err()
+            .to_string()
+            .contains("binary Gmsh"));
+        let g = d.join("ok.msh");
+        std::fs::write(&g, "$MeshFormat\n4.1 0 8\n$EndMeshFormat\n").unwrap();
+        assert!(check_format(&g).is_ok());
+        std::fs::remove_dir_all(&d).ok();
+    }
 }

@@ -4,13 +4,13 @@
 
 **Open-source CFD that is easy to get started with: your AI agent can set it up for you.**
 
-A desktop CFD workbench with a lattice Boltzmann solver and a finite-volume solver, on the GPU and
-the CPU, written in Rust, checked against published benchmarks, and guided by a best-practice
+A desktop CFD workbench with a lattice Boltzmann solver (GPU and CPU) and a finite-volume solver
+(CPU), written in Rust, checked against published benchmarks, and guided by a best-practice
 advisor. Made by [Thomas Bjørnson Larsen](https://github.com/ThomasBLarsen) with AI.
 Connect Claude, Codex or Cursor over MCP and ask in plain words; it imports the part, sets up
 the case, runs it and reads the result, while the advisor checks every step.
 
-[![Download for Windows](https://img.shields.io/badge/download-Windows%20x64-0078D6?logo=windows)](https://github.com/Assistance-Systems/fluidcraft/releases/latest)
+[![Download: Windows, Linux, macOS](https://img.shields.io/badge/download-Windows%20%7C%20Linux%20%7C%20macOS-0078D6)](https://github.com/Assistance-Systems/Fluidcraft/releases/latest)
 [![Docs](https://img.shields.io/badge/docs-fluidcraft.io-2b7489)](https://fluidcraft.io)
 [![Status: alpha](https://img.shields.io/badge/status-alpha-orange)](#status)
 [![Licence: AGPL-3.0-or-later](https://img.shields.io/badge/licence-AGPL--3.0--or--later-blue)](LICENSE)
@@ -22,30 +22,20 @@ the case, runs it and reads the result, while the advisor checks every step.
 
 ## What it is
 
-FluidCraft is a computational fluid dynamics (CFD) program for engineers who want trustworthy
-numbers without first spending a month learning the tool. You import a part, pick a fluid and a
+FluidCraft is a computational fluid dynamics (CFD) program for engineers who want numbers you
+can check without first spending a month learning the tool. You import a part, pick a fluid and a
 speed, and press Run. The setup is checked against published CFD guidelines before and after the
 run, and the solvers come with documented validation cases you can rerun yourself, including
 the ones that do not match the published data yet.
 
 * **FluidCraft Studio**, a desktop workbench with a simulation tree, live scenes and monitor plots.
-* **Two solvers, GPU and CPU:** a GPU lattice Boltzmann solver (TRT and cumulant collision, local refinement)
-  and a finite-volume solver (steady and transient RANS with k-ω SST, Spalart–Allmaras,
-  realizable k-ε and Wilcox k-ω, γ transition, VOF free surface, energy and buoyancy).
-* **More physics, built but not validated yet:** more turbulence models (standard and RNG k-ε,
-  SST-SAS, EARSM and Reynolds stress, LES and DES, also with a free surface, γ-Re_θ transition,
-  elliptic-blending k-ε), gas mixtures and reacting flow, temperature-dependent and non-Newtonian
-  viscosity that the turbulence models also see, radiation and solar loads, conjugate heat
-  transfer, solidification and melting, porous zones and nets, rotating zones, sliding meshes and
-  mixing planes, propeller and blade-element disks, actuator lines and fans, cavitation and heat in
-  the free surface, the mixture and Eulerian multiphase models with bubble sizes and heat between
-  the phases, Lagrangian particles with spray and colliding spheres, liquid wall films with icing,
-  far-field and broadband noise, fluid–structure interaction with a large-deflection elastic
-  solid, fires, ventilation and comfort, and static and dynamic mooring lines. Each has a
-  page in [docs/models](docs/models/) and validation cases set up in [VALIDATION.md](VALIDATION.md);
-  most are still to be run.
-* **Moving bodies (in development):** 6-DOF motion, overset meshes and a morphing mesh, aimed
-  at free-fall lifeboat drops and hull resistance. These are not validated for those uses yet.
+* **Two solvers:** a lattice Boltzmann solver on the GPU or CPU (TRT and cumulant collision, local
+  refinement) and a finite-volume solver on the CPU (steady and transient RANS with k-ω SST,
+  Spalart–Allmaras, realizable k-ε and Wilcox k-ω, γ transition, VOF free surface, energy and
+  buoyancy).
+* **Experimental, not validated yet:** LES and DES, Reynolds stress models, combustion, radiation,
+  conjugate heat transfer, particles, fluid–structure interaction and more; full list with the
+  status of each in [docs/models](docs/models/) and [VALIDATION.md](VALIDATION.md).
 * **A best-practice advisor** that warns when a setup goes against published guidance (ITTC,
   ERCOFTAC, NASA TMR, …), explains why, and offers a fix. It is rule-based and runs locally.
 * **AI agents welcome:** an [MCP](https://modelcontextprotocol.io) server lets Claude, Codex,
@@ -58,45 +48,48 @@ the ones that do not match the published data yet.
 
 FluidCraft is an open-source CFD workbench made by **Thomas Bjørnson Larsen**, an engineer, together
 with AI coding agents (Claude Code): the agents wrote the code, and he set the direction, chose what
-to build and reviewed the results. It is made by Assistance Systems AS
-and released as free software under the AGPL. Its sister program is
+to build and reviewed the results. It is made by Assistance Systems AS and released as free
+software under the AGPL. Its sister program is
 [SolidCraft](https://solidcraft.io), an open-source CAD program: a SolidCraft design can be the part
 you run a simulation on.
 
-**One workbench, two kinds of solver, GPU and CPU.**
+**The two solvers.**
 
 * The **lattice Boltzmann** solver is built for the GPU (Vulkan, Metal or DirectX 12, so NVIDIA,
   AMD, Intel and Apple cards) and also runs on the CPU. It needs no meshing step and refines the
   grid locally around the part.
 * The **finite-volume** solver runs on the CPU on polyhedral meshes, with RANS turbulence, free
   surface, heat and buoyancy, and a density-based solver for supersonic flow. Its linear solvers
-  and a first transient free-surface step already run on the GPU; moving the rest over is under
-  way, and the first measurements are several times faster than the CPU.
-* Both share one app, one case file and one validation suite, so a case can be set up once and
-  tried with the method that suits it. Today a single fluid run uses one of them.
+  and a first transient free-surface step also run on the GPU, when built from source; not in the
+  downloadable packages yet, where finite volume runs on the CPU. The first measurements are
+  several times faster than the CPU; moving the rest over is under way.
+* Both share one app, one case file and one validation suite. Today a single fluid run uses one of them.
 
-**Multi-domain: simulations across fields of physics.** FluidCraft is built to couple solvers
-from different fields of physics in one simulation, each with its own method. Built today, with
-validation still to be run: fluid–structure interaction (flow and structure exchange loads and
-displacements), conjugate heat transfer (flow and solid), and particles carried by the flow, and
-a moving body with its own 6-DOF motion in the flow. The aim is to take this further: for
-example, a lattice Boltzmann and a finite-volume solver running side by side in the same
-simulation, each on the part of the problem it suits. That coupling is not built yet. The
+**Multi-domain.** FluidCraft is built to couple solvers from different fields of physics in one
+simulation. Built today, validation still to be run: fluid–structure interaction, conjugate heat
+transfer, particles carried by the flow, and moving bodies (6-DOF, overset and morphing meshes; not
+validated for free-fall drops or hull resistance yet). Coupling a lattice
+Boltzmann and a finite-volume solver in one simulation is an aim, not built yet. The
 [model pages](docs/models/) and [VALIDATION.md](VALIDATION.md) say what exists and what is checked.
 
-**Where it is going.** More physics and more validation first, then more speed: the whole
-finite-volume solver on the GPU, several GPUs in one machine, and clusters. Further out, a
-finite-element solver for structures (today's fluid–structure coupling uses simple structural
-models), coupled to the flow solvers like the rest, and other simulation tools. See [ROADMAP.md](ROADMAP.md); none of it is promised.
-
-**Written by AI, checked in the open.** Because AI wrote it, the project is built to be checked
-rather than trusted: every benchmark is a runnable case, the misses are published, and the advisor's
-rules cite their sources. More under [How it is built](#how-it-is-built).
+**Where it is going.** More physics and validation first, then more speed: the whole
+finite-volume solver on the GPU, several GPUs in one machine, and clusters; further out, a
+finite-element solver for structures. See [ROADMAP.md](ROADMAP.md); none of it is promised.
 
 ## Status
 
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
+
+**What has been checked.** The repository holds 214 validation cases: 33 verified against exact or
+manufactured solutions, 15 validated against published data, 20 partial (some quantities match),
+and 146 set up but not validated yet. The misses are published as well as the matches
+([VALIDATION.md](VALIDATION.md)).
+
+**Written by AI: do not trust it, test it.** The code was written by AI agents directed by one
+engineer. Most of it has not been read line by line by a human. Every validation case can be
+rerun with one command from source, `cargo xtask validate` (a few minutes; see below). More under
+[How it is built](#how-it-is-built), and in the [FAQ](docs/faq.md).
 
 How far the results can be trusted depends on the physics. Laminar flow, natural convection
 and turbulent heat transfer on plates and in channels are validated against published
@@ -108,15 +101,15 @@ and [VALIDATION.md](VALIDATION.md) say where FluidCraft misses, and by how much.
 Boltzmann and pressure-based finite-volume solvers are incompressible: above about Mach 0.3
 (100 m/s in air) their results leave out density changes and, from about Mach 0.7, shock waves,
 and the advisor warns. For supersonic flow, the density-based solver treats air as an ideal gas
-and captures shock waves. It is steady so far, and inviscid or laminar: laminar runs give friction
+and captures shock waves. It runs steady or in time, and is inviscid or laminar: laminar runs give friction
 and wall heat flux, but no turbulent boundary layers yet.
 
 **Not for safety-critical work.** Do not base safety, design-approval or certification decisions
 on FluidCraft results. The free-fall drop is not validated, so take its slamming pressures as a
 first look only.
 
-Windows x64 is the main platform today. Linux and macOS build from source and are packaged
-by the release workflow, but they are less tested.
+Windows x64 is the main platform today. Linux and macOS are packaged by the release workflow
+but less tested; macOS is untested, and feedback is wanted.
 
 ## Checked against published data
 
@@ -161,45 +154,50 @@ checked in an example, not yet a case that `cargo xtask validate` reruns.
 ## How it is built
 
 FluidCraft is written by AI coding agents (Claude Code) working under the direction of one
-engineer. Work started on 27 November 2026; most changes were pull requests from agent sessions,
-merged by the maintainer after the quality gates and the quick validation tier had passed
+engineer. Work started on 27 November 2026. Changes were pull requests from agent sessions, merged
+by the maintainer after the quality gates and the quick validation tier had passed
 ([validation/README.md](validation/README.md)). The agents write the solvers, the app, the tests
-and the validation cases. This repository starts at the first public alpha: the development
-history of the first two weeks stayed in a private repository, so the history here begins at
-version 0.10.0.
+and the validation cases. This repository starts at the first public alpha: the history of the
+first two weeks stayed in a private repository, so the history here begins at version 0.10.0.
 
 So do not take the code's word for it: rerun the validation (`cargo xtask validate`) and compare
 with the published data yourself. Where FluidCraft misses, [VALIDATION.md](VALIDATION.md) says
 by how much.
 
-## Download and quick start (Windows)
+## Download and quick start
 
-1. Download `fluidcraft-<version>-windows-x64.zip` from the
-   [latest release](https://github.com/Assistance-Systems/fluidcraft/releases/latest) and unzip it
-   anywhere. Nothing is installed and nothing needs compiling.
-2. Run `fluidcraft-studio.exe`. From version 0.11.0 the Windows programs are signed by
-   ASSISTANCE SYSTEMS AS (right-click a program, then *Properties → Digital Signatures*).
-   Windows SmartScreen builds its trust in a file from the downloads it sees, so it can still say
-   "Windows protected your PC" about a new version for a while: choose *More info → Run anyway*.
-   Version 0.10.0 was not signed: on Windows 11 with Smart App Control turned on it can be
-   blocked, and Smart App Control has no *Run anyway* choice.
-3. Open the example `examples\sphere\sphere.fluidcraft.toml` (File → Open case…) and press
-   **Run**: the velocity field and the drag coefficient update live. For your own part, choose
-   **New case**, pick the **Wind tunnel** template and give it an STL file. The sphere example
-   is a quick demonstration of turbulent flow (Re ≈ 67 000) on a coarse grid. Turbulent lattice
-   Boltzmann is not validated yet, so take its drag coefficient as indicative.
+Get the package for your system from the
+[latest release](https://github.com/Assistance-Systems/Fluidcraft/releases/latest): a Windows zip
+(x64), a Linux AppImage or `tar.gz` (x86-64), or a macOS build for Apple silicon or Intel (untested,
+feedback wanted). Nothing is installed and nothing needs compiling.
+
+**What you need**
+
+| | |
+|---|---|
+| Windows | Windows 10 or 11, 64-bit; a DirectX 12 or Vulkan graphics card for the GPU solver |
+| Linux | x86-64, with a Vulkan driver (Mesa or the NVIDIA driver) for the GPU solver, and `libxkbcommon-x11` |
+| macOS | Apple silicon or Intel (Metal); untested |
+| No GPU | It runs on the CPU, more slowly |
+| Memory, lattice Boltzmann | Studio's estimate is 160 bytes per cell (TRT, single precision; 224 with cumulant collision). By that estimate alone about 50 million cells fit in 8 GB of graphics memory and about 100 million in 16 GB (about 35 and 70 million with cumulant collision). Approximate: the system and display need memory too, and the driver limits one buffer, which typically caps a grid at a few tens of millions of cells. *Before you run* says whether a grid fits |
+| Memory, finite volume | Not measured systematically yet |
+
+**Windows**
+
+1. Unzip `fluidcraft-<version>-windows-x64.zip` anywhere and run `fluidcraft-studio.exe`.
+2. The Windows programs are signed by ASSISTANCE SYSTEMS AS (from version 0.11.0). SmartScreen may
+   still show a notice for a new release: *More info* > *Run anyway*. Version 0.10.0 was not
+   signed: with Smart App Control turned on, Windows 11 can block it, with no *Run anyway* choice.
+3. Start Studio and click the example **Wind past a ball** on the start page, then press **Run**:
+   the velocity field and the drag update live. The [first-run tutorial](docs/tutorials/00-first-run.md)
+   walks through it in ten minutes. For your own part, choose **New case**, pick the **Wind tunnel**
+   template and give it an STL file.
 4. To check the installation, run one of the `Quick test` files in the `tests\` folder. The
    `validation\` folder reruns published benchmarks, and `documentation\` holds the user guide.
 
-You need a 64-bit Windows 10 or 11 PC with a DirectX 12 or Vulkan graphics card for the GPU
-solver; without one, the CPU solver runs instead (slower).
-
-**Linux and macOS:** the release page also has a Linux AppImage (make it executable and run it)
-and a `tar.gz` for Linux, plus macOS builds for Apple silicon and Intel. They are built by the
-release workflow and are less tested than the Windows package. Or see
-[Building from source](#building-from-source). macOS builds are not notarised yet: the first
-time, try to open the app, then allow it under System Settings → Privacy & Security → Open
-Anyway.
+**Linux:** make the AppImage executable and run it, or unpack the `tar.gz`. **macOS:** unpack the
+build for your Mac. It is not notarised yet: try to open the app, then allow it under System
+Settings > Privacy & Security > Open Anyway. Or see [Building from source](#building-from-source).
 
 ## Screenshots
 
@@ -215,12 +213,10 @@ Draft fidelity on four CPU cores, so the numbers are indicative.
 | ![Vortices in the wake of the sphere: a Q-criterion isosurface coloured by velocity](docs/images/studio-vortices-dark.png) | ![A monitor plot of the drag coefficient](docs/images/studio-drag-plot-dark.png) |
 
 The start page has ready-to-run examples (supersonic flow around Santa and Rudolph, the wake of a
-ball, the tip vortices of a wing), each with its pictures already set up. A new case starts from a
-template, and the start page lists your recent cases:
+ball, the tip vortices of a wing), each with its pictures already set up, and a new case starts from
+a template:
 
-| | |
-|---|---|
-| ![Studio's start page](docs/images/studio-start-page-dark.png) | ![The New case dialog](docs/images/studio-new-case-dark.png) |
+![Studio's start page](docs/images/studio-start-page-dark.png)
 
 Before a run, Studio says what it will do and how long it should take, and checks the setup:
 
@@ -271,12 +267,14 @@ with every change. It is also published at [fluidcraft.io](https://fluidcraft.io
 
 | Start here | |
 |---|---|
+| [First run in 10 minutes](docs/tutorials/00-first-run.md) | Nothing to prepare: open an example, run it, read the result |
 | [User guide](docs/user-guide.md) | Studio, the simulation tree, the case file, the command line, meshes |
 | [AI agents (MCP)](docs/ai-agents.md) | Connect Claude, Codex or Cursor and how the advisor loop works |
 | [Physics models](docs/models/) | One page per model: what it does, how to set it up, limits |
 | [Parts and SolidCraft](docs/parts.md) | Geometry, named surfaces, parametric parts |
 | [Validation](VALIDATION.md) | Every benchmark, how it was run and where FluidCraft misses |
 | [Comparison](docs/comparison.md) | FluidCraft beside OpenFOAM, SimScale, Fluent and STAR-CCM+ |
+| [FAQ](docs/faq.md) | Short, honest answers: AI-written code, licence, platforms, privacy |
 | [Roadmap](ROADMAP.md) and [changelog](CHANGELOG.md) | Where it is heading and what changed |
 
 ## Building from source
@@ -299,6 +297,13 @@ Contributions are welcome: bug reports, validation cases, documentation and code
 [good first issue](https://github.com/Assistance-Systems/fluidcraft/labels/good%20first%20issue).
 Please follow the [code of conduct](CODE_OF_CONDUCT.md), and report security problems as
 described in [SECURITY.md](SECURITY.md).
+
+## Getting help
+
+* **Questions and show-and-tell:** [GitHub Discussions](https://github.com/Assistance-Systems/Fluidcraft/discussions).
+* **Bugs:** [GitHub Issues](https://github.com/Assistance-Systems/Fluidcraft/issues), or Studio's
+  *Help > Report a problem*, which builds a report you read and send yourself.
+* **Common questions:** the [FAQ](docs/faq.md).
 
 No source code is taken from OpenFOAM or other CFD codes, not even translated: methods come
 from papers, textbooks and public documents, which are cited. The rule is the same for people

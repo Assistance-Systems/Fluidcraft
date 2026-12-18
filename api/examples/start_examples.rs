@@ -9,7 +9,7 @@
 //!
 //! Each case goes to `<out>/<name>/`. With `--run` the case is run here too and its scenes are
 //! drawn into the folder (`preview.png` is the first scene); without it the folder holds no
-//! preview. `--cells` sets the tunnel's resolution (the cases' own default otherwise).
+//! preview. `--cells` sets the tunnel's resolution instead of the Draft level (trial runs only).
 
 use fluidcraft_api::{execute, Output, Session};
 use serde_json::{json, Value};
@@ -81,10 +81,7 @@ fn main() {
             "sphere-wake" => sphere_wake(&mut s, &dir, a.cells),
             _ => wing_vortices(&mut s, &dir, a.cells),
         };
-        let (title, what) = match name {
-            "sphere-wake" => ("Wind past a ball", "The vortices a ball sheds in a 10 m/s wind, with streamlines and the wake on a plane."),
-            _ => ("Wing tip vortices", "A finite wing at 10 degrees in a 20 m/s wind: the vortices at its tips and the pressure on its skin."),
-        };
+        let (title, what) = card_text(name);
         std::fs::write(dir.join("example.txt"), format!("{title}\n{what}\n")).unwrap();
         let check = ok(execute(&mut s, "case.check", json!({})));
         assert_eq!(check["can_run"], true, "{name}: {check}");
@@ -96,17 +93,36 @@ fn main() {
     }
 }
 
+/// The title and the one-line description of an example's card on the start page.
+fn card_text(name: &str) -> (&'static str, &'static str) {
+    match name {
+        "sphere-wake" => {
+            ("Wind past a ball", "The vortices a ball sheds in a 10 m/s wind, with streamlines and the wake on a plane. Draft quality, a few minutes: raise Fidelity for the picture shown.")
+        }
+        _ => (
+            "Wing tip vortices",
+            "A finite wing at 10 degrees in a 20 m/s wind: the vortices at its tips and the pressure on its skin. Draft quality, a few minutes: raise Fidelity for the picture shown.",
+        ),
+    }
+}
+
+/// The fidelity the examples open at: Draft, which a modest PC finishes in minutes. `cells` (the
+/// `--cells` option) overrides the grid, which makes the level "Custom": for trial runs only.
+fn start_level(s: &mut Session, cells: Option<u32>) {
+    ok(execute(s, "case.level", json!({"level": "draft"})));
+    if let Some(c) = cells {
+        ok(execute(s, "case.set", json!({"cells": c})));
+    }
+}
+
 /// A ball in a wind tunnel: the vortices it sheds, the flow on the plane through it and the
 /// near-wall flow on its skin.
 fn sphere_wake(s: &mut Session, dir: &Path, cells: Option<u32>) -> Vec<String> {
     let stl = dir.join("sphere.stl");
     fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 4)).unwrap();
     ok(execute(s, "geometry.import", json!({"path": stl, "unit": "m"})));
-    ok(execute(
-        s,
-        "case.set",
-        json!({"cells": cells.unwrap_or(64), "speed": 10.0, "flow_throughs": 5.0, "out": dir.join("results")}),
-    ));
+    ok(execute(s, "case.set", json!({"speed": 10.0, "out": dir.join("results")})));
+    start_level(s, cells);
     ok(execute(s, "field_function.add", json!({"function": {"name": "Speed", "expression": "mag($Velocity)", "unit": "m/s"}})));
     let speed = json!({"map": "plasma", "title": "Speed", "range": {"type": "fixed", "min": 0.0, "max": 14.0}});
     let side = json!({"type": "custom", "eye": [3.0, -7.5, 2.4], "target": [1.6, 0.0, 0.0], "up": [0.0, 0.0, 1.0]});
@@ -143,11 +159,8 @@ fn wing_vortices(s: &mut Session, dir: &Path, cells: Option<u32>) -> Vec<String>
     let stl = dir.join("wing.stl");
     fluidcraft::stl::write_stl(&stl, &wing(1.0, 3.0, 10f64.to_radians())).unwrap();
     ok(execute(s, "geometry.import", json!({"path": stl, "unit": "m"})));
-    ok(execute(
-        s,
-        "case.set",
-        json!({"cells": cells.unwrap_or(64), "speed": 20.0, "flow_throughs": 5.0, "out": dir.join("results")}),
-    ));
+    ok(execute(s, "case.set", json!({"speed": 20.0, "out": dir.join("results")})));
+    start_level(s, cells);
     ok(execute(s, "field_function.add", json!({"function": {"name": "Speed", "expression": "mag($Velocity)", "unit": "m/s"}})));
     let speed = json!({"map": "plasma", "title": "Speed", "range": {"type": "fixed", "min": 0.0, "max": 30.0}});
     let eye = json!({"type": "custom", "eye": [-3.5, -6.5, 3.2], "target": [1.5, 0.0, 0.0], "up": [0.0, 0.0, 1.0]});
@@ -190,7 +203,11 @@ fn wing(chord: f64, span: f64, aoa: f64) -> Vec<[V3; 3]> {
     let (mut upper, mut lower) = (vec![], vec![]);
     for &x in &xs {
         let yt = 5.0 * t * (0.2969 * x.sqrt() - 0.1260 * x - 0.3516 * x * x + 0.2843 * x.powi(3) - 0.1036 * x.powi(4));
-        let (yc, dy) = if x < p { (m / (p * p) * (2.0 * p * x - x * x), 2.0 * m / (p * p) * (p - x)) } else { (m / ((1.0 - p).powi(2)) * ((1.0 - 2.0 * p) + 2.0 * p * x - x * x), 2.0 * m / ((1.0 - p).powi(2)) * (p - x)) };
+        let (yc, dy) = if x < p {
+            (m / (p * p) * (2.0 * p * x - x * x), 2.0 * m / (p * p) * (p - x))
+        } else {
+            (m / ((1.0 - p).powi(2)) * ((1.0 - 2.0 * p) + 2.0 * p * x - x * x), 2.0 * m / ((1.0 - p).powi(2)) * (p - x))
+        };
         let th = dy.atan();
         upper.push([x - yt * th.sin(), yc + yt * th.cos()]);
         lower.push([x + yt * th.sin(), yc - yt * th.cos()]);
@@ -268,4 +285,36 @@ fn save_portable(s: &Session, path: &Path) {
         case.tunnel.out = rel.to_path_buf();
     }
     case.save(path).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each start-page example, set up and saved as the package does, opens in Studio's code
+    /// path (`case.open`) at the Draft fidelity level with a grid a modest PC can run in minutes.
+    #[test]
+    fn the_start_page_examples_open_at_draft_and_stay_small() {
+        for name in ["sphere-wake", "wing-vortices"] {
+            let dir = std::env::temp_dir().join(format!("fluidcraft-start-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut s = Session::default();
+            if name == "sphere-wake" {
+                sphere_wake(&mut s, &dir, None);
+            } else {
+                wing_vortices(&mut s, &dir, None);
+            }
+            let file = dir.join(format!("{name}.fluidcraft.toml"));
+            save_portable(&s, &file);
+            let mut opened = Session::default();
+            ok(execute(&mut opened, "case.open", json!({"path": file})));
+            let e = opened.estimate().unwrap_or_else(|| panic!("{name}: no estimate"));
+            assert_eq!(e.level, Some(fluidcraft::preflight::Level::Draft), "{name}: the card says Draft, the fidelity must be Draft, not Custom");
+            assert!(e.cells < 3_000_000, "{name}: {} cells is too many for a start-page example", e.cells);
+            // the text on the card says what it is
+            assert!(card_text(name).1.contains("Draft quality"), "{name}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }
