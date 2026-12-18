@@ -1291,6 +1291,8 @@ fn population_dispatches(chunks: u64, ns: &[usize], from: usize) -> u64 {
 }
 
 /// The steps the two cases took the same way are found as they should be, and the dispatches of a step are counted from its sub-steps and the one before.
+// the expected numbers are written as the formula (3 per chunk and planned sub-step, one per chunk and run), also where a factor is 1
+#[allow(clippy::identity_op)]
 #[test]
 fn the_steps_with_the_same_solves_are_picked_out_and_the_population_dispatches_counted_per_step() {
     let step = |substeps: usize, solver_iterations: usize| StepCost { substeps, solver_iterations, submits: 7, readbacks: 7, dispatches: 400, writes: 20 };
