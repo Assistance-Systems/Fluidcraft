@@ -26,6 +26,7 @@ use fluidcraft_mesh::layers::{add_layers_with, LayerReport, LayerSpec};
 use fluidcraft_mesh::progress::{Progress, Stage};
 use fluidcraft_mesh::MeshError;
 use fluidcraft_mesh::octree::{OctreeSpec, RefinementBox, RefinementCylinder, RefinementSphere, Surface};
+use fluidcraft_mesh::offset_layers::{extrude, inflate, Cap, Extruded, Stack};
 use fluidcraft_mesh::snap::SnapReport;
 use fluidcraft_mesh::{PolyMesh, V3};
 
@@ -1092,8 +1093,13 @@ pub fn cell_limit(mesher: Mesher) -> usize {
 
 /// The tetrahedral or polyhedral mesh of a plan ([`Mesher`]): the octree's lattice of
 /// tetrahedra cut along the parts ([`fluidcraft_mesh::tetmesh`]), and for polyhedral cells its
-/// dual, with prism layers grown on its walls. The cut puts nodes on the part surface, so there
-/// is no snapping.
+/// dual, with prism layers on its walls. The cut puts nodes on the part surface, so there is no
+/// snapping. The layers come the way STAR-CCM+ makes them ([`fluidcraft_mesh::offset_layers`]): the core is cut
+/// against the part's surface inflated by the stack, and the stack is extruded from the core back
+/// to the part, so it has its whole thickness wherever the surface can be inflated by it. Where
+/// that cannot be done (a part that is not closed, or touches another part or a side of the
+/// domain) the layers are grown into the cut mesh instead ([`grow_layers_on_cut`]), where the
+/// stack thins to fit the wall cell.
 fn generate_cut(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Result<AutoMesh, String> {
     let mut warnings = plan.warnings();
     // The cap counts the octree's cubes ([`cube_limit`]); the words of its error and the progress
@@ -1104,15 +1110,19 @@ fn generate_cut(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Resu
         s.cells_per_cube = cells_per_cube(plan.controls.mesher);
         s
     };
-    let tm = fluidcraft_mesh::tetmesh::generate_with(spec, &fluidcraft_mesh::tetmesh::TetOptions::default(), progress).map_err(mesh_error)?;
-    warnings.extend(tm.warnings);
-    let mesh = if plan.controls.mesher == Mesher::Polyhedral {
-        progress.at(Stage::Check, 0.0);
-        fluidcraft_mesh::polyhedral::dual(&tm.mesh).map_err(mesh_error)?
-    } else {
-        tm.mesh
+    // FC_NO_OFFSET: grow the layers into the cut mesh, to compare the two ways
+    let offset = if std::env::var("FC_NO_OFFSET").is_ok() { Offset::Not(String::new()) } else { offset_layers(plan, spec, progress)? };
+    let (mesh, layers) = match offset {
+        Offset::Made(mesh, layers, made) => {
+            warnings.extend(made);
+            (*mesh, layers)
+        }
+        Offset::Not(why) => {
+            let (mesh, cut) = cut_core(plan, spec, progress).map_err(mesh_error)?;
+            warnings.extend(cut);
+            grow_layers_on_cut(plan, mesh, progress, &mut warnings, &why)?
+        }
     };
-    let (mesh, layers) = grow_layers_on_cut(plan, mesh, progress, &mut warnings)?;
     progress.check().map_err(mesh_error)?;
     progress.at(Stage::Check, 0.5);
     let quality = summary(&mesh);
@@ -1129,13 +1139,244 @@ fn generate_cut(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Resu
     Ok(AutoMesh { mesh, quality, snap: SnapReport::default(), layers, warnings })
 }
 
+/// The cut of `spec`: the lattice of tetrahedra cut along the parts, or for the polyhedral mesher
+/// its dual; and what the cut warns of.
+fn cut_core(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Result<(PolyMesh, Vec<String>), MeshError> {
+    let tm = fluidcraft_mesh::tetmesh::generate_with(spec, &fluidcraft_mesh::tetmesh::TetOptions::default(), progress)?;
+    let mesh = if plan.controls.mesher == Mesher::Polyhedral {
+        progress.at(Stage::Check, 0.0);
+        fluidcraft_mesh::polyhedral::dual(&tm.mesh)?
+    } else {
+        tm.mesh
+    };
+    Ok((mesh, tm.warnings))
+}
+
+/// How many times the core is cut again with the inflation capped round the wall faces no stack
+/// could stand under ([`offset_layers`]).
+const CAP_ROUNDS: usize = 2;
+
+/// How many times the stacks are built again for the cells they made bad ([`stand_stacks`]).
+const MAX_PASSES: usize = 6;
+
+/// What the prism layers made the STAR way came to ([`offset_layers`]).
+enum Offset {
+    /// The mesh with the stacks on its walls, the report of the layers and the warnings of the cut.
+    Made(Box<PolyMesh>, LayerReport, Vec<String>),
+    /// Not made this way, and why ("" when there was nothing to make or the way was switched off).
+    Not(String),
+}
+
+/// The triangles of the six sides of the box `min`..`max`.
+fn box_sides(min: V3, max: V3) -> Vec<[V3; 3]> {
+    // the corners by bits: x, y, z (0 for min, 1 for max)
+    let c = |i: usize| [if i & 1 == 0 { min[0] } else { max[0] }, if i & 2 == 0 { min[1] } else { max[1] }, if i & 4 == 0 { min[2] } else { max[2] }];
+    const SIDES: [[usize; 4]; 6] = [[0, 2, 6, 4], [1, 3, 7, 5], [0, 1, 5, 4], [2, 3, 7, 6], [0, 1, 3, 2], [4, 5, 7, 6]];
+    SIDES.iter().flat_map(|q| [[c(q[0]), c(q[1]), c(q[2])], [c(q[0]), c(q[2]), c(q[3])]]).collect()
+}
+
+/// The plan's prism layers the way STAR-CCM+ makes them: every layered part's surface is inflated
+/// by the thickness of the stack (less where another surface stands close ahead of it), the core
+/// is cut against the inflated surfaces, and the stack is extruded from the core's wall faces
+/// back to the parts. The stack has its whole thickness wherever the surface could be inflated
+/// by it, and no cell of the core is rebuilt to make room for it. A mesh whose stacks leave a
+/// cell above 70° that the core did not have is not taken either ([`Offset::Not`]).
+fn offset_layers(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Result<Offset, String> {
+    let dbg = std::env::var("FC_DBG_LEAN").is_ok();
+    let nothing = || Ok(Offset::Not(String::new()));
+    let not = |why: String| {
+        if dbg {
+            eprintln!("offset layers not used: {why}");
+        }
+        Ok(Offset::Not(why))
+    };
+    if plan.prism_layers.value == 0 || plan.first_layer.value.is_nan() || plan.first_layer.value <= 0.0 {
+        return nothing();
+    }
+    // the parts that get layers: all but those a surface control keeps them off
+    let layered: Vec<bool> = (0..plan.parts.len()).map(|i| plan.surfaces.get(i).is_none_or(|s| s.layers)).collect();
+    if !layered.contains(&true) {
+        return nothing();
+    }
+    // the parts that close one solid together (the named faces of a part), and the rest alone
+    let mut groups: Vec<Vec<usize>> = spec.joined.clone();
+    let joined: Vec<usize> = groups.iter().flatten().copied().collect();
+    groups.extend((0..plan.parts.len()).filter(|i| !joined.contains(i)).map(|i| vec![i]));
+    let (mut surfaces, mut solids, mut at, mut obstacles) = (vec![], vec![], vec![], vec![]);
+    for g in &groups {
+        if g.iter().all(|&i| layered[i]) {
+            solids.push(
+                g.iter()
+                    .map(|&i| {
+                        surfaces.push(plan.parts[i].1.clone());
+                        at.push(i);
+                        surfaces.len() - 1
+                    })
+                    .collect::<Vec<usize>>(),
+            );
+        } else if g.iter().all(|&i| !layered[i]) {
+            obstacles.extend(g.iter().flat_map(|&i| plan.parts[i].1.iter().copied()));
+        } else {
+            return not("a part has surfaces with prism layers and without".to_string());
+        }
+    }
+    // the stack may not reach the sides of the domain either
+    obstacles.extend(box_sides(spec.min, spec.max));
+    let stack = Stack { layers: plan.prism_layers.value, first: plan.first_layer.value, ratio: plan.prism_ratio.value };
+    let names: Vec<String> = at.iter().map(|&i| plan.parts[i].0.clone()).collect();
+    // The surface is inflated by the stack and the core cut against it. A wall face no stack can
+    // stand under (a sharp edge the cut chamfered, a feature thinner than a cell) is left bare; the
+    // inflation is capped round it and the core cut again, so that the bare faces lie on the part
+    // and the stacks next to them end gently.
+    let cell = at.iter().map(|&i| spec.surfaces[i].size.unwrap_or(plan.surface_size.value)).fold(0.0, f64::max);
+    let mut caps: Vec<Cap> = vec![];
+    let mut round = 0;
+    let (core, cut_warnings, done) = loop {
+        let inflation = match inflate(&surfaces, &solids, &obstacles, &caps, stack.total()) {
+            Ok(i) => i,
+            Err(MeshError::Cancelled) => return Err(MeshError::Cancelled.to_string()),
+            Err(e) => return not(e.to_string()),
+        };
+        if dbg {
+            eprintln!("offset layers: round {round}: stack {} m, {} caps, inflated {:?}", stack.total(), caps.len(), inflation.report);
+        }
+        // the cut against the inflated surfaces: the parts' triangles of the spec swapped for them
+        let mut cut_spec = spec.clone();
+        for (k, &i) in at.iter().enumerate() {
+            cut_spec.surfaces[i].triangles = inflation.inflated[k].clone();
+        }
+        let (core, cut_warnings) = match cut_core(plan, &cut_spec, progress) {
+            Ok(c) => c,
+            Err(MeshError::Cancelled) => return Err(MeshError::Cancelled.to_string()),
+            // the other way makes its own cut and says what is wrong with it
+            Err(e) => return not(format!("the cut against the inflated surface failed ({e})")),
+        };
+        progress.at(Stage::Layers, 0.0);
+        let done = match stand_stacks(&core, &inflation, &names, &stack, round, dbg) {
+            Ok(d) => d,
+            Err(MeshError::Cancelled) => return Err(MeshError::Cancelled.to_string()),
+            Err(e) => return not(format!("the stacks did not stand on the core ({e})")),
+        };
+        if done.bare.is_empty() || round == CAP_ROUNDS {
+            break (core, cut_warnings, done);
+        }
+        for &c in &done.bare {
+            if caps.iter().all(|k| fluidcraft_mesh::geom::norm(fluidcraft_mesh::geom::sub(k.centre, c)) > 0.5 * cell) {
+                caps.push(Cap { centre: c, radius: 2.0 * cell, share: 0.05 });
+            }
+        }
+        round += 1;
+    };
+    progress.at(Stage::Layers, 1.0);
+    let Extruded { mesh, report, .. } = done;
+    // every wall face of the layered parts, with a stack or without
+    let walls = report.prism_cells / report.layers.max(1) + report.unlayered_faces;
+    if report.unlayered_faces * 33 > walls {
+        return not(format!("{} of {walls} wall faces have no stack standing under them", report.unlayered_faces));
+    }
+    let (bad_core, bad) = (summary(&core).bad_cells, summary(&mesh).bad_cells);
+    if dbg {
+        eprintln!("offset layers: {bad} bad cells with the stacks, {bad_core} in the core; {report:?}");
+    }
+    if bad > bad_core {
+        return not(format!("its stacks left {} cells above 70° non-orthogonality that the core does not have", bad - bad_core));
+    }
+    let mut warnings = cut_warnings;
+    // every layered wall face carries `layers` prism cells
+    let faces = report.prism_cells / report.layers.max(1);
+    if report.thin_faces * 10 > faces {
+        warnings.push(format!(
+            "the prism layers are under half their planned thickness on {} of {faces} wall faces ({:.0}%): another surface (or the other side of a thin part) stands closer ahead of the wall than the stack is thick; a smaller surface size or a thinner stack (fewer layers) fits",
+            report.thin_faces,
+            100.0 * report.thin_faces as f64 / faces.max(1) as f64
+        ));
+    }
+    if report.unlayered_faces > 0 {
+        warnings.push(format!(
+            "{} of {walls} wall faces ({:.0}%) have no prism layers: their prisms would fold or leave a cell beside them above 70° non-orthogonality (sharp edges, thin parts); a smaller surface size gives more even wall faces",
+            report.unlayered_faces,
+            100.0 * report.unlayered_faces as f64 / walls as f64
+        ));
+    }
+    // the size jump from the last layer to the core's cell above it: the median over the wall
+    let mut above: Vec<f64> = core
+        .patches()
+        .iter()
+        .filter(|p| names.contains(&p.name))
+        .flat_map(|p| p.faces())
+        .map(|f| core.cell_volumes()[core.owner()[f]] / fluidcraft_mesh::geom::norm(core.face_areas()[f]).max(1e-300))
+        .collect();
+    above.sort_by(f64::total_cmp);
+    if let Some(&above) = above.get(above.len() / 2) {
+        let last = stack.first * stack.ratio.powi(stack.layers as i32 - 1);
+        if last < 0.2 * above {
+            let fix = if plan.prism_layers.is_auto() { "use a smaller base size" } else { "let FluidCraft choose the layer count (0)" };
+            warnings.push(format!("the last prism layer ({}) is {:.0} times thinner than the wall cell above it ({}): {fix}, or use a larger target y⁺ with wall functions", m(last), above / last, m(above)));
+        }
+    }
+    Ok(Offset::Made(Box::new(mesh), report, warnings))
+}
+
+/// The stacks of `stack` extruded onto the walls of `core` ([`extrude`]), and the cells they make
+/// bad taken out again. The stacks are built; a wall face whose prisms came out above 70°
+/// non-orthogonality (a wall face that is a poor triangle for its neighbours), or that stands
+/// next to a cell of the core that the stacks made bad (its wall points were moved onto the
+/// inflated surface, or a stack ends next to it), first has its wall points left where the cut put
+/// them (the stack a little thinner where the core's wall lies inside the surface), and if that
+/// was done already is left bare; and the stacks are built again, until no cell is bad that the
+/// core did not have, or nothing more can be done. `round` and `dbg` are for the debugging
+/// output (`FC_DBG_LEAN`).
+fn stand_stacks(core: &PolyMesh, inflation: &fluidcraft_mesh::offset_layers::Inflation, names: &[String], stack: &Stack, round: usize, dbg: bool) -> Result<Extruded, MeshError> {
+    use std::collections::HashSet;
+    let (mut skip, mut keep): (HashSet<usize>, HashSet<usize>) = Default::default();
+    let core_bad = fluidcraft_mesh::quality::bad_cells(core);
+    let is_wall: HashSet<usize> = core.patches().iter().filter(|p| names.contains(&p.name)).flat_map(|p| p.faces()).collect();
+    let nc = core.n_cells();
+    for pass in 0.. {
+        let done = extrude(core, inflation, names, stack, &skip, &keep)?;
+        let flags = fluidcraft_mesh::quality::bad_cells(&done.mesh);
+        let mut worse: Vec<usize> = (nc..flags.len()).filter(|&c| flags[c]).map(|c| done.stacked[(c - nc) / stack.layers]).collect();
+        let n_prisms = worse.len();
+        let mut n_core = 0;
+        for c in (0..nc).filter(|&c| flags[c] && !core_bad[c]) {
+            n_core += 1;
+            worse.extend(core.cell_faces(c).iter().copied().filter(|f| is_wall.contains(f)));
+        }
+        worse.sort_unstable();
+        worse.dedup();
+        let stood: HashSet<usize> = done.stacked.iter().copied().collect();
+        let (mut kept, mut bare_now) = (0, vec![]);
+        for &f in &worse {
+            let before = keep.len();
+            keep.extend(core.face(f).iter().copied());
+            if keep.len() > before {
+                kept += 1;
+            } else if stood.contains(&f) {
+                bare_now.push(f);
+            }
+        }
+        if dbg {
+            eprintln!(
+                "offset layers: round {round}, pass {pass}: {} wall faces without a stack; {n_prisms} bad prisms and {n_core} cells of the core made bad: {kept} wall faces keep their points, {} go bare",
+                done.bare.len(),
+                bare_now.len()
+            );
+        }
+        if (kept == 0 && bare_now.is_empty()) || pass == MAX_PASSES {
+            return Ok(done);
+        }
+        skip.extend(bare_now);
+    }
+    unreachable!("the passes end by returning")
+}
+
 /// The prism layers of the plan on the walls of a tetrahedral or polyhedral mesh: its stack
 /// (first layer, stretching, count) on every part surface a surface control leaves them on,
 /// grown over the triangles of a tetrahedral wall or the polygons of a polyhedral one. A stack
 /// that adds a cell above 70° non-orthogonality to the wall it grows from is tried again with
 /// fewer layers, as for the trimmed mesh; the mesh is handed back without layers, and says so,
 /// when none fits.
-fn grow_layers_on_cut(plan: &MeshPlan, mesh: PolyMesh, progress: &Progress, warnings: &mut Vec<String>) -> Result<(PolyMesh, LayerReport), String> {
+fn grow_layers_on_cut(plan: &MeshPlan, mesh: PolyMesh, progress: &Progress, warnings: &mut Vec<String>, why_not_offset: &str) -> Result<(PolyMesh, LayerReport), String> {
     let layered: Vec<String> = plan.parts.iter().enumerate().filter(|(i, _)| plan.surfaces.get(*i).is_none_or(|s| s.layers)).map(|(_, (n, _))| n.clone()).collect();
     if plan.prism_layers.value == 0 || layered.is_empty() {
         return Ok((mesh, LayerReport::default()));
@@ -1188,10 +1429,12 @@ fn grow_layers_on_cut(plan: &MeshPlan, mesh: PolyMesh, progress: &Progress, warn
     let layered = r.prism_cells / r.layers.max(1);
     if r.thin_faces * 10 > layered {
         warnings.push(format!(
-            "the prism layers are under half their planned thickness on {} of {layered} wall faces ({:.0}%): the wall cells of the {} are thin there, so the stack was thinned to fit and its first layer is thinner than planned",
+            "the prism layers are under half their planned thickness on {} of {layered} wall faces ({:.0}%): the wall cells of the {} are thin there, so the stack was thinned to fit and its first layer is thinner than planned{}",
             r.thin_faces,
             100.0 * r.thin_faces as f64 / layered.max(1) as f64,
-            if plan.controls.mesher == Mesher::Polyhedral { "polyhedra" } else { "tetrahedra" }
+            if plan.controls.mesher == Mesher::Polyhedral { "polyhedra" } else { "tetrahedra" },
+            // the way that gives the stack its room could not be used
+            if why_not_offset.is_empty() { String::new() } else { format!(" (the layers could not be made from an inflated surface: {why_not_offset})") }
         ));
     }
     // the size jump from the last layer to the (shrunk) wall cell above it
@@ -1546,6 +1789,34 @@ mod tests {
             let walls = a.layers.unlayered_faces + a.layers.prism_cells / a.layers.layers.max(1);
             assert!(a.layers.layers == 3 && a.layers.prism_cells > 0 && a.layers.unlayered_faces * 4 < walls, "{name}: {:?}", a.layers);
             assert!(!a.warnings.iter().any(|w| w.contains("NO PRISM LAYERS") || w.contains("not made")), "{name}: {:?}", a.warnings);
+        }
+    }
+
+    /// A ball has no sharp edge, so both cut meshers stand a whole stack under every wall face of
+    /// it. The stack fills 0.45 of the wall cell, more than the cut's own wall cell has room for
+    /// (a polyhedral wall cell is the dual of one wall point), so a whole stack means the layers
+    /// were extruded from an inflated surface and not squeezed into the cut mesh.
+    #[test]
+    fn a_ball_gets_whole_prism_layers_under_the_cut_meshers() {
+        let (c, r) = ([0.5; 3], 0.5);
+        let ball = fluidcraft_mesh::implicit::triangulate(&|p| norm(sub(p, c)) - r, c.map(|v| v - 1.2 * r), c.map(|v| v + 1.2 * r), 0.04);
+        let parts = vec![("Part/surface".to_string(), ball)];
+        let flow = Flow { speed: 10.0, nu: 1.5e-5, y_plus: 1.0, resolve_wall: false, inviscid: false };
+        for (name, mesher) in [("tet", Mesher::Tet), ("polyhedral", Mesher::Polyhedral)] {
+            let controls = AutoMeshControls { mesher, ..Default::default() };
+            let p = plan_with(&parts, &domain(), 1.0, 0, &controls, flow).unwrap();
+            let fluid = (p.max[0] - p.min[0]) * (p.max[1] - p.min[1]) * (p.max[2] - p.min[2]) - 4.0 / 3.0 * std::f64::consts::PI * r * r * r;
+            let a = generate(&p).unwrap();
+            println!("{name}: stack {} m of {} layers (first {}, ratio {}), wall cell {} m; {} cells, bad {}; {:?}; {:?}", p.total_thickness.value, p.prism_layers.value, p.first_layer.value, p.prism_ratio.value, p.surface_size.value, a.quality.cells, a.quality.bad_cells, a.layers, a.warnings);
+            let walls = a.mesh.patch("Part/surface").map_or(0, |w| w.len);
+            assert!(walls > 0 && a.layers.layers == p.prism_layers.value, "{name}: {:?}", a.layers);
+            // a stack under every wall face of the ball (the bottom faces of the first layer), none thinned
+            assert_eq!(a.layers.prism_cells, a.layers.layers * walls, "{name}: {:?}", a.layers);
+            assert_eq!((a.layers.unlayered_faces, a.layers.thin_faces, a.layers.thinned_points), (0, 0, 0), "{name}: {:?}", a.layers);
+            assert!(a.layers.min_share > 0.9, "{name}: {:?}", a.layers);
+            assert_eq!(a.quality.bad_cells, 0, "{name}: {:?}", a.quality);
+            assert!((a.mesh.volume() - fluid).abs() < 0.01 * fluid, "{name}: {} vs {fluid}", a.mesh.volume());
+            assert!(!a.warnings.iter().any(|w| w.contains("NO PRISM LAYERS") || w.contains("not made") || w.contains("no prism layers")), "{name}: {:?}", a.warnings);
         }
     }
 

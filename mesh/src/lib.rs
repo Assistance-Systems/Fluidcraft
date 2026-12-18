@@ -42,6 +42,7 @@ pub mod interface;
 pub mod layers;
 pub mod merge;
 pub mod octree;
+pub mod offset_layers;
 pub mod optimise;
 pub mod periodic;
 pub mod polyhedral;
