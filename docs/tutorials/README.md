@@ -1,15 +1,16 @@
 # Tutorials
 
-Step-by-step lessons for FluidCraft Studio. Each one is a single case you build from nothing,
+Step-by-step lessons for FluidCraft Studio. Each one is a single case,
 with what to expect at each step and what to do if it does not look like that. The
 [user guide](../user-guide.md) is the reference: it lists every setting. These tutorials teach
 the order in which to use them.
 
 | # | Tutorial | You learn |
 |---|---|---|
-| 1 | [A car in the wind tunnel: drag on each part](01-car-drag-per-part.md) | Import an STL, split it into parts, set up the tunnel and a moving ground, read the drag on the body, wheels and mirrors |
+| 0 | [Your first run in 10 minutes](00-first-run.md) | Open a ready-made example (nothing to prepare), run it, look at the flow, read the drag, change the fidelity, read the advisor's colours |
+| 1 | [A car in the wind tunnel: drag on each part](01-car-drag-per-part.md) (bring your own model: a car STL) | Import an STL, split it into parts, set up the tunnel and a moving ground, read the drag on the body, wheels and mirrors |
 
-More are planned: a ship hull in a towing tank (the KCS case), flow in a pipe, a heated room,
+Start with tutorial 0. More are planned: a ship hull in a towing tank (the KCS case), flow in a pipe, a heated room,
 and setting a case up with an AI agent. Tell us which you want first by opening an issue.
 
 Every tutorial can also be done with an AI agent: the commands named in the text

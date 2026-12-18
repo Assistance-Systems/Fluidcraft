@@ -4,8 +4,10 @@ FluidCraft @VERSION@ for Windows (x64)   (built from @COMMIT@, @DATE@)
 Start the program:   double-click fluidcraft-studio.exe
 
 New case:            File -> New case... (Ctrl+N), pick a template and fill in the form.
-Try an example:      File -> Open case... and pick examples\sphere\sphere.fluidcraft.toml
-                     (or drop an STL file on the window). Press Run.
+Try an example:      on the start page, click a card under "Try an example" (the ball, the
+                     wing, Santa), then press Run. Examples open at Draft quality, a few
+                     minutes on an ordinary PC; raise Fidelity for a finer picture.
+                     (File -> Open case... or dropping an STL file on the window also works.)
 Look at the fields:  right-click Scenes -> New scene -> Field scene, and pick for example Scalar.
 Finite volume:       Solvers -> Flow solver: pick Finite volume RANS, a turbulence model and a
                      wall treatment.

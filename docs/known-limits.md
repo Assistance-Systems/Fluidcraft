@@ -1,0 +1,43 @@
+# Known limits of this alpha
+
+FluidCraft is an alpha. This page lists limits that you are likely to meet, so that you do not
+have to find them by trial. Each one is checked against the code or the docs of this repository.
+
+## Importing geometry (parts)
+
+* Parts: STL (text or binary), 3MF and STEP. STEP files are read through SolidCraft, which must
+  be installed. OBJ, IGES and other CAD formats are not read: export the part as STL or 3MF.
+* An STL file has no unit. Studio guesses one from the size and shows it; check it.
+* On import FluidCraft counts the open edges of an STL surface and says "Surface has N open edges".
+  It does not repair the surface. Repair it in your CAD program or mesh tool first, or the mesher
+  may leak.
+
+## Importing a volume mesh
+
+* Gmsh `.msh` in text format 2.2 or 4.1, and OpenFOAM `polyMesh` folders. Nothing else.
+* Fluent meshes, CGNS, STAR-CCM+ files and binary Gmsh files are recognised and refused with a
+  message. Convert them with Gmsh or meshio, or let FluidCraft mesh the geometry itself.
+
+## Meshing
+
+* The automatic mesh is a box domain (a virtual wind tunnel) around your part: external flow is
+  automatic. FluidCraft does not mesh the fluid inside a pipe, duct or vessel from its walls. For
+  internal flow, import a volume mesh or use a block mesh.
+* The automatic mesher stops above 20 million cells. The mesh's cell estimate says when the plan
+  comes near the limit; a larger base size keeps it under.
+* Prism layers: where a layer would fold or lean too far (sharp corners, twisted snapped faces),
+  the layers are removed from those wall faces, up to a quarter of the wall faces by default.
+  Inviscid flow gets no prism layers, since it has no boundary layer.
+
+## Solvers and packages
+
+* The finite-volume solver runs on the CPU in the downloadable packages. Its GPU path (linear
+  solvers and some physics) is experimental and is only in builds from source with the `gpu`
+  feature of `fluidcraft-fv`. The lattice Boltzmann solver runs on the GPU in the packages.
+* The macOS packages are built by the release workflow, are not notarised and are less tested than
+  the Windows one; treat them as untested. Windows x64 is the main platform; Linux is less tested.
+
+## Validation
+
+* Not every model is validated. [VALIDATION.md](../VALIDATION.md) lists the status of each case.
+  Do not base safety or design-approval decisions on FluidCraft results.

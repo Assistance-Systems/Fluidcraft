@@ -94,12 +94,12 @@ pub fn show(ui: &mut egui::Ui, forms: &[Form], examples: &[Example], recent: &Re
 
                 if !examples.is_empty() {
                     section(ui, "Try an example");
-                    ui.weak("Ready to run, with the pictures already set up. Press Run, then open the scenes.");
+                    ui.weak("Ready to run at Draft quality (a few minutes), with the pictures already set up. Press Run, then open the scenes.");
                     ui.add_space(6.0);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
                         for (k, e) in examples.iter().enumerate() {
-                            if example_card(ui, e).on_hover_text("Opens a copy in Documents\\FluidCraft examples").clicked() {
+                            if example_card(ui, e).on_hover_text("Opens a copy in your Documents folder, under FluidCraft examples").clicked() {
                                 act = Some(StartAct::OpenExample(k));
                             }
                         }

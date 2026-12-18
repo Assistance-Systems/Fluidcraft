@@ -282,6 +282,66 @@ fn tools_flag_prints_the_full_schemas() {
     assert!(has_key(&physics["inputSchema"], "$defs"), "--tools prints compact schemas");
 }
 
+fn run_server(args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_fluidcraft-mcp")).args(args).stdin(Stdio::null()).output().unwrap()
+}
+
+#[test]
+fn version_prints_the_version() {
+    let out = run_server(&["--version"]);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("fluidcraft-mcp {}", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn an_unknown_option_is_named_before_the_usage() {
+    let out = run_server(&["--bogus"]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.starts_with("error: unknown option --bogus"), "{err}");
+    assert!(err.contains("USAGE"), "{err}");
+}
+
+#[test]
+fn a_wrong_port_says_that_no_studio_listens_there() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-mcp-noport-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_fluidcraft-mcp")).args(["--connect", "9"]).env("FLUIDCRAFT_CONTROL_DIR", &dir).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("No FluidCraft Studio is listening on port 9"), "{err}");
+    assert!(!err.contains("token"), "{err}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn the_core_toolset_is_short_and_reaches_every_command() {
+    let (mut c, init) = client_with(&["--headless", "--toolset", "core"]);
+    let instructions = init["instructions"].as_str().unwrap();
+    assert!(instructions.contains("command_call") && instructions.contains("command_search"), "{instructions}");
+    let list = c.request("tools/list", json!({}));
+    let names: Vec<String> = list["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+    assert!(names.len() < 45, "{} tools", names.len());
+    assert!(names.iter().any(|n| n == "command_call"));
+    assert!(!names.iter().any(|n| n == "physics_add"));
+    // every core name exists in the full set
+    let full = run_server(&["--tools"]);
+    let full: Value = serde_json::from_slice(&full.stdout).unwrap();
+    let full_names: Vec<&str> = full.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    for n in &names {
+        if n != "command_call" && n != "command_search" {
+            assert!(full_names.contains(&n.as_str()), "{n} is not in the full set");
+        }
+    }
+    // a command outside the core list is reached through command_call
+    let (err, r, _) = c.tool("command_call", json!({"command": "advice_rules", "params": {}}));
+    assert!(!err, "{r}");
+    let (err, r, _) = c.tool("command_search", json!({"query": "physics"}));
+    assert!(!err && r["matches"].as_u64().unwrap() > 0, "{r}");
+    let r = c.call("tools/call", json!({"name": "command_call", "arguments": {"command": "no_such_command"}}));
+    assert_eq!(r["error"]["code"], -32602, "{r}");
+}
+
 /// The tool `name` of a tools/list answer.
 fn listed<'a>(tools: &'a Value, name: &str) -> &'a Value {
     tools["tools"].as_array().unwrap().iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("{name} is not in the tool list"))

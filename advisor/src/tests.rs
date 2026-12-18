@@ -1991,7 +1991,9 @@ fn a_lattice_grid_that_cannot_resolve_the_reynolds_number_is_not_ready_to_run() 
     let all = advise(&f);
     let i = all.iter().find(|i| i.rule == "bp.mesh.lattice_under_resolved").expect("under-resolved lattice flagged");
     assert_eq!((i.severity, i.node.0.as_str()), (Severity::Warning, "meshes/Lattice"));
-    for want in ["24 cells across the body", "Reynolds number 1370", "indicative only", "0.75 against about 0.44", "70 % high"] {
+    let fix = i.fix.as_ref().expect("a one-click fix");
+    assert_eq!((fix.label.as_str(), fix.command.as_str(), &fix.params["method"]["method"]), ("Switch to the finite-volume solver", "solver.set", &serde_json::json!("fv_rans")));
+    for want in ["Good for pictures and flow patterns", "24 cells across the body", "Reynolds number 1370", "indicative, not validated", "0.75 against about 0.44", "70 % high"] {
         assert!(i.message.contains(want), "{want} missing from {}", i.message);
     }
     let hint = i.hint.as_deref().unwrap();
@@ -2017,6 +2019,12 @@ fn a_lattice_grid_that_cannot_resolve_the_reynolds_number_is_not_ready_to_run() 
     let mut on_fv = lattice(24, Some(1370.0));
     on_fv.solver = SolverKind::Fv;
     assert!(!rules(&on_fv).contains(&"bp.mesh.lattice_under_resolved".to_string()));
+    // the default Draft level (16 cells across) is a tip: the new case is ready to run
+    let draft = advise(&lattice(16, Some(82000.0)));
+    let d = draft.iter().find(|i| i.rule == "bp.mesh.lattice_under_resolved").unwrap();
+    assert_eq!(d.severity, Severity::Info);
+    assert!(d.fix.is_some() && d.message.contains("not validated"), "{d:?}");
+    assert_eq!(verdict(&draft, None, &lattice(16, Some(82000.0)).study).stage, Stage::ReadyToRun);
     // a big Reynolds number reads as a power of ten, and 99 800 is not "10.0·10^4"
     let big = advise(&lattice(32, Some(46562.0)));
     assert!(big.iter().any(|i| i.message.contains("Reynolds number 4.7·10^4")), "{big:?}");
@@ -2234,4 +2242,40 @@ fn main_problem_is_the_worst_open_issue() {
     assert_eq!(main_problem(&issues).unwrap().message, "e");
     assert_eq!(main_problem(&issues[..1]).unwrap().message, "w");
     assert!(main_problem(&issues[2..]).is_none());
+}
+
+#[test]
+fn an_all_y_plus_wall_a_little_past_the_log_layer_is_a_tip_not_a_warning() {
+    // the default finite-volume run: y+ 11–313, median 70, on the all-y+ treatment
+    let mut f = fv(Turbulence::KOmegaSst, 10.0);
+    let range = WallTreatment::AllYPlus.y_plus_range();
+    let mut values = vec![11.27, 313.0, 312.86, 312.0];
+    values.extend([60.0, 70.37, 80.0]);
+    f.run = Some(RunFacts { finished: true, wall_y_plus: YPlus::of(&values, range), ..Default::default() });
+    let y = advise(&f).into_iter().find(|i| i.rule == "bp.mesh.wall_y_plus").expect("a tip");
+    assert_eq!(y.severity, Severity::Info, "{}", y.message);
+    assert!(y.message.contains("range the automatic wall treatment handles"), "{}", y.message);
+    // low-y+ keeps its warning, and so does a wall far beyond the log layer
+    f.physics.as_mut().unwrap().wall_treatment = WallTreatment::LowYPlus;
+    f.run = Some(RunFacts { finished: true, wall_y_plus: YPlus::of(&values, WallTreatment::LowYPlus.y_plus_range()), ..Default::default() });
+    assert_eq!(advise(&f).into_iter().find(|i| i.rule == "bp.mesh.wall_y_plus").unwrap().severity, Severity::Warning);
+    f.physics.as_mut().unwrap().wall_treatment = WallTreatment::AllYPlus;
+    f.run = Some(RunFacts { finished: true, wall_y_plus: YPlus::of(&[200.0, 800.0, 900.0, 1000.0], range), ..Default::default() });
+    assert_eq!(advise(&f).into_iter().find(|i| i.rule == "bp.mesh.wall_y_plus").unwrap().severity, Severity::Warning);
+}
+
+#[test]
+fn models_not_validated_yet_get_one_tip_and_the_default_templates_get_none() {
+    // the default wind tunnel (lattice) and the RANS template turn none of them on
+    assert!(!rules(&lattice(16, Some(82000.0))).contains(&"bp.physics.unvalidated_models".to_string()));
+    for t in [Turbulence::KOmegaSst, Turbulence::Laminar, Turbulence::SpalartAllmaras] {
+        assert!(!rules(&fv(t, 10.0)).contains(&"bp.physics.unvalidated_models".to_string()), "{t:?}");
+    }
+    // cavitation is one of them: one tip, naming it and pointing to VALIDATION.md
+    let all = advise(&cavitating(fluidcraft_case::setup::CavitationModel::default(), 2e5, 10.0));
+    let tips: Vec<_> = all.iter().filter(|i| i.rule == "bp.physics.unvalidated_models").collect();
+    assert_eq!(tips.len(), 1);
+    assert_eq!(tips[0].severity, Severity::Info);
+    assert!(tips[0].message.starts_with("These models run but are not validated yet: cavitation.") && tips[0].message.contains("VALIDATION.md"), "{}", tips[0].message);
+    assert!(rule("bp.physics.unvalidated_models").is_some());
 }

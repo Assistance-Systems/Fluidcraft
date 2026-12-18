@@ -1776,7 +1776,7 @@ pub fn model_on(c: &fluidcraft_case::setup::Continuum, m: Model) -> bool {
         Model::Waves => c.free_surface() || c.waves.is_some(),
         _ => {
             let t = model_text(c, m);
-            !(t.ends_with(": off") || t.ends_with(": none") || t.ends_with(": constant density"))
+            !(t.ends_with(": off") || t.ends_with(": none"))
         }
     }
 }
