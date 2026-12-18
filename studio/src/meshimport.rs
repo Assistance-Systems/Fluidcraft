@@ -62,7 +62,7 @@ impl ImportDialog {
         let mut out = Outcome::Open;
         let mut open = true;
         let file = self.path.file_name().map_or_else(|| self.path.display().to_string(), |n| n.to_string_lossy().into_owned());
-        egui::Window::new("Import mesh").id(egui::Id::unique("import mesh window")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+        crate::modal::window(ctx, "Import mesh").id(egui::Id::unique("import mesh window")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
             egui::Grid::new("import mesh grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                 crate::app::field(ui, "File");
                 ui.label(&file).on_hover_text(self.path.display().to_string());

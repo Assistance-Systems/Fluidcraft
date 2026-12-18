@@ -64,7 +64,7 @@ impl UnitsWindow {
         }
         let mut err = None;
         let mut open = self.open;
-        egui::Window::new("Units").open(&mut open).default_width(470.0).show(ctx, |ui| err = body(ui, s));
+        crate::modal::window(ctx, "Units").open(&mut open).default_width(470.0).show(ctx, |ui| err = body(ui, s));
         self.open = open;
         err
     }

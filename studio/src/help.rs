@@ -14,6 +14,35 @@ use std::sync::OnceLock;
 /// The user guide (docs/user-guide.md), as Studio was built with it.
 pub const GUIDE: &str = include_str!("../../docs/user-guide.md");
 
+/// A tutorial (docs/tutorials/), as Studio was built with it: a lesson that does one case from
+/// the start, step by step.
+pub struct Tutorial {
+    /// Its file in docs/tutorials/: the online version, with its pictures, has the same name.
+    pub file: &'static str,
+    pub text: &'static str,
+}
+
+impl Tutorial {
+    /// What the lesson is about, from its title ("Tutorial 1: A car in the wind tunnel" gives "A
+    /// car in the wind tunnel").
+    pub fn title(&self) -> &str {
+        let first = self.text.lines().find(|l| l.starts_with("# ")).map_or("", |l| l[2..].trim());
+        first.split_once(": ").map_or(first, |(_, t)| t)
+    }
+
+    /// Where the online version, with its pictures, is.
+    pub fn url(&self) -> String {
+        format!("https://github.com/Assistance-Systems/Fluidcraft/blob/main/docs/tutorials/{}", self.file)
+    }
+}
+
+/// The tutorials, in the order of their numbers (the number in a tutorial's title is its place
+/// in the list).
+pub const TUTORIALS: [Tutorial; 2] = [
+    Tutorial { file: "00-first-run.md", text: include_str!("../../docs/tutorials/00-first-run.md") },
+    Tutorial { file: "01-car-drag-per-part.md", text: include_str!("../../docs/tutorials/01-car-drag-per-part.md") },
+];
+
 /// The words seen in this pass: what F1 can explain.
 #[derive(Clone, Default)]
 struct Seen {
@@ -170,9 +199,11 @@ pub fn headings(text: &str) -> Vec<Heading> {
     v
 }
 
-fn guide_headings() -> &'static [Heading] {
-    static H: OnceLock<Vec<Heading>> = OnceLock::new();
-    H.get_or_init(|| headings(GUIDE))
+/// The headings of the user guide (`None`) or of tutorial `k`.
+fn doc_headings(tutorial: Option<usize>) -> &'static [Heading] {
+    static H: OnceLock<Vec<Vec<Heading>>> = OnceLock::new();
+    let all = H.get_or_init(|| std::iter::once(GUIDE).chain(TUTORIALS.iter().map(|t| t.text)).map(headings).collect());
+    &all[tutorial.map_or(0, |k| k.min(TUTORIALS.len() - 1) + 1)]
 }
 
 /// The lines of the guide's section `anchor`, up to the next heading of its level or above; the
@@ -218,6 +249,97 @@ pub fn plain(s: &str) -> String {
         .collect()
 }
 
+/// A run of text in a line of markdown, with the marks that apply to it.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Span {
+    text: String,
+    bold: bool,
+    italic: bool,
+    code: bool,
+}
+
+/// A line of markdown as runs of text: `**bold**` (a name in the program), `*italic*` and `code`
+/// marked, links as their words. The words are [`plain`]'s.
+fn spans(s: &str) -> Vec<Span> {
+    // the links first, as plain does: [words](where) is words
+    let mut text = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('[') {
+        match rest[i..].find("](").and_then(|j| rest[i + j..].find(')').map(|k| (j, j + k))) {
+            Some((j, k)) => {
+                text.push_str(&rest[..i]);
+                text.push_str(&rest[i + 1..i + j]);
+                rest = &rest[i + k + 1..];
+            }
+            None => {
+                text.push_str(&rest[..=i]);
+                rest = &rest[i + 1..];
+            }
+        }
+    }
+    text.push_str(rest);
+    let c: Vec<char> = text.chars().collect();
+    // a * between words (2 * U_inf) is a star; one that opens or closes an *emphasis* is a mark
+    let gap = |x: Option<&char>| x.is_none_or(|c| c.is_whitespace() || c.is_ascii_punctuation());
+    let (mut out, mut now) = (vec![], Span::default());
+    let mut i = 0;
+    let flush = |out: &mut Vec<Span>, now: &mut Span| {
+        if !now.text.is_empty() {
+            let marks = Span { text: String::new(), ..*now };
+            out.push(std::mem::replace(now, marks));
+        }
+    };
+    while i < c.len() {
+        let (before, after) = (i.checked_sub(1).and_then(|j| c.get(j)), c.get(i + 1));
+        if c[i] == '`' {
+            flush(&mut out, &mut now);
+            now.code = !now.code;
+        } else if c[i] == '*' && !now.code && after == Some(&'*') {
+            flush(&mut out, &mut now);
+            now.bold = !now.bold;
+            i += 1;
+        } else if c[i] == '*' && !now.code && ((gap(before) && !gap(after)) || (!gap(before) && gap(after))) {
+            flush(&mut out, &mut now);
+            now.italic = !now.italic;
+        } else {
+            now.text.push(c[i]);
+        }
+        i += 1;
+    }
+    flush(&mut out, &mut now);
+    out
+}
+
+/// A line of markdown as the text of a label: the names of the program (`**bold**`) bright,
+/// `code` in the code font, `*italic*` slanted.
+fn rich(ui: &egui::Ui, s: &str) -> egui::text::LayoutJob {
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let v = ui.visuals();
+    let mut job = egui::text::LayoutJob::default();
+    for sp in spans(s) {
+        let format = egui::TextFormat {
+            font_id: if sp.code { egui::FontId::monospace(body.size) } else { body.clone() },
+            color: if sp.bold { v.strong_text_color() } else { v.text_color() },
+            italics: sp.italic,
+            background: if sp.code { v.code_bg_color } else { egui::Color32::TRANSPARENT },
+            ..Default::default()
+        };
+        job.append(&sp.text, 0.0, format);
+    }
+    job
+}
+
+/// A list item's line, as it is drawn: its text behind the marker ("•" for `- ` and `* `, the
+/// number for `1. `). The lines that follow it, indented, belong to it. None for another line.
+fn list_item(t: &str) -> Option<String> {
+    if let Some(item) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+        return Some(format!("•  {}", item.trim_start()));
+    }
+    let digits = t.chars().take_while(char::is_ascii_digit).count();
+    let rest = t[digits..].strip_prefix(". ").filter(|r| digits > 0 && !r.trim().is_empty())?;
+    Some(format!("{}.  {}", &t[..digits], rest.trim_start()))
+}
+
 /// Draw markdown lines: headings, paragraphs, lists, tables (a row per entry) and code; pictures
 /// are left out (the HTML guide has them).
 fn render(ui: &mut egui::Ui, lines: &[&str]) {
@@ -225,7 +347,7 @@ fn render(ui: &mut egui::Ui, lines: &[&str]) {
     let mut code: Option<String> = None;
     let flush = |ui: &mut egui::Ui, para: &mut String| {
         if !para.is_empty() {
-            ui.label(plain(para));
+            ui.label(rich(ui, para));
             para.clear();
         }
     };
@@ -282,9 +404,10 @@ fn render(ui: &mut egui::Ui, lines: &[&str]) {
                     ui.indent(("guide_row", rows), |ui| ui.label(rest.join(" · ")));
                 }
             }
-        } else if let Some(item) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+        } else if let Some(item) = list_item(t) {
+            // the item goes on over the lines that follow it, until a blank line or the next item
             flush(ui, &mut para);
-            ui.label(format!("•  {}", plain(item)));
+            para = item;
         } else {
             if !para.is_empty() {
                 para.push(' ');
@@ -304,20 +427,38 @@ fn packaged_guide() -> Option<std::path::PathBuf> {
     p.exists().then_some(p)
 }
 
-/// The user guide in a window, at a section.
+/// The user guide or a tutorial in a window, at a section.
 #[derive(Default)]
 pub struct GuideWindow {
     pub open: bool,
-    /// The section shown: its heading's anchor; "" for the whole guide.
+    /// The tutorial shown (a place in [`TUTORIALS`]); None for the user guide.
+    tutorial: Option<usize>,
+    /// The section shown: its heading's anchor; "" for the whole text.
     section: String,
     raise: bool,
+}
+
+/// What a click in the window asked for.
+enum Go {
+    Section(String),
+    /// Read the user guide (None) or a tutorial instead, from its start.
+    Doc(Option<usize>),
 }
 
 impl GuideWindow {
     /// Open the guide at the section with this anchor ("" for the whole guide).
     pub fn open_at(&mut self, anchor: &str) {
         self.open = true;
+        self.tutorial = None;
         self.section = anchor.to_string();
+        self.raise = true;
+    }
+
+    /// Open tutorial `k` (a place in [`TUTORIALS`]) at its start.
+    pub fn open_tutorial(&mut self, k: usize) {
+        self.open = true;
+        self.tutorial = Some(k.min(TUTORIALS.len() - 1));
+        self.section.clear();
         self.raise = true;
     }
 
@@ -325,39 +466,70 @@ impl GuideWindow {
         if !self.open {
             return;
         }
-        let heads = guide_headings();
+        let tutorial = self.tutorial;
+        let (text, heads) = match tutorial {
+            Some(k) => (TUTORIALS[k].text, doc_headings(Some(k))),
+            None => (GUIDE, doc_headings(None)),
+        };
+        let name = |k: usize| format!("Tutorial {k}: {}", TUTORIALS[k].title());
         let mut open = self.open;
         let mut go = None;
-        let shown = egui::Window::new("User guide").open(&mut open).default_pos([160.0, 140.0]).default_size([600.0, 520.0]).show(ctx, |ui| {
+        let title = tutorial.map_or("User guide".to_string(), |k| format!("Tutorial {k}"));
+        let shown = egui::Window::new(title).id(egui::Id::unique("guide window")).open(&mut open).default_pos([160.0, 140.0]).default_size([600.0, 520.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                let now = heads.iter().find(|h| h.anchor == self.section).map_or("The whole guide", |h| h.title.as_str());
-                egui::ComboBox::from_id_salt("guide_section").width(360.0).selected_text(plain(now)).show_ui(ui, |ui| {
-                    if ui.selectable_label(self.section.is_empty(), "The whole guide").clicked() {
-                        go = Some(String::new());
+                egui::ComboBox::from_id_salt("guide_doc").width(400.0).selected_text(tutorial.map_or("User guide".to_string(), name)).show_ui(ui, |ui| {
+                    if ui.selectable_label(tutorial.is_none(), "User guide").on_hover_text("Every setting, one by one").clicked() {
+                        go = Some(Go::Doc(None));
+                    }
+                    for k in 0..TUTORIALS.len() {
+                        if ui.selectable_label(tutorial == Some(k), name(k)).on_hover_text("A lesson that does one case from the start, step by step").clicked() {
+                            go = Some(Go::Doc(Some(k)));
+                        }
+                    }
+                });
+                match tutorial {
+                    Some(k) => {
+                        if ui.button("Pictures online").on_hover_text("This tutorial with its pictures, in your browser (the window here has the words only)").clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(TUTORIALS[k].url()));
+                        }
+                    }
+                    None => {
+                        if let Some(p) = packaged_guide() {
+                            if ui.button("Open in browser").on_hover_text("The whole guide with its pictures").clicked() {
+                                crate::app::open_in_browser(&p);
+                            }
+                        }
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                let whole = if tutorial.is_some() { "The whole tutorial" } else { "The whole guide" };
+                let now = heads.iter().find(|h| h.anchor == self.section).map_or(whole, |h| h.title.as_str());
+                egui::ComboBox::from_id_salt(("guide_section", tutorial)).width(400.0).selected_text(plain(now)).show_ui(ui, |ui| {
+                    if ui.selectable_label(self.section.is_empty(), whole).clicked() {
+                        go = Some(Go::Section(String::new()));
                     }
                     for h in heads.iter().filter(|h| (2..=4).contains(&h.level)) {
                         let text = format!("{}{}", "    ".repeat(h.level - 2), plain(&h.title));
                         if ui.selectable_label(h.anchor == self.section, text).clicked() {
-                            go = Some(h.anchor.clone());
+                            go = Some(Go::Section(h.anchor.clone()));
                         }
                     }
                 });
-                if let Some(p) = packaged_guide() {
-                    if ui.button("Open in browser").on_hover_text("The whole guide with its pictures").clicked() {
-                        crate::app::open_in_browser(&p);
-                    }
-                }
             });
             ui.separator();
-            egui::ScrollArea::vertical().id_salt(("guide", &self.section)).auto_shrink([false, false]).show(ui, |ui| {
-                render(ui, &section(GUIDE, heads, &self.section));
+            egui::ScrollArea::vertical().id_salt(("guide", tutorial, &self.section)).auto_shrink([false, false]).show(ui, |ui| {
+                render(ui, &section(text, heads, &self.section));
             });
         });
         if let Some(r) = shown.filter(|_| std::mem::take(&mut self.raise)) {
             ctx.move_to_top(r.response.layer_id);
         }
-        if let Some(a) = go {
-            self.section = a;
+        match go {
+            Some(Go::Section(a)) => self.section = a,
+            Some(Go::Doc(Some(k))) => self.open_tutorial(k),
+            Some(Go::Doc(None)) => self.open_at(""),
+            None => {}
         }
         self.open = open;
     }
@@ -381,6 +553,74 @@ mod tests {
         // a heading inside a code block is not one
         assert!(heads.iter().all(|h| !h.title.starts_with("Optional")), "{heads:?}");
         assert_eq!(anchor("Help: F1 and the glossary"), "help-f1-and-the-glossary");
+    }
+
+    #[test]
+    fn the_names_of_the_program_are_marked_in_a_line() {
+        let s = spans("Pick **Wind tunnel**, then `car.stl` and *carefully* 2 * U_inf");
+        let at = |i: usize| (s[i].text.as_str(), s[i].bold, s[i].code, s[i].italic);
+        assert_eq!(s.len(), 7, "{s:?}");
+        assert_eq!(at(0), ("Pick ", false, false, false));
+        assert_eq!(at(1), ("Wind tunnel", true, false, false));
+        assert_eq!(at(3), ("car.stl", false, true, false));
+        assert_eq!(at(5), ("carefully", false, false, true));
+        assert_eq!(at(6), (" 2 * U_inf", false, false, false));
+        // a link is its words; a star in code is a star
+        let l = spans("see [Parameters](#parameters-and-expressions) and `a*b*c`");
+        assert_eq!(l.iter().map(|x| x.text.as_str()).collect::<String>(), "see Parameters and a*b*c");
+        // the words of every line of the guide and the tutorials are plain's
+        for text in std::iter::once(GUIDE).chain(TUTORIALS.iter().map(|t| t.text)) {
+            for line in text.lines().filter(|l| !l.trim_start().starts_with("```")) {
+                let words: String = spans(line).iter().map(|x| x.text.as_str()).collect();
+                assert_eq!(words, plain(line), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_list_item_is_drawn_with_its_marker() {
+        assert_eq!(list_item("- a thing").as_deref(), Some("•  a thing"));
+        assert_eq!(list_item("* a thing").as_deref(), Some("•  a thing"));
+        assert_eq!(list_item("12. Press **Run**").as_deref(), Some("12.  Press **Run**"));
+        // not items: a decimal number, a bold word, a product, a minus sign, a bare number
+        for t in ["1.97 m² is the frontal area", "**Bold** word", "2 * U_inf", "30 m/s at 868 rpm", "-1 is not an item", "1.", "2000. "] {
+            assert_eq!(list_item(t), None, "{t}");
+        }
+    }
+
+    #[test]
+    fn the_tutorials_open_in_the_window_with_a_title_and_sections() {
+        let readme = include_str!("../../docs/tutorials/README.md");
+        for (k, t) in TUTORIALS.iter().enumerate() {
+            let heads = doc_headings(Some(k));
+            assert!(heads[0].level == 1 && heads[0].title.starts_with(&format!("Tutorial {k}: ")), "{k}: {:?}", heads[0]);
+            assert!(!t.title().is_empty() && !t.title().starts_with("Tutorial"), "{}", t.title());
+            assert!(heads.iter().filter(|h| h.level == 2).count() >= 3, "tutorial {k} has its steps as sections");
+            for h in heads {
+                assert!(!section(t.text, heads, &h.anchor).is_empty());
+            }
+            // the online version has the file's name, and the tutorials' own list names it
+            assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/tutorials").join(t.file).exists());
+            assert!(readme.contains(t.file), "{} is not in docs/tutorials/README.md", t.file);
+            assert!(t.url().ends_with(t.file));
+        }
+        assert_eq!(TUTORIALS[0].title(), "Your first run in 10 minutes");
+        // the guide's own headings are not the tutorials'
+        assert!(doc_headings(None).iter().any(|h| h.anchor == "undo-and-redo"));
+        assert!(doc_headings(Some(0)).iter().all(|h| h.anchor != "undo-and-redo"));
+    }
+
+    #[test]
+    fn the_guide_and_the_tutorials_draw() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 600.0));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            for text in std::iter::once(GUIDE).chain(TUTORIALS.iter().map(|t| t.text)) {
+                let lines: Vec<&str> = text.lines().collect();
+                render(ui, &lines);
+            }
+        });
+        out.textures_delta.clear();
     }
 
     #[test]

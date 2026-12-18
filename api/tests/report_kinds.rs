@@ -152,6 +152,29 @@ fn old_probes_and_the_new_kinds_survive_a_case_file() {
 }
 
 #[test]
+fn a_value_for_each_surface_on_the_lattice_solver_says_so_and_offers_the_finite_volume_solver() {
+    // the lattice solver gives the total force on the surfaces you tick, not a value for each:
+    // the case check says that in words about the report and offers the switch as one fix
+    let mut s = Session::default();
+    add(&mut s, "Drag by part", json!({"type": "force", "direction": [1, 0, 0], "per_surface": true}));
+    let issues = |s: &mut Session| execute(s, "case.check", json!({})).unwrap().json["issues"].as_array().unwrap().clone();
+    let found = issues(&mut s);
+    let issue = found.iter().find(|i| i["rule"] == "report.needs_finite_volume").unwrap_or_else(|| panic!("{found:?}"));
+    let message = issue["message"].as_str().unwrap();
+    assert!(message.contains("\"Drag by part\"") && message.contains("a value for each surface"), "{message}");
+    assert!(issue["hint"].as_str().unwrap().contains("one report for each part"), "{issue}");
+    assert_eq!(issue["fix"]["command"], "solver.set", "{issue}");
+    // one click on the fix: the solver is the finite-volume one and the warning is gone
+    execute(&mut s, "solver.set", issue["fix"]["params"].clone()).unwrap();
+    assert!(matches!(s.case.solver.method, fluidcraft::case::SolverMethod::FvRans { .. }), "{:?}", s.case.solver.method);
+    assert!(issues(&mut s).iter().all(|i| i["rule"] != "report.needs_finite_volume"));
+    // a plain force report on the lattice solver has nothing to say
+    let mut t = Session::default();
+    add(&mut t, "Drag", json!({"type": "force", "direction": [1, 0, 0]}));
+    assert!(issues(&mut t).iter().all(|i| i["rule"] != "report.needs_finite_volume"));
+}
+
+#[test]
 fn histograms_of_cells_and_of_faces_read_the_run_and_old_files_without_them_open() {
     let dir = std::env::temp_dir().join(format!("fluidcraft-histograms-{}", std::process::id()));
     let mut s = ball_case(&dir);

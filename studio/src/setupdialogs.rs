@@ -106,7 +106,7 @@ fn copy_conditions(ctx: &egui::Context, case: &Case, region: &str, from: &str, p
     let others: Vec<_> = r.boundaries.iter().filter(|b| b.name != from).collect();
     picked.retain(|n| others.iter().any(|b| b.name == *n));
     let (mut run, mut cancel) = (None, false);
-    let m = egui::Modal::new(egui::Id::unique("copy conditions dialog")).show(ctx, |ui| {
+    let m = crate::modal::new("copy conditions dialog").show(ctx, |ui| {
         ui.set_width(440.0);
         ui.label(RichText::new("Copy conditions").size(18.0).strong());
         ui.add_space(4.0);
@@ -170,7 +170,7 @@ fn copy_conditions(ctx: &egui::Context, case: &Case, region: &str, from: &str, p
 /// for one of your own, Delete). Returns the command to run, and whether the dialog closes.
 fn material_library(ctx: &egui::Context, case: &Case, search: &mut String) -> (Option<(String, Value)>, bool) {
     let (mut run, mut cancel) = (None, false);
-    let m = egui::Modal::new(egui::Id::unique("material library dialog")).show(ctx, |ui| {
+    let m = crate::modal::new("material library dialog").show(ctx, |ui| {
         ui.set_width(560.0);
         ui.label(RichText::new("Add a material from the library").size(18.0).strong());
         ui.add_space(4.0);
@@ -225,7 +225,7 @@ fn material_library(ctx: &egui::Context, case: &Case, search: &mut String) -> (O
 /// dialog closes.
 fn group_name(ctx: &egui::Context, command: &str, params: &Value, name: &mut String, focus: &mut bool) -> (Option<(String, Value)>, bool) {
     let (mut run, mut cancel) = (None, false);
-    let m = egui::Modal::new(egui::Id::unique("group name dialog")).show(ctx, |ui| {
+    let m = crate::modal::new("group name dialog").show(ctx, |ui| {
         ui.set_width(340.0);
         ui.label(RichText::new("Group").size(18.0).strong());
         ui.add_space(4.0);
@@ -269,7 +269,7 @@ fn assign_parts(ctx: &egui::Context, case: &Case, a: &mut Assign) -> (Option<(St
         a.to = None;
     }
     let (mut run, mut cancel) = (None, false);
-    let m = egui::Modal::new(egui::Id::unique("assign parts dialog")).show(ctx, |ui| {
+    let m = crate::modal::new("assign parts dialog").show(ctx, |ui| {
         ui.set_width(460.0);
         ui.label(RichText::new("Assign parts to a region").size(18.0).strong());
         ui.add_space(4.0);

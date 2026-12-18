@@ -501,8 +501,8 @@ impl Studio {
                     let ago = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(ms).saturating_sub(ms) / 1000;
                     format!(", {} ago", fmt_time(ago as f64))
                 });
-                let last = i["last_change"].as_str().filter(|t| !t.is_empty()).map(|t| format!(", last change {t}")).unwrap_or_default();
-                s.recovery.push((i["id"].as_str().unwrap_or("").to_string(), format!("{file}{}{last}", when.unwrap_or_default())));
+                // (the last change is a command name, for agents: it says nothing to someone choosing)
+                s.recovery.push((i["id"].as_str().unwrap_or("").to_string(), format!("{file}{}", when.unwrap_or_default())));
             }
         }
         if let Some(p) = start {
@@ -732,6 +732,7 @@ impl Studio {
             Ok(r) => {
                 self.notes(&r);
                 self.run = None;
+                self.notices.case_changed();
                 self.slice_xy = None;
                 self.slice_xz = None;
                 self.clear_part();
@@ -791,7 +792,7 @@ impl Studio {
         let Some(p) = self.ask_save.take() else { return };
         let name = self.session.case_path.as_ref().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "The new case".into());
         let mut answer = None;
-        let m = egui::Modal::new(egui::Id::unique("save first")).show(ctx, |ui| {
+        let m = crate::modal::new("save first").show(ctx, |ui| {
             ui.set_width(400.0);
             ui.heading("Save changes first?");
             ui.add_space(4.0);
@@ -840,6 +841,7 @@ impl Studio {
         };
         self.notes(&r);
         self.run = None;
+        self.notices.case_changed();
         self.slice_xy = None;
         self.slice_xz = None;
         self.clear_part();
@@ -1625,7 +1627,7 @@ impl Studio {
                     self.show_start_page();
                 }
                 ui.separator();
-                if ui.add_enabled(!self.running(), egui::Button::new("Import STL…")).clicked() {
+                if ui.add_enabled(!self.running(), egui::Button::new("Import STL…")).on_hover_text("Read an STL file as the case's part").on_disabled_hover_text(crate::nodeactions::LOCKED).clicked() {
                     self.import_dialog();
                 }
                 ui.separator();
@@ -1824,6 +1826,13 @@ impl Studio {
                 if ui.button("Getting started").on_hover_text("The first steps in the user guide: import a part, set the speed, press Run").clicked() {
                     self.guide.open_at("fluidcraft-studio-desktop-app");
                 }
+                ui.menu_button("Tutorials", |ui| {
+                    for (k, t) in crate::help::TUTORIALS.iter().enumerate() {
+                        if ui.button(format!("{k}. {}", t.title())).on_hover_text("A lesson that does one case from the start, step by step; opens inside Studio").clicked() {
+                            self.guide.open_tutorial(k);
+                        }
+                    }
+                });
                 if ui.button("Website (fluidcraft.io)").on_hover_text("Tutorials, downloads and news").clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab("https://fluidcraft.io"));
                 }
@@ -2486,13 +2495,17 @@ impl Studio {
         for i in &list {
             let c = if i.is_error() { crate::preflight::ERR } else { crate::preflight::WARN };
             ui.horizontal_wrapped(|ui| {
-                ui.colored_label(c, &i.message);
+                ui.colored_label(c, crate::preflight::lead(i));
                 if let Some(f) = &i.fix {
                     if ui.button(&f.label).on_hover_text(format!("command {}", f.command)).clicked() {
                         fix = Some((i.rule.clone(), i.node.0.clone()));
                     }
                 }
             });
+            // the plain sentence leads; what exactly is the matter, with the numbers, follows
+            if let Some(d) = crate::preflight::details(i) {
+                ui.weak(d);
+            }
         }
         if !list.is_empty() {
             ui.separator();
@@ -2811,6 +2824,7 @@ impl Studio {
             Act::ImportMesh => self.command(ctx, Command::ImportMesh),
             Act::Glossary => self.glossary.open = true,
             Act::Guide => self.guide.open_at(""),
+            Act::Tutorial(k) => self.guide.open_tutorial(k),
             Act::About => self.about_open = true,
             Act::ReportProblem => self.bug_report.open_new(),
             Act::NewCase => self.ask(Pending::NewCase(Some(0))),
@@ -4544,7 +4558,7 @@ impl Studio {
                     ui.end_row();
                 }
                 reference_rows(ui, &r.name.clone(), &mut draft.kind, used.as_ref(), &areas, &explain, &mut state);
-                field(ui, "Surfaces").on_hover_text("The named surfaces the force or moment is taken on (STAR-CCM+: the report's parts); the whole part when none is ticked. A name with * takes every surface it matches: Wing/* is every surface of the part Wing.");
+                field(ui, "Surfaces").on_hover_text("The named surfaces the force or moment is taken on (STAR-CCM+: the report's parts); the whole part when none is ticked: the part's own surfaces, not the tunnel's walls, so the friction on a road that moves with the wind is not in it (type domain/z- to take the floor). A name with * takes every surface it matches: Wing/* is every surface of the part Wing.");
                 hovered = surfaces_picker(ui, &mut r.surfaces, &known, &valid, &r.name).or(hovered.take());
                 ui.end_row();
             }
@@ -5563,14 +5577,16 @@ impl Studio {
                     }
                 }
             }
-            ui.separator();
-            let caption = match at {
-                Some((step, time)) => format!("Latest values from {label} at step {step} (t = {} s); mean, minimum and maximum over the last quarter of the run (or a report's Average over window).", number(time)),
-                None if has_run => "The run has no values yet.".to_string(),
-                None => "No run yet: only reports that need no run (frontal areas) have values.".to_string(),
-            };
-            ui.weak(caption);
         });
+        let caption = match at {
+            // a steady run counts iterations: its "time" is their count, not seconds
+            Some((step, _)) if self.plotted_kind() == RunKind::Steady => format!("Latest values from {label} at iteration {step}; mean, minimum and maximum over the last quarter of the run (or a report's Average over window)."),
+            Some((step, time)) => format!("Latest values from {label} at step {step} (t = {} s); mean, minimum and maximum over the last quarter of the run (or a report's Average over window).", number(time)),
+            None if has_run => "The run has no values yet.".to_string(),
+            None => "No run yet: only reports that need no run (frontal areas) have values.".to_string(),
+        };
+        // a line of its own, so that it wraps in a narrow view instead of running off its edge
+        ui.weak(caption);
         ui.separator();
         if rows.is_empty() {
             ui.centered_and_justified(|ui| ui.weak("No reports: right-click Reports, then New report."));
@@ -5587,6 +5603,12 @@ impl Studio {
                     let node = NodeId::obj(Kind::Report, &r.name);
                     // a surface of a report with a value for each, under it with its share of the total
                     let parent = self.session.case.reports.iter().filter(|p| p.per_surface).find_map(|p| r.name.strip_prefix(&format!("{}: ", p.name)).map(|s| (p.name.as_str(), s)));
+                    // a surface the run gave no value on (a tunnel side that is not a wall) is no row; before a run
+                    // the tunnel's sides are left out as well, since only the walls among them get a value
+                    let empty = r.latest.is_none() && r.pending.is_none();
+                    if parent.is_some_and(|(_, surface)| empty && (has_run || surface.starts_with("domain/"))) {
+                        continue;
+                    }
                     match parent {
                         Some((total, surface)) => {
                             let of = rows.iter().find(|x| x.name == total).and_then(|x| x.latest);
@@ -5914,7 +5936,7 @@ impl Studio {
         let (plot, _) = self.studio_plot(&m);
         let mut open = true;
         let mut act = None;
-        egui::Window::new(format!("Data table: {name}")).id(egui::Id::unique("plot data table")).open(&mut open).default_size([560.0, 420.0]).show(ctx, |ui| {
+        crate::modal::window(ctx, format!("Data table: {name}")).id(egui::Id::unique("plot data table")).open(&mut open).default_size([560.0, 420.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("Copy").on_hover_text("Tab-separated, to paste into a spreadsheet").clicked() {
                     act = Some(PlotAct::CopyData);
@@ -6245,6 +6267,22 @@ fn card_frame(v: &egui::Visuals) -> egui::Frame {
     egui::Frame::new().fill(v.panel_fill).stroke(v.widgets.noninteractive.bg_stroke).corner_radius(8).inner_margin(8)
 }
 
+/// Draw `add` in the room that is left; what is wider than the panel grows it, but only as far as
+/// `room` (the panel's largest width less its margins) and what is wider still is cut off. A
+/// right-hand panel that grows to content past its own largest size has its right end where the
+/// content ends, which is outside the window, and it is not seen at all: a line that cannot wrap
+/// (a long file path, a long name) must not do that.
+fn clipped<R>(ui: &mut egui::Ui, room: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let rect = ui.available_rect_before_wrap();
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+    let widest = egui::Rect::from_min_size(rect.min, egui::vec2(room.max(rect.width()), rect.height()));
+    child.shrink_clip_rect(widest);
+    let r = add(&mut child);
+    let right = child.min_rect().max.x.min(widest.max.x).max(rect.max.x);
+    ui.allocate_rect(egui::Rect::from_min_max(rect.min, egui::pos2(right, rect.max.y)), egui::Sense::hover());
+    r
+}
+
 /// A rounded panel filling its place.
 fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let frame = card_frame(ui.visuals());
@@ -6394,6 +6432,8 @@ impl eframe::App for Studio {
         if !self.start_page {
             egui::Panel::top("ribbon").show(ui, |ui| self.ribbon(ui));
         }
+        // the windows open below the menu and the ribbon, not over them
+        crate::modal::set_work_area_top(&ctx, ui.available_rect_before_wrap().top());
         if self.start_page {
             egui::CentralPanel::default().show(ui, |ui| self.start_page_ui(ui));
         } else {
@@ -6581,7 +6621,7 @@ impl Studio {
             self.strip_term = Some(t.term);
         }
         let term = self.strip_term.and_then(fluidcraft_api::glossary::lookup);
-        egui::Panel::bottom("description").exact_size(76.0).resizable(false).show(ui, |ui| {
+        egui::Panel::bottom("description").exact_size(76.0).resizable(false).frame(egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 6, bottom: 0 })).show(ui, |ui| {
             match term {
                 Some(t) => {
                     ui.label(RichText::new(t.term).strong());
@@ -6655,7 +6695,7 @@ impl Studio {
         // a long line in a panel must not squeeze the views: the panels stop at a share of the
         // window (their text wraps or clips), and the views keep the rest
         let full = ui.available_width();
-        egui::Panel::left("tree").resizable(true).default_size(290.0).max_size((full * 0.35).max(290.0)).frame(gap(ui.visuals())).show_separator_line(false).show(ui, |ui| {
+        egui::Panel::left("tree").resizable(true).default_size(290.0).min_size(200.0).max_size((full * 0.35).max(290.0)).frame(gap(ui.visuals())).show_separator_line(false).show(ui, |ui| {
             card(ui, |ui| {
                 (cmds, carried) = self.tree_card(ui, &ctx, narrow);
                 if narrow {
@@ -6667,12 +6707,14 @@ impl Studio {
             })
         });
         if !narrow {
-            egui::Panel::right("properties").resizable(true).default_size(310.0).max_size((full * 0.4).max(310.0)).frame(gap(ui.visuals())).show_separator_line(false).show(ui, |ui| {
+            let widest = (full * 0.4).max(310.0);
+            egui::Panel::right("properties").resizable(true).default_size(310.0).min_size(220.0).max_size(widest).frame(gap(ui.visuals())).show_separator_line(false).show(ui, |ui| {
                 card(ui, |ui| {
                     if self.prefs.description {
                         self.description_strip(ui, &ctx);
                     }
-                    self.properties_scroll(ui);
+                    // the margins of the panel's frame and of the card come off what the content may take
+                    clipped(ui, widest - 28.0, |ui| self.properties_scroll(ui));
                 })
             });
         }
@@ -6832,6 +6874,8 @@ impl Studio {
             Some(StartAct::Restore(id)) => self.recover("recovery.open", id),
             Some(StartAct::Discard(id)) => self.recover("recovery.discard", id),
             Some(StartAct::Back) => self.start_page = false,
+            Some(StartAct::Tutorial(k)) => self.guide.open_tutorial(k),
+            Some(StartAct::Guide) => self.guide.open_at(""),
             None => {}
         }
     }
@@ -6895,10 +6939,16 @@ impl Studio {
                 } else if let Some(i) = first {
                     let c = if i.is_error() { crate::preflight::ERR } else { crate::preflight::WARN };
                     // the headline only, the whole message on hover; a click goes to the node
-                    let head = headline(&i.message);
-                    let text = if head.len() < i.message.len() { format!("Next: {head} …") } else { format!("Next: {head}") };
+                    // in plain words when the rule has them, the message with its numbers on hover
+                    let said = crate::preflight::lead(i);
+                    let head = headline(said);
+                    let text = if head.len() < said.len() { format!("Next: {head} …") } else { format!("Next: {head}") };
                     let r = ui.add(egui::Label::new(RichText::new(text).color(c)).sense(egui::Sense::click()));
-                    let r = r.on_hover_text(format!("{}\n\nClick to go to it in the tree.", i.message)).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let whole = match crate::preflight::details(i) {
+                        Some(d) => format!("{said}\n\nThe details: {d}"),
+                        None => said.to_string(),
+                    };
+                    let r = r.on_hover_text(format!("{whole}\n\nClick to go to it in the tree.")).on_hover_cursor(egui::CursorIcon::PointingHand);
                     if r.clicked() {
                         go_to = crate::setuptree::node_of(&self.session.case, &i.node.0);
                     }
@@ -6910,7 +6960,14 @@ impl Studio {
                 } else if self.running() {
                     ui.colored_label(crate::preflight::OK, "Running. Watch the plots; stopping criteria and reports can be changed now.");
                 } else if let Some((stopped, _)) = self.run.as_ref().and_then(|r| r.finished.clone()) {
-                    let t = if stopped { "Stopped. Change what you need and press Run again." } else { "Done. Look at the reports, or pick a finer fidelity and run again." };
+                    let t = if stopped {
+                        "Stopped. Change what you need and press Run again."
+                    } else if self.session.case.solver.method.is_fv() {
+                        // a finite-volume case has no fidelity level: its mesh sets the detail
+                        "Done. Look at the reports, or make the mesh finer and run again."
+                    } else {
+                        "Done. Look at the reports, or pick a finer fidelity and run again."
+                    };
                     ui.colored_label(crate::preflight::OK, t);
                 } else {
                     ui.colored_label(crate::preflight::OK, "Ready: press Run.");
@@ -7193,7 +7250,7 @@ fn pressure_solver_advanced(ui: &mut egui::Ui, case: &fluidcraft::case::Case) ->
 
 /// Help → About FluidCraft: version, licence, commercial licence, third-party licences and trademarks.
 fn show_about(ctx: &egui::Context, open: &mut bool) {
-    egui::Window::new("About FluidCraft").open(open).collapsible(false).resizable(false).default_width(440.0).show(ctx, |ui| {
+    crate::modal::window(ctx, "About FluidCraft").open(open).collapsible(false).resizable(false).default_width(440.0).show(ctx, |ui| {
         ui.heading(format!("FluidCraft Studio {}", env!("CARGO_PKG_VERSION")));
         ui.label("Open-source CFD: lattice Boltzmann and finite-volume solvers, checked against published benchmarks.");
         ui.add_space(6.0);

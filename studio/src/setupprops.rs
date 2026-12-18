@@ -248,8 +248,13 @@ pub fn lbm_init_edit(init: &fluidcraft::tunnel::InitOpts, key: &str, new: Value)
 /// for itself; off: the lengths shown become yours), `unit` (`part_lengths` or `metres`, the
 /// lengths converted for parts whose box is `size`, m), a side's free length (`x_min` …
 /// `z_max`), or `ground` (on: `z_min` 0, the floor at the parts' lowest point; off: as far as
-/// `z_max`). Any change but `automatic` on makes the lengths yours.
+/// `z_max`). Any change but `automatic` on and `ground` of an automatic domain makes the lengths
+/// yours: the ground of an automatic domain moves only its floor (the other sides stay each
+/// solver's own).
 pub fn domain_edit(d: &Domain, key: &str, new: &Value, size: Option<[f64; 3]>) -> Option<Domain> {
+    if key == "ground" && d.automatic {
+        return Some(if new.as_bool()? { Domain::automatic_on_ground() } else { Domain::automatic() });
+    }
     let mut d = Domain { automatic: false, ..d.clone() };
     match key {
         "automatic" if new.as_bool()? => return Some(Domain::automatic()),
@@ -374,19 +379,12 @@ pub fn profile_edit(b: &fluidcraft_case::setup::Boundary, region: &str, key: &st
 /// that runs takes, the lattice Boltzmann tunnel's own (in part lengths of parts whose box is
 /// `size`, m) or the finite-volume mesh's.
 pub fn shown_domain(c: &Case, r: &fluidcraft_case::setup::Region, size: Option<[f64; 3]>) -> Domain {
-    match size.filter(|s| part_length(*s) > 0.0) {
-        Some(s) if r.domain.automatic && lattice_region(c, &r.name) => {
-            let e = fluidcraft::tunnel::extents(s, None);
-            let l = part_length(s);
-            Domain { automatic: true, ..Domain::part_lengths([e[0][0], e[0][1], e[1][0], e[1][1], e[2][0], e[2][1]].map(|v| v / l)) }
-        }
-        _ => r.domain.clone(),
-    }
+    c.shown_domain(r, size)
 }
 
 /// True when the lattice Boltzmann solver runs region `name`: the wind tunnel's region.
 fn lattice_region(c: &Case, name: &str) -> bool {
-    matches!(c.solver.method, fluidcraft::case::SolverMethod::Lbm { .. }) && c.is_tunnel_region() && c.setup.regions.get(0).is_some_and(|r| r.name == name)
+    c.lattice_region(name)
 }
 
 // ------------------------------------------------------------------ commands
@@ -1301,7 +1299,9 @@ fn viscosity_curve(ui: &mut egui::Ui, nn: &NonNewtonian, id: egui::Id) {
 /// A read-only row.
 fn text(ui: &mut egui::Ui, label: &str, value: impl Into<egui::WidgetText>) {
     crate::app::field(ui, label);
-    ui.label(value);
+    // a long note (a wall's roughness help, the note under a turning wall) wraps at the edge of the
+    // panel: a row on one unbroken line made the panel wider than the window and pushed it out of it
+    ui.add(egui::Label::new(value).wrap());
     ui.end_row();
 }
 
@@ -2596,7 +2596,9 @@ impl Panel<'_> {
         self.check(ui, "domain.automatic", "Automatic domain", d.automatic, None);
         if d.automatic {
             ui.label("");
-            ui.add(egui::Label::new(RichText::new(format!("{own}; change a length to set all six")).weak()).wrap());
+            // the floor at the part's lowest point is the one side that is not the solver's own
+            let floor = if d.z_min == 0.0 { ", but for the floor (−Z), which is at the part's lowest point" } else { "" };
+            ui.add(egui::Label::new(RichText::new(format!("{own}{floor}; change a length to set all six")).weak()).wrap());
             ui.end_row();
         }
         let units = vec![("part_lengths".to_string(), "part lengths".to_string(), None), ("metres".to_string(), "metres".to_string(), None)];
@@ -2648,6 +2650,15 @@ impl Panel<'_> {
             ui.end_row();
         }
         self.check(ui, "domain.ground", "Ground at the part's lowest point", d.z_min == 0.0, None);
+        // the floor far from the part: it floats free of it, which is not what a car or a building is
+        if let (Some(l), Some(size)) = (l, self.size) {
+            let gap = d.metres(size)[2][0] / l;
+            if gap >= 0.5 {
+                ui.label("");
+                ui.add(egui::Label::new(RichText::new(format!("The floor (−Z) is {} part lengths from the part's lowest point, so the part floats free of it. For a car or a building, tick this: the floor then touches the part.", sig6(gap))).weak()).wrap());
+                ui.end_row();
+            }
+        }
     }
 
     /// The free length a domain side's field `o` handed over, in the domain's unit: a length
@@ -3552,6 +3563,14 @@ mod tests {
         assert_eq!(g.z_min, 0.0);
         assert_eq!(domain_edit(&g, "ground", &json!(false), None).unwrap().z_min, 8.0);
         assert_eq!(domain_edit(&g, "automatic", &json!(true), None).unwrap(), Domain::automatic());
+        // the ground of an automatic domain moves its floor only: it stays automatic, each solver's own
+        // other sides (the lattice's tunnel shown in the panel does not become the finite-volume mesh's)
+        let auto_ground = domain_edit(&Domain::automatic(), "ground", &json!(true), None).unwrap();
+        assert_eq!((auto_ground.automatic, auto_ground.sides()), (true, [2.0, 6.0, 2.0, 2.0, 0.0, 2.0]));
+        assert_eq!(domain_edit(&auto_ground, "ground", &json!(false), None).unwrap(), Domain::automatic());
+        let c0 = Case::default();
+        let lattice_shown = shown_domain(&c0, c0.setup.regions.get(0).unwrap(), Some([4.0, 1.0, 2.0]));
+        assert_eq!(domain_edit(&lattice_shown, "ground", &json!(true), Some([4.0, 1.0, 2.0])).unwrap(), Domain::automatic_on_ground());
         assert!(domain_edit(&g, "upstream", &json!(1.0), None).is_none());
         // a lattice Boltzmann run's own tunnel, 2, 5 and 1.5 frontal sizes of 2 m, in part lengths
         // of 4 m; the finite-volume mesh's lengths are the domain's

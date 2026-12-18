@@ -2204,6 +2204,12 @@ fn template_apply(s: &mut Session, p: TemplateApply) -> Result<Output, ApiError>
             Err(e) => notes.push(format!("the part could not be read yet: {e}")),
         }
     }
+    // the part stands on the ground: the floor at its lowest point, whichever solver runs the case
+    if matches!(&p.inputs, TemplateInputs::WindTunnel(w) if w.ground == Some(true)) {
+        if let Err(e) = s.case.ground_parts() {
+            notes.push(format!("the floor could not be put at the part: {e}"));
+        }
+    }
     let mut r = whole_case(s);
     if !notes.is_empty() {
         r["notes"] = json!(notes);

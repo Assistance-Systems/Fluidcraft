@@ -83,7 +83,7 @@ impl Window {
     pub fn show(&mut self, ctx: &egui::Context, case: &Case, catalog: &[FieldInfo]) -> Vec<(String, Value)> {
         let mut out = vec![];
         let mut open = self.open;
-        egui::Window::new("Field functions").open(&mut open).default_width(620.0).resizable(true).show(ctx, |ui| {
+        crate::modal::window(ctx, "Field functions").open(&mut open).default_width(620.0).resizable(true).show(ctx, |ui| {
             ui.label("Fields made from others, to colour a scene by, set an isosurface or a threshold on. Write a field as $Name, or ${Name with spaces}.");
             ui.add_space(4.0);
             egui::Grid::new("field_functions").num_columns(5).striped(true).spacing([8.0, 6.0]).show(ui, |ui| {

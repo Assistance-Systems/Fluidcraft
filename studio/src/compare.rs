@@ -76,7 +76,7 @@ impl CompareWindow {
         let mut take: Option<String> = None;
         let mut again = false;
         let mut open = self.open;
-        egui::Window::new("Compare with a case").open(&mut open).default_size([760.0, 440.0]).show(ctx, |ui| {
+        crate::modal::window(ctx, "Compare with a case").open(&mut open).default_size([760.0, 440.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(format!("This case and {name}"));
                 if ui.small_button("Another case…").clicked() {

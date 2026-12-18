@@ -1511,7 +1511,18 @@ impl FvSolver {
                 .filter(|p| p.name == *name)
                 .map(|p| p.name.as_str())
                 .collect(),
-            (None, None) => self.wall_patches.iter().map(String::as_str).collect(),
+            // the whole part: the walls of the parts. The tunnel's own no-slip walls (a road that
+            // moves with the wind, a floor at rest) are not the part's, so the drag of a car does
+            // not count the friction on the road; a case with no other wall (a channel, a plate
+            // on the floor) takes them
+            (None, None) => {
+                let own: Vec<&str> = self.wall_patches.iter().map(String::as_str).filter(|p| !p.starts_with("domain/")).collect();
+                if own.is_empty() {
+                    self.wall_patches.iter().map(String::as_str).collect()
+                } else {
+                    own
+                }
+            }
         }
     }
 
