@@ -11,16 +11,18 @@
 //! It found that the first polyhedral mesh diverged within 8 iterations, with no worse face than
 //! 57° off orthogonal (and the trimmed mesh without prism layers diverges the same way): the
 //! second pressure pass of an iteration made the explicit non-orthogonal correction grow. A mesh
-//! of polyhedra now takes one pass (`FvMesh::faces_per_cell`, in `FvSolver::new`).
+//! of polyhedra now takes one pass (`FvMesh::faces_per_cell`, in `FvSolver::new`), in a run in
+//! time as well: the same sphere started from uniform flow diverged within 6 steps with the
+//! second pass (at a step of 20 s and of 5 s), and ran on without it.
 
 use fluidcraft::case::{MeshKind, Mesher, PolySource};
 use fluidcraft_api::{execute, Session};
 use fluidcraft_case::solver::Solver;
 use serde_json::json;
 
-/// The default sphere case at `speed`, laminar, its automated mesh made by `mesher` with a root
-/// cell of `base_size`.
-fn sphere(speed: f64, mesher: Mesher, base_size: f64) -> (fluidcraft_fv::solver::FvSolver, usize) {
+/// The default sphere case at `speed`, laminar, `time` ("steady" or "transient"), its automated
+/// mesh made by `mesher` with a root cell of `base_size`.
+fn sphere(speed: f64, mesher: Mesher, base_size: f64, time: &str) -> (fluidcraft_fv::solver::FvSolver, usize) {
     let dir = std::env::temp_dir().join(format!(
         "fluidcraft-mesher-sphere-fv-{}-{}",
         std::process::id(),
@@ -35,13 +37,13 @@ fn sphere(speed: f64, mesher: Mesher, base_size: f64) -> (fluidcraft_fv::solver:
     execute(
         &mut s,
         "solver.set",
-        json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "laminar"}}),
+        json!({"method": {"method": "fv_rans", "time": time, "turbulence": "laminar"}}),
     )
     .unwrap();
     execute(
         &mut s,
         "physics.set",
-        json!({"name": "Fluid", "time": "steady", "turbulence": "laminar"}),
+        json!({"name": "Fluid", "time": time, "turbulence": "laminar"}),
     )
     .unwrap();
     let name = s.case.solver.mesh.clone();
@@ -83,7 +85,7 @@ fn drag(solver: &fluidcraft_fv::solver::FvSolver, speed: f64) -> f64 {
 /// `settled` of itself over the last 25 iterations) and report C_D.
 fn run(mesher: Mesher, base_size: f64, iterations: usize, settled: f64) -> f64 {
     let speed = 1.5e-3;
-    let (mut solver, cells) = sphere(speed, mesher, base_size);
+    let (mut solver, cells) = sphere(speed, mesher, base_size, "steady");
     let mut history = Vec::new();
     for i in 0..iterations {
         solver.begin_step(1.0).unwrap();
@@ -118,4 +120,42 @@ fn a_sphere_at_re_100_runs_on_the_tetrahedral_mesh() {
     // iterations, steadily from above), so the bound on the change is looser.
     let cd = run(Mesher::Tet, 1.0, 250, 5e-3);
     assert!((cd - 1.087).abs() < 0.12 * 1.087, "C_D {cd}");
+}
+
+/// The largest speed in any cell, in units of the free stream.
+fn fastest(solver: &fluidcraft_fv::solver::FvSolver, speed: f64) -> f64 {
+    let n = solver.flow.u[0].cells.len();
+    (0..n)
+        .map(|c| (0..3).map(|k| solver.flow.u[k].cells[c].powi(2)).sum::<f64>().sqrt())
+        .fold(0.0, f64::max)
+        / speed
+}
+
+/// The sphere started from uniform flow and stepped in time on a `mesher` mesh: the speed must stay
+/// of the free stream's size (a step of 20 s is half a cell of the surface; three outer iterations
+/// to a step).
+fn start(mesher: Mesher, base_size: f64, steps: usize) {
+    let speed = 1.5e-3;
+    let (mut solver, cells) = sphere(speed, mesher, base_size, "transient");
+    for i in 0..steps {
+        solver.begin_step(20.0).unwrap();
+        for _ in 0..3 {
+            solver.outer_iter(&[]).unwrap_or_else(|e| panic!("step {i}: {e}"));
+        }
+        solver.end_step().unwrap();
+        let (cd, top) = (drag(&solver, speed), fastest(&solver, speed));
+        println!("{} step {i:2} C_D {cd:.4} fastest cell {top:.2} U", mesher.word());
+        assert!(cd.is_finite() && top < 2.5, "{} on {cells} cells, step {i}: C_D {cd}, fastest cell {top} U", mesher.word());
+    }
+}
+
+#[test]
+fn a_sphere_started_in_time_runs_on_the_polyhedral_mesh() {
+    // 37 thousand polyhedra: with the second pressure pass the speed reached 1500 U in 6 steps
+    start(Mesher::Polyhedral, 1.0, 8);
+}
+
+#[test]
+fn a_sphere_started_in_time_runs_on_the_tetrahedral_mesh() {
+    start(Mesher::Tet, 1.0, 8);
 }

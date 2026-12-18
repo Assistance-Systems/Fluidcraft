@@ -1093,15 +1093,15 @@ impl FvSolver {
         // sphere's automated mesh diverged at 0.8 and at 0.7); a transient one converges within
         // each step.
         flow.settings.alpha_u = if transient { 0.9 } else { 0.6 };
-        // Pressure passes: a steady run on a mesh of polyhedra (the dual of a tetrahedral mesh, or
-        // one made by another mesher; more than 8 faces to a cell on average) takes no extra pass.
+        // Pressure passes: a run on a mesh of polyhedra (the dual of a tetrahedral mesh, or one
+        // made by another mesher; more than 8 faces to a cell on average) takes no extra pass.
         // Its faces are warped and its wall cells thin next to tall ones, and with the second solve
         // of an iteration the explicit non-orthogonal correction outgrew the orthogonal part: the
-        // Re 100 sphere diverged within 8 iterations on a mesh whose worst face was 57° off. One
-        // solve to an iteration, whose correction the outer iterations converge, holds, and a
-        // steady run ends on the same answer with either. A run in time is left as it was: it was
-        // not tried on polyhedra, and its passes within a step keep the time accuracy.
-        if !transient && flow.m.faces_per_cell() > 8.0 {
+        // Re 100 sphere diverged within 8 iterations on a mesh whose worst face was 57° off, and
+        // started from uniform flow in time it diverged within 6 steps (at a step of 20 s and of
+        // 5 s). One solve to an iteration, whose correction the outer iterations converge, holds in
+        // both, and a steady run ends on the same answer with either.
+        if flow.m.faces_per_cell() > 8.0 {
             flow.settings.non_orth_correctors = 0;
         }
         crate::periodic::add_drivers(&mut flow, reg, &node, &pairs, rho)?;
