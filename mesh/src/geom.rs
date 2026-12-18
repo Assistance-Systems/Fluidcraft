@@ -96,127 +96,170 @@ pub(crate) fn face_geometry(m: &PolyMesh) -> (Vec<V3>, Vec<V3>) {
         .unzip()
 }
 
-/// Is the face not flat: some point of it off the plane through the face centre with the face's
-/// area vector by more than a billionth of the face's size?
-fn warped(m: &PolyMesh, f: usize, centre: V3, area: V3) -> bool {
-    let pts = m.face(f);
-    if pts.len() < 4 {
-        return false;
-    }
-    let a = norm(area);
-    if a <= 0.0 {
-        return false;
-    }
-    let (p, size) = (m.points(), a.sqrt());
-    pts.iter().any(|&q| (dot(sub(p[q], centre), area) / a).abs() > 1e-9 * size)
-}
-
 /// A cell is thin when its volume is under this fraction of its largest face's area times that
 /// area's square root: its thickness is under a tenth of its width.
 const THIN_CELL: f64 = 0.1;
 
-pub(crate) fn cell_geometry(m: &PolyMesh) -> (Vec<V3>, Vec<f64>) {
-    let fc = m.face_centres();
-    let fa = m.face_areas();
-    let own = m.owner();
-    let pts = m.points();
-    // each cell sees a coupled face (periodic, interface) from its own side
-    let seen = |f: usize, c: usize| -> (V3, V3) {
-        if own[f] == c {
-            (fc[f], fa[f])
-        } else if let Some(cf) = m.coupled_face(f) {
+/// Where the geometry of one cell comes from: the mesh as it is ([`cell_geometry`]), or a mesh with
+/// one point moved (the trial moves of the optimiser). The rule that makes a centre and a volume
+/// of it, [`cell_centre_volume`], is one and the same, so that a mesh the optimiser has improved is
+/// the mesh the solver sees.
+pub(crate) trait CellSource {
+    /// Centre and area vector of face `f` as cell `c` sees it, outwards (a coupled face from its
+    /// own side).
+    fn seen(&self, f: usize, c: usize) -> (V3, V3);
+    /// Centre and area vector of face `f` as its own points make them (its owner's view).
+    fn face(&self, f: usize) -> (V3, V3);
+    /// Does cell `c` have face `f` with the face's own points: it owns the face, or the face is not
+    /// coupled?
+    fn own_points(&self, f: usize, c: usize) -> bool;
+    /// Does cell `c` own face `f`?
+    fn owns(&self, f: usize, c: usize) -> bool;
+    /// The points of face `f`, in the face's order.
+    fn face_points(&self, f: usize) -> &[usize];
+    /// Where point `q` is.
+    fn point(&self, q: usize) -> V3;
+
+    /// Is face `f` not flat: some point of it off the plane through the face centre with the
+    /// face's area vector by more than a billionth of the face's size?
+    fn warped(&self, f: usize) -> bool {
+        let pts = self.face_points(f);
+        if pts.len() < 4 {
+            return false;
+        }
+        let (centre, area) = self.face(f);
+        let a = norm(area);
+        if a <= 0.0 {
+            return false;
+        }
+        let size = a.sqrt();
+        pts.iter().any(|&q| (dot(sub(self.point(q), centre), area) / a).abs() > 1e-9 * size)
+    }
+}
+
+/// The cells of a mesh as they are.
+struct OfMesh<'a> {
+    m: &'a PolyMesh,
+    fc: &'a [V3],
+    fa: &'a [V3],
+}
+
+impl CellSource for OfMesh<'_> {
+    fn seen(&self, f: usize, c: usize) -> (V3, V3) {
+        if self.m.owner()[f] == c {
+            (self.fc[f], self.fa[f])
+        } else if let Some(cf) = self.m.coupled_face(f) {
             (cf.centre, scale(cf.area, -1.0))
         } else {
-            (fc[f], scale(fa[f], -1.0))
+            (self.fc[f], scale(self.fa[f], -1.0))
         }
-    };
-    (0..m.n_cells())
-        .into_par_iter()
-        .map(|c| {
-            let faces = m.cell_faces(c);
-            let mut est = [0.0; 3];
-            for &f in faces {
-                est = add(est, seen(f, c).0);
-            }
-            est = scale(est, 1.0 / faces.len() as f64);
-            let mut vol3 = 0.0;
-            let mut ctr = [0.0; 3];
-            for &f in faces {
-                let (x, s) = seen(f, c);
-                // Three times the pyramid volume, and the pyramid centroid.
-                let v = dot(s, sub(x, est));
-                let pc = add(scale(x, 0.75), scale(est, 0.25));
-                vol3 += v;
-                ctr = add(ctr, scale(pc, v));
-            }
-            // A thin cell (a prism layer: its thickness under a tenth of its width) is the one
-            // case where the pyramids above fail when its faces are warped (a snapped or merged
-            // wall, the sides of a prism over a curved wall): one plane per warped face misplaces
-            // the volume of a cell by more than its thickness, and the volume centroid of a thin
-            // cell lies off the surface by more than the cell is thick (the triangles of a warped
-            // face weigh differently in the volume than in the area), so the first layer's centre
-            // can lie behind the wall it grows from. And where a thin cell is thicker on one side
-            // than on the other, its volume centroid sits to the thick side of the centre of the
-            // faces round it: between two such layers the line of the cells' centres then misses the
-            // face between them by far more than the cells are thick. A thin cell has its volume
-            // from the triangles round each warped face's points' mean (the ones its area vector
-            // and centre are made of), and its centre where its faces' centres are: the mean of
-            // them weighted by area, half a thickness from the wall face. The same rule for every
-            // thin cell of a stack keeps the centres of neighbouring layers consistent. Thick
-            // cells are left as they were, with warped faces or not: the pyramids are close
-            // enough there.
-            let mut exact3 = vol3;
-            if faces.iter().any(|&f| (own[f] == c || m.coupled_face(f).is_none()) && warped(m, f, fc[f], fa[f])) {
-                exact3 = 0.0;
-                for &f in faces {
-                    if own[f] == c || m.coupled_face(f).is_none() {
-                        let sign = if own[f] == c { 0.5 } else { -0.5 };
-                        let fp = m.face(f);
-                        let mut mean = [0.0; 3];
-                        for &q in fp {
-                            mean = add(mean, pts[q]);
-                        }
-                        mean = scale(mean, 1.0 / fp.len() as f64);
-                        for i in 0..fp.len() {
-                            let (a, b) = (pts[fp[i]], pts[fp[(i + 1) % fp.len()]]);
-                            let s = scale(cross(sub(a, mean), sub(b, mean)), sign);
-                            let x = scale(add(add(a, b), mean), 1.0 / 3.0);
-                            exact3 += dot(s, sub(x, est));
-                        }
-                    } else {
-                        let (x, s) = seen(f, c);
-                        exact3 += dot(s, sub(x, est));
-                    }
+    }
+    fn face(&self, f: usize) -> (V3, V3) {
+        (self.fc[f], self.fa[f])
+    }
+    fn own_points(&self, f: usize, c: usize) -> bool {
+        self.m.owner()[f] == c || self.m.coupled_face(f).is_none()
+    }
+    fn owns(&self, f: usize, c: usize) -> bool {
+        self.m.owner()[f] == c
+    }
+    fn face_points(&self, f: usize) -> &[usize] {
+        self.m.face(f)
+    }
+    fn point(&self, q: usize) -> V3 {
+        self.m.points()[q]
+    }
+}
+
+pub(crate) fn cell_geometry(m: &PolyMesh) -> (Vec<V3>, Vec<f64>) {
+    // each cell sees a coupled face (periodic, interface) from its own side
+    let src = OfMesh { m, fc: m.face_centres(), fa: m.face_areas() };
+    (0..m.n_cells()).into_par_iter().map(|c| cell_centre_volume(&src, c, m.cell_faces(c))).unzip()
+}
+
+/// Centre and volume of cell `c`, which has the faces `faces`.
+pub(crate) fn cell_centre_volume<S: CellSource>(src: &S, c: usize, faces: &[usize]) -> (V3, f64) {
+    let mut est = [0.0; 3];
+    for &f in faces {
+        est = add(est, src.seen(f, c).0);
+    }
+    est = scale(est, 1.0 / faces.len() as f64);
+    let mut vol3 = 0.0;
+    let mut ctr = [0.0; 3];
+    for &f in faces {
+        let (x, s) = src.seen(f, c);
+        // Three times the pyramid volume, and the pyramid centroid.
+        let v = dot(s, sub(x, est));
+        let pc = add(scale(x, 0.75), scale(est, 0.25));
+        vol3 += v;
+        ctr = add(ctr, scale(pc, v));
+    }
+    // A thin cell (a prism layer: its thickness under a tenth of its width) is the one
+    // case where the pyramids above fail when its faces are warped (a snapped or merged
+    // wall, the sides of a prism over a curved wall): one plane per warped face misplaces
+    // the volume of a cell by more than its thickness, and the volume centroid of a thin
+    // cell lies off the surface by more than the cell is thick (the triangles of a warped
+    // face weigh differently in the volume than in the area), so the first layer's centre
+    // can lie behind the wall it grows from. And where a thin cell is thicker on one side
+    // than on the other, its volume centroid sits to the thick side of the centre of the
+    // faces round it: between two such layers the line of the cells' centres then misses the
+    // face between them by far more than the cells are thick. A thin cell has its volume
+    // from the triangles round each warped face's points' mean (the ones its area vector
+    // and centre are made of), and its centre where its faces' centres are: the mean of
+    // them weighted by area, half a thickness from the wall face. The same rule for every
+    // thin cell of a stack keeps the centres of neighbouring layers consistent. Thick
+    // cells are left as they were, with warped faces or not: the pyramids are close
+    // enough there.
+    let mut exact3 = vol3;
+    if faces.iter().any(|&f| src.own_points(f, c) && src.warped(f)) {
+        exact3 = 0.0;
+        for &f in faces {
+            if src.own_points(f, c) {
+                let sign = if src.owns(f, c) { 0.5 } else { -0.5 };
+                let fp = src.face_points(f);
+                let mut mean = [0.0; 3];
+                for &q in fp {
+                    mean = add(mean, src.point(q));
                 }
-            }
-            if exact3 > 0.0 {
-                let (mut widest, mut total, mut mid) = (0.0f64, 0.0f64, [0.0; 3]);
-                for &f in faces {
-                    let (x, s) = seen(f, c);
-                    let a = norm(s);
-                    widest = widest.max(a);
-                    total += a;
-                    mid = add(mid, scale(x, a));
+                mean = scale(mean, 1.0 / fp.len() as f64);
+                for i in 0..fp.len() {
+                    let (a, b) = (src.point(fp[i]), src.point(fp[(i + 1) % fp.len()]));
+                    let s = scale(cross(sub(a, mean), sub(b, mean)), sign);
+                    let x = scale(add(add(a, b), mean), 1.0 / 3.0);
+                    exact3 += dot(s, sub(x, est));
                 }
-                if total > 0.0 && exact3 / 3.0 < THIN_CELL * widest * widest.sqrt() {
-                    let centre = scale(mid, 1.0 / total);
-                    // Where the pyramids give the same volume and a centre within a tenth of the
-                    // cell's thickness of this one (a box or a slab with parallel faces: any
-                    // thin cell of a structured mesh), they stay: their result is the cell's own.
-                    let thickness = exact3 / 3.0 / widest;
-                    let same = vol3 > 0.0 && (vol3 - exact3).abs() <= 0.1 * exact3 && norm(sub(centre, scale(ctr, 1.0 / vol3))) <= 0.1 * thickness;
-                    if !same {
-                        return (centre, exact3 / 3.0);
-                    }
-                }
-            }
-            if vol3.abs() > 1e-300 {
-                (scale(ctr, 1.0 / vol3), vol3 / 3.0)
             } else {
-                (est, 0.0)
+                let (x, s) = src.seen(f, c);
+                exact3 += dot(s, sub(x, est));
             }
-        })
-        .unzip()
+        }
+    }
+    if exact3 > 0.0 {
+        let (mut widest, mut total, mut mid) = (0.0f64, 0.0f64, [0.0; 3]);
+        for &f in faces {
+            let (x, s) = src.seen(f, c);
+            let a = norm(s);
+            widest = widest.max(a);
+            total += a;
+            mid = add(mid, scale(x, a));
+        }
+        if total > 0.0 && exact3 / 3.0 < THIN_CELL * widest * widest.sqrt() {
+            let centre = scale(mid, 1.0 / total);
+            // Where the pyramids give the same volume and a centre within a tenth of the
+            // cell's thickness of this one (a box or a slab with parallel faces: any
+            // thin cell of a structured mesh), they stay: their result is the cell's own.
+            let thickness = exact3 / 3.0 / widest;
+            let same = vol3 > 0.0 && (vol3 - exact3).abs() <= 0.1 * exact3 && norm(sub(centre, scale(ctr, 1.0 / vol3))) <= 0.1 * thickness;
+            if !same {
+                return (centre, exact3 / 3.0);
+            }
+        }
+    }
+    if vol3.abs() > 1e-300 {
+        (scale(ctr, 1.0 / vol3), vol3 / 3.0)
+    } else {
+        (est, 0.0)
+    }
 }
 
 #[cfg(test)]
