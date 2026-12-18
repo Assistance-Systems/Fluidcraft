@@ -329,7 +329,7 @@ format or the command layer. The Windows package carries the newest version's no
   *partial*: a check that a model does no harm to a measured free-surface flow, not of its turbulence (the benchmarks where the turbulence decides have no open table). The
   wave-10 table in `VALIDATION.md` moves the free-surface models from not met to met, partial. See [free-surface scale-resolving models](docs/models/free-surface-des.md).
 - **`gpu_leak_probe`, a probe of which GPU operation makes the host memory grow.** On the WSL path (Mesa's dzn driver) the channel run grows by about 1.2 MB of resident memory
-  per step; the example repeats one operation at a time and prints the growth per repetition (the growth is linear in the number of dispatches, about 48 bytes for each set-pipeline, set-bind-group and dispatch, however they are split into passes,
+  per step; the example repeats one operation at a time and prints the growth per repetition (the growth is linear in the number of dispatches, about 48 bytes for each dispatch with its set-pipeline and set-bind-group, however they are split into passes,
   command buffers and submissions, and nothing for the first one of a command buffer; read-backs, buffer writes, map and unmap and object creation do not grow). `cargo run --release -p fluidcraft-fv --features gpu --example gpu_leak_probe -- --list`.
 
 ### Changed
