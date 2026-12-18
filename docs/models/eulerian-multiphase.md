@@ -284,8 +284,8 @@ set-up of the solvers and the projection of the starting state), so the mean of 
 
 The card runs these columns 9 to 13 times faster than the CPU's 32 threads in 64-bit numbers, 11 to 16 times faster with the mixed solve and 28 to 42 times faster in 32-bit
 numbers; the cell rate is 8 to 25 percent higher at 1.5 million cells than at 0.5 million. The gain of 32-bit over 64-bit numbers (about 3) is far below the ratio of the card's
-arithmetic units (its 64-bit units run at a small fraction of the 32-bit rate), so the step is limited by something other than the 64-bit arithmetic: the pressure solve, which is 75 to 95
-percent of it (next section). Read the multiples to two figures at most, as "about 10 times in 64-bit numbers and about 30 times in 32-bit ones": the same row measured in the other run (the
+arithmetic units (its 64-bit units run at a small fraction of the 32-bit rate), so the step is not limited by the 64-bit arithmetic: it is about 17 800 dispatches of sparse products and vector updates
+(the pressure solve is 75 to 95 percent of it, next section), which move data more than they compute. Read the multiples to two figures at most, as "about 10 times in 64-bit numbers and about 30 times in 32-bit ones": the same row measured in the other run (the
 one that had the CPU's case in memory too) came out from 5 percent faster to 18 percent slower, and the slowest of the timed steps of a row is 16 to 64 percent above the fastest.
 Once per run, the set-up of a row (the kernels' pipelines) takes 1.6 to 5.6 s and its first step (the multigrid hierarchy) 1.4 to 7.9 s. `nvidia-smi` showed at most 4.7 GB of the card's
 12 at 0.5 million cells and 8.6 GB at 1.47 million, of which the desktop held 3.4 GB before any run.
