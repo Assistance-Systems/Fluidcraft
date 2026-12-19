@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# The measured record this case is compared with is the one of vof-dam-break, read from there by the test and not copied:
+#   validation/vof-dam-break/reference.csv         surge front Z = x/a against T = t sqrt(2g/a), Martin & Moyce (1952) Table 2, n^2 = 2
+#   validation/vof-dam-break/reference_height.csv  residual column height H = h/(2a) against tau = t sqrt(g/a), Martin & Moyce (1952) Table 6
+# J. C. Martin and W. J. Moyce (1952), Part IV. An experimental study of the collapse of liquid columns on a rigid horizontal plane,
+# Phil. Trans. R. Soc. A 244, 312-324.
+# The row below is the paper's own normalisation, the point every record is shifted to pass (Table 2 footnote *):
+vof-dam-break-scale-resolving,front_Z_at_T_1.19,1.44,,,"Martin & Moyce (1952), Table 2: Z = 1.44 at T = 1.19"

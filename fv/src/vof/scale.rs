@@ -210,7 +210,7 @@ pub fn convection(m: &FvMesh, flux: &[f64], phi: &ScalarField, gu: &[V3], biased
                 let up = if fl >= 0.0 { p } else { n };
                 let coupled = m.mesh.coupled_face(f).is_some();
                 let face = if coupled && up == n { m.mesh.face_centre_seen_by(f, up) } else { fc[f] };
-                let c_corr = face_correction(m, f, fl, x, &gl, Convection::BoundedCentral);
+                let c_corr = face_correction(m, f, fl, x, &gl, Convection::Central);
                 let u_corr = dot(gl[up], sub(face, cc[up]));
                 let s = sigma[p].max(sigma[n]).clamp(0.0, 1.0);
                 (1.0 - s) * c_corr + s * u_corr
@@ -429,6 +429,31 @@ mod tests {
         for c in 0..n {
             assert!((a.source[c] - b.source[c]).abs() < 1e-12 * (1.0 + b.source[c].abs()), "{c}");
         }
+    }
+
+    /// The hybrid scheme of a DES is plain central differencing where the model gives no upwind weight and linear upwind
+    /// where it gives all of it (its central part was the bounded central scheme until 2026-12-18, which goes to upwind at
+    /// every extremum of the field: the sine below has one).
+    #[test]
+    fn the_hybrid_scheme_is_plain_central_without_upwind_weight_and_linear_upwind_with_all_of_it() {
+        let m = mesh();
+        let phi = field(&m, |x| (1.7 * x[0]).sin() + 0.3 * x[1] * x[2]);
+        let u = ops::flux_of(&m, |x| [1.0 + 0.2 * x[1], 0.3, 0.1 * x[0]]);
+        let gu = grad::least_squares(&m, &phi);
+        let gl = grad::cell_limited(&m, &phi, &gu);
+        let n = m.n_cells();
+        for (weight, scheme) in [(0.0, Convection::Central), (1.0, Convection::LinearUpwind)] {
+            let a = ops::convection_hybrid(&m, &u, &phi, &gl, &vec![weight; n]);
+            let b = ops::convection(&m, &u, &phi, scheme, Some(&gl));
+            for c in 0..n {
+                assert!((a.source[c] - b.source[c]).abs() < 1e-12 * (1.0 + b.source[c].abs()), "weight {weight}, cell {c}: {} {}", a.source[c], b.source[c]);
+                assert_eq!(a.diag[c], b.diag[c]);
+            }
+        }
+        // and the bounded scheme is not that: the sine's extremum makes it go to upwind
+        let bounded = ops::convection(&m, &u, &phi, Convection::BoundedCentral, Some(&gl));
+        let central = ops::convection(&m, &u, &phi, Convection::Central, Some(&gl));
+        assert!((0..n).any(|c| (bounded.source[c] - central.source[c]).abs() > 1e-3), "the field does not separate the bounded scheme from the central one");
     }
 
     #[test]

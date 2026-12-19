@@ -128,7 +128,7 @@ correction Ψ of Spalart et al. (2006). The shielding constants are C_d1 = 20, C
 
 * **Convection of momentum.** LES takes plain central differencing (see "Why LES takes plain central differencing" below). DES
   takes the hybrid scheme of Travin et al. (2000): per face a blend σ of upwind-biased
-  (linear upwind) and central differencing, σ → 0 where the eddies are resolved and σ → 1 in
+  (linear upwind) and plain central differencing, σ → 0 where the eddies are resolved and σ → 1 in
   the RANS regions and in irrotational flow, with the blending function of Strelets (2001)
   and the flow's convective time (body length over the reference speed) as its floor. The
   turbulence quantities, heat and scalars keep their bounded (limited linear) scheme. RANS and
@@ -170,6 +170,12 @@ model, not a setting of the case: LES = central, DES = the blend above, SAS = th
 central scheme (the best-practice guide of Menter 2015 asks for it), and `flow.settings.convection` in the Rust API still
 takes any of them.
 
+The central part of the DES blend was the bounded central scheme too, until the same day. In a box where the blend σ is 0.25 on average
+(0 in the cores of the vortices, 1 at the saddles between them; `fv/tests/des_translating_vortex.rs`, SST-DDES, a model viscosity ten times the
+fluid's) the same vortex carried along at ten times its own speed keeps 0.425 of the exact energy with the plain central part and 0.075 with the
+bounded one (plain central differencing everywhere, with the same model: 0.852; the bounded scheme everywhere: 0.114). What stays below plain
+central differencing is the blend's own upwind part: linear upwind damps with the speed of the mean flow too, and σ decides where it acts.
+
 ## On the GPU
 
 Built with the `gpu` feature, the finite-volume solver can run the single-phase step of a
@@ -202,9 +208,14 @@ device with 64-bit numbers, step by step from the same start (`fv/tests/gpu_les.
 `gpu_des.rs`). After five steps of the quick channel (16 × 24 × 16 cells) the velocity, pressure,
 face flux and eddy viscosity agree to 1e-13 to 1e-11 (WALE and Smagorinsky); on the small DES
 channel the velocity, k, ω, ν_t, the hybrid blending and the shielding function agree to 1e-13 (the three variants, and the
-LES region is the same in every cell). In 32-bit numbers the agreement is about 1e-4 to 1e-5.
+LES region is the same in every cell); the same holds for the periodic channel of the Re_τ = 395 case in small, driven by a pressure
+gradient (12 × 16 × 8 cells, first cell at y⁺ = 0.8, SST-DES, DDES and IDDES: velocity 4e-13, pressure 3e-12, k 3e-10). In 32-bit numbers the agreement is about 1e-4 to 1e-5,
+with one exception: **a wall-resolved DES in 32-bit numbers** (a first cell below y⁺ of about 1) has the SST model's k off the CPU's
+by 2.5 % of its largest value after the first step and by 16 % after four, from a start far from the channel's own turbulence (with the
+first cell at y⁺ = 3 or coarser it agrees to 1e-4). The cause is not found; run a wall-resolved DES in 64-bit numbers, which is what
+`gpu_les_bench --run` does when the card has them.
 LES is chaotic, so a long run does not follow the CPU's in detail, and the comparison of a long run is by its statistics
-(the bulk velocity and mean wall shear of 200 steps of a small channel agree to 1e-4; finer meshes and longer runs are not compared yet). The speed on a real graphics card: the coarse 48 × 64 × 48 channel (147 456 cells, 64-bit numbers, 3 outer iterations) ran 15 656 steps in 5 539 s on a 4070 Ti through WSL, 0.35 s a step with a second run sharing the card most of the time (about 0.25 s alone, the later minutes of the run); `cargo run --release -p fluidcraft-fv --features gpu --example gpu_les_bench`
+(the bulk velocity and mean wall shear of 200 steps of a small channel agree to 1e-4; finer meshes and longer runs are not compared yet). The speed on a real graphics card: the coarse 48 × 64 × 48 channel (147 456 cells, 64-bit numbers, 3 outer iterations) ran 15 656 steps in 5 539 s on a 4070 Ti through WSL, 0.35 s a step with a second run sharing the card most of the time (about 0.25 s alone, the later minutes of the run); the same mesh with SST-DDES (`--des sst-ddes`) took 322 ms a step on the card against 5.3 s on the 32 threads of the CPU (the CPU's mean of two steps, 5.33 s the first and 5.27 s the second, so the 16 times holds against either); `cargo run --release -p fluidcraft-fv --features gpu --example gpu_les_bench`
 times a step and runs the case. A run on that path (WSL with the dzn driver) grows by about 1.2 MB of host memory per step (12 to 14 GB after 10 000 steps; a software device stays flat): run one at a time.
 
 ## Synthetic inflow turbulence
@@ -283,7 +294,7 @@ resolved, and a RANS-quality grid in the boundary layers (Spalart 2001).
 
 ## Validation
 
-**LES: partial; DES, DDES, IDDES and SAS: not validated yet.**
+**LES: partial; DES, DDES and IDDES: partial (the wall-resolved channel; the separated flow of `fv-ddes-backstep` is not run); SAS: not validated yet.**
 
 * `validation/fv-les-decaying-isotropic` (Comte-Bellot & Corrsin 1971) runs: 32³ cells, WALE and Smagorinsky, a random solenoidal start with the
   measured spectrum at x/M = 42, compared at 98 and 171 below the box's cut-off (`fv/tests/les_decaying_isotropic.rs`, about 4 minutes). With the plain central
@@ -298,6 +309,18 @@ resolved, and a RANS-quality grid in the boundary layers (Spalart 2001).
 * The exact test of the momentum convection of an LES is `fv/tests/les_translating_vortex.rs` (no validation case of its own): a Taylor–Green vortex of 8 cells per
   wavelength, decaying as the exact solution does, at rest and carried along at ten times its own speed. Plain central differencing keeps 0.972 of the exact energy
   at both speeds, the bounded central scheme 0.815 and 0.131.
+* The same test for the hybrid scheme of a DES is `fv/tests/des_translating_vortex.rs`: SST-DDES in a periodic box that starts with a turbulence of viscosity ratio 10
+  (a laminar vortex gives the model no eddy viscosity and the blend then goes to upwind, which says nothing about the central part), so the reference is plain central
+  differencing with the same model. Energy at the end over the exact solution's (molecular viscosity only), at rest and carried along at ten times the vortex's speed:
+  the blend 0.799 and 0.425 (0.729 and 0.075 with the bounded central part it had until 2026-12-18), plain central differencing 0.851 and 0.852, the bounded scheme
+  0.713 and 0.114; SST-DES and SST-IDDES at ten times the speed 0.428 and 0.425 against 0.864 and 0.852.
+* `validation/fv-des-channel-retau395` (the channel of the LES case with the detached-eddy models; `fv/tests/des_channel_retau395.rs` for its quick tier, 50 s, the three models on a small mesh, each holding the mean-flow momentum balance to 0.3 %) was run on the 4070 Ti for
+  each of SST-DDES, SST-IDDES and the original SST-DES (48 × 64 × 48, 64-bit numbers, 50 time units, the statistics of the last 25, one realisation each; `gpu_les_bench --des`). Each model does what its design says, and none gives the DNS.
+  **SST-DDES stays a RANS model** in the whole attached channel (bulk velocity 17.86 against the DNS's 17.54, +1.8 %, mean velocity within 4.1 %, no resolved fluctuations: the shielding function keeps the model's own
+  viscosity), so the run checks its RANS branch and not the LES branch, which a DDES does not enter from a quiet start or from one with a viscosity ratio of 0.1. **SST-IDDES goes into LES mode** (a RANS layer to y⁺ 23, handing over to LES between y⁺ 25 and 60) and keeps resolved eddies, with a log-layer
+  mismatch: bulk velocity +10.1 % and still falling at t = 50, mean velocity 13 to 16 % high at y⁺ 50 to 100 (the shift is built up where the model hands its stress over to the resolved eddies; the stresses add up to what the momentum
+  balance asks within 3.5 %), resolved −u′v′ within 3.3 % of the DNS's from y⁺ 100. **The original SST-DES turns to LES from y⁺ 35 and grows its eddies only after t = 30** (modelled-stress depletion until then): bulk velocity +25.5 % and still falling at t = 50, mean velocity up to +51.6 %, and a flow that
+  overshoots (bulk velocity 26.5 at t = 34, wall shear 1.4 to 1.5) instead of settling. **The plain central part of the blend matters in the channel:** with the bounded one of before 2026-12-18 the SST-DES run keeps no resolved fluctuation at all (bulk velocity +59.8 %, a smooth flow without turbulence), and the SST-IDDES run is 1.6 points further off in bulk velocity (+11.7 %) with its resolved v′ and −u′v′ 2.6 to 9 points further from the DNS's at every station. Status **partial**.
 * `validation/fv-les-cylinder-re3900` (Parnaudeau et al. 2008) and `validation/fv-ddes-backstep` (Driver & Seegmiller 1985) are skeletons whose quick tier runs the
   smoke tests in `fv/tests/les_des.rs`.
 * With a free surface: `validation/vof-standing-wave-viscous-decay` (exact viscous decay of a standing wave, Lamb; Chandrasekhar; Prosperetti) runs every model on a
@@ -318,12 +341,14 @@ attached boundary layer, and more).
 * The free-surface (VOF) solver runs LES, DES and SAS too; see
   [Scale-resolving turbulence with a free surface](free-surface-des.md) for what it does and what
   it leaves out.
-* The central part of the DES hybrid convection still uses the bounded central weight (upwind at
-  local extrema of the velocity), the scheme LES left for the reasons under "Why LES takes plain
-  central differencing". Where the blend σ is 0 (resolved eddies) the face value is the bounded
-  central one, so a DES with a fast mean flow through its LES region may be drained the way an
-  LES was. This has not been measured for DES and has not been changed.
+* The upwind part of the DES blend still damps with the speed of the mean flow where σ is above zero: in the box of `fv/tests/des_translating_vortex.rs`
+  (σ 0.25 on average) a vortex carried along at ten times its own speed keeps 0.425 of the exact energy, half of what plain central differencing keeps. Whether
+  that matters in a real shear layer is what `validation/fv-ddes-backstep` is for; it is not run yet. DES on Spalart–Allmaras takes the same blend through the
+  same operator and was not measured in the box (its initial turbulence gives the box almost no eddy viscosity, so the blend is mostly upwind there).
 * IDDES uses Gritskevich et al.'s cell size without the wall-normal step of Shur et al.
+* A DDES or IDDES that starts from a quiet field in an attached wall-resolved channel does not give the LES the grid could carry: the DDES stays in RANS (the shielding function is 0 where the model's viscosity is large), and the IDDES
+  hands over to LES with a log-layer mismatch of 2 to 3 u_τ (`validation/fv-des-channel-retau395`). A DDES started from the case's quiet start and from one with a viscosity ratio of 0.1 and a larger disturbance ended in the same RANS solution (bulk velocity +1.8 % and +1.7 %); a start from a developed turbulent field was not tried. The original DES (no shielding)
+  loses the stress where it turns to LES (the same case).
 * The dynamic model averages its coefficient locally (no homogeneous directions) and clips
   backscatter.
 * The statistics are cell fields: no wall-face means (mean friction), spectra or spanwise

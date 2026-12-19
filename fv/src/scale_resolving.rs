@@ -39,8 +39,9 @@ pub fn model_of(t: Turbulence, s: &ScaleResolving) -> Option<Model> {
 
 /// The convection of momentum of a scale-resolving model: central differencing for LES,
 /// bounded central differencing for SAS (Menter 2012: SAS needs it to leave RANS), the hybrid
-/// central/upwind scheme of Travin et al. (2000) for DES. `None` for other models (they keep
-/// the solver's usual choice).
+/// central/upwind scheme of Travin et al. (2000) for DES, whose central part is plain central
+/// differencing as the LES's is (it was the bounded one until 2026-12-18). `None` for other
+/// models (they keep the solver's usual choice).
 ///
 /// LES takes plain central differencing because the dissipation of an upwind-type scheme grows
 /// with the speed of the mean flow, not with the size of the eddies: the bounded central scheme
@@ -49,7 +50,8 @@ pub fn model_of(t: Turbulence, s: &ScaleResolving) -> Option<Model> {
 /// it damps the resolved eddies of four to eight cells and leaves the subgrid model nothing to
 /// do (Mittal & Moin 1997; Kravchenko & Moin 1997; measured here in `VALIDATION.md`, the
 /// channel at Re_τ 395). Central differencing does not damp; the subgrid model alone removes
-/// the energy that reaches the cut-off.
+/// the energy that reaches the cut-off. The same holds for the central part of the DES blend,
+/// where the blend's upwind weight σ is small (`fv/tests/des_translating_vortex.rs`).
 pub fn convection(model: Model) -> Option<Convection> {
     match model {
         Model::Les(_) => Some(Convection::Central),

@@ -135,8 +135,8 @@ pub enum Convection {
     /// the field is smooth, upwind at extrema and steep changes. Keeps turbulence fields, which
     /// change by orders of magnitude near walls, positive and smooth.
     LimitedLinear,
-    /// Bounded central differencing for scale-resolving runs (SAS, and the central part of the
-    /// DES blend; an LES took it until 2026-12-18 and takes [`Convection::Central`] now, because
+    /// Bounded central differencing for scale-resolving runs (SAS; an LES and the central part
+    /// of the DES blend took it until 2026-12-18 and take [`Convection::Central`] now, because
     /// the scheme goes to upwind at every local extremum and then damps the resolved eddies by
     /// the speed of the mean flow): central differencing bounded by the convection boundedness criterion in
     /// normalised-variable form (Gaskell & Lau 1988; Leonard 1991). With the normalised
@@ -147,9 +147,10 @@ pub enum Convection {
     /// β_m = [`BOUNDED_CENTRAL_BETA`], their least diffusive value.
     BoundedCentral,
     /// The hybrid central/upwind scheme of detached-eddy simulation (Travin, Shur, Strelets &
-    /// Spalart 2000): per face a blend of central differencing and linear upwind with the upwind
-    /// weight σ that the turbulence model computes ([`convection_hybrid`]). Without a σ it is
-    /// [`Convection::BoundedCentral`].
+    /// Spalart 2000): per face a blend of plain central differencing and linear upwind with the
+    /// upwind weight σ that the turbulence model computes ([`convection_hybrid`]): σ is 0 in the
+    /// resolved eddies, where no limiter damps them (until 2026-12-18 the central part was the
+    /// bounded one, which drained them). Without a σ it is [`Convection::BoundedCentral`].
     Hybrid,
 }
 
@@ -263,7 +264,7 @@ pub fn convection(m: &FvMesh, flux: &[f64], phi: &ScalarField, scheme: Convectio
 
 /// ∇·(F φ) with the hybrid scheme of Travin et al. (2000) ([`Convection::Hybrid`]): at each
 /// internal face the explicit correction to upwind is (1 − σ_f) × that of
-/// [`Convection::BoundedCentral`] plus σ_f × that of [`Convection::LinearUpwind`], with σ_f the
+/// [`Convection::Central`] plus σ_f × that of [`Convection::LinearUpwind`], with σ_f the
 /// larger of the upwind weights `sigma` of the face's two cells. Boundary faces as in
 /// [`convection`].
 pub fn convection_hybrid(m: &FvMesh, flux: &[f64], phi: &ScalarField, grad: &[V3], sigma: &[f64]) -> LduMatrix {
@@ -277,13 +278,12 @@ pub fn convection_hybrid(m: &FvMesh, flux: &[f64], phi: &ScalarField, grad: &[V3
     for f in 0..ni {
         let (p, n) = (own[f], nb[f]);
         let fl = flux[f];
-        let (up, dn) = if fl >= 0.0 { (p, n) } else { (n, p) };
+        let up = if fl >= 0.0 { p } else { n };
         let w = m.weight[f];
-        // across a periodic face, the other cell and the face as the upwind cell sees them
+        // across a periodic face, the face as the upwind cell sees it
         let coupled = m.mesh.coupled_face(f).is_some();
-        let d = if coupled { m.delta_from(f, up) } else { sub(cc[dn], cc[up]) };
         let face = if coupled && up == n { m.mesh.face_centre_seen_by(f, up) } else { fc[f] };
-        let c_corr = bounded_central_weight(phi.cells[up], phi.cells[dn], dot(grad[up], d)) * (w * phi.cells[p] + (1.0 - w) * phi.cells[n] - phi.cells[up]);
+        let c_corr = w * phi.cells[p] + (1.0 - w) * phi.cells[n] - phi.cells[up];
         let u_corr = dot(grad[up], sub(face, cc[up]));
         let s = sigma[p].max(sigma[n]).clamp(0.0, 1.0);
         let corr = (1.0 - s) * c_corr + s * u_corr;

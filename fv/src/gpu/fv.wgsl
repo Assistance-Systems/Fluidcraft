@@ -688,7 +688,7 @@ fn k_conv_limited(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_work
 }
 
 // The explicit correction of ops::convection_hybrid on inner faces, in the owner's source scratch
-// `oe` only (run after `k_conv_up`, which fills the rest): (1 - s) * bounded central + s * linear
+// `oe` only (run after `k_conv_up`, which fills the rest): (1 - s) * central + s * linear
 // upwind with s the larger of the two cells' upwind weights.
 // ia phi, id flux, ie gradient, ig sigma.
 @compute @workgroup_size(256)
@@ -699,16 +699,10 @@ fn k_conv_hybrid(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
     let po = own[f];
     let q = nbr[f];
     var up = q;
-    var dn = po;
-    var d = negv(dl_at(f));
-    if (fl >= real(0)) {
-        up = po;
-        dn = q;
-        d = dl_at(f);
-    }
+    if (fl >= real(0)) { up = po; }
     let w = wt[f];
     let gu = gr_at(up);
-    let c_corr = bounded_weight(ia[up], ia[dn], dotv(gu, d)) * (w * ia[po] + (real(1) - w) * ia[q] - ia[up]);
+    let c_corr = w * ia[po] + (real(1) - w) * ia[q] - ia[up];
     let u_corr = dotv(gu, subv(fcv_at(f, up), cc_at(up)));
     let s = clamp(max(ig[po], ig[q]), real(0), real(1));
     let corr = (real(1) - s) * c_corr + s * u_corr;
@@ -716,8 +710,8 @@ fn k_conv_hybrid(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
 }
 
 // The correction (face value minus the upwind one) of the scheme `code` on inner face f, from the gradient `gv` of the
-// upwind cell (vof/scale.rs face_correction): 0 upwind, 1 linear upwind, 2 central, 3 bounded central (or hybrid's
-// central part), 4 limited linear. ia phi.
+// upwind cell (vof/scale.rs face_correction): 0 upwind, 1 linear upwind, 2 central, 3 bounded central, 4 limited
+// linear. ia phi.
 fn split_corr(code: u32, f: u32, fl: real, po: u32, q: u32, gv: V) -> real {
     var up = q;
     var dn = po;
@@ -742,8 +736,8 @@ fn split_corr(code: u32, f: u32, fl: real, po: u32, q: u32, gv: V) -> real {
 // The explicit correction of the momentum convection of a scale-resolving free-surface run (vof::scale::convection), in the
 // owner's source scratch `oe` only (run after `k_conv_up`): on the faces of cells the surface cuts and the ones beside them
 // (the split array `ih` is negative in the cells the surface cuts) the correction of the scheme p.i0 (the codes of
-// `split_corr`) with the gradient `ie`; on the others the low-dissipation scheme p.i1 (3 bounded central, 5 the hybrid
-// blend (1 - s) central + s linear upwind with s the larger of the cells' `ih`) with the limited gradient `ig`.
+// `split_corr`) with the gradient `ie`; on the others the low-dissipation scheme p.i1 (2 central, 3 bounded central, 5 the
+// hybrid blend (1 - s) central + s linear upwind with s the larger of the cells' `ih`) with the limited gradient `ig`.
 // own, nbr, wt, dlt, fc, fcn, cc; ia phi, id flux, ie gradient, ig limited gradient, ih split.
 @compute @workgroup_size(256)
 fn k_conv_split(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
@@ -762,7 +756,7 @@ fn k_conv_split(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgr
     } else {
         let gl = V(ig[up], ig[p.nc + up], ig[2u * p.nc + up]);
         if (p.i1 == 5u) {
-            let c_corr = split_corr(3u, f, fl, po, q, gl);
+            let c_corr = split_corr(2u, f, fl, po, q, gl);
             let u_corr = dotv(gl, subv(fcv_at(f, up), cc_at(up)));
             let s = clamp(max(sp, sn), real(0), real(1));
             corr = (real(1) - s) * c_corr + s * u_corr;

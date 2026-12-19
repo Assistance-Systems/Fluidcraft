@@ -260,13 +260,46 @@ Vulkan device, of every field against its own largest entry (the per-test number
 
 **Heat between the phases is refused in 32-bit numbers**: temperatures near 300 K are 3e-5 K apart there, a heated column drifts from the CPU's by
 1.3e-3 K in 60 steps and its heat balance is off by 2.3e-4 of the heat that came in after 20 steps, against the 1e-3 K and 1e-4 asked. Gas that expands with heat takes the
-same refusal. Which precision is faster on a card is not measured (the 64-bit units of consumer cards run at a small fraction of their 32-bit rate).
+same refusal. Which precision is faster: on the card measured below, 32-bit numbers run a step 2.9 to 3.5 times faster than 64-bit ones and 2.3 to 2.8 times faster than
+the mixed solve, and the mixed solve 1.2 to 1.35 times faster than 64-bit numbers (1.16 at 1.5 million cells with size classes).
+
+### Speed on a card
+
+Measured on 2026-12-18 on an NVIDIA GeForce RTX 4070 Ti (12 GB) through Direct3D 12 and the Mesa "Dozen" Vulkan layer (25.2.8) in WSL2, with the benchmark example at commit 62578cc; the
+CPU is the same solver on the same machine's 32 threads at low priority. The column is the example's (cells of 10 mm, water with 4 mm bubbles, a sparger in the floor, a time step of
+0.01 s; 524 288 cells, 1 474 560 where marked). Each entry is the mean time of a step over 20 timed steps after the first two (10 at 1.5 million cells), the device alone in memory, with in
+brackets the cell-steps a second in millions and how many times faster than the CPU's step it is. The CPU's step is its second one: the first costs 35 to 78 percent more (it carries the
+set-up of the solvers and the projection of the starting state), so the mean of the two, which the example prints as "the CPU row", would make every multiple 17 to 39 percent higher.
+
+| Physics | Cells | CPU step | 64-bit | Mixed pressure solve | 32-bit |
+|---|---|---|---|---|---|
+| laminar | 0.52 M | 8.5 s | 781 ms (0.67; 10.9 x) | 621 ms (0.84; 13.7 x) | 270 ms (1.95; 31.6 x) |
+| k-ω SST | 0.52 M | 9.0 s | 854 ms (0.61; 10.6 x) | 699 ms (0.75; 12.9 x) | 283 ms (1.86; 32.0 x) |
+| SST, ten size classes with break-up and coalescence | 0.52 M | 9.0 s | 971 ms (0.54; 9.3 x) | 789 ms (0.66; 11.4 x) | 280 ms (1.87; 32.2 x) |
+| the same with heat between the phases | 0.52 M | 13.1 s | 1021 ms (0.51; 12.8 x) | 830 ms (0.63; 15.7 x) | refused |
+| gas that expands | 0.52 M | 9.4 s | 756 ms (0.69; 12.4 x) | 587 ms (0.89; 16.0 x) | 221 ms (2.37; 42.3 x) |
+| gas that expands, SST | 0.52 M | 8.0 s | 732 ms (0.72; 10.9 x) | 543 ms (0.97; 14.8 x) | 231 ms (2.27; 34.7 x) |
+| SST, ten size classes with break-up and coalescence | 1.47 M | 24.8 s | 2380 ms (0.62; 10.4 x) | 2050 ms (0.72; 12.1 x) | not run |
+| gas that expands, SST | 1.47 M | 15.3 s | 1651 ms (0.89; 9.3 x) | 1286 ms (1.15; 11.9 x) | 536 ms (2.75; 28.5 x) |
+
+The card runs these columns 9 to 13 times faster than the CPU's 32 threads in 64-bit numbers, 11 to 16 times faster with the mixed solve and 28 to 42 times faster in 32-bit
+numbers; the cell rate is 8 to 25 percent higher at 1.5 million cells than at 0.5 million. The gain of 32-bit over 64-bit numbers (about 3) is far below the ratio of the card's
+arithmetic units (its 64-bit units run at a small fraction of the 32-bit rate), so the step is not limited by the 64-bit arithmetic: it is about 17 800 dispatches of sparse products and vector updates
+(the pressure solve is 75 to 95 percent of it, next section), which move data more than they compute. Read the multiples to two figures at most, as "about 10 times in 64-bit numbers and about 30 times in 32-bit ones": the same row measured in the other run (the
+one that had the CPU's case in memory too) came out from 5 percent faster to 18 percent slower, and the slowest of the timed steps of a row is 16 to 64 percent above the fastest.
+Once per run, the set-up of a row (the kernels' pipelines) takes 1.6 to 5.6 s and its first step (the multigrid hierarchy) 1.4 to 7.9 s. `nvidia-smi` showed at most 4.7 GB of the card's
+12 at 0.5 million cells and 8.6 GB at 1.47 million, of which the desktop held 3.4 GB before any run.
 
 ### What a step costs the host
 
 7 submissions and 7 read-backs (the volume fraction's, two for each of the three pressure solves), 8 with SST, one more of each with heat; the first
 step 14 to 16, more on a big mesh where the pressure solves need more blocks of iterations. The population balance and the gas add dispatches, no submissions.
 On the software device at 0.5 million cells a step is about 20 000 dispatches, three pressure solves of about 100 multigrid iterations each, and the pressure solve is 97 percent of the step's time there.
+On the card (laminar, 64-bit numbers, 0.5 million cells) a step is 7 submissions, about 17 800 dispatches and 266 multigrid iterations in the three solves, and a profiled step (every phase waited
+for) spends 94 percent in the pressure solve (602 of 637 ms). With SST it is 92 percent, with the gas 91 to 93 percent, with ten size classes that break up and coalesce 79 percent (the population balance
+takes 165 ms, 16 percent), and with heat as well 75 percent (the heat's own phase is 12 ms); at 1.5 million cells with the classes the pressure solve is 75 percent (1771 of 2369 ms) and the population
+balance 20 percent. The mixed solve takes the laminar column's pressure solve from 602 to 522 ms and 32-bit numbers to 216 ms; in 32-bit numbers the population balance takes 10 ms in place of 165
+(the 64-bit exponentials, logarithms and powers of the break-up and coalescence kernels are computed in software, which is the likely reason).
 
 ### How the agreement was checked
 
@@ -276,12 +309,24 @@ The tests `fv/tests/gpu_eulerian*.rs` run the same case on the CPU and on a soft
 with break-up and coalescence 1e-11; heat (30 steps) 2.8e-10 K; gas that expands (20 to 40 steps) 7.9e-13 in the volume fraction and 2.5e-11 in every field. The deep gas column (20 m, 158 steps) ends
 9.9e-9 in the volume fraction and 3.2e-6 in the velocity apart: the plume amplifies the difference between the two sides' pressure solves (each stops at a residual of 1e-12), as much as the CPU's own run does
 when its solves are stopped at 1e-12 and at 1e-17. With the production stopping rule of the SST model's own linear solves in place of the tightest tolerance the 40 steps of the SST column end 8.6e-8 apart in the volume fraction and 2.4e-5 in the eddy viscosity (the two solvers stop at different iterates of the same rule). The bench example repeats the check on the column it times: 8192 cells, 2 steps, 64-bit 1e-14 to 4e-13 (volume fraction, velocities, pressure), 32-bit 4e-7 to 1e-5; 524288 cells, 2 steps, 64-bit 6.4e-12 in the volume fraction, 2.8e-11 in the velocity.
+On the card the same check at 0.5 and 1.5 million cells (the eight physics of the speed table, 2 steps): 64-bit 3.6e-13 to 4.2e-11 in the volume fraction, 1.0e-11 to 2.7e-10 in the continuous phase's
+velocity and 1.1e-12 to 2.7e-11 in the pressure, the mixed solve's in the same ranges, and 32-bit 6.2e-6 to 1.2e-5, 5.8e-5 to 1.2e-4 and 5.6e-6 to 2.0e-5; no fallback of the pressure solve and nothing unconverged in any row.
+
+The tests themselves were run on the card as well (the machine and the commit of the speed rows, one process, `--test-threads=1`, no test skipped). The 118 tests of `gpu_eulerian.rs`,
+`gpu_eulerian_open.rs`, `gpu_eulerian_f32.rs`, `gpu_eulerian_forces.rs`, `gpu_eulerian_gas.rs`, `gpu_eulerian_heat.rs` and `gpu_eulerian_turb.rs` passed (the longest file, the gas's, in 766 s), the 64-bit ones of the population
+files too. Three 32-bit assertions failed, all of them an assumption about rounding that the software device happened to meet, not a result of the kernels: a column with and without the population (or its
+sources), which is the same flow to the round-off of the Sauter diameter, was assumed to take the same pressure iterations in 32-bit numbers (the card took 37 iterations against 36 in 8 steps of the laminar
+column, and one iteration is 9 dispatches, so the dispatches the population adds came to 169 where 160 were counted), and the host's own 32-bit arithmetic was assumed to be within a factor of three of the device in the cells where
+the 32-bit sweeps disagree by more than 1e-4 (3.08 in one cell, with the device the closer to the 64-bit result). The tests now check the dispatch counts step by step in the steps whose solves were the same in both cases (at least
+half of them in 32-bit numbers, all of them in 64-bit numbers) and allow a factor of ten; they pass on the software device and on the card (run again on 2026-12-19, the same machine, one process, no test skipped: `gpu_eulerian_pop` 18 tests in 131 s and `gpu_eulerian_popsrc` 25 tests in 244 s). In 32-bit numbers the laminar column took the same solves with and without the population in 6 of its 8 steps (the step whose pressure solve took 20 iterations in one case and 19 in the other is left out, and the step after it), the column with the SST model in all 8, and in 64-bit numbers all 8 steps are the same; in the 13 cells where the 32-bit sweeps disagree by more than 1e-4 the host's own 32-bit arithmetic is within a factor of 3.79 of the device (3.08 on the first run: a factor of three was too tight, ten holds). No 64-bit test failed on the card.
 
 ### What is not measured
 
-**The speed on a real card** (a software device's times mean nothing) and how much 32-bit gains over 64-bit and mixed there; meshes of more than 0.5 million cells (the
-tests' meshes have up to a few thousand cells, the bench example ran 0.5 million for 2 steps on the software device); and long runs (the longest are 400 steps of the drift-flux column and 158 of the deep gas column).
-The device holds about 1.6 kB a cell for a laminar case in 64-bit numbers (measured at 0.5 million cells: 0.8 GB), 2.2 kB with SST, four classes, heat and gas, and about 0.95 kB in 32-bit numbers (at 8192 cells): the buffers the library can name, so at least that.
+**Other cards and drivers**: the speed above is one RTX 4070 Ti through Direct3D 12 and Mesa's Dozen layer in WSL2. A native Windows or Linux Vulkan driver and other cards are not measured, and the ratio between
+32-bit and 64-bit numbers follows the card (a card with fast 64-bit units, such as a data-centre card, would probably gain less from 32-bit numbers). **Meshes of more than 1.5 million cells** (the example ran 1.47 million with SST and the size classes, and with the gas and SST, on the
+card; a buffer of 128 MiB limits a mesh to about 1.8 million hexahedra in 64-bit numbers); **32-bit numbers at 1.5 million cells with the size classes** (no row was made); and **long runs** (the card ran at most 21 steps of a
+configuration, 11 at 1.5 million cells; the longest runs of the tests are 400 steps of the drift-flux column and 158 of the deep gas column, in the test columns; those tests passed on the card as well, see "How the agreement was checked").
+The device holds about 1.6 kB a cell for a laminar case in 64-bit numbers (measured at 0.5 million cells: 0.8 GB), 2.2 kB with SST, four classes, heat and gas, and about 0.95 kB in 32-bit numbers (at 8192 cells): the buffers the library can name, so at least that; `nvidia-smi` showed more (4.7 GB at 0.5 million cells and 8.6 GB at 1.47 million, of which the desktop held 3.4 GB before any run).
 
 ### How to measure it
 
@@ -292,6 +337,7 @@ cargo run --release -p fluidcraft-fv --features gpu --example gpu_eulerian_bench
 The example builds a three-dimensional bubble column (default 0.5 million cells, water with 4 mm bubbles, a sparger in the floor, a degassing top or with `--gas` a pressure outlet and expanding gas),
 times the first step and the next `--steps` on the device in each precision (and with `--mixed` the mixed solve) against `--cpu-steps` steps of the CPU, compares the fields after the same steps, and prints the host's cost of a step,
 the phases and kernels (`--profile`), the device memory the library can name, the largest buffer against the driver's limit, and any refusal in full; `--heat`, `--gas`, `--sst`, `--classes N` and `--run T` choose the physics and a longer run.
+For the speed of the device rows alone run it again with `--cpu-steps 0 --steps 20`: the CPU's row is the mean of its steps, the first of which costs a third to three quarters more than the later ones (the multiples in the table above are against the second).
 
 ## In a case
 

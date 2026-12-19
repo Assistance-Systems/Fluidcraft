@@ -6,8 +6,9 @@ water volume conserved to round-off and the fraction between 0 and 1; the DES sw
 mode away from the walls; interface damping lowers the eddy viscosity in the interface cells; the
 time statistics of a steady field equal the field. A laminar free-surface run, a free-surface run with a model
 enabled directly through the API, and a single-phase LES or DES run are bit for bit what they
-were; a free-surface run from a case now runs the physics' model. Nothing has been compared with an
-experiment yet: the benchmark cases below are skeletons. One exact case runs,
+were; a free-surface run from a case now runs the physics' model. One measured flow runs with every model on, the dam break of Martin & Moyce (1952; `vof-dam-break-scale-resolving`, *partial*):
+the surge front stays within 4.4 to 4.9 % of the record (4.1 % without a model) and the water volume is kept to 1e-14, but the front hardly depends on the model, so that is a check that the models do no harm and not a test of their turbulence;
+the benchmark cases below, where the turbulence decides, are skeletons. One exact case runs,
 `vof-standing-wave-viscous-decay`: with any model on, a laminar viscous standing wave decays as it does without
 one (0.04 %), but the run without a model misses the exact decay rate by −37 % at 32 cells per wavelength, and −2 % with the
 full viscous stress at the interface on (see below and [the option's page](free-surface-viscous-stress.md)).
@@ -41,7 +42,7 @@ turbulence is resolved, and a bounded one at the interface. The solver splits th
 * in a cell touching the interface (0.01 < α < 0.99) the free-surface solver's own bounded,
   upwind-biased scheme runs, as in a RANS run, so that the sharp density jump does not make
   oscillations (Ubbink 1997);
-* elsewhere LES uses central differences, SAS bounded central differences, and DES blends bounded central
+* elsewhere LES uses central differences, SAS bounded central differences, and DES blends central
   differences with linear upwind, `(1 − σ) central + σ upwind`, where σ is the DES blending
   function that is 0 in LES mode and 1 in the RANS layer (Travin et al. 2000; Strelets 2001).
 
@@ -115,12 +116,26 @@ device refuses the case by name and the run goes on the CPU. The time statistics
 run are gathered on the host (read the state back with `GpuTwoPhase::to_host`, then
 `TwoPhase::add_statistics`).
 
+The speed on a real graphics card (one RTX 4070 Ti, Direct3D 12 and Mesa's Dozen layer in WSL2, against the 32 threads of the same PC;
+the cube-shaped tank of `gpu_twophase_bench --case tank3d --sst --des`, the mean of 5 steps after the first): at 97 336 cells
+(46³) a step of SST-IDDES takes 1 950 ms on the CPU and 98 ms on the card in 64-bit numbers (20 times), 87 ms with the mixed-precision pressure
+solve and 92 ms in 32-bit numbers; at 1 000 000 cells (100³) 3 945 ms against 428 ms (9.2 times), 358 ms mixed and 308 ms in 32-bit numbers. Plain SST
+costs the same (1 955 and 4 085 ms on the CPU, 108 and 442 ms on the card): a DES adds nothing to the step that shows, and the pressure solve is 80 to 90 % of
+it either way. The tank stays in RANS mode almost everywhere, so this is the cost of a step and not a test of the eddies. A step costs about 2 500
+dispatches at 97 336 cells and 6 500 at a million. After the five steps the fields differ from the CPU's by 1.3e-4 (97 336 cells) and 9.4e-6 (1 000 000) in 64-bit numbers, the level of the linear
+solvers' tolerances that plain SST has too (32-bit numbers: 1.3e-4 and 2.3e-4).
+
 ## Validation cases
 
-Status *not-validated*. Each benchmark case has a quick run on a closed-box test that passes (re-run 2026-12-17), but none of the benchmarks is built, so no published number has been compared. The references to compare against are in each README:
+Status *partial*. Each benchmark case below has a quick run on a closed-box test that passes (re-run 2026-12-17), but none of those benchmarks is built, so no published number has been compared for them. The references to compare against are in each README:
 `vof-des-hydraulic-jump` (Murzyn & Chanson 2009), `vof-les-plunging-breaker` (Ting & Kirby
 1995), `vof-des-surface-piercing-cylinder` (Chaplin & Teigen 2003) and
 `vof-interface-damping-stratified` (Fabre, Masbernat & Suzanne 1987).
+
+**`vof-dam-break-scale-resolving`** (Martin & Moyce 1952, Tables 2 and 6; status *partial*; `fv/tests/vof_dam_break_scale.rs`, quick tier 50 s, all eight runs 2 minutes) is the dam break of the laminar case `vof-dam-break` with SST-DES, SST-DDES, SST-IDDES, LES (WALE, Smagorinsky), SST-SAS and
+SST-IDDES with interface damping (B = 10 and 10000) switched on, 16 cells per column width, one cell thick. The surge front is compared with the record as the laminar case does (time shifted to pass Z = 1.44 at T = 1.19): the largest error is 4.13 % without a model and 4.43 to 4.91 % with
+one, the residual column height at the wall deviates by 0.022 to 0.035 of the initial height (0.035 without), the eddy viscosity in the water reaches 27 to 67 times the water's, the water volume is kept to 1e-14. The front moves by 0.3 to 0.8 points between the laminar run and any model: the test is
+not sensitive to the model (a wrong eddy viscosity would pass), and the mesh has no third direction for an LES. It checks the coupling with the interface and the wall treatment against a measurement.
 
 **`vof-standing-wave-viscous-decay`** (exact: Lamb 1932 art. 349, Chandrasekhar 1961 sec. 92, Prosperetti 1976, 1981; status *partial*) is built and run
 (`fv/tests/vof_standing_wave_decay.rs`, quick tier 165 s). A standing wave of one tank width (a k = 0.1) on a liquid of ν = 0.01 m²/s under air, in a closed free-slip

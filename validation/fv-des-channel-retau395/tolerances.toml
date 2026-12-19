@@ -1,0 +1,24 @@
+# Acceptance criteria. The runs are cargo tests that assert themselves (README.md): no [[check]] here, as the harness
+# reads no metrics from a cargo-test run.
+#
+# Quick run (asserts, a promise: tighten, never loosen silently), for SST-DES, SST-DDES and SST-IDDES on the 16 x 24 x 16 smoke channel over one time unit:
+#   mean-flow momentum balance d<u>/dt = drive - mean wall shear: within 1 % (measured 0.3 % in all three)
+#   the drive is the one asked: within 1e-9; fields finite, eddy viscosity >= 0
+#   the upwind weight of the hybrid scheme and the shielding function in 0 to 1; no cell of the layer next to a wall in LES mode
+#   the averaged profile has one row per layer of a half, rises from the wall to the centre
+# Full runs (no test runs them, so nothing asserts these: they are recorded, each bound above the measured error by a margin, for a later run to be read against; the numbers are from the 4070 Ti runs of
+# 2026-12-18/19, 48 x 64 x 48, 64-bit, 15 649 steps = 50 time units, 783 samples over t = 25 to 50, the bulk velocity and wall shear at t = 50; a run on the card takes about 70 minutes, one on the CPU about 23 hours):
+#   SST-DDES (a RANS solution by the shielding, README.md):
+#     bulk velocity within 5 % of the DNS value (u_bulk_plus in reference.csv): measured 17.863 against 17.545, +1.8 %
+#     mean wall shear within 3 % of 1: measured 1.001
+#     U+ at y+ = 5, 10, 15, 30, 50, 100, 200, 300 within 6 %: measured at most 4.1 % (y+ 100)
+#     v'_rms+, w'_rms+ and -u'v'+ below 1e-3 at every station: measured 0.0000 to the four decimals printed (a run that shows resolved eddies is not in the RANS branch this case records)
+#     the same bounds hold for the DDES started from an LES-like state (--ratio 0.1 --intensity 0.01 --amp 3): measured bulk velocity 17.850 (+1.7 %), wall shear 1.000, U+ within -2.2 to +3.8 %, v', w', -u'v' 0.0000, 0.0 % of the volume in LES mode
+#   SST-IDDES (LES mode with a log-layer mismatch, README.md; the mean was still falling at t = 50, so these bounds are wide):
+#     bulk velocity within 15 %: measured 19.325 against 17.545, +10.1 %
+#     U+ within 20 %: measured at most +16.2 % (y+ 100)
+#     -u'v'+ at y+ = 100, 200, 300 within 8 %: measured at most 3.3 % (y+ 100); u'_rms+ at y+ = 200, 300 within 5 %: at most 1.4 %
+#     v'_rms+ and w'_rms+ at y+ = 100, 200, 300 within 30 %: measured at most 23.7 % (v' at y+ 100)
+#     not gated: y+ 5 to 50, where the model carries part of the stress and the resolved statistics are short (worst of the 40 comparisons: -u'v'+ at y+ 5, -82.9 %)
+#   SST-DES: not gated. It is in the case to show the modelled-stress depletion that DDES and IDDES are made against (measured: bulk velocity 22.025, +25.5 %,
+#     U+ up to +51.6 % (y+ 300), worst of the 40 comparisons u'_rms+ at y+ 300 +264.4 %, a flow that is not steady: the eddies grow only after t = 30, the bulk velocity peaks at 26.5 at t = 34, falls to 22.0 and is still falling; with the bounded central part of before 2026-12-18 the same run has no resolved fluctuation at all, bulk velocity 28.0, +59.8 %, README.md)
