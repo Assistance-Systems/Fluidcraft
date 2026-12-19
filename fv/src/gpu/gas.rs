@@ -17,7 +17,8 @@
 //!
 //! What the run reads of the state every step (the forces) is the pressure of the cells by the boundary faces and what a wall does besides
 //! pushing on its faces (shear, heat, temperature): the device makes them from the state ([`GpuGas::wall_data`], one number per boundary
-//! face) and the host reads only those.
+//! face that carries flux: the front and back faces of a 2D mesh, which are most of its boundary faces, are left out) and the host reads
+//! only those.
 //!
 //! The host's [`Euler`] keeps the settings (the numerical scheme, the gas, the viscosity, the boundary conditions), the time and the
 //! step counts; the device takes them from it when its plans are made, and makes them again when a setting that the plans depend
@@ -39,6 +40,7 @@ use crate::compressible::turbulence::PRANDTL_T;
 use crate::compressible::{Cons, Euler, FluxScheme, GasBc, GasError, Limiter, WallHeat, WallLoad};
 use fluidcraft_case::gas::Viscosity;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 // the constants of the shader (`SC_*` of gas.wgsl)
 const SC_FLOOR_K: usize = 16;
@@ -153,8 +155,13 @@ pub struct GpuGas {
     /// The eddy viscosity of the stage and the one that sizes the time step.
     mu_t: GpuArray,
     mu_s: GpuArray,
-    /// The loads on the boundary faces (see `k_gas_wall`).
+    /// The boundary faces the loads are made for (the ones that carry flux), by their numbers (the face less the internal faces), and the
+    /// loads on them (see `k_gas_wall`): `nlist` of each.
+    listed: GpuArray,
     wl: GpuArray,
+    nlist: usize,
+    /// The place of each boundary face in that list, `NOT_LISTED` where it is not in it.
+    slot: Arc<Vec<u32>>,
     /// The global time step (entry 0).
     ctl: GpuArray,
     /// The partial results: the smallest time step, the sum of the squared density rates and the largest bad cell, per workgroup.
@@ -180,13 +187,46 @@ pub struct Snapshot {
     pub turbulence: Option<(Vec<[f64; 2]>, Vec<f64>)>,
 }
 
-/// What the run reads of the state every step ([`GpuGas::wall_data`]).
+/// A boundary face that is not in the list of the loads (a front or back face of a 2D mesh).
+const NOT_LISTED: u32 = u32::MAX;
+
+/// What the run reads of the state every step ([`GpuGas::wall_data`]): for each boundary face that carries flux the pressure of the cell
+/// by it and, on a wall, what the gas does to it besides pushing on it. The front and back faces of a 2D mesh, which are most of its
+/// boundary faces, carry no flux and are not in it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WallData {
-    /// The pressure of the cell by each boundary face (face less the internal faces), Pa.
-    pub pressure: Vec<f64>,
-    /// [`Euler::boundary_loads`]: what the gas does to each face besides pushing on it; None where the face is no wall.
-    pub loads: Vec<Option<WallLoad>>,
+    slot: Arc<Vec<u32>>,
+    pressure: Vec<f64>,
+    loads: Vec<Option<WallLoad>>,
+}
+
+impl WallData {
+    /// Whether boundary face `b` (the face less the internal faces) is one the numbers are made for.
+    pub fn has(&self, b: usize) -> bool {
+        self.slot[b] != NOT_LISTED
+    }
+
+    /// The pressure of the cell by boundary face `b` (the face less the internal faces), Pa; NaN where the face carries no flux.
+    pub fn pressure(&self, b: usize) -> f64 {
+        match self.slot[b] {
+            NOT_LISTED => f64::NAN,
+            j => self.pressure[j as usize],
+        }
+    }
+
+    /// [`Euler::boundary_loads`] of boundary face `b`: what the gas does to it besides pushing on it; None where the face is no wall.
+    pub fn load(&self, b: usize) -> Option<WallLoad> {
+        match self.slot[b] {
+            NOT_LISTED => None,
+            j => self.loads[j as usize],
+        }
+    }
+}
+
+/// The boundary faces that carry flux (not the front and back faces of a 2D mesh), by the number of the face less the internal faces.
+fn listed_faces(e: &Euler) -> Vec<usize> {
+    let nb = e.mesh.mesh.n_faces() - e.mesh.n_internal();
+    (0..nb).filter(|&i| e.bcs[e.mesh.face_patch[i]].is_some()).collect()
 }
 
 fn limiter_order(l: Limiter) -> u32 {
@@ -329,6 +369,15 @@ impl GpuGas {
             None
         };
         let bytes = (groups * prec.bytes()) as u64;
+        let listed = listed_faces(e);
+        if prec == Precision::F32 && nb >= 1 << 24 {
+            return Err("there are too many boundary faces to number them in 32-bit numbers".to_string());
+        }
+        let mut slot = vec![NOT_LISTED; nb];
+        for (j, &i) in listed.iter().enumerate() {
+            slot[i] = j as u32;
+        }
+        let nlist = listed.len();
         let gas = GpuGas {
             nc,
             nf,
@@ -351,7 +400,10 @@ impl GpuGas {
             dt: arr("gas-time-steps", nc, 1)?,
             mu_t: arr("gas-eddy-viscosity", nc, 1)?,
             mu_s: arr("gas-eddy-viscosity-stored", nc, 1)?,
-            wl: arr("gas-wall-loads", nb, 7)?,
+            listed: arr("gas-wall-faces", nlist.max(1), 1)?,
+            wl: arr("gas-wall-loads", nlist.max(1), 7)?,
+            nlist,
+            slot: Arc::new(slot),
             ctl: arr("gas-control", 4, 1)?,
             mins: arr("gas-min-partials", groups, 1)?,
             res: arr("gas-residual-partials", groups, 1)?,
@@ -375,6 +427,11 @@ impl GpuGas {
         let m = &e.mesh.mesh;
         let (nc, nf, ni) = (self.nc, self.nf, self.ni);
         self.bct.upload(&conditions(e))?;
+        let mut list: Vec<f64> = listed_faces(e).iter().map(|&i| i as f64).collect();
+        if list.is_empty() {
+            list.push(0.0);
+        }
+        self.listed.upload(&list)?;
         let mut ls = vec![0.0; 10 * nc];
         for c in 0..nc {
             for r in 0..3 {
@@ -769,16 +826,16 @@ impl GpuGas {
         plan.push(self.dispatch(
             "k_gas_wall",
             &[Own, Sf, Dlt],
-            &[(Ia, &self.w.buf), (Ib, &self.bg.buf), (Id, &self.gv.buf), (Ig, &self.bct.buf), (Ih, &self.mu_s.buf), (Oa, &self.wl.buf)],
+            &[(Ia, &self.w.buf), (Ib, &self.bg.buf), (Id, &self.gv.buf), (Ie, &self.listed.buf), (Ig, &self.bct.buf), (Ih, &self.mu_s.buf), (Oa, &self.wl.buf)],
             sc,
             &[0, 0, 0, config.viscous as u32, 0],
-            self.nb,
+            self.nlist,
         )?);
         Ok(plan)
     }
 
     /// What the forces need of the current state: the pressure of the cell by each boundary face and what a wall face gets besides the
-    /// pressure ([`Euler::boundary_loads`]). Only these numbers, one set per boundary face, come back to the host.
+    /// pressure ([`Euler::boundary_loads`]). Only these numbers, one set per boundary face that carries flux, come back to the host.
     pub fn wall_data(&mut self, e: &Euler) -> Result<WallData, String> {
         self.refresh_config(e);
         if !self.loads.contains_key(&self.parity) {
@@ -791,12 +848,11 @@ impl GpuGas {
             self.dev.wait();
             Ok(())
         })?;
-        let nb = self.nb;
+        let m = self.nlist;
         let d = self.wl.download()?;
-        let loads = (0..nb)
-            .map(|i| (d[6 * nb + i] > 0.5).then(|| WallLoad { shear: [d[nb + i], d[2 * nb + i], d[3 * nb + i]], heat: d[4 * nb + i], temperature: d[5 * nb + i] }))
-            .collect();
-        Ok(WallData { pressure: d[..nb].to_vec(), loads })
+        let loads =
+            (0..m).map(|j| (d[6 * m + j] > 0.5).then(|| WallLoad { shear: [d[m + j], d[2 * m + j], d[3 * m + j]], heat: d[4 * m + j], temperature: d[5 * m + j] })).collect();
+        Ok(WallData { slot: self.slot.clone(), pressure: d[..m].to_vec(), loads })
     }
 
     /// The primitive variables of the current state as planes of cells (rho, u, v, w, p, T, and the shock flag of the last stage): the

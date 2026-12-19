@@ -711,25 +711,29 @@ fn k_gas_flux(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
 
 // ---- the loads on the boundary faces ------------------------------------------------------------------------------------------------------
 
-// What the host's forces need of the state, for every boundary face (one thread per boundary face, p.n = nb): the pressure of the cell by the
-// face and, on a wall, what the gas does besides pushing on it (Euler::boundary_loads): the shear stress it drags the face with, the heat flux
-// from the wall into the gas and the temperature of the wall.  ia W, ib BG, id GV, ig BCT, ih the eddy viscosity (not read: a wall has none),
-// sc; oa WL, 7 planes of nb: 0 the pressure, 1 .. 3 the shear stress, 4 the heat flux, 5 the temperature of the wall, 6 1 on a wall face and 0
-// elsewhere.  p.i3 1 for viscous flow.  The arithmetic is `Euler::boundary_loads`'s.
+// What the host's forces need of the state, for every boundary face that carries flux (one thread per face of the list, p.n = its length): the
+// pressure of the cell by the face and, on a wall, what the gas does besides pushing on it (Euler::boundary_loads): the shear stress it drags
+// the face with, the heat flux from the wall into the gas and the temperature of the wall.  ia W, ib BG, id GV, ie the list (the numbers of the
+// boundary faces: the face less the internal ones), ig BCT, ih the eddy viscosity (not read: a wall has none), sc; oa WL, 7 planes of p.n: 0 the
+// pressure, 1 .. 3 the shear stress, 4 the heat flux, 5 the temperature of the wall, 6 1 on a wall face and 0 elsewhere.  The faces that are
+// not in the list (the front and back of a 2D mesh) carry no flux and have no loads.  p.i3 1 for viscous flow.  The arithmetic is
+// `Euler::boundary_loads`'s.
 @compute @workgroup_size(256)
 fn k_gas_wall(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-    let i = gid(g, nw);
-    if (i >= p.n) { return; }
+    let j = gid(g, nw);
+    if (j >= p.n) { return; }
+    let m = p.n;
     let nb = p.nf - p.ni;
+    let i = u32(ie[j]);
     let f = p.ni + i;
     let c = own[f];
-    oa[i] = ia[4u * p.nc + c];
-    for (var k = 1u; k < 7u; k = k + 1u) { oa[k * nb + i] = real(0); }
+    oa[j] = ia[4u * p.nc + c];
+    for (var k = 1u; k < 7u; k = k + 1u) { oa[k * m + j] = real(0); }
     if (u32(gas_bct(0u, i)) != BC_WALL) { return; }
-    oa[6u * nb + i] = real(1);
+    oa[6u * m + j] = real(1);
     if (p.i3 == 0u) {
         // the gas next to a wall of inviscid flow: no shear, no heat, its own temperature
-        oa[5u * nb + i] = ia[5u * p.nc + c];
+        oa[5u * m + j] = ia[5u * p.nc + c];
         return;
     }
     let s = sf_at(f);
@@ -740,11 +744,11 @@ fn k_gas_wall(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     let sx = -v[1] / area;
     let sy = -v[2] / area;
     let sz = -v[3] / area;
-    oa[nb + i] = sx;
-    oa[2u * nb + i] = sy;
-    oa[3u * nb + i] = sz;
-    oa[4u * nb + i] = v[4] / area + (gas_bct(2u, i) * sx + gas_bct(3u, i) * sy + gas_bct(4u, i) * sz);
-    oa[5u * nb + i] = ib[8u * nb + i];
+    oa[m + j] = sx;
+    oa[2u * m + j] = sy;
+    oa[3u * m + j] = sz;
+    oa[4u * m + j] = v[4] / area + (gas_bct(2u, i) * sx + gas_bct(3u, i) * sy + gas_bct(4u, i) * sz);
+    oa[5u * m + j] = ib[8u * nb + i];
 }
 
 // ---- the local time step ---------------------------------------------------------------------------------------------------------------

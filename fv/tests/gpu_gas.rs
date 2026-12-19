@@ -441,17 +441,21 @@ fn loads_distance(cpu: &Euler, w: &gpu::WallData) -> f64 {
     let own = cpu.mesh.mesh.owner();
     let nb = cpu.mesh.mesh.n_faces() - ni;
     let loads = cpu.boundary_loads();
-    assert_eq!(w.pressure.len(), nb);
-    assert_eq!(w.loads.len(), nb);
-    let big = |f: &dyn Fn(usize) -> f64| (0..nb).map(|i| f(i).abs()).fold(0.0, f64::max).max(1e-300);
+    // the device makes the loads for the faces that carry flux: all but the front and back faces of a 2D mesh
+    let carries = |i: usize| cpu.mesh.boundary_kind(ni + i) != PatchKind::Empty;
+    for i in 0..nb {
+        assert_eq!(w.has(i), carries(i), "face {i}");
+    }
+    assert!((0..nb).any(carries));
+    let big = |f: &dyn Fn(usize) -> f64| (0..nb).filter(|&i| carries(i)).map(|i| f(i).abs()).fold(0.0, f64::max).max(1e-300);
     let p_big = big(&|i| cpu.prim(own[ni + i]).p);
     let shear_big = big(&|i| loads[i].map_or(0.0, |l| l.shear.iter().map(|x| x * x).sum::<f64>().sqrt()));
     let heat_big = big(&|i| loads[i].map_or(0.0, |l| l.heat));
     let t_big = big(&|i| loads[i].map_or(0.0, |l| l.temperature));
     let mut worst: f64 = 0.0;
-    for i in 0..nb {
-        worst = worst.max((cpu.prim(own[ni + i]).p - w.pressure[i]).abs() / p_big);
-        match (loads[i], w.loads[i]) {
+    for i in (0..nb).filter(|&i| carries(i)) {
+        worst = worst.max((cpu.prim(own[ni + i]).p - w.pressure(i)).abs() / p_big);
+        match (loads[i], w.load(i)) {
             (None, None) => {}
             (Some(a), Some(b)) => {
                 for k in 0..3 {

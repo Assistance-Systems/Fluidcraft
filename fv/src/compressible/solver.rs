@@ -655,7 +655,7 @@ impl GasSolver {
         let own = self.euler.mesh.mesh.owner();
         #[cfg(feature = "gpu")]
         if self.gpu_active() {
-            // the pressure by each face and the walls' loads come from the device, one set per boundary face
+            // the pressure by each face and the walls' loads come from the device, one set per boundary face that carries flux
             let mut view = lock(&self.view);
             if view.loads.is_none() {
                 view.loads = self.device_wall_data();
@@ -664,8 +664,8 @@ impl GasSolver {
             return self.accumulate(
                 patches,
                 origin,
-                |face| data.pressure[face - ni],
-                |face| data.loads[face - ni].map_or([0.0; 3], |l| l.shear),
+                |face| data.pressure(face - ni),
+                |face| data.load(face - ni).map_or([0.0; 3], |l| l.shear),
             );
         }
         let view = lock(&self.view);
