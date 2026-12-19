@@ -32,7 +32,7 @@
 //! Menter's (2009) transition model ([`super::gamma_re_theta`]): the effective intermittency
 //! scales SST's own production and the destruction of k, and F1 stays 1 in laminar layers.
 //!
-//! Two details keep the near-wall solution accurate and robust:
+//! Three details keep the near-wall solution accurate and robust:
 //! * k and ω are convected with a TVD blend of upwind and linear interpolation
 //!   ([`super::solve_transport`]). Unlimited linear upwind overshoots where ω changes by
 //!   orders of magnitude between cells (the leading edge of a plate), drives k and ω to their
@@ -43,6 +43,12 @@
 //!   makes ω too high in the buffer layer and the skin friction too low, the more so the
 //!   thicker the first cell. The factor is bounded by that of the exact 1/y² profile at the
 //!   cells' wall distances and by 1, so it never decouples cells.
+//! * The production and the destruction of ω are taken as their mean over each cell for the
+//!   profile of ω around it ([`near_wall_source_factor`]), not at the cell centre. The diffusion
+//!   of the 1/y² profile above is then balanced by the destruction on any graded mesh, to
+//!   rounding; with the centre value the second cell's destruction is 1.5 times too small on a
+//!   mesh that grows by 12 % per cell, ω comes out 20 to 30 % too high in the buffer layer, and
+//!   the skin friction 4 to 5 % too low at y+ 1 under the first cell (−0.4 % with the mean).
 
 use super::des::{self, Des};
 use super::gamma::{self, Intermittency};
@@ -325,6 +331,7 @@ impl RansModel for KOmegaSst {
         let gam_w: Vec<f64> = (0..n).map(|c| nu(c) + blend(f1[c], SIGMA_W) * self.nut[c]).collect();
         let mut gam_wf = ops::interpolate(m, &gam_w);
         near_wall_flux(m, flow.y, &self.omega.cells, &mut gam_wf);
+        let mean = near_wall_source_factor(m, flow.y, &self.omega.cells, &wall.fixed);
         let (mut su, sp): (Vec<f64>, Vec<f64>) = (0..n)
             .into_par_iter()
             .with_min_len(par::MIN_LEN)
@@ -332,7 +339,7 @@ impl RansModel for KOmegaSst {
                 let w = self.omega.cells[c];
                 // γ P / ν_t, with the same limiter as k (P / ν_t = S², or S Ω with the transition
                 // model, below the limit).
-                let pw = blend(f1[c], GAMMA)
+                let pw = blend(f1[c], GAMMA) * mean[c]
                     * if self.nut[c] > 0.0 {
                         prod[c] / self.nut[c]
                     } else {
@@ -340,7 +347,7 @@ impl RansModel for KOmegaSst {
                     };
                 (
                     pw + cross[c].max(0.0),
-                    blend(f1[c], BETA) * w + (-cross[c]).max(0.0) / w,
+                    blend(f1[c], BETA) * w * mean[c] + (-cross[c]).max(0.0) / w,
                 )
             })
             .unzip();
@@ -508,6 +515,67 @@ impl RansModel for KOmegaSst {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
+}
+
+/// Factor on the production and the destruction of ω of each cell, the mean of the sources over
+/// the cell instead of their values at its centre, for the profile of ω around it. With ψ = ω^(-1/2)
+/// from the cell values at the centre and interpolated to the lowest and the highest face of the
+/// cell (in wall distance), ψ linear in y between them, the factor is the mean of ψ⁻⁴ over the
+/// cell divided by its value at the centre. It is exact for the two profiles that rule next to a
+/// wall: ω ∝ 1/y² in the viscous sublayer, where the destruction β ω² ∝ y⁻⁴ balances the
+/// diffusion and the production is negligible, and ω ∝ 1/y in the log layer, where the
+/// production γ S² and the destruction both go like y⁻². With the centre value the second cell
+/// of a boundary layer mesh with y+ ≈ 1 under the first cell has a destruction 1.5 times too
+/// small, and a solution that balances the diffusion against it ends up 20 to 30 % too high in ω in
+/// the buffer layer, its eddy viscosity too low and its skin friction 4 to 5 % too low, the
+/// more so the thicker the first cell; with the factor the viscous profile 6 ν / (β₁ y²) balances
+/// to rounding on any graded mesh. The factor is at least 1 and at most that of the exact
+/// profile at the cell's wall distances, so it only acts where ω really falls off like a power
+/// of y from a wall; `held` marks the cells that are not solved.
+pub fn near_wall_source_factor(m: &FvMesh, y: &[f64], omega: &[f64], held: &[bool]) -> Vec<f64> {
+    let n = m.n_cells();
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    let psi: Vec<f64> = omega.iter().map(|w| 1.0 / w.max(1e-300).sqrt()).collect();
+    // lowest and highest face of each cell in wall distance, with ψ there
+    let mut lo = vec![(f64::INFINITY, 0.0); n];
+    let mut hi = vec![(f64::NEG_INFINITY, 0.0); n];
+    for f in 0..m.n_internal() {
+        let (o, q, w) = (own[f], nb[f], m.weight[f]);
+        let face = (w * y[o] + (1.0 - w) * y[q], w * psi[o] + (1.0 - w) * psi[q]);
+        for c in [o, q] {
+            if face.0 < lo[c].0 {
+                lo[c] = face;
+            }
+            if face.0 > hi[c].0 {
+                hi[c] = face;
+            }
+        }
+    }
+    // mean of ψ⁻⁴ over y in [ya, yb] with ψ linear from pa to pb, times (yb − ya)
+    let integral = |ya: f64, yb: f64, pa: f64, pb: f64| {
+        if (pb - pa).abs() < 1e-9 * pa.max(pb) {
+            (yb - ya) / (pa * pa * pa * pa)
+        } else {
+            (yb - ya) * (1.0 / (pa * pa * pa) - 1.0 / (pb * pb * pb)) / (3.0 * (pb - pa))
+        }
+    };
+    par::map(n, |c| {
+        let (yc, pc) = (y[c], psi[c]);
+        let (l, h) = (lo[c], hi[c]);
+        if held[c] || !(l.0 < yc && h.0 > yc) || !(l.1 > 0.0) || !(h.1 > 0.0) || !(pc > 0.0) || !pc.is_finite() {
+            return 1.0;
+        }
+        // ψ in units of its value at the centre: the factor does not change when ψ is scaled
+        let (pl, ph) = (l.1 / pc, h.1 / pc);
+        let cells = (integral(l.0, yc, pl, 1.0) + integral(yc, h.0, 1.0, ph)) / (h.0 - l.0);
+        // the exact profile ψ ∝ y: the mean of y⁻⁴ over the same extent, times y_c⁴
+        let exact = yc * ((yc / l.0).powi(3) - (yc / h.0).powi(3)) / (3.0 * (h.0 - l.0));
+        if cells.is_finite() && exact.is_finite() {
+            cells.clamp(1.0, exact.max(1.0))
+        } else {
+            1.0
+        }
+    })
 }
 
 /// Scale the ω diffusivity of each internal face so the discrete flux is that of the

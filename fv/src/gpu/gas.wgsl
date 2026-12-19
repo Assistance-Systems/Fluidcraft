@@ -988,13 +988,61 @@ fn k_gas_sst_grad(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_work
     }
 }
 
+// The mean of psi^-4 over y in [ya, yb] with psi linear from pa to pb, times (yb - ya) (turbulence::sst::near_wall_source_factor).
+fn gas_mean_integral(ya: real, yb: real, pa: real, pb: real) -> real {
+    if (abs(pb - pa) < real(1e-9) * max(pa, pb)) { return (yb - ya) / (pa * pa * pa * pa); }
+    return (yb - ya) * (real(1) / (pa * pa * pa) - real(1) / (pb * pb * pb)) / (real(3) * (pb - pa));
+}
+
+// The factor on the production and the destruction of omega of cell c: their mean over the cell for the profile of omega around it,
+// not the centre value (near_wall_source_factor).  psi = omega^(-1/2) at the cell's lowest and highest face in wall distance, linear
+// between them and the centre; 1 in the held (wall) cells.  ib SPEC (omega, plane 1), oc CL (planes 4 and 5: the wall distance, the wall flag).
+fn gas_source_mean(c: u32) -> real {
+    let n = p.nc;
+    if (oc[5u * n + c] > real(0.5)) { return real(1); }
+    let yc = oc[4u * n + c];
+    let pc = real(1) / sqrt(max(ib[n + c], TINY));
+    var ly = BIG;
+    var lp = real(0);
+    var hy = -BIG;
+    var hp = real(0);
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        if (f < p.ni) {
+            let o = own[f];
+            let q = nbr[f];
+            let w = wt[f];
+            let yf = w * oc[4u * n + o] + (real(1) - w) * oc[4u * n + q];
+            let pf = w * (real(1) / sqrt(max(ib[n + o], TINY))) + (real(1) - w) * (real(1) / sqrt(max(ib[n + q], TINY)));
+            if (yf < ly) {
+                ly = yf;
+                lp = pf;
+            }
+            if (yf > hy) {
+                hy = yf;
+                hp = pf;
+            }
+        }
+    }
+    if (!(ly < yc && hy > yc) || !(lp > real(0)) || !(hp > real(0)) || !(pc > real(0)) || !finite(pc)) { return real(1); }
+    let pl = lp / pc;
+    let ph = hp / pc;
+    let cells = (gas_mean_integral(ly, yc, pl, real(1)) + gas_mean_integral(yc, hy, real(1), ph)) / (hy - ly);
+    let rl = yc / ly;
+    let rh = yc / hy;
+    let exact = yc * (rl * rl * rl - rh * rh * rh) / (real(3) * (hy - ly));
+    if (finite(cells) && finite(exact)) { return clamp(cells, real(1), max(exact, real(1))); }
+    return real(1);
+}
+
 // The closure of every cell: the eddy viscosity, the diffusivities, the sources and the sinks (Sst::closure's rows).
-// ia W, ib SPEC, id GV; oc CL (reads the wall distance; writes the sources 0, 1 and the sinks 2, 3); oa MUT, ob GM.
+// own, nbr, wt, cst, cfc; ia W, ib SPEC, id GV; oc CL (reads the wall distance and the wall flag; writes the sources 0, 1 and the sinks 2, 3); oa MUT, ob GM.
 @compute @workgroup_size(256)
 fn k_gas_sst_cell(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
     if (c >= p.n) { return; }
     let n = p.nc;
+    let mean = gas_source_mean(c);
     let rho = ia[c];
     let k = ib[c];
     let om = ib[n + c];
@@ -1026,9 +1074,9 @@ fn k_gas_sst_cell(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_work
     ob[c] = mu + (f1 * SST_SK1 + (real(1) - f1) * SST_SK2) * mu_t;
     ob[n + c] = mu + (f1 * SST_SW1 + (real(1) - f1) * SST_SW2) * mu_t;
     oc[c] = mu_t * strain;
-    oc[n + c] = (f1 * (real(5) / real(9)) + (real(1) - f1) * SST_G2) * rho * strain + max(cross, real(0));
+    oc[n + c] = (f1 * (real(5) / real(9)) + (real(1) - f1) * SST_G2) * rho * strain * mean + max(cross, real(0));
     oc[2u * n + c] = SST_BSTAR * om;
-    oc[3u * n + c] = (f1 * SST_B1 + (real(1) - f1) * SST_B2) * om + max(-cross, real(0)) / (rho * om);
+    oc[3u * n + c] = (f1 * SST_B1 + (real(1) - f1) * SST_B2) * om * mean + max(-cross, real(0)) / (rho * om);
 }
 
 // the factor that scales the diffusivity of omega across a face to the flux of the near-wall profile (turbulence::sst::near_wall_flux)
