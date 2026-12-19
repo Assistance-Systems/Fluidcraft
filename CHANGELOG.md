@@ -7,6 +7,8 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+## [0.12.0] – 2026-12-19
+
 ### Added
 - **2D mode and a NACA airfoil.** `mesh.airfoil` (Studio: Meshes > **NACA airfoil, 2D…**, the command palette) makes a 2D
   O-grid of quadrilaterals around a NACA four-digit section (`fluidcraft_mesh::airfoil`: the original formula's trailing edge, 0.25 % of the
@@ -284,6 +286,10 @@ format or the command layer. The Windows package carries the newest version's no
   [docs/models/eulerian-multiphase.md](docs/models/eulerian-multiphase.md).
 
 ### Changed
+- **New cases start on the finite-volume solver.** A wind-tunnel case from the template, Studio's start-up case and its empty
+  "New case" run on the pressure-based finite-volume solver (k-omega SST, automated mesh) instead of lattice Boltzmann, the
+  method best established in engineering. The lattice method is one pick away under Solver. `Case::default` and the
+  command `case.new` are unchanged.
 - **The mesh builder is about three times faster.** Every prism-layer try rebuilds the whole layered
   mesh, and 90 % of a try was `build()`, the step that matches the faces of the cells and sorts them
   into owner, neighbour and boundary lists. It now hashes and sorts the faces and runs the passes on all
