@@ -1,0 +1,8 @@
+# fv/tests/vof_kleefsman.rs, 80 mm grid, 0.7 s. Status partial: these hold today's level so a
+# change is noticed; they are not accuracy claims.
+[h80]
+front_arrival_h2_error_s = 0.03     # H2 above 0.05 m, measured 0.406 s (today +0.002)
+reservoir_h4_error_s = 0.03         # H4 below 0.40 m, measured 0.585 s (today -0.002)
+p1_peak_ratio = [0.6, 1.0]          # front sensor 21 mm up, 20 ms mean (today 0.77)
+p3_peak_ratio = [0.3, 0.8]          # front sensor 101 mm up
+volume_change = 1e-9
