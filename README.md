@@ -4,9 +4,9 @@
 
 **Open-source CFD that is easy to get started with: your AI agent can set it up for you.**
 
-A desktop CFD workbench with a lattice Boltzmann solver (GPU and CPU) and a finite-volume solver
-(CPU), written in Rust, checked against published benchmarks, and guided by a best-practice
-advisor. Made by [Thomas Bjørnson Larsen](https://github.com/ThomasBLarsen) with AI.
+A desktop CFD workbench with lattice Boltzmann and finite-volume solvers, written in Rust,
+checked against published benchmarks, and guided by a best-practice advisor.
+Made by [Thomas Bjørnson Larsen](https://github.com/ThomasBLarsen) with AI.
 Connect Claude, Codex or Cursor over MCP and ask in plain words; it imports the part, sets up
 the case, runs it and reads the result, while the advisor checks every step.
 
@@ -29,13 +29,14 @@ run, and the solvers come with documented validation cases you can rerun yoursel
 the ones that do not match the published data yet.
 
 * **FluidCraft Studio**, a desktop workbench with a simulation tree, live scenes and monitor plots.
-* **Two solvers:** a lattice Boltzmann solver on the GPU or CPU (TRT and cumulant collision, local
-  refinement) and a finite-volume solver on the CPU (steady and transient RANS with k-ω SST,
-  Spalart–Allmaras, realizable k-ε and Wilcox k-ω, γ transition, VOF free surface, energy and
-  buoyancy).
-* **Experimental, not validated yet:** LES and DES, Reynolds stress models, combustion, radiation,
-  conjugate heat transfer, particles, fluid–structure interaction and more; full list with the
-  status of each in [docs/models](docs/models/) and [VALIDATION.md](VALIDATION.md).
+* **Two solvers.** New cases use finite-volume RANS with an automated mesh. The finite-volume
+  solver supports steady and transient RANS with k-ω SST, Spalart–Allmaras, realizable k-ε and
+  Wilcox k-ω, plus γ transition, VOF free surface, energy and buoyancy. The lattice Boltzmann
+  solver runs on the GPU or CPU with TRT and cumulant collision and local refinement.
+* **Model validation.** LES and DES have partial validation. See [docs/models](docs/models/)
+  and [VALIDATION.md](VALIDATION.md) for the status of these and other models, including Reynolds
+  stress models, combustion, radiation, conjugate heat transfer, particles and fluid–structure
+  interaction.
 * **A best-practice advisor** that warns when a setup goes against published guidance (ITTC,
   ERCOFTAC, NASA TMR, …), explains why, and offers a fix. It is rule-based and runs locally.
 * **AI agents welcome:** an [MCP](https://modelcontextprotocol.io) server lets Claude, Codex,
@@ -58,11 +59,11 @@ you run a simulation on.
 * The **lattice Boltzmann** solver is built for the GPU (Vulkan, Metal or DirectX 12, so NVIDIA,
   AMD, Intel and Apple cards) and also runs on the CPU. It needs no meshing step and refines the
   grid locally around the part.
-* The **finite-volume** solver runs on the CPU on polyhedral meshes, with RANS turbulence, free
-  surface, heat and buoyancy, and a density-based solver for supersonic flow. Its linear solvers
-  and a first transient free-surface step also run on the GPU, when built from source; not in the
-  downloadable packages yet, where finite volume runs on the CPU. The first measurements are
-  several times faster than the CPU; moving the rest over is under way.
+* The **finite-volume** solver supports RANS turbulence, free surface, heat and buoyancy, and
+  a density-based solver for supersonic flow. Version 0.12 includes GPU support for eligible
+  pressure-based cases with laminar flow, k-ω SST, LES or DES on GPUs with 64-bit shader floats.
+  In Studio, **Run on** offers Auto, GPU and CPU. Auto selects the GPU for eligible meshes with
+  at least 50,000 cells. Cases the GPU cannot run fall back to the CPU and report why.
 * Both share one app, one case file and one validation suite. Today a single fluid run uses one of them.
 
 **Multi-domain.** FluidCraft is built to couple solvers from different fields of physics in one
@@ -72,18 +73,17 @@ validated for free-fall drops or hull resistance yet). Coupling a lattice
 Boltzmann and a finite-volume solver in one simulation is an aim, not built yet. The
 [model pages](docs/models/) and [VALIDATION.md](VALIDATION.md) say what exists and what is checked.
 
-**Where it is going.** More physics and validation first, then more speed: the whole
-finite-volume solver on the GPU, several GPUs in one machine, and clusters; further out, a
-finite-element solver for structures. See [ROADMAP.md](ROADMAP.md); none of it is promised.
+**Where it is going.** More physics and validation first, then broader finite-volume GPU support,
+several GPUs in one machine, and clusters. See [ROADMAP.md](ROADMAP.md).
 
 ## Status
 
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
 
-**What has been checked.** The repository holds 214 validation cases: 33 verified against exact or
-manufactured solutions, 15 validated against published data, 20 partial (some quantities match),
-and 146 set up but not validated yet. The misses are published as well as the matches
+**What has been checked.** The repository holds 216 validation cases: 33 verified against exact or
+manufactured solutions, 15 validated against published data, 23 partial (some quantities match),
+and 145 set up but not validated yet. The misses are published as well as the matches
 ([VALIDATION.md](VALIDATION.md)).
 
 **Written by AI: do not trust it, test it.** The code was written by AI agents directed by one

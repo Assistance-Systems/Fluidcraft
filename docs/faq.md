@@ -54,8 +54,9 @@ is what makes both possible. This is a summary, not legal advice. Questions are 
 Yes to all three. There are packages for Windows, Linux (AppImage and tar.gz) and macOS (Apple
 silicon and Intel), on the [latest release page](https://github.com/Assistance-Systems/Fluidcraft/releases/latest).
 Windows is the main platform; Linux is less tested and macOS is untested, so feedback is wanted.
-Without a GPU, FluidCraft runs on the CPU, more slowly. The finite-volume solver runs on the CPU
-in the packages; the GPU is used by the lattice Boltzmann solver.
+Without a GPU, FluidCraft runs on the CPU. The packages support GPU runs for lattice Boltzmann
+and for eligible pressure-based finite-volume cases. Finite-volume GPU runs require 64-bit
+shader floats. Cases the GPU cannot run fall back to the CPU and report why.
 
 For the lattice Boltzmann solver, Studio's memory estimate is 160 bytes per cell (TRT collision,
 single precision) or 224 bytes (cumulant collision). By that estimate alone, about 50 million
