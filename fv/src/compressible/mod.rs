@@ -231,13 +231,13 @@ pub struct Euler {
     /// Steps taken.
     pub steps: usize,
     /// Inverse least-squares matrix of each cell.
-    ls: Vec<[[f64; 3]; 3]>,
+    pub(crate) ls: Vec<[[f64; 3]; 3]>,
     /// Size of each cell (edge length of the equivalent square or cube), m.
-    size: Vec<f64>,
+    pub(crate) size: Vec<f64>,
     /// Reference scales of ρ, u and p for the limiter's smoothness threshold.
-    scales: [f64; 3],
+    pub(crate) scales: [f64; 3],
     /// Length scale of the domain, m.
-    length: f64,
+    pub(crate) length: f64,
 }
 
 impl Euler {
