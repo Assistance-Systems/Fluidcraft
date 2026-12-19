@@ -28,5 +28,8 @@ eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "de
 egui_plot = "0.38.0"
 rfd = "0.18.0"
 
+[build-dependencies]
+find-msvc-tools = "0.1.16"
+
 [dev-dependencies]
 pollster = "1.0.3"

@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Heat with a free surface, evaporation and condensation
 
 Status: **implemented, not validated yet.** On the smoke tests below the model conducts heat

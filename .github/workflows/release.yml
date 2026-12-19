@@ -107,10 +107,11 @@ jobs:
               scripts/package-windows.sh --no-build --bin-dir "$BIN" --version "$VERSION" --out dist
               ;;
             macos-*)
-              cp LICENSE VALIDATION.md "dist/$OUT/"
+              cp LICENSE "dist/$OUT/"
               cargo run -q -p xtask -- licenses --target ${{ matrix.target }} --out "dist/$OUT/THIRD_PARTY_LICENSES.txt"
               APP="dist/$OUT/FluidCraft Studio.app"
-              mkdir -p "$APP/Contents/MacOS"
+              mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+              cp site/assets/app.icns "$APP/Contents/Resources/"
               cp "$BIN/fluidcraft-studio" "$APP/Contents/MacOS/"
               sed "s/@VERSION@/$VERSION/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
               cp "$BIN/fluidcraft" "$BIN/fluidcraft-mcp" "dist/$OUT/"
@@ -121,7 +122,7 @@ jobs:
               (cd dist && tar czf "$OUT.tar.gz" "$OUT")
               ;;
             linux-*)
-              cp LICENSE VALIDATION.md "dist/$OUT/"
+              cp LICENSE "dist/$OUT/"
               cargo run -q -p xtask -- licenses --target ${{ matrix.target }} --out "dist/$OUT/THIRD_PARTY_LICENSES.txt"
               cp "$BIN/fluidcraft" "$BIN/fluidcraft-studio" "$BIN/fluidcraft-mcp" "dist/$OUT/"
               # examples/ and documentation/ beside the programs (where Studio looks) and README.txt
@@ -136,7 +137,7 @@ jobs:
               mkdir -p "$APPDIR/usr/share/fluidcraft"
               cp -r "dist/$OUT/examples" "dist/$OUT/documentation" "dist/$OUT/README.txt" "dist/$OUT/VALIDATION.md" "dist/$OUT/THIRD_PARTY_LICENSES.txt" "$APPDIR/usr/share/fluidcraft/"
               cp LICENSE "$APPDIR/LICENSE"
-              cp site/favicon.svg "$APPDIR/fluidcraft.svg"
+              cp site/assets/app.svg "$APPDIR/fluidcraft.svg"
               printf '[Desktop Entry]\nType=Application\nName=FluidCraft Studio\nComment=Open-source CFD workbench\nExec=fluidcraft-studio\nIcon=fluidcraft\nCategories=Science;Education;\nTerminal=false\n' > "$APPDIR/fluidcraft.desktop"
               ln -s usr/bin/fluidcraft-studio "$APPDIR/AppRun"
               curl -fsSL -o "$RUNNER_TEMP/appimagetool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage

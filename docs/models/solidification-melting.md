@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Solidification and melting
 
 Ice that melts, a metal that freezes in a mould, wax in a heat store: a material that turns

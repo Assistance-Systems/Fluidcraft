@@ -1,3 +1,5 @@
+<a href="README.md"><img src="site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # FluidCraft roadmap
 
 The long-term goal is an open-source CFD platform that could one day stand next to STAR-CCM+ and

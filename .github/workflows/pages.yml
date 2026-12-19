@@ -29,6 +29,7 @@ jobs:
           cargo xtask docs --out target/site-docs
           mkdir -p _site/docs
           cp -r site/. _site/
+          cp site/assets/app.ico _site/favicon.ico
           cp -r target/site-docs/documentation/. _site/docs/
       - uses: actions/upload-pages-artifact@v3
         with:

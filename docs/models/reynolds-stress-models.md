@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Reynolds stress models: EARSM and SSG/LRR-ω
 
 The usual RANS models (k-ω SST, Spalart–Allmaras, the k-ε models) give the turbulent stresses

@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Thermal radiation
 
 Heat also travels as infrared light: between surfaces that see each other, and through a gas

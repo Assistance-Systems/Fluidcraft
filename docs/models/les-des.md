@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Large-eddy and detached-eddy simulation (LES, DES)
 
 The finite-volume (pressure-based) solver runs two kinds of scale-resolving simulation besides

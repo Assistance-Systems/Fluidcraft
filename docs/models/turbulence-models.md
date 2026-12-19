@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Turbulence models
 
 The finite-volume (pressure-based) solver offers a choice of turbulence models. Most flows of

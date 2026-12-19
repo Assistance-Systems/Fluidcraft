@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Material properties that follow the temperature
 
 A fluid's viscosity, thermal conductivity, specific heat and density change with its

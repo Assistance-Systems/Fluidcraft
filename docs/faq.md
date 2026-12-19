@@ -1,3 +1,5 @@
+<a href="../README.md"><img src="../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Frequently asked questions
 
 I am Thomas Bjørnson Larsen, the engineer behind FluidCraft. These are the questions I expect, and

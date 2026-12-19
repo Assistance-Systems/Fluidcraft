@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Tutorials
 
 Step-by-step lessons for FluidCraft Studio. Each one is a single case,

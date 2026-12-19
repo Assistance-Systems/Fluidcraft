@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Heat, evaporation and icing of liquid films
 
 Status: **implemented, not validated yet.** On the smoke tests below the film conducts the

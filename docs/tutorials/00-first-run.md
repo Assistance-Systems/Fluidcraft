@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Tutorial 0: Your first run in 10 minutes
 
 You will open a ready-made example, run it, look at the flow, read the drag and see what the

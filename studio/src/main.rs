@@ -134,9 +134,11 @@ fn main() -> eframe::Result {
         std::process::exit(1);
     }
     bugreport::install_panic_hook();
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../site/assets/app.png")).expect("invalid embedded Studio icon");
     let opts = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("FluidCraft Studio")
+            .with_icon(icon)
             .with_inner_size([1400.0, 860.0])
             .with_min_inner_size([900.0, 560.0]),
         ..Default::default()

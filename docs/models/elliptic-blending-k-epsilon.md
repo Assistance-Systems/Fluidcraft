@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Elliptic-blending k-ε model (Billard & Laurence 2012)
 
 The two-layer k-ε models of FluidCraft (realizable, standard, RNG) treat the layer next to a

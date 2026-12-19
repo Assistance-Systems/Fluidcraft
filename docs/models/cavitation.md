@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Cavitation
 
 Status: **implemented, not validated yet.** The model runs, conserves the liquid and stays

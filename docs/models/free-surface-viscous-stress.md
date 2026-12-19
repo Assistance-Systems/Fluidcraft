@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # The full viscous stress at the free surface
 
 Status: **implemented, partly validated.** An option of the free-surface (VOF) solver, off by default: with it

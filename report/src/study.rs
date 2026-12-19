@@ -280,7 +280,7 @@ pub fn render(s: &StudyReport) -> String {
         "<h1>{}</h1><p class=\"muted small\">{} · {} {} · {}</p>",
         esc(&s.title),
         t(lang, "study"),
-        esc(&s.stamp.software),
+        html::software_attribution(&s.stamp.software),
         esc(&s.stamp.version),
         esc(&s.stamp.generated)
     );

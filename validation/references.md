@@ -1,3 +1,5 @@
+<a href="../README.md"><img src="../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Reference datasets: inventory and provenance
 
 Every number in a `reference.csv` comes from one of the sources below. For each dataset we

@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Broadband noise sources
 
 FluidCraft's finite-volume solver can estimate where a steady RANS flow makes its noise, with

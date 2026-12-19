@@ -1,3 +1,5 @@
+<a href="../README.md"><img src="../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # FluidCraft user guide
 
 **Start here.** New to FluidCraft? Do the [first run in 10 minutes](tutorials/00-first-run.md): it

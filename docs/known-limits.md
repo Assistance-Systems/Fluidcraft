@@ -1,3 +1,5 @@
+<a href="../README.md"><img src="../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Known limits of this alpha
 
 FluidCraft is an alpha. This page lists limits that you are likely to meet, so that you do not

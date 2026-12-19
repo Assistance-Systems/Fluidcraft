@@ -10,6 +10,7 @@
 #   examples/<name>/   the start-page examples (example.txt, preview.png, case, geometry) and the
 #                      sphere and ellipsoid case files (no .bat files: those are for Windows)
 #   documentation/     the user guide, AI-agents guide and validation pages (open index.html)
+#   VALIDATION.md      validation report with links to the bundled documentation
 #   README.txt         FILE with @VERSION@ replaced (packaging/linux/README.txt or packaging/macos/README.txt)
 #
 # The generators run on this machine (the build machine), through the command layer.
@@ -59,5 +60,7 @@ cargo run -q -p xtask -- docs --out "$TMP" --version "$VERSION" > /dev/null
 cp -r "$TMP/documentation" "$DEST/documentation"
 rm -rf "$TMP"
 
+# The source report links to the repository. The package has its own offline start page and logo.
+sed '1s|href="README.md"|href="documentation/index.html"|; 1s|src="site/assets/|src="documentation/assets/|' VALIDATION.md > "$DEST/VALIDATION.md"
 sed "s/@VERSION@/$VERSION/g" "$README" > "$DEST/README.txt"
 echo "examples and documentation written to $DEST"

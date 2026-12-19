@@ -70,7 +70,7 @@ fn section(ui: &mut egui::Ui, title: &str) {
 /// Draw the start page. `recovered` is (id, what it is) of work lost in a crash; `has_case`
 /// offers the way back to the open case; `last_error` (a case or a dropped file that could not
 /// be opened) is shown under the title, as the page hides the log.
-pub fn show(ui: &mut egui::Ui, forms: &[Form], examples: &[Example], recent: &RecentCases, recovered: &[(String, String)], has_case: bool, last_error: Option<&str>) -> Option<StartAct> {
+pub fn show(ui: &mut egui::Ui, app_icon: egui::TextureId, forms: &[Form], examples: &[Example], recent: &RecentCases, recovered: &[(String, String)], has_case: bool, last_error: Option<&str>) -> Option<StartAct> {
     let mut act = None;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         let width = ui.available_width().min(840.0);
@@ -81,6 +81,7 @@ pub fn show(ui: &mut egui::Ui, forms: &[Form], examples: &[Example], recent: &Re
                 ui.set_width(width);
                 ui.add_space(30.0);
                 ui.horizontal(|ui| {
+                    ui.image((app_icon, egui::vec2(40.0, 40.0)));
                     ui.label(RichText::new("FluidCraft Studio").size(28.0).strong());
                     if has_case {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

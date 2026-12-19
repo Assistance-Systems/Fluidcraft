@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Discrete element method (DEM)
 
 With the DEM every particle is a sphere of its own that touches, pushes and rubs the other

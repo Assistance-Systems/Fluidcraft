@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Reacting flow: global reactions in a gas mixture
 
 FluidCraft's finite-volume solver can burn the gases of a mixture through global reactions. A

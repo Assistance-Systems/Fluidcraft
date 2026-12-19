@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Scale-resolving turbulence with a free surface
 
 Status: **implemented, not validated yet.** On the solver's own tests DES (DDES, IDDES, with

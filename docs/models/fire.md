@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Fires: sources of heat and smoke
 
 FluidCraft's finite-volume solver can burn a fire the way fire-safety engineering designs with

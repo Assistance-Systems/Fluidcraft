@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Non-Newtonian fluids
 
 Blood, polymer solutions, slurries, drilling mud and fresh concrete have no single viscosity:

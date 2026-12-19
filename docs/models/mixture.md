@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Mixture model (dispersed phase)
 
 FluidCraft's finite-volume solver can carry one dispersed phase in a fluid: many small gas

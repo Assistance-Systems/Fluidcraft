@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Local molecular viscosity in the turbulence models
 
 The momentum and energy equations take a viscosity that varies from cell to cell: a law of the

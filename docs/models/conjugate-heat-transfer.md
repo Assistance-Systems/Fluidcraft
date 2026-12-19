@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Conjugate heat transfer: solids that conduct heat
 
 Heat often goes through a solid on its way to or from a flow: a heat sink between a chip and

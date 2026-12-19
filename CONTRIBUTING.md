@@ -1,3 +1,5 @@
+<a href="README.md"><img src="site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Contributing to FluidCraft
 
 Thank you for helping. FluidCraft is young, so bug reports, validation cases, documentation and

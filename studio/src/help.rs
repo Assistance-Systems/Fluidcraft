@@ -387,8 +387,8 @@ fn render(ui: &mut egui::Ui, lines: &[&str]) {
                 3 => RichText::new(title).strong().size(16.0),
                 _ => RichText::new(title).strong(),
             });
-        } else if t.starts_with("![") {
-            // a picture
+        } else if t.starts_with("![") || (t.starts_with("<a href=") && t.contains("site/assets/fluidcraft.svg")) {
+            // Pictures are online. Studio draws the guide icon in the toolbar.
         } else if t.starts_with('|') {
             flush(ui, &mut para);
             let cells: Vec<String> = t.trim_matches('|').split('|').map(|c| plain(c.trim())).collect();
@@ -463,7 +463,7 @@ impl GuideWindow {
         self.raise = true;
     }
 
-    pub fn show(&mut self, ctx: &egui::Context) {
+    pub fn show(&mut self, ctx: &egui::Context, app_icon: egui::TextureId) {
         if !self.open {
             return;
         }
@@ -478,7 +478,8 @@ impl GuideWindow {
         let title = tutorial.map_or("User guide".to_string(), |k| format!("Tutorial {k}"));
         let shown = egui::Window::new(title).id(egui::Id::unique("guide window")).open(&mut open).default_pos([160.0, 140.0]).default_size([600.0, 520.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("guide_doc").width(400.0).selected_text(tutorial.map_or("User guide".to_string(), name)).show_ui(ui, |ui| {
+                ui.image((app_icon, egui::vec2(20.0, 20.0)));
+                egui::ComboBox::from_id_salt("guide_doc").width(372.0).selected_text(tutorial.map_or("User guide".to_string(), name)).show_ui(ui, |ui| {
                     if ui.selectable_label(tutorial.is_none(), "User guide").on_hover_text("Every setting, one by one").clicked() {
                         go = Some(Go::Doc(None));
                     }

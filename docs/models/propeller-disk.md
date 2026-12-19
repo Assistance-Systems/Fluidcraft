@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Propeller disks and fans
 
 A **propeller disk** is a propeller without its blades: its thrust and torque push and swirl

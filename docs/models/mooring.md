@@ -1,4 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
 # Mooring lines and spring couplings
 
 A floating body can be held by **mooring lines**: each runs from an **anchor** fixed in the

@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Tutorial 2: A wing section in 2D (NACA 0012)
 
 You will make a 2D mesh around a NACA 0012 airfoil, run it at the flow NASA uses for its
