@@ -10,6 +10,21 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **The realizable k-ε model runs on the GPU.** The model of the pressure-based finite-volume solver (Shih et al. 1995 with the two-layer wall treatment: Wolfstein's near-wall lengths blended with Jongen's λ,
+  the realizable C_μ from the invariants of the strain and rotation, the production of the wall law in the cells next to walls) is on the device, steady and transient (Euler and BDF2, a changed time step, the
+  round trip between the host and the device), with the three wall treatments of the CPU (low y+, all y+, wall functions). `GpuKe` (`fv/src/gpu/ke.rs`, `ke.wgsl`) is a sibling of `GpuTurbulence` and `GpuSa`
+  and shares their wall-state, gradient and freezing kernels; unlike k-ω SST the ε equation is made from the k just solved (the blend, ε of the near-wall layer and the held wall cells follow from it), so the update
+  has two solves in turn, each with the assembly of what follows in its submissions. The shaders write their own 64-bit `acos` and `cos` (for C_μ) and `expm1`. Studio and the MCP server get it through *Run on*
+  automatically (a case with realizable k-ε and at least 50 000 cells now picks the GPU; the output names what keeps a case on the CPU). Still on the CPU, named in the output: the standard, RNG and
+  elliptic-blending k-ε models, Wilcox's k-ω, realizable k-ε with a non-Newtonian fluid, the curvature correction, QCR, rough walls, and the free-surface and two-fluid solvers.
+  Measured on the software device (lavapipe, no card), against the CPU with both sides' linear solves taken to the same tight tolerance: the iteration histories and fields (U, p, flux, k, ε, the blend λ) of the flat plate
+  of the NASA TMR (all three treatments, first cell at y+ 1, 5 and 30; the TMR free stream with k at its floor), a three-dimensional half channel, a quarter duct with corner cells and a moving floor, the
+  backward-facing step, transient steps (Euler, BDF2, a changed time step) and the round trips between the host and the device agree in 64-bit numbers to 2e-9 in the residuals and 1e-9 in k, ε and
+  λ at the worst (8e-9 in λ in the TMR free stream; mostly 1e-11 and better); ν_t = C_μ k²/ε, the ratio of two fields that differ by many decades, to 1.2e-8 (the CPU's own ν_t moves by 3e-5
+  when its ε solve is taken from 1e-18 to 1e-15, so ν_t is held to a looser bound than k and ε); the steady states of the plate to 2e-5. In 32-bit numbers U agrees to 2e-4, p to 2e-3, k, ε and λ to 3e-3 and ν_t
+  to 1.1e-3 with the k and ε solves taken to 1e-12 (at a normalised residual of 1e-7 the 32-bit ε solve stops after two iterations with 26 % error in the cells of small ε). Through the commands
+  (`api/tests/fv_gpu_run.rs`, a ball in a block of cells, 40 steady iterations and 8 transient steps) the probes of the device and the CPU agree to 3e-6 of the largest probe in the steady run and 2e-8 in the transient one.
+  The CPU's ε solve of this model (`solve_blended`) now takes the controls `with_transport_controls` sets, like its other equations (the same values by default).
 - **Spalart–Allmaras runs on the GPU.** The model of the pressure-based finite-volume solver (SA-noft2: one equation for ν̃, production and destruction with f_w, the c_b2 diffusion term, ν_t = ν̃ f_v1)
   is on the device, steady and transient (Euler and BDF2, a changed time step, the round trip between the host and the device), with the three wall treatments of the CPU (low y+, all y+, wall functions)
   and the model's own law of the wall (Φ in closed form from logarithms and arctangents, which the shaders write from the 64-bit operations they have), the cells next to walls held at ν̃ = κ u_τ d, the model's harmonic
