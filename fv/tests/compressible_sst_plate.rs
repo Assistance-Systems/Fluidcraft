@@ -17,7 +17,8 @@
 //!
 //! The runs are long (the first cell is a few micrometres high and the scheme explicit): they are
 //! `#[ignore]`d, `cargo test --release -p fluidcraft-fv --test compressible_sst_plate -- --ignored
-//! --test-threads=1`.
+//! --test-threads=1`. With `--features gpu` one more test runs the Mach 2 plate on the device as well and
+//! holds it to the CPU's friction (the device's iterations are the same arithmetic, see `tests/gpu_gas.rs`).
 
 use fluidcraft_case::gas::IdealGas;
 use fluidcraft_fv::compressible::turbulence::Inflow;
@@ -31,6 +32,56 @@ const T_INF: f64 = 300.0;
 const RE_PER_METRE: f64 = 15e6;
 /// Recovery factor of van Driest's correlation.
 const RECOVERY: f64 = 0.89;
+
+/// Where the iterations of a plate are made.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Device {
+    Cpu,
+    /// The GPU, 64-bit numbers: needs `--features gpu` and an adapter with 64-bit floats.
+    #[cfg(feature = "gpu")]
+    Gpu,
+}
+
+/// The iterations of one run, made on the host or on the device. The host's copy of the state follows the
+/// device's only at [`Stepper::sync`].
+enum Stepper {
+    Host,
+    #[cfg(feature = "gpu")]
+    Device(Box<fluidcraft_fv::gpu::GpuGas>),
+}
+
+impl Stepper {
+    fn new(device: Device, _e: &Euler) -> Stepper {
+        match device {
+            Device::Cpu => Stepper::Host,
+            #[cfg(feature = "gpu")]
+            Device::Gpu => {
+                let g = fluidcraft_fv::gpu::GpuGas::new(_e, fluidcraft_fv::gpu::Precision::F64).unwrap_or_else(|why| panic!("no device for the plate: {why}"));
+                println!("  device: {}", g.adapter());
+                Stepper::Device(Box::new(g))
+            }
+        }
+    }
+
+    /// One iteration; the density residual.
+    fn iterate(&mut self, e: &mut Euler) -> f64 {
+        match self {
+            Stepper::Host => e.iterate().unwrap(),
+            #[cfg(feature = "gpu")]
+            Stepper::Device(g) => g.iterate(e).unwrap_or_else(|f| panic!("{f}")),
+        }
+    }
+
+    /// Bring the device's state to the host's copy.
+    #[cfg_attr(not(feature = "gpu"), allow(unused_variables))]
+    fn sync(&mut self, e: &mut Euler) {
+        match self {
+            Stepper::Host => {}
+            #[cfg(feature = "gpu")]
+            Stepper::Device(g) => g.download(e).unwrap(),
+        }
+    }
+}
 
 /// Van Driest II: the skin friction coefficient c_f = τ_w / (½ ρ_∞ U_∞²) of the turbulent boundary
 /// layer at the momentum-thickness Reynolds number `re_theta` (free-stream density, speed and
@@ -146,13 +197,15 @@ struct Plate {
     profile: Vec<(f64, f64)>,
     iterations: usize,
     residual_drop: f64,
+    /// Wall-clock seconds of the iterations (the device's include bringing the state back for each look at the friction).
+    seconds: f64,
 }
 
 /// A plate of `case`: 0.05 m of slip wall ahead of the leading edge, the free stream at the inlet and the top, supersonic
 /// outflow behind, the wall held at its temperature. k and ω of the free stream as in the Resource (k = 9·10⁻⁹ a²,
 /// ω = 10⁻⁶ a²/ν). Iterates in chunks of 2000 until the friction at three quarters of the plate has stopped
 /// changing (below 2·10⁻⁴ in a chunk, after at least 10 000 iterations), at most `max_iter`.
-fn run_plate(case: &Case, max_iter: usize) -> Plate {
+fn run_plate(case: &Case, max_iter: usize, device: Device) -> Plate {
     let Case { mach, wall, nx, ny, first, height, length, .. } = *case;
     let lead = 0.05;
     let visc = Viscous::AIR;
@@ -233,13 +286,16 @@ fn run_plate(case: &Case, max_iter: usize) -> Plate {
     let mut iterations = 0;
     let (mut first_res, mut last_res) = (0.0f64, 0.0);
     let mut before = f64::NAN;
+    let mut stepper = Stepper::new(device, &e);
+    let started = std::time::Instant::now();
     while iterations < max_iter {
         for _ in 0..2000 {
             e.settings.limiter = if iterations < 300 { Limiter::FirstOrder } else { Limiter::Venkatakrishnan };
-            last_res = e.iterate().unwrap();
+            last_res = stepper.iterate(&mut e);
             first_res = first_res.max(last_res);
             iterations += 1;
         }
+        stepper.sync(&mut e);
         let cf = e.wall_loads("plate").unwrap()[probe].shear[0] / q;
         println!("  {iterations} iterations: residual {last_res:.3e}, c_f at x = {:.2} m {cf:.6}", face_x[probe]);
         if iterations >= 10000 && ((cf - before) / cf).abs() < 2e-4 {
@@ -247,6 +303,8 @@ fn run_plate(case: &Case, max_iter: usize) -> Plate {
         }
         before = cf;
     }
+    let seconds = started.elapsed().as_secs_f64();
+    println!("  {iterations} iterations in {seconds:.1} s on the {device:?} ({:.2} ms each)", 1e3 * seconds / iterations as f64);
     let loads = e.wall_loads("plate").unwrap();
     let x = face_x.clone();
     let cf: Vec<f64> = loads.iter().map(|l| l.shear[0] / q).collect();
@@ -262,22 +320,27 @@ fn run_plate(case: &Case, max_iter: usize) -> Plate {
             rho_w * (l.shear[0] / rho_w).sqrt() * d / visc.mu.at(l.temperature)
         })
         .collect();
-    // u⁺ against y⁺ where Re_θ is closest to 10 000
-    let at = (0..x.len()).filter(|&k| re[k] > 2000.0).min_by(|&a, &b| (re[a] - 1e4).abs().partial_cmp(&(re[b] - 1e4).abs()).unwrap()).unwrap();
-    let i = column(x[at]);
-    let (t_w, tau) = (loads[at].temperature, loads[at].shear[0]);
-    let rho_w = e.prim(i).rho * e.prim(i).temperature(&AIR) / t_w;
-    let u_tau = (tau / rho_w).sqrt();
-    let nu_w = visc.mu.at(t_w) / rho_w;
-    let cc = e.mesh.mesh.cell_centres().to_vec();
-    let profile: Vec<(f64, f64)> = (0..ny)
-        .map(|j| {
-            let c = i + nx * j;
-            (cc[c][1] * u_tau / nu_w, e.prim(c).u[0] / u_tau)
-        })
-        .collect();
-    println!("  profile at x = {:.3} m, Re_theta {:.0}, u_tau {u_tau:.2} m/s, wall density {rho_w:.4}", x[at], re[at]);
-    Plate { x, cf, re_theta: re, y_plus, profile, iterations, residual_drop: last_res / first_res }
+    // u⁺ against y⁺ where Re_θ is closest to 10 000 (none for a run cut short before the layer has grown)
+    let at = (0..x.len()).filter(|&k| re[k] > 2000.0).min_by(|&a, &b| (re[a] - 1e4).abs().partial_cmp(&(re[b] - 1e4).abs()).unwrap());
+    let profile: Vec<(f64, f64)> = match at {
+        None => Vec::new(),
+        Some(at) => {
+            let i = column(x[at]);
+            let (t_w, tau) = (loads[at].temperature, loads[at].shear[0]);
+            let rho_w = e.prim(i).rho * e.prim(i).temperature(&AIR) / t_w;
+            let u_tau = (tau / rho_w).sqrt();
+            let nu_w = visc.mu.at(t_w) / rho_w;
+            let cc = e.mesh.mesh.cell_centres().to_vec();
+            println!("  profile at x = {:.3} m, Re_theta {:.0}, u_tau {u_tau:.2} m/s, wall density {rho_w:.4}", x[at], re[at]);
+            (0..ny)
+                .map(|j| {
+                    let c = i + nx * j;
+                    (cc[c][1] * u_tau / nu_w, e.prim(c).u[0] / u_tau)
+                })
+                .collect()
+        }
+    };
+    Plate { x, cf, re_theta: re, y_plus, profile, iterations, residual_drop: last_res / first_res, seconds }
 }
 
 /// `y` at `x` by linear interpolation in the sorted `points`, None outside them.
@@ -331,8 +394,9 @@ fn compare(case: &Case, p: &Plate) -> Errors {
         .collect();
     let (cfl, vd) = (stats(&cfl), stats(&vd));
     println!(
-        "  {} iterations (residual down {:.1} orders); c_f against CFL3D SST-Vm: mean {:+.2} %, worst {:.2} %; against van Driest II: mean {:+.2} %, worst {:.2} %",
+        "  {} iterations in {:.0} s (residual down {:.1} orders); c_f against CFL3D SST-Vm: mean {:+.2} %, worst {:.2} %; against van Driest II: mean {:+.2} %, worst {:.2} %",
         p.iterations,
+        p.seconds,
         -p.residual_drop.log10(),
         100.0 * cfl.0,
         100.0 * cfl.1,
@@ -351,7 +415,7 @@ struct Limits {
 }
 
 fn check(name: &str, case: &Case, limits: Limits, max_iter: usize) {
-    let p = run_plate(case, max_iter);
+    let p = run_plate(case, max_iter, Device::Cpu);
     let e = compare(case, &p);
     println!(
         "{name}: c_f against CFL3D {:+.2} % mean, {:.2} % worst; against van Driest II {:+.2} % mean, {:.2} % worst; u+ {:?} %",
@@ -410,4 +474,30 @@ fn the_warm_plate_at_mach_5_has_the_friction_of_cfl3d_and_van_driest_ii() {
 #[ignore = "about 4 minutes on 4 cores with --release: run with --release -- --ignored"]
 fn the_insulated_plate_at_mach_5_has_the_friction_of_cfl3d_and_van_driest_ii() {
     check("Mach 5, Tw/Tinf 5.45", &MACH_5_HOT, Limits { cfl3d_mean: 0.06, cfl3d_worst: 0.065, van_driest_worst: 0.10, u: 0.05 }, 100000);
+}
+
+/// The Mach 2 plate run on the device and on the CPU: the same friction, Re_θ and iteration count (the two only differ
+/// in the order sums are made in), and the time of each. `PLATE_MAX_ITERATIONS` (default 60000, the other test's) cuts the
+/// runs short, for a trial on a software device (2000 iterations: 70 s on 4 cores and lavapipe).
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "needs a GPU with 64-bit floats; the CPU run it is compared with takes about 5 minutes on 4 cores: run with --release --features gpu -- --ignored"]
+fn the_plate_at_mach_2_on_the_gpu_is_the_plate_of_the_cpu() {
+    let max_iter = std::env::var("PLATE_MAX_ITERATIONS").ok().and_then(|v| v.parse().ok()).unwrap_or(60000);
+    let cpu = run_plate(&MACH_2, max_iter, Device::Cpu);
+    let gpu = run_plate(&MACH_2, max_iter, Device::Gpu);
+    let worst = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| (x - y).abs() / x.abs().max(y.abs()).max(1e-300)).fold(0.0, f64::max);
+    let (d_cf, d_re, d_yp) = (worst(&cpu.cf, &gpu.cf), worst(&cpu.re_theta, &gpu.re_theta), worst(&cpu.y_plus, &gpu.y_plus));
+    println!("Mach 2 plate, {} iterations: CPU {:.1} s, device {:.1} s ({:.1} times faster)", cpu.iterations, cpu.seconds, gpu.seconds, cpu.seconds / gpu.seconds);
+    println!("  the largest relative difference of c_f {d_cf:.2e}, of Re_theta {d_re:.2e}, of y+ {d_yp:.2e}");
+    assert_eq!(cpu.iterations, gpu.iterations, "the two runs stopped at different iterations");
+    // 9e-15 after 2000 iterations on a software device; the limit leaves room for another driver's contraction of products
+    assert!(d_cf < 1e-6 && d_re < 1e-6 && d_yp < 1e-6, "c_f {d_cf:e}, Re_theta {d_re:e}, y+ {d_yp:e}");
+    if cpu.iterations >= 10000 {
+        // and the references, as the CPU's run is held to them
+        let e = compare(&MACH_2, &gpu);
+        assert!(e.cfl3d.0.abs() < 0.055 && e.cfl3d.1 < 0.055, "c_f against CFL3D: mean {:+.4}, worst {:.4}", e.cfl3d.0, e.cfl3d.1);
+        assert!(e.van_driest.1 < 0.09, "c_f against van Driest II: worst {:.4}", e.van_driest.1);
+        assert!(e.u.iter().all(|d| d.abs() < 0.05), "u+ against CFL3D: {:?}", e.u);
+    }
 }
