@@ -106,7 +106,7 @@ the CPU, and the run says why before it starts.
   (145 ms, 9 times) and 16 ms on a 3D grid of 262 000 cells (136 ms, 8.5 times); laminar and inviscid flow gain 4 to 7
   times. The gain is 3 times at 20 000 cells and 2.7 times on the 9 600-cell plate, where the device's fixed cost per
   iteration is a large part of the step (the automatic choice keeps the CPU below 50 000 cells). Forces and wall reports
-  add little from 80 000 cells (VALIDATION.md has the table).
+  add 4 to 9 % at 320 000 cells and 10 to 30 % at 80 000 (VALIDATION.md has the table).
 * A case whose biggest array does not fit into one buffer that the driver lets a shader bind stays on the CPU, and the run
   says which array. Through the Direct3D 12 layer in WSL2 that is 128 MiB, about 0.6 million cells in 2D and 0.8 million in
   3D with 64-bit numbers; the card's own drivers usually allow several times that (not measured here).

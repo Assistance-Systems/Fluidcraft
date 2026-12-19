@@ -74,7 +74,7 @@ format or the command layer. The Windows package carries the newest version's no
   0 for the decay of k and ω), the wall loads to 2.7e-14, the case solver's fields and the forces of 40 steps to 2.2e-14, and a ball in a tunnel through the commands (inviscid,
   laminar, k-ω SST) to within 1e-8. On an RTX 4070 Ti (Direct3D 12 through WSL2) against the best of 4, 8, 16 and 32 threads of an i9-13900F the Mach 2 plate takes 3 to 9 times
   less per iteration on 20 000 to 320 000 cells (k-ω SST: 5.8 ms on 80 000 cells against 41, 15.5 ms on 320 000 against 145, 15.9 ms on a 3D grid of 262 144 cells against 136;
-  4 to 7 times for laminar and inviscid flow; taking the forces every step adds little from 80 000 cells), and the plate of the NASA Turbulence Modeling Resource at Mach 2
+  4 to 7 times for laminar and inviscid flow; taking the forces every step adds 4 to 9 % at 320 000 cells and 10 to 30 % at 80 000), and the plate of the NASA Turbulence Modeling Resource at Mach 2
   (20 000 iterations) runs in 51 s against 138 s, its skin friction equal to 2e-13. One array of the mesh must fit into one buffer that the driver lets a shader bind: 128 MiB
   through WSL2's Direct3D 12 layer, about 0.6 million cells in 2D and 0.8 million in 3D in 64-bit numbers (the 1600 × 800 plate stays on the CPU, named). Test files
   `fv/tests/gpu_gas.rs` and `api/tests/fv_gpu_run.rs`, benchmark `gpu_gas_bench`; the tables are in `VALIDATION.md` (Compressible flow on the GPU).
