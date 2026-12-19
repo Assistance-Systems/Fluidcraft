@@ -21,6 +21,24 @@ pub struct RunShape {
     pub heat: bool,
 }
 
+/// Where a finite-volume run is computed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum RunDevice {
+    Gpu,
+    Cpu,
+}
+
+impl RunDevice {
+    pub fn id(self) -> &'static str {
+        match self {
+            RunDevice::Gpu => "gpu",
+            RunDevice::Cpu => "cpu",
+        }
+    }
+}
+
 /// The numerics you set (`None`: automatic). Kept with the solver of the case; a run takes them
 /// at its start and, when they change while it goes, from its next iteration.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -72,6 +90,11 @@ pub struct FvNumerics {
     /// to them; the solver is limited by memory bandwidth and is faster so), else all the cores.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threads: Option<usize>,
+    /// Where a finite-volume run is computed: `None` is automatic (the GPU when the case runs on it and has at least
+    /// [`FvNumerics::GPU_MIN_CELLS`] cells, else the CPU), `Some` is yours ([`FvNumerics::set_device`], the field
+    /// `device` of `value.*`; `Gpu` that cannot be kept runs on the CPU and the run says why).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<RunDevice>,
     /// The equations the run leaves unsolved, their fields staying as they are (STAR-CCM+: Freeze
     /// Flow; Fluent: the equations switched off). Empty (the default): solve them all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -382,6 +405,37 @@ impl FvNumerics {
             v => v.map(|x| x as usize),
         };
         Ok(())
+    }
+
+    /// Below this many cells the automatic device is the CPU: a step is then so short that the GPU's fixed cost per
+    /// step (submissions and read-backs) eats its gain, and a small case does not need it.
+    pub const GPU_MIN_CELLS: usize = 50_000;
+
+    /// Whether a run of `cells` cells and the device of this case goes to the GPU when the case can run there: yours,
+    /// else automatic by [`FvNumerics::GPU_MIN_CELLS`].
+    pub fn wants_gpu(&self, cells: usize) -> bool {
+        match self.device {
+            Some(d) => d == RunDevice::Gpu,
+            None => cells >= FvNumerics::GPU_MIN_CELLS,
+        }
+    }
+
+    /// The device as a row: yours, or automatic.
+    pub fn device_row(&self) -> Resolved<RunDevice> {
+        match self.device {
+            Some(d) => Resolved::user(d),
+            None => Resolved::auto(
+                RunDevice::Gpu,
+                "fv.device",
+                format!("the GPU when the case runs on it (the run says before it starts what stays on the CPU and why) and has at least {} cells; smaller cases run on the CPU", FvNumerics::GPU_MIN_CELLS),
+                vec![],
+            ),
+        }
+    }
+
+    /// Set (`Some`) or hand back (`None`: automatic) the device.
+    pub fn set_device(&mut self, d: Option<RunDevice>) {
+        self.device = d;
     }
 
     /// The field `value.*` takes for the equations left unsolved ([`FvNumerics::frozen`]); like

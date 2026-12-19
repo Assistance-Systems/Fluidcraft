@@ -22,7 +22,7 @@ body:
     attributes:
       label: FluidCraft version
       description: Help → the version line in Studio, or `fluidcraft --version`.
-      placeholder: "0.11.1"
+      placeholder: "0.12.0"
     validations:
       required: true
   - type: dropdown

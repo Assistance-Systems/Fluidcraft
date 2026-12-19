@@ -370,14 +370,33 @@ fn change_frozen(case: &mut fluidcraft::case::Case, new: Option<&Value>) -> Resu
 /// (automatic, as the case has always been) or the CPU (yours); None for solvers that run on the
 /// CPU only.
 fn device_json(case: &fluidcraft::case::Case) -> Option<Value> {
-    let fluidcraft::case::SolverMethod::Lbm { gpu, .. } = &case.solver.method else { return None };
-    let (value, word) = if *gpu { ("gpu", "the GPU when one is found") } else { ("cpu", "the CPU") };
-    Some(json!({
-        "node": SOLVER_NODE, "field": "device", "label": "Run on", "value": value, "auto": *gpu, "locked": !*gpu,
-        "source": if *gpu { json!({"kind": "auto", "rule": "solver.device"}) } else { json!({"kind": "user"}) },
-        "choices": [{"id": "gpu", "label": "GPU"}, {"id": "cpu", "label": "CPU"}],
-        "explain": if *gpu { format!("Run on is {word} (automatic: the GPU when one is found; a GPU that cannot take the grid falls back to the CPU)") } else { format!("Run on is {word}, set by you") },
-    }))
+    use fluidcraft::case::SolverMethod;
+    let choices = json!([{"id": "gpu", "label": "GPU"}, {"id": "cpu", "label": "CPU"}]);
+    match &case.solver.method {
+        SolverMethod::Lbm { gpu, .. } => {
+            let (value, word) = if *gpu { ("gpu", "the GPU when one is found") } else { ("cpu", "the CPU") };
+            Some(json!({
+                "node": SOLVER_NODE, "field": "device", "label": "Run on", "value": value, "auto": *gpu, "locked": !*gpu,
+                "source": if *gpu { json!({"kind": "auto", "rule": "solver.device"}) } else { json!({"kind": "user"}) },
+                "choices": choices,
+                "explain": if *gpu { format!("Run on is {word} (automatic: the GPU when one is found; a GPU that cannot take the grid falls back to the CPU)") } else { format!("Run on is {word}, set by you") },
+            }))
+        }
+        // the density-based solver runs on the CPU only
+        SolverMethod::FvDensity { .. } => None,
+        _ => {
+            let r = case.solver.numerics.device_row();
+            let explain = if r.is_auto() {
+                format!("Run on is automatic: {} A case the GPU cannot take (the run names what it lacks before it starts) stays on the CPU.", match &r.source { fluidcraft_case::resolved::Source::Auto { formula, .. } => format!("{formula}."), _ => String::new() })
+            } else {
+                format!("Run on is {}, set by you. A case the GPU cannot take runs on the CPU, and the run says why before it starts.", r.value.id().to_uppercase())
+            };
+            Some(json!({
+                "node": SOLVER_NODE, "field": "device", "label": "Run on", "value": r.value.id(), "auto": r.is_auto(), "locked": r.locked,
+                "source": r.source, "choices": choices, "explain": explain,
+            }))
+        }
+    }
 }
 
 /// Set the CPU threads (a whole number) or hand them back (`None`: all the cores).
@@ -396,22 +415,31 @@ fn change_threads(case: &mut fluidcraft::case::Case, new: Option<&Value>) -> Res
 
 /// Pick the device (`"gpu"`, `"cpu"`) or hand the choice back (`None`: the GPU when one is found).
 fn change_device(case: &mut fluidcraft::case::Case, new: Option<&Value>) -> Result<(), String> {
-    let fluidcraft::case::SolverMethod::Lbm { gpu, .. } = &mut case.solver.method else {
-        return Err("the device is chosen for the lattice Boltzmann solver; the finite-volume solvers run on the CPU (their threads are the value threads)".into());
-    };
-    match new {
-        Some(v) => {
-            *gpu = match v.as_str().map(|t| t.trim().to_ascii_lowercase()) {
-                Some(t) if t == "gpu" || t.starts_with("gpu ") => true,
-                Some(t) if t == "cpu" || t.starts_with("cpu ") => false,
-                _ => return Err(format!("{v} is not a device: give \"gpu\" or \"cpu\"")),
-            };
+    let pick = |v: &Value| -> Result<bool, String> {
+        match v.as_str().map(|t| t.trim().to_ascii_lowercase()) {
+            Some(t) if t == "gpu" || t.starts_with("gpu ") => Ok(true),
+            Some(t) if t == "cpu" || t.starts_with("cpu ") => Ok(false),
+            _ => Err(format!("{v} is not a device: give \"gpu\" or \"cpu\"")),
         }
-        None => {
-            *gpu = true;
+    };
+    match &mut case.solver.method {
+        fluidcraft::case::SolverMethod::Lbm { gpu, .. } => {
+            *gpu = match new {
+                Some(v) => pick(v)?,
+                None => true,
+            };
+            Ok(())
+        }
+        fluidcraft::case::SolverMethod::FvDensity { .. } => Err("the density-based solver runs on the CPU only".into()),
+        _ => {
+            let d = match new {
+                Some(v) => Some(if pick(v)? { fluidcraft_case::numerics::RunDevice::Gpu } else { fluidcraft_case::numerics::RunDevice::Cpu }),
+                None => None,
+            };
+            case.solver.numerics.set_device(d);
+            Ok(())
         }
     }
-    Ok(())
 }
 
 /// How many steps Step runs, automatic (one) when the case has no count of yours.
@@ -557,7 +585,7 @@ pub fn solver_get(case: &fluidcraft::case::Case, node: &str, field: &str) -> Opt
             None => Ok(frozen_json(case)),
             Some(why) => Err(why.into()),
         },
-        ("device", _) => device_json(case).ok_or_else(|| "the device is chosen for the lattice Boltzmann solver; the finite-volume solvers run on the CPU (their threads are the value threads)".to_string()),
+        ("device", _) => device_json(case).ok_or_else(|| "the density-based solver runs on the CPU only (its threads are the value threads)".to_string()),
         (f, _) => match (case.solver.numerics.row(f, case.numerics_shape()), case.numerics_refused()) {
             (Some(r), None) => Ok(numerics_json(&r)),
             (Some(_), Some(why)) => Err(why.into()),

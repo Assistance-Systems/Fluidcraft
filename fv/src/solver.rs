@@ -146,6 +146,37 @@ pub struct FvSolver {
     broadband: Option<crate::broadband::BroadbandRun>,
     /// The sun's heat on the walls, if the physics has a solar load ([`crate::solar`]).
     solar: Option<crate::solar::SolarRun>,
+    /// The run on the GPU, when [`FvSolver::use_gpu`] asked for it.
+    #[cfg(feature = "gpu")]
+    gpu: GpuLink,
+}
+
+/// The device side of a run on the GPU ([`FvSolver::use_gpu`]): the solver of the flow
+/// ([`crate::gpu::GpuSimple`]) is made at the first step (a run in time needs its time level
+/// from the host first) and keeps the flow while the run goes; the host's copy is read back at
+/// the end of every step, which is what scenes, reports, forces and restart files see.
+#[cfg(feature = "gpu")]
+#[derive(Default)]
+struct GpuLink {
+    /// What the run was asked for: the device and the arithmetic.
+    wanted: Option<GpuWanted>,
+    /// The operators and the uploaded mesh, while no solver is made on them.
+    parked: Option<crate::gpu::FvDevice>,
+    /// The solver on the device.
+    dev: Option<crate::gpu::GpuSimple>,
+    /// The device is ahead of the host's fields (an iteration ran since the last read-back).
+    ahead: bool,
+    /// Why the run went back to the CPU, until [`FvSolver::take_gpu_fallback`] takes it.
+    fell_back: Option<String>,
+    /// The adapter the flow runs on.
+    adapter: String,
+    /// Why the GPU was asked for and is not used (what the run says it runs on).
+    not_used: Option<String>,
+}
+
+#[cfg(feature = "gpu")]
+struct GpuWanted {
+    mixed: bool,
 }
 
 /// The numerics a finite-volume solver was built with (the automatic ones).
@@ -503,7 +534,124 @@ impl FvSolver {
         no(self.sliding.is_some(), "a sliding zone");
         no(self.fire.is_some() || self.reactions.is_some(), "fires or reactions");
         no(self.overset.is_some(), "a body mesh that follows the bodies");
+        no(self.solar.is_some(), "a solar load on the walls");
+        no(self.film.is_some(), "a liquid film on the walls");
+        no(self.ventilation.is_some(), "age of air, humidity or comfort");
+        no(self.mixing.is_some(), "mixing planes between blade rows");
         v
+    }
+
+    /// Run the flow on the GPU (cargo feature `gpu`): the steps' iterations go to the device and the host's copy of the
+    /// fields is read back at the end of every step. `mixed` takes the pressure solve's multigrid cycle in 32-bit numbers
+    /// (the numbers stay 64-bit; the CPU's mixed precision, [`crate::solve::Arith::Mixed`], is the same idea). `Err` says
+    /// in plain words why this case stays on the CPU: what [`FvSolver::gpu_blockers`] names, no adapter, an adapter
+    /// without 64-bit floats in its shaders, or a mesh that does not fit its memory; a software adapter (a CPU pretending
+    /// to be a GPU) counts only with `software_ok`. Otherwise the adapter's name.
+    #[cfg(feature = "gpu")]
+    pub fn use_gpu(&mut self, mixed: bool, software_ok: bool) -> Result<String, String> {
+        let tried = (|| {
+            let blockers = self.gpu_blockers();
+            if !blockers.is_empty() {
+                return Err(format!("the GPU solver does not have: {}", blockers.join("; ")));
+            }
+            let ctx = crate::gpu::context().map_err(|e| format!("no GPU found ({e})"))?;
+            if !software_ok && ctx.adapter_name.contains("Cpu") {
+                return Err(format!("only a software adapter was found ({})", ctx.adapter_name));
+            }
+            if !ctx.supports(crate::gpu::Precision::F64) {
+                return Err(format!("{} has no 64-bit floats in its shaders", ctx.adapter_name));
+            }
+            let dev = crate::gpu::FvDevice::new(&ctx, &self.flow.m, crate::gpu::Precision::F64).map_err(|e| format!("the mesh does not go onto {} ({e})", ctx.adapter_name))?;
+            Ok((ctx.adapter_name.clone(), dev))
+        })();
+        match tried {
+            Ok((name, dev)) => {
+                self.gpu = GpuLink { wanted: Some(GpuWanted { mixed }), parked: Some(dev), adapter: name.clone(), ..GpuLink::default() };
+                Ok(name)
+            }
+            Err(why) => {
+                self.gpu = GpuLink { not_used: Some(why.clone()), ..GpuLink::default() };
+                Err(why)
+            }
+        }
+    }
+
+    /// Whether the flow is iterated on the GPU now.
+    #[cfg(feature = "gpu")]
+    pub fn gpu_active(&self) -> bool {
+        self.gpu.wanted.is_some()
+    }
+
+    /// Why the run went back to the CPU in the middle of the run, once.
+    #[cfg(feature = "gpu")]
+    pub fn take_gpu_fallback(&mut self) -> Option<String> {
+        self.gpu.fell_back.take()
+    }
+
+    /// Make the device's solver from the host's fields if there is none yet.
+    #[cfg(feature = "gpu")]
+    fn gpu_ensure(&mut self) {
+        if self.gpu.wanted.is_none() || self.gpu.dev.is_some() {
+            return;
+        }
+        let Some(dev) = self.gpu.parked.take() else { return };
+        let mixed = self.gpu.wanted.as_ref().is_some_and(|w| w.mixed);
+        match crate::gpu::GpuSimple::from_device(dev, &self.flow) {
+            Ok(mut g) => {
+                g.options.pressure = crate::gpu::DeviceMethod::amg(mixed);
+                self.gpu.dev = Some(g);
+            }
+            Err(e) => self.gpu_fall_back(format!("the solver could not be made on the GPU ({e})")),
+        }
+    }
+
+    /// Go on on the CPU from the host's fields.
+    #[cfg(feature = "gpu")]
+    fn gpu_fall_back(&mut self, why: String) {
+        self.gpu = GpuLink { fell_back: Some(why.clone()), not_used: Some(why), ..GpuLink::default() };
+    }
+
+    /// Read the device's fields back into the host's flow.
+    #[cfg(feature = "gpu")]
+    fn gpu_pull(&mut self) {
+        if !self.gpu.ahead {
+            return;
+        }
+        let Some(g) = self.gpu.dev.as_ref() else { return };
+        match g.to_host(&mut self.flow) {
+            Ok(()) => self.gpu.ahead = false,
+            Err(e) => self.gpu_fall_back(format!("the fields could not be read back from the GPU ({e})")),
+        }
+    }
+
+    /// Hand the device's operators back (they keep the uploaded mesh and the compiled kernels) so that its solver is made
+    /// again from the host's fields at the next step: the numerics changed, or the host's fields did.
+    #[cfg(feature = "gpu")]
+    fn gpu_remake(&mut self) {
+        self.gpu_pull();
+        if let Some(g) = self.gpu.dev.take() {
+            self.gpu.parked = Some(g.into_device());
+        }
+    }
+
+    /// One outer iteration on the device, or None when the run is on the CPU.
+    #[cfg(feature = "gpu")]
+    fn gpu_iterate(&mut self) -> Option<crate::simple::Residuals> {
+        self.gpu_ensure();
+        let limit = self.flow.limit_convection;
+        let g = self.gpu.dev.as_mut()?;
+        g.limit_convection = limit;
+        match g.try_iterate() {
+            Ok(r) => {
+                self.gpu.ahead = true;
+                Some(r)
+            }
+            Err(e) => {
+                // the device's fields of this step are lost: the host's are those of the last read-back
+                self.gpu_fall_back(format!("an iteration failed on the GPU ({e})"));
+                None
+            }
+        }
     }
 
     /// Build the solver for region `region` of `setup` on `mesh`, whose patch names are the
@@ -1234,6 +1382,8 @@ impl FvSolver {
             film,
             broadband,
             solar,
+            #[cfg(feature = "gpu")]
+            gpu: GpuLink::default(),
         };
         s.sync_fields();
         Ok(s)
@@ -1776,6 +1926,9 @@ impl Checkpointable for FvSolver {
     }
 
     fn load(&mut self, r: &mut Reader) -> Result<(), CheckpointError> {
+        // the host's fields change under the device's solver: it is made again from them at the next step
+        #[cfg(feature = "gpu")]
+        self.gpu_remake();
         if r.u64("cells")? as usize != self.flow.m.n_cells() {
             return Err(CheckpointError::Mismatch("the checkpoint is for another mesh".into()));
         }
@@ -2043,6 +2196,16 @@ impl Solver for FvSolver {
                 None => self.flow.start_transient(dt, self.time_scheme),
                 Some(_) => self.flow.set_dt(dt),
             }
+            // the device's solver is made before the host stores its old level: it stores its own
+            #[cfg(feature = "gpu")]
+            {
+                self.gpu_ensure();
+                if let Some(g) = self.gpu.dev.as_mut() {
+                    if let Err(e) = g.set_dt(dt).and_then(|_| g.begin_step()) {
+                        self.gpu_fall_back(format!("a time step could not be started on the GPU ({e})"));
+                    }
+                }
+            }
             self.flow.begin_step();
             if let Some(c) = self.cht.as_mut() {
                 c.begin_step(dt, self.time_scheme);
@@ -2112,7 +2275,14 @@ impl Solver for FvSolver {
         if let Some(f) = &self.film {
             crate::film::case::to_gas(f, &mut self.flow);
         }
-        let r = self.flow.iterate();
+        #[cfg(feature = "gpu")]
+        let on_device = self.gpu_iterate();
+        #[cfg(not(feature = "gpu"))]
+        let on_device: Option<crate::simple::Residuals> = None;
+        let r = match on_device {
+            Some(r) => r,
+            None => self.flow.iterate(),
+        };
         if let Some(rx) = self.reactions.as_mut() {
             rx.after_iteration(&self.flow);
         }
@@ -2128,7 +2298,18 @@ impl Solver for FvSolver {
         };
         self.outer += 1;
         self.last = Some(r);
-        self.check_finite()?;
+        // the device's fields are on the device: a residual that is not a number brings them back for the error
+        #[cfg(feature = "gpu")]
+        if self.gpu.ahead && !(r.p.is_finite() && r.u.iter().take(self.flow.dims).all(|x| x.is_finite())) {
+            self.gpu_pull();
+        }
+        #[cfg(feature = "gpu")]
+        let device_ahead = self.gpu.ahead;
+        #[cfg(not(feature = "gpu"))]
+        let device_ahead = false;
+        if !device_ahead {
+            self.check_finite()?;
+        }
         // Steady: one iteration per pseudo step. Transient: until the step has converged.
         // the solids' temperatures too, when the run has conducting solids
         let converged = !self.transient || (r.below(self.flow.dims, self.step_tolerance) && solid_residual < self.step_tolerance);
@@ -2138,6 +2319,16 @@ impl Solver for FvSolver {
         })
     }
     fn end_step(&mut self) -> Result<StepInfo, SolverError> {
+        #[cfg(feature = "gpu")]
+        {
+            // the host sees the fields of the step just made: read back, then the device's time moves on with the host's
+            self.gpu_pull();
+            if self.transient {
+                if let Some(g) = self.gpu.dev.as_mut() {
+                    let _ = g.end_step();
+                }
+            }
+        }
         self.steps += 1;
         let cfl = if self.transient {
             self.flow.end_step();
@@ -2174,6 +2365,19 @@ impl Solver for FvSolver {
     fn fields(&self) -> &dyn FieldSource {
         self
     }
+    #[cfg(feature = "gpu")]
+    fn device_label(&self) -> Option<String> {
+        if self.gpu.wanted.is_some() {
+            let mixed = self.gpu.wanted.as_ref().is_some_and(|w| w.mixed);
+            Some(format!("GPU, {}, 64-bit numbers{}", self.gpu.adapter, if mixed { " (the pressure solve's multigrid cycle in 32-bit)" } else { "" }))
+        } else {
+            self.gpu.not_used.as_ref().map(|why| format!("CPU (GPU not used: {why})"))
+        }
+    }
+    #[cfg(feature = "gpu")]
+    fn take_device_note(&mut self) -> Option<String> {
+        self.take_gpu_fallback().map(|why| format!("the run goes on the CPU from here: {why}"))
+    }
     fn courant(&self, dt: f64) -> Option<(f64, f64)> {
         self.transient.then(|| self.flow.courant_stats(dt))
     }
@@ -2182,6 +2386,9 @@ impl Solver for FvSolver {
         self.transient.then(|| fluidcraft_case::solver::CourantSpot::of(&co, self.flow.m.mesh.cell_centres(), None)).flatten()
     }
     fn set_numerics(&mut self, n: &fluidcraft_case::numerics::FvNumerics) {
+        // the device's solver has the relaxation, the schemes and the linear controls as they were made
+        #[cfg(feature = "gpu")]
+        self.gpu_remake();
         let st = &self.flow.settings;
         let turbulence = self.flow.turbulence.as_ref().and_then(|t| t.model.relaxation());
         let own = *self.own_numerics.get_or_insert(OwnNumerics {

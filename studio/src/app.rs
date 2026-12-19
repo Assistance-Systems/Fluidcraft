@@ -3601,8 +3601,13 @@ impl Studio {
     }
 
     /// Run on the GPU (`true`) or the CPU: the solver's Device value, set as an agent would.
-    fn set_device(&mut self, gpu: bool) {
-        match self.exec("value.set", serde_json::json!({"node": "solvers/solver", "field": "device", "value": if gpu { "gpu" } else { "cpu" }})) {
+    fn set_device(&mut self, gpu: Option<bool>) {
+        let result = match gpu {
+            Some(g) => self.exec("value.set", serde_json::json!({"node": "solvers/solver", "field": "device", "value": if g { "gpu" } else { "cpu" }})),
+            // the finite-volume solver's automatic device
+            None => self.exec("value.reset", serde_json::json!({"node": "solvers/solver", "field": "device"})),
+        };
+        match result {
             Ok(v) => self.info(v["explain"].as_str().unwrap_or("").to_string()),
             Err(e) => self.error(e),
         }
@@ -3678,7 +3683,7 @@ impl Studio {
     }
 
     fn solver_props(&mut self, ui: &mut egui::Ui) {
-        let mut device_pick = None;
+        let mut device_pick: Option<Option<bool>> = None;
         let mut threads_pick: Option<(String, Option<serde_json::Value>)> = None;
         let threads_row = fluidcraft_api::values::solver_rows(&self.session.case, false).into_iter().find(|r| r["field"] == "threads");
         let mut set = None;
@@ -3731,7 +3736,7 @@ impl Studio {
                         ui.selectable_value(&mut g, true, "GPU");
                         ui.selectable_value(&mut g, false, "CPU");
                         if g != *gpu {
-                            device_pick = Some(g);
+                            device_pick = Some(Some(g));
                         }
                     });
                     ui.end_row();
@@ -3752,6 +3757,19 @@ impl Studio {
                     if (t, m) != (*time, *turbulence) {
                         set = Some(SolverMethod::FvRans { time: t, turbulence: m });
                     }
+                    field(ui, "Device").on_hover_text("Auto: the GPU when the case runs on it and has enough cells, else the CPU. A case the GPU cannot take runs on the CPU, and the run says why before it starts. (STAR-CCM+: GPGPU usage; Fluent: Native GPU Solver)");
+                    ui.horizontal(|ui| {
+                        use fluidcraft_case::numerics::RunDevice;
+                        let set = self.session.case.solver.numerics.device;
+                        let mut pick = set;
+                        ui.selectable_value(&mut pick, None, "Auto");
+                        ui.selectable_value(&mut pick, Some(RunDevice::Gpu), "GPU");
+                        ui.selectable_value(&mut pick, Some(RunDevice::Cpu), "CPU");
+                        if pick != set {
+                            device_pick = Some(pick.map(|d| d == RunDevice::Gpu));
+                        }
+                    });
+                    ui.end_row();
                 }
                 SolverMethod::FvDensity { flux, time } => {
                     field(ui, "Time").on_hover_text("Steady: iterations with local time steps to a steady state. Transient: time-accurate steps of the physics' time step (the solver sub-cycles at its stable time step).");

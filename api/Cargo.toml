@@ -11,7 +11,7 @@ fluidcraft = { path = "..", features = ["gpu", "schema"] }
 fluidcraft-case = { path = "../case", features = ["schema"] }
 fluidcraft-acoustics = { path = "../acoustics" }
 fluidcraft-advisor = { path = "../advisor", features = ["schema"] }
-fluidcraft-fv = { path = "../fv" }
+fluidcraft-fv = { path = "../fv", features = ["gpu"] }
 fluidcraft-fsi = { path = "../fsi" }
 fluidcraft-mesh = { path = "../mesh" }
 fluidcraft-overset = { path = "../overset" }
