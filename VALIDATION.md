@@ -111,8 +111,8 @@ redraws the charts.
 | Cylinder, Re = 20, finite-volume solver | SIMPLEC on Gmsh quadrilaterals | C_D +0.02 %, Δp −0.09 %, C_L −2.7 % (248 cylinder faces) |
 | Cylinder, Re = 100, finite-volume solver | Transient (PIMPLE, BDF2) | max C_D 3.2218 and St 0.3006, both inside the benchmark band; max C_L −1.2 % below it (input h = D/20) |
 | Lid-driven cavity, Re = 100, finite-volume solver | SIMPLEC against Ghia et al. | Centreline velocity within 0.005 of the reference on quads and polygons |
-| Flat plate, finite-volume RANS (NASA TMR) | Turbulent skin friction with four RANS models and three wall treatments, against NASA's codes (k-ε, which TMR lacks, against TMR's SST and SA) | C_f at x = 0.97 with the sublayer resolved: k-ω SST −2.2 to −4.3 %, Spalart–Allmaras +0.3 to +2.3 %, realizable k-ε −1.3 to −3.4 %, Wilcox k-ω −0.6 to −2.8 %. First cell in the log layer (all y+, wall functions): SST −0.7 and −0.1 %, k-ε 0.0 to −2.4 %, k-ω +0.6 to +2.8 %, Spalart–Allmaras +0.7 to +0.9 %. In the buffer layer (first cell at y+ 3–10) up to +8 % for Spalart–Allmaras. All four partial (sections below) |
-| Backward-facing step, Re_H = 36 000, finite-volume solver | k-ω SST on separated flow: reattachment, C_f, C_p, velocity profiles (TMR case) | x_r/H 6.43: 1.7 % short of CFL3D SST, 2.8 % past the experiment (SST reattaches late in CFL3D too); C_f 3–7 % below CFL3D on the attached walls (y+ 0.5) |
+| Flat plate, finite-volume RANS (NASA TMR) | Turbulent skin friction with four RANS models and three wall treatments, against NASA's codes (k-ε, which TMR lacks, against TMR's SST and SA) | C_f at x = 0.97 with the sublayer resolved: k-ω SST −0.04 to −1.05 % (y+ 0.05 to 2; +1.4 % on the plate from the inlet), Spalart–Allmaras +0.3 to +2.3 %, realizable k-ε −1.3 to −3.4 %, Wilcox k-ω −0.6 to −2.8 %. First cell in the log layer (all y+, wall functions): SST +1.0 and +1.5 %, k-ε 0.0 to −2.4 %, k-ω +0.6 to +2.8 %, Spalart–Allmaras +0.7 to +0.9 %. In the buffer layer (first cell at y+ 3–10) up to +8 % for Spalart–Allmaras. k-ω SST validated since 2026-12-19 (the cell mean of its ω sources next to walls, section below); the other three partial |
+| Backward-facing step, Re_H = 36 000, finite-volume solver | k-ω SST on separated flow: reattachment, C_f, C_p, velocity profiles (TMR case) | x_r/H 6.36 (coarse) to 6.40 (fine): 2.2–2.8 % short of CFL3D SST, 1.6–2.2 % past the experiment (CFL3D: 4.5 % past); C_f within 4 % of CFL3D on the attached walls (within 0.4 % ahead of the step) |
 | Flat plate transition, ERCOFTAC T3A and T3A− (finite-volume RANS) | k-ω SST with Menter's γ transition model under decaying free-stream turbulence: transition against the measured places, skin friction against the station data (not shipped; the user fetches them) | T3A: transition ends at Re_x 2.6e5 (measured 2.7e5), starts 13 % late; turbulent C_f within 3 %, laminar C_f up to 12 % high. T3A−: starts 7 % early, then turns turbulent far quicker than measured. Partial |
 | Heated cavity, Ra 10³–10⁶ (de Vahl Davis), finite-volume solver | Energy equation and Boussinesq buoyancy in natural convection | Mean Nusselt number +0.01 % (Ra 10³), +0.23 % (10⁴), +0.08 % (10⁵), +0.36 % (10⁶; +0.07 % against Le Quéré's spectral solution) |
 | Heated flat plate, turbulent (Kays & Crawford), finite-volume solver | Turbulent heat transfer with k-ω SST, resolved sublayer and thermal wall function | Stanton number +3.4 to +9.5 % (resolved) and +0.7 to +5.5 % (wall function) against Kays & Crawford, Re_x 2.5·10⁶–7.5·10⁶ (+3 to +7 % and +1 to +3 % up to its range, 5·10⁶); wall function within 0.7 % of Reynolds' analogy |
@@ -521,16 +521,17 @@ treatments).
 
 | Mesh | Cells | y+ of the first cell at x = 1 | C_f at x = 0.97 | vs TMR |
 |---|---|---|---|---|
-| plate from the inlet, 60 × 80 | 4 800 | 1 | 0.002645 | −2.7 % |
-| TMR layout, (16 + 60) × 80 | 6 080 | 2 | 0.002578 | −5.1 % |
-| TMR layout, (16 + 60) × 80 | 6 080 | 1 | 0.002601 | −4.3 % |
-| TMR layout, (32 + 120) × 80 | 12 160 | 1 | 0.002599 | −4.4 % |
-| TMR layout, (16 + 60) × 80 | 6 080 | 0.25 | 0.002659 | −2.2 % |
-| TMR layout, (16 + 60) × 100 | 7 600 | 0.05 | 0.002694 | −0.8 % |
+| plate from the inlet, 60 × 80 | 4 800 | 1 | 0.002755 | +1.4 % |
+| TMR layout, (16 + 60) × 80 | 6 080 | 2 | 0.002689 | −1.05 % |
+| TMR layout, (16 + 60) × 80 | 6 080 | 1 | 0.002707 | −0.37 % |
+| TMR layout, (32 + 120) × 80 | 12 160 | 1 | 0.002706 | −0.41 % |
+| TMR layout, (16 + 60) × 160 | 12 160 | 1 | 0.002711 | −0.25 % |
+| TMR layout, (16 + 60) × 80 | 6 080 | 0.25 | 0.002716 | −0.05 % |
+| TMR layout, (16 + 60) × 100 | 7 600 | 0.05 | 0.002716 | −0.04 % |
 | FUN3D on TMR's 69 × 49 grid | 3 264 | | 0.002653 | −2.4 % |
 | FUN3D on TMR's 137 × 97 grid | 13 056 | | 0.002691 | −1.0 % |
 
-Two changes brought the model here. **Bounded convection of k and ω.** The unbounded
+Three changes brought the model here. **Bounded convection of k and ω.** The unbounded
 linear-upwind correction overshot at the leading edge, where ω falls by orders of magnitude
 over a few cells; k and ω hit their floors, the production limiter (10 β* k ω) then switched
 production off, and on TMR's layout the boundary layer stayed laminar over the whole plate
@@ -541,11 +542,32 @@ straight line, so its diffusion flux there uses that profile (bounded by the pur
 factor). This halved the sensitivity to the first cell's height: on the plate from the inlet
 at y+ 1 the error went from about −5 % to −2.7 %, on TMR's layout from −6.5 % to −4.3 %.
 
-What remains is a dependence on the first cell's height on TMR's layout, the same at twice
-the resolution along the plate. The profiles at x = 0.97 against TMR's show where it comes
-from: in the buffer layer (y+ 1 to 10) ω is 10–20 % high and k 20–45 % low, ν_t is about
-30 % low at y+ 5, and u+ carries the resulting offset into the log layer. At y+ 0.25 the
-result is as close to the reference as FUN3D at a similar cell count.
+What was left after that was a dependence on the first cell's height on TMR's layout, the
+same at twice the resolution along the plate (−4.3 % at y+ 1, −2.2 % at y+ 0.25). Profiles at
+x = 0.97 showed where it came from: in the buffer layer (y+ 1 to 10) ω was 10–30 % high and k
+20–45 % low, ν_t about half of the profile on a fine mesh at y+ 5, and u+ carried the offset
+into the log layer. **The cell mean of the ω sources next to walls** closes it. The sources
+of ω (production γS², destruction βω²) were evaluated at the cell centre. In the viscous
+sublayer ω = 6ν/(β₁y²), so ω^(−1/2) is linear in the wall distance, and the mean of the
+destruction over the second cell of a mesh that grows by 12 % per cell is about 1.5 times its
+value at the centre. With the centre value the discrete solution settled at an ω that was too
+high to compensate, and ν_t too low. Both sources now carry the mean of ω⁻² over the cell's
+extent in the wall distance, taken from the profile ω^(−1/2) that is piecewise linear through
+the cell's lowest face, centre and highest face, divided by its centre value; the factor is 1
+in wall cells and in cells whose centre is not strictly inside that range (two walls at equal
+distance, a symmetry plane), and it is bounded by the factor of the exact 1/y² profile. It is
+exact for ω ∝ 1/y² and for ω ∝ 1/y (both sources scale with y⁻² there), so the log layer's
+balance is untouched; correcting the destruction alone over-corrected (C_f +2.2 % at y+ 1)
+because it unbalances the log layer. The cross-diffusion term is not changed. Test
+`fv/tests/sst_near_wall.rs` checks the balance of the sources for both profiles (residual
+4e-15) and that the middle of a channel does not depend on the last digit of the wall
+distance. The result: C_f stays within 1.1 % of TMR from y+ 2 down to y+ 0.05 (a spread of 1
+point, before 3), and neither 120 columns along the plate (−0.41 %) nor 160 rows (−0.25 %)
+moves it by more than 0.15 points. At y+ 1 the plate from the inlet lies 1.8 points above
+the one with TMR's layout; the two differ in how the boundary layer starts, as they did before
+(1.6 points). The factor acts in every SST run with a resolved wall (the density-based
+solver, the heated plate and the backward-facing step below): their C_f moved up by 3 to 6
+points, and the tolerances of those cases were set again.
 
 **Positive k and ω on rough meshes.** On the automated mesh of a sphere, where the snapped
 prism layers thin to 15 % next to some wall cells, k and ω still went negative within three
@@ -568,20 +590,22 @@ layer, as STAR-CCM+'s and Fluent's all-y+ treatments are.
 
 | Mesh | Wall treatment | Wall y+ (range) | C_f at x = 0.97 | vs TMR |
 |---|---|---|---|---|
-| TMR layout, (16 + 60) × 80, y+ 1 | low y+ | 1.0 (0.9–2.2) | 0.002601 | −4.3 % |
-| TMR layout, (16 + 60) × 80, y+ 1 | all y+ | 1.0 (0.9–2.2) | 0.002600 | −4.3 % |
-| TMR layout, (16 + 60) × 30, y+ 40 | all y+ | 41 (38–69) | 0.002699 | −0.7 % |
-| TMR layout, (16 + 60) × 30, y+ 40 | wall functions | 41 (38–69) | 0.002713 | −0.1 % |
+| TMR layout, (16 + 60) × 80, y+ 1 | low y+ | 1.0 (0.9–2.2) | 0.002707 | −0.4 % |
+| TMR layout, (16 + 60) × 80, y+ 1 | all y+ | 1.0 (0.95–2.24) | 0.002707 | −0.4 % |
+| TMR layout, (16 + 60) × 30, y+ 40 | all y+ | 41 (38–69) | 0.002745 | +1.0 % |
+| TMR layout, (16 + 60) × 30, y+ 40 | wall functions | 41 (38–69) | 0.002758 | +1.5 % |
 
-On 30 rows instead of 80 the wall functions land closer to the reference than the resolved
-wall. That is the flat plate being the flow the law of the wall describes (an equilibrium
-boundary layer, no pressure gradient), not a general result: with pressure gradients and
-separation, wall functions lose accuracy (see the backward-facing step). All y+ does not
-change the y+ 1 result, since its weight is close to zero there. Expect turbulent skin
-friction 4–5 % low at y+ 1–2 and within about 2 % at y+ 0.25 or below with a resolved wall,
-and within 1 % at y+ 30–70 on attached flow with wall functions or all y+. A RANS run reports
+On 30 rows instead of 80 the two wall treatments land 1.0 and 1.5 % above the reference, the
+resolved wall 0.4 % below it. That is the flat plate being the flow the law of the wall
+describes (an equilibrium boundary layer, no pressure gradient), not a general result: with
+pressure gradients and separation, wall functions lose accuracy (see the backward-facing
+step). The factor on the ω sources acts above the wall cells of this coarse mesh too and moved
+both results up by 1.7 points (they were −0.7 and −0.1 %); that was not looked into further.
+All y+ does not change the y+ 1 result, since its weight is close to zero there. Expect
+turbulent skin friction within about 1 % of TMR's at y+ 0.05–2 with a resolved wall and
+within 1.5 % at y+ 30–70 on attached flow with wall functions or all y+. A RANS run reports
 the wall y+ it ended with and says when the mesh does not suit the wall treatment. Status:
-partial.
+validated (partial before 2026-12-19: C_f 4–5 % low at y+ 1–2).
 
 ### Spalart–Allmaras: zero-pressure-gradient flat plate
 
@@ -628,9 +652,10 @@ compressible at M = 0.2 and sits 0.87 % below the incompressible codes at x = 0.
 On TMR's layout the boundary layer turns turbulent by itself right behind the leading edge: at
 x = 0.05 C_f is already three times the laminar value, and once the 0.87 % compressibility
 offset is taken off, the difference along the plate is +1.2 % at x = 0.05 and within 0.7 % from
-x = 0.1 on. C_f depends much less on the first cell's height than with SST (+0.25 %, +0.6 % and
-+1.4 % at y+ 0.25, 1 and 2, against −2.2 %, −4.3 % and −5.1 % for SST): next to the wall ν̃
-grows linearly (κ u_τ y), which the cells represent exactly, where SST's ω grows like 1/y².
+x = 0.1 on. C_f depends little on the first cell's height (+0.25 %, +0.6 % and +1.4 % at y+
+0.25, 1 and 2; for SST −0.05 %, −0.4 % and −1.05 % since 2026-12-19, −2.2 %, −4.3 % and −5.1 %
+before): next to the wall ν̃ grows linearly (κ u_τ y), which the cells represent exactly,
+where SST's ω grows like 1/y², which the cell mean of its sources now takes into account.
 
 Two parts of the model make it accurate with the first cell in the buffer layer and beyond.
 **The eddy viscosity on the faces of the momentum equation.** The momentum equation takes
@@ -855,21 +880,27 @@ model and wall treatment.
 
 | Mesh | Cells | y+ | Wall treatment | x_r/H | vs experiment | vs CFL3D SST | C_f vs CFL3D ahead of the step |
 |---|---|---|---|---|---|---|---|
-| coarse | 11 744 | 0.96 | LowYPlus | 6.453 | +0.19 (+3.1 %) | −0.09 (−1.4 %) | −6.1 to −6.4 % |
-| coarse | 11 744 | 0.96 | AllYPlus | 6.453 | +0.19 (+3.1 %) | −0.09 (−1.4 %) | −6.1 to −6.4 % |
-| fine | 46 976 | 0.49 | LowYPlus | 6.434 | +0.17 (+2.8 %) | −0.11 (−1.7 %) | −3.0 to −3.4 % |
+| coarse | 11 744 | 1.00 | LowYPlus | 6.360 | +0.10 (+1.6 %) | −0.18 (−2.8 %) | −0.4 to +0.1 % |
+| coarse | 11 744 | 1.00 | AllYPlus | 6.360 | +0.10 (+1.6 %) | −0.18 (−2.8 %) | −0.4 to +0.1 % |
+| fine | 46 976 | 0.50 | LowYPlus | 6.397 | +0.14 (+2.2 %) | −0.15 (−2.2 %) | −0.3 to +0.2 % |
 | CFL3D SSTm, TMR's second-finest grid | ≈ 320 000 | | | 6.543 | +0.28 (+4.5 %) | | |
 
-Against CFL3D the reattachment is 1.4–1.7 % short, C_p agrees within 0.015 and the velocity
-profiles within 0.011 rms. C_f is low on the attached walls before and after the bubble: 6 %
-ahead of the step and 8–10 % in the recovery at y+ ≈ 1, 3 % and 4–7 % at y+ ≈ 0.5, the flat
-plate's dependence on the height of the wall cells (above). Against the experiment SST
-reattaches late in both codes (FluidCraft +0.17 to +0.19 H, CFL3D +0.28 H, the measured band
-±0.10 H) and gives a backflow a third stronger than measured; the velocity profiles differ
-from the measured ones by as much as CFL3D's do.
+Against CFL3D the reattachment is 2.2–2.8 % short (0.15–0.18 H), C_p agrees within 0.015 and
+the velocity profiles within 0.010 rms. **C_f agrees with CFL3D's within 0.4 % ahead of the
+step, within 3 % at the strongest backflow and within 3 % (coarse grid) and 4 % (fine grid) in
+the recovery.** Before 2026-12-19 it was 6 % low ahead of the step and 8–10 % low in the
+recovery at y+ ≈ 1 (3 % and 4–7 % at y+ ≈ 0.5): the flat plate's dependence on the height of
+the wall cells (above), closed by the cell mean of the ω sources next to walls. The same
+change moved the reattachment 0.09 H (coarse) and 0.04 H (fine) shorter, from +0.19 and
++0.17 H past the experiment to +0.10 and +0.14 H (the measured band is ±0.10 H), and farther
+from CFL3D's 6.54; the shortfall against CFL3D has not been looked into (TMR's grid, its
+time-accurate run and the details of its SST variant differ from ours). SST in CFL3D
+reattaches +0.28 H late. Both give a backflow about a third stronger than measured (+36 %
+here, +40 % in CFL3D), and the velocity profiles differ from the measured ones by as much as
+CFL3D's do.
 
-SIMPLEC with α_u = 0.8, α_p = 1.0 settles the coarse grid in about 1 800 iterations and the
-fine grid in about 6 300; the run stops once the reattachment point and the recovery's wall
+SIMPLEC with α_u = 0.8, α_p = 1.0 settles the coarse grid in about 1 900 iterations and the
+fine grid in about 6 100; the run stops once the reattachment point and the recovery's wall
 shear have stopped changing, with every residual below 4e-4. The recovery settles last, and
 more slowly the finer the grid: the coarse run leaves about 2 % in C_f at x/H = 36, the fine
 run 2–5 % at x/H = 30–40. The mesh needs a thin first column at the step: with columns as wide
@@ -877,7 +908,8 @@ as the bubble's spacing (0.125 H), two or three cells at the step's edge run thr
 cycle and the residuals level off at 1e-2, and no relaxation short of α_u = 0.5, α_p = 0.2
 removes it. With a 0.002 H column the limit cycle is gone. On TMR's second-finest grid SST does
 not converge readily to a steady state in CFL3D or FUN3D either; TMR's results come from a
-time-accurate run. Status: partial.
+time-accurate run. Status: partial. The target for validated (the fine grid within 0.05 H of
+CFL3D's reattachment and within 5 % of its C_f) is met for C_f and missed for x_r (−0.15 H).
 
 ### k-ω SST with γ transition: ERCOFTAC T3A and T3A− flat plates
 

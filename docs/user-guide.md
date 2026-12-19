@@ -574,9 +574,9 @@ walls, **Wall y+**.
   sound squared (high-speed wall layers; not for hypersonic free-stream turbulence).
 * It is checked against the exact decay of k and ω in time and along a stream, and on the
   supersonic flat plates of the NASA Turbulence Modeling Resource (Mach 2 and 5, three wall
-  temperatures): with the first cell at y⁺ about 1 the skin friction is 4.7 to 5.2 % below the
-  Resource's own CFL3D, 1.8 % below with a first cell a quarter as high (VALIDATION.md, status
-  partial).
+  temperatures): with the first cell at y⁺ about 1 the skin friction is within 0.7 % of the
+  Resource's own CFL3D at every station, and the same with a first cell a quarter as high
+  (VALIDATION.md, status validated).
 
 **On the GPU.** The density-based solver runs on the graphics card as the pressure-based one does: the **Run on** chooser of the
 toolbar (or **Device** under the solver) is *Auto* (the GPU from 50 000 cells, the CPU below), *GPU* or *CPU*. Inviscid, laminar and

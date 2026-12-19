@@ -2,7 +2,9 @@
 
 Status: **not validated.** Smoke tests on TMR's coarse layout run in seconds: −0.9 % against
 TMR's SST at y+ 40 with all y+, −7.0 % with the sublayer resolved on a 30-row mesh (where SST
-itself gives −7.6 %); the runs on TMR's grids are still to do.
+itself gave −7.6 % until 2026-12-19, before it took the cell mean of its ω sources next to
+walls; this model keeps its sources at the cell centre); the runs on TMR's grids are still to
+do.
 
 ## Purpose
 
@@ -47,7 +49,9 @@ Smoke runs (`fv/tests/reynolds_stress.rs`), C_f at x = 0.97 against TMR's SST (0
 | TMR layout, 80 rows | 1 | LowYPlus | 0.002638 | −2.9 % | −4.3 % | 0.00422 | |
 
 The resolved-sublayer runs converge towards TMR's value as the rows are added, and lie
-slightly above SST's on the same mesh. The boundary layer is turbulent from the leading edge
+slightly above SST's on the same mesh (the SST column is from before 2026-12-19; SST now gives
+−0.4 % on 80 rows at y+ 1, and the EARSM, which keeps its sources at the cell centre, is
+below it). The boundary layer is turbulent from the leading edge
 (C_f at x = 0.05 well above the laminar 0.664/√Re_x). In the log layer (y+ 60–260 at x = 0.97)
 −a12 = 0.295–0.297, a11 = 0.25, a22 = −0.25 and a33 = 0.000 (the model puts no anisotropy in
 the spanwise stress of a two-dimensional mean flow), C_μ = 0.080–0.086.
@@ -62,7 +66,7 @@ within 1.0 in u+.
 ## Known limitations
 
 * No runs on TMR's grid family yet. On the coarse 30-row mesh the resolved sublayer
-  under-predicts C_f by 7 %, as SST does there.
+  under-predicts C_f by 7 %, as SST did there until 2026-12-19.
 * The choices recorded in the model's notes (σ ν_t with the model's own ν_t, no Kolmogorov
   bound on τ, no limit on C_μ, C_diff on) are to be checked against published results of the
   model.
