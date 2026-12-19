@@ -69,9 +69,10 @@ have to find them by trial. Each one is checked against the code or the docs of 
 
 ## Solvers and packages
 
-* The finite-volume solver runs on the CPU in the downloadable packages. Its GPU path (linear
-  solvers and some physics) is experimental and is only in builds from source with the `gpu`
-  feature of `fluidcraft-fv`. The lattice Boltzmann solver runs on the GPU in the packages.
+* The downloadable packages run eligible pressure-based finite-volume cases on GPUs with
+  64-bit shader floats. The supported models are laminar, k-ω SST, LES and DES. Cases with
+  unsupported physics such as free surface, heat and buoyancy run on the CPU. **Run on** offers
+  Auto, GPU and CPU, and the run reports why it fell back to the CPU when necessary.
 * The macOS packages are built by the release workflow, are not notarised and are less tested than
   the Windows one; treat them as untested. Windows x64 is the main platform; Linux is less tested.
 
