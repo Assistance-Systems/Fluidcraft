@@ -197,7 +197,7 @@ The tests (`--profile fast`, seconds each):
   (2015) extend it with a crossflow source, which FluidCraft does not have.
 * **Roughness-induced transition** is not modelled: rough walls get the turbulent rough law.
 * **Not Galilean invariant**: rotating zones and moving bodies (above).
-* **Compressible flow**: the density-based solver runs laminar and inviscid flow only.
+* **Compressible flow**: the density-based solver runs inviscid, laminar and plain k-ω SST flow; it has no transition model.
 * The correlations are those of the 2009 paper as the NASA Turbulence Modeling Resource's model
   page (SST-2003-LM2009) restates them; the variants other codes ship (other F_length or Re_θc
   fits, the 2015 crossflow and roughness extensions) are not.

@@ -14,12 +14,15 @@
 //!
 //! Boundaries are set per patch with [`GasBc`]. With [`Euler::viscous`] set the run adds
 //! viscosity and heat conduction, so it solves the Navier–Stokes equations of laminar flow:
-//! walls hold the gas (no slip), at a temperature, a heat flux or none (adiabatic).
-//! Turbulence comes later. Written from Toro (2009), Blazek (2015) and the papers cited at each
-//! scheme, not from any CFD code.
+//! walls hold the gas (no slip), at a temperature, a heat flux or none (adiabatic). With
+//! [`Euler::enable_sst`] it also carries Menter's k-ω SST model for the turbulent flow of a
+//! compressible gas ([`turbulence`]): ρk and ρω are two more conserved variables, stepped by
+//! the same Runge–Kutta scheme. Written from Toro (2009), Blazek (2015), Menter, Kuntz & Langtry
+//! (2003) and the papers cited at each scheme, not from any CFD code.
 
 pub mod flux;
 pub mod solver;
+pub mod turbulence;
 
 use crate::{FvMesh, PatchKind, V3};
 use fluidcraft_case::gas::{self, IdealGas};
@@ -190,6 +193,8 @@ pub enum GasError {
     UnknownPatch(String),
     /// Density or pressure went negative or not finite in a cell.
     Diverged { cell: usize, time: f64 },
+    /// The k-ω model needs viscosity: set [`Euler::viscous`] first.
+    NotViscous,
 }
 
 impl std::fmt::Display for GasError {
@@ -197,6 +202,7 @@ impl std::fmt::Display for GasError {
         match self {
             GasError::MissingBc(p) => write!(f, "boundary \"{p}\" has no condition"),
             GasError::UnknownPatch(p) => write!(f, "the mesh has no boundary named \"{p}\""),
+            GasError::NotViscous => write!(f, "the turbulence model needs viscosity: the run is inviscid"),
             GasError::Diverged { cell, time } => {
                 write!(f, "density or pressure went negative in cell {cell} at t = {time:.4e} s (the Rusanov flux, under Solver, is the most robust)")
             }
@@ -217,6 +223,9 @@ pub struct Euler {
     pub cons: Vec<Cons>,
     /// Viscosity and heat conduction; None for inviscid flow (the Euler equations).
     pub viscous: Option<Viscous>,
+    /// The k-ω SST model of the turbulent flow, with [`Euler::viscous`] set; None for laminar
+    /// and inviscid flow.
+    pub turbulence: Option<turbulence::Sst>,
     /// Simulated time, s.
     pub time: f64,
     /// Steps taken.
@@ -268,6 +277,7 @@ impl Euler {
             bcs: list,
             cons,
             viscous: None,
+            turbulence: None,
             time: 0.0,
             steps: 0,
             ls,
@@ -303,7 +313,7 @@ impl Euler {
             .fold(f64::INFINITY, f64::min)
             .min(t_end - self.time);
         let dts = vec![dt; self.cons.len()];
-        self.runge_kutta(&dts)?;
+        self.runge_kutta(&dts, None)?;
         self.time += dt;
         Ok(dt)
     }
@@ -320,11 +330,12 @@ impl Euler {
     /// Returns the density residual: the root-mean-square of ∂ρ/∂t over the cells, 1/s.
     pub fn iterate(&mut self) -> Result<f64, GasError> {
         let dts = self.local_time_steps();
-        let res = self.residual(&self.cons);
-        self.runge_kutta(&dts)?;
+        let first = self.residual(&self.cons, self.turbulence.as_ref().map(|s| &s.q[..]));
         let vol = self.mesh.mesh.cell_volumes();
-        let n = res.len() as f64;
-        Ok((res.iter().zip(vol).map(|(r, v)| (r[0] / v).powi(2)).sum::<f64>() / n).sqrt())
+        let n = first.r.len() as f64;
+        let res = (first.r.iter().zip(vol).map(|(r, v)| (r[0] / v).powi(2)).sum::<f64>() / n).sqrt();
+        self.runge_kutta(&dts, Some(first))?;
+        Ok(res)
     }
 
     /// Iterate to a steady state until the density residual has fallen by `orders` orders of
@@ -342,33 +353,51 @@ impl Euler {
         Ok(hist)
     }
 
-    fn runge_kutta(&mut self, dt: &[f64]) -> Result<(), GasError> {
+    /// One step of the three-stage strong-stability-preserving Runge–Kutta scheme of Shu &
+    /// Osher (1988) with the time step `dt` of each cell. `first` is the residual of the state
+    /// the step starts from, when the caller has it already. The k-ω model's two variables go
+    /// through the same stages, their destruction taken implicitly in each of them.
+    fn runge_kutta(&mut self, dt: &[f64], first: Option<Stage>) -> Result<(), GasError> {
         let vol = self.mesh.mesh.cell_volumes().to_vec();
         let u0 = self.cons.clone();
-        // SSP-RK3 of Shu & Osher (1988)
-        let stage = |e: &Euler, base: &[Cons], cur: &[Cons], a: f64| -> Vec<Cons> {
-            let r = e.residual(cur);
-            (0..cur.len())
+        let q0: Option<Vec<[f64; 2]>> = self.turbulence.as_ref().map(|s| s.q.clone());
+        let mut first = first;
+        let mut cur = u0.clone();
+        let mut qcur = q0.clone();
+        for a in [0.0, 0.75, 1.0 / 3.0] {
+            let stage = first.take().unwrap_or_else(|| self.residual(&cur, qcur.as_deref()));
+            if let (true, Some(t), Some(rates)) = (a == 0.0, self.turbulence.as_mut(), stage.turb.as_ref()) {
+                // the eddy viscosity at the start of the step sizes the next time step
+                t.mu_t.clone_from(&rates.mu_t);
+            }
+            let r = &stage.r;
+            let next: Vec<Cons> = (0..cur.len())
                 .into_par_iter()
-                .map(|c| std::array::from_fn(|k| a * base[c][k] + (1.0 - a) * (cur[c][k] + dt[c] / vol[c] * r[c][k])))
-                .collect()
-        };
-        let u1 = stage(self, &u0, &u0, 0.0);
-        self.check(&u1)?;
-        let u2 = stage(self, &u0, &u1, 0.75);
-        self.check(&u2)?;
-        let u3 = stage(self, &u0, &u2, 1.0 / 3.0);
-        self.check(&u3)?;
-        self.cons = u3;
+                .map(|c| std::array::from_fn(|k| a * u0[c][k] + (1.0 - a) * (cur[c][k] + dt[c] / vol[c] * r[c][k])))
+                .collect();
+            let qnext = match (&stage.turb, &q0, &qcur) {
+                (Some(rates), Some(base), Some(now)) => Some(self.turbulence_stage(&next, base, now, rates, dt, &vol, a)),
+                _ => None,
+            };
+            self.check(&next, qnext.as_deref())?;
+            cur = next;
+            qcur = qnext;
+        }
+        self.cons = cur;
+        if let (Some(t), Some(q)) = (self.turbulence.as_mut(), qcur) {
+            t.q = q;
+        }
         self.steps += 1;
         Ok(())
     }
 
-    fn check(&self, u: &[Cons]) -> Result<(), GasError> {
-        match u.par_iter().position_any(|c| {
+    fn check(&self, u: &[Cons], q: Option<&[[f64; 2]]>) -> Result<(), GasError> {
+        let bad = u.par_iter().position_any(|c| {
             let w = to_prim(&self.gas, c);
             !(w.rho > 0.0 && w.p > 0.0 && w.p.is_finite())
-        }) {
+        });
+        let bad = bad.or_else(|| q.and_then(|q| q.par_iter().position_any(|v| !(v[0].is_finite() && v[1].is_finite()))));
+        match bad {
             Some(cell) => Err(GasError::Diverged { cell, time: self.time }),
             None => Ok(()),
         }
@@ -418,8 +447,9 @@ impl Euler {
         }
     }
 
-    /// Net flux into each cell, Σ −F·|S| (conserved units per second).
-    fn residual(&self, u: &[Cons]) -> Vec<Cons> {
+    /// Net flux into each cell, Σ −F·|S| (conserved units per second), at the stage values `u`
+    /// and, with the k-ω model, the rates of ρk and ρω at `q` ([`turbulence::Rates`]).
+    fn residual(&self, u: &[Cons], q: Option<&[[f64; 2]]>) -> Stage {
         let m = &self.mesh;
         let ni = m.n_internal();
         let gas = &self.gas;
@@ -448,7 +478,18 @@ impl Euler {
             (FluxScheme::Hllc | FluxScheme::AusmPlusUp, Some(ratio)) => self.shock_cells(&w, ratio),
             _ => Vec::new(),
         };
-        let visc = self.viscous.map(|v| self.viscous_fluxes(&v, &w, &ghosts).0);
+        let vg = self.viscous.map(|v| self.viscous_gradients(&v, &w, &ghosts));
+        let sst = match (&self.turbulence, q, &vg) {
+            (Some(s), Some(q), Some(vg)) => Some(s.closure(self, &w, vg, q, &ghosts)),
+            _ => None,
+        };
+        let visc = match (self.viscous, &vg) {
+            (Some(v), Some(vg)) => {
+                let eddy = sst.as_ref().map(|c| Eddy { mu_t: &c.mu_t, prandtl_t: turbulence::PRANDTL_T });
+                Some(self.viscous_flux_faces(&v, &w, vg, eddy))
+            }
+            _ => None,
+        };
         let recon = |c: usize, x: V3| -> Prim {
             let d = sub(x, cc[c]);
             let g = &grad[c];
@@ -499,7 +540,7 @@ impl Euler {
                 }
             })
             .collect();
-        (0..m.n_cells())
+        let r: Vec<Cons> = (0..m.n_cells())
             .into_par_iter()
             .map(|c| {
                 let mut r = [0.0; 5];
@@ -511,7 +552,13 @@ impl Euler {
                 }
                 r
             })
-            .collect()
+            .collect();
+        // the mass flux through each face carries k and ω
+        let turb = match (&self.turbulence, sst) {
+            (Some(s), Some(closure)) => Some(s.transport(self, &fluxes, closure)),
+            _ => None,
+        };
+        Stage { r, turb }
     }
 
     /// Cells at a strong shock: the pressure across one of their faces, or across a face of a
@@ -550,6 +597,15 @@ impl Euler {
     /// Also returns u, v, w and T on each boundary face (index face − internal faces), as its
     /// condition gives them.
     fn viscous_fluxes(&self, v: &Viscous, w: &[Prim], ghosts: &[Option<Prim>]) -> (Vec<Cons>, Vec<Option<[f64; 4]>>) {
+        let vg = self.viscous_gradients(v, w, ghosts);
+        let fluxes = self.viscous_flux_faces(v, w, &vg, None);
+        (fluxes, vg.bvals)
+    }
+
+    /// The temperature of every cell, u, v, w and T on each boundary face as its condition gives
+    /// them, and the unlimited least-squares gradients of u, v, w and T of every cell: what the
+    /// viscous fluxes and the turbulence model are built from.
+    fn viscous_gradients(&self, v: &Viscous, w: &[Prim], ghosts: &[Option<Prim>]) -> ViscGrad {
         let m = &self.mesh;
         let gas = &self.gas;
         let ni = m.n_internal();
@@ -620,14 +676,24 @@ impl Euler {
                 std::array::from_fn(|k| std::array::from_fn(|i| dot(a[i], b[k])))
             })
             .collect();
-        // the gradient at a face: the mean of the cells', with its component along the line
-        // between the two points replaced by their difference
-        let correct = |g: V3, diff: f64, d: V3| -> V3 {
-            let l = norm(d);
-            let e = scale(d, 1.0 / l);
-            add(g, scale(e, diff / l - dot(g, e)))
-        };
-        let fluxes = (0..nf)
+        ViscGrad { t, bvals, grad }
+    }
+
+    /// The viscous flux of [`Euler::viscous_fluxes`] from the gradients of [`ViscGrad`]. With
+    /// `eddy` (the viscosity of the turbulence model) the stress and the heat flux grow by the
+    /// turbulent viscosity μ_t and conductivity c_p μ_t / Pr_t, the mean of the two cells on an
+    /// internal face and the cell's own at a boundary that is no wall (at a wall μ_t is 0).
+    fn viscous_flux_faces(&self, v: &Viscous, w: &[Prim], vg: &ViscGrad, eddy: Option<Eddy>) -> Vec<Cons> {
+        let m = &self.mesh;
+        let gas = &self.gas;
+        let ni = m.n_internal();
+        let nf = m.mesh.n_faces();
+        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        let (sf, fc, cc) = (m.mesh.face_areas(), m.mesh.face_centres(), m.mesh.cell_centres());
+        let (t, bvals, grad) = (&vg.t, &vg.bvals, &vg.grad);
+        let vars = |c: usize| [w[c].u[0], w[c].u[1], w[c].u[2], t[c]];
+        let bc = |f: usize| self.bcs[m.face_patch[f - ni]];
+        (0..nf)
             .into_par_iter()
             .map(|f| {
                 let (o, area) = (own[f], norm(sf[f]));
@@ -637,7 +703,7 @@ impl Euler {
                     let d = sub(cc[nb[f]], cc[o]);
                     let g: [V3; 4] = std::array::from_fn(|k| {
                         let mean = scale(add(grad[o][k], grad[nb[f]][k]), 0.5);
-                        correct(mean, b[k] - a[k], d)
+                        correct_gradient(mean, b[k] - a[k], d)
                     });
                     (std::array::from_fn(|k| 0.5 * (a[k] + b[k])), g, None)
                 } else {
@@ -650,21 +716,33 @@ impl Euler {
                     let val = bvals[f - ni].expect("a value on every face with a condition");
                     let a = vars(o);
                     let d = sub(fc[f], cc[o]);
-                    let g: [V3; 4] = std::array::from_fn(|k| correct(grad[o][k], val[k] - a[k], d));
+                    let g: [V3; 4] = std::array::from_fn(|k| correct_gradient(grad[o][k], val[k] - a[k], d));
                     (val, g, heat)
                 };
                 let mu = v.mu.at(val[3]);
+                let (mu_eff, conductivity) = match &eddy {
+                    None => (mu, v.conductivity(gas, mu)),
+                    Some(e) => {
+                        let mu_t = if f < ni {
+                            0.5 * (e.mu_t[o] + e.mu_t[nb[f]])
+                        } else if matches!(bc(f), Some(GasBc::Wall { .. })) {
+                            0.0
+                        } else {
+                            e.mu_t[o]
+                        };
+                        (mu + mu_t, v.conductivity(gas, mu) + gas.cp() * mu_t / e.prandtl_t)
+                    }
+                };
                 // τ·n, with g[i] = ∇u_i
                 let div = g[0][0] + g[1][1] + g[2][2];
                 let tau: V3 = std::array::from_fn(|i| {
-                    mu * ((0..3).map(|j| (g[i][j] + g[j][i]) * n[j]).sum::<f64>() - 2.0 / 3.0 * div * n[i])
+                    mu_eff * ((0..3).map(|j| (g[i][j] + g[j][i]) * n[j]).sum::<f64>() - 2.0 / 3.0 * div * n[i])
                 });
-                let heat = given_heat.unwrap_or_else(|| v.conductivity(gas, mu) * dot(g[3], n));
+                let heat = given_heat.unwrap_or_else(|| conductivity * dot(g[3], n));
                 let u = [val[0], val[1], val[2]];
                 [0.0, tau[0] * area, tau[1] * area, tau[2] * area, (dot(u, tau) + heat) * area]
             })
-            .collect();
-        (fluxes, bvals)
+            .collect()
     }
 
     /// Limited least-squares gradients of ρ, u, v, w, p and the limiter value of each.
@@ -849,6 +927,37 @@ impl Euler {
     }
 }
 
+/// What one evaluation of the right-hand side gives: the net flux into each cell (conserved
+/// units per second) and, with the k-ω model, the rates of ρk and ρω.
+pub(crate) struct Stage {
+    pub r: Vec<Cons>,
+    pub turb: Option<turbulence::Rates>,
+}
+
+/// What the viscous fluxes and the turbulence model take from the flow: the temperature of each
+/// cell, u, v, w and T on each boundary face (index face − internal faces) as its condition
+/// gives them, and the unlimited least-squares gradients of u, v, w and T of each cell.
+pub(crate) struct ViscGrad {
+    pub t: Vec<f64>,
+    pub bvals: Vec<Option<[f64; 4]>>,
+    pub grad: Vec<[V3; 4]>,
+}
+
+/// The eddy viscosity the viscous flux adds to the molecular one: μ_t of each cell, Pa s, and
+/// the turbulent Prandtl number of the heat flux.
+pub(crate) struct Eddy<'a> {
+    pub mu_t: &'a [f64],
+    pub prandtl_t: f64,
+}
+
+/// The gradient at a face: the cells' mean `g`, with its component along the line `d` between
+/// the two points replaced by their difference `diff` (Blazek 2015, ch. 5).
+pub(crate) fn correct_gradient(g: V3, diff: f64, d: V3) -> V3 {
+    let l = norm(d);
+    let e = scale(d, 1.0 / l);
+    add(g, scale(e, diff / l - dot(g, e)))
+}
+
 pub fn to_prim(gas: &IdealGas, c: &Cons) -> Prim {
     let rho = c[0];
     let u = [c[1] / rho, c[2] / rho, c[3] / rho];
@@ -866,10 +975,17 @@ fn local_dt(e: &Euler, u: &[Cons]) -> Vec<f64> {
         .map(|c| {
             let w = to_prim(&e.gas, &u[c]);
             let a = w.sound_speed(&e.gas);
-            // the larger diffusivity of momentum (4/3 ν) and heat (γ ν / Pr)
+            // the larger diffusivity of momentum (4/3 ν) and heat (γ ν / Pr); the turbulence
+            // model adds its eddy viscosity to both (μ_t, and μ_t / Pr_t for the heat)
             let nu = e.viscous.map_or(0.0, |v| {
                 let mu = v.mu.at(w.temperature(&e.gas));
-                (4.0 / 3.0f64).max(e.gas.gamma / v.prandtl) * mu / w.rho
+                match &e.turbulence {
+                    None => (4.0 / 3.0f64).max(e.gas.gamma / v.prandtl) * mu / w.rho,
+                    Some(s) => {
+                        let mu_t = s.mu_t[c];
+                        (4.0 / 3.0f64 * (mu + mu_t)).max(e.gas.gamma * (mu / v.prandtl + mu_t / turbulence::PRANDTL_T)) / w.rho
+                    }
+                }
             });
             let (mut sum, mut diff) = (0.0, 0.0);
             for &f in m.mesh.cell_faces(c) {

@@ -311,7 +311,7 @@ fn edit_summary(id: &str) -> &'static str {
         "object.duplicate" => "Duplicate an object under a new unique name.",
         "object.delete" => "Delete an object.",
         "object.move" => "Move an object up (by -1) or down (by +1) in its list, or further (by 3: three places later), the others closing up.",
-        "solver.set" => "Switch the solver method (LBM with a collision model and device, FV RANS, or density-based FV for compressible flow: method fv_density with a flux; its physics is inviscid or laminar).",
+        "solver.set" => "Switch the solver method (LBM with a collision model and device, FV RANS, or density-based FV for compressible flow: method fv_density with a flux; its physics is inviscid, laminar or k-omega SST).",
         "solver.use_mesh" => "Pick the mesh the solver runs on.",
         "stopping.enable" => "Switch a stopping criterion on or off.",
         "stopping.enable_all" => "Switch every stopping criterion on (enabled true) or off at once, as one undo step: the Stopping criteria folder's Enable all / Disable all.",
@@ -1967,7 +1967,7 @@ fn derived(s: &Session) -> Value {
     let compressible = stream.as_ref().is_some_and(|f| f.mach.is_some());
     let mach_note = match (&stream, mach) {
         (_, Some(m)) if compressible && m < INCOMPRESSIBLE_BELOW_MACH => "compressible, but slow: below Mach 0.3 the density-based solver converges slowly and the pressure-based one does better",
-        (_, Some(_)) if compressible => "compressible: the density-based solver lets the gas compress and captures shock waves (inviscid or laminar flow)",
+        (_, Some(_)) if compressible => "compressible: the density-based solver lets the gas compress and captures shock waves (inviscid, laminar or k-ω SST flow)",
         (_, Some(m)) if m < INCOMPRESSIBLE_BELOW_MACH => "incompressible: a constant density holds",
         (_, Some(_)) => "this solver is incompressible: the result leaves out density changes (from Mach 0.3) and shock waves (from about Mach 0.7; the density-based solver captures them); the fluid is taken as air at 15 °C",
         (Some(f), None) if f.speed == 0.0 && is_gas(f.density) => "not computed: the case has no inlet speed",
@@ -2757,7 +2757,7 @@ fn session_info(s: &mut Session, _: NoParams) -> Result<Output, ApiError> {
         "unsaved_changes": s.dirty(),
         "autosave": s.autosave.as_ref().map(|a| a.dir.clone()),
         "versions": s.versions.len(),
-        "solvers": {"lbm": "runs", "fv_rans": "runs steady and transient, laminar or RANS (k-omega SST and others), on block meshes, mesh files and the automated mesh (octree snapped to the part, with prism layers)", "fv_density": "runs steady or transient (physics_set time), inviscid or laminar, compressible flow of an ideal gas (Euler equations; HLLC, HLLE, AUSM+-up or Rusanov flux) with free-stream, inlet, outlet and slip-wall boundaries, on the same meshes"},
+        "solvers": {"lbm": "runs", "fv_rans": "runs steady and transient, laminar or RANS (k-omega SST and others), on block meshes, mesh files and the automated mesh (octree snapped to the part, with prism layers)", "fv_density": "runs steady or transient (physics_set time), inviscid, laminar or k-omega SST (wall-resolved, y+ about 1), compressible flow of an ideal gas (Euler equations; HLLC, HLLE, AUSM+-up or Rusanov flux) with free-stream, inlet, outlet and slip-wall boundaries, on the same meshes"},
     })
     .into())
 }

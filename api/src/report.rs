@@ -785,14 +785,25 @@ pub fn run_details(c: &Case, r: &RunData, nb: bool) -> RunDetails {
 /// The finding for a gas flow too fast for a constant density (Mach 0.3 and up): the lattice
 /// Boltzmann and pressure-based solvers keep the density constant, so the result leaves out the
 /// density changes (a first look) and, from about Mach 0.7, the shock waves (not the real flow).
-/// The density-based solver lets the gas compress, but it is inviscid or laminar: that is its
-/// finding.
+/// The density-based solver lets the gas compress, but it is inviscid, laminar or k-ω SST with a
+/// wall-resolved mesh: that is its finding.
 fn mach_finding(c: &Case, nb: bool) -> Option<Finding> {
     use fluidcraft_case::regime::{gas_mach, INCOMPRESSIBLE_BELOW_MACH, SHOCKS_FROM_MACH};
     if matches!(c.solver.method, SolverMethod::FvDensity { .. }) {
         let region = c.setup.regions.get(0);
-        let laminar = region.and_then(|r| c.setup.physics.by_name(&r.physics)).is_some_and(|p| p.turbulence == fluidcraft_case::setup::Turbulence::Laminar);
-        let (message, fix) = if laminar && nb {
+        let flow = region.and_then(|r| c.setup.physics.by_name(&r.physics)).map(|p| p.turbulence);
+        let laminar = flow == Some(fluidcraft_case::setup::Turbulence::Laminar);
+        let (message, fix) = if flow == Some(fluidcraft_case::setup::Turbulence::KOmegaSst) && nb {
+            (
+                "Kjøringen er turbulent (k-ω SST, løst helt ned til veggen): grensesjiktene er turbulente fra forkanten av, for modellen har ingen overgang fra laminært, og nettet må løse dem med første celle ved y+ omtrent 1. Ellers blir friksjonen og varmefluksen feil.",
+                "Les friksjonen og varmefluksen bare der veggens y+ er under 2. Ellers gjør du første prismelag tynnere.",
+            )
+        } else if flow == Some(fluidcraft_case::setup::Turbulence::KOmegaSst) {
+            (
+                "This run is turbulent (k-ω SST, resolved down to the wall): its boundary layers are turbulent from the leading edge, because the model has no laminar-to-turbulent transition, and the mesh must resolve them with the first cell at y+ of about 1. Otherwise friction and wall heat flux come out wrong.",
+                "Read the friction and the wall heat flux only where the wall y+ is below 2. Otherwise make the first prism layer thinner.",
+            )
+        } else if laminar && nb {
             (
                 "Kjøringen er laminær: grensesjiktene holder seg laminære langs hele legemet. Virkelige grensesjikt blir turbulente fra et Reynoldstall på omtrent 500 000 langs veggen (tidligere på ru eller forstyrrede flater), og har da flere ganger så stor friksjon og varmefluks.",
                 "Bruk friksjonen og varmefluksen der grensesjiktet er laminært: nær nesa og forkantene, på små eller langsomme legemer og i tynn gass.",

@@ -15,6 +15,8 @@ and so do the models with anisotropic stresses, the EARSM and the SSG/LRR-ω Rey
 model ([Reynolds stress models](reynolds-stress-models.md)), the four-equation transition
 model ([γ-Reθ transition](gamma-re-theta-transition.md)) and the k-ε model resolved to the
 wall ([Elliptic-blending k-ε](elliptic-blending-k-epsilon.md)).
+The density-based (compressible) solver has k-ω SST only, resolved to the wall: see
+[k-ω SST in the density-based solver](compressible-sst.md).
 The lattice Boltzmann solver has no RANS models (its Smagorinsky LES switches on by itself).
 
 ## Which model for which flow

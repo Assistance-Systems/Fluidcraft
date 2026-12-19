@@ -1204,8 +1204,8 @@ pub fn solver_choices(case: &Case) -> Vec<(String, SolverMethod)> {
         ("Lattice Boltzmann: transient, fast on a GPU".into(), SolverMethod::Lbm { collision, gpu }),
         fv(TimeScheme::Steady, "steady"),
         fv(TimeScheme::Transient, "transient"),
-        ("Finite volume, density based: compressible (shocks), steady, inviscid or laminar".into(), SolverMethod::FvDensity { flux, time: TimeScheme::Steady }),
-        ("Finite volume, density based: compressible (shocks), transient, inviscid or laminar".into(), SolverMethod::FvDensity { flux, time: TimeScheme::Transient }),
+        ("Finite volume, density based: compressible (shocks), steady, inviscid, laminar or k-ω SST".into(), SolverMethod::FvDensity { flux, time: TimeScheme::Steady }),
+        ("Finite volume, density based: compressible (shocks), transient, inviscid, laminar or k-ω SST".into(), SolverMethod::FvDensity { flux, time: TimeScheme::Transient }),
     ]
 }
 
