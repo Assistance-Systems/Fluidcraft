@@ -713,7 +713,8 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
         Phases::FreeSurface { liquid, .. } => liquid.clone(),
     });
     let density_based = matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. });
-    let laminar = phys.is_some_and(|p| p.turbulence == fluidcraft_case::setup::Turbulence::Laminar);
+    // the density-based solver's viscous flow resolves the wall layer: it has no wall functions
+    let laminar = phys.is_some_and(|p| matches!(p.turbulence, fluidcraft_case::setup::Turbulence::Laminar | fluidcraft_case::setup::Turbulence::KOmegaSst));
     let nu = match case.setup.free_stream(region).filter(|_| density_based) {
         // compressible: the free stream's own density, and the viscosity at its temperature
         Some(f) => material.as_ref().and_then(|n| case.setup.material(n)).map(|m| m.viscosity_law().at(f.temperature) / f.density),
@@ -721,12 +722,12 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
     }
     .unwrap_or(1.5e-5);
     // the first cell aims for the y+ the wall treatment wants (about 1; 50 for wall functions),
-    // and keeps it when the physics cannot fall back to wall functions: nor can laminar flow on
-    // the density-based solver, whose wall heat flux comes from the first cell
+    // and keeps it when the physics cannot fall back to wall functions: nor can laminar flow or
+    // k-ω SST on the density-based solver, whose wall heat flux comes from the first cell
     let flow = Flow {
         speed,
         nu,
-        y_plus: phys.map_or(1.0, |p| p.target_y_plus()),
+        y_plus: if density_based && laminar { 1.0 } else { phys.map_or(1.0, |p| p.target_y_plus()) },
         resolve_wall: phys.is_some_and(|p| p.resolves_wall()) || (density_based && laminar),
         // the density-based solver's inviscid flow has no boundary layer: no prism layers
         inviscid: phys.is_some_and(|p| p.turbulence == fluidcraft_case::setup::Turbulence::Inviscid),
@@ -1360,7 +1361,8 @@ fn run_solver(
         if let Some(spot) = solver.courant_spot(last_dt).filter(|_| stepped && last_dt > 0.0) {
             sink(RunEvent::CourantSpot(spot));
         }
-        if let Some(n) = wall_y_plus_note(solver.fields(), phys, sea_mesh).filter(|_| stepped) {
+        let y_note = if density { gas_wall_y_plus_note(solver.fields(), phys) } else { wall_y_plus_note(solver.fields(), phys, sea_mesh) };
+        if let Some(n) = y_note.filter(|_| stepped) {
             sink(RunEvent::Note(n));
         }
         if let Some(n) = laminar_wall_note(solver.fields()).filter(|_| stepped) {
@@ -1533,6 +1535,25 @@ fn wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>, sea_mesh
         _ => "fits the wall treatment".into(),
     };
     Some(format!("{what}: {advice}"))
+}
+
+/// The wall y+ of the first cells at the end of a k-ω SST run on the density-based solver, as a
+/// line for the output window. That solver has no wall functions, so its range is y+ up to 2
+/// whatever the physics' wall treatment says. `None` without the model or walls.
+fn gas_wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>) -> Option<String> {
+    phys.filter(|p| p.turbulence == Turbulence::KOmegaSst)?;
+    let mut y: Vec<f64> = fields.boundary_values(0, "Wall y+")?.iter().copied().filter(|x| x.is_finite() && *x > 0.0).collect();
+    if y.is_empty() {
+        return None;
+    }
+    y.sort_by(f64::total_cmp);
+    let above = 100.0 * y.iter().filter(|x| **x > 2.0).count() as f64 / y.len() as f64;
+    let what = format!("Wall y+ {:.2}–{:.2}, median {:.2}", y[0], y[y.len() - 1], y[y.len() / 2]);
+    Some(if above > 10.0 {
+        format!("{what}: {above:.0} % of the wall faces are above y+ 2, and the density-based solver's k-ω SST has no wall functions: make the first prism layer thinner")
+    } else {
+        format!("{what}: fits the wall-resolved k-ω SST")
+    })
 }
 
 /// The heat each conducting solid gives the fluid through the surfaces they share (W, negative

@@ -17,16 +17,18 @@
 //! (|∇ρ|, kg/m⁴). Forces come from the pressure relative to the reference, so a half model on a
 //! symmetry plane gets no force from the ambient pressure.
 //!
-//! The flow is inviscid (the Euler equations) or laminar (Navier–Stokes, with the material's
-//! viscosity and its Prandtl number). Laminar flow sticks to the walls: the forces add friction,
-//! and the walls get the boundary fields "Wall shear stress", "Wall heat flux" (into the gas)
-//! and "Wall temperature".
+//! The flow is inviscid (the Euler equations), laminar (Navier–Stokes, with the material's
+//! viscosity and its Prandtl number) or turbulent (Navier–Stokes with the k-ω SST model of
+//! [`super::turbulence`], wall-resolved). Viscous flow sticks to the walls: the forces add
+//! friction, and the walls get the boundary fields "Wall shear stress", "Wall heat flux" (into
+//! the gas) and "Wall temperature", and with the turbulence model "Wall y+".
 //!
 //! [`GasSolver::from_setup`] builds it from a case's setup, as the incompressible solver is
 //! built: an ideal-gas physics, the region's boundaries and its free stream.
 
 #![allow(clippy::result_large_err)]
 
+use super::turbulence::Inflow;
 use super::{Euler, FluxScheme, GasBc, Limiter, Prim, Viscous, WallHeat, WallLoad};
 use crate::{FvMesh, PatchKind, V3};
 use fluidcraft_case::checkpoint::{CheckpointError, Checkpointable, Reader, Writer};
@@ -34,7 +36,7 @@ use fluidcraft_case::field::{CellType, FieldInfo, FieldSource, MeshView, ZoneInf
 use fluidcraft_case::gas;
 use fluidcraft_case::issue::NodePath;
 use fluidcraft_case::motion::{RigidBodyState, Transform};
-use fluidcraft_case::setup::{Boundary, BoundaryKind, Energy, Phases, Setup, ThermalBc, Time, Turbulence};
+use fluidcraft_case::setup::{Boundary, BoundaryKind, Energy, InletTurbulence, Phases, Setup, ThermalBc, Time, Turbulence};
 use fluidcraft_case::solver::{
     BodyLoads, OuterInfo, ReportQuantity, ReportSpec, Residual, Sample, Solver, SolverError, StepInfo,
 };
@@ -165,28 +167,31 @@ impl GasSolver {
                 ))
             }
         };
-        let viscous = match phys.turbulence {
-            Turbulence::Inviscid => None,
-            Turbulence::Laminar => {
+        let (viscous, sst) = match phys.turbulence {
+            Turbulence::Inviscid => (None, false),
+            Turbulence::Laminar | Turbulence::KOmegaSst => {
                 let material = match &phys.phases {
                     Phases::Single { material } => setup.material(material),
                     Phases::FreeSurface { .. } => None,
                 }
                 .ok_or_else(|| at(format!("physics {} has no material for the gas", phys.name), &pnode, "pick the physics' material"))?;
-                Some(Viscous {
-                    mu: material.viscosity_law(),
-                    prandtl: material.prandtl().unwrap_or(Viscous::AIR.prandtl),
-                })
+                (
+                    Some(Viscous {
+                        mu: material.viscosity_law(),
+                        prandtl: material.prandtl().unwrap_or(Viscous::AIR.prandtl),
+                    }),
+                    phys.turbulence == Turbulence::KOmegaSst,
+                )
             }
             other => {
                 return Err(at(
                     format!(
-                        "the density-based solver runs inviscid or laminar flow for now, and physics {} is {}",
+                        "the density-based solver runs inviscid, laminar or k-ω SST flow for now, and physics {} is {}",
                         phys.name,
                         other.label()
                     ),
                     &pnode,
-                    "set the physics' flow to laminar or inviscid, or use the pressure-based solver for turbulent incompressible flow",
+                    "set the physics' flow to k-ω SST, laminar or inviscid, or use the pressure-based solver for the other turbulence models",
                 ));
             }
         };
@@ -208,6 +213,9 @@ impl GasSolver {
             u: free.velocity,
             p: free.pressure,
         };
+        // the turbulence of the gas that comes in: kinematic viscosity at a pressure and temperature
+        let nu_of = |p: f64, t: f64| viscous.map_or(f64::NAN, |v| v.mu.at(t) / gas.density(p, t));
+        let mut inflows: Vec<(String, Inflow)> = Vec::new();
         // a part's surface that no boundary takes is a wall, as the case check says
         let part_surfaces: Vec<String> = setup
             .surfaces()
@@ -252,24 +260,33 @@ impl GasSolver {
                     direction: d,
                     pressure,
                     temperature,
-                } => GasBc::FreeStream(Prim::free_stream(
-                    &gas,
-                    mach,
-                    direction(d)?,
-                    p_ref + pressure,
-                    temperature,
-                )),
-                BoundaryKind::Inlet { speed, direction: d, given } => GasBc::FreeStream(Prim::free_stream(
-                    &gas,
-                    speed / gas.sound_speed(t_init),
-                    // given normal to the boundary: along the faces' mean normal into the domain
-                    match given {
-                        fluidcraft_case::setup::InletGiven::Normal => direction(crate::solver::inward_normals(&mesh, patch).1.unwrap_or([0.0; 3]))?,
-                        _ => direction(d)?,
-                    },
-                    p_ref,
-                    t_init,
-                )),
+                } => {
+                    if sst {
+                        let speed = mach * gas.sound_speed(temperature);
+                        let t = b.turbulence.clone().unwrap_or_else(|| InletTurbulence::auto(speed, nu_of(p_ref + pressure, temperature)));
+                        let (k, omega) = t.k_omega(speed.abs().max(1e-6), nu_of(p_ref + pressure, temperature));
+                        inflows.push((patch.name.clone(), Inflow { k, omega }));
+                    }
+                    GasBc::FreeStream(Prim::free_stream(&gas, mach, direction(d)?, p_ref + pressure, temperature))
+                }
+                BoundaryKind::Inlet { speed, direction: d, given } => {
+                    if sst {
+                        let t = b.turbulence.clone().unwrap_or_else(|| InletTurbulence::auto(speed, nu_of(p_ref, t_init)));
+                        let (k, omega) = t.k_omega(speed.abs().max(1e-6), nu_of(p_ref, t_init));
+                        inflows.push((patch.name.clone(), Inflow { k, omega }));
+                    }
+                    GasBc::FreeStream(Prim::free_stream(
+                        &gas,
+                        speed / gas.sound_speed(t_init),
+                        // given normal to the boundary: along the faces' mean normal into the domain
+                        match given {
+                            fluidcraft_case::setup::InletGiven::Normal => direction(crate::solver::inward_normals(&mesh, patch).1.unwrap_or([0.0; 3]))?,
+                            _ => direction(d)?,
+                        },
+                        p_ref,
+                        t_init,
+                    ))
+                }
                 BoundaryKind::Outlet { pressure } => GasBc::PressureOutlet { p: p_ref + pressure },
                 // flows in normal to the face at the Mach number the total pressure drives
                 BoundaryKind::TotalPressureInlet { total_pressure, temperature, .. } => {
@@ -280,6 +297,13 @@ impl GasSolver {
                             &bnode,
                             "give the inlet a total pressure above minus the reference pressure, and a total temperature above 0 K",
                         ));
+                    }
+                    if sst {
+                        // a speed to size the turbulence from: the Bernoulli speed of the pressure
+                        let est = (2.0 * total_pressure.abs() / gas.density(p_ref, t0)).sqrt();
+                        let t = b.turbulence.clone().unwrap_or_else(|| InletTurbulence::auto(est, nu_of(p_ref, t0)));
+                        let (k, omega) = t.k_omega(est.max(1e-6), nu_of(p_ref, t0));
+                        inflows.push((patch.name.clone(), Inflow { k, omega }));
                     }
                     GasBc::StagnationInlet { p0: p_ref + total_pressure, t0 }
                 }
@@ -366,6 +390,21 @@ impl GasSolver {
             .map_err(|e| at(e.to_string(), &node, "check the mesh patches"))?;
         euler.settings.flux = flux;
         euler.viscous = viscous;
+        if sst {
+            // the run starts from the physics' initial turbulence, else from the first inflow's,
+            // else from the automatic values of the free stream (1 % intensity, ν_t/ν = 10)
+            let speed = free.velocity.iter().map(|c| c * c).sum::<f64>().sqrt().max(1e-6);
+            let nu_free = nu_of(free.pressure, free.temperature);
+            let start = match phys.initial_turbulence {
+                Some(t) => Inflow::from_intensity(speed, t.intensity, t.viscosity_ratio, nu_free),
+                None => inflows
+                    .first()
+                    .map(|(_, i)| *i)
+                    .unwrap_or_else(|| Inflow::from_intensity(speed, InletTurbulence::INTENSITY, InletTurbulence::VISCOSITY_RATIO, nu_free)),
+            };
+            let named: Vec<(&str, Inflow)> = inflows.iter().map(|(n, i)| (n.as_str(), *i)).collect();
+            euler.enable_sst(start, &named).map_err(|e| at(e.to_string(), &pnode, "check the walls and the mesh patches"))?;
+        }
         let mut s = GasSolver::new(euler, region, walls, bodies);
         s.reference_pressure = p_ref;
         if transient {
@@ -431,26 +470,39 @@ impl GasSolver {
         self.wall = self.euler.boundary_loads();
         let nb = self.wall.len();
         let (mut shear, mut heat, mut temp) = (vec![f64::NAN; 3 * nb], vec![f64::NAN; nb], vec![f64::NAN; nb]);
+        // y+ of the cells by the walls, ρ_w u_τ d / μ_w, with the turbulence model (d: the distance
+        // of the cell centre from the wall, u_τ from the wall shear, ρ_w and μ_w at the wall's temperature)
+        let turbulent = self.euler.turbulence.is_some();
+        let mut yplus = vec![f64::NAN; if turbulent { nb } else { 0 }];
         // the same in the cells by the walls (the area-weighted mean of their wall faces), which
         // scenes draw on surfaces as they draw any cell field; NaN in the other cells
         let mesh = &self.euler.mesh;
         let (ni, own, sf) = (mesh.n_internal(), mesh.mesh.owner(), mesh.mesh.face_areas());
-        let mut sums = vec![[0.0f64; 6]; n];
+        let (fcs, ccs) = (mesh.mesh.face_centres(), mesh.mesh.cell_centres());
+        let mut sums = vec![[0.0f64; 7]; n];
         for (b, l) in self.wall.iter().enumerate() {
             if let Some(l) = l {
                 shear[3 * b..3 * b + 3].copy_from_slice(&l.shear);
                 heat[b] = l.heat;
                 temp[b] = l.temperature;
                 let a = (0..3).map(|i| sf[ni + b][i] * sf[ni + b][i]).sum::<f64>().sqrt();
-                let s = &mut sums[own[ni + b]];
-                for (k, v) in [l.shear[0], l.shear[1], l.shear[2], l.heat, l.temperature].into_iter().enumerate() {
+                let cell = own[ni + b];
+                if let (true, Some(v)) = (turbulent, self.euler.viscous) {
+                    let rho_w = gas.density(w[cell].p, l.temperature);
+                    let tau = (0..3).map(|i| l.shear[i] * l.shear[i]).sum::<f64>().sqrt();
+                    let d = (0..3).map(|i| (fcs[ni + b][i] - ccs[cell][i]) * sf[ni + b][i] / a).sum::<f64>().abs();
+                    yplus[b] = rho_w * (tau / rho_w).sqrt() * d / v.mu.at(l.temperature);
+                }
+                let s = &mut sums[cell];
+                let yp = if turbulent { yplus[b] } else { 0.0 };
+                for (k, v) in [l.shear[0], l.shear[1], l.shear[2], l.heat, l.temperature, yp].into_iter().enumerate() {
                     s[k] += a * v;
                 }
-                s[5] += a;
+                s[6] += a;
             }
         }
-        let mean = |k: usize| -> Vec<f64> { sums.iter().map(|s| if s[5] > 0.0 { s[k] / s[5] } else { f64::NAN }).collect() };
-        let cell_shear: Vec<f64> = sums.iter().flat_map(|s| (0..3).map(move |k| if s[5] > 0.0 { s[k] / s[5] } else { f64::NAN })).collect();
+        let mean = |k: usize| -> Vec<f64> { sums.iter().map(|s| if s[6] > 0.0 { s[k] / s[6] } else { f64::NAN }).collect() };
+        let cell_shear: Vec<f64> = sums.iter().flat_map(|s| (0..3).map(move |k| if s[6] > 0.0 { s[k] / s[6] } else { f64::NAN })).collect();
         self.fields.extend([
             (info("Wall shear stress", "Pa", 3), cell_shear),
             (info("Wall heat flux", "W/m²", 1), mean(3)),
@@ -461,6 +513,24 @@ impl GasSolver {
             (info("Wall heat flux", "W/m²", 1), heat),
             (info("Wall temperature", "K", 1), temp),
         ];
+        if let (Some(v), Some(s)) = (self.euler.viscous, self.euler.turbulence.as_ref()) {
+            // k and ω as the step left them, the eddy viscosity as it was at the start of the step
+            let k: Vec<f64> = (0..n).map(|c| s.q[c][0] / w[c].rho).collect();
+            let omega: Vec<f64> = (0..n).map(|c| s.q[c][1] / w[c].rho).collect();
+            let ratio: Vec<f64> = (0..n).map(|c| s.mu_t[c] / v.mu.at(w[c].temperature(&gas))).collect();
+            self.fields.extend([
+                (info("Turbulent kinetic energy", "m²/s²", 1), k),
+                (info("Specific dissipation rate", "1/s", 1), omega),
+                (info("Turbulent viscosity", "Pa·s", 1), s.mu_t.clone()),
+                (info("Turbulent viscosity ratio", "", 1), ratio),
+            ]);
+            // with no wall the distance is the number that switches the wall terms off: not shown
+            if s.distance.iter().all(|d| *d < 1e29) {
+                self.fields.push((info("Wall distance", "m", 1), s.distance.clone()));
+            }
+            self.fields.push((info("Wall y+", "", 1), mean(5)));
+            self.face_fields.push((info("Wall y+", "", 1), yplus));
+        }
     }
 
     fn field(&self, name: &str) -> Option<(&FieldInfo, &[f64])> {
@@ -601,6 +671,12 @@ impl Checkpointable for GasSolver {
         w.f64("time", self.euler.time);
         let flat: Vec<f64> = self.euler.cons.iter().flatten().copied().collect();
         w.f64s("conserved", &flat);
+        if let Some(s) = &self.euler.turbulence {
+            let q: Vec<f64> = s.q.iter().flatten().copied().collect();
+            w.f64s("turbulence", &q);
+            // the eddy viscosity the next time step is sized with (that of the last step's start)
+            w.f64s("turbulence_viscosity", &s.mu_t);
+        }
     }
 
     fn load(&mut self, r: &mut Reader) -> Result<(), CheckpointError> {
@@ -620,6 +696,27 @@ impl Checkpointable for GasSolver {
         for (c, v) in self.euler.cons.iter_mut().zip(flat.as_chunks::<5>().0) {
             c.copy_from_slice(v);
         }
+        // a restart of a run without the turbulence model keeps the model's start values
+        if self.euler.turbulence.is_some() && r.has("turbulence") {
+            let q = r.f64s("turbulence")?;
+            if q.len() != 2 * cells {
+                return Err(CheckpointError::Mismatch("the restart's turbulence variables do not fit the mesh".into()));
+            }
+            if let Some(s) = self.euler.turbulence.as_mut() {
+                for (c, v) in s.q.iter_mut().zip(q.as_chunks::<2>().0) {
+                    c.copy_from_slice(v);
+                }
+            }
+        }
+        // the eddy viscosity sets the next time step: the file's, so the run goes on as it would have
+        // (a file without it, or without the model's variables: the loaded state's own)
+        if self.euler.turbulence.is_some() {
+            let saved = if r.has("turbulence_viscosity") { r.f64s("turbulence_viscosity")? } else { Vec::new() };
+            let fresh = if saved.len() == cells { None } else { self.euler.turbulence_outputs().map(|o| o.mu_t) };
+            if let Some(s) = self.euler.turbulence.as_mut() {
+                s.mu_t = fresh.unwrap_or(saved);
+            }
+        }
         self.steps = r.u64("steps")? as usize;
         self.euler.steps = self.steps;
         self.largest = r.f64("largest")?;
@@ -638,7 +735,11 @@ impl Solver for GasSolver {
             FluxScheme::Rusanov => "Rusanov",
             FluxScheme::AusmPlusUp => "AUSM+-up",
         };
-        let flow = if self.euler.viscous.is_some() { "Navier–Stokes, laminar" } else { "Euler" };
+        let flow = match (self.euler.viscous.is_some(), self.euler.turbulence.is_some()) {
+            (false, _) => "Euler",
+            (true, false) => "Navier–Stokes, laminar",
+            (true, true) => "Navier–Stokes, k-ω SST",
+        };
         let time = if self.transient { "transient" } else { "steady" };
         format!("Finite volume, density-based ({flow}, {flux} flux), {time}")
     }

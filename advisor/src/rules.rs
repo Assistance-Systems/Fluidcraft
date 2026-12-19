@@ -2133,7 +2133,7 @@ fn compressibility(f: &Facts, v: &mut Vec<Issue>) {
         (
             "bp.physics.shock_waves",
             format!("{at}: shock waves can form from about Mach {SHOCKS_FROM_MACH}, and {this} keeps the density constant, so it cannot show them"),
-            "The result is not the real flow at this speed: do not use its forces or pressures. For shock waves pick the solver \"Finite volume, density based\" (the fix does): it runs steady flow of an ideal gas, inviscid or laminar (no turbulence model yet), and refuses conducting solids, periodic pairs, mesh interfaces and particles. Below Mach 0.3 (about 100 m/s in air) the incompressible result holds.",
+            "The result is not the real flow at this speed: do not use its forces or pressures. For shock waves pick the solver \"Finite volume, density based\" (the fix does): it runs flow of an ideal gas, inviscid, laminar or turbulent (k-ω SST, wall-resolved), and refuses conducting solids, periodic pairs, mesh interfaces and particles. Below Mach 0.3 (about 100 m/s in air) the incompressible result holds.",
         )
     };
     if f.solver == SolverKind::Lbm {
@@ -2147,7 +2147,7 @@ fn compressibility(f: &Facts, v: &mut Vec<Issue>) {
 }
 
 /// The density-based solver: the case's free stream has a Mach number of its own.
-fn density_based(f: &Facts) -> bool {
+pub(crate) fn density_based(f: &Facts) -> bool {
     f.stream.as_ref().is_some_and(|s| s.mach.is_some())
 }
 
@@ -2156,7 +2156,7 @@ fn density_based(f: &Facts) -> bool {
 fn constant_viscosity(f: &Facts, v: &mut Vec<Issue>) {
     let (Some(s), Some(p)) = (&f.stream, &f.physics) else { return };
     let (Some(m), Some(material)) = (s.mach, &s.constant_viscosity) else { return };
-    if p.turbulence != Turbulence::Laminar {
+    if !matches!(p.turbulence, Turbulence::Laminar | Turbulence::KOmegaSst) {
         return;
     }
     // the free stream's temperature, else 15 °C, and air's Sutherland constant
@@ -2227,14 +2227,16 @@ fn physics(f: &Facts, v: &mut Vec<Issue>) {
                 ),
             )
             .rule("bp.physics.laminar_at_high_re");
-            // the density-based solver has no turbulence model to switch to yet
+            // the density-based solver has k-ω SST only, with no wall functions: it needs a mesh that resolves the wall layer
             v.push(if density_based(f) {
-                i.hint("the density-based solver has no turbulence model yet: read friction and wall heat flux where the boundary layer is still laminar (by the nose and the leading edges), or run inviscid for shocks and pressure forces")
+                i.fix("Use k-ω SST", "physics.set", to(Turbulence::KOmegaSst))
+                    .hint("the density-based solver runs k-ω SST with the first cell of the wall mesh at y+ of about 1 (prism layers or a graded wall mesh), with no wall functions and no transition model: the boundary layer is turbulent from the leading edge. Or read friction and wall heat flux where the layer is still laminar (by the nose and the leading edges) from the laminar run")
             } else {
                 i.fix(format!("Use {}", rec.model.label()), "physics.set", to(rec.model))
             });
         }
-        Regime::Transitional if p.turbulence != rec.model && p.turbulence.is_rans() && !p.turbulence.resolves_transition() => {
+        // (the density-based solver has no transition model to offer)
+        Regime::Transitional if !density_based(f) && p.turbulence != rec.model && p.turbulence.is_rans() && !p.turbulence.resolves_transition() => {
             // fully turbulent where a fifth or more of the boundary layer is laminar: a warning
             let text = format!("the flow is transitional and {} is fully turbulent: {}", p.turbulence.label(), rec.reason);
             let i = if rec.laminar_share > 0.2 { Issue::warning(node.clone(), text) } else { Issue::info(node.clone(), text) };
@@ -3344,6 +3346,15 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
     let (lo, hi) = if p.turbulence.resolves_transition() { (0.0, 2.0) } else { p.wall_treatment.y_plus_range() };
     let what = format!("wall y+ was {:.2}–{:.2} (median {:.2})", y.min, y.max, y.median);
     let pct = |x: f64| format!("{:.0} %", 100.0 * x);
+    // the density-based solver's k-ω SST has no wall functions, whatever the physics' wall treatment says
+    if density_based(f) {
+        if y.above > 0.1 {
+            let text = format!("{what}: {} of the wall is above y+ 2, and the density-based solver's k-ω SST has no wall functions: it needs the first cells at y+ about 1 to resolve the boundary layer", pct(y.above));
+            let i = Issue::warning(mesh.as_str(), text).rule("bp.mesh.wall_y_plus");
+            v.push(if f.sea.is_some() { i } else { i.hint("make the first prism layer thinner, or grade the wall mesh finer towards the wall") });
+        }
+        return;
+    }
     // the sea mesh of a ship or lifeboat case has no prism layers (`bp.mesh.prism_layers` says so):
     // there is no first layer to change, only what to read from the run
     let layer = |remedy: &'static str| {

@@ -428,14 +428,19 @@ fn a_laminar_compressible_case_runs_with_friction_and_wall_heat() {
     execute(&mut s, "stopping.add", json!({"criterion": {"name": "Ten", "type": "steps", "steps": 10}})).unwrap();
     let check = execute(&mut s, "case.check", json!({})).unwrap().json;
     assert_eq!(check["can_run"], true, "{check}");
-    // a turbulence model does not run on this solver: an error, and its fix makes it laminar
+    // k-ω SST runs on this solver, and the other turbulence models do not: an error, and its
+    // fix makes the flow k-ω SST
     execute(&mut s, "physics.set", json!({"name": "Fluid", "turbulence": "k_omega_sst"})).unwrap();
+    let check = execute(&mut s, "case.check", json!({})).unwrap().json;
+    assert!(!check["issues"].as_array().unwrap().iter().any(|i| i["rule"] == "physics.density_based_turbulence"), "{check}");
+    execute(&mut s, "physics.set", json!({"name": "Fluid", "turbulence": "spalart_allmaras"})).unwrap();
     let check = execute(&mut s, "case.check", json!({})).unwrap().json;
     assert_eq!(check["can_run"], false, "{check}");
     let issue = check["issues"].as_array().unwrap().iter().find(|i| i["rule"] == "physics.density_based_turbulence").expect("the turbulence error").clone();
-    assert!(issue["message"].as_str().unwrap().contains("inviscid or laminar"), "{issue}");
+    assert!(issue["message"].as_str().unwrap().contains("inviscid, laminar or k-ω SST"), "{issue}");
     execute(&mut s, issue["fix"]["command"].as_str().unwrap(), issue["fix"]["params"].clone()).unwrap();
-    assert_eq!(s.case.setup.physics.get(0).unwrap().turbulence, Turbulence::Laminar);
+    assert_eq!(s.case.setup.physics.get(0).unwrap().turbulence, Turbulence::KOmegaSst);
+    execute(&mut s, "physics.set", json!({"name": "Fluid", "turbulence": "laminar"})).unwrap();
     let check = execute(&mut s, "case.check", json!({})).unwrap().json;
     assert_eq!(check["can_run"], true, "{check}");
     // laminar flow has boundary layers: the automated mesh gives the ball prism layers, sized

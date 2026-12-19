@@ -354,17 +354,16 @@ fn the_solver_is_built_from_a_case_setup() {
     // upstream of the ramp it is the free stream's: 1 bar times the Mach 2 ratio (7.824) less the reference pressure
     let upstream = 1e5 * gas::total_pressure_ratio(free.gas.gamma, 2.0) - 1e5;
     assert!((total[0] / upstream - 1.0).abs() < 1e-3, "{} Pa against {upstream} Pa", total[0]);
-    // the density-based solver runs steady inviscid flow only
+    // a physics in time runs in time, with the few first-order steps of a run in time
     setup.physics.0[0].time = Time::Transient;
+    let t = GasSolver::from_setup(&setup, "Tunnel", mesh(), FluxScheme::Hlle).unwrap();
+    assert!(t.transient && t.first_order == fluidcraft_fv::compressible::solver::FIRST_ORDER_START_TRANSIENT);
+    // the flow is inviscid, laminar or k-ω SST: the other turbulence models are refused, in words
+    setup.physics.0[0].turbulence = Turbulence::SpalartAllmaras;
     let e = GasSolver::from_setup(&setup, "Tunnel", mesh(), FluxScheme::Hlle)
         .err()
         .unwrap();
-    assert!(e.message.contains("steady"), "{}", e.message);
-    setup.physics.0[0].turbulence = Turbulence::KOmegaSst;
-    let e = GasSolver::from_setup(&setup, "Tunnel", mesh(), FluxScheme::Hlle)
-        .err()
-        .unwrap();
-    assert!(e.message.contains("inviscid"), "{}", e.message);
+    assert!(e.message.contains("inviscid, laminar or k-ω SST"), "{}", e.message);
 }
 
 #[test]

@@ -598,13 +598,9 @@ fn laminar_compressible_flow_with_a_flux_that_smears_the_thermal_layer_is_warned
     assert!(advise(&gas(None)).iter().all(|i| i.rule != "bp.physics.laminar_gas_flux"));
 }
 
-#[test]
-fn laminar_flow_at_high_reynolds_numbers_on_the_density_based_solver_gets_no_turbulence_model() {
-    // the density-based solver has no turbulence model: the warning stays, with a hint
-    let mut f = fv(Turbulence::Laminar, 100.0);
-    let warned = |f: &Facts| advise(f).into_iter().find(|i| i.rule == "bp.physics.laminar_at_high_re");
-    assert!(warned(&f).unwrap().fix.is_some(), "the pressure-based solver offers a turbulence model");
-    f.stream = Some(StreamFacts {
+/// The stream facts of a Mach 2 free stream of air on the density-based solver.
+fn density_stream() -> StreamFacts {
+    StreamFacts {
         physics: "Fluid".into(),
         fluid: "Air".into(),
         speed: 700.0,
@@ -614,10 +610,39 @@ fn laminar_flow_at_high_reynolds_numbers_on_the_density_based_solver_gets_no_tur
         free_stream: None,
         constant_viscosity: None,
         laminar_flux: None,
-    });
+    }
+}
+
+#[test]
+fn laminar_flow_at_high_reynolds_numbers_on_the_density_based_solver_is_offered_k_omega_sst() {
+    // the density-based solver has k-ω SST and no transition model: the warning stays, with that fix
+    let mut f = fv(Turbulence::Laminar, 100.0);
+    let warned = |f: &Facts| advise(f).into_iter().find(|i| i.rule == "bp.physics.laminar_at_high_re");
+    assert!(warned(&f).unwrap().fix.is_some(), "the pressure-based solver offers a turbulence model");
+    f.stream = Some(density_stream());
     let i = warned(&f).expect("the laminar warning");
-    assert!(i.fix.is_none(), "{i:?}");
-    assert!(i.hint.as_deref().unwrap().contains("no turbulence model yet"), "{:?}", i.hint);
+    let fix = i.fix.as_ref().expect("a fix");
+    assert_eq!((fix.command.as_str(), fix.params["turbulence"].as_str()), ("physics.set", Some("k_omega_sst")), "{fix:?}");
+    assert!(i.hint.as_deref().unwrap().contains("y+ of about 1"), "{:?}", i.hint);
+}
+
+#[test]
+fn k_omega_sst_on_the_density_based_solver_has_no_wall_functions_and_needs_y_plus_2() {
+    let mut f = fv(Turbulence::KOmegaSst, 700.0);
+    f.stream = Some(density_stream());
+    let wall = |f: &Facts| advise(f).into_iter().find(|i| i.rule == "bp.mesh.wall_y_plus");
+    // the run's wall y+ is judged against 2, whatever wall treatment the physics has (all y+ would take 300)
+    f.run = Some(RunFacts { finished: true, steady: true, wall_y_plus: YPlus::of(&[5.0, 8.0, 12.0], (0.0, 2.0)), ..Default::default() });
+    let i = wall(&f).expect("advice on the coarse wall");
+    assert_eq!(i.severity, Severity::Warning);
+    assert!(i.message.contains("no wall functions") && i.message.contains("y+ about 1"), "{}", i.message);
+    assert!(i.fix.is_none(), "all y+ is not a fix on this solver: {:?}", i.fix);
+    f.run = Some(RunFacts { finished: true, steady: true, wall_y_plus: YPlus::of(&[0.4, 0.9, 1.6], (0.0, 2.0)), ..Default::default() });
+    assert!(wall(&f).is_none(), "{:?}", wall(&f));
+    // the same wall y+ on the pressure-based solver is within what all y+ handles
+    f.stream = None;
+    f.run = Some(RunFacts { finished: true, steady: true, wall_y_plus: YPlus::of(&[5.0, 8.0, 12.0], WallTreatment::AllYPlus.y_plus_range()), ..Default::default() });
+    assert!(wall(&f).is_none_or(|i| i.severity != Severity::Warning), "{:?}", wall(&f));
 }
 
 /// A transient LES or DES of the 1 m body at `speed` in air, one flow-through a second.

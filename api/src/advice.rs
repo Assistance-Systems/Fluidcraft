@@ -597,13 +597,17 @@ fn stream_of(c: &Case) -> Option<StreamFacts> {
                     temperature: free.temperature,
                 })
             });
-            // laminar flow with a viscosity that does not follow the temperature: the fix gives
-            // the material Sutherland's law for air; and a flux that smears the thermal layer
-            if p.turbulence == fluidcraft_case::setup::Turbulence::Laminar {
+            // viscous flow (laminar or k-ω SST) with a viscosity that does not follow the temperature:
+            // the fix gives the material Sutherland's law for air; and, in laminar flow, a flux that
+            // smears the thermal layer
+            use fluidcraft_case::setup::Turbulence;
+            if matches!(p.turbulence, Turbulence::Laminar | Turbulence::KOmegaSst) {
                 constant_viscosity = c.setup.material(material).filter(|m| m.sutherland.is_none()).map(|m| fluidcraft_case::setup::Material {
                     sutherland: Some(fluidcraft_case::setup::Sutherland::AIR),
                     ..m
                 });
+            }
+            if p.turbulence == Turbulence::Laminar {
                 use fluidcraft::case::GasFlux;
                 laminar_flux = matches!(flux, GasFlux::Hlle | GasFlux::Rusanov).then(|| flux.label().to_string());
             }
@@ -1049,11 +1053,13 @@ fn alpha_substeps(p: &fluidcraft_case::setup::Continuum) -> Option<u32> {
 
 pub fn run_facts(s: &Session) -> Option<RunFacts> {
     let r = s.run.as_ref()?;
+    // the density-based solver's k-ω SST resolves the wall layer (no wall functions)
+    let density = matches!(s.case.solver.method, SolverMethod::FvDensity { .. });
     let phys_wall = {
         let mut c = s.case.clone();
         c.sync_setup();
         let region = c.setup.regions.get(0).cloned();
-        region.and_then(|r| c.setup.physics.by_name(&r.physics).cloned()).or(c.setup.physics.get(0).cloned()).map(|p| if p.turbulence.resolves_transition() { (0.0, 2.0) } else { p.wall_treatment.y_plus_range() })
+        region.and_then(|r| c.setup.physics.by_name(&r.physics).cloned()).or(c.setup.physics.get(0).cloned()).map(|p| if p.turbulence.resolves_transition() || density { (0.0, 2.0) } else { p.wall_treatment.y_plus_range() })
     };
     let steady = matches!(r.spec.fv.as_ref().map(|f| &f.case.solver.method), Some(SolverMethod::FvRans { time: fluidcraft::case::TimeScheme::Steady, .. }));
     // the volume-fraction sub-steps the free surface may take: its Courant number counts per sub-step
