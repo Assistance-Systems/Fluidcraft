@@ -128,14 +128,17 @@ pub enum Convection {
     Upwind,
     /// Second order: upwind value extrapolated with the upwind cell's gradient.
     LinearUpwind,
-    /// Second order: linear interpolation. Unbounded on coarse meshes.
+    /// Second order: linear interpolation. Unbounded on coarse meshes. An LES takes it
+    /// ([`crate::scale_resolving::convection`]): it does not damp the resolved eddies at all.
     Central,
     /// TVD blend of upwind and linear interpolation (OpenFOAM's limitedLinear 1): linear where
     /// the field is smooth, upwind at extrema and steep changes. Keeps turbulence fields, which
     /// change by orders of magnitude near walls, positive and smooth.
     LimitedLinear,
-    /// Bounded central differencing for scale-resolving runs (LES): central differencing,
-    /// which does not damp resolved eddies, bounded by the convection boundedness criterion in
+    /// Bounded central differencing for scale-resolving runs (SAS, and the central part of the
+    /// DES blend; an LES took it until 2026-12-18 and takes [`Convection::Central`] now, because
+    /// the scheme goes to upwind at every local extremum and then damps the resolved eddies by
+    /// the speed of the mean flow): central differencing bounded by the convection boundedness criterion in
     /// normalised-variable form (Gaskell & Lau 1988; Leonard 1991). With the normalised
     /// upwind value φ̃_C = 1 − (φ_D − φ_C)/(2 d·∇φ_C) on an unstructured mesh (d from the upwind
     /// to the downwind cell centre), the face value is central for β_m ≤ φ̃_C < 1, a blend

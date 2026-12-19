@@ -20,6 +20,21 @@ format or the command layer. The Windows package carries the newest version's no
   numbers. Laminar, k-ω SST (all three wall treatments), and the LES and DES models of the device are on it, steady
   and in time. On the software GPU of the test machine (lavapipe) the probes of a steady and a transient SST run agree
   with the CPU to 1e-6 (relative to the largest probe); `api/tests/fv_gpu_run.rs`.
+- **2D mode and a NACA airfoil.** `mesh.airfoil` (Studio: Meshes > **NACA airfoil, 2D…**, the command palette) makes a 2D
+  O-grid of quadrilaterals around a NACA four-digit section (`fluidcraft_mesh::airfoil`: the original formula's trailing edge, 0.25 % of the
+  chord thick, or with `sharp` NASA's Turbulence Modeling Resource edge, which an O-grid skews; first cell from y+ and the Reynolds number, growth capped at the
+  width of the cells round the wall; no cell above 70° non-orthogonality), writes it as a Gmsh file next to the case, imports
+  it and makes the finite-volume solver run on it with the inlet at the Reynolds number and the angle of attack. **A 2D mesh
+  knows its reference values**: the body is the walls shorter than half the domain along X (each imported surface now keeps its
+  reach, `x_extent`), the reference length is its chord and the reference area chord × thickness, so Cd, Cl and Cm are those of
+  the section for any thickness and need no reference area by hand (`Case::two_d`). Three advisor rules for a 2D case:
+  `bp.mesh.two_d_chord` (no body found), `bp.physics.two_d_scale_resolving` (LES or DES with one cell along Z) and
+  `bp.physics.two_d_unsteady` (a transient 2D wake above Reynolds number 190).
+- **An imported mesh just works.** `mesh.import` now makes the finite-volume solver take the mesh (steady k-omega SST if the case
+  was a lattice one), so no dummy part is needed; each surface already got a boundary of the same name, and a name with
+  `farfield` or `freestream` now gets a pressure outlet. In the boundary panel **slip is a setting of a wall** (a checkbox)
+  instead of a type of its own.
+
 - **Polyhedral and tetrahedral meshers for the automated mesh.** A new row "Mesher" (case field
   `controls.mesher`, `value.set` field `mesher`, glossary entry, Studio: the mesh's panel) picks the kind of cells:
   **Trimmed** hexahedra (as before, the default), **Polyhedra** (mostly 14 faces, each cell with 14 neighbours instead of 6)
@@ -289,8 +304,44 @@ format or the command layer. The Windows package carries the newest version's no
   lists are identical, and the points differ in the sixteenth digit in 45 of a million where the old
   code summed in hash order. Six tests build meshes of hexahedra, prisms, polygon-capped cylinders,
   non-convex cells and honeycombs with the new and the old code and compare them.
+- **Large-eddy simulation convects momentum with plain central differencing instead of the bounded central scheme.** The bounded scheme (a Gamma-type
+  limiter that turns to upwind at every local extremum of the velocity) adds a viscosity of about |U|Δx/2 there, and U is the whole velocity through
+  the face, not the fluctuation: with a mean flow ten to twenty-five times the eddies (a channel, a wake) that is hundreds of times the molecular
+  viscosity where the WALE model's eddy viscosity is one to three times it, so the scheme and not the model set the dissipation, and it changed when
+  the same turbulence was seen from a moving frame. It was the reason the coarse LES of the channel at Re_τ = 395 ran 38 % too fast on the CPU and on
+  the GPU alike. Measured: a coarse 24 × 32 × 24 channel (WALE, 20 time units of statistics, CPU) gave a bulk velocity of 29.65 u_τ with the bounded
+  scheme (+69 % over the DNS's 17.54, the near-wall cycle broken) and 19.25 (+9.8 %) with plain central differencing; a 32 × 48 × 32 channel gave 17.78 (+1.3 %) with it, and the full-size 48 × 64 × 48 channel on a 4070 Ti (64-bit, 25 time units of statistics) gave 17.07 (−2.7 %), the mean velocity within 4.1 % and the shear stress within 3.5 % from y⁺ 15 to 300, the streamwise fluctuations 11 to 20 % high and the wall-normal ones 14 to 28 % low in the buffer layer (the case `fv-les-channel-retau395` is now partial, not not-validated); and the new exact test
+  `fv/tests/les_translating_vortex.rs` (a two-dimensional Taylor–Green vortex of 8 cells per wavelength, at rest and carried along at ten times its own
+  speed) keeps 0.972 and 0.972 of the exact energy with central differencing and 0.815 and 0.131 with the bounded scheme. `scale_resolving::convection`
+  gives `Convection::Central` for LES (CPU, GPU and the free-surface solver; the device kernels were already there); SAS keeps the bounded central scheme
+  and DES its blend, whose central part still uses the bounded weight (open, written under the limitations of `docs/models/les-des.md`). **Runs of an LES
+  change**, and plain central differencing does not dissipate by itself: on a grid too coarse for the model the energy piles up at the cut-off. On the 32³
+  box of `fv-les-decaying-isotropic` (decaying turbulence of Comte-Bellot and Corrsin) the shells next to the cut-off hold 1.5 to 2.7 times the measured
+  energy, the resolved energy decays about 15 % too fast between the stations, and the bounds of the case were moved out (shells 1–3 from 10 % to 40 %, 1–8
+  from 15 % to 30 %, all shells from 20 % to 35 %, the decay from 6 % to 25 %), with the numbers of both schemes in its README. At 64³ WALE piles up less
+  but still holds 1.1 to 1.8 times the measured energy next to its cut-off and decays 23 % too fast, and Smagorinsky (C_s 0.17) is within 22 % in every shell and
+  decays 14 % too fast; the status stays partial.
+  The fingerprints of the LES runs in `local_viscosity_unchanged`, `turbulence_zoo_case` and `vof_turbulence_unchanged` were taken again (the others,
+  SAS, DES and the RANS models among them, kept theirs); the case file has no setting for the scheme (a model's property), and
+  `flow.settings.convection` takes any of them in the Rust API. See [LES and DES](docs/models/les-des.md).
 
 ### Fixed
+- **`gpu_les_bench --constant 0` did not switch the subgrid model off.** The case layer drops a constant of 0 and the model keeps its own (C_w 0.325),
+  so a run meant to show the convection scheme alone still had the model's dissipation. The option now stops with a message unless the constant is above
+  0 (1e-6 leaves the scheme alone), and the header of the run prints the convection scheme that the model selects.
+- **The mesh optimiser no longer makes a layered mesh worse.** The pass that straightens the worst faces after the prism
+  layers (and the tetrahedral mesher's smoothing) worked out each cell's centre and volume with a pyramid formula of its
+  own, while the mesh itself has taken the centre of a thin cell where its faces are, and its exact volume, since the layer
+  work of #31. What the pass improved was not the mesh the flow solver sees, and over thin warped layers it left that mesh
+  worse than it found it. Found by the PC check of the KCS hull (coarse grid, 7 layers, `kcs --mesh-only`): after the
+  optimiser 556 cells above 70° and 87.6° at the worst, against 2 and 73.1° before #31. The pass now takes every cell
+  from the mesh's own rule (`geom::cell_centre_volume`, one rule for both), and makes each trial face once instead of
+  over and over. On the Rudolph part and the sleigh with 7 layers (first layer 1.2 mm, ratio 1.3, up to 89°): 655 cells
+  above 70° and skewness 19.5 after the layers; after the old pass 12 278 cells, 114° and skewness 22.3 (195 s); after
+  the new one 198 cells, 82.5° and skewness 3.9 (16 s). With 14 layers of 33 µm and ratio 1.46: 1 130 cells and skewness
+  30.4 after the layers; after the old pass 25 844, 96° and 60.8 (608 s); after the new one 596, 84.4° and 4.0 (38 s).
+  Tests in `mesh/src/optimise.rs`: the optimiser's cell centres and volumes are the mesh's, bit for bit, on thin
+  tapered layers where the pyramids are wrong; what `improve` reports is what the mesh it returns has.
 - **Meshes of polyhedra and tetrahedra no longer diverge or swing in the flow solver.** Three rules in `FvSolver::new`, found by
   running the Re 100 sphere on the new meshers (`api/tests/mesher_sphere_fv.rs`); numerics you set yourself still win. (1) *No
   extra pressure pass on polyhedra.* The sphere diverged within 8 iterations on the polyhedral mesher's mesh although its worst

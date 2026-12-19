@@ -34,7 +34,8 @@
 //! # Use
 //!
 //! A transient run with a time step at a Courant number of about 1 in the unsteady region and a
-//! low-dissipation (bounded central) convection of momentum, as for LES; in a steady run or with
+//! low-dissipation (bounded central) convection of momentum (an LES takes plain central
+//! differencing; see `scale_resolving::convection`); in a steady run or with
 //! upwind-biased convection the model stays SST. It needs an unsteady instability of the flow
 //! to leave RANS (a "globally unstable" flow: wakes of bluff bodies, cavities, jets), and stays
 //! RANS in mildly separated flows (a backward-facing step at low Reynolds number, a diffuser):

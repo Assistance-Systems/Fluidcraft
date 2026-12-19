@@ -191,6 +191,8 @@ pub enum Command {
     ImportStl,
     /// Pick a mesh file and add it as a mesh.
     ImportMesh,
+    /// The NACA airfoil window (2D mesh).
+    NewAirfoil,
     /// Generate mesh: make this mesh, keep it with the case and show it.
     GenerateMesh(String),
     /// Clear generated mesh: forget the mesh kept with this mesh object.
@@ -580,6 +582,7 @@ fn new_mesh_menu(ui: &mut egui::Ui, case: &Case, out: &mut Vec<Command>) {
     add(ui, "Automated mesh (hex-dominant + prism layers)", MeshKind::Polyhedral { source: PolySource::automated() }, out);
     add(ui, "Block mesh (structured hexahedra)", MeshKind::Polyhedral { source: PolySource::Block { cells: [64, 32, 32] } }, out);
     item(ui, "Import mesh file (Gmsh, OpenFOAM)…", Command::ImportMesh, out);
+    item(ui, "NACA airfoil, 2D…", Command::NewAirfoil, out);
 }
 
 /// The cells of a mesh after its name (grey when planned, not made) and a warning sign when its

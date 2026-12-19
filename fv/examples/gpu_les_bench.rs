@@ -1,6 +1,6 @@
 //! Benchmark: time steps of the wall-resolved large-eddy simulation of a periodic channel at Re_tau = 395 (the case of
 //! `tests/les_channel_retau395.rs`: 2 pi x 2 x pi in x, y, z, periodic in x and z, walls at y = 0 and 2, driven by the mean
-//! pressure gradient, the WALE or Smagorinsky subgrid model, BDF2 in time and the low-dissipation bounded central convection of
+//! pressure gradient, the WALE or Smagorinsky subgrid model, BDF2 in time and the central convection of
 //! momentum) on the GPU and, for a few steps, on the CPU.
 //!
 //! ```text
@@ -13,8 +13,8 @@
 //! (the device steps timed, 10; the first step is made before them to make the pipelines and the AMG hierarchy and is timed
 //! on its own), `--outer M` (outer iterations per step, 3: the full run's), `--courant C` (0.5), `--cpu-steps K` (the steps
 //! the CPU makes for its row and the comparison with the device after the same K steps, 2; 0: no CPU row), `--no-f32`,
-//! `--no-f64`, `--scheme bounded|central|linear-upwind|limited-linear` (the momentum convection; the LES model selects bounded
-//! central), `--constant C` (the subgrid constant, 0: no subgrid model), `--amp A` and `--u0 S` (scale the start's disturbance
+//! `--no-f64`, `--scheme bounded|central|linear-upwind|limited-linear` (the momentum convection; the LES model selects
+//! central), `--constant C` (the subgrid constant, above 0, instead of the model's own: 1e-6 leaves the scheme alone, since the model cannot be switched off), `--amp A` and `--u0 S` (scale the start's disturbance
 //! and mean profile; 1 and 1 are the validation case's), `--stats-from T` (the statistics of `--stats-every` start at T) and
 //! `--profile` (print the profiles of the statistics and their error against the DNS rows of `reference.csv` at the end of `--run`),
 //! `--cpu-run T` (the same run, `--report` and statistics, with the CPU solver instead of a device: for a machine without a real card; add
@@ -158,9 +158,9 @@ struct Options {
     cpu_run: Option<f64>,
     report: usize,
     stats_every: usize,
-    /// the momentum convection scheme instead of the one the LES model selects (bounded central)
+    /// the momentum convection scheme instead of the one the LES model selects (central)
     scheme: Option<Convection>,
-    /// the subgrid model's constant instead of the model's published value (0: no subgrid model)
+    /// the subgrid model's constant instead of the model's published value (above 0; 0 would keep the model's own constant, it does not switch the model off)
     constant: Option<f64>,
     /// scale of the disturbance of the start (1: the validation case's)
     amp: f64,
@@ -258,7 +258,9 @@ fn parse() -> Options {
                 i += 1;
             }
             "--constant" => {
-                o.constant = Some(num(i + 1));
+                let c = num(i + 1);
+                assert!(c > 0.0, "--constant wants a number above 0 (1e-6 leaves the convection scheme alone; 0 would keep the model's own constant)");
+                o.constant = Some(c);
                 i += 1;
             }
             "--amp" => {
@@ -364,7 +366,7 @@ fn main() {
     );
     println!(
         "momentum convection {:?}, subgrid constant {}, start: profile x {}, disturbance x {}",
-        o.scheme.unwrap_or(Convection::BoundedCentral),
+        o.scheme.unwrap_or(Convection::Central),
         o.constant.map(|c| c.to_string()).unwrap_or_else(|| "the model's".into()),
         o.u0,
         o.amp

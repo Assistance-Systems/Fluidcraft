@@ -200,6 +200,7 @@ fn kind_label(k: &str) -> (String, String, Dim) {
         "pressure" => ("Gauge pressure".into(), "Pa".into(), Dim::PRESSURE),
         "level" => ("Water level".into(), "m".into(), Dim::LENGTH),
         "split" => ("Flow split".into(), String::new(), Dim::NONE),
+        "slip" => ("Slip (no friction)".into(), String::new(), Dim::NONE),
         other => {
             let d = field_dim(other);
             (sentence(other), d.map(|d| d.si_unit()).unwrap_or_default(), d.unwrap_or(Dim::NONE))
@@ -2679,13 +2680,15 @@ impl Panel<'_> {
     fn boundary(&mut self, ui: &mut egui::Ui, region: &str, name: &str) {
         let s = self.s;
         let Some(b) = boundary(s, region, name) else { return };
+        // slip is a setting of a wall (below), not a type of its own, as in STAR-CCM+ and Fluent
         let t = boundary_type(b);
+        let t = if t.key == "slip_wall" { &BOUNDARY_TYPES[0] } else { t };
         let kind = serde_json::to_value(&b.kind).unwrap_or_default();
         // a type the region's physics cannot use is greyed out, with the reason
         let choices = s.boundary_choices(region);
         let why_not = |key: &str| choices.iter().find(|c| c.value == key).and_then(|c| c.why_not.clone());
         let types: Vec<(String, String, Option<String>)> =
-            BOUNDARY_TYPES.iter().filter(|x| x.key != "other" || x.key == t.key).map(|x| (x.key.to_string(), x.label.to_string(), why_not(x.key))).collect();
+            BOUNDARY_TYPES.iter().filter(|x| (x.key != "other" && x.key != "slip_wall") || x.key == t.key).map(|x| (x.key.to_string(), x.label.to_string(), why_not(x.key))).collect();
         // a velocity inlet shows its velocity as it is given (below), the others their settings
         let inlet = match b.kind {
             BoundaryKind::Inlet { speed, direction, given } => Some((speed, direction, given)),
@@ -2693,7 +2696,7 @@ impl Panel<'_> {
         };
         let flow_inlet = matches!(b.kind, BoundaryKind::MassFlowInlet { .. } | BoundaryKind::VolumeFlowInlet { .. } | BoundaryKind::TotalPressureInlet { .. });
         let own = |k: &str| flow_inlet || (inlet.is_some() && ["speed", "direction", "given"].contains(&k));
-        let mut keys: Vec<String> = kind.as_object().map(|o| o.keys().filter(|k| *k != "type" && *k != "slip" && !own(k.as_str())).cloned().collect()).unwrap_or_default();
+        let mut keys: Vec<String> = kind.as_object().map(|o| o.keys().filter(|k| *k != "type" && !own(k.as_str())).cloned().collect()).unwrap_or_default();
         keys.sort_by_key(|k| (KIND_ORDER.iter().position(|x| x == k).unwrap_or(KIND_ORDER.len()), k.clone()));
         let damping = SetupNode::Damping(region.into(), name.into()).path();
         self.grid(ui, "boundary", |me, ui| {

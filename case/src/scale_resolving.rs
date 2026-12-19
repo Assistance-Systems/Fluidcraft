@@ -10,7 +10,7 @@
 //!
 //! Both need a transient run, a fine mesh where the eddies are to be resolved and a time step
 //! with a Courant number of about 1 or less there; the finite-volume solver switches momentum
-//! to a low-dissipation convection scheme (bounded central differencing for LES, the hybrid
+//! to a low-dissipation convection scheme (central differencing for LES, the hybrid
 //! central/upwind blend of Travin et al. 2000 for DES).
 
 use crate::resolved::Resolved;

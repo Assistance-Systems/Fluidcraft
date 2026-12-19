@@ -71,6 +71,11 @@ pub(crate) fn context(case: &Case, part_box: Option<([f64; 3], [f64; 3])>) -> Re
     let part = part_box.and_then(|_| part_reference(case));
     let frontal_area = part.map(|p| p.frontal_area).or(part_box.map(|(lo, hi)| (hi[1] - lo[1]) * (hi[2] - lo[2]))).filter(|a| *a > 0.0).unwrap_or(1.0);
     let length = part_box.map(|(lo, hi)| fluidcraft::reference::reference_length(lo, hi)).filter(|l| *l > 0.0).unwrap_or(1.0);
+    // a 2D case: the reference length is the body's chord, the reference area chord × thickness,
+    // so that its coefficients are those of the section (the same for any thickness)
+    if let Some((chord, thickness)) = case.two_d().and_then(|t| t.chord.map(|c| (c, t.thickness))) {
+        return ReportContext::new(rho, speed, chord * thickness, chord);
+    }
     ReportContext::new(rho, speed, frontal_area, length)
 }
 

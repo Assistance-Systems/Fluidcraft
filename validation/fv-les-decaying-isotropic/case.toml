@@ -12,7 +12,7 @@ nu = 1.5e-5                    # m^2/s, air
 stations_tU0_over_M = [42.0, 98.0, 171.0]
 start_station = 42.0
 model = "LES: WALE (C_w 0.325) and Smagorinsky with C_s = 0.17 (Lilly's value for isotropic turbulence)"
-convection_momentum = "bounded central differencing"
+convection_momentum = "plain central differencing (the LES default; the bounded central scheme is what it used before 2026-12-18)"
 time_scheme = "BDF2 (PIMPLE), 3 outer iterations, time step M/U0 (32^3) or M/(2 U0) (64^3)"
 
 [domain]
