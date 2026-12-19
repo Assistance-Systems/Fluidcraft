@@ -81,8 +81,8 @@ several GPUs in one machine, and clusters. See [ROADMAP.md](ROADMAP.md).
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
 
-**What has been checked.** The repository holds 216 validation cases: 33 verified against exact or
-manufactured solutions, 15 validated against published data, 23 partial (some quantities match),
+**What has been checked.** The repository holds 220 validation cases: 35 verified against exact or
+manufactured solutions, 15 validated against published data, 25 partial (some quantities match),
 and 145 set up but not validated yet. The misses are published as well as the matches
 ([VALIDATION.md](VALIDATION.md)).
 

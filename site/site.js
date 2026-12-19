@@ -13,6 +13,77 @@ document.addEventListener("keydown", event => {
   }
 });
 
+// The signed values stay readable with no script. Each figure has its own symmetric scale.
+const choices = document.querySelector(".bench-choices");
+function selectBenchmark(selected) {
+  for (const button of choices.querySelectorAll("button")) {
+    const active = button === selected;
+    document.getElementById(button.getAttribute("aria-controls")).hidden = !active;
+    button.setAttribute("aria-pressed", String(active));
+  }
+}
+function plotDeviations(figure, limit) {
+  figure.querySelectorAll(".bench-track, .bench-axis").forEach(node => node.remove());
+  for (const value of figure.querySelectorAll("dd")) {
+    const percent = parseFloat(value.textContent.replace("−", "-"));
+    const offset = percent / limit * 50;
+    const track = document.createElement("dd");
+    track.className = "bench-track";
+    track.setAttribute("aria-hidden", "true");
+    track.style.setProperty("--point", (50 + offset) + "%");
+    track.style.setProperty("--length", Math.abs(offset) + "%");
+    track.append(document.createElement("i"));
+    value.before(track);
+  }
+  const axis = document.createElement("div");
+  axis.className = "bench-axis";
+  axis.setAttribute("aria-hidden", "true");
+  axis.innerHTML = `<div><span>−${limit}%</span><span>0</span><span>+${limit}%</span></div>`;
+  figure.querySelector("dl").after(axis);
+}
+for (const figure of document.querySelectorAll(".deviations")) {
+  plotDeviations(figure, Number(figure.dataset.limit));
+}
+choices.addEventListener("click", event => {
+  const button = event.target.closest("button");
+  if (button) selectBenchmark(button);
+});
+selectBenchmark(choices.querySelector('[aria-pressed="true"]'));
+choices.hidden = false;
+
+// Enhance the static coarse result with the exact same numeric CSV offered for download.
+async function loadCylinderStudy() {
+  const figure = document.querySelector("#cylinder figure");
+  const response = await fetch(figure.querySelector(".bench-data").href);
+  if (!response.ok) return;
+  const [header, ...lines] = (await response.text()).trim().split(/\r?\n/);
+  const columns = header.split(",");
+  const series = lines.map(line => {
+    const fields = line.split(",");
+    const get = name => Number(fields[columns.indexOf(name)]);
+    return [get("cells"), get("cylinder_faces"), get("C_D_error_pct"), get("C_L_error_pct"), get("delta_p_error_pct")];
+  });
+  if (!series.length || !series.every(row => row.every(Number.isFinite))) return;
+  const select = figure.querySelector("select");
+  for (const [cells, faces] of series) {
+    select.add(new Option(`${cells.toLocaleString("en-US")} cells · ${faces} faces`));
+  }
+  const values = figure.querySelectorAll("dd:last-child");
+  function showMesh() {
+    const errors = series[select.selectedIndex].slice(2);
+    values.forEach((value, i) => {
+      const error = errors[i];
+      value.textContent = (error < 0 ? "−" : "+") + Math.abs(error).toFixed(i === 1 ? 1 : 2) + "%";
+    });
+    plotDeviations(figure, Number(figure.dataset.limit));
+  }
+  select.addEventListener("change", showMesh);
+  showMesh();
+  figure.querySelector("figcaption span").hidden = true;
+  figure.querySelector("label").hidden = false;
+}
+if (location.protocol !== "file:") loadCylinderStudy().catch(() => { /* Keep the static result offline. */ });
+
 // Three views of the same saved finite-volume case.
 const scene = document.querySelector(".scene");
 const fields = document.querySelector(".fields");

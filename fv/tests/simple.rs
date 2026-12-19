@@ -165,7 +165,7 @@ fn lid_driven_cavity_matches_ghia_at_re_100() {
 }
 
 /// DFG benchmark 2D-1 (Schäfer & Turek 1996), cylinder at Re = 20 on the coarse mesh from
-/// `scripts/dfg_mesh.py 0.01` (2808 quadrilaterals, 31 cells around the cylinder): the
+/// `scripts/dfg_mesh.py 0.01` (2808 quadrilaterals, 60 cylinder faces after subdivision): the
 /// validation case `fv-cylinder-2d1`. Finer meshes are run with
 /// `cargo run --release -p fluidcraft-fv --example dfg`; see VALIDATION.md.
 #[test]
@@ -173,6 +173,7 @@ fn dfg_2d1_cylinder_drag_and_pressure_drop() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/dfg_h010.msh");
     let thickness = 0.01;
     let mesh = fluidcraft_mesh::gmsh::read(&data_path(path), thickness).unwrap();
+    assert_eq!(mesh.patch("cylinder").unwrap().len, 60);
     let (um, h, d) = (0.3, 0.41, 0.1);
     let bcs = [
         (

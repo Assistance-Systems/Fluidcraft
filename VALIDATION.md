@@ -2,19 +2,88 @@
 
 # Validation
 
-FluidCraft is checked against exact solutions and published benchmarks, solver by solver:
-the lattice Boltzmann solver (sections 1–7), then the finite-volume solver (laminar flow,
-RANS turbulence, heat, free surface, waves, moving and overset meshes) and the motion module.
-Each case has a status: **validated** (within its tolerance of the published reference),
-**partial** (some quantities match; the section says which do not), **verified** (against an
-exact, manufactured or analytic solution) or **not validated yet** (it runs, but misses the
-reference). Where a case misses, its section says by how much.
+Start with the [case catalogue](validation/README.md) to find a particular solver or flow.
+The [summary table](#summary) gives the main results. The five examples below show how to
+read them. A percentage is the signed difference from the named reference, divided by that
+reference. A negative value means FluidCraft predicted less.
 
-The cases are defined in [`validation/`](validation/README.md), one folder per case with its
-reference data, sources and tolerances; `cargo xtask validate` runs them and checks every metric
-against its tolerance (`--tier full` for the published grids, `--record` to append the results
-to `results/validation.jsonl`). Some numbers come from finer grids or from examples; the
-sections name them.
+## Benchmark stories
+
+### The cylinder that passed its drag check
+
+The DFG cylinder sits 5 mm below the centre of a 410 mm channel. The small offset produces
+very little lift. On the 2,808-cell mesh, the finite-volume solver gave a drag coefficient of
+5.5790 against [FEATFLOW's 5.5795](https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/flow/dfg_benchmark1_re20.html).
+The same run gave a lift coefficient of 0.00608 against
+0.01062, a shortfall of 43%. Both results came from a converged solution.
+
+The quick test checks drag and pressure drop to 0.5%. Both passed, although the pressure
+drop of 0.11768 was just above the original paper's upper bound of 0.1176. Lift has no
+pass criterion in that test. Increasing the number of faces on the cylinder from 60 to 122
+brought the lift error down to +2.0%. With 248 faces it was −2.7%. Taking the smallest
+error from those three runs would give a misleading impression of how well we know the lift.
+[DFG 2D-1 data and rerun instructions](validation/fv-cylinder-2d1/README.md)
+
+### Heat transfer improved with each refinement
+
+Air rises along the hot side of a square cavity and falls along the cold side. At a Rayleigh
+number of one million, the mean Nusselt number measures how much heat leaves the hot wall.
+On a 40 × 40 mesh we got 8.9258 against [de Vahl Davis's 8.800](https://doi.org/10.1002/fld.1650030305). Doubling the resolution in
+each direction gave 8.8495, then 8.8314. The error fell from 1.43% to 0.56% to 0.36%.
+This is good evidence for heat transfer in a closed, laminar cavity. The next case shows
+why we check turbulent mixing separately. [Heated cavity mesh study](validation/fv-heated-cavity/README.md)
+
+### The plume moved further from the measurements
+
+[Shabbir and George](https://ntrs.nasa.gov/citations/19930007195) measured how a rising
+plume spreads as it draws in cooler fluid. Our
+plume widened linearly with height, as theirs did. It was already too narrow on 54,000 cells.
+With 128,000 cells the buoyancy half-width fell from 18% below the measured value to 22%
+below it. The centreline buoyancy coefficient rose from 13.6 to 14.2 against 9.4 measured.
+
+For an exhaust study this could give a hot spot that is too intense and covers too little
+area. The next checks are the missing buoyancy terms in the SST turbulence equations and
+the turbulent Prandtl number. Two meshes alone cannot isolate the cause.
+[Plume measurements and model settings](validation/fv-buoyant-plume/README.md)
+
+### The CPU and GPU agreed on a channel flow that was too fast
+
+On a 48 × 64 × 48 grid, the first large eddy simulations gave bulk velocities of 24.0 on
+the CPU and 24.2 on the GPU, in wall units. [Moser, Kim and Mansour's direct numerical
+simulation](https://turbulence.oden.utexas.edu/MKM_1999.html) gives 17.54. The bounded
+convection scheme was damping turbulent motion.
+With plain central differencing on the same grid, the GPU run gave 17.07, just 2.7% low.
+
+The mean speed tells only part of the story. At y⁺ = 5 the root mean square velocity
+fluctuation normal to the wall was still 28% low. That estimate comes from one averaging
+window of 25 time units. The corresponding full CPU run with the new scheme is still pending.
+[Channel runs, sampling intervals and reference profiles](validation/fv-les-channel-retau395/README.md)
+
+### The glass beads lifted too late
+
+Pump liquid upwards through a bed of glass beads and the bed eventually lifts off the floor.
+Once the beads were suspended, FluidCraft predicted the pressure drop to within 1.5% of
+the bed's buoyant weight per unit area at 20–40 mm/s. A fit to six runs with the beads still
+packed gave an estimated onset of 15.8 mm/s. Ergun's correlation predicts 5.2 mm/s.
+
+In the current coupling, drag alone has to lift the beads. The pressure gradient should
+carry part of that load. The case remains unvalidated because the onset of fluidisation
+matters when choosing a flow rate.
+[Fluidised bed force balance and onset](validation/dem-fluidised-bed/README.md)
+
+## Reading the results
+
+**Verified** cases check the maths against exact, analytical or manufactured solutions.
+**Validated** cases meet the stated tolerances for the quantities tested against published
+references. **Partial** cases have gaps in coverage or agreement. **Not validated** includes
+both pending comparisons and missed targets. A passing regression test can still describe
+a known discrepancy.
+
+Each [case folder](validation/README.md) names the reference data, sources and tolerances.
+`cargo xtask validate` runs the quick checks. Use `--tier full` for the full suite and
+follow the case instructions for additional example runs or finer grids. Some tests check
+that a calculation runs or stays within its previous range. The case notes explain which
+numbers can be compared directly with experiments and which come from other solvers.
 
 Sections 1–7 cover the lattice Boltzmann solver: D3Q19 with TRT collision (Λ = 3/16) and the
 incompressible equilibrium, in single precision, unless a section says otherwise. Curved walls
@@ -39,8 +108,8 @@ redraws the charts.
 | GPU backend | Same results as the CPU | CPU and GPU agree to single-precision round-off (about 1e-7) |
 | Square cylinder, Re = 22 000 (turbulent) | LES, vortex shedding | **Not validated yet.** The cumulant collision removes the grid-scale noise of TRT; on 10 cells per side C_D is −11 % and Strouhal +20 %, so the next step is a finer grid (see section 6) |
 | Cumulant collision (D3Q27) | Same solver, collision for low viscosity | Cylinder Re = 20: C_D +2.1 % (10 cells), +0.37 % (20 cells). GPU and CPU agree to 3e-7 |
-| Cylinder, Re = 20, finite-volume solver | SIMPLEC on Gmsh quadrilaterals | C_D −0.12 %, Δp −0.09 %, C_L −2.8 % (D/40 at the surface) |
-| Cylinder, Re = 100, finite-volume solver | Transient (PIMPLE, BDF2) | max C_D 3.2218 and St 0.3006, both inside the benchmark band; max C_L −1.2 % below it (D/20) |
+| Cylinder, Re = 20, finite-volume solver | SIMPLEC on Gmsh quadrilaterals | C_D +0.02 %, Δp −0.09 %, C_L −2.7 % (248 cylinder faces) |
+| Cylinder, Re = 100, finite-volume solver | Transient (PIMPLE, BDF2) | max C_D 3.2218 and St 0.3006, both inside the benchmark band; max C_L −1.2 % below it (input h = D/20) |
 | Lid-driven cavity, Re = 100, finite-volume solver | SIMPLEC against Ghia et al. | Centreline velocity within 0.005 of the reference on quads and polygons |
 | Flat plate, finite-volume RANS (NASA TMR) | Turbulent skin friction with four RANS models and three wall treatments, against NASA's codes (k-ε, which TMR lacks, against TMR's SST and SA) | C_f at x = 0.97 with the sublayer resolved: k-ω SST −2.2 to −4.3 %, Spalart–Allmaras +0.3 to +2.3 %, realizable k-ε −1.3 to −3.4 %, Wilcox k-ω −0.6 to −2.8 %. First cell in the log layer (all y+, wall functions): SST −0.7 and −0.1 %, k-ε 0.0 to −2.4 %, k-ω +0.6 to +2.8 %, Spalart–Allmaras +0.7 to +0.9 %. In the buffer layer (first cell at y+ 3–10) up to +8 % for Spalart–Allmaras. All four partial (sections below) |
 | Backward-facing step, Re_H = 36 000, finite-volume solver | k-ω SST on separated flow: reattachment, C_f, C_p, velocity profiles (TMR case) | x_r/H 6.43: 1.7 % short of CFL3D SST, 2.8 % past the experiment (SST reattaches late in CFL3D too); C_f 3–7 % below CFL3D on the attached walls (y+ 0.5) |
@@ -382,30 +451,32 @@ error sits in the pressure gradient that the momentum equation sees. Imported te
 meshes are affected until this is fixed; the hex-dominant mesher produces mostly hexahedra and
 prism layers, which are not affected.
 
-**Cylinder, Re = 20 (DFG 2D-1)**, the same case as section 2, now with the finite-volume
-solver on quadrilateral meshes from `scripts/dfg_mesh.py` (Gmsh, with structured layers of
-quadrilaterals on the cylinder). `cargo run --release -p fluidcraft-fv --example dfg -- mesh.msh`
-prints these numbers; the coarse mesh is checked in, and the suite reruns it as the case
-`fv-cylinder-2d1` (quick tier: C_D and Δp within 0.5 %).
+**Cylinder, Re = 20 (DFG 2D-1)** uses the geometry of section 2 with the finite-volume
+solver. The quick test runs the 2,808-cell mesh and checks drag and pressure drop to 0.5%.
+The [mesh study](validation/fv-cylinder-2d1/README.md) uses the same SIMPLEC settings
+for every grid. The [CSV file](validation/fv-cylinder-2d1/mesh-study.csv) includes the
+iteration counts and errors before rounding for this table.
 
-| Size at the cylinder | Cells | Cells around the cylinder | C_D | error | C_L | error | Δp | error |
+| Input h | Cells | Cylinder faces | C_D | error | C_L | error | Δp | error |
 |---|---|---|---|---|---|---|---|---|
-| 0.01 (D/10) | 2 808 | 31 | 5.5790 | −0.01 % | 0.00608 | −43 % | 0.11768 | +0.14 % |
-| 0.005 (D/20) | 11 119 | 62 | 5.5610 | −0.33 % | 0.01081 | +1.8 % | 0.11732 | −0.17 % |
-| 0.0025 (D/40) | 42 576 | 125 | 5.5730 | −0.12 % | 0.01032 | −2.8 % | 0.11741 | −0.09 % |
+| 0.01 (D/10) | 2 808 | 60 | 5.5790 | −0.01 % | 0.00608 | −42.7 % | 0.11768 | +0.14 % |
+| 0.005 (D/20) | 11 119 | 122 | 5.5767 | −0.05 % | 0.01084 | +2.0 % | 0.11732 | −0.17 % |
+| 0.0025 (D/40) | 42 576 | 248 | 5.5808 | +0.02 % | 0.01034 | −2.7 % | 0.11741 | −0.09 % |
 | reference | | | 5.5795 | | 0.010619 | | 0.11752 | |
 
-The D/10 row was measured again on 2026-12-03 (it read C_D 5.5472, −0.58 %, when the table was
-made on 2026-11-28); the finer rows are the example runs of 2026-11-28.
+We repeated the study on 19 December 2026 using the solver from commit
+[`5de34c4a`](https://github.com/Assistance-Systems/fluidcraft/commit/5de34c4a413ff4441c16768dc78e2de52b0bbfe4).
+The earlier table mixed runs from November and December. It also counted the requested
+Gmsh nodes before subdivision. For example, 31 nodes give 30 segments, which Gmsh divides
+into 60 faces. The face counts above come directly from the imported cylinder patch.
 
-Compared with the lattice Boltzmann solver at the same resolution near the cylinder (section
-2, 10 and 20 cells per diameter), drag is about equally accurate (FV −0.12 %, LBM +0.02 % at
-D/40), and Δp is ten times closer to the reference with FV because the probes sit on the
-true surface rather than on lattice nodes. The lift is a tiny number (0.2 % of the drag) and
-needs a smooth surface mesh: on unstructured quadrilaterals without surface layers it scatters
-by tens of percent, with the layers it lands within 2 %. Wall forces use the pressure
-extrapolated to the wall with its gradient and a wall shear corrected for skewed near-wall
-cells.
+The small drag error on the first mesh did not carry over to lift. At the next refinement
+the lift crossed the reference and drag moved slightly further away. The finest mesh gave
+a lift error of −2.7%, slightly larger in magnitude than the middle grid’s +2.0%. These three
+results do not establish monotonic convergence of the lift. The finite-volume
+pressure probes extrapolate to the wall using the local gradient. The lattice Boltzmann
+case in section 2 samples adjacent fluid nodes. The two discretisations have different
+wall spacing and probe locations, so their nominal grid sizes cannot be compared directly.
 
 **Cylinder, Re = 100 (DFG 2D-2)** with the transient solver: BDF2 in time, SIMPLEC outer
 iterations inside each step until the residuals drop below 1e-5 (about 10 per step), started
@@ -414,7 +485,7 @@ from rest and run to t = 8 s. Values are taken over the last third of the run.
 suite reruns the coarse mesh as the case `fv-cylinder-2d2` (standard tier, about 4 minutes:
 peak drag within 1 %, peak lift within 5 %, Strouhal number within 3 %).
 
-| Size at the cylinder | Δt | Courant number (max) | max C_D | max C_L | St |
+| Input h and cell count | Δt | Courant number (max) | max C_D | max C_L | St |
 |---|---|---|---|---|---|
 | 0.01 (D/10), 2 808 cells | 0.01 | 4.8 | 3.2209 | 0.9511 | 0.2951 |
 | 0.005 (D/20), 11 119 cells | 0.005 | about 5 | 3.2218 | 0.9782 | 0.3006 |
@@ -1030,7 +1101,7 @@ The computed plume is self-similar: B is constant to 4 % over the heights, the h
 linearly from a virtual origin just below the source, and the velocity profile is wider than
 the temperature profile, as measured. But it spreads too slowly. It is 14–22 % too narrow, so
 it entrains too little, and its centreline buoyancy is about 50 % too high. The finer mesh moves
-further from the data, so this is the turbulence model, not the grid: SST has no buoyancy terms
+further from the data. Two modelling choices merit a closer look. SST has no buoyancy terms
 in its k and ω equations yet, and its turbulent Prandtl number is the boundary-layer value 0.85,
 where analysis of plume data gives about 0.6 (Craske, Salizzoni & van Reeuwijk 2017, *The
 turbulent Prandtl number in a pure plume is 3/5*, J. Fluid Mech.). Both are next steps.
