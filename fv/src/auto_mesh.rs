@@ -1837,7 +1837,7 @@ mod tests {
         let (walls_a, walls_b) = (a.mesh.patch("A/surface").unwrap().len, a.mesh.patch("B/surface").unwrap().len);
         println!("stack {} m of {} layers; wall faces A {walls_a}, B {walls_b}; {} cells, bad {}; {:?}; {:?}", p.total_thickness.value, p.prism_layers.value, a.quality.cells, a.quality.bad_cells, a.layers, a.warnings);
         // every prism stands under a wall face of A: none under B's
-        assert!(p.surfaces[1].layers == false && a.layers.layers == p.prism_layers.value, "{:?}", a.layers);
+        assert!(!p.surfaces[1].layers && a.layers.layers == p.prism_layers.value, "{:?}", a.layers);
         let stacks = a.layers.prism_cells / a.layers.layers;
         assert!(stacks > 0 && stacks + a.layers.unlayered_faces <= walls_a, "{stacks} stacks and {} bare faces under {walls_a} wall faces of A", a.layers.unlayered_faces);
         assert!(a.layers.unlayered_faces * 33 <= walls_a, "{:?}", a.layers);
