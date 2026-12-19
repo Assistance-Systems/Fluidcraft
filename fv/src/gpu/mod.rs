@@ -99,13 +99,13 @@
 //! # The flow solver (work package 4)
 //!
 //! [`GpuSimple`] is [`crate::simple::Simple::iterate`] on the device for incompressible flow, steady or
-//! transient (see "Transient runs" below), laminar or with k-ω SST or Spalart–Allmaras (see "Turbulence" below): the momentum matrices and BiCGStab solves, HbyA, the Rhie-Chow face flux, the
+//! transient (see "Transient runs" below), laminar or with k-ω SST, Spalart–Allmaras or realizable k-ε (see "Turbulence" below): the momentum matrices and BiCGStab solves, HbyA, the Rhie-Chow face flux, the
 //! pressure equation (AMG-CG on the device-made matrix, with the non-orthogonal correctors), the flux
 //! and velocity correction and the residuals, with the velocity, pressure and fluxes staying on the
 //! device. The case is built on the host as always and handed over: [`GpuSimple::new`] returns an
 //! error naming what the device does not have ([`Simple::gpu_blockers`](crate::simple::Simple::gpu_blockers):
 //! moving walls that follow the mesh, total-pressure inlets, flow-split outlets and outlets with
-//! backflow prevention or a target flow, turbulence models other than k-ω SST, its detached-eddy variants, Spalart–Allmaras and the
+//! backflow prevention or a target flow, turbulence models other than k-ω SST, its detached-eddy variants, Spalart–Allmaras, realizable k-ε and the
 //! LES models WALE and Smagorinsky, scalars, buoyancy, momentum sources other than the fixed pressure gradient of a
 //! periodic channel, overset constraints, a viscosity or other property that follows the temperature, variable density, the mixture
 //! model, radiation, phase change, moving meshes, frozen equations, timed boundary values,
@@ -177,6 +177,16 @@
 //! the same steady and transient plans (`store_old`, `drop_old`, `set_time`, `load`, `to_host`). Not on the device: SA-DES, a
 //! non-Newtonian fluid with this model, and the free-surface and two-fluid solvers. The tests (`gpu_sa`) compare histories and fields
 //! with the CPU's (64-bit: 1e-8 required, 1e-10 reached; 32-bit: 2e-3 for U and p, 3e-3 for ν̃ and ν_t).
+//!
+//! [`GpuKe`] is the same for the realizable k-ε model with its two-layer wall treatment (Shih et al. 1995; Wolfstein's near-wall
+//! lengths blended with Jongen's λ): the k equation, then the ε equation made from the new k with the blend in its matrix (the
+//! couplings and the source of each cell scaled by λ, the near-wall layer's ε added with weight 1 − λ, the cells next to walls held at
+//! it), the realizable C_μ from the invariants of the strain and rotation, the productions of the wall law in the cells next to walls (all
+//! y+) or of the standard wall function, steady and transient, with the same entry points as the other models (`GpuSimple::ke`). The two
+//! solves run in turn, each with the assembly of what follows in its submissions. The shaders have no `acos` and `cos` in 64-bit numbers,
+//! so the prelude writes them. Not on the device: the standard, RNG and elliptic-blending k-ε models, a non-Newtonian fluid with this
+//! model, and the free-surface and two-fluid solvers. The tests (`gpu_ke`) compare histories and fields with the CPU's (64-bit: 1e-8
+//! required, 1e-10 reached for k, ε and λ; ν_t = C_μ k²/ε is held to a looser bound, see the test).
 //!
 //! # Scale-resolving turbulence (work package 10)
 //!
@@ -1566,6 +1576,7 @@ mod fvops;
 mod geom;
 mod kernels;
 mod krylov;
+mod ke;
 mod les;
 mod levelgrav;
 mod mesh;
@@ -1592,6 +1603,7 @@ pub use krylov::DeviceMethod;
 pub use les::GpuLes;
 pub use levelgrav::{AsBuf, GpuLevelGravity, MAX_GROUP as LEVEL_MAX_GROUP};
 pub use mesh::{mesh_key, Chunk, GpuMesh, MeshKey};
+pub use ke::GpuKe;
 pub use sa::GpuSa;
 pub use prof::{AmgProfile, KernelRow, LevelInfo, ProfileOptions};
 pub use simple::{GpuSimple, GpuSimpleOptions, IterationInfo, PhaseTimes};

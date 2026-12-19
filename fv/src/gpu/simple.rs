@@ -24,7 +24,8 @@
 //!    blending functions, the k and ω equations assembled with the device operators and solved by
 //!    BiCGStab, and the eddy viscosity, with the new flux and velocity; the viscosity of the next
 //!    iteration's momentum faces is `ν + ν_t` (the wall treatment's on the wall faces). Spalart–Allmaras
-//!    ([`GpuSa`]) has one equation for ν̃ instead of k and ω, with the model's own wall law and face viscosity. With a detached-eddy
+//!    ([`GpuSa`]) has one equation for ν̃ instead of k and ω, with the model's own wall law and face viscosity; the realizable k-ε model
+//!    ([`GpuKe`]) solves k and then ε (the ε equation is made from the new k, with the two-layer blend in its matrix). With a detached-eddy
 //!    variant of SST the k equation's destruction carries the length-scale factor and the hybrid convection of
 //!    the next momentum assembly the upwind weight of this update. With a large-eddy model ([`GpuLes`]) there is
 //!    no transported field: the eddy viscosity is a function of the velocity gradient, the filter width and the
@@ -106,6 +107,7 @@ use super::field::{DeviceMatrix, GpuArray, GpuField};
 use super::fvk::Role::*;
 use super::fvops::{Ddt, FvDevice, Op, Plan, SolveAround, SolveJob, Step};
 use super::krylov::DeviceMethod;
+use super::ke::GpuKe;
 use super::les::GpuLes;
 use super::sa::GpuSa;
 use super::turb::GpuTurbulence;
@@ -206,6 +208,8 @@ pub struct GpuSimple {
     pub turb: Option<GpuTurbulence>,
     /// The Spalart–Allmaras model, when the case has it ([`GpuSa`]).
     pub sa: Option<GpuSa>,
+    /// The realizable k-ε model, when the case has it ([`GpuKe`]).
+    pub ke: Option<GpuKe>,
     /// The subgrid model of a large-eddy simulation, when the case has one ([`GpuLes`]).
     pub les: Option<GpuLes>,
     /// The shear-rate-dependent viscosity of a non-Newtonian fluid, when the case has one ([`GpuViscosity`]).
@@ -361,8 +365,10 @@ impl GpuSimple {
         let ap = dev.matrix()?;
         let is_les = s.turbulence.as_ref().is_some_and(|t| t.les().is_some());
         let is_sa = s.turbulence.as_ref().is_some_and(|t| t.sa().is_some());
-        let mut turb = if s.turbulence.is_some() && !is_les && !is_sa { Some(GpuTurbulence::new(&dev, s, &u, &flux, visc.as_ref())?) } else { None };
+        let is_ke = s.turbulence.as_ref().is_some_and(|t| t.rke().is_some());
+        let mut turb = if s.turbulence.is_some() && !is_les && !is_sa && !is_ke { Some(GpuTurbulence::new(&dev, s, &u, &flux, visc.as_ref())?) } else { None };
         let mut sa = if is_sa { Some(GpuSa::new(&dev, s, &u, &flux, visc.as_ref())?) } else { None };
+        let mut ke = if is_ke { Some(GpuKe::new(&dev, s, &u, &flux, visc.as_ref())?) } else { None };
         let mut les = if is_les { Some(GpuLes::new(&dev, s, &u, visc.as_ref())?) } else { None };
         // the uniform forces of the sources (a periodic channel's pressure gradient), per unit mass
         let drive = s.sources.iter().filter_map(|src| src.uniform_force()).fold([0.0f64; 3], |a, f| [a[0] + f[0], a[1] + f[1], a[2] + f[2]]);
@@ -386,6 +392,8 @@ impl GpuSimple {
             if let Some(t) = turb.as_mut() {
                 plan.push(t.viscosity_step(&dev, &nu)?);
             } else if let Some(t) = sa.as_mut() {
+                plan.push(t.viscosity_step(&dev, &nu)?);
+            } else if let Some(t) = ke.as_mut() {
                 plan.push(t.viscosity_step(&dev, &nu)?);
             } else if let Some(l) = les.as_mut() {
                 plan.push(l.viscosity_step(&dev, &nu)?);
@@ -616,6 +624,7 @@ impl GpuSimple {
             options: GpuSimpleOptions::default(),
             turb,
             sa,
+            ke,
             les,
             visc,
             dims,
@@ -671,6 +680,9 @@ impl GpuSimple {
         if let Some(t) = self.sa.as_mut() {
             t.set_viscosity(nu);
         }
+        if let Some(t) = self.ke.as_mut() {
+            t.set_viscosity(nu);
+        }
         if let Some(l) = self.les.as_mut() {
             l.set_viscosity(nu);
         }
@@ -698,6 +710,9 @@ impl GpuSimple {
             t.load(&self.dev, s)?;
         }
         if let Some(t) = self.sa.as_mut() {
+            t.load(&self.dev, s)?;
+        }
+        if let Some(t) = self.ke.as_mut() {
             t.load(&self.dev, s)?;
         }
         if let Some(l) = self.les.as_mut() {
@@ -737,6 +752,9 @@ impl GpuSimple {
             t.to_host(s)?;
         }
         if let Some(t) = &self.sa {
+            t.to_host(s)?;
+        }
+        if let Some(t) = &self.ke {
             t.to_host(s)?;
         }
         if let Some(l) = &self.les {
@@ -868,6 +886,9 @@ impl GpuSimple {
         if let Some(tb) = &self.sa {
             tb.set_time(t.dt, t.scheme);
         }
+        if let Some(tb) = &self.ke {
+            tb.set_time(t.dt, t.scheme);
+        }
         // ∂/∂t ≈ (c0 φ − c1 φ_old + c2 φ_oldold) / Δt: the Rhie-Chow term carries the old flux of each level
         // that has one, with c1 and −c2 (the second only for BDF2 with two levels)
         let (_, c1, c2) = ddt_coefficients(t.scheme, self.u[0].has_old_old);
@@ -892,6 +913,9 @@ impl GpuSimple {
                 tb.drop_old();
             }
             if let Some(tb) = self.sa.as_mut() {
+                tb.drop_old();
+            }
+            if let Some(tb) = self.ke.as_mut() {
                 tb.drop_old();
             }
         }
@@ -922,6 +946,9 @@ impl GpuSimple {
             tb.store_old(&self.dev, &mut plan)?;
         }
         if let Some(tb) = self.sa.as_mut() {
+            tb.store_old(&self.dev, &mut plan)?;
+        }
+        if let Some(tb) = self.ke.as_mut() {
             tb.store_old(&self.dev, &mut plan)?;
         }
         self.set_time_terms();
@@ -990,6 +1017,9 @@ impl GpuSimple {
             v.extend(t.plans());
         }
         if let Some(t) = &self.sa {
+            v.extend(t.plans());
+        }
+        if let Some(t) = &self.ke {
             v.extend(t.plans());
         }
         if let Some(l) = &self.les {
@@ -1145,6 +1175,9 @@ impl GpuSimple {
             res_t = tb.step(&mut self.dev)?;
             self.phase(&mut t, |x| &mut x.turbulence, &mut times);
         } else if let Some(tb) = self.sa.as_mut() {
+            res_t = tb.step(&mut self.dev)?;
+            self.phase(&mut t, |x| &mut x.turbulence, &mut times);
+        } else if let Some(tb) = self.ke.as_mut() {
             res_t = tb.step(&mut self.dev)?;
             self.phase(&mut t, |x| &mut x.turbulence, &mut times);
         } else if let Some(l) = self.les.as_mut() {
