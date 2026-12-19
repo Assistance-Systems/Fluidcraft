@@ -140,9 +140,11 @@ fn single_phase_fingerprints() -> [u64; 2] {
 /// and are what that code gives without this change, bit for bit. The single-phase LES run (the first of the two) was taken
 /// again on 2026-12-18, when LES took plain central differencing for the momentum (it had the bounded central scheme; the
 /// fingerprint was 15019799377622011511), and so was the DES run next to it (the central part of the DES blend took plain central
-/// differencing the same day; its fingerprint was 1249142572405273255).
+/// differencing the same day; its fingerprint was 1249142572405273255). The DES run (SST-based) was taken again on 2026-12-19,
+/// when SST took the cell mean of its ω sources next to walls (it was 15774676072941407687); the LES run and the free-surface runs
+/// kept theirs.
 const FREE_SURFACE: [u64; 4] = [8340304120269663875, 1900854215124468151, 18346296027929684980, 8414627380272684379];
-const SINGLE_PHASE: [u64; 2] = [14912676454829817282, 15774676072941407687];
+const SINGLE_PHASE: [u64; 2] = [14912676454829817282, 6966690480650165245];
 
 #[test]
 fn free_surface_runs_without_scale_resolving_turbulence_are_unchanged_bit_for_bit() {
