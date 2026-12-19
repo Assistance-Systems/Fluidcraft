@@ -366,6 +366,109 @@ fn the_solver_is_built_from_a_case_setup() {
     assert!(e.message.contains("inviscid, laminar or k-ω SST"), "{}", e.message);
 }
 
+/// A shock tube run as a transient case: air from a setup, a free-stream end at rest on the left and a
+/// pressure outlet on the right, the run in steps three times the stable time step, against the exact
+/// Riemann solution of the Sod problem, and a restart file written half-way that carries the run on
+/// bit for bit.
+#[test]
+fn a_transient_case_runs_the_sod_shock_tube_through_the_solver_contract() {
+    use fluidcraft_case::checkpoint::{Reader, Writer};
+    use fluidcraft_case::setup::templates::wind_tunnel;
+    use fluidcraft_case::setup::{material, BoundaryKind, EquationOfState, SetupEdit, Time, Turbulence};
+    use fluidcraft_case::solver::Solver;
+    use fluidcraft_fv::compressible::solver::GasSolver;
+    let (n, p_left, t_left) = (200usize, 1e5, 300.0);
+    let mut setup = wind_tunnel("part.stl".into(), 1.0, 10.0, material("Air").unwrap());
+    setup
+        .apply(SetupEdit::SetPhysics {
+            name: "Fluid".into(),
+            time: Some(Time::Transient),
+            turbulence: Some(Turbulence::Inviscid),
+            wall_treatment: None,
+            gravity: None,
+            gravity_off: false,
+            phases: None,
+            initial: None,
+            equation_of_state: Some(EquationOfState::air()),
+            reference_pressure: None,
+        })
+        .unwrap();
+    // the two ends hold the two states at rest; nothing reaches them in the time of the run
+    let gauge = |p: f64| p - EquationOfState::SEA_LEVEL_PRESSURE;
+    let ends = &mut setup.regions.0[0].boundaries.0;
+    ends[0].kind = BoundaryKind::FreeStream { mach: 0.0, direction: [1.0, 0.0, 0.0], pressure: gauge(p_left), temperature: t_left };
+    ends[1].kind = BoundaryKind::Outlet { pressure: gauge(p_left / 10.0) };
+    let mesh = || {
+        BlockMesh::new_2d(n, 1, [0.0, 0.0], [1.0, 1.0 / n as f64], 1.0 / n as f64)
+            .side(0, "domain/x-", PatchKind::Patch)
+            .side(1, "domain/x+", PatchKind::Patch)
+            .side(2, "domain/y-", PatchKind::Wall)
+            .side(3, "domain/y+", PatchKind::Wall)
+            .build()
+            .unwrap()
+    };
+    let start = || {
+        let mut s = GasSolver::from_setup(&setup, "Tunnel", mesh(), FluxScheme::Hllc).unwrap();
+        let gas = s.euler.gas;
+        // Sod's states in air: a tenth of the pressure and an eighth of the density on the right
+        let left = Prim { rho: gas.density(p_left, t_left), u: [0.0; 3], p: p_left };
+        let right = Prim { rho: left.rho / 8.0, u: [0.0; 3], p: p_left / 10.0 };
+        s.euler.set_state(|x| if x[0] < 0.5 { left } else { right });
+        (s, left, right)
+    };
+    let (mut s, left, right) = start();
+    assert!(s.transient && s.name().contains("transient"), "{}", s.name());
+    let gas = s.euler.gas;
+    // the unit problem's t = 0.2 (a_left = sqrt 1.4 there) in the air's units
+    let t_end = 0.2 * 1.4f64.sqrt() / left.sound_speed(&gas);
+    let steps = 40;
+    let dt = t_end / steps as f64;
+    let stable = s.max_dt().unwrap();
+    assert!(dt > 2.0 * stable, "the run's step {dt} s should be a few times the stable one, {stable} s");
+    let advance = |s: &mut GasSolver, from: usize, to: usize| {
+        for _ in from..to {
+            s.begin_step(dt).unwrap();
+            s.outer_iter(&[]).unwrap();
+            s.end_step().unwrap();
+        }
+    };
+    let mass = |s: &GasSolver| s.euler.cons.iter().zip(s.euler.mesh.mesh.cell_volumes()).map(|(c, v)| c[0] * v).sum::<f64>();
+    let m0 = mass(&s);
+    advance(&mut s, 0, steps / 2);
+    // a restart file written half-way
+    let mut w = Writer::new();
+    w.object("gas", &s);
+    let bytes = w.finish();
+    advance(&mut s, steps / 2, steps);
+    assert!((s.time() / t_end - 1.0).abs() < 1e-12, "time {} s, wanted {t_end} s", s.time());
+    // against the exact solution
+    let exact = Riemann::solve(
+        gas.gamma,
+        State1d { rho: left.rho, u: 0.0, p: left.p },
+        State1d { rho: right.rho, u: 0.0, p: right.p },
+    )
+    .unwrap();
+    let x: Vec<f64> = s.euler.mesh.mesh.cell_centres().iter().map(|c| c[0]).collect();
+    let rho = s.fields().cell_values(0, "Density").unwrap().to_vec();
+    let p = s.fields().cell_values(0, "Absolute pressure").unwrap().to_vec();
+    let l1 = x.iter().zip(&rho).map(|(xi, r)| (r - exact.sample((xi - 0.5) / t_end).rho).abs() / left.rho).sum::<f64>() / n as f64;
+    // the pressure plateau between the fan tail and the shock, x 0.62 to 0.80
+    let plateau: Vec<f64> = x.iter().zip(&p).filter(|(xi, _)| (0.62..0.80).contains(*xi)).map(|(_, p)| *p).collect();
+    let dp = plateau.iter().sum::<f64>() / plateau.len() as f64 / exact.star.p - 1.0;
+    let dm = mass(&s) / m0 - 1.0;
+    println!("Sod as a transient case: {} RK steps for {steps} steps of the run, L1(rho) {l1:.5} of rho_left, plateau pressure {:+.3} %, mass {dm:+.1e}", s.euler.steps, 100.0 * dp);
+    assert!(l1 < 0.008, "L1 {l1}");
+    assert!(dp.abs() < 0.01, "plateau pressure {dp}");
+    assert!(dm.abs() < 1e-9, "mass changed by {dm}");
+    // the restart file carries the run on as it went
+    let (mut b, _, _) = start();
+    Reader::new(bytes).unwrap().object("gas", &mut b).unwrap();
+    assert!((b.time() / (0.5 * t_end) - 1.0).abs() < 1e-12 && b.euler.steps > 0);
+    advance(&mut b, steps / 2, steps);
+    assert!(b.euler.steps == s.euler.steps && b.euler.time == s.euler.time, "steps {} / {}, time {} / {}", b.euler.steps, s.euler.steps, b.euler.time, s.euler.time);
+    assert!(b.euler.cons == s.euler.cons, "the flow differs after the restart");
+}
+
 #[test]
 fn a_uniform_flow_stays_uniform_on_any_mesh() {
     let air = IdealGas::AIR;

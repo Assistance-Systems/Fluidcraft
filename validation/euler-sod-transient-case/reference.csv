@@ -1,0 +1,4 @@
+case,metric,value,lo,hi,source
+sod,l1_density_over_rho_left,0.0,,,"Exact Riemann solution (Toro 2009, ch. 4, test 1 of table 4.3 in the units of air: left 1 bar and 300 K, right an eighth of the density and a tenth of the pressure), computed by fluidcraft_case::gas::riemann; the error is the L1 norm of the density against it"
+sod,plateau_pressure_over_exact_star_pressure,1.0,,,"Exact star-region pressure of the same Riemann problem (Toro 2009, p* = 0.30313 of the left pressure)"
+sod,relative_mass_change,0.0,,,"The tube is closed to the waves in the time of the run: mass is kept to rounding"
