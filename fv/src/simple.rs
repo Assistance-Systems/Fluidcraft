@@ -472,7 +472,8 @@ impl Simple {
     /// moving meshes, frozen equations, boundary values that follow time ([`Simple::follow_time`]), spinning
     /// walls, rotational periodic pairs and non-conformal interfaces (translational periodic pairs are on the
     /// device). Turbulence: k-ω SST
-    /// ([`Model::KOmegaSst`]) with any [`WallTreatment`], SST-DES, -DDES and -IDDES, and the LES models WALE and Smagorinsky
+    /// ([`Model::KOmegaSst`]) with any [`WallTreatment`], SST-DES, -DDES and -IDDES, Spalart–Allmaras
+    /// ([`Model::SpalartAllmaras`], without a non-Newtonian fluid) and the LES models WALE and Smagorinsky
     /// are on the device; the other models, the transition and SAS variants of SST, the dynamic Smagorinsky
     /// model, SA-DES, the curvature correction, QCR and rough walls are not
     /// ([`Turbulence::gpu_blockers`]).
@@ -519,6 +520,10 @@ impl Simple {
         // k-ω SST with its three wall treatments is on the device; anything else of the turbulence is named
         if let Some(t) = &self.turbulence {
             v.extend(t.gpu_blockers());
+            // Spalart–Allmaras takes a molecular viscosity that varies from cell to cell on the CPU only
+            if t.sa().is_some() && self.laminar_viscosity.is_some() {
+                v.push("the turbulence model Spalart–Allmaras with a non-Newtonian fluid (k-ω SST takes one on the device)".to_string());
+            }
         }
         v
     }

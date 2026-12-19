@@ -545,10 +545,10 @@ fn flow_conditions_the_device_does_not_have_are_refused_by_name() {
             s.follow_time("inlet", |t, _| [1.0 + t, 0.0, 0.0]).unwrap();
             s
         }),
-        // k-ω SST is on the device (tests/gpu_sst.rs); the other models are not
+        // k-ω SST and Spalart–Allmaras are on the device (tests/gpu_sst.rs, gpu_sa.rs); the other models are not
         ("turbulence", {
             let mut s = channel_with(FlowBc::Outlet(0.0), FlowBc::Wall([0.0; 3]), None);
-            s.enable_turbulence(fluidcraft_fv::turbulence::Model::SpalartAllmaras, fluidcraft_fv::turbulence::WallTreatment::AllYPlus, fluidcraft_fv::turbulence::Inflow { k: 1e-3, omega: 10.0 }, &[]).unwrap();
+            s.enable_turbulence(fluidcraft_fv::turbulence::Model::RealizableKEpsilon, fluidcraft_fv::turbulence::WallTreatment::AllYPlus, fluidcraft_fv::turbulence::Inflow { k: 1e-3, omega: 10.0 }, &[]).unwrap();
             s
         }),
     ];
