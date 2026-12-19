@@ -142,7 +142,7 @@ use super::wall::{spalding_slope, WallTreatment};
 use super::{solve_transport, FlowState, Inflow, Model, RansModel, TurbBc, C_MU, KAPPA};
 use crate::field::{Bc, ScalarField};
 use crate::ops;
-use crate::solve::{self, Controls};
+use crate::solve;
 use crate::{grad, FvMesh, V3};
 use std::borrow::Cow;
 
@@ -589,11 +589,7 @@ pub(super) fn solve_blended(
     }
     a.relax(m, &phi.cells, alpha);
     a.freeze(m, fixed, &phi.cells);
-    let ctl = Controls {
-        tolerance: 1e-14,
-        rel_tol: 0.1,
-        max_iter: 200,
-    };
+    let ctl = super::transport_controls();
     let r = solve::bicgstab(&a, m, &mut phi.cells, &ctl).initial_residual;
     for v in phi.cells.iter_mut() {
         *v = v.max(EPS_FLOOR);

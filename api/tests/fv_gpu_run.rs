@@ -136,13 +136,42 @@ fn a_transient_spalart_allmaras_run_agrees_with_the_cpu() {
     agree(&cpu, &gpu, 1e-4);
 }
 
-/// A model the GPU does not have (the k-ε family) runs on the CPU and the output says why.
+/// The realizable k-ε model is on the device: the same run on both gives what the CPU gives (the probes agree to the linear
+/// solves' tolerances), and the output says what each ran on.
+#[test]
+fn realizable_k_epsilon_runs_on_the_gpu_and_agrees_with_the_cpu() {
+    if !have_gpu() {
+        eprintln!("skipped: no GPU adapter with 64-bit floats");
+        return;
+    }
+    let cpu = run("realizable_k_epsilon", Some("cpu"), 40);
+    let gpu = run("realizable_k_epsilon", Some("gpu"), 40);
+    println!("cpu {:?} {:?}\ngpu {:?} {:?}", cpu.device, cpu.probes, gpu.device, gpu.probes);
+    assert!(cpu.device.starts_with("CPU"), "{}", cpu.device);
+    assert!(gpu.device.starts_with("GPU"), "{}", gpu.device);
+    agree(&cpu, &gpu, 1e-4);
+}
+
+/// The same in time: the device takes the time levels of k and ε from the host at the first step and keeps them.
+#[test]
+fn a_transient_realizable_k_epsilon_run_agrees_with_the_cpu() {
+    if !have_gpu() {
+        return;
+    }
+    let cpu = run_in("realizable_k_epsilon", Some("cpu"), 8, "transient");
+    let gpu = run_in("realizable_k_epsilon", Some("gpu"), 8, "transient");
+    println!("cpu {:?}\ngpu {:?}", cpu.probes, gpu.probes);
+    assert!(gpu.device.starts_with("GPU"), "{}", gpu.device);
+    agree(&cpu, &gpu, 1e-4);
+}
+
+/// A model the GPU does not have (Wilcox's k-ω) runs on the CPU and the output says why.
 #[test]
 fn a_model_the_gpu_does_not_have_runs_on_the_cpu_and_says_so() {
-    let r = run("realizable_k_epsilon", Some("gpu"), 5);
+    let r = run("k_omega", Some("gpu"), 5);
     if have_gpu() {
         assert!(r.device.starts_with("CPU (GPU not used: the GPU solver does not have:"), "{}", r.device);
-        assert!(r.device.to_lowercase().contains("k-ε") || r.device.to_lowercase().contains("turbulence"), "{}", r.device);
+        assert!(r.device.to_lowercase().contains("k-ω") || r.device.to_lowercase().contains("turbulence"), "{}", r.device);
     }
     assert!(r.device.starts_with("CPU"), "{}", r.device);
     assert!(r.probes.iter().all(|v| v.is_finite()));
