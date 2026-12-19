@@ -7,7 +7,7 @@
 //! WGPU_BACKEND=vulkan cargo run --release -p fluidcraft-fv --features gpu --example gpu_gas_bench -- --model sst --grid 400x200,800x400
 //! ```
 //!
-//! Options: `--model euler|laminar|sst` (sst), `--grid NXxNY[xNZ],...` (the cells of each run, 200x100: a third number makes the case
+//! Options: `--model euler|laminar|sst` (sst; the inviscid flow comes in 3 degrees towards the floor, so that there is a shock to agree on), `--grid NXxNY[xNZ],...` (the cells of each run, 200x100: a third number makes the case
 //! three-dimensional), `--steps N` (the device iterations timed, 100), `--warm N` (the first-order iterations the device makes
 //! before them, 10), `--cpu-steps K` (the iterations the CPU makes for its row and for the comparison with the device after the same K
 //! iterations, 6, half of them first order; 0: no CPU row), `--f32` (a row with 32-bit numbers too), `--no-contract` (leave out the row
@@ -44,7 +44,10 @@ fn plate(model: Model, n: [usize; 3]) -> Euler {
     let visc = Viscous { mu: Viscosity::AIR, prandtl: 0.72 };
     let speed = mach * AIR.sound_speed(t);
     let rho = re * visc.mu.at(t) / (speed * len);
-    let inf = Prim::free_stream(&AIR, mach, [1.0, 0.0, 0.0], AIR.pressure(rho, t), t);
+    // inviscid flow along a slip floor would be the free stream and nothing else: tilt it 3 degrees towards the floor, which makes an
+    // oblique shock from the inlet's corner for the two sides to agree on
+    let dir = if model == Model::Euler { [3.0f64.to_radians().cos(), -3.0f64.to_radians().sin(), 0.0] } else { [1.0, 0.0, 0.0] };
+    let inf = Prim::free_stream(&AIR, mach, dir, AIR.pressure(rho, t), t);
     let block = if n[2] <= 1 { BlockMesh::new_2d(n[0], n[1], [-0.1, 0.0], [len, 0.02], 0.01) } else { BlockMesh::new(n, [-0.1, 0.0, 0.0], [len, 0.02, 0.05]) };
     let mut block = block.side(0, "inlet", PatchKind::Patch).side(1, "outlet", PatchKind::Patch).side(2, "plate", PatchKind::Wall).side(3, "top", PatchKind::Patch);
     if n[2] > 1 {
@@ -76,13 +79,17 @@ fn plate(model: Model, n: [usize; 3]) -> Euler {
     e
 }
 
-/// How far two states are apart (the largest difference of each conserved variable over the largest value of it, ρk and ρω too).
+/// How far two states are apart: the largest difference of each conserved variable over the largest value of its kind (ρ, ρE, ρk and ρω
+/// each; the three momentum components share theirs, so that a component that is zero or only round-off, as ρw in a plane flow or ρv in a
+/// uniform stream along a slip wall, is not measured against nothing).
 fn distance(a: &Euler, b: &Euler) -> f64 {
     let mut worst: f64 = 0.0;
+    let big = |k: usize| a.cons.iter().map(|c| c[k].abs()).fold(0.0, f64::max).max(1e-300);
+    let momentum = (1..4).map(big).fold(0.0, f64::max);
     for k in 0..5 {
-        let big = a.cons.iter().map(|c| c[k].abs()).fold(0.0, f64::max).max(1e-300);
+        let scale = if (1..4).contains(&k) { momentum } else { big(k) };
         for (x, y) in a.cons.iter().zip(&b.cons) {
-            worst = worst.max((x[k] - y[k]).abs() / big);
+            worst = worst.max((x[k] - y[k]).abs() / scale);
         }
     }
     if let (Some(s), Some(t)) = (&a.turbulence, &b.turbulence) {
@@ -225,7 +232,12 @@ fn main() {
                     }
                     let per = t.elapsed().as_secs_f64() / steps as f64;
                     let speedup = if cpu_time.is_finite() { format!(", {:.1}x the CPU", cpu_time / per) } else { String::new() };
-                    println!("  GPU through the solver contract, the forces after each iteration: {:9.3} ms per iteration{speedup}; Fx {:.4e} N", 1e3 * per, last[0].value);
+                    println!(
+                        "  GPU through the solver contract, the forces after each iteration: {:9.3} ms per iteration{speedup}; Fx {:.4e} N, Fy {:.4e} N",
+                        1e3 * per,
+                        last[0].value,
+                        last[1].value
+                    );
                     // and what a restart file or a scene costs: the whole state back to the host
                     let t = Instant::now();
                     let names = s.fields().names(0).len();
