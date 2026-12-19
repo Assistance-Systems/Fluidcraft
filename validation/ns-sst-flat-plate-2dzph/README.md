@@ -50,6 +50,13 @@ Full write-up: [VALIDATION.md, compressible k-ω SST on supersonic flat plates](
   u⁺ is read at its own station (Re_θ about 10 350 at Mach 2 and 12 050 at Mach 5) where the solver's profile is taken
   at Re_θ = 10 000, which moves the log layer by less than half a per cent; one grid per plate, no grid-convergence
   study of the streamwise direction (the friction at y⁺ about 1 did not depend on the streamwise cells in the trial runs).
+* **On the GPU:** the Mach 2 plate also runs on the device (`the_plate_at_mach_2_on_the_gpu_is_the_plate_of_the_cpu` in
+  `fv/tests/compressible_sst_plate.rs`, ignored like the plates: `cargo test --release -p fluidcraft-fv --features gpu --test
+  compressible_sst_plate the_plate_at_mach_2_on_the_gpu -- --ignored --nocapture`, `PLATE_MAX_ITERATIONS` cuts it short) and is
+  compared with the CPU's run of the same iterations. After 20 000 iterations on an RTX 4070 Ti (64-bit numbers) c_f differs by
+  1.8e-13, Re_θ by 1.2e-12 and y⁺ by 8.8e-14, the residual is down 6.7 orders, and the device's plate meets the CPU test's limits
+  against CFL3D and van Driest II (c_f 4.7 % below CFL3D, worst 4.8 %; u⁺ 2.8 to 3.8 % high). The run takes 51 s on the card
+  (2.6 ms an iteration) and about 138 s on the best CPU setting (4 threads, 6.9 ms an iteration).
 * **Tolerances:** tolerances.toml (the tests assert them).
 
 `cargo xtask validate ns-sst-flat-plate-2dzph` runs the quick check (van Driest's formula against the file);

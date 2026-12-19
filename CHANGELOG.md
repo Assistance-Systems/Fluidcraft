@@ -17,8 +17,6 @@ format or the command layer. The Windows package carries the newest version's no
   tension, several fluids, cavitation, physics zones, rotation or periodic faces runs on the CPU, and the run's device names
   why. On lavapipe a fixed sea with a current agrees with the CPU to 2e-8 after eight steps
   (`fv/tests/gpu_vof_run.rs`).
-
-### Added
 - **The realizable k-ε model runs on the GPU.** The model of the pressure-based finite-volume solver (Shih et al. 1995 with the two-layer wall treatment: Wolfstein's near-wall lengths blended with Jongen's λ,
   the realizable C_μ from the invariants of the strain and rotation, the production of the wall law in the cells next to walls) is on the device, steady and transient (Euler and BDF2, a changed time step, the
   round trip between the host and the device), with the three wall treatments of the CPU (low y+, all y+, wall functions). `GpuKe` (`fv/src/gpu/ke.rs`, `ke.wgsl`) is a sibling of `GpuTurbulence` and `GpuSa`
@@ -46,7 +44,7 @@ format or the command layer. The Windows package carries the newest version's no
   (mostly 1e-11 and better); the steady states of the plate to 2e-7 in ν̃. In 32-bit numbers U agrees to 9e-4, p to 2.2e-3 (transient steps at Courant numbers of 25) and ν̃ and ν_t to 5e-4 on the plate; on the first five
   iterations of the step, a violent start, ν̃ and ν_t are 3.9e-3 and 6.3e-3 off (the test allows 1e-2 there, ν_t = ν̃ f_v1 passing on the error of ν̃ up to threefold). Through the commands (`api/tests/fv_gpu_run.rs`,
   a ball in a block of cells, 40 steady iterations and 8 transient steps) the probes of the device and the CPU agree to 3e-6 of the largest probe (4e-5 for the pressure probe alone). Also: the shaders' 64-bit `log` is now exact for arguments beyond 1e±30 (it was off where f_w's argument falls below 1e-30, which gave 1e-7 errors in the first iteration of a case).
-- **Turbulent compressible flow: k-ω SST in the density-based solver, wall-resolved, on the CPU.** The density-based solver (shocks captured) ran inviscid and laminar flow; under **Flow** in the
+- **Turbulent compressible flow: k-ω SST in the density-based solver, wall-resolved.** The density-based solver (shocks captured) ran inviscid and laminar flow; under **Flow** in the
   solver's panel (and `physics.set` with `turbulence: k_omega_sst`) it now also runs Menter's k-ω SST (2003): the eddy viscosity adds to the viscosity in the stress, and c_p μ_t/Pr_t (Pr_t = 0.9)
   to the heat conduction; ρk and ρω are carried with the flow's mass flux (first order, so never negative) and stepped with the flow's Runge–Kutta stages, the destruction terms implicit. Walls
   are resolved to the bottom (k = 0, Menter's ω in the wall cells): **no wall functions**, so the first cell must be at y⁺ of about 1 (at most 2), which the automated mesh now sizes its prism layers
@@ -61,8 +59,25 @@ format or the command layer. The Windows package carries the newest version's no
   one, y⁺ on the plate, restart bit for bit), and the **supersonic flat plates of the NASA Turbulence Modeling Resource (2DZPH)** at Mach 2 and 5 against van Driest II and the Resource's CFL3D
   (SST-Vm): with the first cell at y⁺ about 1 the skin friction is 4.7 to 5.2 % below CFL3D's on all three plates (the same at Mach 2 and 5 and for wall temperatures of 1.7 to 5.5 times the
   free stream's, u⁺ 3 to 4 % high), 1.8 % below with the first cell a quarter as high (y⁺ 0.25, u⁺ 1.1 to 1.3 % high); the pressure-based solver's SST, which has the same wall cells, shows
-  the same dependence on the first cell (4.3 % low at y⁺ 1, 2.2 % at 0.25). Status partial. The GPU path follows.
+  the same dependence on the first cell (4.3 % low at y⁺ 1, 2.2 % at 0.25). Status partial.
   It has no transition model, no ⅔ρk terms and no compressibility correction (as the "m" variants of the Turbulence Modeling Resource).
+- **The density-based solver runs on the GPU: inviscid, laminar and k-ω SST flow, steady and in time.** The explicit solver for compressible flow (HLLC, HLLE, Rusanov and
+  AUSM+-up with their shock switch, the three limiters, hexahedral, tetrahedral and polyhedral meshes, slip, no-slip, held-temperature, heat-flux and sliding walls, free-stream,
+  outflow, pressure-outlet and stagnation-inlet boundaries, ρk and ρω, the global time step) is on the device (`GpuGas`, `fv/src/gpu/gas.rs` and `gas.wgsl`): an iteration or a time
+  step is one submission and one read-back of a few numbers, the state stays on the card, and the forces and wall reports come from the pressure, shear and heat flux of the wall
+  faces, the only numbers read back each step. **Run on** (Auto, GPU, CPU) is now a row of the density-based solver in Studio, the command layer and the MCP server: Auto takes
+  the GPU from 50 000 cells. The numbers are 64-bit (a card without 64-bit shader floats, or a software adapter, keeps the CPU unless you pick GPU); a case the device cannot take
+  (a viscosity law other than constant, Sutherland's or a power law, or an array too big for one buffer of the card) runs on the CPU and the output says why. Scenes, probes, volume
+  reports and restart files read the whole state; a restart file written on the GPU goes on on either device, and a run that loses the device goes on on the CPU from the state it
+  had. Measured on the software device (lavapipe) against the CPU in 64-bit numbers: the fields agree to at most 3.6e-14 after 20 to 120 iterations (a ramp, the four flux schemes,
+  a duct, Couette flow, the laminar plate with three wall heat conditions and three viscosity laws, tetrahedral and polyhedral meshes, Sod's tube in time; 1.4e-11 with k-ω SST,
+  0 for the decay of k and ω), the wall loads to 2.7e-14, the case solver's fields and the forces of 40 steps to 2.2e-14, and a ball in a tunnel through the commands (inviscid,
+  laminar, k-ω SST) to within 1e-8. On an RTX 4070 Ti (Direct3D 12 through WSL2) against the best of 4, 8, 16 and 32 threads of an i9-13900F the Mach 2 plate takes 3 to 9 times
+  less per iteration on 20 000 to 320 000 cells (k-ω SST: 5.8 ms on 80 000 cells against 41, 15.5 ms on 320 000 against 145, 15.9 ms on a 3D grid of 262 144 cells against 136;
+  4 to 7 times for laminar and inviscid flow; taking the forces every step adds 4 to 9 % at 320 000 cells and 10 to 30 % at 80 000), and the plate of the NASA Turbulence Modeling Resource at Mach 2
+  (20 000 iterations) runs in 51 s against 138 s, its skin friction equal to 2e-13. One array of the mesh must fit into one buffer that the driver lets a shader bind: 128 MiB
+  through WSL2's Direct3D 12 layer, about 0.6 million cells in 2D and 0.8 million in 3D in 64-bit numbers (the 1600 × 800 plate stays on the CPU, named). Test files
+  `fv/tests/gpu_gas.rs` and `api/tests/fv_gpu_run.rs`, benchmark `gpu_gas_bench`; the tables are in `VALIDATION.md` (Compressible flow on the GPU).
 - **The Eulerian two-fluid model on the GPU path is measured on a real graphics card.** On an NVIDIA GeForce RTX 4070 Ti (12 GB) through Direct3D 12 and Mesa's Dozen Vulkan layer in WSL2,
   a step of the bubble column of `gpu_eulerian_bench` at 524 288 cells takes 0.73 to 1.02 s in 64-bit numbers, 0.54 to 0.83 s with the mixed pressure solve and 0.22 to 0.28 s in 32-bit
   numbers (laminar, k-ω SST, ten size classes that break up and coalesce, heat, gas that expands), and 1.7 to 2.4 s (64-bit) at 1.47 million cells: **9 to 13 times faster than the CPU's 32

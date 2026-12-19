@@ -3763,19 +3763,7 @@ impl Studio {
                     if (t, m) != (*time, *turbulence) {
                         set = Some(SolverMethod::FvRans { time: t, turbulence: m });
                     }
-                    field(ui, "Device").on_hover_text("Auto: the GPU when the case runs on it and has enough cells, else the CPU. A case the GPU cannot take runs on the CPU, and the run says why before it starts. (STAR-CCM+: GPGPU usage; Fluent: Native GPU Solver)");
-                    ui.horizontal(|ui| {
-                        use fluidcraft_case::numerics::RunDevice;
-                        let set = self.session.case.solver.numerics.device;
-                        let mut pick = set;
-                        ui.selectable_value(&mut pick, None, "Auto");
-                        ui.selectable_value(&mut pick, Some(RunDevice::Gpu), "GPU");
-                        ui.selectable_value(&mut pick, Some(RunDevice::Cpu), "CPU");
-                        if pick != set {
-                            device_pick = Some(pick.map(|d| d == RunDevice::Gpu));
-                        }
-                    });
-                    ui.end_row();
+                    device_row(ui, self.session.case.solver.numerics.device, &mut device_pick);
                 }
                 SolverMethod::FvDensity { flux, time } => {
                     field(ui, "Time").on_hover_text("Steady: iterations with local time steps to a steady state. Transient: time-accurate steps of the physics' time step (the solver sub-cycles at its stable time step).");
@@ -3803,6 +3791,7 @@ impl Studio {
                         }
                     });
                     ui.end_row();
+                    device_row(ui, self.session.case.solver.numerics.device, &mut device_pick);
                     if f != *flux || t != *time {
                         set = Some(SolverMethod::FvDensity { flux: f, time: t });
                     }
@@ -7189,6 +7178,23 @@ fn autosave_row(ui: &mut egui::Ui, a: fluidcraft_case::restart::AutosaveSettings
     });
     ui.end_row();
     (b != a).then_some(b)
+}
+
+/// Where a finite-volume run goes, as a row of choices: Auto, the GPU or the CPU. `pick` gets
+/// Some(None) for Auto and Some(Some(true)) for the GPU when one is clicked.
+fn device_row(ui: &mut egui::Ui, set: Option<fluidcraft_case::numerics::RunDevice>, pick: &mut Option<Option<bool>>) {
+    use fluidcraft_case::numerics::RunDevice;
+    field(ui, "Device").on_hover_text("Auto: the GPU when the case runs on it and has enough cells, else the CPU. A case the GPU cannot take runs on the CPU, and the run says why before it starts. (STAR-CCM+: GPGPU usage; Fluent: Native GPU Solver)");
+    ui.horizontal(|ui| {
+        let mut now = set;
+        ui.selectable_value(&mut now, None, "Auto");
+        ui.selectable_value(&mut now, Some(RunDevice::Gpu), "GPU");
+        ui.selectable_value(&mut now, Some(RunDevice::Cpu), "CPU");
+        if now != set {
+            *pick = Some(now.map(|d| d == RunDevice::Gpu));
+        }
+    });
+    ui.end_row();
 }
 
 /// The solver's precision as a row of choices: Automatic (with what it picks), single or mixed,

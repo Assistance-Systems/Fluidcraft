@@ -153,7 +153,7 @@ impl Studio {
                 }
             });
             ui.horizontal(|ui| {
-                field(ui, "Run on").on_hover_text("GPU or CPU. The lattice solver runs on the GPU when one is found. The finite-volume solver is automatic (the GPU when the case runs on it and has enough cells, else the CPU on as many threads as the solver's CPU threads says); pick GPU or CPU to decide yourself (STAR-CCM+: GPGPU usage; Fluent: Native GPU Solver)");
+                field(ui, "Run on").on_hover_text("GPU or CPU. The lattice solver runs on the GPU when one is found. The finite-volume solvers (pressure-based and density-based) are automatic (the GPU when the case runs on it and has enough cells, else the CPU on as many threads as the solver's CPU threads says); pick GPU or CPU to decide yourself (STAR-CCM+: GPGPU usage; Fluent: Native GPU Solver)");
                 let mut device: Option<Option<bool>> = None;
                 ui.add_enabled_ui(!busy, |ui| match &self.session.case.solver.method {
                     SolverMethod::Lbm { gpu, .. } => {
@@ -164,7 +164,7 @@ impl Studio {
                             device = Some(Some(g));
                         }
                     }
-                    SolverMethod::FvRans { .. } => {
+                    SolverMethod::FvRans { .. } | SolverMethod::FvDensity { .. } => {
                         use fluidcraft_case::numerics::RunDevice;
                         let set = self.session.case.solver.numerics.device;
                         let mut pick = set;
@@ -176,10 +176,6 @@ impl Studio {
                         }
                         let n = self.session.case.solver.numerics.threads_row().value;
                         ui.weak(format!("(CPU: {n} thread{})", if n == 1 { "" } else { "s" }));
-                    }
-                    SolverMethod::FvDensity { .. } => {
-                        let n = self.session.case.solver.numerics.threads_row().value;
-                        ui.weak(format!("CPU, {n} thread{}", if n == 1 { "" } else { "s" }));
                     }
                 });
                 if let Some(g) = device {
