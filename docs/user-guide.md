@@ -572,8 +572,20 @@ walls, **Wall y+**.
 * The model leaves out the ⅔ ρk terms of the stress and the energy, as the "m" variants of the
   NASA Turbulence Modeling Resource do; they are small while k stays small against the speed of
   sound squared (high-speed wall layers; not for hypersonic free-stream turbulence).
-* So far it is checked against the exact decay of k and ω in time and along a stream (the
-  `compressible_sst` tests); the compressible flat-plate checks follow in VALIDATION.md.
+* It is checked against the exact decay of k and ω in time and along a stream, and on the
+  supersonic flat plates of the NASA Turbulence Modeling Resource (Mach 2 and 5, three wall
+  temperatures): with the first cell at y⁺ about 1 the skin friction is 4.7 to 5.2 % below the
+  Resource's own CFL3D, 1.8 % below with a first cell a quarter as high (VALIDATION.md, status
+  partial).
+
+**On the GPU.** The density-based solver runs on the graphics card as the pressure-based one does: the **Run on** chooser of the
+toolbar (or **Device** under the solver) is *Auto* (the GPU from 50 000 cells, the CPU below), *GPU* or *CPU*. Inviscid, laminar and
+k-ω SST flow, steady and in time, with every flux scheme and every boundary type, run there in 64-bit numbers, so the card needs 64-bit
+shader floats (most desktop cards have them; a software adapter is used only when you pick *GPU*). Forces, wall reports, scenes, probes
+and restart files work as on the CPU, and a restart file written on the GPU goes on on either. On an RTX 4070 Ti the flat plate runs 3 to 9
+times as fast as on the best CPU setting (k-ω SST on 320 000 cells: 15 ms an iteration). A case that does not fit the card (more than about
+0.6 million cells in 2D or 0.8 million in 3D through WSL's Direct3D 12 layer, more on the card's own drivers) or that uses a viscosity law
+other than constant, Sutherland's or a power law runs on the CPU, and the run says why.
 
 The pressure coefficients are measured from the free stream's pressure (a free-stream boundary's;
 a case with only a total-pressure inlet, as a nozzle, has no undisturbed stream and measures from

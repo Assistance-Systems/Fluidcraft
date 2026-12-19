@@ -13,7 +13,8 @@
 //! iterations, 6, half of them first order; 0: no CPU row), `--f32` (a row with 32-bit numbers too), `--no-contract` (leave out the row
 //! of the solver contract).
 //!
-//! Output, for each grid: one row for the CPU (milliseconds per iteration, on all threads), and for the device (64-bit numbers) the
+//! Output, for each grid: one row for the CPU (milliseconds per iteration, on all the threads rayon has unless `RAYON_NUM_THREADS` says
+//! otherwise: the CPU solver is not faster with more threads on small grids, so compare with its best count), and for the device (64-bit numbers) the
 //! iterations of the solver alone (each one reads back its residual, so it waits for the device), the same through the solver contract
 //! of a run (`GasSolver`: the forces of the walls are taken after each iteration, as a run takes them) and the difference of the device's
 //! state from the CPU's after the same K iterations. On a software device (lavapipe) the times mean nothing: the point there is that the

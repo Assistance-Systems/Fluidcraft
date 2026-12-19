@@ -1044,7 +1044,8 @@ too warm where it reaches the deck, over too small an area.
 The density-based solver (`fluidcraft_fv::compressible`) solves the Euler equations of an ideal
 gas for mass, momentum and total energy together, explicitly in time, on the same polyhedral
 meshes as the pressure-based solver. With viscosity and heat conduction it solves the laminar
-Navier–Stokes equations (two cases below), and with the k-ω SST model the turbulent ones (the last three cases). The face fluxes come from an
+Navier–Stokes equations (two cases below), and with the k-ω SST model the turbulent ones (the three k-ω SST cases). The whole solver runs on the GPU too
+(the last section). The face fluxes come from an
 approximate Riemann solver: HLLC (Toro, Spruce & Speares 1994; Batten et al. 1997), HLLE
 (Einfeldt 1988), Rusanov, or AUSM+-up (Liou 2006). Second order comes from least-squares
 gradients of ρ, u and p with the Venkatakrishnan (1995) or Barth–Jespersen (1989) limiter, and
@@ -1431,6 +1432,80 @@ about 10 350 at Mach 2 and 12 050 at Mach 5), where the solver's profile is take
 layer by less than half a per cent. Status: partial. The target for validated is the incompressible plate's, within
 3 % of CFL3D with the wall resolved: the plate with the finer wall meets it (2.1 % worst), the three at y⁺ about 1 do
 not (4.7 to 5.2 %). The wall-cell treatment of ω is a follow-up for both solvers.
+
+### Compressible flow on the GPU (density-based solver, `gpu` feature)
+
+A model is done with validation *and* GPU support, or a written reason to stay on the CPU. The density-based solver is on the device whole:
+inviscid, laminar and k-ω SST flow, steady (a local time step) and in time (the device finds its own stable step), the four flux schemes with
+the shock switch, the limiters, hexahedral, tetrahedral and polyhedral meshes, slip and no-slip walls (adiabatic, held temperature, heat flux,
+a wall that slides), free-stream, outflow and total-pressure boundaries, constant, Sutherland and power-law viscosity, ρk and ρω, and the
+pressure, shear and heat flux of the wall faces for forces and wall reports. The case solver takes it as **Run on** (automatic from 50 000
+cells) with 64-bit numbers only. Run on 2026-12-19 on a software Vulkan device (lavapipe, 64-bit shaders; the 32-bit kernels, which the
+solver does not offer, in brackets) from the same start on both solvers, the largest difference of any field over the field's largest value
+(`fv/tests/gpu_gas.rs`, `api/tests/fv_gpu_run.rs`):
+
+| Case | Result |
+|---|---|
+| Ramp (oblique shock), 30 × 20 cells, 48 iterations (first order, Barth–Jespersen, Venkatakrishnan) | 3.6e-14 (1.0e-5) |
+| HLLC, HLLE, Rusanov and AUSM+-up, each with and without the shock switch, 24 × 16 cells, 20 iterations | at most 2.5e-15 (2.0e-6) |
+| Subsonic duct with a stagnation inlet and a pressure outlet, 24 × 8 cells, 40 iterations | 1.1e-14 (1.2e-5) |
+| Couette flow (a wall that slides), 12 cells, 120 iterations | 0 (1.1e-5) |
+| Laminar plate, 40 × 24 cells, 30 iterations: adiabatic, held at 450 K and a heat flux; Sutherland, power-law and constant viscosity | at most 4.0e-15 (2.3e-6) |
+| Distorted tetrahedral and polyhedral blocks, 20 iterations | 2.2e-15 and 1.1e-15 (2.6e-6 and 8.4e-7) |
+| k-ω SST plate, 40 × 24 cells, 36 iterations, adiabatic and held at 1.5 times the free stream's temperature | 1.4e-11 and 5.8e-12 (3.0e-3 and 2.0e-3: why the solver offers 64-bit numbers only) |
+| k and ω decaying in a closed box and along a stream (the exact-decay cases) | 0 and 0 (1.0e-6 and 6.8e-7) |
+| Sod's shock tube in time, 80 cells, 25 steps, HLLC and Rusanov | 0 and 4.4e-16 (2.1e-6 and 1.6e-6) |
+| Pressure, shear and heat flux of the wall faces (the loads): ramp, Couette flow, plate adiabatic, held and with a heat flux, k-ω SST plate | at most 2.7e-14 (1.4e-4 at the sliding wall) |
+| Through the case solver's contract: 40 steps of the ramp, the plate and the k-ω SST plate, 10 to 19 fields and the forces of every step | 7.6e-15, 2.2e-14 and 1.8e-14 |
+| Sod through the contract in time, 8 steps (each of several stable ones), ten fields | at most 1.7e-14 (the Schlieren field) |
+| A supersonic ball in a tunnel through the commands (inviscid, laminar, k-ω SST, 30 steps): the probes and the forces of the last step | within 1e-8 (the test's limit) |
+| A restart file written on the GPU goes on on either device; a run that loses the device goes on on the CPU from the state it had; a state that turns unphysical is reported as the CPU reports it, with the place and the remedy | pass |
+| **The Mach 2 plate of the Turbulence Modeling Resource (160 × 60 cells, first cell at y⁺ 1, 20 000 iterations), the CPU and the RTX 4070 Ti** | c_f 1.8e-13, Re_θ 1.2e-12 and y⁺ 8.8e-14 apart; residual down 6.7 orders; c_f 4.7 % below CFL3D (worst 4.8 %), 7.2 % below van Driest II (worst 8.1 %), u⁺ 2.8, 3.8, 3.5 and 3.2 % high at y⁺ 10, 30, 100 and 300: the CPU's verdict (`the_plate_at_mach_2_on_the_gpu_is_the_plate_of_the_cpu`) |
+
+**Speed.** Measured on 2026-12-19 on an NVIDIA GeForce RTX 4070 Ti (12 GB) through Mesa's Direct3D 12 layer in WSL2, against an Intel Core i9-13900F,
+with `gpu_gas_bench` (`fv/examples/gpu_gas_bench.rs`: the flat plate at Mach 2 of the agreement tests, 1.1 m long, graded towards the wall, in two
+dimensions with one cell across and in three as a strip with symmetry planes; second order, HLLC, Venkatakrishnan; 100 iterations timed after 10 of
+warm-up). The CPU time is its best over the thread counts tried, 4, 8, 16 and 32, and over the runs (the CPU solver gets slower with more threads on small
+grids: the 9 600-cell plate takes 6.9 ms per iteration on 4 threads, 13.2 on 8, 67 on 16 and 148 on 32; fewer than 4 were not tried); the device times are the median of four to six runs,
+which differ by a few per cent on the large grids and by up to a factor of two on the small ones. "Case solver" is the same iteration through
+`GasSolver` with the forces of the walls taken after every iteration, as a run takes them; "32-bit" is the kernels' 32-bit numbers, which the case
+solver does not offer:
+
+| Grid (cells) | CPU, best (threads) | GPU, 64-bit | Case solver | GPU, 32-bit |
+|---|---|---|---|---|
+| k-ω SST, 2D 200 × 100 (20 000) | 12.8 ms (4) | 4.2 ms, **3.1×** | 7.1 ms, 1.8× | 2.2 ms, 5.9× |
+| k-ω SST, 2D 400 × 200 (80 000) | 40.8 ms (8) | 5.8 ms, **7.0×** | 6.4 ms, 6.4× | 3.5 ms, 11.8× |
+| k-ω SST, 2D 800 × 400 (320 000) | 144.5 ms (8) | 15.5 ms, **9.3×** (20.6 M cell-iterations/s) | 16.2 ms, 8.9× | 6.6 ms, 21.9× |
+| k-ω SST, 3D 128 × 64 × 32 (262 144) | 135.8 ms (8) | 15.9 ms, **8.5×** | 17.4 ms, 7.8× | 7.2 ms, 18.9× |
+| Laminar, 2D 400 × 200 (80 000) | 20.6 ms (8) | 4.3 ms, **4.8×** | 4.7 ms, 4.4× | 1.6 ms, 12.6× |
+| Laminar, 2D 800 × 400 (320 000) | 80.5 ms (8) | 11.4 ms, **7.1×** | 11.8 ms, 6.8× | 4.0 ms, 20.3× |
+| Inviscid, 2D 400 × 200 (80 000) | 13.2 ms (8) | 3.5 ms, **3.8×** | 3.8 ms, 3.5× | 1.5 ms, 8.6× |
+| Inviscid, 2D 800 × 400 (320 000) | 55.9 ms (8) | 9.2 ms, **6.1×** (34.7 M cell-iterations/s) | 9.1 ms, 6.1× | 3.3 ms, 16.7× |
+| k-ω SST, 3D 192 × 96 × 64 (1.18 M) | not measured at its best count | refused (below) | not used | 18.1 ms (65 M cell-iterations/s) |
+| Mach 2 plate of the Turbulence Modeling Resource, 160 × 60 (9 600), 20 000 iterations | 6.9 ms each on 4 threads (138 s) | 2.6 ms each, 51 s, **2.7×** | | |
+
+The gain is 3 to 9 times on grids of 20 000 to 320 000 cells and about 2.7 times on the smallest (the plate), where the device's fixed cost per
+iteration (a submission and a read-back, about 1.5 ms in 32-bit and 3 ms in 64-bit numbers here) is a large part of the step; the automatic device
+keeps the CPU below 50 000 cells for that reason. The 3D grid of 1.18 million cells ran in 32-bit numbers only: 64-bit numbers do not fit (see
+below). The 32-bit rows are 2 to 3 times faster than the 64-bit ones (the kernels are limited by memory, not by 64-bit arithmetic), and agree with
+the CPU to 1e-6 for inviscid and laminar flow but only to 3e-3 for k-ω SST after 36 iterations, so a 32-bit choice, if it comes, is for inviscid
+and laminar flow only.
+
+**Limits of the device found on the way.** (1) One array of the mesh must fit into one buffer that the driver lets a shader bind: 128 MiB through
+Mesa's Direct3D 12 layer in WSL2 (the card's own drivers usually allow several times that; not measured). In 64-bit numbers that is about 0.6 million cells in 2D (the
+face fluxes: 7 numbers on each of the 4 faces per cell, the front and back faces of a 2D cell included) and 0.8 million in 3D (the face fluxes and
+the gradients). A bigger case is refused by name (`gas-boundary-ghosts: 2564800 items of 10 numbers take 195 MiB, over the 128 MiB a shader binds
+in one buffer`) and runs on the CPU: the 1600 × 800 plate and the 192 × 96 × 64 strip did so. Splitting the arrays is the way past it. (2) After
+6 impulsive-start iterations of the k-ω SST plate the card's 64-bit numbers differ from the CPU's by 3e-7 (200 × 100), 4e-8 (400 × 200) and 9e-9
+(800 × 400), where the software device agrees to 3e-15 at the same grids: ω is 1e9 in the wall cells at the start, and sums of such numbers depend
+on the order and on the fused multiplications of the hardware. The converged plate agrees to 1.8e-13 (above), so this is the start-up transient and
+not a different answer.
+
+**What stays on the CPU** (named in the run's output): a viscosity law other than a constant, Sutherland's law or a power law, a card without 64-bit
+shader floats or a software adapter (unless you pick GPU), and a case whose arrays do not fit one buffer of the card (above). Not measured: the card
+through a native Vulkan or Direct3D 12 driver (all runs went through WSL2's Direct3D 12 layer), the speed of a 3D case of more than 0.8 million cells
+in 64-bit numbers, and a second graphics card. Status of the density-based solver's cases: they stay as they were (the plates **partial**, the decay
+cases **verified**), now with the device behind them; the GPU rows are agreement with the CPU, not a new measurement of the physics.
 
 ## Free surface (VOF): transport of the phase fraction
 
