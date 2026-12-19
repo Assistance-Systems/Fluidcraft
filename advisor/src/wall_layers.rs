@@ -102,7 +102,8 @@ pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
         return;
     }
     let (Some(y), Some(field)) = (l.y_plus, &l.set_by) else { return };
-    let (lo, hi, why) = wanted(p);
+    // the density-based solver's k-ω SST has no wall functions: it resolves the wall layer, whatever the wall treatment says
+    let (lo, hi, why) = if crate::rules::density_based(f) { (0.0, 2.0, "the density-based solver's k-ω SST has no wall functions and needs y+ about 1") } else { wanted(p) };
     let what = if field == "first_layer" {
         format!("the first layer you set is at y+ about {y:.1}")
     } else {

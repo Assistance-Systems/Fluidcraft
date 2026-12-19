@@ -101,8 +101,9 @@ and [VALIDATION.md](VALIDATION.md) say where FluidCraft misses, and by how much.
 Boltzmann and pressure-based finite-volume solvers are incompressible: above about Mach 0.3
 (100 m/s in air) their results leave out density changes and, from about Mach 0.7, shock waves,
 and the advisor warns. For supersonic flow, the density-based solver treats air as an ideal gas
-and captures shock waves. It runs steady or in time, and is inviscid or laminar: laminar runs give friction
-and wall heat flux, but no turbulent boundary layers yet.
+and captures shock waves. It runs steady or in time, and is inviscid, laminar or turbulent: laminar runs give friction
+and wall heat flux, and k-ω SST (wall-resolved, the first cell at y+ of about 1, no wall functions) gives turbulent
+boundary layers. The turbulent supersonic cases are not validated yet.
 
 **Not for safety-critical work.** Do not base safety, design-approval or certification decisions
 on FluidCraft results. The free-fall drop is not validated, so take its slamming pressures as a

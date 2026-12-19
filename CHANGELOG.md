@@ -22,6 +22,20 @@ format or the command layer. The Windows package carries the newest version's no
   (mostly 1e-11 and better); the steady states of the plate to 2e-7 in ν̃. In 32-bit numbers U agrees to 9e-4, p to 2.2e-3 (transient steps at Courant numbers of 25) and ν̃ and ν_t to 5e-4 on the plate; on the first five
   iterations of the step, a violent start, ν̃ and ν_t are 3.9e-3 and 6.3e-3 off (the test allows 1e-2 there, ν_t = ν̃ f_v1 passing on the error of ν̃ up to threefold). Through the commands (`api/tests/fv_gpu_run.rs`,
   a ball in a block of cells, 40 steady iterations and 8 transient steps) the probes of the device and the CPU agree to 3e-6 of the largest probe (4e-5 for the pressure probe alone). Also: the shaders' 64-bit `log` is now exact for arguments beyond 1e±30 (it was off where f_w's argument falls below 1e-30, which gave 1e-7 errors in the first iteration of a case).
+- **Turbulent compressible flow: k-ω SST in the density-based solver, wall-resolved, on the CPU.** The density-based solver (shocks captured) ran inviscid and laminar flow; under **Flow** in the
+  solver's panel (and `physics.set` with `turbulence: k_omega_sst`) it now also runs Menter's k-ω SST (2003): the eddy viscosity adds to the viscosity in the stress, and c_p μ_t/Pr_t (Pr_t = 0.9)
+  to the heat conduction; ρk and ρω are carried with the flow's mass flux (first order, so never negative) and stepped with the flow's Runge–Kutta stages, the destruction terms implicit. Walls
+  are resolved to the bottom (k = 0, Menter's ω in the wall cells): **no wall functions**, so the first cell must be at y⁺ of about 1 (at most 2), which the automated mesh now sizes its prism layers
+  for whatever the wall treatment says; the advisor (`bp.mesh.wall_y_plus`, `bp.mesh.planned_y_plus`) and a new last line of the run check against y⁺ 2 for this solver, `bp.physics.laminar_at_high_re`
+  offers k-ω SST as its fix, and `bp.physics.constant_viscosity_compressible` covers it too. The inlet and free-stream turbulence is the intensity and viscosity ratio of the pressure-based solver
+  (1 % and 10 by default). Scenes get **Turbulent kinetic energy**, **Specific dissipation rate**, **Turbulent viscosity**, **Turbulent viscosity ratio**, **Wall distance** and **Wall y+** (cells and wall faces);
+  a restart file carries ρk, ρω and the eddy viscosity the next time step is sized with, so a restart goes on bit for bit. The case check `physics.density_based_turbulence` now lets k-ω SST through (its fix
+  gives k-ω SST, the other models are still refused); switching a case to the density-based solver still makes the flow inviscid, and k-ω SST is picked afterwards. New page
+  [docs/models/compressible-sst.md](docs/models/compressible-sst.md); the user guide's supersonic chapter and the texts of the Studio, the command layer and the report say it.
+  Checks so far: the model's exact decay in time (a closed box: k and ω within 0.1 % of ω = ω₀/(1 + βω₀t), k = k₀(1 + βω₀t)^(−β*/β), the error halving with the time step) and along a uniform
+  stream (first order in the cell size), and a Mach 2 plate case that runs through the case solver (friction 3.8 times the laminar one on the same mesh, y⁺ on the plate, the checkpoint). **Not
+  validated against measurements yet**: the compressible flat-plate cases (against the incompressible solver and the NASA Turbulence Modeling Resource's supersonic plates) and the GPU path follow.
+  It has no transition model, no ⅔ρk terms and no compressibility correction (as the "m" variants of the Turbulence Modeling Resource).
 - **The Eulerian two-fluid model on the GPU path is measured on a real graphics card.** On an NVIDIA GeForce RTX 4070 Ti (12 GB) through Direct3D 12 and Mesa's Dozen Vulkan layer in WSL2,
   a step of the bubble column of `gpu_eulerian_bench` at 524 288 cells takes 0.73 to 1.02 s in 64-bit numbers, 0.54 to 0.83 s with the mixed pressure solve and 0.22 to 0.28 s in 32-bit
   numbers (laminar, k-ω SST, ten size classes that break up and coalesce, heat, gas that expands), and 1.7 to 2.4 s (64-bit) at 1.47 million cells: **9 to 13 times faster than the CPU's 32

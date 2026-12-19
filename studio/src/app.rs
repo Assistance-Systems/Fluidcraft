@@ -3703,7 +3703,7 @@ impl Studio {
         let mut wall_pick: Option<WallTreatment> = None;
         let turbulence_choice = run_physics(&self.session.case).and_then(|c| c.turbulence_choice.clone());
         let mut make_auto = false;
-        // the density-based solver's flow, inviscid or laminar: the physics' model
+        // the density-based solver's flow, inviscid, laminar or k-ω SST: the physics' model
         let flow_now = run_physics(&self.session.case).map(|c| c.turbulence);
         let mut flow_pick: Option<Turbulence> = None;
         grid(ui, &mut |ui| {
@@ -3786,9 +3786,9 @@ impl Studio {
                     });
                     ui.end_row();
                     let now = flow_now;
-                    field(ui, "Flow").on_hover_text("Inviscid: no viscosity (the Euler equations), walls slip and forces are pressure forces. Laminar: viscosity and heat conduction (Navier–Stokes), walls hold the gas and take a temperature or a heat flux, and forces add friction; the boundary layers need prism layers. (STAR-CCM+: Inviscid / Laminar; Fluent: Viscous model)");
+                    field(ui, "Flow").on_hover_text("Inviscid: no viscosity (the Euler equations), walls slip and forces are pressure forces. Laminar: viscosity and heat conduction (Navier–Stokes), walls hold the gas and take a temperature or a heat flux, and forces add friction; the boundary layers need prism layers. k-ω SST: turbulent flow, resolved down to the wall (no wall functions): the first cell at y+ of about 1, so prism layers or a graded wall mesh. (STAR-CCM+: Inviscid / Laminar / SST K-Omega; Fluent: Viscous model)");
                     ui.horizontal(|ui| {
-                        for (t, text) in [(Turbulence::Inviscid, "Inviscid (Euler)"), (Turbulence::Laminar, "Laminar (Navier–Stokes)")] {
+                        for (t, text) in [(Turbulence::Inviscid, "Inviscid (Euler)"), (Turbulence::Laminar, "Laminar (Navier–Stokes)"), (Turbulence::KOmegaSst, "k-ω SST (Navier–Stokes)")] {
                             if ui.selectable_label(now == Some(t), text).clicked() && now != Some(t) {
                                 flow_pick = Some(t);
                             }

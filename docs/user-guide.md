@@ -490,8 +490,8 @@ For flow near and above the speed of sound, right-click **Solvers** and pick **S
 Finite volume, density based**. It solves mass, momentum and energy of an ideal gas together, as
 STAR-CCM+'s coupled solver and Fluent's density-based one do, and captures shock waves. Studio
 sets the physics for you: **Density** becomes *Ideal gas (compressible)* (air, with a reference
-pressure of 101 325 Pa), the flow *Inviscid* (a laminar physics stays laminar) and the time
-*Steady*. Then:
+pressure of 101 325 Pa), the flow *Inviscid* (a laminar physics stays laminar, and a turbulence
+model gives way to inviscid flow: pick k-ω SST again under **Flow**) and the time *Steady*. Then:
 
 1. Make the inlet a **Free stream**: Mach number, direction, static temperature and a pressure
    relative to the reference pressure (0 for sea-level air). An inlet you leave as it is becomes a
@@ -512,8 +512,8 @@ across a shock, p₀₂/p₀₁. **Scenes > New scene > Field scene** offers two
 compresses: a section coloured by the Mach number, and a schlieren section in grey, where shocks
 and expansion fans show as bright lines.
 
-**Inviscid or laminar.** Under **Flow** in the solver's panel, pick *Inviscid (Euler)* or
-*Laminar (Navier–Stokes)*. Inviscid flow has no viscosity: walls slip, forces are pressure forces
+**Inviscid, laminar or turbulent.** Under **Flow** in the solver's panel, pick *Inviscid (Euler)*,
+*Laminar (Navier–Stokes)* or *k-ω SST (Navier–Stokes)*. Inviscid flow has no viscosity: walls slip, forces are pressure forces
 and there are no boundary layers, so the automated mesh makes no prism layers. Laminar flow adds
 viscosity and heat conduction:
 
@@ -545,12 +545,35 @@ viscosity and heat conduction:
   stagnation point).
 * The boundary layers stay laminar along the whole body. Real ones turn turbulent from a Reynolds
   number of about 500 000 along the wall, with several times the friction and heat flux, and the
-  advisor says so. This solver has no turbulence model yet, so read friction and heat flux where
-  the boundary layer is still laminar: near the nose and the leading edges, on small or slow
-  bodies and in thin gas.
+  advisor says so. Pick k-ω SST for the turbulent ones (below), or read friction and heat flux
+  where the boundary layer is still laminar: near the nose and the leading edges, on small or
+  slow bodies and in thin gas.
 * At a free stream away from the reference pressure (high altitude), give the outlet the free
   stream's pressure too: the slow part of the boundary layer leaves through it subsonic and feels
   the pressure there.
+
+**Turbulent flow (k-ω SST).** The same Navier–Stokes flow with Menter's k-ω SST model (2003), as
+in the SST models of STAR-CCM+ and Fluent for compressible flow. The eddy viscosity adds to the
+viscosity in the stress, and a turbulent heat conduction (turbulent Prandtl number 0.9) to the
+heat flux. The turbulent kinetic energy *k* and the specific dissipation rate *ω* are carried with
+the flow, at first order, and scenes get **Turbulent kinetic energy**, **Specific dissipation
+rate**, **Turbulent viscosity**, **Turbulent viscosity ratio**, **Wall distance** and, on the
+walls, **Wall y+**.
+
+* It resolves the wall layer all the way: there are no wall functions in this solver, so the first
+  cell must be at y⁺ of about 1 (at most 2). The automated mesh sizes its prism layers for that
+  whatever the physics' wall treatment says, and the advisor, the run's last line and the **Wall
+  y+** field tell what the run got. On a mesh you make yourself, grade the cells towards the wall.
+* The turbulence of the free stream, and of an inlet, is an intensity and a viscosity ratio, as in
+  the pressure-based solver (1 % and 10 unless you set them on the boundary or in the physics'
+  initial turbulence).
+* There is no laminar-to-turbulent transition: the boundary layers are turbulent from the leading
+  edge, so a body with a long laminar run has too much friction.
+* The model leaves out the ⅔ ρk terms of the stress and the energy, as the "m" variants of the
+  NASA Turbulence Modeling Resource do; they are small while k stays small against the speed of
+  sound squared (high-speed wall layers; not for hypersonic free-stream turbulence).
+* So far it is checked against the exact decay of k and ω in time and along a stream (the
+  `compressible_sst` tests); the compressible flat-plate checks follow in VALIDATION.md.
 
 The pressure coefficients are measured from the free stream's pressure (a free-stream boundary's;
 a case with only a total-pressure inlet, as a nozzle, has no undisturbed stream and measures from
@@ -558,8 +581,8 @@ a gauge pressure of 0), so the **Pressure coefficient** is 0 in the undisturbed 
 altitude. The **Total pressure coefficient** there is (p₀/p − 1)/(½ γ M²): 2.44 at Mach 2.
 Incompressible and lattice Boltzmann runs measure the coefficients from a gauge pressure of 0.
 
-The solver is steady so far: a wake that sheds eddies does not settle (the residuals stall and the
-values there wander). Below Mach 0.3 the pressure-based solvers give the flow faster and more
+A steady run does not settle behind a body that sheds eddies (the residuals stall and the values
+there wander): run those in time. Below Mach 0.3 the pressure-based solvers give the flow faster and more
 accurately, and the advisor says so. VALIDATION.md has the solver's checks against the Sod shock
 tube, a ramp and a cylinder, and of the laminar flow against Couette flow, a flat plate at Mach 2
 and the heat flux at the stagnation point of a cylinder at Mach 3.5.
@@ -688,6 +711,8 @@ cases set up for each and what they will compare.
   four-equation transition model.
 * [Elliptic-blending k-ε](models/elliptic-blending-k-epsilon.md): Billard & Laurence's near-wall
   k-ε, always at low y+.
+* [k-ω SST in the density-based solver](models/compressible-sst.md): turbulent supersonic and
+  transonic flow, resolved down to the wall.
 * [Eulerian multiphase](models/eulerian-multiphase.md): the two-fluid model for bubbles, drops and
   particles, with drag, lift, virtual mass and turbulent dispersion, bubble size classes, heat
   between the phases and gas that expands as it rises.

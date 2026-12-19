@@ -2925,17 +2925,17 @@ impl Case {
                     .fix("Use the lattice Boltzmann solver", "solver.set", json!({ "method": lbm })),
             );
         }
-        // the density-based solver runs inviscid or laminar flow: the physics must fit
+        // the density-based solver runs inviscid, laminar or k-ω SST flow: the physics must fit
         if let SolverMethod::FvDensity { .. } = self.solver.method {
             use fluidcraft_case::setup::Turbulence;
             for c in self.setup.physics.iter().filter(|c| !c.free_surface()) {
                 let node = NodePath::new(&["physics", &c.name]);
-                if !matches!(c.turbulence, Turbulence::Inviscid | Turbulence::Laminar) {
+                if !matches!(c.turbulence, Turbulence::Inviscid | Turbulence::Laminar | Turbulence::KOmegaSst) {
                     v.push(
-                        CaseIssue::error(node.clone(), format!("the density-based solver runs inviscid or laminar flow for now, and physics \"{}\" is {}", c.name, c.turbulence.label()))
+                        CaseIssue::error(node.clone(), format!("the density-based solver runs inviscid, laminar or k-ω SST flow for now, and physics \"{}\" is {}", c.name, c.turbulence.label()))
                             .rule("physics.density_based_turbulence")
-                            .fix("Use laminar flow", "physics.set", json!({ "name": c.name, "turbulence": Turbulence::Laminar.id() }))
-                            .hint("Or inviscid flow, for shocks and pressure forces without friction. Turbulence models run on the pressure-based solver."),
+                            .fix("Use k-ω SST", "physics.set", json!({ "name": c.name, "turbulence": Turbulence::KOmegaSst.id() }))
+                            .hint("Or laminar flow, or inviscid flow for shocks and pressure forces without friction. The other turbulence models run on the pressure-based solver."),
                     );
                 }
             }
@@ -4757,9 +4757,10 @@ impl Case {
                     self.setup.resolve();
                     self.setup.refresh_auto();
                 }
-                // the density-based solver runs flow of an ideal gas, inviscid or laminar, steady or
-                // in time: the physics becomes that (air's molar mass, heat on, pressures relative to sea
-                // level), and a turbulence model gives way to inviscid flow
+                // the density-based solver runs flow of an ideal gas, inviscid, laminar or k-ω SST, steady
+                // or in time: the physics becomes that (air's molar mass, heat on, pressures relative to sea
+                // level), and a turbulence model gives way to inviscid flow (k-ω SST is chosen afterwards,
+                // for a mesh that resolves the wall layer)
                 if let SolverMethod::FvDensity { .. } = self.solver.method {
                     use fluidcraft_case::setup::{EquationOfState, Time, Turbulence};
                     for c in self.setup.physics.0.iter_mut().filter(|c| !c.free_surface()) {
