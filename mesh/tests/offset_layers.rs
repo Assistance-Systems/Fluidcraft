@@ -9,6 +9,7 @@ use fluidcraft_mesh::implicit::triangulate;
 use fluidcraft_mesh::layers::LayerReport;
 use fluidcraft_mesh::octree::{OctreeSpec, Surface};
 use fluidcraft_mesh::offset_layers::{extrude, inflate, Cap, Extruded, Inflation, Stack};
+use fluidcraft_mesh::optimise::TetCentre;
 use fluidcraft_mesh::tetmesh::{generate, TetOptions};
 use fluidcraft_mesh::{polyhedral, quality, PolyMesh};
 use std::collections::HashSet;
@@ -37,7 +38,8 @@ struct Made {
 fn core_of(lo: V3, hi: V3, base: f64, size: f64, inflation: &Inflation, polyhedra: bool) -> PolyMesh {
     let mut s = OctreeSpec::new(lo, hi, base);
     s.surfaces.push(Surface { name: "Part".into(), triangles: inflation.inflated[0].clone(), size: Some(size), remove_inside: true });
-    let tm = generate(&s, &TetOptions::default()).expect("the core is cut");
+    let centres = if polyhedra { TetCentre::Centroid } else { TetCentre::Mesh };
+    let tm = generate(&s, &TetOptions { centres, ..Default::default() }).expect("the core is cut");
     if polyhedra {
         polyhedral::dual(&tm.mesh).expect("the dual")
     } else {

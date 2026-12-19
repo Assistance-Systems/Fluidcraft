@@ -1142,7 +1142,9 @@ fn generate_cut(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Resu
 /// The cut of `spec`: the lattice of tetrahedra cut along the parts, or for the polyhedral mesher
 /// its dual; and what the cut warns of.
 fn cut_core(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Result<(PolyMesh, Vec<String>), MeshError> {
-    let tm = fluidcraft_mesh::tetmesh::generate_with(spec, &fluidcraft_mesh::tetmesh::TetOptions::default(), progress)?;
+    // a polyhedral mesh has its points at the tetrahedra's centroids: the smoothing takes them there
+    let centres = if plan.controls.mesher == Mesher::Polyhedral { fluidcraft_mesh::optimise::TetCentre::Centroid } else { fluidcraft_mesh::optimise::TetCentre::Mesh };
+    let tm = fluidcraft_mesh::tetmesh::generate_with(spec, &fluidcraft_mesh::tetmesh::TetOptions { centres, ..Default::default() }, progress)?;
     let mesh = if plan.controls.mesher == Mesher::Polyhedral {
         progress.at(Stage::Check, 0.0);
         fluidcraft_mesh::polyhedral::dual(&tm.mesh)?

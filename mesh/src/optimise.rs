@@ -29,6 +29,21 @@ use crate::{PatchKind, PolyMesh, V3};
 /// A move may leave a face's skewness at most this large, or as large as it was.
 pub const MAX_SKEW: f64 = 4.0;
 
+/// How [`improve_with`] takes the centre of a tetrahedron.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TetCentre {
+    /// By the mesh's own rule ([`cell_centre_volume`]), as the solver sees the cell: where a
+    /// tetrahedron is flat its centre is where its faces' centres are, not its centroid.
+    #[default]
+    Mesh,
+    /// At its centroid. The cells of a polyhedral mesh are the dual of the tetrahedra, with a point
+    /// of the dual at each centroid: nobody sees the tetrahedra as cells, and the lines that are to
+    /// be orthogonal to the faces are the ones between centroids. With the mesh's rule the pass
+    /// made flat tetrahedra look orthogonal at centres the dual does not use, and the polyhedral
+    /// mesh of the Rudolph part had 53 cells above 70° where the centroids give 2.
+    Centroid,
+}
+
 /// What [`improve`] did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OptimiseReport {
@@ -58,6 +73,7 @@ struct Local<'a> {
     fa: Vec<V3>,
     cc: Vec<V3>,
     cv: Vec<f64>,
+    tets: TetCentre,
     /// point -> faces, point -> cells (CSR)
     pf: (Vec<usize>, Vec<usize>),
     pc: (Vec<usize>, Vec<usize>),
@@ -85,7 +101,12 @@ fn row(c: &(Vec<usize>, Vec<usize>), i: usize) -> &[usize] {
 }
 
 impl<'a> Local<'a> {
+    #[cfg(test)]
     fn new(m: &'a PolyMesh) -> Local<'a> {
+        Local::with(m, TetCentre::Mesh)
+    }
+
+    fn with(m: &'a PolyMesh, tets: TetCentre) -> Local<'a> {
         let np = m.n_points();
         let pf = csr(np, (0..m.n_faces()).flat_map(|f| m.face(f).iter().map(move |&p| (p, f))));
         let pc = {
@@ -97,16 +118,25 @@ impl<'a> Local<'a> {
             }
             csr(np, pairs.into_iter())
         };
-        Local {
+        let mut l = Local {
             m,
             pts: m.points().to_vec(),
             fc: m.face_centres().to_vec(),
             fa: m.face_areas().to_vec(),
             cc: m.cell_centres().to_vec(),
             cv: m.cell_volumes().to_vec(),
+            tets,
             pf,
             pc,
+        };
+        if tets == TetCentre::Centroid {
+            for c in (0..m.n_cells()).filter(|&c| m.cell_faces(c).len() == 4) {
+                let (cc, cv) = l.cell_geo(c, &|f| (l.fc[f], l.fa[f]), &|q| l.pts[q]);
+                l.cc[c] = cc;
+                l.cv[c] = cv;
+            }
         }
+        l
     }
 
     fn face_geo(&self, f: usize) -> (V3, V3) {
@@ -117,8 +147,43 @@ impl<'a> Local<'a> {
     /// Centre and volume of cell `c` with its faces as `geo` gives them and its points as `pt`
     /// gives them: the mesh's own rule.
     fn cell_geo(&self, c: usize, geo: &dyn Fn(usize) -> (V3, V3), pt: &dyn Fn(usize) -> V3) -> (V3, f64) {
+        let faces = self.m.cell_faces(c);
+        if self.tets == TetCentre::Centroid && faces.len() == 4 {
+            return self.centroid_volume(c, faces, geo);
+        }
         let cell = Trial { m: self.m, geo, pt };
-        cell_centre_volume(&cell, c, self.m.cell_faces(c))
+        cell_centre_volume(&cell, c, faces)
+    }
+
+    /// Centroid and volume of the tetrahedron `c` with faces `faces` as `geo` gives them: the
+    /// pyramids on its faces, from the mean of its faces' centres (exact for flat faces).
+    fn centroid_volume(&self, c: usize, faces: &[usize], geo: &dyn Fn(usize) -> (V3, V3)) -> (V3, f64) {
+        let own = self.m.owner();
+        let seen = |f: usize| {
+            let (x, s) = geo(f);
+            if own[f] == c {
+                (x, s)
+            } else {
+                (x, scale(s, -1.0))
+            }
+        };
+        let mut est = [0.0; 3];
+        for &f in faces {
+            est = add(est, seen(f).0);
+        }
+        est = scale(est, 1.0 / faces.len() as f64);
+        let (mut vol3, mut ctr) = (0.0, [0.0; 3]);
+        for &f in faces {
+            let (x, s) = seen(f);
+            let v = dot(s, sub(x, est));
+            vol3 += v;
+            ctr = add(ctr, scale(add(scale(x, 0.75), scale(est, 0.25)), v));
+        }
+        if vol3.abs() > 1e-300 {
+            (scale(ctr, 1.0 / vol3), vol3 / 3.0)
+        } else {
+            (est, 0.0)
+        }
     }
 
     /// Non-orthogonality (degrees) and skewness of internal face `f`, from the given centres.
@@ -286,7 +351,12 @@ fn freedoms(m: &PolyMesh) -> Vec<Freedom> {
 /// Move points around internal faces more than `limit` degrees off orthogonal, `sweeps` times
 /// over, to lower the worst non-orthogonality (see the module docs). Returns the improved mesh.
 pub fn improve(mesh: &PolyMesh, limit: f64, sweeps: usize) -> (PolyMesh, OptimiseReport) {
-    let mut l = Local::new(mesh);
+    improve_with(mesh, limit, sweeps, TetCentre::Mesh)
+}
+
+/// [`improve`] with the centre of a tetrahedron taken as `tets` says.
+pub fn improve_with(mesh: &PolyMesh, limit: f64, sweeps: usize, tets: TetCentre) -> (PolyMesh, OptimiseReport) {
+    let mut l = Local::with(mesh, tets);
     let fr = freedoms(mesh);
     let ni = mesh.n_internal_faces();
     let nf = mesh.n_faces();
@@ -429,7 +499,7 @@ pub fn improve(mesh: &PolyMesh, limit: f64, sweeps: usize) -> (PolyMesh, Optimis
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::block::BlockMesh;
+    use crate::block::{BlockMesh, CellShape};
 
     #[test]
     fn a_pushed_point_comes_back_and_the_walls_stay() {
@@ -536,5 +606,62 @@ mod tests {
         assert!(worst < r.worst_before, "{r:?}, the mesh it returns has {worst}");
         assert!((r.worst_after - worst).abs() < 1e-9, "{r:?}, the mesh it returns has {worst}");
         assert_eq!(r.bad_after, bad, "{r:?}");
+    }
+    /// A block of tetrahedra with its middle point pushed up, so that the tetrahedra round it are
+    /// flat where it reaches the top.
+    fn flattened_tets() -> PolyMesh {
+        let mut b = BlockMesh::new([2, 2, 2], [0.0; 3], [1.0; 3]);
+        b.shape = CellShape::Tet;
+        let mut m = b.build().unwrap();
+        let mut pts = m.points().to_vec();
+        let mid = (0..pts.len()).find(|&p| pts[p].iter().all(|&v| (v - 0.5).abs() < 1e-9)).expect("the middle point");
+        pts[mid] = [0.5, 0.5, 0.97];
+        m.set_points(pts);
+        m
+    }
+
+    /// The pass takes a tetrahedron at its centroid when asked to (the points of a polyhedral dual
+    /// are there), and as the mesh does otherwise, where a flat one has its centre in its faces.
+    #[test]
+    fn the_centre_of_a_tetrahedron_is_the_meshs_or_its_centroid() {
+        let m = flattened_tets();
+        let (mesh, centroid) = (Local::new(&m), Local::with(&m, TetCentre::Centroid));
+        let mut apart = 0;
+        for c in 0..m.n_cells() {
+            let pts: Vec<V3> = m.cell_points(c).into_iter().map(|p| m.points()[p]).collect();
+            assert_eq!(pts.len(), 4);
+            let mean = scale(pts.iter().fold([0.0; 3], |a, &p| add(a, p)), 0.25);
+            assert_eq!(mesh.cc[c], m.cell_centres()[c], "cell {c}");
+            assert!(norm(sub(centroid.cc[c], mean)) < 1e-12, "cell {c}: centre {:?} against the centroid {mean:?}", centroid.cc[c]);
+            assert!((centroid.cv[c] - m.cell_volumes()[c]).abs() < 1e-12 * (1.0 + m.cell_volumes()[c]), "cell {c}");
+            if norm(sub(mesh.cc[c], mean)) > 1e-3 {
+                apart += 1;
+            }
+        }
+        assert!(apart > 0, "no tetrahedron of the block is one the mesh's rule takes off its centroid");
+        // a mesh that is not tetrahedra is the same either way
+        let hex = BlockMesh::new([3, 3, 3], [0.0; 3], [1.0; 3]).build().unwrap();
+        let (a, b) = (Local::new(&hex), Local::with(&hex, TetCentre::Centroid));
+        assert_eq!((a.cc, a.cv), (b.cc, b.cv));
+    }
+
+    /// With the centroids the pass leaves a mesh whose tetrahedra are seen at their centroids as
+    /// good as it can, and says what it did in the same terms as before.
+    #[test]
+    fn the_pass_can_work_to_the_centroids_of_the_tetrahedra() {
+        let m = flattened_tets();
+        let (out, r) = improve_with(&m, 30.0, 30, TetCentre::Centroid);
+        let seen = Local::with(&out, TetCentre::Centroid);
+        let worst = (0..out.n_faces()).map(|f| seen.angle(f)).fold(0.0f64, f64::max);
+        println!("{r:?}, worst {worst}");
+        assert!(r.worst_before > 30.0 && r.moves > 0, "{r:?}");
+        assert!(worst < r.worst_before, "{r:?}, the mesh it returns has {worst}");
+        assert!((r.worst_after - worst).abs() < 1e-9, "{r:?}, the mesh it returns has {worst}");
+        assert!(out.cell_volumes().iter().all(|&v| v > 0.0));
+        // the default is the mesh's rule: the same call as `improve`
+        let (same, rs) = improve_with(&m, 30.0, 30, TetCentre::Mesh);
+        let (base, rb) = improve(&m, 30.0, 30);
+        assert_eq!(same.points(), base.points());
+        assert_eq!(rs, rb);
     }
 }
