@@ -1,7 +1,8 @@
 """Quadrilateral mesh for the DFG 2D-1 / 2D-2 cylinder benchmark (Schäfer & Turek 1996).
 
 Channel 2.2 x 0.41, cylinder of diameter 0.1 centred at (0.2, 0.2). Patches: inlet, outlet,
-walls, cylinder. Cells are recombined into quadrilaterals; `h` is the size at the cylinder.
+walls, cylinder. `h` sets the target size before subdivision. The exported cylinder has
+twice as many faces as the initial number of segments on the transfinite curve.
     python3 scripts/dfg_mesh.py 0.004 out.msh
 """
 import sys
@@ -52,6 +53,7 @@ f.setNumber(bl, "Ratio", 1.2)
 f.setNumber(bl, "Thickness", 4 * h)
 f.setNumber(bl, "Quads", 1)
 f.setAsBoundaryLayer(bl)
+# Gmsh takes a node count here. With h=0.01, 31 nodes give 30 segments and 60 final faces.
 gmsh.model.mesh.setTransfiniteCurve(names["cylinder"][0], int(3.14159 * 0.1 / h))
 gmsh.option.setNumber("Mesh.MeshSizeExtendFromBoundary", 0)
 gmsh.option.setNumber("Mesh.MeshSizeFromPoints", 0)

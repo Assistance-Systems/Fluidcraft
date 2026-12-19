@@ -205,6 +205,12 @@ impl Site {
             "validation/index.html".to_string()
         } else if let Some(id) = p
             .strip_prefix("validation/")
+            .and_then(|r| r.strip_suffix("/mesh-study.csv"))
+            .filter(|id| !id.contains('/') && self.root.join(&repo_path).is_file())
+        {
+            format!("validation/{id}-mesh-study.csv")
+        } else if let Some(id) = p
+            .strip_prefix("validation/")
             .map(|r| r.trim_end_matches("/README.md"))
             .filter(|id| !id.contains('/') && self.root.join("validation").join(id).join("case.toml").exists())
         {
@@ -340,38 +346,47 @@ how to run them. Cases marked <i>partial</i> or <i>not validated</i> say what do
         self.page("index.html", "Start", &body)
     }
 
-    fn write_validation_index(&mut self, cases: &[Case]) -> Result<(), String> {
+    fn write_validation_index(&self, cases: &[Case]) -> Result<(), String> {
         let mut b = String::from(
             "<h1>Validation</h1>\n\
-<p>FluidCraft is checked in two ways, kept apart on purpose:</p>\n<ul>\n\
-<li><b>Validation you run yourself</b> (<code>validation\\</code> in the package). Benchmark cases with
-published reference data. Double-click the .bat in a case's folder and compare the printed numbers
-with the reference on the case's page. Results land in that folder.</li>\n\
-<li><b>Automatic tests</b> (<code>tests\\</code> in the package, and <code>cargo xtask validate</code> in
-the source). Every case below, with acceptance criteria per metric and grid, runs before changes
-are merged (quick tier) and before each release (standard and full tier). They answer pass or fail.</li>\n</ul>\n\
+<p>Explore how FluidCraft compares with exact solutions and published reference data in the
+<a href=\"report.html#benchmark-stories\">benchmark stories</a> or browse the full catalogue below.</p>\n\
+<p>Run the source suite with <code>cargo xtask validate</code>. The quick tier includes smoke and
+regression tests. Individual case pages specify which runs reproduce published results and which
+cases also ship with Windows batch files under <code>validation\\</code>.</p>\n\
 <h2 id=\"status\">Status</h2>\n<table>\n<tbody>\n\
-<tr><td><span class=\"st verified\">verified</span></td><td>Matches an exact or manufactured solution (checks the mathematics)</td></tr>\n\
+<tr><td><span class=\"st verified\">verified</span></td><td>Meets an exact, analytical or manufactured solution within its tolerances</td></tr>\n\
 <tr><td><span class=\"st validated\">validated</span></td><td>Meets a published experiment or benchmark within its tolerances</td></tr>\n\
-<tr><td><span class=\"st partial\">partial</span></td><td>Some metrics meet the reference, others miss; the page says which</td></tr>\n\
-<tr><td><span class=\"st not-validated\">not validated</span></td><td>Runs and is reported, but does not meet the reference yet</td></tr>\n\
+<tr><td><span class=\"st partial\">partial</span></td><td>The case page documents which metrics or parts of the benchmark meet the reference and which still have gaps</td></tr>\n\
+<tr><td><span class=\"st not-validated\">not validated</span></td><td>Validation against the reference is pending or the measured results miss the target</td></tr>\n\
 </tbody>\n</table>\n\
-<h2 id=\"cases\">Cases</h2>\n\
-<table>\n<thead><tr><th>Case</th><th>Solver</th><th>What it tests</th><th>Status</th><th>In the package</th></tr></thead>\n<tbody>\n",
+<h2 id=\"cases\">Cases</h2>\n",
+        );
+        b.push_str(CASE_FILTERS);
+        let _ = writeln!(b, "<p id=\"case-count\" role=\"status\">{} cases</p>", cases.len());
+        b.push_str(
+            "<div class=\"case-table\" role=\"region\" aria-label=\"Validation cases\" tabindex=\"0\">\n\
+<table id=\"case-results\">\n<thead><tr><th scope=\"col\">Case</th><th scope=\"col\">Solver</th><th scope=\"col\">What it tests</th><th scope=\"col\">Status</th><th scope=\"col\">Run from</th></tr></thead>\n<tbody>\n",
         );
         for c in cases {
-            let pkg = if c.user.is_empty() { "from source".to_string() } else { format!("<code>validation\\{}</code>", esc(&c.id)) };
+            let (availability, pkg) = if c.user.is_empty() {
+                ("source", "Source".to_string())
+            } else {
+                ("packaged", format!("Source or Windows package<br><code>validation\\{}</code>", esc(&c.id)))
+            };
             let _ = writeln!(
                 b,
-                "<tr><td><a href=\"{id}.html\">{t}</a><br><small><code>{id}</code></small></td><td>{s}</td><td>{tests}</td><td>{st}</td><td>{pkg}</td></tr>",
+                "<tr data-status=\"{status}\" data-availability=\"{availability}\"><td><a href=\"{id}.html\">{t}</a><br><small><code>{id}</code></small></td><td>{s}</td><td>{tests}</td><td>{st}</td><td>{pkg}</td></tr>",
                 id = esc(&c.id),
                 t = esc(&c.title),
                 s = esc(&c.solver),
                 tests = esc(&c.tests),
                 st = badge(c.status),
+                status = c.status.label(),
             );
         }
-        b.push_str("</tbody>\n</table>\n<p>The long-form <a href=\"report.html\">validation report</a> has every result table and plot in one document.</p>\n");
+        b.push_str("</tbody>\n</table>\n</div>\n");
+        b.push_str(CASE_FILTER_SCRIPT);
         self.page("validation/index.html", "Validation", &b)
     }
 
@@ -387,6 +402,13 @@ are merged (quick tier) and before each release (standard and full tier). They a
             wp = if c.work_package.is_empty() { String::new() } else { format!(" · {}", esc(&c.work_package)) }
         );
         let _ = writeln!(b, "<h2 id=\"tests\">What it tests</h2>\n<p>{}</p>", esc(&c.tests));
+
+        // Keep the recorded mesh study available alongside the case even in offline builds.
+        let study = c.dir.join("mesh-study.csv");
+        if study.is_file() {
+            let dest = self.out.join("documentation/validation").join(format!("{}-mesh-study.csv", c.id));
+            fs::copy(&study, dest).map_err(|e| format!("{}: {e}", study.display()))?;
+        }
 
         // reference data: reference.csv as it is (its columns differ between solvers)
         let (notes, header, rows) = csv_table(&read(&c.dir.join("reference.csv"))?);
@@ -768,6 +790,80 @@ fn badge(s: Status) -> String {
     format!("<span class=\"st {class}\">{}</span>", s.label())
 }
 
+const CASE_FILTERS: &str = r#"
+<form id="case-filters" role="search" aria-label="Filter validation cases" hidden>
+  <div class="case-filters">
+    <label>Search cases <input name="query" type="search" placeholder="Title, ID, solver or topic"></label>
+    <label>Status <select name="status">
+      <option value="">Any status</option>
+      <option value="verified">Verified</option>
+      <option value="validated">Validated</option>
+      <option value="partial">Partial</option>
+      <option value="not validated">Not validated</option>
+    </select></label>
+    <label>Availability <select name="availability">
+      <option value="">Any availability</option>
+      <option value="packaged">Windows package</option>
+      <option value="source">Source only</option>
+    </select></label>
+    <button type="reset">Reset filters</button>
+  </div>
+</form>
+"#;
+
+const CASE_FILTER_SCRIPT: &str = r#"
+<script>
+(() => {
+  const form = document.getElementById('case-filters');
+  const { query, status, availability } = form.elements;
+  const count = document.getElementById('case-count');
+  const rows = [...document.querySelectorAll('#case-results tbody tr')].map(row => ({
+    row,
+    text: [...row.cells].slice(0, 3).map(cell => cell.textContent).join(' ').toLowerCase(),
+  }));
+  const params = new URLSearchParams(location.search);
+  const controls = [query, status, availability];
+  for (const control of controls) {
+    const preset = params.get(control.name);
+    if (preset && (control === query || [...control.options].some(option => option.value === preset))) {
+      control.value = preset;
+    }
+  }
+
+  function filter() {
+    const terms = query.value.toLowerCase().trim().split(/\s+/);
+    let shown = 0;
+    for (const { row, text } of rows) {
+      const matches = terms.every(term => text.includes(term))
+        && (!status.value || row.dataset.status === status.value)
+        && (!availability.value || row.dataset.availability === availability.value);
+      row.hidden = !matches;
+      if (matches) shown++;
+    }
+    const summary = `${shown} of ${rows.length} cases`;
+    if (count.textContent !== summary) count.textContent = summary;
+    if (location.protocol === 'https:' || location.protocol === 'http:') {
+      const url = new URL(location.href);
+      for (const control of controls) {
+        if (control.value) url.searchParams.set(control.name, control.value);
+        else url.searchParams.delete(control.name);
+      }
+      if (url.href !== location.href) history.replaceState(null, '', url);
+    }
+  }
+
+  form.addEventListener('input', filter);
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    filter();
+  });
+  form.addEventListener('reset', () => setTimeout(filter, 0));
+  form.hidden = false;
+  filter();
+})();
+</script>
+"#;
+
 const CSS: &str = "
 :root{color-scheme:light dark;--bg:#fff;--fg:#1b1f24;--muted:#5b6570;--line:#d8dee4;--code:#f3f5f7;--link:#0b62c4;
 --ok:#1a7f37;--okbg:#dafbe1;--warn:#9a6700;--warnbg:#fff8c5;--bad:#cf222e;--badbg:#ffebe9;--ver:#0550ae;--verbg:#ddf4ff}
@@ -797,6 +893,19 @@ img{max-width:100%;height:auto;border-radius:4px}
 .st{display:inline-block;padding:1px 8px;border-radius:10px;font-size:13px;font-weight:600;white-space:nowrap}
 .validated{color:var(--ok);background:var(--okbg)}.verified{color:var(--ver);background:var(--verbg)}
 .partial{color:var(--warn);background:var(--warnbg)}.not-validated{color:var(--bad);background:var(--badbg)}
+.case-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(10rem,100%),1fr));align-items:end;gap:12px}
+.case-filters input,.case-filters select,.case-filters button{display:block;width:100%;min-height:44px;padding:6px 8px;border:1px solid var(--muted);border-radius:4px;background:var(--bg);color:var(--fg);font:inherit}
+.case-filters button{cursor:pointer}
+.case-table{overflow-x:auto}.case-table table{display:table;min-width:42rem}
+@media (max-width:720px){
+  .case-table table,.case-table tbody{display:block;min-width:0}
+  .case-table thead{position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden}
+  .case-table tr:not([hidden]){display:grid;grid-template-columns:auto 1fr;align-items:baseline;gap:6px 12px;padding:16px 0;border-top:1px solid var(--line)}
+  .case-table td{grid-column:1/-1;padding:0;border:0;overflow-wrap:anywhere}
+  .case-table td:nth-child(2){grid-column:1;grid-row:2;font-size:14px;color:var(--muted)}
+  .case-table td:nth-child(4){grid-column:2;grid-row:2}
+  .case-table td:last-child{font-size:14px;color:var(--muted)}
+}
 ";
 
 #[cfg(test)]
@@ -847,9 +956,31 @@ mod tests {
     #[test]
     fn every_doc_anchor_resolves() {
         let report = fs::read_to_string(crate::root().join("VALIDATION.md")).unwrap();
+        assert!(section(&report, "benchmark-stories").is_some());
         for c in case::load_all().unwrap() {
             if let Some(a) = c.doc.strip_prefix("VALIDATION.md#") {
                 assert!(section(&report, a).is_some(), "{}: VALIDATION.md has no section #{a}", c.id);
+            }
+        }
+    }
+
+    #[test]
+    fn published_cylinder_mesh_study_matches_the_reference_data() {
+        let mut site = Site { root: crate::root(), out: PathBuf::new(), images: BTreeMap::new(), version: "test".into() };
+        let dir = Path::new("validation/fv-cylinder-2d1");
+        assert_eq!(site.link("mesh-study.csv", dir, "validation/", false), "fv-cylinder-2d1-mesh-study.csv");
+        let (_, _, references) = csv_table(&read(&site.root.join(dir).join("reference.csv")).unwrap());
+        let (_, header, rows) = csv_table(&read(&site.root.join(dir).join("mesh-study.csv")).unwrap());
+        let column = |name: &str| header.iter().position(|h| h == name).unwrap();
+        assert_eq!(rows.len(), 3);
+        for (row, faces) in rows.iter().zip(["60", "122", "248"]) {
+            assert_eq!(row[column("cylinder_faces")], faces);
+            for name in ["C_D", "C_L", "delta_p"] {
+                let reference = references.iter().find(|r| r[1] == name).unwrap()[2].parse::<f64>().unwrap();
+                let value = row[column(name)].parse::<f64>().unwrap();
+                let error = row[column(&format!("{name}_error_pct"))].parse::<f64>().unwrap();
+                // Coefficients have ten decimal places, signed percentages six.
+                assert!((100.0 * (value / reference - 1.0) - error).abs() < 0.000002, "{faces} faces, {name}");
             }
         }
     }

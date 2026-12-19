@@ -1,7 +1,7 @@
 //! DFG benchmark 2D-2 (Schäfer & Turek 1996): periodic vortex shedding behind a cylinder at
 //! Re = 100 with the transient solver (BDF2, SIMPLEC outer iterations in every step), on the
-//! coarse checked-in mesh (`scripts/dfg_mesh.py 0.01`: 2 808 quadrilaterals, 31 cells round the
-//! cylinder). Finer meshes run with `cargo run --release -p fluidcraft-fv --example dfg2d2`; see
+//! coarse checked-in mesh (`scripts/dfg_mesh.py 0.01`: 2 808 quadrilaterals, 60 cylinder
+//! faces). Finer meshes run with `cargo run --release -p fluidcraft-fv --example dfg2d2`; see
 //! VALIDATION.md. Run with `cargo test --release -p fluidcraft-fv --test dfg -- --ignored`.
 
 use fluidcraft_fv::ops::TimeScheme;
