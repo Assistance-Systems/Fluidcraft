@@ -1357,7 +1357,7 @@ fn file_change(case: &mut fluidcraft::case::Case, name: &str, field: &str, new: 
             // boundaries as on import
             let m = fluidcraft::model::poly_mesh(&PolySource::File { path: p.clone(), unit: *unit, thickness_2d: *thickness_2d, surfaces: vec![] }, None, None)?;
             *path = p;
-            let surfaces = crate::meshimport::surfaces_of(&m);
+            let surfaces = crate::meshimport::surfaces_of(&m, *unit);
             crate::meshimport::keep_surfaces(case, name, surfaces.clone());
             let added = crate::meshimport::map_surfaces(case, &surfaces).into_iter().filter(|r| r["added"] == true);
             let text = |r: &Value, k: &str| r[k].as_str().unwrap_or("").to_string();

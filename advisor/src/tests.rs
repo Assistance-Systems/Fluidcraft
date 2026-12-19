@@ -2279,3 +2279,23 @@ fn models_not_validated_yet_get_one_tip_and_the_default_templates_get_none() {
     assert!(tips[0].message.starts_with("These models run but are not validated yet: cavitation.") && tips[0].message.contains("VALIDATION.md"), "{}", tips[0].message);
     assert!(rule("bp.physics.unvalidated_models").is_some());
 }
+
+/// The 2D rules: no body found, scale-resolving turbulence in 2D, a transient wake above Re 190;
+/// a 2D section at a low angle with RANS stays quiet, and a 3D case raises none.
+#[test]
+fn two_d_rules_fire_for_a_lost_body_scale_resolving_models_and_a_transient_wake() {
+    let with = |turbulence: Turbulence, time: Time, chord: Option<f64>, reynolds: Option<f64>| {
+        let mut f = fv(turbulence, 30.0);
+        f.physics.as_mut().unwrap().time = time;
+        f.two_d = Some(TwoDFacts { thickness: 0.01, chord, reynolds });
+        f
+    };
+    let mine = |f: &Facts| advise(f).into_iter().filter(|i| i.rule.contains("two_d")).map(|i| i.rule).collect::<Vec<_>>();
+    assert!(mine(&fv(Turbulence::Les, 30.0)).is_empty());
+    assert!(mine(&with(Turbulence::KOmegaSst, Time::Steady, Some(1.0), Some(6.0e6))).is_empty());
+    assert_eq!(mine(&with(Turbulence::KOmegaSst, Time::Steady, None, None)), ["bp.mesh.two_d_chord"]);
+    assert_eq!(mine(&with(Turbulence::Les, Time::Transient, Some(1.0), Some(1.0e5))), ["bp.physics.two_d_scale_resolving"]);
+    assert_eq!(mine(&with(Turbulence::KOmegaSst, Time::Transient, Some(1.0), Some(1.0e5))), ["bp.physics.two_d_unsteady"]);
+    assert!(mine(&with(Turbulence::Laminar, Time::Transient, Some(0.1), Some(100.0))).is_empty());
+    assert!(rule("bp.physics.two_d_unsteady").unwrap().source.contains("Williamson"));
+}

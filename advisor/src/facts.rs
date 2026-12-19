@@ -141,6 +141,9 @@ pub struct Facts {
     /// The pressure solver, when the user picked DIC or AMG, and the cells of the mesh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pressure_solver: Option<crate::PressureSolverFacts>,
+    /// The case is 2D: a mesh one cell thick with empty front and back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub two_d: Option<crate::TwoDFacts>,
     /// The solar load of the physics the flow is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solar: Option<crate::SolarFacts>,

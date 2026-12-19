@@ -184,6 +184,8 @@ pub struct Studio {
     mesh_checks: crate::meshcheck::MeshChecks,
     /// The Import mesh window, while it is open.
     mesh_import: Option<crate::meshimport::ImportDialog>,
+    /// The NACA airfoil window, while it is open.
+    airfoil: Option<crate::meshimport::AirfoilDialog>,
     /// The automated mesh's plan.
     automesh: crate::automesh::Panel,
     /// Field scenes drawn from the run's fields.
@@ -427,6 +429,7 @@ impl Studio {
             mesh_status: Default::default(),
             mesh_checks: Default::default(),
             mesh_import: None,
+            airfoil: None,
             automesh: Default::default(),
             field_views: crate::fieldview::FieldViews::new(cc),
             scene_editor: Default::default(),
@@ -1094,6 +1097,28 @@ impl Studio {
                         self.generate_mesh(ctx, &name);
                     }
                     Err(e) => self.error(format!("import mesh: {e}")),
+                }
+            }
+        }
+    }
+
+    /// The NACA airfoil window: Make adds the 2D mesh with `mesh.airfoil`, then shows it.
+    fn airfoil_window(&mut self, ctx: &egui::Context) {
+        let Some(d) = self.airfoil.as_mut() else { return };
+        match d.show(ctx) {
+            crate::meshimport::Outcome::Open => {}
+            crate::meshimport::Outcome::Cancel => self.airfoil = None,
+            crate::meshimport::Outcome::Import(params) => {
+                self.airfoil = None;
+                match self.exec("mesh.airfoil", params) {
+                    Ok(r) => {
+                        let name = r["mesh"].as_str().unwrap_or_default().to_string();
+                        self.info(format!("made {name}: {} cells, {} layers, first cell {}", crate::meshstatus::count(r["cells"].as_u64().unwrap_or(0) as usize, false), r["airfoil"]["layers"], r["airfoil"]["first_cell"]));
+                        self.selected = NodeId::obj(Kind::Mesh, &name);
+                        self.reveal = true;
+                        self.generate_mesh(ctx, &name);
+                    }
+                    Err(e) => self.error(format!("NACA airfoil: {e}")),
                 }
             }
         }
@@ -1898,6 +1923,9 @@ impl Studio {
         if ui.button("Import mesh file (Gmsh, OpenFOAM)…").clicked() {
             out.push(Command::ImportMesh);
         }
+        if ui.button("NACA airfoil, 2D…").clicked() {
+            out.push(Command::NewAirfoil);
+        }
         let ctx = ui.ctx().clone();
         for c in out {
             self.command(&ctx, c);
@@ -2018,6 +2046,7 @@ impl Studio {
                     self.mesh_import = Some(crate::meshimport::ImportDialog::open(p, ctx));
                 }
             }
+            Command::NewAirfoil => self.airfoil = Some(Default::default()),
             Command::GenerateMesh(n) => {
                 if self.mesh_job.is_some() {
                     self.info("wait for the mesh being made");
@@ -2836,6 +2865,7 @@ impl Studio {
                 self.clear_mesh(&m);
             }
             Act::ImportMesh => self.command(ctx, Command::ImportMesh),
+            Act::NewAirfoil => self.command(ctx, Command::NewAirfoil),
             Act::Glossary => self.glossary.open = true,
             Act::Guide => self.guide.open_at(""),
             Act::Tutorial(k) => self.guide.open_tutorial(k),
@@ -6468,6 +6498,7 @@ impl eframe::App for Studio {
         }
         self.save_prompt(&ctx);
         self.mesh_import_window(&ctx);
+        self.airfoil_window(&ctx);
         if let Some((fields, history)) = crate::solution::clear_dialog(&ctx, &mut self.solution, self.session.run_id) {
             self.clear_solution(fields, history);
         }

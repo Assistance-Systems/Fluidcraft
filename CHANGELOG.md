@@ -8,6 +8,21 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **2D mode and a NACA airfoil.** `mesh.airfoil` (Studio: Meshes > **NACA airfoil, 2D…**, the command palette) makes a 2D
+  O-grid of quadrilaterals around a NACA four-digit section (`fluidcraft_mesh::airfoil`: the original formula's trailing edge, 0.25 % of the
+  chord thick, or with `sharp` NASA's Turbulence Modeling Resource edge, which an O-grid skews; first cell from y+ and the Reynolds number, growth capped at the
+  width of the cells round the wall; no cell above 70° non-orthogonality), writes it as a Gmsh file next to the case, imports
+  it and makes the finite-volume solver run on it with the inlet at the Reynolds number and the angle of attack. **A 2D mesh
+  knows its reference values**: the body is the walls shorter than half the domain along X (each imported surface now keeps its
+  reach, `x_extent`), the reference length is its chord and the reference area chord × thickness, so Cd, Cl and Cm are those of
+  the section for any thickness and need no reference area by hand (`Case::two_d`). Three advisor rules for a 2D case:
+  `bp.mesh.two_d_chord` (no body found), `bp.physics.two_d_scale_resolving` (LES or DES with one cell along Z) and
+  `bp.physics.two_d_unsteady` (a transient 2D wake above Reynolds number 190).
+- **An imported mesh just works.** `mesh.import` now makes the finite-volume solver take the mesh (steady k-omega SST if the case
+  was a lattice one), so no dummy part is needed; each surface already got a boundary of the same name, and a name with
+  `farfield` or `freestream` now gets a pressure outlet. In the boundary panel **slip is a setting of a wall** (a checkbox)
+  instead of a type of its own.
+
 - **Polyhedral and tetrahedral meshers for the automated mesh.** A new row "Mesher" (case field
   `controls.mesher`, `value.set` field `mesher`, glossary entry, Studio: the mesh's panel) picks the kind of cells:
   **Trimmed** hexahedra (as before, the default), **Polyhedra** (mostly 14 faces, each cell with 14 neighbours instead of 6)
