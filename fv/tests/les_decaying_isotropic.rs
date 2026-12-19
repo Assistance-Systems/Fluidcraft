@@ -409,16 +409,23 @@ fn resolved_energy(shell: &[f64], n: usize) -> f64 {
 }
 
 /// One run: the grid, the subgrid model and its constant, the convection scheme of momentum, the
-/// seed of the initial phases and the time step in units of M/U0.
+/// seed of the initial phases, the time step in units of M/U0 and a uniform velocity added to the
+/// whole field.
 #[derive(Clone, Copy)]
 struct Variant {
     n: usize,
     model: SubgridModel,
     constant: Option<f64>,
-    /// Plain central differencing instead of the solver's bounded central scheme (a diagnostic).
-    central: bool,
+    /// The bounded central scheme (upwind at every local extremum of the velocity) instead of the
+    /// plain central differencing that an LES takes (a diagnostic).
+    bounded: bool,
     seed: u64,
     dt_factor: f64,
+    /// A uniform velocity along x added to the start, m/s: the turbulence is the same seen from
+    /// a frame that moves, so the decay of its energy must not depend on it.
+    shift: f64,
+    /// Outer iterations per time step (3: the solver's choice for LES).
+    outer: usize,
 }
 
 impl Variant {
@@ -427,9 +434,11 @@ impl Variant {
             n,
             model,
             constant,
-            central: false,
+            bounded: false,
             seed: SEED,
             dt_factor: 1.0,
+            shift: 0.0,
+            outer: 3,
         }
     }
 }
@@ -439,9 +448,11 @@ fn run(v: Variant, label: &str) -> Outcome {
         n,
         model,
         constant,
-        central,
+        bounded,
         seed,
         dt_factor,
+        shift,
+        outer,
     } = v;
     let k0 = 2.0 * PI / BOX;
     let t42 = table(STATIONS[0]);
@@ -451,15 +462,15 @@ fn run(v: Variant, label: &str) -> Outcome {
     }
     let field = synthesise(n, &target, seed);
     let mut s = FvSolver::new(&setup(model, constant), "Box", box_mesh(n)).unwrap_or_else(|e| panic!("{}", e.message));
-    if central {
-        s.flow.settings.convection = ops::Convection::Central;
+    if bounded {
+        s.flow.settings.convection = ops::Convection::BoundedCentral;
     }
     println!("{label}: {}", s.name());
     let h = BOX / n as f64;
     s.flow.set_velocity(|x| {
         let id = |v: f64| ((v / h - 0.5).round() as usize).min(n - 1);
         let i = id(x[0]) + n * (id(x[1]) + n * id(x[2]));
-        [field[0][i], field[1][i], field[2][i]]
+        [field[0][i] + shift, field[1][i], field[2][i]]
     });
     let rms_div = |s: &FvSolver| {
         let d = ops::divergence(&s.flow.m, &s.flow.flux);
@@ -486,7 +497,7 @@ fn run(v: Variant, label: &str) -> Outcome {
     let last = at(STATIONS[2]);
     let (mut max_courant, started) = (0.0f64, std::time::Instant::now());
     for step in 1..=last {
-        step_coupled(&mut s, &mut [], dt, 3, 0.0).unwrap_or_else(|e| panic!("step {step}: {}", e.message));
+        step_coupled(&mut s, &mut [], dt, outer, 0.0).unwrap_or_else(|e| panic!("step {step}: {}", e.message));
         if let Some((co, _)) = s.courant(dt) {
             max_courant = max_courant.max(co);
         }
@@ -795,15 +806,23 @@ fn initialiser_solvers_projection_makes_the_start_divergence_free_and_keeps_the_
 
 /// The bounds of the quick run (`tolerances.toml` says where each comes from). Every one is above the
 /// error that was measured (in the comment) by a margin, and none is below what the data support.
-/// Energy of the shells 1 … 3 (k below 0.39 1/cm), LES over measured, at both stations: measured at most 5.0 %.
-const TOL_LARGE_SCALES: f64 = 0.10;
-/// Energy of the shells 1 … 8 (k below 0.96 1/cm, about three quarters of the resolved energy): measured at most 10.5 %.
-const TOL_ENERGY_CONTAINING: f64 = 0.15;
-/// Energy of all the resolved shells (k below the cut-off) at both stations: measured at most 13.6 %.
-const TOL_RESOLVED: f64 = 0.20;
-/// The decay of that energy from station 98 to 171, LES over measured: measured at most 1.9 %.
-const TOL_DECAY: f64 = 0.06;
-/// Any one shell with 2 ≤ j ≤ 8: measured at most 44 % (the shells j = 4 and 5 at station 171).
+///
+/// They were moved out on 2026-12-18, when LES took plain central differencing for the momentum (it had the bounded central
+/// scheme, which drains the resolved eddies wherever a mean flow carries them: `les_translating_vortex.rs`, and a channel at
+/// Re_tau 395 that ran 69 % too fast): on this quiescent box the bounded scheme's dissipation had been compensating for a subgrid
+/// model that is too weak on 32³ cells, and plain central differencing, which dissipates nothing of its own, lets the energy
+/// pile up at the cut-off and the large scales decay faster than measured. The values before, with the bounded scheme (still
+/// measured by the `sensitivity` diagnostic): shells 1 … 3 within 5.0 %, shells 1 … 8 within 10.5 %, all shells within 13.6 %,
+/// decay within 1.9 %, single shells within 44 %.
+/// Energy of the shells 1 … 3 (k below 0.39 1/cm), LES over measured, at both stations: measured at most 31.8 % (WALE, station 171).
+const TOL_LARGE_SCALES: f64 = 0.40;
+/// Energy of the shells 1 … 8 (k below 0.96 1/cm, about three quarters of the resolved energy): measured at most 21.3 % (WALE, station 171).
+const TOL_ENERGY_CONTAINING: f64 = 0.30;
+/// Energy of all the resolved shells (k below the cut-off) at both stations: measured at most 28.9 % (WALE, station 98).
+const TOL_RESOLVED: f64 = 0.35;
+/// The decay of that energy from station 98 to 171, LES over measured: measured at most 16.5 % (WALE; the LES decays faster).
+const TOL_DECAY: f64 = 0.25;
+/// Any one shell with 2 ≤ j ≤ 8: measured at most 40.9 % (WALE: the shell 8 at station 98, 37.5 % for the shell 3 at 171).
 const TOL_SHELL: f64 = 0.55;
 
 fn assert_quick_bounds(c: &Comparison, label: &str) {
@@ -910,21 +929,27 @@ fn full_64_cubed_wale_and_smagorinsky_follow_the_decay_of_the_experiment() {
     }
 }
 
-/// What the quick run's error depends on (not asserted; about 8 minutes): the same case with another
-/// seed, half the time step, no explicit model (Smagorinsky with C_s = 0.001, so the bounded central
-/// scheme alone), and plain central differencing with WALE.
+/// What the quick run's error depends on (not asserted; about 15 minutes): the same case with another
+/// seed, half the time step, Smagorinsky, no explicit model (Smagorinsky with C_s = 0.001: the
+/// convection scheme alone), and the bounded central scheme that LES used before it took plain
+/// central differencing, with each of the two models and with none.
 ///
 /// `cargo test --release -p fluidcraft-fv --test les_decaying_isotropic sensitivity -- --ignored --nocapture`
 #[test]
-#[ignore = "diagnostic: 6 runs of the quick case, about 8 minutes"]
+#[ignore = "diagnostic: 8 runs of the quick case, about 15 minutes"]
 fn sensitivity_of_the_quick_run_to_seed_time_step_model_and_convection() {
     let wale = Variant::new(32, SubgridModel::Wale, None);
+    let smag = Variant::new(32, SubgridModel::Smagorinsky, Some(0.17));
+    let none = Variant::new(32, SubgridModel::Smagorinsky, Some(0.001));
     let variants = [
         ("WALE, seed 1", wale),
         ("WALE, seed 2", Variant { seed: SEED + 99, ..wale }),
         ("WALE, half the time step", Variant { dt_factor: 0.5, ..wale }),
-        ("no explicit model (C_s 0.001)", Variant::new(32, SubgridModel::Smagorinsky, Some(0.001))),
-        ("WALE, plain central differencing", Variant { central: true, ..wale }),
+        ("Smagorinsky (C_s 0.17)", smag),
+        ("no explicit model (C_s 0.001: the scheme alone)", none),
+        ("WALE, bounded central differencing", Variant { bounded: true, ..wale }),
+        ("Smagorinsky, bounded central differencing", Variant { bounded: true, ..smag }),
+        ("no explicit model, bounded central differencing", Variant { bounded: true, ..none }),
     ];
     println!("variant | resolved energy over measured at 98, 171 | shells 1-3 at 98, 171 | shells 1-8 at 98, 171 | decay 98 to 171");
     for (label, v) in variants {
@@ -934,5 +959,68 @@ fn sensitivity_of_the_quick_run_to_seed_time_step_model_and_convection() {
             "SENSITIVITY {label} | {:.3}, {:.3} | {:.3}, {:.3} | {:.3}, {:.3} | {:.3}",
             c.energy_ratio[0], c.energy_ratio[1], c.cumulative[0][0], c.cumulative[1][0], c.cumulative[0][1], c.cumulative[1][1], c.decay_ratio
         );
+    }
+}
+
+/// The resolved energy (shells 1 to n/2 - 1) of a run that starts with the uniform velocity `shift`
+/// added, over that of the same run at rest, at the stations 98 and 171.
+fn shifted_over_rest(v: Variant, shift: f64, label: &str) -> [f64; 2] {
+    let rest = run(Variant { shift: 0.0, ..v }, &format!("{label}, at rest"));
+    let moving = run(Variant { shift, ..v }, &format!("{label}, shifted by {shift:.2} m/s"));
+    let r = |s: usize| resolved_energy(&moving.shells[s], v.n) / resolved_energy(&rest.shells[s], v.n);
+    println!("  {label}: energy of the moving frame over the one at rest at 98 and 171: {:.4}, {:.4} (largest Courant number {:.2})", r(1), r(2), moving.max_courant);
+    for st in [1usize, 2] {
+        let per_shell: Vec<String> = (1..v.n / 2).map(|j| format!("{:.2}", moving.shells[st][j] / rest.shells[st][j])).collect();
+        println!("      shells 1 ... {} at station {}: moving over rest {}", v.n / 2 - 1, STATIONS[st], per_shell.join(" "));
+    }
+    [r(1), r(2)]
+}
+
+/// The same shift (ten times the measured r.m.s. fluctuation) for the bounded central scheme and
+/// for plain central differencing, at 16³ and 32³, with and without the explicit model (not
+/// asserted; about 15 minutes). Turbulence is the same seen from a frame that moves, so the energy
+/// that is left must not depend on the shift. Neither scheme passes on this under-resolved start
+/// (most of the energy sits at wavelengths of 3 to 6 cells): the bounded central scheme drains it
+/// (the moving frame keeps 0.5 to 0.7 of what the one at rest keeps), plain central differencing
+/// keeps too much of it (1.1 to 1.6 of it), by the dispersion of the scheme, which advects the
+/// short waves at the wrong speed and so changes how they interact; none of that depends on the
+/// time step or on the outer iterations. The exact test of the scheme, on a vortex of 8 cells per
+/// wavelength, is `les_translating_vortex.rs`. The numbers are in the README of the case.
+///
+/// `cargo test --release -p fluidcraft-fv --test les_decaying_isotropic galilean_shift_of -- --ignored --nocapture`
+#[test]
+#[ignore = "diagnostic: 16 runs, about 15 minutes"]
+fn galilean_shift_of_the_quick_run_for_both_schemes() {
+    let shift = 10.0 * measured_rms(STATIONS[0]);
+    println!("shift {shift:.3} m/s = 10 u'; rows: grid, scheme, model | moving over rest at 98, 171");
+    for n in [16usize, 32] {
+        for (model, constant, mlabel) in [(SubgridModel::Wale, None, "WALE"), (SubgridModel::Smagorinsky, Some(0.001), "no explicit model")] {
+            for (bounded, slabel) in [(false, "central"), (true, "bounded central")] {
+                let mut v = Variant::new(n, model, constant);
+                v.dt_factor = 0.5;
+                v.bounded = bounded;
+                let r = shifted_over_rest(v, shift, &format!("{n}^3 {slabel} {mlabel}"));
+                println!("GALILEAN {n}^3 | {slabel} | {mlabel} | {:.4}, {:.4}", r[0], r[1]);
+            }
+        }
+    }
+}
+
+/// Where the difference between a moving frame and a frame at rest comes from, for plain central
+/// differencing at 16³ (not asserted; about 6 minutes): the shifted over the resting energy for
+/// three time steps and for 3 and 6 outer iterations.
+///
+/// `cargo test --release -p fluidcraft-fv --test les_decaying_isotropic galilean_time -- --ignored --nocapture`
+#[test]
+#[ignore = "diagnostic: 10 runs at 16³, about 6 minutes"]
+fn galilean_shift_against_time_step_and_outer_iterations() {
+    let shift = 10.0 * measured_rms(STATIONS[0]);
+    println!("shift {shift:.3} m/s = 10 u'; rows: dt factor, outer iterations | moving over rest at 98, 171");
+    for (dt_factor, outer) in [(0.5, 3usize), (0.25, 3), (0.125, 3), (0.5, 6), (0.25, 6)] {
+        let mut v = Variant::new(16, SubgridModel::Wale, None);
+        v.dt_factor = dt_factor;
+        v.outer = outer;
+        let r = shifted_over_rest(v, shift, &format!("16^3 central WALE dt x {dt_factor}, {outer} outer"));
+        println!("GALILEAN-DT {dt_factor} | {outer} | {:.4}, {:.4}", r[0], r[1]);
     }
 }

@@ -157,7 +157,7 @@ separating flow (a diffuser, a mild step) do not, and there SST-SAS gives SST's 
 cost of a transient run.
 
 **Running it.** SST-SAS runs transient only (choosing it makes the physics transient), with
-bounded central differencing for the momentum, as LES and DES, and an automatic time step at a
+bounded central differencing for the momentum (LES takes plain central differencing, DES a central/upwind blend), and an automatic time step at a
 Courant number of about 1 in the cells away from walls. Its wall treatments are SST's. Time
 statistics are on by default, as for LES and DES, and so is the choice of synthetic inflow
 turbulence. The curvature correction is not offered with it.

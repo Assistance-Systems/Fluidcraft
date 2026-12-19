@@ -1,12 +1,21 @@
 # LES of decaying isotropic turbulence (Comte-Bellot & Corrsin 1971) (`fv-les-decaying-isotropic`)
 
-Status: **partial.** The case runs (re-run 2026-12-17, release build, 4 cores): 32³ cells, WALE and Smagorinsky, both
-stations, 104 s for the whole quick tier. The energy of the resolved large scales follows the experiment (shells below
-0.39 1/cm within 5.0 %, below 0.96 1/cm within 10.5 %, about three quarters of the resolved energy), the decay from
-station 98 to 171 is within 1.9 %, and the energy of all resolved shells is 9 to 14 % low. The spectrum shape does **not**
-match: single shells of the energy-containing range are off by up to 44 %, and the shells next to the cut-off hold only
-14 to 35 % of the measured energy, because the second-order scheme and the subgrid model drain the smallest resolved
-scales. The 64³ run is defined (`full_64`) but has NOT been run; it is the one that can move the status to validated.
+Status: **partial.** The case runs (re-run 2026-12-18, release build, 4 cores, after LES took plain central differencing for the momentum):
+32³ cells, WALE and Smagorinsky, both stations, about 2 minutes per model once built. **With the central scheme the 32³ run agrees with the
+experiment less well than it did with the bounded central scheme LES used until then** (the bounds below were moved out for that reason, and
+this is written here so that nobody reads "partial" as "as good as before"): the energy of the large-scale shells (below 0.39 1/cm) is 5.6 %
+low at station 98 and 31.8 % low at 171 with WALE (3.2 % and 23.6 % with Smagorinsky), the energy of all 15 resolved shells is 28.9 % high at
+98 and 7.7 % high at 171 with WALE (18.6 % and 1.5 % with Smagorinsky: energy piles up next to the cut-off, where the shells hold 1.5 to 2.7
+times the measured energy), and the resolved energy decays 16.5 % (WALE) and 14.5 % (Smagorinsky) too fast from station 98 to 171. The shells
+of the energy-containing range 2 … 8 are within 41 % (WALE) and 29 % (Smagorinsky) of the measured. The bounded central scheme, which gave
+10.5 % and 1.9 % on the same run, drains the resolved eddies wherever a mean flow carries them (the exact test `les_translating_vortex.rs`, and a
+channel at Re_τ 395 that ran 69 % too fast with it), and this box has no mean flow, so there its dissipation had been standing in for a subgrid
+model that is too weak on 32³ cells. **The 64³ run was made** (2026-12-18, WALE and Smagorinsky, plain central differencing, 258 steps of M/(2 U0) each at a Courant number of 0.44; WALE took 24 minutes on two shared
+threads; table in "Results"): it removes the pile-up in the range the 32³ box resolves (the shells 9–15 hold 0.93 to 1.12 times the measured energy at station 98, against 1.6 to 2.1 at 32³),
+and the shells 1–3 are 1.7 % high at station 98 and 16.8 % low at 171; but the shells next to its own cut-off still hold 1.1 to 1.8 times the measured energy, the shells 6–15 are
+24 to 47 % low at station 171, and the resolved energy decays 23 % too fast between the stations (0.392 against 0.512). So the grid helps the spectrum and does not fix the decay; the cause of the decay is not found
+(candidates: the random-phase start, which has not built the phase correlations of the experiment's turbulence, and the time stepping: a Taylor-Green vortex loses 3 to 10 % more energy than the exact
+decay at these Courant numbers, `les_translating_vortex.rs`). With Smagorinsky the 64³ run is much closer: every shell up to the cut-off within 18 % (station 98) and 22 % (station 171) of the measured energy, the energy of all resolved shells 2.0 % high and 12.1 % low, the decay 13.8 % too fast (0.441 against 0.512), against WALE's pile-up near the cut-off and 23 % too fast (mean ν_t/ν 2.9 and 1.8 against 2.0 and 1.2: with a non-dissipative scheme WALE is too weak at the cut-off of this grid).
 
 ## Purpose
 
@@ -14,7 +23,7 @@ Homogeneous isotropic turbulence that decays in time is the standard first test 
 walls and no mean flow, so the energy that leaves the resolved eddies is what the subgrid model and the numerics drain at
 the grid's cut-off. Too much eddy viscosity damps the spectrum near the cut-off and the energy decays too fast; too little
 piles energy up at the cut-off. The case checks the WALE and Smagorinsky models of the finite-volume solver together with
-its low-dissipation convection (bounded central differencing), the periodic box and the PIMPLE time stepping.
+its convection (plain central differencing, which dissipates nothing of its own, so the model is all the dissipation there is), the periodic box and the PIMPLE time stepping.
 
 ## Reference
 
@@ -56,51 +65,90 @@ the box's cut-off only** (the box resolves shells 1 … n/2 − 1 of k₀ = 2π/
 
 * Cube of side 11 M = 0.5588 m, periodic in all three directions (`periodic pairs`), air (ρ = 1.2, ν = 1.5·10⁻⁵ m²/s),
   no boundaries, no statistics.
-* Physics: transient, LES, WALE (C_w = 0.325) and Smagorinsky (C_s = 0.17, Lilly's value for isotropic turbulence); bounded
-  central momentum convection (automatic with LES); BDF2, 3 outer iterations per step.
-* Quick: 32³ cells, time step M/U0 (Courant number 0.37, 0.33–0.37 s per step). Full: 64³ cells, time step M/(2 U0)
+* Physics: transient, LES, WALE (C_w = 0.325) and Smagorinsky (C_s = 0.17, Lilly's value for isotropic turbulence); plain
+  central momentum convection (automatic with LES; until 2026-12-18 it was the bounded central scheme); BDF2, 3 outer iterations per step.
+* Quick: 32³ cells, time step M/U0 (Courant number 0.41, about 0.4 s per step on 4 free cores). Full: 64³ cells, time step M/(2 U0)
   (Courant number 0.42, 2.8 s per step measured on 4 cores, 258 steps, about 12 minutes per model).
 
 ## Results (quick tier, 32³; the measured error each asserted bound sits above)
 
+Re-run 2026-12-18 with the convection LES takes now (plain central differencing):
+
 | Quantity (LES over measured) | WALE, stations 98 / 171 | Smagorinsky, 98 / 171 | Bound |
 |---|---|---|---|
-| energy of the shells 1–3 (k < 0.39 1/cm) | 1.050 / 0.969 | 1.048 / 0.971 | ±10 % |
-| energy of the shells 1–8 (k < 0.96 1/cm) | 1.078 / 1.105 | 1.052 / 1.076 | ±15 % |
-| energy of all 15 resolved shells (k < 1.74 1/cm) | 0.898 / 0.915 | 0.864 / 0.878 | ±20 % |
-| decay of that energy, 98 → 171 | 0.544 vs 0.534 (+1.9 %) | 0.543 vs 0.534 (+1.7 %) | ±6 % |
-| worst single shell, j = 2 … 8 | 26.6 % / 44.3 % | 24.9 % / 40.3 % | 55 % |
-| worst single shell, j = 9 … 15 (not asserted) | 78 % / 82 % low | 83 % / 86 % low | none |
-| mean ν_t/ν at steps 1, 56, 129 | 6.5, 3.0, 2.0 | 9.8, 4.8, 3.4 | 1 … 100 at step 1 |
+| energy of the shells 1–3 (k < 0.39 1/cm) | 0.944 / 0.682 | 0.968 / 0.764 | ±40 % |
+| energy of the shells 1–8 (k < 0.96 1/cm) | 1.096 / 0.787 | 1.095 / 0.883 | ±30 % |
+| energy of all 15 resolved shells (k < 1.74 1/cm) | 1.289 / 1.077 | 1.186 / 1.015 | ±35 % |
+| decay of that energy, 98 → 171 | 0.446 vs 0.534 (−16.5 %) | 0.457 vs 0.534 (−14.5 %) | ±25 % |
+| worst single shell, j = 2 … 8 | 40.9 % / 37.5 % | 28.9 % / 25.8 % | 55 % |
+| worst single shell, j = 9 … 15 (not asserted) | 114 % / 158 % high | 56 % / 57 % high | none |
+| mean ν_t/ν at step 1, station 98, station 171 | 6.6, 4.6, 3.3 | 10.1, 6.8, 4.6 | 1 … 100 at step 1 |
 
-The shells 4 and 5 hold 25–44 % too much energy and the shells 9–15 are 20–85 % too low: the spectrum is steeper than the
-measured one near the cut-off. What drives the error (`sensitivity_…`, not asserted; resolved energy ratio at 98 / 171):
+The shells next to the cut-off hold 1.5 to 2.7 times the measured energy, and the shells 1–3 at station 171 hold 0.68 (WALE) and 0.76
+(Smagorinsky) of the measured: the spectrum is flatter than the measured one near the cut-off (a pile-up: the energy the cascade brings
+to the smallest resolved scales is not taken out again fast enough) and the large scales decay faster than the experiment's.
+What drives it (the `sensitivity_…` diagnostic, not asserted, about 20 minutes; the resolved energy over the measured at 98 / 171, the
+same for the shells 1–3 and 1–8, and the decay over the measured decay):
 
-| Variant of the quick run | energy 98 / 171 | shells 1–8 | decay 98 → 171 |
+| Variant of the quick run | energy 98 / 171 | shells 1–3 | shells 1–8 | decay 98 → 171 |
+|---|---|---|---|---|
+| WALE, plain central (the default) | 1.289 / 1.077 | 0.944 / 0.682 | 1.096 / 0.787 | 0.835 |
+| another seed of the phases | 1.277 / 1.076 | 0.941 / 0.692 | 1.077 / 0.797 | 0.842 |
+| half the time step | 1.319 / 1.116 | 0.947 / 0.683 | 1.112 / 0.798 | 0.846 |
+| Smagorinsky (C_s 0.17), plain central | 1.186 / 1.015 | 0.968 / 0.764 | 1.095 / 0.883 | 0.855 |
+| no explicit model (C_s 0.001: the scheme alone), plain central | 1.589 / 1.449 | 0.914 / 0.536 | 1.116 / 0.666 | 0.912 |
+| WALE, bounded central (LES until 2026-12-18) | 0.898 / 0.915 | 1.050 / 0.969 | 1.078 / 1.105 | 1.019 |
+| Smagorinsky, bounded central | 0.864 / 0.878 | 1.048 / 0.971 | 1.052 / 1.076 | 1.017 |
+| no explicit model, bounded central | 0.972 / 0.994 | 1.065 / 0.982 | 1.141 / 1.175 | 1.023 |
+
+The result does not depend on the seed or the time step (1 to 3 % in the energies). The scheme alone, without a model, piles up 59 % too
+much energy at station 98 and its shells 1–3 hold only 0.54 of the measured energy at station 171: the model has to dissipate, and WALE, whose eddy
+viscosity vanishes in pure shear and decays with the turbulence (ν_t/ν falls from 6.6 to 3.3), dissipates less than Smagorinsky does
+here, which is why Smagorinsky is the closer of the two on this box. The bounded central scheme turns to upwind at every local extremum of the
+velocity, adds its own dissipation to the model's and so lands within 10 % of the experiment on the energy-containing shells, which is the
+agreement the case had before; but it drains eddies by the speed of the mean flow, not by their own size, and this box has none (see
+`les_translating_vortex.rs` and the LES channel). Neither scheme is wrong on this case: it is a 32³ grid on which an explicit
+eddy-viscosity model next to a non-dissipative scheme is too weak at the cut-off.
+
+### The 64³ run (full tier, WALE and Smagorinsky, plain central differencing)
+
+258 steps of M/(2 U0) (Courant number 0.44) for each model; 5.4 s a step for WALE on two threads of a shared 4-core box (the run was made twice, the second time with three threads at 4.2 s a step, and gave the
+same numbers), 4.0 s for Smagorinsky on three. Over the measured energy, stations 98 / 171 (the WALE run of the 32³ table above in brackets):
+
+| Quantity (LES over measured) | 64³ WALE, stations 98 / 171 | 64³ Smagorinsky, stations 98 / 171 | (32³ WALE) |
 |---|---|---|---|
-| WALE, as above | 0.898 / 0.915 | 1.078 / 1.105 | 1.019 |
-| another seed of the phases | 0.897 / 0.923 | 1.078 / 1.116 | 1.029 |
-| half the time step | 0.906 / 0.922 | 1.086 / 1.111 | 1.018 |
-| no explicit model (C_s = 0.001: the scheme alone) | 0.972 / 0.994 | 1.141 / 1.175 | 1.023 |
-| WALE, plain central differencing | 1.289 / 1.077 | 1.096 / 0.787 | 0.835 |
+| energy of the shells 1–3 (k < 0.39 1/cm) | 1.017 / 0.832 | 1.053 / 0.891 | (0.944 / 0.682) |
+| energy of the shells 1–8 (k < 0.96 1/cm) | 0.926 / 0.730 | 1.006 / 0.883 | (1.096 / 0.787) |
+| each of the shells 9–15 (k 1.0 to 1.7 1/cm) | 0.93 to 1.12 / 0.60 to 0.76 | 0.98 to 1.13 / 0.82 to 0.96 | (1.6 to 2.1 / 1.5 to 2.6) |
+| each of the shells 16–20 | 1.19 to 1.30 / 0.87 to 1.06 | 1.00 to 1.12 / 0.83 to 0.91 | not resolved |
+| each of the shells 21–31 (up to the cut-off, 3.54 1/cm) | 1.32 to 1.84 / 1.12 to 1.80 | 0.93 to 1.03 / 0.85 to 0.96 | not resolved |
+| energy of all resolved shells (k < 3.54 1/cm) | 1.054 / 0.808 | 1.020 / 0.879 | (1.289 / 1.077, below 1.74 1/cm) |
+| decay of that energy, 98 → 171 | 0.392 vs 0.512 (−23.3 %) | 0.441 vs 0.512 (−13.8 %) | (−16.5 %) |
+| worst single shell, j = 2 … 16 (j above 16) | 18.9 % / 46.5 % (84.1 % / 79.6 %) | 17.6 % / 21.6 % (11.5 % / 17.2 %) | (40.9 % / 37.5 %, j = 2 … 8) |
+| mean ν_t/ν at step 1, at 98, at 171 | 3.3, 2.0, 1.2 | 5.0, 2.9, 1.8 | (6.6, 4.6, 3.3) |
 
-The result does not depend on the seed or the time step (about 1 %). The bounded central scheme (which turns to upwind at local
-extrema of the velocity) is dissipative at the smallest scales: with no explicit model the resolved energy is within 3 % of
-the experiment's, so the explicit model adds its dissipation to the scheme's and the energy is 9–14 % low; plain central
-differencing with the same WALE piles energy up near the cut-off (the top shells hold twice the measured energy) and its
-large scales lose energy faster than the experiment (0.68 of it in the shells 1–3 at station 171). Neither is a bug of the
-models; the sum of a second-order scheme and an eddy-viscosity model on a 32³ grid is what the numbers show.
+With the finer grid the pile-up moves out to the new cut-off and shrinks in the range the 32³ box had: with WALE at station 98 the energy of the shells 1–8 is within 8 % and every shell up to j = 16 (1.8 1/cm) within 19 % of
+the measured. By station 171 the mid-range has been drained (shells 6–15 are 24 to 47 % low) while the top shells still hold too much: a spectrum steeper in the middle and flatter at the end than the
+measured one. **Smagorinsky (C_s 0.17) on the same grid and scheme does not pile up**: every shell up to the cut-off is within 18 % of the measured energy at station 98 and within 22 % at 171, the energy of all resolved shells
+is 2.0 % high and 12.1 % low, and the resolved energy decays 13.8 % too fast. Its eddy viscosity is the larger (mean ν_t/ν 2.9 and 1.8 at the stations against WALE's 2.0 and 1.2), so with a non-dissipative scheme it is the model that
+carries the cut-off here, and WALE with its constant of 0.325 is too weak on this grid; the pile-up of the WALE run is not the scheme's alone. The full tier asserts only finite fields, a decaying energy and the shells 1–3
+within the quick bound (40 %: 16.8 % at station 171 with WALE, 10.9 % with Smagorinsky).
 
 ## Tolerances
 
-`tolerances.toml`: the bounds, each above the measured error with the reason. The full run asserts only that fields stay
-finite, the energy does not grow and the shells 1–3 stay within the quick bound; its own bounds are to be set from its first
-measured result (and then the status can be decided).
+`tolerances.toml`: the bounds, each above the measured error with the reason. **They were loosened on 2026-12-18** (shells 1–3 from 10 % to
+40 %, shells 1–8 from 15 % to 30 %, all shells from 20 % to 35 %, the decay from 6 % to 25 %; the single-shell bound stays at 55 %), because
+LES took plain central differencing; the reason, with the numbers of both schemes, is the table above and the one in `tolerances.toml`. The
+full run asserts only that fields stay finite, the energy does not grow and the shells 1–3 stay within the quick bound; its own bounds are to
+be set from its first measured result (and then the status can be decided).
 
 ## Known limitations
 
-* The 64³ run has not been run; the spectrum's shape near the cut-off is not validated, and 32³ resolves only 56 % of the
-  initial energy.
+* The spectrum's shape near the cut-off is not validated (32³: the shells above j = 8 hold 1.5 to 2.7 times the measured energy; 64³: the shells above j = 20 hold 1.1 to 1.8 times), the decay
+  between the stations is 17 % (32³) and 23 % (64³) too fast with the central scheme, and 32³ resolves only 56 % of the initial energy (64³: about 76 %). At 64³ with Smagorinsky every shell is within 22 % and the decay is 13.8 % too fast (table above), so the pile-up of the WALE run is not the scheme's alone.
+* The quiescent box is the case where a scheme that dissipates by the speed of the mean flow (the bounded central scheme) looks best, and the
+  one where plain central differencing looks worst: it is not a test of the scheme in a mean flow. That is `les_translating_vortex.rs` (an exact
+  solution carried along at 0 and 10 times its own speed) and the LES channel.
 * Comparison is with a time-space mapped grid-turbulence experiment (see above) and with data read from a secondary open
   file whose agreement with the paper's table is argued, not seen.
 * One realisation per case (the quick run's seed-to-seed scatter is about 1 % in the energies and a few per cent in single shells).
@@ -111,10 +159,16 @@ measured result (and then the status can be decided).
 * `cargo xtask validate fv-les-decaying-isotropic` — quick tier: the four initialiser checks (FFT, the shell spectrum of the
   synthesised field and its zero divergence, the table's integral against the measured r.m.s., the solver's projection) and the
   32³ run with both models, 104 s once built.
-* Full tier (workstation, about 25 minutes on 4 cores):
+* Full tier (workstation, about 12 minutes a model on 4 free cores; 24 minutes for WALE on two shared threads):
   `cargo test --release -p fluidcraft-fv --test les_decaying_isotropic full_64 -- --ignored --nocapture`
   (or `cargo xtask validate fv-les-decaying-isotropic --tier full`).
-* Diagnostics (about 8 minutes): `… --test les_decaying_isotropic sensitivity -- --ignored --nocapture`.
+* Diagnostics: `… --test les_decaying_isotropic sensitivity -- --ignored --nocapture` (the eight variants of the table, about 20 minutes);
+  `galilean_shift_of_the_quick_run_for_both_schemes` and `galilean_shift_against_time_step_and_outer_iterations` (the same decay seen from a frame that
+  moves at ten times the measured r.m.s. fluctuation, 16 runs and 10 runs: neither scheme gives the same energy as the box at rest on this
+  under-resolved random start: the moving frame keeps 0.47 to 0.68 of the energy of the resting one with the bounded scheme and 1.10 to 1.64 with
+  plain central differencing; for central differencing at 16³ the figure at station 171 is 1.31 at half the time step and 1.28 at an eighth of
+  it, with 3 or 6 outer iterations alike, so it is the dispersion of the scheme on waves of 3 to 6 cells and not the time stepping; the exact
+  test of the scheme is the vortex of `les_translating_vortex.rs`).
 
 ## Sources (clean-room: papers and tables only)
 

@@ -11,8 +11,8 @@
 //! of single-phase runs ([`crate::turbulence::les::cell_sizes`]); LES takes ν_sgs from the
 //! resolved velocity field.
 //!
-//! **Convection.** Resolved eddies need a low-dissipation momentum scheme (bounded central
-//! differencing for LES and SAS, the hybrid central/upwind blend of Travin, Shur, Strelets &
+//! **Convection.** Resolved eddies need a low-dissipation momentum scheme (central
+//! differencing for LES, bounded central differencing for SAS, the hybrid central/upwind blend of Travin, Shur, Strelets &
 //! Spalart (2000) for DES; Strelets 2001), which is what single-phase runs use
 //! ([`crate::scale_resolving::convection`]). Across the free surface the density jumps by a
 //! factor of 1000 and a central scheme oscillates there, so on the faces of cells the surface
@@ -141,7 +141,7 @@ pub fn interface_cells(alpha: &[f64]) -> Vec<bool> {
 /// How the momentum convection of a scale-resolving run is split between the free surface and
 /// the rest of the flow.
 pub struct LowDissipation {
-    /// The scheme away from the interface: [`Convection::BoundedCentral`] or
+    /// The scheme away from the interface: [`Convection::Central`], [`Convection::BoundedCentral`] or
     /// [`Convection::Hybrid`].
     pub scheme: Convection,
     /// The cells the free surface cuts ([`interface_cells`]).
