@@ -181,6 +181,15 @@ pub enum PolySource {
 /// How thick a 2D mesh file is made when nothing else is set, m.
 pub const THICKNESS_2D: f64 = 0.01;
 
+/// What a 2D case is made of, [`Case::two_d`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TwoD {
+    /// How thick the mesh is along Z, m.
+    pub thickness: f64,
+    /// How far the body reaches along X, m: the reference length of a 2D case.
+    pub chord: Option<f64>,
+}
+
 /// A surface (patch) of a mesh read from a file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -191,6 +200,10 @@ pub struct MeshSurface {
     #[serde(rename = "type")]
     pub kind: String,
     pub faces: usize,
+    /// How far it reaches along X, lowest and highest, in the file's units (a 2D case takes the
+    /// body's chord from it). Left out in a file kept before this was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_extent: Option<[f64; 2]>,
 }
 
 fn metres() -> crate::parts::LengthUnit {
@@ -2708,6 +2721,16 @@ impl Case {
         }
     }
 
+    /// A case a person starts: [`Case::from_tunnel`] on the pressure-based finite-volume solver
+    /// (the established engineering method) with its automated mesh. The lattice Boltzmann
+    /// solver stays one pick away (Solver > Method), and [`Case::default`] stays on it.
+    pub fn starting(o: TunnelOpts) -> Case {
+        let mut c = Case::from_tunnel(o);
+        let method = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
+        let _ = c.apply(Edit::SetSolver { method });
+        c
+    }
+
     /// Whether the first region has a sea mesh plan: the automated mesh is then made from it,
     /// as one sea with the hull cut in (whole-domain motion) or as the sea and a hull zone
     /// (overset).
@@ -2718,6 +2741,39 @@ impl Case {
     /// The mesh the solver runs on.
     pub fn active_mesh(&self) -> Option<&MeshSpec> {
         self.meshes.by_name(&self.solver.mesh)
+    }
+
+    /// The reference values of a 2D case: the active mesh is a 2D file mesh (one cell thick, empty
+    /// front and back). The chord is how far the body reaches along X: the walls that are not
+    /// as long as half the domain (a channel's walls are, an airfoil's or a cylinder's are not);
+    /// None when the surfaces were kept without their reach (a case made before it was recorded,
+    /// import the mesh again), or when no wall is that short.
+    pub fn two_d(&self) -> Option<TwoD> {
+        let MeshKind::Polyhedral { source: PolySource::File { unit, thickness_2d, surfaces, .. } } = &self.active_mesh()?.kind else { return None };
+        if !surfaces.iter().any(|s| s.kind == "empty") {
+            return None;
+        }
+        let thickness = thickness_2d.unwrap_or(THICKNESS_2D);
+        let region = self.setup.regions.get(0);
+        let walls = |s: &MeshSurface| region.and_then(|r| r.boundary_for(&s.name)).map_or(s.kind == "wall", |b| matches!(b.kind, fluidcraft_case::setup::BoundaryKind::Wall { .. }));
+        let reach = |l: &mut f64, h: &mut f64, e: [f64; 2]| {
+            *l = l.min(e[0]);
+            *h = h.max(e[1]);
+        };
+        let (mut dl, mut dh) = (f64::INFINITY, f64::NEG_INFINITY);
+        for s in surfaces.iter().filter(|s| s.kind != "empty") {
+            if let Some(e) = s.x_extent {
+                reach(&mut dl, &mut dh, e);
+            }
+        }
+        let (mut bl, mut bh) = (f64::INFINITY, f64::NEG_INFINITY);
+        for s in surfaces.iter().filter(|s| s.kind != "empty" && walls(s)) {
+            if let Some(e) = s.x_extent.filter(|e| e[1] - e[0] < 0.5 * (dh - dl)) {
+                reach(&mut bl, &mut bh, e);
+            }
+        }
+        let chord = (bh > bl).then(|| (bh - bl) * unit.metres());
+        Some(TwoD { thickness, chord })
     }
 
     /// Cells across the part of the active lattice mesh.

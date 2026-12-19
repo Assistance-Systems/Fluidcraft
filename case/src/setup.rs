@@ -2130,6 +2130,10 @@ impl Boundary {
             BoundaryKind::Symmetry
         } else if file_kind == "wall" {
             BoundaryKind::Wall { slip: has(&["slip"]) }
+        } else if has(&["farfield", "far_field", "far-field", "freestream", "free_stream", "free-stream"]) {
+            // the undisturbed flow far away; a pressure outlet is what an incompressible solver
+            // can make of it (a compressible gas has the Free stream type to pick)
+            BoundaryKind::Outlet { pressure: 0.0 }
         } else if has(&["inlet", "inflow"]) || word(&["in"]) {
             BoundaryKind::Inlet { speed: if speed > 0.0 { speed } else { 1.0 }, direction: [1.0, 0.0, 0.0], given: InletGiven::Normal }
         } else if has(&["outlet", "outflow", "exit"]) || word(&["out"]) {
@@ -3998,12 +4002,13 @@ impl Setup {
     /// The speed of the flow into a region: its free stream's when it is compressible, else
     /// its first inlet's.
     pub fn inflow_speed(&self, region: &Region) -> Option<f64> {
-        self.free_stream(region).map(|f| f.speed()).or_else(|| {
-            region.boundaries.iter().find_map(|b| match b.kind {
-                BoundaryKind::Inlet { speed, .. } => Some(speed),
-                _ => None,
-            })
-        })
+        let speed = |b: &Boundary| match b.kind {
+            BoundaryKind::Inlet { speed, .. } => Some(speed),
+            _ => None,
+        };
+        // an imported mesh's own inlet comes before the tunnel's that the new case starts with
+        let on_mesh = |b: &Boundary| self.mesh_surfaces.iter().any(|m| *m == b.name || b.surfaces.contains(m));
+        self.free_stream(region).map(|f| f.speed()).or_else(|| region.boundaries.iter().filter(|b| on_mesh(b)).find_map(speed)).or_else(|| region.boundaries.iter().find_map(speed))
     }
 
     /// The boundary a surface has when no boundary of its region takes it: a no-slip wall named
@@ -7613,7 +7618,7 @@ mod tests {
         for name in ["inlet", "Air_Inlet", "velocity-inlet-1", "INFLOW", "in"] {
             assert_eq!(kind(name, "patch"), normal, "{name}");
         }
-        for name in ["outlet", "pressure-outlet", "Outflow", "exit", "out"] {
+        for name in ["outlet", "pressure-outlet", "Outflow", "exit", "out", "farfield", "Far_Field", "freestream"] {
             assert_eq!(kind(name, "patch"), BoundaryKind::Outlet { pressure: 0.0 }, "{name}");
         }
         for (name, file) in [("symmetry", "patch"), ("sym", "patch"), ("midplane", "symmetryPlane"), ("symmetry_wall", "wall")] {

@@ -554,6 +554,27 @@ pub const CATALOG: &[RuleInfo] = &[
         source: "Briggs, Henson & McCormick (2000), A Multigrid Tutorial, 2nd ed., SIAM",
     },
     RuleInfo {
+        id: "bp.mesh.two_d_chord",
+        category: Category::Mesh,
+        title: "A 2D mesh whose body cannot be found",
+        why: "The coefficients of a 2D case divide by the body's chord times the mesh's thickness, so that the lift and drag coefficients are those of the section for any thickness. FluidCraft finds the body as the walls shorter than half the domain along X: a channel's walls are as long as the domain and an airfoil's or a cylinder's are not. When every wall is as long as the domain, or the mesh was imported before each surface's reach was kept, there is no chord, and the coefficients divide by 1 m² and 1 m.",
+        source: "FluidCraft: 2D reference values (mesh.import, mesh.airfoil); NASA Turbulence Modeling Resource, 2D NACA 0012 (coefficients per unit span on the chord)",
+    },
+    RuleInfo {
+        id: "bp.physics.two_d_scale_resolving",
+        category: Category::Physics,
+        title: "Large-eddy simulation in 2D",
+        why: "Turbulence is three-dimensional: vortices stretch along the third direction, which is how the energy goes down to the small scales. In a 2D case there is one cell along Z, so a large-eddy or detached-eddy simulation has nothing to resolve in that direction and the energy piles up in the large vortices (the 2D cascade runs the other way). The result is a laminar-looking flow, not LES.",
+        source: "Pope (2000), Turbulent Flows, ch. 6 (vortex stretching) and ch. 9 (large-eddy simulation); Menter (2015), Best practice: scale-resolving simulations in ANSYS CFD",
+    },
+    RuleInfo {
+        id: "bp.physics.two_d_unsteady",
+        category: Category::Physics,
+        title: "A 2D wake that sheds in time",
+        why: "Past about Reynolds number 190 the wake of a cylinder breaks the 2D symmetry and turns three-dimensional (mode A instability). A 2D run keeps the vortices parallel, so it over-predicts the swing of drag and lift. A section at a small angle of attack with attached flow has no such wake, and the 2D case is the usual way to check it against a reference.",
+        source: "Williamson (1996), Vortex dynamics in the cylinder wake, Annu. Rev. Fluid Mech. 28; Barkley & Henderson (1996), three-dimensional Floquet stability analysis of the wake of a circular cylinder, J. Fluid Mech. 322",
+    },
+    RuleInfo {
         id: "bp.mesh.wall_y_plus",
         category: Category::Mesh,
         title: "Wall y+ against the wall treatment",
@@ -1910,6 +1931,7 @@ pub fn all(f: &Facts) -> Vec<Issue> {
     crate::ventilation::rules(f, &mut v);
     crate::broadband::rules(f, &mut v);
     crate::pressure_solver::rules(f, &mut v);
+    crate::two_d::rules(f, &mut v);
     crate::lattice_les::rules(f, &mut v);
     crate::courant::rules(f, &mut v);
     crate::solar::rules(f, &mut v);

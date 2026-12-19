@@ -28,6 +28,7 @@
 //! * [`solid`]   – meshes of the inside of a closed part, for heat conduction in solids
 
 pub mod agglomerate;
+pub mod airfoil;
 pub mod block;
 pub mod build;
 pub mod clip;

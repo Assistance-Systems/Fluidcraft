@@ -131,7 +131,7 @@ pub fn fv_reference(case: &Case, part_box: Option<([f64; 3], [f64; 3])>) -> Refe
 }
 
 /// The kinematic viscosity, m²/s, of the first region's fluid (the liquid of a free surface).
-fn fv_viscosity(case: &Case) -> f64 {
+pub(crate) fn fv_viscosity(case: &Case) -> f64 {
     let setup = &case.setup;
     let material = setup.regions.get(0).and_then(|r| setup.physics.by_name(&r.physics)).and_then(|p| match &p.phases {
         Phases::Single { material } => setup.material(material),
