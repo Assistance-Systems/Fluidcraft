@@ -17,6 +17,9 @@ New in this version
 - The two-fluid (Eulerian) model runs on the GPU path: turbulence, lift and wall forces,
   population balance, heat between the phases and expanding gas.
 - Large-eddy simulation uses plain central differencing, which keeps the eddies alive.
+- The finite-volume solver runs on the GPU from Studio: Run on is Auto, GPU or CPU. Laminar
+  and k-omega SST (also LES and DES) are on the GPU; other models and physics run on the CPU
+  and the run says why. Needs a GPU with 64-bit floats.
 - The new physics and meshers are not all validated yet: VALIDATION.md says which are.
 See CHANGELOG.md for the full list.
 
@@ -132,9 +135,8 @@ unchanged by that.
 
 Not in these packages
 ---------------------
-The finite-volume solvers on the GPU (experimental) are in the source code, behind the gpu
-feature of fluidcraft-fv, and need a build from source. CHANGELOG.md in the source
-repository says what they do and how they were checked.
+Spalart-Allmaras, k-epsilon and the free-surface solver on the GPU are not done yet; they run
+on the CPU.
 
 Known open points
 -----------------
