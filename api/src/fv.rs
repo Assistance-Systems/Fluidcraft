@@ -361,6 +361,12 @@ pub fn run_live(
                         None => {}
                     }
                 }
+                // the GPU: yours, or by the numerics' automatic rule; what keeps the case on the CPU (a body that moves the
+                // mesh, wave inlets, heat, …) is said in the device the run starts with
+                if case.solver.numerics.wants_gpu(cells) {
+                    let mixed = case.solver.precision() == fluidcraft::case::Precision::Single;
+                    let _ = r.use_gpu(mixed, case.solver.numerics.device.is_some());
+                }
                 Ok(Box::new(r) as Box<dyn Solver>)
             }
             Err(e) => Err(e),

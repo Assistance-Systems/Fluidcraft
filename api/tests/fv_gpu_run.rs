@@ -295,3 +295,31 @@ fn the_density_based_solver_has_a_device_row_and_a_small_case_stays_on_the_cpu()
     assert_eq!(row["auto"], true, "{row}");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A free-surface run with a body that moves the mesh (the lifeboat drop) is refused by the device: asked for the GPU, it runs on
+/// the CPU and the run's device says why.
+#[test]
+fn a_free_fall_drop_asked_for_the_gpu_runs_on_the_cpu_and_says_why() {
+    if !have_gpu() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("fluidcraft-vof-gpu-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let hull = dir.join("hull.stl");
+    fluidcraft::stl::write_stl(&hull, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 1)).unwrap();
+    let mut s = Session::default();
+    let inputs = json!({"template": "free_fall_lifeboat", "hull": hull, "scale": 1.0, "mass": 400.0, "cg": [0.0, 0.0, 0.0], "inertia": [50.0, 50.0, 50.0], "drop_height": 2.0, "ramp_angle": 0.61, "slide_length": 1.0});
+    execute(&mut s, "template.apply", json!({"inputs": inputs})).unwrap();
+    execute(&mut s, "case.set", json!({"out": dir.join("out")})).unwrap();
+    execute(&mut s, "mesh.add", json!({"mesh": {"name": "Block", "type": "polyhedral", "source": "block", "cells": [6, 6, 6]}})).unwrap();
+    execute(&mut s, "solver.use_mesh", json!({"mesh": "Block"})).unwrap();
+    execute(&mut s, "stopping.add", json!({"criterion": {"name": "Two", "type": "steps", "steps": 2}})).unwrap();
+    execute(&mut s, "value.set", json!({"node": "solvers/solver", "field": "device", "value": "gpu"})).unwrap();
+    execute(&mut s, "run.start", json!({})).unwrap();
+    let st = execute(&mut s, "run.status", json!({"wait_s": 300, "until_end": true})).unwrap().json;
+    assert_eq!(st["state"], "finished", "{st}");
+    let d = st["device"].as_str().unwrap();
+    assert!(d.starts_with("CPU (GPU not used: ") && d.contains("moves the whole mesh"), "{d}");
+    std::fs::remove_dir_all(&dir).ok();
+}

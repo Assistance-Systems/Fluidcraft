@@ -167,6 +167,25 @@ pub struct FreeSurfaceRun {
     pub sliding: Option<super::sliding::VofSliding>,
     /// What the rotating zones' checks found during the run, each once: (what, the words).
     told: Vec<(String, String)>,
+    /// The run on the GPU ([`FreeSurfaceRun::use_gpu`]).
+    #[cfg(feature = "gpu")]
+    gpu: GpuLink,
+}
+
+/// The device side of a free-surface run on the GPU: every step runs on the device and the host's fields are read back at
+/// its end, which is what scenes, reports, forces and restart files see.
+#[cfg(feature = "gpu")]
+#[derive(Default)]
+struct GpuLink {
+    dev: Option<crate::gpu::GpuTwoPhase>,
+    /// The host's fields changed (a restart was loaded): the device takes them before the next step.
+    stale: bool,
+    adapter: String,
+    mixed: bool,
+    /// Why the GPU is not used (asked for, refused or lost), as the run says it.
+    not_used: Option<String>,
+    /// Told once to the run engine ([`Solver::take_device_note`]).
+    fell_back: Option<String>,
 }
 
 impl FreeSurfaceRun {
@@ -188,6 +207,78 @@ impl FreeSurfaceRun {
             body: None,
             sliding: None,
             told: Vec::new(),
+            #[cfg(feature = "gpu")]
+            gpu: GpuLink::default(),
+        }
+    }
+
+    /// Run the steps on the GPU (cargo feature `gpu`), the host's fields read back at the end of every step. `Err` says in
+    /// plain words why the case stays on the CPU: what [`TwoPhase::gpu_blockers`] names, a moving mesh, an overset body mesh
+    /// or a sliding zone (the device has no moving mesh), no adapter, no 64-bit floats, a software adapter unless
+    /// `software_ok`, or a mesh that does not fit. Otherwise the adapter's name. `mixed` puts the pressure solves' multigrid
+    /// cycle in 32-bit numbers.
+    #[cfg(feature = "gpu")]
+    pub fn use_gpu(&mut self, mixed: bool, software_ok: bool) -> Result<String, String> {
+        let tried = (|| {
+            let mut blockers = self.solver.gpu_blockers();
+            if self.motion.is_some() {
+                blockers.push("a body that moves the whole mesh".to_string());
+            }
+            if self.overset.is_some() {
+                blockers.push("an overset body mesh".to_string());
+            }
+            if self.sliding.is_some() {
+                blockers.push("a sliding zone".to_string());
+            }
+            if !blockers.is_empty() {
+                return Err(format!("the GPU solver does not have: {}", blockers.join("; ")));
+            }
+            let ctx = crate::gpu::context().map_err(|e| format!("no GPU found ({e})"))?;
+            if !software_ok && ctx.adapter_name.contains("Cpu") {
+                return Err(format!("only a software adapter was found ({})", ctx.adapter_name));
+            }
+            if !ctx.supports(crate::gpu::Precision::F64) {
+                return Err(format!("{} has no 64-bit floats in its shaders", ctx.adapter_name));
+            }
+            let options = crate::gpu::GpuTwoPhaseOptions { pressure: crate::gpu::DeviceMethod::amg(mixed), ..Default::default() };
+            let g = crate::gpu::GpuTwoPhase::with_options(&ctx, &self.solver, crate::gpu::Precision::F64, options).map_err(|e| format!("the case does not go onto {} ({e})", ctx.adapter_name))?;
+            Ok((ctx.adapter_name.clone(), g))
+        })();
+        match tried {
+            Ok((name, g)) => {
+                self.gpu = GpuLink { dev: Some(g), adapter: name.clone(), mixed, ..GpuLink::default() };
+                Ok(name)
+            }
+            Err(why) => {
+                self.gpu = GpuLink { not_used: Some(why.clone()), ..GpuLink::default() };
+                Err(why)
+            }
+        }
+    }
+
+    /// One time step on the device, the host's fields read back; None when the run is on the CPU (or went back to it).
+    #[cfg(feature = "gpu")]
+    fn device_step(&mut self, dt: f64) -> Option<StepReport> {
+        let stale = std::mem::take(&mut self.gpu.stale);
+        let substeps = self.solver.settings.alpha_substeps;
+        let g = self.gpu.dev.as_mut()?;
+        let done = (|| {
+            if stale {
+                g.load(&self.solver)?;
+            }
+            g.settings.alpha_substeps = substeps;
+            let r = g.try_step(dt)?;
+            g.to_host(&mut self.solver)?;
+            Ok::<StepReport, String>(r)
+        })();
+        match done {
+            Ok(r) => Some(r),
+            Err(e) => {
+                // the host's fields are those of the last read-back
+                let why = format!("a step failed on the GPU ({e})");
+                self.gpu = GpuLink { fell_back: Some(why.clone()), not_used: Some(why), ..GpuLink::default() };
+                None
+            }
         }
     }
 
@@ -473,6 +564,10 @@ impl Checkpointable for FreeSurfaceRun {
     }
 
     fn load(&mut self, r: &mut Reader) -> Result<(), CheckpointError> {
+        #[cfg(feature = "gpu")]
+        {
+            self.gpu.stale = true;
+        }
         if r.has("cells") && r.u64("cells")? as usize != self.solver.m.n_cells() {
             return Err(CheckpointError::Mismatch(format!(
                 "the checkpoint is for a mesh of {} cells, this one has {}",
@@ -888,6 +983,20 @@ impl Solver for FreeSurfaceRun {
         self.solver.time
     }
 
+    #[cfg(feature = "gpu")]
+    fn device_label(&self) -> Option<String> {
+        if self.gpu.dev.is_some() {
+            Some(format!("GPU, {}, 64-bit numbers{}", self.gpu.adapter, if self.gpu.mixed { " (the pressure solve's multigrid cycle in 32-bit)" } else { "" }))
+        } else {
+            self.gpu.not_used.as_ref().map(|why| format!("CPU (GPU not used: {why})"))
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    fn take_device_note(&mut self) -> Option<String> {
+        self.gpu.fell_back.take().map(|why| format!("the run goes on the CPU from here: {why}"))
+    }
+
     fn max_dt(&self) -> Option<f64> {
         Some(self.dt.value)
     }
@@ -979,7 +1088,14 @@ impl Solver for FreeSurfaceRun {
                 self.control.max_alpha_substeps,
             );
         }
-        let r = self.solver.step(self.dt.value);
+        #[cfg(feature = "gpu")]
+        let on_device = self.device_step(self.dt.value);
+        #[cfg(not(feature = "gpu"))]
+        let on_device: Option<StepReport> = None;
+        let r = match on_device {
+            Some(r) => r,
+            None => self.solver.step(self.dt.value),
+        };
         if !r.max_speed.is_finite() {
             let s = &self.solver;
             let bad = (0..s.m.n_cells()).find(|&c| !(0..3).all(|i| s.u[i].cells[c].is_finite()));
