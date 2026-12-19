@@ -16,9 +16,10 @@
 //! on its own), `--outer M` (outer iterations per step, 3: the full run's), `--courant C` (0.5), `--cpu-steps K` (the steps
 //! the CPU makes for its row and the comparison with the device after the same K steps, 2; 0: no CPU row), `--no-f32`,
 //! `--no-f64`, `--scheme bounded|central|linear-upwind|limited-linear` (the momentum convection; the LES model selects
-//! central), `--constant C` (the subgrid constant, above 0, instead of the model's own: 1e-6 leaves the scheme alone, since the model cannot be switched off), `--amp A` and `--u0 S` (scale the start's disturbance
+//! central), `--constant C` (the subgrid constant, above 0, instead of the model's own: 1e-6 leaves the scheme alone, since the model cannot be switched off), `--intensity I` and `--ratio R` (the turbulence the RANS model of a DES starts from, 0.05 and 10: with a low ratio the model starts in its LES mode where the grid allows), `--amp A` and `--u0 S` (scale the start's disturbance
 //! and mean profile; 1 and 1 are the validation case's), `--stats-from T` (the statistics of `--stats-every` start at T) and
-//! `--profile` (print the profiles of the statistics and their error against the DNS rows of `reference.csv` at the end of `--run`),
+//! `--profile` (print the profiles of the statistics and their error against the DNS rows of `reference.csv` at the end of `--run`; a detached-eddy
+//! run on the device prints too, layer by layer, where the model is in its LES mode in the state at the end),
 //! `--cpu-run T` (the same run, `--report` and statistics, with the CPU solver instead of a device: for a machine without a real card; add
 //! `--no-f64 --no-f32 --cpu-steps 0` to skip the device rows), `--stats N` (the cost of N samples of the time statistics: the device's velocity and pressure are read back
 //! and added on the host, `GpuSimple::add_statistics`; 3), `--run T [--report R]` (after the timed steps go on with the 64-bit
@@ -92,9 +93,9 @@ fn setup(o: &Options) -> Setup {
                      "boundaries": [{"name": "Walls", "surfaces": ["walls"], "type": "wall"}]}]
     });
     if o.des.is_some() {
-        // the RANS model of a DES starts from a turbulence of its own (5 % of the speed of the start, a viscosity ratio of 10: an eddy
-        // viscosity of 0.025 = 10 nu, the order of a RANS channel's), else it starts from none and grows it from the shear
-        case["physics"][0]["initial_turbulence"] = json!({"intensity": 0.05, "viscosity_ratio": 10.0});
+        // the RANS model of a DES starts from a turbulence of its own (by default 5 % of the speed of the start, a viscosity ratio of 10: an eddy
+        // viscosity of 0.025 = 10 nu, the order of a RANS channel's), else it starts from none and grows it from the shear (`--intensity`, `--ratio`)
+        case["physics"][0]["initial_turbulence"] = json!({"intensity": o.intensity, "viscosity_ratio": o.ratio});
     }
     let mut s: Setup = serde_json::from_value(case).unwrap();
     let mut sr = ScaleResolving { subgrid: o.subgrid, statistics: Statistics::On, ..ScaleResolving::default() };
@@ -180,6 +181,9 @@ struct Options {
     amp: f64,
     /// scale of the mean profile of the start (1: Reichardt's law)
     u0: f64,
+    /// the turbulence the RANS model of a DES starts from: intensity (of the speed of the case's start, 1 m/s) and viscosity ratio
+    intensity: f64,
+    ratio: f64,
     /// the statistics of `--stats-every` start at this time in delta/u_tau
     stats_from: f64,
     /// print the profiles of the statistics at the end of `--run`
@@ -206,6 +210,8 @@ fn parse() -> Options {
         constant: None,
         amp: 1.0,
         u0: 1.0,
+        intensity: 0.05,
+        ratio: 10.0,
         stats_from: 0.0,
         profile: false,
     };
@@ -300,6 +306,14 @@ fn parse() -> Options {
                 o.u0 = num(i + 1);
                 i += 1;
             }
+            "--intensity" => {
+                o.intensity = num(i + 1);
+                i += 1;
+            }
+            "--ratio" => {
+                o.ratio = num(i + 1);
+                i += 1;
+            }
             "--stats-from" => {
                 o.stats_from = num(i + 1);
                 i += 1;
@@ -378,6 +392,40 @@ fn print_profile(host: &Simple, st: &TimeStatistics, ny: usize) {
     }
 }
 
+/// A detached-eddy run on the device: where the model is in its LES mode, per layer of a half (the two halves, x and z averaged), in the state at the end of the run (a
+/// snapshot, not a time average): the distance from the wall in wall units, the share of the volume in the LES region, the mean weight of the upwind part of the hybrid
+/// scheme, the mean shielding function (the original DES has none, shown as 1: the blend of the length scales then rests on the grid alone) and the eddy viscosity over the molecular one.
+fn print_des_layers(g: &GpuSimple, host: &Simple, ny: usize) {
+    let Some(t) = g.turb.as_ref() else { return };
+    let Some(d) = t.des.as_ref() else { return };
+    let download = |a: &gpu::GpuArray| a.download().unwrap_or_else(|e| panic!("{e}"));
+    let (region, sigma, shielding) = (download(&d.les_region), download(&d.sigma), download(&d.shielding));
+    let nut = t.eddy_viscosity().unwrap_or_else(|e| panic!("{e}"));
+    let cc = host.m.mesh.cell_centres();
+    let vol = host.m.mesh.cell_volumes();
+    let mut ys: Vec<f64> = cc.iter().map(|p| p[1]).collect();
+    ys.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    ys.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    assert_eq!(ys.len(), ny, "{} layers", ys.len());
+    let mut sum = vec![[0.0f64; 4]; ny];
+    let mut w = vec![0.0f64; ny];
+    let at = |v: &[f64], c: usize| v.get(c).copied().unwrap_or(0.0);
+    for c in 0..cc.len() {
+        let j = ys.partition_point(|y| *y < cc[c][1] - 1e-9);
+        for (k, v) in [at(&region, c), at(&sigma, c), at(&shielding, c), at(&nut, c) * RE_TAU].into_iter().enumerate() {
+            sum[j][k] += vol[c] * v;
+        }
+        w[j] += vol[c];
+    }
+    println!("the state at the end, where the model is in its LES mode (half channel): y+, share of the volume in the LES region, upwind weight, shielding function, eddy viscosity over the molecular");
+    for j in 0..ny / 2 {
+        let (a, b) = (j, ny - 1 - j);
+        let f = |k: usize| 0.5 * (sum[a][k] / w[a] + sum[b][k] / w[b]);
+        println!("  {:8.2} {:8.4} {:8.4} {:8.4} {:10.3}", ys[a] * RE_TAU, f(0), f(1), f(2), f(3));
+    }
+    println!("{:.1} % of the volume is in the LES region", 100.0 * (0..ny).map(|j| sum[j][0]).sum::<f64>() / w.iter().sum::<f64>());
+}
+
 fn main() {
     let o = parse();
     let ctx = match gpu::context() {
@@ -398,7 +446,9 @@ fn main() {
     // the scheme each model selects: an LES takes central differencing, a DES its hybrid blend of central and linear upwind
     let selected = if o.des.is_some() { Convection::Hybrid } else { Convection::Central };
     let constant = if o.des.is_some() { "none (a DES)".to_string() } else { o.constant.map(|c| c.to_string()).unwrap_or_else(|| "the model's".into()) };
-    println!("momentum convection {:?}, subgrid constant {constant}, start: profile x {}, disturbance x {}", o.scheme.unwrap_or(selected), o.u0, o.amp);
+    let start_turbulence =
+        if o.des.is_some() { format!(", turbulence of the RANS model {} of the start's speed, viscosity ratio {}", o.intensity, o.ratio) } else { String::new() };
+    println!("momentum convection {:?}, subgrid constant {constant}, start: profile x {}, disturbance x {}{start_turbulence}", o.scheme.unwrap_or(selected), o.u0, o.amp);
 
     // the CPU: a few steps, and the state to compare the device's with
     let mut reference = None;
@@ -608,6 +658,9 @@ fn main() {
             if o.profile && st.samples > 0 {
                 print_profile(&host, &st, o.n[1]);
             }
+        }
+        if o.profile && o.des.is_some() {
+            print_des_layers(&g, &host, o.n[1]);
         }
     }
 }

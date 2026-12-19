@@ -319,8 +319,10 @@ format or the command layer. The Windows package carries the newest version's no
   channel of that case (periodic in x and z, driven by a pressure drop, the first cell at y⁺ = 0.8) on the device and on the CPU: in 64-bit numbers
   velocity 4e-13, pressure 3e-12, k 3e-10 and the blending 3e-13 after four steps. In 32-bit numbers it agrees to 1e-4 and better with the first cell at
   y⁺ = 3 or coarser, but **with a wall-resolved first cell the SST model's k is 2.5 % of its largest value off the CPU's after the first step and
-  16 % after four** (the flow is within 1e-5 either way); the cause is not found, and a wall-resolved DES should run in 64-bit numbers. See
-  [LES and DES](docs/models/les-des.md).
+  16 % after four** (the flow is within 1e-5 either way); the cause is not found, and a wall-resolved DES should run in 64-bit numbers. The `--profile` of
+  a DES run on the device also prints, layer by layer, where the model is in its LES mode in the state at the end (the share of the volume in the LES region,
+  the hybrid scheme's upwind weight, the shielding function, the eddy viscosity over the molecular one), and `--intensity` and `--ratio` set the turbulence the
+  RANS model starts from. See [LES and DES](docs/models/les-des.md).
 - **A free-surface benchmark with numbers for the scale-resolving models: the dam break of Martin & Moyce with DES, DDES, IDDES, LES, SAS and interface damping on.**
   New validation case `vof-dam-break-scale-resolving` and test `fv/tests/vof_dam_break_scale.rs`: the column of `vof-dam-break` (16 cells per width) run with SST-DES,
   SST-DDES, SST-IDDES, LES (WALE, Smagorinsky), SST-SAS and SST-IDDES with the damping (B = 10 and 10000), the surge front and the residual column height compared with the
