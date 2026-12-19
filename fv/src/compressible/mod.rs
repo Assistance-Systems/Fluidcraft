@@ -827,7 +827,11 @@ impl Euler {
 
     /// Primitive variables of every cell.
     pub fn prims(&self) -> Vec<Prim> {
-        self.cons.iter().map(|c| to_prim(&self.gas, c)).collect()
+        self.prims_of(&self.cons)
+    }
+    /// Primitive variables of the conserved variables `cons` of the cells: of another copy of the state (the device's).
+    pub fn prims_of(&self, cons: &[Cons]) -> Vec<Prim> {
+        cons.iter().map(|c| to_prim(&self.gas, c)).collect()
     }
     pub fn pressure(&self) -> Vec<f64> {
         self.prims().iter().map(|w| w.p).collect()
@@ -843,7 +847,10 @@ impl Euler {
     }
     /// Numerical schlieren: |∇ρ| per cell, kg/m⁴ (show it on a log or grey scale).
     pub fn density_gradient(&self) -> Vec<f64> {
-        let w = self.prims();
+        self.density_gradient_of(&self.prims())
+    }
+    /// [`Euler::density_gradient`] of the primitive variables `w` of the cells.
+    pub fn density_gradient_of(&self, w: &[Prim]) -> Vec<f64> {
         let ni = self.mesh.n_internal();
         let own = self.mesh.mesh.owner();
         let ghosts: Vec<Option<Prim>> = (ni..self.mesh.mesh.n_faces())
@@ -855,7 +862,7 @@ impl Euler {
                 }
             })
             .collect();
-        let (g, _) = self.gradients(&w, &ghosts);
+        let (g, _) = self.gradients(w, &ghosts);
         g.iter().map(|g| norm(g[0])).collect()
     }
 
@@ -888,7 +895,10 @@ impl Euler {
     /// less the internal faces; None on the other boundary faces. In inviscid flow a wall has
     /// no shear and no heat flux, and the temperature of the gas next to it.
     pub fn boundary_loads(&self) -> Vec<Option<WallLoad>> {
-        let w = self.prims();
+        self.boundary_loads_of(&self.prims())
+    }
+    /// [`Euler::boundary_loads`] of the primitive variables `w` of the cells.
+    pub fn boundary_loads_of(&self, w: &[Prim]) -> Vec<Option<WallLoad>> {
         let m = &self.mesh;
         let ni = m.n_internal();
         let (own, sf) = (m.mesh.owner(), m.mesh.face_areas());
@@ -909,7 +919,7 @@ impl Euler {
         let ghosts: Vec<Option<Prim>> = (ni..m.mesh.n_faces())
             .map(|f| self.bcs[m.face_patch[f - ni]].map(|_| self.ghost(f, &w[own[f]])))
             .collect();
-        let (g, bvals) = self.viscous_fluxes(&v, &w, &ghosts);
+        let (g, bvals) = self.viscous_fluxes(&v, w, &ghosts);
         (ni..m.mesh.n_faces())
             .map(|f| {
                 let velocity = wall(f)?;

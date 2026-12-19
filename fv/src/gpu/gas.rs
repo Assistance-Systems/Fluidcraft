@@ -15,6 +15,10 @@
 //! step taken (the smallest stable time step of the cells, found on the device). The state itself ([`GpuGas::download`]) comes back
 //! only when the host asks for it: to write a restart file, to make the scenes' fields or when the run falls back to the CPU.
 //!
+//! What the run reads of the state every step (the forces) is the pressure of the cells by the boundary faces and what a wall does besides
+//! pushing on its faces (shear, heat, temperature): the device makes them from the state ([`GpuGas::wall_data`], one number per boundary
+//! face) and the host reads only those.
+//!
 //! The host's [`Euler`] keeps the settings (the numerical scheme, the gas, the viscosity, the boundary conditions), the time and the
 //! step counts; the device takes them from it when its plans are made, and makes them again when a setting that the plans depend
 //! on has changed.
@@ -32,7 +36,7 @@ use super::fvk::Role::*;
 use super::fvops::{FvDevice, Op, Plan, Step};
 use super::geom::unpack;
 use crate::compressible::turbulence::PRANDTL_T;
-use crate::compressible::{Euler, FluxScheme, GasBc, GasError, Limiter, WallHeat};
+use crate::compressible::{Cons, Euler, FluxScheme, GasBc, GasError, Limiter, WallHeat, WallLoad};
 use fluidcraft_case::gas::Viscosity;
 use std::collections::HashMap;
 
@@ -149,6 +153,8 @@ pub struct GpuGas {
     /// The eddy viscosity of the stage and the one that sizes the time step.
     mu_t: GpuArray,
     mu_s: GpuArray,
+    /// The loads on the boundary faces (see `k_gas_wall`).
+    wl: GpuArray,
     /// The global time step (entry 0).
     ctl: GpuArray,
     /// The partial results: the smallest time step, the sum of the squared density rates and the largest bad cell, per workgroup.
@@ -162,6 +168,25 @@ pub struct GpuGas {
     parity: usize,
     config: Config,
     plans: HashMap<Key, Plans>,
+    /// The kernels of the loads on the boundary faces, for each of the two states that take turns.
+    loads: HashMap<usize, Plan>,
+}
+
+/// What the device holds, copied to the host: the conserved variables of the cells and, with the k-ω model, ρk and ρω and the eddy
+/// viscosity that sizes the next time step.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snapshot {
+    pub cons: Vec<Cons>,
+    pub turbulence: Option<(Vec<[f64; 2]>, Vec<f64>)>,
+}
+
+/// What the run reads of the state every step ([`GpuGas::wall_data`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WallData {
+    /// The pressure of the cell by each boundary face (face less the internal faces), Pa.
+    pub pressure: Vec<f64>,
+    /// [`Euler::boundary_loads`]: what the gas does to each face besides pushing on it; None where the face is no wall.
+    pub loads: Vec<Option<WallLoad>>,
 }
 
 fn limiter_order(l: Limiter) -> u32 {
@@ -326,6 +351,7 @@ impl GpuGas {
             dt: arr("gas-time-steps", nc, 1)?,
             mu_t: arr("gas-eddy-viscosity", nc, 1)?,
             mu_s: arr("gas-eddy-viscosity-stored", nc, 1)?,
+            wl: arr("gas-wall-loads", nb, 7)?,
             ctl: arr("gas-control", 4, 1)?,
             mins: arr("gas-min-partials", groups, 1)?,
             res: arr("gas-residual-partials", groups, 1)?,
@@ -335,6 +361,7 @@ impl GpuGas {
             parity: 0,
             config: Config::of(e),
             plans: HashMap::new(),
+            loads: HashMap::new(),
             dev,
         };
         gas.upload_static(e)?;
@@ -403,21 +430,26 @@ impl GpuGas {
         self.state[self.parity].upload(&data)
     }
 
+    /// The state of the device, copied to the host.
+    pub fn snapshot(&self) -> Result<Snapshot, String> {
+        let nc = self.nc;
+        let data = self.state[self.parity].download()?;
+        let cons = (0..nc).map(|c| std::array::from_fn(|k| data[k * nc + c])).collect();
+        let turbulence = match &self.sst {
+            Some(_) => Some(((0..nc).map(|c| [data[5 * nc + c], data[6 * nc + c]]).collect(), self.mu_s.download()?)),
+            None => None,
+        };
+        Ok(Snapshot { cons, turbulence })
+    }
+
     /// Read the state of the device into `e` (the conserved variables, with the k-ω model ρk, ρω and the eddy viscosity that sizes the
     /// next time step): the host's copy of what the device holds.
     pub fn download(&self, e: &mut Euler) -> Result<(), String> {
-        let nc = self.nc;
-        let data = self.state[self.parity].download()?;
-        for c in 0..nc {
-            for k in 0..5 {
-                e.cons[c][k] = data[k * nc + c];
-            }
-        }
-        if let Some(t) = e.turbulence.as_mut() {
-            for c in 0..nc {
-                t.q[c] = [data[5 * nc + c], data[6 * nc + c]];
-            }
-            t.mu_t = self.mu_s.download()?;
+        let snap = self.snapshot()?;
+        e.cons = snap.cons;
+        if let (Some(t), Some((q, mu_t))) = (e.turbulence.as_mut(), snap.turbulence) {
+            t.q = q;
+            t.mu_t = mu_t;
         }
         Ok(())
     }
@@ -531,16 +563,7 @@ impl GpuGas {
         steps.push(self.dispatch(
             "k_gas_flux",
             &[Own, Nbr, Sf, Dlt],
-            &[
-                (Ia, &self.w.buf),
-                (Ib, &self.bg.buf),
-                (Ic, &self.g.buf),
-                (Id, &self.gv.buf),
-                (Ig, &self.bct.buf),
-                (Ih, &self.mu_t.buf),
-                (Ii, &self.fd.buf),
-                (Oa, &self.fl.buf),
-            ],
+            &[(Ia, &self.w.buf), (Ib, &self.bg.buf), (Ic, &self.g.buf), (Id, &self.gv.buf), (Ig, &self.bct.buf), (Ih, &self.mu_t.buf), (Ii, &self.fd.buf), (Oa, &self.fl.buf)],
             sc,
             &[(key.order > 0) as u32, config.shock as u32, config.scheme, config.viscous as u32, config.eddy as u32],
             self.nf,
@@ -560,16 +583,7 @@ impl GpuGas {
         steps.push(self.dispatch(
             "k_gas_update",
             &[Cst, Cfc, Own, Vol],
-            &[
-                (Ie, &cur.buf),
-                (Ig, &u0.buf),
-                (Ih, &self.dt.buf),
-                (Ii, &self.ctl.buf),
-                (Ik, &self.fl.buf),
-                (Oa, &out.buf),
-                (Ob, &self.res.buf),
-                (Oc, &self.bad.buf),
-            ],
+            &[(Ie, &cur.buf), (Ig, &u0.buf), (Ih, &self.dt.buf), (Ii, &self.ctl.buf), (Ik, &self.fl.buf), (Oa, &out.buf), (Ob, &self.res.buf), (Oc, &self.bad.buf)],
             &sc_a,
             &[key.transient as u32, (first_stage && !key.transient) as u32],
             self.nc,
@@ -621,13 +635,19 @@ impl GpuGas {
         Ok(Plans { run, dt_only, trem: trem.into_iter().collect() })
     }
 
-    /// Take the settings of `e` and make the plans again if one they depend on has changed; make the plans of `key`.
-    fn prepare(&mut self, e: &Euler, transient: bool) -> Result<Key, String> {
+    /// Take the settings of `e`, and drop the plans if one they depend on has changed.
+    fn refresh_config(&mut self, e: &Euler) {
         let config = Config::of(e);
         if config != self.config {
             self.config = config;
             self.plans.clear();
+            self.loads.clear();
         }
+    }
+
+    /// Take the settings of `e` and make the plans again if one they depend on has changed; make the plans of `key`.
+    fn prepare(&mut self, e: &Euler, transient: bool) -> Result<Key, String> {
+        self.refresh_config(e);
         let key = Key { parity: self.parity, order: limiter_order(e.settings.limiter), transient };
         if !self.plans.contains_key(&key) {
             let plans = self.dev.ctx.guarded(|| self.make_plans(key))?;
@@ -725,6 +745,58 @@ impl GpuGas {
             })?;
         }
         Ok(self.ctl.download()?[0])
+    }
+
+    /// The kernels that make the loads on the boundary faces from the current state: its primitive variables, the boundary values, with
+    /// viscous flow the gradients, and the loads themselves.
+    fn make_loads_plan(&self) -> Result<Plan, String> {
+        let config = &self.config;
+        let sc = &config.consts;
+        let cur = &self.state[self.parity];
+        let mut plan = Plan::new();
+        plan.push(self.dispatch("k_gas_prim", &[], &[(Ie, &cur.buf), (Oa, &self.w.buf)], sc, &[], self.nc)?);
+        plan.push(self.dispatch("k_gas_bface", &[Own, Sf, Dlt], &[(Ia, &self.w.buf), (Ig, &self.bct.buf), (Oa, &self.bg.buf)], sc, &[], self.nb)?);
+        if config.viscous {
+            plan.push(self.dispatch(
+                "k_gas_vgrad",
+                &[Cst, Cfc, Own, Nbr, Dlt],
+                &[(Ia, &self.w.buf), (Ib, &self.bg.buf), (Ij, &self.ls.buf), (Oa, &self.gv.buf)],
+                sc,
+                &[],
+                self.nc,
+            )?);
+        }
+        plan.push(self.dispatch(
+            "k_gas_wall",
+            &[Own, Sf, Dlt],
+            &[(Ia, &self.w.buf), (Ib, &self.bg.buf), (Id, &self.gv.buf), (Ig, &self.bct.buf), (Ih, &self.mu_s.buf), (Oa, &self.wl.buf)],
+            sc,
+            &[0, 0, 0, config.viscous as u32, 0],
+            self.nb,
+        )?);
+        Ok(plan)
+    }
+
+    /// What the forces need of the current state: the pressure of the cell by each boundary face and what a wall face gets besides the
+    /// pressure ([`Euler::boundary_loads`]). Only these numbers, one set per boundary face, come back to the host.
+    pub fn wall_data(&mut self, e: &Euler) -> Result<WallData, String> {
+        self.refresh_config(e);
+        if !self.loads.contains_key(&self.parity) {
+            let plan = self.dev.ctx.guarded(|| self.make_loads_plan())?;
+            self.loads.insert(self.parity, plan);
+        }
+        let plan = &self.loads[&self.parity];
+        self.dev.ctx.guarded(|| {
+            self.dev.run(plan);
+            self.dev.wait();
+            Ok(())
+        })?;
+        let nb = self.nb;
+        let d = self.wl.download()?;
+        let loads = (0..nb)
+            .map(|i| (d[6 * nb + i] > 0.5).then(|| WallLoad { shear: [d[nb + i], d[2 * nb + i], d[3 * nb + i]], heat: d[4 * nb + i], temperature: d[5 * nb + i] }))
+            .collect();
+        Ok(WallData { pressure: d[..nb].to_vec(), loads })
     }
 
     /// The primitive variables of the current state as planes of cells (rho, u, v, w, p, T, and the shock flag of the last stage): the

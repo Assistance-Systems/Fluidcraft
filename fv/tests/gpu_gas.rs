@@ -8,7 +8,10 @@
 //! software Vulkan device with `WGPU_BACKEND=vulkan cargo test --release -p fluidcraft-fv --features gpu --test gpu_gas`.
 #![cfg(feature = "gpu")]
 
+use fluidcraft_case::checkpoint::{Checkpointable, Reader, Writer};
 use fluidcraft_case::gas::{IdealGas, Viscosity};
+use fluidcraft_case::solver::{ReportQuantity, ReportSpec, Solver};
+use fluidcraft_fv::compressible::solver::GasSolver;
 use fluidcraft_fv::compressible::turbulence::Inflow;
 use fluidcraft_fv::compressible::{Euler, FluxScheme, GasBc, Limiter, Prim, Viscous, WallHeat};
 use fluidcraft_fv::gpu::{self, GpuGas, Precision};
@@ -111,13 +114,7 @@ fn ramp(nx: usize, ny: usize) -> Euler {
         .collect();
     mesh.set_points(pts);
     let inf = Prim::free_stream(&AIR, 2.0, [1.0, 0.0, 0.0], 1e5, 300.0);
-    Euler::new(
-        FvMesh::new(mesh),
-        AIR,
-        &[("inlet", GasBc::FreeStream(inf)), ("outlet", GasBc::Outflow), ("top", GasBc::Outflow)],
-        inf,
-    )
-    .unwrap()
+    Euler::new(FvMesh::new(mesh), AIR, &[("inlet", GasBc::FreeStream(inf)), ("outlet", GasBc::Outflow), ("top", GasBc::Outflow)], inf).unwrap()
 }
 
 const RAMP_RHO: f64 = 1e5 / (287.05 * 300.0);
@@ -138,13 +135,7 @@ fn duct(nx: usize, ny: usize) -> Euler {
     let start = Prim::free_stream(&AIR, 0.4, [1.0, 0.0, 0.0], 1e5, 300.0);
     let t0 = 300.0 * (1.0 + 0.2 * 0.5 * 0.5);
     let p0 = 1e5 * (1.0f64 + 0.2 * 0.5 * 0.5).powf(3.5);
-    Euler::new(
-        FvMesh::new(mesh),
-        AIR,
-        &[("inlet", GasBc::StagnationInlet { p0, t0 }), ("outlet", GasBc::PressureOutlet { p: 0.9e5 })],
-        start,
-    )
-    .unwrap()
+    Euler::new(FvMesh::new(mesh), AIR, &[("inlet", GasBc::StagnationInlet { p0, t0 }), ("outlet", GasBc::PressureOutlet { p: 0.9e5 })], start).unwrap()
 }
 
 /// Laminar flow along a flat plate at Mach 2 (see tests/navier_stokes.rs) with the wall's heat condition `heat`.
@@ -193,13 +184,9 @@ fn couette(ny: usize) -> Euler {
         .unwrap();
     let still = Prim { rho: AIR.density(1e5, tw), u: [0.0; 3], p: 1e5 };
     let held = WallHeat::Temperature(tw);
-    let mut e = Euler::new(
-        FvMesh::new(mesh),
-        AIR,
-        &[("bottom", GasBc::Wall { velocity: [0.0; 3], heat: held }), ("top", GasBc::Wall { velocity: [0.0, 0.0, u], heat: held })],
-        still,
-    )
-    .unwrap();
+    let mut e =
+        Euler::new(FvMesh::new(mesh), AIR, &[("bottom", GasBc::Wall { velocity: [0.0; 3], heat: held }), ("top", GasBc::Wall { velocity: [0.0, 0.0, u], heat: held })], still)
+            .unwrap();
     e.viscous = Some(Viscous { mu: Viscosity::Constant { mu: 1.8e-5 }, prandtl: 0.72 });
     e.set_state(|x| Prim { u: [0.0, 0.0, u * x[1] / h], ..still });
     e
@@ -447,6 +434,77 @@ fn k_and_omega_decay_in_time_agrees_with_the_cpu() {
     }
 }
 
+/// How far the loads the device gives for the current state are from the CPU's: the pressure of the cell by each boundary face, and on
+/// the wall faces the shear stress, the heat flux and the temperature, each over the largest of its kind.
+fn loads_distance(cpu: &Euler, w: &gpu::WallData) -> f64 {
+    let ni = cpu.mesh.n_internal();
+    let own = cpu.mesh.mesh.owner();
+    let nb = cpu.mesh.mesh.n_faces() - ni;
+    let loads = cpu.boundary_loads();
+    assert_eq!(w.pressure.len(), nb);
+    assert_eq!(w.loads.len(), nb);
+    let big = |f: &dyn Fn(usize) -> f64| (0..nb).map(|i| f(i).abs()).fold(0.0, f64::max).max(1e-300);
+    let p_big = big(&|i| cpu.prim(own[ni + i]).p);
+    let shear_big = big(&|i| loads[i].map_or(0.0, |l| l.shear.iter().map(|x| x * x).sum::<f64>().sqrt()));
+    let heat_big = big(&|i| loads[i].map_or(0.0, |l| l.heat));
+    let t_big = big(&|i| loads[i].map_or(0.0, |l| l.temperature));
+    let mut worst: f64 = 0.0;
+    for i in 0..nb {
+        worst = worst.max((cpu.prim(own[ni + i]).p - w.pressure[i]).abs() / p_big);
+        match (loads[i], w.loads[i]) {
+            (None, None) => {}
+            (Some(a), Some(b)) => {
+                for k in 0..3 {
+                    worst = worst.max((a.shear[k] - b.shear[k]).abs() / shear_big);
+                }
+                worst = worst.max((a.heat - b.heat).abs() / heat_big);
+                worst = worst.max((a.temperature - b.temperature).abs() / t_big);
+            }
+            (a, b) => panic!("face {i}: the CPU has a wall load {a:?}, the device {b:?}"),
+        }
+    }
+    worst
+}
+
+#[test]
+fn the_loads_on_the_walls_agree_with_the_cpu() {
+    let Some(precs) = precisions() else { return };
+    type Build = Box<dyn Fn() -> Euler>;
+    let cases: Vec<(&str, Build)> = vec![
+        // inviscid: the wall of the ramp has the temperature of the gas next to it and no shear
+        ("ramp", Box::new(|| ramp(30, 20))),
+        ("Couette flow, a wall that slides", Box::new(|| couette(12))),
+        ("plate, adiabatic", Box::new(|| plate(40, 24, WallHeat::Adiabatic, Viscosity::AIR))),
+        ("plate, held at 450 K", Box::new(|| plate(40, 24, WallHeat::Temperature(450.0), Viscosity::AIR))),
+        ("plate, a heat flux", Box::new(|| plate(40, 24, WallHeat::HeatFlux(-2000.0), Viscosity::PowerLaw { mu_ref: 1.716e-5, t_ref: 273.15, n: 0.7 }))),
+        ("plate with the k-omega model", Box::new(|| plate_sst(40, 24, Some(1.5)))),
+    ];
+    for prec in precs {
+        for (name, build) in &cases {
+            let mut cpu = build();
+            let mut dev = build();
+            let mut g = GpuGas::new(&dev, prec).unwrap_or_else(|e| panic!("{e}"));
+            for n in 0..30 {
+                cpu.settings.limiter = if n < 10 { Limiter::FirstOrder } else { Limiter::Venkatakrishnan };
+                dev.settings.limiter = cpu.settings.limiter;
+                cpu.iterate().unwrap();
+                g.iterate(&mut dev).unwrap_or_else(|e| panic!("{e}"));
+            }
+            // the loads twice: the second time the plan is there already
+            for _ in 0..2 {
+                let w = g.wall_data(&dev).unwrap_or_else(|e| panic!("{e}"));
+                let d = loads_distance(&cpu, &w);
+                println!("loads, {name} {prec:?}: distance {d:.2e}");
+                let tol = match prec {
+                    Precision::F64 => 1e-9,
+                    Precision::F32 => 2e-2,
+                };
+                assert!(d < tol, "{name} {prec:?}: {d:e}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_failed_step_names_the_cell_and_leaves_the_state_as_it_was() {
     let Some(precs) = precisions() else { return };
@@ -472,10 +530,265 @@ fn a_failed_step_names_the_cell_and_leaves_the_state_as_it_was() {
     }
 }
 
+// ---- through the solver contract (GasSolver) --------------------------------------------------------------------------------------------
+
+/// A pair of solvers on the same case, the second on the GPU (None where there is no adapter with 64-bit floats).
+fn solver_pair(build: impl Fn() -> Euler, walls: &[&str], transient: bool) -> Option<(GasSolver, GasSolver)> {
+    match gpu::context() {
+        Ok(c) if c.f64 => {}
+        _ => {
+            println!("skipped: no GPU adapter with 64-bit floats; try WGPU_BACKEND=vulkan with a software device such as lavapipe");
+            return None;
+        }
+    }
+    let make = || {
+        let mut s = GasSolver::new(build(), "air", walls.iter().map(|w| w.to_string()).collect(), vec![walls.iter().map(|w| w.to_string()).collect()]);
+        s.transient = transient;
+        s.first_order = if transient { 4 } else { 8 };
+        s
+    };
+    let cpu = make();
+    let mut dev = make();
+    let name = dev.use_gpu(true).unwrap_or_else(|e| panic!("the GPU is not used: {e}"));
+    println!("on the GPU: {name}");
+    assert!(dev.gpu_active());
+    assert_eq!(dev.device_label().unwrap(), format!("GPU, {name}, 64-bit numbers"));
+    assert!(cpu.device_label().is_none());
+    Some((cpu, dev))
+}
+
+/// The largest difference of field `name` of the two solvers over the largest value (NaN where both have NaN: the cells away from a wall).
+fn field_distance(a: &GasSolver, b: &GasSolver, name: &str) -> f64 {
+    let x = a.fields().cell_values(0, name).unwrap_or_else(|| panic!("the CPU has no field {name}"));
+    let y = b.fields().cell_values(0, name).unwrap_or_else(|| panic!("the GPU has no field {name}"));
+    assert_eq!(x.len(), y.len(), "{name}");
+    let big = x.iter().filter(|v| v.is_finite()).fold(0.0f64, |m, v| m.max(v.abs())).max(1e-300);
+    let mut worst: f64 = 0.0;
+    for (p, q) in x.iter().zip(y.iter()) {
+        if p.is_nan() && q.is_nan() {
+            continue;
+        }
+        worst = worst.max((p - q).abs() / big);
+    }
+    worst
+}
+
+fn face_field_distance(a: &GasSolver, b: &GasSolver, name: &str) -> f64 {
+    let x = a.fields().boundary_values(0, name).unwrap_or_else(|| panic!("the CPU has no boundary field {name}"));
+    let y = b.fields().boundary_values(0, name).unwrap_or_else(|| panic!("the GPU has no boundary field {name}"));
+    let big = x.iter().filter(|v| v.is_finite()).fold(0.0f64, |m, v| m.max(v.abs())).max(1e-300);
+    x.iter().zip(y.iter()).filter(|(p, q)| !(p.is_nan() && q.is_nan())).map(|(p, q)| (p - q).abs() / big).fold(0.0, f64::max)
+}
+
+fn force_reports() -> Vec<ReportSpec> {
+    let force = |id: &str, d: [f64; 3]| ReportSpec { id: id.into(), quantity: ReportQuantity::Force { body: None, direction: d } };
+    vec![
+        force("Fx", [1.0, 0.0, 0.0]),
+        force("Fy", [0.0, 1.0, 0.0]),
+        ReportSpec { id: "Mz".into(), quantity: ReportQuantity::Moment { body: None, axis: [0.0, 0.0, 1.0], origin: [0.2, 0.1, 0.0] } },
+    ]
+}
+
+/// What a run reads every step, side by side: the residual, the forces and moment of the report specs, the loads of the body.
+fn compare_step(cpu: &GasSolver, dev: &GasSolver, step: usize, residual: Option<(f64, f64)>) {
+    if let Some((r, q)) = residual {
+        assert!((r - q).abs() <= 1e-7 * r + 1e-9, "step {step}: residual {r:e} against {q:e}");
+    }
+    let specs = force_reports();
+    let (a, b) = (cpu.sample(&specs), dev.sample(&specs));
+    assert_eq!(a.len(), b.len());
+    let big = a.iter().map(|s| s.value.abs()).fold(0.0, f64::max).max(1e-300);
+    for (x, y) in a.iter().zip(&b) {
+        assert!((x.value - y.value).abs() <= 1e-9 * big, "step {step}: {} {:e} against {:e}", x.id, x.value, y.value);
+    }
+    let (la, lb) = (cpu.body_loads(), dev.body_loads());
+    let big = la.iter().flat_map(|l| l.force).map(f64::abs).fold(0.0, f64::max).max(1e-300);
+    for (x, y) in la.iter().zip(&lb) {
+        for k in 0..3 {
+            assert!((x.force[k] - y.force[k]).abs() <= 1e-9 * big, "step {step}: body force {:?} against {:?}", x.force, y.force);
+        }
+    }
+}
+
+const FIELDS: [&str; 10] =
+    ["Velocity", "Pressure", "Absolute pressure", "Absolute total pressure", "Density", "Temperature", "Mach number", "Total temperature", "Total pressure", "Schlieren"];
+
+#[test]
+fn a_run_through_the_solver_contract_agrees_with_the_cpu() {
+    for (name, walls, sst) in [("ramp", "wall", false), ("plate", "plate", false), ("plate with the k-omega model", "plate", true)] {
+        let build = || match (name, sst) {
+            ("ramp", _) => ramp(30, 20),
+            (_, false) => plate(40, 24, WallHeat::Temperature(450.0), Viscosity::AIR),
+            _ => plate_sst(40, 24, Some(1.5)),
+        };
+        let Some((mut cpu, mut dev)) = solver_pair(build, &[walls], false) else { return };
+        for step in 0..40 {
+            for s in [&mut cpu, &mut dev] {
+                s.begin_step(1.0).unwrap();
+            }
+            let a = cpu.outer_iter(&[]).unwrap();
+            let b = dev.outer_iter(&[]).unwrap();
+            for s in [&mut cpu, &mut dev] {
+                s.end_step().unwrap();
+            }
+            // the forces every step, as a run takes them: the device hands over only its wall faces' numbers
+            compare_step(&cpu, &dev, step, Some((a.residuals[0].value, b.residuals[0].value)));
+        }
+        assert_eq!((cpu.time(), cpu.steps()), (dev.time(), dev.steps()));
+        let mut worst: f64 = 0.0;
+        let mut all: Vec<String> = cpu.fields().names(0).into_iter().map(|f| f.name).collect();
+        for n in FIELDS {
+            assert!(all.iter().any(|m| m == n), "no field {n}");
+        }
+        all.sort();
+        assert_eq!(all, {
+            let mut v: Vec<String> = dev.fields().names(0).into_iter().map(|f| f.name).collect();
+            v.sort();
+            v
+        });
+        for n in &all {
+            let d = field_distance(&cpu, &dev, n);
+            worst = worst.max(d);
+            assert!(d < 1e-9, "{name}: field {n}: {d:e}");
+        }
+        for f in cpu.fields().boundary_names(0) {
+            let d = face_field_distance(&cpu, &dev, &f.name);
+            worst = worst.max(d);
+            assert!(d < 1e-9, "{name}: boundary field {}: {d:e}", f.name);
+        }
+        println!("{name}: {} fields and the forces of 40 steps agree to {worst:.2e}", all.len());
+    }
+}
+
+#[test]
+fn a_run_in_time_through_the_solver_contract_agrees_with_the_cpu() {
+    let Some((mut cpu, mut dev)) = solver_pair(|| sod(80), &[], true) else { return };
+    // each step is longer than the stable step: the solvers take several
+    let dt = 0.02;
+    for step in 0..8 {
+        let (ma, mb) = (cpu.max_dt().unwrap(), dev.max_dt().unwrap());
+        assert!((ma - mb).abs() < 1e-9 * ma, "step {step}: the stable time step {ma:e} against {mb:e}");
+        for s in [&mut cpu, &mut dev] {
+            s.begin_step(dt).unwrap();
+            s.outer_iter(&[]).unwrap();
+            s.end_step().unwrap();
+        }
+        assert!((cpu.time() - dev.time()).abs() < 1e-9 * cpu.time().max(1e-30), "step {step}: {} against {}", cpu.time(), dev.time());
+    }
+    for n in FIELDS {
+        let d = field_distance(&cpu, &dev, n);
+        println!("Sod: {n}: {d:.2e}");
+        assert!(d < 1e-9, "{n}: {d:e}");
+    }
+}
+
+#[test]
+fn a_restart_file_from_the_gpu_goes_on_on_either_device() {
+    let Some((mut cpu, mut dev)) = solver_pair(|| plate_sst(40, 24, Some(1.5)), &["plate"], false) else { return };
+    for s in [&mut cpu, &mut dev] {
+        for _ in 0..25 {
+            s.begin_step(1.0).unwrap();
+            s.outer_iter(&[]).unwrap();
+            s.end_step().unwrap();
+        }
+    }
+    // what the device saves is what the CPU saves
+    let (mut a, mut b) = (Writer::new(), Writer::new());
+    cpu.save(&mut a);
+    dev.save(&mut b);
+    let (ra, rb) = (Reader::new(a.finish()).unwrap(), Reader::new(b.finish()).unwrap());
+    let (ca, cb) = (ra.f64s("conserved").unwrap(), rb.f64s("conserved").unwrap());
+    let big = ca.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let worst = ca.iter().zip(&cb).map(|(x, y)| (x - y).abs() / big).fold(0.0, f64::max);
+    assert!(worst < 1e-9, "the saved state differs by {worst:e}");
+    let (qa, qb) = (ra.f64s("turbulence").unwrap(), rb.f64s("turbulence").unwrap());
+    let big = qa.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    assert!(qa.iter().zip(&qb).all(|(x, y)| (x - y).abs() <= 1e-9 * big));
+    // the device's file read by a solver on the CPU and by one on the GPU, which go on for 10 steps
+    let mut w = Writer::new();
+    dev.save(&mut w);
+    let file = w.finish();
+    let mut on_cpu = GasSolver::new(plate_sst(40, 24, Some(1.5)), "air", vec!["plate".into()], vec![]);
+    on_cpu.first_order = 8;
+    on_cpu.load(&mut Reader::new(file.clone()).unwrap()).unwrap();
+    let mut on_gpu = GasSolver::new(plate_sst(40, 24, Some(1.5)), "air", vec!["plate".into()], vec![]);
+    on_gpu.first_order = 8;
+    on_gpu.use_gpu(true).unwrap();
+    on_gpu.load(&mut Reader::new(file).unwrap()).unwrap();
+    assert_eq!((on_cpu.steps(), on_cpu.time()), (dev.steps(), dev.time()));
+    assert_eq!((on_gpu.steps(), on_gpu.time()), (dev.steps(), dev.time()));
+    for _ in 0..10 {
+        for s in [&mut on_cpu, &mut on_gpu] {
+            s.begin_step(1.0).unwrap();
+            s.outer_iter(&[]).unwrap();
+            s.end_step().unwrap();
+        }
+    }
+    for n in ["Velocity", "Pressure", "Temperature", "Turbulent kinetic energy", "Wall shear stress"] {
+        let d = field_distance(&on_cpu, &on_gpu, n);
+        assert!(d < 1e-8, "{n}: {d:e}");
+    }
+}
+
+#[test]
+fn a_run_that_leaves_the_gpu_goes_on_on_the_cpu_from_the_state_it_had() {
+    let Some((mut cpu, mut dev)) = solver_pair(|| plate_sst(40, 24, Some(1.5)), &["plate"], false) else { return };
+    for s in [&mut cpu, &mut dev] {
+        for _ in 0..20 {
+            s.begin_step(1.0).unwrap();
+            s.outer_iter(&[]).unwrap();
+            s.end_step().unwrap();
+        }
+    }
+    dev.gpu_fall_back("a test took it off".into());
+    assert!(!dev.gpu_active());
+    assert_eq!(dev.take_device_note().unwrap(), "the run goes on the CPU from here: a test took it off");
+    assert!(dev.take_device_note().is_none());
+    assert_eq!(dev.device_label().unwrap(), "CPU (GPU not used: a test took it off)");
+    for _ in 0..10 {
+        for s in [&mut cpu, &mut dev] {
+            s.begin_step(1.0).unwrap();
+            s.outer_iter(&[]).unwrap();
+            s.end_step().unwrap();
+        }
+    }
+    for n in ["Velocity", "Pressure", "Temperature", "Turbulent kinetic energy", "Wall shear stress"] {
+        let d = field_distance(&cpu, &dev, n);
+        assert!(d < 1e-9, "{n}: {d:e}");
+    }
+    compare_step(&cpu, &dev, 30, None);
+}
+
+#[test]
+fn an_unphysical_state_on_the_gpu_is_reported_as_on_the_cpu() {
+    let build = || {
+        let mut e = ramp(12, 8);
+        e.cons[40][0] = 1e-9;
+        e.cons[40][1] = 1e4;
+        e
+    };
+    let Some((mut cpu, mut dev)) = solver_pair(build, &["wall"], false) else { return };
+    let a = {
+        cpu.begin_step(1.0).unwrap();
+        cpu.outer_iter(&[]).unwrap_err()
+    };
+    let b = {
+        dev.begin_step(1.0).unwrap();
+        dev.outer_iter(&[]).unwrap_err()
+    };
+    println!("CPU: {a}\nGPU: {b}");
+    assert!(b.cell.is_some() && b.position.is_some(), "{b:?}");
+    assert!(b.message.contains("unphysical") || b.message.contains("negative") || b.message.contains("density"), "{b:?}");
+    assert!(a.message.contains("unphysical") || a.message.contains("negative") || a.message.contains("density"), "{a:?}");
+    // the state is the one the step started from
+    assert_eq!(dev.steps(), 0);
+}
+
 #[test]
 fn what_the_device_cannot_run_is_named() {
     let mut e = ramp(8, 6);
-    e.viscous = Some(Viscous { mu: Viscosity::Polynomial { coefficients: [1e-5; fluidcraft_case::property_law::MAX_COEFFICIENTS], n: 2, t_min: 200.0, t_max: 900.0 }, prandtl: 0.72 });
+    e.viscous =
+        Some(Viscous { mu: Viscosity::Polynomial { coefficients: [1e-5; fluidcraft_case::property_law::MAX_COEFFICIENTS], n: 2, t_min: 200.0, t_max: 900.0 }, prandtl: 0.72 });
     let why = GpuGas::blockers(&e);
     assert_eq!(why.len(), 1, "{why:?}");
     assert!(why[0].contains("viscosity law"), "{why:?}");

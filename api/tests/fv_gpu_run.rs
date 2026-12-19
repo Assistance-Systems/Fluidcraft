@@ -198,3 +198,100 @@ fn the_device_value_is_a_row_for_the_finite_volume_solver() {
     assert!(execute(&mut s, "value.set", json!({"node": "solvers/solver", "field": "device", "value": "tpu"})).is_err());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A supersonic ball for the density-based solver (Mach 2, the tunnel's sides a free stream), `model` the flow (inviscid, laminar or
+/// k-ω SST), with probes, `steps` iterations.
+fn gas_ball(dir: &std::path::Path, model: &str, steps: u64) -> Session {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
+    let stl = dir.join("ball.stl");
+    fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 2)).unwrap();
+    let mut s = Session::default();
+    execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
+    execute(&mut s, "case.set", json!({"speed": 1.0, "out": dir.join("out")})).unwrap();
+    execute(&mut s, "mesh.add", json!({"mesh": {"name": "Block", "type": "polyhedral", "source": "block", "cells": [12, 6, 6]}})).unwrap();
+    execute(&mut s, "solver.set", json!({"method": {"method": "fv_density", "flux": "hllc"}})).unwrap();
+    execute(&mut s, "solver.use_mesh", json!({"mesh": "Block"})).unwrap();
+    execute(&mut s, "physics.set", json!({"name": "Fluid", "turbulence": model})).unwrap();
+    let stream = json!({"type": "free_stream", "mach": 2.0, "direction": [1.0, 0.0, 0.0], "temperature": 288.15});
+    execute(&mut s, "boundary.set", json!({"region": "Tunnel", "name": "Inlet", "kind": stream})).unwrap();
+    execute(&mut s, "boundary.set", json!({"region": "Tunnel", "name": "Tunnel sides", "kind": stream})).unwrap();
+    if model != "inviscid" {
+        execute(&mut s, "boundary.thermal", json!({"region": "Tunnel", "name": "Part surface", "thermal": {"type": "temperature", "value": 300.0}})).unwrap();
+    }
+    execute(&mut s, "stopping.add", json!({"criterion": {"name": "Steps", "type": "steps", "steps": steps}})).unwrap();
+    for (name, at, q) in [("Mid", [0.0, 0.0, 0.0], "velocity_x"), ("Ahead", [-0.8, 0.1, 0.0], "pressure"), ("Behind", [0.8, 0.1, 0.0], "pressure")] {
+        execute(&mut s, "report.add", json!({"report": {"name": name, "type": "probe", "at": at, "quantity": q}})).unwrap();
+    }
+    s
+}
+
+/// The device the run says it ran on, its probes and its last row of forces.
+struct GasRan {
+    device: String,
+    probes: Vec<f64>,
+    forces: Vec<f64>,
+}
+
+fn run_gas(model: &str, device: Option<&str>, steps: u64) -> GasRan {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-gas-gpu-{model}-{}-{}", device.unwrap_or("auto"), std::process::id()));
+    let mut s = gas_ball(&dir, model, steps);
+    if let Some(d) = device {
+        let r = execute(&mut s, "value.set", json!({"node": "solvers/solver", "field": "device", "value": d})).unwrap().json;
+        assert_eq!(r["value"], d, "{r}");
+    }
+    execute(&mut s, "run.start", json!({})).unwrap();
+    let st = execute(&mut s, "run.status", json!({"wait_s": 600, "until_end": true})).unwrap().json;
+    assert_eq!(st["state"], "finished", "{st}");
+    let r = execute(&mut s, "report.get", json!({})).unwrap().json;
+    let probes = ["Mid", "Ahead", "Behind"].iter().map(|n| r["reports"][*n]["latest"].as_f64().unwrap_or(f64::NAN)).collect();
+    let g = execute(&mut s, "results.get", json!({"samples": true})).unwrap().json;
+    let rows = g["rows"].as_array().unwrap();
+    let forces = rows.last().unwrap().as_array().unwrap().iter().take(7).map(|v| v.as_f64().unwrap()).collect();
+    std::fs::remove_dir_all(&dir).ok();
+    GasRan { device: st["device"].as_str().unwrap().to_string(), probes, forces }
+}
+
+fn agree_gas(cpu: &GasRan, gpu: &GasRan, rel: f64) {
+    for (what, a, b) in [("probe", &cpu.probes, &gpu.probes), ("force", &cpu.forces, &gpu.forces)] {
+        let scale = a.iter().fold(0.0f64, |m, v| m.max(v.abs())).max(1e-9);
+        for (i, (x, y)) in a.iter().zip(b).enumerate() {
+            assert!(x.is_finite() && y.is_finite(), "{what} {i}: cpu {x}, gpu {y}");
+            assert!((x - y).abs() <= rel * scale, "{what} {i}: cpu {x}, gpu {y} (scale {scale})");
+        }
+    }
+}
+
+/// The density-based solver is on the device: inviscid, laminar and k-ω SST flow round a ball give what the CPU gives (the probes and
+/// the forces of every step), and the output says what each ran on.
+#[test]
+fn the_density_based_solver_runs_on_the_gpu_and_agrees_with_the_cpu() {
+    if !have_gpu() {
+        eprintln!("skipped: no GPU adapter with 64-bit floats");
+        return;
+    }
+    for model in ["inviscid", "laminar", "k_omega_sst"] {
+        let cpu = run_gas(model, Some("cpu"), 30);
+        let gpu = run_gas(model, Some("gpu"), 30);
+        println!("{model}: cpu {:?} {:?} {:?}\n{model}: gpu {:?} {:?} {:?}", cpu.device, cpu.probes, cpu.forces, gpu.device, gpu.probes, gpu.forces);
+        assert!(cpu.device.starts_with("CPU"), "{}", cpu.device);
+        assert!(gpu.device.starts_with("GPU"), "{}", gpu.device);
+        agree_gas(&cpu, &gpu, 1e-8);
+    }
+}
+
+/// A small density-based case is automatic too: it stays on the CPU, and the device is a row of the solver as the pressure-based one's.
+#[test]
+fn the_density_based_solver_has_a_device_row_and_a_small_case_stays_on_the_cpu() {
+    let r = run_gas("inviscid", None, 3);
+    assert_eq!(r.device, "CPU, double precision");
+    let dir = std::env::temp_dir().join(format!("fluidcraft-gas-gpu-row-{}", std::process::id()));
+    let mut s = gas_ball(&dir, "inviscid", 3);
+    let row = fluidcraft_api::values::solver_rows(&s.case, false).into_iter().find(|r| r["field"] == "device").expect("a device row");
+    assert_eq!((row["auto"].as_bool(), row["label"].as_str()), (Some(true), Some("Run on")), "{row}");
+    let row = execute(&mut s, "value.set", json!({"node": "solvers/solver", "field": "device", "value": "gpu"})).unwrap().json;
+    assert_eq!((row["value"].as_str(), row["auto"].as_bool()), (Some("gpu"), Some(false)), "{row}");
+    let row = execute(&mut s, "value.reset", json!({"node": "solvers/solver", "field": "device"})).unwrap().json;
+    assert_eq!(row["auto"], true, "{row}");
+    std::fs::remove_dir_all(&dir).ok();
+}

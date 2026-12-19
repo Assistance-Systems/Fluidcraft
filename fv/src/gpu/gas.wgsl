@@ -709,6 +709,44 @@ fn k_gas_flux(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     }
 }
 
+// ---- the loads on the boundary faces ------------------------------------------------------------------------------------------------------
+
+// What the host's forces need of the state, for every boundary face (one thread per boundary face, p.n = nb): the pressure of the cell by the
+// face and, on a wall, what the gas does besides pushing on it (Euler::boundary_loads): the shear stress it drags the face with, the heat flux
+// from the wall into the gas and the temperature of the wall.  ia W, ib BG, id GV, ig BCT, ih the eddy viscosity (not read: a wall has none),
+// sc; oa WL, 7 planes of nb: 0 the pressure, 1 .. 3 the shear stress, 4 the heat flux, 5 the temperature of the wall, 6 1 on a wall face and 0
+// elsewhere.  p.i3 1 for viscous flow.  The arithmetic is `Euler::boundary_loads`'s.
+@compute @workgroup_size(256)
+fn k_gas_wall(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    let nb = p.nf - p.ni;
+    let f = p.ni + i;
+    let c = own[f];
+    oa[i] = ia[4u * p.nc + c];
+    for (var k = 1u; k < 7u; k = k + 1u) { oa[k * nb + i] = real(0); }
+    if (u32(gas_bct(0u, i)) != BC_WALL) { return; }
+    oa[6u * nb + i] = real(1);
+    if (p.i3 == 0u) {
+        // the gas next to a wall of inviscid flow: no shear, no heat, its own temperature
+        oa[5u * nb + i] = ia[5u * p.nc + c];
+        return;
+    }
+    let s = sf_at(f);
+    let area = sqrt(dotv(s, s));
+    let ri = real(1) / area;
+    let n = V(s.x * ri, s.y * ri, s.z * ri);
+    let v = gas_viscous(f, c, c, n, area);
+    let sx = -v[1] / area;
+    let sy = -v[2] / area;
+    let sz = -v[3] / area;
+    oa[nb + i] = sx;
+    oa[2u * nb + i] = sy;
+    oa[3u * nb + i] = sz;
+    oa[4u * nb + i] = v[4] / area + (gas_bct(2u, i) * sx + gas_bct(3u, i) * sy + gas_bct(4u, i) * sz);
+    oa[5u * nb + i] = ib[8u * nb + i];
+}
+
 // ---- the local time step ---------------------------------------------------------------------------------------------------------------
 
 // the largest stable time step of every cell (compressible::local_dt) and, per workgroup, the smallest of them.

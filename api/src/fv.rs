@@ -372,7 +372,14 @@ pub fn run_live(
             fluidcraft::case::GasFlux::AusmPlusUp => FluxScheme::AusmPlusUp,
             fluidcraft::case::GasFlux::Rusanov => FluxScheme::Rusanov,
         };
-        GasSolver::from_setup(&case.setup, &region, mesh, flux).map(|s| Box::new(s) as Box<dyn Solver>)
+        GasSolver::from_setup(&case.setup, &region, mesh, flux).map(|mut s| {
+            // the GPU: yours, or by the numerics' automatic rule (the pressure-based solver's). What keeps a case on the CPU is said in the
+            // device the run starts with ("CPU (GPU not used: why)"), and the case runs on the CPU as it always did.
+            if case.solver.numerics.wants_gpu(cells) {
+                let _ = s.use_gpu(case.solver.numerics.device.is_some());
+            }
+            Box::new(s) as Box<dyn Solver>
+        })
     } else if !case.setup.fsi.is_empty() {
         // the structure on the coupled walls; mode files are taken from the case file's folder
         // when it was read

@@ -29,7 +29,7 @@
 #![allow(clippy::result_large_err)]
 
 use super::turbulence::Inflow;
-use super::{Euler, FluxScheme, GasBc, Limiter, Prim, Viscous, WallHeat, WallLoad};
+use super::{Cons, Euler, FluxScheme, GasBc, Limiter, Prim, Viscous, WallHeat, WallLoad};
 use crate::{FvMesh, PatchKind, V3};
 use fluidcraft_case::checkpoint::{CheckpointError, Checkpointable, Reader, Writer};
 use fluidcraft_case::field::{CellType, FieldInfo, FieldSource, MeshView, ZoneInfo};
@@ -41,7 +41,12 @@ use fluidcraft_case::solver::{
     BodyLoads, OuterInfo, ReportQuantity, ReportSpec, Residual, Sample, Solver, SolverError, StepInfo,
 };
 use fluidcraft_mesh::PolyMesh;
+#[cfg(feature = "gpu")]
+use super::GasError;
+#[cfg(feature = "gpu")]
+use crate::gpu::{GasFailure, GasSnapshot, GpuGas, Precision, WallData};
 use std::borrow::Cow;
+use std::sync::{Mutex, MutexGuard};
 
 /// First-order iterations at the start of a run, unless set otherwise.
 pub const FIRST_ORDER_START: usize = 200;
@@ -73,12 +78,57 @@ pub struct GasSolver {
     dt: f64,
     /// Wall patches of each body, in the order of the case's bodies.
     bodies: Vec<Vec<String>>,
+    /// What the readers see of the state: the fields of scenes and reports, the loads of the walls.
+    view: Mutex<View>,
+    /// The device side of a run on the GPU ([`GasSolver::use_gpu`]).
+    #[cfg(feature = "gpu")]
+    gpu: GpuLink,
+}
+
+/// What the readers see of the state: made from the host's copy of it after each step, or on the GPU, where the state stays on the
+/// device, when a reader asks (the fields) and from a few numbers per wall face (the forces).
+#[derive(Default)]
+struct View {
     fields: Vec<(FieldInfo, Vec<f64>)>,
     /// Shear, heat flux and temperature on the no-slip wall faces in viscous flow, per boundary
     /// face (face less the internal faces); empty in inviscid flow.
     wall: Vec<Option<WallLoad>>,
     /// Boundary fields from `wall`, in the layout of [`FieldSource::boundary_values`].
     face_fields: Vec<(FieldInfo, Vec<f64>)>,
+    /// The device has stepped since: the fields are made again from its state at the next read.
+    #[cfg(feature = "gpu")]
+    stale: bool,
+    /// The pressure by each boundary face and the loads of the walls of the state on the device, read back for the forces (None: not
+    /// read since the last step).
+    #[cfg(feature = "gpu")]
+    loads: Option<crate::gpu::WallData>,
+}
+
+/// The device side of a run on the GPU: the solver on the device keeps the state while the run goes, and the host's copy is made
+/// from it when someone reads it (the fields, a restart file, the CPU taking over).
+#[cfg(feature = "gpu")]
+#[derive(Default)]
+struct GpuLink {
+    /// The solver on the device; None when the run is on the CPU.
+    dev: Mutex<Option<crate::gpu::GpuGas>>,
+    /// The adapter the run is on.
+    adapter: String,
+    /// Why the run is on the CPU when the GPU was asked for.
+    not_used: Option<String>,
+    /// Why the run went back to the CPU in the middle of it, until [`Solver::take_device_note`] takes it.
+    fell_back: Option<String>,
+    /// A read from the device failed (a reader cannot take the run to the CPU): the next step does, with this as the reason.
+    problem: Mutex<Option<String>>,
+    /// The state could not be read back from the device when the run went to the CPU: the run cannot go on from it.
+    lost: Option<String>,
+}
+
+/// What the fields and the loads are made from: the primitive variables of the cells and, with the k-ω model, ρk, ρω and the eddy
+/// viscosity.
+type Turb<'a> = Option<(&'a [[f64; 2]], &'a [f64])>;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn info(name: &str, unit: &str, components: usize) -> FieldInfo {
@@ -114,11 +164,11 @@ impl GasSolver {
             last: None,
             walls,
             bodies,
-            fields: Vec::new(),
-            wall: Vec::new(),
-            face_fields: Vec::new(),
+            view: Mutex::new(View::default()),
+            #[cfg(feature = "gpu")]
+            gpu: GpuLink::default(),
         };
-        s.sync_fields();
+        s.sync_from_host();
         s
     }
 
@@ -411,7 +461,7 @@ impl GasSolver {
             s.transient = true;
             s.first_order = FIRST_ORDER_START_TRANSIENT;
         }
-        s.sync_fields();
+        s.sync_from_host();
         Ok(s)
     }
 
@@ -420,10 +470,40 @@ impl GasSolver {
         self.steps
     }
 
-    /// Recompute the fields scenes and reports read from the current state.
+    /// Recompute the fields scenes and reports read from the current state. On the GPU the state is on the device: the fields are made
+    /// from it at the next read.
     pub fn sync_fields(&mut self) {
-        let gas = self.euler.gas;
+        #[cfg(feature = "gpu")]
+        if self.gpu_active() {
+            let mut v = lock(&self.view);
+            v.stale = true;
+            v.loads = None;
+            return;
+        }
+        self.sync_from_host();
+    }
+
+    /// The fields from the host's copy of the state.
+    fn sync_from_host(&mut self) {
         let w = self.euler.prims();
+        let turb: Turb = self.euler.turbulence.as_ref().map(|s| (&s.q[..], &s.mu_t[..]));
+        let made = self.derive(&w, turb);
+        let v = self.view.get_mut().unwrap_or_else(|e| e.into_inner());
+        v.fields = made.0;
+        v.wall = made.1;
+        v.face_fields = made.2;
+        #[cfg(feature = "gpu")]
+        {
+            v.stale = false;
+            v.loads = None;
+        }
+    }
+
+    /// The fields of the state with the primitive variables `w` (and k, ω and the eddy viscosity in `turb`), the loads of its wall faces,
+    /// and the boundary fields made from them.
+    #[allow(clippy::type_complexity)]
+    fn derive(&self, w: &[Prim], turb: Turb) -> (Vec<(FieldInfo, Vec<f64>)>, Vec<Option<WallLoad>>, Vec<(FieldInfo, Vec<f64>)>) {
+        let gas = self.euler.gas;
         let n = w.len();
         let mut velocity = Vec::with_capacity(3 * n);
         let (mut p, mut rho, mut t, mut mach, mut t0, mut p0) = (
@@ -435,7 +515,7 @@ impl GasSolver {
             Vec::with_capacity(n),
         );
         let mut p0_absolute = Vec::with_capacity(n);
-        for c in &w {
+        for c in w {
             velocity.extend_from_slice(&c.u);
             let m = c.mach(&gas);
             let temp = c.temperature(&gas);
@@ -450,7 +530,7 @@ impl GasSolver {
             p0.push(absolute_total - self.reference_pressure);
         }
         let absolute = w.iter().map(|c| c.p).collect();
-        self.fields = vec![
+        let mut fields = vec![
             (info("Velocity", "m/s", 3), velocity),
             (info("Pressure", "Pa", 1), p),
             (info("Absolute pressure", "Pa", 1), absolute),
@@ -460,15 +540,13 @@ impl GasSolver {
             (info("Mach number", "", 1), mach),
             (info("Total temperature", "K", 1), t0),
             (info("Total pressure", "Pa", 1), p0),
-            (info("Schlieren", "kg/m⁴", 1), self.euler.density_gradient()),
+            (info("Schlieren", "kg/m⁴", 1), self.euler.density_gradient_of(w)),
         ];
-        self.face_fields.clear();
-        self.wall.clear();
         if self.euler.viscous.is_none() {
-            return;
+            return (fields, Vec::new(), Vec::new());
         }
-        self.wall = self.euler.boundary_loads();
-        let nb = self.wall.len();
+        let wall = self.euler.boundary_loads_of(w);
+        let nb = wall.len();
         let (mut shear, mut heat, mut temp) = (vec![f64::NAN; 3 * nb], vec![f64::NAN; nb], vec![f64::NAN; nb]);
         // y+ of the cells by the walls, ρ_w u_τ d / μ_w, with the turbulence model (d: the distance
         // of the cell centre from the wall, u_τ from the wall shear, ρ_w and μ_w at the wall's temperature)
@@ -480,7 +558,7 @@ impl GasSolver {
         let (ni, own, sf) = (mesh.n_internal(), mesh.mesh.owner(), mesh.mesh.face_areas());
         let (fcs, ccs) = (mesh.mesh.face_centres(), mesh.mesh.cell_centres());
         let mut sums = vec![[0.0f64; 7]; n];
-        for (b, l) in self.wall.iter().enumerate() {
+        for (b, l) in wall.iter().enumerate() {
             if let Some(l) = l {
                 shear[3 * b..3 * b + 3].copy_from_slice(&l.shear);
                 heat[b] = l.heat;
@@ -503,41 +581,53 @@ impl GasSolver {
         }
         let mean = |k: usize| -> Vec<f64> { sums.iter().map(|s| if s[6] > 0.0 { s[k] / s[6] } else { f64::NAN }).collect() };
         let cell_shear: Vec<f64> = sums.iter().flat_map(|s| (0..3).map(move |k| if s[6] > 0.0 { s[k] / s[6] } else { f64::NAN })).collect();
-        self.fields.extend([
+        fields.extend([
             (info("Wall shear stress", "Pa", 3), cell_shear),
             (info("Wall heat flux", "W/m²", 1), mean(3)),
             (info("Wall temperature", "K", 1), mean(4)),
         ]);
-        self.face_fields = vec![
+        let mut face_fields = vec![
             (info("Wall shear stress", "Pa", 3), shear),
             (info("Wall heat flux", "W/m²", 1), heat),
             (info("Wall temperature", "K", 1), temp),
         ];
-        if let (Some(v), Some(s)) = (self.euler.viscous, self.euler.turbulence.as_ref()) {
+        if let (Some(v), Some(s), Some((q, mu_t))) = (self.euler.viscous, self.euler.turbulence.as_ref(), turb) {
             // k and ω as the step left them, the eddy viscosity as it was at the start of the step
-            let k: Vec<f64> = (0..n).map(|c| s.q[c][0] / w[c].rho).collect();
-            let omega: Vec<f64> = (0..n).map(|c| s.q[c][1] / w[c].rho).collect();
-            let ratio: Vec<f64> = (0..n).map(|c| s.mu_t[c] / v.mu.at(w[c].temperature(&gas))).collect();
-            self.fields.extend([
+            let k: Vec<f64> = (0..n).map(|c| q[c][0] / w[c].rho).collect();
+            let omega: Vec<f64> = (0..n).map(|c| q[c][1] / w[c].rho).collect();
+            let ratio: Vec<f64> = (0..n).map(|c| mu_t[c] / v.mu.at(w[c].temperature(&gas))).collect();
+            fields.extend([
                 (info("Turbulent kinetic energy", "m²/s²", 1), k),
                 (info("Specific dissipation rate", "1/s", 1), omega),
-                (info("Turbulent viscosity", "Pa·s", 1), s.mu_t.clone()),
+                (info("Turbulent viscosity", "Pa·s", 1), mu_t.to_vec()),
                 (info("Turbulent viscosity ratio", "", 1), ratio),
             ]);
             // with no wall the distance is the number that switches the wall terms off: not shown
             if s.distance.iter().all(|d| *d < 1e29) {
-                self.fields.push((info("Wall distance", "m", 1), s.distance.clone()));
+                fields.push((info("Wall distance", "m", 1), s.distance.clone()));
             }
-            self.fields.push((info("Wall y+", "", 1), mean(5)));
-            self.face_fields.push((info("Wall y+", "", 1), yplus));
+            fields.push((info("Wall y+", "", 1), mean(5)));
+            face_fields.push((info("Wall y+", "", 1), yplus));
         }
+        (fields, wall, face_fields)
     }
 
-    fn field(&self, name: &str) -> Option<(&FieldInfo, &[f64])> {
-        self.fields
-            .iter()
-            .find(|(i, _)| i.name == name)
-            .map(|(i, v)| (i, &v[..]))
+    /// The view with the fields of the state as it is now: on the GPU made from the device's state first, when it has stepped since.
+    fn fresh(&self) -> MutexGuard<'_, View> {
+        let view = lock(&self.view);
+        #[cfg(feature = "gpu")]
+        let view = {
+            let mut view = view;
+            if view.stale {
+                self.refresh(&mut view);
+            }
+            view
+        };
+        view
+    }
+
+    fn field_in<'a>(view: &'a View, name: &str) -> Option<(&'a FieldInfo, &'a [f64])> {
+        view.fields.iter().find(|(i, _)| i.name == name).map(|(i, v)| (i, &v[..]))
     }
 
     fn residuals(&self) -> Vec<Residual> {
@@ -561,16 +651,44 @@ impl GasSolver {
     /// Force (from the pressure relative to the reference, and in viscous flow friction) and
     /// its moment about `origin` on `patches`, N and N·m.
     fn loads(&self, patches: &[String], origin: V3) -> (V3, V3) {
-        let m = &self.euler.mesh.mesh;
-        let (sf, fc, own) = (m.face_areas(), m.face_centres(), m.owner());
         let ni = self.euler.mesh.n_internal();
+        let own = self.euler.mesh.mesh.owner();
+        #[cfg(feature = "gpu")]
+        if self.gpu_active() {
+            // the pressure by each face and the walls' loads come from the device, one set per boundary face
+            let mut view = lock(&self.view);
+            if view.loads.is_none() {
+                view.loads = self.device_wall_data();
+            }
+            let Some(data) = view.loads.as_ref() else { return ([0.0; 3], [0.0; 3]) };
+            return self.accumulate(
+                patches,
+                origin,
+                |face| data.pressure[face - ni],
+                |face| data.loads[face - ni].map_or([0.0; 3], |l| l.shear),
+            );
+        }
+        let view = lock(&self.view);
+        self.accumulate(
+            patches,
+            origin,
+            |face| self.euler.prim(own[face]).p,
+            |face| view.wall.get(face - ni).copied().flatten().map_or([0.0; 3], |l| l.shear),
+        )
+    }
+
+    /// The force and the moment about `origin` on the faces of `patches`, from the absolute pressure `pressure` and the shear stress
+    /// `shear` of each face (by the face's number).
+    fn accumulate(&self, patches: &[String], origin: V3, pressure: impl Fn(usize) -> f64, shear: impl Fn(usize) -> V3) -> (V3, V3) {
+        let m = &self.euler.mesh.mesh;
+        let (sf, fc) = (m.face_areas(), m.face_centres());
         let (mut f, mut mo) = ([0.0; 3], [0.0; 3]);
         for name in patches {
             let Some(patch) = m.patch(name) else { continue };
             for face in patch.faces() {
-                let p = self.euler.prim(own[face]).p - self.reference_pressure;
+                let p = pressure(face) - self.reference_pressure;
                 let a = (0..3).map(|i| sf[face][i] * sf[face][i]).sum::<f64>().sqrt();
-                let shear = self.wall.get(face - ni).copied().flatten().map_or([0.0; 3], |l| l.shear);
+                let shear = shear(face);
                 let df: V3 = std::array::from_fn(|i| p * sf[face][i] + shear[i] * a);
                 let r = [
                     fc[face][0] - origin[0],
@@ -596,15 +714,15 @@ impl GasSolver {
             .unwrap_or(0)
     }
 
-    fn value(&self, field: &str, cell: usize, component: usize) -> Option<f64> {
-        let (i, v) = self.field(field)?;
+    fn value_in(view: &View, field: &str, cell: usize, component: usize) -> Option<f64> {
+        let (i, v) = GasSolver::field_in(view, field)?;
         let n = i.components.max(1);
         v.get(cell * n + component.min(n - 1)).copied()
     }
 
     /// Boundary field `name` and its values ([`FieldSource::boundary_values`] layout).
-    fn face_field(&self, name: &str) -> Option<(&FieldInfo, &[f64])> {
-        self.face_fields.iter().find(|(i, _)| i.name == name).map(|(i, v)| (i, &v[..]))
+    fn face_field_in<'a>(view: &'a View, name: &str) -> Option<(&'a FieldInfo, &'a [f64])> {
+        view.face_fields.iter().find(|(i, _)| i.name == name).map(|(i, v)| (i, &v[..]))
     }
 
     /// The first cell with a state that is not finite or not positive, as a solver error.
@@ -615,20 +733,188 @@ impl GasSolver {
         });
         match bad {
             None => Ok(()),
-            Some(c) => {
-                let mut e = SolverError {
-                    cell: Some((0, c)),
-                    position: Some(self.euler.mesh.mesh.cell_centres()[c]),
-                    ..err(
-                        format!("the flow became unphysical (negative density or pressure) after {} iterations", self.steps),
-                        "use the Rusanov flux under Solver (solver.set, flux rusanov), the most dissipative and robust, or refine the mesh where it failed",
-                    )
-                };
-                if self.euler.settings.flux != FluxScheme::Rusanov {
-                    e = e.with_fix("Use the Rusanov flux and run again", "solver.set", serde_json::json!({"method": {"method": "fv_density", "flux": "rusanov"}}));
-                }
-                Err(e)
+            Some(c) => Err(self.unphysical(c)),
+        }
+    }
+
+    /// The error of a flow that became unphysical (negative density or pressure) in cell `c`.
+    fn unphysical(&self, c: usize) -> SolverError {
+        let mut e = SolverError {
+            cell: Some((0, c)),
+            position: Some(self.euler.mesh.mesh.cell_centres()[c]),
+            ..err(
+                format!("the flow became unphysical (negative density or pressure) after {} iterations", self.steps),
+                "use the Rusanov flux under Solver (solver.set, flux rusanov), the most dissipative and robust, or refine the mesh where it failed",
+            )
+        };
+        if self.euler.settings.flux != FluxScheme::Rusanov {
+            e = e.with_fix("Use the Rusanov flux and run again", "solver.set", serde_json::json!({"method": {"method": "fv_density", "flux": "rusanov"}}));
+        }
+        e
+    }
+}
+
+#[cfg(feature = "gpu")]
+impl GasSolver {
+    /// Run the flow on the GPU (cargo feature `gpu`): the steps go to the device, which keeps the state while the run goes; the host's
+    /// copy is read back when someone needs it (the fields of a scene or a report, a restart file, the CPU taking over), and the
+    /// forces on the walls come from a few numbers per wall face each step. The numbers are 64-bit. `Err` says in plain words why the
+    /// run stays on the CPU: what [`GpuGas::blockers`] names, no adapter, an adapter without 64-bit floats in its shaders or a mesh
+    /// that does not fit its memory; a software adapter (a CPU pretending to be a GPU) counts only with `software_ok`. Otherwise the
+    /// adapter's name. Call it once the state is set up and before the first step (the state on the device is the host's at the time of the
+    /// call; a restart file read later goes onto the device too).
+    pub fn use_gpu(&mut self, software_ok: bool) -> Result<String, String> {
+        let tried = (|| {
+            let blockers = GpuGas::blockers(&self.euler);
+            if !blockers.is_empty() {
+                return Err(format!("the GPU solver does not have: {}", blockers.join("; ")));
             }
+            let ctx = crate::gpu::context().map_err(|e| format!("no GPU found ({e})"))?;
+            if !software_ok && ctx.adapter_name.contains("Cpu") {
+                return Err(format!("only a software adapter was found ({})", ctx.adapter_name));
+            }
+            if !ctx.supports(Precision::F64) {
+                return Err(format!("{} has no 64-bit floats in its shaders", ctx.adapter_name));
+            }
+            let dev = GpuGas::new(&self.euler, Precision::F64).map_err(|e| format!("the solver does not go onto {} ({e})", ctx.adapter_name))?;
+            Ok((ctx.adapter_name.clone(), dev))
+        })();
+        match tried {
+            Ok((name, dev)) => {
+                self.gpu = GpuLink { dev: Mutex::new(Some(dev)), adapter: name.clone(), ..GpuLink::default() };
+                self.sync_from_host();
+                Ok(name)
+            }
+            Err(why) => {
+                self.gpu = GpuLink { not_used: Some(why.clone()), ..GpuLink::default() };
+                Err(why)
+            }
+        }
+    }
+
+    /// Whether the run is on the GPU now.
+    pub fn gpu_active(&self) -> bool {
+        lock(&self.gpu.dev).is_some()
+    }
+
+    /// Go on on the CPU from the state on the device (the run's device failed, or its owner says so): take the state to the host. The run
+    /// cannot go on if that fails. `why` is what [`Solver::take_device_note`] and the device label say.
+    pub fn gpu_fall_back(&mut self, why: String) {
+        let dev = self.gpu.dev.get_mut().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(dev) = dev {
+            if let Err(e) = dev.download(&mut self.euler) {
+                self.gpu.lost = Some(format!("{why}; {e}"));
+            }
+        }
+        self.gpu.fell_back = Some(why.clone());
+        self.gpu.not_used = Some(why);
+        self.sync_from_host();
+    }
+
+    /// Take the run to the CPU when a reader saw the device fail; stop it when the state could not be read back.
+    fn gpu_check(&mut self) -> Result<(), SolverError> {
+        let problem = self.gpu.problem.get_mut().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(why) = problem {
+            self.gpu_fall_back(format!("the state could not be read from the GPU ({why})"));
+        }
+        match self.gpu.lost.take() {
+            Some(why) => Err(err(format!("the GPU failed and its state could not be read back ({why})"), "start the run again from the last restart file, on the CPU (Solver > Numerics > Device)")),
+            None => Ok(()),
+        }
+    }
+
+    /// The fields made again at the next read.
+    fn mark_stale(&mut self) {
+        let v = self.view.get_mut().unwrap_or_else(|e| e.into_inner());
+        v.stale = true;
+        v.loads = None;
+    }
+
+    /// One iteration towards a steady state on the device: its residual, or None when the run is on the CPU (the device failed:
+    /// the run went there).
+    fn gpu_iterate(&mut self) -> Result<Option<f64>, SolverError> {
+        let Some(dev) = self.gpu.dev.get_mut().unwrap_or_else(|e| e.into_inner()).as_mut() else { return Ok(None) };
+        match dev.iterate(&mut self.euler) {
+            Ok(r) => {
+                self.mark_stale();
+                Ok(Some(r))
+            }
+            Err(GasFailure::Diverged(GasError::Diverged { cell, .. })) => Err(self.unphysical(cell)),
+            Err(GasFailure::Diverged(e)) => Err(err(e.to_string(), "check the boundaries and the mesh")),
+            Err(GasFailure::Device(why)) => {
+                self.gpu_fall_back(format!("an iteration failed on the GPU ({why})"));
+                self.gpu_check()?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// One step in time on the device, not past `end`: true when it was taken, false when the run is on the CPU.
+    fn gpu_step(&mut self, end: f64) -> Result<bool, SolverError> {
+        let Some(dev) = self.gpu.dev.get_mut().unwrap_or_else(|e| e.into_inner()).as_mut() else { return Ok(false) };
+        match dev.step(&mut self.euler, end) {
+            Ok(_) => {
+                self.mark_stale();
+                Ok(true)
+            }
+            Err(GasFailure::Diverged(GasError::Diverged { cell, .. })) => Err(self.unphysical(cell)),
+            Err(GasFailure::Diverged(e)) => Err(err(e.to_string(), "use a shorter time step or the Rusanov flux, and check the boundaries and the mesh")),
+            Err(GasFailure::Device(why)) => {
+                self.gpu_fall_back(format!("a time step failed on the GPU ({why})"));
+                self.gpu_check()?;
+                Ok(false)
+            }
+        }
+    }
+
+    /// The pressure by each boundary face and the loads of the walls of the state on the device.
+    fn device_wall_data(&self) -> Option<WallData> {
+        let mut dev = lock(&self.gpu.dev);
+        let g = dev.as_mut()?;
+        match g.wall_data(&self.euler) {
+            Ok(d) => Some(d),
+            Err(e) => {
+                *lock(&self.gpu.problem) = Some(e);
+                None
+            }
+        }
+    }
+
+    /// The state on the device, copied to the host; None on the CPU or when the read fails.
+    fn device_state(&self) -> Option<GasSnapshot> {
+        let dev = lock(&self.gpu.dev);
+        let g = dev.as_ref()?;
+        match g.snapshot() {
+            Ok(s) => Some(s),
+            Err(e) => {
+                *lock(&self.gpu.problem) = Some(e);
+                None
+            }
+        }
+    }
+
+    /// Make the fields of `view` from the device's state.
+    fn refresh(&self, view: &mut View) {
+        let snap = {
+            let dev = lock(&self.gpu.dev);
+            let Some(g) = dev.as_ref() else {
+                view.stale = false;
+                return;
+            };
+            g.snapshot()
+        };
+        match snap {
+            Ok(s) => {
+                let w = self.euler.prims_of(&s.cons);
+                let turb: Turb = s.turbulence.as_ref().map(|(q, m)| (&q[..], &m[..]));
+                let made = self.derive(&w, turb);
+                view.fields = made.0;
+                view.wall = made.1;
+                view.face_fields = made.2;
+                view.stale = false;
+            }
+            // the view stays as it was, and stale: the next read tries again
+            Err(e) => *lock(&self.gpu.problem) = Some(e),
         }
     }
 }
@@ -641,16 +927,18 @@ impl FieldSource for GasSolver {
         }]
     }
     fn names(&self, _: usize) -> Vec<FieldInfo> {
-        self.fields.iter().map(|(i, _)| i.clone()).collect()
+        lock(&self.view).fields.iter().map(|(i, _)| i.clone()).collect()
     }
     fn cell_values(&self, _: usize, name: &str) -> Option<Cow<'_, [f64]>> {
-        self.field(name).map(|(_, v)| Cow::Borrowed(v))
+        let view = self.fresh();
+        GasSolver::field_in(&view, name).map(|(_, v)| Cow::Owned(v.to_vec()))
     }
     fn boundary_names(&self, _: usize) -> Vec<FieldInfo> {
-        self.face_fields.iter().map(|(i, _)| i.clone()).collect()
+        lock(&self.view).face_fields.iter().map(|(i, _)| i.clone()).collect()
     }
     fn boundary_values(&self, _: usize, name: &str) -> Option<Cow<'_, [f64]>> {
-        self.face_field(name).map(|(_, v)| Cow::Borrowed(v))
+        let view = self.fresh();
+        GasSolver::face_field_in(&view, name).map(|(_, v)| Cow::Owned(v.to_vec()))
     }
     fn cell_mask(&self, _: usize) -> Cow<'_, [CellType]> {
         Cow::Owned(vec![CellType::Active; self.euler.mesh.n_cells()])
@@ -672,13 +960,28 @@ impl Checkpointable for GasSolver {
         // the Runge-Kutta steps taken: a run in time takes several of them for each step of the run, and the first
         // ones are first order
         w.u64("rk_steps", self.euler.steps as u64);
-        let flat: Vec<f64> = self.euler.cons.iter().flatten().copied().collect();
+        // on the GPU the state is the device's
+        #[cfg(feature = "gpu")]
+        let device = self.device_state();
+        #[cfg(not(feature = "gpu"))]
+        let device: Option<()> = None;
+        #[cfg(feature = "gpu")]
+        let (cons, turb): (&[Cons], Turb) = match (&device, &self.euler.turbulence) {
+            (Some(d), t) => (&d.cons[..], t.as_ref().and(d.turbulence.as_ref().map(|(q, m)| (&q[..], &m[..])))),
+            (None, t) => (&self.euler.cons[..], t.as_ref().map(|s| (&s.q[..], &s.mu_t[..]))),
+        };
+        #[cfg(not(feature = "gpu"))]
+        let (cons, turb): (&[Cons], Turb) = {
+            let _ = device;
+            (&self.euler.cons[..], self.euler.turbulence.as_ref().map(|s| (&s.q[..], &s.mu_t[..])))
+        };
+        let flat: Vec<f64> = cons.iter().flatten().copied().collect();
         w.f64s("conserved", &flat);
-        if let Some(s) = &self.euler.turbulence {
-            let q: Vec<f64> = s.q.iter().flatten().copied().collect();
+        if let Some((q, mu_t)) = turb {
+            let q: Vec<f64> = q.iter().flatten().copied().collect();
             w.f64s("turbulence", &q);
             // the eddy viscosity the next time step is sized with (that of the last step's start)
-            w.f64s("turbulence_viscosity", &s.mu_t);
+            w.f64s("turbulence_viscosity", mu_t);
         }
     }
 
@@ -726,6 +1029,14 @@ impl Checkpointable for GasSolver {
         self.largest = r.f64("largest")?;
         // files written before runs in time have no time
         self.euler.time = if r.has("time") { r.f64("time")? } else { 0.0 };
+        // the state on the device is the file's from here on
+        #[cfg(feature = "gpu")]
+        {
+            let uploaded = lock(&self.gpu.dev).as_ref().map(|g| g.upload(&self.euler));
+            if let Some(Err(e)) = uploaded {
+                self.gpu_fall_back(format!("the restart's state could not be put on the GPU ({e})"));
+            }
+        }
         self.sync_fields();
         Ok(())
     }
@@ -756,6 +1067,18 @@ impl Solver for GasSolver {
     }
     fn max_dt(&self) -> Option<f64> {
         // the largest stable global time step of the explicit scheme
+        #[cfg(feature = "gpu")]
+        if self.transient {
+            if let Some(g) = lock(&self.gpu.dev).as_mut() {
+                return match g.min_time_step(&self.euler) {
+                    Ok(dt) => Some(dt).filter(|d| d.is_finite() && *d > 0.0),
+                    Err(e) => {
+                        *lock(&self.gpu.problem) = Some(e);
+                        None
+                    }
+                };
+            }
+        }
         self.transient.then(|| self.euler.local_time_steps().into_iter().fold(f64::INFINITY, f64::min)).filter(|d| d.is_finite() && *d > 0.0)
     }
     fn begin_step(&mut self, dt: f64) -> Result<(), SolverError> {
@@ -763,14 +1086,27 @@ impl Solver for GasSolver {
         Ok(())
     }
     fn outer_iter(&mut self, _bodies: &[RigidBodyState]) -> Result<OuterInfo, SolverError> {
+        #[cfg(feature = "gpu")]
+        self.gpu_check()?;
         if self.transient {
             // advance by the run's time step in sub-steps of the stable time step
             let end = self.euler.time + self.dt;
             while self.euler.time < end * (1.0 - 1e-12) - 1e-300 {
                 self.euler.settings.limiter = if self.euler.steps < self.first_order { Limiter::FirstOrder } else { self.limiter };
+                #[cfg(feature = "gpu")]
+                if self.gpu_step(end)? {
+                    continue;
+                }
                 self.euler.step(end).map_err(|e| err(e.to_string(), "use a shorter time step or the Rusanov flux, and check the boundaries and the mesh"))?;
             }
-            self.check()?;
+            // on the device a step that leaves a cell unphysical has said so
+            #[cfg(feature = "gpu")]
+            let on_device = self.gpu_active();
+            #[cfg(not(feature = "gpu"))]
+            let on_device = false;
+            if !on_device {
+                self.check()?;
+            }
             self.last = None;
             return Ok(OuterInfo { residuals: Vec::new(), converged: true });
         }
@@ -779,11 +1115,21 @@ impl Solver for GasSolver {
         } else {
             self.limiter
         };
-        let r = self
-            .euler
-            .iterate()
-            .map_err(|e| err(e.to_string(), "check the boundaries and the mesh"))?;
-        self.check()?;
+        #[cfg(feature = "gpu")]
+        let on_device = self.gpu_iterate()?;
+        #[cfg(not(feature = "gpu"))]
+        let on_device: Option<f64> = None;
+        let r = match on_device {
+            Some(r) => r,
+            None => {
+                let r = self
+                    .euler
+                    .iterate()
+                    .map_err(|e| err(e.to_string(), "check the boundaries and the mesh"))?;
+                self.check()?;
+                r
+            }
+        };
         // normalised by the largest so far, as in Euler::converge
         self.largest = self.largest.max(r);
         self.last = Some(r);
@@ -830,7 +1176,8 @@ impl Solver for GasSolver {
                         component,
                     } => {
                         let c = self.nearest_cell(*point);
-                        (self.value(field, c, *component)?, self.field(field)?.0.unit.clone())
+                        let view = self.fresh();
+                        (GasSolver::value_in(&view, field, c, *component)?, GasSolver::field_in(&view, field)?.0.unit.clone())
                     }
                     ReportQuantity::SurfaceAverage {
                         field,
@@ -841,8 +1188,9 @@ impl Solver for GasSolver {
                         let patch = m.patch(surface)?;
                         let (sf, own) = (m.face_areas(), m.owner());
                         let ni = self.euler.mesh.n_internal();
+                        let view = self.fresh();
                         // a wall field on its faces, any other field from the cells by them
-                        let on_face = self.face_field(field);
+                        let on_face = GasSolver::face_field_in(&view, field);
                         let (mut s, mut a) = (0.0, 0.0);
                         for face in patch.faces() {
                             let area = sf[face].iter().map(|x| x * x).sum::<f64>().sqrt();
@@ -851,7 +1199,7 @@ impl Solver for GasSolver {
                                     let n = i.components.max(1);
                                     v[(face - ni) * n + component.min(&(n - 1))]
                                 }
-                                None => self.value(field, own[face], *component)?,
+                                None => GasSolver::value_in(&view, field, own[face], *component)?,
                             };
                             if v.is_finite() {
                                 s += area * v;
@@ -860,20 +1208,21 @@ impl Solver for GasSolver {
                         }
                         let unit = match on_face {
                             Some((i, _)) => i.unit.clone(),
-                            None => self.field(field)?.0.unit.clone(),
+                            None => GasSolver::field_in(&view, field)?.0.unit.clone(),
                         };
                         (s / a.max(1e-300), unit)
                     }
                     ReportQuantity::VolumeAverage { field, component, .. }
                     | ReportQuantity::VolumeIntegral { field, component, .. } => {
+                        let view = self.fresh();
                         let (mut s, mut v) = (0.0, 0.0);
                         for (c, &dv) in vol.iter().enumerate() {
-                            s += dv * self.value(field, c, *component)?;
+                            s += dv * GasSolver::value_in(&view, field, c, *component)?;
                             v += dv;
                         }
                         match r.quantity {
                             ReportQuantity::VolumeAverage { .. } => {
-                                (s / v.max(1e-300), self.field(field)?.0.unit.clone())
+                                (s / v.max(1e-300), GasSolver::field_in(&view, field)?.0.unit.clone())
                             }
                             _ => (s, String::new()),
                         }
@@ -896,5 +1245,17 @@ impl Solver for GasSolver {
                 BodyLoads { force, moment }
             })
             .collect()
+    }
+    #[cfg(feature = "gpu")]
+    fn device_label(&self) -> Option<String> {
+        if self.gpu_active() {
+            Some(format!("GPU, {}, 64-bit numbers", self.gpu.adapter))
+        } else {
+            self.gpu.not_used.as_ref().map(|why| format!("CPU (GPU not used: {why})"))
+        }
+    }
+    #[cfg(feature = "gpu")]
+    fn take_device_note(&mut self) -> Option<String> {
+        self.gpu.fell_back.take().map(|why| format!("the run goes on the CPU from here: {why}"))
     }
 }

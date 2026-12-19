@@ -1598,7 +1598,7 @@ pub use eulerian::{kernel_bindings, widest_kernel, EulerianTimes, GpuTwoFluid, G
 pub use field::{bc_code, DeviceMatrix, GpuArray, GpuField};
 pub use fvk::{FvKernels, Role, P};
 pub use fvops::{kernel_stats, reset_kernel_stats, Ddt, COPY_NAME, FvDevice, KernelStat, Op as FvOp, Plan, SolveAround, SolveJob, Step};
-pub use gas::{GasFailure, GpuGas};
+pub use gas::{GasFailure, GpuGas, Snapshot as GasSnapshot, WallData};
 pub use geom::{coupled_check, geom_key, GeomKey, GpuGeom};
 pub use kernels::{slot, Kernels, N_SCALARS};
 pub use krylov::DeviceMethod;
