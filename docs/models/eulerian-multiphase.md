@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Eulerian multiphase (two-fluid model)
 
 FluidCraft's finite-volume solver can solve a dispersed phase and the fluid it is in as two

@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Lagrangian particles
 
 Droplets, dust, sand, glass beads or bubbles carried by a computed flow. Each computed

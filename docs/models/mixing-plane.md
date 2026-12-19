@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Mixing planes between blade rows
 
 A **mixing plane** joins a blade row that turns to one that stands still (an impeller and its

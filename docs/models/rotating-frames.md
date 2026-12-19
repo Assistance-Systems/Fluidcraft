@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Rotating frames, sliding meshes and rotating walls
 
 (A wall can also slide along itself at a velocity, a belt, a lid or a moving ground: *Wall moves*

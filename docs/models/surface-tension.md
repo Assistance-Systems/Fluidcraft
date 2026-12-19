@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Surface tension and contact angle
 
 Status: **implemented, not validated yet.** The model holds the Laplace pressure of a drop at

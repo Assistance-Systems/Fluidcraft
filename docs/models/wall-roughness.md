@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Wall roughness
 
 A smooth wall has friction from the thin viscous layer next to it. Once the bumps of a surface

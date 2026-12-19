@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Tutorial 1: A car in the wind tunnel, and the drag on each part
 
 You will set up a car in a wind tunnel, run it, and read the drag on the whole car and on its

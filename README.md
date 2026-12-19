@@ -1,6 +1,6 @@
 <div align="center">
 
-# FluidCraft
+# ![FluidCraft](site/assets/fluidcraft.svg)
 
 **Open-source CFD that is easy to get started with: your AI agent can set it up for you.**
 

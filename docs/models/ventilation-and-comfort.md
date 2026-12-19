@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Ventilation and comfort
 
 FluidCraft's finite-volume solver can report how well a room is ventilated and how comfortable

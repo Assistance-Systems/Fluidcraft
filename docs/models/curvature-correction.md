@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Curvature correction
 
 Eddy-viscosity models such as k-ω SST and Spalart–Allmaras take the production of turbulence

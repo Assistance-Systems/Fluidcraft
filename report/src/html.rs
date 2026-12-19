@@ -7,6 +7,11 @@ use crate::model::*;
 use crate::text::{self, t};
 use base64::Engine;
 
+fn icon_data_url() -> String {
+    let icon = base64::engine::general_purpose::STANDARD.encode(include_bytes!("../../site/assets/app-16.svg"));
+    format!("data:image/svg+xml;base64,{icon}")
+}
+
 /// Escape text for HTML content and attributes.
 pub fn esc(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
@@ -72,6 +77,7 @@ pub const CSS: &str = r#"
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 main{max-width:980px;margin:0 auto;padding:24px 16px 64px}h1{font-size:26px;margin:0 0 4px}h2{font-size:19px;margin:36px 0 10px;padding-bottom:4px;border-bottom:1px solid var(--line)}
 h3{font-size:15px;margin:18px 0 6px}.muted{color:var(--muted)}.small{font-size:13px}
+.software-icon{vertical-align:-3px;margin-right:4px}
 .badge{display:inline-block;padding:2px 10px;border-radius:999px;font-weight:600;font-size:13px;border:1px solid currentColor}
 .b-preview{color:var(--yellow)}.b-draft{color:var(--accent)}.b-verified{color:var(--green)}
 .notice{margin:12px 0;padding:10px 14px;border-left:4px solid var(--yellow);background:var(--card);border-radius:4px}.notice.warn{border-left-color:var(--red)}.bar{height:6px;background:var(--line);border-radius:3px;margin-top:6px;max-width:260px}.bar i{display:block;height:100%;border-radius:3px}
@@ -125,10 +131,19 @@ fn with_unit(v: &str, u: &str) -> String {
 /// The opening of a report page: doctype, title and styles.
 pub fn head(title: &str, lang: Lang) -> String {
     let l = if lang == Lang::Nb { "nb" } else { "en" };
-    format!("<!doctype html><html lang=\"{l}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"generator\" content=\"FluidCraft\"><title>{}</title><style>{CSS}</style></head><body><main>", esc(title))
+    let icon = icon_data_url();
+    format!("<!doctype html><html lang=\"{l}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"generator\" content=\"FluidCraft\"><link rel=\"icon\" type=\"image/svg+xml\" sizes=\"16x16\" href=\"{icon}\"><title>{}</title><style>{CSS}</style></head><body><main>", esc(title))
 }
 
 pub const FOOT: &str = "</main></body></html>\n";
+
+pub(crate) fn software_attribution(software: &str) -> String {
+    if software == "FluidCraft" {
+        let icon = icon_data_url();
+        return format!("<img class=\"software-icon\" src=\"{icon}\" width=\"14\" height=\"14\" alt=\"\">FluidCraft");
+    }
+    esc(software)
+}
 
 /// The source column of a setting: a chip, and the rule with its inputs for auto values.
 fn source_cell(lang: Lang, r: &Resolved<String>) -> String {
@@ -178,7 +193,7 @@ pub fn render(r: &Report) -> String {
         esc(fnote),
         esc(fname),
         esc(fnote),
-        esc(&r.stamp.software),
+        software_attribution(&r.stamp.software),
         esc(&r.stamp.version),
         esc(&r.stamp.generated)
     );
@@ -574,6 +589,19 @@ mod tests {
         assert_eq!(num(-0.0421), "-0.04210");
         assert_eq!(duration(75.0), "1 min 15 s");
         assert_eq!(duration(7380.0), "2 h 03 min");
+    }
+
+    #[test]
+    fn embeds_shared_icon() {
+        let page = head("Example", Lang::En);
+        let favicon = page.split_once("href=\"data:image/svg+xml;base64,").unwrap().1.split_once('"').unwrap().0;
+        let svg = base64::engine::general_purpose::STANDARD.decode(favicon).unwrap();
+        assert_eq!(svg.as_slice(), include_bytes!("../../site/assets/app-16.svg"));
+
+        let attribution = software_attribution("FluidCraft");
+        assert!(attribution.contains(favicon));
+        assert!(attribution.ends_with("alt=\"\">FluidCraft"));
+        assert_eq!(software_attribution("Other & Co."), "Other &amp; Co.");
     }
 
     #[test]

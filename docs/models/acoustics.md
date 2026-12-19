@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Far-field noise (aero- and hydroacoustics)
 
 FluidCraft computes the sound a flow makes far from the body with an *acoustic analogy*:

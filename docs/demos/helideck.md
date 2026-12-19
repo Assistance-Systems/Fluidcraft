@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Helideck study: hot exhaust over a platform
 
 A demonstration, not a validation. It shows what FluidCraft can set up and answer for an

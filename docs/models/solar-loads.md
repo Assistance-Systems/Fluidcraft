@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Solar loads
 
 FluidCraft's finite-volume solver can put the sun's heat on the walls of a model: the sun stands

@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Gas mixtures and variable density
 
 FluidCraft's finite-volume solver can carry several gases that mix without reacting (species

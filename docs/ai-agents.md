@@ -1,3 +1,5 @@
+<a href="../README.md"><img src="../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # AI agents (MCP)
 
 FluidCraft comes with an MCP server, `fluidcraft-mcp`. Connect an AI agent to it (any client of the

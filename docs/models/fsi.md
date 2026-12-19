@@ -1,4 +1,5 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
 # Fluid–structure interaction (FSI)
 
 A structure carried by wall surfaces of the flow: a flag behind a cylinder, a fin, a panel, a

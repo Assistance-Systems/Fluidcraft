@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Liquid films on walls
 
 Status: **implemented, not validated yet.** On the smoke tests below the film settles at

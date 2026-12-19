@@ -108,6 +108,7 @@ struct Run {
 }
 
 pub struct Studio {
+    app_icon: TextureHandle,
     /// The case, the part and the run: the same session the commands work on, so the
     /// control channel (AI agents through `fluidcraft-mcp`) changes what the window shows.
     session: Session,
@@ -385,7 +386,11 @@ impl Studio {
             None => None,
         };
         crate::unitswindow::load(cc.storage);
+        // Use a 2x raster for the 40-point start page icon.
+        let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../site/assets/app-80.png")).expect("invalid embedded Studio header icon");
+        let image = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
         let mut s = Studio {
+            app_icon: cc.egui_ctx.load_texture("FluidCraft Studio", image, TextureOptions::LINEAR),
             session,
             run_rx,
             control,
@@ -1630,7 +1635,8 @@ impl Studio {
 
     fn menu(&mut self, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.label(RichText::new("FluidCraft").strong().color(ui.visuals().hyperlink_color));
+            ui.image((self.app_icon.id(), egui::vec2(16.0, 16.0)));
+            ui.label(RichText::new("FluidCraft").strong());
             ui.separator();
             ui.menu_button("File", |ui| {
                 if ui.add(egui::Button::new("New case…").shortcut_text(crate::keys::text(ui.ctx(), crate::keys::Do::NewCase))).on_hover_text("Start a case from a template, or an empty one").clicked() {
@@ -6553,12 +6559,12 @@ impl eframe::App for Studio {
         if let Some(a) = self.glossary.show(&ctx) {
             self.guide.open_at(a);
         }
-        self.guide.show(&ctx);
+        self.guide.show(&ctx, self.app_icon.id());
         if let Some(a) = self.notices.show(&ctx, &self.log) {
             self.notice_act(&ctx, a);
         }
         self.data_table_window(&ctx);
-        show_about(&ctx, &mut self.about_open);
+        show_about(&ctx, &mut self.about_open, self.app_icon.id());
         self.bug_report.check_for_crash();
         let log_lines: Vec<String> = if self.bug_report.open { self.log.iter().map(|(_, l)| l.clone()).collect() } else { vec![] };
         self.bug_report.show(&ctx, &log_lines);
@@ -6919,7 +6925,7 @@ impl Studio {
     fn start_page_ui(&mut self, ui: &mut egui::Ui) {
         use crate::start::StartAct;
         let has_case = self.session.case_path.is_some() || self.session.dirty() || self.part.is_some();
-        let act = crate::start::show(ui, &self.newcase.forms, &self.examples, &self.recent, &self.recovery, has_case, self.start_error.as_deref());
+        let act = crate::start::show(ui, self.app_icon.id(), &self.newcase.forms, &self.examples, &self.recent, &self.recovery, has_case, self.start_error.as_deref());
         if act.is_some() {
             self.start_error = None;
         }
@@ -7312,9 +7318,12 @@ fn pressure_solver_advanced(ui: &mut egui::Ui, case: &fluidcraft::case::Case) ->
 }
 
 /// Help → About FluidCraft: version, licence, commercial licence, third-party licences and trademarks.
-fn show_about(ctx: &egui::Context, open: &mut bool) {
+fn show_about(ctx: &egui::Context, open: &mut bool, app_icon: egui::TextureId) {
     crate::modal::window(ctx, "About FluidCraft").open(open).collapsible(false).resizable(false).default_width(440.0).show(ctx, |ui| {
-        ui.heading(format!("FluidCraft Studio {}", env!("CARGO_PKG_VERSION")));
+        ui.horizontal(|ui| {
+            ui.image((app_icon, egui::vec2(24.0, 24.0)));
+            ui.heading(format!("FluidCraft Studio {}", env!("CARGO_PKG_VERSION")));
+        });
         ui.label("Open-source CFD: lattice Boltzmann and finite-volume solvers, checked against published benchmarks.");
         ui.add_space(6.0);
         ui.label("Free software under the GNU Affero General Public License v3.0 or later (the file LICENSE). A commercial licence is available on request: contact@fluidcraft.io.");

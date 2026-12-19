@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # More fluids (VOF with three or more phases)
 
 Status: **implemented, not validated yet.** The model runs, keeps every fluid's volume and

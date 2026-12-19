@@ -1,3 +1,5 @@
+<a href="../README.md"><img src="../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Parts and parameter studies
 
 A FluidCraft case keeps where its geometry comes from, so it can be made again with other values.

@@ -1042,6 +1042,7 @@ dependencies = [
  "bytemuck",
  "eframe",
  "egui_plot",
+ "find-msvc-tools",
  "fluidcraft",
  "fluidcraft-acoustics",
  "fluidcraft-advisor",

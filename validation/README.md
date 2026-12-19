@@ -1,3 +1,5 @@
+<a href="../README.md"><img src="../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # FluidCraft validation suite
 
 The solvers' validation cases live here, including the ones that do not match their reference

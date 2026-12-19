@@ -1,3 +1,5 @@
+<a href="README.md"><img src="site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Validation
 
 FluidCraft is checked against exact solutions and published benchmarks, solver by solver:

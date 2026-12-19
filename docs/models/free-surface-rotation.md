@@ -1,3 +1,5 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
 # Rotating zones in free-surface runs
 
 Status: **implemented, not validated yet.** On the solver's own tests a closed tank turning as

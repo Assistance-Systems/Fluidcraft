@@ -7,16 +7,21 @@
 <meta name="description" content="FluidCraft is a free, open-source CFD program with GPU lattice Boltzmann and finite-volume solvers. Connect an AI agent over MCP: it sets up and runs the case, and a built-in advisor checks the setup and the run against published best practice.">
 <meta property="og:title" content="FluidCraft: open-source CFD your AI agent can set up">
 <meta property="og:description" content="GPU lattice Boltzmann and finite-volume solvers, a best-practice advisor, validation you can rerun, and an MCP server for AI agents. Alpha, AGPL.">
-<meta property="og:image" content="https://fluidcraft.io/images/studio-vortices.png">
+<meta property="og:image" content="https://fluidcraft.io/images/fluidcraft.png">
+<meta property="og:image:alt" content="FluidCraft">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
 <meta property="og:url" content="https://fluidcraft.io/">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/app.png">
 <style>
   :root {
+    color-scheme: light dark;
     --paper: #f2f5f6; --panel: #ffffff; --ink: #13222c; --muted: #52626c; --rule: #d3dde1;
-    --accent: #0b6e8a; --accent-ink: #ffffff;
+    --accent: #0d59df; --accent-ink: #ffffff;
     --term: #0f1b22; --term-ink: #d6e3e8; --term-dim: #7f97a3; --term-tool: #6cc7dc; --term-warn: #f0c93a; --term-ok: #7fd49a;
-    --ok: #217a4b; --part: #8a5600; --no: #b23a2e; --ver: #0b6e8a;
+    --ok: #217a4b; --part: #8a5600; --no: #b23a2e; --ver: #0d59df;
     --head: "Bahnschrift", "DIN Alternate", "DIN Next", "Roboto Condensed", "Arial Narrow", system-ui, sans-serif;
     --body: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
     --mono: "Cascadia Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -24,8 +29,8 @@
   @media (prefers-color-scheme: dark) {
     :root {
       --paper: #0d171d; --panel: #121f27; --ink: #e2eaee; --muted: #98a9b3; --rule: #243540;
-      --accent: #4cb8d6; --accent-ink: #0d171d;
-      --term: #081015; --ok: #5cc68a; --part: #e0a73a; --no: #ef7b6c; --ver: #4cb8d6;
+      --accent: #8bb8ff; --accent-ink: #0d171d;
+      --term: #081015; --ok: #5cc68a; --part: #e0a73a; --no: #ef7b6c; --ver: #8bb8ff;
     }
   }
   * { box-sizing: border-box; }
@@ -47,11 +52,14 @@
   /* navigation */
   nav.top { border-bottom: 1px solid var(--rule); }
   nav.top .wrap { display: flex; align-items: center; gap: 8px 22px; min-height: 60px; padding-block: 10px; flex-wrap: wrap; }
-  nav.top .mark { display: flex; align-items: center; gap: 10px; color: var(--ink); text-decoration: none; font-family: var(--head); font-weight: 700; font-size: 1.25rem; margin-right: auto; }
-  nav.top .mark img { width: 26px; height: 26px; }
+  nav.top .mark { margin-right: auto; }
+  .mark img { display: block; max-width: 100%; height: auto; }
   nav.top a.link { color: var(--ink); text-decoration: none; font-size: .95rem; }
   nav.top a.link:hover { color: var(--accent); }
-  @media (max-width: 560px) { nav.top .mark { flex-basis: 100%; } nav.top .wrap { gap: 6px 16px; } }
+  @media (max-width: 740px) {
+    nav.top .wrap { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px 12px; padding-block: 14px; }
+    nav.top .mark { grid-column: 1 / -1; margin-bottom: 6px; }
+  }
 
   /* hero */
   .hero { display: block; padding-block: 56px 28px; }
@@ -68,7 +76,7 @@
   .need { font-size: .9rem; }
   .need th[scope="row"] { width: 9em; }
   .dl-links { margin: 0 0 12px; }
-  @media (max-width: 560px) { .buttons .btn { flex: 1 1 100%; text-align: center; } .wrap { padding: 0 18px; } }
+  @media (max-width: 560px) { .buttons .btn { flex: 1 1 100%; text-align: center; } .wrap { padding-inline: 18px; } }
 
   /* the agent session, drawn as a chat */
   .chat { background: var(--panel); border: 1px solid var(--rule); border-radius: 14px; overflow: hidden; box-shadow: 0 6px 28px rgba(8, 20, 28, .10); font-family: var(--body); }
@@ -115,7 +123,6 @@
 
   .studio { background: #0d171d; color: #d6e3e8; border: 1px solid #243540; border-radius: 14px; overflow: hidden; box-shadow: 0 6px 28px rgba(8, 20, 28, .18); display: flex; flex-direction: column; font-size: 13px; --s-line: #243540; --s-dim: #7f97a3; --s-acc: #4cb8d6; }
   .studio .bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--s-line); color: var(--s-dim); }
-  .studio .bar .dots { display: flex; gap: 6px; } .studio .bar .dots i { width: 10px; height: 10px; border-radius: 50%; background: #243540; display: block; }
   .studio .bar b { color: #e2eaee; font-weight: 600; }
   .studio .main { display: grid; grid-template-columns: 150px minmax(0, 1fr); flex: 1; min-height: 0; }
   @media (max-width: 560px) { .studio .main { grid-template-columns: 1fr; } .studio .tree { display: none; } }
@@ -184,13 +191,14 @@
 
   footer { border-top: 1px solid var(--rule); padding: 28px 0 56px; color: var(--muted); font-size: .86rem; }
   footer p { max-width: 90ch; }
+  footer .mark { display: inline-block; margin-bottom: 14px; }
   footer .links a { margin-right: 16px; }
 </style>
 </head>
 <body>
 <nav class="top" aria-label="Main">
   <div class="wrap">
-    <a class="mark" href="#top"><img src="favicon.svg" alt="" width="26" height="26">FluidCraft</a>
+    <a class="mark" href="#top"><img src="assets/fluidcraft.svg" alt="FluidCraft" width="180" height="28"></a>
     <a class="link" href="#agents">AI agents</a>
     <a class="link" href="#features">Features</a>
     <a class="link" href="#compare">Compared</a>
@@ -225,7 +233,7 @@
           <div class="chat-input"><span class="ph">Ask your agent to set up a simulation…</span><span>&#8593;</span></div>
         </div>
         <div class="studio" aria-hidden="true">
-          <div class="bar"><span class="dots"><i></i><i></i><i></i></span><b>FluidCraft Studio</b><span class="sname"></span></div>
+          <div class="bar"><img src="favicon.svg" width="18" height="18" alt=""><b>FluidCraft Studio</b><span class="sname"></span></div>
           <div class="main">
             <ul class="tree"></ul>
             <div class="view"></div>
@@ -394,6 +402,7 @@
 
 <footer>
   <div class="wrap">
+    <a class="mark" href="#top"><img src="assets/fluidcraft.svg" alt="FluidCraft" width="135" height="21"></a>
     <p class="links"><a href="https://github.com/Assistance-Systems/Fluidcraft/blob/main/docs/faq.md">FAQ</a><a href="https://github.com/Assistance-Systems/Fluidcraft/discussions">Questions and show-and-tell (GitHub Discussions)</a><a href="https://github.com/Assistance-Systems/Fluidcraft/issues">Report a bug</a></p>
     <p>FluidCraft is free software under the GNU Affero General Public License v3.0 or later. A commercial licence is available on request: <a href="mailto:contact@fluidcraft.io">contact@fluidcraft.io</a>.</p>
     <p>FluidCraft is not affiliated with, endorsed by or sponsored by Siemens, Ansys, OpenCFD, the OpenFOAM Foundation or SimScale. Simcenter STAR-CCM+ is a trademark of Siemens. Ansys Fluent is a trademark of Ansys, Inc. OpenFOAM is a trademark of OpenCFD Ltd. SimScale is a trademark of SimScale GmbH. Claude is a trademark of Anthropic. Other names are trademarks of their owners.</p>
