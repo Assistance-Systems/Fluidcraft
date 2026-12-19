@@ -13,6 +13,7 @@
 #     mean wall shear within 3 % of 1: measured 1.001
 #     U+ at y+ = 5, 10, 15, 30, 50, 100, 200, 300 within 6 %: measured at most 4.1 % (y+ 100)
 #     v'_rms+, w'_rms+ and -u'v'+ below 1e-3 at every station: measured 0.0000 to the four decimals printed (a run that shows resolved eddies is not in the RANS branch this case records)
+#     the same bounds hold for the DDES started from an LES-like state (--ratio 0.1 --intensity 0.01 --amp 3): measured bulk velocity 17.850 (+1.7 %), wall shear 1.000, U+ within -2.2 to +3.8 %, v', w', -u'v' 0.0000, 0.0 % of the volume in LES mode
 #   SST-IDDES (LES mode with a log-layer mismatch, README.md; the mean was still falling at t = 50, so these bounds are wide):
 #     bulk velocity within 15 %: measured 19.325 against 17.545, +10.1 %
 #     U+ within 20 %: measured at most +16.2 % (y+ 100)

@@ -1,7 +1,7 @@
 # Wall-resolved channel flow with the detached-eddy models, Re_τ = 395 (`fv-des-channel-retau395`)
 
 Status: **partial.** The three detached-eddy models were run on the wall-resolved coarse channel (48 × 64 × 48 cells, 50 time units each, 64-bit numbers, on the RTX 4070 Ti), and each does what its design says, but none gives the DNS.
-SST-DDES stays a RANS model from the quiet start of the case (bulk velocity +1.8 %, mean velocity within 4.1 % of the DNS's, no resolved eddies at all), so it is checked in its RANS branch only; SST-IDDES goes into its LES mode with resolved eddies and a log-layer
+SST-DDES stays a RANS model from the quiet start of the case and from an LES-like one (bulk velocity +1.8 % and +1.7 %, mean velocity within 4.1 % of the DNS's, no resolved eddies at all), so it is checked in its RANS branch only; SST-IDDES goes into its LES mode with resolved eddies and a log-layer
 mismatch (bulk velocity +10.1 % and still falling, mean velocity up to +16.2 % too high at y⁺ 100, resolved shear stress within 3.3 % of the DNS's from y⁺ 100); the original SST-DES goes to LES from y⁺ 35, grows resolved eddies only after t = 30 and does not settle
 (bulk velocity +25.5 % and still falling by 0.2 per time unit at t = 50). The case records what the models do on this grid and checks the hybrid scheme, the switch and the card; it does not claim a wall-resolved LES. The quick tier (a small channel, about 50 s) is a test;
 the three full runs are card runs and are not repeated by `cargo xtask validate`.
@@ -35,7 +35,8 @@ the mean velocity in the log layer where the RANS part meets the LES part (Spala
 ## Results
 
 Three runs of 50 time units each (15 649 steps at dt 0.00319, 3 outer iterations, 64-bit numbers) on the RTX 4070 Ti, one process at a time; the statistics are taken from t = 25 to 50
-(783 samples). The DNS bulk velocity is 17.545; the driving force balances at a mean wall shear of 1.
+(783 samples). The DNS bulk velocity is 17.545; the driving force balances at a mean wall shear of 1. Five runs more are described below: the IDDES again with the binary that prints the layer table (it reproduced the first run to every digit: the card is deterministic),
+a short DDES (15 time units) for its layer table, a DDES from an LES-like start, and the SST-DES and SST-IDDES with the older bounded central part of the hybrid scheme.
 
 | model | bulk velocity at t = 50 | against the DNS | mean wall shear at t = 50 | U⁺ against the DNS, y⁺ 5 to 300 | resolved fluctuations | the run |
 |---|---|---|---|---|---|---|
@@ -67,7 +68,19 @@ shows it: the shielding function is 0.0000 in every layer and none of the volume
 
 That is what the shielding is for: the shielding function of the DDES, f_d = 1 − tanh((20 r_d)³) with r_d = (ν_t + ν)/(κ² d² |∇u|), is 0 where r_d is above about 0.1, and in an attached equilibrium
 layer r_d is about 1 in the log layer and larger towards the centre of a channel, so the model keeps its RANS length scale there on any grid (Spalart et al. 2006). The result is the model's RANS branch, and
-the run is a check of that branch (the mean velocity, the friction, the momentum balance), not a check of the LES branch of the model, which a DDES does not enter from this start.
+the run is a check of that branch (the mean velocity, the friction, the momentum balance), not a check of the LES branch of the model, which a DDES does not enter from this start (nor from the LES-like start below).
+
+**From an LES-like start.** A DDES that starts with a low viscosity ratio is in its LES mode wherever the grid allows, so the run was repeated with the RANS model starting from a turbulence of intensity 0.01 and a viscosity ratio of 0.1 (the case's start is 0.05 and 10)
+and a disturbance three times as large (`--ratio 0.1 --intensity 0.01 --amp 3`; 15 649 steps, 4263 s). It does not keep the eddies. The bulk velocity goes from 17.98 at t = 1.6 through 17.66 at t = 8 and 17.82 at t = 16 to 17.850 at t = 50 (+1.7 %), the mean wall shear
+(0.96 at t = 1.6, 1.08 at t = 3.2, an undershoot to 0.93 at t = 9.6) is between 0.997 and 0.999 from t = 14 and 1.000 from t = 35, v′, w′ and −u′v′ print as 0.0000, and the u′ that is left (0.001 to 0.003) is the slow rise of the bulk velocity. The end state is the quiet start's: 0.0 % of the volume in the LES region,
+the shielding function 0 in every layer, and the upwind weight and the eddy viscosity within 5 % of the short run's table below (ν_t/ν 0.24 at y⁺ 7, 9.3 at y⁺ 39, 25.2 at y⁺ 105 and 52.6 at the centre). The mean velocity against the DNS, from the two starts:
+
+| y⁺ | 5 | 10 | 15 | 30 | 50 | 100 | 200 | 300 |
+|---|---|---|---|---|---|---|---|---|
+| U⁺, quiet start | +1.6 % | +0.0 % | −1.8 % | −1.5 % | +1.3 % | +4.1 % | +3.0 % | +0.9 % |
+| U⁺, LES-like start | +1.0 % | −0.4 % | −2.2 % | −1.8 % | +1.0 % | +3.8 % | +2.7 % | +0.6 % |
+
+The two runs differ by 0.6 points at a station at most: the DDES goes to its RANS solution from both starts. A start from a developed turbulent field (the end of `fv-les-channel-retau395`, say) was not tried.
 
 ### SST-IDDES: LES mode with a log-layer mismatch
 
@@ -272,8 +285,8 @@ and none of them is asserted by anything, because no test runs the full case (a 
 * **One realisation of 25 time units** per model (about 70 flow-throughs). The sampling error of the fluctuations (a few per cent) was not estimated, and the IDDES's mean was still falling when the averaging ended.
 * **Resolved statistics only.** The stress the model carries is not in −u′v′ or in the RMS values, and the total stress (resolved, modelled and viscous) was not compared with the balance 1 − y/δ; the mean velocity,
   the wall shear and the bulk velocity do include the model's part.
-* **The branch depends on the start.** Only the quiet start of the set-up was run (viscosity ratio 10 and a small disturbance). The DDES stays RANS from it; whether a DDES that starts from a developed LES field
-  (the end of `fv-les-channel-retau395`, say) would keep its eddies was not tried.
+* **Two starts for the DDES, one for the others.** The DDES stays RANS from the case's quiet start (viscosity ratio 10, a small disturbance) and from an LES-like one (viscosity ratio 0.1, a disturbance three times as large), with the same end state;
+  the IDDES and the SST-DES went to LES mode from the quiet start, and were not run from the other. A start from a developed turbulent field (the end of `fv-les-channel-retau395`, say) was not tried, so whether a DDES that already has resolved eddies keeps them on this grid is not known.
 * **One grid, one Courant number.** The mismatch of the IDDES is not attributed (grid, the cell size of the model, the blending); there is no grid study.
 * **The IDDES uses Gritskevich et al.'s cell size without the wall-normal step of Shur et al.** (`docs/models/les-des.md`).
 * **64-bit numbers only.** A wall-resolved DES in 32-bit numbers (a first cell below y⁺ of about 1) has the SST model's k off the CPU's (`docs/models/les-des.md`, cause not found), so the runs use 64-bit numbers.
@@ -292,9 +305,10 @@ graphics card (a CPU run would take more than a day), one process at a time and 
 cargo run --release -p fluidcraft-fv --features gpu --example gpu_les_bench -- --des sst-ddes --cpu-steps 0 --no-f32 --steps 10 --run 50 --report 500 --stats-every 10 --stats-from 25 --profile
 cargo run --release -p fluidcraft-fv --features gpu --example gpu_les_bench -- --des sst-iddes --cpu-steps 0 --no-f32 --steps 10 --run 50 --report 500 --stats-every 10 --stats-from 25 --profile
 cargo run --release -p fluidcraft-fv --features gpu --example gpu_les_bench -- --des sst-des --cpu-steps 0 --no-f32 --steps 10 --run 50 --report 500 --stats-every 10 --stats-from 25 --profile
+cargo run --release -p fluidcraft-fv --features gpu --example gpu_les_bench -- --des sst-ddes --ratio 0.1 --intensity 0.01 --amp 3 --cpu-steps 0 --no-f32 --steps 10 --run 50 --report 500 --stats-every 10 --stats-from 25 --profile
 ```
 
-Each run takes 60 to 72 minutes on the RTX 4070 Ti (0.23 to 0.28 s a step, 15 649 steps). `--ratio` and `--intensity` set the turbulence the RANS model starts from (defaults 10 and 0.05; with a low ratio the model starts in its LES mode where the grid allows) and `--amp` the size of the
+The fourth command is the DDES from the LES-like start. Each run takes 60 to 72 minutes on the RTX 4070 Ti (0.23 to 0.28 s a step, 15 649 steps). `--ratio` and `--intensity` set the turbulence the RANS model starts from (defaults 10 and 0.05; with a low ratio the model starts in its LES mode where the grid allows) and `--amp` the size of the
 disturbance of the start: the options with which another start than the case's quiet one can be tried. The profile printout gives the time-averaged profile (over x, z and the two halves of the channel) and compares it with the DNS rows of `reference.csv` at the eight stations. It holds the resolved
 statistics only: in the layers where the model is in its RANS mode, the stress the model carries is not in the RMS values or in −u'v', so those are expected below the DNS's there whatever the model does; the mean velocity,
 the wall shear and the bulk velocity include the modelled part.
