@@ -29,14 +29,23 @@ have to find them by trial. Each one is checked against the code or the docs of 
   the layers are removed from those wall faces, up to a quarter of the wall faces by default.
   Inviscid flow gets no prism layers, since it has no boundary layer.
 * The tetrahedral and polyhedral meshers (the Mesher row of an automated mesh; trimmed is the
-  default) grow prism layers on their walls, but their wall cells take them less well than the
-  trimmed mesh's. A polyhedral wall cell is the dual of one wall point and thin, so its stack is
-  thinned to fit: on the Rudolph part 98 % of the wall faces carry under half the planned
-  thickness (a first layer thinner than planned) and 43 of 10 221 carry none; tetrahedral wall
-  cells take them better (every one of 20 386 wall faces has its layers, 61 % of them under half
-  the planned thickness). The mesh's warnings and the quality rows say how many. The layers
-  make the polyhedral mesh slow on a part like that: 321 s, against 47 s for tetrahedra (26
-  rebuilds of the layer cells). At the same sizes polyhedra make
+  default) make their prism layers the way STAR-CCM+ does: the part's surface is inflated by the
+  thickness of the stack, the mesh is cut against the inflated surface, and the stack is
+  extruded from there back to the part, so a stack has its whole thickness wherever the surface
+  can be inflated by it. On the Rudolph part (14 layers, 17 mm in all) 99.8 % of the 23 590
+  tetrahedral wall faces and 98.5 % of the 11 318 polyhedral ones have a stack (95 % and 80 % of
+  those over half the planned thickness; the thin ones lie where another surface or the other
+  side of a thin part is close, and where a stack tapers into a wall face without one). A wall
+  face a stack cannot stand under (a sharp edge the cut chamfers, a feature thinner than a few
+  cells) is left without layers, and the mesh's warnings say how many. A part that is not
+  closed, or that touches another part or a side of the domain, or has sharp edges all over (more
+  than 3 % of its wall faces would be bare), gets its layers grown into the cut mesh instead: the
+  wall cell of a polyhedral mesh is the dual of one wall point and thin, so the stack is thinned
+  to fit (on the Rudolph part 98 % of the polyhedral wall faces carry under half the planned
+  thickness that way, 61 % of the tetrahedral ones), and the warnings say why the other way was
+  not used. The layers make a polyhedral mesh slower than a tetrahedral one only when they are
+  grown into the cut mesh (321 s on the Rudolph part, 26 rebuilds of the layer cells); made the
+  STAR way it is 73 s, against 51 s for tetrahedra. At the same sizes polyhedra make
   about 2.3 times the cells of a trimmed mesh and tetrahedra about 12 times, and they stop at
   fewer cells than the trimmed mesh's 20 million (about 3.5 million polyhedra, 19 million
   tetrahedra: both build the tetrahedra first). A run on polyhedra takes no extra pressure
@@ -52,8 +61,9 @@ have to find them by trial. Each one is checked against the code or the docs of 
   size tried, and none was clearly more accurate per cell (drag coefficients 1.11 to 1.15 on
   trimmed meshes, 1.13 to 1.17 on polyhedral and 1.14 to 1.16 on tetrahedral ones, with the
   prism layers; 1.087 in the literature for a sphere in unbounded flow). Their run times are not
-  compared yet. The polyhedral mesher stops where two parts, or a part and a side of the domain,
-  touch along a line (it says where; the tetrahedral and the trimmed mesher make that mesh).
+  compared yet. Where two parts, or a part and a side of the domain, touch along a line or at a
+  point, the polyhedral mesher makes a cell on each side of it, and the stacks stay away from
+  parts that touch.
 
 ## Solvers and packages
 

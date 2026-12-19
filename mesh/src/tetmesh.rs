@@ -37,6 +37,7 @@ use crate::build::{build, PatchSpec};
 use crate::geom::{add, cross, dot, norm, scale, sub, V3};
 use crate::octree::{bcc_lattice, solid_triangles, OctreeSpec};
 use crate::progress::{Progress, Stage};
+use crate::optimise::TetCentre;
 use crate::search::{Aabb, Bvh, SurfaceIndex};
 use crate::snap::closest_on_triangle;
 use crate::{MeshError, PatchKind, PolyMesh};
@@ -52,6 +53,10 @@ pub struct TetOptions {
     /// Sweeps of [`crate::optimise::improve`] over the faces above [`SMOOTH_LIMIT`] degrees of
     /// non-orthogonality (0 for none).
     pub smooth: usize,
+    /// Where the smoothing takes a tetrahedron's centre: [`TetCentre::Centroid`] for tetrahedra
+    /// that are made into a polyhedral mesh (its points are at their centroids), the mesh's own
+    /// rule for tetrahedra that are the cells.
+    pub centres: TetCentre,
 }
 
 /// The non-orthogonality (degrees) the smoothing brings the faces below, where it can.
@@ -59,7 +64,7 @@ pub const SMOOTH_LIMIT: f64 = 60.0;
 
 impl Default for TetOptions {
     fn default() -> TetOptions {
-        TetOptions { warp: 0.3, smooth: 30 }
+        TetOptions { warp: 0.3, smooth: 30, centres: TetCentre::Mesh }
     }
 }
 
@@ -510,7 +515,7 @@ pub fn generate_with(spec: &OctreeSpec, opts: &TetOptions, progress: &Progress) 
     })?;
     progress.at(Stage::Snap, 0.95);
     let mesh = if opts.smooth > 0 {
-        let (mesh, smoothing) = crate::optimise::improve(&mesh, SMOOTH_LIMIT, opts.smooth);
+        let (mesh, smoothing) = crate::optimise::improve_with(&mesh, SMOOTH_LIMIT, opts.smooth, opts.centres);
         report.smoothing = smoothing;
         mesh
     } else {

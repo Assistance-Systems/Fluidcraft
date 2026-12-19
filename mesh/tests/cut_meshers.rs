@@ -133,32 +133,28 @@ fn a_plate_as_thick_as_one_cell_is_cut_out_whole() {
 }
 
 #[test]
-fn two_balls_that_touch_at_a_point_are_meshed_or_refused_by_name() {
+fn two_balls_that_touch_at_a_point_make_tetrahedra_and_polyhedra() {
     let (lo, hi) = ([-1.5, -1.0, -1.0], [1.5, 1.0, 1.0]);
     let s = spec(lo, hi, 0.5, vec![("A", ball_triangles([-0.3, 0.0, 0.0], 0.3, 0.03), 0.06), ("B", ball_triangles([0.3, 0.0, 0.0], 0.3, 0.03), 0.06)]);
     let tm = tets("two balls", &s);
     let part = 2.0 * 4.0 / 3.0 * PI * 0.027;
     valid("two balls, tets", &tm.mesh, 12.0, part, 0.1);
     assert!(patch_area(&tm.mesh, "A") > 1.0 && patch_area(&tm.mesh, "B") > 1.0);
-    match dual_of("two balls", &tm) {
-        Ok(d) => {
-            valid("two balls, polyhedra", &d, 12.0, part, 0.1);
-        }
-        Err(e) => assert!(e.to_string().contains("touch"), "{e}"),
-    }
+    let d = dual_of("two balls", &tm).expect("two balls touching at a point make polyhedra");
+    valid("two balls, polyhedra", &d, 12.0, part, 0.1);
 }
 
 #[test]
-fn two_boxes_touching_along_an_edge_make_tetrahedra_and_stop_the_polyhedra_by_name() {
+fn two_boxes_touching_along_an_edge_make_tetrahedra_and_polyhedra() {
     let (lo, hi) = ([-1.5, -1.5, -1.0], [1.5, 1.5, 1.0]);
     let a = box_triangles([-0.5, -0.5, -0.3], [0.0, 0.0, 0.3]);
     let b = box_triangles([0.0, 0.0, -0.3], [0.5, 0.5, 0.3]);
     let s = spec(lo, hi, 0.5, vec![("A", a, 0.1), ("B", b, 0.1)]);
     let tm = tets("two boxes", &s);
     valid("two boxes, tets", &tm.mesh, 18.0, 2.0 * 0.15, 0.1);
-    let e = dual_of("two boxes", &tm).err().map(|e| e.to_string()).unwrap_or_default();
-    assert!(e.contains("touch along a line"), "{e:?}");
-    // the trimmed mesher makes cells there, as the error text says
+    // a point on the line has a cell on each side of it
+    let d = dual_of("two boxes", &tm).expect("two boxes touching along an edge make polyhedra");
+    valid("two boxes, polyhedra", &d, 18.0, 2.0 * 0.15, 0.1);
     let hex = fluidcraft_mesh::octree::generate(&s).unwrap_or_else(|e| panic!("two boxes, trimmed: {e}"));
     let q = quality::check(&hex.mesh);
     println!("two boxes, trimmed: {} cells, bad {}, skewness {:.2}", hex.mesh.n_cells(), q.n_bad_cells, q.max_skewness);
@@ -166,7 +162,7 @@ fn two_boxes_touching_along_an_edge_make_tetrahedra_and_stop_the_polyhedra_by_na
 }
 
 #[test]
-fn a_box_standing_on_an_edge_of_the_floor_is_meshed_or_refused_by_name() {
+fn a_box_standing_on_an_edge_of_the_floor_is_meshed() {
     // a box turned 45° about x, its lowest edge exactly on the floor: the part touches the side along a line
     let (lo, hi) = ([-1.5, -1.5, -1.0], [1.5, 1.5, 1.0]);
     let (h, c) = (0.5_f64.sqrt(), [0.0, 0.0, -1.0 + 0.3 * 2.0_f64.sqrt()]);
@@ -176,13 +172,8 @@ fn a_box_standing_on_an_edge_of_the_floor_is_meshed_or_refused_by_name() {
     let s = spec(lo, hi, 0.5, vec![("B", b, 0.1)]);
     let tm = tets("box on an edge", &s);
     valid("box on an edge, tets", &tm.mesh, 3.0 * 3.0 * 2.0, part, 0.15);
-    match dual_of("box on an edge", &tm) {
-        Ok(d) => {
-            valid("box on an edge, polyhedra", &d, 3.0 * 3.0 * 2.0, part, 0.15);
-        }
-        Err(e) => assert!(e.to_string().contains("touch along a line"), "{e}"),
-    }
-    // the trimmed mesher makes cells there, as the error text says
+    let d = dual_of("box on an edge", &tm).expect("a box on an edge of the floor makes polyhedra");
+    valid("box on an edge, polyhedra", &d, 3.0 * 3.0 * 2.0, part, 0.15);
     let hex = fluidcraft_mesh::octree::generate(&s).unwrap_or_else(|e| panic!("box on an edge, trimmed: {e}"));
     let q = quality::check(&hex.mesh);
     println!("box on an edge, trimmed: {} cells, bad {}, skewness {:.2}", hex.mesh.n_cells(), q.n_bad_cells, q.max_skewness);

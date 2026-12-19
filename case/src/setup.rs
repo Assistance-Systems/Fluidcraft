@@ -2593,7 +2593,7 @@ impl MeshLength {
 #[serde(rename_all = "snake_case")]
 pub enum Mesher {
     /// Hexahedral cells from an octree cut by the parts and snapped onto them (trimmed mesh): the
-    /// fastest per cell, and the one with prism layers.
+    /// fastest per cell.
     #[default]
     Trimmed,
     /// Tetrahedra: the octree's lattice cut along the parts, 12 to every cube of the octree.
