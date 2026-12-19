@@ -10,9 +10,9 @@
 //!   upwind weight and the shielding function stay in 0 to 1, the cells of the wall layer stay in the RANS part of
 //!   the model, the statistics and their averaging over the homogeneous directions and both halves work, and the
 //!   mean-flow momentum balance (bulk acceleration = drive − mean wall shear) holds to 1 %.
-//! * The full run (`--ignored`, hours on the CPU; made on the card with `gpu_les_bench --des`, see
-//!   `/validation/fv-des-channel-retau395/pc-run.md`) is the coarse 48 × 64 × 48 grid against the DNS of Moser,
-//!   Kim & Mansour (1999) at the stations of the LES case's `reference.csv`.
+//! * The full run is not a test: it is the coarse 48 × 64 × 48 grid against the DNS of Moser, Kim & Mansour (1999)
+//!   at the stations of `reference.csv`, made on a graphics card with `gpu_les_bench --des` (hours; the recipe and
+//!   the numbers are in `/validation/fv-des-channel-retau395/README.md`; on the CPU it would take more than a day).
 
 use fluidcraft_case::periodic::{FlowDrive, PeriodicPair};
 use fluidcraft_case::scale_resolving::{DesBase, DesVariant, ScaleResolving, Statistics};

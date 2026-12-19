@@ -1,0 +1,52 @@
+id = "fv-des-channel-retau395"
+title = "Wall-resolved channel flow with the detached-eddy models (SST-DES, SST-DDES, SST-IDDES), Re_tau = 395 (Moser, Kim & Mansour 1999)"
+
+# Physical set-up (free-form; read by the test that runs this case). The channel of fv-les-channel-retau395 with a k-omega SST detached-eddy model in place of the
+# subgrid model. Lengths in channel half-heights delta, velocities in friction velocities u_tau: Re_tau = u_tau delta / nu = 395.
+[flow]
+re_tau = 395.0
+delta = 1.0
+u_tau = 1.0
+nu = 2.5316e-3                 # 1 / 395
+driving = "constant mean pressure gradient -dp/dx = u_tau^2 / delta"
+model = "SST-DDES (Gritskevich et al. 2012); SST-IDDES and SST-DES for comparison"
+convection_momentum = "hybrid central/upwind (Travin et al. 2000), its central part plain central differencing since 2026-12-18 (a bounded central part before)"
+time_scheme = "BDF2 (PIMPLE), time step at Courant 0.5 along the flow"
+initial_turbulence = "intensity 0.05, viscosity ratio 10 (the RANS model starts from a turbulence of its own; without it its eddy viscosity starts at 1e-8)"
+
+[domain]
+size = [6.283185307, 2.0, 3.141592654]    # 2 pi delta x 2 delta x pi delta, as the DNS
+boundaries = "periodic in x and z; no-slip walls at y = 0 and 2 delta"
+initial = "Reichardt's mean profile with a repeatable disturbance of the cross-stream velocity"
+
+# Wall units: dx+ = 2 pi 395 / nx, dz+ = pi 395 / nz; y graded from the walls to a first cell at y+ < 1
+[[run]]
+name = "coarse"
+cells = [48, 64, 48]           # dx+ 52, dz+ 26
+first_cell_y_plus = 0.8
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "VAL-DES"
+tests = "Detached-eddy models in a wall-resolved channel: mean velocity in wall units, Reynolds stresses and the friction against DNS, and where in the channel the model is in its LES mode; the quick tier runs the SST-DES, SST-DDES and SST-IDDES models on a small channel (momentum balance, weights, wall layer in RANS); the full runs are made on a graphics card (README.md)"
+doc = ""
+runner = "cargo-test"
+
+# Quick: the small periodic channel (16 x 24 x 16, one time unit, about three flow-through times, about 50 s for the three variants): the case builds from the contract, the drive is
+# the one asked, the fields stay finite, the upwind weight and the shielding function stay in 0 to 1, the wall layer stays in the RANS part of the model, the statistics are averaged over
+# x, z and both halves, and the mean-flow momentum balance (bulk acceleration = drive - mean wall shear) holds to 1 %.
+[[harness.run]]
+grid = "smoke-16x24x16"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "des_channel_retau395"
+filter = "quick_a_small_periodic_channel_runs_with_each_detached_eddy_model_and_its_momentum_balances"
+
+# The earlier smoke run of the DES variants.
+[[harness.run]]
+grid = "smoke-des-variants"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "les_des"
+filter = "des_variants_run_a_few_finite_steps"

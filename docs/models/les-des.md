@@ -294,7 +294,7 @@ resolved, and a RANS-quality grid in the boundary layers (Spalart 2001).
 
 ## Validation
 
-**LES: partial; DES, DDES, IDDES and SAS: not validated yet.**
+**LES: partial; DES, DDES and IDDES: partial (the wall-resolved channel; the separated flow of `fv-ddes-backstep` is not run); SAS: not validated yet.**
 
 * `validation/fv-les-decaying-isotropic` (Comte-Bellot & Corrsin 1971) runs: 32³ cells, WALE and Smagorinsky, a random solenoidal start with the
   measured spectrum at x/M = 42, compared at 98 and 171 below the box's cut-off (`fv/tests/les_decaying_isotropic.rs`, about 4 minutes). With the plain central
@@ -314,6 +314,13 @@ resolved, and a RANS-quality grid in the boundary layers (Spalart 2001).
   differencing with the same model. Energy at the end over the exact solution's (molecular viscosity only), at rest and carried along at ten times the vortex's speed:
   the blend 0.799 and 0.425 (0.729 and 0.075 with the bounded central part it had until 2026-12-18), plain central differencing 0.851 and 0.852, the bounded scheme
   0.713 and 0.114; SST-DES and SST-IDDES at ten times the speed 0.428 and 0.425 against 0.864 and 0.852.
+* `validation/fv-des-channel-retau395` (the channel of the LES case with the detached-eddy models; `fv/tests/des_channel_retau395.rs` for its quick tier, 50 s, the three models on a small mesh, each holding the mean-flow momentum balance to 0.3 %) was run on the 4070 Ti for
+  each of SST-DDES, SST-IDDES and the original SST-DES (48 × 64 × 48, 64-bit numbers, 50 time units, the statistics of the last 25, one realisation each; `gpu_les_bench --des`). Each model does what its design says, and none gives the DNS.
+  **SST-DDES stays a RANS model** in the whole attached channel (bulk velocity 17.86 against the DNS's 17.54, +1.8 %, mean velocity within 4.1 %, no resolved fluctuations: the shielding function keeps the model's own
+  viscosity), so the run checks its RANS branch and not the LES branch, which a DDES does not enter from a quiet start. **SST-IDDES goes into LES mode** (a RANS layer to y⁺ 23, handing over to LES between y⁺ 25 and 60) and keeps resolved eddies, with a log-layer
+  mismatch: bulk velocity +10.1 % and still falling at t = 50, mean velocity 13 to 16 % high at y⁺ 50 to 100 (the shift is built up where the model hands its stress over to the resolved eddies; the stresses add up to what the momentum
+  balance asks within 3.5 %), resolved −u′v′ within 3.3 % of the DNS's from y⁺ 100. **The original SST-DES turns to LES from y⁺ 35 and grows its eddies only after t = 30** (modelled-stress depletion until then): bulk velocity +25.5 % and still falling at t = 50, mean velocity up to +51.6 %, and a flow that
+  overshoots (bulk velocity 26.5 at t = 34, wall shear 1.4 to 1.5) instead of settling. **The plain central part of the blend matters in the channel:** with the bounded one of before 2026-12-18 the SST-DES run keeps no resolved fluctuation at all (bulk velocity +59.8 %, a smooth flow without turbulence), and the SST-IDDES run is 1.6 points further off in bulk velocity (+11.7 %) with its resolved v′ and −u′v′ 2.6 to 9 points further from the DNS's at every station. Status **partial**.
 * `validation/fv-les-cylinder-re3900` (Parnaudeau et al. 2008) and `validation/fv-ddes-backstep` (Driver & Seegmiller 1985) are skeletons whose quick tier runs the
   smoke tests in `fv/tests/les_des.rs`.
 * With a free surface: `validation/vof-standing-wave-viscous-decay` (exact viscous decay of a standing wave, Lamb; Chandrasekhar; Prosperetti) runs every model on a
@@ -339,6 +346,9 @@ attached boundary layer, and more).
   that matters in a real shear layer is what `validation/fv-ddes-backstep` is for; it is not run yet. DES on Spalart–Allmaras takes the same blend through the
   same operator and was not measured in the box (its initial turbulence gives the box almost no eddy viscosity, so the blend is mostly upwind there).
 * IDDES uses Gritskevich et al.'s cell size without the wall-normal step of Shur et al.
+* A DDES or IDDES that starts from a quiet field in an attached wall-resolved channel does not give the LES the grid could carry: the DDES stays in RANS (the shielding function is 0 where the model's viscosity is large), and the IDDES
+  hands over to LES with a log-layer mismatch of 2 to 3 u_τ (`validation/fv-des-channel-retau395`). Only a quiet start was run; whether a DDES keeps resolved eddies that the start already has is not known. The original DES (no shielding)
+  loses the stress where it turns to LES (the same case).
 * The dynamic model averages its coefficient locally (no homogeneous directions) and clips
   backscatter.
 * The statistics are cell fields: no wall-face means (mean friction), spectra or spanwise

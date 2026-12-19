@@ -2250,7 +2250,7 @@ The quick runs of the nine cases (`vof-interface-damping-stratified`, `vof-des-h
 switches, the damping and the restart on small closed boxes. Of the benchmarks only one is built (the others need periodic
 spans or the full geometries and hours of a workstation): `fv-les-decaying-isotropic`, whose quick tier is a run of 2 to 4 minutes compared
 with the Comte-Bellot & Corrsin spectra (below, **partial**); the other eight are compared with no measurement and stay not
-validated. A tenth case, `vof-dam-break-scale-resolving`, runs the models on a measured free-surface flow (the dam break of Martin & Moyce, below, **partial**). The published reattachment length of the Driver & Seegmiller step (6.26 ± 0.10 H) and the Strouhal
+validated. A tenth case, `vof-dam-break-scale-resolving`, runs the models on a measured free-surface flow (the dam break of Martin & Moyce, below, **partial**), and an eleventh, `fv-des-channel-retau395`, runs the detached-eddy models in the wall-resolved channel against the DNS (below, **partial**). The published reattachment length of the Driver & Seegmiller step (6.26 ± 0.10 H) and the Strouhal
 number of the Lyn et al. square cylinder are in the cases' `reference.csv`.
 
 `fv-les-channel-retau395` builds from the case contract (periodic pairs in x and z, a pressure-drop drive of u_τ²/δ, WALE, time
@@ -2260,7 +2260,7 @@ torroja.dmt.upm.es mirror) are in `reference.csv`. The runs made so far are clou
 step takes the case's initial speed as its reference (a channel started at 1 m/s runs at a Courant number above 2 along the flow):
 the tests set their own step. The decaying isotropic turbulence case and an exact free-surface case (standing-wave decay with the
 scale-resolving model on) are built and run, in the next two sections. The rule for these models is **met, partial**: the wall-resolved LES channel
-is partial (the full-size run, above), the free-surface baseline misses the exact decay, and the dam break is a check of the coupling more than of the turbulence.
+is partial (the full-size run, above), the wall-resolved DES channel is partial (below), the free-surface baseline misses the exact decay, and the dam break is a check of the coupling more than of the turbulence.
 
 The momentum convection of LES and DES is checked against an exact solution that does not depend on the speed of the mean flow: a two-dimensional
 Taylor–Green vortex of 8 cells per wavelength that decays by viscosity, at rest and carried along at ten times its own speed
@@ -2326,6 +2326,27 @@ model is on (ν_t above 2 ν somewhere in the water, below 1e-2 m²/s). Every mo
 0.18 s, so the front moves by 0.3 to 0.8 points between the laminar run and any model, and a model with an eddy viscosity wrong by a factor of two would pass. The mesh is one cell thick, so an LES has no third direction to resolve. It is a check
 of the coupling with the interface, the wall treatment and the time stepping against a measurement; the cases where the turbulence decides (`vof-des-hydraulic-jump`, `vof-les-plunging-breaker`: Murzyn & Chanson 2009, Ting & Kirby 1995) have their measurements in figures and no open table.
 One grid only (the laminar case's 8, 16, 32 family and its long tank were not run with the models), and Spalart–Allmaras DES is not in the run.
+
+### Detached-eddy models in the wall-resolved channel (`fv-des-channel-retau395`, partial)
+
+The channel of `fv-les-channel-retau395` (Re_τ 395, 48 × 64 × 48 cells, Δx⁺ 52 and Δz⁺ 26, the first cell at y⁺ 0.8, driven by a constant pressure gradient) with each k-ω SST detached-eddy model in place of the subgrid model, against the DNS of Moser, Kim & Mansour (1999)
+(bulk velocity 17.545). Three runs of 50 time units (15 649 steps, dt 0.00319) on the RTX 4070 Ti through Mesa's Dozen layer in WSL2, 64-bit numbers, 2026-12-18/19, one realisation each, the statistics from t = 25 to 50 (783 samples). The RANS model starts
+from a turbulence of its own (intensity 0.05, viscosity ratio 10). A run on the card takes 60 to 72 minutes; a CPU run would take about 23 hours (so none was made), and the card reproduced its own IDDES run to every digit.
+
+| Model | Bulk velocity at t = 50 | Mean wall shear (1 when settled) | U⁺ against the DNS, y⁺ 5 to 300 | Resolved fluctuations | LES region at the end |
+|---|---|---|---|---|---|
+| SST-DDES | 17.863 (+1.8 %) | 1.001 | −1.8 to +4.1 % | none (v′, w′ and −u′v′ print as 0.0000 at every station) | nowhere: 0 % of the volume, the shielding function 0 in every layer |
+| SST-IDDES | 19.325 (+10.1 %, still falling) | 1.041 | +2.5 to +16.2 % | yes: −u′v′ within 3.3 % from y⁺ 100 and u′ within 1.4 % from y⁺ 200, v′ and w′ 11 to 80 % short | from y⁺ 25, 91.4 % of the volume |
+| SST-DES | 22.025 (+25.5 %, not steady) | 1.190 | +7.0 to +51.6 % | yes, but only after t = 30; v′ and w′ 58 to 94 % short to y⁺ 100, u′ up to +264 % in the core | from y⁺ 35, 91.4 % of the volume |
+
+**Partial: each model does what its design says, and none gives the DNS.** SST-DDES stays a RANS model in the whole attached channel: its shielding function is 0 where the model's own viscosity is large, so the disturbance of the start dies and the flow settles to the steady
+solution of the SST model (the mean velocity 4 % high at most). It checks the RANS branch, not the LES branch, which a DDES does not enter from this start. SST-IDDES goes into LES mode (a RANS wall layer to y⁺ 23, handing over to LES between y⁺ 25 and 60) and keeps resolved eddies,
+with a log-layer mismatch: the mean velocity is 2 to 3 u_τ too high from y⁺ 50 on, the shift built up between y⁺ 15 and 50 where the model hands its stress over to the resolved eddies (the resolved, modelled and viscous stresses add up to the stress the momentum balance asks within 3.5 %, so
+the total stress is right and what is off is how it is divided between the model and the resolved eddies), and the run was still falling at t = 50. The original SST-DES, which has no shielding, turns to LES from y⁺ 35 and has no resolved eddies until t ≈ 31 (the modelled-stress depletion that DDES and IDDES were made against): its eddy viscosity is 3.7 to 5.5 times the
+molecular where a RANS log layer has 16 to 43, so the mean velocity gradient steepens and the bulk velocity climbs to 26.5; the eddies that then grow overshoot the wall shear (1.4 to 1.5 at t = 37 and 45), and at t = 50 the bulk velocity (22.0) is still falling by 0.2 per time unit, so the statistics are those of a transition, not of a settled flow. **The central part of the hybrid scheme matters most here:** the same SST-DES run with the bounded central part of before 2026-12-18 keeps no resolved fluctuation at all (v′, w′ and −u′v′ print as 0.0000 at every station; the bulk velocity rises to 28.0, +59.8 %, and is still rising; the mean velocity is up to +75.8 % high), where the plain central part lets the eddies grow after t = 30 (the two runs agree to 0.01 in bulk velocity until t = 26); the SST-IDDES differs little between the two (bulk velocity +10.1 % with the plain central part, +11.7 % with the bounded one, the resolved v′ and −u′v′ 2.6 to 9 points closer to the DNS's at every station with the plain one).
+
+Not done: a run from a start that already has resolved eddies (the case's start is quiet, and the DDES keeps to the RANS branch it starts in), a second grid, a CPU run, and the attribution of the IDDES's mismatch (grid, cell size, blending, or the upwind half of the hybrid scheme, 0.45 in the layer where it switches).
+The profile printout holds the resolved statistics only; the end-of-run layer table (`gpu_les_bench --des ... --profile`) gives the model's share. In 32-bit numbers a wall-resolved DES is off the CPU's (`docs/models/les-des.md`), so the runs are in 64-bit. Details, the three profiles against the DNS rows and the layer tables: `validation/fv-des-channel-retau395/README.md`.
 
 ### Scale-resolving turbulence on the GPU (finite-volume solver, `gpu` feature)
 
@@ -2598,6 +2619,7 @@ since.
 | LES | `fv-les-channel-retau395` | Moser, Kim & Mansour (1999), Phys. Fluids 11 | Mean velocity and Reynolds stresses at Re_τ 395 | Not validated yet: the case runs (quick tier: 105 steps, momentum balance within 0.3 %) and its DNS rows are in `reference.csv`; at 32 × 48 × 32 with plain central differencing the bulk velocity is +1.3 % and the mean velocity within 6 % of the DNS, the streamwise fluctuations 23 to 36 % high near the wall (the bounded scheme LES had before: +38 % at 48 × 64 × 48); the full-size run waits for the workstation |
 | LES | `fv-les-cylinder-re3900` | Parnaudeau et al. (2008), Phys. Fluids 20 | Recirculation length, wake profiles | Not validated yet |
 | DES (DDES) | `fv-ddes-backstep` | Driver & Seegmiller (1985), AIAA J. 23; NASA TMR | Reattachment length x_r/H 6.26 ± 0.10 | Not validated yet |
+| DES (SST-DES, DDES, IDDES) | `fv-des-channel-retau395` | Moser, Kim & Mansour (1999), Phys. Fluids 11 | Mean velocity and Reynolds stresses at Re_τ 395 with the detached-eddy models | **Partial** (48 × 64 × 48, the 4070 Ti, 64-bit, t = 25 to 50: SST-DDES stays RANS, bulk velocity +1.8 %, U⁺ within 4.1 %, no resolved eddies; SST-IDDES in LES mode, bulk velocity +10.1 % and falling, U⁺ up to +16.2 % (log-layer mismatch), −u′v′ within 3.3 % from y⁺ 100; SST-DES in LES from y⁺ 35 with eddies only after t = 30, bulk velocity +25.5 % and falling, not steady; with the bounded central part of before the DES fix the SST-DES keeps no resolved eddies at all, bulk velocity +59.8 %, and the SST-IDDES is at +11.7 %) |
 | Non-Newtonian: power law | `fv-power-law-channel` | Exact plane Poiseuille profile of a power-law fluid | Velocity profile and pressure gradient, n = 0.5 and 1.5 | **Verified** (velocity within 0.92 % and 0.47 % of the mean speed, pressure gradient +0.33 % and +0.24 %; the same on the GPU, with the same numbers) |
 | Non-Newtonian: Bingham | `fv-bingham-channel` | Exact Bingham plane Poiseuille flow with a plug | Plug width, velocity, pressure gradient | **Verified** (velocity within 0.31 % of the plug speed, pressure gradient −0.68 %, plug width exact; the same on the GPU, with the same numbers) |
 | Non-Newtonian: power law | `fv-power-law-cavity` | Neofytou (2005), Adv. Eng. Softw. 36 | Centreline velocities of the lid-driven cavity | Not validated yet: reference to be digitised |
