@@ -1,0 +1,14 @@
+# Asserted by fv/tests/compressible_sst.rs:
+#   box, beta omega0 t = 2.5, Courant 0.8: |k/k_exact - 1| and |omega/omega_exact - 1| < 5e-3
+#     (measured k +1.21e-3, omega +9.48e-4 in 394 steps); with Courant 0.4 (787 steps) the errors are below
+#     0.6 of those (measured +6.05e-4 and +4.74e-4): first order in the time step
+#   uniform stream, 40 cells: worst k and omega error along the channel < 7 % (measured 3.96 % and 3.68 %),
+#     and below 0.65 of the 20-cell error (measured 6.29 % and 5.89 %): first-order upwind
+#   case channel, 40 cells, through the case solver: worst k and omega error < 7 % (measured 4.15 % and 3.86 %),
+#     omega at the outlet cell below a quarter of its inlet value (measured 0.20)
+#   every cell of the box alike to 1e-12, and the gas at rest to 1e-9
+[decay]
+box_error_max = 5e-3
+stream_error_max_40_cells = 0.07
+stream_ratio_fine_over_coarse_max = 0.65
+case_channel_error_max = 0.07

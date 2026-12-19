@@ -1,0 +1,102 @@
+id = "ns-sst-flat-plate-2dzph"
+title = "k-ω SST in the density-based solver: supersonic flat plates at Mach 2 and 5 (NASA TMR 2DZPH)"
+
+# Physical set-up of the Turbulence Modeling Resource's case 2DZPH (zero-pressure-gradient flat plate at high Mach number).
+# The test fv/tests/compressible_sst_plate.rs builds the meshes and asserts the limits itself.
+gas = "air, gamma 1.4, Sutherland's law (1.716e-5 Pa s at 273.15 K, S 110.4 K), Prandtl number 0.72, turbulent Prandtl number 0.9"
+free_stream = "static temperature 300 K, Reynolds number 15e6 per metre (the Resource's case), k = 9e-9 a^2, omega = 1e-6 a^2 rho / mu"
+model = "k-ω SST (Menter, Kuntz & Langtry 2003) wall-resolved: k = 0 on the wall, omega = 6 nu / (beta1 d^2) in the wall cells; fully turbulent from the leading edge"
+numerics = "HLLC with the HLLE switch, Venkatakrishnan limiter (first order for the first 300 iterations), first-order upwind k and omega, local time steps at Courant 0.8, run until the friction at three quarters of the plate changes by less than 2e-4 per 2000 iterations"
+wall = "isothermal at the Resource's wall temperature: T_w/T_inf 1.712 at Mach 2 (the recovery temperature of the Resource's adiabatic plate), 2.725 and 5.45 at Mach 5 (5.45 the recovery temperature)"
+domain = "a slip floor 0.05 m ahead of the plate; free stream at the inlet and the top, supersonic outflow"
+
+[[plate]]
+name = "mach-2"
+mach = 2.0
+wall_over_free_stream = 1.712
+cells = [160, 60]
+length_m = 1.0
+height_m = 0.1
+first_cell_m = 8.0e-6
+first_cell_y_plus = "0.9 to 1.1 from Re_theta 2000 on"
+
+[[plate]]
+name = "mach-2-fine-wall"
+mach = 2.0
+wall_over_free_stream = 1.712
+cells = [160, 80]
+length_m = 1.0
+height_m = 0.1
+first_cell_m = 2.0e-6
+first_cell_y_plus = "about 0.25"
+
+[[plate]]
+name = "mach-5-warm"
+mach = 5.0
+wall_over_free_stream = 2.725
+cells = [200, 64]
+length_m = 1.6
+height_m = 0.2
+first_cell_m = 1.8e-5
+first_cell_y_plus = "0.9 to 1.2 from Re_theta 2000 on"
+
+[[plate]]
+name = "mach-5-insulated"
+mach = 5.0
+wall_over_free_stream = 5.45
+cells = [200, 64]
+length_m = 2.0
+height_m = 0.25
+first_cell_m = 4.3e-5
+first_cell_y_plus = "0.95 to 1.12 from Re_theta 2000 on"
+
+[harness]
+solver = "fv"
+status = "partial"   # skin friction 4.7 to 5.2 % below CFL3D's SST-Vm at y+ about 1, 1.8 % (mean) at y+ 0.25 on the Mach 2 plate (target for validated: within 3 % with the wall resolved), the same dependence on the first cell as the incompressible solver (README)
+work_package = "Model 1: compressible k-ω SST"
+tests = "Skin friction and the u+ profile of the density-based solver's k-ω SST on the NASA TMR supersonic flat plates (Mach 2 and 5, three wall temperatures) against van Driest II and the Resource's CFL3D results"
+doc = "VALIDATION.md#compressible-k-ω-sst-supersonic-flat-plates-nasa-tmr-2dzph"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "van-driest-file"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "compressible_sst_plate"
+filter = "van_driest_ii_reproduces_the_resources_file"
+
+[[harness.run]]
+grid = "mach2-160x60"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "compressible_sst_plate"
+filter = "the_plate_at_mach_2_has_the_friction"
+ignored = true
+# about 5 minutes on 4 cores with --release; the test asserts the limits
+
+[[harness.run]]
+grid = "mach5-warm-200x64"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "compressible_sst_plate"
+filter = "the_warm_plate_at_mach_5"
+ignored = true
+# about 5 minutes on 4 cores with --release
+
+[[harness.run]]
+grid = "mach5-insulated-200x64"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "compressible_sst_plate"
+filter = "the_insulated_plate_at_mach_5"
+ignored = true
+# about 4 minutes on 4 cores with --release
+
+[[harness.run]]
+grid = "mach2-fine-wall-160x80"
+tier = "full"
+package = "fluidcraft-fv"
+test = "compressible_sst_plate"
+filter = "fine_wall_mesh"
+ignored = true
+# about 9 minutes on 4 cores with --release

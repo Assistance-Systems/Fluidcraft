@@ -1,0 +1,40 @@
+id = "ns-sst-decay-exact"
+title = "k-ω SST in the density-based solver: decay of k and ω against the exact solution"
+
+# Far from walls (F1 = 0) and without shear the two equations are dk/dt = -β* ω k and dω/dt = -β₂ ω² along the
+# gas's path: ω = ω₀ / (1 + β₂ ω₀ t), k = k₀ (1 + β₂ ω₀ t)^(-β*/β₂), β* = 0.09, β₂ = 0.0828.
+gas = "air, gamma 1.4, constant viscosity 1.8e-5 Pa s, Prandtl number 0.72 (the case channel: Sutherland's law)"
+box = "2 x 2 x 2 cells, slip walls all round, gas at rest, k0 = 5 m2/s2, omega0 = 200 1/s, to beta omega0 t = 2.5"
+stream = "20 and 40 cells along 2 m, Mach 0.3 at 300 K and 1 bar, k0 = 1, omega0 = 2400, four flow-through times"
+case_channel = "40 cells along 2 m through the case solver (wind-tunnel template, k-ω SST, steady), intensity 1 %, viscosity ratio 40: k0 = 1.627, omega0 = 2560"
+
+[harness]
+solver = "fv"
+status = "verified"
+work_package = "Model 1: compressible k-ω SST"
+tests = "Source terms and first-order upwind transport of k and ω in the density-based solver against the exact decay solution, in time and along a stream, and through the case solver"
+doc = "VALIDATION.md#compressible-k-ω-sst-decay-of-k-and-ω-against-the-exact-solution"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "box-2x2x2"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "compressible_sst"
+filter = "decay_in_time"
+
+[[harness.run]]
+grid = "stream-20-40"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "compressible_sst"
+filter = "decay_along_a_uniform_stream"
+
+[[harness.run]]
+grid = "case-channel-40"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "compressible_sst"
+filter = "exact_decay_along_its_channel"
+# Runs as `cargo test --release -p fluidcraft-fv --test compressible_sst`; the tests assert the tolerances
+# (fv/tests/compressible_sst.rs).

@@ -47,9 +47,12 @@ format or the command layer. The Windows package carries the newest version's no
   a restart file carries ρk, ρω and the eddy viscosity the next time step is sized with, so a restart goes on bit for bit. The case check `physics.density_based_turbulence` now lets k-ω SST through (its fix
   gives k-ω SST, the other models are still refused); switching a case to the density-based solver still makes the flow inviscid, and k-ω SST is picked afterwards. New page
   [docs/models/compressible-sst.md](docs/models/compressible-sst.md); the user guide's supersonic chapter and the texts of the Studio, the command layer and the report say it.
-  Checks so far: the model's exact decay in time (a closed box: k and ω within 0.1 % of ω = ω₀/(1 + βω₀t), k = k₀(1 + βω₀t)^(−β*/β), the error halving with the time step) and along a uniform
-  stream (first order in the cell size), and a Mach 2 plate case that runs through the case solver (friction 3.8 times the laminar one on the same mesh, y⁺ on the plate, the checkpoint). **Not
-  validated against measurements yet**: the compressible flat-plate cases (against the incompressible solver and the NASA Turbulence Modeling Resource's supersonic plates) and the GPU path follow.
+  Checks (four new cases in `VALIDATION.md`): the exact decay of k and ω in time (a closed box: within 0.12 % of ω = ω₀/(1 + β₂ω₀t), k = k₀(1 + β₂ω₀t)^(−β*/β₂) at Courant 0.8, half of
+  that at 0.4) and along a stream (first order in the cell size: worst 6.3 % at 20 cells, 4.0 % at 40, also through the case), a Mach 2 plate through the case solver (friction 3.8 times the laminar
+  one, y⁺ on the plate, restart bit for bit), and the **supersonic flat plates of the NASA Turbulence Modeling Resource (2DZPH)** at Mach 2 and 5 against van Driest II and the Resource's CFL3D
+  (SST-Vm): with the first cell at y⁺ about 1 the skin friction is 4.7 to 5.2 % below CFL3D's on all three plates (the same at Mach 2 and 5 and for wall temperatures of 1.7 to 5.5 times the
+  free stream's, u⁺ 3 to 4 % high), 1.8 % below with the first cell a quarter as high (y⁺ 0.25, u⁺ 1.1 to 1.3 % high); the pressure-based solver's SST, which has the same wall cells, shows
+  the same dependence on the first cell (4.3 % low at y⁺ 1, 2.2 % at 0.25). Status partial. The GPU path follows.
   It has no transition model, no ⅔ρk terms and no compressibility correction (as the "m" variants of the Turbulence Modeling Resource).
 - **The Eulerian two-fluid model on the GPU path is measured on a real graphics card.** On an NVIDIA GeForce RTX 4070 Ti (12 GB) through Direct3D 12 and Mesa's Dozen Vulkan layer in WSL2,
   a step of the bubble column of `gpu_eulerian_bench` at 524 288 cells takes 0.73 to 1.02 s in 64-bit numbers, 0.54 to 0.83 s with the mixed pressure solve and 0.22 to 0.28 s in 32-bit
@@ -109,6 +112,12 @@ format or the command layer. The Windows package carries the newest version's no
   0.114); at rest 0.799 against 0.729 (central 0.851). What stays below plain central differencing is the blend's own upwind part. **Runs of a DES change.** The
   fingerprints of the three DES runs in `local_viscosity_unchanged` and the DES runs in `turbulence_zoo_case` and `vof_turbulence_unchanged` were taken again
   (the others kept theirs). The DES backstep (`fv-ddes-backstep`) that shows what it does in a shear layer is not run yet. See [LES and DES](docs/models/les-des.md).
+
+### Fixed
+- **A restart of a transient run with the density-based solver continues with the right Runge–Kutta step count.** The checkpoint stored the number of time steps the run had taken
+  where the solver's count of Runge–Kutta steps belongs, so a restarted transient run (and a transient case read from a checkpoint) started its count from the wrong number and was not the run it
+  continued. The checkpoint now carries both (older checkpoints are read as before). The new test `a_transient_case_runs_the_sod_shock_tube_through_the_solver_contract`
+  (Sod's shock tube through the case solver: density L1 error 0.0052, the plateaus within 0.02 %, mass conserved to 4·10⁻¹⁵) checks the restart bit for bit.
 
 ## [0.12.0] – 2026-12-19
 

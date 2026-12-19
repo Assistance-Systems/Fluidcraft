@@ -60,7 +60,7 @@ fn decay_in_a_box(cfl: f64, t_end: f64) -> (f64, f64, f64) {
 
 #[test]
 fn k_and_omega_decay_in_time_as_in_the_exact_solution() {
-    // βω₀ t = 2.5: ω falls to under a third and k to under a quarter
+    // βω₀ t = 2.5: ω falls to 0.286 of its start value and k to 0.256
     let t_end = 2.5 / (BETA[1] * 200.0);
     let (ek, ew, steps) = on_one_thread(|| decay_in_a_box(0.8, t_end));
     let (ek2, ew2, steps2) = on_one_thread(|| decay_in_a_box(0.4, t_end));
@@ -116,6 +116,76 @@ fn k_and_omega_decay_along_a_uniform_stream_as_in_the_exact_solution() {
     assert!(wf.0 < 0.07 && wf.1 < 0.07, "{wf:?}");
     // first-order upwind: half the cell, about half the error
     assert!(wf.1 < 0.65 * wc.1 && wf.0 < 0.65 * wc.0, "{wc:?} -> {wf:?}");
+}
+
+/// The decay along a stream once more, now as a case: a channel with the free-stream end the template's
+/// inlet turns into, k-ω SST, steady. The inlet's k and ω come from the intensity (1 %) and a viscosity
+/// ratio of 40, as the case works them out; they fall along the channel as in the exact solution.
+#[test]
+fn a_case_with_k_omega_sst_has_the_exact_decay_along_its_channel() {
+    use fluidcraft_case::setup::templates::wind_tunnel;
+    use fluidcraft_case::setup::{material, BoundaryKind, EquationOfState, InletTurbulence, SetupEdit, Time, Turbulence};
+    use fluidcraft_case::solver::Solver;
+    use fluidcraft_fv::compressible::{solver::GasSolver, FluxScheme};
+    let (nx, length, p_abs, t, mach) = (40usize, 2.0, 1e5, 300.0, 0.3);
+    let mut setup = wind_tunnel("part.stl".into(), 1.0, 10.0, material("Air").unwrap());
+    setup
+        .apply(SetupEdit::SetPhysics {
+            name: "Fluid".into(),
+            time: Some(Time::Steady),
+            turbulence: Some(Turbulence::KOmegaSst),
+            wall_treatment: None,
+            gravity: None,
+            gravity_off: false,
+            phases: None,
+            initial: None,
+            equation_of_state: Some(EquationOfState::air()),
+            reference_pressure: None,
+        })
+        .unwrap();
+    let gauge = p_abs - EquationOfState::SEA_LEVEL_PRESSURE;
+    let ends = &mut setup.regions.0[0].boundaries.0;
+    ends[0].kind = BoundaryKind::FreeStream { mach, direction: [1.0, 0.0, 0.0], pressure: gauge, temperature: t };
+    ends[1].kind = BoundaryKind::Outlet { pressure: gauge };
+    // a viscosity ratio of 40 keeps ω small enough that a cell of the 40 along the channel holds a quarter of its fall
+    let mut inlet = InletTurbulence::auto(1.0, 1e-5);
+    inlet.viscosity_ratio.set(40.0);
+    ends[0].turbulence = Some(inlet.clone());
+    let mesh = BlockMesh::new_2d(nx, 1, [0.0, 0.0], [length, 0.05], 0.05)
+        .side(0, "domain/x-", PatchKind::Patch)
+        .side(1, "domain/x+", PatchKind::Patch)
+        .side(2, "domain/y-", PatchKind::Wall)
+        .side(3, "domain/y+", PatchKind::Wall)
+        .build()
+        .unwrap();
+    on_one_thread(|| {
+        let mut s = GasSolver::from_setup(&setup, "Tunnel", mesh, FluxScheme::Hllc).unwrap();
+        assert!(s.name().contains("k-ω SST"), "{}", s.name());
+        // the inlet's turbulence, as the case worked it out
+        let (gas, mu) = (s.euler.gas, s.euler.viscous.unwrap().mu);
+        let speed = mach * gas.sound_speed(t);
+        let nu = mu.at(t) / gas.density(p_abs, t);
+        let (k0, w0) = inlet.k_omega(speed, nu);
+        for _ in 0..3000 {
+            s.begin_step(1.0).unwrap();
+            s.outer_iter(&[]).unwrap();
+            s.end_step().unwrap();
+        }
+        let f = s.fields();
+        let (k, w) = (f.cell_values(0, "Turbulent kinetic energy").unwrap().to_vec(), f.cell_values(0, "Specific dissipation rate").unwrap().to_vec());
+        let x: Vec<f64> = s.euler.mesh.mesh.cell_centres().iter().map(|c| c[0]).collect();
+        let (mut worst_k, mut worst_w) = (0.0f64, 0.0f64);
+        for c in (0..nx).step_by(5) {
+            let (ke, we) = exact(k0, w0, x[c] / speed);
+            let (ek, ew) = (k[c] / ke - 1.0, w[c] / we - 1.0);
+            println!("x {:.3}: omega {:.1} (exact {we:.1}, {ew:+.3e}), k {:.4} (exact {ke:.4}, {ek:+.3e})", x[c], w[c], k[c]);
+            (worst_k, worst_w) = (worst_k.max(ek.abs()), worst_w.max(ew.abs()));
+        }
+        println!("case with k-omega SST: k0 {k0:.4}, omega0 {w0:.1}; worst error k {worst_k:.3e}, omega {worst_w:.3e}");
+        assert!(worst_k < 0.07 && worst_w < 0.07, "k {worst_k}, omega {worst_w}");
+        // omega falls by a factor of about five along the channel: the check is not of a uniform field
+        assert!(w[nx - 1] < 0.25 * w0, "omega {} against {w0}", w[nx - 1]);
+    });
 }
 
 /// The wind-tunnel template as a case on the density-based solver: a Mach 2 free stream at 300 K and

@@ -1,0 +1,3 @@
+case,metric,value,lo,hi,source
+plate,friction_drag_ratio_sst_over_laminar,,2.0,,"No published value: a turbulent boundary layer carries several times the friction of the laminar one at the same Reynolds number. The lower bound is a regression bound, the run gives 3.78 on this coarse mesh (laminar 0.0834 N, k-omega SST 0.3148 N)"
+plate,restart_difference_after_one_step,0.0,,,"Exact: a restart file written by a run and read into a fresh solver of the same case continues the run bit for bit, ρk and ρω included (compared with ==)"

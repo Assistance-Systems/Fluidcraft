@@ -1,0 +1,4 @@
+case,metric,value,lo,hi,source
+decay,omega_over_omega0_at_beta_omega0_t_2.5,0.2857,,,"Exact: omega/omega0 = 1/(1 + beta2 omega0 t) with beta2 omega0 t = 2.5 (Menter, Kuntz & Langtry 2003 / NASA TMR SST-2003 destruction terms; F1 = 0 so beta = beta2 = 0.0828)"
+decay,k_over_k0_at_beta_omega0_t_2.5,0.2562,,,"Exact: k/k0 = (1 + beta2 omega0 t)^(-beta*/beta2) with beta* = 0.09, same time (the two equations integrate in closed form)"
+decay,omega_over_omega0_along_the_case_channel_end,0.2,,,"Exact at x = 2 m of the case channel (k0 1.627, omega0 2560 1/s, speed 104.2 m/s, t = x/U): 1/(1 + 0.0828 x 2560 x 0.0192) = 0.197"

@@ -669,6 +669,9 @@ impl Checkpointable for GasSolver {
         w.u64("steps", self.steps as u64);
         w.f64("largest", self.largest);
         w.f64("time", self.euler.time);
+        // the Runge-Kutta steps taken: a run in time takes several of them for each step of the run, and the first
+        // ones are first order
+        w.u64("rk_steps", self.euler.steps as u64);
         let flat: Vec<f64> = self.euler.cons.iter().flatten().copied().collect();
         w.f64s("conserved", &flat);
         if let Some(s) = &self.euler.turbulence {
@@ -718,7 +721,8 @@ impl Checkpointable for GasSolver {
             }
         }
         self.steps = r.u64("steps")? as usize;
-        self.euler.steps = self.steps;
+        // a steady run takes one iteration for each step; files from before the count was kept have the steps of the run
+        self.euler.steps = if r.has("rk_steps") { r.u64("rk_steps")? as usize } else { self.steps };
         self.largest = r.f64("largest")?;
         // files written before runs in time have no time
         self.euler.time = if r.has("time") { r.f64("time")? } else { 0.0 };
