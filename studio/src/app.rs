@@ -331,6 +331,14 @@ impl SceneContext {
     }
 }
 
+/// Put a case that was just made with the default objects on the pressure-based finite-volume
+/// solver (and its automated mesh), the established engineering method, and count it as saved.
+fn start_on_fv(session: &mut Session) {
+    session.case = fluidcraft::case::Case::starting(Default::default());
+    session.refresh_auto();
+    session.mark_saved();
+}
+
 impl Studio {
     pub fn new(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>) -> Studio {
         // ✓, ⚠, → and the other signs egui's fonts lack
@@ -351,6 +359,8 @@ impl Studio {
             let _ = tx.send((id, e));
             repaint.request_repaint();
         }));
+        // a person's first case runs on the finite-volume solver; the lattice method is one pick away
+        start_on_fv(&mut session);
         let first = session.case.scenes.get(0).map(|s| NodeId::obj(Kind::Scene, &s.name));
         let wake = cc.egui_ctx.clone();
         let control = match std::env::var("FLUIDCRAFT_CONTROL").as_deref() {
@@ -828,7 +838,11 @@ impl Studio {
     /// the first node that needs input.
     fn create_case(&mut self, c: crate::newcase::Create) {
         let (empty, title, r) = match c {
-            crate::newcase::Create::Empty => (true, String::new(), self.exec("case.new", serde_json::json!({}))),
+            crate::newcase::Create::Empty => {
+                let r = self.exec("case.new", serde_json::json!({}));
+                start_on_fv(&mut self.session);
+                (true, String::new(), r)
+            }
             crate::newcase::Create::Template(inputs) => {
                 let id = inputs["template"].as_str().unwrap_or("").to_string();
                 let title = self.newcase.forms.iter().find(|f| f.id == id).map(|f| f.title.clone()).unwrap_or(id);
