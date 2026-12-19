@@ -54,10 +54,10 @@ pub const PRANDTL_T: f64 = 0.9;
 
 /// A cell next to a no-slip wall.
 #[derive(Clone, Copy, Debug)]
-struct WallCell {
-    cell: usize,
+pub(crate) struct WallCell {
+    pub(crate) cell: usize,
     /// The wall's temperature, K, when it is held at one; None where the gas next to it sets it.
-    wall_temperature: Option<f64>,
+    pub(crate) wall_temperature: Option<f64>,
 }
 
 /// The state of the k-ω model of a run, [`Euler::turbulence`].
@@ -75,7 +75,8 @@ pub struct Sst {
     pub inflow: Vec<Option<Inflow>>,
     /// The smallest k (m²/s²) and ω (1/s) the equations keep.
     pub floor: [f64; 2],
-    walls: Vec<WallCell>,
+    /// The cells next to a no-slip wall (where ω is held).
+    pub(crate) walls: Vec<WallCell>,
 }
 
 /// What [`Sst::closure`] finds from the flow and the model's variables at one stage.

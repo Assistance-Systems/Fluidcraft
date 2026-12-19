@@ -9,6 +9,7 @@
 #![cfg(feature = "gpu")]
 
 use fluidcraft_case::gas::{IdealGas, Viscosity};
+use fluidcraft_fv::compressible::turbulence::Inflow;
 use fluidcraft_fv::compressible::{Euler, FluxScheme, GasBc, Limiter, Prim, Viscous, WallHeat};
 use fluidcraft_fv::gpu::{self, GpuGas, Precision};
 use fluidcraft_fv::{FvMesh, PatchKind};
@@ -30,13 +31,26 @@ fn precisions() -> Option<Vec<Precision>> {
     }
 }
 
-/// How far two states are apart: the largest difference of each conserved variable over the scale of the flow.
+/// How far two states are apart: the largest difference of each conserved variable over the scale of the flow; with the k-ω model also
+/// of ρk, ρω and the stored eddy viscosity over the largest of each.
 fn distance(a: &Euler, b: &Euler, rho: f64, speed: f64) -> f64 {
     let scale = [rho, rho * speed, rho * speed, rho * speed, rho * speed * speed];
     let mut worst: f64 = 0.0;
     for (x, y) in a.cons.iter().zip(&b.cons) {
         for k in 0..5 {
             worst = worst.max((x[k] - y[k]).abs() / scale[k]);
+        }
+    }
+    if let (Some(s), Some(t)) = (&a.turbulence, &b.turbulence) {
+        for k in 0..2 {
+            let big = s.q.iter().map(|q| q[k].abs()).fold(0.0, f64::max);
+            for (x, y) in s.q.iter().zip(&t.q) {
+                worst = worst.max((x[k] - y[k]).abs() / big);
+            }
+        }
+        let big = s.mu_t.iter().cloned().fold(0.0, f64::max);
+        for (x, y) in s.mu_t.iter().zip(&t.mu_t) {
+            worst = worst.max((x - y).abs() / big);
         }
     }
     worst
@@ -46,6 +60,14 @@ fn tolerance(p: Precision) -> f64 {
     match p {
         Precision::F64 => 1e-10,
         Precision::F32 => 2e-3,
+    }
+}
+
+/// With the k-ω model: ω is 1e9 in the wall cells and 1e3 above them, and 32-bit numbers follow the start-up transient less closely.
+fn tolerance_sst(p: Precision) -> f64 {
+    match p {
+        Precision::F64 => 1e-9,
+        Precision::F32 => 2e-2,
     }
 }
 
@@ -342,6 +364,85 @@ fn polyhedral_and_tetrahedral_meshes_agree_with_the_cpu() {
             let d = run_steady(build, prec, 2, 10, |_| Limiter::Venkatakrishnan, inf.rho, speed);
             println!("{shape:?} {prec:?}: worst distance {d:.2e}");
             assert!(d < tolerance(prec), "{shape:?} {prec:?}: {d:e}");
+        }
+    }
+}
+
+/// The flat plate with the k-ω SST model: the Resource's free stream at the inlet and the top, the wall held at `wall` times the free stream's
+/// temperature (adiabatic where it is None).
+fn plate_sst(nx: usize, ny: usize, wall: Option<f64>) -> Euler {
+    let heat = match wall {
+        Some(r) => WallHeat::Temperature(r * 300.0),
+        None => WallHeat::Adiabatic,
+    };
+    let mut e = plate(nx, ny, heat, Viscosity::AIR);
+    let a = AIR.sound_speed(300.0);
+    let rho = e.cons[0][0];
+    let far = Inflow { k: 9e-9 * a * a, omega: 1e-6 * a * a * rho / Viscosity::AIR.at(300.0) };
+    e.enable_sst(far, &[("inlet", far), ("top", far)]).unwrap();
+    e
+}
+
+#[test]
+fn the_k_omega_model_on_a_flat_plate_agrees_with_the_cpu() {
+    let Some(precs) = precisions() else { return };
+    let rho = 1e5 * 1.8e-5 / (2.0 * AIR.sound_speed(300.0));
+    let speed = 2.0 * AIR.sound_speed(300.0);
+    for prec in precs {
+        for wall in [None, Some(1.5)] {
+            let d = run_steady(|| plate_sst(40, 24, wall), prec, 3, 12, |b| if b == 0 { Limiter::FirstOrder } else { Limiter::Venkatakrishnan }, rho, speed);
+            println!("SST plate {prec:?} wall {wall:?}: worst distance {d:.2e}");
+            assert!(d < tolerance_sst(prec), "{prec:?} {wall:?}: {d:e}");
+        }
+    }
+}
+
+/// k and ω decaying in a closed box at rest and in a uniform stream (see tests/compressible_sst.rs), in time.
+#[test]
+fn k_and_omega_decay_in_time_agrees_with_the_cpu() {
+    let Some(precs) = precisions() else { return };
+    let still = Prim { rho: AIR.density(1e5, 300.0), u: [0.0; 3], p: 1e5 };
+    let build_box = || {
+        let mut b = BlockMesh::new([2, 2, 2], [0.0; 3], [1.0; 3]);
+        for s in 0..6 {
+            b = b.side(s, fluidcraft_mesh::block::SIDE_NAMES[s], PatchKind::Symmetry);
+        }
+        let mut e = Euler::new(FvMesh::new(b.build().unwrap()), AIR, &[], still).unwrap();
+        e.viscous = Some(Viscous { mu: Viscosity::Constant { mu: 1.8e-5 }, prandtl: 0.72 });
+        e.enable_sst(Inflow { k: 5.0, omega: 200.0 }, &[]).unwrap();
+        e
+    };
+    let speed = 0.3 * AIR.sound_speed(300.0);
+    let stream = Prim { rho: AIR.density(1e5, 300.0), u: [speed, 0.0, 0.0], p: 1e5 };
+    let build_stream = || {
+        let mesh = BlockMesh::new_2d(20, 1, [0.0, 0.0], [2.0, 0.1], 0.1)
+            .side(0, "in", PatchKind::Patch)
+            .side(1, "out", PatchKind::Patch)
+            .side(2, "sides", PatchKind::Symmetry)
+            .side(3, "sides", PatchKind::Symmetry)
+            .build()
+            .unwrap();
+        let mut e = Euler::new(FvMesh::new(mesh), AIR, &[("in", GasBc::FreeStream(stream)), ("out", GasBc::Outflow)], stream).unwrap();
+        e.viscous = Some(Viscous { mu: Viscosity::Constant { mu: 1.8e-5 }, prandtl: 0.72 });
+        let far = Inflow { k: 1.0, omega: 2400.0 };
+        e.enable_sst(Inflow { k: 0.5, omega: 1500.0 }, &[("in", far)]).unwrap();
+        e
+    };
+    for prec in precs {
+        for (name, build) in [("box", &build_box as &dyn Fn() -> Euler), ("stream", &build_stream as &dyn Fn() -> Euler)] {
+            let mut cpu = build();
+            let mut dev = build();
+            let mut g = GpuGas::new(&dev, prec).unwrap_or_else(|e| panic!("{e}"));
+            let t_end = 1.0;
+            for _ in 0..30 {
+                let a = cpu.step(t_end).unwrap();
+                let b = g.step(&mut dev, t_end).unwrap_or_else(|e| panic!("{e}"));
+                assert!((a - b).abs() < 1e-6 * a, "time step {a:e} against {b:e}");
+            }
+            g.download(&mut dev).unwrap();
+            let d = distance(&cpu, &dev, stream.rho, speed.max(1.0));
+            println!("{name} {prec:?}: distance {d:.2e} at t = {:.4e}", dev.time);
+            assert!(d < tolerance_sst(prec), "{name} {prec:?}: {d:e}");
         }
     }
 }

@@ -2,18 +2,18 @@
 //!
 //! [`Euler`](crate::compressible::Euler) (the Euler and the laminar Navier-Stokes equations of an ideal gas, with the explicit
 //! three-stage Runge-Kutta scheme of Shu and Osher, a Riemann solver on every face, least-squares gradients with the limiter of
-//! Barth and Jespersen or of Venkatakrishnan) step for step on a state that stays on the device. The kernels are in `gas.wgsl`;
-//! they do the CPU's arithmetic operation for operation, a cell gathering its faces in increasing face order, so the 64-bit
-//! results agree with the CPU's to round-off.
+//! Barth and Jespersen or of Venkatakrishnan, and Menter's k-ω SST model of the turbulent flow) step for step on a state that stays on
+//! the device. The kernels are in `gas.wgsl`; they do the CPU's arithmetic operation for operation, a cell gathering its faces in
+//! increasing face order, so the 64-bit results agree with the CPU's to round-off.
 //!
 //! # What is on the device and what is not
 //!
 //! The conserved variables of the cells (and with the k-ω model ρk and ρω) live on the device, in two buffers that take turns
 //! (the state the step starts from and the state it makes) and a third that holds the first stage's result between the stages.
 //! A step is one submission of all its kernels; the host reads back only a few numbers: the density residual's sum (as a
-//! partial sum per workgroup) and the largest cell whose density or pressure is not positive and finite, and in transient
-//! runs the smallest stable time step. The state itself ([`GpuGas::download`]) comes back only when the host asks for it:
-//! to write a restart file, to make the scenes' fields or when the run falls back to the CPU.
+//! partial sum per workgroup) and the largest cell whose density or pressure is not positive and finite, and in runs in time the
+//! step taken (the smallest stable time step of the cells, found on the device). The state itself ([`GpuGas::download`]) comes back
+//! only when the host asks for it: to write a restart file, to make the scenes' fields or when the run falls back to the CPU.
 //!
 //! The host's [`Euler`] keeps the settings (the numerical scheme, the gas, the viscosity, the boundary conditions), the time and the
 //! step counts; the device takes them from it when its plans are made, and makes them again when a setting that the plans depend
@@ -27,8 +27,9 @@
 
 use super::context::{read_staging_many, Precision};
 use super::field::GpuArray;
+use super::fvk::Role;
 use super::fvk::Role::*;
-use super::fvops::{FvDevice, Plan, Step};
+use super::fvops::{FvDevice, Op, Plan, Step};
 use super::geom::unpack;
 use crate::compressible::turbulence::PRANDTL_T;
 use crate::compressible::{Euler, FluxScheme, GasBc, GasError, Limiter, WallHeat};
@@ -36,7 +37,10 @@ use fluidcraft_case::gas::Viscosity;
 use std::collections::HashMap;
 
 // the constants of the shader (`SC_*` of gas.wgsl)
+const SC_FLOOR_K: usize = 16;
+const SC_FLOOR_W: usize = 17;
 const SC_A: usize = 20;
+const SC_TREM: usize = 21;
 const N_CONSTANTS: usize = 24;
 
 /// The coefficients `a` of the three Runge-Kutta stages (`next = a u0 + (1 - a) (cur + dt / V r)`).
@@ -86,11 +90,25 @@ struct Config {
     eddy: bool,
 }
 
-/// The kernels of one step. `first` is everything for a run towards a steady state (the time steps, the three stages, the
-/// copies of the numbers to read) and for a run in time the time steps; `second` is the three stages of a run in time.
+/// The kernels of a step. `run` is the whole step: for a run towards a steady state the time steps, the three stages and the
+/// copies of the numbers to read; for a run in time also the global time step. `dt_only` is the primitive variables and the time
+/// steps of the state alone. `trem` are the ops that take the time left of a step in time (their constants change from step to step).
 struct Plans {
-    first: Plan,
-    second: Plan,
+    run: Plan,
+    dt_only: Plan,
+    trem: Vec<Op>,
+}
+
+/// The arrays of the k-omega model.
+struct SstArrays {
+    /// k and omega of the cells.
+    spec: GpuArray,
+    /// What the boundary faces give k and omega.
+    given: GpuArray,
+    /// The diffusivities of the two equations in the cells.
+    gm: GpuArray,
+    /// The sources and sinks, the wall distance and the wall cells (see gas.wgsl).
+    cl: GpuArray,
 }
 
 /// The density-based solver on the device.
@@ -104,6 +122,8 @@ pub struct GpuGas {
     groups: usize,
     /// The planes of the conserved variables: 5, and 7 with the k-ω model.
     ns: usize,
+    /// The arrays of the k-ω model.
+    sst: Option<SstArrays>,
     /// The two states that take turns, and the one between the first and the last stage.
     state: [GpuArray; 2],
     mid: GpuArray,
@@ -116,7 +136,7 @@ pub struct GpuGas {
     bct: GpuArray,
     /// The limited gradients of rho u v w p and their limiters.
     g: GpuArray,
-    /// The unlimited gradients of u v w T.
+    /// The unlimited gradients of u v w T (and of k and ω).
     gv: GpuArray,
     /// The vectors from the owner's and from the neighbour's centre to the face centre.
     fd: GpuArray,
@@ -195,16 +215,23 @@ fn constants(e: &Euler) -> Vec<f64> {
     s[13] = e.scales[1];
     s[14] = e.scales[2];
     s[15] = e.settings.shock_switch.unwrap_or(0.0);
+    if let Some(t) = &e.turbulence {
+        s[SC_FLOOR_K] = t.floor[0];
+        s[SC_FLOOR_W] = t.floor[1];
+    }
+    s[SC_TREM] = 1e30;
     s
 }
 
-/// The conditions of the boundary faces as planes: the kind, the heat of a wall, six values.
+/// The conditions of the boundary faces as planes: the kind, the heat of a wall, six values, and where the k-ω model brings gas in
+/// through the face its k and ω.
 fn conditions(e: &Euler) -> Vec<f64> {
     let ni = e.mesh.n_internal();
     let nb = e.mesh.mesh.n_faces() - ni;
-    let mut v = vec![0.0; 8 * nb];
+    let mut v = vec![0.0; 11 * nb];
     for i in 0..nb {
-        let Some(bc) = e.bcs[e.mesh.face_patch[i]] else { continue };
+        let patch = e.mesh.face_patch[i];
+        let Some(bc) = e.bcs[patch] else { continue };
         let (kind, heat, vals): (f64, f64, [f64; 6]) = match bc {
             GasBc::FreeStream(w) => (1.0, 0.0, [w.rho, w.u[0], w.u[1], w.u[2], w.p, 0.0]),
             GasBc::Outflow => (2.0, 0.0, [0.0; 6]),
@@ -221,6 +248,11 @@ fn conditions(e: &Euler) -> Vec<f64> {
         v[nb + i] = heat;
         for k in 0..6 {
             v[(2 + k) * nb + i] = vals[k];
+        }
+        if let Some(inflow) = e.turbulence.as_ref().and_then(|t| t.inflow[patch]) {
+            v[8 * nb + i] = 1.0;
+            v[9 * nb + i] = inflow.k;
+            v[10 * nb + i] = inflow.omega;
         }
     }
     v
@@ -247,9 +279,6 @@ impl GpuGas {
                 why.push("the viscosity law is not a constant, Sutherland's law or a power law (the device has no tables, polynomials or kinetic theory of gases)".to_string());
             }
         }
-        if e.turbulence.is_some() {
-            why.push("the k-omega model is not on the device yet".to_string());
-        }
         why
     }
 
@@ -264,10 +293,16 @@ impl GpuGas {
         let (nc, nf, ni) = (dev.n_cells(), dev.n_faces(), dev.n_internal());
         let nb = nf - ni;
         let groups = nc.div_ceil(256).max(1);
-        let ns = 5;
+        let eddy = e.turbulence.is_some();
+        let ns = if eddy { 7 } else { 5 };
         let arr = |label: &str, len: usize, comps: usize| GpuArray::new(&ctx, prec, label, len, comps);
         let state = [arr("gas-state-a", nc, ns)?, arr("gas-state-b", nc, ns)?];
         let mid = arr("gas-state-mid", nc, ns)?;
+        let sst = if eddy {
+            Some(SstArrays { spec: arr("gas-sst-spec", nc, 2)?, given: arr("gas-sst-given", nb, 3)?, gm: arr("gas-sst-diffusivity", nc, 2)?, cl: arr("gas-sst-closure", nc, 7)? })
+        } else {
+            None
+        };
         let bytes = (groups * prec.bytes()) as u64;
         let gas = GpuGas {
             nc,
@@ -276,14 +311,15 @@ impl GpuGas {
             nb,
             groups,
             ns,
+            sst,
             state,
             mid,
             w: arr("gas-w", nc, 7)?,
             flag: arr("gas-shock-flag", nc, 1)?,
             bg: arr("gas-boundary-ghosts", nb, 10)?,
-            bct: arr("gas-boundary-conditions", nb, 8)?,
+            bct: arr("gas-boundary-conditions", nb, 11)?,
             g: arr("gas-gradients", nc, 20)?,
-            gv: arr("gas-viscous-gradients", nc, 12)?,
+            gv: arr("gas-viscous-gradients", nc, if eddy { 18 } else { 12 })?,
             fd: arr("gas-face-vectors", nf, 6)?,
             ls: arr("gas-least-squares", nc, 10)?,
             fl: arr("gas-face-fluxes", nf, 7)?,
@@ -294,7 +330,7 @@ impl GpuGas {
             mins: arr("gas-min-partials", groups, 1)?,
             res: arr("gas-residual-partials", groups, 1)?,
             bad: arr("gas-bad-partials", groups, 1)?,
-            stage_a: ctx.staging("gas-stage-a", bytes),
+            stage_a: ctx.staging("gas-stage-a", bytes.max(8)),
             stage_b: ctx.staging("gas-stage-b", bytes),
             parity: 0,
             config: Config::of(e),
@@ -307,7 +343,7 @@ impl GpuGas {
     }
 
     /// The numbers the device holds for the whole run: the conditions of the boundary faces, the least-squares matrices, the vectors
-    /// from the cell centres to the face centres.
+    /// from the cell centres to the face centres, the wall distance and the wall cells of the k-ω model.
     fn upload_static(&self, e: &Euler) -> Result<(), String> {
         let m = &e.mesh.mesh;
         let (nc, nf, ni) = (self.nc, self.nf, self.ni);
@@ -334,6 +370,17 @@ impl GpuGas {
             }
         }
         self.fd.upload(&fd)?;
+        if let (Some(sst), Some(t)) = (&self.sst, &e.turbulence) {
+            let mut cl = vec![0.0; 7 * nc];
+            for c in 0..nc {
+                cl[4 * nc + c] = t.distance[c];
+            }
+            for w in &t.walls {
+                cl[5 * nc + w.cell] = if w.wall_temperature.is_some() { 2.0 } else { 1.0 };
+                cl[6 * nc + w.cell] = w.wall_temperature.unwrap_or(0.0);
+            }
+            sst.cl.upload(&cl)?;
+        }
         Ok(())
     }
 
@@ -346,10 +393,18 @@ impl GpuGas {
                 data[k * nc + c] = e.cons[c][k];
             }
         }
+        if let Some(t) = &e.turbulence {
+            for c in 0..nc {
+                data[5 * nc + c] = t.q[c][0];
+                data[6 * nc + c] = t.q[c][1];
+            }
+            self.mu_s.upload(&t.mu_t)?;
+        }
         self.state[self.parity].upload(&data)
     }
 
-    /// Read the state of the device into `e` (the conserved variables, the host's copy of the numbers the stage works on).
+    /// Read the state of the device into `e` (the conserved variables, with the k-ω model ρk, ρω and the eddy viscosity that sizes the
+    /// next time step): the host's copy of what the device holds.
     pub fn download(&self, e: &mut Euler) -> Result<(), String> {
         let nc = self.nc;
         let data = self.state[self.parity].download()?;
@@ -357,6 +412,12 @@ impl GpuGas {
             for k in 0..5 {
                 e.cons[c][k] = data[k * nc + c];
             }
+        }
+        if let Some(t) = e.turbulence.as_mut() {
+            for c in 0..nc {
+                t.q[c] = [data[5 * nc + c], data[6 * nc + c]];
+            }
+            t.mu_t = self.mu_s.download()?;
         }
         Ok(())
     }
@@ -373,14 +434,15 @@ impl GpuGas {
 
     // ---- the plans ------------------------------------------------------------------------------------------------------------
 
-    fn dispatch(&self, kernel: &'static str, geo: &[super::fvk::Role], io: &[(super::fvk::Role, &wgpu::Buffer)], scalars: &[f64], ints: &[u32], threads: usize) -> Result<Step, String> {
+    fn dispatch(&self, kernel: &'static str, geo: &[Role], io: &[(Role, &wgpu::Buffer)], scalars: &[f64], ints: &[u32], threads: usize) -> Result<Step, String> {
         Ok(Step::Dispatch(self.dev.op(kernel, geo, io, scalars, ints, threads)?))
     }
 
-    /// The kernels of the primitive variables and of the time steps of the state `cur`.
-    fn dt_steps(&self, cur: &GpuArray, config: &Config) -> Result<Vec<Step>, String> {
+    /// The kernels of the primitive variables and of the time steps of the state `cur`; for a run in time also the global time step
+    /// (its op is returned: it takes the time left of the step).
+    fn dt_steps(&self, cur: &GpuArray, config: &Config, global: bool) -> Result<(Vec<Step>, Option<Op>), String> {
         let sc = &config.consts;
-        Ok(vec![
+        let mut steps = vec![
             self.dispatch("k_gas_prim", &[], &[(Ie, &cur.buf), (Oa, &self.w.buf)], sc, &[], self.nc)?,
             self.dispatch(
                 "k_gas_dt",
@@ -390,15 +452,24 @@ impl GpuGas {
                 &[0, 0, 0, config.viscous as u32, config.eddy as u32],
                 self.nc,
             )?,
-        ])
+        ];
+        let mut trem = None;
+        if global {
+            let op = self.dev.op("k_gas_dt_global", &[], &[(Ia, &self.mins.buf), (Oa, &self.ctl.buf)], sc, &[self.groups as u32], 256)?;
+            trem = Some(op.clone());
+            steps.push(Step::Dispatch(op));
+        }
+        Ok((steps, trem))
     }
 
-    /// The kernels of one Runge-Kutta stage from the state `cur` (its primitive variables are in `w` when `have_prim`) to `out`.
+    /// The kernels of one Runge-Kutta stage from the state `cur` to `out` (the first stage's primitive variables are the time
+    /// steps' already).
     #[allow(clippy::too_many_arguments)]
-    fn stage_steps(&self, config: &Config, key: Key, cur: &GpuArray, u0: &GpuArray, out: &GpuArray, a: f64, first_stage: bool, have_prim: bool) -> Result<Vec<Step>, String> {
+    fn stage_steps(&self, config: &Config, key: Key, cur: &GpuArray, u0: &GpuArray, out: &GpuArray, a: f64, first_stage: bool) -> Result<Vec<Step>, String> {
         let sc = &config.consts;
+        let bytes = (self.nc * self.dev.prec.bytes()) as u64;
         let mut steps = Vec::new();
-        if !have_prim {
+        if !first_stage {
             steps.push(self.dispatch("k_gas_prim", &[], &[(Ie, &cur.buf), (Oa, &self.w.buf)], sc, &[], self.nc)?);
         }
         steps.push(self.dispatch("k_gas_bface", &[Own, Sf, Dlt], &[(Ia, &self.w.buf), (Ig, &self.bct.buf), (Oa, &self.bg.buf)], sc, &[], self.nb)?);
@@ -426,6 +497,37 @@ impl GpuGas {
                 self.nc,
             )?);
         }
+        if let Some(t) = &self.sst {
+            steps.push(self.dispatch("k_gas_sst_spec", &[], &[(Ie, &cur.buf), (Ia, &self.w.buf), (Il, &t.cl.buf), (Oa, &t.spec.buf)], sc, &[], self.nc)?);
+            steps.push(self.dispatch(
+                "k_gas_sst_given",
+                &[Own, Sf],
+                &[(Ia, &self.w.buf), (Ib, &self.bg.buf), (Ic, &t.spec.buf), (Ig, &self.bct.buf), (Oa, &t.given.buf)],
+                sc,
+                &[],
+                self.nb,
+            )?);
+            steps.push(self.dispatch(
+                "k_gas_sst_grad",
+                &[Cst, Cfc, Own, Nbr, Dlt],
+                &[(Ia, &t.spec.buf), (Ib, &t.given.buf), (Ij, &self.ls.buf), (Oa, &self.gv.buf)],
+                sc,
+                &[],
+                self.nc,
+            )?);
+            steps.push(self.dispatch(
+                "k_gas_sst_cell",
+                &[],
+                &[(Ia, &self.w.buf), (Ib, &t.spec.buf), (Id, &self.gv.buf), (Oa, &self.mu_t.buf), (Ob, &t.gm.buf), (Oc, &t.cl.buf)],
+                sc,
+                &[],
+                self.nc,
+            )?);
+            if first_stage {
+                // the eddy viscosity at the start of the step sizes the next time step
+                steps.push(Step::Copy { src: self.mu_t.buf.clone(), dst: self.mu_s.buf.clone(), bytes });
+            }
+        }
         steps.push(self.dispatch(
             "k_gas_flux",
             &[Own, Nbr, Sf, Dlt],
@@ -443,6 +545,16 @@ impl GpuGas {
             &[(key.order > 0) as u32, config.shock as u32, config.scheme, config.viscous as u32, config.eddy as u32],
             self.nf,
         )?);
+        if let Some(t) = &self.sst {
+            steps.push(self.dispatch(
+                "k_gas_sst_flux",
+                &[Own, Nbr, Sf, Dlt, Wt],
+                &[(Ib, &t.spec.buf), (Ic, &t.gm.buf), (Id, &self.gv.buf), (Ie, &t.given.buf), (Ig, &self.bg.buf), (Ih, &t.cl.buf), (Oa, &self.fl.buf)],
+                sc,
+                &[],
+                self.nf,
+            )?);
+        }
         let mut sc_a = sc.clone();
         sc_a[SC_A] = a;
         steps.push(self.dispatch(
@@ -462,6 +574,16 @@ impl GpuGas {
             &[key.transient as u32, (first_stage && !key.transient) as u32],
             self.nc,
         )?);
+        if let Some(t) = &self.sst {
+            steps.push(self.dispatch(
+                "k_gas_sst_update",
+                &[Cst, Cfc, Own, Vol],
+                &[(Ie, &cur.buf), (Ig, &u0.buf), (Ih, &self.dt.buf), (Ii, &self.ctl.buf), (Ik, &self.fl.buf), (Il, &t.cl.buf), (Oa, &out.buf), (Oc, &self.bad.buf)],
+                &sc_a,
+                &[key.transient as u32],
+                self.nc,
+            )?);
+        }
         Ok(steps)
     }
 
@@ -470,29 +592,33 @@ impl GpuGas {
         let config = &self.config;
         let u0 = &self.state[key.parity];
         let next = &self.state[1 - key.parity];
-        let mut stages = Plan::new();
-        stages.push(Step::Clear(self.bad.buf.clone()));
+        let prec_bytes = self.dev.prec.bytes() as u64;
+        let bytes = self.groups as u64 * prec_bytes;
+        let (dt_steps, trem) = self.dt_steps(u0, config, key.transient)?;
+        // the plan of the time steps alone has its own global-step op, with no end of the time
+        let (only_steps, _) = self.dt_steps(u0, config, key.transient)?;
+        let mut dt_only = Plan::new();
+        for st in only_steps {
+            dt_only.push(st);
+        }
+        let mut run = Plan::new();
+        for st in dt_steps {
+            run.push(st);
+        }
+        run.push(Step::Clear(self.bad.buf.clone()));
         let routes: [(&GpuArray, &GpuArray); 3] = [(u0, next), (next, &self.mid), (&self.mid, next)];
         for (s, (cur, out)) in routes.into_iter().enumerate() {
-            for st in self.stage_steps(config, key, cur, u0, out, STAGES[s], s == 0, s == 0)? {
-                stages.push(st);
+            for st in self.stage_steps(config, key, cur, u0, out, STAGES[s], s == 0)? {
+                run.push(st);
             }
         }
-        let bytes = (self.groups * self.dev.prec.bytes()) as u64;
-        let mut dt = Plan::new();
-        for st in self.dt_steps(u0, config)? {
-            dt.push(st);
-        }
         if key.transient {
-            dt.push(Step::Copy { src: self.mins.buf.clone(), dst: self.stage_a.clone(), bytes });
-            stages.push(Step::Copy { src: self.bad.buf.clone(), dst: self.stage_b.clone(), bytes });
-            Ok(Plans { first: dt, second: stages })
+            run.push(Step::Copy { src: self.ctl.buf.clone(), dst: self.stage_a.clone(), bytes: prec_bytes });
         } else {
-            stages.push(Step::Copy { src: self.res.buf.clone(), dst: self.stage_a.clone(), bytes });
-            stages.push(Step::Copy { src: self.bad.buf.clone(), dst: self.stage_b.clone(), bytes });
-            dt.extend(&stages);
-            Ok(Plans { first: dt, second: Plan::new() })
+            run.push(Step::Copy { src: self.res.buf.clone(), dst: self.stage_a.clone(), bytes });
         }
+        run.push(Step::Copy { src: self.bad.buf.clone(), dst: self.stage_b.clone(), bytes });
+        Ok(Plans { run, dt_only, trem: trem.into_iter().collect() })
     }
 
     /// Take the settings of `e` and make the plans again if one they depend on has changed; make the plans of `key`.
@@ -510,14 +636,17 @@ impl GpuGas {
         Ok(key)
     }
 
-    /// The numbers the step's kernels left in the partial results: the sum of the squared density rates and the largest bad cell
-    /// (0: none, else its number + 1).
-    fn read_partials(&self, residual: bool) -> Result<(f64, usize), String> {
-        let bytes = self.groups * self.dev.prec.bytes();
-        let out = read_staging_many(&self.dev.ctx, &[(&self.stage_a, bytes), (&self.stage_b, bytes)])?;
-        let sum = if residual { unpack(self.dev.prec, &out[0]).iter().sum() } else { 0.0 };
-        let bad = unpack(self.dev.prec, &out[1]).iter().fold(0.0f64, |m, &x| m.max(x));
-        Ok((sum, bad as usize))
+    /// The numbers the step's kernels left behind: the sum of the squared density rates (steady) or the time step taken (in time),
+    /// and the largest bad cell (0: none, else its number + 1).
+    fn read_partials(&self, transient: bool) -> Result<(f64, usize), String> {
+        let prec = self.dev.prec;
+        let bytes = self.groups * prec.bytes();
+        let first = if transient { prec.bytes() } else { bytes };
+        let out = read_staging_many(&self.dev.ctx, &[(&self.stage_a, first), (&self.stage_b, bytes)])?;
+        let a = unpack(prec, &out[0]);
+        let value = if transient { a[0] } else { a.iter().sum() };
+        let bad = unpack(prec, &out[1]).iter().fold(0.0f64, |m, &x| m.max(x));
+        Ok((value, bad as usize))
     }
 
     fn bad_cell(e: &Euler, bad: usize) -> GasFailure {
@@ -533,8 +662,8 @@ impl GpuGas {
         let (sum, bad) = {
             let plans = &self.plans[&key];
             self.dev.ctx.guarded(|| {
-                self.dev.run(&plans.first);
-                self.read_partials(true)
+                self.dev.run(&plans.run);
+                self.read_partials(false)
             })?
         };
         if bad > 0 {
@@ -546,25 +675,19 @@ impl GpuGas {
     }
 
     /// One step in time, not past `t_end` (`Euler::step`): the largest stable time step of all the cells, or the rest of the time.
-    /// Returns the step taken.
+    /// Returns the step taken. The whole step, the choice of its length included, is one submission.
     pub fn step(&mut self, e: &mut Euler, t_end: f64) -> Result<f64, GasFailure> {
         let key = self.prepare(e, true)?;
-        let dt_min = {
+        let mut consts = self.config.consts.clone();
+        consts[SC_TREM] = t_end - e.time;
+        let (dt, bad) = {
             let plans = &self.plans[&key];
+            for op in &plans.trem {
+                op.set_scalars(&consts);
+            }
             self.dev.ctx.guarded(|| {
-                self.dev.run(&plans.first);
-                let bytes = self.groups * self.dev.prec.bytes();
-                let out = read_staging_many(&self.dev.ctx, &[(&self.stage_a, bytes)])?;
-                Ok(unpack(self.dev.prec, &out[0]).iter().fold(f64::INFINITY, |m, &x| m.min(x)))
-            })?
-        };
-        let dt = dt_min.min(t_end - e.time);
-        self.ctl.upload(&[dt, 0.0, 0.0, 0.0])?;
-        let (_, bad) = {
-            let plans = &self.plans[&key];
-            self.dev.ctx.guarded(|| {
-                self.dev.run(&plans.second);
-                self.read_partials(false)
+                self.dev.run(&plans.run);
+                self.read_partials(true)
             })?
         };
         if bad > 0 {
@@ -578,16 +701,30 @@ impl GpuGas {
 
     /// The largest stable time step of each cell at the current state, s (`Euler::local_time_steps`).
     pub fn local_time_steps(&mut self, e: &Euler) -> Result<Vec<f64>, String> {
-        let key = self.prepare(e, true)?;
+        let key = self.prepare(e, false)?;
         {
             let plans = &self.plans[&key];
             self.dev.ctx.guarded(|| {
-                self.dev.run(&plans.first);
+                self.dev.run(&plans.dt_only);
                 self.dev.wait();
                 Ok(())
             })?;
         }
         self.dt.download()
+    }
+
+    /// The largest stable time step of all the cells at the current state, s: what a step in time takes.
+    pub fn min_time_step(&mut self, e: &Euler) -> Result<f64, String> {
+        let key = self.prepare(e, true)?;
+        {
+            let plans = &self.plans[&key];
+            self.dev.ctx.guarded(|| {
+                self.dev.run(&plans.dt_only);
+                self.dev.wait();
+                Ok(())
+            })?;
+        }
+        Ok(self.ctl.download()?[0])
     }
 
     /// The primitive variables of the current state as planes of cells (rho, u, v, w, p, T, and the shock flag of the last stage): the
@@ -596,7 +733,8 @@ impl GpuGas {
         self.w.download()
     }
 
-    /// The face fluxes of the last stage as planes of faces (the five conserved ones, the viscous flux taken off).
+    /// The face fluxes of the last stage as planes of faces (the five conserved ones, the viscous flux taken off, with the k-ω model
+    /// the fluxes of ρk and ρω).
     pub fn face_fluxes(&self) -> Result<Vec<f64>, String> {
         self.fl.download()
     }
@@ -604,5 +742,25 @@ impl GpuGas {
     /// The limited gradients of rho, u, v, w, p (planes `3 k + i`) and the five limiters (planes 15 .. 19) of the last stage.
     pub fn gradients(&self) -> Result<Vec<f64>, String> {
         self.g.download()
+    }
+
+    /// The unlimited gradients of u, v, w, T (planes `3 k + i`) and with the k-ω model of k and ω (planes 12 .. 17) of the last stage.
+    pub fn viscous_gradients(&self) -> Result<Vec<f64>, String> {
+        self.gv.download()
+    }
+
+    /// k and ω of the cells of the last stage (2 planes), None without the k-ω model.
+    pub fn k_and_omega(&self) -> Result<Option<Vec<f64>>, String> {
+        self.sst.as_ref().map(|t| t.spec.download()).transpose()
+    }
+
+    /// The closure of the last stage: the sources and sinks of ρk and ρω, the wall distance and the wall cells (7 planes of cells).
+    pub fn closure(&self) -> Result<Option<Vec<f64>>, String> {
+        self.sst.as_ref().map(|t| t.cl.download()).transpose()
+    }
+
+    /// The eddy viscosity of the last stage.
+    pub fn eddy_viscosity(&self) -> Result<Vec<f64>, String> {
+        self.mu_t.download()
     }
 }

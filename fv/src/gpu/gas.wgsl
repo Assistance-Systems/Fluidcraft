@@ -17,6 +17,13 @@
 //   ij  LS   per cell, 10 planes of nc: the inverse least-squares matrix (row by row) and the cell's size
 //   ik  FL   the face fluxes, 7 planes of nf: the five conserved ones (viscous flux taken off), then the fluxes of rho k and rho omega
 //   sc       the constants (below)
+// and for the k-omega model (the kernels `k_gas_sst_*` at the end of the file):
+//   SPEC   k and omega of the cells (2 planes of nc), floored, the wall cells' omega held
+//   GIVEN  per boundary face, 3 planes of nb: 0 what the face gives (0 no condition, 1 nothing given: zero gradient, 2 given, 3 given at a wall), k, omega
+//   GM     the diffusivities mu + sigma mu_t of the k and of the omega equation in the cells (2 planes of nc)
+//   CL     per cell, 7 planes of nc: the explicit sources of rho k and rho omega (0, 1), the implicit sinks (2, 3), the wall distance (4), whether the cell
+//          is next to a wall (0 no, 1 yes, 2 with a wall held at a temperature) (5) and that temperature (6)
+//   BCT    planes 8 .. 10 of the conditions: 1 where gas that comes in through the face brings k and omega, and those (k, omega)
 // A number per plane is `x[k * count + i]`; nb is the number of boundary faces (`p.nf - p.ni`).
 
 // the constants in `sc`
@@ -36,7 +43,10 @@ const SC_SRHO: u32 = 12u;  // the scales of rho, u and p of the limiter
 const SC_SU: u32 = 13u;
 const SC_SP: u32 = 14u;
 const SC_SHOCK: u32 = 15u; // the pressure ratio of the shock switch
+const SC_FLOOR_K: u32 = 16u; // the smallest k and omega the k-omega model keeps
+const SC_FLOOR_W: u32 = 17u;
 const SC_A: u32 = 20u;     // the stage's coefficient a of the Runge-Kutta update
+const SC_TREM: u32 = 21u;  // the time left to the end of the step in time
 
 // the kinds of the boundary conditions (`BCT`)
 const BC_EMPTY: u32 = 0u;
@@ -792,4 +802,309 @@ fn k_gas_update(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_i
         if (p.i1 == 1u) { ob[grp] = a_s0[0]; }
         oc[grp] = max(oc[grp], a_s2[0]);
     }
+}
+
+// ---- the global time step ---------------------------------------------------------------------------------------------------------------
+
+// The step of a run in time: the smallest of the workgroups' minima (ia, p.i0 of them) and the time left, into oa[0].  One workgroup.
+@compute @workgroup_size(256)
+fn k_gas_dt_global(@builtin(local_invocation_id) l: vec3<u32>) {
+    var m = BIG;
+    for (var i = l.x; i < p.i0; i = i + WG) { m = min(m, ia[i]); }
+    a_s1[l.x] = m;
+    workgroupBarrier();
+    for (var s = 128u; s > 0u; s = s >> 1u) {
+        if (l.x < s) { a_s1[l.x] = min(a_s1[l.x], a_s1[l.x + s]); }
+        workgroupBarrier();
+    }
+    if (l.x == 0u) { oa[0] = min(a_s1[0], sc[SC_TREM]); }
+}
+
+// ---- the k-omega SST model (compressible/turbulence.rs) ---------------------------------------------------------------------------------
+
+const SST_A1: real = 0.31;
+const SST_BSTAR: real = 0.09;
+const SST_SK1: real = 0.85;
+const SST_SK2: real = 1.0;
+const SST_SW1: real = 0.5;
+const SST_SW2: real = 0.856;
+const SST_B1: real = 0.075;
+const SST_B2: real = 0.0828;
+const SST_G2: real = 0.44;
+
+// omega of a cell next to a no-slip wall, 6 nu / (beta_1 d^2): nu at the wall's temperature when the wall holds one (kind 2), else at the
+// cell's.  pr and tc the cell's pressure and temperature, tw the wall's temperature, d the distance (Sst::held_omega).
+fn gas_held_omega(pr: real, tc: real, kind: real, tw: real, d: real) -> real {
+    var t = tc;
+    if (kind > real(1.5)) { t = tw; }
+    let nu = gas_mu(t) / (pr / (sc[SC_R] * t));
+    return real(6) * nu / (SST_B1 * d * d);
+}
+
+// k and omega of the cells: floored, the wall cells' omega held.  ie the stage's state (planes 0, 5, 6), ia W, il CL (planes 4 .. 6); oa SPEC.
+@compute @workgroup_size(256)
+fn k_gas_sst_spec(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let n = p.nc;
+    let rho = ia[c];
+    let k = max(ie[5u * n + c] / rho, sc[SC_FLOOR_K]);
+    var om = max(ie[6u * n + c] / rho, sc[SC_FLOOR_W]);
+    let kind = il[5u * n + c];
+    if (kind > real(0.5)) { om = gas_held_omega(ia[4u * n + c], ia[5u * n + c], kind, il[6u * n + c], il[4u * n + c]); }
+    oa[c] = k;
+    oa[n + c] = om;
+}
+
+// What each boundary face gives k and omega: nothing (zero gradient), 0 and ten times the held omega on a wall, the inflow where gas comes in.
+// One thread per boundary face.  ia W, ib BG, ic SPEC, ig BCT; oa GIVEN.
+@compute @workgroup_size(256)
+fn k_gas_sst_given(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n) { return; }
+    let nb = p.nf - p.ni;
+    let f = p.ni + i;
+    let kind = u32(gas_bct(0u, i));
+    var flag = real(1);
+    var gk = real(0);
+    var gw = real(0);
+    if (kind == BC_EMPTY) {
+        flag = real(0);
+    } else if (kind == BC_WALL) {
+        flag = real(3);
+        gw = real(10) * ic[p.nc + own[f]];
+    } else if (gas_bct(8u, i) > real(0.5)) {
+        let c = own[f];
+        let s = sf_at(f);
+        let ri = real(1) / sqrt(dotv(s, s));
+        let n = V(s.x * ri, s.y * ri, s.z * ri);
+        let through = real(0.5) * (ia[p.nc + c] + ib[nb + i]) * n.x + real(0.5) * (ia[2u * p.nc + c] + ib[2u * nb + i]) * n.y + real(0.5) * (ia[3u * p.nc + c] + ib[3u * nb + i]) * n.z;
+        if (through < real(0)) {
+            flag = real(2);
+            gk = gas_bct(9u, i);
+            gw = gas_bct(10u, i);
+        }
+    }
+    oa[i] = flag;
+    oa[nb + i] = gk;
+    oa[2u * nb + i] = gw;
+}
+
+// The least-squares gradients of k and omega (GV planes 12 .. 14 and 15 .. 17), the boundary values the faces' GIVEN (or the cell's own).
+// ia SPEC, ib GIVEN, ij LS; oa GV.
+@compute @workgroup_size(256)
+fn k_gas_sst_grad(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let n = p.nc;
+    let nb = p.nf - p.ni;
+    let sk = ia[c];
+    let sw = ia[n + c];
+    var b: array<real, 6>;
+    for (var q = cst[c]; q < cst[c + 1u]; q = q + 1u) {
+        let f = cfc[q];
+        var d: V;
+        var vk: real;
+        var vw: real;
+        if (f < p.ni) {
+            let dd = dl_at(f);
+            var o: u32;
+            if (own[f] == c) {
+                d = dd;
+                o = nbr[f];
+            } else {
+                d = negv(dd);
+                o = own[f];
+            }
+            vk = ia[o];
+            vw = ia[n + o];
+        } else {
+            let i = f - p.ni;
+            let flag = ib[i];
+            if (flag < real(0.5)) { continue; }
+            d = dl_at(f);
+            vk = sk;
+            vw = sw;
+            if (flag > real(1.5)) {
+                vk = ib[nb + i];
+                vw = ib[2u * nb + i];
+            }
+        }
+        let wt = real(1) / dotv(d, d);
+        let dk = vk - sk;
+        let dw = vw - sw;
+        b[0] = b[0] + wt * d.x * dk;
+        b[1] = b[1] + wt * d.y * dk;
+        b[2] = b[2] + wt * d.z * dk;
+        b[3] = b[3] + wt * d.x * dw;
+        b[4] = b[4] + wt * d.y * dw;
+        b[5] = b[5] + wt * d.z * dw;
+    }
+    for (var r = 0u; r < 3u; r = r + 1u) {
+        oa[(12u + r) * n + c] = gas_ls(c, r, 0u) * b[0] + gas_ls(c, r, 1u) * b[1] + gas_ls(c, r, 2u) * b[2];
+        oa[(15u + r) * n + c] = gas_ls(c, r, 0u) * b[3] + gas_ls(c, r, 1u) * b[4] + gas_ls(c, r, 2u) * b[5];
+    }
+}
+
+// The closure of every cell: the eddy viscosity, the diffusivities, the sources and the sinks (Sst::closure's rows).
+// ia W, ib SPEC, id GV; oc CL (reads the wall distance; writes the sources 0, 1 and the sinks 2, 3); oa MUT, ob GM.
+@compute @workgroup_size(256)
+fn k_gas_sst_cell(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let n = p.nc;
+    let rho = ia[c];
+    let k = ib[c];
+    let om = ib[n + c];
+    let mu = gas_mu(ia[5u * n + c]);
+    let nu = mu / rho;
+    let d = oc[4u * n + c];
+    var s2 = real(0);
+    for (var i = 0u; i < 3u; i = i + 1u) {
+        for (var j = 0u; j < 3u; j = j + 1u) {
+            let s = real(0.5) * (id[(3u * i + j) * n + c] + id[(3u * j + i) * n + c]);
+            s2 = s2 + real(2) * s * s;
+        }
+    }
+    let div = id[c] + id[4u * n + c] + id[8u * n + c];
+    let s2_traceless = max(s2 - real(2) / real(3) * div * div, real(0));
+    let kw = id[12u * n + c] * id[15u * n + c] + id[13u * n + c] * id[16u * n + c] + id[14u * n + c] * id[17u * n + c];
+    let cd = max(real(2) * SST_SW2 / om * kw, real(1e-10));
+    let inner = max(sqrt(k) / (SST_BSTAR * om * d), real(500) * nu / (d * d * om));
+    let x1 = min(inner, real(4) * SST_SW2 * k / (cd * d * d));
+    let x2 = x1 * x1;
+    let f1 = rtanh(x2 * x2);
+    let arg2 = max(real(2) * sqrt(k) / (SST_BSTAR * om * d), real(500) * nu / (d * d * om));
+    let f2 = rtanh(arg2 * arg2);
+    let denominator = max(SST_A1 * om, f2 * sqrt(s2));
+    let mu_t = rho * SST_A1 * k / denominator;
+    let strain = min(s2_traceless, real(10) * SST_BSTAR * om * denominator / SST_A1);
+    let cross = real(2) * (real(1) - f1) * rho * SST_SW2 / om * kw;
+    oa[c] = mu_t;
+    ob[c] = mu + (f1 * SST_SK1 + (real(1) - f1) * SST_SK2) * mu_t;
+    ob[n + c] = mu + (f1 * SST_SW1 + (real(1) - f1) * SST_SW2) * mu_t;
+    oc[c] = mu_t * strain;
+    oc[n + c] = (f1 * (real(5) / real(9)) + (real(1) - f1) * SST_G2) * rho * strain + max(cross, real(0));
+    oc[2u * n + c] = SST_BSTAR * om;
+    oc[3u * n + c] = (f1 * SST_B1 + (real(1) - f1) * SST_B2) * om + max(-cross, real(0)) / (rho * om);
+}
+
+// the factor that scales the diffusivity of omega across a face to the flux of the near-wall profile (turbulence::sst::near_wall_flux)
+fn gas_near_wall_factor(a: real, b: real, w: real) -> real {
+    // the factor does not change when a and b are scaled together: keep them in range
+    let s = max(a, b);
+    let p1 = a / s;
+    let q1 = b / s;
+    let f = w * p1 + (real(1) - w) * q1;
+    return real(2) * p1 * p1 * q1 * q1 / (f * f * f * (p1 + q1));
+}
+
+// the fluxes of rho k and rho omega through every face (Sst::transport): the mass flux (FL plane 0) carries the upwind value, the gradients
+// diffuse it.  ib SPEC, ic GM, id GV, ie GIVEN, ig BG, ih CL (the wall distance); oa FL (reads plane 0, writes planes 5 and 6).
+@compute @workgroup_size(256)
+fn k_gas_sst_flux(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let f = gid(g, nw);
+    if (f >= p.nf) { return; }
+    let nf = p.nf;
+    let nc = p.nc;
+    let nb = nf - p.ni;
+    let o = own[f];
+    let s = sf_at(f);
+    let area = sqrt(dotv(s, s));
+    let ri = real(1) / area;
+    let n = V(s.x * ri, s.y * ri, s.z * ri);
+    let mdot = oa[f];
+    var out: array<real, 2>;
+    if (f < p.ni) {
+        let pc = nbr[f];
+        let d = dl_at(f);
+        let wgt = wt[f];
+        // the diffusivity of omega: the interpolation, scaled by the near-wall profile's flux
+        var gamma_w = wgt * ic[nc + o] + (real(1) - wgt) * ic[nc + pc];
+        let exact = gas_near_wall_factor(ih[4u * nc + o], ih[4u * nc + pc], wgt);
+        let cells = gas_near_wall_factor(real(1) / sqrt(max(ib[nc + o], TINY)), real(1) / sqrt(max(ib[nc + pc], TINY)), wgt);
+        if (finite(exact) && finite(cells)) { gamma_w = gamma_w * clamp(cells, min(exact, real(1)), max(exact, real(1))); }
+        for (var k = 0u; k < 2u; k = k + 1u) {
+            var up = ib[k * nc + pc];
+            if (mdot >= real(0)) { up = ib[k * nc + o]; }
+            var gamma = wgt * ic[o] + (real(1) - wgt) * ic[pc];
+            if (k == 1u) { gamma = gamma_w; }
+            let go = gas_gv(o, 4u + k);
+            let gp = gas_gv(pc, 4u + k);
+            let mean = V((go.x + gp.x) * real(0.5), (go.y + gp.y) * real(0.5), (go.z + gp.z) * real(0.5));
+            let gf = gas_correct(mean, ib[k * nc + pc] - ib[k * nc + o], d);
+            out[k] = mdot * up - gamma * dotv(gf, n) * area;
+        }
+    } else {
+        let i = f - p.ni;
+        let flag = ie[i];
+        if (flag > real(0.5)) {
+            for (var k = 0u; k < 2u; k = k + 1u) {
+                let spec = ib[k * nc + o];
+                if (flag < real(1.5)) {
+                    out[k] = mdot * spec;
+                } else {
+                    let val = ie[(1u + k) * nb + i];
+                    var carried = spec;
+                    if (mdot < real(0)) { carried = val; }
+                    let d = dl_at(f);
+                    let gf = gas_correct(gas_gv(o, 4u + k), val - spec, d);
+                    var gamma = ic[k * nc + o];
+                    if (flag > real(2.5)) { gamma = gas_mu(ig[8u * nb + i]); }
+                    out[k] = mdot * carried - gamma * dotv(gf, n) * area;
+                }
+            }
+        }
+    }
+    oa[5u * nf + f] = out[0];
+    oa[6u * nf + f] = out[1];
+}
+
+// The k-omega variables of the next stage: the stage update with the destruction taken implicitly, the floors and the wall cells' omega
+// (Euler::turbulence_stage).  ie the stage's state, ig the state the step started from, ih the cells' time steps, ii the control block,
+// ik FL (planes 5, 6), il CL, oa the next state (planes 0 .. 4 are in; planes 5, 6 are made here), oc the largest bad cell as in k_gas_update.
+// p.i0 1: every cell takes the global time step.
+@compute @workgroup_size(256)
+fn k_gas_sst_update(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) wg: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let grp = wg.x + wg.y * nw.x;
+    let c = grp * WG + l.x;
+    a_s2[l.x] = real(0);
+    if (c < p.n) {
+        let n = p.nc;
+        let nf = p.nf;
+        var r: array<real, 2>;
+        for (var q = cst[c]; q < cst[c + 1u]; q = q + 1u) {
+            let f = cfc[q];
+            var s = real(1);
+            if (own[f] == c) { s = real(-1); }
+            r[0] = r[0] + s * ik[5u * nf + f];
+            r[1] = r[1] + s * ik[6u * nf + f];
+        }
+        r[0] = r[0] + vol[c] * il[c];
+        r[1] = r[1] + vol[c] * il[n + c];
+        var dt = ih[c];
+        if (p.i0 == 1u) { dt = ii[0]; }
+        let a = sc[SC_A];
+        let rho = oa[c];
+        var nx: array<real, 2>;
+        for (var k = 0u; k < 2u; k = k + 1u) {
+            let q_exp = a * ig[(5u + k) * n + c] + (real(1) - a) * (ie[(5u + k) * n + c] + dt / vol[c] * r[k]);
+            var fl = sc[SC_FLOOR_K];
+            if (k == 1u) { fl = sc[SC_FLOOR_W]; }
+            nx[k] = max(q_exp / (real(1) + (real(1) - a) * dt * il[(2u + k) * n + c]), rho * fl);
+        }
+        let kind = il[5u * n + c];
+        if (kind > real(0.5)) {
+            let uu = oa[n + c] / rho;
+            let vv = oa[2u * n + c] / rho;
+            let ww = oa[3u * n + c] / rho;
+            let pr = (sc[SC_GAMMA] - real(1)) * (oa[4u * n + c] - real(0.5) * rho * (uu * uu + vv * vv + ww * ww));
+            nx[1] = rho * gas_held_omega(pr, pr / (rho * sc[SC_R]), kind, il[6u * n + c], il[4u * n + c]);
+        }
+        oa[5u * n + c] = nx[0];
+        oa[6u * n + c] = nx[1];
+        if (!(finite(nx[0]) && finite(nx[1]))) { a_s2[l.x] = real(c) + real(1); }
+    }
+    a_reduce_max(l.x);
+    if (l.x == 0u && grp * WG < p.n) { oc[grp] = max(oc[grp], a_s2[0]); }
 }
