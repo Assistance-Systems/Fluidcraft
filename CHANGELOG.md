@@ -10,6 +10,18 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **Spalart–Allmaras runs on the GPU.** The model of the pressure-based finite-volume solver (SA-noft2: one equation for ν̃, production and destruction with f_w, the c_b2 diffusion term, ν_t = ν̃ f_v1)
+  is on the device, steady and transient (Euler and BDF2, a changed time step, the round trip between the host and the device), with the three wall treatments of the CPU (low y+, all y+, wall functions)
+  and the model's own law of the wall (Φ in closed form from logarithms and arctangents, which the shaders write from the 64-bit operations they have), the cells next to walls held at ν̃ = κ u_τ d, the model's harmonic
+  face value of ν + ν_t in the momentum equations and the wall treatment's viscosity on wall faces. `GpuSa` (`fv/src/gpu/sa.rs`, `sa.wgsl`) is a sibling of `GpuTurbulence` and shares its wall-state, gradient
+  and freezing kernels; Studio and the MCP server get it through *Run on* automatically (a case with Spalart–Allmaras and at least 50 000 cells now picks the GPU; the output names what keeps a case on the CPU).
+  Still on the CPU, named in the output: SA-DES, -DDES and -IDDES, Spalart–Allmaras with a non-Newtonian fluid, the curvature correction, QCR, rough walls, and the free-surface and two-fluid solvers.
+  Measured on the software device (lavapipe, no card), against the CPU with both sides' linear solves taken to the same tight tolerance: the iteration histories and fields (U, p, flux, ν̃, ν_t) of the flat
+  plate of the NASA TMR (all three treatments, first cell at y+ 1, 5 and 30), a three-dimensional half channel, a quarter duct with corner cells (two wall faces) and a moving floor, the backward-facing step,
+  transient steps (Euler, BDF2, a changed time step) and the round trips between the host and the device agree in 64-bit numbers to 2.6e-9 in the residuals and 8.1e-10 in every field at the worst
+  (mostly 1e-11 and better); the steady states of the plate to 2e-7 in ν̃. In 32-bit numbers U agrees to 9e-4, p to 2.2e-3 (transient steps at Courant numbers of 25) and ν̃ and ν_t to 5e-4 on the plate; on the first five
+  iterations of the step, a violent start, ν̃ and ν_t are 3.9e-3 and 6.3e-3 off (the test allows 1e-2 there, ν_t = ν̃ f_v1 passing on the error of ν̃ up to threefold). Through the commands (`api/tests/fv_gpu_run.rs`,
+  a ball in a block of cells, 40 steady iterations and 8 transient steps) the probes of the device and the CPU agree to 3e-6 of the largest probe (4e-5 for the pressure probe alone). Also: the shaders' 64-bit `log` is now exact for arguments beyond 1e±30 (it was off where f_w's argument falls below 1e-30, which gave 1e-7 errors in the first iteration of a case).
 - **The Eulerian two-fluid model on the GPU path is measured on a real graphics card.** On an NVIDIA GeForce RTX 4070 Ti (12 GB) through Direct3D 12 and Mesa's Dozen Vulkan layer in WSL2,
   a step of the bubble column of `gpu_eulerian_bench` at 524 288 cells takes 0.73 to 1.02 s in 64-bit numbers, 0.54 to 0.83 s with the mixed pressure solve and 0.22 to 0.28 s in 32-bit
   numbers (laminar, k-ω SST, ten size classes that break up and coalesce, heat, gas that expands), and 1.7 to 2.4 s (64-bit) at 1.47 million cells: **9 to 13 times faster than the CPU's 32
