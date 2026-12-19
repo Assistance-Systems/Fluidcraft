@@ -137,9 +137,11 @@ fn single_phase_fingerprints() -> [u64; 2] {
 /// Fingerprints of the free-surface runs (laminar, k-ω SST, standard k-ε, Spalart–Allmaras) and
 /// of the single-phase LES and DES runs, taken with the code of 590aace; the three runs with a
 /// turbulence model were taken again with main's code (4ee1275, which had changed them since)
-/// and are what that code gives without this change, bit for bit.
+/// and are what that code gives without this change, bit for bit. The single-phase LES run (the first of the two) was taken
+/// again on 2026-12-18, when LES took plain central differencing for the momentum (it had the bounded central scheme; the
+/// fingerprint was 15019799377622011511); the DES run next to it kept its fingerprint.
 const FREE_SURFACE: [u64; 4] = [8340304120269663875, 1900854215124468151, 18346296027929684980, 8414627380272684379];
-const SINGLE_PHASE: [u64; 2] = [15019799377622011511, 1249142572405273255];
+const SINGLE_PHASE: [u64; 2] = [14912676454829817282, 1249142572405273255];
 
 #[test]
 fn free_surface_runs_without_scale_resolving_turbulence_are_unchanged_bit_for_bit() {

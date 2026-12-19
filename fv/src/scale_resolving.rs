@@ -37,12 +37,22 @@ pub fn model_of(t: Turbulence, s: &ScaleResolving) -> Option<Model> {
     }
 }
 
-/// The convection of momentum of a scale-resolving model: bounded central differencing for
-/// LES and SAS (Menter 2012: SAS needs it to leave RANS), the hybrid central/upwind scheme of
-/// Travin et al. (2000) for DES. `None` for other models (they keep the solver's usual choice).
+/// The convection of momentum of a scale-resolving model: central differencing for LES,
+/// bounded central differencing for SAS (Menter 2012: SAS needs it to leave RANS), the hybrid
+/// central/upwind scheme of Travin et al. (2000) for DES. `None` for other models (they keep
+/// the solver's usual choice).
+///
+/// LES takes plain central differencing because the dissipation of an upwind-type scheme grows
+/// with the speed of the mean flow, not with the size of the eddies: the bounded central scheme
+/// ([`Convection::BoundedCentral`]) goes to upwind at every local extremum of the velocity, so
+/// in a flow whose mean speed is ten times its fluctuations (a channel, a wake, a boundary layer)
+/// it damps the resolved eddies of four to eight cells and leaves the subgrid model nothing to
+/// do (Mittal & Moin 1997; Kravchenko & Moin 1997; measured here in `VALIDATION.md`, the
+/// channel at Re_τ 395). Central differencing does not damp; the subgrid model alone removes
+/// the energy that reaches the cut-off.
 pub fn convection(model: Model) -> Option<Convection> {
     match model {
-        Model::Les(_) => Some(Convection::BoundedCentral),
+        Model::Les(_) => Some(Convection::Central),
         Model::SstSas => Some(Convection::BoundedCentral),
         Model::SstDes(_) | Model::SaDes(_) => Some(Convection::Hybrid),
         _ => None,
@@ -187,10 +197,9 @@ mod tests {
             model_of(Turbulence::Des, &sa),
             Some(Model::SaDes(des::Variant::Iddes))
         );
-        assert_eq!(
-            convection(Model::Les(les::Subgrid::Wale)),
-            Some(Convection::BoundedCentral)
-        );
+        for sg in [les::Subgrid::Wale, les::Subgrid::Smagorinsky, les::Subgrid::DynamicSmagorinsky] {
+            assert_eq!(convection(Model::Les(sg)), Some(Convection::Central));
+        }
         assert_eq!(
             convection(Model::SaDes(des::Variant::Ddes)),
             Some(Convection::Hybrid)

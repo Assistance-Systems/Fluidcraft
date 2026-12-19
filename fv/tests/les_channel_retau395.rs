@@ -275,7 +275,19 @@ fn full_coarse_grid_against_the_moser_kim_mansour_profiles() {
     let ub = wall_shear_and_bulk(&s).1;
     println!("bulk velocity {ub:.3} (DNS {u_bulk_dns:.3}), {:+.1} %", 100.0 * (ub / u_bulk_dns - 1.0));
     assert!((ub / u_bulk_dns - 1.0).abs() < 0.05, "bulk velocity {ub} against {u_bulk_dns}");
+    // The bounds were set from the first full-size run, on the 4070 Ti on 2026-12-18 (validation/fv-les-channel-retau395/tolerances.toml), each above the
+    // error measured there (U+ 4.1 %, -u'v' from y+ 15 3.5 %, u' 19.8 %, v' 28.0 %, w' 16.1 %) by a margin. They hold the grid's present quality, not the
+    // accuracy asked of a good wall-resolved LES. This CPU run (about 15 hours) has not been made.
+    let bound = |name: &str, yp: f64| match name {
+        "u_plus" => 0.06,
+        "uv_plus" if yp >= 15.0 => 0.06,
+        "urms_plus" => 0.25,
+        "vrms_plus" => 0.35,
+        "wrms_plus" => 0.22,
+        _ => f64::INFINITY,
+    };
     let mut worst: f64 = 0.0;
+    let mut outside = Vec::new();
     for (name, col) in [("u_plus", &p.u), ("urms_plus", &p.urms), ("vrms_plus", &p.vrms), ("wrms_plus", &p.wrms), ("uv_plus", &p.uv)] {
         for yp in [5.0, 10.0, 15.0, 30.0, 50.0, 100.0, 200.0, 300.0] {
             let Some(want) = reference(&format!("{name}_yp{yp}")) else { continue };
@@ -283,7 +295,11 @@ fn full_coarse_grid_against_the_moser_kim_mansour_profiles() {
             let e = got / want - 1.0;
             println!("{name} at y+ = {yp}: {got:.4} against {want:.4} ({:+.1} %)", 100.0 * e);
             worst = worst.max(e.abs());
+            if e.abs() >= bound(name, yp) {
+                outside.push(format!("{name} at y+ = {yp}: {:+.1} %", 100.0 * e));
+            }
         }
     }
     println!("worst error {:.1} %", 100.0 * worst);
+    assert!(outside.is_empty(), "outside the bounds of tolerances.toml: {outside:?}");
 }
