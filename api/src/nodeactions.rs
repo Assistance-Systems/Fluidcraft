@@ -1167,6 +1167,18 @@ fn solver(case: &Case, st: State) -> Vec<NodeAction> {
             .collect();
         v.push(NodeAction::kind("Run on").items(on).locked(st.busy));
     }
+    if matches!(case.solver.method, SolverMethod::FvRans { .. }) {
+        use fluidcraft_case::numerics::RunDevice;
+        let set = case.solver.numerics.device;
+        let on: Vec<NodeAction> = [("Automatic", None), ("GPU", Some(RunDevice::Gpu)), ("CPU", Some(RunDevice::Cpu))]
+            .into_iter()
+            .map(|(t, d)| match d {
+                Some(d) => NodeAction::kind(t).run("value.set", json!({"node": "solvers/solver", "field": "device", "value": d.id()})).checked(set == Some(d)),
+                None => NodeAction::kind(t).run("value.reset", json!({"node": "solvers/solver", "field": "device"})).checked(set.is_none()),
+            })
+            .collect();
+        v.push(NodeAction::kind("Run on").items(on).locked(st.busy));
+    }
     v
 }
 

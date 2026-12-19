@@ -153,18 +153,31 @@ impl Studio {
                 }
             });
             ui.horizontal(|ui| {
-                field(ui, "Run on").on_hover_text("GPU or CPU for the lattice solver; the finite-volume solvers run on the CPU, on as many threads as the solver's CPU threads says (STAR-CCM+: GPGPU usage; Fluent: Native GPU Solver)");
-                let mut device = None;
+                field(ui, "Run on").on_hover_text("GPU or CPU. The lattice solver runs on the GPU when one is found. The finite-volume solver is automatic (the GPU when the case runs on it and has enough cells, else the CPU on as many threads as the solver's CPU threads says); pick GPU or CPU to decide yourself (STAR-CCM+: GPGPU usage; Fluent: Native GPU Solver)");
+                let mut device: Option<Option<bool>> = None;
                 ui.add_enabled_ui(!busy, |ui| match &self.session.case.solver.method {
                     SolverMethod::Lbm { gpu, .. } => {
                         let mut g = *gpu;
                         ui.selectable_value(&mut g, true, "GPU");
                         ui.selectable_value(&mut g, false, "CPU");
                         if g != *gpu {
-                            device = Some(g);
+                            device = Some(Some(g));
                         }
                     }
-                    SolverMethod::FvRans { .. } | SolverMethod::FvDensity { .. } => {
+                    SolverMethod::FvRans { .. } => {
+                        use fluidcraft_case::numerics::RunDevice;
+                        let set = self.session.case.solver.numerics.device;
+                        let mut pick = set;
+                        ui.selectable_value(&mut pick, None, "Auto").on_hover_text("The GPU when the case runs on it and has enough cells, else the CPU");
+                        ui.selectable_value(&mut pick, Some(RunDevice::Gpu), "GPU");
+                        ui.selectable_value(&mut pick, Some(RunDevice::Cpu), "CPU");
+                        if pick != set {
+                            device = Some(pick.map(|d| d == RunDevice::Gpu));
+                        }
+                        let n = self.session.case.solver.numerics.threads_row().value;
+                        ui.weak(format!("(CPU: {n} thread{})", if n == 1 { "" } else { "s" }));
+                    }
+                    SolverMethod::FvDensity { .. } => {
                         let n = self.session.case.solver.numerics.threads_row().value;
                         ui.weak(format!("CPU, {n} thread{}", if n == 1 { "" } else { "s" }));
                     }
