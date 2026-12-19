@@ -988,10 +988,11 @@ fn k_gas_sst_grad(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_work
     }
 }
 
-// The mean of psi^-4 over y in [ya, yb] with psi linear from pa to pb, times (yb - ya) (turbulence::sst::near_wall_source_factor).
+// The integral of psi^-4 over y in [ya, yb] with psi linear from pa to pb (turbulence::sst::near_wall_source_factor), in the form
+// (yb - ya) (pa^2 + pa pb + pb^2) / (3 pa^3 pb^3): the CPU's difference quotient (1/pa^3 - 1/pb^3) / (pb - pa) is the same number
+// but loses every digit in single precision where psi hardly changes over the cell, and this one has no such place.
 fn gas_mean_integral(ya: real, yb: real, pa: real, pb: real) -> real {
-    if (abs(pb - pa) < real(1e-9) * max(pa, pb)) { return (yb - ya) / (pa * pa * pa * pa); }
-    return (yb - ya) * (real(1) / (pa * pa * pa) - real(1) / (pb * pb * pb)) / (real(3) * (pb - pa));
+    return (yb - ya) * (pa * pa + pa * pb + pb * pb) / (real(3) * pa * pa * pa * pb * pb * pb);
 }
 
 // The factor on the production and the destruction of omega of cell c: their mean over the cell for the profile of omega around it,
@@ -1003,9 +1004,23 @@ fn gas_source_mean(c: u32) -> real {
     let yc = oc[4u * n + c];
     let pc = real(1) / sqrt(max(ib[n + c], TINY));
     var ly = BIG;
-    var lp = real(0);
     var hy = -BIG;
-    var hp = real(0);
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        if (f < p.ni) {
+            let yf = wt[f] * oc[4u * n + own[f]] + (real(1) - wt[f]) * oc[4u * n + nbr[f]];
+            ly = min(ly, yf);
+            hy = max(hy, yf);
+        }
+    }
+    // the centre has to lie inside the range of the faces, not at its end (the tolerance is the host's)
+    let tol = real(1e-5) * yc;
+    if (!(ly < yc - tol && hy > yc + tol) || !(pc > real(0)) || !finite(pc)) { return real(1); }
+    // psi at either end: the mean over the faces that lie there within the tolerance
+    var ls = real(0);
+    var ln = real(0);
+    var hs = real(0);
+    var hn = real(0);
     for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
         let f = cfc[k];
         if (f < p.ni) {
@@ -1014,23 +1029,25 @@ fn gas_source_mean(c: u32) -> real {
             let w = wt[f];
             let yf = w * oc[4u * n + o] + (real(1) - w) * oc[4u * n + q];
             let pf = w * (real(1) / sqrt(max(ib[n + o], TINY))) + (real(1) - w) * (real(1) / sqrt(max(ib[n + q], TINY)));
-            if (yf < ly) {
-                ly = yf;
-                lp = pf;
+            if (yf <= ly + tol) {
+                ls = ls + pf;
+                ln = ln + real(1);
             }
-            if (yf > hy) {
-                hy = yf;
-                hp = pf;
+            if (yf >= hy - tol) {
+                hs = hs + pf;
+                hn = hn + real(1);
             }
         }
     }
-    if (!(ly < yc && hy > yc) || !(lp > real(0)) || !(hp > real(0)) || !(pc > real(0)) || !finite(pc)) { return real(1); }
+    let lp = ls / ln;
+    let hp = hs / hn;
+    if (!(lp > real(0)) || !(hp > real(0))) { return real(1); }
     let pl = lp / pc;
     let ph = hp / pc;
     let cells = (gas_mean_integral(ly, yc, pl, real(1)) + gas_mean_integral(yc, hy, real(1), ph)) / (hy - ly);
     let rl = yc / ly;
     let rh = yc / hy;
-    let exact = yc * (rl * rl * rl - rh * rh * rh) / (real(3) * (hy - ly));
+    let exact = yc * yc * (rl * rl + rl * rh + rh * rh) / (real(3) * ly * hy);
     if (finite(cells) && finite(exact)) { return clamp(cells, real(1), max(exact, real(1))); }
     return real(1);
 }

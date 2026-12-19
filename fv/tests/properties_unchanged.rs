@@ -164,7 +164,7 @@ fn fingerprints() -> [u64; 5] {
 /// Computed with the code before the property laws went in (e2959fb), on the reference machine's
 /// floating point (see `golden/mod.rs`), except the second, a k-ω SST run: SST takes the cell mean of its ω sources next to
 /// walls since 2026-12-19, so it was taken again then (it was 15503844074848305491).
-const BEFORE: [u64; 5] = [2711830152941486357, 10740442773970019457, 9489749684806049088, 2167131811447994513, 9656374551968991348];
+const BEFORE: [u64; 5] = [2711830152941486357, 12260524105602420604, 9489749684806049088, 2167131811447994513, 9656374551968991348];
 
 /// Runs with constant properties (and the gas runs with their built-in laws) give the same
 /// results as before, bit for bit.

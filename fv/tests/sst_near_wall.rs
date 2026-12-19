@@ -119,3 +119,46 @@ fn the_factor_is_one_for_a_flat_profile_and_the_mean_of_y_to_minus_two_in_the_lo
     }
     assert!(checked > 40, "{checked}");
 }
+
+/// Where the wall distance has no direction across a cell, the middle of a channel, the factor is 1 and does not depend on which side
+/// of the middle a face lies by a rounding error. With the faces' own distances compared as they are, one of the two cells next to the
+/// middle got the mean over its half, the other 1, and which one depended on the last digit of the distances; a single-precision
+/// device chose the other way from the CPU and the runs parted after one iteration.
+#[test]
+fn the_middle_of_a_channel_does_not_depend_on_the_last_digit_of_the_wall_distance() {
+    let h = 2.0e-3;
+    let m = FvMesh::new(
+        BlockMesh::new_2d(3, 20, [0.0, 0.0], [0.3, h], 0.01)
+            .side(0, "left", PatchKind::Symmetry)
+            .side(1, "right", PatchKind::Symmetry)
+            .side(2, "bottom", PatchKind::Wall)
+            .side(3, "top", PatchKind::Wall)
+            .build()
+            .unwrap(),
+    );
+    let y: Vec<f64> = m.mesh.cell_centres().iter().map(|c| c[1]).collect();
+    let d: Vec<f64> = y.iter().map(|y| y.min(h - y)).collect();
+    let dmin = d.iter().cloned().fold(f64::MAX, f64::min);
+    let held: Vec<bool> = d.iter().map(|d| *d < dmin * (1.0 + 1e-9)).collect();
+    let omega: Vec<f64> = d.iter().map(|d| 6.0 * NU / (BETA1 * d * d)).collect();
+    // the cells above the middle a hair farther from their wall, or a hair nearer
+    let nudged = |s: f64| -> Vec<f64> { y.iter().zip(&d).map(|(y, d)| if *y > 0.5 * h { d * (1.0 + s) } else { *d }).collect() };
+    let farther = near_wall_source_factor(&m, &nudged(1e-12), &omega, &held);
+    let nearer = near_wall_source_factor(&m, &nudged(-1e-12), &omega, &held);
+    let worst = farther.iter().zip(&nearer).fold(0.0f64, |a, (p, q)| a.max((p - q).abs()));
+    println!("largest change of the factor for a change of 1e-12 in the wall distance: {worst:.2e}");
+    assert!(worst < 1e-9, "{worst:e}");
+    // the cells next to the middle (as far from a wall as the cell can be) take no factor
+    let middle = h / 2.0 - h / 40.0;
+    let mut checked = 0;
+    for c in 0..m.n_cells() {
+        if (d[c] - middle).abs() < 1e-9 * middle {
+            assert_eq!(farther[c], 1.0, "cell at {}", y[c]);
+            assert_eq!(nearer[c], 1.0, "cell at {}", y[c]);
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 6, "two rows of three cells");
+    // and the cells in between still do: the sublayer profile is 1.5 times out in the second cell
+    assert!(farther.iter().cloned().fold(0.0, f64::max) > 1.1);
+}

@@ -162,13 +162,13 @@ fn fingerprints(extra: &Value) -> Vec<u64> {
 /// the DES run: the first, the second and the seventh) were taken again then (they were 0xcf9d_e8ca_c971_b8cb, 0x250d_f79f_354b_5aa5
 /// and 0x1ba9_85e2_f434_8ff8); the other five kept theirs.
 const BEFORE: [u64; 8] = [
-    0xec22_d7b1_94b3_3ed8,
-    0x0e90_86f4_e319_0449,
+    0x44e6_e7b7_f7af_9719,
+    0x6800_dded_4ba8_bad1,
     0xd290_3ea1_b1bf_c33e,
     0xcd99_0b7f_c88f_2802,
     0x466a_4dfa_6799_7ed5,
     0xd632_8a4c_870f_5a34,
-    0xe825_c56b_d772_67ef,
+    0xc35d_d824_3e83_2b78,
     0xcce4_9834_e767_fdac,
 ];
 

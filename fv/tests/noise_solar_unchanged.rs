@@ -138,7 +138,7 @@ fn fingerprints() -> [u64; 3] {
 /// SST takes the cell mean of its ω sources next to walls since 2026-12-19, so it was taken again then (it was
 /// 0x7c31_1f3e_2451_935e).
 const BEFORE: [u64; 3] = [
-    0x33a2_d70a_41c7_0d89,
+    0x9e6e_d4b5_5527_2763,
     0x65d3_8c6b_5369_00a0,
     0x80f6_182d_881f_afef,
 ];

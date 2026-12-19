@@ -534,23 +534,13 @@ impl RansModel for KOmegaSst {
 /// of y from a wall; `held` marks the cells that are not solved.
 pub fn near_wall_source_factor(m: &FvMesh, y: &[f64], omega: &[f64], held: &[bool]) -> Vec<f64> {
     let n = m.n_cells();
-    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    let (own, nb, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.n_internal());
     let psi: Vec<f64> = omega.iter().map(|w| 1.0 / w.max(1e-300).sqrt()).collect();
-    // lowest and highest face of each cell in wall distance, with ψ there
-    let mut lo = vec![(f64::INFINITY, 0.0); n];
-    let mut hi = vec![(f64::NEG_INFINITY, 0.0); n];
-    for f in 0..m.n_internal() {
+    // wall distance and ψ at an internal face
+    let face = |f: usize| {
         let (o, q, w) = (own[f], nb[f], m.weight[f]);
-        let face = (w * y[o] + (1.0 - w) * y[q], w * psi[o] + (1.0 - w) * psi[q]);
-        for c in [o, q] {
-            if face.0 < lo[c].0 {
-                lo[c] = face;
-            }
-            if face.0 > hi[c].0 {
-                hi[c] = face;
-            }
-        }
-    }
+        (w * y[o] + (1.0 - w) * y[q], w * psi[o] + (1.0 - w) * psi[q])
+    };
     // mean of ψ⁻⁴ over y in [ya, yb] with ψ linear from pa to pb, times (yb − ya)
     let integral = |ya: f64, yb: f64, pa: f64, pb: f64| {
         if (pb - pa).abs() < 1e-9 * pa.max(pb) {
@@ -561,15 +551,34 @@ pub fn near_wall_source_factor(m: &FvMesh, y: &[f64], omega: &[f64], held: &[boo
     };
     par::map(n, |c| {
         let (yc, pc) = (y[c], psi[c]);
-        let (l, h) = (lo[c], hi[c]);
-        if held[c] || !(l.0 < yc && h.0 > yc) || !(l.1 > 0.0) || !(h.1 > 0.0) || !(pc > 0.0) || !pc.is_finite() {
+        if held[c] || !(pc > 0.0) || !pc.is_finite() {
+            return 1.0;
+        }
+        // the lowest and the highest face of the cell in wall distance
+        let faces = || m.mesh.cell_faces(c).iter().copied().filter(|&f| f < ni);
+        let (ly, hy) = faces().map(|f| face(f).0).fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), v| (l.min(v), h.max(v)));
+        // the centre has to lie inside that range, not at its end: where it does (the middle of a channel, the top row of a domain)
+        // the wall distance has no direction across the cell, and whether a face lies a rounding error above or below the centre is
+        // noise that must not decide anything (it differed between the CPU and a single-precision device)
+        let tol = 1e-5 * yc;
+        if !(ly < yc - tol && hy > yc + tol) {
+            return 1.0;
+        }
+        // ψ at either end: the mean over the faces that lie there within the same tolerance. Two faces at the same distance on the
+        // two sides of a corner cell are one end, not a pair to choose from by their last digit.
+        let end = |at: &dyn Fn(f64) -> bool| {
+            let (sum, count) = faces().map(face).filter(|&(v, _)| at(v)).fold((0.0, 0usize), |(s, k), (_, p)| (s + p, k + 1));
+            sum / count as f64
+        };
+        let (lp, hp) = (end(&|v| v <= ly + tol), end(&|v| v >= hy - tol));
+        if !(lp > 0.0) || !(hp > 0.0) {
             return 1.0;
         }
         // ψ in units of its value at the centre: the factor does not change when ψ is scaled
-        let (pl, ph) = (l.1 / pc, h.1 / pc);
-        let cells = (integral(l.0, yc, pl, 1.0) + integral(yc, h.0, 1.0, ph)) / (h.0 - l.0);
+        let (pl, ph) = (lp / pc, hp / pc);
+        let cells = (integral(ly, yc, pl, 1.0) + integral(yc, hy, 1.0, ph)) / (hy - ly);
         // the exact profile ψ ∝ y: the mean of y⁻⁴ over the same extent, times y_c⁴
-        let exact = yc * ((yc / l.0).powi(3) - (yc / h.0).powi(3)) / (3.0 * (h.0 - l.0));
+        let exact = yc * ((yc / ly).powi(3) - (yc / hy).powi(3)) / (3.0 * (hy - ly));
         if cells.is_finite() && exact.is_finite() {
             cells.clamp(1.0, exact.max(1.0))
         } else {

@@ -163,9 +163,9 @@ const ZOO_BEFORE: [u64; 6] = [
     0x1350_fa7a_9801_871a,
     0xff2f_0f13_eecb_be82,
     0x3853_0d0c_0e78_3316,
-    0x48be_55db_b049_db1a,
+    0x7e0b_df51_3044_6aa6,
     0x9fb4_976a_791c_d214,
-    0x7b2a_6453_de10_b4ae,
+    0x19b8_c0de_04e9_a8b1,
 ];
 
 #[test]
