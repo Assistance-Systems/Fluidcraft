@@ -1,5 +1,27 @@
-FluidCraft 0.11.1  (18 December 2026)
+FluidCraft 0.12.0  (19 December 2026)
 ===================================================================
+
+New cases start on the finite-volume solver
+-------------------------------------------
+A new case (the wind-tunnel template, an empty case, and the case Studio opens with) now
+runs on the finite-volume RANS solver with the automated mesh, the method most used in
+engineering. The lattice Boltzmann solver is still there: pick it under Solver.
+
+New in this version
+-------------------
+- Polyhedral and tetrahedral meshers for the automated mesh, with prism layers on their
+  walls, next to the trimmed hexahedral one.
+- Prism layers grow on snapped walls where they used to be given up; the mesh builder is
+  about three times faster.
+- 2D mode: a NACA airfoil generator, mesh import without a part, and a guess of the farfield.
+- The two-fluid (Eulerian) model runs on the GPU path: turbulence, lift and wall forces,
+  population balance, heat between the phases and expanding gas.
+- Large-eddy simulation uses plain central differencing, which keeps the eddies alive.
+- The new physics and meshers are not all validated yet: VALIDATION.md says which are.
+See CHANGELOG.md for the full list.
+
+0.11.1 (18 December 2026), still valid
+-------------------------------------------------------------------
 
 Fixes after the first public feedback round
 -------------------------------------------
