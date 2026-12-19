@@ -10,6 +10,7 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **3D dam break against a box (MARIN, Kleefsman et al. 2005; SPHERIC test 2) as a validation case, `vof-kleefsman-dambreak` (partial).** `fv/examples/dambreak_box.rs` builds the tank, the released water column and the box on an octree mesh and writes the water heights at four probes and the pressure at the eight sensors on the box; the measurements (MARIN's, from the SPHERIC test case) are in the case's `reference.csv`. On 80 mm and 50 mm cells the water reaches the probes within 0.01 s of the measurement, the reservoir level is right to 0.01 m and the peak on the lowest front sensor is 77 % and 97 % of the measured 9.9 kPa; the peaks on the higher front sensors are 25 to 60 % of the measured ones (finer cells not yet run). Test `vof_kleefsman` (standard tier), plot script `scripts/plot_kleefsman_dambreak.py`.
 - **Turbulent compressible flow: k-ω SST in the density-based solver, wall-resolved, on the CPU.** The density-based solver (shocks captured) ran inviscid and laminar flow; under **Flow** in the
   solver's panel (and `physics.set` with `turbulence: k_omega_sst`) it now also runs Menter's k-ω SST (2003): the eddy viscosity adds to the viscosity in the stress, and c_p μ_t/Pr_t (Pr_t = 0.9)
   to the heat conduction; ρk and ρω are carried with the flow's mass flux (first order, so never negative) and stepped with the flow's Runge–Kutta stages, the destruction terms implicit. Walls

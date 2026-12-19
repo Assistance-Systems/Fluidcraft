@@ -29,12 +29,18 @@ fn read(path: &std::path::Path) -> Vec<(String, Vec<f64>)> {
 }
 
 fn col<'a>(t: &'a [(String, Vec<f64>)], n: &str) -> &'a [f64] {
-    &t.iter().find(|(k, _)| k == n).unwrap_or_else(|| panic!("no column {n}")).1
+    &t.iter()
+        .find(|(k, _)| k == n)
+        .unwrap_or_else(|| panic!("no column {n}"))
+        .1
 }
 
 /// First time the series is above `limit` (or below it, when `below`).
 fn crossing(t: &[f64], y: &[f64], limit: f64, below: bool) -> f64 {
-    let i = y.iter().position(|&v| if below { v < limit } else { v > limit }).expect("never crosses");
+    let i = y
+        .iter()
+        .position(|&v| if below { v < limit } else { v > limit })
+        .expect("never crosses");
     t[i]
 }
 
@@ -61,10 +67,17 @@ fn peak(t: &[f64], y: &[f64], w: f64, t_max: f64) -> f64 {
 #[test]
 fn kleefsman_dambreak_box_80mm() {
     let out = std::env::temp_dir().join("fluidcraft-kleefsman-test");
-    let a = dambreak_box::Args { h: 0.08, t_end: 0.7, out: out.clone(), noslip: false, mesh_only: false };
+    let a = dambreak_box::Args {
+        h: 0.08,
+        t_end: 0.7,
+        out: out.clone(),
+        noslip: false,
+        mesh_only: false,
+    };
     dambreak_box::simulate(&a);
     let sim = read(&out.join("history_h80.0.csv"));
-    let exp = read(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../validation/vof-kleefsman-dambreak/reference.csv"));
+    let exp =
+        read(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../validation/vof-kleefsman-dambreak/reference.csv"));
     let (ts, te) = (col(&sim, "t"), col(&exp, "t"));
 
     let t2s = crossing(ts, col(&sim, "H2"), 0.05, false);
@@ -78,7 +91,12 @@ fn kleefsman_dambreak_box_80mm() {
     let mut ratios = Vec::new();
     for k in ["P1", "P2", "P3", "P4"] {
         let ps = peak(ts, col(&sim, k), 0.02, 0.7); // kPa
-        let pe = peak(te, &col(&exp, k).iter().map(|v| v * 1e-3).collect::<Vec<_>>(), 0.02, 0.7);
+        let pe = peak(
+            te,
+            &col(&exp, k).iter().map(|v| v * 1e-3).collect::<Vec<_>>(),
+            0.02,
+            0.7,
+        );
         println!("{k}: peak {ps:.2} kPa (measured {pe:.2}), ratio {:.2}", ps / pe);
         ratios.push(ps / pe);
     }

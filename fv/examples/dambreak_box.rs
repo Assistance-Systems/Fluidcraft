@@ -17,7 +17,7 @@
 //! ```
 //!
 //! `<out>/history_h<mm>.csv`: t, water height H1..H4 (m), pressure P1..P8 (kPa), the
-//! force on the box Fx, Fz (N) and the water volume error.
+//! force on the box Fx, Fz (N) and the water volume error (the solver's monitor, which counts what has left through the open top).
 
 use fluidcraft_fv::auto_mesh::summary;
 use fluidcraft_fv::vof::inter::Settings;
@@ -57,7 +57,11 @@ const SENSORS: [V3; 8] = [
 fn box_surface() -> Vec<[V3; 3]> {
     let (a, b) = (BOX_MIN, BOX_MAX);
     let p = |i: usize, j: usize, k: usize| -> V3 {
-        [if i == 0 { a[0] } else { b[0] }, if j == 0 { a[1] } else { b[1] }, if k == 0 { a[2] } else { b[2] }]
+        [
+            if i == 0 { a[0] } else { b[0] },
+            if j == 0 { a[1] } else { b[1] },
+            if k == 0 { a[2] } else { b[2] },
+        ]
     };
     // six quads, outward normals
     let quads: [[V3; 4]; 6] = [
@@ -68,7 +72,10 @@ fn box_surface() -> Vec<[V3; 3]> {
         [p(0, 0, 0), p(0, 1, 0), p(1, 1, 0), p(1, 0, 0)], // z-
         [p(0, 0, 1), p(1, 0, 1), p(1, 1, 1), p(0, 1, 1)], // z+
     ];
-    quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]).collect()
+    quads
+        .iter()
+        .flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]])
+        .collect()
 }
 
 pub struct Args {
@@ -80,7 +87,13 @@ pub struct Args {
 }
 
 pub fn args() -> Args {
-    let mut a = Args { h: 0.02, t_end: 3.0, out: PathBuf::from("dambreak-out"), noslip: false, mesh_only: false };
+    let mut a = Args {
+        h: 0.02,
+        t_end: 3.0,
+        out: PathBuf::from("dambreak-out"),
+        noslip: false,
+        mesh_only: false,
+    };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < v.len() {
@@ -107,7 +120,10 @@ pub fn args() -> Args {
 }
 
 fn main() {
-    println!("{}", fluidcraft_fv::cores::describe_global(fluidcraft_fv::cores::configure_global()));
+    println!(
+        "{}",
+        fluidcraft_fv::cores::describe_global(fluidcraft_fv::cores::configure_global())
+    );
     simulate(&args());
 }
 
@@ -120,11 +136,28 @@ pub fn simulate(a: &Args) {
 
     // Mesh: h in the water's path and round the box, 2h above, 4h in the far reservoir.
     let spec = OctreeSpec {
-        surfaces: vec![Surface { name: "box".into(), triangles: body.clone(), size: Some(0.5 * h), remove_inside: true }],
+        surfaces: vec![Surface {
+            name: "box".into(),
+            triangles: body.clone(),
+            size: Some(0.5 * h),
+            remove_inside: true,
+        }],
         boxes: vec![
-            RefinementBox { min: [0.0, -HALF_Y, 0.0], max: [2.0, HALF_Y, 0.35], size: h },
-            RefinementBox { min: [0.3, -0.45, 0.0], max: [1.2, 0.45, 0.45], size: 0.5 * h },
-            RefinementBox { min: [0.0, -HALF_Y, 0.0], max: [LX, HALF_Y, 0.8], size: 2.0 * h },
+            RefinementBox {
+                min: [0.0, -HALF_Y, 0.0],
+                max: [2.0, HALF_Y, 0.35],
+                size: h,
+            },
+            RefinementBox {
+                min: [0.3, -0.45, 0.0],
+                max: [1.2, 0.45, 0.45],
+                size: 0.5 * h,
+            },
+            RefinementBox {
+                min: [0.0, -HALF_Y, 0.0],
+                max: [LX, HALF_Y, 0.8],
+                size: 2.0 * h,
+            },
         ],
         buffer_layers: 2,
         ..OctreeSpec::new([0.0, -HALF_Y, 0.0], [LX, HALF_Y, LZ], 8.0 * h)
@@ -147,7 +180,13 @@ pub fn simulate(a: &Args) {
         return;
     }
     let cells = mesh.n_cells();
-    let wall = |a: &Args| if a.noslip { FreeSurfaceBc::Wall([0.0; 3]) } else { FreeSurfaceBc::Slip };
+    let wall = |a: &Args| {
+        if a.noslip {
+            FreeSurfaceBc::Wall([0.0; 3])
+        } else {
+            FreeSurfaceBc::Slip
+        }
+    };
     let bcs = [
         ("domain/x-", wall(a)),
         ("domain/x+", wall(a)),
@@ -157,13 +196,27 @@ pub fn simulate(a: &Args) {
         ("domain/z+", FreeSurfaceBc::Atmosphere(0.0)),
         ("box", FreeSurfaceBc::Wall([0.0; 3])),
     ];
-    let mut settings = Settings { gravity: [0.0, 0.0, -9.81], non_orth_correctors: 1, ..Default::default() };
+    let mut settings = Settings {
+        gravity: [0.0, 0.0, -9.81],
+        non_orth_correctors: 1,
+        ..Default::default()
+    };
     settings.phases.rho_water = 998.0;
     let s = TwoPhase::new(FvMesh::new(mesh), &bcs, settings).expect("solver");
-    let control = TimeStepControl { max_courant: 0.4, max_interface_courant: 0.25, max_dt: 5e-3, max_growth: 1.2, max_alpha_substeps: 8 };
+    let control = TimeStepControl {
+        max_courant: 0.4,
+        max_interface_courant: 0.25,
+        max_dt: 5e-3,
+        max_growth: 1.2,
+        max_alpha_substeps: 8,
+    };
     let mut run = FreeSurfaceRun::new(s, control);
     run.solver.set_water(|x| x[0] > COLUMN_X && x[2] < COLUMN_H);
-    println!("water volume {:.5} m³ (exact {:.5})", run.solver.water_volume(), 1.228 * 1.0 * COLUMN_H);
+    println!(
+        "water volume {:.5} m³ (exact {:.5})",
+        run.solver.water_volume(),
+        1.228 * 1.0 * COLUMN_H
+    );
 
     // Wave probes: the cells whose x-y footprint holds (x, y), the height is the sum of alpha dz.
     let pts = run.solver.m.mesh.points().to_vec();
@@ -188,7 +241,10 @@ pub fn simulate(a: &Args) {
             })
             .collect()
     };
-    println!("wave probes: {:?} cells", probes_h.iter().map(|c| c.len()).collect::<Vec<_>>());
+    println!(
+        "wave probes: {:?} cells",
+        probes_h.iter().map(|c| c.len()).collect::<Vec<_>>()
+    );
     // Pressure sensors: faces of the box within 1.5 h of the sensor, projected onto the box.
     let faces0: Vec<V3> = run.solver.patch_pressure("box").into_iter().map(|(x, _)| x).collect();
     let probes_p: Vec<Vec<(usize, f64)>> = SENSORS
@@ -196,10 +252,21 @@ pub fn simulate(a: &Args) {
         .map(|p| {
             let q: V3 = *p;
             let dist = |c: &V3| ((c[0] - q[0]).powi(2) + (c[1] - q[1]).powi(2) + (c[2] - q[2]).powi(2)).sqrt();
-            let mut near: Vec<(usize, f64)> =
-                faces0.iter().enumerate().map(|(i, c)| (i, dist(c))).filter(|&(_, d)| d < 1.5 * h).collect();
+            let mut near: Vec<(usize, f64)> = faces0
+                .iter()
+                .enumerate()
+                .map(|(i, c)| (i, dist(c)))
+                .filter(|&(_, d)| d < 1.5 * h)
+                .collect();
             if near.is_empty() {
-                near.push(faces0.iter().enumerate().map(|(i, c)| (i, dist(c))).min_by(|a, b| a.1.total_cmp(&b.1)).unwrap());
+                near.push(
+                    faces0
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| (i, dist(c)))
+                        .min_by(|a, b| a.1.total_cmp(&b.1))
+                        .unwrap(),
+                );
             }
             let w: f64 = near.iter().map(|&(_, d)| 1.0 / (d + 0.1 * h)).sum();
             near.into_iter().map(|(i, d)| (i, 1.0 / (d + 0.1 * h) / w)).collect()
@@ -210,12 +277,13 @@ pub fn simulate(a: &Args) {
     let mut out = std::io::BufWriter::new(std::fs::File::create(a.out.join(&name)).unwrap());
     writeln!(out, "# dam break with box, h = {h} m, {cells} cells").unwrap();
     writeln!(out, "t,H1,H2,H3,H4,P1,P2,P3,P4,P5,P6,P7,P8,Fx,Fz,mass_error").unwrap();
-    let v0 = run.solver.water_volume();
     let mut dt: f64 = 1e-4;
     let (mut steps, mut last_print) = (0usize, Instant::now());
     let box_patch = vec!["box".to_string()];
     while run.solver.time < a.t_end {
-        dt = run.solver.stable_dt(0.4, 0.25, (dt * 1.2).min(a.t_end - run.solver.time).min(5e-3).max(1e-9));
+        dt = run
+            .solver
+            .stable_dt(0.4, 0.25, (dt * 1.2).min(a.t_end - run.solver.time).min(5e-3).max(1e-9));
         run.solver.settings.alpha_substeps = run.solver.auto_alpha_substeps(dt, 0.25, 8);
         run.solver.step(dt);
         steps += 1;
@@ -224,14 +292,21 @@ pub fn simulate(a: &Args) {
             .map(|cs| cs.iter().map(|&(c, dz)| run.solver.alpha.cells[c] * dz).sum::<f64>())
             .collect();
         let p: Vec<f64> = run.solver.patch_pressure("box").into_iter().map(|(_, p)| p).collect();
-        let ps: Vec<f64> = probes_p.iter().map(|w| w.iter().map(|&(i, f)| f * p[i]).sum::<f64>() / 1e3).collect();
+        let ps: Vec<f64> = probes_p
+            .iter()
+            .map(|w| w.iter().map(|&(i, f)| f * p[i]).sum::<f64>() / 1e3)
+            .collect();
         let f = run.wall_force(&box_patch);
         write!(out, "{:.6e}", run.solver.time).unwrap();
         for v in hs.iter().chain(&ps) {
             write!(out, ",{v:.5}").unwrap();
         }
-        writeln!(out, ",{:.3},{:.3},{:.3e}", f[0], f[2], (run.solver.water_volume() - v0) / v0).unwrap();
-        assert!(run.solver.u[0].cells.iter().all(|v| v.is_finite()), "blew up at t = {}", run.solver.time);
+        writeln!(out, ",{:.3},{:.3},{:.3e}", f[0], f[2], run.solver.mass_error()).unwrap();
+        assert!(
+            run.solver.u[0].cells.iter().all(|v| v.is_finite()),
+            "blew up at t = {}",
+            run.solver.time
+        );
         if last_print.elapsed().as_secs_f64() > 30.0 || run.solver.time >= a.t_end {
             last_print = Instant::now();
             out.flush().ok();
