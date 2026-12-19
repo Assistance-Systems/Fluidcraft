@@ -10,6 +10,7 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **Windows installer.** Releases now carry `fluidcraft-<version>-windows-x64-setup.exe` next to the zip: it installs FluidCraft for your user only (no administrator rights) with Start-menu entries and an uninstaller, and is signed like the programs. The zip stays as the portable version.
 - **Free-surface (VOF) runs go to the GPU from Studio, scripts and MCP** when the body stays fixed. The same Run on row
   (Auto, GPU, CPU) now covers the free-surface solver: its steps run on the device that `kcs --gpu` used (7–10 times faster
   on the 4070 Ti), with laminar flow and k-ω SST, and the host's fields are read back at the end of each step. A case with a

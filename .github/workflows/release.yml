@@ -164,6 +164,8 @@ jobs:
     needs: build
     if: ${{ !cancelled() && needs.build.result != 'skipped' }}
     runs-on: windows-latest
+    outputs:
+      enabled: ${{ steps.signing.outputs.enabled }}
     permissions:
       contents: read
       id-token: write
@@ -263,9 +265,83 @@ jobs:
           path: dist/*.zip
           overwrite: true
 
+  # the installer: the same folder as the zip, installed per user (no administrator rights). Built from the
+  # package that sign-windows has just signed (or the unsigned one), and signed itself when signing is on.
+  installer-windows:
+    needs: sign-windows
+    if: ${{ !cancelled() && needs.sign-windows.result == 'success' }}
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the Windows package
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: dist
+      - name: Unpack the Windows package
+        shell: bash
+        run: |
+          mkdir unpacked
+          LOG=$(7z x dist/*-windows-x64.zip -ounpacked 2>&1) || { echo "$LOG" >&2; exit 1; }
+          ls unpacked
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y; }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup 6 is not installed" }
+          "ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $pkg = Get-ChildItem -Path unpacked -Directory | Select-Object -First 1
+          if ($pkg.Name -notmatch '^fluidcraft-(.+)-windows-x64$') { throw "Unexpected package folder $($pkg.Name)" }
+          $version = $Matches[1]
+          New-Item -ItemType Directory -Force -Path installer | Out-Null
+          & $env:ISCC "/DAppVersion=$version" "/DSourceDir=$($pkg.FullName)" "/DIconFile=$PWD\site\assets\app.ico" "/DOutDir=$PWD\installer" packaging\windows\installer\fluidcraft.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+          Get-ChildItem installer
+      - name: Sign in to Azure
+        if: needs.sign-windows.outputs.enabled == 'true'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID || vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID || vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID || vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign the installer
+        if: needs.sign-windows.outputs.enabled == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT || vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT || vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE || vars.AZURE_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\installer
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          description: FluidCraft
+          description-url: https://fluidcraft.io
+      - name: Check that the installer is signed
+        if: needs.sign-windows.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature -FilePath (Get-ChildItem installer -Filter *.exe).FullName
+          "{0}  {1}" -f $sig.Status, $sig.SignerCertificate.Subject
+          if ($sig.Status -ne 'Valid') { throw "The installer is not validly signed" }
+      - name: Keep the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: installer/*.exe
+          if-no-files-found: error
+
   release:
-    needs: [build, sign-windows]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.sign-windows.result == 'success' && (github.ref_type == 'tag' || inputs.tag != '') }}
+    needs: [build, sign-windows, installer-windows]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.sign-windows.result == 'success' && needs.installer-windows.result == 'success' && (github.ref_type == 'tag' || inputs.tag != '') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -303,7 +379,7 @@ jobs:
               done
           # a short how-to-start text; GitHub adds the list of changes below it
           cat > notes.md <<'EOF'
-          **Windows:** unzip the `windows-x64` zip anywhere and run `fluidcraft-studio.exe`. The programs are signed by ASSISTANCE SYSTEMS AS. Windows SmartScreen builds its trust in a file from the downloads it sees, so it can still say "Windows protected your PC" about a new version for a while: choose *More info*, then *Run anyway*.
+          **Windows:** run the `windows-x64-setup.exe` installer (for your user only, no administrator rights), or unzip the `windows-x64` zip anywhere and run `fluidcraft-studio.exe`. The programs are signed by ASSISTANCE SYSTEMS AS. Windows SmartScreen builds its trust in a file from the downloads it sees, so it can still say "Windows protected your PC" about a new version for a while: choose *More info*, then *Run anyway*.
 
           **Linux:** make the AppImage executable and run it (recent Ubuntu needs `libfuse2`, or run it with `--appimage-extract`), or unpack the `linux-x64` tar.gz. Both hold the examples and the documentation; the tar.gz has a README.txt.
 

@@ -185,7 +185,9 @@ feedback wanted). Nothing is installed and nothing needs compiling.
 
 **Windows**
 
-1. Unzip `fluidcraft-<version>-windows-x64.zip` anywhere and run `fluidcraft-studio.exe`.
+1. Run `fluidcraft-<version>-windows-x64-setup.exe` (installs for your user only, no administrator
+   rights, with Start-menu entries), or unzip `fluidcraft-<version>-windows-x64.zip` anywhere and run
+   `fluidcraft-studio.exe`.
 2. The Windows programs are signed by ASSISTANCE SYSTEMS AS (from version 0.11.0). SmartScreen may
    still show a notice for a new release: *More info* > *Run anyway*. Version 0.10.0 was not
    signed: with Smart App Control turned on, Windows 11 can block it, with no *Run anyway* choice.
