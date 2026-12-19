@@ -9,8 +9,12 @@ engineering. The lattice Boltzmann solver is still there: pick it under Solver.
 
 New in this version
 -------------------
-- Polyhedral and tetrahedral meshers for the automated mesh, with prism layers on their
-  walls, next to the trimmed hexahedral one.
+- Polyhedral and tetrahedral meshers for the automated mesh, next to the trimmed hexahedral
+  one. Their prism layers are made the way STAR-CCM+ makes them: the part's surface is
+  inflated, the mesh is cut against it and the layers are extruded back to the part, so they
+  keep their whole thickness (a part that is not closed, or touches another part, gets them
+  grown into the cut mesh instead, and the warnings say so). The polyhedral mesher also
+  works where parts touch along a line or at a point.
 - Prism layers grow on snapped walls where they used to be given up; the mesh builder is
   about three times faster.
 - 2D mode: a NACA airfoil generator, mesh import without a part, and a guess of the farfield.
