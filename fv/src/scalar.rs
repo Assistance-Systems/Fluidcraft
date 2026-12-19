@@ -173,6 +173,10 @@ pub struct Transported {
     /// A source per unit volume and time in every cell (kinematic, like the spec's), set from
     /// outside between iterations (a gas release that starts and stops); None: no such source.
     pub cell_source: Option<Vec<f64>>,
+    /// A compressible gas's pressure work and viscous heating per unit volume and time (K/s for
+    /// the temperature), set by the solver itself every outer iteration
+    /// ([`Simple::set_energy_source`]); None: no such source.
+    pub work_source: Option<Vec<f64>>,
     /// Solved by a model of its own rather than with the other scalars: the mixture model's
     /// dispersed volume fraction ([`crate::mixture`]), which `solve_scalars` leaves alone.
     pub solved_elsewhere: bool,
@@ -325,6 +329,7 @@ impl Simple {
             residual: 0.0,
             backflow,
             cell_source: None,
+            work_source: None,
             solved_elsewhere: false,
             linear_source: None,
             first_order_time: false,
@@ -422,14 +427,21 @@ impl Simple {
         // variable density: ρ D/ρ_ref for a species; the conductivity k/(ρ_ref c_p) stays for
         // temperature, whose turbulent part ρ ν_t/Pr_t scales with the density
         if let Some(vd) = &self.density {
+            // a compressible gas conducts with its viscosity's law of the temperature: k = μ c_p/Pr
+            let conduction = vd.compressible.filter(|_| s.spec.kind == ScalarKind::Temperature).map(|c| {
+                let mut mu_f = ops::interpolate(m, &vd.mu);
+                mu_f[ni..].copy_from_slice(&vd.mu_boundary);
+                (mu_f, c.prandtl)
+            });
             for (f, gf) in g.iter_mut().enumerate() {
                 if f >= ni && (s.flux_in[m.face_patch[f - ni]].is_some() || s.robin[m.face_patch[f - ni]].is_some()) {
                     continue;
                 }
                 let r = vd.faces[f];
-                *gf = match s.spec.kind {
-                    ScalarKind::Temperature => d + r * (*gf - d),
-                    ScalarKind::Passive => r * *gf,
+                *gf = match (s.spec.kind, &conduction) {
+                    (ScalarKind::Temperature, Some((mu_f, pr))) => mu_f[f] / pr + r * (*gf - d),
+                    (ScalarKind::Temperature, None) => d + r * (*gf - d),
+                    (ScalarKind::Passive, _) => r * *gf,
                 };
             }
         }
@@ -590,6 +602,11 @@ impl Simple {
             if let Some(cs) = &s.cell_source {
                 for c in 0..m.n_cells() {
                     a.source[c] += cs[c] * vol[c];
+                }
+            }
+            if let Some(ws) = &s.work_source {
+                for c in 0..m.n_cells() {
+                    a.source[c] += ws[c] * vol[c];
                 }
             }
             if let Some(ls) = &s.linear_source {

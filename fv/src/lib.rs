@@ -56,6 +56,7 @@
 
 pub mod actuator_disk;
 pub mod actuator_line;
+pub mod allmach;
 pub mod amg;
 pub mod auto_mesh;
 pub mod blade_element;

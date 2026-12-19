@@ -43,6 +43,21 @@
 //! while the iterations still carry a continuity error (the identity ∂(ρφ)/∂t + ∇·(ρuφ) =
 //! ρ Dφ/Dt + φ (∂ρ/∂t + ∇·(ρu)), from the continuity equation).
 //!
+//! # Compressible gas (Mach 0 to about 0.8)
+//!
+//! With [`Compressible`] switched on the density also follows the pressure: with the absolute
+//! pressure P = P_ref + ρ_ref p (P_ref is the law's pressure), r = r₀(T, Y) (1 + ρ_ref p / P_ref),
+//! where r₀ is what the law gives at P_ref, and ψ = ∂r/∂p = r₀ ρ_ref / P_ref = 1/(R T) per unit of
+//! the kinematic pressure. The continuity equation then holds the density's response to the
+//! pressure in the pressure equation: a time term V ψ δp/Δt on the diagonal and, in the face mass
+//! flux Φ_f = r_f F_f with F the face volume flux, the density correction ψ_up δp_up F*_f
+//! (upwind, F* the flux of the current pressure). The matrix is no longer symmetric
+//! ([`crate::solve::bicgstab`] solves it); in the limit M → 0 both terms are O(M²) of the
+//! Laplacian and the solution is the low-Mach one. The energy equation of the temperature gets
+//! the pressure work (∂p/∂t + u·∇p)/c_p and the viscous heating
+//! (μ/(ρ_ref c_p)) (2 S:S − ⅔ (∇·u)²), and the momentum equation the stress terms
+//! ∇·(μ [(∇u)ᵀ − ⅔ (∇·u) I]) that the dilatation brings ([`crate::simple::Simple`]).
+//!
 //! With `None` for the density (the default) none of this runs and the solver is the
 //! constant-density one, bit for bit.
 
@@ -62,6 +77,16 @@ pub enum Temperature {
     Scalar(usize),
     /// The same everywhere, K.
     Constant(f64),
+}
+
+/// The gas's compressibility, for flow where the density follows the pressure too (see the
+/// module's section on compressible gas).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Compressible {
+    /// Specific heat at constant pressure c_p, J/(kg K).
+    pub cp: f64,
+    /// Prandtl number of the laminar heat conduction, k = μ c_p / Pr.
+    pub prandtl: f64,
 }
 
 /// One gas of a mixture.
@@ -209,6 +234,14 @@ pub struct VariableDensity {
     pub conserve_steps: bool,
     /// The cell values before the latest update (with `conserve_steps`).
     before: Option<Vec<f64>>,
+    /// Set for a gas whose density follows the pressure too ([`Compressible`]).
+    pub compressible: Option<Compressible>,
+    /// ψ = ∂r/∂p = r₀ ρ_ref / P_ref in every cell (with `compressible`).
+    pub psi: Vec<f64>,
+    /// The pressure (kinematic, gauge) the density was taken at: cells and boundary faces (with
+    /// `compressible`, from [`VariableDensity::set_pressure`]).
+    p_cells: Vec<f64>,
+    p_boundary: Vec<f64>,
 }
 
 impl VariableDensity {
@@ -235,6 +268,34 @@ impl VariableDensity {
             euler: false,
             conserve_steps: false,
             before: None,
+            compressible: None,
+            psi: Vec::new(),
+            p_cells: Vec::new(),
+            p_boundary: Vec::new(),
+        }
+    }
+
+    /// The pressure P_ref (Pa) at which the law gives the density, when it is an ideal gas.
+    pub fn reference_pressure(&self) -> Option<f64> {
+        match &self.law {
+            Law::IdealGas { pressure, .. } => Some(*pressure),
+            _ => None,
+        }
+    }
+
+    /// Hand the pressure p (kinematic, gauge: P = P_ref + ρ_ref p) to a compressible gas: the
+    /// next [`VariableDensity::update`] takes the density at it.
+    pub fn set_pressure(&mut self, p: &ScalarField) {
+        self.p_cells.clone_from(&p.cells);
+        self.p_boundary.clone_from(&p.boundary);
+    }
+
+    /// The factor 1 + ρ_ref p / P_ref of the density's response to the pressure (kept above
+    /// 1 % so that a runaway iteration cannot make the density negative).
+    fn pressure_factor(&self, p: f64) -> f64 {
+        match (self.compressible, self.reference_pressure()) {
+            (Some(_), Some(p_ref)) => (1.0 + self.rho_ref * p / p_ref).max(0.01),
+            _ => 1.0,
         }
     }
 
@@ -245,9 +306,19 @@ impl VariableDensity {
         if self.conserve_steps {
             self.before = Some(self.cells.clone());
         }
+        let compressible = self.compressible.is_some() && self.p_cells.len() == m.n_cells();
+        if compressible {
+            self.psi.resize(m.n_cells(), 0.0);
+        }
         for c in 0..m.n_cells() {
             let (rho, mu) = self.law.state(self.viscosity, |i| scalars[i].field.cells[c]);
-            let r = rho / self.rho_ref;
+            let mut r = rho / self.rho_ref;
+            if compressible {
+                if let Some(p_ref) = self.reference_pressure() {
+                    self.psi[c] = r * self.rho_ref / p_ref;
+                }
+                r *= self.pressure_factor(self.p_cells[c]);
+            }
             self.cells[c] += alpha * (r - self.cells[c]);
             if self.viscosity != ViscosityLaw::Given {
                 self.mu[c] = mu / self.rho_ref;
@@ -255,7 +326,11 @@ impl VariableDensity {
         }
         for b in 0..self.boundary.len() {
             let (rho, mu) = self.law.state(self.viscosity, |i| scalars[i].field.boundary[b]);
-            self.boundary[b] = rho / self.rho_ref;
+            let mut r = rho / self.rho_ref;
+            if compressible {
+                r *= self.pressure_factor(self.p_boundary[b]);
+            }
+            self.boundary[b] = r;
             if self.viscosity != ViscosityLaw::Given {
                 self.mu_boundary[b] = mu / self.rho_ref;
             }
@@ -334,12 +409,100 @@ impl VariableDensity {
     /// pressure equation's own face flux, so continuity holds exactly), zero through closed
     /// boundary faces (`closed`, by boundary face), and the volume flux Φ / r_f in `flux`.
     pub fn set_fluxes(&mut self, flux_hbya: &[f64], corr: &[f64], closed: &[bool], ni: usize, flux: &mut [f64]) {
+        self.set_fluxes_with(flux_hbya, corr, None, closed, ni, flux);
+    }
+
+    /// [`VariableDensity::set_fluxes`] with the compressible gas's density correction `extra`
+    /// ([`VariableDensity::compressibility_correction`]) added to the mass flux.
+    pub fn set_fluxes_with(&mut self, flux_hbya: &[f64], corr: &[f64], extra: Option<&[f64]>, closed: &[bool], ni: usize, flux: &mut [f64]) {
         for f in 0..flux.len() {
             let shut = f >= ni && closed[f - ni];
-            let phi = if shut { 0.0 } else { self.faces[f] * flux_hbya[f] - corr[f] };
+            let phi = if shut { 0.0 } else { self.faces[f] * flux_hbya[f] - corr[f] + extra.map_or(0.0, |e| e[f]) };
             self.mass_flux[f] = phi;
             flux[f] = phi / self.faces[f];
         }
+    }
+
+    /// The coefficient c₀/Δt of the density's time derivative (0 without an old time level).
+    fn rate_coefficient(&self, time: Option<(f64, TimeScheme)>) -> f64 {
+        let (Some((dt, scheme)), Some(_)) = (time, self.old.as_ref()) else {
+            return 0.0;
+        };
+        let c0 = if self.euler { 1.0 } else { ops::ddt_coefficients(scheme, self.old_old.is_some()).0 };
+        c0 / dt
+    }
+
+    /// The flux ψ_up F*_f of the density's response to the pressure through every face of a
+    /// compressible gas: ψ of the cell the face volume flux `f_star` comes from, zero where it
+    /// comes in through the boundary (that face value stays at its lagged value).
+    fn compressibility_flux(&self, m: &FvMesh, f_star: &[f64]) -> Vec<f64> {
+        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        let ni = m.n_internal();
+        (0..m.mesh.n_faces())
+            .map(|f| {
+                if f_star[f] >= 0.0 {
+                    self.psi[own[f]] * f_star[f]
+                } else if f < ni {
+                    self.psi[nb[f]] * f_star[f]
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    }
+
+    /// What the density's response to the pressure adds to the pressure equation of a
+    /// compressible gas, in the form that acts on the change of pressure from the iterate `p`
+    /// (see the module's section): the matrix `a` of ∇·(r_f rAt_f ∇p) = … gets the time term
+    /// V ψ c₀/Δt on the diagonal and the convective term Σ ψ_up F*_f p_up (upwind in the face
+    /// volume flux `f_star` of the iterate), and the right-hand side the same terms of the
+    /// iterate, so that p = p* is a solution of the old equation and only a change of pressure
+    /// moves the density.
+    pub fn add_compressibility(&self, m: &FvMesh, a: &mut LduMatrix, p: &ScalarField, f_star: &[f64], time: Option<(f64, TimeScheme)>) {
+        let g = self.compressibility_flux(m, f_star);
+        let mut c = ops::convection(m, &g, p, ops::Convection::Upwind, None);
+        c.source.iter_mut().for_each(|s| *s = 0.0);
+        let mut cp = vec![0.0; m.n_cells()];
+        c.mul(m, &p.cells, &mut cp);
+        a.add(&c);
+        for (s, v) in a.source.iter_mut().zip(&cp) {
+            *s += v;
+        }
+        let rate = self.rate_coefficient(time);
+        if rate != 0.0 {
+            let vol = m.mesh.cell_volumes();
+            for c in 0..m.n_cells() {
+                let k = vol[c] * self.psi[c] * rate;
+                a.diag[c] += k;
+                a.source[c] += k * p.cells[c];
+            }
+        }
+    }
+
+    /// The part of the face mass fluxes that the density's response to the pressure adds in a
+    /// compressible gas, ψ_up F*_f (p_up − p*_up) with `p_star` the cell pressure the pressure
+    /// equation was linearised about and `p` the solved one: Φ_f = r_f HbyA_f − (r rAt ∇p)_f + this.
+    /// Zero through faces where the pressure is given, and where the flow comes in through the
+    /// boundary.
+    pub fn compressibility_correction(&self, m: &FvMesh, p: &ScalarField, p_star: &[f64], f_star: &[f64]) -> Vec<f64> {
+        let g = self.compressibility_flux(m, f_star);
+        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        let ni = m.n_internal();
+        (0..m.mesh.n_faces())
+            .map(|f| {
+                let up = if f_star[f] >= 0.0 {
+                    own[f]
+                } else if f < ni {
+                    nb[f]
+                } else {
+                    return 0.0;
+                };
+                if f >= ni && matches!(p.bc_of(m, f), Bc::Fixed) {
+                    return 0.0;
+                }
+                g[f] * (p.cells[up] - p_star[up])
+            })
+            .collect()
     }
 
     /// Mass flux from the volume flux `flux` (a new start, or after a flux was set from outside).
