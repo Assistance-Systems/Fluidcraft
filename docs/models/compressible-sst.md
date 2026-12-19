@@ -61,15 +61,31 @@ number 0.9) to the heat conduction.
 
 ## What it is checked against
 
-* The exact decay of k and ω with the sources only (a closed box, no flow): ω = ω₀/(1 + β ω₀ t),
-  k = k₀ (1 + β ω₀ t)^(−β*/β), reached to 0.06 % in time and, in a uniform stream, along the
-  stream (first order in the cell size, 3.3 % at 50 cells for four flow-through times, half of
-  that at 100): `fluidcraft-fv`'s `compressible_sst` tests.
+The numbers are in [VALIDATION.md](../../VALIDATION.md); `cargo xtask validate <id>` runs the cases.
+
+* **Exact decay of k and ω** with the sources only (`ns-sst-decay-exact`, verified): ω = ω₀/(1 + β₂ ω₀ t),
+  k = k₀ (1 + β₂ ω₀ t)^(−β*/β₂). In a closed box the error is 0.12 % at Courant 0.8 and half of that at 0.4
+  (first order in the time step); along a stream through a channel it is the first-order upwind transport of the model:
+  the worst error of k and ω is 6.3 % and 5.9 % at 20 cells and 4.0 % and 3.7 % at 40, also when the stream is a case
+  with an inlet's intensity and viscosity ratio.
+* **Skin friction on supersonic flat plates** (`ns-sst-flat-plate-2dzph`, partial): the NASA Turbulence Modeling
+  Resource's case 2DZPH at Mach 2 and 5, with the wall at 1.7, 2.7 and 5.5 times the free stream's temperature, against
+  van Driest II and the Resource's CFL3D with SST-Vm. With the first cell at y⁺ about 1 the friction is 4.7 to 5.2 % below
+  CFL3D's on all three plates and the u⁺ profile 3 to 4 % high; with the first cell a quarter as high (Mach 2) the
+  friction is 1.8 % below (2.1 % worst of six stations) and u⁺ 1.1 to 1.3 % high. The difference does not change with the
+  Mach number or the wall temperature, so it is not the compressible part: the pressure-based solver's SST has the same
+  wall cells and the same dependence on the first cell (4.3 % low at y⁺ 1, 2.2 % at 0.25).
+* **A case on the solver contract** (`ns-sst-case-coupling`, partial): a Mach 2 plate case with k-ω SST gives 3.8
+  times the friction of the laminar flow on the same mesh, the wall y⁺ on the plate and the turbulence fields, and a
+  restart that goes on bit for bit. No published value: it checks the wiring.
+* **The transient solver the model runs on** (`euler-sod-transient-case`, verified): Sod's shock tube through the case
+  solver, density L1 error 0.0052, the plateaus within 0.02 %, mass conserved to 4·10⁻¹⁵, restart bit for bit.
 
 ## Limits
 
 * Wall-resolved only: no wall functions, so a coarse wall mesh is an error of the result, not a
-  fall back (the advisor warns from y⁺ 2).
+  fall back (the advisor warns from y⁺ 2). At y⁺ about 1 expect the skin friction 4 to 5 % low (the
+  pressure-based solver's SST has the same offset); within about 2 % at y⁺ 0.25.
 * No laminar–turbulent transition, no rough walls, no curvature correction, no QCR, no
   compressibility corrections.
 * The turbulence variables are first order in space. The mean flow keeps its limiter.

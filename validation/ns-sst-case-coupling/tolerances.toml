@@ -1,0 +1,13 @@
+# Asserted by fv/tests/compressible_sst.rs (a_case_with_k_omega_sst_runs_with_turbulent_friction_and_a_wall_y_plus):
+#   the physics' turbulence choice turns the model on (the solver's name says k-ω SST, laminar has no k and ω fields)
+#   friction drag on the plate: k-ω SST above twice the laminar drag on the same mesh (measured 3.78, 0.3148 N / 0.0834 N)
+#   fields Turbulent kinetic energy, Specific dissipation rate, Turbulent viscosity, Turbulent viscosity ratio,
+#     Wall distance and Wall y+ exist; k, ω and the wall distance finite and positive in every cell; the
+#     turbulent viscosity ratio finite and above 5 somewhere in the layer
+#   wall y+ finite, between 0.5 and 50 on every plate face and nowhere else (measured 8.65 to 10.12 on this coarse mesh)
+#   restart: after reading the file the turbulence state equals the writer's (==), and after one more step the flow
+#     and ρk, ρω are equal bit for bit; a laminar run's file starts the model from its start values; this run's file
+#     read into a laminar case leaves ρk and ρω out
+[plate]
+drag_ratio_min = 2.0
+wall_y_plus_range = [0.5, 50.0]

@@ -1,0 +1,29 @@
+id = "euler-sod-transient-case"
+title = "Sod shock tube as a transient case on the density-based solver (exact Riemann solution, restart)"
+
+# Sod's states in air through the case's solver contract: the wind-tunnel template, transient inviscid flow, a tube of
+# 200 x 1 cells, the run's own time step (several times the stable one, so the solver sub-cycles Runge-Kutta steps).
+left = { rho = 1.1613, u = 0.0, p = 1.0e5, T = 300.0 }
+right = { rho = 0.14516, u = 0.0, p = 1.0e4 }
+membrane_x = 0.5
+end_time = "t = 0.2 sqrt(1.4) / a_left in the units of air (about 0.2 s of the unit problem)"
+cells = [200, 1]
+steps = "40 steps of the run to the end time, 198 Runge-Kutta steps of the solver"
+fluxes = ["hllc"]
+
+[harness]
+solver = "fv"
+status = "verified"
+work_package = "Model 1: compressible transient"
+tests = "The density-based solver run as a transient case (begin_step, outer_iter, end_step with the run's time step): shock, contact and rarefaction against the exact Riemann solution, mass kept, and a restart file written half-way that carries the run on bit for bit"
+doc = "VALIDATION.md#compressible-transient-sod-shock-tube-through-the-case-solver"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "200x1"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "euler"
+filter = "a_transient_case_runs_the_sod_shock_tube_through_the_solver_contract"
+# Runs as `cargo test --release -p fluidcraft-fv --test euler a_transient_case`; the test asserts the tolerances
+# (fv/tests/euler.rs).

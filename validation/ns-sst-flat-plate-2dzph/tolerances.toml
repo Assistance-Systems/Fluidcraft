@@ -1,0 +1,34 @@
+# Asserted by fv/tests/compressible_sst_plate.rs (the three plates and the fine-wall run are #[ignore]d, run with
+# `cargo test --release -p fluidcraft-fv --test compressible_sst_plate -- --ignored --test-threads=1`).
+# The limits are regression bounds set 0.5 to 1 point above what the runs measured, not the target; the target for
+# status "validated" is a mean and worst difference to CFL3D's SST-Vm within 3 % with the wall resolved: the fine-wall plate
+# meets it, the plates at y+ about 1 do not.
+# c_f means over the six CFL3D stations from Re_theta 5000 to 12 000 (the plate reaches 14 800 to 15 500):
+#   Mach 2,  T_w/T_inf 1.712, 160 x 60, y+ 0.9-1.1: CFL3D mean -4.67 %, worst 4.83 % (limits 5.5 and 5.5 %)
+#                                                   van Driest II worst 8.08 % (limit 9 %), u+ at y+ 10-300 within +2.8 to +3.8 % (limit 5 %)
+#   Mach 5,  T_w/T_inf 2.725, 200 x 64, y+ 0.9-1.2: CFL3D mean -4.78 %, worst 4.88 % (5.5 and 5.5 %)
+#                                                   van Driest II worst 5.67 % (6.5 %), u+ within +2.7 to +3.9 % (5 %)
+#   Mach 5,  T_w/T_inf 5.45,  200 x 64, y+ 0.95-1.12: CFL3D mean -5.19 %, worst 5.58 % (6 and 6.5 %)
+#                                                   van Driest II worst 9.19 % (10 %), u+ within +3.0 to +4.0 % (5 %)
+#   Mach 2, fine wall, 160 x 80, y+ 0.23-0.28:     CFL3D mean -1.82 %, worst 2.10 % (limits 2.5 and 3 %)
+#                                                   van Driest II worst 5.24 % (limit 6 %), u+ within +1.1 to +1.3 % (limit 2 %)
+# and on every plate: the density residual falls by more than three orders of magnitude.
+# van_driest_ii_reproduces_the_resources_file (quick): the formula against the Resource's four plates at Re_theta 5000
+# and 10 000, relative difference < 1e-6.
+[plates]
+cfl3d_mean_max_mach2 = 0.055
+cfl3d_worst_max_mach2 = 0.055
+van_driest_worst_max_mach2 = 0.09
+cfl3d_mean_max_mach5_warm = 0.055
+cfl3d_worst_max_mach5_warm = 0.055
+van_driest_worst_max_mach5_warm = 0.065
+cfl3d_mean_max_mach5_insulated = 0.06
+cfl3d_worst_max_mach5_insulated = 0.065
+van_driest_worst_max_mach5_insulated = 0.10
+u_plus_max = 0.05
+cfl3d_mean_max_mach2_fine_wall = 0.025
+cfl3d_worst_max_mach2_fine_wall = 0.03
+van_driest_worst_max_mach2_fine_wall = 0.06
+u_plus_max_mach2_fine_wall = 0.02
+residual_drop_min_orders = 3
+van_driest_file_relative_max = 1.0e-6

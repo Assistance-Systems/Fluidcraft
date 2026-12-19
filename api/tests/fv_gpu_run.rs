@@ -107,13 +107,71 @@ fn a_laminar_run_goes_to_the_gpu_too() {
     agree(&cpu, &gpu, 5e-3);
 }
 
-/// Spalart–Allmaras is not on the device: asked for the GPU, the run goes on the CPU and the output says why.
+/// Spalart–Allmaras is on the device: the same run on both gives what the CPU gives (the probes agree to the linear solves'
+/// tolerances), and the output says what each ran on.
+#[test]
+fn spalart_allmaras_runs_on_the_gpu_and_agrees_with_the_cpu() {
+    if !have_gpu() {
+        eprintln!("skipped: no GPU adapter with 64-bit floats");
+        return;
+    }
+    let cpu = run("spalart_allmaras", Some("cpu"), 40);
+    let gpu = run("spalart_allmaras", Some("gpu"), 40);
+    println!("cpu {:?} {:?}\ngpu {:?} {:?}", cpu.device, cpu.probes, gpu.device, gpu.probes);
+    assert!(cpu.device.starts_with("CPU"), "{}", cpu.device);
+    assert!(gpu.device.starts_with("GPU"), "{}", gpu.device);
+    agree(&cpu, &gpu, 1e-4);
+}
+
+/// The same in time: the device takes the time levels of ν̃ from the host at the first step and keeps them.
+#[test]
+fn a_transient_spalart_allmaras_run_agrees_with_the_cpu() {
+    if !have_gpu() {
+        return;
+    }
+    let cpu = run_in("spalart_allmaras", Some("cpu"), 8, "transient");
+    let gpu = run_in("spalart_allmaras", Some("gpu"), 8, "transient");
+    println!("cpu {:?}\ngpu {:?}", cpu.probes, gpu.probes);
+    assert!(gpu.device.starts_with("GPU"), "{}", gpu.device);
+    agree(&cpu, &gpu, 1e-4);
+}
+
+/// The realizable k-ε model is on the device: the same run on both gives what the CPU gives (the probes agree to the linear
+/// solves' tolerances), and the output says what each ran on.
+#[test]
+fn realizable_k_epsilon_runs_on_the_gpu_and_agrees_with_the_cpu() {
+    if !have_gpu() {
+        eprintln!("skipped: no GPU adapter with 64-bit floats");
+        return;
+    }
+    let cpu = run("realizable_k_epsilon", Some("cpu"), 40);
+    let gpu = run("realizable_k_epsilon", Some("gpu"), 40);
+    println!("cpu {:?} {:?}\ngpu {:?} {:?}", cpu.device, cpu.probes, gpu.device, gpu.probes);
+    assert!(cpu.device.starts_with("CPU"), "{}", cpu.device);
+    assert!(gpu.device.starts_with("GPU"), "{}", gpu.device);
+    agree(&cpu, &gpu, 1e-4);
+}
+
+/// The same in time: the device takes the time levels of k and ε from the host at the first step and keeps them.
+#[test]
+fn a_transient_realizable_k_epsilon_run_agrees_with_the_cpu() {
+    if !have_gpu() {
+        return;
+    }
+    let cpu = run_in("realizable_k_epsilon", Some("cpu"), 8, "transient");
+    let gpu = run_in("realizable_k_epsilon", Some("gpu"), 8, "transient");
+    println!("cpu {:?}\ngpu {:?}", cpu.probes, gpu.probes);
+    assert!(gpu.device.starts_with("GPU"), "{}", gpu.device);
+    agree(&cpu, &gpu, 1e-4);
+}
+
+/// A model the GPU does not have (Wilcox's k-ω) runs on the CPU and the output says why.
 #[test]
 fn a_model_the_gpu_does_not_have_runs_on_the_cpu_and_says_so() {
-    let r = run("spalart_allmaras", Some("gpu"), 5);
+    let r = run("k_omega", Some("gpu"), 5);
     if have_gpu() {
         assert!(r.device.starts_with("CPU (GPU not used: the GPU solver does not have:"), "{}", r.device);
-        assert!(r.device.contains("Spalart") || r.device.to_lowercase().contains("turbulence"), "{}", r.device);
+        assert!(r.device.to_lowercase().contains("k-ω") || r.device.to_lowercase().contains("turbulence"), "{}", r.device);
     }
     assert!(r.device.starts_with("CPU"), "{}", r.device);
     assert!(r.probes.iter().all(|v| v.is_finite()));
@@ -138,5 +196,33 @@ fn the_device_value_is_a_row_for_the_finite_volume_solver() {
     let row = execute(&mut s, "value.reset", json!({"node": "solvers/solver", "field": "device"})).unwrap().json;
     assert_eq!(row["auto"], true, "{row}");
     assert!(execute(&mut s, "value.set", json!({"node": "solvers/solver", "field": "device", "value": "tpu"})).is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A free-surface run with a body that moves the mesh (the lifeboat drop) is refused by the device: asked for the GPU, it runs on
+/// the CPU and the run's device says why.
+#[test]
+fn a_free_fall_drop_asked_for_the_gpu_runs_on_the_cpu_and_says_why() {
+    if !have_gpu() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("fluidcraft-vof-gpu-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let hull = dir.join("hull.stl");
+    fluidcraft::stl::write_stl(&hull, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 1)).unwrap();
+    let mut s = Session::default();
+    let inputs = json!({"template": "free_fall_lifeboat", "hull": hull, "scale": 1.0, "mass": 400.0, "cg": [0.0, 0.0, 0.0], "inertia": [50.0, 50.0, 50.0], "drop_height": 2.0, "ramp_angle": 0.61, "slide_length": 1.0});
+    execute(&mut s, "template.apply", json!({"inputs": inputs})).unwrap();
+    execute(&mut s, "case.set", json!({"out": dir.join("out")})).unwrap();
+    execute(&mut s, "mesh.add", json!({"mesh": {"name": "Block", "type": "polyhedral", "source": "block", "cells": [6, 6, 6]}})).unwrap();
+    execute(&mut s, "solver.use_mesh", json!({"mesh": "Block"})).unwrap();
+    execute(&mut s, "stopping.add", json!({"criterion": {"name": "Two", "type": "steps", "steps": 2}})).unwrap();
+    execute(&mut s, "value.set", json!({"node": "solvers/solver", "field": "device", "value": "gpu"})).unwrap();
+    execute(&mut s, "run.start", json!({})).unwrap();
+    let st = execute(&mut s, "run.status", json!({"wait_s": 300, "until_end": true})).unwrap().json;
+    assert_eq!(st["state"], "finished", "{st}");
+    let d = st["device"].as_str().unwrap();
+    assert!(d.starts_with("CPU (GPU not used: ") && d.contains("moves the whole mesh"), "{d}");
     std::fs::remove_dir_all(&dir).ok();
 }

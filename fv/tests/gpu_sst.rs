@@ -517,7 +517,7 @@ fn the_steady_states_agree() {
 
 #[test]
 fn the_models_and_options_the_device_does_not_have_are_refused_by_name() {
-    // what it has: k-ω SST with each of the wall treatments
+    // what it has: k-ω SST with each of the wall treatments (Spalart–Allmaras is in gpu_sa.rs, the realizable k-ε model in gpu_ke.rs)
     for treatment in [WallTreatment::LowYPlus, WallTreatment::AllYPlus, WallTreatment::WallFunctions] {
         let s = plate(12, 12, 1.0, treatment);
         assert!(s.gpu_blockers().is_empty(), "{treatment:?}: {:?}", s.gpu_blockers());
@@ -529,8 +529,7 @@ fn the_models_and_options_the_device_does_not_have_are_refused_by_name() {
         s
     };
     let mut cases: Vec<(&str, Simple)> = vec![
-        ("Spalart", with_model(Model::SpalartAllmaras)),
-        ("k-ε", with_model(Model::RealizableKEpsilon)),
+        ("k-ε", with_model(Model::StandardKEpsilon { kato_launder: false })),
         ("k-ω", with_model(Model::KOmega)),
         ("γ", with_model(Model::KOmegaSstGamma)),
     ];

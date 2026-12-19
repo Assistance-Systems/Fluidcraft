@@ -69,8 +69,8 @@
 //!
 //! # Not on the device
 //!
-//! The other models (large-eddy simulation is [`GpuLes`](super::GpuLes)), SST's transition (γ, γ-Re_θ), SA-DES and
-//! SAS, the curvature correction, QCR and rough walls:
+//! The other models (large-eddy simulation is [`GpuLes`](super::GpuLes), Spalart–Allmaras is [`GpuSa`](super::GpuSa), the realizable k-ε model is [`GpuKe`](super::GpuKe)),
+//! SST's transition (γ, γ-Re_θ), SA-DES and SAS, the curvature correction, QCR and rough walls:
 //! [`Turbulence::gpu_blockers`](crate::turbulence::Turbulence::gpu_blockers) names them and
 //! [`GpuSimple::new`](super::GpuSimple::new) returns an error.
 
@@ -99,7 +99,12 @@ pub(crate) fn prelude(prec: Precision) -> String {
         Precision::F32 => "const SPALD_TOL: real = 5e-6;\n\
              fn rexp(x: real) -> real { return exp(clamp(x, real(-80), real(80))); }\n\
              fn rlog(x: real) -> real { return log(x); }\n\
-             fn rtanh(x: real) -> real { return tanh(clamp(x, real(-20), real(20))); }\n"
+             fn rtanh(x: real) -> real { return tanh(clamp(x, real(-20), real(20))); }\n\
+             const SA_TOL: real = 5e-6;\n\
+             fn rpow(x: real, e: real) -> real { return pow(x, e); }\n\
+             fn ratan2(y: real, x: real) -> real { return atan2(y, x); }\n\
+             fn racos(x: real) -> real { return acos(clamp(x, real(-1), real(1))); }\n\
+             fn rcos(x: real) -> real { return cos(x); }\n"
             .to_string(),
         Precision::F64 => "const SPALD_TOL: real = 1e-12;
 fn rexp(x0: real) -> real {
@@ -124,13 +129,25 @@ fn rexp(x0: real) -> real {
     }
     return sum * s;
 }
-fn rlog(x: real) -> real {
-    var y = real(log(f32(clamp(x, real(1e-30), real(1e30)))));
+fn rlog(x0: real) -> real {
+    // an argument beyond the 32-bit range of the starting value is scaled into it by powers of 1e30
+    var x = max(x0, real(1e-300));
+    var shift = real(0);
+    for (var i = 0; i < 11; i = i + 1) {
+        if (x > real(1e30)) {
+            x = x * real(1e-30);
+            shift = shift + real(69.07755278982137);
+        } else if (x < real(1e-30)) {
+            x = x * real(1e30);
+            shift = shift - real(69.07755278982137);
+        }
+    }
+    var y = real(log(f32(x)));
     for (var i = 0; i < 3; i = i + 1) {
         let e = rexp(y);
         y = y + real(2) * (x - e) / (x + e);
     }
-    return y;
+    return y + shift;
 }
 fn rtanh(x: real) -> real {
     let z = abs(x);
@@ -140,6 +157,49 @@ fn rtanh(x: real) -> real {
         t = real(1) - real(2) / (e + real(1));
     }
     return select(t, -t, x < real(0));
+}
+const SA_TOL: real = 1e-13;
+fn rpow(x: real, e: real) -> real { return rexp(e * rlog(x)); }
+fn ratan(x: real) -> real {
+    var z = abs(x);
+    let inv = z > real(1);
+    if (inv) { z = real(1) / z; }
+    z = z / (real(1) + sqrt(real(1) + z * z));
+    z = z / (real(1) + sqrt(real(1) + z * z));
+    let z2 = z * z;
+    var term = z;
+    var sum = z;
+    for (var i = 1; i <= 14; i = i + 1) {
+        term = -term * z2;
+        sum = sum + term / real(2 * i + 1);
+    }
+    var r = real(4) * sum;
+    if (inv) { r = real(1.5707963267948966) - r; }
+    return select(r, -r, x < real(0));
+}
+fn ratan2(y: real, x: real) -> real {
+    if (x > real(0)) { return ratan(y / x); }
+    if (x < real(0)) {
+        let a = ratan(y / x);
+        return select(a - real(3.141592653589793), a + real(3.141592653589793), y >= real(0));
+    }
+    return select(real(0), select(real(-1.5707963267948966), real(1.5707963267948966), y > real(0)), y != real(0));
+}
+fn racos(x0: real) -> real {
+    // acos(x) = atan2(sqrt((1 - x)(1 + x)), x): 1 - x is exact near 1, so the digits near +-1 are the argument's own
+    let x = clamp(x0, real(-1), real(1));
+    return ratan2(sqrt((real(1) - x) * (real(1) + x)), x);
+}
+fn rcos(x: real) -> real {
+    // the Taylor series, for the |x| <= 2 the realizable C_mu needs (an angle in [0, pi/3])
+    let x2 = x * x;
+    var term = real(1);
+    var sum = real(1);
+    for (var i = 1; i <= 16; i = i + 1) {
+        term = -term * x2 / real((2 * i - 1) * (2 * i));
+        sum = sum + term;
+    }
+    return sum;
 }
 "
         .to_string(),

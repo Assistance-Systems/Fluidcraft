@@ -11,6 +11,42 @@ format or the command layer. The Windows package carries the newest version's no
 
 ### Added
 - **3D dam break against a box (MARIN, Kleefsman et al. 2005; SPHERIC test 2) as a validation case, `vof-kleefsman-dambreak` (partial).** `fv/examples/dambreak_box.rs` builds the tank, the released water column and the box on an octree mesh and writes the water heights at four probes and the pressure at the eight sensors on the box; the measurements (MARIN's, from the SPHERIC test case) are in the case's `reference.csv`. On 80 mm and 50 mm cells the water reaches the probes within 0.01 s of the measurement, the reservoir level is right to 0.01 m and the peak on the lowest front sensor is 77 % and 97 % of the measured 9.9 kPa; the peaks on the higher front sensors are 25 to 60 % of the measured ones (finer cells not yet run). Test `vof_kleefsman` (standard tier), plot script `scripts/plot_kleefsman_dambreak.py`.
+- **Free-surface (VOF) runs go to the GPU from Studio, scripts and MCP** when the body stays fixed. The same Run on row
+  (Auto, GPU, CPU) now covers the free-surface solver: its steps run on the device that `kcs --gpu` used (7–10 times faster
+  on the 4070 Ti), with laminar flow and k-ω SST, and the host's fields are read back at the end of each step. A case with a
+  body that moves the mesh (the lifeboat drop), an overset or sliding mesh, wave inlets or forcing zones, heat, surface
+  tension, several fluids, cavitation, physics zones, rotation or periodic faces runs on the CPU, and the run's device names
+  why. On lavapipe a fixed sea with a current agrees with the CPU to 2e-8 after eight steps
+  (`fv/tests/gpu_vof_run.rs`).
+
+### Added
+- **The realizable k-ε model runs on the GPU.** The model of the pressure-based finite-volume solver (Shih et al. 1995 with the two-layer wall treatment: Wolfstein's near-wall lengths blended with Jongen's λ,
+  the realizable C_μ from the invariants of the strain and rotation, the production of the wall law in the cells next to walls) is on the device, steady and transient (Euler and BDF2, a changed time step, the
+  round trip between the host and the device), with the three wall treatments of the CPU (low y+, all y+, wall functions). `GpuKe` (`fv/src/gpu/ke.rs`, `ke.wgsl`) is a sibling of `GpuTurbulence` and `GpuSa`
+  and shares their wall-state, gradient and freezing kernels; unlike k-ω SST the ε equation is made from the k just solved (the blend, ε of the near-wall layer and the held wall cells follow from it), so the update
+  has two solves in turn, each with the assembly of what follows in its submissions. The shaders write their own 64-bit `acos` and `cos` (for C_μ) and `expm1`. Studio and the MCP server get it through *Run on*
+  automatically (a case with realizable k-ε and at least 50 000 cells now picks the GPU; the output names what keeps a case on the CPU). Still on the CPU, named in the output: the standard, RNG and
+  elliptic-blending k-ε models, Wilcox's k-ω, realizable k-ε with a non-Newtonian fluid, the curvature correction, QCR, rough walls, and the free-surface and two-fluid solvers.
+  Measured on the software device (lavapipe, no card), against the CPU with both sides' linear solves taken to the same tight tolerance: the iteration histories and fields (U, p, flux, k, ε, the blend λ) of the flat plate
+  of the NASA TMR (all three treatments, first cell at y+ 1, 5 and 30; the TMR free stream with k at its floor), a three-dimensional half channel, a quarter duct with corner cells and a moving floor, the
+  backward-facing step, transient steps (Euler, BDF2, a changed time step) and the round trips between the host and the device agree in 64-bit numbers to 2e-9 in the residuals and 1e-9 in k, ε and
+  λ at the worst (8e-9 in λ in the TMR free stream; mostly 1e-11 and better); ν_t = C_μ k²/ε, the ratio of two fields that differ by many decades, to 1.2e-8 (the CPU's own ν_t moves by 3e-5
+  when its ε solve is taken from 1e-18 to 1e-15, so ν_t is held to a looser bound than k and ε); the steady states of the plate to 2e-5. In 32-bit numbers U agrees to 2e-4, p to 2e-3, k, ε and λ to 3e-3 and ν_t
+  to 1.1e-3 with the k and ε solves taken to 1e-12 (at a normalised residual of 1e-7 the 32-bit ε solve stops after two iterations with 26 % error in the cells of small ε). Through the commands
+  (`api/tests/fv_gpu_run.rs`, a ball in a block of cells, 40 steady iterations and 8 transient steps) the probes of the device and the CPU agree to 3e-6 of the largest probe in the steady run and 2e-8 in the transient one.
+  The CPU's ε solve of this model (`solve_blended`) now takes the controls `with_transport_controls` sets, like its other equations (the same values by default).
+- **Spalart–Allmaras runs on the GPU.** The model of the pressure-based finite-volume solver (SA-noft2: one equation for ν̃, production and destruction with f_w, the c_b2 diffusion term, ν_t = ν̃ f_v1)
+  is on the device, steady and transient (Euler and BDF2, a changed time step, the round trip between the host and the device), with the three wall treatments of the CPU (low y+, all y+, wall functions)
+  and the model's own law of the wall (Φ in closed form from logarithms and arctangents, which the shaders write from the 64-bit operations they have), the cells next to walls held at ν̃ = κ u_τ d, the model's harmonic
+  face value of ν + ν_t in the momentum equations and the wall treatment's viscosity on wall faces. `GpuSa` (`fv/src/gpu/sa.rs`, `sa.wgsl`) is a sibling of `GpuTurbulence` and shares its wall-state, gradient
+  and freezing kernels; Studio and the MCP server get it through *Run on* automatically (a case with Spalart–Allmaras and at least 50 000 cells now picks the GPU; the output names what keeps a case on the CPU).
+  Still on the CPU, named in the output: SA-DES, -DDES and -IDDES, Spalart–Allmaras with a non-Newtonian fluid, the curvature correction, QCR, rough walls, and the free-surface and two-fluid solvers.
+  Measured on the software device (lavapipe, no card), against the CPU with both sides' linear solves taken to the same tight tolerance: the iteration histories and fields (U, p, flux, ν̃, ν_t) of the flat
+  plate of the NASA TMR (all three treatments, first cell at y+ 1, 5 and 30), a three-dimensional half channel, a quarter duct with corner cells (two wall faces) and a moving floor, the backward-facing step,
+  transient steps (Euler, BDF2, a changed time step) and the round trips between the host and the device agree in 64-bit numbers to 2.6e-9 in the residuals and 8.1e-10 in every field at the worst
+  (mostly 1e-11 and better); the steady states of the plate to 2e-7 in ν̃. In 32-bit numbers U agrees to 9e-4, p to 2.2e-3 (transient steps at Courant numbers of 25) and ν̃ and ν_t to 5e-4 on the plate; on the first five
+  iterations of the step, a violent start, ν̃ and ν_t are 3.9e-3 and 6.3e-3 off (the test allows 1e-2 there, ν_t = ν̃ f_v1 passing on the error of ν̃ up to threefold). Through the commands (`api/tests/fv_gpu_run.rs`,
+  a ball in a block of cells, 40 steady iterations and 8 transient steps) the probes of the device and the CPU agree to 3e-6 of the largest probe (4e-5 for the pressure probe alone). Also: the shaders' 64-bit `log` is now exact for arguments beyond 1e±30 (it was off where f_w's argument falls below 1e-30, which gave 1e-7 errors in the first iteration of a case).
 - **Turbulent compressible flow: k-ω SST in the density-based solver, wall-resolved, on the CPU.** The density-based solver (shocks captured) ran inviscid and laminar flow; under **Flow** in the
   solver's panel (and `physics.set` with `turbulence: k_omega_sst`) it now also runs Menter's k-ω SST (2003): the eddy viscosity adds to the viscosity in the stress, and c_p μ_t/Pr_t (Pr_t = 0.9)
   to the heat conduction; ρk and ρω are carried with the flow's mass flux (first order, so never negative) and stepped with the flow's Runge–Kutta stages, the destruction terms implicit. Walls
@@ -21,9 +57,12 @@ format or the command layer. The Windows package carries the newest version's no
   a restart file carries ρk, ρω and the eddy viscosity the next time step is sized with, so a restart goes on bit for bit. The case check `physics.density_based_turbulence` now lets k-ω SST through (its fix
   gives k-ω SST, the other models are still refused); switching a case to the density-based solver still makes the flow inviscid, and k-ω SST is picked afterwards. New page
   [docs/models/compressible-sst.md](docs/models/compressible-sst.md); the user guide's supersonic chapter and the texts of the Studio, the command layer and the report say it.
-  Checks so far: the model's exact decay in time (a closed box: k and ω within 0.1 % of ω = ω₀/(1 + βω₀t), k = k₀(1 + βω₀t)^(−β*/β), the error halving with the time step) and along a uniform
-  stream (first order in the cell size), and a Mach 2 plate case that runs through the case solver (friction 3.8 times the laminar one on the same mesh, y⁺ on the plate, the checkpoint). **Not
-  validated against measurements yet**: the compressible flat-plate cases (against the incompressible solver and the NASA Turbulence Modeling Resource's supersonic plates) and the GPU path follow.
+  Checks (four new cases in `VALIDATION.md`): the exact decay of k and ω in time (a closed box: within 0.12 % of ω = ω₀/(1 + β₂ω₀t), k = k₀(1 + β₂ω₀t)^(−β*/β₂) at Courant 0.8, half of
+  that at 0.4) and along a stream (first order in the cell size: worst 6.3 % at 20 cells, 4.0 % at 40, also through the case), a Mach 2 plate through the case solver (friction 3.8 times the laminar
+  one, y⁺ on the plate, restart bit for bit), and the **supersonic flat plates of the NASA Turbulence Modeling Resource (2DZPH)** at Mach 2 and 5 against van Driest II and the Resource's CFL3D
+  (SST-Vm): with the first cell at y⁺ about 1 the skin friction is 4.7 to 5.2 % below CFL3D's on all three plates (the same at Mach 2 and 5 and for wall temperatures of 1.7 to 5.5 times the
+  free stream's, u⁺ 3 to 4 % high), 1.8 % below with the first cell a quarter as high (y⁺ 0.25, u⁺ 1.1 to 1.3 % high); the pressure-based solver's SST, which has the same wall cells, shows
+  the same dependence on the first cell (4.3 % low at y⁺ 1, 2.2 % at 0.25). Status partial. The GPU path follows.
   It has no transition model, no ⅔ρk terms and no compressibility correction (as the "m" variants of the Turbulence Modeling Resource).
 - **The Eulerian two-fluid model on the GPU path is measured on a real graphics card.** On an NVIDIA GeForce RTX 4070 Ti (12 GB) through Direct3D 12 and Mesa's Dozen Vulkan layer in WSL2,
   a step of the bubble column of `gpu_eulerian_bench` at 524 288 cells takes 0.73 to 1.02 s in 64-bit numbers, 0.54 to 0.83 s with the mixed pressure solve and 0.22 to 0.28 s in 32-bit
@@ -83,6 +122,12 @@ format or the command layer. The Windows package carries the newest version's no
   0.114); at rest 0.799 against 0.729 (central 0.851). What stays below plain central differencing is the blend's own upwind part. **Runs of a DES change.** The
   fingerprints of the three DES runs in `local_viscosity_unchanged` and the DES runs in `turbulence_zoo_case` and `vof_turbulence_unchanged` were taken again
   (the others kept theirs). The DES backstep (`fv-ddes-backstep`) that shows what it does in a shear layer is not run yet. See [LES and DES](docs/models/les-des.md).
+
+### Fixed
+- **A restart of a transient run with the density-based solver continues with the right Runge–Kutta step count.** The checkpoint stored the number of time steps the run had taken
+  where the solver's count of Runge–Kutta steps belongs, so a restarted transient run (and a transient case read from a checkpoint) started its count from the wrong number and was not the run it
+  continued. The checkpoint now carries both (older checkpoints are read as before). The new test `a_transient_case_runs_the_sod_shock_tube_through_the_solver_contract`
+  (Sod's shock tube through the case solver: density L1 error 0.0052, the plateaus within 0.02 %, mass conserved to 4·10⁻¹⁵) checks the restart bit for bit.
 
 ## [0.12.0] – 2026-12-19
 

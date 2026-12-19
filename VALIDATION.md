@@ -1044,7 +1044,7 @@ too warm where it reaches the deck, over too small an area.
 The density-based solver (`fluidcraft_fv::compressible`) solves the Euler equations of an ideal
 gas for mass, momentum and total energy together, explicitly in time, on the same polyhedral
 meshes as the pressure-based solver. With viscosity and heat conduction it solves the laminar
-Navier–Stokes equations (the last two cases below); it has no turbulence model yet. The face fluxes come from an
+Navier–Stokes equations (two cases below), and with the k-ω SST model the turbulent ones (the last three cases). The face fluxes come from an
 approximate Riemann solver: HLLC (Toro, Spruce & Speares 1994; Batten et al. 1997), HLLE
 (Einfeldt 1988), Rusanov, or AUSM+-up (Liou 2006). Second order comes from least-squares
 gradients of ρ, u and p with the Venkatakrishnan (1995) or Barth–Jespersen (1989) limiter, and
@@ -1085,6 +1085,29 @@ Doubling the cells cuts the error by 1.9; with a shock and a contact in the solu
 error falls at best in proportion to the cell size. Rusanov, the most diffusive flux, has a
 quarter more error than HLLC and HLLE, and the Barth–Jespersen limiter, which never smooths an
 extremum, is sharper than Venkatakrishnan's. Status: verified.
+
+### Compressible: transient Sod shock tube through the case solver
+
+The same shock tube, now as a run of a case, the way Studio, the command line and the MCP server drive the
+density-based solver in a transient run: the wind-tunnel template with transient inviscid physics, a tube of
+200 × 1 cells with Sod's states in air (left 1 bar and 300 K, right an eighth of the density and a tenth of the
+pressure), and the run's own time step, 1/40 of the time to t = 0.2 √1.4 / a_left. That step is more than twice the
+stable one, so the solver sub-cycles Runge–Kutta steps to reach it (198 of them for the 40 steps of the run), and the
+first ten are first order, as the steady-state start is. Half-way a restart file is written; a fresh solver reads it
+and runs the other half. Case files: [`validation/euler-sod-transient-case/`](validation/euler-sod-transient-case/),
+test `a_transient_case_runs_the_sod_shock_tube_through_the_solver_contract` in `fv/tests/euler.rs`.
+
+| Quantity | Computed | Exact |
+|---|---|---|
+| L1 error of the density, over the left density | 0.0052 | 0 (0.0034 for the direct run at Courant 0.5) |
+| Pressure on the plateau between the fan and the shock | +0.016 % | star-region pressure of the Riemann problem |
+| Mass change | 4·10⁻¹⁵ | 0 |
+| Restart half-way: steps, time and every conservative variable at the end | equal to the uninterrupted run | bit for bit |
+
+The restart check found a defect: the restart file stored the number of steps of the run where the solver counts
+Runge–Kutta steps, so a restarted transient run read 40 steps as 40 Runge–Kutta steps and replayed its first-order
+start. The file now stores both. Before this case the transient solver had been run only through the direct call of
+the explicit scheme (`Euler::run_to`), never through the case's solver contract. Status: verified.
 
 ### Compressible: oblique shock on a ramp
 
@@ -1301,6 +1324,113 @@ of the two means, 3.15, is the √10 = 3.16 of the 1/√R law. A blend of HLLE a
 this case (HLLE across compressions, HLLC across shear layers) did not settle the large body
 either. Status: verified for the nose (the heat flux against the similarity solution, on two
 meshes); partial for the larger body, where the run has to be averaged.
+
+### Compressible k-ω SST: decay of k and ω against the exact solution
+
+The k-ω SST model of the density-based solver (Menter, Kuntz & Langtry 2003, in the conservative form of the NASA
+Turbulence Modeling Resource, see [the model's page](docs/models/compressible-sst.md)) carries ρk and ρω as two more
+variables of each cell. Far from walls the blending function F1 is 0 and, without shear, the two equations reduce to
+dk/dt = −β* ω k and dω/dt = −β₂ ω² along the gas's path (β* = 0.09, β₂ = 0.0828), with the exact solution
+ω = ω₀/(1 + β₂ ω₀ t) and k = k₀ (1 + β₂ ω₀ t)^(−β*/β₂). That checks the source terms, the point-implicit destruction,
+the time stepping and the transport of the two variables by the flow's mass flux. Case files:
+[`validation/ns-sst-decay-exact/`](validation/ns-sst-decay-exact/), tests in `fv/tests/compressible_sst.rs`.
+
+| Test | Set-up | Error against the exact solution |
+|---|---|---|
+| In time | closed box of gas at rest, 2 × 2 × 2 cells, k₀ 5, ω₀ 200, to β₂ ω₀ t = 2.5 (ω to 0.286 of its start, k to 0.256) | Courant 0.8 (394 steps): k +1.2·10⁻³, ω +9.5·10⁻⁴; Courant 0.4 (787 steps): +6.0·10⁻⁴, +4.7·10⁻⁴ |
+| Along a stream | Mach 0.3 through 2 m, k₀ 1, ω₀ 2400, four flow-through times | worst along the channel, 20 cells: k 6.3 %, ω 5.9 %; 40 cells: 4.0 %, 3.7 % |
+| Along a stream, through the case | the wind-tunnel template with k-ω SST, free-stream inlet with intensity 1 % and viscosity ratio 40 (k₀ 1.627, ω₀ 2560), 40 cells, steady | worst k 4.2 %, ω 3.9 %; ω at the outlet 0.20 of its inlet value |
+
+In time the error is first order in the step (half the step, half the error). Along the stream it is the first-order
+upwind transport of the model (the turbulence variables are first order in space by design, so that they stay
+positive at shocks); the error falls with the cell size, by 1.6 from 20 to 40 cells. The case test also checks that the
+inlet's k and ω are what the case works out from the intensity and the viscosity ratio. Status: verified.
+
+### Compressible k-ω SST: a case on the solver contract
+
+A case with k-ω SST runs on the density-based solver: the physics' turbulence choice builds the model, the plate gets
+the turbulent fields and a wall y⁺, the friction of the boundary layer is that of a turbulent one, and a restart file
+carries ρk and ρω. The wind-tunnel template at Mach 2, 300 K and 1 kPa over a plate held at 350 K on a coarse mesh
+(40 × 24 cells, the first cell about nine wall units high), laminar and k-ω SST, 500 iterations each. Case files:
+[`validation/ns-sst-case-coupling/`](validation/ns-sst-case-coupling/), test
+`a_case_with_k_omega_sst_runs_with_turbulent_friction_and_a_wall_y_plus` in `fv/tests/compressible_sst.rs`.
+
+| Quantity | Computed |
+|---|---|
+| Friction drag of the plate, laminar / k-ω SST | 0.0834 N / 0.3148 N: ratio 3.78 (the test asks for more than 2) |
+| Wall y⁺ on the plate | 8.65 to 10.12, on the plate's faces and nowhere else |
+| Fields | Turbulent kinetic energy, Specific dissipation rate, Turbulent viscosity (and its ratio), Wall distance, Wall y+ |
+| Restart | the writer's ρk, ρω equal the reader's, and after one more step flow and turbulence are equal bit for bit |
+
+There is no published value for this one: it is the regression check of the wiring from the case to the solver (the
+numbers of the model are in the exact-decay and flat-plate cases). Status: partial: all of its checks pass, but none is a published value, so it does not count as validation of the model.
+
+### Compressible k-ω SST: supersonic flat plates (NASA TMR 2DZPH)
+
+The turbulent boundary layer of the density-based solver's k-ω SST, where density and viscosity change across the
+layer: the NASA Turbulence Modeling Resource's case 2DZPH, a zero-pressure-gradient flat plate at high Mach number
+([page](https://tmbwg.github.io/turbmodels/ZPGflatplateSS_val.html)). Air at 300 K and 15 million per metre, fully
+turbulent from the leading edge, skin friction c_f = τ_w/(½ρ∞U∞²) against Re_θ from 4000 to 13 000 and the velocity
+profile u⁺ = u/u_τ against y⁺. Two references, both the Resource's own files: **van Driest II**, the compressible-flow
+correlation (the test computes it from its formula and checks the Resource's file to 10⁻⁶), and the Resource's
+**CFL3D** results with SST-Vm on its finest grid (the Resource's name for the standard SST with the vorticity in the
+production and without the ⅔ρk terms in the momentum and energy equations; the files still say `sstv`; this solver
+has the strain rate where SST-Vm has the vorticity and leaves out the same terms, which in a thin shear layer comes
+to the same). Three plates: Mach 2 with the wall at the Resource's recovery temperature (T_w/T∞ 1.712), and Mach 5
+with T_w/T∞ 2.725 and 5.45 (the recovery temperature); the cold Mach 5 plate (1.09) is not run. A slip floor 0.05 m
+ahead of the leading edge, the Resource's free-stream k and ω at the inlet and the top, supersonic outflow, HLLC with
+the HLLE switch at shocks, Venkatakrishnan limiter, local time steps at Courant 0.8 until the friction at three
+quarters of the plate changes by less than 2·10⁻⁴ per 2000 iterations. The first cell is at y⁺ about 1 (0.9 to 1.2
+from Re_θ = 2000 on) with 40 to 60 cells across the layer; one more run has a first cell a quarter as high. Case files:
+[`validation/ns-sst-flat-plate-2dzph/`](validation/ns-sst-flat-plate-2dzph/), tests in
+`fv/tests/compressible_sst_plate.rs` (`#[ignore]`d, four to nine minutes each on four cores).
+
+c_f from Re_θ 5000 to 12 000 (six stations, the plates reach Re_θ 14 800 to 15 500), mean and (worst) difference; u⁺ at
+y⁺ 10, 30, 100 and 300 at Re_θ 10 000, against CFL3D:
+
+| Plate | Cells | First cell, y⁺ | Iterations | c_f against CFL3D | against van Driest II | u⁺ against CFL3D |
+|---|---|---|---|---|---|---|
+| Mach 2, T_w/T∞ 1.712 | 160 × 60 | 8 µm, 0.9–1.1 | 20 000 | −4.7 % (4.8 %) | −7.2 % (8.1 %) | +2.8, +3.8, +3.5, +3.2 % |
+| Mach 2, T_w/T∞ 1.712 | 160 × 80 | 2 µm, 0.23–0.28 | 28 000 | −1.8 % (2.1 %) | −4.5 % (5.2 %) | +1.1, +1.3, +1.2, +1.2 % |
+| Mach 5, T_w/T∞ 2.725 | 200 × 64 | 18 µm, 0.9–1.2 | 14 000 | −4.8 % (4.9 %) | −4.5 % (5.7 %) | +2.7, +3.9, +3.6, +3.2 % |
+| Mach 5, T_w/T∞ 5.45 | 200 × 64 | 43 µm, 0.95–1.1 | 12 000 | −5.2 % (5.6 %) | −7.5 % (9.2 %) | +3.0, +4.0, +3.6, +3.3 % |
+
+The Mach 2 plate with the finer wall, station by station:
+
+| Re_θ | c_f | CFL3D SST-Vm | difference | van Driest II | difference |
+|---|---|---|---|---|---|
+| 4 994 | 0.002126 | 0.002160 | −1.6 % | 0.002244 | −5.2 % |
+| 5 970 | 0.002058 | 0.002092 | −1.6 % | 0.002163 | −4.9 % |
+| 7 026 | 0.001997 | 0.002033 | −1.8 % | 0.002094 | −4.7 % |
+| 8 023 | 0.001950 | 0.001987 | −1.9 % | 0.002040 | −4.4 % |
+| 9 970 | 0.001878 | 0.001915 | −2.0 % | 0.001956 | −4.0 % |
+| 12 005 | 0.001819 | 0.001858 | −2.1 % | 0.001888 | −3.6 % |
+
+With the first cell at y⁺ about 1 (what the automated mesh and the advisor ask of this model) the skin friction is 4.7
+to 5.2 % below CFL3D's on all three plates: the same at every Reynolds number between Re_θ 5000 and 12 000 (on the
+Mach 2 plate −4.5 to −4.8 % at every station), the same at Mach 2 and 5 and at wall temperatures from 1.7 to 5.5 times
+that of the free stream. The u⁺ profile is 3 to 4 % high at every y⁺ from 10 to 300; u⁺ goes as c_f^(−1/2), so 5 % less
+friction is 2.5 % more u⁺ and the log layer keeps its shape. A difference that grew or fell with the Mach number or the
+wall temperature would point at what is new in this solver, the variation of density and viscosity and the heat
+conduction; this one does neither. It does change with the first cell. The pressure-based solver has the same wall
+cells (ω held at 6ν/(β₁d²)) and is 4.3 % low on the Resource's incompressible plate at y⁺ 1, 2.2 % at 0.25 and 0.8 % at
+0.05 (see the k-ω SST flat plate above); the Mach 2 plate with a first cell a quarter as high comes to 1.6 to 2.1 %
+below CFL3D (the difference grows slowly with Re_θ) and its u⁺ to 1.1 to 1.3 % high. The evidence is that the offset
+at y⁺ about 1 is the near-wall treatment of ω, which both solvers share, and not the compressible part of the solver.
+
+Against van Driest II the differences are larger than to CFL3D on the Mach 2 plate and the hot Mach 5 plate, because
+the Resource's own CFL3D lies below the correlation there: 3.7, 0.8 and 3.7 % below at Re_θ 5000 on the three plates
+(Mach 2, warm, hot) and 2.0 % below, 1.2 % above and 1.6 % below at Re_θ 10 000. A turbulence model is not expected to
+follow the correlation closer than the scatter of such models, a few per cent.
+
+Not covered: the plates are fully turbulent from the leading edge (the model has no transition); the cold Mach 5
+plate and the Bachalo–Johnson transonic bump (separation) are not run; the solver is wall-resolved only (no wall
+functions, the advisor asks for y⁺ of 2 or less); one mesh per plate with no study of the cell count along the plate
+(the trial runs showed no dependence of the friction at y⁺ about 1 on it); the CFL3D u⁺ is read at its own station (Re_θ
+about 10 350 at Mach 2 and 12 050 at Mach 5), where the solver's profile is taken at Re_θ 10 000, which moves the log
+layer by less than half a per cent. Status: partial. The target for validated is the incompressible plate's, within
+3 % of CFL3D with the wall resolved: the plate with the finer wall meets it (2.1 % worst), the three at y⁺ about 1 do
+not (4.7 to 5.2 %). The wall-cell treatment of ω is a follow-up for both solvers.
 
 ## Free surface (VOF): transport of the phase fraction
 

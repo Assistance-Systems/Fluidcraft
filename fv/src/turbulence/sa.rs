@@ -307,6 +307,13 @@ impl SaWallLaw {
         SaWallLaw { factors }
     }
 
+    /// The constants of Φ's two partial fractions, `a, b, w, λ, μ` of each in turn: what the GPU solver's
+    /// kernels ([`crate::gpu::GpuSa`]) evaluate Φ from.
+    pub fn constants(&self) -> [f64; 10] {
+        let [p, q] = self.factors;
+        [p.a, p.b, p.w, p.lambda, p.mu, q.a, q.b, q.w, q.lambda, q.mu]
+    }
+
     /// Φ(χ) = ∫₀^χ dt/(1 + t f_v1(t)), so that u+ = Φ(κ y+)/κ. Written with ln(1 + x) and the
     /// difference of two arctangents, so it has no cancellation at small χ.
     pub fn phi(&self, chi: f64) -> f64 {

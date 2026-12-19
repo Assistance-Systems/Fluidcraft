@@ -598,32 +598,45 @@ impl Turbulence {
         self.model.as_any().downcast_ref()
     }
 
+    /// The Spalart–Allmaras model, if that is the one running (with or without its detached-eddy variant: see
+    /// [`sa::SpalartAllmaras::des`]).
+    pub fn sa(&self) -> Option<&sa::SpalartAllmaras> {
+        self.model.as_any().downcast_ref()
+    }
+
+    /// The realizable k-ε model, if that is the one running.
+    pub fn rke(&self) -> Option<&rke::RealizableKEpsilon> {
+        self.model.as_any().downcast_ref()
+    }
+
     /// The large-eddy simulation subgrid model, if that is the one running.
     pub fn les(&self) -> Option<&les::Les> {
         self.model.as_any().downcast_ref()
     }
 
     /// What of this turbulence set-up the GPU solver ([`crate::gpu::GpuSimple`], cargo feature `gpu`)
-    /// does not have; empty when it runs on the device. On the device: k-ω SST ([`Model::KOmegaSst`])
+    /// does not have; empty when it runs on the device. On the device: k-ω SST ([`Model::KOmegaSst`]),
+    /// Spalart–Allmaras ([`Model::SpalartAllmaras`], [`crate::gpu::GpuSa`]) and the realizable k-ε model with its two-layer
+    /// wall treatment ([`Model::RealizableKEpsilon`], [`crate::gpu::GpuKe`]; both for single phase flows only)
     /// with the wall treatments [`WallTreatment::LowYPlus`], [`WallTreatment::AllYPlus`] and
     /// [`WallTreatment::WallFunctions`], with the inflow, zero-gradient and wall conditions of
-    /// [`TurbBc`]; the detached-eddy simulation on it ([`Model::SstDes`]: DES, DDES and IDDES, with the hybrid
+    /// [`TurbBc`]; the detached-eddy simulation on SST ([`Model::SstDes`]: DES, DDES and IDDES, with the hybrid
     /// convection of momentum); and the large-eddy simulation models WALE and Smagorinsky
     /// ([`Model::Les`]), which have no transported field. Not on the device: every other model
-    /// (Spalart–Allmaras, the k-ε family, Wilcox k-ω, the EARSM and Reynolds stress models), the dynamic
+    /// (the standard and RNG k-ε models, the elliptic-blending k-ε model, Wilcox k-ω, the EARSM and Reynolds stress models), the dynamic
     /// Smagorinsky model (its test filter averages over the neighbours of every cell), SA-DES, SST-SAS,
     /// SST's transition (γ, γ-Re_θ), the curvature correction, the quadratic constitutive relation and rough walls.
     pub fn gpu_blockers(&self) -> Vec<String> {
         let mut v = Vec::new();
         let model = self.model.model();
         match model {
-            Model::KOmegaSst | Model::SstDes(_) | Model::Les(les::Subgrid::Wale | les::Subgrid::Smagorinsky) => {}
+            Model::KOmegaSst | Model::SstDes(_) | Model::SpalartAllmaras | Model::RealizableKEpsilon | Model::Les(les::Subgrid::Wale | les::Subgrid::Smagorinsky) => {}
             Model::Les(les::Subgrid::DynamicSmagorinsky) => {
                 v.push("the dynamic Smagorinsky model (its test filter averages over the neighbours of every cell and stays on the CPU: WALE and Smagorinsky are on the device)".to_string())
             }
-            Model::SaDes(_) => v.push(format!("{} (detached-eddy simulation on Spalart–Allmaras stays on the CPU: the SST-based DES, DDES and IDDES are on the device)", model.label())),
+            Model::SaDes(_) => v.push(format!("{} (detached-eddy simulation on Spalart–Allmaras stays on the CPU: plain Spalart–Allmaras and the SST-based DES, DDES and IDDES are on the device)", model.label())),
             Model::SstSas => v.push(format!("{} (scale-adaptive simulation stays on the CPU)", model.label())),
-            _ => v.push(format!("the turbulence model {} (k-ω SST, its detached-eddy variants and the LES models WALE and Smagorinsky are on the device)", model.label())),
+            _ => v.push(format!("the turbulence model {} (k-ω SST, its detached-eddy variants, Spalart–Allmaras, the realizable k-ε model and the LES models WALE and Smagorinsky are on the device)", model.label())),
         }
         if self.curvature.is_some() {
             v.push("the curvature correction of the turbulence model".to_string());

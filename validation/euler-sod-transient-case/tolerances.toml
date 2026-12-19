@@ -1,0 +1,14 @@
+# Asserted by fv/tests/euler.rs (a_transient_case_runs_the_sod_shock_tube_through_the_solver_contract):
+#   L1 error of the density at t_end, over the left density: < 0.008 (measured 0.0052: the first ten Runge-Kutta
+#     steps of a transient run are first order, which smears the initial discontinuity; the direct run of the
+#     steady-state test file gives 0.0034 at Courant 0.5)
+#   pressure on the plateau between the fan and the shock (x 0.62 to 0.80), over the exact star pressure: within 1 %
+#     (measured +0.016 %)
+#   mass change below 1e-9 (measured 4e-15)
+#   the run's step is more than twice the stable one (the solver sub-cycles: 198 Runge-Kutta steps for 40 steps)
+#   a restart file written after 20 steps, read into a fresh solver and run on for 20 steps: the Runge-Kutta step
+#     count, the time and every conservative variable equal those of the uninterrupted run, bit for bit
+[sod]
+l1_density_max = 0.008
+plateau_pressure_rel_max = 0.01
+mass_change_max = 1e-9

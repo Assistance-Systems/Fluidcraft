@@ -1775,6 +1775,14 @@ impl TwoPhase {
             if t.gpu_blockers().is_empty() && t.les().is_some() {
                 v.push("large-eddy simulation in a free-surface case (the subgrid models are on the device for single-phase flow)".to_string());
             }
+            // Spalart–Allmaras is on the device for single-phase flow only
+            if t.gpu_blockers().is_empty() && t.sa().is_some() {
+                v.push("the turbulence model Spalart–Allmaras in a free-surface case (the model is on the device for single-phase flow)".to_string());
+            }
+            // the realizable k-ε model is on the device for single-phase flow only
+            if t.gpu_blockers().is_empty() && t.rke().is_some() {
+                v.push("the turbulence model realizable k-ε in a free-surface case (the model is on the device for single-phase flow)".to_string());
+            }
         }
         v
     }
