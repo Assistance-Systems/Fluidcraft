@@ -10,6 +10,7 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **Studio tells you when a newer version is out.** At start it asks GitHub for the latest release (a plain request for a public page, with no data about you or your cases) and shows a note with Download, Later and Skip this version. Settings > Appearance > Updates switches it off and has Check now; Ctrl+K has Check for updates. The request uses the system `curl`, so no HTTP library was added.
 - **Free-surface (VOF) runs go to the GPU from Studio, scripts and MCP** when the body stays fixed. The same Run on row
   (Auto, GPU, CPU) now covers the free-surface solver: its steps run on the device that `kcs --gpu` used (7–10 times faster
   on the 4070 Ti), with laminar flow and k-ω SST, and the host's fields are read back at the end of each step. A case with a

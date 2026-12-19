@@ -1481,10 +1481,21 @@ file only that user can read (`~/.local/share/fluidcraft/control` on Linux,
 Help > Report a problem opens a window with what would be reported: your description, the
 FluidCraft version, your operating system, and the last lines of Studio's log. You can copy it,
 save it as a file, or open it as a prefilled issue on GitHub (you need a free GitHub account and
-send it yourself there). FluidCraft sends nothing on its own. If Studio crashes, a crash report is
+send it yourself there). FluidCraft sends nothing on its own (apart from the update check, see Updates). If Studio crashes, a crash report is
 saved in FluidCraft's data folder (`crashes`) and offered the next time Studio starts; Dismiss crash
 deletes it. Your home folder and user name are replaced by `~` and `<user>`. Case files are never
 included: attach one by hand on GitHub if it helps.
+
+## Updates
+
+At start, Studio asks GitHub for the latest published release of FluidCraft. If it is newer than
+the version you run, a note in the corner offers Download (opens the release page in your browser),
+Later, and Skip this version. Nothing is downloaded or installed for you, and nothing about you,
+your computer or your cases is sent: it is a plain request for a public page, the same as opening
+the release page in a browser. The request is made with the `curl` program that Windows 10 and later,
+macOS and most Linux installs have; without it, or without a network, nothing happens. Settings >
+Appearance > Updates switches the check off and has Check now; the command palette (Ctrl+K) has
+Check for updates.
 
 ## Validation
 

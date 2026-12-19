@@ -166,6 +166,19 @@ impl Studio {
             .on_hover_text("Explains the field under the mouse or being typed in, with the STAR-CCM+ and Fluent names");
         ui.checkbox(&mut self.prefs.output_open, "Output panel open")
             .on_hover_text("Every message of this session. While it is closed, the status bar shows its latest line; an error opens it");
+        ui.add_space(10.0);
+        ui.strong("Updates");
+        ui.checkbox(&mut self.prefs.check_updates, "Tell me when a newer version is out")
+            .on_hover_text("At start, Studio asks GitHub for the latest release. Nothing about you or your cases is sent, and nothing is downloaded: the note links to the release page");
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!self.update_check.running(), egui::Button::new("Check now")).clicked() {
+                self.prefs.skipped_update.clear();
+                self.update_check.start(ui.ctx(), true);
+            }
+            if let Some(m) = &self.update_check.message {
+                ui.weak(m);
+            }
+        });
     }
 
     fn views_page(&mut self, ui: &mut egui::Ui) {
