@@ -10,6 +10,15 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **Free-surface (VOF) runs go to the GPU from Studio, scripts and MCP** when the body stays fixed. The same Run on row
+  (Auto, GPU, CPU) now covers the free-surface solver: its steps run on the device that `kcs --gpu` used (7–10 times faster
+  on the 4070 Ti), with laminar flow and k-ω SST, and the host's fields are read back at the end of each step. A case with a
+  body that moves the mesh (the lifeboat drop), an overset or sliding mesh, wave inlets or forcing zones, heat, surface
+  tension, several fluids, cavitation, physics zones, rotation or periodic faces runs on the CPU, and the run's device names
+  why. On lavapipe a fixed sea with a current agrees with the CPU to 2e-8 after eight steps
+  (`fv/tests/gpu_vof_run.rs`).
+
+### Added
 - **The realizable k-ε model runs on the GPU.** The model of the pressure-based finite-volume solver (Shih et al. 1995 with the two-layer wall treatment: Wolfstein's near-wall lengths blended with Jongen's λ,
   the realizable C_μ from the invariants of the strain and rotation, the production of the wall law in the cells next to walls) is on the device, steady and transient (Euler and BDF2, a changed time step, the
   round trip between the host and the device), with the three wall treatments of the CPU (low y+, all y+, wall functions). `GpuKe` (`fv/src/gpu/ke.rs`, `ke.wgsl`) is a sibling of `GpuTurbulence` and `GpuSa`
