@@ -1662,11 +1662,18 @@ to every cube and are the most robust round difficult shapes. Both put their poi
 surface, so there is no snapping (a polyhedral cell at the wall has one wall face), and the cut can
 leave a few small cells on the wall that the quality check reports. Both build the tetrahedra
 first, so they stop at fewer cells than the trimmed mesh's 20 million: about 19 million
-tetrahedra or 3.5 million polyhedra (`cell_limit` in the plan says which). Prism layers are
-grown on the walls of all three: on a tetrahedral wall over its triangles, on a polyhedral one over
-its wall polygons. A polyhedral wall cell is thin (the dual of one wall point), so its stack is
-often thinned to fit: the mesh's warnings say on how many wall faces it carries under half the
-planned thickness. Agents set the choice with `value.set`
+tetrahedra or 3.5 million polyhedra (`cell_limit` in the plan says which). Prism layers stand
+on the walls of all three. On a tetrahedral or polyhedral mesh they are made the way STAR-CCM+
+makes them: the part's surface is inflated by the thickness of the stack, the mesh is cut against
+the inflated surface, and the stack is extruded from there back to the part (on a tetrahedral
+wall over its triangles, on a polyhedral one over its wall polygons), so a stack has its whole
+thickness wherever the surface can be inflated by it. Where a stack cannot stand (a sharp edge
+the cut chamfers, a feature thinner than a few cells) the wall face has no layers, and the
+mesh's warnings say how many. A part that is not closed, or touches another part or a side of
+the domain, or would have more than 3 % of its wall faces bare, gets its layers grown into the
+cut mesh instead, where a polyhedral wall cell (the dual of one wall point) is thin and the
+stack is thinned to fit; the warnings say why, and on how many wall faces the stack carries
+under half the planned thickness. Agents set the choice with `value.set`
 field `mesher` (`"trimmed"`, `"tet"` or `"polyhedral"`); in the case file it is `controls.mesher`.
 
 **Curvature refinement** (STAR-CCM+'s Surface Curvature, Fluent's curvature size function) and

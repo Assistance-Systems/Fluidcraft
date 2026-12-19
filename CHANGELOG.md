@@ -19,24 +19,40 @@ format or the command layer. The Windows package carries the newest version's no
   (`fluidcraft_mesh::polyhedral::dual`; a wall cell has one wall face, a polygon through the midpoints and centroids of the
   surface triangles round its point, as in STAR-CCM+). Their points lie on the part, so there is no snapping. On the Rudolph part
   (surface cells 37 mm): trimmed 95 k cells in 26 s, polyhedra 215 k cells (13.6 faces each) in about 25 s with 2 cells above
-  70°, tetrahedra 1.2 M cells in about 18 s with none. **Prism layers are grown on their walls** like on the trimmed mesh
-  (`layers::add_layers_with`, over the triangles of a tetrahedral wall and over the wall polygons of a polyhedral one; a stack
-  that would add a bad cell is tried again with fewer layers). On the Rudolph part with the automatic plan (14 layers, the
-  first 36 µm): tetrahedra 1.51 M cells with layers on all 20 386 wall faces and no cell above 70° in 47 s; polyhedra 358 k
-  cells with layers on all but 43 of 10 221 wall faces and 5 cells above 70° (74° at the worst) in 321 s, nearly all of it the
-  layers' 26 rebuilds. **A polyhedral wall cell is thin** (the dual of one wall point), so its stack is thinned to fit: 98 % of
-  those wall faces carry under half the planned thickness (61 % of the tetrahedral ones), and the mesh's warning says how many. The planned-cell estimate follows the number of cells each kind makes (2.3 polyhedra or 12.5 tetrahedra to a cube
+  70°, tetrahedra 1.2 M cells in about 18 s with none. **Prism layers stand on their walls** like on the trimmed mesh, made the way
+  STAR-CCM+ makes them (the next entry); where that cannot be done they are grown into the cut mesh (`layers::add_layers_with`,
+  over the triangles of a tetrahedral wall and over the wall polygons of a polyhedral one; a stack that would add a bad cell
+  is tried again with fewer layers), where a polyhedral wall cell, the dual of one wall point, is thin and the stack is thinned to fit. The planned-cell estimate follows the number of cells each kind makes (2.3 polyhedra or 12.5 tetrahedra to a cube
   of the octree), and so does the cell limit: both build the tetrahedra first, so they stop at about 19 million
   tetrahedra or 3.5 million polyhedra, against the trimmed mesh's 20 million. The mesher says so when every cell is inside a
   part or no cell touches any (a size in the wrong unit), when one part is missing from the mesh, when a part's wall has
-  an unlikely area, when the warping turned tetrahedra inside out, and when the polyhedral mesher meets two parts, or a part and a side of the domain, touching
-  along a line (it stops there; the tetrahedral and the trimmed mesher can).
+  an unlikely area, and when the warping turned tetrahedra inside out.
   Fixed on the way: a large octree neighbour across a face came in two pieces and made 104 flat tetrahedra in the lattice.
   Parts that cross or rest on a side of the domain (a half model on its symmetry plane, a box on the floor) are cut cleanly
   there: nodes in a side move along it onto the part, and the nodes of a face lying flat on the side count as inside. A half
   ball had 61 cells above 70° and a skewness of 15, and now none and 1.2; a box on the floor had a footprint 15 % too small
   (tests in `mesh/tests/cut_meshers.rs`: a box on the floor, a half ball, a pipe through the domain, a thin plate, parts that
   touch at a point or along a line, a box standing on an edge of the floor, an open surface, degenerate triangles, any unit).
+- **Prism layers on tetrahedral and polyhedral meshes are made the way STAR-CCM+ makes them.** The layers used to be grown into a mesh
+  already cut against the part, so the wall cell had to give them room, and a polyhedral wall cell (the dual of one wall point) is
+  thin: on the Rudolph part 98 % of the polyhedral wall faces carried under half the planned thickness (61 % of the tetrahedral ones).
+  Now the part's surface is inflated by the thickness of the stack (`fluidcraft_mesh::offset_layers::inflate`: along the vertex normals,
+  by 0.4 of the distance to another surface ahead, with a depth that changes by under half a length along any edge and the folds
+  taken out), the mesh is cut against the inflated surface, and the stack is extruded from the mesh's wall faces back to the part
+  (`offset_layers::extrude`; the prisms join the mesh at the faces they stand on, so nothing is merged or rebuilt). A wall face no
+  stack can stand under (a sharp edge the cut chamfered, a feature thinner than a few cells) is left without layers; the cut is made
+  again with the inflation capped round those faces, so that they lie on the part and the stacks next to them end gently (two rounds),
+  and prisms that come out above 70° non-orthogonality are built again with their wall points left where the cut put them, or left
+  out. The mesh is taken when at most 3 % of the wall faces are bare and no cell above 70° is added to the cut mesh's own; otherwise
+  (a part that is not closed, or touches another part or a side of the domain, or has sharp edges all over) the layers are grown into
+  the cut mesh as before, and the warnings say why. On the Rudolph part (14 layers, first layer 36 µm, 17 mm in all): tetrahedra 1.59 M
+  cells in 51 s (the old way 1.51 M in 47 s), no cell above 70°, a stack under 99.8 % of the 23 590 wall faces, 95 % of those over half the
+  planned thickness (the old way: 61 % under half); polyhedra 376 k cells in 73 s (the old way 321 s, 26 rebuilds of the layer cells), 4
+  cells above 70° (the cut mesh's own: none added), a stack under 98.5 % of the 11 318 wall faces, 80 % of those over half the planned
+  thickness (the old way: 98 % under half). A ball gets a stack of 28 mm under every wall face of both meshers, where the old way thinned 824 points of the tetrahedral
+  one. `FC_NO_OFFSET=1` in the environment makes the layers the old way, to compare; `FC_DBG_LEAN=1` prints what each round did.
+  Tests: `mesh/tests/offset_layers.rs` (a ball under tetrahedra and polyhedra, an open surface, normals either way, a narrow gap, a cap,
+  faces left bare, kept points) and `fv/src/auto_mesh.rs` (a ball under both meshers).
 - **A benchmark of the Eulerian two-fluid model on the GPU path, and the final wording of what the device refuses.** The new example
   `gpu_eulerian_bench` (`cargo run --release -p fluidcraft-fv --features gpu --example gpu_eulerian_bench`) steps a three-dimensional bubble column (cells of
   10 mm, 64 x 64 x 128 by default and 96 x 96 x 160 for 1.5 M cells, a sparger in the middle of the floor, a degassing surface or, with `--gas`, a pressure
@@ -279,6 +295,16 @@ format or the command layer. The Windows package carries the newest version's no
   non-convex cells and honeycombs with the new and the old code and compare them.
 
 ### Fixed
+- **The polyhedral mesher makes cells where parts touch along a line or at a point.** It stopped there ("touch along a line"). The
+  tetrahedra round a point of such a surface fall into pieces that share only the point or an edge, and the dual now makes a cell for
+  each piece (`polyhedral::split_cells`; the first keeps the point's number), a dual face between the cells of every ring or chain of
+  tetrahedra round an edge, and wall polygons that follow the chain of tetrahedra the cell is made of, not the sheet. Two balls that touch
+  at a point, two boxes that touch along an edge and a box standing on an edge of the floor get closed polyhedra (`mesh/tests/cut_meshers.rs`).
+- **The smoothing of the tetrahedra that become polyhedra takes them by their centroids.** The optimiser's change below took the centre
+  of every cell from the mesh's own rule, which puts a flat tetrahedron's centre where its faces' centres are, while a polyhedral mesh has
+  its points at the tetrahedra's centroids: on the Rudolph part (no layers, 215 311 cells) the polyhedral mesh went from 5 cells above 70°
+  (73.9° at the worst) to 53 (88.5°). `optimise::improve_with(.., TetCentre::Centroid)`, used by the polyhedral mesher only, gives 2 (71.2°);
+  `improve`, the tetrahedral mesher and the layers keep the mesh's rule.
 - **The mesh optimiser no longer makes a layered mesh worse.** The pass that straightens the worst faces after the prism
   layers (and the tetrahedral mesher's smoothing) worked out each cell's centre and volume with a pyramid formula of its
   own, while the mesh itself has taken the centre of a thin cell where its faces are, and its exact volume, since the layer
