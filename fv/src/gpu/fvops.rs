@@ -1232,19 +1232,20 @@ impl FvDevice {
         let adaptive = self.adaptive_block;
         let expects: Vec<usize> = jobs.iter().map(|j| if adaptive { self.history.get(&j.x.buf).copied().unwrap_or(0) } else { 0 }).collect();
         // what the plans and the copies do in the submissions
+        // The jobs finish before solve_with returns. Borrow the plans and readbacks
+        // for every submission instead of cloning their steps and buffer handles.
         let before = around.before.map(|p| {
-            let (ctx, p) = (ctx.clone(), p.clone());
-            move |enc: &mut wgpu::CommandEncoder| encode_steps(&ctx, enc, &p.steps)
+            let ctx = &ctx;
+            move |enc: &mut wgpu::CommandEncoder| encode_steps(ctx, enc, &p.steps)
         });
         let after = (around.after.is_some() || !around.read.is_empty()).then(|| {
-            let (ctx, p) = (ctx.clone(), around.after.cloned());
-            let copies: Vec<(wgpu::Buffer, wgpu::Buffer, u64)> = around.read.iter().map(|(a, s)| (a.buf.clone(), (*s).clone(), a.bytes())).collect();
+            let ctx = &ctx;
             move |enc: &mut wgpu::CommandEncoder| {
-                if let Some(p) = &p {
-                    encode_steps(&ctx, enc, &p.steps);
+                if let Some(p) = around.after {
+                    encode_steps(ctx, enc, &p.steps);
                 }
-                for (src, dst, bytes) in &copies {
-                    enc.copy_buffer_to_buffer(src, 0, dst, 0, *bytes);
+                for &(src, dst) in around.read {
+                    enc.copy_buffer_to_buffer(&src.buf, 0, dst, 0, src.bytes());
                 }
             }
         });

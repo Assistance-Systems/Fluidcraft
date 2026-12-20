@@ -276,14 +276,16 @@ impl Work {
             // converged by the start vector (or no iterations allowed): the device has stopped itself
             let converged = sc[slot::ACTIVE as usize] == 0.0;
             let mut prog = prog;
-            let mut dense = false;
-            if direct && !converged {
+            // The mixed factorisation rebuilds the diagonal from the row sums.
+            // They follow the entries in this read-back and must match too.
+            let input = &raw[sbytes + 16..stage_bytes];
+            let mut dense = direct && !input.is_empty() && dev.inverse_input.as_slice() == input;
+            if direct && !converged && !dense {
                 let t = Instant::now();
                 let nl = n_coarse;
-                let first = sbytes + 16;
                 let f32s = |bytes: &[u8]| -> Vec<f64> { bytes.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64).collect() };
-                let slots = f32s(&raw[first..first + coarse_bytes]);
-                let sums = f32s(&raw[first + coarse_bytes..first + coarse_bytes + sums_bytes]);
+                let slots = f32s(&input[..coarse_bytes]);
+                let sums = f32s(&input[coarse_bytes..]);
                 let pat = &dev.s.levels.last().unwrap().pat;
                 let dense_a = coarsest_matrix(nl, &pat.start, &pat.col, &slots, &sums);
                 if let Some(chol) = amg::factor_dense(nl, dense_a) {
@@ -291,6 +293,7 @@ impl Work {
                     let v: Vec<f32> = inv.iter().map(|&x| x as f32).collect();
                     let buf = &dev.g.dense.as_ref().ok_or("no dense buffer")?.0;
                     self.ctx.write(buf, 0, bytemuck::cast_slice(&v));
+                    input.clone_into(&mut dev.inverse_input);
                     dense = true;
                 }
                 times.inverse = t.elapsed().as_secs_f64();

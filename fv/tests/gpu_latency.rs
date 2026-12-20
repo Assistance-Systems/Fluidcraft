@@ -399,7 +399,50 @@ fn an_amg_solve_on_the_device_is_two_submissions_and_two_waits() {
     println!("AMG: {} and {} iterations; {used}", i1.iterations, i2.iterations);
     assert_eq!(i1.iterations, i2.iterations);
     assert_eq!((used.submits, used.readbacks), (2, 2), "{used}");
-    assert_eq!(used.writes, 1, "{used}");
+    assert_eq!(used.writes, 0, "the same coarse inverse should still be on the device: {used}");
+}
+
+/// A new right-hand side needs no inverse upload. A change to a diagonal
+/// changes the inverse even when the aggregation and sparsity do not change.
+#[test]
+fn device_amg_reuses_only_the_matching_inverse() {
+    let Some(ctx) = device() else { return };
+    let m = mesh([10, 9, 8], [1.0; 3], CellShape::Hex, 0.0);
+    let zero = vec![0.0; m.n_cells()];
+    let s = AmgSettings { cycle: Cycle::V, max_coarse: 40, ..AmgSettings::default() };
+    for p in precisions(&ctx) {
+        let c = controls(p);
+        let mut methods = vec![DeviceMethod::PcgAmg(s)];
+        if p == Precision::F64 {
+            methods.push(DeviceMethod::PcgAmgMixed(s));
+        }
+        for method in methods {
+            let mut d = dev_for(&ctx, &m, p);
+            let mat = d.matrix().unwrap();
+            let x = upload_cells(&d, &zero);
+            let mut a = poisson(&m);
+            mat.upload(&a).unwrap();
+            assert!(d.solve(&mat, &x, method, &c).unwrap().converged);
+            for (change_diagonal, writes) in [(false, 0), (true, 1), (false, 0)] {
+                a.source[1] += 0.25;
+                if change_diagonal {
+                    a.diag[0] *= 2.0;
+                }
+                mat.upload(&a).unwrap();
+                x.upload(&zero).unwrap();
+                let before = gpu::stats();
+                let info = d.solve(&mat, &x, method, &c).unwrap();
+                let used = gpu::stats().since(before);
+                assert_eq!(used.writes, writes, "{method:?} {p:?}: {used}");
+                let mut fresh = dev_for(&ctx, &m, p);
+                let y = upload_cells(&fresh, &zero);
+                let reference = fresh.solve(&mat, &y, method, &c).unwrap();
+                assert!(info.converged && reference.converged);
+                assert_eq!(info.iterations, reference.iterations);
+                assert_eq!(x.download().unwrap(), y.download().unwrap());
+            }
+        }
+    }
 }
 
 /// Solves that do not depend on each other, with the assembly before and the work after them:

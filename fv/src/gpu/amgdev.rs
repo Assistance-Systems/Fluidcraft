@@ -36,8 +36,9 @@
 //! The coarsest level is solved by a dense matrix-vector product with its inverse (see the `amg`
 //! module). Its matrix is small (at most [`AmgSettings::max_coarse`] unknowns, 500 by default):
 //! its values come back with the same read-back, the host factorises and inverts it (the CPU's
-//! Cholesky, in the same order of operations) and writes the inverse. A solve that is converged
-//! by its set-up (the start vector already solves the equation) does none of it.
+//! Cholesky, in the same order of operations) and writes the inverse. The hierarchy keeps the
+//! input bytes so a new right-hand side can reuse the inverse already on the device. A change
+//! of structure drops the key together with its buffer. An exact start skips the factorisation.
 
 use super::amg::{dense_inverse, prog_key, AmgGpu, ProgKey};
 use super::context::{read_staging, GpuContext};
@@ -101,6 +102,9 @@ pub(super) struct DevAmg {
     pub(super) set: AmgSettings,
     pub(super) g: AmgGpu,
     pub(super) fill: FillG,
+    /// The exact inputs of the last inverse uploaded to g.dense. A mixed solve
+    /// includes the coarse row sums in this key. Empty until the first upload.
+    pub(super) inverse_input: Vec<u8>,
     /// Solves since the structure was made.
     pub(super) solves: usize,
 }
@@ -243,7 +247,7 @@ impl Work {
             self.ensure_dense(&mut g, nl)?;
         }
         let fill = self.upload_fill(&s, &g)?;
-        Ok(DevAmg { s, set: *st, g, fill, solves: 0 })
+        Ok(DevAmg { s, set: *st, g, fill, inverse_input: Vec::new(), solves: 0 })
     }
 
     fn fill_op(&self, kernel: &'static str, bind: [&wgpu::Buffer; 5], flags: &wgpu::Buffer, p: [u32; 4]) -> FillOp {
@@ -434,14 +438,14 @@ impl Work {
             // converged by the start vector (or no iterations allowed): the device has stopped itself
             let converged = sc[slot::ACTIVE as usize] == 0.0;
             let mut prog = prog;
-            let mut dense = false;
-            if direct && !converged {
+            let input = &raw[sbytes + 16..sbytes + 16 + coarse_bytes as usize];
+            let mut dense = direct && !input.is_empty() && dev.inverse_input.as_slice() == input;
+            if direct && !converged && !dense {
                 let t = Instant::now();
                 let nl = dev.g.levels.last().map_or(0, |l| l.n);
-                let first = sbytes + 16;
                 let slots: Vec<f64> = match self.prec {
-                    super::Precision::F64 => raw[first..first + coarse_bytes as usize].chunks_exact(8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).collect(),
-                    super::Precision::F32 => raw[first..first + coarse_bytes as usize].chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64).collect(),
+                    super::Precision::F64 => input.chunks_exact(8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).collect(),
+                    super::Precision::F32 => input.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64).collect(),
                 };
                 if let Some(chol) = amg::factor_coarsest(&dev.s.levels.last().unwrap().pat, slots) {
                     let inv = dense_inverse(nl, &chol);
@@ -453,6 +457,7 @@ impl Work {
                             self.ctx.write(buf, 0, bytemuck::cast_slice(&v));
                         }
                     }
+                    input.clone_into(&mut dev.inverse_input);
                     dense = true;
                 }
                 times.inverse = t.elapsed().as_secs_f64();
