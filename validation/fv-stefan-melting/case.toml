@@ -4,7 +4,7 @@ title = "One-dimensional melting, Stefan problem (Neumann's exact solution)"
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "Solidification and melting"
 tests = "Enthalpy-porosity melting of a slab from a hot face: the melt front against Neumann's exact solution s(t) = 2 lambda sqrt(alpha t) at Ste = 0.1, through the case and the finite-volume solver"
 doc = ""

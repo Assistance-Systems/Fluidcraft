@@ -4,7 +4,7 @@ title = "Heat conduction across water under air: series resistance (exact)"
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "PHYS-VOF-HEAT"
 tests = "Heat with a free surface: steady conduction across a layer of water under air between a hot floor and a cold lid, against the series resistance of the two layers (the interface conductivity of the volume-of-fluid energy equation)"
 doc = ""

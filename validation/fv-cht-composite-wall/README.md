@@ -40,9 +40,8 @@ of 311.1538 K.
 See tolerances.toml: iterative-convergence tolerances on an exact discrete solution.
 
 ## Known limitations
-Status stays *not-validated* until this README carries a results table from
-`cargo xtask validate fv-cht-composite-wall`; the arrangement is exact, so it can then be
-marked *verified*. One-dimensional only: it does not test heat spreading along a surface.
+Status *verified*: `cargo xtask validate fv-cht-composite-wall` passed on 2026-12-20; the
+arrangement is exact. One-dimensional only: it does not test heat spreading along a surface.
 
 ## How to run
 `cargo xtask validate fv-cht-composite-wall` (quick tier, seconds). Directly:

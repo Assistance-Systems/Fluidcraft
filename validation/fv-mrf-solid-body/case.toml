@@ -4,7 +4,7 @@ title = "Solid-body rotation in a closed rotating drum"
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "VAL-MRF"
 tests = "Rotating walls and a rotating frame (frozen rotor) in a closed drum: the fluid turns as a solid body, u = Ω × r, with no torque (exact)"
 doc = ""

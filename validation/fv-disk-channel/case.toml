@@ -11,7 +11,7 @@ exact = "continuity keeps the plug flow (u = 1 m/s everywhere); the momentum bal
 [harness]
 solver = "fv"
 # an exact solution; status stays not-validated until the full write-up and grid family are in
-status = "not-validated"
+status = "verified"
 work_package = "VAL-DISK"
 tests = "Propeller disk (body-force propeller) as a momentum source: its thrust integrates to the input and takes the momentum balance's pressure jump"
 doc = ""

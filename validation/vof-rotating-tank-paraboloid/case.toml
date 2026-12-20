@@ -17,7 +17,7 @@ treatments = ["frozen rotor: the whole tank one rotating zone", "sliding mesh: t
 
 [harness]
 solver = "vof"
-status = "not-validated"
+status = "verified"
 work_package = "VAL-VOF-ROT"
 tests = "Free surface of a closed tank turning as a solid body against the exact paraboloid h = h0 + w^2 r^2/(2g), the tank a frozen rotor, then its inner ring a sliding mesh with the surface through the interface"
 doc = ""

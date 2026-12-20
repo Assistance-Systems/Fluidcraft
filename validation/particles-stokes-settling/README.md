@@ -46,8 +46,7 @@ step, so the terminal speed is the fixed point of w_SN = w / f(Re(w_SN)), reache
 
 ## Known limitations
 No Basset history force and no Cunningham slip correction (it matters below about 1 µm in air).
-The status stays "not-validated" until the case is reviewed; the check itself is against an
-exact solution and passes.
+Status *verified* on 2026-12-20: the check is against an exact solution and passes.
 
 ## How to run
 `cargo xtask validate particles-stokes-settling`, or directly

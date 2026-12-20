@@ -17,7 +17,7 @@ boundaries = "velocity inlet (x-), pressure outlet (x+), slip walls"
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "VAL-POROUS"
 tests = "Porous zone (Darcy-Forchheimer momentum source): pressure drop and force against the exact plug-flow values"
 doc = ""

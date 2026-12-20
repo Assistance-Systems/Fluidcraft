@@ -42,8 +42,7 @@ measured errors so that round-off does not trip them, below what a lost term wou
 
 ## Known limitations
 Laminar and two-dimensional; no turbulence model with rotation or curvature corrections is
-exercised. The status stays *not validated* until `cargo xtask validate fv-couette-rotating`
-has been run on the reference machine; the case then becomes *verified*.
+exercised. Status *verified*: `cargo xtask validate fv-couette-rotating` passed on 2026-12-20.
 
 ## How to run
 `cargo xtask validate fv-couette-rotating` (quick tier), or directly

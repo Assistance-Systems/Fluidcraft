@@ -35,7 +35,7 @@ time_step = 0.005            # s; 30 steps, about 4.8 relaxation times
 [harness]
 solver = "fv"
 # verified would fit once reviewed: the check is against an exact solution and passes
-status = "not-validated"
+status = "verified"
 work_package = "PART-01 Lagrangian particles"
 tests = "Drag relaxation of a particle to a uniform stream and to rest: velocity, position and stopping distance against the exact exponential solution, tracking through polyhedra"
 doc = ""

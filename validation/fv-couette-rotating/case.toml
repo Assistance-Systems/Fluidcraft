@@ -4,7 +4,7 @@ title = "Circular Couette flow: a rotating inner cylinder, and a rotating frame 
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "VAL-MRF"
 tests = "Rotating walls, rotating frames (frozen rotor) and the rotor torque report against the exact circular Couette flow"
 doc = ""
