@@ -11,7 +11,9 @@
 //! the pipelines), `--steps N` (time steps timed instead of steady iterations, each with `--outer M` outer iterations, 4, of
 //! `--dt` seconds, 1e-4, BDF2), `--turb low|all|wf` (k-ω SST with the wall treatment low y+, all y+ or wall functions, with the
 //! temperature's law of the wall where the treatment has one; no turbulence model by default), `--profile` (one more iteration or step of
-//! the device with every phase waited for: where the time goes), `--no-cpu`, `--no-f32`, `--no-f64`.
+//! the device with every phase waited for: where the time goes), `--watch` (the device's fields are fetched after every iteration or
+//! step and their ranges printed, and the run stops at the first one with a number that is not finite, saying which field and where:
+//! the times of such a run include the downloads), `--no-cpu`, `--no-f32`, `--no-f64`.
 //! The solvers' linear solves are the production ones (a tenth of
 //! the residual for the momentum and the temperature, a hundredth for the pressure) unless `--tight` takes them to 1e-10 (1e-5 in
 //! 32 bits).
@@ -74,9 +76,45 @@ fn make(n: usize, turbulence: Option<WallTreatment>) -> Simple {
     s
 }
 
+/// The largest difference of `a` from `b`, relative to the largest `b`; NaN if a number of `a` is not finite (`f64::max` alone would
+/// pass it over and report an agreement).
 fn maxdiff(a: &[f64], b: &[f64]) -> f64 {
     let scale = b.iter().map(|v| v.abs()).fold(1e-300, f64::max);
-    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max) / scale
+    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, |m: f64, d| if m.is_nan() || d.is_nan() { f64::NAN } else { m.max(d) }) / scale
+}
+
+fn fail(e: String) -> ! {
+    panic!("{e}")
+}
+
+/// The device's fields: the three velocity components, the pressure, the temperature, the density ratio and, with a turbulence model,
+/// the eddy viscosity.
+fn device_fields(g: &GpuSimple) -> Vec<(&'static str, Vec<f64>)> {
+    let u = g.velocity().unwrap_or_else(|e| fail(e));
+    let mut fields: Vec<(&'static str, Vec<f64>)> = ["u", "v", "w"].into_iter().zip(u).collect();
+    fields.push(("p", g.pressure().unwrap_or_else(|e| fail(e))));
+    fields.push(("T", g.temperature().unwrap_or_else(|e| fail(e))));
+    fields.push(("density", g.density_ratio().unwrap_or_else(|e| fail(e))));
+    if let Some(t) = &g.turb {
+        fields.push(("eddy viscosity", t.eddy_viscosity().unwrap_or_else(|e| fail(e))));
+    }
+    fields
+}
+
+/// The range of each field and, where numbers are not finite, how many and where the first is (the cell's i, j, k on the n x n x 4n
+/// mesh of the duct with x running fastest). The second is whether any field has such a number.
+fn describe(fields: &[(&str, Vec<f64>)], n: usize) -> (String, bool) {
+    let (nx, ny) = (4 * n, n);
+    let (mut text, mut bad) = (String::new(), false);
+    for (name, v) in fields {
+        let (lo, hi) = v.iter().filter(|x| x.is_finite()).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+        text += &format!(" {name} [{lo:.3e}, {hi:.3e}]");
+        if let Some(c) = v.iter().position(|x| !x.is_finite()) {
+            bad = true;
+            text += &format!(" NOT FINITE in {} cells, the first at ({}, {}, {})", v.iter().filter(|x| !x.is_finite()).count(), c % nx, c / nx % ny, c / (nx * ny));
+        }
+    }
+    (text, bad)
 }
 
 fn main() {
@@ -84,7 +122,7 @@ fn main() {
     let (mut iters, mut steps, mut outer, mut dt) = (10usize, 0usize, 4usize, 1e-4f64);
     let (mut cpu_on, mut f32_on, mut f64_on, mut tight) = (true, true, true, false);
     let mut turbulence = None;
-    let mut profile = false;
+    let (mut profile, mut watch) = (false, false);
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < v.len() {
@@ -117,6 +155,7 @@ fn main() {
             }
             "--tight" => tight = true,
             "--profile" => profile = true,
+            "--watch" => watch = true,
             "--no-cpu" => cpu_on = false,
             "--no-f32" => f32_on = false,
             "--no-f64" => f64_on = false,
@@ -229,6 +268,15 @@ fn main() {
                 if k == 0 {
                     first = t0.elapsed().as_secs_f64();
                 }
+                if watch {
+                    let r = last.as_ref().unwrap();
+                    let (text, bad) = describe(&device_fields(&g), n);
+                    println!("    {unit} {k}: residuals u {:.2e} p {:.2e} continuity {:.2e} T {:.2e};{text}", r.u[0], r.p, r.continuity, r.scalars);
+                    if bad {
+                        println!("    stopped at the first {unit} with a number that is not finite");
+                        break;
+                    }
+                }
             }
             let ms = 1e3 * (t.elapsed().as_secs_f64() - first) / count as f64;
             let r = last.unwrap();
@@ -240,7 +288,9 @@ fn main() {
                 r.continuity,
                 r.scalars
             );
-            if cpu_on {
+            if !(r.u[0].is_finite() && r.p.is_finite() && r.continuity.is_finite() && r.scalars.is_finite()) {
+                line += "; NOT FINITE, so no speed-up (--watch finds the first iteration with a number that is not finite)";
+            } else if cpu_on {
                 let u = g.velocity().unwrap();
                 let du = maxdiff(&u[0], &reference.u[0].cells);
                 let dp = maxdiff(&g.pressure().unwrap(), &reference.p.cells);
