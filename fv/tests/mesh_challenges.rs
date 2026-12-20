@@ -175,6 +175,32 @@ fn measure(name: &str, plan: &MeshPlan, result: &AutoMesh, seconds: f64, slot_en
         assert_eq!(faces.len(), measured.columns);
         assert!(measured.min_ratio.is_finite() && measured.min_ratio > 0.0);
         println!("challenge={name} adaptive={adaptive} measured={measured:?}");
+
+        if adaptive {
+            let walls: Vec<_> = plan.parts.iter().map(|(patch, _)| patch.clone()).collect();
+            let mut trial = result.clone();
+            let stats = fluidcraft_fv::auto_mesh::balance_core(&mut trial, &walls, 5).unwrap();
+            let after = trial.layers.handoff.unwrap();
+            let v = &trial.mesh;
+            let check = check(v);
+            let audit = audit::inspect(v);
+            println!("balance {name} {stats:?} handoff={after:?}");
+            assert!(
+                after.below_target <= measured.below_target
+                    && after.min_ratio >= measured.min_ratio
+            );
+            assert!(audit.valid() && audit.jumps.is_empty());
+            assert!(check.min_volume_change + 1e-12 >= q.min_volume_change);
+            assert!(check.max_non_orthogonality <= q.max_non_orthogonality + 1e-9);
+            assert!(check.max_skewness <= q.max_skewness + 1e-12);
+            assert_eq!(v.n_cells(), m.n_cells());
+            assert_eq!(trace_columns(v, &faces, n, slot_end), height);
+            if matches!(name, "pair" | "bracket" | "fin" | "taper") {
+                assert_eq!(after.below_target, 0);
+            } else {
+                assert!(after.below_target < measured.below_target);
+            }
+        }
         if adaptive && matches!(name, "pair" | "bracket" | "taper" | "wedge") {
             assert!(
                 height > 0.99 * plan.first_layer.value,

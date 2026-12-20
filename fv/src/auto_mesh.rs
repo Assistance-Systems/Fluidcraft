@@ -1564,6 +1564,23 @@ pub fn summary(mesh: &PolyMesh) -> QualitySummary {
     QualitySummary::of(fluidcraft_mesh::quality::check(mesh))
 }
 
+/// Opt-in spacing correction before allocating fields. Supply all layered
+/// patches. Works directly on adaptive meshes or after `refine_core`.
+/// Coordinates and both reports change together, without renumbering cells.
+pub fn balance_core(
+    mesh: &mut AutoMesh,
+    walls: &[String],
+    sweeps: usize,
+) -> Result<fluidcraft_mesh::optimise::transition::Report, String> {
+    let stats = fluidcraft_mesh::optimise::transition::handoff::balance(
+        &mut mesh.mesh, walls, &mut mesh.layers, sweeps,
+    )?;
+    if stats.moves > 0 {
+        mesh.quality = summary(&mesh.mesh);
+    }
+    Ok(stats)
+}
+
 /// Experimental post-process before field allocation. Supply all layered
 /// patch names. The normal generator and its defaults never invoke this.
 /// Commit both stages and their updated report together or keep the input.

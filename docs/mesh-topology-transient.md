@@ -120,6 +120,66 @@ The algorithm rebuilds the whole candidate and prunes failed cuts,
 at most eight times. Memory and time on million-cell meshes remain
 unmeasured for this operation.
 
+## Balancing the prism-to-core spacing
+
+For this sphere, call `fluidcraft_fv::auto_mesh::balance_core(&mut result, &walls, 5)`
+directly on the adaptive mesh before allocating solver fields. Supply
+every layered patch. This optional step moves core points without adding
+cells. It also works after `refine_core` on an already subdivided mesh.
+Neither operation runs in the default generator.
+
+| Base size, m | Input | Cells | Columns | Below 0.2 before | Below 0.2 after | Minimum after | Peak internal angle | Peak skew |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1.0 | Adaptive | 23,217 | 744 | 432 | 0 | 0.201528 | 48.99° | 0.44175 |
+| 0.5 | Adaptive | 61,612 | 2,792 | 1,320 | 0 | 0.201490 | 49.02° | 0.49204 |
+| 0.5 | Split and smoothed | 62,380 | 2,792 | 431 | 0 | 0.200003 | 50.67° | 0.49204 |
+| 0.4 | Adaptive | 89,649 | 4,600 | 1,896 | 0 | 0.200056 | 49.13° | 0.47906 |
+
+All four cases have zero volume jumps. On the 0.5 m adaptive mesh the
+minimum neighbour volume ratio rose from 0.023953 to 0.025139. Moving
+2,550 free points took three sweeps. The relative change in summed FV
+volume was 4.31e-15 or less. Two runs gave identical points. A third
+call on the balanced result made no moves. The split mesh needed 1,237
+point moves and its relative volume change during balancing was 7.05e-11
+or less. Both 0.5 m checks compare all 25,128 prism cells and boundary
+points exactly and verify unchanged face lists, owners and neighbours.
+
+A single point can be blocked by the angle on a shared face. The new
+pass moves the free points of neighbouring columns together. It
+estimates each affected face's response to small coordinate changes
+using the solver's own cell geometry. Eight passes over the
+linearised constraints propose a displacement for each sweep. The trial
+uses 80% of that displacement. The search aims at a spacing ratio of
+0.205 to leave a margin above the acceptance threshold of 0.2.
+
+A trial must reduce the number of weak columns, preserve every other
+column's lower bound, keep peak angle and skew within roundoff and retain
+the minimum neighbour volume ratio. Every changed cell must pass the
+signed triangle checks. If the summed FV volume differs by more than
+1e-10 relative, the search can restart once within the same sweep budget
+with an extra constraint against squeezing neighbouring columns. This
+happened on the 0.4 m grid, which needed four sweeps in total. The
+algorithm keeps the best accepted positions and checks the rebuilt mesh
+before committing. Inspect `result.layers.handoff` after the call.
+Locked points or conflicting constraints can leave unresolved columns
+on other geometries. The test mode `balanced` rejects any such result.
+
+On the last sweep the search can undo moves in cells that block
+a candidate and recheck the surrounding faces up to eight times.
+This lets independent improvements survive a conflict at a gap or
+ridge. The geometry checks below allow up to five sweeps on each
+adaptive mesh. They trace the layers again after balancing and check
+that the passages between plates remain open.
+
+| Geometry | Columns below 0.2 before | After |
+| --- | ---: | ---: |
+| Pair of spheres | 480 | 0 |
+| Recessed bracket | 824 | 0 |
+| Rectangular fin | 448 | 0 |
+| Tapered slot | 0 | 0 |
+| Opposing plates | 800 | 332 |
+| Sharp wedge | 288 | 44 |
+
 ## Transient SST comparison
 
 The 1 m diameter sphere uses 17.1 m/s, kinematic viscosity 1.5e-5 m²/s,
@@ -144,14 +204,17 @@ with substantial drift between the two halves of the window.
 | 0.5 | Adaptive | 61,612 | 2,792 × 9 | 2.672 | 0.05541 | +0.02530 |
 | 0.5 | Adaptive, smoothed | 61,612 | 2,792 × 9 | 2.697 | 0.05647 | +0.02483 |
 | 0.5 | Adaptive, split and smoothed | 62,380 | 2,792 × 9 | 2.688 | 0.05677 | +0.02566 |
+| 0.5 | Adaptive, balanced | 61,612 | 2,792 × 9 | 2.701 | 0.05720 | +0.02596 |
 | 0.4 | Standard | 88,445 | 4,544 × 8 | 4.213 | 0.06103 | +0.03063 |
 | 0.4 | Adaptive | 89,649 | 4,600 × 8 | 3.317 | 0.05648 | +0.02758 |
 
 The standard controls deliberately retain legacy quality issues for
 comparison. The finest standard case reaches skew 0.55043. Between
-the two finer adaptive grids mean Cd changes by +1.93%. Changing
-the core at fixed wall geometry changes it by +2.46% relative to
-adaptive and +0.53% relative to smoothing alone. The automatically
+the two finer adaptive grids mean Cd changes by +1.93%. On the 0.5 m
+grid, subdivision followed by smoothing raises the mean by 2.46%
+relative to adaptive and 0.53% relative to smoothing alone. Direct
+balancing raises the mean by 3.23% relative to adaptive and 0.76%
+relative to subdivision with smoothing. The automatically
 planned layer count changes across base sizes, and the minimum local
 stack share varies. These are coupled changes in resolution and
 wall treatment. There is no basis here for an observed order, a grid
@@ -170,6 +233,7 @@ inlet velocity.
 | Adaptive | 5.82 | 20.90 | 25.38 | 0.81289 | 0.98553 |
 | Adaptive, smoothed | 5.87 | 20.92 | 25.43 | 0.80198 | 0.98502 |
 | Adaptive, split and smoothed | 5.85 | 20.86 | 25.43 | 0.80847 | 0.98561 |
+| Adaptive, balanced | 5.93 | 20.92 | 25.50 | 0.80152 | 0.98500 |
 
 Preserving the first layer leaves the geometric distance unchanged.
 Wall shear still depends on the flow. None of the medians equals the
@@ -220,6 +284,10 @@ WSL, GPU or interactive Studio run was performed.
 bash scripts/test-mesh-validation.sh --geometry
 bash scripts/test-mesh-validation.sh --transition
 bash scripts/test-mesh-validation.sh --sizing
+for h in 1 0.5 0.4; do
+  FC_MESH_GRIDS=$h FC_MESH_MODES=balanced bash scripts/test-mesh-validation.sh --screen || exit 1
+done
+FC_MESH_GRIDS=0.5 FC_MESH_MODES=balanced FC_MESH_OUTER=4 bash scripts/test-mesh-validation.sh --transient
 FC_MESH_GRIDS=1,0.5,0.4 bash scripts/test-mesh-validation.sh --screen
 FC_MESH_GRIDS=1,0.5,0.4 FC_MESH_OUTER=4 bash scripts/test-mesh-validation.sh --transient
 FC_MESH_GRIDS=0.5 FC_MESH_MODES=adaptive,graded,sized FC_MESH_OUTER=4 bash scripts/test-mesh-validation.sh --transient
@@ -231,8 +299,8 @@ FC_MESH_GRIDS=1 FC_MESH_MODES=adaptive FC_MESH_DT_STAR=0.01 \
 The screen generates each requested mesh and prints the eligible
 combinations without running the solver. It succeeds if at least one
 complete group passes. A transient run requires every requested case
-to pass. Supported modes are `standard`, `adaptive`, `graded` and
-`sized`. Use descending positive base sizes and an even sample count.
+to pass. Supported modes are `standard`, `adaptive`, `graded`, `sized` and
+`balanced`. Use descending positive base sizes and an even sample count.
 The default transient settings are 20 outer iterations, 20 startup
 steps, 40 samples and Δt* = 0.02. `FC_MESH_REQUIRE_CONVERGED=1` fails
 the test if any step reaches the cap without satisfying the solver,
@@ -243,13 +311,21 @@ centres lie within radius 0.25 D and ±0.25 D axially of x/D = 1 or 2.
 The log records the included volume and final area-weighted wall y+
 statistics. Probe volumes can differ across grids.
 
-The Linux checks passed 148 mesh tests, 19 FV automatic mesh tests,
+The earlier Linux checks passed 148 mesh tests, 19 FV automatic mesh tests,
 eight geometry cases, six advisor tests and 12 API integration tests
 for automated meshing, checking, progress and physics zones. Additional
 checks covered frozen columns, the time window calculation, grid
 screening and the transient runs. On repeat runs of standard, adaptive
 and sized meshes at 0.5 m and the strict 1 m case, every previously
 logged field matched step by step. The full workspace was not tested.
+
+The balancing follow-up used the same Linux profiles and two Rayon
+workers. The checks covered 151 mesh tests, 19 FV automatic mesh tests,
+eight geometry cases, 188 advisor tests, 12 API meshing tests, the force
+window calculation, transition and sizing checks, the three-grid
+screen and the 60-step balanced run at 0.5 m. The columns below
+threshold fell to zero on all three sphere grids. The CPU solver still
+reached the four-iteration cap at every step of the balanced run.
 
 The initial short comparisons preceded the addition of the flux and
 wake probes. Empty probe and imbalance fields in the summary CSV

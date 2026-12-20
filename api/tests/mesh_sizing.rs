@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 mod mesh_validation;
-use fluidcraft_fv::auto_mesh::generate;
+use fluidcraft_fv::auto_mesh::{balance_core, generate, summary, AutoMesh};
 use fluidcraft_mesh::{optimise::transition::handoff, quality, PolyMesh};
 use std::time::Instant;
 
@@ -59,14 +59,63 @@ fn size_sphere() {
         // connectivity and coordinates are checked independently below.
         assert!((trial.volume() - baseline.volume()).abs() < 1e-9 * baseline.volume());
         check_frozen(baseline, &trial, &walls[0], report.layers);
-        trial
+        (trial, report)
     };
-    let a = run();
-    let b = run();
+    let (a, layers) = run();
+    let (b, _) = run();
     assert_eq!(a.points(), b.points());
     assert!(a.faces().eq(b.faces()));
     assert_eq!(a.owner(), b.owner());
     assert_eq!(a.neighbour(), b.neighbour());
+
+    // Both the original adaptive mesh and the remaining gaps in an
+    // already split and graded mesh must be fixable without more cells.
+    let mut sized = out.clone();
+    sized.mesh = a;
+    sized.layers = layers;
+    sized.quality = summary(&sized.mesh);
+    assert!(sized.layers.handoff.unwrap().below_target > 0);
+    check_balance(&sized, &walls);
+    let first = check_balance(&out, &walls);
+    let mut second = check_balance(&out, &walls);
+    assert_eq!(first.mesh.points(), second.mesh.points());
+    assert_eq!(first.layers.handoff, second.layers.handoff);
+    assert_eq!(balance_core(&mut second, &walls, 5).unwrap().moves, 0);
+    assert_eq!(first.mesh.points(), second.mesh.points());
+}
+
+fn check_balance(before: &AutoMesh, walls: &[String]) -> AutoMesh {
+    let mut out = before.clone();
+    let t = Instant::now();
+    let stats = balance_core(&mut out, walls, 5).unwrap();
+    let elapsed = t.elapsed();
+    let m = &out.mesh;
+    let after = handoff::measure(m, walls, &out.layers).unwrap();
+    let old = quality::check(&before.mesh);
+    let q = quality::check(m);
+    let audit = quality::audit::inspect(m);
+    let dv = (m.volume() - old.volume) / old.volume;
+    println!("balance {stats:?} time={elapsed:?} after={after:?} cells={} ratio={} angle={} skew={} rel_volume={dv:e}",
+        m.n_cells(), q.min_volume_change,q.max_non_orthogonality,q.max_skewness);
+    assert!(stats.moves > 0);
+    assert_eq!(out.layers.handoff, Some(after));
+    assert_eq!(out.quality, summary(m));
+    assert_eq!((after.columns, after.below_target), (2792, 0));
+    assert!(after.min_ratio >= 0.2);
+    assert_eq!((out.layers.layers, out.layers.prism_cells), (9, 25128));
+    assert_eq!(m.n_cells(), before.mesh.n_cells());
+    assert_eq!(m.n_points(), before.mesh.n_points());
+    assert!(m.faces().eq(before.mesh.faces()));
+    assert_eq!(m.owner(), before.mesh.owner());
+    assert_eq!(m.neighbour(), before.mesh.neighbour());
+    assert!(audit.valid() && audit.jumps.is_empty());
+    assert_eq!((audit.stretched_cells, audit.severe_boundary), (0, 0));
+    assert!(q.min_volume_change >= old.min_volume_change);
+    assert!(q.max_skewness <= old.max_skewness + 1e-12);
+    assert!(q.max_non_orthogonality <= old.max_non_orthogonality + 1e-9);
+    assert!(dv.abs() < 1e-10);
+    check_frozen(&before.mesh, m, &walls[0], out.layers.layers);
+    out
 }
 
 fn check_frozen(before: &PolyMesh, after: &PolyMesh, wall: &str, layers: usize) {

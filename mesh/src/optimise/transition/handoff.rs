@@ -7,6 +7,8 @@ use crate::layers::{Handoff, LayerReport};
 use crate::quality::audit::inspect;
 use crate::{PolyMesh, V3};
 
+mod balance;
+pub use balance::balance;
 pub mod ridge;
 pub mod sizing;
 
@@ -347,5 +349,59 @@ mod tests {
         assert_eq!(report.moves, 0);
         assert_eq!(report.locked_pairs, 4);
         assert_eq!(m.points(), old);
+    }
+
+    #[test]
+    fn balance_leaves_a_blocked_or_incomplete_stack_alone() {
+        let (mut m, mut r) = fixture(3);
+        let walls = ["xmin".into(), "xmax".into()];
+        let before = m.clone();
+        assert!(balance(&mut m, &walls, &mut r, 4).is_err());
+        assert!(r.handoff.is_none());
+        r.prism_cells = 8;
+        let s = balance(&mut m, &walls, &mut r, 4).unwrap();
+        assert_eq!((s.moves, s.locked_pairs), (0, 4));
+        assert_eq!(m.points(), before.points());
+        assert_eq!(r.handoff, measure(&before, &walls, &r));
+    }
+
+    #[test]
+    fn balance_rejects_moves_that_would_spoil_an_orthogonal_grid() {
+        let (mut m, mut r) = fixture(3);
+        let before = m.clone();
+        let walls = ["xmin".into()];
+        let zero = balance(&mut m, &walls, &mut r, 0).unwrap();
+        assert_eq!((zero.moves, zero.trials), (0, 0));
+        let s = balance(&mut m, &walls, &mut r, 5).unwrap();
+        assert!(s.trials > 0);
+        assert_eq!(s.moves, 0);
+        assert_eq!(m.points(), before.points());
+        assert_eq!(m.cell_volumes(), before.cell_volumes());
+        assert_eq!(r.handoff, measure(&before, &walls, &r));
+    }
+
+    #[test]
+    fn balance_closes_a_deficit_without_moving_a_prism_or_the_boundary() {
+        let (mut m, mut r) = fixture(4);
+        let mut pts = m.points().to_vec();
+        for p in &mut pts {
+            if p[0] == 0.125 {
+                p[0] = 0.18;
+            } else if p[0] == 4.0 {
+                // Allow nonzero peak angle and skew away from the wall.
+                p[1] += 0.8;
+            }
+        }
+        m.set_points(pts.clone());
+        let walls = ["xmin".into()];
+        assert_eq!(measure(&m, &walls, &r).unwrap().below_target, 4);
+        let stats = balance(&mut m, &walls, &mut r, 5).unwrap();
+        assert_eq!(stats.moves, 1);
+        assert_eq!(r.handoff.unwrap().below_target, 0);
+        for (p, &x) in pts.iter().enumerate() {
+            if x != [1.125, 1.0, 1.0] {
+                assert_eq!(m.points()[p], x);
+            }
+        }
     }
 }

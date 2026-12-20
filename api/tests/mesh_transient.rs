@@ -51,8 +51,10 @@ fn matrix() -> (Vec<f64>, Vec<String>) {
         .collect();
     for (i, m) in modes.iter().enumerate() {
         assert!(
-            matches!(m.as_str(), "standard" | "adaptive" | "graded" | "sized")
-                && !modes[..i].contains(m)
+            matches!(
+                m.as_str(),
+                "standard" | "adaptive" | "graded" | "sized" | "balanced"
+            ) && !modes[..i].contains(m)
         );
     }
     (grids, modes)
@@ -100,6 +102,14 @@ fn prepare(h: f64, mode: &str) -> Result<(Session, AutoMesh), String> {
 
     let start = Instant::now();
     let mut auto = generate(&plan)?;
+    if mode == "balanced" {
+        let stats = fluidcraft_fv::auto_mesh::balance_core(&mut auto, &[WALL.into()], 5)?;
+        let after = auto.layers.handoff.ok_or("missing handoff")?;
+        println!("balance {stats:?} handoff={after:?}");
+        if after.below_target != 0 {
+            return Err("unresolved prism-to-core transitions".into());
+        }
+    }
     if mode == "sized" {
         let stats = fluidcraft_fv::auto_mesh::refine_core(&mut auto, &[WALL.into()], 5)?;
         assert_eq!(auto.quality.cells, auto.mesh.n_cells());
