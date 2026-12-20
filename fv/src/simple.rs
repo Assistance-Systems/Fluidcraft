@@ -150,6 +150,11 @@ pub struct Residuals {
 
 impl Residuals {
     /// All equation residuals below `tol`.
+    /// Whether every residual is a number (false once the flow has diverged to infinities or NaN).
+    pub fn finite(&self) -> bool {
+        self.u.iter().chain([&self.p, &self.continuity]).chain(&self.turbulence).chain([&self.scalars]).all(|r| r.is_finite())
+    }
+
     pub fn below(&self, dims: usize, tol: f64) -> bool {
         self.u.iter().take(dims).all(|&x| x < tol) && self.p < tol && self.turbulence.iter().all(|&x| x < tol) && self.scalars < tol
     }
@@ -1189,7 +1194,12 @@ impl Simple {
         // (p_star, f_star of the last corrector are what the mass fluxes are corrected with)
         let compress = self.density.as_ref().is_some_and(|d| d.compressible.is_some());
         let (mut f_star, mut p_star) = (Vec::new(), Vec::new());
-        for k in 0..=st.non_orth_correctors {
+        // On an orthogonal mesh the correction is zero and a second solve would only take the
+        // same equation further; one solve to an iteration, whose residual the outer iterations
+        // take down, reaches the same answer. A compressible gas keeps its passes: each one
+        // linearises its density about the pressure of the pass before.
+        let passes = if m.orthogonal && !compress { 0 } else { st.non_orth_correctors };
+        for k in 0..=passes {
             let gpk = grad::least_squares(m, &self.p);
             let mut a = ops::laplacian(m, &r_at_f, &self.p, Some(&gpk));
             for (s, d) in a.source.iter_mut().zip(&div_hbya) {
@@ -1222,7 +1232,7 @@ impl Simple {
             if k == 0 {
                 res_p = info.initial_residual;
             }
-            if k == st.non_orth_correctors {
+            if k == passes {
                 corr_flux = ops::laplacian_flux(m, &r_at_f, &self.p, Some(&gpk));
             }
         }
@@ -1691,7 +1701,8 @@ impl Simple {
             outer += 1;
             first.get_or_insert(r);
             last = Some(r);
-            if r.below(self.dims, tol) {
+            // a flow that is no longer a number does not come back: no more outer iterations
+            if r.below(self.dims, tol) || !r.finite() {
                 break;
             }
         }
@@ -1741,7 +1752,7 @@ impl Simple {
         for it in 1..=max_iter {
             r = self.iterate();
             log(it, &r);
-            if r.below(self.dims, tol) {
+            if r.below(self.dims, tol) || !r.finite() {
                 return (it, r);
             }
         }

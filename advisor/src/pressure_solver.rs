@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The rule for the pressure linear solver (`bp.mesh.pressure_solver`): DIC forced on a mesh of
-//! about a million cells or more is slow (its iterations grow with the mesh); AMG forced on a
-//! small mesh costs more in setup than it saves.
+//! a hundred thousand cells or more is slow (its iterations grow with the mesh); AMG forced on a
+//! very small mesh (a few thousand cells) costs about as much in setup as it saves.
 
 use crate::{Facts, SolverKind};
 use fluidcraft_case::{Issue, NodePath};
@@ -28,9 +28,9 @@ pub enum ForcedSolver {
 }
 
 /// Cells from which a forced DIC solver is slow.
-pub const DIC_SLOW_CELLS: usize = 1_000_000;
+pub const DIC_SLOW_CELLS: usize = 100_000;
 /// Cells below which a forced AMG solver spends more on its setup than it saves.
-pub const AMG_SMALL_CELLS: usize = 50_000;
+pub const AMG_SMALL_CELLS: usize = 4_000;
 
 pub(crate) fn rules(f: &Facts, v: &mut Vec<Issue>) {
     let Some(x) = &f.pressure_solver else { return };

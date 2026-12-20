@@ -26,6 +26,13 @@ fn main() {
         ("walls", FlowBc::Wall([0.0; 3])),
         ("cylinder", FlowBc::Wall([0.0; 3])),
     ];
+    let q = fluidcraft_mesh::quality::check(&mesh);
+    if q.n_severely_non_orthogonal > 0 || q.n_negative_volumes > 0 {
+        println!(
+            "warning: the mesh has {} faces more than 70° off orthogonal (worst {:.0}°) and {} cells of zero or negative volume: make it again (another size h) for a clean run",
+            q.n_severely_non_orthogonal, q.max_non_orthogonality, q.n_negative_volumes
+        );
+    }
     let m = FvMesh::new(mesh);
     println!("{} cells, dt {dt}, until t = {t_end}", m.n_cells());
     let settings = Settings {
@@ -47,7 +54,7 @@ fn main() {
         outer_total += r.outer_iterations;
         let f = s.force(&["cylinder"]);
         hist.push((r.time, k * f[0], k * f[1]));
-        if n % 100 == 0 {
+        if n % 100 == 0 || std::env::var_os("EVERY").is_some() {
             eprintln!(
                 "t {:.3}: C_D {:.4} C_L {:+.4}, {} outer, Co {:.2}, residuals {:.1e} -> {:.1e}",
                 r.time,

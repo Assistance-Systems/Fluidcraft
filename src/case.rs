@@ -5076,7 +5076,7 @@ mod tests {
         // only the cycle set: the other multigrid values keep their defaults
         let part = text.replace("pre_sweeps = 2", "").replace("post_sweeps = 3", "").replace("auto_min_cells = 123456", "");
         let back = Case::from_toml(&part).unwrap();
-        assert_eq!((back.solver.amg.cycle, back.solver.amg.pre_sweeps, back.solver.amg.auto_min_cells), (AmgCycle::F, 1, 200_000));
+        assert_eq!((back.solver.amg.cycle, back.solver.amg.pre_sweeps, back.solver.amg.auto_min_cells), (AmgCycle::F, 1, 4_000));
     }
 
     #[test]

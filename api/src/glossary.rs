@@ -515,7 +515,7 @@ pub const TERMS: &[Term] = &[
     t(
         "AMG",
         &["algebraic multigrid", "multigrid", "pressure solver", "amg cycle", "pre-sweeps", "post-sweeps"],
-        "Algebraic multigrid, a way to solve the pressure equation: it coarsens the mesh from the matrix itself, solves on the coarse levels and corrects the fine one, so the number of iterations stays about the same however fine the mesh. It costs a setup, so it pays on large meshes. Automatic takes AMG from 200 000 cells (a setting). The cycle (V, W or F) says how often the coarse levels are visited; W is stronger, V cheaper. Pre- and post-sweeps are the smoothing passes before and after the coarse correction.",
+        "Algebraic multigrid, a way to solve the pressure equation: it coarsens the mesh from the matrix itself, solves on the coarse levels and corrects the fine one, so the number of iterations stays about the same however fine the mesh. It costs a setup, which pays from a few thousand cells. Automatic takes AMG from 4 000 cells (a setting). The cycle (V, W or F) says how often the coarse levels are visited; W is stronger, V cheaper. Pre- and post-sweeps are the smoothing passes before and after the coarse correction.",
         "algebraic multigrid (AMG) linear solver, AMG cycle type",
         "AMG solver for pressure, AMG cycle type (V, W, F), pre-sweeps and post-sweeps",
     ),

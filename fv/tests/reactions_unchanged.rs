@@ -109,7 +109,9 @@ fn fingerprints() -> [u64; 2] {
 /// The channel is turbulent with a density that varies: its turbulence model now takes the
 /// molecular viscosity of each cell (mu/rho of the mixture), not one reference value, so its
 /// fingerprint was renewed with the local-viscosity change. The laminar room is untouched.
-const BEFORE: [u64; 2] = [2335355248016412054, 6523626640501148257];
+/// Retaken 2026-12-20: one pressure solve to an iteration on orthogonal meshes and AMG from 4,000 cells changed every run that
+/// went through either (no other change of the solver moved them; a build without those two gave the old values).
+const BEFORE: [u64; 2] = [8408905194532164664, 17754203852054600922];
 
 /// Species runs without reactions give the same results as before, bit for bit.
 #[test]

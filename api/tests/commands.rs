@@ -277,15 +277,15 @@ fn pressure_solver_is_an_explained_auto_value() {
     let r = execute(&mut s, "value.explain", json!({"node": "solvers/solver", "field": "linear_solver"})).unwrap().json;
     assert_eq!((r["value"].as_str(), r["resolved"].as_str(), r["auto"].as_bool()), (Some("auto"), Some("amg"), Some(true)), "{r}");
     let why = r["explain"].as_str().unwrap();
-    assert!(why.contains("AMG because the mesh has 1000000 cells") && why.contains("200000"), "{why}");
+    assert!(why.contains("AMG because the mesh has 1000000 cells") && why.contains("4000"), "{why}");
     assert_eq!(r["source"]["kind"], "auto");
     let listed = execute(&mut s, "value.list", json!({})).unwrap().json;
     assert!(listed["values"].as_array().unwrap().iter().any(|v| v["field"] == "linear_solver"), "{listed}");
     // a small mesh: DIC
-    let mut small = fv_block_session(20);
+    let mut small = fv_block_session(15);
     let r = execute(&mut small, "value.explain", json!({"node": "solvers/solver", "field": "linear_solver"})).unwrap().json;
     assert_eq!(r["resolved"], "dic", "{r}");
-    assert!(r["explain"].as_str().unwrap().contains("DIC because the mesh has 8000 cells"), "{r}");
+    assert!(r["explain"].as_str().unwrap().contains("DIC because the mesh has 3375 cells"), "{r}");
     // pick DIC: locked, in the case, and a run applies it with the multigrid's settings
     let r = execute(&mut s, "value.set", json!({"node": "solvers/solver", "field": "linear_solver", "value": "DIC"})).unwrap().json;
     assert_eq!((r["value"].as_str(), r["locked"].as_bool(), r["auto"].as_bool()), (Some("dic"), Some(true), Some(false)), "{r}");
@@ -316,7 +316,7 @@ fn pressure_solver_is_an_explained_auto_value() {
     assert!(s.case.solver.amg.is_default());
     fluidcraft_api::fv::apply_pressure_solver(&s.case);
     assert_eq!(fluidcraft_fv::solve::sym_solver(), fluidcraft_fv::solve::SymSolver::Auto);
-    assert_eq!(fluidcraft_fv::solve::amg_settings().auto_min_cells, 200_000);
+    assert_eq!(fluidcraft_fv::solve::amg_settings().auto_min_cells, 4_000);
 }
 
 #[test]

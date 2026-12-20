@@ -274,6 +274,13 @@ fn done(c: &Controls, r0: f64, r: f64) -> bool {
     r < c.tolerance || (c.rel_tol > 0.0 && r < c.rel_tol * r0)
 }
 
+/// Whether a solve should stop without converging: its residual is no longer a number (a matrix
+/// or source with infinities or NaN, from a flow that has diverged), so no iteration brings it
+/// back, and the rest of the iterations would only burn time.
+fn hopeless(r: f64) -> bool {
+    !r.is_finite()
+}
+
 /// Reciprocal of the incomplete-factorisation diagonal (DIC when symmetric, DILU otherwise),
 /// block by block (see [`BLOCK`]).
 fn ilu_diag(a: &LduMatrix, m: &FvMesh, blocks: &[Vec<u32>]) -> Vec<f64> {
@@ -343,7 +350,7 @@ pub fn pcg(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls) -> SolveInfo 
         final_residual: r0,
         converged: done(c, r0, r0),
     };
-    if info.converged {
+    if info.converged || hopeless(r0) {
         return info;
     }
     let s = amg_settings();
@@ -421,6 +428,9 @@ fn pcg_core(
         info.final_residual = l1(r) / norm;
         if done(c, r0, info.final_residual) {
             info.converged = true;
+            break;
+        }
+        if hopeless(info.final_residual) {
             break;
         }
     }
@@ -513,7 +523,7 @@ pub fn bicgstab_with(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, ext
         final_residual: r0,
         converged: done(c, r0, r0),
     };
-    if info.converged {
+    if info.converged || hopeless(r0) {
         return info;
     }
     if arith() == Arith::Mixed {
@@ -577,6 +587,9 @@ fn bicgstab_f64(sys: System, x: &mut [f64], r: &mut [f64], norm: f64, c: &Contro
         info.final_residual = l1(r) / norm;
         if done(c, r0, info.final_residual) {
             info.converged = true;
+            break;
+        }
+        if hopeless(info.final_residual) {
             break;
         }
     }

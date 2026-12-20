@@ -183,6 +183,48 @@ pub fn pool_leaving(threads: Option<usize>, name: &str, leave_free: usize) -> Re
     }
 }
 
+/// Cells to a thread for the automatic thread count of a run ([`threads_for_cells`]).
+///
+/// Every parallel loop wakes the pool's sleeping threads and waits for the last; on a small mesh
+/// that costs more than the loop. Measured 2026-12-20 on a lid-driven cavity to a residual of
+/// 1e-8 (a 16-core, 32-thread PC under WSL): 4,096 cells took 7 s on 1 thread, 14 s on 4 and 212 s
+/// on 32; 16,384 cells 151 s on 1 thread, 161 s on 4 and 574 s on 8. On a 4-core machine 32,768
+/// cells (3D) run 1.9 times faster on 4 threads than on 1 and 125,000 cells 2.4 times.
+pub const CELLS_PER_THREAD: usize = 20_000;
+
+/// The automatic number of threads for a mesh of `cells` cells when `available` threads could
+/// run: one for every [`CELLS_PER_THREAD`] cells, at least 1, at most `available`.
+pub fn threads_for_cells(cells: usize, available: usize) -> usize {
+    (cells / CELLS_PER_THREAD).clamp(1, available.max(1))
+}
+
+/// A pool for a run of `cells` cells whose threads are automatic, when it should run on fewer
+/// threads than [`pool_leaving`] with `leave_free` would give ([`threads_for_cells`]); None when
+/// that pool is the right size, or the threads are not automatic (`RAYON_NUM_THREADS` is set). On
+/// a hybrid CPU the threads are pinned to the first performance cores.
+pub fn pool_for_cells_leaving(cells: usize, name: &str, leave_free: usize) -> Option<rayon::ThreadPool> {
+    if FvNumerics::env_threads().is_some() {
+        return None;
+    }
+    let have = match auto_cpus() {
+        Some(cpus) => cpus.len().saturating_sub(leave_free).max(1),
+        None => FvNumerics::automatic_threads(leave_free),
+    };
+    let want = threads_for_cells(cells, have);
+    if want >= have {
+        return None;
+    }
+    let name = name.to_string();
+    let b = rayon::ThreadPoolBuilder::new().num_threads(want).thread_name(move |i| format!("{name}-{i}"));
+    match auto_cpus() {
+        Some(mut cpus) if cpus.len() >= want => {
+            cpus.truncate(want);
+            b.start_handler(move |i| pin_current_thread(cpus[i])).build().ok()
+        }
+        _ => b.build().ok(),
+    }
+}
+
 /// Like [`pool`] for the whole of rayon's global pool (the examples); returns the number of
 /// threads when it pinned them to the performance cores, else None (rayon's default pool).
 pub fn configure_global() -> Option<usize> {
@@ -218,6 +260,15 @@ mod tests {
             r[o + 8..o + 10].copy_from_slice(&g.to_le_bytes());
         }
         r
+    }
+
+    #[test]
+    fn small_meshes_get_few_threads() {
+        assert_eq!(threads_for_cells(4096, 32), 1);
+        assert_eq!(threads_for_cells(16_384, 32), 1);
+        assert_eq!(threads_for_cells(65_536, 32), 3);
+        assert_eq!(threads_for_cells(1_700_000, 32), 32);
+        assert_eq!(threads_for_cells(1_700_000, 0), 1);
     }
 
     #[test]
