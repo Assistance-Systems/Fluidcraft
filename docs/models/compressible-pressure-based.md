@@ -130,8 +130,40 @@ in the six validation cases `fv-gas-*` and in [VALIDATION.md](../../VALIDATION.m
   (the density-based solver is 2.4 % below it at Mach 2). The wall's temperature rise is 98 % of
   the recovery factor 0.89's. That is the cost of carrying k and ω without the density.
 
-**Not checked yet:** the GPU, a body at Mach 0.8 (the cylinder runs to Mach 0.2), separated or
+**Not checked yet:** a body at Mach 0.8 (the cylinder runs to Mach 0.2), separated or
 transitional turbulent flow with the gas.
+
+## On the GPU
+
+A gas case runs on the GPU when the run asks for it and the case is one the device has: one ideal
+gas with a constant, Sutherland or power-law viscosity, steady or transient (Euler or BDF2),
+laminar or with k-ω SST with any of its wall treatments (low y⁺, all y⁺ and wall functions; the
+temperature's law of the wall is Kader's, as on the CPU), with the temperature given as a value or
+a zero gradient on every patch. The
+device repeats the CPU's iteration step for step: the density from the pressure and the
+temperature, the mass flux in the momentum, the dilatation stress, the pressure equation with the
+compressibility flux, the energy equation with the pressure work and the viscous heating, and the
+density update. The pressure equation of a gas is not symmetric, so it is solved by BiCGStab
+(the multigrid-preconditioned CG of the incompressible flow needs a symmetric matrix). A run can go from
+the device to the CPU and back at any step (a saved run, a failed step).
+
+What the device does not have is named when the run asks for it, and the run goes on the CPU
+with the reason: more than one species, other viscosity laws, gravity, a mass source, transported
+scalars besides the temperature, turbulence models other than k-ω SST, rough walls, a given heat
+flux, a convective heat transfer or a backflow temperature.
+
+It agrees with the CPU on a software Vulkan device (every linear solve of both sides taken to the
+same tight tolerance, 19 tests): in 64-bit numbers the fields agree to 1·10⁻¹¹ or better for a
+heated duct, a nozzle from Mach 0.3 to 0.8 with a boundary layer, Sutherland's law and the power
+law, Couette flow with friction heating, the pseudo-time term, a duct from rest and a closed tube's
+sound wave, and to 7·10⁻¹³ for the turbulent nozzle (steady and in time, with a heated wall; k, ω and
+the eddy viscosity to 6·10⁻¹¹). The temperature's law of the wall (all y⁺ and wall functions, on a
+mesh with a first-cell y⁺ of 600 and on one with 0.7 to 8) agrees to 4·10⁻¹². A whole laminar case
+through the run engine gives the CPU's fields to 2·10⁻¹³; a turbulent one agrees to the tolerance
+of the k and ω solves (2.5·10⁻³), which the two sides set apart. In 32-bit numbers the fields agree
+to 2·10⁻⁴ (turbulent nozzle) and 3·10⁻⁴ (the laminar cases), to 1·10⁻³ for the wall law on the
+mesh stretched a thousand to one, and the sound wave only to 3·10⁻³: **use 64-bit numbers for
+acoustics.**
 
 ## Limits
 
@@ -146,5 +178,5 @@ transitional turbulent flow with the gas.
   give a wall a temperature.
 * `LinearUpwind` momentum can limit-cycle in thin wall cells at a high speed ratio (the
   incompressible solver too); first-order upwind converges.
-* The gas runs on the CPU in this version: a run that asks for the GPU goes to the CPU and says
-  why.
+* On the GPU the gas has what the section above lists; everything else goes to the CPU with the
+  reason.

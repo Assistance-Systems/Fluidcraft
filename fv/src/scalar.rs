@@ -30,7 +30,7 @@
 use crate::field::{Bc, ScalarField};
 use crate::ops::{self, Convection};
 use crate::simple::Simple;
-use crate::solve::{self, Controls};
+use crate::solve;
 use crate::turbulence::TurbBc;
 use crate::{grad, V3};
 use fluidcraft_mesh::geom::{dot, norm};
@@ -634,11 +634,7 @@ impl Simple {
             if let Some(k) = &self.constraint {
                 a.freeze(m, k.frozen(), &x);
             }
-            let ctl = Controls {
-                tolerance: 1e-14,
-                rel_tol: 0.05,
-                max_iter: 300,
-            };
+            let ctl = self.linear.scalar;
             // a melting and solidifying fluid iterates its latent heat with the temperature
             let info = match self.phase_change.as_deref_mut().filter(|p| p.scalar == i) {
                 Some(p) => p.solve(&a, m, &s.field, self.transient.as_ref(), &mut x, &ctl),

@@ -16,7 +16,8 @@
 //! continuous phase with the bubble-induced viscosity and the turbulent dispersion (work package E4), and 32-bit numbers, the
 //! mixed-precision pressure solve, the ladder of pressure solvers and the cost of a step (work package E5), the transport of the size
 //! classes of a population balance with the Sauter mean diameter in the forces (work package E6), their break-up and coalescence
-//! (work package E7), the heat between the phases (work package E8) and the gas that expands with the pressure (work package E9). Nothing here is
+//! (work package E7), the heat between the phases (work package E8) and the gas that expands with the pressure (work package E9), and the
+//! compressible ideal gas of the pressure-based solver (model 2, see "The pressure-based gas" below). Nothing here is
 //! used unless asked for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`]
 //! never picks the GPU.
 //!
@@ -1521,6 +1522,39 @@
 //!   lower bound); the time of the kernels one by one (the profile ranks them by the bytes the model says they move; the phases of a step are timed); 32-bit numbers at 1.47 M cells with the size classes
 //!   (no row was made); more than 10 classes with the turbulent kernels (the software-device rows had 6, the card's 10); and runs: a `--run` longer than 50 steps and any `--run` with a mesh above 8192
 //!   cells (the card's rows are timed steps, at most 21 of a configuration).
+//!
+//! # The pressure-based gas (model 2, step 1)
+//!
+//! A compressible ideal gas in the pressure-based solver (`allmach`, Mach 0 to about 0.8) is an optional branch of [`GpuSimple`]
+//! (`simple/gaspb.rs`, the kernels `k_pg_*` of `gaspb.wgsl`): the CPU's segregated iteration with the density from the absolute pressure and the
+//! temperature (kinematic, `r = rho / rho_ref`), the face mass flux in the convection of the momentum, the dilatation stress, the
+//! pressure equation with the upwind compressibility flux (its matrix is not symmetric, so the Jacobi-preconditioned BiCGStab solves it), the
+//! time term (a steady run has the pseudo-time term of the CPU), the correction of the mass flux, the energy equation in the temperature (the
+//! pressure work, the heating by the molecular and the eddy viscosity, the conduction at each face's own viscosity), and the density update
+//! (relaxed in a steady run, at once in a transient one). Steady runs and Euler and BDF2 steps are on the device, and a state goes from the device to
+//! the host and back (`to_host`, `load`) at any step with the levels a step of the second order needs.
+//!
+//! * **What it has**: one ideal gas with a constant, Sutherland or power-law viscosity; laminar or with k-ω SST with any of the three wall
+//!   treatments (low y+, all y+, wall functions), whose k and ω stay kinematic as on the CPU, the model being given the gas's molecular viscosity of
+//!   each cell and wall face (the non-Newtonian fluid's path, `GpuViscosity::for_gas`) and its eddy viscosity doing the work of the temperature's
+//!   turbulent conduction (on a wall that is not resolved, Kader's temperature law of the wall, as on the CPU); a temperature that is a value or
+//!   has zero gradient on every patch.
+//! * **What it refuses** (`Simple::gpu_blockers`, named, and the run goes on the CPU): more than one species, other viscosity laws, gravity,
+//!   a mass source, transported scalars besides the temperature, turbulence models other than k-ω SST (rough walls too), a given heat flux, a
+//!   convective heat transfer condition or a backflow temperature, and a temperature that steps by Euler's formula.
+//! * **Agreement with the CPU** (`tests/gpu_gas_pb.rs`, 19 tests, lavapipe): the heated duct, a nozzle from Mach 0.3 to 0.8 with a boundary layer, Sutherland's law and
+//!   the power law, Couette friction heating, the pseudo-time term with the density relaxation, the sound wave of a closed tube (Euler, BDF2), a
+//!   changed time step, a duct from rest, the turbulent nozzle with a hot wall (steady and in time), the temperature's wall law (all y+ and wall
+//!   functions on a coarse mesh with a first-cell y+ of 600 and on a fine one with 0.7 to 8), a whole case through the run engine, laminar and
+//!   turbulent, and the round trips. In 64-bit numbers the fields agree to 1e-11 or better (the turbulent nozzle 7e-13, k, ω and the eddy viscosity
+//!   6e-11, the wall law 4e-12, the residuals to 2e-9); in 32-bit numbers to 2e-4 (the turbulent nozzle 2e-4, k and ω 5e-4; the wall law 3e-4 on the
+//!   coarse mesh and 1e-3 on the fine one, which is stretched a thousand to one), the sound wave to 3e-3: **use 64-bit numbers for acoustics**. A whole
+//!   turbulent case through the run engine agrees to the tolerance of the k and ω solves (2.5e-3), which the two sides set apart. The temperature's matrix is nearly
+//!   triangular (upwind), and the Jacobi BiCGStab's recurrence can claim convergence with a true residual of 1e-3: where a solve is asked for
+//!   with no relative tolerance (the tests), the device repeats it until a repeat needs no iteration (`solve_verified`); the production
+//!   settings of the temperature's solve are `LinearControls::scalar`, the same on both sides.
+//! * **A trap of the test**: a turbulent transient start with a Courant number of 8 lets k and ω reach the model's floors on the CPU, and the two solvers then part
+//!   by amplified round-off; the tests run at a Courant number of 2.
 //!
 //! # Precision
 //!

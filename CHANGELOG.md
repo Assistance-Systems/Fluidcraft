@@ -20,7 +20,11 @@ format or the command layer. The Windows package carries the newest version's no
   multiphase, non-Newtonian fluids, solids, zones, periodic pairs and interfaces, the turbulence models other than laminar and
   k-ω SST) and the boundaries it does not take (flow-rate, total-pressure and free-stream inlets) are refused with the reason and
   a one-click way out. Scenes get Density, Absolute pressure, Mach number, Total temperature, Total pressure and Viscosity. It
-  runs on the CPU (the GPU port follows). Checked in `fv/tests/compressible_pb.rs`, `compressible_pb_sst.rs` and
+  runs on the GPU too: one ideal gas with a constant, Sutherland or power-law viscosity, steady or transient (Euler and BDF2),
+  laminar or with k-ω SST with any wall treatment (the temperature's law of the wall of Kader is on the device), the temperature given as a value or a zero gradient (the pressure equation of a gas is not
+  symmetric, so the device solves it by BiCGStab); anything else goes to the CPU with the reason, and a run can move between the
+  two at any step. On a software Vulkan device the fields agree with the CPU to 10⁻¹¹ in 64-bit numbers and 3·10⁻⁴ in 32-bit
+  numbers (use 64-bit numbers for sound waves: 3·10⁻³; the wall law on a mesh stretched a thousand to one: 10⁻³); see `fv/tests/gpu_gas_pb.rs`. Checked in `fv/tests/compressible_pb.rs`, `compressible_pb_sst.rs` and
   `compressible_case.rs` against Rayleigh flow, the closed tube's period and the Stokes–Kirchhoff absorption, Couette heating,
   an isentropic nozzle, a laminar plate at Mach 0.05 to 0.8, k-ω SST turbulent plates at Mach 0.2, 0.5 and 0.8 (1.0 % from
   the Turbulence Modeling Resource at Mach 0.2, 2.7 to 3.1 % below van Driest II), and the incompressible solver at low Mach
