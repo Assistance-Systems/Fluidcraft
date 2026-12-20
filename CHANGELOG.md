@@ -20,9 +20,12 @@ format or the command layer. The Windows package carries the newest version's no
   multiphase, non-Newtonian fluids, solids, zones, periodic pairs and interfaces, the turbulence models other than laminar and
   k-ω SST) and the boundaries it does not take (flow-rate, total-pressure and free-stream inlets) are refused with the reason and
   a one-click way out. Scenes get Density, Absolute pressure, Mach number, Total temperature, Total pressure and Viscosity. It
-  runs on the CPU (the GPU port follows). Checked in `fv/tests/compressible_pb.rs` and `compressible_case.rs` against Rayleigh
-  flow, the closed tube's period and the Stokes–Kirchhoff absorption, Couette heating, an isentropic nozzle, a laminar plate at
-  Mach 0.5 and 0.8, and the incompressible solver at Mach 10⁻³ (the DFG cylinder to 10⁻⁶); see
+  runs on the CPU (the GPU port follows). Checked in `fv/tests/compressible_pb.rs`, `compressible_pb_sst.rs` and
+  `compressible_case.rs` against Rayleigh flow, the closed tube's period and the Stokes–Kirchhoff absorption, Couette heating,
+  an isentropic nozzle, a laminar plate at Mach 0.05 to 0.8, k-ω SST turbulent plates at Mach 0.2, 0.5 and 0.8 (1.0 % from
+  the Turbulence Modeling Resource at Mach 0.2, 2.7 to 3.1 % below van Driest II), and the incompressible solver at low Mach
+  number (the DFG cylinder to 10⁻⁶, its vortex street to 4·10⁻⁵ at Mach 0.004; at Mach 0.06 and 0.2 the forces rise as the
+  square of the Mach number); six validation cases `fv-gas-*` hold the references and the numbers; see
   [docs/models/compressible-pressure-based.md](docs/models/compressible-pressure-based.md).
 - **Free-surface (VOF) runs go to the GPU from Studio, scripts and MCP** when the body stays fixed. The same Run on row
   (Auto, GPU, CPU) now covers the free-surface solver: its steps run on the device that `kcs --gpu` used (7–10 times faster

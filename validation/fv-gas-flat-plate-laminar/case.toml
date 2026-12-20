@@ -1,0 +1,24 @@
+id = "fv-gas-flat-plate-laminar"
+title = "Laminar boundary layer on an adiabatic flat plate with the gas of the pressure-based solver, Mach 0.05 to 0.8, against the compressible similarity solution"
+
+gas = "air at 101 325 Pa and 300 K, Sutherland's viscosity, Prandtl number 0.71, adiabatic plate"
+plate = "length for which the Reynolds number is 1e5; a slip floor 0.1 L ahead of the plate, the top 0.3 L above, open at the free-stream pressure"
+mesh = "110 x 56 cells, the rows growing 1:40 from the plate; steady, SIMPLEC with alpha_u 0.9 and the pressure fully relaxed"
+mach = [0.05, 0.5, 0.8]
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "Model 2: pressure-based solver for all Mach numbers"
+tests = "Laminar flat plate at Mach 0.05, 0.5 and 0.8 against the Howarth-Dorodnitsyn similarity solution of the compressible boundary layer (skin friction over the middle of the plate, the recovery temperature of the wall)"
+doc = "VALIDATION.md#compressible-pressure-based-laminar-flat-plate-mach-005-to-08"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "110x56-mach-0.05-0.5-0.8"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "compressible_pb"
+filter = "laminar_plate_at_high_subsonic_speed_follows_the_compressible_similarity_solution"
+ignored = true
+# Runs as `cargo test --release -p fluidcraft-fv --test compressible_pb <filter> -- --ignored` (83 s); the test asserts the tolerances.

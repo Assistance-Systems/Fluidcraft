@@ -1,0 +1,31 @@
+# Asserted by fv/tests/compressible_pb.rs (measured 2026-12-20, CPU, double precision):
+#   the_gas_at_a_mach_number_of_a_thousandth_is_the_incompressible_cylinder_flow (DFG 2D-1, coarse mesh):
+#     C_D and the pressure difference within 2e-4 of the incompressible solver's (measured 1.0e-6 and 1.1e-6),
+#     within 0.5 % of Schaefer & Turek's (measured C_D -0.009 %, delta p +0.14 %)
+#   the_gas_in_a_closed_cavity_at_low_mach_number_is_the_incompressible_flow: the speed on the centre line of the Re 100
+#     cavity within 2e-6 of the incompressible solver's (measured 2.6e-7)
+#   the_gas_sheds_the_vortex_street_of_the_incompressible_cylinder_at_a_low_mach_number (DFG 2D-2, Mach 0.0043, impulsive
+#     start, to 8 s, last third of the run): max C_D, max C_L and St within 1e-3 of the incompressible solver's (measured 2e-5,
+#     4e-5, 0), the same number of periods; within 1 %, 5 % and 3 % of Schaefer & Turek's (max C_D 3.2209 against 3.2200,
+#     max C_L 0.9511 against 0.9859, St 0.2951 against 0.30188: the coarse mesh of fv-cylinder-2d2, the same as the incompressible solver)
+#   the_gas_sheds_a_vortex_street_at_a_mach_number_of_a_fifth (inlet raised over 6 s of the incompressible time, to 14 s):
+#     13 periods in the incompressible and in both gas runs; St within 0.5 % (Mach 0.06; measured +0.125 %) and 2 % (Mach 0.2;
+#     +1.16 %); the forces rise with the compressibility, max C_D by +1.02 % and +12.18 %, max C_L by +1.70 % and +19.94 % (limits:
+#     C_D +8 to +17 % and C_L +14 to +26 % at Mach 0.2), and the rise at Mach 0.2 is the square of the speed ratio (3.5) times that
+#     at Mach 0.06 to within 15 % (measured 11.9 and 11.7 times, 12.25 expected)
+[cylinder_2d1]
+difference_to_incompressible = 2e-4
+difference_to_published = 0.005
+[cavity]
+difference_to_incompressible = 2e-6
+[street_mach_0004]
+difference_to_incompressible = 1e-3
+cd_max_to_published = 0.01
+cl_max_to_published = 0.05
+strouhal_to_published = 0.03
+[street_mach_006_and_02]
+strouhal_mach_006 = 0.005
+strouhal_mach_02 = 0.02
+cd_rise_mach_02 = [0.08, 0.17]
+cl_rise_mach_02 = [0.14, 0.26]
+mach_squared_scaling = 0.15

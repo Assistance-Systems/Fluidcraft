@@ -122,6 +122,10 @@ redraws the charts.
 | Oblique shock on a 10° ramp at Mach 2, density-based solver | A steady attached shock against the θ-β-M relation | Wall pressure behind the shock +0.01 % (HLLC) and +0.02 % (HLLE) |
 | Bow shock on a cylinder at Mach 3, density-based solver | A blunt body: detached shock and stagnation point | Stagnation pressure within 0.6 % and temperature within 0.2 % (HLLE, HLLC, AUSM+-up); stand-off +7.5 % from Billig's correlation on both grids. **Partial** |
 | Heat flux at the stagnation point of a cylinder at Mach 3.5, density-based solver | Laminar thermal boundary layer against the stagnation-point similarity solution (Rudolph's nose, R = 5.5 cm) | −0.3 % with HLLC (−0.5 % on a finer mesh), +14 % with HLLE. A body ten times as large does not settle: its heat flux wanders ±3 % around the theory. **Partial** |
+| Heated duct (Rayleigh flow), sound in a tube and Couette heating, pressure-based gas | Mass, momentum and energy of an ideal gas against exact solutions | Rayleigh-flow speed within 2.6·10⁻⁴ of the inlet speed at 80 cells (Mach 0.29; 6.6·10⁻⁴ from Mach 0.58 to 0.8); tube period +0.13 %; sound absorption +0.03 % |
+| Converging nozzle, Mach 0.3 to 0.8, pressure-based gas | The isentropic area–Mach relation with a viscous wall | Mach number within 1.75 % (40 × 16 cells) and 0.42 % (80 × 24) |
+| DFG cylinders at low Mach number, pressure-based gas | The gas against the incompressible solver and Schäfer & Turek | Drag and pressure difference equal to 10⁻⁶ at Mach 0.001, the vortex street to 10⁻⁴ at Mach 0.004; at Mach 0.06 and 0.2 the forces rise by the compressibility, as the square of the Mach number (+1 % and +12 % in drag) |
+| Turbulent flat plate with k-ω SST and the gas, Mach 0.2 to 0.8 | Skin friction against the Turbulence Modeling Resource and van Driest II | −1.0 % of the Resource at Mach 0.2; −2.7, −2.8 and −3.1 % of van Driest II at Mach 0.2, 0.5 and 0.8. **Partial:** the two faster plates have no published value |
 | Initial conditions | Free stream and simplified-run initialisation | Same final C_D as starting from rest (within 1 %); the start-up transient drops from about 1 flow-through to about 0.15 with a simplified run costing about 1 % (section 7) |
 
 ## 1. Plane Poiseuille flow (exact solution)
@@ -1624,6 +1628,102 @@ shader floats or a software adapter (unless you pick GPU), and a case whose arra
 through a native Vulkan or Direct3D 12 driver (all runs went through WSL2's Direct3D 12 layer), the speed of a 3D case of more than 0.8 million cells
 in 64-bit numbers, and a second graphics card. Status of the density-based solver's cases: they stay as they were (the plates **partial**, the decay
 cases **verified**), now with the device behind them; the GPU rows are agreement with the CPU, not a new measurement of the physics.
+
+## Compressible flow: the pressure-based solver (ideal gas, Mach 0 to 0.8)
+
+The finite-volume solver that works on the pressure can let a gas compress (see [the model's page](docs/models/compressible-pressure-based.md)): the density follows the absolute pressure and the temperature, the energy equation carries the heat of the pressure work and of friction, and the pressure equation takes the density's response to the pressure. This is the first step of the all-Mach solver, for flow from Mach 0 to about 0.8; shock waves are the second step, and for now the density-based solver's. The cases below follow the order of the equations: exact solutions of the conservation laws, a nozzle against the isentropic relation, the limit of low Mach number against the incompressible solver and the published cylinder benchmarks, boundary layers against a similarity solution, the Turbulence Modeling Resource and van Driest II, and the way from the case to the solver. All numbers come from the CPU in double precision; the gas does not run on the GPU yet (a run that asks for the GPU goes to the CPU and says why).
+
+### Compressible, pressure-based: exact flows (Rayleigh flow, Couette heating and sound)
+
+Six closed-form answers, before any wall layer or body: air at 101 325 Pa and 300 K on one-cell-thick meshes, SIMPLEC, BDF2 in time. Case files: [`validation/fv-gas-exact-flows/`](validation/fv-gas-exact-flows/), tests in `fv/tests/compressible_pb.rs` (about two minutes together).
+
+| Test | Reference | Result |
+|---|---|---|
+| Gas at rest | nothing in the equations may make a flow | speed 4.9·10⁻¹⁴ m/s; pressure 2.3·10⁻¹¹ and temperature 2.8·10⁻¹³ K from the start values |
+| Rayleigh flow at Mach 0.29: a duct of 1 m with a uniform heat of 8.7 MW/m³, 100 m/s and 300 K in, the reference pressure out | the exact solution of mass, momentum and total enthalpy (Shapiro 1953, ch. 8): inlet pressure 104 585 Pa, outlet 126.84 m/s and 368.67 K | rms error over the cells, as a share of the inlet speed, T₀ and the pressure drop, with 20, 40 and 80 cells: speed 2.0·10⁻³, 7.2·10⁻⁴, 2.6·10⁻⁴; temperature 2.4·10⁻⁴, 8.2·10⁻⁵, 2.9·10⁻⁵; pressure 1.0·10⁻², 3.9·10⁻³, 1.6·10⁻³ |
+| Rayleigh flow from Mach 0.58 to 0.8 (200 m/s in, 21 MW/m³) | exact: inlet pressure 131 195 Pa, outlet 298.03 m/s | speed 4.0·10⁻³, 1.6·10⁻³, 6.6·10⁻⁴; temperature 6.4·10⁻⁴, 2.7·10⁻⁴, 1.2·10⁻⁴; pressure 2.8·10⁻², 1.3·10⁻², 6.3·10⁻³ |
+| Couette flow with friction heating: plates 2 mm apart at 300 K, one moving at 300 m/s (4 × 40 cells) | White (2006, §3-4.1): speed U y/H, a temperature parabola with 7.93 K at the centre, wall shear 2.7 Pa, wall heat μU²/(2H) = 405 W/m² on each plate | temperature 5.2·10⁻⁴ of the rise, speed 2.2·10⁻⁷ of the wall speed, wall shear 1.1·10⁻⁵, wall heat 1.2 % (the flux is taken over half a cell of 40) |
+| First standing sound mode of a closed tube (1 m, 100 cells, 0.1 % of the pressure) | period 2L/c = 5.7626 ms (Kinsler & Frey 2000, §9.2) | 5.7704 ms: **+0.13 %** |
+| Decay of that mode in a viscous, heat-conducting gas (tube 1 cm, 40 cells, viscosity 900 times air's) | Stokes–Kirchhoff rate Γ = k²/(2ρ) [4μ/3 + μ(γ−1)/Pr] = 1303.4 s⁻¹ (Kinsler & Frey §8.2) | 1303.7 s⁻¹: **+0.03 %** |
+
+The error of the duct flows falls by 2.8 for each doubling of the cells at Mach 0.29 and by 2.1 to 2.5 from Mach 0.58 to 0.8: the cells at the inlet and the outlet take first-order boundary values, which keeps the order between one and two. The temperature of the duct is compared after a (1, 2, 1)/4 filter over the cells that are not at an end: the limited-linear scheme of the scalars leaves a constant ±0.6 K odd–even pattern in a flow with no diffusion at all (a half of a per cent of the rise), as it does in the solver's variable-density mode of low Mach number, and it does not reach the speed or the pressure. The steady Mach 0.8 run settles only with the pseudo-time term of the pressure equation (a sound transit time over five), which is why the solver has it. The absorption test is the check of the viscous stress: without the dilatation's share of it (1.56 in place of 1.90 in the bracket) the rate would be 18 % low, without the conduction of the temperature wave 30 % low. Status: verified.
+
+### Compressible, pressure-based: converging nozzle (Mach 0.3 to 0.8)
+
+The first flow of the gas in which density, speed and temperature all change a lot, with a viscous wall: a converging nozzle of 2 m, 0.2 m high at the inlet, the wall rising as 0.2·0.49·sin²(πx/4) so that the flow area falls to 51 % of the inlet's, a symmetry plane for the axis and a no-slip wall. Inlet Mach 0.3 at 300 K and 101 325 Pa, the outlet at the static pressure of the isentropic flow (Mach 0.8008 at the exit); the rows grow 1:30 from the wall. The reference is the isentropic area–Mach relation of Shapiro (1953, ch. 4), A/A* = (1/M)[(2/(γ+1))(1 + (γ−1)M²/2)]^((γ+1)/(2(γ−1))): A/A* 2.0351 at the inlet and 1.0379 at the exit, static pressure at the exit 0.6977 of the inlet's, static temperature 270.68 K, total pressure 1.0644 times the inlet's static pressure, constant in the core. Case files: [`validation/fv-gas-nozzle/`](validation/fv-gas-nozzle/), tests in `fv/tests/compressible_pb.rs` and `fv/tests/compressible_case.rs`.
+
+| Mesh | Mach number, largest error | Static temperature, largest error | Total pressure, largest change over the pressure drop |
+|---|---|---|---|
+| 40 × 16 | 1.75 % | 1.49 K | 2.65 % |
+| 80 × 24 | 0.42 % | 0.53 K | 1.15 % |
+| 40 × 16, built from a case (ideal-gas material, boundary conditions, derived fields) | 1.62 % | 1.48 K | 2.51 % |
+
+The errors are the largest in the row of cells next to the axis, outside the boundary layer, ahead of x = 0.95 L: the outlet takes a first-order boundary value, which shows in the last cells (+1.1 % in Mach number in the last cell on 80 cells). The error falls with the mesh by 4.2 in Mach number, 2.8 in temperature and 2.3 in total pressure. The wall's friction makes the pressure drop of the whole nozzle 3 % larger than the isentropic one (+2.8 % on 40 × 16, +3.0 % on 80 × 24), and the slope of the wall and the displacement of the boundary layer keep the core from being exactly one-dimensional, so the bounds are what the quasi-1-D solution can be asked for. The momentum convection is first-order upwind here: the second-order scheme limit-cycles in the thinnest wall cells of this stretched mesh (the incompressible solver does so too at this speed ratio). Status: validated.
+
+### Compressible, pressure-based: low-Mach limit (DFG cylinders and cavity)
+
+A gas that moves at a few thousandths of the speed of sound must be the incompressible fluid, and the user's first check is the one the solver is used for: switching on the ideal gas on a case that was incompressible must not change its answer where the Mach number is small, and must change it by the compressibility and nothing else where it is not. The same case is run by the incompressible solver and by the gas, on the same mesh, and both are held against the published numbers of the incompressible runs (the cases `fv-cylinder-2d1`, `fv-cylinder-2d2` and `fv-cavity-re100`). Case files: [`validation/fv-gas-low-mach-limit/`](validation/fv-gas-low-mach-limit/), tests in `fv/tests/compressible_pb.rs`.
+
+| Case | Gas against the incompressible solver | Against Schäfer & Turek (1996) |
+|---|---|---|
+| DFG 2D-1, Re 20, coarse mesh, Mach 0.0009 at the peak of the inlet profile (steady) | drag 1.0·10⁻⁶, pressure difference 1.1·10⁻⁶ | C_D 5.5790 against 5.5795: −0.01 %; Δp 0.11768 against 0.11752: +0.14 % |
+| Lid-driven cavity, Re 100, 32 × 32, lid at Mach 0.003, walls isothermal (steady) | centre-line speed 2.6·10⁻⁷ | (the incompressible solver's own agreement with Ghia et al., in `fv-cavity-re100`) |
+| DFG 2D-2, Re 100, Mach 0.0043 at the peak, started at once, to 8 s (BDF2) | max C_D +0.002 %, max C_L +0.004 %, Strouhal number +0.000 %, the same 7 periods | max C_D 3.2209 against 3.2200: +0.03 %; max C_L 0.9511 against 0.9859: −3.5 %; St 0.2951 against 0.30188: −2.3 % (the incompressible solver's own errors on this coarse mesh) |
+
+At higher speeds the gas should differ from the incompressible fluid by the compressibility, and a first-order law says how much: the difference grows as the square of the Mach number. The same vortex street at 20 and 70 times the speed (Mach 0.06 and 0.2 at the mean speed of the inlet, 0.09 and 0.3 at its peak; the kinematic viscosity raised in step, so that the Reynolds number stays 100), the inlet's speed rising over 6 s of the incompressible flow's time (0.3 s and 0.09 s of the gas's, at least eight times the time a sound wave takes to cross the channel), to 14 s:
+
+| | Incompressible | Gas, Mach 0.06 | Gas, Mach 0.2 |
+|---|---|---|---|
+| max C_D | 3.2209 | 3.2538 (+1.02 %) | 3.6133 (+12.18 %) |
+| max C_L | 0.9511 | 0.9673 (+1.70 %) | 1.1408 (+19.94 %) |
+| Strouhal number | 0.2951 | 0.2954 (+0.125 %) | 0.2985 (+1.16 %) |
+| periods in the last third | 13 | 13 | 13 |
+| outer iterations per step | 9.4 | 10.6 | 11.1 |
+
+The rise of the drag at Mach 0.2 is 11.9 times that at Mach 0.06 and the rise of the lift 11.7 times, for the 12.25 of the square of the speed ratio (3.5), so the gas differs from the incompressible fluid by a compressibility that grows as M² and by nothing else: a resonance between the shedding and the sound waves of the channel would break the law. There are no published values at these Mach numbers; the test asks for the same number of periods, the Strouhal number within 0.5 % and 2 %, the forces' rise between 8 and 17 % (drag) and 14 and 26 % (lift) at Mach 0.2, and the square law to 15 %.
+
+**A start at once rings the channel.** The same street started at once at Mach 0.2 has forces 37 and 45 % too high: a jump of the inlet's speed by 70 m/s is a pressure wave of about 30 kPa, which the inlet and the outlet reflect and nothing damps in a run of this length. The solver has no non-reflecting boundary yet, so a case of this kind has to raise the speed of its inlet over a few sound crossings of the domain, as the runs above do. Status: validated (the limit and the published values it inherits); the two faster streets have no published value and are checked by the law.
+
+### Compressible, pressure-based: laminar flat plate (Mach 0.05 to 0.8)
+
+The first wall-bounded flow with a density and a viscosity that change: a laminar boundary layer on an adiabatic plate with no pressure gradient, Re_L = 10⁵, air at 300 K with Sutherland's law and Pr 0.71, 110 × 56 cells (the rows growing 1:40), the middle of the plate (0.2 L to 0.8 L) averaged. The reference is the compressible similarity solution (White 2006, ch. 7: (C f″)′ + f f″ = 0 and (C g′/Pr)′ + f g′ + (γ−1)M² C f″² = 0 in Howarth–Dorodnitsyn variables, with the Chapman–Rubesin factor of Sutherland's law), which the test solves itself and which the density-based solver's plate at Mach 2 is held to as well. Case files: [`validation/fv-gas-flat-plate-laminar/`](validation/fv-gas-flat-plate-laminar/), test in `fv/tests/compressible_pb.rs` (`#[ignore]`d, about 80 s).
+
+| Mach number | c_f √Re_x | Similarity solution | Difference | Effect of the Mach number, off the solution's | Wall's temperature rise, as a share of the solution's |
+|---|---|---|---|---|---|
+| 0.05 | 0.6747 | 0.6641 | +1.60 % | | 95.1 % |
+| 0.5 | 0.6727 | 0.6618 | +1.65 % | +0.04 % | 95.0 % |
+| 0.8 | 0.6680 | 0.6583 | +1.48 % | −0.12 % | 94.9 % |
+
+The +1.6 % is what the full equations add to the boundary-layer theory at this Reynolds number and leading edge: it is the same at Mach 0.05, where the compressible effects are nil. What the gas has to get right is the change with the Mach number, and the friction falls with it as the solution's does (by 0.35 % at Mach 0.5 and 1.1 % at 0.8) to 0.04 and 0.12 points. The wall's temperature rise is 5 % short of the friction heating: the energy equation of this solver is the one for the static temperature, which is exact for smooth flow and not conservative across a shock, and the shortfall falls with the mesh (10 % on half the cells in each direction, 3 % on twice as many). The conservative total-energy form of the second step removes it. Status: partial (the friction is right, the heating of the wall is not yet).
+
+### Compressible, pressure-based k-ω SST: turbulent flat plates (Mach 0.2 to 0.8)
+
+The k-ω SST model with the gas on the Turbulence Modeling Resource's zero-pressure-gradient plate (case 2DZP, [page](https://tmbwg.github.io/turbmodels/flatplate_val.html)): Re = 5 million per unit length, the Resource's layout and free-stream k and ω, 76 × 80 cells with the first cell at y⁺ about 1, adiabatic, Sutherland's viscosity, Pr 0.71 and Pr_t 0.9, run at Mach 0.2, 0.5 and 0.8 (the lengths scaled so that the Reynolds number per unit length is the same). The pressure-based solver carries k and ω without the density in their equations (the density-based solver carries ρk and ρω), and takes the gas's molecular viscosity cell by cell; the plates measure what that costs. The references are the Resource's c_f at x = 0.97 (0.0027174 from FUN3D; 0.0027109 to 0.0027212 for the other codes) and the van Driest II correlation of the Resource's page against the momentum-thickness Reynolds number from 5000 to 12 000; there is no published compressible-code result for this plate at Mach 0.5 and 0.8. The friction heats the gas with the effective viscosity (the molecular plus the turbulent one): the work of the Reynolds stress that the eddy viscosity stands for heats the gas as the work of the molecular stress does, and with the molecular viscosity alone a turbulent boundary layer recovered half the temperature rise. Case files: [`validation/fv-gas-flat-plate-sst/`](validation/fv-gas-flat-plate-sst/), tests in `fv/tests/compressible_pb_sst.rs` (`#[ignore]`d, about 70 s each).
+
+| Mach number | c_f at x = 0.97 | Against the Resource's | Against van Driest II, mean (worst) from Re_θ 5000 to 12 000 | Wall's temperature rise, share of the recovery factor 0.89's | y⁺ of the first cell |
+|---|---|---|---|---|---|
+| 0.2 | 0.002691 | **−0.96 %** | −2.66 % (3.30 %) | 98.0 % | 0.94 to 1.03 |
+| 0.5 | 0.002645 | (no reference) | −2.78 % (3.38 %) | 97.9 % | 0.89 to 0.98 |
+| 0.8 | 0.002567 | (no reference) | −3.08 % (3.71 %) | 97.9 % | 0.81 to 0.89 |
+
+The model's offset from the correlation changes by 0.4 points from Mach 0.2 to 0.8: the fall of the friction with the Mach number follows van Driest II. That is the cost of the kinematic transport of k and ω, at most 0.4 % of c_f up to Mach 0.8, where the density across the layer falls by 11 %. The density-based solver's offset from the same correlation at Mach 2 is −2.4 % (`ns-sst-flat-plate-2dzph`), so the offset is the model's, not the solver's. Not covered: the plates are fully turbulent from the leading edge (no transition model with the gas), no separated flow is run, the wall is resolved (no wall functions with the gas yet), the two faster plates have no published value. Status: partial (the Mach 0.2 plate meets the target of 3 % of the Resource's value with 1.0 %; the other two are checks of the trend).
+
+### Compressible, pressure-based: the gas through the case solver
+
+A case with the ideal gas reaches the solver the way a user's case does: the material's gas constant and heat-capacity ratio and the case's reference pressure and temperature set the density, the boundaries carry the speed and the temperature, the derived fields come out under their names, what the gas does not do yet is refused in plain words, and a restart file carries the state. A duct of 1 m by 0.1 m with slip walls, an inlet at Mach 0.5 and 300 K, an outlet at a gauge pressure of 5 kPa on 20 × 4 cells, started on its own solution so that the flow stays uniform; the refusals on an 8 × 2 mesh; the restart on a 16 × 4 duct at Mach 0.4. Case files: [`validation/fv-gas-case-coupling/`](validation/fv-gas-case-coupling/), tests in `fv/tests/compressible_case.rs` (the nozzle of the same file is in the nozzle's table above).
+
+| Quantity | Exact | Computed |
+|---|---|---|
+| Density | (101 325 + 5 000) Pa / (R · 300 K) = 1.2347 kg/m³ | agrees to 1.3·10⁻¹⁵ (relative) |
+| Mach number, total temperature, total pressure | 0.5; 315.0 K; 126 124 Pa | to 1.1·10⁻¹⁵, 1.2·10⁻¹⁵ and 6.7·10⁻¹⁶ |
+| Mass flow through the outlet | density · speed · area = 2.1434 kg/s | to 6.7·10⁻¹⁶ |
+| Speed, temperature and gauge pressure of the stream | 173.6 m/s, 300 K, 5000 Pa | to 2.1·10⁻¹⁵, 3.4·10⁻¹³ K and 2.2·10⁻¹¹ Pa from the set values |
+| Refusals | total-pressure inlet, flow-rate inlet, far-field boundary, gravity, a turbulence model other than laminar and k-ω SST, a second density model, inviscid flow | each refused with its cause named; the test also asks for the way out (a one-click fix for gravity and for the turbulence model, a hint that names the velocity inlet for the total-pressure inlet), and the same case with a constant density builds |
+| Restart | the density, the absolute pressure, the Mach number and the temperature of the state read back | equal to the writer's (difference 0.0), and the density 3.5·10⁻⁹ apart ten iterations later (the iteration's own memory, the limiter's start and the linear solvers' guesses, is not in the file) |
+
+There is no published value for this one: it is the regression check of the wiring from the case to the solver (the numbers of the model are in the cases above). Status: partial: all of its checks pass, but none is a published value, so it does not count as validation of the model.
+
+**What this release does not do (and says so).** The gas runs from Mach 0 to about 0.8; there are no shock waves (the advisor warns from a free-stream Mach number of 0.7 and offers the density-based solver). Not checked yet: the gas on the GPU, a case at Mach 0.8 and over a body (the cylinder runs to Mach 0.2), separated or transitional turbulent flow, and the wall temperature of the laminar plate to better than 5 %. The inlets are velocity inlets; the total conditions of a nozzle's reservoir are not an inlet yet.
 
 ## Free surface (VOF): transport of the phase fraction
 

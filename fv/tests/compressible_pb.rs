@@ -622,6 +622,128 @@ fn the_gas_at_a_mach_number_of_a_thousandth_is_the_incompressible_cylinder_flow(
     assert!((cd / 5.57953523384 - 1.0).abs() < 0.005 && (dp / 0.11752016697 - 1.0).abs() < 0.005, "C_D {cd}, dp {dp}");
 }
 
+/// What a run of the DFG benchmark 2D-2 has over the last third of its time: the peaks of the drag and lift coefficients, the
+/// Strouhal number, the number of periods, and the mean number of outer iterations of a step.
+struct Shedding {
+    cd_max: f64,
+    cl_max: f64,
+    st: f64,
+    periods: usize,
+    outer: f64,
+}
+
+/// DFG benchmark 2D-2 (Schäfer & Turek 1996), the vortex street behind the cylinder at Re = 100, on the coarse mesh of the
+/// incompressible test (`dfg.rs`, the validation case `fv-cylinder-2d2`): from rest to t = `t_end` s / `f`, BDF2 with steps of
+/// 0.01 s / `f`, the peaks of the drag and lift coefficients and the Strouhal number over the last third of the run (as that
+/// test). `f` scales the speed and the kinematic viscosity (the speed of the inlet profile's peak is 1.5 f m/s, the viscosity
+/// 1e-3 f m²/s, and the time by 1/f): it is the same flow for the incompressible fluid and a flow at Mach number 0.0043 f at
+/// the peak for the gas of 300 K air. The flow starts at once (`ramp` 0) or the inlet's speed rises from 0 to its value over
+/// `ramp` s / `f` as (1 − cos(π t/ramp))/2. `gas` false: the incompressible solver (take f = 1).
+fn dfg_2d2(gas: bool, f: f64, ramp: f64, t_end: f64) -> Shedding {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/dfg_h010.msh");
+    let thickness = 0.01;
+    let mesh = fluidcraft_mesh::gmsh::read(&data_path(path), thickness).unwrap();
+    let (um, h, d, nu) = (1.5 * f, 0.41, 0.1, 1e-3 * f);
+    let profile = move |x: [f64; 3]| 4.0 * um * x[1] * (h - x[1]) / (h * h);
+    let bcs = [
+        ("inlet", FlowBc::inlet(move |x| [if ramp > 0.0 { 0.0 } else { profile(x) }, 0.0, 0.0])),
+        ("outlet", FlowBc::Outlet(0.0)),
+        ("walls", FlowBc::Wall([0.0; 3])),
+        ("cylinder", FlowBc::Wall([0.0; 3])),
+    ];
+    let settings = Settings { nu, alpha_u: 0.9, alpha_p: 1.0, ..Default::default() };
+    let mut s = Simple::new(FvMesh::new(mesh), &bcs, settings).unwrap();
+    if ramp > 0.0 {
+        let t_ramp = ramp / f;
+        s.follow_time("inlet", move |t, x| [profile(x) * 0.5 * (1.0 - (std::f64::consts::PI * (t / t_ramp).min(1.0)).cos()), 0.0, 0.0]).unwrap();
+    }
+    if gas {
+        let t = s.add_scalar(ScalarSpec::temperature(nu, PRANDTL, T0).bc("inlet", ScalarBc::Value(T0))).unwrap();
+        make_compressible_with_viscosity(&mut s, t, nu * constants().3);
+    }
+    let (dt, t_end) = (0.01 / f, t_end / f);
+    s.start_transient(dt, TimeScheme::Bdf2);
+    let ubar = 2.0 * um / 3.0;
+    let k = 2.0 / (ubar * ubar * d * thickness);
+    let mut hist: Vec<(f64, f64, f64)> = Vec::new();
+    let mut outer = 0usize;
+    for _ in 0..(t_end / dt).round() as usize {
+        let r = s.step(20, 1e-5);
+        outer += r.outer_iterations;
+        let force = s.force(&["cylinder"]);
+        hist.push((r.time, k * force[0], k * force[1]));
+    }
+    let tail: Vec<&(f64, f64, f64)> = hist.iter().filter(|h| h.0 > t_end * 2.0 / 3.0).collect();
+    let cd_max = tail.iter().map(|h| h.1).fold(f64::MIN, f64::max);
+    let cl_max = tail.iter().map(|h| h.2).fold(f64::MIN, f64::max);
+    let ups: Vec<f64> = tail.windows(2).filter(|w| w[0].2 < 0.0 && w[1].2 >= 0.0).map(|w| w[0].0 + (w[1].0 - w[0].0) * (-w[0].2) / (w[1].2 - w[0].2)).collect();
+    assert!(ups.len() >= 5, "no settled shedding: {} upward lift crossings in the last third", ups.len());
+    let period = (ups[ups.len() - 1] - ups[0]) / (ups.len() - 1) as f64;
+    Shedding { cd_max, cl_max, st: d / (ubar * period), periods: ups.len() - 1, outer: outer as f64 / hist.len() as f64 }
+}
+
+/// A line of the comparison of two runs of the vortex street.
+fn shedding_line(what: &str, a: &Shedding, reference: &Shedding, seconds: f64) {
+    println!(
+        "{what}: max C_D {:.4} ({:+.3} %), max C_L {:.4} ({:+.3} %), St {:.4} ({:+.3} %), {} periods, {:.1} outer iterations a step ({seconds:.0} s)",
+        a.cd_max,
+        100.0 * (a.cd_max / reference.cd_max - 1.0),
+        a.cl_max,
+        100.0 * (a.cl_max / reference.cl_max - 1.0),
+        a.st,
+        100.0 * (a.st / reference.st - 1.0),
+        a.periods,
+        a.outer
+    );
+}
+
+/// At a Mach number of a few thousandths the gas sheds the vortex street of the incompressible fluid: the cylinder of the DFG
+/// benchmark 2D-2, a transient run with a real mean flow (BDF2, the pressure work, the dilatation and the density's time
+/// derivative all in), from rest to 8 s. The peaks of the two coefficients and the Strouhal number are those of the
+/// incompressible solver to 1e-4, which are Schäfer & Turek's to 0.03 %, 3.5 % and 2.3 % on this mesh (`dfg.rs`).
+#[test]
+#[ignore = "about 6 minutes with --release: run with --release -- --ignored"]
+fn the_gas_sheds_the_vortex_street_of_the_incompressible_cylinder_at_a_low_mach_number() {
+    let t0 = std::time::Instant::now();
+    let inc = dfg_2d2(false, 1.0, 0.0, 8.0);
+    shedding_line("incompressible", &inc, &inc, t0.elapsed().as_secs_f64());
+    let gas = dfg_2d2(true, 1.0, 0.0, 8.0);
+    shedding_line("gas, Mach 0.0043 at the peak", &gas, &inc, t0.elapsed().as_secs_f64());
+    assert!((gas.cd_max / inc.cd_max - 1.0).abs() < 1e-3 && (gas.cl_max / inc.cl_max - 1.0).abs() < 1e-3 && (gas.st / inc.st - 1.0).abs() < 1e-3);
+    assert!((gas.cd_max / 3.2200 - 1.0).abs() < 0.01 && (gas.cl_max / 0.9859 - 1.0).abs() < 0.05 && (gas.st / 0.30188 - 1.0).abs() < 0.03);
+    assert_eq!(gas.periods, inc.periods);
+}
+
+/// The same street at a Mach number of 0.06 and of 0.2 (0.09 and 0.3 at the peak of the inlet's profile), the inlet's speed
+/// rising over 6 s of the incompressible flow's time (0.3 s and 0.09 s of the gas's, which is 8 times or more the time a sound
+/// wave takes to cross the channel). A start at once, at this speed, sets the channel's sound waves ringing (a jump of the
+/// inlet's speed by 70 m/s is a pressure wave of 30 kPa), which the inlet and outlet reflect and nothing damps in a run of
+/// this length: the forces came out 37 % and 45 % high then. With the inlet's speed rising gently the gas keeps the shedding
+/// at the incompressible fluid's frequency, and its forces differ from the incompressible fluid's by the compressibility,
+/// which grows as the square of the Mach number (the speed of the channel's sound waves does not matter: no resonance). There
+/// are no published values to compare with at these Mach numbers.
+#[test]
+#[ignore = "about 15 minutes with --release: run with --release -- --ignored"]
+fn the_gas_sheds_a_vortex_street_at_a_mach_number_of_a_fifth() {
+    let t0 = std::time::Instant::now();
+    let inc = dfg_2d2(false, 1.0, 6.0, 14.0);
+    shedding_line("incompressible, inlet ramped over 6 s", &inc, &inc, t0.elapsed().as_secs_f64());
+    let slow = dfg_2d2(true, 20.0, 6.0, 14.0);
+    shedding_line("gas, Mach 0.06 (0.09 at the peak), inlet ramped", &slow, &inc, t0.elapsed().as_secs_f64());
+    let fast = dfg_2d2(true, 70.0, 6.0, 14.0);
+    shedding_line("gas, Mach 0.2 (0.3 at the peak), inlet ramped", &fast, &inc, t0.elapsed().as_secs_f64());
+    // the street is the same one: as many periods, at the frequency of the incompressible fluid's (0.13 % and 1.2 % off)
+    assert!(slow.periods == inc.periods && fast.periods == inc.periods, "{} and {} periods against {}", slow.periods, fast.periods, inc.periods);
+    assert!((slow.st / inc.st - 1.0).abs() < 0.005 && (fast.st / inc.st - 1.0).abs() < 0.02, "St {} and {} against {}", slow.st, fast.st, inc.st);
+    // the forces rise by the compressibility (drag +1.0 % and +12.2 %, lift +1.7 % and +19.9 %), as the square of the Mach
+    // number: 11.9 and 11.7 times as much at 3.5 times the speed, where the square is 12.25
+    let (cd_slow, cd_fast) = (slow.cd_max / inc.cd_max - 1.0, fast.cd_max / inc.cd_max - 1.0);
+    let (cl_slow, cl_fast) = (slow.cl_max / inc.cl_max - 1.0, fast.cl_max / inc.cl_max - 1.0);
+    assert!(cd_slow > 0.0 && cl_slow > 0.0 && cd_fast > 0.08 && cd_fast < 0.17 && cl_fast > 0.14 && cl_fast < 0.26, "drag {cd_slow} and {cd_fast}, lift {cl_slow} and {cl_fast}");
+    let square = (70.0f64 / 20.0).powi(2);
+    assert!((cd_fast / cd_slow / square - 1.0).abs() < 0.15 && (cl_fast / cl_slow / square - 1.0).abs() < 0.15, "ratios {} and {} against {square}", cd_fast / cd_slow, cl_fast / cl_slow);
+}
+
 /// The heights of Ghia, Ghia & Shin's (1982) Table I, the profile of u on the vertical centre
 /// line of the lid-driven cavity.
 const GHIA_HEIGHTS: [f64; 15] = [0.9766, 0.9688, 0.9609, 0.9531, 0.8516, 0.7344, 0.6172, 0.5, 0.4531, 0.2813, 0.1719, 0.1016, 0.0703, 0.0625, 0.0547];

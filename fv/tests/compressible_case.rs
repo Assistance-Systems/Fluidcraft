@@ -76,7 +76,8 @@ fn an_ideal_gas_case_runs_a_uniform_stream_with_its_reference_state_from_the_cas
     // (started at the outlet's pressure: the uniform stream is the solution from the first iteration)
     let st = setup(speed, duct_boundaries(speed, p_out), json!({"initial_pressure": p_out}));
     let mut s = FvSolver::new(&st, "Duct", duct_mesh(20, 4)).unwrap();
-    // (the residuals of a solution that is uniform to rounding are rounding: they say nothing)
+    // (the residuals of a solution that is uniform to rounding are rounding: they say nothing; the fields
+    // stay uniform to rounding, about 1e-15 in the first run, and the bounds below are nine digits)
     let it = 100;
     for _ in 0..it {
         s.flow.iterate();
@@ -87,11 +88,15 @@ fn an_ideal_gas_case_runs_a_uniform_stream_with_its_reference_state_from_the_cas
     let temp = field(&s, "Temperature");
     let p = field(&s, "Pressure");
     let n = temp.len();
+    let (mut e_u, mut e_t, mut e_p) = (0.0_f64, 0.0_f64, 0.0_f64);
     for c in 0..n {
-        assert!((u[3 * c] / speed - 1.0).abs() < 1e-6, "u {} at {c}", u[3 * c]);
-        assert!((temp[c] - T_IN).abs() < 1e-3, "T {} at {c}", temp[c]);
-        assert!((p[c] - p_out).abs() < 0.5, "p {} at {c}", p[c]);
+        e_u = e_u.max((u[3 * c] / speed - 1.0).abs());
+        e_t = e_t.max((temp[c] - T_IN).abs());
+        e_p = e_p.max((p[c] - p_out).abs());
     }
+    assert!(e_u < 1e-9, "speed differs by {e_u} (relative)");
+    assert!(e_t < 1e-6, "temperature differs by {e_t} K");
+    assert!(e_p < 1e-5, "pressure differs by {e_p} Pa");
     // the density of the ideal gas at the absolute pressure and the temperature
     let rho = P_REF + p_out;
     let rho = rho / (gas.gas_constant * T_IN);
@@ -101,13 +106,19 @@ fn an_ideal_gas_case_runs_a_uniform_stream_with_its_reference_state_from_the_cas
     let total_t = field(&s, "Total temperature");
     let total_p = field(&s, "Total pressure");
     let g = gas.gamma;
+    let (mut e_rho, mut e_mach, mut e_abs, mut e_tt, mut e_pt) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
     for c in 0..n {
-        assert!((density[c] / rho - 1.0).abs() < 1e-5, "density {} against {rho}", density[c]);
-        assert!((mach[c] - 0.5).abs() < 1e-4, "Mach {}", mach[c]);
-        assert!((absolute[c] - (P_REF + p_out)).abs() < 0.5, "absolute pressure {}", absolute[c]);
-        assert!((total_t[c] / (T_IN * (1.0 + 0.5 * (g - 1.0) * 0.25)) - 1.0).abs() < 1e-5, "total temperature {}", total_t[c]);
-        assert!((total_p[c] / ((P_REF + p_out) * (1.0 + 0.5 * (g - 1.0) * 0.25).powf(g / (g - 1.0))) - 1.0).abs() < 1e-5, "total pressure {}", total_p[c]);
+        e_rho = e_rho.max((density[c] / rho - 1.0).abs());
+        e_mach = e_mach.max((mach[c] - 0.5).abs());
+        e_abs = e_abs.max((absolute[c] - (P_REF + p_out)).abs());
+        e_tt = e_tt.max((total_t[c] / (T_IN * (1.0 + 0.5 * (g - 1.0) * 0.25)) - 1.0).abs());
+        e_pt = e_pt.max((total_p[c] / ((P_REF + p_out) * (1.0 + 0.5 * (g - 1.0) * 0.25).powf(g / (g - 1.0))) - 1.0).abs());
     }
+    assert!(e_rho < 1e-9, "density differs by {e_rho} (relative) from {rho}");
+    assert!(e_mach < 1e-9, "Mach number differs by {e_mach}");
+    assert!(e_abs < 1e-5, "absolute pressure differs by {e_abs} Pa");
+    assert!(e_tt < 1e-9, "total temperature differs by {e_tt} (relative)");
+    assert!(e_pt < 1e-9, "total pressure differs by {e_pt} (relative)");
     // the mass flow through the outlet is the density's, not the reference's
     let mass: f64 = {
         let ni = s.flow.m.n_internal();
@@ -116,8 +127,10 @@ fn an_ideal_gas_case_runs_a_uniform_stream_with_its_reference_state_from_the_cas
         outlet.faces().map(|f| flux[f - ni]).sum()
     };
     let expected = rho * speed * 0.1 * 0.1;
-    assert!((mass / expected - 1.0).abs() < 1e-4, "mass flow {mass} against {expected} kg/s");
+    let e_mass = (mass / expected - 1.0).abs();
+    assert!(e_mass < 1e-9, "mass flow {mass} against {expected} kg/s");
     println!("uniform stream at Mach 0.5: {it} iterations, density {rho:.4} kg/m³, mass flow {mass:.4} kg/s");
+    println!("worst errors: speed {e_u:.1e}, temperature {e_t:.1e} K, pressure {e_p:.1e} Pa, density {e_rho:.1e}, Mach {e_mach:.1e}, absolute pressure {e_abs:.1e} Pa, total temperature {e_tt:.1e}, total pressure {e_pt:.1e}, mass flow {e_mass:.1e}");
 }
 
 /// A converging nozzle through the case: a no-slip wall, an inlet at Mach 0.3 and 300 K, an outlet at
@@ -248,10 +261,12 @@ fn a_gas_restarts_from_its_checkpoint_with_its_density() {
     a.save(&mut w);
     let mut b = FvSolver::new(&st, "Duct", duct_mesh(16, 4)).unwrap();
     b.load(&mut fluidcraft_case::Reader::new(w.finish()).unwrap()).unwrap();
+    let mut after_reading = 0.0_f64;
     for name in ["Density", "Absolute pressure", "Mach number", "Temperature"] {
         let (x, y) = (field(&a, name), field(&b, name));
         let worst = x.iter().zip(&y).map(|(p, q)| (p - q).abs() / p.abs().max(1e-300)).fold(0.0, f64::max);
         assert!(worst < 1e-12, "{name} differs by {worst} after the restart");
+        after_reading = after_reading.max(worst);
     }
     // both go on the same way
     for _ in 0..10 {
@@ -264,4 +279,5 @@ fn a_gas_restarts_from_its_checkpoint_with_its_density() {
     let worst = x.iter().zip(&y).map(|(p, q)| (p - q).abs() / p.abs()).fold(0.0, f64::max);
     // (the iteration's own memory, the limiter's start and the linear solvers' guesses, is not in the file)
     assert!(worst < 1e-7, "the density differs by {worst} ten iterations after the restart");
+    println!("restart: worst relative difference {after_reading:.1e} right after reading, density {worst:.1e} ten iterations later");
 }

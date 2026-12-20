@@ -1,0 +1,10 @@
+case,metric,value,lo,hi,source
+# Exact values of a uniform stream of an ideal gas (gamma 1.4): the case gives the reference state, so every number is a formula. No published benchmark: this case checks the wiring from the case to the solver. The model's own numbers are in fv-gas-exact-flows, fv-gas-nozzle, fv-gas-low-mach-limit, fv-gas-flat-plate-laminar and fv-gas-flat-plate-sst.
+uniform-stream,density_kg_m3,1.2347,,,"Exact: (101 325 Pa + 5 000 Pa) / (R · 300 K) with the material's R (about 287.1 J/(kg K))"
+uniform-stream,mach_number,0.5,,,"The case sets the speed to half the sound speed at 300 K"
+uniform-stream,total_temperature_K,315.0,,,"Exact: T (1 + (gamma-1)/2 M^2) with M 0.5"
+uniform-stream,total_pressure_Pa,126124.1,,,"Exact: P (1 + (gamma-1)/2 M^2)^(gamma/(gamma-1)) with P 106 325 Pa"
+uniform-stream,mass_flow_through_outlet_kg_s,2.1434,,,"Exact: density · speed · outlet area (0.1 m · 0.1 m)"
+refusals,refusals_with_the_cause_named,7,,,"Count of the cases the gas refuses: total-pressure inlet, flow-rate inlet, far-field boundary, gravity, a turbulence model that has not been run with the gas, a second density model, inviscid flow. Each names its cause; the way out (a fix or a hint) is asserted for the total-pressure inlet, gravity and the turbulence model"
+restart,state_difference_after_reading,0.0,,,"Exact: a checkpoint read into a fresh solver of the same case gives the same density, absolute pressure, Mach number and temperature (compared to 1e-12)"
+restart,density_difference_ten_iterations_later,,,1e-7,"Regression bound: the iteration's own memory (the limiter's start, the linear solvers' guesses) is not in the file, so the two runs part at the level of the iteration tolerance"

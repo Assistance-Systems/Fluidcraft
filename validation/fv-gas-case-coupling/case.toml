@@ -1,0 +1,38 @@
+id = "fv-gas-case-coupling"
+title = "The ideal gas of the pressure-based solver through the case: reference state, derived fields, refusals, and restart"
+
+gas = "air as an ideal gas from the material library (R about 287.1 J/(kg K), gamma 1.400), reference pressure 101 325 Pa, 300 K"
+duct = "1 m long, 0.1 m high, 20 x 4 cells (restart: 16 x 4), slip walls above and below, laminar and steady"
+flow = "uniform stream at Mach 0.5 and a gauge pressure of 5 kPa (the run starts from its own solution); a second case at Mach 0.4 for the restart"
+solver = "steady SIMPLEC with the ideal-gas density, through FvSolver::new from a case setup"
+
+[harness]
+solver = "fv"
+status = "partial"   # a check of the wiring from the case to the solver, with no published value: the model's numbers are in fv-gas-exact-flows, fv-gas-nozzle, fv-gas-low-mach-limit and the two flat-plate cases
+work_package = "Model 2: pressure-based solver for all Mach numbers"
+tests = "A case with the ideal gas on the pressure-based solver: the case's reference pressure and temperature set the density, the Mach number and the total conditions come out under their names, the mass flow through the outlet is the density's, what the gas does not do yet is refused in plain words (with the way out where there is one), and a checkpoint restarts the run with its density"
+doc = "VALIDATION.md#compressible-pressure-based-the-gas-through-the-case-solver"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "20x4-uniform-stream"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "compressible_case"
+filter = "an_ideal_gas_case_runs_a_uniform_stream_with_its_reference_state_from_the_case"
+
+[[harness.run]]
+grid = "refusals"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "compressible_case"
+filter = "what_the_gas_does_not_do_yet_is_refused_with_the_way_out"
+
+[[harness.run]]
+grid = "16x4-restart"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "compressible_case"
+filter = "a_gas_restarts_from_its_checkpoint_with_its_density"
+# Runs as `cargo test --release -p fluidcraft-fv --test compressible_case <filter>`; the tests assert the tolerances
+# (fv/tests/compressible_case.rs). The nozzle of the same file is the run `40x16-through-the-case` of fv-gas-nozzle.

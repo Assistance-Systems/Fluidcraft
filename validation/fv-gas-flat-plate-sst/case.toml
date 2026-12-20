@@ -1,0 +1,45 @@
+id = "fv-gas-flat-plate-sst"
+title = "k-ω SST with the gas of the pressure-based solver on the turbulent flat plate (NASA TMR 2DZP layout, Mach 0.2 to 0.8, van Driest II)"
+
+[flow]
+layout = "the Turbulence Modeling Resource's zero-pressure-gradient plate (2DZP): 1/3 of a symmetry plane ahead of the plate, the plate from 0 to 2, the top at 1, in lengths of 1 m x (5 million per metre / the Reynolds number per metre of the free stream)"
+reynolds_per_unit_length = 5.0e6
+gas = "air at 300 K and 101 325 Pa, Sutherland's viscosity, Prandtl number 0.71, turbulent Prandtl number 0.9, adiabatic wall"
+free_stream = "k = 9e-9 a^2, omega = 1e-6 a^2 / nu (TMR: a turbulent viscosity 0.009 times the molecular)"
+model = "k-omega SST (Menter et al. 2003) with the resolved sublayer, k and omega without the density in the model's equations, the gas's molecular viscosity cell by cell"
+mesh = "16 + 60 columns by 80 rows (the cells of the incompressible case fv-flat-plate-sst), first cell at y+ 0.8 to 1.0, top and outlet at the free-stream pressure"
+mach = [0.2, 0.5, 0.8]
+
+[harness]
+solver = "fv"
+status = "partial"
+work_package = "Model 2: pressure-based solver for all Mach numbers"
+tests = "Turbulent boundary layer on a flat plate with the gas: skin friction at x = 0.97 against the Turbulence Modeling Resource at Mach 0.2, against van Driest II from Re_theta 5000 to 12000 at Mach 0.2, 0.5 and 0.8, and the recovery temperature of the wall"
+doc = "VALIDATION.md#compressible-pressure-based-k-ω-sst-turbulent-flat-plates-mach-02-to-08"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "tmr-76x80-mach-0.2"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "compressible_pb_sst"
+filter = "the_turbulent_plate_at_mach_0_2"
+ignored = true
+
+[[harness.run]]
+grid = "tmr-76x80-mach-0.5"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "compressible_pb_sst"
+filter = "the_turbulent_plate_at_mach_0_5"
+ignored = true
+
+[[harness.run]]
+grid = "tmr-76x80-mach-0.8"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "compressible_pb_sst"
+filter = "the_turbulent_plate_at_mach_0_8"
+ignored = true
+# Runs as `cargo test --release -p fluidcraft-fv --test compressible_pb_sst <filter> -- --ignored`; the tests assert the tolerances
+# (fv/tests/compressible_pb_sst.rs).

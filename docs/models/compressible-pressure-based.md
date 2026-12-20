@@ -86,14 +86,16 @@ energy      ρ c_p DT/Dt = ∇·(k ∇T) + Dp/Dt + Φ,   Φ = μ_eff (2 S:S − 
 
 ## What it is checked against
 
-The tests in `fv/tests/compressible_pb.rs` and `fv/tests/compressible_case.rs` run these (about
-five minutes in all); the validation cases come with the next change.
+The tests in `fv/tests/compressible_pb.rs`, `fv/tests/compressible_pb_sst.rs` and
+`fv/tests/compressible_case.rs` run these; the references, the numbers and the status of each are
+in the six validation cases `fv-gas-*` and in [VALIDATION.md](../../VALIDATION.md#compressible-flow-the-pressure-based-solver-ideal-gas-mach-0-to-08).
 
 * **Rest:** a gas at rest stays at rest, the velocity at 5·10⁻¹⁴.
 * **Rayleigh flow** (a frictionless duct with heat added, an exact solution of the conservation
   laws): the speed along the duct, as the rms error over the inlet speed, is 2.0·10⁻³, 7.2·10⁻⁴
   and 2.6·10⁻⁴ with 20, 40 and 80 cells at Mach 0.29, and 4.0·10⁻³, 1.6·10⁻³ and 6.6·10⁻⁴ when
-  the heat takes the flow from Mach 0.58 to 0.8: second order in the mesh.
+  the heat takes the flow from Mach 0.58 to 0.8: the error falls by 2.1 to 2.8 for each doubling
+  of the cells (the cells at the inlet and the outlet take first-order boundary values).
 * **Sound:** the first standing mode of a closed tube has the period 2L/c to 0.13 %, and a sound
   mode of a viscous, heat-conducting gas decays at the Stokes–Kirchhoff rate to 0.03 % (without
   the dilatation's share of the viscous stress it would be 18 % low, without conduction 30 %).
@@ -115,7 +117,11 @@ five minutes in all); the validation cases come with the next change.
   the drag and the pressure drop of the incompressible solver to 1·10⁻⁶, which are Schäfer &
   Turek's published values (C_D 5.5795, Δp 0.11752) to 0.5 % on this mesh; the lid-driven cavity at
   Re 100 with isothermal walls agrees to 2.6·10⁻⁷.
-
+* **The vortex street behind the DFG cylinder** (Re 100, a transient run with a real mean flow):
+  at Mach 0.004 the peak drag, the peak lift and the Strouhal number are the incompressible
+  solver's to 4·10⁻⁵ (7 periods). At Mach 0.06 and 0.2 the forces rise by the compressibility,
+  the drag by 1.0 and 12.2 % and the lift by 1.7 and 19.9 %, as the square of the Mach number
+  (11.9 and 11.7 times the first rise for 12.25), and the Strouhal number moves by 0.1 and 1.2 %.
 * **k-ω SST with the gas, a turbulent flat plate** (the Turbulence Modeling Resource's layout
   and free stream, 5 million per metre, adiabatic, 76 × 80 cells, first cell at y⁺ about 1): at
   Mach 0.2 the friction at x = 0.97 is 1.0 % below the Resource's value, and between Re_θ 5000 and
@@ -124,14 +130,18 @@ five minutes in all); the validation cases come with the next change.
   (the density-based solver is 2.4 % below it at Mach 2). The wall's temperature rise is 98 % of
   the recovery factor 0.89's. That is the cost of carrying k and ω without the density.
 
-**Not checked yet:** a transient run with a real mean flow (the cylinder's vortex street at a low
-Mach number), and the GPU.
+**Not checked yet:** the GPU, a body at Mach 0.8 (the cylinder runs to Mach 0.2), separated or
+transitional turbulent flow with the gas.
 
 ## Limits
 
 * No shock waves, and no local supersonic pockets: the solver smears them or fails to settle.
   The advisor warns from a free-stream Mach number of 0.7.
 * Inlets are velocity inlets; the total conditions of a nozzle's reservoir are not an inlet yet.
+* There is no non-reflecting boundary: a speed that starts at once rings the sound waves of the
+  domain, which the inlet and the outlet reflect and nothing damps (the cylinder's street at Mach 0.2
+  has its forces 37 to 45 % too high when it starts at once). Raise the speed of the inlet over
+  several times the time a sound wave takes to cross the domain; the runs above take eight or more.
 * A closed, adiabatic cavity with friction has no steady state (the friction heats it for ever):
   give a wall a temperature.
 * `LinearUpwind` momentum can limit-cycle in thin wall cells at a high speed ratio (the
