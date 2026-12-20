@@ -76,6 +76,18 @@ pub fn strongly_non_orthogonal(s: V3, d: V3) -> bool {
     ds <= 0.0 || ds * ds < c * c * dot(d, d) * dot(s, s)
 }
 
+/// d·S of a face for the diffusion terms ([`laplacian`], [`laplacian_flux`]): at least
+/// cos 88° |d| |S|. On a valid mesh no face comes near; a broken one (a folded or overlapping
+/// cell, whose neighbour's centre lies behind the face) has d·S near zero or negative, which
+/// would make the face's diffusion coefficient huge or negative: anti-diffusion, and the run
+/// blew up in its first time step (an imported 2D cylinder mesh with two folded quadrilaterals,
+/// 175° off orthogonal, 2026-12-20). The floor keeps the coefficient positive there, and the
+/// non-orthogonal correction carries the rest.
+pub(crate) fn diffusion_ds(d: V3, s: V3) -> f64 {
+    let floor = 88f64.to_radians().cos() * (dot(d, d) * dot(s, s)).sqrt();
+    dot(d, s).max(floor)
+}
+
 /// −∇·(Γ ∇φ), with Γ given per face.
 ///
 /// The face gradient is split into an implicit part along the owner–neighbour line and an
@@ -91,7 +103,7 @@ pub fn laplacian(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option<&[V3
         if f < ni {
             let n = nb[f];
             let d = m.delta[f];
-            let ds = dot(d, s);
+            let ds = diffusion_ds(d, s);
             let coef = gamma[f] * dot(s, s) / ds;
             let mut corr = 0.0;
             if let Some(g) = grad {
@@ -106,7 +118,7 @@ pub fn laplacian(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option<&[V3
         match phi.bc_of(m, f) {
             Bc::Fixed => {
                 let d = m.delta[f];
-                let ds = dot(d, s);
+                let ds = diffusion_ds(d, s);
                 let coef = gamma[f] * dot(s, s) / ds;
                 let mut src = coef * phi.boundary[f - ni];
                 if let Some(g) = grad {
@@ -331,7 +343,7 @@ pub fn laplacian_flux(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option
             let p = own[f];
             let s = sf[f];
             let d = m.delta[f];
-            let ds = dot(d, s);
+            let ds = diffusion_ds(d, s);
             let coef = gamma[f] * dot(s, s) / ds;
             let k = sub(s, scale(d, dot(s, s) / ds));
             if f < ni {

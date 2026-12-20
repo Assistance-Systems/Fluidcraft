@@ -151,6 +151,17 @@ format or the command layer. The Windows package carries the newest version's no
   command buffers and submissions, and nothing for the first one of a command buffer; read-backs, buffer writes, map and unmap and object creation do not grow). `cargo run --release -p fluidcraft-fv --features gpu --example gpu_leak_probe -- --list`.
 
 ### Changed
+- **The finite-volume solver is faster on small and mid-sized meshes.** Automatic pressure solving takes algebraic multigrid
+  from 4 000 cells (it took it from 200 000): per iteration it costs 0.7 of DIC at 4 000 cells and a quarter at 65 000. On a mesh
+  whose faces are all orthogonal (block meshes) an iteration solves the pressure once instead of twice, with the same answer and
+  the same number of iterations. A run whose CPU threads are automatic takes one thread per 20 000 cells, at most all of them:
+  on a small mesh, waking 32 threads for every loop made a 4 096-cell cavity 30 times slower than one thread. A lid-driven cavity
+  of 64 × 64 cells at Re 1000 runs in half the time on one thread.
+- **A diverged run stops at once.** The linear solvers stop on a residual that is no longer a number instead of running all
+  their iterations, and so does a time step's loop of outer iterations.
+- **Folded cells no longer blow up the first time step.** A face whose neighbouring cell centre lies behind it (a folded or
+  overlapping cell) gave a negative diffusion coefficient; the diffusion terms now keep it positive. Such a mesh is still wrong:
+  the mesh check reports it, and making it again is the cure.
 - **k-ω SST takes the cell mean of its ω sources next to walls: the skin friction on a resolved wall was 4 to 5 % low and is now within about 1 % of the references.**
   The production and the destruction of ω were taken at the cell centre, but in the viscous sublayer ω = 6ν/(β₁y²), and the mean of the destruction over the second cell of
   a mesh that grows by 12 % per cell is about 1.5 times its centre value, so the solution made up for it with an ω 20 to 30 % too high in the buffer layer and a ν_t too low.

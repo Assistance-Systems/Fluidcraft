@@ -155,7 +155,7 @@ impl Default for AmgSettings {
             cycle: Cycle::W,
             pre_sweeps: 1,
             post_sweeps: 1,
-            auto_min_cells: 200_000,
+            auto_min_cells: AmgSettings::AUTO_MIN_CELLS,
             max_coarse: 500,
             theta: 0.25,
             smoother: Smoother::GaussSeidel,
@@ -165,6 +165,13 @@ impl Default for AmgSettings {
 }
 
 impl AmgSettings {
+    /// The default of [`AmgSettings::auto_min_cells`]. Measured per SIMPLEC iteration on one
+    /// thread (lid-driven cavity at Re 1000, 2026-12-20): AMG takes 0.7 to 0.8 of DIC's time at
+    /// 4,096 cells, 0.4 to 0.7 at 16,384 and 0.23 at 65,536 in 2D, and 0.89, 0.75 and 0.68 of it
+    /// at 4,096, 32,768 and 125,000 cells in 3D (on 4 threads 0.97, 0.87 and 0.83); at 2,025
+    /// cells it takes 1.5 times DIC's. DIC's iterations grow with the mesh, the cycle's hardly.
+    pub const AUTO_MIN_CELLS: usize = 4_000;
+
     /// The settings the GPU path starts from: the defaults with the V cycle and a smaller coarsest
     /// level ([`AmgSettings::GPU_MAX_COARSE`] unknowns).
     ///

@@ -339,7 +339,7 @@ fn auto_switches_on_the_cell_count_and_dic_is_untouched() {
     assert_eq!(amg::take_stats().solves, 1);
     assert_eq!(solve::sym_solver(), SymSolver::Auto);
     assert_eq!(solve::amg_settings(), old);
-    assert_eq!(AmgSettings::default().auto_min_cells, 200_000);
+    assert_eq!(AmgSettings::default().auto_min_cells, 4_000);
 }
 
 /// A small mesh needs no hierarchy at all: one level, the dense solve.

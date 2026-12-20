@@ -196,6 +196,22 @@ pub fn apply_pressure_solver(case: &fluidcraft::case::Case) {
     });
 }
 
+thread_local! {
+    /// Set on a run's thread when its automatic threads were cut down for a small mesh
+    /// ([`fluidcraft_fv::cores::pool_for_cells_leaving`]), for the note that says so.
+    pub(crate) static SIZED_FOR_MESH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The cells the run's mesh has, when that is known before the run makes it: a generated or block
+/// mesh's count, or an imported mesh's (read from its file).
+pub(crate) fn cells_before_run(case: &fluidcraft::case::Case, part_box: Option<([f64; 3], [f64; 3])>) -> Option<usize> {
+    if let Some(n) = fluidcraft::linear_solver::mesh_cells(case) {
+        return Some(n);
+    }
+    let imported = matches!(case.active_mesh().map(|m| &m.kind), Some(MeshKind::Polyhedral { source: PolySource::File { .. } }));
+    imported.then(|| crate::mesh::for_run(case, part_box, &|_| {}).ok()).flatten().map(|(m, _)| m.mesh.n_cells())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_live(
     job: FvJob,
@@ -231,7 +247,15 @@ pub fn run_live(
     apply_pressure_solver(&case);
     fluidcraft_fv::solve::take_mixed_stats();
     let n_threads = rayon::current_num_threads();
-    let per_core = if case.solver.numerics.threads.is_none() && fluidcraft_fv::cores::automatic_pinning() { ", one per performance core" } else { "" };
+    let per_core = if case.solver.numerics.threads.is_some() || fluidcraft_case::numerics::FvNumerics::env_threads().is_some() {
+        ""
+    } else if SIZED_FOR_MESH.with(|c| c.get()) {
+        ", fewer than the computer has because the mesh is small"
+    } else if fluidcraft_fv::cores::automatic_pinning() {
+        ", one per performance core"
+    } else {
+        ""
+    };
     sink(RunEvent::Note(format!("runs on {n_threads} CPU thread{}{per_core}", if n_threads == 1 { "" } else { "s" })));
     if !matches!(case.active_mesh().map(|m| &m.kind), Some(MeshKind::Polyhedral { .. })) {
         return fail(&mut rec, "the finite-volume solver needs a polyhedral mesh (solver.use_mesh)".into());
