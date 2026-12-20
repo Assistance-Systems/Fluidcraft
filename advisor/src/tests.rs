@@ -1868,7 +1868,7 @@ fn solar_rules_speak_when_the_sun_is_on() {
     }
 }
 
-/// The pressure solver rule: a forced DIC solver on a million cells, a forced AMG solver on a
+/// The pressure solver rule: a forced DIC solver on a large mesh, a forced AMG solver on a
 /// small mesh; automatic, a mesh of unknown size and the lattice Boltzmann solver stay quiet.
 #[test]
 fn pressure_solver_rule_fires_only_for_a_poor_forced_choice() {
@@ -1884,11 +1884,11 @@ fn pressure_solver_rule_fires_only_for_a_poor_forced_choice() {
     assert_eq!(slow[0].severity, Severity::Warning);
     assert!(slow[0].message.contains("1500000") && slow[0].message.contains("DIC"), "{}", slow[0].message);
     assert_eq!(slow[0].fix.as_ref().unwrap().command, "value.reset");
-    assert!(mine(&with(ForcedSolver::Dic, Some(999_999))).is_empty());
+    assert!(mine(&with(ForcedSolver::Dic, Some(99_999))).is_empty());
     assert!(mine(&with(ForcedSolver::Dic, None)).is_empty());
-    let small = mine(&with(ForcedSolver::Amg, Some(10_000)));
+    let small = mine(&with(ForcedSolver::Amg, Some(1_000)));
     assert_eq!((small.len(), small[0].severity), (1, Severity::Info));
-    assert!(mine(&with(ForcedSolver::Amg, Some(50_000))).is_empty());
+    assert!(mine(&with(ForcedSolver::Amg, Some(4_000))).is_empty());
     assert!(mine(&with(ForcedSolver::Amg, Some(5_000_000))).is_empty());
     let mut lbm = with(ForcedSolver::Dic, Some(5_000_000));
     lbm.solver = SolverKind::Lbm;

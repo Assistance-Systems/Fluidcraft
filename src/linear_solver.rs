@@ -107,7 +107,7 @@ pub struct AmgOptions {
 
 impl Default for AmgOptions {
     fn default() -> Self {
-        AmgOptions { cycle: AmgCycle::W, pre_sweeps: 1, post_sweeps: 1, auto_min_cells: 200_000 }
+        AmgOptions { cycle: AmgCycle::W, pre_sweeps: 1, post_sweeps: 1, auto_min_cells: 4_000 }
     }
 }
 
@@ -203,8 +203,8 @@ mod tests {
         assert_eq!(AmgCycle::parse("W-cycle"), Some(AmgCycle::W));
         assert_eq!(AmgCycle::parse("x"), None);
         let o = AmgOptions::default();
-        assert_eq!(o.resolve(LinearSolver::Auto, 199_999), LinearSolver::Dic);
-        assert_eq!(o.resolve(LinearSolver::Auto, 200_000), LinearSolver::Amg);
+        assert_eq!(o.resolve(LinearSolver::Auto, 3_999), LinearSolver::Dic);
+        assert_eq!(o.resolve(LinearSolver::Auto, 4_000), LinearSolver::Amg);
         assert_eq!(o.resolve(LinearSolver::Dic, 10_000_000), LinearSolver::Dic);
         assert_eq!(o.resolve(LinearSolver::Amg, 10), LinearSolver::Amg);
     }

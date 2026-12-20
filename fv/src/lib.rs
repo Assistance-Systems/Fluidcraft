@@ -128,6 +128,25 @@ pub struct FvMesh {
     /// are then limited everywhere (limiting only around the rough cells let the default
     /// sphere diverge); a better mesh keeps the unlimited second-order schemes.
     pub poor: bool,
+    /// Whether every face is orthogonal (its area vector along the line from the owner's centre
+    /// to the neighbour's, or to the face centre on the boundary, to round-off): the
+    /// non-orthogonal correction is then zero, and a second pressure solve in an iteration
+    /// solves the same equation again.
+    pub orthogonal: bool,
+}
+
+/// Whether every face's area vector lies along its `delta` to round-off (see
+/// [`FvMesh::orthogonal`]).
+fn all_orthogonal(mesh: &PolyMesh, delta: &[V3]) -> bool {
+    if mesh.coupled().is_some() {
+        return false;
+    }
+    let sf = mesh.face_areas();
+    (0..mesh.n_faces()).all(|f| {
+        let (s, d) = (sf[f], delta[f]);
+        let ds = dot(d, s);
+        ds > 0.0 && dot(d, d) * dot(s, s) - ds * ds <= 1e-12 * ds * ds
+    })
 }
 
 fn rough_cells(mesh: &PolyMesh, delta: &[V3]) -> Vec<bool> {
@@ -177,7 +196,8 @@ impl FvMesh {
         }
         let rough = rough_cells(&mesh, &delta);
         let poor = rough.iter().any(|&r| r);
-        FvMesh { mesh, weight, delta, face_patch, rough, poor }
+        let orthogonal = all_orthogonal(&mesh, &delta);
+        FvMesh { mesh, weight, delta, face_patch, rough, poor, orthogonal }
     }
 
     /// Move the points (same topology) and recompute the geometry. For a moving mesh in a flow
@@ -188,6 +208,7 @@ impl FvMesh {
         self.weight = weight;
         self.rough = rough_cells(&self.mesh, &delta);
         self.poor = self.rough.iter().any(|&r| r);
+        self.orthogonal = all_orthogonal(&self.mesh, &delta);
         self.delta = delta;
     }
 
