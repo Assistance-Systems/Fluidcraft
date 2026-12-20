@@ -43,6 +43,7 @@ h/2 round the box, laminar, free-slip tank walls, open top, no door model):
 
 ```text
 cargo run --release -p fluidcraft-fv --example dambreak_box -- --h 0.05 --t-end 3 --out out
+# on the GPU: add --features gpu after -p fluidcraft-fv, and --gpu after the --
 python3 scripts/plot_kleefsman_dambreak.py out/history_h50.0.csv
 ```
 
@@ -86,8 +87,9 @@ python3 scripts/plot_kleefsman_dambreak.py out/history_h50.0.csv
 What is not yet done: the 50 mm run to the end, a finer grid than 50 mm (the cloud runs here are
 too slow: 90 000 cells need about 1 s of computing per step, and the step falls below 0.3 ms when
 the water splashes), the force on the box (measured by MARIN, but the file has no force column),
-the GPU path (the free-surface step on the GPU exists for fixed meshes, `kcs --fixed --gpu`; this
-example does not call it yet) and a turbulence-model or door-opening comparison.
+a turbulence-model or door-opening comparison. The example runs its steps on the GPU with `--gpu`
+(`--features gpu`, 64-bit numbers, the outputs every millisecond); on lavapipe it follows the CPU
+(P1 3.92 against 3.95 kPa at 0.42 s), the speed on the 4070 Ti is not measured yet.
 
 ## Test
 

@@ -13,7 +13,7 @@
 //!
 //! ```text
 //! cargo run --release -p fluidcraft-fv --example dambreak_box -- [--h 0.02] [--t-end 3]
-//!     [--out dambreak-out] [--noslip] [--mesh-only]
+//!     [--out dambreak-out] [--noslip] [--mesh-only] [--gpu]
 //! ```
 //!
 //! `<out>/history_h<mm>.csv`: t, water height H1..H4 (m), pressure P1..P8 (kPa), the
@@ -84,6 +84,8 @@ pub struct Args {
     pub out: PathBuf,
     pub noslip: bool,
     pub mesh_only: bool,
+    /// Run the steps on the GPU (cargo feature `gpu`), 64-bit numbers; the outputs are written every millisecond.
+    pub gpu: bool,
 }
 
 pub fn args() -> Args {
@@ -93,6 +95,7 @@ pub fn args() -> Args {
         out: PathBuf::from("dambreak-out"),
         noslip: false,
         mesh_only: false,
+        gpu: false,
     };
     let v: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -112,11 +115,91 @@ pub fn args() -> Args {
             }
             "--noslip" => a.noslip = true,
             "--mesh-only" => a.mesh_only = true,
+            "--gpu" => a.gpu = true,
             o => panic!("unknown argument {o}"),
         }
         i += 1;
     }
     a
+}
+
+/// The case on the GPU (`GpuTwoPhase`, 64-bit numbers) with the calls the time loop makes. Without the cargo feature
+/// `gpu` there is no device and `open` says so.
+#[cfg(feature = "gpu")]
+mod device {
+    use fluidcraft_fv::gpu::{self, GpuTwoPhase, Precision};
+    use fluidcraft_fv::vof::TwoPhase;
+
+    pub struct Device(GpuTwoPhase);
+
+    impl Device {
+        pub fn open(s: &TwoPhase, force: &[String]) -> Result<Device, String> {
+            let blockers = s.gpu_blockers();
+            if !blockers.is_empty() {
+                return Err(format!("the device does not have: {}", blockers.join("; ")));
+            }
+            let ctx = gpu::context().map_err(|e| format!("no GPU: {e}"))?;
+            if !ctx.supports(Precision::F64) {
+                return Err(format!("{} has no 64-bit floats in shaders", ctx.adapter_name));
+            }
+            let mut g = GpuTwoPhase::new(&ctx, s, Precision::F64)?;
+            g.set_force_patches(force)?;
+            Ok(Device(g))
+        }
+        pub fn time(&self) -> f64 {
+            self.0.time()
+        }
+        /// A step of at most `max_dt` that keeps the Courant numbers; sets the alpha sub-steps; returns dt.
+        pub fn choose_dt(&mut self, max_dt: f64) -> Result<f64, String> {
+            let dt = self.0.stable_dt(0.4, 0.25, max_dt)?;
+            self.0.settings.alpha_substeps = self.0.auto_alpha_substeps(dt, 0.25, 8)?;
+            Ok(dt)
+        }
+        pub fn step(&mut self, dt: f64) -> Result<(), String> {
+            self.0.try_step(dt).map(|_| ())
+        }
+        pub fn mass_error(&self) -> f64 {
+            self.0.mass_error()
+        }
+        pub fn wall_force(&self) -> Result<[f64; 3], String> {
+            self.0.wall_force()
+        }
+        pub fn to_host(&self, s: &mut TwoPhase) -> Result<(), String> {
+            self.0.to_host(s)
+        }
+    }
+}
+
+#[cfg(not(feature = "gpu"))]
+mod device {
+    use fluidcraft_fv::vof::TwoPhase;
+
+    /// No device in this build: there is no value of this type.
+    pub struct Device(pub String);
+
+    impl Device {
+        pub fn open(_: &TwoPhase, _: &[String]) -> Result<Device, String> {
+            Err("this build has no GPU support: build with --features gpu".into())
+        }
+        pub fn time(&self) -> f64 {
+            0.0
+        }
+        pub fn choose_dt(&mut self, _: f64) -> Result<f64, String> {
+            unreachable!()
+        }
+        pub fn step(&mut self, _: f64) -> Result<(), String> {
+            unreachable!()
+        }
+        pub fn mass_error(&self) -> f64 {
+            0.0
+        }
+        pub fn wall_force(&self) -> Result<[f64; 3], String> {
+            unreachable!()
+        }
+        pub fn to_host(&self, _: &mut TwoPhase) -> Result<(), String> {
+            unreachable!()
+        }
+    }
 }
 
 fn main() {
@@ -280,13 +363,49 @@ pub fn simulate(a: &Args) {
     let mut dt: f64 = 1e-4;
     let (mut steps, mut last_print) = (0usize, Instant::now());
     let box_patch = vec!["box".to_string()];
-    while run.solver.time < a.t_end {
-        dt = run
-            .solver
-            .stable_dt(0.4, 0.25, (dt * 1.2).min(a.t_end - run.solver.time).min(5e-3).max(1e-9));
-        run.solver.settings.alpha_substeps = run.solver.auto_alpha_substeps(dt, 0.25, 8);
-        run.solver.step(dt);
-        steps += 1;
+    let mut dev = if a.gpu {
+        match device::Device::open(&run.solver, &box_patch) {
+            Ok(d) => {
+                println!("steps on the GPU (64-bit numbers); outputs every millisecond");
+                Some(d)
+            }
+            Err(e) => {
+                println!("no GPU for this run ({e}); the steps run on the CPU");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let mut next_sample = 0.0;
+    loop {
+        let now = dev.as_ref().map_or(run.solver.time, |d| d.time());
+        if now >= a.t_end {
+            break;
+        }
+        let cap = (dt * 1.2).min(a.t_end - now).min(5e-3).max(1e-9);
+        let mut gpu_force = [0.0; 3];
+        match dev.as_mut() {
+            Some(d) => {
+                dt = d.choose_dt(cap).expect("device time step");
+                d.step(dt).expect("device step");
+                steps += 1;
+                if d.time() < next_sample && d.time() < a.t_end {
+                    continue;
+                }
+                next_sample = d.time() + 1e-3;
+                d.to_host(&mut run.solver).expect("read back");
+                gpu_force = d.wall_force().expect("force");
+            }
+            None => {
+                dt = run.solver.stable_dt(0.4, 0.25, cap);
+                run.solver.settings.alpha_substeps = run.solver.auto_alpha_substeps(dt, 0.25, 8);
+                run.solver.step(dt);
+                steps += 1;
+            }
+        }
+        let time = run.solver.time;
+        let mass_error = dev.as_ref().map_or_else(|| run.solver.mass_error(), |d| d.mass_error());
         let hs: Vec<f64> = probes_h
             .iter()
             .map(|cs| cs.iter().map(|&(c, dz)| run.solver.alpha.cells[c] * dz).sum::<f64>())
@@ -296,23 +415,27 @@ pub fn simulate(a: &Args) {
             .iter()
             .map(|w| w.iter().map(|&(i, f)| f * p[i]).sum::<f64>() / 1e3)
             .collect();
-        let f = run.wall_force(&box_patch);
-        write!(out, "{:.6e}", run.solver.time).unwrap();
+        let f = if dev.is_some() {
+            gpu_force
+        } else {
+            run.wall_force(&box_patch)
+        };
+        write!(out, "{time:.6e}").unwrap();
         for v in hs.iter().chain(&ps) {
             write!(out, ",{v:.5}").unwrap();
         }
-        writeln!(out, ",{:.3},{:.3},{:.3e}", f[0], f[2], run.solver.mass_error()).unwrap();
+        writeln!(out, ",{:.3},{:.3},{:.3e}", f[0], f[2], mass_error).unwrap();
         assert!(
             run.solver.u[0].cells.iter().all(|v| v.is_finite()),
             "blew up at t = {}",
-            run.solver.time
+            time
         );
-        if last_print.elapsed().as_secs_f64() > 30.0 || run.solver.time >= a.t_end {
+        if last_print.elapsed().as_secs_f64() > 30.0 || time >= a.t_end {
             last_print = Instant::now();
             out.flush().ok();
             println!(
                 "t = {:.3} s, step {steps}, dt {dt:.2e}, H2 {:.3} H4 {:.3}, P1 {:.2} kPa, Fx {:.0} N, mass error {:.1e}, {:.0} s",
-                run.solver.time, hs[1], hs[3], ps[0], f[0], run.solver.mass_error(), t0.elapsed().as_secs_f64()
+                time, hs[1], hs[3], ps[0], f[0], mass_error, t0.elapsed().as_secs_f64()
             );
         }
     }
