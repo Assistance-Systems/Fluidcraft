@@ -964,7 +964,7 @@ impl GpuSimple {
     }
 
     /// How many times BiCGStab has lost the thread on the temperature's equation and Jacobi sweeps have taken over from the start of that solve
-    /// (see [`GpuPbGas::solve_temperature`]); 0 without a gas.
+    /// (see `GpuPbGas::solve_temperature`); 0 without a gas.
     pub fn temperature_sweep_falls(&self) -> usize {
         self.gas.as_ref().map_or(0, |g| g.sweep_falls)
     }

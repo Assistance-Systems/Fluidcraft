@@ -1557,6 +1557,12 @@
 //!   ([`DeviceMethod::Jacobi`]: the true residual falls at every sweep, a duct of n cells takes about n of them), which keep the next 25 solves before BiCGStab is
 //!   tried again (`GpuPbGas::solve_temperature`, counted by [`GpuSimple::temperature_sweep_falls`]); the production settings of the temperature's solve are
 //!   `LinearControls::scalar`, the same on both sides.
+//! * **Speed** (`examples/gpu_gas_pb_bench.rs`, RTX 4070 Ti over Direct3D 12 against 32 CPU threads, a heated duct, the production linear solves, ms per iteration): in
+//!   64-bit numbers the laminar steady duct takes 36 / 37 / 57 ms at 16 384 / 55 296 / 131 072 cells against the CPU's 246 / 527 / 813 (7× to 14×), with k-ω SST 44 / 35 / 53 ms
+//!   against 351 / 776 / 1 324 (8× to 25×; 28× at 119 164 cells), a BDF2 step of four outer iterations 159 / 168 ms against 2 072 / 4 807 (13× and 29×); about half of an iteration
+//!   is the temperature's matrix and solve, then the pressure's BiCGStab (20 iterations). 32-bit numbers are 8× to 19× on the same ducts, but on the long SST ducts (31 x 31 x 124,
+//!   32 x 32 x 128) the temperature's BiCGStab loses the thread and the sweeps that take over (600) make an iteration as slow as a 64-bit one or slower; the run engine builds
+//!   the device in 64-bit numbers only. With `--tight` the fields agree to 6e-10 (64-bit) and 2e-5 (32-bit) on the device (the CPU's own numbers).
 //! * **A trap of the test**: a turbulent transient start with a Courant number of 8 lets k and ω reach the model's floors on the CPU, and the two solvers then part
 //!   by amplified round-off; the tests run at a Courant number of 2.
 //!

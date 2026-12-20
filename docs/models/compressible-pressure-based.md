@@ -169,6 +169,30 @@ to 2·10⁻⁴ (turbulent nozzle) and 3·10⁻⁴ (the laminar cases), to 1·10�
 mesh stretched a thousand to one, and the sound wave only to 3·10⁻³: **use 64-bit numbers for
 acoustics.**
 
+**Speed.** On an RTX 4070 Ti (Vulkan over Direct3D 12) against the CPU's 32 threads, a heated duct
+with the production linear solves, in milliseconds per iteration (or per BDF2 step of four outer
+iterations; other programs were running on the CPU, one to three cores):
+
+| duct | cells | CPU | GPU 64-bit | GPU 32-bit |
+|---|---|---|---|---|
+| laminar, steady | 16 384 | 246 | 36 (6.9×) | 31 (7.8×) |
+| | 55 296 | 527 | 37 (14×) | 60 (8.8×) |
+| | 131 072 | 813 | 57 (14×) | 64 (13×) |
+| k-ω SST, steady | 16 384 | 351 | 44 (8.0×) | 35 (10×) |
+| | 55 296 | 776 | 35 (22×) | 68 (11×) |
+| | 131 072 | 1 324 | 53 (25×) | 68 (19×) |
+| | 119 164 | 1 439 | 51 (28×) | 119 (12×) |
+| laminar, BDF2 step | 16 384 | 2 072 | 159 (13×) | 139 (15×) |
+| | 55 296 | 4 807 | 168 (29×) | 237 (20×) |
+
+The gain grows with the mesh. About half of an iteration is the temperature's matrix and solve,
+and the pressure's BiCGStab (20 iterations) is the biggest phase after it. A run started through
+the case file always takes 64-bit numbers; 32-bit numbers are for the library and the benchmark
+(`gpu_gas_pb_bench`), where they are correct but not always faster: on the long SST ducts
+(31 × 31 × 124 and 32 × 32 × 128 cells) BiCGStab loses the thread on the temperature in 32-bit
+numbers, the sweeps that take over need 600 sweeps, and a 32-bit iteration then takes as long as
+a 64-bit one or longer.
+
 ## Limits
 
 * No shock waves, and no local supersonic pockets: the solver smears them or fails to settle.
