@@ -1,6 +1,6 @@
 # Heated water in a turbulent channel: wall friction against DNS with variable viscosity (`turbulent-pipe-heated-viscosity-correction`)
 
-**Status: partial.** The heated channel's wall friction over Dean's constant-property value is 0.744 (mean over the stations beyond x = 0.5 m, where the bulk is at 296.9 K, mu_b/mu_w = 2.59 and Re_b = 21 800), +7.9 % above the nearest case (H083: 0.690 at a ratio of 2.65, Re_b 14 000) of the open direct numerical simulations of water with a temperature-dependent viscosity (Modesti & Ceci, arXiv:2611.14276, Table 1); with the turbulence given the reference viscosity (the behaviour before per-cell viscosity) the ratio is 0.792, +14.7 %. Measured 2026-12-17, release build, about 13 s for the four tests of `local_viscosity`. Partial because the DNS is plane channel at lower Reynolds numbers (5 071 to 27 000, nearest 14 000), the model run is a developing flow with wall functions, the 10 % tolerance was set after measuring (the DNS table gives no uncertainty), the DNS numbers were read from the arXiv page by an automated text extraction and cross-checked but not re-read from the PDF by a person, and Petukhov's and Sieder-Tate's friction corrections (the original reference of the case) are not compared: the form (7 - mu_b/mu_w)/6 could not be confirmed from an open source (searched 2026-12-17; the DNS paper states that Petukhov's correction over-predicts its friction by 8 to 16 % for wall heating but does not write the formula). The isothermal run is within 3.0 % of Dean's friction (5.96e-3 against 6.14e-3).
+**Status: partial.** The heated channel's wall friction over Dean's constant-property value is 0.750 (mean over the stations beyond x = 0.5 m, where the bulk is at 296.9 K, mu_b/mu_w = 2.59 and Re_b = 21 800), +8.7 % above the nearest case (H083: 0.690 at a ratio of 2.65, Re_b 14 000) of the open direct numerical simulations of water with a temperature-dependent viscosity (Modesti & Ceci, arXiv:2611.14276, Table 1); with the turbulence given the reference viscosity (the behaviour before per-cell viscosity) the ratio is 0.806, +16.8 %. Measured 2026-12-17 and again after SST took the cell mean of its ω sources next to walls (2026-12-19, which raised the friction by about 1 %: it was 0.744, +7.9 %, and 0.792, +14.7 %), release build, about 25 s for the four tests of `local_viscosity`. Partial because the DNS is plane channel at lower Reynolds numbers (5 071 to 27 000, nearest 14 000), the model run is a developing flow with wall functions, the 10 % tolerance was set after measuring (the DNS table gives no uncertainty), the DNS numbers were read from the arXiv page by an automated text extraction and cross-checked but not re-read from the PDF by a person, and Petukhov's and Sieder-Tate's friction corrections (the original reference of the case) are not compared: the form (7 - mu_b/mu_w)/6 could not be confirmed from an open source (searched 2026-12-17; the DNS paper states that Petukhov's correction over-predicts its friction by 8 to 16 % for wall heating but does not write the formula). The isothermal run is within 2.1 % of Dean's friction (6.01e-3 against 6.14e-3; 3.0 % before the ω cell mean).
 
 ## Purpose
 Checks that the turbulence models see the viscosity the fluid has at each cell's temperature
@@ -46,23 +46,23 @@ Petukhov) hold no numbers in the file yet.
 | DNS H083 | 2.65 | 14 006 | 0.690 | (reference) |
 | DNS H085 | 2.88 | 12 507 | 0.684 | |
 | DNS H09 | 1.66 | 26 947 | 0.820 | |
-| FluidCraft, per-cell viscosity | 2.59 | 21 800 | 0.744 | +7.9 % |
-| FluidCraft, reference viscosity in the turbulence | 2.59 | 21 800 | 0.792 | +14.7 % |
-| FluidCraft, adiabatic walls | 1 | 19 900 | 0.970 | (Dean's: -3.0 %) |
+| FluidCraft, per-cell viscosity | 2.59 | 21 800 | 0.750 | +8.7 % |
+| FluidCraft, reference viscosity in the turbulence | 2.59 | 21 800 | 0.806 | +16.8 % |
+| FluidCraft, adiabatic walls | 1 | 19 900 | 0.979 | (Dean's: -2.1 %) |
 
-The wall shear over density is 2.236e-3 m2/s2 heated, 2.367e-3 with the reference viscosity and
-2.979e-3 isothermal (ratios 0.751 and 0.794 to the isothermal run); the cells' viscosity runs
+The wall shear over density is 2.252e-3 m2/s2 heated, 2.409e-3 with the reference viscosity and
+3.007e-3 isothermal (ratios 0.749 and 0.801 to the isothermal run); the cells' viscosity runs
 from 7.9e-7 to 1.0e-6 m2/s and the wall faces reach 3.5e-7 m2/s.
 
 ## Tolerances
-In `tolerances.toml` with the reasons: within 10 % of the nearest DNS case (measured +7.9 %), the
+In `tolerances.toml` with the reasons: within 10 % of the nearest DNS case (measured +8.7 %), the
 reference-viscosity run outside that band and farther from the DNS, the isothermal run within
 5 % of Dean's, the station viscosity ratio within 0.3 of the DNS case's.
 
 ## Known limitations
 * The DNS cases have Re_b of 5 000 to 27 000 and the model's stations 21 800: the closest ratio of
   viscosities (H083) has a lower Re_b; the DNS ratio rises with Re_b, so the true gap at equal Re_b
-  is smaller than +7.9 % if that trend holds (not confirmed).
+  is smaller than +8.7 % if that trend holds (not confirmed).
 * A developing 2-D channel with a fixed wall temperature, not a developed channel with the DNS's
   thermal condition; the stations beyond x = 0.5 m are 25 to 50 channel heights from the inlet.
 * One viscosity ratio only; the other DNS cases (2.88, 1.66) differ in Re_b too and are listed, not run.

@@ -100,7 +100,9 @@ resolution.
 With the first cell at y+ 0.25 the profiles agree with CFL3D's to 2 % from y+ 30 outwards and
 to 2–4 % at y+ 10; at y+ 5, where ν_t/ν is below 0.1, ν_t is 13 % low. At y+ 1 only four cells
 lie below y+ 10 (12 % growth), ω comes out 13–30 % high and ν_t 11–29 % low at y+ 5–10, and
-C_f 2.1 % lower than at y+ 0.25, the same pattern as SST on this mesh.
+C_f 2.1 % lower than at y+ 0.25, the same pattern as SST had on this mesh until 2026-12-19
+(SST's ω sources now take the cell mean next to walls, which removed it there; this model keeps
+them at the cell centre, a follow-up).
 
 **Free stream.** The cross diffusion of the 2006 model is there to remove the 1988 model's
 dependence on the free-stream ω. The same code with the 1988 constants (γ = 5/9, β₀ = 0.075,

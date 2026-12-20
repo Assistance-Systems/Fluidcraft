@@ -1573,6 +1573,7 @@ mod eulerian;
 mod field;
 mod fvk;
 mod fvops;
+mod gas;
 mod geom;
 mod kernels;
 mod krylov;
@@ -1597,6 +1598,7 @@ pub use eulerian::{kernel_bindings, widest_kernel, EulerianTimes, GpuTwoFluid, G
 pub use field::{bc_code, DeviceMatrix, GpuArray, GpuField};
 pub use fvk::{FvKernels, Role, P};
 pub use fvops::{kernel_stats, reset_kernel_stats, Ddt, COPY_NAME, FvDevice, KernelStat, Op as FvOp, Plan, SolveAround, SolveJob, Step};
+pub use gas::{GasFailure, GpuGas, Snapshot as GasSnapshot, WallData};
 pub use geom::{coupled_check, geom_key, GeomKey, GpuGeom};
 pub use kernels::{slot, Kernels, N_SCALARS};
 pub use krylov::DeviceMethod;
@@ -1801,6 +1803,48 @@ fn with_fv_in<R>(ctx: &Arc<GpuContext>, c: &mut Cache, m: &FvMesh, prec: Precisi
     c.fvs.push(entry);
     let last = c.fvs.len() - 1;
     f(&mut c.fvs[last].1)
+}
+
+/// A device of its own on `m` in precision `prec`, made from the shared pieces (the compiled pipelines, the uploaded mesh and
+/// geometry): for a solver that keeps its device for a whole run ([`GpuGas`]) and so cannot work inside [`with_fv`]'s closure.
+pub(crate) fn owned_fv(m: &FvMesh, prec: Precision) -> Result<FvDevice, String> {
+    let ctx = context()?;
+    if !ctx.supports(prec) {
+        return Err(format!("{} has no 64-bit floats in shaders (SHADER_F64): use Precision::F32", ctx.adapter_name));
+    }
+    let mut c = cache();
+    let r = ctx.guarded(|| {
+        let key = (geom_key(m), prec);
+        let geom = match c.geoms.iter().position(|(k, _)| *k == key) {
+            Some(i) => c.geoms[i].1.clone(),
+            None => {
+                let g = Arc::new(GpuGeom::upload(&ctx, m, prec)?);
+                c.geoms.push((key, g.clone()));
+                if c.geoms.len() > KEEP_GEOM {
+                    c.geoms.remove(0);
+                }
+                g
+            }
+        };
+        let fvk = match c.fv_kernels.iter().find(|(p, _)| *p == prec) {
+            Some((_, k)) => k.clone(),
+            None => {
+                let k = Arc::new(FvKernels::new(&ctx, prec)?);
+                c.fv_kernels.push((prec, k.clone()));
+                k
+            }
+        };
+        let kernels = shared_kernels(&ctx, &mut c, prec)?;
+        let mesh = shared_mesh(&ctx, &mut c, m)?;
+        let mut dev = FvDevice::from_parts(&ctx, fvk, kernels, mesh, geom)?;
+        dev.attach_topology(m);
+        Ok(dev)
+    });
+    if r.is_err() {
+        c.fvs.clear();
+        c.geoms.clear();
+    }
+    r
 }
 
 pub(crate) const AMG_UNSUITABLE: &str = "AMG does not suit this matrix (a row with a negative diagonal or a non-finite value)";

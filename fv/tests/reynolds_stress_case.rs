@@ -155,14 +155,17 @@ fn zoo_fingerprints() -> Vec<u64> {
 }
 
 /// Taken on the integration tree (a1bbd9e) before the EARSM and the Reynolds stress model went
-/// in, on the reference machine's floating point (see `golden/mod.rs`).
+/// in, on the reference machine's floating point (see `golden/mod.rs`), except the fourth and the sixth (the
+/// k-ω SST runs: with QCR2000 and the SAS model): SST takes the cell mean of its ω sources next to walls
+/// since 2026-12-19, so those two were taken again then (they were 0xcaa0_1f43_393b_e1cf and
+/// 0xab87_501c_f52e_c310); the other four kept their fingerprints.
 const ZOO_BEFORE: [u64; 6] = [
     0x1350_fa7a_9801_871a,
     0xff2f_0f13_eecb_be82,
     0x3853_0d0c_0e78_3316,
-    0xcaa0_1f43_393b_e1cf,
+    0x7e0b_df51_3044_6aa6,
     0x9fb4_976a_791c_d214,
-    0xab87_501c_f52e_c310,
+    0x19b8_c0de_04e9_a8b1,
 ];
 
 #[test]

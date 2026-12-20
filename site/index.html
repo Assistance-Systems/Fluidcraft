@@ -166,7 +166,7 @@
         <div><dt>Finite-volume solver</dt><dd>Run steady or transient RANS, free surfaces (VOF), heat transfer and buoyancy. A separate density-based solver handles supersonic flow and shocks.</dd></div>
         <div><dt>Lattice Boltzmann solver</dt><dd>Study external flow without a separate meshing step. Refine the grid around the part and run on the CPU or a GPU through Vulkan, Metal or DirectX 12.</dd></div>
         <div><dt>Geometry and meshing</dt><dd>Bring in STL, 3MF or STEP parts, build a block mesh or import a Gmsh or OpenFOAM mesh. In 2D, <a href="https://github.com/Assistance-Systems/fluidcraft/blob/main/docs/tutorials/02-wing-section-2d.md">try a NACA 0012 wing section</a>.</dd></div>
-        <div><dt>GPU support in Studio, scripts and MCP</dt><dd>Choose Auto, GPU or CPU. The pressure-based GPU solver requires 64-bit shader floats and supports eligible laminar, k-ω SST, LES and DES cases. Free surfaces, heat and moving walls still use the CPU. Studio explains why a run falls back to the CPU.</dd></div>
+        <div><dt>GPU support in Studio, scripts and MCP</dt><dd>Choose Auto, GPU or CPU. The pressure-based GPU solver requires 64-bit shader floats and supports eligible laminar, k-ω SST, LES and DES cases. In the 0.12.0 release, free surfaces, heat and moving walls use the CPU. Studio explains why a run falls back to the CPU.</dd></div>
         <div><dt>Studies and reports</dt><dd>Queue runs, vary parameters and <a href="https://github.com/Assistance-Systems/fluidcraft/blob/main/docs/tutorials/01-car-drag-per-part.md">measure drag on individual car parts</a>. Export HTML reports, CSV, EnSight and VTK for ParaView, or render the flow in Blender.</dd></div>
         <div><dt>Experimental models</dt><dd>LES and DES have partial validation. Check the <a href="https://github.com/Assistance-Systems/fluidcraft/tree/main/docs/models">model notes</a> for the limits of particle tracking, combustion, fluid–structure interaction and other experimental physics.</dd></div>
       </dl>
@@ -237,38 +237,117 @@
   <section id="validation">
     <div class="wrap">
       <div class="section-heading">
-        <h2>Validation you can rerun</h2>
-        <a class="action" href="docs/validation/report.html">Full validation report <svg class="icon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+        <h2>Validation against published results</h2>
+        <a class="action" href="docs/validation/index.html#cases">Browse all 220 cases <svg class="icon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
       </div>
-      <p class="lede">The source repository contains 216 benchmark cases. Completed runs include the reference values and show where the results fall short.</p>
+      <p class="lede">A simulation can get one force right and miss another on the same part. These four cases show what changed when we refined the mesh or changed the numerical method.</p>
+      <div class="benchmarks">
+        <div class="bench-choices" role="group" aria-label="Select a benchmark" hidden>
+          <button type="button" aria-controls="cylinder" aria-pressed="true">Cylinder forces</button>
+          <button type="button" aria-controls="cavity" aria-pressed="false">Heat transfer</button>
+          <button type="button" aria-controls="plume" aria-pressed="false">Buoyant plume</button>
+          <button type="button" aria-controls="channel" aria-pressed="false">Turbulent channel</button>
+        </div>
+        <article class="bench" id="cylinder" aria-labelledby="cylinder-title">
+          <div>
+            <p class="bench-meta">Finite volume · DFG 2D-1 · Re = 20</p>
+            <h3 id="cylinder-title">The coarse mesh missed 43% of the lift.</h3>
+            <p>With 60 faces around the cylinder, drag was within 0.01% of the reference. Lift is only about 0.2% of drag in this case and much harder to resolve. Refining the mesh to 122 faces put lift 2.0% above the reference. At 248 faces it was 2.7% below.</p>
+            <a class="action" href="docs/validation/fv-cylinder-2d1.html#write-up">Rerun the mesh study <span aria-hidden="true">→</span></a>
+          </div>
+          <figure class="deviations" data-limit="50">
+            <figcaption>Difference from the FEATFLOW solution<span>Coarse mesh · 2,808 cells · 60 cylinder faces</span></figcaption>
+            <label class="mesh-choice" hidden>Mesh
+              <select aria-controls="cylinder-errors"></select>
+            </label>
+            <dl id="cylinder-errors" aria-live="polite" aria-atomic="true">
+              <div><dt>Drag</dt><dd>−0.01%</dd></div>
+              <div><dt>Lift</dt><dd>−42.7%</dd></div>
+              <div><dt>Pressure drop</dt><dd>+0.14%</dd></div>
+            </dl>
+            <a class="bench-data" href="docs/validation/fv-cylinder-2d1-mesh-study.csv" download>Download all three runs (CSV)</a>
+          </figure>
+        </article>
+        <article class="bench" id="cavity" aria-labelledby="cavity-title">
+          <div>
+            <p class="bench-meta">Natural convection · Ra = 10⁶</p>
+            <h3 id="cavity-title">A finer mesh captured the heat leaving the wall.</h3>
+            <p>Air rises along the hot wall of a square cavity and sinks along the cold wall. Both walls have a thin layer where the temperature changes rapidly. With more cells across those layers, the predicted heat transfer moved steadily closer to the published value.</p>
+            <a class="action" href="docs/validation/fv-heated-cavity.html">See all four Rayleigh numbers <span aria-hidden="true">→</span></a>
+          </div>
+          <figure class="deviations" data-limit="2">
+            <figcaption>Heat transfer compared with de Vahl Davis<span>Mean Nusselt number at the hot wall · Reference 8.800</span></figcaption>
+            <dl>
+              <div><dt>40 × 40 cells</dt><dd>+1.43%</dd></div>
+              <div><dt>80 × 80 cells</dt><dd>+0.56%</dd></div>
+              <div><dt>160 × 160 cells</dt><dd>+0.36%</dd></div>
+            </dl>
+          </figure>
+        </article>
+        <article class="bench" id="plume" aria-labelledby="plume-title">
+          <div>
+            <p class="bench-meta">Turbulent buoyancy · k-ω SST</p>
+            <h3 id="plume-title">The plume stayed too narrow.</h3>
+            <p>Warm fluid rising from a small opening should mix with the cooler fluid around it. Our plume spread too slowly and stayed too warm at its centre. More than doubling the cell count made both errors larger. The turbulence model still lacks buoyancy terms in its transport equations.</p>
+            <a class="action" href="docs/validation/fv-buoyant-plume.html">Compare with the experiment <span aria-hidden="true">→</span></a>
+          </div>
+          <figure class="deviations" data-limit="60">
+            <figcaption>Difference from Shabbir &amp; George<span>Buoyancy profile · 54,000 and 128,000 cells</span></figcaption>
+            <dl>
+              <div><dt>Half-width · 54k</dt><dd>−18%</dd></div>
+              <div><dt>Half-width · 128k</dt><dd>−22%</dd></div>
+              <div><dt>Centreline · 54k</dt><dd>+45%</dd></div>
+              <div><dt>Centreline · 128k</dt><dd>+51%</dd></div>
+            </dl>
+          </figure>
+        </article>
+        <article class="bench" id="channel" aria-labelledby="channel-title">
+          <div>
+            <p class="bench-meta">Large eddy simulation · Re<sub>τ</sub> = 395</p>
+            <h3 id="channel-title">The mean speed improved. The fluctuations still need work.</h3>
+            <p>The first channel runs were too fast on both CPU and GPU. The bounded scheme damped the turbulence. Switching to plain central differencing brought the bulk speed much closer to the reference. Near the wall, fluctuations perpendicular to it were still 28% too small at y⁺ = 5.</p>
+            <a class="action" href="docs/validation/fv-les-channel-retau395.html">Read the run history <span aria-hidden="true">→</span></a>
+          </div>
+          <figure class="deviations" data-limit="40">
+            <figcaption>Difference from direct numerical simulation<span>Bulk speed on the same 48 × 64 × 48 grid · RTX 4070 Ti</span></figcaption>
+            <dl>
+              <div><dt>Bounded central</dt><dd>+38%</dd></div>
+              <div><dt>Plain central</dt><dd>−2.7%</dd></div>
+            </dl>
+          </figure>
+        </article>
+      </div>
+      <p class="bench-guide">Each status applies to the quantities tested in that case. The <a href="docs/validation/report.html#benchmark-stories">full validation report</a> gives the reference values, mesh sizes and limits of the comparisons.</p>
       <div class="numbers">
-        <div><b>33</b>Verified<span>Checked against exact or manufactured solutions</span></div>
-        <div><b>15</b>Validated<span>Match published reference data</span></div>
-        <div><b>23</b>Partial<span>Only some quantities match</span></div>
-        <div><b>145</b>Not yet validated<span>Awaiting tests or outside the target range</span></div>
+          <div><a href="docs/validation/index.html?status=verified#cases"><b>35</b>Verified</a><span>Checked against exact or manufactured solutions</span></div>
+          <div><a href="docs/validation/index.html?status=validated#cases"><b>15</b>Validated</a><span>Meet the case tolerances against published data</span></div>
+          <div><a href="docs/validation/index.html?status=partial#cases"><b>25</b>Partial</a><span>Some results agree, others need more work</span></div>
+          <div><a href="docs/validation/index.html?status=not+validated#cases"><b>145</b>Not yet validated</a><span>Awaiting tests or outside the target range</span></div>
       </div>
-      <p>Since 0.12.0, the project has added two benchmarks for detached-eddy simulation. The <a href="docs/validation/fv-des-channel-retau395.html">turbulent channel</a> and <a href="docs/validation/vof-dam-break-scale-resolving.html">dam break</a> both show partial agreement with reference data.</p>
       <details>
         <summary>Compare selected results with published data</summary>
         <div class="table-scroll" tabindex="0" role="region" aria-label="Validation table, scrolls sideways">
           <table>
             <thead><tr><th scope="col">Case</th><th scope="col">Solver</th><th scope="col">Result</th><th scope="col">Status</th></tr></thead>
             <tbody>
-              <tr><td>Cylinder, Re = 20 (DFG 2D-1)</td><td>Lattice Boltzmann</td><td>C<sub>D</sub> +0.02 %, C<sub>L</sub> −0.41 %</td><td><span class="st ok">Validated</span></td></tr>
-              <tr><td>Cylinder, Re = 100 (DFG 2D-2)</td><td>Finite volume</td><td>Peak C<sub>D</sub> +0.03 %, Strouhal number −2.3 %, peak C<sub>L</sub> −3.5 %</td><td><span class="st ok">Validated</span></td></tr>
-              <tr><td>Natural convection, Ra 10³–10⁶ (de Vahl Davis)</td><td>Finite volume, energy</td><td>Mean Nusselt number within 0.4 % on the finest grids</td><td><span class="st ok">Validated</span></td></tr>
-              <tr><td>Dam break (Martin &amp; Moyce)</td><td>Finite volume, VOF</td><td>Water front within 4–5 % (time origin fitted, as in the paper)</td><td><span class="st ok">Validated</span></td></tr>
-              <tr><td>Turbulent flat plate (NASA TMR), four models</td><td>Finite volume, RANS</td><td>C<sub>f</sub> within 4.3 % of NASA's codes at y⁺ ≈ 1; up to 8 % off in the buffer layer</td><td><span class="st part">Partial</span></td></tr>
-              <tr><td>Backward-facing step (NASA TMR)</td><td>Finite volume, SST</td><td>Reattachment 3 % past the experiment (NASA's CFL3D: 4.5 %)</td><td><span class="st part">Partial</span></td></tr>
-              <tr><td>Bow shock on a cylinder at Mach 3 (Billig)</td><td>Density-based</td><td>Stand-off distance 7.5 % beyond the correlation</td><td><span class="st part">Partial</span></td></tr>
-              <tr><td>Wedge drop test (Zhao, Faltinsen &amp; Aarsnes)</td><td>Finite volume, VOF, motion</td><td>Peak force about twice the measurement</td><td><span class="st part">Partial</span></td></tr>
-              <tr><td>Silo discharge (Beverloo)</td><td>DEM, 55,000 spheres</td><td>Beverloo's constants inside the published range; flow rates 7–19 % below the central curve</td><td><span class="st part">Partial</span></td></tr>
-              <tr><td>Fluidised bed (Ergun)</td><td>Finite volume with DEM</td><td>Fluidises at 3.0 times Ergun's velocity: the flow carries no volume fraction yet</td><td><span class="st no">Not yet</span></td></tr>
-              <tr><td>Square cylinder, Re = 22 000</td><td>Lattice Boltzmann, LES</td><td>C<sub>D</sub> −11 %, Strouhal +20 % on a coarse grid</td><td><span class="st no">Not yet</span></td></tr>
+              <tr><th scope="row"><a href="docs/validation/lbm-cylinder-2d1.html">Cylinder, Re = 20 (DFG 2D-1)</a></th><td>Lattice Boltzmann</td><td>C<sub>D</sub> +0.02 %, C<sub>L</sub> −0.41 %</td><td><span class="st ok">Validated</span></td></tr>
+              <tr><th scope="row"><a href="docs/validation/fv-cylinder-2d1.html">Cylinder, Re = 20 (DFG 2D-1)</a></th><td>Finite volume</td><td>Coarse mesh, drag −0.01 % and pressure drop +0.14 %. Lift was 42.7 % low and falls outside the scope of this check.</td><td><span class="st ok">Validated</span></td></tr>
+              <tr><th scope="row"><a href="docs/validation/fv-cylinder-2d2.html">Cylinder, Re = 100 (DFG 2D-2)</a></th><td>Finite volume</td><td>Peak C<sub>D</sub> +0.03 %, Strouhal number −2.3 %, peak C<sub>L</sub> −3.5 % (within test tolerance, below the published band)</td><td><span class="st ok">Validated</span></td></tr>
+              <tr><th scope="row"><a href="docs/validation/fv-heated-cavity.html">Natural convection, Ra 10³–10⁶ (de Vahl Davis)</a></th><td>Finite volume, energy</td><td>Mean Nusselt number within 0.4 % on the finest grids</td><td><span class="st ok">Validated</span></td></tr>
+              <tr><th scope="row"><a href="docs/validation/vof-dam-break.html">Dam break (Martin &amp; Moyce)</a></th><td>Finite volume, VOF</td><td>Water front within 4–5 % (time origin fitted, as in the paper)</td><td><span class="st ok">Validated</span></td></tr>
+              <tr><th scope="row"><a href="docs/validation/vof-dam-break-scale-resolving.html">Dam break with turbulence models</a></th><td>VOF, DES, LES and SAS</td><td>Front position changed little with the model. The test mainly checks the coupling between solvers.</td><td><span class="st part">Partial</span></td></tr>
+              <tr><th scope="row"><a href="docs/validation/fv-des-channel-retau395.html">Turbulent channel, Re<sub>τ</sub> = 395</a></th><td>Finite volume, DES</td><td>DDES predicted bulk speed within 1.8 % but resolved no eddies. IDDES resolved eddies and ran 10.1 % fast at t = 50.</td><td><span class="st part">Partial</span></td></tr>
+              <tr><th scope="row">Turbulent flat plate (NASA TMR)</th><td>RANS · <a href="docs/validation/fv-flat-plate-sst.html">SST</a>, <a href="docs/validation/fv-flat-plate-rke.html">realizable k-ε</a>, <a href="docs/validation/fv-flat-plate-kw.html">k-ω</a>, <a href="docs/validation/fv-flat-plate-sa.html">SA</a></td><td>Skin friction within 4.3 % of NASA's codes at y⁺ ≈ 1. Up to 8 % off in the buffer layer.</td><td><span class="st part">Partial</span></td></tr>
+              <tr><th scope="row"><a href="docs/validation/fv-backstep.html">Backward-facing step (NASA TMR)</a></th><td>Finite volume, SST</td><td>Reattachment 3 % past the experiment (NASA's CFL3D: 4.5 %)</td><td><span class="st part">Partial</span></td></tr>
+              <tr><th scope="row"><a href="docs/validation/euler-cylinder-bow-shock.html">Bow shock on a cylinder at Mach 3 (Billig)</a></th><td>Density-based</td><td>Stand-off distance 7.5 % beyond the correlation</td><td><span class="st part">Partial</span></td></tr>
+              <tr><th scope="row"><a href="docs/validation/vof-wedge-drop.html">Wedge drop test (Zhao, Faltinsen &amp; Aarsnes)</a></th><td>Finite volume, VOF, motion</td><td>Peak force about twice the measurement</td><td><span class="st part">Partial</span></td></tr>
+              <tr><th scope="row"><a href="docs/validation/dem-hopper-discharge.html">Silo discharge (Beverloo)</a></th><td>DEM, 55,000 spheres</td><td>Beverloo's constants inside the published range; flow rates 7–19 % below the central curve</td><td><span class="st part">Partial</span></td></tr>
+              <tr><th scope="row"><a href="docs/validation/dem-fluidised-bed.html">Fluidised bed (Ergun)</a></th><td>Finite volume with DEM</td><td>The estimated onset of fluidisation was 15.8 mm/s. Ergun predicts 5.2 mm/s.</td><td><span class="st no">Not yet</span></td></tr>
+              <tr><th scope="row"><a href="docs/validation/lbm-square-cylinder-re22000.html">Square cylinder, Re = 22 000</a></th><td>Lattice Boltzmann, LES</td><td>C<sub>D</sub> −11 %, Strouhal +20 % on a coarse grid</td><td><span class="st no">Not yet</span></td></tr>
             </tbody>
           </table>
         </div>
-        <p>Open a <a href="https://github.com/Assistance-Systems/fluidcraft/tree/main/examples/reference-cases">reference project</a> in Studio to rerun plane Poiseuille flow, the lid-driven cavity at Re = 100 or the DFG cylinder at Re = 20. Run the quick suite from source with <code>cargo xtask validate</code>. Add <code>--tier full</code> to reproduce the published runs.</p>
+        <p>Open a <a href="https://github.com/Assistance-Systems/fluidcraft/tree/main/examples/reference-cases">reference project</a> in Studio to rerun plane Poiseuille flow, the lid-driven cavity at Re = 100 or the DFG cylinder at Re = 20. Run the quick suite from source with <code>cargo xtask validate</code>. Each case page explains which additional runs produced the published results.</p>
       </details>
       <p class="caution"><strong>FluidCraft is alpha software.</strong> Do not base safety, design approval or certification decisions on these results.</p>
     </div>
@@ -292,7 +371,7 @@
             <tr><th scope="row">Moving bodies</th><td>6-DOF and overset in development, not validated</td><td>6-DOF; overset in openfoam.com</td><td>Not found in the public docs</td><td>6-DOF, overset</td><td>6-DOF, overset</td></tr>
             <tr><th scope="row">AI agents (MCP)</th><td>MCP server in every package, local</td><td>No official server found; community ones</td><td>Official MCP server</td><td>PyFluent-MCP (open source, by Ansys, alpha)</td><td>Native MCP servers (2612)</td></tr>
             <tr><th scope="row">Best-practice checks</th><td>Over 240 open rules, with sources</td><td>checkMesh, y⁺, dry run</td><td>The agent checks the setup</td><td>Case Check</td><td>Mesh diagnostics; the agents advise</td></tr>
-            <tr><th scope="row">Validation you can rerun</th><td>216 cases in the source repository</td><td>Tutorials</td><td>Public projects to copy (sign-in)</td><td>Verification manual; files for customers</td><td>Verification suite for customers</td></tr>
+            <tr><th scope="row">Validation you can rerun</th><td>220 cases in the source repository</td><td>Tutorials</td><td>Public projects to copy (sign-in)</td><td>Verification manual; files for customers</td><td>Verification suite for customers</td></tr>
             <tr><th scope="row">Scale</th><td>One computer</td><td>Clusters (MPI)</td><td>Up to 192 cores, multi-GPU</td><td>Clusters, multi-GPU</td><td>Clusters, multi-GPU</td></tr>
           </tbody>
         </table>

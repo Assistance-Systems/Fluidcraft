@@ -396,6 +396,7 @@ impl GpuTurbulence {
         let cross = dev.cell_scalar("cross-diffusion")?;
         let prod = dev.cell_scalar("production")?;
         let held = dev.cell_scalar("held-cells")?;
+        let nw_mean = dev.cell_scalar("near-wall-source-factor")?;
         let nw_weight = dev.cell_scalar("wall-weight")?;
         let nw_prod = dev.cell_scalar("wall-production")?;
         let nw_omega_face = boundary("near-wall-omega")?;
@@ -619,6 +620,8 @@ impl GpuTurbulence {
             dev.interpolate(plan, &gam_k, &gam_kf)?;
             dev.interpolate(plan, &gam_w, &gam_wf)?;
             step(plan, dev.op("k_t_nwflux", &[Own, Nbr, Wt], &[(Ia, &tb.y.buf), (Ib, &tb.omega.cells.buf), (Oa, &gam_wf.buf)], &[], &[], dev.n_internal()))?;
+            // the production and destruction of ω as their mean over each cell for the profile of ω around it
+            step(plan, dev.op("k_t_nwsrc", &[Own, Nbr, Wt, Cst, Cfc], &[(Ia, &tb.y.buf), (Ib, &tb.omega.cells.buf), (Ic, &held.buf), (Oa, &nw_mean.buf)], &[], &[], n))?;
 
             // k: convection and diffusion, the plain upwind version for the linearisation, sources
             dev.zero_matrix(plan, &tb.k_matrix);
@@ -653,7 +656,7 @@ impl GpuTurbulence {
                 dev.op(
                     "k_t_srcw",
                     &[Vol],
-                    &[(Ia, &tb.f1.buf), (Ib, &prod.buf), (Ic, &tb.nut.buf), (Id, &tb.s2.buf), (Ie, &cross.buf), (Ig, &tb.omega.cells.buf), (Oa, &tb.omega_matrix.diag.buf), (Ob, &tb.omega_matrix.source.buf)],
+                    &[(Ia, &tb.f1.buf), (Ib, &prod.buf), (Ic, &tb.nut.buf), (Id, &tb.s2.buf), (Ie, &cross.buf), (Ig, &tb.omega.cells.buf), (Ih, &nw_mean.buf), (Oa, &tb.omega_matrix.diag.buf), (Ob, &tb.omega_matrix.source.buf)],
                     &[],
                     &[],
                     n,

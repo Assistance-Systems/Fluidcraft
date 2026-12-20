@@ -366,9 +366,9 @@ fn change_frozen(case: &mut fluidcraft::case::Case, new: Option<&Value>) -> Resu
     case.solver.numerics.set_frozen(list, shape)
 }
 
-/// The device of the lattice solver's run, as a `value.list` row: the GPU when one is found
-/// (automatic, as the case has always been) or the CPU (yours); None for solvers that run on the
-/// CPU only.
+/// The device of the run, as a `value.list` row: the lattice solver's GPU when one is found
+/// (automatic, as the case has always been) or the CPU (yours); the finite-volume solvers' automatic
+/// device (the density-based one too). None for a solver with no choice of device.
 fn device_json(case: &fluidcraft::case::Case) -> Option<Value> {
     use fluidcraft::case::SolverMethod;
     let choices = json!([{"id": "gpu", "label": "GPU"}, {"id": "cpu", "label": "CPU"}]);
@@ -382,8 +382,6 @@ fn device_json(case: &fluidcraft::case::Case) -> Option<Value> {
                 "explain": if *gpu { format!("Run on is {word} (automatic: the GPU when one is found; a GPU that cannot take the grid falls back to the CPU)") } else { format!("Run on is {word}, set by you") },
             }))
         }
-        // the density-based solver runs on the CPU only
-        SolverMethod::FvDensity { .. } => None,
         _ => {
             let r = case.solver.numerics.device_row();
             let explain = if r.is_auto() {
@@ -430,7 +428,6 @@ fn change_device(case: &mut fluidcraft::case::Case, new: Option<&Value>) -> Resu
             };
             Ok(())
         }
-        fluidcraft::case::SolverMethod::FvDensity { .. } => Err("the density-based solver runs on the CPU only".into()),
         _ => {
             let d = match new {
                 Some(v) => Some(if pick(v)? { fluidcraft_case::numerics::RunDevice::Gpu } else { fluidcraft_case::numerics::RunDevice::Cpu }),
@@ -585,7 +582,7 @@ pub fn solver_get(case: &fluidcraft::case::Case, node: &str, field: &str) -> Opt
             None => Ok(frozen_json(case)),
             Some(why) => Err(why.into()),
         },
-        ("device", _) => device_json(case).ok_or_else(|| "the density-based solver runs on the CPU only (its threads are the value threads)".to_string()),
+        ("device", _) => device_json(case).ok_or_else(|| "this solver has no choice of device".to_string()),
         (f, _) => match (case.solver.numerics.row(f, case.numerics_shape()), case.numerics_refused()) {
             (Some(r), None) => Ok(numerics_json(&r)),
             (Some(_), Some(why)) => Err(why.into()),

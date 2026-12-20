@@ -11,6 +11,23 @@ format or the command layer. The Windows package carries the newest version's no
 
 ### Added
 - **3D dam break against a box (MARIN, Kleefsman et al. 2005; SPHERIC test 2) as a validation case, `vof-kleefsman-dambreak` (partial).** `fv/examples/dambreak_box.rs` builds the tank, the released water column and the box on an octree mesh and writes the water heights at four probes and the pressure at the eight sensors on the box; the measurements (MARIN's, from the SPHERIC test case) are in the case's `reference.csv`. On 80 mm and 50 mm cells the water reaches the probes within 0.01 s of the measurement, the reservoir level is right to 0.01 m and the peak on the lowest front sensor is 77 % and 97 % of the measured 9.9 kPa; the peaks on the higher front sensors are 25 to 60 % of the measured ones (finer cells not yet run). Test `vof_kleefsman` (standard tier), plot script `scripts/plot_kleefsman_dambreak.py`.
+- **The pressure-based solver can let a gas compress (all-Mach solver, step 1).** Set the physics' **Density** to *Ideal gas*
+  and the finite-volume solver runs air from Mach 0 to about 0.8: the density follows the absolute pressure and the
+  temperature, the energy equation carries the pressure work and the heat of friction, and the pressure equation takes the
+  density's response to the pressure (SIMPLEC, with a pseudo-time term for steady runs; no pressure pin in time). Laminar flow
+  and k-ω SST, steady and transient; velocity inlets with a temperature, pressure outlets, walls with a temperature or a heat
+  flux. It has no shock capturing: the advisor warns from Mach 0.7 and offers the density-based solver, and offers the ideal gas
+  to a constant-density run at Mach 0.3 to 0.7. What needs a density of its own (gravity, radiation, scalars, mixtures, fires,
+  multiphase, non-Newtonian fluids, solids, zones, periodic pairs and interfaces, the turbulence models other than laminar and
+  k-ω SST) and the boundaries it does not take (flow-rate, total-pressure and free-stream inlets) are refused with the reason and
+  a one-click way out. Scenes get Density, Absolute pressure, Mach number, Total temperature, Total pressure and Viscosity. It
+  runs on the CPU (the GPU port follows). Checked in `fv/tests/compressible_pb.rs`, `compressible_pb_sst.rs` and
+  `compressible_case.rs` against Rayleigh flow, the closed tube's period and the Stokes–Kirchhoff absorption, Couette heating,
+  an isentropic nozzle, a laminar plate at Mach 0.05 to 0.8, k-ω SST turbulent plates at Mach 0.2, 0.5 and 0.8 (1.0 % from
+  the Turbulence Modeling Resource at Mach 0.2, 2.7 to 3.1 % below van Driest II), and the incompressible solver at low Mach
+  number (the DFG cylinder to 10⁻⁶, its vortex street to 4·10⁻⁵ at Mach 0.004; at Mach 0.06 and 0.2 the forces rise as the
+  square of the Mach number); six validation cases `fv-gas-*` hold the references and the numbers; see
+  [docs/models/compressible-pressure-based.md](docs/models/compressible-pressure-based.md).
 - **Free-surface (VOF) runs go to the GPU from Studio, scripts and MCP** when the body stays fixed. The same Run on row
   (Auto, GPU, CPU) now covers the free-surface solver: its steps run on the device that `kcs --gpu` used (7–10 times faster
   on the 4070 Ti), with laminar flow and k-ω SST, and the host's fields are read back at the end of each step. A case with a
@@ -18,8 +35,6 @@ format or the command layer. The Windows package carries the newest version's no
   tension, several fluids, cavitation, physics zones, rotation or periodic faces runs on the CPU, and the run's device names
   why. On lavapipe a fixed sea with a current agrees with the CPU to 2e-8 after eight steps
   (`fv/tests/gpu_vof_run.rs`).
-
-### Added
 - **The realizable k-ε model runs on the GPU.** The model of the pressure-based finite-volume solver (Shih et al. 1995 with the two-layer wall treatment: Wolfstein's near-wall lengths blended with Jongen's λ,
   the realizable C_μ from the invariants of the strain and rotation, the production of the wall law in the cells next to walls) is on the device, steady and transient (Euler and BDF2, a changed time step, the
   round trip between the host and the device), with the three wall treatments of the CPU (low y+, all y+, wall functions). `GpuKe` (`fv/src/gpu/ke.rs`, `ke.wgsl`) is a sibling of `GpuTurbulence` and `GpuSa`
@@ -47,7 +62,7 @@ format or the command layer. The Windows package carries the newest version's no
   (mostly 1e-11 and better); the steady states of the plate to 2e-7 in ν̃. In 32-bit numbers U agrees to 9e-4, p to 2.2e-3 (transient steps at Courant numbers of 25) and ν̃ and ν_t to 5e-4 on the plate; on the first five
   iterations of the step, a violent start, ν̃ and ν_t are 3.9e-3 and 6.3e-3 off (the test allows 1e-2 there, ν_t = ν̃ f_v1 passing on the error of ν̃ up to threefold). Through the commands (`api/tests/fv_gpu_run.rs`,
   a ball in a block of cells, 40 steady iterations and 8 transient steps) the probes of the device and the CPU agree to 3e-6 of the largest probe (4e-5 for the pressure probe alone). Also: the shaders' 64-bit `log` is now exact for arguments beyond 1e±30 (it was off where f_w's argument falls below 1e-30, which gave 1e-7 errors in the first iteration of a case).
-- **Turbulent compressible flow: k-ω SST in the density-based solver, wall-resolved, on the CPU.** The density-based solver (shocks captured) ran inviscid and laminar flow; under **Flow** in the
+- **Turbulent compressible flow: k-ω SST in the density-based solver, wall-resolved.** The density-based solver (shocks captured) ran inviscid and laminar flow; under **Flow** in the
   solver's panel (and `physics.set` with `turbulence: k_omega_sst`) it now also runs Menter's k-ω SST (2003): the eddy viscosity adds to the viscosity in the stress, and c_p μ_t/Pr_t (Pr_t = 0.9)
   to the heat conduction; ρk and ρω are carried with the flow's mass flux (first order, so never negative) and stepped with the flow's Runge–Kutta stages, the destruction terms implicit. Walls
   are resolved to the bottom (k = 0, Menter's ω in the wall cells): **no wall functions**, so the first cell must be at y⁺ of about 1 (at most 2), which the automated mesh now sizes its prism layers
@@ -62,8 +77,25 @@ format or the command layer. The Windows package carries the newest version's no
   one, y⁺ on the plate, restart bit for bit), and the **supersonic flat plates of the NASA Turbulence Modeling Resource (2DZPH)** at Mach 2 and 5 against van Driest II and the Resource's CFL3D
   (SST-Vm): with the first cell at y⁺ about 1 the skin friction is 4.7 to 5.2 % below CFL3D's on all three plates (the same at Mach 2 and 5 and for wall temperatures of 1.7 to 5.5 times the
   free stream's, u⁺ 3 to 4 % high), 1.8 % below with the first cell a quarter as high (y⁺ 0.25, u⁺ 1.1 to 1.3 % high); the pressure-based solver's SST, which has the same wall cells, shows
-  the same dependence on the first cell (4.3 % low at y⁺ 1, 2.2 % at 0.25). Status partial. The GPU path follows.
+  the same dependence on the first cell (4.3 % low at y⁺ 1, 2.2 % at 0.25). Status partial.
   It has no transition model, no ⅔ρk terms and no compressibility correction (as the "m" variants of the Turbulence Modeling Resource).
+- **The density-based solver runs on the GPU: inviscid, laminar and k-ω SST flow, steady and in time.** The explicit solver for compressible flow (HLLC, HLLE, Rusanov and
+  AUSM+-up with their shock switch, the three limiters, hexahedral, tetrahedral and polyhedral meshes, slip, no-slip, held-temperature, heat-flux and sliding walls, free-stream,
+  outflow, pressure-outlet and stagnation-inlet boundaries, ρk and ρω, the global time step) is on the device (`GpuGas`, `fv/src/gpu/gas.rs` and `gas.wgsl`): an iteration or a time
+  step is one submission and one read-back of a few numbers, the state stays on the card, and the forces and wall reports come from the pressure, shear and heat flux of the wall
+  faces, the only numbers read back each step. **Run on** (Auto, GPU, CPU) is now a row of the density-based solver in Studio, the command layer and the MCP server: Auto takes
+  the GPU from 50 000 cells. The numbers are 64-bit (a card without 64-bit shader floats, or a software adapter, keeps the CPU unless you pick GPU); a case the device cannot take
+  (a viscosity law other than constant, Sutherland's or a power law, or an array too big for one buffer of the card) runs on the CPU and the output says why. Scenes, probes, volume
+  reports and restart files read the whole state; a restart file written on the GPU goes on on either device, and a run that loses the device goes on on the CPU from the state it
+  had. Measured on the software device (lavapipe) against the CPU in 64-bit numbers: the fields agree to at most 3.6e-14 after 20 to 120 iterations (a ramp, the four flux schemes,
+  a duct, Couette flow, the laminar plate with three wall heat conditions and three viscosity laws, tetrahedral and polyhedral meshes, Sod's tube in time; 1.4e-11 with k-ω SST,
+  0 for the decay of k and ω), the wall loads to 2.7e-14, the case solver's fields and the forces of 40 steps to 2.2e-14, and a ball in a tunnel through the commands (inviscid,
+  laminar, k-ω SST) to within 1e-8. On an RTX 4070 Ti (Direct3D 12 through WSL2) against the best of 4, 8, 16 and 32 threads of an i9-13900F the Mach 2 plate takes 3 to 9 times
+  less per iteration on 20 000 to 320 000 cells (k-ω SST: 5.8 ms on 80 000 cells against 41, 15.5 ms on 320 000 against 145, 15.9 ms on a 3D grid of 262 144 cells against 136;
+  4 to 7 times for laminar and inviscid flow; taking the forces every step adds 4 to 9 % at 320 000 cells and 10 to 30 % at 80 000), and the plate of the NASA Turbulence Modeling Resource at Mach 2
+  (20 000 iterations) runs in 51 s against 138 s, its skin friction equal to 2e-13. One array of the mesh must fit into one buffer that the driver lets a shader bind: 128 MiB
+  through WSL2's Direct3D 12 layer, about 0.6 million cells in 2D and 0.8 million in 3D in 64-bit numbers (the 1600 × 800 plate stays on the CPU, named). Test files
+  `fv/tests/gpu_gas.rs` and `api/tests/fv_gpu_run.rs`, benchmark `gpu_gas_bench`; the tables are in `VALIDATION.md` (Compressible flow on the GPU).
 - **The Eulerian two-fluid model on the GPU path is measured on a real graphics card.** On an NVIDIA GeForce RTX 4070 Ti (12 GB) through Direct3D 12 and Mesa's Dozen Vulkan layer in WSL2,
   a step of the bubble column of `gpu_eulerian_bench` at 524 288 cells takes 0.73 to 1.02 s in 64-bit numbers, 0.54 to 0.83 s with the mixed pressure solve and 0.22 to 0.28 s in 32-bit
   numbers (laminar, k-ω SST, ten size classes that break up and coalesce, heat, gas that expands), and 1.7 to 2.4 s (64-bit) at 1.47 million cells: **9 to 13 times faster than the CPU's 32
@@ -112,6 +144,21 @@ format or the command layer. The Windows package carries the newest version's no
   command buffers and submissions, and nothing for the first one of a command buffer; read-backs, buffer writes, map and unmap and object creation do not grow). `cargo run --release -p fluidcraft-fv --features gpu --example gpu_leak_probe -- --list`.
 
 ### Changed
+- **k-ω SST takes the cell mean of its ω sources next to walls: the skin friction on a resolved wall was 4 to 5 % low and is now within about 1 % of the references.**
+  The production and the destruction of ω were taken at the cell centre, but in the viscous sublayer ω = 6ν/(β₁y²), and the mean of the destruction over the second cell of
+  a mesh that grows by 12 % per cell is about 1.5 times its centre value, so the solution made up for it with an ω 20 to 30 % too high in the buffer layer and a ν_t too low.
+  Both sources now carry the mean of ω² over the cell's extent in the wall distance, divided by its value at the centre (exact for ω ∝ 1/y² and for ω ∝ 1/y, so the log layer's balance is kept; 1 in wall cells and
+  in cells whose centre is not strictly inside the range of the cell's faces, so that rounding in a tie of two wall distances cannot change the choice). The pressure-based
+  solver and the density-based solver share it, on the CPU and on the GPU (`turb.wgsl`, `gas.wgsl`). C_f at x = 0.97 on NASA's TMR plate against TMR's 0.0027174: −0.37 % with the
+  first cell at y⁺ 1 (was −4.3 %), −0.05 % at y⁺ 0.25 (−2.2 %), −0.04 % at y⁺ 0.05 (−0.8 %), −1.05 % at y⁺ 2 (−5.1 %); the density-based plates at Mach 2 and 5 are within 0.7 % of the
+  Resource's CFL3D at every station (they were 4.7 to 5.2 % low at y⁺ 1); on the backward-facing step C_f is within 0.4 % of CFL3D ahead of the step (was 6 % low) and the
+  reattachment is 0.04 to 0.09 H shorter, x_r/H 6.36 (coarse) and 6.40 (fine) against the experiment's 6.26 ± 0.10 and CFL3D's 6.54. The Stanton number of the heated plate rose with
+  the friction and lies +3.4 to +9.5 % above Kays & Crawford's correlation with a resolved wall (it was −0.5 to +5.7 %), as far from Reynolds' analogy as before; the correlation
+  rests on a 1/5-power friction law that is 3 to 5 % below TMR's C_f. The heated channel's friction with a resolved wall is Dean's within 1 % (it was 4.5 to 5.1 % low; with the wall
+  function 4.2 and 8.5 % high, was 3.1 and 7.2 %), and the heated-water comparison with the direct numerical simulation of Modesti & Ceci moved from +7.9 % to +8.7 % (the band is 10 %). `fv-flat-plate-sst` and `ns-sst-flat-plate-2dzph` are validated now; the backward-facing step and the heated plate
+  keep their status. **Runs with k-ω SST change** wherever cells touch a wall (hull, DES and SAS runs included; not measured there; on the 30-row plate with wall functions or all y⁺ C_f moved
+  by 1.7 points); the fingerprints of the SST runs in the guard tests were taken again and the limits of the SST plate, backstep and heated-plate tests were set to the new measurements.
+  The Wilcox k-ω, Reynolds-stress and EARSM models keep their sources at the cell centre (a follow-up). `cargo xtask check` was not run for this change. See [VALIDATION.md](VALIDATION.md).
 - **The central part of the DES blend is plain central differencing too.** The hybrid scheme of detached-eddy simulation (Travin et al. 2000) blends central
   differencing with linear upwind by the upwind weight σ of the model, and its central part was the bounded central scheme that LES had until 0.12.0 (its changelog entry says the DES blend was left open): it
   goes to upwind at every local extremum of the velocity and so damps resolved eddies by the speed of the mean flow wherever σ is small. Plain central differencing

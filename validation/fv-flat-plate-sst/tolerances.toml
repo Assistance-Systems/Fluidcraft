@@ -1,17 +1,20 @@
 # Runs as `cargo test --release -p fluidcraft-fv --test turbulence`. The tests assert:
-#   plate-from-inlet, 60 x 80, y+ 1:  |C_f / C_f,TMR - 1| < 3.5 %   (measured -2.67 %)
-#   TMR layout, 76 x 80, y+ 1:        |C_f / C_f,TMR - 1| < 5.5 %   (measured -4.30 %)
-# and, on both: converged (velocity residual < 1e-6, pressure < 1e-5), ν_t finite and >= 0,
-# max ν_t/ν > 100 (the boundary layer is turbulent, not laminar).
+#   plate-from-inlet, 60 x 80, y+ 1:  |C_f / C_f,TMR - 1| < 2.5 %   (measured +1.40 %)
+#   TMR layout, 76 x 80, y+ 1:        |C_f / C_f,TMR - 1| < 1.5 %   (measured -0.37 %)
+# and, on both: converged (velocity residual < 1e-6, pressure < 1e-5), nu_t finite and >= 0,
+# max nu_t/nu > 100 (the boundary layer is turbulent, not laminar).
 # `cargo test --release -p fluidcraft-fv --test wall_treatment` asserts:
-#   TMR layout, 76 x 80, y+ 1, all y+:          |C_f / C_f,TMR - 1| < 5.5 %   (measured -4.32 %)
-#   TMR layout, 76 x 30, y+ 40, all y+:         |C_f / C_f,TMR - 1| < 8 %     (measured -0.69 %)
-#   TMR layout, 76 x 30, y+ 40, wall functions: |C_f / C_f,TMR - 1| < 8 %     (measured -0.14 %)
+#   TMR layout, 76 x 80, y+ 1, all y+:          |C_f / C_f,TMR - 1| < 1.5 %   (measured -0.38 %)
+#   TMR layout, 76 x 30, y+ 40, all y+:         |C_f / C_f,TMR - 1| < 2 %     (measured +1.00 %)
+#   TMR layout, 76 x 30, y+ 40, wall functions: |C_f / C_f,TMR - 1| < 2.5 %   (measured +1.51 %)
 # and the mean wall y+ (below 2 on the fine mesh, above 20 on the coarse one).
-# Target for status "validated": within 3 % on TMR's layout at y+ 1 with a resolved wall.
+# Also measured, not asserted (probe runs, 4 000 to 6 000 iterations): TMR layout at y+ 0.05
+# -0.04 %, y+ 0.25 -0.05 %, y+ 2 -1.05 %, 160 rows at y+ 1 -0.25 %, 120 columns at y+ 1 -0.41 %.
+# Target for status "validated" (met 2026-12-19): within 3 % on TMR's layout at y+ 1 with a
+# resolved wall.
 [flat-plate]
-cf_rel_max_plate_from_inlet = 0.035
-cf_rel_max_tmr_layout = 0.055
-cf_rel_max_all_y_plus_fine = 0.055
-cf_rel_max_all_y_plus_coarse = 0.08
-cf_rel_max_wall_functions = 0.08
+cf_rel_max_plate_from_inlet = 0.025
+cf_rel_max_tmr_layout = 0.015
+cf_rel_max_all_y_plus_fine = 0.015
+cf_rel_max_all_y_plus_coarse = 0.02
+cf_rel_max_wall_functions = 0.025

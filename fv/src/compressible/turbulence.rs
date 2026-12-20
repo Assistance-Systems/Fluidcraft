@@ -20,7 +20,9 @@
 //!   next to a wall.
 //! * Their diffusion has the same least-squares face gradients as the viscous flux. The
 //!   diffusivity of ω between two cells is that of the near-wall profile ω ∝ 1/y², as in the
-//!   pressure-based model ([`crate::turbulence::sst::near_wall_flux`]).
+//!   pressure-based model ([`crate::turbulence::sst::near_wall_flux`]), and the production and
+//!   destruction of ω are their mean over the cell for the profile of ω around it
+//!   ([`crate::turbulence::sst::near_wall_source_factor`]).
 //! * The destruction terms (β* ω in the k equation, β ω in the ω equation) are treated
 //!   implicitly in each stage, per cell, so the stiff near-wall values of ω leave the time step
 //!   to the flow; the production and the cross-diffusion are explicit.
@@ -54,10 +56,10 @@ pub const PRANDTL_T: f64 = 0.9;
 
 /// A cell next to a no-slip wall.
 #[derive(Clone, Copy, Debug)]
-struct WallCell {
-    cell: usize,
+pub(crate) struct WallCell {
+    pub(crate) cell: usize,
     /// The wall's temperature, K, when it is held at one; None where the gas next to it sets it.
-    wall_temperature: Option<f64>,
+    pub(crate) wall_temperature: Option<f64>,
 }
 
 /// The state of the k-ω model of a run, [`Euler::turbulence`].
@@ -75,7 +77,8 @@ pub struct Sst {
     pub inflow: Vec<Option<Inflow>>,
     /// The smallest k (m²/s²) and ω (1/s) the equations keep.
     pub floor: [f64; 2],
-    walls: Vec<WallCell>,
+    /// The cells next to a no-slip wall (where ω is held).
+    pub(crate) walls: Vec<WallCell>,
 }
 
 /// What [`Sst::closure`] finds from the flow and the model's variables at one stage.
@@ -301,6 +304,14 @@ impl Sst {
                 (std::array::from_fn(|i| dot(a[i], b[0])), std::array::from_fn(|i| dot(a[i], b[1])))
             })
             .unzip();
+        // the sources of ω as their mean over each cell for the profile of ω around it, like the
+        // pressure-based model's ([`crate::turbulence::sst::near_wall_source_factor`])
+        let mut held = vec![false; n];
+        for wall in &self.walls {
+            held[wall.cell] = true;
+        }
+        let omega_cells: Vec<f64> = spec.iter().map(|v| v[1]).collect();
+        let mean = crate::turbulence::sst::near_wall_source_factor(m, &self.distance, &omega_cells, &held);
         let rows: Vec<Row> = (0..n)
             .into_par_iter()
             .map(|c| {
@@ -336,8 +347,8 @@ impl Sst {
                     mu_t,
                     f1,
                     gamma: [mu + blend(SIGMA_K) * mu_t, mu + blend(SIGMA_W) * mu_t],
-                    src: [mu_t * strain, blend(GAMMA) * rho * strain + cross.max(0.0)],
-                    sink: [BETA_STAR * om, blend(BETA) * om + (-cross).max(0.0) / (rho * om)],
+                    src: [mu_t * strain, blend(GAMMA) * rho * strain * mean[c] + cross.max(0.0)],
+                    sink: [BETA_STAR * om, blend(BETA) * om * mean[c] + (-cross).max(0.0) / (rho * om)],
                 }
             })
             .collect();

@@ -8,13 +8,13 @@ reynolds_step_height = 36000.0
 step_height = 1.0
 nu = 2.7778e-5
 u_inlet = 0.95
-u_ref = "speed at the centre of the channel at x/H = -4 (0.999 with u_inlet 0.95); C_f, C_p and u are on it"
+u_ref = "speed at the centre of the channel at x/H = -4 (1.005 with u_inlet 0.95); C_f, C_p and u are on it"
 compressibility = "incompressible (TMR runs M = 0.128)"
 # TMR's free stream in units of the speed of sound a = U_ref / 0.128: k = 9e-9 a², ω = 1e-6 a²/ν
 # (Tu = 0.061 %, ν_t/ν = 0.009)
 k_inf = 5.493e-7
 omega_inf = 2.197
-model = "k-ω SST (Menter et al. 2003); wall treatments LowYPlus and AllYPlus"
+model = "k-ω SST (Menter et al. 2003) with the cell mean of the ω sources next to walls; wall treatments LowYPlus and AllYPlus"
 convection_momentum = "linearUpwind"
 convection_k_omega = "limitedLinear (TVD)"
 alpha_u = 0.8
@@ -56,7 +56,7 @@ leading_edge_cell = 1.0
 step_column = 2.0e-3
 step_growth = 1.2
 bubble_spacing = 0.124
-y_plus_mean = 0.96
+y_plus_mean = 1.00
 
 [[run]]
 name = "fine"
@@ -68,7 +68,7 @@ leading_edge_cell = 0.5
 step_column = 1.0e-3
 step_growth = 1.0954
 bubble_spacing = 0.062
-y_plus_mean = 0.49
+y_plus_mean = 0.50
 # Each iteration moves the solution less on this grid: the recovery's wall shear has to stay
 # within half the band over twice the window.
 settle_window = 600

@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+cylinder_2d1,C_D,5.57953523384,5.57,5.59,"Schäfer & Turek (1996), Notes Numer. Fluid Mech. 52, 547-566, Table 3 (band); value: FEATFLOW high-accuracy benchmark results for 2D-1 (featflow.de, public); the same reference as fv-cylinder-2d1"
+cylinder_2d1,delta_p,0.11752016697,0.1172,0.1176,"Schäfer & Turek (1996), Table 3 (band); value: FEATFLOW benchmark results 2D-1"
+cylinder_2d2,C_D_max,3.2200,3.22,3.24,"Schäfer & Turek (1996), Table 4 (band); value: FEATFLOW finest-level results 2D-2; the same reference as fv-cylinder-2d2"
+cylinder_2d2,C_L_max,0.9859,0.985,1.01,"Schäfer & Turek (1996), Table 4 band [0.99, 1.01] widened to include FEATFLOW high-resolution value 0.9859"
+cylinder_2d2,Strouhal,0.30188,0.295,0.305,"Schäfer & Turek (1996), Table 4 (band); value: FEATFLOW finest-level results 2D-2"
+# The low-Mach limit's own reference is the incompressible solver on the same mesh (fv-cylinder-2d1, fv-cylinder-2d2, fv-cavity-re100): the gas must give its numbers, see tolerances.toml.
+cavity,u_on_centre_line_difference,0,,,"The incompressible solver's centre-line speed at the heights of Ghia, Ghia & Shin (1982), Table I (fv-cavity-re100)"

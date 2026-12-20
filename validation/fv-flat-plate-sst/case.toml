@@ -44,7 +44,7 @@ wall_treatments = ["all_y_plus", "wall_functions"]
 
 [harness]
 solver = "fv"
-status = "partial"
+status = "validated"
 work_package = "VAL-03"
 tests = "Turbulent boundary layer with k-ω SST: skin friction at x = 0.97, natural turbulent onset behind a symmetry plane"
 doc = "VALIDATION.md#k-ω-sst-zero-pressure-gradient-flat-plate"

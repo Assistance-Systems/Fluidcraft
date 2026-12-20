@@ -73,7 +73,7 @@ discussion: [VALIDATION.md](../../VALIDATION.md#spalartallmaras-zero-pressure-gr
 `tolerances.toml` lists them; the tests in `fv/tests/turbulence_sa.rs` assert them. Each sits
 about 1 % above the measured error: 1.5 % for TMR's layout at y+ 1 (low y+ and all y+), 1 % at
 y+ 0.25, 3.5 % for the plate from the inlet (a different mesh, with the leading edge on the
-inlet; it sits about 1.7 % above TMR's layout with SST too), 3 % along the plate against the
+inlet; it sits about 1.8 % above TMR's layout with SST too), 3 % along the plate against the
 compressible CFL3D result, 2 % for the wall laws at y+ 30–100 (all y+ at y+ 40, wall functions
 at y+ 30 and 100), and in the buffer layer with all y+ 3 % at y+ 20 and 6 % at y+ 10. The
 tests at y+ 10–100 also check that u_τ, y+ and the wall viscosity on every wall face satisfy

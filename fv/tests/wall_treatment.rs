@@ -26,20 +26,22 @@ fn run(mesh: fluidcraft_mesh::PolyMesh, treatment: WallTreatment, iterations: us
 fn all_y_plus_matches_the_resolved_wall_on_a_fine_mesh() {
     let (cf, yp) = run(tmr_mesh(16, 60, 80, 1.0), WallTreatment::AllYPlus, 4000);
     assert!(yp.2 < 2.0, "the mesh resolves the sublayer: mean y+ {}", yp.2);
-    // low y+ gives −4.3 % on this mesh
-    assert!((cf / CF_TMR_SST_097 - 1.0).abs() < 0.055, "C_f {cf}");
+    // low y+ gives −0.4 % on this mesh (−4.3 % before SST took the cell mean of its ω sources next to walls)
+    assert!((cf / CF_TMR_SST_097 - 1.0).abs() < 0.015, "C_f {cf}");
 }
 
 #[test]
 fn all_y_plus_on_a_coarse_mesh() {
     let (cf, yp) = run(tmr_mesh(16, 60, 30, 40.0), WallTreatment::AllYPlus, 4000);
     assert!(yp.2 > 20.0, "coarse mesh: mean y+ {}", yp.2);
-    assert!((cf / CF_TMR_SST_097 - 1.0).abs() < 0.08, "C_f {cf}");
+    // measured +1.0 % (−0.7 % before SST took the cell mean of its ω sources next to walls)
+    assert!((cf / CF_TMR_SST_097 - 1.0).abs() < 0.02, "C_f {cf}");
 }
 
 #[test]
 fn wall_functions_at_high_y_plus() {
     let (cf, yp) = run(tmr_mesh(16, 60, 30, 40.0), WallTreatment::WallFunctions, 4000);
     assert!(yp.2 > 20.0, "coarse mesh: mean y+ {}", yp.2);
-    assert!((cf / CF_TMR_SST_097 - 1.0).abs() < 0.08, "C_f {cf}");
+    // measured +1.5 % (−0.1 % before SST took the cell mean of its ω sources next to walls)
+    assert!((cf / CF_TMR_SST_097 - 1.0).abs() < 0.025, "C_f {cf}");
 }

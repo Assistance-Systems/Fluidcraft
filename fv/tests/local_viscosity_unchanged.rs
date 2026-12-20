@@ -161,15 +161,20 @@ const REFERENCE_PLATFORM: bool = cfg!(all(target_os = "linux", target_env = "gnu
 /// "les smagorinsky", "les dynamic") and the three DES runs ("sst ddes", "sst iddes", "sa ddes"): LES took plain central differencing for
 /// the momentum on 2026-12-18 (it had the bounded central scheme), and so did the central part of the DES blend, so their fingerprints were
 /// taken again then (the LES ones were 0xc2d8126e293f63f7, 0xd9d7c1c2243a042c and 0x4b5182b8210d6e78, the DES ones 0x9c7012b50d92584e,
-/// 0x45dd368b7f667b0a and 0xd4bd9c39e916cd8b); every other run, SAS and the steady ones among them, kept its fingerprint.
+/// 0x45dd368b7f667b0a and 0xd4bd9c39e916cd8b); every other run, SAS and the steady ones among them, kept its fingerprint then. On 2026-12-19
+/// the runs with k-ω SST (the first seven, SAS, and the SST-DDES and -IDDES runs) were taken again, when SST took the cell mean of its
+/// ω sources next to walls (the first seven were 0xee4cc7736ccf1433, 0xeeec88e1d52cb1b, 0xdfff6bf3eace9016, 0x87668b0e7d3f1182,
+/// 0x6e72f549f9d804ee, 0x40fdfaad676d84a7 and 0x659741afff14960d, SAS 0x7ed9d17825937862, the DES runs 0x599b5b78f2ab0177 and
+/// 0x29eaacb7fd035da2); the runs with Spalart–Allmaras, the k-ε models, Wilcox's k-ω, EARSM, the Reynolds stress model, LES and laminar
+/// flow kept theirs.
 const BEFORE: [u64; 27] = [
-    0xee4cc7736ccf1433,
-    0xeeec88e1d52cb1b,
-    0xdfff6bf3eace9016,
-    0x87668b0e7d3f1182,
-    0x6e72f549f9d804ee,
-    0x40fdfaad676d84a7,
-    0x659741afff14960d,
+    0x6dd88a95fe6dee15,
+    0xfb4e9ad2aa97c6e9,
+    0xc74ad9def9fa0335,
+    0x1f26bb856672b35a,
+    0x6b559d8b517d5016,
+    0xa4900ef98a802a97,
+    0xfc66bd244c551654,
     0x54c857fccd6f8de9,
     0x54c857fccd6f8de9,
     0x687030c076f9d643,
@@ -182,12 +187,12 @@ const BEFORE: [u64; 27] = [
     0x4c128625fe9f6df1,
     0x6eed606bcb02678c,
     0x8ca3ddefcbbe3d85,
-    0x7ed9d17825937862,
+    0x8c122de1dcfd0f5,
     0xaaf15c0eb0e2a09b,
     0x3d8c1b4870cf5c30,
     0xb750dc5664bd400d,
-    0x599b5b78f2ab0177,
-    0x29eaacb7fd035da2,
+    0x4bab31fc4eb99397,
+    0xf84c8faed94d5930,
     0x743746bead5a8611,
     0xac8328c6a07f4f5f,
 ];

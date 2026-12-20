@@ -1,0 +1,46 @@
+id = "fv-gas-low-mach-limit"
+title = "Ideal gas of the pressure-based solver at low Mach number against the incompressible solver: DFG cylinders 2D-1 and 2D-2, lid-driven cavity"
+
+gas = "air, ideal gas, 101 325 Pa and 300 K, constant kinematic viscosity as the incompressible case (1e-3 m^2/s for the cylinder, 0.01 for the cavity), Prandtl number 0.71; the speed of the incompressible case is the gas's Mach number 0.0043 (cylinder, at the peak of the inlet profile) and 0.003 (cavity lid)"
+cylinder = "DFG benchmark 2D-1 and 2D-2 (Schaefer & Turek 1996): channel 2.2 m x 0.41 m, cylinder of diameter 0.1 m, Re 20 and 100; the coarse mesh of the incompressible cases fv-cylinder-2d1 and fv-cylinder-2d2 (tests/data/dfg_h010.msh)"
+cavity = "lid-driven cavity at Re 100 (Ghia, Ghia & Shin 1982), 32 x 32 cells, closed on all sides"
+street = "2D-2 from rest, BDF2, steps of 0.01 s / f; the inlet speed rises at once (Mach 0.0043) or over 6 s of incompressible time (the faster runs, f = 20 and 70: Mach 0.06 and 0.2 at the inlet's mean speed)"
+
+[harness]
+solver = "fv"
+status = "validated"
+work_package = "Model 2: pressure-based solver for all Mach numbers"
+tests = "The gas at a Mach number of a few thousandths against the incompressible solver (cylinder 2D-1 and the cavity to a millionth, the cylinder's vortex street to a thousandth) and against the published DFG values (2D-1 within 0.5 %), then the same street at Mach 0.06 and 0.2: the difference to the incompressible fluid grows as the square of the Mach number"
+doc = "VALIDATION.md#compressible-pressure-based-low-mach-limit-dfg-cylinders-and-cavity"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "dfg-2d1-coarse"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "compressible_pb"
+filter = "the_gas_at_a_mach_number_of_a_thousandth_is_the_incompressible_cylinder_flow"
+
+[[harness.run]]
+grid = "cavity-32x32"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "compressible_pb"
+filter = "the_gas_in_a_closed_cavity_at_low_mach_number_is_the_incompressible_flow"
+
+[[harness.run]]
+grid = "dfg-2d2-mach-0.004"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "compressible_pb"
+filter = "the_gas_sheds_the_vortex_street_of_the_incompressible_cylinder_at_a_low_mach_number"
+ignored = true
+
+[[harness.run]]
+grid = "dfg-2d2-mach-0.06-and-0.2"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "compressible_pb"
+filter = "the_gas_sheds_a_vortex_street_at_a_mach_number_of_a_fifth"
+ignored = true
+# Runs as `cargo test --release -p fluidcraft-fv --test compressible_pb <filter>` (`-- --ignored` for the two vortex streets: about 6 and 17 minutes); the tests assert the tolerances.
