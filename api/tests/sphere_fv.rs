@@ -18,7 +18,7 @@ use fluidcraft_case::solver::Solver;
 use serde_json::json;
 
 /// The default sphere case at `speed`, its automated mesh coarsened to `base_size`.
-fn sphere(speed: f64, model: &str, base_size: f64) -> (fluidcraft_fv::solver::FvSolver, usize) {
+fn sphere_inputs(speed: f64, model: &str, base_size: f64) -> (fluidcraft_case::setup::Setup, String, fluidcraft_mesh::PolyMesh) {
     let dir = std::env::temp_dir().join(format!("fluidcraft-sphere-fv-{}-{model}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let stl = dir.join("ball.stl");
@@ -54,14 +54,16 @@ fn sphere(speed: f64, model: &str, base_size: f64) -> (fluidcraft_fv::solver::Fv
         "the wall has prism layers: {:?}",
         auto.layers
     );
-    let n = auto.mesh.n_cells();
     let mut case = s.case.clone();
     case.sync_setup();
     let region = case.setup.regions.get(0).unwrap().name.clone();
-    (
-        fluidcraft_fv::solver::FvSolver::new(&case.setup, &region, auto.mesh).unwrap(),
-        n,
-    )
+    (case.setup, region, auto.mesh)
+}
+
+fn sphere(speed: f64, model: &str, base_size: f64) -> (fluidcraft_fv::solver::FvSolver, usize) {
+    let (setup, region, mesh) = sphere_inputs(speed, model, base_size);
+    let n = mesh.n_cells();
+    (fluidcraft_fv::solver::FvSolver::new(&setup, &region, mesh).unwrap(), n)
 }
 
 fn drag(solver: &fluidcraft_fv::solver::FvSolver, speed: f64) -> f64 {
@@ -178,9 +180,12 @@ fn cell_quality_remediation_sphere() {
     let gpu = std::env::var_os("FC_CQR_SPHERE_GPU").is_some();
     let speed = 17.1;
     let steps = fluidcraft_fv::solver::LIMITED_START + 40;
+    // Mesh once. Each run owns the same geometry and starts with fresh solver fields.
+    let (setup, region, mesh) = sphere_inputs(speed, "k_omega_sst", 0.5);
+    let n = mesh.n_cells();
     let mut reference = None;
-    for enabled in [false, true] {
-        let (mut s, n) = sphere(speed, "k_omega_sst", 0.5);
+    for (enabled, input) in [(false, mesh.clone()), (true, mesh)] {
+        let mut s = fluidcraft_fv::solver::FvSolver::new(&setup, &region, input).unwrap();
         let mesh = &s.flow.m.mesh;
         let geometry = (mesh.points().to_vec(), mesh.owner().to_vec(), mesh.neighbour().to_vec(), mesh.face_areas().to_vec());
         if let Some(previous) = &reference {
