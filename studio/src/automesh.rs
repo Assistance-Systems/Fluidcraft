@@ -153,7 +153,7 @@ fn word_row(ui: &mut egui::Ui, r: &PlanRow, explain: &str, out: &mut Vec<Change>
         "adaptive_quality" => {
             let mut enabled = now == "on";
             if ui.checkbox(&mut enabled, "Enabled").on_hover_text(explain).changed() {
-                out.push((r.field, enabled.then(|| serde_json::json!(true))));
+                out.push((r.field, enabled.then_some(serde_json::json!(true))));
             }
             return true;
         }

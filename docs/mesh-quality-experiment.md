@@ -1,5 +1,9 @@
 # Mesh quality at the prism interface
 
+The [adaptive quality follow-up](adaptive-mesh-quality.md) integrates the
+wall correction and reports new timings, checks and Studio controls. The
+original reference measurements below describe the earlier experiment.
+
 Reproduction on `main` at `7b6cab0`. Solver comparison at `aca88d0` on
 `codex/fv-solver-performance-4b3ad45`. No solver or turbulence settings change.
 The volume pass is an explicit experiment. The default mesher never calls it.
@@ -170,10 +174,8 @@ the 72 measured IDs as input. The fixed topology experiment remains separate.
 The 45-pass case preserved coverage, gave fewer thinned points and had the
 lowest mean angle of these three refined meshes. It changes the realised
 first layer. The extra 2,136 cells (+3.59%) and the new distribution of
-wall positions need a flow comparison. Move the coarse-wall test into
-octree balancing next, so a flagged leaf can split before full mesh assembly.
-The test's zone list and second octree build are a prototype. The current
-per-leaf scan of all zones will not scale to large assemblies.
+wall positions need a flow comparison. The original zone list and second octree build remain as a control.
+The opt-in implementation splits leaves directly before polygon assembly.
 
 ## Timings and repeatability
 
@@ -252,11 +254,9 @@ a normal. It reports the offending indices before any flow calculation.
 Studio already colours meshes by volume change. Select **Colour by → Volume
 change**, then **Show bad cells**. With no metric selected the legacy count
 applies. The mesh check already lists the worst cell centres per metric.
-The next useful UI changes are a pre-run histogram fed by the mesh fields
-(`studio/src/xyplot.rs` currently uses flow fields), selecting both cells of a
-jump from the table and showing the stage, layer and before/after values.
-Plot the reciprocal too, so 0.00622 reads as about 161:1. Recommend local
-surface refinement only when a small interface persists after safe moves.
+The follow-up adds pre-run histograms and a separate 3D view of the
+worst volume pair, including its reciprocal ratio. Stage and layer analysis
+and before/after comparisons are available in the sphere regression log.
 
 Start the next validation set with a wedge, a tapered clearance, a concave
 corner and a curved multi-part case. Record covered wall area, minimum

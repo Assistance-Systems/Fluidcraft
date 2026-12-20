@@ -910,7 +910,7 @@ fn recover_first(
     }) {
         for f in patch.faces() {
             for &p in mesh.face(f) {
-                if p >= np && (p - np) % n != 0 {
+                if p >= np && !(p - np).is_multiple_of(n) {
                     fixed[(p - np) / n] = true;
                 }
             }
