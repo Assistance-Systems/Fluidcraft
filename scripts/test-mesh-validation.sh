@@ -12,9 +12,9 @@ mode="${1:---geometry}"
 if (( $# )); then shift; fi
 case "$mode" in
     --scaling) ;;
-    --geometry|--transition|--laminar|--sst|--graded)
+    --geometry|--transition|--laminar|--sst|--graded|--sizing|--screen|--transient)
         if (( $# )); then echo "Unexpected argument $1" >&2; exit 2; fi ;;
-    *) echo 'Usage: bash scripts/test-mesh-validation.sh [--geometry | --transition | --laminar | --sst | --graded | --scaling [--adaptive] [--no-layers] [N ...]]' >&2; exit 2 ;;
+    *) echo 'Usage: bash scripts/test-mesh-validation.sh [--geometry | --transition | --laminar | --sst | --graded | --sizing | --screen | --transient | --scaling [--adaptive] [--no-layers] [N ...]]' >&2; exit 2 ;;
 esac
 export FC_MESH_REPORT
 FC_MESH_REPORT="$(mktemp -d "${TMPDIR:-/tmp}/fluidcraft-validation.XXXXXXXX")"
@@ -29,7 +29,13 @@ test_opts=(--ignored --nocapture --test-threads=1 --exact)
         --scaling)
             cargo run "${opts[@]}" -p fluidcraft-fv --example mesh_scaling -- "$@" ;;
         --geometry)
-            cargo test "${opts[@]}" -p fluidcraft-fv --test mesh_challenges -- --nocapture --test-threads=1 ;;
+            cargo test "${opts[@]}" -p fluidcraft-fv --test mesh_challenges --test mesh_clearance -- --nocapture --test-threads=1 ;;
+        --sizing)
+            cargo test "${opts[@]}" -p fluidcraft-api --test mesh_sizing -- "${test_opts[@]}" size_sphere ;;
+        --screen|--transient)
+            target=screen_transient_grids
+            if [[ "$mode" == --transient ]]; then target=transient_sphere; fi
+            cargo test "${opts[@]}" -p fluidcraft-api --test mesh_transient -- "${test_opts[@]}" "$target" ;;
         --transition)
             cargo test "${opts[@]}" -p fluidcraft-api --test mesh_transition -- "${test_opts[@]}" sphere_handoff ;;
         --laminar|--sst|--graded)
