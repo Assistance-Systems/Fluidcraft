@@ -532,6 +532,8 @@ impl RansModel for KOmegaSst {
 /// to rounding on any graded mesh. The factor is at least 1 and at most that of the exact
 /// profile at the cell's wall distances, so it only acts where ω really falls off like a power
 /// of y from a wall; `held` marks the cells that are not solved.
+// The guards `!(x > 0.0)` are meant as they stand: a NaN has to fail them (and give the factor 1), which `x <= 0.0` would not do.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
 pub fn near_wall_source_factor(m: &FvMesh, y: &[f64], omega: &[f64], held: &[bool]) -> Vec<f64> {
     let n = m.n_cells();
     let (own, nb, ni) = (m.mesh.owner(), m.mesh.neighbour(), m.n_internal());
