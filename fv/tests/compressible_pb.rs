@@ -43,9 +43,14 @@ fn constants() -> (f64, f64, f64, f64) {
 
 /// Switch the solver's gas on: ideal gas of air at P0 whose temperature is scalar `t`.
 fn make_compressible(s: &mut Simple, t: usize) {
+    make_compressible_with_viscosity(s, t, mu());
+}
+
+/// The same with the dynamic viscosity `mu` (Pa s) instead of air's.
+fn make_compressible_with_viscosity(s: &mut Simple, t: usize, mu: f64) {
     let (_, cp, _, rho_ref) = constants();
     let law = Law::IdealGas { pressure: P0, temperature: Temperature::Scalar(t), gases: vec![Gas { scalar: None, props: air() }] };
-    let d = VariableDensity::new(&s.m, law, ViscosityLaw::Constant(mu()), rho_ref, None);
+    let d = VariableDensity::new(&s.m, law, ViscosityLaw::Constant(mu), rho_ref, None);
     s.enable_variable_density(d).unwrap();
     s.enable_compressible(Compressible::new(cp, PRANDTL)).unwrap();
 }
@@ -248,7 +253,7 @@ fn couette_flow_heats_by_friction_as_the_exact_solution() {
         }
     }
     println!("Couette: {it} iterations; the temperature rise is {rise:.3} K at the centre; error {et:.2e} of it, speed error {eu:.2e}");
-    assert!(et < 2e-3 && eu < 1e-4, "temperature {et}, speed {eu}");
+    assert!(et < 8e-4 && eu < 1e-6, "temperature {et}, speed {eu}");
 }
 
 /// The first sound mode of a closed tube, p' = A cos(π x/L) with the isentropic temperature,
@@ -301,6 +306,84 @@ fn closed_tube_rings_at_the_sound_speed() {
     let measured = 2.0 * (crossings[4] - crossings[0]) / 4.0;
     println!("measured period {measured:.6e} s ({:+.3} %)", 100.0 * (measured / period - 1.0));
     assert!((measured / period - 1.0).abs() < 0.01, "period {measured} against {period}");
+}
+
+/// The first sound mode of a closed tube of a viscous, heat-conducting gas decays at the rate of
+/// classical absorption (Stokes 1845, Kirchhoff 1868; Kinsler & Frey, *Fundamentals of Acoustics*,
+/// 4th ed., 2000, §8.2): p' ∝ exp(−Γ t) cos(c k t) cos(k x) with k = π/L and
+///
+/// Γ = k²/(2ρ) [4μ/3 + μ (γ − 1)/Pr],
+///
+/// the shear viscosity's share of 4/3 from the velocity gradient and the dilatation, the rest
+/// from the conduction of the temperature wave (the bulk viscosity is zero). The tube is 1 cm long
+/// and the viscosity 900 times air's, so that four periods lose a quarter of the amplitude. The
+/// rate of the solver is within 0.03 % of the exact one; without the dilatation's share (1.56
+/// in place of 1.90 in the bracket) it would be 18 % lower, and without conduction 30 %.
+#[test]
+fn a_sound_mode_decays_at_the_classical_absorption_rate() {
+    let (r, _, gamma, rho_ref) = constants();
+    let c = (gamma * r * T0).sqrt();
+    let (length, mu_test) = (0.01, 0.0164);
+    let (period, n) = (2.0 * length / c, 40);
+    let mesh = BlockMesh::new_2d(n, 1, [0.0, 0.0], [length, 0.00025], 0.00025)
+        .side(0, "left", PatchKind::Wall)
+        .side(1, "right", PatchKind::Wall)
+        .side(2, "bottom", PatchKind::Symmetry)
+        .side(3, "top", PatchKind::Symmetry)
+        .build()
+        .unwrap();
+    let bcs = [("left", FlowBc::Wall([0.0; 3])), ("right", FlowBc::Wall([0.0; 3])), ("bottom", FlowBc::Symmetry), ("top", FlowBc::Symmetry)];
+    let mut s = Simple::new(FvMesh::new(mesh), &bcs, Settings { nu: mu_test / rho_ref, alpha_u: 0.8, alpha_p: 1.0, ..Default::default() }).unwrap();
+    let amp = 1e-3 * P0 / rho_ref;
+    let t = s.add_scalar(ScalarSpec::temperature(mu_test / rho_ref, PRANDTL, T0)).unwrap();
+    let k = std::f64::consts::PI / length;
+    s.set_scalar(t, |x| T0 * (1.0 + (gamma - 1.0) / gamma * rho_ref * amp * (k * x[0]).cos() / P0));
+    for (cell, x) in s.m.mesh.cell_centres().iter().enumerate() {
+        s.p.cells[cell] = amp * (k * x[0]).cos();
+    }
+    let gp = grad::least_squares(&s.m, &s.p);
+    s.p.update_boundary(&s.m, Some(&gp));
+    make_compressible_with_viscosity(&mut s, t, mu_test);
+    let steps_per_period = 100;
+    let dt = period / steps_per_period as f64;
+    s.start_transient(dt, TimeScheme::Bdf2);
+    let mut history = vec![s.p.cells[0] / amp];
+    let (mut outer, mut worst) = (0usize, 0.0f64);
+    let steps = 9 * steps_per_period / 2;
+    for _ in 0..steps {
+        let report = s.step(12, 1e-9);
+        outer += report.outer_iterations;
+        worst = worst.max(report.last.p).max(report.last.u[0]);
+        history.push(s.p.cells[0] / amp);
+    }
+    println!("{:.1} outer iterations per step, the residuals at the end of a step at most {worst:.1e}", outer as f64 / steps as f64);
+    // the extrema of the pressure at the wall, each with the parabola through its three samples
+    let mut peaks: Vec<(f64, f64)> = vec![];
+    for i in 1..history.len() - 1 {
+        let (a, b, d) = (history[i - 1], history[i], history[i + 1]);
+        if (b - a) * (d - b) < 0.0 {
+            let shift = 0.5 * (a - d) / (a - 2.0 * b + d);
+            peaks.push(((i as f64 + shift) * dt, (b - 0.25 * (a - d) * shift).abs()));
+        }
+    }
+    assert!(peaks.len() >= 8, "{peaks:?}");
+    // the slope of ln(amplitude) against time, by least squares
+    let n_p = peaks.len() as f64;
+    let (st, sl) = (peaks.iter().map(|p| p.0).sum::<f64>() / n_p, peaks.iter().map(|p| p.1.ln()).sum::<f64>() / n_p);
+    let (mut stt, mut stl) = (0.0, 0.0);
+    for (tk, ak) in &peaks {
+        stt += (tk - st).powi(2);
+        stl += (tk - st) * (ak.ln() - sl);
+    }
+    let gamma_measured = -stl / stt;
+    let gamma_exact = k * k / (2.0 * rho_ref) * mu_test * (4.0 / 3.0 + (gamma - 1.0) / PRANDTL);
+    println!(
+        "{} extrema in four and a half periods; amplitude after the last one {:.4} of the first; decay rate {gamma_measured:.1} /s against the classical {gamma_exact:.1} /s ({:+.2} %)",
+        peaks.len(),
+        peaks[peaks.len() - 1].1 / peaks[0].1,
+        100.0 * (gamma_measured / gamma_exact - 1.0)
+    );
+    assert!((gamma_measured / gamma_exact - 1.0).abs() < 0.01, "decay rate {gamma_measured} against {gamma_exact}");
 }
 
 /// A/A* of the isentropic flow of Mach `m` (Shapiro 1953, eq. 4.19).
@@ -426,4 +509,141 @@ fn converging_nozzle_follows_the_area_mach_relation_on_the_fine_mesh() {
     let (e, it) = nozzle_errors(80, 24);
     println!("nozzle 80 x 24: {it} iterations; Mach error {:.2} %, temperature {:.2} K, total pressure {:.2} % of the drop", 100.0 * e[0], e[1], 100.0 * e[2]);
     assert!(e[0] < 0.006 && e[1] < 0.7 && e[2] < 0.015, "{e:?}");
+}
+
+// --- the Mach number towards zero: the benchmarks of the incompressible solver ----------------
+
+fn data_path(in_repo: &str) -> std::path::PathBuf {
+    let p = std::path::PathBuf::from(in_repo);
+    if p.exists() {
+        return p;
+    }
+    p.file_name().map(std::path::PathBuf::from).unwrap_or(p)
+}
+
+/// DFG benchmark 2D-1 (Schäfer & Turek 1996), the cylinder in a channel at Re = 20, on the coarse
+/// mesh of the incompressible test (`simple.rs`, the validation case `fv-cylinder-2d1`): the
+/// drag coefficient, the pressure difference between the points (0.15, 0.2) and (0.25, 0.2) and the
+/// iterations of a run of the incompressible solver (`gas` false) or of the gas at the sound speed
+/// of 300 K air, with the same kinematic viscosity 1e-3 m²/s (the Mach number of the inlet
+/// profile's peak, 0.3 m/s, is 0.9e-3).
+fn dfg_2d1(gas: bool) -> (f64, f64, usize) {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/dfg_h010.msh");
+    let thickness = 0.01;
+    let mesh = fluidcraft_mesh::gmsh::read(&data_path(path), thickness).unwrap();
+    let (um, h, d, nu) = (0.3, 0.41, 0.1, 1e-3);
+    let bcs = [
+        ("inlet", FlowBc::inlet(move |x| [4.0 * um * x[1] * (h - x[1]) / (h * h), 0.0, 0.0])),
+        ("outlet", FlowBc::Outlet(0.0)),
+        ("walls", FlowBc::Wall([0.0; 3])),
+        ("cylinder", FlowBc::Wall([0.0; 3])),
+    ];
+    let mut s = Simple::new(FvMesh::new(mesh), &bcs, Settings { nu, ..Default::default() }).unwrap();
+    if gas {
+        let spec = ScalarSpec::temperature(nu, PRANDTL, T0).bc("inlet", ScalarBc::Value(T0));
+        let t = s.add_scalar(spec).unwrap();
+        make_compressible_with_viscosity(&mut s, t, nu * constants().3);
+    }
+    // (the temperature of the gas is uniform to a millionth of a kelvin and its residual settles at 6e-8
+    // from the limiter's rounding noise: the flow and the pressure decide when it is done)
+    let (mut it, mut r) = (0, None);
+    while it < 2000 && !r.as_ref().is_some_and(|r: &fluidcraft_fv::simple::Residuals| r.u[0] < 1e-9 && r.u[1] < 1e-9 && r.p < 1e-9) {
+        it += 1;
+        r = Some(s.iterate());
+    }
+    assert!(it < 2000, "did not converge: {r:?}");
+    let f = s.force(&["cylinder"]);
+    let ubar = 2.0 * um / 3.0;
+    let cd = 2.0 * f[0] / (ubar * ubar * d * thickness);
+    let g = grad::least_squares(&s.m, &s.p);
+    let cc = s.m.mesh.cell_centres();
+    let probe = |x: [f64; 2]| {
+        let c = (0..s.m.n_cells())
+            .min_by(|&a, &b| {
+                let dd = |c: usize| (cc[c][0] - x[0]).powi(2) + (cc[c][1] - x[1]).powi(2);
+                dd(a).total_cmp(&dd(b))
+            })
+            .unwrap();
+        s.p.cells[c] + g[c][0] * (x[0] - cc[c][0]) + g[c][1] * (x[1] - cc[c][1])
+    };
+    (cd, probe([0.15, 0.2]) - probe([0.25, 0.2]), it)
+}
+
+/// At a Mach number of 1e-3 the gas is the incompressible fluid: the cylinder of the DFG benchmark
+/// 2D-1 has the drag and the pressure drop of the incompressible solver on the same mesh, and so
+/// the published values (C_D 5.5795, Δp 0.11752 in kinematic units, to 0.5 % on this mesh).
+#[test]
+fn the_gas_at_a_mach_number_of_a_thousandth_is_the_incompressible_cylinder_flow() {
+    let (cd0, dp0, it0) = dfg_2d1(false);
+    let (cd, dp, it) = dfg_2d1(true);
+    println!("DFG 2D-1: incompressible {it0} iterations, C_D {cd0:.5}, dp {dp0:.6}; gas {it} iterations, C_D {cd:.5}, dp {dp:.6}; differences {:.1e} and {:.1e}", cd / cd0 - 1.0, dp / dp0 - 1.0);
+    assert!((cd / cd0 - 1.0).abs() < 2e-4 && (dp / dp0 - 1.0).abs() < 2e-4, "C_D {cd} against {cd0}, dp {dp} against {dp0}");
+    assert!((cd / 5.57953523384 - 1.0).abs() < 0.005 && (dp / 0.11752016697 - 1.0).abs() < 0.005, "C_D {cd}, dp {dp}");
+}
+
+/// The heights of Ghia, Ghia & Shin's (1982) Table I, the profile of u on the vertical centre
+/// line of the lid-driven cavity.
+const GHIA_HEIGHTS: [f64; 15] = [0.9766, 0.9688, 0.9609, 0.9531, 0.8516, 0.7344, 0.6172, 0.5, 0.4531, 0.2813, 0.1719, 0.1016, 0.0703, 0.0625, 0.0547];
+
+/// Run `s` until the flow and the pressure have settled to `tol`, whatever the temperature's
+/// residual does (see the cylinder above).
+fn settle_flow(s: &mut Simple, tol: f64, max_iter: usize) -> usize {
+    let mut it = 0;
+    let mut r: Option<fluidcraft_fv::simple::Residuals> = None;
+    while it < max_iter && !r.as_ref().is_some_and(|r| r.u[0] < tol && r.u[1] < tol && r.p < tol) {
+        it += 1;
+        r = Some(s.iterate());
+    }
+    assert!(it < max_iter, "did not settle: {r:?}");
+    it
+}
+
+/// The lid-driven cavity at Re = 100 (ν = 0.01 m²/s, lid 1 m/s, side 1 m) on n × n cells, closed on
+/// all sides: u on the centre line at the heights of Ghia et al., of the incompressible solver or of
+/// the gas at 300 K and the same kinematic viscosity (the lid's Mach number is 0.003).
+fn cavity_centreline(n: usize, gas: bool) -> Vec<f64> {
+    let nu = 0.01;
+    let mesh = BlockMesh::new_2d(n, n, [0.0, 0.0], [1.0, 1.0], 0.1)
+        .side(0, "walls", PatchKind::Wall)
+        .side(1, "walls", PatchKind::Wall)
+        .side(2, "walls", PatchKind::Wall)
+        .side(3, "lid", PatchKind::Wall)
+        .build()
+        .unwrap();
+    let bcs = [("walls", FlowBc::Wall([0.0; 3])), ("lid", FlowBc::Wall([1.0, 0.0, 0.0]))];
+    let mut s = Simple::new(FvMesh::new(mesh), &bcs, Settings { nu, alpha_u: 0.7, ..Default::default() }).unwrap();
+    if gas {
+        // (the walls hold T0: with insulated walls the friction heats the closed cavity for ever and there is no steady state)
+        let spec = ScalarSpec::temperature(nu, PRANDTL, T0).bc("walls", ScalarBc::Value(T0)).bc("lid", ScalarBc::Value(T0));
+        let t = s.add_scalar(spec).unwrap();
+        make_compressible_with_viscosity(&mut s, t, nu * constants().3);
+    }
+    settle_flow(&mut s, 1e-9, 4000);
+    let g = grad::least_squares(&s.m, &s.u[0]);
+    let cc = s.m.mesh.cell_centres();
+    GHIA_HEIGHTS
+        .iter()
+        .map(|&y| {
+            let x = [0.5, y];
+            let c = (0..s.m.n_cells())
+                .min_by(|&a, &b| {
+                    let d = |c: usize| (cc[c][0] - x[0]).powi(2) + (cc[c][1] - x[1]).powi(2);
+                    d(a).total_cmp(&d(b))
+                })
+                .unwrap();
+            s.u[0].cells[c] + g[c][0] * (x[0] - cc[c][0]) + g[c][1] * (x[1] - cc[c][1])
+        })
+        .collect()
+}
+
+/// A closed cavity, steady: the gas at a lid Mach number of 0.003 has the incompressible solver's
+/// recirculating flow. The pressure level is the gas's own (the mass in the cavity), which the
+/// iteration only keeps.
+#[test]
+fn the_gas_in_a_closed_cavity_at_low_mach_number_is_the_incompressible_flow() {
+    let inc = cavity_centreline(32, false);
+    let gas = cavity_centreline(32, true);
+    let worst = inc.iter().zip(&gas).fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
+    println!("cavity 32 x 32: largest difference of u on the centre line, gas against incompressible: {worst:.2e}");
+    assert!(worst < 2e-6, "{worst}");
 }

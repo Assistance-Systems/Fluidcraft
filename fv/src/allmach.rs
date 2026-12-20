@@ -13,9 +13,11 @@
 //!   calorically perfect gas, exact for smooth flow; across a shock it is not conservative
 //!   (step 2 of the all-Mach solver moves to a conservative form).
 //! * **Stress.** The viscous force of the Navier–Stokes equations is ∇·(μ [∇u + (∇u)ᵀ −
-//!   ⅔ (∇·u) I]); the momentum matrix holds μ ∇u, and the rest, ∇·(μ [(∇u)ᵀ − ⅔ (∇·u) I]), is
-//!   an explicit source from the cell gradients (inner faces only: it vanishes at walls and
-//!   leaves the open boundaries traction-free).
+//!   ⅔ (∇·u) I]); the momentum matrix holds μ ∇u, and the rest, ∇·(μ [(∇u)ᵀ − ⅔ θ I]) =
+//!   ∇μ·(∇u) + (μ/3) ∇θ − ⅔ θ ∇μ with the dilatation θ = ∇·u, is an explicit source. The
+//!   dilatation comes from the volume fluxes of the cell ([`Simple::dilatation`]), not from the
+//!   trace of the velocity gradient, so that a gas that stays incompressible has no part of it
+//!   left, on any mesh.
 //! * **Conduction** follows the viscosity's law of the temperature, k = μ(T) c_p/Pr
 //!   ([`crate::scalar`]).
 //!
@@ -24,6 +26,7 @@
 
 use crate::density::{Compressible, Law, Temperature};
 use crate::grad;
+use crate::ops;
 use crate::simple::Simple;
 use crate::V3;
 
@@ -68,6 +71,7 @@ impl Simple {
         let ti = *ti;
         let n = self.m.n_cells();
         let g = self.velocity_gradients();
+        let theta = self.dilatation();
         let gp = grad::least_squares(&self.m, &self.p);
         let ddt = self.transient.as_ref().and_then(|t| {
             let old = self.p.old.as_ref()?;
@@ -85,9 +89,8 @@ impl Simple {
                         ss += s * s;
                     }
                 }
-                let div = grad_u(0, 0) + grad_u(1, 1) + grad_u(2, 2);
                 // μ is over ρ_ref here (kinematic): Φ_v/(ρ_ref c_p) = (μ/ρ_ref)(…)/c_p
-                let heating = mu[c] * (2.0 * ss - 2.0 / 3.0 * div * div);
+                let heating = mu[c] * (2.0 * ss - 2.0 / 3.0 * theta[c] * theta[c]);
                 let u = [self.u[0].cells[c], self.u[1].cells[c], self.u[2].cells[c]];
                 let dpdt = match &ddt {
                     Some((dt, c0, c1, c2, old, old_old)) => (c0 * self.p.cells[c] - c1 * old[c] + old_old.as_ref().map_or(0.0, |oo| c2 * oo[c])) / dt,
@@ -122,42 +125,71 @@ impl Simple {
         }
     }
 
-    /// The explicit part of the viscous force that the dilatation brings, ∇·(ν_f [(∇u)ᵀ −
-    /// ⅔ (∇·u) I]) with ν_f = μ_f/ρ_ref, in every cell (m/s² times the cell's volume is the
-    /// force per unit ρ_ref; this returns the force per unit volume over ρ_ref): the inner
-    /// faces' sum of ν_f [(∇u)_f·S − ⅔ tr(∇u)_f S]/V with the face gradient the weighted mean of
-    /// the cells'. None unless the gas is compressible.
+    /// The dilatation ∇·u of every cell (1/s), from the volume fluxes through its faces: Σ φ_f/V.
+    /// The fluxes obey the continuity equation, so this is −(1/r) Dr/Dt of the gas, and it is zero
+    /// (to the tolerance of the pressure equation) where the gas is incompressible. The trace of
+    /// the cells' velocity gradient is not: it differs from the dilatation by the truncation error
+    /// of the gradients, which on a coarse mesh is as large as the viscous force itself.
+    pub(crate) fn dilatation(&self) -> Vec<f64> {
+        let vol = self.m.mesh.cell_volumes();
+        ops::divergence(&self.m, &self.flux).iter().zip(vol).map(|(d, v)| d / v).collect()
+    }
+
+    /// The explicit part of the viscous force that the dilatation brings, ∇·(μ [(∇u)ᵀ − ⅔ θ I])
+    /// with the viscosity over ρ_ref (m²/s) and θ = ∇·u, in every cell (m/s²: the force per unit
+    /// volume over ρ_ref). Since ∂_j(μ ∂_i u_j) = ∂_jμ ∂_i u_j + μ ∂_i θ it is
+    ///
+    /// ∂_jμ ∂_i u_j + (μ/3) ∂_i θ − ⅔ θ ∂_iμ,
+    ///
+    /// with θ from the fluxes ([`Simple::dilatation`]) and the gradients ∇θ and ∇μ of the cells
+    /// (Green–Gauss, the boundary faces taking the cells' values: no force from the boundaries).
+    /// It has no part left for a gas of constant viscosity that stays incompressible, whatever
+    /// the mesh: the stress tensor of the same gas, taken face by face from the cells' velocity
+    /// gradients, gave a force of 0.5 % of the drag on the cylinder of the DFG benchmark at a
+    /// Mach number of 1e-3. None unless the gas is compressible.
     pub(crate) fn dilatation_stress(&self, g: &[Vec<V3>]) -> Option<Vec<V3>> {
         let d = self.density.as_ref().filter(|d| d.compressible.is_some())?;
-        let m = &self.m;
-        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
-        let sf = m.mesh.face_areas();
-        let vol = m.mesh.cell_volumes();
-        let mu_f = crate::ops::interpolate(m, &d.mu);
-        let mut force = vec![[0.0; 3]; m.n_cells()];
-        for f in 0..m.n_internal() {
-            let (o, n) = (own[f], nb[f]);
-            let w = m.weight[f];
-            // gf[i][j] = ∂u_i/∂x_j at the face
-            let gf = |i: usize, j: usize| w * g[i][o][j] + (1.0 - w) * g[i][n][j];
-            let s = sf[f];
-            let div = gf(0, 0) + gf(1, 1) + gf(2, 2);
-            let mut t = [0.0; 3];
-            for (i, ti) in t.iter_mut().enumerate() {
-                // Σ_j ∂_i u_j S_j − ⅔ (∇·u) S_i
-                let tr: f64 = (0..3).map(|j| gf(j, i) * s[j]).sum();
-                *ti = mu_f[f] * (tr - 2.0 / 3.0 * div * s[i]);
-            }
-            for i in 0..3 {
-                force[o][i] += t[i];
-                force[n][i] -= t[i];
-            }
-        }
-        for (c, fc) in force.iter_mut().enumerate() {
-            for v in fc.iter_mut() {
-                *v /= vol[c];
-            }
-        }
-        Some(force)
+        let theta = self.dilatation();
+        let grad_theta = cell_gradients(&self.m, &theta);
+        let grad_mu = cell_gradients(&self.m, &d.mu);
+        Some(
+            (0..self.m.n_cells())
+                .map(|c| {
+                    let mut force = [0.0; 3];
+                    for (i, fi) in force.iter_mut().enumerate() {
+                        // Σ_j ∂_jμ ∂_i u_j, with ∂_i u_j = g[j][c][i]
+                        let transposed: f64 = (0..3).map(|j| grad_mu[c][j] * g[j][c][i]).sum();
+                        *fi = transposed + d.mu[c] / 3.0 * grad_theta[c][i] - 2.0 / 3.0 * theta[c] * grad_mu[c][i];
+                    }
+                    force
+                })
+                .collect(),
+        )
     }
+}
+
+/// The Green–Gauss gradient of a cell field, the boundary faces taking the value of their cell
+/// (zero gradient there).
+fn cell_gradients(m: &crate::FvMesh, v: &[f64]) -> Vec<V3> {
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    let sf = m.mesh.face_areas();
+    let vol = m.mesh.cell_volumes();
+    let vf = ops::interpolate(m, v);
+    let mut g = vec![[0.0; 3]; m.n_cells()];
+    for f in 0..m.mesh.n_faces() {
+        for i in 0..3 {
+            g[own[f]][i] += vf[f] * sf[f][i];
+        }
+        if f < m.n_internal() {
+            for i in 0..3 {
+                g[nb[f]][i] -= vf[f] * sf[f][i];
+            }
+        }
+    }
+    for (c, gc) in g.iter_mut().enumerate() {
+        for x in gc.iter_mut() {
+            *x /= vol[c];
+        }
+    }
+    g
 }
