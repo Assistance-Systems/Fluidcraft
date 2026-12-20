@@ -119,6 +119,9 @@ impl Default for Settings {
 pub struct LinearControls {
     pub momentum: Controls,
     pub pressure: Controls,
+    /// The solves of the transported scalars (the temperature, the species): a residual 20 times lower or 300 iterations, as the
+    /// solver always had them; a test that compares two solvers to round-off sets them tight.
+    pub scalar: Controls,
 }
 
 impl Default for LinearControls {
@@ -127,6 +130,7 @@ impl Default for LinearControls {
         LinearControls {
             momentum: Controls { tolerance: 1e-12, rel_tol: MOMENTUM_TOLERANCE, max_iter: MOMENTUM_MAX_ITERATIONS },
             pressure: Controls { tolerance: 1e-12, rel_tol: PRESSURE_TOLERANCE, max_iter: PRESSURE_MAX_ITERATIONS },
+            scalar: Controls { tolerance: 1e-14, rel_tol: 0.05, max_iter: 300 },
         }
     }
 }
@@ -467,8 +471,8 @@ impl Simple {
     /// scalars and buoyancy, momentum sources other than the fixed pressure gradient of a periodic channel
     /// ([`crate::sources::MomentumSource::uniform_force`]), an overset constraint, a viscosity or other
     /// property that follows the temperature (the energy equation is not on the device; a non-Newtonian
-    /// viscosity that follows the shear rate is, laminar and with the turbulence models listed next), variable density,
-    /// the mixture model, radiation, phase change,
+    /// viscosity that follows the shear rate is, laminar and with the turbulence models listed next), variable density (the
+    /// compressible gas of the pressure-based solver is the exception, below), the mixture model, radiation, phase change,
     /// moving meshes, frozen equations, boundary values that follow time ([`Simple::follow_time`]), spinning
     /// walls, rotational periodic pairs and non-conformal interfaces (translational periodic pairs are on the
     /// device). Turbulence: k-ω SST
@@ -477,6 +481,11 @@ impl Simple {
     /// are on the device; the other models, the transition and SAS variants of SST, the dynamic Smagorinsky
     /// model, SA-DES, the curvature correction, QCR and rough walls are not
     /// ([`Turbulence::gpu_blockers`]).
+    ///
+    /// A compressible ideal gas (the pressure-based all-Mach solver, `allmach`) is on the device, steady or with Euler and BDF2 steps, with
+    /// its temperature (values and zero gradients on the patches), laminar or with k-ω SST with any wall treatment; what it has besides (more than one
+    /// species, other viscosity laws, gravity, other turbulence models and rough walls, heat given as a flux or as a convective or backflow
+    /// condition) is named by `gas_gpu_blockers`.
     pub fn gpu_blockers(&self) -> Vec<String> {
         let mut v = Vec::new();
         let mut no = |cond: bool, what: &str| {
@@ -485,12 +494,14 @@ impl Simple {
             }
         };
         let names = |ks: &[usize]| -> String { ks.iter().map(|&k| self.m.mesh.patches()[k].name.clone()).collect::<Vec<_>>().join(", ") };
+        // a compressible gas (the pressure-based all-Mach solver) is on the device with its temperature, and what it does not have is named below
+        let gas = self.density.as_ref().is_some_and(|d| d.compressible.is_some());
         no(!self.moving_walls.is_empty(), &format!("FlowBc::MovingWall (patch {})", names(&self.moving_walls)));
         no(!self.total_pressure.is_empty(), &format!("FlowBc::TotalPressure (patch {})", names(&self.total_pressure.iter().map(|t| t.0).collect::<Vec<_>>())));
         no(!self.outlets.outflows.is_empty(), &format!("FlowBc::Outflow, a flow-split outlet (patch {})", names(&self.outlets.outflows.iter().map(|o| o.patch).collect::<Vec<_>>())));
         no(!self.outlets.prevent.is_empty(), &format!("an outlet that prevents backflow (patch {})", names(&self.outlets.prevent)));
         no(!self.outlets.targets.is_empty(), "an outlet with a target flow");
-        no(!self.scalars.is_empty(), "transported scalars");
+        no(!self.scalars.is_empty() && !gas, "transported scalars");
         no(self.buoyancy.is_some(), "buoyancy");
         for src in self.sources.iter().filter(|s| s.uniform_force().is_none()) {
             no(true, &format!("the momentum source {} (the device has the fixed pressure gradient of a periodic channel only)", src.name()));
@@ -508,7 +519,7 @@ impl Simple {
             "a non-Newtonian fluid whose turbulence model is held at the reference viscosity (a diagnostic switch for tests: the device gives the model the fluid's own viscosity)",
         );
         no(self.properties.is_some(), "a viscosity or other property that follows the temperature (it needs the energy equation, which is not on the device)");
-        no(self.density.is_some(), "variable density");
+        no(self.density.is_some() && !gas, "variable density");
         no(self.mixture.is_some(), "the mixture model");
         no(self.radiation.is_some(), "radiation");
         no(self.phase_change.is_some(), "melting and solidification");
@@ -517,6 +528,9 @@ impl Simple {
         no(self.wall_spin.is_some(), "spinning walls");
         no(self.freeze.flow || self.freeze.turbulence || self.freeze.energy, "frozen equations");
         no(!self.timed.velocities.is_empty() || !self.timed.scalars.is_empty(), "boundary values that follow time");
+        if gas {
+            v.extend(self.gas_gpu_blockers());
+        }
         // k-ω SST with its three wall treatments is on the device; anything else of the turbulence is named
         if let Some(t) = &self.turbulence {
             v.extend(t.gpu_blockers());
@@ -527,6 +541,45 @@ impl Simple {
             if t.rke().is_some() && self.laminar_viscosity.is_some() {
                 v.push("the turbulence model realizable k-ε with a non-Newtonian fluid (k-ω SST takes one on the device)".to_string());
             }
+        }
+        v
+    }
+
+    /// What a compressible gas has that the device does not (the laminar gas of one species with the temperature's values and zero
+    /// gradients is on the device; see `gpu::simple::gaspb`).
+    fn gas_gpu_blockers(&self) -> Vec<String> {
+        use crate::density::{Law, Temperature, ViscosityLaw};
+        use fluidcraft_case::gas::Viscosity;
+        let mut v = Vec::new();
+        let Some(d) = self.density.as_ref() else { return v };
+        let mut no = |cond: bool, what: &str| {
+            if cond {
+                v.push(what.to_string());
+            }
+        };
+        match &d.law {
+            Law::IdealGas { temperature: Temperature::Scalar(_), gases, .. } => no(gases.len() != 1 || gases.iter().any(|g| g.scalar.is_some()), "a gas of more than one species"),
+            _ => no(true, "a density law other than one ideal gas whose temperature is solved"),
+        }
+        no(
+            !matches!(d.viscosity, ViscosityLaw::Constant(_) | ViscosityLaw::Gas(Viscosity::Constant { .. } | Viscosity::Sutherland { .. } | Viscosity::PowerLaw { .. })),
+            "a gas viscosity other than constant, Sutherland's law or the power law",
+        );
+        no(self.scalars.len() != 1, "transported scalars besides the gas's temperature");
+        no(d.gravity.is_some(), "gravity in a compressible gas");
+        no(d.euler || d.conserve_steps, "a density that steps in time by Euler's formula or keeps the mass of the last scalar solve");
+        no(d.mass_source.iter().any(|&m| m != 0.0), "a mass source in the gas");
+        if let Some(t) = &self.turbulence {
+            use crate::turbulence::Model;
+            no(t.model.model() != Model::KOmegaSst, "a turbulence model other than k-ω SST with the compressible gas (the device has k-ω SST and the laminar gas)");
+            no(self.turbulence_reference_viscosity, "a turbulence model held at the reference viscosity with the compressible gas (a diagnostic switch for tests)");
+        }
+        no(self.sources.iter().any(|src| src.uniform_force().is_some()), "a uniform force in the compressible gas");
+        for sc in &self.scalars {
+            no(sc.flux_in.iter().any(|f| f.is_some()), "a given heat flux on the gas's temperature (values and zero gradients are on the device)");
+            no(sc.robin.iter().any(|f| f.is_some()), "a convective heat transfer condition on the gas's temperature");
+            no(sc.backflow.iter().any(|f| f.is_some()), "a backflow temperature on an outlet");
+            no(sc.cell_source.is_some() || sc.linear_source.is_some() || sc.solved_elsewhere || sc.first_order_time, "a temperature source set from outside, or a temperature that steps in time by Euler's formula");
         }
         v
     }

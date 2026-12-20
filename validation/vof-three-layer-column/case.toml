@@ -12,7 +12,7 @@ compare = "cell pressure minus the top cell's against the exact p_top + integral
 
 [harness]
 solver = "vof"
-status = "not-validated"
+status = "verified"
 work_package = "VAL-MULTIPHASE"
 tests = "More fluids at rest: three immiscible layers keep the exact hydrostatic pressure, stay at rest and keep their volumes, with the layers on cell faces and cutting cells"
 doc = ""

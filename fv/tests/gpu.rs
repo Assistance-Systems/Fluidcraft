@@ -310,6 +310,89 @@ fn bicgstab_matches_cpu() {
     }
 }
 
+/// Jacobi sweeps solve the matrices of the transport equations to the CPU's answer, in the number of sweeps
+/// the rule asks for, with a residual that is the true one (there is no recurrence to drift from it).
+#[test]
+fn jacobi_sweeps_match_cpu() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for (name, m) in meshes() {
+            for (kind, a) in [("convection-diffusion", convection_diffusion(&m)), ("Poisson", poisson(&m))] {
+                let c = match p {
+                    Precision::F64 => Controls { tolerance: 1e-12, rel_tol: 0.0, max_iter: 20_000 },
+                    Precision::F32 => Controls { tolerance: 1e-5, rel_tol: 0.0, max_iter: 20_000 },
+                };
+                let mut xc = vec![0.0; m.n_cells()];
+                let ic = solve::bicgstab(&a, &m, &mut xc, &Controls { tolerance: 1e-14, ..tight(Precision::F64) });
+                let mut xg = vec![0.0; m.n_cells()];
+                let ig = gpu::jacobi(&a, &m, &mut xg, &c, p).unwrap();
+                let d = rel_diff(&xg, &xc);
+                let tr = true_residual(&a, &m, &xg);
+                println!("{name} {kind} {p:?}: CPU DILU {} iters, GPU {} sweeps, residual {:.2e} (true {tr:.2e}), solutions differ by {d:.2e}", ic.iterations, ig.iterations, ig.final_residual);
+                assert!(ic.converged && ig.converged, "{name} {kind} {p:?}: {ic:?} {ig:?}");
+                assert!(tr < 3.0 * c.tolerance, "{name} {kind} {p:?}: true residual {tr:e} for a rule of {:e}", c.tolerance);
+                // the residual the method reports is the true one (in 32-bit numbers it is that of the rounded residual, which floors at a few 1e-7)
+                if p == Precision::F64 {
+                    assert!((ig.final_residual - tr).abs() < 1e-3 * tr.max(c.tolerance) + 1e-4 * c.tolerance, "{name} {kind} {p:?}: {:e} against {tr:e}", ig.final_residual);
+                }
+                let sol = if p == Precision::F64 { 1e-8 } else { 5e-3 };
+                assert!(d < sol, "{name} {kind} {p:?}: {d:e}");
+            }
+        }
+    }
+}
+
+/// The matrix of a duct's temperature: upwind convection along a line of cells with no diffusion to speak of (a time term of 1 %
+/// of the flux stands for the relaxation), so the matrix is lower bidiagonal with a diagonal one per cent above the flux. The
+/// solution of a unit inlet is one in every cell.
+fn upwind_chain(m: &FvMesh) -> LduMatrix {
+    let mut a = LduMatrix::zeros(m);
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    for c in 0..m.n_cells() {
+        a.diag[c] = 1.01;
+        a.source[c] = 0.01;
+    }
+    a.source[0] += 1.0;
+    for f in 0..m.n_internal() {
+        assert!(nb[f] == own[f] + 1, "the chain's faces run along the line");
+        a.lower[f] = -1.0;
+    }
+    a
+}
+
+/// The matrix of a long duct's upwind convection is the one BiCGStab with the Jacobi preconditioner does not keep steady on (its
+/// residual climbs by orders of magnitude between its falls), and the one Jacobi sweeps are for: they bring the residual down at every
+/// sweep, in about as many sweeps as the duct has cells.
+#[test]
+fn jacobi_sweeps_solve_a_long_upwind_chain_steadily() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for cells in [30, 120] {
+            let m = mesh([cells, 1, 1], [1.0; 3], CellShape::Hex, 0.0);
+            let a = upwind_chain(&m);
+            let c = match p {
+                Precision::F64 => Controls { tolerance: 1e-10, rel_tol: 0.0, max_iter: 5000 },
+                Precision::F32 => Controls { tolerance: 1e-5, rel_tol: 0.0, max_iter: 5000 },
+            };
+            let mut xc = vec![0.0; cells];
+            let ic = solve::bicgstab(&a, &m, &mut xc, &Controls { tolerance: 1e-14, ..tight(Precision::F64) });
+            let mut xg = vec![0.0; cells];
+            let ig = gpu::jacobi(&a, &m, &mut xg, &c, p).unwrap();
+            let tr = true_residual(&a, &m, &xg);
+            println!("{cells} cells {p:?}: CPU {} iters; GPU Jacobi sweeps {} (residual {:.2e}, true {tr:.2e}), the solution's largest error {:.2e}", ic.iterations, ig.iterations, ig.final_residual, xg.iter().map(|v| (v - 1.0).abs()).fold(0.0, f64::max));
+            assert!(ig.converged, "{cells} cells {p:?}: {ig:?}");
+            assert!(tr < 3.0 * c.tolerance, "{cells} cells {p:?}: true residual {tr:e}");
+            assert!(xg.iter().all(|v| (v - 1.0).abs() < 1e-3), "{cells} cells {p:?}: not the exact solution");
+            // the information moves a cell per sweep: a duct of n cells needs about n sweeps, and not many more
+            assert!(ig.iterations >= cells / 2 && ig.iterations < 8 * cells, "{cells} cells {p:?}: {} sweeps", ig.iterations);
+            // BiCGStab's own report, for the record: it may stop on a recurrence that has lost the residual
+            let mut xb = vec![0.0; cells];
+            let ib = gpu::bicgstab(&a, &m, &mut xb, &c, p).unwrap();
+            println!("    GPU BiCGStab {} iterations, claims {:.2e} (converged {}), true residual {:.2e}", ib.iterations, ib.final_residual, ib.converged, true_residual(&a, &m, &xb));
+        }
+    }
+}
+
 /// The stopping rule: for any tolerance both methods stop with a residual below it, the residual they
 /// report is the true one (BiCGStab may stop on its half step), and a tighter tolerance never takes
 /// fewer iterations.

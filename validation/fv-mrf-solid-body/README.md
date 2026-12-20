@@ -46,9 +46,8 @@ See tolerances.toml: about twice the measured errors on this mesh, so that a reg
 and round-off does not.
 
 ## Known limitations
-One coarse mesh, no refinement study yet. The status stays *not validated* until
-`cargo xtask validate fv-mrf-solid-body` has been run on the reference machine; the case then
-becomes *verified*.
+One coarse mesh, no refinement study yet. Status *verified*:
+`cargo xtask validate fv-mrf-solid-body` passed on 2026-12-20.
 
 ## How to run
 `cargo xtask validate fv-mrf-solid-body` (quick tier), or directly

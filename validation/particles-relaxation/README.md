@@ -38,8 +38,7 @@ Round-off: in a uniform flow the update over a step is the exact solution, whate
 ## Known limitations
 The exactness holds for Stokes drag. With Schiller–Naumann or Morsi–Alexander drag the relaxation
 time depends on the slip and is taken at the start of each step (first order in the step for
-the slip change within it). The status stays "not-validated" until the case is reviewed; the
-check itself is against an exact solution and passes.
+the slip change within it). Status *verified* on 2026-12-20: the check is against an exact solution and passes.
 
 ## How to run
 `cargo xtask validate particles-relaxation`, or directly

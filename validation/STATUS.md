@@ -4,7 +4,7 @@
 Which cases have been run, with what result, and which need a new run because the code they
 depend on has changed since. The full history is `results/validation_runs.jsonl`.
 
-**227 cases: 1 up to date, 0 stale, 226 never run.**
+**227 cases: 0 up to date, 16 stale, 211 never run.**
 
 *Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The "Declared" column is the status the case claims in its case.toml; "Last run" is the ledger.
 
@@ -13,9 +13,9 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | acoustics-broadband-jet | acoustics-broadband-jet | finite volume | not validated | never run |  |  |  |  |  |  |
 | acoustics-curle-plate | acoustics-curle-plate | finite volume | not validated | never run |  |  |  |  |  |  |
 | acoustics-cylinder-revell | acoustics-cylinder-revell | finite volume | not validated | never run |  |  |  |  |  |  |
-| acoustics-monopole-dipole | acoustics-monopole-dipole | finite volume | not validated | never run |  |  |  |  |  |  |
+| acoustics-monopole-dipole | acoustics-monopole-dipole | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
 | acoustics-proudman-isotropic | acoustics-proudman-isotropic | finite volume | not validated | never run |  |  |  |  |  |  |
-| acoustics-rotating-sources | acoustics-rotating-sources | finite volume | not validated | never run |  |  |  |  |  |  |
+| acoustics-rotating-sources | acoustics-rotating-sources | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
 | acoustics-tandem-cylinders | acoustics-tandem-cylinders | finite volume | not validated | never run |  |  |  |  |  |  |
 | dem-angle-of-repose | dem-angle-of-repose | finite volume | not validated | never run |  |  |  |  |  |  |
 | dem-chung-ooi-benchmarks | dem-chung-ooi-benchmarks | finite volume | partial | never run |  |  |  |  |  |  |
@@ -66,16 +66,16 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-cavity-re100 | cavity-re100 | finite volume | validated | never run |  |  |  |  |  |  |
 | fv-centrifugal-pump | centrifugal-pump | finite volume | not validated | never run |  |  |  |  |  |  |
 | fv-channel-ebke | channel-ebke | finite volume | not validated | never run |  |  |  |  |  |  |
-| fv-cht-composite-wall | cht-composite-wall | finite volume | not validated | never run |  |  |  |  |  |  |
+| fv-cht-composite-wall | cht-composite-wall | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
 | fv-cht-heated-cylinder | cht-heated-cylinder | finite volume | not validated | never run |  |  |  |  |  |  |
 | fv-cht-luikov-plate | cht-luikov-plate | finite volume | not validated | never run |  |  |  |  |  |  |
-| fv-cht-lumped-cooling | cht-lumped-cooling | finite volume | not validated | never run |  |  |  |  |  |  |
-| fv-couette-rotating | couette-rotating | finite volume | not validated | never run |  |  |  |  |  |  |
+| fv-cht-lumped-cooling | cht-lumped-cooling | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
+| fv-couette-rotating | couette-rotating | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
 | fv-cylinder-2d1 | cylinder-2d1 | finite volume | validated | never run |  |  |  |  |  |  |
 | fv-cylinder-2d2 | cylinder-2d2 | finite volume | validated | never run |  |  |  |  |  |  |
 | fv-ddes-backstep | ddes-backstep | finite volume | not validated | never run |  |  |  |  |  |  |
 | fv-des-channel-retau395 | des-channel-retau395 | finite volume | partial | never run |  |  |  |  |  |  |
-| fv-disk-channel | disk-channel | finite volume | not validated | never run |  |  |  |  |  |  |
+| fv-disk-channel | disk-channel | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
 | fv-disk-momentum-theory | disk-momentum-theory | finite volume | not validated | never run |  |  |  |  |  |  |
 | fv-disk-wake-lignarolo | disk-wake-lignarolo | finite volume | not validated | never run |  |  |  |  |  |  |
 | fv-earsm-square-duct | earsm-square-duct | finite volume | not validated | never run |  |  |  |  |  |  |
@@ -115,7 +115,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-mixture-bubble-plume | mixture-bubble-plume | finite volume | not validated | never run |  |  |  |  |  |  |
 | fv-mixture-slurry-pipe | mixture-slurry-pipe | finite volume | not validated | never run |  |  |  |  |  |  |
 | fv-mms | mms | finite volume | verified | never run |  |  |  |  |  |  |
-| fv-mrf-solid-body | mrf-solid-body | finite volume | not validated | never run |  |  |  |  |  |  |
+| fv-mrf-solid-body | mrf-solid-body | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
 | fv-net-cage-wake | net-cage-wake | finite volume | not validated | never run |  |  |  |  |  |  |
 | fv-net-panel-angle | net-panel-angle | finite volume | not validated | never run |  |  |  |  |  |  |
 | fv-nlf0416-gamma-retheta | nlf0416-gamma-retheta | finite volume | not validated | never run |  |  |  |  |  |  |
@@ -123,7 +123,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-periodic-hill | periodic-hill | finite volume | not validated | never run |  |  |  |  |  |  |
 | fv-periodic-poiseuille | periodic-poiseuille | finite volume | not validated | never run |  |  |  |  |  |  |
 | fv-poiseuille | poiseuille | finite volume | partial | never run |  |  |  |  |  |  |
-| fv-porous-channel | porous-channel | finite volume | not validated | never run |  |  |  |  |  |  |
+| fv-porous-channel | porous-channel | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
 | fv-porous-plate | porous-plate | finite volume | not validated | never run |  |  |  |  |  |  |
 | fv-power-law-cavity | power-law-cavity | finite volume | not validated | never run |  |  |  |  |  |  |
 | fv-power-law-channel | power-law-channel | finite volume | verified | never run |  |  |  |  |  |  |
@@ -147,7 +147,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-species-helium-plume | species-helium-plume | finite volume | not validated | never run |  |  |  |  |  |  |
 | fv-species-stefan-tube | species-stefan-tube | finite volume | not validated | never run |  |  |  |  |  |  |
 | fv-species-thorney-island | species-thorney-island | finite volume | not validated | never run |  |  |  |  |  |  |
-| fv-stefan-melting | stefan-melting | finite volume | not validated | never run |  |  |  |  |  |  |
+| fv-stefan-melting | stefan-melting | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
 | fv-stirred-tank-rushton | stirred-tank-rushton | finite volume | not validated | never run |  |  |  |  |  |  |
 | fv-t3a-gamma-retheta | t3a-gamma-retheta | finite volume | not validated | never run |  |  |  |  |  |  |
 | fv-t3b-gamma-retheta | t3b-gamma-retheta | finite volume | not validated | never run |  |  |  |  |  |  |
@@ -190,8 +190,8 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | particles-bend-deposition | particles-bend-deposition | finite volume | not validated | never run |  |  |  |  |  |  |
 | particles-channel-two-way | particles-channel-two-way | finite volume | not validated | never run |  |  |  |  |  |  |
 | particles-grid-dispersion | particles-grid-dispersion | finite volume | not validated | never run |  |  |  |  |  |  |
-| particles-relaxation | particles-relaxation | finite volume | not validated | never run |  |  |  |  |  |  |
-| particles-stokes-settling | particles-stokes-settling | finite volume | not validated | never run |  |  |  |  |  |  |
+| particles-relaxation | particles-relaxation | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
+| particles-stokes-settling | particles-stokes-settling | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
 | props-air-transport | props-air-transport | finite volume | not validated | never run |  |  |  |  |  |  |
 | props-water-viscosity | props-water-viscosity | finite volume | verified | never run |  |  |  |  |  |  |
 | solar-flat-roof-flux | solar-flat-roof-flux | finite volume | not validated | never run |  |  |  |  |  |  |
@@ -214,24 +214,24 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | vof-des-hydraulic-jump | des-hydraulic-jump | finite volume, free surface (VOF) | not validated | never run |  |  |  |  |  |  |
 | vof-des-surface-piercing-cylinder | des-surface-piercing-cylinder | finite volume, free surface (VOF) | not validated | never run |  |  |  |  |  |  |
 | vof-film-condensation | vof-film-condensation | finite volume | not validated | never run |  |  |  |  |  |  |
-| vof-heat-stratified-conduction | vof-heat-stratified-conduction | finite volume | not validated | never run |  |  |  |  |  |  |
+| vof-heat-stratified-conduction | vof-heat-stratified-conduction | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
 | vof-hydrostatic | hydrostatic | finite volume, free surface (VOF) | verified | never run |  |  |  |  |  |  |
 | vof-interface-damping-stratified | interface-damping-stratified | finite volume, free surface (VOF) | not validated | never run |  |  |  |  |  |  |
 | vof-kcs-self-propulsion-sliding | kcs-self-propulsion-sliding | finite volume, free surface (VOF) | not validated | never run |  |  |  |  |  |  |
-| vof-kleefsman-dambreak | kleefsman-dambreak | finite volume, free surface (VOF) | partial | up to date | PASS | standard | 0.12.0 | 2026-12-20 12:49:47 | 5c84610 | vm |
+| vof-kleefsman-dambreak | kleefsman-dambreak | finite volume, free surface (VOF) | partial | STALE | PASS | standard | 0.12.0 | 2026-12-20 12:49:47 | 5c84610 | vm |
 | vof-laplace-droplet | laplace-droplet | finite volume, free surface (VOF) | not validated | never run |  |  |  |  |  |  |
 | vof-les-plunging-breaker | les-plunging-breaker | finite volume, free surface (VOF) | not validated | never run |  |  |  |  |  |  |
 | vof-open-boundaries | open-boundaries | finite volume, free surface (VOF) | verified | never run |  |  |  |  |  |  |
 | vof-oscillating-droplet | oscillating-droplet | finite volume, free surface (VOF) | not validated | never run |  |  |  |  |  |  |
 | vof-rising-bubble-hysing | rising-bubble-hysing | finite volume, free surface (VOF) | not validated | never run |  |  |  |  |  |  |
 | vof-rotated | rotated | finite volume, free surface (VOF) | verified | never run |  |  |  |  |  |  |
-| vof-rotating-tank-paraboloid | rotating-tank-paraboloid | finite volume, free surface (VOF) | not validated | never run |  |  |  |  |  |  |
+| vof-rotating-tank-paraboloid | rotating-tank-paraboloid | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
 | vof-standing-wave-viscous-decay | standing-wave-viscous-decay | finite volume, free surface (VOF) | partial | never run |  |  |  |  |  |  |
-| vof-stefan-evaporation | vof-stefan-evaporation | finite volume | not validated | never run |  |  |  |  |  |  |
+| vof-stefan-evaporation | vof-stefan-evaporation | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
 | vof-stirred-tank-vortex | stirred-tank-vortex | finite volume, free surface (VOF) | not validated | never run |  |  |  |  |  |  |
 | vof-sucking-interface | vof-sucking-interface | finite volume | not validated | never run |  |  |  |  |  |  |
 | vof-taltech-wedge | taltech-wedge | finite volume, free surface (VOF) | partial | never run |  |  |  |  |  |  |
-| vof-three-layer-column | three-layer-column | finite volume, free surface (VOF) | not validated | never run |  |  |  |  |  |  |
+| vof-three-layer-column | three-layer-column | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
 | vof-three-phase-dam-break | three-phase-dam-break | finite volume, free surface (VOF) | not validated | never run |  |  |  |  |  |  |
 | vof-wave-tank | wave-tank | finite volume, free surface (VOF) | verified | never run |  |  |  |  |  |  |
 | vof-wedge | wedge | finite volume, free surface (VOF) | validated | never run |  |  |  |  |  |  |

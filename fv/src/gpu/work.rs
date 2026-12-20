@@ -157,6 +157,7 @@ pub struct Work {
     pub(super) max_groups: u32,
     pub(super) pcg: Option<super::krylov::Prog>,
     pub(super) bicg: Option<super::krylov::Prog>,
+    pub(super) jacobi: Option<super::krylov::Prog>,
     /// Iterations between read-backs of the convergence scalars (8 to 16 is a good range) after the
     /// first block, which is the next field's when it is set.
     pub check_every: usize,
@@ -275,6 +276,7 @@ impl Work {
             max_groups,
             pcg: None,
             bicg: None,
+            jacobi: None,
             check_every: 12,
             expect: 0,
             fuse: Fuse::default(),
@@ -302,6 +304,7 @@ impl Work {
         self.fuse = fuse;
         self.pcg = None;
         self.bicg = None;
+        self.jacobi = None;
         // the 32-bit side of a mixed-precision solve is made again by the next one
         self.mixed = None;
         if let Some(g) = self.amg.as_mut() {

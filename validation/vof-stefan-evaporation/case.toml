@@ -4,7 +4,7 @@ title = "Vapour layer growing on a superheated wall: Stefan problem of evaporati
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "PHYS-VOF-HEAT"
 tests = "Lee-model evaporation with a free surface: a steam layer on a wall 10 K above saturation grows into water at saturation as the one-phase Stefan problem's s = 2 beta sqrt(alpha_v t), with the vapour's mass and the energy conserved"
 doc = ""

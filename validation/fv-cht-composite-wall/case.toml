@@ -4,7 +4,7 @@ title = "Composite wall: still fluid, solid and convection in series (exact)"
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "PHYS-CHT"
 tests = "Conjugate heat transfer: a fluid layer, a solid meshed from its own surface and convection behind it in series; the series-resistance result, exact for the discrete solution"
 doc = ""

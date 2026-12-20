@@ -16,7 +16,8 @@
 //! continuous phase with the bubble-induced viscosity and the turbulent dispersion (work package E4), and 32-bit numbers, the
 //! mixed-precision pressure solve, the ladder of pressure solvers and the cost of a step (work package E5), the transport of the size
 //! classes of a population balance with the Sauter mean diameter in the forces (work package E6), their break-up and coalescence
-//! (work package E7), the heat between the phases (work package E8) and the gas that expands with the pressure (work package E9). Nothing here is
+//! (work package E7), the heat between the phases (work package E8) and the gas that expands with the pressure (work package E9), and the
+//! compressible ideal gas of the pressure-based solver (model 2, see "The pressure-based gas" below). Nothing here is
 //! used unless asked for: a default build has no GPU code, and [`crate::solve::SymSolver::Auto`]
 //! never picks the GPU.
 //!
@@ -28,8 +29,8 @@
 //!   gather over each cell's faces in increasing face order (no atomics, the order of the serial
 //!   face loop), residual, `axpy`, `xpay`, scale, copy, and dot products by a two-pass workgroup
 //!   reduction. The kernels are WGSL with `alias real = f32 | f64`.
-//! * [`pcg`], [`bicgstab`], [`solve`], [`pcg_with`], [`solve_with`], [`pcg_amg`]: preconditioned
-//!   conjugate gradients and BiCGStab with the scalars of the recurrences on the device and one
+//! * [`pcg`], [`bicgstab`], [`jacobi`], [`solve`], [`pcg_with`], [`solve_with`], [`pcg_amg`]: preconditioned
+//!   conjugate gradients, BiCGStab and Jacobi sweeps with the scalars of the recurrences on the device and one
 //!   read-back of the convergence scalars per block of iterations (see the `krylov` module), with
 //!   the stopping rule and residual normalisation of [`crate::solve`]. The preconditioner of CG is
 //!   [`Preconditioner::Jacobi`] (the inverse diagonal) or [`Preconditioner::Amg`].
@@ -1522,6 +1523,49 @@
 //!   (no row was made); more than 10 classes with the turbulent kernels (the software-device rows had 6, the card's 10); and runs: a `--run` longer than 50 steps and any `--run` with a mesh above 8192
 //!   cells (the card's rows are timed steps, at most 21 of a configuration).
 //!
+//! # The pressure-based gas (model 2, step 1)
+//!
+//! A compressible ideal gas in the pressure-based solver (`allmach`, Mach 0 to about 0.8) is an optional branch of [`GpuSimple`]
+//! (`simple/gaspb.rs`, the kernels `k_pg_*` of `gaspb.wgsl`): the CPU's segregated iteration with the density from the absolute pressure and the
+//! temperature (kinematic, `r = rho / rho_ref`), the face mass flux in the convection of the momentum, the dilatation stress, the
+//! pressure equation with the upwind compressibility flux (its matrix is not symmetric, so the Jacobi-preconditioned BiCGStab solves it), the
+//! time term (a steady run has the pseudo-time term of the CPU), the correction of the mass flux, the energy equation in the temperature (the
+//! pressure work, the heating by the molecular and the eddy viscosity, the conduction at each face's own viscosity), and the density update
+//! (relaxed in a steady run, at once in a transient one). Steady runs and Euler and BDF2 steps are on the device, and a state goes from the device to
+//! the host and back (`to_host`, `load`) at any step with the levels a step of the second order needs.
+//!
+//! * **What it has**: one ideal gas with a constant, Sutherland or power-law viscosity; laminar or with k-ω SST with any of the three wall
+//!   treatments (low y+, all y+, wall functions), whose k and ω stay kinematic as on the CPU, the model being given the gas's molecular viscosity of
+//!   each cell and wall face (the non-Newtonian fluid's path, `GpuViscosity::for_gas`) and its eddy viscosity doing the work of the temperature's
+//!   turbulent conduction (on a wall that is not resolved, Kader's temperature law of the wall, as on the CPU); a temperature that is a value or
+//!   has zero gradient on every patch.
+//! * **What it refuses** (`Simple::gpu_blockers`, named, and the run goes on the CPU): more than one species, other viscosity laws, gravity,
+//!   a mass source, transported scalars besides the temperature, turbulence models other than k-ω SST (rough walls too), a given heat flux, a
+//!   convective heat transfer condition or a backflow temperature, and a temperature that steps by Euler's formula.
+//! * **Agreement with the CPU** (`tests/gpu_gas_pb.rs`, 21 tests, lavapipe): the heated duct, a nozzle from Mach 0.3 to 0.8 with a boundary layer, Sutherland's law and
+//!   the power law, Couette friction heating, the pseudo-time term with the density relaxation, the sound wave of a closed tube (Euler, BDF2), a
+//!   changed time step, a duct from rest, the turbulent nozzle with a hot wall (steady and in time), the temperature's wall law (all y+ and wall
+//!   functions on a coarse mesh with a first-cell y+ of 600 and on a fine one with 0.7 to 8), a whole case through the run engine, laminar and
+//!   turbulent, and the round trips. In 64-bit numbers the fields agree to 1e-11 or better (the turbulent nozzle 7e-13, k, ω and the eddy viscosity
+//!   6e-11, the wall law 4e-12, the residuals to 2e-9); in 32-bit numbers to 2e-4 (the turbulent nozzle 2e-4, k and ω 5e-4; the wall law 3e-4 on the
+//!   coarse mesh and 1e-3 on the fine one, which is stretched a thousand to one), the sound wave to 3e-3: **use 64-bit numbers for acoustics**. A whole
+//!   turbulent case through the run engine agrees to the tolerance of the k and ω solves (2.5e-3), which the two sides set apart. The temperature's matrix is nearly
+//!   triangular (upwind), and BiCGStab with the Jacobi preconditioner does not keep steady on it: its recurrence can claim convergence with a true residual of
+//!   1e-3, stop after a few iterations with a residual of 1e13 or end a solve in 32-bit numbers with temperatures of plus and minus thousands of kelvin. Where a
+//!   solve is asked for with no relative tolerance (the tests), the device repeats it until a repeat needs no iteration (`solve_verified`); where BiCGStab does not
+//!   report convergence (or a residual that is a number) the solve is made again from the temperature it started from by Jacobi sweeps
+//!   ([`DeviceMethod::Jacobi`]: the true residual falls at every sweep, a duct of n cells takes about n of them), which keep the next 25 solves before BiCGStab is
+//!   tried again (`GpuPbGas::solve_temperature`, counted by [`GpuSimple::temperature_sweep_falls`]); the production settings of the temperature's solve are
+//!   `LinearControls::scalar`, the same on both sides.
+//! * **Speed** (`examples/gpu_gas_pb_bench.rs`, RTX 4070 Ti over Direct3D 12 against 32 CPU threads, a heated duct, the production linear solves, ms per iteration): in
+//!   64-bit numbers the laminar steady duct takes 36 / 37 / 57 ms at 16 384 / 55 296 / 131 072 cells against the CPU's 246 / 527 / 813 (7× to 14×), with k-ω SST 44 / 35 / 53 ms
+//!   against 351 / 776 / 1 324 (8× to 25×; 28× at 119 164 cells), a BDF2 step of four outer iterations 159 / 168 ms against 2 072 / 4 807 (13× and 29×); about half of an iteration
+//!   is the temperature's matrix and solve, then the pressure's BiCGStab (20 iterations). 32-bit numbers are 8× to 19× on the same ducts, but on the long SST ducts (31 x 31 x 124,
+//!   32 x 32 x 128) the temperature's BiCGStab loses the thread and the sweeps that take over (600) make an iteration as slow as a 64-bit one or slower; the run engine builds
+//!   the device in 64-bit numbers only. With `--tight` the fields agree to 6e-10 (64-bit) and 2e-5 (32-bit) on the device (the CPU's own numbers).
+//! * **A trap of the test**: a turbulent transient start with a Courant number of 8 lets k and ω reach the model's floors on the CPU, and the two solvers then part
+//!   by amplified round-off; the tests run at a Courant number of 2.
+//!
 //! # Precision
 //!
 //! [`Precision::F64`] needs a device with `SHADER_F64` and gives the CPU solver's answer to
@@ -1917,6 +1961,14 @@ pub fn pcg_amg(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, prec: Pre
 /// same controls and residual as [`crate::solve::bicgstab`].
 pub fn bicgstab(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, prec: Precision) -> Result<SolveInfo, String> {
     let info = with_work(m, prec, |w| w.bicgstab(a, x, c))?;
+    SOLVES.with(|c| c.set(c.get() + 1));
+    Ok(info)
+}
+
+/// Solve `a x = a.source` on the GPU by Jacobi sweeps (see [`DeviceMethod::Jacobi`]; `c.max_iter` is the number of sweeps): the
+/// method for a nearly triangular matrix (upwind convection), on which BiCGStab with the same preconditioner is not steady.
+pub fn jacobi(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, prec: Precision) -> Result<SolveInfo, String> {
+    let info = with_work(m, prec, |w| w.jacobi(a, x, c))?;
     SOLVES.with(|c| c.set(c.get() + 1));
     Ok(info)
 }

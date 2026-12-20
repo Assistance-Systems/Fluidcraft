@@ -174,6 +174,30 @@ impl GpuViscosity {
         Ok(me)
     }
 
+    /// The molecular viscosity μ/ρ of a compressible gas as a turbulence model sees it (the host's `Simple::local_molecular_viscosity`):
+    /// the arrays of a non-Newtonian fluid's viscosity without its law. The field holds the viscosity of every cell and boundary
+    /// face (the gas writes it, `gaspb`, where the host calls `sync_turbulence_viscosity`), and the face array the reference
+    /// viscosity `nu` on every face, which the momentum viscosity `ν + ν_t` of the model is made from
+    /// ([`GpuTurbulence::viscosity_step`](super::turb::GpuTurbulence::viscosity_step) replaces the reference by it). The rest
+    /// of the struct (shear rate, forces) is not used and is one number each.
+    pub(super) fn for_gas(dev: &FvDevice, nu: f64) -> Result<GpuViscosity, String> {
+        let field = dev.field_uniform("gas-molecular-viscosity", nu, Bc::ZeroGradient)?;
+        let face = dev.face_scalar("gas-reference-viscosity-face")?;
+        face.upload(&vec![nu; dev.n_faces()])?;
+        let one = |label: &str| GpuArray::new(&dev.ctx, dev.prec, label, 1, 1);
+        Ok(GpuViscosity {
+            field,
+            face,
+            shear: one("gas-viscosity-unused-shear-rate")?,
+            grad_u: [one("gas-viscosity-unused-gradient-0")?, one("gas-viscosity-unused-gradient-1")?, one("gas-viscosity-unused-gradient-2")?],
+            grad_nu: one("gas-viscosity-unused-gradient")?,
+            transpose: [one("gas-viscosity-unused-transpose-0")?, one("gas-viscosity-unused-transpose-1")?, one("gas-viscosity-unused-transpose-2")?],
+            walls: one("gas-viscosity-unused-walls")?,
+            n_internal: dev.n_internal(),
+            update: Plan::new(),
+        })
+    }
+
     /// The steps of one update, to run at the start of every outer iteration, before anything reads the boundary values
     /// the momentum assembly changes: it is the host's `LaminarViscosity::update`, which `Simple::iterate` runs after
     /// the sources are prepared and before the momentum equations (see the head of this module).

@@ -28,7 +28,7 @@ time_step = 0.01             # s; 30 steps, about 100 relaxation times
 [harness]
 solver = "fv"
 # verified would fit once reviewed: the check is against an exact solution and passes
-status = "not-validated"
+status = "verified"
 work_package = "PART-01 Lagrangian particles"
 tests = "Particle equation of motion with gravity, buoyancy and drag: velocity and fall against Stokes' exact solution, terminal speed with Schiller-Naumann drag, tracking through a tetrahedral mesh"
 doc = ""

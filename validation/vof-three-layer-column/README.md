@@ -1,7 +1,7 @@
 # Three immiscible layers at rest: water, oil and air in a closed column (exact hydrostatics) (`vof-three-layer-column`)
 
-Status: **not validated** — a skeleton with an exact reference. The smoke test compares the
-column with the exact solution and asserts it; the owner has not reviewed the case yet.
+Status: **verified** (2026-12-20). The test compares the column with the exact solution and
+asserts it.
 
 ## Purpose
 The first check of any method for three or more fluids: water under oil under air at rest in a

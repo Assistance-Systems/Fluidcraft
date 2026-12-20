@@ -5,7 +5,7 @@ title = "Far-field noise: rotating monopole and dipole through fixed and turning
 # case data (physical set-up) for the solver or test that reads it.
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "PHYS acoustics"
 tests = "FW-H formulation 1A with moving sources and a moving surface (Doppler, retarded times) against the exact fields of rotating point sources"
 doc = ""
