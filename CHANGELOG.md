@@ -129,14 +129,15 @@ format or the command layer. The Windows package carries the newest version's no
 - **k-ω SST takes the cell mean of its ω sources next to walls: the skin friction on a resolved wall was 4 to 5 % low and is now within about 1 % of the references.**
   The production and the destruction of ω were taken at the cell centre, but in the viscous sublayer ω = 6ν/(β₁y²), and the mean of the destruction over the second cell of
   a mesh that grows by 12 % per cell is about 1.5 times its centre value, so the solution made up for it with an ω 20 to 30 % too high in the buffer layer and a ν_t too low.
-  Both sources now carry the mean of ω⁻² over the cell's extent in the wall distance (exact for ω ∝ 1/y² and for ω ∝ 1/y, so the log layer's balance is kept; 1 in wall cells and
+  Both sources now carry the mean of ω² over the cell's extent in the wall distance, divided by its value at the centre (exact for ω ∝ 1/y² and for ω ∝ 1/y, so the log layer's balance is kept; 1 in wall cells and
   in cells whose centre is not strictly inside the range of the cell's faces, so that rounding in a tie of two wall distances cannot change the choice). The pressure-based
   solver and the density-based solver share it, on the CPU and on the GPU (`turb.wgsl`, `gas.wgsl`). C_f at x = 0.97 on NASA's TMR plate against TMR's 0.0027174: −0.37 % with the
   first cell at y⁺ 1 (was −4.3 %), −0.05 % at y⁺ 0.25 (−2.2 %), −0.04 % at y⁺ 0.05 (−0.8 %), −1.05 % at y⁺ 2 (−5.1 %); the density-based plates at Mach 2 and 5 are within 0.7 % of the
   Resource's CFL3D at every station (they were 4.7 to 5.2 % low at y⁺ 1); on the backward-facing step C_f is within 0.4 % of CFL3D ahead of the step (was 6 % low) and the
   reattachment is 0.04 to 0.09 H shorter, x_r/H 6.36 (coarse) and 6.40 (fine) against the experiment's 6.26 ± 0.10 and CFL3D's 6.54. The Stanton number of the heated plate rose with
   the friction and lies +3.4 to +9.5 % above Kays & Crawford's correlation with a resolved wall (it was −0.5 to +5.7 %), as far from Reynolds' analogy as before; the correlation
-  rests on a 1/5-power friction law that is 3 to 5 % below TMR's C_f. `fv-flat-plate-sst` and `ns-sst-flat-plate-2dzph` are validated now; the backward-facing step and the heated plate
+  rests on a 1/5-power friction law that is 3 to 5 % below TMR's C_f. The heated channel's friction with a resolved wall is Dean's within 1 % (it was 4.5 to 5.1 % low; with the wall
+  function 4.2 and 8.5 % high, was 3.1 and 7.2 %), and the heated-water comparison with the direct numerical simulation of Modesti & Ceci moved from +7.9 % to +8.7 % (the band is 10 %). `fv-flat-plate-sst` and `ns-sst-flat-plate-2dzph` are validated now; the backward-facing step and the heated plate
   keep their status. **Runs with k-ω SST change** wherever cells touch a wall (hull, DES and SAS runs included; not measured there; on the 30-row plate with wall functions or all y⁺ C_f moved
   by 1.7 points); the fingerprints of the SST runs in the guard tests were taken again and the limits of the SST plate, backstep and heated-plate tests were set to the new measurements.
   The Wilcox k-ω, Reynolds-stress and EARSM models keep their sources at the cell centre (a follow-up). `cargo xtask check` was not run for this change. See [VALIDATION.md](VALIDATION.md).

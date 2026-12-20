@@ -551,7 +551,7 @@ of ω (production γS², destruction βω²) were evaluated at the cell centre. 
 sublayer ω = 6ν/(β₁y²), so ω^(−1/2) is linear in the wall distance, and the mean of the
 destruction over the second cell of a mesh that grows by 12 % per cell is about 1.5 times its
 value at the centre. With the centre value the discrete solution settled at an ω that was too
-high to compensate, and ν_t too low. Both sources now carry the mean of ω⁻² over the cell's
+high to compensate, and ν_t too low. Both sources now carry the mean of ω² over the cell's
 extent in the wall distance, taken from the profile ω^(−1/2) that is piecewise linear through
 the cell's lowest face, centre and highest face, divided by its centre value; the factor is 1
 in wall cells and in cells whose centre is not strictly inside that range (two walls at equal
@@ -885,7 +885,7 @@ model and wall treatment.
 | fine | 46 976 | 0.50 | LowYPlus | 6.397 | +0.14 (+2.2 %) | −0.15 (−2.2 %) | −0.3 to +0.2 % |
 | CFL3D SSTm, TMR's second-finest grid | ≈ 320 000 | | | 6.543 | +0.28 (+4.5 %) | | |
 
-Against CFL3D the reattachment is 2.2–2.8 % short (0.15–0.18 H), C_p agrees within 0.015 and
+Against CFL3D the reattachment is 2.2–2.8 % short (0.15–0.18 H), C_p agrees within 0.02 and
 the velocity profiles within 0.010 rms. **C_f agrees with CFL3D's within 0.4 % ahead of the
 step, within 3 % at the strongest backflow and within 3 % (coarse grid) and 4 % (fine grid) in
 the recovery.** Before 2026-12-19 it was 6 % low ahead of the step and 8–10 % low in the
@@ -901,9 +901,11 @@ CFL3D's do.
 
 SIMPLEC with α_u = 0.8, α_p = 1.0 settles the coarse grid in about 1 900 iterations and the
 fine grid in about 6 100; the run stops once the reattachment point and the recovery's wall
-shear have stopped changing, with every residual below 4e-4. The recovery settles last, and
-more slowly the finer the grid: the coarse run leaves about 2 % in C_f at x/H = 36, the fine
-run 2–5 % at x/H = 30–40. The mesh needs a thin first column at the step: with columns as wide
+shear have stopped changing, with every residual below 3.3e-5 (the limit is 1e-3). The recovery
+settles last, and more slowly the finer the grid: the coarse run leaves 1.4 % in C_f at
+x/H = 32 and 2.1 % at x/H = 36 (found by continuing it to 4 000 iterations, where x_r stays at
+6.360 and the recovery lies within 1.3 % of CFL3D's), the fine run's remainder has not been
+measured since 2026-12-19 (then 2–5 % at x/H = 30–40). The mesh needs a thin first column at the step: with columns as wide
 as the bubble's spacing (0.125 H), two or three cells at the step's edge run through a limit
 cycle and the residuals level off at 1e-2, and no relaxation short of α_u = 0.5, α_p = 0.2
 removes it. With a 0.002 H column the limit cycle is gone. On TMR's second-finest grid SST does

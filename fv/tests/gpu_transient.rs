@@ -156,8 +156,8 @@ struct Tol {
 /// a boundary layer mesh (Courant numbers of 25 at a cell of aspect ratio 10⁴) leave the pressure three digits and
 /// its residual two. With k-ω SST the pressure of the BDF2 run differs from the CPU's by 3.3e-3 (Euler 8.2e-4; u 1.4e-4,
 /// k 2.6e-4, ω 1.3e-4, ν_t 7.2e-4): that is past the limit of 3e-3 that the run met before SST took the cell mean of its
-/// ω sources next to walls (2026-12-19; the earlier value was not recorded). The limit for the 32-bit fields is 5e-3, the
-/// 64-bit one (1e-8) is unchanged.
+/// ω sources next to walls (2026-12-19; main had 2.8e-3 for the pressure, 1.5e-3 for Euler). The limit for the 32-bit fields
+/// is 5e-3, the 64-bit one (1e-8) is unchanged.
 fn tol(p: Precision, turbulent: bool) -> Tol {
     match (p, turbulent) {
         (Precision::F64, _) => Tol { res: 1e-8, floor: 1e-11, fields: 1e-8, turb: 1e-8 },
