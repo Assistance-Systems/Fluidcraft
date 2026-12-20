@@ -119,6 +119,35 @@ impl Fingerprints {
     }
 }
 
+/// Phenomenon and model of a case: its own [harness] keys, then validation/phenomena.toml,
+/// then the defaults (id without the solver prefix, the solver's name).
+pub fn classify(root: &Path, c: &Case) -> (String, String) {
+    let table: toml::Table = fs::read_to_string(root.join("validation").join("phenomena.toml")).ok().and_then(|t| t.parse().ok()).unwrap_or_default();
+    let solver_name = table.get("solver_names").and_then(|t| t.get(&c.solver)).and_then(|v| v.as_str()).unwrap_or(&c.solver).to_string();
+    let mut phen = c.id.strip_prefix(&format!("{}-", c.solver)).unwrap_or(&c.id).to_string();
+    let mut model = solver_name;
+    for r in table.get("rule").and_then(|r| r.as_array()).into_iter().flatten() {
+        let prefix = r.get("prefix").and_then(|v| v.as_str()).unwrap_or("\u{0}");
+        if let Some(rest) = c.id.strip_prefix(prefix) {
+            if let Some(p) = r.get("phenomenon").and_then(|v| v.as_str()) {
+                phen = p.to_string();
+            }
+            if let Some(m) = r.get("model").and_then(|v| v.as_str()) {
+                model = m.replace("{rest}", rest);
+            }
+            break;
+        }
+    }
+    (c.phenomenon.clone().unwrap_or(phen), c.model.clone().unwrap_or(model))
+}
+
+/// The version a run is made on: the workspace version and `git describe`.
+fn version(root: &Path) -> (String, String) {
+    let toml: toml::Table = fs::read_to_string(root.join("Cargo.toml")).ok().and_then(|t| t.parse().ok()).unwrap_or_default();
+    let v = toml.get("workspace").and_then(|w| w.get("package")).and_then(|p| p.get("version")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    (v, run_out(root, "git", &["describe", "--tags", "--always"]))
+}
+
 pub fn read(root: &Path) -> Vec<Value> {
     fs::read_to_string(ledger_path(root)).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
@@ -136,6 +165,7 @@ pub fn record(root: &Path, summary: &[Value], tier: Tier, gpu: bool, note: Optio
     let commit = run_out(root, "git", &["rev-parse", "--short", "HEAD"]);
     let dirty = !run_out(root, "git", &["status", "--porcelain", "--untracked-files=no"]).is_empty();
     let host = run_out(root, "hostname", &[]);
+    let ver = version(root);
     let ts = run_out(root, "date", &["-u", "+%Y-%m-%dT%H:%M:%SZ"]);
     let f = ledger_path(root);
     fs::create_dir_all(f.parent().unwrap()).map_err(|e| e.to_string())?;
@@ -161,6 +191,13 @@ pub fn record(root: &Path, summary: &[Value], tier: Tier, gpu: bool, note: Optio
         r["host"] = json!(host);
         r["ts"] = json!(ts);
         r["inputs"] = json!(inputs);
+        let (phen, model) = classify(root, c);
+        r["phenomenon"] = json!(phen);
+        r["model"] = json!(model);
+        r["version"] = json!(ver.0);
+        r["describe"] = json!(ver.1);
+        // the configurations (grid/variant runs) this record covers
+        r["configurations"] = json!(c.runs.iter().filter(|x| x.tier <= tier && (gpu || !x.gpu)).map(|x| format!("{}{}", x.grid, if x.gpu { " (GPU)" } else { "" })).collect::<Vec<_>>());
         if let Some(n) = note {
             r["note"] = json!(n);
         }
@@ -234,19 +271,36 @@ fn write_status(root: &Path, rs: &[Row]) -> Result<(), String> {
     o.push_str("depend on has changed since. The full history is `results/validation_runs.jsonl`.\n\n");
     o.push_str(&format!("**{} cases: {} up to date, {} stale, {} never run.**\n\n", rs.len(), count("up to date"), count("STALE"), count("never run")));
     o.push_str("*Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The \"Declared\" column is the status the case claims in its case.toml; \"Last run\" is the ledger.\n\n");
-    o.push_str("| Case | Declared | State | Last result | Tier | Last run (UTC) | Commit | Machine |\n|---|---|---|---|---|---|---|---|\n");
+    o.push_str("| Case | Phenomenon | Model | Declared | State | Last result | Tier | Version | Last run (UTC) | Commit | Machine |\n|---|---|---|---|---|---|---|---|---|---|---|\n");
     for r in rs {
-        let (v, t, ts, c, h) = match r.last {
+        let (phen, model) = classify(root, r.case);
+        let (v, t, ts, c, h, ver) = match r.last {
             Some(l) => (
                 l["verdict"].as_str().unwrap_or("").to_string(),
                 format!("{}{}", l["tier"].as_str().unwrap_or(""), if l["gpu"].as_bool().unwrap_or(false) { " + GPU" } else { "" }),
                 l["ts"].as_str().unwrap_or("").replace('T', " ").trim_end_matches('Z').to_string(),
                 format!("{}{}", l["commit"].as_str().unwrap_or(""), if l["dirty"].as_bool().unwrap_or(false) { "+" } else { "" }),
                 l["host"].as_str().unwrap_or("").to_string(),
+                l["version"].as_str().unwrap_or("").to_string(),
             ),
             None => Default::default(),
         };
-        o.push_str(&format!("| {} | {} | {} | {} | {} | {} | {} | {} |\n", r.case.id, r.case.status.label(), state(r), v, t, ts, c, h));
+        o.push_str(&format!("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n", r.case.id, phen, model, r.case.status.label(), state(r), v, t, ver, ts, c, h));
+    }
+    // phenomena checked by more than one case: the overlaps
+    let mut by: BTreeMap<String, Vec<(String, &Row)>> = BTreeMap::new();
+    for r in rs {
+        let (p, m) = classify(root, r.case);
+        by.entry(p).or_default().push((m, r));
+    }
+    let multi: Vec<_> = by.iter().filter(|(_, v)| v.len() > 1).collect();
+    o.push_str(&format!("\n## Phenomena checked by more than one case ({} of {})\n\nThe same physical problem validated with different solvers, models or set-ups. When code under one of them changes, compare the others.\n\n", multi.len(), by.len()));
+    o.push_str("| Phenomenon | Model | Case | State | Last result | Version |\n|---|---|---|---|---|---|\n");
+    for (p, v) in multi {
+        for (m, r) in v {
+            let (res, ver) = r.last.map(|l| (l["verdict"].as_str().unwrap_or(""), l["version"].as_str().unwrap_or(""))).unwrap_or(("", ""));
+            o.push_str(&format!("| {} | {} | {} | {} | {} | {} |\n", p, m, r.case.id, state(r), res, ver));
+        }
     }
     fs::write(root.join("validation").join("STATUS.md"), o).map_err(|e| e.to_string())
 }

@@ -112,6 +112,11 @@ pub struct Harness {
     #[serde(default)]
     pub doc: String,
     pub runner: RunnerKind,
+    /// the physical problem this case checks, shared by cases of different solvers or models
+    /// (e.g. "cylinder-2d1"); default: the id without the solver prefix, see validation/phenomena.toml
+    pub phenomenon: Option<String>,
+    /// the solver family and model it checks (e.g. "lattice Boltzmann", "finite volume, SST")
+    pub model: Option<String>,
     /// ordered coarse → fine
     #[serde(rename = "run")]
     pub runs: Vec<Run>,
@@ -157,6 +162,8 @@ pub struct Case {
     pub tests: String,
     pub doc: String,
     pub runner: RunnerKind,
+    pub phenomenon: Option<String>,
+    pub model: Option<String>,
     pub runs: Vec<Run>,
     pub dir: PathBuf,
     /// runs offered to users in the Windows package (`[[user]]`)
@@ -296,6 +303,8 @@ pub fn load(dir: &Path) -> Result<Case, String> {
             tests: String::new(),
             doc: String::new(),
             runner: RunnerKind::CargoTest,
+            phenomenon: None,
+            model: None,
             runs: vec![],
             dir: dir.to_path_buf(),
             user: file.user,
@@ -337,6 +346,8 @@ pub fn load(dir: &Path) -> Result<Case, String> {
         tests: h.tests,
         doc: h.doc,
         runner: h.runner,
+        phenomenon: h.phenomenon,
+        model: h.model,
         runs: h.runs,
         dir: dir.to_path_buf(),
         user: file.user,
