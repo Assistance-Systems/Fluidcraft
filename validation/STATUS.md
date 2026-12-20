@@ -4,96 +4,96 @@
 Which cases have been run, with what result, and which need a new run because the code they
 depend on has changed since. The full history is `results/validation_runs.jsonl`.
 
-**226 cases: 145 up to date, 0 stale, 81 never run.**
+**226 cases: 3 up to date, 145 stale, 78 never run.**
 
 *Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The "Declared" column is the status the case claims in its case.toml; "Last run" is the ledger.
 
 | Case | Phenomenon | Model | Declared | State | Last result | Tier | Version | Last run (UTC) | Commit | Machine |
 |---|---|---|---|---|---|---|---|---|---|---|
-| acoustics-broadband-jet | acoustics-broadband-jet | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| acoustics-curle-plate | acoustics-curle-plate | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| acoustics-cylinder-revell | acoustics-cylinder-revell | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| acoustics-monopole-dipole | acoustics-monopole-dipole | finite volume | verified | up to date | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
-| acoustics-proudman-isotropic | acoustics-proudman-isotropic | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
-| acoustics-rotating-sources | acoustics-rotating-sources | finite volume | verified | up to date | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
-| acoustics-tandem-cylinders | acoustics-tandem-cylinders | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| dem-angle-of-repose | dem-angle-of-repose | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| acoustics-broadband-jet | acoustics-broadband-jet | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| acoustics-curle-plate | acoustics-curle-plate | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| acoustics-cylinder-revell | acoustics-cylinder-revell | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| acoustics-monopole-dipole | acoustics-monopole-dipole | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
+| acoustics-proudman-isotropic | acoustics-proudman-isotropic | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
+| acoustics-rotating-sources | acoustics-rotating-sources | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
+| acoustics-tandem-cylinders | acoustics-tandem-cylinders | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| dem-angle-of-repose | dem-angle-of-repose | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | dem-chung-ooi-benchmarks | dem-chung-ooi-benchmarks | finite volume | partial | never run |  |  |  |  |  |  |
-| dem-fluidised-bed | dem-fluidised-bed | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| dem-fluidised-bed | dem-fluidised-bed | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | dem-hopper-discharge | dem-hopper-discharge | finite volume | partial | never run |  |  |  |  |  |  |
-| droplet-breakup-regimes | droplet-breakup-regimes | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| droplet-evaporation-single | droplet-evaporation-single | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| erosion-elbow-sand | erosion-elbow-sand | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| droplet-breakup-regimes | droplet-breakup-regimes | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| droplet-evaporation-single | droplet-evaporation-single | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| erosion-elbow-sand | erosion-elbow-sand | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | euler-cylinder-bow-shock | euler-cylinder-bow-shock | finite volume | partial | never run |  |  |  |  |  |  |
 | euler-oblique-shock-ramp | euler-oblique-shock-ramp | finite volume | verified | never run |  |  |  |  |  |  |
 | euler-sod-shock-tube | sod-shock-tube | finite volume, density-based Euler (shock-tube) | verified | never run |  |  |  |  |  |  |
 | euler-sod-transient-case | sod-shock-tube | finite volume, density-based Euler (transient-case) | verified | never run |  |  |  |  |  |  |
-| eulerian-bubble-column-deen | eulerian-bubble-column-deen | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| eulerian-bubbly-pipe-flow | eulerian-bubbly-pipe-flow | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| eulerian-bubble-column-deen | eulerian-bubble-column-deen | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| eulerian-bubbly-pipe-flow | eulerian-bubbly-pipe-flow | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | eulerian-drift-flux-ishii | eulerian-drift-flux-ishii | finite volume | partial | never run |  |  |  |  |  |  |
 | eulerian-heated-particles-relaxation | eulerian-heated-particles-relaxation | finite volume | verified | never run |  |  |  |  |  |  |
 | eulerian-pb-breakage-constant | eulerian-pb-breakage-constant | finite volume | verified | never run |  |  |  |  |  |  |
 | eulerian-pb-smoluchowski-constant | eulerian-pb-smoluchowski-constant | finite volume | verified | never run |  |  |  |  |  |  |
-| eulerian-pipe-bubble-size-evolution | eulerian-pipe-bubble-size-evolution | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| eulerian-subsea-bubble-plume | eulerian-subsea-bubble-plume | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| eulerian-subsea-plume-expansion | eulerian-subsea-plume-expansion | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| eulerian-pipe-bubble-size-evolution | eulerian-pipe-bubble-size-evolution | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| eulerian-subsea-bubble-plume | eulerian-subsea-bubble-plume | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| eulerian-subsea-plume-expansion | eulerian-subsea-plume-expansion | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | eulerian-terminal-slip | eulerian-terminal-slip | finite volume | verified | never run |  |  |  |  |  |  |
-| film-edge-separation | film-edge-separation | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| film-evaporation-plate | film-evaporation-plate | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| film-falling-nusselt | film-falling-nusselt | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| film-heated-wall | film-heated-wall | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| film-icing-cylinder | film-icing-cylinder | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| film-icing-messinger | film-icing-messinger | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| film-sea-spray-icing-vessel | film-sea-spray-icing-vessel | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| film-shear-driven | film-shear-driven | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| film-spray-impingement-plate | film-spray-impingement-plate | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fsi-khalak-williamson-viv | fsi-khalak-williamson-viv | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| film-edge-separation | film-edge-separation | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| film-evaporation-plate | film-evaporation-plate | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| film-falling-nusselt | film-falling-nusselt | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| film-heated-wall | film-heated-wall | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| film-icing-cylinder | film-icing-cylinder | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| film-icing-messinger | film-icing-messinger | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| film-sea-spray-icing-vessel | film-sea-spray-icing-vessel | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| film-shear-driven | film-shear-driven | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| film-spray-impingement-plate | film-spray-impingement-plate | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fsi-khalak-williamson-viv | fsi-khalak-williamson-viv | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fsi-solid-panel-vs-beam | fsi-solid-panel-vs-beam | finite volume | verified | never run |  |  |  |  |  |  |
 | fsi-turek-hron-csm1 | fsi-turek-hron-csm1 | finite volume | validated | never run |  |  |  |  |  |  |
 | fsi-turek-hron-csm2 | fsi-turek-hron-csm2 | finite volume | validated | never run |  |  |  |  |  |  |
 | fsi-turek-hron-csm3 | fsi-turek-hron-csm3 | finite volume | validated | never run |  |  |  |  |  |  |
-| fsi-turek-hron-fsi1 | fsi-turek-hron-fsi1 | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fsi-turek-hron-fsi2 | fsi-turek-hron-fsi2 | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fsi-turek-hron-fsi3 | fsi-turek-hron-fsi3 | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fsi-wall-ramm-cantilever | fsi-wall-ramm-cantilever | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-abl-homogeneity | abl-homogeneity | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-adiabatic-flame-methane | adiabatic-flame-methane | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
+| fsi-turek-hron-fsi1 | fsi-turek-hron-fsi1 | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fsi-turek-hron-fsi2 | fsi-turek-hron-fsi2 | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fsi-turek-hron-fsi3 | fsi-turek-hron-fsi3 | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fsi-wall-ramm-cantilever | fsi-wall-ramm-cantilever | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-abl-homogeneity | abl-homogeneity | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-adiabatic-flame-methane | adiabatic-flame-methane | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
 | fv-backstep | backstep | finite volume | partial | never run |  |  |  |  |  |  |
 | fv-bingham-channel | bingham-channel | finite volume | verified | never run |  |  |  |  |  |  |
-| fv-blade-nrel-5mw | blade-nrel-5mw | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-blade-ntnu-bt1 | blade-ntnu-bt1 | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-blade-nrel-5mw | blade-nrel-5mw | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-blade-ntnu-bt1 | blade-ntnu-bt1 | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-buoyant-plume | buoyant-plume | finite volume | partial | never run |  |  |  |  |  |  |
-| fv-cavity-re100 | cavity-re100 | finite volume | validated | never run |  |  |  |  |  |  |
-| fv-centrifugal-pump | centrifugal-pump | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-channel-ebke | channel-ebke | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-cht-composite-wall | cht-composite-wall | finite volume | verified | up to date | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
-| fv-cht-heated-cylinder | cht-heated-cylinder | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-cht-luikov-plate | cht-luikov-plate | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-cht-lumped-cooling | cht-lumped-cooling | finite volume | verified | up to date | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
-| fv-couette-rotating | couette-rotating | finite volume | verified | up to date | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
-| fv-cylinder-2d1 | cylinder-2d1 | finite volume | validated | never run |  |  |  |  |  |  |
+| fv-cavity-re100 | cavity-re100 | finite volume | validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:57:24 | 37457da | vm |
+| fv-centrifugal-pump | centrifugal-pump | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-channel-ebke | channel-ebke | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-cht-composite-wall | cht-composite-wall | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
+| fv-cht-heated-cylinder | cht-heated-cylinder | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-cht-luikov-plate | cht-luikov-plate | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-cht-lumped-cooling | cht-lumped-cooling | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
+| fv-couette-rotating | couette-rotating | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
+| fv-cylinder-2d1 | cylinder-2d1 | finite volume | validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:57:24 | 37457da | vm |
 | fv-cylinder-2d2 | cylinder-2d2 | finite volume | validated | never run |  |  |  |  |  |  |
-| fv-ddes-backstep | ddes-backstep | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-ddes-backstep | ddes-backstep | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-des-channel-retau395 | des-channel-retau395 | finite volume | partial | never run |  |  |  |  |  |  |
-| fv-disk-channel | disk-channel | finite volume | verified | up to date | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
-| fv-disk-momentum-theory | disk-momentum-theory | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-disk-wake-lignarolo | disk-wake-lignarolo | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-earsm-square-duct | earsm-square-duct | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-fire-heskestad-flame-height | fire-heskestad-flame-height | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-fire-mccaffrey-plume | fire-mccaffrey-plume | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-fire-sandia-methane-pool | fire-sandia-methane-pool | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-fire-steckler-doorway | fire-steckler-doorway | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-fire-vtt-hall | fire-vtt-hall | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-flat-plate-earsm | flat-plate-boundary-layer | finite volume, turbulence model earsm | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-flat-plate-ebke | flat-plate-boundary-layer | finite volume, turbulence model ebke | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-disk-channel | disk-channel | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
+| fv-disk-momentum-theory | disk-momentum-theory | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-disk-wake-lignarolo | disk-wake-lignarolo | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-earsm-square-duct | earsm-square-duct | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-fire-heskestad-flame-height | fire-heskestad-flame-height | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-fire-mccaffrey-plume | fire-mccaffrey-plume | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-fire-sandia-methane-pool | fire-sandia-methane-pool | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-fire-steckler-doorway | fire-steckler-doorway | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-fire-vtt-hall | fire-vtt-hall | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-flat-plate-earsm | flat-plate-boundary-layer | finite volume, turbulence model earsm | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-flat-plate-ebke | flat-plate-boundary-layer | finite volume, turbulence model ebke | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-flat-plate-kw | flat-plate-boundary-layer | finite volume, turbulence model kw | partial | never run |  |  |  |  |  |  |
 | fv-flat-plate-rke | flat-plate-boundary-layer | finite volume, turbulence model rke | partial | never run |  |  |  |  |  |  |
-| fv-flat-plate-rng | flat-plate-boundary-layer | finite volume, turbulence model rng | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-flat-plate-rsm | flat-plate-boundary-layer | finite volume, turbulence model rsm | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-flat-plate-rng | flat-plate-boundary-layer | finite volume, turbulence model rng | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-flat-plate-rsm | flat-plate-boundary-layer | finite volume, turbulence model rsm | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-flat-plate-sa | flat-plate-boundary-layer | finite volume, turbulence model sa | partial | never run |  |  |  |  |  |  |
-| fv-flat-plate-ske | flat-plate-boundary-layer | finite volume, turbulence model ske | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-flat-plate-ske | flat-plate-boundary-layer | finite volume, turbulence model ske | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-flat-plate-sst | flat-plate-boundary-layer | finite volume, turbulence model sst | validated | never run |  |  |  |  |  |  |
-| fv-gallium-melting-gau-viskanta | gallium-melting-gau-viskanta | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-gallium-melting-gau-viskanta | gallium-melting-gau-viskanta | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-gas-case-coupling | gas-case-coupling | finite volume | partial | never run |  |  |  |  |  |  |
 | fv-gas-exact-flows | gas-exact-flows | finite volume | verified | never run |  |  |  |  |  |  |
 | fv-gas-flat-plate-laminar | compressible-flat-plate-boundary-layer | finite volume, pressure-based gas, laminar | partial | never run |  |  |  |  |  |  |
@@ -102,66 +102,66 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-gas-nozzle | gas-nozzle | finite volume | validated | never run |  |  |  |  |  |  |
 | fv-heated-cavity | heated-cavity | finite volume | validated | never run |  |  |  |  |  |  |
 | fv-heated-channel | heated-channel | finite volume | validated | never run |  |  |  |  |  |  |
-| fv-heated-pipe-variable-properties | heated-pipe-variable-properties | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-heated-pipe-variable-properties | heated-pipe-variable-properties | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-heated-plate | heated-plate | finite volume | validated | never run |  |  |  |  |  |  |
-| fv-interface-mms | interface-mms | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
+| fv-interface-mms | interface-mms | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
 | fv-les-channel-retau395 | les-channel-retau395 | finite volume | partial | never run |  |  |  |  |  |  |
-| fv-les-cylinder-re3900 | les-cylinder-re3900 | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-les-cylinder-re3900 | les-cylinder-re3900 | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-les-decaying-isotropic | les-decaying-isotropic | finite volume | partial | never run |  |  |  |  |  |  |
-| fv-line-ntnu-bt1 | line-ntnu-bt1 | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-mixing-plane-annulus | mixing-plane-annulus | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-mixture-batch-settling | mixture-batch-settling | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-mixture-bubble-column | mixture-bubble-column | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-mixture-bubble-plume | mixture-bubble-plume | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-mixture-slurry-pipe | mixture-slurry-pipe | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-line-ntnu-bt1 | line-ntnu-bt1 | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-mixing-plane-annulus | mixing-plane-annulus | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-mixture-batch-settling | mixture-batch-settling | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-mixture-bubble-column | mixture-bubble-column | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-mixture-bubble-plume | mixture-bubble-plume | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-mixture-slurry-pipe | mixture-slurry-pipe | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-mms | mms | finite volume | verified | never run |  |  |  |  |  |  |
-| fv-mrf-solid-body | mrf-solid-body | finite volume | verified | up to date | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
-| fv-net-cage-wake | net-cage-wake | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-net-panel-angle | net-panel-angle | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-nlf0416-gamma-retheta | nlf0416-gamma-retheta | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-packed-bed-ergun | packed-bed-ergun | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-periodic-hill | periodic-hill | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-periodic-poiseuille | periodic-poiseuille | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-poiseuille | poiseuille | finite volume | partial | never run |  |  |  |  |  |  |
-| fv-porous-channel | porous-channel | finite volume | verified | up to date | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
-| fv-porous-plate | porous-plate | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-power-law-cavity | power-law-cavity | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-mrf-solid-body | mrf-solid-body | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
+| fv-net-cage-wake | net-cage-wake | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-net-panel-angle | net-panel-angle | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-nlf0416-gamma-retheta | nlf0416-gamma-retheta | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-packed-bed-ergun | packed-bed-ergun | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-periodic-hill | periodic-hill | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-periodic-poiseuille | periodic-poiseuille | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-poiseuille | poiseuille | finite volume | partial | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:57:24 | 37457da | vm |
+| fv-porous-channel | porous-channel | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
+| fv-porous-plate | porous-plate | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-power-law-cavity | power-law-cavity | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-power-law-channel | power-law-channel | finite volume | verified | never run |  |  |  |  |  |  |
-| fv-premixed-flame-speed-methane | premixed-flame-speed-methane | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-psr-one-step | psr-one-step | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
-| fv-qcr-square-duct | qcr-square-duct | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-radiation-cavity | radiation-cavity | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-radiation-cube | radiation-cube | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-radiation-slab | radiation-slab | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
-| fv-rotating-channel | rotating-channel | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-rotating-disk-enclosed | rotating-disk-enclosed | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-rough-channel | rough-channel | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-rough-flat-plate | rough-flat-plate | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-rsm-naca0012 | rsm-naca0012 | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-rsm-square-duct | rsm-square-duct | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-sandia-flame-d | sandia-flame-d | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-sas-square-cylinder | square-cylinder-re22000 | finite volume, SAS | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-shear-thinning-expansion | shear-thinning-expansion | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-sliding-couette | sliding-couette | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-species-binary-diffusion | species-binary-diffusion | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
-| fv-species-helium-plume | species-helium-plume | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-species-stefan-tube | species-stefan-tube | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-species-thorney-island | species-thorney-island | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-stefan-melting | stefan-melting | finite volume | verified | up to date | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
-| fv-stirred-tank-rushton | stirred-tank-rushton | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-t3a-gamma-retheta | t3a-gamma-retheta | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-t3b-gamma-retheta | t3b-gamma-retheta | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-tin-melting-bertrand | tin-melting-bertrand | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-premixed-flame-speed-methane | premixed-flame-speed-methane | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-psr-one-step | psr-one-step | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
+| fv-qcr-square-duct | qcr-square-duct | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-radiation-cavity | radiation-cavity | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-radiation-cube | radiation-cube | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-radiation-slab | radiation-slab | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
+| fv-rotating-channel | rotating-channel | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-rotating-disk-enclosed | rotating-disk-enclosed | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-rough-channel | rough-channel | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-rough-flat-plate | rough-flat-plate | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-rsm-naca0012 | rsm-naca0012 | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-rsm-square-duct | rsm-square-duct | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-sandia-flame-d | sandia-flame-d | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-sas-square-cylinder | square-cylinder-re22000 | finite volume, SAS | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-shear-thinning-expansion | shear-thinning-expansion | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-sliding-couette | sliding-couette | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-species-binary-diffusion | species-binary-diffusion | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
+| fv-species-helium-plume | species-helium-plume | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-species-stefan-tube | species-stefan-tube | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-species-thorney-island | species-thorney-island | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-stefan-melting | stefan-melting | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
+| fv-stirred-tank-rushton | stirred-tank-rushton | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-t3a-gamma-retheta | t3a-gamma-retheta | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-t3b-gamma-retheta | t3b-gamma-retheta | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-tin-melting-bertrand | tin-melting-bertrand | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-transition-plate | transition-plate | finite volume | partial | never run |  |  |  |  |  |  |
-| fv-u-bend | u-bend | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-utrc-turbine-stage | utrc-turbine-stage | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-ventilation-annex20 | ventilation-annex20 | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-ventilation-displacement-office | ventilation-displacement-office | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-ventilation-tracer-decay | ventilation-tracer-decay | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
-| kcs-hull-roughness | kcs-hull-roughness | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| kcs-resistance | kcs-resistance | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| kcs-self-propulsion-body-force | kcs-self-propulsion-body-force | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| kcs-waves | kcs-waves | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-u-bend | u-bend | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-utrc-turbine-stage | utrc-turbine-stage | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-ventilation-annex20 | ventilation-annex20 | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-ventilation-displacement-office | ventilation-displacement-office | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-ventilation-tracer-decay | ventilation-tracer-decay | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
+| kcs-hull-roughness | kcs-hull-roughness | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| kcs-resistance | kcs-resistance | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| kcs-self-propulsion-body-force | kcs-self-propulsion-body-force | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| kcs-waves | kcs-waves | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | lbm-cylinder-2d1 | cylinder-2d1 | lattice Boltzmann | validated | never run |  |  |  |  |  |  |
 | lbm-cylinder-2d2 | cylinder-2d2 | lattice Boltzmann | validated | never run |  |  |  |  |  |  |
 | lbm-double-precision | double-precision | lattice Boltzmann | verified | never run |  |  |  |  |  |  |
@@ -170,13 +170,13 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | lbm-poiseuille | poiseuille | lattice Boltzmann | verified | never run |  |  |  |  |  |  |
 | lbm-refinement | refinement | lattice Boltzmann | verified | never run |  |  |  |  |  |  |
 | lbm-sphere-re100 | sphere-re100 | lattice Boltzmann | validated | never run |  |  |  |  |  |  |
-| lbm-square-cylinder-re22000 | square-cylinder-re22000 | lattice Boltzmann | not validated | up to date | known gap | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| lbm-square-cylinder-re22000 | square-cylinder-re22000 | lattice Boltzmann | not validated | STALE | known gap | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | lbm-surface-forces | surface-forces | lattice Boltzmann | verified | never run |  |  |  |  |  |  |
-| mooring-dynamic-deepcwind-decay | mooring-dynamic-deepcwind-decay | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| mooring-dynamic-deepcwind-decay | mooring-dynamic-deepcwind-decay | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | mooring-dynamic-oscillated-cable | mooring-dynamic-oscillated-cable | finite volume | validated | never run |  |  |  |  |  |  |
 | mooring-dynamic-static-catenary | mooring-dynamic-static-catenary | finite volume | verified | never run |  |  |  |  |  |  |
 | mooring-dynamic-string-frequency | mooring-dynamic-string-frequency | finite volume | verified | never run |  |  |  |  |  |  |
-| mooring-oc4-deepcwind-free-decay | mooring-oc4-deepcwind-free-decay | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| mooring-oc4-deepcwind-free-decay | mooring-oc4-deepcwind-free-decay | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | mooring-static-catenary | mooring-static-catenary | finite volume | verified | never run |  |  |  |  |  |  |
 | ns-couette-heating | ns-couette-heating | finite volume | verified | never run |  |  |  |  |  |  |
 | ns-flat-plate-mach2 | compressible-flat-plate-boundary-layer | finite volume, density-based Navier-Stokes | verified | never run |  |  |  |  |  |  |
@@ -187,51 +187,51 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | overset-2d | 2d | overset grids | verified | never run |  |  |  |  |  |  |
 | overset-moving | moving | overset grids | verified | never run |  |  |  |  |  |  |
 | overset-vs-wdm-drop | vs-wdm-drop | overset grids | verified | never run |  |  |  |  |  |  |
-| particles-bend-deposition | particles-bend-deposition | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| particles-channel-two-way | particles-channel-two-way | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| particles-grid-dispersion | particles-grid-dispersion | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| particles-relaxation | particles-relaxation | finite volume | verified | up to date | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
-| particles-stokes-settling | particles-stokes-settling | finite volume | verified | up to date | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
-| props-air-transport | props-air-transport | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
+| particles-bend-deposition | particles-bend-deposition | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| particles-channel-two-way | particles-channel-two-way | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| particles-grid-dispersion | particles-grid-dispersion | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| particles-relaxation | particles-relaxation | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
+| particles-stokes-settling | particles-stokes-settling | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
+| props-air-transport | props-air-transport | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
 | props-water-viscosity | props-water-viscosity | finite volume | verified | never run |  |  |  |  |  |  |
-| solar-flat-roof-flux | solar-flat-roof-flux | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| solar-heated-room | solar-heated-room | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| solar-position-noaa | solar-position-noaa | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
+| solar-flat-roof-flux | solar-flat-roof-flux | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| solar-heated-room | solar-heated-room | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| solar-position-noaa | solar-position-noaa | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
 | solid-cantilever-elastica | solid-cantilever-elastica | finite volume | verified | never run |  |  |  |  |  |  |
 | turbulent-pipe-heated-viscosity-correction | turbulent-pipe-heated-viscosity-correction | finite volume | partial | never run |  |  |  |  |  |  |
-| turbulent-pipe-shear-thinning-dodge-metzner | turbulent-pipe-shear-thinning-dodge-metzner | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| turbulent-pipe-shear-thinning-dodge-metzner | turbulent-pipe-shear-thinning-dodge-metzner | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | val-07-motion | val-07-motion | body motion | verified | never run |  |  |  |  |  |  |
 | val-14-floating | val-14-floating | body motion | partial | never run |  |  |  |  |  |  |
 | val-16-launch | val-16-launch | body motion | partial | never run |  |  |  |  |  |  |
 | vof-advection | advection | finite volume, free surface (VOF) | verified | never run |  |  |  |  |  |  |
-| vof-bubble-growth-superheated | vof-bubble-growth-superheated | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| vof-capillary-rise | capillary-rise | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| vof-cavitation-head-form | cavitation-head-form | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| vof-cavitation-naca66 | cavitation-naca66 | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| vof-cavitation-twist11 | cavitation-twist11 | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| vof-bubble-growth-superheated | vof-bubble-growth-superheated | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| vof-capillary-rise | capillary-rise | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| vof-cavitation-head-form | cavitation-head-form | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| vof-cavitation-naca66 | cavitation-naca66 | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| vof-cavitation-twist11 | cavitation-twist11 | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | vof-dam-break | dam-break | finite volume, free surface (VOF) | validated | never run |  |  |  |  |  |  |
 | vof-dam-break-scale-resolving | dam-break-scale-resolving | finite volume, free surface (VOF) | partial | never run |  |  |  |  |  |  |
-| vof-des-hydraulic-jump | des-hydraulic-jump | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| vof-des-surface-piercing-cylinder | des-surface-piercing-cylinder | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| vof-film-condensation | vof-film-condensation | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| vof-heat-stratified-conduction | vof-heat-stratified-conduction | finite volume | verified | up to date | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
+| vof-des-hydraulic-jump | des-hydraulic-jump | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| vof-des-surface-piercing-cylinder | des-surface-piercing-cylinder | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| vof-film-condensation | vof-film-condensation | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| vof-heat-stratified-conduction | vof-heat-stratified-conduction | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
 | vof-hydrostatic | hydrostatic | finite volume, free surface (VOF) | verified | never run |  |  |  |  |  |  |
-| vof-interface-damping-stratified | interface-damping-stratified | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| vof-kcs-self-propulsion-sliding | kcs-self-propulsion-sliding | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| vof-laplace-droplet | laplace-droplet | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
-| vof-les-plunging-breaker | les-plunging-breaker | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| vof-interface-damping-stratified | interface-damping-stratified | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| vof-kcs-self-propulsion-sliding | kcs-self-propulsion-sliding | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| vof-laplace-droplet | laplace-droplet | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
+| vof-les-plunging-breaker | les-plunging-breaker | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | vof-open-boundaries | open-boundaries | finite volume, free surface (VOF) | verified | never run |  |  |  |  |  |  |
-| vof-oscillating-droplet | oscillating-droplet | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| vof-rising-bubble-hysing | rising-bubble-hysing | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| vof-oscillating-droplet | oscillating-droplet | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| vof-rising-bubble-hysing | rising-bubble-hysing | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | vof-rotated | rotated | finite volume, free surface (VOF) | verified | never run |  |  |  |  |  |  |
-| vof-rotating-tank-paraboloid | rotating-tank-paraboloid | finite volume, free surface (VOF) | verified | up to date | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
+| vof-rotating-tank-paraboloid | rotating-tank-paraboloid | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
 | vof-standing-wave-viscous-decay | standing-wave-viscous-decay | finite volume, free surface (VOF) | partial | never run |  |  |  |  |  |  |
-| vof-stefan-evaporation | vof-stefan-evaporation | finite volume | verified | up to date | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
-| vof-stirred-tank-vortex | stirred-tank-vortex | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| vof-sucking-interface | vof-sucking-interface | finite volume | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| vof-stefan-evaporation | vof-stefan-evaporation | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
+| vof-stirred-tank-vortex | stirred-tank-vortex | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| vof-sucking-interface | vof-sucking-interface | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | vof-taltech-wedge | taltech-wedge | finite volume, free surface (VOF) | partial | never run |  |  |  |  |  |  |
-| vof-three-layer-column | three-layer-column | finite volume, free surface (VOF) | verified | up to date | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
-| vof-three-phase-dam-break | three-phase-dam-break | finite volume, free surface (VOF) | not validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| vof-three-layer-column | three-layer-column | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
+| vof-three-phase-dam-break | three-phase-dam-break | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | vof-wave-tank | wave-tank | finite volume, free surface (VOF) | verified | never run |  |  |  |  |  |  |
 | vof-wedge | wedge | finite volume, free surface (VOF) | validated | never run |  |  |  |  |  |  |
 | vof-wedge-drop | wedge-drop | finite volume, free surface (VOF) | partial | never run |  |  |  |  |  |  |
@@ -246,22 +246,22 @@ The same physical problem validated with different solvers, models or set-ups. W
 | compressible-flat-plate-boundary-layer | finite volume, pressure-based gas, laminar | fv-gas-flat-plate-laminar | never run |  |  |
 | compressible-flat-plate-boundary-layer | finite volume, pressure-based gas, sst | fv-gas-flat-plate-sst | never run |  |  |
 | compressible-flat-plate-boundary-layer | finite volume, density-based Navier-Stokes | ns-flat-plate-mach2 | never run |  |  |
-| cylinder-2d1 | finite volume | fv-cylinder-2d1 | never run |  |  |
+| cylinder-2d1 | finite volume | fv-cylinder-2d1 | up to date | PASS | 0.12.0 |
 | cylinder-2d1 | lattice Boltzmann | lbm-cylinder-2d1 | never run |  |  |
 | cylinder-2d2 | finite volume | fv-cylinder-2d2 | never run |  |  |
 | cylinder-2d2 | lattice Boltzmann | lbm-cylinder-2d2 | never run |  |  |
-| flat-plate-boundary-layer | finite volume, turbulence model earsm | fv-flat-plate-earsm | up to date | PASS | 0.12.0 |
-| flat-plate-boundary-layer | finite volume, turbulence model ebke | fv-flat-plate-ebke | up to date | PASS | 0.12.0 |
+| flat-plate-boundary-layer | finite volume, turbulence model earsm | fv-flat-plate-earsm | STALE | PASS | 0.12.0 |
+| flat-plate-boundary-layer | finite volume, turbulence model ebke | fv-flat-plate-ebke | STALE | PASS | 0.12.0 |
 | flat-plate-boundary-layer | finite volume, turbulence model kw | fv-flat-plate-kw | never run |  |  |
 | flat-plate-boundary-layer | finite volume, turbulence model rke | fv-flat-plate-rke | never run |  |  |
-| flat-plate-boundary-layer | finite volume, turbulence model rng | fv-flat-plate-rng | up to date | PASS | 0.12.0 |
-| flat-plate-boundary-layer | finite volume, turbulence model rsm | fv-flat-plate-rsm | up to date | PASS | 0.12.0 |
+| flat-plate-boundary-layer | finite volume, turbulence model rng | fv-flat-plate-rng | STALE | PASS | 0.12.0 |
+| flat-plate-boundary-layer | finite volume, turbulence model rsm | fv-flat-plate-rsm | STALE | PASS | 0.12.0 |
 | flat-plate-boundary-layer | finite volume, turbulence model sa | fv-flat-plate-sa | never run |  |  |
-| flat-plate-boundary-layer | finite volume, turbulence model ske | fv-flat-plate-ske | up to date | PASS | 0.12.0 |
+| flat-plate-boundary-layer | finite volume, turbulence model ske | fv-flat-plate-ske | STALE | PASS | 0.12.0 |
 | flat-plate-boundary-layer | finite volume, turbulence model sst | fv-flat-plate-sst | never run |  |  |
-| poiseuille | finite volume | fv-poiseuille | never run |  |  |
+| poiseuille | finite volume | fv-poiseuille | up to date | PASS | 0.12.0 |
 | poiseuille | lattice Boltzmann | lbm-poiseuille | never run |  |  |
 | sod-shock-tube | finite volume, density-based Euler (shock-tube) | euler-sod-shock-tube | never run |  |  |
 | sod-shock-tube | finite volume, density-based Euler (transient-case) | euler-sod-transient-case | never run |  |  |
-| square-cylinder-re22000 | finite volume, SAS | fv-sas-square-cylinder | up to date | PASS | 0.12.0 |
-| square-cylinder-re22000 | lattice Boltzmann | lbm-square-cylinder-re22000 | up to date | known gap | 0.12.0 |
+| square-cylinder-re22000 | finite volume, SAS | fv-sas-square-cylinder | STALE | PASS | 0.12.0 |
+| square-cylinder-re22000 | lattice Boltzmann | lbm-square-cylinder-re22000 | STALE | known gap | 0.12.0 |
