@@ -210,6 +210,9 @@ pub struct Simple {
     /// Limit the convection gradient (Barth–Jespersen) even on a good mesh: set for the first
     /// iterations of a steady run, while the flow settles from its starting field.
     pub limit_convection: bool,
+    /// Opt-in localized momentum reconstruction. Set before building a GPU solver.
+    pub cell_quality_remediation: bool,
+    pub(crate) quality_plan: Option<crate::remediation::CellQuality>,
     /// Forces on the flow inside cells (physics zones: porous media, propeller disks, rotating
     /// frames), added to the momentum equations every outer iteration ([`crate::sources`]).
     pub sources: Vec<Box<dyn crate::sources::MomentumSource>>,
@@ -433,6 +436,8 @@ impl Simple {
             moving_walls,
             total_pressure,
             limit_convection: false,
+            cell_quality_remediation: false,
+            quality_plan: None,
             scalars: Vec::new(),
             buoyancy: None,
             scalar_relax: 1.0,
@@ -875,6 +880,17 @@ impl Simple {
 
     /// One SIMPLEC outer iteration.
     pub fn iterate(&mut self) -> Residuals {
+        self.try_iterate().expect("SIMPLEC mesh validation failed")
+    }
+
+    /// As [`Simple::iterate`], returning invalid geometry before assembling an
+    /// equation when cell quality remediation is requested.
+    pub fn try_iterate(&mut self) -> Result<Residuals, String> {
+        self.prepare_cell_quality()?;
+        Ok(self.iterate_prepared())
+    }
+
+    fn iterate_prepared(&mut self) -> Residuals {
         // a frozen flow keeps its velocity, pressure and fluxes: only what rides on it is solved
         if self.freeze.flow {
             let frozen: Option<Vec<bool>> = self.constraint.as_ref().map(|k| k.frozen().to_vec());
@@ -968,7 +984,9 @@ impl Simple {
             self.u[i].update_boundary(m, Some(&gu));
             // the convected face values use a cell-limited gradient: no new extrema on skewed
             // or stretched cells (prism layers); diffusion keeps the full gradient
-            let gl = if self.limit_convection {
+            let gl = if let Some(q) = self.quality_plan.as_ref().filter(|q| q.active()) {
+                q.reconstruct(m, &self.u[i], &gu, self.limit_convection)
+            } else if self.limit_convection {
                 grad::barth_jespersen(m, &self.u[i], &gu)
             } else {
                 grad::cell_limited(m, &self.u[i], &gu)

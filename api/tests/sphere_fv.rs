@@ -167,3 +167,61 @@ fn the_sphere_at_17_m_s_stays_bounded_past_the_limited_start() {
         );
     }
 }
+
+/// A/B on the same geometry, including the first iterations after the
+/// forced startup limiter releases. A fixed-work stability test, not a
+/// measurement of time to convergence.
+#[test]
+#[ignore = "explicit CPU or GPU run via scripts/test-cell-quality.sh --sphere"]
+fn cell_quality_remediation_sphere() {
+    use fluidcraft_case::numerics::FvNumerics;
+    let gpu = std::env::var_os("FC_CQR_SPHERE_GPU").is_some();
+    let speed = 17.1;
+    let steps = fluidcraft_fv::solver::LIMITED_START + 40;
+    let mut reference = None;
+    for enabled in [false, true] {
+        let (mut s, n) = sphere(speed, "k_omega_sst", 0.5);
+        let mesh = &s.flow.m.mesh;
+        let geometry = (mesh.points().to_vec(), mesh.owner().to_vec(), mesh.neighbour().to_vec(), mesh.face_areas().to_vec());
+        if let Some(previous) = &reference {
+            assert!(previous == &geometry, "sphere mesh changed between runs");
+        } else {
+            reference = Some(geometry);
+        }
+        s.set_numerics(&FvNumerics { cell_quality_remediation: Some(enabled), ..Default::default() });
+        assert_eq!(s.flow.cell_quality_remediation, enabled);
+        if let Some(q) = s.flow.prepare_cell_quality().unwrap() {
+            println!("{}", q.summary());
+        }
+        if gpu {
+            println!("device: {}", s.use_gpu(false, false).expect("sphere needs a hardware GPU supporting f64"));
+        }
+        let mut elapsed = std::time::Duration::ZERO;
+        for i in 0..steps {
+            let start = std::time::Instant::now();
+            s.begin_step(1.0).unwrap();
+            s.outer_iter(&[]).unwrap_or_else(|e| panic!("step {i}: {e}"));
+            s.end_step().unwrap();
+            elapsed += start.elapsed();
+            if gpu {
+                assert!(s.gpu_active(), "unexpected fallback: {:?}", s.take_gpu_fallback());
+            }
+            let cd = drag(&s, speed);
+            let u = &s.flow.u;
+            let p = &s.flow.p.cells;
+            let umax = (0..n).map(|c| u.iter().map(|v| v.cells[c].powi(2)).sum::<f64>().sqrt()).fold(0.0f64, f64::max);
+            assert!(cd.is_finite() && u.iter().all(|v| v.cells.iter().all(|x| x.is_finite())));
+            assert!(p.iter().all(|x| x.is_finite()) && s.flow.flux.iter().all(|x| x.is_finite()));
+            if i >= 10 {
+                assert!(cd.abs() < 2.0 && umax < 2.5 * speed, "step {i}: C_D {cd}, max speed {umax}");
+                assert!(p.iter().all(|&v| v < 0.6 * speed * speed && v > -2.0 * speed * speed), "pressure at step {i}");
+            }
+            if (i + 1) % 10 == 0 || i + 1 == steps {
+                let div = fluidcraft_fv::ops::divergence(&s.flow.m, &s.flow.flux);
+                let l1: f64 = div.iter().map(|d| d.abs()).sum();
+                let max = div.iter().map(|d| d.abs()).fold(0.0f64, f64::max);
+                println!("cqr={enabled} gpu={gpu} cells={n} step={} cd={cd:.7} max_speed={umax:.6} sum_abs_div={l1:.6e} max_abs_div={max:.6e} solver_s={:.3}", i + 1, elapsed.as_secs_f64());
+            }
+        }
+    }
+}

@@ -239,6 +239,40 @@ fn channel_2d(n: usize, shape: CellShape, distort: f64) -> Simple {
     Simple::new(FvMesh::new(mesh), &bcs, Settings { nu: 0.05, ..Default::default() }).unwrap()
 }
 
+#[test]
+fn cell_quality_remediation_matches_cpu() {
+    let Some(ctx) = device() else {
+        assert!(std::env::var_os("FC_CQR_REQUIRE_DEVICE").is_none(), "requested GPU checks need a wgpu adapter");
+        return;
+    };
+    if std::env::var_os("FC_CQR_REQUIRE_DEVICE").is_some() {
+        let adapter = ctx.adapter_name.to_lowercase();
+        assert!(!["cpu", "lavapipe", "llvmpipe", "swiftshader"].iter().any(|x| adapter.contains(*x)), "hardware required: {adapter}");
+    }
+    // A selected interior cell, its two rings and ordinary cells on one mesh.
+    let make = || {
+        let mut s = channel_2d(8, CellShape::Hex, 0.15);
+        s.m.rough[4 * 16 + 8] = true;
+        s.m.poor = true;
+        s.cell_quality_remediation = true;
+        let q = s.prepare_cell_quality().unwrap().unwrap();
+        assert!(q.counts.iter().all(|&n| n != 0));
+        s
+    };
+    for p in precisions(&ctx) {
+        for force in [false, true] {
+            compare_with("local momentum", &ctx, &make, p, 8, |s, g| {
+                s.limit_convection = force;
+                g.limit_convection = force;
+            });
+        }
+        let mut s = make();
+        let mut g = gpu_for(&ctx, &s, p, amg());
+        s.cell_quality_remediation = false;
+        assert!(g.load(&s).is_err());
+    }
+}
+
 /// A duct: a uniform inlet, a pressure outlet, walls above and below, symmetry planes at the
 /// sides (3D).
 fn duct_3d(n: usize) -> Simple {

@@ -87,6 +87,7 @@ pub mod periodic;
 pub mod phase_change;
 pub mod porous;
 pub mod properties;
+pub mod remediation;
 pub mod scalar;
 pub mod scale_resolving;
 pub mod sea_mesh;

@@ -5,6 +5,47 @@ use fluidcraft_fv::FvMesh;
 use fluidcraft_mesh::block::{BlockMesh, CellShape};
 use fluidcraft_mesh::PatchKind;
 
+#[test]
+fn cell_quality_remediation_preserves_a_clean_channel_and_tracks_motion() {
+    let make = || {
+        let m = BlockMesh::new_2d(12, 6, [0.0, 0.0], [2.0, 1.0], 0.1)
+            .side(0, "inlet", PatchKind::Patch)
+            .side(1, "outlet", PatchKind::Patch)
+            .side(2, "walls", PatchKind::Wall)
+            .side(3, "walls", PatchKind::Wall)
+            .build().unwrap();
+        let bc = [
+            ("inlet", FlowBc::inlet(|_| [1.0, 0.0, 0.0])),
+            ("outlet", FlowBc::Outlet(0.0)),
+            ("walls", FlowBc::Wall([0.0; 3])),
+        ];
+        Simple::new(FvMesh::new(m), &bc, Settings { nu: 0.1, ..Default::default() }).unwrap()
+    };
+    let mut a = make();
+    let mut b = make();
+    assert!(a.prepare_cell_quality().unwrap().is_none());
+    b.cell_quality_remediation = true;
+    assert!(!b.prepare_cell_quality().unwrap().unwrap().active());
+    for force in [true, false, false, false] {
+        a.limit_convection = force;
+        b.limit_convection = force;
+        a.iterate();
+        b.try_iterate().unwrap();
+        assert_eq!(a.p.cells, b.p.cells);
+        assert_eq!(a.flux, b.flux);
+        for i in 0..3 {
+            assert_eq!(a.u[i].cells, b.u[i].cells);
+        }
+    }
+    let points = b.m.mesh.points().to_vec();
+    b.m.set_points(points.iter().map(|&[x, y, z]| [x, y + 3.0 * x, z]).collect());
+    assert!(b.prepare_cell_quality().unwrap().unwrap().active());
+    b.m.set_points(points);
+    assert!(!b.prepare_cell_quality().unwrap().unwrap().active());
+    b.cell_quality_remediation = false;
+    assert!(b.prepare_cell_quality().unwrap().is_none());
+}
+
 /// Plane Poiseuille flow: parabolic inlet, walls, outlet at p = 0. The exact solution keeps the
 /// parabola and has dp/dx = −8 ν U / H².
 /// Cell-centred walls make it second order, not exact (the wall shear comes from a

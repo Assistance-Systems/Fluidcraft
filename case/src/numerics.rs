@@ -72,6 +72,9 @@ pub struct FvNumerics {
     /// The first iterations of a steady run that limit the convection gradient, 0 to 100 000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_iterations: Option<usize>,
+    /// Opt in to local reconstruction of momentum near poor cells (pressure-based flow).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_quality_remediation: Option<bool>,
     /// The linear solver of the pressure equation stops once its residual has fallen by this factor
     /// (a relative tolerance), above 0 and at most 1: expert setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -659,6 +662,9 @@ impl FvNumerics {
     /// 2"); `None` when every value is automatic.
     pub fn describe(&self, shape: RunShape) -> Option<String> {
         let mut set: Vec<String> = self.rows(shape).into_iter().filter(|r| r.value.locked).map(|r| format!("{} {}", r.label, r.words())).collect();
+        if let Some(on) = self.cell_quality_remediation {
+            set.push(format!("Cell quality remediation {}", if on { "on" } else { "off" }));
+        }
         if !self.frozen.is_empty() {
             set.push(format!("Frozen: {}", self.frozen_row().value));
         }
@@ -757,6 +763,16 @@ mod tests {
         assert_eq!(parts(hot), ["time_stepping", "flow", "turbulence", "energy"]);
         assert_eq!(SolverPart::from_id("flow"), Some(SolverPart::Flow));
         assert_eq!(SolverPart::from_id("mesh"), None);
+    }
+
+    #[test]
+    fn cell_quality_remediation_is_opt_in() {
+        let mut n = FvNumerics::default();
+        assert!(serde_json::to_value(&n).unwrap().get("cell_quality_remediation").is_none());
+        n.cell_quality_remediation = Some(true);
+        let saved = serde_json::to_value(&n).unwrap();
+        assert_eq!(saved["cell_quality_remediation"], true);
+        assert_eq!(serde_json::from_value::<FvNumerics>(saved).unwrap(), n);
     }
 
     #[test]

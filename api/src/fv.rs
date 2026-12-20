@@ -245,6 +245,10 @@ pub fn run_live(
     let eulerian = phys.is_some_and(|p| p.eulerian.is_some());
     // conducting solids couple to the pressure-based solver's energy equation only
     let density_based = matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. });
+    let remediate = case.solver.numerics.cell_quality_remediation == Some(true);
+    if remediate && (free_surface || eulerian || density_based || !case.setup.fsi.is_empty() || case.numerics_refused().is_some()) {
+        return fail(&mut rec, "cell quality remediation requires the pressure-based flow solver without FSI, VOF or Eulerian phases".into());
+    }
     if !case.setup.solids.is_empty() && eulerian {
         return fail(&mut rec, "solids that conduct heat do not run with the Eulerian multiphase model yet: delete the solids, or switch the Eulerian model off (eulerian.set with null)".into());
     }
@@ -418,7 +422,13 @@ pub fn run_live(
             Some(p) if !case.setup.solids.is_empty() => SolidMeshes::Surfaces(p),
             _ => SolidMeshes::FromFluidMesh,
         };
-        FvSolver::with_solids(&case.setup, &region, mesh, solids).map(|mut s| {
+        FvSolver::with_solids(&case.setup, &region, mesh, solids).and_then(|mut s| {
+            if remediate {
+                s.flow.cell_quality_remediation = true;
+                if let Some(q) = s.flow.prepare_cell_quality().map_err(SolverError::new)? {
+                    notes.push(q.summary());
+                }
+            }
             notes.extend(s.solid_notes().iter().cloned());
             // the GPU: yours, or by the numerics' automatic rule. What keeps a case on the CPU is said in the device
             // the run starts with ("CPU (GPU not used: why)"), and the case runs on the CPU as it always did.
@@ -440,7 +450,7 @@ pub fn run_live(
                 let centres = s.flow.m.mesh.cell_centres().to_vec();
                 p.attach_scalars(&mut s.flow.scalars, &centres, &mut notes);
             }
-            Box::new(s) as Box<dyn Solver>
+            Ok(Box::new(s) as Box<dyn Solver>)
         })
     };
     let mut solver = match built {

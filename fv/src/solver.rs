@@ -2262,6 +2262,10 @@ impl Solver for FvSolver {
             self.flow.fill_uncovered(&mv.uncovered, &mv.known);
             self.flow.set_constraint(mv.constraint);
         }
+        // Check again after mesh motion. The mask is reused on a static mesh.
+        if self.flow.cell_quality_remediation {
+            self.flow.prepare_cell_quality().map_err(SolverError::new)?;
+        }
         // a steady run starts with the convection gradient limited, until the flow has
         // settled from its starting field: unlimited from the first iteration, the default
         // sphere's prism layers diverge within two iterations, while released after
@@ -2298,7 +2302,7 @@ impl Solver for FvSolver {
         let on_device: Option<crate::simple::Residuals> = None;
         let r = match on_device {
             Some(r) => r,
-            None => self.flow.iterate(),
+            None => self.flow.try_iterate().map_err(SolverError::new)?,
         };
         if let Some(rx) = self.reactions.as_mut() {
             rx.after_iteration(&self.flow);
@@ -2406,6 +2410,7 @@ impl Solver for FvSolver {
         // the device's solver has the relaxation, the schemes and the linear controls as they were made
         #[cfg(feature = "gpu")]
         self.gpu_remake();
+        self.flow.cell_quality_remediation = n.cell_quality_remediation.unwrap_or(false);
         let st = &self.flow.settings;
         let turbulence = self.flow.turbulence.as_ref().and_then(|t| t.model.relaxation());
         let own = *self.own_numerics.get_or_insert(OwnNumerics {
@@ -2593,6 +2598,9 @@ impl Solver for FvSolver {
         // and lift, a rotating zone's swirl, a propeller disk's thrust and advance ratio, a fan's
         // operating point), then the rotors' loads
         let mut lines = crate::porous::report_lines(&self.flow.source_report(), self.rho);
+        if let Some(q) = self.flow.quality_plan.as_ref().filter(|_| self.flow.cell_quality_remediation) {
+            lines.push(q.summary());
+        }
         lines.extend(self.rotation.summary(&self.flow, self.rho));
         if let Some(z) = &self.sliding {
             lines.extend(z.report_lines(&self.flow));

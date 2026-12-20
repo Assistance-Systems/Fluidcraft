@@ -229,6 +229,8 @@ pub struct GpuSimple {
     /// Limit the convection gradient by Barth-Jespersen even on a good mesh (as
     /// [`Simple::limit_convection`]).
     pub limit_convection: bool,
+    /// The local reconstruction map is a property of the recorded plans.
+    quality_revision: Option<u64>,
     /// Pressure correctors: the pressure equation is solved `non_orth_correctors + 1` times (at
     /// most 8) with the non-orthogonal correction from the latest pressure.
     pub non_orth_correctors: usize,
@@ -398,6 +400,28 @@ impl GpuSimple {
         let mut ddts: Vec<(usize, Ddt)> = Vec::new();
         let mut relax_ops = Vec::new();
         let mut assemble = [Plan::new(), Plan::new()];
+        // The plans own the binding. Upload once per geometry, with the same
+        // classification the CPU uses. Keep the original plan on a clean mesh.
+        let quality_revision = s.cell_quality_remediation.then(|| s.m.mesh.geometry_revision());
+        let quality = if let Some(revision) = quality_revision {
+            let inspected;
+            let q = match s.quality_plan.as_ref().filter(|q| q.revision == revision) {
+                Some(q) => q,
+                None => {
+                    inspected = crate::remediation::CellQuality::inspect(&s.m)?;
+                    &inspected
+                }
+            };
+            if q.active() {
+                let map = dev.cell_scalar("momentum reconstruction")?;
+                map.upload(&q.treatment.iter().map(|&k| k as u8 as f64).collect::<Vec<_>>())?;
+                Some(map)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         for (lim, plan) in assemble.iter_mut().enumerate() {
             // a non-Newtonian viscosity follows the latest velocity (Simple::iterate: before the momentum equations)
             if let Some(v) = &visc {
@@ -429,7 +453,16 @@ impl GpuSimple {
                     dev.grad_least_squares(plan, &u[i], &gu)?;
                 }
                 dev.update_boundary(plan, &u[i], Some(&gu))?;
-                if lim == 1 {
+                if let Some(map) = &quality {
+                    step(plan, dev.op(
+                        "k_bj_local",
+                        &[Own, Nbr, Cst, Cfc, Cc, Fc, Fcn],
+                        &[(Ia, &u[i].cells.buf), (Ib, &u[i].boundary.buf), (Ic, &map.buf), (Ie, &gu.buf), (Oa, &gl.buf)],
+                        &[],
+                        &[lim as u32],
+                        n,
+                    ))?;
+                } else if lim == 1 {
                     dev.barth_jespersen(plan, &u[i], &gu, &gl)?;
                 } else {
                     dev.cell_limited(plan, &u[i], &gu, &gl)?;
@@ -692,6 +725,7 @@ impl GpuSimple {
             gas,
             dims,
             limit_convection: s.limit_convection,
+            quality_revision,
             non_orth_correctors: st.non_orth_correctors,
             profile: false,
             pressure_fixed: s.pressure_is_fixed(),
@@ -759,6 +793,9 @@ impl GpuSimple {
     /// Replace the device's fields by those of `s` (velocity, pressure, flux), for a run that goes
     /// on from the host's state. The case must be the one this solver was made from.
     pub fn load(&mut self, s: &Simple) -> Result<(), String> {
+        if self.quality_revision != s.cell_quality_remediation.then(|| s.m.mesh.geometry_revision()) {
+            return Err("cell quality mode or geometry changed. Rebuild GpuSimple before loading fields".into());
+        }
         match (&self.tr, &s.transient) {
             (Some(_), None) => return Err("the solver is transient and the case is not: call Simple::start_transient first".into()),
             (None, Some(_)) => return Err("the case is transient and the solver was made from a steady one: make the GpuSimple after Simple::start_transient".into()),

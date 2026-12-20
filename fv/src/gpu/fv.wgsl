@@ -324,6 +324,34 @@ fn k_grad_gg(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
 fn k_bj(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
     if (c >= p.n) { return; }
+    bj_cell(c, false);
+}
+
+// ic: Treatment, in the same order as remediation.rs. The forced startup
+// plan still bounds the full domain. No additional host synchronisation.
+@compute @workgroup_size(256)
+fn k_bj_local(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let zone = ic[c];
+    if (zone == real(3)) {
+        oa[c] = real(0);
+        oa[p.nc + c] = real(0);
+        oa[2u * p.nc + c] = real(0);
+        return;
+    }
+    if (zone == real(0) && p.i0 == 0u) {
+        let v = gr_at(c);
+        oa[c] = v.x;
+        oa[p.nc + c] = v.y;
+        oa[2u * p.nc + c] = v.z;
+        return;
+    }
+    let fade = zone == real(1) && p.i0 == 0u;
+    bj_cell(c, fade);
+}
+
+fn bj_cell(c: u32, fade: bool) {
     let vc = ia[c];
     var lo = vc;
     var hi = vc;
@@ -359,9 +387,15 @@ fn k_bj(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw
         }
         psi = min(psi, min(r, real(1)));
     }
-    oa[c] = gc.x * psi;
-    oa[p.nc + c] = gc.y * psi;
-    oa[2u * p.nc + c] = gc.z * psi;
+    var limited_g = V(gc.x * psi, gc.y * psi, gc.z * psi);
+    if (fade) {
+        limited_g = V(real(0.5) * gc.x + real(0.5) * limited_g.x,
+                      real(0.5) * gc.y + real(0.5) * limited_g.y,
+                      real(0.5) * gc.z + real(0.5) * limited_g.z);
+    }
+    oa[c] = limited_g.x;
+    oa[p.nc + c] = limited_g.y;
+    oa[2u * p.nc + c] = limited_g.z;
 }
 
 // ---- face values and fluxes (one thread per face) -----------------------------------------------
