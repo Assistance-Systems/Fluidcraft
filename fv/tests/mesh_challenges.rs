@@ -175,7 +175,7 @@ fn measure(name: &str, plan: &MeshPlan, result: &AutoMesh, seconds: f64, slot_en
         assert_eq!(faces.len(), measured.columns);
         assert!(measured.min_ratio.is_finite() && measured.min_ratio > 0.0);
         println!("challenge={name} adaptive={adaptive} measured={measured:?}");
-        if adaptive && matches!(name, "pair" | "bracket") {
+        if adaptive && matches!(name, "pair" | "bracket" | "taper" | "wedge") {
             assert!(
                 height > 0.99 * plan.first_layer.value,
                 "lost first spacing at {name}"
@@ -198,6 +198,20 @@ fn measure(name: &str, plan: &MeshPlan, result: &AutoMesh, seconds: f64, slot_en
                     .any(|w| w.to_lowercase().contains("prism")),
             "{name}: silent loss of coverage or layer count"
         );
+    }
+    if adaptive && matches!(name, "wedge" | "taper") {
+        let cad_area: f64 = plan
+            .parts
+            .iter()
+            .flat_map(|(_, tris)| tris)
+            .map(|&[p, q, r]| 0.5 * norm(fluidcraft_mesh::geom::cross(sub(q, p), sub(r, p))))
+            .sum();
+        assert!((area - cad_area).abs() < 1e-9 * cad_area);
+        assert!(complete && result.snap.max_gap < 1e-10);
+        if name == "taper" {
+            assert_eq!(r.handoff.unwrap().below_target, 0);
+            assert_eq!(r.thinned_points, 0);
+        }
     }
     if adaptive {
         assert!(result.adaptation.is_some());
@@ -260,7 +274,7 @@ fn rectangular_fin() {
 #[test]
 fn sharp_wedge() {
     let wedge = extrude("Wedge", &[[0.0, 0.0], [1.0, 0.0], [0.5, 0.5]]);
-    compare("wedge", vec![wedge], 0.0625, None, false);
+    compare("wedge", vec![wedge], 0.0625, None, true);
 }
 
 #[test]
@@ -294,7 +308,7 @@ fn opposing_plates() {
 #[test]
 fn tapered_clearance() {
     // Gap narrows from two nominal surface cells to one.
-    compare("taper", plates(0.25), 0.0625, Some(0.25), false);
+    compare("taper", plates(0.25), 0.0625, Some(0.25), true);
 }
 
 #[test]

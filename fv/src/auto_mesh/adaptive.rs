@@ -90,7 +90,7 @@ pub(super) fn grow(
     Err(reason)
 }
 
-fn accept(candidate: &AutoMesh) -> Result<(), String> {
+pub(super) fn accept(candidate: &AutoMesh) -> Result<(), String> {
     let a = audit::inspect(&candidate.mesh);
     let q = &candidate.quality;
     if !a.valid() {
@@ -118,6 +118,7 @@ fn accept(candidate: &AutoMesh) -> Result<(), String> {
 #[derive(Default)]
 pub(super) struct Trial {
     pub feature_retry: bool,
+    pub exact_diagonal: bool,
     pub snapped: Option<PolyMesh>,
 }
 
@@ -156,6 +157,7 @@ pub(super) fn generate(
         };
         let mut trial = Trial {
             feature_retry,
+            exact_diagonal: false,
             snapped: None,
         };
         let sizes = tree.sizes.clone();
@@ -190,6 +192,37 @@ pub(super) fn generate(
                     }
                 }
             }
+        }
+    }
+    // One topology retry, only for recognised geometry. Unlike the
+    // octree this grid is assembled with all its wall layers in place.
+    if super::clearance::eligible(plan) {
+        let result = super::clearance::generate(plan, progress);
+        progress.check().map_err(mesh_error)?;
+        match result {
+            Ok(mut m) => {
+                if let Some(info) = &mut m.adaptation {
+                    info.attempts += passes.len();
+                }
+                observe(
+                    TrimmedStage::Layers {
+                        from_snapped: false,
+                    },
+                    &m.mesh,
+                );
+                return Ok(m);
+            }
+            Err(e) => reasons.push(format!("panel clearance ({e})")),
+        }
+    } else if super::diagonal::eligible(spec) {
+        let result = super::diagonal::retry(plan, spec, progress, observe, passes.len());
+        progress.check().map_err(mesh_error)?;
+        match result.and_then(|m| {
+            accept(&m)?;
+            Ok(m)
+        }) {
+            Ok(m) => return Ok(m),
+            Err(e) => reasons.push(format!("diagonal ({e})")),
         }
     }
     Err(format!("Adaptive mesh quality rejected every attempt. {}. Refine the wall locally or review the requested stack thickness.", reasons.join(", ")))

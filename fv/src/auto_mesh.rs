@@ -152,6 +152,8 @@ impl QualitySummary {
 }
 
 mod adaptive;
+pub mod clearance;
+mod diagonal;
 pub use adaptive::Adaptation;
 
 #[derive(Clone, Debug)]
@@ -950,7 +952,12 @@ fn trimmed(
     // the snapped wall's points then slide along the surface until its faces are even (no
     // slivers where a step of the staircase met a shallow surface)
     let snapper = if adaptive { fluidcraft_mesh::snap::snap_guarded } else { fluidcraft_mesh::snap::snap_relaxed };
-    let snap = snapper(&mut out.mesh, &surfaces, 3, relax, progress).map_err(mesh_error)?;
+    let snap = if trial.exact_diagonal {
+        // The cut surface was verified against the CAD before this step.
+        SnapReport::default()
+    } else {
+        snapper(&mut out.mesh, &surfaces, 3, relax, progress).map_err(mesh_error)?
+    };
     observe(TrimmedStage::Snap, &out.mesh);
     if adaptive {
         adaptive::check_geometry("snapping", &out.mesh)?;
@@ -968,7 +975,11 @@ fn trimmed(
     // staircase cells touching the wall on two or three sides: one wall face each
     let names: Vec<&str> = plan.parts.iter().map(|(n, _)| n.as_str()).collect();
     progress.check().map_err(mesh_error)?;
-    let (merged, merge_report) = fluidcraft_mesh::merge::merge_wall_faces(&out.mesh, &names).map_err(mesh_error)?;
+    let (merged, merge_report) = if trial.exact_diagonal {
+        (diagonal::partition(plan, &out.mesh, progress)?, fluidcraft_mesh::merge::MergeReport::default())
+    } else {
+        fluidcraft_mesh::merge::merge_wall_faces(&out.mesh, &names).map_err(mesh_error)?
+    };
     // a merged corner face is slightly warped; a first layer much thinner than that warp folds
     // over it, so layers that fail on the merged wall are tried again on the snapped one
     let snapped: &PolyMesh = trial.snapped.insert(std::mem::replace(&mut out.mesh, merged));
@@ -1001,7 +1012,13 @@ fn trimmed(
             // Count and coverage are constraints. A missing stack must never
             // be rewarded for eliminating the jump above it.
             let unmerged = (merge_report.cells > 0).then_some(snapped);
-            let (g, retry) = adaptive::grow(&out.mesh, unmerged, &spec, trial.feature_retry, progress)?;
+            let (mut g, retry) = adaptive::grow(&out.mesh, unmerged, &spec, trial.feature_retry, progress)?;
+            if trial.exact_diagonal {
+                fluidcraft_mesh::optimise::transition::handoff::ridge::fit(&mut g.0, &mut g.1, &spec)?;
+                if g.1.thinned_points > 0 {
+                    warnings.push(format!("The diagonal cut kept the first layer normal to the wall. Outer spacing was reduced at {} ridge points.", g.1.thinned_points));
+                }
+            }
             from_snapped = retry;
             (Ok(g), spec.layers)
         } else {
@@ -1545,6 +1562,43 @@ fn grow_layers_on_cut(plan: &MeshPlan, mesh: PolyMesh, progress: &Progress, warn
 /// The quality summary of any polyhedral mesh.
 pub fn summary(mesh: &PolyMesh) -> QualitySummary {
     QualitySummary::of(fluidcraft_mesh::quality::check(mesh))
+}
+
+/// Experimental post-process before field allocation. Supply all layered
+/// patch names. The normal generator and its defaults never invoke this.
+/// Commit both stages and their updated report together or keep the input.
+pub fn refine_core(
+    mesh: &mut AutoMesh,
+    walls: &[String],
+    sweeps: usize,
+) -> Result<fluidcraft_mesh::optimise::transition::handoff::sizing::Refinement, String> {
+    use fluidcraft_mesh::optimise::transition::handoff::{grade, sizing};
+    let mut trial = mesh.mesh.clone();
+    let mut layers = mesh.layers.clone();
+    let stats = sizing::refine(&mut trial, walls, &mut layers)?;
+    if stats.accepted == 0 {
+        return Ok(stats);
+    }
+    grade(&mut trial, walls, &mut layers, sweeps)?;
+    let quality = summary(&trial);
+    let before = fluidcraft_mesh::quality::check(&mesh.mesh);
+    if quality.max_non_orthogonality > before.max_non_orthogonality + 1e-9
+        || quality.max_skewness > before.max_skewness + 1e-12
+        || (trial.volume() - before.volume).abs() > 1e-9 * before.volume
+    {
+        return Err("core sizing would worsen peak quality or volume conservation".into());
+    }
+    let candidate = AutoMesh {
+        mesh: trial,
+        layers,
+        quality,
+        warnings: mesh.warnings.clone(),
+        snap: mesh.snap.clone(),
+        adaptation: mesh.adaptation,
+    };
+    adaptive::accept(&candidate)?;
+    *mesh = candidate;
+    Ok(stats)
 }
 
 #[cfg(test)]
