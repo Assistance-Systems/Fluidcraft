@@ -202,14 +202,36 @@ fn cell_quality_remediation_sphere() {
             println!("device: {}", s.use_gpu(false, false).expect("sphere needs a hardware GPU supporting f64"));
         }
         let mut elapsed = std::time::Duration::ZERO;
+        let mut first_ten = std::time::Duration::ZERO;
+        let mut warm_end = std::time::Duration::ZERO;
+        let mut warm_reads = 0;
+        let mut warm_dispatches = 0;
+        let mut end_reads = 0;
         for i in 0..steps {
+            let counters = fluidcraft_fv::gpu::stats();
             let start = std::time::Instant::now();
             s.begin_step(1.0).unwrap();
             s.outer_iter(&[]).unwrap_or_else(|e| panic!("step {i}: {e}"));
+            let before_end = fluidcraft_fv::gpu::stats();
+            let end = std::time::Instant::now();
             s.end_step().unwrap();
-            elapsed += start.elapsed();
+            let done = std::time::Instant::now();
+            elapsed += done - start;
+            if i < 10 {
+                first_ten = elapsed;
+            } else {
+                warm_end += done - end;
+                let work = fluidcraft_fv::gpu::stats().since(counters);
+                warm_reads += work.readbacks;
+                warm_dispatches += work.dispatches;
+            }
             if gpu {
                 assert!(s.gpu_active(), "unexpected fallback: {:?}", s.take_gpu_fallback());
+                let transfer = fluidcraft_fv::gpu::stats().since(before_end);
+                // This fixed SST mesh fits in one staging buffer. Count waits at
+                // end_step separately from the linear solvers' convergence checks.
+                assert_eq!((transfer.submits, transfer.readbacks), (1, 1), "step {i}: {transfer}");
+                end_reads += transfer.readbacks;
             }
             let cd = drag(&s, speed);
             let u = &s.flow.u;
@@ -228,5 +250,14 @@ fn cell_quality_remediation_sphere() {
                 println!("cqr={enabled} gpu={gpu} cells={n} step={} cd={cd:.7} max_speed={umax:.6} sum_abs_div={l1:.6e} max_abs_div={max:.6e} solver_s={:.3}", i + 1, elapsed.as_secs_f64());
             }
         }
+        let warm = (steps - 10) as f64;
+        println!(
+            "timing cqr={enabled} gpu={gpu} first_10_s={:.3} warm_step_ms={:.3} warm_end_step_ms={:.3} end_step_reads={end_reads} warm_reads_per_step={:.2} warm_dispatches_per_step={:.1}",
+            first_ten.as_secs_f64(),
+            (elapsed - first_ten).as_secs_f64() * 1000.0 / warm,
+            warm_end.as_secs_f64() * 1000.0 / warm,
+            warm_reads as f64 / warm,
+            warm_dispatches as f64 / warm,
+        );
     }
 }

@@ -23,10 +23,15 @@ use std::sync::{Arc, Mutex};
 fn device() -> Option<Arc<GpuContext>> {
     match gpu::context() {
         Ok(c) => {
+            if std::env::var_os("FC_CQR_REQUIRE_DEVICE").is_some() {
+                let adapter = c.adapter_name.to_lowercase();
+                assert!(!["cpu", "lavapipe", "llvmpipe", "swiftshader"].iter().any(|x| adapter.contains(*x)), "hardware required: {adapter}");
+            }
             println!("GPU: {} (f64 {})", c.adapter_name, c.f64);
             Some(c)
         }
         Err(e) => {
+            assert!(std::env::var_os("FC_CQR_REQUIRE_DEVICE").is_none(), "requested GPU checks need a wgpu adapter ({e})");
             println!("skipped: no GPU adapter ({e}); try WGPU_BACKEND=vulkan with a software device such as lavapipe");
             None
         }
@@ -241,14 +246,7 @@ fn channel_2d(n: usize, shape: CellShape, distort: f64) -> Simple {
 
 #[test]
 fn cell_quality_remediation_matches_cpu() {
-    let Some(ctx) = device() else {
-        assert!(std::env::var_os("FC_CQR_REQUIRE_DEVICE").is_none(), "requested GPU checks need a wgpu adapter");
-        return;
-    };
-    if std::env::var_os("FC_CQR_REQUIRE_DEVICE").is_some() {
-        let adapter = ctx.adapter_name.to_lowercase();
-        assert!(!["cpu", "lavapipe", "llvmpipe", "swiftshader"].iter().any(|x| adapter.contains(*x)), "hardware required: {adapter}");
-    }
+    let Some(ctx) = device() else { return };
     // A selected interior cell, its two rings and ordinary cells on one mesh.
     let make = || {
         let mut s = channel_2d(8, CellShape::Hex, 0.15);
@@ -268,6 +266,23 @@ fn cell_quality_remediation_matches_cpu() {
         }
         let mut s = make();
         let mut g = gpu_for(&ctx, &s, p, amg());
+        // Compare one packed transfer with independent downloads, including the
+        // unused 2D component, all boundary values and removal of stale history.
+        g.try_iterate().unwrap();
+        s.u[2].old = Some(vec![123.0; s.m.n_cells()]);
+        s.p.old_old = Some(vec![456.0; s.m.n_cells()]);
+        let before = gpu::stats();
+        g.to_host(&mut s).unwrap();
+        let cost = gpu::stats().since(before);
+        assert_eq!((cost.submits, cost.readbacks), (1, 1), "{p:?}: {cost}");
+        for (src, dst) in g.u.iter().zip(&s.u).chain([(&g.p, &s.p)]) {
+            assert_eq!(dst.cells, src.cells.download().unwrap());
+            assert_eq!(dst.boundary, src.boundary.download().unwrap());
+            assert_eq!(dst.bcs, src.bcs);
+            assert!(dst.old.is_none() && dst.old_old.is_none());
+        }
+        assert_eq!(s.flux, g.face_flux().unwrap());
+        println!("channel {p:?} field transfer: {cost}");
         s.cell_quality_remediation = false;
         assert!(g.load(&s).is_err());
     }

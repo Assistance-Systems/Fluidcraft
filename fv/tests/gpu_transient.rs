@@ -26,10 +26,15 @@ use std::sync::{Arc, Mutex};
 fn device() -> Option<Arc<GpuContext>> {
     match gpu::context() {
         Ok(c) => {
+            if std::env::var_os("FC_CQR_REQUIRE_DEVICE").is_some() {
+                let adapter = c.adapter_name.to_lowercase();
+                assert!(!["cpu", "lavapipe", "llvmpipe", "swiftshader"].iter().any(|x| adapter.contains(*x)), "hardware required: {adapter}");
+            }
             println!("GPU: {} (f64 {})", c.adapter_name, c.f64);
             Some(c)
         }
         Err(e) => {
+            assert!(std::env::var_os("FC_CQR_REQUIRE_DEVICE").is_none(), "requested GPU checks need a wgpu adapter ({e})");
             println!("skipped: no GPU adapter ({e}); try WGPU_BACKEND=vulkan with a software device such as lavapipe");
             None
         }
@@ -599,7 +604,41 @@ fn round_trip(name: &str, ctx: &Arc<GpuContext>, make: &dyn Fn() -> Simple, p: P
     let mut host = make();
     host.start_transient(dt, scheme);
     tight(&mut host, None, p);
+    let before = gpu::stats();
     g.to_host(&mut host).unwrap();
+    let cost = gpu::stats().since(before);
+    assert_eq!((cost.submits, cost.readbacks), (1, 1), "{name} {p:?}: {cost}");
+    println!("  {name} {p:?} {scheme:?} field transfer: {cost}");
+    // Check the layout independently of the CPU solver's numerical tolerances.
+    let check_field = |src: &gpu::GpuField, dst: &fluidcraft_fv::field::ScalarField| {
+        assert_eq!(dst.cells, src.cells.download().unwrap());
+        assert_eq!(dst.boundary, src.boundary.download().unwrap());
+        assert_eq!(dst.bcs, src.bcs);
+        assert_eq!(dst.old, src.has_old.then(|| src.old.download().unwrap()));
+        assert_eq!(dst.old_old, src.has_old_old.then(|| src.old_old.download().unwrap()));
+    };
+    for (src, dst) in g.u.iter().zip(&host.u).chain([(&g.p, &host.p)]) {
+        check_field(src, dst);
+    }
+    assert_eq!(host.flux, g.face_flux().unwrap());
+    if let Some(t) = &g.turb {
+        let h = host.turbulence.as_ref().unwrap();
+        let fields = h.model.fields();
+        check_field(&t.k, fields[0]);
+        check_field(&t.omega, fields[1]);
+        assert_eq!(h.nut(), t.nut.download().unwrap().as_slice());
+        for (array, values) in [
+            (&t.wall_u_tau, &h.wall.u_tau),
+            (&t.wall_y_plus, &h.wall.y_plus),
+            (&t.wall_nu, &h.wall.nu_w),
+            (&t.wall_u_t, &h.wall.u_t),
+        ] {
+            let all = array.download().unwrap();
+            for (i, face) in h.wall.faces.iter().enumerate() {
+                assert_eq!(values[i], all[face.face - host.m.n_internal()]);
+            }
+        }
+    }
     check("device to host", &host, &reference);
     for _ in 0..n2 {
         cpu_step(&mut reference, outer, 0.0);
@@ -620,6 +659,17 @@ fn round_trip(name: &str, ctx: &Arc<GpuContext>, make: &dyn Fn() -> Simple, p: P
         same_fields(name, k, p, turbulent, &field_diff(&reference, &g2));
         same_fields(name, k, p, turbulent, &field_diff(&reference, &g));
     }
+    // With BDF2, changing dt can invalidate just the newest level. Never infer
+    // presence of one level from the flag of another, or keep stale host data.
+    let before = gpu::stats();
+    g.set_dt(dt).unwrap();
+    assert_eq!(gpu::stats().since(before).writes, 0);
+    g.set_dt(2.0 * dt).unwrap();
+    g.to_host(&mut host).unwrap();
+    for (src, dst) in g.u.iter().zip(&host.u) {
+        check_field(src, dst);
+    }
+    assert!(host.transient.as_ref().unwrap().flux_old.is_none());
 }
 
 #[test]

@@ -77,7 +77,7 @@
 #![allow(clippy::needless_range_loop)]
 
 use super::context::Precision;
-use super::field::{DeviceMatrix, GpuArray, GpuField};
+use super::field::{DeviceMatrix, FieldSlots, GpuArray, GpuField, Readback, Slot};
 use super::fvk::Role::*;
 use super::fvops::{Ddt, FvDevice, Op, Plan, SolveAround, SolveJob, Step};
 use super::krylov::DeviceMethod;
@@ -87,6 +87,42 @@ use crate::simple::Simple;
 use crate::solve::{Controls, SolveInfo};
 use crate::turbulence::wall::B;
 use crate::turbulence::{Turbulence, WallTreatment, KAPPA};
+
+/// The SST fields and wall arrays read with the flow, or on their own.
+pub(super) struct TurbulenceSlots<'a> {
+    k: FieldSlots<'a>,
+    omega: FieldSlots<'a>,
+    nut: Slot,
+    des: Option<[Slot; 3]>,
+    wall: [Slot; 4],
+    nu_mol: Option<Slot>,
+}
+
+impl TurbulenceSlots<'_> {
+    pub(super) fn restore(self, values: &mut [Vec<f64>], t: &mut Turbulence, ni: usize) {
+        {
+            let mut fields = t.model.fields_mut();
+            self.k.restore(values, fields[0]);
+            self.omega.restore(values, fields[1]);
+        }
+        *t.model.nut_mut() = self.nut.take(values);
+        if let Some([sigma, shielding, region]) = self.des {
+            t.model.set_des_state(sigma.take(values), shielding.take(values), region.take(values));
+        }
+        let [u_tau, y_plus, nu_w, u_t] = self.wall.map(|s| s.take(values));
+        let nu_mol = self.nu_mol.map(|s| s.take(values));
+        for (i, face) in t.wall.faces.iter().enumerate() {
+            let b = face.face - ni;
+            t.wall.u_tau[i] = u_tau[b];
+            t.wall.y_plus[i] = y_plus[b];
+            t.wall.nu_w[i] = nu_w[b];
+            t.wall.u_t[i] = u_t[b];
+            if let Some(m) = &nu_mol {
+                t.wall.nu_mol[i] = m[b];
+            }
+        }
+    }
+}
 
 /// The mathematical functions the kernels need, per precision: `rexp`, `rlog`, `rtanh` and the stopping
 /// tolerance of the Newton iteration of the wall law, `SPALD_TOL`. 32-bit shaders use the builtins. A
@@ -896,31 +932,21 @@ impl GpuTurbulence {
 
     /// [`GpuTurbulence::to_host`] into the model itself; `ni` is the number of inner faces of the mesh.
     pub fn to_host_turbulence(&self, t: &mut Turbulence, ni: usize) -> Result<(), String> {
-        {
-            let mut fields = t.model.fields_mut();
-            self.k.to_host(fields[0])?;
-            self.omega.to_host(fields[1])?;
-        }
-        *t.model.nut_mut() = self.nut.download()?;
-        if let Some(d) = &self.des {
-            t.model.set_des_state(d.sigma.download()?, d.shielding.download()?, d.les_region.download()?);
-        }
-        let (u_tau, y_plus, nu_w, u_t) = (self.wall_u_tau.download()?, self.wall_y_plus.download()?, self.wall_nu.download()?, self.wall_u_t.download()?);
-        let nu_mol = match &self.variable {
-            Some(var) => Some(var.nu_mol.download()?),
-            None => None,
-        };
-        for i in 0..t.wall.faces.len() {
-            let b = t.wall.faces[i].face - ni;
-            t.wall.u_tau[i] = u_tau[b];
-            t.wall.y_plus[i] = y_plus[b];
-            t.wall.nu_w[i] = nu_w[b];
-            t.wall.u_t[i] = u_t[b];
-            if let Some(m) = &nu_mol {
-                t.wall.nu_mol[i] = m[b];
-            }
-        }
+        let mut batch = Readback::default();
+        let slots = self.queue_readback(&mut batch);
+        slots.restore(&mut batch.read()?, t, ni);
         Ok(())
+    }
+
+    pub(super) fn queue_readback<'a>(&'a self, batch: &mut Readback<'a>) -> TurbulenceSlots<'a> {
+        TurbulenceSlots {
+            k: batch.field(&self.k),
+            omega: batch.field(&self.omega),
+            nut: batch.array(&self.nut),
+            des: self.des.as_ref().map(|d| [batch.array(&d.sigma), batch.array(&d.shielding), batch.array(&d.les_region)]),
+            wall: [&self.wall_u_tau, &self.wall_y_plus, &self.wall_nu, &self.wall_u_t].map(|a| batch.array(a)),
+            nu_mol: self.variable.as_ref().map(|v| batch.array(&v.nu_mol)),
+        }
     }
 
     /// The boundary faces (face index minus the number of inner faces) of the wall patches.

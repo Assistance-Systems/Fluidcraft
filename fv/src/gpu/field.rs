@@ -85,6 +85,108 @@ impl GpuArray {
     }
 }
 
+/// Pack independent arrays into one host-visible buffer. Slots are consumed by name so that
+/// optional history and model fields never shift the interpretation of later arrays.
+#[derive(Default)]
+pub(super) struct Readback<'a> {
+    arrays: Vec<&'a GpuArray>,
+}
+
+pub(super) struct Slot(usize);
+
+impl Slot {
+    pub(super) fn take(self, values: &mut [Vec<f64>]) -> Vec<f64> {
+        std::mem::take(&mut values[self.0])
+    }
+}
+
+pub(super) struct FieldSlots<'a> {
+    cells: Slot,
+    boundary: Slot,
+    bcs: &'a [Bc],
+    old: Option<Slot>,
+    old_old: Option<Slot>,
+}
+
+impl FieldSlots<'_> {
+    pub(super) fn restore(self, values: &mut [Vec<f64>], f: &mut ScalarField) {
+        f.cells = self.cells.take(values);
+        f.boundary = self.boundary.take(values);
+        self.bcs.clone_into(&mut f.bcs);
+        f.old = self.old.map(|s| s.take(values));
+        f.old_old = self.old_old.map(|s| s.take(values));
+    }
+}
+
+impl<'a> Readback<'a> {
+    pub(super) fn array(&mut self, a: &'a GpuArray) -> Slot {
+        let slot = Slot(self.arrays.len());
+        self.arrays.push(a);
+        slot
+    }
+
+    pub(super) fn field(&mut self, f: &'a GpuField) -> FieldSlots<'a> {
+        FieldSlots {
+            cells: self.array(&f.cells),
+            boundary: self.array(&f.boundary),
+            bcs: &f.bcs,
+            old: f.has_old.then(|| self.array(&f.old)),
+            old_old: f.has_old_old.then(|| self.array(&f.old_old)),
+        }
+    }
+
+    pub(super) fn read(self) -> Result<Vec<Vec<f64>>, String> {
+        // Bound the extra staging allocation on big meshes. An individual array larger
+        // than the budget still fits its device and is copied alone, as in download().
+        self.read_with_limit(32 << 20)
+    }
+
+    fn read_with_limit(self, budget: u64) -> Result<Vec<Vec<f64>>, String> {
+        let mut pending = self.arrays.as_slice();
+        let mut out = Vec::with_capacity(pending.len());
+        while let Some(first) = pending.first() {
+            let ctx = &first.ctx;
+            let limit = budget.min(ctx.limits.max_buffer_size);
+            let mut bytes = first.bytes();
+            let mut count = 1;
+            for a in &pending[1..] {
+                if !Arc::ptr_eq(ctx, &a.ctx) || bytes + a.bytes() > limit {
+                    break;
+                }
+                bytes += a.bytes();
+                count += 1;
+            }
+            let (chunk, rest) = pending.split_at(count);
+            pending = rest;
+            if bytes == 0 {
+                out.resize_with(out.len() + count, Vec::new);
+                continue;
+            }
+            let raw = ctx.guarded(|| {
+                let stage = ctx.staging("field readback", bytes);
+                let mut enc = ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("field readback") });
+                let mut offset = 0;
+                for a in chunk {
+                    // F32 and F64 lengths are always multiples of the four-byte copy alignment.
+                    if a.bytes() != 0 {
+                        enc.copy_buffer_to_buffer(&a.buf, 0, &stage, offset, a.bytes());
+                        offset += a.bytes();
+                    }
+                }
+                ctx.submit(enc);
+                super::context::read_staging(ctx, &stage, bytes as usize)
+            })?;
+            let mut offset = 0;
+            for a in chunk {
+                let end = offset + a.bytes() as usize;
+                out.push(unpack(a.prec, &raw[offset..end]));
+                offset = end;
+            }
+        }
+        Ok(out)
+    }
+}
+
 /// The kind of a boundary condition as the kernels read it, and its gradient.
 pub fn bc_code(bc: &Bc) -> (f64, f64) {
     match bc {
@@ -222,4 +324,33 @@ impl DeviceMatrix {
     pub fn download(&self) -> Result<LduMatrix, String> {
         Ok(LduMatrix { diag: self.diag.download()?, upper: self.upper.download()?, lower: self.lower.download()?, source: self.source.download()? })
     }
+}
+
+// Exercise chunk boundaries with a tiny budget, including a single larger array.
+// Odd F32 lengths must work without padding between consecutive copies.
+#[cfg(test)]
+#[test]
+fn packed_readback_splits_without_reordering() {
+    let ctx = match crate::gpu::context() {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            assert!(std::env::var_os("FC_CQR_REQUIRE_DEVICE").is_none(), "GPU required: {e}");
+            return;
+        }
+    };
+    let a = GpuArray::new(&ctx, Precision::F32, "small", 3, 1).unwrap();
+    let b = GpuArray::new(&ctx, Precision::F32, "large", 7, 1).unwrap();
+    let empty = GpuArray::new(&ctx, Precision::F32, "empty", 0, 1).unwrap();
+    let c = GpuArray::new(&ctx, if ctx.f64 { Precision::F64 } else { Precision::F32 }, "tail", 1, 1).unwrap();
+    a.upload(&[1.0, -2.0, 3.0]).unwrap();
+    b.upload(&[4.5; 7]).unwrap();
+    c.upload(&[-0.5]).unwrap();
+    let mut batch = Readback::default();
+    let slots = [&a, &empty, &c, &b, &a].map(|x| batch.array(x));
+    let before = crate::gpu::stats();
+    let mut data = batch.read_with_limit(20).unwrap();
+    let cost = crate::gpu::stats().since(before);
+    assert_eq!((cost.submits, cost.readbacks), (3, 3));
+    let arrays = slots.map(|s| s.take(&mut data));
+    assert_eq!(arrays, [vec![1.0, -2.0, 3.0], vec![], vec![-0.5], vec![4.5; 7], vec![1.0, -2.0, 3.0]]);
 }

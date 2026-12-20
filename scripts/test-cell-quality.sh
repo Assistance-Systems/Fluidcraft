@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Run from a Linux checkout with bash scripts/test-cell-quality.sh [--sphere] [--gpu].
+# FC_CQR_EXTENDED=1 adds convection and restart checks to --gpu --sphere.
 # Works in WSL. Never starts OpenFOAM, changes a checkout or stops a running job.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -61,6 +62,11 @@ if (( gpu )); then
     if (( sphere )); then
         check_idle
         FC_CQR_SPHERE_GPU=1 cargo test --locked --release -p fluidcraft-api --test sphere_fv cell_quality_remediation_sphere -- --ignored --exact --nocapture --test-threads=1
+        if [[ ${FC_CQR_EXTENDED:-0} == 1 ]]; then
+            test_cqr -p fluidcraft-fv --features gpu --lib packed_readback_splits_without_reordering
+            test_cqr -p fluidcraft-fv --features gpu --test gpu_simple convection_schemes_limiter_and_correctors_are_the_cpus
+            test_cqr -p fluidcraft-fv --features gpu --test gpu_transient goes_from_the_device_to_the_cpu_and_back
+        fi
     fi
 fi
 echo "Completed the requested cell quality checks."

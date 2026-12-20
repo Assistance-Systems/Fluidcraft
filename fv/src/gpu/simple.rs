@@ -108,7 +108,7 @@
 #![allow(clippy::needless_range_loop)]
 
 use super::context::GpuContext;
-use super::field::{DeviceMatrix, GpuArray, GpuField};
+use super::field::{DeviceMatrix, GpuArray, GpuField, Readback};
 use super::fvk::Role::*;
 use super::fvops::{Ddt, FvDevice, Op, Plan, SolveAround, SolveJob, Step};
 use super::krylov::DeviceMethod;
@@ -453,7 +453,15 @@ impl GpuSimple {
                     dev.grad_least_squares(plan, &u[i], &gu)?;
                 }
                 dev.update_boundary(plan, &u[i], Some(&gu))?;
-                if let Some(map) = &quality {
+                if i >= dims {
+                    continue;
+                }
+                // Only the high-order convection corrections consume a limited gradient.
+                // On a clean mesh the unforced cell limiter is the identity. Bind gu
+                // directly instead of copying three planes per velocity component.
+                let conv_grad = if matches!(st.convection, crate::ops::Convection::Upwind | crate::ops::Convection::Central) {
+                    &gu
+                } else if let Some(map) = &quality {
                     step(plan, dev.op(
                         "k_bj_local",
                         &[Own, Nbr, Cst, Cfc, Cc, Fc, Fcn],
@@ -462,14 +470,13 @@ impl GpuSimple {
                         &[lim as u32],
                         n,
                     ))?;
-                } else if lim == 1 {
+                    &gl
+                } else if lim == 1 || dev.geom.poor {
                     dev.barth_jespersen(plan, &u[i], &gu, &gl)?;
+                    &gl
                 } else {
-                    dev.cell_limited(plan, &u[i], &gu, &gl)?;
-                }
-                if i >= dims {
-                    continue;
-                }
+                    &gu
+                };
                 dev.zero_matrix(plan, &a[i]);
                 // the momentum is carried by the volume flux, a gas's by its mass flux
                 let conv_flux = match &gas {
@@ -478,8 +485,8 @@ impl GpuSimple {
                 };
                 // detached-eddy simulation blends central and upwind with the model's weights of the last update
                 match turb.as_ref().and_then(|t| t.sigma()).filter(|_| st.convection == crate::ops::Convection::Hybrid) {
-                    Some(sigma) => dev.convection_hybrid(plan, &a[i], &conv_flux, &u[i], &gl, sigma)?,
-                    None => dev.convection(plan, &a[i], &conv_flux, &u[i], st.convection, Some(&gl))?,
+                    Some(sigma) => dev.convection_hybrid(plan, &a[i], &conv_flux, &u[i], conv_grad, sigma)?,
+                    None => dev.convection(plan, &a[i], &conv_flux, &u[i], st.convection, Some(conv_grad))?,
                 }
                 match &gas {
                     Some(g) => {
@@ -847,15 +854,31 @@ impl GpuSimple {
         Ok(())
     }
 
-    /// Copy the device's velocity, pressure and fluxes into `s`.
+    /// Copy velocity, pressure, fluxes and model state into `s`. Read the flow, its history
+    /// and SST together, before replacing any of those host fields.
     pub fn to_host(&self, s: &mut Simple) -> Result<(), String> {
-        for i in 0..3 {
-            self.u[i].to_host(&mut s.u[i])?;
+        let mut batch = Readback::default();
+        let u = self.u.each_ref().map(|f| batch.field(f));
+        let p = batch.field(&self.p);
+        let flux = batch.array(&self.flux);
+        let history = self.tr.as_ref().map(|t| {
+            let old = t.has_flux_old.then(|| batch.array(&t.flux_old));
+            let old_old = t.has_flux_old_old.then(|| batch.array(&t.flux_old_old));
+            (t, old, old_old)
+        });
+        let ni = s.m.n_internal();
+        let sst = match &self.turb {
+            Some(t) => Some((t.queue_readback(&mut batch), s.turbulence.as_mut().ok_or("the case has no turbulence model")?)),
+            None => None,
+        };
+        let mut values = batch.read()?;
+        for (slots, field) in u.into_iter().zip(&mut s.u) {
+            slots.restore(&mut values, field);
         }
-        self.p.to_host(&mut s.p)?;
-        s.flux = self.flux.download()?;
-        if let Some(t) = &self.turb {
-            t.to_host(s)?;
+        p.restore(&mut values, &mut s.p);
+        s.flux = flux.take(&mut values);
+        if let Some((slots, t)) = sst {
+            slots.restore(&mut values, t, ni);
         }
         if let Some(t) = &self.sa {
             t.to_host(s)?;
@@ -874,25 +897,34 @@ impl GpuSimple {
         if let Some(g) = &self.gas {
             g.to_host(s)?;
         }
-        if let Some(t) = &self.tr {
-            let level = |has: bool, a: &GpuArray| -> Result<Option<Vec<f64>>, String> { if has { a.download().map(Some) } else { Ok(None) } };
-            s.transient = Some(Transient { dt: t.dt, scheme: t.scheme, time: t.time, flux_old: level(t.has_flux_old, &t.flux_old)?, flux_old_old: level(t.has_flux_old_old, &t.flux_old_old)? });
+        if let Some((t, old, old_old)) = history {
+            s.transient = Some(Transient {
+                dt: t.dt,
+                scheme: t.scheme,
+                time: t.time,
+                flux_old: old.map(|s| s.take(&mut values)),
+                flux_old_old: old_old.map(|s| s.take(&mut values)),
+            });
         }
         Ok(())
     }
 
     /// Add the fields at the end of the step just made to the time statistics `stats` (mean and second moments of the
     /// velocity and the pressure, [`TimeStatistics::add`](crate::stats::TimeStatistics::add) with the time and time
-    /// step the solver is at): the velocity and pressure are read back (one wait, four cell arrays) and added on the
+    /// step the solver is at): the velocity and pressure are read back together (in chunks on large meshes) and added on the
     /// host by the CPU's own code, so the statistics are the CPU's arithmetic on the device's fields. That is the simple
-    /// way to it, and the cost is one read-back per sample: next to a step it is small, and `every` steps of a run can
+    /// way to it, and the cost is usually one read-back per sample: next to a step it is small, and `every` steps of a run can
     /// be skipped by calling this less often (a step of a statistic is weighted by the time step, so a sample every
     /// few steps is a coarser sampling of the same average). Accumulating on the device would save the read-back, not
     /// the arithmetic, which is trivial next to a step.
     pub fn add_statistics(&self, stats: &mut crate::stats::TimeStatistics) -> Result<(), String> {
         let t = self.tr.as_ref().ok_or("the solver is not transient: there is no time to average over")?;
-        let u = self.velocity()?;
-        let p = self.pressure()?;
+        let mut batch = Readback::default();
+        let u = self.u.each_ref().map(|f| batch.array(&f.cells));
+        let p = batch.array(&self.p.cells);
+        let mut values = batch.read()?;
+        let u = u.map(|s| s.take(&mut values));
+        let p = p.take(&mut values);
         stats.add(t.time, t.dt, [&u[0], &u[1], &u[2]], &p);
         Ok(())
     }
@@ -906,7 +938,10 @@ impl GpuSimple {
 
     /// The cell values of the velocity components (read back).
     pub fn velocity(&self) -> Result<[Vec<f64>; 3], String> {
-        Ok([self.u[0].cells.download()?, self.u[1].cells.download()?, self.u[2].cells.download()?])
+        let mut batch = Readback::default();
+        let u = self.u.each_ref().map(|f| batch.array(&f.cells));
+        let mut values = batch.read()?;
+        Ok(u.map(|s| s.take(&mut values)))
     }
 
     /// The cell values of the pressure (read back).
@@ -1034,8 +1069,8 @@ impl GpuSimple {
             if let Some(tb) = self.ke.as_mut() {
                 tb.drop_old();
             }
+            self.set_time_terms();
         }
-        self.set_time_terms();
         Ok(())
     }
 
@@ -1273,6 +1308,11 @@ impl GpuSimple {
                 let plan = self.pressure_matrix.clone();
                 self.dev.run(&plan);
                 self.phase(&mut t, |x| &mut x.pressure_assembly, &mut times);
+            }
+            // All correctors solve into p, but their iteration counts can be very
+            // different. Size the first block from this corrector's previous solve.
+            if last != 0 && k < self.info.pressure_solves && self.dev.adaptive_block {
+                self.dev.expect_iterations(&self.p.cells, self.info.pressure_iterations[k]);
             }
             let (r, s) = self.solve_pressure(k == last, merged)?;
             sums = s;
