@@ -7,9 +7,13 @@ use crate::layers::{Handoff, LayerReport};
 use crate::quality::audit::inspect;
 use crate::{PolyMesh, V3};
 
+pub mod ridge;
+pub mod sizing;
+
 const TARGET: f64 = 0.2;
 
 struct Cap {
+    face: usize,
     wall: usize,
     core: usize,
     centre: V3,
@@ -78,6 +82,7 @@ impl Columns {
                         let centre = m.face_centres()[top];
                         let last = dot(normal, sub(centre, m.face_centres()[bottom]));
                         let cap = Cap {
+                            face: top,
                             wall,
                             core: next,
                             normal,

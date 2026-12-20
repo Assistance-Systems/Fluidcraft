@@ -25,6 +25,9 @@
 
 #![allow(clippy::needless_range_loop)]
 
+mod diagonal;
+pub use diagonal::generate_diagonal;
+
 use crate::build::PatchSpec;
 use crate::geom::{add, cross, dot, norm, scale, sub};
 use crate::progress::{Progress, Stage};
@@ -740,16 +743,16 @@ fn balance(lat: &Lattice, tree: &mut Tree, spec: &OctreeSpec, progress: &Progres
 }
 
 pub fn generate_with(spec: &OctreeSpec, progress: &Progress) -> Result<OctreeMesh, MeshError> {
-    generate_impl(spec, progress, false).map(|(out, _)| out)
+    generate_impl(spec, progress, false, false).map(|(out, _)| out)
 }
 
 /// One local correction before assembling any polygons. Return the number of
 /// wall owners split directly, excluding any neighbours split for balance.
 pub fn generate_wall_resolved(spec: &OctreeSpec, progress: &Progress) -> Result<(OctreeMesh, usize), MeshError> {
-    generate_impl(spec, progress, true)
+    generate_impl(spec, progress, true, false)
 }
 
-fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool) -> Result<(OctreeMesh, usize), MeshError> {
+fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal: bool) -> Result<(OctreeMesh, usize), MeshError> {
     let (lat, mut tree) = refine_tree(spec, progress)?;
 
     // remove cells inside bodies
@@ -855,6 +858,11 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool) -> Resul
             (leaves, kept) = classify(&tree);
         }
     }
+    let cuts = if diagonal {
+        diagonal::detect(&lat, &leaves, &mut kept, &all_tris, &body_bvh, &solids, progress)?
+    } else {
+        HashMap::new()
+    };
     let id: HashMap<Leaf, usize> = {
         let mut k = 0;
         let mut m = HashMap::new();
@@ -982,11 +990,18 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool) -> Resul
         on_line(cc, corner(f, b1, c0), c0, c1, &mut poly);
         on_line(b, corner(f, b1, c1), b1, b0, &mut poly);
         on_line(cc, corner(f, b0, c1), c1, c0, &mut poly);
+        if diagonal && f.cells.iter().any(|c| cuts.contains_key(c)) {
+            diagonal::partition(&cuts, &points, &mut cells, &f.cells, &poly)?;
+            continue;
+        }
         for &c in &f.cells {
             cells[c].push(poly.clone());
         }
     }
 
+    if diagonal {
+        diagonal::close(&cuts, &mut cells, &mut points)?;
+    }
     // patches
     progress.check()?;
     progress.at(Stage::Refine, 0.95);
@@ -1034,6 +1049,9 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool) -> Resul
         let r0 = pts.iter().map(|&p| norm(sub(p, c))).fold(0.0, f64::max).max(1e-12);
         first_body + closest(c, r0)
     })?;
+    if diagonal {
+        diagonal::verify(&mesh, first_body, &all_tris, &body_bvh)?;
+    }
 
     let mut count: HashMap<[u8; 3], usize> = HashMap::new();
     for c in id.keys() {
@@ -1048,7 +1066,7 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool) -> Resul
         mesh,
         sizes,
         warnings: band_warnings(spec),
-    }, refined))
+    }, if diagonal { cuts.len() } else { refined }))
 }
 
 /// The leaves of the octree as a lattice of tetrahedra, before any surface cuts it.

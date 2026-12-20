@@ -43,17 +43,31 @@ fn protected(m: &PolyMesh, frozen: &[bool]) -> Vec<bool> {
 // Conservative on concavities. Require positive signed pyramids down to
 // individual triangles of the mesh's face fan for each changed cell.
 fn safe_cell(l: &Local<'_>, c: usize) -> bool {
-    if !l.cv[c].is_finite() || l.cv[c] <= 0.0 || !l.cc[c].iter().all(|x| x.is_finite()) {
+    safe_geometry(l.m, c, &l.pts, &l.fc, &l.fa, &l.cc, &l.cv)
+}
+
+// Full topology trials already have rebuilt geometry and need no move
+// cache or point-to-cell adjacency tables.
+fn safe_geometry(
+    m: &PolyMesh,
+    c: usize,
+    pts: &[crate::V3],
+    fc: &[crate::V3],
+    fa: &[crate::V3],
+    cc: &[crate::V3],
+    cv: &[f64],
+) -> bool {
+    if !cv[c].is_finite() || cv[c] <= 0.0 || !cc[c].iter().all(|x| x.is_finite()) {
         return false;
     }
     let (mut lo, mut hi) = (f64::INFINITY, 0.0_f64);
     let mut sum = [0.0; 3];
     let mut total = 0.0;
-    for &f in l.m.cell_faces(c) {
-        let outward = if l.m.owner()[f] == c { 1.0 } else { -1.0 };
-        let s = scale(l.fa[f], outward);
+    for &f in m.cell_faces(c) {
+        let outward = if m.owner()[f] == c { 1.0 } else { -1.0 };
+        let s = scale(fa[f], outward);
         let a = norm(s);
-        let h = dot(s, sub(l.fc[f], l.cc[c])) / a;
+        let h = dot(s, sub(fc[f], cc[c])) / a;
         if !h.is_finite() || h <= 0.0 {
             return false;
         }
@@ -61,20 +75,20 @@ fn safe_cell(l: &Local<'_>, c: usize) -> bool {
         total += a;
         lo = lo.min(h);
         hi = hi.max(h);
-        let pts = l.m.face(f);
+        let ring = m.face(f);
         let mid = scale(
-            pts.iter().fold([0.0; 3], |x, &p| add(x, l.pts[p])),
-            1.0 / pts.len() as f64,
+            ring.iter().fold([0.0; 3], |x, &p| add(x, pts[p])),
+            1.0 / ring.len() as f64,
         );
-        for (i, &p) in pts.iter().enumerate() {
-            let q = pts[(i + 1) % pts.len()];
-            let t = cross(sub(l.pts[p], mid), sub(l.pts[q], mid));
-            let v = outward * dot(t, sub(mid, l.cc[c]));
-            let alignment = dot(t, l.fa[f]);
+        for (i, &p) in ring.iter().enumerate() {
+            let q = ring[(i + 1) % ring.len()];
+            let t = cross(sub(pts[p], mid), sub(pts[q], mid));
+            let v = outward * dot(t, sub(mid, cc[c]));
+            let alignment = dot(t, fa[f]);
             if !v.is_finite() || v <= 0.0 || !alignment.is_finite() || alignment <= 0.0 {
                 return false;
             }
-            let d = norm(sub(l.pts[p], l.cc[c]));
+            let d = norm(sub(pts[p], cc[c]));
             lo = lo.min(d);
             hi = hi.max(d);
         }
