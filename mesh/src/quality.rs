@@ -21,6 +21,8 @@ use crate::{PolyMesh, V3};
 use rayon::prelude::*;
 use std::fmt;
 
+pub mod audit;
+
 /// Above this non-orthogonality (degrees) a face is severely non-orthogonal and its cells bad.
 pub const MAX_NON_ORTHOGONALITY: f64 = 70.0;
 /// Above this skewness values taken to a face get inaccurate.
