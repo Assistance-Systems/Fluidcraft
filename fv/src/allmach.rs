@@ -32,13 +32,10 @@ impl Simple {
     /// whose temperature is a transported scalar) compressible: its density follows the
     /// pressure as well, the pressure equation gets the density's response, and the temperature
     /// the pressure work and the viscous heating. The pressure level is the reference pressure
-    /// of the law (P = P_ref + ρ_ref p). Needs SIMPLEC's pressure relaxation of 1.
+    /// of the law (P = P_ref + ρ_ref p). Mass fluxes are corrected with the pressure the equation gives; the pressure itself is relaxed as in the incompressible solver.
     pub fn enable_compressible(&mut self, c: Compressible) -> Result<(), String> {
         if !(c.cp.is_finite() && c.cp > 0.0 && c.prandtl.is_finite() && c.prandtl > 0.0) {
             return Err("compressible gas: the specific heat and the Prandtl number must be above zero".into());
-        }
-        if self.settings.alpha_p != 1.0 {
-            return Err("compressible gas: SIMPLEC needs the pressure relaxation 1 (the density follows the pressure the mass fluxes were corrected with)".into());
         }
         let Some(d) = self.density.as_mut() else {
             return Err("compressible gas: switch on the variable density with an ideal gas first".into());
@@ -100,6 +97,29 @@ impl Simple {
             })
             .collect();
         self.scalars[ti].work_source = Some(cs);
+        // a steady run: the pseudo-time of the density's response to the pressure
+        let pseudo = if self.transient.is_none() && gas.pseudo_cfl > 0.0 {
+            let sf = self.m.mesh.face_areas();
+            let vol = self.m.mesh.cell_volumes();
+            let temp = &self.scalars[ti].field.cells;
+            let psi = &self.density.as_ref().map_or(vec![], |d| d.psi.clone());
+            (0..n)
+                .map(|c| {
+                    // the cell's size over the speed a sound wave crosses it at: V over half the
+                    // area of its faces (the cell's length in one dimension)
+                    let area: f64 = self.m.mesh.cell_faces(c).iter().map(|&f| (sf[f][0] * sf[f][0] + sf[f][1] * sf[f][1] + sf[f][2] * sf[f][2]).sqrt()).sum::<f64>() * 0.5;
+                    let r_gas = 1.0 / (psi[c] * temp[c]);
+                    let sound = (gas.cp / (gas.cp - r_gas) / psi[c]).sqrt();
+                    let speed = (self.u[0].cells[c].powi(2) + self.u[1].cells[c].powi(2) + self.u[2].cells[c].powi(2)).sqrt();
+                    (speed + sound) * area / (vol[c] * gas.pseudo_cfl)
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+        if let Some(d) = self.density.as_mut() {
+            d.pseudo_rate = pseudo;
+        }
     }
 
     /// The explicit part of the viscous force that the dilatation brings, ∇·(ν_f [(∇u)ᵀ −

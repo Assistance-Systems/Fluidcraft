@@ -58,6 +58,13 @@
 //! (μ/(ρ_ref c_p)) (2 S:S − ⅔ (∇·u)²), and the momentum equation the stress terms
 //! ∇·(μ [(∇u)ᵀ − ⅔ (∇·u) I]) that the dilatation brings ([`crate::simple::Simple`]).
 //!
+//! A steady run has no time term to hold the diagonal of the pressure equation when the flow is
+//! fast, and the iteration then does not settle above about Mach 0.5 (a heated duct at Mach 0.6
+//! blows up, a straight channel at Mach 0.5 on a fine mesh oscillates). The solver adds the term of
+//! a pseudo-time step, V ψ (p − p*)/Δτ, to the diagonal, with Δτ the time a sound wave takes to cross
+//! the cell over [`Compressible::pseudo_cfl`]; it vanishes at convergence (p = p*), so it changes
+//! the way to the solution and not the solution.
+//!
 //! With `None` for the density (the default) none of this runs and the solver is the
 //! constant-density one, bit for bit.
 
@@ -87,6 +94,24 @@ pub struct Compressible {
     pub cp: f64,
     /// Prandtl number of the laminar heat conduction, k = μ c_p / Pr.
     pub prandtl: f64,
+    /// The acoustic Courant number of the pseudo-time term that a steady run adds to the density's
+    /// response to the pressure (0: none). It makes the pressure equation diagonally dominant where
+    /// the flow is fast, without changing the converged solution: see the module's section on a
+    /// compressible gas. A transient run has the real time term instead.
+    pub pseudo_cfl: f64,
+}
+
+impl Compressible {
+    /// The acoustic Courant number of the pseudo-time term of a steady run
+    /// ([`Compressible::pseudo_cfl`]) that [`Compressible::new`] gives: the runs of a heated duct and
+    /// of a nozzle at Mach 0.5 to 0.8 settle from 5 to 20, and slower below that.
+    pub const PSEUDO_CFL: f64 = 5.0;
+
+    /// A gas of specific heat `cp` and laminar Prandtl number `prandtl`, with the default
+    /// pseudo-time term.
+    pub fn new(cp: f64, prandtl: f64) -> Compressible {
+        Compressible { cp, prandtl, pseudo_cfl: Compressible::PSEUDO_CFL }
+    }
 }
 
 /// One gas of a mixture.
@@ -238,6 +263,9 @@ pub struct VariableDensity {
     pub compressible: Option<Compressible>,
     /// ψ = ∂r/∂p = r₀ ρ_ref / P_ref in every cell (with `compressible`).
     pub psi: Vec<f64>,
+    /// A steady compressible run's pseudo-time rate of the density's response to the pressure,
+    /// per cell (1/s; empty: none).
+    pub pseudo_rate: Vec<f64>,
     /// The pressure (kinematic, gauge) the density was taken at: cells and boundary faces (with
     /// `compressible`, from [`VariableDensity::set_pressure`]).
     p_cells: Vec<f64>,
@@ -270,6 +298,7 @@ impl VariableDensity {
             before: None,
             compressible: None,
             psi: Vec::new(),
+            pseudo_rate: Vec::new(),
             p_cells: Vec::new(),
             p_boundary: Vec::new(),
         }
@@ -469,10 +498,16 @@ impl VariableDensity {
             *s += v;
         }
         let rate = self.rate_coefficient(time);
+        let vol = m.mesh.cell_volumes();
         if rate != 0.0 {
-            let vol = m.mesh.cell_volumes();
             for c in 0..m.n_cells() {
                 let k = vol[c] * self.psi[c] * rate;
+                a.diag[c] += k;
+                a.source[c] += k * p.cells[c];
+            }
+        } else if time.is_none() && self.pseudo_rate.len() == m.n_cells() {
+            for c in 0..m.n_cells() {
+                let k = vol[c] * self.psi[c] * self.pseudo_rate[c];
                 a.diag[c] += k;
                 a.source[c] += k * p.cells[c];
             }

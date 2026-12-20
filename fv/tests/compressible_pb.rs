@@ -1,0 +1,429 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The pressure-based solver for a compressible gas, Mach 0 to about 0.8 (step 1 of model 2).
+//!
+//! * a gas at rest stays at rest;
+//! * heated flow in a constant-area duct (Rayleigh flow) follows the exact solution of the
+//!   conservation laws (Shapiro, *The Dynamics and Thermodynamics of Compressible Fluid Flow*,
+//!   1953, ch. 8): mass flux, momentum and total enthalpy, with the ideal gas;
+//! * the first sound mode of a closed tube has the period 2L/c (Kinsler & Frey, *Fundamentals of
+//!   Acoustics*, 4th ed., 2000, §9.2) and the isentropic ratio of pressure and temperature.
+
+use fluidcraft_case::species::{ideal_gas_density, library_gas, GasProperties};
+use fluidcraft_fv::density::{Compressible, Gas, Law, Temperature, VariableDensity, ViscosityLaw};
+use fluidcraft_fv::ops::TimeScheme;
+use fluidcraft_fv::scalar::{ScalarBc, ScalarSpec};
+use fluidcraft_fv::simple::{FlowBc, Settings, Simple};
+use fluidcraft_fv::{grad, FvMesh};
+use fluidcraft_mesh::block::BlockMesh;
+use fluidcraft_mesh::PatchKind;
+use std::sync::Arc;
+
+const P0: f64 = 101_325.0;
+const T0: f64 = 300.0;
+const MU_AIR: f64 = 1.8e-5;
+
+/// The viscosity of the tests.
+fn mu() -> f64 {
+    MU_AIR
+}
+const PRANDTL: f64 = 0.71;
+
+fn air() -> GasProperties {
+    library_gas("air").unwrap().properties
+}
+
+/// The gas's constants: specific gas constant R, specific heat c_p, ratio γ and the reference
+/// density ρ_ref = P0/(R T0).
+fn constants() -> (f64, f64, f64, f64) {
+    let a = air();
+    let r = a.gas_constant();
+    let cp = a.specific_heat;
+    (r, cp, cp / (cp - r), ideal_gas_density(P0, a.molar_mass, T0))
+}
+
+/// Switch the solver's gas on: ideal gas of air at P0 whose temperature is scalar `t`.
+fn make_compressible(s: &mut Simple, t: usize) {
+    let (_, cp, _, rho_ref) = constants();
+    let law = Law::IdealGas { pressure: P0, temperature: Temperature::Scalar(t), gases: vec![Gas { scalar: None, props: air() }] };
+    let d = VariableDensity::new(&s.m, law, ViscosityLaw::Constant(mu()), rho_ref, None);
+    s.enable_variable_density(d).unwrap();
+    s.enable_compressible(Compressible::new(cp, PRANDTL)).unwrap();
+}
+
+fn settings() -> Settings {
+    let (_, _, _, rho_ref) = constants();
+    Settings { nu: mu() / rho_ref, alpha_u: 0.8, alpha_p: 1.0, ..Default::default() }
+}
+
+/// A one-dimensional duct 0 ≤ x ≤ `length` of `n` cells (one cell high, slip above and below),
+/// with an inlet of speed `u_in` and temperature T0 and an outlet at the pressure P0, heated
+/// uniformly at `heat` K/s (per unit of the reference density: the heat per unit volume is
+/// ρ_ref c_p `heat`).
+fn duct(n: usize, length: f64, u_in: f64, heat: f64) -> Simple {
+    let mesh = BlockMesh::new_2d(n, 1, [0.0, 0.0], [length, 0.01], 0.01)
+        .side(0, "inlet", PatchKind::Patch)
+        .side(1, "outlet", PatchKind::Patch)
+        .side(2, "bottom", PatchKind::Symmetry)
+        .side(3, "top", PatchKind::Symmetry)
+        .build()
+        .unwrap();
+    let bcs = [("inlet", FlowBc::inlet(move |_| [u_in, 0.0, 0.0])), ("outlet", FlowBc::Outlet(0.0)), ("bottom", FlowBc::Symmetry), ("top", FlowBc::Symmetry)];
+    let mut s = Simple::new(FvMesh::new(mesh), &bcs, settings()).unwrap();
+    s.set_velocity(|_| [u_in, 0.0, 0.0]);
+    let (_, _, _, rho_ref) = constants();
+    let mut spec = ScalarSpec::temperature(mu() / rho_ref, PRANDTL, T0).bc("inlet", ScalarBc::Value(T0));
+    if heat != 0.0 {
+        spec.source = Some(Arc::new(move |_| heat));
+    }
+    let t = s.add_scalar(spec).unwrap();
+    make_compressible(&mut s, t);
+    s
+}
+
+/// The exact Rayleigh flow of the duct above: mass flux G = ρu, momentum P + G u and total
+/// enthalpy c_p T + u²/2 = c_p T_t(x) with T_t(x) = T_t(0) + q x/(G c_p) (q the heat per unit
+/// volume). For the inlet pressure `p_in` it returns (u, T, P) at `x`; the speed is the
+/// subsonic root of (γ + 1)/(2γ) u² − (P/G + u_in) u + R T_t = 0.
+fn rayleigh(x: f64, p_in: f64, u_in: f64, heat: f64) -> (f64, f64, f64) {
+    let (r, cp, gamma, rho_ref) = constants();
+    let g = p_in * u_in / (r * T0);
+    let q = rho_ref * cp * heat;
+    let tt = T0 + u_in * u_in / (2.0 * cp) + q * x / (g * cp);
+    let b = p_in / g + u_in;
+    let a = (gamma + 1.0) / (2.0 * gamma);
+    let u = (b - (b * b - 4.0 * a * r * tt).sqrt()) / (2.0 * a);
+    let t = tt - u * u / (2.0 * cp);
+    (u, t, g * r * t / u)
+}
+
+/// The inlet pressure for which the duct of `length` has P0 at its outlet.
+fn rayleigh_inlet_pressure(length: f64, u_in: f64, heat: f64) -> f64 {
+    let (mut lo, mut hi) = (0.7 * P0, 1.6 * P0);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        // (a trial pressure too low to carry the heat gives no real speed: the duct would choke)
+        let p_out = rayleigh(length, mid, u_in, heat).2;
+        if p_out.is_nan() || p_out < P0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+#[test]
+fn a_gas_at_rest_stays_at_rest() {
+    let mut s = duct(20, 1.0, 0.0, 0.0);
+    s.start_transient(1e-3, TimeScheme::Bdf2);
+    for _ in 0..5 {
+        s.step(5, 1e-12);
+    }
+    let umax = s.u[0].cells.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let pmax = s.p.cells.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let tdev = s.scalars[0].field.cells.iter().fold(0.0f64, |m, v| m.max((v - T0).abs()));
+    println!("at rest: |u| {umax:.2e}, |p| {pmax:.2e}, |T - T0| {tdev:.2e}");
+    assert!(umax < 1e-9 && pmax < 1e-6 && tdev < 1e-9);
+}
+
+/// The errors of a steady heated duct of `n` cells against the exact Rayleigh flow: the rms speed,
+/// temperature and pressure errors (the temperature after the filter (1, 2, 1)/4 over the cells
+/// that are not at an end, see below) in the fractions of the inlet speed, T0 and the pressure
+/// drop, and the number of iterations.
+///
+/// The convection scheme of the scalars (limited linear) leaves an odd-even pattern in the
+/// temperature of a flow with no diffusion at all, a constant ±0.6 K (a half of a percent of the
+/// 70 K rise) that the variable-density solver of low Mach number has just the same (it does not
+/// reach the speed, the density at the faces, or the pressure). The cells at the two ends take
+/// the first-order boundary values (zero gradient pressure at the inlet, outflow at the outlet).
+fn rayleigh_errors(n: usize, length: f64, u_in: f64, heat: f64) -> ([f64; 3], usize) {
+    let p_in = rayleigh_inlet_pressure(length, u_in, heat);
+    let rho_ref = constants().3;
+    let mut s = duct(n, length, u_in, heat);
+    let (it, res) = s.solve(1e-10, 4000, |_, _| {});
+    assert!(res.u[0] < 1e-8 && res.p < 1e-8, "the duct of {n} cells at {u_in} m/s does not settle: {res:?}");
+    let cc = s.m.mesh.cell_centres().to_vec();
+    let temp = &s.scalars[0].field.cells;
+    let (mut su, mut st, mut sp) = (0.0f64, 0.0f64, 0.0f64);
+    for (c, x) in cc.iter().enumerate() {
+        let (u, t, p) = rayleigh(x[0], p_in, u_in, heat);
+        su += ((s.u[0].cells[c] - u) / u_in).powi(2);
+        sp += (((P0 + rho_ref * s.p.cells[c]) - p) / (p_in - P0)).powi(2);
+        if c > 0 && c + 1 < n {
+            st += ((0.25 * temp[c - 1] + 0.5 * temp[c] + 0.25 * temp[c + 1] - t) / T0).powi(2);
+        }
+    }
+    let d = s.density.as_ref().unwrap();
+    let (g_max, g_min) = d.mass_flux[..s.m.n_internal()].iter().fold((f64::MIN, f64::MAX), |(a, b), &g| (a.max(g), b.min(g)));
+    assert!((g_max - g_min) / g_max < 1e-9, "the mass flux changes along the duct");
+    ([(su / n as f64).sqrt(), (st / (n - 2) as f64).sqrt(), (sp / n as f64).sqrt()], it)
+}
+
+/// Steady heated flow at Mach 0.29 at the inlet: the speed, the temperature and the pressure
+/// follow the exact solution of the conservation laws, and the mass flux is the same through
+/// every face.
+#[test]
+fn heated_duct_follows_the_exact_rayleigh_flow() {
+    let (length, u_in, heat) = (1.0, 100.0, 7_400.0);
+    let p_in = rayleigh_inlet_pressure(length, u_in, heat);
+    let (u_out, t_out, _) = rayleigh(length, p_in, u_in, heat);
+    println!("exact: inlet pressure {p_in:.1} Pa, outlet speed {u_out:.2} m/s, outlet temperature {t_out:.2} K");
+    let mut errors = vec![];
+    for n in [20usize, 40, 80] {
+        let (e, it) = rayleigh_errors(n, length, u_in, heat);
+        println!("{n:3} cells: {it} iterations; rms speed error {:.2e}, temperature {:.2e}, pressure {:.2e} of the drop", e[0], e[1], e[2]);
+        errors.push(e);
+    }
+    // the cells at the two ends take first-order boundary values: the error falls to 0.4 per
+    // refinement (measured 2.0e-3, 7.2e-4 and 2.6e-4 in the speed), and is below these limits at 80 cells
+    assert!(errors[2][0] < 4e-4 && errors[2][1] < 5e-5 && errors[2][2] < 2.5e-3, "{errors:?}");
+    for k in 0..3 {
+        assert!(errors[2][k] < 0.2 * errors[0][k], "the error does not fall with the mesh: {errors:?}");
+    }
+}
+
+/// The same duct at Mach 0.58 at the inlet, heated until the flow leaves at Mach 0.8: a steady
+/// run settles only with the pseudo-time term of the pressure equation
+/// ([`Compressible::pseudo_cfl`]), and then follows the exact solution just as well.
+#[test]
+fn heated_duct_at_high_subsonic_speed_follows_the_exact_rayleigh_flow() {
+    let (r, _, gamma, _) = constants();
+    let (length, u_in, heat) = (1.0, 200.0, 18_000.0);
+    let p_in = rayleigh_inlet_pressure(length, u_in, heat);
+    let (u_out, t_out, _) = rayleigh(length, p_in, u_in, heat);
+    println!("exact: inlet pressure {p_in:.1} Pa, outlet speed {u_out:.2} m/s, outlet Mach {:.3}", u_out / (gamma * r * t_out).sqrt());
+    assert!(u_out / (gamma * r * t_out).sqrt() > 0.79, "the duct is meant to leave at about Mach 0.8");
+    let mut errors = vec![];
+    for n in [20usize, 40, 80] {
+        let (e, it) = rayleigh_errors(n, length, u_in, heat);
+        println!("{n:3} cells: {it} iterations; rms speed error {:.2e}, temperature {:.2e}, pressure {:.2e} of the drop", e[0], e[1], e[2]);
+        errors.push(e);
+    }
+    assert!(errors[2][0] < 1e-3 && errors[2][1] < 2e-4 && errors[2][2] < 1e-2, "{errors:?}");
+    for k in 0..3 {
+        assert!(errors[2][k] < 0.3 * errors[0][k], "the error does not fall with the mesh: {errors:?}");
+    }
+}
+
+/// Couette flow of a gas between plates at the same temperature, the upper one moving at 300
+/// m/s (Mach 0.87 of the wall speed over the sound speed of the wall temperature): constant
+/// viscosity and conductivity give the speed U y/H and the temperature T_w + (Pr U²/(8 c_p))
+/// 4 (y/H)(1 − y/H) (Brinkman number heating, White, *Viscous Fluid Flow*, 3rd ed., 2006,
+/// §3-4.1), and the two plates carry away what the friction heats, μ U²/H per area.
+#[test]
+fn couette_flow_heats_by_friction_as_the_exact_solution() {
+    let (_, cp, _, rho_ref) = constants();
+    let (h, u_wall, nx, ny) = (0.002, 300.0, 4usize, 40usize);
+    let rise = PRANDTL * u_wall * u_wall / (8.0 * cp);
+    let t_exact = move |y: f64| T0 + 4.0 * rise * (y / h) * (1.0 - y / h);
+    let mesh = BlockMesh::new_2d(nx, ny, [0.0, 0.0], [0.004, h], 0.001)
+        .side(0, "inlet", PatchKind::Patch)
+        .side(1, "outlet", PatchKind::Patch)
+        .side(2, "bottom", PatchKind::Wall)
+        .side(3, "top", PatchKind::Wall)
+        .build()
+        .unwrap();
+    let bcs = [
+        ("inlet", FlowBc::inlet(move |x| [u_wall * x[1] / h, 0.0, 0.0])),
+        ("outlet", FlowBc::Outlet(0.0)),
+        ("bottom", FlowBc::Wall([0.0; 3])),
+        ("top", FlowBc::Wall([u_wall, 0.0, 0.0])),
+    ];
+    let mut s = Simple::new(FvMesh::new(mesh), &bcs, settings()).unwrap();
+    s.set_velocity(|x| [u_wall * x[1] / h, 0.0, 0.0]);
+    let spec = ScalarSpec::temperature(mu() / rho_ref, PRANDTL, T0)
+        .bc("inlet", ScalarBc::Profile(Arc::new(move |x| t_exact(x[1]))))
+        .bc("bottom", ScalarBc::Value(T0))
+        .bc("top", ScalarBc::Value(T0));
+    let t = s.add_scalar(spec).unwrap();
+    make_compressible(&mut s, t);
+    let (it, _) = s.solve(1e-11, 2000, |_, _| {});
+    // the cells in the last column
+    let cc = s.m.mesh.cell_centres().to_vec();
+    let (mut et, mut eu) = (0.0f64, 0.0f64);
+    for (c, x) in cc.iter().enumerate() {
+        if x[0] > 0.003 {
+            et = et.max((s.scalars[0].field.cells[c] - t_exact(x[1])).abs() / rise);
+            eu = eu.max((s.u[0].cells[c] - u_wall * x[1] / h).abs() / u_wall);
+        }
+    }
+    println!("Couette: {it} iterations; the temperature rise is {rise:.3} K at the centre; error {et:.2e} of it, speed error {eu:.2e}");
+    assert!(et < 2e-3 && eu < 1e-4, "temperature {et}, speed {eu}");
+}
+
+/// The first sound mode of a closed tube, p' = A cos(π x/L) with the isentropic temperature,
+/// oscillates at f = c/(2L), c = √(γ R T0).
+#[test]
+fn closed_tube_rings_at_the_sound_speed() {
+    let (r, _, gamma, rho_ref) = constants();
+    let c = (gamma * r * T0).sqrt();
+    let length = 1.0;
+    let period = 2.0 * length / c;
+    let n = 100;
+    let mesh = BlockMesh::new_2d(n, 1, [0.0, 0.0], [length, 0.01], 0.01)
+        .side(0, "left", PatchKind::Wall)
+        .side(1, "right", PatchKind::Wall)
+        .side(2, "bottom", PatchKind::Symmetry)
+        .side(3, "top", PatchKind::Symmetry)
+        .build()
+        .unwrap();
+    let bcs = [("left", FlowBc::Wall([0.0; 3])), ("right", FlowBc::Wall([0.0; 3])), ("bottom", FlowBc::Symmetry), ("top", FlowBc::Symmetry)];
+    let mut s = Simple::new(FvMesh::new(mesh), &bcs, settings()).unwrap();
+    // 0.1 % of the pressure
+    let amp = 1e-3 * P0 / rho_ref;
+    let t = s.add_scalar(ScalarSpec::temperature(mu() / rho_ref, PRANDTL, T0)).unwrap();
+    s.set_scalar(t, |x| T0 * (1.0 + (gamma - 1.0) / gamma * rho_ref * amp * (std::f64::consts::PI * x[0] / length).cos() / P0));
+    for (cell, x) in s.m.mesh.cell_centres().iter().enumerate() {
+        s.p.cells[cell] = amp * (std::f64::consts::PI * x[0] / length).cos();
+    }
+    let gp = grad::least_squares(&s.m, &s.p);
+    s.p.update_boundary(&s.m, Some(&gp));
+    make_compressible(&mut s, t);
+    let steps_per_period = 100;
+    let dt = period / steps_per_period as f64;
+    s.start_transient(dt, TimeScheme::Bdf2);
+    let mut history = vec![s.p.cells[0] / amp];
+    for _ in 0..(3 * steps_per_period) {
+        s.step(20, 1e-10);
+        history.push(s.p.cells[0] / amp);
+    }
+    // the times of the first three crossings of zero going down, up, down: half periods
+    let mut crossings = vec![];
+    for k in 1..history.len() {
+        if history[k - 1].signum() != history[k].signum() {
+            let f = history[k - 1] / (history[k - 1] - history[k]);
+            crossings.push((k as f64 - 1.0 + f) * dt);
+        }
+    }
+    println!("p at the wall / A: {:?}", history.iter().step_by(25).map(|v| (v * 1e4).round() / 1e4).collect::<Vec<_>>());
+    println!("zero crossings at {crossings:?} s; the period is {period:.6e} s");
+    assert!(crossings.len() >= 5, "{crossings:?}");
+    let measured = 2.0 * (crossings[4] - crossings[0]) / 4.0;
+    println!("measured period {measured:.6e} s ({:+.3} %)", 100.0 * (measured / period - 1.0));
+    assert!((measured / period - 1.0).abs() < 0.01, "period {measured} against {period}");
+}
+
+/// A/A* of the isentropic flow of Mach `m` (Shapiro 1953, eq. 4.19).
+fn area_ratio(m: f64, gamma: f64) -> f64 {
+    let g = gamma;
+    ((2.0 / (g + 1.0)) * (1.0 + 0.5 * (g - 1.0) * m * m)).powf((g + 1.0) / (2.0 * (g - 1.0))) / m
+}
+
+/// The subsonic Mach number with the area ratio `a` (A/A* ≥ 1).
+fn subsonic_mach(a: f64, gamma: f64) -> f64 {
+    let (mut lo, mut hi) = (1e-6, 1.0);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if area_ratio(mid, gamma) > a {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// A converging nozzle between a flat axis (a symmetry plane) and a wall that rises from the base
+/// line as b(x) = h_in ε sin²(π x/(2 L)) over the length `length`, so that the flow area falls
+/// to 1 − ε of the inlet's. The inlet has the Mach number `m_in` at T0, and the outlet the static
+/// pressure of the isentropic flow that has P0 at the inlet. The cells grow from the wall with
+/// the ratio `grading`. Returns the solver and the flow height h(x) = h_in − b(x).
+fn nozzle(nx: usize, ny: usize, grading: f64, m_in: f64, eps: f64, length: f64) -> (Simple, impl Fn(f64) -> f64) {
+    let (r, _, gamma, rho_ref) = constants();
+    let h_in = 0.2;
+    let bump = move |x: f64| h_in * eps * (std::f64::consts::PI * x / (2.0 * length)).sin().powi(2);
+    let mut mesh = BlockMesh::new_2d(nx, ny, [0.0, 0.0], [length, h_in], 0.05)
+        .grading([1.0, grading, 1.0])
+        .side(0, "inlet", PatchKind::Patch)
+        .side(1, "outlet", PatchKind::Patch)
+        .side(2, "wall", PatchKind::Wall)
+        .side(3, "axis", PatchKind::Symmetry)
+        .build()
+        .unwrap();
+    // the nodes keep their share of the height between the wall and the axis
+    let pts = mesh.points().iter().map(|p| [p[0], bump(p[0]) + p[1] * (h_in - bump(p[0])) / h_in, p[2]]).collect::<Vec<_>>();
+    mesh.set_points(pts);
+    let u_in = m_in * (gamma * r * T0).sqrt();
+    // the exit: the Mach number of its area ratio and the isentropic pressure ratio
+    let a_star = 1.0 / area_ratio(m_in, gamma);
+    let m_out = subsonic_mach((1.0 - eps) / a_star, gamma);
+    let ratio = ((1.0 + 0.5 * (gamma - 1.0) * m_in * m_in) / (1.0 + 0.5 * (gamma - 1.0) * m_out * m_out)).powf(gamma / (gamma - 1.0));
+    let p_out = (P0 * ratio - P0) / rho_ref;
+    let bcs = [("inlet", FlowBc::inlet(move |_| [u_in, 0.0, 0.0])), ("outlet", FlowBc::Outlet(p_out)), ("wall", FlowBc::Wall([0.0; 3])), ("axis", FlowBc::Symmetry)];
+    let mut s = Simple::new(FvMesh::new(mesh), &bcs, settings()).unwrap();
+    s.set_velocity(|_| [u_in, 0.0, 0.0]);
+    let t = s.add_scalar(ScalarSpec::temperature(mu() / rho_ref, PRANDTL, T0).bc("inlet", ScalarBc::Value(T0))).unwrap();
+    make_compressible(&mut s, t);
+    (s, move |x| h_in - bump(x))
+}
+
+/// The errors of the converging nozzle (inlet Mach 0.3, the area falling to 51 % of the inlet's, the
+/// flow leaving at Mach 0.8) on `nx` by `ny` cells against the quasi-one-dimensional isentropic flow
+/// of the area-Mach relation (Shapiro 1953, ch. 4), in the row of cells next to the axis (outside
+/// the boundary layer) and in front of the outlet (x ≤ 0.95 L: the outlet's first-order boundary
+/// treatment shows in the last cells, Mach error +1.1 % in the last cell on 80 cells): the largest
+/// relative error of the Mach number, the largest error of the static temperature in kelvin, and
+/// the largest change of the total pressure P (1 + (γ − 1) M²/2)^(γ/(γ−1)) from its value in the
+/// first cell, relative to the pressure drop (the core of the flow is isentropic, so it stays
+/// constant). The pressure drop of the whole nozzle is 3 % larger than the isentropic one, the
+/// friction of the wall: it comes out at +2.8 % on 40 by 16 cells and +3.0 % on 80 by 24.
+/// The momentum convection is first-order upwind: the second-order scheme limit-cycles in the
+/// thinnest wall cells of this stretched mesh (the incompressible solver does so too at this speed
+/// ratio).
+fn nozzle_errors(nx: usize, ny: usize) -> ([f64; 3], usize) {
+    let (r, _, gamma, rho_ref) = constants();
+    let (m_in, eps, length) = (0.3, 0.49, 2.0);
+    let (mut s, flow_height) = nozzle(nx, ny, 30.0, m_in, eps, length);
+    s.settings.convection = fluidcraft_fv::ops::Convection::Upwind;
+    let (it, res) = s.solve(1e-9, 2500, |_, _| {});
+    assert!(res.u[0] < 1e-5 && res.u[1] < 2e-4 && res.p < 1e-5, "the nozzle of {nx} by {ny} cells does not settle: {res:?}");
+    let a_star = 1.0 / area_ratio(m_in, gamma);
+    let t_t = T0 * (1.0 + 0.5 * (gamma - 1.0) * m_in * m_in);
+    let cc = s.m.mesh.cell_centres().to_vec();
+    let total = |c: usize| {
+        let t = s.scalars[0].field.cells[c];
+        let mach = (s.u[0].cells[c].powi(2) + s.u[1].cells[c].powi(2)).sqrt() / (gamma * r * t).sqrt();
+        (P0 + rho_ref * s.p.cells[c]) * (1.0 + 0.5 * (gamma - 1.0) * mach * mach).powf(gamma / (gamma - 1.0))
+    };
+    let (first, last) = (nx * (ny - 1), nx - 1 + nx * (ny - 1));
+    let (pt0, drop) = (total(first), {
+        let m_ex = |c: usize| subsonic_mach(flow_height(cc[c][0]) / 0.2 / a_star, gamma);
+        let p = |m: f64| P0 * ((1.0 + 0.5 * (gamma - 1.0) * m_in * m_in) / (1.0 + 0.5 * (gamma - 1.0) * m * m)).powf(gamma / (gamma - 1.0));
+        p(m_ex(first)) - p(m_ex(last))
+    });
+    let (mut em, mut et, mut ep) = (0.0f64, 0.0f64, 0.0f64);
+    for i in 0..nx {
+        let c = i + nx * (ny - 1);
+        let t = s.scalars[0].field.cells[c];
+        let mach = (s.u[0].cells[c].powi(2) + s.u[1].cells[c].powi(2)).sqrt() / (gamma * r * t).sqrt();
+        let m_ex = subsonic_mach(flow_height(cc[c][0]) / 0.2 / a_star, gamma);
+        let t_ex = t_t / (1.0 + 0.5 * (gamma - 1.0) * m_ex * m_ex);
+        if cc[c][0] <= 0.95 * length {
+            em = em.max((mach / m_ex - 1.0).abs());
+            et = et.max((t - t_ex).abs());
+            ep = ep.max((total(c) - pt0).abs() / drop);
+        }
+    }
+    ([em, et, ep], it)
+}
+
+/// A converging nozzle, 2D with a boundary layer on its wall and the viscosity of air: in front of
+/// the outlet the Mach number and the temperature follow the area-Mach relation, and the total
+/// pressure of the core of the flow stays constant (the displacement of the boundary layer and
+/// the slope of the wall keep it from being exact; measured 1.75 %, 1.49 K and 2.65 % of the
+/// pressure drop on 40 by 16 cells, 0.42 %, 0.53 K and 1.15 % on 80 by 24).
+#[test]
+fn converging_nozzle_follows_the_area_mach_relation() {
+    let (e, it) = nozzle_errors(40, 16);
+    println!("nozzle 40 x 16: {it} iterations; Mach error {:.2} %, temperature {:.2} K, total pressure {:.2} % of the drop", 100.0 * e[0], e[1], 100.0 * e[2]);
+    assert!(e[0] < 0.022 && e[1] < 1.8 && e[2] < 0.033, "{e:?}");
+}
+
+/// The same on 80 by 24 cells (25 s).
+#[test]
+#[ignore]
+fn converging_nozzle_follows_the_area_mach_relation_on_the_fine_mesh() {
+    let (e, it) = nozzle_errors(80, 24);
+    println!("nozzle 80 x 24: {it} iterations; Mach error {:.2} %, temperature {:.2} K, total pressure {:.2} % of the drop", 100.0 * e[0], e[1], 100.0 * e[2]);
+    assert!(e[0] < 0.006 && e[1] < 0.7 && e[2] < 0.015, "{e:?}");
+}

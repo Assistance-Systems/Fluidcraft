@@ -1191,10 +1191,8 @@ impl Simple {
         } else if let Some(d) = self.density.as_mut() {
             d.set_fluxes(&flux_hbya, &corr_flux, &self.no_flux, ni, &mut self.flux);
         }
-        // (a compressible gas keeps the pressure the mass fluxes were corrected with)
-        let alpha_p = if compress { 1.0 } else { st.alpha_p };
         for (p, old) in self.p.cells.iter_mut().zip(&p_old) {
-            *p = old + alpha_p * (*p - old);
+            *p = old + st.alpha_p * (*p - old);
         }
         let gp = grad::least_squares(m, &self.p);
         self.p.update_boundary(m, Some(&gp));
