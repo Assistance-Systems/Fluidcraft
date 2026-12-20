@@ -158,8 +158,9 @@ format or the command layer. The Windows package carries the newest version's no
 - **The finite-volume solver is faster on small and mid-sized meshes.** Automatic pressure solving takes algebraic multigrid
   from 4 000 cells (it took it from 200 000): per iteration it costs 0.7 of DIC at 4 000 cells and a quarter at 65 000. On a mesh
   whose faces are all orthogonal (block meshes) an iteration solves the pressure once instead of twice, with the same answer and
-  the same number of iterations. A run whose CPU threads are automatic takes one thread per 20 000 cells, at most all of them:
-  on a small mesh, waking 32 threads for every loop made a 4 096-cell cavity 30 times slower than one thread. A lid-driven cavity
+  the same number of iterations. A run whose CPU threads are automatic takes one thread below 65 536 cells and one more for each
+  doubling (2 at 65 536 cells, 4 at 262 144, 6 at a million), at most all of them: on a small mesh, waking 32 threads for every
+  loop made a 4 096-cell cavity 30 times slower than one thread, and on 262 144 cells 4 threads beat 8 by a quarter. A lid-driven cavity
   of 64 × 64 cells at Re 1000 runs in half the time on one thread.
 - **A diverged run stops at once.** The linear solvers stop on a residual that is no longer a number instead of running all
   their iterations, and so does a time step's loop of outer iterations.
