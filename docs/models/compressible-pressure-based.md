@@ -144,8 +144,12 @@ device repeats the CPU's iteration step for step: the density from the pressure 
 temperature, the mass flux in the momentum, the dilatation stress, the pressure equation with the
 compressibility flux, the energy equation with the pressure work and the viscous heating, and the
 density update. The pressure equation of a gas is not symmetric, so it is solved by BiCGStab
-(the multigrid-preconditioned CG of the incompressible flow needs a symmetric matrix). A run can go from
-the device to the CPU and back at any step (a saved run, a failed step).
+(the multigrid-preconditioned CG of the incompressible flow needs a symmetric matrix). The
+temperature's equation is solved by BiCGStab too, and where that does not report convergence (the
+matrix of a long duct is nearly triangular, and BiCGStab with the preconditioner the device has
+can lose the thread on it) the solve is made again from where it started by Jacobi sweeps, which
+lower the true residual at every sweep, and the next 25 solves go by sweeps before BiCGStab is
+tried again. A run can go from the device to the CPU and back at any step (a saved run, a failed step).
 
 What the device does not have is named when the run asks for it, and the run goes on the CPU
 with the reason: more than one species, other viscosity laws, gravity, a mass source, transported
@@ -153,7 +157,7 @@ scalars besides the temperature, turbulence models other than k-ω SST, rough wa
 flux, a convective heat transfer or a backflow temperature.
 
 It agrees with the CPU on a software Vulkan device (every linear solve of both sides taken to the
-same tight tolerance, 19 tests): in 64-bit numbers the fields agree to 1·10⁻¹¹ or better for a
+same tight tolerance, 21 tests): in 64-bit numbers the fields agree to 1·10⁻¹¹ or better for a
 heated duct, a nozzle from Mach 0.3 to 0.8 with a boundary layer, Sutherland's law and the power
 law, Couette flow with friction heating, the pseudo-time term, a duct from rest and a closed tube's
 sound wave, and to 7·10⁻¹³ for the turbulent nozzle (steady and in time, with a heated wall; k, ω and

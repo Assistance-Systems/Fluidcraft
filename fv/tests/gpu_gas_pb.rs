@@ -557,6 +557,47 @@ fn the_heated_duct_iterates_like_the_cpu() {
     }
 }
 
+/// The solves as the run engine makes them (a tenth of the residual for the momentum and the temperature): the temperature's solve of
+/// a duct 120 cells long (a nearly triangular matrix: BiCGStab with the Jacobi preconditioner takes about as many iterations as the
+/// duct has cells) converges in every iteration, in 32-bit numbers too, and the temperatures are the CPU's to the accuracy of two loose
+/// solves.
+#[test]
+fn a_loose_temperature_solve_converges_and_follows_the_cpu() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        let mut s = duct(120, 1.0, 100.0, 7_400.0);
+        let mut g = gpu_for(&ctx, &s, p);
+        let mut most = 0;
+        for it in 0..15 {
+            cpu(|| s.iterate());
+            let r = g.try_iterate().unwrap_or_else(|e| panic!("{p:?} iteration {it}: {e}"));
+            assert!(r.scalars.is_finite() && r.p.is_finite(), "{p:?} iteration {it}: residuals {r:?}");
+            let info = g.temperature_solve().unwrap();
+            assert!(info.converged, "{p:?} iteration {it}: the temperature's solve did not converge: {info:?}");
+            most = most.max(info.iterations);
+        }
+        let (device_t, host_t) = (g.temperature().unwrap(), s.scalars[0].field.cells.clone());
+        let rise = host_t.iter().fold(0.0f64, |m, &t| m.max(t - T0));
+        let worst = device_t.iter().zip(&host_t).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        println!("loose temperature solves {p:?}: at most {most} iterations, the temperature {worst:.2e} K from the CPU's of a rise of {rise:.1} K");
+        assert!(rise > 10.0 && worst < 0.1 * rise, "{p:?}: the temperature differs by {worst} K from the CPU's, of a rise of {rise} K");
+    }
+}
+
+/// A temperature that is not a number stops the device with a reason (in either precision), instead of spreading to every field.
+#[test]
+fn a_temperature_that_is_not_a_number_stops_the_device_with_a_reason() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        let mut s = duct(20, 1.0, 100.0, 7_400.0);
+        s.scalars[0].field.cells[3] = f64::NAN;
+        let mut g = gpu_for(&ctx, &s, p);
+        let e = (0..3).find_map(|_| g.try_iterate().err()).unwrap_or_else(|| panic!("{p:?}: the device went on with a temperature that is not a number"));
+        println!("{p:?}: {e}");
+        assert!(e.contains("not a number"), "{p:?}: {e}");
+    }
+}
+
 #[test]
 fn the_nozzle_with_a_boundary_layer_iterates_like_the_cpu() {
     let Some(ctx) = device() else { return };

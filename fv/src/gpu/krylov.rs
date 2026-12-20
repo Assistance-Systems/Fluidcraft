@@ -433,12 +433,38 @@ impl Work {
         Prog { _vectors: vec![rhat, p, v, y, s, zz, t], mean, setup, init, iter, rho_old: 1.0, adaptive: false }
     }
 
+    /// Jacobi sweeps, `x += D⁻¹ (b − A x)`, for any matrix: the stationary iteration of the same rule as the Krylov
+    /// methods', the residual after every sweep the true one (`b − A x` is made for the sweep itself). A sweep is four
+    /// dispatches (the update, the matrix product with the residual, the sum of its entries and the rule) and its norm is
+    /// the one the rule sees, so there is no recurrence to drift from it. The method is slow where information has to
+    /// travel (a cell per sweep) and exact in no more sweeps than the longest chain of the matrix's upwind dependences; what it
+    /// does not do is what BiCGStab with the same preconditioner does on a nearly triangular matrix (upwind convection with
+    /// no diffusion to speak of: the residual climbs by tens of orders of magnitude between its falls). For a matrix of
+    /// that kind it is the safe method, for the symmetric pressure-type matrices it is a poor one.
+    fn build_jacobi(&self) -> Prog {
+        let [y, zz, t] = ["y", "zz", "t"].map(|l| self.vector(l));
+        let (x, b, r, dinv) = (&self.x, &self.b, &self.r, &self.dinv);
+        let mut setup = vec![self.vec_op("k_fill", None, None, Some(&y), slot::MEAN, 0, 1, false)];
+        setup.extend(self.spmv_ops(x, &t, None, false));
+        setup.extend(self.spmv_ops(&y, &zz, None, false));
+        setup.push(self.vec_op("k_recip", Some(&self.diag), None, Some(dinv), 0, 0, 1, false));
+        setup.extend(self.reduce_ops("k_norm", Some(&t), Some(&zz), Some(b), slot::NRAW, false));
+        setup.extend(self.residual_setup(b, &t, r));
+
+        let mut iter = vec![self.vec_op("k_vmul_add", Some(dinv), Some(r), Some(x), 0, 0, 1, true)];
+        iter.extend(self.spmv_ops(x, r, Some(b), true));
+        iter.extend(self.reduce_step("k_l1", Some(r), None, None, slot::RAW, true, PCG_CHECK));
+        let mean = self.mean_ops();
+        Prog { _vectors: vec![y, zz, t], mean, setup, init: Vec::new(), iter, rho_old: 0.0, adaptive: true }
+    }
+
     /// The dispatches of one iteration of the program of `method` as it was last built (0 before the
     /// first solve with it; for [`DeviceMethod::PcgAmg`] the cycle's included).
     pub fn dispatches_per_iteration(&self, method: DeviceMethod) -> usize {
         match method {
             DeviceMethod::Pcg => self.pcg.as_ref().map_or(0, |p| p.dispatches_per_iteration()),
             DeviceMethod::BiCgStab => self.bicg.as_ref().map_or(0, |p| p.dispatches_per_iteration()),
+            DeviceMethod::Jacobi => self.jacobi.as_ref().map_or(0, |p| p.dispatches_per_iteration()),
             DeviceMethod::PcgAmg(_) => self.amg_dispatches().max(self.damg_dispatches()),
             DeviceMethod::PcgAmgMixed(_) => self.mixed_dispatches(),
         }
@@ -464,6 +490,17 @@ impl Work {
         };
         let r = self.run_prog(&prog, a, x, c);
         self.bicg = Some(prog);
+        r
+    }
+
+    /// Solve `A x = source` by Jacobi sweeps (any matrix; see [`DeviceMethod::Jacobi`]): `c.max_iter` is the number of sweeps.
+    pub fn jacobi(&mut self, a: &LduMatrix, x: &mut [f64], c: &Controls) -> Result<SolveInfo, String> {
+        let prog = match self.jacobi.take() {
+            Some(p) => p,
+            None => self.build_jacobi(),
+        };
+        let r = self.run_prog(&prog, a, x, c);
+        self.jacobi = Some(prog);
         r
     }
 
@@ -651,6 +688,7 @@ impl Work {
         match method {
             DeviceMethod::Pcg => self.pcg.take().unwrap_or_else(|| self.build_pcg()),
             DeviceMethod::BiCgStab => self.bicg.take().unwrap_or_else(|| self.build_bicgstab()),
+            DeviceMethod::Jacobi => self.jacobi.take().unwrap_or_else(|| self.build_jacobi()),
             DeviceMethod::PcgAmg(_) | DeviceMethod::PcgAmgMixed(_) => unreachable!("the AMG program belongs to its hierarchy"),
         }
     }
@@ -659,6 +697,7 @@ impl Work {
         match method {
             DeviceMethod::Pcg => self.pcg = Some(prog),
             DeviceMethod::BiCgStab => self.bicg = Some(prog),
+            DeviceMethod::Jacobi => self.jacobi = Some(prog),
             DeviceMethod::PcgAmg(_) | DeviceMethod::PcgAmgMixed(_) => unreachable!(),
         }
     }
@@ -748,6 +787,12 @@ pub enum DeviceMethod {
     Pcg,
     /// BiCGStab with the Jacobi preconditioner: any matrix.
     BiCgStab,
+    /// Jacobi sweeps (`x += D⁻¹ (b − A x)`, the iteration count is the number of sweeps): any matrix whose
+    /// Jacobi iteration converges (the M-matrices of the transport equations do), steadily, whatever the
+    /// matrix's non-normality. Where BiCGStab's recurrence is unsafe (a nearly triangular matrix: upwind
+    /// convection of a long duct) this is the method; it is slow on a matrix of diffusion (the symmetric
+    /// pressure type), where the Krylov methods are the right ones.
+    Jacobi,
     /// Conjugate gradients preconditioned with the aggregation multigrid cycle of [`crate::amg`]
     /// (these settings), for a symmetric positive definite matrix such as a pressure equation. The
     /// matrix is on the device: the structure of the hierarchy is built on the host from a copy

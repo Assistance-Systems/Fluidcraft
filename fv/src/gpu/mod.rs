@@ -29,8 +29,8 @@
 //!   gather over each cell's faces in increasing face order (no atomics, the order of the serial
 //!   face loop), residual, `axpy`, `xpay`, scale, copy, and dot products by a two-pass workgroup
 //!   reduction. The kernels are WGSL with `alias real = f32 | f64`.
-//! * [`pcg`], [`bicgstab`], [`solve`], [`pcg_with`], [`solve_with`], [`pcg_amg`]: preconditioned
-//!   conjugate gradients and BiCGStab with the scalars of the recurrences on the device and one
+//! * [`pcg`], [`bicgstab`], [`jacobi`], [`solve`], [`pcg_with`], [`solve_with`], [`pcg_amg`]: preconditioned
+//!   conjugate gradients, BiCGStab and Jacobi sweeps with the scalars of the recurrences on the device and one
 //!   read-back of the convergence scalars per block of iterations (see the `krylov` module), with
 //!   the stopping rule and residual normalisation of [`crate::solve`]. The preconditioner of CG is
 //!   [`Preconditioner::Jacobi`] (the inverse diagonal) or [`Preconditioner::Amg`].
@@ -1542,7 +1542,7 @@
 //! * **What it refuses** (`Simple::gpu_blockers`, named, and the run goes on the CPU): more than one species, other viscosity laws, gravity,
 //!   a mass source, transported scalars besides the temperature, turbulence models other than k-ω SST (rough walls too), a given heat flux, a
 //!   convective heat transfer condition or a backflow temperature, and a temperature that steps by Euler's formula.
-//! * **Agreement with the CPU** (`tests/gpu_gas_pb.rs`, 19 tests, lavapipe): the heated duct, a nozzle from Mach 0.3 to 0.8 with a boundary layer, Sutherland's law and
+//! * **Agreement with the CPU** (`tests/gpu_gas_pb.rs`, 21 tests, lavapipe): the heated duct, a nozzle from Mach 0.3 to 0.8 with a boundary layer, Sutherland's law and
 //!   the power law, Couette friction heating, the pseudo-time term with the density relaxation, the sound wave of a closed tube (Euler, BDF2), a
 //!   changed time step, a duct from rest, the turbulent nozzle with a hot wall (steady and in time), the temperature's wall law (all y+ and wall
 //!   functions on a coarse mesh with a first-cell y+ of 600 and on a fine one with 0.7 to 8), a whole case through the run engine, laminar and
@@ -1550,9 +1550,13 @@
 //!   6e-11, the wall law 4e-12, the residuals to 2e-9); in 32-bit numbers to 2e-4 (the turbulent nozzle 2e-4, k and ω 5e-4; the wall law 3e-4 on the
 //!   coarse mesh and 1e-3 on the fine one, which is stretched a thousand to one), the sound wave to 3e-3: **use 64-bit numbers for acoustics**. A whole
 //!   turbulent case through the run engine agrees to the tolerance of the k and ω solves (2.5e-3), which the two sides set apart. The temperature's matrix is nearly
-//!   triangular (upwind), and the Jacobi BiCGStab's recurrence can claim convergence with a true residual of 1e-3: where a solve is asked for
-//!   with no relative tolerance (the tests), the device repeats it until a repeat needs no iteration (`solve_verified`); the production
-//!   settings of the temperature's solve are `LinearControls::scalar`, the same on both sides.
+//!   triangular (upwind), and BiCGStab with the Jacobi preconditioner does not keep steady on it: its recurrence can claim convergence with a true residual of
+//!   1e-3, stop after a few iterations with a residual of 1e13 or end a solve in 32-bit numbers with temperatures of plus and minus thousands of kelvin. Where a
+//!   solve is asked for with no relative tolerance (the tests), the device repeats it until a repeat needs no iteration (`solve_verified`); where BiCGStab does not
+//!   report convergence (or a residual that is a number) the solve is made again from the temperature it started from by Jacobi sweeps
+//!   ([`DeviceMethod::Jacobi`]: the true residual falls at every sweep, a duct of n cells takes about n of them), which keep the next 25 solves before BiCGStab is
+//!   tried again (`GpuPbGas::solve_temperature`, counted by [`GpuSimple::temperature_sweep_falls`]); the production settings of the temperature's solve are
+//!   `LinearControls::scalar`, the same on both sides.
 //! * **A trap of the test**: a turbulent transient start with a Courant number of 8 lets k and ω reach the model's floors on the CPU, and the two solvers then part
 //!   by amplified round-off; the tests run at a Courant number of 2.
 //!
@@ -1951,6 +1955,14 @@ pub fn pcg_amg(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, prec: Pre
 /// same controls and residual as [`crate::solve::bicgstab`].
 pub fn bicgstab(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, prec: Precision) -> Result<SolveInfo, String> {
     let info = with_work(m, prec, |w| w.bicgstab(a, x, c))?;
+    SOLVES.with(|c| c.set(c.get() + 1));
+    Ok(info)
+}
+
+/// Solve `a x = a.source` on the GPU by Jacobi sweeps (see [`DeviceMethod::Jacobi`]; `c.max_iter` is the number of sweeps): the
+/// method for a nearly triangular matrix (upwind convection), on which BiCGStab with the same preconditioner is not steady.
+pub fn jacobi(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, prec: Precision) -> Result<SolveInfo, String> {
+    let info = with_work(m, prec, |w| w.jacobi(a, x, c))?;
     SOLVES.with(|c| c.set(c.get() + 1));
     Ok(info)
 }

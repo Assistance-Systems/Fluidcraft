@@ -273,12 +273,16 @@ fn main() {
             let mut first = 0.0;
             let mut last = None;
             let mut t_prev = if watch { g.temperature().unwrap_or_else(|e| fail(e)) } else { Vec::new() };
+            let mut failed = None;
             for k in 0..=count {
                 let t0 = Instant::now();
-                if transient {
-                    last = Some(g.step(outer, 0.0).unwrap_or_else(|e| panic!("{e}")).last);
-                } else {
-                    last = Some(g.iterate());
+                let made = if transient { g.step(outer, 0.0).map(|r| r.last) } else { g.try_iterate() };
+                match made {
+                    Ok(r) => last = Some(r),
+                    Err(e) => {
+                        failed = Some(format!("the {unit} {k} failed: {e}"));
+                        break;
+                    }
                 }
                 if k == 0 {
                     first = t0.elapsed().as_secs_f64();
@@ -311,6 +315,10 @@ fn main() {
                     }
                 }
             }
+            if let Some(why) = failed {
+                println!("  GPU {p:?}   {why}");
+                continue;
+            }
             let ms = 1e3 * (t.elapsed().as_secs_f64() - first) / count as f64;
             let r = last.unwrap();
             let mut line = format!(
@@ -330,6 +338,10 @@ fn main() {
                 let dt_ = maxdiff(&g.temperature().unwrap(), &reference.scalars[0].field.cells);
                 let dr = maxdiff(&g.density_ratio().unwrap(), &reference.density.as_ref().unwrap().cells);
                 line += &format!("; speed-up {:.1}x; fields differ from the CPU's: u {du:.1e} p {dp:.1e} T {dt_:.1e} density {dr:.1e}", cpu_ms / ms);
+            }
+            let falls = g.temperature_sweep_falls();
+            if falls > 0 {
+                line += &format!("; the temperature's BiCGStab lost the thread {falls} times (Jacobi sweeps took over)");
             }
             println!("{line}");
             if profile {

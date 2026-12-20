@@ -77,6 +77,14 @@ fn k_vmul(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) 
     w[i] = u[i] * v[i];
 }
 
+// w += u * v (a Jacobi sweep: x += dinv r)
+@compute @workgroup_size(256)
+fn k_vmul_add(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n || off()) { return; }
+    w[i] = w[i] + u[i] * v[i];
+}
+
 // w = 1 / u, and 1 where u is zero (the Jacobi preconditioner of a row without diagonal)
 @compute @workgroup_size(256)
 fn k_recip(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {

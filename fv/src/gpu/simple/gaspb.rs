@@ -162,6 +162,12 @@ pub(super) struct GpuPbGas {
     post_state: Option<Op>,
     /// What the temperature's solve of the last iteration reported (the first of the solves of the iteration).
     pub(super) last_solve: Option<SolveInfo>,
+    /// The temperature the solve starts from (copied at the end of the energy plan), for the sweeps that take over where BiCGStab loses the thread
+    /// ([`GpuPbGas::solve_temperature`]).
+    t_start: GpuArray,
+    /// The solves that go by sweeps straight away, and how many times BiCGStab has lost the thread.
+    sweeps_left: u32,
+    pub(super) sweep_falls: usize,
     /// The density's old levels in the transient Rhie-Chow term of the flux of HbyA: for each level the plan (coefficient,
     /// interpolation, addition), the op of its coefficient and the op that adds it.
     rc: Vec<(Plan, Op, Op)>,
@@ -187,6 +193,9 @@ pub(super) fn solve_verified(dev: &mut FvDevice, a: &DeviceMatrix, x: &GpuArray,
     }
     Ok(first)
 }
+
+/// The temperature's equation is solved by Jacobi sweeps instead of BiCGStab for this many solves after BiCGStab has lost the thread on it.
+const SWEEP_SOLVES: u32 = 25;
 
 impl GpuPbGas {
     /// The gas of `s` on the device (the arrays and their state; the plans follow with the solver's own).
@@ -297,6 +306,9 @@ impl GpuPbGas {
             t_relax: None,
             post_state: None,
             last_solve: None,
+            t_start: cells("gas-temperature-start")?,
+            sweeps_left: 0,
+            sweep_falls: 0,
             rc: Vec::new(),
             rc_active: [false; 2],
             pre: Plan::new(),
@@ -809,6 +821,7 @@ impl GpuPbGas {
             if !self.transient {
                 self.t_relax = Some(dev.relax(plan, &self.at, &self.t.cells, self.scalar_relax)?);
             }
+            dev.copy(plan, &self.t.cells, &self.t_start)?;
         }
         // 3. the temperature's boundary values, the density with the new temperature, the continuity residual of the mass flux
         let mut post = Plan::new();
@@ -850,13 +863,64 @@ impl GpuPbGas {
         }
     }
 
+    /// The solve of the temperature's equation. The matrix of a gas duct's temperature is nearly triangular: the upwind convection carries the
+    /// inlet's temperature on one cell per iteration of a method with the Jacobi preconditioner, so a duct 128 cells long takes a hundred
+    /// iterations or more, and BiCGStab on it does not lower the residual steadily but climbs by orders of magnitude between its falls. It
+    /// mostly finds its way back (the recurrence of 64-bit numbers is good for a growth of ten orders of magnitude), but not always: a solve of
+    /// a duct 120 cells long stopped with a residual of 1e13, another ended after 300 iterations at 1e18, and in 32-bit numbers ducts of 31 x 31
+    /// x 124 and 32 x 32 x 128 cells on an RTX 4070 Ti gave temperatures of plus and minus several thousand kelvin and then not a number.
+    ///
+    /// So BiCGStab goes first, as the CPU's solve does, and when it does not report convergence (the residual of the recurrence is what it
+    /// is: that includes a residual that is not a number) the solve is made again **from the temperature it started from** by Jacobi sweeps
+    /// ([`DeviceMethod::Jacobi`]), which lower the true residual at every sweep whatever the matrix's shape: slowly where information has to
+    /// travel (a sweep per cell of the duct), steadily always. Where BiCGStab has lost the thread, the next [`SWEEP_SOLVES`] solves go by sweeps
+    /// straight away (the nature of the equation does not change from one iteration to the next), then BiCGStab is tried again. Sweeps that stop
+    /// at their limit leave the temperature a solve that is better than the one it had (as the CPU's solve does at its iteration limit); a
+    /// residual that is not a number after sweeps ends the run on the device with that reason.
+    pub(super) fn solve_temperature(&mut self, dev: &mut FvDevice, controls: &Controls) -> Result<SolveInfo, String> {
+        let sweeps = Controls { max_iter: controls.max_iter.saturating_mul(2), ..*controls };
+        let (a, x) = (&self.at, &self.t.cells);
+        let info = if self.sweeps_left > 0 {
+            self.sweeps_left -= 1;
+            if self.sweeps_left == 0 {
+                // the next solve is BiCGStab's again: no memory of the sweeps' count
+                let info = dev.solve(a, x, DeviceMethod::Jacobi, &sweeps)?;
+                dev.expect_iterations(x, 0);
+                info
+            } else {
+                dev.solve(a, x, DeviceMethod::Jacobi, &sweeps)?
+            }
+        } else {
+            let first = solve_verified(dev, a, x, controls)?;
+            if first.converged && first.initial_residual.is_finite() && first.final_residual.is_finite() {
+                first
+            } else {
+                // BiCGStab lost the thread: the temperature it leaves is not to be trusted, the sweeps begin again from the one it started from
+                let mut plan = Plan::new();
+                dev.copy(&mut plan, &self.t_start, x)?;
+                dev.run(&plan);
+                self.sweeps_left = SWEEP_SOLVES;
+                self.sweep_falls += 1;
+                dev.expect_iterations(x, 0);
+                dev.solve(a, x, DeviceMethod::Jacobi, &sweeps)?
+            }
+        };
+        if !(info.initial_residual.is_finite() && info.final_residual.is_finite()) {
+            return Err(format!(
+                "the temperature's equation has a residual that is not a number ({:?}): the gas has left the range of the arithmetic, so the run stops on the device",
+                info
+            ));
+        }
+        Ok(info)
+    }
+
     /// The rest of the transport step: the temperature equation is solved, the density follows the new temperature. Returns the
     /// temperature's initial residual; the continuity residual sums are in the solver's `res`.
     pub(super) fn step_energy(&mut self, dev: &mut FvDevice, controls: &Controls) -> Result<f64, String> {
         let mut plan = if self.local.is_some() { Plan::new() } else { self.pre.clone() };
         plan.extend(&self.energy);
         dev.run(&plan);
-        let info = solve_verified(dev, &self.at, &self.t.cells, controls)?;
+        let info = self.solve_temperature(dev, controls)?;
         self.last_solve = Some(info);
         dev.run(&self.post);
         Ok(info.initial_residual)
@@ -897,6 +961,12 @@ impl GpuSimple {
     /// first iteration or without a gas.
     pub fn temperature_solve(&self) -> Option<SolveInfo> {
         self.gas.as_ref()?.last_solve
+    }
+
+    /// How many times BiCGStab has lost the thread on the temperature's equation and Jacobi sweeps have taken over from the start of that solve
+    /// (see [`GpuPbGas::solve_temperature`]); 0 without a gas.
+    pub fn temperature_sweep_falls(&self) -> usize {
+        self.gas.as_ref().map_or(0, |g| g.sweep_falls)
     }
 
     /// The matrix of the temperature's equation as the last iteration solved it (under-relaxed, with its source), read back: the residual of the
