@@ -36,6 +36,11 @@
 //! numbers and linear solves taken to the same tolerance, iteration histories agree to about 1e-8
 //! (the tests compare them), with 32-bit numbers to about 1e-3.
 //!
+//! A compressible ideal gas of the pressure-based solver (model 2) is an optional branch of this iteration (`gaspb.rs`; "The
+//! pressure-based gas" in the documentation of the [`crate::gpu`] module): the momentum takes the mass flux, the pressure equation the
+//! density's response to the pressure (a matrix that is not symmetric, solved by BiCGStab), and the temperature's equation and the
+//! density update follow the turbulence step.
+//!
 //! # Transient runs
 //!
 //! A solver made from a case with [`Simple::start_transient`] steps in time as the CPU does
@@ -122,6 +127,8 @@ use crate::turbulence::WallTreatment;
 use std::sync::Arc;
 use std::time::Instant;
 
+mod gaspb;
+
 /// Which linear solvers the iteration uses on the device.
 #[derive(Clone, Copy, Debug)]
 pub struct GpuSimpleOptions {
@@ -167,6 +174,8 @@ pub struct PhaseTimes {
     pub correction: f64,
     /// The turbulence model: gradients, wall state, the k and ω equations and their solves, ν_t.
     pub turbulence: f64,
+    /// A gas's density, energy source, temperature equation and solve.
+    pub energy: f64,
 }
 
 /// The time stepping of a transient solver (see "Transient runs" in the module head): the time
@@ -214,6 +223,8 @@ pub struct GpuSimple {
     pub les: Option<GpuLes>,
     /// The shear-rate-dependent viscosity of a non-Newtonian fluid, when the case has one ([`GpuViscosity`]).
     pub visc: Option<GpuViscosity>,
+    /// The compressible gas of the case, when it has one (see the `gaspb` module).
+    gas: Option<gaspb::GpuPbGas>,
     pub dims: usize,
     /// Limit the convection gradient by Barth-Jespersen even on a good mesh (as
     /// [`Simple::limit_convection`]).
@@ -335,6 +346,8 @@ impl GpuSimple {
                 nu
             }
         };
+        // a compressible gas: the density, the temperature and the energy equation (module `gaspb`)
+        let mut gas = if s.density.as_ref().is_some_and(|d| d.compressible.is_some()) { Some(gaspb::GpuPbGas::new(&dev, s)?) } else { None };
         // the faces a symmetry plane closes, one per boundary face
         let closed = boundary_scalar("closed")?;
         closed.upload(&s.no_flux.iter().map(|&c| if c { 1.0 } else { 0.0 }).collect::<Vec<f64>>())?;
@@ -366,7 +379,9 @@ impl GpuSimple {
         let is_les = s.turbulence.as_ref().is_some_and(|t| t.les().is_some());
         let is_sa = s.turbulence.as_ref().is_some_and(|t| t.sa().is_some());
         let is_ke = s.turbulence.as_ref().is_some_and(|t| t.rke().is_some());
-        let mut turb = if s.turbulence.is_some() && !is_les && !is_sa && !is_ke { Some(GpuTurbulence::new(&dev, s, &u, &flux, visc.as_ref())?) } else { None };
+        // (a gas under k-ω SST: the model takes the molecular viscosity μ/ρ that the gas keeps up to date, as the host's does)
+        let model_visc = visc.as_ref().or(gas.as_ref().and_then(|g| g.local.as_ref()));
+        let mut turb = if s.turbulence.is_some() && !is_les && !is_sa && !is_ke { Some(GpuTurbulence::new(&dev, s, &u, &flux, model_visc)?) } else { None };
         let mut sa = if is_sa { Some(GpuSa::new(&dev, s, &u, &flux, visc.as_ref())?) } else { None };
         let mut ke = if is_ke { Some(GpuKe::new(&dev, s, &u, &flux, visc.as_ref())?) } else { None };
         let mut les = if is_les { Some(GpuLes::new(&dev, s, &u, visc.as_ref())?) } else { None };
@@ -400,24 +415,46 @@ impl GpuSimple {
             }
             // the pressure gradient of the iteration (the CPU computes it before the loop)
             dev.grad_least_squares(plan, &p, &gp)?;
+            // a gas: the face diffusivity, the continuity error and the velocity gradients before any boundary update
+            if let Some(g) = gas.as_mut() {
+                g.momentum_prepare(&dev, plan, &u, &flux, &nu)?;
+            }
             for i in 0..3 {
-                dev.grad_least_squares(plan, &u[i], &gtmp)?;
-                dev.update_boundary(plan, &u[i], Some(&gtmp))?;
+                // (a gas has the velocity gradients of the whole iteration's start, made above)
+                let gu = match &gas {
+                    Some(g) => g.gu[i].clone(),
+                    None => gtmp.clone(),
+                };
+                if gas.is_none() {
+                    dev.grad_least_squares(plan, &u[i], &gu)?;
+                }
+                dev.update_boundary(plan, &u[i], Some(&gu))?;
                 if lim == 1 {
-                    dev.barth_jespersen(plan, &u[i], &gtmp, &gl)?;
+                    dev.barth_jespersen(plan, &u[i], &gu, &gl)?;
                 } else {
-                    dev.cell_limited(plan, &u[i], &gtmp, &gl)?;
+                    dev.cell_limited(plan, &u[i], &gu, &gl)?;
                 }
                 if i >= dims {
                     continue;
                 }
                 dev.zero_matrix(plan, &a[i]);
+                // the momentum is carried by the volume flux, a gas's by its mass flux
+                let conv_flux = match &gas {
+                    Some(g) => g.mass.clone(),
+                    None => flux.clone(),
+                };
                 // detached-eddy simulation blends central and upwind with the model's weights of the last update
                 match turb.as_ref().and_then(|t| t.sigma()).filter(|_| st.convection == crate::ops::Convection::Hybrid) {
-                    Some(sigma) => dev.convection_hybrid(plan, &a[i], &flux, &u[i], &gl, sigma)?,
-                    None => dev.convection(plan, &a[i], &flux, &u[i], st.convection, Some(&gl))?,
+                    Some(sigma) => dev.convection_hybrid(plan, &a[i], &conv_flux, &u[i], &gl, sigma)?,
+                    None => dev.convection(plan, &a[i], &conv_flux, &u[i], st.convection, Some(&gl))?,
                 }
-                dev.laplacian(plan, &a[i], &nu, &u[i], Some(&gtmp))?;
+                match &gas {
+                    Some(g) => {
+                        dev.laplacian(plan, &a[i], &g.gamma_mom, &u[i], Some(&gu))?;
+                        g.dilatation_source(&dev, plan, i, &a[i])?;
+                    }
+                    None => dev.laplacian(plan, &a[i], &nu, &u[i], Some(&gu))?,
+                }
                 if drive[i] != 0.0 {
                     dev.add_source_uniform(plan, &a[i], drive[i])?;
                 }
@@ -427,6 +464,9 @@ impl GpuSimple {
                 }
                 if transient {
                     ddts.push((i, dev.ddt(plan, &a[i], &u[i])?));
+                }
+                if let Some(g) = gas.as_mut() {
+                    g.density_terms(&dev, plan, i, &u[i].old, &u[i].old_old, &a[i])?;
                 }
                 relax_ops.push(dev.relax(plan, &a[i], &u[i].cells, st.alpha_u)?);
                 step(plan, dev.op("k_bsrc", &[Vol], &[(Ia, &a[i].source.buf), (Ie, &gp.buf), (Oa, &bs[i].buf)], &[], &[i as u32], n))?;
@@ -483,8 +523,13 @@ impl GpuSimple {
         let mut coefficients_tail = Plan::new();
         {
             let plan = &mut coefficients_tail;
-            dev.divergence(plan, &flux_hbya, &div_hbya)?;
-            dev.interpolate(plan, &r_at, &r_at_f)?;
+            match gas.as_mut() {
+                Some(g) => g.tail(&dev, plan, &flux_hbya, &r_at, &r_at_f, &div_hbya)?,
+                None => {
+                    dev.divergence(plan, &flux_hbya, &div_hbya)?;
+                    dev.interpolate(plan, &r_at, &r_at_f)?;
+                }
+            }
             dev.copy(plan, &p.cells, &p_old)?;
         }
 
@@ -541,6 +586,9 @@ impl GpuSimple {
             }
             let l1 = levels.pop().unwrap();
             let l0 = levels.pop().unwrap();
+            if let Some(g) = gas.as_mut() {
+                g.rc_levels(&dev, &a[0].diag, [&flux_old, &flux_old_old], &fu, &flux_hbya, t.dt)?;
+            }
             tr = Some(TimeState {
                 dt: t.dt,
                 scheme: t.scheme,
@@ -565,7 +613,12 @@ impl GpuSimple {
             dev.zero_matrix(plan, &ap);
             dev.laplacian(plan, &ap, &r_at_f, &p, Some(&gpk))?;
             step(plan, dev.op("k_sub", &[], &[(Ia, &div_hbya.buf), (Oa, &ap.source.buf)], &[], &[], n))?;
-            if !s.pressure_is_fixed() {
+            // a gas: the density's response to the pressure (the matrix is not symmetric any more)
+            if let Some(g) = gas.as_mut() {
+                g.pressure_terms(&dev, plan, &ap, &p, &gpk, &flux_hbya, &r_at_f)?;
+            }
+            // (a transient gas has its mass in the time term: no level to pin)
+            if !s.pressure_is_fixed() && !(gas.is_some() && transient) {
                 step(plan, dev.op("k_pin", &[], &[(Ia, &p_old.buf), (Oa, &ap.source.buf), (Ob, &ap.diag.buf)], &[], &[], 1))?;
             }
         }
@@ -577,7 +630,10 @@ impl GpuSimple {
         let prelax;
         {
             let plan = &mut finish;
-            step(plan, dev.op("k_flux_corr", &[], &[(Ia, &flux_hbya.buf), (Ib, &corr.buf), (Ic, &closed.buf), (Oa, &flux.buf)], &[], &[], nf))?;
+            match gas.as_ref() {
+                Some(g) => g.finish_flux(&dev, plan, &p, &flux_hbya, &corr, &closed, &flux)?,
+                None => step(plan, dev.op("k_flux_corr", &[], &[(Ia, &flux_hbya.buf), (Ib, &corr.buf), (Ic, &closed.buf), (Oa, &flux.buf)], &[], &[], nf))?,
+            }
             prelax = dev.op("k_prelax", &[], &[(Ia, &p_old.buf), (Oa, &p.cells.buf)], &[st.alpha_p], &[], n)?;
             plan.push(Step::Dispatch(prelax.clone()));
             dev.grad_least_squares(plan, &p, &gtmp)?;
@@ -586,11 +642,14 @@ impl GpuSimple {
             for i in 0..dims {
                 step(plan, dev.op("k_ucorr", &[], &[(Ia, &hbya[i].buf), (Ib, &r_at.buf), (Ie, &gp.buf), (Oa, &u[i].cells.buf)], &[], &[i as u32], n))?;
             }
-            // the continuity residual: sum |div F| over the cells and sum |F| over the faces
-            dev.divergence(plan, &flux, &divc)?;
-            for (k, (src, count)) in [(&divc, n), (&flux, nf)].into_iter().enumerate() {
-                step(plan, dev.op("k_red_abs", &[], &[(Ia, &src.buf), (Oa, &partial.buf)], &[], &[], count))?;
-                step(plan, dev.op("k_red_fin", &[], &[(Ia, &partial.buf), (Oa, &res.buf)], &[], &[k as u32, count.div_ceil(256) as u32], 256))?;
+            // the continuity residual: sum |div F| over the cells and sum |F| over the faces (a gas's is of its mass flux, with the
+            // density the temperature gives: made after the energy equation)
+            if gas.is_none() {
+                dev.divergence(plan, &flux, &divc)?;
+                for (k, (src, count)) in [(&divc, n), (&flux, nf)].into_iter().enumerate() {
+                    step(plan, dev.op("k_red_abs", &[], &[(Ia, &src.buf), (Oa, &partial.buf)], &[], &[], count))?;
+                    step(plan, dev.op("k_red_fin", &[], &[(Ia, &partial.buf), (Oa, &res.buf)], &[], &[k as u32, count.div_ceil(256) as u32], 256))?;
+                }
             }
             // transient: the largest Courant number, for the step's report
             if let Some(t) = &s.transient {
@@ -614,6 +673,9 @@ impl GpuSimple {
         dev.copy(&mut after_pressure, &pb, &p.boundary)?;
         after_pressure.extend(&pressure_flux);
         after_pressure.extend(&finish);
+        if let Some(g) = gas.as_mut() {
+            g.build_transport(&dev, &u, &p, &flux, &gp, &res, turb.as_ref())?;
+        }
         let mut g = GpuSimple {
             dev,
             u,
@@ -627,6 +689,7 @@ impl GpuSimple {
             ke,
             les,
             visc,
+            gas,
             dims,
             limit_convection: s.limit_convection,
             non_orth_correctors: st.non_orth_correctors,
@@ -724,6 +787,12 @@ impl GpuSimple {
             (Some(_), None) => return Err("the solver has a non-Newtonian viscosity and the case has none".into()),
             (None, Some(_)) => return Err("the case has a non-Newtonian viscosity and the solver was made from one without".into()),
         }
+        match (self.gas.as_mut(), s.density.as_ref().is_some_and(|d| d.compressible.is_some())) {
+            (Some(g), true) => g.load_state(&self.dev, s)?,
+            (None, false) => {}
+            (Some(_), false) => return Err("the solver has a compressible gas and the case has none".into()),
+            (None, true) => return Err("the case has a compressible gas and the solver was made from one without".into()),
+        }
         if let (Some(t), Some(h)) = (self.tr.as_mut(), &s.transient) {
             t.dt = h.dt;
             t.scheme = h.scheme;
@@ -764,6 +833,9 @@ impl GpuSimple {
             g.to_host(v)?;
             // the turbulence model sees the viscosity of the last update, as the host's transport step leaves it
             s.sync_turbulence_viscosity();
+        }
+        if let Some(g) = &self.gas {
+            g.to_host(s)?;
         }
         if let Some(t) = &self.tr {
             let level = |has: bool, a: &GpuArray| -> Result<Option<Vec<f64>>, String> { if has { a.download().map(Some) } else { Ok(None) } };
@@ -896,6 +968,10 @@ impl GpuSimple {
             t.rc_active[l] = has && c != 0.0;
             t.rc_level[l].1.set_scalars(&[c]);
         }
+        // a gas: the density's levels, the pressure's and the temperature's time terms
+        if let Some(g) = self.gas.as_mut() {
+            g.set_time(t.dt, t.scheme, &self.u, &self.p, t.rc_active);
+        }
     }
 
     /// Change the time step of a transient run, as [`Simple::set_dt`]: a new step drops the old levels
@@ -908,6 +984,9 @@ impl GpuSimple {
             t.has_flux_old = false;
             for f in self.u.iter_mut() {
                 f.has_old = false;
+            }
+            if let Some(g) = self.gas.as_mut() {
+                g.drop_old(&mut self.p);
             }
             if let Some(tb) = self.turb.as_mut() {
                 tb.drop_old();
@@ -941,6 +1020,9 @@ impl GpuSimple {
         }
         for f in self.u.iter_mut() {
             self.dev.store_old_plan(&mut plan, f)?;
+        }
+        if let Some(g) = self.gas.as_mut() {
+            g.begin_step(&self.dev, &mut plan, &mut self.p)?;
         }
         if let Some(tb) = self.turb.as_mut() {
             tb.store_old(&self.dev, &mut plan)?;
@@ -996,6 +1078,10 @@ impl GpuSimple {
             for (l, (plan, _)) in t.rc_level.iter().enumerate() {
                 if t.rc_active[l] {
                     p.extend(plan);
+                    // a gas: the share of the density's level, with the flux of the old velocity this level just made
+                    if let Some(g) = &self.gas {
+                        g.extend_level(&mut p, l);
+                    }
                 }
             }
         }
@@ -1024,6 +1110,9 @@ impl GpuSimple {
         }
         if let Some(l) = &self.les {
             v.extend(l.plans());
+        }
+        if let Some(g) = &self.gas {
+            v.extend(g.plans());
         }
         v
     }
@@ -1072,10 +1161,18 @@ impl GpuSimple {
     /// `Some(sums)` when the correction has been made.
     fn solve_pressure(&mut self, last: bool, merged: bool) -> Result<(SolveInfo, Option<Vec<f64>>), String> {
         let c = self.linear.pressure;
-        let method = if self.pressure_fallback.is_some() { DeviceMethod::Pcg } else { self.options.pressure };
+        // a gas's pressure matrix is not symmetric: BiCGStab, and the residual sums wait for the energy equation
+        let gas = self.gas.is_some();
+        let method = if gas {
+            DeviceMethod::BiCgStab
+        } else if self.pressure_fallback.is_some() {
+            DeviceMethod::Pcg
+        } else {
+            self.options.pressure
+        };
         let mut before = self.pressure_matrix.clone();
         before.extend(&self.save_p);
-        let around = SolveAround { before: merged.then_some(&before), after: (merged && last).then_some(&self.after_pressure), read: if merged && last { &[(&self.res, &self.res_stage)] } else { &[] } };
+        let around = SolveAround { before: merged.then_some(&before), after: (merged && last).then_some(&self.after_pressure), read: if merged && last && !gas { &[(&self.res, &self.res_stage)] } else { &[] } };
         let job = |m| SolveJob { a: &self.ap, x: &self.p.cells, method: m, c };
         let (mut infos, mut read) = match self.dev.solve_with(&[job(method)], &around) {
             Err(e) if method.is_amg() => {
@@ -1155,18 +1252,28 @@ impl GpuSimple {
         }
 
         // 4. correction
-        let sums = match sums {
+        let gas = self.gas.is_some();
+        let mut sums = match sums {
             Some(s) => s,
             None => {
-                let plan = self.finish.clone();
-                self.dev.run(&plan);
-                self.res.download()?
+                // (a gas has made the correction in the solve's submissions, and leaves the sums to the energy equation)
+                if !(merged && gas) {
+                    let plan = self.finish.clone();
+                    self.dev.run(&plan);
+                }
+                if gas {
+                    vec![0.0; 3]
+                } else {
+                    self.res.download()?
+                }
             }
         };
         self.phase(&mut t, |x| &mut x.correction, &mut times);
-        let total = sums[1] * 0.5 + 1e-300;
-        if self.tr.is_some() {
-            self.courant = sums[2];
+        // 4b. a gas: the state it takes from the corrected pressure and the temperature's source (the turbulence model, next, sees the
+        // viscosity of this state; the density and the energy follow it, as on the host)
+        let mut res_s = 0.0;
+        if gas {
+            self.gas_state()?;
         }
 
         // 5. turbulence, with the new fluxes and velocities
@@ -1184,9 +1291,21 @@ impl GpuSimple {
             res_t = l.step(&mut self.dev)?;
             self.phase(&mut t, |x| &mut x.turbulence, &mut times);
         }
+
+        // 6. a gas: the temperature (with the eddy viscosity of the update just made) and the density, with the continuity residual of
+        // the mass flux they leave
+        if gas {
+            res_s = self.gas_energy()?;
+            sums = self.res.download()?;
+            self.phase(&mut t, |x| &mut x.energy, &mut times);
+        }
+        let total = sums[1] * 0.5 + 1e-300;
+        if self.tr.is_some() {
+            self.courant = sums[2];
+        }
         self.info = info;
         self.times = times;
         self.iterations += 1;
-        Ok(Residuals { u: res_u, p: res_p, continuity: sums[0] / total, turbulence: res_t, scalars: 0.0 })
+        Ok(Residuals { u: res_u, p: res_p, continuity: sums[0] / total, turbulence: res_t, scalars: res_s })
     }
 }

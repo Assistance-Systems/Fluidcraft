@@ -221,6 +221,7 @@ impl FvKernels {
         src.push_str(include_str!("viscosity.wgsl"));
         src.push_str(include_str!("eulerian.wgsl"));
         src.push_str(include_str!("gas.wgsl"));
+        src.push_str(include_str!("gaspb.wgsl"));
         let module = ctx.guarded(|| {
             let m = ctx.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("fv-operators"), source: wgpu::ShaderSource::Wgsl(src.into()) });
             Ok(m)
