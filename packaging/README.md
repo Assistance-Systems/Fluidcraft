@@ -43,6 +43,19 @@ gh release upload v0.10.0 <the two .tar.gz files>
 
 Do not take them from a branch run: those packages are versioned `dev-<commit>`.
 
+## Windows installer
+
+The job `installer-windows` of the Release workflow builds `fluidcraft-<version>-windows-x64-setup.exe`
+with Inno Setup from `packaging/windows/installer/fluidcraft.iss`. It installs the same folder as the
+zip, for the current user only (`%LOCALAPPDATA%\Programs\FluidCraft`, no administrator rights), with
+Start-menu entries for Studio, the documentation and the examples, an optional desktop shortcut and an
+entry in Windows' list of installed programs. It is built from the package that `sign-windows` has
+signed and is signed itself (same Azure profile) when signing is on. Not done: no file association
+(case files end in `.fluidcraft.toml`, so a `.toml` association would be wrong), the command-line
+`fluidcraft.exe` is not added to PATH, and the uninstaller program is not signed. The Microsoft Store
+cannot take this installer: its docs list Azure Artifact Signing as not Store-eligible for EXE/MSI;
+the Store route is a separate MSIX package.
+
 ## Windows package layout
 
 `scripts/package-windows.sh` builds `fluidcraft-<version>-windows-x64.zip`. Use it for every
