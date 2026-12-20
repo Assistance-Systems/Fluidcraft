@@ -411,6 +411,7 @@ impl Simple {
                 // the wall layer (D_w over the half cell) and the outside (h) in series
                 for f in patch.faces() {
                     let dw = if self.kinds[k] == TurbBc::Wall { self.wall_diffusivity(i, f - ni) } else { d };
+                    let dw = self.gas_conduction(i, f, dw);
                     let dn = self.face_normal_distance(f);
                     g[f] = dn / (dn / dw.max(1e-300) + 1.0 / h);
                 }
@@ -501,6 +502,16 @@ impl Simple {
         (ut * dist / tp).max(d)
     }
 
+    /// The diffusivity `dw` of boundary face `f` for the temperature of a compressible gas: its conduction at the face's own
+    /// viscosity, μ_w/(ρ_ref Pr), with the turbulent part of `dw` scaled by the density there; `dw` itself for anything else.
+    fn gas_conduction(&self, i: usize, f: usize, dw: f64) -> f64 {
+        let s = &self.scalars[i];
+        match self.density.as_ref().filter(|d| d.compressible.is_some() && s.spec.kind == ScalarKind::Temperature) {
+            Some(vd) => vd.mu_boundary[f - self.m.n_internal()] / vd.compressible.map_or(1.0, |c| c.prandtl) + vd.faces[f] * (dw - s.spec.diffusivity),
+            None => dw,
+        }
+    }
+
     /// Bring the boundary values of scalar `i` up to date: extrapolated on zero-gradient
     /// patches, and T_P + q d_n / D_w on given-flux patches (D_w from the wall law on walls).
     fn update_scalar_boundary(&mut self, i: usize) {
@@ -522,6 +533,7 @@ impl Simple {
                     self.scalars[i].spec.diffusivity
                 };
                 let dw = self.phase_change_wall(i, f, dw);
+                let dw = self.gas_conduction(i, f, dw);
                 given.push((f, q, dw.max(1e-300), robin));
             }
         }
@@ -667,6 +679,7 @@ impl Simple {
                 if let Some((h, amb)) = s.robin[k] {
                     let dn = self.face_normal_distance(f);
                     let dw = if self.kinds[k] == TurbBc::Wall { self.wall_diffusivity(i, f - ni) } else { s.spec.diffusivity };
+                    let dw = self.gas_conduction(i, f, dw);
                     let c = own[f];
                     let a = norm(sf[f]);
                     let n = [sf[f][0] / a, sf[f][1] / a, sf[f][2] / a];
@@ -686,6 +699,7 @@ impl Simple {
                     s.spec.diffusivity
                 };
                 let dw = self.phase_change_wall(i, f, dw);
+                let dw = self.gas_conduction(i, f, dw);
                 let c = own[f];
                 let a = norm(sf[f]);
                 let n = [sf[f][0] / a, sf[f][1] / a, sf[f][2] / a];

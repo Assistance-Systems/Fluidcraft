@@ -1803,11 +1803,22 @@ impl Simple {
                 let nuw = self.turbulence.as_ref().map_or(nu, |t| t.wall_nu(f - ni, nu));
                 let nuw = self.laminar_viscosity.as_ref().map_or(nuw, |v| v.at_wall(f, nu, nuw));
                 let nuw = self.properties.as_ref().map_or(nuw, |p| p.at_wall(f, nu, nuw));
+                let nuw = self.gas_wall_nu(f, nu, nuw);
                 let turning = self.wall_spin.as_ref().map_or([0.0; 3], |w| fluidcraft_mesh::geom::cross(w[f - ni], n));
                 out.push((f, [0, 1, 2].map(|i| nuw * (du[i] - dun * n[i]) / dn + nuw * turning[i])));
             }
         }
         out
+    }
+
+    /// The viscosity of the momentum flux through wall face `f` of a compressible gas: `nuw`, the value for the
+    /// reference viscosity `nu`, with ν replaced by the wall's own μ(T_w)/ρ_ref. (The low-Mach variable-density
+    /// runs keep the reference ν at the wall, as they did.)
+    fn gas_wall_nu(&self, f: usize, nu: f64, nuw: f64) -> f64 {
+        match self.density.as_ref().filter(|d| d.compressible.is_some()) {
+            Some(d) => nuw - nu + d.mu_boundary[f - self.m.n_internal()],
+            None => nuw,
+        }
     }
 
     pub fn face_forces(&self, patches: &[&str]) -> Vec<(V3, V3)> {
@@ -1864,12 +1875,7 @@ impl Simple {
                 let nuw = self.turbulence.as_ref().map_or(nu, |t| t.wall_nu(f - ni, nu));
                 let nuw = self.laminar_viscosity.as_ref().map_or(nuw, |v| v.at_wall(f, nu, nuw));
                 let nuw = self.properties.as_ref().map_or(nuw, |p| p.at_wall(f, nu, nuw));
-                // a compressible gas: the wall's own viscosity μ(T_w) / ρ_ref (the low-Mach variable-density runs
-                // keep the reference ν here, as they did)
-                let nuw = match self.density.as_ref().filter(|d| d.compressible.is_some()) {
-                    Some(d) => nuw - nu + d.mu_boundary[f - ni],
-                    None => nuw,
-                };
+                let nuw = self.gas_wall_nu(f, nu, nuw);
                 let mut force = [0, 1, 2].map(|i| pb * s[i] + nuw * du[i] / dn * area);
                 // A wall that turns as a rigid body (Ω): the shear stress is ν ∂(u − Ω × r)/∂n
                 // (a rigid rotation has no strain), which adds ν A Ω × n to the difference with

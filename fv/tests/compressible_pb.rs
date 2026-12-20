@@ -271,8 +271,26 @@ fn couette_flow_heats_by_friction_as_the_exact_solution() {
             eu = eu.max((s.u[0].cells[c] - u_wall * x[1] / h).abs() / u_wall);
         }
     }
-    println!("Couette: {it} iterations; the temperature rise is {rise:.3} K at the centre; error {et:.2e} of it, speed error {eu:.2e}");
+    // the walls: the shear stress μ U / h and the heat μ U² / (2 h) that each takes away
+    let (tau, q) = (mu() * u_wall / h, mu() * u_wall * u_wall / (2.0 * h));
+    let shear = s.face_forces(&["bottom", "top"]);
+    let heat = s.scalar_wall_flux(t, &["bottom", "top"]);
+    let sf = s.m.mesh.face_areas().to_vec();
+    let area = |f: usize| fluidcraft_mesh::geom::norm(sf[f]);
+    let (mut worst_tau, mut worst_q) = (0.0f64, 0.0f64);
+    for (c, f) in &shear {
+        // (the force on the bottom wall drags it along, on the top one holds it back)
+        let expected = if c[1] < 0.5 * h { tau } else { -tau };
+        let face = s.m.mesh.patch(if c[1] < 0.5 * h { "bottom" } else { "top" }).unwrap().faces().min_by(|&a, &b| (s.m.mesh.face_centres()[a][0] - c[0]).abs().total_cmp(&(s.m.mesh.face_centres()[b][0] - c[0]).abs())).unwrap();
+        worst_tau = worst_tau.max((f[0] * rho_ref / area(face) / expected - 1.0).abs());
+    }
+    for (_, flux) in &heat {
+        worst_q = worst_q.max((flux * rho_ref * cp / -q - 1.0).abs());
+    }
+    println!("Couette: {it} iterations; the temperature rise is {rise:.3} K at the centre; error {et:.2e} of it, speed error {eu:.2e}; the walls' shear is {worst_tau:.1e} and heat {worst_q:.1e} off");
     assert!(et < 8e-4 && eu < 1e-6, "temperature {et}, speed {eu}");
+    // (the heat flux is the difference of the wall's and the first cell's temperature over half a cell, which is low by half a cell of the 40: 1.25 %)
+    assert!(worst_tau < 1e-4 && worst_q < 0.02, "shear {worst_tau}, heat {worst_q}");
 }
 
 /// The first sound mode of a closed tube, p' = A cos(π x/L) with the isentropic temperature,
