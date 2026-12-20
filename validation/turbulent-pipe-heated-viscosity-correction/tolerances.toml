@@ -4,14 +4,14 @@
 # The tests' own tolerances, which are a promise (tighten them, never loosen them silently).
 # Every number is measured first, then the bound is set just above it, with the reason:
 #   C_f/C_f0 (Dean 1978, constant property, same Re_b) of the heated channel against the DNS case H083 of Modesti & Ceci
-#       (0.690 at mu_m/mu_w 2.65, Re_b 14 006): within 10 % (measured +7.9 %: 0.744 at mu_b/mu_w 2.59, Re_b 21 800)
+#       (0.690 at mu_m/mu_w 2.65, Re_b 14 006): within 10 % (measured +8.7 %: 0.750 at mu_b/mu_w 2.59, Re_b 21 800; +7.9 %, 0.744 before SST took the cell mean of its omega sources next to walls)
 #       reason: the Reynolds number is 1.6 times the DNS case's (the DNS ratio rises from 0.639 at 5 071 to 0.690 at 14 006, so an
 #       equal-Re_b ratio would be higher still), the flow is a developing channel of a RANS model with wall functions (not a
 #       developed channel), and the heating is a fixed wall temperature, not the DNS's thermal condition. The bound is set above the
 #       measured error, not from the DNS's own uncertainty (not given in the table); it is the reason the case is `partial`
 #   the same ratio with the reference viscosity given to the turbulence (the old behaviour): outside that 10 % band and farther from the
-#       DNS than the cells' viscosity (measured +14.7 %): the per-cell viscosity is what brings the model towards the DNS
-#   isothermal channel against Dean at its own Re_b: within 5 % (measured -3.0 %): the reference of the ratio is sound
+#       DNS than the cells' viscosity (measured +16.8 %; +14.7 % before the omega cell mean): the per-cell viscosity is what brings the model towards the DNS
+#   isothermal channel against Dean at its own Re_b: within 5 % (measured -2.1 %; -3.0 % before the omega cell mean): the reference of the ratio is sound
 #   station viscosity ratio within 0.3 of the DNS case's 2.65 (measured 2.59)
-#   C_f/C_f0 of the heated channel below 0.85 (measured 0.744): heating lowers the friction by more than 15 %, as every DNS wall-heating case does
+#   C_f/C_f0 of the heated channel below 0.85 (measured 0.750): heating lowers the friction by more than 15 %, as every DNS wall-heating case does
 #   (earlier test) heated wall shear below the isothermal one and above 0.4 of it; differs from the reference-viscosity run by more than 0.5 %
