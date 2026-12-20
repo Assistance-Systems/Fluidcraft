@@ -126,6 +126,10 @@ pub struct Facts {
     /// The waves of the free-surface physics of the first region, and the liquid they run on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viscous_stress: Option<crate::ViscousStressFacts>,
+    /// The ideal gas of the first region's physics on the pressure-based solver: its Mach number
+    /// and temperature (None with a constant density, or on another solver).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gas: Option<crate::GasFacts>,
     /// The fires of the physics the flow is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fire: Option<crate::FireFacts>,

@@ -486,6 +486,10 @@ are the other kind in the same folder: see *Tables: values on parts as CSV* belo
 
 ### Supersonic flow
 
+(For air that compresses at Mach 0.3 to 0.8, with the heat of a fast flow, the pressure-based
+solver runs an ideal gas too: see [An ideal gas in the pressure-based
+solver](models/compressible-pressure-based.md).)
+
 For flow near and above the speed of sound, right-click **Solvers** and pick **Switch solver >
 Finite volume, density based**. It solves mass, momentum and energy of an ideal gas together, as
 STAR-CCM+'s coupled solver and Fluent's density-based one do, and captures shock waves. Studio
@@ -574,9 +578,9 @@ walls, **Wall y+**.
   sound squared (high-speed wall layers; not for hypersonic free-stream turbulence).
 * It is checked against the exact decay of k and ω in time and along a stream, and on the
   supersonic flat plates of the NASA Turbulence Modeling Resource (Mach 2 and 5, three wall
-  temperatures): with the first cell at y⁺ about 1 the skin friction is 4.7 to 5.2 % below the
-  Resource's own CFL3D, 1.8 % below with a first cell a quarter as high (VALIDATION.md, status
-  partial).
+  temperatures): with the first cell at y⁺ about 1 the skin friction is within 0.7 % of the
+  Resource's own CFL3D at every station, and the same with a first cell a quarter as high
+  (VALIDATION.md, status validated).
 
 **On the GPU.** The density-based solver runs on the graphics card as the pressure-based one does: the **Run on** chooser of the
 toolbar (or **Device** under the solver) is *Auto* (the GPU from 50 000 cells, the CPU below), *GPU* or *CPU*. Inviscid, laminar and
@@ -725,6 +729,8 @@ cases set up for each and what they will compare.
   k-ε, always at low y+.
 * [k-ω SST in the density-based solver](models/compressible-sst.md): turbulent supersonic and
   transonic flow, resolved down to the wall.
+* [An ideal gas in the pressure-based solver](models/compressible-pressure-based.md): air that
+  compresses and heats, from Mach 0 to about 0.8, laminar or k-ω SST, steady or in time.
 * [Eulerian multiphase](models/eulerian-multiphase.md): the two-fluid model for bubbles, drops and
   particles, with drag, lift, virtual mass and turbulent dispersion, bubble size classes, heat
   between the phases and gas that expands as it rises.
@@ -742,8 +748,10 @@ cases set up for each and what they will compare.
 FluidCraft checks the whole case against published CFD guidelines (ITTC, ERCOFTAC, COST 732,
 NASA TMR and FluidCraft's own validation) and helps you to a valid simulation: the flow regime
 and turbulence model from the Reynolds number and inlet turbulence, the Mach number (the lattice
-Boltzmann and pressure-based solvers are incompressible: a warning from Mach 0.3, and from Mach
-0.7 that shock waves are missing; the density-based solver gets a warning below Mach 0.3), heat
+Boltzmann solver and the pressure-based solver with a constant density are incompressible: a
+warning from Mach 0.3, with the pressure-based solver's ideal gas as the fix, and from Mach 0.7
+that shock waves are missing, also for the pressure-based gas; the density-based solver gets a
+warning below Mach 0.3), heat
 or scalars set up on the lattice Boltzmann method (which ignores them), wall treatment, domain
 size and blockage, far sides that reflect shock waves, inlet turbulence, cells across the body
 (and a Reynolds number the lattice grid cannot resolve, where its forces are indicative only), the

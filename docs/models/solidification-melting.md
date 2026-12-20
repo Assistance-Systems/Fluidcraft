@@ -219,8 +219,8 @@ The case check (errors, each with a fix):
 * `phase_change.needs_transient`: the front moves in time. Fix: a transient run.
 * `solver.phase_change_fv`: the lattice Boltzmann solver has no phase change. Fix: the
   pressure-based finite-volume solver, transient.
-* `phase_change.constant_density`: the density-based (compressible) solver has none either.
-  Fix: constant density.
+* `phase_change.constant_density`: a physics with an ideal gas has no melting either. Fix:
+  constant density.
 * `material.phase_change_range`, `material.phase_change_latent_heat`,
   `material.phase_change_invalid`, `material.phase_change_thermal`: numbers that cannot be, or
   a material without heat properties.

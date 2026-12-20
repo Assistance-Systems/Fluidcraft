@@ -197,8 +197,8 @@ The case check stops a run that cannot follow the law, with a fix where there is
 
 * `solver.non_newtonian_lbm`: the lattice Boltzmann solver takes a constant viscosity. Fix: the
   pressure-based finite-volume solver.
-* `physics.non_newtonian_compressible`: the density-based (compressible) solver takes Newtonian
-  fluids only. Fix: constant density.
+* `physics.non_newtonian_compressible`: a physics with an ideal gas (the density-based solver, and
+  the pressure-based solver's gas) takes Newtonian fluids only. Fix: constant density.
 * `physics.non_newtonian_free_surface`: the free-surface (two-phase) solver takes Newtonian
   fluids only for now. Use single-phase physics for the non-Newtonian fluid.
 * `material.non_newtonian_invalid`: numbers the law cannot take.

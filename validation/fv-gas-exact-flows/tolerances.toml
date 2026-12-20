@@ -1,0 +1,37 @@
+# Asserted by fv/tests/compressible_pb.rs (measured 2026-12-20, CPU, double precision):
+#   a_gas_at_rest_stays_at_rest: |u| < 1e-9 m/s, |p| < 1e-6, |T - T0| < 1e-9 K
+#     (measured 4.9e-14, 2.3e-11, 2.8e-13)
+#   heated_duct_follows_the_exact_rayleigh_flow (Mach 0.29 at the inlet, 20, 40 and 80 cells, errors as the rms over
+#     the cells in the inlet speed, T0 and the pressure drop): at 80 cells speed < 4e-4, temperature < 5e-5, pressure < 2.5e-3
+#     (measured 2.03e-3, 7.2e-4, 2.55e-4 / 2.4e-4, 8.2e-5, 2.9e-5 / 1.0e-2, 3.9e-3, 1.6e-3: a factor of 2.5 to 2.9 per doubling, the end cells are first order); the error
+#     at 80 cells below 0.2 of the error at 20 cells in all three (measured 0.13, 0.12, 0.16)
+#   heated_duct_at_high_subsonic_speed_follows_the_exact_rayleigh_flow (Mach 0.58 to 0.80): at 80 cells speed < 1e-3,
+#     temperature < 2e-4, pressure < 1e-2 (measured 6.6e-4, 1.2e-4, 6.3e-3; at 20 cells 4.0e-3, 6.4e-4, 2.8e-2); the error
+#     at 80 cells below 0.3 of the error at 20 cells (measured 0.16, 0.18, 0.22)
+#   couette_flow_heats_by_friction_as_the_exact_solution: temperature within 8e-4 of the rise (measured 5.2e-4), speed
+#     within 1e-6 of the wall speed (2.2e-7), wall shear within 1e-4 (1.1e-5), wall heat within 2 % (1.2 %: the flux is
+#     taken over half a cell of 40)
+#   closed_tube_rings_at_the_sound_speed: period within 1 % of 2L/c (measured +0.134 %)
+#   a_sound_mode_decays_at_the_classical_absorption_rate: decay rate within 1 % of the classical one (measured +0.03 %)
+[rest]
+speed_max = 1e-9
+pressure_max = 1e-6
+temperature_max = 1e-9
+[rayleigh_mach_029_80_cells]
+speed = 4e-4
+temperature = 5e-5
+pressure = 2.5e-3
+error_fall_from_20_cells = 0.2
+[rayleigh_mach_058_080_80_cells]
+speed = 1e-3
+temperature = 2e-4
+pressure = 1e-2
+error_fall_from_20_cells = 0.3
+[couette]
+temperature_of_rise = 8e-4
+speed_of_wall_speed = 1e-6
+shear = 1e-4
+heat = 0.02
+[sound]
+tube_period = 0.01
+absorption_rate = 0.01

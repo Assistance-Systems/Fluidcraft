@@ -135,6 +135,12 @@ pub fn graded(n: usize, len: f64, first: f64) -> Vec<f64> {
 /// TMR's layout: 1/3 of symmetry plane ahead of the plate (`nx_up` columns), the plate from 0
 /// to 2 (`nx` columns), top at 1 (`ny` rows), first cell centre at `y_plus` near x = 1.
 pub fn tmr_mesh(nx_up: usize, nx: usize, ny: usize, y_plus: f64) -> PolyMesh {
+    tmr_mesh_scaled(nx_up, nx, ny, y_plus, 1.0)
+}
+
+/// [`tmr_mesh`] with every length `scale` times TMR's: the same mesh for a flow in SI units (the
+/// gas's plates, where `scale` is the length at which the Reynolds number is 5 million).
+pub fn tmr_mesh_scaled(nx_up: usize, nx: usize, ny: usize, y_plus: f64, scale: f64) -> PolyMesh {
     let ys = graded(ny, 1.0, 2.0 * y_plus * NU / 0.0369);
     let up = graded(nx_up, 1.0 / 3.0, 2e-3);
     let down = graded(nx, 2.0, 2e-3);
@@ -146,7 +152,7 @@ pub fn tmr_mesh(nx_up: usize, nx: usize, ny: usize, y_plus: f64) -> PolyMesh {
     for z in [0.0, 0.01] {
         for y in &ys {
             for x in &xs {
-                pts.push([*x, *y, z]);
+                pts.push([*x * scale, *y * scale, z * scale]);
             }
         }
     }
@@ -174,10 +180,10 @@ pub fn tmr_mesh(nx_up: usize, nx: usize, ny: usize, y_plus: f64) -> PolyMesh {
         PatchSpec::new("top", PatchKind::Symmetry),
         PatchSpec::new("frontAndBack", PatchKind::Empty),
     ];
-    let (x0, x1) = (xs[0], xs[nxt]);
+    let (x0, x1) = (xs[0] * scale, xs[nxt] * scale);
     build(pts, &cells, &specs, |_, p| {
         let all = |f: &dyn Fn(&[f64; 3]) -> bool| p.iter().all(f);
-        if all(&|q| q[2].abs() < 1e-12) || all(&|q| (q[2] - 0.01).abs() < 1e-12) {
+        if all(&|q| q[2].abs() < 1e-12) || all(&|q| (q[2] - 0.01 * scale).abs() < 1e-12) {
             5
         } else if all(&|q| (q[0] - x0).abs() < 1e-12) {
             0

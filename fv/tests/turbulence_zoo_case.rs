@@ -158,15 +158,17 @@ fn fingerprints(extra: &Value) -> Vec<u64> {
 /// reference machine's floating point (see `golden/mod.rs`), except the last, the LES run, and the one before it, the DES run: LES took
 /// plain central differencing for the momentum on 2026-12-18 (it had the bounded central scheme), and so did the central part of the
 /// DES blend, so those two were taken again then (they were 0x602a_011a_eb18_4632 and 0xef3e_2e89_1215_bca3); the other six kept their
-/// fingerprints.
+/// fingerprints. SST takes the cell mean of its ω sources next to walls since 2026-12-19, so the three runs with it (k-ω SST, SST-γ and
+/// the DES run: the first, the second and the seventh) were taken again then (they were 0xcf9d_e8ca_c971_b8cb, 0x250d_f79f_354b_5aa5
+/// and 0x1ba9_85e2_f434_8ff8); the other five kept theirs.
 const BEFORE: [u64; 8] = [
-    0xcf9d_e8ca_c971_b8cb,
-    0x250d_f79f_354b_5aa5,
+    0x44e6_e7b7_f7af_9719,
+    0x6800_dded_4ba8_bad1,
     0xd290_3ea1_b1bf_c33e,
     0xcd99_0b7f_c88f_2802,
     0x466a_4dfa_6799_7ed5,
     0xd632_8a4c_870f_5a34,
-    0x1ba9_85e2_f434_8ff8,
+    0xc35d_d824_3e83_2b78,
     0xcce4_9834_e767_fdac,
 ];
 

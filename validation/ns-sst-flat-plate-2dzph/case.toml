@@ -52,7 +52,7 @@ first_cell_y_plus = "0.95 to 1.12 from Re_theta 2000 on"
 
 [harness]
 solver = "fv"
-status = "partial"   # skin friction 4.7 to 5.2 % below CFL3D's SST-Vm at y+ about 1, 1.8 % (mean) at y+ 0.25 on the Mach 2 plate (target for validated: within 3 % with the wall resolved), the same dependence on the first cell as the incompressible solver (README)
+status = "validated"   # skin friction within 0.7 % of CFL3D SST-Vm on all four plates, also with a first cell a quarter as high (README); was partial (4.7 to 5.2 % low at y+ 1) until SST took the cell mean of its omega sources next to walls on 2026-12-19
 work_package = "Model 1: compressible k-ω SST"
 tests = "Skin friction and the u+ profile of the density-based solver's k-ω SST on the NASA TMR supersonic flat plates (Mach 2 and 5, three wall temperatures) against van Driest II and the Resource's CFL3D results"
 doc = "VALIDATION.md#compressible-k-ω-sst-supersonic-flat-plates-nasa-tmr-2dzph"

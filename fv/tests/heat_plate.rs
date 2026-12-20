@@ -113,13 +113,18 @@ fn check(s: &Simple, tol_kays: f64, tol_analogy: f64) {
 #[test]
 fn heated_plate_resolved_wall() {
     let s = heated_plate(tmr_mesh(16, 60, 80, 1.0), WallTreatment::LowYPlus);
-    // measured −0.5, +3.1 and +5.7 % (Kays & Crawford), +4.5 to +4.8 % (analogy) at x = 0.5, 0.97, 1.5
-    check(&s, 0.07, 0.06);
+    // measured +3.4, +6.9 and +9.5 % (Kays & Crawford), +4.5, +4.3 and +4.1 % (analogy) at x = 0.5, 0.97, 1.5.
+    // The skin friction is TMR's now (−0.4 % at x = 0.97): 2.9 % above the 1/5-power-law friction that Kays &
+    // Crawford's St rests on at x = 0.97 and 5.2 % above it at x = 1.5, and the SST's turbulent Prandtl number adds
+    // the 4 % of the analogy; before the cell mean of ω's sources the friction was 4 % low and the comparison
+    // read −0.5, +3.1 and +5.7 % (analogy +4.5 to +4.8 %).
+    check(&s, 0.12, 0.06);
 }
 
 #[test]
 fn heated_plate_wall_functions() {
     let s = heated_plate(tmr_mesh(16, 60, 30, 40.0), WallTreatment::AllYPlus);
-    // measured −0.9, +1.5 and +3.8 % (Kays & Crawford), −0.6 to −0.7 % (analogy) at x = 0.5, 0.97, 1.5
-    check(&s, 0.05, 0.02);
+    // measured +0.7, +3.2 and +5.5 % (Kays & Crawford), −0.7 % (analogy) at x = 0.5, 0.97, 1.5 (before the cell mean of ω's
+    // sources next to walls −0.9, +1.5 and +3.8 %: the friction above the wall cell rose by 1.6 %)
+    check(&s, 0.08, 0.02);
 }

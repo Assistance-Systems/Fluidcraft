@@ -25,14 +25,14 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.physics.compressibility",
         category: Category::Physics,
         title: "Fast enough for the gas to compress",
-        why: "The lattice Boltzmann and pressure-based finite-volume solvers keep the density constant. That holds while the Mach number (the speed over the speed of sound, 340 m/s in air at 15 °C) stays below about 0.3. Above it the density changes by about M²/2 along the flow, and pressures and forces are off by a similar share. The density-based solver lets an ideal gas compress.",
+        why: "The lattice Boltzmann solver and the pressure-based finite-volume solver with a constant density keep the density constant. That holds while the Mach number (the speed over the speed of sound, 340 m/s in air at 15 °C) stays below about 0.3. Above it the density changes by about M²/2 along the flow, and pressures and forces are off by a similar share. On the pressure-based solver, Density: ideal gas lets the gas compress (with the heat of the pressure work and of friction) up to about Mach 0.8; the density-based solver lets an ideal gas compress at any speed.",
         source: "Anderson, Fundamentals of Aerodynamics (compressible flow: when a flow is compressible; subsonic compressible flow over airfoils)",
     },
     RuleInfo {
         id: "bp.physics.shock_waves",
         category: Category::Physics,
         title: "Fast enough for shock waves",
-        why: "From a free-stream Mach number of about 0.7, depending on the shape, the flow reaches the speed of sound somewhere on most bodies and shock waves can form. They add drag and can make the flow separate. A solver that keeps the density constant has no shock waves, so its result at this speed is not the real flow; the density-based solver captures them. The lattice Boltzmann method runs its lattice at Mach 0.09 whatever the speed.",
+        why: "From a free-stream Mach number of about 0.7, depending on the shape, the flow reaches the speed of sound somewhere on most bodies and shock waves can form. They add drag and can make the flow separate. A solver that keeps the density constant has no shock waves, so its result at this speed is not the real flow; the pressure-based solver's ideal gas has no shock capturing either (it holds to about Mach 0.8 where the flow stays free of shock waves), and the density-based solver captures them. The lattice Boltzmann method runs its lattice at Mach 0.09 whatever the speed.",
         source: "Anderson, Fundamentals of Aerodynamics (critical Mach number; normal and oblique shock waves); Krüger et al. (2017), The Lattice Boltzmann Method (lattice Mach number)",
     },
     RuleInfo {
@@ -1885,6 +1885,7 @@ pub fn all(f: &Facts) -> Vec<Issue> {
     crate::turbulence_options::rules(f, &mut v);
     crate::free_surface_scale::rules(f, &mut v);
     crate::viscous_stress::rules(f, &mut v);
+    crate::gas::rules(f, &mut v);
     crate::reynolds_stress::rules(f, &mut v);
     crate::wall_layers::rules(f, &mut v);
     crate::transition::rules(f, &mut v);
@@ -2102,6 +2103,10 @@ const LATTICE_MACH: f64 = 0.0866;
 /// 0.3, a flow the pressure-based solver does better.
 fn compressibility(f: &Facts, v: &mut Vec<Issue>) {
     let Some(s) = &f.stream else { return };
+    // the pressure-based solver with an ideal gas lets the gas compress: `crate::gas` says where that ends
+    if f.gas.is_some() && s.mach.is_none() {
+        return;
+    }
     if let Some(m) = s.mach {
         if s.speed != 0.0 && m < INCOMPRESSIBLE_BELOW_MACH {
             v.push(
@@ -2127,7 +2132,11 @@ fn compressibility(f: &Facts, v: &mut Vec<Issue>) {
         (
             "bp.physics.compressibility",
             format!("{at}: {this} keeps the density constant, so density changes of about {:.0} % are left out", 50.0 * m * m),
-            "This solver is incompressible. At this speed, read forces and pressures as a first look, or run below Mach 0.3 (about 100 m/s in air), where the result holds.",
+            if f.solver == SolverKind::Fv {
+                "This solver is incompressible. Let the gas compress (the fix sets Density: ideal gas, which brings the energy equation and runs flow up to about Mach 0.8), or read forces and pressures as a first look, or run below Mach 0.3 (about 100 m/s in air), where the result holds."
+            } else {
+                "This solver is incompressible. At this speed, read forces and pressures as a first look, or run below Mach 0.3 (about 100 m/s in air), where the result holds."
+            },
         )
     } else {
         (
@@ -2142,6 +2151,7 @@ fn compressibility(f: &Facts, v: &mut Vec<Issue>) {
     let i = Issue::warning(physics_node(&s.physics), text).rule(rule).hint(hint);
     v.push(match rule {
         "bp.physics.shock_waves" => i.fix("Use the density-based solver", "solver.set", json!({"method": {"method": "fv_density", "flux": "hllc"}})),
+        _ if f.solver == SolverKind::Fv => i.fix("Let the gas compress (ideal gas)", "physics.set", json!({"name": s.physics, "equation_of_state": {"type": "ideal_gas"}})),
         _ => i,
     });
 }

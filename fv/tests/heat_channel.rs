@@ -250,8 +250,11 @@ fn check(s: &Simple, re: f64, tol_f: f64, tol_gnielinski: f64, tol_dittus: f64) 
 #[ignore]
 fn heated_channel_resolved_wall_re_2e4() {
     let s = heated_channel(2e4, 60, 1.0, WallTreatment::LowYPlus);
-    // measured at x = 50 D_h: f −5.1 % (Dean), Nu +4.5 % (Gnielinski, own f), +4.1 % (Dittus–Boelter)
-    check(&s, 2e4, 0.08, 0.07, 0.07);
+    // measured at x = 50 D_h: f −0.6 % (Dean), Nu +3.8 % (Gnielinski, own f), +8.7 % (Dittus–Boelter);
+    // before SST took the cell mean of its ω sources next to walls (2026-12-19): −5.1 %, +4.5 %, +4.1 %.
+    // Nu follows f, so it moved away from Dittus–Boelter's fit, which is good to 15–25 %: the
+    // old agreement with it rested on a friction 5 % low
+    check(&s, 2e4, 0.02, 0.06, 0.11);
 }
 
 /// Slow (a quarter of an hour on 4 cores): run with `--ignored`.
@@ -259,20 +262,23 @@ fn heated_channel_resolved_wall_re_2e4() {
 #[ignore]
 fn heated_channel_resolved_wall_re_1e5() {
     let s = heated_channel(1e5, 60, 1.0, WallTreatment::LowYPlus);
-    // measured at x = 50 D_h: f −4.5 % (Dean), Nu +6.5 % (Gnielinski, own f), −0.5 % (Dittus–Boelter)
-    check(&s, 1e5, 0.07, 0.09, 0.05);
+    // measured at x = 50 D_h: f +0.1 % (Dean), Nu +5.7 % (Gnielinski, own f), +3.8 % (Dittus–Boelter);
+    // before 2026-12-19 (the ω cell mean): −4.5 %, +6.5 %, −0.5 %
+    check(&s, 1e5, 0.02, 0.08, 0.06);
 }
 
 #[test]
 fn heated_channel_wall_functions_re_1e5() {
     let s = heated_channel(1e5, 25, 40.0, WallTreatment::AllYPlus);
-    // measured at x = 50 D_h: f +3.1 % (Dean), Nu 0.0 % (Gnielinski, own f), +1.4 % (Dittus–Boelter)
+    // measured at x = 50 D_h: f +4.2 % (Dean), Nu 0.0 % (Gnielinski, own f), +2.5 % (Dittus–Boelter);
+    // before 2026-12-19 (the ω cell mean): +3.1 %, 0.0 %, +1.4 %
     check(&s, 1e5, 0.06, 0.03, 0.04);
 }
 
 #[test]
 fn heated_channel_wall_functions_re_5e5() {
     let s = heated_channel(5e5, 25, 40.0, WallTreatment::AllYPlus);
-    // measured at x = 50 D_h: f +7.2 % (Dean), Nu +2.5 % (Gnielinski, own f), −1.9 % (Dittus–Boelter)
+    // measured at x = 50 D_h: f +8.5 % (Dean), Nu +2.4 % (Gnielinski, own f), −0.7 % (Dittus–Boelter);
+    // before 2026-12-19 (the ω cell mean): +7.2 %, +2.5 %, −1.9 %
     check(&s, 5e5, 0.10, 0.05, 0.05);
 }

@@ -28,8 +28,10 @@
 //! body; a run with the transition model finds the real transition lines.
 //!
 //! It also gives the Mach number of a gas flow ([`gas_mach`]) and its range ([`MachRegime`]).
-//! The lattice Boltzmann and pressure-based finite-volume solvers keep the density constant,
-//! which holds below Mach 0.3; the density-based solver lets an ideal gas compress.
+//! The lattice Boltzmann solver and the pressure-based finite-volume solver with a constant
+//! density keep the density constant, which holds below Mach 0.3; the pressure-based solver
+//! with an ideal gas lets it compress up to about Mach 0.8, and the density-based solver at any
+//! speed.
 
 use crate::resolved::{Input, Resolved};
 use crate::setup::Turbulence;

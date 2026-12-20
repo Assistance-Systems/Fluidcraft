@@ -1,0 +1,14 @@
+# Asserted by fv/tests/compressible_pb.rs, laminar_plate_at_high_subsonic_speed_follows_the_compressible_similarity_solution
+# (measured 2026-12-20, CPU, double precision, 110 x 56 cells; the mean over the middle of the plate, 0.2 L to 0.8 L):
+#   Mach 0.05: c_f sqrt(Re_x) 0.6747 against 0.6641 (+1.60 %; what the Navier-Stokes equations on this mesh add to the
+#     boundary-layer theory at this Reynolds number and leading edge: limit +-2.5 %), wall rise 95.1 % of the similarity solution's
+#   Mach 0.5: 0.6727 against 0.6618 (+1.65 %), the Mach number's effect on c_f is +0.04 % off the similarity solution's (limit 0.3 %),
+#     the wall's temperature rise 95.0 % of the similarity solution's (limits 92 to 100 %)
+#   Mach 0.8: 0.6680 against 0.6583 (+1.48 %), the Mach number's effect -0.12 % off (limit 0.3 %), wall rise 94.9 % (92 to 100 %)
+#   residuals at the end: u below 1e-5 and p below 1e-4, c_f moving by less than 1e-4 in the last 100 iterations
+#   (measured u 1.6e-6, p 1.3e-5, 2.4e-7 at Mach 0.8)
+[friction]
+mach_005_difference = 0.025
+mach_effect_difference = 0.003
+[wall]
+recovery_rise_fraction = [0.92, 1.0]

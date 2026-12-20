@@ -68,13 +68,15 @@ The numbers are in [VALIDATION.md](../../VALIDATION.md); `cargo xtask validate <
   (first order in the time step); along a stream through a channel it is the first-order upwind transport of the model:
   the worst error of k and ω is 6.3 % and 5.9 % at 20 cells and 4.0 % and 3.7 % at 40, also when the stream is a case
   with an inlet's intensity and viscosity ratio.
-* **Skin friction on supersonic flat plates** (`ns-sst-flat-plate-2dzph`, partial): the NASA Turbulence Modeling
-  Resource's case 2DZPH at Mach 2 and 5, with the wall at 1.7, 2.7 and 5.5 times the free stream's temperature, against
-  van Driest II and the Resource's CFL3D with SST-Vm. With the first cell at y⁺ about 1 the friction is 4.7 to 5.2 % below
-  CFL3D's on all three plates and the u⁺ profile 3 to 4 % high; with the first cell a quarter as high (Mach 2) the
-  friction is 1.8 % below (2.1 % worst of six stations) and u⁺ 1.1 to 1.3 % high. The difference does not change with the
-  Mach number or the wall temperature, so it is not the compressible part: the pressure-based solver's SST has the same
-  wall cells and the same dependence on the first cell (4.3 % low at y⁺ 1, 2.2 % at 0.25).
+* **Skin friction on supersonic flat plates** (`ns-sst-flat-plate-2dzph`, validated since 2026-12-19): the NASA
+  Turbulence Modeling Resource's case 2DZPH at Mach 2 and 5, with the wall at 1.7, 2.7 and 5.5 times the free stream's
+  temperature, against van Driest II and the Resource's CFL3D with SST-Vm. With the first cell at y⁺ about 1 the friction
+  is within 0.7 % of CFL3D's at every station of every plate (mean +0.3, −0.2 and −0.1 %), the same with a first cell a
+  quarter as high, and the u⁺ profile within 1 % of it. Before 2026-12-19 the friction was 4.7 to 5.2 % below CFL3D's
+  with the first cell at y⁺ about 1 (1.8 % with the finer wall) and u⁺ 3 to 4 % high; the offset did not change with the
+  Mach number or the wall temperature, so it was not the compressible part. The cause was shared with the
+  pressure-based solver's SST: the production and destruction of ω were taken at the cell centre, not as the mean over
+  the cell (VALIDATION.md, k-ω SST flat plate).
 * **A case on the solver contract** (`ns-sst-case-coupling`, partial): a Mach 2 plate case with k-ω SST gives 3.8
   times the friction of the laminar flow on the same mesh, the wall y⁺ on the plate and the turbulence fields, and a
   restart that goes on bit for bit. No published value: it checks the wiring.
@@ -114,8 +116,8 @@ the CPU, and the run says why before it starts.
 ## Limits
 
 * Wall-resolved only: no wall functions, so a coarse wall mesh is an error of the result, not a
-  fall back (the advisor warns from y⁺ 2). At y⁺ about 1 expect the skin friction 4 to 5 % low (the
-  pressure-based solver's SST has the same offset); within about 2 % at y⁺ 0.25.
+  fall back (the advisor warns from y⁺ 2). At y⁺ about 1 expect the skin friction within 1 % of
+  CFL3D's and within 1 to 4 % of van Driest II's correlation; it was 4 to 5 % low before 2026-12-19.
 * No laminar–turbulent transition, no rough walls, no curvature correction, no QCR, no
   compressibility corrections.
 * The turbulence variables are first order in space. The mean flow keeps its limiter.

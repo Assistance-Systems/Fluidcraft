@@ -192,9 +192,10 @@ fn moist(mut s: Setup) -> Setup {
 }
 
 /// Taken on main before the ventilation results went in (41b6370), on the reference machine's
-/// floating point (see `golden/mod.rs`).
+/// floating point (see `golden/mod.rs`), except the first, a k-ω SST run: SST takes the cell mean of its ω sources
+/// next to walls since 2026-12-19, so it was taken again then (it was 0x7c31_1f3e_2451_935e).
 const BEFORE: [u64; 3] = [
-    0x7c31_1f3e_2451_935e,
+    0x9e6e_d4b5_5527_2763,
     0x80f6_182d_881f_afef,
     0xa762_2833_4320_9cb0,
 ];

@@ -1,8 +1,10 @@
 # SSG/LRR-ω Reynolds stress model on the zero-pressure-gradient flat plate (`fv-flat-plate-rsm`)
 
 Status: **not validated.** The model is experimental. A smoke test on TMR's coarse layout with
-the sublayer resolved runs in seconds and gives C_f 6.5 % below TMR's SST (SST itself: 7.6 %
-below on that mesh); the comparison with TMR's results of this model is still to do.
+the sublayer resolved runs in seconds and gives C_f 6.5 % below TMR's SST (SST itself was 7.6 %
+below on that mesh until 2026-12-19, before it took the cell mean of its ω sources next to
+walls; this model keeps its sources at the cell centre); the comparison with TMR's results of
+this model is still to do.
 
 ## Purpose
 

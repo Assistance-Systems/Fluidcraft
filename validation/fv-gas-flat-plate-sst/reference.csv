@@ -1,0 +1,11 @@
+case,metric,value,lo,hi,source
+# NASA Turbulence Modeling Resource, case 2DZP (https://tmbwg.github.io/turbmodels/flatplate_val.html): zero-pressure-gradient flat plate, Re = 5 million per unit length, M = 0.2 codes. c_f = tau_w / (0.5 rho_inf U_inf^2) at x = 0.970084.
+# Van Driest II (the Resource's page https://tmbwg.github.io/turbmodels/ZPGflatplateSS_val.html): Schoenherr's c_f at Re_theta mu_inf/mu_w, divided by F_c; the values below are from the formula (fv/tests/compressible_pb_sst.rs holds it, written as in fv/tests/compressible_sst_plate.rs which checks it against the Resource's file) for the wall at the recovery temperature, recovery factor 0.89, Sutherland's law.
+mach0.2,cf_tmr_sst_at_x_0.97,2.717360621e-03,2.710900000e-03,2.721200000e-03,"TMR 2DZP, k-omega SST (2003) on the finest grid: FUN3D 545x385 (value), GHOST (lo) and SC/Tetra (hi) on the same grid"
+mach0.2,cf_van_driest_II_at_re_theta_5000,2.996e-03,,,"Van Driest II, Mach 0.2, T_w/T_inf 1.0071 (recovery temperature)"
+mach0.2,cf_van_driest_II_at_re_theta_10000,2.624e-03,,,"Van Driest II, Mach 0.2, T_w/T_inf 1.0071"
+mach0.5,cf_van_driest_II_at_re_theta_5000,2.940e-03,,,"Van Driest II, Mach 0.5, T_w/T_inf 1.0445"
+mach0.5,cf_van_driest_II_at_re_theta_10000,2.574e-03,,,"Van Driest II, Mach 0.5, T_w/T_inf 1.0445"
+mach0.8,cf_van_driest_II_at_re_theta_5000,2.842e-03,,,"Van Driest II, Mach 0.8, T_w/T_inf 1.1139"
+mach0.8,cf_van_driest_II_at_re_theta_10000,2.487e-03,,,"Van Driest II, Mach 0.8, T_w/T_inf 1.1139"
+all,wall_temperature_rise_over_the_recovery_factor_0.89_rise,1.0,0.95,1.0,"T_aw = T_inf (1 + r (gamma - 1)/2 M^2), r = 0.89, the correlation's recovery factor (the Resource's page)"

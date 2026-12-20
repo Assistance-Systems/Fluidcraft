@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# Isentropic quasi-one-dimensional flow of an ideal gas, gamma 1.4 (Shapiro, The Dynamics and Thermodynamics of Compressible Fluid Flow, 1953, ch. 4, area-Mach relation eq. 4.19); the test computes the values from the formula along the axis.
+nozzle,inlet_area_ratio_A_over_Astar,2.0351,,,"Shapiro 1953, ch. 4: A/A* of Mach 0.3"
+nozzle,exit_area_ratio_A_over_Astar,1.0379,,,"the exit area is 0.51 of the inlet's and A*/A_inlet is 0.4914 (from the inlet Mach number): 0.51 / 0.4914"
+nozzle,exit_mach,0.8008,,,"subsonic root of the area-Mach relation at the exit area ratio"
+nozzle,exit_static_pressure_over_inlet,0.6977,,,"isentropic: ((1 + 0.2 M_in^2) / (1 + 0.2 M_out^2))^3.5"
+nozzle,exit_static_temperature_K,270.68,,,"isentropic with T_inlet 300 K: T_t / (1 + 0.2 M_out^2), T_t 305.4 K"
+nozzle,total_pressure_over_inlet_static,1.0644,,,"constant along the isentropic core: (1 + 0.2 M_in^2)^3.5"

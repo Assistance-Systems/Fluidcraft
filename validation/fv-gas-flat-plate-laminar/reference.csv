@@ -1,0 +1,8 @@
+case,metric,value,lo,hi,source
+# Similarity solution of the laminar compressible boundary layer on an adiabatic flat plate with zero pressure gradient: (C f'')' + f f'' = 0 and (C g' / Pr)' + f g' + (gamma - 1) M^2 C f''^2 = 0 in Howarth-Dorodnitsyn variables (White, Viscous Fluid Flow, 3rd ed., 2006, ch. 7), Chapman-Rubesin factor C = rho mu / (rho_e mu_e) with Sutherland's viscosity for air; solved by the test (shooting, Runge-Kutta) to 1e-11; c_f sqrt(Re_x) = sqrt(2) C_w f''(0).
+mach0.05,cf_sqrt_re_x,0.6641,,,"similarity solution, gamma 1.4, Pr 0.71, Sutherland's law of air, T_e 300 K"
+mach0.05,wall_temperature_over_free_stream,1.0004,,,"adiabatic wall: recovery temperature g(0) of the same solution"
+mach0.5,cf_sqrt_re_x,0.6618,,,"same solution at Mach 0.5"
+mach0.5,wall_temperature_over_free_stream,1.0419,,,"same solution at Mach 0.5"
+mach0.8,cf_sqrt_re_x,0.6583,,,"same solution at Mach 0.8"
+mach0.8,wall_temperature_over_free_stream,1.1073,,,"same solution at Mach 0.8"
