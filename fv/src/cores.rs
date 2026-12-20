@@ -183,19 +183,24 @@ pub fn pool_leaving(threads: Option<usize>, name: &str, leave_free: usize) -> Re
     }
 }
 
-/// Cells to a thread for the automatic thread count of a run ([`threads_for_cells`]).
+/// The mesh size from which a run takes a second thread ([`threads_for_cells`]).
 ///
-/// Every parallel loop wakes the pool's sleeping threads and waits for the last; on a small mesh
-/// that costs more than the loop. Measured 2026-12-20 on a lid-driven cavity to a residual of
-/// 1e-8 (a 16-core, 32-thread PC under WSL): 4,096 cells took 7 s on 1 thread, 14 s on 4 and 212 s
-/// on 32; 16,384 cells 151 s on 1 thread, 161 s on 4 and 574 s on 8. On a 4-core machine 32,768
-/// cells (3D) run 1.9 times faster on 4 threads than on 1 and 125,000 cells 2.4 times.
-pub const CELLS_PER_THREAD: usize = 20_000;
+/// Every parallel loop wakes the pool's sleeping threads and waits for the last, so extra
+/// threads pay only on large meshes, and each doubling of the mesh pays for about one more.
+/// Measured 2026-12-20 on a lid-driven cavity (ms per SIMPLEC iteration on 1/2/4/8 threads,
+/// one per performance core of a 16-core PC under WSL): 16,384 cells 17.3/15.6/21.0/41.7,
+/// 65,536 cells 73.9/53.1/54.1/106.8, 262,144 cells 425/293/252/313; a 4-core cloud machine
+/// gave the same picture. Before that one thread per 20,000 cells gave 3 threads at 65,536 cells
+/// and 13 at 262,144, where 8 were slower than 2 and 4.
+pub const CELLS_FOR_TWO_THREADS: usize = 65_536;
 
 /// The automatic number of threads for a mesh of `cells` cells when `available` threads could
-/// run: one for every [`CELLS_PER_THREAD`] cells, at least 1, at most `available`.
+/// run: 1 below [`CELLS_FOR_TWO_THREADS`], then one more for each doubling (2 at 65,536 cells,
+/// 4 at 262,144, 6 at a million, 8 at four million), at most `available`.
 pub fn threads_for_cells(cells: usize, available: usize) -> usize {
-    (cells / CELLS_PER_THREAD).clamp(1, available.max(1))
+    let half = CELLS_FOR_TWO_THREADS / 2;
+    let want = if cells < CELLS_FOR_TWO_THREADS { 1 } else { 1 + (cells / half).ilog2() as usize };
+    want.clamp(1, available.max(1))
 }
 
 /// A pool for a run of `cells` cells whose threads are automatic, when it should run on fewer
@@ -266,8 +271,14 @@ mod tests {
     fn small_meshes_get_few_threads() {
         assert_eq!(threads_for_cells(4096, 32), 1);
         assert_eq!(threads_for_cells(16_384, 32), 1);
-        assert_eq!(threads_for_cells(65_536, 32), 3);
-        assert_eq!(threads_for_cells(1_700_000, 32), 32);
+        assert_eq!(threads_for_cells(65_535, 32), 1);
+        assert_eq!(threads_for_cells(65_536, 32), 2);
+        assert_eq!(threads_for_cells(131_072, 32), 3);
+        assert_eq!(threads_for_cells(262_144, 32), 4);
+        assert_eq!(threads_for_cells(1_000_000, 32), 5);
+        assert_eq!(threads_for_cells(1_048_576, 32), 6);
+        assert_eq!(threads_for_cells(4_194_304, 32), 8);
+        assert_eq!(threads_for_cells(4_194_304, 4), 4);
         assert_eq!(threads_for_cells(1_700_000, 0), 1);
     }
 
