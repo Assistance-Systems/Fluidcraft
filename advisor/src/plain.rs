@@ -59,7 +59,7 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.vof_damping.stratified", "Along a water surface this turbulence model makes too much turbulence at the surface. Switch on interface damping."),
     ("bp.reports.split_parts", "The part is one single surface, so the force report gives one total. To see where the drag comes from (wheels, mirrors, body), split the part into surfaces."),
     ("bp.reports.per_surface", "The force report gives only the total for the whole body. Switch on the breakdown per surface to see which parts carry the load."),
-    ("bp.physics.compressibility", "The air is going so fast that it gets squeezed together, and this solver treats air as if it can't be squeezed. Results will be off. Pick the solver made for fast gas flow."),
+    ("bp.physics.compressibility", "The air is going so fast that it gets squeezed together, and this run treats air as if it can't be squeezed. Results will be off. On the finite-volume solver you can let the air compress (ideal gas, which also solves the heat); otherwise pick the solver made for fast gas flow."),
     ("bp.physics.shock_waves", "At this speed the air can form shock waves (sudden jumps in pressure). The chosen solver can't show them, so drag and flow pattern will be wrong."),
     ("bp.physics.density_based_at_low_mach", "This solver is made for very fast gas flow. In slow flow it needs far more iterations and may never settle. The default solver is the better pick here."),
     ("bp.physics.laminar_at_high_re", "The flow along the surface is mostly turbulent (swirly) at this speed and size, but the model assumes smooth, orderly flow. Friction will be too low and the flow will let go of the surface too early."),

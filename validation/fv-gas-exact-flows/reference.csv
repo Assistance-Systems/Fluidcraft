@@ -1,0 +1,13 @@
+case,metric,value,lo,hi,source
+# Exact solutions of the conservation laws and of the linearised equations of an ideal gas (R = 287.06 J/(kg K), c_p of the case library's air, 101 325 Pa, 300 K); the tests compute them from the formulas, the values here are what they print.
+rest,speed_m_per_s,0,,,"A gas at rest stays at rest: the equations have no source of motion"
+rayleigh-mach-0.29,inlet_pressure_Pa,104585.1,,,"Rayleigh flow (Shapiro, The Dynamics and Thermodynamics of Compressible Fluid Flow, 1953, ch. 8): constant-area duct 1 m, inlet 100 m/s at 300 K, heat 7400 K/s per unit of the reference density, outlet at 101 325 Pa; mass flux, momentum and total enthalpy of the ideal gas"
+rayleigh-mach-0.29,outlet_speed_m_per_s,126.84,,,"same flow, subsonic root of the momentum equation at the outlet"
+rayleigh-mach-0.29,outlet_temperature_K,368.67,,,"same flow"
+rayleigh-mach-0.58-0.8,inlet_pressure_Pa,131194.6,,,"Rayleigh flow as above: inlet 200 m/s (Mach 0.58) at 300 K, heat 18 000 K/s, outlet at 101 325 Pa"
+rayleigh-mach-0.58-0.8,outlet_speed_m_per_s,298.03,,,"same flow: the gas leaves at Mach 0.800"
+couette,wall_shear_Pa,2.7,,,"Couette flow with friction heating (White, Viscous Fluid Flow, 3rd ed., 2006, sec. 3-4.1): mu U / H with mu 1.8e-5 Pa s, U 300 m/s, H 2 mm"
+couette,wall_heat_W_per_m2,405,,,"same flow: each plate takes away mu U^2 / (2 H)"
+couette,centre_temperature_rise_K,7.932,,,"same flow: Pr U^2 / (8 c_p) at the centre, parabola T_w + 4 rise (y/H)(1 - y/H)"
+closed-tube,period_s,5.762643e-3,,,"First standing sound mode of a closed tube (Kinsler & Frey, Fundamentals of Acoustics, 4th ed., 2000, sec. 9.2): 2 L / c, L 1 m, c = sqrt(gamma R T) = 347.1 m/s"
+absorption-tube,decay_rate_per_s,1303.4,,,"Stokes-Kirchhoff absorption of a sound mode (Kinsler & Frey, sec. 8.2): k^2 / (2 rho) [4 mu / 3 + mu (gamma - 1) / Pr] with k = pi / L, L 1 cm, mu 0.0164 Pa s (900 times air's), Pr 0.71, bulk viscosity zero"

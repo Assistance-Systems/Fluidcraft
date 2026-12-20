@@ -606,7 +606,7 @@ impl GpuGas {
             )?);
             steps.push(self.dispatch(
                 "k_gas_sst_cell",
-                &[],
+                &[Cst, Cfc, Own, Nbr, Wt],
                 &[(Ia, &self.w.buf), (Ib, &t.spec.buf), (Id, &self.gv.buf), (Oa, &self.mu_t.buf), (Ob, &t.gm.buf), (Oc, &t.cl.buf)],
                 sc,
                 &[],

@@ -748,13 +748,13 @@ impl FvSolver {
         let mat = crate::species::reference_material(gas_phys, mat).map_err(|e| err(e, &pnode, "check the gases and the density model"))?;
         // properties that follow the temperature: their values at the reference temperature
         let mat = crate::properties::reference_material(gas_phys, mat);
-        if !phys.equation_of_state.is_constant_density() {
-            return Err(err(
-                format!("physics {} is an ideal gas, and the pressure-based solver is for incompressible flow", phys.name),
-                &pnode,
-                "pick the density-based solver for compressible flow, or set the density constant",
-            ));
-        }
+        // an ideal gas: the compressible gas of the pressure-based solver, Mach 0 to about 0.8
+        // (crate::allmach::case); its reference state replaces the material's density and viscosity
+        let gas = crate::allmach::case::plan(setup, phys, &original_mat, reg, &pnode)?;
+        let mat = match &gas {
+            Some(g) => g.reference_material(mat),
+            None => mat,
+        };
         let model = match phys.turbulence {
             Turbulence::Laminar => None,
             Turbulence::KOmegaSst => Some(crate::turbulence::Model::KOmegaSst),
@@ -867,6 +867,10 @@ impl FvSolver {
                     )
                 })?;
             let bnode = format!("{node}/boundaries/{}", b.name);
+            // a gas: the boundaries that assume a constant density are refused with the way out
+            if gas.is_some() {
+                crate::allmach::case::check_boundary(b, &bnode)?;
+            }
             patch_boundary.push((patch.name.clone(), b.clone()));
             // the viscosity of the fluid coming in at this boundary: where it differs from the
             // reference (a temperature law at the inlet's temperature, a non-Newtonian law at the
@@ -1316,6 +1320,10 @@ impl FvSolver {
         let fire = crate::fire::build(&mut flow, gas_phys, &mat, &patch_boundary, &pnode)?;
         let reactions = crate::combustion::build(&mut flow, gas_phys, &mat, &patch_boundary, &pnode)?;
         crate::properties::build(&mut flow, gas_phys, &mat, reactions.is_some(), &pnode)?;
+        // the compressible gas: its density from the pressure and the temperature
+        if let Some(g) = &gas {
+            crate::allmach::case::build(&mut flow, g, transient, &pnode)?;
+        }
         // the mixture model's dispersed phase, on variable density from its fraction
         crate::mixture::case::build(&mut flow, setup, phys, &mat, &patch_boundary, &pnode, !overset_patches.is_empty())?;
         // the variable density's face viscosity takes ν_t from ν + ν_t with a constant ν
@@ -1571,6 +1579,8 @@ impl FvSolver {
         }
         cells.extend(crate::mixture::case::fields(&self.flow));
         cells.extend(crate::properties::fields(&self.flow));
+        // a compressible gas: its density, absolute and total pressure, Mach number, total temperature
+        cells.extend(crate::allmach::case::fields(&self.flow));
         // wall shear stress and y+ on the no-slip wall faces
         let ni = self.flow.m.n_internal();
         let nb = self.flow.m.mesh.n_faces() - ni;
@@ -1679,7 +1689,12 @@ impl FvSolver {
         let ub: Vec<f64> = (0..nb).flat_map(|b| [0, 1, 2].map(|i| self.flow.u[i].boundary.get(b).copied().unwrap_or(f64::NAN))).collect();
         faces.push((info("Velocity", "m/s", 3), ub));
         faces.push((info("Pressure", "Pa", 1), self.flow.p.boundary.iter().map(|p| p * rho).collect()));
-        faces.push((info("Mass flux", "kg/s", 1), self.flow.flux.get(ni..).unwrap_or_default().iter().map(|q| q * rho).collect()));
+        // (a compressible gas carries the density of each face: its own mass flux)
+        let mass = match self.flow.density.as_ref().filter(|d| d.compressible.is_some()) {
+            Some(d) => d.mass_flux.get(ni..).unwrap_or_default(),
+            None => self.flow.flux.get(ni..).unwrap_or_default(),
+        };
+        faces.push((info("Mass flux", "kg/s", 1), mass.iter().map(|q| q * rho).collect()));
         self.cell_fields = cells;
         self.face_fields = faces;
     }
@@ -2028,6 +2043,8 @@ impl Checkpointable for FvSolver {
         if let Some(f) = &self.film {
             f.lock().load(r)?;
         }
+        // a compressible gas takes its density from the pressure and the temperature just read
+        self.flow.refresh_gas();
         // the wall state is not in the checkpoint: rebuild it from the velocity, as the last
         // iteration left it
         let nu = self.flow.settings.nu;

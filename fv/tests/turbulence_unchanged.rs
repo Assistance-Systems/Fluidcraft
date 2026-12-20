@@ -102,12 +102,15 @@ fn cases() -> Vec<(Option<Model>, WallTreatment)> {
 }
 
 /// Computed with the code before the two models went in (fbc96cb), on the reference machine's
-/// floating point (see `golden/mod.rs`).
+/// floating point (see `golden/mod.rs`), except cases 1 to 3 (k-ω SST with the low-y+ and the all-y+
+/// wall treatment, and SST-γ): SST takes the cell mean of its ω sources next to walls since
+/// 2026-12-19, so those three were taken again then (they were 5195270973709302919,
+/// 11904353596863264937 and 487228148683970971); the other ten kept their fingerprints.
 const BEFORE: [u64; 13] = [
     1582699626617226232,
-    5195270973709302919,
-    11904353596863264937,
-    487228148683970971,
+    16062528363270395587,
+    13390349956806917172,
+    8284236404395105333,
     3074520993275596376,
     469971543309937464,
     7654561161274132579,

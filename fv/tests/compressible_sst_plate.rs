@@ -455,25 +455,25 @@ fn van_driest_ii_reproduces_the_resources_file() {
 #[test]
 #[ignore = "about 5 minutes on 4 cores with --release: run with --release -- --ignored"]
 fn the_plate_at_mach_2_has_the_friction_of_cfl3d_and_van_driest_ii() {
-    check("Mach 2, Tw/Tinf 1.712", &MACH_2, Limits { cfl3d_mean: 0.055, cfl3d_worst: 0.055, van_driest_worst: 0.09, u: 0.05 }, 60000);
+    check("Mach 2, Tw/Tinf 1.712", &MACH_2, Limits { cfl3d_mean: 0.01, cfl3d_worst: 0.015, van_driest_worst: 0.04, u: 0.02 }, 60000);
 }
 
 #[test]
 #[ignore = "about 9 minutes on 4 cores with --release: run with --release -- --ignored"]
 fn the_plate_at_mach_2_with_a_fine_wall_mesh_comes_closer_to_cfl3d() {
-    check("Mach 2, Tw/Tinf 1.712, y+ 0.25", &MACH_2_FINE, Limits { cfl3d_mean: 0.025, cfl3d_worst: 0.03, van_driest_worst: 0.06, u: 0.02 }, 100000);
+    check("Mach 2, Tw/Tinf 1.712, y+ 0.25", &MACH_2_FINE, Limits { cfl3d_mean: 0.01, cfl3d_worst: 0.015, van_driest_worst: 0.04, u: 0.015 }, 100000);
 }
 
 #[test]
 #[ignore = "about 5 minutes on 4 cores with --release: run with --release -- --ignored"]
 fn the_warm_plate_at_mach_5_has_the_friction_of_cfl3d_and_van_driest_ii() {
-    check("Mach 5, Tw/Tinf 2.725", &MACH_5_WARM, Limits { cfl3d_mean: 0.055, cfl3d_worst: 0.055, van_driest_worst: 0.065, u: 0.05 }, 100000);
+    check("Mach 5, Tw/Tinf 2.725", &MACH_5_WARM, Limits { cfl3d_mean: 0.01, cfl3d_worst: 0.015, van_driest_worst: 0.02, u: 0.015 }, 100000);
 }
 
 #[test]
 #[ignore = "about 4 minutes on 4 cores with --release: run with --release -- --ignored"]
 fn the_insulated_plate_at_mach_5_has_the_friction_of_cfl3d_and_van_driest_ii() {
-    check("Mach 5, Tw/Tinf 5.45", &MACH_5_HOT, Limits { cfl3d_mean: 0.06, cfl3d_worst: 0.065, van_driest_worst: 0.10, u: 0.05 }, 100000);
+    check("Mach 5, Tw/Tinf 5.45", &MACH_5_HOT, Limits { cfl3d_mean: 0.01, cfl3d_worst: 0.015, van_driest_worst: 0.055, u: 0.02 }, 100000);
 }
 
 /// The Mach 2 plate run on the device and on the CPU: the same friction, Re_θ and iteration count (the two only differ
@@ -496,8 +496,8 @@ fn the_plate_at_mach_2_on_the_gpu_is_the_plate_of_the_cpu() {
     if cpu.iterations >= 10000 {
         // and the references, as the CPU's run is held to them
         let e = compare(&MACH_2, &gpu);
-        assert!(e.cfl3d.0.abs() < 0.055 && e.cfl3d.1 < 0.055, "c_f against CFL3D: mean {:+.4}, worst {:.4}", e.cfl3d.0, e.cfl3d.1);
-        assert!(e.van_driest.1 < 0.09, "c_f against van Driest II: worst {:.4}", e.van_driest.1);
-        assert!(e.u.iter().all(|d| d.abs() < 0.05), "u+ against CFL3D: {:?}", e.u);
+        assert!(e.cfl3d.0.abs() < 0.01 && e.cfl3d.1 < 0.015, "c_f against CFL3D: mean {:+.4}, worst {:.4}", e.cfl3d.0, e.cfl3d.1);
+        assert!(e.van_driest.1 < 0.04, "c_f against van Driest II: worst {:.4}", e.van_driest.1);
+        assert!(e.u.iter().all(|d| d.abs() < 0.02), "u+ against CFL3D: {:?}", e.u);
     }
 }

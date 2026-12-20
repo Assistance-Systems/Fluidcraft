@@ -134,9 +134,11 @@ fn fingerprints() -> [u64; 3] {
 }
 
 /// Taken with the code before the broadband noise sources and the solar loads went in
-/// (8cb925e), on the reference machine's floating point (see `golden/mod.rs`).
+/// (8cb925e), on the reference machine's floating point (see `golden/mod.rs`), except the first, a k-ω SST run:
+/// SST takes the cell mean of its ω sources next to walls since 2026-12-19, so it was taken again then (it was
+/// 0x7c31_1f3e_2451_935e).
 const BEFORE: [u64; 3] = [
-    0x7c31_1f3e_2451_935e,
+    0x9e6e_d4b5_5527_2763,
     0x65d3_8c6b_5369_00a0,
     0x80f6_182d_881f_afef,
 ];

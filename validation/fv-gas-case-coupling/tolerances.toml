@@ -1,0 +1,20 @@
+# Asserted by fv/tests/compressible_case.rs (measured 2026-12-20, CPU, double precision):
+#   uniform stream (an_ideal_gas_case_runs_a_uniform_stream_with_its_reference_state_from_the_case): Mach 0.5, 5 kPa gauge, 20 x 4 cells,
+#     100 iterations from the solution itself; the fields stay uniform to rounding (about 1e-15) and the bounds are nine digits:
+#     speed within 1e-9 (relative) of the set speed, temperature within 1e-6 K of 300 K, gauge pressure within 1e-5 Pa of 5000 Pa,
+#     density within 1e-9 of (P_ref + p) / (R T), Mach number within 1e-9 of 0.5, absolute pressure within 1e-5 Pa,
+#     total temperature and total pressure within 1e-9 of the isentropic values, mass flow through the outlet within 1e-9
+#   refusals (what_the_gas_does_not_do_yet_is_refused_with_the_way_out): seven cases are refused with a message that names the cause
+#     (total-pressure inlet, flow-rate inlet, far-field boundary, gravity, another turbulence model, a second density model,
+#     inviscid flow); the way out is asserted too: a hint naming the velocity inlet for the total-pressure inlet, a one-click fix
+#     for gravity and for the turbulence model (k-omega SST), a hint and the node of the physics for gravity; the same case with
+#     a constant density builds
+#   restart (a_gas_restarts_from_its_checkpoint_with_its_density): after reading, density, absolute pressure, Mach number and
+#     temperature within 1e-12 (measured 0.0), and ten iterations later the density within 1e-7 (measured 3.5e-9)
+[uniform_stream]
+relative = 1e-9
+temperature_K = 1e-6
+pressure_Pa = 1e-5
+[restart]
+after_reading = 1e-12
+ten_iterations_later = 1e-7

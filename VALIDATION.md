@@ -111,17 +111,21 @@ redraws the charts.
 | Cylinder, Re = 20, finite-volume solver | SIMPLEC on Gmsh quadrilaterals | C_D +0.02 %, Δp −0.09 %, C_L −2.7 % (248 cylinder faces) |
 | Cylinder, Re = 100, finite-volume solver | Transient (PIMPLE, BDF2) | max C_D 3.2218 and St 0.3006, both inside the benchmark band; max C_L −1.2 % below it (input h = D/20) |
 | Lid-driven cavity, Re = 100, finite-volume solver | SIMPLEC against Ghia et al. | Centreline velocity within 0.005 of the reference on quads and polygons |
-| Flat plate, finite-volume RANS (NASA TMR) | Turbulent skin friction with four RANS models and three wall treatments, against NASA's codes (k-ε, which TMR lacks, against TMR's SST and SA) | C_f at x = 0.97 with the sublayer resolved: k-ω SST −2.2 to −4.3 %, Spalart–Allmaras +0.3 to +2.3 %, realizable k-ε −1.3 to −3.4 %, Wilcox k-ω −0.6 to −2.8 %. First cell in the log layer (all y+, wall functions): SST −0.7 and −0.1 %, k-ε 0.0 to −2.4 %, k-ω +0.6 to +2.8 %, Spalart–Allmaras +0.7 to +0.9 %. In the buffer layer (first cell at y+ 3–10) up to +8 % for Spalart–Allmaras. All four partial (sections below) |
-| Backward-facing step, Re_H = 36 000, finite-volume solver | k-ω SST on separated flow: reattachment, C_f, C_p, velocity profiles (TMR case) | x_r/H 6.43: 1.7 % short of CFL3D SST, 2.8 % past the experiment (SST reattaches late in CFL3D too); C_f 3–7 % below CFL3D on the attached walls (y+ 0.5) |
+| Flat plate, finite-volume RANS (NASA TMR) | Turbulent skin friction with four RANS models and three wall treatments, against NASA's codes (k-ε, which TMR lacks, against TMR's SST and SA) | C_f at x = 0.97 with the sublayer resolved: k-ω SST −0.04 to −1.05 % (y+ 0.05 to 2; +1.4 % on the plate from the inlet), Spalart–Allmaras +0.3 to +2.3 %, realizable k-ε −1.3 to −3.4 %, Wilcox k-ω −0.6 to −2.8 %. First cell in the log layer (all y+, wall functions): SST +1.0 and +1.5 %, k-ε 0.0 to −2.4 %, k-ω +0.6 to +2.8 %, Spalart–Allmaras +0.7 to +0.9 %. In the buffer layer (first cell at y+ 3–10) up to +8 % for Spalart–Allmaras. k-ω SST validated since 2026-12-19 (the cell mean of its ω sources next to walls, section below); the other three partial |
+| Backward-facing step, Re_H = 36 000, finite-volume solver | k-ω SST on separated flow: reattachment, C_f, C_p, velocity profiles (TMR case) | x_r/H 6.36 (coarse) to 6.40 (fine): 2.2–2.8 % short of CFL3D SST, 1.6–2.2 % past the experiment (CFL3D: 4.5 % past); C_f within 4 % of CFL3D on the attached walls (within 0.4 % ahead of the step) |
 | Flat plate transition, ERCOFTAC T3A and T3A− (finite-volume RANS) | k-ω SST with Menter's γ transition model under decaying free-stream turbulence: transition against the measured places, skin friction against the station data (not shipped; the user fetches them) | T3A: transition ends at Re_x 2.6e5 (measured 2.7e5), starts 13 % late; turbulent C_f within 3 %, laminar C_f up to 12 % high. T3A−: starts 7 % early, then turns turbulent far quicker than measured. Partial |
 | Heated cavity, Ra 10³–10⁶ (de Vahl Davis), finite-volume solver | Energy equation and Boussinesq buoyancy in natural convection | Mean Nusselt number +0.01 % (Ra 10³), +0.23 % (10⁴), +0.08 % (10⁵), +0.36 % (10⁶; +0.07 % against Le Quéré's spectral solution) |
-| Heated flat plate, turbulent (Kays & Crawford), finite-volume solver | Turbulent heat transfer with k-ω SST, resolved sublayer and thermal wall function | Stanton number −0.5 to +5.7 % (resolved) and −0.9 to +3.8 % (wall function) against Kays & Crawford, Re_x 2.5·10⁶–7.5·10⁶; wall function within 0.7 % of Reynolds' analogy |
-| Heated plane channel, Re_Dh 2·10⁴–5·10⁵ (Gnielinski, Dittus–Boelter, Dean), finite-volume solver | Turbulent internal heat transfer and friction, resolved sublayer and thermal wall function | Fully developed Nu 0.0 to +6.5 % against Gnielinski (with the run's own f), −1.9 to +4.1 % against Dittus–Boelter; f −5.1 to +7.2 % against Dean |
+| Heated flat plate, turbulent (Kays & Crawford), finite-volume solver | Turbulent heat transfer with k-ω SST, resolved sublayer and thermal wall function | Stanton number +3.4 to +9.5 % (resolved) and +0.7 to +5.5 % (wall function) against Kays & Crawford, Re_x 2.5·10⁶–7.5·10⁶ (+3 to +7 % and +1 to +3 % up to its range, 5·10⁶); wall function within 0.7 % of Reynolds' analogy |
+| Heated plane channel, Re_Dh 2·10⁴–5·10⁵ (Gnielinski, Dittus–Boelter, Dean), finite-volume solver | Turbulent internal heat transfer and friction, resolved sublayer and thermal wall function | Fully developed Nu 0.0 to +5.7 % against Gnielinski (with the run's own f), −0.7 to +8.7 % against Dittus–Boelter; f −0.6 to +8.5 % against Dean (within 1 % with the sublayer resolved) |
 | Round turbulent buoyant plume (Shabbir & George), finite-volume solver | Boussinesq buoyancy driving a free turbulent flow with k-ω SST | **Partial.** Self-similar, but too narrow: half-widths 14–22 % small, centreline buoyancy +45 to +51 %; finer mesh further off (SST lacks buoyancy terms) |
 | Sod shock tube, density-based compressible solver | Shock, contact and rarefaction against the exact Riemann solution; four fluxes, three limiters | L1 error of ρ 0.0034 (HLLC, 200 cells) and 0.0018 (400 cells); star-region pressure within 0.01 % |
 | Oblique shock on a 10° ramp at Mach 2, density-based solver | A steady attached shock against the θ-β-M relation | Wall pressure behind the shock +0.01 % (HLLC) and +0.02 % (HLLE) |
 | Bow shock on a cylinder at Mach 3, density-based solver | A blunt body: detached shock and stagnation point | Stagnation pressure within 0.6 % and temperature within 0.2 % (HLLE, HLLC, AUSM+-up); stand-off +7.5 % from Billig's correlation on both grids. **Partial** |
 | Heat flux at the stagnation point of a cylinder at Mach 3.5, density-based solver | Laminar thermal boundary layer against the stagnation-point similarity solution (Rudolph's nose, R = 5.5 cm) | −0.3 % with HLLC (−0.5 % on a finer mesh), +14 % with HLLE. A body ten times as large does not settle: its heat flux wanders ±3 % around the theory. **Partial** |
+| Heated duct (Rayleigh flow), sound in a tube and Couette heating, pressure-based gas | Mass, momentum and energy of an ideal gas against exact solutions | Rayleigh-flow speed within 2.6·10⁻⁴ of the inlet speed at 80 cells (Mach 0.29; 6.6·10⁻⁴ from Mach 0.58 to 0.8); tube period +0.13 %; sound absorption +0.03 % |
+| Converging nozzle, Mach 0.3 to 0.8, pressure-based gas | The isentropic area–Mach relation with a viscous wall | Mach number within 1.75 % (40 × 16 cells) and 0.42 % (80 × 24) |
+| DFG cylinders at low Mach number, pressure-based gas | The gas against the incompressible solver and Schäfer & Turek | Drag and pressure difference equal to 10⁻⁶ at Mach 0.001, the vortex street to 10⁻⁴ at Mach 0.004; at Mach 0.06 and 0.2 the forces rise by the compressibility, as the square of the Mach number (+1 % and +12 % in drag) |
+| Turbulent flat plate with k-ω SST and the gas, Mach 0.2 to 0.8 | Skin friction against the Turbulence Modeling Resource and van Driest II | −1.0 % of the Resource at Mach 0.2; −2.7, −2.8 and −3.1 % of van Driest II at Mach 0.2, 0.5 and 0.8. **Partial:** the two faster plates have no published value |
 | Initial conditions | Free stream and simplified-run initialisation | Same final C_D as starting from rest (within 1 %); the start-up transient drops from about 1 flow-through to about 0.15 with a simplified run costing about 1 % (section 7) |
 
 ## 1. Plane Poiseuille flow (exact solution)
@@ -521,16 +525,17 @@ treatments).
 
 | Mesh | Cells | y+ of the first cell at x = 1 | C_f at x = 0.97 | vs TMR |
 |---|---|---|---|---|
-| plate from the inlet, 60 × 80 | 4 800 | 1 | 0.002645 | −2.7 % |
-| TMR layout, (16 + 60) × 80 | 6 080 | 2 | 0.002578 | −5.1 % |
-| TMR layout, (16 + 60) × 80 | 6 080 | 1 | 0.002601 | −4.3 % |
-| TMR layout, (32 + 120) × 80 | 12 160 | 1 | 0.002599 | −4.4 % |
-| TMR layout, (16 + 60) × 80 | 6 080 | 0.25 | 0.002659 | −2.2 % |
-| TMR layout, (16 + 60) × 100 | 7 600 | 0.05 | 0.002694 | −0.8 % |
+| plate from the inlet, 60 × 80 | 4 800 | 1 | 0.002755 | +1.4 % |
+| TMR layout, (16 + 60) × 80 | 6 080 | 2 | 0.002689 | −1.05 % |
+| TMR layout, (16 + 60) × 80 | 6 080 | 1 | 0.002707 | −0.37 % |
+| TMR layout, (32 + 120) × 80 | 12 160 | 1 | 0.002706 | −0.41 % |
+| TMR layout, (16 + 60) × 160 | 12 160 | 1 | 0.002711 | −0.25 % |
+| TMR layout, (16 + 60) × 80 | 6 080 | 0.25 | 0.002716 | −0.05 % |
+| TMR layout, (16 + 60) × 100 | 7 600 | 0.05 | 0.002716 | −0.04 % |
 | FUN3D on TMR's 69 × 49 grid | 3 264 | | 0.002653 | −2.4 % |
 | FUN3D on TMR's 137 × 97 grid | 13 056 | | 0.002691 | −1.0 % |
 
-Two changes brought the model here. **Bounded convection of k and ω.** The unbounded
+Three changes brought the model here. **Bounded convection of k and ω.** The unbounded
 linear-upwind correction overshot at the leading edge, where ω falls by orders of magnitude
 over a few cells; k and ω hit their floors, the production limiter (10 β* k ω) then switched
 production off, and on TMR's layout the boundary layer stayed laminar over the whole plate
@@ -541,11 +546,32 @@ straight line, so its diffusion flux there uses that profile (bounded by the pur
 factor). This halved the sensitivity to the first cell's height: on the plate from the inlet
 at y+ 1 the error went from about −5 % to −2.7 %, on TMR's layout from −6.5 % to −4.3 %.
 
-What remains is a dependence on the first cell's height on TMR's layout, the same at twice
-the resolution along the plate. The profiles at x = 0.97 against TMR's show where it comes
-from: in the buffer layer (y+ 1 to 10) ω is 10–20 % high and k 20–45 % low, ν_t is about
-30 % low at y+ 5, and u+ carries the resulting offset into the log layer. At y+ 0.25 the
-result is as close to the reference as FUN3D at a similar cell count.
+What was left after that was a dependence on the first cell's height on TMR's layout, the
+same at twice the resolution along the plate (−4.3 % at y+ 1, −2.2 % at y+ 0.25). Profiles at
+x = 0.97 showed where it came from: in the buffer layer (y+ 1 to 10) ω was 10–30 % high and k
+20–45 % low, ν_t about half of the profile on a fine mesh at y+ 5, and u+ carried the offset
+into the log layer. **The cell mean of the ω sources next to walls** closes it. The sources
+of ω (production γS², destruction βω²) were evaluated at the cell centre. In the viscous
+sublayer ω = 6ν/(β₁y²), so ω^(−1/2) is linear in the wall distance, and the mean of the
+destruction over the second cell of a mesh that grows by 12 % per cell is about 1.5 times its
+value at the centre. With the centre value the discrete solution settled at an ω that was too
+high to compensate, and ν_t too low. Both sources now carry the mean of ω² over the cell's
+extent in the wall distance, taken from the profile ω^(−1/2) that is piecewise linear through
+the cell's lowest face, centre and highest face, divided by its centre value; the factor is 1
+in wall cells and in cells whose centre is not strictly inside that range (two walls at equal
+distance, a symmetry plane), and it is bounded by the factor of the exact 1/y² profile. It is
+exact for ω ∝ 1/y² and for ω ∝ 1/y (both sources scale with y⁻² there), so the log layer's
+balance is untouched; correcting the destruction alone over-corrected (C_f +2.2 % at y+ 1)
+because it unbalances the log layer. The cross-diffusion term is not changed. Test
+`fv/tests/sst_near_wall.rs` checks the balance of the sources for both profiles (residual
+4e-15) and that the middle of a channel does not depend on the last digit of the wall
+distance. The result: C_f stays within 1.1 % of TMR from y+ 2 down to y+ 0.05 (a spread of 1
+point, before 3), and neither 120 columns along the plate (−0.41 %) nor 160 rows (−0.25 %)
+moves it by more than 0.15 points. At y+ 1 the plate from the inlet lies 1.8 points above
+the one with TMR's layout; the two differ in how the boundary layer starts, as they did before
+(1.6 points). The factor acts in every SST run with a resolved wall (the density-based
+solver, the heated plate and the backward-facing step below): their C_f moved up by 3 to 6
+points, and the tolerances of those cases were set again.
 
 **Positive k and ω on rough meshes.** On the automated mesh of a sphere, where the snapped
 prism layers thin to 15 % next to some wall cells, k and ω still went negative within three
@@ -568,20 +594,22 @@ layer, as STAR-CCM+'s and Fluent's all-y+ treatments are.
 
 | Mesh | Wall treatment | Wall y+ (range) | C_f at x = 0.97 | vs TMR |
 |---|---|---|---|---|
-| TMR layout, (16 + 60) × 80, y+ 1 | low y+ | 1.0 (0.9–2.2) | 0.002601 | −4.3 % |
-| TMR layout, (16 + 60) × 80, y+ 1 | all y+ | 1.0 (0.9–2.2) | 0.002600 | −4.3 % |
-| TMR layout, (16 + 60) × 30, y+ 40 | all y+ | 41 (38–69) | 0.002699 | −0.7 % |
-| TMR layout, (16 + 60) × 30, y+ 40 | wall functions | 41 (38–69) | 0.002713 | −0.1 % |
+| TMR layout, (16 + 60) × 80, y+ 1 | low y+ | 1.0 (0.9–2.2) | 0.002707 | −0.4 % |
+| TMR layout, (16 + 60) × 80, y+ 1 | all y+ | 1.0 (0.95–2.24) | 0.002707 | −0.4 % |
+| TMR layout, (16 + 60) × 30, y+ 40 | all y+ | 41 (38–69) | 0.002745 | +1.0 % |
+| TMR layout, (16 + 60) × 30, y+ 40 | wall functions | 41 (38–69) | 0.002758 | +1.5 % |
 
-On 30 rows instead of 80 the wall functions land closer to the reference than the resolved
-wall. That is the flat plate being the flow the law of the wall describes (an equilibrium
-boundary layer, no pressure gradient), not a general result: with pressure gradients and
-separation, wall functions lose accuracy (see the backward-facing step). All y+ does not
-change the y+ 1 result, since its weight is close to zero there. Expect turbulent skin
-friction 4–5 % low at y+ 1–2 and within about 2 % at y+ 0.25 or below with a resolved wall,
-and within 1 % at y+ 30–70 on attached flow with wall functions or all y+. A RANS run reports
+On 30 rows instead of 80 the two wall treatments land 1.0 and 1.5 % above the reference, the
+resolved wall 0.4 % below it. That is the flat plate being the flow the law of the wall
+describes (an equilibrium boundary layer, no pressure gradient), not a general result: with
+pressure gradients and separation, wall functions lose accuracy (see the backward-facing
+step). The factor on the ω sources acts above the wall cells of this coarse mesh too and moved
+both results up by 1.7 points (they were −0.7 and −0.1 %); that was not looked into further.
+All y+ does not change the y+ 1 result, since its weight is close to zero there. Expect
+turbulent skin friction within about 1 % of TMR's at y+ 0.05–2 with a resolved wall and
+within 1.5 % at y+ 30–70 on attached flow with wall functions or all y+. A RANS run reports
 the wall y+ it ended with and says when the mesh does not suit the wall treatment. Status:
-partial.
+validated (partial before 2026-12-19: C_f 4–5 % low at y+ 1–2).
 
 ### Spalart–Allmaras: zero-pressure-gradient flat plate
 
@@ -628,9 +656,10 @@ compressible at M = 0.2 and sits 0.87 % below the incompressible codes at x = 0.
 On TMR's layout the boundary layer turns turbulent by itself right behind the leading edge: at
 x = 0.05 C_f is already three times the laminar value, and once the 0.87 % compressibility
 offset is taken off, the difference along the plate is +1.2 % at x = 0.05 and within 0.7 % from
-x = 0.1 on. C_f depends much less on the first cell's height than with SST (+0.25 %, +0.6 % and
-+1.4 % at y+ 0.25, 1 and 2, against −2.2 %, −4.3 % and −5.1 % for SST): next to the wall ν̃
-grows linearly (κ u_τ y), which the cells represent exactly, where SST's ω grows like 1/y².
+x = 0.1 on. C_f depends little on the first cell's height (+0.25 %, +0.6 % and +1.4 % at y+
+0.25, 1 and 2; for SST −0.05 %, −0.4 % and −1.05 % since 2026-12-19, −2.2 %, −4.3 % and −5.1 %
+before): next to the wall ν̃ grows linearly (κ u_τ y), which the cells represent exactly,
+where SST's ω grows like 1/y², which the cell mean of its sources now takes into account.
 
 Two parts of the model make it accurate with the first cell in the buffer layer and beyond.
 **The eddy viscosity on the faces of the momentum equation.** The momentum equation takes
@@ -855,29 +884,38 @@ model and wall treatment.
 
 | Mesh | Cells | y+ | Wall treatment | x_r/H | vs experiment | vs CFL3D SST | C_f vs CFL3D ahead of the step |
 |---|---|---|---|---|---|---|---|
-| coarse | 11 744 | 0.96 | LowYPlus | 6.453 | +0.19 (+3.1 %) | −0.09 (−1.4 %) | −6.1 to −6.4 % |
-| coarse | 11 744 | 0.96 | AllYPlus | 6.453 | +0.19 (+3.1 %) | −0.09 (−1.4 %) | −6.1 to −6.4 % |
-| fine | 46 976 | 0.49 | LowYPlus | 6.434 | +0.17 (+2.8 %) | −0.11 (−1.7 %) | −3.0 to −3.4 % |
+| coarse | 11 744 | 1.00 | LowYPlus | 6.360 | +0.10 (+1.6 %) | −0.18 (−2.8 %) | −0.4 to +0.1 % |
+| coarse | 11 744 | 1.00 | AllYPlus | 6.360 | +0.10 (+1.6 %) | −0.18 (−2.8 %) | −0.4 to +0.1 % |
+| fine | 46 976 | 0.50 | LowYPlus | 6.397 | +0.14 (+2.2 %) | −0.15 (−2.2 %) | −0.3 to +0.2 % |
 | CFL3D SSTm, TMR's second-finest grid | ≈ 320 000 | | | 6.543 | +0.28 (+4.5 %) | | |
 
-Against CFL3D the reattachment is 1.4–1.7 % short, C_p agrees within 0.015 and the velocity
-profiles within 0.011 rms. C_f is low on the attached walls before and after the bubble: 6 %
-ahead of the step and 8–10 % in the recovery at y+ ≈ 1, 3 % and 4–7 % at y+ ≈ 0.5, the flat
-plate's dependence on the height of the wall cells (above). Against the experiment SST
-reattaches late in both codes (FluidCraft +0.17 to +0.19 H, CFL3D +0.28 H, the measured band
-±0.10 H) and gives a backflow a third stronger than measured; the velocity profiles differ
-from the measured ones by as much as CFL3D's do.
+Against CFL3D the reattachment is 2.2–2.8 % short (0.15–0.18 H), C_p agrees within 0.02 and
+the velocity profiles within 0.010 rms. **C_f agrees with CFL3D's within 0.4 % ahead of the
+step, within 3 % at the strongest backflow and within 3 % (coarse grid) and 4 % (fine grid) in
+the recovery.** Before 2026-12-19 it was 6 % low ahead of the step and 8–10 % low in the
+recovery at y+ ≈ 1 (3 % and 4–7 % at y+ ≈ 0.5): the flat plate's dependence on the height of
+the wall cells (above), closed by the cell mean of the ω sources next to walls. The same
+change moved the reattachment 0.09 H (coarse) and 0.04 H (fine) shorter, from +0.19 and
++0.17 H past the experiment to +0.10 and +0.14 H (the measured band is ±0.10 H), and farther
+from CFL3D's 6.54; the shortfall against CFL3D has not been looked into (TMR's grid, its
+time-accurate run and the details of its SST variant differ from ours). SST in CFL3D
+reattaches +0.28 H late. Both give a backflow about a third stronger than measured (+36 %
+here, +40 % in CFL3D), and the velocity profiles differ from the measured ones by as much as
+CFL3D's do.
 
-SIMPLEC with α_u = 0.8, α_p = 1.0 settles the coarse grid in about 1 800 iterations and the
-fine grid in about 6 300; the run stops once the reattachment point and the recovery's wall
-shear have stopped changing, with every residual below 4e-4. The recovery settles last, and
-more slowly the finer the grid: the coarse run leaves about 2 % in C_f at x/H = 36, the fine
-run 2–5 % at x/H = 30–40. The mesh needs a thin first column at the step: with columns as wide
+SIMPLEC with α_u = 0.8, α_p = 1.0 settles the coarse grid in about 1 900 iterations and the
+fine grid in about 6 100; the run stops once the reattachment point and the recovery's wall
+shear have stopped changing, with every residual below 3.3e-5 (the limit is 1e-3). The recovery
+settles last, and more slowly the finer the grid: the coarse run leaves 1.4 % in C_f at
+x/H = 32 and 2.1 % at x/H = 36 (found by continuing it to 4 000 iterations, where x_r stays at
+6.360 and the recovery lies within 1.3 % of CFL3D's), the fine run's remainder has not been
+measured since 2026-12-19 (then 2–5 % at x/H = 30–40). The mesh needs a thin first column at the step: with columns as wide
 as the bubble's spacing (0.125 H), two or three cells at the step's edge run through a limit
 cycle and the residuals level off at 1e-2, and no relaxation short of α_u = 0.5, α_p = 0.2
 removes it. With a 0.002 H column the limit cycle is gone. On TMR's second-finest grid SST does
 not converge readily to a steady state in CFL3D or FUN3D either; TMR's results come from a
-time-accurate run. Status: partial.
+time-accurate run. Status: partial. The target for validated (the fine grid within 0.05 H of
+CFL3D's reattachment and within 5 % of its C_f) is met for C_f and missed for x_r (−0.15 H).
 
 ### k-ω SST with γ transition: ERCOFTAC T3A and T3A− flat plates
 
@@ -1014,22 +1052,30 @@ Stanton number St = q/(U ΔT) on the plate:
 
 | Wall | x (Re_x) | St | Kays & Crawford | Reynolds' analogy |
 |---|---|---|---|---|
-| Resolved sublayer, y+ ≈ 1 (80 cells) | 0.5 (2.5·10⁶) | 1.7195·10⁻³ | −0.5 % | +4.8 % |
-| | 0.97 (4.85·10⁶) | 1.5606·10⁻³ | +3.1 % | +4.7 % |
-| | 1.5 (7.5·10⁶) | 1.4674·10⁻³ | +5.7 % | +4.5 % |
-| Wall function, y+ ≈ 40 (30 cells) | 0.5 | 1.7130·10⁻³ | −0.9 % | −0.7 % |
-| | 0.97 | 1.5377·10⁻³ | +1.5 % | −0.6 % |
-| | 1.5 | 1.4403·10⁻³ | +3.8 % | −0.6 % |
+| Resolved sublayer, y+ ≈ 1 (80 cells) | 0.5 (2.5·10⁶) | 1.7875·10⁻³ | +3.4 % | +4.5 % |
+| | 0.97 (4.85·10⁶) | 1.6189·10⁻³ | +6.9 % | +4.3 % |
+| | 1.5 (7.5·10⁶) | 1.5204·10⁻³ | +9.5 % | +4.1 % |
+| Wall function, y+ ≈ 40 (30 cells) | 0.5 | 1.7408·10⁻³ | +0.7 % | −0.7 % |
+| | 0.97 | 1.5633·10⁻³ | +3.2 % | −0.7 % |
+| | 1.5 | 1.4648·10⁻³ | +5.5 % | −0.7 % |
 
-Both wall treatments are within the correlation's own accuracy up to its stated range
-(Re_x 5·10⁶). The growing difference downstream follows the Re_x^−0.2 power law, which is a
-fit to the middle of the range; at x = 1.5 the plate is past it. With the wall function the
-heat flux follows Reynolds' analogy to 0.7 %. With the sublayer resolved it is 4.5–4.8 %
+The Stanton numbers are 3 to 7 % above the correlation up to its stated range (Re_x 5·10⁶), with the
+sublayer resolved, and 1 to 3 % with the wall function; the difference grows downstream with
+the Re_x^−0.2 power law, which is a fit to the middle of the range, and at x = 1.5 the plate
+is past it. **They were closer to the correlation before 2026-12-19** (−0.5, +3.1 and +5.7 %
+resolved; −0.9, +1.5 and +3.8 % with the wall function) because the skin friction was 4 % low then
+(SST took the cell mean of its ω sources next to walls on that date, see the k-ω SST flat plate
+above). The friction is TMR's now (−0.4 % at x = 0.97), which is 2.9 % above the 1/5-power-law
+friction that the correlation rests on at x = 0.97 and 5.2 % above it at x = 1.5, so the heat
+transfer that follows the friction is further from the correlation; against Reynolds' analogy
+with the run's own friction it is where it was. With the wall function the
+heat flux follows Reynolds' analogy to 0.7 %. With the sublayer resolved it is 4.1–4.5 %
 above the analogy: the molecular Prandtl number then sets the conductive sublayer, which the
 Pr^0.4 factor only approximates. The flow converges to round-off; the temperature residual
 levels off near 10⁻⁵ from a few dozen cells at the edge of the thermal layer (T < 10⁻³, the
 TVD limiter switching), and the wall heat flux moves by less than 10⁻⁷ (relative) over 50 further
-iterations. Status: validated against the correlation.
+iterations. Status: validated against the correlation (within 7 % up to its stated range, and within 4.5 % of
+Reynolds' analogy with the run's own friction).
 
 ### Heat: heated plane channel (Gnielinski, Dittus–Boelter)
 
@@ -1050,21 +1096,26 @@ changing (less than 1 % from 40 D_h). References, all open textbook correlations
 The pipe correlations are used on the hydraulic diameter, which holds for a plane channel to
 about 10 % in turbulent flow. Over this range Dean's channel friction is 0–12 % above
 Petukhov's pipe friction at the same Re_Dh, f = (0.790 ln Re − 1.64)⁻², and Gnielinski with
-the pipe's f gives a Nu 9–12 % below the computed values. This case replaces the Vattenfall T-junction, whose data are not
+the pipe's f gives a Nu 10–14 % below the computed values. This case replaces the Vattenfall T-junction, whose data are not
 openly available. Case files: [`validation/fv-heated-channel/`](validation/fv-heated-channel/),
 test `fv/tests/heat_channel.rs`.
 
 | Re_Dh | Wall (rows) | f | vs Dean | Nu | vs Gnielinski (own f) | vs Dittus–Boelter |
 |---|---|---|---|---|---|---|
-| 2·10⁴ | resolved, y+ ≈ 1 (60) | 0.02770 | −5.1 % | 57.6 | +4.5 % | +4.1 % |
-| 10⁵ | resolved, y+ ≈ 1 (60) | 0.01865 | −4.5 % | 199.5 | +6.5 % | −0.5 % |
-| 10⁵ | wall function, y+ ≈ 40 (25) | 0.02013 | +3.1 % | 203.4 | 0.0 % | +1.4 % |
-| 5·10⁵ | wall function, y+ ≈ 40 (25) | 0.01400 | +7.2 % | 712.7 | +2.5 % | −1.9 % |
+| 2·10⁴ | resolved, y+ ≈ 1 (60) | 0.02901 | −0.6 % | 60.2 | +3.8 % | +8.7 % |
+| 10⁵ | resolved, y+ ≈ 1 (60) | 0.01954 | +0.1 % | 208.2 | +5.7 % | +3.8 % |
+| 10⁵ | wall function, y+ ≈ 40 (25) | 0.02035 | +4.2 % | 205.7 | 0.0 % | +2.5 % |
+| 5·10⁵ | wall function, y+ ≈ 40 (25) | 0.01417 | +8.5 % | 721.4 | +2.4 % | −0.7 % |
 
 Every Nusselt number is within the correlations' accuracy. The pattern matches the heated flat
-plate: with the sublayer resolved, SST's friction is 4–5 % low (as on the TMR plate) and the
-heat transfer 4–7 % above the analogy with that friction; with the wall function, the heat
-transfer follows the analogy to 2.5 %. Status: validated against the correlations.
+plate. With the sublayer resolved the friction is Dean's within 1 %, as the flat plate's is TMR's:
+it was 5.1 and 4.5 % low until 2026-12-19, when SST took the cell mean of its ω sources next to
+walls (see the k-ω SST flat plate above). The heat transfer follows the friction, so against
+Dittus–Boelter's fit, which is good to 15–25 % and had agreed to 0.5–4 % with a friction 5 % low, it
+moved to +8.7 and +3.8 %; against Gnielinski with the run's own friction it is where it was (+3.8
+and +5.7 %, before +4.5 and +6.5 %). With the wall function the friction is 4.2 and 8.5 % above
+Dean's (3.1 and 7.2 % before; Dean is good to about 5 %) and the heat transfer follows Gnielinski
+with the run's own friction to 2.4 %. Status: validated against the correlations.
 
 Building this case found a bug: on a patch of kind `Symmetry` (a symmetry plane from Gmsh or
 an OpenFOAM-format mesh, or built in code), the normal velocity was extrapolated from the
@@ -1462,47 +1513,47 @@ y⁺ 10, 30, 100 and 300 at Re_θ 10 000, against CFL3D:
 
 | Plate | Cells | First cell, y⁺ | Iterations | c_f against CFL3D | against van Driest II | u⁺ against CFL3D |
 |---|---|---|---|---|---|---|
-| Mach 2, T_w/T∞ 1.712 | 160 × 60 | 8 µm, 0.9–1.1 | 20 000 | −4.7 % (4.8 %) | −7.2 % (8.1 %) | +2.8, +3.8, +3.5, +3.2 % |
-| Mach 2, T_w/T∞ 1.712 | 160 × 80 | 2 µm, 0.23–0.28 | 28 000 | −1.8 % (2.1 %) | −4.5 % (5.2 %) | +1.1, +1.3, +1.2, +1.2 % |
-| Mach 5, T_w/T∞ 2.725 | 200 × 64 | 18 µm, 0.9–1.2 | 14 000 | −4.8 % (4.9 %) | −4.5 % (5.7 %) | +2.7, +3.9, +3.6, +3.2 % |
-| Mach 5, T_w/T∞ 5.45 | 200 × 64 | 43 µm, 0.95–1.1 | 12 000 | −5.2 % (5.6 %) | −7.5 % (9.2 %) | +3.0, +4.0, +3.6, +3.3 % |
+| Mach 2, T_w/T∞ 1.712 | 160 × 60 | 8 µm, 0.9–1.1 | 20 000 | +0.3 % (0.7 %) | −2.4 % (3.0 %) | −0.9, −0.6, −0.4, −0.2 % |
+| Mach 2, T_w/T∞ 1.712 | 160 × 80 | 2 µm, 0.23–0.28 | 28 000 | +0.3 % (0.7 %) | −2.4 % (3.0 %) | −0.5, −0.6, −0.4, −0.2 % |
+| Mach 5, T_w/T∞ 2.725 | 200 × 64 | 18 µm, 0.99–1.20 | 14 000 | −0.2 % (0.4 %) | +0.1 % (1.1 %) | −0.4, −0.1, +0.1, +0.3 % |
+| Mach 5, T_w/T∞ 5.45 | 200 × 64 | 43 µm, 0.97–1.15 | 12 000 | −0.1 % (0.5 %) | −2.6 % (4.3 %) | −0.7, −0.2, 0.0, +0.2 % |
 
 The Mach 2 plate with the finer wall, station by station:
 
 | Re_θ | c_f | CFL3D SST-Vm | difference | van Driest II | difference |
 |---|---|---|---|---|---|
-| 4 994 | 0.002126 | 0.002160 | −1.6 % | 0.002244 | −5.2 % |
-| 5 970 | 0.002058 | 0.002092 | −1.6 % | 0.002163 | −4.9 % |
-| 7 026 | 0.001997 | 0.002033 | −1.8 % | 0.002094 | −4.7 % |
-| 8 023 | 0.001950 | 0.001987 | −1.9 % | 0.002040 | −4.4 % |
-| 9 970 | 0.001878 | 0.001915 | −2.0 % | 0.001956 | −4.0 % |
-| 12 005 | 0.001819 | 0.001858 | −2.1 % | 0.001888 | −3.6 % |
+| 4 994 | 0.002176 | 0.002160 | +0.7 % | 0.002244 | −3.0 % |
+| 5 970 | 0.002105 | 0.002092 | +0.6 % | 0.002163 | −2.7 % |
+| 7 026 | 0.002041 | 0.002033 | +0.4 % | 0.002094 | −2.5 % |
+| 8 023 | 0.001992 | 0.001987 | +0.3 % | 0.002040 | −2.3 % |
+| 9 970 | 0.001918 | 0.001915 | +0.1 % | 0.001956 | −2.0 % |
+| 12 005 | 0.001857 | 0.001858 | −0.05 % | 0.001888 | −1.6 % |
 
-With the first cell at y⁺ about 1 (what the automated mesh and the advisor ask of this model) the skin friction is 4.7
-to 5.2 % below CFL3D's on all three plates: the same at every Reynolds number between Re_θ 5000 and 12 000 (on the
-Mach 2 plate −4.5 to −4.8 % at every station), the same at Mach 2 and 5 and at wall temperatures from 1.7 to 5.5 times
-that of the free stream. The u⁺ profile is 3 to 4 % high at every y⁺ from 10 to 300; u⁺ goes as c_f^(−1/2), so 5 % less
-friction is 2.5 % more u⁺ and the log layer keeps its shape. A difference that grew or fell with the Mach number or the
-wall temperature would point at what is new in this solver, the variation of density and viscosity and the heat
-conduction; this one does neither. It does change with the first cell. The pressure-based solver has the same wall
-cells (ω held at 6ν/(β₁d²)) and is 4.3 % low on the Resource's incompressible plate at y⁺ 1, 2.2 % at 0.25 and 0.8 % at
-0.05 (see the k-ω SST flat plate above); the Mach 2 plate with a first cell a quarter as high comes to 1.6 to 2.1 %
-below CFL3D (the difference grows slowly with Re_θ) and its u⁺ to 1.1 to 1.3 % high. The evidence is that the offset
-at y⁺ about 1 is the near-wall treatment of ω, which both solvers share, and not the compressible part of the solver.
-
-Against van Driest II the differences are larger than to CFL3D on the Mach 2 plate and the hot Mach 5 plate, because
-the Resource's own CFL3D lies below the correlation there: 3.7, 0.8 and 3.7 % below at Re_θ 5000 on the three plates
-(Mach 2, warm, hot) and 2.0 % below, 1.2 % above and 1.6 % below at Re_θ 10 000. A turbulence model is not expected to
-follow the correlation closer than the scatter of such models, a few per cent.
+The skin friction is within 0.7 % of CFL3D's SST-Vm at every station of every plate: the same at every Reynolds number
+between Re_θ 5000 and 12 000, at Mach 2 and 5, at wall temperatures from 1.7 to 5.5 times that of the free stream, and
+the same with the first cell at y⁺ about 1 as with one a quarter as high (the two Mach 2 plates differ by 0.1 point or
+less at every station). The u⁺ profile is within 1 % of CFL3D's at every y⁺ from 10 to 300. **Before 2026-12-19 it was
+4.7 to 5.2 % below CFL3D on the three plates with the first cell at y⁺ about 1 (1.8 % on the plate with the finer wall),
+with u⁺ 3 to 4 % high.** The offset changed with neither the Mach number nor the wall temperature, which pointed away from
+what is new in this solver (the variation of density and viscosity, the heat conduction), and it changed with the first
+cell exactly as in the pressure-based solver on the incompressible plate (4.3 % low at y⁺ 1, 2.2 % at 0.25, 0.8 % at 0.05).
+The cause was shared by both solvers: the production and the destruction of ω were taken at the cell centre, and in the
+viscous sublayer, where ω ∝ 1/y², the centre value of the destruction in the second cell is two thirds of the cell's mean,
+so the solution made up for it with an ω 20 to 30 % too high in the buffer layer. Both solvers now take the mean of the two
+sources over the cell for the profile of ω around it (see the k-ω SST flat plate above). Against van Driest II the
+differences are larger than to CFL3D on the Mach 2 plate and the hot Mach 5 plate, because the Resource's own CFL3D lies
+below the correlation there: 3.7, 0.8 and 3.7 % below at Re_θ 5000 on the three plates (Mach 2, warm, hot) and 2.0 % below,
+1.2 % above and 1.6 % below at Re_θ 10 000. A turbulence model is not expected to follow the correlation closer than the
+scatter of such models, a few per cent.
 
 Not covered: the plates are fully turbulent from the leading edge (the model has no transition); the cold Mach 5
 plate and the Bachalo–Johnson transonic bump (separation) are not run; the solver is wall-resolved only (no wall
 functions, the advisor asks for y⁺ of 2 or less); one mesh per plate with no study of the cell count along the plate
 (the trial runs showed no dependence of the friction at y⁺ about 1 on it); the CFL3D u⁺ is read at its own station (Re_θ
 about 10 350 at Mach 2 and 12 050 at Mach 5), where the solver's profile is taken at Re_θ 10 000, which moves the log
-layer by less than half a per cent. Status: partial. The target for validated is the incompressible plate's, within
-3 % of CFL3D with the wall resolved: the plate with the finer wall meets it (2.1 % worst), the three at y⁺ about 1 do
-not (4.7 to 5.2 %). The wall-cell treatment of ω is a follow-up for both solvers.
+layer by less than half a per cent. Status: validated (partial before 2026-12-19). The target is the incompressible plate's,
+within 3 % of CFL3D with the wall resolved: all four plates meet it (0.7 % worst), with the first cell at y⁺ about 1,
+which is what the automated mesh and the advisor ask of this model, and at a quarter of it.
 
 ### Compressible flow on the GPU (density-based solver, `gpu` feature)
 
@@ -1523,11 +1574,11 @@ solver does not offer, in brackets) from the same start on both solvers, the lar
 | Couette flow (a wall that slides), 12 cells, 120 iterations | 0 (1.1e-5) |
 | Laminar plate, 40 × 24 cells, 30 iterations: adiabatic, held at 450 K and a heat flux; Sutherland, power-law and constant viscosity | at most 4.0e-15 (2.3e-6) |
 | Distorted tetrahedral and polyhedral blocks, 20 iterations | 2.2e-15 and 1.1e-15 (2.6e-6 and 8.4e-7) |
-| k-ω SST plate, 40 × 24 cells, 36 iterations, adiabatic and held at 1.5 times the free stream's temperature | 1.4e-11 and 5.8e-12 (3.0e-3 and 2.0e-3: why the solver offers 64-bit numbers only) |
+| k-ω SST plate, 40 × 24 cells, 36 iterations, adiabatic and held at 1.5 times the free stream's temperature | 1.4e-11 and 1.4e-11 (3.0e-3 and 2.0e-3: why the solver offers 64-bit numbers only) |
 | k and ω decaying in a closed box and along a stream (the exact-decay cases) | 0 and 0 (1.0e-6 and 6.8e-7) |
 | Sod's shock tube in time, 80 cells, 25 steps, HLLC and Rusanov | 0 and 4.4e-16 (2.1e-6 and 1.6e-6) |
-| Pressure, shear and heat flux of the wall faces (the loads): ramp, Couette flow, plate adiabatic, held and with a heat flux, k-ω SST plate | at most 2.7e-14 (1.4e-4 at the sliding wall) |
-| Through the case solver's contract: 40 steps of the ramp, the plate and the k-ω SST plate, 10 to 19 fields and the forces of every step | 7.6e-15, 2.2e-14 and 1.8e-14 |
+| Pressure, shear and heat flux of the wall faces (the loads): ramp, Couette flow, plate adiabatic, held and with a heat flux, k-ω SST plate | at most 2.3e-14 (1.4e-4 at the sliding wall) |
+| Through the case solver's contract: 40 steps of the ramp, the plate and the k-ω SST plate, 10 to 19 fields and the forces of every step | 7.6e-15, 2.2e-14 and 2.7e-14 |
 | Sod through the contract in time, 8 steps (each of several stable ones), ten fields | at most 1.7e-14 (the Schlieren field) |
 | A supersonic ball in a tunnel through the commands (inviscid, laminar, k-ω SST, 30 steps): the probes and the forces of the last step | within 1e-8 (the test's limit) |
 | A restart file written on the GPU goes on on either device; a run that loses the device goes on on the CPU from the state it had; a state that turns unphysical is reported as the CPU reports it, with the place and the remedy | pass |
@@ -1577,6 +1628,102 @@ shader floats or a software adapter (unless you pick GPU), and a case whose arra
 through a native Vulkan or Direct3D 12 driver (all runs went through WSL2's Direct3D 12 layer), the speed of a 3D case of more than 0.8 million cells
 in 64-bit numbers, and a second graphics card. Status of the density-based solver's cases: they stay as they were (the plates **partial**, the decay
 cases **verified**), now with the device behind them; the GPU rows are agreement with the CPU, not a new measurement of the physics.
+
+## Compressible flow: the pressure-based solver (ideal gas, Mach 0 to 0.8)
+
+The finite-volume solver that works on the pressure can let a gas compress (see [the model's page](docs/models/compressible-pressure-based.md)): the density follows the absolute pressure and the temperature, the energy equation carries the heat of the pressure work and of friction, and the pressure equation takes the density's response to the pressure. This is the first step of the all-Mach solver, for flow from Mach 0 to about 0.8; shock waves are the second step, and for now the density-based solver's. The cases below follow the order of the equations: exact solutions of the conservation laws, a nozzle against the isentropic relation, the limit of low Mach number against the incompressible solver and the published cylinder benchmarks, boundary layers against a similarity solution, the Turbulence Modeling Resource and van Driest II, and the way from the case to the solver. All numbers come from the CPU in double precision; the gas does not run on the GPU yet (a run that asks for the GPU goes to the CPU and says why).
+
+### Compressible, pressure-based: exact flows (Rayleigh flow, Couette heating and sound)
+
+Six closed-form answers, before any wall layer or body: air at 101 325 Pa and 300 K on one-cell-thick meshes, SIMPLEC, BDF2 in time. Case files: [`validation/fv-gas-exact-flows/`](validation/fv-gas-exact-flows/), tests in `fv/tests/compressible_pb.rs` (about two minutes together).
+
+| Test | Reference | Result |
+|---|---|---|
+| Gas at rest | nothing in the equations may make a flow | speed 4.9·10⁻¹⁴ m/s; pressure 2.3·10⁻¹¹ and temperature 2.8·10⁻¹³ K from the start values |
+| Rayleigh flow at Mach 0.29: a duct of 1 m with a uniform heat of 8.7 MW/m³, 100 m/s and 300 K in, the reference pressure out | the exact solution of mass, momentum and total enthalpy (Shapiro 1953, ch. 8): inlet pressure 104 585 Pa, outlet 126.84 m/s and 368.67 K | rms error over the cells, as a share of the inlet speed, T₀ and the pressure drop, with 20, 40 and 80 cells: speed 2.0·10⁻³, 7.2·10⁻⁴, 2.6·10⁻⁴; temperature 2.4·10⁻⁴, 8.2·10⁻⁵, 2.9·10⁻⁵; pressure 1.0·10⁻², 3.9·10⁻³, 1.6·10⁻³ |
+| Rayleigh flow from Mach 0.58 to 0.8 (200 m/s in, 21 MW/m³) | exact: inlet pressure 131 195 Pa, outlet 298.03 m/s | speed 4.0·10⁻³, 1.6·10⁻³, 6.6·10⁻⁴; temperature 6.4·10⁻⁴, 2.7·10⁻⁴, 1.2·10⁻⁴; pressure 2.8·10⁻², 1.3·10⁻², 6.3·10⁻³ |
+| Couette flow with friction heating: plates 2 mm apart at 300 K, one moving at 300 m/s (4 × 40 cells) | White (2006, §3-4.1): speed U y/H, a temperature parabola with 7.93 K at the centre, wall shear 2.7 Pa, wall heat μU²/(2H) = 405 W/m² on each plate | temperature 5.2·10⁻⁴ of the rise, speed 2.2·10⁻⁷ of the wall speed, wall shear 1.1·10⁻⁵, wall heat 1.2 % (the flux is taken over half a cell of 40) |
+| First standing sound mode of a closed tube (1 m, 100 cells, 0.1 % of the pressure) | period 2L/c = 5.7626 ms (Kinsler & Frey 2000, §9.2) | 5.7704 ms: **+0.13 %** |
+| Decay of that mode in a viscous, heat-conducting gas (tube 1 cm, 40 cells, viscosity 900 times air's) | Stokes–Kirchhoff rate Γ = k²/(2ρ) [4μ/3 + μ(γ−1)/Pr] = 1303.4 s⁻¹ (Kinsler & Frey §8.2) | 1303.7 s⁻¹: **+0.03 %** |
+
+The error of the duct flows falls by 2.8 for each doubling of the cells at Mach 0.29 and by 2.1 to 2.5 from Mach 0.58 to 0.8: the cells at the inlet and the outlet take first-order boundary values, which keeps the order between one and two. The temperature of the duct is compared after a (1, 2, 1)/4 filter over the cells that are not at an end: the limited-linear scheme of the scalars leaves a constant ±0.6 K odd–even pattern in a flow with no diffusion at all (a half of a per cent of the rise), as it does in the solver's variable-density mode of low Mach number, and it does not reach the speed or the pressure. The steady Mach 0.8 run settles only with the pseudo-time term of the pressure equation (a sound transit time over five), which is why the solver has it. The absorption test is the check of the viscous stress: without the dilatation's share of it (1.56 in place of 1.90 in the bracket) the rate would be 18 % low, without the conduction of the temperature wave 30 % low. Status: verified.
+
+### Compressible, pressure-based: converging nozzle (Mach 0.3 to 0.8)
+
+The first flow of the gas in which density, speed and temperature all change a lot, with a viscous wall: a converging nozzle of 2 m, 0.2 m high at the inlet, the wall rising as 0.2·0.49·sin²(πx/4) so that the flow area falls to 51 % of the inlet's, a symmetry plane for the axis and a no-slip wall. Inlet Mach 0.3 at 300 K and 101 325 Pa, the outlet at the static pressure of the isentropic flow (Mach 0.8008 at the exit); the rows grow 1:30 from the wall. The reference is the isentropic area–Mach relation of Shapiro (1953, ch. 4), A/A* = (1/M)[(2/(γ+1))(1 + (γ−1)M²/2)]^((γ+1)/(2(γ−1))): A/A* 2.0351 at the inlet and 1.0379 at the exit, static pressure at the exit 0.6977 of the inlet's, static temperature 270.68 K, total pressure 1.0644 times the inlet's static pressure, constant in the core. Case files: [`validation/fv-gas-nozzle/`](validation/fv-gas-nozzle/), tests in `fv/tests/compressible_pb.rs` and `fv/tests/compressible_case.rs`.
+
+| Mesh | Mach number, largest error | Static temperature, largest error | Total pressure, largest change over the pressure drop |
+|---|---|---|---|
+| 40 × 16 | 1.75 % | 1.49 K | 2.65 % |
+| 80 × 24 | 0.42 % | 0.53 K | 1.15 % |
+| 40 × 16, built from a case (ideal-gas material, boundary conditions, derived fields) | 1.62 % | 1.48 K | 2.51 % |
+
+The errors are the largest in the row of cells next to the axis, outside the boundary layer, ahead of x = 0.95 L: the outlet takes a first-order boundary value, which shows in the last cells (+1.1 % in Mach number in the last cell on 80 cells). The error falls with the mesh by 4.2 in Mach number, 2.8 in temperature and 2.3 in total pressure. The wall's friction makes the pressure drop of the whole nozzle 3 % larger than the isentropic one (+2.8 % on 40 × 16, +3.0 % on 80 × 24), and the slope of the wall and the displacement of the boundary layer keep the core from being exactly one-dimensional, so the bounds are what the quasi-1-D solution can be asked for. The momentum convection is first-order upwind here: the second-order scheme limit-cycles in the thinnest wall cells of this stretched mesh (the incompressible solver does so too at this speed ratio). Status: validated.
+
+### Compressible, pressure-based: low-Mach limit (DFG cylinders and cavity)
+
+A gas that moves at a few thousandths of the speed of sound must be the incompressible fluid, and the user's first check is the one the solver is used for: switching on the ideal gas on a case that was incompressible must not change its answer where the Mach number is small, and must change it by the compressibility and nothing else where it is not. The same case is run by the incompressible solver and by the gas, on the same mesh, and both are held against the published numbers of the incompressible runs (the cases `fv-cylinder-2d1`, `fv-cylinder-2d2` and `fv-cavity-re100`). Case files: [`validation/fv-gas-low-mach-limit/`](validation/fv-gas-low-mach-limit/), tests in `fv/tests/compressible_pb.rs`.
+
+| Case | Gas against the incompressible solver | Against Schäfer & Turek (1996) |
+|---|---|---|
+| DFG 2D-1, Re 20, coarse mesh, Mach 0.0009 at the peak of the inlet profile (steady) | drag 1.0·10⁻⁶, pressure difference 1.1·10⁻⁶ | C_D 5.5790 against 5.5795: −0.01 %; Δp 0.11768 against 0.11752: +0.14 % |
+| Lid-driven cavity, Re 100, 32 × 32, lid at Mach 0.003, walls isothermal (steady) | centre-line speed 2.6·10⁻⁷ | (the incompressible solver's own agreement with Ghia et al., in `fv-cavity-re100`) |
+| DFG 2D-2, Re 100, Mach 0.0043 at the peak, started at once, to 8 s (BDF2) | max C_D +0.002 %, max C_L +0.004 %, Strouhal number +0.000 %, the same 7 periods | max C_D 3.2209 against 3.2200: +0.03 %; max C_L 0.9511 against 0.9859: −3.5 %; St 0.2951 against 0.30188: −2.3 % (the incompressible solver's own errors on this coarse mesh) |
+
+At higher speeds the gas should differ from the incompressible fluid by the compressibility, and a first-order law says how much: the difference grows as the square of the Mach number. The same vortex street at 20 and 70 times the speed (Mach 0.06 and 0.2 at the mean speed of the inlet, 0.09 and 0.3 at its peak; the kinematic viscosity raised in step, so that the Reynolds number stays 100), the inlet's speed rising over 6 s of the incompressible flow's time (0.3 s and 0.09 s of the gas's, at least eight times the time a sound wave takes to cross the channel), to 14 s:
+
+| | Incompressible | Gas, Mach 0.06 | Gas, Mach 0.2 |
+|---|---|---|---|
+| max C_D | 3.2209 | 3.2538 (+1.02 %) | 3.6133 (+12.18 %) |
+| max C_L | 0.9511 | 0.9673 (+1.70 %) | 1.1408 (+19.94 %) |
+| Strouhal number | 0.2951 | 0.2954 (+0.125 %) | 0.2985 (+1.16 %) |
+| periods in the last third | 13 | 13 | 13 |
+| outer iterations per step | 9.4 | 10.6 | 11.1 |
+
+The rise of the drag at Mach 0.2 is 11.9 times that at Mach 0.06 and the rise of the lift 11.7 times, for the 12.25 of the square of the speed ratio (3.5), so the gas differs from the incompressible fluid by a compressibility that grows as M² and by nothing else: a resonance between the shedding and the sound waves of the channel would break the law. There are no published values at these Mach numbers; the test asks for the same number of periods, the Strouhal number within 0.5 % and 2 %, the forces' rise between 8 and 17 % (drag) and 14 and 26 % (lift) at Mach 0.2, and the square law to 15 %.
+
+**A start at once rings the channel.** The same street started at once at Mach 0.2 has forces 37 and 45 % too high: a jump of the inlet's speed by 70 m/s is a pressure wave of about 30 kPa, which the inlet and the outlet reflect and nothing damps in a run of this length. The solver has no non-reflecting boundary yet, so a case of this kind has to raise the speed of its inlet over a few sound crossings of the domain, as the runs above do. Status: validated (the limit and the published values it inherits); the two faster streets have no published value and are checked by the law.
+
+### Compressible, pressure-based: laminar flat plate (Mach 0.05 to 0.8)
+
+The first wall-bounded flow with a density and a viscosity that change: a laminar boundary layer on an adiabatic plate with no pressure gradient, Re_L = 10⁵, air at 300 K with Sutherland's law and Pr 0.71, 110 × 56 cells (the rows growing 1:40), the middle of the plate (0.2 L to 0.8 L) averaged. The reference is the compressible similarity solution (White 2006, ch. 7: (C f″)′ + f f″ = 0 and (C g′/Pr)′ + f g′ + (γ−1)M² C f″² = 0 in Howarth–Dorodnitsyn variables, with the Chapman–Rubesin factor of Sutherland's law), which the test solves itself and which the density-based solver's plate at Mach 2 is held to as well. Case files: [`validation/fv-gas-flat-plate-laminar/`](validation/fv-gas-flat-plate-laminar/), test in `fv/tests/compressible_pb.rs` (`#[ignore]`d, about 80 s).
+
+| Mach number | c_f √Re_x | Similarity solution | Difference | Effect of the Mach number, off the solution's | Wall's temperature rise, as a share of the solution's |
+|---|---|---|---|---|---|
+| 0.05 | 0.6747 | 0.6641 | +1.60 % | | 95.1 % |
+| 0.5 | 0.6727 | 0.6618 | +1.65 % | +0.04 % | 95.0 % |
+| 0.8 | 0.6680 | 0.6583 | +1.48 % | −0.12 % | 94.9 % |
+
+The +1.6 % is what the full equations add to the boundary-layer theory at this Reynolds number and leading edge: it is the same at Mach 0.05, where the compressible effects are nil. What the gas has to get right is the change with the Mach number, and the friction falls with it as the solution's does (by 0.35 % at Mach 0.5 and 1.1 % at 0.8) to 0.04 and 0.12 points. The wall's temperature rise is 5 % short of the friction heating: the energy equation of this solver is the one for the static temperature, which is exact for smooth flow and not conservative across a shock, and the shortfall falls with the mesh (10 % on half the cells in each direction, 3 % on twice as many). The conservative total-energy form of the second step removes it. Status: partial (the friction is right, the heating of the wall is not yet).
+
+### Compressible, pressure-based k-ω SST: turbulent flat plates (Mach 0.2 to 0.8)
+
+The k-ω SST model with the gas on the Turbulence Modeling Resource's zero-pressure-gradient plate (case 2DZP, [page](https://tmbwg.github.io/turbmodels/flatplate_val.html)): Re = 5 million per unit length, the Resource's layout and free-stream k and ω, 76 × 80 cells with the first cell at y⁺ about 1, adiabatic, Sutherland's viscosity, Pr 0.71 and Pr_t 0.9, run at Mach 0.2, 0.5 and 0.8 (the lengths scaled so that the Reynolds number per unit length is the same). The pressure-based solver carries k and ω without the density in their equations (the density-based solver carries ρk and ρω), and takes the gas's molecular viscosity cell by cell; the plates measure what that costs. The references are the Resource's c_f at x = 0.97 (0.0027174 from FUN3D; 0.0027109 to 0.0027212 for the other codes) and the van Driest II correlation of the Resource's page against the momentum-thickness Reynolds number from 5000 to 12 000; there is no published compressible-code result for this plate at Mach 0.5 and 0.8. The friction heats the gas with the effective viscosity (the molecular plus the turbulent one): the work of the Reynolds stress that the eddy viscosity stands for heats the gas as the work of the molecular stress does, and with the molecular viscosity alone a turbulent boundary layer recovered half the temperature rise. Case files: [`validation/fv-gas-flat-plate-sst/`](validation/fv-gas-flat-plate-sst/), tests in `fv/tests/compressible_pb_sst.rs` (`#[ignore]`d, about 70 s each).
+
+| Mach number | c_f at x = 0.97 | Against the Resource's | Against van Driest II, mean (worst) from Re_θ 5000 to 12 000 | Wall's temperature rise, share of the recovery factor 0.89's | y⁺ of the first cell |
+|---|---|---|---|---|---|
+| 0.2 | 0.002691 | **−0.96 %** | −2.66 % (3.30 %) | 98.0 % | 0.94 to 1.03 |
+| 0.5 | 0.002645 | (no reference) | −2.78 % (3.38 %) | 97.9 % | 0.89 to 0.98 |
+| 0.8 | 0.002567 | (no reference) | −3.08 % (3.71 %) | 97.9 % | 0.81 to 0.89 |
+
+The model's offset from the correlation changes by 0.4 points from Mach 0.2 to 0.8: the fall of the friction with the Mach number follows van Driest II. That is the cost of the kinematic transport of k and ω, at most 0.4 % of c_f up to Mach 0.8, where the density across the layer falls by 11 %. The density-based solver's offset from the same correlation at Mach 2 is −2.4 % (`ns-sst-flat-plate-2dzph`), so the offset is the model's, not the solver's. Not covered: the plates are fully turbulent from the leading edge (no transition model with the gas), no separated flow is run, the wall is resolved (no wall functions with the gas yet), the two faster plates have no published value. Status: partial (the Mach 0.2 plate meets the target of 3 % of the Resource's value with 1.0 %; the other two are checks of the trend).
+
+### Compressible, pressure-based: the gas through the case solver
+
+A case with the ideal gas reaches the solver the way a user's case does: the material's gas constant and heat-capacity ratio and the case's reference pressure and temperature set the density, the boundaries carry the speed and the temperature, the derived fields come out under their names, what the gas does not do yet is refused in plain words, and a restart file carries the state. A duct of 1 m by 0.1 m with slip walls, an inlet at Mach 0.5 and 300 K, an outlet at a gauge pressure of 5 kPa on 20 × 4 cells, started on its own solution so that the flow stays uniform; the refusals on an 8 × 2 mesh; the restart on a 16 × 4 duct at Mach 0.4. Case files: [`validation/fv-gas-case-coupling/`](validation/fv-gas-case-coupling/), tests in `fv/tests/compressible_case.rs` (the nozzle of the same file is in the nozzle's table above).
+
+| Quantity | Exact | Computed |
+|---|---|---|
+| Density | (101 325 + 5 000) Pa / (R · 300 K) = 1.2347 kg/m³ | agrees to 1.3·10⁻¹⁵ (relative) |
+| Mach number, total temperature, total pressure | 0.5; 315.0 K; 126 124 Pa | to 1.1·10⁻¹⁵, 1.2·10⁻¹⁵ and 6.7·10⁻¹⁶ |
+| Mass flow through the outlet | density · speed · area = 2.1434 kg/s | to 6.7·10⁻¹⁶ |
+| Speed, temperature and gauge pressure of the stream | 173.6 m/s, 300 K, 5000 Pa | to 2.1·10⁻¹⁵, 3.4·10⁻¹³ K and 2.2·10⁻¹¹ Pa from the set values |
+| Refusals | total-pressure inlet, flow-rate inlet, far-field boundary, gravity, a turbulence model other than laminar and k-ω SST, a second density model, inviscid flow | each refused with its cause named; the test also asks for the way out (a one-click fix for gravity and for the turbulence model, a hint that names the velocity inlet for the total-pressure inlet), and the same case with a constant density builds |
+| Restart | the density, the absolute pressure, the Mach number and the temperature of the state read back | equal to the writer's (difference 0.0), and the density 3.5·10⁻⁹ apart ten iterations later (the iteration's own memory, the limiter's start and the linear solvers' guesses, is not in the file) |
+
+There is no published value for this one: it is the regression check of the wiring from the case to the solver (the numbers of the model are in the cases above). Status: partial: all of its checks pass, but none is a published value, so it does not count as validation of the model.
+
+**What this release does not do (and says so).** The gas runs from Mach 0 to about 0.8; there are no shock waves (the advisor warns from a free-stream Mach number of 0.7 and offers the density-based solver). Not checked yet: the gas on the GPU, a case at Mach 0.8 and over a body (the cylinder runs to Mach 0.2), separated or transitional turbulent flow, and the wall temperature of the laminar plate to better than 5 %. The inlets are velocity inlets; the total conditions of a nozzle's reservoir are not an inlet yet.
 
 ## Free surface (VOF): transport of the phase fraction
 
@@ -2376,7 +2523,7 @@ quick-tier case below was run, and so were the longer runs named in the sections
 | Finite-element solid for FSI | `solid-cantilever-elastica`: 0.3 % | `fsi-turek-hron-csm1`, `-csm2`, `-csm3`: static tip within 0.45 % (ux) and 0.25 % (uy) on the finest mesh, the benchmark between the two straight roots; CSM3 frequency −0.4 to +0.1 % | `fsi-solid-panel-vs-beam`: +0.51 % in a coupled flow | **met** |
 | Dynamic lumped-mass mooring | `mooring-dynamic-static-catenary`, `-string-frequency`, `mooring-static-catenary` | `mooring-dynamic-oscillated-cable`: 30 measured tensions, mean error 2.6 %, largest 6.8 % | `mooring-dynamic-deepcwind-decay`: dynamic lines within 0.4 % of the quasi-static period | **met** |
 | Eulerian population balance, interphase heat, gas expansion | `eulerian-terminal-slip`, `eulerian-heated-particles-relaxation`, Boyle's law in `eulerian-subsea-plume-expansion`; `eulerian-pb-smoluchowski-constant` (bubble number −0.17 %, Sauter diameter +0.6 to +2.0 %, mean volume +11 to +24 % with classes of ratio 2) and `eulerian-pb-breakage-constant` (number −1.55 %, second moment +1.9 %, Sauter diameter +0.43 %) against exact solutions | `eulerian-drift-flux-ishii`: gas hold-up of a 2-D column against Zuber & Findlay with Ishii's (1977) constants, −7.0 % and −8.5 % (+1.0 % with the lateral forces off): a published correlation, not measurements (the measured profiles of Milgram 1983, Lucas et al. 2005, Deen et al. 2001 and Wang et al. 1987 are in figures, no open table was found) | conservation of the gas volume by coalescence and break-up; hold-up of a column against the drag law's own drift-flux balance | **met on a correlation** (partial: no measured benchmark with open numbers) |
-| Per-cell viscosity in the turbulence models and the property laws | `fv-power-law-channel`, `fv-bingham-channel` | `turbulent-pipe-heated-viscosity-correction`: wall friction over Dean's of a heated channel against the DNS of water with temperature-dependent viscosity (Modesti & Ceci, arXiv:2611.14276, Table 1): +7.9 % with the per-cell viscosity, +14.7 % without; `props-water-viscosity` (IAPWS R12-08, Table 4) tests the property law only | the same heated channel with and without the local viscosity (wall shear 0.751 against 0.794 of the isothermal) | **met, partial** (DNS table read by automated extraction, developing RANS channel, Petukhov's formula unconfirmed) |
+| Per-cell viscosity in the turbulence models and the property laws | `fv-power-law-channel`, `fv-bingham-channel` | `turbulent-pipe-heated-viscosity-correction`: wall friction over Dean's of a heated channel against the DNS of water with temperature-dependent viscosity (Modesti & Ceci, arXiv:2611.14276, Table 1): +8.7 % with the per-cell viscosity, +16.8 % without; `props-water-viscosity` (IAPWS R12-08, Table 4) tests the property law only | the same heated channel with and without the local viscosity (wall shear 0.749 against 0.801 of the isothermal) | **met, partial** (DNS table read by automated extraction, developing RANS channel, Petukhov's formula unconfirmed) |
 | Free-surface DES, DDES, IDDES, LES, SAS and interface damping | `vof-standing-wave-viscous-decay`, run (**partial**): the exact two-fluid solution is built and checked (Lamb's closed form to 9 digits, the inviscid limit, mirror symmetry); the VOF default (full viscous stress at the interface off) misses the exact decay rate by −36.6 % at 32 cells per wavelength (−2.2 % at 16, −47.1 % at 64; frequency +1.0 %, +5.2 %, −2.5 %) because its viscous stress leaves out ∇·(μ(∇u)ᵀ); with the option "Full viscous stress at the interface" on: −2.2 % and +0.17 % at 32 cells, −14.3 % at 64 (−9.2 % with the coupling converged), +31.0 % at 16 | `vof-dam-break-scale-resolving`, run (**partial**): the surge front of the dam break of Martin & Moyce (1952, Table 2) and the residual column height (Table 6) with SST-DES, SST-DDES, SST-IDDES, LES (WALE, Smagorinsky), SST-SAS and SST-IDDES with interface damping (B = 10 and 10000) on, 16 cells per column width: the front within 4.4 to 4.9 % of the record (4.1 % without a model), the column height within 0.022 to 0.035 of the initial height (0.035 without), the largest eddy viscosity in the water 27 to 67 times the water's, the water volume kept to 1e-14. The front hardly depends on the model (the models move it by 0.3 to 0.8 points), so this shows that a model that is on keeps a measured free-surface flow where it was measured, not that it models free-surface turbulence well; the benchmarks where the turbulence decides (a hydraulic jump, a plunging breaker) have no open table. Single phase: `fv-les-channel-retau395` builds, its quick tier runs and its DNS rows are in `reference.csv`; the full-size run (48 × 64 × 48 on the 4070 Ti, plain central differencing, 25 time units of statistics, 2026-12-18; **partial**) gives a bulk velocity of 17.07 against the DNS's 17.54 (−2.7 %; the bounded scheme LES had before gave +38 %), the mean velocity within 4.1 %, −u′v′ within 3.5 % at y⁺ 15 to 300, and the fluctuations 11 to 28 % off in the buffer layer (u′ high, v′ low), a 32 × 48 × 32 CPU run (15 time units) +1.3 %; for single-phase LES `fv-les-decaying-isotropic` is run against Comte-Bellot & Corrsin (**partial**, with plain central differencing since 2026-12-18: energy below 0.96 1/cm 9.6 % high and 21.3 % low at the stations 98 and 171, decay 98 → 171 16.5 % too fast, the shells next to the cut-off 1.5 to 2.7 times the measured energy; the bounded central scheme LES had before gave 10.5 % and 1.9 %) | the same wave with LES (WALE, Smagorinsky), SST-DDES, SST-IDDES, SST-SAS, interface damping and SA-DDES on: decay rate within 0.04 % and frequency within 0.001 % of the run without a model, ν_t/ν below 2e-3, the damping lowers ν_t at the interface 3.7e4 times; closed-box smoke tests; periodic LES channel momentum balance within 0.3 %; the dam break above is also a coupling run (every model keeps the water volume and the front within the record's gate) | **met, partial** (the exact case is partial, and the benchmark is a coupling check: the front hardly depends on the model) |
 
 ### Finite-element solid for FSI: Turek & Hron CSM and the coupled panel
@@ -2505,13 +2652,14 @@ the pressure gradient +0.33 % and +0.24 %; Bingham plastic, velocity within 0.31
 −0.68 % (3.973 against 4 Pa/m), plug width exact (`fv-power-law-channel`, `fv-bingham-channel`, verified). Published
 numbers: the eleven check values of Table 4 of IAPWS R12-08 for the viscosity of water are reproduced to 1e-6 µPa s
 (`props-water-viscosity`, verified: the table verifies an implementation, not the physics). Coupling: in a turbulent channel of
-water heated at the walls the wall shear stress over density is 2.236e-3 m²/s² against 2.979e-3 isothermal (0.751) with the
-per-cell viscosity in the turbulence model, 2.367e-3 (0.794) when the turbulence model is given the reference viscosity; the
+water heated at the walls the wall shear stress over density is 2.252e-3 m²/s² against 3.007e-3 isothermal (0.749) with the
+per-cell viscosity in the turbulence model, 2.409e-3 (0.801) when the turbulence model is given the reference viscosity; the
 cell viscosity runs from 7.9e-7 to 1.0e-6 m²/s and the wall faces reach 3.5e-7 m²/s. **Benchmark (2026-12-17)**: the heated channel is compared with the open direct numerical simulations of Modesti & Ceci
 (arXiv:2611.14276, Table 1) of a plane channel of water with a temperature-dependent viscosity: with the per-cell viscosity the wall
-friction over Dean's constant-property value is 0.744 (stations beyond x = 0.5 m: bulk at 296.9 K, μ_b/μ_w 2.59, Re_b 21 800)
-against 0.690 of the nearest DNS case (μ ratio 2.65, Re_b 14 000), +7.9 %; with the reference viscosity in the turbulence 0.792,
-+14.7 %; the isothermal channel is within 3.0 % of Dean's. `turbulent-pipe-heated-viscosity-correction` is therefore **partial**:
+friction over Dean's constant-property value is 0.750 (stations beyond x = 0.5 m: bulk at 296.9 K, μ_b/μ_w 2.59, Re_b 21 800)
+against 0.690 of the nearest DNS case (μ ratio 2.65, Re_b 14 000), +8.7 %; with the reference viscosity in the turbulence 0.806,
++16.8 %; the isothermal channel is within 2.1 % of Dean's (these numbers were +7.9 %, +14.7 % and 3.0 % until SST took the cell
+mean of its ω sources next to walls on 2026-12-19, which raised the friction by about 1 %). `turbulent-pipe-heated-viscosity-correction` is therefore **partial**:
 the DNS table was read by an automated text extraction (cross-checked, not re-read from the PDF), the run is a developing channel
 at a higher Reynolds number than the DNS case, and the 10 % tolerance was set after measuring. Petukhov's friction correction (the
 case's original reference) could not be confirmed from an open source (the DNS paper says only that it over-predicts the DNS
@@ -3055,5 +3203,5 @@ since.
 | Scale-resolving turbulence with a free surface | `vof-les-plunging-breaker` | Ting & Kirby (1995), Coastal Eng. 24 | Undertow and turbulence intensity under a plunging breaker | Not validated yet: set-up to build, data to be digitised |
 | Scale-resolving turbulence with a free surface | `vof-des-surface-piercing-cylinder` | Chaplin & Teigen (2003), J. Fluids Struct. 18 | Run-up and wake of a vertical surface-piercing cylinder in steady flow | Not validated yet: set-up to build, data to be digitised |
 | Turbulence damping at the interface | `vof-interface-damping-stratified` | Fabre, Masbernat & Suzanne (1987), Multiphase Sci. Technol. 3 | Velocity and turbulence profiles of stratified air–water channel flow | Not validated yet: set-up to build, data to be digitised |
-| Local viscosity in turbulence models | `turbulent-pipe-heated-viscosity-correction` | DNS of Modesti & Ceci (arXiv:2611.14276, Table 1); Sieder & Tate (1936) and Petukhov (1970) not compared | Wall friction over Dean's of water heated at the wall | **Partial** (+7.9 % against the nearest DNS case, +14.7 % without the local viscosity; DNS table read by automated extraction; Petukhov's formula unconfirmed) |
+| Local viscosity in turbulence models | `turbulent-pipe-heated-viscosity-correction` | DNS of Modesti & Ceci (arXiv:2611.14276, Table 1); Sieder & Tate (1936) and Petukhov (1970) not compared | Wall friction over Dean's of water heated at the wall | **Partial** (+8.7 % against the nearest DNS case, +16.8 % without the local viscosity; DNS table read by automated extraction; Petukhov's formula unconfirmed) |
 | Local viscosity in turbulence models | `turbulent-pipe-shear-thinning-dodge-metzner` | Dodge & Metzner (1959), AIChE J. 5 | Fanning friction factor of a shear-thinning fluid in turbulent pipe flow | Not validated yet: data to be digitised (fast test: channel f 5.86e-3 against 4.51e-3 from the pipe correlation) |

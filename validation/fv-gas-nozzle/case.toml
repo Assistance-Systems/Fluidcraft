@@ -1,0 +1,39 @@
+id = "fv-gas-nozzle"
+title = "Converging nozzle with the gas of the pressure-based solver against the isentropic area-Mach relation (Mach 0.3 to 0.8)"
+
+gas = "air, ideal gas, 101 325 Pa and 300 K at the inlet, constant viscosity 1.8e-5 Pa s, Prandtl number 0.71"
+nozzle = "2 m long, 0.2 m high at the inlet, the wall rises as 0.2 eps sin^2(pi x / 4) with eps 0.49: the flow area falls to 51 % of the inlet's; flat axis (symmetry plane) above, no-slip wall below"
+flow = "inlet Mach 0.3 at 300 K, outlet at the static pressure of the isentropic flow (Mach 0.8008 at the exit)"
+meshes = "40 x 16 and 80 x 24 cells, the rows growing 1:30 from the wall; first-order upwind momentum (the second-order scheme limit-cycles in the thinnest wall cells), steady with the pseudo-time pressure term (Courant 5)"
+
+[harness]
+solver = "fv"
+status = "validated"
+work_package = "Model 2: pressure-based solver for all Mach numbers"
+tests = "Converging nozzle: Mach number and temperature along the axis against the isentropic area-Mach relation, and the total pressure of the core constant, on two meshes, and the same nozzle through the case solver (ideal-gas material, boundary conditions, derived fields)"
+doc = "VALIDATION.md#compressible-pressure-based-converging-nozzle-mach-03-to-08"
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "40x16"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "compressible_pb"
+filter = "converging_nozzle_follows_the_area_mach_relation"
+# (the filter also matches the 80 x 24 test, which is #[ignore]d and so does not run here)
+
+[[harness.run]]
+grid = "40x16-through-the-case"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "compressible_case"
+filter = "a_converging_nozzle_from_the_case_follows_the_area_mach_relation"
+
+[[harness.run]]
+grid = "80x24"
+tier = "standard"
+package = "fluidcraft-fv"
+test = "compressible_pb"
+filter = "converging_nozzle_follows_the_area_mach_relation_on_the_fine_mesh"
+ignored = true
+# Runs as `cargo test --release -p fluidcraft-fv --test compressible_pb <filter>` (and `-- --ignored` for the fine mesh); the tests assert the tolerances.

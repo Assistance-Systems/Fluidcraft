@@ -756,7 +756,7 @@ pub fn issues(s: &Setup, c: &Continuum) -> Vec<Issue> {
     }
     if !c.equation_of_state.is_constant_density() {
         v.push(
-            Issue::error(node.clone(), "reactions run in the pressure-based solver at low Mach number; this physics is a gas for the density-based solver")
+            Issue::error(node.clone(), "reactions run at low Mach number with the density model of the gas mixture; this physics is an ideal gas, whose density follows pressure and temperature, and the two do not combine yet")
                 .rule("reactions.compressible")
                 .fix("Use the pressure-based solver", "physics.set", json!({"name": c.name, "equation_of_state": {"type": "constant_density"}})),
         );

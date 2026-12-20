@@ -10,8 +10,9 @@ Full write-up: [VALIDATION.md, heat](../../VALIDATION.md#heat-heated-plane-chann
   Vattenfall T-junction, whose data are not open.
 * **Set-up:** half a plane channel, 60 D_h long, uniform inflow at T = 0, walls at T = 1, air
   (Pr = 0.71), Re_Dh 2·10⁴ to 5·10⁵, k-ω SST. `fv/tests/heat_channel.rs`.
-* **Result:** at 50 D_h, Nu within 0.0 to +6.5 % of Gnielinski with the run's own friction
-  factor and −1.9 to +4.1 % of Dittus–Boelter; f −5.1 to +7.2 % of Dean.
+* **Result:** at 50 D_h, Nu within 0.0 to +5.7 % of Gnielinski with the run's own friction
+  factor and −0.7 to +8.7 % of Dittus–Boelter; f −0.6 to +8.5 % of Dean (within 1 % with the
+  sublayer resolved, 4–9 % high with the wall function).
 * **Tolerances:** tolerances.toml (the test asserts them).
 
 `cargo xtask validate fv-heated-channel`.

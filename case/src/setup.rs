@@ -747,8 +747,9 @@ pub enum EquationOfState {
     #[default]
     ConstantDensity,
     /// An ideal gas, p = ρ R T with R = R_u / M and the material's specific heat c_p:
-    /// compressible flow, with shocks above Mach 1. It needs heat (the energy equation), which
-    /// is switched on with it, and the density-based solver.
+    /// compressible flow. It needs heat (the energy equation), which is switched on with it.
+    /// The density-based solver runs it at any speed, shocks included; the pressure-based
+    /// solver runs it from Mach 0 to about 0.8, without shock capturing.
     IdealGas {
         /// Molar mass, kg/mol (dry air 0.028 964 7).
         #[serde(default = "EquationOfState::air_molar_mass")]
@@ -876,7 +877,8 @@ pub struct Continuum {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scalars: Vec<PassiveScalar>,
     /// How the density follows pressure and temperature: constant (incompressible flow) or an
-    /// ideal gas (compressible flow and shocks, with the density-based solver).
+    /// ideal gas (compressible flow: shocks with the density-based solver, subsonic flow to about
+    /// Mach 0.8 with the pressure-based one).
     #[serde(default, skip_serializing_if = "EquationOfState::is_constant_density")]
     pub equation_of_state: EquationOfState,
     /// The absolute pressure that every pressure of this physics (boundaries, initial pressure,
@@ -4282,7 +4284,7 @@ impl Setup {
                         }
                         if mat.non_newtonian.is_some() && !c.equation_of_state.is_constant_density() {
                             v.push(
-                                Issue::error(node.clone(), format!("material \"{m}\" is non-Newtonian, which the density-based (compressible) solver does not take"))
+                                Issue::error(node.clone(), format!("material \"{m}\" is non-Newtonian, which a physics with an ideal gas (a density that follows pressure and temperature) does not take"))
                                     .rule("physics.non_newtonian_compressible")
                                     .fix("Set the density constant", "physics.set", json!({"name": c.name, "equation_of_state": {"type": "constant_density"}})),
                             );
@@ -4854,7 +4856,7 @@ impl Setup {
             }
             if !c.equation_of_state.is_constant_density() {
                 v.push(
-                    Issue::error(dn.clone(), "this physics is an ideal gas for the density-based (compressible) solver and has a low-Mach density model too: pick one")
+                    Issue::error(dn.clone(), "this physics is an ideal gas (the density follows pressure and temperature) and has a low-Mach density model too: pick one")
                         .rule("density.two_models")
                         .fix("Keep the compressible ideal gas", "density.set", json!({"physics": c.name, "density": DensityModel::Constant})),
                 );

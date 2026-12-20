@@ -11,6 +11,23 @@ format or the command layer. The Windows package carries the newest version's no
 
 ### Added
 - **Windows installer.** Releases now carry `fluidcraft-<version>-windows-x64-setup.exe` next to the zip: it installs FluidCraft for your user only (no administrator rights) with Start-menu entries and an uninstaller, and is signed like the programs. The zip stays as the portable version.
+- **The pressure-based solver can let a gas compress (all-Mach solver, step 1).** Set the physics' **Density** to *Ideal gas*
+  and the finite-volume solver runs air from Mach 0 to about 0.8: the density follows the absolute pressure and the
+  temperature, the energy equation carries the pressure work and the heat of friction, and the pressure equation takes the
+  density's response to the pressure (SIMPLEC, with a pseudo-time term for steady runs; no pressure pin in time). Laminar flow
+  and k-ω SST, steady and transient; velocity inlets with a temperature, pressure outlets, walls with a temperature or a heat
+  flux. It has no shock capturing: the advisor warns from Mach 0.7 and offers the density-based solver, and offers the ideal gas
+  to a constant-density run at Mach 0.3 to 0.7. What needs a density of its own (gravity, radiation, scalars, mixtures, fires,
+  multiphase, non-Newtonian fluids, solids, zones, periodic pairs and interfaces, the turbulence models other than laminar and
+  k-ω SST) and the boundaries it does not take (flow-rate, total-pressure and free-stream inlets) are refused with the reason and
+  a one-click way out. Scenes get Density, Absolute pressure, Mach number, Total temperature, Total pressure and Viscosity. It
+  runs on the CPU (the GPU port follows). Checked in `fv/tests/compressible_pb.rs`, `compressible_pb_sst.rs` and
+  `compressible_case.rs` against Rayleigh flow, the closed tube's period and the Stokes–Kirchhoff absorption, Couette heating,
+  an isentropic nozzle, a laminar plate at Mach 0.05 to 0.8, k-ω SST turbulent plates at Mach 0.2, 0.5 and 0.8 (1.0 % from
+  the Turbulence Modeling Resource at Mach 0.2, 2.7 to 3.1 % below van Driest II), and the incompressible solver at low Mach
+  number (the DFG cylinder to 10⁻⁶, its vortex street to 4·10⁻⁵ at Mach 0.004; at Mach 0.06 and 0.2 the forces rise as the
+  square of the Mach number); six validation cases `fv-gas-*` hold the references and the numbers; see
+  [docs/models/compressible-pressure-based.md](docs/models/compressible-pressure-based.md).
 - **Free-surface (VOF) runs go to the GPU from Studio, scripts and MCP** when the body stays fixed. The same Run on row
   (Auto, GPU, CPU) now covers the free-surface solver: its steps run on the device that `kcs --gpu` used (7–10 times faster
   on the 4070 Ti), with laminar flow and k-ω SST, and the host's fields are read back at the end of each step. A case with a
@@ -127,6 +144,21 @@ format or the command layer. The Windows package carries the newest version's no
   command buffers and submissions, and nothing for the first one of a command buffer; read-backs, buffer writes, map and unmap and object creation do not grow). `cargo run --release -p fluidcraft-fv --features gpu --example gpu_leak_probe -- --list`.
 
 ### Changed
+- **k-ω SST takes the cell mean of its ω sources next to walls: the skin friction on a resolved wall was 4 to 5 % low and is now within about 1 % of the references.**
+  The production and the destruction of ω were taken at the cell centre, but in the viscous sublayer ω = 6ν/(β₁y²), and the mean of the destruction over the second cell of
+  a mesh that grows by 12 % per cell is about 1.5 times its centre value, so the solution made up for it with an ω 20 to 30 % too high in the buffer layer and a ν_t too low.
+  Both sources now carry the mean of ω² over the cell's extent in the wall distance, divided by its value at the centre (exact for ω ∝ 1/y² and for ω ∝ 1/y, so the log layer's balance is kept; 1 in wall cells and
+  in cells whose centre is not strictly inside the range of the cell's faces, so that rounding in a tie of two wall distances cannot change the choice). The pressure-based
+  solver and the density-based solver share it, on the CPU and on the GPU (`turb.wgsl`, `gas.wgsl`). C_f at x = 0.97 on NASA's TMR plate against TMR's 0.0027174: −0.37 % with the
+  first cell at y⁺ 1 (was −4.3 %), −0.05 % at y⁺ 0.25 (−2.2 %), −0.04 % at y⁺ 0.05 (−0.8 %), −1.05 % at y⁺ 2 (−5.1 %); the density-based plates at Mach 2 and 5 are within 0.7 % of the
+  Resource's CFL3D at every station (they were 4.7 to 5.2 % low at y⁺ 1); on the backward-facing step C_f is within 0.4 % of CFL3D ahead of the step (was 6 % low) and the
+  reattachment is 0.04 to 0.09 H shorter, x_r/H 6.36 (coarse) and 6.40 (fine) against the experiment's 6.26 ± 0.10 and CFL3D's 6.54. The Stanton number of the heated plate rose with
+  the friction and lies +3.4 to +9.5 % above Kays & Crawford's correlation with a resolved wall (it was −0.5 to +5.7 %), as far from Reynolds' analogy as before; the correlation
+  rests on a 1/5-power friction law that is 3 to 5 % below TMR's C_f. The heated channel's friction with a resolved wall is Dean's within 1 % (it was 4.5 to 5.1 % low; with the wall
+  function 4.2 and 8.5 % high, was 3.1 and 7.2 %), and the heated-water comparison with the direct numerical simulation of Modesti & Ceci moved from +7.9 % to +8.7 % (the band is 10 %). `fv-flat-plate-sst` and `ns-sst-flat-plate-2dzph` are validated now; the backward-facing step and the heated plate
+  keep their status. **Runs with k-ω SST change** wherever cells touch a wall (hull, DES and SAS runs included; not measured there; on the 30-row plate with wall functions or all y⁺ C_f moved
+  by 1.7 points); the fingerprints of the SST runs in the guard tests were taken again and the limits of the SST plate, backstep and heated-plate tests were set to the new measurements.
+  The Wilcox k-ω, Reynolds-stress and EARSM models keep their sources at the cell centre (a follow-up). `cargo xtask check` was not run for this change. See [VALIDATION.md](VALIDATION.md).
 - **The central part of the DES blend is plain central differencing too.** The hybrid scheme of detached-eddy simulation (Travin et al. 2000) blends central
   differencing with linear upwind by the upwind weight σ of the model, and its central part was the bounded central scheme that LES had until 0.12.0 (its changelog entry says the DES blend was left open): it
   goes to upwind at every local extremum of the velocity and so damps resolved eddies by the speed of the mean flow wherever σ is small. Plain central differencing

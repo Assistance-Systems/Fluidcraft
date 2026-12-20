@@ -908,6 +908,8 @@ impl Simple {
         };
         let mut res_u = [0.0; 3];
         let mut mats: Vec<LduMatrix> = Vec::with_capacity(3);
+        // a compressible gas: the viscous force that the dilatation adds (crate::allmach)
+        let dilatation = if self.density.as_ref().is_some_and(|d| d.compressible.is_some()) { self.dilatation_stress(&self.velocity_gradients()) } else { None };
         for i in 0..3 {
             let gu = crate::periodic::velocity_gradient(m, &self.u, i);
             self.u[i].update_boundary(m, Some(&gu));
@@ -925,6 +927,11 @@ impl Simple {
                 None => ops::convection(m, &conv_flux, &self.u[i], st.convection, Some(&gl)),
             };
             a.add(&ops::laplacian(m, &nu_f, &self.u[i], Some(&gu)));
+            if let Some(st) = &dilatation {
+                for c in 0..n {
+                    a.source[c] += vol[c] * st[c][i];
+                }
+            }
             if let Some(b) = &body {
                 for c in 0..n {
                     a.source[c] += vol[c] * b[c][i];
@@ -1124,13 +1131,25 @@ impl Simple {
         let p_old = self.p.cells.clone();
         let mut res_p = 0.0;
         let mut corr_flux = vec![0.0; m.mesh.n_faces()];
+        // a compressible gas: the density's response to the pressure joins the equation, which
+        // is then solved for the pressure linearised about the previous corrector's
+        // (p_star, f_star of the last corrector are what the mass fluxes are corrected with)
+        let compress = self.density.as_ref().is_some_and(|d| d.compressible.is_some());
+        let (mut f_star, mut p_star) = (Vec::new(), Vec::new());
         for k in 0..=st.non_orth_correctors {
             let gpk = grad::least_squares(m, &self.p);
             let mut a = ops::laplacian(m, &r_at_f, &self.p, Some(&gpk));
             for (s, d) in a.source.iter_mut().zip(&div_hbya) {
                 *s -= d;
             }
-            if !self.pressure_fixed {
+            if let Some(d) = self.density.as_ref().filter(|d| d.compressible.is_some()) {
+                let corr = ops::laplacian_flux(m, &r_at_f, &self.p, Some(&gpk));
+                f_star = (0..m.mesh.n_faces()).map(|f| flux_hbya[f] - corr[f] / d.faces[f]).collect();
+                p_star = self.p.cells.clone();
+                d.add_compressibility(m, &mut a, &self.p, &f_star, time);
+            }
+            // (a transient compressible gas has its mass in the time term: no level to pin)
+            if !self.pressure_fixed && !(compress && time.is_some()) {
                 // Pin the level of p in the first solved cell.
                 let c0 = self
                     .constraint
@@ -1145,7 +1164,8 @@ impl Simple {
             if let Some(k) = &self.constraint {
                 a.freeze(m, k.frozen(), &self.p.cells);
             }
-            let info = solve::pcg(&a, m, &mut self.p.cells, &ctl_p);
+            // the compressible gas's pressure equation is not symmetric
+            let info = if compress { solve::bicgstab(&a, m, &mut self.p.cells, &ctl_p) } else { solve::pcg(&a, m, &mut self.p.cells, &ctl_p) };
             if k == 0 {
                 res_p = info.initial_residual;
             }
@@ -1163,7 +1183,12 @@ impl Simple {
                 self.flux[ni + f] = 0.0;
             }
         }
-        if let Some(d) = self.density.as_mut() {
+        if compress {
+            if let Some(d) = self.density.as_mut() {
+                let extra = d.compressibility_correction(m, &self.p, &p_star, &f_star);
+                d.set_fluxes_with(&flux_hbya, &corr_flux, Some(&extra), &self.no_flux, ni, &mut self.flux);
+            }
+        } else if let Some(d) = self.density.as_mut() {
             d.set_fluxes(&flux_hbya, &corr_flux, &self.no_flux, ni, &mut self.flux);
         }
         for (p, old) in self.p.cells.iter_mut().zip(&p_old) {
@@ -1237,6 +1262,15 @@ impl Simple {
     /// skipped and keeps its fields.
     fn transport(&mut self, res_u: [f64; 3], res_p: f64, frozen: Option<Vec<bool>>) -> Residuals {
         let st = self.settings;
+        // A compressible gas: the density takes the new pressure (the mass fluxes were corrected
+        // with it), and the energy equation gets the pressure work and the viscous heating.
+        if self.density.as_ref().is_some_and(|d| d.compressible.is_some()) {
+            if let Some(d) = self.density.as_mut() {
+                d.set_pressure(&self.p);
+                d.update(&self.m, &self.scalars, 1.0);
+            }
+            self.set_energy_source();
+        }
         // 5. Turbulence, with the new fluxes and velocities.
         let mut res_t = [0.0; 2];
         let turb_flux = if self.turbulence.is_some() { self.convective_flux().into_owned() } else { vec![] };
@@ -1277,6 +1311,9 @@ impl Simple {
         // 7. Variable density: the density follows the new temperature and composition.
         if let Some(d) = self.density.as_mut() {
             let alpha = if self.transient.is_some() { 1.0 } else { d.relax };
+            if d.compressible.is_some() {
+                d.set_pressure(&self.p);
+            }
             d.update(&self.m, &self.scalars, alpha);
         }
         let m = &self.m;
@@ -1333,6 +1370,9 @@ impl Simple {
             }
             if let Some(d) = self.density.as_mut() {
                 d.old = None;
+                if d.compressible.is_some() {
+                    self.p.old = None;
+                }
             }
             if let Some(tb) = self.turbulence.as_mut() {
                 tb.drop_old();
@@ -1398,6 +1438,9 @@ impl Simple {
         }
         if let Some(d) = self.density.as_mut() {
             d.store_old();
+            if d.compressible.is_some() {
+                self.p.store_old();
+            }
         }
         if let Some(t) = self.turbulence.as_mut() {
             t.store_old();
@@ -1760,11 +1803,22 @@ impl Simple {
                 let nuw = self.turbulence.as_ref().map_or(nu, |t| t.wall_nu(f - ni, nu));
                 let nuw = self.laminar_viscosity.as_ref().map_or(nuw, |v| v.at_wall(f, nu, nuw));
                 let nuw = self.properties.as_ref().map_or(nuw, |p| p.at_wall(f, nu, nuw));
+                let nuw = self.gas_wall_nu(f, nu, nuw);
                 let turning = self.wall_spin.as_ref().map_or([0.0; 3], |w| fluidcraft_mesh::geom::cross(w[f - ni], n));
                 out.push((f, [0, 1, 2].map(|i| nuw * (du[i] - dun * n[i]) / dn + nuw * turning[i])));
             }
         }
         out
+    }
+
+    /// The viscosity of the momentum flux through wall face `f` of a compressible gas: `nuw`, the value for the
+    /// reference viscosity `nu`, with ν replaced by the wall's own μ(T_w)/ρ_ref. (The low-Mach variable-density
+    /// runs keep the reference ν at the wall, as they did.)
+    fn gas_wall_nu(&self, f: usize, nu: f64, nuw: f64) -> f64 {
+        match self.density.as_ref().filter(|d| d.compressible.is_some()) {
+            Some(d) => nuw - nu + d.mu_boundary[f - self.m.n_internal()],
+            None => nuw,
+        }
     }
 
     pub fn face_forces(&self, patches: &[&str]) -> Vec<(V3, V3)> {
@@ -1821,6 +1875,7 @@ impl Simple {
                 let nuw = self.turbulence.as_ref().map_or(nu, |t| t.wall_nu(f - ni, nu));
                 let nuw = self.laminar_viscosity.as_ref().map_or(nuw, |v| v.at_wall(f, nu, nuw));
                 let nuw = self.properties.as_ref().map_or(nuw, |p| p.at_wall(f, nu, nuw));
+                let nuw = self.gas_wall_nu(f, nu, nuw);
                 let mut force = [0, 1, 2].map(|i| pb * s[i] + nuw * du[i] / dn * area);
                 // A wall that turns as a rigid body (Ω): the shear stress is ν ∂(u − Ω × r)/∂n
                 // (a rigid rotation has no strain), which adds ν A Ω × n to the difference with

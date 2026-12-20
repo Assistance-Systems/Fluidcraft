@@ -785,8 +785,9 @@ pub fn run_details(c: &Case, r: &RunData, nb: bool) -> RunDetails {
 /// The finding for a gas flow too fast for a constant density (Mach 0.3 and up): the lattice
 /// Boltzmann and pressure-based solvers keep the density constant, so the result leaves out the
 /// density changes (a first look) and, from about Mach 0.7, the shock waves (not the real flow).
-/// The density-based solver lets the gas compress, but it is inviscid, laminar or k-ω SST with a
-/// wall-resolved mesh: that is its finding.
+/// The pressure-based solver with an ideal gas lets the gas compress: its finding is the shock
+/// waves from Mach 0.7. The density-based solver lets the gas compress too, but it is inviscid,
+/// laminar or k-ω SST with a wall-resolved mesh: that is its finding.
 fn mach_finding(c: &Case, nb: bool) -> Option<Finding> {
     use fluidcraft_case::regime::{gas_mach, INCOMPRESSIBLE_BELOW_MACH, SHOCKS_FROM_MACH};
     if matches!(c.solver.method, SolverMethod::FvDensity { .. }) {
@@ -825,6 +826,26 @@ fn mach_finding(c: &Case, nb: bool) -> Option<Finding> {
             )
         };
         return Some(Finding { severity: Severity::Info, message: message.into(), fix: Some(fix.into()) });
+    }
+    // the pressure-based solver with an ideal gas lets the gas compress; what it leaves out is the shock waves
+    if let Some(g) = crate::advice::gas(c) {
+        let m = g.mach.filter(|m| *m >= SHOCKS_FROM_MACH)?;
+        let (message, fix) = if nb {
+            (
+                format!(
+                    "Strømningen har Mach {}. Den trykkbaserte løseren lar gassen komprimere (ideell gass, med varmen fra trykkarbeid og friksjon), men den fanger ikke sjokkbølger: fra omtrent Mach {} kan et legeme få en lomme med overlydsstrømning og sjokkbølger, som denne løseren smører ut eller ikke får til å konvergere.",
+                    format!("{m:.2}").replace('.', ","),
+                    format!("{SHOCKS_FROM_MACH}").replace('.', ",")
+                ),
+                "Resultatet er ikke den virkelige strømningen ved denne farten: ikke bruk krefter og trykk fra denne kjøringen. Den tetthetsbaserte løseren får med sjokkbølgene. Under Mach 0,7 holder gassen i denne løseren.",
+            )
+        } else {
+            (
+                format!("The flow is at Mach {m:.2}. The pressure-based solver lets the gas compress (ideal gas, with the heat of the pressure work and of friction), but it has no shock capturing: from about Mach {SHOCKS_FROM_MACH} a body can get a pocket of supersonic flow with shock waves, which this solver smears or cannot settle."),
+                "The result is not the real flow at this speed: do not use forces or pressures from this run. The density-based solver captures the shock waves. Below Mach 0.7 the gas of this solver holds.",
+            )
+        };
+        return Some(Finding { severity: Severity::Warning, message, fix: Some(fix.into()) });
     }
     let s = crate::advice::stream(c)?;
     let m = gas_mach(s.speed, s.density).filter(|m| *m >= INCOMPRESSIBLE_BELOW_MACH)?;
@@ -1070,6 +1091,31 @@ mod tests {
         assert!(html.contains("Drag coefficient monitor") && html.contains("<svg") && html.contains("auto"));
         let nb = build(Inputs { case: &case, case_path: None, part_size: Some([0.3, 0.1, 0.1]), run: None, figures: vec![], lang: Lang::Nb, title: None, hidden_plots: vec![] });
         assert!(fluidcraft_report::html::render(&nb).contains("Innstillinger og hvor de kommer fra"));
+    }
+
+    #[test]
+    fn the_pressure_based_gas_is_a_finding_only_where_shock_waves_can_form() {
+        let mut case = Case::default();
+        case.solver.method = SolverMethod::FvRans { time: Default::default(), turbulence: Default::default() };
+        let all = |case: &Case, lang| build(Inputs { case, case_path: None, part_size: Some([0.3, 0.1, 0.1]), run: None, figures: vec![], lang, title: None, hidden_plots: vec![] }).findings;
+        let mach = |case: &Case, lang| all(case, lang).into_iter().find(|f| f.message.contains("Mach"));
+        // with a constant density, 150 m/s (Mach 0.44) leaves the density changes out
+        case.tunnel.speed = 150.0;
+        assert!(mach(&case, Lang::En).unwrap().message.contains("keeps the density constant"));
+        // with the gas on, the same speed is nothing to report, and the density is not called constant
+        // (as the command does: a physics the user touched is not rebuilt from the tunnel's inputs)
+        let edit = serde_json::from_value(serde_json::json!({"command": "physics.set", "name": "Fluid", "equation_of_state": {"type": "ideal_gas"}})).unwrap();
+        case.setup.apply(edit).unwrap();
+        assert!(!case.setup.physics.0[0].equation_of_state.is_constant_density());
+        assert!(mach(&case, Lang::En).is_none(), "{:?}", mach(&case, Lang::En));
+        // Mach 0.8 (272 m/s at 15 °C): shock waves can form and the solver does not capture them
+        case.tunnel.speed = 272.0;
+        let f = mach(&case, Lang::En).expect("Mach 0.8");
+        assert!(f.message.contains("Mach 0.80") && f.message.contains("no shock capturing") && !f.message.contains("density constant"), "{}", f.message);
+        assert!(matches!(f.severity, Severity::Warning) && f.fix.as_deref().unwrap().contains("do not use forces or pressures from this run"), "{f:?}");
+        let f = mach(&case, Lang::Nb).unwrap();
+        assert!(f.message.contains("Mach 0,80") && f.message.contains("fanger ikke sjokkbølger") && f.message.contains("Mach 0,7 "), "{}", f.message);
+        assert!(f.fix.as_deref().unwrap().contains("ikke bruk krefter og trykk"), "{:?}", f.fix);
     }
 
     #[test]

@@ -1958,14 +1958,19 @@ fn derived(s: &Session) -> Value {
     let re = o.speed * l / o.nu;
     let u_lat = fluidcraft::tunnel::lattice_speed(&o, size);
     let tau = 3.0 * u_lat * o.cells as f64 / re.max(1e-30) + 0.5;
-    // the lattice Boltzmann and pressure-based solvers keep the density constant: the Mach
+    // the lattice Boltzmann solver and the pressure-based solver with a constant density keep the density constant: the Mach
     // number says how far that holds (a case without an inlet, such as a drop, has no speed to
-    // take it from); the density-based solver's free stream has a Mach number of its own
-    use fluidcraft_case::regime::{gas_mach, is_gas, INCOMPRESSIBLE_BELOW_MACH};
+    // take it from); the density-based solver's free stream has a Mach number of its own, and so has the
+    // pressure-based solver's ideal gas (the speed over the gas's own speed of sound)
+    use fluidcraft_case::regime::{gas_mach, is_gas, INCOMPRESSIBLE_BELOW_MACH, SHOCKS_FROM_MACH};
     let stream = crate::advice::stream(&s.case);
-    let mach = stream.as_ref().filter(|f| f.speed != 0.0).and_then(|f| f.mach.or_else(|| gas_mach(f.speed, f.density)));
+    let gas = crate::advice::gas(&s.case);
+    let mach = stream.as_ref().filter(|f| f.speed != 0.0).and_then(|f| f.mach.or_else(|| gas.as_ref().and_then(|g| g.mach)).or_else(|| gas_mach(f.speed, f.density)));
     let compressible = stream.as_ref().is_some_and(|f| f.mach.is_some());
     let mach_note = match (&stream, mach) {
+        (_, Some(m)) if gas.is_some() && m < INCOMPRESSIBLE_BELOW_MACH => "ideal gas on the pressure-based solver: below Mach 0.3 the density hardly changes, and a constant density is faster",
+        (_, Some(m)) if gas.is_some() && m < SHOCKS_FROM_MACH => "compressible: the pressure-based solver lets the gas compress (an ideal gas with heat, up to about Mach 0.8); it has no shock capturing",
+        (_, Some(_)) if gas.is_some() => "compressible, with shock waves possible: the pressure-based solver does not capture them (the density-based solver does)",
         (_, Some(m)) if compressible && m < INCOMPRESSIBLE_BELOW_MACH => "compressible, but slow: below Mach 0.3 the density-based solver converges slowly and the pressure-based one does better",
         (_, Some(_)) if compressible => "compressible: the density-based solver lets the gas compress and captures shock waves (inviscid, laminar or k-ω SST flow)",
         (_, Some(m)) if m < INCOMPRESSIBLE_BELOW_MACH => "incompressible: a constant density holds",
