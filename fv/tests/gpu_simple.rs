@@ -245,6 +245,80 @@ fn channel_2d(n: usize, shape: CellShape, distort: f64) -> Simple {
 }
 
 #[test]
+fn pressure_options_reuse_only_within_a_corrector_loop() {
+    let Some(ctx) = device() else { return };
+    if !ctx.f64 {
+        assert!(std::env::var_os("FC_CQR_REQUIRE_DEVICE").is_none(), "FP64 required");
+        return;
+    }
+    for mixed in [false, true] {
+        for pinned in [false, true] {
+            let mut s = if pinned { cavity_2d(14, 0.01) } else { channel_2d(10, CellShape::Hex, 0.2) };
+            tight(&mut s, Precision::F64);
+            let mut refilled = gpu_for(&ctx, &s, Precision::F64, amg());
+            let mut reused = gpu_for(&ctx, &s, Precision::F64, amg());
+            let mut settings = AmgSettings::gpu();
+            settings.fuse_convert = mixed;
+            for g in [&mut refilled, &mut reused] {
+                g.options.pressure = if mixed { gpu::DeviceMethod::PcgAmgMixed(settings) } else { gpu::DeviceMethod::PcgAmg(settings) };
+            }
+            reused.reuse_pressure_amg = true;
+            let mut hits = 0;
+            // The single-solve iteration between longer loops must start cold.
+            for last in [2, 0, 1, 2] {
+                for g in [&mut refilled, &mut reused] {
+                    g.non_orth_correctors = last;
+                    g.try_iterate().unwrap();
+                    assert!(g.pressure_fallback.is_none(), "{:?}", g.pressure_fallback);
+                    assert_eq!(g.last_iteration().pressure_solves, last + 1);
+                }
+                assert_eq!(refilled.pressure_reuses, 0);
+                assert!(reused.pressure_reuses <= last);
+                hits += reused.pressure_reuses;
+                assert_eq!(refilled.last_iteration().pressure_iterations, reused.last_iteration().pressure_iterations);
+                refilled.to_host(&mut s).unwrap();
+                let (du, dp, df) = field_diff(&s, &reused);
+                assert!(du < 1e-11 && dp < 1e-11 && df < 1e-11, "reuse changed U/p/flux: {du:e} {dp:e} {df:e}");
+            }
+            assert!(hits > 0, "no reuse: pinned={pinned} mixed={mixed}");
+            // An already converged initial guess must not prime a reuse.
+            reused.linear.pressure = Controls { tolerance: 1e10, rel_tol: 0.0, max_iter: 100 };
+            reused.try_iterate().unwrap();
+            assert_eq!(reused.last_iteration().pressure_iterations[0], 0);
+            assert_eq!(reused.pressure_reuses, 0);
+        }
+    }
+}
+
+#[test]
+fn pressure_options_smoothers_match_cpu() {
+    let Some(ctx) = device() else { return };
+    if !ctx.f64 {
+        assert!(std::env::var_os("FC_CQR_REQUIRE_DEVICE").is_none(), "FP64 required");
+        return;
+    }
+    // More than 2048 cells so the test exercises the unfused fine level.
+    for mixed in [false, true] {
+        let mut s = channel_2d(36, CellShape::Hex, 0.15);
+        tight(&mut s, Precision::F64);
+        let mut settings = AmgSettings::gpu();
+        settings.smoother = solve::Smoother::chebyshev(1);
+        settings.fuse_convert = mixed;
+        let mut g = gpu_for(&ctx, &s, Precision::F64, settings);
+        g.options.pressure = if mixed { gpu::DeviceMethod::PcgAmgMixed(settings) } else { gpu::DeviceMethod::PcgAmg(settings) };
+        g.reuse_pressure_amg = true;
+        for _ in 0..3 {
+            cpu_iterate(&mut s);
+            g.try_iterate().unwrap();
+            assert!(g.pressure_fallback.is_none(), "{:?}", g.pressure_fallback);
+            let (du, dp, df) = field_diff(&s, &g);
+            let limit = tol(Precision::F64).fields;
+            assert!(du < limit && dp < limit && df < limit, "mixed={mixed} CPU error U/p/flux: {du:e} {dp:e} {df:e}");
+        }
+    }
+}
+
+#[test]
 fn cell_quality_remediation_matches_cpu() {
     let Some(ctx) = device() else { return };
     // A selected interior cell, its two rings and ordinary cells on one mesh.

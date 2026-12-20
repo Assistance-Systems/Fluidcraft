@@ -1219,6 +1219,14 @@ impl FvDevice {
     /// needs a read-back of its own to set up the coarsest level, so with several jobs the
     /// solves run one after the other. The arrays come back as numbers in the order of `around.read`.
     pub fn solve_with(&mut self, jobs: &[SolveJob], around: &SolveAround) -> Result<(Vec<SolveInfo>, Vec<Vec<f64>>), String> {
+        self.solve_with_inner(jobs, around, None)
+    }
+
+    /// Only SIMPLE's consecutive pressure correctors may supply a reuse
+    /// counter. All public solves recheck their coefficients unconditionally.
+    pub(super) fn solve_with_inner(
+        &mut self, jobs: &[SolveJob], around: &SolveAround, reuse: Option<&mut usize>,
+    ) -> Result<(Vec<SolveInfo>, Vec<Vec<f64>>), String> {
         for j in jobs {
             self.expect_matrix(j.a)?;
             self.expect("solution", j.x, self.n_cells(), 1)?;
@@ -1282,6 +1290,12 @@ impl FvDevice {
                 let w = self.work.as_mut().unwrap();
                 w.check_every = DEFAULT_BLOCK;
                 w.expect = expects[0];
+                if let Some(count) = reuse {
+                    if let Some((info, raw)) = w.repeat_pressure_amg(j.a, j.x, &j.c, j.method, &ar)? {
+                        *count += 1;
+                        return Ok((vec![info], raw));
+                    }
+                }
                 if let DeviceMethod::PcgAmg(st) = j.method {
                     // with the host's copy of the topology (FvDevice::attach_topology) or, without, the one
                     // the workspace reads back from the device

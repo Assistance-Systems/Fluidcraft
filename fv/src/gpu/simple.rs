@@ -213,6 +213,9 @@ pub struct GpuSimple {
     pub settings: Settings,
     pub linear: LinearControls,
     pub options: GpuSimpleOptions,
+    /// Reuse filled AMG levels within a single incompressible pressure loop.
+    /// Off by default. No hierarchy values are carried over to the next step.
+    pub reuse_pressure_amg: bool,
     /// The k-ω SST model (with its detached-eddy variants), when the case has one ([`GpuTurbulence`]).
     pub turb: Option<GpuTurbulence>,
     /// The Spalart–Allmaras model, when the case has it ([`GpuSa`]).
@@ -275,6 +278,11 @@ pub struct GpuSimple {
     info: IterationInfo,
     pub(crate) phase_stats: [super::GpuStats; 3],
     pub(crate) pressure_queued: usize,
+    /// Number of AMG fills avoided in the last successful outer iteration.
+    pub pressure_reuses: usize,
+    pub(crate) pressure_seconds: f64,
+    pub(crate) pressure_failures: usize,
+    pub(crate) pressure_max_residual: f64,
     times: PhaseTimes,
     iterations: usize,
 }
@@ -762,6 +770,11 @@ impl GpuSimple {
             info: IterationInfo::default(),
             phase_stats: Default::default(),
             pressure_queued: 0,
+            reuse_pressure_amg: false,
+            pressure_reuses: 0,
+            pressure_seconds: 0.0,
+            pressure_failures: 0,
+            pressure_max_residual: 0.0,
             times: PhaseTimes::default(),
             iterations: 0,
         };
@@ -1235,7 +1248,7 @@ impl GpuSimple {
     /// one, the corrected flux, pressure and velocity and the residual sums after it, in the
     /// submissions of the solve (`merged`; the plans are idempotent: see [`SolveAround`]).
     /// `Some(sums)` when the correction has been made.
-    fn solve_pressure(&mut self, last: bool, merged: bool) -> Result<(SolveInfo, Option<Vec<f64>>), String> {
+    fn solve_pressure(&mut self, last: bool, merged: bool, reuse: Option<&mut usize>) -> Result<(SolveInfo, Option<Vec<f64>>), String> {
         let c = self.linear.pressure;
         // a gas's pressure matrix is not symmetric: BiCGStab, and the residual sums wait for the energy equation
         let gas = self.gas.is_some();
@@ -1250,7 +1263,7 @@ impl GpuSimple {
         before.extend(&self.save_p);
         let around = SolveAround { before: merged.then_some(&before), after: (merged && last).then_some(&self.after_pressure), read: if merged && last && !gas { &[(&self.res, &self.res_stage)] } else { &[] } };
         let job = |m| SolveJob { a: &self.ap, x: &self.p.cells, method: m, c };
-        let (mut infos, mut read) = match self.dev.solve_with(&[job(method)], &around) {
+        let (mut infos, mut read) = match self.dev.solve_with_inner(&[job(method)], &around, reuse) {
             Err(e) if method.is_amg() => {
                 self.pressure_fallback = Some(e);
                 self.dev.solve_with(&[job(DeviceMethod::Pcg)], &around)?
@@ -1307,6 +1320,11 @@ impl GpuSimple {
 
         let after_momentum_stats = super::stats();
         // 3. the pressure equation
+        let pressure_start = Instant::now();
+        let mut pressure_reuses = 0;
+        let mut pressure_failures = 0;
+        let mut pressure_max_residual = 0.0_f64;
+        let mut previous_ready = false;
         let mut res_p = 0.0;
         let last = self.non_orth_correctors.min(7);
         let mut sums = None;
@@ -1321,7 +1339,19 @@ impl GpuSimple {
             if last != 0 && k < self.info.pressure_solves && self.dev.adaptive_block {
                 self.dev.expect_iterations(&self.p.cells, self.info.pressure_iterations[k]);
             }
-            let (r, s) = self.solve_pressure(k == last, merged)?;
+            // Between incompressible correctors r_at_f, geometry, boundary
+            // kinds and the pressure pin are fixed. grad(p) only changes the
+            // explicit source. Never infer coefficient equality across outer
+            // iterations, a failed solve, gas terms or a change of method.
+            let reuse = previous_ready.then_some(&mut pressure_reuses);
+            let (r, s) = self.solve_pressure(k == last, merged, reuse)?;
+            let ok = r.converged && r.initial_residual.is_finite() && r.final_residual.is_finite();
+            if !ok {
+                pressure_failures += 1;
+            }
+            pressure_max_residual = pressure_max_residual.max(r.final_residual.abs());
+            previous_ready = self.reuse_pressure_amg && self.gas.is_none() && self.pressure_fallback.is_none()
+                && self.options.pressure.is_amg() && ok && r.iterations > 0;
             if let Some(w) = self.dev.work.as_ref() {
                 pressure_queued += w.queued_iterations;
             }
@@ -1357,6 +1387,7 @@ impl GpuSimple {
         };
         self.phase(&mut t, |x| &mut x.correction, &mut times);
         let after_pressure_stats = super::stats();
+        let pressure_seconds = pressure_start.elapsed().as_secs_f64();
         // 4b. a gas: the state it takes from the corrected pressure and the temperature's source (the turbulence model, next, sees the
         // viscosity of this state; the density and the energy follow it, as on the host)
         let mut res_s = 0.0;
@@ -1398,6 +1429,10 @@ impl GpuSimple {
             super::stats().since(after_pressure_stats),
         ];
         self.pressure_queued = pressure_queued;
+        self.pressure_reuses = pressure_reuses;
+        self.pressure_seconds = pressure_seconds;
+        self.pressure_failures = pressure_failures;
+        self.pressure_max_residual = pressure_max_residual;
         self.times = times;
         self.iterations += 1;
         Ok(Residuals { u: res_u, p: res_p, continuity: sums[0] / total, turbulence: res_t, scalars: res_s })

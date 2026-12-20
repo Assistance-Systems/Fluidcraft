@@ -2,18 +2,21 @@
 # Run from a Linux checkout with bash scripts/test-cell-quality.sh [--sphere] [--gpu].
 # FC_CQR_EXTENDED=1 adds convection and restart checks to --gpu --sphere.
 # --dispatch runs the GPU dispatch regressions and the paired FP64 sphere benchmark.
+# --pressure measures intra-iteration AMG reuse, Chebyshev smoothing and mixed precision.
 # Works in WSL. Never starts OpenFOAM, changes a checkout or stops a running job.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 sphere=0
 gpu=0
 dispatch=0
+pressure=0
 for option in "$@"; do
     case "$option" in
         --sphere) sphere=1 ;;
         --gpu) gpu=1 ;;
         --dispatch) dispatch=1 ;;
-        *) echo "usage: bash scripts/test-cell-quality.sh [--sphere] [--gpu] | --dispatch" >&2; exit 2 ;;
+        --pressure) pressure=1 ;;
+        *) echo "usage: bash scripts/test-cell-quality.sh [--sphere] [--gpu] | --dispatch | --pressure" >&2; exit 2 ;;
     esac
 done
 # Best effort. A WSL distribution cannot see jobs in every other distribution.
@@ -41,7 +44,7 @@ export CARGO_BUILD_JOBS="${CQR_JOBS:-2}"
 export RAYON_NUM_THREADS="${CQR_THREADS:-2}"
 export CARGO_TARGET_DIR="${CQR_TARGET:-$HOME/.cache/fluidcraft/cqr-target}"
 export RUST_TEST_THREADS=1
-unset FC_CQR_REQUIRE_DEVICE FC_CQR_SPHERE_GPU FC_CQR_GPU_AB
+unset FC_CQR_REQUIRE_DEVICE FC_CQR_SPHERE_GPU FC_CQR_GPU_AB FC_CQR_GPU_PRESSURE
 logdir=$(mktemp -d "${TMPDIR:-/tmp}/fluidcraft-cqr.XXXXXXXX")
 echo "Test logs: $logdir"
 exec > >(tee "$logdir/run.log") 2>&1
@@ -52,6 +55,14 @@ test_cqr() {
     check_idle
     cargo test --locked --release "$@" -- --nocapture --test-threads=1
 }
+if (( pressure )); then
+    (( !gpu && !sphere && !dispatch )) || { echo 'Use --pressure on its own.' >&2; exit 2; }
+    export FC_CQR_REQUIRE_DEVICE=1
+    test_cqr -p fluidcraft-fv --features gpu --test gpu_simple pressure_options_
+    check_idle
+    FC_CQR_SPHERE_GPU=1 FC_CQR_GPU_PRESSURE=1 cargo test --locked --release -p fluidcraft-api --test sphere_fv cell_quality_remediation_sphere -- --ignored --exact --nocapture --test-threads=1
+    exit 0
+fi
 if (( dispatch )); then
     (( !gpu && !sphere )) || { echo 'Use --dispatch on its own.' >&2; exit 2; }
     export FC_CQR_REQUIRE_DEVICE=1

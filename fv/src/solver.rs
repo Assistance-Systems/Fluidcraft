@@ -164,6 +164,15 @@ pub struct GpuIterationStats<'a> {
     pub solves: crate::gpu::IterationInfo,
     /// Sum over pressure correctors, including queued iterations after convergence.
     pub pressure_queued: usize,
+    /// Wall time from pressure assembly through flow correction, with no extra waits.
+    pub pressure_seconds: f64,
+    /// Successful reuses of a filled hierarchy inside this iteration.
+    pub pressure_reuses: usize,
+    /// Correctors missing tolerance or reporting a non-finite residual.
+    pub pressure_failures: usize,
+    pub pressure_max_residual: f64,
+    /// Dispatch count of the actual mixed-precision CG program, zero if absent.
+    pub mixed_dispatches: usize,
     pub pressure_fallback: Option<&'a str>,
 }
 
@@ -193,6 +202,8 @@ struct GpuLink {
 #[cfg(feature = "gpu")]
 struct GpuWanted {
     mixed: bool,
+    pressure: crate::solve::AmgSettings,
+    reuse_pressure_amg: bool,
 }
 
 /// The numerics a finite-volume solver was built with (the automatic ones).
@@ -582,7 +593,8 @@ impl FvSolver {
         })();
         match tried {
             Ok((name, dev)) => {
-                self.gpu = GpuLink { wanted: Some(GpuWanted { mixed }), parked: Some(dev), adapter: name.clone(), ..GpuLink::default() };
+                let wanted = GpuWanted { mixed, pressure: crate::solve::AmgSettings::gpu(), reuse_pressure_amg: false };
+                self.gpu = GpuLink { wanted: Some(wanted), parked: Some(dev), adapter: name.clone(), ..GpuLink::default() };
                 Ok(name)
             }
             Err(why) => {
@@ -600,6 +612,21 @@ impl FvSolver {
         dev.set_dispatch_options(trim_blocks, group_colours)
     }
 
+    /// Choose the GPU pressure preconditioner after use_gpu, before the first
+    /// step. The pressure matrix, CG solution and stopping test remain f64.
+    /// Reuse applies only to successive non-orthogonal correctors.
+    #[cfg(feature = "gpu")]
+    pub fn set_gpu_pressure_options(&mut self, pressure: crate::solve::AmgSettings, reuse: bool) -> Result<(), String> {
+        let why = "select GPU pressure options immediately after use_gpu";
+        if self.gpu.parked.is_none() {
+            return Err(why.into());
+        }
+        let wanted = self.gpu.wanted.as_mut().ok_or(why)?;
+        wanted.pressure = pressure;
+        wanted.reuse_pressure_amg = reuse;
+        Ok(())
+    }
+
     /// Last successful outer iteration, excluding the host snapshot at end_step.
     #[cfg(feature = "gpu")]
     pub fn gpu_iteration_stats(&self) -> Option<GpuIterationStats<'_>> {
@@ -612,6 +639,11 @@ impl FvSolver {
             momentum, pressure, models,
             solves: g.last_iteration(),
             pressure_queued: g.pressure_queued,
+            pressure_seconds: g.pressure_seconds,
+            pressure_reuses: g.pressure_reuses,
+            pressure_failures: g.pressure_failures,
+            pressure_max_residual: g.pressure_max_residual,
+            mixed_dispatches: g.dev.work.as_ref().map_or(0, |w| w.mixed_dispatches()),
             pressure_fallback: g.pressure_fallback.as_deref(),
         })
     }
@@ -631,14 +663,20 @@ impl FvSolver {
     /// Make the device's solver from the host's fields if there is none yet.
     #[cfg(feature = "gpu")]
     fn gpu_ensure(&mut self) {
-        if self.gpu.wanted.is_none() || self.gpu.dev.is_some() {
+        let Some(wanted) = &self.gpu.wanted else { return };
+        if self.gpu.dev.is_some() {
             return;
         }
         let Some(dev) = self.gpu.parked.take() else { return };
-        let mixed = self.gpu.wanted.as_ref().is_some_and(|w| w.mixed);
         match crate::gpu::GpuSimple::from_device(dev, &self.flow) {
             Ok(mut g) => {
-                g.options.pressure = crate::gpu::DeviceMethod::amg(mixed);
+                use crate::gpu::DeviceMethod;
+                g.options.pressure = if wanted.mixed {
+                    DeviceMethod::PcgAmgMixed(wanted.pressure)
+                } else {
+                    DeviceMethod::PcgAmg(wanted.pressure)
+                };
+                g.reuse_pressure_amg = wanted.reuse_pressure_amg;
                 self.gpu.dev = Some(g);
             }
             Err(e) => self.gpu_fall_back(format!("the solver could not be made on the GPU ({e})")),

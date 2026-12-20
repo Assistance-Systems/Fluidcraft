@@ -45,7 +45,7 @@ use super::context::{read_staging, GpuContext};
 use super::field::{DeviceMatrix, GpuArray};
 use super::geom::pack;
 use super::kernels::{slot, AMG_STORAGE_BUFFERS, N_SCALARS};
-use super::krylov::{run_jobs_from, Around, Job};
+use super::krylov::{run_jobs_from, Around, DeviceMethod, Job};
 use super::work::{dispatch_dims, Work};
 use crate::amg::{self, AmgSettings, Real, FLIP_LIMIT};
 use crate::matrix::LduMatrix;
@@ -205,6 +205,49 @@ impl Work {
             }
             Err(e) => Err(e),
         }
+    }
+
+    fn pressure_hierarchy(&mut self, mixed: bool) -> Option<&mut DevAmg> {
+        if mixed {
+            self.mixed.as_mut()?.w32.damg.as_mut()
+        } else {
+            self.damg.as_mut()
+        }
+    }
+
+    /// Only for the immediately following non-orthogonal corrector. The caller
+    /// guarantees the same coefficients and no intervening solve. Reload A, b
+    /// and x, including the new explicit pressure correction, but keep all level
+    /// values, the coarse inverse and the program of the preceding solve.
+    pub(super) fn repeat_pressure_amg(
+        &mut self, a: &DeviceMatrix, x: &GpuArray, c: &Controls, method: DeviceMethod, around: &Around,
+    ) -> Result<Option<(SolveInfo, Vec<Vec<u8>>)>, String> {
+        let (mixed, st) = match method {
+            DeviceMethod::PcgAmg(s) => (false, s.clamped()),
+            DeviceMethod::PcgAmgMixed(s) => (self.prec == super::Precision::F64, s.clamped()),
+            _ => return Ok(None),
+        };
+        self.check_device_args(a, x)?;
+        let Some(d) = self.pressure_hierarchy(mixed) else { return Ok(None) };
+        // A direct level may have switched to sweeps (singular or no inverse
+        // built at startup). In that case take the ordinary setup path.
+        if d.solves == 0 || d.set != st || d.g.prog.as_ref().is_none_or(|(key, _)| *key != prog_key(&st, d.s.direct)) {
+            return Ok(None);
+        }
+        let cached = d.g.prog.take().unwrap();
+        let t = Instant::now();
+        let job = Job { prog: &cached.1, c: *c, mean: None, load: Some((a, x)), store: Some(x) };
+        // No host decision about coarsening is needed. Queue the residual
+        // and first CG block together, with the usual ACTIVE guards.
+        let result = run_jobs_from(&mut [&mut *self], &[job], around, None);
+        let elapsed = t.elapsed().as_secs_f64();
+        let d = self.pressure_hierarchy(mixed).unwrap();
+        d.g.prog = Some(cached);
+        let (mut infos, extras) = result?;
+        d.solves += 1;
+        amg::note(|t| t.solves += 1);
+        self.amg_times = super::work::AmgTimes { solve: elapsed, ..Default::default() };
+        Ok(Some((infos.remove(0), extras)))
     }
 
     /// The number of the CPU structure the hierarchy of the last [`Work::solve_device_amg`] was

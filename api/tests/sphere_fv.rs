@@ -215,16 +215,30 @@ fn cell_quality_remediation_sphere() {
     let (setup, region, mesh) = sphere_inputs(speed, "k_omega_sst", 0.5);
     let n = mesh.n_cells();
     let mut reference = None;
-    let compare = gpu && std::env::var("FC_CQR_GPU_AB").as_deref() == Ok("1");
+    let dispatch = gpu && std::env::var("FC_CQR_GPU_AB").as_deref() == Ok("1");
+    let pressure = gpu && std::env::var("FC_CQR_GPU_PRESSURE").as_deref() == Ok("1");
+    assert!(!(dispatch && pressure), "choose one GPU comparison");
+    let compare = dispatch || pressure;
     // First run is the usual CQR-off case. All timed variants use CQR on.
     // Reverse the second pass to balance a linear drift in machine load.
-    let variants = ["reference", "short", "grouped", "both"];
-    let order = [0usize, 0, 1, 2, 3, 3, 2, 1, 0];
-    let mut samples: [Vec<f64>; 4] = Default::default();
-    let mut baseline: Option<Vec<Vec<f64>>> = None;
+    // All pressure variants use the same short blocks and grouped colours.
+    // Compare reuse alone before varying the preconditioner with reuse on.
+    let variants: &[&str] = if pressure {
+        &["gs64", "reuse64", "cheb64", "gs_mixed", "cheb_mixed"]
+    } else {
+        &["reference", "short", "grouped", "both"]
+    };
+    let order = std::iter::once(0).chain(0..variants.len()).chain((0..variants.len()).rev());
+    let mut samples = vec![Vec::<f64>::new(); variants.len()];
+    let mut pressure_samples = samples.clone();
+    let mut states: Vec<Option<Vec<Vec<f64>>>> = vec![None; variants.len()];
+    let mut failures = vec![0usize; variants.len()];
+    let mut screened = vec![true; variants.len()];
     let mut adapter = None;
     let mut worst = 0.0_f64;
-    for (run, &variant) in order.iter().take(if compare { order.len() } else { 2 }).enumerate() {
+    for (run, variant) in order.take(if compare { 1 + 2 * variants.len() } else { 2 }).enumerate() {
+        let mixed = pressure && matches!(variant, 3 | 4);
+        let reuse = pressure && variant != 0;
         let enabled = run != 0;
         let input = mesh.clone();
         let mut s = fluidcraft_fv::solver::FvSolver::new(&setup, &region, input).unwrap();
@@ -241,12 +255,21 @@ fn cell_quality_remediation_sphere() {
             println!("{}", q.summary());
         }
         if gpu {
-            let name = s.use_gpu(false, false).expect("sphere needs a hardware GPU supporting f64");
+            let name = s.use_gpu(mixed, false).expect("sphere needs a hardware GPU supporting f64");
             assert_eq!(adapter.get_or_insert_with(|| name.clone()).as_str(), name.as_str(), "GPU changed");
             if run < 2 {
                 println!("device: {name}");
             }
-            if compare {
+            if pressure {
+                use fluidcraft_fv::solve::{AmgSettings, Smoother};
+                s.set_gpu_dispatch_options(true, true).unwrap();
+                let mut settings = AmgSettings::gpu();
+                if matches!(variant, 2 | 4) {
+                    settings.smoother = Smoother::chebyshev(1);
+                }
+                settings.fuse_convert = mixed;
+                s.set_gpu_pressure_options(settings, reuse).unwrap();
+            } else if dispatch {
                 s.set_gpu_dispatch_options(variant & 1 != 0, variant & 2 != 0).unwrap();
             }
         }
@@ -258,6 +281,10 @@ fn cell_quality_remediation_sphere() {
         let mut end_reads = 0;
         let mut phases = [0u64; 3];
         let (mut pressure_done, mut pressure_queued) = (0usize, 0usize);
+        let mut pressure_seconds = 0.0;
+        let mut reuses = 0;
+        let mut pressure_reads = 0;
+        let mut max_residual = 0.0_f64;
         let mut drag_history = Vec::new();
         let mut speed_history = Vec::new();
         let mut continuity = Vec::new();
@@ -288,7 +315,15 @@ fn cell_quality_remediation_sphere() {
                         println!("AMG fallback: {reason}");
                     }
                 }
+                if pressure && enabled {
+                    assert_eq!(phase.mixed_dispatches > 0, mixed, "incorrect pressure precision at {i}");
+                    failures[variant] += phase.pressure_failures;
+                    max_residual = max_residual.max(phase.pressure_max_residual);
+                }
                 if i >= 10 {
+                    pressure_seconds += phase.pressure_seconds;
+                    reuses += phase.pressure_reuses;
+                    pressure_reads += phase.pressure.readbacks;
                     phases[0] += phase.momentum.dispatches;
                     phases[1] += phase.pressure.dispatches;
                     phases[2] += phase.models.dispatches;
@@ -342,19 +377,43 @@ fn cell_quality_remediation_sphere() {
         if compare && enabled {
             let mut state = dispatch_state(&s, drag_history, speed_history);
             state.push(continuity);
-            let err = if let Some(previous) = &baseline {
-                dispatch_error(previous, &state)
-            } else {
-                assert_eq!(dispatch_error(&state, &state), 0.0);
-                baseline = Some(state);
-                0.0
-            };
-            worst = worst.max(err);
+            let reference = states[0].as_ref().unwrap_or(&state);
+            let err = dispatch_error(reference, &state);
             samples[variant].push(step_ms);
-            println!(
-                "dispatch run={run} variant={} warm_ms={step_ms:.3} calls={:.1} reads={:.2} max_scaled_error={err:.3e}",
-                variants[variant], warm_dispatches as f64 / warm, warm_reads as f64 / warm,
-            );
+            if pressure {
+                assert_eq!(reuses > 0, reuse, "unexpected reuse count for {}", variants[variant]);
+                let ms = pressure_seconds * 1000.0 / warm;
+                pressure_samples[variant].push(ms);
+                let repeat = states[variant].as_ref().map_or(0.0, |first| dispatch_error(first, &state));
+                worst = worst.max(repeat);
+                // Reuse changes no arithmetic. A different preconditioner can
+                // stop on a different iteration at the same linear tolerance.
+                if variant <= 1 {
+                    worst = worst.max(err);
+                }
+                let peak_delta = |k: usize| reference[k].iter().zip(&state[k])
+                    .map(|(x, y)| (x - y).abs()).fold(0.0_f64, f64::max);
+                let cd_delta = peak_delta(0);
+                let speed_delta = peak_delta(1);
+                let div_ratio = reference.last().unwrap().iter().zip(state.last().unwrap())
+                    .map(|(x, y)| y / x.max(1e-15)).fold(0.0_f64, f64::max);
+                // Exploratory physical screen only. The full field error is
+                // reported separately. This is not a validation of accuracy.
+                screened[variant] &= cd_delta <= 0.002 && speed_delta <= 0.01 * speed && div_ratio <= 1.25;
+                println!(
+                    "pressure run={run} variant={} warm_ms={step_ms:.3} pressure_ms={ms:.3} pressure_reads={:.2} reuse_per_step={:.2} failures_so_far={} max_residual={max_residual:.3e} cd_delta={cd_delta:.4e} speed_delta={speed_delta:.4e} div_ratio={div_ratio:.3} max_scaled_error={err:.3e} repeat_error={repeat:.3e}",
+                    variants[variant], pressure_reads as f64 / warm, reuses as f64 / warm, failures[variant],
+                );
+            } else {
+                worst = worst.max(err);
+                println!(
+                    "dispatch run={run} variant={} warm_ms={step_ms:.3} calls={:.1} reads={:.2} max_scaled_error={err:.3e}",
+                    variants[variant], warm_dispatches as f64 / warm, warm_reads as f64 / warm,
+                );
+            }
+            if states[variant].is_none() && (pressure || variant == 0) {
+                states[variant] = Some(state);
+            }
         }
         if run >= 2 {
             continue;
@@ -369,14 +428,33 @@ fn cell_quality_remediation_sphere() {
         );
     }
     if compare {
-        assert!(worst <= 1e-8, "dispatch variants disagree by {worst:e}, discard timings");
+        assert!(worst <= 1e-8, "same-method GPU results disagree by {worst:e}, discard timings");
         let mean = |v: &[f64]| (v[0] + v[1]) * 0.5;
         assert!(samples.iter().all(|v| v.len() == 2));
         let reference_ms = mean(&samples[0]);
-        for (label, v) in variants.iter().zip(&samples) {
+        for (i, (label, v)) in variants.iter().zip(&samples).enumerate() {
             let ms = mean(v);
-            println!("dispatch_summary variant={label} first_ms={:.3} second_ms={:.3} mean_ms={ms:.3} speedup={:.4}", v[0], v[1], reference_ms / ms);
+            if pressure {
+                let p = mean(&pressure_samples[i]);
+                let status = if failures[i] != 0 || failures[0] != 0 {
+                    "unconverged"
+                } else if i <= 1 {
+                    "same_method"
+                } else if screened[i] {
+                    "preliminary"
+                } else {
+                    "review"
+                };
+                println!("pressure_summary variant={label} first_ms={:.3} second_ms={:.3} mean_ms={ms:.3} pressure_ms={p:.3} failures={} status={status}", v[0], v[1], failures[i]);
+            } else {
+                println!("dispatch_summary variant={label} first_ms={:.3} second_ms={:.3} mean_ms={ms:.3} speedup={:.4}", v[0], v[1], reference_ms / ms);
+            }
         }
-        println!("dispatch_checks passed runs=8 max_scaled_error={worst:.3e}");
+        if pressure {
+            assert!(failures.iter().all(|&n| n == 0), "pressure solves missed tolerance, discard timings: {failures:?}");
+            println!("pressure_checks passed runs=10 same_method_error={worst:.3e} (review changed methods separately)");
+        } else {
+            println!("dispatch_checks passed runs=8 max_scaled_error={worst:.3e}");
+        }
     }
 }
