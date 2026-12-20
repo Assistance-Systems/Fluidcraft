@@ -36,7 +36,8 @@ nothing changes; the lattice Boltzmann solver has no gas.
    condition. A wall holds the gas, and its viscosity is the gas's at the wall's temperature.
 5. Laminar flow or **k-ω SST** with the mesh resolved to the wall (first cell at y⁺ of about 1).
    The model carries k and ω without the density, and takes the gas's molecular viscosity cell by
-   cell. It is not validated with the gas yet (see below).
+   cell; on the flat plate that costs less than half a per cent of the friction up to Mach 0.8
+   (see below).
 
 A steady run uses SIMPLEC with a momentum under-relaxation of 0.9 and a pseudo-time term on the
 density's response (a sound transit time over five): the steady gas settles at Mach 0.8. A run in
@@ -66,7 +67,7 @@ For the kinematic pressure p (the gauge pressure over a reference density ρ_ref
 density     ρ/ρ_ref = (P_ref + ρ_ref p) / (ρ_ref R T)             ψ = ∂(ρ/ρ_ref)/∂p = 1/(R T)
 mass        ∂ρ/∂t + ∇·(ρ u) = 0                                   (pressure equation: ψ ∂p/∂t terms and ψ u·∇p convection)
 momentum    ∂(ρu)/∂t + ∇·(ρ u u) = −∇P + ∇·(μ [∇u + ∇uᵀ − ⅔ (∇·u) I])
-energy      ρ c_p DT/Dt = ∇·(k ∇T) + Dp/Dt + Φ_v,   Φ_v = μ (2 S:S − ⅔ (∇·u)²),   k = μ(T) c_p / Pr
+energy      ρ c_p DT/Dt = ∇·(k ∇T) + Dp/Dt + Φ,   Φ = μ_eff (2 S:S − ⅔ (∇·u)²),   k = μ(T) c_p / Pr
 ```
 
 * The pressure equation is the SIMPLEC pressure correction with the mass flux's change with the
@@ -78,6 +79,10 @@ energy      ρ c_p DT/Dt = ∇·(k ∇T) + Dp/Dt + Φ_v,   Φ_v = μ (2 S:S − 
   and **not conservative across a shock**; that is why shocks are not captured.
 * The conduction is the laminar viscosity's law over a constant Prandtl number (0.71 for air, or
   the material's), plus ρ ν_t/Pr_t of the turbulence model (Pr_t 0.9).
+* The friction heats with the effective viscosity μ_eff = μ + μ_t: the work of the Reynolds
+  stress that the eddy viscosity stands for heats the gas as the work of the molecular stress
+  does. With the molecular viscosity alone a turbulent boundary layer recovers half the
+  temperature rise of the friction.
 
 ## What it is checked against
 
@@ -111,9 +116,16 @@ five minutes in all); the validation cases come with the next change.
   Turek's published values (C_D 5.5795, Δp 0.11752) to 0.5 % on this mesh; the lid-driven cavity at
   Re 100 with isothermal walls agrees to 2.6·10⁻⁷.
 
-**Not checked yet:** k-ω SST with the gas (the turbulent plate of the Turbulence Modeling
-Resource at Mach 0.2 is the case), a transient run with a real mean flow (the cylinder's vortex
-street at a low Mach number), and the GPU.
+* **k-ω SST with the gas, a turbulent flat plate** (the Turbulence Modeling Resource's layout
+  and free stream, 5 million per metre, adiabatic, 76 × 80 cells, first cell at y⁺ about 1): at
+  Mach 0.2 the friction at x = 0.97 is 1.0 % below the Resource's value, and between Re_θ 5000 and
+  12 000 the model is 2.7 % below van Driest II's correlation at Mach 0.2, 2.8 % at 0.5 and 3.1 %
+  at 0.8: the fall of the friction with the Mach number follows the correlation to 0.4 points
+  (the density-based solver is 2.4 % below it at Mach 2). The wall's temperature rise is 98 % of
+  the recovery factor 0.89's. That is the cost of carrying k and ω without the density.
+
+**Not checked yet:** a transient run with a real mean flow (the cylinder's vortex street at a low
+Mach number), and the GPU.
 
 ## Limits
 

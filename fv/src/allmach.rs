@@ -8,10 +8,12 @@
 //!
 //! * **Energy.** The temperature equation r DT/Dt = ∇·((k/(ρ_ref c_p) + r ν_t/Pr_t) ∇T) +
 //!   (∂p/∂t + u·∇p)/c_p + Φ_v/(ρ_ref c_p) in the static temperature, with the pressure work of
-//!   the kinematic pressure p and the viscous heating Φ_v = μ (2 S:S − ⅔ (∇·u)²) of the laminar
-//!   viscosity (the turbulent dissipation is not added). It is the enthalpy equation of a
-//!   calorically perfect gas, exact for smooth flow; across a shock it is not conservative
-//!   (step 2 of the all-Mach solver moves to a conservative form).
+//!   the kinematic pressure p and the viscous heating Φ = μ_eff (2 S:S − ⅔ (∇·u)²) of the effective
+//!   viscosity μ_eff = μ + μ_t (the work of the Reynolds stress that the eddy viscosity stands for
+//!   heats the gas, as the work of the molecular stress does: with the molecular viscosity alone a
+//!   turbulent boundary layer recovers half the temperature rise of friction). It is the enthalpy
+//!   equation of a calorically perfect gas, exact for smooth flow; across a shock it is not
+//!   conservative (step 2 of the all-Mach solver moves to a conservative form).
 //! * **Stress.** The viscous force of the Navier–Stokes equations is ∇·(μ [∇u + (∇u)ᵀ −
 //!   ⅔ (∇·u) I]); the momentum matrix holds μ ∇u, and the rest, ∇·(μ [(∇u)ᵀ − ⅔ θ I]) =
 //!   ∇μ·(∇u) + (μ/3) ∇θ − ⅔ θ ∇μ with the dilatation θ = ∇·u, is an explicit source. The
@@ -74,9 +76,10 @@ impl Simple {
     }
 
     /// Set the pressure work and the viscous heating of the temperature of a compressible gas,
-    /// per unit volume and time in every cell (K/s): (∂p/∂t + u·∇p)/c_p + Φ_v/(ρ_ref c_p), with
-    /// the viscous heating Φ_v = μ (2 S:S − ⅔ (∇·u)²) from the latest velocities and ∂p/∂t from
-    /// the time scheme of the run (zero in a steady run).
+    /// per unit volume and time in every cell (K/s): (∂p/∂t + u·∇p)/c_p + Φ/(ρ_ref c_p), with the
+    /// viscous heating Φ = (μ + μ_t) (2 S:S − ⅔ (∇·u)²) from the latest velocities and the
+    /// turbulence model's eddy viscosity (none without a model) and ∂p/∂t from the time scheme
+    /// of the run (zero in a steady run).
     pub(crate) fn set_energy_source(&mut self) {
         let Some(d) = &self.density else { return };
         let Some(gas) = d.compressible else { return };
@@ -92,6 +95,7 @@ impl Simple {
             Some((t.dt, c0, c1, c2, old.clone(), self.p.old_old.clone()))
         });
         let mu = &d.mu;
+        let nut = self.turbulence.as_ref().map(|t| t.nut());
         let cs: Vec<f64> = (0..n)
             .map(|c| {
                 let grad_u = |i: usize, j: usize| g[i][c][j];
@@ -102,8 +106,10 @@ impl Simple {
                         ss += s * s;
                     }
                 }
-                // μ is over ρ_ref here (kinematic): Φ_v/(ρ_ref c_p) = (μ/ρ_ref)(…)/c_p
-                let heating = mu[c] * (2.0 * ss - 2.0 / 3.0 * theta[c] * theta[c]);
+                // μ is over ρ_ref here (kinematic): Φ/(ρ_ref c_p) = (μ_eff/ρ_ref)(…)/c_p
+                // μ_t over ρ_ref is r ν_t
+                let mu_eff = mu[c] + nut.map_or(0.0, |n| d.cells[c] * n[c]);
+                let heating = mu_eff * (2.0 * ss - 2.0 / 3.0 * theta[c] * theta[c]);
                 let u = [self.u[0].cells[c], self.u[1].cells[c], self.u[2].cells[c]];
                 let dpdt = match &ddt {
                     Some((dt, c0, c1, c2, old, old_old)) => (c0 * self.p.cells[c] - c1 * old[c] + old_old.as_ref().map_or(0.0, |oo| c2 * oo[c])) / dt,

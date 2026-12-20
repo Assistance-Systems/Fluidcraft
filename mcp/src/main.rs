@@ -41,8 +41,6 @@ solver: an ideal gas, steady or transient (physics_set {name, time: transient}: 
 laminar}: walls hold the gas and take a temperature or heat flux, forces add friction, scenes
 get Wall heat flux, Wall shear stress and Wall temperature); make the inlet a free stream with
 boundary_set {region, name, kind: {type: free_stream, mach, direction, temperature}}.
-For subsonic air with heat and density changes (Mach 0.3 to 0.8, no shock waves) keep the RANS solver and set
-physics_set {name, equation_of_state: {type: ideal_gas}}: velocity inlet, pressure outlet, laminar or k-ω SST.
 A case is a tree of named objects, as in FluidCraft Studio's simulation tree: meshes, the
 solver, stopping criteria, reports, monitors and scenes. case_get shows all of it.
 Work with the best-practice advisor: advice_list before run_start and after the run; apply its
