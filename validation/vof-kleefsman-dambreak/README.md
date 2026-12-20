@@ -48,20 +48,22 @@ python3 scripts/plot_kleefsman_dambreak.py out/history_h50.0.csv
 ```
 
 `results/kleefsman-dambreak/` has the two runs: h = 80 mm (27 700 cells, 3 s, about 20 minutes on
-4 cores) and h = 50 mm (89 500 cells, stopped at 1.23 s, 40 minutes for that part).
+4 cores) and h = 50 mm (89 500 cells, stopped at 1.23 s, 40 minutes for that part). The h = 30 mm run
+(973 600 cells, 14 200 steps to 2.5 s, 3.5 hours with `--gpu` on an RTX 4070 Ti) was run on the
+author's PC; its numbers are in the table, its history file (2 226 rows) is not in the repository.
 
 ## Result (status: partial)
 
-| | measured | h = 80 mm | h = 50 mm |
-|---|---|---|---|
-| H1 above 50 mm (s) | 0.250 | 0.255 | 0.258 |
-| H2 above 50 mm (s) | 0.406 | 0.408 | 0.397 |
-| H3 above 50 mm (s) | 0.933 | 0.993 | 0.952 |
-| H4 below 0.40 m (s) | 0.585 | 0.583 | 0.599 |
-| P1 peak, 20 ms mean (kPa) | 9.86 | 7.57 | 9.54 |
-| P2 peak (kPa) | 7.62 | 4.93 | 6.78 |
-| P3 peak (kPa) | 6.32 | 3.01 | 3.61 |
-| P4 peak (kPa) | 6.89 | 2.13 | 1.74 |
+| | measured | h = 80 mm | h = 50 mm | h = 30 mm |
+|---|---|---|---|---|
+| H1 above 50 mm (s) | 0.250 | 0.255 | 0.258 | 0.256 |
+| H2 above 50 mm (s) | 0.406 | 0.408 | 0.397 | 0.398 |
+| H3 above 50 mm (s) | 0.933 | 0.993 | 0.952 | 0.859 |
+| H4 below 0.40 m (s) | 0.585 | 0.583 | 0.599 | 0.607 |
+| P1 peak, 20 ms mean (kPa) | 9.86 | 7.57 | 9.54 | 10.89 |
+| P2 peak (kPa) | 7.62 | 4.93 | 6.78 | 7.50 |
+| P3 peak (kPa) | 6.32 | 3.01 | 3.61 | 4.24 |
+| P4 peak (kPa) | 6.89 | 2.13 | 1.74 | 2.70 |
 
 * The release and the front are right on both grids: the water arrives at the four probes within
   0.01 s (H3 within 0.06 s on 80 mm, 0.02 s on 50 mm), and the reservoir level H4 follows the
@@ -72,24 +74,31 @@ python3 scripts/plot_kleefsman_dambreak.py out/history_h50.0.csv
 * The sensors higher on the front (P3, P4) read 25 to 60 % of the measured peak on both grids,
   and the peak does not converge on these two grids. The measured peak is a very short blow when
   the water hits the sensor and is thrown up the front of the box; a laminar, sharp-interface
-  computation with 5 cm cells smears it (Kleefsman used about 14 mm cells; a finer grid is the
-  first thing to try, not yet run). Later the front sensors agree (80 mm grid, ratio of the mean
+  computation with 5 cm cells smears it (Kleefsman used about 14 mm cells; 30 mm below). Later the front sensors agree (80 mm grid, ratio of the mean
   pressure, computed over measured): P1 and P2 1.13 and 1.01 at 0.8 to 1.2 s, 0.88 and 0.92 at
   1.5 to 2.5 s; P3 and P4 0.64 and 0.48 at 0.8 to 1.2 s, 0.91 and 0.95 at 1.5 to 2.5 s.
-* On the top of the box (P5–P8, 80 mm grid only, to 2 s) the peaks are 8 to 28 % above the
-  measurement, and the shape of the curve follows it.
+* h = 30 mm (up to 2 s): P1 and P2 are now 110 % and 98 % of the measured peak, P3 and P4 67 % and
+  39 %. The mean pressure over 0.8 to 1.2 s is, as a ratio to measured, 1.24, 1.27, 0.92, 0.68 for
+  P1 to P4, and 0.94, 1.00, 0.93, 0.88 over 1.5 to 2.5 s. So P3 improves with the grid (3.0, 3.6,
+  4.2 kPa) but P4 stays far below the measured peak; the cause is not found (a short blow the
+  laminar sharp-interface solution still smears, or the missing door opening). H3 now arrives
+  0.07 s early (0.859 against 0.933 s), the reservoir level drops 0.02 s late, and the peak of H2
+  at 2 s is 0.305 m against 0.333 (80 mm: 0.376).
+* On the top of the box (P5–P8, to 2 s) the peaks are 8 to 28 % above the measurement on the
+  80 mm grid and 39 to 108 % above on the 30 mm grid (most of it after 1 s); this got worse with the
+  finer grid and is not understood.
 * The 80 mm water height at H2 follows the measured rise (mean level between 1.0 and 1.2 s: 0.185 m
   against 0.188, 50 mm 0.191) but the peak at 2 s is 0.376 m against 0.333 m measured.
 * The solver's volume monitor stays below 1e-13 over the run. The jet that rises in front of the box
   leaves through the open top plane at 1 m, about 0.1 % of the water by 0.7 s; the monitor counts
   that as outflow.
 
-What is not yet done: the 50 mm run to the end, a finer grid than 50 mm (the cloud runs here are
-too slow: 90 000 cells need about 1 s of computing per step, and the step falls below 0.3 ms when
-the water splashes), the force on the box (measured by MARIN, but the file has no force column),
+What is not yet done: the 50 mm run to the end, the 30 mm run past 2.5 s, a grid finer than 30 mm,
+the force on the box (measured by MARIN, but the file has no force column),
 a turbulence-model or door-opening comparison. The example runs its steps on the GPU with `--gpu`
 (`--features gpu`, 64-bit numbers, the outputs every millisecond); on lavapipe it follows the CPU
-(P1 3.92 against 3.95 kPa at 0.42 s), the speed on the 4070 Ti is not measured yet.
+(P1 3.92 against 3.95 kPa at 0.42 s). On the 4070 Ti (through WSL, Vulkan over D3D12) a step takes
+0.2 s at 73 000 cells and 0.9 s at 974 000 cells.
 
 ## Test
 
