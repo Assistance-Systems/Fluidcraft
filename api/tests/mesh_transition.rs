@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Mesh-only regression using the Studio sphere setup of sphere_fv.rs.
 //! Run with scripts/test-mesh-transition.sh. No solver iterations or adapter.
-use fluidcraft::case::{MeshKind, PolySource};
+mod mesh_validation;
 use fluidcraft_api::{execute, Session};
 use fluidcraft_fv::auto_mesh::{generate_observed, MeshPlan, TrimmedStage};
 use fluidcraft_mesh::geom::{dot, norm, sub};
@@ -17,45 +17,7 @@ use std::io::Write;
 use std::time::Instant;
 
 fn sphere_case() -> (Session, std::path::PathBuf) {
-    let (speed, model, base_size) = (17.1, "k_omega_sst", 0.5);
-    let dir = std::env::temp_dir().join(format!(
-        "fluidcraft-mesh-{}-{model}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let stl = dir.join("ball.stl");
-    fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 4)).unwrap();
-    let mut s = Session::default();
-    execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
-    execute(
-        &mut s,
-        "case.set",
-        json!({"speed": speed, "out": dir.join("out")}),
-    )
-    .unwrap();
-    execute(
-        &mut s,
-        "solver.set",
-        json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": model}}),
-    )
-    .unwrap();
-    execute(
-        &mut s,
-        "physics.set",
-        json!({"name": "Fluid", "time": "steady", "turbulence": model}),
-    )
-    .unwrap();
-    let name = s.case.solver.mesh.clone();
-    for m in s.case.meshes.0.iter_mut().filter(|m| m.name == name) {
-        if let MeshKind::Polyhedral {
-            source: PolySource::Automated { base_size: b, .. },
-        } = &mut m.kind
-        {
-            *b = base_size;
-        }
-    }
-    (s, dir)
+    mesh_validation::case(17.1, "k_omega_sst")
 }
 
 fn sphere() -> MeshPlan {
@@ -591,6 +553,8 @@ fn sphere_advice() {
     };
     execute(&mut s, "mesh.make", json!({})).unwrap();
     assert_eq!(check(&mut s, "volume_jump_cells"), 72.0);
+    let reference_ratio = check(&mut s, "last_layer");
+    assert!((reference_ratio - 0.02955457).abs() < 1e-6);
     let recommendation = advice(&mut s).expect("recommendation on measured mesh");
     println!("baseline recommendation {recommendation}");
     assert!(recommendation["message"]
@@ -606,10 +570,81 @@ fn sphere_advice() {
     assert_eq!(check(&mut s, "split_wall_cells"), 120.0);
     assert_eq!(check(&mut s, "volume_jump_cells"), 0.0);
     assert!(check(&mut s, "min_volume_change") > 0.02);
+    let adaptive_ratio = check(&mut s, "last_layer");
+    assert!((adaptive_ratio - 0.08334269).abs() < 1e-6);
+    let items = execute(&mut s, "advice.list", json!({})).unwrap().json;
+    assert!(items["advice"].as_array().unwrap().iter().any(|v| v["rule"]
+        == "bp.mesh.layer_transition"
+        && v["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("{adaptive_ratio:.4e}"))));
     assert!(
         advice(&mut s).is_none(),
         "jump recommendation persisted after repair"
     );
     std::fs::remove_file(dir.join("ball.stl")).unwrap();
     let _ = std::fs::remove_dir(dir);
+}
+
+/// Same topology, same wall and the complete prism stack held bit-for-bit.
+#[test]
+#[ignore = "local terminal spacing experiment, use scripts/test-mesh-validation.sh"]
+fn sphere_handoff() {
+    use fluidcraft_mesh::optimise::transition::handoff::{grade, measure};
+    let mut plan = sphere();
+    let walls = ["Part/surface".into()];
+    for adaptive in [false, true] {
+        plan.controls.adaptive_quality = adaptive;
+        let mut out = fluidcraft_fv::auto_mesh::generate(&plan).unwrap();
+        let m = &mut out.mesh;
+        let before = out.layers.handoff.unwrap();
+        println!(
+            "adaptive={adaptive} estimate={} before={before:?}",
+            out.layers.min_last_to_cell
+        );
+        if !adaptive {
+            continue;
+        }
+        let original = m.clone();
+        let layer = columns(m, 9, out.layers.prism_cells);
+        let now = Instant::now();
+        let stats = grade(m, &walls, &mut out.layers, 5).unwrap();
+        let elapsed = now.elapsed().as_secs_f64();
+        let after = measure(m, &walls, &out.layers).unwrap();
+        assert_eq!(Some(after), out.layers.handoff);
+        let q = quality::check(m);
+        let a = inspect(m);
+        println!("adaptive={adaptive} after={after:?} {stats:?} elapsed={elapsed:.4} angle={} skew={} min_volume_ratio={} aspect={}",q.max_non_orthogonality,q.max_skewness,q.min_volume_change,q.max_aspect_ratio);
+        assert!(stats.moves > 0 && after.min_ratio > 0.115 && after.below_target < 700);
+        assert_eq!((before.columns, before.below_target), (2792, 1320));
+        assert!(q.min_volume_change >= quality::check(&original).min_volume_change);
+        assert!(
+            q.max_skewness <= out.quality.max_skewness
+                && q.max_non_orthogonality <= out.quality.max_non_orthogonality
+        );
+        let mut repeat = original.clone();
+        let mut repeated = out.layers.clone();
+        grade(&mut repeat, &walls, &mut repeated, 5).unwrap();
+        assert_eq!(repeat.points(), m.points());
+        assert_eq!(repeated.handoff, out.layers.handoff);
+        assert!(q.max_non_orthogonality < 60.0 && q.max_skewness < 0.5);
+        assert!(
+            a.valid() && a.jumps.is_empty() && a.stretched_cells == 0 && a.severe_boundary == 0
+        );
+        assert_eq!(m.n_cells(), 61612);
+        assert!(m.faces().eq(original.faces()) && m.patches() == original.patches());
+        for (c, &k) in layer.iter().enumerate() {
+            if k > 0 {
+                for p in m.cell_face_points(c) {
+                    assert_eq!(m.points()[p], original.points()[p]);
+                }
+            }
+        }
+        for f in m.n_internal_faces()..m.n_faces() {
+            for &p in m.face(f) {
+                assert_eq!(m.points()[p], original.points()[p]);
+            }
+        }
+    }
 }

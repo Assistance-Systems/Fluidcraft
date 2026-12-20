@@ -5,6 +5,8 @@
 //! Quality-gated local moves follow the general principle of L. Freitag,
 //! "On combining Laplacian and optimization-based mesh smoothing" (1997).
 //! The normal and radial trials below target a specific FV volume jump.
+pub mod handoff;
+
 use super::{row, Local, TetCentre};
 use crate::geom::{add, cross, dot, norm, scale, sub};
 use crate::quality::audit::{inspect, jump, Jump};

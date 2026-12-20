@@ -385,7 +385,7 @@ pub fn layer_rows(l: &LayerReport) -> Vec<QualityRow> {
     if l.layers == 0 {
         return vec![];
     }
-    let v = l.min_last_to_cell;
+    let v = l.handoff.map_or(l.min_last_to_cell, |h| h.min_ratio);
     // every layered wall face carries `layers` prism cells
     let layered = l.prism_cells / l.layers.max(1);
     vec![
@@ -415,10 +415,13 @@ pub fn layer_rows(l: &LayerReport) -> Vec<QualityRow> {
             field: "last_layer",
             label: "Last layer to the cell above",
             value: v,
-            text: if v > 0.0 && v < 1.0 { format!("{} (the cell above is {:.0} times as thick)", number(v), 1.0 / v) } else { number(v) },
+            text: match l.handoff {
+                Some(h) => format!("{} of the cell above (measured), {} of {} below 0.2, worst at wall face {}", number(v), h.below_target, h.columns, h.worst_wall),
+                None => format!("{} of the cell above (builder estimate)", number(v)),
+            },
             ok: v >= 0.2,
             limit: "at least 0.2",
-            hint: "thickness of the last prism layer over the height of the cell above it, the smallest anywhere; near 1 hands over smoothly, below 0.2 the size jumps and the warnings suggest a layer count",
+            hint: "Minimum last prism thickness divided by the adjacent core height. Complete trimmed stacks use twice the normal distance from the cap to the core cell centre. Check wall coverage and refine the near-wall core when below 0.2.",
         },
     ]
 }
@@ -584,6 +587,16 @@ pub fn physics_zones_json(p: &MeshPlan) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_layer_prefers_the_measured_core_spacing() {
+        let mut r = LayerReport { layers: 1, prism_cells: 2, min_last_to_cell: 0.3, ..Default::default() };
+        let last = |r: &LayerReport| layer_rows(r).into_iter().find(|c| c.field == "last_layer").unwrap();
+        assert!(last(&r).ok && last(&r).text.contains("estimate"));
+        r.handoff = Some(fluidcraft_mesh::layers::Handoff { columns: 2, below_target: 1, min_ratio: 0.15, worst_wall: 27, last_height: 0.015, core_height: 0.1 });
+        let row = last(&r);
+        assert!(!row.ok && row.value == 0.15 && row.text.contains("1 of 2") && row.text.contains("27"));
+    }
 
     #[test]
     fn lengths_read_well() {

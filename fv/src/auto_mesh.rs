@@ -931,13 +931,14 @@ pub fn generate_observed(
     }
     let out = fluidcraft_mesh::octree::generate_with(&spec, progress).map_err(mesh_error)?;
     let relax = std::env::var("FC_RELAX").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
-    trimmed(plan, out, relax, progress, &mut observe)
+    trimmed(plan, out, relax, &mut adaptive::Trial::default(), progress, &mut observe)
 }
 
 fn trimmed(
     plan: &MeshPlan,
     mut out: fluidcraft_mesh::octree::OctreeMesh,
     relax: usize,
+    trial: &mut adaptive::Trial,
     progress: &Progress,
     observe: &mut impl FnMut(TrimmedStage, &PolyMesh),
 ) -> Result<AutoMesh, String> {
@@ -967,10 +968,10 @@ fn trimmed(
     // staircase cells touching the wall on two or three sides: one wall face each
     let names: Vec<&str> = plan.parts.iter().map(|(n, _)| n.as_str()).collect();
     progress.check().map_err(mesh_error)?;
-    let (merged, _) = fluidcraft_mesh::merge::merge_wall_faces(&out.mesh, &names).map_err(mesh_error)?;
+    let (merged, merge_report) = fluidcraft_mesh::merge::merge_wall_faces(&out.mesh, &names).map_err(mesh_error)?;
     // a merged corner face is slightly warped; a first layer much thinner than that warp folds
     // over it, so layers that fail on the merged wall are tried again on the snapped one
-    let snapped = std::mem::replace(&mut out.mesh, merged);
+    let snapped: &PolyMesh = trial.snapped.insert(std::mem::replace(&mut out.mesh, merged));
     observe(TrimmedStage::Merge, &out.mesh);
     if adaptive {
         adaptive::check_geometry("merging wall faces", &out.mesh)?;
@@ -980,7 +981,7 @@ fn trimmed(
         // the meshes before the layers, to try the layers on alone (mesh/examples/layer_probe.rs)
         let dir = std::path::Path::new(&dir);
         let _ = fluidcraft_mesh::foam::write(&dir.join("merged"), &out.mesh);
-        let _ = fluidcraft_mesh::foam::write(&dir.join("snapped"), &snapped);
+        let _ = fluidcraft_mesh::foam::write(&dir.join("snapped"), snapped);
     }
     let mut layers = LayerReport::default();
     // the surfaces that get layers: all but those a surface control keeps them off
@@ -999,7 +1000,8 @@ fn trimmed(
         let (grown, kept) = if adaptive {
             // Count and coverage are constraints. A missing stack must never
             // be rewarded for eliminating the jump above it.
-            let (g, retry) = adaptive::grow(&out.mesh, &snapped, &spec, progress)?;
+            let unmerged = (merge_report.cells > 0).then_some(snapped);
+            let (g, retry) = adaptive::grow(&out.mesh, unmerged, &spec, trial.feature_retry, progress)?;
             from_snapped = retry;
             (Ok(g), spec.layers)
         } else {
@@ -1013,21 +1015,21 @@ fn trimmed(
             }
             // a stack is kept only when it adds no bad cell to the wall it grows from: layers over a
             // wall snapping could not reach turn into cells above 70° non-orthogonality
-            let merged = out.mesh.clone();
-            let bad_merged = summary(&merged).bad_cells;
-            let bad_snapped = summary(&snapped).bad_cells;
+            let merged = &out.mesh;
+            let bad_merged = summary(merged).bad_cells;
+            let bad_snapped = summary(snapped).bad_cells;
             let mut grown: Result<(PolyMesh, LayerReport), MeshError> = Err(MeshError::Topology("no layer count gave a mesh without bad cells".into()));
             let mut kept = spec.layers;
             let mut worse = 0;
             for &n in &counts {
                 let try_spec = LayerSpec { layers: n, ..spec.clone() };
-                let mut r = add_layers_with(&merged, &try_spec, progress).map(|g| (g, bad_merged));
+                let mut r = add_layers_with(merged, &try_spec, progress).map(|g| (g, bad_merged));
                 let retry = r.is_err();
                 if let Err(e) = &r {
                     if matches!(e, MeshError::Cancelled) {
                         return Err(MeshError::Cancelled.to_string());
                     }
-                    r = add_layers_with(&snapped, &try_spec, progress).map(|g| (g, bad_snapped));
+                    r = add_layers_with(snapped, &try_spec, progress).map(|g| (g, bad_snapped));
                 }
                 match r {
                     Ok((g, bad_before)) => {
@@ -1056,8 +1058,14 @@ fn trimmed(
         };
         let spec = LayerSpec { layers: kept, ..spec };
         match grown {
-            Ok((mesh, r)) => {
+            Ok((mesh, mut r)) => {
                 out.mesh = mesh;
+                if !adaptive {
+                    r.handoff = fluidcraft_mesh::optimise::transition::handoff::measure(&out.mesh, &spec.patches, &r);
+                    if r.prism_cells > 0 && r.unlayered_faces == 0 && r.handoff.is_none() {
+                        warnings.push("Could not verify complete prism columns with positive cap and core heights. Inspect the wall mesh before solving.".into());
+                    }
+                }
                 // every layered wall face carries `layers` prism cells
                 let layered = r.prism_cells / r.layers.max(1);
                 if r.thin_faces * 10 > layered {
@@ -1076,7 +1084,14 @@ fn trimmed(
                 let ratio = plan.prism_ratio.value;
                 let last = plan.first_layer.value * ratio.powi(spec.layers as i32 - 1);
                 let above = h - stack(plan.first_layer.value, ratio, spec.layers).min(0.5 * h);
-                if last < 0.2 * above {
+                if let Some(h) = r.handoff {
+                    if h.below_target > 0 {
+                        warnings.push(format!(
+                            "At {} of {} wall faces the last prism is less than 20% as thick as the wall cell above it. The worst ratio is {:.4} at wall face {} ({} / {}). Refine the core near the wall and check first-layer spacing before changing the stack.",
+                            h.below_target, h.columns, h.min_ratio, h.worst_wall, m(h.last_height), m(h.core_height)
+                        ));
+                    }
+                } else if last < 0.2 * above {
                     // letting FluidCraft choose the count only helps when it was set by hand
                     let fix = if plan.prism_layers.is_auto() {
                         "use a smaller base size"
@@ -1794,8 +1809,19 @@ mod tests {
         };
         let p = plan_with(&parts, &domain(), 0.5, 1, &controls, air()).unwrap();
         let mut attempts = 0;
-        let err = generate_observed(&p, &Progress::NONE, |stage, _| {
-            attempts += usize::from(stage == TrimmedStage::Octree);
+        let mut tree: Option<PolyMesh> = None;
+        let err = generate_observed(&p, &Progress::NONE, |stage, m| {
+            if stage == TrimmedStage::Octree {
+                attempts += 1;
+                if let Some(old) = &tree {
+                    assert_eq!(old.points(), m.points());
+                    assert_eq!(old.cell_centres(), m.cell_centres());
+                    assert_eq!(old.cell_volumes(), m.cell_volumes());
+                    assert!(old.faces().eq(m.faces()) && old.patches() == m.patches());
+                } else {
+                    tree = Some(m.clone());
+                }
+            }
         }).unwrap_err();
         assert_eq!(attempts, 3);
         assert!(err.contains("volume jumps"), "{err}");
@@ -1830,7 +1856,7 @@ mod tests {
         let wall = a.mesh.patch("Part/surface").unwrap().len;
         assert_eq!(a.layers.prism_cells, 5 * wall, "{:?}", a.layers);
         assert!(
-            a.warnings.iter().any(|w| w.contains("thinner than the wall cell")),
+            a.warnings.iter().any(|w| w.contains("less than 20% as thick as the wall cell")),
             "{:?}",
             a.warnings
         );
@@ -2173,7 +2199,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_layers_hand_over_smoothly() {
+    fn automatic_layers_meet_the_plan_but_warn_about_the_displaced_core() {
         let parts = vec![("Part/surface".to_string(), cube([0.0; 3], [1.0, 0.4, 0.4]))];
         let p = plan(
             &parts,
@@ -2192,11 +2218,21 @@ mod tests {
         let a = generate(&p).unwrap();
         let wall = a.mesh.patch("Part/surface").unwrap().len;
         assert_eq!(a.layers.prism_cells, p.prism_layers.value * wall, "{:?}", a.layers);
-        assert!(
-            !a.warnings.iter().any(|w| w.contains("thinner than the wall cell")),
-            "{:?}",
-            a.warnings
-        );
+        // The planner's nominal height used to suppress the warning.
+        // It assumes the whole stack is subtracted from this cell, even
+        // when its displacement is actually spread across the core.
+        let h = p.surface_size.value;
+        let first = p.first_layer.value;
+        let ratio = p.prism_ratio.value;
+        let n = p.prism_layers.value;
+        let last = first * ratio.powi(n as i32 - 1);
+        let above = h - stack(first, ratio, n).min(0.5 * h);
+        assert!(last >= 0.2 * above);
+        let measured = a.layers.handoff.unwrap();
+        assert_eq!((measured.columns, measured.below_target), (wall, wall));
+        assert!((measured.min_ratio - 0.1296).abs() < 1e-4);
+        assert!(a.warnings.iter().any(|w| w.contains("less than 20% as thick as the wall cell")
+            && w.contains(&format!("{wall} of {wall}"))), "{:?}", a.warnings);
         assert!(
             a.quality.min_volume > 0.0 && a.quality.max_non_orthogonality < 89.0,
             "{:?}",

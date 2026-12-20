@@ -345,6 +345,19 @@ fn unpinch(mesh: &PolyMesh, walls: &[String]) -> Result<Option<PolyMesh>, MeshEr
 /// Default for [`LayerSpec::max_lean_deg`].
 pub const DEFAULT_MAX_LEAN: f64 = 55.0;
 
+/// Normal spacing at the caps of complete, finished prism columns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Handoff {
+    pub columns: usize,
+    pub below_target: usize,
+    pub min_ratio: f64,
+    pub worst_wall: usize,
+    /// Projected distance between the two faces of the last prism, m.
+    pub last_height: f64,
+    /// Twice the normal distance from its outer cap to the next cell centre, m.
+    pub core_height: f64,
+}
+
 /// What layering did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayerReport {
@@ -359,9 +372,10 @@ pub struct LayerReport {
     pub min_share: f64,
     /// Layered wall faces whose stacks are on average under half the planned thickness.
     pub thin_faces: usize,
-    /// Thickness of the last layer over the height of the cell above it, the smallest anywhere
-    /// (near 1 is a smooth hand-over; small values mean a jump in size).
+    /// Builder estimate. For trimmed cells this precedes the core displacement.
     pub min_last_to_cell: f64,
+    /// Measured on the final mesh when all requested columns can be traced.
+    pub handoff: Option<Handoff>,
     /// Wall faces left without layers because their prisms would fold, lean too far or leave a
     /// cell above the limit beside them even in the thinnest stack.
     pub unlayered_faces: usize,
@@ -375,7 +389,7 @@ pub fn add_layers(mesh: &PolyMesh, spec: &LayerSpec) -> Result<(PolyMesh, LayerR
 /// [`add_layers`], reporting the prism layer stage to `progress` and stopping when it is
 /// cancelled.
 pub fn add_layers_with(mesh: &PolyMesh, spec: &LayerSpec, progress: &Progress) -> Result<(PolyMesh, LayerReport), MeshError> {
-    add_layers_impl(mesh, spec, progress, false)
+    add_layers_impl(mesh, spec, progress, Growth::Standard)
 }
 
 /// Start with the ordinary layer search, then try to recover the requested
@@ -388,15 +402,34 @@ pub fn add_layers_preserving_first(
     spec: &LayerSpec,
     progress: &Progress,
 ) -> Result<(PolyMesh, LayerReport), MeshError> {
-    add_layers_impl(mesh, spec, progress, true)
+    add_layers_impl(mesh, spec, progress, Growth::PreserveFirst)
+}
+
+/// Retry after excessive skewness in a complete stack. At a sharp edge
+/// grow towards the intersection of offset planes. As with the other
+/// builders, check coverage and the finished mesh before accepting it.
+pub fn add_layers_at_features(
+    mesh: &PolyMesh,
+    spec: &LayerSpec,
+    progress: &Progress,
+) -> Result<(PolyMesh, LayerReport), MeshError> {
+    add_layers_impl(mesh, spec, progress, Growth::OffsetPlanes)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Growth {
+    Standard,
+    PreserveFirst,
+    OffsetPlanes,
 }
 
 fn add_layers_impl(
     mesh: &PolyMesh,
     spec: &LayerSpec,
     progress: &Progress,
-    preserve_first: bool,
+    growth: Growth,
 ) -> Result<(PolyMesh, LayerReport), MeshError> {
+    let preserve_first = growth != Growth::Standard;
     let dbg = std::env::var("FC_DBG_LEAN").is_ok();
     let unpinched = unpinch(mesh, &spec.patches)?;
     if dbg {
@@ -496,7 +529,7 @@ fn add_layers_impl(
             for it in 0..60 {
                 progress.check()?;
                 progress.at(Stage::Layers, from + span * 0.7 * (1.0 - 0.85f64.powi(it)));
-                let (m, mut r, origin) = layer(mesh, spec, fraction, &skip, &limit, profile, progress)?;
+                let (m, mut r, origin) = layer(mesh, spec, fraction, &skip, &limit, profile, growth, progress)?;
                 progress.check()?;
                 // valid for the solver: positive volumes, closed cells, and every internal face crossed
                 // forwards by the line between its cell centres (the top prism and the shrunk cell above
@@ -1108,6 +1141,36 @@ fn growth_direction(area_sum: V3, normals: &[V3]) -> V3 {
     scale(unit(add(scale(n0, 1.0 - t), scale(c, t))), l)
 }
 
+// A unit bisector at a right angle projects only 1/sqrt(2) of the
+// requested height onto either wall. For two or three orthogonal
+// planes, the reciprocal projection gives their offset intersection.
+// Stay slightly inside it (a full offset can bring concave faces to
+// exactly the skew limit), only in uncompressed, well-resolved corners.
+fn corner_offset(direction: V3, normals: &[V3]) -> V3 {
+    // Each plane counts once, independent of tessellation and face areas.
+    let mut planes = [[0.0; 3]; 3];
+    let mut count = 0;
+    for &n in normals {
+        if planes[..count].iter().any(|&a| norm(sub(n, a)) < 1e-8) {
+            continue;
+        }
+        if count == 3 || planes[..count].iter().any(|&a| dot(a, n).abs() > 1e-8) {
+            return direction;
+        }
+        planes[count] = n;
+        count += 1;
+    }
+    if count < 2 {
+        return direction;
+    }
+    let intersection = add(add(planes[0], planes[1]), planes[2]);
+    let bisector = scale(intersection, 1.0 / norm(intersection));
+    if dot(direction, bisector) < 0.999 {
+        return direction;
+    }
+    add(scale(intersection, 0.975), scale(bisector, 0.025))
+}
+
 fn layer(
     mesh: &PolyMesh,
     spec: &LayerSpec,
@@ -1115,6 +1178,7 @@ fn layer(
     skip: &HashSet<usize>,
     limit: &[f64],
     profile: Profile,
+    growth: Growth,
     progress: &Progress,
 ) -> Result<(PolyMesh, LayerReport, Vec<usize>), MeshError> {
     let n = spec.layers;
@@ -1197,6 +1261,10 @@ fn layer(
             for &q in mesh.face(f) {
                 if is_wall[q] {
                     normal[q] = sub(normal[q], scale(u, dot(normal[q], u)));
+                    // Never replace a constrained direction with a free bisector.
+                    if growth == Growth::OffsetPlanes {
+                        around.remove(&q);
+                    }
                 }
             }
         }
@@ -1293,8 +1361,16 @@ fn layer(
         if l <= 0.0 {
             return Err(MeshError::Topology("prism layers: a wall point has no normal".into()));
         }
-        let nrm = scale(normal[p], 1.0 / l);
+        let mut nrm = scale(normal[p], 1.0 / l);
         let share = share[p];
+        if growth == Growth::OffsetPlanes && share == 1.0 {
+            if let Some(normals) = around.get(&p) {
+                let offset = corner_offset(nrm, normals);
+                if norm(offset) * total <= room * max_fraction * height[p] {
+                    nrm = offset;
+                }
+            }
+        }
         if share < 1.0 {
             report.thinned_points += 1;
         }
@@ -1408,6 +1484,19 @@ mod tests {
 
     fn unit(v: V3) -> V3 {
         scale(v, 1.0 / norm(v))
+    }
+
+    #[test]
+    fn asymmetric_right_corner_never_overshoots_a_wall() {
+        let planes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let direction = unit(growth_direction([1.0, 20.0, 1.85], &planes));
+        let offset = corner_offset(direction, &planes);
+        for n in planes {
+            assert!((0.989..=1.0).contains(&dot(n, offset)));
+        }
+        assert_eq!(corner_offset(planes[0], &planes[..1]), planes[0]);
+        let duplicates = [planes[0], planes[1], planes[1], planes[2]];
+        assert_eq!(corner_offset(direction, &duplicates), offset);
     }
 
     fn angle(a: V3, b: V3) -> f64 {
