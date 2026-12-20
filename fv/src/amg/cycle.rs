@@ -54,8 +54,10 @@ pub(crate) struct Ctx<'a, T> {
 fn residual_row<T: Real>(sl: &LevelS, ln: &LevelN<T>, b: &[T], x: &[T], i: usize) -> T {
     let xi = x[i];
     let mut s = T::default();
-    for k in sl.pat.start[i]..sl.pat.start[i + 1] {
-        s += ln.val[k] * (x[sl.pat.col[k] as usize] - xi);
+    let r = sl.pat.start[i]..sl.pat.start[i + 1];
+    // zipped slices: one bounds check per row instead of two per entry
+    for (&v, &c) in ln.val[r.clone()].iter().zip(&sl.pat.col[r]) {
+        s += v * (x[c as usize] - xi);
     }
     b[i] - ln.excess[i] * xi - s
 }

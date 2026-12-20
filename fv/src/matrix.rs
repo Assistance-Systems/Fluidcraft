@@ -53,18 +53,14 @@ impl LduMatrix {
 
     /// y = A x. Each cell gathers from its own faces, so the loop runs in parallel without races.
     pub fn mul(&self, m: &FvMesh, x: &[f64], y: &mut [f64]) {
-        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
-        let ni = m.n_internal();
+        let nbs = m.neighbours();
+        const OWNER: u32 = crate::Neighbours::OWNER;
         y.par_iter_mut().enumerate().with_min_len(crate::par::MIN_LEN).for_each(|(c, yc)| {
             let mut s = self.diag[c] * x[c];
-            for &f in m.mesh.cell_faces(c) {
-                if f < ni {
-                    if own[f] == c {
-                        s += self.upper[f] * x[nb[f]];
-                    } else {
-                        s += self.lower[f] * x[own[f]];
-                    }
-                }
+            let (faces, other) = nbs.of(c);
+            for (&f, &o) in faces.iter().zip(other) {
+                let v = if f & OWNER != 0 { self.upper[(f & !OWNER) as usize] } else { self.lower[f as usize] };
+                s += v * x[o as usize];
             }
             *yc = s;
         });
