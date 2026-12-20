@@ -364,7 +364,7 @@ stays the full list. `--toolset core` goes with `--headless` and `--connect PORT
 
 ## Privacy and safety
 
-* **Local.** FluidCraft runs on your computer and sends nothing anywhere. Your agent's model sees
+* **Local.** FluidCraft runs on your computer and sends nothing anywhere (Studio only asks GitHub at start whether a newer version is out; Settings can switch that off). Your agent's model sees
   what the tools return (settings, numbers, pictures of the flow), and that goes to your model
   provider under its terms. Use a local model, or keep confidential geometry out of the session,
   if that matters to you.

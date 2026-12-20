@@ -10,6 +10,7 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **Studio tells you when a newer version is out.** At start it asks GitHub for the latest release (a plain request for a public page, with no data about you or your cases) and shows a note with Download, Later and Skip this version. Settings > Appearance > Updates switches it off and has Check now; Ctrl+K has Check for updates. The request uses the system `curl`, so no HTTP library was added.
 - **The pressure-based solver can let a gas compress (all-Mach solver, step 1).** Set the physics' **Density** to *Ideal gas*
   and the finite-volume solver runs air from Mach 0 to about 0.8: the density follows the absolute pressure and the
   temperature, the energy equation carries the pressure work and the heat of friction, and the pressure equation takes the

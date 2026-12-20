@@ -252,6 +252,10 @@ pub struct Studio {
     about_open: bool,
     /// Help > Report a problem, and the question about a crash from last time.
     bug_report: crate::bugreport::BugReport,
+    /// Looks for a newer release (Settings > Appearance).
+    update_check: crate::updatecheck::UpdateCheck,
+    /// The start-up check has been decided (made or switched off).
+    update_check_started: bool,
     jobs: crate::manage::JobsWindow,
     units_window: crate::unitswindow::UnitsWindow,
     advisor: crate::advisor::AdvisorWindow,
@@ -468,6 +472,8 @@ impl Studio {
             notices: Default::default(),
             about_open: false,
             bug_report: Default::default(),
+            update_check: Default::default(),
+            update_check_started: false,
             jobs: Default::default(),
             units_window: Default::default(),
             advisor: Default::default(),
@@ -2877,6 +2883,7 @@ impl Studio {
             Act::Tutorial(k) => self.guide.open_tutorial(k),
             Act::About => self.about_open = true,
             Act::ReportProblem => self.bug_report.open_new(),
+            Act::CheckUpdates => self.update_check.start(ctx, true),
             Act::NewCase => self.ask(Pending::NewCase(Some(0))),
             Act::OpenCase => self.ask(Pending::Open(None)),
             Act::ImportSettings => self.import_settings.start(None),
@@ -6557,6 +6564,14 @@ impl eframe::App for Studio {
         self.bug_report.check_for_crash();
         let log_lines: Vec<String> = if self.bug_report.open { self.log.iter().map(|(_, l)| l.clone()).collect() } else { vec![] };
         self.bug_report.show(&ctx, &log_lines);
+        if self.prefs.check_updates && !self.update_check_started {
+            self.update_check.start(&ctx, false);
+        }
+        self.update_check_started = true;
+        self.update_check.poll(&self.prefs.skipped_update);
+        if let Some(v) = self.update_check.show(&ctx) {
+            self.prefs.skipped_update = v;
+        }
         if self.field_functions.open {
             let catalog = fluidcraft_api::scenes::catalog(&self.session.case, self.field_views.fields.as_deref());
             for (id, p) in self.field_functions.show(&ctx, &self.session.case, &catalog) {
