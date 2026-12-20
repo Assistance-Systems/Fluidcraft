@@ -67,8 +67,9 @@ pub fn main(args: &[String]) -> Result<bool, String> {
     if !crate::flag(args, "--no-validate") {
         let cases = case::load_all()?;
         let refs: Vec<&case::Case> = cases.iter().collect();
-        let out = crate::validate::run_cases(&refs, Tier::Quick, false, false, false)?;
+        let out = crate::validate::run_cases(&refs, Tier::Quick, false, false, true)?;
         ok &= out.iter().all(|o| o.verdict != crate::validate::Verdict::Fail);
+        let _ = crate::ledger::status(&[]);
     }
     println!("\n{}", if ok { "quality gates: PASS" } else { "quality gates: FAIL" });
     Ok(ok)
