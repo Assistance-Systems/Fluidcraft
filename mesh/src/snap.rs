@@ -9,11 +9,12 @@
 //!    and are counted, so the caller can say where the surface is still stepped.
 
 use crate::features::FeatureLines;
-use crate::geom::{add, cross, dot, norm, scale, sub};
-use std::collections::HashMap;
+use crate::geom::{add, cell_geometry_at, cross, dot, norm, polygon, scale, sub};
 use crate::progress::{Progress, Stage};
 use crate::search::{Aabb, Bvh};
 use crate::{MeshError, PolyMesh, V3};
+use rayon::prelude::*;
+use std::collections::HashMap;
 
 /// What snapping did.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -155,10 +156,26 @@ pub const MIN_WALL_DISTANCE: f64 = 0.06;
 /// Is cell `c` valid: every tetrahedron (face centre, edge, cell centre) of its faces positive,
 /// and no internal face of it above `max_non_ortho` degrees?
 pub(crate) fn cell_fault(m: &PolyMesh, c: usize, cos_max: f64) -> Option<&'static str> {
+    trial_fault(m, c, cos_max, Check::Full)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Check {
+    Full,
+    Skip,
+    Guarded,
+    Geometry,
+}
+
+fn trial_fault(m: &PolyMesh, c: usize, cos_max: f64, check: Check) -> Option<&'static str> {
+    if check == Check::Skip {
+        return None;
+    }
+    let guarded = matches!(check, Check::Guarded | Check::Geometry);
     let (fc, fa, cc, vol) = (m.face_centres(), m.face_areas(), m.cell_centres(), m.cell_volumes());
     let (own, nb) = (m.owner(), m.neighbour());
     let v = vol[c];
-    if v.is_nan() || v <= 0.0 {
+    if v.is_nan() || v <= 0.0 || (guarded && !v.is_finite()) {
         return Some("volume");
     }
     let n_faces = m.cell_faces(c).len() as f64;
@@ -171,8 +188,26 @@ pub(crate) fn cell_fault(m: &PolyMesh, c: usize, cos_max: f64) -> Option<&'stati
             let b = sub(m.points()[pts[(k + 1) % pts.len()]], fc[f]);
             // an outward face triangle and the cell centre behind it make a positive volume
             let t = -out * dot(cross(a, b), x) / 6.0;
-            if t <= 1e-3 * v / (n_faces * pts.len() as f64) {
+            let minimum = if check == Check::Geometry { 0.0 } else { 1e-3 * v / (n_faces * pts.len() as f64) };
+            if t <= minimum || (guarded && !t.is_finite()) {
                 return Some("inverted");
+            }
+        }
+        if guarded {
+            // Even a cell already outside numerical limits must stay on its
+            // side of every face. Test individual faces, including boundaries.
+            let direction = out * dot(sub(fc[f], cc[c]), fa[f]);
+            if !direction.is_finite() || direction <= 0.0 {
+                return Some("folded");
+            }
+            if f < m.n_internal_faces() {
+                let crossing = dot(sub(m.neighbour_centre(f), cc[own[f]]), fa[f]);
+                if !crossing.is_finite() || crossing <= 0.0 {
+                    return Some("folded");
+                }
+            }
+            if check == Check::Geometry {
+                continue;
             }
         }
         if f < m.n_internal_faces() {
@@ -201,6 +236,95 @@ pub(crate) fn cell_ok(m: &PolyMesh, c: usize, cos_max: f64) -> bool {
 /// differ by more than this, degrees) keep their wall points where snapping put them.
 const FEATURE_ANGLE: f64 = 25.0;
 
+/// A wall and its smoothing band have fixed topology throughout the line search.
+/// A changed vertex affects only the faces using it and the cells on either side.
+/// Keep indices in mesh order. Each parallel job runs the same geometric formula
+/// in the same vertex or face order as PolyMesh::update_geometry.
+struct Motion {
+    points: Vec<usize>,
+    faces: Vec<usize>,
+    cells: Vec<usize>,
+    face_buffer: Vec<(V3, V3)>,
+    cell_buffer: Vec<(V3, f64)>,
+}
+
+impl Motion {
+    fn new(mesh: &PolyMesh, points: Vec<usize>) -> Self {
+        let mut active = vec![false; mesh.n_points()];
+        for &p in &points {
+            active[p] = true;
+        }
+        let mut touched = vec![false; mesh.n_cells()];
+        let mut faces = Vec::new();
+        for (f, pts) in mesh.faces().enumerate() {
+            if pts.iter().any(|&p| active[p]) {
+                faces.push(f);
+                touched[mesh.owner()[f]] = true;
+                if f < mesh.n_internal_faces() {
+                    touched[mesh.neighbour()[f]] = true;
+                }
+            }
+        }
+        let cells = (0..mesh.n_cells()).filter(|&c| touched[c]).collect();
+        Self { points, faces, cells, face_buffer: Vec::new(), cell_buffer: Vec::new() }
+    }
+
+    fn apply(&mut self, mesh: &mut PolyMesh, start: &[V3], delta: &[V3], share: &[f64]) {
+        for &p in &self.points {
+            mesh.points[p] = add(start[p], scale(delta[p], share[p]));
+        }
+        if mesh.coupled().is_some() {
+            // A periodic transform or an interface may also need refreshing.
+            mesh.update_geometry();
+            return;
+        }
+        self.faces.par_iter().with_min_len(256).map_init(Vec::new, |buf, &f| {
+            buf.clear();
+            buf.extend(mesh.face(f).iter().map(|&p| mesh.points()[p]));
+            polygon(buf)
+        }).collect_into_vec(&mut self.face_buffer);
+        for (&f, &(centre, area)) in self.faces.iter().zip(&self.face_buffer) {
+            mesh.face_centre[f] = centre;
+            mesh.face_area[f] = area;
+        }
+        self.cells.par_iter().with_min_len(256)
+            .map(|&c| cell_geometry_at(mesh, c))
+            .collect_into_vec(&mut self.cell_buffer);
+        for (&c, &(centre, volume)) in self.cells.iter().zip(&self.cell_buffer) {
+            mesh.cell_centre[c] = centre;
+            mesh.cell_volume[c] = volume;
+        }
+    }
+
+    /// For a partial move only failures incident on active points limit the step.
+    /// Visit the points only on a failure, instead of sorting the point-to-cell
+    /// lists of the entire smoothing band on every attempt.
+    fn failures(&self, mesh: &PolyMesh, checks: &[Check], cos_max: f64,
+                active: impl Fn(usize) -> bool + Sync) -> Vec<usize> {
+        self.cells.par_iter().with_min_len(256).copied().filter(|&c| {
+            trial_fault(mesh, c, cos_max, checks[c]).is_some()
+                && mesh.cell_face_points(c).any(&active)
+        }).collect()
+    }
+}
+
+/// Jacobi sweeps: all reads use the previous sweep. The sum for each point
+/// follows its original edge order, independent of the Rayon worker count.
+fn diffuse(free: &[usize], nbrs: &[Vec<usize>], layers: usize, delta: &mut [V3], scratch: &mut Vec<V3>) {
+    for _ in 0..4 * layers.max(1) {
+        free.par_iter().with_min_len(2048).map(|&p| {
+            let mut sum = [0.0; 3];
+            for &q in &nbrs[p] {
+                sum = add(sum, delta[q]);
+            }
+            scale(sum, 1.0 / nbrs[p].len() as f64)
+        }).collect_into_vec(scratch);
+        for (&p, &d) in free.iter().zip(scratch.iter()) {
+            delta[p] = d;
+        }
+    }
+}
+
 struct Relax<'a> {
     nears: &'a [Nearest],
     patch_of: &'a [usize],
@@ -209,8 +333,7 @@ struct Relax<'a> {
     s: &'a [f64],
     layer: &'a [usize],
     nbrs: &'a [Vec<usize>],
-    point_cells: &'a [Vec<usize>],
-    already_bad: &'a std::collections::HashSet<usize>,
+    checks: &'a [Check],
     layers: usize,
     cos_max: f64,
     patches: &'a [(String, std::ops::Range<usize>)],
@@ -225,7 +348,7 @@ struct Relax<'a> {
 /// stack grown on a sliver leans against its neighbours at 70 to 85°. Every move is projected
 /// back onto the surface, points at sharp edges stay, the fluid points near the wall follow with
 /// a smoothed share of the move, and a move that spoils a cell is halved, or dropped.
-fn relax_wall(mesh: &mut PolyMesh, r: &Relax, rounds: usize, progress: &Progress) -> Result<(), MeshError> {
+fn relax_wall(mesh: &mut PolyMesh, r: &Relax, motion: &mut Motion, rounds: usize, progress: &Progress) -> Result<(), MeshError> {
     let np = mesh.n_points();
     let mut wall_nbrs: Vec<Vec<usize>> = vec![Vec::new(); np];
     let mut normal = vec![[0.0; 3]; np];
@@ -234,7 +357,7 @@ fn relax_wall(mesh: &mut PolyMesh, r: &Relax, rounds: usize, progress: &Progress
             continue;
         }
         for f in faces.clone() {
-            let pts = mesh.face(f).to_vec();
+            let pts = mesh.face(f);
             let a = mesh.face_areas()[f];
             for i in 0..pts.len() {
                 let (p, q) = (pts[i], pts[(i + 1) % pts.len()]);
@@ -265,11 +388,18 @@ fn relax_wall(mesh: &mut PolyMesh, r: &Relax, rounds: usize, progress: &Progress
     }
     let free: Vec<usize> = (0..np).filter(|&p| r.layer[p] != usize::MAX && r.layer[p] > 0).collect();
     let mut done = 0;
+    let mut cur = mesh.points().to_vec();
+    let mut delta = vec![[0.0; 3]; np];
+    let mut share = vec![1.0f64; np];
+    let mut scratch = Vec::with_capacity(free.len().max(movable.len()));
     for round in 0..rounds {
         progress.check()?;
-        let cur = mesh.points().to_vec();
-        let mut delta = vec![[0.0; 3]; np];
-        for &p in &movable {
+        for &p in &motion.points {
+            cur[p] = mesh.points()[p];
+            delta[p] = [0.0; 3];
+            share[p] = 1.0;
+        }
+        movable.par_iter().with_min_len(64).map(|&p| {
             let mut avg = [0.0; 3];
             for &q in &wall_nbrs[p] {
                 avg = add(avg, cur[q]);
@@ -278,37 +408,20 @@ fn relax_wall(mesh: &mut PolyMesh, r: &Relax, rounds: usize, progress: &Progress
             let mv = sub(avg, cur[p]);
             let tangent = sub(mv, scale(normal[p], dot(normal[p], mv)));
             let trial = add(cur[p], scale(tangent, 0.5));
-            if let Some(q) = r.nears[r.patch_of[p]].find(trial, r.reach[p]) {
-                delta[p] = sub(q, cur[p]);
-            }
+            r.nears[r.patch_of[p]].find(trial, r.reach[p])
+                .map_or([0.0; 3], |q| sub(q, cur[p]))
+        }).collect_into_vec(&mut scratch);
+        for (&p, &d) in movable.iter().zip(&scratch) {
+            delta[p] = d;
         }
-        for _ in 0..4 * r.layers.max(1) {
-            let new: Vec<V3> = free
-                .iter()
-                .map(|&p| {
-                    let mut sum = [0.0; 3];
-                    for &q in &r.nbrs[p] {
-                        sum = add(sum, delta[q]);
-                    }
-                    scale(sum, 1.0 / r.nbrs[p].len() as f64)
-                })
-                .collect();
-            for (i, &p) in free.iter().enumerate() {
-                delta[p] = new[i];
-            }
-        }
-        let moved: Vec<usize> = (0..np).filter(|&p| delta[p] != [0.0; 3]).collect();
-        let mut cells: Vec<usize> = moved.iter().flat_map(|&p| r.point_cells[p].iter().copied()).collect();
-        cells.sort_unstable();
-        cells.dedup();
-        let mut share = vec![1.0f64; np];
+        diffuse(&free, r.nbrs, r.layers, &mut delta, &mut scratch);
         let mut ok = false;
         // a move that spoils a cell is shrunk on the points of that cell, to nothing after four
         // tries, so the round always ends with a valid mesh and only the stuck points stay put
         for attempt in 0..40 {
-            let pts: Vec<V3> = (0..np).map(|p| add(cur[p], scale(delta[p], share[p]))).collect();
-            mesh.set_points(pts);
-            let bad: Vec<usize> = cells.iter().copied().filter(|c| !r.already_bad.contains(c)).filter(|&c| !cell_ok(mesh, c, r.cos_max)).collect();
+            progress.check()?;
+            motion.apply(mesh, &cur, &delta, &share);
+            let bad = motion.failures(mesh, r.checks, r.cos_max, |p| delta[p] != [0.0; 3]);
             if bad.is_empty() {
                 ok = true;
                 break;
@@ -433,11 +546,22 @@ pub fn snap_relaxed(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers
     snap_features(mesh, surfaces, layers, relax, feature_angle(), progress)
 }
 
+/// [`snap_relaxed`] with per-cell geometry checks also on cells that missed
+/// the numerical thresholds before snapping. A poor initial wall distance or
+/// angle is tolerated there, but an inverted face triangle or cell is not.
+pub fn snap_guarded(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize, relax: usize, progress: &Progress) -> Result<SnapReport, MeshError> {
+    snap_impl(mesh, surfaces, layers, relax, feature_angle(), true, progress)
+}
+
 /// [`snap_relaxed`], and the wall points nearest to the surfaces' sharp edges (where the surface
 /// turns by more than `feature_angle` degrees; 0 for none) go onto them, and the points nearest
 /// to their corners onto the corners: an edge becomes a line of wall points, a ridge of the wall,
 /// instead of a chamfer cut across it by faces whose points snapped to either side.
 pub fn snap_features(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize, relax: usize, feature_angle: f64, progress: &Progress) -> Result<SnapReport, MeshError> {
+    snap_impl(mesh, surfaces, layers, relax, feature_angle, false, progress)
+}
+
+fn snap_impl(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize, relax: usize, feature_angle: f64, guarded: bool, progress: &Progress) -> Result<SnapReport, MeshError> {
     progress.at(Stage::Snap, 0.0);
     let np = mesh.n_points();
     let x0 = mesh.points().to_vec();
@@ -453,7 +577,7 @@ pub fn snap_features(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layer
         .filter(|p| p.kind != crate::PatchKind::Empty)
         .map(|p| (p.name.clone(), p.faces()))
         .collect();
-    let fa = mesh.face_areas().to_vec();
+    let fa = mesh.face_areas();
     for (name, faces) in &patches {
         let snapped = surfaces.iter().any(|(s, _)| s == name);
         for f in faces.clone() {
@@ -526,42 +650,21 @@ pub fn snap_features(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layer
         front = next;
     }
     let free: Vec<usize> = (0..np).filter(|&p| layer[p] != usize::MAX && layer[p] > 0).collect();
-    for _ in 0..4 * layers.max(1) {
-        let new: Vec<V3> = free
-            .iter()
-            .map(|&p| {
-                let mut s = [0.0; 3];
-                for &q in &nbrs[p] {
-                    s = add(s, d[q]);
-                }
-                scale(s, 1.0 / nbrs[p].len() as f64)
-            })
-            .collect();
-        for (i, &p) in free.iter().enumerate() {
-            d[p] = new[i];
-        }
-    }
+    diffuse(&free, &nbrs, layers, &mut d, &mut Vec::new());
     progress.check()?;
     progress.at(Stage::Snap, 0.3);
-    // point → cells, to find the cells a move touches
-    let mut point_cells: Vec<Vec<usize>> = vec![Vec::new(); np];
-    for c in 0..mesh.n_cells() {
-        for p in mesh.cell_points(c) {
-            point_cells[p].push(c);
-        }
-    }
-    let moved: Vec<usize> = (0..np).filter(|&p| layer[p] != usize::MAX).collect();
+    let moved = (0..np).filter(|&p| layer[p] != usize::MAX).collect();
+    let mut motion = Motion::new(mesh, moved);
     let mut s = vec![1.0f64; np];
     let cos_max = 70f64.to_radians().cos();
-    // cells that fail the checks before any move (very flat cells next to a size change in a
-    // free-surface band can pass 70°) are not the snap's doing: leave them out of the checks,
-    // or a single one would hold the whole wall back
-    let already_bad: std::collections::HashSet<usize> = {
-        let mut cells: Vec<usize> = moved.iter().flat_map(|&p| point_cells[p].iter().copied()).collect();
-        cells.sort_unstable();
-        cells.dedup();
-        cells.into_iter().filter(|&c| !cell_ok(mesh, c, cos_max)).collect()
-    };
+    // Some flat cells around a size change already exceed 70 degrees.
+    // Preserve the legacy exemption unless the caller requests geometry guards.
+    let mut checks = vec![if guarded { Check::Guarded } else { Check::Full }; mesh.n_cells()];
+    for &c in &motion.cells {
+        if !cell_ok(mesh, c, cos_max) {
+            checks[c] = if guarded { Check::Geometry } else { Check::Skip };
+        }
+    }
     let mut clean = false;
     // the mesh as it was, when meshing is cancelled half-way
     let stop = |mesh: &mut PolyMesh| -> Result<SnapReport, MeshError> {
@@ -574,24 +677,8 @@ pub fn snap_features(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layer
         }
         // most meshes are clean after a few rounds
         progress.at(Stage::Snap, 0.35 + 0.4 * (1.0 - 0.8f64.powi(iter)));
-        let pts: Vec<V3> = (0..np)
-            .map(|p| {
-                if layer[p] == usize::MAX {
-                    x0[p]
-                } else {
-                    add(x0[p], scale(d[p], s[p]))
-                }
-            })
-            .collect();
-        mesh.set_points(pts);
-        let mut cells: Vec<usize> = moved.iter().flat_map(|&p| point_cells[p].iter().copied()).collect();
-        cells.sort_unstable();
-        cells.dedup();
-        let bad: Vec<usize> = cells
-            .into_iter()
-            .filter(|c| !already_bad.contains(c))
-            .filter(|&c| !cell_ok(mesh, c, cos_max))
-            .collect();
+        motion.apply(mesh, &x0, &d, &s);
+        let bad = motion.failures(mesh, &checks, cos_max, |_| true);
         if bad.is_empty() {
             clean = true;
             break;
@@ -611,23 +698,14 @@ pub fn snap_features(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layer
     // share and the share that failed, keeping every cell valid after each round
     if clean {
         let mut ceiling = vec![1.5f64; np];
-        let pos = |s: &[f64]| -> Vec<V3> {
-            (0..np)
-                .map(|p| {
-                    if layer[p] == usize::MAX {
-                        x0[p]
-                    } else {
-                        add(x0[p], scale(d[p], s[p]))
-                    }
-                })
-                .collect()
-        };
+        // The set of held points can only shrink during bisection.
+        let mut recovery = None;
         for round in 0..8 {
             if progress.cancelled() {
                 return stop(mesh);
             }
             progress.at(Stage::Snap, 0.75 + 0.03 * round as f64);
-            let held: Vec<usize> = moved.iter().copied().filter(|&p| s[p] < 1.0).collect();
+            let held: Vec<usize> = motion.points.iter().copied().filter(|&p| s[p] < 1.0).collect();
             if held.is_empty() {
                 break;
             }
@@ -635,40 +713,47 @@ pub fn snap_features(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layer
             for &p in &held {
                 trial[p] = ((s[p] + ceiling[p]) / 2.0).min(1.0);
             }
-            let mut raised: Vec<bool> = (0..np).map(|p| trial[p] != s[p]).collect();
+            let recovery = recovery.get_or_insert_with(|| Motion::new(mesh, held));
             loop {
-                mesh.set_points(pos(&trial));
-                let mut cells: Vec<usize> = held.iter().flat_map(|&p| point_cells[p].iter().copied()).collect();
-                cells.sort_unstable();
-                cells.dedup();
-                let bad: Vec<usize> = cells
-                    .into_iter()
-                    .filter(|c| !already_bad.contains(c))
-                    .filter(|&c| !cell_ok(mesh, c, cos_max))
-                    .collect();
+                if progress.cancelled() {
+                    return stop(mesh);
+                }
+                recovery.apply(mesh, &x0, &d, &trial);
+                let bad = recovery.failures(mesh, &checks, cos_max, |p| layer[p] != usize::MAX && s[p] < 1.0);
                 if bad.is_empty() {
                     break;
                 }
+                let mut reverted = false;
                 for c in bad {
                     for p in mesh.cell_points(c) {
-                        if raised[p] {
+                        if trial[p] != s[p] {
+                            reverted = true;
                             ceiling[p] = trial[p];
                             trial[p] = s[p];
-                            raised[p] = false;
                         }
                     }
+                }
+                if !reverted {
+                    // A neighbouring centre changed across a face. Restore the
+                    // accepted trial if none of this cell's points was raised.
+                    trial.copy_from_slice(&s);
+                    recovery.apply(mesh, &x0, &d, &trial);
+                    break;
                 }
             }
             s = trial;
         }
     }
     if clean && relax > 0 {
-        relax_wall(
-            mesh,
-            &Relax { nears: &nears, patch_of: &patch_of, target: &target, reach: &reach, s: &s, layer: &layer, nbrs: &nbrs, point_cells: &point_cells, already_bad: &already_bad, layers, cos_max, patches: &patches, snapped: surfaces.iter().map(|(n, _)| *n).collect() },
-            relax,
-            progress,
-        )?;
+        let settings = Relax {
+            nears: &nears, patch_of: &patch_of, target: &target, reach: &reach, s: &s,
+            layer: &layer, nbrs: &nbrs, checks: &checks, layers, cos_max, patches: &patches,
+            snapped: names,
+        };
+        if let Err(error) = relax_wall(mesh, &settings, &mut motion, relax, progress) {
+            mesh.set_points(x0);
+            return Err(error);
+        }
     }
     if !clean {
         // never hand back a spoiled mesh
@@ -677,6 +762,12 @@ pub fn snap_features(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layer
     }
     if let Ok(path) = std::env::var("FC_DBG_SNAP") {
         // why each held-back point is held: move it alone all the way and see what breaks
+        let mut point_cells = vec![Vec::new(); np];
+        for &c in &motion.cells {
+            for p in mesh.cell_points(c) {
+                point_cells[p].push(c);
+            }
+        }
         let cur = mesh.points().to_vec();
         let mut csv = String::from("x,y,z,gap,fault,h\n");
         let mut count: HashMap<&str, usize> = HashMap::new();
@@ -690,10 +781,7 @@ pub fn snap_features(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layer
             mesh.set_points(pts);
             let mut why = "fine alone";
             for &c in &point_cells[p] {
-                if already_bad.contains(&c) {
-                    continue;
-                }
-                if let Some(w) = cell_fault(mesh, c, cos_max) {
+                if let Some(w) = trial_fault(mesh, c, cos_max, checks[c]) {
                     why = w;
                     break;
                 }
@@ -720,4 +808,112 @@ pub fn snap_features(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layer
     }
     progress.at(Stage::Snap, 1.0);
     Ok(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::block::{BlockMesh, CellShape};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn same_mesh(a: &PolyMesh, b: &PolyMesh) {
+        for (x, y) in [
+            (a.points(), b.points()),
+            (a.face_centres(), b.face_centres()),
+            (a.face_areas(), b.face_areas()),
+            (a.cell_centres(), b.cell_centres()),
+        ] {
+            assert_eq!(x.len(), y.len());
+            for (p, q) in x.iter().zip(y) {
+                assert_eq!(p.map(f64::to_bits), q.map(f64::to_bits));
+            }
+        }
+        assert_eq!(a.n_cells(), b.n_cells());
+        for (x, y) in a.cell_volumes().iter().zip(b.cell_volumes()) {
+            assert_eq!(x.to_bits(), y.to_bits());
+        }
+    }
+
+    #[test]
+    fn partial_trials_match_full_geometry_even_after_backtracking() {
+        for shape in [CellShape::Hex, CellShape::Tet, CellShape::Prism, CellShape::Poly] {
+            let mut mesh = BlockMesh::new([6, 4, 2], [0.0; 3], [6.0, 4.0, 0.03])
+                .shape(shape).distort(0.08).build().unwrap();
+            let start = mesh.points().to_vec();
+            let mut delta = vec![[0.0; 3]; start.len()];
+            let points: Vec<_> = (0..start.len()).filter(|&p| start[p][0] < 1.5).collect();
+            for &p in &points {
+                delta[p] = [0.01, -0.02, 0.001 * start[p][1]];
+            }
+            let mut motion = Motion::new(&mesh, points);
+            assert!(motion.cells.len() < mesh.n_cells());
+            for share in [1.0, 0.25, 0.0] {
+                motion.apply(&mut mesh, &start, &delta, &vec![share; start.len()]);
+                let mut full = mesh.clone();
+                full.set_points(start.iter().zip(&delta).map(|(&x, &d)| add(x, scale(d, share))).collect());
+                same_mesh(&mesh, &full);
+            }
+        }
+    }
+
+    #[test]
+    fn guarded_snap_does_not_exempt_thin_cells_from_inversion_checks() {
+        let mut mesh = BlockMesh::new([2, 2, 1], [0.0; 3], [2.0, 2.0, 0.02]).build().unwrap();
+        let cos_max = 70f64.to_radians().cos();
+        for c in 0..mesh.n_cells() {
+            assert_eq!(cell_fault(&mesh, c, cos_max), Some("wall distance"));
+            assert_eq!(trial_fault(&mesh, c, cos_max, Check::Geometry), None);
+        }
+        // Only the middle point is free. The requested surface lies below the floor.
+        let floor = [[[-2.0, -2.0, -0.1], [6.0, -2.0, -0.1], [-2.0, 6.0, -0.1]]];
+        let surfaces = [("zmax", floor.as_slice())];
+        let mut legacy = mesh.clone();
+        let report = snap_relaxed(&mut legacy, &surfaces, 0, 0, &Progress::NONE).unwrap();
+        assert_eq!(report.snapped, 1);
+        assert!((0..legacy.n_cells()).any(|c| trial_fault(&legacy, c, cos_max, Check::Geometry).is_some()));
+        let report = snap_guarded(&mut mesh, &surfaces, 0, 2, &Progress::NONE).unwrap();
+        assert_eq!(report.held_back, 1);
+        for c in 0..mesh.n_cells() {
+            assert_eq!(trial_fault(&mesh, c, cos_max, Check::Geometry), None);
+        }
+    }
+
+    #[test]
+    fn relaxation_is_bitwise_repeatable_across_worker_counts() {
+        let block = BlockMesh::new([16, 16, 4], [0.0; 3], [16.0, 16.0, 4.0]).build().unwrap();
+        let wall = [[[-1.0, -1.0, 3.8], [36.0, -1.0, 4.2], [-1.0, 36.0, 4.1]]];
+        let run = |count| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(count).build().unwrap();
+            let mut mesh = block.clone();
+            let report = pool.install(|| {
+                snap_features(&mut mesh, &[("zmax", &wall)], 2, 4, 0.0, &Progress::NONE).unwrap()
+            });
+            assert!(report.snapped > 128);
+            (mesh, report)
+        };
+        let (a, ra) = run(1);
+        let (b, rb) = run(4);
+        assert_eq!(ra, rb);
+        same_mesh(&a, &b);
+        let mut full = a.clone();
+        full.update_geometry();
+        same_mesh(&a, &full);
+    }
+
+    #[test]
+    fn cancelling_at_relaxation_restores_the_unsnapped_mesh() {
+        let mut mesh = BlockMesh::new([3, 3, 2], [0.0; 3], [3.0, 3.0, 2.0]).build().unwrap();
+        let initial = mesh.clone();
+        let wall = [[[-1.0, -1.0, 1.9], [8.0, -1.0, 1.9], [-1.0, 8.0, 1.9]]];
+        let cancel = AtomicBool::new(false);
+        let report = |_: Stage, fraction: f64| {
+            if fraction >= 0.75 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        };
+        let progress = Progress::new(&report, &cancel);
+        let result = snap_guarded(&mut mesh, &[("zmax", &wall)], 1, 2, &progress);
+        assert_eq!(result, Err(MeshError::Cancelled));
+        same_mesh(&mesh, &initial);
+    }
 }

@@ -146,6 +146,20 @@ fn mesher_row(c: &AutoMeshControls) -> PlanRow {
     row
 }
 
+/// Keep the setting in value.list even if a different mesher is selected.
+fn adaptive_quality_row(c: &AutoMeshControls) -> PlanRow {
+    let on = c.adaptive_quality;
+    let setting = if on {
+        Resolved::user(true)
+    } else {
+        Resolved::auto(false, "mesh.adaptive_quality", "off by default", vec![])
+    };
+    let mut r = row("adaptive_quality", "Adaptive mesh quality", &setting, if on { 1.0 } else { 0.0 }, if on { "On" } else { "Off" }.into());
+    r.word = Some(if on { "on" } else { "off" }.into());
+    r.explain.push_str(" Experimental option for trimmed hexahedra. Refines large cells at walls and checks surface snapping and prism layers. It can add cells and take longer to generate.");
+    r
+}
+
 /// The plan's sizes in the order the mesher uses them.
 pub fn plan_rows(p: &MeshPlan) -> Vec<PlanRow> {
     let b = p.base_size.value;
@@ -174,6 +188,7 @@ pub fn plan_rows(p: &MeshPlan) -> Vec<PlanRow> {
     };
     let mut rows = vec![
         mesher_row(c),
+        adaptive_quality_row(c),
         len("base_size", "Base size", &p.base_size),
         share("surface_size", "Surface cell size", &p.surface_size, c.surface_size),
         local("curvature", "Curvature refinement", &p.curvature, "points per circle"),
@@ -444,7 +459,7 @@ pub fn plan_json(name: &str, p: &MeshPlan) -> Value {
         "planned_cells": crate::mesh::estimate_cells(p),
         "cell_limit": fluidcraft_fv::auto_mesh::cell_limit(p.controls.mesher),
         "cell_limit_text": crate::mesh::cell_limit_text(Some(crate::mesh::estimate_cells(p)), fluidcraft_fv::auto_mesh::cell_limit(p.controls.mesher)),
-        "change": format!("set any size with value.set on node \"meshes/{name}\" and the field of its row (\"0.4 m\", or \"5 %\" of the base size for the surface and wake cell sizes and the total thickness; prism_layers 0 makes none; wake \"off\" or \"on\", wake_direction \"+x\" … \"-z\", wake_length in part lengths, wake_spread in degrees), and hand it back with value.reset: what you leave automatic follows what you set. Give some surfaces a cell size of their own or no prism layers with mesh.control.add. Add refinement zones (a sphere, box or cylinder with a cell size, in metres) for finer cells where the flow needs them with mesh.zone.add, and change or delete them with mesh.zone.set and mesh.zone.delete. A physics zone refines its own shape by its model (physics_zones); its refine, set with zone.set, is \"auto\", \"off\" or {{\"size\": m}}"),
+        "change": format!("set any size with value.set on node \"meshes/{name}\" and the field of its row (\"0.4 m\", or \"5 %\" of the base size for the surface and wake cell sizes and the total thickness; prism_layers 0 makes none; adaptive_quality true enables extra wall refinement and quality checks for trimmed cells; wake \"off\" or \"on\", wake_direction \"+x\" … \"-z\", wake_length in part lengths, wake_spread in degrees), and hand it back with value.reset: what you leave automatic follows what you set. Give some surfaces a cell size of their own or no prism layers with mesh.control.add. Add refinement zones (a sphere, box or cylinder with a cell size, in metres) for finer cells where the flow needs them with mesh.zone.add, and change or delete them with mesh.zone.set and mesh.zone.delete. A physics zone refines its own shape by its model (physics_zones); its refine, set with zone.set, is \"auto\", \"off\" or {{\"size\": m}}"),
     })
 }
 

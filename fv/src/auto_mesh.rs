@@ -151,6 +151,9 @@ impl QualitySummary {
     }
 }
 
+mod adaptive;
+pub use adaptive::Adaptation;
+
 #[derive(Clone, Debug)]
 pub struct AutoMesh {
     pub mesh: PolyMesh,
@@ -159,6 +162,8 @@ pub struct AutoMesh {
     pub snap: SnapReport,
     /// The prism layers built on the parts.
     pub layers: LayerReport,
+    /// Present only when the user selected adaptive trimmed meshing.
+    pub adaptation: Option<Adaptation>,
     pub warnings: Vec<String>,
 }
 
@@ -910,6 +915,8 @@ pub enum TrimmedStage {
 
 /// Run the same generator, borrowing intermediate meshes without copying them.
 /// Cut meshers take their normal path and do not emit trimmed checkpoints.
+/// With adaptive quality enabled, a rejected attempt may be followed by a
+/// new Octree checkpoint. Only a complete, accepted attempt is returned.
 pub fn generate_observed(
     plan: &MeshPlan,
     progress: &Progress,
@@ -919,16 +926,37 @@ pub fn generate_observed(
     if plan.controls.mesher != Mesher::Trimmed {
         return generate_cut(plan, &spec, progress);
     }
-    let mut out = fluidcraft_mesh::octree::generate_with(&spec, progress).map_err(mesh_error)?;
+    if plan.controls.adaptive_quality {
+        return adaptive::generate(plan, &spec, progress, &mut observe);
+    }
+    let out = fluidcraft_mesh::octree::generate_with(&spec, progress).map_err(mesh_error)?;
+    let relax = std::env::var("FC_RELAX").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+    trimmed(plan, out, relax, progress, &mut observe)
+}
+
+fn trimmed(
+    plan: &MeshPlan,
+    mut out: fluidcraft_mesh::octree::OctreeMesh,
+    relax: usize,
+    progress: &Progress,
+    observe: &mut impl FnMut(TrimmedStage, &PolyMesh),
+) -> Result<AutoMesh, String> {
+    let adaptive = plan.controls.adaptive_quality;
     observe(TrimmedStage::Octree, &out.mesh);
     let mut warnings = plan.warnings();
     warnings.extend(out.warnings);
     let surfaces: Vec<(&str, &[[V3; 3]])> = plan.parts.iter().map(|(n, t)| (n.as_str(), t.as_slice())).collect();
     // the snapped wall's points then slide along the surface until its faces are even (no
     // slivers where a step of the staircase met a shallow surface)
-    let relax = std::env::var("FC_RELAX").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
-    let snap = fluidcraft_mesh::snap::snap_relaxed(&mut out.mesh, &surfaces, 3, relax, progress).map_err(mesh_error)?;
+    let snapper = if adaptive { fluidcraft_mesh::snap::snap_guarded } else { fluidcraft_mesh::snap::snap_relaxed };
+    let snap = snapper(&mut out.mesh, &surfaces, 3, relax, progress).map_err(mesh_error)?;
     observe(TrimmedStage::Snap, &out.mesh);
+    if adaptive {
+        adaptive::check_geometry("snapping", &out.mesh)?;
+        if !snap.max_gap_ratio.is_finite() || snap.max_gap_ratio > 0.25 {
+            return Err(format!("wall gap {:.1}% of a wall cell after snapping", snap.max_gap_ratio * 100.0));
+        }
+    }
     if snap.max_gap_ratio > 0.25 {
         warnings.push(format!(
             "the wall could not reach the part surface everywhere without spoiling cells: {} points stay up to {:.0}% of a wall cell off it; a finer surface size helps",
@@ -944,6 +972,9 @@ pub fn generate_observed(
     // over it, so layers that fail on the merged wall are tried again on the snapped one
     let snapped = std::mem::replace(&mut out.mesh, merged);
     observe(TrimmedStage::Merge, &out.mesh);
+    if adaptive {
+        adaptive::check_geometry("merging wall faces", &out.mesh)?;
+    }
     let mut from_snapped = false;
     if let Ok(dir) = std::env::var("FC_DBG_DUMP") {
         // the meshes before the layers, to try the layers on alone (mesh/examples/layer_probe.rs)
@@ -965,55 +996,64 @@ pub fn generate_observed(
             // the stacks thin (and at worst end) where a cell next to them would pass 70°
             max_non_orthogonality: 70.0,
         };
-        // layers that fail even thinned (a stack folding over warped snapped faces) are tried
-        // again with fewer layers, a thinner stack, before the wall is left without
-        let mut counts = vec![spec.layers];
-        let mut n = spec.layers;
-        while n > 2 {
-            n = (n * 2 / 3).max(2);
-            counts.push(n);
-        }
-        // a stack is kept only when it adds no bad cell to the wall it grows from: layers over a
-        // wall snapping could not reach turn into cells above 70° non-orthogonality
-        let merged = out.mesh.clone();
-        let bad_merged = summary(&merged).bad_cells;
-        let bad_snapped = summary(&snapped).bad_cells;
-        let mut grown: Result<(PolyMesh, LayerReport), MeshError> = Err(MeshError::Topology("no layer count gave a mesh without bad cells".into()));
-        let mut kept = spec.layers;
-        let mut worse = 0;
-        for &n in &counts {
-            let try_spec = LayerSpec { layers: n, ..spec.clone() };
-            let mut r = add_layers_with(&merged, &try_spec, progress).map(|g| (g, bad_merged));
-            let retry = r.is_err();
-            if let Err(e) = &r {
-                if matches!(e, MeshError::Cancelled) {
-                    return Err(MeshError::Cancelled.to_string());
-                }
-                r = add_layers_with(&snapped, &try_spec, progress).map(|g| (g, bad_snapped));
+        let (grown, kept) = if adaptive {
+            // Count and coverage are constraints. A missing stack must never
+            // be rewarded for eliminating the jump above it.
+            let (g, retry) = adaptive::grow(&out.mesh, &snapped, &spec, progress)?;
+            from_snapped = retry;
+            (Ok(g), spec.layers)
+        } else {
+            // layers that fail even thinned (a stack folding over warped snapped faces) are tried
+            // again with fewer layers, a thinner stack, before the wall is left without
+            let mut counts = vec![spec.layers];
+            let mut n = spec.layers;
+            while n > 2 {
+                n = (n * 2 / 3).max(2);
+                counts.push(n);
             }
-            match r {
-                Ok((g, bad_before)) => {
-                    if summary(&g.0).bad_cells <= bad_before {
-                        grown = Ok(g);
-                        from_snapped = retry;
-                        kept = n;
-                        break;
+            // a stack is kept only when it adds no bad cell to the wall it grows from: layers over a
+            // wall snapping could not reach turn into cells above 70° non-orthogonality
+            let merged = out.mesh.clone();
+            let bad_merged = summary(&merged).bad_cells;
+            let bad_snapped = summary(&snapped).bad_cells;
+            let mut grown: Result<(PolyMesh, LayerReport), MeshError> = Err(MeshError::Topology("no layer count gave a mesh without bad cells".into()));
+            let mut kept = spec.layers;
+            let mut worse = 0;
+            for &n in &counts {
+                let try_spec = LayerSpec { layers: n, ..spec.clone() };
+                let mut r = add_layers_with(&merged, &try_spec, progress).map(|g| (g, bad_merged));
+                let retry = r.is_err();
+                if let Err(e) = &r {
+                    if matches!(e, MeshError::Cancelled) {
+                        return Err(MeshError::Cancelled.to_string());
                     }
-                    worse = n;
+                    r = add_layers_with(&snapped, &try_spec, progress).map(|g| (g, bad_snapped));
                 }
-                Err(MeshError::Cancelled) => return Err(MeshError::Cancelled.to_string()),
-                Err(e) => grown = Err(e),
+                match r {
+                    Ok((g, bad_before)) => {
+                        if summary(&g.0).bad_cells <= bad_before {
+                            grown = Ok(g);
+                            from_snapped = retry;
+                            kept = n;
+                            break;
+                        }
+                        worse = n;
+                    }
+                    Err(MeshError::Cancelled) => return Err(MeshError::Cancelled.to_string()),
+                    Err(e) => grown = Err(e),
+                }
             }
-        }
-        if grown.is_err() && worse > 0 {
-            warnings.push(format!("prism layers with up to {} layers left cells above 70° non-orthogonality where the wall does not reach the surface, so they were left out", counts[0]));
-        }
-        if grown.is_ok() && kept < spec.layers {
-            warnings.push(format!(
-                "the prism layers failed with {} layers (they folded over the snapped wall) and were made with {kept}: a smaller surface size or fewer layers gives a stack that fits",
-                spec.layers
-            ));
-        }
+            if grown.is_err() && worse > 0 {
+                warnings.push(format!("prism layers with up to {} layers left cells above 70° non-orthogonality where the wall does not reach the surface, so they were left out", counts[0]));
+            }
+            if grown.is_ok() && kept < spec.layers {
+                warnings.push(format!(
+                    "the prism layers failed with {} layers (they folded over the snapped wall) and were made with {kept}: a smaller surface size or fewer layers gives a stack that fits",
+                    spec.layers
+                ));
+            }
+            (grown, kept)
+        };
         let spec = LayerSpec { layers: kept, ..spec };
         match grown {
             Ok((mesh, r)) => {
@@ -1081,6 +1121,7 @@ pub fn generate_observed(
         quality,
         snap,
         layers,
+        adaptation: None,
         warnings,
     })
 }
@@ -1163,7 +1204,7 @@ fn generate_cut(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Resu
         ));
     }
     progress.at(Stage::Check, 1.0);
-    Ok(AutoMesh { mesh, quality, snap: SnapReport::default(), layers, warnings })
+    Ok(AutoMesh { mesh, quality, snap: SnapReport::default(), layers, adaptation: None, warnings })
 }
 
 /// The cut of `spec`: the lattice of tetrahedra cut along the parts, or for the polyhedral mesher
@@ -1719,6 +1760,45 @@ mod tests {
             assert!((0..3).all(|a| lo[a] >= wide.min[a] && hi[a] <= wide.max[a]));
         }
         assert_eq!(wide.spec().boxes.len(), auto.spec().boxes.len() - 1 + b.len());
+    }
+
+    #[test]
+    fn adaptive_box_keeps_its_wall_without_requesting_layers_and_honours_cancellation() {
+        use std::sync::atomic::AtomicBool;
+        let parts = vec![("Box/surface".to_string(), cube([0.0; 3], [1.0; 3]))];
+        let controls = AutoMeshControls {
+            adaptive_quality: true,
+            no_prism_layers: true,
+            surface_size: Some(fluidcraft_case::setup::MeshLength::Metres(0.125)),
+            ..Default::default()
+        };
+        let p = plan_with(&parts, &domain(), 0.5, 0, &controls, air()).unwrap();
+        let a = generate(&p).unwrap();
+        assert!(a.adaptation.is_some());
+        assert!(a.mesh.patch("Box/surface").is_some_and(|p| p.len > 0));
+        assert_eq!(a.layers.prism_cells, 0);
+        assert!(fluidcraft_mesh::quality::audit::inspect(&a.mesh).valid());
+        let stop = AtomicBool::new(true);
+        let cancelled = Progress::new(&|_, _| {}, &stop);
+        assert_eq!(generate_with(&p, &cancelled).unwrap_err(), MeshError::Cancelled.to_string());
+    }
+
+    #[test]
+    fn adaptive_rejects_a_volume_jump_without_dropping_the_requested_stack() {
+        let parts = vec![("Box/surface".to_string(), cube([0.0; 3], [1.0; 3]))];
+        let controls = AutoMeshControls {
+            adaptive_quality: true,
+            first_layer: Some(0.0001),
+            surface_size: Some(fluidcraft_case::setup::MeshLength::Metres(0.125)),
+            ..Default::default()
+        };
+        let p = plan_with(&parts, &domain(), 0.5, 1, &controls, air()).unwrap();
+        let mut attempts = 0;
+        let err = generate_observed(&p, &Progress::NONE, |stage, _| {
+            attempts += usize::from(stage == TrimmedStage::Octree);
+        }).unwrap_err();
+        assert_eq!(attempts, 3);
+        assert!(err.contains("volume jumps"), "{err}");
     }
 
     #[test]

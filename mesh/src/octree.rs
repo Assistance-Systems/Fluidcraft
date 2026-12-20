@@ -649,19 +649,7 @@ fn refine_tree(spec: &OctreeSpec, progress: &Progress) -> Result<(Lattice, Tree)
             }
         }
     }
-    let too_many = |n: usize| {
-        // the limit is on cubes; the words are about cells of the mesh made
-        let n = spec.max_cells.min(n);
-        let cells = (n as f64 * spec.cells_per_cube.max(1.0)).round() as usize;
-        let limit = if cells >= 1_000_000 && cells.is_multiple_of(1_000_000) {
-            format!("{} million", cells / 1_000_000)
-        } else if cells >= 1_000_000 {
-            format!("{:.1} million", cells as f64 / 1e6)
-        } else {
-            cells.to_string()
-        };
-        MeshError::Topology(format!("the mesh would have more than {limit} cells, the mesher's limit: a larger base size or larger refinement sizes keep it under"))
-    };
+
     // how far refining is, against the cells expected (when they are known)
     let expected = progress.expected();
     let mut popped = 0usize;
@@ -679,20 +667,43 @@ fn refine_tree(spec: &OctreeSpec, progress: &Progress) -> Result<(Lattice, Tree)
         } else {
             tree.insert(c);
             if tree.leaves.len() > spec.max_cells {
-                return Err(too_many(spec.max_cells));
+                return Err(too_many(spec));
             }
         }
     }
 
-    // 2:1 balance across faces, along every axis
     progress.at(Stage::Refine, 0.6);
+    balance(&lat, &mut tree, spec, progress, Vec::new())?;
+    Ok((lat, tree))
+}
+
+fn too_many(spec: &OctreeSpec) -> MeshError {
+    // the limit is on cubes; the words are about cells of the mesh made
+    let n = spec.max_cells;
+    let cells = (n as f64 * spec.cells_per_cube.max(1.0)).round() as usize;
+    let limit = if cells >= 1_000_000 && cells.is_multiple_of(1_000_000) {
+        format!("{} million", cells / 1_000_000)
+    } else if cells >= 1_000_000 {
+        format!("{:.1} million", cells as f64 / 1e6)
+    } else {
+        cells.to_string()
+    };
+    MeshError::Topology(format!("the mesh would have more than {limit} cells, the mesher's limit: a larger base size or larger refinement sizes keep it under"))
+}
+
+// Reapply 2:1 balance after changing wall owners. Axes are collected before
+// any split, so the result is independent of hash iteration order.
+fn balance(lat: &Lattice, tree: &mut Tree, spec: &OctreeSpec, progress: &Progress, mut changed: Vec<Leaf>) -> Result<(), MeshError> {
     loop {
         progress.check()?;
         let mut to_split: HashMap<Leaf, [bool; 3]> = HashMap::new();
-        for c in &tree.leaves {
+        // The original tree needs a full pass. After splitting a balanced
+        // tree, only fresh children can be on the finer side of a new
+        // violation. Further passes use the full tree for generality.
+        let mut scan = |c: &Leaf| {
             for axis in 0..3 {
                 for plus in [false, true] {
-                    for (n, _) in tree.across(&lat, c, axis, plus) {
+                    for (n, _) in tree.across(lat, c, axis, plus) {
                         for a in 0..3 {
                             if n.l[a] + 1 < c.l[a] {
                                 to_split.entry(n).or_default()[a] = true;
@@ -700,6 +711,15 @@ fn refine_tree(spec: &OctreeSpec, progress: &Progress) -> Result<(Lattice, Tree)
                         }
                     }
                 }
+            }
+        };
+        if changed.is_empty() {
+            for c in &tree.leaves {
+                scan(c);
+            }
+        } else {
+            for c in changed.drain(..) {
+                scan(&c);
             }
         }
         if to_split.is_empty() {
@@ -710,17 +730,27 @@ fn refine_tree(spec: &OctreeSpec, progress: &Progress) -> Result<(Lattice, Tree)
             for d in c.split(axes) {
                 tree.insert(d);
             }
-        }
-        if tree.leaves.len() > spec.max_cells {
-            return Err(too_many(spec.max_cells));
+            if tree.leaves.len() > spec.max_cells {
+                return Err(too_many(spec));
+            }
         }
     }
     tree.levels.retain(|l| tree.leaves.iter().any(|c| c.l == *l));
-    Ok((lat, tree))
+    Ok(())
 }
 
 pub fn generate_with(spec: &OctreeSpec, progress: &Progress) -> Result<OctreeMesh, MeshError> {
-    let (lat, tree) = refine_tree(spec, progress)?;
+    generate_impl(spec, progress, false).map(|(out, _)| out)
+}
+
+/// One local correction before assembling any polygons. Return the number of
+/// wall owners split directly, excluding any neighbours split for balance.
+pub fn generate_wall_resolved(spec: &OctreeSpec, progress: &Progress) -> Result<(OctreeMesh, usize), MeshError> {
+    generate_impl(spec, progress, true)
+}
+
+fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool) -> Result<(OctreeMesh, usize), MeshError> {
+    let (lat, mut tree) = refine_tree(spec, progress)?;
 
     // remove cells inside bodies
     progress.check()?;
@@ -730,16 +760,101 @@ pub fn generate_with(spec: &OctreeSpec, progress: &Progress) -> Result<OctreeMes
         .into_iter()
         .map(|t| SurfaceIndex::from_triangles(t, plane))
         .collect();
-    let mut leaves: Vec<Leaf> = tree.leaves.iter().copied().collect();
-    leaves.sort_by_key(|c| (c.lo(2), c.lo(1), c.lo(0)));
-    let centre = |c: &Leaf| -> V3 { [0, 1, 2].map(|a| lat.coord(a, c.lo(a) + c.span(a) / 2)) };
-    let kept: Vec<bool> = {
-        use rayon::prelude::*;
-        leaves
-            .par_iter()
-            .map(|c| !solids.iter().any(|s| s.inside(centre(c))))
-            .collect()
+    let bodies: Vec<&Surface> = spec.surfaces.iter().filter(|s| s.remove_inside).collect();
+    let all_tris: Vec<([V3; 3], usize)> = bodies
+        .iter()
+        .enumerate()
+        .flat_map(|(k, s)| s.triangles.iter().map(move |t| (*t, k)))
+        .collect();
+    let body_bvh = Bvh::new(all_tris.iter().map(|(t, _)| Aabb::of_points(t.iter())).collect());
+    let closest = |c: V3, r0: f64| -> usize {
+        if bodies.len() <= 1 {
+            return 0;
+        }
+        let mut r = 2.0 * r0;
+        loop {
+            let mut best = (f64::INFINITY, 0);
+            body_bvh.query_box(&Aabb { lo: c, hi: c }.inflate(r), |t| {
+                let d = point_triangle(c, &all_tris[t].0);
+                if d < best.0 {
+                    best = (d, all_tris[t].1);
+                }
+            });
+            if best.0.is_finite() || r > 1e3 * r0 * (1 << 20) as f64 {
+                return best.1;
+            }
+            r *= 4.0;
+        }
     };
+    let centre = |c: &Leaf| -> V3 { [0, 1, 2].map(|a| lat.coord(a, c.lo(a) + c.span(a) / 2)) };
+    let classify = |tree: &Tree| {
+        let mut leaves: Vec<Leaf> = tree.leaves.iter().copied().collect();
+        leaves.sort_by_key(|c| (c.lo(2), c.lo(1), c.lo(0)));
+        let kept: Vec<bool> = {
+            use rayon::prelude::*;
+            leaves
+                .par_iter()
+                .map(|c| !solids.iter().any(|s| s.inside(centre(c))))
+                .collect()
+        };
+        (leaves, kept)
+    };
+    let (mut leaves, mut kept) = classify(&tree);
+    let mut refined = 0;
+    if resolve && bodies.iter().any(|b| b.size.is_some()) {
+        // Centre removal exposes some coarse fluid cells that do not
+        // intersect the CAD surface. Walk from the removed side to find
+        // exactly those interfaces (never the outer domain or a zone).
+        let removed: HashSet<_> = leaves.iter().zip(&kept).filter_map(|(&c, &keep)| (!keep).then_some(c)).collect();
+        let mut split = HashMap::<Leaf, [bool; 3]>::new();
+        for (i, solid) in removed.iter().enumerate() {
+            if i.is_multiple_of(4096) {
+                progress.check()?;
+            }
+            for axis in 0..3 {
+                let (b, d) = ((axis + 1) % 3, (axis + 2) % 3);
+                for plus in [false, true] {
+                    for (c, [u, v, w, x]) in tree.across(&lat, solid, axis, plus) {
+                        if removed.contains(&c) {
+                            continue;
+                        }
+                        let mut mid = [0.0; 3];
+                        mid[axis] = lat.coord(axis, if plus { solid.hi(axis) } else { solid.lo(axis) });
+                        mid[b] = 0.5 * (lat.coord(b, u) + lat.coord(b, v));
+                        mid[d] = 0.5 * (lat.coord(d, w) + lat.coord(d, x));
+                        let radius = 0.5 * (lat.coord(b, v) - lat.coord(b, u)).hypot(lat.coord(d, x) - lat.coord(d, w));
+                        if let Some(h) = bodies[closest(mid, radius.max(1e-12))].size {
+                            for a in 0..3 {
+                                let size = lat.h0[a] / 2f64.powi(c.l[a] as i32);
+                                if c.l[a] < lat.max_level[a] && size > h * (1.0 + 1e-9) {
+                                    split.entry(c).or_default()[a] = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        refined = split.len();
+        if refined > 0 {
+            drop(removed);
+            drop(leaves);
+            drop(kept);
+            let mut changed = Vec::new();
+            for (c, axes) in split {
+                tree.leaves.remove(&c);
+                for child in c.split(axes) {
+                    tree.insert(child);
+                    changed.push(child);
+                }
+                if tree.leaves.len() > spec.max_cells {
+                    return Err(too_many(spec));
+                }
+            }
+            balance(&lat, &mut tree, spec, progress, changed)?;
+            (leaves, kept) = classify(&tree);
+        }
+    }
     let id: HashMap<Leaf, usize> = {
         let mut k = 0;
         let mut m = HashMap::new();
@@ -892,16 +1007,11 @@ pub fn generate_with(spec: &OctreeSpec, progress: &Progress) -> Result<OctreeMes
         patches.push(PatchSpec::new("frontAndBack", PatchKind::Empty));
     }
     let first_body = patches.len();
-    let bodies: Vec<&Surface> = spec.surfaces.iter().filter(|s| s.remove_inside).collect();
+
     for s in &bodies {
         patches.push(PatchSpec::new(s.name.clone(), PatchKind::Wall));
     }
-    let all_tris: Vec<([V3; 3], usize)> = bodies
-        .iter()
-        .enumerate()
-        .flat_map(|(k, s)| s.triangles.iter().map(move |t| (*t, k)))
-        .collect();
-    let body_bvh = Bvh::new(all_tris.iter().map(|(t, _)| Aabb::of_points(t.iter())).collect());
+
     let tol: V3 = [0, 1, 2].map(|a| 1e-9 * (spec.max[a] - spec.min[a]));
     let mesh = build(points, &cells, &patches, |_, pts| {
         let c = scale(pts.iter().fold([0.0; 3], |s, &p| add(s, p)), 1.0 / pts.len() as f64);
@@ -921,24 +1031,8 @@ pub fn generate_with(spec: &OctreeSpec, progress: &Progress) -> Result<OctreeMes
                 }
             }
         }
-        if bodies.len() <= 1 {
-            return first_body;
-        }
         let r0 = pts.iter().map(|&p| norm(sub(p, c))).fold(0.0, f64::max).max(1e-12);
-        let mut r = 2.0 * r0;
-        loop {
-            let mut best = (f64::INFINITY, 0);
-            body_bvh.query_box(&Aabb { lo: c, hi: c }.inflate(r), |t| {
-                let d = point_triangle(c, &all_tris[t].0);
-                if d < best.0 {
-                    best = (d, all_tris[t].1);
-                }
-            });
-            if best.0.is_finite() || r > 1e3 * r0 * (1 << 20) as f64 {
-                return first_body + best.1;
-            }
-            r *= 4.0;
-        }
+        first_body + closest(c, r0)
     })?;
 
     let mut count: HashMap<[u8; 3], usize> = HashMap::new();
@@ -950,11 +1044,11 @@ pub fn generate_with(spec: &OctreeSpec, progress: &Progress) -> Result<OctreeMes
         .map(|(l, n)| ([0, 1, 2].map(|a| lat.h0[a] / 2f64.powi(l[a] as i32)), n))
         .collect();
     sizes.sort_by(|a, b| (a.0[0] * a.0[1] * a.0[2]).total_cmp(&(b.0[0] * b.0[1] * b.0[2])));
-    Ok(OctreeMesh {
+    Ok((OctreeMesh {
         mesh,
         sizes,
         warnings: band_warnings(spec),
-    })
+    }, refined))
 }
 
 /// The leaves of the octree as a lattice of tetrahedra, before any surface cuts it.

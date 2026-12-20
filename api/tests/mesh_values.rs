@@ -240,6 +240,49 @@ fn the_wake_refinement_is_yours_to_set() {
 }
 
 #[test]
+fn adaptive_quality_follows_the_trimmed_mesh_and_invalidates_cached_geometry() {
+    let dir = temp("mesh-values-adaptive");
+    let mut s = ball(&dir);
+    let key = "adaptive_quality";
+    let off = value(&mut s, key);
+    assert_eq!((&off["value"], &off["auto"]), (&json!("off"), &json!(true)));
+    set(&mut s, "base_size", json!(0.5));
+    set(&mut s, "surface_size", json!("50 %"));
+    set(&mut s, "wake", json!("off"));
+    set(&mut s, "prism_layers", json!(1));
+    execute(&mut s, "mesh.make", json!({})).unwrap();
+    let on = set(&mut s, key, json!(true));
+    assert_eq!((&on["value"], &on["auto"]), (&json!("on"), &json!(false)));
+    let status = execute(&mut s, "mesh.status", json!({})).unwrap().json;
+    assert_eq!(status["up_to_date"], false, "{status}");
+    assert!(status["why"].as_array().unwrap().iter().any(|w| w == "adaptive mesh quality changed: off → on"), "{status}");
+    let plan = execute(&mut s, "mesh.plan", json!({})).unwrap().json;
+    let row = plan["sizes"].as_array().unwrap().iter().find(|r| r["field"] == key).unwrap();
+    assert_eq!(row["word"], "on");
+    assert_eq!(row["label"], "Adaptive mesh quality");
+
+    let file = dir.join("ball.fluidcraft.toml");
+    execute(&mut s, "case.save", json!({"path": file})).unwrap();
+    let mut t = Session::default();
+    execute(&mut t, "case.open", json!({"path": file})).unwrap();
+    assert_eq!(value(&mut t, key)["value"], "on");
+    execute(&mut s, "value.reset", json!({"node": NODE, "field": key})).unwrap();
+    assert_eq!(execute(&mut s, "mesh.status", json!({})).unwrap().json["up_to_date"], true);
+    let obj = execute(&mut s, "object.get", json!({"kind": "mesh", "name": "Automated mesh"})).unwrap().json;
+    assert!(obj["object"]["controls"].get(key).is_none());
+
+    set(&mut s, key, json!("on"));
+    let changed = set(&mut s, "mesher", json!("tet"));
+    assert!(changed["notes"][0].as_str().unwrap().contains("switched off"));
+    assert_eq!(value(&mut s, key)["value"], "off");
+    for v in [json!(true), json!("maybe")] {
+        assert!(execute(&mut s, "value.set", json!({"node": NODE, "field": key, "value": v})).is_err());
+    }
+    assert_eq!(value(&mut s, key)["value"], "off");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn the_mesher_is_a_value_of_an_automated_mesh_and_another_one_makes_the_mesh_out_of_date() {
     let dir = temp("mesh-values-mesher");
     let mut s = ball(&dir);

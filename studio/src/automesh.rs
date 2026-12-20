@@ -141,9 +141,8 @@ fn is_advanced(field: &str) -> bool {
 /// The wake rows that only count while the wake refinement is on.
 const WAKE_SHAPE: [&str; 4] = ["wake_direction", "wake_length", "wake_spread", "wake_size"];
 
-/// The rows that are words, not numbers: the mesher, the wake refinement on or off, and its
-/// direction.
-const WORDS: [&str; 3] = ["mesher", "wake", "wake_direction"];
+/// Settings with dedicated controls that cannot be bound to a numeric expression.
+const WORDS: [&str; 4] = ["mesher", "adaptive_quality", "wake", "wake_direction"];
 
 /// A row's own widget instead of a number box: the three meshers, On and Off for the wake
 /// refinement, the six axis directions for its direction, with "Auto" or "set by you" after
@@ -151,6 +150,13 @@ const WORDS: [&str; 3] = ["mesher", "wake", "wake_direction"];
 fn word_row(ui: &mut egui::Ui, r: &PlanRow, explain: &str, out: &mut Vec<Change>) -> bool {
     let now = r.word.as_deref().unwrap_or("");
     let options: Vec<(String, String)> = match r.field {
+        "adaptive_quality" => {
+            let mut enabled = now == "on";
+            if ui.checkbox(&mut enabled, "Enabled").on_hover_text(explain).changed() {
+                out.push((r.field, enabled.then(|| serde_json::json!(true))));
+            }
+            return true;
+        }
         "mesher" => fluidcraft_case::setup::Mesher::ALL.iter().map(|m| (m.word().to_string(), m.label().to_string())).collect(),
         "wake" => vec![("on".into(), "On".into()), ("off".into(), "Off".into())],
         "wake_direction" => fluidcraft_case::setup::AxisDirection::ALL
@@ -239,6 +245,7 @@ pub fn value_rows(ui: &mut egui::Ui, mesh: &str, plan: &Plan, fx: &Fx, more: &mu
             return;
         }
     };
+    let trimmed = rows.iter().any(|r| r.field == "mesher" && r.word.as_deref() == Some(fluidcraft_case::setup::Mesher::Trimmed.word()));
     let wake_off = rows.iter().any(|r| r.field == "wake" && r.word.as_deref() == Some("off"));
     // the everyday rows, then "More settings", then the advanced ones (those you set stay shown)
     let (advanced, basic): (Vec<&_>, Vec<&_>) = rows.iter().partition(|r| is_advanced(r.field));
@@ -253,6 +260,9 @@ pub fn value_rows(ui: &mut egui::Ui, mesh: &str, plan: &Plan, fx: &Fx, more: &mu
             crate::more::row(ui, more, if *more { advanced.len() } else { hidden });
             continue;
         };
+        if r.field == "adaptive_quality" && !trimmed {
+            continue;
+        }
         // the wake's direction, length, spread and cells count only while it is on
         if wake_off && WAKE_SHAPE.contains(&r.field) {
             continue;
@@ -643,6 +653,7 @@ mod tests {
         };
         let case = s.case.clone();
         let closed = drawn(&case, false);
+        assert!(closed.iter().any(|t| t == "Adaptive mesh quality"), "{closed:?}");
         assert!(closed.iter().any(|t| t == "Base size") && closed.iter().any(|t| t == "More settings"), "{closed:?}");
         assert!(!closed.iter().any(|t| t == "Growth rate" || t == "Prism layer ratio"), "advanced rows are hidden: {closed:?}");
         assert!(closed.iter().any(|t| t.starts_with("Show 5 more")), "{closed:?}");
@@ -652,6 +663,9 @@ mod tests {
         run(&mut s, "value.set", json!({"node": "meshes/Automated mesh", "field": "growth", "value": 1.3}));
         let closed = drawn(&s.case, false);
         assert!(closed.iter().any(|t| t == "Growth rate") && !closed.iter().any(|t| t == "Prism layer ratio"), "{closed:?}");
+        run(&mut s, "value.set", json!({"node": "meshes/Automated mesh", "field": "mesher", "value": "tet"}));
+        let tet = drawn(&s.case, true);
+        assert!(tet.iter().any(|t| t == "Mesher") && !tet.iter().any(|t| t == "Adaptive mesh quality"), "{tet:?}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
