@@ -73,6 +73,7 @@ fn kleefsman_dambreak_box_80mm() {
         out: out.clone(),
         noslip: false,
         mesh_only: false,
+        gpu: false,
     };
     dambreak_box::simulate(&a);
     let sim = read(&out.join("history_h80.0.csv"));
