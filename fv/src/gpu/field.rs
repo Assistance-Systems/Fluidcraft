@@ -155,6 +155,17 @@ impl GpuField {
         self.boundary.upload(values)
     }
 
+    /// Write the values of the boundary faces `first..first + values.len()` (the rest stay as they are): a boundary
+    /// value that follows time, such as the synthetic turbulence of an inlet.
+    pub fn set_boundary_range(&self, first: usize, values: &[f64]) -> Result<(), String> {
+        if first + values.len() > self.boundary.len {
+            return Err(format!("the boundary faces {first}..{} are past the {} the field has", first + values.len(), self.boundary.len));
+        }
+        let bytes = pack(self.boundary.prec, values);
+        self.boundary.ctx.write(&self.boundary.buf, (first * self.boundary.prec.bytes()) as u64, &bytes);
+        Ok(())
+    }
+
     /// Write the cell values.
     pub fn set_cells(&self, values: &[f64]) -> Result<(), String> {
         self.cells.upload(values)

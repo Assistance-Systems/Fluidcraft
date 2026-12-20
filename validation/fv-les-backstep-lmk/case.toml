@@ -1,0 +1,50 @@
+id = "fv-les-backstep-lmk"
+title = "Wall-resolved LES of the backward-facing step, Re_h = 5100 (Le, Moin & Kim 1997 DNS)"
+
+# Physical set-up (read by the example `gpu_les_backstep`, which is the full run). Lengths in step heights h,
+# speeds in the inflow's free-stream speed U0: Re_h = U0 h / nu = 5100.
+[flow]
+reynolds_step_height = 5100.0
+step_height = 1.0
+u_0 = 1.0
+nu = 1.9608e-4                 # 1 / 5100
+expansion_ratio = 1.2          # inflow channel 5 h, 6 h behind the step
+model = "LES: WALE; wall-resolved (first cell about 1 wall unit)"
+convection_momentum = "plain central differencing (the LES default)"
+time_scheme = "BDF2 (PIMPLE), fixed time step 0.02 h/U0, 3 outer iterations"
+inflow = "Coles' mean turbulent boundary layer (delta 1 h at the inflow plane, Re_theta about 670) with synthetic eddies (Jarrin et al. 2006) scaled by a profile of the fluctuations, written to the inlet before every step"
+statistics = "mean and second moments of velocity, mean pressure; flush 100 h/U0, then average over several hundred h/U0 (about 10 flow-throughs of the 30 h behind the step), and over the span"
+
+[geometry]
+inlet_x = -10.0
+outlet_x = 30.0
+roof_y = 6.0                   # slip wall
+span = 4.0                     # periodic
+boundaries = "boundary-layer inflow, pressure outlet, slip roof, periodic span, no-slip floor and step"
+
+[[run]]
+name = "production"
+cells = 1450960                # 275 x 106 x 56 (x, y, z), `--refine 1`
+first_cell = 0.0045            # h, about 1 wall unit at the inflow
+
+[[run]]
+name = "coarse"
+cells = 90000                  # `--refine 0.5`
+first_cell = 0.0045
+
+[harness]
+solver = "fv"
+status = "not-validated"
+work_package = "VAL-LES"
+tests = "Reattachment length, mean skin friction and mean velocity profiles behind a backward-facing step against the DNS of Le, Moin & Kim (1997); the quick tier runs a few LES steps on a tiny channel"
+doc = ""
+runner = "cargo-test"
+
+# The full run is `cargo run --release -p fluidcraft-fv --features gpu --example gpu_les_backstep -- --refine 1 --run 800 --stats-from 150`
+# on a card (see README.md); it is not a cargo test. The quick tier runs the LES smoke test instead.
+[[harness.run]]
+grid = "smoke-subgrid-models"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "les_des"
+filter = "les_subgrid_models_run_a_few_finite_steps"
