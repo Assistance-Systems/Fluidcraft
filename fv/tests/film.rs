@@ -94,7 +94,9 @@ fn fingerprints_without_films() -> [u64; 3] {
 /// fbc96cb on the reference machine's floating point, see `golden/mod.rs`), except the third, the
 /// k-ω SST run: SST takes the cell mean of its ω sources next to walls since 2026-12-19, so it was
 /// taken again then (it was 12253404262651516849).
-const WITHOUT_FILMS: [u64; 3] = [9379349742044341369, 5731753959551455263, 6385780551229614551];
+/// Retaken 2026-12-20: one pressure solve to an iteration on orthogonal meshes and AMG from 4,000 cells changed every run that
+/// went through either (no other change of the solver moved them; a build without those two gave the old values).
+const WITHOUT_FILMS: [u64; 3] = [11314695920761489007, 3804646232660795828, 3042047686579683805];
 
 /// Runs without a liquid film give the same results as before, bit for bit.
 #[test]
