@@ -44,7 +44,7 @@ use super::kernels::Kernels;
 use super::amgdev::HostTopology;
 use super::krylov::{run_jobs, Around, DeviceMethod, Job};
 use super::mesh::GpuMesh;
-use super::work::{dispatch_dims, Fuse, Work};
+use super::work::{dispatch_dims, DispatchOptions, Fuse, Work};
 use crate::field::Bc;
 use crate::ops::{ddt_coefficients, Convection, TimeScheme};
 use crate::solve::{Controls, SolveInfo};
@@ -267,6 +267,7 @@ pub struct FvDevice {
     lanes: Vec<Work>,
     /// The fusions of the solvers' programs (see [`Fuse`]).
     fuse: Fuse,
+    dispatch_options: DispatchOptions,
     /// The least-squares gradient's matrices, made once from the geometry when the first gradient asks ([`Lsq`]); `None`
     /// inside when they do not fit a binding.
     lsq: OnceLock<Option<Lsq>>,
@@ -364,6 +365,7 @@ impl FvDevice {
             history: HashMap::new(),
             lanes: Vec::new(),
             fuse: Fuse::default(),
+            dispatch_options: DispatchOptions::default(),
             lsq: OnceLock::new(),
             lsq_kept: prec == Precision::F64,
             patch_faces: Vec::new(),
@@ -1187,6 +1189,16 @@ impl FvDevice {
         self.history.insert(x.buf.clone(), iterations);
     }
 
+    /// Opt into shorter Krylov blocks and/or grouping of small AMG colours. Select
+    /// before the first solve so that a cached cycle cannot outlive the selection.
+    pub fn set_dispatch_options(&mut self, trim_blocks: bool, group_colours: bool) -> Result<(), String> {
+        if self.work.is_some() || !self.lanes.is_empty() {
+            return Err("choose GPU dispatch options before the first linear solve".into());
+        }
+        self.dispatch_options = DispatchOptions { trim_blocks, group_colours };
+        Ok(())
+    }
+
     /// Change the fusions of the solvers' programs ([`Fuse`]) in all the workspaces.
     pub fn set_fuse(&mut self, fuse: Fuse) {
         self.fuse = fuse;
@@ -1220,17 +1232,30 @@ impl FvDevice {
         if self.work.is_none() {
             let mut w = Work::new(&self.ctx, &self.solver_kernels, &self.mesh)?;
             w.fuse = self.fuse;
+            w.dispatch_options = self.dispatch_options;
             self.work = Some(w);
         }
         while self.lanes.len() + 1 < jobs.len() {
             let mut w = Work::with_max_groups(&self.ctx, &self.solver_kernels, &self.mesh, self.max_groups)?;
             w.fuse = self.fuse;
+            w.dispatch_options = self.dispatch_options;
             self.lanes.push(w);
         }
         let ctx = self.ctx.clone();
         let topo = self.topology.clone();
         let adaptive = self.adaptive_block;
-        let expects: Vec<usize> = jobs.iter().map(|j| if adaptive { self.history.get(&j.x.buf).copied().unwrap_or(0) } else { 0 }).collect();
+        // Zero in Work::expect denotes a cold start. A known zero instead predicts
+        // a short non-empty block, even if this right-hand side has changed.
+        let expects: Vec<usize> = jobs.iter().map(|j| {
+            if !adaptive {
+                return 0;
+            }
+            match self.history.get(&j.x.buf).copied() {
+                Some(0) if self.dispatch_options.trim_blocks => 1,
+                Some(n) => n,
+                None => 0,
+            }
+        }).collect();
         // what the plans and the copies do in the submissions
         // The jobs finish before solve_with returns. Borrow the plans and readbacks
         // for every submission instead of cloning their steps and buffer handles.

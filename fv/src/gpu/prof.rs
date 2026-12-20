@@ -299,7 +299,7 @@ fn op_bytes(op: &Op, rs: u64, cg: u64, ni: u64, dims: &[Dims]) -> u64 {
     let per_row = |d: Dims| d.nnz as f64 / d.n.max(1) as f64;
     match (op.kernel(), lv) {
         ("a_zero", _) => n_items * rs,
-        ("a_smooth", Some(d)) => (n_items as f64 * (per_row(d) * (4 + rs) as f64 + (8 + 5 * rs) as f64)) as u64,
+        ("a_smooth" | "a_smooth_small", Some(d)) => (n_items as f64 * (per_row(d) * (4 + rs) as f64 + (8 + 5 * rs) as f64)) as u64,
         ("a_zero_smooth", Some(d)) => {
             // every row zeroed; the first colour's rows (a colour's share) updated
             let first = d.n as f64 / d.colours.max(1) as f64;

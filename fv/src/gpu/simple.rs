@@ -273,6 +273,8 @@ pub struct GpuSimple {
     /// Where the residual sums are copied to be read with the last pressure solve's scalars.
     res_stage: wgpu::Buffer,
     info: IterationInfo,
+    pub(crate) phase_stats: [super::GpuStats; 3],
+    pub(crate) pressure_queued: usize,
     times: PhaseTimes,
     iterations: usize,
 }
@@ -758,6 +760,8 @@ impl GpuSimple {
             res_stage: res.staging(),
             res,
             info: IterationInfo::default(),
+            phase_stats: Default::default(),
+            pressure_queued: 0,
             times: PhaseTimes::default(),
             iterations: 0,
         };
@@ -1264,6 +1268,8 @@ impl GpuSimple {
         let mut t = Instant::now();
         let dims = self.dims;
         let mut info = IterationInfo::default();
+        let start_stats = super::stats();
+        let mut pressure_queued = 0;
 
         // The plans run in the submissions of the solves around them (the assembly of the matrices
         // before the momentum solves, the coefficients after them, ...), so an iteration is three
@@ -1299,6 +1305,7 @@ impl GpuSimple {
             self.phase(&mut t, |x| &mut x.coefficients, &mut times);
         }
 
+        let after_momentum_stats = super::stats();
         // 3. the pressure equation
         let mut res_p = 0.0;
         let last = self.non_orth_correctors.min(7);
@@ -1315,6 +1322,9 @@ impl GpuSimple {
                 self.dev.expect_iterations(&self.p.cells, self.info.pressure_iterations[k]);
             }
             let (r, s) = self.solve_pressure(k == last, merged)?;
+            if let Some(w) = self.dev.work.as_ref() {
+                pressure_queued += w.queued_iterations;
+            }
             sums = s;
             info.pressure_iterations[k] = r.iterations;
             info.pressure_solves += 1;
@@ -1346,6 +1356,7 @@ impl GpuSimple {
             }
         };
         self.phase(&mut t, |x| &mut x.correction, &mut times);
+        let after_pressure_stats = super::stats();
         // 4b. a gas: the state it takes from the corrected pressure and the temperature's source (the turbulence model, next, sees the
         // viscosity of this state; the density and the energy follow it, as on the host)
         let mut res_s = 0.0;
@@ -1381,6 +1392,12 @@ impl GpuSimple {
             self.courant = sums[2];
         }
         self.info = info;
+        self.phase_stats = [
+            after_momentum_stats.since(start_stats),
+            after_pressure_stats.since(after_momentum_stats),
+            super::stats().since(after_pressure_stats),
+        ];
+        self.pressure_queued = pressure_queued;
         self.times = times;
         self.iterations += 1;
         Ok(Residuals { u: res_u, p: res_p, continuity: sums[0] / total, turbulence: res_t, scalars: res_s })

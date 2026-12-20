@@ -116,7 +116,7 @@ fn next_block(c: &Controls, r0: f64, it: f64, res: f64, max: usize) -> usize {
         let rate = (res / r0).powf(1.0 / it);
         let left = (target / res).ln() / rate.ln();
         if left.is_finite() {
-            return (left.ceil() as usize + 1).clamp(1, max);
+            return (left.ceil() as usize).saturating_add(1).clamp(1, max);
         }
     }
     max
@@ -126,7 +126,7 @@ fn next_block(c: &Controls, r0: f64, it: f64, res: f64, max: usize) -> usize {
 /// few more (the count of a solve in a sequence of similar ones varies a little), so that one
 /// read-back is usually all a solve costs.
 pub(super) fn predicted_block(expect: usize) -> usize {
-    expect + 1 + expect / 8
+    expect.saturating_add(1).saturating_add(expect / 8)
 }
 
 /// What a solve does besides the iterations: where its matrix and start vector come from and
@@ -550,19 +550,27 @@ impl Work {
     /// Iterations to queue in the first block of a solve.
     fn first_block(&self, prog: &Prog, c: &Controls) -> usize {
         let max_block = self.check_every.max(1);
-        let b = if self.expect > 0 {
+        let b = if self.dispatch_options.trim_blocks && self.expect > 0 && prog.adaptive {
+            // One spare iteration instead of another one per eight predicted.
+            // A short prediction only adds a readback. ACTIVE still decides when to stop.
+            self.expect.saturating_add(1)
+        } else if self.expect > 0 {
             predicted_block(self.expect)
         } else if prog.adaptive {
             max_block.min(FIRST_BLOCK)
         } else {
             max_block
         };
-        b.min(c.max_iter.max(1))
+        b.min(if self.dispatch_options.trim_blocks { c.max_iter } else { c.max_iter.max(1) })
     }
 
     /// Iterations to queue in the next block, after a read-back that found the scalars `last`.
     fn next_block_after(&self, prog: &Prog, c: &Controls, last: &[f64]) -> usize {
-        let max_block = self.check_every.max(1);
+        let mut max_block = self.check_every.max(1);
+        if self.dispatch_options.trim_blocks {
+            let done = last[slot::ITER as usize] as usize;
+            max_block = max_block.min(c.max_iter.saturating_sub(done).max(1));
+        }
         if prog.adaptive || self.expect > 0 {
             next_block(c, last[slot::R0 as usize], last[slot::ITER as usize], last[slot::RES as usize], max_block)
         } else {
@@ -595,7 +603,7 @@ impl Work {
     /// The first submission of a solve: the scalars of the controls, the matrix if it is on the
     /// device, the initial residual and the first block of iterations, the answer and the scalars
     /// out. Writes the controls' scalars.
-    pub(super) fn encode_first(&self, j: &Job) -> wgpu::CommandEncoder {
+    fn encode_first(&self, j: &Job, block: usize) -> wgpu::CommandEncoder {
         self.write_template(j.prog, &j.c, j.mean);
         let mut enc = self.encoder("solve");
         enc.copy_buffer_to_buffer(&self.sc_init, 0, &self.sc, 0, (N_SCALARS * self.prec.bytes()) as u64);
@@ -609,7 +617,7 @@ impl Work {
             }
             self.encode(&mut pass, &j.prog.setup);
             self.encode(&mut pass, &j.prog.init);
-            for _ in 0..self.first_block(j.prog, &j.c) {
+            for _ in 0..block {
                 self.encode(&mut pass, &j.prog.iter);
             }
         }
@@ -623,16 +631,13 @@ impl Work {
     /// A later submission: another block of iterations, sized from the scalars `last` of the one
     /// before, or (`start`) the first block after a set-up that was run in a submission of its own
     /// (the AMG's): the start of the iterations (the cleared vectors) and the predicted block.
-    fn encode_more(&self, j: &Job, last: &[f64], start: bool) -> wgpu::CommandEncoder {
+    fn encode_more(&self, j: &Job, block: usize, start: bool) -> wgpu::CommandEncoder {
         let mut enc = self.encoder("iterations");
         {
             let mut pass = self.ctx.begin_pass(&mut enc);
-            let block = if start {
+            if start {
                 self.encode(&mut pass, &j.prog.init);
-                self.first_block(j.prog, &j.c)
-            } else {
-                self.next_block_after(j.prog, &j.c, last)
-            };
+            }
             for _ in 0..block {
                 self.encode(&mut pass, &j.prog.iter);
             }
@@ -736,9 +741,19 @@ pub(super) fn run_jobs_from(lanes: &mut [&mut Work], jobs: &[Job], around: &Arou
     let mut pending: Vec<usize> = (0..lanes.len()).filter(|&k| fresh || last[k][slot::ACTIVE as usize] != 0.0).collect();
     let mut extras: Vec<Vec<u8>> = Vec::new();
     let max_iter = jobs.iter().map(|j| j.c.max_iter).max().unwrap_or(0);
-    for round in 0..max_iter + 4 {
+    for lane in lanes.iter_mut() {
+        lane.queued_iterations = 0;
+    }
+    for round in 0..max_iter.saturating_add(4) {
         let mut encs: Vec<wgpu::CommandEncoder> = Vec::new();
         for &k in &pending {
+            let job = &jobs[k];
+            let block = if round == 0 {
+                lanes[k].first_block(job.prog, &job.c)
+            } else {
+                lanes[k].next_block_after(job.prog, &job.c, &last[k])
+            };
+            lanes[k].queued_iterations += block;
             if round == 0 && fresh {
                 if k == 0 {
                     if let Some(before) = around.before {
@@ -748,9 +763,9 @@ pub(super) fn run_jobs_from(lanes: &mut [&mut Work], jobs: &[Job], around: &Arou
                         encs.push(pre);
                     }
                 }
-                encs.push(lanes[k].encode_first(&jobs[k]));
+                encs.push(lanes[k].encode_first(job, block));
             } else {
-                encs.push(lanes[k].encode_more(&jobs[k], &last[k], round == 0));
+                encs.push(lanes[k].encode_more(job, block, round == 0));
             }
         }
         if let Some(after) = around.after {

@@ -30,10 +30,15 @@ fn exact3(x: V3) -> f64 {
 fn device() -> Option<Arc<GpuContext>> {
     match gpu::context() {
         Ok(c) => {
+            if std::env::var_os("FC_CQR_REQUIRE_DEVICE").is_some() {
+                let name = c.adapter_name.to_lowercase();
+                assert!(c.f64 && !["cpu", "llvmpipe", "lavapipe", "swiftshader"].iter().any(|s| name.contains(*s)), "FP64 GPU required: {name}");
+            }
             println!("GPU: {} (f64 {})", c.adapter_name, c.f64);
             Some(c)
         }
         Err(e) => {
+            assert!(std::env::var_os("FC_CQR_REQUIRE_DEVICE").is_none(), "GPU required: {e}");
             println!("skipped: no GPU adapter ({e}); try WGPU_BACKEND=vulkan with a software device such as lavapipe");
             None
         }
@@ -344,6 +349,88 @@ fn the_w_cycle_of_the_fused_part_is_one_dispatch_a_visit() {
     let (v_fused, w_fused) = (count(Cycle::V, fused(2048)), count(Cycle::W, fused(2048)));
     println!("dispatches an iteration: V {v_unfused} -> {v_fused}, W {w_unfused} -> {w_fused}");
     assert!(v_fused * 3 < v_unfused * 2 && w_fused * 2 < w_unfused, "V {v_unfused} -> {v_fused}, W {w_unfused} -> {w_fused}");
+}
+
+/// Force an unfused hierarchy to exercise both directions of the small-colour
+/// sweep. Every colour on the fine mesh has fewer than 256 rows.
+#[test]
+fn dispatch_options_group_colours_in_both_directions() {
+    let Some(ctx) = device() else { return };
+    let m = mesh([6, 6, 6], [1.0; 3], CellShape::Hex, 0.0);
+    let a = poisson(&m);
+    for p in precisions(&ctx) {
+        for cycle in [Cycle::V, Cycle::W, Cycle::F] {
+            let st = AmgSettings { cycle, max_coarse: 16, pre_sweeps: 2, post_sweeps: 2, ..Default::default() };
+            let run = |group| {
+                let mut d = dev_for(&ctx, &m, p);
+                d.set_dispatch_options(false, group).unwrap();
+                d.set_fuse(fused(0));
+                let mat = d.matrix().unwrap();
+                mat.upload(&a).unwrap();
+                let x = upload_cells(&d, &vec![0.0; m.n_cells()]);
+                let info = d.solve(&mat, &x, DeviceMethod::PcgAmg(st), &controls(p)).unwrap();
+                assert!(info.converged, "{cycle:?} {p:?} {info:?}");
+                assert!(d.set_dispatch_options(false, !group).is_err());
+                (x.download().unwrap(), info, d.work.as_ref().unwrap().damg_dispatches())
+            };
+            let (a, ia, da) = run(false);
+            let (b, ib, db) = run(true);
+            println!("grouped {cycle:?} {p:?}: {da} -> {db} calls per iteration");
+            assert!(db < da);
+            assert_eq!(ia.iterations, ib.iterations);
+            assert_eq!(ia.final_residual.to_bits(), ib.final_residual.to_bits());
+            assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
+        }
+    }
+}
+
+#[test]
+fn dispatch_options_trim_guarded_iterations() {
+    let Some(ctx) = device() else { return };
+    let m = mesh([12, 11, 10], [1.0; 3], CellShape::Hex, 0.0);
+    let a = poisson(&m);
+    for p in precisions(&ctx) {
+        let run = |trim: bool, method: DeviceMethod, limit: usize, known_zero: bool| {
+            let mut d = dev_for(&ctx, &m, p);
+            d.set_dispatch_options(trim, false).unwrap();
+            let mat = d.matrix().unwrap();
+            mat.upload(&a).unwrap();
+            let x = upload_cells(&d, &vec![0.0; m.n_cells()]);
+            let mut c = Controls { tolerance: if known_zero { 2.0 } else { 0.0 }, rel_tol: 0.0, max_iter: limit };
+            if method.is_amg() {
+                // The first block should drop from 19 to 17 without changing the stop.
+                d.expect_iterations(&x, 16);
+                c.tolerance = 0.5;
+            }
+            if known_zero {
+                let init = d.solve(&mat, &x, method, &c).unwrap();
+                assert_eq!(init.iterations, 0);
+            }
+            let before = gpu::stats();
+            let info = d.solve(&mat, &x, method, &c).unwrap();
+            let cost = gpu::stats().since(before);
+            (x.download().unwrap(), info, cost.dispatches)
+        };
+        for (method, limit, known_zero) in [
+            (DeviceMethod::PcgAmg(AmgSettings { cycle: Cycle::V, max_coarse: 40, ..Default::default() }), 100, false),
+            (DeviceMethod::BiCgStab, 100, true),
+            (DeviceMethod::Pcg, 13, false),
+            (DeviceMethod::Pcg, 0, false),
+        ] {
+            let (a, ia, da) = run(false, method, limit, known_zero);
+            let (b, ib, db) = run(true, method, limit, known_zero);
+            println!("short blocks {method:?} {p:?} limit={limit}: {da} -> {db} calls");
+            assert!(db < da);
+            if method.is_amg() {
+                assert!(ia.converged && ia.iterations > 0 && ia.iterations < 17);
+            } else {
+                assert_eq!(ia.iterations, if known_zero { 0 } else { limit });
+            }
+            assert_eq!(ia.iterations, ib.iterations);
+            assert_eq!(ia.final_residual.to_bits(), ib.final_residual.to_bits());
+            assert_eq!(a, b);
+        }
+    }
 }
 
 // ---- the counters ---------------------------------------------------------------------------------

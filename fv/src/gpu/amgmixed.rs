@@ -109,6 +109,7 @@ impl Work {
         let k32 = Arc::new(Kernels::new(ctx, Precision::F32)?);
         let mut w32 = Work::with_max_groups(ctx, &k32, &self.mesh, self.max_groups)?;
         w32.fuse = self.fuse;
+        w32.dispatch_options = self.dispatch_options;
         // the cycle's guarded kernels read `ACTIVE` (kept up to date by the conversion of the residual), the
         // W and F cycles' additions `ONE`
         w32.write_scalar(slot::ACTIVE, 1.0);

@@ -125,6 +125,13 @@ impl Default for Fuse {
 /// Levels of at most this many unknowns are fused into the coarse part of the cycle by default.
 pub const DEFAULT_FUSE_ROWS: usize = 2048;
 
+/// Per-device experiments. Each option is independent and off by default.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct DispatchOptions {
+    pub trim_blocks: bool,
+    pub group_colours: bool,
+}
+
 pub struct Work {
     pub ctx: Arc<GpuContext>,
     pub kernels: Arc<Kernels>,
@@ -165,6 +172,9 @@ pub struct Work {
     /// of the next solve is that many and a few more (see the `krylov` module). The answers do
     /// not depend on it. [`FvDevice::solve`](super::FvDevice::solve) sets it.
     pub expect: usize,
+    pub(super) dispatch_options: DispatchOptions,
+    /// Whole iteration bodies encoded in the last solve, including guarded iterations.
+    pub(super) queued_iterations: usize,
     /// The fusions of the programs this workspace builds ([`Work::set_fuse`]).
     pub fuse: Fuse,
     stage_x: Option<wgpu::Buffer>,
@@ -279,6 +289,8 @@ impl Work {
             jacobi: None,
             check_every: 12,
             expect: 0,
+            dispatch_options: DispatchOptions::default(),
+            queued_iterations: 0,
             fuse: Fuse::default(),
             stage_x: None,
             amg: None,

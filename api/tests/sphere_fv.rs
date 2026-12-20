@@ -170,6 +170,37 @@ fn the_sphere_at_17_m_s_stays_bounded_past_the_limited_start() {
     }
 }
 
+// Compare final flow and SST fields, and the force and speed histories. The checks
+// run outside the timer. Scale each field independently, including near-zero fields.
+fn dispatch_state(s: &fluidcraft_fv::solver::FvSolver, cd: Vec<f64>, speed: Vec<f64>) -> Vec<Vec<f64>> {
+    let f = &s.flow;
+    let mut state = vec![cd, speed, f.flux.clone()];
+    let t = f.turbulence.as_ref().expect("expected SST");
+    for v in f.u.iter().chain([&f.p]).chain(t.model.fields()) {
+        state.push(v.cells.clone());
+        state.push(v.boundary.clone());
+    }
+    state.push(t.nut().to_vec());
+    state
+}
+
+fn dispatch_error(previous: &[Vec<f64>], current: &[Vec<f64>]) -> f64 {
+    assert_eq!(previous.len(), current.len());
+    let mut worst = 0.0_f64;
+    for (a, b) in previous.iter().zip(current) {
+        assert_eq!(a.len(), b.len());
+        let mut scale = 1.0_f64;
+        let mut delta = 0.0_f64;
+        for (&x, &y) in a.iter().zip(b) {
+            assert!(x.is_finite() && y.is_finite(), "non-finite dispatch comparison");
+            scale = scale.max(x.abs());
+            delta = delta.max((x - y).abs());
+        }
+        worst = worst.max(delta / scale);
+    }
+    worst
+}
+
 /// A/B on the same geometry, including the first iterations after the
 /// forced startup limiter releases. A fixed-work stability test, not a
 /// measurement of time to convergence.
@@ -184,7 +215,18 @@ fn cell_quality_remediation_sphere() {
     let (setup, region, mesh) = sphere_inputs(speed, "k_omega_sst", 0.5);
     let n = mesh.n_cells();
     let mut reference = None;
-    for (enabled, input) in [(false, mesh.clone()), (true, mesh)] {
+    let compare = gpu && std::env::var("FC_CQR_GPU_AB").as_deref() == Ok("1");
+    // First run is the usual CQR-off case. All timed variants use CQR on.
+    // Reverse the second pass to balance a linear drift in machine load.
+    let variants = ["reference", "short", "grouped", "both"];
+    let order = [0usize, 0, 1, 2, 3, 3, 2, 1, 0];
+    let mut samples: [Vec<f64>; 4] = Default::default();
+    let mut baseline: Option<Vec<Vec<f64>>> = None;
+    let mut adapter = None;
+    let mut worst = 0.0_f64;
+    for (run, &variant) in order.iter().take(if compare { order.len() } else { 2 }).enumerate() {
+        let enabled = run != 0;
+        let input = mesh.clone();
         let mut s = fluidcraft_fv::solver::FvSolver::new(&setup, &region, input).unwrap();
         let mesh = &s.flow.m.mesh;
         let geometry = (mesh.points().to_vec(), mesh.owner().to_vec(), mesh.neighbour().to_vec(), mesh.face_areas().to_vec());
@@ -199,7 +241,14 @@ fn cell_quality_remediation_sphere() {
             println!("{}", q.summary());
         }
         if gpu {
-            println!("device: {}", s.use_gpu(false, false).expect("sphere needs a hardware GPU supporting f64"));
+            let name = s.use_gpu(false, false).expect("sphere needs a hardware GPU supporting f64");
+            assert_eq!(adapter.get_or_insert_with(|| name.clone()).as_str(), name.as_str(), "GPU changed");
+            if run < 2 {
+                println!("device: {name}");
+            }
+            if compare {
+                s.set_gpu_dispatch_options(variant & 1 != 0, variant & 2 != 0).unwrap();
+            }
         }
         let mut elapsed = std::time::Duration::ZERO;
         let mut first_ten = std::time::Duration::ZERO;
@@ -207,6 +256,11 @@ fn cell_quality_remediation_sphere() {
         let mut warm_reads = 0;
         let mut warm_dispatches = 0;
         let mut end_reads = 0;
+        let mut phases = [0u64; 3];
+        let (mut pressure_done, mut pressure_queued) = (0usize, 0usize);
+        let mut drag_history = Vec::new();
+        let mut speed_history = Vec::new();
+        let mut continuity = Vec::new();
         for i in 0..steps {
             let counters = fluidcraft_fv::gpu::stats();
             let start = std::time::Instant::now();
@@ -227,6 +281,22 @@ fn cell_quality_remediation_sphere() {
             }
             if gpu {
                 assert!(s.gpu_active(), "unexpected fallback: {:?}", s.take_gpu_fallback());
+                let phase = s.gpu_iteration_stats().expect("missing GPU iteration counters");
+                if let Some(reason) = phase.pressure_fallback {
+                    assert!(!compare, "AMG fallback at step {i}: {reason}");
+                    if i == 0 {
+                        println!("AMG fallback: {reason}");
+                    }
+                }
+                if i >= 10 {
+                    phases[0] += phase.momentum.dispatches;
+                    phases[1] += phase.pressure.dispatches;
+                    phases[2] += phase.models.dispatches;
+                    let used = phase.solves.pressure_iterations.iter().sum::<usize>();
+                    assert!(phase.pressure_queued >= used, "incomplete pressure count at {i}");
+                    pressure_done += used;
+                    pressure_queued += phase.pressure_queued;
+                }
                 let transfer = fluidcraft_fv::gpu::stats().since(before_end);
                 // This fixed SST mesh fits in one staging buffer. Count waits at
                 // end_step separately from the linear solvers' convergence checks.
@@ -237,6 +307,10 @@ fn cell_quality_remediation_sphere() {
             let u = &s.flow.u;
             let p = &s.flow.p.cells;
             let umax = (0..n).map(|c| u.iter().map(|v| v.cells[c].powi(2)).sum::<f64>().sqrt()).fold(0.0f64, f64::max);
+            if compare && enabled {
+                drag_history.push(cd);
+                speed_history.push(umax);
+            }
             assert!(cd.is_finite() && u.iter().all(|v| v.cells.iter().all(|x| x.is_finite())));
             assert!(p.iter().all(|x| x.is_finite()) && s.flow.flux.iter().all(|x| x.is_finite()));
             if i >= 10 {
@@ -247,17 +321,62 @@ fn cell_quality_remediation_sphere() {
                 let div = fluidcraft_fv::ops::divergence(&s.flow.m, &s.flow.flux);
                 let l1: f64 = div.iter().map(|d| d.abs()).sum();
                 let max = div.iter().map(|d| d.abs()).fold(0.0f64, f64::max);
-                println!("cqr={enabled} gpu={gpu} cells={n} step={} cd={cd:.7} max_speed={umax:.6} sum_abs_div={l1:.6e} max_abs_div={max:.6e} solver_s={:.3}", i + 1, elapsed.as_secs_f64());
+                if run < 2 {
+                    println!("cqr={enabled} gpu={gpu} cells={n} step={} cd={cd:.7} max_speed={umax:.6} sum_abs_div={l1:.6e} max_abs_div={max:.6e} solver_s={:.3}", i + 1, elapsed.as_secs_f64());
+                }
+                if compare && enabled {
+                    continuity.extend([l1, max]);
+                }
             }
         }
         let warm = (steps - 10) as f64;
+        let step_ms = (elapsed - first_ten).as_secs_f64() * 1000.0 / warm;
+        if gpu {
+            assert_eq!(phases.iter().sum::<u64>(), warm_dispatches, "unattributed sphere dispatches");
+            println!(
+                "phases run={run} variant={} momentum={:.1} pressure={:.1} sst={:.1} pressure_queued={:.2} pressure_used={:.2}",
+                variants[variant], phases[0] as f64 / warm, phases[1] as f64 / warm, phases[2] as f64 / warm,
+                pressure_queued as f64 / warm, pressure_done as f64 / warm,
+            );
+        }
+        if compare && enabled {
+            let mut state = dispatch_state(&s, drag_history, speed_history);
+            state.push(continuity);
+            let err = if let Some(previous) = &baseline {
+                dispatch_error(previous, &state)
+            } else {
+                assert_eq!(dispatch_error(&state, &state), 0.0);
+                baseline = Some(state);
+                0.0
+            };
+            worst = worst.max(err);
+            samples[variant].push(step_ms);
+            println!(
+                "dispatch run={run} variant={} warm_ms={step_ms:.3} calls={:.1} reads={:.2} max_scaled_error={err:.3e}",
+                variants[variant], warm_dispatches as f64 / warm, warm_reads as f64 / warm,
+            );
+        }
+        if run >= 2 {
+            continue;
+        }
         println!(
             "timing cqr={enabled} gpu={gpu} first_10_s={:.3} warm_step_ms={:.3} warm_end_step_ms={:.3} end_step_reads={end_reads} warm_reads_per_step={:.2} warm_dispatches_per_step={:.1}",
             first_ten.as_secs_f64(),
-            (elapsed - first_ten).as_secs_f64() * 1000.0 / warm,
+            step_ms,
             warm_end.as_secs_f64() * 1000.0 / warm,
             warm_reads as f64 / warm,
             warm_dispatches as f64 / warm,
         );
+    }
+    if compare {
+        assert!(worst <= 1e-8, "dispatch variants disagree by {worst:e}, discard timings");
+        let mean = |v: &[f64]| (v[0] + v[1]) * 0.5;
+        assert!(samples.iter().all(|v| v.len() == 2));
+        let reference_ms = mean(&samples[0]);
+        for (label, v) in variants.iter().zip(&samples) {
+            let ms = mean(v);
+            println!("dispatch_summary variant={label} first_ms={:.3} second_ms={:.3} mean_ms={ms:.3} speedup={:.4}", v[0], v[1], reference_ms / ms);
+        }
+        println!("dispatch_checks passed runs=8 max_scaled_error={worst:.3e}");
     }
 }

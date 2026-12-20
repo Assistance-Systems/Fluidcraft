@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Experimental, headless WSL2 Vulkan test. Nothing is installed system-wide.
-# Usage: bash scripts/test-wsl-vulkan.sh 'part of the GPU name' [--build] [--sphere]
+# Usage: bash scripts/test-wsl-vulkan.sh 'part of the GPU name' [--build] [--sphere | --dispatch]
 # Ubuntu prerequisites for --build: build-essential ca-certificates curl git xz-utils
 # python3-venv ninja-build pkg-config bison flex libdrm-dev libexpat1-dev
 # libzstd-dev zlib1g-dev libelf-dev glslang-tools and vulkan-tools.
@@ -15,10 +15,11 @@ fi
 set -euo pipefail
 die() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
-    echo "usage: bash scripts/test-wsl-vulkan.sh 'GPU name' [--build] [--sphere]"
+    echo "usage: bash scripts/test-wsl-vulkan.sh 'GPU name' [--build] [--sphere | --dispatch]"
     echo "       bash scripts/test-wsl-vulkan.sh --self-test"
     echo "Use --build once to fetch and compile an experimental Mesa Dozen in your own cache."
     echo "Use --sphere to add both sphere runs after the channel test. Never run as root."
+    echo "Use --dispatch to compare two GPU scheduling options on one sphere mesh."
 }
 # Keep the device type, name and float support together even on multi-GPU hosts.
 physical_f64() {
@@ -76,13 +77,16 @@ shift
 [[ -n "$adapter" && "$adapter" != -* ]] || die "Specify a physical GPU name."
 build=0
 sphere=0
+dispatch=0
 for arg in "$@"; do
     case "$arg" in
         --build) build=1 ;;
         --sphere) sphere=1 ;;
+        --dispatch) dispatch=1 ;;
         *) usage >&2; exit 2 ;;
     esac
 done
+(( !sphere || !dispatch )) || die "Use either --sphere or --dispatch."
 (( EUID != 0 )) || die "Run as an ordinary WSL user."
 [[ -c /dev/dxg && -r /usr/lib/wsl/lib/libdxcore.so && -r /usr/lib/wsl/lib/libd3d12.so ]] ||
     die "WSL GPU access or the Direct3D 12 libraries are missing."
@@ -181,7 +185,13 @@ export WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1
 bash scripts/test-cell-quality.sh --gpu 2>&1 | tee "$log/channel.log"
 device=$(channel_device "$adapter" < "$log/channel.log") || die "No matching wgpu hardware with FP64."
 echo "Verified channel on $device (FP32 and FP64)."
-if (( sphere )); then
+if (( dispatch )); then
+    bash scripts/test-cell-quality.sh --dispatch 2>&1 | tee "$log/dispatch.log"
+    sphere_pair "$device" < "$log/dispatch.log" || die "Unconfirmed sphere pair. Discard the timings."
+    grep -q '^test result: ok. 2 passed; 0 failed;' "$log/dispatch.log" || die "Missing dispatch regressions."
+    grep -q '^dispatch_checks passed runs=8 ' "$log/dispatch.log" || die "Incomplete dispatch comparison."
+    echo "Verified the FP64 dispatch comparison on $device via experimental Dozen."
+elif (( sphere )); then
     bash scripts/test-cell-quality.sh --gpu --sphere 2>&1 | tee "$log/sphere.log"
     sphere_pair "$device" < "$log/sphere.log" || die "Unconfirmed sphere pair. Discard the timings."
     echo "Verified both FP64 sphere runs on $device via experimental Dozen."

@@ -946,8 +946,49 @@ impl<'a> Emit<'a> {
     /// The colours of a sweep from the `from`-th on.
     fn sweep_from(&mut self, l: usize, b: V, x: V, forward: bool, from: usize) {
         let ncol = self.g.levels[l].ncol;
-        for step in from..ncol {
-            let c = if forward { step } else { ncol - 1 - step };
+        let colour = |step: usize| if forward { step } else { ncol - 1 - step };
+        let group = self.w.dispatch_options.group_colours && self.rec.is_none() && self.g.levels[l].chunks.len() == 1;
+        let mut step = from;
+        while step < ncol {
+            let c = colour(step);
+            if group {
+                // A single workgroup can order several small colours with storage
+                // barriers. The six spare parameter words hold their widths in
+                // traversal order. Leave larger colours parallel across the device.
+                let ranges = &self.g.levels[l].ranges;
+                let mut widths = [0u32; 6];
+                let mut len = 0;
+                while len < widths.len() && step + len < ncol {
+                    let width = ranges[colour(step + len)].1;
+                    if width == 0 || width > 256 {
+                        break;
+                    }
+                    widths[len] = width;
+                    len += 1;
+                }
+                if len >= 2 {
+                    let (first, count) = ranges[c];
+                    let key = (12, l as u32, c as u32, vi(b), vi(x), forward as u8);
+                    self.emit(key, |e| {
+                        let lv = &e.g.levels[l];
+                        let [b0, b1, b2, b3, b4, b5] = widths;
+                        let p = Params {
+                            n: widths.iter().sum(),
+                            i0: if forward { first } else { first + count },
+                            i1: lv.chunks[0].e_base,
+                            i2: len as u32,
+                            sgn: if forward { 1 } else { -1 },
+                            guard: 1,
+                            b0, b1, b2, b3, b4, b5,
+                        };
+                        // Exactly one workgroup, even when the sum of widths exceeds 256.
+                        e.w.amg_op("a_smooth_small", Some(e.buf(l, b)), None, Some(e.buf(l, x)), p, 1, &lv.mat[0])
+                    });
+                    step += len;
+                    continue;
+                }
+            }
+            step += 1;
             for k in 0..self.g.levels[l].chunks.len() {
                 let (first, count) = self.g.levels[l].ranges[k * ncol + c];
                 if count == 0 {

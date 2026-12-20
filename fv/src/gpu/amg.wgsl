@@ -53,13 +53,8 @@ fn a_zero(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) 
     w[i] = real(0);
 }
 
-// One Gauss-Seidel update of the rows `ax[p.i0 .. p.i0 + p.n]` (the rows of one colour in one chunk of
-// the level; no two of them are coupled, so they are updated in place): x = w, b = u.
-@compute @workgroup_size(256)
-fn a_smooth(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
-    let i = gid(g, nw);
-    if (i >= p.n || off()) { return; }
-    let r = ax[p.i0 + i];
+// One row of a Gauss-Seidel colour. Rows within the colour are independent.
+fn smooth_row(r: u32) {
     let xi = w[r];
     var s = real(0);
     let hi = start[r + 1u] - p.i1;
@@ -68,6 +63,30 @@ fn a_smooth(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
     }
     let res = u[r] - ei[2u * r] * xi - s;
     w[r] = xi + res * ei[2u * r + 1u];
+}
+
+@compute @workgroup_size(256)
+fn a_smooth(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let i = gid(g, nw);
+    if (i >= p.n || off()) { return; }
+    smooth_row(ax[p.i0 + i]);
+}
+
+// One workgroup only. Each colour uses at most 256 lanes. All lanes reach
+// every barrier, including the inactive lanes of a short or converged sweep.
+@compute @workgroup_size(256)
+fn a_smooth_small(@builtin(local_invocation_index) lane: u32) {
+    let widths = array<u32, 6>(p.b0, p.b1, p.b2, p.b3, p.b4, p.b5);
+    var first = p.i0;
+    for (var j = 0u; j < p.i2; j = j + 1u) {
+        let count = widths[j];
+        if (p.sgn < 0) { first = first - count; }
+        if (lane < count && !off()) {
+            smooth_row(ax[first + lane]);
+        }
+        storageBarrier();
+        if (p.sgn > 0) { first = first + count; }
+    }
 }
 
 // The start of a cycle on a level: x = 0 and the first colour's Gauss-Seidel update of it, in one

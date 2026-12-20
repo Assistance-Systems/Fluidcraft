@@ -151,6 +151,22 @@ pub struct FvSolver {
     gpu: GpuLink,
 }
 
+/// Work submitted for the last completed GPU outer iteration. Sampling these
+/// counters requires no GPU waits and leaves the assembly and solves merged.
+#[cfg(feature = "gpu")]
+#[derive(Debug, Clone, Copy)]
+pub struct GpuIterationStats<'a> {
+    pub momentum: crate::gpu::GpuStats,
+    /// Pressure assembly, correctors and the final flow correction.
+    pub pressure: crate::gpu::GpuStats,
+    /// Turbulence and, for a compressible case, gas state and energy.
+    pub models: crate::gpu::GpuStats,
+    pub solves: crate::gpu::IterationInfo,
+    /// Sum over pressure correctors, including queued iterations after convergence.
+    pub pressure_queued: usize,
+    pub pressure_fallback: Option<&'a str>,
+}
+
 /// The device side of a run on the GPU ([`FvSolver::use_gpu`]): the solver of the flow
 /// ([`crate::gpu::GpuSimple`]) is made at the first step (a run in time needs its time level
 /// from the host first) and keeps the flow while the run goes; the host's copy is read back at
@@ -574,6 +590,30 @@ impl FvSolver {
                 Err(why)
             }
         }
+    }
+
+    /// Select independent dispatch optimisations after use_gpu and before the first
+    /// step. Defaults are unchanged until a device has been benchmarked.
+    #[cfg(feature = "gpu")]
+    pub fn set_gpu_dispatch_options(&mut self, trim_blocks: bool, group_colours: bool) -> Result<(), String> {
+        let dev = self.gpu.parked.as_mut().ok_or("select GPU dispatch options immediately after use_gpu")?;
+        dev.set_dispatch_options(trim_blocks, group_colours)
+    }
+
+    /// Last successful outer iteration, excluding the host snapshot at end_step.
+    #[cfg(feature = "gpu")]
+    pub fn gpu_iteration_stats(&self) -> Option<GpuIterationStats<'_>> {
+        let g = self.gpu.dev.as_ref()?;
+        if g.iterations() == 0 {
+            return None;
+        }
+        let [momentum, pressure, models] = g.phase_stats;
+        Some(GpuIterationStats {
+            momentum, pressure, models,
+            solves: g.last_iteration(),
+            pressure_queued: g.pressure_queued,
+            pressure_fallback: g.pressure_fallback.as_deref(),
+        })
     }
 
     /// Whether the flow is iterated on the GPU now.
