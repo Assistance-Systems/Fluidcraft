@@ -41,6 +41,18 @@ const BOX_MAX: V3 = [0.8305, 0.2015, 0.161];
 /// wall behind the box, H4 in the reservoir), numbered as the data file has them: H1 is the one nearest the
 /// door (the data show it wet first, at 0.25 s), H3 the one behind the box.
 const PROBES_H: [(f64, f64); 4] = [(1.488, 0.0), (0.992, 0.0), (0.496, 0.0), (2.638, 0.0)];
+/// A box face belongs to a sensor only if it lies on the same side of the box: the sensors P1-P4
+/// sit on the front (x = 0.8305), P5-P8 on the top (z = 0.161). Without this the average at the
+/// edge, where the front and top faces are within 1.5 cells of each other, mixes the two.
+fn on_same_side(face: &V3, sensor: V3) -> bool {
+    const TOL: f64 = 2e-3;
+    if (sensor[2] - 0.161).abs() < 1e-9 {
+        (face[2] - 0.161).abs() < TOL
+    } else {
+        (face[0] - sensor[0]).abs() < TOL
+    }
+}
+
 /// Pressure sensors P1..P4 on the front of the box (z = 21, 61, 101, 141 mm) and P5..P8 on the top
 /// (21, 61, 101, 141 mm behind the front edge), SPHERIC test 2 figure 7; y as the ComFLOW page.
 const SENSORS: [V3; 8] = [
@@ -339,13 +351,14 @@ pub fn simulate(a: &Args) {
                 .iter()
                 .enumerate()
                 .map(|(i, c)| (i, dist(c)))
-                .filter(|&(_, d)| d < 1.5 * h)
+                .filter(|&(i, d)| d < 1.5 * h && on_same_side(&faces0[i], q))
                 .collect();
             if near.is_empty() {
                 near.push(
                     faces0
                         .iter()
                         .enumerate()
+                        .filter(|&(_, c)| on_same_side(c, q))
                         .map(|(i, c)| (i, dist(c)))
                         .min_by(|a, b| a.1.total_cmp(&b.1))
                         .unwrap(),
@@ -356,6 +369,7 @@ pub fn simulate(a: &Args) {
         })
         .collect();
 
+    println!("sensor faces: {:?}", probes_p.iter().map(|p| p.len()).collect::<Vec<_>>());
     let name = format!("history_h{:.1}.csv", h * 1e3);
     let mut out = std::io::BufWriter::new(std::fs::File::create(a.out.join(&name)).unwrap());
     writeln!(out, "# dam break with box, h = {h} m, {cells} cells").unwrap();

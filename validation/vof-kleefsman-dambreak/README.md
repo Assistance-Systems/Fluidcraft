@@ -60,11 +60,19 @@ author's PC; its numbers are in the table, its history file (2 226 rows) is not 
 | H2 above 50 mm (s) | 0.406 | 0.408 | 0.397 | 0.398 |
 | H3 above 50 mm (s) | 0.933 | 0.993 | 0.952 | 0.859 |
 | H4 below 0.40 m (s) | 0.585 | 0.583 | 0.599 | 0.607 |
-| P1 peak, 20 ms mean (kPa) | 9.86 | 7.57 | 9.54 | 10.89 |
-| P2 peak (kPa) | 7.62 | 4.93 | 6.78 | 7.50 |
-| P3 peak (kPa) | 6.32 | 3.01 | 3.61 | 4.24 |
-| P4 peak (kPa) | 6.89 | 2.13 | 1.74 | 2.70 |
+| P1 peak, 20 ms mean (kPa) | 9.86 | 6.13 | 9.61 | 10.89* |
+| P2 peak (kPa) | 7.62 | 5.01 | 6.78 | 7.50* |
+| P3 peak (kPa) | 6.32 | 4.02 | 4.29 | 4.24* |
+| P4 peak (kPa) | 6.89 | 3.26 | 2.55 | 2.70* |
 
+* **Sensor read-out fixed (2026-12-20).** The first runs averaged all box faces within 1.5 cells of
+  a sensor, also faces on the other side of the box, so P4 (2 cm under the top edge) was pulled down
+  by dry top faces and P5-P8 were pulled up by front faces. The example now uses only faces on the
+  sensor's own side. 80 and 50 mm columns are re-run with this (80 mm: 20 ms mean, t < 1.4 s; 50 mm:
+  t < 0.74 s); the 30 mm column (*) has the old read-out and is to be re-run. The change alone
+  lifts P3 by 19 to 33 % and P4 by 80 to 105 %, but P4 is still 37 to 47 % of the measured peak, so
+  it is not the whole explanation. On the top sensors the 80 mm peaks (t < 1.4 s) are now 0.85 to
+  0.91 kPa against 0.79 to 0.88 measured.
 * The release and the front are right on both grids: the water arrives at the four probes within
   0.01 s (H3 within 0.06 s on 80 mm, 0.02 s on 50 mm), and the reservoir level H4 follows the
   measurement to 0.01 m for the first 2.5 s.
