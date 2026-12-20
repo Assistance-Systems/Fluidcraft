@@ -550,7 +550,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.mesh.pressure_solver",
         category: Category::Mesh,
         title: "Pressure solver against the mesh size",
-        why: "A DIC (incomplete Cholesky) solve needs more iterations the more cells the mesh has, so on a mesh of a million cells or more it makes the pressure equation the slowest part of each iteration; algebraic multigrid needs about the same few iterations however fine the mesh. On a small mesh the multigrid's setup costs about what it saves, so forcing it there gains nothing. Automatic takes DIC below 200 000 cells and AMG above.",
+        why: "A DIC (incomplete Cholesky) solve needs more iterations the more cells the mesh has, so from about a hundred thousand cells it makes the pressure equation the slowest part of each iteration (measured: 4 times AMG's time per iteration on a 65 000-cell 2D mesh); algebraic multigrid needs about the same few iterations however fine the mesh. On a very small mesh (a few thousand cells) the multigrid's setup costs about what it saves, so forcing it there gains nothing. Automatic takes DIC below 4 000 cells and AMG above.",
         source: "Briggs, Henson & McCormick (2000), A Multigrid Tutorial, 2nd ed., SIAM",
     },
     RuleInfo {

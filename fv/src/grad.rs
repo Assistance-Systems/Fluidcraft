@@ -11,7 +11,7 @@ use fluidcraft_mesh::geom::{dot, norm};
 use rayon::prelude::*;
 
 pub fn least_squares(m: &FvMesh, phi: &ScalarField) -> Vec<V3> {
-    (0..m.n_cells()).into_par_iter().map(|c| least_squares_at(m, phi, c)).collect()
+    (0..m.n_cells()).into_par_iter().with_min_len(crate::par::MIN_LEN).map(|c| least_squares_at(m, phi, c)).collect()
 }
 
 /// The [`least_squares`] gradient of one cell.
@@ -37,6 +37,7 @@ pub(crate) fn least_squares_of_faces(m: &FvMesh, phi: &ScalarField, face: &[V3])
     let own = m.mesh.owner();
     (0..m.n_cells())
         .into_par_iter()
+        .with_min_len(crate::par::MIN_LEN)
         .map(|c| fit(m, phi, c, |f, d| dot(if own[f] == c { face[f] } else { m.from_owner(f, face[f]) }, d)))
         .collect()
 }
@@ -92,6 +93,7 @@ pub fn green_gauss(m: &FvMesh, phi: &ScalarField) -> Vec<V3> {
     let ni = m.n_internal();
     (0..m.n_cells())
         .into_par_iter()
+        .with_min_len(crate::par::MIN_LEN)
         .map(|c| {
             let mut g = [0.0; 3];
             for &f in m.mesh.cell_faces(c) {

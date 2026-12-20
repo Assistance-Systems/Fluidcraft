@@ -496,9 +496,24 @@ pub fn spawn(spec: RunSpec, sink: impl Fn(RunEvent) + Send + 'static) -> Sender<
     let threads = threads_of(&spec);
     std::thread::Builder::new()
         .name("solver".into())
-        .spawn(move || match threads.map(|(set, free)| fluidcraft_fv::cores::pool_leaving(set, "solver", free)) {
-            Some(Ok(pool)) => pool.install(move || run(spec, &sink, rx)),
-            _ => run(spec, &sink, rx),
+        .spawn(move || {
+            // automatic threads: a small mesh runs on fewer threads than the computer has (one
+            // for every fluidcraft_fv::cores::CELLS_PER_THREAD cells), where waking many threads
+            // for every loop would cost more than they give
+            let sized = match (&threads, spec.fv.as_ref()) {
+                (Some((None, _)), Some(job)) => crate::fv::cells_before_run(&job.case, job.part_box).and_then(|n| fluidcraft_fv::cores::pool_for_cells_leaving(n, "solver", threads.map_or(0, |t| t.1))),
+                _ => None,
+            };
+            if let Some(pool) = sized {
+                return pool.install(move || {
+                    crate::fv::SIZED_FOR_MESH.with(|c| c.set(true));
+                    run(spec, &sink, rx)
+                });
+            }
+            match threads.map(|(set, free)| fluidcraft_fv::cores::pool_leaving(set, "solver", free)) {
+                Some(Ok(pool)) => pool.install(move || run(spec, &sink, rx)),
+                _ => run(spec, &sink, rx),
+            }
         })
         .expect("spawn solver thread");
     tx

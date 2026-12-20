@@ -55,7 +55,7 @@ impl LduMatrix {
     pub fn mul(&self, m: &FvMesh, x: &[f64], y: &mut [f64]) {
         let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
         let ni = m.n_internal();
-        y.par_iter_mut().enumerate().for_each(|(c, yc)| {
+        y.par_iter_mut().enumerate().with_min_len(crate::par::MIN_LEN).for_each(|(c, yc)| {
             let mut s = self.diag[c] * x[c];
             for &f in m.mesh.cell_faces(c) {
                 if f < ni {
