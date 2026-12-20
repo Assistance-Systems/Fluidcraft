@@ -5,6 +5,10 @@ the reference sphere. A second, experimental operation improves spacing
 outside its prisms. Keep that operation out of automatic generation while
 the steady SST drag still depends on the mesh and the iteration window.
 
+The [follow-up study](mesh-topology-transient.md) reports the new
+wedge and slot retries, local core subdivision and time-dependent
+sphere runs. The results below describe the earlier generator.
+
 ## Geometry and spacing
 
 The [original experiment](mesh-quality-experiment.md) identified the last
