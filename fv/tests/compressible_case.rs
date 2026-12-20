@@ -5,9 +5,9 @@
 //! do yet in plain words with a one-click fix. The physics is tested against exact solutions in
 //! `compressible_pb.rs`; this file tests that the case reaches it.
 
-use fluidcraft_case::Checkpointable;
 use fluidcraft_case::field::FieldSource;
 use fluidcraft_case::setup::Setup;
+use fluidcraft_case::Checkpointable;
 use fluidcraft_fv::ops::Convection;
 use fluidcraft_fv::solver::FvSolver;
 use fluidcraft_mesh::block::BlockMesh;
@@ -204,7 +204,11 @@ fn a_converging_nozzle_from_the_case_follows_the_area_mach_relation() {
             ep = ep.max((total_p[c] - total_p[first]).abs() / drop);
         }
     }
-    println!("case nozzle 40 x 16: {it} iterations; Mach error {:.2} %, temperature {et:.2} K, total pressure {:.2} % of the drop (R = {r:.1}, γ = {g:.3})", 100.0 * em, 100.0 * ep);
+    println!(
+        "case nozzle 40 x 16: {it} iterations; Mach error {:.2} %, temperature {et:.2} K, total pressure {:.2} % of the drop (R = {r:.1}, γ = {g:.3})",
+        100.0 * em,
+        100.0 * ep
+    );
     // the solver's own test: 1.75 %, 1.49 K and 2.65 % (the viscosity here is Sutherland's)
     assert!(em < 0.025 && et < 2.0 && ep < 0.04, "{em} {et} {ep}");
 }
@@ -223,7 +227,10 @@ fn what_the_gas_does_not_do_yet_is_refused_with_the_way_out() {
     let e = build(wall_sides(json!({"name": "In", "surfaces": ["inlet"], "type": "mass_flow_inlet", "mass_flow_rate": 0.1})), json!({}));
     assert!(e.message.contains("flow-rate inlet"), "{e:?}");
     // the far field is the density-based solver's
-    let e = build(wall_sides(json!({"name": "In", "surfaces": ["inlet"], "type": "free_stream", "mach": 0.5, "direction": [1.0, 0.0, 0.0], "pressure": 0.0, "temperature": 300.0})), json!({}));
+    let e = build(
+        wall_sides(json!({"name": "In", "surfaces": ["inlet"], "type": "free_stream", "mach": 0.5, "direction": [1.0, 0.0, 0.0], "pressure": 0.0, "temperature": 300.0})),
+        json!({}),
+    );
     assert!(e.message.contains("far-field"), "{e:?}");
     // gravity, a turbulence model that has not been run with the gas, a mixture
     let e = build(wall_sides(velocity_inlet.clone()), json!({"gravity": [0.0, -9.81, 0.0]}));

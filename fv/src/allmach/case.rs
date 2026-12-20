@@ -113,7 +113,11 @@ pub fn plan(setup: &Setup, phys: &Continuum, mat: &Material, region: &Region, pn
         .with_fix("Switch gravity off", "physics.set", json!({"name": phys.name, "gravity_off": true})));
     }
     let Some(energy) = &phys.energy else {
-        return Err(err(format!("physics {} is an ideal gas, whose density follows its temperature, so the energy equation must be on", phys.name), pnode, "switch heat on in the physics"));
+        return Err(err(
+            format!("physics {} is an ideal gas, whose density follows its temperature, so the energy equation must be on", phys.name),
+            pnode,
+            "switch heat on in the physics",
+        ));
     };
     if energy.radiation.is_some() {
         return Err(refuse("thermal radiation", density_way));
@@ -188,7 +192,16 @@ pub fn plan(setup: &Setup, phys: &Continuum, mat: &Material, region: &Region, pn
             "check the material's viscosity and its law of the temperature",
         ));
     }
-    Ok(Some(GasPlan { molar_mass, gas_constant: gas.gas_constant, specific_heat: cp, prandtl: mat.prandtl().filter(|p| p.is_finite() && *p > 0.0).unwrap_or(0.71), reference_pressure, reference_temperature, viscosity, rho_ref }))
+    Ok(Some(GasPlan {
+        molar_mass,
+        gas_constant: gas.gas_constant,
+        specific_heat: cp,
+        prandtl: mat.prandtl().filter(|p| p.is_finite() && *p > 0.0).unwrap_or(0.71),
+        reference_pressure,
+        reference_temperature,
+        viscosity,
+        rho_ref,
+    }))
 }
 
 /// Refuse a boundary the gas does not take in this version, with the way out.
@@ -208,8 +221,12 @@ pub fn check_boundary(b: &Boundary, bnode: &str) -> Result<(), SolverError> {
             "use a velocity inlet and a pressure outlet, or choose the density-based solver",
         )),
         BoundaryKind::Outflow { .. } => Err(kind("an outflow boundary splits the flow by its volume, and a gas needs its mass", "use a pressure outlet")),
-        BoundaryKind::Inlet { .. } if b.mass_flow.is_some() => Err(kind("an inlet with a mass flow takes the density at the reference state", "use the speed of the inlet and its temperature")),
-        BoundaryKind::Outlet { .. } if b.target_mass_flow.is_some() => Err(kind("a target mass flow at the outlet takes the density at the reference state", "set the outlet's pressure")),
+        BoundaryKind::Inlet { .. } if b.mass_flow.is_some() => {
+            Err(kind("an inlet with a mass flow takes the density at the reference state", "use the speed of the inlet and its temperature"))
+        }
+        BoundaryKind::Outlet { .. } if b.target_mass_flow.is_some() => {
+            Err(kind("a target mass flow at the outlet takes the density at the reference state", "set the outlet's pressure"))
+        }
         _ => Ok(()),
     }
 }
@@ -220,7 +237,13 @@ pub fn check_boundary(b: &Boundary, bnode: &str) -> Result<(), SolverError> {
 /// `transient`: the run is in time.
 pub fn build(flow: &mut Simple, plan: &GasPlan, transient: bool, pnode: &str) -> Result<(), SolverError> {
     let t = flow.scalar_index("T").ok_or_else(|| err("an ideal gas needs its temperature: the energy equation is off", pnode, "switch heat on in the physics"))?;
-    let props = GasProperties { molar_mass: plan.molar_mass, specific_heat: plan.specific_heat, viscosity: plan.viscosity.at(plan.reference_temperature), diffusion_volume: 0.0, flammability: None };
+    let props = GasProperties {
+        molar_mass: plan.molar_mass,
+        specific_heat: plan.specific_heat,
+        viscosity: plan.viscosity.at(plan.reference_temperature),
+        diffusion_volume: 0.0,
+        flammability: None,
+    };
     let law = Law::IdealGas { pressure: plan.reference_pressure, temperature: Temperature::Scalar(t), gases: vec![Gas { scalar: None, props }] };
     let density = VariableDensity::new(&flow.m, law, ViscosityLaw::Gas(plan.viscosity), plan.rho_ref, None);
     flow.enable_variable_density(density).map_err(|e| err(e, pnode, "check the temperatures of the boundaries and the starting temperature"))?;

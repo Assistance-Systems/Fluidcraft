@@ -281,7 +281,13 @@ fn couette_flow_heats_by_friction_as_the_exact_solution() {
     for (c, f) in &shear {
         // (the force on the bottom wall drags it along, on the top one holds it back)
         let expected = if c[1] < 0.5 * h { tau } else { -tau };
-        let face = s.m.mesh.patch(if c[1] < 0.5 * h { "bottom" } else { "top" }).unwrap().faces().min_by(|&a, &b| (s.m.mesh.face_centres()[a][0] - c[0]).abs().total_cmp(&(s.m.mesh.face_centres()[b][0] - c[0]).abs())).unwrap();
+        let face =
+            s.m.mesh
+                .patch(if c[1] < 0.5 * h { "bottom" } else { "top" })
+                .unwrap()
+                .faces()
+                .min_by(|&a, &b| (s.m.mesh.face_centres()[a][0] - c[0]).abs().total_cmp(&(s.m.mesh.face_centres()[b][0] - c[0]).abs()))
+                .unwrap();
         worst_tau = worst_tau.max((f[0] * rho_ref / area(face) / expected - 1.0).abs());
     }
     for (_, flux) in &heat {
@@ -741,7 +747,12 @@ fn the_gas_sheds_a_vortex_street_at_a_mach_number_of_a_fifth() {
     let (cl_slow, cl_fast) = (slow.cl_max / inc.cl_max - 1.0, fast.cl_max / inc.cl_max - 1.0);
     assert!(cd_slow > 0.0 && cl_slow > 0.0 && cd_fast > 0.08 && cd_fast < 0.17 && cl_fast > 0.14 && cl_fast < 0.26, "drag {cd_slow} and {cd_fast}, lift {cl_slow} and {cl_fast}");
     let square = (70.0f64 / 20.0).powi(2);
-    assert!((cd_fast / cd_slow / square - 1.0).abs() < 0.15 && (cl_fast / cl_slow / square - 1.0).abs() < 0.15, "ratios {} and {} against {square}", cd_fast / cd_slow, cl_fast / cl_slow);
+    assert!(
+        (cd_fast / cd_slow / square - 1.0).abs() < 0.15 && (cl_fast / cl_slow / square - 1.0).abs() < 0.15,
+        "ratios {} and {} against {square}",
+        cd_fast / cd_slow,
+        cl_fast / cl_slow
+    );
 }
 
 /// The heights of Ghia, Ghia & Shin's (1982) Table I, the profile of u on the vertical centre

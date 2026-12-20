@@ -102,7 +102,17 @@ mod tests {
     /// What the API gives for a pressure-based case: the stream of the finite-volume solver (no
     /// Mach number of its own) and the gas.
     fn facts(s: &Setup, speed: f64) -> Facts {
-        let stream = StreamFacts { physics: "Fluid".into(), fluid: "Air".into(), speed, density: 1.225, mach: None, reflecting_sides: vec![], free_stream: None, constant_viscosity: None, laminar_flux: None };
+        let stream = StreamFacts {
+            physics: "Fluid".into(),
+            fluid: "Air".into(),
+            speed,
+            density: 1.225,
+            mach: None,
+            reflecting_sides: vec![],
+            free_stream: None,
+            constant_viscosity: None,
+            laminar_flux: None,
+        };
         Facts { solver: SolverKind::Fv, stream: Some(stream), gas: GasFacts::of(s), ..Default::default() }
     }
 

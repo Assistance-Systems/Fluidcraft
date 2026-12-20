@@ -171,7 +171,10 @@ fn turbulent_plate(mach: f64, nx: usize, ny: usize, y_plus: f64, max_iter: usize
         iterations += 200;
         let now = probe(&table(&s));
         let drift = (now / last - 1.0).abs();
-        println!("  Mach {mach}: {iterations} iterations, residuals u {:.1e} p {:.1e} k,w {:.1e} {:.1e}, c_f at 0.97: {now:.6} (moved {drift:.1e})", residuals.u[0], residuals.p, residuals.turbulence[0], residuals.turbulence[1]);
+        println!(
+            "  Mach {mach}: {iterations} iterations, residuals u {:.1e} p {:.1e} k,w {:.1e} {:.1e}, c_f at 0.97: {now:.6} (moved {drift:.1e})",
+            residuals.u[0], residuals.p, residuals.turbulence[0], residuals.turbulence[1]
+        );
         last = now;
         if iterations >= 1000 && drift < 1e-5 {
             break;
