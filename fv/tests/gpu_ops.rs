@@ -56,6 +56,22 @@ fn mesh(n: [usize; 3], grading: [f64; 3], shape: CellShape, distort: f64) -> FvM
     FvMesh::new(BlockMesh::new(n, [0.0; 3], [1.0, 1.0, 1.0]).grading(grading).shape(shape).distort(distort).build().unwrap())
 }
 
+/// No device required. Translating this cell preserves its volume and it
+/// has no internal weights, so the old sampling missed the movement.
+#[test]
+fn geometry_key_covers_point_motion_and_the_limiter() {
+    let mut m = mesh([1; 3], [1.0; 3], CellShape::Hex, 0.0);
+    let original = gpu::geom_key(&m);
+    assert_eq!(gpu::geom_key(&m), original);
+    let translated = m.mesh.points().iter().map(|p| [p[0], p[1] + 1.0, p[2]]).collect();
+    m.set_points(translated);
+    let moved = gpu::geom_key(&m);
+    assert_eq!(original.0, moved.0);
+    assert_ne!(original, moved);
+    m.poor = !m.poor;
+    assert_ne!(gpu::geom_key(&m), moved);
+}
+
 /// The meshes of the tests: uniform, graded and skewed hexahedra, tetrahedra, polyhedra, a 2D mesh
 /// with empty front and back, and the skewed mesh declared poor (so that the limited
 /// non-orthogonal correction and the limited gradient are exercised).

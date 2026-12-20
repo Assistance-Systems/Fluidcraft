@@ -56,7 +56,7 @@
 //! * [`GpuGeom`]: the mesh's geometry on the device (cell volumes and centres, face area vectors,
 //!   face centres, the owner-to-neighbour vectors, interpolation weights, the patch of each boundary
 //!   face), in 32- or 64-bit numbers, cached per mesh geometry ([`geom_key`]: the topology key plus
-//!   a sample of volumes, weights and distances, so a mesh whose points moved is uploaded again).
+//!   the mesh's geometry revision and limiter mode, so point motion invalidates the upload).
 //!   The periodic pairs of a translation are on the device (the face centres as the cell across the pair sees them are
 //!   a second array, [`GpuGeom::fcn`], and exist only for such meshes); rotational pairs and non-conformal interfaces are
 //!   refused with an error that says to run the case on the CPU ([`coupled_check`]).

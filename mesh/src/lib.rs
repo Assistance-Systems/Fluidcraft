@@ -167,6 +167,7 @@ pub struct PolyMesh {
     face_area: Vec<V3>,
     cell_centre: Vec<V3>,
     cell_volume: Vec<f64>,
+    geometry_revision: u64,
     /// Periodic and interface faces: how their neighbour cells see them (see [`coupled`]).
     coupled: Option<Box<coupled::CoupledFaces>>,
 }
@@ -271,6 +272,7 @@ impl PolyMesh {
             face_area: Vec::new(),
             cell_centre: Vec::new(),
             cell_volume: Vec::new(),
+            geometry_revision: 0,
             coupled: None,
         };
         mesh.update_geometry();
@@ -329,6 +331,16 @@ impl PolyMesh {
         let (cc, cv) = geom::cell_geometry(self);
         self.cell_centre = cc;
         self.cell_volume = cv;
+        // Clones share a revision until one of them changes. A fresh value also
+        // distinguishes independent meshes whose allocation addresses were reused.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.geometry_revision = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Process-local identity for caches of derived geometry. Changes on each
+    /// geometry update, including point motion and a change of coupled faces.
+    pub fn geometry_revision(&self) -> u64 {
+        self.geometry_revision
     }
 
     pub fn n_points(&self) -> usize {

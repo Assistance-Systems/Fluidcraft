@@ -49,17 +49,14 @@ pub(crate) fn size(bytes: u64) -> String {
     }
 }
 
-/// What a cached geometry upload is keyed by: the mesh's addresses and sizes
-/// ([`mesh_key`]) and a sample of its geometry, so that a mesh whose points have moved
-/// ([`FvMesh::set_points`]) is uploaded again.
+/// The topology, geometry revision and limiter mode of an upload. Even a
+/// rigid translation can change the centres while preserving every volume,
+/// weight and centre-to-centre vector.
 pub type GeomKey = (MeshKey, [u64; 2]);
 
 /// The key of `m`'s geometry.
 pub fn geom_key(m: &FvMesh) -> GeomKey {
-    let vol = m.mesh.cell_volumes();
-    let a = (0..vol.len()).step_by(37).fold(0u64, |h, c| h.rotate_left(11) ^ vol[c].to_bits());
-    let b = (0..m.weight.len()).step_by(61).fold(0u64, |h, f| h.rotate_left(13) ^ m.weight[f].to_bits() ^ m.delta[f][0].to_bits());
-    (mesh_key(m), [a, b])
+    (mesh_key(m), [m.mesh.geometry_revision(), u64::from(m.poor)])
 }
 
 /// The numbers in `data` rounded to `prec`, as bytes.
