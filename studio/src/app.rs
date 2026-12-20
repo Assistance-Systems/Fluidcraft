@@ -2522,7 +2522,7 @@ impl Studio {
     /// The problems before a run: the case's own and the generated mesh being out of date (from
     /// the statuses the tree keeps, so it costs nothing).
     fn preflight_issues(&self) -> Vec<fluidcraft::case::CaseIssue> {
-        let mut v = self.session.issues();
+        let mut v = self.mesh_status.advice(&self.session).0;
         v.extend(self.mesh_status.get(&self.session.case.solver.mesh).and_then(fluidcraft_api::mesh::stale_issue));
         v
     }
@@ -2544,7 +2544,7 @@ impl Studio {
 
     /// Problems at this node (or under it), each with its fix button.
     fn node_issues(&mut self, ui: &mut egui::Ui, node: &NodeId) {
-        let all = self.session.issues();
+        let all = self.mesh_status.advice(&self.session).0;
         let list: Vec<_> = crate::tree::issues_at(&all, node).into_iter().filter(|i| i.severity != fluidcraft::case::Severity::Info).cloned().collect();
         let mut fix = None;
         for i in &list {
@@ -3781,7 +3781,7 @@ impl Studio {
                     });
                     ui.end_row();
                     let now = flow_now;
-                    field(ui, "Flow").on_hover_text("Inviscid: no viscosity (the Euler equations), walls slip and forces are pressure forces. Laminar: viscosity and heat conduction (Navier–Stokes), walls hold the gas and take a temperature or a heat flux, and forces add friction; the boundary layers need prism layers. k-ω SST: turbulent flow, resolved down to the wall (no wall functions): the first cell at y+ of about 1, so prism layers or a graded wall mesh. (STAR-CCM+: Inviscid / Laminar / SST K-Omega; Fluent: Viscous model)");
+                    field(ui, "Flow").on_hover_text("Inviscid: no viscosity (the Euler equations), walls slip and forces are pressure forces. Laminar: viscosity and heat conduction (Navier–Stokes), walls hold the gas and take a temperature or a heat flux, and forces add friction; the boundary layers need prism layers. k-ω SST: turbulent flow, resolved to the wall (no wall functions): the first cell at y+ of about 1, so prism layers or a graded wall mesh. (STAR-CCM+: Inviscid / Laminar / SST K-Omega; Fluent: Viscous model)");
                     ui.horizontal(|ui| {
                         for (t, text) in [(Turbulence::Inviscid, "Inviscid (Euler)"), (Turbulence::Laminar, "Laminar (Navier–Stokes)"), (Turbulence::KOmegaSst, "k-ω SST (Navier–Stokes)")] {
                             if ui.selectable_label(now == Some(t), text).clicked() && now != Some(t) {
@@ -6630,7 +6630,7 @@ impl eframe::App for Studio {
         for e in [crate::unitswindow::apply_asked(&ctx, &mut self.session, &mut self.units_window), self.units_window.show(&ctx, &mut self.session)].into_iter().flatten() {
             self.error(e);
         }
-        let outs = [self.jobs.show(&ctx, &mut self.session), self.versions.show(&ctx, &mut self.session), self.compare.show(&ctx, &mut self.session), self.advisor.show(&ctx, &mut self.session)];
+        let outs = [self.jobs.show(&ctx, &mut self.session), self.versions.show(&ctx, &mut self.session), self.compare.show(&ctx, &mut self.session), self.advisor.show(&ctx, &mut self.session, &self.mesh_status)];
         let running = self.running();
         if let Some(a) = self.history.show(&ctx, &self.session, running) {
             self.history_act(a);
@@ -6830,7 +6830,7 @@ impl Studio {
         head.on_hover_text(self.session.case_path.as_ref().map_or_else(|| "Not saved yet: File > Save case (Ctrl+S)".to_string(), |p| p.display().to_string()));
         let mut cmds = vec![];
         let busy = self.running();
-        let issues = self.session.issues();
+        let issues = self.mesh_status.advice(&self.session).0;
         self.next_step(ui, &issues);
         let bar = self.tree_filter.bar(ui);
         crate::tree::set_pass_time(self.timing().map(|t| t.1));
@@ -7061,7 +7061,7 @@ impl Studio {
                     }
                 });
             }
-            if self.part.is_some() && crate::advisor::ladder(ui, &self.session.verdict()) {
+            if self.part.is_some() && crate::advisor::ladder(ui, &self.mesh_status.verdict(&self.session)) {
                 self.advisor.open = true;
             }
         });

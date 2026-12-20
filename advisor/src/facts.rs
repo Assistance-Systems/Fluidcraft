@@ -31,6 +31,9 @@ pub struct Facts {
     pub lattice: Option<Lattice>,
     /// The finite-volume mesh, when that is the solver.
     pub fv_mesh: Option<FvMesh>,
+    /// Measurements from the current generated mesh, when a check needs attention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_quality: Option<crate::MeshQualityFacts>,
     /// The fluid domain around the body.
     pub domain: Option<DomainFacts>,
     /// The sea of a lifeboat drop or ship case, with its mesh plan.
