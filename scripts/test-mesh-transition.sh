@@ -10,8 +10,8 @@ export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNIT
 unset FC_RELAX FC_FEATURE_ANGLE FC_LEAN_CAP FC_LAYER_PUSH FC_DBG_DUMP FC_DBG_SNAP FC_DBG_LEAN FC_DBG_BARE
 mode="${1:---sphere}"
 case "$mode" in
-    --quick|--sphere|--dfg|--dfg-guarded) ;;
-    *) echo 'usage: bash scripts/test-mesh-transition.sh [--quick | --sphere | --dfg [path.msh] | --dfg-guarded]' >&2; exit 2 ;;
+    --quick|--sphere|--refine|--dfg|--dfg-guarded) ;;
+    *) echo 'usage: bash scripts/test-mesh-transition.sh [--quick | --sphere | --refine | --dfg [path.msh] | --dfg-guarded]' >&2; exit 2 ;;
 esac
 export FC_MESH_REPORT
 FC_MESH_REPORT="$(mktemp -d "${TMPDIR:-/tmp}/fluidcraft-mesh.XXXXXXXX")"
@@ -23,7 +23,10 @@ echo "Output directory $FC_MESH_REPORT"
     cargo test --release --locked -p fluidcraft-mesh --lib -- quality::audit optimise::transition
     case "$mode" in
         --sphere)
-            cargo test --release --locked -p fluidcraft-api --test mesh_transition -- --ignored --nocapture
+            cargo test --release --locked -p fluidcraft-api --test mesh_transition -- --ignored --exact sphere_transition --nocapture
+            ;;
+        --refine)
+            FC_RELAX=45 cargo test --release --locked -p fluidcraft-api --test mesh_transition -- --ignored --exact sphere_refine --nocapture
             ;;
         --dfg|--dfg-guarded)
             flags=()

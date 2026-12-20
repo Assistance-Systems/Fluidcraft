@@ -274,6 +274,7 @@ fn sphere_transition() {
         if run != 0 {
             continue;
         }
+        println!("reference wall {:?}", out.snap);
         let m = &out.mesh;
         assert_eq!(
             (m.n_cells(), m.n_faces(), m.n_internal_faces(), m.n_points()),
@@ -355,4 +356,68 @@ fn sphere_transition() {
         }
     );
     assert!(repeatable, "point coordinates changed between generations");
+}
+
+// Separate topology-changing experiment. These zones are intentionally
+// fixture-only. Many thousands of zones would make the current octree
+// source scan unsuitable for large CAD cases.
+#[test]
+#[ignore = "sphere pre-refinement trial, use --refine"]
+fn sphere_refine() {
+    use fluidcraft_case::setup::{MeshZone, ZoneShape};
+    use fluidcraft_fv::auto_mesh::generate;
+    let mut plan = sphere();
+    let relax = std::env::var("FC_RELAX").unwrap_or_else(|_| "60".to_owned());
+    println!("snap relaxation passes={relax}");
+    let t = Instant::now();
+    let control = generate(&plan).unwrap();
+    let control_time = t.elapsed().as_secs_f64();
+    let initial = report("relaxation-only", &control.mesh, control_time);
+    println!("control wall {:?} {:?}", control.snap, control.layers);
+    assert!(initial.valid());
+    // Predict risky cells from the staircase alone, before any layer is grown.
+    let t = Instant::now();
+    let tree = fluidcraft_mesh::octree::generate(&plan.spec())
+        .unwrap()
+        .mesh;
+    let h = plan.surface_size.value;
+    let wall = tree.patch("Part/surface").unwrap();
+    let parents: std::collections::BTreeSet<_> = wall
+        .faces()
+        .map(|f| tree.owner()[f])
+        .filter(|&c| tree.cell_volumes()[c] > h.powi(3) * (1.0 + 1e-9))
+        .collect();
+    println!("coarse wall cells={} surface size={h}", parents.len());
+    assert_eq!(parents.len(), 120);
+    for c in parents {
+        plan.zones.push(MeshZone {
+            name: format!("wall-{c}"),
+            shape: ZoneShape::Sphere {
+                centre: tree.cell_centres()[c],
+                radius: h * 0.1,
+            },
+            size: h,
+        });
+    }
+    drop(tree);
+    let detection = t.elapsed().as_secs_f64();
+    let result = generate(&plan).unwrap();
+    let total = t.elapsed().as_secs_f64();
+    let a = report("refined", &result.mesh, total);
+    println!(
+        "detection_s={detection:.6} refined wall {:?} {:?}",
+        result.snap, result.layers
+    );
+    let q = quality::check(&result.mesh);
+    let wall = result.mesh.patch("Part/surface").unwrap();
+    assert!(a.valid() && a.jumps.is_empty() && a.stretched_cells == 0);
+    assert_eq!(result.layers.unlayered_faces, 0);
+    assert_eq!(result.layers.layers, 9);
+    assert_eq!(result.layers.prism_cells, wall.len * 9);
+    columns(&result.mesh, 9, result.layers.prism_cells);
+    assert!(result.snap.max_gap_ratio <= control.snap.max_gap_ratio.max(1e-8));
+    assert!(
+        q.max_non_orthogonality < 60.0 && q.max_skewness < 0.5 && a.severe_boundary == 0,
+        "reject candidate with new face defects: {q:?}"
+    );
 }
