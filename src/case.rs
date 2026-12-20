@@ -432,8 +432,10 @@ pub enum SolverMethod {
         #[serde(default = "yes")]
         gpu: bool,
     },
-    /// Pressure-based incompressible finite-volume RANS: k-ω SST, Spalart–Allmaras, realizable
-    /// k-ε (two-layer), Wilcox k-ω or laminar; the wall treatment is the physics continuum's.
+    /// Pressure-based finite-volume RANS: k-ω SST, Spalart–Allmaras, realizable k-ε (two-layer),
+    /// Wilcox k-ω or laminar; the wall treatment is the physics continuum's. The density is
+    /// constant (incompressible flow, right up to about Mach 0.3), or an ideal gas
+    /// (`equation_of_state`) from Mach 0 to about 0.8, with heat but no shock capturing.
     FvRans {
         #[serde(default)]
         time: TimeScheme,
@@ -4748,7 +4750,9 @@ impl Case {
                             c.time = t;
                             c.provenance.touch();
                         }
-                        // the pressure-based solver is for incompressible flow
+                        // the pressure-based solver starts from a constant density (incompressible flow, the
+                        // lattice's and most runs' choice); its ideal gas, up to about Mach 0.8, is the user's
+                        // choice afterwards (Density: ideal gas), and the advisor offers it where it matters
                         if !c.equation_of_state.is_constant_density() {
                             c.equation_of_state = fluidcraft_case::setup::EquationOfState::ConstantDensity;
                             c.provenance.touch();

@@ -10,6 +10,23 @@ format or the command layer. The Windows package carries the newest version's no
 ## [Unreleased]
 
 ### Added
+- **The pressure-based solver can let a gas compress (all-Mach solver, step 1).** Set the physics' **Density** to *Ideal gas*
+  and the finite-volume solver runs air from Mach 0 to about 0.8: the density follows the absolute pressure and the
+  temperature, the energy equation carries the pressure work and the heat of friction, and the pressure equation takes the
+  density's response to the pressure (SIMPLEC, with a pseudo-time term for steady runs; no pressure pin in time). Laminar flow
+  and k-ω SST, steady and transient; velocity inlets with a temperature, pressure outlets, walls with a temperature or a heat
+  flux. It has no shock capturing: the advisor warns from Mach 0.7 and offers the density-based solver, and offers the ideal gas
+  to a constant-density run at Mach 0.3 to 0.7. What needs a density of its own (gravity, radiation, scalars, mixtures, fires,
+  multiphase, non-Newtonian fluids, solids, zones, periodic pairs and interfaces, the turbulence models other than laminar and
+  k-ω SST) and the boundaries it does not take (flow-rate, total-pressure and free-stream inlets) are refused with the reason and
+  a one-click way out. Scenes get Density, Absolute pressure, Mach number, Total temperature, Total pressure and Viscosity. It
+  runs on the CPU (the GPU port follows). Checked in `fv/tests/compressible_pb.rs`, `compressible_pb_sst.rs` and
+  `compressible_case.rs` against Rayleigh flow, the closed tube's period and the Stokes–Kirchhoff absorption, Couette heating,
+  an isentropic nozzle, a laminar plate at Mach 0.05 to 0.8, k-ω SST turbulent plates at Mach 0.2, 0.5 and 0.8 (1.0 % from
+  the Turbulence Modeling Resource at Mach 0.2, 2.7 to 3.1 % below van Driest II), and the incompressible solver at low Mach
+  number (the DFG cylinder to 10⁻⁶, its vortex street to 4·10⁻⁵ at Mach 0.004; at Mach 0.06 and 0.2 the forces rise as the
+  square of the Mach number); six validation cases `fv-gas-*` hold the references and the numbers; see
+  [docs/models/compressible-pressure-based.md](docs/models/compressible-pressure-based.md).
 - **Free-surface (VOF) runs go to the GPU from Studio, scripts and MCP** when the body stays fixed. The same Run on row
   (Auto, GPU, CPU) now covers the free-surface solver: its steps run on the device that `kcs --gpu` used (7–10 times faster
   on the 4070 Ti), with laminar flow and k-ω SST, and the host's fields are read back at the end of each step. A case with a

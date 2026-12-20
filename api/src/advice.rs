@@ -276,6 +276,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         turbulence_options: fluidcraft_advisor::TurbulenceOptionFacts::of(&c.setup),
         free_surface_scale: fluidcraft_advisor::FreeSurfaceScaleFacts::of(&c.setup),
         viscous_stress: fluidcraft_advisor::ViscousStressFacts::of(&c.setup),
+        gas: gas_of(&c),
         waves,
         cavitation,
         multiphase,
@@ -550,6 +551,20 @@ pub fn stream(case: &Case) -> Option<StreamFacts> {
     let mut c = case.clone();
     c.sync_setup();
     stream_of(&c)
+}
+
+/// The ideal gas of a pressure-based case (the finite-volume RANS solver with Density: ideal
+/// gas) and the Mach number of its fastest inlet; None with a constant density or on another
+/// solver.
+pub fn gas(case: &Case) -> Option<fluidcraft_advisor::GasFacts> {
+    let mut c = case.clone();
+    c.sync_setup();
+    gas_of(&c)
+}
+
+/// [`gas`] of a case whose setup is in step with its settings.
+fn gas_of(c: &Case) -> Option<fluidcraft_advisor::GasFacts> {
+    matches!(c.solver.method, SolverMethod::FvRans { .. }).then(|| fluidcraft_advisor::GasFacts::of(&c.setup)).flatten()
 }
 
 /// [`stream`] of a case whose setup is in step with its settings: the lattice Boltzmann

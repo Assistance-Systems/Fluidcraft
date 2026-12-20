@@ -1,0 +1,23 @@
+# Asserted by fv/tests/compressible_pb.rs and fv/tests/compressible_case.rs (measured 2026-12-20, CPU, double precision),
+# in the row of cells next to the axis ahead of x = 0.95 L (the outlet cell takes a first-order boundary value: +1.1 % in
+# Mach number in the last cell on 80 cells), against the area-Mach relation: the largest relative error of the Mach
+# number, the largest error of the static temperature (K), and the largest change of the total pressure from its value in
+# the first cell over the pressure drop of the nozzle (the core of the flow is isentropic; the wall's friction makes the
+# drop 3 % larger than the isentropic one)
+#   40 x 16 (compressible_pb):  Mach 1.75 % (limit 2.2 %), temperature 1.49 K (1.8 K), total pressure 2.65 % (3.3 %)
+#   80 x 24 (compressible_pb, ignored): Mach 0.42 % (0.6 %), temperature 0.53 K (0.7 K), total pressure 1.15 % (1.5 %)
+#   40 x 16 through the case (compressible_case): Mach 1.62 % (2.5 %), temperature 1.48 K (2.0 K), total pressure 2.51 % (4 %),
+#     R = 287.1 J/(kg K) and gamma = 1.400 read from the case's material
+# the error falls with the mesh by 4.2 in Mach number, 2.8 in temperature and 2.3 in total pressure
+[nozzle_40x16]
+mach = 0.022
+temperature_K = 1.8
+total_pressure_of_drop = 0.033
+[nozzle_80x24]
+mach = 0.006
+temperature_K = 0.7
+total_pressure_of_drop = 0.015
+[nozzle_through_the_case]
+mach = 0.025
+temperature_K = 2.0
+total_pressure_of_drop = 0.04

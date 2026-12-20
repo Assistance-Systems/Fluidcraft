@@ -1,0 +1,17 @@
+# Asserted by fv/tests/compressible_pb_sst.rs, on the 76 x 80 mesh of the Resource's layout (measured 2026-12-20):
+#   Mach 0.2: c_f at x = 0.97 within 1.5 % of the Resource's 0.0027174 (measured 0.002691, -0.96 %); mean difference from
+#     van Driest II between Re_theta 5000 and 12000 between -3.2 and -2.2 % (measured -2.66 %, worst -3.30 % at Re_theta 5000)
+#   Mach 0.5: mean difference from van Driest II between -3.3 and -2.2 % (measured -2.78 %, worst -3.38 %)
+#   Mach 0.8: mean difference from van Driest II between -3.6 and -2.5 % (measured -3.08 %, worst -3.71 %)
+#   all three: the wall's temperature rise over the free stream's is 95 to 100 % of what a recovery factor of 0.89 gives
+#     (measured 98.0, 97.9, 97.9 %); y+ of the first cell from x = 0.5 between 0.7 and 1.2 (measured 0.94 to 1.03, 0.89 to
+#     0.98, 0.81 to 0.89); residuals of u below 1e-4 and of p below 1e-3 when the run stops
+[friction]
+tmr_cf_at_097 = 0.002717
+mach_02_tmr_difference_max = 0.015
+van_driest_mean_mach_02 = [-0.032, -0.022]
+van_driest_mean_mach_05 = [-0.033, -0.022]
+van_driest_mean_mach_08 = [-0.036, -0.025]
+[wall]
+recovery_rise_fraction = [0.95, 1.0]
+y_plus_first_cell = [0.7, 1.2]

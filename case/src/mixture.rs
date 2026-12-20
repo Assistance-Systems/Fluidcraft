@@ -919,7 +919,7 @@ pub fn issues(setup: &Setup) -> Vec<Issue> {
         }
         if !c.equation_of_state.is_constant_density() {
             v.push(
-                Issue::error(node.clone(), "the mixture model runs on the pressure-based solver; this physics is an ideal gas for the density-based one")
+                Issue::error(node.clone(), "the mixture model keeps a constant density; this physics is an ideal gas, whose density follows pressure and temperature")
                     .rule("mixture.compressible")
                     .fix("Set the density constant", "physics.set", json!({"name": c.name, "equation_of_state": {"type": "constant_density"}})),
             );

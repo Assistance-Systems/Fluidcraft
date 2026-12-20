@@ -217,6 +217,47 @@ fn mach_on_finite_volume_comes_from_the_inlet() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A pressure-based case at Mach 0.44 with a constant density is offered the ideal gas, and its
+/// fix sets it; the gas has nothing to warn of until the shock-wave limit, where the advice says
+/// the solver does not capture them and its fix is the density-based solver.
+#[test]
+fn the_pressure_based_gas_is_offered_where_the_density_changes_and_ends_at_the_shock_waves() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-advice-gas-{}", std::process::id()));
+    let mut s = ball(&dir, 150.0);
+    let a = advice(&mut s);
+    let m = find(&a, "bp.physics.compressibility").expect("Mach 0.44 flagged");
+    assert_eq!(m["fix"]["label"], "Let the gas compress (ideal gas)", "{m}");
+    assert!(m["hint"].as_str().unwrap().contains("first look") && m["hint"].as_str().unwrap().contains("ideal gas"), "{m}");
+    let fix = m["fix"].clone();
+    execute(&mut s, fix["command"].as_str().unwrap(), fix["params"].clone()).unwrap();
+    let p = s.case.setup.physics.get(0).unwrap();
+    assert!(!p.equation_of_state.is_constant_density() && p.energy.is_some(), "the gas and its energy equation: {p:?}");
+    // the gas compresses: nothing to say at Mach 0.44, and it is the same at Mach 0.69
+    for speed in [150.0, 0.69 * 340.29] {
+        execute(&mut s, "case.set", json!({"speed": speed})).unwrap();
+        let a = advice(&mut s);
+        assert!(find(&a, "bp.physics.compressibility").is_none() && find(&a, "bp.physics.shock_waves").is_none(), "{speed} m/s: {a}");
+    }
+    let d = execute(&mut s, "case.get", json!({})).unwrap().json["derived"].clone();
+    assert!((d["mach"].as_f64().unwrap() - 0.69).abs() < 1e-3, "{d}");
+    // Mach 0.8: the gas is there, the shock waves are not
+    execute(&mut s, "case.set", json!({"speed": 272.0})).unwrap();
+    let a = advice(&mut s);
+    let i = find(&a, "bp.physics.shock_waves").expect("Mach 0.8 flagged");
+    assert!(find(&a, "bp.physics.compressibility").is_none(), "{a}");
+    let text = i["message"].as_str().unwrap();
+    assert!(text.contains("Mach 0.80") && text.contains("does not capture them"), "{text}");
+    assert_eq!((i["severity"].as_str(), i["node"].as_str()), (Some("warning"), Some("physics/Fluid")), "{i}");
+    // its fix is the density-based solver, as for a constant density
+    let fix = i["fix"].clone();
+    assert_eq!((fix["command"].as_str(), fix["label"].as_str()), (Some("solver.set"), Some("Use the density-based solver")), "{i}");
+    execute(&mut s, fix["command"].as_str().unwrap(), fix["params"].clone()).unwrap();
+    assert!(matches!(s.case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. }), "{:?}", s.case.solver.method);
+    let a = advice(&mut s);
+    assert!(find(&a, "bp.physics.shock_waves").is_none() && find(&a, "bp.physics.compressibility").is_none(), "{a}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn des_advice_points_to_ddes_with_a_fix_that_works() {
     let dir = std::env::temp_dir().join(format!("fluidcraft-advice-des-{}", std::process::id()));

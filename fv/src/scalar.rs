@@ -173,6 +173,10 @@ pub struct Transported {
     /// A source per unit volume and time in every cell (kinematic, like the spec's), set from
     /// outside between iterations (a gas release that starts and stops); None: no such source.
     pub cell_source: Option<Vec<f64>>,
+    /// A compressible gas's pressure work and viscous heating per unit volume and time (K/s for
+    /// the temperature), set by the solver itself every outer iteration
+    /// ([`Simple::set_energy_source`]); None: no such source.
+    pub work_source: Option<Vec<f64>>,
     /// Solved by a model of its own rather than with the other scalars: the mixture model's
     /// dispersed volume fraction ([`crate::mixture`]), which `solve_scalars` leaves alone.
     pub solved_elsewhere: bool,
@@ -325,6 +329,7 @@ impl Simple {
             residual: 0.0,
             backflow,
             cell_source: None,
+            work_source: None,
             solved_elsewhere: false,
             linear_source: None,
             first_order_time: false,
@@ -406,6 +411,7 @@ impl Simple {
                 // the wall layer (D_w over the half cell) and the outside (h) in series
                 for f in patch.faces() {
                     let dw = if self.kinds[k] == TurbBc::Wall { self.wall_diffusivity(i, f - ni) } else { d };
+                    let dw = self.gas_conduction(i, f, dw);
                     let dn = self.face_normal_distance(f);
                     g[f] = dn / (dn / dw.max(1e-300) + 1.0 / h);
                 }
@@ -422,14 +428,21 @@ impl Simple {
         // variable density: ρ D/ρ_ref for a species; the conductivity k/(ρ_ref c_p) stays for
         // temperature, whose turbulent part ρ ν_t/Pr_t scales with the density
         if let Some(vd) = &self.density {
+            // a compressible gas conducts with its viscosity's law of the temperature: k = μ c_p/Pr
+            let conduction = vd.compressible.filter(|_| s.spec.kind == ScalarKind::Temperature).map(|c| {
+                let mut mu_f = ops::interpolate(m, &vd.mu);
+                mu_f[ni..].copy_from_slice(&vd.mu_boundary);
+                (mu_f, c.prandtl)
+            });
             for (f, gf) in g.iter_mut().enumerate() {
                 if f >= ni && (s.flux_in[m.face_patch[f - ni]].is_some() || s.robin[m.face_patch[f - ni]].is_some()) {
                     continue;
                 }
                 let r = vd.faces[f];
-                *gf = match s.spec.kind {
-                    ScalarKind::Temperature => d + r * (*gf - d),
-                    ScalarKind::Passive => r * *gf,
+                *gf = match (s.spec.kind, &conduction) {
+                    (ScalarKind::Temperature, Some((mu_f, pr))) => mu_f[f] / pr + r * (*gf - d),
+                    (ScalarKind::Temperature, None) => d + r * (*gf - d),
+                    (ScalarKind::Passive, _) => r * *gf,
                 };
             }
         }
@@ -489,6 +502,16 @@ impl Simple {
         (ut * dist / tp).max(d)
     }
 
+    /// The diffusivity `dw` of boundary face `f` for the temperature of a compressible gas: its conduction at the face's own
+    /// viscosity, μ_w/(ρ_ref Pr), with the turbulent part of `dw` scaled by the density there; `dw` itself for anything else.
+    fn gas_conduction(&self, i: usize, f: usize, dw: f64) -> f64 {
+        let s = &self.scalars[i];
+        match self.density.as_ref().filter(|d| d.compressible.is_some() && s.spec.kind == ScalarKind::Temperature) {
+            Some(vd) => vd.mu_boundary[f - self.m.n_internal()] / vd.compressible.map_or(1.0, |c| c.prandtl) + vd.faces[f] * (dw - s.spec.diffusivity),
+            None => dw,
+        }
+    }
+
     /// Bring the boundary values of scalar `i` up to date: extrapolated on zero-gradient
     /// patches, and T_P + q d_n / D_w on given-flux patches (D_w from the wall law on walls).
     fn update_scalar_boundary(&mut self, i: usize) {
@@ -510,6 +533,7 @@ impl Simple {
                     self.scalars[i].spec.diffusivity
                 };
                 let dw = self.phase_change_wall(i, f, dw);
+                let dw = self.gas_conduction(i, f, dw);
                 given.push((f, q, dw.max(1e-300), robin));
             }
         }
@@ -592,6 +616,11 @@ impl Simple {
                     a.source[c] += cs[c] * vol[c];
                 }
             }
+            if let Some(ws) = &s.work_source {
+                for c in 0..m.n_cells() {
+                    a.source[c] += ws[c] * vol[c];
+                }
+            }
             if let Some(ls) = &s.linear_source {
                 for (c, v) in vol.iter().enumerate() {
                     a.source[c] += ls.explicit[c] * v;
@@ -650,6 +679,7 @@ impl Simple {
                 if let Some((h, amb)) = s.robin[k] {
                     let dn = self.face_normal_distance(f);
                     let dw = if self.kinds[k] == TurbBc::Wall { self.wall_diffusivity(i, f - ni) } else { s.spec.diffusivity };
+                    let dw = self.gas_conduction(i, f, dw);
                     let c = own[f];
                     let a = norm(sf[f]);
                     let n = [sf[f][0] / a, sf[f][1] / a, sf[f][2] / a];
@@ -669,6 +699,7 @@ impl Simple {
                     s.spec.diffusivity
                 };
                 let dw = self.phase_change_wall(i, f, dw);
+                let dw = self.gas_conduction(i, f, dw);
                 let c = own[f];
                 let a = norm(sf[f]);
                 let n = [sf[f][0] / a, sf[f][1] / a, sf[f][2] / a];

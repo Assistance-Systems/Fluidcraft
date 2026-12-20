@@ -57,7 +57,8 @@ Typical workflow:
    precursor}}; then check case_get: issues (errors stop a run), derived.reynolds, derived.mach and
    the lattice's derived.cells, memory_gb, les and time_step_s (for the finite-volume solvers,
    mesh_plan gives the planned cells against the cell limit). The lattice Boltzmann and RANS solvers are incompressible: above Mach
-   0.3 the result leaves density changes out; the density-based solver lets the gas compress.
+   0.3 the result leaves density changes out; the RANS solver lets air compress with Density: ideal gas (physics_set
+   equation_of_state, up to about Mach 0.8, no shock waves), and the density-based solver at any speed.
    Start coarse (cells 16-32) and refine; the lattice's memory grows with cells^3.
 3. Optional: stopping_add (e.g. an asymptotic criterion on the Drag coefficient report, whose
    window and tolerance default to the run's, or wall_time; steady finite-volume runs count
