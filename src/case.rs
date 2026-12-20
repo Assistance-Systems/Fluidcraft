@@ -432,8 +432,10 @@ pub enum SolverMethod {
         #[serde(default = "yes")]
         gpu: bool,
     },
-    /// Pressure-based incompressible finite-volume RANS: k-ω SST, Spalart–Allmaras, realizable
-    /// k-ε (two-layer), Wilcox k-ω or laminar; the wall treatment is the physics continuum's.
+    /// Pressure-based finite-volume RANS: k-ω SST, Spalart–Allmaras, realizable k-ε (two-layer),
+    /// Wilcox k-ω or laminar; the wall treatment is the physics continuum's. The density is
+    /// constant (incompressible flow, right up to about Mach 0.3), or an ideal gas
+    /// (`equation_of_state`) from Mach 0 to about 0.8, with heat but no shock capturing.
     FvRans {
         #[serde(default)]
         time: TimeScheme,

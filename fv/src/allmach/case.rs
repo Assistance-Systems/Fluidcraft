@@ -26,11 +26,12 @@
 //!   pressure as it is (1.0 on hexahedra): the gas settles at Mach 0.8 with it and not with the
 //!   incompressible solver's 0.6.
 //!
-//! What this version does not do yet is refused with the reason and the way out
-//! ([`plan`] and [`check_boundary`]): shock waves (Mach 0.8 and above, the density-based solver
-//! captures them), total-pressure and flow-rate inlets, the far-field condition, gravity, mixtures
-//! and the other physics that need a variable density of their own, conducting solids, zones,
-//! periodic pairs and mesh interfaces, and the turbulence models other than k-ω SST.
+//! Shock waves are not captured: the energy equation is not the conservative one a shock needs (the
+//! advisor warns from Mach 0.7, and the density-based solver captures them). What else this version
+//! does not do yet is refused with the reason and the way out ([`plan`] and [`check_boundary`]):
+//! total-pressure and flow-rate inlets, the far-field condition, gravity, mixtures and the other
+//! physics that need a variable density of their own, conducting solids, zones, periodic pairs and
+//! mesh interfaces, and the turbulence models other than k-ω SST.
 
 // Solver errors carry a location and a hint for the user; they are rare, so size does not matter.
 #![allow(clippy::result_large_err)]
@@ -44,11 +45,6 @@ use fluidcraft_case::solver::SolverError;
 use fluidcraft_case::species::GasProperties;
 use fluidcraft_case::NodePath;
 use serde_json::json;
-
-/// The Mach number above which the flow of this solver is not what the physics does any more:
-/// shock waves form from about 0.7 to 0.8 depending on the shape, and the solver's energy equation
-/// is not the conservative one a shock needs ([`crate::allmach`]).
-pub const SHOCKS_FROM_MACH: f64 = 0.8;
 
 fn err(message: impl Into<String>, node: &str, hint: &str) -> SolverError {
     SolverError { node: Some(NodePath(node.into())), hint: Some(hint.into()), ..SolverError::new(message) }
