@@ -1,5 +1,8 @@
 # Adaptive quality for trimmed meshes
 
+See the [flow and scaling study](mesh-validation.md) for finished prism
+spacing, measured wall y+, drag histories, corner cases and two million cells.
+
 The 17.1 m/s SST sphere has **zero** cells at or below a neighbour volume
 ratio of 0.01 with adaptive quality enabled. The original 72 smaller cells
 all touched a coarse core cell across the ninth prism cap. Removing the
@@ -65,11 +68,15 @@ ratio and a small neighbour volume ratio have separate rules.
 3. If any wall cells were split, try 45, 30 and 60 smoothing passes in that
    order. Otherwise start at 60, then try 45 and 30. These are trial limits
    based on the [earlier sweep](mesh-quality-experiment.md#preventive-refinement).
-   The first acceptable complete mesh wins. Rejecting a candidate frees its
-   mesh before rebuilding the octree. Observers can see repeated checkpoints.
-   Standard mode still uses its previous settings.
+   If the first complete layered candidate fails the skewness check, the
+   second attempt uses five passes and bounded offsets at right angles.
+   The first acceptable complete mesh wins. After merging, the snapped
+   topology can be restored to its original points for the next trial.
+   Observers can see repeated checkpoints. Standard settings are unchanged.
 4. Require every requested layer and full coverage of the specified patches.
-   Retry a failed merged-wall extrusion on the snapped faces. Coverage alone
+   Retry a failed merged-wall extrusion on the snapped faces if merging
+   changed any faces. Trace columns to verify positive terminal and core
+   spacing before accepting the adaptive candidate. Coverage alone
    cannot terminate the adaptive search when thinning leaves a volume jump.
    For uniformly compressed columns with at least three layers and growth
    above one, hold the wall, outermost prism and core fixed. Protect exposed
@@ -115,7 +122,8 @@ the first candidate with a smoothing limit of 45.
 | Maximum reported snap gap | 0.25450 mm | 0.25450 mm |
 | Compressed stack points | 1,824 | 1,632 |
 | Normal first height range | 0.39834–0.60920 mm | 0.60874–0.60926 mm |
-| Minimum last-layer to core thickness ratio | 0.04556 | 0.10355 |
+| Builder estimate of last layer to core height | 0.04556 | 0.10355 |
+| Minimum measured after core displacement | 0.02955 | 0.08334 |
 
 | Adaptive checkpoint | Cells | Minimum volume ratio | Jump cells |
 | --- | ---: | ---: | ---: |
@@ -135,10 +143,9 @@ volume bits of every core and outermost prism cell against that control.
 
 **Remaining limitation.** The thickness ratio is still below the independent
 0.2 advisory threshold. Check the transition outside the stack before
-adopting the setting more broadly. The experiment measures geometry. It
-does not establish y+, wall shear, force accuracy, convergence or speed of
-the flow solution. Further checks should cover curved assemblies, partial
-wall controls, narrow gaps, large meshes and grid convergence.
+adopting the setting more broadly. The [follow-up measurements](mesh-validation.md)
+include separate tests of wall y+, drag, curved assemblies and narrow
+gaps. Force accuracy and grid convergence remain open.
 
 ## Timings
 
