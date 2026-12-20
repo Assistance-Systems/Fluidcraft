@@ -1,0 +1,51 @@
+# Which physical problem and which model each validation case checks.
+#
+# The same phenomenon is often validated by several solvers or models (a cylinder in a channel
+# by lattice Boltzmann and by finite volume; a flat plate by seven turbulence models). The
+# validation ledger groups cases by phenomenon so that overlapping cases can be compared
+# and none is forgotten when code changes. Read by `cargo xtask status` and `record`.
+#
+# Without an entry a case gets:
+#   phenomenon = its id without the solver prefix ("fv-cylinder-2d1" -> "cylinder-2d1")
+#   model      = its solver ("lbm" -> "lattice Boltzmann", "fv" -> "finite volume", ...)
+# A case can also say `phenomenon = "..."` and `model = "..."` in its own [harness] table;
+# that wins over this file. First matching rule below wins after that.
+
+[solver_names]
+lbm = "lattice Boltzmann"
+fv = "finite volume"
+vof = "finite volume, free surface (VOF)"
+overset = "overset grids"
+motion = "body motion"
+waves = "wave solver"
+
+# prefix rules: `{rest}` in model is what follows the prefix
+[[rule]]
+prefix = "fv-flat-plate-"
+phenomenon = "flat-plate-boundary-layer"
+model = "finite volume, turbulence model {rest}"
+
+[[rule]]
+prefix = "fv-gas-flat-plate-"
+phenomenon = "compressible-flat-plate-boundary-layer"
+model = "finite volume, pressure-based gas, {rest}"
+
+[[rule]]
+prefix = "ns-flat-plate-mach2"
+phenomenon = "compressible-flat-plate-boundary-layer"
+model = "finite volume, density-based Navier-Stokes"
+
+[[rule]]
+prefix = "euler-sod-"
+phenomenon = "sod-shock-tube"
+model = "finite volume, density-based Euler ({rest})"
+
+[[rule]]
+prefix = "lbm-square-cylinder-re22000"
+phenomenon = "square-cylinder-re22000"
+model = "lattice Boltzmann"
+
+[[rule]]
+prefix = "fv-sas-square-cylinder"
+phenomenon = "square-cylinder-re22000"
+model = "finite volume, SAS"

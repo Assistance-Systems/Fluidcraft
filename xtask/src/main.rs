@@ -7,6 +7,7 @@
 //!   quick validation).
 //! * `cargo xtask new-case <id>`: scaffold a validation case from the template.
 //! * `cargo xtask catalog`: regenerate the case table in `validation/README.md`.
+//! * `cargo xtask status` / `record`: the validation ledger (results/validation_runs.jsonl).
 //! * `cargo xtask docs`: the user documentation and the generated parts of the Windows package.
 //! * `cargo xtask licenses`: THIRD_PARTY_LICENSES.txt for a package.
 //!
@@ -16,6 +17,7 @@
 mod case;
 mod check;
 mod docs;
+mod ledger;
 mod licenses;
 mod validate;
 
@@ -36,6 +38,12 @@ cargo xtask <command>
       Create validation/<id>/ from validation/_template/.
   catalog
       Rewrite the case table in validation/README.md from the case.toml files.
+  status [--run] [--tier quick|standard|full] [--gpu] [--no-write]
+      The validation ledger: which cases have run, with what result, which are stale (code
+      changed since the last run) or never run. Writes validation/STATUS.md. --run runs the
+      stale and never-run cases and records them.
+  record <ID ...> --verdict PASS|FAIL|\"known gap\" --note \"...\" [--tier T] [--gpu]
+      Put a run done by hand (cargo test, another machine) into results/validation_runs.jsonl.
   docs [--out DIR] [--version V]
       User documentation (HTML) and the generated package folders validation/ and tests/,
       from docs/user-guide.md, VALIDATION.md and validation/. Used by scripts/package-windows.sh.
@@ -58,6 +66,8 @@ fn main() -> ExitCode {
         Some("new-case") => case::new_case(rest),
         Some("catalog") => case::catalog(),
         Some("docs") => docs::main(rest),
+        Some("status") => ledger::status(rest),
+        Some("record") => ledger::record_cmd(rest),
         Some("licenses") => licenses::main(rest),
         _ => {
             eprint!("{USAGE}");

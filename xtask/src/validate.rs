@@ -87,14 +87,8 @@ pub fn run_cases(cases: &[&Case], tier: Tier, named: bool, gpu: bool, record: bo
     let summary: Vec<Value> = outcomes.iter().map(outcome_json).collect();
     let _ = fs::write(scratch.join("summary.json"), serde_json::to_string_pretty(&summary).unwrap());
     if record {
-        let f = root.join("results").join("validation_runs.jsonl");
-        let mut w = OpenOptions::new().create(true).append(true).open(&f).map_err(|e| e.to_string())?;
-        for s in &summary {
-            let mut s = s.clone();
-            s["tier"] = json!(tier.name());
-            s["commit"] = json!(git_commit(&root));
-            writeln!(w, "{s}").map_err(|e| e.to_string())?;
-        }
+        let n = crate::ledger::record(&root, &summary, tier, gpu, None)?;
+        println!("  recorded {n} new run(s) in results/validation_runs.jsonl (unchanged repeats are not written twice)");
     }
     Ok(outcomes)
 }
@@ -117,10 +111,6 @@ fn build_solver(root: &Path, gpu: bool) -> Result<(), String> {
 /// relative to the workspace as the build runs there, else `<workspace>/target`.
 fn target_dir(root: &Path) -> PathBuf {
     ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"].iter().filter_map(std::env::var_os).find(|d| !d.is_empty()).map_or_else(|| root.join("target"), |d| root.join(d))
-}
-
-fn git_commit(root: &Path) -> String {
-    Command::new("git").current_dir(root).args(["rev-parse", "--short", "HEAD"]).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
 }
 
 fn run_case(c: &Case, tier: Tier, gpu: bool, root: &Path, scratch: &Path, record: bool) -> Result<CaseOutcome, String> {
