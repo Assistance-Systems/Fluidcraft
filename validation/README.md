@@ -60,6 +60,35 @@ Nothing runs on GitHub by itself: workflows are `workflow_dispatch` only. `--rec
 (`results/validation_runs.jsonl`, with the commit) are committed with the change, so the
 published numbers can be traced to a commit and a machine.
 
+## The validation ledger: what has run, and what must run again
+
+Every recorded run goes into `results/validation_runs.jsonl` (case, tier, verdict, per-check
+numbers, commit, date, machine, GPU or not). Next to each run the ledger keeps a fingerprint of
+the files that result depends on: the source of the crates the case's runs use (and the crates
+those depend on) plus `validation/<id>/`. When the files on disk no longer match the fingerprint
+of the last run, the case is **stale**: the code changed since, so it must run again.
+
+```sh
+cargo xtask status                 # write validation/STATUS.md; list stale and never-run cases
+cargo xtask status --run           # run every stale or never-run case (quick tier) and record it
+cargo xtask status --run --tier standard --gpu
+cargo xtask record <id> --tier standard --verdict PASS --note "what ran, key numbers"
+```
+
+`cargo xtask validate --record` and `cargo xtask check` write to the ledger themselves (a repeat
+on identical files is not written twice), and `cargo xtask check` refreshes
+[STATUS.md](STATUS.md). Use `record` for a run done by hand (a `cargo test` run, another machine).
+Commit `results/validation_runs.jsonl` and `validation/STATUS.md` with the change.
+
+Each ledger line also records the **version** (workspace version and `git describe`), the
+**phenomenon** and the **model** (solver family: lattice Boltzmann, finite volume, ...) and the
+configurations (grids, GPU) the run covered. The same phenomenon is often checked by several
+solvers or models, so cases are grouped by phenomenon, and STATUS.md has a table of the phenomena
+checked more than once. By default a case's phenomenon is its id without the solver prefix
+(`lbm-poiseuille` and `fv-poiseuille` both become `poiseuille`) and its model comes from the
+solver; [phenomena.toml](phenomena.toml) holds prefix rules for the rest, and a case can set
+`phenomenon` and `model` in its own `[harness]` table, which wins.
+
 ## Validation users run themselves
 
 A case that the shipped `fluidcraft.exe` can run gets `[[user]]` entries in its `case.toml`:

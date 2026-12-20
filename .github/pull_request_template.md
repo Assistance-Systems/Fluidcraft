@@ -6,7 +6,7 @@
 
 <!-- Paste the summary lines. Run locally; GitHub does not build on its own. -->
 - [ ] `cargo xtask check` passes (or `--fast`, saying which gates were skipped)
-- [ ] `cargo xtask validate <affected cases> --tier standard` passes
+- [ ] `cargo xtask validate <affected cases> --tier standard --record` passes, and `cargo xtask status` shows no stale case you touched (commit `results/validation_runs.jsonl` and `validation/STATUS.md`)
 
 ## Definition of Done (tick, or write "n/a: why")
 
