@@ -971,6 +971,10 @@ impl Simple {
         for i in 0..3 {
             let gu = crate::periodic::velocity_gradient(m, &self.u, i);
             self.u[i].update_boundary(m, Some(&gu));
+            // a component that is not solved (the third on a 2D mesh) needs no equation
+            if i >= self.dims {
+                continue;
+            }
             // the convected face values use a cell-limited gradient: no new extrema on skewed
             // or stretched cells (prism layers); diffusion keeps the full gradient
             let gl = if self.limit_convection {

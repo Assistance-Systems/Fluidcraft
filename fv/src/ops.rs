@@ -88,6 +88,29 @@ pub(crate) fn diffusion_ds(d: V3, s: V3) -> f64 {
     dot(d, s).max(floor)
 }
 
+/// Per face the geometry of a diffusive flux: `|S|²`, [`diffusion_ds`] and the
+/// non-orthogonal vector `k = S − d |S|²/(d·S)`, computed once per mesh
+/// ([`FvMesh::diffusion`]) with the same arithmetic, so the fluxes are the same to the bit.
+pub(crate) fn diffusion_geometry(m: &FvMesh) -> Vec<[f64; 5]> {
+    let sf = m.mesh.face_areas();
+    (0..m.mesh.n_faces())
+        .into_par_iter()
+        .with_min_len(FACES)
+        .map(|f| {
+            let (s, d) = (sf[f], m.delta[f]);
+            let ds = diffusion_ds(d, s);
+            let k = sub(s, scale(d, dot(s, s) / ds));
+            [dot(s, s), ds, k[0], k[1], k[2]]
+        })
+        .collect()
+}
+
+/// `w a + (1 − w) b`, written out (an array `map` here cost a tenth of the Laplacian).
+#[inline(always)]
+fn interpolate3(w: f64, a: V3, b: V3) -> V3 {
+    [w * a[0] + (1.0 - w) * b[0], w * a[1] + (1.0 - w) * b[1], w * a[2] + (1.0 - w) * b[2]]
+}
+
 /// −∇·(Γ ∇φ), with Γ given per face.
 ///
 /// The face gradient is split into an implicit part along the owner–neighbour line and an
@@ -95,39 +118,34 @@ pub(crate) fn diffusion_ds(d: V3, s: V3) -> f64 {
 /// non-orthogonality). Pass `grad = None` to drop the correction.
 pub fn laplacian(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option<&[V3]>) -> LduMatrix {
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
-    let sf = m.mesh.face_areas();
     let ni = m.n_internal();
+    let geo = m.diffusion();
     assemble(m, |f| {
         let p = own[f];
-        let s = sf[f];
+        let [ss, ds, k0, k1, k2] = geo[f];
+        let k = [k0, k1, k2];
         if f < ni {
             let n = nb[f];
-            let d = m.delta[f];
-            let ds = diffusion_ds(d, s);
-            let coef = gamma[f] * dot(s, s) / ds;
+            let coef = gamma[f] * ss / ds;
             let mut corr = 0.0;
             if let Some(g) = grad {
-                let k = sub(s, scale(d, dot(s, s) / ds));
                 let w = m.weight[f];
                 let gn = m.from_neighbour(f, g[n]);
-                let gf = [0, 1, 2].map(|i| w * g[p][i] + (1.0 - w) * gn[i]);
+                let gf = interpolate3(w, g[p], gn);
                 corr = limited(gamma[f] * dot(k, gf), coef * (phi.cells[n] - phi.cells[p]), m.poor);
             }
             return [-coef, -coef, coef, coef, corr, -corr];
         }
         match phi.bc_of(m, f) {
             Bc::Fixed => {
-                let d = m.delta[f];
-                let ds = diffusion_ds(d, s);
-                let coef = gamma[f] * dot(s, s) / ds;
+                let coef = gamma[f] * ss / ds;
                 let mut src = coef * phi.boundary[f - ni];
                 if let Some(g) = grad {
-                    let k = sub(s, scale(d, dot(s, s) / ds));
                     src += limited(gamma[f] * dot(k, g[p]), coef * (phi.boundary[f - ni] - phi.cells[p]), m.poor);
                 }
                 [0.0, 0.0, coef, 0.0, src, 0.0]
             }
-            Bc::Gradient(gn) => [0.0, 0.0, 0.0, 0.0, gamma[f] * gn * dot(s, s).sqrt(), 0.0],
+            Bc::Gradient(gn) => [0.0, 0.0, 0.0, 0.0, gamma[f] * gn * ss.sqrt(), 0.0],
             Bc::ZeroGradient | Bc::Empty => [0.0; 6],
         }
     })
@@ -334,25 +352,23 @@ pub fn flux_of(m: &FvMesh, u: impl Fn(V3) -> V3) -> Vec<f64> {
 /// equation exactly.
 pub fn laplacian_flux(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option<&[V3]>) -> Vec<f64> {
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
-    let sf = m.mesh.face_areas();
     let ni = m.n_internal();
+    let geo = m.diffusion();
     (0..m.mesh.n_faces())
         .into_par_iter()
         .with_min_len(FACES)
         .map(|f| {
             let p = own[f];
-            let s = sf[f];
-            let d = m.delta[f];
-            let ds = diffusion_ds(d, s);
-            let coef = gamma[f] * dot(s, s) / ds;
-            let k = sub(s, scale(d, dot(s, s) / ds));
+            let [ss, ds, k0, k1, k2] = geo[f];
+            let coef = gamma[f] * ss / ds;
+            let k = [k0, k1, k2];
             if f < ni {
                 let n = nb[f];
                 let mut fl = coef * (phi.cells[n] - phi.cells[p]);
                 if let Some(g) = grad {
                     let w = m.weight[f];
                     let gn = m.from_neighbour(f, g[n]);
-                    let gf = [0, 1, 2].map(|i| w * g[p][i] + (1.0 - w) * gn[i]);
+                    let gf = interpolate3(w, g[p], gn);
                     fl += limited(gamma[f] * dot(k, gf), fl, m.poor);
                 }
                 fl
@@ -365,7 +381,7 @@ pub fn laplacian_flux(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option
                         }
                         fl
                     }
-                    Bc::Gradient(gn) => gamma[f] * gn * dot(s, s).sqrt(),
+                    Bc::Gradient(gn) => gamma[f] * gn * ss.sqrt(),
                     Bc::ZeroGradient | Bc::Empty => 0.0,
                 }
             }

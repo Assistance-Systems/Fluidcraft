@@ -150,6 +150,11 @@ format or the command layer. The Windows package carries the newest version's no
   command buffers and submissions, and nothing for the first one of a command buffer; read-backs, buffer writes, map and unmap and object creation do not grow). `cargo run --release -p fluidcraft-fv --features gpu --example gpu_leak_probe -- --list`.
 
 ### Changed
+- **Each finite-volume iteration costs less, with results unchanged to the last bit.** The mesh now keeps what the
+  least-squares gradients, the diffusion terms and the matrix-vector product used to recompute every time (the factored
+  gradient matrices, the face weights and geometry, each cell's neighbours), a 2D run no longer assembles the unused third
+  momentum equation, and the hottest 3-vector sums are written out. The lid-driven cavity 64 x 64 at Re 1000 on one thread
+  went from 28 s to about 15 s with the same 2427 iterations.
 - **The finite-volume solver is faster on small and mid-sized meshes.** Automatic pressure solving takes algebraic multigrid
   from 4 000 cells (it took it from 200 000): per iteration it costs 0.7 of DIC at 4 000 cells and a quarter at 65 000. On a mesh
   whose faces are all orthogonal (block meshes) an iteration solves the pressure once instead of twice, with the same answer and
