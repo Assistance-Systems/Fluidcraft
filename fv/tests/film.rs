@@ -91,8 +91,10 @@ fn fingerprints_without_films() -> [u64; 3] {
 }
 
 /// The fingerprints of these runs before liquid films went in (computed with the code of
-/// fbc96cb on the reference machine's floating point, see `golden/mod.rs`).
-const WITHOUT_FILMS: [u64; 3] = [9379349742044341369, 5731753959551455263, 12253404262651516849];
+/// fbc96cb on the reference machine's floating point, see `golden/mod.rs`), except the third, the
+/// k-ω SST run: SST takes the cell mean of its ω sources next to walls since 2026-12-19, so it was
+/// taken again then (it was 12253404262651516849).
+const WITHOUT_FILMS: [u64; 3] = [9379349742044341369, 5731753959551455263, 6385780551229614551];
 
 /// Runs without a liquid film give the same results as before, bit for bit.
 #[test]

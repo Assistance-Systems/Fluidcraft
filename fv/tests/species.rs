@@ -108,8 +108,10 @@ fn constant_density_fingerprints() -> [u64; 3] {
 
 /// The fingerprints of the code before variable density went in (computed with it, on the
 /// reference machine's floating point, see `golden/mod.rs`; the linear solvers reduce in fixed
-/// chunks, so they do not depend on the thread count).
-const BEFORE: [u64; 3] = [3625333771318689590, 7101580702390367102, 4053424130721984935];
+/// chunks, so they do not depend on the thread count), except the third, the k-ω SST run: SST
+/// takes the cell mean of its ω sources next to walls since 2026-12-19, so it was taken again then
+/// (it was 4053424130721984935).
+const BEFORE: [u64; 3] = [3625333771318689590, 7101580702390367102, 6620717646235311423];
 
 #[test]
 fn constant_density_path_is_unchanged_bit_for_bit() {

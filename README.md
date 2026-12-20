@@ -136,11 +136,11 @@ checked in an example, not yet a case that `cargo xtask validate` reruns.
 | Cylinder, Re = 20 (DFG 2D-1) | FV | C_D −0.01 % and Δp +0.14 % on the coarse mesh the suite reruns; C_L within 3 % on the finer meshes of the example | Validated |
 | Cylinder, Re = 100 (DFG 2D-2) | FV | Peak C_D +0.03 %, Strouhal number −2.3 %, peak C_L −3.5 % on the coarse mesh the suite reruns; on the example's finer mesh peak C_D and Strouhal inside the band, peak C_L 1.2 % below it | Validated |
 | Lid-driven cavity, Re = 100 (Ghia et al.) | FV | Centreline velocity within 0.005 | Validated |
-| Turbulent flat plate (NASA TMR), four turbulence models | FV RANS | C_f within 4.3 % of NASA's codes with the first cell at y⁺ ≈ 1 or in the log layer; up to 8 % off in the buffer layer (y⁺ 3–10) | Partial |
-| Backward-facing step, Re_H = 36 000 (NASA TMR) | FV RANS, SST | Reattachment 3 % past the experiment (NASA's CFL3D with the same model: 4.5 %); C_f 3–7 % below CFL3D | Partial |
+| Turbulent flat plate (NASA TMR), four turbulence models | FV RANS | C_f within 3.4 % of NASA's codes with the first cell at y⁺ ≈ 1 or in the log layer (k-ω SST within 1.5 %); up to 8 % off in the buffer layer (y⁺ 3–10) | k-ω SST validated, three models partial |
+| Backward-facing step, Re_H = 36 000 (NASA TMR) | FV RANS, SST | Reattachment 1.6–2.2 % past the experiment (NASA's CFL3D with the same model: 4.5 %), 0.15–0.18 H short of CFL3D's; C_f within 4 % of CFL3D | Partial |
 | Transition, ERCOFTAC T3A | FV RANS, γ model | Transition ends at Re_x 2.6e5 (measured 2.7e5) but starts 13 % late; the low-turbulence T3A− misses | Partial |
 | Natural convection, Ra 10³–10⁶ (de Vahl Davis) | FV, energy | Mean Nusselt number within 0.4 % on the finest grids (the suite reruns Ra 10³–10⁵) | Validated |
-| Turbulent heat transfer: heated plate (Kays & Crawford), heated channel (Gnielinski, Dean) | FV RANS, energy | Stanton number within 6 %, Nusselt number within 6.5 %, friction factor −5 to +7 %; the references are textbook correlations, good to about 5–10 % | Validated |
+| Turbulent heat transfer: heated plate (Kays & Crawford), heated channel (Gnielinski, Dean) | FV RANS, energy | Stanton number +3 to +7 % (resolved) and +1 to +3 % (wall function) up to the correlation's range, Nusselt number within 6 % of Gnielinski, friction factor −1 to +8.5 % of Dean; the references are textbook correlations, good to about 5–10 % | Validated |
 | Turbulent buoyant plume (Shabbir & George) | FV RANS, buoyancy | Self-similar, but 14–22 % too narrow | Partial |
 | Supersonic flow: shock tube (Sod), oblique shock at Mach 2, bow shock on a cylinder at Mach 3 (Billig) | FV, density-based | Exact shock relations within 0.02 %; stagnation pressure within 0.6 % and temperature within 0.2 %; stand-off of the bow shock 7.5 % beyond Billig's correlation | Partial |
 | Dam break (Martin & Moyce) | FV, VOF | Water front within 4–5 % (time origin fitted, as in the paper) | Validated |

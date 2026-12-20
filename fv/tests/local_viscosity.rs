@@ -183,11 +183,13 @@ fn the_heated_channels_friction_is_near_the_dns_of_water_with_variable_viscosity
     eprintln!("against the DNS case H083: cells' viscosity {:+.1} %, reference viscosity in the turbulence {:+.1} %", 100.0 * e_local, 100.0 * e_ref);
     // the stations are comparable with the DNS case: the same viscosity ratio to within 0.3
     assert!((h.mu_ratio - reference("H083", "viscosity_ratio")).abs() < 0.3, "{}", h.mu_ratio);
-    // the isothermal channel's friction is Dean's to within 5 % (measured -3.0 %): the reference of the ratio is sound
+    // the isothermal channel's friction is Dean's to within 5 % (measured -2.1 %; -3.0 % before SST took the cell mean of
+    // its ω sources next to walls, 2026-12-19): the reference of the ratio is sound
     assert!((i.over_dean() - 1.0).abs() < 0.05, "{}", i.over_dean());
-    // within 10 % of the DNS (measured +7.9 %: the Reynolds number is 1.6 times the DNS case's, the flow is developing)
+    // within 10 % of the DNS (measured +8.7 %, +7.9 % before the ω cell mean: the Reynolds number is 1.6 times the DNS case's,
+    // the flow is developing)
     assert!(e_local.abs() < 0.10, "{e_local}");
-    // and the turbulence given the reference viscosity is farther from it (measured +14.7 %, outside the band)
+    // and the turbulence given the reference viscosity is farther from it (measured +16.8 %, +14.7 % before; outside the band)
     assert!(e_ref.abs() > e_local.abs() && e_ref.abs() > 0.10, "{e_ref} {e_local}");
     // heating lowers the friction by the wall viscosity as the DNS finds (C_f below Dean's by more than 15 %)
     assert!(h.over_dean() < 0.85, "{}", h.over_dean());

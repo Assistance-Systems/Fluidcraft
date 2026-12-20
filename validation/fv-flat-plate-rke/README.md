@@ -84,8 +84,8 @@ with either free stream: C_f(0.05) = 0.00429, 3.2 times the laminar 0.664/√Re_
 turbulent value is 3.7 times), and C_f(0.01) = 0.0068 against White's 0.0071.
 
 **Against SST and SA.** With the sublayer resolved C_f is 1.3–3.5 % below TMR's SST, and
-FluidCraft's own SST is 1.3 % lower still on the same meshes (−2.7 % from the inlet, −4.3 %
-on TMR's layout at y+ 1). The profile shows why: u+ lies above the log law by 0.25 at
+FluidCraft's own SST was 1.3 % lower still on the same meshes until 2026-12-19 (−2.7 % from
+the inlet, −4.3 % on TMR's layout at y+ 1; it is now +1.4 % and −0.4 %, VALIDATION.md). The profile shows why: u+ lies above the log law by 0.25 at
 y+ 30, 0.40 at y+ 100 and 0.78 at y+ 300, against +0.08 to +0.25 for TMR's SA. The ε sink
 C2 ε²/(k + √(νε)) is the cause: √(νε)/k = √C_μ/√(κ y+) is 5 % at y+ 100 and lowers the log
 layer's κ from 0.41 to about 0.37 there; 0.3–0.5 more in u+ at the edge of the layer is the

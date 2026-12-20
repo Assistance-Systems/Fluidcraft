@@ -363,6 +363,73 @@ fn k_t_nwflux(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
     }
 }
 
+// The integral of psi^-4 over y in [ya, yb] with psi linear from pa to pb (sst::near_wall_source_factor), in the form
+// (yb - ya) (pa^2 + pa pb + pb^2) / (3 pa^3 pb^3): the CPU's difference quotient (1/pa^3 - 1/pb^3) / (pb - pa) is the same number
+// but loses every digit in single precision where psi hardly changes over the cell, and this one has no such place.
+fn nws_integral(ya: real, yb: real, pa: real, pb: real) -> real {
+    return (yb - ya) * (pa * pa + pa * pb + pb * pb) / (real(3) * pa * pa * pa * pb * pb * pb);
+}
+
+// The factor on the production and the destruction of omega of every cell: their mean over the cell for the profile of
+// omega around it, not the centre value (sst::near_wall_source_factor).  psi = omega^(-1/2) at the cell's lowest and
+// highest face in wall distance, linear between them and the centre; 1 in the held cells.
+// own, nbr, wt, cst, cfc; ia the wall distance (cells), ib omega, ic 1 in the held cells; oa the factor.
+@compute @workgroup_size(256)
+fn k_t_nwsrc(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    oa[c] = real(1);
+    if (ic[c] != real(0)) { return; }
+    let yc = ia[c];
+    let pc = real(1) / sqrt(max(ib[c], TINY));
+    var ly = BIG;
+    var hy = -BIG;
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        if (f < p.ni) {
+            let yf = wt[f] * ia[own[f]] + (real(1) - wt[f]) * ia[nbr[f]];
+            ly = min(ly, yf);
+            hy = max(hy, yf);
+        }
+    }
+    // the centre has to lie inside the range of the faces, not at its end (the tolerance is the host's)
+    let tol = real(1e-5) * yc;
+    if (!(ly < yc - tol && hy > yc + tol) || !(pc > real(0)) || !finite(pc)) { return; }
+    // psi at either end: the mean over the faces that lie there within the tolerance
+    var ls = real(0);
+    var ln = real(0);
+    var hs = real(0);
+    var hn = real(0);
+    for (var k = cst[c]; k < cst[c + 1u]; k = k + 1u) {
+        let f = cfc[k];
+        if (f < p.ni) {
+            let o = own[f];
+            let q = nbr[f];
+            let w = wt[f];
+            let yf = w * ia[o] + (real(1) - w) * ia[q];
+            let pf = w * (real(1) / sqrt(max(ib[o], TINY))) + (real(1) - w) * (real(1) / sqrt(max(ib[q], TINY)));
+            if (yf <= ly + tol) {
+                ls = ls + pf;
+                ln = ln + real(1);
+            }
+            if (yf >= hy - tol) {
+                hs = hs + pf;
+                hn = hn + real(1);
+            }
+        }
+    }
+    let lp = ls / ln;
+    let hp = hs / hn;
+    if (!(lp > real(0)) || !(hp > real(0))) { return; }
+    let pl = lp / pc;
+    let ph = hp / pc;
+    let cells = (nws_integral(ly, yc, pl, real(1)) + nws_integral(yc, hy, real(1), ph)) / (hy - ly);
+    let rl = yc / ly;
+    let rh = yc / hy;
+    let exact = yc * yc * (rl * rl + rl * rh + rh * rh) / (real(3) * ly * hy);
+    if (finite(cells) && finite(exact)) { oa[c] = clamp(cells, real(1), max(exact, real(1))); }
+}
+
 // ---- the matrices of the transport equations (solve_transport) ----------------------------------------------
 
 // The explicit parts of the scheme that take more out of a cell than they put in are linearised in the
@@ -400,8 +467,9 @@ fn k_t_srck_des(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgr
     oa[c] = oa[c] + vol[c] * (T_BETA_STAR * ib[c] * ic[c]);
 }
 
-// The sources of the omega equation: gamma P / nu_t + max(cross, 0) and beta omega + max(-cross, 0) / omega.
-// vol; ia F1, ib production, ic nu_t, id S^2, ie cross diffusion, ig omega (cells); oa diagonal, ob source.
+// The sources of the omega equation: gamma P / nu_t + max(cross, 0) and beta omega + max(-cross, 0) / omega, the production and
+// the destruction with the mean over the cell for the profile of omega (k_t_nwsrc).
+// vol; ia F1, ib production, ic nu_t, id S^2, ie cross diffusion, ig omega (cells), ih the mean's factor; oa diagonal, ob source.
 @compute @workgroup_size(256)
 fn k_t_srcw(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let c = gid(g, nw);
@@ -410,10 +478,11 @@ fn k_t_srcw(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups
     let w = ig[c];
     var ratio = id[c];
     if (ic[c] > real(0)) { ratio = ib[c] / ic[c]; }
-    let pw = t_blend(f, T_GAMMA0, T_GAMMA1) * ratio;
+    let mean = ih[c];
+    let pw = t_blend(f, T_GAMMA0, T_GAMMA1) * mean * ratio;
     let cross = ie[c];
     let su = pw + max(cross, real(0));
-    let sp = t_blend(f, T_BETA0, T_BETA1) * w + max(-cross, real(0)) / w;
+    let sp = t_blend(f, T_BETA0, T_BETA1) * w * mean + max(-cross, real(0)) / w;
     ob[c] = ob[c] + vol[c] * su;
     oa[c] = oa[c] + vol[c] * sp;
 }

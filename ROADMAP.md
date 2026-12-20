@@ -82,7 +82,7 @@ validation suite so anyone can check that the results are right.
   100 m/s in air) their results leave density changes out, and from about Mach 0.7 they miss
   shock waves; the advisor warns. The density-based solver captures shock waves, and runs
   inviscid, laminar or k-ω SST flow (the turbulence model is wall-resolved, with no wall
-  functions, and not validated yet). The lattice Boltzmann method
+  functions, and validated on supersonic flat plates only). The lattice Boltzmann method
   ignores heat and passive scalars (use the finite-volume method for them), and the
   free-surface setting "Compressible gas" is not active yet.
 * The free-fall drop and ship resistance are not validated yet. The hull panel pressures a run
