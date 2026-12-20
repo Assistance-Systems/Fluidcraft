@@ -4,7 +4,7 @@
 Which cases have been run, with what result, and which need a new run because the code they
 depend on has changed since. The full history is `results/validation_runs.jsonl`.
 
-**226 cases: 0 up to date, 0 stale, 226 never run.**
+**227 cases: 1 up to date, 0 stale, 226 never run.**
 
 *Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The "Declared" column is the status the case claims in its case.toml; "Last run" is the ledger.
 
@@ -218,6 +218,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | vof-hydrostatic | hydrostatic | finite volume, free surface (VOF) | verified | never run |  |  |  |  |  |  |
 | vof-interface-damping-stratified | interface-damping-stratified | finite volume, free surface (VOF) | not validated | never run |  |  |  |  |  |  |
 | vof-kcs-self-propulsion-sliding | kcs-self-propulsion-sliding | finite volume, free surface (VOF) | not validated | never run |  |  |  |  |  |  |
+| vof-kleefsman-dambreak | kleefsman-dambreak | finite volume, free surface (VOF) | partial | up to date | PASS | standard | 0.12.0 | 2026-12-20 12:49:47 | 5c84610 | vm |
 | vof-laplace-droplet | laplace-droplet | finite volume, free surface (VOF) | not validated | never run |  |  |  |  |  |  |
 | vof-les-plunging-breaker | les-plunging-breaker | finite volume, free surface (VOF) | not validated | never run |  |  |  |  |  |  |
 | vof-open-boundaries | open-boundaries | finite volume, free surface (VOF) | verified | never run |  |  |  |  |  |  |
@@ -237,7 +238,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | vof-wedge-drop | wedge-drop | finite volume, free surface (VOF) | partial | never run |  |  |  |  |  |  |
 | waves-theory | theory | wave solver | verified | never run |  |  |  |  |  |  |
 
-## Phenomena checked by more than one case (7 of 211)
+## Phenomena checked by more than one case (7 of 212)
 
 The same physical problem validated with different solvers, models or set-ups. When code under one of them changes, compare the others.
 
