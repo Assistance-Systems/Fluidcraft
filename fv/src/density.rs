@@ -500,14 +500,14 @@ impl VariableDensity {
         let rate = self.rate_coefficient(time);
         let vol = m.mesh.cell_volumes();
         if rate != 0.0 {
-            for c in 0..m.n_cells() {
-                let k = vol[c] * self.psi[c] * rate;
+            for (c, (v, psi)) in vol.iter().zip(&self.psi).enumerate() {
+                let k = v * psi * rate;
                 a.diag[c] += k;
                 a.source[c] += k * p.cells[c];
             }
         } else if time.is_none() && self.pseudo_rate.len() == m.n_cells() {
-            for c in 0..m.n_cells() {
-                let k = vol[c] * self.psi[c] * self.pseudo_rate[c];
+            for (c, ((v, psi), pseudo)) in vol.iter().zip(&self.psi).zip(&self.pseudo_rate).enumerate() {
+                let k = v * psi * pseudo;
                 a.diag[c] += k;
                 a.source[c] += k * p.cells[c];
             }

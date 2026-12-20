@@ -6,7 +6,21 @@
 //!   conservation laws (Shapiro, *The Dynamics and Thermodynamics of Compressible Fluid Flow*,
 //!   1953, ch. 8): mass flux, momentum and total enthalpy, with the ideal gas;
 //! * the first sound mode of a closed tube has the period 2L/c (Kinsler & Frey, *Fundamentals of
-//!   Acoustics*, 4th ed., 2000, §9.2) and the isentropic ratio of pressure and temperature.
+//!   Acoustics*, 4th ed., 2000, §9.2) and the isentropic ratio of pressure and temperature, and a
+//!   sound mode decays at the classical (Stokes–Kirchhoff) absorption rate;
+//! * Couette flow heats by friction as the exact parabola says;
+//! * a converging nozzle follows the area–Mach relation of the isentropic flow;
+//! * at a Mach number of a thousandth the gas is the incompressible fluid: the DFG benchmark 2D-1
+//!   cylinder (Schäfer & Turek 1996) and the lid-driven cavity of Re 100 (Ghia et al. 1982) come out
+//!   as the incompressible solver's, to a millionth;
+//! * the laminar boundary layer on a flat plate at Mach 0.5 and 0.8 follows the compressible
+//!   similarity solution (White, *Viscous Fluid Flow*, ch. 7), with Sutherland's viscosity.
+//!
+//! The energy equation is the one for the static temperature, with the pressure work and the friction
+//! heating as sources. It is exact where the velocity profile is what the mesh represents (the
+//! Couette parabola, the duct) and it leaves the wall temperature of a boundary layer 5 % short of
+//! the friction heating on a mesh of 110 × 56 cells (3 % on 220 × 112: the error falls with the mesh;
+//! the plate test). A shock needs the conservative form of the total energy (step 2 of the model).
 
 use fluidcraft_case::species::{ideal_gas_density, library_gas, GasProperties};
 use fluidcraft_fv::density::{Compressible, Gas, Law, Temperature, VariableDensity, ViscosityLaw};
@@ -48,9 +62,14 @@ fn make_compressible(s: &mut Simple, t: usize) {
 
 /// The same with the dynamic viscosity `mu` (Pa s) instead of air's.
 fn make_compressible_with_viscosity(s: &mut Simple, t: usize, mu: f64) {
+    make_gas(s, t, ViscosityLaw::Constant(mu));
+}
+
+/// The same with the viscosity law `viscosity`.
+fn make_gas(s: &mut Simple, t: usize, viscosity: ViscosityLaw) {
     let (_, cp, _, rho_ref) = constants();
     let law = Law::IdealGas { pressure: P0, temperature: Temperature::Scalar(t), gases: vec![Gas { scalar: None, props: air() }] };
-    let d = VariableDensity::new(&s.m, law, ViscosityLaw::Constant(mu), rho_ref, None);
+    let d = VariableDensity::new(&s.m, law, viscosity, rho_ref, None);
     s.enable_variable_density(d).unwrap();
     s.enable_compressible(Compressible::new(cp, PRANDTL)).unwrap();
 }
@@ -576,7 +595,11 @@ fn dfg_2d1(gas: bool) -> (f64, f64, usize) {
 fn the_gas_at_a_mach_number_of_a_thousandth_is_the_incompressible_cylinder_flow() {
     let (cd0, dp0, it0) = dfg_2d1(false);
     let (cd, dp, it) = dfg_2d1(true);
-    println!("DFG 2D-1: incompressible {it0} iterations, C_D {cd0:.5}, dp {dp0:.6}; gas {it} iterations, C_D {cd:.5}, dp {dp:.6}; differences {:.1e} and {:.1e}", cd / cd0 - 1.0, dp / dp0 - 1.0);
+    println!(
+        "DFG 2D-1: incompressible {it0} iterations, C_D {cd0:.5}, dp {dp0:.6}; gas {it} iterations, C_D {cd:.5}, dp {dp:.6}; differences {:.1e} and {:.1e}",
+        cd / cd0 - 1.0,
+        dp / dp0 - 1.0
+    );
     assert!((cd / cd0 - 1.0).abs() < 2e-4 && (dp / dp0 - 1.0).abs() < 2e-4, "C_D {cd} against {cd0}, dp {dp} against {dp0}");
     assert!((cd / 5.57953523384 - 1.0).abs() < 0.005 && (dp / 0.11752016697 - 1.0).abs() < 0.005, "C_D {cd}, dp {dp}");
 }
@@ -646,4 +669,190 @@ fn the_gas_in_a_closed_cavity_at_low_mach_number_is_the_incompressible_flow() {
     let worst = inc.iter().zip(&gas).fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
     println!("cavity 32 x 32: largest difference of u on the centre line, gas against incompressible: {worst:.2e}");
     assert!(worst < 2e-6, "{worst}");
+}
+
+/// The compressible laminar boundary layer on an adiabatic flat plate with zero pressure gradient, from
+/// the similarity equations in Howarth–Dorodnitsyn (Illingworth–Levy) variables (White, *Viscous Fluid
+/// Flow*, 3rd ed., ch. 7):
+///
+/// (C f″)′ + f f″ = 0 and (C g′ / Pr)′ + f g′ + (γ − 1) M² C f″² = 0,
+///
+/// with f′ = u / U, g = T / T_e and the Chapman–Rubesin factor C = ρμ / (ρ_e μ_e), here (μ(T) / μ_e) / g at
+/// constant pressure. The plate is adiabatic (g′(0) = 0). Returns c_f √Re_x = √2 C_w f″(0) and the wall's
+/// (recovery) temperature ratio g(0). The same solution as the density-based solver's test of the plate at
+/// Mach 2 (`tests/navier_stokes.rs`).
+fn similarity(mach: f64, gamma: f64, prandtl: f64, mu: fluidcraft_case::gas::Viscosity, te: f64) -> (f64, f64) {
+    let mue = mu.at(te);
+    let c = |g: f64| mu.at(g * te) / mue / g;
+    // y = [f, f', C f'', g, C g' / Pr]
+    let rhs = |y: [f64; 5]| -> [f64; 5] {
+        let cc = c(y[3]);
+        let fpp = y[2] / cc;
+        let gp = prandtl * y[4] / cc;
+        [y[1], fpp, -y[0] * fpp, gp, -y[0] * gp - (gamma - 1.0) * mach * mach * cc * fpp * fpp]
+    };
+    let end = |s: [f64; 2]| -> [f64; 2] {
+        let mut y = [0.0, 0.0, s[0], s[1], 0.0];
+        let (h, n) = (0.005, 2000);
+        for _ in 0..n {
+            let k1 = rhs(y);
+            let k2 = rhs(std::array::from_fn(|i| y[i] + 0.5 * h * k1[i]));
+            let k3 = rhs(std::array::from_fn(|i| y[i] + 0.5 * h * k2[i]));
+            let k4 = rhs(std::array::from_fn(|i| y[i] + h * k3[i]));
+            y = std::array::from_fn(|i| y[i] + h / 6.0 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]));
+        }
+        [y[1] - 1.0, y[3] - 1.0]
+    };
+    // Newton on the two unknown wall values, from the incompressible shear and a recovery factor of √Pr
+    let mut s = [0.47, 1.0 + prandtl.sqrt() * 0.5 * (gamma - 1.0) * mach * mach];
+    for _ in 0..50 {
+        let r = end(s);
+        if r[0].abs().max(r[1].abs()) < 1e-11 {
+            break;
+        }
+        let d = 1e-7;
+        let a = end([s[0] + d, s[1]]);
+        let b = end([s[0], s[1] + d]);
+        let j = [[(a[0] - r[0]) / d, (b[0] - r[0]) / d], [(a[1] - r[1]) / d, (b[1] - r[1]) / d]];
+        let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+        s[0] -= (j[1][1] * r[0] - j[0][1] * r[1]) / det;
+        s[1] -= (j[0][0] * r[1] - j[1][0] * r[0]) / det;
+    }
+    (2f64.sqrt() * s[0], s[1])
+}
+
+/// What a run of the plate has at the plate's wall faces and where it stopped.
+struct Plate {
+    /// (x / L, c_f √Re_x, wall temperature / free-stream temperature) at the plate's faces.
+    wall: Vec<(f64, f64, f64)>,
+    iterations: usize,
+    residuals: fluidcraft_fv::simple::Residuals,
+    /// How far c_f at the middle of the plate moved over the last 100 iterations, relative.
+    drift: f64,
+}
+
+impl Plate {
+    /// The mean of c_f √Re_x and of T_w / T_e over the middle of the plate, 0.2 L to 0.8 L (ahead of that the leading edge is
+    /// too near for a boundary layer, behind it the outlet is).
+    fn middle(&self) -> (f64, f64) {
+        let mid: Vec<_> = self.wall.iter().filter(|w| w.0 > 0.2 && w.0 < 0.8).collect();
+        let n = mid.len() as f64;
+        (mid.iter().map(|w| w.1).sum::<f64>() / n, mid.iter().map(|w| w.2).sum::<f64>() / n)
+    }
+}
+
+/// Air at 101 325 Pa and 300 K at Mach `mach` along an adiabatic flat plate (Sutherland's viscosity, Pr 0.71) of the length for
+/// which the Reynolds number is 1e5; the plate starts 0.1 L behind the inlet (a slip wall ahead of it), the top is 0.3 L up and
+/// lets the flow through at the free-stream pressure. `nx` by `ny` cells, the rows growing 1:`grading` from the plate up. With
+/// `gas` false the same plate for the incompressible solver: the density and viscosity of the free stream. The run goes on until
+/// the wall shear at the middle of the plate moves by less than 2e-5 in 100 iterations.
+fn laminar_plate(mach: f64, nx: usize, ny: usize, grading: f64, gas: bool) -> Plate {
+    let (r, cp, gamma, rho_ref) = constants();
+    let visc = fluidcraft_case::gas::Viscosity::AIR;
+    let mu_e = visc.at(T0);
+    let u_e = mach * (gamma * r * T0).sqrt();
+    let re_m = rho_ref * u_e / mu_e;
+    let len = 1e5 / re_m;
+    let mesh = BlockMesh::new_2d(nx, ny, [-0.1 * len, 0.0], [len, 0.3 * len], 0.01 * len)
+        .side(0, "inlet", PatchKind::Patch)
+        .side(1, "outlet", PatchKind::Patch)
+        .side(2, "plate", PatchKind::Wall)
+        .side(3, "top", PatchKind::Patch)
+        .grading([1.0, grading, 1.0])
+        .build()
+        .unwrap()
+        .split_patch("plate", "ahead", |c| c[0] < 0.0)
+        .unwrap();
+    let bcs = [
+        ("inlet", FlowBc::inlet(move |_| [u_e, 0.0, 0.0])),
+        ("outlet", FlowBc::Outlet(0.0)),
+        ("top", FlowBc::Outlet(0.0)),
+        ("ahead", FlowBc::Symmetry),
+        ("plate", FlowBc::Wall([0.0; 3])),
+    ];
+    // (SIMPLEC with the pressure fully relaxed: with 0.7 and 0.3, which the incompressible plates take, the gas at Mach 0.5 settles to 1e-7 and at Mach 0.8 it does not)
+    let settings = Settings { nu: mu_e / rho_ref, alpha_u: 0.9, alpha_p: 1.0, ..Default::default() };
+    let mut s = Simple::new(FvMesh::new(mesh), &bcs, settings).unwrap();
+    s.set_velocity(|_| [u_e, 0.0, 0.0]);
+    let t = s.add_scalar(ScalarSpec::temperature(mu_e / rho_ref, PRANDTL, T0).bc("inlet", ScalarBc::Value(T0))).unwrap();
+    if gas {
+        make_gas(&mut s, t, ViscosityLaw::Gas(visc));
+    }
+    let _ = cp;
+    let table = |s: &Simple| -> Vec<(f64, f64, f64)> {
+        let patch = s.m.mesh.patch("plate").unwrap().clone();
+        let sf = s.m.mesh.face_areas().to_vec();
+        let own = s.m.mesh.owner().to_vec();
+        let q = 0.5 * rho_ref * u_e * u_e;
+        s.face_forces(&["plate"])
+            .iter()
+            .enumerate()
+            .map(|(i, (c, f))| {
+                let area = fluidcraft_mesh::geom::norm(sf[patch.start + i]);
+                let x = c[0] / len;
+                (x, f[0] * rho_ref / area / q * (1e5 * x).sqrt(), s.scalars[t].field.cells[own[patch.start + i]] / T0)
+            })
+            .collect()
+    };
+    let at_middle = |w: &[(f64, f64, f64)]| w.iter().min_by(|a, b| (a.0 - 0.5).abs().total_cmp(&(b.0 - 0.5).abs())).unwrap().1;
+    let (mut iterations, mut residuals, mut drift) = (0, s.iterate(), 1.0);
+    let mut last = at_middle(&table(&s));
+    // (the vertical momentum's residual stays at 2e-4 whatever happens to the flow, and the temperature's near 5e-4 from the
+    // limiter's switching in the free stream: the shear on the plate decides)
+    while iterations < 3000 && !(iterations >= 400 && drift < 2e-5) {
+        for _ in 0..100 {
+            residuals = s.iterate();
+        }
+        iterations += 100;
+        let now = at_middle(&table(&s));
+        drift = (now / last - 1.0).abs();
+        last = now;
+    }
+    Plate { wall: table(&s), iterations, residuals, drift }
+}
+
+/// The laminar boundary layer on an adiabatic flat plate at Mach 0.5 and 0.8 against the compressible similarity solution
+/// (`similarity` above), with the run at Mach 0.05 for what the Navier–Stokes equations on this mesh add to the boundary-layer
+/// theory at this Reynolds number and the leading edge: the skin friction is 1.6 % above the similarity solution there, and
+/// the Mach number takes 0.35 % of it at 0.5 and 1.1 % at 0.8, as the solution says. The wall temperature of the gas falls
+/// 5 % short of the friction heating (see the note on the energy equation at the top of the file).
+#[test]
+#[ignore = "about 3 minutes with --release: run with --release -- --ignored"]
+fn laminar_plate_at_high_subsonic_speed_follows_the_compressible_similarity_solution() {
+    let (_, _, gamma, _) = constants();
+    let visc = fluidcraft_case::gas::Viscosity::AIR;
+    let run = |mach: f64| {
+        let t0 = std::time::Instant::now();
+        let p = laminar_plate(mach, 110, 56, 40.0, true);
+        let (cf, g) = p.middle();
+        let (cf_exact, g_exact) = similarity(mach, gamma, PRANDTL, visc, T0);
+        println!(
+            "plate, Mach {mach}: {} iterations ({:.0} s), residuals u {:.1e} p {:.1e}, the shear moved {:.1e} in the last 100; c_f √Re_x {cf:.4} (similarity {cf_exact:.4}, {:+.2} %), T_w / T_e {g:.4} (similarity {g_exact:.4}, {:+.2} % of the rise)",
+            p.iterations,
+            t0.elapsed().as_secs_f64(),
+            p.residuals.u[0],
+            p.residuals.p,
+            p.drift,
+            100.0 * (cf / cf_exact - 1.0),
+            100.0 * ((g - 1.0) / (g_exact - 1.0) - 1.0)
+        );
+        assert!(p.drift < 1e-4 && p.residuals.u[0] < 1e-5 && p.residuals.p < 1e-4, "Mach {mach} did not settle: {:?}, drift {}", p.residuals, p.drift);
+        (cf, cf_exact, g, g_exact)
+    };
+    let slow = run(0.05);
+    let a = run(0.5);
+    let b = run(0.8);
+    // what the Navier–Stokes solution adds to the boundary-layer theory: the same at every Mach number
+    assert!((slow.0 / slow.1 - 1.0).abs() < 0.025, "c_f √Re_x at Mach 0.05 is {} against {}", slow.0, slow.1);
+    for (mach, r) in [(0.5, a), (0.8, b)] {
+        let effect = (r.0 / slow.0) / (r.1 / slow.1) - 1.0;
+        let rise = (r.2 - 1.0) / (r.3 - 1.0);
+        println!(
+            "Mach {mach}: the Mach number's effect on c_f is {:+.2} % off the similarity solution's, the wall's temperature rise {:.1} % of its",
+            100.0 * effect,
+            100.0 * rise
+        );
+        assert!(effect.abs() < 0.003, "the Mach number's effect on c_f is {effect} off the similarity solution's");
+        assert!((0.92..1.0).contains(&rise), "the wall's temperature rise is {rise} of the similarity solution's");
+    }
 }
