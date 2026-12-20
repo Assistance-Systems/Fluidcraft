@@ -70,7 +70,9 @@ memory systematically yet.
 
 No. Studio and the command line work on their own. The MCP server lets an agent you already have
 (Claude, Codex, Cursor and others) drive FluidCraft; see [AI agents](ai-agents.md). FluidCraft
-itself runs on your computer and sends nothing anywhere. If you use an agent, its model sees what
+itself runs on your computer and sends nothing anywhere, with one exception: at start, Studio asks
+GitHub for the latest release so it can tell you a newer version is out (nothing about you or your
+cases is sent, and you can switch it off in Settings > Appearance). If you use an agent, its model sees what
 the tools return (settings, numbers, pictures of the flow), and that goes to your model provider
 under its terms. *Help > Report a problem* builds a report that you read, and send yourself if you
 choose: FluidCraft sends nothing on its own.

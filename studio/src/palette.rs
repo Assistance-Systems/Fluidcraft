@@ -42,6 +42,7 @@ pub enum Act {
     Tutorial(usize),
     About,
     ReportProblem,
+    CheckUpdates,
     Jobs,
     Units,
     /// Settings: every preference of Studio.
@@ -143,6 +144,7 @@ fn actions() -> Vec<Entry> {
         e("Dark theme", "switch light/dark", "theme colours colors night", Act::DarkTheme),
         e("Glossary", "every FluidCraft word explained, with STAR-CCM+ and Fluent names", "help words dictionary terms", Act::Glossary),
         e("User guide", "the manual, inside Studio (F1 explains the field under the mouse)", "help manual documentation docs guide read more f1", Act::Guide),
+        e("Check for updates", "look for a newer FluidCraft release on GitHub", "update upgrade new version release download latest", Act::CheckUpdates),
         e("Report a problem…", "bug report, crash, something wrong: a report you can copy or open as a GitHub issue", "help bug feil error crash report issue feedback problem", Act::ReportProblem),
         e("About FluidCraft", "version, licence, commercial licence and trademarks", "help version licence license credits", Act::About),
     ];

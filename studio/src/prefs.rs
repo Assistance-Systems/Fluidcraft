@@ -20,13 +20,17 @@ pub struct Prefs {
     pub description: bool,
     /// Whether the Output panel is open (else a line with its latest message).
     pub output_open: bool,
+    /// Look for a newer release at start (Settings > Appearance).
+    pub check_updates: bool,
+    /// A version the user chose not to be reminded about.
+    pub skipped_update: String,
     /// Panels (by kind) whose "More settings" is open.
     pub more_open: BTreeSet<String>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { mouse: MouseStyle::default(), theme: Theme::default(), description: true, output_open: false, more_open: BTreeSet::new() }
+        Prefs { mouse: MouseStyle::default(), theme: Theme::default(), description: true, output_open: false, check_updates: true, skipped_update: String::new(), more_open: BTreeSet::new() }
     }
 }
 
@@ -40,12 +44,14 @@ impl Prefs {
             theme: j["theme"].as_str().and_then(Theme::from_key).unwrap_or(d.theme),
             description: j["description"].as_bool().unwrap_or(d.description),
             output_open: j["output_open"].as_bool().unwrap_or(d.output_open),
+            check_updates: j["check_updates"].as_bool().unwrap_or(d.check_updates),
+            skipped_update: j["skipped_update"].as_str().unwrap_or("").to_string(),
             more_open: j["more_open"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect(),
         }
     }
 
     pub fn to_json(&self) -> String {
-        json!({"mouse": self.mouse.key(), "theme": self.theme.key(), "description": self.description, "output_open": self.output_open, "more_open": self.more_open}).to_string()
+        json!({"mouse": self.mouse.key(), "theme": self.theme.key(), "description": self.description, "output_open": self.output_open, "check_updates": self.check_updates, "skipped_update": self.skipped_update, "more_open": self.more_open}).to_string()
     }
 
     pub fn load(storage: Option<&dyn eframe::Storage>) -> Prefs {
@@ -89,6 +95,8 @@ mod tests {
         p.theme = Theme::Light;
         p.description = false;
         p.output_open = true;
+        p.check_updates = false;
+        p.skipped_update = "0.13.0".into();
         p.set_more("Mesh", true);
         let back = Prefs::from_json(&p.to_json());
         assert_eq!(back, p);
