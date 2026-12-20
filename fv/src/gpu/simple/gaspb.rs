@@ -40,6 +40,7 @@
 
 use super::*;
 use crate::density::{Law, Temperature, ViscosityLaw};
+use crate::matrix::LduMatrix;
 use crate::ops::{interpolate, Convection};
 use crate::scalar::ScalarKind;
 use crate::solve::Controls;
@@ -159,6 +160,8 @@ pub(super) struct GpuPbGas {
     t_ddt: Option<Ddt>,
     t_relax: Option<Op>,
     post_state: Option<Op>,
+    /// What the temperature's solve of the last iteration reported (the first of the solves of the iteration).
+    pub(super) last_solve: Option<SolveInfo>,
     /// The density's old levels in the transient Rhie-Chow term of the flux of HbyA: for each level the plan (coefficient,
     /// interpolation, addition), the op of its coefficient and the op that adds it.
     rc: Vec<(Plan, Op, Op)>,
@@ -293,6 +296,7 @@ impl GpuPbGas {
             t_ddt: None,
             t_relax: None,
             post_state: None,
+            last_solve: None,
             rc: Vec::new(),
             rc_active: [false; 2],
             pre: Plan::new(),
@@ -853,6 +857,7 @@ impl GpuPbGas {
         plan.extend(&self.energy);
         dev.run(&plan);
         let info = solve_verified(dev, &self.at, &self.t.cells, controls)?;
+        self.last_solve = Some(info);
         dev.run(&self.post);
         Ok(info.initial_residual)
     }
@@ -886,6 +891,18 @@ impl GpuSimple {
     /// The density of a gas run over the reference density (read back).
     pub fn density_ratio(&self) -> Result<Vec<f64>, String> {
         self.gas.as_ref().ok_or("the solver has no gas")?.r.download()
+    }
+
+    /// What the last iteration's solve of the temperature reported (iterations and the residuals the method itself claims), `None` before the
+    /// first iteration or without a gas.
+    pub fn temperature_solve(&self) -> Option<SolveInfo> {
+        self.gas.as_ref()?.last_solve
+    }
+
+    /// The matrix of the temperature's equation as the last iteration solved it (under-relaxed, with its source), read back: the residual of the
+    /// temperature against it is the check of the solve that does not rest on the method's own recurrence.
+    pub fn temperature_matrix(&self) -> Result<LduMatrix, String> {
+        self.gas.as_ref().ok_or("the solver has no gas")?.at.download()
     }
 
     /// The mass flux over the reference density through every face of a gas run (read back).

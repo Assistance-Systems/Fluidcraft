@@ -101,17 +101,31 @@ fn device_fields(g: &GpuSimple) -> Vec<(&'static str, Vec<f64>)> {
     fields
 }
 
-/// The range of each field and, where numbers are not finite, how many and where the first is (the cell's i, j, k on the n x n x 4n
-/// mesh of the duct with x running fastest). The second is whether any field has such a number.
+/// The cell i, j, k of cell `c` on the n x n x 4n mesh of the duct (x running fastest).
+fn ijk(c: usize, n: usize) -> String {
+    format!("{},{},{}", c % (4 * n), c / (4 * n) % n, c / (4 * n * n))
+}
+
+/// The range of a list of numbers.
+fn range(v: &[f64]) -> String {
+    let (lo, hi) = v.iter().filter(|x| x.is_finite()).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+    format!("[{lo:.3e}, {hi:.3e}]")
+}
+
+/// The range of each field with the cells (i, j, k) of its smallest and largest value and, where numbers are not finite, how many and
+/// where the first is, on the n x n x 4n mesh of the duct with x running fastest. The second is whether any field has such a number.
 fn describe(fields: &[(&str, Vec<f64>)], n: usize) -> (String, bool) {
-    let (nx, ny) = (4 * n, n);
     let (mut text, mut bad) = (String::new(), false);
     for (name, v) in fields {
-        let (lo, hi) = v.iter().filter(|x| x.is_finite()).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &x| (lo.min(x), hi.max(x)));
-        text += &format!(" {name} [{lo:.3e}, {hi:.3e}]");
+        let finite = || v.iter().enumerate().filter(|(_, x)| x.is_finite());
+        let lo = finite().min_by(|a, b| a.1.total_cmp(b.1)).map(|(c, x)| (c, *x));
+        let hi = finite().max_by(|a, b| a.1.total_cmp(b.1)).map(|(c, x)| (c, *x));
+        if let (Some((cl, lo)), Some((ch, hi))) = (lo, hi) {
+            text += &format!(" {name} [{lo:.3e} at ({}), {hi:.3e} at ({})]", ijk(cl, n), ijk(ch, n));
+        }
         if let Some(c) = v.iter().position(|x| !x.is_finite()) {
             bad = true;
-            text += &format!(" NOT FINITE in {} cells, the first at ({}, {}, {})", v.iter().filter(|x| !x.is_finite()).count(), c % nx, c / nx % ny, c / (nx * ny));
+            text += &format!(" {name} NOT FINITE in {} cells, the first at ({})", v.iter().filter(|x| !x.is_finite()).count(), ijk(c, n));
         }
     }
     (text, bad)
@@ -258,6 +272,7 @@ fn main() {
             let t = Instant::now();
             let mut first = 0.0;
             let mut last = None;
+            let mut t_prev = if watch { g.temperature().unwrap_or_else(|e| fail(e)) } else { Vec::new() };
             for k in 0..=count {
                 let t0 = Instant::now();
                 if transient {
@@ -270,8 +285,26 @@ fn main() {
                 }
                 if watch {
                     let r = last.as_ref().unwrap();
-                    let (text, bad) = describe(&device_fields(&g), n);
+                    let fields = device_fields(&g);
+                    let (text, bad) = describe(&fields, n);
                     println!("    {unit} {k}: residuals u {:.2e} p {:.2e} continuity {:.2e} T {:.2e};{text}", r.u[0], r.p, r.continuity, r.scalars);
+                    let t_now = fields.iter().find(|(name, _)| *name == "T").map(|(_, v)| v.clone()).unwrap();
+                    if !bad {
+                        // the temperature's solve against the matrix it solved: the residual it left, and the one it started from
+                        let a = g.temperature_matrix().unwrap_or_else(|e| fail(e));
+                        let l1 = |v: Vec<f64>| v.iter().map(|x| x.abs()).sum::<f64>();
+                        let (after, before) = (l1(a.residual(&reference.m, &t_now)), l1(a.residual(&reference.m, &t_prev)));
+                        println!(
+                            "      temperature equation: {:?}; residual of the solution {after:.3e}, of the start {before:.3e}, ratio {:.2e}; matrix diagonal {} upper {} lower {} source {}",
+                            g.temperature_solve(),
+                            after / before,
+                            range(&a.diag),
+                            range(&a.upper),
+                            range(&a.lower),
+                            range(&a.source)
+                        );
+                    }
+                    t_prev = t_now;
                     if bad {
                         println!("    stopped at the first {unit} with a number that is not finite");
                         break;
