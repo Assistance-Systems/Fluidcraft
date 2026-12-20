@@ -98,9 +98,11 @@ results with the first cell at y⁺ ≈ 1 or in the log layer, but separated, tr
 buoyant turbulent flows still miss parts of the measurements. Turbulent lattice Boltzmann (LES)
 and ship resistance are not validated yet, and the free-fall drop only partly. The table below
 and [VALIDATION.md](VALIDATION.md) say where FluidCraft misses, and by how much. The lattice
-Boltzmann and pressure-based finite-volume solvers are incompressible: above about Mach 0.3
-(100 m/s in air) their results leave out density changes and, from about Mach 0.7, shock waves,
-and the advisor warns. For supersonic flow, the density-based solver treats air as an ideal gas
+Boltzmann solver and the pressure-based finite-volume solver with a constant density are
+incompressible: above about Mach 0.3 (100 m/s in air) their results leave out density changes
+and, from about Mach 0.7, shock waves, and the advisor warns. The pressure-based solver can let
+air compress (an ideal gas, with heat, up to about Mach 0.8, laminar or k-ω SST; not validated
+yet). For supersonic flow, the density-based solver treats air as an ideal gas
 and captures shock waves. It runs steady or in time, and is inviscid, laminar or turbulent: laminar runs give friction
 and wall heat flux, and k-ω SST (wall-resolved, the first cell at y+ of about 1, no wall functions) gives turbulent
 boundary layers. The turbulent supersonic cases are not validated yet.

@@ -346,7 +346,7 @@ pub fn issues(setup: &Setup) -> Vec<Issue> {
             }
             if !c.equation_of_state.is_constant_density() {
                 v.push(
-                    Issue::error(node.clone(), format!("material \"{}\" melts and solidifies, which the density-based (compressible) solver does not do", mat.name))
+                    Issue::error(node.clone(), format!("material \"{}\" melts and solidifies, which a physics with an ideal gas (a density that follows pressure and temperature) does not do", mat.name))
                         .rule("phase_change.constant_density")
                         .fix("Set the density constant", "physics.set", json!({"name": c.name, "equation_of_state": {"type": "constant_density"}})),
                 );

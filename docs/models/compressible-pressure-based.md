@@ -1,0 +1,128 @@
+<a href="../../README.md"><img src="../../site/assets/fluidcraft.svg" alt="FluidCraft" width="144"></a>
+
+# An ideal gas in the pressure-based solver
+
+The pressure-based finite-volume solver can let a gas compress. Set the physics' **Density** to
+*Ideal gas (compressible)* and the density follows the absolute pressure and the temperature,
+the energy equation carries the heat of the pressure work and of friction, and the pressure
+equation takes the density's response to the pressure. It runs flow from Mach 0 up to about 0.8
+(the speed over the speed of sound): subsonic flow of ducts, nozzles, plates, cylinders and
+bodies, with the heat and the sound of a gas, for steady and for transient runs. It does **not**
+capture shock waves: for those use the
+[density-based solver](../user-guide.md#supersonic-flow). With a constant density (the default)
+nothing changes; the lattice Boltzmann solver has no gas.
+
+## When to use it
+
+| You have | Pick | Why |
+|---|---|---|
+| air below Mach 0.3 (about 100 m/s) | constant density | the density changes by under 5 %; this is faster and has no heat to solve |
+| air at Mach 0.3 to 0.7, forces, pressure drop or heating that the density changes matter to | **ideal gas, pressure-based** | the density changes by M²/2 along the flow (10 % at Mach 0.44); the advisor offers this as a fix |
+| the heat of a fast flow: friction heating in a narrow gap, recovery temperature on a wall, a heated or cooled duct | **ideal gas, pressure-based** | the energy equation has the pressure work and the viscous heating |
+| sound in a closed volume (a tube, a cavity), at a low Mach number | **ideal gas, pressure-based, in time** | the pressure waves are in the equations; a steady run gets none |
+| Mach 0.7 and more, a body that gets a pocket of supersonic flow, any supersonic flow | density-based solver | shock waves: the advisor warns from Mach 0.7 and its fix switches solver |
+
+## What you set
+
+1. **Density: Ideal gas** in the physics panel (or `physics.set` with `equation_of_state: {"type": "ideal_gas"}`).
+   It brings the energy equation with it, switched on at 288.15 K; the gas is air (molar mass
+   0.028 964 7 kg/mol, γ from the material's c_p, viscosity from the material's law, Sutherland's
+   law for air), and every pressure of the case (boundaries, initial pressure, the Pressure
+   field) is relative to the **reference pressure** (101 325 Pa unless you change it).
+2. A **velocity inlet** with the gas's speed. Its temperature is the physics' starting
+   temperature unless the boundary sets its own thermal condition.
+3. A **pressure outlet**, in gauge pressure from the reference pressure.
+4. Walls as for heat: adiabatic (the default), a temperature, a heat flux or a convection
+   condition. A wall holds the gas, and its viscosity is the gas's at the wall's temperature.
+5. Laminar flow or **k-ω SST** with the mesh resolved to the wall (first cell at y⁺ of about 1).
+   The model carries k and ω without the density, and takes the gas's molecular viscosity cell by
+   cell. It is not validated with the gas yet (see below).
+
+A steady run uses SIMPLEC with a momentum under-relaxation of 0.9 and a pseudo-time term on the
+density's response (a sound transit time over five): the steady gas settles at Mach 0.8. A run in
+time needs no pressure level (a closed volume keeps the mass it has).
+
+Scenes and reports get **Density**, **Absolute pressure**, **Mach number**, **Total temperature**,
+**Total pressure** and **Viscosity**; the boundary report has the **Mass flux**. A restart file
+carries the pressure and the temperature, and the density follows.
+
+## What it refuses
+
+A feature that needs a density of its own is refused with the reason and a one-click way out (set
+the density constant, or switch the feature off, or pick the density-based solver):
+gravity, thermal radiation, passive scalars, gas mixtures and species, fires, the mixture,
+Eulerian and free-surface models, films, evaporation, particles, cavitation, surface tension,
+waves, solar load, ventilation, broadband noise, non-Newtonian materials, conducting solids,
+physics zones, periodic pairs and mesh interfaces, injectors, the turbulence models other than
+laminar and k-ω SST, curvature correction, QCR and Kato–Launder. The boundaries it does not take
+yet: flow-rate (mass and volume) inlets, total-pressure inlets, the free-stream (far-field)
+condition, outflow and a target mass flow. Use a velocity inlet and a pressure outlet.
+
+## The model
+
+For the kinematic pressure p (the gauge pressure over a reference density ρ_ref = P_ref/(R T_start)):
+
+```text
+density     ρ/ρ_ref = (P_ref + ρ_ref p) / (ρ_ref R T)             ψ = ∂(ρ/ρ_ref)/∂p = 1/(R T)
+mass        ∂ρ/∂t + ∇·(ρ u) = 0                                   (pressure equation: ψ ∂p/∂t terms and ψ u·∇p convection)
+momentum    ∂(ρu)/∂t + ∇·(ρ u u) = −∇P + ∇·(μ [∇u + ∇uᵀ − ⅔ (∇·u) I])
+energy      ρ c_p DT/Dt = ∇·(k ∇T) + Dp/Dt + Φ_v,   Φ_v = μ (2 S:S − ⅔ (∇·u)²),   k = μ(T) c_p / Pr
+```
+
+* The pressure equation is the SIMPLEC pressure correction with the mass flux's change with the
+  pressure added (a convection part and a transient part), so it is no longer symmetric; it is
+  solved with BiCGStab.
+* The dilatation ∇·u in the viscous stress is taken from the cell's volume fluxes, not from the
+  trace of the velocity gradients, so that a gas that does not compress has none of it on any mesh.
+* The energy equation is the enthalpy form of a calorically perfect gas: exact for smooth flow
+  and **not conservative across a shock**; that is why shocks are not captured.
+* The conduction is the laminar viscosity's law over a constant Prandtl number (0.71 for air, or
+  the material's), plus ρ ν_t/Pr_t of the turbulence model (Pr_t 0.9).
+
+## What it is checked against
+
+The tests in `fv/tests/compressible_pb.rs` and `fv/tests/compressible_case.rs` run these (about
+five minutes in all); the validation cases come with the next change.
+
+* **Rest:** a gas at rest stays at rest, the velocity at 5·10⁻¹⁴.
+* **Rayleigh flow** (a frictionless duct with heat added, an exact solution of the conservation
+  laws): the speed along the duct, as the rms error over the inlet speed, is 2.0·10⁻³, 7.2·10⁻⁴
+  and 2.6·10⁻⁴ with 20, 40 and 80 cells at Mach 0.29, and 4.0·10⁻³, 1.6·10⁻³ and 6.6·10⁻⁴ when
+  the heat takes the flow from Mach 0.58 to 0.8: second order in the mesh.
+* **Sound:** the first standing mode of a closed tube has the period 2L/c to 0.13 %, and a sound
+  mode of a viscous, heat-conducting gas decays at the Stokes–Kirchhoff rate to 0.03 % (without
+  the dilatation's share of the viscous stress it would be 18 % low, without conduction 30 %).
+* **Couette flow with friction heating** (a plate moving at 300 m/s over a fixed one): the
+  temperature profile is within 5·10⁻⁴ of the rise, the speed within 2·10⁻⁷, the wall shear
+  within 1·10⁻⁵.
+* **A converging nozzle** (inlet Mach 0.3, the flow leaving at Mach 0.8, a boundary layer on the
+  wall) against the area–Mach relation of isentropic flow in the core of the flow: at 40×16 cells
+  the Mach number is within 1.8 %, the static temperature within 1.5 K and the total pressure
+  within 2.7 % of the pressure drop; at 80×24 cells 0.42 %, 0.53 K and 1.2 %. Set up through the
+  case layer the same nozzle gives 1.6 %, 1.5 K and 2.5 % at 40×16.
+* **A laminar flat plate** (adiabatic, Sutherland's viscosity, Pr 0.71, Re 10⁵) against the
+  compressible similarity solution: the friction is 1.60 % above it at Mach 0.05 (what the
+  Navier–Stokes equations on this mesh add at this Reynolds number and leading edge), 1.65 % at
+  Mach 0.5 and 1.48 % at 0.8, so the fall of the friction with the Mach number follows the
+  solution's 0.35 % and 1.1 %. The wall's temperature falls 5 % short of the friction heating on
+  the test mesh (110×56 cells) and 3 % on twice the cells in each direction.
+* **Low Mach number against the incompressible solver:** the DFG cylinder 2D-1 at Mach 10⁻³ has
+  the drag and the pressure drop of the incompressible solver to 1·10⁻⁶, which are Schäfer &
+  Turek's published values (C_D 5.5795, Δp 0.11752) to 0.5 % on this mesh; the lid-driven cavity at
+  Re 100 with isothermal walls agrees to 2.6·10⁻⁷.
+
+**Not checked yet:** k-ω SST with the gas (the turbulent plate of the Turbulence Modeling
+Resource at Mach 0.2 is the case), a transient run with a real mean flow (the cylinder's vortex
+street at a low Mach number), and the GPU.
+
+## Limits
+
+* No shock waves, and no local supersonic pockets: the solver smears them or fails to settle.
+  The advisor warns from a free-stream Mach number of 0.7.
+* Inlets are velocity inlets; the total conditions of a nozzle's reservoir are not an inlet yet.
+* A closed, adiabatic cavity with friction has no steady state (the friction heats it for ever):
+  give a wall a temperature.
+* `LinearUpwind` momentum can limit-cycle in thin wall cells at a high speed ratio (the
+  incompressible solver too); first-order upwind converges.
+* The gas runs on the CPU in this version: a run that asks for the GPU goes to the CPU and says
+  why.
