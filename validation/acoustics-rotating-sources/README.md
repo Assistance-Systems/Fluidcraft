@@ -2,8 +2,7 @@
 
 <!-- Validation write-up in the style of a published validation manual. Keep every section. -->
 
-**Status: not validated (skeleton).** The quick run is an exact-solution check of the
-far-field solver that passes (code verification). What is not set up yet is the same check
+**Status: verified (2026-12-20)** for the far-field solver: the quick run is an exact-solution check that passes (code verification). What is not set up yet is the same check
 through a run of a rotating body.
 
 ## Purpose

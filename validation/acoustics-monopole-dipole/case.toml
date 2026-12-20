@@ -5,7 +5,7 @@ title = "Far-field noise: a monopole and a dipole through a permeable FW-H surfa
 # case data (physical set-up) for the solver or test that reads it.
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "PHYS acoustics"
 tests = "Permeable FW-H (Farassat 1A, advanced time) against the exact fields of a monopole and a point force at rest"
 doc = ""

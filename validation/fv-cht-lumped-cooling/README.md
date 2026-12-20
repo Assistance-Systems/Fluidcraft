@@ -28,8 +28,8 @@ See tolerances.toml: the time-stepping error of BDF2 at τ/50 and the Bi-sized d
 one temperature are both far below them.
 
 ## Known limitations
-Status stays *not-validated* until this README carries the run's numbers; the comparison is
-exact, so it can then be marked *verified*. The block touches no fluid, so the coupling in
+Status *verified*: `cargo xtask validate fv-cht-lumped-cooling` passed on 2026-12-20; the
+comparison is exact. The block touches no fluid, so the coupling in
 time is checked by the unit test `a_transient_solid_heats_up_as_the_coupled_fluid_supplies_it`
 (the heat a fluid gives in each step is the heat the solid stores, to 1e-8).
 

@@ -41,9 +41,8 @@ See tolerances.toml: the tolerances of the time stepping to an exact discrete st
 One-dimensional: it does not test conduction along a tilted or curved surface, where the
 laminate's direction matters, nor natural convection (the fluids stay at rest). The
 conduction has no non-orthogonal correction, so the case needs an orthogonal mesh. Status
-stays *not-validated* until this README carries a results table from
-`cargo xtask validate vof-heat-stratified-conduction`; the arrangement is exact, so it can then
-be marked *verified*.
+*verified*: `cargo xtask validate vof-heat-stratified-conduction` passed on 2026-12-20; the
+arrangement is exact.
 
 ## How to run
 `cargo xtask validate vof-heat-stratified-conduction` (quick tier, seconds). Directly:

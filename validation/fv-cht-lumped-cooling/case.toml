@@ -4,7 +4,7 @@ title = "Transient lumped cooling of a small solid (Bi << 1, exact exponential)"
 
 [harness]
 solver = "fv"
-status = "not-validated"
+status = "verified"
 work_package = "PHYS-CHT"
 tests = "Transient conduction in a solid with convection to surroundings: a block at Bi = 2e-4 cools as exp(-t/tau), through the case and the solver's time stepping"
 doc = ""

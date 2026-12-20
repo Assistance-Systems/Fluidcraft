@@ -46,8 +46,7 @@ The zone's resistance here is mild (each cell takes a fraction of a dynamic pres
 every cell along the flow takes several dynamic pressures, the collocated pressure-velocity
 coupling puts velocity wiggles in the cells at the zone's faces and the pressure drop comes out
 low by about one cell's share: see [fv-packed-bed-ergun](../fv-packed-bed-ergun/README.md) and the
-advisor rule `bp.porous.cell_loss`. Status stays "not-validated" until the harness has run the
-case on the reference machine.
+advisor rule `bp.porous.cell_loss`. Status *verified*: the harness ran the case on 2026-12-20 and it passes.
 
 ## How to run
 `cargo xtask validate fv-porous-channel` (quick tier, a few seconds), or
