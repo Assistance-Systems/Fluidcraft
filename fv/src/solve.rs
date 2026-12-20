@@ -325,6 +325,51 @@ impl System<'_> {
             e(v, out);
         }
     }
+
+    /// Form A x and A mean(x) during one walk of each row, in the same face
+    /// order as LduMatrix::mul. Keep the original order of the normalising sum.
+    fn initial_residual(&self, x: &[f64]) -> (f64, Vec<f64>) {
+        let (a, m) = (self.a, self.m);
+        let n = x.len();
+        let mean = x.iter().sum::<f64>() / n as f64;
+        let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+        let ni = m.n_internal();
+        let mut ax = vec![0.0; n];
+        let mut axbar = vec![0.0; n];
+        ax.par_iter_mut()
+            .zip(&mut axbar)
+            .enumerate()
+            .with_min_len(crate::par::MIN_LEN)
+            .for_each(|(c, (v, avg))| {
+                let mut s = a.diag[c] * x[c];
+                let mut t = a.diag[c] * mean;
+                for &f in m.mesh.cell_faces(c) {
+                    if f < ni {
+                        let (coeff, j) = if own[f] == c { (a.upper[f], nb[f]) } else { (a.lower[f], own[f]) };
+                        s += coeff * x[j];
+                        t += coeff * mean;
+                    }
+                }
+                *v = s;
+                *avg = t;
+            });
+        if let Some(extra) = self.extra {
+            extra(x, &mut ax);
+            extra(&vec![mean; n], &mut axbar);
+        }
+        let norm = ax
+            .iter_mut()
+            .zip(&axbar)
+            .zip(&a.source)
+            .map(|((v, avg), b)| {
+                let term = (*v - avg).abs() + (b - avg).abs();
+                *v = b - *v;
+                term
+            })
+            .sum::<f64>()
+            + 1e-300;
+        (norm, ax)
+    }
 }
 
 pub fn pcg(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls) -> SolveInfo {
@@ -334,8 +379,8 @@ pub fn pcg(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls) -> SolveInfo 
             return info;
         }
     }
-    let norm = a.norm_factor(m, x);
-    let mut r = a.residual(m, x);
+    let sys = System { a, m, extra: None };
+    let (norm, mut r) = sys.initial_residual(x);
     let r0 = l1(&r) / norm;
     let mut info = SolveInfo {
         iterations: 0,
@@ -359,7 +404,6 @@ pub fn pcg(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls) -> SolveInfo 
         return info;
     }
     if arith() == Arith::Mixed {
-        let sys = System { a, m, extra: None };
         if !refine(Krylov::Cg, sys, x, &mut r, norm, c, &mut info, None) {
             let before = info.iterations;
             pcg_f64(a, m, x, &mut r, norm, c, &mut info);
@@ -491,21 +535,8 @@ pub type Extra<'a> = &'a (dyn Fn(&[f64], &mut [f64]) + Sync);
 /// `E` should keep a good diagonal in `A`. In mixed precision `E` is applied in 64 bits to the
 /// 32-bit vectors of the inner solves.
 pub fn bicgstab_with(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls, extra: Option<Extra>) -> SolveInfo {
-    let n = x.len();
     let sys = System { a, m, extra };
-    let norm = {
-        let mean = x.iter().sum::<f64>() / n as f64;
-        let mut ax = vec![0.0; n];
-        sys.mul(x, &mut ax);
-        let mut axbar = vec![0.0; n];
-        sys.mul(&vec![mean; n], &mut axbar);
-        ax.iter().zip(&axbar).zip(&a.source).map(|((p, q), b)| (p - q).abs() + (b - q).abs()).sum::<f64>() + 1e-300
-    };
-    let mut r = {
-        let mut ax = vec![0.0; n];
-        sys.mul(x, &mut ax);
-        a.source.iter().zip(&ax).map(|(b, v)| b - v).collect::<Vec<f64>>()
-    };
+    let (norm, mut r) = sys.initial_residual(x);
     let r0 = l1(&r) / norm;
     let mut info = SolveInfo {
         iterations: 0,

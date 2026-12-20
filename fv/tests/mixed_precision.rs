@@ -143,6 +143,44 @@ fn mixed_bicgstab_gives_the_double_answer_on_a_convection_diffusion_problem() {
     assert!(st.updates >= 2 && st.iterations_32 > 0 && st.fallbacks == 0, "{st:?}");
 }
 
+/// A nonuniform warm start exercises both products, including the mean vector.
+#[test]
+fn initial_residual_matches_separate_matrix_products() {
+    let m = mesh([12, 10, 9], CellShape::Hex, 0.15);
+    let n = m.n_cells();
+    let x0: Vec<f64> = (0..n).map(|i| 0.25 + (i % 17) as f64 / 7.0).collect();
+    let c = Controls { tolerance: 1e10, rel_tol: 0.0, max_iter: 0 };
+    for (method, a) in [(solve::pcg as Method, poisson(&m, 0.3)), (solve::bicgstab as Method, convection_diffusion(&m))] {
+        let expected = a.residual(&m, &x0).iter().map(|v| v.abs()).sum::<f64>() / a.norm_factor(&m, &x0);
+        let mut x = x0.clone();
+        let info = method(&a, &m, &mut x, &c);
+        assert!(info.converged && info.iterations == 0);
+        assert_eq!(info.initial_residual.to_bits(), expected.to_bits());
+        assert_eq!(x, x0);
+    }
+
+    // Asymmetric couplings outside the face stencil must enter both products.
+    let a = convection_diffusion(&m);
+    let extra = |x: &[f64], y: &mut [f64]| {
+        y[0] -= 0.125 * x[n - 1];
+        y[n - 1] += 0.75 * x[0];
+    };
+    let product = |v: &[f64]| {
+        let mut y = vec![0.0; n];
+        a.mul(&m, v, &mut y);
+        extra(v, &mut y);
+        y
+    };
+    let ax = product(&x0);
+    let avg = product(&vec![x0.iter().sum::<f64>() / n as f64; n]);
+    let norm = ax.iter().zip(&avg).zip(&a.source).map(|((p, q), b)| (p - q).abs() + (b - q).abs()).sum::<f64>() + 1e-300;
+    let expected = a.source.iter().zip(&ax).map(|(b, v)| (b - v).abs()).sum::<f64>() / norm;
+    let mut x = x0.clone();
+    let info = solve::bicgstab_with(&a, &m, &mut x, &c, Some(&extra));
+    assert_eq!(info.initial_residual.to_bits(), expected.to_bits());
+    assert_eq!(x, x0);
+}
+
 /// Extra couplings (as overset fringe rows have): moving some face couplings out of the matrix
 /// into `E` leaves the system, and so the answer, unchanged.
 #[test]
