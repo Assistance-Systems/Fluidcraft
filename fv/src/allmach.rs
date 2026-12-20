@@ -24,6 +24,8 @@
 //! The solver for the pressure and the density is in [`crate::density`] (the compressibility
 //! terms of the pressure equation) and [`crate::simple`].
 
+pub mod case;
+
 use crate::density::{Compressible, Law, Temperature};
 use crate::grad;
 use crate::ops;
@@ -31,6 +33,17 @@ use crate::simple::Simple;
 use crate::V3;
 
 impl Simple {
+    /// Bring a compressible gas's density, mass fluxes and energy source up to date with the
+    /// pressure and the temperature as they are (after a checkpoint was read); nothing for any
+    /// other run.
+    pub fn refresh_gas(&mut self) {
+        let Some(d) = self.density.as_mut().filter(|d| d.compressible.is_some()) else { return };
+        d.set_pressure(&self.p);
+        d.update(&self.m, &self.scalars, 1.0);
+        d.reset_mass_flux(&self.flux);
+        self.set_energy_source();
+    }
+
     /// Make the gas of the variable density ([`Simple::enable_variable_density`], an ideal gas
     /// whose temperature is a transported scalar) compressible: its density follows the
     /// pressure as well, the pressure equation gets the density's response, and the temperature
