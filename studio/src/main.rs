@@ -81,6 +81,7 @@ mod edits;
 mod undo;
 mod unitswindow;
 mod bugreport;
+mod updatecheck;
 mod viewport;
 mod views3d;
 mod worker;
