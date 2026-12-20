@@ -282,10 +282,10 @@ fn pressure_solver_is_an_explained_auto_value() {
     let listed = execute(&mut s, "value.list", json!({})).unwrap().json;
     assert!(listed["values"].as_array().unwrap().iter().any(|v| v["field"] == "linear_solver"), "{listed}");
     // a small mesh: DIC
-    let mut small = fv_block_session(20);
+    let mut small = fv_block_session(15);
     let r = execute(&mut small, "value.explain", json!({"node": "solvers/solver", "field": "linear_solver"})).unwrap().json;
     assert_eq!(r["resolved"], "dic", "{r}");
-    assert!(r["explain"].as_str().unwrap().contains("DIC because the mesh has 8000 cells"), "{r}");
+    assert!(r["explain"].as_str().unwrap().contains("DIC because the mesh has 3375 cells"), "{r}");
     // pick DIC: locked, in the case, and a run applies it with the multigrid's settings
     let r = execute(&mut s, "value.set", json!({"node": "solvers/solver", "field": "linear_solver", "value": "DIC"})).unwrap().json;
     assert_eq!((r["value"].as_str(), r["locked"].as_bool(), r["auto"].as_bool()), (Some("dic"), Some(true), Some(false)), "{r}");
