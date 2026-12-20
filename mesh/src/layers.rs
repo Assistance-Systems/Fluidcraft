@@ -185,7 +185,10 @@ fn push_core(mesh: &PolyMesh, points: &mut [V3], np: usize, is_wall: &[bool], wa
         // scaled down so it reaches zero one ring past the last
         let f = (push + 1 - h) as f64 / (push + 2 - h) as f64;
         for &q in &next {
-            let near: Vec<usize> = nbrs[&q].iter().copied().filter(|&r| ring[r] == h - 1).collect();
+            let mut near: Vec<usize> = nbrs[&q].iter().copied().filter(|&r| ring[r] == h - 1).collect();
+            // fs is a HashSet. Fix the order of both floating-point sums
+            // without changing the multiplicity (and weight) of each edge.
+            near.sort_unstable();
             let mut d = [0.0; 3];
             for &r in &near {
                 d = add(d, disp[r]);

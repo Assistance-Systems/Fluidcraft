@@ -895,11 +895,32 @@ fn mesh_error(e: MeshError) -> String {
 /// [`generate`], reporting each stage (refine, snap, prism layers, check) to `progress` and
 /// stopping with "meshing was cancelled" when it is cancelled.
 pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, String> {
+    generate_observed(plan, progress, |_, _| {})
+}
+
+/// Stable checkpoints on the trimmed mesher. The layer stage includes retries.
+/// A retry can use the snapped wall directly if the merged wall did not work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrimmedStage {
+    Octree,
+    Snap,
+    Merge,
+    Layers { from_snapped: bool },
+}
+
+/// Run the same generator, borrowing intermediate meshes without copying them.
+/// Cut meshers take their normal path and do not emit trimmed checkpoints.
+pub fn generate_observed(
+    plan: &MeshPlan,
+    progress: &Progress,
+    mut observe: impl FnMut(TrimmedStage, &PolyMesh),
+) -> Result<AutoMesh, String> {
     let spec = plan.spec();
     if plan.controls.mesher != Mesher::Trimmed {
         return generate_cut(plan, &spec, progress);
     }
     let mut out = fluidcraft_mesh::octree::generate_with(&spec, progress).map_err(mesh_error)?;
+    observe(TrimmedStage::Octree, &out.mesh);
     let mut warnings = plan.warnings();
     warnings.extend(out.warnings);
     let surfaces: Vec<(&str, &[[V3; 3]])> = plan.parts.iter().map(|(n, t)| (n.as_str(), t.as_slice())).collect();
@@ -907,6 +928,7 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
     // slivers where a step of the staircase met a shallow surface)
     let relax = std::env::var("FC_RELAX").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
     let snap = fluidcraft_mesh::snap::snap_relaxed(&mut out.mesh, &surfaces, 3, relax, progress).map_err(mesh_error)?;
+    observe(TrimmedStage::Snap, &out.mesh);
     if snap.max_gap_ratio > 0.25 {
         warnings.push(format!(
             "the wall could not reach the part surface everywhere without spoiling cells: {} points stay up to {:.0}% of a wall cell off it; a finer surface size helps",
@@ -921,6 +943,8 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
     // a merged corner face is slightly warped; a first layer much thinner than that warp folds
     // over it, so layers that fail on the merged wall are tried again on the snapped one
     let snapped = std::mem::replace(&mut out.mesh, merged);
+    observe(TrimmedStage::Merge, &out.mesh);
+    let mut from_snapped = false;
     if let Ok(dir) = std::env::var("FC_DBG_DUMP") {
         // the meshes before the layers, to try the layers on alone (mesh/examples/layer_probe.rs)
         let dir = std::path::Path::new(&dir);
@@ -960,6 +984,7 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
         for &n in &counts {
             let try_spec = LayerSpec { layers: n, ..spec.clone() };
             let mut r = add_layers_with(&merged, &try_spec, progress).map(|g| (g, bad_merged));
+            let retry = r.is_err();
             if let Err(e) = &r {
                 if matches!(e, MeshError::Cancelled) {
                     return Err(MeshError::Cancelled.to_string());
@@ -970,6 +995,7 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
                 Ok((g, bad_before)) => {
                     if summary(&g.0).bad_cells <= bad_before {
                         grown = Ok(g);
+                        from_snapped = retry;
                         kept = n;
                         break;
                     }
@@ -1039,6 +1065,7 @@ pub fn generate_with(plan: &MeshPlan, progress: &Progress) -> Result<AutoMesh, S
             Err(e) => warnings.push(format!("NO PRISM LAYERS were made, the wall has none: {e}; a smaller surface size or fewer layers may fit")),
         }
     }
+    observe(TrimmedStage::Layers { from_snapped }, &out.mesh);
     progress.check().map_err(mesh_error)?;
     progress.at(Stage::Check, 0.0);
     let quality = summary(&out.mesh);
