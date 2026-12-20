@@ -1254,12 +1254,17 @@ fn offset_layers(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Res
             Err(e) => return not(format!("the cut against the inflated surface failed ({e})")),
         };
         progress.at(Stage::Layers, 0.0);
-        let done = match stand_stacks(&core, &inflation, &names, &stack, round, dbg) {
+        let (done, added) = match stand_stacks(&core, &inflation, &names, &stack, round, dbg) {
             Ok(d) => d,
             Err(MeshError::Cancelled) => return Err(MeshError::Cancelled.to_string()),
             Err(e) => return not(format!("the stacks did not stand on the core ({e})")),
         };
         if done.bare.is_empty() || round == CAP_ROUNDS {
+            // Extrusion keeps the core's indices and appends the prisms. A repaired
+            // core cell must never cancel out a new defective cell elsewhere.
+            if added != 0 {
+                return not(format!("the stacks left {added} cells with new defects or invalid geometry"));
+            }
             break (core, cut_warnings, done);
         }
         for &c in &done.bare {
@@ -1275,13 +1280,6 @@ fn offset_layers(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Res
     let walls = report.prism_cells / report.layers.max(1) + report.unlayered_faces;
     if report.unlayered_faces * 33 > walls {
         return not(format!("{} of {walls} wall faces have no stack standing under them", report.unlayered_faces));
-    }
-    let (bad_core, bad) = (summary(&core).bad_cells, summary(&mesh).bad_cells);
-    if dbg {
-        eprintln!("offset layers: {bad} bad cells with the stacks, {bad_core} in the core; {report:?}");
-    }
-    if bad > bad_core {
-        return not(format!("its stacks left {} cells above 70° non-orthogonality that the core does not have", bad - bad_core));
     }
     let mut warnings = cut_warnings;
     // every layered wall face carries `layers` prism cells
@@ -1319,6 +1317,33 @@ fn offset_layers(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Res
     Ok(Offset::Made(Box::new(mesh), report, warnings))
 }
 
+/// The core keeps its indices and new prism cells are appended.
+fn exclude_old_angles(flags: &mut [bool], core_bad: &[bool]) {
+    for (flag, old) in flags.iter_mut().zip(core_bad) {
+        *flag &= !*old;
+    }
+}
+
+/// Ignore pre-existing large angles in the core only. A folded boundary may
+/// leave the cell volume positive and cannot be found from internal angles.
+fn stack_defects(core_bad: &[bool], mesh: &PolyMesh) -> Vec<bool> {
+    use fluidcraft_mesh::geom::{dot, sub};
+
+    let mut flags = fluidcraft_mesh::quality::bad_cells(mesh);
+    exclude_old_angles(&mut flags, core_bad);
+    for (flag, &v) in flags.iter_mut().zip(mesh.cell_volumes()) {
+        *flag |= !v.is_finite() || v <= 0.0;
+    }
+    for f in mesh.n_internal_faces()..mesh.n_faces() {
+        let c = mesh.owner()[f];
+        let ds = dot(sub(mesh.face_centres()[f], mesh.cell_centres()[c]), mesh.face_areas()[f]);
+        if !ds.is_finite() || ds <= 0.0 {
+            flags[c] = true;
+        }
+    }
+    flags
+}
+
 /// The stacks of `stack` extruded onto the walls of `core` ([`extrude`]), and the cells they make
 /// bad taken out again. The stacks are built; a wall face whose prisms came out above 70°
 /// non-orthogonality (a wall face that is a poor triangle for its neighbours), or that stands
@@ -1328,7 +1353,7 @@ fn offset_layers(plan: &MeshPlan, spec: &OctreeSpec, progress: &Progress) -> Res
 /// was done already is left bare; and the stacks are built again, until no cell is bad that the
 /// core did not have, or nothing more can be done. `round` and `dbg` are for the debugging
 /// output (`FC_DBG_LEAN`).
-fn stand_stacks(core: &PolyMesh, inflation: &fluidcraft_mesh::offset_layers::Inflation, names: &[String], stack: &Stack, round: usize, dbg: bool) -> Result<Extruded, MeshError> {
+fn stand_stacks(core: &PolyMesh, inflation: &fluidcraft_mesh::offset_layers::Inflation, names: &[String], stack: &Stack, round: usize, dbg: bool) -> Result<(Extruded, usize), MeshError> {
     use std::collections::HashSet;
     let (mut skip, mut keep): (HashSet<usize>, HashSet<usize>) = Default::default();
     let core_bad = fluidcraft_mesh::quality::bad_cells(core);
@@ -1336,11 +1361,11 @@ fn stand_stacks(core: &PolyMesh, inflation: &fluidcraft_mesh::offset_layers::Inf
     let nc = core.n_cells();
     for pass in 0.. {
         let done = extrude(core, inflation, names, stack, &skip, &keep)?;
-        let flags = fluidcraft_mesh::quality::bad_cells(&done.mesh);
+        let flags = stack_defects(&core_bad, &done.mesh);
         let mut worse: Vec<usize> = (nc..flags.len()).filter(|&c| flags[c]).map(|c| done.stacked[(c - nc) / stack.layers]).collect();
         let n_prisms = worse.len();
         let mut n_core = 0;
-        for c in (0..nc).filter(|&c| flags[c] && !core_bad[c]) {
+        for c in (0..nc).filter(|&c| flags[c]) {
             n_core += 1;
             worse.extend(core.cell_faces(c).iter().copied().filter(|f| is_wall.contains(f)));
         }
@@ -1365,7 +1390,7 @@ fn stand_stacks(core: &PolyMesh, inflation: &fluidcraft_mesh::offset_layers::Inf
             );
         }
         if (kept == 0 && bare_now.is_empty()) || pass == MAX_PASSES {
-            return Ok(done);
+            return Ok((done, n_prisms + n_core));
         }
         skip.extend(bare_now);
     }
@@ -1469,6 +1494,33 @@ mod tests {
     use super::*;
     use fluidcraft_case::setup::{MeshLength, WakeRefinement};
     use fluidcraft_mesh::geom::{norm, sub};
+
+    #[test]
+    fn a_repaired_core_cell_cannot_mask_new_damage() {
+        let core = [true, false];
+        for (mut flags, expected) in [
+            ([false, false, true], [false, false, true]),
+            ([false, true, false], [false, true, false]),
+            ([true, false, false], [false, false, false]),
+        ] {
+            exclude_old_angles(&mut flags, &core);
+            assert_eq!(flags, expected);
+        }
+    }
+
+    #[test]
+    fn stack_checks_find_a_fold_even_with_positive_volume() {
+        let mut m = fluidcraft_mesh::block::BlockMesh::new([1; 3], [0.0; 3], [1.0; 3]).build().unwrap();
+        assert_eq!(stack_defects(&[false], &m), vec![false]);
+        let mut pts = m.points().to_vec();
+        *pts.iter_mut().find(|p| **p == [1.0; 3]).unwrap() = [0.1; 3];
+        m.set_points(pts);
+        assert!(m.cell_volumes()[0] > 0.0);
+        assert_eq!(fluidcraft_mesh::quality::bad_cells(&m), vec![false]);
+        assert_eq!(stack_defects(&[false], &m), vec![true]);
+        assert_eq!(stack_defects(&[true], &m), vec![true]);
+        assert_eq!(stack_defects(&[], &m), vec![true]);
+    }
 
     fn cube(lo: V3, hi: V3) -> Vec<[V3; 3]> {
         let c = |i: usize| {

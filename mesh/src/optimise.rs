@@ -27,7 +27,20 @@ use crate::geom::{add, cell_centre_volume, dot, norm, polygon, scale, sub, CellS
 use crate::{PatchKind, PolyMesh, V3};
 
 /// A move may leave a face's skewness at most this large, or as large as it was.
-pub const MAX_SKEW: f64 = 4.0;
+pub const MAX_SKEW: f64 = crate::quality::MAX_SKEWNESS;
+
+/// Protect each face, even when the worst angle improves elsewhere.
+/// Temporary tetrahedra used only for the dual retain their own skew limit.
+fn acceptable_face(old: (f64, f64), new: (f64, f64), tets: TetCentre) -> bool {
+    if !new.0.is_finite() || !new.1.is_finite() {
+        return false;
+    }
+    if tets == TetCentre::Centroid {
+        return new.1 <= old.1.max(4.0);
+    }
+    let limit = crate::quality::MAX_NON_ORTHOGONALITY;
+    new.1 <= old.1.max(MAX_SKEW) && (old.0 > limit || new.0 <= limit)
+}
 
 /// How [`improve_with`] takes the centre of a tetrahedron.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -248,7 +261,7 @@ impl<'a> Local<'a> {
         let mut cgeo: Vec<(usize, V3, f64)> = Vec::with_capacity(cells.len());
         for &c in cells {
             let (cc, cv) = self.cell_geo(c, &geo_of, &pt_of);
-            if cv <= 0.0 {
+            if !cv.is_finite() || cv <= 0.0 || cc.iter().any(|v| !v.is_finite()) {
                 return None;
             }
             cgeo.push((c, cc, cv));
@@ -431,8 +444,8 @@ pub fn improve_with(mesh: &PolyMesh, limit: f64, sweeps: usize, tets: TetCentre)
             // the worst face around the point after a move to `x`, if the move is allowed
             let score = |l: &Local, x: V3| -> Option<f64> {
                 let next = l.evaluate(p, x, &faces)?;
-                let skew_ok = next.iter().zip(&now).all(|(a, b)| a.1 <= b.1.max(MAX_SKEW));
-                skew_ok.then(|| next.iter().map(|x| x.0).fold(0.0f64, f64::max))
+                let allowed = next.iter().zip(&now).all(|(&a, &b)| acceptable_face(b, a, tets));
+                allowed.then(|| next.iter().map(|x| x.0).fold(0.0f64, f64::max))
             };
             let mut best: Option<(V3, f64)> = None;
             for k in [1.0, 0.5, 0.25, 0.1] {
@@ -500,6 +513,17 @@ pub fn improve_with(mesh: &PolyMesh, limit: f64, sweeps: usize, tets: TetCentre)
 mod tests {
     use super::*;
     use crate::block::{BlockMesh, CellShape};
+
+    #[test]
+    fn reducing_the_worst_angle_must_not_spoil_another_face() {
+        let ok = |old, new| acceptable_face(old, new, TetCentre::Mesh);
+        assert!(ok((82.0, 0.7), (79.0, 0.6)));
+        assert!(ok((68.0, 0.2), (70.0, 0.5)));
+        assert!(!ok((68.0, 0.2), (72.0, 0.2)));
+        assert!(!ok((68.0, 0.2), (65.0, 0.65)));
+        assert!(!ok((82.0, 0.7), (79.0, 0.71)));
+        assert!(!ok((82.0, 0.7), (f64::NAN, 0.2)));
+    }
 
     #[test]
     fn a_pushed_point_comes_back_and_the_walls_stay() {
