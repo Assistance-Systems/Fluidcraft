@@ -950,11 +950,12 @@ fn recover_first(
     Ok(())
 }
 
-/// Grade the inner n-1 layers only. Bound the blend from Alike to Graded
-/// per column so no layer shrinks relative to its predecessor and the
-/// growth factor is at most 10% above the requested one, even at the
-/// transition to the fixed last layer. For a linear constraint with
-/// endpoint margins a >= 0 and b < 0 the last admissible step is a/(a-b).
+/// Keep the outer prism fixed. Working backwards from its height, each
+/// preceding layer must be at least the following height divided by the
+/// growth limit. A floor on the first height applies to all inner layers
+/// because growth is nonnegative. The sum of these lower bounds determines
+/// whether the target fits. Find the mildest growth that fits, or the
+/// largest feasible first height if even the allowed growth is insufficient.
 fn grade_column(column: &mut [V3], t: &[f64], ratio: f64) {
     let n = column.len();
     let x = column[0];
@@ -964,37 +965,48 @@ fn grade_column(column: &mut [V3], t: &[f64], ratio: f64) {
     if !(share > 0.0 && share < 1.0 - 1e-10) {
         return;
     }
-    let mut graded = stack_offsets(&t[..n], share, Profile::Graded);
-    if graded[1] <= share * t[1] {
-        return;
-    }
-    graded.push(share * t[n]);
-    let max_growth = 1.1 * ratio;
-    let mut weight = 1.0f64;
-    for k in 1..n {
-        let a = share * (t[k] - t[k - 1]);
-        let b = share * (t[k + 1] - t[k]);
-        let c = graded[k] - graded[k - 1];
-        let d = graded[k + 1] - graded[k];
-        for (before, after) in [(b - a, d - c), (max_growth * a - b, max_growth * c - d)] {
-            if after < 0.0 {
-                weight = weight.min(before / (before - after));
+    let last = share * (t[n] - t[n - 1]);
+    let required = |floor: f64, growth: f64| {
+        let (mut h, mut sum) = (last, 0.0);
+        for _ in 1..n {
+            h = (h / growth).max(floor);
+            sum += h;
+        }
+        sum
+    };
+    let cap = 1.1 * ratio;
+    let target = t[1].min(last);
+    let (floor, growth) = if required(target, cap) <= span {
+        let (mut lo, mut hi) = (ratio, cap);
+        for _ in 0..40 {
+            let mid = 0.5 * (lo + hi);
+            if required(target, mid) > span {
+                lo = mid;
+            } else {
+                hi = mid;
             }
         }
-    }
-    if weight <= 0.0 {
-        return;
-    }
-    let next = |k: usize| {
-        let offset = share * t[k] + weight * (graded[k] - share * t[k]);
-        add(x, scale(axis, offset / span))
+        (target, hi)
+    } else {
+        let (mut lo, mut hi) = (share * t[1], target);
+        for _ in 0..40 {
+            let mid = 0.5 * (lo + hi);
+            if required(mid, cap) > span {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        (lo, cap)
     };
-    let first = norm(sub(next(1), x));
-    if first <= norm(sub(column[1], x)) || first > t[1] * (1.0 + 1e-10) {
+    if floor <= norm(sub(column[1], x)) {
         return;
     }
-    for (k, p) in column.iter_mut().enumerate().take(n - 1).skip(1) {
-        *p = next(k);
+    let (mut h, mut offset) = (last, span);
+    for k in (1..n - 1).rev() {
+        h = (h / growth).max(floor);
+        offset -= h;
+        column[k] = add(x, scale(axis, offset / span));
     }
 }
 
@@ -1533,6 +1545,43 @@ mod tests {
         let (_, r) = add_layers(&wall, &spec(0.06)).unwrap();
         assert_eq!((r.prism_cells, r.unlayered_faces, r.thinned_points, r.thin_faces), (16 * 5, 0, 25, 16), "{r:?}");
         assert!(r.min_share < 0.5 && r.min_share > 0.4, "{r:?}");
+    }
+
+    #[test]
+    fn compressed_columns_retain_the_target_or_the_largest_feasible_height() {
+        let ratio = 1.224f64;
+        let n = 9;
+        let mut t = vec![0.0; n + 1];
+        for k in 0..n {
+            t[k + 1] = t[k] + ratio.powi(k as i32);
+        }
+        for share in [0.2, 0.659, 0.91] {
+            let mut column: Vec<_> = t[..n].iter().map(|&d| [0.0, 0.0, share * d]).collect();
+            let last = column[n - 1];
+            grade_column(&mut column, &t, ratio);
+            assert_eq!(column[0], [0.0; 3]);
+            assert_eq!(column[n - 1], last);
+            let first = column[1][2];
+            if share < 0.5 {
+                assert!(first > share && first < 1.0);
+                // Raising this floor further would violate the growth cap.
+                let mut h = share * (t[n] - t[n - 1]);
+                let mut span = 0.0;
+                for _ in 1..n {
+                    h = (h / (1.1 * ratio)).max(first + 1e-8);
+                    span += h;
+                }
+                assert!(span > last[2]);
+            } else {
+                assert!((first - 1.0).abs() < 1e-10);
+            }
+            column.push([0.0, 0.0, share * t[n]]);
+            for w in column.windows(3) {
+                let a = w[1][2] - w[0][2];
+                let b = w[2][2] - w[1][2];
+                assert!(a > 0.0 && b >= a - 1e-10 && b <= 1.1 * ratio * a + 1e-10);
+            }
+        }
     }
 
     #[test]

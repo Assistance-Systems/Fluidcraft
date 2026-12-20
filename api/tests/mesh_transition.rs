@@ -16,9 +16,13 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::time::Instant;
 
-fn sphere() -> MeshPlan {
+fn sphere_case() -> (Session, std::path::PathBuf) {
     let (speed, model, base_size) = (17.1, "k_omega_sst", 0.5);
-    let dir = std::env::temp_dir().join(format!("fluidcraft-mesh-{}-{model}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "fluidcraft-mesh-{}-{model}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let stl = dir.join("ball.stl");
     fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 4)).unwrap();
@@ -51,8 +55,13 @@ fn sphere() -> MeshPlan {
             *b = base_size;
         }
     }
+    (s, dir)
+}
+
+fn sphere() -> MeshPlan {
+    let (s, dir) = sphere_case();
     let plan = fluidcraft_api::fv::automated_plan(&s.case).unwrap();
-    std::fs::remove_file(&stl).unwrap();
+    std::fs::remove_file(dir.join("ball.stl")).unwrap();
     let _ = std::fs::remove_dir(dir);
     plan
 }
@@ -420,4 +429,187 @@ fn sphere_refine() {
         q.max_non_orthogonality < 60.0 && q.max_skewness < 0.5 && a.severe_boundary == 0,
         "reject candidate with new face defects: {q:?}"
     );
+}
+
+// Run the public setting twice, without inserting helper zones or modifying FC_RELAX.
+#[test]
+#[ignore = "production adaptive sphere, use --adaptive"]
+fn sphere_adaptive() {
+    let mut plan = sphere();
+    assert!(!plan.controls.adaptive_quality);
+    plan.controls.adaptive_quality = true;
+    let mut previous: Option<PolyMesh> = None;
+    for run in 0..2 {
+        let mut last = Instant::now();
+        let mut seconds = 0.0;
+        let mut stages = Vec::new();
+        let mut merged = None;
+        let out = generate_observed(&plan, &Progress::NONE, |stage, m| {
+            let elapsed = last.elapsed().as_secs_f64();
+            seconds += elapsed;
+            let a = report(&format!("adaptive={run} {stage:?}"), m, elapsed);
+            assert!(a.valid(), "invalid geometry at {stage:?}");
+            if stage == TrimmedStage::Merge && run == 0 {
+                merged = Some(m.clone());
+            }
+            stages.push(stage);
+            last = Instant::now();
+        })
+        .unwrap();
+        seconds += last.elapsed().as_secs_f64();
+        let m = out.mesh;
+        let stats = out.adaptation.unwrap();
+        println!(
+            "adaptive={run} generation_s={seconds:.6} {stats:?} {:?} {:?}",
+            out.snap, out.layers
+        );
+        assert_eq!(stats.split_wall_cells, 120);
+        assert_eq!(stats.attempts, 1);
+        assert_eq!(
+            stages,
+            [
+                TrimmedStage::Octree,
+                TrimmedStage::Snap,
+                TrimmedStage::Merge,
+                TrimmedStage::Layers {
+                    from_snapped: false
+                }
+            ]
+        );
+        let a = inspect(&m);
+        assert!(a.valid() && a.jumps.is_empty() && a.stretched_cells == 0);
+        assert_eq!(a.severe_boundary, 0);
+        assert!(a.max_boundary_angle < 1.0);
+        assert_eq!((m.n_cells(), out.layers.prism_cells), (61612, 25128));
+        assert_eq!((out.layers.layers, out.layers.unlayered_faces), (9, 0));
+        // Bound by the measured CAD gap of the 59,476-cell reference.
+        assert!(out.snap.max_gap_ratio <= 0.008143937657402527 + 1e-12);
+        let q = quality::check(&m);
+        assert!(q.max_non_orthogonality < 60.0 && q.max_skewness < 0.5);
+        assert!(q.min_volume_change > 0.02);
+        let layer = columns(&m, 9, out.layers.prism_cells);
+        if let Some(wall) = merged {
+            // Compare on identical connectivity with only the first-height
+            // protection disabled. This isolates it from changing the octree.
+            let (control, _) = fluidcraft_mesh::layers::add_layers(
+                &wall,
+                &fluidcraft_mesh::layers::LayerSpec {
+                    patches: vec!["Part/surface".into()],
+                    layers: 9,
+                    first: plan.first_layer.value,
+                    ratio: plan.prism_ratio.value,
+                    max_fraction: 0.5,
+                    max_lean_deg: 90.0,
+                    max_non_orthogonality: 70.0,
+                },
+            )
+            .unwrap();
+            assert!(control.faces().eq(m.faces()));
+            println!("same wall, uniform compression");
+            columns(&control, 9, out.layers.prism_cells);
+            let mut improved = 0;
+            for f in m.patch("Part/surface").unwrap().faces() {
+                for &p in m.face(f) {
+                    assert_eq!(m.points()[p], control.points()[p]);
+                }
+                let top = *m
+                    .cell_faces(m.owner()[f])
+                    .iter()
+                    .find(|&&g| m.face(g).iter().all(|p| !m.face(f).contains(p)))
+                    .unwrap();
+                let height = |mesh: &PolyMesh| {
+                    dot(
+                        sub(mesh.face_centres()[f], mesh.face_centres()[top]),
+                        mesh.face_areas()[f],
+                    ) / norm(mesh.face_areas()[f])
+                };
+                let (before, after) = (height(&control), height(&m));
+                // The requested height is along the extrusion edge. The
+                // wall-normal component on this curved fixture falls just short.
+                let relative = after / plan.first_layer.value;
+                assert!(
+                    (0.998..=1.000001).contains(&relative),
+                    "face {f}: {relative}"
+                );
+                assert!(
+                    after >= before - 1e-10,
+                    "lost height at wall face {f}: {before} to {after}"
+                );
+                improved += usize::from(after > before + 1e-10);
+            }
+            println!("wall faces with increased first height={improved}");
+            assert_eq!(improved, 1896);
+            for (c, &k) in layer.iter().enumerate() {
+                if k == 0 || k == 9 {
+                    assert_eq!(
+                        m.cell_volumes()[c].to_bits(),
+                        control.cell_volumes()[c].to_bits()
+                    );
+                }
+            }
+        }
+        if let Some(old) = previous {
+            assert!(
+                old.faces().eq(m.faces())
+                    && old.patches() == m.patches()
+                    && old.owner() == m.owner()
+                    && old.neighbour() == m.neighbour()
+            );
+            assert!(old
+                .points()
+                .iter()
+                .map(|p| p.map(f64::to_bits))
+                .eq(m.points().iter().map(|p| p.map(f64::to_bits))));
+        }
+        previous = Some(m);
+    }
+}
+
+// Exercise the same commands as Studio, including the recommender's freshness check.
+#[test]
+#[ignore = "two full mesh generations, use --adaptive"]
+fn sphere_advice() {
+    let (mut s, dir) = sphere_case();
+    let advice = |s: &mut Session| {
+        let a = execute(s, "advice.list", json!({})).unwrap().json;
+        a["advice"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["rule"] == "bp.mesh.volume_change")
+            .cloned()
+    };
+    let check = |s: &mut Session, field: &str| {
+        let r = execute(s, "mesh.check", json!({})).unwrap().json;
+        let row = r["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["field"] == field)
+            .unwrap();
+        row["value"].as_f64().unwrap()
+    };
+    execute(&mut s, "mesh.make", json!({})).unwrap();
+    assert_eq!(check(&mut s, "volume_jump_cells"), 72.0);
+    let recommendation = advice(&mut s).expect("recommendation on measured mesh");
+    println!("baseline recommendation {recommendation}");
+    assert!(recommendation["message"]
+        .as_str()
+        .unwrap()
+        .contains("72 smaller cells"));
+    assert!(recommendation.to_string().contains("Adaptive mesh quality"));
+    let fix = &recommendation["fix"];
+    assert_eq!(fix["command"], "value.set");
+    execute(&mut s, "value.set", fix["params"].clone()).unwrap();
+    assert!(advice(&mut s).is_none(), "stale advice");
+    execute(&mut s, "mesh.make", json!({})).unwrap();
+    assert_eq!(check(&mut s, "split_wall_cells"), 120.0);
+    assert_eq!(check(&mut s, "volume_jump_cells"), 0.0);
+    assert!(check(&mut s, "min_volume_change") > 0.02);
+    assert!(
+        advice(&mut s).is_none(),
+        "jump recommendation persisted after repair"
+    );
+    std::fs::remove_file(dir.join("ball.stl")).unwrap();
+    let _ = std::fs::remove_dir(dir);
 }
