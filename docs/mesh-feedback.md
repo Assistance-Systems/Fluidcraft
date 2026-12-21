@@ -128,6 +128,19 @@ residuals changed by less than 1%. The 16-target trial failed the
 half-step local defect check. The coarser mesh also showed a 19.26%
 increase in the maximum global equation residual at the half step.
 
-The three trials use different selected cells. These are local startup
-measurements on one geometry. Keep the baseline as the default and
-validate over longer windows before drawing conclusions about stability.
+### Longer check on the eight-target mesh
+
+Keeping the original pilot, we doubled the observation window to eight
+full steps or sixteen half steps. The initial portion reproduced the
+short run. The last row isolates the new steps as a separate diagnostic.
+
+| Full steps (half steps) | Peak change, Δt | Peak change, Δt/2 | Iterations, Δt | Iterations, Δt/2 |
+| --- | ---: | ---: | ---: | ---: |
+| 7–14 (13–28) | -22.04% | -6.69% | 101 → 99 | 129 → 129 |
+| 11–14 (21–28) | +0.33% | -4.18% | 46 → 48 | 64 → 64 |
+
+The extended window passed both comparisons. The full-step peak
+for the reference occurred in the first window. Across just the added
+full steps, the trial needed two more iterations and its peak rose
+slightly. The early reduction does not establish a sustained gain.
+Keep the original mesh as the default.
