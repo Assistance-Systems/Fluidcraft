@@ -1604,6 +1604,8 @@ pub fn enhance_prisms(
 pub struct PrismImprovement {
     pub outer: fluidcraft_mesh::optimise::transition::handoff::enhance::Changes,
     pub added_cells: usize,
+    /// A skipped split, or an accepted one that raised peak warpage or
+    /// concavity. Inspect this before using a positive cell budget.
     pub split_warning: Option<String>,
 }
 
@@ -1645,6 +1647,20 @@ pub fn improve_prisms(
                         >= next.layers.handoff.unwrap().min_ratio
                     && cut.mesh.n_cells() == next.mesh.n_cells() + stats.accepted
                 {
+                    use fluidcraft_mesh::quality::shape::{cell, Shape};
+                    let worst = |m: &fluidcraft_mesh::PolyMesh| {
+                        (0..m.n_cells()).map(|c| cell(m, c)).fold(Shape::default(), Shape::worst)
+                    };
+                    let old = worst(&next.mesh);
+                    let new = worst(&cut.mesh);
+                    if new.warpage_deg > old.warpage_deg + 1e-9
+                        || new.concavity > old.concavity + 1e-12
+                    {
+                        log.split_warning = Some(format!(
+                            "Core split accepted with a shape trade-off. Peak warpage {:.4} to {:.4} deg, concavity {:.6} to {:.6}. Use a zero budget to retain connectivity.",
+                            old.warpage_deg, new.warpage_deg, old.concavity, new.concavity
+                        ));
+                    }
                     log.added_cells = stats.accepted;
                     next = cut;
                 }

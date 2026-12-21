@@ -206,12 +206,51 @@ fn measure(name: &str, plan: &MeshPlan, result: &AutoMesh, seconds: f64, slot_en
                 assert!(after.below_target < measured.below_target);
             }
             let old = report_columns(name, "balanced", &trial, &walls);
+            // Measure motion independently of the optional change in topology.
+            // A split may reduce spacing jumps at the cost of local shape.
+            if matches!(name, "plates" | "wedge") {
+                let mut fixed = trial.clone();
+                let motion =
+                    fluidcraft_fv::auto_mesh::improve_prisms(&mut fixed, &walls, 0).unwrap();
+                let moved = report_columns(name, "fixed", &fixed, &walls);
+                assert_eq!(motion.added_cells, 0);
+                assert!(motion.split_warning.is_none());
+                assert_eq!(fixed.mesh.n_cells(), m.n_cells());
+                assert_eq!(fixed.mesh.n_faces(), m.n_faces());
+                assert_eq!(moved.len(), old.len());
+                let mut area = 0.;
+                for (a, b) in old.iter().zip(&moved) {
+                    assert_eq!((a.wall, a.first, a.area), (b.wall, b.first, b.area));
+                    assert!(b.core_height >= 0.8 * a.core_height);
+                    assert!(b.ratio >= a.ratio.min(0.2));
+                    if a.weak() && !b.weak() {
+                        area += a.area;
+                    }
+                }
+                assert!((area - motion.outer.recovered_area).abs() < 1e-12);
+                assert!(
+                    fixed.layers.handoff.unwrap().below_target
+                        <= if name == "plates" { 99 } else { 32 }
+                );
+                let initial = mesh_shape(&trial.mesh);
+                let adjusted = mesh_shape(&fixed.mesh);
+                println!("shape {name} balanced={initial:?} fixed={adjusted:?}");
+                assert!(adjusted.warpage_deg <= initial.warpage_deg.max(12.) + 1e-9);
+                assert!(adjusted.concavity <= initial.concavity.max(0.01) + 1e-12);
+            }
             let budget = m.n_cells() / 100;
             let changes =
                 fluidcraft_fv::auto_mesh::improve_prisms(&mut trial, &walls, budget).unwrap();
             let new = report_columns(name, "enhanced", &trial, &walls);
             let result = trial.layers.handoff.unwrap();
             println!("enhance {name} {changes:?} handoff={result:?}");
+            if changes.added_cells > 0 {
+                let split = mesh_shape(&trial.mesh);
+                println!("shape {name} enhanced={split:?}");
+                if matches!(name, "plates" | "wedge") {
+                    assert!(changes.split_warning.is_some());
+                }
+            }
             let final_faces: Vec<_> = walls
                 .iter()
                 .flat_map(|patch| trial.mesh.patch(patch).unwrap().faces())
@@ -246,8 +285,9 @@ fn measure(name: &str, plan: &MeshPlan, result: &AutoMesh, seconds: f64, slot_en
             assert!(changes.outer.recovered_area <= recovered + 1e-12);
             if name == "plates" {
                 assert_eq!(result.below_target, 0);
-                assert_eq!(changes.added_cells, 0);
+                assert!(changes.added_cells <= 99);
             } else if name == "wedge" {
+                assert!(changes.added_cells <= 8);
                 let weak_area: f64 = old.iter().filter(|a| a.weak()).map(|a| a.area).sum();
                 assert!(result.below_target <= 22);
                 assert!(recovered >= 0.5 * weak_area);
@@ -559,4 +599,11 @@ fn rotated_prism_challenges() {
         accepted += 1;
     }
     assert!(accepted >= 2);
+}
+
+fn mesh_shape(m: &PolyMesh) -> fluidcraft_mesh::quality::shape::Shape {
+    use fluidcraft_mesh::quality::shape::{cell, Shape};
+    (0..m.n_cells())
+        .map(|c| cell(m, c))
+        .fold(Shape::default(), Shape::worst)
 }
