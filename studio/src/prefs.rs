@@ -11,8 +11,32 @@ use std::collections::BTreeSet;
 /// The key the preferences are stored under.
 pub const KEY: &str = "studio_prefs";
 
+/// Layout of the side panels, independent of the scene split and the case.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Workspace {
+    #[default]
+    Model,
+    Inspect,
+    Focus,
+}
+
+impl Workspace {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Model => "Model",
+            Self::Inspect => "Inspect",
+            Self::Focus => "Focus",
+        }
+    }
+
+    pub fn dock_right(self, width: f32) -> bool {
+        self == Self::Inspect && width >= 1100.0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
+    pub workspace: Workspace,
     pub mouse: MouseStyle,
     /// Light, dark or as the computer (View > Theme).
     pub theme: Theme,
@@ -30,7 +54,16 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { mouse: MouseStyle::default(), theme: Theme::default(), description: true, output_open: false, check_updates: true, skipped_update: String::new(), more_open: BTreeSet::new() }
+        Prefs {
+            workspace: Workspace::default(),
+            mouse: MouseStyle::default(),
+            theme: Theme::default(),
+            description: true,
+            output_open: false,
+            check_updates: true,
+            skipped_update: String::new(),
+            more_open: BTreeSet::new(),
+        }
     }
 }
 
@@ -40,6 +73,11 @@ impl Prefs {
         let j: Value = serde_json::from_str(text).unwrap_or_default();
         let d = Prefs::default();
         Prefs {
+            workspace: match j["workspace"].as_str() {
+                Some("inspect") => Workspace::Inspect,
+                Some("focus") => Workspace::Focus,
+                _ => Workspace::Model,
+            },
             mouse: j["mouse"].as_str().and_then(MouseStyle::from_key).unwrap_or(d.mouse),
             theme: j["theme"].as_str().and_then(Theme::from_key).unwrap_or(d.theme),
             description: j["description"].as_bool().unwrap_or(d.description),
@@ -51,7 +89,12 @@ impl Prefs {
     }
 
     pub fn to_json(&self) -> String {
-        json!({"mouse": self.mouse.key(), "theme": self.theme.key(), "description": self.description, "output_open": self.output_open, "check_updates": self.check_updates, "skipped_update": self.skipped_update, "more_open": self.more_open}).to_string()
+        let workspace = match self.workspace {
+            Workspace::Model => "model",
+            Workspace::Inspect => "inspect",
+            Workspace::Focus => "focus",
+        };
+        json!({"workspace": workspace, "mouse": self.mouse.key(), "theme": self.theme.key(), "description": self.description, "output_open": self.output_open, "check_updates": self.check_updates, "skipped_update": self.skipped_update, "more_open": self.more_open}).to_string()
     }
 
     pub fn load(storage: Option<&dyn eframe::Storage>) -> Prefs {
@@ -87,12 +130,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn workspace_fits_the_window_without_losing_the_preference() {
+        assert_eq!(Prefs::from_json("{}").workspace, Workspace::Model);
+        assert_eq!(Prefs::from_json(r#"{"workspace":"unknown"}"#).workspace, Workspace::Model);
+        for workspace in [Workspace::Model, Workspace::Inspect, Workspace::Focus] {
+            let p = Prefs { workspace, ..Prefs::default() };
+            assert_eq!(Prefs::from_json(&p.to_json()), p);
+            assert!(!workspace.dock_right(900.0));
+            assert_eq!(workspace.dock_right(1100.0), workspace == Workspace::Inspect);
+        }
+    }
+
+    #[test]
     fn preferences_round_trip_and_old_storage_gives_defaults() {
         let mut p = Prefs::default();
         assert!(p.description && p.mouse == MouseStyle::FluidCraft);
         p.set_mouse(MouseStyle::StarCcm);
-        assert!(p.theme == Theme::Dark && !p.output_open);
-        p.theme = Theme::Light;
+        assert!(p.theme == Theme::Light && !p.output_open);
+        p.theme = Theme::Dark;
         p.description = false;
         p.output_open = true;
         p.check_updates = false;

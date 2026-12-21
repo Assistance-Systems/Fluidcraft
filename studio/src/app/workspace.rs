@@ -132,6 +132,14 @@ impl Studio {
             None => {}
         }
         ui.separator();
+        if self.tabs.is_empty() && self.prefs.workspace == crate::prefs::Workspace::Focus {
+            ui.centered_and_justified(|ui| {
+                if ui.link("Show browser to open a scene or plot").clicked() {
+                    self.show_browser();
+                }
+            });
+            return;
+        }
         if self.layout.is_single() {
             match self.tabs.get(self.active).cloned() {
                 Some(n) => self.view(ui, &n),
@@ -261,6 +269,7 @@ impl Studio {
         if n.is_view() {
             self.open_tab(n);
         } else {
+            self.show_browser();
             self.selected = n;
         }
         self.reveal = true;

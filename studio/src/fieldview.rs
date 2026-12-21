@@ -15,7 +15,7 @@
 //! highlight as a drawing of its own, which the graphics card draws over the scene's drawing
 //! without uploading that again; the CPU picture is drawn with it.
 
-use crate::preflight::WARN;
+use crate::preflight::warning_text;
 use crate::render3d::Render3d;
 use crate::tree::Command;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
@@ -554,6 +554,12 @@ impl FieldViews {
         FieldViews { rs: cc.wgpu_render_state.clone(), ctx: Some(cc.egui_ctx.clone()), ..Default::default() }
     }
 
+    /// A different case may reuse the same scene names in another coordinate system.
+    /// Keep the graphics context and window preferences, but no scene data or cameras.
+    pub fn reset_case(&mut self) {
+        *self = Self { rs: self.rs.clone(), ctx: self.ctx.clone(), link_views: self.link_views, clip_off: self.clip_off, ..Default::default() };
+    }
+
     /// Where the 3D view of scene `name` looks from now (for "Render in Blender"); None when
     /// it has not been shown on the GPU.
     pub fn camera(&self, name: &str) -> Option<fluidcraft_post::Camera> {
@@ -891,7 +897,7 @@ impl FieldViews {
 
         // without one: the worker makes the picture, again when it is turned
         for n in &view.notes {
-            ui.colored_label(WARN, n);
+            ui.colored_label(warning_text(ui), n);
         }
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         crate::viewport::orbit_input(ui, rect, &resp, &mut view.turn.yaw, &mut view.turn.pitch, &mut view.turn.zoom, &mut view.turn.pan, (0.05, 100.0));
