@@ -8,7 +8,6 @@
 //! The system is `A φ = source`.
 
 use crate::FvMesh;
-use rayon::prelude::*;
 
 #[derive(Clone, Debug)]
 pub struct LduMatrix {
@@ -55,14 +54,18 @@ impl LduMatrix {
     pub fn mul(&self, m: &FvMesh, x: &[f64], y: &mut [f64]) {
         let nbs = m.neighbours();
         const OWNER: u32 = crate::Neighbours::OWNER;
-        y.par_iter_mut().enumerate().with_min_len(crate::par::MIN_LEN).for_each(|(c, yc)| {
-            let mut s = self.diag[c] * x[c];
-            let (faces, other) = nbs.of(c);
-            for (&f, &o) in faces.iter().zip(other) {
-                let v = if f & OWNER != 0 { self.upper[(f & !OWNER) as usize] } else { self.lower[f as usize] };
-                s += v * x[o as usize];
+        crate::team::chunks_mut(y, crate::par::MIN_LEN, |k, ys| {
+            let c0 = k * crate::par::MIN_LEN;
+            for (j, yc) in ys.iter_mut().enumerate() {
+                let c = c0 + j;
+                let mut s = self.diag[c] * x[c];
+                let (faces, other) = nbs.of(c);
+                for (&f, &o) in faces.iter().zip(other) {
+                    let v = if f & OWNER != 0 { self.upper[(f & !OWNER) as usize] } else { self.lower[f as usize] };
+                    s += v * x[o as usize];
+                }
+                *yc = s;
             }
-            *yc = s;
         });
     }
 

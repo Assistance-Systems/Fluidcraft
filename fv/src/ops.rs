@@ -10,7 +10,6 @@ use crate::field::{Bc, ScalarField};
 use crate::matrix::LduMatrix;
 use crate::{FvMesh, V3};
 use fluidcraft_mesh::geom::{dot, scale, sub};
-use rayon::prelude::*;
 
 /// One face's share of a matrix: `[upper, lower, diag of owner, diag of neighbour, source of
 /// owner, source of neighbour]` (boundary faces use the owner entries only).
@@ -24,20 +23,26 @@ const FACES: usize = 2048;
 fn assemble(m: &FvMesh, term: impl Fn(usize) -> FaceTerm + Sync + Send) -> LduMatrix {
     let ni = m.n_internal();
     let own = m.mesh.owner();
-    let terms: Vec<FaceTerm> = (0..m.mesh.n_faces()).into_par_iter().with_min_len(FACES).map(term).collect();
+    let terms: Vec<FaceTerm> = crate::team::map(m.mesh.n_faces(), FACES, term);
     let mut a = LduMatrix::zeros(m);
-    a.upper.par_iter_mut().zip(a.lower.par_iter_mut()).enumerate().with_min_len(FACES).for_each(|(f, (u, l))| {
-        (*u, *l) = (terms[f][0], terms[f][1]);
+    crate::team::chunks2_mut(&mut a.upper, &mut a.lower, FACES, |k, us, ls| {
+        for (j, (u, l)) in us.iter_mut().zip(ls).enumerate() {
+            let t = &terms[k * FACES + j];
+            (*u, *l) = (t[0], t[1]);
+        }
     });
-    a.diag.par_iter_mut().zip(a.source.par_iter_mut()).enumerate().with_min_len(FACES).for_each(|(c, (d, s))| {
-        for &f in m.mesh.cell_faces(c) {
-            let t = &terms[f];
-            if own[f] == c {
-                *d += t[2];
-                *s += t[4];
-            } else if f < ni {
-                *d += t[3];
-                *s += t[5];
+    crate::team::chunks2_mut(&mut a.diag, &mut a.source, FACES, |k, ds, ss| {
+        for (j, (d, s)) in ds.iter_mut().zip(ss).enumerate() {
+            let c = k * FACES + j;
+            for &f in m.mesh.cell_faces(c) {
+                let t = &terms[f];
+                if own[f] == c {
+                    *d += t[2];
+                    *s += t[4];
+                } else if f < ni {
+                    *d += t[3];
+                    *s += t[5];
+                }
             }
         }
     });
@@ -93,16 +98,12 @@ pub(crate) fn diffusion_ds(d: V3, s: V3) -> f64 {
 /// ([`FvMesh::diffusion`]) with the same arithmetic, so the fluxes are the same to the bit.
 pub(crate) fn diffusion_geometry(m: &FvMesh) -> Vec<[f64; 5]> {
     let sf = m.mesh.face_areas();
-    (0..m.mesh.n_faces())
-        .into_par_iter()
-        .with_min_len(FACES)
-        .map(|f| {
-            let (s, d) = (sf[f], m.delta[f]);
-            let ds = diffusion_ds(d, s);
-            let k = sub(s, scale(d, dot(s, s) / ds));
-            [dot(s, s), ds, k[0], k[1], k[2]]
-        })
-        .collect()
+    crate::team::map(m.mesh.n_faces(), FACES, |f| {
+        let (s, d) = (sf[f], m.delta[f]);
+        let ds = diffusion_ds(d, s);
+        let k = sub(s, scale(d, dot(s, s) / ds));
+        [dot(s, s), ds, k[0], k[1], k[2]]
+    })
 }
 
 /// `w a + (1 − w) b`, written out (an array `map` here cost a tenth of the Laplacian).
@@ -354,39 +355,35 @@ pub fn laplacian_flux(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
     let ni = m.n_internal();
     let geo = m.diffusion();
-    (0..m.mesh.n_faces())
-        .into_par_iter()
-        .with_min_len(FACES)
-        .map(|f| {
-            let p = own[f];
-            let [ss, ds, k0, k1, k2] = geo[f];
-            let coef = gamma[f] * ss / ds;
-            let k = [k0, k1, k2];
-            if f < ni {
-                let n = nb[f];
-                let mut fl = coef * (phi.cells[n] - phi.cells[p]);
-                if let Some(g) = grad {
-                    let w = m.weight[f];
-                    let gn = m.from_neighbour(f, g[n]);
-                    let gf = interpolate3(w, g[p], gn);
-                    fl += limited(gamma[f] * dot(k, gf), fl, m.poor);
-                }
-                fl
-            } else {
-                match phi.bc_of(m, f) {
-                    Bc::Fixed => {
-                        let mut fl = coef * (phi.boundary[f - ni] - phi.cells[p]);
-                        if let Some(g) = grad {
-                            fl += limited(gamma[f] * dot(k, g[p]), fl, m.poor);
-                        }
-                        fl
-                    }
-                    Bc::Gradient(gn) => gamma[f] * gn * ss.sqrt(),
-                    Bc::ZeroGradient | Bc::Empty => 0.0,
-                }
+    crate::team::map(m.mesh.n_faces(), FACES, |f| {
+        let p = own[f];
+        let [ss, ds, k0, k1, k2] = geo[f];
+        let coef = gamma[f] * ss / ds;
+        let k = [k0, k1, k2];
+        if f < ni {
+            let n = nb[f];
+            let mut fl = coef * (phi.cells[n] - phi.cells[p]);
+            if let Some(g) = grad {
+                let w = m.weight[f];
+                let gn = m.from_neighbour(f, g[n]);
+                let gf = interpolate3(w, g[p], gn);
+                fl += limited(gamma[f] * dot(k, gf), fl, m.poor);
             }
-        })
-        .collect()
+            fl
+        } else {
+            match phi.bc_of(m, f) {
+                Bc::Fixed => {
+                    let mut fl = coef * (phi.boundary[f - ni] - phi.cells[p]);
+                    if let Some(g) = grad {
+                        fl += limited(gamma[f] * dot(k, g[p]), fl, m.poor);
+                    }
+                    fl
+                }
+                Bc::Gradient(gn) => gamma[f] * gn * ss.sqrt(),
+                Bc::ZeroGradient | Bc::Empty => 0.0,
+            }
+        }
+    })
 }
 
 /// Net outflow of a face flux from every cell: Σ_f ±F_f (the discrete divergence times volume).
@@ -394,37 +391,29 @@ pub fn divergence(m: &FvMesh, flux: &[f64]) -> Vec<f64> {
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
     let ni = m.n_internal();
     let _ = nb;
-    (0..m.n_cells())
-        .into_par_iter()
-        .with_min_len(FACES)
-        .map(|c| {
-            let mut d = 0.0;
-            for &f in m.mesh.cell_faces(c) {
-                if own[f] == c {
-                    d += flux[f];
-                } else if f < ni {
-                    d -= flux[f];
-                }
+    crate::team::map(m.n_cells(), FACES, |c| {
+        let mut d = 0.0;
+        for &f in m.mesh.cell_faces(c) {
+            if own[f] == c {
+                d += flux[f];
+            } else if f < ni {
+                d -= flux[f];
             }
-            d
-        })
-        .collect()
+        }
+        d
+    })
 }
 
 /// Interpolate a cell field to the faces linearly (boundary faces take the owner value).
 pub fn interpolate(m: &FvMesh, v: &[f64]) -> Vec<f64> {
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
-    (0..m.mesh.n_faces())
-        .into_par_iter()
-        .with_min_len(FACES)
-        .map(|f| {
-            if f < m.n_internal() {
-                m.weight[f] * v[own[f]] + (1.0 - m.weight[f]) * v[nb[f]]
-            } else {
-                v[own[f]]
-            }
-        })
-        .collect()
+    crate::team::map(m.mesh.n_faces(), FACES, |f| {
+        if f < m.n_internal() {
+            m.weight[f] * v[own[f]] + (1.0 - m.weight[f]) * v[nb[f]]
+        } else {
+            v[own[f]]
+        }
+    })
 }
 
 /// Time discretisation of ∂φ/∂t.

@@ -4,7 +4,6 @@
 use super::AmgSettings;
 use crate::matrix::LduMatrix;
 use crate::FvMesh;
-use rayon::prelude::*;
 
 /// "No coarse unknown": a row left out of the coarse levels.
 pub(crate) const NONE: u32 = u32::MAX;
@@ -131,7 +130,7 @@ impl Structure {
         if iso != self.iso0 {
             return (false, true);
         }
-        let flips = strong.par_iter().zip(&self.strong0).filter(|(a, b)| a != b).count();
+        let flips = crate::team::sum_chunks(strong.len(), 4096, |r| strong[r.clone()].iter().zip(&self.strong0[r]).filter(|(a, b)| a != b).count() as f64) as usize;
         (flips as f64 <= FLIP_LIMIT * p.nnz().max(1) as f64, true)
     }
 
@@ -235,8 +234,10 @@ fn level0(own: &[usize], nb: &[usize], n: usize) -> Option<(Pattern, Vec<u32>)> 
 fn vals0(a: &LduMatrix, p: &Pattern, src: &[u32]) -> Vals {
     let nnz = p.nnz();
     let mut v = vec![0.0; nnz + p.n];
-    v[..nnz].par_iter_mut().zip(src).with_min_len(4096).for_each(|(x, &s)| {
-        *x = if s & LOWER != 0 { a.lower[(s & !LOWER) as usize] } else { a.upper[s as usize] };
+    crate::team::chunks_mut(&mut v[..nnz], 4096, |k, xs| {
+        for (x, &s) in xs.iter_mut().zip(&src[k * 4096..]) {
+            *x = if s & LOWER != 0 { a.lower[(s & !LOWER) as usize] } else { a.upper[s as usize] };
+        }
     });
     v[nnz..].copy_from_slice(&a.diag);
     Vals { nnz, v }
@@ -404,7 +405,7 @@ fn coarsen(p: &Pattern, agg: Vec<u32>, nc: usize) -> (Pattern, Transfer) {
 pub(crate) fn sum_values(tr: &Transfer, coarse: &Pattern, fine: &Vals) -> Vals {
     let total = coarse.nnz() + coarse.n;
     let mut v = vec![0.0; total];
-    v.par_chunks_mut(4096).enumerate().for_each(|(c, out)| {
+    crate::team::chunks_mut(&mut v, 4096, |c, out| {
         for (j, o) in out.iter_mut().enumerate() {
             let s = c * 4096 + j;
             let mut sum = 0.0;

@@ -14,21 +14,17 @@ pub fn least_squares(m: &FvMesh, phi: &ScalarField) -> Vec<V3> {
     let ni = m.n_internal();
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
     let fac = factors(m, phi);
-    (0..m.n_cells())
-        .into_par_iter()
-        .with_min_len(crate::par::MIN_LEN)
-        .map(|c| {
-            fit_with(m, &fac, c, |f, _| {
-                if f >= ni {
-                    phi.boundary[f - ni] - phi.cells[c]
-                } else if own[f] == c {
-                    phi.cells[nb[f]] - phi.cells[c]
-                } else {
-                    phi.cells[own[f]] - phi.cells[c]
-                }
-            })
+    crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| {
+        fit_with(m, &fac, c, |f, _| {
+            if f >= ni {
+                phi.boundary[f - ni] - phi.cells[c]
+            } else if own[f] == c {
+                phi.cells[nb[f]] - phi.cells[c]
+            } else {
+                phi.cells[own[f]] - phi.cells[c]
+            }
         })
-        .collect()
+    })
 }
 
 /// The factored least-squares matrices of every cell for a field whose empty patches are
@@ -220,11 +216,7 @@ pub(crate) fn least_squares_at(m: &FvMesh, phi: &ScalarField, c: usize) -> V3 {
 pub(crate) fn least_squares_of_faces(m: &FvMesh, phi: &ScalarField, face: &[V3]) -> Vec<V3> {
     let own = m.mesh.owner();
     let fac = factors(m, phi);
-    (0..m.n_cells())
-        .into_par_iter()
-        .with_min_len(crate::par::MIN_LEN)
-        .map(|c| fit_with(m, &fac, c, |f, d| dot(if own[f] == c { face[f] } else { m.from_owner(f, face[f]) }, d)))
-        .collect()
+    crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| fit_with(m, &fac, c, |f, d| dot(if own[f] == c { face[f] } else { m.from_owner(f, face[f]) }, d)))
 }
 
 /// The weighted least-squares fit in cell `c` of the differences `dphi(f, d)` across its faces,
@@ -276,28 +268,24 @@ pub fn green_gauss(m: &FvMesh, phi: &ScalarField) -> Vec<V3> {
     let own = m.mesh.owner();
     let sf = m.mesh.face_areas();
     let ni = m.n_internal();
-    (0..m.n_cells())
-        .into_par_iter()
-        .with_min_len(crate::par::MIN_LEN)
-        .map(|c| {
-            let mut g = [0.0; 3];
-            for &f in m.mesh.cell_faces(c) {
-                if f >= ni && *phi.bc_of(m, f) == Bc::Empty {
-                    continue;
-                }
-                let v = phi.face_value(m, f);
-                let s = if own[f] == c { 1.0 } else { -1.0 };
-                // a coupled face as this cell sees it (across a period, or on its own side of
-                // an interface)
-                let a = if f < ni { m.area_seen_by(f, c) } else { sf[f] };
-                for k in 0..3 {
-                    g[k] += s * v * a[k];
-                }
+    crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| {
+        let mut g = [0.0; 3];
+        for &f in m.mesh.cell_faces(c) {
+            if f >= ni && *phi.bc_of(m, f) == Bc::Empty {
+                continue;
             }
-            let vol = m.mesh.cell_volumes()[c];
-            [g[0] / vol, g[1] / vol, g[2] / vol]
-        })
-        .collect()
+            let v = phi.face_value(m, f);
+            let s = if own[f] == c { 1.0 } else { -1.0 };
+            // a coupled face as this cell sees it (across a period, or on its own side of
+            // an interface)
+            let a = if f < ni { m.area_seen_by(f, c) } else { sf[f] };
+            for k in 0..3 {
+                g[k] += s * v * a[k];
+            }
+        }
+        let vol = m.mesh.cell_volumes()[c];
+        [g[0] / vol, g[1] / vol, g[2] / vol]
+    })
 }
 
 /// Solve a symmetric 3×3 system; falls back to a pseudo-inverse direction if it is singular.
