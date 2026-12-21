@@ -45,6 +45,10 @@ fn rows(dst: &mut Vec<f64>, a: &LduMatrix, m: &FvMesh, x: &[f64]) {
 }
 
 impl CellDefects {
+    pub(super) fn invalidate(&mut self) {
+        self.complete = false;
+    }
+
     pub(super) fn begin(&mut self, supported: bool) {
         self.recording = std::mem::take(&mut self.requested) && supported;
         self.complete = false;
@@ -110,7 +114,15 @@ mod tests {
                 assert_eq!(a.u[i].cells, b.u[i].cells);
             }
         }
+        b.start_transient(0.1, crate::ops::TimeScheme::Euler);
+        assert!(b.cell_defects().is_none());
+        b.begin_step();
+        b.request_cell_defects();
         b.iterate();
+        b.end_step();
+        assert!(b.cell_defects().is_some());
+        b.begin_step();
+        b.end_step();
         assert!(b.cell_defects().is_none());
         b.freeze.flow = true;
         b.request_cell_defects();

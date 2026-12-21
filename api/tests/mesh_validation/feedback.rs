@@ -141,7 +141,7 @@ fn paired_sphere() {
     let warmup: usize = setting("FC_MESH_WARMUP", "2").parse().unwrap();
     let sample: usize = setting("FC_MESH_SAMPLES", "4").parse().unwrap();
     let budget: usize = setting("FC_FEEDBACK_TARGETS", "32").parse().unwrap();
-    assert!(h > 0. && h.is_finite() && dt.is_finite() && dt > 0. && outer > 0 && sample >= 3);
+    assert!(h > 0. && h.is_finite() && dt.is_finite() && dt > 0. && outer > 0 && warmup > 0 && sample >= 3);
     let (session, mesh) = prepare(h, "adaptive").unwrap();
     let mut study = Study::new(&mesh, &[WALL.into()], 1., U).unwrap();
     let mut full = Run::new(&session, &mesh, "control", dt, outer);

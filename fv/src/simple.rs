@@ -1428,6 +1428,9 @@ impl Simple {
     /// Switch to time-accurate stepping with step `dt`. The current fields are the initial
     /// condition (for example a converged steady solution, or a perturbed one).
     pub fn start_transient(&mut self, dt: f64, scheme: ops::TimeScheme) {
+        if let Some(d) = self.defects.as_deref_mut() {
+            d.invalidate();
+        }
         self.transient = Some(Transient {
             dt,
             scheme,
@@ -1509,6 +1512,9 @@ impl Simple {
     /// Start a time step: the current fields and fluxes become the old time level. Follow with
     /// [`Simple::iterate`] (one outer iteration each) and finish with [`Simple::end_step`].
     pub fn begin_step(&mut self) {
+        if let Some(d) = self.defects.as_deref_mut() {
+            d.invalidate();
+        }
         let t = self.transient.as_mut().expect("call start_transient first");
         t.flux_old_old = t.flux_old.take();
         t.flux_old = Some(self.flux.clone());

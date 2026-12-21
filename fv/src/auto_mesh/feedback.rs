@@ -53,7 +53,9 @@ fn matched(a: f64, b: f64) -> bool {
 }
 
 fn same_grid(a: &PolyMesh, b: &PolyMesh) -> bool {
-    a.points() == b.points()
+    a.coupled().is_none() && b.coupled().is_none()
+        && a.patches() == b.patches()
+        && a.points() == b.points()
         && a.owner() == b.owner()
         && a.neighbour() == b.neighbour()
         && a.cell_centres() == b.cell_centres()
@@ -102,6 +104,10 @@ impl<'a> Study<'a> {
     pub fn observe(&mut self, full: &Simple, half: &Simple) -> Result<(), &'static str> {
         let a = full.transient.as_ref().ok_or("expected transient flow")?;
         let b = half.transient.as_ref().ok_or("expected transient flow")?;
+        let order = |s: &Simple, scheme| crate::ops::ddt_coefficients(scheme, s.u[0].old_old.is_some());
+        if a.scheme != b.scheme || order(full, a.scheme) != order(half, b.scheme) {
+            return Err("different time discretisation, skip BDF2 startup");
+        }
         if !(a.dt > 0. && a.time > 0. && matched(a.time, b.time) && matched(a.dt, 2. * b.dt))
             || self.previous.is_some_and(|(t, dt)| !matched(a.dt, dt) || !matched(t + dt, a.time))
         {
@@ -137,7 +143,10 @@ impl<'a> Study<'a> {
         }
         // Update only after validating the entire pair.
         for (k, u, v) in signals {
-            let (cut_a, cut_b) = (cutoff(&mut u.clone()), cutoff(&mut v.clone()));
+            let mut work = u.clone();
+            let cut_a = cutoff(&mut work);
+            work.copy_from_slice(&v);
+            let cut_b = cutoff(&mut work);
             for ((counts, a), b) in self.counts.iter_mut().zip(u).zip(v) {
                 counts[k].observe(a, b, cut_a, cut_b);
             }
@@ -200,6 +209,100 @@ impl<'a> Study<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture() -> AutoMesh {
+        use fluidcraft_mesh::{block::BlockMesh, layers::LayerReport};
+        let mut mesh = BlockMesh::new([4, 2, 2], [0.; 3], [4., 2., 2.]).build().unwrap();
+        let mut p = mesh.points().to_vec();
+        for x in &mut p {
+            x[0] = [0., 0.18, 1.125, 2.125, 4.][x[0] as usize];
+            if x[0] == 4. {
+                x[1] += 0.8;
+            }
+        }
+        mesh.set_points(p);
+        AutoMesh {
+            quality: summary(&mesh),
+            mesh,
+            layers: LayerReport { layers: 1, prism_cells: 4, ..Default::default() },
+            snap: Default::default(),
+            adaptation: None,
+            warnings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn trial_preserves_the_reference_mesh_and_layer_reports() {
+        let base = fixture();
+        let old = base.mesh.points().to_vec();
+        let walls = ["xmin".to_string()];
+        let mut study = Study::new(&base, &walls, 1., 1.).unwrap();
+        assert!(study.trial(4, 5).unwrap().is_none());
+        let cell = study.columns[0].cells[0];
+        for _ in 0..3 {
+            study.counts[cell][3].observe(1., 0.8, 0.5, 0.5);
+            study.samples += 1;
+        }
+        let targets = study.targets();
+        assert_eq!(targets.len(), 1);
+        assert_eq!((targets[0].cell, targets[0].equation), (cell, "p"));
+        assert!(study.trial(0, 5).unwrap().is_none());
+        let new = study.trial(1, 5).unwrap().unwrap();
+        assert_eq!(base.mesh.points(), old);
+        assert!(base.layers.handoff.is_none());
+        assert_ne!(base.mesh.points(), new.mesh.points());
+        assert_eq!(new.quality, summary(&new.mesh));
+        assert_eq!(new.layers.handoff.unwrap().below_target, 0);
+    }
+
+    #[test]
+    fn rejects_different_orders_duplicate_times_and_missing_observations() {
+        use crate::ops::TimeScheme;
+        use crate::simple::{FlowBc, Settings};
+        use crate::FvMesh;
+
+        let base = fixture();
+        let mut study = Study::new(&base, &["xmin".into()], 1., 1.).unwrap();
+        let make = |dt| {
+            let mut f = Simple::new(
+                FvMesh::new(base.mesh.clone()),
+                &[
+                    ("xmin", FlowBc::Wall([0.; 3])),
+                    ("xmax", FlowBc::Outlet(0.)),
+                    ("ymin", FlowBc::Symmetry),
+                    ("ymax", FlowBc::Symmetry),
+                    ("zmin", FlowBc::Symmetry),
+                    ("zmax", FlowBc::Symmetry),
+                ],
+                Settings::default(),
+            ).unwrap();
+            f.start_transient(dt, TimeScheme::Bdf2);
+            f
+        };
+        let (mut a, mut b) = (make(0.02), make(0.01));
+        let step = |s: &mut Simple| {
+            s.begin_step();
+            s.request_cell_defects();
+            s.iterate();
+            s.end_step();
+        };
+        step(&mut a);
+        step(&mut b);
+        step(&mut b);
+        assert!(study.observe(&a, &b).is_err());
+        step(&mut a);
+        step(&mut b);
+        step(&mut b);
+        study.observe(&a, &b).unwrap();
+        assert!(study.observe(&a, &b).is_err());
+        a.begin_step();
+        a.end_step();
+        step(&mut b);
+        step(&mut b);
+        assert!(study.observe(&a, &b).is_err());
+        assert_eq!(study.samples, 1);
+        assert!(study.targets().is_empty());
+    }
 
     #[test]
     fn suppresses_single_spikes_and_time_sensitive_signals() {
