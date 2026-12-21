@@ -8,6 +8,8 @@ use fluidcraft_mesh::quality::{audit, check};
 use fluidcraft_mesh::{PolyMesh, V3};
 use std::time::Instant;
 
+use fluidcraft_mesh::optimise::transition::handoff::profile::{examine, Column};
+
 type Part = (String, Vec<[V3; 3]>);
 
 // Counter-clockwise XY outline. Each test outline can be triangulated
@@ -179,6 +181,9 @@ fn measure(name: &str, plan: &MeshPlan, result: &AutoMesh, seconds: f64, slot_en
         if adaptive {
             let walls: Vec<_> = plan.parts.iter().map(|(patch, _)| patch.clone()).collect();
             let mut trial = result.clone();
+            if std::env::var_os("FC_MESH_REPORT").is_some() {
+                report_columns(name, "adaptive", &trial, &walls);
+            }
             let stats = fluidcraft_fv::auto_mesh::balance_core(&mut trial, &walls, 5).unwrap();
             let after = trial.layers.handoff.unwrap();
             let v = &trial.mesh;
@@ -199,6 +204,53 @@ fn measure(name: &str, plan: &MeshPlan, result: &AutoMesh, seconds: f64, slot_en
                 assert_eq!(after.below_target, 0);
             } else {
                 assert!(after.below_target < measured.below_target);
+            }
+            let old = report_columns(name, "balanced", &trial, &walls);
+            let budget = m.n_cells() / 100;
+            let changes =
+                fluidcraft_fv::auto_mesh::improve_prisms(&mut trial, &walls, budget).unwrap();
+            let new = report_columns(name, "enhanced", &trial, &walls);
+            let result = trial.layers.handoff.unwrap();
+            println!("enhance {name} {changes:?} handoff={result:?}");
+            let final_faces: Vec<_> = walls
+                .iter()
+                .flat_map(|patch| trial.mesh.patch(patch).unwrap().faces())
+                .collect();
+            assert_eq!(old.len(), new.len());
+            assert_eq!(
+                trace_columns(&trial.mesh, &final_faces, n, slot_end),
+                height
+            );
+            assert!(
+                result.below_target <= after.below_target && result.min_ratio >= after.min_ratio
+            );
+            assert_eq!(trial.mesh.n_cells(), m.n_cells() + changes.added_cells);
+            assert!(changes.added_cells <= budget);
+            assert_eq!(
+                trial.quality,
+                fluidcraft_fv::auto_mesh::summary(&trial.mesh)
+            );
+            let q2 = fluidcraft_mesh::quality::check(&trial.mesh);
+            assert!(q2.max_skewness <= check.max_skewness + 1e-12);
+            assert!(q2.max_non_orthogonality <= check.max_non_orthogonality + 1e-9);
+            assert!(q2.min_volume_change + 1e-12 >= check.min_volume_change);
+            let mut recovered = 0.;
+            for (a, b) in old.iter().zip(&new) {
+                assert_eq!(m.face(a.wall), trial.mesh.face(b.wall));
+                assert_eq!((a.area, a.first), (b.area, b.first));
+                assert!(!b.weak() || a.weak());
+                if a.weak() && !b.weak() {
+                    recovered += a.area;
+                }
+            }
+            assert!(changes.outer.recovered_area <= recovered + 1e-12);
+            if name == "plates" {
+                assert_eq!(result.below_target, 0);
+                assert_eq!(changes.added_cells, 0);
+            } else if name == "wedge" {
+                let weak_area: f64 = old.iter().filter(|a| a.weak()).map(|a| a.area).sum();
+                assert!(result.below_target <= 22);
+                assert!(recovered >= 0.5 * weak_area);
             }
         }
         if adaptive && matches!(name, "pair" | "bracket" | "taper" | "wedge") {
@@ -346,4 +398,165 @@ fn curved_pair() {
         None,
         true,
     );
+}
+
+// Only write full fields on an explicit report run. Unit tests do not
+// need a writable directory. -1 marks cells outside the layered region.
+fn report_columns(name: &str, stage: &str, result: &AutoMesh, walls: &[String]) -> Vec<Column> {
+    use fluidcraft_fv::{grad::conditioning, Bc, FvMesh, ScalarField};
+    use fluidcraft_mesh::vtk::{write_vtu, CellField};
+    use std::io::Write;
+    let m = &result.mesh;
+    let columns = examine(m, walls, &result.layers).unwrap();
+    let weak: Vec<_> = columns.iter().filter(|a| a.weak()).collect();
+    assert_eq!(weak.len(), result.layers.handoff.unwrap().below_target);
+    let area: f64 = weak.iter().map(|a| a.area).sum();
+    let total: f64 = columns.iter().map(|a| a.area).sum();
+    let locked = weak.iter().filter(|a| a.locked).count();
+    println!(
+        "profile {name} {stage} weak={} locked={locked} area_m2={area:.9} fraction={:.7}",
+        weak.len(),
+        area / total
+    );
+    let Some(dir) = std::env::var_os("FC_MESH_REPORT") else {
+        return columns;
+    };
+    let path = std::path::PathBuf::from(dir).join(format!("{name}-{stage}"));
+    let fv = FvMesh::new(m.clone());
+    let phi = ScalarField::uniform(&fv, "quality", 0., Bc::Fixed);
+    let condition = conditioning::reciprocal(&fv, &phi);
+    let mut ratio = vec![-1.; m.n_cells()];
+    let mut flag = ratio.clone();
+    let mut warp = ratio.clone();
+    let mut csv =
+        std::io::BufWriter::new(std::fs::File::create(path.with_extension("csv")).unwrap());
+    writeln!(csv,"wall,patch_id,x,y,z,area,layers,first,thickness,last,core,core_height,ratio,weak,locked,warp_deg,concavity,non_ortho_deg,ring1,ring2,ring3,min_condition").unwrap();
+    for a in &columns {
+        let [x, y, z] = m.face_centres()[a.wall];
+        let patch = m.patch_of_face(a.wall).unwrap();
+        let mut score = condition[a.core];
+        for &c in &a.cells {
+            ratio[c] = a.ratio;
+            flag[c] = if a.weak() { 1. } else { 0. };
+            warp[c] = a.shape.warpage_deg;
+            score = score.min(condition[c]);
+        }
+        let [u, v, w] = a.rings;
+        writeln!(
+            csv,
+            "{},{patch},{x},{y},{z},{},{},{},{},{},{},{},{},{},{},{},{},{},{u},{v},{w},{score}",
+            a.wall,
+            a.area,
+            a.cells.len(),
+            a.first,
+            a.thickness,
+            a.last,
+            a.core,
+            a.core_height,
+            a.ratio,
+            a.weak(),
+            a.locked,
+            a.shape.warpage_deg,
+            a.shape.concavity,
+            a.shape.non_ortho_deg
+        )
+        .unwrap();
+    }
+    csv.flush().unwrap();
+    write_vtu(
+        &path.with_extension("vtu"),
+        m,
+        &[
+            CellField::Scalar("last_to_core", &ratio),
+            CellField::Scalar("weak", &flag),
+            CellField::Scalar("column_warpage_deg", &warp),
+            CellField::Scalar("gradient_reciprocal", &condition),
+        ],
+    )
+    .unwrap();
+    columns
+}
+
+/// Rigid rotation changes the orientation relative to the grid axes.
+/// Two tapers and two ridge angles are independent of the tuning pair.
+/// A rejected input remains visible and does not count as a repair.
+#[test]
+#[ignore = "extra adaptive mesh diagnostics, run separately"]
+fn rotated_prism_challenges() {
+    let mut accepted = 0;
+    for (name, mut parts) in [
+        ("narrower", plates(0.28125)),
+        ("wider", plates(0.34375)),
+        (
+            "flat_tip",
+            vec![extrude("Wedge", &[[0., 0.], [1., 0.], [0.5, 0.375]])],
+        ),
+        (
+            "steep_tip",
+            vec![extrude("Wedge", &[[0., 0.], [1., 0.], [0.5, 0.625]])],
+        ),
+    ] {
+        for (_, tris) in &mut parts {
+            for t in tris {
+                for p in t {
+                    let [x, y, z] = *p;
+                    *p = [z + 1., x - 0.25, y + 0.5];
+                }
+            }
+        }
+        let domain = Domain {
+            unit: DomainUnit::Metres,
+            ..Domain::part_lengths([0.75; 6])
+        };
+        let settings = AutoMeshControls {
+            adaptive_quality: true,
+            surface_size: Some(MeshLength::Metres(0.0625)),
+            first_layer: Some(0.004375),
+            prism_ratio: Some(1.2),
+            proximity: (parts.len() == 2).then_some(3.),
+            ..Default::default()
+        };
+        let flow = Flow {
+            speed: 17.1,
+            nu: 1.5e-5,
+            y_plus: 30.,
+            resolve_wall: false,
+            inviscid: false,
+        };
+        let plan = plan_with(&parts, &domain, 0.25, 4, &settings, flow).unwrap();
+        let mut trial = match generate(&plan) {
+            Ok(out) => out,
+            Err(e) => {
+                assert_eq!(parts.len(), 1, "{name} unexpected slot rejection: {e}");
+                assert!(
+                    e.starts_with("Adaptive mesh quality rejected every attempt."),
+                    "{e}"
+                );
+                println!("extra {name} generator rejected {e}");
+                continue;
+            }
+        };
+        let walls: Vec<_> = plan.parts.iter().map(|(n, _)| n.clone()).collect();
+        fluidcraft_fv::auto_mesh::balance_core(&mut trial, &walls, 5).unwrap();
+        let before = examine(&trial.mesh, &walls, &trial.layers).unwrap();
+        let orig = trial.mesh.n_cells();
+        let changes =
+            fluidcraft_fv::auto_mesh::improve_prisms(&mut trial, &walls, orig / 100).unwrap();
+        let after = examine(&trial.mesh, &walls, &trial.layers).unwrap();
+        let weak = |v: &[Column]| v.iter().filter(|c| c.weak()).count();
+        println!(
+            "extra {name} {} -> {} added={}",
+            weak(&before),
+            weak(&after),
+            changes.added_cells
+        );
+        assert_eq!(before.len(), after.len());
+        for (a, b) in before.iter().zip(&after) {
+            assert_eq!((a.first, a.area), (b.first, b.area));
+            assert!(!b.weak() || a.weak());
+        }
+        assert!(trial.mesh.n_cells() <= orig + orig / 100);
+        accepted += 1;
+    }
+    assert!(accepted >= 2);
 }

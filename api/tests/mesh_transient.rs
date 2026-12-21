@@ -3,6 +3,8 @@
 //! potential-flow start and Euler startup followed by BDF2 on every grid.
 //! A short run checks stability only. Neither a quiet force trace nor a small
 //! difference between two grids establishes statistical or grid convergence.
+#[path = "mesh_validation/hotspots.rs"]
+mod hotspots;
 mod mesh_validation;
 
 use fluidcraft::case::{MeshKind, PolySource};
@@ -53,7 +55,7 @@ fn matrix() -> (Vec<f64>, Vec<String>) {
         assert!(
             matches!(
                 m.as_str(),
-                "standard" | "adaptive" | "graded" | "sized" | "balanced"
+                "standard" | "adaptive" | "graded" | "sized" | "balanced" | "enhanced"
             ) && !modes[..i].contains(m)
         );
     }
@@ -102,8 +104,14 @@ fn prepare(h: f64, mode: &str) -> Result<(Session, AutoMesh), String> {
 
     let start = Instant::now();
     let mut auto = generate(&plan)?;
-    if mode == "balanced" {
+    if matches!(mode, "balanced" | "enhanced") {
         let stats = fluidcraft_fv::auto_mesh::balance_core(&mut auto, &[WALL.into()], 5)?;
+        if mode == "enhanced" {
+            let budget = auto.mesh.n_cells() / 100;
+            let changes =
+                fluidcraft_fv::auto_mesh::improve_prisms(&mut auto, &[WALL.into()], budget)?;
+            println!("outer prisms {changes:?}");
+        }
         let after = auto.layers.handoff.ok_or("missing handoff")?;
         println!("balance {stats:?} handoff={after:?}");
         if after.below_target != 0 {
@@ -236,6 +244,12 @@ fn solve(h: f64, mode: &str, w: &Window, summary: &mut Option<BufWriter<fs::File
     let internal = auto.mesh.n_internal_faces();
     let region = &s.case.setup.regions.get(0).unwrap().name;
     let mut solver = FvSolver::new(&s.case.setup, region, auto.mesh).unwrap();
+    let mut local = if setting("FC_MESH_HOTSPOTS", "0") == "1" {
+        report(&format!("hotspots-{mode}-h{h}-dt{}.csv", w.dt_star))
+            .map(|out| hotspots::Hotspots::new(&solver.flow, &auto.layers, out))
+    } else {
+        None
+    };
     // Matched physical windows downstream of the 1 m sphere. Report
     // the sampled volume as cell-centre selection varies by grid.
     let probes = [1.0, 2.0].map(|x0| {
@@ -309,6 +323,9 @@ fn solve(h: f64, mode: &str, w: &Window, summary: &mut Option<BufWriter<fs::File
             capped += 1;
         }
         let f = &solver.flow;
+        if let Some(log) = &mut local {
+            log.record(step, converged, f, used_dt);
+        }
         let boundary = &f.flux[internal..];
         let throughput = 0.5 * boundary.iter().map(|x| x.abs()).sum::<f64>();
         let imbalance = boundary.iter().sum::<f64>().abs() / throughput;

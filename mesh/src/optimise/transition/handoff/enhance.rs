@@ -120,14 +120,16 @@ fn column_ok(l: &Local<'_>, a: &Cap) -> bool {
     else {
         return false;
     };
-    let normal = l.m.face_areas()[b];
+    let sign = if l.m.owner()[b] == prev { 1. } else { -1. };
+    let normal = scale(l.m.face_areas()[b], sign);
     let old_step = dot(
         normal,
         sub(l.m.face_centres()[b], l.m.face_centres()[lower]),
-    )
-    .abs();
-    let step = dot(normal, sub(l.fc[b], l.fc[lower])).abs();
-    step >= 0.8 * old_step
+    );
+    let step = dot(normal, sub(l.fc[b], l.fc[lower]));
+    old_step.is_finite()
+        && old_step > 0.
+        && step >= 0.8 * old_step
         && advance >= -1e-10 * a.last
         && last >= 0.99 * a.last
         && last <= 1.25 * a.last
@@ -141,6 +143,35 @@ fn shape_ok(old: shape::Shape, new: shape::Shape) -> bool {
     new.warpage_deg <= old.warpage_deg.max(12.) + 1e-9
         && new.concavity <= old.concavity.max(0.01) + 1e-12
         && new.non_ortho_deg <= old.non_ortho_deg.max(60.) + 1e-9
+}
+
+// Balancing can move points outside the prism proposal. Check their
+// incident cells against the original mesh and keep the unsmoothed
+// candidate if the second pass spends too much of the available gap.
+fn core_ok(l: &Local<'_>, balanced: &PolyMesh, cols: &Columns, new: &Columns) -> bool {
+    let m = l.m;
+    if (balanced.volume() - m.volume()).abs() > 1e-10 * m.volume()
+        || !cols
+            .caps
+            .iter()
+            .zip(&new.caps)
+            .all(|(a, b)| b.height(balanced.cell_centres()) >= 0.8 * a.height(m.cell_centres()))
+    {
+        return false;
+    }
+    let mut checked = vec![false; m.n_cells()];
+    for (p, (&a, &b)) in l.pts.iter().zip(balanced.points()).enumerate() {
+        if a == b {
+            continue;
+        }
+        for &c in row(&l.pc, p) {
+            if !checked[c] && !shape_ok(shape::cell(m, c), shape::cell(balanced, c)) {
+                return false;
+            }
+            checked[c] = true;
+        }
+    }
+    true
 }
 
 /// Apply to a valid, complete uncoupled mesh before allocating fields.
@@ -299,8 +330,22 @@ pub fn extend(
         let new = Columns::trace(&trial, patches, r).ok_or("lost complete columns")?;
         // Compare complete trials. Prefer the smallest prism change when
         // an additional free-core pass can close the remaining gaps.
-        let mut candidate = r.clone();
-        let core = super::balance(&mut trial, patches, &mut candidate, 5)?;
+        let mut core_moves = 0;
+        if new.summary(trial.cell_centres()).below_target > 0 {
+            let mut balanced = trial.clone();
+            if let Ok(core) = super::balance(&mut balanced, patches, &mut r.clone(), 5) {
+                if core.moves > 0 {
+                    if core_ok(&l, &balanced, &cols, &new) {
+                        core_moves = core.moves;
+                        trial = balanced;
+                    } else {
+                        stats.rejected_meshes += 1;
+                    }
+                }
+            } else {
+                stats.rejected_meshes += 1;
+            }
+        }
         let after = new.summary(trial.cell_centres());
         if after.below_target >= before.below_target || after.min_ratio < before.min_ratio {
             continue;
@@ -317,7 +362,7 @@ pub fn extend(
         if area > stats.recovered_area && moved > 0 {
             stats.recovered_area = area;
             stats.moved = moved;
-            stats.core_moves = core.moves;
+            stats.core_moves = core_moves;
             best = Some((trial, after));
             if after.below_target == 0 {
                 break;
@@ -360,6 +405,30 @@ mod tests {
             ..Default::default()
         };
         (m, r, ["xmin".into(), "xmax".into()])
+    }
+
+    #[test]
+    fn a_later_core_pass_cannot_exceed_the_height_budget() {
+        let m = BlockMesh::new([4, 1, 1], [0.; 3], [4., 1., 1.])
+            .build()
+            .unwrap();
+        let r = LayerReport {
+            layers: 2,
+            prism_cells: 2,
+            ..Default::default()
+        };
+        let cols = Columns::trace(&m, &["xmin".into()], &r).unwrap();
+        let mut candidate = m.clone();
+        let mut pts = m.points().to_vec();
+        for p in &mut pts {
+            if p[0] == 3. {
+                p[0] = 2.6;
+            }
+        }
+        candidate.set_points(pts);
+        let local = Local::with(&m, TetCentre::Mesh);
+        assert!(core_ok(&local, &m, &cols, &cols));
+        assert!(!core_ok(&local, &candidate, &cols, &cols));
     }
 
     #[test]

@@ -376,3 +376,129 @@ fn a_manufactured_solution_converges_at_second_order_across_an_interface() {
         assert!(order > 1.75, "order {order:.2} ({e:?})");
     }
 }
+
+/// Physical control for the handoff experiment. Build both wall stacks before
+/// connecting periodic faces. All cap points on this 2D extrusion are on the
+/// empty planes, so an optimizer must respect their fixed positions.
+#[test]
+fn periodic_channel_with_generated_layers() {
+    use fluidcraft_mesh::layers::{add_layers, LayerSpec};
+    use fluidcraft_mesh::optimise::transition::handoff::{enhance, profile};
+    let walls = vec!["walls".to_owned()];
+    let spec = LayerSpec::new(walls.clone(), 3, 0.004, 1.2);
+    let (mut m, mut layers) = add_layers(&channel(4, 24, 0., 1), &spec).unwrap();
+    assert_eq!(
+        (layers.layers, layers.prism_cells, layers.unlayered_faces),
+        (3, 24, 0)
+    );
+    let before = profile::examine(&m, &walls, &layers).unwrap();
+    let changes = enhance::extend(&mut m, &walls, &mut layers).unwrap();
+    assert_eq!(changes.moved, 0);
+    assert_eq!(profile::examine(&m, &walls, &layers).unwrap(), before);
+    let (s, beta) = poiseuille(m);
+    let exact = 12. * 0.01;
+    assert!((beta / exact - 1.).abs() < 0.01, "pressure gradient {beta}");
+    let (shear, imbalance) = wall_and_mass(&s);
+    assert!(imbalance < 1e-9);
+    println!("generated channel gradient={beta} shear={shear} imbalance={imbalance}");
+}
+
+/// A deliberately depressed outer cap leaves the wall and the first
+/// layer intact. Compare both actual meshes at the same bulk velocity.
+#[test]
+fn periodic_channel_outer_prism_repair() {
+    use fluidcraft_mesh::layers::{add_layers, LayerSpec};
+    use fluidcraft_mesh::optimise::transition::handoff::{enhance, profile};
+    let walls = vec!["walls".to_owned()];
+    let mesh = BlockMesh::new([6, 24, 6], [0.; 3], [0.24, 1., 0.24])
+        .side(0, "left", PatchKind::Patch)
+        .side(1, "right", PatchKind::Patch)
+        .side(2, "walls", PatchKind::Wall)
+        .side(3, "walls", PatchKind::Wall)
+        .side(4, "span", PatchKind::Symmetry)
+        .side(5, "span", PatchKind::Symmetry)
+        .build()
+        .unwrap();
+    let (mut mesh, mut layers) =
+        add_layers(&mesh, &LayerSpec::new(walls.clone(), 3, 0.0055, 1.2)).unwrap();
+    let mut pts = mesh.points().to_vec();
+    let mut count = 0;
+    for [x, y, z] in &mut pts {
+        if (*y - 0.02002).abs() < 1e-8
+            && *x > 1e-8
+            && *x < 0.24 - 1e-8
+            && *z > 1e-8
+            && *z < 0.24 - 1e-8
+        {
+            *y -= 0.0012;
+            count += 1;
+        }
+    }
+    assert_eq!(count, 25);
+    mesh.set_points(pts);
+    let old = mesh.clone();
+    let before = profile::examine(&mesh, &walls, &layers).unwrap();
+    let stats = enhance::extend(&mut mesh, &walls, &mut layers).unwrap();
+    let after = profile::examine(&mesh, &walls, &layers).unwrap();
+    let weak = |v: &[profile::Column]| v.iter().filter(|a| a.weak()).count();
+    println!(
+        "3d channel weak {} to {} stats={stats:?}",
+        weak(&before),
+        weak(&after)
+    );
+    assert!(stats.moved > 0 && weak(&after) < weak(&before));
+    for (a, b) in before.iter().zip(&after) {
+        assert_eq!((a.wall, a.first), (b.wall, b.first));
+    }
+    for m in [old, mesh] {
+        let (s, beta) = poiseuille(m);
+        let (shear, imbalance) = wall_and_mass(&s);
+        assert!(imbalance < 1e-9);
+        println!("3d channel gradient {beta} shear={shear} imbalance={imbalance}");
+        assert!((beta / 0.12 - 1.).abs() < 0.01);
+    }
+}
+
+/// The first layer spacing is measured from the solved mesh. Compare the
+/// largest per-cell flux defect to the bulk flow through a channel section.
+fn wall_and_mass(s: &Simple) -> (f64, f64) {
+    use fluidcraft_mesh::geom::norm;
+    let m = &s.m.mesh;
+    let wall = m.patch("walls").unwrap();
+    let (mut area, mut force) = (0., 0.);
+    for f in wall.faces() {
+        let c = m.owner()[f];
+        let dy = (m.face_centres()[f][1] - m.cell_centres()[c][1]).abs();
+        let a = norm(m.face_areas()[f]);
+        area += a;
+        force += a * 0.01 * s.u[0].cells[c].abs() / dy;
+    }
+    let shear = force / area;
+    assert!((shear / 0.06 - 1.).abs() < 0.05, "wall shear {shear}");
+    let mut peak = 0.0_f64;
+    for c in 0..m.n_cells() {
+        let net: f64 = m
+            .cell_faces(c)
+            .iter()
+            .map(|&f| {
+                if m.owner()[f] == c {
+                    s.flux[f]
+                } else {
+                    -s.flux[f]
+                }
+            })
+            .sum();
+        assert!(net.is_finite());
+        peak = peak.max(net.abs());
+    }
+    // Both tests use unit height and bulk velocity. Obtain the span
+    // from the boundary points (both paired ends have the same span).
+    let (lo, hi) = m
+        .points()
+        .iter()
+        .map(|p| p[2])
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), z| {
+            (lo.min(z), hi.max(z))
+        });
+    (shear, peak / (hi - lo))
+}
