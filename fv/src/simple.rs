@@ -43,6 +43,8 @@ struct FaceForces {
 
 // replacing the mesh of a running case (sliding interfaces)
 mod remesh;
+mod defects;
+pub use defects::CellDefects;
 // outlets: flow splits, backflow, target flows
 mod outlet;
 pub use outlet::{OutletControls, OutletReport};
@@ -249,6 +251,7 @@ pub struct Simple {
     /// Inlet velocities and scalar wall values that follow time (a case table: Given as, Table
     /// (time)); empty unless the case gives some. Each time step sets them for its end time.
     timed: TimedValues,
+    defects: Option<Box<CellDefects>>,
 }
 
 /// A velocity at the faces of a patch as a function of time and the face centre.
@@ -454,6 +457,7 @@ impl Simple {
             outlets,
             freeze: Freeze::default(),
             timed: TimedValues::default(),
+            defects: None,
         };
         s.update_flux_from_u();
         Ok(s)
@@ -880,6 +884,9 @@ impl Simple {
 
     /// One SIMPLEC outer iteration.
     pub fn iterate(&mut self) -> Residuals {
+        if let Some(d) = self.defects.as_deref_mut() {
+            d.begin(!self.freeze.flow && self.constraint.is_none() && self.motion.is_none() && self.density.is_none());
+        }
         // a frozen flow keeps its velocity, pressure and fluxes: only what rides on it is solved
         if self.freeze.flow {
             let frozen: Option<Vec<bool>> = self.constraint.as_ref().map(|k| k.frozen().to_vec());
@@ -1059,6 +1066,9 @@ impl Simple {
                         if let Some(k) = &self.constraint {
                             b.freeze(m, k.frozen(), &self.u[i].cells);
                         }
+                        if let Some(d) = self.defects.as_deref_mut() {
+                            d.momentum(i, &b, m, &self.u[i].cells);
+                        }
                         solve::bicgstab(&b, m, &mut self.u[i].cells, &ctl_u).initial_residual
                     }
                 };
@@ -1230,6 +1240,11 @@ impl Simple {
             // implicit interpolation rows in the pressure equation drifted continuity on DFG.
             if let Some(k) = &self.constraint {
                 a.freeze(m, k.frozen(), &self.p.cells);
+            }
+            if k == 0 {
+                if let Some(d) = self.defects.as_deref_mut() {
+                    d.pressure(&a, m, &self.p.cells);
+                }
             }
             // the compressible gas's pressure equation is not symmetric
             let info = if compress { solve::bicgstab(&a, m, &mut self.p.cells, &ctl_p) } else { solve::pcg(&a, m, &mut self.p.cells, &ctl_p) };
