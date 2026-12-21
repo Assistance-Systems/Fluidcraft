@@ -60,13 +60,26 @@ use fluidcraft_mesh::{MeshError, PolyMesh};
 /// velocities across rotational periodic faces turned into each cell's frame. Without
 /// rotational faces these are the plain [`grad::least_squares`] gradients.
 pub fn component_gradients(m: &FvMesh, comps: &[ScalarField], dims: usize) -> Vec<Vec<V3>> {
-    let mut g: Vec<Vec<V3>> = (0..dims).map(|i| grad::least_squares(m, &comps[i])).collect();
+    let mut g: Vec<Vec<V3>> = if dims == 3 && comps.len() == 3 {
+        grad::least_squares3(m, [&comps[0], &comps[1], &comps[2]]).into()
+    } else {
+        (0..dims).map(|i| grad::least_squares(m, &comps[i])).collect()
+    };
     if m.mesh.coupled().is_some_and(|c| c.rotates()) && comps.len() >= 3 {
         for (i, gi) in g.iter_mut().enumerate() {
             correct_turned(m, comps, i, gi);
         }
     }
     g
+}
+
+/// [`velocity_gradient`] of all three components, in one pass over the faces where no face
+/// turns the velocities (the same to the bit).
+pub fn velocity_gradients(m: &FvMesh, u: &[ScalarField; 3]) -> [Vec<V3>; 3] {
+    if m.mesh.coupled().is_some_and(|c| c.rotates()) {
+        return [0, 1, 2].map(|i| velocity_gradient(m, u, i));
+    }
+    grad::least_squares3(m, [&u[0], &u[1], &u[2]])
 }
 
 /// The least-squares gradient of velocity component `i`, with the velocities across rotational
