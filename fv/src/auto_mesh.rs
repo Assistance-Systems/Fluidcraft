@@ -153,6 +153,7 @@ impl QualitySummary {
 
 mod adaptive;
 pub mod clearance;
+pub mod feedback;
 mod diagonal;
 pub use adaptive::Adaptation;
 
