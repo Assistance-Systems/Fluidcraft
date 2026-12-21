@@ -60,22 +60,18 @@ fn store<T: Real>(start: &[usize], v: &Vals, out: &mut LevelN<T>) -> bool {
     let n = start.len() - 1;
     let off = v.off();
     out.val.clear();
-    out.val.extend(off.par_iter().with_min_len(8192).map(|&x| T::from_f64(x)).collect::<Vec<T>>());
-    let pairs: Vec<(T, T, bool)> = (0..n)
-        .into_par_iter()
-        .with_min_len(2048)
-        .map(|i| {
-            let d = v.diag()[i];
-            let mut e = d;
-            let mut any = false;
-            for &x in &off[start[i]..start[i + 1]] {
-                e += x;
-                any |= x != 0.0;
-            }
-            let good = d > 0.0 && d.is_finite();
-            (T::from_f64(e), T::from_f64(if good { 1.0 / d } else { 0.0 }), good || !any)
-        })
-        .collect();
+    out.val.extend(crate::team::map(off.len(), 8192, |k| T::from_f64(off[k])));
+    let pairs: Vec<(T, T, bool)> = crate::team::map(n, 2048, |i| {
+        let d = v.diag()[i];
+        let mut e = d;
+        let mut any = false;
+        for &x in &off[start[i]..start[i + 1]] {
+            e += x;
+            any |= x != 0.0;
+        }
+        let good = d > 0.0 && d.is_finite();
+        (T::from_f64(e), T::from_f64(if good { 1.0 / d } else { 0.0 }), good || !any)
+    });
     out.excess.clear();
     out.invd.clear();
     let mut ok = true;

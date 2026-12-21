@@ -183,23 +183,34 @@ pub fn pool_leaving(threads: Option<usize>, name: &str, leave_free: usize) -> Re
     }
 }
 
-/// The mesh size from which a run takes a second thread ([`threads_for_cells`]).
+/// The mesh size from which a run takes more than one thread ([`threads_for_cells`]).
 ///
-/// Every parallel loop wakes the pool's sleeping threads and waits for the last, so extra
-/// threads pay only on large meshes, and each doubling of the mesh pays for about one more.
-/// Measured 2026-12-20 on a lid-driven cavity (ms per SIMPLEC iteration on 1/2/4/8 threads,
-/// one per performance core of a 16-core PC under WSL): 16,384 cells 17.3/15.6/21.0/41.7,
-/// 65,536 cells 73.9/53.1/54.1/106.8, 262,144 cells 425/293/252/313; a 4-core cloud machine
-/// gave the same picture. Before that one thread per 20,000 cells gave 3 threads at 65,536 cells
-/// and 13 at 262,144, where 8 were slower than 2 and 4.
-pub const CELLS_FOR_TWO_THREADS: usize = 65_536;
+/// The solver's loops run on a fixed team of threads that stays awake between loops
+/// ([`crate::team`]), so extra threads pay from small meshes on. Measured 2026-12-21 on a
+/// lid-driven cavity (ms per SIMPLEC iteration on 1/2/4/8 threads, i9-13900F under WSL):
+/// 16,384 cells 14.2/10.4/8.7/8.7, 65,536 cells 63.2/42.3/31.9/30.1, 262,144 cells
+/// 373/233/173/154. With the general thread pool before it, every loop woke sleeping threads,
+/// and the best was 2 threads at 16,384 cells (8 were 2.2 times slower than 2).
+pub const CELLS_FOR_THREADS: usize = 8_192;
+
+/// Below [`TEAM_THREADS`] threads, one thread for every this many cells.
+pub const CELLS_PER_THREAD: usize = 2_048;
+
+/// The threads a mesh of 16,384 cells and more takes; more only from 16 million cells, one more
+/// for each doubling (threads beyond 8 are not measured on meshes smaller than that).
+pub const TEAM_THREADS: usize = 8;
 
 /// The automatic number of threads for a mesh of `cells` cells when `available` threads could
-/// run: 1 below [`CELLS_FOR_TWO_THREADS`], then one more for each doubling (2 at 65,536 cells,
-/// 4 at 262,144, 6 at a million, 8 at four million), at most `available`.
+/// run: 1 below [`CELLS_FOR_THREADS`], then one per [`CELLS_PER_THREAD`] cells up to
+/// [`TEAM_THREADS`] (4 at 8,192 cells, 8 from 16,384), and one more for each doubling past
+/// 4 million cells (9 at 8 million), at most `available`.
 pub fn threads_for_cells(cells: usize, available: usize) -> usize {
-    let half = CELLS_FOR_TWO_THREADS / 2;
-    let want = if cells < CELLS_FOR_TWO_THREADS { 1 } else { 1 + (cells / half).ilog2() as usize };
+    let want = if cells < CELLS_FOR_THREADS {
+        1
+    } else {
+        let growth = if cells >= 32_768 { 1 + (cells / 32_768).ilog2() as usize } else { 1 };
+        (cells / CELLS_PER_THREAD).min(TEAM_THREADS).max(growth)
+    };
     want.clamp(1, available.max(1))
 }
 
@@ -270,15 +281,13 @@ mod tests {
     #[test]
     fn small_meshes_get_few_threads() {
         assert_eq!(threads_for_cells(4096, 32), 1);
-        assert_eq!(threads_for_cells(16_384, 32), 1);
-        assert_eq!(threads_for_cells(65_535, 32), 1);
-        assert_eq!(threads_for_cells(65_536, 32), 2);
-        assert_eq!(threads_for_cells(131_072, 32), 3);
-        assert_eq!(threads_for_cells(262_144, 32), 4);
-        assert_eq!(threads_for_cells(1_000_000, 32), 5);
-        assert_eq!(threads_for_cells(1_048_576, 32), 6);
+        assert_eq!(threads_for_cells(8191, 32), 1);
+        assert_eq!(threads_for_cells(8192, 32), 4);
+        assert_eq!(threads_for_cells(16_384, 32), 8);
+        assert_eq!(threads_for_cells(262_144, 32), 8);
         assert_eq!(threads_for_cells(4_194_304, 32), 8);
-        assert_eq!(threads_for_cells(4_194_304, 4), 4);
+        assert_eq!(threads_for_cells(8_388_608, 32), 9);
+        assert_eq!(threads_for_cells(16_384, 4), 4);
         assert_eq!(threads_for_cells(1_700_000, 0), 1);
     }
 

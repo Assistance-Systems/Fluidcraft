@@ -155,6 +155,14 @@ format or the command layer. The Windows package carries the newest version's no
   gradient matrices, the face weights and geometry, each cell's neighbours), a 2D run no longer assembles the unused third
   momentum equation, and the hottest 3-vector sums are written out. The lid-driven cavity 64 x 64 at Re 1000 on one thread
   went from 28 s to about 15 s with the same 2427 iterations.
+- **The finite-volume solver's CPU threads wait less.** The hot loops (matrix products, the conjugate-gradient and BiCGStab
+  vector work, the multigrid cycle and its set-up, gradients, matrix assembly) now run on a fixed team of threads per run that
+  stays awake between loops, instead of handing every loop to the general thread pool. Each thread takes the same block of
+  cells every time, and sums are added in the same order as before, so results are unchanged to the last bit on any number of
+  threads. On an i9-13900F (WSL), a lid-driven cavity per iteration on 8 threads: 128 × 128 31.0 → 8.7 ms, 256 × 256
+  71.9 → 30.1 ms, 512 × 512 232 → 154 ms; more threads are no longer slower than fewer, and the best time against one thread went
+  from 1.2/1.5/1.9 to 1.6/2.1/2.4 times. So a run whose CPU threads are automatic now takes one thread below 8 192 cells, 4 at
+  8 192 and 8 from 16 384 (one more for each doubling past 4 million cells), at most all of them.
 - **The finite-volume solver is faster on small and mid-sized meshes.** Automatic pressure solving takes algebraic multigrid
   from 4 000 cells (it took it from 200 000): per iteration it costs 0.7 of DIC at 4 000 cells and a quarter at 65 000. On a mesh
   whose faces are all orthogonal (block meshes) an iteration solves the pressure once instead of twice, with the same answer and

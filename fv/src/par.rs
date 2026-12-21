@@ -6,7 +6,6 @@
 //! numbers in the same order and the sums are bit for bit those of the serial loop.
 
 use crate::FvMesh;
-use rayon::prelude::*;
 
 /// Items per parallel task: enough work per task that scheduling costs little.
 pub const MIN_LEN: usize = 2048;
@@ -16,32 +15,29 @@ pub const MIN_LEN: usize = 2048;
 pub fn net_out(m: &FvMesh, face: &[f64]) -> Vec<f64> {
     let own = m.mesh.owner();
     let ni = m.n_internal();
-    (0..m.n_cells())
-        .into_par_iter()
-        .with_min_len(MIN_LEN)
-        .map(|c| {
-            let mut s = 0.0;
-            for &f in m.mesh.cell_faces(c) {
-                if own[f] == c {
-                    s += face[f];
-                } else if f < ni {
-                    s -= face[f];
-                }
+    crate::team::map(m.n_cells(), MIN_LEN, |c| {
+        let mut s = 0.0;
+        for &f in m.mesh.cell_faces(c) {
+            if own[f] == c {
+                s += face[f];
+            } else if f < ni {
+                s -= face[f];
             }
-            s
-        })
-        .collect()
+        }
+        s
+    })
 }
 
 /// `(0..n).map(f).collect()` in parallel.
 pub fn map<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
-    (0..n).into_par_iter().with_min_len(MIN_LEN).map(f).collect()
+    crate::team::map(n, MIN_LEN, f)
 }
 
 /// `for i in 0..v.len() { v[i] = f(i, v[i]) }` in parallel.
 pub fn update<T: Send + Copy>(v: &mut [T], f: impl Fn(usize, T) -> T + Sync + Send) {
-    v.par_iter_mut()
-        .enumerate()
-        .with_min_len(MIN_LEN)
-        .for_each(|(i, x)| *x = f(i, *x));
+    crate::team::chunks_mut(v, MIN_LEN, |k, xs| {
+        for (j, x) in xs.iter_mut().enumerate() {
+            *x = f(k * MIN_LEN + j, *x);
+        }
+    });
 }

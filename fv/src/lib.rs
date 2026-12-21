@@ -96,6 +96,7 @@ pub mod solver;
 pub mod solve;
 pub mod sources;
 pub mod surface_size;
+pub mod team;
 pub mod species;
 pub mod stats;
 pub mod turbulence;
@@ -139,6 +140,8 @@ pub struct FvMesh {
     diffusion: std::sync::OnceLock<Vec<[f64; 5]>>,
     /// Per cell its internal faces (see [`FvMesh::neighbours`]).
     neighbours: std::sync::OnceLock<Neighbours>,
+    /// The internal faces inside each preconditioner block (see `solve::BLOCK`).
+    blocks: std::sync::OnceLock<Vec<Vec<u32>>>,
 }
 
 /// The internal faces of every cell with the cell across each, in the order of
@@ -248,7 +251,7 @@ impl FvMesh {
         let rough = rough_cells(&mesh, &delta);
         let poor = rough.iter().any(|&r| r);
         let orthogonal = all_orthogonal(&mesh, &delta);
-        FvMesh { mesh, weight, delta, face_patch, rough, poor, orthogonal, lsq: Default::default(), diffusion: Default::default(), neighbours: Default::default() }
+        FvMesh { mesh, weight, delta, face_patch, rough, poor, orthogonal, lsq: Default::default(), diffusion: Default::default(), neighbours: Default::default(), blocks: Default::default() }
     }
 
     /// Move the points (same topology) and recompute the geometry. For a moving mesh in a flow
@@ -275,6 +278,11 @@ impl FvMesh {
     /// mesh keeps it).
     pub fn neighbours(&self) -> &Neighbours {
         self.neighbours.get_or_init(|| Neighbours::new(&self.mesh))
+    }
+
+    /// The internal faces inside each preconditioner block (topology only).
+    pub(crate) fn block_faces(&self) -> &[Vec<u32>] {
+        self.blocks.get_or_init(|| solve::block_faces(self))
     }
 
     pub fn n_cells(&self) -> usize {
