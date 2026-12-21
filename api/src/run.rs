@@ -498,8 +498,8 @@ pub fn spawn(spec: RunSpec, sink: impl Fn(RunEvent) + Send + 'static) -> Sender<
         .name("solver".into())
         .spawn(move || {
             // automatic threads: a mesh runs on fewer threads than the computer has (one below
-            // 65,536 cells, one more for each doubling: fluidcraft_fv::cores::threads_for_cells),
-            // where waking many threads for every loop would cost more than they give
+            // 8,192 cells, 8 from 16,384: fluidcraft_fv::cores::threads_for_cells), where more
+            // threads for every loop would cost more than they give
             let sized = match (&threads, spec.fv.as_ref()) {
                 (Some((None, _)), Some(job)) => crate::fv::cells_before_run(&job.case, job.part_box).and_then(|n| fluidcraft_fv::cores::pool_for_cells_leaving(n, "solver", threads.map_or(0, |t| t.1))),
                 _ => None,
