@@ -968,9 +968,12 @@ impl Simple {
         let mut mats: Vec<LduMatrix> = Vec::with_capacity(3);
         // a compressible gas: the viscous force that the dilatation adds (crate::allmach)
         let dilatation = if self.density.as_ref().is_some_and(|d| d.compressible.is_some()) { self.dilatation_stress(&self.velocity_gradients()) } else { None };
-        let mut gus = crate::periodic::velocity_gradients(m, &self.u);
+        // all three gradients in one pass, unless rotational periodic faces turn the velocities:
+        // there a component's gradient reads the others, which this loop solves one by one
+        let turns = m.mesh.coupled().is_some_and(|c| c.rotates());
+        let mut gus = if turns { Default::default() } else { crate::periodic::velocity_gradients(m, &self.u) };
         for i in 0..3 {
-            let gu = std::mem::take(&mut gus[i]);
+            let gu = if turns { crate::periodic::velocity_gradient(m, &self.u, i) } else { std::mem::take(&mut gus[i]) };
             self.u[i].update_boundary(m, Some(&gu));
             // a component that is not solved (the third on a 2D mesh) needs no equation
             if i >= self.dims {
