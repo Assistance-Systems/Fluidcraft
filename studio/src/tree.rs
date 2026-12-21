@@ -608,7 +608,7 @@ fn mesh_badge(ui: &mut egui::Ui, b: &crate::meshstatus::Badge) {
 /// What can be done with a mesh's mesh: generate it (when `can_make`), clear it, show it (Export mesh is
 /// a node action of the mesh, `mesh.export`). A lattice is laid out by its solver at each run,
 /// so it only shows.
-pub(crate) fn mesh_actions(ui: &mut egui::Ui, m: &MeshSpec, can_make: bool, out: &mut Vec<Command>) {
+pub(crate) fn mesh_actions(ui: &mut egui::Ui, m: &MeshSpec, can_make: bool, running: bool, out: &mut Vec<Command>) {
     let keeps = matches!(m.kind, MeshKind::Polyhedral { .. });
     let label = if keeps { "Generate mesh" } else { "Show the lattice" };
     let tip = if keeps {
@@ -616,10 +616,12 @@ pub(crate) fn mesh_actions(ui: &mut egui::Ui, m: &MeshSpec, can_make: bool, out:
     } else {
         "Lay out the lattice now and show it; the solver lays it out again at the start of each run"
     };
-    if ui.add_enabled(can_make, egui::Button::new(label)).on_hover_text(tip).on_disabled_hover_text("Import a part first, or wait for the mesh being made").clicked() {
+    let why = if running { "Stop the run before changing the mesh" } else { "Import a part first, or wait for the mesh being made" };
+    if ui.add_enabled(can_make && !running, egui::Button::new(label)).on_hover_text(tip).on_disabled_hover_text(why).clicked() {
         out.push(Command::GenerateMesh(m.name.clone()));
     }
-    let r = ui.add_enabled(m.generated.is_some(), egui::Button::new("Clear generated mesh"));
+    let why = if running { "Stop the run before changing the mesh" } else { "No generated mesh to clear" };
+    let r = ui.add_enabled(!running && m.generated.is_some(), egui::Button::new("Clear generated mesh")).on_disabled_hover_text(why);
     if r.on_hover_text("Forget the generated mesh: the next run meshes first (Ctrl+Z brings it back)").clicked() {
         out.push(Command::ClearMesh(m.name.clone()));
     }
@@ -1124,6 +1126,7 @@ pub fn tree(ui: &mut egui::Ui, case: &Case, st: &mut TreeState) -> Vec<Command> 
                     })
                     .inner;
                 if let Some(r) = r {
+                    let running = cx.st.busy;
                     let (st, o) = (state(cx.st), &mut cx.out);
                     r.on_hover_text(m.kind.describe()).context_menu(|ui| {
                         crate::nodeactions::menu(ui, case, &node, st, o, &mut |ui, slot, o| match slot {
@@ -1131,7 +1134,7 @@ pub fn tree(ui: &mut egui::Ui, case: &Case, st: &mut TreeState) -> Vec<Command> 
                             // what is made of the mesh: generate, clear, show and export it
                             Slot::Extra => {
                                 let from_file = matches!(m.kind, MeshKind::Polyhedral { source: PolySource::File { .. } });
-                                mesh_actions(ui, m, !badge.making && (has_part || from_file), o);
+                                mesh_actions(ui, m, !badge.making && (has_part || from_file), running, o);
                             }
                         });
                     });

@@ -13,6 +13,19 @@ pub const WARN: Color32 = Color32::from_rgb(200, 130, 30);
 pub const ERR: Color32 = Color32::from_rgb(200, 50, 40);
 pub const OK: Color32 = Color32::from_rgb(40, 150, 70);
 
+// Text needs more contrast than the small, filled status indicators above.
+pub fn ok_text(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode { Color32::from_rgb(110, 220, 152) } else { Color32::from_rgb(23, 111, 52) }
+}
+
+pub fn warning_text(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode { Color32::from_rgb(255, 198, 103) } else { Color32::from_rgb(137, 84, 7) }
+}
+
+pub fn error_text(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode { Color32::from_rgb(255, 143, 138) } else { Color32::from_rgb(176, 41, 36) }
+}
+
 /// Time and device of each level for the case as it is.
 pub fn level_costs(s: &Session) -> Vec<(Level, Option<Estimate>)> {
     Level::ALL
@@ -111,7 +124,7 @@ pub fn device_chip(ui: &mut egui::Ui, est: Option<&Estimate>, running_on: Option
         let short = if d.starts_with("GPU") { "the GPU" } else { "the CPU" };
         let mut t = RichText::new(if active { format!("running on {short}") } else { format!("last run used {short}") });
         if fallback {
-            t = t.color(WARN).strong();
+            t = t.color(warning_text(ui)).strong();
         }
         let r = ui.label(t);
         r.on_hover_text(if fallback { format!("Asked for the GPU, but the run uses the CPU:\n{d}") } else { d.to_string() });
@@ -119,7 +132,7 @@ pub fn device_chip(ui: &mut egui::Ui, est: Option<&Estimate>, running_on: Option
     }
     if let Some(e) = est {
         if let Some(p) = e.gpu.problem() {
-            ui.label(RichText::new("GPU not used").color(WARN).strong()).on_hover_text(p);
+            ui.label(RichText::new("GPU not used").color(warning_text(ui)).strong()).on_hover_text(p);
         }
     }
 }
@@ -181,7 +194,7 @@ pub fn summary(ctx: &egui::Context, open: &mut bool, s: &Session, est: Option<&E
             });
             ui.add_space(6.0);
             if let GpuFit::TooBig { max_cells, .. } = &e.gpu {
-                ui.colored_label(WARN, e.gpu.problem().unwrap_or_default());
+                ui.colored_label(warning_text(ui), e.gpu.problem().unwrap_or_default());
                 // what the grid that fits would cost
                 let mut c = s.case.clone();
                 let fits = s.part.as_ref().and_then(|p| {
@@ -204,17 +217,17 @@ pub fn summary(ctx: &egui::Context, open: &mut bool, s: &Session, est: Option<&E
                 });
                 ui.add_space(4.0);
             } else if let Some(p) = e.gpu.problem() {
-                ui.colored_label(WARN, p);
+                ui.colored_label(warning_text(ui), p);
             }
             // the advisor's rule says the same, with its fix: it is listed below, once
             if e.under_resolved && !issues.iter().any(|i| i.rule == LATTICE_UNDER_RESOLVED) {
                 ui.colored_label(
-                    WARN,
+                    warning_text(ui),
                     format!("The grid is coarse for this flow (Reynolds number {:.1e}): a turbulence model (LES) is switched on and the result is indicative.", e.reynolds),
                 );
             }
             if e.seconds.is_none() {
-                ui.colored_label(WARN, "No stopping criterion limits the run: it goes on until you press Stop.");
+                ui.colored_label(warning_text(ui), "No stopping criterion limits the run: it goes on until you press Stop.");
             }
         }
         // each rule once per node: the same advice is not shown twice
@@ -231,7 +244,7 @@ pub fn summary(ctx: &egui::Context, open: &mut bool, s: &Session, est: Option<&E
                 if i.severity == fluidcraft::case::Severity::Info {
                     ui.label(lead(i));
                 } else {
-                    ui.colored_label(if i.is_error() { ERR } else { WARN }, lead(i));
+                    ui.colored_label(if i.is_error() { error_text(ui) } else { warning_text(ui) }, lead(i));
                 }
                 if let Some(f) = &i.fix {
                     if ui.small_button(&f.label).on_hover_text(format!("command {}", f.command)).clicked() {
@@ -254,7 +267,7 @@ pub fn summary(ctx: &egui::Context, open: &mut bool, s: &Session, est: Option<&E
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let blocked = issues.iter().any(CaseIssue::is_error);
-                let go = ui.add_enabled(!blocked, egui::Button::new(RichText::new("Run").strong().color(OK))).on_hover_text("Enter");
+                let go = ui.add_enabled(!blocked, egui::Button::new(RichText::new("Run").strong().color(ok_text(ui)))).on_hover_text("Enter");
                 if go.clicked() || (!blocked && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                     out = Some(Action::Run);
                 }
@@ -299,6 +312,30 @@ pub fn group(n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_text_is_legible_on_panels_and_dialogs_in_both_themes() {
+        fn luminance(c: Color32) -> f32 {
+            let linear = |v: u8| {
+                let s = v as f32 / 255.0;
+                if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
+        }
+        let ctx = egui::Context::default();
+        for choice in [crate::theme::Choice::Light, crate::theme::Choice::Dark] {
+            crate::theme::apply(&ctx, choice);
+            ctx.run_ui(Default::default(), |ui| {
+                for fg in [ok_text(ui), warning_text(ui), error_text(ui)] {
+                    for bg in [ui.visuals().panel_fill, ui.visuals().window_fill] {
+                        let (a, b) = (luminance(fg), luminance(bg));
+                        assert!((a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5, "{choice:?}: {fg:?} on {bg:?}");
+                    }
+                }
+            })
+            .drop_without_applying_deltas();
+        }
+    }
 
     #[test]
     fn groups_digits() {

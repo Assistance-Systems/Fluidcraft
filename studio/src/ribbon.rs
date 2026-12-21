@@ -128,7 +128,7 @@ pub fn groups(tab: Tab, plots: &[String]) -> Vec<Group> {
                 ],
             ),
         ],
-        // Run and Stop are the big button left of the tabs
+        // Run and Stop remain in the window header.
         Tab::Solve => vec![group(
             "Solution",
             vec![
@@ -241,13 +241,19 @@ pub fn dot(issues: &[CaseIssue], tab: Tab) -> Option<Color32> {
 pub fn tabs(ui: &mut egui::Ui, tab: &mut Tab, issues: &[CaseIssue]) {
     for t in Tab::ALL {
         let dot = dot(issues, t);
-        let text = if dot.is_some() { format!("{}    ", t.label()) } else { t.label().to_string() };
-        let r = ui.selectable_label(*tab == t, text);
+        let active = *tab == t;
+        let mut label = t.label().to_uppercase();
+        if dot.is_some() {
+            label.push_str("      ");
+        }
+        let text = RichText::new(label).size(12.5);
+        let text = if active { text.strong() } else { text.weak() };
+        let r = ui.add(egui::Button::new(text).frame(false));
+        if active {
+            ui.painter().hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(2.0, crate::theme::accent(ui.visuals())));
+        }
         if let Some(c) = dot {
-            // a ring of the panel's colour keeps the dot readable on the picked tab's blue
-            let at = r.rect.right_center() - vec2(9.0, 0.0);
-            ui.painter().circle_filled(at, 4.5, ui.visuals().panel_fill);
-            ui.painter().circle_filled(at, 3.0, c);
+            ui.painter().circle_filled(r.rect.right_center() - vec2(7.0, 0.0), 2.5, c);
         }
         if r.clicked() {
             *tab = t;
@@ -256,23 +262,23 @@ pub fn tabs(ui: &mut egui::Ui, tab: &mut Tab, issues: &[CaseIssue]) {
 }
 
 /// An icon over its name. Greyed, with `why` as its hover, when `why` says it cannot be used.
-pub fn big_button(ui: &mut egui::Ui, label: &str, icon: Icon, tip: &str, why: Option<&str>, colour: Option<Color32>) -> egui::Response {
+fn big_button(ui: &mut egui::Ui, label: &str, icon: Icon, tip: &str, why: Option<&str>) -> egui::Response {
     let font = FontId::proportional(11.5);
     let width = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), Color32::PLACEHOLDER).size().x);
-    let size = vec2((width + 10.0).max(52.0), 46.0);
+    let size = vec2((width + 10.0).max(48.0), 42.0);
     let enabled = why.is_none();
     let (rect, r) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     let v = ui.visuals();
     let text = if enabled { v.text_color() } else { v.weak_text_color().gamma_multiply(0.6) };
-    let accent = colour.unwrap_or(if v.dark_mode { Color32::from_rgb(110, 174, 255) } else { Color32::from_rgb(36, 100, 200) });
+    let accent = crate::theme::accent(v);
     let icon_colour = if enabled { accent } else { text };
     let painter = ui.painter();
     if enabled && (r.hovered() || r.has_focus()) {
         painter.rect(rect, 5.0, v.widgets.hovered.weak_bg_fill, Stroke::new(1.0, v.widgets.hovered.bg_stroke.color), StrokeKind::Inside);
     }
-    paint(painter, egui::Rect::from_center_size(rect.center_top() + vec2(0.0, 15.0), vec2(22.0, 22.0)), icon, icon_colour);
-    painter.text(rect.center_bottom() - vec2(0.0, 4.0), Align2::CENTER_BOTTOM, label, font, text);
+    paint(painter, egui::Rect::from_center_size(rect.center_top() + vec2(0.0, 13.0), vec2(22.0, 22.0)), icon, icon_colour);
+    painter.text(rect.center_bottom() - vec2(0.0, 2.0), Align2::CENTER_BOTTOM, label, font, text);
     let tip = why.unwrap_or(tip);
     r.on_hover_text(tip)
 }
@@ -299,13 +305,13 @@ pub fn show_groups(ui: &mut egui::Ui, groups: &[Group], why: &dyn Fn(&Act) -> Op
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for button in &g.buttons {
                     let why = why(&button.act);
-                    if big_button(ui, &button.label, button.icon, button.tip, why.as_deref(), None).clicked() {
+                    if big_button(ui, &button.label, button.icon, button.tip, why.as_deref()).clicked() {
                         asked = Some(button.act.clone());
                     }
                 }
             });
             let width = row.response.rect.width();
-            ui.allocate_ui_with_layout(vec2(width, 13.0), egui::Layout::top_down(egui::Align::Center), |ui| ui.label(RichText::new(g.name).size(10.5).weak()));
+            ui.allocate_ui_with_layout(vec2(width, 13.0), egui::Layout::top_down(egui::Align::Center), |ui| ui.label(RichText::new(g.name.to_uppercase()).size(10.5).strong()));
         });
         ui.separator();
     }
