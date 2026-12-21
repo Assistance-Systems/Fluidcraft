@@ -12,10 +12,17 @@ mode="${1:---geometry}"
 if (( $# )); then shift; fi
 case "$mode" in
     --scaling) ;;
-    --geometry|--transition|--laminar|--sst|--graded|--sizing|--screen|--transient|--feedback)
+    --geometry|--transition|--laminar|--sst|--graded|--sizing|--screen|--transient|--feedback|--feedback-long)
         if (( $# )); then echo "Unexpected argument $1" >&2; exit 2; fi ;;
-    *) echo 'Usage: bash scripts/test-mesh-validation.sh [--geometry | --transition | --laminar | --sst | --graded | --sizing | --screen | --transient | --feedback | --scaling [--adaptive] [--no-layers] [N ...]]' >&2; exit 2 ;;
+    *) echo 'Usage: bash scripts/test-mesh-validation.sh [--geometry | --transition | --laminar | --sst | --graded | --sizing | --screen | --transient | --feedback | --feedback-long | --scaling [--adaptive] [--no-layers] [N ...]]' >&2; exit 2 ;;
 esac
+if [[ "$mode" == --feedback-long ]]; then
+    # Reuse the six-step pilot, then compare 120 full and 240 half steps.
+    export FC_FEEDBACK_H="${FC_FEEDBACK_H:-0.5}" FC_FEEDBACK_TARGETS="${FC_FEEDBACK_TARGETS:-8}"
+    export FC_MESH_DT_STAR="${FC_MESH_DT_STAR:-0.01}" FC_MESH_OUTER="${FC_MESH_OUTER:-200}"
+    export FC_MESH_WARMUP="${FC_MESH_WARMUP:-2}" FC_MESH_SAMPLES="${FC_MESH_SAMPLES:-4}"
+    export FC_FEEDBACK_VALIDATION="${FC_FEEDBACK_VALIDATION:-120}"
+fi
 export FC_MESH_REPORT
 FC_MESH_REPORT="$(mktemp -d "${TMPDIR:-/tmp}/fluidcraft-validation.XXXXXXXX")"
 echo "Output directory $FC_MESH_REPORT"
@@ -32,10 +39,10 @@ test_opts=(--ignored --nocapture --test-threads=1 --exact)
             cargo test "${opts[@]}" -p fluidcraft-fv --test mesh_challenges --test mesh_clearance -- --nocapture --test-threads=1 ;;
         --sizing)
             cargo test "${opts[@]}" -p fluidcraft-api --test mesh_sizing -- "${test_opts[@]}" size_sphere ;;
-        --screen|--transient|--feedback)
+        --screen|--transient|--feedback|--feedback-long)
             target=screen_transient_grids
             if [[ "$mode" == --transient ]]; then target=transient_sphere; fi
-            if [[ "$mode" == --feedback ]]; then target=feedback::paired_sphere; fi
+            if [[ "$mode" == --feedback || "$mode" == --feedback-long ]]; then target=feedback::paired_sphere; fi
             cargo test "${opts[@]}" -p fluidcraft-api --test mesh_transient -- "${test_opts[@]}" "$target" ;;
         --transition)
             cargo test "${opts[@]}" -p fluidcraft-api --test mesh_transition -- "${test_opts[@]}" sphere_handoff ;;

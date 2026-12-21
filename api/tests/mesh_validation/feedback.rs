@@ -47,7 +47,7 @@ impl Run {
         let solver = FvSolver::new(&s.case.setup, region, mesh.mesh.clone()).unwrap();
         let mut stream = report(&format!("feedback-{tag}.csv"));
         if let Some(out) = &mut stream {
-            writeln!(out, "step,time_s,outer,converged,largest_equation,residual,continuity,cfl,cd,validation,target_peak").unwrap();
+            writeln!(out, "step,time_s,outer,converged,largest_equation,residual,continuity,cfl,cd,validation,target_peak,target_cell,target_equation,residual_Ux,residual_Uy,residual_Uz,residual_p,residual_k,residual_omega").unwrap();
         }
         Self { solver, stream, step: 0, dt, outer, capped: 0 }
     }
@@ -82,6 +82,7 @@ impl Run {
             assert!(fluidcraft_mesh::geom::norm(u) < 5. * U);
         }
         let mut peak = 0.0_f64;
+        let mut worst = None;
         let check = validation.is_some();
         if let Some((targets, metrics)) = validation {
             let d = flow.cell_defects().expect("requires CPU observations");
@@ -96,7 +97,10 @@ impl Run {
                 };
                 let scaled = value.abs() / (U * flow.m.mesh.cell_volumes()[c]);
                 assert!(scaled.is_finite());
-                peak = peak.max(scaled);
+                if worst.is_none() || scaled > peak {
+                    peak = scaled;
+                    worst = Some((c, t.equation));
+                }
             }
             metrics.max_defect = metrics.max_defect.max(peak);
             metrics.iterations += info.outer_iters;
@@ -108,34 +112,105 @@ impl Run {
             metrics.n += 1;
         }
         if let Some(out) = &mut self.stream {
-            writeln!(out, "{},{},{},{converged},{},{},{cont},{cfl},{cd},{check},{peak}",
+            write!(out, "{},{},{},{converged},{},{},{cont},{cfl},{cd},{check},{peak},",
                 self.step, info.time, info.outer_iters, largest.field, largest.value).unwrap();
+            if let Some((cell, field)) = worst {
+                write!(out, "{cell},{field}").unwrap();
+            } else {
+                write!(out, ",").unwrap();
+            }
+            for field in ["Ux", "Uy", "Uz", "p", "k", "omega"] {
+                write!(out, ",").unwrap();
+                if let Some(r) = info.residuals.iter().find(|r| r.field == field) {
+                    write!(out, "{}", r.value).unwrap();
+                }
+            }
+            writeln!(out).unwrap();
             out.flush().unwrap();
         }
     }
 }
 
-fn compare(
-    mut control: Run,
-    mut trial: Run,
+impl Metrics {
+    fn append(&mut self, window: &Self) {
+        self.n += window.n;
+        self.capped += window.capped;
+        self.iterations += window.iterations;
+        self.max_defect = self.max_defect.max(window.max_defect);
+        self.max_continuity = self.max_continuity.max(window.max_continuity);
+        self.max_equation = self.max_equation.max(window.max_equation);
+        self.max_cfl = self.max_cfl.max(window.max_cfl);
+        self.drag_sum += window.drag_sum;
+    }
+}
+
+#[derive(Default)]
+struct Comparison {
+    reference: Metrics,
+    candidate: Metrics,
+    rejected: usize,
+}
+
+impl Comparison {
+    fn record(&mut self, a: &Metrics, b: &Metrics) -> bool {
+        let pass = b.improved_over(a);
+        self.rejected += usize::from(!pass);
+        self.reference.append(a);
+        self.candidate.append(b);
+        pass
+    }
+
+    fn accepts(&self, expected: usize, reference_capped: usize, candidate_capped: usize) -> bool {
+        self.reference.n == expected
+            && self.candidate.n == expected
+            && reference_capped == 0
+            && candidate_capped == 0
+            && self.rejected == 0
+            && self.candidate.improved_over(&self.reference)
+    }
+}
+
+// Keep the last block at least as long as the pilot sample, even for a
+// validation length that is not a multiple of the sample count.
+fn next_window(left: usize, sample: usize) -> usize {
+    if left / sample < 2 { left } else { sample }
+}
+
+fn compare_window(
+    control: &mut Run,
+    trial: &mut Run,
     targets: &[Target],
     count: usize,
-) -> bool {
-    // Replay from the same potential-flow start. Only subsequent steps
-    // count as evidence for accepting a mesh change.
-    for _ in 0..control.step {
-        trial.advance(None);
-    }
+    total: &mut Comparison,
+    report: &mut Option<BufWriter<File>>,
+) {
+    assert_eq!(control.step, trial.step);
+    assert_eq!(control.dt, trial.dt);
+    let first = control.step + 1;
     let (mut a, mut b) = (Metrics::default(), Metrics::default());
     for _ in 0..count {
         control.advance(Some((targets, &mut a)));
         trial.advance(Some((targets, &mut b)));
     }
-    // Include startup and pilot steps, which are outside the metrics window.
-    let accept = control.capped == 0 && trial.capped == 0 && b.improved_over(&a);
+    let pass = total.record(&a, &b);
+    let last = control.step;
+    println!("dt={} steps={first}..={last} reference={a:?} trial={b:?} window_pass={pass}", control.dt);
+    if let Some(out) = report {
+        writeln!(out, "{},{first},{last},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{pass}",
+            control.dt, a.max_defect, b.max_defect, a.iterations, b.iterations,
+            a.max_equation, b.max_equation, a.max_continuity, b.max_continuity,
+            a.max_cfl, b.max_cfl, a.drag_sum / a.n as f64, b.drag_sum / b.n as f64,
+            a.capped, b.capped, control.capped, trial.capped).unwrap();
+        out.flush().unwrap();
+    }
+}
+
+fn verdict(control: &Run, trial: &Run, total: &Comparison, expected: usize) -> bool {
+    let accept = total.accepts(expected, control.capped, trial.capped);
     println!(
-        "dt={} reference={a:?} trial={b:?} reference_capped_all={} trial_capped_all={} accept={accept}",
-        control.dt, control.capped, trial.capped
+        "dt={} reference={:?} trial={:?} reference_capped_all={} trial_capped_all={} rejected_windows={} aggregate_pass={} accept={accept}",
+        control.dt, total.reference, total.candidate, control.capped, trial.capped,
+        total.rejected, total.candidate.improved_over(&total.reference)
     );
     accept
 }
@@ -154,11 +229,15 @@ fn paired_sphere() {
     let half_validation = validation.checked_mul(2).unwrap();
     let budget: usize = setting("FC_FEEDBACK_TARGETS", "32").parse().unwrap();
     assert!(h > 0. && h.is_finite() && dt.is_finite() && dt > 0. && outer > 0 && warmup > 0 && sample >= 3);
+    let pilot = warmup.checked_add(sample).unwrap();
+    let final_step = pilot.checked_add(validation).unwrap();
+    let final_half_step = final_step.checked_mul(2).unwrap();
+    println!("feedback h={h} dt={dt} outer={outer} warmup={warmup} sample={sample} budget={budget} validation={validation} final_steps={final_step}/{final_half_step}");
     let (session, mesh) = prepare(h, "adaptive").unwrap();
     let mut study = Study::new(&mesh, &[WALL.into()], 1., U).unwrap();
     let mut full = Run::new(&session, &mesh, "control", dt, outer);
     let mut half = Run::new(&session, &mesh, "control-half", dt / 2., outer);
-    for step in 0..warmup.checked_add(sample).unwrap() {
+    for step in 0..pilot {
         full.advance(None);
         half.advance(None);
         half.advance(None);
@@ -185,8 +264,32 @@ fn paired_sphere() {
     assert_eq!(mesh.mesh.n_faces(), candidate.mesh.n_faces());
     assert!(candidate.layers.handoff.unwrap().below_target < mesh.layers.handoff.unwrap().below_target);
     println!("handoff {:?} -> {:?}", mesh.layers.handoff, candidate.layers.handoff);
-    let a = compare(full, Run::new(&session, &candidate, "candidate", dt, outer), &targets, validation);
-    let b = compare(half, Run::new(&session, &candidate, "candidate-half", dt / 2., outer), &targets, half_validation);
+    // Keep both time steps at matched endpoints. A complete pair of rows
+    // survives even if the job is interrupted during a later window.
+    let mut candidate_full = Run::new(&session, &candidate, "candidate", dt, outer);
+    let mut candidate_half = Run::new(&session, &candidate, "candidate-half", dt / 2., outer);
+    for _ in 0..full.step {
+        candidate_full.advance(None);
+        candidate_half.advance(None);
+        candidate_half.advance(None);
+    }
+    let mut windows = report("feedback-windows.csv");
+    if let Some(out) = &mut windows {
+        writeln!(out, "dt_s,first,last,ref_peak,trial_peak,ref_outer,trial_outer,ref_residual,trial_residual,ref_continuity,trial_continuity,ref_cfl,trial_cfl,ref_cd,trial_cd,ref_capped,trial_capped,ref_capped_all,trial_capped_all,window_pass").unwrap();
+        out.flush().unwrap();
+    }
+    let (mut coarse, mut fine) = (Comparison::default(), Comparison::default());
+    let mut left = validation;
+    while left > 0 {
+        let count = next_window(left, sample);
+        compare_window(&mut full, &mut candidate_full, &targets, count, &mut coarse, &mut windows);
+        compare_window(&mut half, &mut candidate_half, &targets, 2 * count, &mut fine, &mut windows);
+        assert_eq!(half.step, 2 * full.step);
+        left -= count;
+    }
+    assert_eq!((full.step, half.step), (final_step, final_half_step));
+    let a = verdict(&full, &candidate_full, &coarse, validation);
+    let b = verdict(&half, &candidate_half, &fine, half_validation);
     println!("recommend candidate={}", a && b);
 }
 
@@ -206,4 +309,38 @@ fn a_smaller_local_defect_alone_is_insufficient() {
     trial.drag_sum = 0.;
     trial.iterations += 1;
     assert!(!trial.improved_over(&base));
+}
+
+#[test]
+fn an_early_peak_cannot_hide_a_later_regression() {
+    let sample = |peak| Metrics { n: 4, iterations: 20, max_defect: peak, ..Default::default() };
+    let mut result = Comparison::default();
+    assert!(result.record(&sample(10.), &sample(7.)));
+    assert!(!result.accepts(8, 0, 0)); // Truncated after the first window.
+    assert!(result.accepts(4, 0, 0));
+    assert!(!result.accepts(4, 1, 0)); // Reference pilot failed.
+    assert!(!result.accepts(4, 0, 1)); // Candidate replay failed.
+    assert!(!result.record(&sample(1.), &sample(1.1)));
+    assert!(result.candidate.improved_over(&result.reference));
+    assert!(!result.accepts(8, 0, 0));
+}
+
+#[test]
+fn aligned_windows_count_every_step_once() {
+    for (validation, expected) in [(4, vec![4]), (8, vec![4, 4]), (14, vec![4, 4, 6])] {
+        let mut left = validation;
+        let mut lengths = Vec::new();
+        let mut result = Comparison::default();
+        while left > 0 {
+            let n = next_window(left, 4);
+            lengths.push(n);
+            let a = Metrics { n, iterations: n * 2, max_defect: 1., ..Default::default() };
+            let b = Metrics { n, iterations: n, max_defect: 0.8, ..Default::default() };
+            assert!(result.record(&a, &b));
+            left -= n;
+        }
+        assert_eq!(lengths, expected);
+        assert_eq!(result.reference.iterations, validation * 2);
+        assert!(result.accepts(validation, 0, 0));
+    }
 }

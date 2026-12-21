@@ -31,6 +31,9 @@ the other settings above to double the window and keep the same pilot.
 - `feedback-control.csv` and `feedback-control-half.csv` report the original
   mesh. Each row gives convergence, outer iterations, largest equation
   residual and its field, continuity, Courant number and drag coefficient.
+  Both meshes also log the peak target's cell and equation in validation
+  and the global residuals for Ux, Uy, Uz, p, k and omega at each step.
+  Missing fields are empty.
 - `feedback-targets.csv` ranks eligible wall faces. The cell number and
   coordinates locate the strongest persistent signal associated with each
   column. A selected face is a proposed target. Shared vertices may affect
@@ -39,8 +42,52 @@ the other settings above to double the window and keep the same pilot.
   geometrically valid change fixes at least one selected transition. The
   validation flag is true for the independent comparison window. The peak
   field is a placeholder zero outside that window.
+- `feedback-windows.csv` records paired summaries for each time step size.
+  The two rows of a pair cover the same physical interval. The mean drag
+  coefficients and peak defects are local to that interval. The
+  `*_capped_all` counts also include startup and earlier intervals.
 - Read the final log message. A completed experiment can recommend keeping
   the original mesh. No candidate is automatically installed or saved.
+
+## Longer validation with fixed targets
+
+```bash
+CARGO_PROFILE_RELEASE_OPT_LEVEL=2 RAYON_NUM_THREADS=2 \
+bash scripts/test-mesh-validation.sh --feedback-long
+```
+
+With no mesh overrides this uses h = 0.5 m, dimensionless step 0.01,
+200 outer iterations at most, two warmup steps, four matched pilot
+samples and eight targets. It replays the same pilot on the candidate.
+Each mesh runs to step 126 or 252, including 120 full or 240 half
+validation steps. The 30 non-overlapping windows start with steps 7–10
+and 13–20 respectively. An override such as `FC_FEEDBACK_VALIDATION=8`
+runs two windows. When the length is not divisible by the pilot sample
+count, the last window includes the remainder.
+
+Each window uses the same target list. Eight is a budget. To reproduce
+the earlier h = 0.5 m trial, verify that the selected rows in
+`feedback-targets.csv` match these eight wall, cell and equation triples.
+Changing the mesh or the pilot can change the ranking and cell IDs.
+
+| Wall | Cell | Equation |
+| ---: | ---: | --- |
+| 203161 | 24357 | p |
+| 203081 | 23297 | p |
+| 204081 | 38415 | p |
+| 204161 | 39267 | p |
+| 202329 | 10933 | Uz |
+| 202323 | 10850 | Uz |
+| 204921 | 51433 | Uz |
+| 204915 | 51367 | Uz |
+
+A recommendation requires both step
+sizes to pass in every window and over the full interval. A single
+unconverged step on either mesh vetoes acceptance, including the pilot.
+The per-window `window_pass` and aggregate `aggregate_pass` fields describe
+only their respective intervals. A completed run must also report
+`recommend candidate=true` to recommend further testing. A truncated
+run or an unmatched row cannot establish a pass.
 
 ## What the comparison measures
 
@@ -139,8 +186,8 @@ short run. The last row isolates the new steps as a separate diagnostic.
 | 7–14 (13–28) | -22.04% | -6.69% | 101 → 99 | 129 → 129 |
 | 11–14 (21–28) | +0.33% | -4.18% | 46 → 48 | 64 → 64 |
 
-The extended window passed both comparisons. The full-step peak
-for the reference occurred in the first window. Across just the added
-full steps, the trial needed two more iterations and its peak rose
-slightly. The early reduction does not establish a sustained gain.
-Keep the original mesh as the default.
+The original aggregate check passed at both step sizes. With the
+per-window gate above, these measurements would reject the candidate.
+During the added full steps the trial needed two more iterations and
+its peak rose slightly. During the added half steps the reduction was
+below 5%. Keep the original mesh as the default.
