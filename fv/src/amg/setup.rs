@@ -90,6 +90,33 @@ impl Key {
     }
 }
 
+/// A level's rows in its smoother's colour order ([`LevelS::order`]): row `k` of this layout is
+/// row `order[k]` of the level, with its entries in the same order, so a sweep reads its rows one
+/// after the other instead of jumping through the matrix.
+pub(crate) struct ColourRows {
+    /// Row `k`'s entries are `ptr[k] .. ptr[k + 1]`.
+    pub ptr: Vec<u32>,
+    pub col: Vec<u32>,
+    /// The slot of each entry in the level's own pattern.
+    pub slot: Vec<u32>,
+}
+
+impl ColourRows {
+    fn of(p: &Pattern, order: &[u32]) -> ColourRows {
+        let mut ptr = Vec::with_capacity(order.len() + 1);
+        let (mut col, mut slot) = (Vec::with_capacity(p.nnz()), Vec::with_capacity(p.nnz()));
+        ptr.push(0);
+        for &i in order {
+            for k in p.start[i as usize]..p.start[i as usize + 1] {
+                col.push(p.col[k]);
+                slot.push(k as u32);
+            }
+            ptr.push(col.len() as u32);
+        }
+        ColourRows { ptr, col, slot }
+    }
+}
+
 pub(crate) struct Structure {
     key: Key,
     /// A number no other structure built in this process has: lets a copy of the structure on
@@ -97,6 +124,8 @@ pub(crate) struct Structure {
     #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
     pub id: u64,
     pub levels: Vec<LevelS>,
+    /// Per level its rows in colour order, for the CPU's sweeps.
+    pub crows: Vec<ColourRows>,
     /// The face (with [`LOWER`]) each level-0 entry takes its value from.
     src0: Vec<u32>,
     /// Which level-0 rows have no off-diagonal entries, and which entries were strong.
@@ -184,7 +213,8 @@ impl Structure {
         let direct = n_last <= st.max_coarse.clamp(1, DENSE_MAX);
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Some(Structure { key: Key::of_topology(own, nb, n, st), id, levels, src0, iso0, strong0, st: *st, direct })
+        let crows = levels.iter().map(|l| ColourRows::of(&l.pat, &l.order)).collect();
+        Some(Structure { key: Key::of_topology(own, nb, n, st), id, levels, crows, src0, iso0, strong0, st: *st, direct })
     }
 
     /// Level-0 values of `a` (for the numeric fill).

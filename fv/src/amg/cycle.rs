@@ -5,7 +5,7 @@
 //! order, so the numbers are the same on any number of threads.
 
 use super::numeric::{cholesky_solve, LevelN, Numeric};
-use super::setup::{LevelS, Structure, Transfer, NONE};
+use super::setup::{ColourRows, LevelS, Structure, Transfer, NONE};
 use super::{AmgSettings, Cycle, Real};
 
 /// Levels with fewer rows than this are processed on the calling thread.
@@ -69,25 +69,39 @@ fn zero<T: Real>(x: &mut [T]) {
     }
 }
 
-/// One Gauss–Seidel sweep through the colours (in order, or in reverse order).
-fn sweep<T: Real>(sl: &LevelS, ln: &LevelN<T>, b: &[T], x: &mut [T], forward: bool, tmp: &mut Vec<T>) {
+/// One Gauss–Seidel sweep through the colours (in order, or in reverse order), reading the
+/// rows in colour order ([`ColourRows`]): each row the same sum in the same order as
+/// [`residual_row`].
+fn sweep<T: Real>(sl: &LevelS, cr: &ColourRows, ln: &LevelN<T>, b: &[T], x: &mut [T], forward: bool, tmp: &mut Vec<T>) {
     let nc = sl.cstart.len() - 1;
     for step in 0..nc {
         let c = if forward { step } else { nc - 1 - step };
-        let rows = &sl.order[sl.cstart[c]..sl.cstart[c + 1]];
+        let (k0, k1) = (sl.cstart[c], sl.cstart[c + 1]);
+        let rows = &sl.order[k0..k1];
         tmp.resize(rows.len(), T::default());
         {
             let xr: &[T] = x;
-            let new = |i: usize| xr[i] + residual_row(sl, ln, b, xr, i) * ln.invd[i];
+            // the new value of the colour's `j`-th row
+            let new = |j: usize| {
+                let k = k0 + j;
+                let i = rows[j] as usize;
+                let xi = xr[i];
+                let mut s = T::default();
+                let e = cr.ptr[k] as usize..cr.ptr[k + 1] as usize;
+                for (&v, &col) in ln.cval[e.clone()].iter().zip(&cr.col[e]) {
+                    s += v * (xr[col as usize] - xi);
+                }
+                xi + (b[i] - ln.cexcess[k] * xi - s) * ln.cinvd[k]
+            };
             if rows.len() >= PAR_MIN {
-                crate::team::chunks_mut(tmp, CHUNK, |k, t| {
-                    for (o, &i) in t.iter_mut().zip(&rows[k * CHUNK..]) {
-                        *o = new(i as usize);
+                crate::team::chunks_mut(tmp, CHUNK, |q, t| {
+                    for (o2, o) in t.iter_mut().enumerate() {
+                        *o = new(q * CHUNK + o2);
                     }
                 });
             } else {
-                for (o, &i) in tmp.iter_mut().zip(rows) {
-                    *o = new(i as usize);
+                for (j, o) in tmp.iter_mut().enumerate() {
+                    *o = new(j);
                 }
             }
         }
@@ -173,14 +187,14 @@ impl<T: Real> Ctx<'_, T> {
         let tr = sl.tr.as_ref().expect("a level below the coarsest");
         zero(x);
         for _ in 0..self.st.pre_sweeps {
-            sweep(sl, ln, b, x, true, tmp);
+            sweep(sl, &self.s.crows[l], ln, b, x, true, tmp);
         }
         let (w, rest) = ws.split_first_mut().expect("work vectors");
         restrict(sl, ln, tr, b, x, &mut w.b);
         self.coarse(l + 1, kind, w, rest, tmp);
         prolong(tr, &w.x, x);
         for _ in 0..self.st.post_sweeps {
-            sweep(sl, ln, b, x, false, tmp);
+            sweep(sl, &self.s.crows[l], ln, b, x, false, tmp);
         }
     }
 
@@ -226,10 +240,10 @@ impl<T: Real> Ctx<'_, T> {
             let (sl, ln) = (&self.s.levels[l], &self.n.levels[l]);
             zero(x);
             for _ in 0..COARSE_SWEEPS {
-                sweep(sl, ln, b, x, true, tmp);
+                sweep(sl, &self.s.crows[l], ln, b, x, true, tmp);
             }
             for _ in 0..COARSE_SWEEPS {
-                sweep(sl, ln, b, x, false, tmp);
+                sweep(sl, &self.s.crows[l], ln, b, x, false, tmp);
             }
         }
     }
