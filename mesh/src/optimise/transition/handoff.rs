@@ -8,7 +8,7 @@ use crate::quality::audit::inspect;
 use crate::{PolyMesh, V3};
 
 mod balance;
-pub use balance::balance;
+pub use balance::{balance, balance_selected};
 pub mod enhance;
 pub mod profile;
 pub mod ridge;
@@ -392,6 +392,53 @@ mod tests {
         assert_eq!(m.points(), before.points());
         assert_eq!(m.cell_volumes(), before.cell_volumes());
         assert_eq!(r.handoff, measure(&before, &walls, &r));
+    }
+
+    #[test]
+    fn selected_walls_are_targets_and_neighbours_remain_protected() {
+        let (mut m, mut r) = fixture(4);
+        let walls = ["xmin".into()];
+        let mut pts = m.points().to_vec();
+        for p in &mut pts {
+            if p[0] == 0.125 {
+                p[0] = 0.18;
+            } else if p[0] == 4.0 {
+                p[1] += 0.8;
+            }
+        }
+        m.set_points(pts);
+        let old = m.clone();
+        let original = r.clone();
+        let mut mask = vec![false; m.n_faces()];
+        assert!(balance_selected(&mut m, &walls, &mut r, 5, &mask[1..]).is_err());
+        mask[0] = true;
+        assert!(balance_selected(&mut m, &walls, &mut r, 5, &mask).is_err());
+        assert_eq!(r, original);
+        mask[0] = false;
+        let empty = balance_selected(&mut m, &walls, &mut r, 5, &mask).unwrap();
+        assert_eq!((empty.moves, empty.trials), (0, 0));
+        assert_eq!(m.points(), old.points());
+        let wall = m.patch("xmin").unwrap().faces().next().unwrap();
+        mask[wall] = true;
+        let one = balance_selected(&mut m, &walls, &mut r, 5, &mask).unwrap();
+        assert_eq!(one.moves, 1);
+        assert_eq!(r.handoff, measure(&m, &walls, &r));
+        assert_eq!(r.handoff.unwrap().columns, 4);
+        for (i, &p) in old.points().iter().enumerate() {
+            if p != [1.125, 1., 1.] {
+                assert_eq!(m.points()[i], p);
+            }
+        }
+        for f in old.patch("xmin").unwrap().faces() {
+            mask[f] = true;
+        }
+        let mut all = old.clone();
+        let mut reference = old;
+        let mut baseline = original.clone();
+        balance_selected(&mut all, &walls, &mut r, 5, &mask).unwrap();
+        balance(&mut reference, &walls, &mut baseline, 5).unwrap();
+        assert_eq!(all.points(), reference.points());
+        assert_eq!(r, baseline);
     }
 
     #[test]

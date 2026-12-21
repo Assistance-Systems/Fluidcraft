@@ -85,11 +85,16 @@ struct Stencil<'a> {
 }
 
 impl<'a> Stencil<'a> {
-    fn new(l: &Local<'_>, cols: &'a Columns, report: &mut Report) -> Self {
+    fn new(
+        l: &Local<'_>,
+        cols: &'a Columns,
+        report: &mut Report,
+        selected: Option<&[bool]>,
+    ) -> Self {
         let fixed = protected(l.m, &cols.locked);
         let mut points = Vec::new();
         for cap in &cols.caps {
-            if cap.ratio(&l.cc) < TARGET {
+            if selected.is_none_or(|s| s[cap.wall]) && cap.ratio(&l.cc) < TARGET {
                 let start = points.len();
                 points.extend(l.m.cell_face_points(cap.core).filter(|&p| !fixed[p]));
                 report.locked_pairs += usize::from(points.len() == start);
@@ -116,6 +121,9 @@ impl<'a> Stencil<'a> {
         }
         let mut caps = vec![None; faces.len()];
         for cap in &cols.caps {
+            if selected.is_some_and(|s| !s[cap.wall]) {
+                continue;
+            }
             if let Some(slot) = caps.get_mut(index[cap.face]) {
                 *slot = Some(cap);
             }
@@ -194,7 +202,41 @@ pub fn balance(
     r: &mut LayerReport,
     sweeps: usize,
 ) -> Result<Report, &'static str> {
+    run(m, patches, r, sweeps, None)
+}
+
+/// Target only marked wall faces. Supply all layered patches. Free core
+/// vertices can be shared with neighbours, which keep all quality checks.
+pub fn balance_selected(
+    m: &mut PolyMesh,
+    patches: &[String],
+    r: &mut LayerReport,
+    sweeps: usize,
+    selected: &[bool],
+) -> Result<Report, &'static str> {
+    run(m, patches, r, sweeps, Some(selected))
+}
+
+fn run(
+    m: &mut PolyMesh,
+    patches: &[String],
+    r: &mut LayerReport,
+    sweeps: usize,
+    selected: Option<&[bool]>,
+) -> Result<Report, &'static str> {
     let cols = Columns::trace(m, patches, r).ok_or("expected complete uncoupled prism columns")?;
+    if let Some(mask) = selected {
+        if mask.len() != m.n_faces()
+            || mask.iter().filter(|&&v| v).count() != cols.caps.iter().filter(|c| mask[c.wall]).count()
+        {
+            return Err("expected a face mask selecting only layered walls");
+        }
+    }
+    let remaining = |cc: &[V3], total: usize| {
+        selected.map_or(total, |mask| {
+            cols.caps.iter().filter(|cap| mask[cap.wall] && cap.ratio(cc) < TARGET).count()
+        })
+    };
     let audit = inspect(m);
     let q = quality::check(m);
     if !audit.valid()
@@ -208,7 +250,8 @@ pub fn balance(
     }
     let mut report = Report::default();
     let before = cols.summary(m.cell_centres());
-    if sweeps == 0 || before.below_target == 0 {
+    let mut best_selected = remaining(m.cell_centres(), before.below_target);
+    if sweeps == 0 || best_selected == 0 {
         r.handoff = Some(before);
         return Ok(report);
     }
@@ -219,7 +262,7 @@ pub fn balance(
         volume: (1.05 * q.min_volume_change).min(1.),
     };
     let mut l = Local::with(m, TetCentre::Mesh);
-    let stencil = Stencil::new(&l, &cols, &mut report);
+    let stencil = Stencil::new(&l, &cols, &mut report, selected);
     if stencil.points.is_empty() {
         r.handoff = Some(before);
         return Ok(report);
@@ -301,12 +344,14 @@ pub fn balance(
             continue;
         }
         let after = cols.summary(&l.cc);
-        if !rejected.is_empty() || after.below_target >= best.below_target {
+        let active = remaining(&l.cc, after.below_target);
+        if !rejected.is_empty() || after.below_target >= best.below_target || active >= best_selected {
             continue;
         }
         saved = Some(stencil.points.iter().map(|&p| l.pts[p]).collect::<Vec<_>>());
         best = after;
-        if best.below_target == 0 {
+        best_selected = active;
+        if best_selected == 0 {
             break;
         }
     }
