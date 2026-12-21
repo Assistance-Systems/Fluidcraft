@@ -18,10 +18,22 @@ command-line tool (see [parts](parts.md)).
 
 ![FluidCraft Studio running a case live](images/studio-run-dark.png)
 
-FluidCraft Studio is the desktop front end, laid out like an engineering simulation workbench:
-a ribbon along the top, a simulation tree (geometry, regions and boundaries, physics, mesh, solver,
-stopping criteria, reports, plots, scenes) on the left, a properties panel on the right, and scenes
-and plots as tabs between them. Import an STL part (or drop it on the window),
+FluidCraft Studio is the desktop front end. The ribbon groups tools by task. The browser holds
+the simulation tree with geometry, regions and boundaries, physics, meshes, solvers, stopping
+criteria, reports, plots and scenes. Select a node to edit its properties. Scenes and plots open
+as tabs.
+
+Use the **Workspace** button at the start of the ribbon or **View > Workspace** to choose a layout.
+
+* **Model** puts properties under the tree. Drag the divider to change their share of the panel.
+* **Inspect** puts properties in a separate panel on the right. In windows narrower than 1100
+  points they move under the tree until the window is wide again.
+* **Focus** hides both panels. Choose another workspace to restore them, or use Ctrl+F to
+  bring back the browser and search the tree.
+
+Studio remembers the workspace between sessions. **View > Layout** still controls split views.
+
+Import an STL part (or drop it on the window),
 pick units, fluid, speed and grid size, and press Run. **Import part** takes one or more STL,
 3MF or STEP files at once: each starts in the unit FluidCraft guesses (mm for a part larger than
 20 of the file's units, else m), which you change per file (m, cm, mm, µm, in, ft) while the
@@ -35,8 +47,8 @@ a bigger machine. Finite-volume and density-based cases run in Studio or through
 
 ### The ribbon
 
-The big **Run** button (**Stop** while a run goes) stays at the left of the ribbon. Beside it, a tab
-for each part of the work holds its buttons in named groups:
+**Run** stays in the upper right corner and changes to **Stop** during a run.
+Each ribbon tab groups the tools for one part of the work.
 
 | Tab | What it holds |
 |---|---|
@@ -51,12 +63,12 @@ for each part of the work holds its buttons in named groups:
 The dot on the first four tabs says how the case stands there: red for an error, orange for a
 warning, green when there is neither. A greyed button says why when the mouse is on it. The row
 above holds the menus, the case's name (a dot after it: unsaved changes), **Back** and **Forward**,
-**Save**, **Undo**, **Redo** and **Search commands** (Ctrl+K).
+**Save**, **Undo**, **Redo** and **Search** (Ctrl+K).
 
 Under the views, a track shows how far the latest run is, with a diamond for each saved state:
 click one to look at it, **Live** to come back. **Output** opens the messages; while it is closed, the latest one stands in the status bar, and a new error opens them
-by itself. Studio is dark; **View > Theme** picks light, or follows the computer. On a window
-narrower than 1100 points the properties sit under the tree.
+by itself. Studio starts in light mode unless you have saved a theme. **View > Theme** also
+offers dark mode and the computer's theme.
 
 **Settings** (the cog at the top right, **File > Settings…** or Ctrl+,) holds every preference of
 Studio in one window, a page per kind, with a search line: *Appearance* (theme, description
@@ -1170,6 +1182,12 @@ you edited); a **ring** says it is not up to date, for example a mesh older than
 the case). *FluidCraft*: left-drag turns, right- or middle-drag pans. *STAR-CCM+* and *Fluent*: left-drag turns,
 middle-drag zooms, right-drag pans. In every style Ctrl+left-drag rolls the view, the wheel zooms about the cursor, F
 or a double-click fits, **Save view** (the view's toolbar) keeps the view and **R** comes back to it.
+
+In the GPU geometry view, **Fit part** frames the solid while **Fit** restores the entire tunnel.
+Click a letter on the axis compass to look from that side of the model. For example, **Z** looks
+from positive Z toward the part. **Iso** restores the isometric view of the full domain.
+The compass appears when the view is at least 300 by 200 points. Saved pictures retain the
+standard axes.
 
 Rarely used fields sit behind **More settings** (the automated mesh's growth rate and prism layers
 so far); the open state is remembered, a field you set yourself stays shown, and Ctrl+K finds a hidden

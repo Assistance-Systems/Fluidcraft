@@ -206,8 +206,13 @@ Settings > Privacy & Security > Open Anyway. Or see [Building from source](#buil
 
 ## Screenshots
 
-Studio is dark by default; View → Theme switches to light. These are the sphere example at the
-Draft fidelity on four CPU cores, so the numbers are indicative.
+Studio starts in light mode and remembers your choice under View → Theme.
+Use Workspace to switch between Model, Inspect and Focus.
+
+![The wing example in Studio's Model workspace with the part framed in the geometry view](docs/images/studio-workspace.png)
+
+The earlier dark-theme screenshots show the sphere example at Draft fidelity on four CPU cores,
+so the numbers are indicative.
 
 ![FluidCraft Studio running the sphere example, sped up](docs/images/sphere-run.gif)
 

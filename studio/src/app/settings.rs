@@ -162,6 +162,7 @@ impl Studio {
         });
         ui.add_space(10.0);
         ui.strong("Panels");
+        ui.menu_button(format!("Workspace · {}", self.prefs.workspace.label()), |ui| self.workspace_options(ui));
         ui.checkbox(&mut self.prefs.description, "Description strip under the properties")
             .on_hover_text("Explains the field under the mouse or being typed in, with the STAR-CCM+ and Fluent names");
         ui.checkbox(&mut self.prefs.output_open, "Output panel open")

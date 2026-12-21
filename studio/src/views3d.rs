@@ -113,6 +113,7 @@ impl Views3d {
         let new_part = !self.part.as_ref().is_some_and(|p| Arc::ptr_eq(p, &part.tris));
         if new_part {
             self.bounds = part_bounds(&part.tris);
+            self.geometry.part_bounds = Some(self.bounds);
         }
         let tunnel = tunnel_box(case, self.bounds);
         if new_part || self.preview.as_ref() != preview || self.tunnel != tunnel {

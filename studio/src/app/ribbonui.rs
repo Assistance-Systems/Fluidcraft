@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! The ribbon in the window: the big Run button, the tabs and their groups (`crate::ribbon`),
+//! The ribbon in the window: the Run button, the tabs and their groups (`crate::ribbon`),
 //! what their buttons do, why one is grey, and the quick buttons beside the menu.
 
 use super::{field, upper_first, Studio};
@@ -70,13 +70,13 @@ impl Studio {
         self.ribbon_tab.unwrap_or_else(|| if self.part.is_none() && self.session.missing_for_run().is_some() { Tab::Geometry } else { Tab::Solve })
     }
 
-    pub(super) fn ribbon(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn ribbon(&mut self, ui: &mut egui::Ui, solution: crate::solution::State) {
         let busy = self.running();
         if !busy && self.restart_hint.0.elapsed().as_secs_f64() > 3.0 {
             self.restart_hint = (std::time::Instant::now(), fluidcraft_api::session::newest_restart(&self.session.output_dir()));
         }
         let now = Now {
-            solution: self.solution_state(self.run_blocker()),
+            solution,
             restart: if self.session.refined_lattice() { None } else { self.restart_hint.1 },
             can_mesh: self.can_mesh(&self.mesh_target()),
             has_run: self.session.run.is_some(),
@@ -89,8 +89,7 @@ impl Studio {
         let shown = tab;
         let mut asked = None;
         ui.horizontal(|ui| {
-            self.run_button(ui, &now.solution);
-            ui.separator();
+            self.workspace_picker(ui);
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     ribbon::tabs(ui, &mut tab, &issues);
@@ -115,21 +114,58 @@ impl Studio {
         }
     }
 
-    /// Run, or Stop while a run goes: at the left of every tab.
+    /// The workspace changes where the inspector lives, independently of split views.
+    fn workspace_picker(&mut self, ui: &mut egui::Ui) {
+        use crate::prefs::Workspace;
+        let mode = self.prefs.workspace;
+        let (rect, r) = ui.allocate_exact_size(egui::vec2(92.0, 78.0), egui::Sense::click());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Workspace: {}", mode.label())));
+        let v = ui.visuals();
+        let hot = r.hovered() || r.has_focus();
+        let accent = crate::theme::accent(v);
+        let line = if hot { egui::Stroke::new(1.0, accent) } else { v.widgets.noninteractive.bg_stroke };
+        let fill = if hot { v.widgets.hovered.weak_bg_fill } else { v.window_fill };
+        let p = ui.painter();
+        p.rect(rect, 4.0, fill, line, egui::StrokeKind::Inside);
+        let icon = match mode {
+            Workspace::Model => Icon::Cube,
+            Workspace::Inspect => Icon::Split,
+            Workspace::Focus => Icon::Single,
+        };
+        let centre = rect.center_top();
+        crate::ribbon_icons::paint(p, egui::Rect::from_center_size(centre + egui::vec2(0.0, 21.0), egui::Vec2::splat(24.0)), icon, accent);
+        p.text(centre + egui::vec2(0.0, 46.0), egui::Align2::CENTER_CENTER, format!("{}  ▾", mode.label().to_uppercase()), egui::FontId::proportional(12.0), v.text_color());
+        p.text(centre + egui::vec2(0.0, 63.0), egui::Align2::CENTER_CENTER, "Workspace", egui::FontId::proportional(11.0), v.weak_text_color());
+        egui::Popup::menu(&r).show(|ui| self.workspace_options(ui));
+        r.on_hover_text("Choose where the browser and properties appear");
+    }
+
+    pub(super) fn workspace_options(&mut self, ui: &mut egui::Ui) {
+        use crate::prefs::Workspace;
+        for (mode, description) in
+            [(Workspace::Model, "Browser and properties together"), (Workspace::Inspect, "Separate properties panel in wide windows"), (Workspace::Focus, "Hide both panels")]
+        {
+            if ui.selectable_value(&mut self.prefs.workspace, mode, format!("{}   ·   {description}", mode.label())).clicked() {
+                ui.close();
+            }
+        }
+    }
+
+    /// Remains visible when the ribbon scrolls. Preserve the run checks and stop semantics.
     fn run_button(&mut self, ui: &mut egui::Ui, st: &crate::solution::State) {
         use crate::solution::Act as Sol;
-        let red = Color32::from_rgb(228, 92, 84);
-        if st.running {
-            let tip = "Stop the run after the step it is in; Run goes on from there";
-            if ribbon::big_button(ui, "Stop", Icon::Stop, tip, None, Some(red)).clicked() {
-                self.solution_act(ui.ctx(), Sol::Stop);
-            }
+        let (label, icon, colour, tip, act) = if st.running {
+            ("Stop", Icon::Stop, Color32::from_rgb(182, 48, 54), "Stop after the current step. Run resumes from there.".to_string(), Sol::Stop)
         } else {
-            let tip = st.run_tip();
-            let green = crate::theme::run_green(ui.visuals());
-            if ribbon::big_button(ui, "Run", Icon::Play, &tip, st.blocker.is_some().then_some(tip.as_str()), Some(green)).clicked() {
-                self.solution_act(ui.ctx(), Sol::Run);
-            }
+            ("Run", Icon::Play, crate::theme::PRIMARY, st.run_tip(), Sol::Run)
+        };
+        let enabled = st.running || st.blocker.is_none();
+        let r = ui.add_enabled(enabled, egui::Button::new(RichText::new(format!("     {label}")).color(Color32::WHITE).strong()).min_size(egui::vec2(76.0, 24.0)).fill(colour));
+        let at = r.rect.left_center() + egui::vec2(18.0, 0.0);
+        let tint = if enabled { Color32::WHITE } else { Color32::WHITE.gamma_multiply(0.45) };
+        crate::ribbon_icons::paint(ui.painter(), egui::Rect::from_center_size(at, egui::Vec2::splat(18.0)), icon, tint);
+        if r.on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() {
+            self.solution_act(ui.ctx(), act);
         }
     }
 
@@ -212,6 +248,7 @@ impl Studio {
             Act::Palette(p) => self.palette_act(ctx, p),
             Act::Go(go) => match go_target(&self.session.case, self.part.is_some(), go) {
                 Some(n) => {
+                    self.show_browser();
                     self.reveal = true;
                     self.command(ctx, Command::Select(n));
                 }
@@ -240,13 +277,20 @@ impl Studio {
     }
 
     /// The buttons at the right end of the menu row: search, redo, undo, save, back and forward.
-    pub(super) fn quick_buttons(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn quick_buttons(&mut self, ui: &mut egui::Ui, st: &crate::solution::State) {
+        let compact = ui.available_width() < 670.0;
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            self.run_button(ui, st);
+            ui.add_space(5.0);
             let search = crate::keys::text(ui.ctx(), crate::keys::Do::Search);
-            if ui.button(RichText::new(format!("Search commands   {search}")).weak()).on_hover_text("Find any action, tree node or word").clicked() {
+            let label = if compact { "Search".to_string() } else { format!("Search   {search}") };
+            if ui.button(label).on_hover_text(format!("Find any action, tree node or word ({search})")).clicked() {
                 self.palette.toggle();
             }
             ui.separator();
+            if !compact && ribbon::icon_button(ui, Icon::Theme, "Switch theme", true).on_hover_text("Switch between light and dark").clicked() {
+                self.palette_act(ui.ctx(), crate::palette::Act::DarkTheme);
+            }
             let key = crate::keys::text(ui.ctx(), crate::keys::Do::Settings);
             if ribbon::icon_button(ui, Icon::Gear, "Settings", true).on_hover_text(format!("Settings: theme, mouse, layout, units and keys ({key})")).clicked() {
                 self.settings.open_at(super::settings::Page::Appearance);
@@ -283,17 +327,37 @@ impl Studio {
             if ribbon::icon_button(ui, Icon::Back, "Back", can).on_hover_text(format!("Back to the previous selection ({b})")).clicked() && can {
                 self.selection_back();
             }
+            self.case_chip(ui);
         });
     }
 
     /// The case's name in the menu row, with a dot while it has unsaved changes.
     pub(super) fn case_chip(&mut self, ui: &mut egui::Ui) {
         let path = self.session.case_path.clone();
-        let name = path.as_ref().and_then(|p| p.file_stem()).map(|s| upper_first(&s.to_string_lossy())).unwrap_or_else(|| "Untitled".into());
+        let name = path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| {
+                let stem = s.to_string_lossy();
+                upper_first(stem.strip_suffix(".fluidcraft").unwrap_or(&stem))
+            })
+            .unwrap_or_else(|| "Untitled".into());
         let text = if self.session.dirty() { format!("{name}  •") } else { name };
         let hover = path.map_or_else(|| "Not saved yet: File > Save case".to_string(), |p| p.display().to_string());
-        ui.separator();
-        ui.label(RichText::new(text).strong()).on_hover_text(hover);
+        let room = ui.available_width() - 12.0;
+        if room < 42.0 {
+            return;
+        }
+        let width = room.min(250.0);
+        ui.add_space(0.5 * (room - width));
+        let size = egui::vec2(width, 24.0);
+        ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Center), |ui| {
+            let label = RichText::new(text).color(Color32::from_rgb(38, 46, 59));
+            egui::Frame::new().fill(Color32::from_rgb(245, 247, 250)).inner_margin(egui::Margin::symmetric(12, 4)).corner_radius(4).show(ui, |ui| {
+                ui.set_max_width((width - 24.0).max(1.0));
+                ui.add(egui::Label::new(label).truncate()).on_hover_text(hover);
+            });
+        });
     }
 }
 
@@ -320,6 +384,8 @@ mod tests {
         let mut studio = Studio::new(&cc, None);
         let mut frame = eframe::Frame::_new_kittest();
         studio.start_page = false;
+        // This assertion needs the full-height inspector so all four rows are on screen.
+        studio.prefs.workspace = crate::prefs::Workspace::Inspect;
         studio.selected = NodeId::obj(Kind::Monitor, "Drag coefficient monitor");
         let size = egui::vec2(1400.0, 900.0);
         let mut drawn = std::collections::HashMap::new();
@@ -333,6 +399,44 @@ mod tests {
         let rows = ["Horizontal axis", "Sample every", "Start at", "Show running mean"];
         let tops: Vec<f32> = rows.iter().map(|r| *drawn.get(*r).unwrap_or_else(|| panic!("no row \"{r}\" in {:?}", drawn.keys()))).collect();
         assert!(tops.windows(2).all(|w| w[1] >= w[0] + 14.0), "{rows:?} at {tops:?}");
+    }
+
+    #[test]
+    fn the_workspace_changes_the_docks_without_changing_the_selection() {
+        use crate::prefs::Workspace;
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut studio = Studio::new(&cc, None);
+        let mut frame = eframe::Frame::_new_kittest();
+        studio.start_page = false;
+        let selected = studio.selected.clone();
+        for (mode, width) in [(Workspace::Model, 1400.0), (Workspace::Inspect, 1400.0), (Workspace::Inspect, 900.0), (Workspace::Focus, 900.0)] {
+            studio.prefs.workspace = mode;
+            let mut drawn = std::collections::HashMap::new();
+            for _ in 0..3 {
+                let size = egui::vec2(width, 560.0);
+                let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+                let out = ctx.run_ui(raw, |ui| eframe::App::ui(&mut studio, ui, &mut frame));
+                drawn.clear();
+                out.shapes.iter().for_each(|s| texts(&s.shape, &mut drawn));
+                out.drop_without_applying_deltas();
+            }
+            assert!(drawn.contains_key("Workspace"));
+            assert_eq!(drawn.contains_key("BROWSER"), mode != Workspace::Focus);
+            assert_eq!(drawn.contains_key("PROPERTIES"), mode != Workspace::Focus);
+            if mode != Workspace::Focus {
+                let gap = drawn["PROPERTIES"] - drawn["BROWSER"];
+                assert!(if mode.dock_right(width) { gap.abs() < 8.0 } else { gap > 60.0 });
+            }
+            assert_eq!(studio.selected, selected);
+        }
+        assert!(studio.tree_filter.pass.rows.is_empty());
+        studio.selection = vec![NodeId::ReportValues, NodeId::RenderTest];
+        studio.selected = NodeId::obj(Kind::Monitor, "Drag coefficient monitor");
+        ctx.run_ui(Default::default(), |ui| eframe::App::ui(&mut studio, ui, &mut frame)).drop_without_applying_deltas();
+        assert!(studio.selection.is_empty());
+        studio.show_browser();
+        assert_eq!(studio.prefs.workspace, Workspace::Model);
     }
 
     /// Draw the whole window, without one, in every tab, on a small and on a wide screen.

@@ -261,6 +261,7 @@ impl Studio {
         if n.is_view() {
             self.open_tab(n);
         } else {
+            self.show_browser();
             self.selected = n;
         }
         self.reveal = true;

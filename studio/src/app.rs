@@ -1080,6 +1080,7 @@ impl Studio {
         if self.mesh_checks.start(&self.session.case, self.session.case_path.clone(), name, key, ctx) {
             self.info(format!("checking {name}…"));
             // its panel shows the answer
+            self.show_browser();
             self.selected = NodeId::obj(Kind::Mesh, name);
             self.reveal = true;
         }
@@ -1639,9 +1640,12 @@ impl Studio {
         }
     }
 
-    fn menu(&mut self, ui: &mut egui::Ui) {
+    fn menu(&mut self, ui: &mut egui::Ui) -> Option<crate::solution::State> {
+        crate::theme::header(ui);
+        let mut solution = None;
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.image((self.app_icon.id(), egui::vec2(16.0, 16.0)));
+            ui.set_min_height(24.0);
+            ui.image((self.app_icon.id(), egui::vec2(21.0, 21.0)));
             ui.label(RichText::new("FluidCraft").strong());
             ui.separator();
             ui.menu_button("File", |ui| {
@@ -1786,6 +1790,7 @@ impl Studio {
                 self.edit_menu_entries(ui);
                 ui.separator();
                 if ui.add(egui::Button::new("Find in the tree").shortcut_text(crate::keys::text(ui.ctx(), crate::keys::Do::Find))).on_hover_text("Filter the tree by words, problems or what you changed").clicked() {
+                    self.show_browser();
                     self.tree_filter.find();
                 }
                 if ui.add(egui::Button::new("Search…").shortcut_text(crate::keys::text(ui.ctx(), crate::keys::Do::Search))).on_hover_text("Find any action, tree node or word").clicked() {
@@ -1820,6 +1825,7 @@ impl Studio {
                     }
                 }
                 ui.separator();
+                ui.menu_button("Workspace", |ui| self.workspace_options(ui));
                 self.layout_menu(ui);
                 ui.separator();
                 self.history_menu(ui);
@@ -1898,10 +1904,12 @@ impl Studio {
                 }
             });
             if !self.start_page {
-                self.case_chip(ui);
-                self.quick_buttons(ui);
+                let st = self.solution_state(self.run_blocker());
+                self.quick_buttons(ui, &st);
+                solution = Some(st);
             }
         });
+        solution
     }
 
     /// The mesh the Mesh menu and the search act on: the one selected in the tree, else the
@@ -2242,6 +2250,7 @@ impl Studio {
             self.edit(Edit::Rename { kind: Kind::FieldFunction, name: name.to_string(), new_name });
         }
         if let Some(n) = select {
+            self.show_browser();
             self.selected = n;
             self.reveal = true;
         }
@@ -2628,6 +2637,7 @@ impl Studio {
         // taken, so the 3D view does not read it as F (fit)
         if !self.start_page && ctx.input_mut(|i| consume(i, Do::Find)) {
             self.palette.open = false;
+            self.show_browser();
             self.tree_filter.find();
             return;
         }
@@ -2679,7 +2689,11 @@ impl Studio {
             return;
         }
         // Enter, F2, Ctrl+D, Ctrl+C, Ctrl+V and Del do what the selected node's menu offers
-        self.node_keys(ctx);
+        if self.prefs.workspace != crate::prefs::Workspace::Focus {
+            self.node_keys(ctx);
+        } else if ctx.input(|i| pressed(i, Do::SelectOne)) {
+            self.selection.clear();
+        }
     }
 
     fn save(&mut self) {
@@ -2917,6 +2931,7 @@ impl Studio {
                 if n.is_view() {
                     self.open_tab(n);
                 } else {
+                    self.show_browser();
                     self.command(ctx, Command::Select(n));
                 }
             }
@@ -5462,6 +5477,7 @@ impl Studio {
                                 }
                             }
                             _ => {
+                                crate::theme::paint_ground(ui.painter(), ui.available_rect_before_wrap(), ui.visuals());
                                 ui.centered_and_justified(|ui| ui.weak("Press Import part (or right-click Parts, then Import STL), or drop an STL file on the window."));
                             }
                         }
@@ -5529,6 +5545,7 @@ impl Studio {
         let running = self.running();
         match crate::foldertable::show(ui, &self.session, folder, &self.selected, running) {
             Some(crate::foldertable::Act::Select(n)) => {
+                self.show_browser();
                 self.selected = n;
                 self.reveal = true;
             }
@@ -6095,6 +6112,7 @@ impl Studio {
             }
         });
         if let Some(n) = pick {
+            self.show_browser();
             self.selected = n;
             self.reveal = true;
         }
@@ -6321,14 +6339,9 @@ pub(crate) fn field(ui: &mut egui::Ui, text: &str) -> egui::Response {
     }
 }
 
-/// The ground the cards lie on.
-fn gap(v: &egui::Visuals) -> egui::Frame {
-    egui::Frame::new().fill(v.extreme_bg_color).inner_margin(egui::Margin::symmetric(4, 6))
-}
-
-/// A rounded panel's look.
-fn card_frame(v: &egui::Visuals) -> egui::Frame {
-    egui::Frame::new().fill(v.panel_fill).stroke(v.widgets.noninteractive.bg_stroke).corner_radius(8).inner_margin(8)
+/// Flat, resizable docks share a single separator with the scene.
+fn dock(v: &egui::Visuals) -> egui::Frame {
+    egui::Frame::new().fill(v.panel_fill).inner_margin(egui::Margin::symmetric(7, 5))
 }
 
 /// Draw `add` in the room that is left; what is wider than the panel grows it, but only as far as
@@ -6345,18 +6358,6 @@ fn clipped<R>(ui: &mut egui::Ui, room: f32, add: impl FnOnce(&mut egui::Ui) -> R
     let right = child.min_rect().max.x.min(widest.max.x).max(rect.max.x);
     ui.allocate_rect(egui::Rect::from_min_max(rect.min, egui::pos2(right, rect.max.y)), egui::Sense::hover());
     r
-}
-
-/// A rounded panel filling its place.
-fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let frame = card_frame(ui.visuals());
-    let size = ui.available_size();
-    frame
-        .show(ui, |ui| {
-            ui.set_min_size((size - egui::vec2(18.0, 18.0)).max(egui::Vec2::ZERO));
-            add(ui)
-        })
-        .inner
 }
 
 /// `text` with its first letter in upper case, for a sentence on its own (a hover text).
@@ -6492,9 +6493,11 @@ impl eframe::App for Studio {
             self.open_path(p);
         }
 
-        egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
-        if !self.start_page {
-            egui::Panel::top("ribbon").show(ui, |ui| self.ribbon(ui));
+        let header = egui::Frame::new().fill(crate::theme::HEADER).inner_margin(egui::Margin::symmetric(10, 5));
+        let state = egui::Panel::top("menu").frame(header).show(ui, |ui| self.menu(ui)).inner;
+        if let Some(solution) = state {
+            let band = egui::Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(egui::Margin::symmetric(6, 4));
+            egui::Panel::top("ribbon").frame(band).show(ui, |ui| self.ribbon(ui, solution));
         }
         // the windows open below the menu and the ribbon, not over them
         crate::modal::set_work_area_top(&ctx, ui.available_rect_before_wrap().top());
@@ -6726,6 +6729,7 @@ impl Studio {
     /// The palette found a field behind "More settings": open the disclosure of its panel and go
     /// to a node that has the panel (the selected one when it does, else the first).
     fn show_more(&mut self, panel: &str) {
+        self.show_browser();
         self.prefs.set_more(panel, true);
         let case = &self.session.case;
         let automated = |n: &NodeId| matches!(n, NodeId::Obj(Kind::Mesh, m) if case.meshes.by_name(m).is_some_and(|m| matches!(m.kind, fluidcraft::case::MeshKind::Polyhedral { source: fluidcraft::case::PolySource::Automated { .. } })));
@@ -6741,11 +6745,15 @@ impl Studio {
         }
     }
 
-    /// Tools > Options…: Studio's own preferences.
-    /// The workbench: the run's track and status at the bottom, the tree and the properties in
-    /// cards at the sides, the Output panel when it is open, and the scenes and plots.
+    /// Draw the docks before the scene so edits can finish before a new selection is applied.
     fn workbench(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let ctx = ctx.clone();
+        // The status bar and picking also need a current selection in Focus.
+        self.tidy_selection();
+        crate::selection::set(&self.selection);
+        if self.prefs.workspace == crate::prefs::Workspace::Focus {
+            self.tree_filter.pass = Default::default();
+        }
         self.open_output_on_errors();
         let bar = egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(10, 5));
         egui::Panel::bottom("status").frame(bar).show(ui, |ui| {
@@ -6761,34 +6769,29 @@ impl Studio {
         });
         // the panels say again what their lists have the mouse over; the views come after them
         self.panel_hover = None;
-        // on a narrow window the properties stay under the tree, so the views keep their room
-        let narrow = ui.available_width() < 1100.0;
         let mut cmds = vec![];
         let mut carried = None;
-        // a long line in a panel must not squeeze the views: the panels stop at a share of the
-        // window (their text wraps or clips), and the views keep the rest
         let full = ui.available_width();
-        egui::Panel::left("tree").resizable(true).default_size(290.0).min_size(200.0).max_size((full * 0.35).max(290.0)).frame(gap(ui.visuals())).show_separator_line(false).show(ui, |ui| {
-            card(ui, |ui| {
-                (cmds, carried) = self.tree_card(ui, &ctx, narrow);
-                if narrow {
-                    if self.prefs.description {
-                        self.description_strip(ui, &ctx);
+        if self.renaming.is_some() || self.activating.is_some() {
+            self.show_browser();
+        }
+        let right = self.prefs.workspace.dock_right(full);
+        if self.prefs.workspace != crate::prefs::Workspace::Focus {
+            let widest = (full * 0.35).max(290.0);
+            egui::Panel::left("tree").resizable(true).default_size(290.0).min_size(215.0).max_size(widest).frame(dock(ui.visuals())).show(ui, |ui| {
+                // Let the user resize the browser, not a long node name or a property row.
+                clipped(ui, ui.available_width(), |ui| {
+                    (cmds, carried) = self.tree_card(ui, &ctx, !right);
+                    if !right {
+                        self.inspector(ui, &ctx);
                     }
-                    self.properties_scroll(ui);
-                }
-            })
-        });
-        if !narrow {
+                });
+            });
+        }
+        if right {
             let widest = (full * 0.4).max(310.0);
-            egui::Panel::right("properties").resizable(true).default_size(310.0).min_size(220.0).max_size(widest).frame(gap(ui.visuals())).show_separator_line(false).show(ui, |ui| {
-                card(ui, |ui| {
-                    if self.prefs.description {
-                        self.description_strip(ui, &ctx);
-                    }
-                    // the margins of the panel's frame and of the card come off what the content may take
-                    clipped(ui, widest - 28.0, |ui| self.properties_scroll(ui));
-                })
+            egui::Panel::right("properties").resizable(true).default_size(310.0).min_size(220.0).max_size(widest).frame(dock(ui.visuals())).show(ui, |ui| {
+                clipped(ui, widest - 14.0, |ui| self.inspector(ui, &ctx));
             });
         }
         // the tree's commands run once the properties are drawn: a value being typed there
@@ -6808,26 +6811,39 @@ impl Studio {
             _ => {}
         }
         if self.prefs.output_open {
-            egui::Panel::bottom("output").resizable(true).default_size(130.0).frame(gap(ui.visuals())).show_separator_line(false).show(ui, |ui| card(ui, |ui| self.output(ui)));
+            egui::Panel::bottom("output").resizable(true).default_size(130.0).frame(dock(ui.visuals())).show(ui, |ui| self.output(ui));
         }
         if !self.recovery.is_empty() {
-            // a card like the others, only as high as what it holds
-            egui::Panel::top("recovery").frame(gap(ui.visuals())).show_separator_line(false).show(ui, |ui| {
-                card_frame(ui.visuals()).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    self.recovery_banner(ui);
-                });
-            });
+            egui::Panel::top("recovery").frame(dock(ui.visuals())).show(ui, |ui| self.recovery_banner(ui));
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(ui.visuals().extreme_bg_color).inner_margin(6)).show(ui, |ui| self.work_area(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(4)).show(ui, |ui| self.work_area(ui));
+    }
+
+    fn show_browser(&mut self) {
+        if self.prefs.workspace == crate::prefs::Workspace::Focus {
+            self.prefs.workspace = crate::prefs::Workspace::Model;
+        }
+    }
+
+    fn inspector(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.label(RichText::new("PROPERTIES").size(11.5).strong().weak());
+        if self.prefs.description && ui.available_height() >= 315.0 {
+            self.description_strip(ui, ctx);
+        }
+        self.properties_scroll(ui);
     }
 
     /// The simulation tree with the next step above it. Returns what its clicks and drops ask
     /// for, to be done once the properties are drawn.
     fn tree_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, share: bool) -> (Vec<Command>, Option<crate::dragdrop::Carried>) {
         let panel = ui.max_rect();
-        let head = ui.heading(self.session.case_path.as_ref().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Simulation".into()));
-        head.on_hover_text(self.session.case_path.as_ref().map_or_else(|| "Not saved yet: File > Save case (Ctrl+S)".to_string(), |p| p.display().to_string()));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("BROWSER").size(11.5).strong().weak());
+            let path = self.session.case_path.as_deref();
+            let file = path.and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into());
+            ui.add(egui::Label::new(RichText::new(file).small()).truncate())
+                .on_hover_text(path.map_or_else(|| "Not saved yet. Use File > Save case.".to_string(), |p| p.display().to_string()));
+        });
         let mut cmds = vec![];
         let busy = self.running();
         let issues = self.mesh_status.advice(&self.session).0;
@@ -6845,9 +6861,10 @@ impl Studio {
         let stale: Vec<String> = badges.iter().filter(|(_, b)| b.stale.is_some()).map(|(n, _)| NodeId::obj(Kind::Mesh, n).path()).collect();
         crate::icons::set_marks(ctx, self.mark_cache.get(&self.session.case, self.session.history.entries().len(), stale));
         self.tree_filter.prepare(ctx, &self.session, &issues, self.part.is_some(), &self.selected, self.reveal);
-        self.tidy_selection();
-        crate::selection::set(&self.selection);
-        let area = egui::ScrollArea::vertical().id_salt("tree_scroll").max_height(tree_h).auto_shrink([false, false]).show(ui, |ui| {
+        let area = egui::ScrollArea::both().id_salt("tree_scroll").max_height(tree_h).auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().indent = 14.0;
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.spacing_mut().interact_size.y = 19.0;
             let mut st = TreeState {
                 selected: &self.selected,
                 renaming: &mut self.renaming,
@@ -6874,7 +6891,7 @@ impl Studio {
 
     fn properties_scroll(&mut self, ui: &mut egui::Ui) {
         // each node keeps its own scroll position, so a newly picked node shows from the top
-        egui::ScrollArea::vertical().id_salt(("props_scroll", &self.selected)).auto_shrink([false, false]).show(ui, |ui| self.properties(ui));
+        egui::ScrollArea::both().id_salt(("props_scroll", &self.selected)).auto_shrink([false, false]).show(ui, |ui| self.properties(ui));
     }
 
     /// A new error line opens the Output panel, so it is not missed while the panel is closed.
@@ -7049,14 +7066,11 @@ impl Studio {
             // the scenes the case has prepared (streamlines, vortices ...), one click away
             let prepared: Vec<String> = self.session.case.scenes.iter().filter(|s| s.kind != SceneKind::Geometry).map(|s| s.name.clone()).collect();
             if !prepared.is_empty() && (self.run.is_some() || self.session.case_path.is_some()) {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Scenes:");
-                    for (i, n) in prepared.iter().enumerate() {
-                        if i > 0 {
-                            ui.label("·");
-                        }
-                        if ui.link(n).on_hover_text("Open this scene").clicked() {
+                ui.menu_button(format!("Scenes ({})", prepared.len()), |ui| {
+                    for n in &prepared {
+                        if ui.button(n).clicked() {
                             open_scene = Some(n.clone());
+                            ui.close();
                         }
                     }
                 });

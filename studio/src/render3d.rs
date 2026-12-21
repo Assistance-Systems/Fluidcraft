@@ -1493,6 +1493,10 @@ enum Pending {
     View,
     /// Fit everything in, keeping the direction.
     Fit,
+    /// Frame the solid, keeping the tunnel in the camera's depth range.
+    Part,
+    /// Choose a direction and frame just the solid.
+    PartView,
 }
 
 /// Colours of the overlays, from the theme of the last frame.
@@ -1593,6 +1597,10 @@ pub struct Render3d {
     /// Drawn over the drawing, in the same place (the highlight of what is selected).
     overlay: Option<Arc<Drawing>>,
     bounds: Option<(V3, V3)>,
+    /// Only the geometry view knows the bounds of the part without the wind tunnel.
+    pub part_bounds: Option<(V3, V3)>,
+    /// Keep a framed part in view across dock changes until the user moves the camera.
+    part_fit: Option<Camera>,
     camera: Camera,
     /// The view kept with Save view; R comes back to it.
     saved_view: Option<Camera>,
@@ -1637,6 +1645,8 @@ impl Render3d {
             drawing: None,
             overlay: None,
             bounds: None,
+            part_bounds: None,
+            part_fit: None,
             camera: Camera::default(),
             saved_view: None,
             view: View::Iso,
@@ -1670,8 +1680,11 @@ impl Render3d {
             return;
         }
         self.bounds = bounds_of(&d);
+        // Updating a preview can change the depth range without moving the camera.
+        let framed = self.part_fit == Some(self.camera);
         if let Some((lo, hi)) = self.bounds {
             self.camera.enclose(lo, hi);
+            self.part_fit = framed.then_some(self.camera);
             if !self.seen {
                 self.seen = true;
                 self.pending = Pending::View;
@@ -1742,6 +1755,16 @@ impl Render3d {
                 c.fit(lo, hi, size[0], free);
                 true
             }
+            Pending::Part | Pending::PartView => {
+                let (a, b) = self.part_bounds.unwrap_or((lo, hi));
+                if self.pending == Pending::PartView {
+                    c.look(&self.view, a, b, size[0], free);
+                } else {
+                    c.fit(a, b, size[0], free);
+                }
+                c.enclose(lo, hi);
+                true
+            }
             Pending::None => false,
         };
         if fitted && free < size[1] {
@@ -1797,6 +1820,7 @@ impl Render3d {
         let help_h = if self.show_toolbar { 20.0 } else { 0.0 };
         let size = (ui.available_size() - vec2(0.0, help_h)).max(vec2(40.0, 40.0));
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        let resized = self.size != [rect.width(), rect.height()];
         self.size = [rect.width(), rect.height()];
         let mut pan = Vec2::from(self.camera.pan);
         crate::mouse::input(ui, rect, &resp, &mut self.camera.yaw, &mut self.camera.pitch, Some(&mut self.camera.roll), &mut self.camera.zoom, &mut pan, ZOOM_RANGE);
@@ -1812,10 +1836,7 @@ impl Render3d {
                 None => self.fit(),
             }
         }
-        if self.bounds.is_some() && self.pending != Pending::None {
-            self.camera = self.settled(self.size);
-            self.pending = Pending::None;
-        }
+        self.update_camera(resized);
         let drawn = match rs {
             Some(rs) => self.paint(ui, rs, rect),
             None => false,
@@ -1826,7 +1847,13 @@ impl Render3d {
             let t = "The 3D view needs a graphics card that FluidCraft can use; none was found.";
             painter.text(rect.center(), Align2::CENTER_CENTER, t, FontId::proportional(14.0), self.colors.weak);
         }
-        painter.extend(self.overlay_shapes(ui.ctx(), rect, &self.camera, &self.colors));
+        // Only the interactive geometry view has a compass. Exported pictures and
+        // narrow panes retain the original axes clear of legends and annotations.
+        let compass = self.show_axes && self.part_bounds.is_some() && drawn && rect.width() >= 300.0 && rect.height() >= 200.0;
+        painter.extend(self.overlay_shapes(ui.ctx(), rect, &self.camera, &self.colors, self.show_axes && !compass));
+        if compass {
+            self.compass(ui, rect, resp.id);
+        }
         if std::mem::take(&mut self.save) && self.dialog.is_none() {
             self.dialog = Some(PictureDialog::new(self.picture_spec));
         }
@@ -1836,11 +1863,12 @@ impl Render3d {
         }
         if self.show_toolbar {
             ui.horizontal(|ui| {
-                ui.weak(crate::mouse::hint());
                 if let Some((s, t)) = self.status.as_ref().filter(|(_, t)| t.elapsed().as_secs() < 10) {
-                    ui.separator();
-                    ui.label(s);
+                    ui.add(egui::Label::new(s).truncate()).on_hover_text(s);
                     ui.ctx().request_repaint_after(std::time::Duration::from_secs(10).saturating_sub(t.elapsed()));
+                } else {
+                    let hint = crate::mouse::hint();
+                    ui.add(egui::Label::new(egui::RichText::new(hint).small().weak()).truncate()).on_hover_text(hint);
                 }
             });
         }
@@ -1936,11 +1964,75 @@ impl Render3d {
         }
     }
 
+    fn update_camera(&mut self, resized: bool) {
+        if self.part_fit != Some(self.camera) {
+            self.part_fit = None;
+        } else if resized && self.pending == Pending::None {
+            self.pending = Pending::Part;
+        }
+        if self.bounds.is_some() && self.pending != Pending::None {
+            self.camera = self.settled(self.size);
+            self.part_fit = matches!(self.pending, Pending::Part | Pending::PartView).then_some(self.camera);
+            self.pending = Pending::None;
+        }
+    }
+
+    /// Project the six view directions using the same basis as the drawing.
+    /// The circles name eye positions, whereas the menu names lines of sight.
+    fn compass(&mut self, ui: &mut egui::Ui, rect: Rect, id: egui::Id) {
+        let p = ui.painter_at(rect);
+        let origin = rect.right_top() + vec2(-62.0, 64.0);
+        let back = self.camera.basis()[2];
+        let offsets = compass_offsets(&self.camera);
+        let colours = [Color32::from_rgb(194, 55, 58), Color32::from_rgb(23, 133, 72), Color32::from_rgb(30, 103, 205)];
+        let mut ends = [
+            (0, 1.0, "X", View::Back),
+            (0, -1.0, "−X", View::Front),
+            (1, 1.0, "Y", View::Left),
+            (1, -1.0, "−Y", View::Right),
+            (2, 1.0, "Z", View::Top),
+            (2, -1.0, "−Z", View::Bottom),
+        ];
+        ends.sort_by(|a, b| (a.1 * back[a.0]).total_cmp(&(b.1 * back[b.0])));
+        let at = |i: usize, sign: f32| origin + offsets[i] * sign;
+        for (i, colour) in colours.iter().enumerate() {
+            p.line_segment([at(i, -1.0), at(i, 1.0)], Stroke::new(1.5, *colour));
+        }
+        for (i, sign, name, view) in ends {
+            let centre = at(i, sign);
+            let area = Rect::from_center_size(centre, Vec2::splat(23.0));
+            let button = ui.interact(area, id.with(name), Sense::click());
+            let tip = format!("View from {name}");
+            button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
+            let hot = button.hovered() || button.has_focus();
+            let (bg, fg) = if hot { (colours[i], Color32::WHITE) } else { (Color32::WHITE, colours[i]) };
+            p.circle(centre, 11.5, bg, Stroke::new(1.0, colours[i]));
+            p.text(centre, Align2::CENTER_CENTER, name, FontId::proportional(11.0), fg);
+            if button.on_hover_text(tip).clicked() {
+                // The geometry for this frame has already been painted. Apply the
+                // new direction next frame so picking and overlays see the same pose.
+                self.set_view(&view);
+                if self.part_fit.is_some() {
+                    self.pending = Pending::PartView;
+                }
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+
     fn toolbar(&mut self, ui: &mut egui::Ui, gpu: bool) {
-        // wraps: a row wider than its pane would widen the view under it
+        // Wrap controls in a narrow pane but never start a row just for the counts.
+        let show_counts = ui.available_width() >= 700.0;
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
             if ui.button("Fit").on_hover_text(help("Fit")).clicked() {
                 self.fit();
+            }
+            if self.part_bounds.is_some() && ui.button("Fit part").on_hover_text("Frame the part without changing the tunnel. F fits the entire view.").clicked() {
+                self.pending = Pending::Part;
+            }
+            if ui.button("Iso").on_hover_text(PRESETS[0].2).clicked() {
+                self.set_view(&View::Iso);
             }
             ui.menu_button("View direction", |ui| {
                 for (v, name, hint) in PRESETS {
@@ -1964,7 +2056,9 @@ impl Render3d {
                 if l > 0 {
                     s += &format!(", {} line segments", count(l));
                 }
-                ui.weak(s);
+                if show_counts && ui.available_width() >= 95.0 {
+                    ui.add(egui::Label::new(egui::RichText::new(&s).small().weak()).truncate()).on_hover_text(s);
+                }
             }
         });
     }
@@ -2029,7 +2123,7 @@ impl Render3d {
             cam.pan = [cam.pan[0] * k, cam.pan[1] * k];
         }
         let colors = if transparent { Colors { background: Color32::TRANSPARENT, ..self.colors } } else { self.colors };
-        let shapes = ctx.as_ref().map(|c| self.overlay_shapes(c, Rect::from_min_size(Pos2::ZERO, size_pt.into()), &cam, &colors));
+        let shapes = ctx.as_ref().map(|c| self.overlay_shapes(c, Rect::from_min_size(Pos2::ZERO, size_pt.into()), &cam, &colors, self.show_axes));
         let clear = colors.background;
         let vg = ViewGpu::get(&mut self.gpu, rs);
         let scene = vg.sync(&rs.device, &rs.queue, self.drawing.as_ref()).map(|s| {
@@ -2046,7 +2140,7 @@ impl Render3d {
 
     /// Colour bars (bottom middle, the first scale lowest), the axes (bottom left) and the notes
     /// (top left), for a view filling `rect`.
-    fn overlay_shapes(&self, ctx: &egui::Context, rect: Rect, cam: &Camera, col: &Colors) -> Vec<Shape> {
+    fn overlay_shapes(&self, ctx: &egui::Context, rect: Rect, cam: &Camera, col: &Colors, show_axes: bool) -> Vec<Shape> {
         let mut out = vec![];
         if let Some(d) = &self.drawing {
             for a in &d.annotations {
@@ -2077,7 +2171,7 @@ impl Render3d {
                 colour_bar(ctx, &mut out, s, centre, w, rect.bottom() - 8.0 - row as f32 * BAR_SLOT, col);
             }
         }
-        if self.show_axes {
+        if show_axes {
             axes(ctx, &mut out, rect, cam);
         }
         out
@@ -2320,6 +2414,37 @@ fn colour_bar_vertical(ctx: &egui::Context, out: &mut Vec<Shape>, s: &Scale, mid
     out.push(Shape::galley(title_at, tg, col.text));
 }
 
+/// Keep opposite controls symmetric. Looking along an axis projects both ends
+/// onto the origin. Looking diagonally can superimpose two different axes.
+fn compass_offsets(camera: &Camera) -> [Vec2; 3] {
+    let [right, up, _] = camera.basis();
+    let mut tips: [Vec2; 3] = std::array::from_fn(|i| {
+        let v = vec2(right[i], -up[i]);
+        if v.length() < 1e-4 {
+            vec2(13.0, 0.0)
+        } else {
+            v.normalized() * (41.0 * v.length()).max(13.0)
+        }
+    });
+    // The three axes are orthogonal. At most one pair can coincide. Leave
+    // two points of space between the 23-point circles in either direction.
+    for i in 1..3 {
+        for j in 0..i {
+            for sign in [-1.0, 1.0] {
+                let d = tips[i] - tips[j] * sign;
+                let gap = d.length();
+                if gap < 25.0 {
+                    let dir = if gap < 1e-4 { tips[i].rot90().normalized() } else { d / gap };
+                    let shift = dir * (0.5 * (25.0 - gap));
+                    tips[i] += shift;
+                    tips[j] -= shift * sign;
+                }
+            }
+        }
+    }
+    tips
+}
+
 /// The x, y, z axes in the bottom-left corner, turned with the camera, the axis pointing away
 /// drawn first.
 fn axes(ctx: &egui::Context, out: &mut Vec<Shape>, rect: Rect, cam: &Camera) {
@@ -2407,6 +2532,93 @@ mod tests {
         let (cols, w) = bar_layout(5, 1020.0);
         assert!(cols == 5 && w >= BAR_MIN, "{cols} {w}");
         assert_eq!(bar_layout(6, 1020.0).0, 5);
+    }
+
+    #[test]
+    fn all_six_directions_are_reachable_even_when_axes_line_up() {
+        for yaw in 0..72 {
+            for pitch in -18..=18 {
+                let a = 5.0_f32.to_radians();
+                let camera = Camera { yaw: yaw as f32 * a, pitch: pitch as f32 * a, ..Default::default() };
+                let tips = compass_offsets(&camera);
+                for (i, tip) in tips.iter().enumerate() {
+                    assert!((12.0..=48.0).contains(&tip.length()));
+                    for &other in &tips[..i] {
+                        assert!((*tip - other).length() >= 24.9);
+                        assert!((*tip + other).length() >= 24.9);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fitting_the_part_keeps_tunnel_depth_and_fit_restores_the_scene() {
+        let mut r = Render3d::new();
+        let tunnel = ([-6.0; 3], [10.0; 3]);
+        let part = ([-1., -0.2, -0.1], [1., 0.2, 0.1]);
+        r.bounds = Some(tunnel);
+        r.part_bounds = Some(part);
+        for perspective in [true, false] {
+            r.camera.perspective = perspective;
+            r.pending = Pending::Part;
+            let fitted = r.settled([800., 480.]);
+            assert_eq!(fitted.target, [0.; 3]);
+            assert_eq!(fitted.scene_centre, [2.; 3]);
+            for p in corners(part.0, part.1) {
+                let [x, y] = fitted.project(p, 800., 480.).unwrap();
+                assert!((0.0..=800.).contains(&x) && (0.0..=480.).contains(&y));
+            }
+            r.camera = fitted;
+            r.pending = Pending::None;
+            r.fit();
+            let full = r.settled([800., 480.]);
+            assert_eq!(full.scene_radius, fitted.scene_radius);
+            assert_eq!(full.target, [2.; 3]);
+            assert!(full.scale(480.) < fitted.scale(480.));
+        }
+    }
+
+    #[test]
+    fn changing_the_preview_keeps_the_part_framed_and_updates_depth() {
+        let mut r = Render3d::new();
+        let drawing = |extent: f32| Drawing { bounds: Some(([-extent; 3], [extent; 3])), ..Default::default() };
+        r.set_drawing(Arc::new(drawing(3.0)));
+        r.part_bounds = Some(([-1.; 3], [1.; 3]));
+        r.size = [900., 640.];
+        r.pending = Pending::Part;
+        r.update_camera(false);
+        let original = r.camera;
+        r.set_drawing(Arc::new(drawing(9.0)));
+        assert_eq!(r.part_fit, Some(r.camera));
+        assert!(r.camera.scene_radius > original.scene_radius);
+        assert_eq!(r.camera.target, original.target);
+        assert_eq!(r.camera.zoom, original.zoom);
+    }
+
+    #[test]
+    fn a_narrower_pane_refits_the_part_until_the_camera_is_moved() {
+        let mut r = Render3d::new();
+        r.bounds = Some(([-8.; 3], [8.; 3]));
+        r.part_bounds = Some(([-2.; 3], [2.; 3]));
+        r.pending = Pending::Part;
+        r.size = [1200., 600.];
+        r.update_camera(false);
+        r.set_view(&View::Top);
+        r.pending = Pending::PartView;
+        r.update_camera(false);
+        assert!((r.camera.basis()[2][2] - 1.0).abs() < 1e-5);
+        assert!(r.part_fit.is_some());
+        let wide = r.camera;
+        r.size = [320., 600.];
+        r.update_camera(true);
+        assert!(r.camera.scale(600.) < wide.scale(600.));
+        r.camera.pan = [30., -15.];
+        let moved = r.camera;
+        r.size = [1200., 600.];
+        r.update_camera(true);
+        assert_eq!(r.camera, moved);
+        assert!(r.part_fit.is_none());
     }
 
     #[test]
@@ -2950,7 +3162,7 @@ mod tests {
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w as f32, hgt as f32))), ..Default::default() }, |ui| {
             let cam = r.settled([w as f32, hgt as f32]);
             let rect = Rect::from_min_size(Pos2::ZERO, vec2(w as f32, hgt as f32));
-            let shapes = r.overlay_shapes(ui.ctx(), rect, &cam, &r.colors);
+            let shapes = r.overlay_shapes(ui.ctx(), rect, &cam, &r.colors, r.show_axes);
             let o = Overlay { ctx: ui.ctx(), shapes, renderer: &mut renderer };
             img = render_picture(&gpu, &h.device, &h.queue, &[(&scene, &shows)], &cam, [w, hgt], 1.0, r.colors.background, Some(o));
         });
