@@ -28,14 +28,15 @@ struct Metrics {
 
 impl Metrics {
     fn improved_over(&self, base: &Self) -> bool {
-        self.n > 0 && self.n == base.n
+        self.n > 0
+            && self.n == base.n
             && self.capped == 0
             && self.iterations <= base.iterations
             && self.max_defect < 0.95 * base.max_defect
             && self.max_continuity <= (1.1 * base.max_continuity).max(1e-10)
             && self.max_equation <= (1.1 * base.max_equation).max(1e-12)
             && self.max_cfl <= 1.05 * base.max_cfl
-            && (self.drag_sum - base.drag_sum).abs() / self.n as f64 <= 0.005
+            && (self.drag_sum - base.drag_sum).abs() / (self.n as f64) <= 0.005
     }
 }
 
@@ -59,7 +60,9 @@ impl Run {
             let it = self.solver.outer_iter(&[]).unwrap();
             assert!(it.residuals.iter().all(|r| r.value.is_finite() && r.value >= 0.));
             converged = it.converged;
-            if converged { break; }
+            if converged {
+                break;
+            }
         }
         self.capped += usize::from(!converged);
         let info = self.solver.end_step().unwrap();
@@ -160,7 +163,7 @@ fn paired_sphere() {
         writeln!(out, "rank,wall,cell,x,y,z,equation,hits,score,selected").unwrap();
         for (i,t) in targets.iter().enumerate() {
             let [x,y,z] = mesh.mesh.cell_centres()[t.cell];
-            writeln!(out, "{},{},{},{x},{y},{z},{},{},{},{}", i+1,t.wall,t.cell,t.equation,t.hits,t.score,i<budget).unwrap();
+            writeln!(out, "{},{},{},{x},{y},{z},{},{},{},{}", i + 1, t.wall, t.cell, t.equation, t.hits, t.score, i < budget).unwrap();
         }
         out.flush().unwrap();
     }
@@ -174,7 +177,7 @@ fn paired_sphere() {
     assert!(candidate.layers.handoff.unwrap().below_target < mesh.layers.handoff.unwrap().below_target);
     println!("handoff {:?} -> {:?}", mesh.layers.handoff, candidate.layers.handoff);
     let a = compare(full, Run::new(&session, &candidate, "candidate", dt, outer), &targets, sample);
-    let b = compare(half, Run::new(&session, &candidate, "candidate-half", dt/2., outer), &targets, sample.checked_mul(2).unwrap());
+    let b = compare(half, Run::new(&session, &candidate, "candidate-half", dt / 2., outer), &targets, sample.checked_mul(2).unwrap());
     println!("recommend candidate={}", a && b);
 }
 
