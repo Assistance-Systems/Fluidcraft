@@ -1581,6 +1581,83 @@ pub fn balance_core(
     Ok(stats)
 }
 
+/// Optional last-row adjustment after core balancing. Supply every layered
+/// patch. Keeps the wall, first layer, connectivity and cell IDs fixed.
+pub fn enhance_prisms(
+    mesh: &mut AutoMesh,
+    walls: &[String],
+) -> Result<fluidcraft_mesh::optimise::transition::handoff::enhance::Changes, String> {
+    let stats = fluidcraft_mesh::optimise::transition::handoff::enhance::extend(
+        &mut mesh.mesh,
+        walls,
+        &mut mesh.layers,
+    )?;
+    if stats.moved > 0 {
+        mesh.quality = summary(&mesh.mesh);
+    }
+    Ok(stats)
+}
+
+/// Summary of a complete optional pass. A skipped split does not undo
+/// independent improvements that kept the input connectivity.
+#[derive(Debug)]
+pub struct PrismImprovement {
+    pub outer: fluidcraft_mesh::optimise::transition::handoff::enhance::Changes,
+    pub added_cells: usize,
+    pub split_warning: Option<String>,
+}
+
+/// For an adaptive mesh before allocating fields. The caller controls the
+/// extra cell budget. With zero budget all original face and cell IDs survive.
+/// Splitting may renumber faces, so resolve wall patches again afterwards.
+pub fn improve_prisms(
+    mesh: &mut AutoMesh,
+    walls: &[String],
+    extra_cells: usize,
+) -> Result<PrismImprovement, String> {
+    let mut next = mesh.clone();
+    let outer = enhance_prisms(&mut next, walls)?;
+    let mut log = PrismImprovement {
+        outer,
+        added_cells: 0,
+        split_warning: None,
+    };
+    let remaining = |m: &AutoMesh| m.layers.handoff.as_ref().map_or(0, |h| h.below_target);
+
+    if remaining(&next) > 0 && extra_cells > 0 {
+        let mut cut = next.clone();
+        match refine_core(&mut cut, walls, 5) {
+            Ok(stats) if stats.accepted > extra_cells => {
+                log.split_warning = Some(format!(
+                    "{} extra cells exceed the budget of {extra_cells}",
+                    stats.accepted
+                ));
+            }
+            Ok(stats) if stats.accepted > 0 => {
+                if remaining(&cut) > 0 {
+                    balance_core(&mut cut, walls, 5)?;
+                }
+                let a = fluidcraft_mesh::quality::check(&next.mesh);
+                let b = fluidcraft_mesh::quality::check(&cut.mesh);
+                if remaining(&cut) < remaining(&next)
+                    && b.min_volume_change + 1e-12 >= a.min_volume_change
+                    && cut.layers.handoff.unwrap().min_ratio
+                        >= next.layers.handoff.unwrap().min_ratio
+                    && cut.mesh.n_cells() == next.mesh.n_cells() + stats.accepted
+                {
+                    log.added_cells = stats.accepted;
+                    next = cut;
+                }
+            }
+            Err(e) => log.split_warning = Some(e),
+            _ => {}
+        }
+    }
+    adaptive::accept(&next)?;
+    *mesh = next;
+    Ok(log)
+}
+
 /// Experimental post-process before field allocation. Supply all layered
 /// patch names. The normal generator and its defaults never invoke this.
 /// Commit both stages and their updated report together or keep the input.

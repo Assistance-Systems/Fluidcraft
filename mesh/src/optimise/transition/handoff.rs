@@ -9,6 +9,8 @@ use crate::{PolyMesh, V3};
 
 mod balance;
 pub use balance::balance;
+pub mod enhance;
+pub mod profile;
 pub mod ridge;
 pub mod sizing;
 
@@ -16,6 +18,7 @@ const TARGET: f64 = 0.2;
 
 struct Cap {
     face: usize,
+    base: usize,
     wall: usize,
     core: usize,
     centre: V3,
@@ -39,6 +42,15 @@ struct Columns {
 
 impl Columns {
     fn trace(m: &PolyMesh, patches: &[String], r: &LayerReport) -> Option<Self> {
+        Self::visit(m, patches, r, |_, _, _, _| {})
+    }
+
+    fn visit(
+        m: &PolyMesh,
+        patches: &[String],
+        r: &LayerReport,
+        mut visit: impl FnMut(usize, usize, usize, usize),
+    ) -> Option<Self> {
         if m.coupled().is_some()
             || r.layers == 0
             || r.unlayered_faces != 0
@@ -78,6 +90,7 @@ impl Columns {
                     } else {
                         (m.owner()[top], -1.0)
                     };
+                    visit(wall, k, c, top);
                     if k + 1 == r.layers {
                         let area = m.face_areas()[top];
                         let normal = scale(area, sign / norm(area));
@@ -85,6 +98,7 @@ impl Columns {
                         let last = dot(normal, sub(centre, m.face_centres()[bottom]));
                         let cap = Cap {
                             face: top,
+                            base: bottom,
                             wall,
                             core: next,
                             normal,
