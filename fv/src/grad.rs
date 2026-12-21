@@ -5,6 +5,8 @@
 //! * [`green_gauss`]: Σ φ_f S_f / V with linearly interpolated face values. Cheap, but only
 //!   first-order on skewed meshes.
 
+pub mod conditioning;
+
 use crate::field::{Bc, ScalarField};
 use crate::{FvMesh, V3};
 use fluidcraft_mesh::geom::{dot, norm};

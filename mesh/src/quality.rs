@@ -22,6 +22,7 @@ use rayon::prelude::*;
 use std::fmt;
 
 pub mod audit;
+pub mod shape;
 
 /// Above this non-orthogonality (degrees) a face is severely non-orthogonal and its cells bad.
 pub const MAX_NON_ORTHOGONALITY: f64 = 70.0;
