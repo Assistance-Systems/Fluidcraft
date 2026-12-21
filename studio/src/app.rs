@@ -685,6 +685,7 @@ impl Studio {
                         self.selected = crate::setuptree::part_node(&self.session.case);
                     }
                 } else {
+                    self.views3d.replace_part();
                     let picked = std::mem::replace(&mut self.selected, NodeId::Solver);
                     if let Some(sc) = self.session.case.scenes.iter().find(|s| s.kind == SceneKind::Geometry) {
                         let n = NodeId::obj(Kind::Scene, &sc.name);
@@ -748,6 +749,29 @@ impl Studio {
         }
     }
 
+    /// Drop the previous case's cached results and cameras only after a successful switch.
+    fn reset_case_views(&mut self) {
+        self.run = None;
+        self.notices.case_changed();
+        self.slice_xy = None;
+        self.slice_xz = None;
+        self.clear_part();
+        self.mesh_scenes.clear();
+        self.mesh_import = None;
+        self.airfoil = None;
+        self.mesh_checks = Default::default();
+        self.mesh_status = Default::default();
+        self.mesh_job = None;
+        self.field_views.reset_case();
+        self.link_sync.reset();
+        self.stored = Default::default();
+        self.selection.clear();
+        self.anchor = None;
+        self.paste_into = None;
+        self.strip_term = None;
+        self.solution.show_numerics = false;
+    }
+
     /// Open a case file (`case.open`, as an agent would) and show it.
     fn open_case(&mut self, p: &Path) {
         // what the case now open shows is kept for its next visit
@@ -755,11 +779,7 @@ impl Studio {
         match self.exec("case.open", serde_json::json!({ "path": p })) {
             Ok(r) => {
                 self.notes(&r);
-                self.run = None;
-                self.notices.case_changed();
-                self.slice_xy = None;
-                self.slice_xz = None;
-                self.clear_part();
+                self.reset_case_views();
                 self.after_agent();
                 self.selected = crate::setuptree::home(&self.session.case);
                 // the tabs, selection, folders and layout the case had when it was last open
@@ -769,9 +789,7 @@ impl Studio {
                 self.info(format!("opened case {}", p.display()));
                 // the solution kept with the case: its field scenes show the last saved fields,
                 // its plots and Report values its newest run
-                self.field_views.clear();
                 self.field_views.load_saved(self.session.output_dir());
-                self.stored = Default::default();
             }
             Err(e) => self.error(e),
         }
@@ -868,11 +886,7 @@ impl Studio {
             Err(e) => return self.error(format!("new case: {e}")),
         };
         self.notes(&r);
-        self.run = None;
-        self.notices.case_changed();
-        self.slice_xy = None;
-        self.slice_xz = None;
-        self.clear_part();
+        self.reset_case_views();
         self.ribbon_tab = Some(crate::ribbon::Tab::Geometry);
         // a new wind tunnel starts at Draft: the first run gives a rough answer in minutes
         if !crate::setuptree::is_setup_case(&self.session.case) {
@@ -915,8 +929,12 @@ impl Studio {
                 }
                 if select || !self.selected.exists(&self.session.case) {
                     if let Some(n) = named.filter(|n| n.exists(&self.session.case)) {
-                        self.selected = n;
-                        self.reveal = true;
+                        if select && !n.is_view() {
+                            self.show_properties(n);
+                        } else {
+                            self.selected = n;
+                            self.reveal = true;
+                        }
                     }
                 }
                 self.after_agent();
@@ -950,6 +968,9 @@ impl Studio {
 
     /// Whether mesh `name` can be built now (a part is needed unless it is read from a file).
     fn can_mesh(&self, name: &str) -> bool {
+        if self.running() {
+            return false;
+        }
         match self.mesh_key(name) {
             Some(MeshKey::File { .. }) => self.mesh_job.is_none(),
             Some(_) => self.mesh_job.is_none() && self.part.is_some(),
@@ -1052,6 +1073,10 @@ impl Studio {
 
     /// Clear generated mesh: forget the mesh kept with mesh `name` (undo brings it back).
     fn clear_mesh(&mut self, name: &str) {
+        if self.running() {
+            self.note("Stop the run before clearing the mesh");
+            return;
+        }
         match self.exec("mesh.clear", serde_json::json!({ "mesh": name })) {
             Ok(r) if r["cleared"] == true => {
                 self.meshes.remove(name);
@@ -1068,6 +1093,10 @@ impl Studio {
     /// (`mesh.check`); the answer fills the Quality section of its panel, which is shown, and
     /// a line of the Output.
     fn check_mesh(&mut self, ctx: &egui::Context, name: &str) {
+        if self.running() {
+            self.note("Stop the run before checking the mesh");
+            return;
+        }
         if let Some(n) = self.mesh_checks.running() {
             self.info(format!("wait for the check of {n}"));
             return;
@@ -1080,9 +1109,7 @@ impl Studio {
         if self.mesh_checks.start(&self.session.case, self.session.case_path.clone(), name, key, ctx) {
             self.info(format!("checking {name}…"));
             // its panel shows the answer
-            self.show_browser();
-            self.selected = NodeId::obj(Kind::Mesh, name);
-            self.reveal = true;
+            self.show_properties(NodeId::obj(Kind::Mesh, name));
         }
     }
 
@@ -1260,7 +1287,7 @@ impl Studio {
                 Some((k, m, part)) => {
                     if *k != key {
                         ui.horizontal(|ui| {
-                            ui.colored_label(Color32::from_rgb(210, 100, 40), format!("The settings of {n} have changed since it was generated."));
+                            ui.colored_label(crate::preflight::warning_text(ui), format!("The settings of {n} have changed since it was generated."));
                             if ui.add_enabled(self.can_mesh(n), egui::Button::new(format!("Regenerate {n}"))).clicked() {
                                 go = Some(n.clone());
                             }
@@ -1315,7 +1342,9 @@ impl Studio {
             let from_file = waiting.first().is_some_and(|w| w.2);
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.4);
-                if !can {
+                if self.running() {
+                    ui.weak("Stop the run before generating another mesh.");
+                } else if !can {
                     ui.weak(if self.part.is_none() && !from_file { "Import a part first." } else { "Wait for the mesh being made." });
                 } else {
                     ui.weak(if from_file { "The mesh is read from its file." } else { "The mesh is built from the part and the mesh settings." });
@@ -1592,7 +1621,7 @@ impl Studio {
                     // a diverged steady run: open Solver > Numerics at the row the hint names
                     if e.contains("momentum_relaxation") {
                         self.solution.show_numerics = true;
-                        self.selected = NodeId::Solver;
+                        self.show_properties(NodeId::Solver);
                     }
                     self.notices.run_ended(ctx, true, &e);
                     self.error(e);
@@ -1808,7 +1837,7 @@ impl Studio {
                         }
                     }
                 });
-                ui.checkbox(&mut self.prefs.description, "Description").on_hover_text("A strip under the properties that explains the field under the mouse or being typed in, with the STAR-CCM+ and Fluent names");
+                ui.checkbox(&mut self.prefs.description, "Description").on_hover_text("Explain the current property below the panel, or under Description in its header when space is limited");
                 ui.separator();
                 let views: Vec<NodeId> = self
                     .session
@@ -1938,12 +1967,13 @@ impl Studio {
         let own: Vec<_> = crate::nodeactions::actions(&self.session.case, &node, st).into_iter().filter(|a| a.role == crate::nodeactions::Role::Kind).collect();
         crate::nodeactions::draw(ui, Some(&node), &own, &mut out, &mut crate::nodeactions::none);
         ui.separator();
-        crate::tree::mesh_actions(ui, &m, self.can_mesh(&name), &mut out);
+        crate::tree::mesh_actions(ui, &m, self.can_mesh(&name), self.running(), &mut out);
         ui.separator();
-        if ui.button("Import mesh file (Gmsh, OpenFOAM)…").clicked() {
+        let why = "Stop the run before adding a mesh";
+        if ui.add_enabled(!self.running(), egui::Button::new("Import mesh file (Gmsh, OpenFOAM)…")).on_disabled_hover_text(why).clicked() {
             out.push(Command::ImportMesh);
         }
-        if ui.button("NACA airfoil, 2D…").clicked() {
+        if ui.add_enabled(!self.running(), egui::Button::new("NACA airfoil, 2D…")).on_disabled_hover_text(why).clicked() {
             out.push(Command::NewAirfoil);
         }
         let ctx = ui.ctx().clone();
@@ -1979,16 +2009,36 @@ impl Studio {
         self.selected = n;
     }
 
+    /// Picking in a 3D view must not leave Focus. Explicit edit commands also open the browser.
+    fn select_node(&mut self, n: NodeId) {
+        if crate::pick::of_node(&n, &self.session.case).shows_in_geometry(&self.session.case) {
+            self.show_geometry();
+        }
+        self.select_one(n);
+    }
+
+    fn select_one(&mut self, n: NodeId) {
+        self.selection.clear();
+        self.anchor = Some(n.clone());
+        self.selected = n;
+    }
+
+    /// Jump to a single object's properties, even when the tree or a multi-selection hid them.
+    fn show_properties(&mut self, n: NodeId) {
+        self.show_browser();
+        self.select_one(n);
+        self.reveal = true;
+    }
+
     /// Apply what the tree asked for.
     fn command(&mut self, ctx: &egui::Context, c: Command) {
         match c {
             Command::Select(n) => {
-                if crate::pick::of_node(&n, &self.session.case).shows_in_geometry(&self.session.case) {
-                    self.show_geometry();
+                if self.prefs.workspace == crate::prefs::Workspace::Focus {
+                    self.show_browser();
+                    self.reveal = true;
                 }
-                self.selection.clear();
-                self.anchor = Some(n.clone());
-                self.selected = n;
+                self.select_node(n);
             }
             Command::SelectToggle(n) => self.select_toggle(n),
             Command::SelectRange(n) => self.select_range(n),
@@ -2061,6 +2111,7 @@ impl Studio {
             Command::PickPartFile { part, design } => self.pick_part_file(part, design),
             Command::StudyPart(target) => self.study.add_input(&target, &self.session.case),
             Command::Models(name) => self.models_window.open_for(&name),
+            Command::ImportMesh | Command::NewAirfoil if self.running() => self.note("Stop the run before adding a mesh"),
             Command::ImportMesh => {
                 if let Some(p) = pick_mesh_file() {
                     self.mesh_import = Some(crate::meshimport::ImportDialog::open(p, ctx));
@@ -2068,7 +2119,9 @@ impl Studio {
             }
             Command::NewAirfoil => self.airfoil = Some(Default::default()),
             Command::GenerateMesh(n) => {
-                if self.mesh_job.is_some() {
+                if self.running() {
+                    self.note("Stop the run before generating the mesh");
+                } else if self.mesh_job.is_some() {
                     self.info("wait for the mesh being made");
                 } else if self.can_mesh(&n) {
                     self.generate_mesh(ctx, &n);
@@ -2119,6 +2172,8 @@ impl Studio {
                     // a new plot or scene opens right away, as in other workbenches
                     if id.ends_with(".add") && n.is_view() {
                         self.open_tab(n);
+                    } else if id.ends_with(".add") || id.ends_with(".duplicate") {
+                        self.show_properties(n);
                     } else {
                         self.selected = n;
                     }
@@ -2212,10 +2267,10 @@ impl Studio {
             field(ui, "Gives");
             match crate::fieldfunctions::gives(&catalog, name) {
                 Some(Ok(g)) => {
-                    ui.colored_label(crate::preflight::OK, g);
+                    ui.colored_label(crate::preflight::ok_text(ui), g);
                 }
                 Some(Err(e)) => {
-                    ui.colored_label(crate::preflight::WARN, e);
+                    ui.colored_label(crate::preflight::warning_text(ui), e);
                 }
                 None => {
                     ui.weak("—");
@@ -2250,9 +2305,7 @@ impl Studio {
             self.edit(Edit::Rename { kind: Kind::FieldFunction, name: name.to_string(), new_name });
         }
         if let Some(n) = select {
-            self.show_browser();
-            self.selected = n;
-            self.reveal = true;
+            self.show_properties(n);
         }
     }
 
@@ -2429,7 +2482,7 @@ impl Studio {
             let (mut go, mut stop) = (false, false);
             egui::Window::new("Macro stopped").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
                 ui.label(format!("{}: line {} ({}) failed", play.name, f.line, f.command));
-                ui.colored_label(crate::preflight::ERR, &f.error);
+                ui.colored_label(crate::preflight::error_text(ui), &f.error);
                 ui.weak(format!("{} of {} commands have been played.", play.player.position(), play.player.len()));
                 ui.horizontal(|ui| {
                     go = ui.add_enabled(!play.player.finished(), egui::Button::new("Continue")).on_hover_text("Go on with the next line").clicked();
@@ -2517,8 +2570,7 @@ impl Studio {
                     self.open_tab(n.clone());
                 }
                 if let (true, Some(r)) = (plots.is_empty(), self.session.case.reports.get(0)) {
-                    self.selected = NodeId::obj(Kind::Report, &r.name);
-                    self.reveal = true;
+                    self.show_properties(NodeId::obj(Kind::Report, &r.name));
                 }
             }
             Act::Results(Source::Job { run_dir, .. }) => self.states.show_folder(run_dir),
@@ -2557,7 +2609,7 @@ impl Studio {
         let list: Vec<_> = crate::tree::issues_at(&all, node).into_iter().filter(|i| i.severity != fluidcraft::case::Severity::Info).cloned().collect();
         let mut fix = None;
         for i in &list {
-            let c = if i.is_error() { crate::preflight::ERR } else { crate::preflight::WARN };
+            let c = if i.is_error() { crate::preflight::error_text(ui) } else { crate::preflight::warning_text(ui) };
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(c, crate::preflight::lead(i));
                 if let Some(f) = &i.fix {
@@ -2625,6 +2677,9 @@ impl Studio {
         }
         // a dialog that asks something has the keys
         if self.newcase.open || self.import_settings.open || self.ask_save.is_some() || self.solution.asking() || self.recovery_view.asking() {
+            return;
+        }
+        if self.poll_paste(ctx) {
             return;
         }
         if ctx.input(|i| pressed(i, Do::Settings)) {
@@ -4080,7 +4135,7 @@ impl Studio {
                             shown.extend(watched.iter().filter(|w| !equations.contains(w)).cloned());
                             for e in shown {
                                 let mut on = watched.contains(&e);
-                                let text = if equations.contains(&e) { RichText::new(&e) } else { RichText::new(&e).color(crate::preflight::ERR) };
+                                let text = if equations.contains(&e) { RichText::new(&e) } else { RichText::new(&e).color(crate::preflight::error_text(ui)) };
                                 if ui.checkbox(&mut on, text).changed() {
                                     if on {
                                         watched.push(e.clone());
@@ -5545,9 +5600,7 @@ impl Studio {
         let running = self.running();
         match crate::foldertable::show(ui, &self.session, folder, &self.selected, running) {
             Some(crate::foldertable::Act::Select(n)) => {
-                self.show_browser();
-                self.selected = n;
-                self.reveal = true;
+                self.show_properties(n);
             }
             Some(crate::foldertable::Act::Run(steps, label)) => {
                 match steps.as_slice() {
@@ -5622,7 +5675,11 @@ impl Studio {
     fn select_from_view(&mut self, ctx: &egui::Context, n: NodeId) {
         self.tree_filter.open_to(ctx, &n);
         let add = ctx.input(|i| i.modifiers.command && !i.modifiers.shift) && crate::selection::folder(&n).is_some();
-        self.command(ctx, if add { Command::SelectToggle(n) } else { Command::Select(n) });
+        if add {
+            self.select_toggle(n);
+        } else {
+            self.select_node(n);
+        }
         self.reveal = true;
     }
 
@@ -5726,7 +5783,7 @@ impl Studio {
             });
         });
         if let Some(n) = pick {
-            self.selected = n;
+            self.show_properties(n);
         }
     }
 
@@ -6112,9 +6169,7 @@ impl Studio {
             }
         });
         if let Some(n) = pick {
-            self.show_browser();
-            self.selected = n;
-            self.reveal = true;
+            self.show_properties(n);
         }
         if fix {
             self.run_fix_and_again(&ui.ctx().clone());
@@ -6443,6 +6498,9 @@ impl eframe::App for Studio {
         if !done.is_empty() {
             self.commanded = true;
             self.edits.rebase(&self.session.case);
+            if done.iter().any(|d| d.error.is_none() && matches!(d.command.as_str(), "case.open" | "case.new" | "template.apply" | "recovery.open")) {
+                self.reset_case_views();
+            }
             // the plots and scenes the agent added, not those of a whole case it opened or made
             let added: Vec<NodeId> = done
                 .iter()
@@ -6690,23 +6748,24 @@ impl eframe::App for Studio {
 }
 
 impl Studio {
-    /// The strip under the properties: what the field under the mouse (or being typed in) is,
-    /// from the glossary, with its STAR-CCM+ and Fluent names. It keeps the last word shown.
-    fn description_strip(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if let Some(t) = crate::help::field_term(ctx) {
-            self.strip_term = Some(t.term);
+    /// Use the same glossary entry in the full strip and the compact pop-up.
+    fn field_description(&self, ui: &mut egui::Ui) {
+        match self.strip_term.and_then(fluidcraft_api::glossary::lookup) {
+            Some(t) => {
+                ui.label(RichText::new(t.term).strong());
+                egui::ScrollArea::vertical().id_salt("description_text").show(ui, |ui| {
+                    ui.label(RichText::new(fluidcraft_api::glossary::tooltip(t)).small());
+                });
+            }
+            None => {
+                ui.weak("Point at a property or click in a field to see its description.");
+            }
         }
-        let term = self.strip_term.and_then(fluidcraft_api::glossary::lookup);
+    }
+
+    fn description_strip(&self, ui: &mut egui::Ui) {
         egui::Panel::bottom("description").exact_size(76.0).resizable(false).frame(egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 6, bottom: 0 })).show(ui, |ui| {
-            match term {
-                Some(t) => {
-                    ui.label(RichText::new(t.term).strong());
-                    egui::ScrollArea::vertical().id_salt("description_text").auto_shrink([false, false]).show(ui, |ui| ui.label(RichText::new(fluidcraft_api::glossary::tooltip(t)).small()));
-                }
-                None => {
-                    ui.weak("Description: point at a field or click in it to see what it is. View > Description hides this strip.");
-                }
-            };
+            self.field_description(ui);
         });
     }
 
@@ -6826,9 +6885,24 @@ impl Studio {
     }
 
     fn inspector(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.label(RichText::new("PROPERTIES").size(11.5).strong().weak());
-        if self.prefs.description && ui.available_height() >= 315.0 {
-            self.description_strip(ui, ctx);
+        let compact = ui.available_height() < 335.0;
+        if let Some(t) = crate::help::field_term(ctx).filter(|_| self.prefs.description) {
+            self.strip_term = Some(t.term);
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("PROPERTIES").size(11.5).strong().weak());
+            if self.prefs.description && compact {
+                ui.menu_button("Description", |ui| {
+                    ui.set_width(310.0);
+                    ui.set_max_height(180.0);
+                    self.field_description(ui);
+                })
+                .response
+                .on_hover_text("Explain the last property you pointed at");
+            }
+        });
+        if self.prefs.description && !compact {
+            self.description_strip(ui);
         }
         self.properties_scroll(ui);
     }
@@ -6999,7 +7073,7 @@ impl Studio {
         match self.exec(cmd, serde_json::json!({ "id": id })) {
             Ok(_) if cmd == "recovery.open" => {
                 self.info("restored the autosaved case; save it to keep it");
-                self.clear_part();
+                self.reset_case_views();
                 self.after_agent();
                 self.selected = crate::setuptree::home(&self.session.case);
                 self.start_page = false;
@@ -7024,10 +7098,10 @@ impl Studio {
                 // (a finite-volume case on an imported mesh runs without a part)
                 if self.part.is_none() && self.session.missing_for_run().is_some() {
                     let t = if crate::setuptree::is_setup_case(&self.session.case) { "Next: import the part's STL file." } else { "Next: import the part to put in the wind tunnel." };
-                    ui.colored_label(crate::preflight::ERR, t);
+                    ui.colored_label(crate::preflight::error_text(ui), t);
                     import = ui.button("Import part…").clicked();
                 } else if let Some(i) = first {
-                    let c = if i.is_error() { crate::preflight::ERR } else { crate::preflight::WARN };
+                    let c = if i.is_error() { crate::preflight::error_text(ui) } else { crate::preflight::warning_text(ui) };
                     // the headline only, the whole message on hover; a click goes to the node
                     // in plain words when the rule has them, the message with its numbers on hover
                     let said = crate::preflight::lead(i);
@@ -7048,7 +7122,7 @@ impl Studio {
                         }
                     }
                 } else if self.running() {
-                    ui.colored_label(crate::preflight::OK, "Running. Watch the plots; stopping criteria and reports can be changed now.");
+                    ui.colored_label(crate::preflight::ok_text(ui), "Running. Watch the plots; stopping criteria and reports can be changed now.");
                 } else if let Some((stopped, _)) = self.run.as_ref().and_then(|r| r.finished.clone()) {
                     let t = if stopped {
                         "Stopped. Change what you need and press Run again."
@@ -7058,9 +7132,9 @@ impl Studio {
                     } else {
                         "Done. Look at the reports, or pick a finer fidelity and run again."
                     };
-                    ui.colored_label(crate::preflight::OK, t);
+                    ui.colored_label(crate::preflight::ok_text(ui), t);
                 } else {
-                    ui.colored_label(crate::preflight::OK, "Ready: press Run.");
+                    ui.colored_label(crate::preflight::ok_text(ui), "Ready: press Run.");
                 }
             });
             // the scenes the case has prepared (streamlines, vortices ...), one click away
@@ -7440,7 +7514,7 @@ fn reference_rows(ui: &mut egui::Ui, report: &str, kind: &mut ReportKind, used: 
     ui.vertical(|ui| {
         match used {
             Some(u) if u.area.is_finite() => ui.label(format!("{} m² ({})", fmt_num(u.area), u.area_from)),
-            Some(u) => ui.label(RichText::new(format!("no value ({})", u.area_from)).color(crate::preflight::WARN)),
+            Some(u) => ui.label(RichText::new(format!("no value ({})", u.area_from)).color(crate::preflight::warning_text(ui))),
             None => ui.weak(format!("({}; import a part to see it)", area.describe())),
         };
         ui.horizontal(|ui| {
@@ -7549,7 +7623,7 @@ fn display_unit_row(ui: &mut egui::Ui, report: &str, unit: &mut Option<String>, 
             }
         });
         if !problem.is_empty() {
-            ui.colored_label(crate::preflight::WARN, &problem);
+            ui.colored_label(crate::preflight::warning_text(ui), &problem);
         }
     });
     ui.data_mut(|d| d.insert_temp(id, (text, problem)));
@@ -7735,7 +7809,7 @@ fn surfaces_picker(ui: &mut egui::Ui, surfaces: &mut Vec<String>, known: &[Strin
             ui.horizontal(|ui| {
                 let matched = valid.iter().filter(|k| fluidcraft::case::surface_matches(&s, k)).count();
                 let r = if matched == 0 {
-                    ui.label(RichText::new(&s).color(crate::preflight::ERR)).on_hover_text("No surface of the case has this name")
+                    ui.label(RichText::new(&s).color(crate::preflight::error_text(ui))).on_hover_text("No surface of the case has this name")
                 } else if s.contains('*') {
                     let r = ui.label(&s);
                     ui.weak(format!("matches {matched}"));

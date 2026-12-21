@@ -42,7 +42,7 @@ impl Now {
         let locked = || st.running.then(|| "The set-up is locked while a run is going".to_string());
         match act {
             Act::Palette(Pal::ImportPart | Pal::ImportMesh | Pal::ClearMesh) | Act::CheckMesh => locked(),
-            Act::Palette(Pal::GenerateMesh) => (!self.can_mesh).then(|| "No mesh can be made now: a run is going, a mesh is being made, or the part is missing".into()),
+            Act::Palette(Pal::GenerateMesh) => (st.running || !self.can_mesh).then(|| "No mesh can be made now: a run is going, a mesh is being made, or the part is missing".into()),
             Act::Palette(Pal::Initialize) => (!can || st.goes_on()).then(|| st.initialize_tip()),
             Act::Palette(Pal::Step) => (!can).then(|| st.step_tip()),
             Act::Palette(Pal::StartOver) => (!can || !st.live).then(|| "No solution to clear: Run starts from the initial conditions".into()),
@@ -231,7 +231,7 @@ impl Studio {
             ui.separator();
             let text = format!("Showing saved state: t = {:.4} s", o.state.time);
             let tip = format!("{} (read-only), from {}. Click to close it and show the run's own fields.", o.state.describe(), o.state.file.display());
-            if ui.button(RichText::new(text).color(crate::preflight::WARN)).on_hover_text(tip).clicked() {
+            if ui.button(RichText::new(text).color(crate::preflight::warning_text(ui))).on_hover_text(tip).clicked() {
                 self.session.opened = None;
                 self.show_own_fields();
                 self.info("closed the saved state");
@@ -425,6 +425,9 @@ mod tests {
             assert_eq!(drawn.contains_key("BROWSER"), mode != Workspace::Focus);
             assert_eq!(drawn.contains_key("PROPERTIES"), mode != Workspace::Focus);
             if mode != Workspace::Focus {
+                if !mode.dock_right(width) {
+                    assert!(drawn.contains_key("Description"));
+                }
                 let gap = drawn["PROPERTIES"] - drawn["BROWSER"];
                 assert!(if mode.dock_right(width) { gap.abs() < 8.0 } else { gap > 60.0 });
             }
@@ -437,6 +440,105 @@ mod tests {
         assert!(studio.selection.is_empty());
         studio.show_browser();
         assert_eq!(studio.prefs.workspace, Workspace::Model);
+    }
+
+    fn focused_studio() -> (egui::Context, Studio) {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut studio = Studio::new(&cc, None);
+        studio.start_page = false;
+        studio.prefs.workspace = crate::prefs::Workspace::Focus;
+        (ctx, studio)
+    }
+
+    #[test]
+    fn picking_keeps_focus_but_edit_and_report_links_reveal_one_object() {
+        use crate::prefs::Workspace;
+        let (ctx, mut studio) = focused_studio();
+        let report = NodeId::obj(Kind::Report, &studio.session.case.reports.get(0).unwrap().name);
+        studio.select_from_view(&ctx, report.clone());
+        assert_eq!(studio.prefs.workspace, Workspace::Focus);
+        assert_eq!(studio.selected, report);
+        studio.reveal = false;
+        studio.command(&ctx, Command::Select(report.clone()));
+        assert_eq!(studio.prefs.workspace, Workspace::Model);
+        assert!(studio.reveal);
+
+        studio.prefs.workspace = Workspace::Focus;
+        studio.session.case.monitors = Default::default();
+        studio.selection = vec![report.clone(), NodeId::Solver];
+        studio.reveal = false;
+        studio.notice_act(&ctx, crate::notice::Act::Results(crate::notice::Source::Run { log_from: 0 }));
+        assert_eq!(studio.prefs.workspace, Workspace::Model);
+        assert_eq!(studio.selected, report);
+        assert!(studio.selection.is_empty() && studio.reveal);
+    }
+
+    #[test]
+    fn a_menu_paste_in_focus_consumes_the_clipboard_reply_only_once() {
+        let (ctx, mut studio) = focused_studio();
+        let reports = &studio.session.case.reports;
+        let before = reports.len();
+        let path = NodeId::obj(Kind::Report, &reports.get(0).unwrap().name).path();
+        let copied = fluidcraft_api::execute(&mut studio.session, "clipboard.copy", serde_json::json!({ "paths": [path] })).unwrap();
+        let clip = copied.json["clip"].as_str().unwrap().to_owned();
+        studio.command(&ctx, Command::Paste(serde_json::json!({})));
+        let raw = egui::RawInput { events: vec![egui::Event::Paste(clip)], ..Default::default() };
+        ctx.run_ui(raw, |_| studio.shortcuts(&ctx)).drop_without_applying_deltas();
+        assert!(studio.paste_into.is_none());
+        assert_eq!(studio.session.case.reports.len(), before + 1);
+        assert_eq!(studio.prefs.workspace, crate::prefs::Workspace::Model);
+        assert!(studio.reveal);
+    }
+
+    #[test]
+    fn a_view_paste_in_focus_is_handled_without_restoring_tree_shortcuts() {
+        use crate::prefs::Workspace;
+        let (ctx, mut studio) = focused_studio();
+        let kind = fluidcraft::case::SceneKind::Field(Default::default());
+        studio.session.case.scenes.add(fluidcraft::case::Scene::new("Focus test", kind));
+        studio.command(&ctx, Command::PasteView("Focus test".into()));
+        let top = fluidcraft_case::scene::View::Top;
+        let raw = egui::RawInput { events: vec![egui::Event::Paste(serde_json::to_string(&top).unwrap())], ..Default::default() };
+        ctx.run_ui(raw, |_| studio.shortcuts(&ctx)).drop_without_applying_deltas();
+        assert_eq!(crate::tree::field_scene_of(&studio.session.case, "Focus test").unwrap().view, top);
+        assert_eq!(studio.prefs.workspace, Workspace::Focus);
+
+        studio.command(&ctx, Command::PasteView("Focus test".into()));
+        let raw = egui::RawInput { events: vec![egui::Event::Paste("not a camera".into())], ..Default::default() };
+        ctx.run_ui(raw, |_| studio.shortcuts(&ctx)).drop_without_applying_deltas();
+        assert!(studio.paste_into.is_none());
+        assert!(studio.log.last().unwrap().1.contains("holds no view"));
+        assert_eq!(studio.prefs.workspace, Workspace::Focus);
+        let raw = egui::RawInput { events: vec![egui::Event::Paste("not a node".into())], ..Default::default() };
+        let before = studio.log.len();
+        ctx.run_ui(raw, |_| studio.shortcuts(&ctx)).drop_without_applying_deltas();
+        assert_eq!(studio.log.len(), before);
+    }
+
+    #[test]
+    fn creating_a_derived_part_exposes_its_settings_in_focus() {
+        let (ctx, mut studio) = focused_studio();
+        studio.palette_act(&ctx, crate::palette::Act::NewDerivedPart(crate::derived_parts::NewPart::Plane));
+        assert_eq!(studio.prefs.workspace, crate::prefs::Workspace::Model);
+        assert!(matches!(studio.selected, NodeId::Obj(Kind::DerivedPart, _)));
+        assert!(studio.reveal);
+    }
+
+    #[test]
+    fn mesh_changes_are_blocked_while_the_solver_is_busy() {
+        let (ctx, mut studio) = focused_studio();
+        let mesh = studio.mesh_target();
+        studio.begin_run();
+        studio.command(&ctx, Command::GenerateMesh(mesh.clone()));
+        assert!(studio.mesh_job.is_none());
+        assert!(studio.log.last().unwrap().1.contains("Stop the run"));
+        studio.command(&ctx, Command::CheckMesh(mesh.clone()));
+        assert!(studio.log.last().unwrap().1.contains("before checking"));
+        studio.command(&ctx, Command::ClearMesh(mesh));
+        assert!(studio.log.last().unwrap().1.contains("before clearing"));
+        studio.command(&ctx, Command::NewAirfoil);
+        assert!(studio.airfoil.is_none());
     }
 
     /// Draw the whole window, without one, in every tab, on a small and on a wide screen.
@@ -470,7 +572,7 @@ mod tests {
     fn a_run_greys_what_would_change_the_set_up() {
         use crate::palette::Act as Pal;
         let solution = crate::solution::State { running: true, live: false, outdated: None, step: 3, what: "step", blocker: None, step_size: 1, run: 1 };
-        let now = Now { solution, restart: None, can_mesh: false, has_run: true, has_physics: true, refined: false };
+        let now = Now { solution, restart: None, can_mesh: true, has_run: true, has_physics: true, refined: false };
         for a in [Act::Palette(Pal::ImportPart), Act::Palette(Pal::GenerateMesh), Act::Palette(Pal::Step), Act::Palette(Pal::ClearSolution), Act::CheckMesh, Act::Continue] {
             assert!(now.why(&a).is_some(), "{a:?}");
         }

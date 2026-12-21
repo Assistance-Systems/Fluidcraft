@@ -29,7 +29,8 @@ Use the **Workspace** button at the start of the ribbon or **View > Workspace** 
 * **Inspect** puts properties in a separate panel on the right. In windows narrower than 1100
   points they move under the tree until the window is wide again.
 * **Focus** hides both panels. Choose another workspace to restore them, or use Ctrl+F to
-  bring back the browser and search the tree.
+  bring back the browser and search the tree. Picking in 3D keeps Focus. Editing an object,
+  pasting objects or going to a report's properties brings the browser back.
 
 Studio remembers the workspace between sessions. **View > Layout** still controls split views.
 
@@ -1172,7 +1173,8 @@ in opens its glossary entry. A folder opens and closes with a click.
 
 **View > Description** shows a strip under the properties with what the field under the mouse (or
 the one you are typing in) is, with its STAR-CCM+ and Fluent names. Hover a part's rows or the X,
-Y and Z before a number for the same text.
+Y and Z before a number for the same text. When the panel is short, point at the field first,
+then open **Description** beside **Properties** to read its explanation.
 
 Each kind of node has a small icon in the tree; boundaries show their type (inlet, outlet, wall,
 slip wall, symmetry, free stream, sea). A **dot** on the icon says you changed something there (a value you set, an object
@@ -1184,6 +1186,8 @@ middle-drag zooms, right-drag pans. In every style Ctrl+left-drag rolls the view
 or a double-click fits, **Save view** (the view's toolbar) keeps the view and **R** comes back to it.
 
 In the GPU geometry view, **Fit part** frames the solid while **Fit** restores the entire tunnel.
+The framing follows panel size and projection changes until you move the camera yourself.
+Loading a replacement part clears the previous geometry's saved view.
 Click a letter on the axis compass to look from that side of the model. For example, **Z** looks
 from positive Z toward the part. **Iso** restores the isometric view of the full domain.
 The compass appears when the view is at least 300 by 200 points. Saved pictures retain the

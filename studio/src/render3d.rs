@@ -1599,8 +1599,8 @@ pub struct Render3d {
     bounds: Option<(V3, V3)>,
     /// Only the geometry view knows the bounds of the part without the wind tunnel.
     pub part_bounds: Option<(V3, V3)>,
-    /// Keep a framed part in view across dock changes until the user moves the camera.
-    part_fit: Option<Camera>,
+    /// Last automatic framing and its target (Fit or Part). A manual camera move cancels it.
+    fitted: Option<(Camera, Pending)>,
     camera: Camera,
     /// The view kept with Save view; R comes back to it.
     saved_view: Option<Camera>,
@@ -1646,7 +1646,7 @@ impl Render3d {
             overlay: None,
             bounds: None,
             part_bounds: None,
-            part_fit: None,
+            fitted: None,
             camera: Camera::default(),
             saved_view: None,
             view: View::Iso,
@@ -1681,10 +1681,10 @@ impl Render3d {
         }
         self.bounds = bounds_of(&d);
         // Updating a preview can change the depth range without moving the camera.
-        let framed = self.part_fit == Some(self.camera);
         if let Some((lo, hi)) = self.bounds {
+            let framed = self.fitted.filter(|(camera, _)| *camera == self.camera);
             self.camera.enclose(lo, hi);
-            self.part_fit = framed.then_some(self.camera);
+            self.fitted = framed.map(|(_, target)| (self.camera, target));
             if !self.seen {
                 self.seen = true;
                 self.pending = Pending::View;
@@ -1711,6 +1711,13 @@ impl Render3d {
     pub fn set_overrides(&mut self, overrides: &[(usize, [f32; 4])]) {
         self.overrides.clear();
         self.overrides.extend_from_slice(overrides);
+    }
+
+    /// A replacement part has its own coordinate system. Do not restore the previous eye with R.
+    pub fn replace_part(&mut self) {
+        self.saved_view = None;
+        self.fitted = None;
+        self.pending = Pending::Fit;
     }
 
     /// Look from `v` (a preset fits everything in), from the next frame on.
@@ -1965,14 +1972,24 @@ impl Render3d {
     }
 
     fn update_camera(&mut self, resized: bool) {
-        if self.part_fit != Some(self.camera) {
-            self.part_fit = None;
-        } else if resized && self.pending == Pending::None {
-            self.pending = Pending::Part;
+        if let Some((mut previous, target)) = self.fitted {
+            // A projection change needs a new eye distance, even at the same window size.
+            let projection_changed = previous.perspective != self.camera.perspective;
+            previous.perspective = self.camera.perspective;
+            if previous != self.camera {
+                self.fitted = None;
+            } else if (resized || projection_changed) && self.pending == Pending::None {
+                self.pending = target;
+            }
         }
         if self.bounds.is_some() && self.pending != Pending::None {
             self.camera = self.settled(self.size);
-            self.part_fit = matches!(self.pending, Pending::Part | Pending::PartView).then_some(self.camera);
+            self.fitted = match self.pending {
+                Pending::Part | Pending::PartView => Some((self.camera, Pending::Part)),
+                Pending::View if preset_direction(&self.view).is_none() => None,
+                Pending::View | Pending::Fit => Some((self.camera, Pending::Fit)),
+                Pending::None => None,
+            };
             self.pending = Pending::None;
         }
     }
@@ -2012,7 +2029,7 @@ impl Render3d {
                 // The geometry for this frame has already been painted. Apply the
                 // new direction next frame so picking and overlays see the same pose.
                 self.set_view(&view);
-                if self.part_fit.is_some() {
+                if matches!(self.fitted, Some((_, Pending::Part))) {
                     self.pending = Pending::PartView;
                 }
                 ui.ctx().request_repaint();
@@ -2590,7 +2607,7 @@ mod tests {
         r.update_camera(false);
         let original = r.camera;
         r.set_drawing(Arc::new(drawing(9.0)));
-        assert_eq!(r.part_fit, Some(r.camera));
+        assert_eq!(r.fitted, Some((r.camera, Pending::Part)));
         assert!(r.camera.scene_radius > original.scene_radius);
         assert_eq!(r.camera.target, original.target);
         assert_eq!(r.camera.zoom, original.zoom);
@@ -2608,7 +2625,7 @@ mod tests {
         r.pending = Pending::PartView;
         r.update_camera(false);
         assert!((r.camera.basis()[2][2] - 1.0).abs() < 1e-5);
-        assert!(r.part_fit.is_some());
+        assert_eq!(r.fitted, Some((r.camera, Pending::Part)));
         let wide = r.camera;
         r.size = [320., 600.];
         r.update_camera(true);
@@ -2618,7 +2635,85 @@ mod tests {
         r.size = [1200., 600.];
         r.update_camera(true);
         assert_eq!(r.camera, moved);
-        assert!(r.part_fit.is_none());
+        assert!(r.fitted.is_none());
+    }
+
+    #[test]
+    fn resizing_after_a_preset_or_fit_keeps_the_whole_tunnel_visible() {
+        let mut r = Render3d::new();
+        let bounds = ([-5., -1., -1.], [5., 1., 1.]);
+        r.bounds = Some(bounds);
+        for perspective in [false, true] {
+            r.camera.perspective = perspective;
+            for preset in [true, false] {
+                r.size = [1080., 600.];
+                if preset {
+                    r.set_view(&View::Top);
+                } else {
+                    r.fit();
+                }
+                r.update_camera(true);
+                r.size = [760., 600.];
+                r.update_camera(true);
+                for p in corners(bounds.0, bounds.1) {
+                    let [x, y] = r.camera.project(p, 760., 600.).unwrap();
+                    assert!((0.0..=760.).contains(&x) && (0.0..=600.).contains(&y));
+                }
+                r.camera.pan = [18., 5.];
+                let manual = r.camera;
+                r.size = [500., 600.];
+                r.update_camera(true);
+                assert_eq!(r.camera, manual);
+            }
+        }
+        let custom = r.camera.as_view();
+        r.set_view(&custom);
+        r.update_camera(false);
+        let saved = r.camera;
+        r.size = [1000., 480.];
+        r.update_camera(true);
+        assert_eq!(r.camera, saved);
+    }
+
+    #[test]
+    fn switching_to_perspective_keeps_the_eye_outside_a_long_part() {
+        let mut r = Render3d::new();
+        let part = ([-1., -0.1, -0.1], [1., 0.1, 0.1]);
+        r.bounds = Some(([-6.; 3], [6.; 3]));
+        r.part_bounds = Some(part);
+        r.size = [900., 600.];
+        r.camera.perspective = false;
+        r.view = View::Front;
+        r.pending = Pending::PartView;
+        r.update_camera(false);
+        let parallel = r.camera;
+        r.camera.perspective = true;
+        r.update_camera(false);
+        assert!(r.camera.dist > 1.);
+        for p in corners(part.0, part.1) {
+            let [x, y] = r.camera.project(p, 900., 600.).unwrap();
+            assert!((0.0..=900.).contains(&x) && (0.0..=600.).contains(&y));
+        }
+        r.camera.perspective = false;
+        r.update_camera(false);
+        assert_eq!(r.camera, parallel);
+    }
+
+    #[test]
+    fn replacing_the_part_forgets_the_old_view_but_preview_updates_do_not() {
+        let mut r = Render3d::new();
+        let drawing = |offset: f32| Arc::new(Drawing { bounds: Some(([offset; 3], [offset + 2.; 3])), ..Default::default() });
+        r.size = [900., 600.];
+        r.set_drawing(drawing(0.));
+        r.update_camera(false);
+        r.saved_view = Some(r.camera);
+        r.set_drawing(drawing(1.));
+        assert!(r.saved_view.is_some());
+        r.set_drawing(drawing(100.));
+        r.replace_part();
+        r.update_camera(false);
+        assert!(r.saved_view.is_none());
+        assert_eq!(r.camera.target, [101.; 3]);
     }
 
     #[test]
