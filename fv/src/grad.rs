@@ -27,6 +27,36 @@ pub fn least_squares(m: &FvMesh, phi: &ScalarField) -> Vec<V3> {
     })
 }
 
+/// [`least_squares`] of three fields with the same empty patches (the velocity components) in
+/// one pass over the faces: each gradient the same to the bit as on its own.
+pub fn least_squares3(m: &FvMesh, phi: [&ScalarField; 3]) -> [Vec<V3>; 3] {
+    let fac = factors(m, phi[0]);
+    if phi[1..].iter().any(|p| p.bcs.iter().zip(&phi[0].bcs).any(|(a, b)| (*a == Bc::Empty) != (*b == Bc::Empty))) {
+        return phi.map(|p| least_squares(m, p));
+    }
+    let ni = m.n_internal();
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    let at = |p: &ScalarField, c: usize, f: usize| {
+        if f >= ni {
+            p.boundary[f - ni] - p.cells[c]
+        } else if own[f] == c {
+            p.cells[nb[f]] - p.cells[c]
+        } else {
+            p.cells[own[f]] - p.cells[c]
+        }
+    };
+    let g = crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| {
+        fit_with3(m, &fac, c, |f| [at(phi[0], c, f), at(phi[1], c, f), at(phi[2], c, f)])
+    });
+    let (mut a, mut b, mut d) = (Vec::with_capacity(g.len()), Vec::with_capacity(g.len()), Vec::with_capacity(g.len()));
+    for [x, y, z] in g {
+        a.push(x);
+        b.push(y);
+        d.push(z);
+    }
+    [a, b, d]
+}
+
 /// The factored least-squares matrices of every cell for a field whose empty patches are
 /// `phi`'s: the inverse's cofactors and the determinant of [`fit`]'s matrix `a`, which depends
 /// only on the mesh and on which faces are empty, and per face the weighted vector of the
@@ -182,6 +212,58 @@ fn fit_with(m: &FvMesh, fac: &Factors, c: usize, dphi: impl Fn(usize, V3) -> f64
         }
     }
     apply(&fac.inv[c], det, b)
+}
+
+/// [`fit_with`] for three fields at once (`dphi(f)` their differences across face `f`): the
+/// same sums in the same order for each.
+#[inline(always)]
+fn fit_with3(m: &FvMesh, fac: &Factors, c: usize, dphi: impl Fn(usize) -> [f64; 3]) -> [V3; 3] {
+    let det = fac.det[c];
+    if det == 0.0 {
+        return [[0.0; 3]; 3];
+    }
+    let ni = m.n_internal();
+    let own = m.mesh.owner();
+    let turns = m.mesh.coupled().is_some();
+    let wd = &fac.wd;
+    let mut b = [[0.0f64; 3]; 3];
+    for &f in m.mesh.cell_faces(c) {
+        if f >= ni {
+            if fac.empty[m.face_patch[f - ni]] {
+                continue;
+            }
+            let (w, v) = (wd[f], dphi(f));
+            for k in 0..3 {
+                for i in 0..3 {
+                    b[k][i] += w[i] * v[k];
+                }
+            }
+        } else if own[f] == c {
+            let (w, v) = (wd[f], dphi(f));
+            for k in 0..3 {
+                for i in 0..3 {
+                    b[k][i] += w[i] * v[k];
+                }
+            }
+        } else if turns && m.rotation(f).is_some() {
+            let d = m.delta_from(f, c);
+            let (w, v) = (1.0 / dot(d, d), dphi(f));
+            for k in 0..3 {
+                for i in 0..3 {
+                    b[k][i] += w * d[i] * v[k];
+                }
+            }
+        } else {
+            let (w, v) = (wd[f], dphi(f));
+            for k in 0..3 {
+                for i in 0..3 {
+                    b[k][i] += -w[i] * v[k];
+                }
+            }
+        }
+    }
+    let inv = &fac.inv[c];
+    [apply(inv, det, b[0]), apply(inv, det, b[1]), apply(inv, det, b[2])]
 }
 
 /// `inv b / det`, written out (an array `map` here cost a fifth of the gradient).
