@@ -32,6 +32,42 @@ fn find<'a>(a: &'a Value, rule: &str) -> Option<&'a Value> {
 }
 
 #[test]
+fn mesh_quality_advice_uses_the_current_mesh_and_raw_numbers() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-advice-mesh-{}", std::process::id()));
+    let mut s = ball(&dir, 1.0);
+    let rule = "bp.mesh.volume_change";
+    assert!(find(&advice(&mut s), rule).is_none());
+    execute(&mut s, "mesh.make", json!({})).unwrap();
+    assert!(find(&advice(&mut s), rule).is_none());
+
+    // Keep the actual mesh identity and simulate a measured jump. In particular,
+    // leave the displayed text, legacy bad_cells count and ok flag unchanged.
+    let m = s.case.meshes.0.iter_mut().find(|m| m.name == "Block").unwrap();
+    let checks = &mut m.generated.as_mut().unwrap().quality;
+    checks.iter_mut().find(|c| c.field == "min_volume_change").unwrap().value = 0.00622;
+    let before = s.case.clone();
+    let a = advice(&mut s);
+    let i = find(&a, rule).expect("ratio warning");
+    assert_eq!(i["node"], "meshes/Block");
+    assert!(i["message"].as_str().unwrap().contains("161 to 1"));
+    let current = fluidcraft_api::mesh::status(&s.case, None, s.part_box(), "Block").unwrap();
+    assert!(s.advice_with_status(Some(&current)).1.mesh_quality.is_some());
+    assert!(s.advice_with_status(None).1.mesh_quality.is_none());
+    let mut stale = current;
+    stale.up_to_date = false;
+    assert!(s.advice_with_status(Some(&stale)).1.mesh_quality.is_none());
+    assert!(i["fix"].is_null());
+    assert_eq!(s.case, before);
+
+    // An edit keeps the old check rows but the next run will remake the mesh.
+    let changed = json!({"name": "Block", "type": "polyhedral", "source": "block", "cells": [10, 4, 4]});
+    execute(&mut s, "object.set", json!({"kind": "mesh", "name": "Block", "object": changed})).unwrap();
+    assert!(s.case.active_mesh().unwrap().generated.is_some());
+    assert!(find(&advice(&mut s), rule).is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn advice_fixes_and_accepted_deviations() {
     let dir = std::env::temp_dir().join(format!("fluidcraft-advice-{}", std::process::id()));
     // 100 m/s over a 1 m ball in air: Re 6.7e6, turbulent boundary layers
@@ -544,8 +580,8 @@ fn pressure_solver_advice_follows_the_mesh_size() {
     assert_eq!(fix["command"], "value.reset", "{i}");
     execute(&mut s, fix["command"].as_str().unwrap(), fix["params"].clone()).unwrap();
     assert!(rule(&mut s).is_none(), "the fix hands the choice back");
-    // AMG on a mesh of 8000 cells: a tip
-    s.case.meshes = [MeshSpec::new("Block", MeshKind::Polyhedral { source: PolySource::Block { cells: [20, 20, 20] } })].into_iter().collect();
+    // AMG on a mesh of 1000 cells: a tip
+    s.case.meshes = [MeshSpec::new("Block", MeshKind::Polyhedral { source: PolySource::Block { cells: [10, 10, 10] } })].into_iter().collect();
     execute(&mut s, "value.set", json!({"node": "solvers/solver", "field": "linear_solver", "value": "amg"})).unwrap();
     let i = rule(&mut s).expect("AMG on a small mesh");
     assert_eq!(i["severity"], "info", "{i}");

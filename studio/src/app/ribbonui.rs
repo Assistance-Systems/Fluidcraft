@@ -83,7 +83,7 @@ impl Studio {
             has_physics: self.session.case.setup.physics.iter().next().is_some(),
             refined: self.session.refined_lattice(),
         };
-        let issues = self.session.issues();
+        let issues = self.mesh_status.advice(&self.session).0;
         let plots: Vec<String> = self.session.case.monitors.iter().map(|m| m.name.clone()).collect();
         let mut tab = self.ribbon_tab();
         let shown = tab;

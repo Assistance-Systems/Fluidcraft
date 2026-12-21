@@ -210,6 +210,21 @@ impl MeshStatuses {
         self.shown.clear();
     }
 
+    /// While the worker is refreshing, withhold measurements from the
+    /// previous mesh. Compare with the exact case used by the worker.
+    pub fn advice(&self, s: &fluidcraft_api::Session) -> (Vec<fluidcraft::case::CaseIssue>, fluidcraft_advisor::Facts) {
+        let status = self.get(&s.case.solver.mesh).filter(|st| {
+            self.job.is_none() && st.up_to_date
+                && self.sig == Some(signature(&s.case, s.case_path.as_deref()))
+        });
+        s.advice_with_status(status)
+    }
+
+    pub fn verdict(&self, s: &fluidcraft_api::Session) -> fluidcraft_advisor::Verdict {
+        let (issues, facts) = self.advice(s);
+        fluidcraft_advisor::verdict(&issues, facts.run.as_ref(), &facts.study)
+    }
+
     pub fn get(&self, mesh: &str) -> Option<&MeshStatus> {
         self.by_name.get(mesh)
     }

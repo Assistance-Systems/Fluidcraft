@@ -3105,7 +3105,7 @@ impl Case {
                 v.push(
                     CaseIssue::warning(node_path(Kind::Mesh, &m.name), format!("the generated mesh \"{}\" has {what}: {}", m.name, bad.join("; ")))
                         .rule("mesh.quality")
-                        .hint("The run can go, but the solver may converge slowly or not at all. Right-click the mesh, then Check mesh, for every check with its limit."),
+                        .hint("Right-click the mesh and choose Check mesh to see each limit. Repair invalid geometry before running. Other failures can slow convergence."),
                 );
             }
         }

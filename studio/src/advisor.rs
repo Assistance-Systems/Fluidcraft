@@ -63,13 +63,12 @@ fn capital(s: &str) -> String {
 }
 
 impl AdvisorWindow {
-    pub fn show(&mut self, ctx: &egui::Context, s: &mut Session) -> Outcome {
+    pub fn show(&mut self, ctx: &egui::Context, s: &mut Session, statuses: &crate::meshstatus::MeshStatuses) -> Outcome {
         let mut out = Outcome::default();
         if !self.open {
             return out;
         }
-        let issues = s.issues();
-        let facts = s.advice_facts();
+        let (issues, facts) = statuses.advice(s);
         let verdict = fluidcraft_advisor::verdict(&issues, facts.run.as_ref(), &facts.study);
         let mut act: Option<(String, Value)> = None;
         let mut open = self.open;

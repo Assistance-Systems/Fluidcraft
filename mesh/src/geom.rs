@@ -171,10 +171,15 @@ impl CellSource for OfMesh<'_> {
     }
 }
 
-pub(crate) fn cell_geometry(m: &PolyMesh) -> (Vec<V3>, Vec<f64>) {
-    // each cell sees a coupled face (periodic, interface) from its own side
+/// Recompute a cell after refreshing its faces, including the other side of coupled faces.
+#[inline]
+pub(crate) fn cell_geometry_at(m: &PolyMesh, c: usize) -> (V3, f64) {
     let src = OfMesh { m, fc: m.face_centres(), fa: m.face_areas() };
-    (0..m.n_cells()).into_par_iter().map(|c| cell_centre_volume(&src, c, m.cell_faces(c))).unzip()
+    cell_centre_volume(&src, c, m.cell_faces(c))
+}
+
+pub(crate) fn cell_geometry(m: &PolyMesh) -> (Vec<V3>, Vec<f64>) {
+    (0..m.n_cells()).into_par_iter().map(|c| cell_geometry_at(m, c)).unzip()
 }
 
 /// Centre and volume of cell `c`, which has the faces `faces`.

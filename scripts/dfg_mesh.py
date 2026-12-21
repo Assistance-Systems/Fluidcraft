@@ -4,7 +4,9 @@ Channel 2.2 x 0.41, cylinder of diameter 0.1 centred at (0.2, 0.2). Patches: inl
 walls, cylinder. `h` sets the target size before subdivision. The exported cylinder has
 twice as many faces as the initial number of segments on the transfinite curve.
     python3 scripts/dfg_mesh.py 0.004 out.msh
+Append --guard to check the signed corners and retry with algorithm 6 if needed.
 """
+import math
 import sys
 import gmsh
 
@@ -62,7 +64,41 @@ gmsh.option.setNumber("Mesh.Algorithm", 8)
 gmsh.option.setNumber("Mesh.RecombineAll", 1)
 gmsh.option.setNumber("Mesh.RecombinationAlgorithm", 1)
 gmsh.option.setNumber("Mesh.SubdivisionAlgorithm", 1)
-gmsh.model.mesh.generate(2)
-gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)
-gmsh.write(out)
-gmsh.finalize()
+
+
+def inverted_quads():
+    """The DFG plane has positive XY winding. Check every corner before export."""
+    tags, coords, _ = gmsh.model.mesh.getNodes()
+    xy = {int(tag): coords[3*i:3*i+2] for i, tag in enumerate(tags)}
+    types, elements, nodes = gmsh.model.mesh.getElements(2)
+    if list(types) != [3] or not len(elements[0]):
+        raise ValueError("expected nonempty four-node quadrilateral mesh")
+    bad = []
+    for i, tag in enumerate(elements[0]):
+        points = [xy[int(k)] for k in nodes[0][4*i:4*i+4]]
+        for j, (x, y) in enumerate(points):
+            ax, ay = points[j-1]
+            bx, by = points[(j+1) % 4]
+            det = (x-ax)*(by-y) - (y-ay)*(bx-x)
+            if not math.isfinite(det) or det <= 0:
+                bad.append(int(tag))
+                break
+    return bad
+
+
+try:
+    gmsh.model.mesh.generate(2)
+    if "--guard" in sys.argv[3:]:
+        bad = inverted_quads()
+        if bad:
+            print(f"Algorithm 8 rejected {len(bad)} elements {bad[:10]}, retrying algorithm 6", file=sys.stderr)
+            gmsh.model.mesh.clear()
+            gmsh.option.setNumber("Mesh.Algorithm", 6)
+            gmsh.model.mesh.generate(2)
+            bad = inverted_quads()
+            if bad:
+                raise ValueError(f"algorithm 6 also gave invalid elements {bad[:10]}, no file written")
+    gmsh.option.setNumber("Mesh.MshFileVersion", 4.1)
+    gmsh.write(out)
+finally:
+    gmsh.finalize()

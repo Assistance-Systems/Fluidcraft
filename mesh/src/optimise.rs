@@ -26,6 +26,8 @@
 use crate::geom::{add, cell_centre_volume, dot, norm, polygon, scale, sub, CellSource};
 use crate::{PatchKind, PolyMesh, V3};
 
+pub mod transition;
+
 /// A move may leave a face's skewness at most this large, or as large as it was.
 pub const MAX_SKEW: f64 = 4.0;
 

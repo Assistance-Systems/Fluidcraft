@@ -466,3 +466,52 @@ fn the_cell_limit_says_what_to_do() {
     let e = generate(&s).err().map(|e| e.to_string()).unwrap_or_default();
     assert!(e.contains("more than 2.3 million cells, the mesher's limit"), "{e}");
 }
+
+// Count the exposed coarse owners independently on the legacy mesh. Pure
+// refinement zones and the outer domain must not become body walls.
+#[test]
+fn wall_correction_is_local_and_balanced() {
+    use fluidcraft_mesh::octree::generate_wall_resolved;
+    let h = 0.03125_f64;
+    let mut s = OctreeSpec::new([-2.0; 3], [2.0; 3], 0.5);
+    s.surfaces.push(Surface {
+        name: "ball".into(),
+        triangles: sphere([0.0; 3], 0.5, 24),
+        size: Some(h),
+        remove_inside: true,
+    });
+    let m = generate(&s).unwrap().mesh;
+    let expected: std::collections::HashSet<_> = m.patch("ball").unwrap().faces()
+        .map(|f| m.owner()[f])
+        .filter(|&c| m.cell_volumes()[c] > h.powi(3) * (1.0 + 1e-9))
+        .collect();
+    assert!(!expected.is_empty());
+    let (out, split) = generate_wall_resolved(&s, &Progress::NONE).unwrap();
+    assert_eq!(split, expected.len());
+    let q = check(&out.mesh);
+    assert!(q.ok() && q.min_volume_change >= 0.125 - 1e-9, "{q}");
+    assert!(out.mesh.patch("ball").unwrap().faces().all(|f|
+        out.mesh.cell_volumes()[out.mesh.owner()[f]] <= h.powi(3) * (1.0 + 1e-9)));
+    s.surfaces[0].remove_inside = false;
+    let (all, split) = generate_wall_resolved(&s, &Progress::NONE).unwrap();
+    assert_eq!(split, 0);
+    s.max_cells = all.mesh.n_cells();
+    s.surfaces[0].remove_inside = true;
+    assert!(generate(&s).is_ok());
+    assert!(generate_wall_resolved(&s, &Progress::NONE).unwrap_err().to_string().contains("limit"));
+}
+
+#[test]
+fn wall_correction_respects_2d_thickness() {
+    let mut s = OctreeSpec::new([-2.0, -2.0, 0.0], [2.0, 2.0, 0.1], 0.5);
+    s.two_d = true;
+    s.surfaces.push(Surface {
+        name: "cylinder".into(),
+        triangles: cylinder([0.0, 0.0], 0.5, -0.1, 0.2, 64),
+        size: Some(0.03125),
+        remove_inside: true,
+    });
+    let m = fluidcraft_mesh::octree::generate_wall_resolved(&s, &Progress::NONE).unwrap().0.mesh;
+    assert_eq!(m.patch("frontAndBack").unwrap().len, 2 * m.n_cells());
+    assert!(check(&m).ok());
+}

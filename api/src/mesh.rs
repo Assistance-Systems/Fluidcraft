@@ -164,6 +164,7 @@ impl Inputs {
             "wake refinement" => Some("automatic".to_string()),
             // and its kind of cells
             "mesher" => Some(fluidcraft::case::Mesher::Trimmed.label().to_string()),
+            "adaptive mesh quality" => Some("off".into()),
             "2D thickness" => Some(format!("{} m", fluidcraft::case::THICKNESS_2D)),
             _ => None,
         };
@@ -304,6 +305,9 @@ impl Recipe {
                 if !p.controls.mesher.is_default() {
                     i.add("mesher", p.controls.mesher.label().to_string());
                 }
+                if p.controls.adaptive_quality {
+                    i.add("adaptive mesh quality", "on".into());
+                }
                 let mut g = Digest::default();
                 for (n, t) in &p.parts {
                     g.text(n).tris(t);
@@ -436,10 +440,12 @@ impl Recipe {
         let inputs = self.inputs();
         // "meshing was cancelled" as it is; other errors say what was being made
         let error = |e: fluidcraft_mesh::MeshError, what: &str| if matches!(e, fluidcraft_mesh::MeshError::Cancelled) { e.to_string() } else { format!("{what}: {e}") };
+        let mut adaptation = None;
         let (mesh, quality, snap, layers, mut warnings, reference) = match self {
             Recipe::Auto(p) => {
                 // how far refining is, against the cells the plan expects
                 let a = fluidcraft_fv::auto_mesh::generate_with(p, &progress.expecting(estimate_cells(p)))?;
+                adaptation = a.adaptation;
                 (a.mesh, Some(a.quality), Some(a.snap), Some(a.layers), a.warnings, None)
             }
             Recipe::Sea { spec, reference } => {
@@ -472,8 +478,12 @@ impl Recipe {
             }
         };
         let mut rows = crate::automesh::quality_rows(&quality);
+        rows.extend(audit_rows(&fluidcraft_mesh::quality::audit::inspect(&mesh)));
         rows.extend(snap.as_ref().map(crate::automesh::snap_rows).unwrap_or_default());
         rows.extend(layers.as_ref().map(crate::automesh::layer_rows).unwrap_or_default());
+        if let Some(a) = adaptation {
+            rows.extend(adaptation_rows(a));
+        }
         Ok(Made {
             mesh: Arc::new(mesh),
             quality,
@@ -566,9 +576,45 @@ pub(crate) fn check(r: QualityRow) -> MeshCheck {
     MeshCheck { field: r.field.into(), label: r.label.into(), value: r.value, text: r.text, ok: r.ok, limit: r.limit.into() }
 }
 
+fn adaptation_rows(a: fluidcraft_fv::auto_mesh::Adaptation) -> [QualityRow; 3] {
+    let row = |field, label, n: usize, hint| QualityRow {
+        field, label, value: n as f64, text: n.to_string(), ok: true, limit: "", hint,
+    };
+    [
+        row("split_wall_cells", "Wall cells refined", a.split_wall_cells,
+            "Coarse cells divided after locating the wall. Extra splits for mesh balance are excluded."),
+        row("relaxation_passes", "Wall smoothing limit", a.relaxation_passes,
+            "Maximum smoothing passes in the accepted attempt. Motion can settle earlier."),
+        row("adaptive_attempts", "Meshing attempts", a.attempts,
+            "Number of attempts including the one that met all adaptive quality limits."),
+    ]
+}
+
+/// Store raw counts (including the smaller side only for volume jumps) so
+/// preflight, the advisor and Studio can use the same evidence after reload.
+fn audit_rows(a: &fluidcraft_mesh::quality::audit::Audit) -> [QualityRow; 5] {
+    let row = |field, label, n: usize, hint| QualityRow {
+        field, label, value: n as f64, text: n.to_string(), ok: n == 0, limit: "none", hint,
+    };
+    [
+        row("invalid_cells", "Invalid cells", a.invalid_cells.len(),
+            "Cells with non-positive volume, non-finite geometry or failed closure. Repair the mesh before running."),
+        row("invalid_internal_faces", "Invalid internal faces", a.invalid_internal.len(),
+            "Faces with invalid geometry or a non-positive projection from owner to neighbour. Check for folded cells."),
+        row("invalid_boundary_faces", "Invalid boundary faces", a.invalid_boundary.len(),
+            "Boundary faces with invalid geometry or a non-positive outward projection from the owner. Check wall orientation."),
+        row("severe_boundary_faces", "Boundary faces above 70°", a.severe_boundary,
+            "Angle between the outward normal and the line from the owner centre to the face centre. Check wall alignment."),
+        row("volume_jump_cells", "Cells at volume jumps", a.worst_jumps().count(),
+            "Smaller cells at or below 1% of a neighbour's volume, counted once each. Inspect Volume change in the mesh scene."),
+    ]
+}
+
 /// Every kind of check row, for what a field means.
 fn all_rows() -> Vec<QualityRow> {
     let mut rows = crate::automesh::check_rows(&Default::default());
+    rows.extend(audit_rows(&Default::default()));
+    rows.extend(adaptation_rows(fluidcraft_fv::auto_mesh::Adaptation { split_wall_cells: 0, relaxation_passes: 0, attempts: 0 }));
     rows.extend(crate::automesh::snap_rows(&SnapReport::default()));
     rows.extend(crate::automesh::layer_rows(&LayerReport { layers: 1, ..Default::default() }));
     rows
@@ -731,7 +777,12 @@ pub fn load(case_file: Option<&Path>, st: &MeshState) -> Result<Arc<Made>, Strin
     }
     // the checks were made with the mesh: they need not be made again
     let quality = kept_summary(st).filter(|q| q.cells == mesh.n_cells()).unwrap_or_else(|| fluidcraft_fv::auto_mesh::summary(&mesh));
-    let checks = if st.quality.is_empty() { crate::automesh::quality_rows(&quality).into_iter().map(check).collect() } else { st.quality.clone() };
+    let mut checks = if st.quality.is_empty() { crate::automesh::quality_rows(&quality).into_iter().map(check).collect() } else { st.quality.clone() };
+    // Legacy reports have no face orientation or smaller-side counts.
+    if !checks.iter().any(|c| c.field == "volume_jump_cells") {
+        let rows = audit_rows(&fluidcraft_mesh::quality::audit::inspect(&mesh));
+        checks.extend(rows.into_iter().map(check));
+    }
     let m = Arc::new(Made {
         mesh: Arc::new(mesh),
         quality,

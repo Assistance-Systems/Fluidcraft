@@ -2652,6 +2652,9 @@ pub struct AutoMeshControls {
     /// The kind of cells (automatic: trimmed hexahedra).
     #[serde(default, skip_serializing_if = "Mesher::is_default")]
     pub mesher: Mesher,
+    /// Experimental local wall refinement and quality checks for the trimmed mesher.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adaptive_quality: bool,
     /// Cell size on the parts' surfaces (automatic: the base size halved four times).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_size: Option<MeshLength>,
@@ -2901,6 +2904,9 @@ impl AutoMeshControls {
 
     /// What is wrong with the settings, if anything.
     pub fn problem(&self) -> Option<String> {
+        if self.adaptive_quality && self.mesher != Mesher::Trimmed {
+            return Some("Adaptive mesh quality requires the trimmed mesher.".into());
+        }
         let sizes = [("surface cell size", self.surface_size), ("wake cell size", self.wake_size), ("prism layer total thickness", self.total_thickness), ("minimum surface size", self.min_surface_size)];
         if let Some(p) = sizes.iter().find_map(|(n, s)| s.and_then(MeshLength::problem).map(|p| format!("{n}: {p}"))) {
             return Some(p);
@@ -7547,6 +7553,19 @@ mod tests {
         // a domain you set has its floor where you set it, automatic or not
         let set: Domain = serde_json::from_value(serde_json::json!({"x_min": 1.0, "x_max": 2.0, "y_min": 3.0, "y_max": 3.0, "z_min": 0.0, "z_max": 3.0})).unwrap();
         assert_eq!((set.automatic, set.sides()), (false, [1.0, 2.0, 3.0, 3.0, 0.0, 3.0]));
+    }
+
+    #[test]
+    fn adaptive_quality_is_opt_in_and_only_available_for_trimmed_cells() {
+        let old: AutoMeshControls = serde_json::from_str("{}").unwrap();
+        assert!(!old.adaptive_quality);
+        assert!(serde_json::to_value(&old).unwrap().get("adaptive_quality").is_none());
+        let on = AutoMeshControls { adaptive_quality: true, ..old };
+        assert!(!on.is_auto() && on.problem().is_none());
+        assert_eq!(serde_json::from_str::<AutoMeshControls>(&serde_json::to_string(&on).unwrap()).unwrap(), on);
+        for mesher in [Mesher::Tet, Mesher::Polyhedral] {
+            assert!(AutoMeshControls { mesher, ..on.clone() }.problem().unwrap().contains("trimmed"));
+        }
     }
 
     #[test]
