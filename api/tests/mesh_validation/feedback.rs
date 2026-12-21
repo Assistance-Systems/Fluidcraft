@@ -30,6 +30,7 @@ impl Metrics {
     fn improved_over(&self, base: &Self) -> bool {
         self.n > 0
             && self.n == base.n
+            && base.capped == 0
             && self.capped == 0
             && self.iterations <= base.iterations
             && self.max_defect < 0.95 * base.max_defect
@@ -130,8 +131,12 @@ fn compare(
         control.advance(Some((targets, &mut a)));
         trial.advance(Some((targets, &mut b)));
     }
-    let accept = trial.capped == 0 && b.improved_over(&a);
-    println!("dt={} reference={a:?} trial={b:?} trial_capped_all={} accept={accept}", control.dt, trial.capped);
+    // Include startup and pilot steps, which are outside the metrics window.
+    let accept = control.capped == 0 && trial.capped == 0 && b.improved_over(&a);
+    println!(
+        "dt={} reference={a:?} trial={b:?} reference_capped_all={} trial_capped_all={} accept={accept}",
+        control.dt, control.capped, trial.capped
+    );
     accept
 }
 
@@ -143,6 +148,10 @@ fn paired_sphere() {
     let outer: usize = setting("FC_MESH_OUTER", "200").parse().unwrap();
     let warmup: usize = setting("FC_MESH_WARMUP", "2").parse().unwrap();
     let sample: usize = setting("FC_MESH_SAMPLES", "4").parse().unwrap();
+    // Extend the independent window without changing the pilot or its ranking.
+    let validation: usize = setting("FC_FEEDBACK_VALIDATION", &sample.to_string()).parse().unwrap();
+    assert!(validation >= sample, "validation must cover at least the pilot sample count");
+    let half_validation = validation.checked_mul(2).unwrap();
     let budget: usize = setting("FC_FEEDBACK_TARGETS", "32").parse().unwrap();
     assert!(h > 0. && h.is_finite() && dt.is_finite() && dt > 0. && outer > 0 && warmup > 0 && sample >= 3);
     let (session, mesh) = prepare(h, "adaptive").unwrap();
@@ -176,16 +185,19 @@ fn paired_sphere() {
     assert_eq!(mesh.mesh.n_faces(), candidate.mesh.n_faces());
     assert!(candidate.layers.handoff.unwrap().below_target < mesh.layers.handoff.unwrap().below_target);
     println!("handoff {:?} -> {:?}", mesh.layers.handoff, candidate.layers.handoff);
-    let a = compare(full, Run::new(&session, &candidate, "candidate", dt, outer), &targets, sample);
-    let b = compare(half, Run::new(&session, &candidate, "candidate-half", dt / 2., outer), &targets, sample.checked_mul(2).unwrap());
+    let a = compare(full, Run::new(&session, &candidate, "candidate", dt, outer), &targets, validation);
+    let b = compare(half, Run::new(&session, &candidate, "candidate-half", dt / 2., outer), &targets, half_validation);
     println!("recommend candidate={}", a && b);
 }
 
 #[test]
 fn a_smaller_local_defect_alone_is_insufficient() {
-    let base = Metrics { n: 4, iterations: 20, max_defect: 1., ..Default::default() };
+    let mut base = Metrics { n: 4, iterations: 20, max_defect: 1., ..Default::default() };
     let mut trial = Metrics { n: 4, iterations: 20, max_defect: 0.8, ..Default::default() };
     assert!(trial.improved_over(&base));
+    base.capped = 1;
+    assert!(!trial.improved_over(&base));
+    base.capped = 0;
     trial.capped = 1;
     assert!(!trial.improved_over(&base));
     trial.capped = 0;

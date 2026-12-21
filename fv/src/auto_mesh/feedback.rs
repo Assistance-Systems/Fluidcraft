@@ -269,8 +269,10 @@ mod tests {
                 &[
                     ("xmin", FlowBc::Wall([0.; 3])),
                     ("xmax", FlowBc::Outlet(0.)),
-                    ("ymin", FlowBc::Symmetry),
-                    ("ymax", FlowBc::Symmetry),
+                    // The fixture shifts the outlet in y. These sides bend
+                    // in the last row, so only the z planes admit symmetry.
+                    ("ymin", FlowBc::Wall([0.; 3])),
+                    ("ymax", FlowBc::Wall([0.; 3])),
                     ("zmin", FlowBc::Symmetry),
                     ("zmax", FlowBc::Symmetry),
                 ],
@@ -289,17 +291,26 @@ mod tests {
         step(&mut a);
         step(&mut b);
         step(&mut b);
-        assert!(study.observe(&a, &b).is_err());
+        assert_eq!(
+            study.observe(&a, &b),
+            Err("different time discretisation, skip BDF2 startup")
+        );
         step(&mut a);
         step(&mut b);
         step(&mut b);
         study.observe(&a, &b).unwrap();
-        assert!(study.observe(&a, &b).is_err());
+        assert_eq!(
+            study.observe(&a, &b),
+            Err("expected consecutive matched times at a fixed 2:1 step ratio")
+        );
         a.begin_step();
         a.end_step();
         step(&mut b);
         step(&mut b);
-        assert!(study.observe(&a, &b).is_err());
+        assert_eq!(
+            study.observe(&a, &b),
+            Err("missing full-step CPU observation")
+        );
         assert_eq!(study.samples, 1);
         assert!(study.targets().is_empty());
     }

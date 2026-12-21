@@ -23,6 +23,10 @@ steps and four pilot samples are measured in full steps. The half-step run
 makes twice as many steps to reach the same physical instants. Use at least
 one warmup step for BDF2 and at least three matched samples. The budget
 limits the number of targeted wall faces. Zero gives diagnostics only.
+Set `FC_FEEDBACK_VALIDATION` to extend just the validation window in full
+steps. It defaults to `FC_MESH_SAMPLES` and must be at least that large.
+For example, use `FC_FEEDBACK_TARGETS=8 FC_FEEDBACK_VALIDATION=8` with
+the other settings above to double the window and keep the same pilot.
 
 - `feedback-control.csv` and `feedback-control-half.csv` report the original
   mesh. Each row gives convergence, outer iterations, largest equation
@@ -84,9 +88,10 @@ The initial screening thresholds are engineering choices for evaluation.
    window at each step size. The reference runs continue into this window.
 
 Both time steps must show a reduction of more than 5% in the peak defect
-at the targeted cell/equation pairs. Reject a candidate if any candidate
-step fails to converge, validation outer iterations increase, peak CFL rises
-by more than 5%, or mean drag coefficient differs by more than 0.005.
+at the targeted cell/equation pairs. Reject a candidate if either run
+fails to converge at any step, including startup, or if validation outer
+iterations increase, peak CFL rises by more than 5%, or mean drag
+coefficient differs by more than 0.005.
 The maximum global equation residual and continuity in validation may rise
 by at most 10%, with absolute allowances of 1e-12 and 1e-10 respectively.
 
@@ -94,3 +99,35 @@ These thresholds and short windows require validation across more cases
 before any production use. A positive trial is only a reason to run a
 longer comparison against a reference solution. A negative trial leaves
 the original mesh intact.
+
+## Paired sphere results
+
+CPU release runs on the 1 m sphere used Rust 1.100.1, two Rayon threads
+and release optimisation level 2 with LTO off. Use the command above and
+vary `FC_FEEDBACK_H` and `FC_FEEDBACK_TARGETS` as shown. The pilot found
+92 persistent columns at h = 1 m and 110 at h = 0.5 m. The 32- and
+110-target searches on the finer grid produced no eligible mesh. On that
+grid, a geometry-only screen of smaller groups identified the top 16 and
+top 8 as candidates for separate flow checks.
+
+The weak count covers all wall columns below the 0.20 spacing ratio,
+including neighbours sharing moved core vertices. The percentages compare
+the peak defect at each run's selected cell/equation pairs against its own
+reference. Iterations are totals over the four or eight validation steps.
+
+| h (m) | Cells | Targets | Weak before → after | Peak change, Δt | Peak change, Δt/2 | Iterations, Δt | Iterations, Δt/2 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 23,217 | 32 | 432 → 388 | +13.39% | +5.03% | 49 → 47 | 68 → 66 |
+| 0.5 | 61,612 | 16 | 1,320 → 1,308 | -22.40% | +4.85% | 55 → 51 | 65 → 65 |
+| 0.5 | 61,612 | 8 | 1,320 → 1,316 | -22.07% | -6.69% | 55 → 51 | 65 → 65 |
+
+All reference and trial steps converged. Only the eight-target trial
+passed the short comparison at both step sizes. Its absolute changes in
+mean drag coefficient were below 0.00004, and peak global equation
+residuals changed by less than 1%. The 16-target trial failed the
+half-step local defect check. The coarser mesh also showed a 19.26%
+increase in the maximum global equation residual at the half step.
+
+The three trials use different selected cells. These are local startup
+measurements on one geometry. Keep the baseline as the default and
+validate over longer windows before drawing conclusions about stability.
