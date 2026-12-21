@@ -155,6 +155,10 @@ format or the command layer. The Windows package carries the newest version's no
   gradient matrices, the face weights and geometry, each cell's neighbours), a 2D run no longer assembles the unused third
   momentum equation, and the hottest 3-vector sums are written out. The lid-driven cavity 64 x 64 at Re 1000 on one thread
   went from 28 s to about 15 s with the same 2427 iterations.
+- **Each finite-volume iteration does less work, results unchanged to the last bit.** The three velocity gradients are
+  made in one pass over the faces, the face fluxes of the pressure step and the k-ω SST model's cell loops run on the
+  solver's thread team, and the dense factorisation of the multigrid's coarsest level is done row by row in blocks of four
+  rows (the same sums in the same order, twice as fast: 4.9 instead of 9.8 ms for 500 rows).
 - **The finite-volume solver's CPU threads wait less.** The hot loops (matrix products, the conjugate-gradient and BiCGStab
   vector work, the multigrid cycle and its set-up, gradients, matrix assembly) now run on a fixed team of threads per run that
   stays awake between loops, instead of handing every loop to the general thread pool. Each thread takes the same block of
