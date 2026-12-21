@@ -32,7 +32,8 @@ struct Raw {
     names: HashMap<(u32, i64), String>,
 }
 
-/// Read a Gmsh mesh. `thickness` is the extrusion depth used if the file is 2D.
+/// Read a Gmsh mesh. `thickness` is the extrusion depth used if the file is 2D. The cells are
+/// renumbered when their order in the file scatters neighbours ([`crate::renumber::if_better`]).
 pub fn read(path: &Path, thickness: f64) -> Result<PolyMesh, MeshError> {
     let bytes =
         std::fs::read(path).map_err(|e| MeshError::Io(format!("{}: {e}", path.display())))?;
@@ -46,7 +47,8 @@ pub fn read(path: &Path, thickness: f64) -> Result<PolyMesh, MeshError> {
             path.display()
         ))
     })?;
-    parse(&text, thickness)
+    // the cells in an order that keeps neighbours' numbers close, when the file's order does not
+    crate::renumber::if_better(parse(&text, thickness)?)
 }
 
 /// How many bytes of a file's start the format check looks at.

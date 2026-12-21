@@ -49,6 +49,7 @@ pub mod periodic;
 pub mod polyhedral;
 pub mod progress;
 pub mod quality;
+pub mod renumber;
 pub mod search;
 pub mod snap;
 pub mod tetmesh;

@@ -155,6 +155,11 @@ format or the command layer. The Windows package carries the newest version's no
   gradient matrices, the face weights and geometry, each cell's neighbours), a 2D run no longer assembles the unused third
   momentum equation, and the hottest 3-vector sums are written out. The lid-driven cavity 64 x 64 at Re 1000 on one thread
   went from 28 s to about 15 s with the same 2427 iterations.
+- **An imported Gmsh mesh is renumbered when its cell order scatters neighbours.** The cells are put in reverse
+  Cuthill–McKee order (neighbours get close numbers, so the solver's reads stay in the cache) when that at least halves the
+  mean distance between neighbours' numbers; FluidCraft's own meshes already come in a local order and are left alone. The
+  DFG cylinder's Gmsh mesh went from a mean distance of 1 547 cells to 94 and ran about 13 % faster on one thread in the
+  cloud. Results on such a mesh change in the last digits, as with any other cell order.
 - **Each finite-volume iteration does less work, results unchanged to the last bit.** The three velocity gradients are
   made in one pass over the faces, the face fluxes of the pressure step and the k-ω SST model's cell loops run on the
   solver's thread team, and the dense factorisation of the multigrid's coarsest level is done row by row in blocks of four
