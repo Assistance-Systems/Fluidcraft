@@ -210,9 +210,15 @@ pub fn for_parts(parts: usize, f: impl Fn(usize) + Sync) {
             let n = team.size();
             team.run(&|t: usize| {
                 let (a, b) = (t * parts / n, (t + 1) * parts / n);
-                let was = INSIDE.with(|i| i.replace(true));
+                // restored on unwind too, so a caught panic leaves this thread's team usable
+                struct Restore(bool);
+                impl Drop for Restore {
+                    fn drop(&mut self) {
+                        INSIDE.with(|i| i.set(self.0));
+                    }
+                }
+                let _restore = Restore(INSIDE.with(|i| i.replace(true)));
                 (a..b).for_each(&f);
-                INSIDE.with(|i| i.set(was));
             });
         }
     }
@@ -285,6 +291,23 @@ pub fn sum_chunks(n: usize, chunk: usize, f: impl Fn(std::ops::Range<usize>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_caught_panic_on_the_caller_keeps_the_team() {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        pool.install(|| {
+            assert_eq!(threads(), 2);
+            let r = std::panic::catch_unwind(|| {
+                for_parts(2, |p| {
+                    if p == 0 {
+                        panic!("part 0");
+                    }
+                })
+            });
+            assert!(r.is_err());
+            assert_eq!(threads(), 2);
+        });
+    }
 
     #[test]
     fn a_team_gives_the_serial_answer_on_any_number_of_threads() {
