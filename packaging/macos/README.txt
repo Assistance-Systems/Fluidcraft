@@ -39,6 +39,7 @@ What is where
                               claude mcp add fluidcraft -- "/full/path/to/fluidcraft-mcp"
   examples/               example cases
   documentation/          user guide and validation pages: open documentation/index.html
+  documentation/WHATS_NEW.txt   available features, experimental options and known limits
   VALIDATION.md           what is validated and what is not
   THIRD_PARTY_LICENSES.txt   licences of the open-source components in the programs
 

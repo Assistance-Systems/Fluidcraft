@@ -1374,15 +1374,13 @@ theirs from. Ctrl is ⌘ on a Mac.
 ### Download
 
 Ready-made packages for Windows, macOS and Linux are attached to each
-[release](https://github.com/Assistance-Systems/fluidcraft/releases). Unpack and run
-`fluidcraft-studio` (Windows: `fluidcraft-studio.exe`, macOS: `FluidCraft Studio.app`). Nothing
-needs to be compiled or installed.
+[release](https://github.com/Assistance-Systems/fluidcraft/releases). Windows offers
+a per-user installer and a portable ZIP. For a portable build, unpack it and run
+`fluidcraft-studio` on Linux, `fluidcraft-studio.exe` on Windows or `FluidCraft Studio.app`
+on macOS.
 
-* **Windows:** from version 0.11.0 the programs are signed by ASSISTANCE SYSTEMS AS (right-click
-  a program, then *Properties*, then *Digital Signatures*). SmartScreen may still say "Windows
-  protected your PC" about a program that few people have downloaded yet. Choose *More info*,
-  then *Run anyway*. Version 0.10.0 was not signed, so on Windows 11 with Smart App Control turned
-  on it may not start at all: Smart App Control has no *Run anyway* choice.
+* **Windows** users can check the installer or program under *Properties > Digital Signatures*.
+  The expected publisher for a signed release is ASSISTANCE SYSTEMS AS.
 * **macOS:** the app is not notarised yet. The first time, try to open it, then allow it under
   System Settings > Privacy & Security > Open Anyway.
 * **Linux:** needs a Vulkan driver (Mesa or the NVIDIA driver) and `libxkbcommon-x11`, which
@@ -1847,6 +1845,19 @@ goes to the Output ("mesh "Imported mesh": 1.24 M cells, extents X 36.0 m, Y 17.
 its solver at each run: its check gives its grids, the finest cell size, the cells of all levels
 and the memory the solver needs. When the generated mesh a run would use fails a check, the run's
 preflight says so as a warning, naming each failing check and its limit.
+
+**Inspecting a volume jump in 0.13.** In the mesh scene, select **Colour by > Volume
+change > Histogram and worst volume pair**. The histogram counts cells across the whole
+mesh. Choose **Inspect pair in 3D** to see both neighbours and their shared face.
+**Back to mesh** returns to the previous view.
+
+**Experimental mesh generation.** Save a copy of your case first. For a trimmed automated
+mesh, **Adaptive mesh quality** is off by default. Turn it on next to the mesher choice
+and generate the mesh again. The advisor can suggest this option. You decide when to
+regenerate. Inspect the wall coverage and **Last layer to the cell above**. Compare
+convergence and your target quantity, such as drag, at the same time step and end time.
+To go back, turn the option off and regenerate. The research branch's automatic pressure
+damping and solver-guided prism edits are excluded from this version.
 
 **Finding the bad cells.** The Quality section lists the **Worst cells** of each quality number
 (the five with the largest non-orthogonality, skewness and aspect ratio, the smallest volume
