@@ -191,3 +191,49 @@ per-window gate above, these measurements would reject the candidate.
 During the added full steps the trial needed two more iterations and
 its peak rose slightly. During the added half steps the reduction was
 below 5%. Keep the original mesh as the default.
+
+## 30-window sphere comparison
+
+Keep the original mesh for this case. Only window 1 of 30 passed at
+both step sizes. The experiment completed and returned
+`recommend candidate=false`. A passing test process means the comparison
+ran to completion.
+
+The [window data](mesh-feedback-long.csv) come from `be80a73` using
+`--feedback-long` with the settings above. The build used Rust 1.100.1
+on Linux, two Rayon threads, release optimisation level 2, 16 codegen
+units and LTO off. Both meshes had 61,612 cells. The eight selected
+triples matched the list above. The number of weak transitions fell
+from 1,320 to 1,316. All 18 pilot steps on each mesh converged.
+
+| Dimensionless step | Validation steps | Windows passed | Outer iterations, original → trial | Peak defect change | Unconverged steps, original → trial |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.01 | 7–126 | 2/30 | 1,067 → 1,289 | +8.01% | 0 → 1 |
+| 0.005 | 13–252 | 1/30 | 1,516 → 1,519 | −6.69% | 0 → 0 |
+
+The full-step trial reached 200 outer iterations at step 21, while the
+reference converged in 11. The largest global residual was pressure
+(1.0663e-5). Among the eight targets the largest defect was in the
+pressure equation of cell 24357. This locates the peak without identifying
+its cause. The next step converged. Excluding step 21 from both meshes
+leaves 1,056 versus 1,089 iterations.
+
+An independent restart with `FC_FEEDBACK_VALIDATION=16` reproduced the
+first four windows, including the failed step. The four time histories,
+the target list and the window summary matched the corresponding rows
+of the long run byte for byte.
+
+The half-step maximum on each mesh occurred at step 13, the first
+validation step. Excluding the first window changes the peak difference
+from −6.69% to +0.02%. The early reduction did not persist. These
+measurements cover one sphere and a short physical interval. They do
+not establish accuracy or long-term drag statistics.
+
+In the CSV, peak change is 100 × (trial / reference − 1) for the
+maximum defect among the same eight targets in each window. Values are
+rounded for display. The checks use the unrounded values. Multiple
+failures are joined by `+`. The codes in this run are `defect` for
+insufficient peak reduction, `outer` for extra iterations, `global`
+for excess global equation residual and `convergence` for a missed
+convergence criterion. Each row is evaluated on its own. An earlier
+convergence failure still vetoes the final recommendation.
