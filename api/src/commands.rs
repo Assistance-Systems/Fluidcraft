@@ -249,6 +249,8 @@ fn setup_commands() -> Vec<CommandSpec> {
                 }
                 _ => None,
             };
+            // the fluid goes inside the parts, or back around them
+            let turned = crate::inside::before(s, &e)?;
             let d = s.case.setup.apply(e).map_err(bad)?;
             if let Some(f) = follow {
                 s.case.setup.apply(f).map_err(bad)?;
@@ -260,7 +262,12 @@ fn setup_commands() -> Vec<CommandSpec> {
             }
             s.case.sync_solver_from_physics();
             s.push_criteria();
-            Ok(json!({"node": d.node, "changes": d.changes, "issues": issues(s)}).into())
+            let mut out = json!({"node": d.node, "changes": d.changes});
+            if let Some(told) = turned {
+                crate::inside::after(s, told, &mut out);
+            }
+            out["issues"] = issues(s);
+            Ok(out.into())
         },
     )
 }
@@ -710,6 +717,7 @@ pub fn registry() -> &'static [CommandSpec] {
         v.extend(crate::acoustics::commands());
         v.extend(crate::meshzones::commands());
         v.extend(crate::partsurf::commands());
+        v.extend(crate::inside::commands());
         v.extend(crate::blades::commands());
         v.extend(crate::ventilation::commands());
         v.extend(crate::broadband::commands());
@@ -3427,6 +3435,22 @@ pub(crate) fn stl_part(name: &str, stl: &Path, scale: f64) -> fluidcraft::parts:
     // a scale that is no unit is one too: about the origin, as the file's coordinates are
     let placement = if unit.is_some() { Placement::centred() } else { Placement { scale, ..Placement::default() } };
     Part { name: name.into(), source: PartSource::Discrete { file: stl.to_path_buf(), unit: unit.unwrap_or(LengthUnit::M), solid: None }, placement, surface_ops: vec![], feature_angle: fluidcraft::parts::auto_feature_angle() }
+}
+
+/// Make the case's one STL part a part of its own, and say so; `None` when it has none.
+pub(crate) fn keep_stl_part(s: &mut Session) -> Result<Option<String>, ApiError> {
+    let stl = s.case.tunnel.stl.clone();
+    if !s.case.tunnel.parts.is_empty() || stl.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    let kept = stl_part(&stl_part_name(s), &stl, s.case.tunnel.scale);
+    let was = s.case.setup.parts.by_name(&kept.name).map(|p| p.surfaces.clone());
+    set_parts(s, vec![kept.clone()])?;
+    let mut note = format!("the case's STL part {} is a part of its own now, \"{}\"", stl.display(), kept.name);
+    if let Some(r) = kept_surface_follows(s, &kept, was) {
+        note.push_str(&format!("; {r}"));
+    }
+    Ok(Some(note))
 }
 
 /// Make `parts` the case's parts and its geometry; when the geometry cannot be made, the

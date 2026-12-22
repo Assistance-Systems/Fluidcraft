@@ -58,7 +58,7 @@ pub enum SurfaceOp {
 }
 
 fn opening() -> String {
-    "Opening".into()
+    SurfaceOp::OPENING.into()
 }
 
 fn is_opening(name: &String) -> bool {
@@ -66,6 +66,9 @@ fn is_opening(name: &String) -> bool {
 }
 
 impl SurfaceOp {
+    /// What the lids on openings are called unless you name them.
+    pub const OPENING: &'static str = "Opening";
+
     /// Whether the operation names `surface`.
     pub fn names(&self, surface: &str) -> bool {
         match self {

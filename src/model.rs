@@ -7,7 +7,7 @@
 //! only the tunnel's parts change, the setup's parts and the surfaces of its boundaries follow
 //! them, and nothing else is made again.
 
-use crate::case::{automatic_criteria, converged_default, limits_run, Basis, Case, MeshKind, MeshSpec, Monitor, Normalisation, PolySource, RansModel, RunKind, SolverMethod, SolverSpec, StopCriterion, StopKind, TimeScheme};
+use crate::case::{automatic_criteria, converged_default, limits_run, Basis, Case, Kind, MeshKind, MeshSpec, Monitor, Normalisation, PolySource, RansModel, Report, ReportKind, RunKind, SolverMethod, SolverSpec, StopCriterion, StopKind, TimeScheme};
 use crate::solver::Face;
 use crate::tunnel::{TunnelFaces, TunnelOpts};
 use fluidcraft_case::provenance::Provenance;
@@ -393,6 +393,17 @@ fn made_inside(parts: &[crate::parts::Part], setup: Option<&Setup>) -> Result<st
     crate::inside::inside(&placed, std::path::Path::new("."))
 }
 
+/// The reports and plots a case starts with, but for its residuals: [`Case::from_tunnel`]'s for the
+/// flow around its parts, and those of a flow inside them.
+fn starting_reports(inside: bool) -> (Vec<Report>, Vec<Monitor>) {
+    if !inside {
+        let c = Case::from_tunnel(TunnelOpts::default());
+        return (c.reports.0, c.monitors.0.into_iter().filter(|m| !m.residuals).collect());
+    }
+    let drop = ReportKind::PressureDrop { from: vec![], to: vec![], pressure: Default::default(), weighting: Default::default() };
+    (vec![Report::new("Pressure drop", drop)], vec![Monitor::of("Pressure drop monitor", &["Pressure drop"])])
+}
+
 const INLET: &str = "Inlet";
 const OUTLET: &str = "Outlet";
 const SYMMETRY: &str = "Symmetry";
@@ -603,6 +614,52 @@ impl Case {
     /// made.
     pub fn inside(&self) -> Option<Result<std::sync::Arc<crate::inside::Inside>, String>> {
         self.fluid_inside().then(|| made_inside(&self.tunnel.parts, Some(&self.setup)))
+    }
+
+    /// Bring the reports and plots a case starts with in step with where its fluid is: the forces
+    /// on the part for a flow around it, the pressure the flow loses on its way for one inside it.
+    /// Those of the other kind go while they are as the case started with them and nothing of yours
+    /// uses them. Returns what came and went, in words.
+    pub fn fit_reports(&mut self) -> Vec<String> {
+        let inside = self.fluid_inside();
+        let ((old, old_plots), (new, new_plots)) = (starting_reports(!inside), starting_reports(inside));
+        let mut gone = vec![];
+        for r in &old {
+            let Some(i) = self.reports.find(&r.name).filter(|&i| self.reports.0[i] == *r && !self.report_is_used(i, &old_plots)) else { continue };
+            self.reports.remove(i);
+            gone.push(r.name.clone());
+        }
+        let reports = &self.reports;
+        for m in self.monitors.0.iter_mut().filter(|m| old_plots.contains(m)) {
+            m.reports.retain(|r| reports.find(r).is_some());
+        }
+        self.monitors.0.retain(|m| !m.reports.is_empty() || !old_plots.iter().any(|o| Monitor { reports: vec![], ..o.clone() } == *m));
+        let mut came = vec![];
+        for (k, r) in new.into_iter().enumerate().filter(|(_, r)| self.reports.find(&r.name).is_none()).collect::<Vec<_>>() {
+            came.push(r.name.clone());
+            self.reports.0.insert(k.min(self.reports.len()), r);
+        }
+        for (k, m) in new_plots.into_iter().enumerate().filter(|(_, m)| self.monitors.find(&m.name).is_none()).collect::<Vec<_>>() {
+            self.monitors.0.insert(k.min(self.monitors.len()), m);
+        }
+        let list = |n: &[String]| (if n.len() == 1 { "report " } else { "reports " }).to_string() + &n.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
+        match (came.is_empty(), gone.is_empty()) {
+            (true, true) => vec![],
+            (false, true) => vec![format!("{} added", list(&came))],
+            (true, false) => vec![format!("{} removed", list(&gone))],
+            (false, false) => vec![format!("{} in place of {}", list(&came), list(&gone))],
+        }
+    }
+
+    /// Whether anything but the plots `plots` names report `i`: what follows it when it is renamed.
+    fn report_is_used(&self, i: usize, plots: &[Monitor]) -> bool {
+        let mut c = self.clone();
+        if c.rename(Kind::Report, i, "\u{2026}").is_err() {
+            return true;
+        }
+        let others = |c: &Case| c.reports.iter().enumerate().filter(|(k, _)| *k != i).map(|(_, r)| r.clone()).collect::<Vec<_>>();
+        let plot = c.monitors.iter().zip(self.monitors.iter()).any(|(a, b)| a != b && !plots.contains(b));
+        plot || others(&c) != others(self) || c.stopping != self.stopping || c.bindings != self.bindings
     }
 
     /// True when the lattice Boltzmann solver runs region `name`: the wind tunnel's region.

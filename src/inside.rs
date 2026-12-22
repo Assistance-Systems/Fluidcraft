@@ -15,6 +15,7 @@
 
 use crate::geometry::{add, cross, dot, sub, V3};
 use crate::parts::{Part, PartSource, Side};
+use fluidcraft_case::setup::{Boundary, BoundaryKind};
 use fluidcraft_mesh::search::SurfaceIndex;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -73,6 +74,9 @@ pub struct Opening {
     pub normal: V3,
     /// m².
     pub area: f64,
+    /// Its hydraulic diameter, four times the area over the length of its rim, m: the diameter of
+    /// a round opening.
+    pub diameter: f64,
 }
 
 impl Inside {
@@ -82,13 +86,15 @@ impl Inside {
         let mut out: Vec<Opening> = vec![];
         for p in self.pieces.iter().filter(|p| p.role == Role::Opening) {
             let (centre, out_of, area) = middle(&p.tris);
+            let rim = rim(&p.tris);
             match out.iter_mut().find(|o| o.name == p.name) {
                 // lids of two hollows on one surface
                 Some(o) => {
                     o.centre = scale(add(scale(o.centre, o.area), scale(centre, area)), 1.0 / (o.area + area));
+                    o.diameter = 4.0 * (o.area + area) / (4.0 * o.area / o.diameter + rim);
                     o.area += area;
                 }
-                None => out.push(Opening { name: p.name.clone(), centre, normal: scale(out_of, -1.0), area }),
+                None => out.push(Opening { name: p.name.clone(), centre, normal: scale(out_of, -1.0), area, diameter: 4.0 * area / rim }),
             }
         }
         let (lo, hi) = self.bounds();
@@ -107,6 +113,11 @@ impl Inside {
             }
         }
         (lo, hi)
+    }
+
+    /// How many bodies stand in the fluid.
+    pub fn bodies(&self) -> usize {
+        self.solids.iter().filter(|s| s.iter().all(|&k| self.pieces[k].role == Role::Wall)).count()
     }
 
     /// The area of the walls around the fluid, m² (of the volumes one by one; not of bodies in it).
@@ -129,6 +140,20 @@ fn middle(tris: &[[V3; 3]]) -> (V3, V3, f64) {
     }
     let l = dot(normal, normal).sqrt();
     (scale(centre, if area > 0.0 { 1.0 / area } else { 0.0 }), scale(normal, if l > 0.0 { 1.0 / l } else { 0.0 }), area)
+}
+
+/// The length of the edges only one of the triangles has.
+fn rim(tris: &[[V3; 3]]) -> f64 {
+    let mut edges: std::collections::HashMap<[[u64; 3]; 2], (f64, usize)> = Default::default();
+    for t in tris {
+        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            let mut ends = [a, b].map(|p| p.map(f64::to_bits));
+            ends.sort_unstable();
+            let d = sub(b, a);
+            edges.entry(ends).or_insert((dot(d, d).sqrt(), 0)).1 += 1;
+        }
+    }
+    edges.values().filter(|(_, n)| *n == 1).map(|(l, _)| l).sum()
 }
 
 fn scale(a: V3, k: f64) -> V3 {
@@ -175,6 +200,26 @@ pub fn inside(parts: &[Part], base: &Path) -> Result<Arc<Inside>, String> {
         l.insert(0, (key, made.clone()));
     }
     made
+}
+
+/// Whether the fluid inside `part` is in its hollows, so that its openings need lids: it has an
+/// opening, or a closed hollow that takes up most of it (a tank's; the void a body leaves in a
+/// volume of fluid is small), and none of its surfaces is named as an inlet, an outlet or a plane
+/// of symmetry, which only a part that is the fluid itself has.
+pub fn wants_lids(part: &Part, base: &Path) -> Result<bool, String> {
+    let closed = part.surface_ops.iter().any(|o| matches!(o, crate::surfaceops::SurfaceOp::CloseOpenings { .. }));
+    if closed || matches!(part.source, PartSource::Buildings { .. }) {
+        return Ok(false);
+    }
+    let s = part.whole(base)?;
+    let own = |g: &str| g.strip_prefix(&part.name).and_then(|g| g.strip_prefix('/')).unwrap_or(g).to_string();
+    if s.groups.iter().any(|g| !matches!(Boundary::for_mesh_surface(&own(g), "", 1.0).kind, BoundaryKind::Wall { .. })) {
+        return Ok(false);
+    }
+    let found = fluidcraft_mesh::hollow::find(&s.tris);
+    let Some(largest) = found.hollows.first() else { return Ok(false) };
+    let hollow: f64 = found.hollows.iter().map(|h| h.volume).sum();
+    Ok(!largest.openings.is_empty() || hollow > crate::parts::volume(&s.tris).abs())
 }
 
 /// One part, made.

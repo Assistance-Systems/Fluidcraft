@@ -296,6 +296,10 @@ fn known(id: &str, p: &Value, out: Option<&Value>) -> Option<String> {
         "part.surface.rename" => format!("rename surface {}/{} to {}", s(p, "part")?, s(p, "from")?, quoted(s(p, "to")?)),
         "part.surface.split" => format!("split surface {}/{}", s(p, "part")?, s(p, "surface")?),
         "part.surface.combine" => format!("combine surfaces of part {} into {}", quoted(s(p, "part")?), quoted(s(p, "into")?)),
+        "part.surface.close_openings" => match p.get("remove").and_then(Value::as_bool) {
+            Some(true) => format!("take the lids off part {}", quoted(s(p, "part")?)),
+            _ => format!("close the openings of part {}", quoted(s(p, "part")?)),
+        },
         "part.feature_angle" => format!("change the feature angle of part {}", quoted(s(p, "part")?)),
         "initial.set" => format!("change the initial conditions of physics {}", quoted(s(p, "physics")?)),
         "region.initial" => match p.get("initial").filter(|v| !v.is_null()) {
