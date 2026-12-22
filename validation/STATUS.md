@@ -4,7 +4,7 @@
 Which cases have been run, with what result, and which need a new run because the code they
 depend on has changed since. The full history is `results/validation_runs.jsonl`.
 
-**226 cases: 7 up to date, 218 stale, 1 never run.**
+**226 cases: 9 up to date, 216 stale, 1 never run.**
 
 *Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The "Declared" column is the status the case claims in its case.toml; "Last run" is the ledger.
 
@@ -94,12 +94,12 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-flat-plate-ske | flat-plate-boundary-layer | finite volume, turbulence model ske | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-flat-plate-sst | flat-plate-boundary-layer | finite volume, turbulence model sst | validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | fv-gallium-melting-gau-viskanta | gallium-melting-gau-viskanta | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-gas-case-coupling | gas-case-coupling | finite volume | partial | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
+| fv-gas-case-coupling | gas-case-coupling | finite volume | partial | up to date | PASS | quick | 0.13.0 | 2026-12-22 13:27:00 | e3c467f | eece97b5-d28 |
 | fv-gas-exact-flows | gas-exact-flows | finite volume | verified | up to date | PASS | quick | 0.13.0 | 2026-12-22 13:16:51 | b394b85 | eece97b5-d28 |
 | fv-gas-flat-plate-laminar | compressible-flat-plate-boundary-layer | finite volume, pressure-based gas, laminar | partial | up to date | PASS | standard | 0.13.0 | 2026-12-22 13:24:49 | 2084cba | eece97b5-d28 |
 | fv-gas-flat-plate-sst | compressible-flat-plate-boundary-layer | finite volume, pressure-based gas, sst | partial | up to date | PASS | standard | 0.13.0 | 2026-12-22 13:24:49 | 2084cba | eece97b5-d28 |
 | fv-gas-low-mach-limit | gas-low-mach-limit | finite volume | validated | up to date | PASS | quick | 0.13.0 | 2026-12-22 13:16:51 | b394b85 | eece97b5-d28 |
-| fv-gas-nozzle | gas-nozzle | finite volume | validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
+| fv-gas-nozzle | gas-nozzle | finite volume | validated | up to date | PASS | quick | 0.13.0 | 2026-12-22 13:27:00 | e3c467f | eece97b5-d28 |
 | fv-heated-cavity | heated-cavity | finite volume | validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | fv-heated-channel | heated-channel | finite volume | validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | fv-heated-pipe-variable-properties | heated-pipe-variable-properties | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
