@@ -86,8 +86,10 @@ fn gpu_for(ctx: &Arc<GpuContext>, s: &TwoPhase, p: Precision) -> GpuTwoPhase {
 fn tight(base: Settings, p: Precision) -> Settings {
     Settings {
         pressure_tolerance: match p {
-            Precision::F64 => 1e-13,
-            Precision::F32 => 2e-6,
+            // tight, because with prism layers thinned to an eighth of their height the Courant number of the
+            // thinnest cells magnifies what a solve leaves (at 1e-13 and 2e-6 the two differed by 3e-8 and fivefold)
+            Precision::F64 => 1e-14,
+            Precision::F32 => 2e-7,
         },
         pressure_final_rel_tol: 0.0,
         corrector_rel_tol: 0.0,
