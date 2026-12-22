@@ -214,6 +214,10 @@ format or the command layer. The Windows package carries the newest version's no
   (the others kept theirs). The DES backstep (`fv-ddes-backstep`) that shows what it does in a shear layer is not run yet. See [LES and DES](docs/models/les-des.md).
 
 ### Fixed
+- **Refinement that would miss the part is refused.** The refinement boxes of the lattice
+  Boltzmann solver stay clear of the domain's sides, the floor included, and only the finest has
+  the part in it. A part on the floor, such as buildings on their ground, lay under it: the run
+  went on with no drag and the wind as if nothing stood there. Preflight and the run now say so.
 - **A restart of a transient run with the density-based solver continues with the right Runge–Kutta step count.** The checkpoint stored the number of time steps the run had taken
   where the solver's count of Runge–Kutta steps belongs, so a restarted transient run (and a transient case read from a checkpoint) started its count from the wrong number and was not the run it
   continued. The checkpoint now carries both (older checkpoints are read as before). The new test `a_transient_case_runs_the_sod_shock_tube_through_the_solver_contract`

@@ -569,7 +569,34 @@ fn refine_regions(base: Grid, lo: [f64; 3], hi: [f64; 3], l: f64, levels: usize,
         regions.push(r);
         grids.push(p);
     }
+    if levels > 0 {
+        holds_part(&p, lo, hi, sponge)?;
+    }
     Ok((regions, grids))
+}
+
+/// Refuse boxes whose finest grid does not hold the part spanning `lo..hi`: only that level has
+/// the part in it, so what lies outside is neither in the flow nor in the forces. The outermost
+/// layer of cells is filled from the coarser grid, so the part must lie inside it. A box is cut
+/// short at the damping layer's distance from every side of the domain, a floor without one too.
+fn holds_part(finest: &Grid, lo: [f64; 3], hi: [f64; 3], sponge: usize) -> Result<(), String> {
+    const SIDES: [[&str; 2]; 3] = [["upstream of", "downstream of"], ["beyond the −Y side of", "beyond the +Y side of"], ["below", "above"]];
+    let d = finest.dims();
+    for a in 0..3 {
+        let last = finest.origin[a] + (d[a] - 1) as f64 * finest.dx;
+        let side = if lo[a] <= finest.origin[a] {
+            SIDES[a][0]
+        } else if hi[a] >= last {
+            SIDES[a][1]
+        } else {
+            continue;
+        };
+        return Err(format!(
+            "grid refinement cannot hold the part: it reaches {side} the finest refinement box, which stays {} coarse cells clear of the domain's sides (the floor too), so the flow and the forces would miss it. Turn the refinement off (with more cells across for a finer grid), or give the domain more room on that side",
+            sponge + 2
+        ));
+    }
+    Ok(())
 }
 
 /// The grid of every level for a part of `size` (m), coarsest first, without building
@@ -778,8 +805,13 @@ impl TunnelCase {
 
     /// [`TunnelCase::precursor`] with the kind of failure kept (see [`SetupError`]).
     fn precursor_setup(mesh: TriMesh, o: &TunnelOpts, gpu: bool) -> Result<Option<TunnelCase>, SetupError> {
-        let Some(po) = o.precursor() else { return Ok(None) };
+        let Some(mut po) = o.precursor() else { return Ok(None) };
         let (lo, hi) = mesh.aabb();
+        // its coarser grid keeps the boxes further from the sides than the full run's: where
+        // they would miss the part, the simplified run goes without them
+        if level_grids(std::array::from_fn(|a| (hi[a] - lo[a]) * po.scale), &po).is_err() {
+            po.refinement = RefineOpts::default();
+        }
         let u_lat = lattice_speed(&po, std::array::from_fn(|a| hi[a] - lo[a]));
         TunnelCase::build(mesh, &po, gpu, Some(o.precursor_re_cap(u_lat)), None).map(Some)
     }
@@ -2057,6 +2089,50 @@ mod tests {
         assert!(s.force.iter().all(|v| v.is_finite()) && s.force[0] > 0.0, "{:?}", s.force);
         // the floor's inlet lifts the ball, the free stream pushes it back
         assert!(s.force[2] > 0.0, "{:?}", s.force);
+    }
+
+    /// The refinement boxes stay clear of the damping layer at the tunnel's sides, the floor
+    /// included, so none holds a part standing on the floor: that must be refused. Before, the
+    /// finest level (the only one with the part in it) lay above it and the run reported no drag.
+    #[test]
+    fn a_part_the_refinement_boxes_cannot_hold_is_refused() {
+        // a slab from the floor (at z = 0) up, or floating at z
+        let slab = |z: f64, h: f64| box_tris([0.0, 0.0, z], [1.0, 1.0, z + h]);
+        let mut faces = TunnelFaces::legacy(10.0);
+        faces.kinds[2][0] = Face::Wall;
+        let domain = fluidcraft_case::setup::Domain::part_lengths([2.0, 5.0, 1.5, 1.5, 0.0, 3.0]);
+        let opts = |levels| {
+            let refinement = RefineOpts { mode: if levels == 0 { RefineMode::Off } else { RefineMode::Fixed }, levels, wake: 1.0, ..Default::default() };
+            TunnelOpts { cells: 32, flow_throughs: 0.05, refinement, faces: Some(faces.clone()), domain: Some(domain.clone()), ..Default::default() }
+        };
+        let uniform = TunnelCase::new(TriMesh::new(slab(0.0, 0.5)), &opts(0), false).unwrap().advance(20).force;
+        assert!(uniform[0] > 0.0, "{uniform:?}");
+        // wholly under the finest box (all drag lost), and one slab there with another the box
+        // holds (part of the drag lost)
+        let under = [(1, slab(0.0, 0.5)), (2, slab(0.0, 0.75)), (1, [slab(0.0, 0.25), slab(1.75, 0.25)].concat())];
+        for (levels, tris) in under {
+            let refused = TunnelCase::new(TriMesh::new(tris.clone()), &opts(levels), false).map(|mut c| c.advance(20).force);
+            let why = refused.expect_err("a run whose drag misses the slab on the floor");
+            assert!(why.contains("refinement") && why.contains("below"), "{why}");
+            assert_eq!(lattice_mesh(TriMesh::new(tris.clone()), &opts(levels)).err().as_ref(), Some(&why));
+            let (lo, hi) = TriMesh::new(tris).aabb();
+            assert_eq!(level_grids(std::array::from_fn(|a| hi[a] - lo[a]), &opts(levels)).err(), Some(why));
+        }
+    }
+
+    /// The simplified run's boxes stay further from the floor than the full run's: it runs
+    /// without them rather than refusing a case the full run can do.
+    #[test]
+    fn a_precursor_whose_boxes_miss_the_part_runs_without_them() {
+        let mut faces = TunnelFaces::legacy(10.0);
+        faces.kinds[2][0] = Face::Wall;
+        let domain = fluidcraft_case::setup::Domain::part_lengths([2.0, 5.0, 2.5, 2.5, 1.0, 3.0]);
+        let refinement = RefineOpts { mode: RefineMode::Fixed, levels: 1, wake: 1.0, ..Default::default() };
+        let init = InitOpts { mode: InitMode::Precursor, ..Default::default() };
+        let o = TunnelOpts { cells: 16, flow_throughs: 0.05, refinement, faces: Some(faces), domain: Some(domain), init, ..Default::default() };
+        let plate = || TriMesh::new(box_tris([0.0; 3], [1.0, 1.0, 0.25]));
+        assert_eq!(TunnelCase::new(plate(), &o, false).unwrap().levels(), 2);
+        assert_eq!(TunnelCase::precursor(plate(), &o, false).unwrap().unwrap().levels(), 1);
     }
 
     /// A wind profile over ground with roughness 0.5 m, wind 10 m/s at 10 m.

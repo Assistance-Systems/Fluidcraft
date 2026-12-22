@@ -201,7 +201,7 @@ struct Forces {
 }
 
 fn forces(v: &[[f64; 3]]) -> Forces {
-    assert!(v.len() >= 2 && v.len() % 2 == 0);
+    assert!(v.len() >= 2 && v.len().is_multiple_of(2));
     let avg = |a: &[[f64; 3]], i: usize| a.iter().map(|c| c[i]).sum::<f64>() / a.len() as f64;
     let mean = avg(v, 0);
     let (left, right) = v.split_at(v.len() / 2);
@@ -412,7 +412,7 @@ fn transient_sphere() {
             && w.outer > 0
             && w.warmup > 0
             && w.samples >= 2
-            && w.samples % 2 == 0
+            && w.samples.is_multiple_of(2)
             && w.warmup.checked_add(w.samples).is_some()
     );
     let mut summary = report(&format!("transient-summary-dt{}.csv", w.dt_star));

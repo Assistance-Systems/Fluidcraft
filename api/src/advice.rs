@@ -1352,6 +1352,7 @@ impl Session {
     fn issues_for(&self, f: &Facts) -> Vec<CaseIssue> {
         let mut v = self.case.issues();
         v.extend(fluidcraft_advisor::advise(f));
+        v.extend(self.refinement_issue());
         fluidcraft_advisor::apply_accepted(v, &self.case.accepted)
     }
 
@@ -1362,6 +1363,18 @@ impl Session {
         let stale = crate::mesh::status(&self.case, self.case_path.as_deref(), self.part_box(), &self.case.solver.mesh).ok().and_then(|st| crate::mesh::stale_issue(&st));
         v.extend(stale);
         v
+    }
+
+    /// An error when the lattice's refinement boxes cannot be laid out around the part, such as
+    /// for a part standing on the floor: the run would refuse to start with the same words.
+    fn refinement_issue(&self) -> Option<CaseIssue> {
+        let part = self.part.as_ref()?;
+        let o = self.case.tunnel_opts();
+        if o.refinement.is_off() || !matches!(self.case.solver.method, fluidcraft::case::SolverMethod::Lbm { .. }) {
+            return None;
+        }
+        let e = fluidcraft::tunnel::level_grids(part.size.map(|v| v * o.scale), &o).err()?;
+        Some(CaseIssue::error(fluidcraft_case::issue::NodePath::new(&["tunnel", "refinement"]), e))
     }
 
     /// Where the case stands on the validity ladder.
