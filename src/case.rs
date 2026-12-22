@@ -4377,13 +4377,15 @@ impl Case {
         toml::to_string(&f).map_err(io::Error::other)
     }
 
+    /// Write the case to `path`. The file there is replaced only once the whole new one is on the
+    /// disk, so a save that fails (a full disk, a network folder that went away) leaves it as it was.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let given = path.parent().unwrap_or(Path::new(""));
         let base = if given.as_os_str().is_empty() { Path::new(".") } else { given };
         // the paths under the case file's folder are written relative to it, as `load` takes them from it,
         // so the folder can be moved or copied
         let absolute = std::path::absolute(base).unwrap_or_else(|_| base.to_path_buf());
-        fs::write(path, self.to_toml_in(&[absolute.as_path(), given])?)?;
+        fluidcraft_case::restart::write_atomic(path, self.to_toml_in(&[absolute.as_path(), given])?.as_bytes())?;
         // the file tables' copies go beside the case file, so the case stays portable
         for t in self.tables.iter().filter(|t| t.extract.is_none() && !t.rows.is_empty()) {
             t.write_copy(base)?;
