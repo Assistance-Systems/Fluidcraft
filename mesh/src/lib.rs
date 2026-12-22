@@ -37,6 +37,7 @@ pub mod features;
 pub mod foam;
 pub mod geom;
 pub mod gmsh;
+pub mod hollow;
 pub mod iges;
 pub mod implicit;
 pub mod interface;
