@@ -8,6 +8,7 @@
 //! stable with it on, in the case of water within a few per cent of the run without it.
 //!
 //! `cargo test --release -p fluidcraft-fv --test vof_full_viscous_stress -- --nocapture` prints the numbers.
+#![allow(clippy::needless_range_loop)]
 
 use fluidcraft_case::setup::templates::{free_fall_lifeboat, Lifeboat};
 use fluidcraft_fv::vof::case::free_surface_run;

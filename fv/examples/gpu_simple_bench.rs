@@ -75,6 +75,9 @@ impl Case {
     }
 }
 
+/// Velocity components, pressure and turbulence fields.
+type Fields = (Vec<Vec<f64>>, Vec<f64>, Vec<Vec<f64>>);
+
 fn make(case: Case, n: usize) -> Simple {
     match case {
         Case::Cavity => {
@@ -263,7 +266,7 @@ fn main() {
         run.go(&ctx, &engines);
         return;
     }
-    println!("{:>9} {:>4}  {:<10} {:>10} {:>10} {:>9} {:>14} {:>10} {:>10}   {}", "cells", "n", "engine", "ms/iter", "1st ms", "setup s", "linear iters", "continuity", "diff", "split per iteration (ms)");
+    println!("{:>9} {:>4}  {:<10} {:>10} {:>10} {:>9} {:>14} {:>10} {:>10}   split per iteration (ms)", "cells", "n", "engine", "ms/iter", "1st ms", "setup s", "linear iters", "continuity", "diff");
     for &n in &sizes {
         let controls = |p: Option<Precision>| match (tight, p) {
             (false, _) => None,
@@ -278,7 +281,7 @@ fn main() {
             (true, Some(Precision::F32)) => Some(Controls { tolerance: 1e-7, rel_tol: 0.0, max_iter: 400 }),
             (true, _) => Some(Controls { tolerance: 1e-18, rel_tol: 0.0, max_iter: 4000 }),
         };
-        let mut reference: Option<(Vec<Vec<f64>>, Vec<f64>, Vec<Vec<f64>>)> = None;
+        let mut reference: Option<Fields> = None;
         let nc = case.cells(n);
         if cpu_on {
             let mut s = make(case, n);
@@ -369,7 +372,7 @@ fn main() {
             g.iterate();
             let ph = g.phase_times();
             g.profile = false;
-            let lin = format!("{:?}/{:?}", &info.momentum_iterations, &info.pressure_iterations[..info.pressure_solves]).replace(' ', "");
+            let lin = format!("{:?}/{:?}", info.momentum_iterations, &info.pressure_iterations[..info.pressure_solves]).replace(' ', "");
             println!(
                 "{nc:>9} {n:>4}  {:<10} {:>10.2} {:>10.2} {:>9.2} {:>14} {:>10.1e} {:>10}   momentum matrices {:.2}, momentum solves {:.2}, HbyA {:.2}, pressure matrices {:.2}, pressure solves {:.2}, correction {:.2}, turbulence {:.2}",
                 name,
@@ -468,7 +471,7 @@ impl Transient<'_> {
             self.scheme,
             if self.tight { "tight" } else { "with the production controls" }
         );
-        println!("{:>9} {:>4}  {:<10} {:>10} {:>12} {:>9} {:>9}  {}", "cells", "n", "engine", "ms/step", "ms/outer", "1st ms", "diff", "host per step (per outer iteration): submits, read-backs, passes, dispatches, writes");
+        println!("{:>9} {:>4}  {:<10} {:>10} {:>12} {:>9} {:>9}  host per step (per outer iteration): submits, read-backs, passes, dispatches, writes", "cells", "n", "engine", "ms/step", "ms/outer", "1st ms", "diff");
         for &n in self.sizes {
             let nc = self.case.cells(n);
             let controls = |p: Option<Precision>| match (self.tight, p) {
@@ -481,7 +484,7 @@ impl Transient<'_> {
                 (true, Some(Precision::F32)) => Some(Controls { tolerance: 1e-7, rel_tol: 0.0, max_iter: 400 }),
                 (true, _) => Some(Controls { tolerance: 1e-18, rel_tol: 0.0, max_iter: 4000 }),
             };
-            let mut reference: Option<(Vec<Vec<f64>>, Vec<f64>, Vec<Vec<f64>>)> = None;
+            let mut reference: Option<Fields> = None;
             if self.cpu_on {
                 let mut s = make(self.case, n);
                 s.start_transient(self.dt, self.scheme);

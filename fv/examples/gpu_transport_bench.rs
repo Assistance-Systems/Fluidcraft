@@ -145,7 +145,7 @@ fn main() {
     );
     let precisions: Vec<Precision> = [(Precision::F64, f64_on && ctx.f64), (Precision::F32, f32_on)].into_iter().filter(|(_, on)| *on).map(|(p, _)| p).collect();
     let dt = 0.01;
-    println!("{:>9} {:>4}  {:<10} {:>9} {:>9} {:>9} {:>7} {:>10}   {}", "cells", "n", "engine", "ms/step", "1st ms", "setup s", "iters", "diff", "split per step (ms)");
+    println!("{:>9} {:>4}  {:<10} {:>9} {:>9} {:>9} {:>7} {:>10}   split per step (ms)", "cells", "n", "engine", "ms/step", "1st ms", "setup s", "iters", "diff");
     for &n in &sizes {
         let m = FvMesh::new(BlockMesh::new([n, n, n], [0.0; 3], [1.0, 1.0, 1.0]).shape(CellShape::Hex).distort(0.1).build().unwrap());
         let nc = m.n_cells();

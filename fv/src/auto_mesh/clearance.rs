@@ -276,7 +276,7 @@ fn grid(plan: &MeshPlan, s: &Slot, offsets: &[f64]) -> Result<Grid, String> {
     }
     if [&x, &z, &lines[0], &lines[1]]
         .iter()
-        .any(|line| line.windows(2).any(|p| !(p[0] < p[1])))
+        .any(|line| line.windows(2).any(|p| p[0].partial_cmp(&p[1]) != Some(std::cmp::Ordering::Less)))
     {
         return Err("requested panel spacing is below coordinate precision".into());
     }

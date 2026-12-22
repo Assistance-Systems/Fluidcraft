@@ -9,6 +9,31 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+## [0.13.0] – 2026-12-22
+
+### Available in this alpha
+
+- Switch between **Model**, **Inspect** and **Focus** in Studio. The camera keeps its framing
+  when you resize a view or change projection. Opening a property for editing brings its panel back.
+- Inspect mesh quality before a run. In the mesh scene, choose **Colour by → Volume change →
+  Histogram and worst volume pair**, then **Inspect pair in 3D**. Check the actual spacing
+  from the last prism layer to the next cell in the mesh report.
+- The finite-volume solver reduces CPU work in matrix sweeps, gradients and face fluxes.
+  Gmsh imports can reorder cells for better memory locality, so cell IDs may change.
+- The Windows installer and portable ZIP contain the same tools. Studio can check for
+  updates. See the model-specific GPU additions and restrictions below.
+
+### Experimental and opt-in
+
+- **Adaptive mesh quality** is off by default for trimmed automated meshes. To try it,
+  keep a copy of your case, turn it on and regenerate. Compare cell count, wall coverage,
+  convergence and the quantity you care about on both meshes. A smaller volume jump alone
+  does not show that a force or a pressure drop is more accurate.
+- Core point balancing and subdivision require explicit Rust calls. Studio does not apply
+  them during a normal run. See the [geometry and time-step checks](docs/mesh-topology-transient.md).
+- Solver-guided changes to individual prism transitions and automatic damping of an
+  oscillating pressure correction remain research experiments outside this release.
+
 ### Added
 - **Windows installer.** Releases now carry `fluidcraft-<version>-windows-x64-setup.exe` next to the zip: it installs FluidCraft for your user only (no administrator rights) with Start-menu entries and an uninstaller, and is signed like the programs. The zip stays as the portable version.
 - **Studio tells you when a newer version is out.** At start it asks GitHub for the latest release (a plain request for a public page, with no data about you or your cases) and shows a note with Download, Later and Skip this version. Settings > Appearance > Updates switches it off and has Check now; Ctrl+K has Check for updates. The request uses the system `curl`, so no HTTP library was added.
@@ -176,12 +201,10 @@ format or the command layer. The Windows package carries the newest version's no
   from 1.2/1.5/1.9 to 1.6/2.1/2.4 times. So a run whose CPU threads are automatic now takes one thread below 8 192 cells, 4 at
   8 192 and 8 from 16 384 (one more for each doubling past 4 million cells), at most all of them.
 - **The finite-volume solver is faster on small and mid-sized meshes.** Automatic pressure solving takes algebraic multigrid
-  from 4 000 cells (it took it from 200 000): per iteration it costs 0.7 of DIC at 4 000 cells and a quarter at 65 000. On a mesh
-  whose faces are all orthogonal (block meshes) an iteration solves the pressure once instead of twice, with the same answer and
-  the same number of iterations. A run whose CPU threads are automatic takes one thread below 65 536 cells and one more for each
+  from 4 000 cells (it took it from 200 000): per iteration it costs 0.7 of DIC at 4 000 cells and a quarter at 65 000.
+  A run whose CPU threads are automatic takes one thread below 65 536 cells and one more for each
   doubling (2 at 65 536 cells, 4 at 262 144, 6 at a million), at most all of them: on a small mesh, waking 32 threads for every
-  loop made a 4 096-cell cavity 30 times slower than one thread, and on 262 144 cells 4 threads beat 8 by a quarter. A lid-driven cavity
-  of 64 × 64 cells at Re 1000 runs in half the time on one thread.
+  loop made a 4 096-cell cavity 30 times slower than one thread, and on 262 144 cells 4 threads beat 8 by a quarter.
 - **A diverged run stops at once.** The linear solvers stop on a residual that is no longer a number instead of running all
   their iterations, and so does a time step's loop of outer iterations.
 - **Folded cells no longer blow up the first time step.** A face whose neighbouring cell centre lies behind it (a folded or
@@ -214,6 +237,10 @@ format or the command layer. The Windows package carries the newest version's no
   (the others kept theirs). The DES backstep (`fv-ddes-backstep`) that shows what it does in a shear layer is not run yet. See [LES and DES](docs/models/les-des.md).
 
 ### Fixed
+- **Refinement that would miss the part is refused.** The refinement boxes of the lattice
+  Boltzmann solver stay clear of the domain's sides, the floor included, and only the finest has
+  the part in it. A part on the floor, such as buildings on their ground, lay under it: the run
+  went on with no drag and the wind as if nothing stood there. Preflight and the run now say so.
 - **A restart of a transient run with the density-based solver continues with the right Runge–Kutta step count.** The checkpoint stored the number of time steps the run had taken
   where the solver's count of Runge–Kutta steps belongs, so a restarted transient run (and a transient case read from a checkpoint) started its count from the wrong number and was not the run it
   continued. The checkpoint now carries both (older checkpoints are read as before). The new test `a_transient_case_runs_the_sod_shock_tube_through_the_solver_contract`

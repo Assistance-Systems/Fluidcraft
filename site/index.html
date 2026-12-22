@@ -44,7 +44,7 @@
   <header class="hero">
     <div class="wrap">
       <div class="intro">
-        <a class="release" href="#new"><b>v0.12.0</b> What’s new <svg class="icon" aria-hidden="true" width="15" height="15" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></a>
+        <a class="release" href="#new"><b>v0.13.0</b> What’s new <svg class="icon" aria-hidden="true" width="15" height="15" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></a>
         <h1>Open-source CFD<br>on your desktop.</h1>
         <p>Run flow simulations on your CPU or GPU. Set up a case in Studio or ask an AI agent to do it. The built-in advisor checks your work.</p>
         <div class="buttons">
@@ -116,8 +116,8 @@
 
   <section id="new" class="wrap">
     <div class="section-heading">
-      <h2>What’s new in 0.12.0</h2>
-      <a class="action" href="https://github.com/Assistance-Systems/fluidcraft/releases/tag/v0.12.0">All release notes <svg class="icon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+      <h2>What’s new in 0.13.0</h2>
+      <a class="action" href="https://github.com/Assistance-Systems/fluidcraft/releases/tag/v0.13.0">All release notes <svg class="icon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
     </div>
     <div class="highlights">
       <article>
@@ -125,24 +125,24 @@
           <rect x="7" y="7" width="22" height="22" rx="3"/><rect x="12" y="12" width="12" height="12" rx="1.5"/>
           <path d="M12 3v4m6-4v4m6-4v4M12 29v4m6-4v4m6-4v4M3 12h4m-4 6h4m-4 6h4m22-12h4m-4 6h4m-4 6h4"/>
         </svg>
-        <h3>Finite volume on the GPU</h3>
-        <p>New cases start with finite-volume RANS. In Auto mode, Studio uses a compatible GPU for supported cases with at least 50,000 cells.</p>
+        <h3>More GPU options</h3>
+        <p>Eligible Spalart–Allmaras, realizable k-ε and fixed-body free-surface cases can now run on the GPU. Check the output to see which device ran your case.</p>
       </article>
       <article>
         <svg viewBox="0 0 36 36" aria-hidden="true">
           <path d="M18 2 32 10v16l-14 8-14-8V10Z M4 10l14 8 14-8m-14 8v16"/>
           <path d="m4 10 2 10 9 5 3-7-4-8Zm2 10-2 6m11-1 3 9m0-32-4 8 11 1 7-1m-7 1 2 10-9 13m9-13 5 5" stroke-width="1.35"/>
         </svg>
-        <h3>More ways to mesh</h3>
-        <p>Choose polyhedral, tetrahedral or trimmed hexahedral cells. Prism layers follow the surface to capture steep changes in velocity near walls.</p>
+        <h3>Inspect the mesh in 3D</h3>
+        <p>Find the largest change in cell volume and inspect the two neighbours. Switch between Model, Inspect and Focus to see the mesh alongside its settings.</p>
       </article>
       <article>
         <svg viewBox="0 0 36 36" aria-hidden="true">
           <path d="M4 19C4 12 19 13 34 22 23 21 4 24 4 19Z"/>
           <path d="M2 12C10 4 26 12 34 16M2 6C12 0 26 6 34 10M2 25C7 29 22 25 34 27M2 31C9 35 22 30 34 32" stroke-width="1.6"/>
         </svg>
-        <h3>2D airfoil generator</h3>
-        <p>Enter a four-digit NACA profile to build a mesh and study lift and drag. You can also import a 2D mesh without a separate geometry file.</p>
+        <h3>Experimental mesh option</h3>
+        <p>Adaptive mesh quality is off by default. Try it on a copy of a trimmed mesh and compare wall coverage, cell count and drag after regenerating.</p>
       </article>
     </div>
   </section>
@@ -166,7 +166,7 @@
         <div><dt>Finite-volume solver</dt><dd>Run steady or transient RANS, free surfaces (VOF), heat transfer and buoyancy. A separate density-based solver handles supersonic flow and shocks.</dd></div>
         <div><dt>Lattice Boltzmann solver</dt><dd>Study external flow without a separate meshing step. Refine the grid around the part and run on the CPU or a GPU through Vulkan, Metal or DirectX 12.</dd></div>
         <div><dt>Geometry and meshing</dt><dd>Bring in STL, 3MF or STEP parts, build a block mesh or import a Gmsh or OpenFOAM mesh. In 2D, <a href="https://github.com/Assistance-Systems/fluidcraft/blob/main/docs/tutorials/02-wing-section-2d.md">try a NACA 0012 wing section</a>.</dd></div>
-        <div><dt>GPU support in Studio, scripts and MCP</dt><dd>Choose Auto, GPU or CPU. The pressure-based GPU solver requires 64-bit shader floats and supports eligible laminar, k-ω SST, LES and DES cases. In the 0.12.0 release, free surfaces, heat and moving walls use the CPU. Studio explains why a run falls back to the CPU.</dd></div>
+        <div><dt>GPU support in Studio, scripts and MCP</dt><dd>Choose Auto, GPU or CPU. The default finite-volume GPU path needs 64-bit shader floats. Eligible cases include laminar, k-ω SST, Spalart–Allmaras, realizable k-ε and selected LES, DES and free-surface configurations. Studio explains why a run falls back to the CPU.</dd></div>
         <div><dt>Studies and reports</dt><dd>Queue runs, vary parameters and <a href="https://github.com/Assistance-Systems/fluidcraft/blob/main/docs/tutorials/01-car-drag-per-part.md">measure drag on individual car parts</a>. Export HTML reports, CSV, EnSight and VTK for ParaView, or render the flow in Blender.</dd></div>
         <div><dt>Experimental models</dt><dd>LES and DES have partial validation. Check the <a href="https://github.com/Assistance-Systems/fluidcraft/tree/main/docs/models">model notes</a> for the limits of particle tracking, combustion, fluid–structure interaction and other experimental physics.</dd></div>
       </dl>
@@ -238,7 +238,7 @@
     <div class="wrap">
       <div class="section-heading">
         <h2>Validation against published results</h2>
-        <a class="action" href="docs/validation/index.html#cases">Browse all 220 cases <svg class="icon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+        <a class="action" href="docs/validation/index.html#cases">Browse all 226 cases <svg class="icon" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
       </div>
       <p class="lede">A simulation can get one force right and miss another on the same part. These four cases show what changed when we refined the mesh or changed the numerical method.</p>
       <div class="benchmarks">
@@ -319,10 +319,10 @@
       </div>
       <p class="bench-guide">Each status applies to the quantities tested in that case. The <a href="docs/validation/report.html#benchmark-stories">full validation report</a> gives the reference values, mesh sizes and limits of the comparisons.</p>
       <div class="numbers">
-          <div><a href="docs/validation/index.html?status=verified#cases"><b>35</b>Verified</a><span>Checked against exact or manufactured solutions</span></div>
-          <div><a href="docs/validation/index.html?status=validated#cases"><b>15</b>Validated</a><span>Meet the case tolerances against published data</span></div>
-          <div><a href="docs/validation/index.html?status=partial#cases"><b>25</b>Partial</a><span>Some results agree, others need more work</span></div>
-          <div><a href="docs/validation/index.html?status=not+validated#cases"><b>145</b>Not yet validated</a><span>Awaiting tests or outside the target range</span></div>
+          <div><a href="docs/validation/index.html?status=verified#cases"><b>51</b>Verified</a><span>Checked against exact or manufactured solutions</span></div>
+          <div><a href="docs/validation/index.html?status=validated#cases"><b>19</b>Validated</a><span>Meet the case tolerances against published data</span></div>
+          <div><a href="docs/validation/index.html?status=partial#cases"><b>26</b>Partial</a><span>Some results agree, others need more work</span></div>
+          <div><a href="docs/validation/index.html?status=not+validated#cases"><b>130</b>Not yet validated</a><span>Awaiting tests or outside the target range</span></div>
       </div>
       <details>
         <summary>Compare selected results with published data</summary>
@@ -404,7 +404,7 @@
         <div class="table-scroll" tabindex="0" role="region" aria-label="System requirements, scrolls sideways">
           <table class="need">
             <tbody>
-              <tr><th scope="row">Windows</th><td>Windows 10 or 11, 64-bit ZIP. ASSISTANCE SYSTEMS AS signs the Windows programs. The GPU solver needs a DirectX 12 or Vulkan graphics card.</td></tr>
+              <tr><th scope="row">Windows</th><td>Windows 10 or 11, 64-bit installer or portable ZIP. The installer works without administrator rights. The GPU solver needs a DirectX 12 or Vulkan graphics card.</td></tr>
               <tr><th scope="row">Linux</th><td>x86-64 AppImage or tar.gz, with a Vulkan driver (Mesa or the NVIDIA driver) for the GPU solver, and <code>libxkbcommon-x11</code>.</td></tr>
               <tr><th scope="row">macOS</th><td>Separate packages for Apple silicon and Intel. The lattice Boltzmann solver supports Metal.</td></tr>
               <tr><th scope="row">No GPU</th><td>It runs on the CPU, more slowly.</td></tr>

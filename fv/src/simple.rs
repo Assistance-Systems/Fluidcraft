@@ -1202,11 +1202,9 @@ impl Simple {
         // (p_star, f_star of the last corrector are what the mass fluxes are corrected with)
         let compress = self.density.as_ref().is_some_and(|d| d.compressible.is_some());
         let (mut f_star, mut p_star) = (Vec::new(), Vec::new());
-        // On an orthogonal mesh the correction is zero and a second solve would only take the
-        // same equation further; one solve to an iteration, whose residual the outer iterations
-        // take down, reaches the same answer. A compressible gas keeps its passes: each one
-        // linearises its density about the pressure of the pass before.
-        let passes = if m.orthogonal && !compress { 0 } else { st.non_orth_correctors };
+        // An orthogonal mesh keeps its second solve too: the correction is zero there, but the solve
+        // takes the equation further, and the pressure of a closed domain settles to its level (one solve left it 1e-5 off).
+        let passes = st.non_orth_correctors;
         for k in 0..=passes {
             let gpk = grad::least_squares(m, &self.p);
             let mut a = ops::laplacian(m, &r_at_f, &self.p, Some(&gpk));

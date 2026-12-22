@@ -38,6 +38,7 @@ What is where
                        only reachable after --appimage-extract, at squashfs-root/usr/bin/fluidcraft-mcp.
   examples/            example cases (tar.gz)
   documentation/       user guide and validation pages: open documentation/index.html in a browser
+  documentation/WHATS_NEW.txt   available features, experimental options and known limits
   VALIDATION.md        what is validated and what is not
   THIRD_PARTY_LICENSES.txt   licences of the open-source components in the programs
 

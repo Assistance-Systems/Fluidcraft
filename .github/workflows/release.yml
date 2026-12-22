@@ -379,13 +379,15 @@ jobs:
               done
           # a short how-to-start text; GitHub adds the list of changes below it
           cat > notes.md <<'EOF'
-          **Windows:** run the `windows-x64-setup.exe` installer (for your user only, no administrator rights), or unzip the `windows-x64` zip anywhere and run `fluidcraft-studio.exe`. The programs are signed by ASSISTANCE SYSTEMS AS. Windows SmartScreen builds its trust in a file from the downloads it sees, so it can still say "Windows protected your PC" about a new version for a while: choose *More info*, then *Run anyway*.
+          [What is included and which options are experimental](https://github.com/Assistance-Systems/Fluidcraft/blob/${{ github.sha }}/packaging/windows/WHATS_NEW.txt)
 
-          **Linux:** make the AppImage executable and run it (recent Ubuntu needs `libfuse2`, or run it with `--appimage-extract`), or unpack the `linux-x64` tar.gz. Both hold the examples and the documentation; the tar.gz has a README.txt.
+          **Windows** users can run the `windows-x64-setup.exe` installer without administrator rights or unzip the portable `windows-x64` package and run `fluidcraft-studio.exe`. To check a signed build, open *Properties → Digital Signatures* on the installer or executable. The expected publisher is ASSISTANCE SYSTEMS AS.
 
-          **macOS (untested, feedback wanted):** unpack the tar.gz for your Mac (`arm64` is Apple silicon). The app is not notarised yet: right-click it and choose Open, or allow it under System Settings → Privacy & Security → Open Anyway. README.txt in the package has the details.
+          **Linux** users can run the AppImage after making it executable or unpack the `linux-x64` tarball. If FUSE 2 is unavailable, use `--appimage-extract`. Both packages include examples and documentation.
 
-          The [README](https://github.com/Assistance-Systems/Fluidcraft#download-and-quick-start-windows) has the quick start. This is an alpha: the Windows package is the one that has been tested most.
+          **macOS builds are untested.** Choose `arm64` for Apple silicon or `x64` for Intel. The app is not notarised. Read the bundled README.txt before opening it.
+
+          See the [quick start](https://github.com/Assistance-Systems/Fluidcraft/blob/${{ github.sha }}/README.md#download-and-quick-start). FluidCraft remains an alpha. The Windows package has had the most testing.
           EOF
           gh release create "$TAG" "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "FluidCraft $TAG" --notes-file notes.md --generate-notes --draft

@@ -2876,7 +2876,8 @@ pub struct CaseSet {
     /// part, in part lengths. `cells` stays across the part on the finest level. With
     /// `dynamic` the boxes follow the flow: `criterion` vorticity or velocity_gradient above
     /// `threshold` (0.005 to 1, default 0.05), checked every `interval` flow-throughs, at
-    /// most `max_cells_m` million cells (0: no limit).
+    /// most `max_cells_m` million cells (0: no limit). The boxes stay clear of the domain's sides, the
+    /// floor included: a part on the floor cannot be refined, and preflight says so.
     pub refinement: Option<RefineOpts>,
     /// Shortcut: grid cells across the part's largest frontal dimension (8 to 1024) of the
     /// solver's lattice mesh. Memory grows with the cube; check `derived.memory_gb`.

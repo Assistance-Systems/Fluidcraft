@@ -281,7 +281,7 @@ impl Work {
                 let t = Instant::now();
                 let nl = n_coarse;
                 let first = sbytes + 16;
-                let f32s = |bytes: &[u8]| -> Vec<f64> { bytes.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64).collect() };
+                let f32s = |bytes: &[u8]| -> Vec<f64> { bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b) as f64).collect() };
                 let slots = f32s(&raw[first..first + coarse_bytes]);
                 let sums = f32s(&raw[first + coarse_bytes..first + coarse_bytes + sums_bytes]);
                 let pat = &dev.s.levels.last().unwrap().pat;

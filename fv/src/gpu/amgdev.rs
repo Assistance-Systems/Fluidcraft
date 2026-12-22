@@ -131,7 +131,7 @@ impl Work {
         let m = &self.mesh;
         let words = |buf: &wgpu::Buffer, n: usize| -> Result<Vec<usize>, String> {
             let bytes = self.ctx.read_bytes(buf, 0, (n * 4) as u64)?;
-            Ok(bytes.chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize).collect())
+            Ok(bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b) as usize).collect())
         };
         let t = Arc::new(HostTopology { own: words(&m.owner, m.n_faces)?, nb: words(&m.neighbour, m.n_internal)?, n: self.n });
         self.topology = Some(t.clone());
@@ -440,8 +440,8 @@ impl Work {
                 let nl = dev.g.levels.last().map_or(0, |l| l.n);
                 let first = sbytes + 16;
                 let slots: Vec<f64> = match self.prec {
-                    super::Precision::F64 => raw[first..first + coarse_bytes as usize].chunks_exact(8).map(|b| f64::from_le_bytes(b.try_into().unwrap())).collect(),
-                    super::Precision::F32 => raw[first..first + coarse_bytes as usize].chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64).collect(),
+                    super::Precision::F64 => raw[first..first + coarse_bytes as usize].as_chunks::<8>().0.iter().map(|b| f64::from_le_bytes(*b)).collect(),
+                    super::Precision::F32 => raw[first..first + coarse_bytes as usize].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b) as f64).collect(),
                 };
                 if let Some(chol) = amg::factor_coarsest(&dev.s.levels.last().unwrap().pat, slots) {
                     let inv = dense_inverse(nl, &chol);

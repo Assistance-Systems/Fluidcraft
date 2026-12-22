@@ -1837,7 +1837,7 @@ impl Studio {
                         }
                     }
                 });
-                ui.checkbox(&mut self.prefs.description, "Description").on_hover_text("Explain the current property below the panel, or under Description in its header when space is limited");
+                ui.checkbox(&mut self.prefs.description, "Description").on_hover_text("Show help for the selected property. When space is limited, open Description in the panel header.");
                 ui.separator();
                 let views: Vec<NodeId> = self
                     .session

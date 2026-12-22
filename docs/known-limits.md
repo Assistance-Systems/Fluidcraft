@@ -22,6 +22,12 @@ have to find them by trial. Each one is checked against the code or the docs of 
 
 ## Meshing
 
+* **Adaptive mesh quality** is experimental and off by default. It applies to trimmed
+  automated meshes only. Regenerate after changing it. It can add cells and take longer.
+  Inspect the worst volume pair and wall coverage, then compare results at matched time
+  steps. [Sphere, wedge and plate tests](mesh-topology-transient.md) show where weak
+  transitions remain. Studio does not apply the experimental Rust core operations on its own.
+
 * The automatic mesh is a box domain (a virtual wind tunnel) around your part: external flow is
   automatic. FluidCraft does not mesh the fluid inside a pipe, duct or vessel from its walls. For
   internal flow, import a volume mesh or use a block mesh.
@@ -69,10 +75,14 @@ have to find them by trial. Each one is checked against the code or the docs of 
 
 ## Solvers and packages
 
-* The downloadable packages run eligible pressure-based finite-volume cases on GPUs with
-  64-bit shader floats. The supported models are laminar, k-ω SST, LES and DES. Cases with
-  unsupported physics such as free surface, heat and buoyancy run on the CPU. **Run on** offers
-  Auto, GPU and CPU, and the run reports why it fell back to the CPU when necessary.
+* **Run on** offers Auto, GPU and CPU. The output identifies fallbacks. For the default
+  finite-volume GPU path, check for 64-bit shader floats and enough device memory.
+  Eligible cases include laminar, k-ω SST, Spalart–Allmaras, realizable k-ε and selected
+  LES and DES configurations. Support for one variant does not extend to the whole family.
+* The free-surface GPU path supports fixed bodies with laminar flow or k-ω SST. Moving
+  meshes, waves and surface tension still require the CPU. Compressible GPU cases have
+  separate restrictions. The pressure-based ideal gas solver has no shock capturing.
+  Use the density-based solver for shocks and check validation for your flow regime.
 * The macOS packages are built by the release workflow, are not notarised and are less tested than
   the Windows one; treat them as untested. Windows x64 is the main platform; Linux is less tested.
 

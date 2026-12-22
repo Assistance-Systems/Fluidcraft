@@ -405,9 +405,7 @@ fn fingerprints_without_fires() -> [u64; 4] {
 /// The fingerprints of these runs before fires went in (computed with the code of 41b6370 on
 /// the reference machine's floating point, see `golden/mod.rs`; the linear solvers reduce in
 /// fixed chunks, so they do not depend on the thread count).
-/// Retaken 2026-12-20: one pressure solve to an iteration on orthogonal meshes and AMG from 4,000 cells changed every run that
-/// went through either (no other change of the solver moved them; a build without those two gave the old values).
-const WITHOUT_FIRES: [u64; 4] = [4724960545634270587, 14498139602928821317, 12732299046989013491, 2428487276407613627];
+const WITHOUT_FIRES: [u64; 4] = [6959197255862917776, 10180743666808408915, 10432509133968047086, 7255480831422893532];
 
 /// Runs without fires (ideal gas with P-1 and with discrete-ordinates radiation, Boussinesq,
 /// a helium mixture) give the same results as before, bit for bit. Where the maths library is

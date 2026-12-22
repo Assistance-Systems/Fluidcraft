@@ -537,7 +537,7 @@ fn kernel_report(g: &mut GpuTwoPhase, o: &Options, nc: usize, name: &str, profil
     if total_t > 0.0 {
         rows.sort_by(|a, b| time.get(b.0).unwrap_or(&0.0).partial_cmp(time.get(a.0).unwrap_or(&0.0)).unwrap());
     } else {
-        rows.sort_by(|a, b| b.1.bytes().cmp(&a.1.bytes()));
+        rows.sort_by_key(|r| std::cmp::Reverse(r.1.bytes()));
     }
     println!("          {:<18} {:>6} {:>10} {:>10} {:>9} {:>6} {:>9}", "kernel", "n", "MiB model", "ms replay", "% time", "GB/s", "us each");
     for (kn, st) in rows {

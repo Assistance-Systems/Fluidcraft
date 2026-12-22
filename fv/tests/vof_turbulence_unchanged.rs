@@ -144,9 +144,7 @@ fn single_phase_fingerprints() -> [u64; 2] {
 /// when SST took the cell mean of its ω sources next to walls (it was 15774676072941407687); the LES run and the free-surface runs
 /// kept theirs.
 const FREE_SURFACE: [u64; 4] = [8340304120269663875, 1900854215124468151, 18346296027929684980, 8414627380272684379];
-/// Retaken 2026-12-20: one pressure solve to an iteration on orthogonal meshes and AMG from 4,000 cells changed every run that
-/// went through either (no other change of the solver moved them; a build without those two gave the old values).
-const SINGLE_PHASE: [u64; 2] = [9641336406012364945, 6656575686754143942];
+const SINGLE_PHASE: [u64; 2] = [14912676454829817282, 1405604731108888392];
 
 #[test]
 fn free_surface_runs_without_scale_resolving_turbulence_are_unchanged_bit_for_bit() {
