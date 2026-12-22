@@ -57,6 +57,9 @@ pub struct Inside {
     pub solids: Vec<Vec<usize>>,
     /// m³, of the volumes one by one (what they share counts twice, a body in them too).
     pub volume: f64,
+    /// Whether the parts are the fluid itself. Any of their surfaces can then be where the flow
+    /// comes in or goes out, as you name it; in the hollows of a part only its lids can.
+    pub of_fluid: bool,
 }
 
 /// Where the flow comes in or goes out.
@@ -146,8 +149,8 @@ fn lies_in(tris: &[[V3; 3]], s: &SurfaceIndex) -> bool {
 /// What was worked out last, by [`key`]: the setup follows the parts at every command.
 type Kept = (String, Result<Arc<Inside>, String>);
 static LAST: OnceLock<Mutex<Vec<Kept>>> = OnceLock::new();
-/// How many of them are kept: a case, and the same case before its last change.
-const KEEP: usize = 2;
+/// How many of them are kept: a case and the same case before its last change, for two cases.
+const KEEP: usize = 4;
 
 /// The parts, their files as last changed and where they are placed.
 fn key(parts: &[Part], base: &Path) -> String {
@@ -213,6 +216,7 @@ fn work_out(parts: &[Part], base: &Path) -> Result<Inside, String> {
         hollows(&made, &mut out);
     } else {
         fluid_parts(&made, &mut out)?;
+        out.of_fluid = true;
     }
     joints(&mut out);
     in_order(&mut out);
@@ -345,14 +349,14 @@ fn in_order(out: &mut Inside) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::parts::{auto_feature_angle, Axis, LengthUnit, Placement};
     use crate::surfaceops::SurfaceOp;
     use std::f64::consts::PI;
     use std::path::PathBuf;
 
-    fn folder(name: &str) -> PathBuf {
+    pub(crate) fn folder(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("fluidcraft-inside-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -360,7 +364,7 @@ mod tests {
 
     /// A pipe along x from 0 to `length` with the bore radius `bore` in a wall out to `outer`
     /// (32 sides), wound out of its material.
-    fn pipe(length: f64, outer: f64, bore: f64) -> Vec<[V3; 3]> {
+    pub(crate) fn pipe(length: f64, outer: f64, bore: f64) -> Vec<[V3; 3]> {
         let at = |x: f64, r: f64, k: usize| {
             let a = 2.0 * PI * (k % 32) as f64 / 32.0;
             [x, r * a.cos(), r * a.sin()]
@@ -381,19 +385,19 @@ mod tests {
         16.0 * r * r * (2.0 * PI / 32.0).sin()
     }
 
-    fn part(name: &str, source: PartSource) -> Part {
+    pub(crate) fn part(name: &str, source: PartSource) -> Part {
         Part { name: name.into(), source, placement: Placement::default(), surface_ops: vec![], feature_angle: auto_feature_angle() }
     }
 
     /// The triangles as an STL part whose openings are closed.
-    fn closed(dir: &Path, name: &str, tris: &[[V3; 3]]) -> Part {
+    pub(crate) fn closed(dir: &Path, name: &str, tris: &[[V3; 3]]) -> Part {
         crate::stl::write_stl(&dir.join(format!("{name}.stl")), tris).unwrap();
         let mut p = part(name, PartSource::Discrete { file: format!("{name}.stl").into(), unit: LengthUnit::M, solid: None });
         p.surface_ops.push(SurfaceOp::CloseOpenings { name: "Opening".into() });
         p
     }
 
-    fn at(mut p: Part, x: f64) -> Part {
+    pub(crate) fn at(mut p: Part, x: f64) -> Part {
         p.placement.translate[0] = x;
         p
     }

@@ -2828,9 +2828,10 @@ impl Case {
 
     /// The lattice Boltzmann tunnel's size when you set it: the wind tunnel region's domain,
     /// unless it is automatic (then the tunnel is the lattice's own, [`crate::tunnel::extents`],
-    /// with its floor at the part when the domain says so).
+    /// with its floor at the part when the domain says so). Also the domain of a fluid inside the
+    /// parts, which has no tunnel.
     pub fn tunnel_domain(&self) -> Option<fluidcraft_case::setup::Domain> {
-        self.setup.regions.get(0).filter(|r| self.is_tunnel_region() && (!r.domain.automatic || r.domain.z_min == 0.0)).map(|r| r.domain.clone())
+        self.setup.regions.get(0).filter(|r| self.is_tunnel_region() && (!r.domain.automatic || r.domain.z_min == 0.0 || r.domain.is_inside())).map(|r| r.domain.clone())
     }
 
     /// Write every direction and placement that refers to a frame as the lab one it means, and
@@ -3306,6 +3307,7 @@ impl Case {
         if let Some(why) = crate::parts::unmeshable(&self.tunnel.parts).filter(|_| self.solver.method.is_fv() && !own_mesh) {
             v.push(CaseIssue::error(NodePath::new(&["geometry", "parts"]), why).rule("part.buildings_lbm_only").hint("Pick the lattice Boltzmann solver (solver.set), or delete the buildings part."));
         }
+        v.extend(self.inside_issues());
         // the wind tunnel's one STL file, imported with geometry.import (the file of a case that is
         // not a wind tunnel is not what it is made from)
         if self.tunnel.parts.is_empty() && !self.tunnel.stl.as_os_str().is_empty() && synced.is_tunnel_region() && !self.tunnel.stl.is_file() {
@@ -3319,6 +3321,46 @@ impl Case {
         // motion and launch checks of the bodies (geometry-based mass checks need the hull loaded)
         v.extend(fluidcraft_motion::setup::motion_issues(&synced.setup, |_| None));
         v.extend(synced.parameter_issues());
+        v
+    }
+
+    /// What stops a run of the fluid inside the parts ([`Case::fluid_inside`]).
+    fn inside_issues(&self) -> Vec<CaseIssue> {
+        let mut v = vec![];
+        let Some(r) = self.setup.regions.get(0).filter(|r| r.domain.is_inside()) else { return v };
+        let node = NodePath::new(&["regions", &r.name]);
+        if matches!(self.solver.method, SolverMethod::Lbm { .. }) {
+            let fv = SolverMethod::FvRans { time: TimeScheme::default(), turbulence: RansModel::default() };
+            v.push(
+                CaseIssue::error(node.clone(), format!("the fluid of region \"{}\" is inside the parts, and the lattice Boltzmann solver runs the flow around them only", r.name))
+                    .rule("solver.inside_lattice")
+                    .fix("Use the finite-volume solver", "solver.set", json!({ "method": fv })),
+            );
+            return v;
+        }
+        match self.active_mesh().map(|m| &m.kind) {
+            // an imported mesh is the fluid as it was meshed elsewhere
+            Some(MeshKind::Polyhedral { source: PolySource::File { .. } }) => return v,
+            Some(MeshKind::Polyhedral { source: PolySource::Block { .. } }) => {
+                v.push(
+                    CaseIssue::error(node.clone(), format!("the fluid of region \"{}\" is inside the parts, and mesh \"{}\" is a plain block, which does not follow their walls", r.name, self.solver.mesh))
+                        .rule("mesh.inside_block")
+                        .hint("Use an automated mesh, which fills the inside of the parts (mesh.add, then solver.use_mesh)."),
+                );
+            }
+            _ => {}
+        }
+        // while a study is planned its parts are not made
+        if !crate::parts::is_planning() {
+            // (a part that cannot be made has an issue of its own)
+            if let Some(Err(e)) = self.inside().filter(|_| self.tunnel.parts.iter().all(|p| p.problem(std::path::Path::new(".")).is_none())) {
+                v.push(
+                    CaseIssue::error(node, format!("the fluid of region \"{}\" is inside the parts, but {e}", r.name))
+                        .rule("region.inside")
+                        .hint("Import the part whose inside is the fluid (parts.add), or put the fluid around the parts (region.set, domain fluid \"around\")."),
+                );
+            }
+        }
         v
     }
 
@@ -4254,6 +4296,12 @@ impl Case {
             if matches!(c.solver.method, SolverMethod::Lbm { .. }) {
                 c.material_follows_tunnel();
             }
+        }
+        // a fluid inside the parts: the setup was made from their openings, so the ones it names
+        // are no news, and a boundary deleted since stays away
+        if c.fluid_inside() && c.is_tunnel_region() {
+            c.template_inputs.domain = Some(fluidcraft_case::setup::Domain::inside());
+            c.template_inputs.parts = c.tunnel.parts.clone();
         }
         // the inlet as it was saved: no change of yours
         c.inlet_synced = crate::model::Memo(c.main_inlet_speed());
