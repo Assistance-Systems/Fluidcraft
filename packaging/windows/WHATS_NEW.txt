@@ -1,150 +1,39 @@
-FluidCraft 0.12.0  (19 December 2026)
-===================================================================
+FluidCraft 0.13.0  (22 December 2026)
+====================================
 
-New cases start on the finite-volume solver
--------------------------------------------
-A new case (the wind-tunnel template, an empty case, and the case Studio opens with) now
-runs on the finite-volume RANS solver with the automated mesh, the method most used in
-engineering. The lattice Boltzmann solver is still there: pick it under Solver.
+Available in this alpha
+-----------------------
+- Switch between Model, Inspect and Focus in Studio. Resize the window or change
+  projection without losing the camera framing.
+- Find the largest volume jump in a mesh. Choose Colour by > Volume change >
+  Histogram and worst volume pair, then Inspect pair in 3D. Check the spacing
+  between the last prism layer and the cell above it in the mesh report.
+- The finite-volume solver does less CPU work per iteration. Imported Gmsh
+  meshes may have new cell IDs after reordering. Recheck any saved selections
+  that refer to cell numbers.
+- More cases can use the GPU, including eligible Spalart-Allmaras, realizable
+  k-epsilon and fixed-body free-surface runs. The run output explains when
+  the solver uses the CPU instead.
+- Windows users can choose the per-user installer or the portable ZIP.
+  Configure update checks in Settings > Appearance > Updates.
 
-New in this version
--------------------
-- Polyhedral and tetrahedral meshers for the automated mesh, next to the trimmed hexahedral
-  one. Their prism layers are made the way STAR-CCM+ makes them: the part's surface is
-  inflated, the mesh is cut against it and the layers are extruded back to the part, so they
-  keep their whole thickness (a part that is not closed, or touches another part, gets them
-  grown into the cut mesh instead, and the warnings say so). The polyhedral mesher also
-  works where parts touch along a line or at a point.
-- Prism layers grow on snapped walls where they used to be given up; the mesh builder is
-  about three times faster.
-- 2D mode: a NACA airfoil generator, mesh import without a part, and a guess of the farfield.
-- The two-fluid (Eulerian) model runs on the GPU path: turbulence, lift and wall forces,
-  population balance, heat between the phases and expanding gas.
-- Large-eddy simulation uses plain central differencing, which keeps the eddies alive.
-- The finite-volume solver runs on the GPU from Studio: Run on is Auto, GPU or CPU. Laminar
-  and k-omega SST (also LES and DES) are on the GPU; other models and physics run on the CPU
-  and the run says why. Needs a GPU with 64-bit floats.
-- The new physics and meshers are not all validated yet: VALIDATION.md says which are.
-See CHANGELOG.md for the full list.
-
-0.11.1 (18 December 2026), still valid
--------------------------------------------------------------------
-
-Fixes after the first public feedback round
--------------------------------------------
-The examples on the start page now open at the Draft fidelity level, which finishes in
-minutes on an ordinary PC. In 0.11.0 the ball and the wing opened at a far finer grid
-(about 34 million cells for the ball, "Custom" fidelity, hours on a PC without a strong
-graphics card). Their cards now say so: raise Fidelity to get the picture shown on the
-card. The Santa example runs on the CPU; its card says how large it is.
-The sphere example now reads its file in centimetres, so Studio no longer asks you to
-pick its unit first.
-The Linux and macOS packages now hold the same examples and documentation as the Windows
-zip, so "Try an example" shows there too. They also carry a short README.txt on how to
-start FluidCraft on that system.
-README.txt now points at the start page's example cards instead of a file path.
-
-Other fixes in this round:
-- A new wind-tunnel case no longer starts as "Against best practice": the note about the
-  quick lattice solver is a tip at Draft, with a button to switch to the finite-volume solver.
-- If Studio hits an internal error it now says so in a message box before it closes.
-- Help has Getting started, the website and a place to ask questions; an unsaved case writes
-  its results under Documents\FluidCraft; the scenes a case has prepared are listed in Next.
-- Importing a mesh from Fluent, CGNS or STAR-CCM+ says plainly that it is not read yet; an
-  STL import tells you if the surface is open.
-- The command line refuses an option it does not know; fluidcraft-mcp has --version and a
-  short tool list for agent clients with a tool limit (--toolset core).
-- New since 0.11.0: the density-based (compressible) solver runs in time (steady before).
-  See CHANGELOG.md for the full list.
-
-0.11.0 (17 December 2026), still valid
--------------------------------------------------------------------
-
-The Windows programs are signed
+Experimental and off by default
 -------------------------------
-fluidcraft.exe, fluidcraft-studio.exe, fluidcraft-mcp.exe and the other programs in this
-package are signed by ASSISTANCE SYSTEMS AS. To see it, right-click a program, choose
-Properties, then Digital Signatures. Version 0.10.0 was not signed, and on Windows 11 with
-Smart App Control turned on it could be blocked; the signed programs are meant to start
-there. If one does not, please tell us (open an issue on GitHub, or use Help -> Report a
-problem in Studio).
+Adaptive mesh quality is available for trimmed automated meshes. Save a copy of
+your case, enable the option and generate the mesh again. Compare wall coverage,
+cell count, convergence and a result such as drag at the same time step. Turn
+the option off and regenerate to return to the standard mesh.
 
-Windows SmartScreen builds its trust in a file from the downloads it sees, so it can still
-say "Windows protected your PC" about a new version for a while: choose More info, then
-Run anyway.
+Core balancing and subdivision are experiments for Rust developers. They do
+not run automatically. The research branch's solver-guided prism changes and
+automatic pressure damping are outside this release.
 
-Examples on the start page
---------------------------
-"Try an example" shows a card with a picture for each folder under examples\ that holds an
-example.txt. Clicking one opens a copy in Documents\FluidCraft examples, so the results go
-somewhere writable and your changes are kept. This package has three: Santa and Rudolph at
-Mach 3.5, the wake of a ball, and the tip vortices of a 3 m wing at 10 degrees. Each has its
-scenes ready: streamlines, a Q-criterion surface, a plane through the flow.
+What the tests tell you
+-----------------------
+The adaptive sphere test removed all 72 cells at or below the neighbour volume
+ratio of 0.01. It also added 2,136 cells. Results depend on geometry. On the
+plate and wedge, some transitions still missed the spacing target.
 
-Studio
-------
-Settings are in one place: File -> Settings (or the cog at the top right, or Ctrl+,) has a
-page each for Appearance, 3D views and mouse, Units and Keyboard, and a search line.
-
-The tree shows the physics models a case runs, and "+ Turn on a model" lists the others.
-Optional folders that are empty stay out of the tree until you add them.
-
-Scenes work like STAR-CCM+: Scalar, Vector, Streamline and Mesh scenes, with the part and
-the field picked in the panel. Drag a derived part onto a scene to add it, or onto the
-Scenes folder for a new scene. Isosurfaces (vortex surfaces) can be drawn smoothed. In the
-Mesh section, cells too small for their edges are drawn dark instead of left out.
-
-Help -> Report a problem builds a bug report that you can read, copy, save or open as a
-prefilled GitHub issue. If Studio crashes, the crash is saved on your computer and offered
-the next time Studio starts. Nothing is sent by itself.
-
-The advisor notices a part that is one surface, and a force report that takes the whole
-body only, and says how to get a force on each surface.
-
-Mesher
-------
-The mesher retries prism layers that fail with fewer layers (two thirds, down to 2), and
-warns in capital letters when none fit.
-
-More physics
-------------
-Most of these are new and not validated yet: their validation cases are set up, and
-VALIDATION.md says where each one stands.
-
-Free-surface runs take the turbulence model that the physics picks, and DES, DDES, IDDES,
-LES (WALE, Smagorinsky) and SST-SAS run with a free surface, with optional damping of the
-turbulence at the interface. A model the free-surface solver does not have is now an error
-instead of a silent laminar run.
-
-Eulerian multiphase takes bubble size classes (break-up and coalescence), heat exchange
-between the phases and gas that expands as the pressure falls.
-
-Mooring lines can be dynamic (lumped mass), with clump weights and buoys.
-
-A finite-element solid for fluid-structure interaction handles large deflections. Turek and
-Hron's flag (CSM1 to CSM3) is set up as validation cases.
-
-The turbulence models take each cell's own molecular viscosity, so water heated at a wall
-and shear-thinning fluids now follow the published wall-friction correlations (Petukhov;
-Dodge and Metzner) more closely.
-
-Results that change
--------------------
-A free-surface run built from a case now runs the turbulence model that the physics picks
-(k-omega SST for the free-fall lifeboat template). Before, it ran laminar even when SST was
-chosen, so free-surface results made with 0.10.0 are not comparable. Turbulent runs whose
-gas density varies (gas mixtures, reacting flow) change slightly, because the turbulence
-models take each cell's viscosity; runs where nothing varies the viscosity are bit for bit
-unchanged by that.
-
-Not in these packages
----------------------
-Spalart-Allmaras, k-epsilon and the free-surface solver on the GPU are not done yet; they run
-on the CPU.
-
-Known open points
------------------
-Turbulent lattice Boltzmann (LES), KCS resistance and the free-fall drop (wedge and lifeboat)
-are not validated yet.
-
-Earlier versions are listed in CHANGELOG.md in the source repository.
+Check the validation pages in the bundled documentation for your flow and
+model. Agreement between CPU and GPU does not establish physical accuracy.
+FluidCraft remains an alpha. Do not use it for safety or certification decisions.

@@ -9,6 +9,31 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+## [0.13.0] – 2026-12-22
+
+### Available in this alpha
+
+- Switch between **Model**, **Inspect** and **Focus** in Studio. The camera keeps its framing
+  when you resize a view or change projection. Opening a property for editing brings its panel back.
+- Inspect mesh quality before a run. In the mesh scene, choose **Colour by → Volume change →
+  Histogram and worst volume pair**, then **Inspect pair in 3D**. Check the actual spacing
+  from the last prism layer to the next cell in the mesh report.
+- The finite-volume solver reduces CPU work in matrix sweeps, gradients and face fluxes.
+  Gmsh imports can reorder cells for better memory locality, so cell IDs may change.
+- The Windows installer and portable ZIP contain the same tools. Studio can check for
+  updates. See the model-specific GPU additions and restrictions below.
+
+### Experimental and opt-in
+
+- **Adaptive mesh quality** is off by default for trimmed automated meshes. To try it,
+  keep a copy of your case, turn it on and regenerate. Compare cell count, wall coverage,
+  convergence and the quantity you care about on both meshes. A smaller volume jump alone
+  does not show that a force or a pressure drop is more accurate.
+- Core point balancing and subdivision require explicit Rust calls. Studio does not apply
+  them during a normal run. See the [geometry and time-step checks](docs/mesh-topology-transient.md).
+- Solver-guided changes to individual prism transitions and automatic damping of an
+  oscillating pressure correction remain research experiments outside this release.
+
 ### Added
 - **Windows installer.** Releases now carry `fluidcraft-<version>-windows-x64-setup.exe` next to the zip: it installs FluidCraft for your user only (no administrator rights) with Start-menu entries and an uninstaller, and is signed like the programs. The zip stays as the portable version.
 - **Studio tells you when a newer version is out.** At start it asks GitHub for the latest release (a plain request for a public page, with no data about you or your cases) and shows a note with Download, Later and Skip this version. Settings > Appearance > Updates switches it off and has Check now; Ctrl+K has Check for updates. The request uses the system `curl`, so no HTTP library was added.

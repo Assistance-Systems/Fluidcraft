@@ -60,8 +60,9 @@ you run a simulation on.
   AMD, Intel and Apple cards) and also runs on the CPU. It needs no meshing step and refines the
   grid locally around the part.
 * The **finite-volume** solver supports RANS turbulence, free surface, heat and buoyancy, and
-  a density-based solver for supersonic flow. Version 0.12 includes GPU support for eligible
-  pressure-based cases with laminar flow, k-ω SST, LES or DES on GPUs with 64-bit shader floats.
+  a density-based solver for supersonic flow. Version 0.13 extends GPU support to eligible
+  Spalart–Allmaras, realizable k-ε, fixed-body free-surface and compressible cases.
+  See [known limits](docs/known-limits.md) for device and model restrictions.
   In Studio, **Run on** offers Auto, GPU and CPU. Auto selects the GPU for eligible meshes with
   at least 50,000 cells. Cases the GPU cannot run fall back to the CPU and report why.
 * Both share one app, one case file and one validation suite. Today a single fluid run uses one of them.
@@ -76,15 +77,29 @@ Boltzmann and a finite-volume solver in one simulation is an aim, not built yet.
 **Where it is going.** More physics and validation first, then broader finite-volume GPU support,
 several GPUs in one machine, and clusters. See [ROADMAP.md](ROADMAP.md).
 
+## What's new in 0.13.0
+
+* **Available in Studio.** Switch between Model, Inspect and Focus. Open a mesh scene,
+  choose **Colour by → Volume change → Histogram and worst volume pair** and inspect
+  the two cells in 3D. The mesh report shows the spacing above the last prism layer.
+* **Experimental, off by default.** For a trimmed automated mesh, enable **Adaptive mesh
+  quality** and regenerate a copy of your case. Compare convergence, wall coverage and
+  drag or pressure drop with the original. [See the measured trade-offs](docs/adaptive-mesh-quality.md).
+* **Outside the standard workflow.** Core balancing and subdivision require explicit Rust
+  calls. Solver-guided prism changes and automatic pressure damping remain on a separate
+  research branch and are excluded from 0.13.0.
+
+See the [changelog](CHANGELOG.md) for CPU improvements, GPU support and the Windows installer.
+
 ## Status
 
 **Alpha.** FluidCraft works end to end, but it is young: expect rough edges, missing features
 and changes to the case file format. Bug reports are very welcome.
 
-**What has been checked.** The repository holds 220 validation cases: 35 verified against exact or
-manufactured solutions, 15 validated against published data, 25 partial (some quantities match),
-and 145 set up but not validated yet. The misses are published as well as the matches
-([VALIDATION.md](VALIDATION.md)).
+**What has been checked.** The [catalogue](validation/README.md) lists 226 cases. Of these, 51 are
+verified against exact or manufactured solutions, 19 are validated against published data,
+26 are partial matches and 130 await validation or miss their targets.
+[VALIDATION.md](VALIDATION.md) reports the results and the misses.
 
 **Written by AI: do not trust it, test it.** The code was written by AI agents directed by one
 engineer. Most of it has not been read line by line by a human. Every validation case can be
@@ -170,9 +185,9 @@ by how much.
 ## Download and quick start
 
 Get the package for your system from the
-[latest release](https://github.com/Assistance-Systems/Fluidcraft/releases/latest): a Windows zip
-(x64), a Linux AppImage or `tar.gz` (x86-64), or a macOS build for Apple silicon or Intel (untested,
-feedback wanted). Nothing is installed and nothing needs compiling.
+[latest release](https://github.com/Assistance-Systems/Fluidcraft/releases/latest).
+Choose the Windows x64 installer or portable ZIP, the Linux x86-64 AppImage or `tar.gz`,
+or the macOS build for Apple silicon or Intel (untested). No compilation is needed.
 
 **What you need**
 
@@ -190,9 +205,8 @@ feedback wanted). Nothing is installed and nothing needs compiling.
 1. Run `fluidcraft-<version>-windows-x64-setup.exe` (installs for your user only, no administrator
    rights, with Start-menu entries), or unzip `fluidcraft-<version>-windows-x64.zip` anywhere and run
    `fluidcraft-studio.exe`.
-2. The Windows programs are signed by ASSISTANCE SYSTEMS AS (from version 0.11.0). SmartScreen may
-   still show a notice for a new release: *More info* > *Run anyway*. Version 0.10.0 was not
-   signed: with Smart App Control turned on, Windows 11 can block it, with no *Run anyway* choice.
+2. Check the installer or program under **Properties → Digital Signatures**. The expected
+   publisher for a signed Windows release is **ASSISTANCE SYSTEMS AS**.
 3. Start Studio and click the example **Wind past a ball** on the start page, then press **Run**:
    the velocity field and the drag update live. The [first-run tutorial](docs/tutorials/00-first-run.md)
    walks through it in ten minutes. For your own part, choose **New case**, pick the **Wind tunnel**
