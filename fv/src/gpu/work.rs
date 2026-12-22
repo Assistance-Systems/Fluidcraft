@@ -341,8 +341,8 @@ impl Work {
 
     fn decode(&self, bytes: &[u8]) -> Vec<f64> {
         match self.prec {
-            Precision::F64 => bytes.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect(),
-            Precision::F32 => bytes.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap()) as f64).collect(),
+            Precision::F64 => bytes.as_chunks::<8>().0.iter().map(|c| f64::from_le_bytes(*c)).collect(),
+            Precision::F32 => bytes.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c) as f64).collect(),
         }
     }
 
@@ -402,13 +402,13 @@ impl Work {
         let raw = read_staging(&self.ctx, stage, bytes as usize)?;
         match self.prec {
             Precision::F64 => {
-                for (o, c) in out.iter_mut().zip(raw.chunks_exact(8)) {
-                    *o = f64::from_le_bytes(c.try_into().unwrap());
+                for (o, c) in out.iter_mut().zip(raw.as_chunks::<8>().0) {
+                    *o = f64::from_le_bytes(*c);
                 }
             }
             Precision::F32 => {
-                for (o, c) in out.iter_mut().zip(raw.chunks_exact(4)) {
-                    *o = f32::from_le_bytes(c.try_into().unwrap()) as f64;
+                for (o, c) in out.iter_mut().zip(raw.as_chunks::<4>().0) {
+                    *o = f32::from_le_bytes(*c) as f64;
                 }
             }
         }

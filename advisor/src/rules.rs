@@ -547,6 +547,27 @@ pub const CATALOG: &[RuleInfo] = &[
         source: ERCOFTAC,
     },
     RuleInfo {
+        id: "bp.mesh.invalid_geometry",
+        category: Category::Mesh,
+        title: "Invalid cell or face geometry",
+        why: "Finite-volume fluxes need closed cells with positive volume and face normals pointing outwards from the owner towards the neighbour or boundary. A reversed face can reverse the sign of a flux coefficient.",
+        source: "FluidCraft finite-volume mesh checks (fluidcraft_mesh::quality::audit)",
+    },
+    RuleInfo {
+        id: "bp.mesh.volume_change",
+        category: Category::Mesh,
+        title: "Large volume jump across a face",
+        why: "At a volume ratio of 0.01 or less, one cell is at least 100 times as large as its neighbour. Such a jump can impair interpolation and slow convergence even when both cells have positive volume.",
+        source: "FluidCraft Check mesh, Volume change (fluidcraft_mesh::quality::MIN_VOLUME_CHANGE)",
+    },
+    RuleInfo {
+        id: "bp.mesh.layer_transition",
+        category: Category::Mesh,
+        title: "Thin last prism layer next to the core mesh",
+        why: "Where the last prism is less than one fifth as thick as the next cell, the wall-normal resolution changes abruptly. Keep the wall spacing required by the flow model while grading the outer cells.",
+        source: "FluidCraft Check mesh, Last layer to the cell above (fluidcraft_api::automesh::layer_rows)",
+    },
+    RuleInfo {
         id: "bp.mesh.pressure_solver",
         category: Category::Mesh,
         title: "Pressure solver against the mesh size",
@@ -1916,6 +1937,7 @@ pub fn all(f: &Facts) -> Vec<Issue> {
     crate::eulerian_size::rules(f, &mut v);
     crate::film::rules(f, &mut v);
     inlet(f, &mut v);
+    crate::mesh_quality::rules(f, &mut v);
     mesh(f, &mut v);
     time(f, &mut v);
     scale_resolving(f, &mut v);

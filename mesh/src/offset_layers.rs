@@ -735,6 +735,7 @@ pub fn extrude(core: &PolyMesh, inflation: &Inflation, patches: &[String], stack
         min_share: depths.iter().copied().fold(f64::INFINITY, f64::min) / total,
         thin_faces,
         min_last_to_cell,
+        handoff: None,
         unlayered_faces: bare.len(),
     };
     let stacked: Vec<usize> = stacked_faces().collect();

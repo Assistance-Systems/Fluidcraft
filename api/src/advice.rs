@@ -285,6 +285,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         physics,
         lattice,
         fv_mesh,
+        mesh_quality: None,
         domain,
         sea,
         inlet,
@@ -1203,15 +1204,66 @@ pub fn study_facts(s: &Session) -> StudyFacts {
     StudyFacts { grids, uncertainty }
 }
 
+/// Stored checks only. Avoid building a mesh or reading its cells for advice.
+/// An edited mesh can retain its old report, so verify the input hash and
+/// stored copy before giving advice on a failing check.
+fn measured_mesh_quality(s: &Session, current: Option<bool>) -> Option<fluidcraft_advisor::MeshQualityFacts> {
+    let mesh = s.case.active_mesh()?;
+    let checks = &mesh.generated.as_ref()?.quality;
+    let value = |key: &str| checks.iter().find(|c| c.field == key).map(|c| c.value);
+    let count = |key: &str| value(key).filter(|n| n.is_finite() && *n >= 0.0 && n.fract() == 0.0).map(|n| n as usize);
+    let q = fluidcraft_advisor::MeshQualityFacts {
+        invalid_cells: count("invalid_cells"),
+        invalid_internal_faces: count("invalid_internal_faces"),
+        invalid_boundary_faces: count("invalid_boundary_faces"),
+        min_volume: value("min_volume"),
+        negative_volumes: count("negative_volumes"),
+        max_non_orthogonality: value("max_non_orthogonality"),
+        min_volume_change: value("min_volume_change"),
+        volume_jump_cells: count("volume_jump_cells"),
+        last_layer: value("last_layer"),
+        adaptive_quality: match &mesh.kind {
+            MeshKind::Polyhedral { source: PolySource::Automated { controls, .. } } if controls.mesher == fluidcraft_case::setup::Mesher::Trimmed && !s.case.meshes_from_sea_plan() => Some(controls.adaptive_quality),
+            _ => None,
+        },
+    };
+    if !q.needs_attention() {
+        return None;
+    }
+    let fresh = current.unwrap_or_else(|| {
+        crate::mesh::status(&s.case, s.case_path.as_deref(), s.part_box(), &mesh.name).is_ok_and(|status| status.up_to_date)
+    });
+    fresh.then_some(q)
+}
+
 impl Session {
     /// What the advisor knows now: the case, the part and the latest run when the setup has not
     /// changed since it started.
     pub fn advice_facts(&self) -> Facts {
+        self.collect_advice(None)
+    }
+
+    /// Studio already checks the case on a worker. Never reload the part or
+    /// hash triangles on the paint thread. A pending check gives no mesh advice.
+    pub fn advice_with_status(&self, status: Option<&crate::mesh::MeshStatus>) -> (Vec<CaseIssue>, Facts) {
+        let current = status.is_some_and(|s| {
+            s.up_to_date && self.case.active_mesh().is_some_and(|m| {
+                m.name == s.mesh && m.generated.as_ref().is_some_and(|g| Some(g.made_at_ms) == s.made_at_ms)
+            })
+        });
+        let facts = self.collect_advice(Some(current));
+        (self.issues_for(&facts), facts)
+    }
+
+    fn collect_advice(&self, mesh_current: Option<bool>) -> Facts {
         let part = self.part.as_ref().map(|p| p.size.map(|v| v * self.case.tunnel.scale));
         let changes = self.run_changes();
         let current = changes.as_ref().is_some_and(|c| c.is_empty());
         let run = if current { self.cached_run_facts() } else { None };
         let mut f = facts(&self.case, part, run, study_facts(self));
+        if f.fv_mesh.is_some() {
+            f.mesh_quality = measured_mesh_quality(self, mesh_current);
+        }
         // a finished run of an earlier setup: its checks are left out, and the case says why
         if let (Some(what), Some(r)) = (changes.filter(|c| !c.is_empty()), self.run.as_ref()) {
             if r.progress(|p| matches!(p.state, RunState::Finished | RunState::Stopped)) {
@@ -1294,8 +1346,13 @@ impl Session {
     /// Every problem with the case: the checks that keep it from running and the
     /// best-practice advice, with deviations the user accepted shown as accepted.
     pub fn issues(&self) -> Vec<CaseIssue> {
+        self.issues_for(&self.advice_facts())
+    }
+
+    fn issues_for(&self, f: &Facts) -> Vec<CaseIssue> {
         let mut v = self.case.issues();
-        v.extend(fluidcraft_advisor::advise(&self.advice_facts()));
+        v.extend(fluidcraft_advisor::advise(f));
+        v.extend(self.refinement_issue());
         fluidcraft_advisor::apply_accepted(v, &self.case.accepted)
     }
 
@@ -1308,12 +1365,22 @@ impl Session {
         v
     }
 
+    /// An error when the lattice's refinement boxes cannot be laid out around the part, such as
+    /// for a part standing on the floor: the run would refuse to start with the same words.
+    fn refinement_issue(&self) -> Option<CaseIssue> {
+        let part = self.part.as_ref()?;
+        let o = self.case.tunnel_opts();
+        if o.refinement.is_off() || !matches!(self.case.solver.method, fluidcraft::case::SolverMethod::Lbm { .. }) {
+            return None;
+        }
+        let e = fluidcraft::tunnel::level_grids(part.size.map(|v| v * o.scale), &o).err()?;
+        Some(CaseIssue::error(fluidcraft_case::issue::NodePath::new(&["tunnel", "refinement"]), e))
+    }
+
     /// Where the case stands on the validity ladder.
     pub fn verdict(&self) -> fluidcraft_advisor::Verdict {
         let f = self.advice_facts();
-        let mut v = self.case.issues();
-        v.extend(fluidcraft_advisor::advise(&f));
-        let v = fluidcraft_advisor::apply_accepted(v, &self.case.accepted);
+        let v = self.issues_for(&f);
         fluidcraft_advisor::verdict(&v, f.run.as_ref(), &f.study)
     }
 

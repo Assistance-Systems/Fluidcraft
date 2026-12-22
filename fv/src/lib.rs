@@ -96,6 +96,7 @@ pub mod solver;
 pub mod solve;
 pub mod sources;
 pub mod surface_size;
+pub mod team;
 pub mod species;
 pub mod stats;
 pub mod turbulence;
@@ -128,25 +129,59 @@ pub struct FvMesh {
     /// are then limited everywhere (limiting only around the rough cells let the default
     /// sphere diverge); a better mesh keeps the unlimited second-order schemes.
     pub poor: bool,
-    /// Whether every face is orthogonal (its area vector along the line from the owner's centre
-    /// to the neighbour's, or to the face centre on the boundary, to round-off): the
-    /// non-orthogonal correction is then zero, and a second pressure solve in an iteration
-    /// solves the same equation again.
-    pub orthogonal: bool,
+    /// The factored least-squares gradient matrices (see `grad::least_squares`).
+    pub(crate) lsq: std::sync::Mutex<grad::LsqCache>,
+    /// Per face the geometry of a diffusive flux (see `ops::diffusion_geometry`).
+    diffusion: std::sync::OnceLock<Vec<[f64; 5]>>,
+    /// Per cell its internal faces (see [`FvMesh::neighbours`]).
+    neighbours: std::sync::OnceLock<Neighbours>,
+    /// The internal faces inside each preconditioner block (see `solve::BLOCK`).
+    blocks: std::sync::OnceLock<Vec<Vec<u32>>>,
 }
 
-/// Whether every face's area vector lies along its `delta` to round-off (see
-/// [`FvMesh::orthogonal`]).
-fn all_orthogonal(mesh: &PolyMesh, delta: &[V3]) -> bool {
-    if mesh.coupled().is_some() {
-        return false;
+/// The internal faces of every cell with the cell across each, in the order of
+/// [`PolyMesh::cell_faces`]: what a matrix–vector product walks, without the boundary faces and
+/// without looking up the owner and neighbour of each face.
+pub struct Neighbours {
+    start: Vec<u32>,
+    /// Face index, with [`Neighbours::OWNER`] set where the cell owns the face.
+    face: Vec<u32>,
+    other: Vec<u32>,
+}
+
+impl Neighbours {
+    pub const OWNER: u32 = 1 << 31;
+
+    fn new(mesh: &PolyMesh) -> Neighbours {
+        let (own, nb) = (mesh.owner(), mesh.neighbour());
+        let ni = mesh.n_internal_faces();
+        assert!(mesh.n_faces() < Self::OWNER as usize, "mesh too large for 32-bit face addressing");
+        let mut start = Vec::with_capacity(mesh.n_cells() + 1);
+        let (mut face, mut other) = (Vec::with_capacity(2 * ni), Vec::with_capacity(2 * ni));
+        start.push(0);
+        for c in 0..mesh.n_cells() {
+            for &f in mesh.cell_faces(c) {
+                if f < ni {
+                    if own[f] == c {
+                        face.push(f as u32 | Self::OWNER);
+                        other.push(nb[f] as u32);
+                    } else {
+                        face.push(f as u32);
+                        other.push(own[f] as u32);
+                    }
+                }
+            }
+            start.push(face.len() as u32);
+        }
+        Neighbours { start, face, other }
     }
-    let sf = mesh.face_areas();
-    (0..mesh.n_faces()).all(|f| {
-        let (s, d) = (sf[f], delta[f]);
-        let ds = dot(d, s);
-        ds > 0.0 && dot(d, d) * dot(s, s) - ds * ds <= 1e-12 * ds * ds
-    })
+
+    /// The entries of cell `c`: faces (with the owner flag) and the cells across.
+    #[inline]
+    pub fn of(&self, c: usize) -> (&[u32], &[u32]) {
+        let r = self.start[c] as usize..self.start[c + 1] as usize;
+        (&self.face[r.clone()], &self.other[r])
+    }
 }
 
 fn rough_cells(mesh: &PolyMesh, delta: &[V3]) -> Vec<bool> {
@@ -196,8 +231,7 @@ impl FvMesh {
         }
         let rough = rough_cells(&mesh, &delta);
         let poor = rough.iter().any(|&r| r);
-        let orthogonal = all_orthogonal(&mesh, &delta);
-        FvMesh { mesh, weight, delta, face_patch, rough, poor, orthogonal }
+        FvMesh { mesh, weight, delta, face_patch, rough, poor, lsq: Default::default(), diffusion: Default::default(), neighbours: Default::default(), blocks: Default::default() }
     }
 
     /// Move the points (same topology) and recompute the geometry. For a moving mesh in a flow
@@ -208,8 +242,26 @@ impl FvMesh {
         self.weight = weight;
         self.rough = rough_cells(&self.mesh, &delta);
         self.poor = self.rough.iter().any(|&r| r);
-        self.orthogonal = all_orthogonal(&self.mesh, &delta);
         self.delta = delta;
+        self.lsq.get_mut().unwrap_or_else(|e| e.into_inner()).clear();
+        self.diffusion = Default::default();
+    }
+
+    /// Per face `|S|²`, `d·S` (floored, see `ops::diffusion_ds`) and the non-orthogonal
+    /// vector `k`, kept for the life of the geometry.
+    pub(crate) fn diffusion(&self) -> &[[f64; 5]] {
+        self.diffusion.get_or_init(|| ops::diffusion_geometry(self))
+    }
+
+    /// The internal faces of every cell with the cell across (the topology only, so a moved
+    /// mesh keeps it).
+    pub fn neighbours(&self) -> &Neighbours {
+        self.neighbours.get_or_init(|| Neighbours::new(&self.mesh))
+    }
+
+    /// The internal faces inside each preconditioner block (topology only).
+    pub(crate) fn block_faces(&self) -> &[Vec<u32>] {
+        self.blocks.get_or_init(|| solve::block_faces(self))
     }
 
     pub fn n_cells(&self) -> usize {

@@ -185,7 +185,10 @@ fn push_core(mesh: &PolyMesh, points: &mut [V3], np: usize, is_wall: &[bool], wa
         // scaled down so it reaches zero one ring past the last
         let f = (push + 1 - h) as f64 / (push + 2 - h) as f64;
         for &q in &next {
-            let near: Vec<usize> = nbrs[&q].iter().copied().filter(|&r| ring[r] == h - 1).collect();
+            let mut near: Vec<usize> = nbrs[&q].iter().copied().filter(|&r| ring[r] == h - 1).collect();
+            // fs is a HashSet. Fix the order of both floating-point sums
+            // without changing the multiplicity (and weight) of each edge.
+            near.sort_unstable();
             let mut d = [0.0; 3];
             for &r in &near {
                 d = add(d, disp[r]);
@@ -342,6 +345,19 @@ fn unpinch(mesh: &PolyMesh, walls: &[String]) -> Result<Option<PolyMesh>, MeshEr
 /// Default for [`LayerSpec::max_lean_deg`].
 pub const DEFAULT_MAX_LEAN: f64 = 55.0;
 
+/// Normal spacing at the caps of complete, finished prism columns.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Handoff {
+    pub columns: usize,
+    pub below_target: usize,
+    pub min_ratio: f64,
+    pub worst_wall: usize,
+    /// Projected distance between the two faces of the last prism, m.
+    pub last_height: f64,
+    /// Twice the normal distance from its outer cap to the next cell centre, m.
+    pub core_height: f64,
+}
+
 /// What layering did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayerReport {
@@ -356,9 +372,10 @@ pub struct LayerReport {
     pub min_share: f64,
     /// Layered wall faces whose stacks are on average under half the planned thickness.
     pub thin_faces: usize,
-    /// Thickness of the last layer over the height of the cell above it, the smallest anywhere
-    /// (near 1 is a smooth hand-over; small values mean a jump in size).
+    /// Builder estimate. For trimmed cells this precedes the core displacement.
     pub min_last_to_cell: f64,
+    /// Measured on the final mesh when all requested columns can be traced.
+    pub handoff: Option<Handoff>,
     /// Wall faces left without layers because their prisms would fold, lean too far or leave a
     /// cell above the limit beside them even in the thinnest stack.
     pub unlayered_faces: usize,
@@ -372,6 +389,47 @@ pub fn add_layers(mesh: &PolyMesh, spec: &LayerSpec) -> Result<(PolyMesh, LayerR
 /// [`add_layers`], reporting the prism layer stage to `progress` and stopping when it is
 /// cancelled.
 pub fn add_layers_with(mesh: &PolyMesh, spec: &LayerSpec, progress: &Progress) -> Result<(PolyMesh, LayerReport), MeshError> {
+    add_layers_impl(mesh, spec, progress, Growth::Standard)
+}
+
+/// Start with the ordinary layer search, then try to recover the requested
+/// first spacing along compressed columns. The wall, outermost prism layer
+/// and core remain fixed. This preserves the wall coverage and the measured
+/// hand-over to the core in [`LayerReport`]. The spacing is a geometric
+/// target. Actual y+ still depends on the flow and wall shear.
+pub fn add_layers_preserving_first(
+    mesh: &PolyMesh,
+    spec: &LayerSpec,
+    progress: &Progress,
+) -> Result<(PolyMesh, LayerReport), MeshError> {
+    add_layers_impl(mesh, spec, progress, Growth::PreserveFirst)
+}
+
+/// Retry after excessive skewness in a complete stack. At a sharp edge
+/// grow towards the intersection of offset planes. As with the other
+/// builders, check coverage and the finished mesh before accepting it.
+pub fn add_layers_at_features(
+    mesh: &PolyMesh,
+    spec: &LayerSpec,
+    progress: &Progress,
+) -> Result<(PolyMesh, LayerReport), MeshError> {
+    add_layers_impl(mesh, spec, progress, Growth::OffsetPlanes)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Growth {
+    Standard,
+    PreserveFirst,
+    OffsetPlanes,
+}
+
+fn add_layers_impl(
+    mesh: &PolyMesh,
+    spec: &LayerSpec,
+    progress: &Progress,
+    growth: Growth,
+) -> Result<(PolyMesh, LayerReport), MeshError> {
+    let preserve_first = growth != Growth::Standard;
     let dbg = std::env::var("FC_DBG_LEAN").is_ok();
     let unpinched = unpinch(mesh, &spec.patches)?;
     if dbg {
@@ -471,7 +529,7 @@ pub fn add_layers_with(mesh: &PolyMesh, spec: &LayerSpec, progress: &Progress) -
             for it in 0..60 {
                 progress.check()?;
                 progress.at(Stage::Layers, from + span * 0.7 * (1.0 - 0.85f64.powi(it)));
-                let (m, mut r, origin) = layer(mesh, spec, fraction, &skip, &limit, profile, progress)?;
+                let (m, mut r, origin) = layer(mesh, spec, fraction, &skip, &limit, profile, growth, progress)?;
                 progress.check()?;
                 // valid for the solver: positive volumes, closed cells, and every internal face crossed
                 // forwards by the line between its cell centres (the top prism and the shrunk cell above
@@ -650,6 +708,9 @@ pub fn add_layers_with(mesh: &PolyMesh, spec: &LayerSpec, progress: &Progress) -
                     );
                 }
                 if cells_ok && folded.is_empty() {
+                    if preserve_first && profile == Profile::Graded && !graded_growth_ok(&m, mesh.n_points(), &origin, spec) {
+                        return Err(MeshError::Topology("graded prism layers exceed the local growth limits".into()));
+                    }
                     if !leaning.is_empty() {
                         // the original wall face under each leaning one: the same points, back on the wall
                         let mut more = skip.clone();
@@ -787,6 +848,8 @@ pub fn add_layers_with(mesh: &PolyMesh, spec: &LayerSpec, progress: &Progress) -
     // The two profiles leave different faces bare (see [`Profile`]): keep the one with fewer, and
     // do not try the second when the first leaves hardly any.
     let mut best: Option<(PolyMesh, LayerReport)> = None;
+    let mut selected = Profile::Alike;
+    let mut retry_jump = false;
     let mut failed = None;
     for (i, profile) in [Profile::Alike, Profile::Graded].into_iter().enumerate() {
         match retract(profile, 0.5 * i as f64, 0.5) {
@@ -796,10 +859,23 @@ pub fn add_layers_with(mesh: &PolyMesh, spec: &LayerSpec, progress: &Progress) -
                 }
                 // no stack thinned: the other profile would grow the same stacks
                 let hardly_any = r.unlayered_faces * 100 <= HARDLY_ANY_BARE_PERCENT * n_wall || r.thinned_points == 0;
-                if best.as_ref().is_none_or(|(_, b)| r.unlayered_faces < b.unlayered_faces) {
+                // With adaptive quality, full coverage alone cannot end the
+                // search if a compressed stack still leaves a volume jump.
+                let jump = preserve_first && (r.thinned_points > 0 || retry_jump) && (0..m.n_internal_faces())
+                    .any(|f| crate::quality::audit::jump(&m, m.cell_volumes(), f).is_some());
+                let clears_jump = retry_jump && r.unlayered_faces == 0 && !jump
+                    && safe_redistribution(&m, spec, m.cell_volumes());
+                if best.as_ref().is_none_or(|(_, b)| r.unlayered_faces < b.unlayered_faces) || clears_jump {
+                    selected = profile;
+                    retry_jump = jump && r.thinned_points > 0;
                     best = Some((m, r));
                 }
-                if hardly_any {
+                let done = if preserve_first {
+                    !retry_jump && best.as_ref().is_some_and(|(_, b)| b.unlayered_faces == 0 || b.thinned_points == 0)
+                } else {
+                    hardly_any
+                };
+                if done {
                     break;
                 }
             }
@@ -808,9 +884,187 @@ pub fn add_layers_with(mesh: &PolyMesh, spec: &LayerSpec, progress: &Progress) -
         }
     }
     match best {
-        Some(b) => Ok(b),
+        Some((mut layered, report)) => {
+            if preserve_first && selected == Profile::Alike && report.thinned_points > 0 {
+                recover_first(&mut layered, mesh.n_points(), spec, progress)?;
+            }
+            Ok((layered, report))
+        }
         None => Err(failed.unwrap_or_else(|| MeshError::Topology("prism layers: no thickness gave valid cells".into()))),
     }
+}
+
+// A full graded fallback may thin the outer layers so much that growth
+// reverses. Measure all intervals including the one to the original point.
+fn graded_growth_ok(mesh: &PolyMesh, np: usize, origin: &[usize], spec: &LayerSpec) -> bool {
+    let n = spec.layers;
+    if n < 2 {
+        return true;
+    }
+    mesh.points()[np..].chunks_exact(n).enumerate().all(|(i, column)| {
+        let cap = mesh.points()[origin[np + i * n]];
+        let mut previous = norm(sub(column[1], column[0]));
+        for k in 1..n {
+            let end = column.get(k + 1).copied().unwrap_or(cap);
+            let h = norm(sub(end, column[k]));
+            if !(previous > 0.0 && h >= previous * (1.0 - 1e-9) && h <= previous * (1.1 * spec.ratio + 1e-9)) {
+                return false;
+            }
+            previous = h;
+        }
+        true
+    })
+}
+
+/// The original points include the tops of the columns. In layer() each
+/// wall vertex appends n points, starting at the wall. The last appended
+/// point is the bottom of the outermost prism. Both its faces stay fixed,
+/// including when neighbouring columns have different total thicknesses.
+fn recover_first(
+    mesh: &mut PolyMesh,
+    np: usize,
+    spec: &LayerSpec,
+    progress: &Progress,
+) -> Result<(), MeshError> {
+    let n = spec.layers;
+    if n < 3 || spec.ratio <= 1.0 || spec.first <= 0.0 {
+        return Ok(());
+    }
+    progress.check()?;
+    let mut t = vec![0.0; n + 1];
+    for k in 0..n {
+        t[k + 1] = t[k] + spec.first * spec.ratio.powi(k as i32);
+    }
+    // At the edge of a patch, a prism side can itself be an unlayered
+    // wall. Protect those columns too, including their intermediate points.
+    let mut fixed = vec![false; (mesh.n_points() - np) / n];
+    for patch in mesh.patches().iter().filter(|p| {
+        p.kind == PatchKind::Wall || spec.patches.contains(&p.name)
+    }) {
+        for f in patch.faces() {
+            for &p in mesh.face(f) {
+                if p >= np && !(p - np).is_multiple_of(n) {
+                    fixed[(p - np) / n] = true;
+                }
+            }
+        }
+    }
+    let original = mesh.points()[np..].to_vec();
+    let mut target = original.clone();
+    for (i, column) in target.chunks_exact_mut(n).enumerate() {
+        if i % 1024 == 0 {
+            progress.check()?;
+        }
+        if !fixed[i] {
+            grade_column(column, &t, spec.ratio);
+        }
+    }
+    if original == target {
+        return Ok(());
+    }
+
+    // Backtrack together to avoid large differences across adjacent stacks.
+    // Only the appended points and the reference volumes need a backup.
+    let volumes = mesh.cell_volumes().to_vec();
+    for step in [1.0, 0.5, 0.25, 0.125] {
+        progress.check()?;
+        for ((p, &x), &y) in mesh.points[np..].iter_mut().zip(&original).zip(&target) {
+            *p = if x == y { x } else { add(x, scale(sub(y, x), step)) };
+        }
+        mesh.update_geometry();
+        let safe = safe_redistribution(mesh, spec, &volumes);
+        progress.check()?;
+        if safe {
+            return Ok(());
+        }
+    }
+    mesh.points[np..].copy_from_slice(&original);
+    mesh.update_geometry();
+    Ok(())
+}
+
+/// Keep the outer prism fixed. Working backwards from its height, each
+/// preceding layer must be at least the following height divided by the
+/// growth limit. A floor on the first height applies to all inner layers
+/// because growth is nonnegative. The sum of these lower bounds determines
+/// whether the target fits. Find the mildest growth that fits, or the
+/// largest feasible first height if even the allowed growth is insufficient.
+fn grade_column(column: &mut [V3], t: &[f64], ratio: f64) {
+    let n = column.len();
+    let x = column[0];
+    let axis = sub(column[n - 1], x);
+    let span = norm(axis);
+    let share = span / t[n - 1];
+    if !(share > 0.0 && share < 1.0 - 1e-10) {
+        return;
+    }
+    let last = share * (t[n] - t[n - 1]);
+    let required = |floor: f64, growth: f64| {
+        let (mut h, mut sum) = (last, 0.0);
+        for _ in 1..n {
+            h = (h / growth).max(floor);
+            sum += h;
+        }
+        sum
+    };
+    let cap = 1.1 * ratio;
+    let target = t[1].min(last);
+    let (floor, growth) = if required(target, cap) <= span {
+        let (mut lo, mut hi) = (ratio, cap);
+        for _ in 0..40 {
+            let mid = 0.5 * (lo + hi);
+            if required(target, mid) > span {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        (target, hi)
+    } else {
+        let (mut lo, mut hi) = (share * t[1], target);
+        for _ in 0..40 {
+            let mid = 0.5 * (lo + hi);
+            if required(mid, cap) > span {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        (lo, cap)
+    };
+    if floor <= norm(sub(column[1], x)) {
+        return;
+    }
+    let (mut h, mut offset) = (last, span);
+    for k in (1..n - 1).rev() {
+        h = (h / growth).max(floor);
+        offset -= h;
+        column[k] = add(x, scale(axis, offset / span));
+    }
+}
+
+fn safe_redistribution(mesh: &PolyMesh, spec: &LayerSpec, old_volumes: &[f64]) -> bool {
+    use crate::quality::{audit, face_angle};
+
+    let a = audit::inspect(mesh);
+    if !a.valid()
+        || a.severe_boundary > 0
+        || a.max_boundary_angle > spec.max_lean_deg
+        || a.skew_faces > 0
+        || a.stretched_cells > 0
+    {
+        return false;
+    }
+    // Test the actual pair at each face, including the smaller cell's
+    // identity. Improving one stack must not hide a new jump at another.
+    if a.jumps.iter().any(|j| {
+        audit::jump(mesh, old_volumes, j.face)
+            .is_none_or(|old| old.small != j.small || old.ratio > j.ratio)
+    }) {
+        return false;
+    }
+    let limit = spec.max_non_orthogonality.min(spec.max_lean_deg).min(60.0);
+    (0..mesh.n_internal_faces()).all(|f| face_angle(mesh, f) < limit)
 }
 
 /// Distances from the wall of the points of a stack thinned to `share` of its planned height.
@@ -887,6 +1141,36 @@ fn growth_direction(area_sum: V3, normals: &[V3]) -> V3 {
     scale(unit(add(scale(n0, 1.0 - t), scale(c, t))), l)
 }
 
+// A unit bisector at a right angle projects only 1/sqrt(2) of the
+// requested height onto either wall. For two or three orthogonal
+// planes, the reciprocal projection gives their offset intersection.
+// Stay slightly inside it (a full offset can bring concave faces to
+// exactly the skew limit), only in uncompressed, well-resolved corners.
+fn corner_offset(direction: V3, normals: &[V3]) -> V3 {
+    // Each plane counts once, independent of tessellation and face areas.
+    let mut planes = [[0.0; 3]; 3];
+    let mut count = 0;
+    for &n in normals {
+        if planes[..count].iter().any(|&a| norm(sub(n, a)) < 1e-8) {
+            continue;
+        }
+        if count == 3 || planes[..count].iter().any(|&a| dot(a, n).abs() > 1e-8) {
+            return direction;
+        }
+        planes[count] = n;
+        count += 1;
+    }
+    if count < 2 {
+        return direction;
+    }
+    let intersection = add(add(planes[0], planes[1]), planes[2]);
+    let bisector = scale(intersection, 1.0 / norm(intersection));
+    if dot(direction, bisector) < 0.999 {
+        return direction;
+    }
+    add(scale(intersection, 0.975), scale(bisector, 0.025))
+}
+
 fn layer(
     mesh: &PolyMesh,
     spec: &LayerSpec,
@@ -894,6 +1178,7 @@ fn layer(
     skip: &HashSet<usize>,
     limit: &[f64],
     profile: Profile,
+    growth: Growth,
     progress: &Progress,
 ) -> Result<(PolyMesh, LayerReport, Vec<usize>), MeshError> {
     let n = spec.layers;
@@ -976,6 +1261,10 @@ fn layer(
             for &q in mesh.face(f) {
                 if is_wall[q] {
                     normal[q] = sub(normal[q], scale(u, dot(normal[q], u)));
+                    // Never replace a constrained direction with a free bisector.
+                    if growth == Growth::OffsetPlanes {
+                        around.remove(&q);
+                    }
                 }
             }
         }
@@ -1072,8 +1361,16 @@ fn layer(
         if l <= 0.0 {
             return Err(MeshError::Topology("prism layers: a wall point has no normal".into()));
         }
-        let nrm = scale(normal[p], 1.0 / l);
+        let mut nrm = scale(normal[p], 1.0 / l);
         let share = share[p];
+        if growth == Growth::OffsetPlanes && share == 1.0 {
+            if let Some(normals) = around.get(&p) {
+                let offset = corner_offset(nrm, normals);
+                if norm(offset) * total <= room * max_fraction * height[p] {
+                    nrm = offset;
+                }
+            }
+        }
         if share < 1.0 {
             report.thinned_points += 1;
         }
@@ -1187,6 +1484,19 @@ mod tests {
 
     fn unit(v: V3) -> V3 {
         scale(v, 1.0 / norm(v))
+    }
+
+    #[test]
+    fn asymmetric_right_corner_never_overshoots_a_wall() {
+        let planes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let direction = unit(growth_direction([1.0, 20.0, 1.85], &planes));
+        let offset = corner_offset(direction, &planes);
+        for n in planes {
+            assert!((0.989..=1.0).contains(&dot(n, offset)));
+        }
+        assert_eq!(corner_offset(planes[0], &planes[..1]), planes[0]);
+        let duplicates = [planes[0], planes[1], planes[1], planes[2]];
+        assert_eq!(corner_offset(direction, &duplicates), offset);
     }
 
     fn angle(a: V3, b: V3) -> f64 {
@@ -1324,5 +1634,125 @@ mod tests {
         let (_, r) = add_layers(&wall, &spec(0.06)).unwrap();
         assert_eq!((r.prism_cells, r.unlayered_faces, r.thinned_points, r.thin_faces), (16 * 5, 0, 25, 16), "{r:?}");
         assert!(r.min_share < 0.5 && r.min_share > 0.4, "{r:?}");
+    }
+
+    #[test]
+    fn compressed_columns_retain_the_target_or_the_largest_feasible_height() {
+        let ratio = 1.224f64;
+        let n = 9;
+        let mut t = vec![0.0; n + 1];
+        for k in 0..n {
+            t[k + 1] = t[k] + ratio.powi(k as i32);
+        }
+        for share in [0.2, 0.659, 0.91] {
+            let mut column: Vec<_> = t[..n].iter().map(|&d| [0.0, 0.0, share * d]).collect();
+            let last = column[n - 1];
+            grade_column(&mut column, &t, ratio);
+            assert_eq!(column[0], [0.0; 3]);
+            assert_eq!(column[n - 1], last);
+            let first = column[1][2];
+            if share < 0.5 {
+                assert!(first > share && first < 1.0);
+                // Raising this floor further would violate the growth cap.
+                let mut h = share * (t[n] - t[n - 1]);
+                let mut span = 0.0;
+                for _ in 1..n {
+                    h = (h / (1.1 * ratio)).max(first + 1e-8);
+                    span += h;
+                }
+                assert!(span > last[2]);
+            } else {
+                assert!((first - 1.0).abs() < 1e-10);
+            }
+            column.push([0.0, 0.0, share * t[n]]);
+            for w in column.windows(3) {
+                let a = w[1][2] - w[0][2];
+                let b = w[2][2] - w[1][2];
+                assert!(a > 0.0 && b >= a - 1e-10 && b <= 1.1 * ratio * a + 1e-10);
+            }
+        }
+    }
+
+    #[test]
+    fn opposing_walls_recover_the_first_spacing_without_squeezing_the_gap() {
+        let gap = BlockMesh::new([4, 4, 8], [0.0; 3], [0.08; 3])
+            .side(4, "wall", PatchKind::Wall)
+            .side(5, "wall", PatchKind::Wall)
+            .build()
+            .unwrap();
+        let spec = LayerSpec::new(vec!["wall".into()], 5, 0.00232, 1.3);
+        let (old, before) = add_layers(&gap, &spec).unwrap();
+        let (new, after) = add_layers_preserving_first(&gap, &spec, &Progress::NONE).unwrap();
+        assert_eq!(before, after);
+        assert_eq!(after.prism_cells, 2 * 16 * spec.layers);
+        assert_eq!(after.thinned_points, 50);
+        assert_eq!(old.owner(), new.owner());
+        assert_eq!(old.neighbour(), new.neighbour());
+        assert_eq!(old.patches(), new.patches());
+        let np = gap.n_points();
+        assert_eq!(old.points()[..np], new.points()[..np]);
+        for i in (np..new.n_points()).step_by(spec.layers) {
+            let n = spec.layers;
+            let a = &old.points()[i..i + n];
+            let b = &new.points()[i..i + n];
+            assert_eq!((a[0], a[n - 1]), (b[0], b[n - 1]));
+            assert!(norm(sub(a[1], a[0])) < spec.first);
+            assert!((norm(sub(b[1], b[0])) - spec.first).abs() < 1e-12);
+            let mut prev = spec.first;
+            for k in 1..n {
+                let h = if k + 1 == n {
+                    spec.first * after.min_share * spec.ratio.powi(k as i32)
+                } else {
+                    norm(sub(b[k + 1], b[k]))
+                };
+                assert!(h >= prev - 1e-12 && h <= 1.1 * spec.ratio * prev + 1e-12);
+                prev = h;
+            }
+        }
+        assert!(safe_redistribution(&new, &spec, old.cell_volumes()));
+        assert!((new.volume() - gap.volume()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn concave_wall_keeps_coverage_and_rejected_steps_restore_the_mesh() {
+        let mut trough = BlockMesh::new([4, 4, 8], [0.0; 3], [1.0; 3])
+            .side(4, "wall", PatchKind::Wall)
+            .build()
+            .unwrap();
+        // Two slopes meeting at an inward corner on the fluid side.
+        for p in &mut trough.points {
+            p[2] += 0.1 * (p[0] - 0.5).abs() * (1.0 - p[2]);
+        }
+        trough.update_geometry();
+        let mut spec = LayerSpec::new(vec!["wall".into()], 5, 0.031, 1.3);
+        let (mut old, before) = add_layers(&trough, &spec).unwrap();
+        let (new, after) = add_layers_preserving_first(&trough, &spec, &Progress::NONE).unwrap();
+        assert!(before.thinned_points > 0 && before.prism_cells > 0);
+        assert_eq!(before, after);
+        assert!(crate::quality::audit::inspect(&new).valid());
+        assert_eq!(old.points()[..trough.n_points()], new.points()[..trough.n_points()]);
+        let points = old.points().to_vec();
+        let volumes = old.cell_volumes().to_vec();
+        spec.max_non_orthogonality = 0.0;
+        recover_first(&mut old, trough.n_points(), &spec, &Progress::NONE).unwrap();
+        assert_eq!(old.points(), points);
+        assert_eq!(old.cell_volumes(), volumes);
+    }
+
+    #[test]
+    fn a_jump_cannot_be_traded_for_one_on_a_different_face() {
+        let mut m = BlockMesh::new([3, 1, 1], [0.0; 3], [3.0, 1.0, 1.0]).build().unwrap();
+        for p in &mut m.points {
+            if p[0] == 1.0 {
+                p[0] = 0.005;
+            }
+        }
+        m.update_geometry();
+        let spec = LayerSpec::new(vec!["wall".into()], 5, 0.03, 1.3);
+        assert_eq!(crate::quality::audit::inspect(&m).jumps.len(), 1);
+        assert!(safe_redistribution(&m, &spec, m.cell_volumes()));
+        let mut previous = m.cell_volumes().to_vec();
+        previous.reverse();
+        assert!(!safe_redistribution(&m, &spec, &previous));
     }
 }

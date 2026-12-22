@@ -58,9 +58,14 @@ fn the_automated_mesh_is_planned_and_checked() {
     let quality = g["quality"].as_array().unwrap();
     // the mesh's checks (counts, extents, volumes, non-orthogonality, skewness, volume change,
     // aspect ratio), then the wall's and the prism layers'
-    assert_eq!(quality.len(), 16 + 2 + 3, "{g}");
+    assert_eq!(quality.len(), 16 + 5 + 2 + 3, "{g}");
     let row = |f: &str| quality.iter().find(|r| r["field"] == f).unwrap_or_else(|| panic!("no {f} in {g}"));
     assert_eq!(row("min_volume")["ok"], true, "{g}");
+    for field in ["invalid_cells", "invalid_internal_faces", "invalid_boundary_faces", "severe_boundary_faces", "volume_jump_cells"] {
+        let r = row(field);
+        assert_eq!(r["ok"], r["value"].as_f64().unwrap() == 0.0, "{r}");
+        assert!(!r["hint"].as_str().unwrap().is_empty());
+    }
     assert!(row("prism_cells")["value"].as_f64().unwrap() > 0.0, "{g}");
     // how the layers hand over to the cell above, with a verdict
     assert!(row("last_layer")["text"].as_str().unwrap().contains("the cell above"), "{g}");

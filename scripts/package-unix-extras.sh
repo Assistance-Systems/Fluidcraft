@@ -9,7 +9,7 @@
 # Writes into DIR:
 #   examples/<name>/   the start-page examples (example.txt, preview.png, case, geometry) and the
 #                      sphere and ellipsoid case files (no .bat files: those are for Windows)
-#   documentation/     the user guide, AI-agents guide and validation pages (open index.html)
+#   documentation/     the guides, validation pages and WHATS_NEW.txt (open index.html)
 #   VALIDATION.md      validation report with links to the bundled documentation
 #   README.txt         FILE with @VERSION@ replaced (packaging/linux/README.txt or packaging/macos/README.txt)
 #
@@ -58,6 +58,7 @@ TMP=$(mktemp -d)
 cargo run -q -p xtask -- docs --out "$TMP" --version "$VERSION" > /dev/null
 [ -f "$TMP/documentation/index.html" ] || die "xtask docs wrote no documentation/index.html"
 cp -r "$TMP/documentation" "$DEST/documentation"
+cp packaging/windows/WHATS_NEW.txt "$DEST/documentation/WHATS_NEW.txt"
 rm -rf "$TMP"
 
 # The source report links to the repository. The package has its own offline start page and logo.

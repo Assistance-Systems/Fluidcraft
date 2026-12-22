@@ -389,7 +389,10 @@ fn numerics_fold(ui: &mut egui::Ui, transient: bool, running: bool, rows: &[serd
                 let count = r["value"].is_u64();
                 let now = r["value"].as_f64().unwrap_or(0.0);
                 let explain = r["explain"].as_str().unwrap_or("");
-                crate::app::field(ui, r["label"].as_str().unwrap_or(&field)).on_hover_text(explain);
+                let label = crate::app::field(ui, r["label"].as_str().unwrap_or(&field)).on_hover_text(explain);
+                if open == Some(true) && field == "momentum_relaxation" {
+                    label.scroll_to_me(Some(egui::Align::Center));
+                }
                 let used = r["used"] != false;
                 let locked = r["locked"] == true;
                 ui.horizontal(|ui| {

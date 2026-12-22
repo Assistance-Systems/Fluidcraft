@@ -159,15 +159,13 @@ fn zoo_fingerprints() -> Vec<u64> {
 /// k-ω SST runs: with QCR2000 and the SAS model): SST takes the cell mean of its ω sources next to walls
 /// since 2026-12-19, so those two were taken again then (they were 0xcaa0_1f43_393b_e1cf and
 /// 0xab87_501c_f52e_c310); the other four kept their fingerprints.
-/// Retaken 2026-12-20: one pressure solve to an iteration on orthogonal meshes and AMG from 4,000 cells changed every run that
-/// went through either (no other change of the solver moved them; a build without those two gave the old values).
 const ZOO_BEFORE: [u64; 6] = [
-    0xe9c2_0239_09e4_b8d2,
-    0x9951_4d6a_74af_3c61,
-    0xe81e_5b11_f16c_1f65,
-    0x7625_3ad5_c62d_86bf,
-    0x7a71_a1b6_04d4_2fb4,
-    0x57d0_2a59_ce59_dc79,
+    0x1350_fa7a_9801_871a,
+    0xff2f_0f13_eecb_be82,
+    0x3853_0d0c_0e78_3316,
+    0x7e0b_df51_3044_6aa6,
+    0x9fb4_976a_791c_d214,
+    0x19b8_c0de_04e9_a8b1,
 ];
 
 #[test]

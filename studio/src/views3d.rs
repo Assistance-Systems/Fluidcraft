@@ -104,6 +104,11 @@ impl Views3d {
         }
     }
 
+    /// A successful import replaces the part. A rebuild of the same assembly keeps its saved view.
+    pub fn replace_part(&mut self) {
+        self.geometry.replace_part();
+    }
+
     /// Draw the geometry scene on the GPU, with what `highlight` covers in the pick colour,
     /// `preview` see-through over the part and the case's derived parts over it, and find what
     /// the mouse is on; None when there is no GPU (paint it the old way). The tunnel is drawn as
@@ -113,6 +118,7 @@ impl Views3d {
         let new_part = !self.part.as_ref().is_some_and(|p| Arc::ptr_eq(p, &part.tris));
         if new_part {
             self.bounds = part_bounds(&part.tris);
+            self.geometry.part_bounds = Some(self.bounds);
         }
         let tunnel = tunnel_box(case, self.bounds);
         if new_part || self.preview.as_ref() != preview || self.tunnel != tunnel {

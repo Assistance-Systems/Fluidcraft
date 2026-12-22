@@ -161,17 +161,15 @@ fn fingerprints(extra: &Value) -> Vec<u64> {
 /// fingerprints. SST takes the cell mean of its ω sources next to walls since 2026-12-19, so the three runs with it (k-ω SST, SST-γ and
 /// the DES run: the first, the second and the seventh) were taken again then (they were 0xcf9d_e8ca_c971_b8cb, 0x250d_f79f_354b_5aa5
 /// and 0x1ba9_85e2_f434_8ff8); the other five kept theirs.
-/// Retaken 2026-12-20: one pressure solve to an iteration on orthogonal meshes and AMG from 4,000 cells changed every run that
-/// went through either (no other change of the solver moved them; a build without those two gave the old values).
 const BEFORE: [u64; 8] = [
-    0xb6d2_d792_fa44_eaf2,
-    0x9cb6_dec7_7c06_4d4d,
-    0x5679_025e_cee6_2582,
-    0x7413_823b_f34f_b576,
-    0x78cd_e1c2_b448_6ca3,
-    0xbb41_08d8_dab7_93c8,
-    0x34bb_602c_01eb_f043,
-    0xf433_8e19_812c_2baf,
+    0x44e6_e7b7_f7af_9719,
+    0x6800_dded_4ba8_bad1,
+    0xd290_3ea1_b1bf_c33e,
+    0xcd99_0b7f_c88f_2802,
+    0x466a_4dfa_6799_7ed5,
+    0xd632_8a4c_870f_5a34,
+    0xc35d_d824_3e83_2b78,
+    0xcce4_9834_e767_fdac,
 ];
 
 #[test]

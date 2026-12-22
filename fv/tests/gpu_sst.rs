@@ -199,12 +199,7 @@ fn compare_grid(name: &str, ctx: &Arc<GpuContext>, make: &dyn Fn() -> Simple, p:
                 rc.u, rc.p, rc.turbulence, rg.u, rg.p, rg.turbulence, d.u, d.p, d.k, d.omega, d.nut
             );
         }
-        let mut pairs = vec![(rc.u[0], rg.u[0]), (rc.p, rg.p), (rc.continuity, rg.continuity), (rc.turbulence[0], rg.turbulence[0]), (rc.turbulence[1], rg.turbulence[1])];
-        if s.dims == 3 {
-            pairs.push((rc.u[1], rg.u[1]));
-        } else {
-            pairs.push((rc.u[1], rg.u[1]));
-        }
+        let pairs = [(rc.u[0], rg.u[0]), (rc.p, rg.p), (rc.continuity, rg.continuity), (rc.turbulence[0], rg.turbulence[0]), (rc.turbulence[1], rg.turbulence[1]), (rc.u[1], rg.u[1])];
         for (k, (c, dv)) in pairs.iter().enumerate() {
             worst_res = worst_res.max((c - dv).abs() / (c.abs() + t.floor / t.res));
             assert!(

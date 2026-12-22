@@ -59,6 +59,15 @@ impl Polygons {
     }
 }
 
+/// Two neighbouring cells ordered by volume, smallest first. IDs are local to this mesh.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VolumePair {
+    pub face: usize,
+    pub cells: [u32; 2],
+    pub centres: [V3; 2],
+    pub volumes: [f64; 2],
+}
+
 /// Anything Studio can draw as a mesh.
 pub trait MeshDisplay: Send + Sync {
     /// Axis-aligned bounds of the meshed domain, m.
@@ -83,6 +92,10 @@ pub trait MeshDisplay: Send + Sync {
     /// The cells the mesh check counts as bad (a face above 70° non-orthogonality, or no volume),
     /// when the mesh has quality numbers.
     fn bad_cells(&self) -> Option<Vec<bool>> {
+        None
+    }
+    /// The largest volume jump across an internal face with two valid volumes.
+    fn worst_volume_pair(&self) -> Option<VolumePair> {
         None
     }
     /// Every face of `cells` as a polygon of its cell (kind: the cell's kind), to draw those cells
@@ -626,6 +639,28 @@ impl MeshDisplay for PolyMesh {
         Some(quality::bad_cells(self))
     }
 
+    fn worst_volume_pair(&self) -> Option<VolumePair> {
+        // No audit or sorting on the UI thread. Retain the first face on ties.
+        let v = self.cell_volumes();
+        let mut best = None;
+        let mut ratio = f64::INFINITY;
+        for (face, &n) in self.neighbour().iter().enumerate() {
+            let o = self.owner()[face];
+            let [a, b] = if v[o] <= v[n] { [o, n] } else { [n, o] };
+            if v[a] > 0.0 && v[b].is_finite() && v[a] / v[b] < ratio {
+                ratio = v[a] / v[b];
+                best = Some((face, a, b));
+            }
+        }
+        let (face, a, b) = best?;
+        Some(VolumePair {
+            face,
+            cells: [u32::try_from(a).ok()?, u32::try_from(b).ok()?],
+            centres: [self.cell_centres()[a], self.cell_centres()[b]],
+            volumes: [v[a], v[b]],
+        })
+    }
+
     fn cell_shapes(&self, cells: &[u32]) -> Polygons {
         let pts = self.points();
         let mut out = Polygons::default();
@@ -728,6 +763,20 @@ mod tests {
         assert!(s.polys.iter().all(|p| p.len == 4 && p.kind == poly_kind::HEX && (p.cell == 0 || p.cell == 5)));
         // the lattice has no quality numbers to give
         assert!(sphere_mesh().cell_values(Metric::Skewness).is_none() && sphere_mesh().cell_shapes(&[0]).is_empty());
+    }
+
+    #[test]
+    fn volume_pair_follows_the_shared_face_and_the_smaller_cell() {
+        use fluidcraft_mesh::block::BlockMesh;
+        let m = BlockMesh::new([2, 1, 1], [0.0; 3], [201.0, 1.0, 1.0]).grading([0.005, 1.0, 1.0]).build().unwrap();
+        let p = m.worst_volume_pair().unwrap();
+        assert_eq!((p.face, p.cells), (0, [1, 0]));
+        assert!((p.centres[0][0] - 200.5).abs() < 1e-10);
+        assert!((p.centres[1][0] - 100.0).abs() < 1e-10);
+        assert_eq!(p.volumes[0] / p.volumes[1], MeshDisplay::cell_values(&m, Metric::VolumeChange).unwrap()[1]);
+        let single = BlockMesh::new([1; 3], [0.0; 3], [1.0; 3]).build().unwrap();
+        assert!(single.worst_volume_pair().is_none());
+        assert!(sphere_mesh().worst_volume_pair().is_none());
     }
 
     #[test]

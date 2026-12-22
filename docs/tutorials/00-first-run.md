@@ -12,13 +12,13 @@ AI agent. The example is a ball in a 10 m/s wind.
 2. Under **Try an example**, click **Wind past a ball**. Studio opens a copy in
    `Documents\FluidCraft examples`, so your changes never touch the original.
 
-**You should see** a window with the simulation tree on the left, a view of the ball in the
-middle and the properties on the right. Above the tree, a box says what to do **Next**, with a
+**You should see** the ball in its wind tunnel. Choose **Model** from the **Workspace** button
+to see the tree with properties underneath. Above the tree, a box says what to do **Next**, with a
 row of dots, the validity ladder. It shows where the case stands, from *Cannot run* to *Verified*.
 
 ## 2. Press Run
 
-Press the big **Run** button at the left of the ribbon. If a **Before you run** window opens,
+Press **Run** in the upper right corner. If a **Before you run** window opens,
 read it: it says how many cells the grid has, how much memory it needs, whether it runs on the
 GPU or the CPU and about how long it takes, and warns if something is off. Press **Run** in it
 to go on.

@@ -58,7 +58,6 @@ use super::{solve_transport, FlowState, Inflow, Model, RansModel, TurbBc, WallTr
 use crate::field::{Bc, ScalarField};
 use crate::{grad, ops, par, FvMesh};
 use fluidcraft_mesh::geom::dot;
-use rayon::prelude::*;
 use std::borrow::Cow;
 
 const A1: f64 = 0.31;
@@ -260,22 +259,20 @@ impl RansModel for KOmegaSst {
         // Blending functions.
         let transition = self.transition.is_some() || self.re_theta.is_some();
         let (kc, wc) = (&self.k.cells, &self.omega.cells);
-        let (f1, cross): (Vec<f64>, Vec<f64>) = (0..n)
-            .into_par_iter()
-            .with_min_len(par::MIN_LEN)
-            .map(|c| {
-                let (k, w, y) = (kc[c].max(0.0), wc[c], flow.y[c]);
-                let kw = dot(gk[c], gw[c]);
-                let cd = (2.0 * SIGMA_W[1] / w * kw).max(1e-10);
-                let a = ((k.sqrt() / (BETA_STAR * w * y)).max(500.0 * nu(c) / (y * y * w)))
-                    .min(4.0 * SIGMA_W[1] * k / (cd * y * y));
-                let mut f = a.powi(4).tanh();
-                if transition {
-                    f = f.max(gamma::f3(y, k, nu(c)));
-                }
-                (f, 2.0 * (1.0 - f) * SIGMA_W[1] / w * kw)
-            })
-            .unzip();
+        let (f1, cross): (Vec<f64>, Vec<f64>) = crate::team::map(n, par::MIN_LEN, |c| {
+            let (k, w, y) = (kc[c].max(0.0), wc[c], flow.y[c]);
+            let kw = dot(gk[c], gw[c]);
+            let cd = (2.0 * SIGMA_W[1] / w * kw).max(1e-10);
+            let a = ((k.sqrt() / (BETA_STAR * w * y)).max(500.0 * nu(c) / (y * y * w)))
+                .min(4.0 * SIGMA_W[1] * k / (cd * y * y));
+            let mut f = a.powi(4).tanh();
+            if transition {
+                f = f.max(gamma::f3(y, k, nu(c)));
+            }
+            (f, 2.0 * (1.0 - f) * SIGMA_W[1] / w * kw)
+        })
+        .into_iter()
+        .unzip();
         let blend = |f: f64, v: [f64; 2]| f * v[0] + (1.0 - f) * v[1];
         // Production, limited (SST-2003); in wall cells blended with the log layer's.
         // P / ν_t without the limit: S², or S Ω with the transition model.
@@ -332,25 +329,23 @@ impl RansModel for KOmegaSst {
         let mut gam_wf = ops::interpolate(m, &gam_w);
         near_wall_flux(m, flow.y, &self.omega.cells, &mut gam_wf);
         let mean = near_wall_source_factor(m, flow.y, &self.omega.cells, &wall.fixed);
-        let (mut su, sp): (Vec<f64>, Vec<f64>) = (0..n)
-            .into_par_iter()
-            .with_min_len(par::MIN_LEN)
-            .map(|c| {
-                let w = self.omega.cells[c];
-                // γ P / ν_t, with the same limiter as k (P / ν_t = S², or S Ω with the transition
-                // model, below the limit).
-                let pw = blend(f1[c], GAMMA) * mean[c]
-                    * if self.nut[c] > 0.0 {
-                        prod[c] / self.nut[c]
-                    } else {
-                        shear[c] * flow.curvature.map_or(1.0, |f| f[c])
-                    };
-                (
-                    pw + cross[c].max(0.0),
-                    blend(f1[c], BETA) * w * mean[c] + (-cross[c]).max(0.0) / w,
-                )
-            })
-            .unzip();
+        let (mut su, sp): (Vec<f64>, Vec<f64>) = crate::team::map(n, par::MIN_LEN, |c| {
+            let w = self.omega.cells[c];
+            // γ P / ν_t, with the same limiter as k (P / ν_t = S², or S Ω with the transition
+            // model, below the limit).
+            let pw = blend(f1[c], GAMMA) * mean[c]
+                * if self.nut[c] > 0.0 {
+                    prod[c] / self.nut[c]
+                } else {
+                    shear[c] * flow.curvature.map_or(1.0, |f| f[c])
+                };
+            (
+                pw + cross[c].max(0.0),
+                blend(f1[c], BETA) * w * mean[c] + (-cross[c]).max(0.0) / w,
+            )
+        })
+        .into_iter()
+        .unzip();
         // scale-adaptive simulation: the source Q_SAS of the ω equation
         if let Some(sas) = self.sas.as_mut() {
             let coefficients = |c: usize| (blend(f1[c], GAMMA), blend(f1[c], BETA));

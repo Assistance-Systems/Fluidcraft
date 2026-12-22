@@ -133,7 +133,7 @@ fn worst_cells(ui: &mut egui::Ui, name: &str, worst: &[Value]) {
     }
     let failing = worst.iter().any(|w| w["failing"].as_u64().unwrap_or(0) > 0);
     egui::CollapsingHeader::new("Worst cells").id_salt(("mesh_check_worst", name)).default_open(failing).show(ui, |ui| {
-        ui.weak("The worst cells of each quality number and where their centres are. To see them, colour a mesh scene by the number and tick Show bad cells, or threshold a field scene on it.");
+        ui.weak("Colour a mesh scene by a quality measure to see its histogram. Choose Volume change to inspect the worst pair in 3D. Show bad cells highlights cells that fail the selected limit.");
         egui::Grid::new(("mesh_check_worst_cells", name)).num_columns(5).striped(true).spacing([12.0, 2.0]).show(ui, |ui| {
             for h in ["Quality", "Value", "X", "Y", "Z"] {
                 ui.weak(h);

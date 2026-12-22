@@ -15,11 +15,16 @@
 //!   cells that fail the mesh check solid over a see-through mesh (in 3D the whole cells, the
 //!   worst first), as a threshold on a mesh quality in STAR-CCM+ shows them.
 
+mod distribution;
+mod pair;
+
 use crate::viewport::{Highlight, Preview, PICK, PREVIEW};
+use distribution::Distribution;
+use pair::Inspection;
 use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, Sense, Shape, Stroke, TextureHandle, TextureOptions, Vec2};
-use fluidcraft::meshview::{KindInfo, MeshDisplay, Poly, Polygons};
+use fluidcraft::meshview::{KindInfo, MeshDisplay, Poly, Polygons, VolumePair};
 use fluidcraft_mesh::quality::{self, Metric};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 type V3 = [f32; 3];
 
@@ -69,6 +74,7 @@ const MAX_BAD_3D: usize = 20_000;
 /// A quality number of every cell of a mesh, and its smallest and largest finite value.
 struct Shade {
     values: Vec<f64>,
+    distribution: OnceLock<Distribution>,
     lo: f64,
     hi: f64,
 }
@@ -80,7 +86,7 @@ impl Shade {
             lo = lo.min(v);
             hi = hi.max(v);
         }
-        Shade { values, lo, hi }
+        Shade { values, lo, hi, distribution: OnceLock::new() }
     }
 
     fn value(&self, cell: u32) -> f64 {
@@ -188,6 +194,8 @@ pub struct Layer {
     shade: Option<(Metric, Option<Arc<Shade>>)>,
     /// The bad cells by the quality number coloured by (or by the check), when asked for.
     bad: Option<(Option<Metric>, Option<Arc<Bad>>)>,
+    /// One neighbour scan per immutable mesh, only if the user asks for the distribution.
+    pair: OnceLock<Option<VolumePair>>,
 }
 
 impl Layer {
@@ -210,6 +218,7 @@ impl Layer {
             surface: None,
             shade: None,
             bad: None,
+            pair: OnceLock::new(),
         }
     }
 
@@ -242,6 +251,40 @@ impl Layer {
             self.bad = Some((metric, bad));
         }
         self.bad.as_ref().and_then(|(_, b)| b.clone())
+    }
+
+    fn quality_ui(&mut self, ui: &mut egui::Ui, metric: Metric) -> Option<Inspection> {
+        if !self.shown || self.style != Style::Filled {
+            return None;
+        }
+        let shade = self.shade(metric)?;
+        let mut focus = None;
+        let label = match metric {
+            Metric::VolumeChange => "Histogram and worst volume pair",
+            _ => "Quality histogram",
+        };
+        egui::CollapsingHeader::new(label).id_salt(("quality_histogram", &self.name)).show(ui, |ui| {
+            shade.distribution.get_or_init(|| Distribution::new(metric, &shade)).ui(ui);
+            if metric == Metric::VolumeChange {
+                match *self.pair.get_or_init(|| self.mesh.worst_volume_pair()) {
+                    Some(pair) => {
+                        ui.horizontal_wrapped(|ui| {
+                            let [a, b] = pair.cells;
+                            let [small, large] = pair.volumes;
+                            ui.label(format!("Largest volume jump  ·  cells {a} and {b}  ·  {:.2}:1", large / small))
+                                .on_hover_text("Internal faces joining two cells with positive, finite volumes.");
+                            if ui.button("Inspect pair in 3D").clicked() {
+                                focus = Some(Inspection::new(self, pair));
+                            }
+                        });
+                    }
+                    None => {
+                        ui.weak("No internal face joins two cells with valid volumes.");
+                    }
+                }
+            }
+        });
+        focus
     }
 
     fn ensure_section(&mut self, axis: usize, pos: f64) -> bool {
@@ -296,6 +339,7 @@ pub struct MeshScene {
     /// Only the bad cells stand out, solid over a see-through mesh: those failing the limit of
     /// the quality number coloured by, else the mesh check's bad cells.
     pub bad_only: bool,
+    inspection: Option<Inspection>,
 }
 
 /// A mesh offered to the scene: its name, the mesh, and the part in metres (empty when the
@@ -328,6 +372,7 @@ impl MeshScene {
             placed: false,
             colour: None,
             bad_only: false,
+            inspection: None,
         }
     }
 
@@ -338,6 +383,8 @@ impl MeshScene {
         if same {
             return;
         }
+        // Cell IDs in an isolated view belong to the previous meshes.
+        self.inspection = None;
         let mut old: Vec<Layer> = std::mem::take(&mut self.layers);
         self.part = Arc::new(vec![]);
         for (slot, (name, mesh, part)) in list.into_iter().enumerate() {
@@ -600,6 +647,9 @@ impl MeshScene {
                     ui.add_space(8.0);
                 }
             });
+            if let Some(view) = self.colour.and_then(|metric| l.quality_ui(ui, metric)) {
+                self.inspection = Some(view);
+            }
         }
         if before != (self.axis, self.colour, self.bad_only, self.layers.iter().map(|l| (l.shown, l.style, l.hidden.clone())).collect::<Vec<_>>()) {
             self.tex_dirty = true;
@@ -616,6 +666,12 @@ impl MeshScene {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(view) = &mut self.inspection {
+            if view.ui(ui) {
+                self.inspection = None;
+            }
+            return;
+        }
         self.controls(ui);
         ui.separator();
         let hover_h = 18.0;
@@ -1349,6 +1405,23 @@ mod tests {
         let low = rgb(fluidcraft_post::colormap::rgb(&fluidcraft_case::scene::Colormap::BlueRed, 0.0));
         let (_, hit) = frame(&mut s, Some(low));
         assert!(hit >= 36 * 4, "{hit} vertices in the colour of volume change 1");
+    }
+
+    #[test]
+    fn isolation_draws_both_cells_and_drops_stale_ids_on_remesh() {
+        let mesh = fluidcraft_mesh::block::BlockMesh::new([2, 1, 1], [0.0; 3], [1.0; 3]).grading([160.0, 1.0, 1.0]).build().unwrap();
+        let mut s = MeshScene::empty();
+        s.set_layers(vec![("Pair".into(), Arc::new(mesh), Arc::new(vec![]))]);
+        s.colour = Some(Metric::VolumeChange);
+        let layer = &s.layers[0];
+        let pair = layer.mesh.worst_volume_pair().unwrap();
+        s.inspection = Some(Inspection::new(layer, pair));
+        for colour in pair::COLOURS {
+            assert!(frame(&mut s, Some(rgb(colour))).1 > 0);
+        }
+        assert!(s.mode == Mode::Section && s.inspection.is_some());
+        s.set_layers(vec![("Pair".into(), block(1, 0.0, 1.0), Arc::new(vec![]))]);
+        assert!(s.inspection.is_none() && s.layers[0].mesh.worst_volume_pair().is_none());
     }
 
     #[test]

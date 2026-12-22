@@ -48,7 +48,6 @@ use crate::amg;
 pub use crate::amg::{AmgSettings, Cycle, Smoother};
 use crate::matrix::LduMatrix;
 use crate::FvMesh;
-use rayon::prelude::*;
 use std::cell::{Cell, RefCell};
 
 #[derive(Clone, Copy, Debug)]
@@ -232,19 +231,16 @@ fn record(o: &MixedStats) {
 const CHUNK: usize = 4096;
 
 fn l1(v: &[f64]) -> f64 {
-    let parts: Vec<f64> = v.par_chunks(CHUNK).map(|c| c.iter().map(|x| x.abs()).sum::<f64>()).collect();
-    parts.iter().sum()
+    crate::team::sum_chunks(v.len(), CHUNK, |r| v[r].iter().map(|x| x.abs()).sum::<f64>())
 }
 
 fn dotv(a: &[f64], b: &[f64]) -> f64 {
-    let parts: Vec<f64> =
-        a.par_chunks(CHUNK).zip(b.par_chunks(CHUNK)).map(|(a, b)| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>()).collect();
-    parts.iter().sum()
+    crate::team::sum_chunks(a.len(), CHUNK, |r| a[r.clone()].iter().zip(&b[r]).map(|(x, y)| x * y).sum::<f64>())
 }
 
 /// `f(i, y_i)` for every entry, chunks in parallel.
 fn each(y: &mut [f64], f: impl Fn(usize, &mut f64) + Sync) {
-    y.par_chunks_mut(CHUNK).enumerate().for_each(|(k, ys)| {
+    crate::team::chunks_mut(y, CHUNK, |k, ys| {
         for (j, v) in ys.iter_mut().enumerate() {
             f(k * CHUNK + j, v);
         }
@@ -258,7 +254,7 @@ fn each(y: &mut [f64], f: impl Fn(usize, &mut f64) + Sync) {
 pub const BLOCK: usize = 8192;
 
 /// The internal faces inside each block, in face order (owner-sorted, as the sweeps need).
-fn block_faces(m: &FvMesh) -> Vec<Vec<u32>> {
+pub(crate) fn block_faces(m: &FvMesh) -> Vec<Vec<u32>> {
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
     let mut faces = vec![Vec::new(); m.n_cells().div_ceil(BLOCK).max(1)];
     for f in 0..m.n_internal() {
@@ -286,8 +282,8 @@ fn hopeless(r: f64) -> bool {
 fn ilu_diag(a: &LduMatrix, m: &FvMesh, blocks: &[Vec<u32>]) -> Vec<f64> {
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
     let mut rd = a.diag.clone();
-    rd.par_chunks_mut(BLOCK).zip(blocks).enumerate().for_each(|(b, (rd, faces))| {
-        let o = b * BLOCK;
+    crate::team::chunks_mut(&mut rd, BLOCK, |b, rd| {
+        let (o, faces) = (b * BLOCK, &blocks[b]);
         for &f in faces {
             let f = f as usize;
             rd[nb[f] - o] -= a.upper[f] * a.lower[f] / rd[own[f] - o];
@@ -300,8 +296,8 @@ fn ilu_diag(a: &LduMatrix, m: &FvMesh, blocks: &[Vec<u32>]) -> Vec<f64> {
 /// w = M⁻¹ r: the forward and backward sweeps of each block, blocks in parallel.
 fn ilu_apply(a: &LduMatrix, m: &FvMesh, blocks: &[Vec<u32>], rd: &[f64], r: &[f64], w: &mut [f64]) {
     let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
-    w.par_chunks_mut(BLOCK).zip(blocks).enumerate().for_each(|(b, (w, faces))| {
-        let o = b * BLOCK;
+    crate::team::chunks_mut(w, BLOCK, |b, w| {
+        let (o, faces) = (b * BLOCK, &blocks[b]);
         for (j, v) in w.iter_mut().enumerate() {
             *v = rd[o + j] * r[o + j];
         }
@@ -380,9 +376,9 @@ pub fn pcg(a: &LduMatrix, m: &FvMesh, x: &mut [f64], c: &Controls) -> SolveInfo 
 
 /// PCG in 64 bits from `x` with residual `r`, counting on from `info.iterations`.
 fn pcg_f64(a: &LduMatrix, m: &FvMesh, x: &mut [f64], r: &mut [f64], norm: f64, c: &Controls, info: &mut SolveInfo) {
-    let blocks = block_faces(m);
-    let rd = ilu_diag(a, m, &blocks);
-    pcg_core(a, m, x, r, norm, c, info, &mut |r, z| ilu_apply(a, m, &blocks, &rd, r, z), false);
+    let blocks = m.block_faces();
+    let rd = ilu_diag(a, m, blocks);
+    pcg_core(a, m, x, r, norm, c, info, &mut |r, z| ilu_apply(a, m, blocks, &rd, r, z), false);
 }
 
 /// PCG in 64 bits with the preconditioner `precond(r, z)` (z = M⁻¹ r); `flexible` takes the
@@ -543,8 +539,8 @@ fn bicgstab_f64(sys: System, x: &mut [f64], r: &mut [f64], norm: f64, c: &Contro
     let (a, m) = (sys.a, sys.m);
     let n = x.len();
     let r0 = info.initial_residual;
-    let blocks = block_faces(m);
-    let rd = ilu_diag(a, m, &blocks);
+    let blocks = m.block_faces();
+    let rd = ilu_diag(a, m, blocks);
     let rhat = r.to_vec();
     let (mut rho, mut alpha, mut omega) = (1.0, 1.0, 1.0);
     let mut v = vec![0.0; n];
@@ -564,7 +560,7 @@ fn bicgstab_f64(sys: System, x: &mut [f64], r: &mut [f64], norm: f64, c: &Contro
             let (r, v) = (&*r, &v);
             each(&mut p, |i, pi| *pi = r[i] + beta * (*pi - omega * v[i]));
         }
-        ilu_apply(a, m, &blocks, &rd, &p, &mut y);
+        ilu_apply(a, m, blocks, &rd, &p, &mut y);
         sys.mul(&y, &mut v);
         alpha = rho / dotv(&rhat, &v);
         {
@@ -579,7 +575,7 @@ fn bicgstab_f64(sys: System, x: &mut [f64], r: &mut [f64], norm: f64, c: &Contro
             info.converged = true;
             break;
         }
-        ilu_apply(a, m, &blocks, &rd, &s, &mut zz);
+        ilu_apply(a, m, blocks, &rd, &s, &mut zz);
         sys.mul(&zz, &mut t);
         omega = dotv(&t, &s) / dotv(&t, &t);
         each(x, |i, xi| *xi += alpha * y[i] + omega * zz[i]);
@@ -799,7 +795,7 @@ impl Mat32 {
     fn mul(&self, x: &[f32], y: &mut [f32]) {
         const ROWS: usize = 4096;
         let r = &self.rows;
-        y.par_chunks_mut(ROWS).enumerate().for_each(|(chunk, ys)| {
+        crate::team::chunks_mut(y, ROWS, |chunk, ys| {
             let i0 = chunk * ROWS;
             for (j, yi) in ys.iter_mut().enumerate() {
                 let i = i0 + j;
@@ -822,7 +818,7 @@ impl Mat32 {
     /// for owner-sorted faces), each block on its own and the blocks in parallel.
     fn precond(&self, r: &[f32], w: &mut [f32]) {
         let rows = &self.rows;
-        w.par_chunks_mut(BLOCK).enumerate().for_each(|(blk, w)| {
+        crate::team::chunks_mut(w, BLOCK, |blk, w| {
             let (s0, s1) = (blk * BLOCK, blk * BLOCK + w.len());
             for i in s0..s1 {
                 let (a, b) = (rows.lstart[i] as usize, rows.lstart[i + 1] as usize);

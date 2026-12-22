@@ -129,9 +129,7 @@ fn film_fingerprints() -> [u64; 3] {
 /// The fingerprints of these runs before heat, evaporation and icing went into the film
 /// (computed with the code of e2959fb on the reference machine's floating point, see
 /// `golden/mod.rs`).
-/// Retaken 2026-12-20: one pressure solve to an iteration on orthogonal meshes and AMG from 4,000 cells changed every run that
-/// went through either (no other change of the solver moved them; a build without those two gave the old values).
-const FILMS_BEFORE: [u64; 3] = [517612029811563897, 5264249733872997609, 12123939355446145242];
+const FILMS_BEFORE: [u64; 3] = [517612029811563897, 5264249733872997609, 12620882387336065771];
 
 /// Film runs without heat, evaporation or icing give the same results as before, bit for bit.
 #[test]

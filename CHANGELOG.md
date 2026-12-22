@@ -9,6 +9,31 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+## [0.13.0] – 2026-12-22
+
+### Available in this alpha
+
+- Switch between **Model**, **Inspect** and **Focus** in Studio. The camera keeps its framing
+  when you resize a view or change projection. Opening a property for editing brings its panel back.
+- Inspect mesh quality before a run. In the mesh scene, choose **Colour by → Volume change →
+  Histogram and worst volume pair**, then **Inspect pair in 3D**. Check the actual spacing
+  from the last prism layer to the next cell in the mesh report.
+- The finite-volume solver reduces CPU work in matrix sweeps, gradients and face fluxes.
+  Gmsh imports can reorder cells for better memory locality, so cell IDs may change.
+- The Windows installer and portable ZIP contain the same tools. Studio can check for
+  updates. See the model-specific GPU additions and restrictions below.
+
+### Experimental and opt-in
+
+- **Adaptive mesh quality** is off by default for trimmed automated meshes. To try it,
+  keep a copy of your case, turn it on and regenerate. Compare cell count, wall coverage,
+  convergence and the quantity you care about on both meshes. A smaller volume jump alone
+  does not show that a force or a pressure drop is more accurate.
+- Core point balancing and subdivision require explicit Rust calls. Studio does not apply
+  them during a normal run. See the [geometry and time-step checks](docs/mesh-topology-transient.md).
+- Solver-guided changes to individual prism transitions and automatic damping of an
+  oscillating pressure correction remain research experiments outside this release.
+
 ### Added
 - **3D dam break against a box (MARIN, Kleefsman et al. 2005; SPHERIC test 2) as a validation case, `vof-kleefsman-dambreak` (partial).** `fv/examples/dambreak_box.rs` builds the tank, the released water column and the box on an octree mesh and writes the water heights at four probes and the pressure at the eight sensors on the box; the measurements (MARIN's, from the SPHERIC test case) are in the case's `reference.csv`. On 80, 50 and 30 mm cells (the 30 mm run, 974 000 cells, on the GPU with the new `--gpu` option) the water reaches the probes within 0.01 s of the measurement, the reservoir level is right to 0.01 m and the peak on the lowest front sensor is 77 % and 97 % of the measured 9.9 kPa; the lower front sensors converge to 110 % and 98 % of the measured peak on 30 mm cells, while the highest front sensor stays at 39 % and the top sensors read too high. Test `vof_kleefsman` (standard tier), plot script `scripts/plot_kleefsman_dambreak.py`.
 - **Windows installer.** Releases now carry `fluidcraft-<version>-windows-x64-setup.exe` next to the zip: it installs FluidCraft for your user only (no administrator rights) with Start-menu entries and an uninstaller, and is signed like the programs. The zip stays as the portable version.
@@ -151,12 +176,36 @@ format or the command layer. The Windows package carries the newest version's no
   command buffers and submissions, and nothing for the first one of a command buffer; read-backs, buffer writes, map and unmap and object creation do not grow). `cargo run --release -p fluidcraft-fv --features gpu --example gpu_leak_probe -- --list`.
 
 ### Changed
+- **Each finite-volume iteration costs less, with results unchanged to the last bit.** The mesh now keeps what the
+  least-squares gradients, the diffusion terms and the matrix-vector product used to recompute every time (the factored
+  gradient matrices, the face weights and geometry, each cell's neighbours), a 2D run no longer assembles the unused third
+  momentum equation, and the hottest 3-vector sums are written out. The lid-driven cavity 64 x 64 at Re 1000 on one thread
+  went from 28 s to about 15 s with the same 2427 iterations.
+- **An imported Gmsh mesh is renumbered when its cell order scatters neighbours.** The cells are put in reverse
+  Cuthill–McKee order (neighbours get close numbers, so the solver's reads stay in the cache) when that at least halves the
+  mean distance between neighbours' numbers; FluidCraft's own meshes already come in a local order and are left alone. The
+  DFG cylinder's Gmsh mesh went from a mean distance of 1 547 cells to 94 and ran about 13 % faster on one thread in the
+  cloud. Results on such a mesh change in the last digits, as with any other cell order.
+- **The pressure solver's AMG smoother reads its matrix rows in the order it sweeps them.** Each level keeps a copy of
+  its rows sorted by Gauss–Seidel colour, so a sweep walks the memory front to back instead of jumping between cells; the
+  results are identical to the last bit. On the 256² cavity the smoother's cache misses fell by about a third.
+- **Each finite-volume iteration does less work, results unchanged to the last bit.** The three velocity gradients are
+  made in one pass over the faces, the face fluxes of the pressure step and the k-ω SST model's cell loops run on the
+  solver's thread team, and the dense factorisation of the multigrid's coarsest level is done row by row in blocks of four
+  rows (the same sums in the same order, twice as fast: 4.9 instead of 9.8 ms for 500 rows).
+- **The finite-volume solver's CPU threads wait less.** The hot loops (matrix products, the conjugate-gradient and BiCGStab
+  vector work, the multigrid cycle and its set-up, gradients, matrix assembly) now run on a fixed team of threads per run that
+  stays awake between loops, instead of handing every loop to the general thread pool. Each thread takes the same block of
+  cells every time, and sums are added in the same order as before, so results are unchanged to the last bit on any number of
+  threads. On an i9-13900F (WSL), a lid-driven cavity per iteration on 8 threads: 128 × 128 31.0 → 8.7 ms, 256 × 256
+  71.9 → 30.1 ms, 512 × 512 232 → 154 ms; more threads are no longer slower than fewer, and the best time against one thread went
+  from 1.2/1.5/1.9 to 1.6/2.1/2.4 times. So a run whose CPU threads are automatic now takes one thread below 8 192 cells, 4 at
+  8 192 and 8 from 16 384 (one more for each doubling past 4 million cells), at most all of them.
 - **The finite-volume solver is faster on small and mid-sized meshes.** Automatic pressure solving takes algebraic multigrid
-  from 4 000 cells (it took it from 200 000): per iteration it costs 0.7 of DIC at 4 000 cells and a quarter at 65 000. On a mesh
-  whose faces are all orthogonal (block meshes) an iteration solves the pressure once instead of twice, with the same answer and
-  the same number of iterations. A run whose CPU threads are automatic takes one thread per 20 000 cells, at most all of them:
-  on a small mesh, waking 32 threads for every loop made a 4 096-cell cavity 30 times slower than one thread. A lid-driven cavity
-  of 64 × 64 cells at Re 1000 runs in half the time on one thread.
+  from 4 000 cells (it took it from 200 000): per iteration it costs 0.7 of DIC at 4 000 cells and a quarter at 65 000.
+  A run whose CPU threads are automatic takes one thread below 65 536 cells and one more for each
+  doubling (2 at 65 536 cells, 4 at 262 144, 6 at a million), at most all of them: on a small mesh, waking 32 threads for every
+  loop made a 4 096-cell cavity 30 times slower than one thread, and on 262 144 cells 4 threads beat 8 by a quarter.
 - **A diverged run stops at once.** The linear solvers stop on a residual that is no longer a number instead of running all
   their iterations, and so does a time step's loop of outer iterations.
 - **Folded cells no longer blow up the first time step.** A face whose neighbouring cell centre lies behind it (a folded or
@@ -189,6 +238,10 @@ format or the command layer. The Windows package carries the newest version's no
   (the others kept theirs). The DES backstep (`fv-ddes-backstep`) that shows what it does in a shear layer is not run yet. See [LES and DES](docs/models/les-des.md).
 
 ### Fixed
+- **Refinement that would miss the part is refused.** The refinement boxes of the lattice
+  Boltzmann solver stay clear of the domain's sides, the floor included, and only the finest has
+  the part in it. A part on the floor, such as buildings on their ground, lay under it: the run
+  went on with no drag and the wind as if nothing stood there. Preflight and the run now say so.
 - **A restart of a transient run with the density-based solver continues with the right Runge–Kutta step count.** The checkpoint stored the number of time steps the run had taken
   where the solver's count of Runge–Kutta steps belongs, so a restarted transient run (and a transient case read from a checkpoint) started its count from the wrong number and was not the run it
   continued. The checkpoint now carries both (older checkpoints are read as before). The new test `a_transient_case_runs_the_sod_shock_tube_through_the_solver_contract`

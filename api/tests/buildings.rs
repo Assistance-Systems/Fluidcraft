@@ -166,3 +166,27 @@ fn a_wind_that_lowers_the_lattice_speed_shortens_the_time_step() {
     let (after, _) = s.timing().unwrap();
     assert!(after < 0.95 * before, "{before} {after}");
 }
+
+/// The refinement's finest box does not reach the ground the buildings stand on: preflight says
+/// so and the run does not start. Before, it ran with no drag and the wind as if there were none.
+#[test]
+fn refinement_of_buildings_on_the_ground_is_refused() {
+    let dir = tmp("refine");
+    let mut s = Session::default();
+    s.case.tunnel.out = dir.join("out");
+    ok(&mut s, "geometry.import_buildings", json!({"path": two_blocks(&dir), "wind_from": 225.0}));
+    ok(&mut s, "boundary.split", json!({"region": "Tunnel", "name": "Tunnel sides"}));
+    ok(&mut s, "boundary.type", json!({"region": "Tunnel", "name": "Tunnel sides \u{2212}Z", "type": "wall"}));
+    ok(&mut s, "region.set", json!({"name": "Tunnel", "domain": {"x_min": 2.0, "x_max": 5.0, "y_min": 1.5, "y_max": 1.5, "z_min": 0.0, "z_max": 1.5}}));
+    ok(&mut s, "boundary.wind", json!({"region": "Tunnel", "name": "Inlet", "wind": {"reference_height": 10.0, "roughness_length": 0.5}}));
+    for levels in [1, 2] {
+        ok(&mut s, "case.set", json!({"speed": 10.0, "cells": 96, "refinement": {"mode": "fixed", "levels": levels}}));
+        let r = ok(&mut s, "run.preflight", json!({}));
+        assert_eq!(r["can_run"], false, "{r}");
+        let why = |i: &Value| i["message"].as_str().is_some_and(|m| m.contains("refinement cannot hold the part") && m.contains("below"));
+        assert!(r["issues"].as_array().is_some_and(|l| l.iter().any(why)), "{r}");
+    }
+    ok(&mut s, "case.set", json!({"refinement": {"mode": "off"}}));
+    let r = ok(&mut s, "run.preflight", json!({}));
+    assert_eq!(r["can_run"], true, "{r}");
+}

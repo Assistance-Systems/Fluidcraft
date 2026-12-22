@@ -11,7 +11,269 @@ use fluidcraft_mesh::geom::{dot, norm};
 use rayon::prelude::*;
 
 pub fn least_squares(m: &FvMesh, phi: &ScalarField) -> Vec<V3> {
-    (0..m.n_cells()).into_par_iter().with_min_len(crate::par::MIN_LEN).map(|c| least_squares_at(m, phi, c)).collect()
+    let ni = m.n_internal();
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    let fac = factors(m, phi);
+    crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| {
+        fit_with(m, &fac, c, |f, _| {
+            if f >= ni {
+                phi.boundary[f - ni] - phi.cells[c]
+            } else if own[f] == c {
+                phi.cells[nb[f]] - phi.cells[c]
+            } else {
+                phi.cells[own[f]] - phi.cells[c]
+            }
+        })
+    })
+}
+
+/// [`least_squares`] of three fields with the same empty patches (the velocity components) in
+/// one pass over the faces: each gradient the same to the bit as on its own.
+pub fn least_squares3(m: &FvMesh, phi: [&ScalarField; 3]) -> [Vec<V3>; 3] {
+    let fac = factors(m, phi[0]);
+    if phi[1..].iter().any(|p| p.bcs.iter().zip(&phi[0].bcs).any(|(a, b)| (*a == Bc::Empty) != (*b == Bc::Empty))) {
+        return phi.map(|p| least_squares(m, p));
+    }
+    let ni = m.n_internal();
+    let (own, nb) = (m.mesh.owner(), m.mesh.neighbour());
+    let at = |p: &ScalarField, c: usize, f: usize| {
+        if f >= ni {
+            p.boundary[f - ni] - p.cells[c]
+        } else if own[f] == c {
+            p.cells[nb[f]] - p.cells[c]
+        } else {
+            p.cells[own[f]] - p.cells[c]
+        }
+    };
+    let g = crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| {
+        fit_with3(m, &fac, c, |f| [at(phi[0], c, f), at(phi[1], c, f), at(phi[2], c, f)])
+    });
+    let (mut a, mut b, mut d) = (Vec::with_capacity(g.len()), Vec::with_capacity(g.len()), Vec::with_capacity(g.len()));
+    for [x, y, z] in g {
+        a.push(x);
+        b.push(y);
+        d.push(z);
+    }
+    [a, b, d]
+}
+
+/// The factored least-squares matrices of every cell for a field whose empty patches are
+/// `phi`'s: the inverse's cofactors and the determinant of [`fit`]'s matrix `a`, which depends
+/// only on the mesh and on which faces are empty, and per face the weighted vector of the
+/// right-hand side. Kept on the mesh ([`FvMesh::set_points`] drops them), so that a gradient
+/// only sums its right-hand side. The result is the same to the bit as [`fit`]'s: the same
+/// sums in the same order, and [`solve3`]'s arithmetic.
+pub(crate) struct Factors {
+    /// Which patches are empty.
+    empty: Vec<bool>,
+    /// Per cell the cofactors of `a`, and its determinant (0 where `a` is singular: the
+    /// gradient is then zero).
+    inv: Vec<[[f64; 3]; 3]>,
+    det: Vec<f64>,
+    /// Per face `w·delta` with `w = 1/|delta|²` (its negative for the neighbour, which is the
+    /// same to the bit: a sign flips exactly).
+    wd: std::sync::Arc<Vec<V3>>,
+}
+
+/// What [`FvMesh`] keeps for the least-squares gradients.
+#[derive(Default)]
+pub(crate) struct LsqCache {
+    wd: Option<std::sync::Arc<Vec<V3>>>,
+    factors: Vec<std::sync::Arc<Factors>>,
+}
+
+impl LsqCache {
+    pub(crate) fn clear(&mut self) {
+        *self = LsqCache::default();
+    }
+}
+
+fn factors(m: &FvMesh, phi: &ScalarField) -> std::sync::Arc<Factors> {
+    let empty: Vec<bool> = phi.bcs.iter().map(|b| *b == Bc::Empty).collect();
+    let mut cache = m.lsq.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(f) = cache.factors.iter().find(|f| f.empty == empty) {
+        return f.clone();
+    }
+    let wd = cache
+        .wd
+        .get_or_insert_with(|| {
+            let wd = m.delta.par_iter().with_min_len(crate::par::MIN_LEN).map(|&d| {
+                let w = 1.0 / dot(d, d);
+                [w * d[0], w * d[1], w * d[2]]
+            });
+            std::sync::Arc::new(wd.collect())
+        })
+        .clone();
+    let (inv, det) = (0..m.n_cells())
+        .into_par_iter()
+        .with_min_len(crate::par::MIN_LEN)
+        .map(|c| {
+            let mut a = [[0.0f64; 3]; 3];
+            for &f in m.mesh.cell_faces(c) {
+                match face_d(m, &empty, c, f) {
+                    FaceD::Empty(n, dd) => {
+                        let w = 1.0 / dd;
+                        for i in 0..3 {
+                            for j in 0..3 {
+                                a[i][j] += w * n[i] * n[j] * dd;
+                            }
+                        }
+                    }
+                    FaceD::To(d) => {
+                        let w = 1.0 / dot(d, d);
+                        for i in 0..3 {
+                            for j in 0..3 {
+                                a[i][j] += w * d[i] * d[j];
+                            }
+                        }
+                    }
+                }
+            }
+            factor3(a).unwrap_or(([[0.0; 3]; 3], 0.0))
+        })
+        .unzip();
+    let f = std::sync::Arc::new(Factors { empty, inv, det, wd });
+    // a few patterns at most (velocity, pressure and scalars share most); fields that keep
+    // changing their empty patches would otherwise grow it without end
+    if cache.factors.len() >= 8 {
+        cache.factors.remove(0);
+    }
+    cache.factors.push(f.clone());
+    f
+}
+
+enum FaceD {
+    /// An empty face: its unit normal and `|delta|²`.
+    Empty(V3, f64),
+    /// The vector from the cell's centre to the other side of the face.
+    To(V3),
+}
+
+/// The vector [`fit`] uses for face `f` of cell `c`.
+fn face_d(m: &FvMesh, empty: &[bool], c: usize, f: usize) -> FaceD {
+    let ni = m.n_internal();
+    if f < ni {
+        let d = m.delta[f];
+        FaceD::To(if m.mesh.owner()[f] == c {
+            d
+        } else if m.rotation(f).is_some() {
+            m.delta_from(f, c)
+        } else {
+            [-d[0], -d[1], -d[2]]
+        })
+    } else if empty[m.face_patch[f - ni]] {
+        let s = m.mesh.face_areas()[f];
+        let l = norm(s);
+        FaceD::Empty([s[0] / l, s[1] / l, s[2] / l], dot(m.delta[f], m.delta[f]))
+    } else {
+        FaceD::To(m.delta[f])
+    }
+}
+
+/// [`fit`] with the matrix already factored and the weights kept: the right-hand side
+/// `Σ w d dphi` summed in the same order, so the same to the bit.
+#[inline(always)]
+fn fit_with(m: &FvMesh, fac: &Factors, c: usize, dphi: impl Fn(usize, V3) -> f64) -> V3 {
+    let det = fac.det[c];
+    if det == 0.0 {
+        return [0.0; 3];
+    }
+    let ni = m.n_internal();
+    let own = m.mesh.owner();
+    let turns = m.mesh.coupled().is_some();
+    let wd = &fac.wd;
+    let mut b = [0.0f64; 3];
+    for &f in m.mesh.cell_faces(c) {
+        let d = m.delta[f];
+        if f >= ni {
+            if fac.empty[m.face_patch[f - ni]] {
+                continue;
+            }
+            let (w, v) = (wd[f], dphi(f, d));
+            for i in 0..3 {
+                b[i] += w[i] * v;
+            }
+        } else if own[f] == c {
+            let (w, v) = (wd[f], dphi(f, d));
+            for i in 0..3 {
+                b[i] += w[i] * v;
+            }
+        } else if turns && m.rotation(f).is_some() {
+            let d = m.delta_from(f, c);
+            let (w, v) = (1.0 / dot(d, d), dphi(f, d));
+            for i in 0..3 {
+                b[i] += w * d[i] * v;
+            }
+        } else {
+            let (w, v) = (wd[f], dphi(f, [-d[0], -d[1], -d[2]]));
+            for i in 0..3 {
+                b[i] += -w[i] * v;
+            }
+        }
+    }
+    apply(&fac.inv[c], det, b)
+}
+
+/// [`fit_with`] for three fields at once (`dphi(f)` their differences across face `f`): the
+/// same sums in the same order for each.
+#[inline(always)]
+fn fit_with3(m: &FvMesh, fac: &Factors, c: usize, dphi: impl Fn(usize) -> [f64; 3]) -> [V3; 3] {
+    let det = fac.det[c];
+    if det == 0.0 {
+        return [[0.0; 3]; 3];
+    }
+    let ni = m.n_internal();
+    let own = m.mesh.owner();
+    let turns = m.mesh.coupled().is_some();
+    let wd = &fac.wd;
+    let mut b = [[0.0f64; 3]; 3];
+    for &f in m.mesh.cell_faces(c) {
+        if f >= ni {
+            if fac.empty[m.face_patch[f - ni]] {
+                continue;
+            }
+            let (w, v) = (wd[f], dphi(f));
+            for k in 0..3 {
+                for i in 0..3 {
+                    b[k][i] += w[i] * v[k];
+                }
+            }
+        } else if own[f] == c {
+            let (w, v) = (wd[f], dphi(f));
+            for k in 0..3 {
+                for i in 0..3 {
+                    b[k][i] += w[i] * v[k];
+                }
+            }
+        } else if turns && m.rotation(f).is_some() {
+            let d = m.delta_from(f, c);
+            let (w, v) = (1.0 / dot(d, d), dphi(f));
+            for k in 0..3 {
+                for i in 0..3 {
+                    b[k][i] += w * d[i] * v[k];
+                }
+            }
+        } else {
+            let (w, v) = (wd[f], dphi(f));
+            for k in 0..3 {
+                for i in 0..3 {
+                    b[k][i] += -w[i] * v[k];
+                }
+            }
+        }
+    }
+    let inv = &fac.inv[c];
+    [apply(inv, det, b[0]), apply(inv, det, b[1]), apply(inv, det, b[2])]
+}
+
+/// `inv b / det`, written out (an array `map` here cost a fifth of the gradient).
+#[inline(always)]
+fn apply(inv: &[[f64; 3]; 3], det: f64, b: [f64; 3]) -> V3 {
+    [
+        (inv[0][0] * b[0] + inv[0][1] * b[1] + inv[0][2] * b[2]) / det,
+        (inv[1][0] * b[0] + inv[1][1] * b[1] + inv[1][2] * b[2]) / det,
+        (inv[2][0] * b[0] + inv[2][1] * b[1] + inv[2][2] * b[2]) / det,
+    ]
 }
 
 /// The [`least_squares`] gradient of one cell.
@@ -35,11 +297,8 @@ pub(crate) fn least_squares_at(m: &FvMesh, phi: &ScalarField, c: usize) -> V3 {
 /// balances it too (where faces are orthogonal, and boundary values carry `face·d`).
 pub(crate) fn least_squares_of_faces(m: &FvMesh, phi: &ScalarField, face: &[V3]) -> Vec<V3> {
     let own = m.mesh.owner();
-    (0..m.n_cells())
-        .into_par_iter()
-        .with_min_len(crate::par::MIN_LEN)
-        .map(|c| fit(m, phi, c, |f, d| dot(if own[f] == c { face[f] } else { m.from_owner(f, face[f]) }, d)))
-        .collect()
+    let fac = factors(m, phi);
+    crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| fit_with(m, &fac, c, |f, d| dot(if own[f] == c { face[f] } else { m.from_owner(f, face[f]) }, d)))
 }
 
 /// The weighted least-squares fit in cell `c` of the differences `dphi(f, d)` across its faces,
@@ -91,37 +350,42 @@ pub fn green_gauss(m: &FvMesh, phi: &ScalarField) -> Vec<V3> {
     let own = m.mesh.owner();
     let sf = m.mesh.face_areas();
     let ni = m.n_internal();
-    (0..m.n_cells())
-        .into_par_iter()
-        .with_min_len(crate::par::MIN_LEN)
-        .map(|c| {
-            let mut g = [0.0; 3];
-            for &f in m.mesh.cell_faces(c) {
-                if f >= ni && *phi.bc_of(m, f) == Bc::Empty {
-                    continue;
-                }
-                let v = phi.face_value(m, f);
-                let s = if own[f] == c { 1.0 } else { -1.0 };
-                // a coupled face as this cell sees it (across a period, or on its own side of
-                // an interface)
-                let a = if f < ni { m.area_seen_by(f, c) } else { sf[f] };
-                for k in 0..3 {
-                    g[k] += s * v * a[k];
-                }
+    crate::team::map(m.n_cells(), crate::par::MIN_LEN, |c| {
+        let mut g = [0.0; 3];
+        for &f in m.mesh.cell_faces(c) {
+            if f >= ni && *phi.bc_of(m, f) == Bc::Empty {
+                continue;
             }
-            let vol = m.mesh.cell_volumes()[c];
-            [g[0] / vol, g[1] / vol, g[2] / vol]
-        })
-        .collect()
+            let v = phi.face_value(m, f);
+            let s = if own[f] == c { 1.0 } else { -1.0 };
+            // a coupled face as this cell sees it (across a period, or on its own side of
+            // an interface)
+            let a = if f < ni { m.area_seen_by(f, c) } else { sf[f] };
+            for k in 0..3 {
+                g[k] += s * v * a[k];
+            }
+        }
+        let vol = m.mesh.cell_volumes()[c];
+        [g[0] / vol, g[1] / vol, g[2] / vol]
+    })
 }
 
 /// Solve a symmetric 3×3 system; falls back to a pseudo-inverse direction if it is singular.
 pub fn solve3(a: [[f64; 3]; 3], b: [f64; 3]) -> V3 {
+    match factor3(a) {
+        Some((inv, det)) => apply(&inv, det, b),
+        None => [0.0; 3],
+    }
+}
+
+/// The cofactors and determinant of `a`, or `None` if it is singular (see [`solve3`]).
+#[inline]
+fn factor3(a: [[f64; 3]; 3]) -> Option<([[f64; 3]; 3], f64)> {
     let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
         + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
     let scale = a[0][0].abs() + a[1][1].abs() + a[2][2].abs();
     if det.abs() <= 1e-12 * scale * scale * scale {
-        return [0.0; 3];
+        return None;
     }
     let inv = [
         [
@@ -140,7 +404,7 @@ pub fn solve3(a: [[f64; 3]; 3], b: [f64; 3]) -> V3 {
             a[0][0] * a[1][1] - a[0][1] * a[1][0],
         ],
     ];
-    [0, 1, 2].map(|i| (inv[i][0] * b[0] + inv[i][1] * b[1] + inv[i][2] * b[2]) / det)
+    Some((inv, det))
 }
 
 /// Cell-limited gradient (Barth–Jespersen): each cell's gradient scaled down so that the

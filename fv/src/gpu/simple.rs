@@ -692,8 +692,7 @@ impl GpuSimple {
             gas,
             dims,
             limit_convection: s.limit_convection,
-            // as the CPU's iteration: no second solve on an orthogonal mesh but for a compressible gas
-            non_orth_correctors: if s.m.orthogonal && !s.density.as_ref().is_some_and(|d| d.compressible.is_some()) { 0 } else { st.non_orth_correctors },
+            non_orth_correctors: st.non_orth_correctors,
             profile: false,
             pressure_fixed: s.pressure_is_fixed(),
             pressure_fallback: None,

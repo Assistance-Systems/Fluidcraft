@@ -18,10 +18,23 @@ command-line tool (see [parts](parts.md)).
 
 ![FluidCraft Studio running a case live](images/studio-run-dark.png)
 
-FluidCraft Studio is the desktop front end, laid out like an engineering simulation workbench:
-a ribbon along the top, a simulation tree (geometry, regions and boundaries, physics, mesh, solver,
-stopping criteria, reports, plots, scenes) on the left, a properties panel on the right, and scenes
-and plots as tabs between them. Import an STL part (or drop it on the window),
+FluidCraft Studio is the desktop front end. The ribbon groups tools by task. The browser holds
+the simulation tree with geometry, regions and boundaries, physics, meshes, solvers, stopping
+criteria, reports, plots and scenes. Select a node to edit its properties. Scenes and plots open
+as tabs.
+
+Use the **Workspace** button at the start of the ribbon or **View > Workspace** to choose a layout.
+
+* **Model** puts properties under the tree. Drag the divider to change their share of the panel.
+* **Inspect** puts properties in a separate panel on the right. In windows narrower than 1100
+  points they move under the tree until the window is wide again.
+* **Focus** hides both panels. Choose another workspace to restore them, or use Ctrl+F to
+  bring back the browser and search the tree. Picking in 3D keeps Focus. Editing an object,
+  pasting objects or going to a report's properties brings the browser back.
+
+Studio remembers the workspace between sessions. **View > Layout** still controls split views.
+
+Import an STL part (or drop it on the window),
 pick units, fluid, speed and grid size, and press Run. **Import part** takes one or more STL,
 3MF or STEP files at once: each starts in the unit FluidCraft guesses (mm for a part larger than
 20 of the file's units, else m), which you change per file (m, cm, mm, µm, in, ft) while the
@@ -35,8 +48,8 @@ a bigger machine. Finite-volume and density-based cases run in Studio or through
 
 ### The ribbon
 
-The big **Run** button (**Stop** while a run goes) stays at the left of the ribbon. Beside it, a tab
-for each part of the work holds its buttons in named groups:
+**Run** stays in the upper right corner and changes to **Stop** during a run.
+Each ribbon tab groups the tools for one part of the work.
 
 | Tab | What it holds |
 |---|---|
@@ -51,12 +64,12 @@ for each part of the work holds its buttons in named groups:
 The dot on the first four tabs says how the case stands there: red for an error, orange for a
 warning, green when there is neither. A greyed button says why when the mouse is on it. The row
 above holds the menus, the case's name (a dot after it: unsaved changes), **Back** and **Forward**,
-**Save**, **Undo**, **Redo** and **Search commands** (Ctrl+K).
+**Save**, **Undo**, **Redo** and **Search** (Ctrl+K).
 
 Under the views, a track shows how far the latest run is, with a diamond for each saved state:
 click one to look at it, **Live** to come back. **Output** opens the messages; while it is closed, the latest one stands in the status bar, and a new error opens them
-by itself. Studio is dark; **View > Theme** picks light, or follows the computer. On a window
-narrower than 1100 points the properties sit under the tree.
+by itself. Studio starts in light mode unless you have saved a theme. **View > Theme** also
+offers dark mode and the computer's theme.
 
 **Settings** (the cog at the top right, **File > Settings…** or Ctrl+,) holds every preference of
 Studio in one window, a page per kind, with a search line: *Appearance* (theme, description
@@ -1160,7 +1173,8 @@ in opens its glossary entry. A folder opens and closes with a click.
 
 **View > Description** shows a strip under the properties with what the field under the mouse (or
 the one you are typing in) is, with its STAR-CCM+ and Fluent names. Hover a part's rows or the X,
-Y and Z before a number for the same text.
+Y and Z before a number for the same text. When the panel is short, point at the field first,
+then open **Description** beside **Properties** to read its explanation.
 
 Each kind of node has a small icon in the tree; boundaries show their type (inlet, outlet, wall,
 slip wall, symmetry, free stream, sea). A **dot** on the icon says you changed something there (a value you set, an object
@@ -1170,6 +1184,14 @@ you edited); a **ring** says it is not up to date, for example a mesh older than
 the case). *FluidCraft*: left-drag turns, right- or middle-drag pans. *STAR-CCM+* and *Fluent*: left-drag turns,
 middle-drag zooms, right-drag pans. In every style Ctrl+left-drag rolls the view, the wheel zooms about the cursor, F
 or a double-click fits, **Save view** (the view's toolbar) keeps the view and **R** comes back to it.
+
+In the GPU geometry view, **Fit part** frames the solid while **Fit** restores the entire tunnel.
+The framing follows panel size and projection changes until you move the camera yourself.
+Loading a replacement part clears the previous geometry's saved view.
+Click a letter on the axis compass to look from that side of the model. For example, **Z** looks
+from positive Z toward the part. **Iso** restores the isometric view of the full domain.
+The compass appears when the view is at least 300 by 200 points. Saved pictures retain the
+standard axes.
 
 Rarely used fields sit behind **More settings** (the automated mesh's growth rate and prism layers
 so far); the open state is remembered, a field you set yourself stays shown, and Ctrl+K finds a hidden
@@ -1352,15 +1374,13 @@ theirs from. Ctrl is ⌘ on a Mac.
 ### Download
 
 Ready-made packages for Windows, macOS and Linux are attached to each
-[release](https://github.com/Assistance-Systems/fluidcraft/releases). Unpack and run
-`fluidcraft-studio` (Windows: `fluidcraft-studio.exe`, macOS: `FluidCraft Studio.app`). Nothing
-needs to be compiled or installed.
+[release](https://github.com/Assistance-Systems/fluidcraft/releases). Windows offers
+a per-user installer and a portable ZIP. For a portable build, unpack it and run
+`fluidcraft-studio` on Linux, `fluidcraft-studio.exe` on Windows or `FluidCraft Studio.app`
+on macOS.
 
-* **Windows:** from version 0.11.0 the programs are signed by ASSISTANCE SYSTEMS AS (right-click
-  a program, then *Properties*, then *Digital Signatures*). SmartScreen may still say "Windows
-  protected your PC" about a program that few people have downloaded yet. Choose *More info*,
-  then *Run anyway*. Version 0.10.0 was not signed, so on Windows 11 with Smart App Control turned
-  on it may not start at all: Smart App Control has no *Run anyway* choice.
+* **Windows** users can check the installer or program under *Properties > Digital Signatures*.
+  The expected publisher for a signed release is ASSISTANCE SYSTEMS AS.
 * **macOS:** the app is not notarised yet. The first time, try to open it, then allow it under
   System Settings > Privacy & Security > Open Anyway.
 * **Linux:** needs a Vulkan driver (Mesa or the NVIDIA driver) and `libxkbcommon-x11`, which
@@ -1825,6 +1845,19 @@ goes to the Output ("mesh "Imported mesh": 1.24 M cells, extents X 36.0 m, Y 17.
 its solver at each run: its check gives its grids, the finest cell size, the cells of all levels
 and the memory the solver needs. When the generated mesh a run would use fails a check, the run's
 preflight says so as a warning, naming each failing check and its limit.
+
+**Inspecting a volume jump in 0.13.** In the mesh scene, select **Colour by > Volume
+change > Histogram and worst volume pair**. The histogram counts cells across the whole
+mesh. Choose **Inspect pair in 3D** to see both neighbours and their shared face.
+**Back to mesh** returns to the previous view.
+
+**Experimental mesh generation.** Save a copy of your case first. For a trimmed automated
+mesh, **Adaptive mesh quality** is off by default. Turn it on next to the mesher choice
+and generate the mesh again. The advisor can suggest this option. You decide when to
+regenerate. Inspect the wall coverage and **Last layer to the cell above**. Compare
+convergence and your target quantity, such as drag, at the same time step and end time.
+To go back, turn the option off and regenerate. The research branch's automatic pressure
+damping and solver-guided prism edits are excluded from this version.
 
 **Finding the bad cells.** The Quality section lists the **Worst cells** of each quality number
 (the five with the largest non-orthogonality, skewness and aspect ratio, the smallest volume

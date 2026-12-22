@@ -807,41 +807,41 @@ impl Simple {
             })
             .collect();
         let grads: Vec<Vec<V3>> = crate::periodic::component_gradients(m, &comps, self.dims);
-        (0..m.mesh.n_faces())
-            .map(|f| {
-                let vf: V3 = if f < ni {
-                    let (p, n) = (own[f], nb[f]);
-                    let w = m.weight[f];
-                    if m.mesh.coupled_face(f).is_some() {
-                        // a periodic or interface face: the neighbour's value, extrapolated to
-                        // the face as it sees it, turned into the owner's frame
-                        return dot(crate::periodic::face_vector(m, f, v, &grads, self.dims), sf[f]);
-                    }
-                    let mut vf = [0.0; 3];
-                    for i in 0..self.dims {
-                        let ep = dot(
-                            grads[i][p],
-                            [fc[f][0] - cc[p][0], fc[f][1] - cc[p][1], fc[f][2] - cc[p][2]],
-                        );
-                        let en = dot(
-                            grads[i][n],
-                            [fc[f][0] - cc[n][0], fc[f][1] - cc[n][1], fc[f][2] - cc[n][2]],
-                        );
-                        vf[i] = w * (v[i][p] + ep) + (1.0 - w) * (v[i][n] + en);
-                    }
-                    vf
-                } else {
-                    if self.no_flux[f - ni] {
-                        return 0.0;
-                    }
-                    match self.u[0].bc_of(m, f) {
-                        Bc::Empty => return 0.0,
-                        _ => [0, 1, 2].map(|i| comps[i].boundary[f - ni]),
-                    }
-                };
-                dot(vf, sf[f])
-            })
-            .collect()
+        let no_flux = &self.no_flux;
+        let (u0, dims) = (&self.u[0], self.dims);
+        crate::team::map(m.mesh.n_faces(), crate::par::MIN_LEN, |f| {
+            let vf: V3 = if f < ni {
+                let (p, n) = (own[f], nb[f]);
+                let w = m.weight[f];
+                if m.mesh.coupled_face(f).is_some() {
+                    // a periodic or interface face: the neighbour's value, extrapolated to
+                    // the face as it sees it, turned into the owner's frame
+                    return dot(crate::periodic::face_vector(m, f, v, &grads, dims), sf[f]);
+                }
+                let mut vf = [0.0; 3];
+                for i in 0..dims {
+                    let ep = dot(
+                        grads[i][p],
+                        [fc[f][0] - cc[p][0], fc[f][1] - cc[p][1], fc[f][2] - cc[p][2]],
+                    );
+                    let en = dot(
+                        grads[i][n],
+                        [fc[f][0] - cc[n][0], fc[f][1] - cc[n][1], fc[f][2] - cc[n][2]],
+                    );
+                    vf[i] = w * (v[i][p] + ep) + (1.0 - w) * (v[i][n] + en);
+                }
+                vf
+            } else {
+                if no_flux[f - ni] {
+                    return 0.0;
+                }
+                match u0.bc_of(m, f) {
+                    Bc::Empty => return 0.0,
+                    _ => [comps[0].boundary[f - ni], comps[1].boundary[f - ni], comps[2].boundary[f - ni]],
+                }
+            };
+            dot(vf, sf[f])
+        })
     }
 
     /// Pressure gradient for the momentum equation: least squares. (The conservative
@@ -968,9 +968,17 @@ impl Simple {
         let mut mats: Vec<LduMatrix> = Vec::with_capacity(3);
         // a compressible gas: the viscous force that the dilatation adds (crate::allmach)
         let dilatation = if self.density.as_ref().is_some_and(|d| d.compressible.is_some()) { self.dilatation_stress(&self.velocity_gradients()) } else { None };
+        // all three gradients in one pass, unless rotational periodic faces turn the velocities:
+        // there a component's gradient reads the others, which this loop solves one by one
+        let turns = m.mesh.coupled().is_some_and(|c| c.rotates());
+        let mut gus = if turns { Default::default() } else { crate::periodic::velocity_gradients(m, &self.u) };
         for i in 0..3 {
-            let gu = crate::periodic::velocity_gradient(m, &self.u, i);
+            let gu = if turns { crate::periodic::velocity_gradient(m, &self.u, i) } else { std::mem::take(&mut gus[i]) };
             self.u[i].update_boundary(m, Some(&gu));
+            // a component that is not solved (the third on a 2D mesh) needs no equation
+            if i >= self.dims {
+                continue;
+            }
             // the convected face values use a cell-limited gradient: no new extrema on skewed
             // or stretched cells (prism layers); diffusion keeps the full gradient
             let gl = if self.limit_convection {
@@ -1123,9 +1131,9 @@ impl Simple {
         }
         // Boundary values of the new velocity, extrapolated with its gradient: the outlet fluxes
         // below shift HbyA by the same amount, which keeps them exact for linear fields.
-        for i in 0..self.dims {
-            let g = crate::periodic::velocity_gradient(m, &self.u, i);
-            self.u[i].update_boundary(m, Some(&g));
+        let gs = crate::periodic::velocity_gradients(m, &self.u);
+        for (i, g) in gs.iter().enumerate().take(self.dims) {
+            self.u[i].update_boundary(m, Some(g));
         }
         let mut flux_hbya = self.face_flux(&hbya);
         if let Some((_, bf)) = &through_faces {
@@ -1194,11 +1202,9 @@ impl Simple {
         // (p_star, f_star of the last corrector are what the mass fluxes are corrected with)
         let compress = self.density.as_ref().is_some_and(|d| d.compressible.is_some());
         let (mut f_star, mut p_star) = (Vec::new(), Vec::new());
-        // On an orthogonal mesh the correction is zero and a second solve would only take the
-        // same equation further; one solve to an iteration, whose residual the outer iterations
-        // take down, reaches the same answer. A compressible gas keeps its passes: each one
-        // linearises its density about the pressure of the pass before.
-        let passes = if m.orthogonal && !compress { 0 } else { st.non_orth_correctors };
+        // An orthogonal mesh keeps its second solve too: the correction is zero there, but the solve
+        // takes the equation further, and the pressure of a closed domain settles to its level (one solve left it 1e-5 off).
+        let passes = st.non_orth_correctors;
         for k in 0..=passes {
             let gpk = grad::least_squares(m, &self.p);
             let mut a = ops::laplacian(m, &r_at_f, &self.p, Some(&gpk));

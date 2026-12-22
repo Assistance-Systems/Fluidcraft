@@ -104,7 +104,6 @@ impl Studio {
             self.ask_paste(ctx, json!({ "values": true }));
             return true;
         }
-        self.paste_wait();
         let role = ctx.input(|i| {
             if copy {
                 Some(Role::Copy)
@@ -236,23 +235,40 @@ impl Studio {
     /// Paste what the clipboard holds, with these parameters (the region boundaries go into):
     /// the clipboard's text comes with the next frame.
     pub(super) fn ask_paste(&mut self, ctx: &egui::Context, params: Value) {
+        if !params["view_scene"].is_string() {
+            self.show_browser();
+            self.reveal = true;
+        }
         self.paste_into = Some((params, std::time::Instant::now()));
         ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
         ctx.request_repaint();
+        ctx.request_repaint_after(PASTE_WAIT);
     }
 
-    /// A Paste of a menu that got no text: the clipboard is empty, or holds a picture.
-    fn paste_wait(&mut self) {
-        if self.paste_into.as_ref().is_some_and(|(_, t)| t.elapsed() > PASTE_WAIT) {
+    /// A menu paste is a reply to an explicit request, independent of tree keyboard focus.
+    /// Consume its event once, without enabling other tree shortcuts in Focus.
+    pub(super) fn poll_paste(&mut self, ctx: &egui::Context) -> bool {
+        let Some((_, since)) = &self.paste_into else { return false };
+        if since.elapsed() >= PASTE_WAIT {
             self.paste_into = None;
             self.note("Nothing to paste: the clipboard holds no text");
+            return false;
         }
+        let event = ctx.input_mut(|i| {
+            let at = i.events.iter().position(|e| matches!(e, egui::Event::Paste(_)))?;
+            Some(i.events.remove(at))
+        });
+        if let Some(egui::Event::Paste(text)) = event {
+            self.paste_text(&text);
+            return true;
+        }
+        false
     }
 
     /// Paste `text` from the clipboard (`clipboard.paste`): into the region the menu's Paste
     /// named, else the selected node's.
     fn paste_text(&mut self, text: &str) {
-        let asked = self.paste_into.take().filter(|(_, t)| t.elapsed() <= PASTE_WAIT).map(|(p, _)| p);
+        let asked = self.paste_into.take().map(|(p, _)| p);
         if let Some(scene) = asked.as_ref().and_then(|p| p["view_scene"].as_str()).map(str::to_string) {
             self.paste_view(&scene, text);
             return;
@@ -295,8 +311,7 @@ impl Studio {
                 // the first object pasted is picked
                 let first = pasted.first().and_then(|x| x["node"].as_str()).and_then(|n| crate::setuptree::node_of(&self.session.case, n));
                 if let Some(n) = first.filter(|n| n.exists(&self.session.case)) {
-                    self.selected = n;
-                    self.reveal = true;
+                    self.show_properties(n);
                 }
                 self.after_agent();
             }
@@ -348,6 +363,10 @@ impl Studio {
             self.note("Nothing to paste: the clipboard holds no view (right-click a scene and choose Copy view first)");
             return;
         };
+        if crate::tree::field_scene_of(&self.session.case, scene).is_none() {
+            self.note("Paste view needs an editable 3D field scene");
+            return;
+        }
         let Some(obj) = self.session.case.scenes.by_name(scene).and_then(|s| serde_json::to_value(s).ok()).map(|mut j| {
             j["view"] = serde_json::to_value(view).unwrap_or_default();
             j

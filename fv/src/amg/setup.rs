@@ -4,7 +4,6 @@
 use super::AmgSettings;
 use crate::matrix::LduMatrix;
 use crate::FvMesh;
-use rayon::prelude::*;
 
 /// "No coarse unknown": a row left out of the coarse levels.
 pub(crate) const NONE: u32 = u32::MAX;
@@ -91,6 +90,32 @@ impl Key {
     }
 }
 
+/// A level's rows in its smoother's colour order ([`LevelS::order`]): row `k` of this layout is
+/// row `order[k]` of the level, with its entries in the same order, so a sweep reads its rows one
+/// after the other instead of jumping through the matrix.
+pub(crate) struct ColourRows {
+    /// Row `k`'s entries are `ptr[k] .. ptr[k + 1]`.
+    pub ptr: Vec<u32>,
+    pub col: Vec<u32>,
+    /// The slot of each entry in the level's own pattern.
+    pub slot: Vec<u32>,
+}
+
+impl ColourRows {
+    fn of(p: &Pattern, order: &[u32]) -> ColourRows {
+        let mut ptr = Vec::with_capacity(order.len() + 1);
+        let (mut col, mut slot) = (Vec::with_capacity(p.nnz()), Vec::with_capacity(p.nnz()));
+        ptr.push(0);
+        for &i in order {
+            let row = p.start[i as usize]..p.start[i as usize + 1];
+            col.extend_from_slice(&p.col[row.clone()]);
+            slot.extend(row.map(|k| k as u32));
+            ptr.push(col.len() as u32);
+        }
+        ColourRows { ptr, col, slot }
+    }
+}
+
 pub(crate) struct Structure {
     key: Key,
     /// A number no other structure built in this process has: lets a copy of the structure on
@@ -98,6 +123,8 @@ pub(crate) struct Structure {
     #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
     pub id: u64,
     pub levels: Vec<LevelS>,
+    /// Per level its rows in colour order, for the CPU's sweeps.
+    pub crows: Vec<ColourRows>,
     /// The face (with [`LOWER`]) each level-0 entry takes its value from.
     src0: Vec<u32>,
     /// Which level-0 rows have no off-diagonal entries, and which entries were strong.
@@ -131,7 +158,7 @@ impl Structure {
         if iso != self.iso0 {
             return (false, true);
         }
-        let flips = strong.par_iter().zip(&self.strong0).filter(|(a, b)| a != b).count();
+        let flips = crate::team::sum_chunks(strong.len(), 4096, |r| strong[r.clone()].iter().zip(&self.strong0[r]).filter(|(a, b)| a != b).count() as f64) as usize;
         (flips as f64 <= FLIP_LIMIT * p.nnz().max(1) as f64, true)
     }
 
@@ -185,7 +212,8 @@ impl Structure {
         let direct = n_last <= st.max_coarse.clamp(1, DENSE_MAX);
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Some(Structure { key: Key::of_topology(own, nb, n, st), id, levels, src0, iso0, strong0, st: *st, direct })
+        let crows = levels.iter().map(|l| ColourRows::of(&l.pat, &l.order)).collect();
+        Some(Structure { key: Key::of_topology(own, nb, n, st), id, levels, crows, src0, iso0, strong0, st: *st, direct })
     }
 
     /// Level-0 values of `a` (for the numeric fill).
@@ -235,8 +263,10 @@ fn level0(own: &[usize], nb: &[usize], n: usize) -> Option<(Pattern, Vec<u32>)> 
 fn vals0(a: &LduMatrix, p: &Pattern, src: &[u32]) -> Vals {
     let nnz = p.nnz();
     let mut v = vec![0.0; nnz + p.n];
-    v[..nnz].par_iter_mut().zip(src).with_min_len(4096).for_each(|(x, &s)| {
-        *x = if s & LOWER != 0 { a.lower[(s & !LOWER) as usize] } else { a.upper[s as usize] };
+    crate::team::chunks_mut(&mut v[..nnz], 4096, |k, xs| {
+        for (x, &s) in xs.iter_mut().zip(&src[k * 4096..]) {
+            *x = if s & LOWER != 0 { a.lower[(s & !LOWER) as usize] } else { a.upper[s as usize] };
+        }
     });
     v[nnz..].copy_from_slice(&a.diag);
     Vals { nnz, v }
@@ -404,7 +434,7 @@ fn coarsen(p: &Pattern, agg: Vec<u32>, nc: usize) -> (Pattern, Transfer) {
 pub(crate) fn sum_values(tr: &Transfer, coarse: &Pattern, fine: &Vals) -> Vals {
     let total = coarse.nnz() + coarse.n;
     let mut v = vec![0.0; total];
-    v.par_chunks_mut(4096).enumerate().for_each(|(c, out)| {
+    crate::team::chunks_mut(&mut v, 4096, |c, out| {
         for (j, o) in out.iter_mut().enumerate() {
             let s = c * 4096 + j;
             let mut sum = 0.0;
