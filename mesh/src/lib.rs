@@ -201,12 +201,17 @@ impl PolyMesh {
                     p.name, p.start, next
                 )));
             }
-            next += p.len;
+            next = next.checked_add(p.len).ok_or_else(|| MeshError::Topology(format!("patch {} says it has {} faces", p.name, p.len)))?;
         }
         if next != nf {
             return Err(MeshError::Topology(format!(
                 "patches cover faces up to {next}, but there are {nf} faces"
             )));
+        }
+        // every cell has faces, so a cell number past the number of face sides is a mistake (and
+        // would take memory for all the cells before it)
+        if let Some(c) = owner.iter().chain(&neighbour).find(|&&c| c >= nf + ni) {
+            return Err(MeshError::Topology(format!("a face belongs to cell {c}, but {nf} faces cannot bound that many cells")));
         }
         let n_cells = owner.iter().chain(&neighbour).map(|&c| c + 1).max().unwrap_or(0);
         let mut face_start = Vec::with_capacity(nf + 1);
