@@ -237,3 +237,147 @@ insufficient peak reduction, `outer` for extra iterations, `global`
 for excess global equation residual and `convergence` for a missed
 convergence criterion. Each row is evaluated on its own. An earlier
 convergence failure still vetoes the final recommendation.
+
+## Why the pressure iteration stalled at step 21
+
+The outer iteration on the eight-target mesh settled into a two-cycle.
+The linear pressure solves succeeded. Keep the original mesh as the default.
+A temporary pressure relaxation experiment in the test harness recovers
+this case without changing the convergence tolerance. The normal solver
+never enables the experimental damping.
+
+### Reproduce the pressure trace
+
+From the repository root on Linux or WSL, run each mode in a separate
+report directory. The script creates and prints that directory.
+
+```bash
+export RAYON_NUM_THREADS=2 CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+export FC_PROBE_END=22 FC_PROBE_HALF=0
+for mode in reference trial tight single extra relax guard; do
+    FC_PROBE_MODE=$mode bash scripts/test-mesh-validation.sh --pressure-probe || exit 1
+done
+```
+
+The CPU probe is available at `8a4f8bf`. The measurements used the same
+Linux toolchain and release settings as the 30-window check above.
+The probe rebuilds the 61,612-cell sphere, verifies the eight saved wall
+and cell associations, and applies the same five-sweep allowance to the
+selected walls. It skips pilot ranking to keep the geometry fixed across
+replays. The candidate moves 12 vertices, touching 32 cells. All runs
+start from potential flow. The full time step is 0.01 in dimensionless
+units. The baseline uses two pressure solves per outer iteration, a
+relative linear tolerance of 0.01 and pressure relaxation of 1.0.
+
+- `pressure-steps.csv` reports convergence, outer iterations, summed PCG
+  iterations, linear failures, damping events, pressure residual, continuity,
+  Courant number and drag coefficient. Check the convergence flags directly.
+- `pressure-passes.csv` records the initial and final residuals, convergence
+  and iteration count of every linear pressure solve from step 18.
+- `pressure-outer.csv` records the signed pressure defect at cell 24357,
+  changes in pressure, the matrix diagonal there, and the raw and
+  volume-scaled maxima over all cells from step 18. The watched cell was
+  the peak among the eight original targets. The distance fields count
+  internal face crossings from cells incident on a moved point.
+  The touched and first-ring shares use absolute, cell-integrated defects.
+
+### Controlled changes
+
+The four fixed changes below apply only during step 21. All other
+iterations use the original controls. Each candidate run reproduced the
+same first 20 step records before intervention. The outer threshold
+remained 1e-5 with a limit of 200 iterations.
+
+| Mesh and intervention | Outer iterations | PCG iterations | Last outer pressure residual | Converged |
+| --- | ---: | ---: | ---: | --- |
+| Original (`reference`) | 11 | 139 | 8.9520e-6 | Yes |
+| Candidate (`trial`) | 200 | 2,408 | 1.0662e-5 | No |
+| Candidate, linear tolerance 0.001 (`tight`) | 200 | 4,004 | 1.0658e-5 | No |
+| Candidate, one pressure solve (`single`) | 200 | 1,200 | 1.0855e-5 | No |
+| Candidate, three pressure solves (`extra`) | 200 | 3,813 | 1.0647e-5 | No |
+| Candidate, relaxation 0.8 for step 21 (`relax`) | 14 | 177 | 9.6123e-6 | Yes |
+| Candidate, automatic one-update damping (`guard`) | 17 | 212 | 8.3344e-6 | Yes |
+
+For the unmodified candidate, all 400 PCG solves met their linear
+stopping criteria. The pressure residual used for outer convergence
+is measured **before** the first linear pressure solve in each outer
+iteration. Over the last 20 iterations the cosine between consecutive
+signed pressure defect vectors was approximately −1 while their absolute
+sums barely changed. Cell 24347 was the largest contributor by both raw
+and scaled magnitude in the last 50 iterations. It lies 24 face crossings
+from the nearest changed cell. The 32 cells touching moved points
+accounted for about 1.19% of the absolute defect in the last iteration.
+This identifies a global oscillation, without proving which geometry
+change initiated it.
+
+### Detecting and interrupting a cycle
+
+The [step 21 trace](mesh-pressure-cycle.csv) contains one row per outer
+iteration for the original mesh and for the candidate with and without
+automatic damping. `p` and `l1` are the normalised pressure residual
+and the sum of absolute pressure defects before the first pressure solve.
+`cosine` compares the signed defect vector with the preceding iteration
+(zero on the first). `alpha_p` is the relaxation used for that update.
+`pcg_iterations` sums both linear solves in the row.
+
+In the test harness, `guard` and `guard-reference` watch for three
+consecutive reversals with cosine ≤ −0.99. Each pressure residual must
+stay between 95% and 105% of the previous value. The detector resets
+on convergence, below 1e-5, after a damped update and at a new time step.
+It uses neither the step number nor the target cells. The next update
+uses pressure relaxation 0.8, then the solver returns to 1.0. A damped
+update cannot end the step or use the last available iteration.
+
+The two candidate runs agree through the start of iteration 16 at
+step 21. Damping that update reduced the next initial pressure residual
+from 1.0564e-5 at iteration 16 to 8.3344e-6 at iteration 17. Iteration 17
+passed the ordinary convergence check with full pressure relaxation.
+
+### Matched time intervals
+
+Use the same environment as above. Each run includes startup and reaches
+dimensionless time 1.26.
+
+```bash
+for mode in reference guard-reference trial guard; do
+    FC_PROBE_MODE=$mode FC_PROBE_END=126 FC_PROBE_HALF=0 \
+        bash scripts/test-mesh-validation.sh --pressure-probe || exit 1
+done
+for mode in trial guard; do
+    FC_PROBE_MODE=$mode FC_PROBE_END=252 FC_PROBE_HALF=1 \
+        bash scripts/test-mesh-validation.sh --pressure-probe || exit 1
+done
+```
+
+These counts start at step 1. The earlier 30-window check excludes
+startup. The arrows compare the same mesh and time step before and
+after enabling the detector.
+
+| Mesh and step | Steps | Outer iterations | PCG iterations | Unconverged steps | Damped updates |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original, 0.01 | 126 | 1,194 → 1,194 | 15,276 → 15,276 | 0 → 0 | 0 |
+| Candidate, 0.01 | 126 | 1,419 → 1,233 | 18,213 → 15,977 | 1 → 0 | 1 |
+| Candidate, 0.005 | 252 | 1,688 → 1,688 | 21,511 → 21,511 | 0 → 0 | 0 |
+
+All linear pressure solves passed in the six runs. At 0.01 on the candidate,
+183 of the 186 saved outer iterations came from step 21. Step 22 used
+10 instead of 13. The maximum absolute difference in drag coefficient
+between the two candidate runs at 0.01 was 6.03e-7. For both control
+pairs (original mesh at 0.01 and candidate at 0.005), all three CSV
+files matched byte for byte with the detector on and off.
+
+For a sensitivity check, we rescored the undamped traces from step 18.
+We tried cosine cutoffs of −0.98, −0.99 and −0.999 with residual changes
+of at most 2%, 5% and 10%. All nine combinations flagged only step 21
+on the full-step candidate, with the first eligible update between
+iterations 14 and 19. None flagged the half-step candidate. The looser
+−0.98 cutoff with 5% or 10% would also have damped iteration 19 of
+step 24 on the original mesh, which converged unaided. Only the −0.99
+and 5% combination was run in the solver.
+
+The guarded candidate still took 39 more outer iterations than the
+original mesh at 0.01. The runs shared CPUs, so we compare iteration
+counts. The probe measures pressure convergence on one sphere. It does
+not re-evaluate every local mesh acceptance check or
+establish physical accuracy. Retain the original mesh and solver defaults
+until the detector has been tested on independent cases.
