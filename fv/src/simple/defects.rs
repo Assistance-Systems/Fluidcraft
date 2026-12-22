@@ -10,6 +10,11 @@ use super::{FvMesh, LduMatrix, Simple};
 pub struct CellDefects {
     pub momentum: [Vec<f64>; 3],
     pub pressure: Vec<f64>,
+    /// First pressure matrix, in the same cell order as the signed defects.
+    pub pressure_diagonal: Vec<f64>,
+    /// One entry for each pressure pass, in order. The first initial
+    /// residual is the pressure component of the outer convergence check.
+    pub pressure_solves: Vec<crate::solve::SolveInfo>,
     requested: bool,
     recording: bool,
     complete: bool,
@@ -53,6 +58,7 @@ impl CellDefects {
         self.recording = std::mem::take(&mut self.requested) && supported;
         self.complete = false;
         if self.recording {
+            self.pressure_solves.clear();
             for v in &mut self.momentum {
                 v.clear();
             }
@@ -68,8 +74,17 @@ impl CellDefects {
     pub(super) fn pressure(&mut self, a: &LduMatrix, m: &FvMesh, x: &[f64]) {
         if self.recording {
             rows(&mut self.pressure, a, m, x);
+            self.pressure_diagonal.clone_from(&a.diag);
             self.complete = true;
             self.recording = false;
+        }
+    }
+
+    pub(super) fn pressure_solve(&mut self, info: crate::solve::SolveInfo) {
+        // The first assembled pressure row set completes recording before
+        // the linear solves return. begin() clears this flag each iteration.
+        if self.complete {
+            self.pressure_solves.push(info);
         }
     }
 }
@@ -108,6 +123,10 @@ mod tests {
             assert_eq!(a.flux, b.flux);
             let d = b.cell_defects().unwrap();
             assert_eq!(d.pressure.len(), a.m.n_cells());
+            assert_eq!(d.pressure_diagonal.len(), a.m.n_cells());
+            assert!(d.pressure_diagonal.iter().all(|v| v.is_finite() && *v > 0.));
+            assert_eq!(d.pressure_solves.len(), 1);
+            assert_eq!(d.pressure_solves[0].initial_residual, y.p);
             assert!(d.pressure.iter().any(|r| r.abs() > 0.));
             for (i, u) in d.momentum.iter().enumerate() {
                 assert_eq!(u.len(), a.m.n_cells());

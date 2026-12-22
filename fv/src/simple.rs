@@ -1251,6 +1251,9 @@ impl Simple {
             if k == 0 {
                 res_p = info.initial_residual;
             }
+            if let Some(d) = self.defects.as_deref_mut() {
+                d.pressure_solve(info);
+            }
             if k == passes {
                 corr_flux = ops::laplacian_flux(m, &r_at_f, &self.p, Some(&gpk));
             }

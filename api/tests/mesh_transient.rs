@@ -8,6 +8,8 @@ mod hotspots;
 mod mesh_validation;
 #[path = "mesh_validation/feedback.rs"]
 mod feedback;
+#[path = "mesh_validation/pressure_probe.rs"]
+mod pressure_probe;
 
 use fluidcraft::case::{MeshKind, PolySource};
 use fluidcraft_api::{execute, Session};
