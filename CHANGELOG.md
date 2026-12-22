@@ -160,6 +160,9 @@ format or the command layer. The Windows package carries the newest version's no
   mean distance between neighbours' numbers; FluidCraft's own meshes already come in a local order and are left alone. The
   DFG cylinder's Gmsh mesh went from a mean distance of 1 547 cells to 94 and ran about 13 % faster on one thread in the
   cloud. Results on such a mesh change in the last digits, as with any other cell order.
+- **The pressure solver's AMG smoother reads its matrix rows in the order it sweeps them.** Each level keeps a copy of
+  its rows sorted by Gauss–Seidel colour, so a sweep walks the memory front to back instead of jumping between cells; the
+  results are identical to the last bit. On the 256² cavity the smoother's cache misses fell by about a third.
 - **Each finite-volume iteration does less work, results unchanged to the last bit.** The three velocity gradients are
   made in one pass over the faces, the face fluxes of the pressure step and the k-ω SST model's cell loops run on the
   solver's thread team, and the dense factorisation of the multigrid's coarsest level is done row by row in blocks of four

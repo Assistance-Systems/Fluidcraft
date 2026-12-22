@@ -12,11 +12,16 @@ pub(crate) struct LevelN<T> {
     /// diagonal is not positive). Rows are evaluated as `e_i x_i + Σ_j a_ij (x_j − x_i)`.
     pub excess: Vec<T>,
     pub invd: Vec<T>,
+    /// The same values in colour order ([`super::setup::ColourRows`]): the entries, and per row
+    /// its row sum and inverse diagonal.
+    pub cval: Vec<T>,
+    pub cexcess: Vec<T>,
+    pub cinvd: Vec<T>,
 }
 
 impl<T> Default for LevelN<T> {
     fn default() -> Self {
-        LevelN { val: Vec::new(), excess: Vec::new(), invd: Vec::new() }
+        LevelN { val: Vec::new(), excess: Vec::new(), invd: Vec::new(), cval: Vec::new(), cexcess: Vec::new(), cinvd: Vec::new() }
     }
 }
 
@@ -42,6 +47,7 @@ pub(crate) fn fill<T: Real>(s: &Structure, a: &LduMatrix, num: &mut Numeric<T>) 
     for l in 0..nl {
         let lv = &s.levels[l];
         ok &= store(&lv.pat.start, &cur, &mut num.levels[l]);
+        colour_values(&s.crows[l], &lv.order, &mut num.levels[l]);
         match &lv.tr {
             Some(tr) => cur = sum_values(tr, &s.levels[l + 1].pat, &cur),
             None => {
@@ -52,6 +58,14 @@ pub(crate) fn fill<T: Real>(s: &Structure, a: &LduMatrix, num: &mut Numeric<T>) 
         }
     }
     ok
+}
+
+/// The level's values in colour order (copies, so the same numbers).
+fn colour_values<T: Real>(cr: &super::setup::ColourRows, order: &[u32], out: &mut LevelN<T>) {
+    let val = &out.val;
+    out.cval = crate::team::map(cr.slot.len(), 8192, |k| val[cr.slot[k] as usize]);
+    out.cexcess = order.iter().map(|&i| out.excess[i as usize]).collect();
+    out.cinvd = order.iter().map(|&i| out.invd[i as usize]).collect();
 }
 
 /// Convert level values; false when a row with a zero diagonal still couples to others.
