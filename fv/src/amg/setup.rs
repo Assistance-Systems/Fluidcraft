@@ -107,10 +107,9 @@ impl ColourRows {
         let (mut col, mut slot) = (Vec::with_capacity(p.nnz()), Vec::with_capacity(p.nnz()));
         ptr.push(0);
         for &i in order {
-            for k in p.start[i as usize]..p.start[i as usize + 1] {
-                col.push(p.col[k]);
-                slot.push(k as u32);
-            }
+            let row = p.start[i as usize]..p.start[i as usize + 1];
+            col.extend_from_slice(&p.col[row.clone()]);
+            slot.extend(row.map(|k| k as u32));
             ptr.push(col.len() as u32);
         }
         ColourRows { ptr, col, slot }

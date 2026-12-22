@@ -32,6 +32,7 @@
 //! −3.2 % at 64 (workstation), +31 % and +4.7 % at 16. The case stays *partial*: the error does not converge
 //! from 16 to 64 cells: partly the solver's splitting of velocity and pressure, partly not understood; the agreement at 32 cells is helped by the
 //! interface-capturing scheme's own damping (see the README of the case and `docs/models/free-surface-viscous-stress.md`).
+#![allow(clippy::needless_range_loop)]
 
 use fluidcraft_fv::turbulence::{des, les, Inflow, Model, WallTreatment};
 use fluidcraft_fv::vof::inter::{Phases, Settings};

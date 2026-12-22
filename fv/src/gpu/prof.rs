@@ -164,7 +164,7 @@ impl fmt::Display for AmgProfile {
                 None => by_level.push((r.level, r.dispatches, r.seconds, r.bytes)),
             }
         }
-        by_level.sort_by_key(|e| e.0.map_or(usize::MAX, |l| l));
+        by_level.sort_by_key(|e| e.0.unwrap_or(usize::MAX));
         write!(f, "  by level:")?;
         for (l, d, t, _) in &by_level {
             write!(f, "  {} {} disp. {:.3} ms ({:.0} %);", l.map_or("CG".to_string(), |l| format!("L{l}")), d, t * 1e3, 100.0 * t / total)?;

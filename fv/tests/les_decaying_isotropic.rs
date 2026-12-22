@@ -24,6 +24,7 @@
 //!
 //! The small FFT, the spectral synthesis and the spectrum estimate are in this file (the workspace
 //! has no FFT crate other than the 1-D one of the acoustics crate, which depends on nothing here).
+#![allow(clippy::needless_range_loop)]
 
 use fluidcraft_case::periodic::PeriodicPair;
 use fluidcraft_case::scale_resolving::{ScaleResolving, Statistics, SubgridModel};

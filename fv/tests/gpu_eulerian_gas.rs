@@ -23,6 +23,7 @@
 //! `WGPU_BACKEND=vulkan VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json cargo test --release -p fluidcraft-fv --features gpu --test
 //! gpu_eulerian_gas -- --test-threads=1 --nocapture`.
 #![cfg(feature = "gpu")]
+#![allow(clippy::needless_range_loop)]
 
 use fluidcraft_case::field::FieldSource;
 use fluidcraft_case::setup::Setup;

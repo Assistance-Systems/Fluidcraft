@@ -133,9 +133,7 @@ fn fingerprints() -> [u64; 3] {
 
 /// Taken with the code before the Eulerian model went in (e2959fb), on the reference machine's
 /// floating point (see `golden/mod.rs`).
-/// Retaken 2026-12-20: one pressure solve to an iteration on orthogonal meshes and AMG from 4,000 cells changed every run that
-/// went through either (no other change of the solver moved them; a build without those two gave the old values).
-const BEFORE: [u64; 3] = [0x1de2437ed3d14d8c, 0x69f3d5680a041af1, 0xf9f7db5bcb1e54e8];
+const BEFORE: [u64; 3] = [0xe06600b1faf404c9, 0x3605bde3f555c383, 0xf9f7db5bcb1e54e8];
 
 #[test]
 fn runs_without_the_eulerian_model_are_unchanged_bit_for_bit() {

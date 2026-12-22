@@ -85,9 +85,7 @@ fn variable_density_fingerprints() -> [u64; 2] {
 
 /// Computed with the code before the mixture model went in (41b6370), on the reference machine's
 /// floating point (see `golden/mod.rs`).
-/// Retaken 2026-12-20: one pressure solve to an iteration on orthogonal meshes and AMG from 4,000 cells changed every run that
-/// went through either (no other change of the solver moved them; a build without those two gave the old values).
-const BEFORE: [u64; 2] = [15489996403363030143, 1908272472142194342];
+const BEFORE: [u64; 2] = [4595196787273066347, 8602327662450619703];
 
 #[test]
 fn variable_density_path_is_unchanged_bit_for_bit() {

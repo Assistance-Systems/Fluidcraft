@@ -13,6 +13,7 @@
 //!   temperature.
 //!
 //! Run with `cargo test -p fluidcraft-fv --profile fast --test vof_laws`.
+#![allow(clippy::needless_range_loop)]
 
 use fluidcraft_case::properties::Fluid;
 use fluidcraft_case::property_law::PropertyLaw;

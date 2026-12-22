@@ -27,6 +27,7 @@
 //! the pressure–velocity coupling's, not the scheme's: it halves with the time step, the linear
 //! solvers' tolerances and the number of outer iterations do not touch it, and it grows with the
 //! momentum under-relaxation (see `sources_of_the_loss_of_central_differencing`).
+#![allow(clippy::needless_range_loop)]
 
 use fluidcraft_case::periodic::PeriodicPair;
 use fluidcraft_case::scale_resolving::{ScaleResolving, Statistics, SubgridModel};

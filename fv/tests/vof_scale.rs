@@ -5,6 +5,7 @@
 //! the eddy viscosity in the interface cells; the statistics of a steady field are the field;
 //! the quadratic constitutive relation and the Kato–Launder production run; and a case with
 //! DES builds and runs through the solver contract, statistics restart from a checkpoint.
+#![allow(clippy::needless_range_loop)]
 
 use fluidcraft_case::checkpoint::{Reader, Writer};
 use fluidcraft_case::scale_resolving::DesVariant;
