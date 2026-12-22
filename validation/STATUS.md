@@ -4,7 +4,7 @@
 Which cases have been run, with what result, and which need a new run because the code they
 depend on has changed since. The full history is `results/validation_runs.jsonl`.
 
-**226 cases: 7 up to date, 218 stale, 1 never run.**
+**226 cases: 5 up to date, 220 stale, 1 never run.**
 
 *Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The "Declared" column is the status the case claims in its case.toml; "Last run" is the ledger.
 
@@ -63,7 +63,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-blade-nrel-5mw | blade-nrel-5mw | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-blade-ntnu-bt1 | blade-ntnu-bt1 | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-buoyant-plume | buoyant-plume | finite volume | partial | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
-| fv-cavity-re100 | cavity-re100 | finite volume | validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:57:24 | 37457da | vm |
+| fv-cavity-re100 | cavity-re100 | finite volume | validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:57:24 | 37457da | vm |
 | fv-centrifugal-pump | centrifugal-pump | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-channel-ebke | channel-ebke | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-cht-composite-wall | cht-composite-wall | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
@@ -71,7 +71,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-cht-luikov-plate | cht-luikov-plate | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-cht-lumped-cooling | cht-lumped-cooling | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
 | fv-couette-rotating | couette-rotating | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
-| fv-cylinder-2d1 | cylinder-2d1 | finite volume | validated | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:57:24 | 37457da | vm |
+| fv-cylinder-2d1 | cylinder-2d1 | finite volume | validated | up to date | PASS | quick | 0.13.0 | 2026-12-22 13:16:51 | b394b85 | eece97b5-d28 |
 | fv-cylinder-2d2 | cylinder-2d2 | finite volume | validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | fv-ddes-backstep | ddes-backstep | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-des-channel-retau395 | des-channel-retau395 | finite volume | partial | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
@@ -95,10 +95,10 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-flat-plate-sst | flat-plate-boundary-layer | finite volume, turbulence model sst | validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | fv-gallium-melting-gau-viskanta | gallium-melting-gau-viskanta | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-gas-case-coupling | gas-case-coupling | finite volume | partial | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
-| fv-gas-exact-flows | gas-exact-flows | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
+| fv-gas-exact-flows | gas-exact-flows | finite volume | verified | up to date | PASS | quick | 0.13.0 | 2026-12-22 13:16:51 | b394b85 | eece97b5-d28 |
 | fv-gas-flat-plate-laminar | compressible-flat-plate-boundary-layer | finite volume, pressure-based gas, laminar | partial | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | fv-gas-flat-plate-sst | compressible-flat-plate-boundary-layer | finite volume, pressure-based gas, sst | partial | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
-| fv-gas-low-mach-limit | gas-low-mach-limit | finite volume | validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
+| fv-gas-low-mach-limit | gas-low-mach-limit | finite volume | validated | up to date | PASS | quick | 0.13.0 | 2026-12-22 13:16:51 | b394b85 | eece97b5-d28 |
 | fv-gas-nozzle | gas-nozzle | finite volume | validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | fv-heated-cavity | heated-cavity | finite volume | validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | fv-heated-channel | heated-channel | finite volume | validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
@@ -121,8 +121,8 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-nlf0416-gamma-retheta | nlf0416-gamma-retheta | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-packed-bed-ergun | packed-bed-ergun | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-periodic-hill | periodic-hill | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-periodic-poiseuille | periodic-poiseuille | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| fv-poiseuille | poiseuille | finite volume | partial | up to date | PASS | quick | 0.12.0 | 2026-12-20 17:57:24 | 37457da | vm |
+| fv-periodic-poiseuille | periodic-poiseuille | finite volume | not validated | up to date | PASS | quick | 0.13.0 | 2026-12-22 13:16:51 | b394b85 | eece97b5-d28 |
+| fv-poiseuille | poiseuille | finite volume | partial | up to date | PASS | quick | 0.13.0 | 2026-12-22 13:16:51 | b394b85 | eece97b5-d28 |
 | fv-porous-channel | porous-channel | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 14:06:07 | 2d4c9ac+ | vm |
 | fv-porous-plate | porous-plate | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-power-law-cavity | power-law-cavity | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
@@ -200,9 +200,9 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | solid-cantilever-elastica | solid-cantilever-elastica | finite volume | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | turbulent-pipe-heated-viscosity-correction | turbulent-pipe-heated-viscosity-correction | finite volume | partial | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | turbulent-pipe-shear-thinning-dodge-metzner | turbulent-pipe-shear-thinning-dodge-metzner | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
-| val-07-motion | val-07-motion | body motion | verified | up to date | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
-| val-14-floating | val-14-floating | body motion | partial | up to date | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
-| val-16-launch | val-16-launch | body motion | partial | up to date | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
+| val-07-motion | val-07-motion | body motion | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
+| val-14-floating | val-14-floating | body motion | partial | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
+| val-16-launch | val-16-launch | body motion | partial | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | vof-advection | advection | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | vof-bubble-growth-superheated | vof-bubble-growth-superheated | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | vof-capillary-rise | capillary-rise | finite volume, free surface (VOF) | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
@@ -235,7 +235,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | vof-wave-tank | wave-tank | finite volume, free surface (VOF) | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | vof-wedge | wedge | finite volume, free surface (VOF) | validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | vof-wedge-drop | wedge-drop | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
-| waves-theory | theory | wave solver | verified | up to date | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
+| waves-theory | theory | wave solver | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 
 ## Phenomena checked by more than one case (7 of 211)
 
@@ -246,7 +246,7 @@ The same physical problem validated with different solvers, models or set-ups. W
 | compressible-flat-plate-boundary-layer | finite volume, pressure-based gas, laminar | fv-gas-flat-plate-laminar | STALE | PASS | 0.12.0 |
 | compressible-flat-plate-boundary-layer | finite volume, pressure-based gas, sst | fv-gas-flat-plate-sst | STALE | PASS | 0.12.0 |
 | compressible-flat-plate-boundary-layer | finite volume, density-based Navier-Stokes | ns-flat-plate-mach2 | STALE | PASS | 0.12.0 |
-| cylinder-2d1 | finite volume | fv-cylinder-2d1 | up to date | PASS | 0.12.0 |
+| cylinder-2d1 | finite volume | fv-cylinder-2d1 | up to date | PASS | 0.13.0 |
 | cylinder-2d1 | lattice Boltzmann | lbm-cylinder-2d1 | STALE | PASS | 0.12.0 |
 | cylinder-2d2 | finite volume | fv-cylinder-2d2 | STALE | PASS | 0.12.0 |
 | cylinder-2d2 | lattice Boltzmann | lbm-cylinder-2d2 | STALE | PASS | 0.12.0 |
@@ -259,7 +259,7 @@ The same physical problem validated with different solvers, models or set-ups. W
 | flat-plate-boundary-layer | finite volume, turbulence model sa | fv-flat-plate-sa | STALE | PASS | 0.12.0 |
 | flat-plate-boundary-layer | finite volume, turbulence model ske | fv-flat-plate-ske | STALE | PASS | 0.12.0 |
 | flat-plate-boundary-layer | finite volume, turbulence model sst | fv-flat-plate-sst | STALE | PASS | 0.12.0 |
-| poiseuille | finite volume | fv-poiseuille | up to date | PASS | 0.12.0 |
+| poiseuille | finite volume | fv-poiseuille | up to date | PASS | 0.13.0 |
 | poiseuille | lattice Boltzmann | lbm-poiseuille | STALE | PASS | 0.12.0 |
 | sod-shock-tube | finite volume, density-based Euler (shock-tube) | euler-sod-shock-tube | STALE | PASS | 0.12.0 |
 | sod-shock-tube | finite volume, density-based Euler (transient-case) | euler-sod-transient-case | STALE | PASS | 0.12.0 |
