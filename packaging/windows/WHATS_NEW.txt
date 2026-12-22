@@ -14,6 +14,9 @@ Available in this alpha
 - More cases can use the GPU, including eligible Spalart-Allmaras, realizable
   k-epsilon and fixed-body free-surface runs. The run output explains when
   the solver uses the CPU instead.
+- The lattice Boltzmann solver refuses grid refinement that would miss a low part
+  on the floor, such as imported buildings. Before, the run went on with no drag
+  and no warning. Rerun such cases from 0.12.0 or earlier.
 - Windows users can choose the per-user installer or the portable ZIP.
   Configure update checks in Settings > Appearance > Updates.
 
