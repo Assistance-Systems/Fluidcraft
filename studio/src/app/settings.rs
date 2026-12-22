@@ -164,7 +164,7 @@ impl Studio {
         ui.strong("Panels");
         ui.menu_button(format!("Workspace · {}", self.prefs.workspace.label()), |ui| self.workspace_options(ui));
         ui.checkbox(&mut self.prefs.description, "Show property descriptions")
-            .on_hover_text("Show help at the foot of the properties, or in the Description menu for a short panel");
+            .on_hover_text("Show help below the properties, or in the Description menu for a short panel");
         ui.checkbox(&mut self.prefs.output_open, "Output panel open")
             .on_hover_text("Every message of this session. While it is closed, the status bar shows its latest line; an error opens it");
         ui.add_space(10.0);
