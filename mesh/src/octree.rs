@@ -919,6 +919,7 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
         /// bodies): the one the line from the cell to what lies behind the face crosses first.
         cut: Option<usize>,
     }
+    let area: Vec<f64> = bodies.iter().map(|s| s.triangles.iter().map(|t| 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0])))).sum()).collect();
     let cut = |c: &Leaf, axis: usize, plus: bool, behind: Option<&Leaf>| -> Option<usize> {
         if volumes.is_empty() {
             return None;
@@ -934,16 +935,15 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
             }
         };
         let d = sub(to, from);
-        let mut best = (f64::INFINITY, 0);
-        body_bvh.query_ray(from, d, 1.0, |t| {
-            if let Some(at) = segment_triangle(from, d, &all_tris[t].0) {
-                if at < best.0 {
-                    best = (at, all_tris[t].1);
-                }
-            }
-        });
+        let mut hits: Vec<(f64, usize)> = Vec::new();
+        body_bvh.query_ray(from, d, 1.0, |t| hits.extend(segment_triangle(from, d, &all_tris[t].0).map(|at| (at, all_tris[t].1))));
+        let first = hits.iter().map(|h| h.0).fold(f64::INFINITY, f64::min);
+        // surfaces that lie on each other (a pipe's lid against the face of the tank it ends at):
+        // a wall closes what the flow would cross, and the smaller of two openings is the one there is
+        let on_it = hits.iter().filter(|h| h.0 <= first + 1e-6).map(|h| h.1);
+        let there = on_it.min_by(|&a, &b| (open[a], if open[a] { area[a] } else { 0.0 }, a).partial_cmp(&(open[b], if open[b] { area[b] } else { 0.0 }, b)).unwrap_or(std::cmp::Ordering::Equal));
         // a line that slips through the crack between two triangles: the nearest surface
-        Some(if best.0.is_finite() { best.1 } else { closest(scale(add(from, to), 0.5), norm(d)) })
+        Some(there.unwrap_or_else(|| closest(scale(add(from, to), 0.5), norm(d))))
     };
     let mut faces = Vec::new();
     for c in &leaves {

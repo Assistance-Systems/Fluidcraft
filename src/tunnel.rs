@@ -1446,7 +1446,7 @@ pub fn read_surface(o: &TunnelOpts, plain: Option<(&str, &[String])>) -> Result<
         tri_group: vec![0; tris.len()],
         groups: vec![format!("{part}/{}", surfaces.first().map_or("surface", |s| s.as_str()))],
         tris,
-        solids: vec![],
+        ..Surface::default()
     };
     if surfaces.len() < 2 {
         return Ok(one(tris));
@@ -1468,7 +1468,7 @@ pub fn read_surface(o: &TunnelOpts, plain: Option<(&str, &[String])>) -> Result<
     if !same {
         return Ok(one(tris));
     }
-    Ok(Surface { tris, tri_group, groups: names.into_iter().map(|n| format!("{part}/{n}")).collect(), solids: vec![] })
+    Ok(Surface { tris, tri_group, groups: names.into_iter().map(|n| format!("{part}/{n}")).collect(), ..Surface::default() })
 }
 
 pub fn collision_name(c: Collision) -> &'static str {

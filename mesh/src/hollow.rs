@@ -51,11 +51,22 @@ pub struct Opening {
     pub area: f64,
 }
 
+/// One triangle of a hollow's walls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wall {
+    /// Its index in the part.
+    pub triangle: usize,
+    /// Whether its normal, wound as the part gives it, points into the hollow.
+    pub into: bool,
+    /// Whether it is a wall without a thickness, whose other side is the outside of the part.
+    pub sheet: bool,
+}
+
 /// One hollow of a part.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hollow {
-    /// The triangles of the part that bound it (indices), bodies that stand in it included.
-    pub walls: Vec<usize>,
+    /// The triangles of the part that bound it, bodies that stand in it included.
+    pub walls: Vec<Wall>,
     /// From low x to high x, then y, then z.
     pub openings: Vec<Opening>,
     /// m³.
@@ -69,6 +80,8 @@ pub struct Hollows {
     pub hollows: Vec<Hollow>,
     /// Hollows left out as details (bolt holes) or because no flow passes them.
     pub left_out: usize,
+    /// The other triangles of the part that it gives with their normals into its material.
+    pub inward: Vec<usize>,
 }
 
 /// The hollows of the part with the triangles `tris`, with a lid on each opening.
@@ -84,7 +97,10 @@ pub fn find(tris: &[[V3; 3]]) -> Hollows {
     let n = found.len();
     found.retain(|h| h.volume >= SMALL * largest && (!passed || h.openings.len() > 1));
     found.sort_by(|a, b| b.volume.total_cmp(&a.volume));
-    Hollows { left_out: n - found.len(), hollows: found }
+    let mut wall = vec![false; tris.len()];
+    found.iter().flat_map(|h| &h.walls).for_each(|w| wall[w.triangle] = true);
+    let inward = (0..tris.len()).filter(|&t| !wall[t] && shape.turned[t] && shape.closed[shape.body[t]]).collect();
+    Hollows { left_out: n - found.len(), hollows: found, inward }
 }
 
 fn root(parent: &mut [usize], mut i: usize) -> usize {
@@ -109,6 +125,8 @@ struct Shape {
     points: Vec<V3>,
     /// The corners of each triangle, wound as its neighbours are (degenerate triangles included).
     corners: Vec<[usize; 3]>,
+    /// Whether that is the other way round than the part gives it.
+    turned: Vec<bool>,
     /// The triangles of each edge (low corner first), degenerate ones left out.
     edges: HashMap<(usize, usize), Vec<usize>>,
     /// The connected body each triangle belongs to, numbered from 0.
@@ -171,8 +189,8 @@ impl Shape {
         for on in edges.values().filter(|on| on.len() < 2) {
             closed[body[on[0]]] = false;
         }
-        wind_alike(&mut corners, &edges, &body, number.len());
-        let mut shape = Shape { points, corners, edges, body, closed, size, middle: scale(add(lo, hi), 0.5) };
+        let turned = wind_alike(&mut corners, &edges, &body, number.len());
+        let mut shape = Shape { points, corners, turned, edges, body, closed, size, middle: scale(add(lo, hi), 0.5) };
         shape.point_out_of_the_material();
         Some(shape)
     }
@@ -188,8 +206,9 @@ impl Shape {
     }
 
     fn flip(&mut self, body: usize) {
-        for (c, _) in self.corners.iter_mut().zip(&self.body).filter(|(_, b)| **b == body) {
+        for ((c, turned), _) in self.corners.iter_mut().zip(&mut self.turned).zip(&self.body).filter(|(_, b)| **b == body) {
             c.swap(1, 2);
+            *turned = !*turned;
         }
     }
 
@@ -216,8 +235,9 @@ impl Shape {
     }
 }
 
-/// Wind the triangles of each body as their neighbours are, the way most of them were.
-fn wind_alike(corners: &mut [[usize; 3]], edges: &HashMap<(usize, usize), Vec<usize>>, body: &[usize], n_bodies: usize) {
+/// Wind the triangles of each body as their neighbours are, the way most of them were. Returns
+/// which triangles that turned round.
+fn wind_alike(corners: &mut [[usize; 3]], edges: &HashMap<(usize, usize), Vec<usize>>, body: &[usize], n_bodies: usize) -> Vec<bool> {
     let along = |c: &[usize; 3], a: usize, b: usize| (0..3).any(|k| c[k] == a && c[(k + 1) % 3] == b);
     let mut seen = vec![false; corners.len()];
     let mut turned = vec![false; corners.len()];
@@ -251,9 +271,11 @@ fn wind_alike(corners: &mut [[usize; 3]], edges: &HashMap<(usize, usize), Vec<us
     for (t, &b) in body.iter().enumerate() {
         votes[b] += if turned[t] { -1 } else { 1 };
     }
-    for (c, _) in corners.iter_mut().zip(body).filter(|(_, b)| votes[**b] < 0) {
+    for ((c, turned), _) in corners.iter_mut().zip(&mut turned).zip(body).filter(|(_, b)| votes[**b] < 0) {
         c.swap(1, 2);
+        *turned = !*turned;
     }
+    turned
 }
 
 /// An outline the surface is cut along.
@@ -442,8 +464,16 @@ impl Pieces {
             let within = picked.iter().filter(|&&t| index.inside(scale(shape.triangle(t).iter().fold([0.0; 3], |s, &v| add(s, v)), 1.0 / 3.0))).count();
             inside[p] = 2 * within > picked.len();
         }
-        let mut walls: Vec<usize> = (0..self.of.len()).filter(|&t| inside[self.of[t]]).collect();
-        walls.sort_unstable();
+        let total = volume(&closed(&inside), shape.middle);
+        let own: Vec<bool> = (0..self.members.len()).map(|p| group.contains(&p)).collect();
+        let walls = (0..self.of.len())
+            .filter(|&t| inside[self.of[t]])
+            .map(|t| {
+                // a solid's normals point out of its material, those of a sheet the way its volume says
+                let sheet = !solid && own[self.of[t]];
+                Wall { triangle: t, into: (!sheet || total < 0.0) != shape.turned[t], sheet }
+            })
+            .collect();
         let mut openings: Vec<Opening> = Vec::new();
         for r in &self.rims {
             let own = match (inside[r.near], r.far.is_some_and(|f| inside[f])) {
@@ -457,7 +487,6 @@ impl Pieces {
             let area = norm(normal);
             openings.push(Opening { centre: centroid(&lid), normal: scale(normal, if area > 0.0 { 1.0 / area } else { 0.0 }), area, lid: std::mem::take(&mut lid) });
         }
-        let total = volume(&closed(&inside), shape.middle);
         if total < 0.0 {
             for o in &mut openings {
                 o.normal = scale(o.normal, -1.0);
@@ -720,17 +749,21 @@ mod tests {
         quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]).collect()
     }
 
-    /// The hollow with its lids is closed: every edge has two triangles.
+    /// The hollow with its lids is closed (every edge has two triangles), and the normals of its
+    /// walls point into it where they are said to.
     fn assert_closed(tris: &[[V3; 3]], h: &Hollow) {
         let mut edges: HashMap<([u64; 3], [u64; 3]), i32> = HashMap::new();
         let bits = |v: V3| v.map(|x| (x + 0.0).to_bits());
-        for t in h.walls.iter().map(|&t| tris[t]).chain(h.openings.iter().flat_map(|o| o.lid.iter().copied())) {
+        for t in h.walls.iter().map(|w| tris[w.triangle]).chain(h.openings.iter().flat_map(|o| o.lid.iter().copied())) {
             for k in 0..3 {
                 let (a, b) = (bits(t[k]), bits(t[(k + 1) % 3]));
                 *edges.entry((a.min(b), a.max(b))).or_default() += 1;
             }
         }
         assert!(edges.values().all(|&n| n % 2 == 0), "{} open edges", edges.values().filter(|&&n| n % 2 == 1).count());
+        let back = |t: [V3; 3]| [t[0], t[2], t[1]];
+        let out: Tris = h.walls.iter().map(|w| if w.into { back(tris[w.triangle]) } else { tris[w.triangle] }).chain(h.openings.iter().flat_map(|o| o.lid.iter().copied())).collect();
+        assert!((volume(&out, [0.0; 3]) / h.volume - 1.0).abs() < 1e-9, "{} of {}", volume(&out, [0.0; 3]), h.volume);
     }
 
     #[test]
@@ -753,12 +786,19 @@ mod tests {
     fn the_winding_of_the_file_does_not_matter() {
         let tris = pipe(1.0, 0.06, 0.05, 24);
         let want = find(&tris);
-        let inside_out: Tris = tris.iter().map(|t| [t[0], t[2], t[1]]).collect();
-        let mixed: Tris = tris.iter().enumerate().map(|(i, t)| if i % 5 == 0 { [t[0], t[2], t[1]] } else { *t }).collect();
-        for other in [inside_out, mixed] {
+        let turned = |which: &dyn Fn(usize) -> bool| tris.iter().enumerate().map(|(i, t)| if which(i) { [t[0], t[2], t[1]] } else { *t }).collect::<Tris>();
+        for other in [turned(&|_| true), turned(&|i| i % 5 == 0)] {
             let got = find(&other);
             assert_eq!(got.hollows.len(), 1);
-            assert_eq!(got.hollows[0].walls, want.hollows[0].walls);
+            // the outside, with what points into the material turned round and the lids on, is a rod
+            let mut around: Vec<Option<[V3; 3]>> = other.iter().map(|t| Some(*t)).collect();
+            got.inward.iter().for_each(|&t| around[t] = around[t].map(|t| [t[0], t[2], t[1]]));
+            got.hollows[0].walls.iter().for_each(|w| around[w.triangle] = None);
+            let rod: Tris = around.into_iter().flatten().chain(got.hollows[0].openings.iter().flat_map(|o| o.lid.iter().copied())).collect();
+            assert!((volume(&rod, [0.0; 3]) / polygon(0.06, 24) - 1.0).abs() < 1e-9, "{}", volume(&rod, [0.0; 3]));
+            let which = |h: &Hollow| h.walls.iter().map(|w| w.triangle).collect::<Vec<_>>();
+            assert_eq!(which(&got.hollows[0]), which(&want.hollows[0]));
+            assert_closed(&other, &got.hollows[0]);
             assert!(got.hollows[0].openings.iter().zip(&want.hollows[0].openings).all(|(a, b)| dot(a.normal, b.normal) > 0.999));
         }
     }
@@ -866,7 +906,9 @@ mod tests {
         let f = find(&tris);
         assert_eq!(f.hollows.len(), 1);
         assert_eq!(f.hollows[0].walls.len(), 64 + 12);
-        assert!(f.hollows[0].walls.contains(&n) && !f.hollows[0].walls.contains(&(n + 12)));
+        let has = |t: usize| f.hollows[0].walls.iter().any(|w| w.triangle == t);
+        assert!(has(n) && !has(n + 12));
+        assert_closed(&tris, &f.hollows[0]);
         assert!((f.hollows[0].volume - (polygon(0.05, 32) - 0.1 * 0.02 * 0.02)).abs() < 1e-9);
     }
 
@@ -885,6 +927,7 @@ mod tests {
             assert_eq!(areas.len(), 2, "{areas:?}");
             assert!((areas[0] / polygon(0.08, 32) - 1.0).abs() < 1e-9 && (areas[1] / polygon(0.05, 32) - 1.0).abs() < 1e-9, "{areas:?}");
             assert_eq!(h.walls.len(), 128, "the flange is not a wall of the passage");
+            assert!(h.walls.iter().all(|w| w.sheet));
             assert!(h.openings[0].normal[0] < -0.999 && h.openings[1].normal[0] > 0.999);
             assert_closed(&tris, h);
         }
@@ -899,6 +942,8 @@ mod tests {
         let f = find(&tank);
         assert_eq!(f.hollows.len(), 1);
         assert_eq!((f.hollows[0].walls.len(), f.hollows[0].openings.len()), (12, 0));
+        assert!(f.hollows[0].walls.iter().all(|w| !w.sheet));
+        assert_closed(&tank, &f.hollows[0]);
         assert!((f.hollows[0].volume - 0.512).abs() < 1e-12);
     }
 

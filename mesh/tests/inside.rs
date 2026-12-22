@@ -174,6 +174,31 @@ fn where_two_volumes_meet_there_is_no_lid() {
     assert_eq!((q.n_negative_volumes, q.n_bad_cells), (0, 0), "{q:?}");
 }
 
+/// A wide pipe that ends at a plate with a narrower hole in it: the lids of both lie on the
+/// plate's face, and what is left of it around the hole is wall.
+#[test]
+fn a_lid_against_a_wall_leaves_the_wall() {
+    let x = [1.0, 0.0, 0.0];
+    let [wall1, inlet, end] = tube([0.0; 3], x, 0.2, 8, round(0.05, 32));
+    let [wall2, start, outlet] = tube([0.2, 0.0, 0.0], x, 0.1, 4, round(0.03, 32));
+    let mut s = spec(&[vec![("wall1", wall1), ("inlet", inlet), ("end", end)], vec![("wall2", wall2.clone()), ("start", start), ("outlet", outlet)]], 0.1 / 16.0);
+    // the plate: a ring from the hole's radius to 80 mm, 100 mm thick
+    let [rim, ..] = tube([0.2, 0.0, 0.0], x, 0.1, 4, round(0.08, 32));
+    let back = |t: Tris| t.into_iter().map(|t| [t[0], t[2], t[1]]).collect::<Tris>();
+    let (inner, outer) = (round(0.03, 32)([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]), round(0.08, 32)([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]));
+    let ring = |x: f64| -> Tris {
+        let at = |p: V3| add([x, 0.0, 0.0], p);
+        (0..32).flat_map(|k| [[at(inner[k]), at(outer[k]), at(outer[(k + 1) % 32])], [at(inner[k]), at(outer[(k + 1) % 32]), at(inner[(k + 1) % 32])]]).collect()
+    };
+    let plate = [rim, back(wall2), ring(0.3), back(ring(0.2))].concat();
+    s.surfaces.push(Surface { name: "plate".into(), triangles: plate, size: None, remove_inside: true });
+    let m = generate(&s).unwrap().mesh;
+    assert_eq!((m.patch("end").unwrap().len, m.patch("start").unwrap().len), (0, 0), "the flow goes on through the hole");
+    let area = |name: &str| opening(&m, name, [0.2, 0.0, 0.0], x).0;
+    assert!((area("plate") / (polygon(0.05, 32) - polygon(0.03, 32)) - 1.0).abs() < 0.1, "{} m²", area("plate"));
+    assert!(m.patch("wall2").unwrap().len > 0 && (area("outlet") / polygon(0.03, 32) - 1.0).abs() < 0.2);
+}
+
 #[test]
 fn a_body_in_the_pipe_is_cut_out() {
     let [wall, inlet, outlet] = tube([0.0; 3], [1.0, 0.0, 0.0], 0.3, 12, round(0.05, 48));
