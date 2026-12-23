@@ -32,6 +32,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - A new case no longer shows the saved states of another case's runs in the time bar: cases that are not saved yet share an output folder.
 - **Generate mesh** right after **Cancel** makes the mesh. It joined the one that was being cancelled, and ended with it.
 - "Run failed" no longer stands in the corner of the window while the next run goes.
+- **`--help` after a command shows that command's options.** `fluidcraft validate sphere --help` started the calculation instead, `fluidcraft run case.fluidcraft.toml --help` the run, and `fluidcraft tunnel --help` looked for a part of that name. The help on `tunnel` now has the units of its options too.
 
 ## [0.13.0] – 2026-12-22
 

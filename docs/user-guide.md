@@ -1720,7 +1720,8 @@ on D3Q19) and `--double` (double precision, on a GPU only where it computes in 6
 `[solver]`. The command line runs lattice Boltzmann cases only: `run` and `study` refuse a case
 with a finite-volume solver (open it in Studio, or run it with the MCP server). Wrong usage, such
 as an unknown command or a value that is not a number, ends with exit code 2 and says what is
-wrong; `fluidcraft --help` lists the commands.
+wrong; `fluidcraft --help` lists the commands, and `fluidcraft tunnel --help` (or `--help` after any
+other command) shows that command's options without running anything.
 
 `tunnel` options:
 
