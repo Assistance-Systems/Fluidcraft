@@ -69,7 +69,7 @@ impl Panel<'_> {
                     Dim::LENGTH,
                 );
                 crate::app::field(ui, "Roughness constant");
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     if let Some(v) = self.num_box(
                         ui,
                         "roughness.constant",

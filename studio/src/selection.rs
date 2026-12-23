@@ -191,7 +191,8 @@ pub struct Edit {
 /// Returns the setting edited, if any.
 pub fn fields(ui: &mut egui::Ui, id: egui::Id, fields: &[Field]) -> Option<Edit> {
     let mut out = None;
-    egui::Grid::new(id.with("grid")).num_columns(2).striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
+    let wide = ui.clip_rect().width();
+    egui::Grid::new(id.with("grid")).num_columns(2).max_col_width(wide).striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
         for f in fields {
             let label = name_of(f);
             crate::app::field(ui, &label);

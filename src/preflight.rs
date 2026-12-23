@@ -296,6 +296,13 @@ pub(crate) fn steady_level(case: &Case) -> Option<Level> {
     }
 }
 
+/// The fidelity that says how closely the report of criterion `c` settles: that of a steady
+/// finite-volume run, for the criterion on the case's headline coefficient. None for the others.
+pub fn level_of_criterion(case: &Case, c: &StopCriterion) -> Option<Level> {
+    let StopKind::Asymptotic { report, relative: true, basis: Basis::Iterations, .. } = &c.kind else { return None };
+    steady_level(case).filter(|_| c.logic == Logic::Or && case.headline_report().is_some_and(|r| r.name == *report))
+}
+
 /// Whether `c` is a criterion of a steady run just as `level` makes it.
 pub(crate) fn made_by(level: Level, c: &StopCriterion) -> bool {
     match &c.kind {

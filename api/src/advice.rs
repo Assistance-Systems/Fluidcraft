@@ -1111,6 +1111,24 @@ fn alpha_substeps(p: &fluidcraft_case::setup::Continuum) -> Option<u32> {
 /// holds what it was started with.
 const START_UP: (usize, usize) = (300, 100);
 
+/// The wall cells of `z` the advice goes by, each with its y+: those at the parts, where the
+/// mesher grows its layers. A wall on the sides of the region, such as the road under a car, has
+/// cells as large as the flow far away and no layer to change, so it counts only when there is no
+/// other wall. (A cell at both has the y+ of both in its own.)
+fn wall_cells(z: &fluidcraft_post::Zone) -> Vec<(usize, f64)> {
+    // the cell field holds each wall cell's y+, and nothing elsewhere
+    let Some(y) = z.field("Wall y+") else { return vec![] };
+    let walls: Vec<(usize, f64)> = y.values.iter().copied().enumerate().filter(|(_, y)| y.is_finite() && *y > 0.0).collect();
+    let fluidcraft_post::ZoneMesh::Poly(m) = &z.mesh else { return walls };
+    let (mut part, mut side) = (vec![false; m.n_cells()], vec![false; m.n_cells()]);
+    for p in m.patches() {
+        let at = if p.name.starts_with("domain/") { &mut side } else { &mut part };
+        p.faces().for_each(|f| at[m.owner()[f]] = true);
+    }
+    let of = |keep: &dyn Fn(usize) -> bool| -> Vec<(usize, f64)> { walls.iter().copied().filter(|(c, _)| keep(*c)).collect() };
+    [of(&|c| part[c] && !side[c]), of(&|c| part[c])].into_iter().find(|v| !v.is_empty()).unwrap_or(walls)
+}
+
 pub fn run_facts(s: &Session) -> Option<RunFacts> {
     let r = s.run.as_ref()?;
     // the density-based solver's k-ω SST resolves the wall layer (no wall functions)
@@ -1183,22 +1201,18 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
         let (finished, stopped_early) = (ended && judged, ended && !judged);
         // what the fields show on the walls counts once the flow has started
         let fields = p.fields.as_ref().filter(|_| finished || (p.state == RunState::Running && started));
-        // the cell field holds each wall cell's y+ (and nothing elsewhere)
         let wall_y_plus = phys_wall.and_then(|range| {
-            let f = fields?;
-            let v: Vec<f64> = f.zones.iter().filter_map(|z| z.field("Wall y+")).flat_map(|x| x.values.iter().copied()).collect();
+            let v: Vec<f64> = fields?.zones.iter().flat_map(|z| wall_cells(z).into_iter().map(|(_, y)| y)).collect();
             YPlus::of(&v, range)
         });
-        // laminar share of the wall cells (those with a wall y+) in a transition run
+        // laminar share of the wall cells in a transition run
         let laminar_share = fields.and_then(|f| {
             let (mut wall, mut laminar) = (0usize, 0usize);
             for z in &f.zones {
-                let (Some(y), Some(g)) = (z.field("Wall y+"), z.field("Intermittency")) else { continue };
-                for (y, g) in y.values.iter().zip(g.values.iter()) {
-                    if y.is_finite() && *y > 0.0 && g.is_finite() {
-                        wall += 1;
-                        laminar += usize::from(*g < 0.5);
-                    }
+                let Some(g) = z.field("Intermittency") else { continue };
+                for g in wall_cells(z).into_iter().filter_map(|(c, _)| g.values.get(c)).filter(|g| g.is_finite()) {
+                    wall += 1;
+                    laminar += usize::from(*g < 0.5);
                 }
             }
             (wall > 0).then(|| laminar as f64 / wall as f64)
@@ -1596,4 +1610,33 @@ fn load_part_facts(c: &Case) -> Option<fluidcraft_advisor::LoadPartFacts> {
         total_only: loads.iter().filter(|r| r.surfaces.is_empty() && !r.per_surface).map(|r| r.name.clone()).collect(),
         loads: loads.len(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_walls_of_the_parts_are_judged_and_not_the_road_under_them() {
+        use fluidcraft_post::{Field, FieldKind, Zone, ZoneMesh};
+        // layers of three cells: the lowest on `below`, the highest on the road
+        let zone = |layers: usize, below: &str| {
+            let mut b = fluidcraft_mesh::block::BlockMesh::new([3, 1, layers], [0.0; 3], [3.0, 1.0, 2.0]);
+            for (side, name) in b.sides.iter_mut().zip(["Car/Front", "Car/Back", "Car/Left", "Car/Right", below, "domain/z-"]) {
+                side.0 = name.into();
+            }
+            let y = [50.0, f64::NAN, 70.0, 9e4, 2e5, 0.0][6 - 3 * layers..].to_vec();
+            let y = Field::new("Wall y+", "", FieldKind::Scalar, y);
+            Zone { name: "Fluid".into(), mesh: ZoneMesh::Poly(std::sync::Arc::new(b.build().unwrap())), transform: Default::default(), mask: Default::default(), fields: vec![y] }
+        };
+        assert_eq!(wall_cells(&zone(2, "Car/Floor")), [(0, 50.0), (2, 70.0)]);
+        // cells that are at both when there are no others
+        assert_eq!(wall_cells(&zone(1, "Car/Floor")), [(0, 9e4), (1, 2e5)]);
+        // and a channel has no other walls than its sides
+        let mut channel = zone(2, "domain/z+");
+        let mut b = fluidcraft_mesh::block::BlockMesh::new([3, 1, 2], [0.0; 3], [3.0, 1.0, 2.0]);
+        b.sides.iter_mut().for_each(|s| s.0 = format!("domain/{}", s.0));
+        channel.mesh = ZoneMesh::Poly(std::sync::Arc::new(b.build().unwrap()));
+        assert_eq!(wall_cells(&channel), [(0, 50.0), (2, 70.0), (3, 9e4), (4, 2e5)]);
+    }
 }

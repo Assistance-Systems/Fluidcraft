@@ -467,7 +467,7 @@ pub fn threads_row(ui: &mut egui::Ui, r: &serde_json::Value) -> Option<(String, 
     let locked = r["locked"] == true;
     crate::app::field(ui, "CPU threads").on_hover_text(format!("How many threads of this computer the run uses. {explain} (STAR-CCM+: Compute Processes; Fluent: Solver Processes)"));
     let mut out = None;
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         let n = Num::new(egui::Id::unique("fv threads"), Some(now), "", Dim::NONE).width(56.0).fit().source(!locked).whole().range(Range::between(1.0, 1024.0));
         let shown = ui.scope(|ui| n.show(ui));
         shown.response.on_hover_text(explain);
@@ -509,7 +509,9 @@ fn numerics_fold(ui: &mut egui::Ui, transient: bool, running: bool, rows: &[serd
         if running {
             ui.weak(format!("The running case takes a change from its next {}.", if transient { "time step" } else { "iteration" }));
         }
-        egui::Grid::new(if expert { "fv_expert_grid" } else { "fv_numerics_grid" }).num_columns(2).striped(true).spacing([10.0, 6.0]).show(ui, |ui| {
+        // a width at all is what makes a note in the second column wrap at the edge of the panel
+        let wide = ui.clip_rect().width();
+        egui::Grid::new(if expert { "fv_expert_grid" } else { "fv_numerics_grid" }).num_columns(2).max_col_width(wide).striped(true).spacing([10.0, 6.0]).show(ui, |ui| {
             if !expert {
                 crate::app::field(ui, "Pressure-velocity coupling");
                 let (coupling, how) = if transient {
@@ -531,7 +533,7 @@ fn numerics_fold(ui: &mut egui::Ui, transient: bool, running: bool, rows: &[serd
                 }
                 let used = r["used"] != false;
                 let locked = r["locked"] == true;
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     if let Some(choices) = r["choices"].as_array() {
                         // an order: first or second
                         let id = r["value"].as_str().unwrap_or("");

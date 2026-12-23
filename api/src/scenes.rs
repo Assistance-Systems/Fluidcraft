@@ -4,7 +4,7 @@
 //! picture of it drawn on the CPU. `scene.render`, reports and Studio without a GPU use it, so
 //! a scene looks the same everywhere.
 
-use fluidcraft::case::{Case, SceneKind};
+use fluidcraft::case::{Case, Scene, SceneKind};
 use fluidcraft_case::motion::Transform;
 use fluidcraft_case::scene::{ColorBy, ColorScaleSpec, DerivedPart, Displayer, FieldFunction, FieldRef, FieldScene, PartShape, RangeSpec, Shape, View};
 use fluidcraft_post::scene::{Geometry, Parts};
@@ -68,6 +68,24 @@ pub fn velocity_plane(kind: &SceneKind, set: &FieldSet, inside: bool) -> Option<
         ColorBy::Field { field: FieldRef::new("Velocity"), scale: ColorScaleSpec { range: RangeSpec::Visible, ..ColorScaleSpec::default() } },
     );
     Some(FieldScene { displayers: vec![grey_part(inside), plane], view, outline: true, axes: true, ..Default::default() })
+}
+
+/// The velocity plane that shows a run from its start: the one from above, or the one from the side
+/// when only that goes through the part, whose box is `size`. On a road the middle of the domain
+/// lies far above a car, and the plane from above shows nothing of it.
+pub fn live_scene(case: &Case, size: Option<[f64; 3]>) -> Option<&Scene> {
+    let scene = |k: SceneKind| case.scenes.iter().find(|s| s.kind == k);
+    let sides = case.setup.regions.get(0).map(|r| &r.domain).zip(size).map(|(d, size)| {
+        let size = size.map(|v| v * case.tunnel.scale);
+        (d.metres(size), size)
+    });
+    let through = |a: usize| sides.is_none_or(|(d, size)| (d[a][1] - d[a][0]).abs() <= size[a]);
+    let (above, side) = (scene(SceneKind::VelocityHorizontal), scene(SceneKind::VelocityVertical));
+    if through(2) || !through(1) {
+        above.or(side)
+    } else {
+        side.or(above)
+    }
 }
 
 /// The parts' triangles in metres, so part surfaces can be drawn on lattice zones (which have no
@@ -1037,6 +1055,30 @@ mod tests {
 
     fn names(case: &Case) -> Vec<&'static str> {
         planned_fields(case).into_iter().map(|(n, _, _)| n).collect()
+    }
+
+    #[test]
+    fn a_run_opens_on_the_plane_that_goes_through_the_part() {
+        use fluidcraft_case::setup::Domain;
+        let mut case = Case::default();
+        let size = Some([4.2, 1.7, 1.4]);
+        let name = |c: &Case, size| live_scene(c, size).unwrap().name.clone();
+        assert_eq!(name(&case, size), "Velocity, Z section");
+        // on the road only the plane from the side does
+        case.setup.regions.0[0].domain = Domain::automatic_on_ground();
+        assert_eq!(name(&case, size), "Velocity, Y section");
+        assert_eq!(name(&case, None), "Velocity, Z section");
+        // a tower as high as the free air above it reaches the middle of the height
+        case.setup.regions.0[0].domain = Domain::part_lengths([2.0, 6.0, 2.0, 2.0, 0.0, 1.0]);
+        assert_eq!(name(&case, Some([1.0, 1.0, 9.0])), "Velocity, Z section");
+        // by a wall and on the ground neither does, and without the one from the side there is the other
+        case.setup.regions.0[0].domain = Domain::part_lengths([2.0, 6.0, 0.0, 2.0, 0.0, 2.0]);
+        assert_eq!(name(&case, size), "Velocity, Z section");
+        case.setup.regions.0[0].domain = Domain::automatic_on_ground();
+        case.scenes.0.retain(|s| s.kind != SceneKind::VelocityVertical);
+        assert_eq!(name(&case, size), "Velocity, Z section");
+        case.scenes.0.clear();
+        assert!(live_scene(&case, size).is_none());
     }
 
     #[test]
