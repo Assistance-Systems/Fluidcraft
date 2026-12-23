@@ -73,6 +73,8 @@ format or the command layer. The Windows package carries the newest version's no
 - The line for a thin wall at the end of a run gives the wall's own mean temperature. It gave the fluid's.
 - Physics zones stay in a wind tunnel when its speed, fluid or part changes. Porous media, fans, propellers and
   nets that a command had put there vanished without a word.
+- A case file no longer names the folder it was made in when its part lies beside it. It gave the part's full path
+  in `[[setup.parts]]`, so a case you passed on told where on your computer it had been.
 - The flow starts at the wind tunnel's speed also when you picked the turbulence model or the fluid first, gave the
   physics a name of your own, or changed the fluid and the speed in one command. The starting velocity stayed at the
   speed before the change, 10 m/s in a new case, so water at 1 m/s started ten times too fast, which made a run

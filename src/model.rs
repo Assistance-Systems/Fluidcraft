@@ -2016,6 +2016,33 @@ source = { type = "sphere", radius = 0.05 }
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The set-up names its parts' files too: beside the case file they are written by name alone,
+    /// so a case that is passed on does not carry the folders of the computer it was made on.
+    #[test]
+    fn the_files_of_the_set_ups_parts_go_with_the_folder() {
+        let dir = std::env::temp_dir().join(format!("fluidcraft-model-setup-parts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("case.fluidcraft.toml");
+        for renamed in [false, true] {
+            let mut c = Case::default();
+            c.tunnel.stl = dir.join("house.stl");
+            c.tunnel.out = dir.join("results");
+            c.sync_setup();
+            if renamed {
+                let p = &mut c.setup.parts.0[0];
+                p.name = "House".into();
+                p.provenance.touch();
+            }
+            c.save(&file).unwrap();
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert!(!text.contains(&*dir.to_string_lossy()), "the folder is in the file:\n{text}");
+            let back = Case::load(&file).unwrap();
+            assert_eq!(back.setup.parts, c.setup.parts);
+            assert_eq!(back.setup.parts.get(0).unwrap().file, dir.join("house.stl"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_renamed_stl_part_keeps_its_name() {
         // as setup.rename does: the part and the wall's surfaces, both now changed by you
