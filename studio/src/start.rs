@@ -253,6 +253,9 @@ mod tests {
             let mut tops: Vec<i32> = texts.iter().filter(|t| t.0.starts_with("Example ")).map(|t| t.1.y as i32).collect();
             tops.dedup();
             assert!(tops.len() > 1 && tops.windows(2).all(|t| (200..300).contains(&(t[1] - t[0]))), "{wide} wide: {tops:?}");
+            // the package's three examples fill one row of a window of ordinary size
+            let first = texts.iter().filter(|t| t.0.starts_with("Example ") && t.1.y as i32 == tops[0]).count();
+            assert!(wide < 1440.0 || first == 3, "{wide} wide: {first} in the first row");
             // a case of one's own is started or opened above them, without scrolling
             for b in ["New case…", "Open case…"] {
                 assert!(top(&texts, b) < tops[0] as f32, "{wide} wide: {b}, the examples from {}", tops[0]);
