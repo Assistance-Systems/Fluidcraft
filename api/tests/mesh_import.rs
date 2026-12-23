@@ -373,6 +373,48 @@ fn a_deleted_mesh_takes_its_boundaries_with_it() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// Reports go by the mesh the solver runs on. On an imported one a force is taken on that mesh's
+/// walls, and a pressure drop goes from its inlet to its outlet: the wind tunnel's outlet, which that
+/// mesh does not have, left it without a value. What is on another mesh is told.
+#[test]
+fn reports_are_taken_on_the_mesh_in_use() {
+    let dir = temp("mesh-import-reports");
+    let (mut s, channel) = tunnel_and_channel(&dir);
+    let auto = s.case.solver.mesh.clone();
+    let part = s.case.part_surfaces();
+    let said = |s: &Session| s.case.issues().into_iter().filter(|i| i.rule.starts_with("report.")).map(|i| format!("{}: {}", i.rule, i.message)).collect::<Vec<_>>();
+    let add = |s: &mut Session, report: Value| execute(s, "report.add", json!({ "report": report })).unwrap();
+    assert_eq!((part.len(), &s.case.load_surfaces()), (1, &part));
+    assert_eq!(s.case.pressure_drop_sides(&[], &[]), (vec!["Inlet".to_string()], vec!["Outlet".to_string()]));
+    add(&mut s, json!({"name": "Ball", "type": "force", "direction": [1.0, 0.0, 0.0], "surfaces": part}));
+    add(&mut s, json!({"name": "Behind", "type": "surface", "statistic": "area_average", "field": "Pressure", "parts": ["Outlet"]}));
+    assert_eq!(said(&s), [""; 0]);
+
+    execute(&mut s, "mesh.import", json!({"path": channel})).unwrap();
+    execute(&mut s, "solver.use_mesh", json!({"mesh": "channel_2d_v22"})).unwrap();
+    let mut walls = s.case.load_surfaces();
+    walls.sort();
+    assert_eq!(walls, ["cylinder", "wall"]);
+    assert_eq!(s.case.pressure_drop_sides(&[], &[]), (vec!["inlet".to_string()], vec!["outlet".to_string()]));
+    let choices = s.case.report_part_choices();
+    assert!(["inlet", "outlet", "wall", "cylinder"].iter().all(|x| choices.iter().any(|c| c == x)) && !choices.iter().any(|c| c == "Outlet"), "{choices:?}");
+    let told = said(&s);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told[0].starts_with(&format!("report.surface_unknown: report \"Ball\": no surface of the case is called \"{}\" (the mesh's walls are ", part[0])), "{told:?}");
+    assert_eq!(told[1], "report.part_not_on_mesh: report \"Behind\" is taken on \"Outlet\", which the mesh in use does not have: it has no value on this mesh");
+    // a value for each surface is one for each of its walls
+    add(&mut s, json!({"name": "Each", "type": "force", "direction": [1.0, 0.0, 0.0], "per_surface": true}));
+    let mut each = s.case.breakdown_surfaces(s.case.reports.by_name("Each").unwrap());
+    each.sort();
+    assert_eq!(each, walls);
+
+    // and back on the automated mesh all is as it was
+    execute(&mut s, "solver.use_mesh", json!({ "mesh": auto })).unwrap();
+    assert_eq!((s.case.load_surfaces(), said(&s)), (part, vec![]));
+    assert_eq!(s.case.pressure_drop_sides(&[], &[]), (vec!["Inlet".to_string()], vec!["Outlet".to_string()]));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// The tunnel template's "Tunnel sides" takes the sides of the domain it lays out; an imported
 /// mesh has no such surfaces, so the advisor does not warn that they reflect shock waves.
 #[test]
@@ -444,11 +486,17 @@ fn an_imported_channel_runs_on_the_boundaries_its_surfaces_got() {
     execute(&mut s, "solver.use_mesh", json!({"mesh": "channel_2d_v22"})).unwrap();
     execute(&mut s, "physics.set", json!({"name": "Fluid", "time": "steady", "turbulence": "laminar"})).unwrap();
     execute(&mut s, "stopping.add", json!({"criterion": {"name": "Five", "type": "steps", "steps": 5}})).unwrap();
+    execute(&mut s, "report.add", json!({"report": {"name": "Drop", "type": "pressure_drop"}})).unwrap();
+    execute(&mut s, "report.add", json!({"report": {"name": "On the cylinder", "type": "force", "direction": [1.0, 0.0, 0.0], "surfaces": ["cylinder"]}})).unwrap();
     let check = execute(&mut s, "case.check", json!({})).unwrap().json;
     assert_eq!(check["can_run"], true, "{check}");
     execute(&mut s, "run.start", json!({})).unwrap();
     let st = execute(&mut s, "run.status", json!({"wait_s": 120, "until_end": true})).unwrap().json;
     assert_eq!(st["state"], "finished", "{st}");
     assert!(st["summary"].as_str().unwrap().contains("Finite volume") && ["Five", "Residual limit"].contains(&st["reason"].as_str().unwrap()), "{st}");
+    // its reports have values: the pressure falls through the channel, and pushes on the cylinder
+    let values = execute(&mut s, "report.compute", json!({"names": ["Drop", "On the cylinder"]})).unwrap().json;
+    let above_zero = |i: usize| values["reports"][i]["latest"].as_f64().is_some_and(|v| v > 0.0);
+    assert!(above_zero(0) && above_zero(1), "{values}");
     std::fs::remove_dir_all(&dir).ok();
 }

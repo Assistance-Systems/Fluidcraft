@@ -117,7 +117,7 @@ Any client that starts MCP servers over stdio works the same way: the command is
 
 | Start | What the agent drives |
 |---|---|
-| `fluidcraft-mcp` | the FluidCraft Studio window open on this computer, if there is one, else its own case without a window |
+| `fluidcraft-mcp` | the FluidCraft Studio window open on this computer (the newest, when there are several), else its own case without a window |
 | `fluidcraft-mcp --headless` | always its own case, without a window (servers, scripts, a second agent beside you) |
 | `fluidcraft-mcp --connect PORT` | the Studio listening on PORT (when several are open) |
 | `fluidcraft-mcp --toolset core` | as above, with a short tool list (see [Clients with a tool limit](#clients-with-a-tool-limit-start-with---toolset-core)) |
