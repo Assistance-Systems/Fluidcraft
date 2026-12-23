@@ -913,7 +913,7 @@ impl Studio {
         self.anchor = None;
         self.paste_into = None;
         self.strip_term = None;
-        self.solution.show_numerics = false;
+        self.solution.show_numerics = None;
         // plots and quick scenes have the same names in every case, so the tabs of the case before
         // would stay, with nothing in them yet
         self.tabs.clear();
@@ -1830,8 +1830,8 @@ impl Studio {
                     run.finished = Some((true, "error".into()));
                     run.summary = format!("could not start: {e}");
                     // a diverged steady run: open Solver > Numerics at the row the hint names
-                    if e.contains("momentum_relaxation") || e.contains("energy_relaxation") {
-                        self.solution.show_numerics = true;
+                    if let Some(value) = crate::solution::named_value(&e) {
+                        self.solution.show_numerics = Some(value);
                         self.show_properties(NodeId::Solver);
                     }
                     self.notices.run_ended(ctx, true, &e);
