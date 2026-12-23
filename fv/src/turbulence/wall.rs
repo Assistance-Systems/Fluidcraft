@@ -457,4 +457,34 @@ mod tests {
             );
         }
     }
+
+    /// Wall layers whose foot the mesh leaves outside the wall lean over the ground they end on.
+    #[test]
+    fn the_ground_under_a_leaning_wall_layer_sees_no_more_wind_than_there_is() {
+        // ten layers from 1.5 mm, 40 mm together, on a wall in x = 0; at the ground the wall
+        // stands 160 mm further out, and the lowest cells (400 mm high) slope up to it
+        let foot = |z: f64| 0.16 * (1.0 - z / 0.4).max(0.0);
+        let mut mesh = fluidcraft_mesh::block::BlockMesh::new([10, 2, 3], [0.0; 3], [0.04, 0.8, 1.2]).grading([5.2, 1.0, 1.0]).build().unwrap();
+        let points = mesh.points().iter().map(|p| [p[0] + foot(p[2]), p[1], p[2]]).collect();
+        mesh.set_points(points);
+        let m = FvMesh::new(mesh);
+        // the wind along the wall, 8 m/s outside the layers and none on the wall and the ground
+        let wind = |x: V3| 8.0 * ((x[0] - foot(x[2])) / 0.04).clamp(0.0, 1.0).powf(1.0 / 7.0);
+        let mut u = ["Ux", "Uy", "Uz"].map(|n| ScalarField::uniform(&m, n, 0.0, Bc::Fixed));
+        u[1].fix_all(&m, |x| if x[2] < 1e-9 { 0.0 } else { wind(x) });
+        u[1].cells = m.mesh.cell_centres().iter().map(|&x| wind(x)).collect();
+        let grad = [0, 1, 2].map(|k| grad::least_squares(&m, &u[k]));
+        let ground = m.mesh.patches().iter().position(|p| p.name == "zmin").unwrap();
+        let mut wall = WallState::new(&m, vec![ground], WallTreatment::AllYPlus, 1.5e-5);
+        wall.update(&m, &u, &grad, 1.5e-5, None);
+        // the gradient across the layers times the 80 mm from a cell's centre to the middle of its
+        // face on the ground would be hundreds of m/s
+        let w = wall.faces[0];
+        let aside = m.mesh.face_centres()[w.face][0] - m.mesh.cell_centres()[w.cell][0];
+        assert!((u[1].cells[w.cell] + grad[1][w.cell][0] * aside).abs() > 200.0, "{aside} {:?}", grad[1][w.cell]);
+        for (w, &seen) in wall.faces.iter().zip(&wall.u_t) {
+            let there = u[1].cells[w.cell];
+            assert!((seen / there - 1.0).abs() < 0.05, "{seen} m/s at a face whose cell has {there} m/s");
+        }
+    }
 }

@@ -757,9 +757,10 @@ impl TwoPhase {
                 a.source[0] += a.diag[0] * phi.cells[0];
                 a.diag[0] *= 2.0;
             }
+            let before = phi.cells.clone();
             solve::pcg(&a, m, &mut phi.cells, &ctl);
             phi.update_boundary(m, None);
-            fl = ops::laplacian_flux(m, &ones, &phi, Some(&g));
+            fl = ops::laplacian_flux_after(m, &ones, &phi, Some(&g), &before);
         }
         for f in 0..nf {
             self.flux[f] -= fl[f];

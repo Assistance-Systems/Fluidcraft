@@ -41,6 +41,33 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   Faces between such cells take each side for the share of the way it covers, the pressure at the walls follows every pressure solve on
   meshes that have them, and the flow a run starts from no longer keeps the wall values from before it was made. On the CPU and the GPU.
   Results on meshes without crushed layers are the same to the last bit.
+- **Turbulence is solved to the end on automated meshes.** The turbulence equations could stop being solved after some tens of iterations,
+  in every cell and without a word: their residuals fell to about 10⁻¹⁴ and stayed there. One cell with next to no turbulence left was
+  enough, because its row in the equations grew to 10¹⁶ times the others. For a simple car of 105 000 cells the drag coefficient with k-ω SST
+  was 0.708 and is now 0.744, and the lift was under half of what it is now. Every turbulence model could be hit, and with standard k-ε,
+  RNG k-ε and EARSM the run diverged. Runs that had the fault get other results now, and so can the Reynolds-stress model on any mesh, where
+  the same rule kept shear stresses from changing sign. On the CPU and the GPU.
+- **Air no longer disappears in skewed cells.** On automated meshes the pressure equation was solved with one correction for the skew of a
+  cell and the flow corrected with another, so a strongly skewed cell lost or made air: round a simple car up to 95 % of what came into it.
+  With heat it showed as air of 10 K beside a heated car, in a wind of 293 K. The flow now closes in every cell as far as the pressure
+  equation is solved, and what the solve leaves no longer cools or heats the air. On the CPU and the GPU. Results on meshes without such
+  cells are the same to the last bit.
+- **The drag of a building, a vehicle or another part that stands on the ground is no longer several times too high** where its wall layers
+  meet the ground at a slant, as they do when the mesh lets the wall slope over the lowest cells. The wall law read the wind on the ground
+  from outside those thin cells, at up to 1600 m/s in a wind of 8 m/s, and made turbulence to match. A block on rough ground had a drag
+  coefficient of 2.55 and has 1.06 now. Nothing warned of it. The same holds where the layers end on any other side of the wind tunnel, and
+  where crushed layers end on a heated part: a car had surface temperatures from −460 000 to 1 400 000 K. All other runs give what they gave.
+- **Standard and RNG k-ε start without runaway turbulence.** Their dissipation followed the turbulence one iteration late, so where a run
+  starts the eddy viscosity could grow to 10⁹ times the viscosity of the air, with jets of 1178 m/s round a car in a wind of 30 m/s. The
+  dissipation now goes with the turbulence it belongs to. Flows that had settled are the same (speeds within 2·10⁻⁵, both models come to
+  rest where they kept moving in the last digits), and RNG k-ε on a flat plate settles in 328 iterations where it took 468.
+- **Walls and sharp edges between the lines of the automated mesh get whole cells.** Where the cells change size along a flat wall, both ends of
+  the step between them could be given the same place on it. The cells there came out a millionth the size of the ones beside them, the prism
+  layers round them were crushed, and a plain building that stood half a cell off the lines diverged. Sharp edges as far off the lines were cut
+  off in places. Such points now share the wall between them, and a box gets all its edges wherever it stands. On the default mesh of a simple
+  car the smallest cell is 13 times larger, and 2004 of the 7567 wall faces have thin layers where 3973 had; a wing keeps its trailing edge,
+  where 4 % of its chord was cut off. Automated meshes of parts with flat walls or sharp edges differ a little from before, and so do their
+  results; round parts get the mesh they had.
 - **Parts that overlap are one solid, and a surface with a hole still holds.** The inside was found by counting how many surfaces a ray
   meets, so it was hollow where two solids overlap, and on the lattice a box that lacked its front had no drag at all. Both solvers now ask
   how often the surface winds round a point: on the lattice a cube without its front has the drag of the whole cube, and one without its back

@@ -54,7 +54,7 @@ use crate::ops::{Convection, TimeScheme};
 use crate::simple::Simple;
 use crate::solve::{Controls, SolveInfo};
 use crate::turbulence::sa::SpalartAllmaras;
-use crate::turbulence::{Turbulence, WallTreatment};
+use crate::turbulence::{Turbulence, WallTreatment, ROW_LIMIT};
 
 /// Spalart–Allmaras on the device: the field ν̃, the wall state and the plans of one update.
 pub struct GpuSa {
@@ -137,6 +137,9 @@ impl GpuSa {
         let grad_nt = dev.cell_vector("grad-nu-tilde")?;
         let matrix = dev.matrix()?;
         let plain = dev.cell_scalar("plain-source")?;
+        // the coefficients of the equation being made without its sinks, and what its rows are scaled by (`tame_rows`)
+        let own = dev.cell_scalar("own-coefficients")?;
+        let share = dev.cell_scalar("row-shares")?;
         let gamma = dev.face_scalar("gamma-nu-tilde")?;
         let held = dev.cell_scalar("held-cells")?;
         let wdu = GpuArray::new(&ctx, prec, "wall-velocity-difference", nb, 3)?;
@@ -231,9 +234,12 @@ impl GpuSa {
             dev.convection(plan, &tb.matrix, flux, &tb.nu_tilde, scheme, Some(&tb.grad_nu_tilde))?;
             dev.laplacian(plan, &tb.matrix, &gamma, &tb.nu_tilde, Some(&tb.grad_nu_tilde))?;
             dev.plain_boundary_source(plan, &plain, flux, &gamma, &tb.nu_tilde)?;
-            step(plan, dev.op("k_t_loss", &[], &[(Ia, &plain.buf), (Ib, &tb.nu_tilde.cells.buf), (Oa, &tb.matrix.source.buf), (Ob, &tb.matrix.diag.buf)], &[], &[], n))?;
+            step(
+                plan,
+                dev.op("k_t_loss", &[], &[(Ia, &plain.buf), (Ib, &tb.nu_tilde.cells.buf), (Oa, &tb.matrix.source.buf), (Ob, &tb.matrix.diag.buf), (Oc, &own.buf)], &[], &[], n),
+            )?;
             if transient {
-                tb.ddt = Some(dev.ddt(plan, &tb.matrix, &tb.nu_tilde)?);
+                tb.ddt = Some(dev.ddt_own(plan, &tb.matrix, &tb.nu_tilde, &own)?);
             }
             let op = dev.op(
                 "k_sa_src",
@@ -246,6 +252,7 @@ impl GpuSa {
             nu_ops.push(op.clone());
             plan.push(Step::Dispatch(op));
             tb.relax = Some(dev.relax(plan, &tb.matrix, &tb.nu_tilde.cells, tb.alpha)?);
+            dev.tame_rows(plan, &tb.matrix, &own, &share, ROW_LIMIT)?;
             if held_cells {
                 step(
                     plan,

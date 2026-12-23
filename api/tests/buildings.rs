@@ -185,7 +185,8 @@ fn refinement_of_buildings_on_the_ground_is_refused() {
         let why = |i: &Value| i["message"].as_str().is_some_and(|m| m.contains("refinement cannot hold the part") && m.contains("below"));
         assert!(r["issues"].as_array().is_some_and(|l| l.iter().any(why)), "{r}");
     }
-    ok(&mut s, "case.set", json!({"refinement": {"mode": "off"}}));
+    // fewer cells too: 96 across a grid without levels are 49 million in all, which take 11 GB
+    ok(&mut s, "case.set", json!({"cells": 40, "refinement": {"mode": "off"}}));
     let r = ok(&mut s, "run.preflight", json!({}));
     assert_eq!(r["can_run"], true, "{r}");
 }

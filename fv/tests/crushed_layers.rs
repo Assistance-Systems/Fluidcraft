@@ -15,6 +15,9 @@ use fluidcraft_case::species::{ideal_gas_density, library_gas};
 use fluidcraft_fv::density::{Gas, Law, Temperature, VariableDensity, ViscosityLaw};
 use fluidcraft_fv::scalar::{ScalarBc, ScalarSpec};
 use fluidcraft_fv::simple::{FlowBc, Settings, Simple};
+use fluidcraft_fv::solve::Controls;
+use fluidcraft_fv::turbulence::{Inflow, Model, WallTreatment};
+use fluidcraft_fv::{grad, ops};
 
 /// The flow after 200 iterations: the force on the floor, with the largest residual of the last one.
 fn settled(stack: Stack) -> ([f64; 3], f64) {
@@ -78,6 +81,101 @@ fn a_leaning_stack_under_a_rough_core_settles_too() {
         rough += shape(Some(1e-6)).mesh().poor as usize;
     }
     assert!(rough > 0, "no mesh had faces far off orthogonal");
+}
+
+/// What a pressure solve leaves goes out of every cell as it came in, at faces far off orthogonal too:
+/// the fluxes have the correction the equation was solved with.
+#[test]
+fn the_flow_closes_in_every_cell_of_a_rough_mesh() {
+    for (layer, pushed) in [(None, 0.45), (Some(1e-5), 0.3)] {
+        let mut s = Stack { layer, lean: 1.0, bump: 0.2, pushed }.channel();
+        assert!(s.m.poor, "layers of {layer:?} m: no face far off orthogonal");
+        s.linear.pressure = Controls { tolerance: 1e-16, rel_tol: 1e-12, max_iter: 10_000 };
+        for i in 1..=5 {
+            s.iterate();
+            let inflow: f64 = s.m.mesh.patches().iter().filter(|p| p.name == "inlet").flat_map(|p| p.faces()).map(|f| -s.flux[f]).sum();
+            let open = ops::divergence(&s.m, &s.flux).iter().fold(0.0f64, |a, d| a.max(d.abs())) / inflow;
+            println!("layers of {layer:?} m, iteration {i}: at most {open:.1e} of the inflow is lost or made in a cell");
+            assert!(open < 1e-9, "layers of {layer:?} m, iteration {i}: {open} of the inflow is lost or made in a cell");
+        }
+    }
+}
+
+/// Air of 300 K that walls of 400 K heat stays between the two, before the flow has settled too, when
+/// the pressure equation is not yet solved in the thinnest cells and the flow does not close there.
+#[test]
+fn heated_air_stays_between_the_inflow_and_the_walls_while_the_flow_settles() {
+    for (layer, pushed) in [(None, 0.45), (Some(1e-5), 0.3)] {
+        let mut s = Stack { layer, lean: 1.0, bump: 0.2, pushed }.channel();
+        assert!(s.m.poor, "layers of {layer:?} m: no face far off orthogonal");
+        s.linear.pressure = Controls { tolerance: 1e-16, rel_tol: 0.5, max_iter: 3 };
+        let spec = ScalarSpec::temperature(0.01, 0.7, 300.0).bc("inlet", ScalarBc::Value(300.0));
+        let t = s.add_scalar(spec.bc("floor", ScalarBc::Value(400.0)).bc("roof", ScalarBc::Value(400.0))).unwrap();
+        for i in 1..=30 {
+            s.iterate();
+            let (low, high) = s.scalars[t].field.cells.iter().fold((f64::MAX, f64::MIN), |(l, h), &v| (l.min(v), h.max(v)));
+            println!("layers of {layer:?} m, iteration {i}: {low} to {high} K");
+            assert!(low > 299.0 && high < 403.0, "layers of {layer:?} m, iteration {i}: {low} to {high} K");
+        }
+    }
+}
+
+/// Where a stack of crushed layers ends at another wall, the velocity changes by 3·10⁵ 1/s across the
+/// layers and the middle of a cell is not level with the middle of its wall face. The friction reported
+/// there is still what the wall takes from the momentum equation, and the wall law goes by a speed the
+/// air next to the wall has (`FvMesh::delta`).
+#[test]
+fn the_friction_where_a_crushed_stack_ends_is_that_of_the_flow() {
+    let (layer, nu) = (1e-5, 1.5e-5);
+    let m = Stack { layer: Some(layer), lean: 0.0, bump: 0.0, pushed: 0.55 }.on_a_slope(0.2);
+    assert!(m.poor, "no face far off orthogonal");
+    let names = ["inlet", "outlet", "floor", "roof"];
+    let mut s = Simple::new(m, &names.map(|p| (p, FlowBc::Wall([0.0; 3]))), Settings { nu, ..Settings::default() }).unwrap();
+    s.enable_turbulence(Model::KOmegaSst, WallTreatment::AllYPlus, Inflow::from_intensity(10.0, 0.05, 10.0, nu), &[]).unwrap();
+    // the layers slide over each other, and the core goes with the uppermost
+    s.set_velocity(|[x, y, _]| [6.0, 8.0, 0.0].map(|u| u * ((y - 0.2 * x) / (3.0 * layer)).min(1.0)));
+    let size = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let grad_u = [0, 1, 2].map(|i| grad::least_squares(&s.m, &s.u[i]));
+    let wall = &mut s.turbulence.as_mut().unwrap().wall;
+    wall.update(&s.m, &s.u, &grad_u, nu, None);
+    for (w, speed) in wall.faces.iter().zip(&wall.u_t) {
+        let beside = size([0, 1, 2].map(|i| s.u[i].cells[w.cell]));
+        assert!(*speed <= 2.0 * beside, "wall face {}: {speed} m/s along the wall, {beside} m/s in the cell beside it", w.face);
+    }
+
+    let ni = s.m.n_internal();
+    let mut gamma = vec![0.0; s.m.mesh.n_faces()];
+    gamma[ni..].iter_mut().enumerate().for_each(|(b, g)| *g = s.turbulence.as_ref().unwrap().wall_nu(b, nu));
+    let taken = [0, 1, 2].map(|i| ops::laplacian_flux(&s.m, &gamma, &s.u[i], Some(&grad_u[i])));
+    let forces = s.patch_face_force_split(&names).into_iter().flat_map(|(_, faces)| faces);
+    for ((f, shear), (_, force, pressure)) in s.wall_shear().into_iter().zip(forces) {
+        let (area, taken) = (s.m.mesh.face_areas()[f], [0, 1, 2].map(|i| -taken[i][f]));
+        let inwards = (0..3).map(|i| taken[i] * area[i]).sum::<f64>() / size(area).powi(2);
+        let along = [0, 1, 2].map(|i| taken[i] - inwards * area[i]);
+        for (what, a, b) in [("force", [0, 1, 2].map(|i| force[i] - pressure[i]), taken), ("shear", shear.map(|t| t * size(area)), along)] {
+            assert!(size([0, 1, 2].map(|i| a[i] - b[i])) <= 1e-9 * size(taken), "wall face {f}: the {what} {a:?} is reported, the wall takes {b:?}");
+        }
+    }
+}
+
+/// The heat such a wall lets out is that of the air beside it too. It was that of air at 21,000 K, with
+/// 300 to 400 K in the box.
+#[test]
+fn the_heat_lost_where_a_crushed_stack_ends_is_that_of_the_air_beside_it() {
+    let (layer, nu, h) = (1e-5, 1.5e-5, 1e-6);
+    let m = Stack { layer: Some(layer), lean: 0.0, bump: 0.0, pushed: 0.55 }.on_a_slope(0.2);
+    let walls = ["inlet", "outlet", "floor", "roof"].map(|p| (p, FlowBc::Wall([0.0; 3])));
+    let mut s = Simple::new(m, &walls, Settings { nu, ..Settings::default() }).unwrap();
+    // so well insulated that the air's side of the wall counts for nothing
+    let outside = |t: ScalarSpec, p: &'static str| t.bc(p, ScalarBc::Convection { h, ambient: 300.0 });
+    let t = s.add_scalar(["inlet", "outlet"].into_iter().fold(ScalarSpec::temperature(nu, 0.7, 300.0), outside)).unwrap();
+    // 400 K on the floor, 300 K over the layers
+    s.set_scalar(t, |[x, y, _]| 400.0 - 100.0 * ((y - 0.2 * x) / (3.0 * layer)).min(1.0));
+    for (f, q) in s.scalar_wall_flux(t, &["inlet", "outlet"]) {
+        // the core cell over the layers carries its own gradient to the wall, and that may overshoot
+        let seen = 300.0 - q / h;
+        assert!((250.0..450.0).contains(&seen), "wall face {f}: loses the heat of air at {seen} K, the box has 300 to 400 K");
+    }
 }
 
 /// Air in a closed box, warmer above: the buoyancy reaches the face over the stack with the coefficient
