@@ -33,6 +33,10 @@ format or the command layer. The Windows package carries the newest version's no
   from outside those thin cells, at up to 1600 m/s in a wind of 8 m/s, and made turbulence to match. A block on rough ground had a drag
   coefficient of 2.55 and has 1.06 now. Nothing warned of it. The same holds where the layers end on any other side of the wind tunnel, and
   where crushed layers end on a heated part: a car had surface temperatures from −460 000 to 1 400 000 K. All other runs give what they gave.
+- **Standard and RNG k-ε start without runaway turbulence.** Their dissipation followed the turbulence one iteration late, so where a run
+  starts the eddy viscosity could grow to 10⁹ times the viscosity of the air, with jets of 1178 m/s round a car in a wind of 30 m/s. The
+  dissipation now goes with the turbulence it belongs to. Flows that had settled are the same (speeds within 2·10⁻⁵, both models come to
+  rest where they kept moving in the last digits), and RNG k-ε on a flat plate settles in 328 iterations where it took 468.
 - **Parts that overlap are one solid, and a surface with a hole still holds.** The inside was found by counting how many surfaces a ray
   meets, so it was hollow where two solids overlap, and on the lattice a box that lacked its front had no drag at all. Both solvers now ask
   how often the surface winds round a point: on the lattice a cube without its front has the drag of the whole cube, and one without its back
