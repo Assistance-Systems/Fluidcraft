@@ -1229,7 +1229,7 @@ impl FvSolver {
             ..Default::default()
         };
         let mut flow =
-            Simple::new(FvMesh::of_region(mesh, reg), &refs, settings).map_err(|e| err(e, &node, "check the mesh patches"))?;
+            Simple::new(FvMesh::new(mesh), &refs, settings).map_err(|e| err(e, &node, "check the mesh patches"))?;
         // speeds that follow a case table: each time step sets them for its end
         for (patch, f) in timed_inlets {
             flow.follow_time(&patch, move |t, x| f(t, x)).map_err(|e| err(e, &node, "check the mesh patches"))?;

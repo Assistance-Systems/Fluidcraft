@@ -82,6 +82,11 @@ format or the command layer. The Windows package carries the newest version's no
   physics a name of your own, or changed the fluid and the speed in one command. The starting velocity stayed at the
   speed before the change, 10 m/s in a new case, so water at 1 m/s started ten times too fast, which made a run
   through a pipe bend diverge. A starting velocity you set yourself stays.
+- The drag of a building, a vehicle or another part that stands on the ground is no longer several times too high
+  where its wall layers meet the ground at a slant, as they do when the mesh lets the wall slope over the lowest cells.
+  The wall law read the wind on the ground from outside those thin cells, at up to 1600 m/s in a wind of 8 m/s, and
+  made turbulence to match. A block on rough ground had a drag coefficient of 2.55 and has 1.06 now. Nothing warned
+  of it. The same holds where the layers end on any other side of the wind tunnel; all other runs give what they gave.
 - Pictures of a part that conducts heat are no longer flecked. The part's surface was drawn twice in the same place, from the
   air's side and from its own: now once, in the colours of the solid where it has the field (the temperature), and of the
   fluid where it does not (the pressure). Streamlines seeded on such a part all start in the fluid.

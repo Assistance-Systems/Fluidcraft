@@ -251,6 +251,7 @@ pub fn build(
     mut meshes: Vec<(String, PolyMesh)>,
 ) -> Result<(Cht, Vec<String>), String> {
     let mut cht = Cht::new(rho_cp, scalar);
+    cht.fluid_inside = setup.regions.iter().any(|r| r.domain.is_inside());
     // what is said of each solid part if nothing but the fluid touches it
     let mut alone: Vec<Vec<String>> = vec![];
     for s in setup.solids.iter() {
