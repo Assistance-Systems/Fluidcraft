@@ -202,6 +202,9 @@ fn a_run_in_time_stopped_in_its_first_flow_through_is_not_judged() {
     execute(&mut s, "run.step", json!({"n": 120})).unwrap();
     let st = execute(&mut s, "run.status", json!({"wait_s": 120, "until_end": true})).unwrap().json;
     assert_eq!((&st["state"], &st["step"]), (&json!("finished"), &json!(120)), "{st}");
+    // enough samples to tell how the drag stands, also where 120 steps take no time
+    let samples = s.run.as_ref().unwrap().progress(|p| p.samples.len());
+    assert!(samples >= 100, "{samples} samples");
     assert_eq!(st["answer"]["trend"], "changing", "{st}");
     let a = advice(&mut s);
     assert_eq!(a["run_checked"], false, "{a}");
