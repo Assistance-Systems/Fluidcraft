@@ -2191,7 +2191,8 @@ impl Render3d {
                 let at = pos2(rect.left() + a.x.clamp(0.0, 1.0) * rect.width(), rect.top() + a.y.clamp(0.0, 1.0) * rect.height());
                 let words = fluidcraft_post::live::expand(&a.text, d.live.as_ref());
                 let g = ctx.fonts_mut(|f| f.layout_no_wrap(words, FontId::proportional(a.size.clamp(6.0, 96.0)), col.text));
-                let said = Align2::CENTER_CENTER.anchor_size(at, g.size());
+                let round = vec2(6.0, 2.0);
+                let said = Align2::CENTER_CENTER.anchor_size(at, g.size() + 2.0 * round);
                 let mut place = said;
                 while let Some(t) = taken.iter().find(|t| t.intersects(place)) {
                     place = place.translate(vec2(0.0, t.top() - 2.0 - place.bottom()));
@@ -2202,7 +2203,8 @@ impl Render3d {
                 } else {
                     place = said;
                 }
-                out.push(Shape::galley(place.min, g, col.text));
+                panel_behind(&mut out, place, col);
+                out.push(Shape::galley(place.min + round, g, col.text));
             }
         }
         if show_axes {
@@ -2253,6 +2255,15 @@ fn bar_layout(n: usize, width: f32) -> (usize, f32) {
     let cols = n.min(fit);
     let w = single.min((width - 20.0 - (cols - 1) as f32 * BAR_GAP) / cols as f32).max(20.0);
     (cols, w)
+}
+
+/// A panel in the background colour, so that what is written on it reads over the scene. None in a
+/// picture without a background.
+fn panel_behind(out: &mut Vec<Shape>, place: Rect, col: &Colors) {
+    let [r, g, b, _] = col.background.to_srgba_unmultiplied();
+    if col.background.a() > 0 {
+        out.push(Shape::rect_filled(place, 4.0, Color32::from_rgba_unmultiplied(r, g, b, 200)));
+    }
 }
 
 /// A horizontal colour bar for `s`, `w` points wide about `centre` with its bottom at `bottom`:
@@ -2326,16 +2337,12 @@ fn colour_bar(ctx: &egui::Context, out: &mut Vec<Shape>, s: &Scale, centre: f32,
     let tg = ctx.fonts_mut(|fo| fo.layout_no_wrap(title, FontId::proportional(12.0), col.text));
     let top = bar.top() - 2.0 - tg.size().y;
     let title_at = pos2(centre - 0.5 * tg.size().x, top);
-    // a panel in the background colour behind it all, so that it reads over the scene
     let mut panel = Rect::from_min_max(pos2(bar.left(), top), pos2(bar.right(), bottom)).union(Rect::from_min_size(title_at, tg.size()));
     for (at, g) in ticks.iter().filter_map(|t| t.1.as_ref()) {
         panel = panel.union(Rect::from_min_size(*at, g.size()));
     }
     let panel = panel.expand2(vec2(8.0, 3.0));
-    let [r, g, b, _] = col.background.to_srgba_unmultiplied();
-    if col.background.a() > 0 {
-        out.push(Shape::rect_filled(panel, 4.0, Color32::from_rgba_unmultiplied(r, g, b, 200)));
-    }
+    panel_behind(out, panel, col);
     out.push(Shape::mesh(mesh));
     out.push(Shape::rect_stroke(bar, 0.0, Stroke::new(1.0, col.weak), StrokeKind::Outside));
     for (x, label) in ticks {
@@ -3284,6 +3291,11 @@ mod tests {
         assert!(place("Time 2 s").top() > 190.0, "no further than it takes: {:?}", place("Time 2 s"));
         // a line that is clear of it stays where it says
         assert!((place("At the top").center() - pos2(200.0, 15.0)).length() < 1.0);
+        // and each reads over the scene, whatever is behind it: a panel under it, drawn first
+        for words in ["Time 2 s", "The wake", "At the top"] {
+            let written = shapes.iter().position(|s| matches!(s, Shape::Text(t) if t.galley.text() == words)).unwrap();
+            assert!(matches!(&shapes[written - 1], Shape::Rect(b) if b.rect.contains_rect(place(words))), "{words}: {:?}", shapes[written - 1]);
+        }
     }
 
     #[test]
