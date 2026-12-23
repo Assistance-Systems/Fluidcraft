@@ -388,9 +388,9 @@ fn geometry(mesh: &PolyMesh) -> (Vec<f64>, Vec<V3>) {
     (weight, delta)
 }
 
-/// How thin a cell is, its thickness over the size of its largest face, when it counts as a cell
-/// of a wall layer to [`to_boundary`].
-const LAYER_CELL: f64 = 0.2;
+/// How wide a side of a cell is, over how far the cell reaches back from it, when the cell counts as
+/// one of a wall layer that ends there to [`to_boundary`].
+const LAYER_END: f64 = 0.2;
 
 /// The vector `d` from the centre of a boundary cell to the centre of its face `f`; where a wall
 /// layer ends on that boundary askew, so that the face lies off to the side of the centre of a thin
@@ -413,34 +413,50 @@ const LAYER_CELL: f64 = 0.2;
 ///   at 10° to the axes diverged from the second iteration.
 ///
 /// The part along the normal alone leaves the cell its own value there. Every other face has `d` as
-/// it is.
+/// it is, which the second order of the schemes rests on.
+///
+/// A layer that ends on the boundary shows in the face, a strip much narrower than the cell reaches
+/// back from it. The flatness of the cell would pick others too: a tetrahedron's volume over its
+/// largest face is a third of its height, and a cell of a two-dimensional mesh is as flat as that
+/// mesh is thick. Both carry their gradient sideways well.
 fn to_boundary(mesh: &PolyMesh, f: usize, d: V3) -> V3 {
-    let sf = mesh.face_areas();
-    let c = mesh.owner()[f];
-    let largest = mesh.cell_faces(c).iter().map(|&g| sf[g]).fold([0.0; 3], |a, b| if dot(b, b) > dot(a, a) { b } else { a });
-    let area = fluidcraft_mesh::geom::norm(largest);
-    let thickness = mesh.cell_volumes()[c] / area.max(1e-300);
-    if thickness >= LAYER_CELL * area.sqrt() {
-        return d;
-    }
-    let size = fluidcraft_mesh::geom::norm(sf[f]).max(1e-300);
-    let n = sf[f].map(|v| v / size);
-    // a flat cell that lies on the boundary
-    if dot(largest, n).abs() > 0.7 * area {
-        return d;
-    }
+    let sf = mesh.face_areas()[f];
+    let area = fluidcraft_mesh::geom::norm(sf).max(1e-300);
+    let n = sf.map(|v| v / area);
     let along = n.map(|v| v * dot(d, n));
+    let width = area / length(mesh, f).max(1e-300);
+    if width >= LAYER_END * 2.0 * dot(d, n).abs() {
+        return d;
+    }
     let side = sub(d, along);
-    if dot(side, side) <= (0.25 * thickness).powi(2) {
+    if dot(side, side) <= (0.25 * width).powi(2) {
         return d;
     }
     along
 }
 
+/// The length of boundary face `f`, between the two of its points that lie farthest apart; in two
+/// dimensions its length across the mesh, so that its width is the one in the plane of the flow.
+fn length(mesh: &PolyMesh, f: usize) -> f64 {
+    let points = || mesh.face(f).iter().map(|&p| mesh.points()[p]);
+    let empty = |g: usize| mesh.patch_of_face(g).is_some_and(|p| mesh.patches()[p].kind == PatchKind::Empty);
+    if let Some(&g) = mesh.cell_faces(mesh.owner()[f]).iter().find(|&&g| empty(g)) {
+        let across = mesh.face_areas()[g];
+        let (lo, hi) = points().map(|x| dot(x, across)).fold((f64::MAX, f64::MIN), |(lo, hi), x| (lo.min(x), hi.max(x)));
+        return (hi - lo) / fluidcraft_mesh::geom::norm(across).max(1e-300);
+    }
+    points().flat_map(|a| points().map(move |b| fluidcraft_mesh::geom::norm(sub(a, b)))).fold(0.0, f64::max)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fluidcraft_mesh::block::BlockMesh;
+    use fluidcraft_mesh::block::{BlockMesh, CellShape};
+
+    /// From the centre of the cell of boundary face `f` to the centre of the face.
+    fn plain(m: &PolyMesh, f: usize) -> V3 {
+        sub(m.face_centres()[f], m.cell_centres()[m.owner()[f]])
+    }
 
     /// A row of cells `height` high and `h` long along x between an inlet and an outlet, with the
     /// points at the outlet moved up by `up`: a wall layer that a side of the box cuts askew.
@@ -454,7 +470,6 @@ mod tests {
     #[test]
     fn a_side_takes_what_is_straight_behind_it_where_a_wall_layer_ends_on_it_askew() {
         let out = |m: &PolyMesh| m.patches().iter().find(|p| p.name == "xmax").map(|p| p.start).unwrap();
-        let plain = |m: &PolyMesh, f: usize| sub(m.face_centres()[f], m.cell_centres()[m.owner()[f]]);
         // 10 µm high, 5 mm long: the outlet's face lies 0.1 mm above the middle of its cell
         let skewed = layer(5e-3, 1e-5, 2e-4);
         let f = out(&skewed);
@@ -473,5 +488,33 @@ mod tests {
         assert_eq!(moved.delta[f], plain(&moved.mesh, f));
         moved.set_points(skewed.points().to_vec());
         assert_eq!(moved.delta, fv.delta);
+        // the same in two dimensions, whatever the thickness of the mesh
+        for deep in [1e-6, 1e-3, 1.0] {
+            let mut flat = BlockMesh::new_2d(3, 1, [0.0; 2], [1.5e-2, 1e-5], deep).build().unwrap();
+            let points = flat.points().iter().map(|p| if p[0] > 1.25e-2 { [p[0], p[1] + 2e-4, p[2]] } else { *p }).collect();
+            flat.set_points(points);
+            let (fv, straight) = (FvMesh::new(flat.clone()), plain(&flat, out(&flat)));
+            assert!(straight[1] > 5e-5, "{straight:?}");
+            assert!(fv.delta[out(&flat)][1].abs() < 1e-12, "{deep} m thick: {:?}", fv.delta[out(&flat)]);
+        }
+    }
+
+    /// Cells of any other shape are measured to the middle of their sides, or a linear field would
+    /// not come out as it is: a tetrahedron's volume over its largest face is a third of its height,
+    /// and a cell of a two-dimensional mesh is as flat as the mesh is thick.
+    #[test]
+    fn cells_that_are_no_wall_layer_keep_the_middle_of_their_sides() {
+        let check = |name: &str, m: PolyMesh| {
+            let fv = FvMesh::new(m);
+            for f in fv.mesh.n_internal_faces()..fv.mesh.n_faces() {
+                assert_eq!(fv.delta[f], plain(&fv.mesh, f), "{name}: face {f}");
+            }
+        };
+        for shape in [CellShape::Hex, CellShape::Tet, CellShape::Prism, CellShape::Poly] {
+            check(&format!("{shape:?}"), BlockMesh::new([10; 3], [0.0; 3], [1.0; 3]).shape(shape).distort(0.3).build().unwrap());
+        }
+        for deep in [1e-3, 0.1, 1.0] {
+            check(&format!("{deep} m thick"), BlockMesh::new_2d(32, 32, [0.0; 2], [1.0; 2], deep).distort(0.3).build().unwrap());
+        }
     }
 }
