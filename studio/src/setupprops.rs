@@ -1608,9 +1608,7 @@ impl Panel<'_> {
                     self.change(key, json!(n));
                 }
             }
-            if !unit.is_empty() {
-                ui.weak(unit);
-            }
+            crate::app::unit_after(ui, unit);
             // its X first; then each component has its own
             if parts.iter().all(|p| self.fx.can_bind(p)) {
                 self.fx.button(ui, &parts[0]);
@@ -1675,7 +1673,7 @@ impl Panel<'_> {
     /// A row of links to other nodes.
     fn links(&mut self, ui: &mut egui::Ui, label: &str, items: Vec<(String, SetupNode)>) {
         crate::app::field(ui, label);
-        ui.horizontal_wrapped(|ui| {
+        crate::app::in_row(ui, |ui| {
             if items.is_empty() {
                 ui.weak("none");
             }
@@ -3023,7 +3021,7 @@ impl Panel<'_> {
             return;
         }
         crate::app::field(ui, "Profile from table");
-        ui.horizontal_wrapped(|ui| {
+        crate::app::in_row(ui, |ui| {
             let name = cur.as_ref().map(|t| t.name.clone()).unwrap_or_default();
             let mut out = None;
             egui::ComboBox::from_id_salt(("profile.table", &b.name)).width(110.0).selected_text(if name.is_empty() { "none: the speed or file" } else { name.as_str() }).show_ui(ui, |ui| {
@@ -3109,7 +3107,7 @@ impl Panel<'_> {
             if let Some(v) = self.num_box(ui, key, label, value, unit, dim, 90.0, &hint) {
                 self.change(key, json!(v));
             }
-            ui.weak(unit);
+            crate::app::unit_after(ui, unit);
         });
         ui.end_row();
     }
@@ -3369,7 +3367,7 @@ impl Panel<'_> {
                 if let Some(x) = me.num_box(ui, &k, what, Some(v), unit, dim, 60.0, "") {
                     me.change(&k, json!(x));
                 }
-                ui.weak(unit);
+                crate::app::unit_after(ui, unit);
             };
             match cur {
                 Some(SolidBc::Temperature { value }) => num(self, ui, "value", value, "°C", Dim::TEMPERATURE, "Temperature"),
@@ -3621,7 +3619,7 @@ impl Panel<'_> {
                     me.vec3(ui, "size", "Solid size", sd.size, "m", Dim::LENGTH);
                     me.vec3(ui, "divisions", "Solid elements", [n(0), n(1), n(2)], "", Dim::NONE);
                     crate::app::field(ui, "Clamped sides");
-                    ui.horizontal_wrapped(|ui| {
+                    crate::app::in_row(ui, |ui| {
                         for (side, l) in [("x_min", "x min"), ("x_max", "x max"), ("y_min", "y min"), ("y_max", "y max"), ("z_min", "z min"), ("z_max", "z max")] {
                             let mut on = serde_json::to_value(&sd.clamped).unwrap_or_default().as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(side)));
                             if ui.checkbox(&mut on, l).changed() {
@@ -4179,8 +4177,30 @@ mod tests {
         for (_, z) in crate::setuptree::new_zones([0.0; 3], 1.0) {
             run("zone.add", json!({"region": region, "zone": z}));
         }
-        // a value given as a function: a long formula
-        run("boundary.function", json!({"region": region, "name": "Inlet", "field": "speed", "expression": "value * (1 + 0.5 * sin(2 * pi * 1 Hz * t)) * (1 - (2 * radius / width)^2)"}));
+        // the wind from the columns of a table, and cells of a size of its own in each zone
+        let csv = std::env::temp_dir().join(format!("fluidcraft_narrow_panel_{}.csv", std::process::id()));
+        std::fs::write(&csv, "X [m],Y [m],Z [m],Ux [m/s],Uy [m/s],Uz [m/s]\n0,0,0,1,0,0\n0,1,0,2,0,0\n").unwrap();
+        run("table.import", json!({"path": csv, "name": "Measured wind"}));
+        run(
+            "boundary.profile",
+            json!({"region": region, "name": "Inlet", "profile": {"table": {"name": "Measured wind", "x": "X", "y": "Y", "z": "Z", "value": ["Ux", "Uy", "Uz"]}}}),
+        );
+        let _ = std::fs::remove_file(csv);
+        nothing_is_cut_off(&tunnel.case);
+        let zones: Vec<String> = tunnel.case.setup.regions.0[0].zones.iter().map(|z| z.name.clone()).collect();
+        for z in zones {
+            let (id, p) = zones::zone_edit(&tunnel.case.setup, &region, &z, "refine", json!({"size": 0.0125})).unwrap();
+            fluidcraft_api::execute(&mut tunnel, id, p).unwrap_or_else(|e| panic!("{z}: {}", e.message));
+        }
+        nothing_is_cut_off(&tunnel.case);
+        // the speed as a function instead: a long formula
+        let formula = "value * (1 + 0.5 * sin(2 * pi * 1 Hz * t)) * (1 - (2 * radius / width)^2)";
+        for (id, p) in [
+            ("boundary.profile", json!({"region": region, "name": "Inlet", "profile": null})),
+            ("boundary.function", json!({"region": region, "name": "Inlet", "field": "speed", "expression": formula})),
+        ] {
+            fluidcraft_api::execute(&mut tunnel, id, p).unwrap_or_else(|e| panic!("{id}: {}", e.message));
+        }
         nothing_is_cut_off(&tunnel.case);
     }
 

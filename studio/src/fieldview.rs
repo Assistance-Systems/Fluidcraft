@@ -736,6 +736,7 @@ impl FieldViews {
         let Some(set) = self.fields.clone().or(before_run.clone()) else {
             let text = match (&self.mesh, &self.before_run_hint) {
                 _ if running => "The scene appears with the first fields from the run.".to_string(),
+                _ if self.loading.is_some() => "Reading the fields the run saved…".to_string(),
                 _ if self.mesh_loading.is_some() => "Reading the mesh…".to_string(),
                 (Some((_, Err(e))), _) => format!("Run the case to see this scene: it is drawn from the solution's fields. Before a run it shows the mesh, which cannot be read now: {e}."),
                 (_, Some(hint)) => format!("Run the case to see this scene: it is drawn from the solution's fields. {hint}"),

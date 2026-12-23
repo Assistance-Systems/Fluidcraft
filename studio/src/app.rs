@@ -796,6 +796,63 @@ impl Studio {
         self.edits.rebase(&self.session.case);
     }
 
+    /// Follow the commands an agent has given: another case, plots and scenes it added, a part it
+    /// picked, each with its line in the Output.
+    fn agent_did(&mut self, done: Vec<fluidcraft_api::control::Done>) {
+        self.commanded = true;
+        self.edits.rebase(&self.session.case);
+        let worked = |c: &[&str]| done.iter().any(|d| d.error.is_none() && c.contains(&d.command.as_str()));
+        // (a new case has no solution, and its output folder may hold the runs of another)
+        let opened = worked(&["case.open", "recovery.open"]);
+        if opened || worked(&["case.new", "template.apply"]) {
+            self.reset_case_views();
+        }
+        // the plots and scenes the agent added, not those of a whole case it opened or made
+        let added: Vec<NodeId> = done
+            .iter()
+            .filter(|d| matches!(d.command.as_str(), "monitor.add" | "scene.add" | "object.duplicate"))
+            .filter_map(|d| d.touched.as_ref())
+            .filter_map(|t| t.kind.filter(|k| matches!(k, Kind::Monitor | Kind::Scene)).map(|k| NodeId::obj(k, &t.name)))
+            .collect();
+        // the last part the agent added, to select as the tree's menu does, or the part it
+        // renamed while it was selected
+        let named = |c: &str| done.iter().rev().filter(|d| d.command == c && d.error.is_none()).find_map(|d| d.node.clone());
+        let lost = matches!(self.selected, NodeId::TunnelPart(_)) && !self.selected.exists(&self.session.case);
+        let new_part = named("parts.add").or(named("parts.rename").filter(|_| lost));
+        for d in done {
+            // the line keeps the node the command was about, so a click on it selects it
+            let node = d
+                .touched
+                .as_ref()
+                .and_then(|t| t.kind.map(|k| NodeId::obj(k, &t.name)))
+                .or_else(|| d.node.as_deref().and_then(|n| crate::setuptree::node_of(&self.session.case, n)));
+            match d.error {
+                None => self.info(format!("agent: {}", d.command)),
+                Some(e) => self.error(format!("agent: {} failed: {e}", d.command)),
+            }
+            if let Some(n) = node {
+                self.outlog.set_node(self.log.len() - 1, n);
+            }
+        }
+        self.after_agent();
+        if opened {
+            self.show_kept_solution();
+        }
+        // show the case the agent works on, and the plots and scenes it adds, as the tree's
+        // menus do, so you can watch what it makes
+        self.start_page = false;
+        // (unless a later command of the same frame renamed or deleted it)
+        let added: Vec<NodeId> = added.into_iter().filter(|n| n.exists(&self.session.case)).collect();
+        for n in added {
+            self.open_tab(n);
+            self.reveal = true;
+        }
+        if let Some(n) = new_part.and_then(|n| crate::setuptree::node_of(&self.session.case, &n)).filter(|n| n.exists(&self.session.case)) {
+            self.selected = n;
+            self.reveal = true;
+        }
+    }
+
     /// Log the notes a command's result has.
     fn notes(&mut self, r: &serde_json::Value) {
         for n in r["notes"].as_array().into_iter().flatten().chain([&r["note"]]).filter_map(|n| n.as_str()) {
@@ -849,12 +906,16 @@ impl Studio {
                 self.recent.push(p);
                 self.start_page = false;
                 self.info(format!("opened case {}", p.display()));
-                // the solution kept with the case: its field scenes show the last saved fields,
-                // its plots and Report values its newest run
-                self.field_views.load_saved(self.session.output_dir());
+                self.show_kept_solution();
             }
             Err(e) => self.error(e),
         }
+    }
+
+    /// The solution kept with the case just opened: its field scenes show the last saved fields,
+    /// its plots and Report values its newest run.
+    fn show_kept_solution(&mut self) {
+        self.field_views.load_saved(self.session.output_dir());
     }
 
     /// Save the case to a file (`case.save`).
@@ -1473,11 +1534,20 @@ impl Studio {
         self.begin_run();
     }
 
+    /// Where a run goes on from: `r` is what run.resume answers.
+    fn continuing(&self, r: &serde_json::Value) -> String {
+        let at = match self.session.case.solver.method.run_kind() {
+            RunKind::Steady => format!("iteration {}", r["step"]),
+            _ => format!("step {} (t = {} s)", r["step"], r["time"]),
+        };
+        format!("continuing from {at} of {}", r["continues_from"].as_str().unwrap_or(""))
+    }
+
     /// Continue run `run` (the newest with a restart file when `None`) from its newest restart file.
     fn resume(&mut self, run: Option<u32>) {
         match self.exec("run.resume", serde_json::json!({ "run": run })) {
             Ok(r) => {
-                self.info(format!("continuing from step {} (t = {}) of {}", r["step"], r["time"], r["continues_from"].as_str().unwrap_or("")));
+                self.info(self.continuing(&r));
                 for d in r["damaged_restart_files"].as_array().into_iter().flatten().filter_map(|d| d.as_str()) {
                     self.error(format!("a newer restart file is damaged and was not used: {d}"));
                 }
@@ -1491,7 +1561,7 @@ impl Studio {
     fn resume_from(&mut self, file: std::path::PathBuf) {
         match self.exec("run.resume", serde_json::json!({ "file": file })) {
             Ok(r) => {
-                self.info(format!("continuing from step {} (t = {}) of {}", r["step"], r["time"], r["continues_from"].as_str().unwrap_or("")));
+                self.info(self.continuing(&r));
                 self.begin_run();
             }
             Err(e) => self.error(format!("cannot continue: {e}")),
@@ -4514,7 +4584,8 @@ impl Studio {
         let row = self.report_row(self.session.case.reports.get(i).unwrap());
         let value = row.as_ref().and_then(|x| Some((x.latest?, x.mean?)));
         let going = self.running();
-        let stands = row.as_ref().filter(|x| x.step.is_some()).map(|x| fluidcraft_api::report_table::in_words(x, going));
+        let settles = !self.session.case.reports.get(i).unwrap().of_the_run();
+        let stands = row.as_ref().filter(|x| settles && x.step.is_some()).map(|x| fluidcraft_api::report_table::in_words(x, going));
         // added while the run goes: when it gets values
         let pending = row.and_then(|x| x.pending);
         // the reference values the case's coefficients take now (the run's without a part)
@@ -6608,6 +6679,14 @@ pub(crate) fn in_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R)
     })
 }
 
+/// The unit after a number in a row, which may have none. (An empty text in a row that goes on below
+/// takes the next one back to the row's left, over the number.)
+pub(crate) fn unit_after(ui: &mut egui::Ui, unit: &str) {
+    if !unit.is_empty() {
+        ui.weak(unit);
+    }
+}
+
 /// Cards side by side, their tops in line, with more rows of them right below where the window ends:
 /// `add` draws each after [`keep_together`] with its width.
 pub(crate) fn cards<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
@@ -6632,9 +6711,9 @@ pub(crate) fn keep_together(ui: &mut egui::Ui, width: f32) {
 }
 
 /// What a property panel at its narrowest cuts off: what it draws past its edge, each with where
-/// it ends, and the texts cut short with "…". For the tests of the panels, which want none. A
-/// table that scrolls sideways in a place of its own does not count, nor a text longer than the
-/// box it is typed in.
+/// it ends, the texts cut short with "…", those written over each other and the units written twice.
+/// For the tests of the panels, which want none. A table that scrolls sideways in a place of its own
+/// does not count, nor a text longer than the box it is typed in.
 #[cfg(test)]
 pub(crate) fn past_the_edge(mut panel: impl FnMut(&mut egui::Ui)) -> Vec<String> {
     drawn_past(276.0, |ui| egui::ScrollArea::both().show(ui, &mut panel).content_size.x)
@@ -6681,6 +6760,41 @@ fn drawn_past(edge: f32, draw: impl FnMut(&mut egui::Ui) -> f32) -> Vec<String> 
         egui::Shape::Rect(r) if past(r.rect.max.x) => Some(format!("{:.0}: a box that starts at {:.0}", r.rect.max.x, r.rect.min.x)),
         _ => None,
     }));
+    v.extend(written_over(&shapes));
+    v.extend(unit_twice(&shapes));
+    v
+}
+
+/// Each line of the texts drawn, with where it stands.
+#[cfg(test)]
+fn lines(shapes: &[egui::Shape]) -> Vec<(egui::Rect, String)> {
+    // (not the names of a plot's upright axes, which are turned)
+    let texts = shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = s { Some(t) } else { None }).filter(|t| t.angle == 0.0);
+    // (in a row that goes on below, a text's lines start at the row's left, and its first at its place)
+    let rows = texts.flat_map(|t| t.galley.rows.iter().map(|r| (r.rect_without_leading_space().translate(t.pos.to_vec2()), r.text().trim().to_string())));
+    rows.filter(|(_, text)| !text.is_empty()).collect()
+}
+
+/// The units that are written twice: "0.2 m" with an "m" of its own right after it.
+#[cfg(test)]
+fn unit_twice(shapes: &[egui::Shape]) -> Vec<String> {
+    let lines = lines(shapes);
+    let after = |a: &egui::Rect, b: &egui::Rect| (a.center().y - b.center().y).abs() < 4.0 && (0.0..24.0).contains(&(b.min.x - a.max.x));
+    // (two numbers side by side are no units)
+    let is_unit = |word: &str| fluidcraft_case::units::parse_unit(word).is_ok() && !word.contains(|c: char| c.is_ascii_digit());
+    let ends = lines.iter().filter_map(|(r, t)| Some((r, t, t.rsplit(' ').next()?))).filter(|(.., word)| is_unit(word));
+    ends.filter(|(r, _, unit)| lines.iter().any(|(b, t)| t == unit && after(r, b))).map(|(_, t, unit)| format!("\"{t}\" has another \"{unit}\" after it")).collect()
+}
+
+/// The texts that are written over each other: a row whose last line lies behind the next row.
+#[cfg(test)]
+fn written_over(shapes: &[egui::Shape]) -> Vec<String> {
+    // (the boxes of two lines right below each other touch)
+    let lines: Vec<(egui::Rect, String)> = lines(shapes).into_iter().map(|(r, t)| (r.shrink(2.0), t)).filter(|(r, _)| r.is_positive()).collect();
+    let mut v = vec![];
+    for (i, (a, one)) in lines.iter().enumerate() {
+        v.extend(lines[i + 1..].iter().filter(|(b, _)| a.intersects(*b)).map(|(_, other)| format!("\"{one}\" and \"{other}\" are written over each other")));
+    }
     v
 }
 
@@ -6741,7 +6855,7 @@ fn clipped<R>(ui: &mut egui::Ui, room: f32, add: impl FnOnce(&mut egui::Ui) -> R
 }
 
 /// `text` with its first letter in upper case, for a sentence on its own (a hover text).
-fn upper_first(text: &str) -> String {
+pub(crate) fn upper_first(text: &str) -> String {
     let mut c = text.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
@@ -6823,48 +6937,7 @@ impl eframe::App for Studio {
         self.commanded = false;
         let done = self.control.as_ref().map(|c| c.poll(&mut self.session)).unwrap_or_default();
         if !done.is_empty() {
-            self.commanded = true;
-            self.edits.rebase(&self.session.case);
-            if done.iter().any(|d| d.error.is_none() && matches!(d.command.as_str(), "case.open" | "case.new" | "template.apply" | "recovery.open")) {
-                self.reset_case_views();
-            }
-            // the plots and scenes the agent added, not those of a whole case it opened or made
-            let added: Vec<NodeId> = done
-                .iter()
-                .filter(|d| matches!(d.command.as_str(), "monitor.add" | "scene.add" | "object.duplicate"))
-                .filter_map(|d| d.touched.as_ref())
-                .filter_map(|t| t.kind.filter(|k| matches!(k, Kind::Monitor | Kind::Scene)).map(|k| NodeId::obj(k, &t.name)))
-                .collect();
-            // the last part the agent added, to select as the tree's menu does, or the part it
-            // renamed while it was selected
-            let named = |c: &str| done.iter().rev().filter(|d| d.command == c && d.error.is_none()).find_map(|d| d.node.clone());
-            let lost = matches!(self.selected, NodeId::TunnelPart(_)) && !self.selected.exists(&self.session.case);
-            let new_part = named("parts.add").or(named("parts.rename").filter(|_| lost));
-            for d in done {
-                // the line keeps the node the command was about, so a click on it selects it
-                let node = d.touched.as_ref().and_then(|t| t.kind.map(|k| NodeId::obj(k, &t.name))).or_else(|| d.node.as_deref().and_then(|n| crate::setuptree::node_of(&self.session.case, n)));
-                match d.error {
-                    None => self.info(format!("agent: {}", d.command)),
-                    Some(e) => self.error(format!("agent: {} failed: {e}", d.command)),
-                }
-                if let Some(n) = node {
-                    self.outlog.set_node(self.log.len() - 1, n);
-                }
-            }
-            self.after_agent();
-            // show the case the agent works on, and the plots and scenes it adds, as the tree's
-            // menus do, so you can watch what it makes
-            self.start_page = false;
-            // (unless a later command of the same frame renamed or deleted it)
-            let added: Vec<NodeId> = added.into_iter().filter(|n| n.exists(&self.session.case)).collect();
-            for n in added {
-                self.open_tab(n);
-                self.reveal = true;
-            }
-            if let Some(n) = new_part.and_then(|n| crate::setuptree::node_of(&self.session.case, &n)).filter(|n| n.exists(&self.session.case)) {
-                self.selected = n;
-                self.reveal = true;
-            }
+            self.agent_did(done);
         }
         self.poll(&ctx);
         self.session.tick_autosave();
@@ -7410,6 +7483,7 @@ impl Studio {
                 self.after_agent();
                 self.selected = crate::setuptree::home(&self.session.case);
                 self.start_page = false;
+                self.show_kept_solution();
             }
             Ok(_) => self.info("discarded the autosaved work"),
             Err(e) => self.error(e),
@@ -8278,5 +8352,52 @@ mod headline_tests {
         assert_eq!(headline("Ready: press Run."), "Ready: press Run.");
         let no_stop = "word ".repeat(40);
         assert!(headline(&no_stop).chars().count() <= 110);
+    }
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+
+    /// The tests of the panels go by [`past_the_edge`]: it finds the faults that cut nothing off too.
+    #[test]
+    fn a_text_over_another_and_a_unit_twice_are_found() {
+        let found = |panel: &dyn Fn(&mut egui::Ui)| past_the_edge(|ui| panel(ui)).join("\n");
+        // a row of a panel that goes on for some lines: only [`in_row`] makes room for them
+        let sides = |ui: &mut egui::Ui, wrap: &dyn Fn(&mut egui::Ui, &dyn Fn(&mut egui::Ui))| {
+            grid(ui, &mut |ui| {
+                field(ui, "Sides");
+                wrap(ui, &|ui| (0..14).for_each(|i| drop(ui.button(format!("side {i}")))));
+                ui.end_row();
+                field(ui, "Next");
+                ui.label("the row below");
+                ui.end_row();
+            });
+        };
+        assert!(found(&|ui| sides(ui, &|ui, row| drop(ui.horizontal_wrapped(row)))).contains("written over each other"));
+        assert_eq!(found(&|ui| sides(ui, &|ui, row| drop(in_row(ui, row)))), "");
+        // a number without a unit, and what follows it
+        let radiative = |ui: &mut egui::Ui, unit: &dyn Fn(&mut egui::Ui)| {
+            drop(in_row(ui, |ui| {
+                ui.label("0.35");
+                unit(ui);
+                ui.weak("Auto");
+            }))
+        };
+        assert_eq!(found(&|ui| radiative(ui, &|ui| drop(ui.weak("")))), "\"0.35\" and \"Auto\" are written over each other");
+        assert_eq!(found(&|ui| radiative(ui, &|ui| unit_after(ui, ""))), "");
+        // a unit once and twice, in the number's own text or after it
+        for number in ["0.2 m", "m"] {
+            let size = |ui: &mut egui::Ui, again: bool| {
+                ui.horizontal(|ui| {
+                    ui.label(number);
+                    if again {
+                        unit_after(ui, "m");
+                    }
+                });
+            };
+            assert_eq!(found(&|ui| size(ui, true)), format!("\"{number}\" has another \"m\" after it"));
+            assert_eq!(found(&|ui| size(ui, false)), "");
+        }
     }
 }

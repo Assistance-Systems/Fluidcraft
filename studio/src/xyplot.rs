@@ -6,7 +6,7 @@
 
 use crate::fieldview::FieldViews;
 use eframe::egui;
-use fluidcraft::case::{Monitor, XyAxis, XyPlot};
+use fluidcraft::case::{Monitor, RunKind, XyAxis, XyPlot};
 use fluidcraft_api::Session;
 use fluidcraft_case::scene::FieldRef;
 use fluidcraft_post::FieldInfo;
@@ -105,6 +105,9 @@ impl XyPlots {
         let mut x = xy.clone();
         let choices = fluidcraft_api::xyplot::part_choices(&s.case);
         let saved = self.saved_steps(s);
+        // a steady run saves iterations, which have no time
+        let steady = s.case.solver.method.run_kind() == RunKind::Steady;
+        let counted = if steady { "iteration" } else { "step" };
         egui::Grid::new("xy plot").num_columns(2).striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
             // not the glossary's Part (the object in the tunnel)
             ui.label("Parts").on_hover_text("What the values are taken on: line probes and derived surfaces (Derived parts), and boundaries");
@@ -161,14 +164,18 @@ impl XyPlots {
                 }
             });
             ui.end_row();
-            crate::app::field(ui, "Saved steps").on_hover_text("Saved time steps of the run, a series each, to see a profile develop; none: the flow as it is now");
+            crate::app::field(ui, "Saved steps").on_hover_text("Saved steps of the run, a series each, to see a profile develop; none: the flow as it is now");
             ui.vertical(|ui| {
                 if saved.is_empty() {
                     ui.weak("None saved: the plot shows the flow as it is. Save fields in the Solver panel saves steps to compare.");
                 }
                 for (step, time) in &saved {
                     let mut on = x.steps.contains(step);
-                    if ui.checkbox(&mut on, format!("step {step}")).on_hover_text(format!("t = {time:.4} s")).changed() {
+                    let mut tick = ui.checkbox(&mut on, format!("{counted} {step}"));
+                    if !steady {
+                        tick = tick.on_hover_text(format!("t = {time:.4} s"));
+                    }
+                    if tick.changed() {
                         x.steps.retain(|k| k != step);
                         if on {
                             x.steps.push(*step);
@@ -179,7 +186,7 @@ impl XyPlots {
                 // steps the run did not save (another run's)
                 for step in xy.steps.iter().filter(|k| !saved.iter().any(|(s, _)| s == *k)) {
                     let mut on = true;
-                    if ui.checkbox(&mut on, format!("step {step} (not saved by the run)")).changed() {
+                    if ui.checkbox(&mut on, format!("{counted} {step} (not saved by the run)")).changed() {
                         x.steps.retain(|k| k != step);
                     }
                 }
@@ -277,5 +284,24 @@ mod tests {
         let (p, _) = xy.plot(&s, &mut views, &m);
         assert_eq!(p.x_label, "X [m]");
         assert!((p.series[0].x[0] - 0.25).abs() < 1e-9, "{:?}", p.series[0].x);
+    }
+
+    #[test]
+    fn a_steady_runs_saved_fields_are_iterations() {
+        let mut s = Session::default();
+        let words = |s: &Session| {
+            let mut xy = XyPlots { steps: Some((Instant::now(), vec![(10, 10.0), (20, 20.0)])), ..Default::default() };
+            let plot = XyPlot { steps: vec![20, 30], ..Default::default() };
+            let drawn = crate::app::texts_on(400.0, |ui| {
+                xy.panel(ui, s, &[], &plot);
+            });
+            drawn.into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+        };
+        let has = |w: &[String], text: &str| w.iter().any(|x| x == text);
+        execute(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "laminar"}})).unwrap();
+        let w = words(&s);
+        assert!(has(&w, "iteration 10") && has(&w, "iteration 20") && has(&w, "iteration 30 (not saved by the run)"), "{w:?}");
+        execute(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "transient", "turbulence": "laminar"}})).unwrap();
+        assert!(has(&words(&s), "step 10"));
     }
 }

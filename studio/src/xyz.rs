@@ -105,9 +105,7 @@ fn three(ui: &mut egui::Ui, v: &mut [f64; 3], unit: &str, dim: Dim, step: f64, b
                 _ => {}
             }
         }
-        if !unit.is_empty() {
-            ui.weak(unit);
-        }
+        crate::app::unit_after(ui, unit);
         // its X first; then each number has its own
         if let Some(f) = fx.filter(|_| (0..3).all(can)) {
             f.button(ui, &fields[0]);

@@ -168,7 +168,7 @@ impl Panel<'_> {
             if let Some(v) = self.num_box(ui, key, label, si, unit, dim, 90.0, hint) {
                 self.change(key, json!(v));
             }
-            ui.weak(unit);
+            crate::app::unit_after(ui, unit);
             let optional = ["weight", "diameter", "density", "mbl", "segments", "mass_per_length", "drag_normal", "drag_tangential", "added_mass_normal", "added_mass_tangential", "damping_ratio", "seabed_stiffness", "seabed_damping", "slip_speed"]
                 .iter()
                 .any(|f| key.ends_with(&format!(".{f}")));
@@ -523,5 +523,11 @@ mod tests {
         let at = crate::tree::NodeId::Setup(n.clone());
         assert_eq!(crate::setuptree::node_of(&session.case, &i.node.0), Some(at.clone()));
         assert!(crate::tree::issues_at(&issues, &at).iter().any(|x| x.message == i.message));
+        // a dynamic line with a number of its own where there is no unit: "Clear" stands after it
+        for (key, v) in [("0.make_dynamic", Value::Null), ("0.dynamic.segments", json!(20))] {
+            let (id, p) = edit_for(&session.case.setup, &n, key, v).unwrap();
+            fluidcraft_api::execute(&mut session, id, p).unwrap_or_else(|e| panic!("{key}: {}", e.message));
+        }
+        crate::setupprops::tests::nothing_is_cut_off(&session.case);
     }
 }
