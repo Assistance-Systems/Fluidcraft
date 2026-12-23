@@ -94,6 +94,17 @@ pub fn show(ui: &mut egui::Ui, app_icon: egui::TextureId, forms: &[Form], exampl
                     }
                 });
                 ui.label(RichText::new("Set up, run and look at flow simulations.").weak().size(15.0));
+                ui.add_space(10.0);
+                // above the examples: a few rows of them push what comes after out of the window
+                ui.horizontal_wrapped(|ui| {
+                    let mut button = |label: &str, key, hint: &str| ui.add(egui::Button::new(label).shortcut_text(crate::keys::text(ui.ctx(), key))).on_hover_text(hint).clicked();
+                    if button("New case…", crate::keys::Do::NewCase, "Start a case from a template, or an empty one") {
+                        act = Some(StartAct::New(Some(0)));
+                    }
+                    if button("Open case…", crate::keys::Do::OpenCase, "Open a case file (*.fluidcraft.toml)") {
+                        act = Some(StartAct::Open);
+                    }
+                });
                 if let Some(e) = last_error {
                     ui.add_space(8.0);
                     ui.colored_label(crate::preflight::ERR, e);
@@ -134,13 +145,6 @@ pub fn show(ui: &mut egui::Ui, app_icon: egui::TextureId, forms: &[Form], exampl
                     if card(ui, "Empty case", EMPTY, false, 250.0).clicked() {
                         act = Some(StartAct::New(None));
                     }
-                });
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Open case…").clicked() {
-                        act = Some(StartAct::Open);
-                    }
-                    ui.weak("Ctrl+O   (a case file, *.fluidcraft.toml)");
                 });
 
                 section(ui, "Recent cases");
@@ -235,6 +239,11 @@ mod tests {
             let mut tops: Vec<i32> = texts.iter().filter(|t| t.0.starts_with("Example ")).map(|t| t.1.y as i32).collect();
             tops.dedup();
             assert!(tops.len() > 1 && tops.windows(2).all(|t| (200..300).contains(&(t[1] - t[0]))), "{wide} wide: {tops:?}");
+            // a case of one's own is started or opened above them, without scrolling
+            for b in ["New case…", "Open case…"] {
+                let at: Vec<i32> = texts.iter().filter(|t| t.0 == b).map(|t| t.1.y as i32).collect();
+                assert!(at.len() == 1 && at[0] < tops[0], "{wide} wide: {b} at {at:?}, the examples from {}", tops[0]);
+            }
         }
     }
 }
