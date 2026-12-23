@@ -114,7 +114,9 @@ impl StoredRun {
         // the reference values the run kept; runs from before 0.10 kept none, and their
         // reference area is recovered from Fx/Cd = ½ ρ U² A
         let ctx = match &manifest.reference {
-            Some(r) => Some(ReportContext::new(r.density, r.speed, r.area, r.length).with_statics(r.reports.iter().map(|(n, v)| (n.as_str(), *v)))),
+            Some(r) => {
+                Some(ReportContext::new(r.density, r.speed, r.area, r.length).starting_at(case.start_temperature()).with_statics(r.reports.iter().map(|(n, v)| (n.as_str(), *v))))
+            }
             None => {
                 let o = case.tunnel_opts();
                 let q = 0.5 * o.rho * o.speed * o.speed;

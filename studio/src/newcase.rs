@@ -176,6 +176,8 @@ pub enum Create {
 /// A card to pick: title in bold and what it is for. Click it to pick it. The cards drawn in one
 /// row (one parent `ui`) all get the height of the tallest, so the row reads as a set.
 pub fn card(ui: &mut egui::Ui, title: &str, purpose: &str, selected: bool, width: f32) -> egui::Response {
+    // its size is known only once it is drawn: too late for the row to wrap by itself
+    crate::app::keep_together(ui, width + 22.0);
     let row = ui.scope_id().with("card height");
     let tallest = ui.data(|d| d.get_temp::<f32>(row)).unwrap_or(58.0);
     let v = ui.visuals();
@@ -291,7 +293,7 @@ impl NewCaseDialog {
             ui.weak("A template makes the geometry, physics, regions, bodies and meshes for that kind of case, with values you can change later.");
             ui.add_space(8.0);
             let mut pick = None;
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
+            crate::app::cards(ui, |ui| {
                 for (k, f) in self.forms.iter().enumerate() {
                     if card(ui, &f.title, &f.purpose, self.pick == Some(k), 190.0).clicked() {
                         pick = Some(Some(k));

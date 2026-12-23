@@ -560,6 +560,9 @@ pub struct SolidFacts {
     pub h: Option<f64>,
     /// It exchanges heat with the fluid through at least one surface.
     pub coupled: bool,
+    /// It has a mesh of its own and makes heat, and no report of the case is a temperature.
+    #[serde(default)]
+    pub unwatched: bool,
 }
 
 impl SolidFacts {
@@ -780,7 +783,7 @@ pub struct SeaFacts {
 pub struct InletFacts {
     pub region: String,
     pub boundary: String,
-    /// u′/U (0.01 = 1 %).
+    /// u′/U (0.01 = 1 %); in a wind profile, at its reference height.
     pub intensity: f64,
     /// ν_t/ν.
     pub viscosity_ratio: f64,
@@ -905,6 +908,12 @@ pub struct Settling {
     /// however small it is beside the lift, and for a report that is no load on the whole part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub of_largest: Option<f64>,
+    /// How far a temperature has gone from the one the flow starts at, K, which its spread and
+    /// drift are relative to: its zero is not where nothing happens, so 3 K of 328 K is less than
+    /// 1 % although it may be a tenth of what a chip in the wind gets warmer. None for any other
+    /// report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<f64>,
 }
 
 /// What a report's value does at the end of a run ([`Settling::trend`]).
@@ -923,6 +932,10 @@ pub enum Trend {
 /// A mean below this share of the case's largest load is about zero beside it: the report is
 /// judged against the load (see [`Settling::of_scaled`]).
 pub const ABOUT_ZERO_SHARE: f64 = 0.02;
+
+/// The least a temperature's movement is a share of, K ([`Settling::of_temperature`]): moving by
+/// less than a hundredth of it, 0.02 K, it has settled wherever it is.
+pub const LEAST_CHANGE: f64 = 2.0;
 
 /// Wall y+ of the first cells.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1011,7 +1024,33 @@ impl Settling {
             drift: (slope * span / by).abs(),
             scale: load.map(|(r, l)| (r.to_string(), l)),
             of_largest: None,
+            change: None,
         })
+    }
+
+    /// [`Settling::of`] for a temperature (K) in a flow that starts at `start`: its spread and drift
+    /// are relative to how far it has gone from there, or to [`LEAST_CHANGE`] when that is more, so
+    /// that a temperature that hardly changes settles too.
+    pub fn of_temperature(report: &str, values: &[(f64, f64)], start: f64) -> Option<Settling> {
+        let s = Settling::of(report, values)?;
+        let change = (s.mean - start).abs().max(LEAST_CHANGE);
+        let by = s.mean.abs() / change;
+        Some(Settling { spread: s.spread * by, drift: s.drift * by, change: Some(change), ..s })
+    }
+
+    /// A movement of `share` (its spread or drift) in words: "3.6 %", for a temperature "0.93 K".
+    pub fn moves_by(&self, share: f64) -> String {
+        self.change.map_or_else(|| format!("{:.1} %", 100.0 * share), |c| kelvin(share * c))
+    }
+}
+
+/// A step in temperature in words: "0.93 K", "3.1 K", "31 K".
+pub fn kelvin(step: f64) -> String {
+    match step.abs() {
+        k if k < 0.01 => "less than 0.01 K".into(),
+        k if k < 1.0 => format!("{k:.2} K"),
+        k if k < 10.0 => format!("{k:.1} K"),
+        k => format!("{k:.0} K"),
     }
 }
 

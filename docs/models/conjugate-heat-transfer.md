@@ -164,8 +164,13 @@ other half of the wall, with the heat it stores (ρ c_p t per m²) and makes (q'
   fluid on interfaces) and "Wall temperature" (K).
 * **Reports:** a *Surface average* on a solid's surface of "Heat flow" gives the heat out of
   the solid there (W; into the fluid on an interface, negative when the fluid heats it),
-  "Wall heat flux" (W/m²) or "Wall temperature" (K). A *Volume average* or *integral* of
-  "Temperature" with the solid's name as zone gives its mean temperature or heat content.
+  "Wall heat flux" (W/m²) or "Wall temperature" (K). For how hot the solid gets, right-click it
+  and pick *Report its highest temperature*. For its mean or lowest temperature, take a *Volume*
+  report of "Temperature" and pick the solid under *Regions and parts*; *Mass* takes the density
+  of the solid's own material.
+* **The answer above the simulation tree** leads with the temperature of a solid that makes heat,
+  when a report gives it. The temperature has settled when it moves by less than 1 % of how far
+  it has gone from the one the flow starts at: 0.3 K for a chip that gets 30 K warmer.
 * **Run log:** each solid's residual ("solid Chip") converges with the flow's, and the run
   ends with a line per solid: the heat it gives the fluid, what it makes and its mean
   temperature.
@@ -173,7 +178,7 @@ other half of the wall, with the heat it stores (ρ c_p t per m²) and makes (q'
 
 ## Best-practice advice
 
-The advisor checks four things about solids:
+The advisor checks five things about solids:
 
 * `bp.cht.biot`: a solid with a Biot number Bi = h L / k below 0.1 stays within a few per
   cent of one temperature (h from the flow over the body, L its volume over its surface):
@@ -186,6 +191,8 @@ The advisor checks four things about solids:
   ρ c_p L / h, often minutes to hours; a transient run much shorter ends with the solid still
   near its starting temperature, so for the settled state run steady (Incropera & DeWitt §5.5;
   Verstraete & Scholl 2016).
+* `bp.cht.temperature_report`: a solid makes heat, and no report says how hot it gets. The fix
+  adds one.
 * `bp.cht.material_values`: densities, specific heats or conductivities outside the range of
   real solids, most likely in another unit (Incropera & DeWitt, Appendix A).
 

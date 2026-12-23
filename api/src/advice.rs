@@ -152,7 +152,8 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
     };
     let inlet_speed = inlet.map_or(0.0, |i| i.2);
     let inlet = inlet.and_then(|(r, b, _)| {
-        b.turbulence.as_ref().map(|t| InletFacts { region: r.name.clone(), boundary: b.name.clone(), intensity: t.intensity.value, viscosity_ratio: t.viscosity_ratio.value, wind: b.wind.is_some() })
+        let intensity = b.inflow_intensity()?;
+        b.turbulence.as_ref().map(|t| InletFacts { region: r.name.clone(), boundary: b.name.clone(), intensity, viscosity_ratio: t.viscosity_ratio.value, wind: b.wind.is_some() })
     });
     let user_dt = phys.filter(|p| p.time_step.locked && p.time_step.value > 0.0).map(|p| p.time_step.value);
     let flow_throughs = c.stopping.iter().filter(|s| s.enabled && s.logic == Logic::Or).find_map(|s| match s.kind {
@@ -201,7 +202,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
     });
     let heat = phys.filter(|p| p.energy.is_some() || !p.scalars.is_empty()).map(|p| heat_facts(&c.setup, p, region, flow.as_ref(), part, inlet_speed));
     let scale_resolving = phys.filter(|_| solver == SolverKind::Fv).and_then(|p| scale_resolving_facts(&c, p, domain.as_ref(), part, inlet_speed));
-    let solids = solid_facts(&c.setup, phys, flow.as_ref(), part);
+    let solids = solid_facts(&c, phys, flow.as_ref(), part);
     // the structure coupled to the flow; a transient finite-volume run's time step is the
     // physics' own, or 1 ms when it has none
     let fsi = c.setup.fsi.iter().next().map(|x| {
@@ -1009,8 +1010,9 @@ fn radiation_facts(
 /// mean over a flat plate of the body's length: Nu = 0.664 Re^½ Pr^⅓ for a laminar boundary
 /// layer, (0.037 Re^0.8 − 871) Pr^⅓ with transition at Re 5·10⁵ (Incropera & DeWitt,
 /// *Fundamentals of Heat and Mass Transfer*, Eqs. 7.30 and 7.38).
-fn solid_facts(s: &fluidcraft_case::setup::Setup, p: Option<&fluidcraft_case::setup::Continuum>, flow: Option<&Flow>, part: Option<[f64; 3]>) -> Vec<SolidFacts> {
+fn solid_facts(c: &Case, p: Option<&fluidcraft_case::setup::Continuum>, flow: Option<&Flow>, part: Option<[f64; 3]>) -> Vec<SolidFacts> {
     use fluidcraft_case::solid::SolidShape;
+    let s = &c.setup;
     if s.solids.is_empty() {
         return vec![];
     }
@@ -1027,6 +1029,7 @@ fn solid_facts(s: &fluidcraft_case::setup::Setup, p: Option<&fluidcraft_case::se
         _ => None,
     };
     let only_part = (s.parts.len() == 1).then(|| s.parts.get(0).map(|p| p.name.clone())).flatten();
+    let temperatures = c.reports.iter().any(|r| r.unit() == "K");
     s.solids
         .iter()
         .map(|x| {
@@ -1047,6 +1050,7 @@ fn solid_facts(s: &fluidcraft_case::setup::Setup, p: Option<&fluidcraft_case::se
                 length: length.filter(|l| l.is_finite() && *l > 0.0),
                 h,
                 coupled: !x.interface_surfaces(s).is_empty(),
+                unwatched: !thin_wall && x.makes_heat() && !temperatures,
             }
         })
         .collect()
@@ -1150,7 +1154,7 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
             Some(ctx) => {
                 let series = fluidcraft::reports::Series::new(&reports, &p.samples, &ctx);
                 let values: Vec<Vec<(f64, f64)>> = (0..reports.len()).map(|i| p.samples.iter().zip(series.at(i).iter()).map(|(x, y)| (x.time, *y)).collect()).collect();
-                settling::settling(&reports.0, &values)
+                settling::settling(&reports.0, &values, ctx.start)
             }
             None => vec![],
         };

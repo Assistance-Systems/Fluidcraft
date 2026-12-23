@@ -6,7 +6,7 @@
 use crate::{Category, Facts, FvSource, RuleInfo, SolidFacts, SolverKind, Trend};
 use fluidcraft_case::regime::{gas_mach, recommend_turbulence, Regime, INCOMPRESSIBLE_BELOW_MACH, LAMINAR_BELOW_RE, SHOCKS_FROM_MACH, TURBULENT_BELOW_SHARE};
 use fluidcraft_case::setup::{Time, Turbulence, WallTreatment};
-use fluidcraft_case::{Issue, NodePath};
+use fluidcraft_case::{Issue, NodePath, Severity};
 use serde_json::json;
 
 const ERCOFTAC: &str = "ERCOFTAC Best Practice Guidelines for industrial CFD (Casey & Wintergerste, 2000)";
@@ -676,7 +676,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.convergence.settled",
         category: Category::Convergence,
         title: "Forces settled at the end of the run",
-        why: "A force still moving at the end of the run is not the answer yet: a steady run should end flat (within about 1 %), a transient run's mean should no longer drift. A force or moment whose own mean is about zero (the lift of a symmetric body, which only fluctuates around nothing) is judged by how much it moves against the case's largest force, not against its own mean, which no run can settle.",
+        why: "A force still moving at the end of the run is not the answer yet: a steady run should end flat (within about 1 %), a transient run's mean should no longer drift. A force or moment whose own mean is about zero (the lift of a symmetric body, which only fluctuates around nothing) is judged by how much it moves against the case's largest force, not against its own mean, which no run can settle. A temperature is judged by how far it has gone from the one the flow starts at: 3 K is less than 1 % of 328 K, and a tenth of what a chip at that temperature has warmed up by.",
         source: ERCOFTAC,
     },
     RuleInfo {
@@ -1077,6 +1077,13 @@ pub const CATALOG: &[RuleInfo] = &[
         title: "A transient run shorter than the solid's heating time",
         why: "A solid heats through by conduction in about L²/α (a Fourier number α t / L² of 1) and takes ρ c_p L / h to follow its surroundings, often minutes to hours, while the flow settles in seconds. A transient run much shorter than that ends with the solid still close to its starting temperature; for the settled state run steady, where the solid needs no time steps.",
         source: "Incropera & DeWitt, §5.5 (Fourier number); Verstraete & Scholl (2016), Int. J. Heat Mass Transfer 101, 852–869 (time scales of coupled fluid and solid)",
+    },
+    RuleInfo {
+        id: "bp.cht.temperature_report",
+        category: Category::Convergence,
+        title: "A solid that makes heat, and no report of its temperature",
+        why: "How hot a solid that makes heat gets is most often what its run is for. A report follows it from the first iteration: its plot shows whether it has settled, a stopping criterion can wait for it, and it stands first in what the run found. Without one it is only in the run's log and in the pictures.",
+        source: ERCOFTAC,
     },
     RuleInfo {
         id: "bp.cht.material_values",
@@ -2303,9 +2310,13 @@ fn physics(f: &Facts, v: &mut Vec<Issue>) {
         if r.steady && r.finished && p.time == Time::Steady {
             if let Some(s) = r.settled.iter().find(|s| s.swings() && !hardly_counts(f, s)) {
                 // a force about zero swings against the case's largest load, not its own mean
-                let of = s.scale.as_ref().map_or(String::new(), |(load, _)| format!(" of \"{load}\""));
+                let by = match (&s.scale, s.change) {
+                    (Some((load, _)), _) => format!("{:.0} % of \"{load}\"", 100.0 * s.spread),
+                    (None, Some(_)) => s.moves_by(s.spread),
+                    (None, None) => format!("{:.0} %", 100.0 * s.spread),
+                };
                 v.push(
-                    Issue::warning(node, format!("{} keeps swinging by {:.0} %{of} at the end of the steady run: the flow is probably unsteady (vortex shedding)", s.report, 100.0 * s.spread))
+                    Issue::warning(node, format!("{} keeps swinging by {by} at the end of the steady run: the flow is probably unsteady (vortex shedding)", s.report))
                         .rule("bp.physics.unsteady_flow")
                         .fix("Make the run transient", "physics.set", json!({"name": p.name, "time": "transient"}))
                         .hint("then average the forces over several swings"),
@@ -3116,6 +3127,14 @@ fn cht(f: &Facts, v: &mut Vec<Issue>) {
                     .rule("bp.cht.material_values"),
             );
         }
+        if s.unwatched {
+            let report = json!({"name": format!("Highest temperature of {}", s.name), "type": "volume", "statistic": "maximum", "field": "Temperature", "parts": [s.name]});
+            v.push(Issue::info(node.clone(), format!("solid \"{}\" makes heat, and no report says how hot it gets", s.name)).rule("bp.cht.temperature_report").fix(
+                "Report its highest temperature",
+                "report.add",
+                json!({ "report": report }),
+            ));
+        }
         // a part that stays at one temperature
         if let (false, Some(l), Some(h)) = (s.thin_wall, s.length, s.h) {
             let bi = h * l / s.conductivity.max(1e-300);
@@ -3374,6 +3393,15 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
         return;
     }
     let mesh = f.fv_mesh.as_ref().map_or("meshes".to_string(), |m| format!("meshes/{}", m.mesh));
+    // prism layers you switched off: `bp.mesh.prism_layers` asks for them back, and is quiet once you
+    // have given a reason, so what the wall got without them is for information
+    let bare = f.sea.is_none() && f.fv_mesh.as_ref().and_then(|m| m.layers.as_ref()).is_some_and(|l| l.none);
+    let told = |mut i: Issue| {
+        if bare {
+            i.severity = Severity::Info;
+        }
+        i.rule("bp.mesh.wall_y_plus")
+    };
     // the transition model resolves the laminar sublayer: first cells at y+ about 1, at most 2
     let (lo, hi) = if p.turbulence.resolves_transition() { (0.0, 2.0) } else { p.wall_treatment.y_plus_range() };
     let what = format!("wall y+ was {:.2}–{:.2} (median {:.2})", y.min, y.max, y.median);
@@ -3382,8 +3410,8 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
     if density_based(f) {
         if y.above > 0.1 {
             let text = format!("{what}: {} of the wall is above y+ 2, and the density-based solver's k-ω SST has no wall functions: it needs the first cells at y+ about 1 to resolve the boundary layer", pct(y.above));
-            let i = Issue::warning(mesh.as_str(), text).rule("bp.mesh.wall_y_plus");
-            v.push(if f.sea.is_some() { i } else { i.hint("make the first prism layer thinner, or grade the wall mesh finer towards the wall") });
+            let i = told(Issue::warning(mesh.as_str(), text));
+            v.push(if f.sea.is_some() || bare { i } else { i.hint("make the first prism layer thinner, or grade the wall mesh finer towards the wall") });
         }
         return;
     }
@@ -3392,6 +3420,8 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
     let layer = |remedy: &'static str| {
         if f.sea.is_some() {
             "the sea mesh puts no prism layers on the hull, so there is no first layer to change; read pressure loads, motions and the wave pattern from this run, not friction"
+        } else if bare {
+            "the mesh has no prism layers, so these are its surface cells"
         } else {
             remedy
         }
@@ -3425,7 +3455,10 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
         // above the log layer's end (300) is a coarser wall mesh, not an error
         _ if p.wall_treatment == WallTreatment::AllYPlus && f.sea.is_none() && y.median <= ALL_Y_PLUS_TIP_MEDIAN && y.max <= ALL_Y_PLUS_TIP_MAX_FACTOR * hi => Some(Issue::info(
             mesh.as_str(),
-            format!("{what}: y+ is in the range the automatic wall treatment handles; results near the walls are less precise than with a fine layer mesh. For friction or heat transfer at the walls, make the first prism layer thinner"),
+            format!(
+                "{what}: y+ is in the range the automatic wall treatment handles; results near the walls are less precise than with a fine layer mesh{}",
+                if bare { "" } else { ". For friction or heat transfer at the walls, make the first prism layer thinner" }
+            ),
         )),
         _ if y.above > 0.1 => Some(Issue::warning(mesh.as_str(), format!("{what}: {} of the wall is above y+ {hi}, beyond the log layer; {}", pct(y.above), layer("make the first prism layer thinner")))),
         _ if p.turbulence == Turbulence::SpalartAllmaras && (3.0..10.0).contains(&y.median) => Some(Issue::info(
@@ -3434,9 +3467,7 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
         )),
         _ => None,
     };
-    if let Some(i) = issue {
-        v.push(i.rule("bp.mesh.wall_y_plus"));
-    }
+    v.extend(issue.map(told));
 }
 
 fn time(f: &Facts, v: &mut Vec<Issue>) {
@@ -3706,14 +3737,17 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
                 v.push(Issue::info(node, text).rule("bp.convergence.settled"));
             }
         } else if r.steady && trend != Trend::Settled {
+            // a temperature is judged by how far it has gone, not by its value
+            let flat = s.change.map_or("1 %".to_string(), |c| format!("{}, 1 % of how far it has gone", crate::kelvin(0.01 * c)));
             let text =
-                format!("{}{of} still moves by {:.1} % over the last fifth of the run; a converged steady run ends flat (within 1 %)", s.report, 100.0 * s.spread.max(s.drift));
+                format!("{}{of} still moves by {} over the last fifth of the run; a converged steady run ends flat (within {flat})", s.report, s.moves_by(s.spread.max(s.drift)));
             v.push(if r.draft {
                 Issue::info(node, text).rule("bp.convergence.settled").hint("a Draft is a quick look: run at Standard for a result to use")
             } else {
                 Issue::warning(node, text).rule("bp.convergence.settled").hint("run more iterations, or add a stopping criterion that waits for it to settle")
             });
-        } else if !r.steady && trend == Trend::Changing {
+        } else if !r.steady && trend == Trend::Changing && s.change.is_none() {
+            // (a temperature that rises through a run in time is most often what the run is for)
             v.push(
                 Issue::warning(node, format!("the mean of {}{of} still drifts by {:.1} % over the last fifth of the run: run longer before averaging", s.report, 100.0 * s.drift))
                     .rule("bp.convergence.settled"),

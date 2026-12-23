@@ -226,7 +226,7 @@ fn numbers(ui: &mut egui::Ui, answer: Option<&Answer>, old: bool) -> bool {
         }
     });
     let r = r.response.interact(egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    r.on_hover_text("The run's main report and the force behind it. Click for every report with its mean, minimum and maximum.").clicked()
+    r.on_hover_text("The run's main report, the force behind it and how warm the solids are. Click for every report with its mean, minimum and maximum.").clicked()
 }
 
 /// The value after a report's name in the tree.

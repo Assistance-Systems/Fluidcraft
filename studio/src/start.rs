@@ -34,6 +34,8 @@ pub enum StartAct {
 /// A card with the example's picture, title and description.
 fn example_card(ui: &mut egui::Ui, e: &Example) -> egui::Response {
     let width = 266.0;
+    // its size is known only once it is drawn: too late for the row to wrap by itself
+    crate::app::keep_together(ui, width + 18.0);
     let v = ui.visuals();
     let (fill, stroke) = (v.faint_bg_color, v.widgets.noninteractive.bg_stroke);
     let shown = egui::Frame::new().fill(fill).stroke(stroke).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
@@ -101,8 +103,7 @@ pub fn show(ui: &mut egui::Ui, app_icon: egui::TextureId, forms: &[Form], exampl
                     section(ui, "Try an example");
                     ui.weak("Ready to run at Draft quality (a few minutes), with the pictures already set up. Press Run, then open the scenes.");
                     ui.add_space(6.0);
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+                    crate::app::cards(ui, |ui| {
                         for (k, e) in examples.iter().enumerate() {
                             if example_card(ui, e).on_hover_text("Opens a copy in your Documents folder, under FluidCraft examples").clicked() {
                                 act = Some(StartAct::OpenExample(k));
@@ -124,8 +125,7 @@ pub fn show(ui: &mut egui::Ui, app_icon: egui::TextureId, forms: &[Form], exampl
                 });
 
                 section(ui, "New case");
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+                crate::app::cards(ui, |ui| {
                     for (k, f) in forms.iter().enumerate() {
                         if card(ui, &f.title, &f.purpose, false, 250.0).on_hover_text("Pick it, then fill in its inputs").clicked() {
                             act = Some(StartAct::New(Some(k)));
@@ -205,4 +205,36 @@ pub fn show(ui: &mut egui::Ui, app_icon: egui::TextureId, forms: &[Form], exampl
         });
     });
     act
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// All the cards are in sight: more examples than a window has room for in a row go on below.
+    #[test]
+    fn the_cards_go_on_below_where_the_window_ends() {
+        let mut s = fluidcraft_api::Session::default();
+        let forms = crate::newcase::forms(&fluidcraft_api::execute(&mut s, "template.list", serde_json::json!({})).unwrap().json);
+        let example = |k: usize| Example {
+            title: format!("Example {k}"),
+            description: "What there is to see, and about how many cells it has. A few minutes.".into(),
+            folder: PathBuf::new(),
+            case_file: PathBuf::new(),
+            preview: None,
+        };
+        let examples: Vec<Example> = (1..8).map(example).collect();
+        for wide in [600.0, 900.0, 1440.0] {
+            let page = |ui: &mut egui::Ui| {
+                show(ui, egui::TextureId::default(), &forms, &examples, &RecentCases::default(), &[], true, None);
+            };
+            let past = crate::app::past_the_window(wide, page);
+            assert!(past.is_empty(), "{wide} wide: {past:?}");
+            // each row right below the one before, with no empty screen between them
+            let texts = crate::app::texts_on(wide, page);
+            let mut tops: Vec<i32> = texts.iter().filter(|t| t.0.starts_with("Example ")).map(|t| t.1.y as i32).collect();
+            tops.dedup();
+            assert!(tops.len() > 1 && tops.windows(2).all(|t| (200..300).contains(&(t[1] - t[0]))), "{wide} wide: {tops:?}");
+        }
+    }
 }

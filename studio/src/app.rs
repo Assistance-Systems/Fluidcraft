@@ -1554,6 +1554,10 @@ impl Studio {
             fix: None,
             sent: (self.session.case.stopping.clone(), self.session.case.reports.clone(), self.session.case.scenes.clone()),
         });
+        // the picture or plot in front stays there; from the geometry or the mesh a picture opens
+        if self.tabs.get(self.active).is_some_and(|n| n.shows_a_run(&self.session.case)) {
+            return;
+        }
         if let Some(sc) = fluidcraft_api::scenes::live_scene(&self.session.case, self.session.part.as_ref().map(|p| p.size)) {
             let n = NodeId::obj(Kind::Scene, &sc.name);
             self.open_tab(n);
@@ -4713,7 +4717,7 @@ impl Studio {
                     });
                     ui.end_row();
                 }
-                field(ui, "Regions and parts").on_hover_text("The cells the statistic is taken over, together: whole regions, and the cells inside a box, sphere or cylinder or where a threshold holds (derived parts). STAR-CCM+: the report's parts; Fluent: the cell zones");
+                field(ui, "Regions and parts").on_hover_text("The cells the statistic is taken over, together: whole regions, solids that conduct heat, and the cells inside a box, sphere or cylinder or where a threshold holds (derived parts). STAR-CCM+: the report's parts; Fluent: the cell zones");
                 state.1 |= parts_picker(ui, parts, &choices, None, "volume parts");
                 ui.end_row();
             } else if let ReportKind::System { quantity } = &mut draft.kind {
@@ -6579,6 +6583,19 @@ pub(crate) fn in_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R)
     })
 }
 
+/// Cards side by side, their tops in line, with more rows of them right below where the window ends:
+/// `add` draws each after [`keep_together`] with its width.
+pub(crate) fn cards<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    // the row starts low and grows with its cards: a layout in all the room there is starts as high
+    // as the rest of the window, and its second row comes below that
+    let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+        add(ui)
+    })
+    .inner
+}
+
 /// In a row that wraps, goes on below when the next `width` points do not fit on this line, so
 /// that a word stays with the field after it.
 pub(crate) fn keep_together(ui: &mut egui::Ui, width: f32) {
@@ -6595,31 +6612,73 @@ pub(crate) fn keep_together(ui: &mut egui::Ui, width: f32) {
 /// box it is typed in.
 #[cfg(test)]
 pub(crate) fn past_the_edge(mut panel: impl FnMut(&mut egui::Ui)) -> Vec<String> {
-    const WIDE: f32 = 276.0;
-    fn walk(s: &egui::Shape, wide: bool, past: &mut Vec<String>) {
+    drawn_past(276.0, |ui| egui::ScrollArea::both().show(ui, &mut panel).content_size.x)
+}
+
+/// [`past_the_edge`] for a page that fills a window `wide` points wide and does not scroll sideways.
+#[cfg(test)]
+pub(crate) fn past_the_window(wide: f32, mut page: impl FnMut(&mut egui::Ui)) -> Vec<String> {
+    drawn_past(wide, |ui| {
+        page(ui);
+        ui.min_rect().width()
+    })
+}
+
+/// Where `page` writes each of its texts in a window `wide` points wide.
+#[cfg(test)]
+pub(crate) fn texts_on(wide: f32, mut page: impl FnMut(&mut egui::Ui)) -> Vec<(String, egui::Pos2)> {
+    let (shapes, _) = drawn(wide, |ui| {
+        page(ui);
+        wide
+    });
+    shapes
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.pos)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What `draw` draws past `edge`, when it says that it is wider than that.
+#[cfg(test)]
+fn drawn_past(edge: f32, draw: impl FnMut(&mut egui::Ui) -> f32) -> Vec<String> {
+    let (shapes, wide) = drawn(edge, draw);
+    let over = wide > edge + 1.0;
+    let past = |x: f32| over && x > edge + 1.0;
+    let mut v = vec![];
+    if over {
+        v.push(format!("it is {wide:.0} wide"));
+    }
+    v.extend(shapes.iter().filter_map(|s| match s {
+        egui::Shape::Text(t) if t.galley.elided => Some(format!("cut short: {}", t.galley.text())),
+        egui::Shape::Text(t) if past(t.pos.x + t.galley.rect.max.x) => Some(format!("{:.0}: {}", t.pos.x + t.galley.rect.max.x, t.galley.text())),
+        egui::Shape::Rect(r) if past(r.rect.max.x) => Some(format!("{:.0}: a box that starts at {:.0}", r.rect.max.x, r.rect.min.x)),
+        _ => None,
+    }));
+    v
+}
+
+/// The shapes `draw` draws in a high window `wide` points wide, and what it returns.
+#[cfg(test)]
+fn drawn(wide: f32, mut draw: impl FnMut(&mut egui::Ui) -> f32) -> (Vec<egui::Shape>, f32) {
+    fn each(s: egui::Shape, all: &mut Vec<egui::Shape>) {
         match s {
-            egui::Shape::Text(t) if t.galley.elided => past.push(format!("cut short: {}", t.galley.text())),
-            egui::Shape::Text(t) if wide && t.pos.x + t.galley.rect.max.x > WIDE + 1.0 => past.push(format!("{:.0}: {}", t.pos.x + t.galley.rect.max.x, t.galley.text())),
-            egui::Shape::Rect(r) if wide && r.rect.max.x > WIDE + 1.0 => past.push(format!("{:.0}: a box that starts at {:.0}", r.rect.max.x, r.rect.min.x)),
-            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, wide, past)),
-            _ => {}
+            egui::Shape::Vec(v) => v.into_iter().for_each(|s| each(s, all)),
+            s => all.push(s),
         }
     }
     let ctx = egui::Context::default();
-    let mut past = vec![];
+    let mut last = (vec![], 0.0);
     // the first passes lay out, the last draws with the sizes they found
     for _ in 0..3 {
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(WIDE, 4000.0))), ..Default::default() };
-        let mut wide = 0.0;
-        let out = ctx.run_ui(input, |ui| wide = egui::ScrollArea::both().show(ui, &mut panel).content_size.x);
-        past.clear();
-        if wide > WIDE + 1.0 {
-            past.push(format!("the panel is {wide:.0} wide"));
-        }
-        out.shapes.iter().for_each(|s| walk(&s.shape, wide > WIDE + 1.0, &mut past));
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(wide, 4000.0))), ..Default::default() };
+        last = (vec![], 0.0);
+        let out = ctx.run_ui(input, |ui| last.1 = draw(ui));
+        out.shapes.iter().for_each(|s| each(s.shape.clone(), &mut last.0));
         out.drop_without_applying_deltas();
     }
-    past
+    last
 }
 
 /// The label of a property. A long one takes two lines in a narrow panel: on one it left no room
