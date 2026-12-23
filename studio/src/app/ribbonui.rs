@@ -178,14 +178,9 @@ impl Studio {
                 if let Some(n) = crate::solution::step_count(ui, st) {
                     self.exec_command("value.set", serde_json::json!({"node": "solvers/solver", "field": "step_size", "value": n}), false);
                 }
-                let est = self.session.estimate();
-                // Fidelity sets the lattice grid and run length; a finite-volume run is sized on its
-                // mesh node (base size) and its stopping criteria, so it has no picker
-                if !self.session.case.solver.method.is_fv() {
-                    ui.separator();
-                    if let Some(a) = crate::preflight::level_picker(ui, &self.session, est.as_ref(), !busy) {
-                        self.action(ui.ctx(), a);
-                    }
+                ui.separator();
+                if let Some(a) = crate::preflight::level_and_cost(ui, &self.session, self.solver_mesh(), !busy) {
+                    self.action(ui.ctx(), a);
                 }
             });
             ui.horizontal(|ui| {
@@ -219,8 +214,7 @@ impl Studio {
                 }
                 // the device of a run that is going (or that fell back to the CPU last time)
                 let running_on = self.run.as_ref().filter(|r| !r.device.is_empty() && (r.finished.is_none() || r.device.contains("GPU not used"))).map(|r| (r.device.clone(), r.finished.is_none()));
-                let est = self.session.estimate();
-                crate::preflight::device_chip(ui, est.as_ref(), running_on.as_ref().map(|(d, a)| (d.as_str(), *a)));
+                crate::preflight::device_chip(ui, self.run_cost().as_ref(), running_on.as_ref().map(|(d, a)| (d.as_str(), *a)));
             });
         });
     }

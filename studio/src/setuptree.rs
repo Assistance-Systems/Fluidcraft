@@ -1537,7 +1537,7 @@ pub fn folders(ui: &mut egui::Ui, case: &Case, st: &mut TreeState, out: &mut Vec
                         );
                     }
                     if s.parts.is_empty() {
-                        ui.weak("  (none: right-click Parts, then Import STL)");
+                        ui.weak("  (none: right-click Parts, then Import part…)");
                     }
                 },
                 |ui, slot, out| crate::tree::geometry_menu(ui, case, busy, slot, out),

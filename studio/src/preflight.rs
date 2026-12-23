@@ -5,7 +5,9 @@
 
 use eframe::egui::{self, Color32, RichText};
 use fluidcraft::case::CaseIssue;
-use fluidcraft::preflight::{duration, Estimate, GpuFit, Level};
+use fluidcraft::preflight::{duration, level_of, takes_level, Estimate, GpuFit, Level};
+use fluidcraft_api::cost::FvEstimate;
+use fluidcraft_api::mesh::MeshStatus;
 use fluidcraft_api::Session;
 use serde_json::{json, Value};
 
@@ -26,21 +28,96 @@ pub fn error_text(ui: &egui::Ui) -> Color32 {
     if ui.visuals().dark_mode { Color32::from_rgb(255, 143, 138) } else { Color32::from_rgb(176, 41, 36) }
 }
 
-/// Time and device of each level for the case as it is.
-pub fn level_costs(s: &Session) -> Vec<(Level, Option<Estimate>)> {
-    Level::ALL
-        .into_iter()
-        .map(|l| {
-            let mut c = s.case.clone();
-            let e = fluidcraft::preflight::set_level(&mut c, l).ok().and_then(|_| {
-                let part = s.part.as_ref()?;
-                let o = c.tunnel_opts();
-                Some(fluidcraft::preflight::estimate(&o, &c.stopping, part.size.map(|v| v * o.scale), c.gpu()))
-            });
-            (l, e)
-        })
-        .collect()
+/// What a run of the case will cost: from the lattice's grid, or from the mesh of the
+/// finite-volume solver.
+pub enum Cost {
+    Lattice(Estimate),
+    Fv(FvEstimate),
 }
+
+impl Cost {
+    /// Of the case as it is set up now. `mesh` is where the solver's mesh stands, as the tree's
+    /// check in the background knows it: until then the cost of a finite-volume run is unknown.
+    pub fn of(s: &Session, mesh: Option<&MeshStatus>) -> Option<Cost> {
+        if s.case.solver.method.is_fv() {
+            s.fv_estimate(Some(mesh?)).map(Cost::Fv)
+        } else {
+            s.estimate().map(Cost::Lattice)
+        }
+    }
+
+    /// Of the case at each fidelity.
+    pub fn of_levels(s: &Session, mesh: Option<&MeshStatus>) -> Vec<(Level, Option<Cost>)> {
+        if s.case.solver.method.is_fv() {
+            let mut costs = mesh.map(|m| s.fv_levels(Some(m))).unwrap_or_default();
+            return Level::ALL.into_iter().map(|l| (l, costs.iter().position(|c| c.0 == l).map(|i| Cost::Fv(costs.swap_remove(i).1)))).collect();
+        }
+        let cost = |l: Level| {
+            let mut c = s.case.clone();
+            fluidcraft::preflight::set_level(&mut c, l).ok()?;
+            let part = s.part.as_ref()?;
+            let o = c.tunnel_opts();
+            Some(Cost::Lattice(fluidcraft::preflight::estimate(&o, &c.stopping, part.size.map(|v| v * o.scale), c.gpu())))
+        };
+        Level::ALL.into_iter().map(|l| (l, cost(l))).collect()
+    }
+
+    /// "about 3 min on the GPU", or "2 to 8 min on the CPU" for a run that stops when its answer has
+    /// settled; none for a finite-volume run in time before one has gone on this computer.
+    pub fn time_text(&self) -> Option<String> {
+        match self {
+            Cost::Lattice(e) => Some(e.time_text()),
+            Cost::Fv(e) => e.time_text(),
+        }
+    }
+
+    /// The cells and the time in one line: "about 54 k cells, 1 to 2 min on the CPU". The cells
+    /// of a lattice are in the hover text, as its level names them.
+    pub fn line(&self) -> String {
+        match self {
+            Cost::Lattice(e) => e.time_text(),
+            Cost::Fv(e) => [Some(e.cells_text()), e.time_text()].into_iter().flatten().collect::<Vec<_>>().join(", "),
+        }
+    }
+
+    /// Where the numbers come from, on hover.
+    pub fn tip(&self) -> String {
+        match self {
+            Cost::Lattice(e) => format!(
+                "{} cells ({} × {} × {}), {:.1} GB, {} steps.\nSpeed {:.0} million cell updates per second{}.",
+                group(e.cells),
+                e.dims[0],
+                e.dims[1],
+                e.dims[2],
+                e.memory as f64 / 1e9,
+                e.steps.map_or("until stopped".into(), group),
+                e.mlups,
+                if e.measured { ", measured on this computer" } else { ", a rough figure until the first run here measures it" }
+            ),
+            Cost::Fv(e) => e.details(),
+        }
+    }
+
+    /// Why the run does not use the graphics card you asked for.
+    pub fn gpu_problem(&self) -> Option<String> {
+        match self {
+            Cost::Lattice(e) => e.gpu.problem(),
+            Cost::Fv(e) => e.problem(),
+        }
+    }
+
+    /// The run is long, or nothing says how long, or its answer is a rough one: worth a look first.
+    fn wants_a_look(&self) -> bool {
+        self.gpu_problem().is_some()
+            || match self {
+                Cost::Lattice(e) => e.under_resolved || e.seconds.is_none_or(|s| s > LONG),
+                Cost::Fv(e) => e.seconds.is_some_and(|s| s > LONG),
+            }
+    }
+}
+
+/// A run longer than this (s) is shown with its cost before it starts.
+const LONG: f64 = 600.0;
 
 /// What the user asked for in the toolbar or the summary.
 pub enum Action {
@@ -55,70 +132,72 @@ pub enum Action {
     Fix(String, String),
 }
 
-/// The level picker: "Draft · about 2 min on the GPU".
-pub fn level_picker(ui: &mut egui::Ui, s: &Session, est: Option<&Estimate>, enabled: bool) -> Option<Action> {
-    let mut out = None;
-    // without a part there is no estimate, but the level still follows from the settings
-    let current = match est {
-        Some(e) => e.level,
-        None => Level::of(s.case.tunnel_opts().cells, fluidcraft::preflight::flow_throughs_of(&s.case.stopping)),
-    };
-    let text = match current {
-        Some(l) => l.label().to_string(),
-        None => "Custom".into(),
-    };
-    ui.label("Fidelity");
-    ui.add_enabled_ui(enabled, |ui| {
-        egui::ComboBox::from_id_salt("fidelity")
-            .selected_text(RichText::new(text).strong())
-            .width(96.0)
-            .show_ui(ui, |ui| {
-                for (l, e) in level_costs(s) {
-                    let t = match &e {
-                        Some(e) => format!("{}  ·  {}", l.label(), e.time_text()),
-                        None => l.label().into(),
-                    };
-                    let r = ui.selectable_label(current == Some(l), t).on_hover_text(format!(
-                        "{}.\n{} cells across the part, {} flow-throughs.\n(STAR-CCM+: base size + physical time; Fluent: mesh sizing + number of time steps)",
-                        capital(l.purpose()),
-                        l.cells(),
-                        l.flow_throughs()
-                    ));
-                    if r.clicked() {
-                        out = Some(Action::Level(l));
-                    }
-                }
-                if current.is_none() {
-                    ui.weak("Custom: you changed the grid or the run length.");
-                }
-            })
-            .response
-            .on_hover_text("How much accuracy to buy with run time. Draft gives a rough answer in minutes; pick Standard or Final once the set-up looks right.");
-    });
-    if let Some(e) = est {
-        let r = ui.label(RichText::new(e.time_text()).weak());
-        r.on_hover_text(time_tip(e));
+/// The level picker with what the level costs: "Fidelity [Draft] about 2 min on the GPU". A mesh
+/// whose cells are given has no level: its cells and time show alone.
+pub fn level_and_cost(ui: &mut egui::Ui, s: &Session, mesh: Option<&MeshStatus>, enabled: bool) -> Option<Action> {
+    let out = level_picker(ui, s, mesh, enabled);
+    if let Some(c) = Cost::of(s, mesh) {
+        ui.label(RichText::new(c.line()).weak()).on_hover_text(c.tip());
     }
     out
 }
 
-fn time_tip(e: &Estimate) -> String {
-    format!(
-        "{} cells ({} × {} × {}), {:.1} GB, {} steps.\nSpeed {:.0} million cell updates per second{}.",
-        group(e.cells),
-        e.dims[0],
-        e.dims[1],
-        e.dims[2],
-        e.memory as f64 / 1e9,
-        e.steps.map_or("until stopped".into(), group),
-        e.mlups,
-        if e.measured { ", measured on this computer" } else { ", a rough figure until the first run here measures it" }
-    )
+/// "Fidelity [Draft]". Nothing for a case that has no level.
+pub fn level_picker(ui: &mut egui::Ui, s: &Session, mesh: Option<&MeshStatus>, enabled: bool) -> Option<Action> {
+    let mut out = None;
+    if takes_level(&s.case) {
+        let fv = s.case.solver.method.is_fv();
+        // without a part there is no estimate, but the level still follows from the settings
+        let current = level_of(&s.case);
+        ui.label("Fidelity");
+        ui.add_enabled_ui(enabled, |ui| {
+            egui::ComboBox::from_id_salt("fidelity")
+                .selected_text(RichText::new(current.map_or("Custom", |l| l.label())).strong())
+                .width(96.0)
+                .show_ui(ui, |ui| {
+                    for (l, cost) in Cost::of_levels(s, mesh) {
+                        let t = match &cost {
+                            Some(c) => format!("{}  ·  {}", l.label(), c.line()),
+                            None => l.label().into(),
+                        };
+                        if ui.selectable_label(current == Some(l), t).on_hover_text(level_tip(l, fv)).clicked() {
+                            out = Some(Action::Level(l));
+                        }
+                    }
+                    if current.is_none() {
+                        ui.weak(if fv { "Custom: the mesh has a base size of your own." } else { "Custom: you changed the grid or the run length." });
+                    }
+                })
+                .response
+                .on_hover_text("How much accuracy to buy with run time. Draft gives a rough answer in minutes; pick Standard or Final once the set-up looks right.");
+        });
+    }
+    out
+}
+
+/// What a level is for and what it sets.
+fn level_tip(l: Level, fv: bool) -> String {
+    let sets = if fv {
+        let cells = match l {
+            Level::Draft => "Cells twice the Standard size",
+            Level::Standard => "A base size of a quarter of the part's length",
+            Level::Final => "Cells half the Standard size",
+        };
+        format!(
+            "{cells}. A steady run stops when the drag stays within {} % over 100 iterations, after {} at most; one in time after {} flow-throughs.",
+            l.settles_within() * 100.0,
+            l.iterations(),
+            l.flow_throughs()
+        )
+    } else {
+        format!("{} cells across the part, {} flow-throughs.", l.cells(), l.flow_throughs())
+    };
+    format!("{}.\n{sets}\n(STAR-CCM+: base size + stopping criteria; Fluent: mesh sizing + number of iterations or time steps)", capital(l.purpose()))
 }
 
 /// The device the run uses: what the case asks for unless the GPU cannot take it. While a
 /// run goes, `running_on` is the device it really uses.
-pub fn device_chip(ui: &mut egui::Ui, est: Option<&Estimate>, running_on: Option<(&str, bool)>) {
+pub fn device_chip(ui: &mut egui::Ui, cost: Option<&Cost>, running_on: Option<(&str, bool)>) {
     if let Some((d, active)) = running_on {
         let fallback = d.contains("GPU not used");
         let short = if d.starts_with("GPU") { "the GPU" } else { "the CPU" };
@@ -130,10 +209,19 @@ pub fn device_chip(ui: &mut egui::Ui, est: Option<&Estimate>, running_on: Option
         r.on_hover_text(if fallback { format!("Asked for the GPU, but the run uses the CPU:\n{d}") } else { d.to_string() });
         return;
     }
-    if let Some(e) = est {
-        if let Some(p) = e.gpu.problem() {
-            ui.label(RichText::new("GPU not used").color(warning_text(ui)).strong()).on_hover_text(p);
+    match cost {
+        Some(c) if c.gpu_problem().is_some() => {
+            ui.label(RichText::new("GPU not used").color(warning_text(ui)).strong()).on_hover_text(c.gpu_problem().unwrap_or_default());
         }
+        // Auto picks the device: say which, and why not the graphics card when the mesh is large enough for it
+        Some(Cost::Fv(e)) => {
+            let r = ui.weak(if e.on_gpu { "→ the GPU" } else { "→ the CPU" });
+            r.on_hover_text(match &e.not_on_gpu {
+                Some(why) => format!("{}.\nThis run stays on the CPU: {why}.", e.device),
+                None => e.device.clone(),
+            });
+        }
+        _ => {}
     }
 }
 
@@ -158,41 +246,65 @@ const LATTICE_UNDER_RESOLVED: &str = "bp.mesh.lattice_under_resolved";
 
 /// True when the summary should be shown before the run: something is yellow, or the run is
 /// long.
-pub fn needs_summary(issues: &[CaseIssue], est: Option<&Estimate>) -> bool {
-    issues.iter().any(|i| i.severity == fluidcraft::case::Severity::Warning || i.rule == OUT_OF_DATE)
-        || est.is_some_and(|e| e.gpu.problem().is_some() || e.under_resolved || e.seconds.is_none_or(|s| s > 600.0))
+pub fn needs_summary(issues: &[CaseIssue], cost: Option<&Cost>) -> bool {
+    issues.iter().any(|i| i.severity == fluidcraft::case::Severity::Warning || i.rule == OUT_OF_DATE) || cost.is_some_and(Cost::wants_a_look)
 }
 
 /// The summary window. Returns what the user picked.
-pub fn summary(ctx: &egui::Context, open: &mut bool, s: &Session, est: Option<&Estimate>, issues: &[CaseIssue]) -> Option<Action> {
+pub fn summary(ctx: &egui::Context, open: &mut bool, s: &Session, mesh: Option<&MeshStatus>, issues: &[CaseIssue]) -> Option<Action> {
     let mut out = None;
     let mut keep = *open;
+    let cost = Cost::of(s, mesh);
     egui::Window::new("Before you run").open(&mut keep).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
         ui.set_max_width(460.0);
-        if let Some(e) = est {
-            egui::Grid::new("preflight").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                if !s.case.solver.method.is_fv() {
-                    ui.label("Fidelity");
-                    ui.label(match e.level {
-                        Some(l) => format!("{}: {}", l.label(), l.purpose()),
-                        None => "Custom".into(),
-                    });
-                    ui.end_row();
+        egui::Grid::new("preflight").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            if takes_level(&s.case) {
+                ui.label("Fidelity");
+                ui.label(match level_of(&s.case) {
+                    Some(l) => format!("{}: {}", l.label(), l.purpose()),
+                    None => "Custom".into(),
+                });
+                ui.end_row();
+            }
+            let Some(c) = &cost else { return };
+            let (grid, memory, device) = match c {
+                Cost::Lattice(e) => (("Grid", format!("{} cells, {} across the part", group(e.cells), e.cells_across)), e.memory, &e.device),
+                Cost::Fv(e) => (("Mesh", capital(&e.cells_text())), e.memory, &e.device),
+            };
+            ui.label(grid.0);
+            ui.label(grid.1);
+            ui.end_row();
+            ui.label("Memory");
+            ui.label(format!("{:.1} GB", memory as f64 / 1e9));
+            ui.end_row();
+            ui.label("Runs on");
+            ui.label(device);
+            ui.end_row();
+            ui.label("Time");
+            ui.label(match c.time_text() {
+                Some(t) => RichText::new(t).strong(),
+                None => RichText::new("known once a run in time has gone on this computer").weak(),
+            })
+            .on_hover_text(c.tip());
+            ui.end_row();
+        });
+        if let Some(Cost::Fv(e)) = &cost {
+            // what else decides how long it takes, and why not on the graphics card
+            if !e.sooner.is_empty() {
+                ui.weak(format!("It stops sooner when {}.", e.sooner.join(", or when ")));
+            }
+            match (e.problem(), &e.not_on_gpu) {
+                (Some(p), _) => {
+                    ui.colored_label(warning_text(ui), p);
                 }
-                ui.label("Grid");
-                ui.label(format!("{} cells, {} across the part", group(e.cells), e.cells_across));
-                ui.end_row();
-                ui.label("Memory");
-                ui.label(format!("{:.1} GB", e.memory as f64 / 1e9));
-                ui.end_row();
-                ui.label("Runs on");
-                ui.label(&e.device);
-                ui.end_row();
-                ui.label("Time");
-                ui.label(RichText::new(e.time_text()).strong()).on_hover_text(time_tip(e));
-                ui.end_row();
-            });
-            ui.add_space(6.0);
+                (None, Some(why)) => {
+                    ui.weak(format!("On the CPU: {why}."));
+                }
+                _ => {}
+            }
+        }
+        ui.add_space(6.0);
+        if let Some(Cost::Lattice(e)) = &cost {
             if let GpuFit::TooBig { max_cells, .. } = &e.gpu {
                 ui.colored_label(warning_text(ui), e.gpu.problem().unwrap_or_default());
                 // what the grid that fits would cost
@@ -258,9 +370,11 @@ pub fn summary(ctx: &egui::Context, open: &mut bool, s: &Session, est: Option<&E
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if let Some(e) = est {
-                for l in Level::ALL.into_iter().filter(|l| Some(*l) != e.level) {
-                    if ui.button(format!("Switch to {}", l.label())).on_hover_text(capital(l.purpose())).clicked() {
+            if takes_level(&s.case) {
+                let (now, fv) = (level_of(&s.case), s.case.solver.method.is_fv());
+                for (l, cost) in Cost::of_levels(s, mesh).into_iter().filter(|(l, _)| Some(*l) != now) {
+                    let tip = [cost.map(|c| capital(&c.line())), Some(level_tip(l, fv))].into_iter().flatten().collect::<Vec<_>>().join(".\n");
+                    if ui.button(format!("Switch to {}", l.label())).on_hover_text(tip).clicked() {
                         out = Some(Action::Level(l));
                     }
                 }

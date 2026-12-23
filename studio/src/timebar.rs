@@ -73,6 +73,12 @@ fn steady(case: &Case) -> bool {
     case.solver.method.run_kind() == fluidcraft::case::RunKind::Steady
 }
 
+/// Leave only the states of the session's own run, whose folder is `run`, also while it has none.
+/// The output folder can hold runs of another case: every new case starts out in the same one.
+fn keep_own(states: &mut Vec<SavedState>, run: &Path) {
+    states.retain(|x| x.file.starts_with(run));
+}
+
 impl TimeBar {
     fn refresh(&mut self, s: &Session) {
         if self.history.when.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
@@ -87,6 +93,9 @@ impl TimeBar {
             Ok(l) => {
                 self.history.running = l.running();
                 self.history.states = animation::history(&l, run);
+                if let (None, Some(own)) = (&s.opened, &s.run_dir) {
+                    keep_own(&mut self.history.states, own);
+                }
                 self.history.run = run.or_else(|| self.history.states.first().and_then(|x| x.run));
             }
             Err(_) => self.history.states.clear(),
@@ -580,6 +589,18 @@ mod tests {
         // a steady run's states are iterations: no time to quote
         assert_eq!(moment(&state(Some(400)), true), "iteration 400");
         assert_eq!(moment(&state(None), true), "iteration 1");
+    }
+
+    #[test]
+    fn a_run_of_this_session_shows_its_own_states_only() {
+        let saved = |file: &str| SavedState { file: PathBuf::from(file), ..state(Some(51)) };
+        let mut states = vec![saved("/results/001/fields/51.fc")];
+        // the run that is going makes its mesh: the state of the case before it is not one of its own
+        keep_own(&mut states, Path::new("/results/002"));
+        assert!(states.is_empty());
+        let mut states = vec![saved("/results/002/fields/50.fc"), saved("/results/002/fields/100.fc")];
+        keep_own(&mut states, Path::new("/results/002"));
+        assert_eq!(states.len(), 2);
     }
 
     #[test]

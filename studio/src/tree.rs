@@ -396,6 +396,16 @@ pub fn set_met(names: Vec<String>) {
     MET.with(|c| *c.borrow_mut() = names);
 }
 
+thread_local! {
+    /// The value of each report that has one, by name, drawn after its name.
+    static VALUES: std::cell::RefCell<std::collections::HashMap<String, crate::answer::Value>> = std::cell::RefCell::new(Default::default());
+}
+
+/// Tell the tree the reports' values now.
+pub fn set_values(values: std::collections::HashMap<String, crate::answer::Value>) {
+    VALUES.with(|c| *c.borrow_mut() = values);
+}
+
 const X: [f64; 3] = [1.0, 0.0, 0.0];
 const Y: [f64; 3] = [0.0, 1.0, 0.0];
 const Z: [f64; 3] = [0.0, 0.0, 1.0];
@@ -1251,7 +1261,18 @@ pub fn tree(ui: &mut egui::Ui, case: &Case, st: &mut TreeState) -> Vec<Command> 
             crate::groupui::grouped(ui, case, st0, out0, "reports", &entries, &|n| NodeId::obj(Kind::Report, n), &mut |ui, st, out, name| {
                 let Some(r) = case.reports.by_name(name) else { return };
                 let node = NodeId::obj(Kind::Report, &r.name);
-                if let Some(resp) = leaf(ui, node.clone(), RichText::new(&r.name), st, out) {
+                let value = VALUES.with(|c| c.borrow().get(&r.name).cloned()).filter(|_| st.shows(&node));
+                let drawn = ui
+                    .horizontal(|ui| {
+                        let resp = leaf(ui, node.clone(), RichText::new(&r.name), st, out);
+                        // (its name being typed takes the room)
+                        if let Some(v) = value.filter(|_| resp.is_some()) {
+                            crate::answer::beside(ui, &v);
+                        }
+                        resp
+                    })
+                    .inner;
+                if let Some(resp) = drawn {
                     let (sta, o) = (state(st), &mut *out);
                     resp.context_menu(|ui| {
                         crate::nodeactions::menu(ui, case, &node, sta, o, &mut |ui, slot, out| match slot {
@@ -1502,7 +1523,7 @@ fn tunnel_folders(ui: &mut egui::Ui, case: &Case, cx: &mut Cx) {
                         }
                         part_surface_leaves(ui, case, cx.st, &mut cx.out, &NodeId::Part, &own);
                     } else {
-                        ui.weak("  (none: press Import part, or right-click Parts to import an STL or add a part)");
+                        ui.weak("  (none: press Import part, or right-click Parts to import or add one)");
                     }
                 },
                 |ui, slot, out| geometry_menu(ui, case, busy, slot, out),
@@ -1531,7 +1552,10 @@ pub(crate) fn geometry_menu(ui: &mut egui::Ui, case: &Case, busy: bool, slot: Sl
     match slot {
         Slot::Menu(_) => new_part_menu(ui, out),
         Slot::Extra if case.tunnel.parts.is_empty() => {
-            let r = ui.add_enabled(!busy, egui::Button::new("Import STL…")).on_hover_text("Read an STL file as the case's part").on_disabled_hover_text(crate::nodeactions::LOCKED);
+            let r = ui
+                .add_enabled(!busy, egui::Button::new("Import part…"))
+                .on_hover_text("Read STL, 3MF or STEP files as the case's parts, a unit each")
+                .on_disabled_hover_text(crate::nodeactions::LOCKED);
             if r.clicked() {
                 out.push(Command::ImportStl);
                 ui.close();
@@ -1883,6 +1907,19 @@ mod tests {
         badges.insert(lattice, Badge { cells: Some("1.24 M cells".into()), stale: Some("Out of date: base size changed".into()), ..Default::default() });
         let t = painted_with(&case, &badges);
         assert!(t.iter().any(|x| x == "· 1.24 M cells") && !t.iter().any(|x| x == "⚠"), "{t:?}");
+    }
+
+    /// A report shows its value after its name once there is one.
+    #[test]
+    fn a_report_shows_its_value_after_its_name() {
+        let case = Case::default();
+        assert!(!painted(&case).iter().any(|t| t.contains("12.31 N")));
+        let v = crate::answer::Value { text: "12.31 N".into(), tip: "From run 3 at iteration 300.".into(), unsettled: false };
+        set_values([("Drag force".to_string(), v)].into());
+        let t = painted(&case);
+        set_values(Default::default());
+        let name = t.iter().position(|x| x == "Drag force").expect("the report");
+        assert_eq!(t[name + 1], "· 12.31 N", "{t:?}");
     }
 
     /// The wind tunnel's tree lists its boundaries as the setup has them, with their types:

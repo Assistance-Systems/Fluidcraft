@@ -71,6 +71,21 @@ type BuiltMesh = (MeshKey, Arc<dyn fluidcraft::meshview::MeshDisplay>, Arc<Vec<[
 /// digest of what it was made from.
 type MeshResult = Result<(Arc<dyn fluidcraft::meshview::MeshDisplay>, f64, Option<String>), String>;
 
+/// Which mesh a mesh scene gets.
+#[derive(Clone, Copy, PartialEq)]
+enum Show {
+    /// Made of the settings as they are now, and kept with the case.
+    Made,
+    /// The generated mesh the case keeps.
+    Kept,
+    /// The mesh a run made of these settings, for as long as it is in memory. The case does not
+    /// keep it.
+    OfRun,
+}
+
+/// A run's mesh made room for others in memory before a scene showed it.
+const MESH_GONE: &str = "the mesh of the run is not in memory any more";
+
 struct Run {
     /// The session's number for this run.
     id: u64,
@@ -79,6 +94,8 @@ struct Run {
     /// Step limit from the stopping criteria, if they have one.
     total: Option<usize>,
     samples: Vec<Sample>,
+    /// Its samples were cleared (Clear solution, with only the history ticked): the flow stays.
+    history_cleared: bool,
     /// Samples of the simplified initialisation run, with times shifted to end at 0 once
     /// the full case starts.
     pre_samples: Vec<Sample>,
@@ -86,7 +103,10 @@ struct Run {
     residuals: Vec<ResidualRow>,
     /// The simplified initialisation run is going.
     in_precursor: bool,
+    /// Set once the solver is set up.
     ctx: Option<ReportContext>,
+    /// The job making the run's mesh, until the solver is set up on it.
+    meshing: Option<Arc<fluidcraft_api::meshjob::Job>>,
     mlups: f64,
     /// How a finite-volume run goes, at its latest sample.
     status: Option<fluidcraft_api::run::StepStatus>,
@@ -105,6 +125,32 @@ struct Run {
     fix: Option<fluidcraft::case::Fix>,
     /// Criteria and reports the run has, to send it changes.
     sent: (ObjectList<StopCriterion>, ObjectList<Report>, ObjectList<fluidcraft::case::Scene>),
+}
+
+impl Run {
+    /// What a run that is going does before its first step, to read: it makes its mesh, or sets
+    /// its solver up. None once it steps, and when it has ended.
+    fn preparing(&self) -> Option<String> {
+        if self.ctx.is_some() || self.finished.is_some() {
+            return None;
+        }
+        Some(match &self.meshing {
+            Some(j) if j.cancelled() => "Stopping the mesher.".into(),
+            // (on a large mesh the first guess of the flow takes a while)
+            Some(j) if j.over() => "The mesh is made. Setting up the solver and the flow it starts from.".into(),
+            Some(j) => {
+                let (stage, done) = j.at();
+                format!("Making the mesh: {} {:.0} %. The run starts when it is made.", stage.word(), 100.0 * done)
+            }
+            None => "Setting up the run.".into(),
+        })
+    }
+
+    /// The step the run goes on to at most. None when nothing limits it, and once it has ended by
+    /// itself: the step it came to is then all of it, and "250 / 500 (50 %)" looks half done.
+    fn last_step(&self) -> Option<usize> {
+        self.total.filter(|n| *n > 0 && !matches!(self.finished, Some((false, _))))
+    }
 }
 
 pub struct Studio {
@@ -179,8 +225,12 @@ pub struct Studio {
     /// What each mesh scene shows and where its camera is, by scene name.
     mesh_scenes: std::collections::HashMap<String, MeshScene>,
     mesh_job: Option<(String, MeshKey, Receiver<MeshResult>)>,
+    /// The mesh of a run that was not in memory when a scene asked for it: not asked for again.
+    mesh_gone: Option<(String, MeshKey)>,
     /// Where each mesh stands (generated, up to date, its cells), for the tree and the panel.
     mesh_status: crate::meshstatus::MeshStatuses,
+    /// What the run found, for the box above the tree, the tree and the Report values table.
+    answers: crate::answer::Answers,
     /// Check mesh: the latest check of each mesh, and the one running.
     mesh_checks: crate::meshcheck::MeshChecks,
     /// The Import mesh window, while it is open.
@@ -435,7 +485,9 @@ impl Studio {
             meshes: Default::default(),
             mesh_scenes: Default::default(),
             mesh_job: None,
+            mesh_gone: None,
             mesh_status: Default::default(),
+            answers: Default::default(),
             mesh_checks: Default::default(),
             mesh_import: None,
             airfoil: None,
@@ -761,6 +813,7 @@ impl Studio {
         self.airfoil = None;
         self.mesh_checks = Default::default();
         self.mesh_status = Default::default();
+        self.answers = Default::default();
         self.mesh_job = None;
         self.field_views.reset_case();
         self.link_sync.reset();
@@ -885,7 +938,11 @@ impl Studio {
             Ok(r) => r,
             Err(e) => return self.error(format!("new case: {e}")),
         };
-        self.notes(&r);
+        match r["part_not_read"].as_str() {
+            // (a STEP file is read by SolidCraft only now)
+            Some(e) => self.error(format!("the case was made without its part, which could not be read: {e}")),
+            None => self.notes(&r),
+        }
         self.reset_case_views();
         self.ribbon_tab = Some(crate::ribbon::Tab::Geometry);
         // a new wind tunnel starts at Draft: the first run gives a rough answer in minutes
@@ -983,7 +1040,7 @@ impl Studio {
     /// journal records and undo takes back); one that is kept and up to date is shown as it is. A
     /// lattice and an overset drop's meshes are only shown: their solver lays them out at each run.
     fn generate_mesh(&mut self, ctx: &egui::Context, name: &str) {
-        if !self.start_mesh_job(ctx, name, false) {
+        if !self.start_mesh_job(ctx, name, Show::Made) {
             return;
         }
         self.info(format!("generating {name}…"));
@@ -1003,10 +1060,10 @@ impl Studio {
         }
     }
 
-    /// Make or read mesh `name` on a background thread (see [`Studio::generate_mesh`]); with
-    /// `kept_only`, only read its generated mesh. False when it cannot be made now, with the
-    /// reason in the output.
-    fn start_mesh_job(&mut self, ctx: &egui::Context, name: &str, kept_only: bool) -> bool {
+    /// Make or read mesh `name` on a background thread (see [`Studio::generate_mesh`]), or fetch
+    /// one that is there already (`show`). False when it cannot be made now, with the reason in the
+    /// output.
+    fn start_mesh_job(&mut self, ctx: &egui::Context, name: &str, show: Show) -> bool {
         let Some(key) = self.mesh_key(name) else {
             self.error(format!("\"{name}\" cannot be made: there is no such mesh"));
             return false;
@@ -1023,7 +1080,7 @@ impl Studio {
         case.solver.mesh = name.to_string();
         let file = self.session.case_path.clone();
         let mesh = name.to_string();
-        let kept = self.session.case.meshes.by_name(name).and_then(|m| m.generated.clone()).filter(|_| kept_only);
+        let kept = self.session.case.meshes.by_name(name).and_then(|m| m.generated.clone()).filter(|_| show == Show::Kept);
         let job = key.clone();
         let (tx, rx) = channel();
         let ctx = ctx.clone();
@@ -1040,6 +1097,11 @@ impl Studio {
                     }
                     MeshKey::Sea { .. } if fluidcraft_api::fv::overset_sea_plan(&case).is_some() => fluidcraft_api::fv::overset_view(&case).map(|(v, _)| (Arc::new(v) as _, None)),
                     _ if kept.is_some() => fluidcraft_api::mesh::load(file.as_deref(), kept.as_ref().unwrap()).map(|m| (m.mesh.clone() as _, Some(m.hash.clone()))),
+                    _ if show == Show::OfRun => {
+                        let part_box = fluidcraft_api::mesh::part_box_of(&case);
+                        let made = fluidcraft_api::mesh::recipe(&case, &mesh, part_box).map(|r| fluidcraft_api::mesh::recall(&r.inputs().hash()));
+                        made.and_then(|m| m.ok_or_else(|| MESH_GONE.into())).map(|m| (m.mesh.clone() as _, None))
+                    }
                     // the way runs make it, so the scene shows the cells and surface names the solver
                     // gets; made as a job, which the status bar shows with its Cancel
                     _ => fluidcraft_api::meshjob::obtain(&case, file.as_deref(), true, &mesh, None).map(|(m, _, _)| (m.mesh.clone() as _, Some(m.hash.clone()))),
@@ -1232,6 +1294,8 @@ impl Studio {
                 self.meshes.insert(name, (key, m, Arc::new(part)));
             }
             Err(e) if e == fluidcraft_api::meshjob::CANCELLED => self.info(format!("{name}: meshing was cancelled, nothing was kept")),
+            // (the scene goes on without it, and offers to make it)
+            Err(e) if e == MESH_GONE => self.mesh_gone = Some((name, key)),
             Err(e) => self.error(format!("meshing failed: {e}")),
         }
     }
@@ -1280,12 +1344,18 @@ impl Studio {
         let mut go: Option<String> = None;
         let mut layers = Vec::new();
         let mut waiting: Vec<(String, bool, bool)> = Vec::new();
+        // the mesh a run made of the settings as they are now shows by itself, also in the place of
+        // an older one
+        let of_run = |n: &str, key: &MeshKey| self.mesh_status.get(n).is_some_and(|s| s.in_memory.is_some()) && self.mesh_gone.as_ref().is_none_or(|(m, k)| m != n || k != key);
+        let mut fetch: Option<String> = None;
         for n in &names {
             let Some(key) = self.mesh_key(n) else { continue };
             let meshing = self.mesh_job.as_ref().is_some_and(|j| j.0 == *n);
             match self.meshes.get(n) {
                 Some((k, m, part)) => {
-                    if *k != key {
+                    if *k != key && of_run(n, &key) {
+                        fetch = Some(n.clone());
+                    } else if *k != key {
                         ui.horizontal(|ui| {
                             ui.colored_label(crate::preflight::warning_text(ui), format!("The settings of {n} have changed since it was generated."));
                             if ui.add_enabled(self.can_mesh(n), egui::Button::new(format!("Regenerate {n}"))).clicked() {
@@ -1295,7 +1365,10 @@ impl Studio {
                     }
                     layers.push((n.clone(), m.clone(), part.clone()));
                 }
-                None => waiting.push((n.clone(), meshing, matches!(key, MeshKey::File { .. }))),
+                None => {
+                    fetch = fetch.or_else(|| of_run(n, &key).then(|| n.clone()));
+                    waiting.push((n.clone(), meshing, matches!(key, MeshKey::File { .. })));
+                }
             }
         }
         // a generated mesh that is up to date shows as it is, read from memory or its file (once:
@@ -1303,8 +1376,8 @@ impl Studio {
         if self.mesh_job.is_none() {
             let hash = |n: &str| self.session.case.meshes.by_name(n).and_then(|m| m.generated.as_ref()).map(|g| g.inputs_hash.clone()).unwrap_or_default();
             let kept = waiting.iter().find(|(n, _, _)| self.mesh_status.get(n).is_some_and(|s| s.generated && s.up_to_date) && self.mesh_status.try_show(&hash(n))).map(|w| w.0.clone());
-            if let Some(n) = kept {
-                if self.start_mesh_job(ui.ctx(), &n, true) {
+            if let Some((n, show)) = kept.map(|n| (n, Show::Kept)).or(fetch.map(|n| (n, Show::OfRun))) {
+                if self.start_mesh_job(ui.ctx(), &n, show) {
                     for w in waiting.iter_mut().filter(|w| w.0 == n) {
                         w.1 = true;
                     }
@@ -1462,10 +1535,12 @@ impl Studio {
             device: String::new(),
             total: None,
             samples: vec![],
+            history_cleared: false,
             pre_samples: vec![],
             residuals: vec![],
             in_precursor: false,
             ctx: None,
+            meshing: None,
             mlups: 0.0,
             status: None,
             finished: None,
@@ -1503,6 +1578,7 @@ impl Studio {
         self.mesh_status.update(&self.session.case, self.session.case_path.as_deref(), ctx);
         self.field_views.poll();
         self.stored.poll(&self.session);
+        self.answers.update(&self.session, self.stored.get(), ctx);
         let mut msgs = vec![];
         while let Ok(m) = self.run_rx.try_recv() {
             msgs.push(m);
@@ -1518,7 +1594,13 @@ impl Studio {
             }
             let run = self.run.as_mut().unwrap();
             match m {
+                FromWorker::Meshing(job) => run.meshing = Some(job),
                 FromWorker::Ready { summary, device, total, ctx, precursor } => {
+                    if run.meshing.take().is_some() {
+                        // the mesh is in memory now: the tree gives its cells, a mesh scene shows it
+                        self.mesh_status.refresh();
+                        self.mesh_gone = None;
+                    }
                     if run.in_precursor && !precursor {
                         // full case starts: the initialisation ends at t = 0
                         let t_end = run.pre_samples.last().map_or(0.0, |s| s.time);
@@ -1542,6 +1624,7 @@ impl Studio {
                 FromWorker::CourantSpot(_) => {}
                 FromWorker::Met(m) => run.met = m,
                 FromWorker::HistoryCleared => {
+                    run.history_cleared = true;
                     run.samples.clear();
                     run.pre_samples.clear();
                     run.residuals.clear();
@@ -1554,7 +1637,7 @@ impl Studio {
                     });
                     self.going_on(total);
                     let from = self.run.as_ref().map_or(0, |r| r.first_step);
-                    self.info(format!("run {id} goes on from {what} {from}"));
+                    self.info(format!("run {} goes on from {what} {from}", self.session.run_number()));
                 }
                 FromWorker::Residuals(row) => {
                     if !run.in_precursor {
@@ -1602,7 +1685,16 @@ impl Studio {
                 FromWorker::Finished { stopped, reason } => {
                     let m = if stopped { "run stopped".to_string() } else { format!("run finished: {reason}") };
                     if !stopped {
-                        self.notices.run_ended(ctx, false, &reason);
+                        // what it found, and why it ended there
+                        let found = fluidcraft_api::report_table::run_answer(&self.session).map(|a| format!("{}\n{}\n", a.line(), a.in_words)).unwrap_or_default();
+                        let why =
+                            if self.session.case.stopping.by_name(&reason).is_some() { format!("Ended by its stopping criterion \"{reason}\".") } else { upper_first(&reason) };
+                        self.notices.run_ended(ctx, false, &format!("{found}{why}"));
+                    }
+                    run.meshing = None;
+                    if run.ctx.is_none() {
+                        // stopped before its first step: scenes and plots say so, not what it was at
+                        run.summary = format!("The run was {reason}: it has no results.");
                     }
                     run.finished = Some((stopped, reason));
                     self.info(m);
@@ -1616,6 +1708,7 @@ impl Studio {
                 FromWorker::Fields(_) => {}
                 FromWorker::Fix(f) => run.fix = Some(f),
                 FromWorker::Error(e) => {
+                    run.meshing = None;
                     run.finished = Some((true, "error".into()));
                     run.summary = format!("could not start: {e}");
                     // a diverged steady run: open Solver > Numerics at the row the hint names
@@ -1711,7 +1804,7 @@ impl Studio {
                     self.show_start_page();
                 }
                 ui.separator();
-                if ui.add_enabled(!self.running(), egui::Button::new("Import STL…")).on_hover_text("Read an STL file as the case's part").on_disabled_hover_text(crate::nodeactions::LOCKED).clicked() {
+                if ui.add_enabled(!self.running(), egui::Button::new("Import part…")).on_hover_text("Read STL, 3MF or STEP files as the case's parts, a unit each").on_disabled_hover_text(crate::nodeactions::LOCKED).clicked() {
                     self.import_dialog();
                 }
                 ui.separator();
@@ -2580,11 +2673,21 @@ impl Studio {
         ctx.request_repaint();
     }
 
+    /// Where the solver's mesh stands, as the check in the background last found it.
+    fn solver_mesh(&self) -> Option<&fluidcraft_api::mesh::MeshStatus> {
+        self.mesh_status.get(&self.session.case.solver.mesh)
+    }
+
+    /// What a run of the case as it is now will cost, once that is known.
+    fn run_cost(&self) -> Option<crate::preflight::Cost> {
+        crate::preflight::Cost::of(&self.session, self.solver_mesh())
+    }
+
     /// The problems before a run: the case's own and the generated mesh being out of date (from
     /// the statuses the tree keeps, so it costs nothing).
     fn preflight_issues(&self) -> Vec<fluidcraft::case::CaseIssue> {
         let mut v = self.mesh_status.advice(&self.session).0;
-        v.extend(self.mesh_status.get(&self.session.case.solver.mesh).and_then(fluidcraft_api::mesh::stale_issue));
+        v.extend(self.solver_mesh().and_then(fluidcraft_api::mesh::stale_issue));
         v
     }
 
@@ -2651,16 +2754,7 @@ impl Studio {
     /// values (`pending`); a report that needs no run has its value from the part's geometry,
     /// also before a run.
     fn report_row(&self, r: &Report) -> Option<fluidcraft_api::report_table::Row> {
-        self.report_rows().into_iter().find(|x| x.name == r.name)
-    }
-
-    /// The Report values table as report.get gives it: from the session's run, or in a case
-    /// opened again that has not run since, from its newest stored run.
-    fn report_rows(&self) -> Vec<fluidcraft_api::report_table::Row> {
-        match self.stored.get().filter(|_| self.session.run.is_none()) {
-            Some(st) => fluidcraft_api::report_table::stored_rows(&self.session, st),
-            None => fluidcraft_api::report_table::table(&self.session),
-        }
+        self.answers.rows.iter().find(|x| x.name == r.name).cloned()
     }
 
     /// The window's keys, as [`crate::keys::KEYS`] has them. Unless a text field has the keyboard,
@@ -2790,8 +2884,7 @@ impl Studio {
             self.error(format!("cannot run: {m}"));
             return;
         }
-        let est = self.session.estimate();
-        if crate::preflight::needs_summary(&self.preflight_issues(), est.as_ref()) {
+        if crate::preflight::needs_summary(&self.preflight_issues(), self.run_cost().as_ref()) {
             self.preflight = true;
         } else {
             self.start(ctx);
@@ -2828,7 +2921,7 @@ impl Studio {
             what: crate::solution::step_word(self.plotted_kind()),
             blocker,
             step_size: self.session.case.solver.step_size(),
-            run: self.session.run_id,
+            run: self.session.run_number(),
         }
     }
 
@@ -2840,7 +2933,11 @@ impl Studio {
         match a {
             Act::Run if goes_on => match self.exec(a.command(goes_on), serde_json::json!({})) {
                 Ok(r) => self.going_on(r["step_limit"].as_u64().map(|n| n as usize)),
-                Err(e) => self.error(format!("cannot run: {e}")),
+                Err(e) => match fluidcraft_api::run::met_in(&e) {
+                    // it has done what it was set to do: what more do you want of it?
+                    Some(why) => self.solution.ask_next(why, &self.solution_state(None)),
+                    None => self.error(format!("cannot run: {e}")),
+                },
             },
             Act::Run | Act::StartOver => self.request_run(ctx),
             Act::Initialize => match self.exec(a.command(goes_on), serde_json::json!({})) {
@@ -2871,17 +2968,51 @@ impl Studio {
         }
     }
 
+    /// The question what to do with a run that has met its stopping criterion, while it is open.
+    fn ask_next(&mut self, ctx: &egui::Context) {
+        use crate::solution::{Act, Next};
+        if !self.solution.asking() {
+            return;
+        }
+        let finer = fluidcraft::preflight::level_of(&self.session.case)
+            .and_then(|l| l.finer())
+            .filter(|_| fluidcraft::preflight::takes_level(&self.session.case))
+            .map(|l| (l, self.cost_of(l).map_or(String::new(), |c| c.line())));
+        let st = self.solution_state(None);
+        match crate::solution::done_dialog(ctx, &mut self.solution, &st, finer) {
+            None => {}
+            Some(Next::At(l)) => self.run_at(ctx, l),
+            Some(Next::StartOver) => self.solution_act(ctx, Act::StartOver),
+            Some(Next::More(n)) => match self.exec("run.more", serde_json::json!({"steps": n})) {
+                Ok(r) => self.going_on(r["step_limit"].as_u64().map(|n| n as usize)),
+                Err(e) => self.error(format!("cannot run: {e}")),
+            },
+        }
+    }
+
+    /// Run the case at another fidelity.
+    fn run_at(&mut self, ctx: &egui::Context, l: fluidcraft::preflight::Level) {
+        self.action(ctx, crate::preflight::Action::Level(l));
+        self.solution_act(ctx, crate::solution::Act::Run);
+    }
+
+    /// What a run at fidelity `l` would cost.
+    fn cost_of(&self, l: fluidcraft::preflight::Level) -> Option<crate::preflight::Cost> {
+        crate::preflight::Cost::of_levels(&self.session, self.solver_mesh()).into_iter().find(|(x, _)| *x == l).and_then(|(_, c)| c)
+    }
+
     /// Clear the latest run's solution (`run.clear`, as an agent would): its flow in memory with
     /// its history, or only the history the plots show.
     fn clear_solution(&mut self, fields: bool, history: bool) {
+        let run = self.session.run_number();
         match self.exec("run.clear", serde_json::json!({"fields": fields, "history": history})) {
             Ok(r) => {
                 let folder = r["folder_kept"].as_str().map_or(String::new(), |f| format!("; its folder stays: {f}"));
                 if fields {
                     self.forget_run();
-                    self.info(format!("cleared the solution of run {}{folder}", r["run"]));
+                    self.info(format!("cleared the solution of run {run}{folder}"));
                 } else {
-                    self.info(format!("cleared the history of run {}: Run goes on with its flow{folder}", r["run"]));
+                    self.info(format!("cleared the history of run {run}: Run goes on with its flow{folder}"));
                 }
             }
             Err(e) => self.error(format!("cannot clear the solution: {e}")),
@@ -4355,6 +4486,8 @@ impl Studio {
         };
         let row = self.report_row(self.session.case.reports.get(i).unwrap());
         let value = row.as_ref().and_then(|x| Some((x.latest?, x.mean?)));
+        let going = self.running();
+        let stands = row.as_ref().filter(|x| x.step.is_some()).map(|x| fluidcraft_api::report_table::in_words(x, going));
         // added while the run goes: when it gets values
         let pending = row.and_then(|x| x.pending);
         // the reference values the case's coefficients take now (the run's without a part)
@@ -4740,6 +4873,11 @@ impl Studio {
                     field(ui, if r.average_over.is_some() { "Mean, over the window" } else { "Mean, last quarter" });
                     ui.label(format!("{}{u}", number(mean))).on_hover_text(format!("{mean}{u}; every report's minimum and maximum too: right-click Reports, then Show values"));
                     ui.end_row();
+                    if let Some(words) = &stands {
+                        field(ui, "At the end").on_hover_text("Whether the value has come to rest, over the last fifth of the run");
+                        ui.add(egui::Label::new(words).wrap());
+                        ui.end_row();
+                    }
                 }
                 None if !r.needs_run() => {
                     field(ui, "Value");
@@ -5533,7 +5671,9 @@ impl Studio {
                             }
                             _ => {
                                 crate::theme::paint_ground(ui.painter(), ui.available_rect_before_wrap(), ui.visuals());
-                                ui.centered_and_justified(|ui| ui.weak("Press Import part (or right-click Parts, then Import STL), or drop an STL file on the window."));
+                                ui.centered_and_justified(|ui| {
+                                    ui.weak("Press Import part (or right-click Parts, then Import part…), or drop an STL, 3MF or STEP file on the window.")
+                                });
                             }
                         }
                     }
@@ -5687,8 +5827,10 @@ impl Studio {
     /// maximum over the last quarter of the run, unit, samples, source and a coefficient's
     /// reference values: the table report.get gives, updated as the run goes.
     fn report_values_view(&mut self, ui: &mut egui::Ui) {
-        use fluidcraft_api::report_table::{number, reference_words, text, HEADINGS};
-        let rows = self.report_rows();
+        use fluidcraft_api::report_table::{in_words, number, reference_words, text, trend_words, Trend};
+        // (the file's columns, with what a value has come to beside it: at the end of the line it is out of view)
+        const HEADINGS: [&str; 10] = ["Report", "Latest", "Mean", "Minimum", "Maximum", "Unit", "At the end of the run", "Samples", "Source", "Reference values"];
+        let rows = self.answers.rows.clone();
         // where the values come from: the session's run, or a case opened again's newest stored run
         let stored = self.stored.get().filter(|_| self.session.run.is_none());
         let at = match stored {
@@ -5700,6 +5842,7 @@ impl Studio {
             None => fluidcraft_api::report_table::run_label(&self.session),
         };
         let has_run = self.session.run.is_some() || stored.is_some();
+        let going = self.running();
         ui.horizontal(|ui| {
             let copy = ui.add_enabled(!rows.is_empty(), egui::Button::new("Copy")).on_hover_text("Copy the table, tab-separated: it pastes into a spreadsheet as rows and columns");
             if copy.clicked() {
@@ -5766,6 +5909,11 @@ impl Studio {
                         };
                     }
                     ui.label(&r.unit);
+                    match r.trend {
+                        Some(Trend::Changing) if !going => ui.colored_label(crate::preflight::warning_text(ui), trend_words(r)).on_hover_text(in_words(r, going)),
+                        Some(_) => ui.label(trend_words(r)).on_hover_text(in_words(r, going)),
+                        None => ui.weak(""),
+                    };
                     match r.samples {
                         0 => ui.weak("–"),
                         n => ui.monospace(n.to_string()).on_hover_text("samples in the last quarter of the run"),
@@ -6217,7 +6365,10 @@ impl Studio {
             let (_, f) = j.at();
             ui.add(egui::ProgressBar::new(f as f32).desired_width(120.0));
             status_label(ui, j.text(), "Meshing progress");
-            let stop = ui.add_enabled(!j.cancelled(), egui::Button::new("Cancel")).on_hover_text("Stop meshing: nothing is kept, and the case does not change").on_disabled_hover_text("Stopping");
+            let stop = ui
+                .add_enabled(!j.cancelled(), egui::Button::new("Cancel"))
+                .on_hover_text("Stop meshing: nothing is kept, and the case does not change. A run that waits for this mesh stops too")
+                .on_disabled_hover_text("Stopping");
             if stop.clicked() {
                 j.cancel();
             }
@@ -6251,7 +6402,24 @@ impl Studio {
                 }
             }
             Some(r) => {
-                Self::meshing_status(ui);
+                let meshing = Self::meshing_status(ui);
+                if r.ctx.is_none() {
+                    // no step to count yet, or ever when it ended here
+                    match &r.finished {
+                        None if meshing => {}
+                        None => {
+                            ui.spinner();
+                            ui.label("setting up the run");
+                        }
+                        Some((_, why)) if why == "error" => {
+                            ui.weak("the run did not start: Output says why");
+                        }
+                        Some((_, why)) => {
+                            ui.weak(format!("run {why}"));
+                        }
+                    }
+                    return;
+                }
                 let step = if r.in_precursor { &r.pre_samples } else { &r.samples }.last().map_or(0, |s| s.step);
                 if r.in_precursor {
                     ui.label("initialising (simplified model):");
@@ -6264,12 +6432,12 @@ impl Studio {
                     Some(_) => ("time step", "Steps"),
                     None => ("step", "Steps"),
                 };
-                let counted = match r.total {
-                    Some(total) if total > 0 => {
+                let counted = match r.last_step() {
+                    Some(total) => {
                         let percent = (100 * step / total).min(100);
                         format!("{what} {step} / {total} ({percent} %)")
                     }
-                    _ => {
+                    None => {
                         if r.finished.is_none() {
                             ui.spinner();
                         }
@@ -6305,7 +6473,9 @@ impl Studio {
                     let done = step.saturating_sub(r.first_step);
                     if done > 0 && total > step {
                         let el = r.started.elapsed().as_secs_f64();
-                        ui.label(format!("about {} left", fmt_time(el / done as f64 * (total - step) as f64)));
+                        // one that ends when its answer has settled seldom takes all its steps
+                        let about = if fluidcraft_api::cost::ends_sooner(&self.session.case) { "at most" } else { "about" };
+                        ui.label(format!("{about} {} left", fmt_time(el / done as f64 * (total - step) as f64)));
                     }
                 }
                 ui.weak(&r.device);
@@ -6580,9 +6750,10 @@ impl eframe::App for Studio {
         self.save_prompt(&ctx);
         self.mesh_import_window(&ctx);
         self.airfoil_window(&ctx);
-        if let Some((fields, history)) = crate::solution::clear_dialog(&ctx, &mut self.solution, self.session.run_id) {
+        if let Some((fields, history)) = crate::solution::clear_dialog(&ctx, &mut self.solution, self.session.run_number()) {
             self.clear_solution(fields, history);
         }
+        self.ask_next(&ctx);
         for (ok, line) in self.study.show(&ctx, &mut self.session) {
             if ok {
                 self.info(line);
@@ -6711,9 +6882,9 @@ impl eframe::App for Studio {
             }
         }
         if self.preflight {
-            let est = self.session.estimate();
             let issues = self.preflight_issues();
-            if let Some(a) = crate::preflight::summary(&ctx, &mut self.preflight, &self.session, est.as_ref(), &issues) {
+            let mesh = self.mesh_status.get(&self.session.case.solver.mesh);
+            if let Some(a) = crate::preflight::summary(&ctx, &mut self.preflight, &self.session, mesh, &issues) {
                 self.action(&ctx, a);
             }
         }
@@ -6920,11 +7091,12 @@ impl Studio {
         });
         let mut cmds = vec![];
         let busy = self.running();
-        let issues = self.mesh_status.advice(&self.session).0;
-        self.next_step(ui, &issues);
+        let (issues, facts) = self.mesh_status.advice(&self.session);
+        self.next_step(ui, &issues, &facts);
         let bar = self.tree_filter.bar(ui);
         crate::tree::set_pass_time(self.timing().map(|t| t.1));
         crate::tree::set_met(self.run.as_ref().map(|r| r.met.clone()).unwrap_or_default());
+        crate::tree::set_values(self.answers.values.clone());
         // on a narrow window the tree has the properties under it
         let split = share.then(|| crate::setuptree::split_height(ui));
         let tree_h = split.map_or_else(|| ui.available_height(), |s| s.0);
@@ -7005,7 +7177,7 @@ impl Studio {
     fn run_track(&mut self, ui: &mut egui::Ui) {
         let Some(r) = &self.run else { return };
         let step = if r.in_precursor { &r.pre_samples } else { &r.samples }.last().map_or(0, |s| s.step);
-        let (id, total) = (r.id, r.total);
+        let (id, total) = (self.session.run_number(), r.last_step());
         let asked = self.timebar.track(ui, &mut self.session, id, step, total);
         self.states_asked(asked);
     }
@@ -7083,20 +7255,39 @@ impl Studio {
         }
     }
 
-    /// The one thing to do next, above the tree: the first red problem, else the first
-    /// yellow one, with its fix; or "press Run" when all is green.
-    fn next_step(&mut self, ui: &mut egui::Ui, issues: &[fluidcraft::case::CaseIssue]) {
+    /// Where the case stands, above the tree: how the run goes or what it found, then the one
+    /// thing to do next (the first red problem, else the first yellow one, with its fix; a Draft
+    /// at Standard; "press Run" when all is green), the fidelity with its cost and the ladder.
+    fn next_step(&mut self, ui: &mut egui::Ui, issues: &[fluidcraft::case::CaseIssue], facts: &fluidcraft_advisor::Facts) {
+        use crate::answer::Stand;
         use fluidcraft::case::Severity;
         let first = issues.iter().find(|i| i.is_error()).or_else(|| issues.iter().find(|i| i.severity == Severity::Warning));
+        let stand = self.stand(facts);
+        let outdated = if self.running() || self.session.run.is_none() { None } else { self.session.solution_outdated() };
+        let no_part = self.part.is_none() && self.session.missing_for_run().is_some();
+        let run_fix = self.run.as_ref().and_then(|r| r.fix.as_ref()).map(|f| f.label.clone()).filter(|_| matches!(stand, Some(Stand::Failed(_))) && outdated.is_none());
+        // a Draft has done its part: the same case at Standard is the next step, one click away
+        let finer = (stand == Some(Stand::Done) && outdated.is_none() && fluidcraft::preflight::level_of(&self.session.case) == Some(fluidcraft::preflight::Level::Draft))
+            .then_some(fluidcraft::preflight::Level::Standard);
         let mut fix = None;
         let mut import = false;
         let mut go_to = None;
         let mut open_scene = None;
+        let mut level = None;
+        let mut go_finer = false;
+        let mut fix_run = false;
+        let mut open_values = false;
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            // the run first: how it stands and what it found
+            if let Some(stand) = &stand {
+                open_values = crate::answer::show(ui, stand, self.answers.answer.as_ref(), outdated.as_deref());
+            }
+            let says_next = no_part || first.is_some() || stand.is_none() || run_fix.is_some();
+            let next = |ui: &mut egui::Ui| {
                 // (a finite-volume case on an imported mesh runs without a part)
-                if self.part.is_none() && self.session.missing_for_run().is_some() {
+                if no_part {
                     let t = if crate::setuptree::is_setup_case(&self.session.case) { "Next: import the part's STL file." } else { "Next: import the part to put in the wind tunnel." };
                     ui.colored_label(crate::preflight::error_text(ui), t);
                     import = ui.button("Import part…").clicked();
@@ -7121,25 +7312,39 @@ impl Studio {
                             fix = Some((i.rule.clone(), i.node.0.clone()));
                         }
                     }
-                } else if self.running() {
-                    ui.colored_label(crate::preflight::ok_text(ui), "Running. Watch the plots; stopping criteria and reports can be changed now.");
-                } else if let Some((stopped, _)) = self.run.as_ref().and_then(|r| r.finished.clone()) {
-                    let t = if stopped {
-                        "Stopped. Change what you need and press Run again."
-                    } else if self.session.case.solver.method.is_fv() {
-                        // a finite-volume case has no fidelity level: its mesh sets the detail
-                        "Done. Look at the reports, or make the mesh finer and run again."
-                    } else {
-                        "Done. Look at the reports, or pick a finer fidelity and run again."
-                    };
-                    ui.colored_label(crate::preflight::ok_text(ui), t);
-                } else {
+                } else if stand.is_none() {
                     ui.colored_label(crate::preflight::ok_text(ui), "Ready: press Run.");
                 }
-            });
+                if let Some(label) = &run_fix {
+                    fix_run = ui.button(label).on_hover_text("Make this change and run again").clicked();
+                }
+            };
+            if says_next {
+                ui.horizontal_wrapped(next);
+            }
+            // how accurate the run will be and what that costs, where the eye is before Run
+            if self.part.is_some() && !self.running() && !first.is_some_and(|i| i.is_error()) {
+                if let Some(l) = finer {
+                    let cost = self.cost_of(l);
+                    ui.horizontal_wrapped(|ui| {
+                        go_finer = ui
+                            .button(RichText::new(format!("Run at {}", l.label())).strong())
+                            .on_hover_text("The Draft gave a rough answer on a coarse mesh. Standard makes the cells half the size, and its result is one to use.")
+                            .clicked();
+                        if let Some(c) = cost {
+                            ui.label(RichText::new(c.line()).weak()).on_hover_text(c.tip());
+                        }
+                    });
+                }
+                // (what the finer level costs stands beside its button)
+                let picker = if finer.is_some() { crate::preflight::level_picker } else { crate::preflight::level_and_cost };
+                level = ui.horizontal_wrapped(|ui| picker(ui, &self.session, self.solver_mesh(), true)).inner;
+            }
             // the scenes the case has prepared (streamlines, vortices ...), one click away
             let prepared: Vec<String> = self.session.case.scenes.iter().filter(|s| s.kind != SceneKind::Geometry).map(|s| s.name.clone()).collect();
-            if !prepared.is_empty() && (self.run.is_some() || self.session.case_path.is_some()) {
+            // (while a run makes its mesh or sets its solver up they have nothing to show)
+            let shown = self.run.as_ref().map_or(self.session.case_path.is_some(), |r| r.preparing().is_none());
+            if !prepared.is_empty() && shown {
                 ui.menu_button(format!("Scenes ({})", prepared.len()), |ui| {
                     for n in &prepared {
                         if ui.button(n).clicked() {
@@ -7149,12 +7354,28 @@ impl Studio {
                     }
                 });
             }
-            if self.part.is_some() && crate::advisor::ladder(ui, &self.mesh_status.verdict(&self.session)) {
+            let verdict = fluidcraft_advisor::verdict(issues, facts.run.as_ref(), &facts.study);
+            // (a run that goes is past "Ready to run", and is judged when it ends)
+            let past = self.running() && verdict.stage == fluidcraft_advisor::Stage::ReadyToRun;
+            if self.part.is_some() && !past && crate::advisor::ladder(ui, &verdict) {
                 self.advisor.open = true;
             }
         });
+        let ctx = ui.ctx().clone();
         if let Some(n) = open_scene {
             self.open_tab(NodeId::obj(Kind::Scene, &n));
+        }
+        if open_values {
+            self.command(&ctx, Command::Open(NodeId::ReportValues));
+        }
+        if let Some(a) = level {
+            self.action(&ctx, a);
+        }
+        if let Some(l) = finer.filter(|_| go_finer) {
+            self.run_at(&ctx, l);
+        }
+        if fix_run {
+            self.run_fix_and_again(&ctx);
         }
         if import {
             self.import_dialog();
@@ -7166,6 +7387,32 @@ impl Studio {
             self.selected = n;
             self.reveal = true;
         }
+    }
+
+    /// Where the run stands, for the box above the tree: Studio's run, or in a case opened again
+    /// its newest stored one; none before the case has run.
+    fn stand(&self, facts: &fluidcraft_advisor::Facts) -> Option<crate::answer::Stand> {
+        use crate::answer::Stand;
+        let Some(run) = &self.run else {
+            return self.stored.get().filter(|_| self.session.run.is_none()).map(|st| Stand::Stored(crate::stored::StoredRuns::label(st)));
+        };
+        let Some((stopped, reason)) = &run.finished else {
+            return Some(run.preparing().map_or(Stand::Running, Stand::NoValues));
+        };
+        let at = run.samples.last().map(|x| format!("{} {}", crate::solution::step_word(self.plotted_kind()), x.step));
+        Some(match (stopped, at) {
+            (_, None) if run.history_cleared => Stand::NoValues("The history of the run is cleared. Run goes on with its flow, and the plots start again.".into()),
+            (true, _) if reason == "error" => {
+                let error = self.session.run.as_ref().and_then(|r| r.progress(|p| p.error.clone()));
+                Stand::Failed(crate::answer::cause(&error.unwrap_or_default()))
+            }
+            (true, at) => Stand::Stopped(at),
+            // Initialize sets the solution up and waits
+            (false, None) => Stand::NoValues("Initialised: the scenes show the start. Run and Step go on from it.".into()),
+            // ended after the steps it was given (Step), not where its stopping criteria end it
+            (false, at) if facts.run.as_ref().is_some_and(|r| r.stopped_early) => Stand::Stopped(at),
+            (false, _) => Stand::Done,
+        })
     }
 
     /// The frame ends: a settings field that changed the case and was let go becomes a command

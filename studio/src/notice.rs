@@ -53,14 +53,21 @@ pub struct Notices {
 }
 
 impl Notices {
-    /// Studio's run began; its lines in the log start at `from`.
+    /// Studio's run began; its lines in the log start at `from`. The notices of the runs before
+    /// it go: "Run failed" beside a run that goes on reads as if this one had.
     pub fn run_began(&mut self, from: usize) {
         self.log_from = from;
+        self.forget_runs();
     }
 
     /// A case was opened or made: the notices of Studio's own runs are about the case before,
-    /// so they go (a background job goes on with its own).
+    /// so they go.
     pub fn case_changed(&mut self) {
+        self.forget_runs();
+    }
+
+    /// Take the notices of Studio's own runs away (a background job goes on with its own).
+    fn forget_runs(&mut self) {
         self.list.retain(|n| !matches!(n.source, Source::Run { .. }));
     }
 
@@ -303,5 +310,17 @@ mod tests {
         // the jobs run on in the background, whatever case is open
         assert_eq!(n.list().len(), 1);
         assert_eq!(n.list()[0].source, Source::Job { id: "c".into(), run_dir: None });
+    }
+
+    #[test]
+    fn a_new_run_takes_the_notice_of_the_one_before_it() {
+        let ctx = egui::Context::default();
+        let mut n = Notices::default();
+        n.run_ended(&ctx, true, "diverged");
+        n.push(&ctx, Notice { title: "Job \"case c\" failed".into(), detail: String::new(), failed: true, source: Source::Job { id: "c".into(), run_dir: None } });
+        n.run_began(7);
+        assert_eq!(n.list().iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["Job \"case c\" failed"], "only the job's");
+        n.run_ended(&ctx, false, "report converged");
+        assert_eq!(n.list()[1].source, Source::Run { log_from: 7 });
     }
 }
