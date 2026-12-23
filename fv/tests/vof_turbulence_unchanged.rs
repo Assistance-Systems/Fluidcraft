@@ -5,9 +5,10 @@
 //! through the case contract, taken with the code before the free-surface LES, DES and SAS went
 //! in (590aace).
 //!
-//! The fingerprints are exact on Linux x86-64 with glibc's maths library, where they were taken;
-//! other platforms' maths libraries round exp, ln, powf, sin and cos differently in the last bit,
-//! so there two runs must give the same fingerprint.
+//! The fingerprints are compared where the maths library gives the bits of the machine they were
+//! taken on. Elsewhere two runs must give the same fingerprint (see `golden`).
+
+mod golden;
 
 use fluidcraft_case::scale_resolving::{DesVariant, ScaleResolving};
 use fluidcraft_case::setup::Setup;
@@ -43,8 +44,6 @@ fn fingerprint(f: &dyn FieldSource) -> u64 {
     }
     h
 }
-
-const REFERENCE_PLATFORM: bool = cfg!(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"));
 
 /// A closed box 1 × 0.5 × 1 m of 6 × 3 × 6 cells with the water in a tilted layer: it sloshes.
 fn sloshing_box() -> TwoPhase {
@@ -150,20 +149,12 @@ const SINGLE_PHASE: [u64; 2] = [14912676454829817282, 1405604731108888392];
 fn free_surface_runs_without_scale_resolving_turbulence_are_unchanged_bit_for_bit() {
     let now = free_surface_fingerprints();
     println!("free surface fingerprints: {now:?}");
-    if REFERENCE_PLATFORM {
-        assert_eq!(now, FREE_SURFACE, "free-surface runs changed");
-    } else {
-        assert_eq!(now, free_surface_fingerprints(), "free-surface runs do not repeat");
-    }
+    golden::check("free-surface runs", now, FREE_SURFACE, free_surface_fingerprints);
 }
 
 #[test]
 fn single_phase_les_and_des_are_unchanged_bit_for_bit() {
     let now = single_phase_fingerprints();
     println!("single-phase fingerprints: {now:?}");
-    if REFERENCE_PLATFORM {
-        assert_eq!(now, SINGLE_PHASE, "single-phase LES or DES changed");
-    } else {
-        assert_eq!(now, single_phase_fingerprints(), "single-phase LES or DES do not repeat");
-    }
+    golden::check("single-phase LES and DES runs", now, SINGLE_PHASE, single_phase_fingerprints);
 }

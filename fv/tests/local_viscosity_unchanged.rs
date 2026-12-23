@@ -6,6 +6,8 @@
 //! before the per-cell viscosity went in (deeb3d0). Then the checks that the viscosity does
 //! reach the models when it varies (see `local_viscosity.rs` for the physics).
 
+mod golden;
+
 use fluidcraft_case::setup::Setup;
 use fluidcraft_case::solver::step_coupled;
 use fluidcraft_case::FieldSource;
@@ -153,10 +155,6 @@ fn run_one(r: &Run) -> u64 {
     fingerprint(&s)
 }
 
-/// On Linux x86-64 with glibc the fingerprints are exact; elsewhere other maths libraries round
-/// exp, ln, powf, sin and cos differently in the last bit, and two runs must agree.
-const REFERENCE_PLATFORM: bool = cfg!(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"));
-
 /// Taken with the code before the per-cell viscosity went in (deeb3d0), in the order of `runs`, except the three LES runs ("les wale",
 /// "les smagorinsky", "les dynamic") and the three DES runs ("sst ddes", "sst iddes", "sa ddes"): LES took plain central differencing for
 /// the momentum on 2026-12-18 (it had the bounded central scheme), and so did the central part of the DES blend, so their fingerprints were
@@ -202,12 +200,7 @@ fn runs_with_a_constant_viscosity_are_unchanged_bit_for_bit() {
     let all = runs();
     let now: Vec<u64> = all.iter().map(run_one).collect();
     println!("fingerprints: {now:#x?}");
-    if REFERENCE_PLATFORM {
-        for (i, r) in all.iter().enumerate() {
-            assert_eq!(now[i], BEFORE[i], "{} changed", r.0);
-        }
-    } else {
-        let again: Vec<u64> = all.iter().map(run_one).collect();
-        assert_eq!(now, again, "the runs do not repeat");
+    for (i, r) in all.iter().enumerate() {
+        golden::check(&format!("the runs \"{}\"", r.0), now[i], BEFORE[i], || run_one(r));
     }
 }
