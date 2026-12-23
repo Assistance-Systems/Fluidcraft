@@ -1093,6 +1093,13 @@ pub const CATALOG: &[RuleInfo] = &[
         source: "Incropera & DeWitt, Appendix A (Tables A.1–A.3, thermophysical properties of solids)",
     },
     RuleInfo {
+        id: "bp.cht.perfect_contact",
+        category: Category::Physics,
+        title: "Parts that touch without a contact resistance",
+        why: "Two parts that are pressed together touch only at the tips of their roughness, with air, paste or glue in between, and heat needs a step in the temperature to cross: most measured joints have a thermal resistance of 5e-6 to 5e-4 m²·K/W, 0.5 to 50 K at 10 W/cm². Solids that touch pass heat as if they were one piece until they are given a contact, which is right for parts that are soldered, welded or cast together and too cool for the rest.",
+        source: "Çengel, Heat Transfer: A Practical Approach, §3-2 (the range of measured contact resistances); Incropera & DeWitt, Fundamentals of Heat and Mass Transfer, §3.1.4",
+    },
+    RuleInfo {
         id: "bp.particles.volume_fraction",
         category: Category::Physics,
         title: "Particle loading against the coupling",
@@ -3145,6 +3152,25 @@ fn cht(f: &Facts, v: &mut Vec<Issue>) {
                 );
             }
         }
+    }
+    // parts that touch and pass heat as if they were one piece
+    if let Some(first) = f.touching.first() {
+        let pair = |[a, b]: &[String; 2]| format!("\"{a}\" and \"{b}\"");
+        let named: Vec<String> = f.touching.iter().take(3).map(pair).collect();
+        let more = match f.touching.len().saturating_sub(named.len()) {
+            0 => String::new(),
+            n => format!(" (and {n} more pair{})", if n == 1 { "" } else { "s" }),
+        };
+        let i = Issue::info(
+            NodePath::new(&["solids", &first[0]]),
+            format!("solids {}{more} have no contact of their own: where they touch, heat crosses as if they were one piece, with no step in the temperature. That is right for parts that are soldered, welded or cast together; pressed or glued parts are hotter behind the joint", named.join(", ")),
+        )
+        .rule("bp.cht.perfect_contact")
+        .hint("Give the two a contact (solid.contact, or Contact with other solids in the solid's panel): a resistance, 5e-6 to 5e-4 m²·K/W for most joints, or a layer of paste or glue by its thickness and conductivity.");
+        v.push(match &f.touching[..] {
+            [one] => i.fix("They are one piece", "solid.contact", json!({"solids": one, "contact": {"type": "perfect"}})),
+            _ => i,
+        });
     }
     let coupled: Vec<&SolidFacts> = f.solids.iter().filter(|s| s.coupled).collect();
     let Some(p) = &f.physics else { return };

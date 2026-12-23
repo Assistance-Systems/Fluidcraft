@@ -781,10 +781,12 @@ fn solid_start(s: &Setup, x: &fluidcraft_case::solid::Solid) -> f64 {
 /// values), `density`, `specific_heat`, `conductivity` (your own values, locked),
 /// `orthotropic` (on/off) and `orthotropic_k` (three conductivities), `heat_source` (none,
 /// per_volume, total) and `heat_source.value`, `initial_temperature` and `cell_size` (null:
-/// the physics' and automatic); a thin wall's `thickness`, `surfaces`, `outside` (a condition
+/// the physics' and automatic); a thin wall's `thickness` and `surfaces`; `outside` (a condition
 /// type) and `outside.<value, coefficient, ambient>`; a part's surface condition `bc:<surface>`
-/// (a condition type, or `fluid` to exchange heat with the fluid) and
-/// `bc.<value, coefficient, ambient>:<surface>`.
+/// (a condition type, or `fluid` to exchange heat with what touches it) and
+/// `bc.<value, coefficient, ambient>:<surface>`; its contact with another solid
+/// `joint:<solid>` (perfect, resistance, layer, insulated) and
+/// `joint.<value, thickness, conductivity>:<solid>`.
 fn solid_edit(s: &Setup, n: &str, key: &str, new: Value) -> Option<(&'static str, Value)> {
     use fluidcraft_case::solid::SolidShape;
     let x = s.solids.by_name(n)?;
@@ -818,6 +820,16 @@ fn solid_edit(s: &Setup, n: &str, key: &str, new: Value) -> Option<(&'static str
                 }
                 let c = condition_edit(x.condition_of(surface), field.strip_prefix('.'), new, solid_start(s, x))?;
                 return Some(("solid.boundary", json!({"name": n, "surfaces": [surface], "condition": c})));
+            }
+            if let Some((field, other)) = key.strip_prefix("joint").and_then(|k| k.split_once(':')) {
+                let c = joint_edit(fluidcraft_case::solid::joint(s, n, other), field.strip_prefix('.'), new)?;
+                return Some(("solid.contact", json!({"solids": [n, other], "contact": c})));
+            }
+            if let (SolidShape::Part { .. }, Some(field)) = (&x.shape, key.strip_prefix("outside")) {
+                let c = condition_edit(x.outside, field.strip_prefix('.'), new, solid_start(s, x))?;
+                // (no heat is what a solid has until it is given something else)
+                let c = if c["type"] == "adiabatic" { Value::Null } else { c };
+                return Some(("solid.outside", json!({"name": n, "condition": c})));
             }
             let mut j = serde_json::to_value(x).ok()?;
             j.as_object_mut()?.remove("provenance");
@@ -864,6 +876,27 @@ fn condition_edit(cur: Option<fluidcraft_case::solid::SolidBc>, field: Option<&s
         "temperature" => json!({"type": "temperature", "value": t}),
         "heat_flux" => json!({"type": "heat_flux", "value": 0.0}),
         "convection" => json!({"type": "convection", "coefficient": 10.0, "ambient": t}),
+        _ => return None,
+    })
+}
+
+/// The contact between two solids after a change: its kind (`field` None), with the numbers of a
+/// common joint to start from, or one of its numbers.
+fn joint_edit(cur: Option<fluidcraft_case::solid::Joint>, field: Option<&str>, new: Value) -> Option<Value> {
+    if let Some(f) = field {
+        let mut c = serde_json::to_value(cur?).ok()?;
+        c.get(f)?;
+        c[f] = new;
+        return Some(c);
+    }
+    let was = cur.map(|j| j.resistance()).filter(|r| r.is_finite() && *r > 0.0);
+    Some(match new.as_str()? {
+        "perfect" => json!({"type": "perfect"}),
+        // (the middle of what is measured of most joints)
+        "resistance" => json!({"type": "resistance", "value": was.unwrap_or(5e-5)}),
+        // thermal paste of 0.1 mm
+        "layer" => json!({"type": "layer", "thickness": 1e-4, "conductivity": was.map_or(3.0, |r| 1e-4 / r)}),
+        "insulated" => json!({"type": "insulated"}),
         _ => return None,
     })
 }
@@ -3345,6 +3378,43 @@ impl Panel<'_> {
         ui.end_row();
     }
 
+    /// A row for the contact of the solid shown with solid `other`: how heat crosses where the two
+    /// touch, and its numbers.
+    fn joint(&mut self, ui: &mut egui::Ui, other: &str, cur: Option<fluidcraft_case::solid::Joint>) {
+        use fluidcraft_case::solid::Joint;
+        crate::app::field(ui, other);
+        ui.horizontal(|ui| {
+            let o = |v: &str, l: &str| (v.to_string(), l.to_string(), None);
+            let opts = [o("perfect", "One piece"), o("resistance", "Contact resistance"), o("layer", "Layer between them"), o("insulated", "No heat crosses")];
+            let t = match cur {
+                None | Some(Joint::Perfect) => "perfect",
+                Some(Joint::Resistance { .. }) => "resistance",
+                Some(Joint::Layer { .. }) => "layer",
+                Some(Joint::Insulated) => "insulated",
+            };
+            let key = format!("joint:{other}");
+            if let Some(v) = self.combo(ui, &key, t, &opts, 120.0) {
+                self.change(&key, json!(v));
+            }
+            let num = |me: &mut Self, ui: &mut egui::Ui, f: &str, v: f64, unit: &str, dim: Dim, what: &str| {
+                let k = format!("joint.{f}:{other}");
+                if let Some(x) = me.num_box(ui, &k, what, Some(v), unit, dim, 60.0, "") {
+                    me.change(&k, json!(x));
+                }
+                ui.weak(unit);
+            };
+            match cur {
+                Some(Joint::Resistance { value }) => num(self, ui, "value", value, "m²·K/W", Dim::THERMAL_RESISTANCE, "Contact resistance"),
+                Some(Joint::Layer { thickness, conductivity }) => {
+                    num(self, ui, "thickness", thickness, "mm", Dim::LENGTH, "Thickness of the layer");
+                    num(self, ui, "conductivity", conductivity, "W/(m·K)", Dim::CONDUCTIVITY, "Conductivity of the layer");
+                }
+                _ => {}
+            }
+        });
+        ui.end_row();
+    }
+
     /// A row with a number that has an automatic value when not set: `hint` shows it, Reset
     /// hands it back.
     #[allow(clippy::too_many_arguments)]
@@ -3367,7 +3437,7 @@ impl Panel<'_> {
         let Some(x) = s.solids.by_name(name) else { return };
         let p = x.properties.value;
         ui.weak(match &x.shape {
-            SolidShape::Part { .. } => "Heat conducts inside the part and crosses to the fluid at every surface of it that has no condition of its own.",
+            SolidShape::Part { .. } => "Heat conducts inside the part and crosses to the fluid and to other solids where they touch it. A surface with a condition of its own keeps that.",
             SolidShape::ThinWall { .. } => "A thin wall on wall surfaces of the fluid: heat goes through its thickness, from the fluid to its outside, not along it.",
         });
         ui.add_space(4.0);
@@ -3380,6 +3450,7 @@ impl Panel<'_> {
                         parts.push((part.clone(), format!("{part} (not found)"), None));
                     }
                     me.pick(ui, "part", "Part", part, &parts);
+                    me.condition(ui, "outside", "Where nothing touches it", Some(x.outside.unwrap_or(fluidcraft_case::solid::SolidBc::Adiabatic)), None);
                 }
                 SolidShape::ThinWall { thickness, outside, .. } => {
                     me.num(ui, "thickness", "Wall thickness", *thickness, "mm", Dim::LENGTH);
@@ -3437,7 +3508,17 @@ impl Panel<'_> {
                     ui.strong("Surfaces");
                     self.grid(ui, "solid surfaces", |me, ui| {
                         for f in &surfaces {
-                            me.condition(ui, &format!("bc:{f}"), f, x.condition_of(f), Some("Heat to the fluid"));
+                            me.condition(ui, &format!("bc:{f}"), f, x.condition_of(f), Some("What touches it"));
+                        }
+                    });
+                }
+                let others: Vec<&str> = s.solids.iter().filter(|o| o.name != name && o.part_name().is_some()).map(|o| o.name.as_str()).collect();
+                if !others.is_empty() {
+                    ui.add_space(6.0);
+                    ui.strong("Contact with other solids").on_hover_text("How heat crosses where this solid touches another. FluidCraft finds where they touch when the run starts; solids that do not touch pass each other no heat.");
+                    self.grid(ui, "solid contacts", |me, ui| {
+                        for o in others {
+                            me.joint(ui, o, fluidcraft_case::solid::joint(s, name, o));
                         }
                     });
                 }
@@ -4832,6 +4913,70 @@ mod tests {
         assert!(edit_for(&session.case.setup, &nodes[1], "part", json!("Ball")).is_none());
         assert!(edit_for(&session.case.setup, &nodes[1], "outside", json!("fluid")).is_none());
         for l in ["Thermal conductivity", "Orthotropic conductivity", "Heat source", "Specific heat"] {
+            assert!(fluidcraft_api::glossary::lookup(l).is_some(), "\"{l}\" has no glossary entry");
+        }
+    }
+
+    #[test]
+    fn a_solids_outside_and_its_contacts_are_commands() {
+        use fluidcraft::parts::{Part, PartSource, Placement};
+        use fluidcraft_case::solid::{joint, Joint, SolidBc};
+        let mut s = conducting_ball();
+        s.case.tunnel.parts.push(Part { name: "Base".into(), source: PartSource::Sphere { radius: 0.05 }, placement: Placement { translate: [0.0, 0.0, -0.1], ..Default::default() }, surface_ops: vec![], feature_angle: fluidcraft::parts::auto_feature_angle() });
+        s.case.sync_setup();
+        fluidcraft_api::execute(&mut s, "solid.add", json!({"solid": {"name": "Base", "shape": {"type": "part", "part": "Base"}, "material": "Copper"}})).unwrap();
+        let n = SetupNode::Solid("Ball".into());
+        let ctx = egui::Context::default();
+        let text = |c: &Case| {
+            let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(340.0, 3000.0))), ..Default::default() };
+            let mut text = vec![];
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(input(), |ui| {
+                    let asked = show(ui, c, None, &n);
+                    assert!(asked.commands.is_empty() && asked.errors.is_empty(), "drawing asked for something");
+                });
+                text = painted_text(&std::mem::take(&mut out.shapes));
+                out.drop_without_applying_deltas();
+            }
+            assert!(!text.iter().any(|t| t.contains("widget ID")), "two widgets share an id: {text:?}");
+            text
+        };
+        // two solid parts: each may be joined to the other, and not to the thin wall
+        let shown = text(&s.case);
+        for l in ["Where nothing touches it", "Contact with other solids", "Base", "One piece"] {
+            assert!(shown.iter().any(|t| t == l), "{l:?} in {shown:?}");
+        }
+        assert!(!shown.iter().any(|t| t == "Skin"), "{shown:?}");
+        let steps: [(&str, Value, Joint); 6] = [
+            ("joint:Base", json!("resistance"), Joint::Resistance { value: 5e-5 }),
+            ("joint.value:Base", json!(2e-4), Joint::Resistance { value: 2e-4 }),
+            // (a layer starts as thick as paste and holds back the heat as much as before)
+            ("joint:Base", json!("layer"), Joint::Layer { thickness: 1e-4, conductivity: 0.5 }),
+            ("joint.conductivity:Base", json!(3.0), Joint::Layer { thickness: 1e-4, conductivity: 3.0 }),
+            ("joint:Base", json!("insulated"), Joint::Insulated),
+            ("joint:Base", json!("perfect"), Joint::Perfect),
+        ];
+        for (key, v, want) in steps {
+            let (id, p) = edit_for(&s.case.setup, &n, key, v).unwrap();
+            assert_eq!(id, "solid.contact");
+            fluidcraft_api::execute(&mut s, id, p).unwrap();
+            assert_eq!(joint(&s.case.setup, "Base", "Ball"), Some(want), "{key}");
+            text(&s.case);
+        }
+        assert_eq!(s.case.setup.solid_contacts.len(), 1);
+        assert!(edit_for(&s.case.setup, &n, "joint.value:Base", json!(1.0)).is_none());
+        for (key, v, want) in [
+            ("outside", json!("convection"), Some(SolidBc::Convection { coefficient: 10.0, ambient: 293.15 })),
+            ("outside.coefficient", json!(12.0), Some(SolidBc::Convection { coefficient: 12.0, ambient: 293.15 })),
+            ("outside", json!("adiabatic"), None),
+        ] {
+            let (id, p) = edit_for(&s.case.setup, &n, key, v).unwrap();
+            assert_eq!(id, "solid.outside");
+            fluidcraft_api::execute(&mut s, id, p).unwrap();
+            assert_eq!(s.case.setup.solids.by_name("Ball").unwrap().outside, want, "{key}");
+            text(&s.case);
+        }
+        for l in ["Contact with other solids", "Contact resistance", "Layer between them", "No heat crosses", "Where nothing touches it"] {
             assert!(fluidcraft_api::glossary::lookup(l).is_some(), "\"{l}\" has no glossary entry");
         }
     }

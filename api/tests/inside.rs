@@ -152,6 +152,16 @@ fn the_menus_close_a_pipe_and_put_the_fluid_in_it() {
     let (close, open) = ("Close the openings with lids", "Take the lids off");
     // a ball has no openings
     assert!(menu(&mut s, "geometry/parts/Ball", close).is_none() && menu(&mut s, "geometry/parts/Pipe", open).is_none());
+    // an imported part might have, and is told apart when it has no hollow: a rod
+    let rod = pipe_stl(&d, "rod.stl", 1.0, 0.06, 0.0);
+    run(&mut s, "parts.add", json!({"name": "Rod", "source": {"type": "discrete", "file": rod, "unit": "m"}, "placement": {"translate": [0, 1, 0]}}));
+    for (part, enabled) in [("Pipe", true), ("Rod", false)] {
+        let menu = run(&mut s, "node.actions", json!({ "path": format!("geometry/parts/{part}") }));
+        let entry = menu["actions"].as_array().unwrap().iter().find(|a| a["label"] == close).unwrap().clone();
+        assert_eq!(entry["enabled"], enabled, "{part}: {entry}");
+        assert_eq!(entry["why_not"].as_str().is_some_and(|w| w.contains("no hollow")), !enabled, "{part}: {entry}");
+    }
+    run(&mut s, "parts.delete", json!({"name": "Rod"}));
     for (label, lids) in [(close, 1), (open, 0)] {
         let (id, p) = menu(&mut s, "geometry/parts/Pipe", label).unwrap_or_else(|| panic!("{label}"));
         run(&mut s, &id, p);
@@ -309,6 +319,6 @@ fn the_heat_made_in_a_pipes_wall_leaves_with_the_water() {
     let warmer = 50.0 / (water.density * 0.02 * area * water.thermal.unwrap().specific_heat);
     assert!(((latest("Warm") - 293.15) / warmer - 1.0).abs() < 0.01, "{} K warmer, not {warmer}", latest("Warm") - 293.15);
     // the outside of the pipe, on the same surface as its bore, takes none of it
-    assert!(st["summary"].as_str().unwrap().contains("found no face on the other side"), "{st}");
+    assert!(st["summary"].as_str().unwrap().contains("touches neither the fluid nor another solid; no heat crosses it there"), "{st}");
     let _ = std::fs::remove_dir_all(&d);
 }

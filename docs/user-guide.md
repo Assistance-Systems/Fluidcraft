@@ -738,7 +738,8 @@ cases set up for each and what they will compare.
   disks with a frozen rotor or a sliding mesh (rotor–stator), walls that turn, and rotor torque and
   power.
 * [Conjugate heat transfer](models/conjugate-heat-transfer.md): solids that conduct heat between a
-  flow and their surroundings: heat sinks, pipe walls, heated blocks and thin walls.
+  flow and their surroundings, and to each other where they touch, with the resistance of the joint:
+  chips and heat sinks, pipe walls, heated blocks and thin walls.
 * [Fluid–structure interaction](models/fsi.md): flags, fins, panels and cylinders on springs that
   bend or move with the flow, with a built-in beam, modal or spring model, a large-deflection
   finite-element solid, or an external structural solver.

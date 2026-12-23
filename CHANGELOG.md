@@ -44,8 +44,22 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   (`fv-boundary-functions`). See [Boundary values as functions](docs/models/boundary-functions.md).
 - **Conditions in expressions.** An expression of the parameters, a parameter and a function choose between
   values: `U_inf > 20 m/s ? 2 mm : 5 mm`, with `< <= > >= == !=`, `&&`, `||` and `!`.
+- **Heat between solids that touch, with the resistance of the joint.** Make two parts that lie against each
+  other solids, and heat crosses from the one to the other where they touch: a chip, the paste and the heat
+  sink on it, a pipe in its insulation, a board in its case. FluidCraft finds where that is, face by face, on
+  meshes that need not match. A solid's panel has **Contact with other solids** with *One piece*, *Contact
+  resistance*, *Layer between them* (a paste or an air gap, by its thickness and conductivity) and *No heat
+  crosses*; agents have `solid.contact`. The run ends with the heat each solid gives the others, its hottest
+  temperature and the step in temperature across each joint, and advice (`bp.cht.perfect_contact`) says when
+  two parts touch without a contact given. Resistances in series come out exact (`fv-cht-contact`). See
+  [Conjugate heat transfer](docs/models/conjugate-heat-transfer.md#solids-that-touch).
+- **A condition for the outside of a solid** (**Where nothing touches it**, `solid.outside`): convection, a
+  temperature or a heat flux wherever neither the fluid nor another solid touches it, such as the outer side
+  of a pipe with the flow inside it. Without one no heat crosses there, as before.
 
 ### Changed
+- Two solid parts that touch now pass heat as if they were one piece. Before, no heat crossed between them. For the
+  old result give the pair the contact *No heat crosses*.
 - **Run after a finished run asks what you want**: the same case at the next fidelity, more iterations, or to start over. Before, it gave an error about the stopping criterion.
 - **The cells a mesh will have are estimated from the mesher's own grid**: within 30 % on the six parts measured, at Draft and Standard. On a slender part the old estimate was seven times too low.
 - The advice after a run agrees with its answer. A Draft that has settled is sent on to Standard and not told off for its residuals, a small side force that still moves does not hold back a settled drag, and a run you stop during its start-up is not judged at all.
@@ -55,6 +69,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **Import STL…** is now called **Import part…**, as it takes 3MF and STEP files too.
 
 ### Fixed
+- The line for a thin wall at the end of a run gives the wall's own mean temperature. It gave the fluid's.
 - **A car or another blunt part on the default mesh no longer diverges.** Where the prism layers were crushed against the wall (at a
   wheel arch, a sharp edge, a step in the surface) a thin prism lay next to a cell hundreds of times larger, and the pressure
   between them was taken half from each. A simple car with the wind tunnel's own settings had a drag coefficient of 360 000 after the

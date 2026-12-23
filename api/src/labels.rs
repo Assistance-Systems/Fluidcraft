@@ -375,6 +375,15 @@ fn known(id: &str, p: &Value, out: Option<&Value>) -> Option<String> {
         "value.reset" => format!("make {} of {} automatic", field_words(s(p, "field")?), node_words(s(p, "node")?)),
         "value.bind" => format!("make {} of {} follow {}", field_words(s(p, "field")?), node_words(s(p, "node")?), s(p, "expression")?),
         "value.unbind" => format!("stop {} of {} following its expression", field_words(s(p, "field")?), node_words(s(p, "node")?)),
+        "solid.contact" => {
+            let both = p.get("solids")?.as_array()?;
+            let (a, b) = (quoted(both.first()?.as_str()?), quoted(both.get(1)?.as_str()?));
+            match p.get("contact").filter(|c| !c.is_null()) {
+                Some(_) => format!("set the contact between solids {a} and {b}"),
+                None => format!("make solids {a} and {b} one piece where they touch"),
+            }
+        }
+        "solid.outside" => format!("change the outside condition of solid {}", quoted(s(p, "name")?)),
         "boundary.function" => {
             let field = s(p, "field")?;
             let what = match field.strip_prefix("scalars.").and_then(|f| f.strip_suffix(".value")) {
@@ -695,6 +704,10 @@ mod tests {
         assert_eq!(function("speed", json!("value * min(t / 1 s, 1)")), "make speed of \"Inlet\" follow value * min(t / 1 s, 1)");
         assert_eq!(function("thermal.value", json!("value + 20 K * exp(-(radius / 5 cm)^2) * min(t / 1 s, 1)")), "make the heat condition of \"Inlet\" follow a function");
         assert_eq!(function("scalars.Smoke.value", Value::Null), "stop \"Smoke\" of \"Inlet\" following its function");
+        let contact = |c: Value| label("solid.contact", json!({"solids": ["Chip", "Board"], "contact": c}));
+        assert_eq!(contact(json!({"type": "resistance", "value": 1e-4})), "set the contact between solids \"Chip\" and \"Board\"");
+        assert_eq!(contact(Value::Null), "make solids \"Chip\" and \"Board\" one piece where they touch");
+        assert_eq!(label("solid.outside", json!({"name": "Chip", "condition": null})), "change the outside condition of solid \"Chip\"");
         assert_eq!(label("waves.theory", json!({"physics": "Water", "theory": null})), "change the wave theory of physics \"Water\"");
         assert_eq!(label("material.non_newtonian", json!({"material": "Blood", "non_newtonian": null})), "change the viscosity law of material \"Blood\"");
         assert_eq!(label("plot.add", json!({"type": "xy", "name": "Wake profile"})), "add plot \"Wake profile\"");

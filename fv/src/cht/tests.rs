@@ -280,3 +280,237 @@ fn a_transient_solid_heats_up_as_the_coupled_fluid_supplies_it() {
         "{gained} against {crossed}"
     );
 }
+
+// ---- solids that touch each other ----
+
+/// A solid called `name` in the box from `lo` to `hi` with `n` cells, its six sides the patches
+/// "<name>/xmin" … "<name>/zmax", each with its condition in `bcs` or open to what touches it.
+fn block(name: &str, lo: V3, hi: V3, n: [usize; 3], k: f64, source: f64, bcs: &[(&str, SolidBc)], start: f64) -> SolidRegion {
+    let mut b = BlockMesh::new(n, lo, hi);
+    let sides = ["xmin", "xmax", "ymin", "ymax", "zmin", "zmax"].map(|s| format!("{name}/{s}"));
+    for (i, s) in sides.iter().enumerate() {
+        b = b.side(i, s, PatchKind::Wall);
+    }
+    let given: Vec<(String, SolidBc)> = bcs.iter().map(|(s, bc)| (format!("{name}/{s}"), *bc)).collect();
+    let open: Vec<String> = sides.iter().filter(|s| !given.iter().any(|(g, _)| g == *s)).cloned().collect();
+    let mut s = SolidRegion::new(name, FvMesh::new(b.build().unwrap()), 2e6, [k; 3], source, start, &given).unwrap();
+    s.open(&open);
+    s
+}
+
+const INSULATED: SolidBc = SolidBc::Adiabatic;
+
+/// The four sides along x of a slab that carry no heat.
+fn along() -> [(&'static str, SolidBc); 4] {
+    ["ymin", "ymax", "zmin", "zmax"].map(|s| (s, INSULATED))
+}
+
+/// Mean temperature and heat out (W) of patch `name` of solid `k`.
+fn on_patch(cht: &Cht, k: usize, name: &str) -> (f64, f64) {
+    let s = &cht.solids[k];
+    let i = s.m.mesh.patches().iter().position(|p| p.name == name).unwrap();
+    let ni = s.m.n_internal();
+    let faces = s.boundary_heat(&[i]);
+    let t = faces.iter().map(|(f, _)| s.t.boundary[f - ni]).sum::<f64>() / faces.len() as f64;
+    (t, faces.iter().map(|x| x.1).sum())
+}
+
+#[test]
+fn two_solids_in_series_have_the_exact_temperatures_and_the_jump_between_them() {
+    // 0.1 m of fluid (k = 1) held at 400 K, 0.05 m of a first solid (k = 5), a joint of
+    // R″ = 0.01 m²·K/W, 0.03 m of a second (k = 2), cooled by h = 50 to 290 K. No two meshes match.
+    let (lf, la, lb, ka, kb, r, h) = (0.1, 0.05, 0.03, 5.0, 2.0, 0.01, 50.0);
+    let mut flow = fluid(lf, [10, 3, 2], 400.0, 300.0);
+    let first = {
+        let mut s = solid(lf, la, [7, 2, 3], ka, 0.0, INSULATED, 300.0);
+        s.open(&["Block/back".into()]);
+        s
+    };
+    let mut bcs = along().to_vec();
+    bcs.push(("xmax", SolidBc::Convection { h, ambient: 290.0 }));
+    let x = lf + la;
+    let second = block("Second", [x, 0.0, 0.0], [x + lb, WIDTH, DEPTH], [5, 4, 5], kb, 0.0, &bcs, 300.0);
+    let mut cht = Cht::new(RHO_CP, 0);
+    cht.add_solid(&mut flow, first, &[SHARED.into()]).unwrap();
+    cht.add_solid(&mut flow, second, &[]).unwrap();
+    let c = cht.connect(&flow, &|a, b| if (a, b) == ("Block", "Second") { r } else { panic!("{a} {b}") }).unwrap();
+    assert_eq!(c.anew, [true, true]);
+    assert_eq!(c.notes, ["solids Block and Second touch over 24.0 cm², with a contact resistance of 1.000e-2 m²·K/W"]);
+    assert!((cht.contacts[0].area() - AREA).abs() < 1e-9 * AREA);
+    cht.start(&mut flow);
+    iterate(&mut flow, &mut cht, 400);
+    let q = (400.0 - 290.0) / (lf + la / ka + r + lb / kb + 1.0 / h);
+    let near = |what: &str, got: f64, want: f64, tolerance: f64| assert!((got - want).abs() < tolerance, "{what}: {got} against {want}");
+    let t0 = 400.0 - q * lf;
+    let t1 = t0 - q * la / ka;
+    let t2 = t1 - q * r;
+    for t in wall_temperatures(&flow) {
+        near("the fluid's wall", t, t0, 1e-7);
+    }
+    near("the first solid's side of the joint", on_patch(&cht, 0, "Block/back").0, t1, 1e-7);
+    near("the second's", on_patch(&cht, 1, "Second/xmin").0, t2, 1e-7);
+    near("the cooled side", on_patch(&cht, 1, "Second/xmax").0, 290.0 + q / h, 1e-7);
+    // one heat flow all the way through, and the same number on either side of the joint
+    let w = q * AREA;
+    near("through the joint", cht.contacts[0].heat_flow(), w, 1e-8 * w);
+    near("out of the first solid", on_patch(&cht, 0, "Block/back").1, w, 1e-8 * w);
+    near("into the second", on_patch(&cht, 1, "Second/xmin").1, -w, 1e-8 * w);
+    near("out at the back", on_patch(&cht, 1, "Second/xmax").1, w, 1e-8 * w);
+}
+
+#[test]
+fn two_halves_in_perfect_contact_are_one_solid() {
+    // a bar with heat made in it, held at 300 K at one end and cooled on its far one, whole and in
+    // two halves whose faces match: the same temperature in every cell, after one solve
+    let (l, k, q) = (0.08, 3.0, 5e4);
+    let cold = ("xmin", SolidBc::Temperature(300.0));
+    let film = ("xmax", SolidBc::Convection { h: 20.0, ambient: 280.0 });
+    let mut flow = fluid(0.01, [2, 1, 1], 300.0, 300.0);
+    let mut run = |parts: Vec<SolidRegion>| {
+        let mut cht = Cht::new(RHO_CP, 0);
+        for s in parts {
+            cht.add_solid(&mut flow, s, &[]).unwrap();
+        }
+        cht.connect(&flow, &|_, _| 0.0).unwrap();
+        cht.start(&mut flow);
+        cht.solve_solids(&flow);
+        cht
+    };
+    let at = |x0: f64, x1: f64, n: usize, name: &str, end: &[(&str, SolidBc)]| {
+        let bcs = [&along()[..], end].concat();
+        block(name, [1.0 + x0, 0.0, 0.0], [1.0 + x1, WIDTH, DEPTH], [n, 4, 3], k, q, &bcs, 300.0)
+    };
+    let whole = run(vec![at(0.0, l, 16, "Bar", &[cold, film])]);
+    let halves = run(vec![at(0.0, 0.5 * l, 8, "Left", &[cold]), at(0.5 * l, l, 8, "Right", &[film])]);
+    assert!(whole.contacts.is_empty() && halves.contacts.len() == 1);
+    assert_eq!(halves.contacts[0].overlap.pairs.len(), 12, "the faces match one to one");
+    // (cells by x: the block's numbering runs along x first)
+    let line = |s: &SolidRegion| s.t.cells.iter().take(s.m.n_cells() / 12).copied().collect::<Vec<_>>();
+    let (one, two) = (line(&whole.solids[0]), [line(&halves.solids[0]), line(&halves.solids[1])].concat());
+    assert_eq!(one.len(), two.len());
+    for (a, b) in one.iter().zip(&two) {
+        assert!((a - b).abs() < 1e-8, "{a} against {b}");
+    }
+    // the heat made leaves at the two ends
+    let made = q * l * AREA;
+    let out = on_patch(&halves, 0, "Left/xmin").1 + on_patch(&halves, 1, "Right/xmax").1;
+    assert!((out / made - 1.0).abs() < 1e-9, "{out} W of {made} W");
+}
+
+#[test]
+fn a_small_part_on_a_large_one_passes_its_heat_through_the_area_they_share() {
+    // a chip of 20 × 20 mm that makes 8 W on a board of 60 × 40 mm, off its middle; the chip's
+    // other sides are insulated and the board is held at 300 K underneath, so all 8 W cross the
+    // joint. The chip's edges fall inside the board's cells.
+    let (r, w) = (5e-4, 8.0);
+    let chip_volume = 0.02 * 0.02 * 0.005;
+    let closed = ["xmin", "xmax", "ymin", "ymax", "zmax"].map(|s| (s, INSULATED));
+    let chip = block("Chip", [1.012, 0.007, 0.01], [1.032, 0.027, 0.015], [7, 7, 4], 100.0, w / chip_volume, &closed, 300.0);
+    let sides = ["xmin", "xmax", "ymin", "ymax"].map(|s| (s, INSULATED));
+    let board = block("Board", [1.0, 0.0, 0.0], [1.06, 0.04, 0.01], [22, 15, 5], 20.0, 0.0, &[&sides[..], &[("zmin", SolidBc::Temperature(300.0))]].concat(), 300.0);
+    let mut flow = fluid(0.01, [2, 1, 1], 300.0, 300.0);
+    let mut cht = Cht::new(RHO_CP, 0);
+    // (the order they come in does not matter)
+    cht.add_solid(&mut flow, board, &[]).unwrap();
+    cht.add_solid(&mut flow, chip, &[]).unwrap();
+    let c = cht.connect(&flow, &|_, _| r).unwrap();
+    let area = cht.contacts[0].area();
+    assert!((area / 4e-4 - 1.0).abs() < 0.01, "{area} m² against 4 cm²");
+    // (the area is sampled: 4.0 cm² to three figures or nearly)
+    let [touch, bare] = &c.notes[..] else { panic!("{:?}", c.notes) };
+    assert!(touch.starts_with("solids Board and Chip touch over 4.0") && touch.ends_with(" cm², with a contact resistance of 5.000e-4 m²·K/W"), "{touch}");
+    assert!(bare.starts_with("solid Board: 83% of its surface (20.0 cm²) touches neither"), "{bare}");
+    cht.start(&mut flow);
+    cht.solve_solids(&flow);
+    assert!((cht.contacts[0].heat_flow() / -w - 1.0).abs() < 1e-9, "{} W from the board to the chip", cht.contacts[0].heat_flow());
+    let (_, down) = on_patch(&cht, 0, "Board/zmin");
+    assert!((down / w - 1.0).abs() < 1e-9, "{down} W");
+    // the jump across the joint is the resistance's, over the area
+    let (chip_side, _) = on_patch(&cht, 1, "Chip/zmin");
+    let s = &cht.solids[0];
+    let (ni, centres) = (s.m.n_internal(), s.m.mesh.face_centres());
+    let under: Vec<f64> = s.m.mesh.patch("Board/zmax").unwrap().faces().filter(|&f| (centres[f][0] - 1.022).abs() < 0.009 && (centres[f][1] - 0.017).abs() < 0.009).map(|f| s.t.boundary[f - ni]).collect();
+    let board_side = under.iter().sum::<f64>() / under.len() as f64;
+    let jump = w * r / 4e-4;
+    assert!((chip_side - board_side - jump).abs() < 0.06 * jump, "{chip_side} above {board_side}: {jump} K expected");
+    // and the chip is hotter than anything else
+    assert!(cht.solids[1].mean_temperature() > chip_side);
+}
+
+#[test]
+fn an_insulating_joint_passes_no_heat_and_the_outside_condition_holds_where_nothing_touches() {
+    // two blocks in a row between 400 K and convection to 300 K: with a joint that no heat
+    // crosses, the first stays at 400 K and the second at 300 K
+    let hot = ("xmin", SolidBc::Temperature(400.0));
+    let first = block("Hot", [1.0, 0.0, 0.0], [1.05, WIDTH, DEPTH], [5, 3, 2], 10.0, 0.0, &[&along()[..], &[hot]].concat(), 350.0);
+    // the second's far side has no condition of its own: it is the outside's
+    let mut second = block("Cold", [1.05, 0.0, 0.0], [1.1, WIDTH, DEPTH], [4, 2, 3], 10.0, 0.0, &along(), 350.0);
+    second.outside = SolidBc::Convection { h: 25.0, ambient: 300.0 };
+    let mut flow = fluid(0.01, [2, 1, 1], 300.0, 300.0);
+    let mut cht = Cht::new(RHO_CP, 0);
+    cht.add_solid(&mut flow, first, &[]).unwrap();
+    cht.add_solid(&mut flow, second, &[]).unwrap();
+    let c = cht.connect(&flow, &|_, _| f64::INFINITY).unwrap();
+    assert_eq!(c.notes, [
+        "solids Hot and Cold touch over 24.0 cm², and no heat crosses there",
+        "solid Cold: the condition for its outside holds on 50% of its surface (24.0 cm²)",
+    ]);
+    let run = |cht: &mut Cht, flow: &mut Simple| {
+        cht.start(flow);
+        for _ in 0..3 {
+            cht.solve_solids(flow);
+        }
+    };
+    run(&mut cht, &mut flow);
+    assert_eq!(cht.contacts[0].heat_flow(), 0.0);
+    for (k, t) in [(0, 400.0), (1, 300.0)] {
+        assert!(cht.solids[k].t.cells.iter().all(|x| (x - t).abs() < 1e-8), "{:?}", cht.solids[k].t.cells);
+    }
+    // the same blocks in perfect contact: q = ΔT / (L/k + 1/h) all the way
+    cht.connect(&flow, &|_, _| 0.0).unwrap();
+    run(&mut cht, &mut flow);
+    let w = 100.0 / (0.1 / 10.0 + 1.0 / 25.0) * AREA;
+    for (what, got) in [("in", -on_patch(&cht, 0, "Hot/xmin").1), ("across", cht.contacts[0].heat_flow()), ("out", on_patch(&cht, 1, "Cold/xmax").1)] {
+        assert!((got / w - 1.0).abs() < 1e-9, "{what}: {got} W against {w} W");
+    }
+}
+
+#[test]
+fn two_bodies_brought_together_meet_at_the_temperature_of_their_effusivities() {
+    // two bodies too thick to feel their far ends, at 400 K and 300 K, brought together at t = 0:
+    // the surface they share takes T = (e_a T_a + e_b T_b) / (e_a + e_b) at once and keeps it, with
+    // e = √(k ρ c_p) (Incropera & DeWitt, §5.7, two semi-infinite solids in contact), and the heat
+    // that has crossed grows as 2 √(t/π) ΔT e_a e_b / (e_a + e_b)
+    let (l, n) = (0.05, 100);
+    let (ka, kb): (f64, f64) = (40.0, 10.0);
+    let mut flow = fluid(0.01, [2, 1, 1], 300.0, 300.0);
+    let mut cht = Cht::new(RHO_CP, 0);
+    let a = block("A", [1.0 - l, 0.0, 0.0], [1.0, 0.01, 0.01], [n, 1, 1], ka, 0.0, &[&along()[..], &[("xmin", INSULATED)]].concat(), 400.0);
+    let b = block("B", [1.0, 0.0, 0.0], [1.0 + l, 0.01, 0.01], [n, 1, 1], kb, 0.0, &[&along()[..], &[("xmax", INSULATED)]].concat(), 300.0);
+    let rho_cp = a.rho_cp;
+    cht.add_solid(&mut flow, a, &[]).unwrap();
+    cht.add_solid(&mut flow, b, &[]).unwrap();
+    cht.connect(&flow, &|_, _| 0.0).unwrap();
+    cht.start(&mut flow);
+    // (α = 2e-5 and 5e-6 m²/s: 5 s reach 4 √(α t) = 40 mm into the first)
+    let (dt, steps) = (0.05, 100);
+    let mut crossed = 0.0;
+    for _ in 0..steps {
+        cht.begin_step(dt, TimeScheme::Euler);
+        cht.solve_solids(&flow);
+        crossed += cht.contacts[0].heat_flow() * dt;
+    }
+    let (ea, eb) = ((ka * rho_cp).sqrt(), (kb * rho_cp).sqrt());
+    let exact = (ea * 400.0 + eb * 300.0) / (ea + eb);
+    for (k, name) in [(0, "A/xmax"), (1, "B/xmin")] {
+        let (t, _) = on_patch(&cht, k, name);
+        assert!((t - exact).abs() < 0.05, "{name}: {t} K against {exact} K");
+    }
+    let t = dt * steps as f64;
+    let heat = 2.0 * (t / std::f64::consts::PI).sqrt() * 100.0 * ea * eb / (ea + eb) * 1e-4;
+    assert!((crossed / heat - 1.0).abs() < 0.02, "{crossed} J against {heat} J");
+    // what left the one is in the other
+    let content = |k: usize| cht.solids[k].rho_cp * cht.solids[k].mean_temperature() * l * 1e-4;
+    let (lost, gained) = (rho_cp * 400.0 * l * 1e-4 - content(0), content(1) - rho_cp * 300.0 * l * 1e-4);
+    assert!((lost / crossed - 1.0).abs() < 1e-6 && (gained / crossed - 1.0).abs() < 1e-6, "{lost} J, {gained} J, {crossed} J");
+}

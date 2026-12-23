@@ -28,7 +28,7 @@ pub use crate::species::{Component, DensityModel, GasProperties, ReleaseZone, Sp
 pub use crate::surface_tension::SurfaceTension;
 pub use crate::thermal::{Energy, PassiveScalar, ScalarCondition, ThermalBc, ThermalProperties, ThinWall};
 pub use crate::radiation::{Radiation, RadiationModel, SurfaceRadiation};
-pub use crate::solid::{HeatSource, Solid, SolidBc, SolidBoundary, SolidProperties, SolidShape};
+pub use crate::solid::{HeatSource, Joint, Solid, SolidBc, SolidBoundary, SolidContact, SolidProperties, SolidShape};
 
 // ------------------------------------------------------------------ materials
 
@@ -3831,6 +3831,10 @@ pub struct Setup {
     /// [`crate::solid`].
     #[serde(default, skip_serializing_if = "no_solids")]
     pub solids: ObjectList<Solid>,
+    /// The joints between solids that touch ([`crate::solid::SolidContact`]); two that are not here
+    /// pass heat where they touch as if they were one piece.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub solid_contacts: Vec<SolidContact>,
     /// Structures coupled to the flow (fluid–structure interaction).
     #[serde(default, skip_serializing_if = "ObjectList::is_empty")]
     pub fsi: ObjectList<crate::fsi::FsiCoupling>,
@@ -5796,6 +5800,19 @@ pub enum SetupEdit {
     /// them to the fluid again.
     #[serde(rename = "solid.boundary")]
     SetSolidBoundary { name: String, surfaces: Vec<String>, condition: Option<SolidBc> },
+    /// The condition where a solid part touches neither the fluid nor another solid, such as the
+    /// underside of what stands on a floor or the outside of a pipe with the fluid inside it
+    /// (temperature, heat flux, convection, adiabatic); None: no heat crosses there. For a thin
+    /// wall, the condition on its other side.
+    #[serde(rename = "solid.outside")]
+    SetSolidOutside { name: String, condition: Option<SolidBc> },
+    /// How two solids that touch pass heat to each other: `contact` is {"type": "resistance",
+    /// "value": m²·K/W}, {"type": "layer", "thickness": m, "conductivity": W/(m·K)} (thermal
+    /// paste, glue, a pad, a narrow gap of air), {"type": "insulated"} (no heat crosses) or
+    /// {"type": "perfect"} (one piece). Solids that touch pass heat as if they were one piece
+    /// until they are given a contact; None takes it away again.
+    #[serde(rename = "solid.contact")]
+    SetSolidContact { solids: [String; 2], contact: Option<Joint> },
     /// Add a fire to a physics, or replace the one of that name: a heat and smoke source with
     /// its shape (box, cylinder, sphere, or a burner on a wall boundary), heat release rate
     /// (W: constant, t-squared with growth slow/medium/fast/ultra_fast up to a peak, or a table
@@ -5979,6 +5996,8 @@ impl SetupEdit {
             SetupEdit::SetSolidMaterial { .. } => "solid.material",
             SetupEdit::SetSolidHeatSource { .. } => "solid.heat_source",
             SetupEdit::SetSolidBoundary { .. } => "solid.boundary",
+            SetupEdit::SetSolidOutside { .. } => "solid.outside",
+            SetupEdit::SetSolidContact { .. } => "solid.contact",
             SetupEdit::SetFire { .. } => "fire.set",
             SetupEdit::RemoveFire { .. } => "fire.remove",
             SetupEdit::SetReactions { .. } => "reactions.set",
@@ -7183,7 +7202,10 @@ impl Setup {
                     SetupKind::Body => del(&mut self.bodies, &name, "body")?,
                     SetupKind::Panels => del(&mut self.panels, &name, "panels")?,
                     SetupKind::Frame => del(&mut self.frames, &name, "frame")?,
-                    SetupKind::Solid => del(&mut self.solids, &name, "solid")?,
+                    SetupKind::Solid => {
+                        del(&mut self.solids, &name, "solid")?;
+                        crate::solid::contacts_follow(self, &name, None);
+                    }
                     SetupKind::Fsi => del(&mut self.fsi, &name, "FSI coupling")?,
                     SetupKind::Injector => del(&mut self.injectors, &name, "injector")?,
                     SetupKind::Boundary => {
@@ -7210,6 +7232,8 @@ impl Setup {
             SetupEdit::SetSolidMaterial { name, material, properties } => crate::solid::set_material(self, &name, &material, properties)?,
             SetupEdit::SetSolidHeatSource { name, heat_source } => crate::solid::set_heat_source(self, &name, heat_source)?,
             SetupEdit::SetSolidBoundary { name, surfaces, condition } => crate::solid::set_boundary(self, &name, surfaces, condition)?,
+            SetupEdit::SetSolidOutside { name, condition } => crate::solid::set_outside(self, &name, condition)?,
+            SetupEdit::SetSolidContact { solids, contact } => crate::solid::set_contact(self, solids, contact)?,
             SetupEdit::SetFire { physics, fire } => crate::fire::set(self, &physics, fire)?,
             SetupEdit::RemoveFire { physics, name } => crate::fire::remove(self, &physics, &name)?,
             SetupEdit::SetReactions { physics, reactions } => crate::combustion::set(self, &physics, reactions)?,
@@ -7540,6 +7564,7 @@ pub mod templates {
             panels: ObjectList::default(),
             frames: ObjectList::default(),
             solids: ObjectList::default(),
+            solid_contacts: vec![],
             fsi: ObjectList::default(),
             injectors: ObjectList::default(),
             acoustics: None,
@@ -7711,6 +7736,7 @@ pub mod templates {
             .into_iter()
             .collect(),
             solids: ObjectList::default(),
+            solid_contacts: vec![],
             fsi: ObjectList::default(),
             injectors: ObjectList::default(),
             acoustics: None,

@@ -210,6 +210,7 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.cht.interface_wall_law", "Heat between fluid and solid comes from a shortcut. Use a finer wall mesh for accuracy."),
     ("bp.cht.time_scales", "A solid takes much longer to heat up than the flow takes to settle. Your run is too short to see it."),
     ("bp.cht.material_values", "The solid's properties are outside the range of real solids. Check the numbers."),
+    ("bp.cht.perfect_contact", "Parts that touch are taken as one piece. If they are only pressed or glued together, give the joint a resistance."),
     ("bp.particles.volume_fraction", "The amount of particles doesn't match the coupling. If there are many, switch to two-way coupling."),
     ("bp.particles.time_step", "The time step is too long for the small particles. Shorten it."),
     ("bp.particles.few_parcels", "Too few particle samples to trust the shares. Use more."),

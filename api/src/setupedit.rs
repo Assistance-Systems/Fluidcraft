@@ -241,6 +241,7 @@ pub fn rename(s: &mut Setup, kind: SetupKind, name: &str, region: Option<&str>, 
         }
         SetupKind::Solid => {
             go(&mut s.solids, name, new, "solid")?;
+            fluidcraft_case::solid::contacts_follow(s, name, Some(new));
             NodePath::new(&["solids", new])
         }
         SetupKind::Fsi => {

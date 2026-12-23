@@ -477,14 +477,19 @@ pub(crate) fn err(message: impl Into<String>, node: &str, hint: &str) -> SolverE
     }
 }
 
+/// The temperature the fluid of physics `phys` starts at, K.
+fn start_temperature(phys: &fluidcraft_case::setup::Continuum) -> f64 {
+    phys.energy.as_ref().map_or(293.15, |e| e.initial_temperature)
+}
+
 /// The solids of `setup` coupled to the fluid's energy equation ([`crate::cht`]), meshed from
-/// `solids`, with what building them noted; none without solids. `initial` is the physics'
-/// starting temperature, K.
+/// `solids`, with what building them noted; none without solids. They start at the starting
+/// temperature of the physics `phys`.
 fn conjugate(
     setup: &Setup,
     flow: &mut Simple,
     heat: &Heat,
-    initial: f64,
+    phys: &fluidcraft_case::setup::Continuum,
     solids: crate::cht::case::SolidMeshes,
     overset: bool,
     pnode: &str,
@@ -509,7 +514,7 @@ fn conjugate(
     let (meshes, mut notes) = crate::cht::case::mesh_solids(setup, solids, &flow.m.mesh).map_err(|e| {
         err(e, "solids", "check that the solid's part is closed, or give the solid a smaller cell size")
     })?;
-    let (mut cht, more) = crate::cht::case::build(setup, flow, t, rho_cp, initial, meshes)
+    let (mut cht, more) = crate::cht::case::build(setup, flow, t, rho_cp, start_temperature(phys), phys.time == Time::Steady, meshes)
         .map_err(|e| err(e, "solids", "check the solid's surfaces and the walls they share with the fluid"))?;
     notes.extend(more);
     // each outer iteration takes the solids part of the way, as it does the fluid's equations
@@ -1339,8 +1344,7 @@ impl FvSolver {
             });
         }
         // the walls a solid shares with the fluid hold the temperature the coupling sets
-        let start_temperature = phys.energy.as_ref().map_or(293.15, |e| e.initial_temperature);
-        crate::cht::case::fix_interface_walls(setup, start_temperature, &mut patch_boundary);
+        crate::cht::case::fix_interface_walls(setup, start_temperature(phys), &mut patch_boundary);
         let heat = add_heat_and_scalars(&mut flow, phys, &mat, &patch_boundary, &mut functions, &node, &pnode)?;
         add_zones(&mut flow, reg, &node, &mat)?;
         crate::radiation::case::attach(&mut flow, phys, &mat, &patch_boundary, &pnode)?;
@@ -1349,7 +1353,7 @@ impl FvSolver {
             setup,
             &mut flow,
             &heat,
-            start_temperature,
+            phys,
             solids,
             !overset_patches.is_empty(),
             &pnode,
@@ -2808,6 +2812,8 @@ impl Solver for FvSolver {
         }
         // flow-split outlets, target flows and backflow at the outlets
         lines.extend(self.flow.outlet_lines(self.rho));
+        // the solids: where their heat goes and how hot they are
+        lines.extend(self.cht.iter().flat_map(|c| c.report_lines()));
         lines
     }
     fn body_loads(&self) -> Vec<BodyLoads> {

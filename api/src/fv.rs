@@ -1475,9 +1475,6 @@ fn run_solver(
         for n in solver.report_lines().into_iter().filter(|_| stepped) {
             sink(RunEvent::Note(n));
         }
-        for n in solid_heat_notes(solver.as_ref(), &case.setup).into_iter().filter(|_| stepped) {
-            sink(RunEvent::Note(n));
-        }
         if let Some(st) = rec.as_ref().and_then(|(w, _)| fluidcraft_fsi::flow::read_record(&w.dir.join("fsi.csv"))) {
             sink(RunEvent::Note(st.describe()));
         }
@@ -1682,35 +1679,6 @@ fn gas_wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>) -> O
     } else {
         format!("{what}: fits the wall-resolved k-ω SST")
     })
-}
-
-/// The heat each conducting solid gives the fluid through the surfaces they share (W, negative
-/// when the fluid heats it), with what it makes and its mean temperature, as lines for the
-/// output window. Empty without solids.
-pub fn solid_heat_notes(solver: &dyn Solver, setup: &Setup) -> Vec<String> {
-    let mut v = vec![];
-    for s in setup.solids.iter() {
-        let mut specs: Vec<ReportSpec> = s
-            .interface_surfaces(setup)
-            .into_iter()
-            .map(|f| ReportSpec { id: format!("q {f}"), quantity: ReportQuantity::SurfaceAverage { field: "Heat flow".into(), surface: f, component: 0 } })
-            .collect();
-        specs.push(ReportSpec { id: "mean".into(), quantity: ReportQuantity::VolumeAverage { field: "Temperature".into(), zone: Some(s.name.clone()), component: 0 } });
-        let got = solver.sample(&specs);
-        let q: f64 = got.iter().filter(|x| x.id.starts_with("q ")).map(|x| x.value).sum();
-        let mut line = format!("Solid {}: {q:.4} W into the fluid", s.name);
-        if let Some(h) = s.heat_source.filter(|h| h.value() != 0.0) {
-            match h {
-                fluidcraft_case::solid::HeatSource::Total { value } => line.push_str(&format!(" (it makes {value:.4} W)")),
-                fluidcraft_case::solid::HeatSource::PerVolume { value } => line.push_str(&format!(" (it makes {value:.4e} W/m³)")),
-            }
-        }
-        if let Some(t) = got.iter().find(|x| x.id == "mean") {
-            line.push_str(&format!(", mean temperature {:.2} K", t.value));
-        }
-        v.push(line);
-    }
-    v
 }
 
 /// A line when the run ended with a temperature nothing can have: below absolute zero, or no number at all. The flow can look sound all

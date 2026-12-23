@@ -243,6 +243,18 @@ impl FvMesh {
         FvMesh::prepared(mesh, region.domain.fluid == fluidcraft_case::setup::FluidSide::Inside)
     }
 
+    /// A mesh of `cells` cells of which only the addressing counts, for the matrix of several
+    /// meshes solved together ([`cht`]): internal face `f` couples cell `owner[f]` to the higher
+    /// cell `neighbour[f]`, in the order of the owners. It has no geometry.
+    pub(crate) fn addressing(cells: usize, mut owner: Vec<usize>, neighbour: Vec<usize>) -> Result<FvMesh, fluidcraft_mesh::MeshError> {
+        let ni = neighbour.len();
+        // (one boundary face, on the last cell, tells the mesh how many cells there are)
+        owner.push(cells.saturating_sub(1));
+        let end = fluidcraft_mesh::Patch { name: "end".into(), kind: PatchKind::Patch, start: ni, len: 1 };
+        let mesh = PolyMesh::new(vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], vec![vec![0, 1, 2]; ni + 1], owner, neighbour, vec![end])?;
+        Ok(FvMesh { mesh, weight: vec![], delta: vec![], face_patch: vec![0], rough: vec![], poor: false, inside: false, lsq: Default::default(), diffusion: Default::default(), neighbours: Default::default(), blocks: Default::default() })
+    }
+
     /// `mesh`, made again from the one this was prepared from (a sliding zone turned on).
     pub fn again(&self, mesh: PolyMesh) -> FvMesh {
         FvMesh::prepared(mesh, self.inside)

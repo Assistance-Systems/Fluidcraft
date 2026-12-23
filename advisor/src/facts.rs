@@ -79,6 +79,9 @@ pub struct Facts {
     /// Solids that conduct heat with the fluid (conjugate heat transfer).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub solids: Vec<SolidFacts>,
+    /// Pairs of solid parts that lie against each other and have no contact of their own, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub touching: Vec<[String; 2]>,
     /// A structure coupled to the flow (FSI).
     #[serde(default)]
     pub fsi: Option<FsiFacts>,
