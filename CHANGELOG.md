@@ -31,7 +31,7 @@ format or the command layer. The Windows package carries the newest version's no
 - **The drag of a building, a vehicle or another part that stands on the ground is no longer several times too high** where its wall layers
   meet the ground at a slant, as they do when the mesh lets the wall slope over the lowest cells. The wall law read the wind on the ground
   from outside those thin cells, at up to 1600 m/s in a wind of 8 m/s, and made turbulence to match. A block on rough ground had a drag
-  coefficient of 2.55 and has 1.06 now. Nothing warned of it. The same holds where the layers end on any other side of the wind tunnel, and
+  coefficient of 2.55 and has 1.06 now. The same holds where the layers end on any other side of the wind tunnel, and
   where crushed layers end on a heated part: a car had surface temperatures from −460 000 to 1 400 000 K. All other runs give what they gave.
 - **Standard and RNG k-ε start without runaway turbulence.** Their dissipation followed the turbulence one iteration late, so where a run
   starts the eddy viscosity could grow to 10⁹ times the viscosity of the air, with jets of 1178 m/s round a car in a wind of 30 m/s. The
@@ -39,9 +39,9 @@ format or the command layer. The Windows package carries the newest version's no
   rest where they kept moving in the last digits), and RNG k-ε on a flat plate settles in 328 iterations where it took 468.
 - **Standard and RNG k-ε come to rest round a body.** Nothing held their eddy viscosity back where the strain is strong, and on the automated
   mesh single cells came to 5·10⁷ times the viscosity of the air. The drag coefficient of a wing went between 0.29 and 1.14 for 400
-  iterations, without a warning. The eddy viscosity now stays below k/(√3 S), as in the elliptic-blending k-ε: with more, a normal stress of
-  the model could be negative (Durbin 1996). The wing settles at 0.254, as with k-ω SST. Both models make less turbulence where a stream runs
-  into a body: the friction of a flat plate comes out 0.6 to 0.8 % lower.
+  iterations and never came to rest. The eddy viscosity now stays below k/(√3 S), as in the elliptic-blending k-ε: with more, a normal
+  stress of the model could be negative (Durbin 1996). The wing settles at 0.254, as with k-ω SST. Both models make less turbulence where a
+  stream runs into a body: the friction of a flat plate comes out 0.6 to 0.8 % lower.
 - **Walls and sharp edges between the lines of the automated mesh get whole cells.** Where the cells change size along a flat wall, both ends of
   the step between them could be given the same place on it. The cells there came out a millionth the size of the ones beside them, the prism
   layers round them were crushed, and a plain building that stood half a cell off the lines diverged. Sharp edges as far off the lines were cut
