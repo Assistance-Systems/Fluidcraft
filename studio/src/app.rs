@@ -1180,6 +1180,7 @@ impl Studio {
         let mut case = self.session.case.clone();
         // the overset view meshes the solver's mesh: make it this one
         case.solver.mesh = name.to_string();
+        case.inlets_follow_the_mesh();
         let file = self.session.case_path.clone();
         let mesh = name.to_string();
         let kept = self.session.case.meshes.by_name(name).and_then(|m| m.generated.clone()).filter(|_| show == Show::Kept);
@@ -1316,7 +1317,12 @@ impl Studio {
                 match self.exec("mesh.airfoil", params) {
                     Ok(r) => {
                         let name = r["mesh"].as_str().unwrap_or_default().to_string();
-                        self.info(format!("made {name}: {} cells, {} layers, first cell {}", crate::meshstatus::count(r["cells"].as_u64().unwrap_or(0) as usize, false), r["airfoil"]["layers"], r["airfoil"]["first_cell"]));
+                        let first = fluidcraft_api::automesh::length(r["airfoil"]["first_cell"].as_f64().unwrap_or(0.0));
+                        self.info(format!(
+                            "made {name}: {} cells, {} layers, first cell {first}",
+                            crate::meshstatus::count(r["cells"].as_u64().unwrap_or(0) as usize, false),
+                            r["airfoil"]["layers"]
+                        ));
                         self.selected = NodeId::obj(Kind::Mesh, &name);
                         self.reveal = true;
                         self.generate_mesh(ctx, &name);
@@ -2529,6 +2535,11 @@ impl Studio {
         self.commanded = true;
         let r = fluidcraft_api::execute(&mut self.session, id, params).map(|o| o.json).map_err(|e| e.message);
         self.edits.rebase(&self.session.case);
+        // another mesh: what followed it
+        let another_mesh = matches!(id, "solver.use_mesh" | "solver.set" | "object.delete" | "mesh.import" | "mesh.airfoil");
+        for line in r.as_ref().ok().filter(|_| another_mesh).and_then(|r| r["notes"].as_array()).into_iter().flatten().filter_map(|l| l.as_str()) {
+            self.info(line);
+        }
         r
     }
 
