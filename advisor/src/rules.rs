@@ -3,7 +3,7 @@
 //! fix that is a command. Thresholds are the guidelines' own, rounded; where guidelines differ
 //! (ship, vehicle and building practice), the rule takes the milder value and says so.
 
-use crate::{Category, Facts, FvSource, RuleInfo, SolidFacts, SolverKind};
+use crate::{Category, Facts, FvSource, RuleInfo, SolidFacts, SolverKind, Trend};
 use fluidcraft_case::regime::{gas_mach, recommend_turbulence, Regime, INCOMPRESSIBLE_BELOW_MACH, LAMINAR_BELOW_RE, SHOCKS_FROM_MACH, TURBULENT_BELOW_SHARE};
 use fluidcraft_case::setup::{Time, Turbulence, WallTreatment};
 use fluidcraft_case::{Issue, NodePath};
@@ -2301,7 +2301,7 @@ fn physics(f: &Facts, v: &mut Vec<Issue>) {
     }
     if let Some(r) = &f.run {
         if r.steady && r.finished && p.time == Time::Steady {
-            if let Some(s) = r.settled.iter().find(|s| s.spread > 0.05 && s.drift < 0.5 * s.spread) {
+            if let Some(s) = r.settled.iter().find(|s| s.swings() && !hardly_counts(f, s)) {
                 // a force about zero swings against the case's largest load, not its own mean
                 let of = s.scale.as_ref().map_or(String::new(), |(load, _)| format!(" of \"{load}\""));
                 v.push(
@@ -3623,6 +3623,14 @@ fn autosave(f: &Facts, v: &mut Vec<Issue>) {
     }
 }
 
+/// Whether it does not matter to the result that `s` still moves: a small load beside a much
+/// larger one, moving by less than a hundredth of that, which no stopping criterion watches and
+/// which is not the value the run is made for.
+fn hardly_counts(f: &Facts, s: &crate::Settling) -> bool {
+    let wanted = f.stopping.watched.contains(&s.report) || f.stopping.suggest.as_ref().is_some_and(|x| x.0 == s.report);
+    !wanted && s.of_largest.is_some_and(|share| share * s.spread.max(s.drift) < 0.01)
+}
+
 fn convergence(f: &Facts, v: &mut Vec<Issue>) {
     let steady_fv = f.solver == SolverKind::Fv && f.physics.as_ref().is_some_and(|p| p.time == Time::Steady && !p.free_surface);
     if steady_fv && f.stopping.watched.is_empty() {
@@ -3660,13 +3668,16 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
         return;
     }
     let unsteady = v.iter().any(|i| i.rule == "bp.physics.unsteady_flow");
-    let settled = r.settled.iter().all(|s| s.spread < 0.01 && s.drift < 0.01) && !r.settled.is_empty();
+    let settled = r.settled.iter().all(|s| (s.spread < 0.01 && s.drift < 0.01) || hardly_counts(f, s)) && !r.settled.is_empty();
     if r.steady {
         if let Some((eq, orders)) = &r.residual_drop {
             if *orders < 3.0 && !unsteady {
                 let text = format!("the {eq} residual fell only {orders:.1} orders of magnitude (best practice: at least 3)");
                 v.push(if settled {
                     Issue::info("plots", format!("{text}, but the forces are flat")).rule("bp.convergence.residuals")
+                } else if r.draft {
+                    // more iterations on its coarse mesh make no result to use: Standard does
+                    Issue::info("plots", format!("{text}: a Draft stops as soon as its answer has roughly settled")).rule("bp.convergence.residuals")
                 } else {
                     Issue::warning("plots", text).rule("bp.convergence.residuals").hint("run more iterations, or check the mesh quality where the residuals stay high")
                 });
@@ -3683,13 +3694,26 @@ fn convergence(f: &Facts, v: &mut Vec<Issue>) {
             Some((load, size)) => format!(" (its mean {} is about zero beside \"{load}\", {}, so the share is of that)", short(s.mean), short(*size)),
             None => String::new(),
         };
-        if r.steady && (s.spread > 0.01 || s.drift > 0.01) {
-            v.push(
-                Issue::warning(node, format!("{}{of} still moves by {:.1} % over the last fifth of the run; a converged steady run ends flat (within 1 %)", s.report, 100.0 * s.spread.max(s.drift)))
-                    .rule("bp.convergence.settled")
-                    .hint("run more iterations, or add a stopping criterion that waits for it to settle"),
-            );
-        } else if !r.steady && s.drift > 0.02 {
+        let trend = s.trend(r.steady);
+        if hardly_counts(f, s) {
+            if trend == Trend::Changing || (r.steady && trend == Trend::Swings) {
+                let moves = 100.0 * s.spread.max(s.drift);
+                let of_load = match moves * s.of_largest.unwrap_or(1.0) {
+                    x if x < 0.1 => "less than 0.1 %".to_string(),
+                    x => format!("only {x:.1} %"),
+                };
+                let text = format!("{} still moves by {moves:.1} % over the last fifth of the run, but that is {of_load} of the case's largest load", s.report);
+                v.push(Issue::info(node, text).rule("bp.convergence.settled"));
+            }
+        } else if r.steady && trend != Trend::Settled {
+            let text =
+                format!("{}{of} still moves by {:.1} % over the last fifth of the run; a converged steady run ends flat (within 1 %)", s.report, 100.0 * s.spread.max(s.drift));
+            v.push(if r.draft {
+                Issue::info(node, text).rule("bp.convergence.settled").hint("a Draft is a quick look: run at Standard for a result to use")
+            } else {
+                Issue::warning(node, text).rule("bp.convergence.settled").hint("run more iterations, or add a stopping criterion that waits for it to settle")
+            });
+        } else if !r.steady && trend == Trend::Changing {
             v.push(
                 Issue::warning(node, format!("the mean of {}{of} still drifts by {:.1} % over the last fifth of the run: run longer before averaging", s.report, 100.0 * s.drift))
                     .rule("bp.convergence.settled"),

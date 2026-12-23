@@ -195,7 +195,7 @@ pub struct Facts {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct StaleRun {
-    /// The run's number in this session.
+    /// The run's number, as its folder and the list of saved runs have it.
     pub run: u64,
     /// What changed since it started, in words ("the mesh", "the setup").
     pub changed: Vec<String>,
@@ -835,12 +835,20 @@ pub struct StudyFacts {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct RunFacts {
-    /// It ended (stopped by its criteria or by the user).
+    /// It ended, by its criteria or stopped by the user, with a result to judge: the checks of a
+    /// run (residuals, settled forces, a flow that never settles) read this.
     pub finished: bool,
+    /// It was stopped too soon to judge its result (`finished` is false then): a flow that has
+    /// only started swings and drifts whatever it settles to.
+    #[serde(default)]
+    pub stopped_early: bool,
     /// Why it failed, if it did.
     pub failed: Option<String>,
     /// A steady (iterative) run, not one through time.
     pub steady: bool,
+    /// It ran at the Draft fidelity: a rough answer on a coarse mesh, whatever its checks say.
+    #[serde(default)]
+    pub draft: bool,
     /// Iterations or time steps done.
     pub steps: usize,
     /// The equation whose residual fell least, and by how many orders of magnitude from its
@@ -848,7 +856,7 @@ pub struct RunFacts {
     pub residual_drop: Option<(String, f64)>,
     /// How much each force or coefficient report still moves at the end.
     pub settled: Vec<Settling>,
-    /// The first cells' y+ on the walls at the end.
+    /// The first cells' y+ on the walls, once the flow has started.
     pub wall_y_plus: Option<YPlus>,
     /// Share of the wall the transition model found laminar (intermittency below 0.5), 0–1;
     /// None without the transition model.
@@ -891,6 +899,25 @@ pub struct Settling {
     /// sets the scale and its |mean|. None when the spread and drift are relative to the mean.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<(String, f64)>,
+    /// How large the load is beside the case's largest of its kind (0 to 1), when it is neither
+    /// that one nor about zero: a side force of a twentieth of the drag that moves by a twentieth
+    /// of itself moves the load by a four-hundredth. None for the drag, a result of its own
+    /// however small it is beside the lift, and for a report that is no load on the whole part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of_largest: Option<f64>,
+}
+
+/// What a report's value does at the end of a run ([`Settling::trend`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum Trend {
+    /// It stays where it is: within 1 %.
+    Settled,
+    /// It swings about a mean that stays where it is.
+    Swings,
+    /// It is still on its way to another value.
+    Changing,
 }
 
 /// A mean below this share of the case's largest load is about zero beside it: the report is
@@ -929,6 +956,24 @@ impl YPlus {
 }
 
 impl Settling {
+    /// It swings by more than 5 % about a mean that hardly drifts: in a steady run, the sign of a
+    /// flow that never settles into one state.
+    pub fn swings(&self) -> bool {
+        self.spread > 0.05 && self.drift < 0.5 * self.spread
+    }
+
+    /// Where the value stands: a converged `steady` run ends flat, a run in time may swing as
+    /// long as its mean stays.
+    pub fn trend(&self, steady: bool) -> Trend {
+        if self.spread <= 0.01 && self.drift <= 0.01 {
+            Trend::Settled
+        } else if if steady { self.swings() } else { self.drift <= 0.02 } {
+            Trend::Swings
+        } else {
+            Trend::Changing
+        }
+    }
+
     /// How a report's values `(time or step, value)` settle over the last fifth of the run.
     /// None with fewer than 10 values in that window or a zero mean.
     pub fn of(report: &str, values: &[(f64, f64)]) -> Option<Settling> {
@@ -959,7 +1004,14 @@ impl Settling {
         let span = w[w.len() - 1].0 - w[0].0;
         let load = load.filter(|(_, l)| l.is_finite() && mean.abs() < ABOUT_ZERO_SHARE * l);
         let by = load.map_or(mean.abs(), |(_, l)| l);
-        Some(Settling { report: report.to_string(), mean, spread: (hi - lo) / by, drift: (slope * span / by).abs(), scale: load.map(|(r, l)| (r.to_string(), l)) })
+        Some(Settling {
+            report: report.to_string(),
+            mean,
+            spread: (hi - lo) / by,
+            drift: (slope * span / by).abs(),
+            scale: load.map(|(r, l)| (r.to_string(), l)),
+            of_largest: None,
+        })
     }
 }
 
