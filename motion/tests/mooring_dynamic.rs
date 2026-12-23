@@ -4,14 +4,13 @@
 //!
 //! `cargo test -p fluidcraft-motion --profile fast --test mooring_dynamic`
 
+#[path = "../../fv/tests/golden/mod.rs"]
+mod golden;
+
 use fluidcraft_motion::mooring::catenary::{self, CatenaryLine};
 use fluidcraft_motion::mooring::dynamic::{Clump, DynamicLine, Env, Path};
 use fluidcraft_motion::mooring::{Line, LineKind, MooringSystem};
 use fluidcraft_motion::{v3, Kinematics, Mat3, SixDof, Vec3, NO_LOADS};
-
-/// Whether this is the platform the stored fingerprints were taken on (Linux, x86-64, glibc):
-/// other platforms' maths libraries round exp, ln, powf, sin and cos differently in the last bit.
-const REFERENCE_PLATFORM: bool = cfg!(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"));
 
 /// A fingerprint of the body's motion and the lines' tensions of a run with a catenary, a rope
 /// (spring, tension only) and a taut line holding a heaving, swaying body with gravity.
@@ -59,11 +58,7 @@ const WITHOUT_DYNAMIC_LINES: u64 = 4350494693559593761;
 fn runs_without_dynamic_lines_are_unchanged_bit_for_bit() {
     let now = fingerprint_without_dynamic_lines();
     println!("fingerprint: {now}");
-    if REFERENCE_PLATFORM {
-        assert_eq!(now, WITHOUT_DYNAMIC_LINES, "runs with catenary, spring and taut lines changed");
-    } else {
-        assert_eq!(now, fingerprint_without_dynamic_lines(), "the run does not repeat");
-    }
+    golden::check("runs with catenary, spring and taut lines", now, WITHOUT_DYNAMIC_LINES, fingerprint_without_dynamic_lines);
     let _ = NO_LOADS;
 }
 
