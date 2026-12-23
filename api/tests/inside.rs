@@ -103,6 +103,39 @@ fn the_fluid_goes_inside_an_imported_pipe_and_back() {
 }
 
 #[test]
+fn a_new_case_starts_with_the_fluid_inside_its_part() {
+    let d = folder("template");
+    // drawn in millimetres, which its size tells
+    let stl = pipe_stl(&d, "pipe.stl", 1000.0, 60.0, 50.0);
+    let mut s = Session::default();
+    run(&mut s, "case.set", json!({"speed": 3.0}));
+    let old = s.case.clone();
+    let apply = |inputs: Value| json!({ "inputs": inputs });
+    let out = run(&mut s, "template.apply", apply(json!({"template": "internal_flow", "part": stl})));
+    assert!(out.get("part_not_read").is_none() && out["notes"].to_string().contains("2 openings of part \\\"Part\\\" got a lid"), "{}", out["notes"]);
+    assert_eq!(boundaries(&s)[..2], [("Inlet".into(), vec!["Part/Opening 1".into()]), ("Outlet".into(), vec!["Part/Opening 2".into()])]);
+    assert_eq!(names(&s.case.reports), ["Pressure drop"]);
+    // water at 1 m/s through a bore 0.1 m wide
+    let flow = |s: &Session| (s.advice_facts().passage.map(|p| (p.speed, (p.diameter * 100.0).round())), s.case.tunnel_material().unwrap().name);
+    assert_eq!(flow(&s), (Some((1.0, 10.0)), "Water".to_string()));
+    // and it can run as it is
+    let ready = run(&mut s, "run.preflight", json!({}));
+    assert_eq!(ready["can_run"], true, "{ready}");
+    // one step back
+    run(&mut s, "case.undo", json!({}));
+    assert!(s.case == old);
+    // the unit, the speed and the fluid you give
+    run(&mut s, "template.apply", apply(json!({"template": "internal_flow", "part": stl, "scale": 0.0005, "speed": 12.0, "fluid": "Air"})));
+    assert_eq!(flow(&s), (Some((12.0, 5.0)), "Air".to_string()));
+    let e = execute(&mut s, "template.apply", apply(json!({"template": "internal_flow", "part": stl, "fluid": "Oil"}))).unwrap_err();
+    assert!(e.message.contains("\"Water\"") && s.case.tunnel.speed == 12.0, "{}", e.message);
+    // without its part there is nothing to be inside of: said, with what puts it right
+    let out = run(&mut s, "template.apply", apply(json!({"template": "internal_flow", "part": d.join("gone.stl")})));
+    assert!(out["part_not_read"].is_string() && out["notes"].to_string().contains("region.set") && !s.case.fluid_inside(), "{}", out["notes"]);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn lids_go_on_a_part_and_come_off_again() {
     let d = folder("lids");
     let stl = pipe_stl(&d, "pipe.stl", 1.0, 0.06, 0.05);

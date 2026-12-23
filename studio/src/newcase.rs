@@ -305,8 +305,11 @@ impl NewCaseDialog {
                 self.select(p);
             }
             ui.add_space(4.0);
-            ui.label(RichText::new("Ships, free surface, compressible flow and more: open a reference case from the examples folder. Step-by-step lessons are under Help > Tutorials.").small().weak());
-            ui.label(RichText::new("The flow around a part is meshed automatically. For the flow inside a pipe, a valve or a tank, make the case and set Where the fluid is to Inside the parts in its region.").small().weak());
+            ui.label(
+                RichText::new("Ships, free surface, compressible flow and more: open a reference case from the examples folder. Step-by-step lessons are under Help > Tutorials.")
+                    .small()
+                    .weak(),
+            );
             ui.add_space(8.0);
             ui.separator();
             match self.pick {
@@ -486,6 +489,11 @@ mod tests {
                     assert!(!is_setup_case(&s.case));
                     assert_eq!(s.case.tunnel.speed, 10.0);
                 }
+                // (the box has no openings, so it is the fluid)
+                "internal_flow" => {
+                    assert!(!is_setup_case(&s.case) && s.case.fluid_inside());
+                    assert_eq!(s.case.tunnel.speed, 1.0);
+                }
                 _ => {}
             }
         }
@@ -537,7 +545,7 @@ mod tests {
         let all = list();
         assert!(all.iter().any(|f| f.id == "free_fall_lifeboat"), "the template itself stays");
         let shown = offered(all);
-        assert!(shown.iter().any(|f| f.id == "wind_tunnel") && shown.iter().all(|f| f.id != "free_fall_lifeboat"));
+        assert_eq!(shown.iter().map(|f| f.title.as_str()).collect::<Vec<_>>(), ["Wind tunnel", "Flow inside a part"]);
     }
 
     #[test]

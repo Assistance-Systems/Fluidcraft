@@ -30,6 +30,10 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   `part.surface.close_openings`. The friction in a laminar pipe is within 0.2 % of 64/Re, straight or
   askew to the mesh, and in a turbulent one at a Reynolds number of 100 000 within 2.5 % of the measured
   one (`fv-pipe-inside-part`). See [Internal flow](docs/models/internal-flow.md).
+- **New case and the start page have a card for it, *Flow inside a part*.** Give it the pipe, the duct,
+  the valve or the tank, the speed at the inlet and the fluid: the case is ready to run, with its lids,
+  inlet and outlets in place, the pressure drop as the answer and a first picture that follows the
+  bend. Agents start it with `template.apply` and the template `internal_flow`.
 - **Laminar or turbulent by the pipe's own Reynolds number.** With the fluid inside the parts the
   automatic turbulence model is laminar below a Reynolds number of 2300 at the narrowest opening and
   k-ω SST above it, and advice (`bp.physics.passage_regime`) says when a model you picked does not fit.

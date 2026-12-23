@@ -672,13 +672,13 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "template.list",
                 true,
-                "The case templates (wind tunnel, free-fall lifeboat) with what they are for and their inputs as a form: for each input a label, the unit to show it in, a default (SI units) and a line of help.",
+                "The case templates (wind tunnel, flow inside a part, free-fall lifeboat) with what they are for and their inputs as a form: for each input a label, the unit to show it in, a default (SI units) and a line of help.",
                 template_list,
             ),
             cmd(
                 "template.apply",
                 false,
-                "Start a new case from a template with physical inputs only; FluidCraft picks the numerics. case.level sets the fidelity (run.preflight says what each one costs). A part can be an STL, 3MF or STEP file; when it cannot be read the case is made without it, and `part_not_read` says why. Stops any run. Undo brings the previous case back.",
+                "Start a new case from a template with physical inputs only; FluidCraft picks the numerics. wind_tunnel is the flow around a part, internal_flow the flow through a pipe, a duct, a valve or a tank: `notes` says which openings it found, region.inside shows which one is the inlet, and the answer is the pressure drop. case.level sets the fidelity (run.preflight says what each one costs). A part can be an STL, 3MF or STEP file; when it cannot be read the case is made without it, and `part_not_read` says why. Stops any run. Undo brings the previous case back.",
                 template_apply,
             ),
             cmd(
@@ -2361,6 +2361,11 @@ pub struct TemplateApply {
 
 fn template_apply(s: &mut Session, p: TemplateApply) -> Result<Output, ApiError> {
     let mut inputs = p.inputs;
+    // the flow inside a part starts as that part in a tunnel; then the fluid goes inside it
+    let inside = matches!(inputs, TemplateInputs::InternalFlow(_));
+    if let TemplateInputs::InternalFlow(i) = &inputs {
+        inputs = TemplateInputs::WindTunnel(i.tunnel());
+    }
     // the lifeboat names its hull's unit; a tunnel part's unit may be guessed from its size
     let mut unit_given = true;
     // a 3MF or STEP file, which carries its own unit, is imported as a part of the case
@@ -2369,7 +2374,7 @@ fn template_apply(s: &mut Session, p: TemplateApply) -> Result<Output, ApiError>
         within("scale", w.scale, 1e-9, 1e9)?;
         within("speed", w.speed, 1e-6, 1e4)?;
         if let Some(f) = w.fluid.as_deref().filter(|f| fluidcraft::model::WindTunnel::fluid_properties(f).is_none()) {
-            return Err(bad(format!("fluid \"{f}\" is not a tunnel fluid: give \"Air\", \"Water\" or \"Sea water\"")));
+            return Err(bad(format!("fluid \"{f}\" is not one of the template's: give \"Air\", \"Water\" or \"Sea water\"")));
         }
         unit_given = w.scale.is_some();
         if w.part.as_deref().is_some_and(fluidcraft::parts::file_has_unit) {
@@ -2400,6 +2405,15 @@ fn template_apply(s: &mut Session, p: TemplateApply) -> Result<Output, ApiError>
     if not_read.is_none() && matches!(&inputs, TemplateInputs::WindTunnel(w) if w.ground == Some(true)) {
         if let Err(e) = s.case.ground_parts() {
             notes.push(format!("the floor could not be put at the part: {e}"));
+        }
+    }
+    if inside {
+        match (&not_read, s.case.setup.regions.get(0).map(|r| r.name.clone())) {
+            (None, Some(region)) => match run_inside(s, "region.set", json!({"name": region, "domain": {"fluid": "inside"}})) {
+                Ok(r) => notes.extend(r.json["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string)),
+                Err(e) => notes.push(format!("the fluid could not be put inside the part: {e}")),
+            },
+            _ => notes.push("the fluid is still around the part: when the part is imported, region.set with domain {\"fluid\": \"inside\"} puts it inside".into()),
         }
     }
     let mut r = whole_case(s);

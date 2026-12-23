@@ -927,8 +927,12 @@ pub fn node_of(case: &Case, path: &str) -> Option<NodeId> {
 
 /// The node to show when nothing else is picked: the boat (the first body) of a setup case,
 /// else its first part or region; the part of a wind tunnel. A wind tunnel made of parts shows
-/// its first part in either tree.
+/// its first part in either tree. With the fluid inside the parts it is their region, which lists
+/// the openings and says which one is the inlet.
 pub fn home(case: &Case) -> NodeId {
+    if let Some(r) = case.setup.regions.get(0).filter(|r| r.domain.is_inside()) {
+        return NodeId::Setup(SetupNode::Region(r.name.clone()));
+    }
     if !is_setup_case(case) {
         return tunnel_part(case);
     }
@@ -2203,6 +2207,10 @@ mod tests {
         assert!(!NodeId::Setup(SetupNode::Part("Ball".into())).exists(&c), "not also as a setup part");
         assert_eq!(part_node(&c), ball);
         assert_eq!(home(&c), ball);
+        // with the fluid inside it, the region that lists its openings
+        let mut inside = c.clone();
+        inside.setup.regions.0[0].domain = fluidcraft_case::setup::Domain::inside();
+        assert_eq!((part_node(&inside), home(&inside)), (ball.clone(), NodeId::Setup(SetupNode::Region("Tunnel".into()))));
         assert_eq!(node_of(&c, "geometry/parts/Ball"), Some(ball.clone()));
         assert_eq!(node_of(&c, "geometry/Ball"), Some(ball), "the setup part's own path");
         // its surface, in the Surfaces folder under it

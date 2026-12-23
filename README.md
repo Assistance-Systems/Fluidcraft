@@ -209,8 +209,9 @@ or the macOS build for Apple silicon or Intel (untested). No compilation is need
    publisher for a signed Windows release is **ASSISTANCE SYSTEMS AS**.
 3. Start Studio and click the example **Wind past a ball** on the start page, then press **Run**:
    the velocity field and the drag update live. The [first-run tutorial](docs/tutorials/00-first-run.md)
-   walks through it in ten minutes. For your own part, choose **New case**, pick the **Wind tunnel**
-   template and give it an STL file.
+   walks through it in ten minutes. For your own part, choose **New case** and give it an STL, 3MF or
+   STEP file: **Wind tunnel** for the flow around it, **Flow inside a part** for a pipe, a duct, a
+   valve or a tank.
 4. To check the installation, run one of the `Quick test` files in the `tests\` folder. The
    `validation\` folder reruns published benchmarks, and `documentation\` holds the user guide.
 

@@ -97,6 +97,7 @@ pub(crate) fn frictionless_ground(r: &Region) -> Option<&Boundary> {
 pub fn template_list() -> Vec<(&'static str, &'static str)> {
     vec![
         ("wind_tunnel", "A part in a wind or water tunnel: forces, drag and lift at a steady speed. Inputs: part file, unit, speed, fluid."),
+        ("internal_flow", "The flow through a pipe, a duct, a valve or a tank, and the pressure drop it takes. Inputs: part file, unit, speed at the inlet, fluid."),
         (
             "free_fall_lifeboat",
             "A free-fall lifeboat dropped from its rail into calm water: free surface, gravity and a body free to move. Inputs: hull file, mass, CG, inertia, drop height, rail exit speed and angle.",
@@ -112,7 +113,48 @@ pub enum TemplateInputs {
     /// A part in a wind or water tunnel. Inputs left out keep their defaults; change them
     /// later with case.set and geometry.import.
     WindTunnel(WindTunnel),
+    /// The flow inside a part: a pipe, a duct, a valve or a tank. Every opening of the part gets a
+    /// lid; the first from low to high x is the inlet, the others are outlets.
+    InternalFlow(InternalFlow),
     FreeFallLifeboat(Lifeboat),
+}
+
+/// The inputs of the template for the flow inside a part.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct InternalFlow {
+    /// The part the fluid is inside, drawn with its walls, or the fluid itself as a closed part: an
+    /// STL file, or a 3MF or STEP file, which carries its own unit (a STEP file is read by
+    /// SolidCraft, when that is installed).
+    pub part: std::path::PathBuf,
+    /// Factor from an STL file's units to metres (0.001 for millimetres); when left out, a part
+    /// larger than 20 units is taken to be in millimetres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    /// Speed at the inlet, m/s ([`InternalFlow::SPEED`] when left out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    /// The fluid, a material of the library: "Water" (when left out), "Sea water" or "Air".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fluid: Option<String>,
+}
+
+impl InternalFlow {
+    /// The speed (m/s) and the fluid of a pipe when they are left out.
+    pub const SPEED: f64 = 1.0;
+    pub const FLUID: &'static str = "Water";
+
+    /// The part, its speed and its fluid as a tunnel's: what the case is until the fluid goes
+    /// inside the part.
+    pub fn tunnel(&self) -> WindTunnel {
+        WindTunnel {
+            part: Some(self.part.clone()),
+            scale: self.scale,
+            speed: Some(self.speed.unwrap_or(Self::SPEED)),
+            fluid: Some(self.fluid.clone().unwrap_or_else(|| Self::FLUID.into())),
+            ground: None,
+        }
+    }
 }
 
 /// The inputs of the wind-tunnel template. Every one may be left out.
@@ -1108,6 +1150,7 @@ impl Case {
     /// A new case from a template.
     pub fn from_template(t: &TemplateInputs) -> Case {
         match t {
+            TemplateInputs::InternalFlow(i) => Case::from_template(&TemplateInputs::WindTunnel(i.tunnel())),
             TemplateInputs::WindTunnel(w) => {
                 let mut o = TunnelOpts::default();
                 if let Some(p) = &w.part {
@@ -1398,6 +1441,19 @@ mod tests {
         let inlet = serde_json::to_value(&c.setup.regions.get(0).unwrap().boundaries.by_name("Inlet").unwrap().kind).unwrap();
         assert_eq!(inlet["speed"], 30.0);
         assert_eq!(serde_json::to_value(TemplateInputs::WindTunnel(WindTunnel::default())).unwrap(), serde_json::json!({"template": "wind_tunnel"}));
+    }
+
+    #[test]
+    fn the_flow_inside_a_part_starts_as_that_part_in_a_tunnel() {
+        let from = |j: serde_json::Value| serde_json::from_value::<TemplateInputs>(j).map(|t| Case::from_template(&t));
+        let tunnel = |c: &Case| (c.tunnel.stl.display().to_string(), c.tunnel.scale, c.tunnel.speed, c.tunnel_material().map(|m| m.name));
+        // left out they are a pipe's, not a car's
+        let c = from(serde_json::json!({"template": "internal_flow", "part": "pipe.stl"})).unwrap();
+        assert_eq!(tunnel(&c), ("pipe.stl".into(), 1.0, InternalFlow::SPEED, Some(InternalFlow::FLUID.into())));
+        let c = from(serde_json::json!({"template": "internal_flow", "part": "duct.stl", "scale": 0.001, "speed": 8.0, "fluid": "Air"})).unwrap();
+        assert_eq!(tunnel(&c), ("duct.stl".into(), 0.001, 8.0, Some("Air".into())));
+        // there is no inside without a part
+        assert!(from(serde_json::json!({"template": "internal_flow"})).unwrap_err().to_string().contains("part"));
     }
 
     /// A pipe in a file of its own, with lids on its ends.

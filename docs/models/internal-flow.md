@@ -19,8 +19,11 @@ lattice Boltzmann solver runs the flow around parts only.
 
 ## Setting it up
 
-**In Studio.** Import the part, select its region and set **Where the fluid is** to *Inside the
-parts* (or right-click the region > *Where the fluid is*). In one undo step this
+**In Studio.** Pick **Flow inside a part** under **File > New case** or on the start page, give it the
+part, the speed at the inlet and the fluid, and press **Create**. The case opens on its region, which
+lists the openings and says which one is the inlet. In a case you have already, import the part,
+select its region and set **Where the fluid is** to *Inside the parts* (or right-click the region >
+*Where the fluid is*). Either way, in one undo step this
 
 * puts a lid on every opening of the part, each a surface of its own (`Pipe/Opening 1`, …),
 * makes one opening the velocity inlet, normal to it (the first from low to high x, unless a surface
@@ -39,14 +42,16 @@ wall to close it. *Around the parts* takes you back; the lids stay until you tak
 **With commands** (the API and the MCP server take the same):
 
 ```json
+{"command": "template.apply", "inputs": {"template": "internal_flow", "part": "elbow.stl", "scale": 0.001, "speed": 2.0, "fluid": "Water"}}
 {"command": "region.set", "name": "Tunnel", "domain": {"fluid": "inside"}}
 {"command": "region.inside"}
 {"command": "part.surface.close_openings", "part": "Pipe"}
 {"command": "part.surface.close_openings", "part": "Pipe", "remove": true}
 ```
 
-`region.inside` lists the openings (surface, boundary, middle, normal, area, hydraulic diameter) and
-the size of the fluid. **In the case file** the region has `domain = { fluid = "inside" }`, and the
+`template.apply` starts a new case, `region.set` moves the fluid of the case you have. `region.inside`
+lists the openings (surface, boundary, middle, normal, area, hydraulic diameter) and the size of the
+fluid. **In the case file** the region has `domain = { fluid = "inside" }`, and the
 part's lids are one of its `surface_ops`: `{ op = "close_openings", name = "Opening" }`.
 
 ## What counts as fluid
@@ -89,11 +94,14 @@ both are the diameter of a round pipe, and twice the gap between two plates.
 
 | Row of the mesh | Automatic, inside the parts |
 |---|---|
-| Base size | D / 16 |
+| Base size | D / 16; D / 8 at the fidelity Draft, D / 32 at Final |
 | Gap refinement | 8 cells across a passage narrower than that, and across every opening |
 | First layer thickness | from the target y+ and the friction of a smooth pipe at the opening where the flow is fastest: u_τ = U √(f / 8), with f = 64 / Re of a laminar flow or Petukhov's (0.790 ln Re − 1.64)⁻² |
 | Wake refinement | none |
 | New refinement zones | 0.5 D in radius |
+
+**When it stops.** At a [fidelity](../user-guide.md#a-run-from-start-to-answer) a steady run stops when
+the pressure drop stays within 1 % (Draft), 0.5 % (Standard) or 0.2 % (Final) over 100 iterations.
 
 **Laminar or turbulent.** The Reynolds number is that of the passages, Re = U D_o / ν at the opening
 where the flow is fastest. Flow in a pipe stays laminar below about 2300 and is turbulent above about

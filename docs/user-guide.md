@@ -34,8 +34,10 @@ Use the **Workspace** button at the start of the ribbon or **View > Workspace** 
 
 Studio remembers the workspace between sessions. **View > Layout** still controls split views.
 
-Start with **File > New case**, or a card on the start page: pick the part (an STL, 3MF or STEP
-file), the speed and the fluid, and press **Create**. The dialog shows how large the part becomes,
+Start with **File > New case**, or a card on the start page: **Wind tunnel** for the flow around a
+part, **Flow inside a part** for the flow through a pipe, a duct, a valve or a tank and the pressure
+drop it takes ([Internal flow](models/internal-flow.md)). Pick the part (an STL, 3MF or STEP file),
+the speed and the fluid, and press **Create**. The dialog shows how large the part becomes,
 so a file in millimetres read as metres is seen before the case is made. Then pick a
 [fidelity](#a-run-from-start-to-answer) and press **Run**. **Import part** (or a file dropped on the
 window) adds parts later. It takes one or more STL,
@@ -94,6 +96,10 @@ the run found and how far it has settled.
 | **Draft** | a rough answer in minutes: check the set-up and see trends | cells twice the Standard size; a steady run stops when the drag stays within 1 % over 100 iterations, after 500 at most | 16 cells across the part, 2 flow-throughs |
 | **Standard** | a usable answer | a base size of a quarter of the part's length; within 0.5 %, after 2000 at most | 32 cells across the part, 3 flow-throughs |
 | **Final** | numbers you hand over | cells half the Standard size; within 0.2 %, after 2000 at most | 48 cells across the part, 4 flow-throughs |
+
+With the [fluid inside the parts](models/internal-flow.md) the Standard base size is a sixteenth of
+the fluid's hydraulic diameter, and the pressure drop takes the drag's place: a steady run stops when
+it has settled, and it is the answer in the box.
 
 A finite-volume run in time takes as many flow-throughs as the lattice's. With a base size, cells
 or a run length of your own the fidelity reads *Custom*. A block mesh or an imported mesh has the

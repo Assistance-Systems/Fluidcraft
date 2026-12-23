@@ -72,7 +72,8 @@ pub fn velocity_plane(kind: &SceneKind, set: &FieldSet, inside: bool) -> Option<
 
 /// The velocity plane that shows a run from its start: the one from above, or the one from the side
 /// when only that goes through the part, whose box is `size`. On a road the middle of the domain
-/// lies far above a car, and the plane from above shows nothing of it.
+/// lies far above a car, and the plane from above shows nothing of it. With the fluid inside the
+/// parts it is the plane that cuts them the longest way, so that a bent pipe shows from end to end.
 pub fn live_scene(case: &Case, size: Option<[f64; 3]>) -> Option<&Scene> {
     let scene = |k: SceneKind| case.scenes.iter().find(|s| s.kind == k);
     let sides = case.setup.regions.get(0).map(|r| &r.domain).zip(size).map(|(d, size)| {
@@ -81,7 +82,8 @@ pub fn live_scene(case: &Case, size: Option<[f64; 3]>) -> Option<&Scene> {
     });
     let through = |a: usize| sides.is_none_or(|(d, size)| (d[a][1] - d[a][0]).abs() <= size[a]);
     let (above, side) = (scene(SceneKind::VelocityHorizontal), scene(SceneKind::VelocityVertical));
-    if through(2) || !through(1) {
+    let from_above = if case.fluid_inside() { size.is_none_or(|s| s[2] <= s[1]) } else { through(2) || !through(1) };
+    if from_above {
         above.or(side)
     } else {
         side.or(above)
@@ -1121,6 +1123,13 @@ mod tests {
         assert_eq!(name(&case, size), "Velocity, Z section");
         case.scenes.0.clear();
         assert!(live_scene(&case, size).is_none());
+        // inside a pipe it is the plane its bend lies in, and a straight one is seen from above
+        let mut pipe = Case::default();
+        pipe.setup.regions.0[0].domain = Domain::inside();
+        assert_eq!(name(&pipe, Some([0.13, 0.06, 0.13])), "Velocity, Y section");
+        assert_eq!(name(&pipe, Some([0.13, 0.13, 0.06])), "Velocity, Z section");
+        assert_eq!(name(&pipe, Some([1.0, 0.06, 0.06])), "Velocity, Z section");
+        assert_eq!(name(&pipe, None), "Velocity, Z section");
     }
 
     #[test]
