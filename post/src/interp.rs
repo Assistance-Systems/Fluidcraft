@@ -9,8 +9,10 @@
 //! * Polyhedral mesh: each point gets the inverse-distance average of the drawn cells around it,
 //!   each cell's value first carried to the point with the cell's least-squares gradient. That
 //!   makes linear fields exact on any mesh, distorted or not. Inside the flow the result is kept
-//!   within the values of the cells around the point, so it never overshoots. Face centres get the
-//!   same treatment from the one or two cells of the face.
+//!   within the values of the cells around the point, so it never overshoots. At the boundary it
+//!   may go past them, as a linear field does, and there [`Slope::over`] keeps out the gradients
+//!   that say nothing about the point. Face centres get the same treatment from the one or two
+//!   cells of the face.
 //!
 //! **Values at a point.**
 //! * Lattice: trilinear between the eight cell centres around the point, the weights shared out
@@ -186,6 +188,45 @@ impl<const N: usize> Default for Lsq<N> {
     }
 }
 
+/// How a cell's value changes around its centre, per component: its gradient, the most the cell
+/// differs from a neighbour the gradient was made from, and the most the gradient misses one by.
+#[derive(Clone, Copy, Debug)]
+pub struct Slope<const N: usize> {
+    gradient: [V3; N],
+    most: [f64; N],
+    misfit: [f64; N],
+}
+
+impl<const N: usize> Default for Slope<N> {
+    fn default() -> Self {
+        Slope { gradient: [[0.0; 3]; N], most: [0.0; N], misfit: [0.0; N] }
+    }
+}
+
+/// The neighbours it takes to tell a gradient that holds from one that does not: it gives back
+/// three whatever they are.
+const JUDGES: usize = 4;
+
+impl<const N: usize> Slope<N> {
+    /// The change of component `k` over `d`, from the cell's centre to one of its points. What
+    /// the gradient misses a neighbour by grows as the square of the distance, the change as the
+    /// distance: it is followed as long as the change is the greater, and past that the cell's
+    /// own value stands. A linear field it gives back exactly, and it is followed anywhere.
+    ///
+    /// A prism cell squeezed at an edge has a neighbour almost on top of it. The difference
+    /// between the two, carried to a corner hundreds of times further away, gave 6000 m/s beside
+    /// a car in a wind of 30; it misses the other neighbours by as much.
+    #[inline]
+    fn over(&self, k: usize, d: V3) -> f64 {
+        let change = dot(self.gradient[k], d);
+        if change.abs() * self.misfit[k] <= self.most[k] * self.most[k] {
+            change
+        } else {
+            0.0
+        }
+    }
+}
+
 fn det3(m: &[[f64; 3]; 3]) -> f64 {
     m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
 }
@@ -256,56 +297,70 @@ impl<const N: usize> Lsq<N> {
     }
 }
 
-/// Least-squares gradient of each component of the cell values of a polyhedral zone, from the
-/// drawn face neighbours, widened to the cells around the cell's points where the face
-/// neighbours do not span three directions. Zero for cells not drawn, without a value, or where
-/// `need` is false.
-pub fn gradients<const N: usize>(mask: &[CellType], mesh: &PolyMesh, topo: &Topology, cells: &[[f64; N]], need: Option<&[bool]>) -> Vec<[V3; N]> {
+/// Least-squares gradient of each component of the cell values of a polyhedral zone, and how well
+/// it holds, from the drawn face neighbours, widened to the cells around the cell's points where
+/// the face neighbours do not span three directions or are too few to judge the gradient by. Zero
+/// for cells not drawn, without a value or beside a drawn cell without one, or where `need` is
+/// false.
+pub fn slopes<const N: usize>(mask: &[CellType], mesh: &PolyMesh, topo: &Topology, cells: &[[f64; N]], need: Option<&[bool]>) -> Vec<Slope<N>> {
     let cc = mesh.cell_centres();
     let (own, nb) = (mesh.owner(), mesh.neighbour());
     let ni = nb.len();
     let ok = |c: usize| drawn(mask, c) && finite(&cells[c]);
+    let gap = |c: usize| drawn(mask, c) && !finite(&cells[c]);
+    let gaps = (0..mesh.n_cells()).into_par_iter().any(gap);
     (0..mesh.n_cells())
         .into_par_iter()
-        .map(|c| {
+        .map_init(Vec::new, |around: &mut Vec<usize>, c| {
             if need.is_some_and(|n| !n[c]) || !ok(c) {
-                return [[0.0; 3]; N];
+                return Slope::default();
+            }
+            let at_points = || mesh.cell_faces(c).iter().flat_map(|&f| mesh.face(f)).flat_map(|&p| topo.cells_of(p)).map(|&n| n as usize);
+            // y⁺ and wall shear live in the cells at the walls only: nothing says how they change
+            // away from the wall, and the wall's points have such cells all around
+            if gaps && at_points().any(gap) {
+                return Slope::default();
             }
             let (xc, vc) = (cc[c], cells[c]);
-            let mut acc = Lsq::<N>::default();
-            for &f in mesh.cell_faces(c) {
-                if f < ni {
-                    let n = if own[f] == c { nb[f] } else { own[f] };
-                    if ok(n) {
-                        acc.add(sub(cc[n], xc), &cells[n], &vc);
-                    }
+            let fit = |around: &[usize]| {
+                let mut acc = Lsq::<N>::default();
+                for &n in around {
+                    acc.add(sub(cc[n], xc), &cells[n], &vc);
                 }
-            }
-            if !acc.spans() {
-                acc = Lsq::default();
-                let mut around: Vec<u32> = vec![];
-                for &f in mesh.cell_faces(c) {
-                    for &p in mesh.face(f) {
-                        around.extend_from_slice(topo.cells_of(p));
-                    }
-                }
+                acc
+            };
+            around.clear();
+            around.extend(mesh.cell_faces(c).iter().filter(|&&f| f < ni).map(|&f| if own[f] == c { nb[f] } else { own[f] }).filter(|&n| ok(n)));
+            let mut acc = fit(around);
+            if around.len() < JUDGES || !acc.spans() {
+                around.clear();
+                around.extend(at_points());
                 around.sort_unstable();
                 around.dedup();
-                for n in around {
-                    let n = n as usize;
-                    if n != c && ok(n) {
-                        acc.add(sub(cc[n], xc), &cells[n], &vc);
-                    }
+                around.retain(|&n| n != c && ok(n));
+                acc = fit(around);
+            }
+            let mut slope = Slope { gradient: acc.solve(), ..Slope::default() };
+            for &n in around.iter() {
+                let d = sub(cc[n], xc);
+                for k in 0..N {
+                    let differs = cells[n][k] - vc[k];
+                    slope.most[k] = slope.most[k].max(differs.abs());
+                    slope.misfit[k] = slope.misfit[k].max((dot(slope.gradient[k], d) - differs).abs());
                 }
             }
-            acc.solve()
+            if around.len() < JUDGES {
+                // no change past what the cells differ by
+                slope.misfit = slope.most;
+            }
+            slope
         })
         .collect()
 }
 
 /// Values at the points of a polyhedral zone (NaN where no drawn cell with a value touches the
 /// point, or where `need` is false); see the module notes.
-pub fn poly_point_values<const N: usize>(mask: &[CellType], mesh: &PolyMesh, topo: &Topology, cells: &[[f64; N]], grads: &[[V3; N]], need: Option<&[bool]>) -> Vec<[f64; N]> {
+pub fn poly_point_values<const N: usize>(mask: &[CellType], mesh: &PolyMesh, topo: &Topology, cells: &[[f64; N]], slopes: &[Slope<N>], need: Option<&[bool]>) -> Vec<[f64; N]> {
     let (pts, cc) = (mesh.points(), mesh.cell_centres());
     (0..mesh.n_points())
         .into_par_iter()
@@ -328,7 +383,7 @@ pub fn poly_point_values<const N: usize>(mask: &[CellType], mesh: &PolyMesh, top
                 let w = topo.point_weight[i];
                 let d = sub(x, cc[c]);
                 for k in 0..N {
-                    acc[k] += w * (cells[c][k] + dot(grads[c][k], d));
+                    acc[k] += w * (cells[c][k] + slopes[c].over(k, d));
                     lo[k] = lo[k].min(cells[c][k]);
                     hi[k] = hi[k].max(cells[c][k]);
                 }
@@ -351,7 +406,7 @@ pub fn poly_point_values<const N: usize>(mask: &[CellType], mesh: &PolyMesh, top
 /// Values at the face centres of a polyhedral zone, from the drawn cells of each face carried
 /// there with their gradients and kept within the values of the face's points and cells (NaN
 /// where `need` is false or the face has no drawn cell).
-pub fn poly_face_values<const N: usize>(mask: &[CellType], mesh: &PolyMesh, cells: &[[f64; N]], grads: &[[V3; N]], points: &[[f64; N]], need: Option<&[bool]>) -> Vec<[f64; N]> {
+pub fn poly_face_values<const N: usize>(mask: &[CellType], mesh: &PolyMesh, cells: &[[f64; N]], slopes: &[Slope<N>], points: &[[f64; N]], need: Option<&[bool]>) -> Vec<[f64; N]> {
     let (fc, cc) = (mesh.face_centres(), mesh.cell_centres());
     let (own, nb) = (mesh.owner(), mesh.neighbour());
     (0..mesh.n_faces())
@@ -373,7 +428,7 @@ pub fn poly_face_values<const N: usize>(mask: &[CellType], mesh: &PolyMesh, cell
                 let d = sub(x, cc[c]);
                 let w = 1.0 / norm(d).max(1e-300);
                 for k in 0..N {
-                    acc[k] += w * (cells[c][k] + dot(grads[c][k], d));
+                    acc[k] += w * (cells[c][k] + slopes[c].over(k, d));
                     lo[k] = lo[k].min(cells[c][k]);
                     hi[k] = hi[k].max(cells[c][k]);
                 }
@@ -539,9 +594,9 @@ pub fn corners<const N: usize>(zone: &Zone, cells: &[[f64; N]], need_points: Opt
                 }),
                 _ => None,
             };
-            let grads = gradients(&zone.mask, mesh, &topo, cells, need_grad.as_deref());
-            let points = poly_point_values(&zone.mask, mesh, &topo, cells, &grads, need_points);
-            let faces = if faces { poly_face_values(&zone.mask, mesh, cells, &grads, &points, need_faces) } else { vec![] };
+            let slopes = slopes(&zone.mask, mesh, &topo, cells, need_grad.as_deref());
+            let points = poly_point_values(&zone.mask, mesh, &topo, cells, &slopes, need_points);
+            let faces = if faces { poly_face_values(&zone.mask, mesh, cells, &slopes, &points, need_faces) } else { vec![] };
             Corners { points, faces }
         }
     }
@@ -964,6 +1019,99 @@ pub(crate) mod tests {
             for (p, v) in pts.iter().zip(&pv) {
                 assert!((v - linear(*p)).abs() < 1e-9, "{p:?}: {v} vs {}", linear(*p));
             }
+        }
+    }
+
+    /// On every shape of cell, however stretched: a gradient that is right is followed anywhere.
+    #[test]
+    fn a_linear_field_is_exact_on_every_shape_of_cell() {
+        use fluidcraft_mesh::block::CellShape;
+        for shape in [CellShape::Hex, CellShape::Tet, CellShape::Prism, CellShape::Poly] {
+            for (distortion, grading) in [(0.0, [1.0; 3]), (0.3, [1.0; 3]), (0.45, [1.0; 3]), (0.3, [8.0, 1.0, 0.125]), (0.0, [50.0, 1.0, 0.02])] {
+                let mesh = Arc::new(BlockMesh::new([8, 7, 6], [0.0; 3], [1.0, 0.8, 0.6]).distort(distortion).grading(grading).shape(shape).build().unwrap());
+                let mask = vec![CellType::Active; mesh.n_cells()];
+                let topo = topology(&mesh);
+                for a in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 1.0], [2.0, -3.0, 0.5], [-0.3, 0.7, 1.0]] {
+                    let cells: Vec<[f64; 1]> = mesh.cell_centres().iter().map(|x| [dot(a, *x)]).collect();
+                    let points = poly_point_values(&mask, &mesh, &topo, &cells, &slopes(&mask, &mesh, &topo, &cells, None), None);
+                    for (x, v) in mesh.points().iter().zip(&points) {
+                        assert!((v[0] - dot(a, *x)).abs() < 1e-9, "{shape:?}, distorted {distortion}, graded {grading:?}, {a:?}: {} at {x:?}, not {}", v[0], dot(a, *x));
+                    }
+                }
+            }
+        }
+    }
+
+    /// A curved field is as right at the boundary as with every gradient followed all the way, and
+    /// gets there with the square of the cell size.
+    #[test]
+    fn a_smooth_field_keeps_its_accuracy_at_the_boundary() {
+        use fluidcraft_mesh::block::CellShape;
+        let f = |x: V3| (3.0 * x[0]).sin() * (2.0 * x[1]).cos() * (1.0 + x[2] * x[2]);
+        for shape in [CellShape::Hex, CellShape::Tet, CellShape::Prism, CellShape::Poly] {
+            let errors = [1, 2].map(|n| {
+                let mesh = Arc::new(BlockMesh::new([8 * n, 7 * n, 6 * n], [0.0; 3], [1.0, 0.8, 0.6]).distort(0.3).shape(shape).build().unwrap());
+                let mask = vec![CellType::Active; mesh.n_cells()];
+                let topo = topology(&mesh);
+                let cells: Vec<[f64; 1]> = mesh.cell_centres().iter().map(|x| [f(*x)]).collect();
+                let judged = slopes(&mask, &mesh, &topo, &cells, None);
+                let followed: Vec<Slope<1>> = judged.iter().map(|s| Slope { misfit: [0.0], ..*s }).collect();
+                [&judged, &followed].map(|s| {
+                    let points = poly_point_values(&mask, &mesh, &topo, &cells, s, None);
+                    let at_boundary: Vec<f64> = (0..mesh.n_points()).filter(|p| topo.on_boundary(*p)).map(|p| (points[p][0] - f(mesh.points()[p])).abs()).collect();
+                    at_boundary.iter().sum::<f64>() / at_boundary.len() as f64
+                })
+            });
+            for [judged, followed] in errors {
+                assert!(judged < 1.01 * followed, "{shape:?}: {judged:.2e}, not {followed:.2e}");
+            }
+            assert!(errors[1][0] < errors[0][0] / 3.5, "{shape:?}: {errors:?}");
+        }
+    }
+
+    /// y⁺ has a value in the cells at the walls only, and the walls' points stay within those
+    /// around them.
+    #[test]
+    fn a_field_in_the_wall_cells_only_stays_within_them() {
+        use fluidcraft_mesh::block::CellShape;
+        for shape in [CellShape::Hex, CellShape::Tet, CellShape::Prism, CellShape::Poly] {
+            let mesh = Arc::new(BlockMesh::new([6, 5, 5], [0.0; 3], [1.0, 0.8, 0.6]).distort(0.4).grading([4.0, 1.0, 0.25]).shape(shape).build().unwrap());
+            let mask = vec![CellType::Active; mesh.n_cells()];
+            let topo = topology(&mesh);
+            let ni = mesh.neighbour().len();
+            let cells: Vec<[f64; 1]> = (0..mesh.n_cells())
+                .map(|c| {
+                    let x = mesh.cell_centres()[c];
+                    [if mesh.cell_faces(c).iter().any(|&f| f >= ni) { (7.0 * x[0]).sin() + (9.0 * x[1] * x[2]).cos() } else { f64::NAN }]
+                })
+                .collect();
+            let points = poly_point_values(&mask, &mesh, &topo, &cells, &slopes(&mask, &mesh, &topo, &cells, None), None);
+            for p in (0..mesh.n_points()).filter(|p| topo.on_boundary(*p)) {
+                let around = || topo.cells_of(p).iter().map(|&c| cells[c as usize][0]).filter(|v| v.is_finite());
+                let (lo, hi) = (around().fold(f64::MAX, f64::min), around().fold(f64::MIN, f64::max));
+                assert!((lo - 1e-12..=hi + 1e-12).contains(&points[p][0]), "{shape:?}, point {p}: {} not within {lo}..{hi}", points[p][0]);
+            }
+        }
+    }
+
+    /// A cell around another, their centres almost in the same place, as layers squeezed at an
+    /// edge have them: what the two differ by over that hair's breadth is not carried out to the
+    /// corners.
+    #[test]
+    fn a_cell_almost_on_top_of_another_says_nothing_about_corners_far_away() {
+        let corners = |lo: V3, hi: V3| [0, 1, 2, 3, 4, 5, 6, 7].map(|i| [0, 1, 2].map(|a| if i >> a & 1 == 0 { lo[a] } else { hi[a] }));
+        // the sides of a box, normals out of it
+        let sides = |at: usize| [[0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3], [0, 2, 3, 1], [4, 5, 7, 6]].map(|f| f.map(|i| at + i).to_vec());
+        let points = [corners([-0.5 + 1e-4, -0.5, -0.5], [0.5 + 1e-4, 0.5, 0.5]), corners([-1.0; 3], [1.0; 3])].concat();
+        let patch = fluidcraft_mesh::Patch { name: "wall".into(), kind: fluidcraft_mesh::PatchKind::Wall, start: 6, len: 6 };
+        let mesh = Arc::new(PolyMesh::new(points, [sides(0), sides(8)].concat(), [[0; 6], [1; 6]].concat(), vec![1; 6], vec![patch]).unwrap());
+        let mask = vec![CellType::Active; 2];
+        let topo = topology(&mesh);
+        let cells = [[30.0], [20.0]];
+        let values = poly_point_values(&mask, &mesh, &topo, &cells, &slopes(&mask, &mesh, &topo, &cells, None), None);
+        assert!(norm(sub(mesh.cell_centres()[0], mesh.cell_centres()[1])) < 2e-4);
+        for (x, v) in mesh.points().iter().zip(&values) {
+            assert!((20.0..=30.0).contains(&v[0]), "{} at {x:?}", v[0]);
         }
     }
 
