@@ -391,6 +391,48 @@ fn a_sea_mesh_run_is_not_told_to_make_a_first_prism_layer_thinner() {
     assert!(!i.message.contains("make the first prism layer"), "{}", i.message);
 }
 
+/// A house on rough ground needs no prism layers. Its owner says so, and the wall y+ of the run is
+/// not held against the case a second time.
+#[test]
+fn a_mesh_without_prism_layers_is_told_once() {
+    let mut f = fv(Turbulence::KOmegaSst, 10.0);
+    let mesh =
+        |none: bool| FvMesh { mesh: "Automated mesh".into(), source: FvSource::Automated, automated_alternative: None, layers: Some(PlannedLayers { none, ..Default::default() }) };
+    f.run = Some(RunFacts { finished: true, wall_y_plus: YPlus::of(&[32.0, 900.0, 911.0, 7700.0], WallTreatment::AllYPlus.y_plus_range()), ..Default::default() });
+    f.fv_mesh = Some(mesh(false));
+    let wall = |f: &Facts| advise(f).into_iter().filter(|i| i.rule == "bp.mesh.wall_y_plus" || i.rule == "bp.mesh.prism_layers").collect::<Vec<_>>();
+    let layered = wall(&f);
+    assert_eq!((layered.len(), layered[0].severity), (1, Severity::Warning), "{layered:?}");
+    assert!(layered[0].message.ends_with("beyond the log layer; make the first prism layer thinner"), "{}", layered[0].message);
+
+    f.fv_mesh = Some(mesh(true));
+    let bare = wall(&f);
+    let warnings: Vec<&str> = bare.iter().filter(|i| i.severity == Severity::Warning).map(|i| i.rule.as_str()).collect();
+    assert_eq!((bare.len(), &warnings[..]), (2, &["bp.mesh.prism_layers"][..]), "{bare:?}");
+    let y = bare.iter().find(|i| i.rule == "bp.mesh.wall_y_plus").unwrap();
+    assert!(y.message.contains("(median 911.00)") && y.message.ends_with("beyond the log layer; the mesh has no prism layers, so these are its surface cells"), "{}", y.message);
+    let reason = Accepted { rule: "bp.mesh.prism_layers".into(), node: "meshes/Automated mesh".into(), reason: "rough ground and sharp edges".into() };
+    assert!(apply_accepted(bare, &[reason]).iter().all(|i| i.severity == Severity::Info));
+}
+
+/// "Make them thinner or thicker" leaves the reader to find out which.
+#[test]
+fn the_plain_words_on_the_wall_say_which_way() {
+    let mut f = fv(Turbulence::KOmegaSst, 10.0);
+    let mut words = |treatment: WallTreatment, y: &[f64]| {
+        f.physics.as_mut().unwrap().wall_treatment = treatment;
+        f.run = Some(RunFacts { finished: true, wall_y_plus: YPlus::of(y, treatment.y_plus_range()), ..Default::default() });
+        plain_for(advise(&f).iter().find(|i| i.rule == "bp.mesh.wall_y_plus").unwrap()).unwrap()
+    };
+    let (thick, thin) = (words(WallTreatment::AllYPlus, &[500.0; 4]), words(WallTreatment::WallFunctions, &[8.0; 4]));
+    assert!(thick.contains("too thick") && thick.ends_with("Make the first prism layer thinner."), "{thick}");
+    assert!(thin.contains("too thin") && thin.contains("Make the first prism layer thicker"), "{thin}");
+    // a wall the automatic treatment handles is no fault
+    let handled = words(WallTreatment::AllYPlus, &[60.0, 70.0, 80.0, 310.0]);
+    assert!(handled.starts_with("The cells next to the wall are thick enough to blur"), "{handled}");
+    assert!(plain("bp.mesh.wall_y_plus").unwrap().contains("thinner or thicker"));
+}
+
 fn heated(buoyancy: bool, t_hot: f64, speed: f64) -> Facts {
     let mut f = fv(Turbulence::KOmegaSst, speed);
     let mut e = fluidcraft_case::setup::Energy::at(288.15);
@@ -2433,7 +2475,7 @@ fn a_temperature_is_judged_by_how_far_it_has_gone() {
     // one that stays where it started settles too: it moves by a hundredth of a kelvin
     let still: Vec<(f64, f64)> = (0..100).map(|k| (k as f64, 293.15 + 0.005 * (k as f64).sin())).collect();
     assert_eq!(Settling::of_temperature("Room", &still, 293.15).unwrap().trend(true), Trend::Settled);
-    assert_eq!([0.004, 0.123, 3.14, 31.4].map(crate::kelvin), ["less than 0.01 K", "0.12 K", "3.1 K", "31 K"]);
+    assert_eq!([0.004, 0.123, 3.12, 31.2].map(crate::kelvin), ["less than 0.01 K", "0.12 K", "3.1 K", "31 K"]);
 
     // told in kelvin at the end of a steady run; one that still warms up in a run in time is what
     // that run is for
