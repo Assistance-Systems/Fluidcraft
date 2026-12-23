@@ -1,4 +1,4 @@
-FluidCraft 0.13.0  (22 December 2026)
+FluidCraft 0.13.0  (24 December 2026)
 ====================================
 
 Available in this alpha
@@ -38,6 +38,15 @@ Rerun finite-volume cases on automated meshes from 0.12.0 or earlier.
 - A grid that does not fit in memory and a damaged mesh or STL file give a
   message instead of closing the program. A failed save keeps the old case
   file, and a run says so when its results could not be written.
+- A renamed wind tunnel follows its new speed, and porous media, fans and other
+  zones in it stay when you change its speed, fluid or part.
+- A run starts at the speed you set, also when you chose the fluid first.
+- A building in a wind profile gets k-omega SST when FluidCraft chooses the
+  model.
+- With a value for each surface on one report, the reports below it show their
+  own numbers in the HTML report, the CSV export and parameter studies.
+- A case file no longer names the folder it was made in when the part lies
+  beside it.
 
 Experimental and off by default
 -------------------------------

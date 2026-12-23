@@ -9,7 +9,7 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
-## [0.13.0] – 2026-12-22
+## [0.13.0] – 2026-12-24
 
 ### Available in this alpha
 
