@@ -2963,6 +2963,7 @@ impl TwoPhase {
             None => div,
         };
         let total: f64 = self.flux.iter().map(|f| f.abs()).sum::<f64>() * 0.5 + 1e-300;
+        // once a cell's speed is no number, so is the largest (`f64::max` would leave it out)
         let max_speed = (0..n)
             .map(|c| {
                 (0..3)
@@ -2970,7 +2971,7 @@ impl TwoPhase {
                     .sum::<f64>()
                     .sqrt()
             })
-            .fold(0.0, f64::max);
+            .fold(0.0, |most: f64, v| if most.is_nan() || most >= v { most } else { v });
         self.pressure_iterations_total += p_iters as u64;
         StepReport {
             time: self.time,

@@ -1418,6 +1418,9 @@ fn run_solver(
         if let Some(n) = roughness_note(solver.fields()).filter(|_| stepped) {
             sink(RunEvent::Note(n));
         }
+        if let Some(n) = temperature_note(solver.fields()).filter(|_| stepped) {
+            sink(RunEvent::Note(n));
+        }
         // what the physics zones report: pressure drops, net drag and lift, rotor torque and power
         for n in solver.report_lines().into_iter().filter(|_| stepped) {
             sink(RunEvent::Note(n));
@@ -1660,6 +1663,30 @@ pub fn solid_heat_notes(solver: &dyn Solver, setup: &Setup) -> Vec<String> {
     v
 }
 
+/// A line when the run ended with a temperature nothing can have: below absolute zero, or no number at all. The flow can look sound all
+/// the same, as it does not feel its temperature unless the density or the buoyancy follows it. `None` when all of them can be.
+fn temperature_note(fields: &dyn FieldSource) -> Option<String> {
+    (0..fields.zones().len()).find_map(|zone| {
+        fields.names(zone).iter().filter(|f| f.unit == "K" && f.name.starts_with("Temperature")).find_map(|f| {
+            let t = fields.cell_values(zone, &f.name)?;
+            let bad = t.iter().filter(|t| t.is_nan() || **t < 0.0).count();
+            // the coldest, or the first without a number
+            let c = t.iter().position(|t| t.is_nan()).or_else(|| (0..t.len()).min_by(|&a, &b| t[a].total_cmp(&t[b]))).filter(|_| bad > 0)?;
+            let place = match fields.mesh_view(zone) {
+                fluidcraft_case::field::MeshView::Poly { mesh, .. } => mesh.cell_centres().get(c).map(|[x, y, z]| format!(" at ({x:.4}, {y:.4}, {z:.4}) m")),
+                _ => None,
+            }
+            .unwrap_or_default();
+            let what = if t[c].is_nan() { "is no number".to_string() } else { format!("falls to {:.1} K", t[c]) };
+            Some(format!(
+                "{} {what}{place}, in {bad} of {} cells: nothing is colder than 0 K, so the heat of this run is wrong. Check that the temperatures you gave are in kelvin, that the walls do not take out more heat than the flow brings, and the mesh near that point",
+                f.name,
+                t.len()
+            ))
+        })
+    })
+}
+
 /// The roughness Reynolds number k_s⁺ of the rough walls at the end of a run, as a line for the
 /// output window: its range and regime, and a note when most rough faces stayed hydraulically
 /// smooth (k_s⁺ below 2.25: the grains hide in the viscous sublayer). `None` without rough walls.
@@ -1796,6 +1823,45 @@ mod tests {
         fn boundary_values(&self, _zone: usize, name: &str) -> Option<Cow<'_, [f64]>> {
             (name == "Wall y+").then(|| Cow::Borrowed(&self.0[..]))
         }
+    }
+
+    /// A solver's fields with temperatures on a row of cells of 1 m, and nothing else.
+    struct Temperatures(Vec<f64>, fluidcraft_mesh::PolyMesh);
+
+    impl Temperatures {
+        fn new(t: &[f64]) -> Temperatures {
+            Temperatures(t.to_vec(), fluidcraft_mesh::block::BlockMesh::new([t.len(), 1, 1], [0.0; 3], [t.len() as f64, 1.0, 1.0]).build().unwrap())
+        }
+    }
+
+    impl FieldSource for Temperatures {
+        fn zones(&self) -> Vec<ZoneInfo> {
+            vec![ZoneInfo { name: "Air".into(), cells: self.0.len() }]
+        }
+        fn names(&self, _zone: usize) -> Vec<FieldInfo> {
+            let f = |name: &str, unit: &str| FieldInfo { name: name.into(), unit: unit.into(), components: 1 };
+            vec![f("Pressure", "Pa"), f("Temperature", "K")]
+        }
+        fn cell_values(&self, _zone: usize, name: &str) -> Option<Cow<'_, [f64]>> {
+            (name == "Temperature").then(|| Cow::Borrowed(&self.0[..]))
+        }
+        fn cell_mask(&self, _zone: usize) -> Cow<'_, [CellType]> {
+            Cow::Borrowed(&[])
+        }
+        fn mesh_view(&self, _zone: usize) -> MeshView<'_> {
+            MeshView::Poly { mesh: &self.1, transform: Default::default() }
+        }
+    }
+
+    /// Nothing is colder than 0 K: a run that ends with such a temperature, or with one that is no number, says where.
+    #[test]
+    fn a_temperature_nothing_can_have_is_told() {
+        assert_eq!(temperature_note(&Temperatures::new(&[293.15, 0.0, 800.0])), None);
+        assert_eq!(temperature_note(&WallYPlus(vec![1.0])), None, "a run without temperatures");
+        let n = temperature_note(&Temperatures::new(&[293.15, -4.0, -12.34, 300.0])).unwrap();
+        assert!(n.starts_with("Temperature falls to -12.3 K at (2.5000, 0.5000, 0.5000) m, in 2 of 4 cells"), "{n}");
+        let n = temperature_note(&Temperatures::new(&[293.15, f64::NAN, -5.0])).unwrap();
+        assert!(n.starts_with("Temperature is no number at (1.5000, 0.5000, 0.5000) m, in 2 of 3 cells"), "{n}");
     }
 
     /// A case whose physics runs k-ω SST with wall treatment `w`.

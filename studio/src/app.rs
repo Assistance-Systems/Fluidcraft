@@ -1622,7 +1622,7 @@ impl Studio {
                     run.finished = Some((true, "error".into()));
                     run.summary = format!("could not start: {e}");
                     // a diverged steady run: open Solver > Numerics at the row the hint names
-                    if e.contains("momentum_relaxation") {
+                    if e.contains("momentum_relaxation") || e.contains("energy_relaxation") {
                         self.solution.show_numerics = true;
                         self.show_properties(NodeId::Solver);
                     }

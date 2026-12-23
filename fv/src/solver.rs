@@ -1808,43 +1808,54 @@ impl FvSolver {
         v
     }
 
-    fn check_finite(&self) -> Result<(), SolverError> {
-        let bad = (0..self.flow.m.n_cells())
-            .find(|&c| !(self.flow.p.cells[c].is_finite() && (0..3).all(|i| self.flow.u[i].cells[c].is_finite())));
-        match bad {
-            None => Ok(()),
-            Some(c) => {
-                let mut e = SolverError {
-                    node: Some(NodePath("solvers/solver".into())),
-                    cell: Some((0, c)),
-                    position: Some(self.flow.m.mesh.cell_centres()[c]),
-                    hint: Some(if self.transient {
-                        format!("set a shorter Time step on the physics ({}, value.set, field time_step), or check the mesh quality near this point", self.physics_node)
-                    } else {
-                        format!(
-                            "lower Momentum under-relaxation (now {}) under Solver > Numerics (value.set on solvers/solver, field momentum_relaxation), or check the mesh quality near this point",
-                            self.flow.settings.alpha_u
-                        )
-                    }),
-                    ..SolverError::new("the flow diverged")
-                };
-                if self.transient {
-                    // half the time step the run was taking
-                    if let (Some(t), false) = (&self.flow.transient, self.physics_node.is_empty()) {
-                        let dt = fluidcraft_case::solver::two_digits(t.dt / 2.0);
-                        e = e.with_fix(format!("Halve the time step to {dt} s and run again"), "value.set", serde_json::json!({"node": self.physics_node, "field": "time_step", "value": dt}));
-                    }
-                } else {
-                    // half the momentum under-relaxation, down to 0.1
-                    let alpha = self.flow.settings.alpha_u;
-                    let lower = fluidcraft_case::solver::two_digits(alpha / 2.0).max(0.1);
-                    if lower < alpha {
-                        e = e.with_fix(format!("Lower the momentum under-relaxation to {lower} and run again"), "value.set", serde_json::json!({"node": "solvers/solver", "field": "momentum_relaxation", "value": lower}));
-                    }
-                }
-                Err(e)
+    /// An error once the run has diverged: a cell whose pressure is no number or whose velocity no flow can have ([`crate::sane`]), or a
+    /// temperature, a gas or another transported quantity that is no number.
+    fn check_diverged(&self) -> Result<(), SolverError> {
+        let flow = &self.flow;
+        let velocity = |c: usize| [0, 1, 2].map(|i| flow.u[i].cells[c]);
+        // what diverged, the cell, and the under-relaxation that steadies it
+        let (what, c, (label, field, now)) = if let Some(c) = (0..flow.m.n_cells()).find(|&c| !(flow.p.cells[c].is_finite() && crate::sane(velocity(c)))) {
+            let speed = fluidcraft_mesh::geom::norm(velocity(c));
+            let reached = if speed.is_finite() && !crate::sane(velocity(c)) { format!(": its speed reached {speed:.1e} m/s") } else { String::new() };
+            (format!("the flow diverged{reached}"), c, ("Momentum", "momentum_relaxation", flow.settings.alpha_u))
+        } else if let Some((s, c)) = flow.scalars.iter().find_map(|s| s.field.cells.iter().position(|v| !v.is_finite()).map(|c| (s, c))) {
+            let name = if s.spec.name == "T" { "temperature" } else { &s.spec.name };
+            (format!("the {name} diverged"), c, ("Energy", "energy_relaxation", flow.scalar_relax))
+        } else {
+            return Ok(());
+        };
+        let mut e = SolverError {
+            node: Some(NodePath("solvers/solver".into())),
+            cell: Some((0, c)),
+            position: Some(flow.m.mesh.cell_centres()[c]),
+            hint: Some(if self.transient {
+                format!("set a shorter Time step on the physics ({}, value.set, field time_step), or check the mesh quality near this point", self.physics_node)
+            } else {
+                format!(
+                    "lower {label} under-relaxation (now {now}) under Solver > Numerics (value.set on solvers/solver, field {field}), or check the mesh quality near this point"
+                )
+            }),
+            ..SolverError::new(what)
+        };
+        if self.transient {
+            // half the time step the run was taking
+            if let (Some(t), false) = (&flow.transient, self.physics_node.is_empty()) {
+                let dt = fluidcraft_case::solver::two_digits(t.dt / 2.0);
+                e = e.with_fix(
+                    format!("Halve the time step to {dt} s and run again"),
+                    "value.set",
+                    serde_json::json!({"node": self.physics_node, "field": "time_step", "value": dt}),
+                );
+            }
+        } else {
+            // half the under-relaxation, down to 0.1
+            let lower = fluidcraft_case::solver::two_digits(now / 2.0).max(0.1);
+            if lower < now {
+                let title = format!("Lower the {} under-relaxation to {lower} and run again", label.to_lowercase());
+                e = e.with_fix(title, "value.set", serde_json::json!({"node": "solvers/solver", "field": field, "value": lower}));
             }
         }
+        Err(e)
     }
 
     /// Value of field `name` component `k` in cell `c` (SI units).
@@ -2331,7 +2342,7 @@ impl Solver for FvSolver {
         #[cfg(not(feature = "gpu"))]
         let device_ahead = false;
         if !device_ahead {
-            self.check_finite()?;
+            self.check_diverged()?;
         }
         // Steady: one iteration per pseudo step. Transient: until the step has converged.
         // the solids' temperatures too, when the run has conducting solids
@@ -2345,7 +2356,11 @@ impl Solver for FvSolver {
         #[cfg(feature = "gpu")]
         {
             // the host sees the fields of the step just made: read back, then the device's time moves on with the host's
+            let unseen = self.gpu.ahead;
             self.gpu_pull();
+            if unseen {
+                self.check_diverged()?;
+            }
             if self.transient {
                 if let Some(g) = self.gpu.dev.as_mut() {
                     let _ = g.end_step();
@@ -2591,6 +2606,10 @@ impl Solver for FvSolver {
         w.extend(crate::mixture::case::warnings(&self.flow));
         if let Some(f) = &self.film {
             w.extend(f.lock().notes.iter().cloned());
+        }
+        // and a flow that cannot be, once there is one
+        if self.steps > 0 {
+            w.extend(crate::sanity::excess(&self.flow));
         }
         w
     }

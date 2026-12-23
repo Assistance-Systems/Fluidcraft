@@ -790,8 +790,11 @@ impl TwoFluid {
         let div = crate::ops::divergence(&self.m, &self.flux);
         let vol = self.m.mesh.cell_volumes();
         st.continuity = div.iter().zip(vol).map(|(d, v)| (d * dt / v).abs()).fold(0.0, f64::max);
-        if let Some(c) = (0..self.m.n_cells()).find(|&c| !(self.p.cells[c].is_finite() && self.uc_at(c).iter().chain(self.ud_at(c).iter()).all(|x| x.is_finite()))) {
+        if let Some(c) = (0..self.m.n_cells()).find(|&c| !(self.p.cells[c].is_finite() && crate::sane(self.uc_at(c)) && crate::sane(self.ud_at(c)))) {
             return Err(format!("the Eulerian solution diverged in cell {c}"));
+        }
+        if let Some(c) = self.heat.as_ref().and_then(|h| (0..h.tc.len()).find(|&c| !(h.tc[c].is_finite() && h.td[c].is_finite()))) {
+            return Err(format!("the temperature of the Eulerian solution diverged in cell {c}"));
         }
         self.last = st;
         Ok(st)

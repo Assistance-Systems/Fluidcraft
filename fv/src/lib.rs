@@ -87,6 +87,7 @@ pub mod periodic;
 pub mod phase_change;
 pub mod porous;
 pub mod properties;
+pub mod sanity;
 pub mod scalar;
 pub mod scale_resolving;
 pub mod sea_mesh;
@@ -109,6 +110,7 @@ pub use constraint::CellConstraint;
 pub use field::{Bc, ScalarField};
 pub use fluidcraft_mesh::{PatchKind, PolyMesh, V3};
 pub use matrix::LduMatrix;
+pub(crate) use sanity::{sane, RUNAWAY};
 
 use fluidcraft_mesh::geom::{dot, sub};
 
