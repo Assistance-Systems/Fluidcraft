@@ -37,6 +37,13 @@ format or the command layer. The Windows package carries the newest version's no
   starts the eddy viscosity could grow to 10⁹ times the viscosity of the air, with jets of 1178 m/s round a car in a wind of 30 m/s. The
   dissipation now goes with the turbulence it belongs to. Flows that had settled are the same (speeds within 2·10⁻⁵, both models come to
   rest where they kept moving in the last digits), and RNG k-ε on a flat plate settles in 328 iterations where it took 468.
+- **Walls and sharp edges between the lines of the automated mesh get whole cells.** Where the cells change size along a flat wall, both ends of
+  the step between them could be given the same place on it. The cells there came out a millionth the size of the ones beside them, the prism
+  layers round them were crushed, and a plain building that stood half a cell off the lines diverged. Sharp edges as far off the lines were cut
+  off in places. Such points now share the wall between them, and a box gets all its edges wherever it stands. On the default mesh of a simple
+  car the smallest cell is 13 times larger, and 2004 of the 7567 wall faces have thin layers where 3973 had; a wing keeps its trailing edge,
+  where 4 % of its chord was cut off. Automated meshes of parts with flat walls or sharp edges differ a little from before, and so do their
+  results; round parts get the mesh they had.
 - **Parts that overlap are one solid, and a surface with a hole still holds.** The inside was found by counting how many surfaces a ray
   meets, so it was hollow where two solids overlap, and on the lattice a box that lacked its front had no drag at all. Both solvers now ask
   how often the surface winds round a point: on the lattice a cube without its front has the drag of the whole cube, and one without its back
