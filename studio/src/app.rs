@@ -4956,7 +4956,7 @@ impl Studio {
                     crate::xyz::direction(ui, direction);
                     ui.end_row();
                 }
-                reference_rows(ui, &r.name.clone(), &mut draft.kind, used.as_ref(), &areas, &explain, &mut state);
+                reference_rows(ui, &r.name.clone(), &mut draft.kind, (used.as_ref(), rctx.is_some_and(|c| c.section)), &areas, &explain, &mut state);
                 field(ui, "Surfaces").on_hover_text("The named surfaces the force or moment is taken on (STAR-CCM+: the report's parts); the whole part when none is ticked: the part's own surfaces, not the tunnel's walls, so the friction on a road that moves with the wind is not in it (type domain/z- to take the floor). A name with * takes every surface it matches: Wing/* is every surface of the part Wing.");
                 hovered = surfaces_picker(ui, &mut r.surfaces, &known, &valid, &r.name).or(hovered.take());
                 ui.end_row();
@@ -8034,19 +8034,32 @@ fn reference_optional(ui: &mut egui::Ui, id: (&str, &str), v: &mut Option<f64>, 
 }
 
 /// The reference values of a coefficient report, as rows of its properties grid, on the copy
-/// `kind`: the area (the part's frontal area along X, a value, or a Frontal area report's), the
-/// length (moment coefficients), the speed and the density, each automatic unless set. `used`:
-/// the values the case takes now and where each comes from; `areas`: the Frontal area reports.
-fn reference_rows(ui: &mut egui::Ui, report: &str, kind: &mut ReportKind, used: Option<&ReferenceValues>, areas: &[String], explain: &dyn Fn(&str) -> String, state: &mut (bool, bool)) {
+/// `kind`: the area (the part's frontal area along X, a 2D section's chord × thickness, a value, or
+/// a Frontal area report's), the length (moment coefficients), the speed and the density, each
+/// automatic unless set. `used`: the values the case takes now and where each comes from, and
+/// whether its body is a 2D section; `areas`: the Frontal area reports.
+fn reference_rows(
+    ui: &mut egui::Ui,
+    report: &str,
+    kind: &mut ReportKind,
+    used: (Option<&ReferenceValues>, bool),
+    areas: &[String],
+    explain: &dyn Fn(&str) -> String,
+    state: &mut (bool, bool),
+) {
     use fluidcraft_case::units::Dim;
+    let (used, section) = used;
     let (area, length, speed, density) = match kind {
         ReportKind::ForceCoefficient { reference_area, reference_speed, reference_density, .. } => (reference_area, None, reference_speed, reference_density),
         ReportKind::MomentCoefficient { reference_area, reference_length, reference_speed, reference_density, .. } => (reference_area, Some(reference_length), reference_speed, reference_density),
         _ => return,
     };
-    field(ui, "Reference area").on_hover_text(
-        "A in ½ ρ U² A: the part's frontal area along X, the same for every solver, unless you set one or take a Frontal area report's (STAR-CCM+ and Fluent: reference area)",
-    );
+    let automatic = if section { "Chord × thickness" } else { "Frontal area along X" };
+    field(ui, "Reference area").on_hover_text(if section {
+        "A in ½ ρ U² A: the section's chord × the mesh's thickness unless you set one, so the coefficient is the section's for any thickness (STAR-CCM+ and Fluent: reference area)"
+    } else {
+        "A in ½ ρ U² A: the part's frontal area along X, the same for every solver, unless you set one or take a Frontal area report's (STAR-CCM+ and Fluent: reference area)"
+    });
     ui.vertical(|ui| {
         match used {
             Some(u) if u.area.is_finite() => ui.label(format!("{} m² ({})", fmt_num(u.area), u.area_from)),
@@ -8103,7 +8116,8 @@ fn reference_rows(ui: &mut egui::Ui, report: &str, kind: &mut ReportKind, used: 
     });
     ui.end_row();
     if let Some(l) = length {
-        field(ui, "Reference length").on_hover_text("L in ½ ρ U² A L: the part's larger extent along Y or Z unless you set one (STAR-CCM+ and Fluent: reference length)");
+        let what = if section { "the section's chord" } else { "the part's larger extent along Y or Z" };
+        field(ui, "Reference length").on_hover_text(format!("L in ½ ρ U² A L: {what} unless you set one (STAR-CCM+ and Fluent: reference length)"));
         reference_optional(ui, (report, "length"), l, used.and_then(|u| u.length), ("m", Dim::LENGTH), &explain("reference_length"), state);
         ui.end_row();
     }
@@ -8490,6 +8504,16 @@ mod row_tests {
     use super::*;
 
     type Draw<'a> = &'a dyn Fn(&mut egui::Ui);
+
+    /// The coefficients of a 2D section do not divide by its frontal area, and the panel says so.
+    #[test]
+    fn the_drag_of_a_section_says_that_it_divides_by_the_chord() {
+        let mut studio = Studio::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), None);
+        studio.exec("mesh.airfoil", serde_json::json!({"naca": "0012", "points_around": 40, "radius_chords": 10})).unwrap();
+        let texts: Vec<String> = texts_on(330.0, |ui| studio.report_props(ui, "Drag coefficient")).into_iter().map(|t| t.0).collect();
+        assert!(["0.01 m² (chord × thickness)", "Chord × thickness"].iter().all(|x| texts.iter().any(|t| t == x)), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.to_lowercase().contains("frontal area")), "{texts:?}");
+    }
 
     /// A steady run saves its fields every so many iterations: it has no time to simulate.
     #[test]

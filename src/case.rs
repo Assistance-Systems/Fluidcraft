@@ -819,7 +819,8 @@ pub enum ReportKind {
 #[serde(untagged)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum RefArea {
-    /// The part's frontal area along X, the same rule for every solver (null or left out).
+    /// The part's frontal area along X, the same rule for every solver, or a 2D section's chord ×
+    /// the mesh's thickness (null or left out).
     #[default]
     Auto,
     /// This area, m².
@@ -1083,10 +1084,14 @@ pub struct ReportContext {
     pub rho: f64,
     /// Reference speed, m/s: the inlet's.
     pub speed: f64,
-    /// Reference area, m²: the part's frontal area along X ([`crate::reference`]).
+    /// Reference area, m²: the part's frontal area along X ([`crate::reference`]); a 2D section's
+    /// chord × the mesh's thickness.
     pub frontal_area: f64,
-    /// The part's reference length (its larger extent along Y or Z), m.
+    /// The part's reference length (its larger extent along Y or Z), m; a 2D section's chord.
     pub length: f64,
+    /// Whether the body is the section of a 2D case ([`Case::section`]), whose area and length
+    /// follow a rule of their own.
+    pub section: bool,
     /// Values of reports that need no run (Frontal area), by report name.
     pub statics: Statics,
     /// The temperature the flow starts at, K; None without heat ([`Case::start_temperature`]).
@@ -1145,7 +1150,30 @@ impl Statics {
 impl ReportContext {
     /// A context without values of reports that need no run.
     pub fn new(rho: f64, speed: f64, frontal_area: f64, length: f64) -> ReportContext {
-        ReportContext { rho, speed, frontal_area, length, statics: Statics::default(), start: None }
+        ReportContext { rho, speed, frontal_area, length, section: false, statics: Statics::default(), start: None }
+    }
+
+    /// This context with its area and length said to be those of a 2D section, when `section`.
+    pub fn of_section(self, section: bool) -> ReportContext {
+        ReportContext { section, ..self }
+    }
+
+    /// What the automatic reference area is, in words.
+    pub fn area_rule(&self) -> &'static str {
+        if self.section {
+            "chord × thickness"
+        } else {
+            "frontal area along X"
+        }
+    }
+
+    /// What the automatic reference length is, in words.
+    pub fn length_rule(&self) -> &'static str {
+        if self.section {
+            "chord"
+        } else {
+            "reference length (larger extent along Y or Z)"
+        }
     }
 
     /// This context with the values of the reports that need no run, by name (see
@@ -1166,12 +1194,12 @@ impl ReportContext {
 pub struct ReferenceValues {
     /// m²
     pub area: f64,
-    /// "frontal area along X", "set" or "from report "…"".
+    /// "frontal area along X" ("chord × thickness" for a 2D section), "set" or "from report "…"".
     pub area_from: String,
     /// m; moment coefficients only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub length: Option<f64>,
-    /// "reference length (larger extent along Y or Z)" or "set".
+    /// "reference length (larger extent along Y or Z)" ("chord" for a 2D section) or "set".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub length_from: Option<String>,
     /// m/s
@@ -1477,12 +1505,13 @@ impl Report {
         let (density, density_from) = set(density, c.rho, "fluid");
         let (length, length_from) = match length {
             Some(l) => {
-                let (v, w) = set(l, c.length, "reference length (larger extent along Y or Z)");
+                let (v, w) = set(l, c.length, c.length_rule());
                 (Some(v), Some(w))
             }
             None => (None, None),
         };
-        Some(ReferenceValues { area: a, area_from: area.describe(), length, length_from, speed, speed_from, density, density_from })
+        let area_from = if area.is_auto() { c.area_rule().into() } else { area.describe() };
+        Some(ReferenceValues { area: a, area_from, length, length_from, speed, speed_from, density, density_from })
     }
 
     /// The report whose value this coefficient takes its reference area from, if it does.
@@ -2786,8 +2815,6 @@ impl Case {
             return None;
         }
         let thickness = thickness_2d.unwrap_or(THICKNESS_2D);
-        let region = self.setup.regions.get(0);
-        let walls = |s: &MeshSurface| region.and_then(|r| r.boundary_for(&s.name)).map_or(s.kind == "wall", |b| matches!(b.kind, fluidcraft_case::setup::BoundaryKind::Wall { .. }));
         let reach = |l: &mut f64, h: &mut f64, e: [f64; 2]| {
             *l = l.min(e[0]);
             *h = h.max(e[1]);
@@ -2799,13 +2826,27 @@ impl Case {
             }
         }
         let (mut bl, mut bh) = (f64::INFINITY, f64::NEG_INFINITY);
-        for s in surfaces.iter().filter(|s| s.kind != "empty" && walls(s)) {
+        for s in surfaces.iter().filter(|s| s.kind != "empty" && self.is_wall(s)) {
             if let Some(e) = s.x_extent.filter(|e| e[1] - e[0] < 0.5 * (dh - dl)) {
                 reach(&mut bl, &mut bh, e);
             }
         }
         let chord = (bh > bl).then(|| (bh - bl) * unit.metres());
         Some(TwoD { thickness, chord })
+    }
+
+    /// Whether surface `s` of an imported mesh is a wall: its boundary is, or without one its name.
+    fn is_wall(&self, s: &MeshSurface) -> bool {
+        let taken = self.setup.regions.get(0).and_then(|r| r.boundary_for(&s.name));
+        taken.map_or(s.kind == "wall", |b| matches!(b.kind, fluidcraft_case::setup::BoundaryKind::Wall { .. }))
+    }
+
+    /// The chord and the thickness of a 2D case's body, m, whose product its coefficients divide by:
+    /// they are then those of the section for any thickness. None in 3D, and where the chord is not
+    /// known.
+    pub fn section(&self) -> Option<(f64, f64)> {
+        let t = self.two_d()?;
+        Some((t.chord?, t.thickness))
     }
 
     /// The report a run of the case is mostly made for, as far as its reports tell: the drag

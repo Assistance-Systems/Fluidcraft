@@ -50,6 +50,25 @@ fn an_airfoil_comes_in_as_a_2d_case_with_chord_times_thickness_as_its_area() {
     assert!(s.case.two_d().is_none());
 }
 
+/// The frontal area of a section is another number (0.12 of it here), so the area its coefficients
+/// divide by is called what it is, and so is the length.
+#[test]
+fn a_section_says_that_its_coefficients_divide_by_the_chord() {
+    let mut s = Session::default();
+    execute(&mut s, "report.add", json!({"report": {"name": "Pitch", "type": "moment_coefficient", "axis": [0.0, 0.0, 1.0], "about": [0.25, 0.0, 0.0]}})).unwrap();
+    execute(&mut s, "mesh.airfoil", json!({"naca": "0012", "points_around": 120, "radius_chords": 50})).unwrap();
+    let ctx = s.report_context().unwrap();
+    let used = s.case.reports.by_name("Pitch").unwrap().reference(&ctx).unwrap();
+    assert_eq!((used.area_from.as_str(), used.length_from.as_deref()), ("chord × thickness", Some("chord")), "{used:?}");
+    let explain =
+        |s: &mut Session, field: &str| execute(s, "value.explain", json!({"node": "reports/Pitch", "field": field})).unwrap().json["explain"].as_str().unwrap().to_string();
+    assert!(explain(&mut s, "reference_area").contains("0.01 m², is automatic: the section's chord × the mesh's thickness,"));
+    assert!(explain(&mut s, "reference_length").contains("1 m, is automatic: the section's chord."));
+    // one that is set says what Reset goes back to
+    execute(&mut s, "value.set", json!({"node": "reports/Pitch", "field": "reference_area", "value": 0.02})).unwrap();
+    assert!(explain(&mut s, "reference_area").ends_with("reset it to take the section's chord × the mesh's thickness again."));
+}
+
 /// A new case has its lift along Z, which a 2D mesh solves no flow along: the lift of a wing
 /// section came out as 0 there. The case's own reports turn with the mesh and with the angle of
 /// attack, and back on a mesh in space; those with a direction of their own stay.

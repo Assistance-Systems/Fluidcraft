@@ -151,9 +151,9 @@ pub struct RunReference {
     pub density: f64,
     /// Reference speed, m/s.
     pub speed: f64,
-    /// Reference area: the part's frontal area along X, m².
+    /// Reference area: the part's frontal area along X (a 2D section's chord × thickness), m².
     pub area: f64,
-    /// Reference length: the part's larger extent along Y or Z, m.
+    /// Reference length: the part's larger extent along Y or Z (a 2D section's chord), m.
     pub length: f64,
     /// The pressure the pressure coefficients are measured from: the gauge pressure of the
     /// undisturbed stream, Pa. Runs from before it was kept have none.
