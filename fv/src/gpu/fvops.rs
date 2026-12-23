@@ -18,6 +18,7 @@
 //! | [`ops::add_source`] | [`FvDevice::add_source`], [`FvDevice::add_source_uniform`] |
 //! | [`ops::flux_of`] | [`FvDevice::flux_of_faces`], [`FvDevice::flux_of_cells`], [`FvDevice::flux_of_uniform`] |
 //! | `LduMatrix::relax` | [`FvDevice::relax`] |
+//! | `LduMatrix::tame_rows` | [`FvDevice::tame_rows`] |
 //! | `ScalarField::update_boundary`, `store_old` | [`FvDevice::update_boundary`], [`FvDevice::store_old`] |
 //!
 //! # Plans
@@ -1139,6 +1140,18 @@ impl FvDevice {
         Ok(Ddt { op })
     }
 
+    /// [`FvDevice::ddt`], with what it adds to the diagonal added to `own` too, the coefficients
+    /// without the sinks ([`FvDevice::tame_rows`]).
+    pub fn ddt_own(&self, plan: &mut Plan, a: &DeviceMatrix, phi: &GpuField, own: &GpuArray) -> Result<Ddt, String> {
+        self.expect_matrix(a)?;
+        self.expect_field(phi)?;
+        self.expect("coefficients without the sinks", own, self.n_cells(), 1)?;
+        let bufs = [(Ia, &phi.old.buf), (Ib, &phi.old_old.buf), (Oa, &a.diag.buf), (Ob, &a.source.buf), (Oc, &own.buf)];
+        let op = self.op("k_ddt_own", &[Vol], &bufs, &[1.0, 1.0, 1.0, 1.0, 0.0, 0.0], &[], self.n_cells())?;
+        plan.push(Step::Dispatch(op.clone()));
+        Ok(Ddt { op })
+    }
+
     /// Add the source density `s` (per unit volume, one value per cell) times the cell volume to
     /// the source of `a` ([`ops::add_source`](crate::ops::add_source)).
     pub fn add_source(&self, plan: &mut Plan, a: &DeviceMatrix, s: &GpuArray) -> Result<(), String> {
@@ -1164,6 +1177,19 @@ impl FvDevice {
         let op = self.op("k_relax", &[Own, Cst, Cfc], &[(Ia, &a.upper.buf), (Ib, &a.lower.buf), (Ic, &x_old.buf), (Oa, &a.diag.buf), (Ob, &a.source.buf)], &[alpha], &[], self.n_cells())?;
         plan.push(Step::Dispatch(op.clone()));
         Ok(op)
+    }
+
+    /// Make the rows whose diagonal is over `limit` times `own`, the one without their sinks, count
+    /// less in the solve ([`LduMatrix::tame_rows`](crate::LduMatrix::tame_rows)). `share` gets what
+    /// each row is scaled by.
+    pub fn tame_rows(&self, plan: &mut Plan, a: &DeviceMatrix, own: &GpuArray, share: &GpuArray, limit: f64) -> Result<(), String> {
+        self.expect_matrix(a)?;
+        self.expect("coefficients without the sinks", own, self.n_cells(), 1)?;
+        self.expect("shares of the rows", share, self.n_cells(), 1)?;
+        let cells = self.op("k_tame_rows", &[], &[(Ia, &own.buf), (Oa, &a.diag.buf), (Ob, &a.source.buf), (Oc, &share.buf)], &[limit], &[], self.n_cells());
+        self.push(plan, cells)?;
+        let faces = self.op("k_ke_blend_faces", &[Own, Nbr], &[(Ia, &share.buf), (Oa, &a.upper.buf), (Ob, &a.lower.buf)], &[], &[], self.n_internal());
+        self.push(plan, faces)
     }
 
     // ---- solve ------------------------------------------------------------------------------------

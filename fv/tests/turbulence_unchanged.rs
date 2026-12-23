@@ -105,7 +105,12 @@ fn cases() -> Vec<(Option<Model>, WallTreatment)> {
 /// floating point (see `golden/mod.rs`), except cases 1 to 3 (k-ω SST with the low-y+ and the all-y+
 /// wall treatment, and SST-γ): SST takes the cell mean of its ω sources next to walls since
 /// 2026-12-19, so those three were taken again then (they were 5195270973709302919,
-/// 11904353596863264937 and 487228148683970971); the other ten kept their fingerprints.
+/// 11904353596863264937 and 487228148683970971); the other ten kept their fingerprints. Cases 6, 10
+/// and 12 were taken again on 2026-12-23, when a loss made implicit got a limit and a row with a
+/// runaway sink came to count less in the solve (they were 7654561161274132579,
+/// 3399434169535222245 and 13023375867505761540). After 800 iterations the velocities of cases 6 and
+/// 10 are the same within 2·10⁻⁶. In case 12 the old rule kept shear stresses from changing sign:
+/// its eddy viscosity was 2.4 % from that of the scheme without the rule, and is now within 10⁻¹¹.
 const BEFORE: [u64; 13] = [
     1582699626617226232,
     16062528363270395587,
@@ -113,13 +118,13 @@ const BEFORE: [u64; 13] = [
     8284236404395105333,
     3074520993275596376,
     469971543309937464,
-    7654561161274132579,
+    5085444992619926039,
     16496068012731083939,
     11242891665916994159,
     18385682452746430351,
-    3399434169535222245,
+    16958687667512172262,
     6981560425617651350,
-    13023375867505761540,
+    4529191327192353220,
 ];
 
 #[test]

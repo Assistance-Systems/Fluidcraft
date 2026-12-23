@@ -465,23 +465,10 @@ fn solve_epsilon(
     a.add(&ops::laplacian(m, gamma_f, phi, Some(grad)));
     let mut plain = ops::convection(m, flow.flux, phi, Convection::Upwind, None);
     plain.add(&ops::laplacian(m, gamma_f, phi, None));
-    for c in 0..m.n_cells() {
-        let loss = plain.source[c] - a.source[c];
-        if loss > 0.0 && phi.cells[c] > 0.0 {
-            a.source[c] += loss;
-            a.diag[c] += loss / phi.cells[c];
-        }
-    }
+    let mut own_diag = a.diag.clone();
+    super::implicit_losses(&mut a, &plain, &phi.cells);
     if let Some((dt, sch)) = flow.time {
-        a.add(&ops::ddt_moving(
-            m,
-            phi,
-            dt,
-            sch,
-            1.0,
-            flow.old_volumes.0,
-            flow.old_volumes.1,
-        ));
+        super::add_ddt(&mut a, &mut own_diag, &ops::ddt_moving(m, phi, dt, sch, 1.0, flow.old_volumes.0, flow.old_volumes.1));
     }
     for c in 0..m.n_cells() {
         a.source[c] += vol[c] * su[c];
@@ -498,6 +485,7 @@ fn solve_epsilon(
         }
     }
     a.relax(m, &phi.cells, alpha);
+    a.tame_rows(m, &own_diag, super::ROW_LIMIT);
     a.freeze(m, fixed, &phi.cells);
     let ctl = Controls {
         tolerance: 1e-14,

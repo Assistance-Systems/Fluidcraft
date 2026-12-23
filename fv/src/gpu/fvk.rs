@@ -211,7 +211,8 @@ impl FvKernels {
         if !ctx.supports(prec) {
             return Err(format!("{} has no 64-bit floats in shaders (SHADER_F64): use Precision::F32", ctx.adapter_name));
         }
-        let mut src = format!("{}{}{}{}{}", head(prec), super::turb::prelude(prec), include_str!("fv.wgsl"), include_str!("simple.wgsl"), include_str!("turb.wgsl"));
+        let limit = format!("const LOSS_LIMIT: real = {:?};\n", crate::turbulence::LOSS_LIMIT);
+        let mut src = format!("{}{limit}{}{}{}{}", head(prec), super::turb::prelude(prec), include_str!("fv.wgsl"), include_str!("simple.wgsl"), include_str!("turb.wgsl"));
         src.push_str(include_str!("sa.wgsl"));
         src.push_str(include_str!("ke.wgsl"));
         src.push_str(include_str!("les.wgsl"));

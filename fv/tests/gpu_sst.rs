@@ -15,7 +15,7 @@ use fluidcraft_fv::gpu::{self, FvDevice, FvKernels, GpuContext, GpuGeom, GpuMesh
 use fluidcraft_fv::simple::{FlowBc, Residuals, Settings, Simple};
 use fluidcraft_fv::solve::{self, AmgSettings, Controls, SymSolver};
 use fluidcraft_fv::turbulence::{self, Inflow, Model, WallTreatment};
-use fluidcraft_fv::FvMesh;
+use fluidcraft_fv::{FvMesh, LduMatrix};
 use fluidcraft_mesh::block::BlockMesh;
 use fluidcraft_mesh::PatchKind;
 use std::collections::HashMap;
@@ -345,6 +345,84 @@ fn the_math_library_of_the_shaders_matches_the_hosts() {
         }
         println!("{p:?}: exp, log and tanh of the shader agree with the host's to {worst:.1e}");
         assert!(worst < tol, "{p:?}: {worst:e}");
+    }
+}
+
+/// A loss that is made implicit goes to the coefficient over the cell's value, and in a cell with next to nothing left as at most
+/// 1000 times the cell's own coefficient (`implicit_losses` of the CPU): one such cell must not swamp the others.
+#[test]
+fn a_loss_adds_at_most_the_limit_to_the_coefficient_on_the_device() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        let s = plate(24, 24, 1.0, WallTreatment::LowYPlus);
+        let dev = FvDevice::new(&ctx, &s.m, p).unwrap();
+        // the cell's value, the loss, and what the coefficient 0.5 and the source 0.25 become
+        let cells = [(2.0, 3.0, 2.0, 3.25), (1e-16, 3.0, 500.5, 3.25), (1e-30, 1.0, 500.5, 1.25), (2.0, -3.0, 0.5, 0.25), (0.0, 3.0, 0.5, 0.25), (-1.0, 3.0, 0.5, 0.25)];
+        let array = |name: &str, value: &dyn Fn(usize) -> f64| {
+            let a = dev.cell_scalar(name).unwrap();
+            a.upload(&(0..dev.n_cells()).map(|c| value(c % cells.len())).collect::<Vec<f64>>()).unwrap();
+            a
+        };
+        let (plain, phi) = (array("plain", &|c| 0.25 + cells[c].1), array("phi", &|c| cells[c].0));
+        let (source, diag) = (array("source", &|_| 0.25), array("diag", &|_| 0.5));
+        let own = array("own", &|_| 0.0);
+        dev.exec(|plan| {
+            plan.push(gpu::Step::Dispatch(dev.op(
+                "k_t_loss",
+                &[],
+                &[(gpu::Role::Ia, &plain.buf), (gpu::Role::Ib, &phi.buf), (gpu::Role::Oa, &source.buf), (gpu::Role::Ob, &diag.buf), (gpu::Role::Oc, &own.buf)],
+                &[],
+                &[],
+                dev.n_cells(),
+            )?));
+            Ok(())
+        })
+        .unwrap();
+        let (source, diag, own) = (source.download().unwrap(), diag.download().unwrap(), own.download().unwrap());
+        for c in 0..dev.n_cells() {
+            let (value, loss, d, b) = cells[c % cells.len()];
+            assert_eq!((diag[c], source[c], own[c]), (d, b, 0.5), "{p:?}, cell {c} of value {value:e} and loss {loss}");
+        }
+    }
+}
+
+/// The rows whose sinks have run away count less in the solve, by as much as on the CPU (`LduMatrix::tame_rows`), and by no more
+/// than 32-bit numbers can hold.
+#[test]
+fn a_runaway_sink_counts_as_little_on_the_device_as_on_the_cpu() {
+    let Some(ctx) = device() else { return };
+    let s = plate(24, 24, 1.0, WallTreatment::LowYPlus);
+    let (n, ni) = (s.m.n_cells(), s.m.n_internal());
+    // the diagonal over the one without the sinks, 2 (NaN: none was there)
+    let over = [1.0, 9e4, 1.1e5, 3e7, 1e16, f64::NAN];
+    let own: Vec<f64> = (0..n).map(|c| if over[c % 6].is_nan() { 0.0 } else { 2.0 }).collect();
+    let mut host = LduMatrix::zeros(&s.m);
+    (0..n).for_each(|c| (host.diag[c], host.source[c]) = (if own[c] > 0.0 { 2.0 * over[c % 6] } else { 3.0 }, 1.0 + c as f64));
+    (0..ni).for_each(|f| (host.upper[f], host.lower[f]) = (-1.0 - f as f64 / ni as f64, -0.5));
+    for p in precisions(&ctx) {
+        let dev = FvDevice::new(&ctx, &s.m, p).unwrap();
+        let a = dev.matrix().unwrap();
+        for (d, h) in [(&a.diag, &host.diag), (&a.upper, &host.upper), (&a.lower, &host.lower), (&a.source, &host.source)] {
+            d.upload(h).unwrap();
+        }
+        let (device_own, share) = (dev.cell_scalar("own").unwrap(), dev.cell_scalar("share").unwrap());
+        device_own.upload(&own).unwrap();
+        dev.exec(|plan| dev.tame_rows(plan, &a, &device_own, &share, 1e5)).unwrap();
+        let mut want = host.clone();
+        want.tame_rows(&s.m, &own, 1e5);
+        let tol = if p == Precision::F64 { 1e-14 } else { 1e-6 };
+        for (what, d, h) in [("diagonal", &a.diag, &want.diag), ("upper", &a.upper, &want.upper), ("lower", &a.lower, &want.lower), ("source", &a.source, &want.source)] {
+            for (i, (d, h)) in d.download().unwrap().iter().zip(h).enumerate() {
+                assert!((d - h).abs() <= tol * h.abs(), "{p:?}, {what} {i}: {d:e} on the device, {h:e} on the CPU");
+            }
+        }
+        // 10³⁰ times over: next to nothing, but still a row that can be divided by its diagonal
+        a.diag.upload(&vec![1e35; n]).unwrap();
+        a.source.upload(&vec![1e35; n]).unwrap();
+        dev.exec(|plan| dev.tame_rows(plan, &a, &device_own, &share, 1e5)).unwrap();
+        for (d, b) in a.diag.download().unwrap().iter().zip(a.source.download().unwrap()) {
+            assert!(*d > 0.0 && (d / b - 1.0).abs() < 1e-5, "{p:?}: {d:e}, {b:e}");
+        }
     }
 }
 

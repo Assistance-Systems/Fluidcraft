@@ -883,6 +883,21 @@ fn k_ddt(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) n
     ob[c] = ob[c] + s;
 }
 
+// k_ddt, with what it adds to the diagonal added to oc too: the coefficients without the sinks (k_tame_rows).
+@compute @workgroup_size(256)
+fn k_ddt_own(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let k = sc[0] * vol[c] / sc[1];
+    var s = sc[3] * k * ia[c];
+    if (sc[5] != real(0)) {
+        s = s - sc[4] * k * ib[c];
+    }
+    oa[c] = oa[c] + sc[2] * k;
+    ob[c] = ob[c] + s;
+    oc[c] = oc[c] + sc[2] * k;
+}
+
 // zero the array oa (p.n entries): a compute kernel instead of a buffer clear, which is slow on
 // some D3D12-backed drivers (measured: most of a step's non-solver time on dzn).
 @compute @workgroup_size(256)
@@ -920,4 +935,21 @@ fn k_relax(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups)
     let d = max(abs(d0), off) / sc[0];
     ob[c] = ob[c] + (d - d0) * ic[c];
     oa[c] = d;
+}
+
+// the rows whose diagonal is over sc[0] times the one without their sinks count less in the solve (LduMatrix::tame_rows): scaled
+// down by the square of how far over it is, at most by 10^30 for the range of 32-bit numbers.
+// ia the diagonal without the sinks; oa diagonal, ob source, oc what the row is scaled by (k_ke_blend_faces does its couplings).
+@compute @workgroup_size(256)
+fn k_tame_rows(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let c = gid(g, nw);
+    if (c >= p.n) { return; }
+    let over = abs(oa[c]) / (sc[0] * abs(ia[c]));
+    oc[c] = real(1);
+    if (over > real(1) && finite(over)) {
+        let o = min(over, real(1e15));
+        oc[c] = real(1) / (o * o);
+        oa[c] = oa[c] * oc[c];
+        ob[c] = ob[c] * oc[c];
+    }
 }
