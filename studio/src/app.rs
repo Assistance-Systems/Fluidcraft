@@ -8439,8 +8439,11 @@ mod run_tests {
         let c = &mut studio.session.case;
         let plane = |x: f64| serde_json::from_value(json!({"name": "Across", "shape": {"type": "plane", "origin": [x, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]}})).unwrap();
         c.derived_parts.add(plane(1.0));
-        let report: Report =
-            serde_json::from_value(json!({"name": "Mean speed", "type": "surface", "statistic": "area_average", "field": "Velocity", "parts": ["Across"]})).unwrap();
+        // of a field that differs from plane to plane whatever the flow does
+        let report: Report = serde_json::from_value(
+            json!({"name": "Mean distance", "type": "surface", "statistic": "area_average", "field": "Distance from Z axis", "field_unit": "m", "parts": ["Across"]}),
+        )
+        .unwrap();
         let key = report.solver_key().unwrap();
         c.reports.add(report);
         // its values in the plots, a sample each
@@ -8450,13 +8453,13 @@ mod run_tests {
         let first = values(&studio);
         assert!(first.len() == 5 && first[..4].iter().all(|v| v.is_nan()), "{first:?}");
         wait(&mut studio, "the value in the tree", &|s| {
-            s.answers.values.get("Mean speed").is_some_and(|v| v.text.ends_with(" m/s") && v.tip.contains("Made or changed after the run"))
+            s.answers.values.get("Mean distance").is_some_and(|v| v.text.ends_with(" m") && v.tip.contains("Made or changed after the run"))
         });
 
         // the plane is dragged: sent when the mouse is let go, not at every place on the way
         let given = |s: &Studio| s.session.run.as_ref().unwrap().progress(|p| p.reports_given);
         let before = given(&studio);
-        let mut drag = |studio: &mut Studio, x: f64, pressed: bool| {
+        let drag = |studio: &mut Studio, x: f64, pressed: bool| {
             studio.session.case.derived_parts.0[0] = plane(x);
             let pos = egui::pos2(5.0, 5.0);
             let events = vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }];
