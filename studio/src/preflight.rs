@@ -28,6 +28,21 @@ pub fn error_text(ui: &egui::Ui) -> Color32 {
     if ui.visuals().dark_mode { Color32::from_rgb(255, 143, 138) } else { Color32::from_rgb(176, 41, 36) }
 }
 
+/// Where Studio keeps the speeds that runs on this computer have measured, in its storage.
+const SPEEDS: &str = "run_speeds";
+
+/// Go by the speeds measured in earlier sessions.
+pub fn load_speeds(storage: Option<&dyn eframe::Storage>) {
+    if let Some(t) = storage.and_then(|s| s.get_string(SPEEDS)) {
+        fluidcraft_api::cost::use_speeds(&t);
+    }
+}
+
+/// Keep the measured speeds for the next session.
+pub fn store_speeds(storage: &mut dyn eframe::Storage) {
+    storage.set_string(SPEEDS, fluidcraft_api::cost::speeds());
+}
+
 /// What a run of the case will cost: from the lattice's grid, or from the mesh of the
 /// finite-volume solver.
 pub enum Cost {

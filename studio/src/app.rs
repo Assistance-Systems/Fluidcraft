@@ -440,6 +440,7 @@ impl Studio {
             None => None,
         };
         crate::unitswindow::load(cc.storage);
+        crate::preflight::load_speeds(cc.storage);
         // Use a 2x raster for the 40-point start page icon.
         let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../site/assets/app-80.png")).expect("invalid embedded Studio header icon");
         let image = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
@@ -7037,11 +7038,12 @@ impl eframe::App for Studio {
         }
     }
 
-    /// Keep the recent cases for the next session.
+    /// Keep the recent cases, the settings and how fast runs go here for the next session.
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.recent.store(storage);
         self.recent_macros.store(storage);
         crate::unitswindow::store(storage);
+        crate::preflight::store_speeds(storage);
         self.store_views(storage);
         self.prefs.store(storage);
     }
