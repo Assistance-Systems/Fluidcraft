@@ -719,6 +719,11 @@ impl Throughput {
     }
 }
 
+/// The samples a run of a known length has at least, however fast the computer is. By the clock alone a
+/// short run on a fast graphics card would be a handful of chunks: too few to tell whether its
+/// reports have settled, which takes 10 samples in the last fifth of the run.
+const SAMPLES_OF_A_RUN: usize = 100;
+
 /// Keeps two chunks queued on the solver, so the GPU always has the next one while the CPU
 /// handles the last one's forces and pictures.
 struct Pump {
@@ -947,7 +952,7 @@ impl Pump {
         if !drain {
             self.rate.start(Instant::now());
             while case.in_flight() < 2 && !case.done() {
-                let k = self.schedule.cap(case.step, case.dt).map_or(self.chunk, |c| c.min(self.chunk));
+                let k = self.schedule.cap(case.step, case.dt).map_or(self.chunk, |c| c.min(self.chunk)).min((case.total_steps / SAMPLES_OF_A_RUN).max(1));
                 let end = (case.step + k).min(case.total_steps);
                 let planes = self.schedule.due(end, case.dt);
                 case.submit(k, planes);
