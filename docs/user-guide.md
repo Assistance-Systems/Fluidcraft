@@ -171,12 +171,13 @@ run as soon as the drag has settled. To find a node, type in the line above the 
 show only the nodes with problems, with values you set or with unsaved changes: see
 [Find in the tree](#find-in-the-tree).
 
-**Show in scene.** Right-click a boundary, a part or a derived part (in the tree, or on it in the
+**Show in scene.** Right-click a boundary, a part, a derived part or a physics zone (in the tree, or on it in the
 geometry scene) > **Show in scene** to draw it in a field scene: **New scene** makes a scene of
 its own, and a field scene's name adds a surfaces displayer of it to that scene, named after it
 and coloured like the scene's first displayer, sharing its colour bar when both span the same
 values. The scene opens with the new displayer chosen in its editor, and one Undo takes it back;
-it works while a case runs too. A boundary shows the surfaces it covers. A lattice run draws the
+it works while a case runs too. A boundary shows the surfaces it covers, a physics zone its shape
+(a tree's crown, a propeller disk, a porous block), see-through; its name must be its own, not also a part's or a boundary's. A lattice run draws the
 part whole, so there a boundary or part on it shows all of the part, and the sides of the domain
 cannot be shown (the menu says so). A scene that shows the same surfaces already is greyed in
 the menu. Agents do the same with `scene_add_displayer`.
@@ -687,6 +688,8 @@ cases set up for each and what they will compare.
   join surfaces whose faces do not match.
 * [Porous zones and nets](models/porous-and-nets.md): packed beds, filters and perforated plates
   with Darcy–Forchheimer resistances, and aquaculture nets with screen models.
+* [Trees and other vegetation in the wind](models/vegetation.md): crowns, hedges, forests and reeds as
+  zones whose leaves hold the wind back, make turbulence and cool the air.
 * [Rotating zones and turning walls](models/rotating-frames.md): pumps, fans, mixers and rotating
   disks with a frozen rotor or a sliding mesh (rotor–stator), walls that turn, and rotor torque and
   power.
@@ -728,7 +731,8 @@ cases set up for each and what they will compare.
 * [Mixture model](models/mixture.md): bubbles, sediment, droplets or dust carried in the fluid with
   a slip velocity of their own.
 * [Surface tension](models/surface-tension.md): surface tension and contact angles on a free
-  surface; physics zones (porous zones, nets, propeller disks, fans) also act in free-surface runs.
+  surface; physics zones (porous zones, nets, vegetation, propeller disks, fans) also act in
+  free-surface runs.
 * [Mooring lines](models/mooring.md): catenary, spring and taut lines that hold a moving body, with
   pretension, offset curves and line tensions, and dynamic (lumped-mass) lines with clump weights
   and buoys.
@@ -1105,25 +1109,28 @@ What you select in the tree is **highlighted** in the geometry scene in the pick
 in every case: a boundary's surfaces of the parts and its sides of the domain (see-through, with
 bold edges), a part's surfaces, a region's domain (its edges bold) with the surfaces of the parts
 in it, the surfaces a force report, a body, a periodic pair, a mesh interface or a surface
-control is on, and a derived part's shape. The derived parts that have a shape of their own
+control is on, and the shape of a derived part or a physics zone. The physics zones (trees, propeller
+disks, fans, porous media, rotating frames) and the derived parts that have a shape of their own
 (plane sections cut to the domain, boxes, spheres, cylinders, sample grids, lines and points) are
-drawn over the geometry scene as thin outlines; the selected one is filled. Selecting one of
+drawn over the geometry scene as thin outlines; the selected one is filled. A zone shows see-through
+in the mesh scenes too while it is selected. Selecting one of
 these brings the geometry scene to the front, unless a 3D scene is in front already.
 
 The highlight shows over every open **field scene** too: the surfaces of what is selected are
 tinted see-through in the pick colour, so the field's colours still show under the tint, and
-outlined where they end. It covers what a displayer draws of the parts, the sides of the domain
-and the derived parts; sections and isosurfaces are not tinted. In a boundary's panel or a
+outlined where they end. It covers what a displayer draws of the parts, the sides of the domain,
+the derived parts and the physics zones; sections and isosurfaces are not tinted. In a boundary's panel or a
 report's, hover a surface in its list of surfaces to highlight just that one, in every 3D view.
 Agents get the same picture from `scene.render` with `highlight`: names of boundaries, parts,
-regions or derived parts, or surfaces as the setup names them (`"Hull/deck"`, `"Hull/*"`,
+regions, derived parts or physics zones, or surfaces as the setup names them (`"Hull/deck"`, `"Hull/*"`,
 `"domain/x-"`). The scene editor's light setting for the glint on surfaces turned to the light is
 called **shine**, so that highlight means only this.
 
 It works the other way round too: **pick** a surface in the geometry scene, a click without
 dragging, and the tree selects what it belongs to, opens at it and scrolls to it. A surface of a
 part selects the boundary that takes it (the part when no boundary does), a side of the domain
-its boundary (the region when none does), a derived part itself. The side of the domain a click
+its boundary (the region when none does), a derived part or a physics zone itself (a zone by its edges, or
+where nothing lies behind it, so a rotating frame never hides the blades in it). The side of the domain a click
 picks is the wall you see from inside, behind the part. Hover to see what the mouse is on in a
 small label, such as *Inlet (velocity inlet), −X* or *Hull/deck: wall*; right-click for the menu
 of that node, the same as in the tree. A drag still turns the view.
@@ -1499,8 +1506,8 @@ commands FluidCraft Studio uses, so an agent can do what a person can do:
 | `plot_add {type, name?, parts?, x?, fields?, steps?, reports?}`, `plot_data {name, run?, max_points?}` | add a plot: `xy`, an XY plot of `fields` (names, or `{"name": "Velocity", "component": "x"}`) on `parts` (line probes, derived surfaces, boundaries) against `x` (`distance`, `x`, `y`, `z`), from the flow or the saved `steps` of the run; or `monitor`, a plot of `reports`. `plot_data` gives a plot's points, series by series with their units (an XY plot's also with the steps it read and what it could not draw) |
 | `plot_render {name, width?, height?, run?}`, `plot_export {name, path, format?, width?, height?, run?}` | a plot as a PNG picture (1200 × 600 unless sized), with its axis titles, series, number of points and latest values; `plot_export` writes its data as CSV (units in the headings) or a PNG or SVG picture, by the file's extension or `format`. With `run`, from a stored run |
 | `units_get`, `units_set {preset?, quantity?, unit?, scope?, reset?}` | the preferred units (a unit per kind of quantity, with an example and the choices) and choosing them: a preset ("SI", "SI (mm, km/h, °C, kN)", "US (ft, kn, °F, lbf, psi)") or `quantity` "speed" with `unit` "km/h"; `scope` "case" saves them in the case. A preference: no undo step, no journal entry; values stay SI |
-| `scene_render {scene?, plane?, width?, height?, run?, step?, highlight?}` | a field scene's picture (or the velocity magnitude on a mid plane) as a PNG image; `highlight` draws boundaries, parts, regions or derived parts in the pick colour, as Studio shows what is selected |
-| `scene_add_displayer {scene, parts, color_by?, name?}` | Show in scene: one surfaces displayer of boundaries, parts or derived parts (by name or tree path, such as `"regions/Fluid/Hull"`) or surfaces (`"Hull/*"`) added to a field scene, coloured like its first displayer unless `color_by` says how |
+| `scene_render {scene?, plane?, width?, height?, run?, step?, highlight?}` | a field scene's picture (or the velocity magnitude on a mid plane) as a PNG image; `highlight` draws boundaries, parts, regions, derived parts or physics zones in the pick colour, as Studio shows what is selected |
+| `scene_add_displayer {scene, parts, color_by?, name?}` | Show in scene: one surfaces displayer of boundaries, parts, derived parts or physics zones (by name or tree path, such as `"regions/Fluid/Hull"` or `"regions/Fluid/zones/Fan"`) or surfaces (`"Hull/*"`) added to a field scene, coloured like its first displayer unless `color_by` says how |
 | `scene_pick {scene, x_px, y_px, width?, height?, run?, step?}` | what a field scene's picture shows at a pixel: the point (m), the boundary, part or displayer, and the value of the field there, also in words ("Pressure: −312.4 Pa at X 1.204, Y 0.000, Z 0.315 m (Hull/deck)"), as Studio's hover probe reads it |
 | `report_html {path?, run?, step?, scenes?, title?, lang?}` | the HTML report of the case and a run (the session's own, or `run`), with the scenes whose `in_report` is on drawn from the run's saved fields at `step` (its latest by default) |
 | `table_import {path, name?, delimiter?}`, `table_reload`, `table_get`, `table_set_unit`, `monitor_table_series` | file tables (Tools > Tables > Import CSV): measurements from a CSV file kept with the case, read again, their rows and units, and drawn in a plot beside the reports |
@@ -1982,11 +1989,11 @@ each zone makes:
 {"name": "Nose", "shape": {"type": "sphere", "centre": [-1.2, 0.0, 1.595], "radius": 0.155}, "size": 0.008}
 ```
 
-**Physics zones ask for refinement too.** A propeller disk, a fan or a rotating frame needs finer
+**Physics zones ask for refinement too.** A propeller disk, a fan, a rotating frame or a tree needs finer
 cells than the far field, so a physics zone's panel has **Refine the mesh here**. **Auto** gives
 the zone's shape cells by what it does: an eighth of the base size in a propeller disk, a fan or
-an actuator line, a quarter in a rotating frame, and none in a porous medium or a net, which act
-through their volume or at their sides. **Off** makes no finer cells, and **Cell size** takes a
+an actuator line, a quarter in a rotating frame or in vegetation, and none in a porous medium or a
+net, which act through their volume or at their sides. **Off** makes no finer cells, and **Cell size** takes a
 size of your own. The automated mesh lists these refinements greyed under its Refinement zones as
 "from physics zone <name>"; click one to go to its zone, where it is set. The refinement is the
 zone's own shape, so it follows the zone when you move or resize it. In a case file it is the
