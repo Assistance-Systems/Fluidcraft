@@ -84,7 +84,8 @@ impl SceneEditor {
         // a width at all is what makes a note wrap at the edge of the panel
         let wide = ui.clip_rect().width();
         egui::Grid::new("field_scene").num_columns(2).max_col_width(wide).striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
-            field(ui, "View");
+            // (in line with the list, not halfway down the rows of a camera of its own)
+            crate::app::in_row(ui, |ui| field(ui, "View"));
             view_picker(ui, &mut f.view, current, cx);
             ui.end_row();
             field(ui, "Show");

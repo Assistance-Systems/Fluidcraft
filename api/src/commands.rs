@@ -2951,7 +2951,8 @@ pub struct CaseSet {
     pub cells: Option<usize>,
     /// Shortcut: the LBM collision model (switches the solver to LBM).
     pub collision: Option<Collision>,
-    /// Shortcut: run the LBM solver on the GPU (falls back to the CPU when none is found).
+    /// Shortcut: run on the GPU or on the CPU. The case keeps its solver; the LBM solver falls back
+    /// to the CPU when no GPU is found.
     pub device: Option<Device>,
     /// Shortcut: the number of flow-throughs of the first flow-throughs stopping criterion
     /// (0.05 to 1000); one is added when the case has none.
@@ -2973,7 +2974,7 @@ fn case_set(s: &mut Session, p: CaseSet) -> Result<Output, ApiError> {
         return Err(bad("give fluid or nu/rho, not both"));
     }
     // the finite-volume solvers start from their physics' velocity, not from the tunnel's init
-    let lattice = matches!(s.case.solver.method, SolverMethod::Lbm { .. }) || p.collision.is_some() || p.device.is_some();
+    let lattice = matches!(s.case.solver.method, SolverMethod::Lbm { .. }) || p.collision.is_some();
     if !lattice && p.init.as_ref().is_some_and(|i| i.mode != InitMode::Freestream) {
         let physics = s.case.setup.regions.get(0).map_or("Fluid", |r| r.physics.as_str()).to_string();
         return Err(bad(format!(
@@ -3042,13 +3043,17 @@ fn case_set(s: &mut Session, p: CaseSet) -> Result<Output, ApiError> {
     // what a run uses and names what did not follow (before a solver change, which brings the
     // setup in step itself and keeps no conflicts)
     let mut conflicts = s.case.sync_setup();
-    if p.collision.is_some() || p.device.is_some() {
+    if p.collision.is_some() || (p.device.is_some() && lattice) {
         let (c0, g0) = match s.case.solver.method {
             SolverMethod::Lbm { collision, gpu } => (collision, gpu),
             _ => (s.case.tunnel.collision, true),
         };
         let method = SolverMethod::Lbm { collision: p.collision.unwrap_or(c0), gpu: p.device.map(|d| d == Device::Gpu).unwrap_or(g0) };
         s.case.apply(Edit::SetSolver { method }).map_err(bad)?;
+    } else if let Some(d) = p.device {
+        // (a finite-volume solver has its device among its numerics)
+        use fluidcraft_case::numerics::RunDevice;
+        s.case.solver.numerics.set_device(Some(if d == Device::Gpu { RunDevice::Gpu } else { RunDevice::Cpu }));
     }
     if let Some(c) = p.cells {
         let name = s.case.solver.mesh.clone();
