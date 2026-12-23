@@ -215,8 +215,15 @@ pub struct SolutionUi {
     clear: Option<(bool, bool)>,
     /// The question what to do with a run that is done, while it is open.
     done: Option<Done>,
-    /// Open the Numerics section once (a run diverged and its hint points there).
-    pub show_numerics: bool,
+    /// Open the Numerics section once, at this value: a run diverged and its error asks to change it
+    /// ([`named_value`]).
+    pub show_numerics: Option<&'static str>,
+}
+
+/// The value of the solver that the error of a failed run asks to change ("lower Energy
+/// under-relaxation … (value.set on solvers/solver, field energy_relaxation)").
+pub fn named_value(error: &str) -> Option<&'static str> {
+    fluidcraft_case::numerics::FIELDS.into_iter().find(|f| error.contains(&format!("field {f}")))
 }
 
 impl SolutionUi {
@@ -459,6 +466,41 @@ mod tests {
         }
     }
 
+    /// A run that failed opens the Numerics section at the value its error asks to change, whichever of
+    /// the equations it was.
+    #[test]
+    fn a_failed_run_opens_the_numerics_at_the_value_to_change() {
+        use fluidcraft_case::numerics::{FIELDS, LINEAR_FIELDS};
+        let rows: Vec<_> = FIELDS.iter().filter(|f| !LINEAR_FIELDS.contains(f)).map(|f| json!({"field": f, "value": 0.7})).collect();
+        for (what, value, field) in
+            [("flow", "Momentum", "momentum_relaxation"), ("temperature", "Energy", "energy_relaxation"), ("turbulence", "Turbulence", "turbulence_relaxation")]
+        {
+            let error = format!(
+                "the {what} diverged (at solvers/solver). lower {value} under-relaxation (now 0.7) under Solver > Numerics (value.set on solvers/solver, field {field}), or check the mesh quality near this point"
+            );
+            let mut sol = SolutionUi { show_numerics: named_value(&error), ..Default::default() };
+            let ctx = egui::Context::default();
+            let mut in_sight = false;
+            // a panel with room for a few of the rows, for the second or two it takes to open and scroll
+            for i in 0..40 {
+                let input =
+                    egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 100.0))), time: Some(0.05 * i as f64), ..Default::default() };
+                let mut shown = ctx.run_ui(input, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| assert_eq!(numerics(ui, false, false, &rows, &mut sol), None));
+                });
+                in_sight = std::mem::take(&mut shown.shapes)
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == field && s.clip_rect.contains_rect(t.visual_bounding_rect())));
+                shown.drop_without_applying_deltas();
+            }
+            assert!(in_sight, "{field}");
+        }
+        // a run in time is asked for a shorter time step, which the physics has
+        let in_time =
+            "the flow diverged (at physics/Fluid). set a shorter Time step on the physics (physics/Fluid, value.set, field time_step), or check the mesh quality near this point";
+        assert_eq!(named_value(in_time), None);
+    }
+
     #[test]
     fn the_hover_texts_say_what_run_and_step_do_now() {
         let fresh = state(false, None);
@@ -532,9 +574,9 @@ pub fn expert(ui: &mut egui::Ui, transient: bool, running: bool, rows: &[serde_j
 
 fn numerics_fold(ui: &mut egui::Ui, transient: bool, running: bool, rows: &[serde_json::Value], sol: &mut SolutionUi, expert: bool) -> Option<(String, Option<serde_json::Value>)> {
     let mut out = None;
-    let open = if expert { None } else { std::mem::take(&mut sol.show_numerics).then_some(true) };
+    let at = if expert { None } else { sol.show_numerics };
     let (title, id) = if expert { ("Linear solvers (expert)", "fv_expert") } else { ("Numerics", "fv_numerics") };
-    egui::CollapsingHeader::new(title).id_salt(id).open(open).show(ui, |ui| {
+    egui::CollapsingHeader::new(title).id_salt(id).open(at.map(|_| true)).show(ui, |ui| {
         if expert {
             ui.weak("How accurately each linear system of the pressure and momentum equations is solved inside an iteration: the factor its residual must fall by, and the most iterations it may take. The defaults suit most cases; set one to lock it, Reset hands it back. (STAR-CCM+: linear solver tolerance and maximum cycles; Fluent: solver termination criteria)");
         } else {
@@ -556,13 +598,18 @@ fn numerics_fold(ui: &mut egui::Ui, transient: bool, running: bool, rows: &[serd
                 ui.label(coupling).on_hover_text(how);
                 ui.end_row();
             }
+            // the first time the rows are drawn is to measure them: they are not yet where they will be
+            let placed = !ui.is_sizing_pass();
+            if placed && !expert {
+                sol.show_numerics = None;
+            }
             for r in rows {
                 let field = r["field"].as_str().unwrap_or("").to_string();
                 let count = r["value"].is_u64();
                 let now = r["value"].as_f64().unwrap_or(0.0);
                 let explain = r["explain"].as_str().unwrap_or("");
                 let label = crate::app::field(ui, r["label"].as_str().unwrap_or(&field)).on_hover_text(explain);
-                if open == Some(true) && field == "momentum_relaxation" {
+                if placed && at == Some(field.as_str()) {
                     label.scroll_to_me(Some(egui::Align::Center));
                 }
                 let used = r["used"] != false;
