@@ -262,10 +262,18 @@ impl MooringRun {
             }
         }
         row.push_str(&extra);
-        if let Some(f) = self.out.as_mut() {
-            let _ = writeln!(f, "{row}");
-        }
-        self.system.take_notes()
+        let r = self.out.as_mut().map_or(Ok(()), |f| writeln!(f, "{row}"));
+        let mut notes = self.system.take_notes();
+        notes.extend(self.lost(r));
+        notes
+    }
+
+    /// The note on a write of the record that failed. The record ends there: a full disk would fail
+    /// every row after it too.
+    fn lost(&mut self, r: std::io::Result<()>) -> Option<String> {
+        let e = r.err()?;
+        self.out = None;
+        Some(format!("writing the record of the mooring lines ({FILE}) failed: {e}. The run goes on, but the rest of their history is missing from its folder"))
     }
 
     /// Whether a restart file needs the lines' state (a dynamic line has its own).
@@ -297,10 +305,8 @@ impl MooringRun {
     /// What the run's notes say about the lines at its end: each line's largest tension and its
     /// share of the breaking load, and when it went slack or was pulled straight.
     pub fn notes(&mut self) -> Vec<String> {
-        if let Some(f) = self.out.as_mut() {
-            let _ = f.flush();
-        }
-        let mut v = vec![];
+        let r = self.out.as_mut().map_or(Ok(()), |f| f.flush());
+        let mut v: Vec<String> = self.lost(r).into_iter().collect();
         for (l, r) in self.system.lines.iter().zip(&self.record.lines) {
             if r.steps == 0 {
                 continue;
@@ -508,6 +514,13 @@ mod tests {
         assert!(f[0].lines.iter().all(|l| (l.pretension - 2.0e4).abs() < 1e-6), "{:?}", f[0].lines);
         let (t, axis) = f[0].period.clone().unwrap();
         assert!((t / both - 1.0).abs() < 1e-6 && axis == "x", "{t} {axis}");
+        // a record that cannot be written (a file open for reading only) is told once, and the lines go on
+        let mut run = MooringRun::new(&setup, Some("Buoy"), Some(&dir)).unwrap().unwrap();
+        run.out = Some(std::io::BufWriter::with_capacity(0, std::fs::File::open(dir.join(FILE)).unwrap()));
+        let said = run.record(0.1, &Kinematics::default());
+        assert!(said.len() == 1 && said[0].starts_with("writing the record of the mooring lines"), "{said:?}");
+        assert!(run.record(0.2, &Kinematics::default()).is_empty());
+        assert_eq!(run.record.lines[0].steps, 2);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

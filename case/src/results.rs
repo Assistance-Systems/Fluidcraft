@@ -586,6 +586,8 @@ pub struct RunWriter {
     /// `residuals.csv`, made at the first [`RunWriter::residuals`], with its equations
     residuals: Option<(Vec<String>, std::io::BufWriter<std::fs::File>)>,
     flushed_ms: u64,
+    /// The first write that failed ([`RunWriter::failed`]).
+    lost: Option<String>,
 }
 
 struct ReportFile {
@@ -611,9 +613,27 @@ impl RunWriter {
         let mut samples = std::io::BufWriter::new(std::fs::File::create(dir.join("samples.csv"))?);
         let head: Vec<String> = ["step".to_string(), "time [s]".to_string()].into_iter().chain(manifest.columns.iter().map(|c| header_cell(&format!("{} [{}]", c.name, c.unit)))).collect();
         writeln!(samples, "{}", head.join(","))?;
-        let w = RunWriter { dir, manifest, samples, body: None, panels: None, reports: None, residuals: None, flushed_ms: now_ms() };
+        let w = RunWriter { dir, manifest, samples, body: None, panels: None, reports: None, residuals: None, flushed_ms: now_ms(), lost: None };
         w.write_manifest()?;
         Ok(w)
+    }
+
+    /// Keep that writing `what` failed with `e`. The first failure of the run comes back as a line
+    /// for the user, and later ones do not: a full disk fails every write after it.
+    pub fn failed(&mut self, what: &str, e: &dyn std::fmt::Display) -> Option<String> {
+        if self.lost.is_some() {
+            return None;
+        }
+        self.lost = Some(format!("{what}: {e}"));
+        Some(format!(
+            "writing {what} to {} failed: {e}. The run goes on, but what it could not write is missing from its folder: free some space on that disk, or give the case another output folder",
+            self.dir.display()
+        ))
+    }
+
+    /// What the run could not write first, when a write of it failed.
+    pub fn lost(&self) -> Option<&str> {
+        self.lost.as_deref()
     }
 
     /// Write out what the CSV files hold so far.
@@ -849,14 +869,32 @@ impl RunWriter {
         self.manifest.state = state.into();
         self.manifest.reason = reason;
         self.manifest.finished_ms = Some(now_ms());
-        self.flush()?;
-        self.write_manifest()
+        // how it ended is written also when the last samples cannot be
+        let samples = self.flush();
+        self.write_manifest().and(samples)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_write_that_fails_is_told_once_and_remembered() {
+        let out = std::env::temp_dir().join(format!("fluidcraft-lost-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let mut w = RunWriter::create(&out, RunManifest::new(0, "fv_rans"), "").unwrap();
+        assert_eq!(w.lost(), None);
+        // a folder with something in it where run.json should be: no system replaces it with a file
+        std::fs::remove_file(w.dir.join("run.json")).unwrap();
+        std::fs::create_dir_all(w.dir.join("run.json").join("x")).unwrap();
+        let e = w.finish("finished", None).unwrap_err();
+        let told = w.failed("run.json", &e).unwrap();
+        assert!(told.contains("run.json") && told.contains(&w.dir.display().to_string()) && told.contains(&e.to_string()), "{told}");
+        assert_eq!(w.failed("samples.csv", &e), None);
+        assert_eq!(w.lost(), Some(format!("run.json: {e}").as_str()));
+        std::fs::remove_dir_all(&out).ok();
+    }
 
     #[test]
     fn report_values_take_a_column_per_report_and_new_reports_add_columns() {

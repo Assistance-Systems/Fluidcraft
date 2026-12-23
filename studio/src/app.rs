@@ -1395,6 +1395,9 @@ impl Studio {
         match self.exec("run.resume", serde_json::json!({ "run": run })) {
             Ok(r) => {
                 self.info(format!("continuing from step {} (t = {}) of {}", r["step"], r["time"], r["continues_from"].as_str().unwrap_or("")));
+                for d in r["damaged_restart_files"].as_array().into_iter().flatten().filter_map(|d| d.as_str()) {
+                    self.error(format!("a newer restart file is damaged and was not used: {d}"));
+                }
                 self.begin_run();
             }
             Err(e) => self.error(format!("cannot continue: {e}")),
@@ -6541,6 +6544,9 @@ impl eframe::App for Studio {
         }
         self.poll(&ctx);
         self.session.tick_autosave();
+        for n in std::mem::take(&mut self.session.notices) {
+            self.error(n);
+        }
         self.shortcuts(&ctx);
         // drag and drop part or case files onto the window: what a drop does, while they are
         // held over it

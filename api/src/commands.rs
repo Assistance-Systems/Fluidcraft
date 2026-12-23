@@ -4095,19 +4095,24 @@ fn run_resume(s: &mut Session, p: RunResume) -> Result<Output, ApiError> {
     if s.refined_lattice() {
         return Err(state("this case runs on a refined lattice, and a refined lattice cannot be continued from a restart file yet (its runs save none, and a restart file of an earlier run is for another grid): start a new run (run.start), or switch refinement off"));
     }
-    let (file, step, time) = match p.file {
+    let (file, step, time, damaged) = match p.file {
         Some(f) => {
             let (info, _) = fluidcraft_case::restart::open(&f).map_err(|e| bad(format!("{}: {e}", f.display())))?;
-            (f, info.step, info.time)
+            (f, info.step, info.time, vec![])
         }
         None => {
-            let (_, info) = crate::session::latest_restart(&s.output_dir(), p.run).map_err(state)?;
-            (info.path, info.step, info.time)
+            let (_, info, damaged) = crate::session::latest_restart(&s.output_dir(), p.run).map_err(state)?;
+            (info.path, info.step, info.time, damaged)
         }
     };
     s.history_every = p.history_every_s;
     s.start_run_from(Some(file.clone())).map_err(state)?;
-    Ok(json!({"started": true, "continues_from": file, "step": step, "time": time, "results": s.run_dir, "warnings": issues(s), "next": "call run.status (with wait_s to wait) until state is finished, stopped or failed"}).into())
+    let mut o = json!({"started": true, "continues_from": file, "step": step, "time": time, "results": s.run_dir, "warnings": issues(s), "next": "call run.status (with wait_s to wait) until state is finished, stopped or failed"});
+    if !damaged.is_empty() {
+        // the run starts from an earlier step than its newest file
+        o["damaged_restart_files"] = json!(damaged);
+    }
+    Ok(o.into())
 }
 
 #[derive(Deserialize, JsonSchema, Default)]

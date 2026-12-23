@@ -80,6 +80,30 @@ fn a_finite_volume_run_continues_from_its_restart_file_as_if_it_had_not_stopped(
     std::fs::remove_dir_all(&base).ok();
 }
 
+/// A damaged newest file (a bad disk, a power cut) costs the steps after the one before it, and the
+/// answer says so: the run starts from an earlier step than the last one saved.
+#[test]
+fn continuing_past_a_damaged_restart_file_names_it() {
+    let base = std::env::temp_dir().join(format!("fluidcraft-api-restart-damaged-{}", std::process::id()));
+    let mut s = ball(&base, 4);
+    execute(&mut s, "run.autosave", json!({"every_steps": 2, "every_minutes": 0, "keep": 2})).unwrap();
+    let g = run(&mut s, "run.start", json!({}));
+    let newest = fluidcraft_case::restart::RestartDir::new(std::path::PathBuf::from(g["folder"].as_str().unwrap()).join("restart"), 1).path_for(4);
+    let whole = std::fs::read(&newest).unwrap();
+    std::fs::write(&newest, &whole[..whole.len() / 2]).unwrap();
+    let r = execute(&mut s, "run.resume", json!({})).unwrap().json;
+    assert_eq!(r["step"], 2, "{r}");
+    let damaged = r["damaged_restart_files"].as_array().unwrap();
+    assert!(damaged.len() == 1 && damaged[0].as_str().unwrap().contains("restart-0000000004"), "{r}");
+    execute(&mut s, "run.status", json!({"wait_s": 300, "until_end": true})).unwrap();
+    // nothing to say when every file is whole
+    std::fs::write(&newest, &whole).unwrap();
+    let r = execute(&mut s, "run.resume", json!({"run": 1})).unwrap().json;
+    assert_eq!((r["step"].as_u64(), r.get("damaged_restart_files")), (Some(4), None), "{r}");
+    execute(&mut s, "run.status", json!({"wait_s": 300, "until_end": true})).unwrap();
+    std::fs::remove_dir_all(&base).ok();
+}
+
 #[test]
 fn a_lattice_run_continues_from_its_restart_file() {
     let dir = std::env::temp_dir().join(format!("fluidcraft-api-restart-lbm-{}", std::process::id()));

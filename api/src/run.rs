@@ -201,20 +201,34 @@ struct Rec {
     pictures: Option<crate::hardcopy::Pictures>,
 }
 
-impl Rec {
-    fn warn(r: std::io::Result<()>) {
-        if let Err(e) = r {
-            eprintln!("fluidcraft: writing the run's results failed: {e}");
-        }
+/// Tell the user in the output window that the run could not write `what` to its folder, the first
+/// time a write fails. The run goes on: its values stay in the window until it is closed.
+pub(crate) fn written(w: &mut RunWriter, what: &str, r: std::io::Result<()>, sink: &dyn Fn(RunEvent)) {
+    if let Some(n) = r.err().and_then(|e| w.failed(what, &e)) {
+        sink(RunEvent::Note(n));
     }
+}
 
+/// End the run's folder in `state`. A run that could not write all of its results says so again
+/// here: the first line about it may be hours old.
+pub(crate) fn close(w: &mut RunWriter, state: &str, reason: String, sink: &dyn Fn(RunEvent)) {
+    let known = w.lost().is_some();
+    let r = w.finish(state, Some(reason));
+    written(w, "how the run ended", r, sink);
+    if let Some(l) = w.lost().filter(|_| known) {
+        sink(RunEvent::Note(format!("some results of this run are missing from {}. The first that could not be written: {l}", w.dir.display())));
+    }
+}
+
+impl Rec {
     fn sample(&mut self, case: &mut TunnelCase, x: &Sample, reports: &ObjectList<Report>, sink: &dyn Fn(RunEvent)) {
         let mut row = vec![x.force[0], x.force[1], x.force[2], x.cd, x.moment[0], x.moment[1], x.moment[2]];
         row.extend(self.probes.iter().map(|p| x.probe(p.key())));
         row.extend(self.loads.iter().map(|l| x.load(l.key())));
-        Rec::warn(self.w.sample(x.step as u64, x.time, &row));
+        let r = self.w.sample(x.step as u64, x.time, &row);
+        written(&mut self.w, "samples.csv", r, sink);
         // the system reports have columns of their own
-        crate::surface_reports::write_values(&mut self.w, reports, x);
+        crate::surface_reports::write_values(&mut self.w, reports, x, sink);
         // one snapshot of the fields for a saved state and the pictures due at this step
         let save_now = self.saves.due(x.step as u64, x.time);
         let draw_now = self.pictures.as_ref().is_some_and(|p| p.due(x.step as u64, x.time));
@@ -223,7 +237,7 @@ impl Rec {
             if save_now {
                 // fields only: the whole lattice state of a large grid is gigabytes, and the
                 // restart files are there to continue from
-                self.save(case, Some(&*set), false);
+                self.save(case, Some(&*set), false, sink);
                 self.saves.saved(x.step as u64, x.time);
             }
             if let Some(p) = self.pictures.as_mut().filter(|_| draw_now) {
@@ -239,9 +253,10 @@ impl Rec {
     }
 
     /// The residuals of a chunk, kept with the run (`residuals.csv`).
-    fn residuals(&mut self, row: Option<ResidualRow>) {
+    fn residuals(&mut self, row: Option<ResidualRow>, sink: &dyn Fn(RunEvent)) {
         if let Some(row) = row {
-            Rec::warn(self.w.residuals(&row.line()));
+            let r = self.w.residuals(&row.line());
+            written(&mut self.w, "residuals.csv", r, sink);
         }
     }
 
@@ -263,16 +278,17 @@ impl Rec {
 
     /// Save every field to the solution history, and with `state` the solver state too;
     /// `fields` is a snapshot of this moment when one was taken already.
-    fn save(&mut self, case: &mut TunnelCase, fields: Option<&FieldSet>, state: bool) {
+    fn save(&mut self, case: &mut TunnelCase, fields: Option<&FieldSet>, state: bool, sink: &dyn Fn(RunEvent)) {
         if state {
             let b = fluidcraft::lbm::state_bytes(case);
             let t = case.step as f64 * case.dt;
-            Rec::warn(self.w.save_state(case.step as u64, t, &b));
+            let r = self.w.save_state(case.step as u64, t, &b);
+            written(&mut self.w, "the solver's state", r, sink);
         }
         let keep = self.saves.settings.keep;
         match fields {
-            Some(f) => save_post(&mut self.w, f, keep),
-            None => save_post(&mut self.w, &lbm_snapshot(case, self.nu), keep),
+            Some(f) => save_post(&mut self.w, f, keep, sink),
+            None => save_post(&mut self.w, &lbm_snapshot(case, self.nu), keep, sink),
         }
     }
 }
@@ -294,7 +310,7 @@ fn diverged_fix() -> fluidcraft_case::issue::Fix {
 
 fn fail(rec: &mut Option<Rec>, sink: &dyn Fn(RunEvent), e: String) {
     if let Some(r) = rec.as_mut() {
-        Rec::warn(r.w.finish("failed", Some(e.clone())));
+        close(&mut r.w, "failed", e.clone(), sink);
     }
     sink(RunEvent::Error(e))
 }
@@ -1005,7 +1021,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
                     sink(RunEvent::Fields(Arc::new(lbm_snapshot(&mut pre, opts.nu))));
                 }
                 if let Some(r) = rec.as_mut() {
-                    Rec::warn(r.w.finish("stopped", Some("stopped by the user while initialising".into())));
+                    close(&mut r.w, "stopped", "stopped by the user while initialising".into(), sink);
                 }
                 sink(RunEvent::Finished { stopped: true, reason: "stopped by the user".into() });
                 return idle_initialising(&mut pre, &opts, &rx, sink);
@@ -1068,7 +1084,8 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
     if let Some(r) = rec.as_mut() {
         r.w.manifest.summary = case.summary();
         r.w.manifest.device = device_name(&case, &fallback);
-        Rec::warn(r.w.write_manifest());
+        let m = r.w.write_manifest();
+        written(&mut r.w, "run.json", m, sink);
     }
 
     let mut pump = Pump::new(&case, &scenes, live_slices, live_nu);
@@ -1147,7 +1164,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
                 samples.push(s.clone());
                 if let Some(r) = rec.as_mut() {
                     r.sample(&mut case, &s, &reports, sink);
-                    r.residuals(pump.residuals.take());
+                    r.residuals(pump.residuals.take(), sink);
                 }
             }
         };
@@ -1162,7 +1179,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
             samples.push(s.clone());
             if let Some(r) = rec.as_mut() {
                 r.sample(&mut case, &s, &reports, sink);
-                r.residuals(pump.residuals.take());
+                r.residuals(pump.residuals.take(), sink);
             }
         }
         wall += started.elapsed().as_secs_f64();
@@ -1177,14 +1194,14 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
         let last = Some(last);
         if let Some(r) = rec.as_mut() {
             // the last state is always kept: it is what the results show and what a restart needs
-            r.save(&mut case, last.as_deref(), true);
+            r.save(&mut case, last.as_deref(), true, sink);
             if r.autosave.settings.enabled() {
                 r.restart(&mut case, sink);
             }
             if let Some(p) = r.pictures.as_mut() {
                 p.flush(&mut r.w, sink);
             }
-            Rec::warn(r.w.finish(if stopped { "stopped" } else { "finished" }, Some(reason.clone())));
+            close(&mut r.w, if stopped { "stopped" } else { "finished" }, reason.clone(), sink);
         }
         sink(RunEvent::Finished { stopped, reason });
         // the solution stays for pictures and exports, and to go on with; a criterion that is met
@@ -1210,7 +1227,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
         };
         (budget, from) = (next, case.step);
         let limit = end(budget, from, &stopping);
-        reopen(rec.as_mut().map(|r| &mut r.w));
+        reopen(rec.as_mut().map(|r| &mut r.w), sink);
         case.total_steps = limit.unwrap_or(UNBOUNDED);
         // the speed is measured afresh: the pause is not part of it
         pump.rate = Throughput::default();
@@ -1220,12 +1237,13 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
 }
 
 /// The run's result folder is written to again: a run that had ended goes on.
-pub(crate) fn reopen(w: Option<&mut RunWriter>) {
+pub(crate) fn reopen(w: Option<&mut RunWriter>, sink: &dyn Fn(RunEvent)) {
     if let Some(w) = w {
         w.manifest.state = "running".into();
         w.manifest.reason = None;
         w.manifest.finished_ms = None;
-        Rec::warn(w.write_manifest());
+        let r = w.write_manifest();
+        written(w, "run.json", r, sink);
     }
 }
 
@@ -1692,6 +1710,40 @@ impl RunWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run that cannot write to its folder goes on. It says so the first time, not at every sample
+    /// after it, and again when it ends.
+    #[test]
+    fn results_that_could_not_be_written_are_told_when_it_happens_and_at_the_end() {
+        let out = std::env::temp_dir().join(format!("fluidcraft-api-lost-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let told = std::cell::RefCell::new(vec![]);
+        let sink = |e: RunEvent| match e {
+            RunEvent::Note(n) => told.borrow_mut().push(n),
+            _ => panic!("only notes"),
+        };
+        let manifest = || fluidcraft_case::results::RunManifest::new(0, "fv_rans");
+        let mut good = RunWriter::create(&out, manifest(), "").unwrap();
+        let r = good.sample(1, 0.1, &[]);
+        written(&mut good, "samples.csv", r, &sink);
+        close(&mut good, "finished", "the step limit".into(), &sink);
+        assert!(told.borrow().is_empty(), "{told:?}");
+
+        let mut w = RunWriter::create(&out, manifest(), "").unwrap();
+        // a folder with something in it where run.json should be: no system replaces it with a file
+        std::fs::remove_file(w.dir.join("run.json")).unwrap();
+        std::fs::create_dir_all(w.dir.join("run.json").join("x")).unwrap();
+        for _ in 0..3 {
+            let r = w.write_manifest();
+            written(&mut w, "run.json", r, &sink);
+        }
+        assert_eq!(told.borrow().len(), 1, "{told:?}");
+        assert!(told.borrow()[0].contains("writing run.json to"), "{told:?}");
+        close(&mut w, "finished", "the step limit".into(), &sink);
+        assert_eq!(told.borrow().len(), 2, "{told:?}");
+        assert!(told.borrow()[1].contains("some results of this run are missing") && told.borrow()[1].contains("run.json: "), "{told:?}");
+        std::fs::remove_dir_all(&out).ok();
+    }
 
     /// What a residual plot shows in each normalisation: the finite-volume solver's residuals as
     /// it scales them (Solver, and Off: it has no others) or over their largest of the first 5

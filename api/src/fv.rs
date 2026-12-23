@@ -10,7 +10,7 @@
 //! iterations" or "Inner residuals below" end it ([`inner_iterations`]).
 
 use crate::fields::{fields_due, save_post, Sent, Snapshots};
-use crate::run::{Budget, More, Normaliser, ResidualRow, RunEvent, RunRequest, StepStatus};
+use crate::run::{written, Budget, More, Normaliser, ResidualRow, RunEvent, RunRequest, StepStatus};
 use fluidcraft::case::PolySource;
 use fluidcraft::case::{
     applicable, fv_flow_through_time, inner_iterations, limits_run, should_stop, step_limit, Case, MeshKind, ObjectList, Progress as StopProgress, Report, ReportContext, RunKind, Scene, StopCriterion, StopKind,
@@ -226,7 +226,7 @@ pub fn run_live(
 ) {
     let fail = |rec: &mut Option<(RunWriter, SaveFieldsSettings)>, e: String| {
         if let Some((w, _)) = rec.as_mut() {
-            let _ = w.finish("failed", Some(e.clone()));
+            crate::run::close(w, "failed", e.clone(), sink);
         }
         sink(RunEvent::Error(e))
     };
@@ -891,7 +891,7 @@ fn run_solver(
 ) {
     let fail = |rec: &mut Option<(RunWriter, SaveFieldsSettings)>, e: String| {
         if let Some((w, _)) = rec.as_mut() {
-            let _ = w.finish("failed", Some(e.clone()));
+            crate::run::close(w, "failed", e.clone(), sink);
         }
         sink(RunEvent::Error(e))
     };
@@ -945,7 +945,8 @@ fn run_solver(
                 let tol = 1e-9 * info.time.abs().max(1.0);
                 let kept: Vec<&(f64, fluidcraft_case::motion::RigidBodyState)> = earlier.iter().filter(|(t, _)| *t <= info.time + tol).collect();
                 for (t, b) in &kept {
-                    let _ = w.body_state(*t, b);
+                    let r = w.body_state(*t, b);
+                    written(w, "body.csv", r, sink);
                 }
                 // the earlier motion should reach the restart, one time step apart
                 let step = kept.len().checked_sub(2).map(|i| kept[i + 1].0 - kept[i].0);
@@ -1087,7 +1088,8 @@ fn run_solver(
         w.manifest.solver = if matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. }) { "fv_density" } else { "fv_rans" }.into();
         w.manifest.summary = summary;
         w.manifest.device = device.into();
-        let _ = w.write_manifest();
+        let r = w.write_manifest();
+        written(w, "run.json", r, sink);
     }
 
     let (mut specs, mut probes, mut surface_specs) = report_specs(&reports);
@@ -1246,7 +1248,8 @@ fn run_solver(
             }
             // the body's motion, every step (body.csv)
             if let (Some(b), Some((w, _))) = (body.as_ref(), rec.as_mut()) {
-                let _ = w.body_state(b.time(), &b.committed().into());
+                let r = w.body_state(b.time(), &b.committed().into());
+                written(w, "body.csv", r, sink);
             }
             // and its mooring lines' tensions
             if let (Some(m), Some(b)) = (mooring.as_mut(), body.as_ref()) {
@@ -1323,8 +1326,9 @@ fn run_solver(
                 if writes_courant {
                     row.extend(sample.courant);
                 }
-                let _ = w.sample(steps as u64, sample.time, &row);
-                crate::surface_reports::write_values(w, &reports, &sample);
+                let r = w.sample(steps as u64, sample.time, &row);
+                written(w, "samples.csv", r, sink);
+                crate::surface_reports::write_values(w, &reports, &sample, sink);
                 // one snapshot of the fields for a saved state and the pictures due at this step
                 let save_now = saves.due(steps as u64, sample.time);
                 let draw_now = pictures.as_ref().is_some_and(|p| p.due(steps as u64, sample.time));
@@ -1332,7 +1336,7 @@ fn run_solver(
                     let set = Arc::new(snaps.take(solver.fields(), sample.time, steps as u64));
                     if save_now {
                         // the fields only: restart files are what a run continues from
-                        save_post(w, &set, save.keep);
+                        save_post(w, &set, save.keep, sink);
                         saves.saved(steps as u64, sample.time);
                     }
                     if let Some(p) = pictures.as_mut().filter(|_| draw_now) {
@@ -1353,7 +1357,8 @@ fn run_solver(
                 sink(RunEvent::Residuals(row.clone()));
                 // kept with the run, so its residual plot shows them again after reopening
                 if let Some((w, _)) = rec.as_mut() {
-                    let _ = w.residuals(&row.line());
+                    let r = w.residuals(&row.line());
+                    written(w, "residuals.csv", r, sink);
                 }
             }
             if autosave.due(steps as u64) {
@@ -1436,14 +1441,15 @@ fn run_solver(
             restart_at = steps;
         }
         if let Some((w, _)) = rec.as_mut() {
-            let _ = w.save_state(steps as u64, solver.time(), &state_bytes(solver.as_ref()));
+            let r = w.save_state(steps as u64, solver.time(), &state_bytes(solver.as_ref()));
+            written(w, "the solver's state", r, sink);
             if let Some(f) = &last {
-                save_post(w, f, 0);
+                save_post(w, f, 0, sink);
             }
             if let Some(p) = pictures.as_mut() {
                 p.flush(w, sink);
             }
-            let _ = w.finish(if stopped { "stopped" } else { "finished" }, Some(reason.clone()));
+            crate::run::close(w, if stopped { "stopped" } else { "finished" }, reason.clone(), sink);
         }
         let mixed = fluidcraft_fv::solve::take_mixed_stats();
         if mixed.solves > 0 {
@@ -1492,7 +1498,7 @@ fn run_solver(
         };
         (budget, from) = (next, steps);
         total = limit(budget, from, &stopping);
-        crate::run::reopen(rec.as_mut().map(|(w, _)| w));
+        crate::run::reopen(rec.as_mut().map(|(w, _)| w), sink);
         sink(RunEvent::Continued { total });
         let _ = reply.send(Ok(total));
     }

@@ -164,9 +164,8 @@ impl Pictures {
     fn record(&mut self, d: Done, w: &mut RunWriter, sink: &dyn Fn(RunEvent)) {
         self.pending = self.pending.saturating_sub(1);
         for p in d.pictures {
-            if let Err(e) = w.add_picture(&p.scene, p.step, p.time, p.file) {
-                sink(RunEvent::Note(format!("pictures: listing them in the run's manifest failed: {e}")));
-            }
+            let r = w.add_picture(&p.scene, p.step, p.time, p.file);
+            crate::run::written(w, "the list of the run's pictures", r, sink);
         }
         for n in d.notes {
             if !self.told.contains(&n) {
