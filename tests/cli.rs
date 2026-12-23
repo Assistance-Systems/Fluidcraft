@@ -57,8 +57,7 @@ impl Drop for Scratch {
 struct Run(Output);
 
 impl Run {
-    /// The exit code (`None` when a signal killed the program, as a panic with `panic = "abort"` does on Unix; Windows
-    /// gives a code of its own then).
+    /// The exit code (101 for a panic; `None` when a signal killed the program).
     fn code(&self) -> Option<i32> {
         self.0.status.code()
     }

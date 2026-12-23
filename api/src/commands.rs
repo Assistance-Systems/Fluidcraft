@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-/// A failed command. `code` is one of `unknown_command`, `bad_params`, `state`, `io`.
+/// A failed command. `code` is one of `unknown_command`, `bad_params`, `state`, `io`, `internal` (a
+/// fault of FluidCraft itself).
 #[derive(Debug, Clone, Serialize)]
 pub struct ApiError {
     pub code: &'static str,
@@ -1122,8 +1123,27 @@ pub fn find(id: &str) -> Option<&'static CommandSpec> {
 /// (old id, new id) of renamed commands.
 const RENAMED: &[(&str, &str)] = &[("boundary.copy", "boundary.copy_conditions")];
 
-/// Run a command by id. `params` may be `null` for a command that takes none.
+/// Run a command by id. `params` may be `null` for a command that takes none. A fault of the program
+/// in it is its error (`internal`) and leaves the case as it was.
 pub fn execute(s: &mut Session, id: &str, params: Value) -> Result<Output, ApiError> {
+    guarded(s, id, params, carry_out)
+}
+
+/// `run` command `id`, and put the case back when a fault ends it half-way.
+fn guarded(s: &mut Session, id: &str, params: Value, run: impl FnOnce(&mut Session, &str, Value) -> Result<Output, ApiError>) -> Result<Output, ApiError> {
+    let before = (s.case.clone(), s.case_path.clone(), s.part.clone());
+    let asked = find(id).filter(|c| crate::journal::journaled(c.id, c.read_only)).map(|c| (c.id, params.clone()));
+    crate::guard::caught(|| run(s, id, params)).unwrap_or_else(|e| {
+        (s.case, s.case_path, s.part) = before;
+        let message = format!("{e}. The command {id} was not carried out, and the case is as it was before it. Please report it (Help > Report a problem in FluidCraft Studio)");
+        if let Some((id, params)) = asked {
+            s.history.record(id, params, Some(message.clone()), None);
+        }
+        Err(ApiError { code: "internal", message })
+    })
+}
+
+fn carry_out(s: &mut Session, id: &str, params: Value) -> Result<Output, ApiError> {
     let c = find(id).ok_or_else(|| {
         let near: Vec<_> = registry().iter().map(|c| c.id).filter(|c| c.split('.').next() == id.split('.').next()).collect();
         ApiError { code: "unknown_command", message: format!("no command `{id}`{}", if near.is_empty() { String::new() } else { format!("; did you mean one of {}", near.join(", ")) }) }
@@ -6339,4 +6359,32 @@ fn job_rerun(_: &mut Session, p: JobRerun) -> Result<Output, ApiError> {
 fn job_cancel(_: &mut Session, p: JobRef) -> Result<Output, ApiError> {
     let j = crate::jobs::cancel(&crate::jobs::jobs_dir(), &p.id).map_err(state)?;
     Ok(json!({"cancelled": j.id, "was": j.state}).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fault half-way through a command: the case is what it was, there is nothing to undo, and the
+    /// journal and the caller hear why. The next command works.
+    #[test]
+    fn a_fault_in_a_command_leaves_the_case_as_it_was() {
+        let mut s = Session::default();
+        execute(&mut s, "case.set", json!({"speed": 12.0})).unwrap();
+        let before = s.case.clone();
+        let e = guarded(&mut s, "case.set", json!({"speed": 15.0}), |s, _, _| {
+            s.case.tunnel.speed = 15.0;
+            panic!("half-way")
+        })
+        .unwrap_err();
+        assert_eq!(e.code, "internal");
+        assert!(e.message.starts_with("FluidCraft hit an internal error: half-way") && e.message.contains("case.set was not carried out"), "{}", e.message);
+        assert!(s.case == before);
+        let journal = execute(&mut s, "journal.get", json!({})).unwrap().json.to_string();
+        assert!(journal.contains("half-way"), "{journal}");
+        execute(&mut s, "case.undo", json!({})).unwrap();
+        assert_ne!(s.case.tunnel.speed, 12.0);
+        execute(&mut s, "case.set", json!({"speed": 15.0})).unwrap();
+        assert_eq!(s.case.tunnel.speed, 15.0);
+    }
 }

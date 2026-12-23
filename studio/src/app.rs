@@ -1031,7 +1031,7 @@ impl Studio {
             .name("mesher".into())
             .spawn(move || {
                 let t = std::time::Instant::now();
-                let r: Result<(Arc<dyn fluidcraft::meshview::MeshDisplay>, Option<String>), String> = match job {
+                let r: Result<(Arc<dyn fluidcraft::meshview::MeshDisplay>, Option<String>), String> = fluidcraft_api::guard::attempt(|| match job {
                     MeshKey::Lattice { cells, .. } => {
                         let mut opts = opts;
                         opts.cells = cells;
@@ -1043,7 +1043,7 @@ impl Studio {
                     // the way runs make it, so the scene shows the cells and surface names the solver
                     // gets; made as a job, which the status bar shows with its Cancel
                     _ => fluidcraft_api::meshjob::obtain(&case, file.as_deref(), true, &mesh, None).map(|(m, _, _)| (m.mesh.clone() as _, Some(m.hash.clone()))),
-                };
+                });
                 let _ = tx.send(r.map(|(m, hash)| (m, t.elapsed().as_secs_f64(), hash)));
                 ctx.request_repaint();
             })

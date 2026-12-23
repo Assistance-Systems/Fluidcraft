@@ -244,7 +244,7 @@ impl Kernels {
         let fill = name.starts_with("f_");
         let fused = name.starts_with("c_");
         let mixed = name.starts_with("m_");
-        let mut pipes = self.pipes.lock().unwrap();
+        let mut pipes = self.pipes.lock().unwrap_or_else(|e| e.into_inner());
         pipes
             .entry(name)
             .or_insert_with(|| {

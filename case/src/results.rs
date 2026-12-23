@@ -351,6 +351,23 @@ pub fn read_manifest(dir: &Path) -> std::io::Result<RunManifest> {
     serde_json::from_str(&t).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
+fn write_manifest(dir: &Path, m: &RunManifest) -> std::io::Result<()> {
+    let tmp = dir.join("run.json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(m).unwrap_or_default())?;
+    std::fs::rename(tmp, dir.join("run.json"))
+}
+
+/// The run in `dir` ended without its writer ([`RunWriter::finish`]), by a fault of the program: a
+/// manifest that still says the run goes says that it failed, and why.
+pub fn end_failed(dir: &Path, reason: &str) -> std::io::Result<()> {
+    let mut m = read_manifest(dir)?;
+    if m.state != "running" {
+        return Ok(());
+    }
+    (m.state, m.reason, m.finished_ms) = ("failed".into(), Some(reason.into()), Some(now_ms()));
+    write_manifest(dir, &m)
+}
+
 /// The samples of a run: the header's columns and the rows (step, time, columns…).
 pub fn read_samples(dir: &Path) -> std::io::Result<(Vec<String>, Vec<Vec<f64>>)> {
     let t = std::fs::read_to_string(dir.join("samples.csv"))?;
@@ -782,9 +799,7 @@ impl RunWriter {
     }
 
     pub fn write_manifest(&self) -> std::io::Result<()> {
-        let tmp = self.dir.join("run.json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&self.manifest).unwrap_or_default())?;
-        std::fs::rename(tmp, self.dir.join("run.json"))
+        write_manifest(&self.dir, &self.manifest)
     }
 
     pub fn sample(&mut self, step: u64, time: f64, values: &[f64]) -> std::io::Result<()> {

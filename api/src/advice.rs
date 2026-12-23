@@ -1438,7 +1438,7 @@ impl Session {
     fn cached_run_facts(&self) -> Option<RunFacts> {
         let seq = self.run.as_ref()?.progress(|p| p.seq);
         let key = (self.run_id, seq);
-        let mut cache = self.run_facts_cache.lock().unwrap();
+        let mut cache = crate::guard::lock(&self.run_facts_cache);
         if let Some((k, f)) = cache.as_ref() {
             if *k == key {
                 return f.clone();
