@@ -576,11 +576,15 @@ impl Case {
     }
 
     /// [`Case::wind_tunnel_setup`] for a case whose setup is `now`: while its parts cannot be made,
-    /// their openings are what they are there.
+    /// their openings are what they are there, and the tunnel has the name you gave it there, so that
+    /// what is made of it finds it.
     fn template_setup(o: &TunnelOpts, now: Option<&Setup>) -> Setup {
         let mut s = Case::tunnel_setup(o);
         if is_inside(o) {
             inside_the_parts(&mut s, ways(&o.parts, now));
+        }
+        if let (Some(t), Some(yours)) = (s.regions.0.first_mut(), now.and_then(|n| n.regions.get(0)).filter(|r| from_tunnel(&r.provenance))) {
+            t.name = yours.name.clone();
         }
         s
     }

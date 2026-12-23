@@ -2410,7 +2410,11 @@ fn template_apply(s: &mut Session, p: TemplateApply) -> Result<Output, ApiError>
     if inside {
         match (&not_read, s.case.setup.regions.get(0).map(|r| r.name.clone())) {
             (None, Some(region)) => match run_inside(s, "region.set", json!({"name": region, "domain": {"fluid": "inside"}})) {
-                Ok(r) => notes.extend(r.json["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string)),
+                Ok(r) => {
+                    notes.extend(r.json["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string));
+                    // it is a tunnel no longer
+                    crate::setupedit::rename_in_case(&mut s.case, fluidcraft_case::setup::SetupKind::Region, &region, None, "Fluid volume").map_err(bad)?;
+                }
                 Err(e) => notes.push(format!("the fluid could not be put inside the part: {e}")),
             },
             _ => notes.push("the fluid is still around the part: when the part is imported, region.set with domain {\"fluid\": \"inside\"} puts it inside".into()),

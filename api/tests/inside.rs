@@ -118,6 +118,7 @@ fn a_new_case_starts_with_the_fluid_inside_its_part() {
     // water at 1 m/s through a bore 0.1 m wide
     let flow = |s: &Session| (s.advice_facts().passage.map(|p| (p.speed, (p.diameter * 100.0).round())), s.case.tunnel_material().unwrap().name);
     assert_eq!(flow(&s), (Some((1.0, 10.0)), "Water".to_string()));
+    assert_eq!(s.case.setup.regions.get(0).unwrap().name, "Fluid volume");
     // and it can run as it is
     let ready = run(&mut s, "run.preflight", json!({}));
     assert_eq!(ready["can_run"], true, "{ready}");
@@ -127,8 +128,11 @@ fn a_new_case_starts_with_the_fluid_inside_its_part() {
     // the unit, the speed and the fluid you give
     run(&mut s, "template.apply", apply(json!({"template": "internal_flow", "part": stl, "scale": 0.0005, "speed": 12.0, "fluid": "Air"})));
     assert_eq!(flow(&s), (Some((12.0, 5.0)), "Air".to_string()));
+    // and a new speed comes in at the inlet
+    run(&mut s, "case.set", json!({"speed": 15.0}));
+    assert_eq!(flow(&s).0, Some((15.0, 5.0)));
     let e = execute(&mut s, "template.apply", apply(json!({"template": "internal_flow", "part": stl, "fluid": "Oil"}))).unwrap_err();
-    assert!(e.message.contains("\"Water\"") && s.case.tunnel.speed == 12.0, "{}", e.message);
+    assert!(e.message.contains("\"Water\"") && s.case.tunnel.speed == 15.0, "{}", e.message);
     // without its part there is nothing to be inside of: said, with what puts it right
     let out = run(&mut s, "template.apply", apply(json!({"template": "internal_flow", "part": d.join("gone.stl")})));
     assert!(out["part_not_read"].is_string() && out["notes"].to_string().contains("region.set") && !s.case.fluid_inside(), "{}", out["notes"]);

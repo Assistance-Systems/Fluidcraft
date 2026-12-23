@@ -20,10 +20,10 @@ lattice Boltzmann solver runs the flow around parts only.
 ## Setting it up
 
 **In Studio.** Pick **Flow inside a part** under **File > New case** or on the start page, give it the
-part, the speed at the inlet and the fluid, and press **Create**. The case opens on its region, which
-lists the openings and says which one is the inlet. In a case you have already, import the part,
-select its region and set **Where the fluid is** to *Inside the parts* (or right-click the region >
-*Where the fluid is*). Either way, in one undo step this
+part, the speed at the inlet and the fluid, and press **Create**. The case opens on its region, *Fluid
+volume*, which lists the openings and says which one is the inlet. In a case you have already, import
+the part, select its region and set **Where the fluid is** to *Inside the parts* (or right-click the
+region > *Where the fluid is*). Either way, in one undo step this
 
 * puts a lid on every opening of the part, each a surface of its own (`Pipe/Opening 1`, …),
 * makes one opening the velocity inlet, normal to it (the first from low to high x, unless a surface
