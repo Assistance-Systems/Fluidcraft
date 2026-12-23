@@ -1551,7 +1551,7 @@ impl Studio {
             fix: None,
             sent: (self.session.case.stopping.clone(), self.session.case.reports.clone(), self.session.case.scenes.clone()),
         });
-        if let Some(sc) = self.session.case.scenes.iter().find(|s| s.kind == SceneKind::VelocityHorizontal) {
+        if let Some(sc) = fluidcraft_api::scenes::live_scene(&self.session.case, self.session.part.as_ref().map(|p| p.size)) {
             let n = NodeId::obj(Kind::Scene, &sc.name);
             self.open_tab(n);
         }
