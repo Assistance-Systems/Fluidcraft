@@ -238,7 +238,7 @@ impl Cht {
             let solid_faces: Vec<usize> = s.m.mesh.patches()[kp].faces().collect();
             let fluid_faces: Vec<usize> = fluid.faces().collect();
             fix_fluid_patch(flow, self.scalar, name)?;
-            let overlap = Overlap::build(
+            let overlap = Overlap::facing(
                 &polygons(&flow.m, &fluid_faces),
                 &polygons(&s.m, &solid_faces),
                 0.0,

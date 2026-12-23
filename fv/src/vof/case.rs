@@ -352,7 +352,7 @@ fn build(
     };
     let refs: Vec<(&str, FreeSurfaceBc)> = bcs.iter().map(|(n, b)| (n.as_str(), b.clone())).collect();
     let mut s =
-        TwoPhase::new(FvMesh::new(mesh), &refs, settings).map_err(|e| err(e, &node, "check the mesh patches"))?;
+        TwoPhase::new(FvMesh::of_region(mesh, reg), &refs, settings).map_err(|e| err(e, &node, "check the mesh patches"))?;
     for (patch, boundary, length, strength) in damped {
         let (c, n) = patch_plane(&s.m, &patch).ok_or_else(|| {
             err(

@@ -24,7 +24,7 @@ use crate::issue::{Issue, NodePath};
 use crate::objects::named;
 use crate::provenance::Provenance;
 use crate::resolved::{Input, Resolved};
-use crate::setup::{Phases, Provenanced, Setup, Time};
+use crate::setup::{BoundaryKind, Phases, Provenanced, Setup, Time};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -405,7 +405,8 @@ impl Solid {
     }
 
     /// Surfaces of the solid that exchange heat with the fluid: a part's surfaces without a
-    /// condition of their own, or a thin wall's surfaces.
+    /// condition of their own that are walls of the fluid (not its openings), or a thin wall's
+    /// surfaces.
     pub fn interface_surfaces(&self, setup: &Setup) -> Vec<String> {
         match &self.shape {
             SolidShape::Part { part } => setup
@@ -416,6 +417,7 @@ impl Solid {
                         .iter()
                         .map(|s| format!("{part}/{s}"))
                         .filter(|s| self.condition_of(s).is_none())
+                        .filter(|s| setup.regions.get(0).and_then(|r| r.boundary_for(s)).is_none_or(|b| matches!(b.kind, BoundaryKind::Wall { .. })))
                         .collect()
                 })
                 .unwrap_or_default(),

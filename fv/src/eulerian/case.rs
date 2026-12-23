@@ -323,7 +323,7 @@ pub fn eulerian_run(setup: &Setup, region: &str, mesh: PolyMesh) -> Result<(Eule
         }
         Initial::CalmWater { .. } => return Err(err("calm water needs a free surface", &pnode, "start from a uniform velocity")),
     };
-    let m = FvMesh::new(mesh);
+    let m = FvMesh::of_region(mesh, reg);
     // the continuous phase's turbulence, from the first inlet's (1 % and ν_t/ν = 10 without one)
     let nu = mat.nu();
     let turbulence = match turbulence_model {

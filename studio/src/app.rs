@@ -380,11 +380,12 @@ struct SceneContext {
     domain: Option<([f64; 3], [f64; 3])>,
     reports: Vec<(String, String)>,
     symmetry: Vec<(fluidcraft_case::scene::MirrorAxis, bool)>,
+    inlets_inside: Option<Vec<String>>,
 }
 
 impl SceneContext {
     fn editor(&self) -> crate::scene_editor::Context<'_> {
-        crate::scene_editor::Context { catalog: &self.catalog, surfaces: &self.surfaces, parts: &self.parts, centre: self.centre, size: self.size, speed: self.speed, domain: self.domain, reports: &self.reports, symmetry: &self.symmetry }
+        crate::scene_editor::Context { catalog: &self.catalog, surfaces: &self.surfaces, parts: &self.parts, centre: self.centre, size: self.size, speed: self.speed, domain: self.domain, reports: &self.reports, symmetry: &self.symmetry, inlets_inside: self.inlets_inside.as_deref() }
     }
 }
 
@@ -796,8 +797,8 @@ impl Studio {
 
     /// Log the notes a command's result has.
     fn notes(&mut self, r: &serde_json::Value) {
-        for n in r["notes"].as_array().into_iter().flatten().filter_map(|n| n.as_str()) {
-            self.info(n.to_string());
+        for n in r["notes"].as_array().into_iter().flatten().chain([&r["note"]]).filter_map(|n| n.as_str()) {
+            self.info(upper_first(n));
         }
     }
 
@@ -995,6 +996,7 @@ impl Studio {
                     }
                 }
                 self.after_agent();
+                self.notes(&r);
             }
             Err(e) => self.error(format!("{id}: {e}")),
         }
@@ -5179,7 +5181,7 @@ impl Studio {
         grid(ui, &mut |ui| {
             field(ui, "Field").on_hover_text("The field whose values are sorted into bins: any field of the solution, a derived field or a field function (STAR-CCM+: histogram plot, the scalar)");
             let before = h.field.clone();
-            let cx = crate::scene_editor::Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 1.0, domain: None, reports: &[], symmetry: &[] };
+            let cx = crate::scene_editor::Context { catalog: &catalog, surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 1.0, domain: None, reports: &[], symmetry: &[], inlets_inside: None };
             crate::scene_editor::field_picker(ui, "histogram field", &mut h.field, &cx, false, true);
             state.1 |= h.field != before;
             ui.end_row();
@@ -5429,13 +5431,14 @@ impl Studio {
     /// domain, or of the part before there is a solution), which can then be edited.
     fn velocity_plane_to_field_scene(&mut self, i: usize) {
         let kind = self.session.case.scenes.get(i).unwrap().kind.clone();
-        let f = match self.field_views.fields.as_ref().and_then(|set| fluidcraft_api::scenes::velocity_plane(&kind, set)) {
+        let inside = self.session.case.fluid_inside();
+        let f = match self.field_views.fields.as_ref().and_then(|set| fluidcraft_api::scenes::velocity_plane(&kind, set, inside)) {
             Some(f) => f,
             None => {
                 use fluidcraft_case::scene::{ColorBy, ColorScaleSpec, Displayer, FieldRef, FieldScene, RangeSpec, Shape, View};
                 let c = self.scene_context().centre;
                 let (normal, view, label) = if kind == SceneKind::VelocityVertical { ([0.0, 1.0, 0.0], View::Right, "Plane across Y") } else { ([0.0, 0.0, 1.0], View::Top, "Plane across Z") };
-                let part = Displayer::new("Part", Shape::Surfaces { names: vec![] }, ColorBy::Solid { rgb: [0.75; 3] });
+                let part = fluidcraft_api::scenes::grey_part(inside);
                 let color = ColorBy::Field { field: FieldRef::new("Velocity"), scale: ColorScaleSpec { range: RangeSpec::Visible, ..ColorScaleSpec::default() } };
                 FieldScene { displayers: vec![part, Displayer::new(label, Shape::Section { origin: c, normal }, color)], view, outline: true, axes: true, ..Default::default() }
             }
@@ -5459,7 +5462,8 @@ impl Studio {
         let domain = set.as_deref().and_then(|s| s.bounds());
         let reports = case.reports.iter().map(|r| (r.name.clone(), r.shown_unit())).collect();
         let symmetry = fluidcraft_api::scenes::symmetry_sides(case);
-        SceneContext { catalog, surfaces, parts, centre, size, speed: case.tunnel.speed, domain, reports, symmetry }
+        let inlets_inside = fluidcraft_api::scenes::inlets_inside(case);
+        SceneContext { catalog, surfaces, parts, centre, size, speed: case.tunnel.speed, domain, reports, symmetry, inlets_inside }
     }
 
     /// A derived part placed around the part ("Derived parts > New"); a surface from a file
@@ -5668,7 +5672,7 @@ impl Studio {
                                     Some(g) => self.geometry_pick(ui, g),
                                     None => {
                                         let picked: Vec<bool> = shown.names(&self.session.case).iter().map(|n| hl.takes(n)).collect();
-                                        v.ui(ui, true, hl.sides_only(), &picked, preview.as_ref());
+                                        v.ui(ui, !self.session.case.fluid_inside(), hl.sides_only(), &picked, preview.as_ref());
                                     }
                                 }
                             }
@@ -5687,7 +5691,7 @@ impl Studio {
                         // the plane as a field scene (part, axes, colour scale), from any solver's
                         // fields: a finite-volume run live or finished, a lattice run's last
                         // fields, or the solution saved with an opened case
-                        let plane = self.field_views.fields.as_ref().and_then(|set| fluidcraft_api::scenes::velocity_plane(&k, set));
+                        let plane = self.field_views.fields.as_ref().and_then(|set| fluidcraft_api::scenes::velocity_plane(&k, set, self.session.case.fluid_inside()));
                         match (tex.filter(|_| plane.is_none()), plane, &self.run) {
                             // a running lattice case: its quick live picture of the plane
                             (Some(t), _, _) => {

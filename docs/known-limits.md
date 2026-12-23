@@ -31,9 +31,10 @@ have to find them by trial. Each one is checked against the code or the docs of 
   steps. [Sphere, wedge and plate tests](mesh-topology-transient.md) show where weak
   transitions remain. Studio does not apply the experimental Rust core operations on its own.
 
-* The automatic mesh is a box domain (a virtual wind tunnel) around your part: external flow is
-  automatic. FluidCraft does not mesh the fluid inside a pipe, duct or vessel from its walls. For
-  internal flow, import a volume mesh or use a block mesh.
+* The automatic mesh fills a box around your part (a virtual wind tunnel), or the
+  [inside of the part](models/internal-flow.md): a pipe, a duct, a valve or a tank. The inside is meshed
+  with trimmed hexahedra only, without adaptive quality. An opening needs a flat face around it, or a
+  flat free edge in a sheet, to get its lid.
 * The automatic mesher stops above 20 million cells. The mesh's cell estimate says when the plan
   comes near the limit; a larger base size keeps it under.
 * The cells and the time shown before a finite-volume run are estimates until the mesh is made. The
@@ -98,6 +99,10 @@ have to find them by trial. Each one is checked against the code or the docs of 
   is many times slower. The estimate is 3.0 to 4.9 kB a cell for the pressure-based solver and 2.0 to
   3.8 kB for the density-based one, from steady k-ω SST runs: many species or scalars take more.
   macOS does not tell how much is left, so there is no check there.
+* Boundary values that follow a [function](models/boundary-functions.md) of the position and time are
+  for the pressure-based finite-volume solver. One that changes with time runs on the CPU, and so do
+  total pressures and scalars. The other solvers take one value for each boundary, and the case check
+  says so.
 * The macOS packages are built by the release workflow, are not notarised and are less tested than
   the Windows one; treat them as untested. Windows x64 is the main platform; Linux is less tested.
 

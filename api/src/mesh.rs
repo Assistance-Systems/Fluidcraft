@@ -321,6 +321,12 @@ impl Recipe {
                 let mut b = Digest::default();
                 b.point(p.min).point(p.max);
                 i.digest("fluid box", &b);
+                // which of the surfaces are walls and openings of the fluid inside the parts
+                if let Some(w) = &p.inside {
+                    let mut d = Digest::default();
+                    d.text(&format!("{:?} {:?} {:?}", w.bounds, w.volumes, w.solids));
+                    i.digest("walls and openings", &d);
+                }
                 i.length("base size", p.base_size.value);
                 i.length("surface cell size", p.surface_size.value);
                 i.length("wake cell size", p.wake_size.value);

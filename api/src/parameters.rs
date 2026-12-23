@@ -291,7 +291,10 @@ pub(crate) fn value_bind(s: &mut Session, p: ValueBind) -> Result<Output, ApiErr
     s.case.number_at(&node, &field).map_err(bad)?;
     let b = Binding { node: node.clone(), field: field.clone(), expression: p.expression.trim().to_string() };
     let values = s.case.parameter_values();
-    let q = s.case.check_binding(&values, &b).map_err(|e| bad(format!("{field} of {node} = {}: {e}", b.expression)))?;
+    let q = s.case.check_binding(&values, &b).map_err(|e| {
+        let function = crate::given::as_function(s, &node, &field, &b.expression).unwrap_or_default();
+        bad(format!("{field} of {node} = {}: {e}{function}", b.expression))
+    })?;
     match s.case.bindings.iter().position(|x| x.is_at(&node, &field)) {
         Some(i) => s.case.bindings[i] = b.clone(),
         None => s.case.bindings.push(b.clone()),

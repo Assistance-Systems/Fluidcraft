@@ -68,7 +68,7 @@
 pub mod case;
 
 use crate::simple::Simple;
-use crate::{FvMesh, V3};
+use crate::V3;
 use fluidcraft_mesh::coupled::Rigid;
 use fluidcraft_mesh::geom::{cross, norm, scale, sub};
 use fluidcraft_mesh::interface::{glue_about, Glued, InterfaceReport, InterfaceSpec};
@@ -248,7 +248,7 @@ impl SlidingMesh {
     /// `s`, glue the interfaces again and hand the new mesh to `s` ([`Simple::replace_mesh`]).
     pub fn turn_to(&mut self, s: &mut Simple, angle: f64) -> Result<(), MeshError> {
         let t = self.turn(angle)?;
-        s.replace_mesh(FvMesh::new(t.mesh), &t.from, &t.swept, Some(&t.wall));
+        s.replace_mesh(s.m.again(t.mesh), &t.from, &t.swept, Some(&t.wall));
         Ok(())
     }
 

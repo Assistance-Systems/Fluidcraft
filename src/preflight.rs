@@ -10,7 +10,8 @@
 use crate::case::{converged_default, step_limit, Basis, Case, Logic, MeshKind, PolySource, Precision, RunKind, SolverMethod, StopCriterion, StopKind, STEADY_ITERATION_CAP};
 use crate::solver::Collision;
 use crate::tunnel::{cells_in, lattice_speed, layout, memory_of, most_across, InitMode, TunnelOpts};
-use fluidcraft_case::setup::MeshLevel;
+use fluidcraft_case::regime::{self, Passage};
+use fluidcraft_case::setup::{Continuum, MeshLevel};
 use fluidcraft_case::{Input, Resolved, Source};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -256,23 +257,7 @@ fn settled(report: &str, level: Level) -> StopKind {
 /// has one, takes the level's iterations. A criterion that is switched off stays off. Returns
 /// when the run stops, in words; `None` when neither of the two does.
 fn iterate_for(case: &mut Case, level: Level) -> Option<String> {
-    let mut says = vec![];
-    if let Some(report) = case.headline_report().map(|r| r.name.clone()) {
-        let mine = |c: &StopCriterion| c.logic == Logic::Or && matches!(&c.kind, StopKind::Asymptotic { report: r, relative: true, basis: Basis::Iterations, .. } if *r == report);
-        let on = match case.stopping.0.iter_mut().find(|c| mine(c)) {
-            Some(StopCriterion { kind: StopKind::Asymptotic { tolerance, .. }, enabled, .. }) => {
-                *tolerance = level.settles_within();
-                *enabled
-            }
-            _ => {
-                case.stopping.add(StopCriterion::new(settled(&report, level)));
-                true
-            }
-        };
-        if on {
-            says.push(format!("stops when \"{report}\" stays within {} % over 100 iterations", level.settles_within() * 100.0));
-        }
-    }
+    let mut says: Vec<String> = watch_the_answer(case, level).into_iter().collect();
     if let Some(c) = case.stopping.0.iter_mut().find(|c| c.logic == Logic::Or && matches!(c.kind, StopKind::Steps { .. })) {
         c.kind = StopKind::Steps { steps: level.iterations() };
         if c.enabled {
@@ -280,6 +265,23 @@ fn iterate_for(case: &mut Case, level: Level) -> Option<String> {
         }
     }
     (!says.is_empty()).then(|| says.join(", "))
+}
+
+/// The first half of [`iterate_for`]: the criterion that watches what the run is mostly made for.
+pub(crate) fn watch_the_answer(case: &mut Case, level: Level) -> Option<String> {
+    let report = case.headline_report()?.name.clone();
+    let mine = |c: &StopCriterion| c.logic == Logic::Or && matches!(&c.kind, StopKind::Asymptotic { report: r, relative: true, basis: Basis::Iterations, .. } if *r == report);
+    let on = match case.stopping.0.iter_mut().find(|c| mine(c)) {
+        Some(StopCriterion { kind: StopKind::Asymptotic { tolerance, .. }, enabled, .. }) => {
+            *tolerance = level.settles_within();
+            *enabled
+        }
+        _ => {
+            case.stopping.add(StopCriterion::new(settled(&report, level)));
+            true
+        }
+    };
+    on.then(|| format!("stops when \"{report}\" stays within {} % over 100 iterations", level.settles_within() * 100.0))
 }
 
 /// The fidelity that gave the steady finite-volume run of `case` its length: its automated mesh's,
@@ -391,18 +393,30 @@ pub fn refresh_collision(case: &mut Case, size: Option<[f64; 3]>) {
 /// the inlet's turbulence intensity. Physics with a free surface keeps its model: transition
 /// with a free surface is not validated. Does nothing for the lattice Boltzmann solver.
 pub fn refresh_turbulence(case: &mut Case, size: Option<[f64; 3]>) {
+    let nu = case.tunnel.nu;
+    let re = size.map(|s| s[0]).filter(|l| *l > 0.0 && nu > 0.0).map(|l| case.tunnel.speed.abs() * l / nu);
+    follow_turbulence(case, |c, tu| c.refresh_turbulence(re, tu));
+}
+
+/// [`refresh_turbulence`] for the fluid inside the parts, whose regime follows from `passage`, where
+/// it flows fastest (`None`: nothing says how much of it comes in).
+pub fn refresh_passage_turbulence(case: &mut Case, passage: Option<Passage>) {
+    follow_turbulence(case, |c, _| c.follow_turbulence(Some(regime::passage_turbulence(passage))));
+}
+
+/// Let `refresh` pick the model of each physics it may be picked for, by the turbulence intensity of
+/// its inflow, and the solver follow when one changed.
+fn follow_turbulence(case: &mut Case, refresh: impl Fn(&mut Continuum, f64) -> bool) {
     if !matches!(case.solver.method, SolverMethod::FvRans { .. }) {
         return;
     }
-    let nu = case.tunnel.nu;
-    let re = size.map(|s| s[0]).filter(|l| *l > 0.0 && nu > 0.0).map(|l| case.tunnel.speed.abs() * l / nu);
     let mut changed = false;
     for i in 0..case.setup.physics.0.len() {
         let name = case.setup.physics.0[i].name.clone();
         let tu = case.setup.inflow_intensity(&name);
         let c = &mut case.setup.physics.0[i];
         if !c.free_surface() {
-            changed |= c.refresh_turbulence(re, tu);
+            changed |= refresh(c, tu);
         }
     }
     if changed {

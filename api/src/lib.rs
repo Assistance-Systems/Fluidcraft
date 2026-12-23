@@ -43,6 +43,7 @@ pub mod meshzones;
 pub mod mooring;
 pub mod nodeactions;
 pub mod importsettings;
+pub mod inside;
 pub mod objectpatch;
 pub mod overset_sea;
 pub mod overset_view;

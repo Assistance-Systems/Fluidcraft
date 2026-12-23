@@ -33,7 +33,8 @@ pub struct Planned {
     /// control's.
     pub base: f64,
     pub surface: f64,
-    /// The parts' largest extent, m: the drag step of a zone's numbers comes from it.
+    /// The parts' largest extent, or the width of the passages when the fluid is inside them, m: the
+    /// drag step of a zone's numbers comes from it.
     pub body_length: f64,
     /// The parts' surfaces, by the names surface controls cover them by ("Ball/Surface").
     pub surfaces: Vec<String>,
@@ -65,7 +66,7 @@ impl Planned {
             base: p.base_size.value,
             surface: p.surface_size.value,
             body_length: p.body_length,
-            surfaces: p.parts.iter().map(|(n, _)| n.clone()).collect(),
+            surfaces: p.named().into_iter().map(|(_, n)| n.to_string()).collect(),
             prism_layers: p.prism_layers.value,
             wake: p.wake_boxes(),
             wake_axis: p.wake.direction.value.axis(),

@@ -386,6 +386,41 @@ pub fn auto_feature_angle() -> Resolved<f64> {
     )
 }
 
+/// Where a triangle of a part sits when the part's openings are closed
+/// ([`crate::surfaceops::SurfaceOp::CloseOpenings`]). The hollows of a part (the bore of a pipe,
+/// the inside of a tank) are numbered from 0, the largest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// The outside of the part.
+    Outside,
+    /// The wall of a hollow, wound into it.
+    Hollow(u32),
+    /// A wall without a thickness: the hollow on one side and the outside of the part, which it is
+    /// wound to, on the other.
+    Sheet(u32),
+    /// A lid on an opening of a hollow, wound out of it.
+    Lid(u32),
+}
+
+impl Side {
+    /// The hollow it bounds.
+    pub fn hollow(self) -> Option<u32> {
+        match self {
+            Side::Outside => None,
+            Side::Hollow(n) | Side::Sheet(n) | Side::Lid(n) => Some(n),
+        }
+    }
+
+    fn renumbered(self, by: u32) -> Side {
+        match self {
+            Side::Outside => Side::Outside,
+            Side::Hollow(n) => Side::Hollow(n + by),
+            Side::Sheet(n) => Side::Sheet(n + by),
+            Side::Lid(n) => Side::Lid(n + by),
+        }
+    }
+}
+
 /// Triangles in metres, each in a named surface group.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Surface {
@@ -399,6 +434,8 @@ pub struct Surface {
     /// The triangles of each part and, when its file says which they are, of each body of a part,
     /// for [`crate::geometry::TriMesh::with_parts`]. Empty: they are one part.
     pub parts: Vec<Range<usize>>,
+    /// Where each triangle sits, when the openings of a part in it are closed; empty otherwise.
+    pub sides: Vec<Side>,
 }
 
 impl Surface {
@@ -414,6 +451,12 @@ impl Surface {
     /// Add another surface, keeping its groups.
     pub fn append(&mut self, other: Surface) {
         let (off, first) = (self.groups.len() as u32, self.tris.len());
+        if !(self.sides.is_empty() && other.sides.is_empty()) {
+            let by = self.hollows();
+            self.sides.resize(first, Side::Outside);
+            self.sides.extend(other.sides.iter().map(|s| s.renumbered(by)));
+            self.sides.resize(first + other.tris.len(), Side::Outside);
+        }
         self.solids.extend(other.solids.into_iter().map(|r| r.start + first..r.end + first));
         self.parts.extend(other.parts.into_iter().map(|r| r.start + first..r.end + first));
         self.groups.extend(other.groups);
@@ -450,6 +493,67 @@ impl Surface {
             }
         }
         (lo, hi)
+    }
+
+    /// How many hollows its closed parts have.
+    pub fn hollows(&self) -> u32 {
+        self.sides.iter().filter_map(|s| s.hollow()).max().map_or(0, |n| n + 1)
+    }
+
+    /// The names of the surfaces with a lid in them, in their order.
+    pub fn openings(&self) -> Vec<String> {
+        let mut lid = vec![false; self.groups.len()];
+        for (g, _) in self.tri_group.iter().zip(&self.sides).filter(|(_, s)| matches!(s, Side::Lid(_))) {
+            lid[*g as usize] = true;
+        }
+        self.groups.iter().zip(lid).filter(|(_, l)| *l).map(|(g, _)| g.clone()).collect()
+    }
+
+    /// Put the lids of `found` on the part's openings, each a surface with the name `name` gives its
+    /// number (from 1).
+    pub(crate) fn close(&mut self, found: &fluidcraft_mesh::hollow::Hollows, name: impl Fn(usize) -> String) {
+        let back = |t: [V3; 3]| [t[0], t[2], t[1]];
+        self.sides = vec![Side::Outside; self.tris.len()];
+        for &t in &found.inward {
+            self.tris[t] = back(self.tris[t]);
+        }
+        let mut lids = 0;
+        for (n, h) in found.hollows.iter().enumerate() {
+            let n = n as u32;
+            for w in &h.walls {
+                // into the hollow, but a sheet to the outside, as the lids are
+                if w.into == w.sheet {
+                    self.tris[w.triangle] = back(self.tris[w.triangle]);
+                }
+                self.sides[w.triangle] = if w.sheet { Side::Sheet(n) } else { Side::Hollow(n) };
+            }
+            for o in &h.openings {
+                lids += 1;
+                self.push_group(name(lids), o.lid.iter().copied());
+                self.sides.resize(self.tris.len(), Side::Lid(n));
+            }
+        }
+    }
+
+    /// The part as the flow around it sees it: with lids on its openings it is a closed body, and
+    /// what is behind them is left out. Its surfaces keep their names, those with nothing on the
+    /// outside too.
+    pub fn outside(mut self) -> Surface {
+        if self.sides.is_empty() {
+            return self;
+        }
+        let keep: Vec<bool> = self.sides.iter().map(|s| !matches!(s, Side::Hollow(_))).collect();
+        // solids are runs of triangles: what is left of each is one still
+        let before: Vec<usize> = std::iter::once(0).chain(keep.iter().scan(0, |n, k| { *n += usize::from(*k); Some(*n) })).collect();
+        for r in &mut self.solids {
+            *r = before[r.start]..before[r.end];
+        }
+        let mut k = keep.iter();
+        self.tris.retain(|_| *k.next().unwrap_or(&true));
+        let mut k = keep.iter();
+        self.tri_group.retain(|_| *k.next().unwrap_or(&true));
+        self.sides.clear();
+        self
     }
 }
 
@@ -493,6 +597,11 @@ pub fn planning<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// Whether this thread plans a study ([`planning`]).
+pub(crate) fn is_planning() -> bool {
+    PLANNING.with(Cell::get)
+}
+
 /// Remember what making a part gave, by [`Part::names_key`].
 fn remember(key: String, made: Result<Vec<String>, String>) {
     if let Ok(mut k) = KNOWN.get_or_init(Default::default).lock() {
@@ -504,10 +613,18 @@ fn remember(key: String, made: Result<Vec<String>, String>) {
 }
 
 impl Part {
-    /// Make the part's surface. Relative paths are taken from `base` (the case file's folder).
+    /// Make the part's surface as the flow around it sees it. Relative paths are taken from `base`
+    /// (the case file's folder). A part whose openings are closed is a closed body: what lies
+    /// behind its lids is left out ([`Surface::outside`]; [`Part::whole`] has it).
     /// Its surface names are remembered for [`Part::surface_names`], also when the part could
     /// not be made before.
     pub fn surface(&self, base: &Path) -> Result<Surface, String> {
+        self.whole(base).map(Surface::outside)
+    }
+
+    /// As [`Part::surface`], with the inside of a part whose openings are closed
+    /// ([`Surface::sides`]).
+    pub fn whole(&self, base: &Path) -> Result<Surface, String> {
         let key = self.names_key(base);
         let s = self.make(base)?;
         let names = self.group_names(&s);
@@ -604,7 +721,7 @@ impl Part {
         // sizes and placement: quick to check, and the names do not depend on them
         self.check()?;
         let key = self.names_key(base);
-        let planning = PLANNING.with(Cell::get);
+        let planning = is_planning();
         let names = match KNOWN.get().and_then(|k| k.lock().ok()?.get(&key).cloned()) {
             Some(known) => known,
             None => {
@@ -646,7 +763,7 @@ impl Part {
     /// The key of the part's names in [`KNOWN`]: its name, source and the operations kept on its
     /// surfaces (the same part without its last one, after an undo, has other names), and its
     /// file as last changed (its time and length: a copy can keep the time).
-    fn names_key(&self, base: &Path) -> String {
+    pub(crate) fn names_key(&self, base: &Path) -> String {
         let file = self.file(base);
         let changed = file.as_ref().and_then(|f| std::fs::metadata(f).ok()).map(|m| (m.modified().ok(), m.len()));
         format!("{}|{file:?}|{changed:?}", serde_json::to_string(&(&self.name, &self.source, &self.surface_ops)).unwrap_or_default())

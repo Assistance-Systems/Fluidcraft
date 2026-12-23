@@ -11,6 +11,9 @@
 //! table's value at time 0 and the table is set as `boundary.table` does, in the same undo step.
 //! A number that follows an expression and a table exclude each other: giving one takes the
 //! other off.
+//!
+//! "Given as: Function" (`boundary.function`, [`fluidcraft_case::function`]) is checked here with the
+//! case's parameters. It keeps its number, which may follow an expression.
 
 use crate::commands::ApiError;
 use crate::session::Session;
@@ -64,6 +67,20 @@ pub(crate) fn expression_replaces_table(s: &mut Session, node: &str, field: &str
     }
 }
 
+/// What to say of `expression` that the number `field` of `node` cannot follow and that holds as a
+/// function of the position and the time.
+pub(crate) fn as_function(s: &Session, node: &str, field: &str, expression: &str) -> Option<String> {
+    let parts: Vec<&str> = node.split('/').collect();
+    let (r, b) = match parts.as_slice() {
+        ["tunnel"] => s.case.tunnel_inlet()?,
+        ["regions", r, b] => (*r, *b),
+        _ => return None,
+    };
+    let of = s.case.setup.regions.by_name(r)?.boundaries.by_name(b)?;
+    of.check_function(field, expression, &s.case.parameter_values()).ok()?;
+    Some(format!("; as a function of the position and the time it holds: boundary.function {{\"region\": \"{r}\", \"name\": \"{b}\", \"field\": \"{field}\", \"expression\": \"{expression}\"}}"))
+}
+
 /// `boundary.set` and `boundary.thermal` with a table in place of the number: the number is
 /// the table's value at time 0, and the edit that sets the table follows the command's own.
 pub(crate) fn split(s: &mut Session, id: &str, v: &mut Value) -> Result<Option<SetupEdit>, ApiError> {
@@ -96,6 +113,13 @@ pub(crate) fn check(s: &mut Session, e: &mut SetupEdit) -> Result<(), ApiError> 
             *t = baked(s, t.clone(), *quantity)?;
             let (region, name, quantity) = (region.clone(), name.clone(), *quantity);
             unbind(s, &region, &name, quantity);
+        }
+        // (a boundary or a number that is not there is refused with the edit)
+        SetupEdit::SetBoundaryFunction { region, name, field, expression: Some(e) } => {
+            let b = s.case.setup.regions.by_name(region).and_then(|r| r.boundaries.by_name(name));
+            if let Some(b) = b.filter(|b| b.takes_function(field).is_some()) {
+                b.check_function(field, e, &s.case.parameter_values()).map_err(bad)?;
+            }
         }
         SetupEdit::SetBoundaryProfile { profile: Some(p), .. } => {
             if let Some(c) = p.table.as_mut() {

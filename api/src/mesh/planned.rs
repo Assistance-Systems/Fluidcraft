@@ -7,7 +7,11 @@
 //! before the size doubles. So the count follows from how much of the box lies within reach of
 //! each size: around every part, wake box and zone a shell that widens with the size, as far as
 //! the sides of the box. Far from a small part that shell is much larger than the part's surface.
+//!
+//! A mesh of the fluid inside the parts has cells of the base size from wall to wall, and finer ones
+//! by the walls of narrow passages and by small openings ([`inside`]).
 
+use fluidcraft_fv::auto_mesh::inside::Within;
 use fluidcraft_fv::auto_mesh::{cells_per_cube, MeshPlan};
 use fluidcraft_mesh::octree::OctreeSpec;
 use fluidcraft_mesh::V3;
@@ -41,14 +45,13 @@ impl Source {
 
     /// Its cell size as the base size halved so many times.
     fn halvings(&self, base: f64) -> i32 {
-        (0..HALVINGS).find(|k| base / 2f64.powi(*k) <= self.size * 1.000_001).unwrap_or(HALVINGS)
+        halvings(base, self.size)
     }
 
     /// Where the fluid box `min` to `max` has cells of 2^`m` times this size or finer for it, with
     /// `buffer` cells of each size.
     fn within(&self, min: V3, max: V3, m: i32, buffer: f64) -> Region {
-        // whole cells of the next size are halved, so the last ones stand out by half of one
-        let d = self.size * (buffer * (2f64.powi(m + 1) - 2.0) + 2f64.powi(m));
+        let d = reach(self.size, m, buffer);
         let l: V3 = [0, 1, 2].map(|a| self.hi[a] - self.lo[a]);
         let grown = volume(l.map(|x| x + 2.0 * d)).max(f64::MIN_POSITIVE);
         let around = self.inside + self.sides * d + 4.0 * (l[0] + l[1] + l[2]) * d * d + 8.0 * d * d * d;
@@ -86,10 +89,69 @@ fn together(regions: &[Region]) -> f64 {
     regions.iter().enumerate().map(|(i, r)| r.volume * regions[..i].iter().map(|x| r.outside(x)).product::<f64>()).sum()
 }
 
+/// The base size halved until it is `size` or less: how many times.
+fn halvings(base: f64, size: f64) -> i32 {
+    (0..HALVINGS).find(|k| base / 2f64.powi(*k) <= size * 1.000_001).unwrap_or(HALVINGS)
+}
+
+/// How far from what asks for cells of `size` they and the coarser ones after them reach until they
+/// are 2^`m` times as large, with `buffer` cells of each size: whole cells of the next size are
+/// halved, so the last ones stand out by half of one.
+fn reach(size: f64, m: i32, buffer: f64) -> f64 {
+    size * (buffer * (2f64.powi(m + 1) - 2.0) + 2f64.powi(m))
+}
+
+fn area(t: &[V3; 3]) -> f64 {
+    let edge = |k: usize| -> V3 { [0, 1, 2].map(|a| t[k][a] - t[0][a]) };
+    0.5 * fluidcraft_mesh::geom::norm(fluidcraft_mesh::geom::cross(edge(1), edge(2)))
+}
+
+/// [`estimate_cells`] of a mesh inside the parts, whose fluid is `w`. The finer cells of its narrow
+/// passages are counted, since they are most of a mesh that has any.
+fn inside(p: &MeshPlan, w: &Within) -> usize {
+    let base = p.base_size.value.max(1e-12);
+    let cell = volume(w.cell(p.min, p.max, base)).max(f64::MIN_POSITIVE);
+    let buffer = fluidcraft_fv::sea_mesh::buffer_layers(p.growth.value) as f64;
+    // the area that asks for each size, by how often the base size is halved
+    let mut asks: Vec<(i32, f64)> = vec![];
+    let (mut walls, mut prisms) = (0.0, 0.0);
+    let local = p.local_refinement();
+    for (i, (_, tris)) in p.parts.iter().enumerate().filter(|(i, _)| w.bounds_the_fluid(*i)) {
+        let own = p.surfaces.get(i);
+        let finer: Vec<(i32, f64)> = local.get(i).into_iter().flatten().map(|(size, t)| (halvings(base, *size), t.iter().map(|&k| area(&tris[k])).sum())).collect();
+        let all: f64 = tris.iter().map(area).sum();
+        let rest = (all - finer.iter().map(|f| f.1).sum::<f64>()).max(0.0);
+        let of_it = finer.into_iter().chain([(halvings(base, own.map_or(p.surface_size.value, |o| o.size)), rest)]);
+        for (k, area) in of_it {
+            if own.is_none_or(|o| o.layers) {
+                prisms += WALL_FACES * area / (base / 2f64.powi(k)).powi(2) * p.prism_layers.value as f64;
+            }
+            asks.push((k, area));
+        }
+        walls += all;
+    }
+    // of the fluid what lies within `d` of `area` of its walls, in a round passage as wide as the mean
+    let wide = 4.0 * w.volume / walls.max(f64::MIN_POSITIVE);
+    let along = |area: f64, d: f64| area * (d.min(0.5 * wide) - d.min(0.5 * wide).powi(2) / wide);
+    let zones: Vec<(i32, f64)> = p.all_zones().map(|z| (halvings(base, z.size), z.volume())).collect();
+    let (mut cells, mut finer) = (0.0, 0.0);
+    for k in (1..=asks.iter().chain(&zones).map(|a| a.0).max().unwrap_or(0)).rev() {
+        let near = asks.iter().filter(|a| a.0 >= k).map(|&(n, area)| along(area, reach(base / 2f64.powi(n), n - k, buffer)));
+        let in_zones = zones.iter().filter(|z| z.0 >= k).map(|z| z.1);
+        let all = near.chain(in_zones).sum::<f64>().clamp(finer, w.volume.max(finer));
+        cells += (all - finer) / cell * 8f64.powi(k);
+        finer = all;
+    }
+    (cells + (w.volume - finer).max(0.0) / cell + prisms).round() as usize
+}
+
 /// About how many cells the automated mesh of `p` will have, without meshing: within 30 % on the
-/// parts it was measured on. Finer cells for the curvature of a surface or a narrow gap are not
-/// counted.
+/// parts it was measured on. Around the parts, finer cells for the curvature of a surface or a
+/// narrow gap are not counted.
 pub fn estimate_cells(p: &MeshPlan) -> usize {
+    if let Some(w) = &p.inside {
+        return inside(p, w);
+    }
     let base = p.base_size.value.max(1e-12);
     let grid = OctreeSpec::new(p.min, p.max, base);
     let buffer = fluidcraft_fv::sea_mesh::buffer_layers(p.growth.value) as f64;

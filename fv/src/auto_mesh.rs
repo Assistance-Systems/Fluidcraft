@@ -89,6 +89,9 @@ pub struct MeshPlan {
     pub controls: AutoMeshControls,
     /// What each part surface gets, in the order of `parts`: the surface controls applied.
     pub surfaces: Vec<SurfacePlan>,
+    /// Set when the fluid is inside the parts ([`inside::plan`]): `parts` are then the surfaces
+    /// that bound it, and `min` and `max` the box around it.
+    pub inside: Option<inside::Within>,
 }
 
 /// A refinement a physics zone asks for ("Refine the mesh here" on the zone): the zone's shape
@@ -154,6 +157,7 @@ impl QualitySummary {
 mod adaptive;
 pub mod clearance;
 mod diagonal;
+pub mod inside;
 pub use adaptive::Adaptation;
 
 #[derive(Clone, Debug)]
@@ -202,6 +206,38 @@ pub fn wall_distance(flow: Flow, length: f64, y_plus: f64) -> f64 {
     y_plus * flow.nu / u_tau.max(1e-12)
 }
 
+/// What the wall shear stress is estimated from, for the first prism layer's y⁺.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shear {
+    /// A flat plate as long as the body, m.
+    Plate(f64),
+    /// A pipe as wide as the passage, its hydraulic diameter, m.
+    Pipe(f64),
+}
+
+impl Shear {
+    fn wall_distance(self, flow: Flow, y_plus: f64) -> f64 {
+        match self {
+            Shear::Plate(length) => wall_distance(flow, length, y_plus),
+            Shear::Pipe(diameter) => inside::wall_distance(flow, diameter, y_plus),
+        }
+    }
+
+    fn input(self) -> Input {
+        match self {
+            Shear::Plate(length) => Input::new("body length", m(length)),
+            Shear::Pipe(diameter) => Input::new("hydraulic diameter", m(diameter)),
+        }
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            Shear::Plate(_) => "with u_τ from a flat plate's turbulent skin friction 0.026 Re^(−1/7) at the body length",
+            Shear::Pipe(_) => "with u_τ = U √(f / 8) from the friction factor f of a smooth pipe of the hydraulic diameter (Petukhov's (0.79 ln Re − 1.64)⁻², or 64 / Re when the flow is laminar)",
+        }
+    }
+}
+
 /// Plan the mesh of `parts` (patch name, triangles in metres) in `domain` (the free lengths
 /// around the parts, [`Domain::metres`]). `base_size` 0 and `prism_layers` 0 let FluidCraft
 /// choose them.
@@ -240,13 +276,36 @@ pub fn plan_with(
     let e = domain.metres(ext);
     let min = [lo[0] - e[0][0], lo[1] - e[1][0], lo[2] - e[2][0]];
     let max = [hi[0] + e[0][1], hi[1] + e[1][1], hi[2] + e[2][1]];
-    Ok(plan_in(parts.to_vec(), (min, max), l, base_size, prism_layers, controls, flow))
+    Ok(plan_in(parts.to_vec(), &Room { min, max, length: l, within: None }, base_size, prism_layers, controls, flow))
 }
 
-/// [`plan_with`] in the fluid box given, around `parts` of the largest extent `l`.
-fn plan_in(parts: Vec<(String, Vec<[V3; 3]>)>, (min, max): (V3, V3), l: f64, base_size: f64, prism_layers: usize, controls: &AutoMeshControls, flow: Flow) -> MeshPlan {
+/// What the fluid of a plan is in.
+struct Room<'a> {
+    min: V3,
+    max: V3,
+    /// The length the automatic sizes are shares of: the body's, or the hydraulic diameter of the
+    /// fluid inside the parts.
+    length: f64,
+    /// The fluid inside the parts.
+    within: Option<&'a inside::Within>,
+}
+
+/// The plan of the mesh in `room`: every size as `controls` sets it or chosen around what they set.
+fn plan_in(parts: Vec<(String, Vec<[V3; 3]>)>, room: &Room, base_size: f64, prism_layers: usize, controls: &AutoMeshControls, flow: Flow) -> MeshPlan {
+    let (min, max, l, within) = (room.min, room.max, room.length, room.within);
     let base = if base_size > 0.0 {
         Resolved::user(base_size)
+    } else if within.is_some() {
+        Resolved::auto(
+            l / inside::ACROSS * controls.level.cell_factor(),
+            "automesh.base_inside",
+            match controls.level {
+                MeshLevel::Draft => "an eighth of the hydraulic diameter of the fluid (four times its volume over the area of its walls), for the Draft fidelity (twice the Standard size): 8 cells across a round pipe, 4 between two plates",
+                MeshLevel::Standard => "a sixteenth of the hydraulic diameter of the fluid (four times its volume over the area of its walls): 16 cells across a round pipe, 8 between two plates",
+                MeshLevel::Final => "a thirty-second of the hydraulic diameter of the fluid (four times its volume over the area of its walls), for the Final fidelity (half the Standard size): 32 cells across a round pipe, 16 between two plates",
+            },
+            vec![Input::new("hydraulic diameter", m(l))],
+        )
     } else {
         // the fidelity makes every automatic size larger or smaller, through the base size
         Resolved::auto(
@@ -263,6 +322,12 @@ fn plan_in(parts: Vec<(String, Vec<[V3; 3]>)>, (min, max): (V3, V3), l: f64, bas
     let b = base.value;
     let surface_size = match controls.surface_size {
         Some(s) => Resolved::user(s.metres(b)),
+        None if within.is_some() => Resolved::auto(
+            b,
+            "automesh.surface_inside",
+            "the base size: the cells are alike from wall to wall, and finer in the passages that need it (gap refinement)",
+            vec![Input::new("base size", m(b))],
+        ),
         None => Resolved::auto(
             b / 16.0,
             "automesh.surface",
@@ -276,6 +341,12 @@ fn plan_in(parts: Vec<(String, Vec<[V3; 3]>)>, (min, max): (V3, V3), l: f64, bas
     };
     let proximity = match controls.proximity {
         Some(v) => Resolved::user(Some(v)),
+        None if within.is_some() => Resolved::auto(
+            Some(inside::PER_GAP),
+            "automesh.proximity_inside",
+            "8 cells across: a passage of the fluid narrower than 8 base cells gets finer ones",
+            vec![Input::new("base size", m(b))],
+        ),
         None => Resolved::auto(None, "automesh.proximity", "off: narrow gaps get the surface cell size, as anywhere else", vec![]),
     };
     let min_surface_size = match controls.min_surface_size {
@@ -300,7 +371,13 @@ fn plan_in(parts: Vec<(String, Vec<[V3; 3]>)>, (min, max): (V3, V3), l: f64, bas
     // until the case says otherwise, MeshPlan::flow_along), as you set it or switched it off
     let w = controls.wake;
     let wake = WakePlan {
-        on: if w.off { Resolved::user(false) } else { Resolved::auto(true, "automesh.wake_on", "the wake behind the parts gets finer cells", vec![]) },
+        on: if w.off {
+            Resolved::user(false)
+        } else if within.is_some() {
+            Resolved::auto(false, "automesh.wake_inside", "the fluid is inside the parts, which leave no wake behind them", vec![])
+        } else {
+            Resolved::auto(true, "automesh.wake_on", "the wake behind the parts gets finer cells", vec![])
+        },
         direction: match w.direction {
             Some(d) => Resolved::user(d),
             None => Resolved::auto(AxisDirection::PlusX, "automesh.wake_direction", "the flow direction: the wind tunnel's, +X", vec![]),
@@ -331,20 +408,25 @@ fn plan_in(parts: Vec<(String, Vec<[V3; 3]>)>, (min, max): (V3, V3), l: f64, bas
         ratio: controls.prism_ratio,
         total: controls.total_thickness.map(|t| t.metres(b)),
     };
+    let shear = within.map_or(Shear::Plate(l), |w| Shear::Pipe(w.throat));
     let Layers { count: prism_layers, y_plus, first: first_layer, ratio: prism_ratio, total: total_thickness } =
-        layers(&ask, surface_size.value, flow, l);
+        layers(&ask, surface_size.value, flow, shear);
     // each surface: the size and layers of the last control that covers it and sets them
     let surfaces = parts
         .iter()
-        .map(|(name, _)| {
+        .enumerate()
+        .map(|(i, (name, _))| {
             let covering: Vec<_> = controls.surfaces.iter().filter(|c| c.covers(name)).collect();
             let sized = covering.iter().rev().find(|c| c.size.is_some());
             let layered = covering.iter().rev().find(|c| !c.prism_layers.is_same());
             let mut by: Vec<String> = sized.iter().chain(layered.iter()).map(|c| c.name.clone()).collect();
             by.dedup();
+            // of the fluid inside the parts only the walls get layers, and an opening narrower than
+            // the passages has cells across it
+            let (most, wall) = within.map_or((surface_size.value, true), |w| (w.largest(i, surface_size.value, min_surface_size.value), w.sticks(i)));
             SurfacePlan {
-                size: sized.and_then(|c| c.size).map_or(surface_size.value, |s| s.metres(b)),
-                layers: layered.is_none_or(|c| c.prism_layers == SurfaceLayers::Same),
+                size: sized.and_then(|c| c.size).map_or(most, |s| s.metres(b)),
+                layers: wall && layered.is_none_or(|c| c.prism_layers == SurfaceLayers::Same),
                 controls: by,
             }
         })
@@ -372,6 +454,7 @@ fn plan_in(parts: Vec<(String, Vec<[V3; 3]>)>, (min, max): (V3, V3), l: f64, bas
         physics_zones: vec![],
         controls: controls.clone(),
         surfaces,
+        inside: within.cloned(),
     }
 }
 
@@ -445,7 +528,7 @@ struct Layers {
 /// fills the stack (1.05 to 1.5); a given ratio gets the fewest layers that fill it. A first layer
 /// that would make the stack thicker than its share is thinned to fit, or, when you set the
 /// total thickness, sized to make it.
-fn layers(ask: &LayerAsk, wall_cell: f64, flow: Flow, length: f64) -> Layers {
+fn layers(ask: &LayerAsk, wall_cell: f64, flow: Flow, shear: Shear) -> Layers {
     let share = STACK_SHARE * wall_cell;
     let total = ask.total.unwrap_or(share);
     let fill_what = if ask.total.is_some() { "the total thickness you set" } else { "0.45 of the wall cell" };
@@ -466,7 +549,7 @@ fn layers(ask: &LayerAsk, wall_cell: f64, flow: Flow, length: f64) -> Layers {
         vec![
             Input::new("speed", format!("{} m/s", flow.speed)),
             Input::new("ν", format!("{:.3e} m²/s", flow.nu)),
-            Input::new("body length", m(length)),
+            shear.input(),
         ]
     };
     // the y⁺ the first layer is sized for: yours, the one of the first layer you set, or the
@@ -477,9 +560,9 @@ fn layers(ask: &LayerAsk, wall_cell: f64, flow: Flow, length: f64) -> Layers {
             let mut inputs = vec![Input::new("first layer", m(f))];
             inputs.extend(flow_inputs());
             Resolved::auto(
-                f / wall_distance(flow, length, 1.0),
+                f / shear.wall_distance(flow, 1.0),
                 "automesh.y_plus_of_first_layer",
-                "the y⁺ of the first layer you set, y⁺ = y u_τ / ν, with u_τ from a flat plate's turbulent skin friction 0.026 Re^(−1/7) at the body length",
+                format!("the y⁺ of the first layer you set, y⁺ = y u_τ / ν, {}", shear.words()),
                 inputs,
             )
         }
@@ -491,7 +574,7 @@ fn layers(ask: &LayerAsk, wall_cell: f64, flow: Flow, length: f64) -> Layers {
             vec![],
         ),
     };
-    let mut y = ask.first.unwrap_or_else(|| wall_distance(flow, length, y_plus.value));
+    let mut y = ask.first.unwrap_or_else(|| shear.wall_distance(flow, y_plus.value));
     let (count, ratio) = if ask.count > 0 {
         (Resolved::user(ask.count), ask.ratio.map_or_else(|| ratio_rule(ask.count, y), Resolved::user))
     } else if ask.off || flow.inviscid {
@@ -544,7 +627,7 @@ fn layers(ask: &LayerAsk, wall_cell: f64, flow: Flow, length: f64) -> Layers {
             (count, ratio_rule(n, y))
         } else {
             if short {
-                y = wall_distance(flow, length, 30.0);
+                y = shear.wall_distance(flow, 30.0);
                 y_plus = Resolved::auto(
                     30.0,
                     "automesh.y_plus_wall_functions",
@@ -570,9 +653,9 @@ fn layers(ask: &LayerAsk, wall_cell: f64, flow: Flow, length: f64) -> Layers {
             let mut inputs = vec![Input::new("y⁺", y_plus.value)];
             inputs.extend(flow_inputs());
             Resolved::auto(
-                wall_distance(flow, length, y_plus.value),
+                shear.wall_distance(flow, y_plus.value),
                 "automesh.first_layer",
-                "y = y⁺ ν / u_τ, with u_τ from a flat plate's turbulent skin friction 0.026 Re^(−1/7) at the body length",
+                format!("y = y⁺ ν / u_τ, {}", shear.words()),
                 inputs,
             )
         }
@@ -624,6 +707,29 @@ fn layers(ask: &LayerAsk, wall_cell: f64, flow: Flow, length: f64) -> Layers {
 }
 
 impl MeshPlan {
+    fn shear(&self) -> Shear {
+        self.inside.as_ref().map_or(Shear::Plate(self.body_length), |w| Shear::Pipe(w.throat))
+    }
+
+    /// The distance from the wall (m) at which the plan's flow has the given y⁺, as estimated for
+    /// its first layer.
+    pub fn wall_distance(&self, y_plus: f64) -> f64 {
+        self.shear().wall_distance(self.flow, y_plus)
+    }
+
+    /// The surfaces the mesh is made of, by number in `parts` and name: every one around the parts,
+    /// and of those around the fluid inside them the ones that bound it, each name once.
+    pub fn named(&self) -> Vec<(usize, &str)> {
+        let mut out: Vec<(usize, &str)> = vec![];
+        for (i, (name, _)) in self.parts.iter().enumerate() {
+            let inside = self.inside.as_ref();
+            if inside.is_none_or(|w| w.bounds_the_fluid(i) && out.iter().all(|(_, n)| n != name)) {
+                out.push((i, name));
+            }
+        }
+        out
+    }
+
     /// The box around the parts, m.
     pub fn part_bounds(&self) -> (V3, V3) {
         bounds(&self.parts).unwrap_or((self.min, self.max))
@@ -635,7 +741,8 @@ impl MeshPlan {
     pub fn at(self, level: MeshLevel) -> MeshPlan {
         let controls = AutoMeshControls { level, ..self.controls };
         let layers = if self.prism_layers.is_auto() { 0 } else { self.prism_layers.value };
-        let mut p = plan_in(self.parts, (self.min, self.max), self.body_length, 0.0, layers, &controls, self.flow);
+        let room = Room { min: self.min, max: self.max, length: self.body_length, within: self.inside.as_ref() };
+        let mut p = plan_in(self.parts, &room, 0.0, layers, &controls, self.flow);
         p.wake = self.wake;
         p.zones = self.zones;
         // an automatic size of a physics zone is a share of the base size
@@ -740,7 +847,9 @@ impl MeshPlan {
         // each part against its own surface cell size (a surface control may have changed it)
         let coarse = |i: usize| self.surfaces.get(i).map_or(self.surface_size.value, |p| p.size);
         let top = (0..self.parts.len()).map(coarse).fold(0.0, f64::max);
-        let sizes = crate::surface_size::local_sizes(&self.parts, &crate::surface_size::LocalAsk { points, cells, coarse: top, floor });
+        let faces = self.inside.as_ref().map_or(std::borrow::Cow::Borrowed(&self.parts[..]), |w| w.in_the_fluid(&self.parts));
+        let ask = crate::surface_size::LocalAsk { points, cells, coarse: top, floor, wound: self.inside.is_some() };
+        let sizes = crate::surface_size::local_sizes(&faces, &ask);
         sizes.iter().enumerate().map(|(i, s)| crate::surface_size::bins(s, coarse(i), floor)).collect()
     }
 
@@ -750,7 +859,7 @@ impl MeshPlan {
         s.buffer_layers = buffer_layers(self.growth.value);
         for (i, (name, tris)) in self.parts.iter().enumerate() {
             s.surfaces.push(Surface {
-                name: name.clone(),
+                name: self.inside.as_ref().map_or_else(|| name.clone(), |w| w.patch_name(&self.parts, i)),
                 triangles: tris.clone(),
                 size: Some(self.surfaces.get(i).map_or(self.surface_size.value, |p| p.size)),
                 remove_inside: true,
@@ -790,6 +899,9 @@ impl MeshPlan {
                 ZoneShape::Cylinder { centre, axis, radius, length } => s.cylinders.push(RefinementCylinder { centre, axis, radius, length, size: z.size }),
             }
         }
+        if let Some(w) = &self.inside {
+            w.fill(&mut s, self.base_size.value);
+        }
         s
     }
 
@@ -810,7 +922,7 @@ impl MeshPlan {
             ));
         }
         if !self.y_plus.is_auto() && self.prism_layers.value > 0 {
-            let (got, wanted) = (self.first_layer.value, wall_distance(self.flow, self.body_length, self.y_plus.value));
+            let (got, wanted) = (self.first_layer.value, self.shear().wall_distance(self.flow, self.y_plus.value));
             match rule(&self.first_layer).as_str() {
                 "automesh.first_layer_fit" => w.push(format!(
                     "the first prism layer ({}) is thinner than y⁺ = {} asks for ({}): the layers must fit in 0.45 of the surface cell ({}); a larger surface cell size or fewer layers makes room",
@@ -961,6 +1073,14 @@ pub fn generate_observed(
     mut observe: impl FnMut(TrimmedStage, &PolyMesh),
 ) -> Result<AutoMesh, String> {
     let spec = plan.spec();
+    if plan.inside.is_some() {
+        if plan.controls.mesher != Mesher::Trimmed {
+            return Err(inside::TRIMMED_ONLY.into());
+        }
+        if plan.controls.adaptive_quality {
+            return Err(inside::NOT_ADAPTIVE.into());
+        }
+    }
     let mut made = if plan.controls.mesher != Mesher::Trimmed {
         generate_cut(plan, &spec, progress)?
     } else if plan.controls.adaptive_quality {
@@ -975,21 +1095,29 @@ pub fn generate_observed(
     Ok(made)
 }
 
-/// What the mesh lost of the parts because they are thinner than its cells, in words. An error
+/// What the mesh lost of the solids because they are thinner than its cells, in words. An error
 /// when it lost all of them: a run would go on without the part.
 fn thin_parts(plan: &MeshPlan, mesh: &PolyMesh) -> Result<Vec<String>, String> {
     use fluidcraft_mesh::coverage::{in_cells, Coverage};
-    let tris: Vec<[V3; 3]> = plan.parts.iter().flat_map(|(_, t)| t.iter().copied()).collect();
-    let surface: Vec<usize> = plan.parts.iter().enumerate().flat_map(|(i, (_, t))| std::iter::repeat_n(i, t.len())).collect();
-    // the surfaces of a part together: they are one solid
     let part = |i: usize| plan.parts[i].0.split('/').next().unwrap_or_default();
-    let first: Vec<usize> = (0..plan.parts.len()).map(|i| (0..i).find(|&k| part(k) == part(i)).unwrap_or(i)).collect();
-    let cover = Coverage::new(&tris, |t| plan.surfaces.get(surface[t]).map_or(plan.surface_size.value, |s| s.size));
-    let lost = cover.lost(&in_cells(mesh, &cover.within()), |t| first[surface[t]]);
+    // the solid each surface closes, by the number of its first surface: the surfaces of a part
+    // together, or those of a solid in or around the fluid inside the parts (what only bounds that
+    // fluid closes none)
+    let solid: Vec<Option<usize>> = (0..plan.parts.len())
+        .map(|i| match &plan.inside {
+            Some(w) => w.solids.iter().find(|g| g.contains(&i)).map(|g| g[0]),
+            None => (0..i).find(|&k| part(k) == part(i)).or(Some(i)),
+        })
+        .collect();
+    let closing = || (0..plan.parts.len()).filter_map(|i| Some((i, solid[i]?)));
+    let tris: Vec<[V3; 3]> = closing().flat_map(|(i, _)| plan.parts[i].1.iter().copied()).collect();
+    let surface: Vec<(usize, usize)> = closing().flat_map(|of| std::iter::repeat_n(of, plan.parts[of.0].1.len())).collect();
+    let cover = Coverage::new(&tris, |t| plan.surfaces.get(surface[t].0).map_or(plan.surface_size.value, |s| s.size));
+    let lost = cover.lost(&in_cells(mesh, &cover.within()), |t| surface[t].1);
     // cells as large as it is thick leave holes in a plate that is not along the grid: two across
     let fix = |thickness: f64| format!("A surface size of {} or less on it (a surface control) puts it in the mesh", m(0.5 * thickness));
     let words: Vec<String> = lost.iter().map(|l| l.say(part(l.group), fix)).collect();
-    if lost.iter().all(|l| l.whole()) && first.iter().all(|&i| lost.iter().any(|l| l.group == i)) {
+    if !lost.is_empty() && lost.iter().all(|l| l.whole()) && closing().all(|(_, s)| lost.iter().any(|l| l.group == s)) {
         return Err(format!("automated mesh: {}", words.join("; ")));
     }
     Ok(words)
@@ -1007,10 +1135,24 @@ fn trimmed(
     observe(TrimmedStage::Octree, &out.mesh);
     let mut warnings = plan.warnings();
     warnings.extend(out.warnings);
-    let surfaces: Vec<(&str, &[[V3; 3]])> = plan.parts.iter().map(|(n, t)| (n.as_str(), t.as_slice())).collect();
+    // the patch each surface makes: named after it, but where two sides of the fluid have one name
+    let patches: Vec<String> = match &plan.inside {
+        Some(w) => (0..plan.parts.len()).map(|i| w.patch_name(&plan.parts, i)).collect(),
+        None => plan.parts.iter().map(|(n, _)| n.clone()).collect(),
+    };
+    if let Some(w) = &plan.inside {
+        w.slide(&plan.parts, &mut out.mesh);
+    }
+    let surfaces: Vec<(&str, &[[V3; 3]])> = patches.iter().zip(&plan.parts).map(|(n, (_, t))| (n.as_str(), t.as_slice())).collect();
     // the snapped wall's points then slide along the surface until its faces are even (no
     // slivers where a step of the staircase met a shallow surface)
-    let snapper = if adaptive { fluidcraft_mesh::snap::snap_guarded } else { fluidcraft_mesh::snap::snap_relaxed };
+    let snapper = if plan.inside.is_some() {
+        fluidcraft_mesh::snap::snap_inside
+    } else if adaptive {
+        fluidcraft_mesh::snap::snap_guarded
+    } else {
+        fluidcraft_mesh::snap::snap_relaxed
+    };
     let snap = if trial.exact_diagonal {
         // The cut surface was verified against the CAD before this step.
         SnapReport::default()
@@ -1031,8 +1173,9 @@ fn trimmed(
             100.0 * snap.max_gap_ratio
         ));
     }
-    // staircase cells touching the wall on two or three sides: one wall face each
-    let names: Vec<&str> = plan.parts.iter().map(|(n, _)| n.as_str()).collect();
+    // staircase cells touching the wall on two or three sides: one wall face each (the openings of
+    // the fluid inside the parts, once the layers have grown: `inside::Within::one_face_each`)
+    let names: Vec<&str> = patches.iter().enumerate().filter(|(i, _)| plan.inside.as_ref().is_none_or(|w| w.sticks(*i))).map(|(_, n)| n.as_str()).collect();
     progress.check().map_err(mesh_error)?;
     let (merged, merge_report) = if trial.exact_diagonal {
         (diagonal::partition(plan, &out.mesh, progress)?, fluidcraft_mesh::merge::MergeReport::default())
@@ -1055,7 +1198,7 @@ fn trimmed(
     }
     let mut layers = LayerReport::default();
     // the surfaces that get layers: all but those a surface control keeps them off
-    let layered: Vec<String> = plan.parts.iter().enumerate().filter(|(i, _)| plan.surfaces.get(*i).is_none_or(|s| s.layers)).map(|(_, (n, _))| n.clone()).collect();
+    let layered: Vec<String> = patches.iter().enumerate().filter(|(i, _)| plan.surfaces.get(*i).is_none_or(|s| s.layers)).map(|(_, n)| n.clone()).collect();
     if plan.prism_layers.value > 0 && !layered.is_empty() {
         let spec = LayerSpec {
             patches: layered,
@@ -1135,7 +1278,10 @@ fn trimmed(
         let spec = LayerSpec { layers: kept, ..spec };
         match grown {
             Ok((mesh, mut r)) => {
-                out.mesh = mesh;
+                out.mesh = match &plan.inside {
+                    Some(w) => w.one_face_each(&plan.parts, mesh).map_err(mesh_error)?,
+                    None => mesh,
+                };
                 if !adaptive {
                     r.handoff = fluidcraft_mesh::optimise::transition::handoff::measure(&out.mesh, &spec.patches, &r);
                     if r.prism_cells > 0 && r.unlayered_faces == 0 && r.handoff.is_none() {
@@ -1195,6 +1341,12 @@ fn trimmed(
             Err(MeshError::Cancelled) => return Err(MeshError::Cancelled.to_string()),
             Err(e) => warnings.push(format!("NO PRISM LAYERS were made, the wall has none: {e}; a smaller surface size or fewer layers may fit")),
         }
+    }
+    if let Some(w) = &plan.inside {
+        if layers.layers == 0 {
+            out.mesh = w.one_face_each(&plan.parts, out.mesh).map_err(mesh_error)?;
+        }
+        w.name(&mut out.mesh);
     }
     observe(TrimmedStage::Layers { from_snapped }, &out.mesh);
     progress.check().map_err(mesh_error)?;

@@ -595,7 +595,7 @@ mod tests {
             }
         }
         let ctx = egui::Context::default();
-        let cx = Context { catalog: &[], surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 10.0, domain: None, reports: &[], symmetry: &[] };
+        let cx = Context { catalog: &[], surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 10.0, domain: None, reports: &[], symmetry: &[], inlets_inside: None };
         let mut panel = Panel::default();
         let (mut text, mut asked) = (vec![], vec![]);
         for _ in 0..2 {
@@ -619,7 +619,7 @@ mod tests {
     /// id; a number that follows a parameter shows its expression and what it comes to.
     #[test]
     fn every_shape_draws_and_a_bound_number_shows_its_expression() {
-        let cx = Context { catalog: &[], surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 10.0, domain: Some(([-1.0; 3], [3.0, 1.0, 1.0])), reports: &[], symmetry: &[] };
+        let cx = Context { catalog: &[], surfaces: &[], parts: &[], centre: [0.0; 3], size: 1.0, speed: 10.0, domain: Some(([-1.0; 3], [3.0, 1.0, 1.0])), reports: &[], symmetry: &[], inlets_inside: None };
         let mut case = Case::default();
         for k in NewPart::ALL {
             case.derived_parts.add(DerivedPart::new(k.label(), k.shape(&cx)));

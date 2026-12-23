@@ -11,6 +11,11 @@
 //! intersection used for conservative interpolation between non-matching grids (Farrell &
 //! Maddison 2011, Comput. Methods Appl. Mech. Engrg. 200, 89–100).
 //!
+//! The two sides of an interface face each other: the normals of both point out of their own mesh.
+//! [`Overlap::facing`] never pairs faces whose normals point the same way, which keeps the far side
+//! of a thin wall (a pipe's outside, on the same surface of the part as its bore) from taking the
+//! heat of the near one.
+//!
 //! The two sampled estimates are then balanced by iterative proportional fitting (alternately
 //! scaling each face's pairs on one side and on the other, Deming & Stephan 1940, Ann. Math.
 //! Statist. 11, 427–444) so that every face is covered by just its own area wherever the two
@@ -21,7 +26,7 @@
 //! ([`Overlap::spread`] does the same for any per-face amount).
 
 use crate::V3;
-use fluidcraft_mesh::geom::{add, cross, norm, scale, sub};
+use fluidcraft_mesh::geom::{add, cross, dot, norm, scale, sub};
 use fluidcraft_mesh::search::{Aabb, Bvh};
 use fluidcraft_mesh::snap::closest_on_triangle;
 use std::collections::HashMap;
@@ -62,6 +67,16 @@ fn tri_area(t: &[V3; 3]) -> f64 {
     0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0])))
 }
 
+/// Faces whose unit normals have a larger product than this look the same way: they lie on the two
+/// sides of a wall, not on the two sides of one surface.
+const SAME_WAY: f64 = 0.5;
+
+/// The unit normal of a polygon.
+fn normal(p: &[V3]) -> V3 {
+    let n = fan(p).1.iter().fold([0.0; 3], |s, t| add(s, cross(sub(t[1], t[0]), sub(t[2], t[0]))));
+    scale(n, 1.0 / norm(n).max(1e-300))
+}
+
 /// Area of a polygon (the sum of its fan triangles).
 pub fn polygon_area(p: &[V3]) -> f64 {
     fan(p).1.iter().map(tri_area).sum()
@@ -82,14 +97,15 @@ fn samples(t: &[V3; 3], level: u32, out: &mut Vec<(V3, f64)>) {
 }
 
 /// Nearest-face search over one side's faces.
-struct Nearest<'a> {
+struct Nearest {
     tris: Vec<([V3; 3], usize)>,
     bvh: Bvh,
-    _faces: &'a [Polygon],
+    /// The faces' unit normals, when only faces that look the other way are found.
+    normals: Option<Vec<V3>>,
 }
 
-impl<'a> Nearest<'a> {
-    fn new(faces: &'a [Polygon]) -> Nearest<'a> {
+impl Nearest {
+    fn new(faces: &[Polygon], facing: bool) -> Nearest {
         let tris: Vec<([V3; 3], usize)> = faces
             .iter()
             .enumerate()
@@ -103,16 +119,19 @@ impl<'a> Nearest<'a> {
         Nearest {
             tris,
             bvh,
-            _faces: faces,
+            normals: facing.then(|| faces.iter().map(|p| normal(p)).collect()),
         }
     }
 
-    /// The face nearest to `p` within `reach`, if any.
-    fn find(&self, p: V3, start: f64, reach: f64) -> Option<usize> {
+    /// The face nearest to `p`, a point of a face with unit normal `n`, within `reach`, if any.
+    fn find(&self, p: V3, n: V3, start: f64, reach: f64) -> Option<usize> {
         let mut r = start.min(reach);
         loop {
             let mut best = (f64::INFINITY, usize::MAX);
             self.bvh.query_box(&Aabb { lo: p, hi: p }.inflate(r), |k| {
+                if self.normals.as_ref().is_some_and(|m| dot(n, m[self.tris[k].1]) > SAME_WAY) {
+                    return;
+                }
                 let d = norm(sub(closest_on_triangle(p, &self.tris[k].0), p));
                 if d < best.0 {
                     best = (d, self.tris[k].1);
@@ -156,10 +175,11 @@ fn one_way(
             for t in fan(p).1 {
                 samples(&t, level, &mut s);
             }
+            let n = normal(p);
             let mut got: Vec<(usize, f64)> = vec![];
             let mut lost = 0.0;
             for (x, a) in s {
-                match to.find(x, start, reach) {
+                match to.find(x, n, start, reach) {
                     Some(j) => match got.iter_mut().find(|(k, _)| *k == j) {
                         Some(e) => e.1 += a,
                         None => got.push((j, a)),
@@ -221,6 +241,16 @@ impl Overlap {
     /// The overlap of faces `a` and `b` lying on one surface. Faces farther apart than `gap`
     /// (m) plus their size never pair.
     pub fn build(a: &[Polygon], b: &[Polygon], gap: f64) -> Overlap {
+        Overlap::of(a, b, gap, false)
+    }
+
+    /// The same for faces of two meshes that meet: those whose normals point the same way (out of
+    /// their own mesh) lie on the two sides of a wall and are no pair, however close.
+    pub fn facing(a: &[Polygon], b: &[Polygon], gap: f64) -> Overlap {
+        Overlap::of(a, b, gap, true)
+    }
+
+    fn of(a: &[Polygon], b: &[Polygon], gap: f64, facing: bool) -> Overlap {
         let area_a: Vec<f64> = a.iter().map(|p| polygon_area(p)).collect();
         let area_b: Vec<f64> = b.iter().map(|p| polygon_area(p)).collect();
         if a.is_empty() || b.is_empty() {
@@ -238,7 +268,7 @@ impl Overlap {
             ((own / other.max(1e-300)).log2().ceil().max(0.0) as u32 + 1).min(4)
         };
         let reach = gap.max(0.0) + 2.0 * (ha + hb);
-        let (na, nb) = (Nearest::new(a), Nearest::new(b));
+        let (na, nb) = (Nearest::new(a, facing), Nearest::new(b, facing));
         let (ab, lost_a) = one_way(a, &nb, level(ha, hb), 0.25 * hb.max(1e-12), reach);
         let (ba, lost_b) = one_way(b, &na, level(hb, ha), 0.25 * ha.max(1e-12), reach);
         // the area of each face that found a face on the other side
@@ -383,6 +413,21 @@ mod tests {
         // and back
         let back = Overlap::build(&b, &a, 1e-9).spread(&on_b).0;
         assert!((back.iter().sum::<f64>() - sa).abs() < 1e-13 * sa.abs());
+    }
+
+    #[test]
+    fn the_far_side_of_a_thin_wall_is_no_pair() {
+        // a plate 1 mm thick between z = −1 mm and 0, its faces 0.1 m wide, against a fluid above it
+        let turned = |z: f64| grid(10, 10, (0.0, 1.0), (0.0, 1.0)).into_iter().map(move |p| p.into_iter().rev().map(|x| [x[0], x[1], z]).collect::<Polygon>());
+        let fluid: Vec<Polygon> = turned(0.0).collect();
+        let near = grid(8, 8, (0.0, 1.0), (0.0, 1.0));
+        let plate: Vec<Polygon> = near.iter().cloned().chain(turned(-1e-3)).collect();
+        let o = Overlap::facing(&fluid, &plate, 0.0);
+        assert!(o.pairs.iter().all(|p| p.1 < near.len()), "a face of the far side takes heat");
+        assert!(o.unmatched_a == 0.0 && (o.unmatched_b - 0.5).abs() < 1e-12, "{} {}", o.unmatched_a, o.unmatched_b);
+        assert!((o.pairs.iter().map(|p| p.2).sum::<f64>() - 1.0).abs() < 1e-12);
+        // without looking at which way they face, the far side would take some of it
+        assert!(Overlap::build(&fluid, &plate, 0.0).unmatched_b < 0.1);
     }
 
     #[test]

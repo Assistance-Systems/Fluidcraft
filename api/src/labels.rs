@@ -296,6 +296,10 @@ fn known(id: &str, p: &Value, out: Option<&Value>) -> Option<String> {
         "part.surface.rename" => format!("rename surface {}/{} to {}", s(p, "part")?, s(p, "from")?, quoted(s(p, "to")?)),
         "part.surface.split" => format!("split surface {}/{}", s(p, "part")?, s(p, "surface")?),
         "part.surface.combine" => format!("combine surfaces of part {} into {}", quoted(s(p, "part")?), quoted(s(p, "into")?)),
+        "part.surface.close_openings" => match p.get("remove").and_then(Value::as_bool) {
+            Some(true) => format!("take the lids off part {}", quoted(s(p, "part")?)),
+            _ => format!("close the openings of part {}", quoted(s(p, "part")?)),
+        },
         "part.feature_angle" => format!("change the feature angle of part {}", quoted(s(p, "part")?)),
         "initial.set" => format!("change the initial conditions of physics {}", quoted(s(p, "physics")?)),
         "region.initial" => match p.get("initial").filter(|v| !v.is_null()) {
@@ -371,6 +375,21 @@ fn known(id: &str, p: &Value, out: Option<&Value>) -> Option<String> {
         "value.reset" => format!("make {} of {} automatic", field_words(s(p, "field")?), node_words(s(p, "node")?)),
         "value.bind" => format!("make {} of {} follow {}", field_words(s(p, "field")?), node_words(s(p, "node")?), s(p, "expression")?),
         "value.unbind" => format!("stop {} of {} following its expression", field_words(s(p, "field")?), node_words(s(p, "node")?)),
+        "boundary.function" => {
+            let field = s(p, "field")?;
+            let what = match field.strip_prefix("scalars.").and_then(|f| f.strip_suffix(".value")) {
+                Some(scalar) => quoted(scalar),
+                None if field == "thermal.value" => "the heat condition".into(),
+                None => field_words(field),
+            };
+            let of = format!("{what} of {}", quoted(s(p, "name")?));
+            match s(p, "expression") {
+                // (a long one would fill the Edit menu)
+                Some(f) if f.chars().count() <= 40 => format!("make {of} follow {f}"),
+                Some(_) => format!("make {of} follow a function"),
+                None => format!("stop {of} following its function"),
+            }
+        }
         "table.import" => format!("import table {}", quoted(&s(p, "name").map(str::to_string).unwrap_or_else(|| file_name(s(p, "path").unwrap_or_default())))),
         "table.reload" => format!("read table {} again", quoted(s(p, "name")?)),
         "table.set_unit" => format!("set the unit of {} in table {}", quoted(s(p, "column")?), quoted(s(p, "name")?)),
@@ -672,6 +691,10 @@ mod tests {
         assert_eq!(label("boundary.thermal", json!({"region": "Tunnel", "name": "Wall", "thermal": null})), "change the heat condition of boundary \"Wall\"");
         assert_eq!(label("zone.add", json!({"region": "Tunnel", "zone": {"name": "Fan"}})), "add zone \"Fan\"");
         assert_eq!(label("boundary.merge", json!({"region": "Tunnel", "names": ["A", "B"]})), "combine boundaries \"A\", \"B\"");
+        let function = |field: &str, f: Value| label("boundary.function", json!({"region": "Tunnel", "name": "Inlet", "field": field, "expression": f}));
+        assert_eq!(function("speed", json!("value * min(t / 1 s, 1)")), "make speed of \"Inlet\" follow value * min(t / 1 s, 1)");
+        assert_eq!(function("thermal.value", json!("value + 20 K * exp(-(radius / 5 cm)^2) * min(t / 1 s, 1)")), "make the heat condition of \"Inlet\" follow a function");
+        assert_eq!(function("scalars.Smoke.value", Value::Null), "stop \"Smoke\" of \"Inlet\" following its function");
         assert_eq!(label("waves.theory", json!({"physics": "Water", "theory": null})), "change the wave theory of physics \"Water\"");
         assert_eq!(label("material.non_newtonian", json!({"material": "Blood", "non_newtonian": null})), "change the viscosity law of material \"Blood\"");
         assert_eq!(label("plot.add", json!({"type": "xy", "name": "Wake profile"})), "add plot \"Wake profile\"");

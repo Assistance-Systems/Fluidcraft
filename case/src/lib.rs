@@ -83,6 +83,7 @@ pub mod field;
 pub mod fire;
 pub mod fsi;
 pub mod fsi_solid;
+pub mod function;
 pub mod gas;
 pub mod initial;
 pub mod issue;

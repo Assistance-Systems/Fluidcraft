@@ -84,6 +84,7 @@ fn undo_takes_a_level_back() {
 fn solver_says(s: &Session) -> Result<Vec<String>, String> {
     let mut c = s.case.clone();
     c.sync_setup_parts();
+    c.bake_tables()?;
     let part_box = s.part_box().ok_or("no part")?;
     let region = c.setup.regions.get(0).ok_or("no region")?;
     let mesh = fluidcraft::model::poly_mesh(&fluidcraft::case::PolySource::Block { cells: [6, 4, 4] }, Some(part_box), Some(&region.domain))?;
@@ -142,6 +143,25 @@ fn the_device_told_before_the_run_is_the_one_the_solver_takes() {
     for t in ["laminar", "k_omega_sst", "realizable_k_epsilon"] {
         set(&format!("a free surface, {t}"), &[("physics.set", sea(t))]);
     }
+    set("a free surface that damps the turbulence", &[("physics.set", sea("k_omega_sst")), ("free_surface_turbulence.set", json!({"physics": "Fluid", "interface_damping": true}))]);
+    set("the full stress at a free surface", &[("physics.set", sea("laminar")), ("full_viscous_stress.set", json!({"physics": "Fluid", "on": true}))]);
+    let outlet = |c: &'static str, field: &str, v: Value| (c, json!({"region": "Tunnel", "name": "Outlet", field: v}));
+    set("an outlet that lets nothing back in", &[sst(), outlet("boundary.backflow", "backflow", json!("prevent"))]);
+    set("an outlet that holds a mass flow", &[sst(), outlet("boundary.target_mass_flow", "target_mass_flow", json!(2.0))]);
+    let ramp = dir.join("ramp.csv");
+    std::fs::write(&ramp, "t (s),U (m/s)\n0,1\n1,5\n").unwrap();
+    let follow = json!({"region": "Tunnel", "name": "Inlet", "quantity": "speed", "table": {"name": "Ramp", "time": "t", "value": "U"}});
+    set("an inlet that follows a table", &[sst(), ("table.import", json!({"path": ramp, "name": "Ramp"})), ("boundary.table", follow)]);
+    let les = ("physics.set", json!({"name": "Fluid", "time": "transient", "turbulence": "les"}));
+    set("eddies at the inlet", &[les, ("scale_resolving.set", json!({"physics": "Fluid", "synthetic_inflow": true}))]);
+    let yogurt = ("material.non_newtonian", json!({"material": "Air", "non_newtonian": {"law": "power_law", "consistency": 0.5, "index": 0.6}}));
+    for t in ["laminar", "k_omega_sst", "spalart_allmaras", "realizable_k_epsilon"] {
+        set(&format!("a fluid that thins with shear, {t}"), &[("physics.set", json!({"name": "Fluid", "time": "steady", "turbulence": t})), yogurt.clone()]);
+    }
+    let pair = |sides: [&str; 2], transform: Value| {
+        ("periodic.add", json!({"region": "Tunnel", "pair": {"name": "Pair", "side_a": [format!("domain/{}", sides[0])], "side_b": [format!("domain/{}", sides[1])], "transform": transform}}))
+    };
+    set("a channel that repeats itself", &[sst(), pair(["y-", "y+"], json!({"type": "translation"}))]);
     assert!(differ.borrow().is_empty(), "{}", differ.borrow().join("\n"));
     std::fs::remove_dir_all(&dir).ok();
 }

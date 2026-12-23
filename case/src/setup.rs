@@ -1221,6 +1221,12 @@ impl Continuum {
     /// `intensity`. A file from before the automatic choice keeps a model you picked, and lets
     /// FluidCraft choose when it has the default (k-ω SST). Returns true when the model changed.
     pub fn refresh_turbulence(&mut self, re: Option<f64>, intensity: f64) -> bool {
+        self.follow_turbulence(re.filter(|r| r.is_finite() && *r > 0.0).map(|re| crate::regime::auto_turbulence(re, intensity)))
+    }
+
+    /// [`Continuum::refresh_turbulence`] with the automatic choice made (`None`: it cannot be made
+    /// now, and an automatic model stays as it is).
+    pub fn follow_turbulence(&mut self, auto: Option<Resolved<Turbulence>>) -> bool {
         let before = self.turbulence;
         let t = self.turbulence;
         let choice = self.turbulence_choice.get_or_insert_with(|| {
@@ -1231,8 +1237,7 @@ impl Continuum {
             }
         });
         if !choice.locked {
-            if let Some(re) = re.filter(|r| r.is_finite() && *r > 0.0) {
-                let mut auto = crate::regime::auto_turbulence(re, intensity);
+            if let Some(mut auto) = auto {
                 if let crate::resolved::Source::Auto { inputs, .. } = &mut auto.source {
                     for i in inputs.iter_mut() {
                         i.node = Some(NodePath::new(&["physics", &self.name]));
@@ -1988,6 +1993,11 @@ pub struct Boundary {
     /// ([`crate::given`]; none in most files).
     #[serde(default, skip_serializing_if = "crate::given::BoundaryTables::is_empty")]
     pub tables: crate::given::BoundaryTables,
+    /// Values that follow a function of the position and the time: an inlet's speed over its
+    /// surface, a pressure that grows with the depth, a wall's temperature along it
+    /// ([`crate::function`]; none in most files).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub functions: Vec<crate::function::ValueFunction>,
     /// Thermal radiation at this boundary, for physics with radiation: a wall's emissivity, the
     /// radiation temperature of an inlet or outlet (None: a black wall, surroundings at the
     /// boundary's temperature).
@@ -2084,6 +2094,8 @@ impl Boundary {
         if !same {
             self.tables.speed = None;
         }
+        // (a function goes with the number it is of: it is written with that number, `value`)
+        self.drop_lost_functions();
     }
 
     /// The values it last had as type `ty` ([`Boundary::earlier`]).
@@ -2161,6 +2173,7 @@ impl Boundary {
             wind: None,
             profile: None,
             tables: Default::default(),
+            functions: vec![],
             radiation: None,
             solar: None,
             motion: None,
@@ -2194,27 +2207,75 @@ impl Boundary {
 /// can have its floor at the parts' lowest point ([`Domain::automatic_on_ground`], `z_min` 0): a
 /// car on the road, a building; the other five sides stay each solver's own, so the case keeps
 /// its right size when the solver changes.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+///
+/// With the fluid inside the parts (`fluid` = `inside`, [`Domain::inside`]) there is no box: the
+/// parts' own walls bound the fluid, from their openings on (a pipe, a valve, a tank).
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Domain {
-    /// Free length towards −X, before the parts (a wind tunnel's inlet side).
+    /// Free length towards −X, before the parts (a wind tunnel's inlet side). The six lengths are
+    /// given together; an automatic domain, and one inside the parts, have none.
+    #[cfg_attr(feature = "schema", schemars(with = "Option<f64>"))]
     pub x_min: f64,
     /// Free length towards +X, behind the parts (a wind tunnel's outlet side).
+    #[cfg_attr(feature = "schema", schemars(with = "Option<f64>"))]
     pub x_max: f64,
     /// Free length towards −Y.
+    #[cfg_attr(feature = "schema", schemars(with = "Option<f64>"))]
     pub y_min: f64,
     /// Free length towards +Y.
+    #[cfg_attr(feature = "schema", schemars(with = "Option<f64>"))]
     pub y_max: f64,
     /// Free length towards −Z, below the parts: 0 puts the floor at their lowest point.
+    #[cfg_attr(feature = "schema", schemars(with = "Option<f64>"))]
     pub z_min: f64,
     /// Free length towards +Z.
+    #[cfg_attr(feature = "schema", schemars(with = "Option<f64>"))]
     pub z_max: f64,
     /// What the lengths are in: part lengths (when left out) or metres.
-    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(default))]
     pub unit: DomainUnit,
     /// Sized by each solver for itself (see [`Domain`]); false when you give the lengths.
-    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(default))]
     pub automatic: bool,
+    /// Which side of the parts' walls the fluid is on: `around` them, in the box the lengths make
+    /// (when left out), or `inside` them.
+    #[cfg_attr(feature = "schema", schemars(default))]
+    pub fluid: FluidSide,
+}
+
+/// Which side of the parts' walls a region's fluid is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum FluidSide {
+    /// Around the parts: a car in a wind tunnel.
+    #[default]
+    Around,
+    /// Inside the parts, from opening to opening: a pipe, a valve, a duct, a tank.
+    Inside,
+}
+
+/// The six lengths with their unit, or, for a fluid inside the parts, that it is.
+impl Serialize for Domain {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        if self.is_inside() {
+            let mut d = s.serialize_struct("Domain", 1)?;
+            d.serialize_field("fluid", &self.fluid)?;
+            return d.end();
+        }
+        let mut d = s.serialize_struct("Domain", 8)?;
+        d.serialize_field("x_min", &self.x_min)?;
+        d.serialize_field("x_max", &self.x_max)?;
+        d.serialize_field("y_min", &self.y_min)?;
+        d.serialize_field("y_max", &self.y_max)?;
+        d.serialize_field("z_min", &self.z_min)?;
+        d.serialize_field("z_max", &self.z_max)?;
+        d.serialize_field("unit", &self.unit)?;
+        d.serialize_field("automatic", &self.automatic)?;
+        d.end()
+    }
 }
 
 /// What a [`Domain`]'s lengths are measured in.
@@ -2249,11 +2310,23 @@ impl Domain {
         Domain { z_min: 0.0, ..Domain::automatic() }
     }
 
+    /// The fluid inside the parts: no box around them, and no lengths.
+    pub fn inside() -> Domain {
+        Domain { fluid: FluidSide::Inside, ..Domain::automatic() }
+    }
+
+    /// Whether the fluid is inside the parts.
+    pub fn is_inside(&self) -> bool {
+        self.fluid == FluidSide::Inside
+    }
+
     /// The automatic domain as this one has it: it keeps no length of its own but the floor,
     /// which is at the parts' lowest point or not ([`Domain::automatic`] or
     /// [`Domain::automatic_on_ground`]).
     pub fn automatic_like(&self) -> Domain {
-        if self.z_min == 0.0 {
+        if self.is_inside() {
+            Domain::inside()
+        } else if self.z_min == 0.0 {
             Domain::automatic_on_ground()
         } else {
             Domain::automatic()
@@ -2263,7 +2336,7 @@ impl Domain {
     /// A domain you set, in part lengths: `sides` towards −X, +X, −Y, +Y, −Z and +Z.
     pub fn part_lengths(sides: [f64; 6]) -> Domain {
         let [x_min, x_max, y_min, y_max, z_min, z_max] = sides;
-        Domain { x_min, x_max, y_min, y_max, z_min, z_max, unit: DomainUnit::PartLengths, automatic: false }
+        Domain { x_min, x_max, y_min, y_max, z_min, z_max, unit: DomainUnit::PartLengths, automatic: false, fluid: FluidSide::Around }
     }
 
     /// The six free lengths, towards −X, +X, −Y, +Y, −Z and +Z, in the domain's unit.
@@ -2291,7 +2364,7 @@ impl Domain {
             _ => 1.0 / l,
         };
         let s = self.sides().map(|v| v * k);
-        Domain { unit, ..Domain { automatic: self.automatic, ..Domain::part_lengths(s) } }
+        Domain { unit, automatic: self.automatic, fluid: self.fluid, ..Domain::part_lengths(s) }
     }
 
     /// What is wrong with the lengths: each is a length of zero or more.
@@ -2309,7 +2382,8 @@ pub const AXIS_SIDES: [&str; 6] = ["−X", "+X", "−Y", "+Y", "−Z", "+Z"];
 /// A [`Domain`] as a case file or a command gives it: the six lengths (`x_min`, `x_max`, … or
 /// `minus_x`, `plus_x`, `minus_y`, `plus_y`, `minus_z`, `plus_z`: the side of the box that is
 /// towards −X, +X and so on), or the five a domain had before its sides were given one by one
-/// (`upstream` is −X, `downstream` +X, `sides` both Y, `above` +Z, `below` −Z).
+/// (`upstream` is −X, `downstream` +X, `sides` both Y, `above` +Z, `below` −Z). A fluid inside the
+/// parts has no lengths.
 #[derive(Deserialize)]
 struct DomainIn {
     #[serde(alias = "minus_x")]
@@ -2332,11 +2406,16 @@ struct DomainIn {
     #[serde(default)]
     unit: DomainUnit,
     automatic: Option<bool>,
+    #[serde(default)]
+    fluid: FluidSide,
 }
 
 impl<'de> Deserialize<'de> for Domain {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Domain, D::Error> {
         let f = DomainIn::deserialize(d)?;
+        if f.fluid == FluidSide::Inside {
+            return Ok(Domain::inside());
+        }
         if f.automatic == Some(true) {
             // an automatic domain keeps nothing of its lengths but the floor at the parts
             return Ok(if f.z_min == Some(0.0) { Domain::automatic_on_ground() } else { Domain::automatic() });
@@ -3817,6 +3896,35 @@ impl Setup {
         }
     }
 
+    /// What is amiss with the openings of region `r`, whose fluid is inside the parts: an inlet
+    /// needs a way out, and with neither something else must move the fluid.
+    fn inside_issues(&self, r: &Region, node: &NodePath, v: &mut Vec<Issue>) {
+        use BoundaryKind as K;
+        let any = |f: &dyn Fn(&Boundary) -> bool| r.boundaries.iter().any(|b| !b.surfaces.is_empty() && f(b));
+        let comes_in = any(&|b| matches!(b.kind, K::Inlet { .. } | K::MassFlowInlet { .. } | K::VolumeFlowInlet { .. } | K::TotalPressureInlet { .. } | K::WaveInlet));
+        let goes_out = any(&|b| matches!(b.kind, K::Outlet { .. } | K::Outflow { .. } | K::CalmSea { .. } | K::FreeStream { .. }) || b.eulerian.is_some());
+        let physics = self.physics.by_name(&r.physics);
+        if comes_in && !goes_out {
+            v.push(
+                Issue::error(node.clone(), format!("the fluid of region \"{}\" is inside the parts, and it has an inlet but no outlet: what comes in cannot leave", r.name))
+                    .rule("region.no_outlet")
+                    .hint("Give another opening of the parts a boundary of type outlet (boundary.type), or close the inlet (a wall)."),
+            );
+        }
+        let driven = !r.zones.is_empty()
+            || !r.periodic.is_empty()
+            || any(&|b| b.motion.is_some())
+            || physics.is_some_and(|c| c.free_surface() || c.gravity.is_some() || c.energy.is_some() || !matches!(c.initial, Initial::Uniform { velocity } if velocity == [0.0; 3]))
+            || !self.bodies.is_empty();
+        if !comes_in && !goes_out && !driven {
+            v.push(
+                Issue::warning(node.clone(), format!("nothing moves the fluid of region \"{}\": it is inside the parts, and all their surfaces are walls", r.name))
+                    .rule("region.no_openings")
+                    .hint("Put lids on the openings of a part with walls around the fluid (part.surface.close_openings): they become its inlet and outlet. When the part is the fluid itself, give the surface where it comes in and the one where it leaves boundaries of their own (boundary.add, type inlet and outlet); split the part's surface by angle first when it is one piece (part.surface.split)."),
+            );
+        }
+    }
+
     /// The undisturbed flow of a compressible region: the state of its first free-stream
     /// boundary, or else of its first inlet at the reference pressure and the initial
     /// temperature. `None` when the region's physics is not an ideal gas or it has neither.
@@ -4037,10 +4145,13 @@ impl Setup {
         self.surfaces().iter().any(|s| s == surface).then(|| Boundary::default_wall(surface))
     }
 
-    /// All surfaces boundaries and bodies may name.
+    /// All surfaces boundaries and bodies may name: the parts', and the sides of the box when the
+    /// fluid of some region is around them.
     pub fn surfaces(&self) -> Vec<String> {
         let mut v: Vec<String> = self.parts.iter().flat_map(|p| p.surfaces.iter().map(move |s| format!("{}/{s}", p.name))).collect();
-        v.extend(DOMAIN_SURFACES.iter().map(|s| s.to_string()));
+        if self.regions.is_empty() || self.regions.iter().any(|r| !r.domain.is_inside()) {
+            v.extend(DOMAIN_SURFACES.iter().map(|s| s.to_string()));
+        }
         v
     }
 
@@ -4622,6 +4733,9 @@ impl Setup {
                     }
                 }
             }
+            if r.domain.is_inside() {
+                self.inside_issues(r, &node, &mut v);
+            }
             crate::periodic::issues(r, &node, &surfaces, &mut used, &mut v);
             // a part's surface that a boundary of another region takes is that region's
             // (and one no region takes is a wall in the first, which the solvers run)
@@ -4634,8 +4748,10 @@ impl Setup {
             // a side of the region no boundary takes (after a boundary was deleted, or a surface
             // taken off one) is a no-slip wall, as a part's surface no boundary takes is: both
             // solvers run it so ([`Setup::default_boundary`])
-            // (a mesh read from a file has its own patches and no tunnel sides: nothing is open)
-            let open: Vec<&str> = if self.mesh_surfaces.is_empty() { DOMAIN_SURFACES.iter().copied().filter(|s| !used.contains(*s)).collect() } else { vec![] };
+            // (a mesh read from a file has its own patches and no tunnel sides, and a fluid inside
+            // the parts has none either: nothing is open)
+            let boxed = self.mesh_surfaces.is_empty() && !r.domain.is_inside();
+            let open: Vec<&str> = if boxed { DOMAIN_SURFACES.iter().copied().filter(|s| !used.contains(*s)).collect() } else { vec![] };
             if !open.is_empty() {
                 let sides: Vec<String> = open.iter().map(|s| surface_label(s)).collect();
                 let (sides, one) = match sides.split_last() {
@@ -5256,6 +5372,21 @@ pub enum SetupEdit {
     /// value is a plain number again, the one it has. Replaces an expression the number followed.
     #[serde(rename = "boundary.table")]
     SetBoundaryTable { region: String, name: String, quantity: crate::given::Timed, table: Option<crate::given::TimeTable> },
+    /// Make a number of a boundary follow a function of the position and the time ("Given as:
+    /// Function"; a field function in STAR-CCM+, an expression profile or UDF in Fluent). `field` is
+    /// `speed` (a velocity inlet), `pressure` (an outlet), `total_pressure`, `mass_flow_rate` or
+    /// `volume_flow_rate` (time only), `thermal.value` (a wall's temperature or heat flux, an
+    /// inlet's temperature) or `scalars.<name>.value`. `expression` is a formula of the variables x,
+    /// y, z (m), t (s), radius (m from the middle of the surface), edge (m from its edge along the
+    /// walls), width (its hydraulic diameter, m) and value (the number itself, which stays), with
+    /// the case's parameters as ${Name}, units, functions and choices `condition ? a : b`: "2 *
+    /// value * (1 - (2 * radius / width)^2)" is the developed laminar flow in a round pipe, "value *
+    /// (max(z, 0 m) / 10 m)^0.16" a wind, "value * min(t / 1 s, 1)" a ramp. Its unit is checked
+    /// against the number's. A run in time takes the value at the end of each time step, a steady
+    /// run t = 0. It takes the place of a table or profile of the same number. None: the number
+    /// alone again.
+    #[serde(rename = "boundary.function")]
+    SetBoundaryFunction { region: String, name: String, field: String, expression: Option<String> },
     /// Give a temperature wall its temperature from a table of the case over its surface (None:
     /// the wall's own temperature): `{"table": {"name": "Outlet", "x": "X", "y": "Y", "z": "Z",
     /// "value": ["T"]}, "method": "nearest"}`; the columns are the table's, in its units.
@@ -5766,6 +5897,7 @@ impl SetupEdit {
             SetupEdit::SetBoundaryWind { .. } => "boundary.wind",
             SetupEdit::SetBoundaryProfile { .. } => "boundary.profile",
             SetupEdit::SetBoundaryTable { .. } => "boundary.table",
+            SetupEdit::SetBoundaryFunction { .. } => "boundary.function",
             SetupEdit::SetBoundaryTemperatureProfile { .. } => "boundary.temperature_profile",
             SetupEdit::SetBoundaryTurbulenceProfile { .. } => "boundary.turbulence_profile",
             SetupEdit::SetBoundaryRoughness { .. } => "boundary.roughness",
@@ -6220,6 +6352,7 @@ impl Setup {
                 for r in self.regions.0.iter_mut().filter(|r| r.physics == physics) {
                     for b in r.boundaries.0.iter_mut() {
                         b.scalars.retain(|s| s.scalar != name);
+                        b.drop_lost_functions();
                     }
                 }
                 NodePath::new(&["physics", &physics])
@@ -6245,6 +6378,11 @@ impl Setup {
                 }
                 if !matches!(thermal, Some(ThermalBc::Temperature { .. })) {
                     b.tables.temperature_profile = None;
+                }
+                // a function of a temperature is none of a heat flux
+                let kind = |t: Option<ThermalBc>| t.map(|t| std::mem::discriminant(&t));
+                if kind(b.thermal) != kind(thermal) {
+                    b.set_function("thermal.value", None);
                 }
                 b.thermal = thermal;
                 b.provenance.touch();
@@ -6305,6 +6443,9 @@ impl Setup {
                 if wind.is_some() && b.profile.is_some() {
                     return Err(format!("inlet \"{name}\" takes its velocity from a profile file: remove it (boundary.profile with profile null) before using a wind profile"));
                 }
+                if wind.is_some() {
+                    b.set_function("speed", None);
+                }
                 b.wind = wind;
                 b.provenance.touch();
                 NodePath::new(&["regions", &region, &name])
@@ -6323,6 +6464,9 @@ impl Setup {
                 }
                 if profile.is_some() && b.wind.is_some() {
                     return Err(format!("inlet \"{name}\" has an atmospheric wind profile: remove it (boundary.wind with wind null) before using a profile file"));
+                }
+                if profile.is_some() {
+                    b.set_function("speed", None);
                 }
                 b.profile = profile;
                 b.provenance.touch();
@@ -6347,6 +6491,9 @@ impl Setup {
                         if let (Some(v), BoundaryKind::Inlet { speed, .. }) = (table.as_ref().and_then(|t| t.at(0.0)), &mut b.kind) {
                             *speed = v;
                         }
+                        if table.is_some() {
+                            b.set_function("speed", None);
+                        }
                         b.tables.speed = table;
                     }
                     Timed::Temperature => {
@@ -6358,10 +6505,29 @@ impl Setup {
                         }
                         if table.is_some() {
                             b.tables.temperature_profile = None;
+                            b.set_function("thermal.value", None);
                         }
                         b.tables.temperature = table;
                     }
                 }
+                b.provenance.touch();
+                NodePath::new(&["regions", &region, &name])
+            }
+            SetupEdit::SetBoundaryFunction { region, name, field, expression } => {
+                let r = find(&mut self.regions, &region, "region")?;
+                let b = find(&mut r.boundaries, &name, "boundary")?;
+                if expression.is_some() && b.takes_function(&field).is_none() {
+                    let takes = b.function_fields();
+                    let takes = if takes.is_empty() { "none of its numbers does".to_string() } else { format!("it can be {}", takes.join(", ")) };
+                    return Err(format!("{field} of boundary \"{name}\" takes no function: {takes}"));
+                }
+                if expression.as_ref().is_some_and(|e| e.trim().is_empty()) {
+                    return Err("write the function, e.g. value * (z / 10 m)^0.16".into());
+                }
+                if expression.is_none() && b.function_of(&field).is_none() {
+                    return Err(format!("{field} of boundary \"{name}\" follows no function"));
+                }
+                b.set_function(&field, expression.as_deref());
                 b.provenance.touch();
                 NodePath::new(&["regions", &region, &name])
             }
@@ -6376,6 +6542,7 @@ impl Setup {
                 }
                 if profile.is_some() {
                     b.tables.temperature = None;
+                    b.set_function("thermal.value", None);
                 }
                 b.tables.temperature_profile = profile;
                 b.provenance.touch();
@@ -6413,7 +6580,12 @@ impl Setup {
                 }
                 let r = find(&mut self.regions, &region, "region")?;
                 let b = find(&mut r.boundaries, &name, "boundary")?;
+                let was = b.scalars.iter().find(|s| s.scalar == scalar).map(|s| s.flux);
                 b.scalars.retain(|s| s.scalar != scalar);
+                if value.is_none() || was != Some(flux) {
+                    // a function of a value is none of a flux
+                    b.functions.retain(|f| f.field != crate::function::scalar_field(&scalar));
+                }
                 if let Some(v) = value {
                     if !v.is_finite() {
                         return Err("the value must be a number".into());
@@ -6825,6 +6997,11 @@ impl Setup {
                     b.backflow = src.backflow;
                     b.target_mass_flow = src.target_mass_flow;
                     b.direction_frame = src.direction_frame.clone();
+                    // the functions its values follow, in place of the ones (and the tables) here
+                    b.functions.clear();
+                    for f in &src.functions {
+                        b.set_function(&f.field, Some(&f.expression));
+                    }
                     b.provenance.touch();
                 }
                 NodePath::new(&["regions", &region, &to[0]])
@@ -7274,6 +7451,7 @@ pub mod templates {
             wind: None,
             profile: None,
             tables: Default::default(),
+            functions: vec![],
             radiation: None,
             solar: None,
             motion: None,
@@ -7420,6 +7598,7 @@ pub mod templates {
             wind: None,
             profile: None,
             tables: Default::default(),
+            functions: vec![],
             radiation: None,
             solar: None,
             motion: None,
@@ -7563,6 +7742,44 @@ mod tests {
         // a domain you set has its floor where you set it, automatic or not
         let set: Domain = serde_json::from_value(serde_json::json!({"x_min": 1.0, "x_max": 2.0, "y_min": 3.0, "y_max": 3.0, "z_min": 0.0, "z_max": 3.0})).unwrap();
         assert_eq!((set.automatic, set.sides()), (false, [1.0, 2.0, 3.0, 3.0, 0.0, 3.0]));
+    }
+
+    /// A fluid inside the parts has no lengths: a file says only where it is, and a domain around
+    /// the parts is written as before there was a choice.
+    #[test]
+    fn a_domain_inside_the_parts_has_no_lengths() {
+        let on = Domain::inside();
+        assert_eq!(serde_json::to_value(&on).unwrap(), serde_json::json!({"fluid": "inside"}));
+        assert!(on.check().is_ok() && on.automatic_like() == on);
+        for given in [serde_json::json!({"fluid": "inside"}), serde_json::json!({"fluid": "inside", "automatic": false, "x_min": 3.0})] {
+            assert_eq!(serde_json::from_value::<Domain>(given).unwrap(), on);
+        }
+        let around = serde_json::to_value(Domain::automatic()).unwrap();
+        assert!(around.get("fluid").is_none() && around.as_object().unwrap().len() == 8);
+        let back: Domain = serde_json::from_value(serde_json::json!({"fluid": "around", "automatic": true})).unwrap();
+        assert_eq!(back, Domain::automatic());
+    }
+
+    /// Its region has no sides, and says when nothing lets the fluid through.
+    #[test]
+    fn a_region_inside_the_parts_needs_a_way_in_and_out() {
+        let mut s = wind_tunnel("part.stl".into(), 1.0, 12.0, material("Air").unwrap());
+        s.regions.0[0].domain = Domain::inside();
+        assert_eq!(s.surfaces(), ["Part/surface"]);
+        let rules = |s: &Setup| s.issues().into_iter().map(|i| i.rule).collect::<Vec<_>>();
+        assert!(rules(&s).contains(&"boundary.surface_missing".to_string()), "the sides are gone");
+        s.regions.0[0].boundaries.0.retain(|b| b.name == "Part surface");
+        s.physics.0[0].initial = Initial::Uniform { velocity: [0.0; 3] };
+        assert!(rules(&s).contains(&"region.no_openings".to_string()) && !rules(&s).contains(&"boundary.side_open".to_string()));
+        s.parts.0[0].surfaces.extend(["in".into(), "out".into()]);
+        let mut add = |name: &str, kind: BoundaryKind| {
+            s.regions.0[0].boundaries.add(Boundary { name: name.into(), surfaces: vec![format!("Part/{name}")], kind, ..Boundary::default_wall(name) });
+            rules(&s)
+        };
+        let r = add("in", BoundaryKind::Inlet { speed: 1.0, direction: [1.0, 0.0, 0.0], given: InletGiven::Normal });
+        assert!(r.contains(&"region.no_outlet".to_string()) && !r.contains(&"region.no_openings".to_string()), "{r:?}");
+        let r = add("out", BoundaryKind::Outlet { pressure: 0.0 });
+        assert!(!r.iter().any(|r| r.starts_with("region.") || r.starts_with("boundary.")), "{r:?}");
     }
 
     #[test]

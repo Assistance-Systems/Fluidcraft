@@ -24,6 +24,7 @@ use fluidcraft_case::field::FieldSource;
 use fluidcraft_case::setup::{BodyMeshMotion, BodyMotion, Continuum, Initial, Setup, TimeStepping, Turbulence, WallTreatment};
 use fluidcraft_case::setup::{Phases, Time};
 use fluidcraft_case::solver::{step_coupled, ReportQuantity, ReportSpec, Solver, SolverError};
+use fluidcraft_fv::cht::case::SolidMeshes;
 use fluidcraft_fv::compressible::solver::GasSolver;
 use fluidcraft_fv::compressible::FluxScheme;
 use fluidcraft_fv::solver::FvSolver;
@@ -261,8 +262,9 @@ pub(crate) fn run_live(
     // binds to the boundary that names it
     fluidcraft::parts::forget_failed_surface_names();
     case.sync_setup_parts();
-    // the tables boundaries follow (Given as: Table, profiles from tables), read from the case's tables
-    if let Err(e) = case.bake_tables() {
+    // the tables boundaries follow (Given as: Table, profiles from tables), read from the case's tables,
+    // and the functions, read with its parameters
+    if let Err(e) = case.bake_tables().and_then(|_| case.read_functions()) {
         return fail(&mut rec, e);
     }
     // Single precision for the finite-volume solver is mixed precision: the linear solves of
@@ -351,11 +353,17 @@ pub(crate) fn run_live(
     let mut notes = made.warnings.clone();
     let mut sea_reference = None;
     // the parts' own surfaces, which the insides of conducting solid parts are meshed from
-    let mut part_surfaces = None;
+    let mut solid_meshes = SolidMeshes::FromFluidMesh;
     match &*recipe {
         crate::mesh::Recipe::Auto(plan) => {
             notes.extend(plan_y_plus_note(plan.y_plus.value, phys));
-            part_surfaces = Some(plan.parts.clone());
+            if !case.setup.solids.is_empty() {
+                solid_meshes = match crate::inside::materials(&case) {
+                    None => SolidMeshes::Surfaces(plan.parts.clone()),
+                    Some(Ok(walls)) => SolidMeshes::Walls(walls),
+                    Some(Err(e)) => return fail(&mut rec, e),
+                };
+            }
         }
         crate::mesh::Recipe::Sea { reference, .. } => sea_reference = Some(*reference),
         _ => {}
@@ -450,6 +458,8 @@ pub(crate) fn run_live(
         // the structure on the coupled walls; mode files are taken from the case file's folder
         // when it was read
         fluidcraft_fsi::setup::build(&case.setup, &region, mesh, std::path::Path::new(".")).map(|mut s| {
+            // what the functions the boundaries' values follow come to
+            s.fv.function_notes().iter().for_each(|n| sink(RunEvent::Note(n.clone())));
             // the liquid film on the walls: the droplets join it, a steady run settles it at the end
             film = s.fv.film().cloned();
             if let (Some(p), Some(f)) = (particles.as_mut(), film.clone()) {
@@ -473,13 +483,10 @@ pub(crate) fn run_live(
             Box::new(s) as Box<dyn Solver>
         })
     } else {
-        use fluidcraft_fv::cht::case::SolidMeshes;
-        let solids = match part_surfaces {
-            Some(p) if !case.setup.solids.is_empty() => SolidMeshes::Surfaces(p),
-            _ => SolidMeshes::FromFluidMesh,
-        };
-        FvSolver::with_solids(&case.setup, &region, mesh, solids).map(|mut s| {
+        FvSolver::with_solids(&case.setup, &region, mesh, solid_meshes).map(|mut s| {
             notes.extend(s.solid_notes().iter().cloned());
+            // what the functions the boundaries' values follow come to
+            s.function_notes().iter().for_each(|n| sink(RunEvent::Note(n.clone())));
             // the GPU: yours, or by the numerics' automatic rule. What keeps a case on the CPU is said in the device
             // the run starts with ("CPU (GPU not used: why)"), and the case runs on the CPU as it always did.
             if case.solver.numerics.wants_gpu(cells) {
@@ -764,16 +771,15 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
     let along = case.setup.free_stream(region).map(|f| f.velocity).or_else(|| fluidcraft::model::main_inlet(region).and_then(|b| b.inflow_direction()));
     // the user's zones with cells of their own size, the physics zones' and the other settings
     // go into whichever plan the parts make
-    let plan = |faces: &[(String, Vec<[[f64; 3]; 3]>)], domain, base, layers, flow| {
-        plan_with(faces, domain, base, layers, &controls, flow).map(|mut p| {
-            p.zones = zones.clone();
-            p.refine_physics_zones(&physics);
-            if let Some(d) = along {
-                p.flow_along(d);
-            }
-            p
-        })
+    let settled = |mut p: fluidcraft_fv::auto_mesh::MeshPlan| {
+        p.zones = zones.clone();
+        p.refine_physics_zones(&physics);
+        if let Some(d) = along {
+            p.flow_along(d);
+        }
+        p
     };
+    let plan = |faces: &[(String, Vec<[[f64; 3]; 3]>)], domain, base, layers, flow| plan_with(faces, domain, base, layers, &controls, flow).map(settled);
     let phys = case.setup.physics.by_name(&region.physics);
     let inlet = case.setup.inflow_speed(region);
     let initial = phys.and_then(|p| match p.initial {
@@ -805,6 +811,13 @@ pub fn automated_plan(case: &Case) -> Result<fluidcraft_fv::auto_mesh::MeshPlan,
         // the density-based solver's inviscid flow has no boundary layer: no prism layers
         inviscid: phys.is_some_and(|p| p.turbulence == fluidcraft_case::setup::Turbulence::Inviscid),
     };
+    // the fluid inside the parts: its walls and openings instead of a box around them
+    if let Some(made) = case.inside() {
+        let made = made?;
+        let fluid = crate::inside::fluid(&case, region, &made);
+        let speed = crate::inside::passages(&case, region, &made).fastest.map_or(speed, |f| f.0);
+        return fluidcraft_fv::auto_mesh::inside::plan(&fluid, base_size, prism_layers, &controls, Flow { speed, ..flow }).map(settled);
+    }
     // a case made of parts: each named surface of each part is its own patch ("Ball/Surface",
     // "Sting/Side"), which the setup names in the parts' wall, so a report can take one part
     // or some of its surfaces

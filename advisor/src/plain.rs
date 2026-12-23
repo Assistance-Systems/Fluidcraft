@@ -66,6 +66,7 @@ const PLAIN: &[(&str, &str)] = &[
     ("bp.physics.constant_viscosity_compressible", "Fast air heats up a lot where it hits a wall, and hot air is stickier. A fixed stickiness gives wrong friction and heat. Let the stickiness change with temperature."),
     ("bp.physics.laminar_gas_flux", "The calculation method smears out the thin warm layer on the wall, so the heat flow into or out of the wall is wrong. Use the sharper method."),
     ("bp.physics.turbulence_at_low_re", "The flow is slow and smooth here, with no turbulence. A turbulence model adds swirl that doesn't exist. Switch to laminar."),
+    ("bp.physics.passage_regime", "Slow flow in a pipe is smooth, fast flow in it is turbulent (swirly), and the pressure it takes to push the fluid through is very different. The model doesn't match the flow you have. Switch it."),
     ("bp.physics.transitional", "Much of the surface stays smooth before it turns turbulent. The chosen model assumes turbulence everywhere and will give too much friction. A transition model finds where it turns."),
     ("bp.physics.transition_unneeded", "The flow turns turbulent almost at once, so the more expensive transition model gives the same answer slower. Plain SST is enough."),
     ("bp.physics.separation_model", "The flow lets go of the body here, and this turbulence model is weak at that. SST is the usual safe choice."),

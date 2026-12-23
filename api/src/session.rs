@@ -4,6 +4,7 @@ use crate::journal::{History, Snapshot};
 use crate::run::{Budget, EventTap, RunEvent, RunHandle, RunRequest, RunSpec};
 use fluidcraft::case::{Case, Edit, Touched};
 use fluidcraft::geometry::TriMesh;
+use fluidcraft_case::regime::Passage;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -284,12 +285,22 @@ impl Session {
     }
 
     /// Bring automatic values in step with the case: the collision model (from the part's
-    /// Reynolds number), the finite-volume turbulence model (from the flow regime) and the
-    /// precision (from the solver). Commands call it before and after they run.
+    /// Reynolds number), the finite-volume turbulence model (from the flow regime around the parts,
+    /// or in the passages inside them) and the precision (from the solver). Commands call it before
+    /// and after they run.
     pub fn refresh_auto(&mut self) {
         let size = self.part.as_ref().map(|p| p.size.map(|v| v * self.case.tunnel.scale));
         fluidcraft::preflight::refresh_collision(&mut self.case, size);
-        fluidcraft::preflight::refresh_turbulence(&mut self.case, size);
+        match self.case.inside() {
+            None => fluidcraft::preflight::refresh_turbulence(&mut self.case, size),
+            Some(Ok(_)) => {
+                let nu = self.case.tunnel.nu;
+                let passage = crate::inside::passages_of(&self.case).and_then(|p| p.fastest).map(|(speed, diameter)| Passage { speed, nu, diameter });
+                fluidcraft::preflight::refresh_passage_turbulence(&mut self.case, passage);
+            }
+            // the parts say nothing now: the model stays
+            Some(Err(_)) => {}
+        }
         fluidcraft::preflight::refresh_precision(&mut self.case);
         // potential flow or uniform: the automatic start follows steady or transient
         self.case.setup.refresh_starts();

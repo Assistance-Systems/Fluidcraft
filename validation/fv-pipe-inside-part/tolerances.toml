@@ -1,0 +1,8 @@
+# Runs as `cargo test -p fluidcraft-api --test internal_flow` (quick) and, with `-- --ignored`, the
+# turbulent runs (standard and full). The tests assert, against reference.csv:
+#   laminar, Re 50, along the axes and askew: the friction factor within 1.5 % of 64 / Re
+#     (16 cells across the pipe, second order);
+#   turbulent, Re 1e5, k-omega SST with a resolved sublayer: within 3 % of Petukhov's correlation askew
+#     and 5 % along the axes (the correlation itself is good to about 5 %; 20 diameters are short of
+#     fully developed flow);
+#   the opening of the mesh lets in the flow of the pipe's own section within 0.5 %.

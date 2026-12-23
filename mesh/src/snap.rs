@@ -14,7 +14,7 @@ use crate::progress::{Progress, Stage};
 use crate::search::{Aabb, Bvh};
 use crate::{MeshError, PolyMesh, V3};
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// What snapping did.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -338,6 +338,11 @@ struct Relax<'a> {
     cos_max: f64,
     patches: &'a [(String, std::ops::Range<usize>)],
     snapped: Vec<&'a str>,
+    seams: &'a BTreeMap<(usize, usize), FeatureLines>,
+    on_seams: &'a BTreeMap<usize, SeamPoint>,
+    /// The points the snap held back go on towards their surface while the wall is made even
+    /// (see [`snap_inside`]); otherwise they stay where the snap left them.
+    retry: bool,
 }
 
 /// Slide the snapped wall points along the surface towards the average of their wall
@@ -348,6 +353,9 @@ struct Relax<'a> {
 /// stack grown on a sliver leans against its neighbours at 70 to 85°. Every move is projected
 /// back onto the surface, points at sharp edges stay, the fluid points near the wall follow with
 /// a smoothed share of the move, and a move that spoils a cell is halved, or dropped.
+///
+/// With [`Relax::retry`] the points the snap held back move too, and as a move ends on the
+/// surface, they reach it as soon as the even wall around them leaves them the room.
 fn relax_wall(mesh: &mut PolyMesh, r: &Relax, motion: &mut Motion, rounds: usize, progress: &Progress) -> Result<(), MeshError> {
     let np = mesh.n_points();
     let mut wall_nbrs: Vec<Vec<usize>> = vec![Vec::new(); np];
@@ -372,8 +380,9 @@ fn relax_wall(mesh: &mut PolyMesh, r: &Relax, motion: &mut Motion, rounds: usize
         }
     }
     let mut movable: Vec<usize> = Vec::new();
+    let ready = |p: usize| r.retry || r.s[p] >= 0.999;
     for p in 0..np {
-        if r.target[p].is_none() || r.s[p] < 0.999 || wall_nbrs[p].len() < 3 {
+        if r.target[p].is_none() || !ready(p) || wall_nbrs[p].len() < 3 {
             continue;
         }
         let l = norm(normal[p]);
@@ -381,11 +390,18 @@ fn relax_wall(mesh: &mut PolyMesh, r: &Relax, motion: &mut Motion, rounds: usize
             continue;
         }
         normal[p] = scale(normal[p], 1.0 / l);
+        if r.on_seams.contains_key(&p) {
+            continue;
+        }
         let h = 0.5 * r.reach[p];
         if !r.nears[r.patch_of[p]].is_feature(mesh.points()[p], 0.1 * h, FEATURE_ANGLE) {
             movable.push(p);
         }
     }
+    // the points on the lines between surfaces slide along the lines
+    let sliding: Vec<(usize, &FeatureLines, [usize; 2])> = r.on_seams.iter().filter(|(p, _)| ready(**p)).filter_map(|(&p, at)| Some((p, &r.seams[&at.line], at.along?))).collect();
+    // ... and those held back from their place on a corner of a line go on towards it
+    let to_corner: Vec<(usize, V3)> = r.on_seams.iter().filter(|(p, at)| r.retry && at.along.is_none() && r.s[**p] < 0.999).filter_map(|(&p, _)| Some((p, r.target[p]?))).collect();
     let free: Vec<usize> = (0..np).filter(|&p| r.layer[p] != usize::MAX && r.layer[p] > 0).collect();
     let mut done = 0;
     let mut cur = mesh.points().to_vec();
@@ -413,6 +429,13 @@ fn relax_wall(mesh: &mut PolyMesh, r: &Relax, motion: &mut Motion, rounds: usize
         }).collect_into_vec(&mut scratch);
         for (&p, &d) in movable.iter().zip(&scratch) {
             delta[p] = d;
+        }
+        for &(p, line, [a, b]) in &sliding {
+            let trial = add(scale(cur[p], 0.5), scale(add(cur[a], cur[b]), 0.25));
+            delta[p] = line.nearest(trial, r.reach[p], 0.0).map_or([0.0; 3], |q| sub(q, cur[p]));
+        }
+        for &(p, corner) in &to_corner {
+            delta[p] = sub(corner, cur[p]);
         }
         diffuse(&free, r.nbrs, r.layers, &mut delta, &mut scratch);
         let mut ok = false;
@@ -527,6 +550,99 @@ fn lock_features(mesh: &PolyMesh, patches: &[(String, std::ops::Range<usize>)], 
     locked
 }
 
+/// A wall point that two or more surfaces share, on the line where they meet.
+struct SeamPoint {
+    /// The two surfaces of the line.
+    line: (usize, usize),
+    /// Its neighbours along the line; none for a point that stays where it is, on a corner.
+    along: Option<[usize; 2]>,
+}
+
+/// Put the points that two of the surfaces share onto the line where these surfaces meet: the
+/// rim of an inlet, the edge between two named walls. `target` gets their place on the line. A
+/// point three surfaces share goes onto the corner where the lines between them meet, and the
+/// point nearest to a corner of a line (a rectangular duct's inlet has four) onto the corner.
+/// Surfaces with no edge in common (parts that overlap) have no line, and their points stay on
+/// the first of the surfaces.
+fn lock_seams(mesh: &PolyMesh, names: &[&str], seams: &BTreeMap<(usize, usize), FeatureLines>, x0: &[V3], reach: &[f64], target: &mut [Option<V3>]) -> BTreeMap<usize, SeamPoint> {
+    let mut out: BTreeMap<usize, SeamPoint> = BTreeMap::new();
+    if seams.is_empty() {
+        return out;
+    }
+    // the surfaces each point is on, and the mesh edges with a face of two surfaces
+    let mut on: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut edges: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    for (idx, name) in names.iter().enumerate() {
+        for f in mesh.patch(name).map(|p| p.faces()).into_iter().flatten() {
+            let pts = mesh.face(f);
+            for (k, &p) in pts.iter().enumerate() {
+                let q = pts[(k + 1) % pts.len()];
+                for list in [on.entry(p).or_default(), edges.entry((p.min(q), p.max(q))).or_default()] {
+                    if !list.contains(&idx) {
+                        list.push(idx);
+                    }
+                }
+            }
+        }
+    }
+    let mut pinned: Vec<V3> = Vec::new();
+    let mut place = |p: usize, at: V3, line: (usize, usize)| {
+        target[p] = Some(at);
+        out.insert(p, SeamPoint { line, along: None });
+    };
+    let mut free: BTreeMap<(usize, usize), Vec<(usize, V3)>> = BTreeMap::new();
+    for (&p, idx) in on.iter().filter(|(_, idx)| idx.len() > 1) {
+        let lines: Vec<((usize, usize), &FeatureLines)> = seams.iter().filter(|(pair, _)| idx.contains(&pair.0) && idx.contains(&pair.1)).map(|(pair, line)| (*pair, line)).collect();
+        let nearest = |from: V3| {
+            lines.iter().filter_map(|(pair, line)| line.nearest(from, reach[p], 0.0).map(|q| (norm(sub(q, from)), q, *pair))).min_by(|a, b| a.0.total_cmp(&b.0))
+        };
+        let Some((_, at, line)) = nearest(x0[p]) else { continue };
+        let tiny = 1e-6 * reach[p];
+        let meeting = lines.iter().flat_map(|(_, l)| l.corners.iter().map(|(c, _)| *c)).filter(|c| lines.iter().filter(|(_, l)| l.nearest(*c, tiny, 0.0).is_some()).count() > 1);
+        let corner = meeting.map(|c| (norm(sub(c, x0[p])), c)).filter(|(d, _)| *d <= reach[p]).min_by(|a, b| a.0.total_cmp(&b.0));
+        match corner {
+            Some((_, c)) => {
+                pinned.push(c);
+                place(p, c, line);
+            }
+            None => {
+                place(p, at, line);
+                free.entry(line).or_default().push((p, at));
+            }
+        }
+    }
+    // the point of a line nearest to each corner of it
+    let mut held: Vec<usize> = Vec::new();
+    for (line, pts) in &free {
+        for &(c, _) in &seams[line].corners {
+            let near = pts.iter().filter(|(p, _)| !held.contains(p)).map(|&(p, at)| (norm(sub(at, c)), p)).filter(|(d, p)| *d <= CORNER_DISTANCE * 0.5 * reach[*p]);
+            let Some((_, p)) = near.min_by(|a, b| a.0.total_cmp(&b.0)) else { continue };
+            if pinned.iter().any(|q| norm(sub(*q, c)) <= 1e-6 * reach[p]) {
+                continue;
+            }
+            place(p, c, *line);
+            held.push(p);
+        }
+    }
+    // the neighbours along the line: the ends of the mesh edges between the two patches
+    let mut along: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for ((a, b), idx) in &edges {
+        if idx.len() > 1 {
+            along.entry(*a).or_default().push(*b);
+            along.entry(*b).or_default().push(*a);
+        }
+    }
+    for &(p, _) in free.values().flatten() {
+        if held.contains(&p) {
+            continue;
+        }
+        if let (Some(at), Some([a, b])) = (out.get_mut(&p), along.get(&p).map(|n| n.as_slice())) {
+            at.along = Some([*a.min(b), *a.max(b)]);
+        }
+    }
+    out
+}
+
 /// Snap the wall patches named in `surfaces` onto their triangles, spreading the move over
 /// `layers` point layers into the fluid. Other boundary points stay where they are.
 pub fn snap(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize) -> SnapReport {
@@ -550,7 +666,25 @@ pub fn snap_relaxed(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers
 /// the numerical thresholds before snapping. A poor initial wall distance or
 /// angle is tolerated there, but an inverted face triangle or cell is not.
 pub fn snap_guarded(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize, relax: usize, progress: &Progress) -> Result<SnapReport, MeshError> {
-    snap_impl(mesh, surfaces, layers, relax, feature_angle(), true, progress)
+    snap_impl(mesh, surfaces, layers, relax, feature_angle(), Mode::Guarded, progress)
+}
+
+/// [`snap_relaxed`] for a mesh that fills closed volumes ([`crate::octree::OctreeSpec::volumes`]).
+/// The points two of the surfaces share go onto the line where the surfaces meet and slide along
+/// it: an inlet ends exactly at its rim, so it stays flat and has the area of the opening, and
+/// the edge between two named walls is a line of wall points.
+pub fn snap_inside(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize, relax: usize, progress: &Progress) -> Result<SnapReport, MeshError> {
+    snap_impl(mesh, surfaces, layers, relax, feature_angle(), Mode::Inside, progress)
+}
+
+/// How [`snap_impl`] goes about it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Plain,
+    /// See [`snap_guarded`].
+    Guarded,
+    /// See [`snap_inside`].
+    Inside,
 }
 
 /// [`snap_relaxed`], and the wall points nearest to the surfaces' sharp edges (where the surface
@@ -558,11 +692,12 @@ pub fn snap_guarded(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers
 /// to their corners onto the corners: an edge becomes a line of wall points, a ridge of the wall,
 /// instead of a chamfer cut across it by faces whose points snapped to either side.
 pub fn snap_features(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize, relax: usize, feature_angle: f64, progress: &Progress) -> Result<SnapReport, MeshError> {
-    snap_impl(mesh, surfaces, layers, relax, feature_angle, false, progress)
+    snap_impl(mesh, surfaces, layers, relax, feature_angle, Mode::Plain, progress)
 }
 
-fn snap_impl(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize, relax: usize, feature_angle: f64, guarded: bool, progress: &Progress) -> Result<SnapReport, MeshError> {
+fn snap_impl(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize, relax: usize, feature_angle: f64, mode: Mode, progress: &Progress) -> Result<SnapReport, MeshError> {
     progress.at(Stage::Snap, 0.0);
+    let guarded = mode == Mode::Guarded;
     let np = mesh.n_points();
     let x0 = mesh.points().to_vec();
     // which points sit on which snapped patch, and which are held by other boundaries
@@ -612,6 +747,12 @@ fn snap_impl(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize
     // sharp edges of the surfaces: the wall points nearest to them go onto them
     let names: Vec<&str> = surfaces.iter().map(|(n, _)| *n).collect();
     let on_edges = lock_features(mesh, &patches, &names, &nears, &patch_of, &reach, &mut target);
+    // the lines where the surfaces of a volume meet: the points both have go onto them
+    let seams = match mode {
+        Mode::Inside => FeatureLines::seams(&surfaces.iter().map(|(_, t)| *t).collect::<Vec<_>>()),
+        _ => BTreeMap::new(),
+    };
+    let on_seams = lock_seams(mesh, &names, &seams, &x0, &reach, &mut target);
     if std::env::var("FC_DBG_SNAP").is_ok() {
         let lines: usize = nears.iter().map(|n| n.features.len()).sum();
         eprintln!("snap: {lines} sharp edges, {} wall points put on them", on_edges.len());
@@ -748,11 +889,29 @@ fn snap_impl(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize
         let settings = Relax {
             nears: &nears, patch_of: &patch_of, target: &target, reach: &reach, s: &s,
             layer: &layer, nbrs: &nbrs, checks: &checks, layers, cos_max, patches: &patches,
-            snapped: names,
+            snapped: names, seams: &seams, on_seams: &on_seams, retry: mode == Mode::Inside,
         };
         if let Err(error) = relax_wall(mesh, &settings, &mut motion, relax, progress) {
             mesh.set_points(x0);
             return Err(error);
+        }
+        if mode == Mode::Inside {
+            // where the points held back got to: on the surface, or as near as the cells let them
+            let held: Vec<usize> = (0..np).filter(|&p| s[p] < 0.999 && target[p].is_some()).collect();
+            for p in held {
+                let x = mesh.points()[p];
+                let place = match on_seams.get(&p) {
+                    Some(at) if at.along.is_some() => seams[&at.line].nearest(x, reach[p], 0.0),
+                    Some(_) => target[p],
+                    None => nears[patch_of[p]].find(x, reach[p]),
+                };
+                if let Some(q) = place {
+                    target[p] = Some(q);
+                    if norm(sub(q, x)) <= 1e-6 * reach[p] {
+                        s[p] = 1.0;
+                    }
+                }
+            }
         }
     }
     if !clean {
