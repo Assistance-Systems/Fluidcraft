@@ -4240,8 +4240,12 @@ impl Case {
         }
         if let Some(v) = f.setup {
             c.setup = v;
-            // an inlet's profile file is written beside the case file: made absolute here
+            // an inlet's profile file is written beside the case file: made absolute here, as the
+            // files of the parts are
             if let Some(base) = base {
+                for p in &mut c.setup.parts.0 {
+                    from_folder(base, &mut p.file);
+                }
                 for b in c.setup.regions.0.iter_mut().flat_map(|r| r.boundaries.0.iter_mut()) {
                     if let Some(p) = &mut b.profile {
                         p.resolve(base);
@@ -4908,9 +4912,9 @@ struct CaseFile {
 impl CaseFile {
     /// The paths [`Case::load`] takes from the case file's folder (`folders`, [`into_folder`]), written relative to
     /// it when they lie inside it, the reverse of what `load` does, path for path: the tunnel's STL, output folder
-    /// and parts, the mesh files, the STL files of derived parts, the 3D models of field scenes, the mode files of
-    /// FSI structures and the inlet profiles' files. The file tables' copies are relative to the folder already. A
-    /// path outside the folder stays as it is. Keep this in step with `load`.
+    /// and parts, the mesh files, the STL files of derived parts, the 3D models of field scenes, the files of the
+    /// set-up's parts, the mode files of FSI structures and the inlet profiles' files. The file tables' copies are
+    /// relative to the folder already. A path outside the folder stays as it is. Keep this in step with `load`.
     fn relative_to(&mut self, folders: &[&Path]) {
         into_folder(folders,&mut self.tunnel.stl);
         into_folder(folders,&mut self.tunnel.out);
@@ -4939,6 +4943,9 @@ impl CaseFile {
             }
         }
         if let Some(setup) = &mut self.setup {
+            for p in &mut setup.parts.0 {
+                into_folder(folders, &mut p.file);
+            }
             for p in setup.regions.0.iter_mut().flat_map(|r| r.boundaries.0.iter_mut()).filter_map(|b| b.profile.as_mut()) {
                 into_folder(folders, &mut p.file);
             }
