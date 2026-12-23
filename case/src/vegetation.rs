@@ -173,6 +173,20 @@ impl LeafProfile {
         }
     }
 
+    /// The name to show.
+    pub fn label(&self) -> &'static str {
+        match self {
+            LeafProfile::Even => "Evenly",
+            LeafProfile::Crown { .. } => "As in a forest, densest at one height",
+            LeafProfile::Table { .. } => "From a table",
+        }
+    }
+
+    /// One of each kind to start from.
+    pub fn starts() -> [LeafProfile; 3] {
+        [LeafProfile::Even, LeafProfile::Crown { densest: 0.6 }, LeafProfile::Table { points: vec![[0.0, 0.5], [0.6, 1.5], [1.0, 0.5]] }]
+    }
+
     fn problem(&self) -> Option<String> {
         match self {
             LeafProfile::Even => None,
@@ -283,6 +297,15 @@ pub enum CanopyTurbulence {
 }
 
 impl CanopyTurbulence {
+    /// Every choice; constants of your own start from the default's.
+    pub const ALL: [CanopyTurbulence; 5] = [
+        CanopyTurbulence::Katul2004,
+        CanopyTurbulence::Liu1996,
+        CanopyTurbulence::Green1992,
+        CanopyTurbulence::Own(CanopyConstants { beta_p: 1.0, beta_d: 5.1, c_e4: 0.9, c_e5: 0.9 }),
+        CanopyTurbulence::DragOnly,
+    ];
+
     fn is_default(&self) -> bool {
         *self == CanopyTurbulence::default()
     }
@@ -516,8 +539,14 @@ mod tests {
         assert_eq!(v.turbulence.constants().unwrap().beta_p, 0.8);
         assert_eq!(serde_json::to_value(&v).unwrap()["turbulence"], own);
         assert!(CanopyTurbulence::DragOnly.constants().is_none());
-        for t in [CanopyTurbulence::Katul2004, CanopyTurbulence::Liu1996, CanopyTurbulence::Green1992, CanopyTurbulence::DragOnly] {
+        for t in CanopyTurbulence::ALL {
             assert_eq!(serde_json::to_value(t).unwrap()["constants"], t.id());
+            assert!(t.problem().is_none());
+        }
+        assert_eq!(CanopyTurbulence::ALL[3].constants(), CanopyTurbulence::default().constants());
+        for l in LeafProfile::starts() {
+            assert_eq!(serde_json::to_value(&l).unwrap()["spread"], l.id());
+            assert!(l.problem().is_none() && !l.label().is_empty());
         }
     }
 

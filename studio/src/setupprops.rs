@@ -4117,7 +4117,7 @@ mod tests {
     }
 
     /// The text egui painted (it paints a warning when two widgets share an id).
-    fn painted_text(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+    pub(super) fn painted_text(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
         fn walk(s: &egui::Shape, out: &mut Vec<String>) {
             match s {
                 egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
