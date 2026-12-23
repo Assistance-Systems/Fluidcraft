@@ -238,7 +238,7 @@ fn the_inlet_follows_the_mesh_and_comes_back() {
     let aside = |n: &str| format!("\"{n}\" is not on this mesh: it is put aside with its settings, and comes back with the mesh it is on");
     assert_eq!(r["notes"], json!([aside("Inlet"), "\"Lift force\" is along Y now", "\"Side force\" is along Z now, which a 2D flow has none of"]), "{r}");
     assert!(inlet(&s, "Inlet").is_none() && inlet(&s, "inlet").is_some());
-    assert_eq!(s.case.setup.other_inlets, [was.clone()]);
+    assert_eq!(s.case.setup.other_inlets, std::slice::from_ref(&was));
     assert_eq!(about_surfaces(&s), Vec::<String>::new());
     // the plan of the automated mesh has the tunnel's inlet all the same
     let auto_case = fluidcraft_api::automesh::automated_case(&s.case, Some(&auto)).unwrap();
@@ -250,7 +250,7 @@ fn the_inlet_follows_the_mesh_and_comes_back() {
     execute(&mut s, "case.save", json!({"path": file})).unwrap();
     let mut s = Session::default();
     execute(&mut s, "case.open", json!({"path": file})).unwrap();
-    assert_eq!(s.case.setup.other_inlets, [was.clone()]);
+    assert_eq!(s.case.setup.other_inlets, std::slice::from_ref(&was));
 
     // back on the automated mesh: the tunnel's inlet as you had it, at the case's speed
     let r = execute(&mut s, "solver.use_mesh", json!({"mesh": auto})).unwrap().json;
