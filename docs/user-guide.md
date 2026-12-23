@@ -97,8 +97,8 @@ the run found and how far it has settled.
 
 A finite-volume run in time takes as many flow-throughs as the lattice's. With a base size, cells
 or a run length of your own the fidelity reads *Custom*. A block mesh or an imported mesh has the
-cells it was given, so it has none. (STAR-CCM+: base size and stopping criteria; Fluent: mesh sizing
-and number of iterations.)
+cells it was given, so it has none, and a steady run on it goes on as long as at Final. (STAR-CCM+:
+base size and stopping criteria; Fluent: mesh sizing and number of iterations.)
 
 **What it costs** stands beside the fidelity: the cells, the time and the device, such as "about
 54 k cells, 2 to 16 min on the CPU". The span is for a steady run that stops when its answer has
@@ -1239,6 +1239,8 @@ middle-drag zooms, right-drag pans. In every style Ctrl+left-drag rolls the view
 or a double-click fits, **Save view** (the view's toolbar) keeps the view and **R** comes back to it.
 
 In the GPU geometry view, **Fit part** frames the solid while **Fit** restores the entire tunnel.
+A mesh or a scene in which the body is tiny, such as a wing section in the middle of a domain 200
+chords across, opens on the body, and has the same two buttons. Saved pictures start there too.
 The framing follows panel size and projection changes until you move the camera yourself.
 Loading a replacement part clears the previous geometry's saved view.
 Click a letter on the axis compass to look from that side of the model. For example, **Z** looks
@@ -1997,6 +1999,26 @@ its surface. A boundary's Surfaces list the imported meshes' surfaces too, to ti
 surface of the mesh a run would use has no boundary (you deleted it, or the mesh was read from
 another file), the case check says so as an error before the run, with a fix that adds its
 boundary, and the panel shows **Add boundary** next to it.
+
+**NACA airfoil, 2D** (right-click Meshes > New mesh, or Ctrl+K `naca`; `mesh.airfoil` for agents)
+makes such a mesh around a NACA four-digit section and gives it to the solver, with the flow at the
+Reynolds number and angle of attack you ask for. **Points around** is how fine it is: 240 points
+round the section make about 74 000 cells, twice as many about 266 000. The drag of a thin section
+needs a fine mesh; [Tutorial 2](tutorials/02-wing-section-2d.md) shows by how much.
+
+**The boundaries follow the mesh.** The wind tunnel's boundaries are on the sides of the domain
+FluidCraft makes, which an imported mesh does not have. While the solver runs on an imported mesh
+the tree greys them as *not used*, and the tunnel's inlet is put aside, with its settings, when
+the mesh has an inlet of its own. Pick the automated mesh again and the tunnel's inlet is back, at
+the speed the case has now, while the imported mesh's is put aside. The Output says what moved.
+Delete an imported mesh and the boundaries on its surfaces alone go with it. For a new version of a
+mesh, import that one first and delete the old one afterwards: boundaries go by the names of the
+surfaces, so they keep their settings.
+
+**On a 2D mesh the flow is in X and Y**, and the reports of a new case turn with it: *Drag force*
+and *Drag coefficient* are along the flow that comes in, *Lift force* and *Lift coefficient* square
+to it (along Y when the flow comes in along X), and *Side force*, out of the plane, is zero. On a
+mesh in space the lift is along Z again. A report you gave another direction stays as it is.
 
 A mesh imported from a file holds the geometry itself, so a finite-volume case on one runs
 without a part: Run and Jobs > Run this case in the background need a part only when the
