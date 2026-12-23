@@ -435,10 +435,10 @@ fn inside_the_parts(s: &mut Setup, w: Ways) {
 }
 
 /// The fluid went from around the parts to inside them, or back: what the tunnel's boundaries take
-/// and how its inlets flow is the template's, also of those you changed, and so is how the flow
-/// starts, unless you set it. Going inside, the sides of the box leave every boundary, and one with
-/// no surface left goes. Boundaries of your own keep the surfaces of the parts they have.
-fn turn(setup: &mut Setup, old: &Setup, fresh: &Setup) {
+/// and how its inlets flow is the template's, also of those you changed. Going inside, the sides of
+/// the box leave every boundary, and one with no surface left goes. Boundaries of your own keep the
+/// surfaces of the parts they have.
+fn turn(setup: &mut Setup, fresh: &Setup) {
     let Some(f) = fresh.regions.get(0) else { return };
     let Some(i) = setup.regions.find(&f.name) else { return };
     let r = &mut setup.regions.0[i];
@@ -460,11 +460,32 @@ fn turn(setup: &mut Setup, old: &Setup, fresh: &Setup) {
             (b.wind, b.direction_frame) = (None, None);
         }
     }
-    let physics = r.physics.clone();
-    if let (Some(p), Some(was), Some(now)) = (setup.physics.find(&physics), old.physics.by_name(&physics), fresh.physics.by_name(&physics)) {
-        let p = &mut setup.physics.0[p];
+}
+
+/// Give the template's region and physics in `s` the names they have in the case's setup `now`. The
+/// template's objects are found there by their names, so a tunnel called "Pipe" stopped following
+/// its parts: an opening that came with a new part was a wall.
+fn named_as(s: &mut Setup, now: &Setup) {
+    let Some(r) = now.regions.get(0).filter(|r| from_tunnel(&r.provenance)) else { return };
+    let (Some(region), Some(physics)) = (s.regions.0.first_mut(), s.physics.0.first_mut()) else { return };
+    region.name = r.name.clone();
+    // a physics renamed, and not another one that the region has now
+    if now.physics.find(&physics.name).is_none() {
+        physics.name = r.physics.clone();
+        region.physics = r.physics.clone();
+    }
+}
+
+/// How the flow starts is the template's also in a physics you changed (its models, its fluid),
+/// unless you set the start itself: it follows the tunnel's speed, as the inlet's speed does, and
+/// stands still when the fluid goes inside the parts. A run at 1 m/s that started at the 10 m/s the
+/// tunnel had before diverged. What else you changed in it stays, and is a conflict as before.
+fn follow_start(setup: &mut Setup, old: &Setup, fresh: &Setup) {
+    for f in fresh.physics.iter() {
+        let (Some(i), Some(was)) = (setup.physics.find(&f.name), old.physics.by_name(&f.name)) else { continue };
+        let p = &mut setup.physics.0[i];
         if p.initial == was.initial {
-            p.initial = now.initial.clone();
+            p.initial = f.initial.clone();
         }
     }
 }
@@ -532,11 +553,15 @@ impl Case {
     }
 
     /// [`Case::wind_tunnel_setup`] for a case whose setup is `now`: while its parts cannot be made,
-    /// their openings are what they are there.
+    /// their openings are what they are there, and its region and physics have the names you gave
+    /// them there ([`named_as`]).
     fn template_setup(o: &TunnelOpts, now: Option<&Setup>) -> Setup {
         let mut s = Case::tunnel_setup(o);
         if is_inside(o) {
             inside_the_parts(&mut s, ways(&o.parts, now));
+        }
+        if let Some(now) = now {
+            named_as(&mut s, now);
         }
         s
     }
@@ -876,12 +901,13 @@ impl Case {
         let to_parts = made_of_parts && !was_parts;
         let turned = is_inside(&now) != is_inside(&self.template_inputs);
         if turned {
-            turn(&mut self.setup, &old, &fresh);
+            turn(&mut self.setup, &fresh);
         }
         if !to_parts {
             follow_surfaces(&mut self.setup, &mut old, &fresh);
         }
         follow_boundaries(&mut self.setup, &old, &fresh);
+        follow_start(&mut self.setup, &old, &fresh);
         let mut c = self.setup.rebuild_from(&old, &fresh);
         if to_parts || turned {
             c.clear();
@@ -1363,6 +1389,44 @@ mod tests {
         assert_eq!(conflicts.len(), 1, "only the direction you changed is yours: {conflicts:?}");
     }
 
+    /// The flow starts at the tunnel's speed also when you changed the physics first (its
+    /// turbulence, its fluid, in the same command as the speed): it started at the speed the
+    /// tunnel had before. A start of your own stays, and is told of.
+    #[test]
+    fn the_start_follows_the_tunnel_speed_in_a_physics_you_changed() {
+        let physics = |initial: Option<Initial>, fluid: Option<&str>, turbulence| SetupEdit::SetPhysics {
+            name: "Fluid".into(),
+            time: None,
+            turbulence,
+            wall_treatment: None,
+            gravity: None,
+            gravity_off: false,
+            phases: fluid.map(|m| fluidcraft_case::setup::Phases::Single { material: m.into() }),
+            initial,
+            equation_of_state: None,
+            reference_pressure: None,
+        };
+        let start = |c: &Case| c.setup.physics.get(0).unwrap().initial.clone();
+        let along = |u: f64| Initial::Uniform { velocity: [u, 0.0, 0.0] };
+        let mut c = Case::default();
+        c.sync_setup();
+        c.setup.apply(physics(None, None, Some(fluidcraft_case::setup::Turbulence::RealizableKEpsilon))).unwrap();
+        c.set_free_stream_speed(4.0);
+        assert_eq!(c.sync_setup().len(), 1, "the model you picked is named");
+        assert_eq!(start(&c), along(4.0));
+        assert_eq!(c.setup.physics.get(0).unwrap().turbulence, fluidcraft_case::setup::Turbulence::RealizableKEpsilon);
+        // the speed and the fluid at once
+        c.setup.apply(physics(None, Some("Water"), None)).unwrap();
+        c.set_free_stream_speed(1.0);
+        c.sync_setup();
+        assert_eq!((start(&c), c.tunnel_material().map(|m| m.name)), (along(1.0), Some("Water".into())));
+        // a start of your own
+        c.setup.apply(physics(Some(along(0.5)), None, None)).unwrap();
+        c.set_free_stream_speed(2.0);
+        assert_eq!((start(&c), c.sync_setup().len()), (along(0.5), 1));
+        assert_eq!(start(&c), along(0.5));
+    }
+
     #[test]
     fn wind_tunnel_template_takes_its_inputs() {
         let t: TemplateInputs = serde_json::from_value(serde_json::json!({"template": "wind_tunnel"})).unwrap();
@@ -1442,6 +1506,60 @@ mod tests {
         assert_eq!(boundaries(&c), boundaries(&around));
         assert_eq!(c.setup.physics, around.setup.physics);
         assert_eq!(c.setup.regions.get(0).unwrap().boundaries, around.setup.regions.get(0).unwrap().boundaries);
+    }
+
+    /// A region and a physics under names of your own follow the parts, the speed and the side the
+    /// fluid is on as they do under the template's.
+    #[test]
+    fn a_renamed_region_follows_its_parts() {
+        let d = crate::inside::tests::folder("model_inside_renamed");
+        let made = |renamed: bool| {
+            let mut c = Case::starting(TunnelOpts { speed: 2.0, parts: vec![closed_pipe(&d, "Pipe", 0.0)], ..TunnelOpts::default() });
+            c.sync_setup_parts();
+            if renamed {
+                for (from, r) in [("Tunnel", true), ("Fluid", false)] {
+                    let of = if r { &mut c.setup.regions.0[0].provenance } else { &mut c.setup.physics.0[0].provenance };
+                    of.touch();
+                    let name = format!("My {from}");
+                    match r {
+                        true => c.setup.regions.0[0].name = name,
+                        false => (c.setup.physics.0[0].name, c.setup.regions.0[0].physics) = (name.clone(), name),
+                    }
+                }
+            }
+            c
+        };
+        let (mut c, mut named) = (made(false), made(true));
+        let same = |c: &Case, named: &Case, when: &str| {
+            assert_eq!(boundaries(c), boundaries(named), "{when}");
+            assert_eq!(c.setup.physics.get(0).unwrap().initial, named.setup.physics.get(0).unwrap().initial, "{when}");
+            let r = named.setup.regions.get(0).unwrap();
+            assert_eq!((r.name.as_str(), r.physics.as_str(), named.setup.regions.len(), named.setup.physics.len()), ("My Tunnel", "My Fluid", 1, 1), "{when}");
+        };
+        for c in [&mut c, &mut named] {
+            c.tunnel.parts.push(closed_pipe(&d, "Next", 1.0));
+            assert_eq!(c.sync_setup_parts(), Vec::<String>::new());
+        }
+        assert_eq!(boundaries(&named).last().unwrap().1.len(), 6, "the wall has both parts");
+        same(&c, &named, "a part came");
+        for c in [&mut c, &mut named] {
+            let name = c.setup.regions.0[0].name.clone();
+            c.setup.apply(SetupEdit::SetRegion { name, physics: None, domain: Some(Domain::inside()) }).unwrap();
+            assert_eq!(c.sync_setup_parts(), Vec::<String>::new());
+        }
+        assert_eq!(boundaries(&named)[1], ("Outlet", vec!["Next/Opening 2"]));
+        same(&c, &named, "the fluid went inside");
+        for c in [&mut c, &mut named] {
+            c.tunnel.parts.pop();
+            c.set_free_stream_speed(3.0);
+            assert_eq!(c.sync_setup_parts(), Vec::<String>::new());
+        }
+        assert_eq!(boundaries(&named)[1], ("Outlet", vec!["Pipe/Opening 2"]));
+        same(&c, &named, "the part went and the speed changed");
+        // read back from its file it still does
+        let mut back = Case::from_toml(&named.to_toml().unwrap()).unwrap();
+        assert_eq!(back.sync_setup_parts(), Vec::<String>::new());
+        assert_eq!(boundaries(&back), boundaries(&named));
     }
 
     #[test]
