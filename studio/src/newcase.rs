@@ -293,7 +293,7 @@ impl NewCaseDialog {
             ui.weak("A template makes the geometry, physics, regions, bodies and meshes for that kind of case, with values you can change later.");
             ui.add_space(8.0);
             let mut pick = None;
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
+            crate::app::cards(ui, |ui| {
                 for (k, f) in self.forms.iter().enumerate() {
                     if card(ui, &f.title, &f.purpose, self.pick == Some(k), 190.0).clicked() {
                         pick = Some(Some(k));

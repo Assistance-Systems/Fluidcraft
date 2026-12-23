@@ -103,8 +103,7 @@ pub fn show(ui: &mut egui::Ui, app_icon: egui::TextureId, forms: &[Form], exampl
                     section(ui, "Try an example");
                     ui.weak("Ready to run at Draft quality (a few minutes), with the pictures already set up. Press Run, then open the scenes.");
                     ui.add_space(6.0);
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+                    crate::app::cards(ui, |ui| {
                         for (k, e) in examples.iter().enumerate() {
                             if example_card(ui, e).on_hover_text("Opens a copy in your Documents folder, under FluidCraft examples").clicked() {
                                 act = Some(StartAct::OpenExample(k));
@@ -126,8 +125,7 @@ pub fn show(ui: &mut egui::Ui, app_icon: egui::TextureId, forms: &[Form], exampl
                 });
 
                 section(ui, "New case");
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+                crate::app::cards(ui, |ui| {
                     for (k, f) in forms.iter().enumerate() {
                         if card(ui, &f.title, &f.purpose, false, 250.0).on_hover_text("Pick it, then fill in its inputs").clicked() {
                             act = Some(StartAct::New(Some(k)));
@@ -227,10 +225,16 @@ mod tests {
         };
         let examples: Vec<Example> = (1..8).map(example).collect();
         for wide in [600.0, 900.0, 1440.0] {
-            let past = crate::app::past_the_window(wide, |ui| {
+            let page = |ui: &mut egui::Ui| {
                 show(ui, egui::TextureId::default(), &forms, &examples, &RecentCases::default(), &[], true, None);
-            });
+            };
+            let past = crate::app::past_the_window(wide, page);
             assert!(past.is_empty(), "{wide} wide: {past:?}");
+            // each row right below the one before, with no empty screen between them
+            let texts = crate::app::texts_on(wide, page);
+            let mut tops: Vec<i32> = texts.iter().filter(|t| t.0.starts_with("Example ")).map(|t| t.1.y as i32).collect();
+            tops.dedup();
+            assert!(tops.len() > 1 && tops.windows(2).all(|t| (200..300).contains(&(t[1] - t[0]))), "{wide} wide: {tops:?}");
         }
     }
 }
