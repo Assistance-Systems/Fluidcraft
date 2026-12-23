@@ -245,6 +245,7 @@ format or the command layer. The Windows package carries the newest version's no
   where the solver's count of Runge–Kutta steps belongs, so a restarted transient run (and a transient case read from a checkpoint) started its count from the wrong number and was not the run it
   continued. The checkpoint now carries both (older checkpoints are read as before). The new test `a_transient_case_runs_the_sod_shock_tube_through_the_solver_contract`
   (Sod's shock tube through the case solver: density L1 error 0.0052, the plateaus within 0.02 %, mass conserved to 4·10⁻¹⁵) checks the restart bit for bit.
+- **Reports below one that is split by surface keep their own numbers.** With *a value for each surface* ticked on a force over two surfaces or more, every report below it in the list had another one's numbers in the HTML report, the CSV file of their history (`export.forces`), `report.history`, parameter studies and grid uncertainty: the lift of two balls was 1.6e-6 N, the drag of the first ball, where it is -4.7e-8 N. A run from the command line ended with no number for them, or another one's. The Report values table and the plots in Studio were right.
 
 ## [0.12.0] – 2026-12-19
 

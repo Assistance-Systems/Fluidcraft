@@ -4900,15 +4900,19 @@ fn history_rows(s: &Session, samples: &[fluidcraft::tunnel::Sample], ctx: Option
     let factors: Vec<f64> = s.case.reports.iter().map(|r| r.shown_factor()).collect();
     let n = samples.len();
     let reports = s.case.reports_with_parameters();
-    let series = ctx.map(|c| fluidcraft::reports::Series::new(&reports, samples, c));
+    // by name: `reports` also has one for each surface of a report split by surface
+    let values: Option<Vec<_>> = ctx.map(|c| {
+        let series = fluidcraft::reports::Series::new(&reports, samples, c);
+        s.case.reports.iter().map(|r| series.of(&r.name).unwrap_or_default()).collect()
+    });
     let rows = samples
         .iter()
         .enumerate()
         .filter(|(i, _)| i % every == 0 || *i + 1 == n)
         .map(|(i, x)| {
             let mut row = vec![x.step as f64, x.time, x.force[0], x.force[1], x.force[2]];
-            if let Some(series) = &series {
-                row.extend(factors.iter().enumerate().map(|(k, f)| series.at(k)[i] / f));
+            if let Some(values) = &values {
+                row.extend(values.iter().zip(&factors).map(|(v, f)| v.get(i).map_or(f64::NAN, |v| v / f)));
             }
             row
         })
