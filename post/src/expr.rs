@@ -260,6 +260,15 @@ pub fn split_parameters(functions: &[FieldFunction]) -> (Vec<FieldFunction>, Vec
     (own, params)
 }
 
+/// Whether the expression of `f` reads `g`, another field function (by its name) or a parameter
+/// ([`parameter`]).
+pub fn reads(f: &FieldFunction, g: &FieldFunction) -> bool {
+    match g.name.strip_prefix(PARAMETER) {
+        Some(name) => f.expression.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|word| word == name),
+        None => f.references().contains(&g.name),
+    }
+}
+
 /// The case's frames travel with its field functions too, as entries named with this in front
 /// ([`frame`]); expressions refer to them by name in quotes (`radial($Velocity, "Propeller")`).
 const FRAME: &str = "\0frame ";
@@ -2391,6 +2400,17 @@ mod tests {
         let (own, params) = split_parameters(&f);
         assert_eq!((own.len(), params.len()), (8, 7));
         assert_eq!(check_all(&f, &ev.catalog()).len(), 8);
+    }
+
+    #[test]
+    fn a_function_reads_others_and_parameters() {
+        let f = ff("Ratio", "$Speed / U_inf + ${Pressure drop} * 0");
+        let read = |g: &FieldFunction| reads(&f, g);
+        assert!(read(&ff("Speed", "mag($Velocity)")) && read(&ff("Pressure drop", "$Pressure")));
+        assert!(!read(&ff("U_inf", "1")) && !read(&ff("Pressure", "1")), "a field function is read with a $");
+        let number = |name: &str| parameter(name, Ok(1.5), "m/s");
+        assert!(read(&number("U_inf")));
+        assert!(!read(&number("U")) && !read(&number("inf")), "part of another name");
     }
 
     /// A unit written on a field function is checked against the one its expression gives.

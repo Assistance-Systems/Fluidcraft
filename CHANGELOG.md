@@ -18,6 +18,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **A run says how far its mesh has come**, and **Stop** works while the mesh is made. The mesh stays in memory, so the next run of the same mesh starts at once.
 - **New case takes 3MF and STEP files as well as STL**, and shows how large the part becomes in the unit you pick before the case is made. A part that cannot be read is told there.
 - **How hot a part gets, in one click.** Right-click a solid that conducts heat and pick **Report its highest temperature**. When the solid makes heat, as a chip does, that temperature leads the answer of the run, before the drag, and the advice before a run offers the report when there is none.
+- **A report added after a run has its value at once.** A finite-volume run keeps the flow it ended with, and a probe, the flow through a plane or the force on one of the surfaces is read from it as soon as you add the report. Before, the run had to go on for it, and a report on a plane made after the run had to wait for a new run.
 - Agents: `run.preflight` and `case.level` give the cost of a finite-volume run (`estimate`, `levels`, `time`), `run.status` gives `meshing` and `answer`, reports give `trend` and `moves`, and `template.apply` and `geometry.import` take 3MF and STEP files.
 
 ### Changed
@@ -52,6 +53,8 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - A line of text on a picture no longer lies over the title when the picture is saved, nor under the colour bar on the screen. It goes below the title and above the bar, and a light panel behind it makes it readable over a part, as in saved pictures.
 - **A building in a wind profile gets the k-ω SST model, not a transition model.** FluidCraft's own choice of turbulence model, and its advice on yours, took the 1 % turbulence of a smooth stream, which a wind profile does not use: the wind over open land has 11 %. The transition model also asked for a much finer mesh at the walls. A case whose model you picked keeps it.
 - What a run says about the first cells at the wall goes by the parts, not by the road under them. A moving road has cells as large as the air around it and no layer to make thinner, and it alone could give a car's run "make the first prism layer thinner".
+- **A report on a plane you move follows it.** It kept the values from where the plane was when the run started, also when the run went on. Undo brings back the plane and its values from there. A report on a field function you change follows that too.
+- A point probe or a force on named surfaces that you add while a run goes is kept with the run. When the case was opened again, it had no values.
 - **An agent that picks the CPU or the GPU keeps the case's solver.** `case.set {device}` on a finite-volume case, as new cases are, changed its solver to the lattice Boltzmann one without a word.
 - **`--help` after a command shows that command's options.** `fluidcraft validate sphere --help` started the calculation instead, `fluidcraft run case.fluidcraft.toml --help` the run, and `fluidcraft tunnel --help` looked for a part of that name. The help on `tunnel` now has the units of its options too.
 

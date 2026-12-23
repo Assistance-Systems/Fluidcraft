@@ -912,7 +912,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "report.get",
                 true,
-                "The Report values table: every report of the case (forces, moments, coefficients, probes, frontal areas) with its latest value, the mean, minimum and maximum over the last quarter of the run (over its window, *_over_window, for a report with average_over), unit, number of samples, source (run 3, or geometry for reports that need no run), what it did over the last fifth of the run (`trend`: settled, swings or changing; `moves`: by how much, as a share of its mean, for a temperature of how far it has gone from the one the flow starts at, with `moved`: the same in K) and, for coefficients, the reference values used and where each came from. By name under reports, in order under table. Values are in each report's display unit (si_unit says what they are kept in when it differs). From the session's run; with run, from a stored run of results.list; in a case opened again that has not run since, from its newest stored run (from_run says which run was read). Without a run only reports that need no run have values.",
+                "The Report values table: every report of the case (forces, moments, coefficients, probes, frontal areas) with its latest value, the mean, minimum and maximum over the last quarter of the run (over its window, *_over_window, for a report with average_over), unit, number of samples, source (run 3, or geometry for reports that need no run), what it did over the last fifth of the run (`trend`: settled, swings or changing; `moves`: by how much, as a share of its mean, for a temperature of how far it has gone from the one the flow starts at, with `moved`: the same in K) and, for coefficients, the reference values used and where each came from. A report added or changed after a finite-volume run has its value at once, that of the flow the run ended with (`made_after`); while a report has no value yet, `pending` says when it gets one. By name under reports, in order under table. Values are in each report's display unit (si_unit says what they are kept in when it differs). From the session's run; with run, from a stored run of results.list; in a case opened again that has not run since, from its newest stored run (from_run says which run was read). Without a run only reports that need no run have values.",
                 report_get,
             ),
             cmd(
@@ -1159,6 +1159,12 @@ pub fn execute(s: &mut Session, id: &str, params: Value) -> Result<Output, ApiEr
         if out.json.is_object() {
             out.json["bound_values_kept"] = json!(kept);
         }
+    }
+    // the session's run takes its reports as they are now, on the derived parts and field functions
+    // as they are now, also where a number of them follows a parameter
+    let (now, was) = (&s.case, &before.case);
+    if now.reports != was.reports || now.derived_parts != was.derived_parts || now.field_functions != was.field_functions || now.parameters != was.parameters {
+        s.push_criteria();
     }
     // a changed part, speed or fluid moves the automatic choices; a picked model locks them
     s.refresh_auto();
@@ -3829,6 +3835,7 @@ pub struct FolderTableParams {
 }
 
 fn folder_table(s: &mut Session, p: FolderTableParams) -> Result<Output, ApiError> {
+    s.await_reports();
     let mut t = crate::foldertable::table(s, &p.path).map_err(bad)?;
     if p.csv {
         t["csv"] = json!(crate::foldertable::csv(&t));
@@ -4272,6 +4279,7 @@ fn run_status(s: &mut Session, p: Status) -> Result<Output, ApiError> {
     if let Some(w) = p.wait_s {
         wait(&r.watch(), w, p.until_end);
     }
+    s.await_reports();
     Ok(r.progress(|p| {
         let total = p.total_steps;
         let frac = total.filter(|t| *t > 0).map(|t| (p.step as f64 / t as f64).min(1.0));
@@ -4531,6 +4539,7 @@ fn from_run(s: &Session, st: Option<&crate::report::StoredRun>) -> Value {
 }
 
 fn report_get(s: &mut Session, p: RunRef) -> Result<Output, ApiError> {
+    s.await_reports();
     let stored = s.stored_run(p.run).map_err(state)?;
     let table = match &stored {
         Some(st) => crate::report_table::stored_rows(s, st),
@@ -4580,6 +4589,7 @@ fn report_compute(s: &mut Session, p: ReportCompute) -> Result<Output, ApiError>
     if let Some(n) = p.names.iter().flatten().find(|n| s.case.reports.find(n).is_none()) {
         return Err(bad(format!("no report named \"{n}\"")));
     }
+    s.await_reports();
     let now = s.report_context();
     let (samples, ctx, label, kind) = match s.stored_run(p.run).map_err(state)? {
         Some(st) => (st.samples, st.ctx, format!("run {}", st.manifest.run), st.case.solver.method.run_kind()),
@@ -4919,6 +4929,7 @@ pub struct PathRun {
 }
 
 fn report_export(s: &mut Session, p: PathRun) -> Result<Output, ApiError> {
+    s.await_reports();
     let path = resolve(s, &p.path);
     let stored = s.stored_run(p.run).map_err(state)?;
     let table = match &stored {
@@ -4971,6 +4982,7 @@ fn history_rows(s: &Session, samples: &[fluidcraft::tunnel::Sample], ctx: Option
 }
 
 fn report_history(s: &mut Session, p: History) -> Result<Output, ApiError> {
+    s.await_reports();
     let n = p.max_points.unwrap_or(200).max(2);
     if let Some(st) = s.stored_run(p.run).map_err(state)? {
         let ctx = crate::report_table::context_for(&s.case.reports, st.ctx, s.report_context());
@@ -5325,6 +5337,7 @@ fn scene_drawing(s: &mut Session, name: &str, run: Option<u32>, step: Option<u64
     let parts = crate::scenes::derived_parts(&s.case);
     let meshes = crate::scenes::part_meshes(&s.case);
     let symmetry = if scene.mirror_at_symmetry { crate::scenes::symmetry_mirrors(&s.case, &set) } else { vec![] };
+    s.await_reports();
     let live = crate::scenes::live_values(s, &set, run);
     let d = crate::scenes::drawing_with(&scene, &set, &functions, &geometry, &parts, &meshes, &symmetry, Some(live));
     Ok(Drawn { scene, set, d, before_run })
@@ -5483,6 +5496,7 @@ fn forces_csv(s: &Session, samples: &[fluidcraft::tunnel::Sample], ctx: Option<&
 }
 
 fn export_forces(s: &mut Session, p: PathRun) -> Result<Output, ApiError> {
+    s.await_reports();
     let path = resolve(s, &p.path);
     let stored = s.stored_run(p.run).map_err(state)?;
     let csv = match &stored {
@@ -5497,6 +5511,7 @@ fn export_forces(s: &mut Session, p: PathRun) -> Result<Output, ApiError> {
 }
 
 fn export_results(s: &mut Session, p: OptPath) -> Result<Output, ApiError> {
+    s.await_reports();
     let dir = resolve(s, &p.path.unwrap_or_else(|| s.case.tunnel.out.clone()));
     let r = s.run.as_ref().ok_or_else(|| state("nothing has been run: call run.start"))?;
     let csv = r.progress(|q| forces_csv(s, &q.samples, q.ctx.as_ref()));
@@ -5554,7 +5569,14 @@ fn run_data<'a>(p: &'a crate::run::Progress) -> crate::report::RunData<'a> {
     }
 }
 
+/// `run` with the values of the case's reports that need no run, for those made after it.
+fn with_statics<'a>(s: &Session, run: crate::report::RunData<'a>) -> crate::report::RunData<'a> {
+    let ctx = crate::report_table::context_for(&s.case.reports, run.ctx, s.report_context());
+    crate::report::RunData { ctx, ..run }
+}
+
 fn report_html(s: &mut Session, p: ReportHtml) -> Result<Output, ApiError> {
+    s.await_reports();
     let lang = p.lang.unwrap_or_default();
     let nb = lang == fluidcraft_report::Lang::Nb;
     let part_size = s.part.as_ref().map(|p| p.size);
@@ -5586,9 +5608,18 @@ fn report_html(s: &mut Session, p: ReportHtml) -> Result<Output, ApiError> {
     let hidden_plots: Vec<String> = s.case.monitors.iter().filter(|m| !m.in_report).map(|m| m.name.clone()).collect();
     use crate::report::{build, Inputs};
     let of = Inputs { case: &s.case, case_path: s.case_path.as_deref(), part_size, run: None, figures, lang, title: p.title.clone(), hidden_plots, uncertainty };
-    let mut report = match (&stored, s.run.as_ref()) {
-        (Some(st), _) => build(Inputs { case: &st.case, part_size: part_size.filter(|_| same_part(&st.case)), run: Some(st.run_data()), ..of }),
-        (None, Some(r)) => r.progress(|pr| build(Inputs { run: Some(run_data(pr)), ..of })),
+    // the case as it ran, with the reports and plots it has now, as every other command shows them
+    let ran = stored.as_ref().map(|st| fluidcraft::case::Case {
+        reports: s.case.reports.clone(),
+        monitors: s.case.monitors.clone(),
+        parameters: s.case.parameters.clone(),
+        derived_parts: s.case.derived_parts.clone(),
+        field_functions: s.case.field_functions.clone(),
+        ..st.case.clone()
+    });
+    let mut report = match (stored.as_ref().zip(ran.as_ref()), s.run.as_ref()) {
+        (Some((st, ran)), _) => build(Inputs { case: ran, part_size: part_size.filter(|_| same_part(ran)), run: Some(with_statics(s, st.run_data())), ..of }),
+        (None, Some(r)) => r.progress(|pr| build(Inputs { run: Some(with_statics(s, run_data(pr))), ..of })),
         (None, None) => build(of),
     };
     // the measured resolution, when the report is on the session's own run and its flow is at hand
