@@ -53,6 +53,9 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - What a run says about the first cells at the wall goes by the parts, not by the road under them. A moving road has cells as large as the air around it and no layer to make thinner, and it alone could give a car's run "make the first prism layer thinner".
 - **A report on a plane you move follows it.** It kept the values from where the plane was when the run started, also when the run went on. Undo brings back the plane and its values from there. A report on a field function you change follows that too.
 - A point probe or a force on named surfaces that you add while a run goes is kept with the run. When the case was opened again, it had no values.
+- **A misspelled setting in a command is an error, which says where it stands and what you may have meant.** Agents and scripts had no word of it: 147 of the 318 commands left out a setting they did not know, and all of them did inside a mesh, a boundary, a report or another object, so the case was not the one asked for. Case files open as before.
+- **An agent can switch a setting of an object off again.** `object.patch` said "is not a setting of this mesh" about one that goes back to its default, and could not reach a setting in a group whose settings are all at theirs.
+- **Hold the body fixed** works. It is the button for a body that is free to move in a case with more than two fluids, and it failed with "missing field `body`".
 - **`--help` after a command shows that command's options.** `fluidcraft validate sphere --help` started the calculation instead, `fluidcraft run case.fluidcraft.toml --help` the run, and `fluidcraft tunnel --help` looked for a part of that name. The help on `tunnel` now has the units of its options too.
 
 ## [0.13.0] – 2026-12-24

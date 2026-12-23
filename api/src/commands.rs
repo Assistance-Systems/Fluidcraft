@@ -108,6 +108,19 @@ impl CommandSpec {
     pub fn input_schema(&self) -> &Value {
         &self.schema
     }
+
+    /// Run it, when it has every name in `params`: a misspelled one is an error, not a setting
+    /// left out without a word ([`crate::names`]).
+    fn call(&self, s: &mut Session, mut params: Value) -> Result<Output, ApiError> {
+        // an edit sent whole, as Studio does and the scripts it saves have it, names its command too
+        if params.get("command").and_then(Value::as_str).and_then(find).is_some_and(|c| c.id == self.id) {
+            params.as_object_mut().and_then(|p| p.remove("command"));
+        }
+        match crate::names::unknown(&self.schema, &params) {
+            Some(e) => Err(bad(format!("{}: {e}", self.id))),
+            None => (self.run)(s, params),
+        }
+    }
 }
 
 fn schema_of<P: JsonSchema>() -> Value {
@@ -157,6 +170,7 @@ fn enum_commands(root: Value, note: &str, default_summary: fn(&str) -> &'static 
                 schema.insert("$defs".into(), Value::Object(used));
             }
         }
+        schema.insert("additionalProperties".into(), json!(false));
         out.push(CommandSpec {
             id,
             summary: format!("{summary} {note}"),
@@ -209,7 +223,7 @@ fn edit_commands() -> Vec<CommandSpec> {
 
 /// One command per [`SetupEdit`] variant (physics, regions, boundaries, bodies, …).
 fn setup_commands() -> Vec<CommandSpec> {
-    enum_commands(
+    let mut commands = enum_commands(
         schema_of::<SetupEdit>(),
         "Changes the setup (what is simulated). Physics dependencies are applied and listed in `changes` with the reason.",
         |_| "Change the setup.",
@@ -263,7 +277,12 @@ fn setup_commands() -> Vec<CommandSpec> {
             s.push_criteria();
             Ok(json!({"node": d.node, "changes": d.changes, "issues": issues(s)}).into())
         },
-    )
+    );
+    // a parameter that the command layer turns into the place and time zone of the sun
+    if let Some(p) = commands.iter_mut().find(|c| c.id == "solar.set").and_then(|c| c.schema["properties"].as_object_mut()) {
+        p.insert("city".into(), json!({"type": "string", "description": "Put the sun over this city (solar.cities lists them): its latitude, longitude and time zone."}));
+    }
+    commands
 }
 
 /// The definitions `v` refers to (through `#/$defs/…`), directly or through each other.
@@ -1157,7 +1176,7 @@ fn carry_out(s: &mut Session, id: &str, params: Value) -> Result<Output, ApiErro
     fluidcraft_case::units::set_case_override(s.case.units.clone());
     s.refresh_auto();
     if !crate::journal::journaled(id, c.read_only) {
-        let r = (c.run)(s, params);
+        let r = c.call(s, params);
         s.case.sync_setup();
         if !c.read_only {
             crate::parameters::settle(s, None);
@@ -1170,7 +1189,7 @@ fn carry_out(s: &mut Session, id: &str, params: Value) -> Result<Output, ApiErro
         return r;
     }
     let mut before = s.snapshot(id);
-    let mut r = (c.run)(s, params.clone());
+    let mut r = c.call(s, params.clone());
     // the setup follows changed parts and settings at once, so the case shows what a run uses
     s.case.sync_setup();
     // numbers that follow parameters are written, also over a change the command made to them
@@ -1204,7 +1223,7 @@ fn carry_out(s: &mut Session, id: &str, params: Value) -> Result<Output, ApiErro
 /// entry of its own, as the command it is part of makes one.
 pub(crate) fn run_inside(s: &mut Session, id: &str, params: Value) -> Result<Output, ApiError> {
     let c = find(id).ok_or_else(|| bad(format!("no command `{id}`")))?;
-    let r = (c.run)(s, params);
+    let r = c.call(s, params);
     s.case.sync_setup();
     r
 }
@@ -3773,6 +3792,9 @@ fn layers_back_on(mesh: &mut MeshSpec) {
 }
 
 pub(crate) fn object_set(s: &mut Session, p: ObjectSet) -> Result<Output, ApiError> {
+    if let Some(e) = crate::names::unknown_setting(p.kind, &p.object) {
+        return Err(bad(format!("object: {e}")));
+    }
     let c = &mut s.case;
     match p.kind {
         Kind::Mesh => {
