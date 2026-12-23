@@ -1543,6 +1543,8 @@ fn tunnel_folders(ui: &mut egui::Ui, case: &Case, cx: &mut Cx) {
                             r.context_menu(|ui| crate::nodeactions::menu(ui, case, &NodeId::Part, st, o, &mut |ui, slot, o| part_menus(ui, case, slot, o)));
                         }
                         part_surface_leaves(ui, case, cx.st, &mut cx.out, &NodeId::Part, &own);
+                    } else if let Some(m) = crate::setuptree::mesh_without_a_part(case) {
+                        ui.weak(format!("  (none needed: the case runs on the mesh \"{m}\")"));
                     } else {
                         ui.weak("  (none: press Import part, or right-click Parts to import or add one)");
                     }

@@ -784,6 +784,13 @@ pub fn is_setup_case(case: &Case) -> bool {
     fluidcraft_api::setupedit::is_setup_case(&case.setup)
 }
 
+/// The mesh made elsewhere that the case runs on: its walls are the body, so it needs no part.
+pub fn mesh_without_a_part(case: &Case) -> Option<&str> {
+    use fluidcraft::case::{MeshKind, PolySource};
+    let m = case.active_mesh().filter(|_| case.solver.method.is_fv())?;
+    matches!(m.kind, MeshKind::Polyhedral { source: PolySource::File { .. } }).then_some(m.name.as_str())
+}
+
 /// Every node of the setup tree in tree order, with the folder it is in.
 pub fn outline(s: &Setup) -> Vec<(SetupNode, &'static str)> {
     let mut v = vec![];

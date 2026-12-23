@@ -5828,9 +5828,25 @@ impl Studio {
                             }
                             _ => {
                                 crate::theme::paint_ground(ui.painter(), ui.available_rect_before_wrap(), ui.visuals());
-                                ui.centered_and_justified(|ui| {
-                                    ui.weak("Press Import part (or right-click Parts, then Import part…), or drop an STL, 3MF or STEP file on the window.")
-                                });
+                                let mesh = crate::setuptree::mesh_without_a_part(&self.session.case).filter(|_| self.part.is_none()).map(String::from);
+                                match mesh {
+                                    Some(m) => {
+                                        let show = ui.vertical_centered(|ui| {
+                                            ui.add_space(ui.available_height() * 0.4);
+                                            ui.weak(format!("No part is needed: the case runs on the mesh \"{m}\"."));
+                                            ui.add_enabled(!self.running(), egui::Button::new("Show the mesh")).clicked()
+                                        });
+                                        if show.inner {
+                                            let ctx = ui.ctx().clone();
+                                            self.command(&ctx, Command::GenerateMesh(m));
+                                        }
+                                    }
+                                    None => {
+                                        ui.centered_and_justified(|ui| {
+                                            ui.weak("Press Import part (or right-click Parts, then Import part…), or drop an STL, 3MF or STEP file on the window.")
+                                        });
+                                    }
+                                }
                             }
                         }
                     }
@@ -7617,8 +7633,9 @@ impl Studio {
             if says_next {
                 ui.horizontal_wrapped(next);
             }
-            // how accurate the run will be and what that costs, where the eye is before Run
-            if self.part.is_some() && !self.running() && !first.is_some_and(|i| i.is_error()) {
+            // how accurate the run will be and what that costs, where the eye is before Run (on an
+            // imported mesh, whose cells are given, the cost alone)
+            if !no_part && !self.running() && !first.is_some_and(|i| i.is_error()) {
                 if let Some(l) = finer {
                     let cost = self.cost_of(l);
                     ui.horizontal_wrapped(|ui| {
@@ -7652,7 +7669,7 @@ impl Studio {
             let verdict = fluidcraft_advisor::verdict(issues, facts.run.as_ref(), &facts.study);
             // (a run that goes is past "Ready to run", and is judged when it ends)
             let past = self.running() && verdict.stage == fluidcraft_advisor::Stage::ReadyToRun;
-            if self.part.is_some() && !past && crate::advisor::ladder(ui, &verdict) {
+            if !no_part && !past && crate::advisor::ladder(ui, &verdict) {
                 self.advisor.open = true;
             }
         });
@@ -8550,6 +8567,37 @@ mod row_tests {
         assert_eq!(offered(&mut studio), ["Part/surface"]);
         studio.exec("mesh.airfoil", serde_json::json!({"naca": "0012", "points_around": 40, "radius_chords": 10})).unwrap();
         assert_eq!(offered(&mut studio), ["wall_airfoil"]);
+    }
+
+    /// A case on an imported mesh is complete without a part: nothing asks for one, and the box above
+    /// the tree says what the run costs.
+    #[test]
+    fn a_case_on_an_imported_mesh_asks_for_no_part_and_says_what_its_run_costs() {
+        let mut studio = Studio::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), None);
+        let says = |studio: &mut Studio| {
+            let ctx = egui::Context::default();
+            for _ in 0..500 {
+                studio.mesh_status.update(&studio.session.case, None, &ctx);
+                if studio.solver_mesh().is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let mut v = texts_on(330.0, |ui| drop(studio.tree_card(ui, &ctx, false)));
+            v.extend(texts_on(600.0, |ui| studio.view(ui, &NodeId::obj(Kind::Scene, "Geometry"))));
+            v.into_iter().map(|t| t.0).collect::<Vec<_>>().join("\n")
+        };
+        let empty = says(&mut studio);
+        assert!(["Next: import the part", "(none: press Import part", "Press Import part"].iter().all(|x| empty.contains(x)), "{empty}");
+        studio.exec("mesh.airfoil", serde_json::json!({"naca": "0012", "points_around": 40, "radius_chords": 10})).unwrap();
+        studio.mesh_status.refresh();
+        let wing = says(&mut studio);
+        assert!(["Ready: press Run.", " cells, ", " on the "].iter().all(|x| wing.contains(x)), "{wing}");
+        assert!(
+            ["(none needed: the case runs on the mesh \"NACA 0012\")", "No part is needed: the case runs on the mesh \"NACA 0012\"."].iter().all(|x| wing.contains(x)),
+            "{wing}"
+        );
+        assert!(!wing.contains("mport part") && !wing.contains("mport the part"), "{wing}");
     }
 
     /// A steady run saves its fields every so many iterations: it has no time to simulate.
