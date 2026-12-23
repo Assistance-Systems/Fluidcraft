@@ -4650,11 +4650,11 @@ impl Studio {
                 _ => None,
             })
             .collect();
-        // the parts' named surfaces a force or moment report can be taken on, and every name
-        // a typed pattern may match: the same with the lattice solver, which has no loads on the
-        // domain's walls, and with the finite-volume solver the domain's walls and an imported
-        // mesh's patches too
-        let known: Vec<String> = self.session.case.setup.parts.iter().flat_map(|p| p.surfaces.iter().map(move |s| format!("{}/{s}", p.name))).collect();
+        // the named surfaces a force or moment report can be taken on (the parts', or an imported
+        // mesh's walls), and every name a typed pattern may match: the same with the lattice
+        // solver, which has no loads on the domain's walls, and with the finite-volume solver the
+        // domain's walls and an imported mesh's patches too
+        let known = if cur.needs_run() { self.session.case.load_surfaces() } else { self.session.case.part_surfaces() };
         let fv = matches!(self.session.case.solver.method, SolverMethod::FvRans { .. });
         let valid = if fv { self.session.case.report_surfaces() } else { known.clone() };
         // what a surface statistic can be taken on, and the fields it can read
@@ -8068,13 +8068,13 @@ fn reference_rows(
         };
         in_row(ui, |ui| {
             let label = |a: &RefArea| match a {
-                RefArea::Auto => "Frontal area along X".to_string(),
+                RefArea::Auto => automatic.to_string(),
                 RefArea::Value(_) => "Set value".to_string(),
                 RefArea::Report { report } => format!("From report \"{report}\""),
             };
             let mut pick = None;
             egui::ComboBox::from_id_salt("reference area").selected_text(label(area)).show_ui(ui, |ui| {
-                if ui.selectable_label(area.is_auto(), "Frontal area along X").clicked() {
+                if ui.selectable_label(area.is_auto(), automatic).clicked() {
                     pick = Some(RefArea::Auto);
                 }
                 if ui.selectable_label(matches!(area, RefArea::Value(_)), "Set value").clicked() && !matches!(area, RefArea::Value(_)) {
@@ -8097,7 +8097,7 @@ fn reference_rows(
             if let RefArea::Value(v) = area {
                 reference_number(ui, v, "m²", state);
             }
-            // automatic (the part's frontal area along X) or yours: Reset and Keep as for any value
+            // automatic or yours: Reset and Keep as for any value
             let now = used.map(|u| u.area).filter(|a| a.is_finite() && *a > 0.0);
             match crate::quantity::source(ui, area.is_auto(), &explain("reference_area")) {
                 Some(crate::quantity::Typed::Reset) => {
@@ -8311,7 +8311,7 @@ fn parts_picker(ui: &mut egui::Ui, parts: &mut Vec<String>, choices: &[String], 
         });
         for p in parts.clone().into_iter().filter(|p| !choices.contains(p)) {
             in_row(ui, |ui| {
-                ui.label(&p).on_hover_text("A mesh surface or pattern, or a name the case no longer has");
+                ui.label(&p).on_hover_text("A mesh surface or pattern, a boundary of a mesh that is not in use, or a name the case no longer has");
                 if ui.small_button("x").on_hover_text("take it out").clicked() {
                     parts.retain(|x| *x != p);
                 }
@@ -8513,6 +8513,20 @@ mod row_tests {
         let texts: Vec<String> = texts_on(330.0, |ui| studio.report_props(ui, "Drag coefficient")).into_iter().map(|t| t.0).collect();
         assert!(["0.01 m² (chord × thickness)", "Chord × thickness"].iter().all(|x| texts.iter().any(|t| t == x)), "{texts:?}");
         assert!(!texts.iter().any(|t| t.to_lowercase().contains("frontal area")), "{texts:?}");
+    }
+
+    /// The panel of a force offers the surfaces of the mesh in use: the part's, or an imported
+    /// mesh's walls.
+    #[test]
+    fn a_force_is_taken_on_the_walls_of_the_mesh_in_use() {
+        let mut studio = Studio::new(&eframe::CreationContext::_new_kittest(egui::Context::default()), None);
+        let offered = |studio: &mut Studio| {
+            let texts = texts_on(330.0, |ui| studio.report_props(ui, "Drag coefficient")).into_iter().map(|t| t.0);
+            texts.filter(|t| ["Part/surface", "wall_airfoil", "inlet"].contains(&t.as_str())).collect::<Vec<_>>()
+        };
+        assert_eq!(offered(&mut studio), ["Part/surface"]);
+        studio.exec("mesh.airfoil", serde_json::json!({"naca": "0012", "points_around": 40, "radius_chords": 10})).unwrap();
+        assert_eq!(offered(&mut studio), ["wall_airfoil"]);
     }
 
     /// A steady run saves its fields every so many iterations: it has no time to simulate.
