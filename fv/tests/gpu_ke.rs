@@ -172,6 +172,12 @@ struct Tol {
     /// Residuals: relative to the CPU's, plus an absolute floor.
     res: f64,
     floor: f64,
+    /// The pressure's residual in the first four iterations. In a stream that is still uniform the mass balance of a cell is the small
+    /// difference of nearly equal fluxes, and in the thin cells over the plate (y+ 1) the last digit of a 32-bit velocity can be worth
+    /// more than the balance. So the residual comes out too high: the CPU's own, of the second iteration, by 1.2 to 1.8 % when its
+    /// velocities change by up to 1.2e-7 and by 3.5 to 4.7 % for twice that; the device's by 1.9 % in software and by 2.4 % on an
+    /// RTX 4070 Ti, the fields well within their bounds. In the fifth iteration it is 0.2 %.
+    p_first: f64,
     /// U, p and the flux.
     fields: f64,
     /// k, ε and λ (32-bit numbers: a boundary layer mesh of 10⁴ cell aspect ratio, ε of the near-wall layer k^(3/2)/l_ε, which
@@ -187,9 +193,9 @@ struct Tol {
 
 fn tol(p: Precision) -> Tol {
     match p {
-        Precision::F64 => Tol { res: 1e-8, floor: 1e-11, fields: 1e-8, turb: 1e-8, turb_first: 1e-8, nut: 1e-7 },
+        Precision::F64 => Tol { res: 1e-8, floor: 1e-11, p_first: 1e-8, fields: 1e-8, turb: 1e-8, turb_first: 1e-8, nut: 1e-7 },
         // fields 2e-3: the V-cycle pressure solves of the latency work stop at slightly different residuals than the CPU's W cycle
-        Precision::F32 => Tol { res: 2e-2, floor: 5e-5, fields: 2e-3, turb: 1e-2, turb_first: 3e-2, nut: 1e-2 },
+        Precision::F32 => Tol { res: 2e-2, floor: 5e-5, p_first: 5e-2, fields: 2e-3, turb: 1e-2, turb_first: 3e-2, nut: 1e-2 },
     }
 }
 
@@ -223,7 +229,11 @@ fn compare_loose(name: &str, ctx: &Arc<GpuContext>, make: &dyn Fn() -> Simple, p
         let pairs = [(rc.u[0], rg.u[0]), (rc.u[1], rg.u[1]), (rc.p, rg.p), (rc.continuity, rg.continuity), (rc.turbulence[0], rg.turbulence[0]), (rc.turbulence[1], rg.turbulence[1])];
         for (k, (c, dv)) in pairs.iter().enumerate() {
             worst_res = worst_res.max((c - dv).abs() / (c.abs() + t.floor / t.res));
-            assert!((c - dv).abs() <= t.res * c.abs() + t.floor, "{name} {p:?} iteration {it}: residual {k} (u, v, p, continuity, k, epsilon): CPU {c:e}, device {dv:e} (all: {rc:?} / {rg:?})");
+            let res = if k == 2 && it < 4 { t.p_first } else { t.res };
+            assert!(
+                (c - dv).abs() <= res * c.abs() + t.floor,
+                "{name} {p:?} iteration {it}: residual {k} (u, v, p, continuity, k, epsilon): CPU {c:e}, device {dv:e} (all: {rc:?} / {rg:?})"
+            );
         }
         let tt = if it == 0 { t.turb_first } else { t.turb };
         assert!(d.u < t.fields && d.p < t.fields && d.flux < t.fields && d.turb() < tt && d.nut < t.nut, "{name} {p:?} iteration {it}: fields differ: {d:?}");
