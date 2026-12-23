@@ -306,6 +306,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         study,
         run,
         solids,
+        touching: touching_solids(&c),
         mooring: crate::mooring::advice_facts(&c.setup, phys),
         evaporation,
         film: phys.and_then(|p| film::film_facts(&c, p)),
@@ -1067,6 +1068,35 @@ fn solid_facts(s: &fluidcraft_case::setup::Setup, p: Option<&fluidcraft_case::se
             }
         })
         .collect()
+}
+
+/// The pairs of solid parts without a contact of their own whose boxes meet: they may touch (what
+/// does is found from the surfaces when the run starts).
+fn touching_solids(c: &Case) -> Vec<[String; 2]> {
+    let parts: Vec<(&str, &str)> = c.setup.solids.iter().filter_map(|s| Some((s.name.as_str(), s.part_name()?))).collect();
+    if parts.len() < 2 || !matches!(c.solver.method, SolverMethod::FvRans { .. }) {
+        return vec![];
+    }
+    let Some(g) = crate::session::case_part_geometry(c) else { return vec![] };
+    let of = |part: &str| {
+        let own: Vec<bool> = g.groups.iter().map(|n| n.strip_prefix(part).is_some_and(|r| r.starts_with('/'))).collect();
+        let points = g.tris.iter().zip(&g.tri_group).filter(|(_, k)| own.get(**k as usize) == Some(&true)).flat_map(|(t, _)| t);
+        points.fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), p| ([0, 1, 2].map(|a| lo[a].min(p[a])), [0, 1, 2].map(|a| hi[a].max(p[a]))))
+    };
+    let boxes: Vec<([f64; 3], [f64; 3])> = parts.iter().map(|(_, part)| of(part)).collect();
+    let mut v = vec![];
+    for (i, (a, _)) in parts.iter().enumerate() {
+        for (j, (b, _)) in parts.iter().enumerate().skip(i + 1) {
+            let ((lo_a, hi_a), (lo_b, hi_b)) = (boxes[i], boxes[j]);
+            // (round-off in the parts' files, and gaps no mesh can see)
+            let room = 1e-3 * (0..3).map(|k| (hi_a[k] - lo_a[k]).min(hi_b[k] - lo_b[k])).fold(f64::INFINITY, f64::min);
+            let meet = room.is_finite() && (0..3).all(|k| lo_a[k] <= hi_b[k] + room && lo_b[k] <= hi_a[k] + room);
+            if meet && fluidcraft_case::solid::joint(&c.setup, a, b).is_none() {
+                v.push([a.to_string(), b.to_string()]);
+            }
+        }
+    }
+    v
 }
 
 /// The run facts of the session's latest run (None without one).

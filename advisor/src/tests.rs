@@ -1267,6 +1267,18 @@ fn conducting_solids_get_biot_wall_law_time_and_unit_advice() {
     assert_eq!(odd[0].node.to_string(), "solids/Steel");
     assert!(odd[0].message.contains("density 7.90 kg/m³") && !odd[0].message.contains("conductivity"), "{}", odd[0].message);
 
+    // two parts that touch with nothing said of the joint: one piece, which the fix can say
+    g.touching = vec![["Steel".into(), "Glass".into()]];
+    let i = advise(&g).into_iter().find(|i| i.rule == "bp.cht.perfect_contact").unwrap();
+    assert_eq!((i.severity, i.node.to_string().as_str()), (Severity::Info, "solids/Steel"));
+    assert!(i.message.contains("solids \"Steel\" and \"Glass\" have no contact"), "{}", i.message);
+    let fix = i.fix.unwrap();
+    assert_eq!((fix.command.as_str(), &fix.params), ("solid.contact", &serde_json::json!({"solids": ["Steel", "Glass"], "contact": {"type": "perfect"}})));
+    // several pairs are named together, with no fix for just one of them
+    g.touching.extend([["A", "B"], ["B", "C"], ["C", "D"], ["D", "E"]].map(|p| p.map(String::from)));
+    let i = advise(&g).into_iter().find(|i| i.rule == "bp.cht.perfect_contact").unwrap();
+    assert!(i.fix.is_none() && i.message.contains("\"B\" and \"C\" (and 2 more pairs)"), "{}", i.message);
+
     // none of it on the lattice Boltzmann method, which has no solids
     f.solver = SolverKind::Lbm;
     assert!(!rules(&f).iter().any(|r| r.starts_with("bp.cht.")));

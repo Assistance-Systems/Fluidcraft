@@ -268,8 +268,8 @@ pub enum Joint {
     /// As if they were one piece (welded, soldered, cast together); what solids that touch have
     /// until they are given something else.
     Perfect,
-    /// A thermal resistance over a unit area, m²·K/W ("Contact resistance" in STAR-CCM+ and
-    /// Fluent): pressed metal surfaces have about 1e-5 to 5e-4.
+    /// A thermal resistance over a unit area, m²·K/W: most measured joints have 5e-6 to 5e-4
+    /// (Çengel, *Heat Transfer: A Practical Approach*, §3-2).
     Resistance { value: f64 },
     /// A layer too thin to mesh, by its thickness (m) and its thermal conductivity (W/(m·K)):
     /// thermal paste, glue, a pad, a narrow gap of air. Its resistance is thickness over
