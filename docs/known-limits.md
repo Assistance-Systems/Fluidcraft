@@ -28,9 +28,10 @@ have to find them by trial. Each one is checked against the code or the docs of 
   steps. [Sphere, wedge and plate tests](mesh-topology-transient.md) show where weak
   transitions remain. Studio does not apply the experimental Rust core operations on its own.
 
-* The automatic mesh is a box domain (a virtual wind tunnel) around your part: external flow is
-  automatic. FluidCraft does not mesh the fluid inside a pipe, duct or vessel from its walls. For
-  internal flow, import a volume mesh or use a block mesh.
+* The automatic mesh fills a box around your part (a virtual wind tunnel), or the
+  [inside of the part](models/internal-flow.md): a pipe, a duct, a valve or a tank. The inside is meshed
+  with trimmed hexahedra only, without adaptive quality. An opening needs a flat face around it, or a
+  flat free edge in a sheet, to get its lid.
 * The automatic mesher stops above 20 million cells. The mesh's cell estimate says when the plan
   comes near the limit; a larger base size keeps it under.
 * Prism layers: where a layer would fold or lean too far (sharp corners, twisted snapped faces),

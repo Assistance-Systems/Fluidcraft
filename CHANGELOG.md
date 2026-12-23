@@ -9,6 +9,23 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+### Added
+- **The flow inside your parts: pipes, ducts, valves, manifolds and tanks.** Set a region's **Where the
+  fluid is** to *Inside the parts* and FluidCraft finds the openings of the part as it is drawn, wall
+  thickness and all, puts a flat lid on each, makes one the inlet and the others outlets, and meshes
+  the hollow with trimmed hexahedra and prism layers. Parts that meet share their fluid, a closed part
+  in it is a body the flow goes around, and a part that is the volume of the fluid already is taken as
+  it is. The sizes of the mesh, the first layer and the advice go by the hydraulic diameter and the
+  speed at the narrowest opening, the reports by the pressure drop, and a pipe's own wall can conduct
+  heat. The region's panel lists the openings, the geometry scene shows the fluid with an arrow at each,
+  and agents have `region.set` with the domain `{"fluid": "inside"}`, `region.inside` and
+  `part.surface.close_openings`. The friction in a laminar pipe is within 0.2 % of 64/Re, straight or
+  askew to the mesh, and in a turbulent one at a Reynolds number of 100 000 within 2.5 % of the measured
+  one (`fv-pipe-inside-part`). See [Internal flow](docs/models/internal-flow.md).
+- **Laminar or turbulent by the pipe's own Reynolds number.** With the fluid inside the parts the
+  automatic turbulence model is laminar below a Reynolds number of 2300 at the narrowest opening and
+  k-ω SST above it, and advice (`bp.physics.passage_regime`) says when a model you picked does not fit.
+
 ## [0.13.0] – 2026-12-22
 
 ### Available in this alpha
