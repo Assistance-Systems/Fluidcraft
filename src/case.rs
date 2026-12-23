@@ -4382,7 +4382,8 @@ impl Case {
     }
 
     /// Write the case to `path`. The file there is replaced only once the whole new one is on the
-    /// disk, so a save that fails (a full disk, a network folder that went away) leaves it as it was.
+    /// disk, so a save that fails (a full disk, a network folder that went away) leaves it as it was
+    /// (`write_atomic` says what happens in a folder that takes no new files).
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let given = path.parent().unwrap_or(Path::new(""));
         let base = if given.as_os_str().is_empty() { Path::new(".") } else { given };

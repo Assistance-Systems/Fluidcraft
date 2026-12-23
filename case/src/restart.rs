@@ -144,7 +144,9 @@ pub fn writer(step: u64, time: f64) -> Writer {
 /// half of it: write a temporary file next to it, flush it to the disk, rename it over. When the
 /// disk is full or the program is closed on the way, the old file is still there. A link is
 /// followed (the file it names is replaced, not the link), and a file that is there keeps its
-/// permissions; a read-only one is refused, as it is when written into.
+/// permissions; a read-only one is refused, as it is when written into. In a folder that takes no
+/// new files the file itself is written into, and what it held is put back when that fails: only
+/// there can a program that is closed on the way leave half a file.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_atomic_with(path, |f| f.write_all(bytes))
 }
@@ -161,7 +163,7 @@ fn write_atomic_with(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std:
     let tmp = path.with_file_name(format!(".{name}.partial"));
     let mut f = match std::fs::File::create(&tmp) {
         // the folder takes no new files, but the file itself may still be written into
-        Err(e) if e.kind() == ErrorKind::PermissionDenied && old.is_some() => return write(&mut std::fs::File::create(path)?),
+        Err(e) if e.kind() == ErrorKind::PermissionDenied && old.is_some() => return write_over(path, write),
         f => f?,
     };
     let whole = write(&mut f).and_then(|()| f.sync_all()).and_then(|()| {
@@ -183,6 +185,21 @@ fn write_atomic_with(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std:
         }
     }
     Ok(())
+}
+
+/// Write into the file `path` itself, and put back what it held when that fails. When even this
+/// cannot be done (a network folder that went away), the error says that the file is damaged.
+fn write_over(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+    use std::io::Seek;
+    let held = std::fs::read(path)?;
+    let mut f = std::fs::File::create(path)?;
+    let Err(e) = write(&mut f).and_then(|()| f.sync_all()) else { return Ok(()) };
+    // on a full disk the half of the new file has to give its room back first
+    let back = f.set_len(0).and_then(|()| f.rewind()).and_then(|()| f.write_all(&held)).and_then(|()| f.sync_all());
+    Err(match back {
+        Ok(()) => e,
+        Err(_) => std::io::Error::new(e.kind(), format!("{e}, and the file that was there is damaged")),
+    })
 }
 
 /// Rename `tmp` over `path`. On Windows a virus scanner or a sync program (OneDrive) can hold a
@@ -328,6 +345,55 @@ mod tests {
         let new = d.join("new.toml");
         assert!(write_atomic_with(&new, |_| Err(std::io::Error::other("gone"))).is_err());
         assert!(!new.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_failed_write_into_the_file_itself_puts_back_what_it_held() {
+        let d = tmp("over");
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("wing.fluidcraft.toml");
+        std::fs::write(&p, b"first, and longer").unwrap();
+        let full = write_over(&p, |f| {
+            f.write_all(b"second")?;
+            Err(std::io::Error::other("no space left on device"))
+        });
+        assert_eq!(full.unwrap_err().to_string(), "no space left on device");
+        assert_eq!(std::fs::read(&p).unwrap(), b"first, and longer");
+        write_over(&p, |f| f.write_all(b"third")).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"third");
+        // when it cannot be put back, the error says so
+        let gone = write_over(&p, |f| {
+            *f = std::fs::File::open(&p)?;
+            Err(std::io::Error::other("the network folder went away"))
+        });
+        assert_eq!(gone.unwrap_err().to_string(), "the network folder went away, and the file that was there is damaged");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The same in a folder that takes no new files, where the file itself is written into. (The
+    /// administrator may write everywhere, and takes the usual way here.)
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_takes_no_new_files_keeps_the_old_file_too() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp("closed");
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("wing.fluidcraft.toml");
+        std::fs::write(&p, b"first").unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let full = write_atomic_with(&p, |f| {
+            f.write_all(b"se")?;
+            Err(std::io::Error::other("no space left on device"))
+        });
+        let kept = std::fs::read(&p).unwrap();
+        let whole = write_atomic(&p, b"second");
+        // open again before the first check, so that a failure leaves no folder that cannot be deleted
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(full.unwrap_err().to_string(), "no space left on device");
+        assert_eq!(kept, b"first");
+        whole.unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"second");
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -9,6 +9,12 @@ format or the command layer. The Windows package carries the newest version's no
 
 ## [Unreleased]
 
+### Fixed
+
+- **A failed save keeps the old case file in a folder that takes no new files too.** There FluidCraft writes into the file itself, and a full disk
+  left half a case. What the file held is now put back when the write fails. If a lost network folder makes that impossible, the message says that
+  the file is damaged.
+
 ## [0.13.0] – 2026-12-24
 
 ### Available in this alpha
