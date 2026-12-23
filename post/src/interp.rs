@@ -11,8 +11,9 @@
 //!   makes linear fields exact on any mesh, distorted or not. Inside the flow the result is kept
 //!   within the values of the cells around the point, so it never overshoots. At the boundary it
 //!   may go past them, as a linear field does, and there [`Slope::over`] keeps out the gradients
-//!   that say nothing about the point. Face centres get the same treatment from the one or two
-//!   cells of the face.
+//!   that say nothing about the point. A plate one cell thick, such as a fin, has the values of its
+//!   cells on both faces: nothing says how they change across it. Face centres get the same
+//!   treatment from the one or two cells of the face.
 //!
 //! **Values at a point.**
 //! * Lattice: trilinear between the eight cell centres around the point, the weights shared out
@@ -34,6 +35,7 @@
 
 use crate::data::{FieldSet, Values, Zone, ZoneMesh};
 use crate::geom::{dot, norm, sub, Frame, Lattice, V3};
+use crate::grad;
 use fluidcraft_case::field::CellType;
 use fluidcraft_case::scene::FieldRef;
 use fluidcraft_mesh::search::{barycentric, Aabb, Bvh};
@@ -179,12 +181,11 @@ pub fn topology(mesh: &Arc<PolyMesh>) -> Arc<Topology> {
 struct Lsq<const N: usize> {
     m: [[f64; 3]; 3],
     r: [V3; N],
-    n: usize,
 }
 
 impl<const N: usize> Default for Lsq<N> {
     fn default() -> Self {
-        Lsq { m: [[0.0; 3]; 3], r: [[0.0; 3]; N], n: 0 }
+        Lsq { m: [[0.0; 3]; 3], r: [[0.0; 3]; N] }
     }
 }
 
@@ -227,20 +228,6 @@ impl<const N: usize> Slope<N> {
     }
 }
 
-fn det3(m: &[[f64; 3]; 3]) -> f64 {
-    m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
-}
-
-fn inverse3(m: &[[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
-    let d = det3(m);
-    if d == 0.0 || !d.is_finite() {
-        return None;
-    }
-    let c = |r0: usize, c0: usize, r1: usize, c1: usize| m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0];
-    let adj = [[c(1, 1, 2, 2), -c(0, 1, 2, 2), c(0, 1, 1, 2)], [-c(1, 0, 2, 2), c(0, 0, 2, 2), -c(0, 0, 1, 2)], [c(1, 0, 2, 1), -c(0, 0, 2, 1), c(0, 0, 1, 1)]];
-    Some(adj.map(|row| row.map(|x| x / d)))
-}
-
 impl<const N: usize> Lsq<N> {
     #[inline]
     fn add(&mut self, d: V3, v: &[f64; N], vc: &[f64; N]) {
@@ -259,49 +246,20 @@ impl<const N: usize> Lsq<N> {
                 *r += dv * di;
             }
         }
-        self.n += 1;
     }
 
-    fn trace(&self) -> f64 {
-        self.m[0][0] + self.m[1][1] + self.m[2][2]
-    }
-
-    /// Do the neighbours span all three directions well enough for a gradient?
-    fn spans(&self) -> bool {
-        let t = self.trace() / 3.0;
-        self.n >= 3 && t > 0.0 && det3(&self.m) > 1e-3 * t * t * t
-    }
-
-    fn solve(&self) -> [V3; N] {
-        let t = self.trace();
-        let zero = [[0.0; 3]; N];
-        if t.is_nan() || t <= 0.0 {
-            return zero;
-        }
-        let mut m = self.m;
-        if det3(&m) <= 1e-9 * (t / 3.0).powi(3) {
-            // the neighbours lie in a plane or on a line (a one-cell-thick 2D mesh, a cell boxed in
-            // by holes): no slope across it
-            for (i, row) in m.iter_mut().enumerate() {
-                row[i] += 1e-6 * t;
-            }
-        }
-        let Some(inv) = inverse3(&m) else { return zero };
-        let mut g = zero;
-        for (gk, rk) in g.iter_mut().zip(&self.r) {
-            for (gi, row) in gk.iter_mut().zip(&inv) {
-                *gi = dot(*row, *rk);
-            }
-        }
-        g
+    /// The gradient, and how many directions the neighbours reach well ([`grad::inverse`]).
+    fn solve(&self, enough: impl Fn(V3) -> bool) -> ([V3; N], usize) {
+        let (inv, well) = grad::inverse(self.m, enough);
+        (self.r.map(|r| inv.map(|row| dot(row, r))), well)
     }
 }
 
 /// Least-squares gradient of each component of the cell values of a polyhedral zone, and how well
 /// it holds, from the drawn face neighbours, widened to the cells around the cell's points where
-/// the face neighbours do not span three directions or are too few to judge the gradient by. Zero
-/// for cells not drawn, without a value or beside a drawn cell without one, or where `need` is
-/// false.
+/// the face neighbours do not reach three directions well or are too few to judge the gradient by.
+/// Zero for cells not drawn, without a value or beside a drawn cell without one, or where `need` is
+/// false, and across a plate one cell thick.
 pub fn slopes<const N: usize>(mask: &[CellType], mesh: &PolyMesh, topo: &Topology, cells: &[[f64; N]], need: Option<&[bool]>) -> Vec<Slope<N>> {
     let cc = mesh.cell_centres();
     let (own, nb) = (mesh.owner(), mesh.neighbour());
@@ -327,20 +285,23 @@ pub fn slopes<const N: usize>(mask: &[CellType], mesh: &PolyMesh, topo: &Topolog
                 for &n in around {
                     acc.add(sub(cc[n], xc), &cells[n], &vc);
                 }
-                acc
+                acc.solve(|e| {
+                    let own = mesh.cell_faces(c).iter().flat_map(|&f| mesh.face(f)).map(|&p| mesh.points()[p]);
+                    grad::reaches(e, xc, around.iter().map(|&n| cc[n]), own)
+                })
             };
             around.clear();
             around.extend(mesh.cell_faces(c).iter().filter(|&&f| f < ni).map(|&f| if own[f] == c { nb[f] } else { own[f] }).filter(|&n| ok(n)));
-            let mut acc = fit(around);
-            if around.len() < JUDGES || !acc.spans() {
+            let (mut gradient, well) = fit(around);
+            if around.len() < JUDGES || well < 3 {
                 around.clear();
                 around.extend(at_points());
                 around.sort_unstable();
                 around.dedup();
                 around.retain(|&n| n != c && ok(n));
-                acc = fit(around);
+                gradient = fit(around).0;
             }
-            let mut slope = Slope { gradient: acc.solve(), ..Slope::default() };
+            let mut slope = Slope { gradient, ..Slope::default() };
             for &n in around.iter() {
                 let d = sub(cc[n], xc);
                 for k in 0..N {
@@ -1039,6 +1000,22 @@ pub(crate) mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The cells of a fin one cell thick lie in a plane but for a hair. What they differ by over
+    /// that hair's breadth is not carried out to the faces of the fin, half a cell away.
+    #[test]
+    fn a_plate_one_cell_thick_has_the_values_of_its_cells_on_both_faces() {
+        let f = |x: V3| (0.3 * x[0]).cos() + 0.02 * x[1] * x[1];
+        for uneven in [0.0, 1e-6, 1e-4, 1e-3, 1e-2, 5e-2] {
+            let mesh = Arc::new(crate::grad::tests::plate(uneven));
+            let mask = vec![CellType::Active; mesh.n_cells()];
+            let topo = topology(&mesh);
+            let cells: Vec<[f64; 1]> = mesh.cell_centres().iter().map(|x| [f(*x)]).collect();
+            let points = poly_point_values(&mask, &mesh, &topo, &cells, &slopes(&mask, &mesh, &topo, &cells, None), None);
+            let e = mesh.points().iter().zip(&points).map(|(x, v)| (v[0] - f(*x)).abs()).fold(0.0, f64::max);
+            assert!(e < 0.05, "uneven by {uneven}: error {e:.3}, where two cells differ by up to 0.4");
         }
     }
 
