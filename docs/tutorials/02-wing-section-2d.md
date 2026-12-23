@@ -51,9 +51,10 @@ transient wake above Reynolds number 190.
 
 ## 3. Run it
 
-Press **Run**. The box above the tree shows the drag coefficient as it comes down. The run stops by
-itself when that stays within 0.2 % over 100 iterations, here after about 920 of them, and after
-2000 at the latest (both are under **Stopping criteria**).
+The box above the tree says how many cells the mesh has and how long the run can take. Press **Run**,
+and it shows the drag coefficient as it comes down. The run stops by itself when that stays within
+0.2 % over 100 iterations, here after about 920 of them, and after 2000 at the latest (both are under
+**Stopping criteria**).
 
 ## 4. Read the answer
 

@@ -106,7 +106,8 @@ settled: from the first iteration at which that can be told to the most it may t
 it shows the memory, the time of an iteration and what ends the run. The speed is a rough figure
 until a run on this computer has measured it, and Studio remembers what the runs measured. When a
 run could use the graphics card but stays on the CPU, it says why: some models, such as the γ
-transition model, do not run there yet.
+transition model, do not run there yet. On an imported mesh, which has no fidelity, the cost stands
+there alone.
 
 **While it runs** the box shows the drag so far. A finite-volume run without an up-to-date mesh
 makes one first, and the box says how far that has come. **Stop** works then too. The mesh stays in
