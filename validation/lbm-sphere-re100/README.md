@@ -2,7 +2,7 @@
 
 Full write-up: [VALIDATION.md, section 4](../../VALIDATION.md#4-sphere-re--100).
 
-* **Purpose:** first fully 3D case; symmetry planes (quarter domain); STL import, ray-parity
+* **Purpose:** first fully 3D case; symmetry planes (quarter domain); STL import
   voxelisation and wall distances from triangles.
 * **Reference:** Schiller–Naumann standard drag correlation, C_D = 1.0917 at Re = 100, accurate
   to a few percent (empirical correlation of experiments).

@@ -26,6 +26,7 @@
 //! * [`coupled`] – coupled faces: periodic pairs and non-conformal interfaces, where each of the
 //!   two cells sees the face in its own place ([`periodic`] and [`interface`] make them)
 //! * [`solid`]   – meshes of the inside of a closed part, for heat conduction in solids
+//! * [`shells`]  – which way the triangles of a surface from a file face, and whether it is closed
 
 pub mod agglomerate;
 pub mod airfoil;
@@ -51,6 +52,7 @@ pub mod progress;
 pub mod quality;
 pub mod renumber;
 pub mod search;
+pub mod shells;
 pub mod snap;
 pub mod tetmesh;
 pub mod solid;

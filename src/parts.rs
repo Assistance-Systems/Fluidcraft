@@ -23,7 +23,7 @@
 //! lattice, so a new design point costs only the rebuild in SolidCraft and the voxelisation.
 
 use crate::buildings::{self, Crop};
-use crate::geometry::{cross, dot, sub, V3};
+use crate::geometry::{cross, dot, sub, TriMesh, V3};
 use crate::{solidcraft, stl, threemf};
 use fluidcraft_case::Resolved;
 use serde::{Deserialize, Serialize};
@@ -396,6 +396,9 @@ pub struct Surface {
     /// Triangles that make outward-wound solids which may overlap (a part from map data), for
     /// [`crate::geometry::TriMesh::with_solids`].
     pub solids: Vec<Range<usize>>,
+    /// The triangles of each part and, when its file says which they are, of each body of a part,
+    /// for [`crate::geometry::TriMesh::with_parts`]. Empty: they are one part.
+    pub parts: Vec<Range<usize>>,
 }
 
 impl Surface {
@@ -412,9 +415,20 @@ impl Surface {
     pub fn append(&mut self, other: Surface) {
         let (off, first) = (self.groups.len() as u32, self.tris.len());
         self.solids.extend(other.solids.into_iter().map(|r| r.start + first..r.end + first));
+        self.parts.extend(other.parts.into_iter().map(|r| r.start + first..r.end + first));
         self.groups.extend(other.groups);
         self.tris.extend(other.tris);
         self.tri_group.extend(other.tri_group.into_iter().map(|g| g + off));
+    }
+
+    /// The surface as the lattice Boltzmann solver takes it, with its groups if it has any.
+    pub fn mesh(self) -> TriMesh {
+        let mesh = TriMesh::new(self.tris).with_solids(&self.solids).with_parts(&self.parts);
+        if self.groups.is_empty() {
+            mesh
+        } else {
+            mesh.with_groups(self.tri_group, self.groups)
+        }
     }
 
     /// Triangle count of each group.
@@ -556,6 +570,9 @@ impl Part {
         };
         if s.tris.is_empty() {
             return Err(format!("part \"{}\" has no triangles", self.name));
+        }
+        if s.parts.is_empty() {
+            s.parts = std::iter::once(0..s.tris.len()).collect();
         }
         if !self.surface_ops.is_empty() {
             // operations that name a surface the file no longer has are skipped
@@ -804,7 +821,7 @@ fn quantity(text: &str, q: Quantity) -> Result<f64, String> {
 /// Groups of one 3MF body: CAD faces by name when known, else numbered; an untagged body is
 /// one group.
 fn body_surface(part: &str, b: &threemf::Body, face_names: &[Option<String>]) -> Surface {
-    let mut s = Surface::default();
+    let mut s = Surface { parts: std::iter::once(0..b.tris.len()).collect(), ..Default::default() };
     let body = if b.name.is_empty() { "Body" } else { b.name.as_str() };
     if b.tri_face.is_empty() {
         s.push_group(format!("{part}/{body}"), b.tris.iter().copied());
@@ -1455,7 +1472,7 @@ mod tests {
         let both = surface(&[part.clone(), Part { name: "Two".into(), ..part.clone() }], &d).unwrap();
         assert_eq!(both.solids, [0..s.tris.len(), s.tris.len()..2 * s.tris.len()], "a second part's solids come after the first's triangles");
 
-        let mesh = crate::geometry::TriMesh::new(s.tris.clone()).with_solids(&s.solids);
+        let mesh = s.clone().mesh();
         let (lo, hi) = s.aabb();
         let grid = crate::geometry::Grid::new([60, 80, 15], [lo[0] - 2.0 + 0.3, lo[1] - 2.0 + 0.3, -1.0], 2.0);
         use crate::geometry::Shape;

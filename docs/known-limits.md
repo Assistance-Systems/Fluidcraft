@@ -11,8 +11,11 @@ have to find them by trial. Each one is checked against the code or the docs of 
   be installed. OBJ, IGES and other CAD formats are not read: export the part as STL or 3MF.
 * An STL file has no unit. Studio guesses one from the size and shows it; check it.
 * On import FluidCraft counts the open edges of an STL surface and says "Surface has N open edges".
-  It does not repair the surface. Repair it in your CAD program or mesh tool first, or the mesher
-  may leak.
+  It does not repair the surface. Both solvers find the inside by the winding number, which holds
+  with cracks, small holes, doubled triangles, triangles that face the wrong way and shells that
+  overlap. A larger hole is closed by a rough surface across it, not by the shape that is missing,
+  so repair the surface in your CAD program or mesh tool first where the shape there matters. A
+  surface that is mostly open, or a sheet without thickness, has no inside.
 
 ## Importing a volume mesh
 

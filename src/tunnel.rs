@@ -785,8 +785,7 @@ impl From<SetupError> for String {
 
 impl TunnelCase {
     pub fn from_stl(o: &TunnelOpts, gpu: bool) -> Result<TunnelCase, String> {
-        let (tris, solids) = read_part_solids(o)?;
-        TunnelCase::new(TriMesh::new(tris).with_solids(&solids), o, gpu)
+        TunnelCase::new(read_part_whole(o)?.mesh(), o, gpu)
     }
 
     /// Set up the tunnel around `mesh` (in STL units; `o.scale` converts to metres). With
@@ -1405,23 +1404,23 @@ impl TunnelCase {
 /// has any (made again from their sources: a parametric part is rebuilt by SolidCraft), else
 /// its STL file.
 pub fn read_part(o: &TunnelOpts) -> Result<Vec<[crate::geometry::V3; 3]>, String> {
-    read_part_solids(o).map(|(tris, _)| tris)
+    read_part_whole(o).map(|s| s.tris)
 }
 
-/// As [`read_part`], with the triangles that are solids which may overlap
-/// ([`crate::parts::Surface::solids`]): what a mesh of the part is made from.
-#[allow(clippy::type_complexity)]
-pub fn read_part_solids(o: &TunnelOpts) -> Result<(Vec<[crate::geometry::V3; 3]>, Vec<std::ops::Range<usize>>), String> {
+/// As [`read_part`], with which triangles belong together ([`crate::parts::Surface::parts`] and
+/// `solids`) and no groups: what a mesh of the part is made from.
+pub fn read_part_whole(o: &TunnelOpts) -> Result<crate::parts::Surface, String> {
+    use crate::parts::Surface;
     if !o.parts.is_empty() {
         let s = crate::parts::surface(&o.parts, Path::new("."))?;
         let k = 1.0 / o.scale;
-        return Ok((s.tris.into_iter().map(|t| t.map(|v| v.map(|c| c * k))).collect(), s.solids));
+        return Ok(Surface { tris: s.tris.into_iter().map(|t| t.map(|v| v.map(|c| c * k))).collect(), solids: s.solids, parts: s.parts, ..Default::default() });
     }
     let tris = stl::read_stl(&o.stl).map_err(|e| format!("{}: {e}", o.stl.display()))?;
     if tris.is_empty() {
         return Err(format!("{}: no triangles", o.stl.display()));
     }
-    Ok((tris, vec![]))
+    Ok(Surface { tris, ..Default::default() })
 }
 
 /// As [`read_part`], with the triangles in groups, one per named surface: what a run needs to give forces per
@@ -1446,7 +1445,7 @@ pub fn read_surface(o: &TunnelOpts, plain: Option<(&str, &[String])>) -> Result<
         tri_group: vec![0; tris.len()],
         groups: vec![format!("{part}/{}", surfaces.first().map_or("surface", |s| s.as_str()))],
         tris,
-        solids: vec![],
+        ..Default::default()
     };
     if surfaces.len() < 2 {
         return Ok(one(tris));
@@ -1468,7 +1467,7 @@ pub fn read_surface(o: &TunnelOpts, plain: Option<(&str, &[String])>) -> Result<
     if !same {
         return Ok(one(tris));
     }
-    Ok(Surface { tris, tri_group, groups: names.into_iter().map(|n| format!("{part}/{n}")).collect(), solids: vec![] })
+    Ok(Surface { tris, tri_group, groups: names.into_iter().map(|n| format!("{part}/{n}")).collect(), ..Default::default() })
 }
 
 pub fn collision_name(c: Collision) -> &'static str {
@@ -1579,17 +1578,7 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
     // reports on named surfaces need the part's triangles in groups; without them the part is read as always
     let specs = crate::case::surface_load_specs(&c.reports);
     let plain = c.plain_part();
-    let (tris, groups, solids) = if specs.is_empty() {
-        let (tris, solids) = read_part_solids(o).map_err(io::Error::other)?;
-        (tris, None, solids)
-    } else {
-        let s = read_surface(o, plain.as_ref().map(|(n, s)| (n.as_str(), &s[..]))).map_err(io::Error::other)?;
-        (s.tris, Some((s.tri_group, s.groups)), s.solids)
-    };
-    let mesh = |t: Vec<[crate::geometry::V3; 3]>| match &groups {
-        Some((g, n)) => TriMesh::new(t).with_solids(&solids).with_groups(g.clone(), n.clone()),
-        None => TriMesh::new(t).with_solids(&solids),
-    };
+    let part = if specs.is_empty() { read_part_whole(o) } else { read_surface(o, plain.as_ref().map(|(n, s)| (n.as_str(), &s[..]))) }.map_err(io::Error::other)?;
     let restarts = RestartDir::new(o.out.join("restart"), c.solver.autosave().keep);
     let resumed = match resume {
         Some(asked) => Some(restart::resolve(asked, &restarts.dir).map_err(io::Error::other)?),
@@ -1600,7 +1589,7 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
     let resuming = resumed.is_some();
     let precursor_on_gpu = std::cell::Cell::new(false);
     let setup = |gpu: bool| -> Result<TunnelCase, SetupError> {
-        let precursor = if resuming { None } else { TunnelCase::precursor_setup(mesh(tris.clone()), o, gpu)? };
+        let precursor = if resuming { None } else { TunnelCase::precursor_setup(part.clone().mesh(), o, gpu)? };
         match precursor {
             Some(mut pre) => {
                 println!("{}", pre.summary());
@@ -1612,9 +1601,9 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
                 }
                 println!("initialisation took {:.1} s", t0.elapsed().as_secs_f64());
                 precursor_on_gpu.set(gpu);
-                TunnelCase::build(mesh(tris.clone()), o, gpu, None, Some(pre))
+                TunnelCase::build(part.clone().mesh(), o, gpu, None, Some(pre))
             }
-            None => TunnelCase::build(mesh(tris.clone()), o, gpu, None, None),
+            None => TunnelCase::build(part.clone().mesh(), o, gpu, None, None),
         }
     };
     let mut case = with_cpu_fallback(want_gpu, forced, setup, |why| {
@@ -1623,9 +1612,10 @@ pub fn run_from(c: &crate::case::Case, resume: Option<&str>) -> io::Result<RunSu
     })
     .map_err(io::Error::other)?;
     // the case holds the part now, and the triangles are not needed again
-    drop(tris);
+    let named = !part.groups.is_empty();
+    drop(part);
     case.set_surface_reports(specs);
-    if groups.is_some() {
+    if named {
         for n in crate::case::surface_load_notes(&c.reports, Some(case.surface_names())) {
             eprintln!("warning: {n}");
         }
@@ -2224,6 +2214,36 @@ mod tests {
         let v = |i: usize| [0, 1, 2].map(|a| if i & (1 << a) == 0 { lo[a] } else { hi[a] });
         let quads = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
         quads.iter().flat_map(|q| [[v(q[0]), v(q[1]), v(q[2])], [v(q[0]), v(q[2]), v(q[3])]]).collect()
+    }
+
+    /// A box with one of its faces missing is the same body to the flow: the same solid cells, and
+    /// walls as far away, also over the missing face but for some at its rim.
+    #[test]
+    fn a_box_without_a_face_has_the_walls_of_the_whole_box() {
+        let whole = box_tris([-0.5; 3], [0.5; 3]);
+        for cells in [8, 9] {
+            let o = TunnelOpts { cells, speed: 10.0, ..Default::default() };
+            // whether each cell is solid and, along every link of it, how far the wall is
+            let walls = |tris: &[[crate::geometry::V3; 3]]| {
+                let mut c = TunnelCase::new(TriMesh::new(tris.to_vec()), &o, false).unwrap();
+                let s = &c.sim.levels().levels[0].solver;
+                let q: Vec<_> = s.bnd.iter().map(|&b| s.qs.get(b as usize).copied()).collect();
+                (s.flags.iter().map(|&f| crate::solver::is_solid(f)).collect::<Vec<_>>(), q)
+            };
+            let (solid, q) = walls(&whole);
+            for face in 0..6 {
+                let open: Vec<_> = whole.iter().enumerate().filter(|(t, _)| t / 2 != face).map(|(_, t)| *t).collect();
+                let (s, r) = walls(&open);
+                let other = s.iter().zip(&solid).filter(|(a, b)| a != b).count();
+                assert_eq!(other, 0, "{cells} cells across, face {face}: other solid cells");
+                let (mut links, mut off) = (0, 0);
+                for (a, b) in q.iter().zip(&r).zip(&solid).filter(|(_, solid)| !**solid).filter_map(|((a, b), _)| Some((a.as_ref()?, b.as_ref()?))) {
+                    links += a.iter().filter(|&&a| a != 0.5).count();
+                    off += a.iter().zip(b).filter(|(a, b)| (*a - *b).abs() > 0.05).count();
+                }
+                assert!(links > 800 && off * 25 < links, "{cells} cells across, face {face}: {off} of {links} walls are elsewhere");
+            }
+        }
     }
 
     /// Over ground that takes no friction off it (what a rough ground is to the lattice

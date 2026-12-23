@@ -8,10 +8,9 @@
 //! files of finite-volume runs) is made by [`crate::fields`] for every solver.
 
 use fluidcraft::case::{applicable, reports_for_run, should_stop, step_limit, Normalisation, ObjectList, Progress as StopProgress, Report, ReportContext, RunKind, Scene, SceneKind, SceneUpdate, Statics, StopCriterion};
-use fluidcraft::geometry::TriMesh;
 pub use fluidcraft_case::Residual;
 use fluidcraft::output::{write_vtk, Image};
-use fluidcraft::tunnel::{read_part_solids, read_surface, Planes, Sample, TunnelCase, TunnelOpts};
+use fluidcraft::tunnel::{read_part_whole, read_surface, Planes, Sample, TunnelCase, TunnelOpts};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use fluidcraft_case::restart::{Autosave, AutosaveSettings};
@@ -980,25 +979,18 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
     // reports on named surfaces need the part's triangles in groups; without them the part is read as always (once:
     // a parametric part is rebuilt by SolidCraft each time)
     let specs = fluidcraft::case::surface_load_specs(&reports);
-    let made = if specs.is_empty() {
-        read_part_solids(&opts).map(|(t, solids)| (t, None, solids))
-    } else {
-        read_surface(&opts, surface_part.as_ref().map(|(n, s)| (n.as_str(), &s[..]))).map(|s| (s.tris, Some((s.tri_group, s.groups)), s.solids))
-    };
-    let (tris, groups, solids) = match made {
-        Ok(t) => t,
+    let made = if specs.is_empty() { read_part_whole(&opts) } else { read_surface(&opts, surface_part.as_ref().map(|(n, s)| (n.as_str(), &s[..]))) };
+    let part = match made {
+        Ok(p) => p,
         Err(e) => return fail(&mut rec, sink, e),
     };
-    let mesh = |t: Vec<[fluidcraft::geometry::V3; 3]>| match &groups {
-        Some((g, n)) => TriMesh::new(t).with_solids(&solids).with_groups(g.clone(), n.clone()),
-        None => TriMesh::new(t).with_solids(&solids),
-    };
+    let named = !part.groups.is_empty();
     // a GPU that cannot be used (none found, or this build has no GPU support) falls back to
     // the CPU, and the device name says why
     let mut gpu = gpu;
     let mut fallback: Option<String> = None;
     // optional simplified run first; its field starts the full case
-    let pre = match with_fallback(&mut gpu, &mut fallback, |g| if resumed.is_some() { Ok(None) } else { TunnelCase::precursor(mesh(tris.clone()), &opts, g) }) {
+    let pre = match with_fallback(&mut gpu, &mut fallback, |g| if resumed.is_some() { Ok(None) } else { TunnelCase::precursor(part.clone().mesh(), &opts, g) }) {
         Ok(p) => p,
         Err(e) => return fail(&mut rec, sink, e),
     };
@@ -1018,9 +1010,9 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
                 sink(RunEvent::Finished { stopped: true, reason: "stopped by the user".into() });
                 return idle_initialising(&mut pre, &opts, &rx, sink);
             }
-            TunnelCase::from_precursor(mesh(tris), &opts, gpu, pre)
+            TunnelCase::from_precursor(part.mesh(), &opts, gpu, pre)
         }
-        None => with_fallback(&mut gpu, &mut fallback, |g| TunnelCase::new(mesh(tris.clone()), &opts, g)),
+        None => with_fallback(&mut gpu, &mut fallback, |g| TunnelCase::new(part.clone().mesh(), &opts, g)),
     };
     let mut case = match built {
         Ok(c) => c,
@@ -1053,7 +1045,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
     }
     case.set_probes(fluidcraft::case::probe_specs(&reports));
     case.set_surface_reports(specs);
-    if groups.is_some() {
+    if named {
         for n in surface_notes(&reports, Some(case.surface_names())) {
             sink(RunEvent::Note(n));
         }
