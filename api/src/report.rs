@@ -9,6 +9,7 @@
 use crate::report_table::{Row, Trend};
 use fluidcraft::case::{Case, Logic, RefArea, ReportContext, ReportKind, RunKind, SolverMethod, XAxis};
 use fluidcraft::preflight::{level_of, Level};
+use fluidcraft::reports::Window;
 use fluidcraft::tunnel::{bytes_per_cell, cells_in, collision_name, lattice_speed, layout, memory_of, InitMode, Sample, TunnelOpts, U_LAT};
 use fluidcraft_case::results::PanelRecord;
 use fluidcraft_motion::panels::{Panel, PanelHistory};
@@ -381,7 +382,38 @@ fn definition(r: &fluidcraft::case::Report, nb: bool) -> String {
     }
 }
 
+/// The words of the program for a statistic, a kind of pressure or what a run measures of itself,
+/// in Norwegian.
+fn in_norwegian(label: &str) -> String {
+    let word = match label {
+        "Area average" => "arealmiddel",
+        "Mass flow average" => "massestrømsmiddel",
+        "Mass flow" => "massestrøm",
+        "Volume flow" => "volumstrøm",
+        "Maximum" => "maksimum",
+        "Standard deviation" => "standardavvik",
+        "Uniformity index" => "jevnhetsindeks",
+        "Area" => "areal",
+        "Volume average" => "volummiddel",
+        "Mass average" => "massemiddel",
+        "Volume integral" => "volumintegral",
+        "Mass integral" => "masseintegral",
+        "Volume" => "volum",
+        "Mass" => "masse",
+        "Mean" => "middelverdi",
+        "Total pressure" => "totaltrykk",
+        "Static pressure" => "statisk trykk",
+        "Cell count" => "antall celler",
+        "Step time" => "tid per steg",
+        "Elapsed time" => "klokketid",
+        "Memory" => "minnebruk",
+        same => return same.to_lowercase(),
+    };
+    word.into()
+}
+
 fn kind_definition(k: &ReportKind, nb: bool) -> String {
+    let word = |label: &str| if nb { in_norwegian(label) } else { label.to_lowercase() };
     let dir = |d: &[f64; 3]| fluidcraft::case::axis_name(*d).map(String::from).unwrap_or_else(|| format!("({}, {}, {})", num(d[0]), num(d[1]), num(d[2])));
     // the reference values a coefficient divides by: its own where it sets them
     let area = |a: &RefArea| match a {
@@ -438,9 +470,9 @@ fn kind_definition(k: &ReportKind, nb: bool) -> String {
         }
         ReportKind::Volume { statistic, field, parts, .. } => {
             let of = if statistic.uses_field() { format!(" {} {}", if nb { "av" } else { "of" }, field.label()) } else { String::new() };
-            format!("{}{of} {} {}", statistic.label().to_lowercase(), if nb { "i" } else { "in" }, parts.join(", "))
+            format!("{}{of} {} {}", word(statistic.label()), if nb { "i" } else { "in" }, parts.join(", "))
         }
-        ReportKind::System { quantity } => format!("{} {}", if nb { "kjøringens" } else { "the run's" }, quantity.label().to_lowercase()),
+        ReportKind::System { quantity } => format!("{} {}", if nb { "kjøringens" } else { "the run's" }, word(quantity.label())),
         ReportKind::Moment { axis, about } => {
             let p = format!("({}, {}, {}) m", num(about[0]), num(about[1]), num(about[2]));
             if nb {
@@ -477,23 +509,30 @@ fn kind_definition(k: &ReportKind, nb: bool) -> String {
         }
         ReportKind::Surface { statistic, field, parts, .. } => {
             let of = if statistic.uses_field() { format!(" {} {}", if nb { "av" } else { "of" }, field.label()) } else { String::new() };
-            format!("{}{of} {} {}", statistic.label().to_lowercase(), if nb { "på" } else { "on" }, parts.join(", "))
+            format!("{}{of} {} {}", word(statistic.label()), if nb { "på" } else { "on" }, parts.join(", "))
         }
         ReportKind::Expression { expression, .. } => format!("{} {expression}", if nb { "uttrykket" } else { "the expression" }),
         ReportKind::Statistic { of, statistic, window, .. } => {
             if nb {
-                format!("{} av \"{of}\" over {}", statistic.label().to_lowercase(), window.describe())
+                let over = match window {
+                    Window::All => "alle målingene".into(),
+                    Window::LastSamples(n) => format!("de siste {n} målingene"),
+                    Window::LastTime(t) => format!("de siste {t} s"),
+                    Window::SinceStep(k) => format!("målingene fra steg {k}"),
+                    Window::SinceTime(t) => format!("målingene fra {t} s"),
+                };
+                format!("{} av \"{of}\" over {over}", word(statistic.label()))
             } else {
-                format!("{} of \"{of}\" over {}", statistic.label().to_lowercase(), window.describe())
+                format!("{} of \"{of}\" over {}", word(statistic.label()), window.describe())
             }
         }
         ReportKind::PressureDrop { from, to, pressure, weighting } => {
             let side = |v: &Vec<String>, auto: &str| if v.is_empty() { auto.to_string() } else { v.join(", ") };
             let (inlets, outlets) = if nb { ("innløpene", "utløpene") } else { ("the inlets", "the outlets") };
             if nb {
-                format!("fall i {} fra {} til {} ({})", pressure.label().to_lowercase(), side(from, inlets), side(to, outlets), weighting.label().to_lowercase())
+                format!("fall i {} fra {} til {} ({})", word(pressure.label()), side(from, inlets), side(to, outlets), word(weighting.label()))
             } else {
-                format!("drop in {} from {} to {} ({})", pressure.label().to_lowercase(), side(from, inlets), side(to, outlets), weighting.label().to_lowercase())
+                format!("drop in {} from {} to {} ({})", word(pressure.label()), side(from, inlets), side(to, outlets), word(weighting.label()))
             }
         }
     }
@@ -760,7 +799,12 @@ fn trust(c: &Case, run: &RunInfo, results: &[&Goal], studied: bool, nb: bool) ->
     let why = rough.unwrap_or_else(|| {
         let mut why = words("every value has settled and the mesh is not coarse", "alle verdier har satt seg, og meshet er ikke grovt");
         if !studied {
-            why += if nb { ", men det er ikke gjort mesh- eller tidsstegstudie" } else { ", but no mesh or time-step study has been done" };
+            why += match c.solver.method.run_kind() {
+                RunKind::Steady if nb => ", men det er ikke gjort noen meshstudie",
+                RunKind::Steady => ", but no mesh study has been done",
+                _ if nb => ", men det er ikke gjort mesh- eller tidsstegstudie",
+                _ => ", but no mesh or time-step study has been done",
+            };
         }
         why
     });
@@ -1483,7 +1527,7 @@ mod page_tests {
     use super::*;
     use crate::report_table::{in_words, rows, trend_words};
     use fluidcraft::case::{MeshKind, ObjectList, PolySource, Report as CaseReport, StopCriterion, StopKind};
-    use fluidcraft::reports::{SurfaceStat, SystemQuantity};
+    use fluidcraft::reports::{PressureKind, SampleStat, SurfaceStat, SystemQuantity, VolumeStat, Weighting};
     use fluidcraft_report::html::render;
 
     /// A wind tunnel run by the finite-volume solver, steady, at `level`.
@@ -1556,6 +1600,21 @@ mod page_tests {
         let (r, html) = page(&c, Some(run("finished", &samples)), Lang::Nb);
         assert!(html.contains("<th>Iterasjoner</th><td>300</td>") && html.contains("Har satt seg: den flyttet seg") && html.contains("Kjør flere iterasjoner"), "{html}");
         assert!(r.goals.iter().all(|g| !g.standing.as_ref().unwrap().sentence.contains("moved")), "{:?}", r.goals);
+    }
+
+    #[test]
+    fn a_norwegian_page_says_in_norwegian_what_a_value_is() {
+        let drop = ReportKind::PressureDrop { from: vec![], to: vec![], pressure: PressureKind::Total, weighting: Weighting::MassFlow };
+        assert_eq!(kind_definition(&drop, true), "fall i totaltrykk fra innløpene til utløpene (massestrømsmiddel)");
+        assert_eq!(kind_definition(&drop, false), "drop in total pressure from the inlets to the outlets (mass flow average)");
+        let mean = ReportKind::Statistic { of: "Drag force".into(), statistic: SampleStat::Mean, window: Window::LastSamples(100), unit: String::new() };
+        assert_eq!(kind_definition(&mean, true), "middelverdi av \"Drag force\" over de siste 100 målingene");
+        // each statistic has a word of its own, but those that are the same in both languages
+        let labels = SurfaceStat::ALL.iter().map(|s| s.label()).chain(VolumeStat::ALL.iter().map(|s| s.label())).chain(SampleStat::ALL.iter().map(|s| s.label()));
+        let labels = labels.chain(SystemQuantity::ALL.iter().map(|q| q.label())).chain([PressureKind::Total, PressureKind::Static].map(|p| p.label()));
+        for l in labels.filter(|l| !["Integral", "Minimum", "RMS", "Sum", "MLUPS"].contains(l)) {
+            assert_ne!(in_norwegian(l), l.to_lowercase(), "{l}");
+        }
     }
 
     #[test]
@@ -1645,7 +1704,7 @@ mod page_tests {
         // settled on a mesh that is not coarse: right as far as one run can tell
         let (r, html) = of(&steady(Level::Standard), "finished");
         assert!(html.contains("b-draft") && html.contains(">Not verified<"), "{html}");
-        assert_eq!(r.notices[0], "Not verified: every value has settled and the mesh is not coarse, but no mesh or time-step study has been done.");
+        assert_eq!(r.notices[0], "Not verified: every value has settled and the mesh is not coarse, but no mesh study has been done.");
         // the coarse mesh of a Draft run, whatever its values do
         let (r, html) = of(&steady(Level::Draft), "finished");
         assert!(html.contains("b-preview") && html.contains(">Rough answer<"), "{html}");
