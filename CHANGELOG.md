@@ -52,6 +52,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - A line of text on a picture no longer lies over the title when the picture is saved, nor under the colour bar on the screen. It goes below the title and above the bar, and a light panel behind it makes it readable over a part, as in saved pictures.
 - **A building in a wind profile gets the k-ω SST model, not a transition model.** FluidCraft's own choice of turbulence model, and its advice on yours, took the 1 % turbulence of a smooth stream, which a wind profile does not use: the wind over open land has 11 %. The transition model also asked for a much finer mesh at the walls. A case whose model you picked keeps it.
 - What a run says about the first cells at the wall goes by the parts, not by the road under them. A moving road has cells as large as the air around it and no layer to make thinner, and it alone could give a car's run "make the first prism layer thinner".
+- **An agent that picks the CPU or the GPU keeps the case's solver.** `case.set {device}` on a finite-volume case, as new cases are, changed its solver to the lattice Boltzmann one without a word.
 - **`--help` after a command shows that command's options.** `fluidcraft validate sphere --help` started the calculation instead, `fluidcraft run case.fluidcraft.toml --help` the run, and `fluidcraft tunnel --help` looked for a part of that name. The help on `tunnel` now has the units of its options too.
 
 ## [0.13.0] – 2026-12-22
