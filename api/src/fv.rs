@@ -130,6 +130,21 @@ fn report_specs(reports: &ObjectList<Report>) -> (Vec<ReportSpec>, Vec<fluidcraf
     (specs, probes, fluidcraft::case::surface_load_specs(reports))
 }
 
+/// The point probes' values among `samples`, what the solver sampled for them ([`report_specs`]),
+/// as a run's sample keeps them.
+fn probe_slots(probes: &[fluidcraft::case::ProbeSpec], samples: &[fluidcraft_case::solver::Sample]) -> [(u64, f64); fluidcraft::case::MAX_PROBES] {
+    let at = |id: String| samples.iter().find(|s| s.id == id).map_or(f64::NAN, |s| s.value);
+    let values: Vec<f64> = probes.iter().enumerate().map(|(k, p)| p.quantity.of([0, 1, 2].map(|a| at(format!("probe {k} u{a}"))), at(format!("probe {k} p")))).collect();
+    Sample::probe_slots(probes, &values)
+}
+
+/// The same for the forces and moments on named surfaces, from `loads`, the solver's on each of
+/// its wall surfaces.
+fn load_slots(specs: &[fluidcraft::case::SurfaceLoadSpec], loads: &[fluidcraft_case::solver::SurfaceLoad]) -> [(u64, f64); fluidcraft::case::MAX_SURFACE_REPORTS] {
+    let values: Vec<f64> = specs.iter().map(|s| s.value(loads).unwrap_or(f64::NAN)).collect();
+    Sample::load_slots(specs, &values)
+}
+
 /// The value of sample `id` among `samples`, 0 when the solver has none (a moment from a
 /// solver that does not compute moments).
 fn sampled(samples: &[fluidcraft_case::solver::Sample], id: &str) -> f64 {
@@ -913,6 +928,18 @@ impl Pace {
         }
         self.per_step
     }
+
+    /// What a run on `cells` cells that has gone for `elapsed` seconds reads about itself.
+    fn read(&self, q: fluidcraft::reports::SystemQuantity, cells: usize, elapsed: f64) -> f64 {
+        use fluidcraft::reports::SystemQuantity as Q;
+        match q {
+            Q::CellCount => cells as f64,
+            Q::StepTime => self.per_step,
+            Q::ElapsedTime => elapsed,
+            Q::Memory => self.memory.map_or(f64::NAN, |m| m as f64),
+            Q::Mlups => cells as f64 / self.per_step / 1e6,
+        }
+    }
 }
 
 /// Run `solver` to the end of the stopping criteria (`sea_mesh`: the mesh is the automated sea mesh
@@ -1149,6 +1176,9 @@ fn run_solver(
     let (mut specs, mut probes, mut surface_specs) = report_specs(&reports);
     // the probes and loads samples.csv has columns for, as the run started
     let columns = (probes.clone(), surface_specs.clone());
+    // the case the reports are taken on: the run's, with its derived parts and field functions as
+    // they are now
+    let mut on = case.clone();
     // reports on named surfaces: from the solver's loads on each wall surface
     if !surface_specs.is_empty() {
         let walls: Vec<String> = solver.surface_loads().into_iter().map(|l| l.surface).collect();
@@ -1208,13 +1238,19 @@ fn run_solver(
                     Ok(r) => match answer(r, &mut snaps, solver.as_ref(), steps, sink) {
                         Some(RunRequest::Stop) => break 'run (true, "stopped by the user".to_string()),
                         Some(RunRequest::Criteria(s, r)) => {
+                            let others = r != reports;
                             (stopping, reports) = (applicable(&s, kind), r);
                             // reports added or changed while the run goes: sampled from the next step
                             (specs, probes, surface_specs) = report_specs(&reports);
-                            crate::surface_reports::Recorder::follow(&mut stats, case, &reports, ctx.rho);
+                            let changed = crate::surface_reports::Recorder::follow(&mut stats, &on, &reports, ctx.rho, &mut samples);
+                            if let Some((w, _)) = rec.as_mut().filter(|_| others || changed) {
+                                crate::surface_reports::rewrite_values(w, &reports, &columns, &samples, sink);
+                            }
                             total = limit(budget, from, &stopping);
                             sink(RunEvent::Limit(total));
+                            sink(RunEvent::Reports(if changed { samples.clone() } else { vec![] }));
                         }
+                        Some(RunRequest::ReportsOn(now)) => on = now.in_run(case),
                         Some(RunRequest::Scenes(s)) => {
                             if let Some(p) = pictures.as_mut() {
                                 p.set_scenes(&s, steps as u64, solver.time());
@@ -1338,37 +1374,20 @@ fn run_solver(
             let f = solver.sample(&specs);
             let force = ["Fx", "Fy", "Fz"].map(|n| sampled(&f, n));
             let moment = ["Mx", "My", "Mz"].map(|n| sampled(&f, n));
-            let probe_values: Vec<f64> = (0..probes.len())
-                .map(|k| {
-                    let u = [0, 1, 2].map(|a| f.iter().find(|s| s.id == format!("probe {k} u{a}")).map_or(f64::NAN, |s| s.value));
-                    let p = f.iter().find(|s| s.id == format!("probe {k} p")).map_or(f64::NAN, |s| s.value);
-                    probes[k].quantity.of(u, p)
-                })
-                .collect();
             // the solver's forces on its wall surfaces, when a report takes them
             let loads = if surface_specs.is_empty() && !stats.as_ref().is_some_and(|s| s.needs_loads()) { vec![] } else { solver.surface_loads() };
-            let surface_values: Vec<f64> = if surface_specs.is_empty() { vec![] } else { surface_specs.iter().map(|s| s.value(&loads).unwrap_or(f64::NAN)).collect() };
             let (mut surface_stats, notes) = stats.as_mut().map(|s| s.sample(solver.fields(), &mut snaps, solver.time(), steps as u64, &loads)).unwrap_or_default();
             notes.into_iter().for_each(|n| sink(RunEvent::Note(n)));
             // what the run reads about itself
-            surface_stats.extend(crate::surface_reports::system_values(&reports, |q| {
-                use fluidcraft::reports::SystemQuantity as Q;
-                match q {
-                    Q::CellCount => cells as f64,
-                    Q::StepTime => per_step,
-                    Q::ElapsedTime => wall + started.elapsed().as_secs_f64(),
-                    Q::Memory => pace.memory.map_or(f64::NAN, |m| m as f64),
-                    Q::Mlups => mlups,
-                }
-            }));
+            surface_stats.extend(crate::surface_reports::system_values(&reports, |q| pace.read(q, cells, wall + started.elapsed().as_secs_f64())));
             let sample = Sample {
                 step: steps,
                 time: solver.time(),
                 force,
                 moment,
                 cd: force[0] / (0.5 * ctx.rho * ctx.speed * ctx.speed * ctx.frontal_area),
-                probes: Sample::probe_slots(&probes, &probe_values),
-                loads: Sample::load_slots(&surface_specs, &surface_values),
+                probes: probe_slots(&probes, &f),
+                loads: load_slots(&surface_specs, &loads),
                 courant: courant.map_or([f64::NAN; 2], |c| [c.0, c.1]),
                 surface_stats,
             };
@@ -1382,7 +1401,7 @@ fn run_solver(
                 }
                 let r = w.sample(steps as u64, sample.time, &row);
                 written(w, "samples.csv", r, sink);
-                crate::surface_reports::write_values(w, &reports, &sample, sink);
+                crate::surface_reports::write_values(w, &reports, &columns, &sample, sink);
                 // one snapshot of the fields for a saved state and the pictures due at this step
                 let save_now = saves.due(steps as u64, sample.time);
                 let draw_now = pictures.as_ref().is_some_and(|p| p.due(steps as u64, sample.time));
@@ -1533,13 +1552,41 @@ fn run_solver(
             match answer(r, &mut snaps, solver.as_ref(), steps, sink) {
                 Some(RunRequest::Stop) => return,
                 Some(RunRequest::Numerics(n)) => take_numerics(solver.as_mut(), &mut numerics, n, case, steps, sink),
+                Some(RunRequest::ReportsOn(now)) => on = now.in_run(case),
+                // the reports made or changed since it ended get their values from its solution, on
+                // the latest sample
+                Some(RunRequest::Criteria(_, r)) => {
+                    let others = r != reports;
+                    reports = r;
+                    (specs, probes, surface_specs) = report_specs(&reports);
+                    let changed = crate::surface_reports::Recorder::follow(&mut stats, &on, &reports, ctx.rho, &mut samples);
+                    let slots = crate::surface_reports::slots(&reports);
+                    let completed = samples.last_mut().filter(|s| slots.iter().flatten().any(|k| k.held(s).is_none())).map(|s| {
+                        let loads = solver.surface_loads();
+                        s.probes = probe_slots(&probes, &solver.sample(&specs));
+                        s.loads = load_slots(&surface_specs, &loads);
+                        if let (Some(r), Some(set)) = (stats.as_mut(), last.as_deref()) {
+                            let (values, notes) = r.complete(&s.surface_stats, solver.fields(), set, &loads);
+                            s.surface_stats.extend(values);
+                            notes.into_iter().for_each(|n| sink(RunEvent::Note(n)));
+                        }
+                        let system = crate::surface_reports::system_values(&reports, |q| pace.read(q, cells, wall));
+                        let new: Vec<(u64, f64)> = system.into_iter().filter(|(k, _)| !s.surface_stats.iter().any(|(x, _)| x == k)).collect();
+                        s.surface_stats.extend(new);
+                        s.clone()
+                    });
+                    if let Some((w, _)) = rec.as_mut().filter(|_| others || changed || completed.is_some()) {
+                        crate::surface_reports::rewrite_values(w, &reports, &columns, &samples, sink);
+                    }
+                    sink(RunEvent::Reports(if changed { samples.clone() } else { completed.into_iter().collect() }));
+                }
                 // how the residual plot scales the residuals comes with More
                 Some(RunRequest::More(m)) => {
                     let More { budget, stopping: st, reports: re, scenes: sc, numerics: nu, normalisation: no, reply } = *m;
                     take_numerics(solver.as_mut(), &mut numerics, nu, case, steps, sink);
                     (stopping, reports, read) = (applicable(&st, kind), re, no);
                     (specs, probes, surface_specs) = report_specs(&reports);
-                    crate::surface_reports::Recorder::follow(&mut stats, case, &reports, ctx.rho);
+                    crate::surface_reports::Recorder::follow(&mut stats, &on, &reports, ctx.rho, &mut samples);
                     if let Some(p) = pictures.as_mut() {
                         p.set_scenes(&sc, steps as u64, solver.time());
                     }

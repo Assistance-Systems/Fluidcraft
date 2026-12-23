@@ -252,15 +252,31 @@ impl Session {
     }
 
     /// Send the case's stopping criteria and reports to a running case, how its residual plot
-    /// scales the residuals (which its Residual limit reads), and its numerics.
+    /// scales the residuals (which its Residual limit reads), and its numerics. A finite-volume run
+    /// that has ended gives the reports made or changed since their values from its solution
+    /// ([`Session::await_reports`] waits for them).
     pub fn push_criteria(&self) {
-        if let Some(r) = self.run.as_ref().filter(|r| r.progress(|p| p.state.active())) {
-            // expression reports with the parameters' values
-            r.request(RunRequest::Criteria(self.case.stopping.clone(), self.case.reports_with_parameters()));
-            r.request(RunRequest::Scenes(self.case.scenes.clone()));
-            r.request(RunRequest::Normalisation(self.case.residual_normalisation()));
+        if let Some(r) = self.run.as_ref() {
+            let active = r.progress(|p| p.state.active());
+            if active || r.can_go_on() {
+                r.request(RunRequest::ReportsOn(Box::new(crate::run::ReportsOn::of(&self.case))));
+                // expression reports with the parameters' values
+                r.request(RunRequest::Criteria(self.case.stopping.clone(), self.case.reports_with_parameters()));
+            }
+            if active {
+                r.request(RunRequest::Scenes(self.case.scenes.clone()));
+                r.request(RunRequest::Normalisation(self.case.residual_normalisation()));
+            }
         }
         self.push_numerics();
+    }
+
+    /// Before a command reads the values of the case's reports: wait until a run that has ended
+    /// has given those made or changed since theirs.
+    pub fn await_reports(&self) {
+        if let Some(r) = self.run.as_ref() {
+            r.await_reports();
+        }
     }
 
     /// Send the case's finite-volume numerics to its run, as STAR-CCM+ takes a changed
@@ -546,6 +562,8 @@ impl Session {
         }
         // the run's fields are what scenes show from now on
         self.opened = None;
+        // what its reports are taken on may have been changed outside the commands
+        self.push_criteria();
         let r = self.run.as_ref().expect("a live solution");
         r.more(budget, self.case.stopping.clone(), self.case.reports_with_parameters(), self.case.scenes.clone(), self.case.solver.numerics.clone(), self.case.residual_normalisation())
     }

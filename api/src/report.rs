@@ -582,6 +582,8 @@ pub fn build(i: Inputs) -> Report {
     let kind = c.solver.method.run_kind();
     let steady = kind == RunKind::Steady;
     let mut goals = vec![];
+    // the reports made after the run: one value does not tell whether the run has settled
+    let mut made_after: Vec<String> = vec![];
     let mut plots = vec![];
     let mut run_info = RunInfo { state: t(i.lang, "not_run").into(), ..Default::default() };
     if let Some(r) = &i.run {
@@ -600,8 +602,11 @@ pub fn build(i: Inputs) -> Report {
             let reports = c.reports_with_parameters();
             let series = fluidcraft::reports::Series::new(&reports, r.samples, &ctx);
             // the values, and whether they have settled, as Studio's report table has them
-            let rows = crate::report_table::rows(&reports, r.samples, Some(&ctx), "", kind);
+            let mut rows = crate::report_table::rows(&reports, r.samples, Some(&ctx), "", kind);
             let going = r.state == "running";
+            // while the run goes, it is the first sample of a report added now
+            rows.iter_mut().for_each(|x| x.made_after &= !going);
+            made_after = rows.iter().filter(|x| x.made_after).map(|x| x.name.clone()).collect();
             // what the run was mostly made for comes first, as in Studio's answer; a report split by
             // surface has a row for each surface right under it
             let lead = crate::report_table::answer(c, &rows, going).map_or(vec![], |a| a.values);
@@ -668,7 +673,7 @@ pub fn build(i: Inputs) -> Report {
 
     // how far to trust it, by a rule that is printed with it
     let of_the_flow = |g: &&Goal| c.reports.by_name(&g.name).is_some_and(|r| !r.of_the_run());
-    let results: Vec<&Goal> = goals.iter().filter(|g| g.stats.latest.is_some() && of_the_flow(g)).collect();
+    let results: Vec<&Goal> = goals.iter().filter(|g| g.stats.latest.is_some() && of_the_flow(g) && !made_after.contains(&g.name)).collect();
     let (fidelity, notices) = trust(c, &run_info, &results, !i.uncertainty.is_empty(), nb);
 
     // advice set aside on purpose, by the rule's own title
@@ -729,6 +734,13 @@ fn standing(rep: &fluidcraft::case::Report, r: &Row, going: bool, kind: RunKind,
         Some(Trend::Changing) if r.moves.is_none_or(|m| m > ConvergenceRule::default().yellow) => Light::Red,
         Some(_) => Light::Yellow,
         None if constant(r) => return say(Light::Green, words("constant", "konstant"), words("The same at every step.", "Den samme i hvert steg.")),
+        None if r.made_after => {
+            let (en, no) = (
+                "Made or changed after the run: this is its value in the flow the run ended with.",
+                "Laget eller endret etter kjøringen: dette er verdien i strømningen kjøringen sluttet med.",
+            );
+            return say(Light::Grey, words("made after the run", "laget etter kjøringen"), words(en, no));
+        }
         None => {
             return say(Light::Grey, words("too few steps", "for få steg"), words("Too few steps to tell whether it has settled.", "For få steg til å si om den har satt seg."))
         }
