@@ -14,7 +14,7 @@ use crate::field::{Bc, ScalarField};
 use crate::ops;
 use crate::solve::{self, Controls};
 use crate::{grad, FvMesh, V3};
-use fluidcraft_mesh::geom::{dot, norm};
+use fluidcraft_mesh::geom::{dot, norm, sub};
 use std::sync::Arc;
 
 /// Log-law intercept B (u+ = ln(y+)/κ + B) of Spalding's wall law.
@@ -114,9 +114,18 @@ pub enum WallTreatment {
 }
 
 /// Distance from each cell centre to the nearest wall face of `walls` (patch indices), from a
-/// Poisson equation (Tucker 2003), with the exact normal distance in the cells next to walls.
+/// Poisson equation (Tucker 2003), with the exact normal distance in the cells next to walls;
+/// [`NO_WALL`] everywhere without walls.
+///
+/// In a stack of crushed cells the equation can come out below zero, where it says nothing of the
+/// distance. Such a cell gets the length of the shortest way from cell to cell to one that has
+/// a distance. It used to get 1e-300 m, and one cell with that left the whole Spalart–Allmaras
+/// equation, whose destruction goes like 1/d², without a solution.
 pub fn wall_distance(m: &FvMesh, walls: &[usize]) -> Vec<f64> {
     let n = m.n_cells();
+    if walls.is_empty() {
+        return vec![NO_WALL; n];
+    }
     let mut phi = ScalarField::uniform(m, "wall distance", 0.0, Bc::ZeroGradient);
     for &k in walls {
         phi.bcs[k] = Bc::Fixed;
@@ -142,9 +151,11 @@ pub fn wall_distance(m: &FvMesh, walls: &[usize]) -> Vec<f64> {
     let mut d: Vec<f64> = (0..n)
         .map(|c| {
             let gg = dot(g[c], g[c]);
-            ((gg + 2.0 * phi.cells[c].max(0.0)).sqrt() - gg.sqrt()).max(1e-300)
+            (gg + 2.0 * phi.cells[c].max(0.0)).sqrt() - gg.sqrt()
         })
+        .map(|d| if d > 0.0 { d } else { NO_WALL })
         .collect();
+    let none: Vec<usize> = (0..n).filter(|&c| d[c] == NO_WALL).collect();
     let sf = m.mesh.face_areas();
     let own = m.mesh.owner();
     for &k in walls {
@@ -154,8 +165,29 @@ pub fn wall_distance(m: &FvMesh, walls: &[usize]) -> Vec<f64> {
             d[c] = d[c].min(dn.abs());
         }
     }
+    by_the_shortest_way(m, &none, &mut d);
     d
 }
+
+/// Give each cell of `none` the length of the shortest way from cell to cell to one with a
+/// distance in `d`, or leave it its own if that is shorter.
+fn by_the_shortest_way(m: &FvMesh, none: &[usize], d: &mut [f64]) {
+    let (own, nei, x) = (m.mesh.owner(), m.mesh.neighbour(), m.mesh.cell_centres());
+    let mut shorter = !none.is_empty();
+    while shorter {
+        shorter = false;
+        for &c in none {
+            let inner = m.mesh.cell_faces(c).iter().filter(|&&f| f < m.n_internal());
+            let way = inner.map(|&f| own[f] + nei[f] - c).map(|o| d[o] + norm(sub(x[o], x[c]))).fold(d[c], f64::min);
+            shorter |= way < d[c];
+            d[c] = way;
+        }
+    }
+}
+
+/// The wall distance where there is no wall, m: so far off that no wall is felt, with a square that
+/// 32-bit numbers hold.
+pub const NO_WALL: f64 = 1e15;
 
 /// One wall face with its owner cell.
 #[derive(Clone, Copy, Debug)]
@@ -474,6 +506,24 @@ mod tests {
                 "y+ {yp}"
             );
         }
+    }
+
+    /// A stack of crushed cells whose distance the equation did not give: only the cell on the wall has one.
+    #[test]
+    fn cells_without_a_distance_get_the_way_to_the_wall() {
+        let mesh = fluidcraft_mesh::block::BlockMesh::new([3, 3, 12], [0.0; 3], [0.15, 0.15, 0.4]).grading([1.0, 1.0, 1e4]).build().unwrap();
+        let m = FvMesh::new(mesh);
+        let height: Vec<f64> = m.mesh.cell_centres().iter().map(|x| x[2]).collect();
+        // the stack in the middle, without its lowest cell
+        let none: Vec<usize> = (1..12).map(|k| 4 + 9 * k).collect();
+        let mut d = height.clone();
+        none.iter().for_each(|&c| d[c] = NO_WALL);
+        by_the_shortest_way(&m, &none, &mut d);
+        for (c, (d, h)) in d.iter().zip(&height).enumerate() {
+            assert!((d / h - 1.0).abs() < 1e-9, "cell {c}: {d} m, {h} m above the wall");
+        }
+        // and without any wall there is none to be near
+        assert!(wall_distance(&m, &[]).iter().all(|d| *d == NO_WALL));
     }
 
     /// In a closed box whose cells grow from three sides to the others: a wall is only let go where another is nearer.

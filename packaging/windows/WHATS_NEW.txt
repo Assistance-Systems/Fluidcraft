@@ -32,6 +32,8 @@ Rerun finite-volume cases on automated meshes from 0.12.0 or earlier.
   little less friction on a flat plate than before (0.6 to 0.8 %).
 - A part that stands on the ground could get a drag far too high, or one that
   means nothing, most of all on rough ground.
+- A run whose turbulence cannot be solved stops with a message. With
+  Spalart-Allmaras on a car it went on without turbulence and gave an answer.
 - Parts that overlap are one solid, and a part too thin for the mesh is named.
 - A grid that does not fit in memory and a damaged mesh or STL file give a
   message instead of closing the program. A failed save keeps the old case

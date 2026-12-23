@@ -12,10 +12,12 @@ mod common;
 
 use common::backstep;
 use common::{tmr_freestream, tmr_mesh, NU};
+use fluidcraft_case::solver::{step_coupled, Solver};
 use fluidcraft_fv::gpu::{self, FvDevice, FvKernels, GpuContext, GpuGeom, GpuMesh, GpuSimple, GpuSimpleOptions, Kernels, Precision};
 use fluidcraft_fv::ops::TimeScheme;
 use fluidcraft_fv::simple::{FlowBc, Residuals, Settings, Simple, StepReport};
 use fluidcraft_fv::solve::{self, AmgSettings, Controls, SymSolver};
+use fluidcraft_fv::solver::FvSolver;
 use fluidcraft_fv::turbulence::{self, Inflow, Model, WallTreatment};
 use fluidcraft_fv::FvMesh;
 use fluidcraft_mesh::block::BlockMesh;
@@ -601,6 +603,31 @@ fn a_transient_run_goes_from_the_device_to_the_cpu_and_back() {
         g2.step(outer, 0.0).unwrap();
     }
     let _ = g2;
+}
+
+/// A run whose ν̃ equation has no solution stops with the error it has on the CPU (`sanity.rs`): the device's flow goes on without it too.
+#[test]
+fn an_equation_without_a_solution_stops_the_run_on_the_device() {
+    let Some(_ctx) = device() else { return };
+    let setup = serde_json::from_value(serde_json::json!({
+        "materials": [{"name": "Air", "density": 1.0, "viscosity": 1e-4}],
+        "physics": [{"name": "Air", "phases": {"type": "single", "material": "Air"}, "time": "steady", "turbulence": "spalart_allmaras",
+                     "gravity": null, "initial": {"type": "uniform", "velocity": [1.0, 0.0, 0.0]}}],
+        "regions": [{"name": "Duct", "physics": "Air",
+                     "domain": {"upstream": 1.0, "downstream": 1.0, "sides": 1.0, "above": 1.0, "below": 1.0},
+                     "boundaries": [
+            {"name": "In", "surfaces": ["inlet"], "type": "inlet", "speed": 1.0, "direction": [1.0, 0.0, 0.0]},
+            {"name": "Out", "surfaces": ["outlet"], "type": "outlet", "pressure": 0.0},
+            {"name": "Walls", "surfaces": ["floor", "side"], "type": "wall"},
+            {"name": "Middle", "surfaces": ["top", "mid"], "type": "symmetry"}]}]
+    }))
+    .unwrap();
+    let mut s = FvSolver::new(&setup, "Duct", quarter_duct(12, 8, 0.0, WallTreatment::AllYPlus).m.mesh).unwrap();
+    s.use_gpu(false, true).unwrap();
+    s.flow.turbulence.as_mut().unwrap().y[300] = 1e-300;
+    let e = step_coupled(&mut s, &mut [], 1.0, 1, 0.0).unwrap_err();
+    assert!(s.gpu_active(), "the run went back to the CPU: {:?}", s.take_device_note());
+    assert_eq!(e.message, "the turbulence diverged: the equation for nu_tilde has no solution");
 }
 
 // ---- what the device has, and what it does not -----------------------------------------------------

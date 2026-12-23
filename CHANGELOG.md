@@ -263,6 +263,10 @@ format or the command layer. The Windows package carries the newest version's no
   them. A cell on two walls takes its turbulence from the nearest, with every model, on the CPU and the GPU. The same holds where the layers
   end on any other side of the wind tunnel, and where crushed layers end on a heated part: a car had surface temperatures from −460 000 to
   1 400 000 K. All other runs give what they gave.
+- **A turbulence equation without a solution stops the run.** The run went on without its turbulence and gave an answer, with no warning. A
+  simple car with Spalart–Allmaras on the default mesh did so: a few crushed cells at its corners had a wall distance of zero, because the
+  equation that gives the distance can come out below zero there. They now get the length of the way to the wall, and the car has a drag
+  coefficient of 0.68, where k-ω SST gives 0.65. Without any wall the distance is no longer solved for, which took 7 s for 16 000 cells.
 - **Standard and RNG k-ε start without runaway turbulence.** Their dissipation followed the turbulence one iteration late, so where a run
   starts the eddy viscosity could grow to 10⁹ times the viscosity of the air, with jets of 1178 m/s round a car in a wind of 30 m/s. The
   dissipation now goes with the turbulence it belongs to. Flows that had settled are the same (speeds within 2·10⁻⁵, both models come to
