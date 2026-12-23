@@ -24,7 +24,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **The cells a mesh will have are estimated from the mesher's own grid**: within 30 % on the six parts measured, at Draft and Standard. On a slender part the old estimate was seven times too low.
 - The advice after a run agrees with its answer. A Draft that has settled is sent on to Standard and not told off for its residuals, a small side force that still moves does not hold back a settled drag, and a run you stop during its start-up is not judged at all.
 - A lattice run has at least 100 points in its plots, however fast the graphics card is. A short one was a handful of points, too few to tell whether its answer had settled.
-- **A run opens on a picture with the part in it.** For a car on the ground that is the section from the side. The one from above, which a run always opened on, lies in the air over the car.
+- **A run opens on a picture with the part in it**: the case's own first picture, as the examples have, else a section through the part. For a car on the ground that is the section from the side. The one from above, which a run always opened on, lies in the air over the car. A picture or a plot of the run that is already in front stays there.
 - A run that has ended by itself reads "iteration 250", not "250 / 500 (50 %)", and has the number of its result folder everywhere in Studio.
 - Text fields, lists and buttons have an edge in light mode, where a field was white on white.
 - **Import STL…** is now called **Import part…**, as it takes 3MF and STEP files too.

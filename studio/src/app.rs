@@ -1551,6 +1551,10 @@ impl Studio {
             fix: None,
             sent: (self.session.case.stopping.clone(), self.session.case.reports.clone(), self.session.case.scenes.clone()),
         });
+        // the picture or plot in front stays there; from the geometry or the mesh a picture opens
+        if self.tabs.get(self.active).is_some_and(|n| n.shows_a_run(&self.session.case)) {
+            return;
+        }
         if let Some(sc) = fluidcraft_api::scenes::live_scene(&self.session.case, self.session.part.as_ref().map(|p| p.size)) {
             let n = NodeId::obj(Kind::Scene, &sc.name);
             self.open_tab(n);
