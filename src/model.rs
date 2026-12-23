@@ -352,6 +352,22 @@ fn follow_surfaces(setup: &mut Setup, old: &mut Setup, fresh: &Setup) {
     }
 }
 
+/// How the flow starts is the template's also in a physics you changed (its models, its fluid) or
+/// gave another name, unless you set the start itself: it follows the tunnel's speed, as the
+/// inlet's speed does. A run at 1 m/s that started at the 10 m/s the tunnel had before diverged.
+/// What else you changed in it stays, and is a conflict as before.
+fn follow_start(setup: &mut Setup, old: &Setup, fresh: &Setup) {
+    for f in fresh.physics.iter() {
+        let Some(was) = old.physics.by_name(&f.name) else { continue };
+        let named = || setup.regions.get(0).filter(|r| from_tunnel(&r.provenance)).and_then(|r| setup.physics.find(&r.physics));
+        let Some(i) = setup.physics.find(&f.name).or_else(named) else { continue };
+        let p = &mut setup.physics.0[i];
+        if p.initial == was.initial {
+            p.initial = f.initial.clone();
+        }
+    }
+}
+
 /// The settings of `o` the wind-tunnel template makes the setup from, the others at their
 /// defaults: what a case keeps as the inputs its setup was last built from. A setting the
 /// template does not use (the grid, the collision model) so leaves no trace there: changed and
@@ -517,20 +533,6 @@ fn named_as(s: &mut Setup, now: &Setup) {
     if now.physics.find(&physics.name).is_none() {
         physics.name = r.physics.clone();
         region.physics = r.physics.clone();
-    }
-}
-
-/// How the flow starts is the template's also in a physics you changed (its models, its fluid),
-/// unless you set the start itself: it follows the tunnel's speed, as the inlet's speed does, and
-/// stands still when the fluid goes inside the parts. A run at 1 m/s that started at the 10 m/s the
-/// tunnel had before diverged. What else you changed in it stays, and is a conflict as before.
-fn follow_start(setup: &mut Setup, old: &Setup, fresh: &Setup) {
-    for f in fresh.physics.iter() {
-        let (Some(i), Some(was)) = (setup.physics.find(&f.name), old.physics.by_name(&f.name)) else { continue };
-        let p = &mut setup.physics.0[i];
-        if p.initial == was.initial {
-            p.initial = f.initial.clone();
-        }
     }
 }
 
@@ -1455,8 +1457,8 @@ mod tests {
     }
 
     /// The flow starts at the tunnel's speed also when you changed the physics first (its
-    /// turbulence, its fluid, in the same command as the speed): it started at the speed the
-    /// tunnel had before. A start of your own stays, and is told of.
+    /// turbulence, its fluid, in the same command as the speed, its name): it started at the speed
+    /// the tunnel had before. A start of your own stays, and is told of.
     #[test]
     fn the_start_follows_the_tunnel_speed_in_a_physics_you_changed() {
         let physics = |initial: Option<Initial>, fluid: Option<&str>, turbulence| SetupEdit::SetPhysics {
@@ -1485,6 +1487,13 @@ mod tests {
         c.set_free_stream_speed(1.0);
         c.sync_setup();
         assert_eq!((start(&c), c.tunnel_material().map(|m| m.name)), (along(1.0), Some("Water".into())));
+        // under a name of your own
+        let mut named = c.clone();
+        named.setup.physics.0[0].name = "Sea".into();
+        named.setup.regions.0[0].physics = "Sea".into();
+        named.set_free_stream_speed(3.0);
+        named.sync_setup();
+        assert_eq!((start(&named), named.setup.physics.len()), (along(3.0), 1));
         // a start of your own
         c.setup.apply(physics(Some(along(0.5)), None, None)).unwrap();
         c.set_free_stream_speed(2.0);

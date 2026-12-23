@@ -165,39 +165,19 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **Generate mesh** right after **Cancel** makes the mesh. It joined the one that was being cancelled, and ended with it.
 - "Run failed" no longer stands in the corner of the window while the next run goes.
 - Every value is in sight in the property panels at the width Studio starts with. That width is now up to 330 points instead of 290 where the window has it, room for the names of a new case's models. Many ended outside the panel: those beside a long label, such as "Quadratic constitutive relation (QCR)", the last ones of a row with several fields, and most of the mesh's quality table, which was almost four times as wide as the panel. What has no room beside the rest now goes on below it, a long choice takes two lines, and an empty field shows the whole of what applies instead.
-- **Reports below one that is split by surface keep their own numbers.** With *a value for each surface* ticked on a force over two surfaces or more, every report below it in the list had another one's numbers in the HTML report, the CSV file of the reports, `report.history`, parameter studies and grid uncertainty: the lift of two balls was 1.6e-6 N, the drag of the first ball, where it is -4.7e-8 N. The Report values table, the plots and the run's own files were right. The CSV file and `report.history` now also have a column for each surface.
 - **A case that an agent opens shows the solution it was saved with**, as one you open yourself does, and so does a case recovered after a crash. Its scenes said "Run the case" until the next run.
 - The saved states of a steady run are told by their iteration, "iteration 448". The time bar, the list of saved states and the output window said "step 448, t = 448.0000 s", about a run that has no time, and an XY plot of them had "step 448" for a name. How often it saves its fields or a picture is set in iterations too, with no choice of simulated time.
 - A row of a property panel that takes several lines no longer lies over the row below it. The cell size under *Refine the mesh here* in a physics zone and the last of a region's boundaries were hidden that way. A box's size in *Parts* has its unit once, not twice ("0.2 m m").
 - The report on how long a run took, or how much memory, is not told that it "has not settled" and needs a longer run.
 - **Pictures no longer show speeds that no cell has.** In a cell squeezed thin at a wall, the value at its corners could end far outside those around it. The first picture of a car in a wind of 30 m/s had a scale up to 6200 m/s, and so was one flat blue, while no cell was above 39. Probes, streamlines and exported tables near walls used the same values. y⁺ on a surface now stays within what the cells there have; it could read three times too high. In a fin or a plate one cell thick, the two faces were drawn as if the value changed much between them: a heat sink whose metal differed by 0.25 K from cell to cell had spots 7 K off. `grad(...)` in a field function was as wrong there.
-- **A wind tunnel you gave another name still follows its speed and its parts.** After its region *Tunnel* was renamed, a new speed (`case.set`, a parameter, a study) never reached the inlet: a finite-volume run went on at the old speed, and its drag coefficient was worked out with the new one. A part added after it was not on the parts' wall, and one deleted stayed there.
 - **A report on a solid or on the whole region is one the case knows.** Asked how hot a chip gets, or for the mean speed in the wind tunnel, Studio said "the case has no boundary, derived part or mesh surface called …", also about the reports its own *Volume* menu makes. A solid that conducts heat can now be picked under *Regions and parts*, and *Mass* takes the density of its material, not the fluid's. The reports and histograms follow a region or a solid that gets another name, and with a free surface they have values too.
 - A case you open for the first time, or make anew, starts with a view of its parts. The plots and quick pictures that were open for the case before stayed as tabs, with nothing in them.
 - The cards on the start page go on below where the window ends, three examples to a row where the window has room for them. All the examples stood in one row, and those that had no room were out of sight. **New case…** and **Open case…** now stand above them, in sight however many examples there are, and so do the cases you used last and work recovered after a crash, which were at the bottom of the page.
 - A line of text on a picture no longer lies over the title when the picture is saved, nor under the colour bar on the screen. It goes below the title and above the bar, and a light panel behind it makes it readable over a part, as in saved pictures.
-- **A building in a wind profile gets the k-ω SST model, not a transition model.** FluidCraft's own choice of turbulence model, and its advice on yours, took the 1 % turbulence of a smooth stream, which a wind profile does not use: the wind over open land has 11 %. The transition model also asked for a much finer mesh at the walls. A case whose model you picked keeps it.
 - What a run says about the first cells at the wall goes by the parts, not by the road under them. A moving road has cells as large as the air around it and no layer to make thinner, and it alone could give a car's run "make the first prism layer thinner".
 - **A report on a plane you move follows it.** It kept the values from where the plane was when the run started, also when the run went on. Undo brings back the plane and its values from there. A report on a field function you change follows that too.
 - A point probe or a force on named surfaces that you add while a run goes is kept with the run. When the case was opened again, it had no values.
-- **An agent that picks the CPU or the GPU keeps the case's solver.** `case.set {device}` on a finite-volume case, as new cases are, changed its solver to the lattice Boltzmann one without a word.
 - **`--help` after a command shows that command's options.** `fluidcraft validate sphere --help` started the calculation instead, `fluidcraft run case.fluidcraft.toml --help` the run, and `fluidcraft tunnel --help` looked for a part of that name. The help on `tunnel` now has the units of its options too.
-- Physics zones stay in a wind tunnel when its speed, fluid or part changes. Porous media, fans, propellers and
-  nets that a command had put there vanished without a word.
-- A case file no longer names the folder it was made in when its part lies beside it. It gave the part's full path
-  in `[[setup.parts]]`, so a case you passed on told where on your computer it had been.
-- The flow starts at the wind tunnel's speed also when you picked the turbulence model or the fluid first, gave the
-  physics a name of your own, or changed the fluid and the speed in one command. The starting velocity stayed at the
-  speed before the change, 10 m/s in a new case, so water at 1 m/s started ten times too fast, which made a run
-  through a pipe bend diverge. A starting velocity you set yourself stays.
-- The drag of a building, a vehicle or another part that stands on the ground is no longer several times too high
-  where its wall layers meet the ground at a slant, as they do when the mesh lets the wall slope over the lowest cells.
-  The wall law read the wind on the ground from outside those thin cells, at up to 1600 m/s in a wind of 8 m/s, and
-  made turbulence to match. A block on rough ground had a drag coefficient of 2.55 and has 1.06 now. Nothing warned
-  of it. The same goes for wall layers that end at a slant on any other boundary; all other runs give what they gave.
-- Pictures of a part that conducts heat are no longer flecked. The part's surface was drawn twice in the same place, from the
-  air's side and from its own: now once, in the colours of the solid where it has the field (the temperature), and of the
-  fluid where it does not (the pressure). Streamlines seeded on such a part all start in the fluid.
 
 ## [0.13.0] – 2026-12-22
 
@@ -431,10 +411,24 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   Boltzmann solver stay clear of the domain's sides, the floor included, and only the finest has
   the part in it. A part on the floor, such as buildings on their ground, lay under it: the run
   went on with no drag and the wind as if nothing stood there. Preflight and the run now say so.
+- **Physics zones stay in a wind tunnel when its speed, fluid or part changes.** Porous media, fans, propellers and nets that a
+  command had put there vanished without a word, and the run went on without them.
+- **A run starts at the wind tunnel's speed** also when you picked the turbulence model or the fluid first, gave the physics a name of
+  your own, or changed the fluid and the speed in one command. The starting velocity stayed at the speed before the change, 10 m/s in a
+  new case, so water at 1 m/s started ten times too fast, which can make a run diverge. A starting velocity you set yourself stays.
+- **A case file no longer names the folder it was made in** when its part lies beside it. It gave the part's full path in
+  `[[setup.parts]]`, so a case you passed on told where on your computer it had been.
+- **Pictures of a part that conducts heat are no longer flecked.** The part's surface was drawn twice in the same place, from the air's
+  side and from its own: now once, in the colours of the solid where it has the field (the temperature), and of the fluid where it does
+  not (the pressure). Streamlines seeded on such a part all start in the fluid.
 - **A restart of a transient run with the density-based solver continues with the right Runge–Kutta step count.** The checkpoint stored the number of time steps the run had taken
   where the solver's count of Runge–Kutta steps belongs, so a restarted transient run (and a transient case read from a checkpoint) started its count from the wrong number and was not the run it
   continued. The checkpoint now carries both (older checkpoints are read as before). The new test `a_transient_case_runs_the_sod_shock_tube_through_the_solver_contract`
   (Sod's shock tube through the case solver: density L1 error 0.0052, the plateaus within 0.02 %, mass conserved to 4·10⁻¹⁵) checks the restart bit for bit.
+- **Reports below one that is split by surface keep their own numbers.** With *a value for each surface* ticked on a force over two surfaces or more, every report below it in the list had another one's numbers in the HTML report, the CSV file of their history (`export.forces`), `report.history`, parameter studies and grid uncertainty: the lift of two balls was 1.6e-6 N, the drag of the first ball, where it is -4.7e-8 N. A run from the command line ended with no number for them, or another one's. The Report values table and the plots in Studio were right.
+- **A wind tunnel you gave another name still follows its speed and its parts.** After its region *Tunnel* was renamed, a new speed (`case.set`, a parameter, a study) never reached the inlet: a finite-volume run went on at the old speed, and its drag coefficient was worked out with the new one. A part added after it was not on the parts' wall, and one deleted stayed there.
+- **A building in a wind profile gets the k-ω SST model, not a transition model.** FluidCraft's own choice of turbulence model, and its advice on yours, took the 1 % turbulence of a smooth stream, which a wind profile does not use: the wind over open land has 11 %. The transition model also asked for a much finer mesh at the walls. A case whose model you picked keeps it.
+- **An agent that picks the CPU or the GPU keeps the case's solver.** `case.set {device}` on a finite-volume case, as new cases are, changed its solver to the lattice Boltzmann one without a word.
 
 ## [0.12.0] – 2026-12-19
 

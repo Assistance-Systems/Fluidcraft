@@ -2793,4 +2793,39 @@ mod tests {
         assert!(pre.u_lat < U_LAT, "{}", pre.u_lat);
         assert!(pre.tau >= PRECURSOR_MIN_TAU - 1e-6, "{}", pre.tau);
     }
+
+    /// The reports after one that is split by surface keep their own values in the file of forces
+    /// and in what the run ends with, though the run also has a value for each of its surfaces.
+    #[test]
+    fn reports_after_one_split_by_surface_are_their_own() {
+        use crate::case::{Case, Report, ReportKind, SolverMethod};
+        let out = std::env::temp_dir().join(format!("fluidcraft-split-by-surface-{}", std::process::id()));
+        let part = crate::parts::Part {
+            name: "Crate".into(),
+            source: crate::parts::PartSource::Box { size: [1.0; 3] },
+            placement: Default::default(),
+            surface_ops: vec![],
+            feature_angle: crate::parts::auto_feature_angle(),
+        };
+        let mut c = Case::from_tunnel(TunnelOpts { parts: vec![part], cells: 8, flow_throughs: 0.05, out: out.clone(), ..Default::default() });
+        if let SolverMethod::Lbm { gpu, .. } = &mut c.solver.method {
+            *gpu = false;
+        }
+        let x = [1.0, 0.0, 0.0];
+        let split = Report { per_surface: true, ..Report::force("Drag by surface", x) };
+        let mean = ReportKind::Statistic { of: "Drag".into(), statistic: crate::reports::SampleStat::Mean, window: Default::default(), unit: "N".into() };
+        c.reports = [split, Report::force("Drag", x), Report::new("Mean drag", mean)].into_iter().collect();
+        assert!(c.breakdown_surfaces(c.reports.get(0).unwrap()).len() > 1, "{:?}", c.report_surfaces());
+        let r = run_from(&c, None).unwrap();
+        let v = |n: &str| r.reports.iter().find(|x| x.0 == n).unwrap().1;
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-5 * b.abs();
+        assert!(r.force[0] != 0.0 && close(v("Drag"), r.force[0]), "{:?} against a drag of {}", r.reports, r.force[0]);
+        // the statistic comes from every sample so far: at the first, the drag itself
+        let csv = fs::read_to_string(out.join("forces.csv")).unwrap();
+        let mut lines = csv.lines().map(|l| l.split(',').collect::<Vec<_>>());
+        let (head, first) = (lines.next().unwrap(), lines.next().unwrap());
+        let at = |n: &str| first[head.iter().position(|h| *h == n).unwrap()].parse::<f64>().unwrap();
+        assert!(close(at("Mean drag"), at("Drag")), "{head:?} {first:?}");
+        let _ = fs::remove_dir_all(&out);
+    }
 }
