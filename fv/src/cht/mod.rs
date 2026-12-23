@@ -5,6 +5,8 @@
 //! * [`solid`]   – conduction in a solid on its own mesh ([`SolidRegion`])
 //! * [`mapping`] – overlap areas between the fluid's wall faces and a solid's boundary faces,
 //!   which need not match ([`mapping::Overlap`])
+//! * [`contact`] – solids that touch each other: where, and the solve of them together
+//!   ([`contact::Contact`])
 //! * [`case`]    – the solids of a case ([`fluidcraft_case::solid`]) built for a fluid run
 //!
 //! **Coupling.** Each fluid–solid face pair (fluid face i, solid face j, overlap area A_ij)
@@ -42,9 +44,11 @@
 //! (ρ c_p t per unit area) and makes (q''' t). Heat goes through the wall, not along it.
 
 pub mod case;
+pub mod contact;
 pub mod mapping;
 pub mod solid;
 
+pub use contact::Contact;
 pub use solid::{SolidBc, SolidRegion};
 
 use crate::ops::{ddt_coefficients, TimeScheme};
@@ -52,7 +56,7 @@ use crate::simple::Simple;
 use crate::{grad, FvMesh, V3};
 use fluidcraft_case::checkpoint::{CheckpointError, Reader, Writer};
 use fluidcraft_mesh::geom::{dot, norm, scale, sub};
-use mapping::{Overlap, Polygon};
+use mapping::{Overlap, Polygon, Reach, Side};
 
 /// One fluid–solid interface: the fluid's wall faces and a solid's boundary faces on one surface.
 #[derive(Clone, Debug)]
@@ -164,12 +168,38 @@ impl ThinWall {
 pub struct Cht {
     pub solids: Vec<SolidRegion>,
     pub interfaces: Vec<Interface>,
+    /// Where the solids touch each other ([`Cht::connect`]).
+    pub contacts: Vec<Contact>,
+    /// The solids that pass heat to each other, solved together.
+    groups: Vec<contact::Group>,
     pub thin_walls: Vec<ThinWall>,
     /// ρ c_p of the fluid, J/(m³·K): the fluid's kinematic heat fluxes times this are W/m².
     pub rho_cp: f64,
     /// Index of the fluid's temperature among its scalars.
     pub scalar: usize,
     time: Option<(f64, TimeScheme)>,
+}
+
+/// What [`Cht::connect`] found.
+#[derive(Clone, Debug, Default)]
+pub struct Connected {
+    /// The contacts, and the solids that touch nothing somewhere, in words.
+    pub notes: Vec<String>,
+    /// For each solid whether what its faces touch was found anew: another solid touches it, it
+    /// has a condition for the outside, or the fluid is inside the parts. What
+    /// [`Cht::add_solid`] noted of its faces does not hold for such a solid.
+    pub anew: Vec<bool>,
+}
+
+/// An area in the unit it reads best in.
+fn area_text(a: f64) -> String {
+    let (v, unit) = match a {
+        a if a < 1e-4 => (a * 1e6, "mm²"),
+        a if a < 0.1 => (a * 1e4, "cm²"),
+        a => (a, "m²"),
+    };
+    let decimals = (2 - v.max(1e-9).log10().floor() as i32).clamp(0, 3) as usize;
+    format!("{v:.decimals$} {unit}")
 }
 
 /// The polygons of faces `faces` of a mesh.
@@ -197,6 +227,8 @@ impl Cht {
         Cht {
             solids: vec![],
             interfaces: vec![],
+            contacts: vec![],
+            groups: vec![],
             thin_walls: vec![],
             rho_cp,
             scalar,
@@ -268,6 +300,79 @@ impl Cht {
         }
         self.solids.push(s);
         Ok(notes)
+    }
+
+    /// Find where the solids touch each other, once all are added, and let them pass heat there:
+    /// `joint` gives the thermal resistance between two solids (their names), m²·K/W, zero for a
+    /// perfect contact and infinite for one that no heat crosses. A solid that touches another has
+    /// its faces shared out between the fluid and the other solid; so has one with a condition for
+    /// the outside ([`SolidRegion::outside`]), which then holds where nothing touches it.
+    /// Solids of which neither is true stay as [`Cht::add_solid`] made them.
+    pub fn connect(
+        &mut self,
+        flow: &Simple,
+        joint: &dyn Fn(&str, &str) -> f64,
+    ) -> Result<Connected, String> {
+        let n = self.solids.len();
+        let open: Vec<contact::Open> = self.solids.iter().map(contact::Open::of).collect();
+        // (with the fluid inside the parts a wall has two sides, and the ends between them)
+        let exposed: Vec<bool> = self
+            .solids
+            .iter()
+            .map(|s| flow.m.inside || !matches!(s.outside, SolidBc::Adiabatic | SolidBc::Interface))
+            .collect();
+        let look: Vec<bool> = (0..n)
+            .map(|k| exposed[k] || (0..n).any(|o| o != k && contact::near(&open[k], &open[o])))
+            .collect();
+        // the fluid's wall on each open patch of the solids to look at: its interface and its faces
+        let walls: Vec<Vec<Option<(usize, Side)>>> = (0..n)
+            .map(|k| {
+                let wall = |&(patch, _): &(usize, std::ops::Range<usize>)| {
+                    let name = &self.solids[k].m.mesh.patches()[patch].name;
+                    let i = self.interfaces.iter().position(|i| i.solid == k && i.name == *name)?;
+                    Some((i, Side::new(polygons(&flow.m, &self.interfaces[i].fluid_faces))))
+                };
+                if look[k] { open[k].patches.iter().map(wall).collect() } else { vec![] }
+            })
+            .collect();
+        let touched: Vec<contact::Touched> =
+            (0..n).map(|k| if look[k] { contact::touched(k, &open, &walls[k]) } else { contact::Touched::nothing(n) }).collect();
+        let solids = &self.solids;
+        self.contacts = contact::contacts(solids, &open, &touched, &|a, b| joint(&solids[a].name, &solids[b].name));
+        let anew: Vec<bool> = (0..n)
+            .map(|k| exposed[k] || self.contacts.iter().any(|c| c.solids.contains(&k)))
+            .collect();
+        let mut notes: Vec<String> = self.contacts.iter().map(|c| c.describe(&self.solids)).collect();
+        for k in (0..n).filter(|&k| anew[k]) {
+            for (p, (_, range)) in open[k].patches.iter().enumerate() {
+                let Some((i, wall)) = &walls[k][p] else { continue };
+                // the fluid's faces give all they have to the nearest faces of the solid, whose own
+                // samples say which of them have the fluid in front
+                let faces = Side::new(polygons(&self.solids[k].m, &open[k].faces[range.clone()]));
+                let reach = Reach { far: 2.0 * (wall.size + faces.size), aside: f64::INFINITY, normals: contact::ONE_SURFACE };
+                let given = mapping::shares(wall, 0..wall.areas.len(), &[(&faces, reach)], 1);
+                let lost = given.bare.iter().sum::<f64>() / wall.areas.iter().sum::<f64>().max(1e-300);
+                let it = &mut self.interfaces[*i];
+                it.overlap = Overlap::of_shares(&given.with[0], &touched[k].fluid[p], wall.areas.clone(), faces.areas.clone());
+                it.overlap.unmatched_a = lost;
+                it.flows = vec![0.0; it.overlap.pairs.len()];
+                if lost > 0.01 {
+                    notes.push(format!("solid {}: {:.0}% of the fluid's faces on {} found no face on the other side; they exchange no heat", self.solids[k].name, 100.0 * lost, it.name));
+                }
+            }
+            let s = &mut self.solids[k];
+            s.expose(&open[k].faces, &touched[k].bare);
+            let (bare, all) = (s.bare_area(), open[k].side.areas.iter().sum::<f64>().max(1e-300));
+            let share = 100.0 * bare / all;
+            notes.extend(match s.outside {
+                SolidBc::Adiabatic | SolidBc::Interface if share >= 1.0 => Some(format!("solid {}: {share:.0}% of its surface ({}) touches neither the fluid nor another solid; no heat crosses it there", s.name, area_text(bare))),
+                SolidBc::Adiabatic | SolidBc::Interface => None,
+                _ if bare > 0.0 => Some(format!("solid {}: the condition for its outside holds on {share:.0}% of its surface ({})", s.name, area_text(bare))),
+                _ => Some(format!("solid {}: the condition for its outside holds nowhere, as every face touches the fluid or another solid", s.name)),
+            });
+        }
+        self.groups = contact::groups(&self.solids, &self.contacts)?;
+        Ok(Connected { notes, anew })
     }
 
     /// Add a thin wall of `thickness` (m) on the fluid's wall `patches`, starting at `initial`
@@ -406,18 +511,24 @@ impl Cht {
             }
         }
         let mut worst: f64 = 0.0;
-        for (s, sum) in self.solids.iter_mut().zip(sums) {
+        for (k, (s, sum)) in self.solids.iter_mut().zip(sums).enumerate() {
             for (f, (c, ct)) in sum {
                 s.set_coupling(f, c, ct);
             }
-            worst = worst.max(s.solve(2));
+            if !self.groups.iter().any(|g| g.solids.contains(&k)) {
+                worst = worst.max(s.solve(2));
+            }
+        }
+        for g in &self.groups {
+            worst = worst.max(g.solve(&mut self.solids, &self.contacts, 2));
         }
         self.update_flows();
         self.solve_thin_walls();
         worst
     }
 
-    /// The heat each interface pair carries with the current temperatures.
+    /// The heat each interface pair and each pair of touching faces carries with the current
+    /// temperatures.
     fn update_flows(&mut self) {
         let grads: Vec<Vec<V3>> = self.solids.iter().map(|s| s.gradient()).collect();
         for k in 0..self.interfaces.len() {
@@ -436,6 +547,7 @@ impl Cht {
                 .collect();
             self.interfaces[k].flows = flows;
         }
+        contact::update_flows(&self.solids, &mut self.contacts, &grads);
     }
 
     /// The temperature in the middle of each thin wall's faces, from its heat balance.
@@ -499,6 +611,9 @@ impl Cht {
     /// a run), and put the interface temperatures on the fluid's walls.
     pub fn start(&mut self, flow: &mut Simple) {
         self.read_fluid(flow);
+        for g in &self.groups {
+            g.refresh(&mut self.solids, &self.contacts);
+        }
         self.update_flows();
         for w in self.thin_walls.iter_mut() {
             w.update_flux();
