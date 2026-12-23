@@ -8376,6 +8376,8 @@ mod headline_tests {
 mod row_tests {
     use super::*;
 
+    type Draw<'a> = &'a dyn Fn(&mut egui::Ui);
+
     /// A steady run saves its fields every so many iterations: it has no time to simulate.
     #[test]
     fn a_steady_run_saves_its_fields_by_the_iteration() {
@@ -8389,9 +8391,9 @@ mod row_tests {
     /// The tests of the panels go by [`past_the_edge`]: it finds the faults that cut nothing off too.
     #[test]
     fn a_text_over_another_and_a_unit_twice_are_found() {
-        let found = |panel: &dyn Fn(&mut egui::Ui)| past_the_edge(|ui| panel(ui)).join("\n");
+        let found = |panel: Draw| past_the_edge(|ui| panel(ui)).join("\n");
         // a row of a panel that goes on for some lines: only [`in_row`] makes room for them
-        let sides = |ui: &mut egui::Ui, wrap: &dyn Fn(&mut egui::Ui, &dyn Fn(&mut egui::Ui))| {
+        let sides = |ui: &mut egui::Ui, wrap: &dyn Fn(&mut egui::Ui, Draw)| {
             grid(ui, &mut |ui| {
                 field(ui, "Sides");
                 wrap(ui, &|ui| (0..14).for_each(|i| drop(ui.button(format!("side {i}")))));
@@ -8404,7 +8406,7 @@ mod row_tests {
         assert!(found(&|ui| sides(ui, &|ui, row| drop(ui.horizontal_wrapped(row)))).contains("written over each other"));
         assert_eq!(found(&|ui| sides(ui, &|ui, row| drop(in_row(ui, row)))), "");
         // a number without a unit, and what follows it
-        let radiative = |ui: &mut egui::Ui, unit: &dyn Fn(&mut egui::Ui)| {
+        let radiative = |ui: &mut egui::Ui, unit: Draw| {
             drop(in_row(ui, |ui| {
                 ui.label("0.35");
                 unit(ui);
