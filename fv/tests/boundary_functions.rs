@@ -409,3 +409,39 @@ fn a_function_that_says_what_the_number_says_runs_as_the_number() {
     assert!(same(&a.flow.u[0].cells, &b.flow.u[0].cells, 0.1) && same(&a.flow.p.cells, &b.flow.p.cells, 0.1));
     assert!(same(&a.flow.scalars[0].field.cells, &b.flow.scalars[0].field.cells, 300.0));
 }
+
+/// On the graphics card a function of the position alone gives each face its own value, as on the CPU;
+/// one that changes with time keeps the run on the CPU, and the run says why.
+#[cfg(feature = "gpu")]
+#[test]
+fn a_function_of_the_position_alone_runs_on_the_graphics_card() {
+    if !fluidcraft_fv::gpu::context().is_ok_and(|c| c.supports(fluidcraft_fv::gpu::Precision::F64)) {
+        println!("skipped: no GPU adapter with 64-bit floats; try WGPU_BACKEND=vulkan with a software device such as lavapipe");
+        return;
+    }
+    let make = |time: &str, speed: &str| {
+        let inlet = boundary("inlet", json!({"type": "inlet", "speed": 0.1, "direction": [1.0, 0.0, 0.0], "given": "normal"}), &[("speed", speed)]);
+        let outlet = boundary("outlet", json!({"type": "outlet", "pressure": 0.0}), &[("pressure", "value + 2 Pa * y / 0.1 m")]);
+        let wall = |name: &str| boundary(name, json!({"type": "wall"}), &[]);
+        solver(channel([12, 10], 0.4, 0.1), time, false, vec![inlet, outlet, wall("floor"), wall("roof")], &[]).unwrap()
+    };
+    const DEVELOPED: &str = "1.5 * value * (1 - (1 - 4 * edge / width)^2)";
+    let (mut cpu, mut gpu) = (make("steady", DEVELOPED), make("steady", DEVELOPED));
+    gpu.use_gpu(false, true).unwrap_or_else(|e| panic!("{e}"));
+    // (to the end: on the way the two linear solvers stop at different places)
+    for _ in 0..300 {
+        step(&mut cpu, 1.0, 1);
+        step(&mut gpu, 1.0, 1);
+    }
+    assert!(gpu.gpu_active(), "it left the device");
+    let apart = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+    let (du, dp) = (apart(&cpu.flow.u[0].cells, &gpu.flow.u[0].cells), apart(&cpu.flow.p.cells, &gpu.flow.p.cells));
+    assert!(du < 1e-6 * 0.1 && dp < 1e-6 * 0.01, "speed {du:e}, pressure {dp:e}");
+    // the outlet's pressure is not the same all over it, and the flow bends for it
+    let last = |f: &[f64]| cells(&cpu, f).filter(|(x, _)| x[0] > 0.38).map(|(_, v)| v).fold(0.0, |m: f64, v| m.max(v.abs()));
+    assert!(last(&cpu.flow.u[1].cells) > 1e-4, "{}", last(&cpu.flow.u[1].cells));
+    let ramp = "value * min(t / 1 s, 1)";
+    assert!(make("steady", ramp).use_gpu(false, true).is_ok(), "a steady run takes it at time 0");
+    let e = make("transient", ramp).use_gpu(false, true).unwrap_err();
+    assert!(e.contains("boundary values that follow time"), "{e}");
+}
