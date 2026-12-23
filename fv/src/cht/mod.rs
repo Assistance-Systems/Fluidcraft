@@ -638,6 +638,62 @@ impl Cht {
         }
     }
 
+    /// Why a steady state has no temperatures, if so: a solid, or solids that pass heat to each
+    /// other, make or are given heat that has nowhere to go.
+    pub fn trapped_heat(&self) -> Option<String> {
+        let apart = (0..self.solids.len()).filter(|k| !self.groups.iter().any(|g| g.solids.contains(k))).map(|k| vec![k]);
+        for members in apart.chain(self.groups.iter().map(|g| g.solids.clone())) {
+            let wet = |k: &usize| self.interfaces.iter().any(|i| i.solid == *k && !i.overlap.pairs.is_empty());
+            if members.iter().any(|k| wet(k) || contact::lets_heat_out(&self.solids[*k])) {
+                continue;
+            }
+            let given: Vec<f64> = members.iter().map(|&k| self.solids[k].heat_generated() + self.solids[k].heat_given()).collect();
+            let (net, all) = (given.iter().sum::<f64>(), given.iter().map(|q| q.abs()).sum::<f64>());
+            if net.abs() <= 1e-9 * all {
+                continue;
+            }
+            let names: Vec<&str> = members.iter().map(|&k| self.solids[k].name.as_str()).collect();
+            return Some(match &names[..] {
+                [one] => format!("solid {one} takes up {net:.4} W and touches neither the fluid nor a solid that leads the heat away, so a steady run has no answer: give its outside a temperature or convection (solid.outside), or move the part so that it touches what cools it"),
+                all => format!("solids {} touch each other, take up {net:.4} W and touch nothing that leads the heat away, so a steady run has no answer: give the outside of one of them a temperature or convection (solid.outside), or move the parts so that the fluid reaches them", all.join(", ")),
+            });
+        }
+        None
+    }
+
+    /// What the solids and the thin walls say at the end of a run: the heat each passes to the
+    /// fluid and to the solids that touch it, the heat it makes, how hot it is, and the step in the
+    /// temperature across each joint with a resistance.
+    pub fn report_lines(&self) -> Vec<String> {
+        let mut v = vec![];
+        for (k, s) in self.solids.iter().enumerate() {
+            let mut line = format!("Solid {}: {:.4} W into the fluid", s.name, self.solid_heat_flow(k));
+            for c in self.contacts.iter().filter(|c| c.solids.contains(&k) && c.resistance.is_finite()) {
+                let (other, q) = if c.solids[0] == k { (c.solids[1], c.heat_flow()) } else { (c.solids[0], -c.heat_flow()) };
+                line += &format!(", {q:.4} W to {}", self.solids[other].name);
+            }
+            if s.source != 0.0 {
+                line += &format!(" (it makes {:.4} W)", s.heat_generated());
+            }
+            line += &format!(", mean temperature {:.2} K, hottest {:.2} K", s.mean_temperature(), s.hottest());
+            v.push(line);
+        }
+        for c in self.contacts.iter().filter(|c| c.resistance.is_finite() && c.resistance > 0.0) {
+            let [(a, ta), (b, tb)] = c.sides(&self.solids);
+            v.push(format!("Contact between {a} and {b}: {ta:.2} K on {a} and {tb:.2} K on {b}, a step of {:.2} K over {}", (ta - tb).abs(), area_text(c.area())));
+        }
+        for w in &self.thin_walls {
+            let area: f64 = w.areas.iter().sum();
+            let mut line = format!("Solid {}: {:.4} W into the fluid", w.name, w.heat_flow());
+            if w.source != 0.0 {
+                line += &format!(" (it makes {:.4} W)", w.source * w.thickness * area);
+            }
+            let mean = w.t.iter().zip(&w.areas).map(|(t, a)| t * a).sum::<f64>() / area.max(1e-300);
+            v.push(format!("{line}, mean temperature {mean:.2} K"));
+        }
+        v
+    }
+
     /// Heat from solid `k` into the fluid through all its interfaces, W.
     pub fn solid_heat_flow(&self, k: usize) -> f64 {
         self.interfaces

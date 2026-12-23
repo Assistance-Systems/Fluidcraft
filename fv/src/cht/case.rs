@@ -7,6 +7,10 @@
 //! own faces on the part's surfaces ([`fluidcraft_mesh::solid::mesh_inside`]). Its cells are
 //! about twice the fluid's faces on the part (conduction needs no boundary-layer cells) and at
 //! least four across the part's thinnest side, unless the solid gives its own size.
+//!
+//! Every surface of a part without a condition of its own is open: it exchanges heat with the
+//! fluid where that wets it, with another solid part where they touch ([`super::contact`]), and
+//! has the solid's condition for the outside where nothing touches it.
 
 use super::{Cht, SolidBc, SolidRegion};
 use crate::simple::Simple;
@@ -235,17 +239,20 @@ pub fn fix_interface_walls(setup: &Setup, initial: f64, boundaries: &mut [(Strin
 /// The coupler for the solids of `setup` on the fluid `flow`, whose temperature is scalar
 /// `scalar` with ρ c_p `rho_cp` (J/(m³·K)) and starts at `initial` (K). `meshes` are the solid
 /// parts' meshes by solid name ([`mesh_solids`]). The fluid's shared walls must already hold a
-/// fixed temperature ([`fix_interface_walls`]). Returns the coupler, started, and notes.
+/// fixed temperature ([`fix_interface_walls`]). A `steady` run is refused when a solid makes heat
+/// that has nowhere to go. Returns the coupler, started, and notes.
 pub fn build(
     setup: &Setup,
     flow: &mut Simple,
     scalar: usize,
     rho_cp: f64,
     initial: f64,
+    steady: bool,
     mut meshes: Vec<(String, PolyMesh)>,
 ) -> Result<(Cht, Vec<String>), String> {
     let mut cht = Cht::new(rho_cp, scalar);
-    let mut notes = vec![];
+    // what is said of each solid part if nothing but the fluid touches it
+    let mut alone: Vec<Vec<String>> = vec![];
     for s in setup.solids.iter() {
         let p = s.properties.value;
         if let Some(e) = p.problem() {
@@ -263,7 +270,7 @@ pub fn build(
                 let m = FvMesh::new(mesh);
                 let source = s.heat_source.map_or(0.0, |h| h.per_volume(m.mesh.volume()));
                 let mut bcs = vec![];
-                let mut interfaces = vec![];
+                let mut open = vec![];
                 for patch in m.mesh.patches() {
                     // the front and back of a one-cell-thick mesh carry no heat
                     if patch.kind == fluidcraft_mesh::PatchKind::Empty {
@@ -271,16 +278,14 @@ pub fn build(
                     }
                     match s.condition_of(&patch.name) {
                         Some(bc) => bcs.push((patch.name.clone(), condition(&bc))),
-                        None if flow.m.mesh.patch(&patch.name).is_some() => {
-                            interfaces.push(patch.name.clone())
-                        }
-                        None => notes.push(format!(
-                            "solid {}: surface {} is not in the fluid mesh, so no heat crosses it",
-                            s.name, patch.name
-                        )),
+                        None => open.push(patch.name.clone()),
                     }
                 }
-                let region = SolidRegion::new(
+                let (wet, dry): (Vec<String>, Vec<String>) = open
+                    .iter()
+                    .cloned()
+                    .partition(|n| flow.m.mesh.patch(n).is_some());
+                let mut region = SolidRegion::new(
                     &s.name,
                     m,
                     solid_rho_cp,
@@ -289,8 +294,11 @@ pub fn build(
                     t0,
                     &bcs,
                 )?;
-                let added = cht.add_solid(flow, region, &interfaces)?;
-                notes.extend(added.into_iter().map(|n| format!("solid {}: {n}", s.name)));
+                region.open(&open);
+                region.outside = s.outside.as_ref().map_or(SolidBc::Adiabatic, condition);
+                let unmatched = cht.add_solid(flow, region, &wet)?;
+                let hidden = dry.iter().map(|n| format!("surface {n} is not in the fluid mesh, so no heat crosses it"));
+                alone.push(hidden.chain(unmatched).map(|n| format!("solid {}: {n}", s.name)).collect());
             }
             SolidShape::ThinWall {
                 surfaces,
@@ -319,6 +327,20 @@ pub fn build(
                     t0,
                 )?;
             }
+        }
+    }
+    let joint = |a: &str, b: &str| case_solid::joint(setup, a, b).map_or(0.0, |j| j.resistance());
+    let found = cht.connect(flow, &joint)?;
+    let mut notes: Vec<String> = alone.into_iter().zip(&found.anew).filter(|(_, anew)| !**anew).flat_map(|(said, _)| said).collect();
+    notes.extend(found.notes);
+    let touch = |c: &case_solid::SolidContact| cht.contacts.iter().any(|x| c.is_of(&cht.solids[x.solids[0]].name, &cht.solids[x.solids[1]].name));
+    for c in setup.solid_contacts.iter().filter(|c| !touch(c)) {
+        let [a, b] = &c.solids;
+        notes.push(format!("solids {a} and {b} are given a contact, but they touch nowhere: they pass each other no heat"));
+    }
+    if steady {
+        if let Some(why) = cht.trapped_heat() {
+            return Err(why);
         }
     }
     cht.start(flow);

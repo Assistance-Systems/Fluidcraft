@@ -81,6 +81,19 @@ impl Contact {
         self.overlap.pairs.iter().map(|p| p.2).sum()
     }
 
+    /// The names of the two solids, and the mean temperature of each on the area they share, K.
+    pub fn sides<'a>(&self, solids: &'a [SolidRegion]) -> [(&'a str, f64); 2] {
+        let mean = |side: usize| {
+            let s = &solids[self.solids[side]];
+            let ni = s.m.n_internal();
+            let (sum, area) = self.overlap.pairs.iter().fold((0.0, 0.0), |(sum, area), &(i, j, a)| {
+                (sum + a * s.t.boundary[self.faces[side][[i, j][side]] - ni], area + a)
+            });
+            (s.name.as_str(), sum / f64::max(area, 1e-300))
+        };
+        [mean(0), mean(1)]
+    }
+
     /// The contact in words: which solids touch, over which area, how far apart and with what
     /// resistance.
     pub(super) fn describe(&self, solids: &[SolidRegion]) -> String {

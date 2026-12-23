@@ -438,6 +438,26 @@ impl SolidRegion {
         self.source * self.m.mesh.volume()
     }
 
+    /// Heat the solid is given through surfaces with a heat flux, W.
+    pub fn heat_given(&self) -> f64 {
+        let areas = self.m.mesh.face_areas();
+        let own: f64 = self.m.mesh.patches().iter().zip(&self.bcs).filter(|(p, _)| p.kind != PatchKind::Empty).map(|(p, bc)| match bc {
+            SolidBc::HeatFlux(q) => q * p.faces().map(|f| norm(areas[f])).sum::<f64>(),
+            _ => 0.0,
+        }).sum();
+        own + match self.outside {
+            SolidBc::HeatFlux(q) => q * self.bare_area(),
+            _ => 0.0,
+        }
+    }
+
+    /// The highest temperature in its cells and on its surfaces, K.
+    pub fn hottest(&self) -> f64 {
+        let ni = self.m.n_internal();
+        let walls = self.m.mesh.patches().iter().filter(|p| p.kind != PatchKind::Empty).flat_map(|p| p.faces()).map(|f| self.t.boundary[f - ni]);
+        self.t.cells.iter().copied().chain(walls).fold(f64::NEG_INFINITY, f64::max)
+    }
+
     /// Volume-averaged temperature, K.
     pub fn mean_temperature(&self) -> f64 {
         let vol = self.m.mesh.cell_volumes();
