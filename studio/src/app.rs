@@ -824,6 +824,10 @@ impl Studio {
         self.paste_into = None;
         self.strip_term = None;
         self.solution.show_numerics = false;
+        // plots and quick scenes have the same names in every case, so the tabs of the case before
+        // would stay, with nothing in them yet
+        self.tabs.clear();
+        self.active = 0;
     }
 
     /// Open a case file (`case.open`, as an agent would) and show it.
@@ -838,6 +842,9 @@ impl Studio {
                 self.selected = crate::setuptree::home(&self.session.case);
                 // the tabs, selection, folders and layout the case had when it was last open
                 self.restore_view();
+                if self.tabs.is_empty() {
+                    self.show_geometry();
+                }
                 self.recent.push(p);
                 self.start_page = false;
                 self.info(format!("opened case {}", p.display()));
