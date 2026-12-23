@@ -861,9 +861,14 @@ mod tests {
     /// One drawing of the tree of session `s` with filter `f` on `ctx`, a second after the one
     /// before (so what opens or closes has done so): the texts it paints.
     fn draw(ctx: &egui::Context, s: &Session, f: &mut TreeFilter, issues: &[CaseIssue], selected: &NodeId) -> Vec<String> {
-        fn walk(s: &egui::Shape, out: &mut Vec<String>) {
+        draw_at(ctx, s, f, issues, selected).into_iter().map(|(t, _)| t).collect()
+    }
+
+    /// [`draw`]: the texts with where their middle is, down the tree.
+    fn draw_at(ctx: &egui::Context, s: &Session, f: &mut TreeFilter, issues: &[CaseIssue], selected: &NodeId) -> Vec<(String, f32)> {
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, f32)>) {
             match s {
-                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.pos.y + t.galley.size().y / 2.0)),
                 egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
                 _ => {}
             }
@@ -954,6 +959,37 @@ mod tests {
         f.clear();
         f.prepare(&ctx, &s, &issues, true, &report, false);
         assert!(!f.pass.filtering() && f.pass.shows(&report) && f.pass.covers("anything"));
+    }
+
+    /// What the filter hides takes no room: the rows it keeps stand as close as in the whole tree.
+    #[test]
+    fn what_the_filter_hides_leaves_no_gap() {
+        let s = Session::default();
+        let issues = s.case.issues();
+        // the reports with a value after their names, as after a run
+        let value = crate::answer::Value { text: "1.2".into(), tip: "From run 1.".into(), unsettled: false };
+        crate::tree::set_values(s.case.reports.iter().map(|r| (r.name.clone(), value.clone())).collect());
+        let widest = |text: &str| {
+            let mut f = TreeFilter { text: text.into(), ..Default::default() };
+            let ctx = egui::Context::default();
+            draw_at(&ctx, &s, &mut f, &issues, &NodeId::Solver);
+            let mut at: Vec<f32> = draw_at(&ctx, &s, &mut f, &issues, &NodeId::Solver).into_iter().map(|(_, y)| y).collect();
+            at.sort_by(f32::total_cmp);
+            assert!(at.len() > 1, "{text}: {at:?}");
+            at.windows(2).map(|w| w[1] - w[0]).fold(0.0, f32::max)
+        };
+        let whole = widest("");
+        // the last of each folder, below all that is hidden in it
+        for kept in [
+            &s.case.reports.iter().last().unwrap().name,
+            &s.case.monitors.iter().last().unwrap().name,
+            &s.case.scenes.iter().last().unwrap().name,
+            &s.case.meshes.iter().last().unwrap().name,
+            &s.case.stopping.iter().last().unwrap().name,
+        ] {
+            assert!(widest(kept) <= whole + 0.5, "{kept}: a gap of {} where the whole tree has {whole}", widest(kept));
+        }
+        crate::tree::set_values(Default::default());
     }
 
     /// The Problems chip keeps the nodes with a red or yellow dot, and the folders with a
