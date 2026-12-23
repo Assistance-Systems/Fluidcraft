@@ -106,7 +106,7 @@ impl Panel<'_> {
     /// A row with a number kept as typed (degrees stay degrees), `unit` shown after it.
     fn plain_num(&mut self, ui: &mut egui::Ui, key: &str, label: &str, v: f64, unit: &str) {
         crate::app::field(ui, label);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if let Some(x) = self.num_box(ui, key, label, Some(v), "", Dim::NONE, 90.0, "") {
                 self.change(key, json!(x));
             }
@@ -259,7 +259,7 @@ impl Panel<'_> {
             let mut edit = None;
             let grid = self.id(&format!("polar {k} table"));
             ui.vertical(|ui| {
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     ui.weak("Name");
                     let others: Vec<String> = polars.iter().enumerate().filter(|(j, _)| *j != k).filter_map(|(_, q)| q["name"].as_str().map(String::from)).collect();
                     let check = move |t: &str| {
@@ -321,7 +321,7 @@ impl Panel<'_> {
             }
         }
         crate::app::field(ui, if polars.is_empty() { "Polars" } else { "" });
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if polars.is_empty() {
                 ui.weak("None: every section takes the thin-aerofoil default (C_L = 2πα, C_D = 0.01)");
             }

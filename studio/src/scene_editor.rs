@@ -42,7 +42,7 @@ pub struct Context<'a> {
 /// what is selected, shown in the pick colour). The standard light is stored as none.
 fn lighting_row(ui: &mut egui::Ui, lighting: &mut Option<Lighting>) {
     let mut l = lighting.unwrap_or_default();
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         for (name, preset, tip) in [
             ("Standard", Lighting::STANDARD, "shaded by how each face turns to the view, with a little shine"),
             ("Flat", Lighting::FLAT, "no shading: every surface shows its colour-bar colour exactly"),
@@ -75,18 +75,20 @@ impl SceneEditor {
 
     /// Edit field scene `name`. Changes go straight into `f`; Studio makes the undo point.
     pub fn ui(&mut self, ui: &mut egui::Ui, name: &str, f: &mut FieldScene, cx: &Context, current: Option<View>) {
-        egui::Grid::new("field_scene").num_columns(2).striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
+        // a width at all is what makes a note wrap at the edge of the panel
+        let wide = ui.clip_rect().width();
+        egui::Grid::new("field_scene").num_columns(2).max_col_width(wide).striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
             field(ui, "View");
             view_picker(ui, &mut f.view, current, cx);
             ui.end_row();
             field(ui, "Show");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 ui.checkbox(&mut f.outline, "Outline").on_hover_text("the edges of the domain");
                 ui.checkbox(&mut f.axes, "Axes").on_hover_text("X, Y, Z in the corner");
             });
             ui.end_row();
             field(ui, "Background").on_hover_text("The view's colour behind the scene; pictures saved from it get it too");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 let mut own = f.background.is_some();
                 if ui.checkbox(&mut own, "own colour").on_hover_text("off = the window's colour").changed() {
                     f.background = own.then_some([1.0, 1.0, 1.0]);
@@ -113,7 +115,7 @@ impl SceneEditor {
         let sel_now = self.selected.entry(name.to_string()).or_insert(0);
         parts_ui(ui, f, cx, sel_now);
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             ui.label(RichText::new("Displayers").strong());
             ui.menu_button("Add…", |ui| {
                 for (label, make) in presets(cx) {
@@ -134,7 +136,7 @@ impl SceneEditor {
         *sel = (*sel).min(f.displayers.len() - 1);
         let mut action = None;
         for (i, d) in f.displayers.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 ui.checkbox(&mut d.visible, "").on_hover_text("show or hide");
                 if ui.selectable_label(*sel == i, &d.name).clicked() {
                     *sel = i;
@@ -143,7 +145,7 @@ impl SceneEditor {
             });
             let _ = &mut action;
         }
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             if ui.small_button("Up").on_hover_text("draw it earlier (under the others)").clicked() && *sel > 0 {
                 action = Some(Move::Up);
             }
@@ -207,7 +209,7 @@ fn parts_ui(ui: &mut egui::Ui, f: &mut FieldScene, cx: &Context, sel: &mut usize
         for (n, derived) in &names {
             let at = find(f, n, *derived);
             let mut on = at.is_some_and(|i| f.displayers[i].visible);
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 if ui.checkbox(&mut on, "").changed() {
                     change = Some((n.clone(), *derived, on));
                 }
@@ -309,7 +311,7 @@ fn annotations_row(ui: &mut egui::Ui, f: &mut FieldScene, cx: &Context) {
         }
         let mut gone = None;
         for (i, a) in f.annotations.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 ui.add(egui::TextEdit::singleline(&mut a.text).desired_width(170.0).hint_text("text, or Insert a live value"));
                 insert_menu(ui, &mut a.text, cx);
                 ui.add(egui::DragValue::new(&mut a.x).speed(0.005).range(0.0..=1.0).max_decimals(2).prefix("Width fraction "))
@@ -349,7 +351,7 @@ fn clip_row(ui: &mut egui::Ui, f: &mut FieldScene, cx: &Context) {
     ui.vertical(|ui| {
         let mut gone = None;
         for (i, c) in f.clip.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 ui.checkbox(&mut c.enabled, "").on_hover_text("Enabled: off keeps the plane but hides nothing");
                 match c.axis_aligned() {
                     Some((a, hide_positive)) => {
@@ -378,7 +380,7 @@ fn clip_row(ui: &mut egui::Ui, f: &mut FieldScene, cx: &Context) {
         if let Some(i) = gone {
             f.clip.remove(i);
         }
-        ui.horizontal(|ui| {
+        crate::app::in_row(ui, |ui| {
             let room = f.clip.len() < MAX_CLIP_PLANES;
             ui.add_enabled_ui(room, |ui| {
                 ui.menu_button("Add clip plane", |ui| {
@@ -410,13 +412,11 @@ fn clip_row(ui: &mut egui::Ui, f: &mut FieldScene, cx: &Context) {
 /// Mirror at the setup's symmetry boundaries, for a half model.
 fn mirror_row(ui: &mut egui::Ui, f: &mut FieldScene, cx: &Context) {
     field(ui, "Mirror").on_hover_text("Draw reflected copies so that a half model shows whole (STAR-CCM+: symmetry transform). Per displayer: choose its Mirror below.");
-    ui.vertical(|ui| {
+    crate::app::in_row(ui, |ui| {
         let has = !cx.symmetry.is_empty();
         let names: Vec<String> = cx.symmetry.iter().map(|(a, pos)| format!("{}{}", a.name(), if *pos { "+" } else { "-" })).collect();
         let tip = if has { format!("Mirror every displayer at the domain sides that are symmetry boundaries ({})", names.join(", ")) } else { "The setup has no symmetry boundary on a side of the domain".to_string() };
-        ui.add_enabled_ui(has, |ui| {
-            ui.checkbox(&mut f.mirror_at_symmetry, "Mirror at symmetry boundaries").on_hover_text(tip.clone()).on_disabled_hover_text(tip);
-        });
+        ui.add_enabled(has, egui::Checkbox::new(&mut f.mirror_at_symmetry, "Mirror at symmetry boundaries")).on_hover_text(tip.clone()).on_disabled_hover_text(tip);
     });
     ui.end_row();
 }
@@ -431,7 +431,7 @@ fn symmetry_plane(cx: &Context, axis: MirrorAxis, positive: bool) -> Mirror {
 /// your own.
 fn displayer_mirror_row(ui: &mut egui::Ui, d: &mut Displayer, cx: &Context) {
     field(ui, "Mirror");
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         let label = d.mirror.map_or("None".to_string(), |m| m.label());
         egui::ComboBox::from_id_salt("displayer_mirror").selected_text(label).show_ui(ui, |ui| {
             if ui.selectable_label(d.mirror.is_none(), "None").clicked() {
@@ -881,8 +881,8 @@ pub fn view_label(v: &View) -> &'static str {
 /// open scene's camera now, for "Use the current view".
 pub fn view_picker(ui: &mut egui::Ui, v: &mut View, current: Option<View>, cx: &Context) {
     ui.vertical(|ui| {
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("scene_view").selected_text(view_label(v)).width(220.0).show_ui(ui, |ui| {
+        crate::app::in_row(ui, |ui| {
+            egui::ComboBox::from_id_salt("scene_view").selected_text(view_label(v)).width(crate::app::room(ui).min(220.0)).show_ui(ui, |ui| {
                 for o in [View::Iso, View::Front, View::Back, View::Left, View::Right, View::Top, View::Bottom] {
                     ui.selectable_value(v, o, view_label(&o));
                 }
@@ -933,14 +933,14 @@ fn normal(ui: &mut egui::Ui, n: &mut [f64; 3]) {
 /// Pick a field (and its component) from the catalog; `vectors` limits it to vector fields.
 pub(crate) fn field_picker(ui: &mut egui::Ui, id: &str, f: &mut FieldRef, cx: &Context, vectors: bool, components: bool) {
     let info = cx.catalog.iter().find(|i| i.name == f.name);
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         let text = match info {
             Some(i) if !i.unit.is_empty() => format!("{} [{}]", i.name, i.unit),
             Some(i) => i.name.clone(),
             None if f.name.is_empty() => "choose a field".to_string(),
             None => format!("{} (not in this solution)", f.name),
         };
-        egui::ComboBox::from_id_salt(id).selected_text(text).width(170.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt(id).selected_text(text).width(crate::app::room(ui).min(170.0)).show_ui(ui, |ui| {
             for (origin, heading) in [(Origin::Solver, "From the solver"), (Origin::Derived, "Derived"), (Origin::Function, "Field functions")] {
                 let mut first = true;
                 for i in cx.catalog.iter().filter(|i| i.origin == origin && (!vectors || i.kind == FieldKind::Vector)) {
@@ -1013,7 +1013,7 @@ fn picker(ui: &mut egui::Ui, names: &mut Vec<String>, cx: &Context, lines: bool)
                 toggle(ui, names, n, RichText::new(format!("{n}  ({})", label.to_lowercase())));
             }
         } else {
-            ui.weak("derived parts (planes, spheres, lines, ...) made under Derived parts show here");
+            crate::app::note(ui, RichText::new("derived parts (planes, spheres, lines, ...) made under Derived parts show here").weak());
         }
     });
 }
@@ -1083,7 +1083,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut Shape, cx: &Context) {
         }
         Shape::Model { path, placement } => {
             field(ui, "File").on_hover_text("A Wavefront OBJ (with its .mtl colours) or an STL file, for show only: it takes no part in the simulation");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 let shown = if path.as_os_str().is_empty() {
                     "(none)".to_string()
                 } else {
@@ -1106,7 +1106,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut Shape, cx: &Context) {
             ui.add(egui::DragValue::new(&mut placement.scale).speed(0.001).range(1e-9..=1e9).suffix(" ×"));
             ui.end_row();
             field(ui, "Turn").on_hover_text("degrees about X, then Y, then Z");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 for (k, axis) in ["X ", "Y ", "Z "].iter().enumerate() {
                     ui.add(egui::DragValue::new(&mut placement.rotate[k]).speed(1.0).range(-360.0..=360.0).prefix(*axis).suffix("°"));
                 }
@@ -1144,7 +1144,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut Shape, cx: &Context) {
             seeds_ui(ui, seeds, cx);
             ui.end_row();
             field(ui, "Direction");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 ui.selectable_value(direction, StreamDirection::Both, "both ways");
                 ui.selectable_value(direction, StreamDirection::Forward, "forward (with the field)");
                 ui.selectable_value(direction, StreamDirection::Backward, "backward (against it)");
@@ -1154,7 +1154,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut Shape, cx: &Context) {
             length_or_auto(ui, max_length, step, "twice the domain's diagonal");
             ui.end_row();
             field(ui, "Integration step").on_hover_text("How far each step goes, as a fraction of the local cell size. Smaller is more accurate near walls and vortices, and slower. (STAR-CCM+: initial/max step; Fluent: step size)");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 let mut auto = *dt == 0.0;
                 if ui.checkbox(&mut auto, "automatic").on_hover_text("0.3 of a cell").changed() {
                     *dt = if auto { 0.0 } else { 0.3 };
@@ -1165,7 +1165,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut Shape, cx: &Context) {
             });
             ui.end_row();
             field(ui, "Most steps").on_hover_text("A line stops after this many steps even if it is shorter than the longest line (STAR-CCM+: maximum steps)");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 let mut auto = *max_steps == 0;
                 if ui.checkbox(&mut auto, "automatic").on_hover_text("10 000 steps").changed() {
                     *max_steps = if auto { 0 } else { 10_000 };
@@ -1189,7 +1189,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut Shape, cx: &Context) {
             ui.add(egui::DragValue::new(count).range(1..=5000).prefix("about ")).on_hover_text("spread evenly over the surfaces by area");
             ui.end_row();
             field(ui, "Direction");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 ui.selectable_value(direction, StreamDirection::Both, "both ways");
                 ui.selectable_value(direction, StreamDirection::Forward, "forward (with the field)");
                 ui.selectable_value(direction, StreamDirection::Backward, "backward (against it)");
@@ -1207,7 +1207,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut Shape, cx: &Context) {
             ui.end_row();
             field(ui, "On");
             ui.vertical(|ui| {
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     let plane = matches!(at, VectorSites::Section { .. });
                     if ui.selectable_label(plane, "a plane").clicked() && !plane {
                         *at = VectorSites::Section { origin: cx.centre, normal: [0.0, 0.0, 1.0] };
@@ -1226,7 +1226,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut Shape, cx: &Context) {
             });
             ui.end_row();
             field(ui, "Arrow length");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 let mut auto = *scale == 0.0;
                 if ui.checkbox(&mut auto, "automatic").changed() {
                     *scale = if auto { 0.0 } else { 0.05 * cx.size.max(1e-6) / cx.speed.max(1e-9) };
@@ -1241,7 +1241,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut Shape, cx: &Context) {
             length_or_auto(ui, spacing, step, "about 40 arrows across");
             ui.end_row();
             field(ui, "Arrows").on_hover_text("STAR-CCM+: glyph 2D/3D arrow, vector projection, uniform length");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 ui.checkbox(solid, "3D").on_hover_text("cones on shafts, lit like surfaces, instead of lines");
                 ui.checkbox(projected, "in the plane only").on_hover_text("drop the part across the plane (or out of the surface): shows the flow in the plane");
                 ui.checkbox(uniform, "same length").on_hover_text("every arrow equally long, so slow regions show their direction too; colour by the field to see its size");
@@ -1250,7 +1250,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut Shape, cx: &Context) {
         }
         Shape::ParticleTracks { injectors, tracks, parcels } => {
             field(ui, "Show");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 ui.checkbox(tracks, "paths").on_hover_text("the paths of the tracked parcels (as many as the particle model keeps)");
                 ui.checkbox(parcels, "parcels now").on_hover_text("transient runs: the parcels in the flow at this moment, as small crosses");
             });
@@ -1265,7 +1265,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut Shape, cx: &Context) {
             field_picker(ui, "threshold_field", f, cx, false, true);
             ui.end_row();
             field(ui, "Between");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 let s = 0.01 * min.abs().max(max.abs()).max(1e-6);
                 ui.add(egui::DragValue::new(min).speed(s));
                 ui.label("and");
@@ -1278,7 +1278,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut Shape, cx: &Context) {
 
 /// A length where 0 means automatic.
 fn length_or_auto(ui: &mut egui::Ui, v: &mut f64, step: f64, auto_means: &str) {
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         let mut auto = *v == 0.0;
         if ui.checkbox(&mut auto, "automatic").on_hover_text(auto_means).changed() {
             *v = if auto { 0.0 } else { 100.0 * step };
@@ -1291,7 +1291,7 @@ fn length_or_auto(ui: &mut egui::Ui, v: &mut f64, step: f64, auto_means: &str) {
 
 /// How a colour bar writes its numbers: Auto, a number of decimals, or powers of ten.
 fn number_format_ui(ui: &mut egui::Ui, f: &mut NumberFormat) {
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         let label = match f {
             NumberFormat::Auto => "Auto".to_string(),
             NumberFormat::Fixed(n) => format!("Fixed, {n} decimals"),
@@ -1316,7 +1316,7 @@ fn number_format_ui(ui: &mut egui::Ui, f: &mut NumberFormat) {
 
 fn color_ui(ui: &mut egui::Ui, c: &mut ColorBy, cx: &Context) {
     field(ui, "Colour by");
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         let by_field = matches!(c, ColorBy::Field { .. });
         if ui.selectable_label(!by_field, "one colour").clicked() && by_field {
             *c = ColorBy::default();
@@ -1337,7 +1337,7 @@ fn color_ui(ui: &mut egui::Ui, c: &mut ColorBy, cx: &Context) {
             field_picker(ui, "color_field", f, cx, false, true);
             ui.end_row();
             field(ui, "Colour map");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 egui::ComboBox::from_id_salt("colormap").selected_text(scale.map.label()).show_ui(ui, |ui| {
                     for m in Colormap::ALL {
                         let label = m.label();
@@ -1361,7 +1361,7 @@ fn color_ui(ui: &mut egui::Ui, c: &mut ColorBy, cx: &Context) {
             ui.end_row();
             if let Some(e) = ui.ctx().data(|d| d.get_temp::<String>(egui::Id::unique("colormap_import_error"))) {
                 ui.label("");
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     ui.colored_label(WARN, e);
                     if ui.small_button("×").clicked() {
                         ui.ctx().data_mut(|d| d.remove::<String>(egui::Id::unique("colormap_import_error")));
@@ -1371,7 +1371,7 @@ fn color_ui(ui: &mut egui::Ui, c: &mut ColorBy, cx: &Context) {
             }
             field(ui, "Colour range");
             ui.vertical(|ui| {
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     let r = &mut scale.range;
                     if ui.selectable_label(*r == RangeSpec::Auto, "whole solution").clicked() {
                         *r = RangeSpec::Auto;
@@ -1384,7 +1384,7 @@ fn color_ui(ui: &mut egui::Ui, c: &mut ColorBy, cx: &Context) {
                     }
                 });
                 if let RangeSpec::Fixed { min, max } = &mut scale.range {
-                    ui.horizontal(|ui| {
+                    crate::app::in_row(ui, |ui| {
                         let s = 0.01 * min.abs().max(max.abs()).max(1e-6);
                         ui.add(egui::DragValue::new(min).speed(s).prefix("from "));
                         ui.add(egui::DragValue::new(max).speed(s).prefix("to "));
@@ -1396,7 +1396,7 @@ fn color_ui(ui: &mut egui::Ui, c: &mut ColorBy, cx: &Context) {
             });
             ui.end_row();
             field(ui, "Fill").on_hover_text("STAR-CCM+: the scalar displayer's fill mode");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 ui.selectable_value(&mut scale.fill, Fill::Smooth, Fill::Smooth.label())
                     .on_hover_text("blend the cell values across the cells for a smooth picture (the usual way to show results)");
                 ui.selectable_value(&mut scale.fill, Fill::CellValues, Fill::CellValues.label())
@@ -1404,7 +1404,7 @@ fn color_ui(ui: &mut egui::Ui, c: &mut ColorBy, cx: &Context) {
             });
             ui.end_row();
             field(ui, "Bands");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 let mut banded = scale.levels > 0;
                 if ui.checkbox(&mut banded, "in bands").on_hover_text("distinct colour bands instead of a smooth gradient (contours)").changed() {
                     scale.levels = if banded { 12 } else { 0 };
@@ -1415,7 +1415,7 @@ fn color_ui(ui: &mut egui::Ui, c: &mut ColorBy, cx: &Context) {
             });
             ui.end_row();
             field(ui, "Log scale");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 ui.checkbox(&mut scale.log, "").on_hover_text("equal steps for each factor of 10; positive values only");
                 ui.checkbox(&mut scale.reversed, "reversed").on_hover_text("run the colours the other way");
             });
@@ -1433,7 +1433,7 @@ fn color_ui(ui: &mut egui::Ui, c: &mut ColorBy, cx: &Context) {
                     .on_hover_text("empty = the field's name; the unit is added in brackets");
                 ui.end_row();
                 field(ui, "Numbers on bar");
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     let mut auto = scale.labels == 0;
                     if ui.checkbox(&mut auto, "automatic").on_hover_text("as many round numbers as fit").changed() {
                         scale.labels = if auto { 0 } else { 5 };
@@ -1447,14 +1447,14 @@ fn color_ui(ui: &mut egui::Ui, c: &mut ColorBy, cx: &Context) {
                 number_format_ui(ui, &mut scale.format);
                 ui.end_row();
                 field(ui, "Bar direction").on_hover_text("Which way the colour bar runs; automatic = along the width at the bottom of the view, in a column in saved pictures");
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     ui.selectable_value(&mut scale.orientation, None, "automatic");
                     ui.selectable_value(&mut scale.orientation, Some(BarOrientation::Horizontal), "Horizontal").on_hover_text("values run along the picture's width");
                     ui.selectable_value(&mut scale.orientation, Some(BarOrientation::Vertical), "Vertical").on_hover_text("values run along the picture's height, the smallest at the last row");
                 });
                 ui.end_row();
                 field(ui, "Bar place").on_hover_text("Where the middle of the bar sits, as fractions of the picture from its first pixel (as an annotation's)");
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     let mut own = scale.anchor.is_some();
                     if ui.checkbox(&mut own, "own place").on_hover_text("off = where the view puts it").changed() {
                         scale.anchor = own.then_some(if scale.orientation == Some(BarOrientation::Vertical) { [0.9, 0.5] } else { [0.5, 0.92] });
@@ -1471,7 +1471,8 @@ fn color_ui(ui: &mut egui::Ui, c: &mut ColorBy, cx: &Context) {
 }
 
 fn displayer_ui(ui: &mut egui::Ui, d: &mut Displayer, cx: &Context) {
-    egui::Grid::new("displayer").num_columns(2).striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
+    let wide = ui.clip_rect().width();
+    egui::Grid::new("displayer").num_columns(2).max_col_width(wide).striped(true).spacing([12.0, 6.0]).show(ui, |ui| {
         field(ui, "Name");
         ui.text_edit_singleline(&mut d.name);
         ui.end_row();
@@ -1511,7 +1512,7 @@ fn displayer_ui(ui: &mut egui::Ui, d: &mut Displayer, cx: &Context) {
         }
         if matches!(d.shape, Shape::Streamlines { .. } | Shape::SurfaceStreamlines { .. } | Shape::Vectors { .. } | Shape::Surfaces { .. }) {
             field(ui, "Line width").on_hover_text("Width of lines on screen in pixels: streamlines, arrows, and line probes or outlines among the surfaces");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 let mut auto = d.line_width == 0.0;
                 if ui.checkbox(&mut auto, "automatic").changed() {
                     d.line_width = if auto { 0.0 } else { 2.0 };
@@ -1645,5 +1646,79 @@ mod tests {
         let (_, make) = ps.iter().find(|(l, _)| l.starts_with("Mixing plane bands")).expect("the bands preset");
         let d = make();
         assert!(matches!(&d.shape, Shape::Threshold { field, min, .. } if field.name == "Mixing plane band" && *min > 0.0 && *min < 1.0), "{:?}", d.shape);
+    }
+
+    /// Every row of every displayer ends in sight in the browser as it is when Studio starts,
+    /// with everything on that a row can show.
+    #[test]
+    fn a_narrow_panel_shows_the_whole_of_every_displayer() {
+        let mut catalog = vec![info("Velocity", Origin::Solver, FieldKind::Vector), info("Turbulent kinetic energy", Origin::Solver, FieldKind::Scalar)];
+        catalog.extend(
+            ["Pressure coefficient", "Residence time", "Mixing plane band", "Water fraction", "Mach number", "Schlieren", "Liquid fraction", "Q-criterion"]
+                .map(|n| info(n, Origin::Derived, FieldKind::Scalar)),
+        );
+        catalog.extend(VENTILATION_SECTIONS.iter().map(|v| info(v.0, Origin::Solver, FieldKind::Scalar)));
+        let surfaces = ["Car/upper_body".to_string(), "domain/-z".to_string()];
+        let planes = [("Plane across the wake".to_string(), "Section plane", true), ("Line through the wake".to_string(), "Line probe", false)];
+        for parts in [&[][..], &planes[..]] {
+            let cx = Context {
+                catalog: &catalog,
+                surfaces: &surfaces,
+                parts,
+                centre: [12.345, -6.789, 1.234],
+                size: 4.2,
+                speed: 30.0,
+                domain: Some(([-10.5; 3], [30.25; 3])),
+                reports: &[],
+                symmetry: &[(MirrorAxis::Y, false)],
+            };
+            let mut f = FieldScene::default();
+            f.show_time_and_step(true);
+            f.annotations.push(Annotation::new("Drag {report:Drag force}"));
+            f.background = Some([1.0; 3]);
+            f.view = View::Custom { eye: [-12.345, 6.789, 3.0], target: [0.0; 3], up: [0.0, 0.0, 1.0] };
+            f.clip = vec![ClipPlane::across(0, 12.345, true), ClipPlane { normal: [1.0, 1.0, 0.0], ..ClipPlane::across(1, 0.0, true) }];
+            for (_, make) in presets(&cx) {
+                f.add_displayer(make());
+            }
+            let velocity = |scale: ColorScaleSpec| ColorBy::Field { field: FieldRef::component("Velocity", Component::Magnitude), scale };
+            let set = ColorScaleSpec {
+                range: RangeSpec::Fixed { min: -1234.5, max: 1234.5 },
+                levels: 12,
+                labels: 5,
+                format: NumberFormat::Scientific(2),
+                anchor: Some([0.9, 0.5]),
+                ..Default::default()
+            };
+            f.add_displayer(Displayer {
+                mirror: Some(Mirror { normal: MirrorAxis::Y, at: 1.5 }),
+                line_width: 2.0,
+                ..Displayer::new("Every setting", Shape::Surfaces { names: vec![surfaces[0].clone()] }, velocity(set))
+            });
+            for (k, seeds) in [
+                Seeds::Plane { origin: cx.centre, normal: [1.0, 0.0, 0.0], size: 6.3, count: 8 },
+                Seeds::Sphere { centre: cx.centre, radius: 1.05, count: 50 },
+                Seeds::Surfaces { names: vec![], count: 100 },
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let shape = Shape::Streamlines { field: "Velocity".into(), seeds, direction: StreamDirection::Both, max_length: 12.5, step: 0.3, max_steps: 10_000 };
+                f.add_displayer(Displayer::new(format!("Streamlines {k}"), shape, velocity(ColorScaleSpec::default())));
+            }
+            let at = VectorSites::Surfaces { names: vec![] };
+            f.add_displayer(Displayer::new(
+                "Arrows",
+                Shape::Vectors { field: "Velocity".into(), at, scale: 0.007, spacing: 0.25, solid: false, projected: false, uniform: false },
+                velocity(ColorScaleSpec::default()),
+            ));
+            for i in 0..f.displayers.len() {
+                let name = f.displayers[i].name.clone();
+                let mut editor = SceneEditor::default();
+                editor.choose("Scene", i);
+                let past = crate::app::past_the_edge(|ui| editor.ui(ui, "Scene", &mut f, &cx, Some(View::Iso)));
+                assert!(past.is_empty(), "{name}: {} things are cut off:\n{}", past.len(), past.join("\n"));
+            }
+        }
     }
 }

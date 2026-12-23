@@ -9,9 +9,12 @@
 use crate::mesh::MeshStatus;
 use fluidcraft::case::{applicable, limits_run, step_limit, Basis, Case, Logic, ObjectList, RunKind, SolverMethod, StopCriterion, StopKind, STEADY_ITERATION_CAP};
 use fluidcraft::preflight::{duration, gpu_info, level_of, set_level, GpuInfo, Level};
+use fluidcraft_case::free_surface_turbulence::damping_applies;
 use fluidcraft_case::numerics::{FvNumerics, RunDevice};
+use fluidcraft_case::outlet::Backflow;
+use fluidcraft_case::periodic::{PeriodicPair, PeriodicTransform};
 use fluidcraft_case::rotation::WallMotion;
-use fluidcraft_case::setup::{BoundaryKind, Continuum, DesBase, SubgridModel, Turbulence};
+use fluidcraft_case::setup::{BoundaryKind, Continuum, DesBase, Phases, SubgridModel, Time, Turbulence};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -337,10 +340,22 @@ pub fn cpu_only(case: &Case) -> Option<String> {
     if let Some(m) = model_on_cpu(p) {
         return Some(m);
     }
+    // k-ω SST has a viscosity of its own in every cell there, these two do not
+    if let (Turbulence::SpalartAllmaras | Turbulence::RealizableKEpsilon, Phases::Single { material }) = (p.turbulence, &p.phases) {
+        if case.setup.material(material).is_some_and(|m| m.non_newtonian.is_some()) {
+            return Some(format!("the turbulence model {} with a fluid whose viscosity follows the shear rate", p.turbulence.label()));
+        }
+    }
     let gas = !p.equation_of_state.is_constant_density();
     let bodies = case.setup.moving_bodies();
     let bc = |f: &dyn Fn(&fluidcraft_case::setup::Boundary) -> bool| region.boundaries.iter().any(f);
-    let found: [(bool, &str); 22] = [
+    // (a run with a free surface does not take what one fluid alone does)
+    let surface = p.free_surface();
+    // two sides of a flow that repeats itself: one shifted onto the other is there, for one fluid
+    let turned = |q: &PeriodicPair| matches!(q.transform, PeriodicTransform::Rotation { .. });
+    let eddies = p.time == Time::Transient && p.turbulence.is_scale_resolving() && p.scale_resolving.as_ref().is_some_and(|s| s.synthetic_inflow);
+    let damped = damping_applies(p) && p.free_surface_turbulence.as_ref().is_some_and(|f| f.interface_damping.is_some());
+    let found: [(bool, &str); 29] = [
         (!case.setup.fsi.is_empty(), "structures that bend with the flow"),
         (!case.setup.solids.is_empty(), "solids that conduct heat"),
         (bodies, "bodies that move"),
@@ -360,9 +375,16 @@ pub fn cpu_only(case: &Case) -> Option<String> {
         (!p.density.is_constant() && !gas, "a density that varies"),
         (!region.zones.is_empty(), "physics zones (porous media, propeller disks, fans, rotating zones)"),
         (!region.interfaces.is_empty(), "mesh interfaces"),
+        (region.periodic.iter().any(turned), "periodic pairs that are turned"),
+        (surface && !region.periodic.is_empty(), "periodic pairs with a free surface"),
         (bc(&|b| matches!(b.kind, BoundaryKind::TotalPressureInlet { .. } | BoundaryKind::Outflow { .. })), "total-pressure inlets and flow-split outlets"),
+        (!surface && bc(&|b| b.target_mass_flow.is_some() || b.backflow == Backflow::Prevent), "outlets that hold a mass flow or let nothing back in"),
+        (!surface && bc(&|b| b.tables.speed.is_some() || b.tables.temperature.is_some()), "boundary values that follow a table in time"),
+        (eddies, "eddies made at the inlet"),
         (bc(&|b| b.motion.as_ref().is_some_and(|m| !matches!(m, WallMotion::Slides { .. }))), "walls that turn"),
         (bc(&|b| b.roughness.is_some()), "rough walls"),
+        (damped, "turbulence damped at the free surface"),
+        (surface && p.full_viscous_stress, "the full viscous stress at the free surface"),
     ];
     if let Some((_, what)) = found.iter().find(|(is, _)| *is) {
         return Some((*what).into());

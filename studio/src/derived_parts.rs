@@ -154,7 +154,7 @@ fn xyz(ui: &mut egui::Ui, p: &mut [f64; 3], speed: f64, bind: &mut Bind, field: 
 
 /// A length of the shape (a radius), above 0, field `shape.<field>` of the part's node (ƒx).
 fn length(ui: &mut egui::Ui, v: &mut f64, step: f64, bind: &mut Bind, field: &str) {
-    ui.horizontal(|ui| crate::xyz::number(ui, v, "m", Dim::LENGTH, step, Range::above(0.0), None, Some(bind), &format!("shape.{field}")));
+    crate::app::in_row(ui, |ui| crate::xyz::number(ui, v, "m", Dim::LENGTH, step, Range::above(0.0), None, Some(bind), &format!("shape.{field}")));
 }
 
 /// The two in-plane axes of a grid across axis `k`: across X it spans Y and Z, across Y it spans
@@ -183,7 +183,7 @@ fn grid_ui(ui: &mut egui::Ui, origin: &mut [f64; 3], u: &mut [f64; 3], v: &mut [
     let axis = grid_axis(u, v);
     let max = fluidcraft_post::parts::MAX_GRID;
     field(ui, "Across");
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         for (k, name) in AXES.iter().enumerate() {
             let r = ui.selectable_label(axis == Some(k), format!("{name} axis")).on_hover_text(format!("a rectangle across the {name} axis, its sides along the other two"));
             if r.clicked() && axis != Some(k) {
@@ -209,12 +209,14 @@ fn grid_ui(ui: &mut egui::Ui, origin: &mut [f64; 3], u: &mut [f64; 3], v: &mut [
         Some(k) => {
             let (a, b) = if crate::xyz::axis_of(u) == Some(spans(k).0) { spans(k) } else { (spans(k).1, spans(k).0) };
             field(ui, &format!("At {}", AXES[k]));
-            ui.horizontal(|ui| crate::xyz::number(ui, &mut origin[k], "m", Dim::LENGTH, step, Range::ANY, Some(&format!("{} =", AXES[k])), Some(bind), &format!("shape.origin.{k}")));
+            crate::app::in_row(ui, |ui| {
+                crate::xyz::number(ui, &mut origin[k], "m", Dim::LENGTH, step, Range::ANY, Some(&format!("{} =", AXES[k])), Some(bind), &format!("shape.origin.{k}"))
+            });
             ui.end_row();
             let [r0, r1] = res;
             for (side, ax, n) in [(&mut *u, a, r0), (&mut *v, b, r1)] {
                 field(ui, &format!("{} range", AXES[ax]));
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     let mut from = origin[ax];
                     let mut to = origin[ax] + side[ax];
                     let c1 = crate::xyz::number(ui, &mut from, "m", Dim::LENGTH, step, Range::ANY, Some("from"), None, "");
@@ -226,7 +228,7 @@ fn grid_ui(ui: &mut egui::Ui, origin: &mut [f64; 3], u: &mut [f64; 3], v: &mut [
                 });
                 ui.end_row();
                 field(ui, &format!("Points along {}", AXES[ax])).on_hover_text("the resolution along this side: points from one end to the other, ends included");
-                ui.horizontal(|ui| {
+                crate::app::in_row(ui, |ui| {
                     crate::xyz::count(ui, n, 2, max, None);
                     let gap = side[ax].abs() / (*n).max(2).saturating_sub(1) as f64;
                     ui.weak(format!("every {} m", fmt(gap)));
@@ -260,7 +262,7 @@ fn grid_ui(ui: &mut egui::Ui, origin: &mut [f64; 3], u: &mut [f64; 3], v: &mut [
             crate::xyz::vector_bound(ui, v, step, " m", Some(bind), "shape.v");
             ui.end_row();
             field(ui, "Points per side");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 crate::xyz::count(ui, &mut res[0], 2, max, Some("first"));
                 crate::xyz::count(ui, &mut res[1], 2, max, Some("second"));
             });
@@ -298,7 +300,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut PartShape, cx: &Context, bind: &mut B
             field(ui, "Value");
             let unit = unit_of(f, cx);
             let speed = 0.01 * value.abs().max(1e-6);
-            ui.horizontal(|ui| crate::xyz::number_in_unit(ui, value, &unit, speed, None));
+            crate::app::in_row(ui, |ui| crate::xyz::number_in_unit(ui, value, &unit, speed, None));
             ui.end_row();
             crate::xyz::values(ui, repeat, *value, &unit, speed);
             field(ui, "Smooth geometry").on_hover_text("Rounds of smoothing of the surface's shape (Taubin: it does not shrink). 0 = as the mesh gives it.");
@@ -317,7 +319,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut PartShape, cx: &Context, bind: &mut B
             });
             ui.end_row();
             field(ui, "Min, max");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 let s = 0.01 * min.abs().max(max.abs()).max(1e-6);
                 let unit = unit_of(f, cx);
                 ui.add_enabled_ui(*mode != ThresholdMode::Above, |ui| crate::xyz::number_in_unit(ui, min, &unit, s, Some("min")));
@@ -370,7 +372,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut PartShape, cx: &Context, bind: &mut B
             xyz(ui, to, step, bind, "to");
             ui.end_row();
             field(ui, "Along").on_hover_text("Lay the line along an axis through its own middle point");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 let mid = [0.5 * (from[0] + to[0]), 0.5 * (from[1] + to[1]), 0.5 * (from[2] + to[2])];
                 let along = crate::xyz::axis_of(&[to[0] - from[0], to[1] - from[1], to[2] - from[2]]);
                 for (k, a) in AXES.iter().enumerate() {
@@ -400,7 +402,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut PartShape, cx: &Context, bind: &mut B
                 ui.end_row();
             }
             field(ui, "Points");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 let mut auto = *points == 0;
                 if ui.checkbox(&mut auto, "automatic").on_hover_text("200 points").changed() {
                     *points = if auto { 0 } else { 200 };
@@ -418,7 +420,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut PartShape, cx: &Context, bind: &mut B
         }
         PartShape::Stl { path, scale } => {
             field(ui, "File");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 let shown = if path.as_os_str().is_empty() {
                     "(none)".to_string()
                 } else {
@@ -433,7 +435,7 @@ fn shape_ui(ui: &mut egui::Ui, shape: &mut PartShape, cx: &Context, bind: &mut B
             });
             ui.end_row();
             field(ui, "Scale");
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 crate::xyz::number(ui, scale, "", Dim::NONE, 0.001, Range::between(1e-9, 1e9), Some("×"), None, "");
                 ui.weak("(file units to metres)");
             });
@@ -501,7 +503,7 @@ fn part_props(ui: &mut egui::Ui, part: &mut DerivedPart, case: &Case, cx: &Conte
         _ => "Values on the surface",
     };
     ui.label(RichText::new(title).strong());
-    ui.horizontal(|ui| {
+    crate::app::in_row(ui, |ui| {
         ui.label("Field");
         crate::scene_editor::field_picker(ui, "part_probe_field", &mut panel.field, cx, false, true);
     });
@@ -544,7 +546,7 @@ fn part_props(ui: &mut egui::Ui, part: &mut DerivedPart, case: &Case, cx: &Conte
         }
         PartShape::Line { .. } => {
             let pts: Vec<[f64; 2]> = v["rows"].as_array().map(|r| r.iter().filter_map(|row| Some([row[0].as_f64()?, row[4].as_f64()?])).collect()).unwrap_or_default();
-            ui.horizontal(|ui| {
+            crate::app::in_row(ui, |ui| {
                 ui.label(format!("min {}", num(&v["min"])));
                 ui.label(format!("max {}", num(&v["max"])));
             });
@@ -638,5 +640,31 @@ mod tests {
         let (text, _) = drawn(&case, "Sphere");
         assert!(text.iter().any(|t| t == "${r} * 2") && text.iter().any(|t| t == "= 0.5 m"), "{text:?}");
         assert!(["X", "Y", "Z"].iter().all(|a| text.iter().any(|t| t == a)), "the centre's X, Y, Z: {text:?}");
+    }
+
+    /// Every row of every shape's panel ends in sight in the browser as it is when Studio starts.
+    #[test]
+    fn a_narrow_panel_shows_the_whole_of_every_shape() {
+        let cx = Context {
+            catalog: &[],
+            surfaces: &[],
+            parts: &[],
+            centre: [12.345, -6.789, 1.234],
+            size: 4.2,
+            speed: 30.0,
+            domain: Some(([-10.5; 3], [30.25; 3])),
+            reports: &[],
+            symmetry: &[],
+        };
+        let mut case = Case::default();
+        for k in NewPart::ALL {
+            case.derived_parts.add(DerivedPart::new(k.label(), k.shape(&cx)));
+        }
+        for k in NewPart::ALL {
+            let mut panel = Panel::default();
+            let mut part = case.derived_parts.by_name(k.label()).unwrap().clone();
+            let past = crate::app::past_the_edge(|ui| drop(props(ui, &mut part, &case, &cx, None, &mut panel)));
+            assert!(past.is_empty(), "{}: {past:#?}", k.label());
+        }
     }
 }

@@ -1616,7 +1616,9 @@ fn wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>, sea_mesh
     // rough walls take their rough law at any y+ ([`roughness_note`])
     let rough = fields.boundary_values(0, "Roughness Reynolds number");
     let smooth = |b: usize| !rough.as_ref().is_some_and(|r| r.get(b).is_some_and(|k| *k > 0.0));
-    let mut y: Vec<f64> = v.iter().enumerate().filter(|(b, x)| x.is_finite() && **x > 0.0 && smooth(*b)).map(|(_, x)| *x).collect();
+    // a wall on the sides of the region (the road under a car) has no layer to change
+    let region_sides = region_side_faces(fields);
+    let mut y: Vec<f64> = v.iter().enumerate().filter(|(b, x)| x.is_finite() && **x > 0.0 && smooth(*b) && !region_sides.contains(b)).map(|(_, x)| *x).collect();
     if y.is_empty() {
         return None;
     }
@@ -1652,12 +1654,30 @@ fn wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>, sea_mesh
     Some(format!("{what}: {advice}"))
 }
 
+/// The boundary faces of zone 0 on the sides of the region, when there are other walls with a y+.
+fn region_side_faces(fields: &dyn FieldSource) -> std::collections::HashSet<usize> {
+    if fields.zones().is_empty() {
+        return Default::default();
+    }
+    let fluidcraft_case::field::MeshView::Poly { mesh, .. } = fields.mesh_view(0) else { return Default::default() };
+    let faces = |sides: bool| mesh.patches().iter().filter(move |p| p.name.starts_with("domain/") == sides).flat_map(|p| p.faces()).map(|f| f - mesh.n_internal_faces());
+    let y = fields.boundary_values(0, "Wall y+");
+    let wall = |b: usize| y.as_ref().and_then(|y| y.get(b)).is_some_and(|y| y.is_finite() && *y > 0.0);
+    if faces(false).any(wall) {
+        faces(true).collect()
+    } else {
+        Default::default()
+    }
+}
+
 /// The wall y+ of the first cells at the end of a k-ω SST run on the density-based solver, as a
 /// line for the output window. That solver has no wall functions, so its range is y+ up to 2
 /// whatever the physics' wall treatment says. `None` without the model or walls.
 fn gas_wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>) -> Option<String> {
     phys.filter(|p| p.turbulence == Turbulence::KOmegaSst)?;
-    let mut y: Vec<f64> = fields.boundary_values(0, "Wall y+")?.iter().copied().filter(|x| x.is_finite() && *x > 0.0).collect();
+    let region_sides = region_side_faces(fields);
+    let mut y: Vec<f64> =
+        fields.boundary_values(0, "Wall y+")?.iter().enumerate().filter(|(b, x)| x.is_finite() && **x > 0.0 && !region_sides.contains(b)).map(|(_, x)| *x).collect();
     if y.is_empty() {
         return None;
     }
@@ -1940,5 +1960,53 @@ mod tests {
         for sea_mesh in [false, true] {
             assert!(wall_y_plus_note(&fits, Some(&wf.setup.physics.0[0]), sea_mesh).unwrap().ends_with("fits the wall treatment"));
         }
+    }
+
+    #[test]
+    fn the_road_under_a_car_does_not_make_the_layers_on_the_car_too_thick() {
+        /// The "Wall y+" of the boundary faces of a mesh.
+        struct OnMesh(Vec<f64>, fluidcraft_mesh::PolyMesh);
+
+        impl FieldSource for OnMesh {
+            fn zones(&self) -> Vec<ZoneInfo> {
+                vec![ZoneInfo { name: "Fluid".into(), cells: self.1.n_cells() }]
+            }
+            fn names(&self, _zone: usize) -> Vec<FieldInfo> {
+                Vec::new()
+            }
+            fn cell_values(&self, _zone: usize, _name: &str) -> Option<Cow<'_, [f64]>> {
+                None
+            }
+            fn cell_mask(&self, _zone: usize) -> Cow<'_, [CellType]> {
+                Cow::Borrowed(&[])
+            }
+            fn mesh_view(&self, _zone: usize) -> MeshView<'_> {
+                MeshView::Poly { mesh: &self.1, transform: Default::default() }
+            }
+            fn boundary_values(&self, _zone: usize, name: &str) -> Option<Cow<'_, [f64]>> {
+                (name == "Wall y+").then(|| Cow::Borrowed(&self.0[..]))
+            }
+        }
+
+        let case = case_with(WallTreatment::AllYPlus);
+        // y+ 60 on what lies below, and 100 000 on the road above it
+        let note = |below: &str| {
+            let mut b = fluidcraft_mesh::block::BlockMesh::new([3, 1, 2], [0.0; 3], [3.0, 1.0, 2.0]);
+            for (side, name) in b.sides.iter_mut().zip(["domain/x-", "domain/x+", "domain/y-", "domain/y+", below, "domain/z-"]) {
+                side.0 = name.into();
+            }
+            let mesh = b.build().unwrap();
+            let mut y = vec![f64::NAN; mesh.n_faces() - mesh.n_internal_faces()];
+            for (name, value) in [(below, 60.0), ("domain/z-", 1e5)] {
+                mesh.patch(name).unwrap().faces().for_each(|f| y[f - mesh.n_internal_faces()] = value);
+            }
+            let fields = OnMesh(y, mesh);
+            (wall_y_plus_note(&fields, Some(&case.setup.physics.0[0]), false).unwrap(), gas_wall_y_plus_note(&fields, Some(&case.setup.physics.0[0])).unwrap())
+        };
+        let (all_y_plus, gas) = note("Car/Surface");
+        assert!(all_y_plus.contains("60.00–60.00") && all_y_plus.ends_with("fits the wall treatment"), "{all_y_plus}");
+        assert!(gas.contains("60.00–60.00"), "{gas}");
+        // a channel's own floor and roof are its walls
+        assert!(note("domain/z+").0.contains("50 % of the wall faces are above y+ 300"), "{}", note("domain/z+").0);
     }
 }

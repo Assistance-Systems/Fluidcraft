@@ -24,6 +24,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **The cells a mesh will have are estimated from the mesher's own grid**: within 30 % on the six parts measured, at Draft and Standard. On a slender part the old estimate was seven times too low.
 - The advice after a run agrees with its answer. A Draft that has settled is sent on to Standard and not told off for its residuals, a small side force that still moves does not hold back a settled drag, and a run you stop during its start-up is not judged at all.
 - A lattice run has at least 100 points in its plots, however fast the graphics card is. A short one was a handful of points, too few to tell whether its answer had settled.
+- **A run opens on a picture with the part in it.** For a car on the ground that is the section from the side. The one from above, which a run always opened on, lies in the air over the car.
 - A run that has ended by itself reads "iteration 250", not "250 / 500 (50 %)", and has the number of its result folder everywhere in Studio.
 - Text fields, lists and buttons have an edge in light mode, where a field was white on white.
 - **Import STL…** is now called **Import part…**, as it takes 3MF and STEP files too.
@@ -62,6 +63,8 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - A new case no longer shows the saved states of another case's runs in the time bar: cases that are not saved yet share an output folder.
 - **Generate mesh** right after **Cancel** makes the mesh. It joined the one that was being cancelled, and ended with it.
 - "Run failed" no longer stands in the corner of the window while the next run goes.
+- Every value is in sight in the property panels at the width Studio starts with. Many ended outside the panel: those beside a long label, such as "Quadratic constitutive relation (QCR)", the last ones of a row with several fields, and most of the mesh's quality table, which was almost four times as wide as the panel. What has no room beside the rest now goes on below it, a long choice takes two lines, and an empty field shows the whole of what applies instead.
+- What a run says about the first cells at the wall goes by the parts, not by the road under them. A moving road has cells as large as the air around it and no layer to make thinner, and it alone could give a car's run "make the first prism layer thinner".
 - **`--help` after a command shows that command's options.** `fluidcraft validate sphere --help` started the calculation instead, `fluidcraft run case.fluidcraft.toml --help` the run, and `fluidcraft tunnel --help` looked for a part of that name. The help on `tunnel` now has the units of its options too.
 
 ## [0.13.0] – 2026-12-22

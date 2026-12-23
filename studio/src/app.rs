@@ -1554,7 +1554,7 @@ impl Studio {
             fix: None,
             sent: (self.session.case.stopping.clone(), self.session.case.reports.clone(), self.session.case.scenes.clone()),
         });
-        if let Some(sc) = self.session.case.scenes.iter().find(|s| s.kind == SceneKind::VelocityHorizontal) {
+        if let Some(sc) = fluidcraft_api::scenes::live_scene(&self.session.case, self.session.part.as_ref().map(|p| p.size)) {
             let n = NodeId::obj(Kind::Scene, &sc.name);
             self.open_tab(n);
         }
@@ -2386,7 +2386,7 @@ impl Studio {
             });
             ui.end_row();
         });
-        ui.horizontal(|ui| {
+        in_row(ui, |ui| {
             if ui.button("Open editor").on_hover_text("Tools > Field functions: every function, with the fields and functions you can write").clicked() {
                 self.field_functions.open = true;
             }
@@ -3564,7 +3564,7 @@ impl Studio {
                     match source {
                         PolySource::Block { cells } => {
                             field(ui, "Cells in X, Y, Z");
-                            ui.horizontal(|ui| {
+                            in_row(ui, |ui| {
                                 for c in cells.iter_mut() {
                                     ui.add(egui::DragValue::new(c).range(1..=2048));
                                 }
@@ -3577,7 +3577,7 @@ impl Studio {
                         PolySource::File { path, unit, thickness_2d, .. } => {
                             // each change through value.set on the mesh's node
                             field(ui, "File");
-                            ui.horizontal(|ui| {
+                            in_row(ui, |ui| {
                                 ui.label(path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()).on_hover_text(path.display().to_string());
                                 if ui.small_button("Browse…").on_hover_text("Read the mesh from another file").clicked() {
                                     if let Some(p) = pick_mesh_file() {
@@ -3593,7 +3593,7 @@ impl Studio {
                             ui.end_row();
                             if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("msh")) {
                                 field(ui, "2D thickness");
-                                ui.horizontal(|ui| {
+                                in_row(ui, |ui| {
                                     use crate::quantity::{Num, Range, Typed};
                                     let t = thickness_2d.unwrap_or(fluidcraft::case::THICKNESS_2D);
                                     let id = egui::Id::unique(("mesh thickness 2d", name));
@@ -3662,7 +3662,7 @@ impl Studio {
             }
         }
         let polyhedral = matches!(self.session.case.meshes.get(i).map(|m| &m.kind), Some(MeshKind::Polyhedral { .. }));
-        ui.horizontal(|ui| {
+        in_row(ui, |ui| {
             let checking = self.mesh_checks.running() == Some(name);
             let tip = "Every quality check of the mesh a run would use, with the limit it is judged by";
             if key.is_some() && !self.mesh_checks.has(name) && ui.add_enabled(self.can_mesh(name) && !checking, egui::Button::new("Check mesh")).on_hover_text(tip).clicked() {
@@ -3919,7 +3919,7 @@ impl Studio {
         let mut flow_pick: Option<Turbulence> = None;
         grid(ui, &mut |ui| {
             field(ui, "Solver");
-            egui::ComboBox::from_id_salt("solver").width(260.0).selected_text(crate::tree::solver_label(&self.session.case.solver.method)).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("solver").width(room(ui).min(260.0)).selected_text(crate::tree::solver_label(&self.session.case.solver.method)).show_ui(ui, |ui| {
                 for (t, m) in solver_choices(&self.session.case) {
                     if ui.selectable_label(self.session.case.solver.method == m, t).clicked() {
                         set = Some(m);
@@ -3948,7 +3948,7 @@ impl Studio {
                     ui.label(text).on_hover_text(why);
                     ui.end_row();
                     field(ui, "Device").on_hover_text("GPU when one is found, or the CPU (STAR-CCM+: GPGPU usage; Fluent: Native GPU Solver)");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         let mut g = *gpu;
                         ui.selectable_value(&mut g, true, "GPU");
                         ui.selectable_value(&mut g, false, "CPU");
@@ -3962,7 +3962,7 @@ impl Studio {
                     // a change goes through solver.set, which gives the physics the same model
                     let (mut t, mut m) = (*time, *turbulence);
                     field(ui, "Time");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         ui.selectable_value(&mut t, TimeScheme::Steady, "Steady (SIMPLEC)");
                         ui.selectable_value(&mut t, TimeScheme::Transient, "Transient (PIMPLE)");
                     });
@@ -3979,14 +3979,14 @@ impl Studio {
                 SolverMethod::FvDensity { flux, time } => {
                     field(ui, "Time").on_hover_text("Steady: iterations with local time steps to a steady state. Transient: time-accurate steps of the physics' time step (the solver sub-cycles at its stable time step).");
                     let mut t = *time;
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         ui.selectable_value(&mut t, TimeScheme::Steady, "Steady");
                         ui.selectable_value(&mut t, TimeScheme::Transient, "Transient");
                     });
                     ui.end_row();
                     let now = flow_now;
                     field(ui, "Flow").on_hover_text("Inviscid: no viscosity (the Euler equations), walls slip and forces are pressure forces. Laminar: viscosity and heat conduction (Navier–Stokes), walls hold the gas and take a temperature or a heat flux, and forces add friction; the boundary layers need prism layers. k-ω SST: turbulent flow, resolved to the wall (no wall functions): the first cell at y+ of about 1, so prism layers or a graded wall mesh. (STAR-CCM+: Inviscid / Laminar / SST K-Omega; Fluent: Viscous model)");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         for (t, text) in [(Turbulence::Inviscid, "Inviscid (Euler)"), (Turbulence::Laminar, "Laminar (Navier–Stokes)"), (Turbulence::KOmegaSst, "k-ω SST (Navier–Stokes)")] {
                             if ui.selectable_label(now == Some(t), text).clicked() && now != Some(t) {
                                 flow_pick = Some(t);
@@ -4031,7 +4031,7 @@ impl Studio {
                 }
                 grid(ui, &mut |ui| {
                     field(ui, "Collision model").on_hover_text("TRT (two-relaxation-time, D3Q19 velocity set) or cumulant (D3Q27). (STAR-CCM+ LBM: collision operator)");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         if ui.selectable_label(auto, "Automatic").on_hover_text("Cumulant above Reynolds number 10 000, else TRT").clicked() && !auto {
                             pick = Some(None);
                         }
@@ -4187,7 +4187,7 @@ impl Studio {
             ui.end_row();
             if c.kind.ends_run() {
                 field(ui, "Logic");
-                ui.horizontal(|ui| {
+                in_row(ui, |ui| {
                     ui.selectable_value(&mut c.logic, Logic::Or, "Or").on_hover_text("this criterion alone stops the run");
                     ui.selectable_value(&mut c.logic, Logic::And, "And").on_hover_text("the run stops when all 'and' criteria are met together");
                 });
@@ -4197,7 +4197,7 @@ impl Studio {
             match &mut c.kind {
                 StopKind::PhysicalTime { seconds } => {
                     field(ui, "Physical time");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "seconds", &mut asked, |ui| {
                             ui.add(egui::DragValue::new(seconds).range(1e-9..=1e9).speed(0.01).custom_formatter(|v, _| fmt_num(v)).suffix(" s"));
                         })
@@ -4206,7 +4206,7 @@ impl Studio {
                 }
                 StopKind::FlowThroughs { passes } => {
                     field(ui, "Flow-throughs");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "passes", &mut asked, |ui| {
                             ui.add(egui::DragValue::new(&mut *passes).range(0.01..=1000.0).speed(0.1));
                         })
@@ -4220,7 +4220,7 @@ impl Studio {
                 }
                 StopKind::Steps { steps } => {
                     field(ui, "Steps");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "steps", &mut asked, |ui| {
                             ui.add(egui::DragValue::new(steps).range(1..=usize::MAX / 4).speed(10.0));
                         })
@@ -4229,7 +4229,7 @@ impl Studio {
                 }
                 StopKind::WallTime { seconds } => {
                     field(ui, "Run time");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "seconds", &mut asked, |ui| {
                             let mut min = *seconds / 60.0;
                             if ui.add(egui::DragValue::new(&mut min).range(0.01..=1e6).speed(1.0).suffix(" min")).changed() {
@@ -4245,7 +4245,7 @@ impl Studio {
                          STAR-CCM+: Minimum limit of a residual monitor criterion; Fluent: absolute criteria of the residual monitors",
                     );
                     let speed = below.abs().max(1e-30) * 0.05;
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         ui.add(egui::DragValue::new(below).range(1e-30..=1e3).speed(speed).custom_formatter(|v, _| format!("{v:e}")).custom_parser(|t| t.trim().parse().ok()));
                         badge(ui, "below", &mut asked);
                     });
@@ -4294,7 +4294,7 @@ impl Studio {
                     if !steady {
                         field(ui, "Window in").on_hover_text("what the window and the start count");
                         let was = *basis;
-                        ui.horizontal(|ui| {
+                        in_row(ui, |ui| {
                             ui.selectable_value(basis, Basis::Time, "Seconds").on_hover_text("simulated time");
                             ui.selectable_value(basis, Basis::Iterations, "Time steps").on_hover_text("one sample per time step");
                         });
@@ -4310,7 +4310,7 @@ impl Studio {
                     }
                     let unit = if steady { "iterations" } else if *basis == Basis::Iterations { "time steps" } else { "s" };
                     field(ui, "Window").on_hover_text("the report must stay within the variation below over this last stretch of the run");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "window", &mut asked, |ui| {
                             ui.add(counted(&mut *window, if unit == "s" { 1e-9 } else { 1.0 }, unit));
                         });
@@ -4323,7 +4323,7 @@ impl Studio {
                         ui.end_row();
                     }
                     field(ui, "Check from");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "start", &mut asked, |ui| {
                             ui.add(counted(&mut *start, 0.0, unit)).on_hover_text("ignore the start-up transient");
                         });
@@ -4331,7 +4331,7 @@ impl Studio {
                     });
                     ui.end_row();
                     field(ui, "Max. variation");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         // bound, the tolerance is a fraction (0.01 for 1 %)
                         fx.number(ui, "tolerance", &mut asked, |ui| {
                             if *relative {
@@ -4357,7 +4357,7 @@ impl Studio {
                     });
                     ui.end_row();
                     field(ui, "Stop when it is");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         ui.selectable_value(above, false, "Below").on_hover_text("the report has dropped below the value (STAR-CCM+: Minimum)");
                         ui.selectable_value(above, true, "Above").on_hover_text("the report has risen above the value (STAR-CCM+: Maximum)");
                         fx.number(ui, "value", &mut asked, |ui| {
@@ -4367,7 +4367,7 @@ impl Studio {
                     ui.end_row();
                     let unit = if *basis == Basis::Time { "s" } else if steady { "iterations" } else { "time steps" };
                     field(ui, "Check from");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "start", &mut asked, |ui| {
                             ui.add(counted(&mut *start, 0.0, unit)).on_hover_text("ignore the start-up transient");
                         })
@@ -4386,7 +4386,7 @@ impl Studio {
                     ui.add(egui::DragValue::new(samples).range(2..=1_000_000).speed(1.0));
                     ui.end_row();
                     field(ui, "Max. standard deviation");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "below", &mut asked, |ui| {
                             if *relative {
                                 let mut pct = *below * 100.0;
@@ -4402,7 +4402,7 @@ impl Studio {
                     ui.end_row();
                     let unit = if *basis == Basis::Time { "s" } else if steady { "iterations" } else { "time steps" };
                     field(ui, "Check from");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "start", &mut asked, |ui| {
                             ui.add(counted(&mut *start, 0.0, unit)).on_hover_text("ignore the start-up transient");
                         })
@@ -4421,7 +4421,7 @@ impl Studio {
                     ui.add(egui::DragValue::new(samples).range(1..=1_000_000).speed(1.0));
                     ui.end_row();
                     field(ui, "Max. relative change").on_hover_text("from one sample to the next, as a share of the report's value");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "below", &mut asked, |ui| {
                             let mut pct = *below * 100.0;
                             if ui.add(egui::DragValue::new(&mut pct).range(0.0..=100.0).speed(1e-4).max_decimals(6).suffix(" %")).changed() {
@@ -4432,7 +4432,7 @@ impl Studio {
                     ui.end_row();
                     let unit = if *basis == Basis::Time { "s" } else if steady { "iterations" } else { "time steps" };
                     field(ui, "Check from");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "start", &mut asked, |ui| {
                             ui.add(counted(&mut *start, 0.0, unit)).on_hover_text("ignore the start-up transient");
                         })
@@ -4441,7 +4441,7 @@ impl Studio {
                 }
                 StopKind::MaxInnerIterations { iterations } => {
                     field(ui, "Inner iterations").on_hover_text("The most inner iterations a time step takes; after them the run goes on to the next time step, whatever the residuals");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "iterations", &mut asked, |ui| {
                             ui.add(egui::DragValue::new(iterations).range(1..=1000).speed(0.2));
                         });
@@ -4454,7 +4454,7 @@ impl Studio {
                         "A time step's inner iterations end once the residuals of its equations (momentum, pressure and the transported variables, \
                          not continuity) are below this, as the solver scales them, whatever the residual plot's normalisation",
                     );
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         fx.number(ui, "below", &mut asked, |ui| {
                             let speed = below.abs().max(1e-30) * 0.05;
                             ui.add(egui::DragValue::new(below).range(1e-30..=1e3).speed(speed).custom_formatter(|v, _| format!("{v:e}")).custom_parser(|t| t.trim().parse().ok()));
@@ -4591,7 +4591,7 @@ impl Studio {
                 }
                 if let Some(f) = fref {
                     field(ui, "Field").on_hover_text("The field read at the point, any field a scene can show; a vector's component or magnitude");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         egui::ComboBox::from_id_salt("probe field").selected_text(f.name.as_str()).show_ui(ui, |ui| {
                             for (n, u) in &fields {
                                 let text = if u.is_empty() { n.clone() } else { format!("{n} [{u}]") };
@@ -4660,7 +4660,7 @@ impl Studio {
                 ui.end_row();
                 if statistic.uses_field() {
                     field(ui, "Field").on_hover_text("The field whose statistic is taken, any field a scene can show; a vector's component or magnitude");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         egui::ComboBox::from_id_salt("surface statistic field").selected_text(fref.name.as_str()).show_ui(ui, |ui| {
                             for (n, u) in &fields {
                                 let text = if u.is_empty() { n.clone() } else { format!("{n} [{u}]") };
@@ -4693,7 +4693,7 @@ impl Studio {
                 ui.end_row();
                 if statistic.uses_field() {
                     field(ui, "Field").on_hover_text("The field whose statistic is taken, any field a scene can show; a vector's component or magnitude");
-                    ui.horizontal(|ui| {
+                    in_row(ui, |ui| {
                         egui::ComboBox::from_id_salt("volume field").selected_text(fref.name.as_str()).show_ui(ui, |ui| {
                             for (n, u) in &fields {
                                 let text = if u.is_empty() { n.clone() } else { format!("{n} [{u}]") };
@@ -4731,7 +4731,7 @@ impl Studio {
                 state.1 |= *direction != before;
                 ui.end_row();
                 field(ui, "Plane").on_hover_text("The point is found on the plane across this axis at this value, in the part's coordinates");
-                ui.horizontal(|ui| {
+                in_row(ui, |ui| {
                     egui::ComboBox::from_id_salt("centre of pressure plane").selected_text(format!("across {}", plane.axis.label())).show_ui(ui, |ui| {
                         for a in fluidcraft::reports::CopAxis::ALL {
                             state.1 |= ui.selectable_value(&mut plane.axis, a, format!("across {}", a.label())).changed();
@@ -4835,7 +4835,7 @@ impl Studio {
             // which part of the force, and a value for each surface
             if matches!(r.kind, ReportKind::Force { .. } | ReportKind::ForceCoefficient { .. } | ReportKind::Moment { .. } | ReportKind::MomentCoefficient { .. } | ReportKind::CentreOfPressure { .. }) {
                 field(ui, "Part of the force").on_hover_text("The total force, or only the pressure's share or the wall shear's (STAR-CCM+: force report, pressure and shear; Fluent: pressure, viscous and total force). The lattice Boltzmann solver gives the total only");
-                ui.horizontal(|ui| {
+                in_row(ui, |ui| {
                     egui::ComboBox::from_id_salt("force part").selected_text(draft.part.label()).show_ui(ui, |ui| {
                         for p in fluidcraft::reports::ForcePart::ALL {
                             if ui.add_enabled(!lattice || p.is_total(), egui::Button::selectable(draft.part == p, p.label())).clicked() {
@@ -5035,7 +5035,7 @@ impl Studio {
                 // a steady run has no time: its plots count iterations whatever the axis says
                 field(ui, "Iteration");
             } else {
-                ui.horizontal(|ui| {
+                in_row(ui, |ui| {
                     ui.selectable_value(&mut m.x_axis, XAxis::Time, "Physical time");
                     ui.selectable_value(&mut m.x_axis, XAxis::Step, "Step");
                 });
@@ -5095,7 +5095,7 @@ impl Studio {
                     return;
                 }
                 field(ui, "Sample every").on_hover_text("The plot draws every Nth sample, or the first sample after each interval of simulated time, so a long run stays readable. The run keeps every sample");
-                ui.horizontal(|ui| {
+                in_row(ui, |ui| {
                     let steps = matches!(draft.sampling.every, SampleEvery::Steps(_));
                     let mut by_steps = steps;
                     ui.selectable_value(&mut by_steps, true, "Samples");
@@ -5116,7 +5116,7 @@ impl Studio {
                 });
                 ui.end_row();
                 field(ui, "Start at").on_hover_text("The plot draws the samples from this step (a steady run's iteration) or time on");
-                ui.horizontal(|ui| {
+                in_row(ui, |ui| {
                     let label = |s: &Option<SampleStart>| match s {
                         None => "The first sample",
                         Some(SampleStart::Step(_)) => "Step",
@@ -5210,7 +5210,7 @@ impl Studio {
             state.1 |= r.drag_stopped() || r.lost_focus();
             ui.end_row();
             field(ui, "Range").on_hover_text("From the lowest to the highest value, or a range you set: values beyond it are left out and their weight is said under the plot");
-            ui.horizontal(|ui| {
+            in_row(ui, |ui| {
                 let auto = matches!(h.range, HistogramRange::Auto);
                 let mut is_auto = auto;
                 ui.selectable_value(&mut is_auto, true, "Automatic");
@@ -5231,7 +5231,7 @@ impl Studio {
             });
             ui.end_row();
             field(ui, "Weighting").on_hover_text("What each value counts for: one, the cell's volume, the face's area, or the mass flow through the face (STAR-CCM+: Weighted By)");
-            ui.horizontal(|ui| {
+            in_row(ui, |ui| {
                 for w in HistogramWeighting::ALL {
                     state.1 |= ui.selectable_value(&mut h.weighting, w, w.label()).changed();
                 }
@@ -5303,7 +5303,7 @@ impl Studio {
         let (auto_x, auto_1, auto_2) = (auto(None), auto(Some(Axis::First)), auto(Some(Axis::Second)));
         ui.add_space(6.0);
         egui::CollapsingHeader::new("Axes").id_salt("plot axes").show(ui, |ui| {
-            ui.horizontal(|ui| {
+            in_row(ui, |ui| {
                 ui.label("Plot title");
                 ui.add(egui::TextEdit::singleline(&mut draft.title).hint_text(&m.name).desired_width(170.0)).on_hover_text("Empty: the plot's name");
             });
@@ -5377,7 +5377,7 @@ impl Studio {
                     "How often the picture is redrawn while the case runs (STAR-CCM+: update trigger; Fluent: animation frequency). \
                      Each redraw reads only this plane back from the GPU, so even every step stays cheap.",
                 );
-                ui.horizontal(|ui| {
+                in_row(ui, |ui| {
                     ui.label("every");
                     let speed = if u.unit == UpdateUnit::Steps { 1.0 } else { 0.1 };
                     let min = if u.unit == UpdateUnit::Steps { 1.0 } else { 0.0 };
@@ -6502,7 +6502,7 @@ fn rans_rows(ui: &mut egui::Ui, model: RansModel, wall: Option<WallTreatment>) -
         "The RANS model of the turbulence (STAR-CCM+: turbulence model of the physics continuum; Fluent: viscous model). \
          Each is checked on NASA's turbulent flat plate; see VALIDATION.md.",
     );
-    egui::ComboBox::from_id_salt("rans_model").width(260.0).selected_text(m.label()).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt("rans_model").width(room(ui).min(260.0)).selected_text(m.label()).show_ui(ui, |ui| {
         for r in RansModel::ALL {
             ui.selectable_value(&mut m, r, r.label()).on_hover_text(explain(r.label()));
         }
@@ -6512,7 +6512,7 @@ fn rans_rows(ui: &mut egui::Ui, model: RansModel, wall: Option<WallTreatment>) -
     if let Some(w) = wall.filter(|_| m != RansModel::Laminar) {
         let mut pick = w;
         field(ui, "Wall treatment").on_hover_text(explain("Wall treatment"));
-        egui::ComboBox::from_id_salt("wall_treatment").width(260.0).selected_text(pick.label()).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("wall_treatment").width(room(ui).min(260.0)).selected_text(pick.label()).show_ui(ui, |ui| {
             for x in WallTreatment::ALL {
                 ui.selectable_value(&mut pick, x, x.label()).on_hover_text(explain(x.label()));
             }
@@ -6535,7 +6535,7 @@ fn turbulence_choice_row(ui: &mut egui::Ui, choice: Option<&Resolved<Turbulence>
          or fully turbulent. A model you pick is locked.",
     );
     let mut reset = false;
-    ui.horizontal(|ui| {
+    in_row(ui, |ui| {
         if c.is_auto() {
             ui.label("FluidCraft (automatic)").on_hover_text(c.explain("Turbulence"));
         } else {
@@ -6558,8 +6558,76 @@ fn explain(label: &str) -> String {
     fluidcraft_api::glossary::lookup(label).map(|t| t.plain.to_string()).unwrap_or_default()
 }
 
+/// The width from here to the edge of what is seen: a panel that scrolls sideways can have more.
+pub(crate) fn room(ui: &egui::Ui) -> f32 {
+    ui.available_width().min(ui.clip_rect().max.x - ui.cursor().min.x)
+}
+
+/// A note that wraps at the edge of what is seen, also below a row that is wider.
+pub(crate) fn note(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    let text = text.into().into_galley(ui, Some(egui::TextWrapMode::Wrap), room(ui).max(60.0), egui::TextStyle::Body);
+    ui.label(text)
+}
+
+/// Fields side by side, which go on below where a narrow panel ends.
+pub(crate) fn in_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    let room = room(ui).max(60.0);
+    // from the top of its cell: a grid centres a row as if it had one line, and cut off the second
+    ui.vertical(|ui| {
+        ui.set_max_width(room);
+        ui.horizontal_wrapped(add).inner
+    })
+}
+
+/// In a row that wraps, goes on below when the next `width` points do not fit on this line, so
+/// that a word stays with the field after it.
+pub(crate) fn keep_together(ui: &mut egui::Ui, width: f32) {
+    let started = ui.cursor().min.x > ui.max_rect().min.x + 1.0;
+    if started && ui.layout().main_wrap() && ui.available_size_before_wrap().x < width {
+        ui.end_row();
+        ui.set_row_height(ui.spacing().interact_size.y);
+    }
+}
+
+/// What a property panel at its narrowest cuts off: what it draws past its edge, each with where
+/// it ends, and the texts cut short with "…". For the tests of the panels, which want none. A
+/// table that scrolls sideways in a place of its own does not count, nor a text longer than the
+/// box it is typed in.
+#[cfg(test)]
+pub(crate) fn past_the_edge(mut panel: impl FnMut(&mut egui::Ui)) -> Vec<String> {
+    const WIDE: f32 = 276.0;
+    fn walk(s: &egui::Shape, wide: bool, past: &mut Vec<String>) {
+        match s {
+            egui::Shape::Text(t) if t.galley.elided => past.push(format!("cut short: {}", t.galley.text())),
+            egui::Shape::Text(t) if wide && t.pos.x + t.galley.rect.max.x > WIDE + 1.0 => past.push(format!("{:.0}: {}", t.pos.x + t.galley.rect.max.x, t.galley.text())),
+            egui::Shape::Rect(r) if wide && r.rect.max.x > WIDE + 1.0 => past.push(format!("{:.0}: a box that starts at {:.0}", r.rect.max.x, r.rect.min.x)),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, wide, past)),
+            _ => {}
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut past = vec![];
+    // the first passes lay out, the last draws with the sizes they found
+    for _ in 0..3 {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(WIDE, 4000.0))), ..Default::default() };
+        let mut wide = 0.0;
+        let out = ctx.run_ui(input, |ui| wide = egui::ScrollArea::both().show(ui, &mut panel).content_size.x);
+        past.clear();
+        if wide > WIDE + 1.0 {
+            past.push(format!("the panel is {wide:.0} wide"));
+        }
+        out.shapes.iter().for_each(|s| walk(&s.shape, wide > WIDE + 1.0, &mut past));
+        out.drop_without_applying_deltas();
+    }
+    past
+}
+
+/// The label of a property. A long one takes two lines in a narrow panel: on one it left no room
+/// for the value beside it.
 pub(crate) fn field(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let r = ui.label(text);
+    let widest = (0.36 * ui.clip_rect().width()).max(96.0);
+    let label = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Wrap), widest, egui::TextStyle::Body);
+    let r = ui.label(label);
     match fluidcraft_api::glossary::lookup(text) {
         // also what F1 explains over it, or in the field on its row
         Some(t) => crate::help::explained(r, t),
@@ -6595,8 +6663,10 @@ fn upper_first(text: &str) -> String {
 }
 
 /// A two-column property grid.
-fn grid(ui: &mut egui::Ui, body: &mut dyn FnMut(&mut egui::Ui)) {
-    egui::Grid::new("props").num_columns(2).striped(true).spacing([12.0, 6.0]).show(ui, |ui| body(ui));
+pub(crate) fn grid(ui: &mut egui::Ui, body: &mut dyn FnMut(&mut egui::Ui)) {
+    // a width at all is what makes a note in the second column wrap at the edge of the panel
+    let wide = ui.clip_rect().width();
+    egui::Grid::new("props").num_columns(2).max_col_width(wide).striped(true).spacing([12.0, 6.0]).show(ui, |ui| body(ui));
 }
 
 /// A number for a property field: plain decimals for everyday sizes, scientific otherwise.
@@ -7489,7 +7559,7 @@ fn save_fields_row(ui: &mut egui::Ui, a: fluidcraft_case::results::SaveFieldsSet
     field(ui, "Save fields").on_hover_text(
         "Saved states: the run saves every zone and field now and then, so you can open any of those moments later, also while the run goes (File > Saved states…). The last state is always saved. (STAR-CCM+: Auto Save of simulation files every so many iterations or seconds; solution history)",
     );
-    ui.horizontal(|ui| {
+    in_row(ui, |ui| {
         let mut on = b.enabled();
         if ui.checkbox(&mut on, "").on_hover_text("Save the fields while the run goes (off: only the last state)").changed() {
             b.every = if on { fluidcraft_case::results::SaveFieldsSettings::default().every } else { 0.0 };
@@ -7506,6 +7576,7 @@ fn save_fields_row(ui: &mut egui::Ui, a: fluidcraft_case::results::SaveFieldsSet
                     ui.selectable_value(&mut b.unit, u, u.label());
                 }
             });
+            keep_together(ui, 90.0);
             ui.label("keep");
             ui.add(egui::DragValue::new(&mut b.keep).range(0..=10000)).on_hover_text("The newest this many saved states of each run are kept; 0 keeps them all");
         });
@@ -7519,7 +7590,7 @@ fn autosave_row(ui: &mut egui::Ui, a: fluidcraft_case::restart::AutosaveSettings
     field(ui, "Autosave").on_hover_text(
         "Restart files: the run saves its whole state now and then, so it can continue after a crash, a power cut or a restarted machine (Continue), or run for longer. (STAR-CCM+: Auto Save; Fluent: autosave data files)",
     );
-    ui.horizontal(|ui| {
+    in_row(ui, |ui| {
         let mut on = b.enabled();
         if ui.checkbox(&mut on, "").on_hover_text("Save restart files while the run goes").changed() {
             b.every_minutes = if on { 15.0 } else { 0.0 };
@@ -7528,6 +7599,7 @@ fn autosave_row(ui: &mut egui::Ui, a: fluidcraft_case::restart::AutosaveSettings
         ui.add_enabled_ui(on, |ui| {
             ui.label("every");
             ui.add(egui::DragValue::new(&mut b.every_minutes).range(1.0..=1440.0).speed(1.0).suffix(" min"));
+            keep_together(ui, 90.0);
             ui.label("keep");
             ui.add(egui::DragValue::new(&mut b.keep).range(1..=20)).on_hover_text("The newest this many files are kept; older ones are deleted");
         });
@@ -7541,7 +7613,7 @@ fn autosave_row(ui: &mut egui::Ui, a: fluidcraft_case::restart::AutosaveSettings
 fn device_row(ui: &mut egui::Ui, set: Option<fluidcraft_case::numerics::RunDevice>, pick: &mut Option<Option<bool>>) {
     use fluidcraft_case::numerics::RunDevice;
     field(ui, "Device").on_hover_text("Auto: the GPU when the case runs on it and has enough cells, else the CPU. A case the GPU cannot take runs on the CPU, and the run says why before it starts. (STAR-CCM+: GPGPU usage; Fluent: Native GPU Solver)");
-    ui.horizontal(|ui| {
+    in_row(ui, |ui| {
         let mut now = set;
         ui.selectable_value(&mut now, None, "Auto");
         ui.selectable_value(&mut now, Some(RunDevice::Gpu), "GPU");
@@ -7561,7 +7633,7 @@ fn precision_row(ui: &mut egui::Ui, solver: &fluidcraft::case::SolverSpec, pick:
     let current = solver.precision.clone().unwrap_or_else(|| auto_value.clone());
     let auto = current.is_auto();
     field(ui, "Precision");
-    ui.horizontal(|ui| {
+    in_row(ui, |ui| {
         let text = format!("Automatic: {}", auto_value.value.label(method));
         if ui.selectable_label(auto, text).on_hover_text(fluidcraft::preflight::explain_precision(&auto_value)).clicked() && !auto {
             *pick = Some(None);
@@ -7597,7 +7669,7 @@ fn pressure_solver_row(ui: &mut egui::Ui, case: &fluidcraft::case::Case, pick: &
     let now = case.solver.linear_solver;
     let resolved = ls::resolved(case);
     field(ui, "Pressure solver").on_hover_text("The linear solver for the pressure equation. Automatic takes AMG on large meshes and DIC on small ones. (STAR-CCM+ and Fluent: Algebraic Multigrid, AMG)");
-    ui.horizontal(|ui| {
+    in_row(ui, |ui| {
         let text = match resolved.value {
             LinearSolver::Auto => "Automatic".to_string(),
             v => format!("Automatic: {}", v.id().to_ascii_uppercase()),
@@ -7637,7 +7709,7 @@ fn pressure_solver_advanced(ui: &mut egui::Ui, case: &fluidcraft::case::Case) ->
         ui.weak("Settings of the algebraic multigrid (AMG). The defaults suit most cases; Reset hands one back.");
         grid(ui, &mut |ui| {
             field(ui, "AMG cycle").on_hover_text("How the solver visits the coarse levels: V once, W twice (stronger, the default), F in between. (STAR-CCM+ and Fluent: AMG cycle type)");
-            ui.horizontal(|ui| {
+            in_row(ui, |ui| {
                 let mut c = o.cycle;
                 egui::ComboBox::from_id_salt("amg_cycle").selected_text(c.label()).show_ui(ui, |ui| {
                     for k in AmgCycle::ALL {
@@ -7659,7 +7731,7 @@ fn pressure_solver_advanced(ui: &mut egui::Ui, case: &fluidcraft::case::Case) ->
             ];
             for (f, label, tip, now, default, lo, hi) in counts {
                 field(ui, label).on_hover_text(tip);
-                ui.horizontal(|ui| {
+                in_row(ui, |ui| {
                     let mut n = now;
                     let r = ui.add(egui::DragValue::new(&mut n).range(lo..=hi).speed(if f == "amg_min_cells" { 1000.0 } else { 0.1 }));
                     if f == "amg_min_cells" {
@@ -7720,7 +7792,7 @@ fn reference_number(ui: &mut egui::Ui, v: &mut f64, unit: &str, state: &mut (boo
 /// `value.explain` says); Reset hands it back, Keep this value makes the automatic one yours.
 fn reference_optional(ui: &mut egui::Ui, id: (&str, &str), v: &mut Option<f64>, now: Option<f64>, (unit, dim): (&str, fluidcraft_case::units::Dim), explain: &str, state: &mut (bool, bool)) {
     use crate::quantity::{Num, Range, Typed};
-    ui.horizontal(|ui| {
+    in_row(ui, |ui| {
         let auto = v.is_none();
         let shown = v.or(now.filter(|x| x.is_finite()));
         let o = Num::new(egui::Id::unique(("reference value", id.0, id.1)), shown, unit, dim).width(80.0).range(Range::above(0.0)).hint("import a part").source(auto).show(ui);
@@ -7770,7 +7842,7 @@ fn reference_rows(ui: &mut egui::Ui, report: &str, kind: &mut ReportKind, used: 
             Some(u) => ui.label(RichText::new(format!("no value ({})", u.area_from)).color(crate::preflight::warning_text(ui))),
             None => ui.weak(format!("({}; import a part to see it)", area.describe())),
         };
-        ui.horizontal(|ui| {
+        in_row(ui, |ui| {
             let label = |a: &RefArea| match a {
                 RefArea::Auto => "Frontal area along X".to_string(),
                 RefArea::Value(_) => "Set value".to_string(),
@@ -7849,7 +7921,7 @@ fn display_unit_row(ui: &mut egui::Ui, report: &str, unit: &mut Option<String>, 
     let (mut text, mut problem) = ui.data_mut(|d| d.get_temp::<(String, String)>(id)).unwrap_or_default();
     let mut pick: Option<Option<String>> = None;
     ui.vertical(|ui| {
-        ui.horizontal(|ui| {
+        in_row(ui, |ui| {
             let now = unit.as_deref().map(str::trim).filter(|u| !u.is_empty());
             egui::ComboBox::from_id_salt("report display unit").selected_text(now.map_or(si_label.clone(), str::to_string)).show_ui(ui, |ui| {
                 if ui.selectable_label(now.is_none(), &si_label).clicked() {
@@ -7955,7 +8027,7 @@ fn window_row(ui: &mut egui::Ui, w: &mut Option<fluidcraft::reports::Window>, of
     if off.is_some() {
         choices.insert(0, None);
     }
-    ui.horizontal(|ui| {
+    in_row(ui, |ui| {
         let mut pick = None;
         egui::ComboBox::from_id_salt(id).selected_text(label(w)).show_ui(ui, |ui| {
             for c in choices {
@@ -8012,7 +8084,7 @@ fn parts_picker(ui: &mut egui::Ui, parts: &mut Vec<String>, choices: &[String], 
             }
         });
         for p in parts.clone().into_iter().filter(|p| !choices.contains(p)) {
-            ui.horizontal(|ui| {
+            in_row(ui, |ui| {
                 ui.label(&p).on_hover_text("A mesh surface or pattern, or a name the case no longer has");
                 if ui.small_button("x").on_hover_text("take it out").clicked() {
                     parts.retain(|x| *x != p);
@@ -8059,7 +8131,7 @@ fn surfaces_picker(ui: &mut egui::Ui, surfaces: &mut Vec<String>, known: &[Strin
         // patterns, and names no part has
         let typed: Vec<String> = surfaces.iter().filter(|s| !known.contains(s)).cloned().collect();
         for s in typed {
-            ui.horizontal(|ui| {
+            in_row(ui, |ui| {
                 let matched = valid.iter().filter(|k| fluidcraft::case::surface_matches(&s, k)).count();
                 let r = if matched == 0 {
                     ui.label(RichText::new(&s).color(crate::preflight::error_text(ui))).on_hover_text("No surface of the case has this name")
@@ -8080,7 +8152,7 @@ fn surfaces_picker(ui: &mut egui::Ui, surfaces: &mut Vec<String>, known: &[Strin
         }
         let id = ui.make_persistent_id(("report surface pattern", report));
         let mut text: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
-        ui.horizontal(|ui| {
+        in_row(ui, |ui| {
             let edit = ui.add(egui::TextEdit::singleline(&mut text).hint_text("Part/* or a name").desired_width(140.0));
             let add = ui.small_button("Add").clicked() || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
             if add && !text.trim().is_empty() {
