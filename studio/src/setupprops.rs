@@ -1402,6 +1402,19 @@ impl Panel<'_> {
         self.typed(what, o)
     }
 
+    /// "Given as" in the menu of number `f`: the function's row or the table's picker opens, and a
+    /// function it followed goes when the number is to be given another way.
+    fn given(&mut self, ui: &egui::Ui, f: &str, o: &Out) {
+        use crate::given::Given;
+        let Some(Typed::Given(way)) = &o.typed else { return };
+        match way {
+            Given::Function => crate::given::open_function(ui, self.fx.node(), f),
+            Given::Table => crate::given::open_picker(ui, self.fx.node(), f),
+            Given::Number if self.fx.function(f).1 => self.out.commands.push(crate::given::set_function(self.fx.node(), f, None)),
+            _ => {}
+        }
+    }
+
     /// The new value field `o` handed over; what was wrong with a text typed goes to the
     /// panel's errors.
     fn typed(&mut self, what: &str, o: Out) -> Option<f64> {
@@ -1420,12 +1433,12 @@ impl Panel<'_> {
     #[allow(clippy::too_many_arguments)]
     fn fx_box(&mut self, ui: &mut egui::Ui, key: &str, f: &str, what: &str, si: f64, unit: &str, dim: Dim, width: f32) -> Option<f64> {
         let id = self.id(key);
-        // Given as > Table (time), for the numbers that can follow one
+        // Given as > Function and Table (time), for the numbers that can follow one
         let table = crate::given::table_support(self.c, self.fx.node(), f);
-        let o = with_fx(ui, Some(&self.fx), f, unit, &mut self.out.commands, |values| Num::new(id, Some(si), unit, dim).width(width).drag(0.0).follows(values).table(table))?;
-        if matches!(o.typed, Some(Typed::Given(crate::given::Given::Table))) {
-            crate::given::open_picker(ui, self.fx.node(), f);
-        }
+        let (function, follows) = self.fx.function(f);
+        let make = |values| Num::new(id, Some(si), unit, dim).width(width).drag(0.0).follows(values).table(table).function(function, follows);
+        let o = with_fx(ui, Some(&self.fx), f, unit, &mut self.out.commands, make)?;
+        self.given(ui, f, &o);
         self.typed(what, o)
     }
 
@@ -1489,6 +1502,10 @@ impl Panel<'_> {
             }
         });
         ui.end_row();
+        // the function it follows, which has the number as its value (Given as: Function)
+        if crate::given::function_row(ui, self.c, self.fx.node(), &f, &mut self.out.commands) {
+            ui.end_row();
+        }
     }
 
     /// A row with a number the case keeps in `unit` itself rather than in SI units (a rotation
@@ -2840,6 +2857,10 @@ impl Panel<'_> {
             InletGiven::Components => {
                 let v = e.unwrap_or([1.0, 0.0, 0.0]).map(|c| c * speed);
                 self.vec3(ui, "kind.velocity", "Velocity", v, "m/s", Dim::VELOCITY);
+                // (a function gives the speed, along the direction the components have)
+                if crate::given::function_row(ui, self.c, self.fx.node(), "speed", &mut self.out.commands) {
+                    ui.end_row();
+                }
             }
             InletGiven::Normal => {
                 self.num(ui, "kind.speed", "Velocity", speed, "m/s", Dim::VELOCITY);
@@ -3104,12 +3125,16 @@ impl Panel<'_> {
         }
         for sc in &c.scalars {
             let cond = b.scalars.iter().find(|x| x.scalar == sc.name);
+            let field = fluidcraft_case::function::scalar_field(&sc.name);
             let label = format!("{} ({})", sc.name, if cond.is_some_and(|x| x.flux) { "flux per m²" } else { "value" });
             crate::app::field(ui, &label);
             ui.horizontal(|ui| {
                 let key = format!("scalar.{}", sc.name);
                 let hint = if inlet { format!("{} (starting value)", sig6(sc.initial)) } else { "none".to_string() };
-                if let Some(v) = self.num_box(ui, &key, &label, cond.map(|x| x.value), &sc.unit, Dim::NONE, 90.0, &hint) {
+                let (function, follows) = self.fx.function(&field);
+                let o = Num::new(self.id(&key), cond.map(|x| x.value), &sc.unit, Dim::NONE).width(90.0).hint(&hint).no_unit().function(function, follows).show(ui);
+                self.given(ui, &field, &o);
+                if let Some(v) = self.typed(&label, o) {
                     self.change(&key, json!(v));
                 }
                 ui.weak(&sc.unit);
@@ -3121,6 +3146,9 @@ impl Panel<'_> {
                 }
             });
             ui.end_row();
+            if crate::given::function_row(ui, self.c, self.fx.node(), &field, &mut self.out.commands) {
+                ui.end_row();
+            }
         }
     }
 

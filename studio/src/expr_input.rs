@@ -48,6 +48,9 @@ pub struct Fx {
     values: Values,
     /// The numbers of the node that have a table in time, and whether they can follow one now.
     tables: Vec<(String, Result<(), String>)>,
+    /// The numbers of the node that take a function of the position and the time, whether they can
+    /// follow one now, and whether they do.
+    functions: Vec<(String, Result<(), String>, bool)>,
 }
 
 impl Fx {
@@ -58,7 +61,8 @@ impl Fx {
             .map(|(field, b)| Bound { value: case.check_binding(&values, b).map_err(|e| e.to_string()), field, expression: b.expression.clone() })
             .collect();
         let tables = ["speed", "thermal.value"].into_iter().filter_map(|f| crate::given::support(case, node, f).map(|s| (f.to_string(), s.can))).collect();
-        Fx { node: node.trim_matches('/').to_string(), bound, numbers: case.node_numbers(node), values, tables }
+        let functions = crate::given::function_fields(case, node).into_iter().map(|f| (crate::given::function_support(case, node, &f), crate::given::follows_function(case, node, &f), f)).map(|(can, now, f)| (f, can, now)).collect();
+        Fx { node: node.trim_matches('/').to_string(), bound, numbers: case.node_numbers(node), values, tables, functions }
     }
 
     /// These numbers too can follow an expression, though the node does not have them yet (an
@@ -76,6 +80,12 @@ impl Fx {
     /// Whether `field` can follow a table in time ("Given as"), or why not.
     fn table(&self, field: &str) -> Result<(), String> {
         self.tables.iter().find(|(f, _)| f == field).map_or_else(|| Err(crate::given::NO_TABLE.to_string()), |(_, c)| c.clone())
+    }
+
+    /// Whether `field` can follow a function of the position and the time, or why not, and whether it
+    /// does.
+    pub fn function(&self, field: &str) -> (Result<(), String>, bool) {
+        self.functions.iter().find(|(f, ..)| f == field).map_or_else(|| (Err(crate::given::NO_FUNCTION.to_string()), false), |(_, can, now)| (can.clone(), *now))
     }
 
     fn id(&self, field: &str) -> egui::Id {
@@ -174,9 +184,15 @@ impl Fx {
             te = te.text_color(crate::preflight::ERR);
         }
         let r = complete(ui, id, te, &self.values, None);
-        // Given as: back to a number, or on to a table
+        // Given as: back to a number, or on to a function or a table
         let mut elsewhere = None;
-        r.context_menu(|ui| elsewhere = crate::given::menu(ui, crate::given::Given::Expression, &Ok(()), &self.table(field)));
+        let (function, follows) = self.function(field);
+        let given = if follows { crate::given::Given::Function } else { crate::given::Given::Expression };
+        let ways = crate::given::Ways { expression: Ok(()), function, table: self.table(field) };
+        r.context_menu(|ui| elsewhere = crate::given::menu(ui, given, &ways));
+        if follows && elsewhere.is_some() {
+            out.push(crate::given::set_function(&self.node, field, None));
+        }
         match elsewhere {
             Some(crate::given::Given::Number) => {
                 ui.data_mut(|m| m.remove::<Draft>(id));
@@ -185,6 +201,8 @@ impl Fx {
                 }
                 return;
             }
+            // (the function has what the expression comes to as its value)
+            Some(crate::given::Given::Function) => crate::given::open_function(ui, &self.node, field),
             Some(crate::given::Given::Table) => {
                 ui.data_mut(|m| m.remove::<Draft>(id));
                 crate::given::open_picker(ui, &self.node, field);
@@ -267,7 +285,7 @@ fn fx_button(ui: &mut egui::Ui) -> egui::Response {
 /// Text box `te` (id `id`) that completes the parameters' names: a list of those that start with
 /// what is typed opens below it; Tab takes the one picked (the arrows move). `except`: a name
 /// not to offer (the parameter being typed).
-fn complete(ui: &mut egui::Ui, id: egui::Id, te: egui::TextEdit<'_>, values: &Values, except: Option<&str>) -> egui::Response {
+pub(crate) fn complete(ui: &mut egui::Ui, id: egui::Id, te: egui::TextEdit<'_>, values: &Values, except: Option<&str>) -> egui::Response {
     let o = egui::CompletionPopup::new(id)
         .word_boundary(|c| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '{')))
         .accept_keys([egui::Key::Tab])

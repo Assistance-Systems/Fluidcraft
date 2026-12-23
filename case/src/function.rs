@@ -53,7 +53,7 @@ pub const EXAMPLES: [(&str, &str, Use); 9] = [
     ("Pulsating", "value * (1 + 0.5 * sin(2 * pi * 1 Hz * t))", Use::Time),
     ("Ramp up over the first second", "value * min(t / 1 s, 1)", Use::Time),
     ("On, then off", "t < 1 s ? value : 0 * value", Use::Time),
-    ("Straight from one end to the other along X", "value * (1 + 0.1 * x / 1 m)", Use::Place),
+    ("A straight line along X", "value * (1 + 0.1 * x / 1 m)", Use::Place),
     ("A warmer spot", "value + 20 K * exp(-(radius / 5 cm)^2)", Use::Warmth),
 ];
 
