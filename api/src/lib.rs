@@ -16,6 +16,7 @@ pub mod automesh;
 pub mod commands;
 pub mod dragdrop;
 pub mod control;
+pub mod cost;
 pub mod ensight;
 pub mod export;
 pub mod fields;

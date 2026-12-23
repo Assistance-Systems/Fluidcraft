@@ -5,7 +5,8 @@
 //! flag the mesher looks at between and inside its stages. Jobs are found by the digest of their
 //! mesh's inputs, so the same mesh asked for twice is made once: `mesh.make` with `wait_s` waits for
 //! its job only so long and says where it is ("Meshing Auto: snapping 60 %"), `mesh.cancel` stops
-//! it, `mesh.status` shows it, and Studio's status bar shows it with a Cancel button.
+//! it, `mesh.status` shows it, and Studio's status bar shows it with a Cancel button. A run that is
+//! stopped only leaves the job: the mesher goes on while someone else wants the same mesh.
 
 use crate::commands::{ApiError, Output};
 use crate::mesh::{Made, PartBox, Recipe, Source};
@@ -13,7 +14,7 @@ use fluidcraft::case::Case;
 use fluidcraft_mesh::progress::{Progress, Stage};
 use serde_json::{json, Value};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,8 @@ pub struct Job {
     /// The digest of its inputs.
     pub hash: String,
     cancel: AtomicBool,
+    /// How many want its mesh: who started it, and everyone who has joined it since.
+    wanted: AtomicUsize,
     at: Mutex<(Stage, f64)>,
     done: Mutex<Option<Outcome>>,
     ended: Condvar,
@@ -38,7 +41,16 @@ pub struct Job {
 
 impl Job {
     fn new(mesh: &str, hash: String) -> Job {
-        Job { mesh: mesh.to_string(), hash, cancel: AtomicBool::new(false), at: Mutex::new((Stage::Plan, 1.0)), done: Mutex::new(None), ended: Condvar::new(), started: Instant::now() }
+        Job {
+            mesh: mesh.to_string(),
+            hash,
+            cancel: AtomicBool::new(false),
+            wanted: AtomicUsize::new(1),
+            at: Mutex::new((Stage::Plan, 1.0)),
+            done: Mutex::new(None),
+            ended: Condvar::new(),
+            started: Instant::now(),
+        }
     }
 
     /// The stage it is at, and the fraction of that stage done (0 to 1).
@@ -64,9 +76,24 @@ impl Job {
         self.cancel.load(Ordering::Relaxed)
     }
 
+    /// One of those who wanted the mesh does not any more (a run that is stopped). The mesher
+    /// stops when nobody is left.
+    pub(crate) fn leave(&self) {
+        // (nobody joins in between: see [`join`])
+        let _jobs = jobs().lock().unwrap_or_else(|e| e.into_inner());
+        if self.wanted.fetch_sub(1, Ordering::Relaxed) <= 1 {
+            self.cancel();
+        }
+    }
+
     /// Seconds since it started.
     pub fn seconds(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
+    }
+
+    /// Whether it has ended: the mesh is made, or the mesher stopped without one.
+    pub fn over(&self) -> bool {
+        self.done.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
     /// Wait for it to end, at most `wait` (until it ends when None): how it ended, or None while
@@ -125,19 +152,32 @@ pub fn running(name: &str) -> Option<Arc<Job>> {
     jobs().lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|j| j.mesh == name).cloned()
 }
 
-/// The job making the mesh with inputs `hash` now, if any.
-pub(crate) fn running_hash(hash: &str) -> Option<Arc<Job>> {
-    jobs().lock().unwrap_or_else(|e| e.into_inner()).iter().find(|j| j.hash == hash).cloned()
+/// Join the job making the mesh with inputs `hash` now, if any: whoever joins wants its mesh, until
+/// it is made or they [`Job::leave`]. One that was told to stop makes no mesh any more, though its
+/// mesher may take a moment to end.
+pub(crate) fn join(hash: &str) -> Option<Arc<Job>> {
+    join_in(&jobs().lock().unwrap_or_else(|e| e.into_inner()), hash)
+}
+
+fn join_in(all: &[Arc<Job>], hash: &str) -> Option<Arc<Job>> {
+    let j = all.iter().find(|j| j.hash == hash && !j.cancelled())?;
+    j.wanted.fetch_add(1, Ordering::Relaxed);
+    Some(j.clone())
 }
 
 /// Make `recipe` (mesh object `name`) on a thread of its own, or join the job already making the
 /// same mesh. The mesh it makes is kept in memory ([`crate::mesh::remember`]), where
 /// [`crate::mesh::obtain`] finds it.
 pub fn start(name: &str, recipe: Recipe) -> Arc<Job> {
+    start_on(name, Arc::new(recipe), None)
+}
+
+/// [`start`] on `threads` CPU threads of its own (all the computer has when None).
+pub(crate) fn start_on(name: &str, recipe: Arc<Recipe>, threads: Option<usize>) -> Arc<Job> {
     let hash = recipe.inputs().hash();
     let mut all = jobs().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(j) = all.iter().find(|j| j.hash == hash) {
-        return j.clone();
+    if let Some(j) = join_in(&all, &hash) {
+        return j;
     }
     let job = Arc::new(Job::new(name, hash));
     all.push(job.clone());
@@ -146,7 +186,12 @@ pub fn start(name: &str, recipe: Recipe) -> Arc<Job> {
     let spawned = std::thread::Builder::new().name("mesher".into()).spawn(move || {
         let report = |s: Stage, f: f64| *j.at.lock().unwrap_or_else(|e| e.into_inner()) = (s, f);
         // a mesher that panics still ends its job, so nobody waits for it for ever
-        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| recipe.make_with(&Progress::new(&report, &j.cancel))));
+        let make = || recipe.make_with(&Progress::new(&report, &j.cancel));
+        let pool = threads.and_then(|n| rayon::ThreadPoolBuilder::new().num_threads(n.max(1)).build().ok());
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &pool {
+            Some(p) => p.install(make),
+            None => make(),
+        }));
         let r = match made {
             Ok(r) => r.map(Arc::new),
             Err(p) => Err(format!("the mesher failed: {}", p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default())),
@@ -191,7 +236,7 @@ pub fn make(case: &Case, case_file: Option<&Path>, name: &str, part_box: Option<
     if kept || crate::mesh::recall(&hash).is_some() {
         return Ok(Asked::Ready);
     }
-    let job = running_hash(&hash).unwrap_or_else(|| start(name, r));
+    let job = join(&hash).unwrap_or_else(|| start(name, r));
     match job.wait(wait) {
         None => Ok(Asked::Meshing(job.json())),
         Some(Ok(_)) => Ok(Asked::Made),
@@ -243,5 +288,59 @@ mod tests {
         let j = job.clone();
         std::thread::spawn(move || end(&j, Err(CANCELLED.into())));
         assert_eq!(job.wait(None).map(|r| r.err()), Some(Some(CANCELLED.to_string())));
+    }
+
+    /// A job of its own, among those that are meshing, that no mesher works on.
+    fn listed(mesh: &str, hash: String) -> Arc<Job> {
+        let job = Arc::new(Job::new(mesh, hash));
+        jobs().lock().unwrap().push(job.clone());
+        job
+    }
+
+    #[test]
+    fn a_mesh_is_made_for_as_long_as_someone_wants_it() {
+        // a run makes its mesh, and Generate mesh asks for the same one
+        let run = listed("Shared", "a mesh two want".into());
+        let kept = join("a mesh two want").expect("the job is going");
+        assert!(Arc::ptr_eq(&run, &kept));
+        run.leave();
+        assert!(!run.cancelled(), "the run was stopped: Generate mesh still wants it");
+        kept.leave();
+        assert!(run.cancelled(), "nobody does any more");
+        // its mesher takes a moment to stop: whoever wants the mesh now starts another
+        assert!(join("a mesh two want").is_none());
+        end(&run, Err(CANCELLED.into()));
+        assert!(all().iter().all(|j| j.mesh != "Shared"));
+    }
+
+    #[test]
+    fn a_run_whose_mesh_file_is_cancelled_does_not_read_it_again() {
+        use crate::run::{Requests, RunEvent};
+        use fluidcraft::case::{MeshKind, MeshSpec, PolySource, SolverMethod};
+        let file = std::env::temp_dir().join(format!("fluidcraft-meshjob-{}.msh", std::process::id()));
+        std::fs::write(&file, "no mesh: nobody reads it here").unwrap();
+        let mut c = Case::default();
+        c.solver.method = SolverMethod::FvRans { time: Default::default(), turbulence: Default::default() };
+        c.meshes.add(MeshSpec::new("Hall", MeshKind::Polyhedral { source: PolySource::file(file.clone()) }));
+        c.solver.mesh = "Hall".into();
+        let job = listed("Hall", crate::mesh::recipe(&c, "Hall", None).unwrap().inputs().hash());
+        let (_owner, rx) = std::sync::mpsc::channel();
+        let mut rx = Requests::new(rx);
+        // the run is told which job reads its mesh, and someone cancels that
+        let sink = |e: RunEvent| {
+            if let RunEvent::Meshing(j) = e {
+                j.cancel();
+                end(&j, Err(CANCELLED.into()));
+            }
+        };
+        assert_eq!(crate::fv::cells_before_run(&c, None, &sink, &mut rx), None);
+        assert!(job.over() && rx.stop_asked());
+        // where it goes on to make its mesh it stops, before it starts a job
+        let r = crate::mesh::for_run(&c, None, &|_| {}, &mut |job| {
+            assert!(job.is_none());
+            rx.stop_asked()
+        });
+        assert_eq!(r.err().as_deref(), Some(CANCELLED));
+        let _ = std::fs::remove_file(&file);
     }
 }

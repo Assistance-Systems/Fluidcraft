@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use fluidcraft_case::restart::{Autosave, AutosaveSettings};
 use fluidcraft_case::results::{FieldSaves, RunWriter, SaveFieldsSettings};
 use crate::fields::{fields_due, lbm_snapshot, save_post, FieldSet, Sent};
+use crate::meshjob::Job;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -151,6 +152,15 @@ pub struct More {
 /// Why a run that ended does not go on: `reason`, the stopping criterion that is met already.
 pub fn met_already(reason: &str) -> String {
     format!("the stopping criterion \"{reason}\" is met already: change it to run on, or use Step (run.step), which ignores the stopping criteria")
+}
+
+/// The stopping criterion that an error of Run (`run.more`) says is met already, by name;
+/// criteria that end a run together are joined with " and ". None for any other error.
+pub fn met_in(error: &str) -> Option<&str> {
+    [("the stopping criterion \"", "\" is met already"), ("the stopping criteria \"", "\" are met already")].into_iter().find_map(|(before, after)| {
+        let named = error.strip_prefix(before)?;
+        named.find(after).map(|end| &named[..end])
+    })
 }
 
 /// A run's result folder, handed to the solver thread.
@@ -331,7 +341,48 @@ pub enum RunRequest {
     Normalisation(Normalisation),
 }
 
+/// The requests to a run as its solver thread takes them. Those that come while the run still
+/// makes its mesh are kept for the solver.
+pub(crate) struct Requests {
+    rx: Receiver<RunRequest>,
+    kept: std::collections::VecDeque<RunRequest>,
+}
+
+impl Requests {
+    pub(crate) fn new(rx: Receiver<RunRequest>) -> Requests {
+        Requests { rx, kept: Default::default() }
+    }
+
+    /// Whether the run has been asked to stop, or its owner has let it go; keeps every request
+    /// that has come, for [`Requests::try_recv`].
+    pub(crate) fn stop_asked(&mut self) -> bool {
+        loop {
+            match self.rx.try_recv() {
+                Ok(r) => self.kept.push_back(r),
+                Err(TryRecvError::Disconnected) => return true,
+                Err(TryRecvError::Empty) => return self.kept.iter().any(|r| matches!(r, RunRequest::Stop)),
+            }
+        }
+    }
+
+    /// Stop the run, as if it had been asked to.
+    pub(crate) fn stop(&mut self) {
+        self.kept.push_back(RunRequest::Stop);
+    }
+
+    pub(crate) fn try_recv(&mut self) -> Result<RunRequest, TryRecvError> {
+        self.kept.pop_front().map_or_else(|| self.rx.try_recv(), Ok)
+    }
+
+    pub(crate) fn recv(&mut self) -> Result<RunRequest, std::sync::mpsc::RecvError> {
+        self.kept.pop_front().map_or_else(|| self.rx.recv(), Ok)
+    }
+}
+
 pub enum RunEvent {
+    /// The run makes its mesh first; the job says how far it is. `Ready` follows when the mesh is
+    /// made and the solver set up on it.
+    Meshing(Arc<Job>),
     /// A case is set up and starts running. `precursor` marks the simplified run that
     /// initialises the full case; a second `Ready` follows when the full case starts.
     Ready { summary: String, device: String, total: Option<usize>, ctx: ReportContext, precursor: bool },
@@ -497,11 +548,13 @@ pub fn spawn(spec: RunSpec, sink: impl Fn(RunEvent) + Send + 'static) -> Sender<
     std::thread::Builder::new()
         .name("solver".into())
         .spawn(move || {
+            let mut rx = Requests::new(rx);
             // automatic threads: a mesh runs on fewer threads than the computer has (one below
             // 8,192 cells, 8 from 16,384: fluidcraft_fv::cores::threads_for_cells), where more
             // threads for every loop would cost more than they give
             let sized = match (&threads, spec.fv.as_ref()) {
-                (Some((None, _)), Some(job)) => crate::fv::cells_before_run(&job.case, job.part_box).and_then(|n| fluidcraft_fv::cores::pool_for_cells_leaving(n, "solver", threads.map_or(0, |t| t.1))),
+                (Some((None, _)), Some(job)) => crate::fv::cells_before_run(&job.case, job.part_box, &sink, &mut rx)
+                    .and_then(|n| fluidcraft_fv::cores::pool_for_cells_leaving(n, "solver", threads.map_or(0, |t| t.1))),
                 _ => None,
             };
             if let Some(pool) = sized {
@@ -955,7 +1008,7 @@ pub(crate) fn surface_notes(reports: &ObjectList<fluidcraft::case::Report>, surf
     fluidcraft::case::surface_load_notes(reports, surfaces)
 }
 
-fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
+fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), mut rx: Requests) {
     let RunSpec { opts, gpu, mut stopping, mut reports, live_slices, mut scenes, live_fields, record, fv, resume, surface_part, budget, normalisation } = spec;
     if let Some(job) = fv {
         let autosave = record.as_ref().map_or(AutosaveSettings::OFF, |r| r.autosave);
@@ -1007,7 +1060,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
             let ctx = pre.report_context();
             let device = device_name(&pre, &fallback);
             sink(RunEvent::Ready { summary: pre.summary(), device, total: Some(pre.total_steps), ctx, precursor: true });
-            if drive_precursor(&mut pre, &opts, &rx, sink, live_slices, &scenes, live_nu) {
+            if drive_precursor(&mut pre, &opts, &mut rx, sink, live_slices, &scenes, live_nu) {
                 sink(slice(&mut pre));
                 if live_fields {
                     sink(RunEvent::Fields(Arc::new(lbm_snapshot(&mut pre, opts.nu))));
@@ -1016,7 +1069,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
                     Rec::warn(r.w.finish("stopped", Some("stopped by the user while initialising".into())));
                 }
                 sink(RunEvent::Finished { stopped: true, reason: "stopped by the user".into() });
-                return idle_initialising(&mut pre, &opts, &rx, sink);
+                return idle_initialising(&mut pre, &opts, &mut rx, sink);
             }
             TunnelCase::from_precursor(mesh(tris), &opts, gpu, pre)
         }
@@ -1195,7 +1248,7 @@ fn run(spec: RunSpec, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
         // the solution stays for pictures and exports, and to go on with; a criterion that is met
         // already keeps it where it is
         let (next, reply) = loop {
-            let Some(More { budget, stopping: st, reports: re, scenes: sc, normalisation: no, reply, .. }) = idle(&mut case, &opts, &rx, sink) else { return };
+            let Some(More { budget, stopping: st, reports: re, scenes: sc, normalisation: no, reply, .. }) = idle(&mut case, &opts, &mut rx, sink) else { return };
             (stopping, reports, scenes, pump.read) = (applicable(&st, RunKind::Lattice), re, sc, no);
             pump.set_reports(&reports);
             case.set_probes(fluidcraft::case::probe_specs(&reports));
@@ -1236,7 +1289,7 @@ pub(crate) fn reopen(w: Option<&mut RunWriter>) {
 
 /// Keep the final state for pictures and exports until the owner drops the run (`None`) or
 /// asks it to go on ([`RunRequest::More`]).
-fn idle(case: &mut TunnelCase, opts: &TunnelOpts, rx: &Receiver<RunRequest>, sink: &dyn Fn(RunEvent)) -> Option<More> {
+fn idle(case: &mut TunnelCase, opts: &TunnelOpts, rx: &mut Requests, sink: &dyn Fn(RunEvent)) -> Option<More> {
     while let Ok(r) = rx.recv() {
         match answer(case, opts, r, sink) {
             Some(RunRequest::Stop) => break,
@@ -1248,7 +1301,7 @@ fn idle(case: &mut TunnelCase, opts: &TunnelOpts, rx: &Receiver<RunRequest>, sin
 }
 
 /// Keep the final state of a run that was stopped while it initialised: it cannot go on.
-fn idle_initialising(case: &mut TunnelCase, opts: &TunnelOpts, rx: &Receiver<RunRequest>, sink: &dyn Fn(RunEvent)) {
+fn idle_initialising(case: &mut TunnelCase, opts: &TunnelOpts, rx: &mut Requests, sink: &dyn Fn(RunEvent)) {
     while let Some(m) = idle(case, opts, rx, sink) {
         let _ = m.reply.send(Err("the run was stopped while it initialised its flow field: start it again (run.start)".into()));
     }
@@ -1256,7 +1309,15 @@ fn idle_initialising(case: &mut TunnelCase, opts: &TunnelOpts, rx: &Receiver<Run
 
 /// Run the simplified initialisation to its end, or until it is stopped (returns true).
 /// `live_nu`: the kinematic viscosity, when live fields are wanted.
-fn drive_precursor(case: &mut TunnelCase, opts: &TunnelOpts, rx: &Receiver<RunRequest>, sink: &dyn Fn(RunEvent), live_slices: bool, scenes: &ObjectList<Scene>, live_nu: Option<f64>) -> bool {
+fn drive_precursor(
+    case: &mut TunnelCase,
+    opts: &TunnelOpts,
+    rx: &mut Requests,
+    sink: &dyn Fn(RunEvent),
+    live_slices: bool,
+    scenes: &ObjectList<Scene>,
+    live_nu: Option<f64>,
+) -> bool {
     let mut pump = Pump::new(case, scenes, live_slices, live_nu);
     let stopped = 'run: loop {
         loop {
@@ -1311,6 +1372,8 @@ pub struct Progress {
     pub log: Vec<String>,
     table: IterationTable,
     pub state: RunState,
+    /// The job making the run's mesh, while the run is at that ([`RunEvent::Meshing`]).
+    pub meshing: Option<Arc<Job>>,
     pub reason: Option<String>,
     pub error: Option<String>,
     /// The fix of the error, when the solver names one: a command to run, then run again.
@@ -1423,6 +1486,7 @@ impl RunHandle {
                 log: vec![],
                 table: IterationTable::default(),
                 state: RunState::Starting,
+                meshing: None,
                 reason: None,
                 error: None,
                 error_fix: None,
@@ -1461,7 +1525,9 @@ impl RunHandle {
                 p.seq += 1;
                 p.elapsed_s = p.started.elapsed().as_secs_f64();
                 match e {
+                    RunEvent::Meshing(job) => p.meshing = Some(job.clone()),
                     RunEvent::Ready { summary, device, total, ctx, precursor } => {
+                        p.meshing = None;
                         p.state = if *precursor { RunState::Initialising } else { RunState::Running };
                         p.summary = summary.clone();
                         p.device = device.clone();
@@ -1506,6 +1572,7 @@ impl RunHandle {
                     RunEvent::Limit(l) => p.total_steps = *l,
                     RunEvent::Met(m) => p.met = m.clone(),
                     RunEvent::Finished { stopped, reason } => {
+                        p.meshing = None;
                         p.state = if *stopped { RunState::Stopped } else { RunState::Finished };
                         p.reason = Some(reason.clone());
                         let line = format!("{} at step {}: {reason}", if *stopped { "stopped" } else { "finished" }, p.step);
@@ -1522,6 +1589,7 @@ impl RunHandle {
                     RunEvent::HistoryCleared => clear_history(&mut p),
                     RunEvent::Fix(f) => p.error_fix = Some(f.clone()),
                     RunEvent::Error(e) => {
+                        p.meshing = None;
                         p.state = RunState::Failed;
                         p.error = Some(e.clone());
                         p.log.push(format!("failed: {e}"));
@@ -1697,6 +1765,37 @@ impl RunWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_error_of_run_names_the_criteria_that_are_met_already() {
+        assert_eq!(met_in("the stopping criterion \"Drag converged\" is met already: raise it"), Some("Drag converged"));
+        assert_eq!(met_in("the stopping criteria \"Drag converged and Residual limit\" are met already"), Some("Drag converged and Residual limit"));
+        assert_eq!(met_in("a run is going: stop it first"), None);
+    }
+
+    #[test]
+    fn requests_that_come_while_the_mesh_is_made_reach_the_solver_in_order() {
+        let (tx, rx) = channel();
+        let mut q = Requests::new(rx);
+        assert!(!q.stop_asked());
+        tx.send(RunRequest::Normalisation(Normalisation::Off)).unwrap();
+        tx.send(RunRequest::Scenes(Default::default())).unwrap();
+        assert!(!q.stop_asked());
+        tx.send(RunRequest::Normalisation(Normalisation::First5)).unwrap();
+        assert!(matches!(q.try_recv(), Ok(RunRequest::Normalisation(Normalisation::Off))));
+        assert!(matches!(q.recv(), Ok(RunRequest::Scenes(_))));
+        assert!(matches!(q.try_recv(), Ok(RunRequest::Normalisation(Normalisation::First5))));
+        assert!(matches!(q.try_recv(), Err(TryRecvError::Empty)));
+        // a stop is seen for as long as nobody has taken it
+        tx.send(RunRequest::Normalisation(Normalisation::Off)).unwrap();
+        tx.send(RunRequest::Stop).unwrap();
+        assert!(q.stop_asked() && q.stop_asked());
+        assert!(matches!(q.try_recv(), Ok(RunRequest::Normalisation(_))));
+        assert!(q.stop_asked() && matches!(q.try_recv(), Ok(RunRequest::Stop)) && !q.stop_asked());
+        // an owner that has let the run go wants no mesh either
+        drop(tx);
+        assert!(q.stop_asked() && matches!(q.try_recv(), Err(TryRecvError::Disconnected)));
+    }
 
     /// What a residual plot shows in each normalisation: the finite-volume solver's residuals as
     /// it scales them (Solver, and Off: it has no others) or over their largest of the first 5

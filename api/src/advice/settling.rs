@@ -5,7 +5,9 @@
 //! against its own mean, so it is judged against the largest force or moment of its kind in the
 //! case ([`Settling::of_scaled`]); every other report keeps its own mean, and so does a force or
 //! moment taken on named surfaces or on the pressure or shear alone (the breakdowns "Drag force:
-//! Hull", a part of a load that is small for a reason of its own).
+//! Hull", a part of a load that is small for a reason of its own). A load that is small beside the
+//! largest one, but not about zero, keeps its own mean too and says how small it is
+//! ([`Settling::of_largest`]).
 
 use fluidcraft::case::{Report, ReportKind};
 use fluidcraft_advisor::Settling;
@@ -37,7 +39,7 @@ fn load_of(r: &Report) -> Option<Load> {
 
 /// How each report settles; `values` holds the series `(time or step, value)` of each of
 /// `reports`, in their order. A report with too few values or a mean of zero has no entry.
-pub(super) fn settling(reports: &[Report], values: &[Vec<(f64, f64)>]) -> Vec<Settling> {
+pub(crate) fn settling(reports: &[Report], values: &[Vec<(f64, f64)>]) -> Vec<Settling> {
     let own: Vec<Option<Settling>> = reports.iter().zip(values).map(|(r, v)| Settling::of(&r.name, v)).collect();
     // the largest |mean| of each kind of load, with the report that has it
     let largest = |kind: Load| {
@@ -53,10 +55,20 @@ pub(super) fn settling(reports: &[Report], values: &[Vec<(f64, f64)>]) -> Vec<Se
         .zip(values)
         .zip(&own)
         .filter_map(|((r, v), s)| match load_of(r).and_then(&largest) {
-            Some(load) => Settling::of_scaled(&r.name, v, Some(load)),
+            Some(load) => {
+                let mut s = Settling::of_scaled(&r.name, v, Some(load))?;
+                let share = s.mean.abs() / load.1;
+                s.of_largest = (s.scale.is_none() && share < 1.0 && !is_drag(r)).then_some(share);
+                Some(s)
+            }
             None => s.clone(),
         })
         .collect()
+}
+
+/// A load along the flow: small beside the lift of a wing, it is still what the wing was run for.
+fn is_drag(r: &Report) -> bool {
+    matches!(r.kind, ReportKind::Force { direction, .. } | ReportKind::ForceCoefficient { direction, .. } if direction[0].abs() > 0.9)
 }
 
 #[cfg(test)]
@@ -78,7 +90,7 @@ mod tests {
             run: Some(RunFacts { finished: true, steady, steps: 500, residual_drop: Some(("p".into(), 4.0)), settled, ..Default::default() }),
             ..Default::default()
         };
-        advise(&f).into_iter().filter(|i| i.rule == "bp.convergence.settled").map(|i| i.node.0).collect()
+        advise(&f).into_iter().filter(|i| i.rule == "bp.convergence.settled" && i.severity == fluidcraft::case::Severity::Warning).map(|i| i.node.0).collect()
     }
 
     #[test]
@@ -119,6 +131,22 @@ mod tests {
         let values = [series(100, 100.0, 0.01, 0.0), series(100, 3.0, 0.01, 0.03)];
         let s = settling(&reports, &values);
         assert!(s[1].scale.is_none() && s[1].drift > 0.05, "{:?}", s[1]);
+        assert!(s[1].of_largest.is_none(), "the drag counts, however large the lift is: {:?}", s[1]);
+        assert_eq!(settled_warnings(true, s), vec!["reports/Drag force".to_string()]);
+    }
+
+    #[test]
+    fn a_side_force_that_hardly_counts_beside_the_drag_does_not_hold_the_result_back() {
+        // a bracket at 10 m/s: the drag is flat, and the side force, a twentieth of it, still moves
+        // by 4 % of itself, which is 0.2 % of the drag
+        let reports = [Report::force("Drag force", [1.0, 0.0, 0.0]), Report::force("Side force", [0.0, 1.0, 0.0])];
+        let run = |slope: f64| settling(&reports, &[series(100, 0.336, 1e-4, 0.0), series(100, 0.0154, 1e-6, slope)]);
+        let s = run(0.0154 * 0.04 / 20.0);
+        assert!(s[0].of_largest.is_none() && s[1].scale.is_none() && s[1].drift > 0.03, "{s:?}");
+        assert!((s[1].of_largest.unwrap() - 0.0154 / 0.336).abs() < 0.01, "{:?}", s[1]);
+        assert!(settled_warnings(true, s).is_empty());
+        // moving by 2 % of the drag it does
+        assert_eq!(settled_warnings(true, run(0.336 * 0.02 / 20.0)), vec!["reports/Side force".to_string()]);
     }
 
     #[test]

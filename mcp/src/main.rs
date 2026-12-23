@@ -264,8 +264,9 @@ settled, where the flow separates and where the wake lies.
 forces settled, wall y+ against the wall treatment (finite-volume RANS runs), and whether a \
 grid study gives the numerical uncertainty. Explain each in plain words: what it found, why it \
 matters (its why) and its source. They count only while the setup is as it was at the run: when \
-run_checked is false, either the setup changed since the run or nothing has run in this \
-session; say which, and that the case must be run again for its checks.
+run_checked is false, the setup changed since the run, nothing has run in this session, or the \
+run was stopped before its result had settled (run_more goes on with it); the verdict's next step \
+says which. Tell the person, and what brings the checks back.
 5. Say where the case stands on the validity ladder (cannot run, against best practice, ready \
 to run, valid, verified) and what the next step is.
 6. Close with the limits, plainly: what the resolution allows (a coarse run is a first look), \

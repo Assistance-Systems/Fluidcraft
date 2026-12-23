@@ -5,7 +5,7 @@
 
 use crate::run::RunState;
 use crate::session::Session;
-use fluidcraft::case::{converged_default, Case, CaseIssue, Logic, MeshKind, PolySource, ReportKind, RunKind, SolverMethod, StopCriterion, StopKind};
+use fluidcraft::case::{converged_default, Case, CaseIssue, Logic, MeshKind, PolySource, RunKind, SolverMethod, StopCriterion, StopKind};
 use fluidcraft_advisor::{DomainFacts, Facts, Flow, FvMesh, FvSource, PlannedLayers, InletFacts, JoinFacts, Lattice, Physics, RheologyFacts, RunFacts, SeaFacts, SolidFacts, SolverKind, StaleRun, StoppingFacts, StreamFacts, StudyFacts, TimeFacts, WaveFacts, YPlus, ZoneFacts};
 use fluidcraft_advisor::{FsiFacts, FsiRecord};
 use fluidcraft_advisor::AcousticFacts;
@@ -22,7 +22,7 @@ mod mixture;
 mod porous;
 mod reactions;
 mod roughness;
-mod settling;
+pub(crate) mod settling;
 
 /// Free length of the lattice Boltzmann tunnel in frontal sizes towards −X, +X and the other
 /// sides, when it sizes its tunnel itself ([`fluidcraft::tunnel::extents`]).
@@ -166,12 +166,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         .filter_map(|s| s.kind.report().map(str::to_string))
         .collect();
     // the drag coefficient (or the first coefficient, else the first force) to watch
-    let pick = c
-        .reports
-        .iter()
-        .find(|r| matches!(r.kind, ReportKind::ForceCoefficient { direction, .. } if direction[0] > 0.9))
-        .or_else(|| c.reports.iter().find(|r| matches!(r.kind, ReportKind::ForceCoefficient { .. })))
-        .or_else(|| c.reports.get(0));
+    let pick = c.headline_report().or_else(|| c.reports.get(0));
     let suggest = pick.map(|r| {
         // the advice is for steady runs, which count iterations: the shared default
         let kind = converged_default(&r.name, RunKind::Steady, None);
@@ -1067,6 +1062,13 @@ fn alpha_substeps(p: &fluidcraft_case::setup::Continuum) -> Option<u32> {
     }
 }
 
+/// How long a run is only starting: iterations of a steady run, time steps of a run in time. What
+/// it shows until then (a drag that swings, the wall y+) says little about what it settles to, so
+/// a run stopped before that is not judged. A run in time that is to last some flow-throughs is
+/// starting during the whole of the first: until the flow has crossed the domain once, it still
+/// holds what it was started with.
+const START_UP: (usize, usize) = (300, 100);
+
 pub fn run_facts(s: &Session) -> Option<RunFacts> {
     let r = s.run.as_ref()?;
     // the density-based solver's k-ω SST resolves the wall layer (no wall functions)
@@ -1092,6 +1094,13 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
         }
     };
     let reports = s.case.reports_with_parameters();
+    let draft = fluidcraft::preflight::level_of(&s.case) == Some(fluidcraft::preflight::Level::Draft);
+    let start_up = match r.spec.fv.as_ref().map(|f| f.case.solver.method.run_kind()) {
+        Some(RunKind::Steady) => START_UP.0,
+        _ => START_UP.1,
+    };
+    // (a steady run has no flow-through time)
+    let crossing = s.timing().map(|(_, pass)| pass).filter(|_| fluidcraft::preflight::flow_throughs_of(&s.case.stopping).is_some());
     // a finite-volume run in time without a free surface whose time steps end at an inner
     // residual limit: whether they all took the most inner iterations they may (an FSI
     // coupling's own iterations are judged by its rules)
@@ -1101,7 +1110,11 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
         c.solver.method.run_kind() == RunKind::Transient && !free_surface && c.setup.fsi.is_empty() && fluidcraft::case::inner_iterations(&c.stopping).1 > 0.0
     });
     r.progress(|p| {
-        let finished = matches!(p.state, RunState::Finished | RunState::Stopped);
+        // its own criteria ended it, not you (Stop, or the steps of Step and Initialize)
+        let by_criteria = p.state == RunState::Finished && !p.met.is_empty();
+        let ended = matches!(p.state, RunState::Finished | RunState::Stopped);
+        let started = p.step >= start_up;
+        let crossed = crossing.is_none_or(|pass| p.samples.last().is_some_and(|x| x.time >= pass));
         let failed = (p.state == RunState::Failed).then(|| p.error.clone().unwrap_or_else(|| "unknown error".into()));
         let mut residual_drop: Option<(String, f64)> = None;
         if let Some(last) = p.residuals.last() {
@@ -1123,14 +1136,19 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
             }
             None => vec![],
         };
+        // enough to judge the result by: past the start-up, with values of its reports (if any)
+        let judged = by_criteria || (started && crossed && (reports.0.is_empty() || !settled.is_empty()));
+        let (finished, stopped_early) = (ended && judged, ended && !judged);
+        // what the fields show on the walls counts once the flow has started
+        let fields = p.fields.as_ref().filter(|_| finished || (p.state == RunState::Running && started));
         // the cell field holds each wall cell's y+ (and nothing elsewhere)
         let wall_y_plus = phys_wall.and_then(|range| {
-            let f = p.fields.as_ref()?;
+            let f = fields?;
             let v: Vec<f64> = f.zones.iter().filter_map(|z| z.field("Wall y+")).flat_map(|x| x.values.iter().copied()).collect();
             YPlus::of(&v, range)
         });
         // laminar share of the wall cells (those with a wall y+) in a transition run
-        let laminar_share = p.fields.as_ref().and_then(|f| {
+        let laminar_share = fields.and_then(|f| {
             let (mut wall, mut laminar) = (0usize, 0usize);
             for z in &f.zones {
                 let (Some(y), Some(g)) = (z.field("Wall y+"), z.field("Intermittency")) else { continue };
@@ -1143,7 +1161,7 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
             }
             (wall > 0).then(|| laminar as f64 / wall as f64)
         });
-        let (viscosity_at_bounds, unyielded_share) = match (law, p.fields.as_ref()) {
+        let (viscosity_at_bounds, unyielded_share) = match (law, fields) {
             (Some(nn), Some(f)) => rheology_shares(f, &nn),
             _ => (None, None),
         };
@@ -1164,7 +1182,22 @@ pub fn run_facts(s: &Session) -> Option<RunFacts> {
                 alpha_substeps: free_surface_substeps,
             }
         });
-        Some(RunFacts { finished, failed, steady, steps: p.step, residual_drop, settled, wall_y_plus, laminar_share, viscosity_at_bounds, unyielded_share, inner_at_max, courant })
+        Some(RunFacts {
+            finished,
+            stopped_early,
+            failed,
+            steady,
+            draft,
+            steps: p.step,
+            residual_drop,
+            settled,
+            wall_y_plus,
+            laminar_share,
+            viscosity_at_bounds,
+            unyielded_share,
+            inner_at_max,
+            courant,
+        })
     })
 }
 
@@ -1267,7 +1300,7 @@ impl Session {
         // a finished run of an earlier setup: its checks are left out, and the case says why
         if let (Some(what), Some(r)) = (changes.filter(|c| !c.is_empty()), self.run.as_ref()) {
             if r.progress(|p| matches!(p.state, RunState::Finished | RunState::Stopped)) {
-                f.stale_run = Some(StaleRun { run: self.run_id, changed: what.into_iter().map(String::from).collect() });
+                f.stale_run = Some(StaleRun { run: self.run_number(), changed: what.into_iter().map(String::from).collect() });
             }
         }
         // the Courant numbers where an LES or DES resolved the eddies

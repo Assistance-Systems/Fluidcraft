@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The values of a case's reports as one table, a row per report: its latest value, the mean,
 //! minimum and maximum over the last quarter of the run (or the report's averaging window), its unit, the number of samples and
-//! where the values come from, with the reference values a coefficient divided by. Studio's
-//! Report values tab, `report.get`, `run.status`, `report.compute` and `report.export` all take
-//! it from here, so they show the same numbers.
+//! where the values come from, with the reference values a coefficient divided by, and whether it
+//! has settled. Studio's Report values tab, `report.get`, `run.status`, `report.compute` and
+//! `report.export` all take it from here, so they show the same numbers. [`answer`] is what a run
+//! found in a line or two, from the same rows.
 
 use crate::run::{Progress, RunSpec};
 use crate::session::Session;
-use fluidcraft::case::{ObjectList, ReferenceValues, Report, ReportContext, ReportKind};
+use fluidcraft::case::{Case, ObjectList, ReferenceValues, Report, ReportContext, ReportKind, RunKind};
 use fluidcraft::tunnel::Sample;
+pub use fluidcraft_advisor::Trend;
 use serde::Serialize;
 
 /// Where values that need no run come from.
@@ -38,6 +40,14 @@ pub struct Row {
     /// The reference values a coefficient divides by, with where each comes from.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference: Option<ReferenceValues>,
+    /// Where the value stands at the end of the run, over its last fifth, as the advisor judges
+    /// it: None with too few samples to tell, and for a report that needs no run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trend: Option<Trend>,
+    /// How far apart its largest and smallest value there are, as a share of its mean (of the
+    /// case's largest load for a force about zero, such as the lift of a symmetric body).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moves: Option<f64>,
     /// When a report the run does not sample yet gets values: [`NEXT_SAMPLE`] or [`NEXT_RUN`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending: Option<&'static str>,
@@ -55,12 +65,17 @@ fn finite(v: f64) -> Option<f64> {
     v.is_finite().then_some(v)
 }
 
-/// The rows of `reports` from `samples` (oldest first) with context `ctx`, the values coming from
-/// `source` ("run 3"). Reports that need no run take their value from `ctx`, whatever the samples.
-pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&ReportContext>, source: &str) -> Vec<Row> {
+/// The rows of `reports` from `samples` (oldest first) of a run of `kind` with context `ctx`, the
+/// values coming from `source` ("run 3"). Reports that need no run take their value from `ctx`,
+/// whatever the samples.
+pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&ReportContext>, source: &str, kind: RunKind) -> Vec<Row> {
     let q = samples.len() * 3 / 4;
     // every report's values through the run: statistics and running averages need them all
     let series = ctx.map(|c| fluidcraft::reports::Series::new(reports, samples, c));
+    let settled = series.as_ref().map(|all| {
+        let values: Vec<Vec<(f64, f64)>> = (0..reports.len()).map(|i| samples.iter().zip(all.at(i).iter()).map(|(x, v)| (x.time, *v)).collect()).collect();
+        crate::advice::settling::settling(&reports.0, &values)
+    });
     reports
         .iter()
         .enumerate()
@@ -69,7 +84,22 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
             // in the report's display unit
             let size = r.shown_factor();
             let value = |s: &Sample, c: &ReportContext| r.value(s, c) / size;
-            let base = Row { name: r.name.clone(), unit: r.shown_unit(), latest: None, mean: None, min: None, max: None, samples: 0, step: None, time: None, source: String::new(), reference, pending: None };
+            let base = Row {
+                name: r.name.clone(),
+                unit: r.shown_unit(),
+                latest: None,
+                mean: None,
+                min: None,
+                max: None,
+                samples: 0,
+                step: None,
+                time: None,
+                source: String::new(),
+                reference,
+                trend: None,
+                moves: None,
+                pending: None,
+            };
             match ctx {
                 Some(c) if !r.needs_run() => {
                     let v = finite(value(&EMPTY, c));
@@ -88,6 +118,7 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
                     let values: Vec<f64> = window.iter().map(|v| v / size).filter(|v| v.is_finite()).collect();
                     let n = values.len();
                     let stat = |f: fn(f64, f64) -> f64, init: f64| (n > 0).then(|| values.iter().copied().fold(init, f));
+                    let end = settled.iter().flatten().find(|s| s.report == r.name).filter(|s| s.spread.is_finite() && s.drift.is_finite());
                     Row {
                         latest: all.last().and_then(|v| finite(v / size)),
                         mean: (n > 0).then(|| values.iter().sum::<f64>() / n as f64),
@@ -97,6 +128,8 @@ pub fn rows(reports: &ObjectList<Report>, samples: &[Sample], ctx: Option<&Repor
                         step: Some(last.step),
                         time: Some(last.time),
                         source: source.into(),
+                        trend: end.map(|s| s.trend(kind == RunKind::Steady)),
+                        moves: end.map(|s| s.spread),
                         ..base
                     }
                 }
@@ -112,9 +145,10 @@ pub(crate) const EMPTY: Sample = Sample { step: 0, time: 0.0, force: [f64::NAN; 
 /// What the session's run is called in the table: "run 3" for a run saved in the output
 /// folder, "this run" otherwise.
 pub fn run_label(s: &Session) -> String {
-    match s.run_dir.as_ref().and_then(|d| d.file_name()?.to_str()?.parse::<u32>().ok()) {
-        Some(n) => format!("run {n}"),
-        None => "this run".into(),
+    if s.run_dir.is_some() {
+        format!("run {}", s.run_number())
+    } else {
+        "this run".into()
     }
 }
 
@@ -134,7 +168,7 @@ pub fn context_for(reports: &ObjectList<Report>, run: Option<ReportContext>, now
 /// The table of the session's case: from its run as far as it has gone, and reports that need
 /// no run from the part's geometry, also before any run.
 pub fn table(s: &Session) -> Vec<Row> {
-    let Some(run) = s.run.as_ref() else { return rows(&s.case.reports_with_parameters(), &[], s.report_context().as_ref(), &run_label(s)) };
+    let Some(run) = s.run.as_ref() else { return rows(&s.case.reports_with_parameters(), &[], s.report_context().as_ref(), &run_label(s), s.case.solver.method.run_kind()) };
     run.progress(|p| run_rows(s, &run.spec, p))
 }
 
@@ -142,7 +176,12 @@ pub fn table(s: &Session) -> Vec<Row> {
 /// the source of its values.
 pub fn stored_rows(s: &Session, st: &crate::report::StoredRun) -> Vec<Row> {
     let ctx = context_for(&s.case.reports, st.ctx, s.report_context());
-    rows(&s.case.reports_with_parameters(), &st.samples, ctx.as_ref(), &format!("run {}", st.manifest.run))
+    rows(&s.case.reports_with_parameters(), &st.samples, ctx.as_ref(), &format!("run {}", st.manifest.run), st.case.solver.method.run_kind())
+}
+
+/// How the run `spec` counts: iterations of a steady run, or steps in time.
+pub fn kind_of(spec: &RunSpec) -> RunKind {
+    spec.fv.as_ref().map_or(RunKind::Lattice, |f| f.case.solver.method.run_kind())
 }
 
 /// The rows of the session's reports from its run (`spec`, as far as `p` has gone), each that
@@ -150,7 +189,7 @@ pub fn stored_rows(s: &Session, st: &crate::report::StoredRun) -> Vec<Row> {
 pub fn run_rows(s: &Session, spec: &RunSpec, p: &Progress) -> Vec<Row> {
     let reports = s.case.reports_with_parameters();
     let ctx = context_for(&s.case.reports, p.ctx, s.report_context());
-    let mut v = rows(&reports, &p.samples, ctx.as_ref(), &run_label(s));
+    let mut v = rows(&reports, &p.samples, ctx.as_ref(), &run_label(s), kind_of(spec));
     for (row, r) in v.iter_mut().zip(reports.iter()) {
         if row.latest.is_none() {
             row.pending = pending(&reports, &s.case, spec, p, r);
@@ -217,8 +256,115 @@ pub fn line(r: &Row) -> String {
     }
 }
 
+/// A share as a percentage to read: "0.4 %", "9 %".
+fn percent(x: f64) -> String {
+    let p = 100.0 * x;
+    match p {
+        _ if p < 0.1 => "less than 0.1 %".into(),
+        _ if p < 9.95 => format!("{p:.1} %"),
+        _ => format!("{p:.0} %"),
+    }
+}
+
+/// Where a report stands, in a word or two: "settled", "swings by 9 %", "still changing"; empty
+/// when there is nothing to judge by.
+pub fn trend_words(r: &Row) -> String {
+    match (r.trend, r.moves) {
+        (Some(Trend::Settled), _) => "settled".into(),
+        (Some(Trend::Swings), Some(m)) => format!("swings by {}", percent(m)),
+        (Some(Trend::Swings), None) => "swings".into(),
+        (Some(Trend::Changing), _) => "still changing".into(),
+        (None, _) => String::new(),
+    }
+}
+
+/// A report's value to read at a glance: "1.139", "12.31 N"; for one that swings its mean with how
+/// far it goes to either side, "1.139 ± 0.052".
+pub fn at_a_glance(r: &Row) -> Option<String> {
+    let unit = if r.unit.is_empty() { String::new() } else { format!(" {}", r.unit) };
+    match (r.trend, r.mean, r.min.zip(r.max)) {
+        (Some(Trend::Swings), Some(mean), Some((lo, hi))) => {
+            let (half, digits) = two_digits(0.5 * (hi - lo));
+            // the mean to the digit the swing is given to
+            let mean = digits.filter(|_| mean.abs() < 1e6).map_or_else(|| number(mean), |d| format!("{mean:.d$}"));
+            Some(format!("{mean} ± {half}{unit}"))
+        }
+        _ => r.latest.map(|v| format!("{}{unit}", number(v))),
+    }
+}
+
+/// `v` with two significant digits, "0.052", "1.3", "120", and how many decimals that has (none
+/// for a number too small or too large to write out).
+fn two_digits(v: f64) -> (String, Option<usize>) {
+    if !(1e-3..1e6).contains(&v.abs()) {
+        return (format!("{v:.1e}"), None);
+    }
+    let v: f64 = format!("{v:.1e}").parse().unwrap_or(v);
+    let decimals = (1 - v.abs().log10().floor() as i32).max(0) as usize;
+    (format!("{v:.decimals$}"), Some(decimals))
+}
+
+/// Where a report stands at the end of the run, in a sentence; `going`: the run is not there yet.
+pub fn in_words(r: &Row, going: bool) -> String {
+    let moves = percent(r.moves.unwrap_or(0.0));
+    match r.trend {
+        _ if going => "So far: the run is not at its end yet.".into(),
+        Some(Trend::Settled) => format!("Settled: it moved by {moves} over the last fifth of the run."),
+        Some(Trend::Swings) => format!("It swings by {moves} and does not settle on one value: this is its mean."),
+        Some(Trend::Changing) => format!("Not settled: it still moved by {moves} over the last fifth of the run."),
+        None => "Too few steps to tell whether it has settled.".into(),
+    }
+}
+
+/// A report's name and its value at a glance: "Drag coefficient", "1.139".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Found {
+    pub report: String,
+    pub value: String,
+}
+
+/// What a run found, to read at a glance.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Answer {
+    /// The report the run is mostly made for ([`Case::headline_report`]), then the force behind
+    /// it: the drag coefficient and the drag force.
+    pub values: Vec<Found>,
+    /// Where the first of them stands at the end of the run.
+    pub trend: Option<Trend>,
+    /// The same in a sentence.
+    pub in_words: String,
+}
+
+impl Answer {
+    /// The values in a line: "Drag coefficient 1.139, Drag force 12.31 N".
+    pub fn line(&self) -> String {
+        self.values.iter().map(|f| format!("{} {}", f.report, f.value)).collect::<Vec<_>>().join(", ")
+    }
+}
+
+/// What the run behind `rows` (of `case`'s reports) found; `going`: it is not at its end yet.
+/// None before it has a value.
+pub fn answer(case: &Case, rows: &[Row], going: bool) -> Option<Answer> {
+    let head = case.headline_report().or_else(|| case.reports.iter().find(|r| r.needs_run()))?;
+    let row = |name: &str| rows.iter().find(|r| r.name == name);
+    let found = |r: &Row| Some(Found { report: r.name.clone(), value: at_a_glance(r)? });
+    let first = row(&head.name)?;
+    let mut values = vec![found(first)?];
+    // the force a coefficient stands for: the same load on the same surfaces, in newtons
+    if let ReportKind::ForceCoefficient { direction, .. } = &head.kind {
+        let same = |r: &&Report| matches!(&r.kind, ReportKind::Force { direction: d, .. } if d == direction) && r.surfaces == head.surfaces && r.part == head.part;
+        values.extend(case.reports.iter().find(same).and_then(|f| found(row(&f.name)?)));
+    }
+    Some(Answer { values, trend: first.trend, in_words: in_words(first, going) })
+}
+
+/// [`answer`] for the session's run as far as it has gone.
+pub fn run_answer(s: &Session) -> Option<Answer> {
+    s.run.as_ref()?.progress(|p| answer(&s.case, &run_rows(s, &s.run.as_ref()?.spec, p), p.state.active()))
+}
+
 /// The column headings of [`text`].
-pub const HEADINGS: [&str; 9] = ["Report", "Latest", "Mean", "Minimum", "Maximum", "Unit", "Samples", "Source", "Reference values"];
+pub const HEADINGS: [&str; 10] = ["Report", "Latest", "Mean", "Minimum", "Maximum", "Unit", "Samples", "Source", "Reference values", "At the end of the run"];
 
 /// A coefficient's reference values in words: "A = 0.785 m² (frontal area along X), U = 10 m/s
 /// (inlet), ρ = 1.2 kg/m³ (fluid)".
@@ -250,6 +396,7 @@ pub fn text(rows: &[Row], sep: char) -> String {
             r.samples.to_string(),
             r.source.clone(),
             r.reference.as_ref().map(reference_words).unwrap_or_default(),
+            trend_words(r),
         ];
         out += &cells.into_iter().map(field).collect::<Vec<_>>().join(&sep.to_string());
         out.push('\n');
@@ -274,7 +421,7 @@ mod tests {
         reports.add(Report::frontal_area("Frontal area X", [1.0, 0.0, 0.0]));
         let samples: Vec<Sample> = (1..=8).map(|k| sample(k * 10, k as f64)).collect();
         let ctx = ReportContext::new(2.0, 1.0, 0.5, 1.0).with_statics([("Frontal area X", 0.5)]);
-        let rows = rows(&reports, &samples, Some(&ctx), "run 3");
+        let rows = rows(&reports, &samples, Some(&ctx), "run 3", RunKind::Lattice);
         let f = &rows[0];
         assert_eq!((f.latest, f.mean, f.min, f.max, f.samples, f.step), (Some(8.0), Some(7.5), Some(7.0), Some(8.0), 2, Some(80)));
         assert_eq!(line(f), "Drag force = 8.000 N (run 3, step 80)");
@@ -284,7 +431,7 @@ mod tests {
         assert_eq!(line(&rows[2]), "Frontal area X = 0.5000 m² (from the geometry)");
         assert!(matches!(reports.by_name("Frontal area X").unwrap().kind, ReportKind::FrontalArea { .. }));
         // without samples only what needs no run has a value
-        let none = super::rows(&reports, &[], Some(&ctx), "run 3");
+        let none = super::rows(&reports, &[], Some(&ctx), "run 3", RunKind::Lattice);
         assert_eq!((none[0].latest, none[0].source.as_str()), (None, ""));
         assert_eq!(none[2].latest, Some(0.5));
         assert_eq!(line(&none[0]), "Drag force: no value yet (run the case)");
@@ -294,11 +441,60 @@ mod tests {
     fn text_is_tab_separated_or_csv() {
         let mut reports = ObjectList::default();
         reports.add(Report::force("Drag, total", [1.0, 0.0, 0.0]));
-        let rows = rows(&reports, &[sample(1, 2.5)], Some(&ReportContext::new(1.0, 1.0, 1.0, 1.0)), "this run");
+        let rows = rows(&reports, &[sample(1, 2.5)], Some(&ReportContext::new(1.0, 1.0, 1.0, 1.0)), "this run", RunKind::Lattice);
         let tsv = text(&rows, '\t');
         assert!(tsv.starts_with("Report\tLatest\tMean"), "{tsv}");
-        assert!(tsv.contains("Drag, total\t2.5\t2.5\t2.5\t2.5\tN\t1\tthis run\t\n"), "{tsv}");
+        assert!(tsv.contains("Drag, total\t2.5\t2.5\t2.5\t2.5\tN\t1\tthis run\t\t\n"), "{tsv}");
         assert!(text(&rows, ',').contains("\"Drag, total\",2.5"));
+    }
+
+    /// The rows of a new case's reports after `n` iterations with the force `fx` at each.
+    fn after(n: usize, fx: impl Fn(usize) -> f64) -> (Case, Vec<Row>) {
+        let case = Case::starting(Default::default());
+        let samples: Vec<Sample> = (1..=n).map(|k| Sample { step: k, time: k as f64, force: [fx(k), 0.0, 0.0], ..EMPTY }).collect();
+        // ½ ρ U² A = 10 N
+        let ctx = ReportContext::new(2.0, 1.0, 10.0, 1.0);
+        let v = rows(&case.reports, &samples, Some(&ctx), "run 1", RunKind::Steady);
+        (case, v)
+    }
+
+    #[test]
+    fn the_answer_of_a_run_says_the_drag_and_whether_it_has_settled() {
+        let get = |(case, rows): (Case, Vec<Row>), going: bool| answer(&case, &rows, going);
+        let settled = |k: usize| 11.39 * (1.0 + (-(k as f64) / 20.0).exp());
+        let a = get(after(300, settled), false).unwrap();
+        assert_eq!((a.line().as_str(), a.trend), ("Drag coefficient 1.139, Drag force 11.39 N", Some(Trend::Settled)));
+        assert_eq!(a.in_words, "Settled: it moved by less than 0.1 % over the last fifth of the run.");
+        // a flow that sheds vortices: the mean, and how far it goes to either side
+        let a = get(after(300, |k| 10.0 + 0.5 * (k as f64 * 0.9).sin()), false).unwrap();
+        assert_eq!((a.values[0].value.as_str(), a.trend), ("0.999 ± 0.049", Some(Trend::Swings)), "{a:?}");
+        assert_eq!(a.in_words, "It swings by 9.7 % and does not settle on one value: this is its mean.");
+        // on its way: the latest value, and a warning
+        let a = get(after(300, |k| 10.0 + 0.01 * k as f64), false).unwrap();
+        assert_eq!((a.values[0].value.as_str(), a.trend), ("1.300", Some(Trend::Changing)));
+        assert!(a.in_words.starts_with("Not settled: it still moved by 4.6 %"), "{a:?}");
+        // a few steps tell nothing, and a run that goes on is not at its end
+        let a = get(after(20, settled), false).unwrap();
+        assert_eq!((a.trend, a.in_words.as_str()), (None, "Too few steps to tell whether it has settled."));
+        assert!(get(after(300, settled), true).unwrap().in_words.starts_with("So far"));
+        assert!(get(after(0, settled), false).is_none(), "no value before the first step");
+    }
+
+    #[test]
+    fn a_lift_about_zero_is_judged_beside_the_drag() {
+        let (_, rows) = after(300, |_| 10.0);
+        let lift = rows.iter().find(|r| r.name == "Lift force").unwrap();
+        assert_eq!((lift.latest, lift.trend), (Some(0.0), None), "{lift:?}");
+        let words = |trend, moves| trend_words(&Row { trend, moves, ..lift.clone() });
+        assert_eq!(
+            [words(Some(Trend::Settled), Some(0.001)), words(Some(Trend::Swings), Some(0.094)), words(Some(Trend::Changing), Some(0.2)), words(None, None)],
+            ["settled", "swings by 9.4 %", "still changing", ""]
+        );
+    }
+
+    #[test]
+    fn half_a_swing_has_two_digits() {
+        assert_eq!([0.0517, 1.26, 12.6, 126.0, 0.00996, 0.0].map(|v| two_digits(v).0), ["0.052", "1.3", "13", "130", "0.010", "0.0e0"]);
     }
 
     #[test]

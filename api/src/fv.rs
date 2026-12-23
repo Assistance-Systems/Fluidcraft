@@ -10,7 +10,7 @@
 //! iterations" or "Inner residuals below" end it ([`inner_iterations`]).
 
 use crate::fields::{fields_due, save_post, Sent, Snapshots};
-use crate::run::{Budget, More, Normaliser, ResidualRow, RunEvent, RunRequest, StepStatus};
+use crate::run::{Budget, More, Normaliser, Requests, ResidualRow, RunEvent, RunRequest, StepStatus};
 use fluidcraft::case::PolySource;
 use fluidcraft::case::{
     applicable, fv_flow_through_time, inner_iterations, limits_run, should_stop, step_limit, Case, MeshKind, ObjectList, Progress as StopProgress, Report, ReportContext, RunKind, Scene, StopCriterion, StopKind,
@@ -167,7 +167,7 @@ fn state_bytes(s: &dyn Solver) -> Vec<u8> {
 /// Run the job on this thread. Answers requests between chunks: snapshots of the fields and VTK
 /// files of them; velocity-plane pictures are refused with the reason.
 pub fn run(job: FvJob, stopping: ObjectList<StopCriterion>, reports: ObjectList<Report>, rec: Option<(RunWriter, SaveFieldsSettings)>, sink: &dyn Fn(RunEvent), rx: Receiver<RunRequest>) {
-    run_live(job, stopping, reports, None, rec, sink, rx, Restart::default())
+    run_live(job, stopping, reports, None, rec, sink, Requests::new(rx), Restart::default())
 }
 
 /// [`run`], also sending live snapshots of the fields ([`RunEvent::Fields`]) as `live`'s scenes
@@ -203,24 +203,50 @@ thread_local! {
 }
 
 /// The cells the run's mesh has, when that is known before the run makes it: a generated or block
-/// mesh's count, or an imported mesh's (read from its file).
-pub(crate) fn cells_before_run(case: &fluidcraft::case::Case, part_box: Option<([f64; 3], [f64; 3])>) -> Option<usize> {
+/// mesh's count, or an imported mesh's (read from its file). Cancel while it is read stops the run,
+/// as Stop does.
+pub(crate) fn cells_before_run(case: &fluidcraft::case::Case, part_box: Option<([f64; 3], [f64; 3])>, sink: &dyn Fn(RunEvent), rx: &mut Requests) -> Option<usize> {
     if let Some(n) = fluidcraft::linear_solver::mesh_cells(case) {
         return Some(n);
     }
     let imported = matches!(case.active_mesh().map(|m| &m.kind), Some(MeshKind::Polyhedral { source: PolySource::File { .. } }));
-    imported.then(|| crate::mesh::for_run(case, part_box, &|_| {}).ok()).flatten().map(|(m, _)| m.mesh.n_cells())
+    if !imported {
+        return None;
+    }
+    let read = crate::mesh::for_run(case, part_box, &|_| {}, &mut watch_mesh(sink, rx));
+    match read {
+        Ok((m, _)) => Some(m.mesh.n_cells()),
+        Err(e) => {
+            if e == crate::meshjob::CANCELLED {
+                rx.stop();
+            }
+            None
+        }
+    }
+}
+
+/// What a run does while its mesh is made: tells which job makes it, once, and says whether the
+/// run was asked to stop.
+fn watch_mesh<'a>(sink: &'a dyn Fn(RunEvent), rx: &'a mut Requests) -> impl FnMut(Option<&Arc<crate::meshjob::Job>>) -> bool + 'a {
+    let mut told = false;
+    move |job| {
+        if let Some(job) = job.filter(|_| !told) {
+            told = true;
+            sink(RunEvent::Meshing(job.clone()));
+        }
+        rx.stop_asked()
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn run_live(
+pub(crate) fn run_live(
     job: FvJob,
     stopping: ObjectList<StopCriterion>,
     reports: ObjectList<Report>,
     live: Option<ObjectList<Scene>>,
     mut rec: Option<(RunWriter, SaveFieldsSettings)>,
     sink: &dyn Fn(RunEvent),
-    rx: Receiver<RunRequest>,
+    mut rx: Requests,
     restart: Restart,
 ) {
     let fail = |rec: &mut Option<(RunWriter, SaveFieldsSettings)>, e: String| {
@@ -293,18 +319,39 @@ pub fn run_live(
             Err(e) => return fail(&mut rec, e),
         }
     }
+    // what this solver does not take is said before the mesh is made, which can take minutes.
+    // Periodic pairs and mesh interfaces are joined by the pressure-based solver only; the
+    // free-surface solver glues mesh interfaces (a sliding rotor's) and says itself what it
+    // does not take (periodic pairs, mixing planes)
+    if let Some(r) = case.setup.regions.get(0).filter(|r| density_based && (!r.periodic.is_empty() || !r.interfaces.is_empty())) {
+        return fail(&mut rec, format!("region {} has periodic pairs or mesh interfaces, which the density-based solver does not join yet (at regions/{}). Delete them (setup.delete), or run single-phase, constant-density flow on the pressure-based solver", r.name, r.name));
+    }
+    if !case.setup.fsi.is_empty() && (free_surface || eulerian || density_based) {
+        return fail(&mut rec, "FSI runs with the pressure-based single-phase solver for now: remove the FSI coupling, or switch to it".into());
+    }
+    if (free_surface || density_based) && crate::particles::region_model(&case.setup).is_some() {
+        return fail(&mut rec, "particles are tracked with the pressure-based finite-volume solver only: switch them off in the physics (particles.set with particles null), or use the pressure-based solver".into());
+    }
     // the mesh is made the one way Generate mesh and Studio's mesh scene make it (the automated
     // mesh of a sea region from its sea plan, with the hull cut in); a generated mesh that is up
     // to date is used as it is, and the output says which
-    let (made, recipe) = match crate::mesh::for_run(&case, job.part_box, &|n| sink(RunEvent::Note(n))) {
+    let (made, recipe) = match crate::mesh::for_run(&case, job.part_box, &|n| sink(RunEvent::Note(n)), &mut watch_mesh(sink, &mut rx)) {
         Ok(x) => x,
+        // stopped, by Stop on the run or Cancel on its mesh: there is no solution to go on with
+        Err(e) if e == crate::meshjob::CANCELLED => {
+            let reason = "stopped while its mesh was made".to_string();
+            if let Some((w, _)) = rec.as_mut() {
+                let _ = w.finish("stopped", Some(reason.clone()));
+            }
+            return sink(RunEvent::Finished { stopped: true, reason });
+        }
         Err(e) => return fail(&mut rec, e),
     };
     let mut notes = made.warnings.clone();
     let mut sea_reference = None;
     // the parts' own surfaces, which the insides of conducting solid parts are meshed from
     let mut part_surfaces = None;
-    match &recipe {
+    match &*recipe {
         crate::mesh::Recipe::Auto(plan) => {
             notes.extend(plan_y_plus_note(plan.y_plus.value, phys));
             part_surfaces = Some(plan.parts.clone());
@@ -318,18 +365,6 @@ pub fn run_live(
         Err(a) => (*a.mesh).clone(),
     };
     let cells = mesh.n_cells();
-    // periodic pairs and mesh interfaces are joined by the pressure-based solver only; the
-    // free-surface solver glues mesh interfaces (a sliding rotor's) and says itself what it
-    // does not take (periodic pairs, mixing planes)
-    if let Some(r) = case.setup.regions.get(0).filter(|r| !r.periodic.is_empty() || !r.interfaces.is_empty()) {
-        let density = matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. });
-        if density {
-            return fail(&mut rec, format!("region {} has periodic pairs or mesh interfaces, which the density-based solver does not join yet (at regions/{}). Delete them (setup.delete), or run single-phase, constant-density flow on the pressure-based solver", r.name, r.name));
-        }
-    }
-    if !case.setup.fsi.is_empty() && (free_surface || eulerian || matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. })) {
-        return fail(&mut rec, "FSI runs with the pressure-based single-phase solver for now: remove the FSI coupling, or switch to it".into());
-    }
     // a run in time without a free surface picks its time step from the cell smallest along
     // the flow (the initial flow's direction, else X)
     let transient = phys.is_some_and(|p| p.time == Time::Transient);
@@ -342,11 +377,7 @@ pub fn run_live(
         smallest_cell_along(&mesh, if n > 0.0 { v.map(|c| c / n) } else { [1.0, 0.0, 0.0] })
     });
     // Lagrangian particles ride on the pressure-based solver's flow (crate::particles)
-    let density_based = matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. });
     let mut particles = if free_surface || density_based {
-        if crate::particles::region_model(&case.setup).is_some() {
-            return fail(&mut rec, "particles are tracked with the pressure-based finite-volume solver only: switch them off in the physics (particles.set with particles null), or use the pressure-based solver".into());
-        }
         None
     } else {
         let ctx = context(&case, job.part_box);
@@ -878,7 +909,7 @@ fn run_solver(
     mut live: Option<ObjectList<Scene>>,
     mut rec: Option<(RunWriter, SaveFieldsSettings)>,
     sink: &dyn Fn(RunEvent),
-    rx: Receiver<RunRequest>,
+    mut rx: Requests,
     restart: Restart,
     mut particles: Option<crate::particles::ParticleRun>,
     film: Option<fluidcraft_fv::film::FilmLink>,
@@ -1358,7 +1389,13 @@ fn run_solver(
             }
             sink(RunEvent::Sample { sample: Box::new(sample), mlups, status: Some(status) });
         };
-        wall += started.elapsed().as_secs_f64();
+        let took = started.elapsed().as_secs_f64();
+        wall += took;
+        // how fast it went, for the estimates of the next runs (one that fell back to the CPU went at both speeds)
+        let on_gpu = device.starts_with("GPU");
+        if on_gpu == solver.device_label().is_some_and(|d| d.starts_with("GPU")) {
+            crate::cost::record(case, on_gpu, rayon::current_num_threads(), cells, steps - from, took);
+        }
         // a steady run's particles go through the final flow; the results join the run folder
         if let Some(p) = particles.as_mut().filter(|_| steps > from) {
             match p.finish(solver.fields(), solver.time()) {

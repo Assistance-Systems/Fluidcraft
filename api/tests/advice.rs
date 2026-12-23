@@ -145,6 +145,70 @@ fn a_finished_run_is_checked_until_the_setup_changes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Twenty iterations tell nothing about where the flow settles: a run you ended there is told
+/// neither that its residuals fell too little nor that the flow never settles.
+#[test]
+fn a_run_ended_during_its_start_up_is_not_judged() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-advice-early-{}", std::process::id()));
+    let mut s = ball(&dir, 1.0);
+    let until_end = |s: &mut Session| {
+        let st = execute(s, "run.status", json!({"wait_s": 120, "until_end": true})).unwrap().json;
+        assert_eq!(st["state"], "finished", "{st}");
+        st["step"].as_u64().unwrap()
+    };
+    execute(&mut s, "object.set", json!({"kind": "stop", "name": "Ten", "object": {"name": "Ten", "type": "steps", "steps": 60}})).unwrap();
+    // with the other advice out of the way, the verdict is about the run
+    for w in advice(&mut s)["advice"].as_array().unwrap().iter().filter(|w| w["severity"] == "warning") {
+        execute(&mut s, "advice.accept", json!({"rule": w["rule"], "node": w["node"], "reason": "not what this test is about"})).unwrap();
+    }
+    let about_the_run = |a: &Value| {
+        a["advice"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| ["convergence", "verification"].contains(&i["category"].as_str().unwrap()) && i["rule"] != "bp.convergence.criterion")
+            .count()
+    };
+    execute(&mut s, "run.step", json!({"n": 20})).unwrap();
+    assert_eq!(until_end(&mut s), 20);
+    let a = advice(&mut s);
+    assert_eq!((&a["run_checked"], about_the_run(&a)), (&json!(false), 0), "{a}");
+    assert_eq!(a["verdict"]["stage"], "ready_to_run", "{a}");
+    assert!(a["verdict"]["next"].as_str().unwrap().starts_with("the run was stopped before its result had settled: Run goes on from there"), "{a}");
+    // ended by its own criterion it is judged, however short
+    execute(&mut s, "run.more", json!({})).unwrap();
+    assert!((21..=60).contains(&until_end(&mut s)));
+    let a = advice(&mut s);
+    assert_eq!(a["run_checked"], true, "{a}");
+    assert!(about_the_run(&a) > 0, "{a}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A run in time that is to last some flow-throughs is only starting during the first of them,
+/// however many small time steps that takes: a lattice run you stop there is not told that its
+/// forces still change.
+#[test]
+fn a_run_in_time_stopped_in_its_first_flow_through_is_not_judged() {
+    let dir = std::env::temp_dir().join(format!("fluidcraft-advice-crossing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let stl = dir.join("ball.stl");
+    fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0; 3], 0.5, 2)).unwrap();
+    let mut s = Session::default();
+    execute(&mut s, "geometry.import", json!({"path": stl, "unit": "m"})).unwrap();
+    execute(&mut s, "case.set", json!({"speed": 10.0, "cells": 8, "flow_throughs": 2.0, "out": dir.join("out")})).unwrap();
+    let (step, pass) = s.timing().unwrap();
+    assert!(pass / step > 300.0, "the flow crosses the domain in {} steps", pass / step);
+    execute(&mut s, "run.step", json!({"n": 120})).unwrap();
+    let st = execute(&mut s, "run.status", json!({"wait_s": 120, "until_end": true})).unwrap().json;
+    assert_eq!((&st["state"], &st["step"]), (&json!("finished"), &json!(120)), "{st}");
+    assert_eq!(st["answer"]["trend"], "changing", "{st}");
+    let a = advice(&mut s);
+    assert_eq!(a["run_checked"], false, "{a}");
+    assert!(find(&a, "bp.convergence.settled").is_none(), "{a}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_ball_blocks_its_disc_not_its_bounding_box() {
     // the lattice tunnel is 1.5 diameters to each side, so 4 D across: a ball's bounding box would
