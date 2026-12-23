@@ -153,9 +153,43 @@ pub fn part_meshes_key(case: &Case) -> String {
     v.join("|")
 }
 
-/// The case's derived parts.
+/// The case's derived parts, and after them its physics zones in their own shapes
+/// ([`zone_parts`]): a scene names both alike.
 pub fn derived_parts(case: &Case) -> Vec<DerivedPart> {
-    case.derived_parts.iter().cloned().collect()
+    let mut v: Vec<DerivedPart> = case.derived_parts.iter().cloned().collect();
+    v.extend(zone_parts(case));
+    v
+}
+
+/// The physics zones (a tree's crown, a propeller disk, a porous medium) as derived parts named
+/// after them. A name that a boundary, a part or a derived part has stands for that one, so a
+/// zone of the same name is left out, as is the second of two zones that share theirs.
+pub fn zone_parts(case: &Case) -> Vec<DerivedPart> {
+    use fluidcraft_case::setup::ZoneShape;
+    let s = &case.setup;
+    let mut v: Vec<DerivedPart> = vec![];
+    for z in s.regions.iter().flat_map(|r| r.zones.iter()) {
+        let n = &z.name;
+        let taken = case.derived_parts.by_name(n).is_some()
+            || s.parts.by_name(n).is_some()
+            || case.tunnel.parts.iter().any(|p| p.name == *n)
+            || *n == lattice_part(case)
+            || s.regions.iter().any(|r| r.boundaries.by_name(n).is_some())
+            || v.iter().any(|p| p.name == *n);
+        if taken {
+            continue;
+        }
+        let shape = match z.shape {
+            ZoneShape::Sphere { centre, radius } => PartShape::Sphere { centre, radius },
+            ZoneShape::Box { min, max } => PartShape::Cuboid { min, max },
+            ZoneShape::Cylinder { centre, axis, radius, length } => {
+                let half = fluidcraft_post::geom::scale(axis, 0.5 * length / fluidcraft_post::geom::norm(axis).max(1e-300));
+                PartShape::Cylinder { from: fluidcraft_post::geom::sub(centre, half), to: fluidcraft_post::geom::add(centre, half), radius }
+            }
+        };
+        v.push(DerivedPart::new(n.clone(), shape));
+    }
+    v
 }
 
 /// The case's field functions, in the order the scene builder reads them, and with them its
@@ -395,7 +429,7 @@ pub fn highlight_of(case: &Case, names: &[String]) -> Result<fluidcraft_post::hi
             boundaries.iter().flat_map(|b| &b.surfaces).for_each(|s| add(&mut h.surfaces, s));
         } else if case.setup.parts.by_name(n).is_some() || case.tunnel.parts.iter().any(|p| p.name == *n) {
             add(&mut h.surfaces, &format!("{n}/*"));
-        } else if case.derived_parts.by_name(n).is_some() {
+        } else if case.derived_parts.by_name(n).is_some() || zone_parts(case).iter().any(|p| p.name == *n) {
             add(&mut h.derived, n);
         } else if let Some(r) = case.setup.regions.by_name(n) {
             r.boundaries.iter().flat_map(|b| &b.surfaces).filter(|s| !s.starts_with("domain/")).for_each(|s| add(&mut h.surfaces, s));
@@ -403,7 +437,7 @@ pub fn highlight_of(case: &Case, names: &[String]) -> Result<fluidcraft_post::hi
             add(&mut h.surfaces, n);
         } else {
             return Err(format!(
-                "highlight: nothing is named \"{n}\": give boundaries, parts, regions or derived parts by name, or surfaces as the setup names them (\"Hull/deck\", \"Hull/*\", \"domain/x-\")"
+                "highlight: nothing is named \"{n}\": give boundaries, parts, regions, derived parts or physics zones by name, or surfaces as the setup names them (\"Hull/deck\", \"Hull/*\", \"domain/x-\")"
             ));
         }
     }
@@ -418,13 +452,14 @@ pub fn highlight_of(case: &Case, names: &[String]) -> Result<fluidcraft_post::hi
 enum Shown {
     /// Surfaces as the setup names them, patterns allowed ("Hull/*", "domain/x-").
     Surfaces(Vec<String>),
-    /// A derived part, drawn by its name.
+    /// A derived part or a physics zone, drawn by its name.
     Derived(String),
 }
 
 /// What `item` names, and the name of what it is: a tree path ("regions/Fluid/Hull",
-/// "geometry/Hull", "geometry/parts/Wing", "derived_parts/Plane 1"), else a boundary, a part or
-/// a derived part by name, in that order, else surfaces as the setup names them.
+/// "geometry/Hull", "geometry/parts/Wing", "derived_parts/Plane 1", "regions/Fluid/zones/Fan"),
+/// else a boundary, a part, a derived part or a physics zone by name, in that order, else
+/// surfaces as the setup names them.
 fn shown(case: &Case, item: &str) -> Result<(Shown, String), String> {
     use fluidcraft::case::{MeshKind, PolySource};
     let s = &case.setup;
@@ -440,7 +475,12 @@ fn shown(case: &Case, item: &str) -> Result<(Shown, String), String> {
     let part = |p: &str| (Shown::Surfaces(vec![format!("{p}/*")]), p.to_string());
     let item = item.trim().trim_matches('/');
     let seg: Vec<&str> = item.splitn(3, '/').collect();
+    let zone = |n: &str| zone_parts(case).iter().any(|p| p.name == n);
     match seg.as_slice() {
+        ["regions", r, z] if z.strip_prefix("zones/").is_some_and(|z| s.regions.by_name(r).is_some_and(|r| r.zones.by_name(z).is_some())) => {
+            let z = &z["zones/".len()..];
+            return if zone(z) { Ok((Shown::Derived(z.to_string()), z.to_string())) } else { Err(format!("something else of the case is named \"{z}\" too: rename the zone")) };
+        }
         ["regions", r, b] => {
             let found = s.regions.by_name(r).and_then(|r| r.boundaries.by_name(b));
             return found.map(|x| (boundaries(&[x]), b.to_string())).ok_or_else(|| format!("no boundary \"{b}\" in region \"{r}\""));
@@ -463,28 +503,28 @@ fn shown(case: &Case, item: &str) -> Result<(Shown, String), String> {
         Ok((boundaries(&named), item.to_string()))
     } else if s.parts.by_name(item).is_some() || case.tunnel.parts.iter().any(|p| p.name == item) {
         Ok(part(item))
-    } else if case.derived_parts.by_name(item).is_some() {
+    } else if case.derived_parts.by_name(item).is_some() || zone(item) {
         Ok((Shown::Derived(item.to_string()), item.to_string()))
     } else if item.contains('/') || item.contains('*') {
         Ok((Shown::Surfaces(vec![item.to_string()]), item.to_string()))
     } else {
         Err(format!(
-            "nothing is named \"{item}\": give boundaries, parts or derived parts by name or tree path (\"regions/Fluid/Hull\", \"geometry/Hull\", \"derived_parts/Plane 1\"), or surfaces as the setup names them (\"Hull/deck\", \"Hull/*\", \"domain/x-\")"
+            "nothing is named \"{item}\": give boundaries, parts, derived parts or physics zones by name or tree path (\"regions/Fluid/Hull\", \"geometry/Hull\", \"derived_parts/Plane 1\", \"regions/Fluid/zones/Fan\"), or surfaces as the setup names them (\"Hull/deck\", \"Hull/*\", \"domain/x-\")"
         ))
     }
 }
 
 /// The surfaces a field scene's surfaces displayer names to show `items` (Show in scene), each a
-/// boundary, part or derived part by name or tree path, or surfaces as the setup names them: the
-/// finite-volume mesh's surfaces ("Hull/deck", "domain/x-"; an imported mesh's by the
-/// boundaries' names), a derived part by its name, and on a lattice each part as a whole, as the
+/// boundary, part, derived part or physics zone by name or tree path, or surfaces as the setup
+/// names them: the finite-volume mesh's surfaces ("Hull/deck", "domain/x-"; an imported mesh's by
+/// the boundaries' names), a derived part or a zone by its name, and on a lattice each part as a whole, as the
 /// lattice draws it ([`lattice_parts_of`]). With the names of what they are. Refused: a name nothing
 /// has, and what would draw nothing (a side of the domain on a lattice, a pattern no surface of
 /// the case matches).
 pub fn shown_surfaces(case: &Case, items: &[String]) -> Result<(Vec<String>, Vec<String>), String> {
     use fluidcraft_case::setup::surface_matches;
     if items.is_empty() {
-        return Err("name what to show: boundaries, parts or derived parts".into());
+        return Err("name what to show: boundaries, parts, derived parts or physics zones".into());
     }
     let fv = case.solver.method.is_fv();
     // the surfaces the finite-volume mesh has, as reports on surfaces name them
@@ -541,9 +581,9 @@ pub fn shown_surfaces(case: &Case, items: &[String]) -> Result<(Vec<String>, Vec
 /// The surfaces displayer Show in scene adds for `items` ([`shown_surfaces`]) to field scene
 /// `scene` (None: to a new one), named after what it shows (or `name`): coloured by `color`, else
 /// like the scene's first displayer, sharing its colour bar when both span the same values (its
-/// range is the solution's or fixed), else by pressure, or for derived parts alone by velocity
-/// over their own range. A derived part that closes a volume (a sphere, box or cylinder) is
-/// see-through, so it hides nothing.
+/// range is the solution's or fixed), else by pressure, or for derived parts and physics zones
+/// alone by velocity over their own range. Shapes that close a volume (a sphere, box or cylinder)
+/// are see-through, so they hide nothing.
 pub fn displayer_showing(
     case: &Case,
     scene: Option<&FieldScene>,
@@ -553,7 +593,8 @@ pub fn displayer_showing(
 ) -> Result<fluidcraft_case::scene::Displayer, String> {
     use fluidcraft_case::scene::Colormap;
     let (surfaces, names) = shown_surfaces(case, items)?;
-    let derived: Vec<&DerivedPart> = surfaces.iter().filter_map(|n| case.derived_parts.by_name(n)).collect();
+    let all = derived_parts(case);
+    let derived: Vec<&DerivedPart> = surfaces.iter().filter_map(|n| all.iter().find(|p| p.name == *n)).collect();
     let color = match (color, scene.and_then(|f| f.displayers.first())) {
         (Some(c), _) => c,
         (None, Some(first)) => {
@@ -574,7 +615,7 @@ pub fn displayer_showing(
         [a, rest @ ..] => format!("{a} and {} more", rest.len()),
         [] => "Surfaces".into(),
     });
-    let closed = matches!(derived.as_slice(), [p] if surfaces.len() == 1 && matches!(p.shape, PartShape::Sphere { .. } | PartShape::Cuboid { .. } | PartShape::Cylinder { .. }));
+    let closed = derived.len() == surfaces.len() && derived.iter().all(|p| matches!(p.shape, PartShape::Sphere { .. } | PartShape::Cuboid { .. } | PartShape::Cylinder { .. }));
     let mut d = Displayer::new(name, Shape::Surfaces { names: surfaces }, color);
     if closed {
         d.opacity = 0.6;
@@ -583,12 +624,13 @@ pub fn displayer_showing(
 }
 
 /// A new field scene that shows `items` (Show in scene > New scene), named after them: the
-/// displayer [`displayer_showing`] makes, over the walls in grey when it shows derived parts
-/// alone.
+/// displayer [`displayer_showing`] makes, over the walls in grey when it shows derived parts or
+/// physics zones alone.
 pub fn scene_showing(case: &Case, items: &[String]) -> Result<fluidcraft::case::Scene, String> {
     let d = displayer_showing(case, None, items, None, None)?;
     let mut f = FieldScene::default();
-    if d.surface_names().iter().all(|n| case.derived_parts.by_name(n).is_some()) {
+    let all = derived_parts(case);
+    if d.surface_names().iter().all(|n| all.iter().any(|p| p.name == *n)) {
         f.displayers.push(grey_part(case.fluid_inside()));
     }
     let name = case.scenes.unique_name(&d.name);

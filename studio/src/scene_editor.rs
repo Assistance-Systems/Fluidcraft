@@ -15,13 +15,17 @@ use fluidcraft_case::scene::{
 use fluidcraft_post::{FieldInfo, FieldKind, Origin};
 use std::collections::HashMap;
 
+/// How the editor's list of derived parts marks a physics zone, which a scene draws in the same way.
+pub const ZONE: &str = "Physics zone";
+
 /// What the editor needs to know about the case and its solution.
 pub struct Context<'a> {
     /// Every field there is (or will be, before a run).
     pub catalog: &'a [FieldInfo],
     /// Boundary names a surfaces displayer can show.
     pub surfaces: &'a [String],
-    /// The case's derived parts: name, shape label, and whether it is a surface (not a line or point).
+    /// The case's derived parts: name, shape label, and whether it is a surface (not a line or
+    /// point); for a field scene also its physics zones ([`ZONE`]).
     pub parts: &'a [(String, &'static str, bool)],
     /// Middle of the part (or of the domain), m.
     pub centre: [f64; 3],
@@ -189,8 +193,8 @@ impl SceneEditor {
     }
 }
 
-/// The scene's parts as one list (STAR-CCM+: the scene's Parts): every wall and every derived
-/// surface with a tick for whether the scene draws it. Ticking a part gives it a displayer of its
+/// The scene's parts as one list (STAR-CCM+: the scene's Parts): every wall, every derived
+/// surface and every physics zone with a tick for whether the scene draws it. Ticking a part gives it a displayer of its
 /// own, coloured like the scene's first, so each part can have its own colour, opacity and
 /// edges; clicking a part's name opens that displayer's properties below.
 fn parts_ui(ui: &mut egui::Ui, f: &mut FieldScene, cx: &Context, sel: &mut usize) {
@@ -203,7 +207,7 @@ fn parts_ui(ui: &mut egui::Ui, f: &mut FieldScene, cx: &Context, sel: &mut usize
     let find = |f: &FieldScene, n: &str, derived: bool| {
         f.displayers.iter().position(|d| matches!(&d.shape, Shape::Surfaces { names } if names.iter().any(|x| x == n) || (names.is_empty() && !derived)))
     };
-    ui.label(RichText::new("Parts").strong()).on_hover_text("Tick the walls and derived parts this scene draws. Each ticked part has a displayer of its own: click its name to give it its own colour, opacity or cell edges.");
+    ui.label(RichText::new("Parts").strong()).on_hover_text("Tick the walls, derived parts and physics zones this scene draws. Each ticked part has a displayer of its own: click its name to give it its own colour, opacity or cell edges.");
     let mut change: Option<(String, bool, bool)> = None;
     egui::ScrollArea::vertical().id_salt("scene_parts").max_height(180.0).show(ui, |ui| {
         for (n, derived) in &names {
@@ -213,7 +217,12 @@ fn parts_ui(ui: &mut egui::Ui, f: &mut FieldScene, cx: &Context, sel: &mut usize
                 if ui.checkbox(&mut on, "").changed() {
                     change = Some((n.clone(), *derived, on));
                 }
-                let text = if *derived { format!("{n}  (derived part)") } else { n.clone() };
+                let zone = cx.parts.iter().any(|p| p.0 == *n && p.1 == ZONE);
+                let text = match derived {
+                    true if zone => format!("{n}  (physics zone)"),
+                    true => format!("{n}  (derived part)"),
+                    false => n.clone(),
+                };
                 match at {
                     Some(i) => {
                         if ui.selectable_label(*sel == i, text).on_hover_text("open this part's displayer in the editor").clicked() {
@@ -247,7 +256,10 @@ fn set_part(f: &mut FieldScene, cx: &Context, n: &str, derived: bool, on: bool, 
             }
             None => {
                 let color = f.displayers.iter().find(|d| matches!(d.color, ColorBy::Field { .. })).map(|d| d.color.clone()).unwrap_or_else(|| colored("Pressure", Component::Magnitude, Colormap::CoolWarm));
-                let d = Displayer::new(unique(&f.displayers, &n), Shape::Surfaces { names: vec![n] }, color);
+                // a zone is a closed shape: see-through, so it hides nothing
+                let zone = cx.parts.iter().any(|p| p.0 == n && p.1 == ZONE);
+                let mut d = Displayer::new(unique(&f.displayers, &n), Shape::Surfaces { names: vec![n] }, color);
+                d.opacity = if zone { 0.6 } else { 1.0 };
                 f.displayers.push(d);
                 *sel = f.displayers.len() - 1;
             }
@@ -994,7 +1006,7 @@ fn surfaces_picker(ui: &mut egui::Ui, names: &mut Vec<String>, cx: &Context) {
     picker(ui, names, cx, true);
 }
 
-/// Walls and derived parts to pick; `lines` also offers line and point probes.
+/// Walls, derived parts and physics zones to pick; `lines` also offers line and point probes.
 fn picker(ui: &mut egui::Ui, names: &mut Vec<String>, cx: &Context, lines: bool) {
     let toggle = |ui: &mut egui::Ui, names: &mut Vec<String>, s: &str, text: RichText| {
         let mut on = names.iter().any(|n| n == s);
@@ -1022,7 +1034,8 @@ fn picker(ui: &mut egui::Ui, names: &mut Vec<String>, cx: &Context, lines: bool)
         }
         let offered: Vec<&(String, &str, bool)> = cx.parts.iter().filter(|p| lines || p.2).collect();
         if !offered.is_empty() {
-            ui.label(RichText::new("Derived parts").weak().small());
+            let zones = offered.iter().any(|p| p.1 == ZONE);
+            ui.label(RichText::new(if zones { "Derived parts and physics zones" } else { "Derived parts" }).weak().small());
             for (n, label, _) in offered {
                 toggle(ui, names, n, RichText::new(format!("{n}  ({})", label.to_lowercase())));
             }

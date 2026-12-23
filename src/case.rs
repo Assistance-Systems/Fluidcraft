@@ -3845,8 +3845,8 @@ impl Case {
     /// surface controls, and the numbers bound to parameters and the accepted deviations at its
     /// tree node and below. `region` is a boundary's. Surface statistics, pressure drops and XY
     /// plots on a part's surfaces, on a boundary (by its name or as `<region>/<boundary>`) or on
-    /// a region's boundaries follow too. Derived parts name no part, boundary or region; plots
-    /// of reports follow reports, which keep their names.
+    /// a region's boundaries follow too, and field scenes that draw a physics zone. Derived parts
+    /// name no part, boundary or region; plots of reports follow reports, which keep their names.
     pub fn follow_setup_rename(&mut self, kind: fluidcraft_case::setup::SetupKind, region: Option<&str>, old: &str, new: &str) {
         use fluidcraft_case::setup::SetupKind;
         if old == new {
@@ -3878,6 +3878,19 @@ impl Case {
             for x in self.tables.0.iter_mut().filter_map(|t| t.extraction_mut()).flat_map(|x| x.parts.iter_mut()) {
                 if let Some(m) = to(x) {
                     *x = m;
+                }
+            }
+        }
+        // a scene draws a zone by its name alone, which stands for anything else that has it
+        if kind == SetupKind::Zone {
+            let s = &self.setup;
+            let other = self.derived_parts.find(old).is_some()
+                || s.parts.by_name(old).is_some()
+                || self.tunnel.parts.iter().any(|p| p.name == old)
+                || s.regions.iter().any(|r| r.boundaries.by_name(old).is_some() || r.zones.by_name(old).is_some());
+            for sc in self.scenes.0.iter_mut().filter(|_| !other) {
+                if let SceneKind::Field(f) = &mut sc.kind {
+                    f.rename_surface(old, new);
                 }
             }
         }
