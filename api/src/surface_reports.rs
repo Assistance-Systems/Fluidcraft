@@ -77,6 +77,10 @@ pub struct Recorder {
     functions: Vec<FieldFunction>,
     /// The fluid's density, kg/m³, where the solution has no density field.
     rho: f64,
+    /// The case's regions, by name.
+    regions: Vec<String>,
+    /// The solids that are meshed, each a zone of its own, with their density, kg/m³.
+    solids: Vec<(String, f64)>,
     /// Notes already given, so each is given once.
     said: HashSet<String>,
 }
@@ -84,6 +88,28 @@ pub struct Recorder {
 /// Whether `reports` has any report the recorder computes.
 pub fn any(reports: &ObjectList<Report>) -> bool {
     normalised(reports).iter().any(|r| r.solver_key().is_some() && !matches!(r.kind, ReportKind::System { .. }))
+}
+
+/// The names of the regions of `case`.
+fn regions(case: &Case) -> Vec<String> {
+    case.setup.regions.iter().map(|r| r.name.clone()).collect()
+}
+
+/// The solids of `case` that are meshed, with their density, kg/m³ (a thin wall has no cells).
+fn solids(case: &Case) -> Vec<(String, f64)> {
+    case.setup.solids.iter().filter(|s| s.part_name().is_some()).map(|s| (s.name.clone(), s.properties.value.density)).collect()
+}
+
+/// The zones of the solution `set` that are the region or solid `name` of the case: the one of its
+/// name. A case's only region is also all the zones that are no solids, for the solvers that call
+/// them something else (the free-surface solver "Fluid", a lattice its grid levels).
+fn zones_of<'a>(set: &'a FieldSet, regions: &[String], solids: &[(String, f64)], name: &str) -> Vec<&'a str> {
+    let all = || set.zones.iter().map(|z| z.name.as_str());
+    let own: Vec<&str> = all().filter(|z| *z == name).collect();
+    match own.is_empty() && matches!(regions, [only] if only == name) {
+        true => all().filter(|z| !solids.iter().any(|s| s.0 == *z)).collect(),
+        false => own,
+    }
 }
 
 /// The distinct statistics of `reports` (pressure drops with their sides resolved).
@@ -128,7 +154,7 @@ impl Recorder {
         let boundaries = case.setup.regions.iter().flat_map(|r| r.boundaries.iter().map(move |b| (r.name.clone(), b.name.clone(), b.surfaces.clone()))).collect();
         let parts = crate::scenes::derived_parts(case);
         let meshes = if parts.iter().any(|p| matches!(p.shape, PartShape::Stl { .. })) { crate::scenes::part_meshes(case) } else { vec![] };
-        Some(Recorder { specs, boundaries, parts, meshes, functions: crate::scenes::functions(case), rho, said: HashSet::new() })
+        Some(Recorder { specs, boundaries, parts, meshes, functions: crate::scenes::functions(case), rho, regions: regions(case), solids: solids(case), said: HashSet::new() })
     }
 
     /// The reports changed while the run goes: compute those of `reports` from the next sample
@@ -252,8 +278,9 @@ impl Recorder {
         let mut regions: Vec<&str> = vec![];
         let mut derived: Vec<&DerivedPart> = vec![];
         for p in parts {
-            if set.zones.iter().any(|z| z.name == *p) {
-                regions.push(p);
+            let zones = zones_of(set, &self.regions, &self.solids, p);
+            if !zones.is_empty() {
+                regions.extend(zones);
             } else if let Some(d) = self.parts.iter().find(|d| d.name == *p) {
                 if !fluidcraft_post::volume::selects_cells(&d.shape) {
                     return Err(format!("derived part \"{p}\" is a {}, which holds no cells: a box, sphere, cylinder or threshold does", d.shape.label().to_lowercase()));
@@ -261,10 +288,12 @@ impl Recorder {
                 derived.push(d);
             } else {
                 let zones: Vec<&str> = set.zones.iter().map(|z| z.name.as_str()).collect();
-                return Err(format!("no region or derived part is called \"{p}\" (the regions are {})", zones.join(", ")));
+                return Err(format!("no region, solid or derived part is called \"{p}\" (the solution has {})", zones.join(", ")));
             }
         }
-        let cells = fluidcraft_post::volume::cells(set, ev as &dyn Values, &regions, &derived, statistic.uses_field().then_some(field), self.rho)?;
+        // a solid has a density of its own, which the solution does not give
+        let rho = |zone: &str| self.solids.iter().find(|s| s.0 == zone).map_or(self.rho, |s| s.1);
+        let cells = fluidcraft_post::volume::cells(set, ev as &dyn Values, &regions, &derived, statistic.uses_field().then_some(field), &rho)?;
         if cells.is_empty() {
             return Err("its parts hold no cells".into());
         }
@@ -341,15 +370,17 @@ pub fn histogram_values(case: &Case, set: &FieldSet, h: &fluidcraft::reports::Hi
     let functions = crate::scenes::functions(case);
     let ev = Evaluator::new(set, &functions);
     let parts = crate::scenes::derived_parts(case);
-    // regions and cell-selecting derived parts take cells; anything else is a surface
-    let cell_part = |p: &String| set.zones.iter().any(|z| z.name == *p) || parts.iter().any(|d| d.name == *p && fluidcraft_post::volume::selects_cells(&d.shape));
+    let (regions, solids) = (regions(case), solids(case));
+    let zones = |p: &str| zones_of(set, &regions, &solids, p);
+    // regions, solids and cell-selecting derived parts take cells; anything else is a surface
+    let cell_part = |p: &String| !zones(p).is_empty() || parts.iter().any(|d| d.name == *p && fluidcraft_post::volume::selects_cells(&d.shape));
     if h.parts.iter().all(cell_part) {
         if matches!(h.weighting, W::Area | W::MassFlow) {
             return Err(format!("the {} of a histogram is taken on boundaries and surfaces: pick some, or weight by count or volume", h.weighting.label().to_lowercase()));
         }
-        let regions: Vec<&str> = if h.parts.is_empty() { set.zones.iter().map(|z| z.name.as_str()).collect() } else { h.parts.iter().filter(|p| set.zones.iter().any(|z| z.name == **p)).map(String::as_str).collect() };
-        let derived: Vec<&DerivedPart> = h.parts.iter().filter_map(|p| parts.iter().find(|d| d.name == *p && !set.zones.iter().any(|z| z.name == d.name))).collect();
-        let cells = fluidcraft_post::volume::cells(set, &ev as &dyn Values, &regions, &derived, Some(&h.field), rho)?;
+        let regions: Vec<&str> = if h.parts.is_empty() { set.zones.iter().map(|z| z.name.as_str()).collect() } else { h.parts.iter().flat_map(|p| zones(p)).collect() };
+        let derived: Vec<&DerivedPart> = h.parts.iter().filter_map(|p| parts.iter().find(|d| d.name == *p && zones(p).is_empty())).collect();
+        let cells = fluidcraft_post::volume::cells(set, &ev as &dyn Values, &regions, &derived, Some(&h.field), &|_| rho)?;
         let weight = |v: f64| if h.weighting == W::Volume { v } else { 1.0 };
         return Ok((cells.into_iter().map(|(v, _, x)| (x, weight(v))).collect(), vec![]));
     }
@@ -363,6 +394,8 @@ pub fn histogram_values(case: &Case, set: &FieldSet, h: &fluidcraft::reports::Hi
         meshes: if parts.iter().any(|p| matches!(p.shape, PartShape::Stl { .. })) { crate::scenes::part_meshes(case) } else { vec![] },
         functions: functions.clone(),
         rho,
+        regions: vec![],
+        solids: vec![],
         said: HashSet::new(),
     };
     let src = crate::particles::SetSource(set);

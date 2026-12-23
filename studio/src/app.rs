@@ -4714,7 +4714,7 @@ impl Studio {
                     });
                     ui.end_row();
                 }
-                field(ui, "Regions and parts").on_hover_text("The cells the statistic is taken over, together: whole regions, and the cells inside a box, sphere or cylinder or where a threshold holds (derived parts). STAR-CCM+: the report's parts; Fluent: the cell zones");
+                field(ui, "Regions and parts").on_hover_text("The cells the statistic is taken over, together: whole regions, solids that conduct heat, and the cells inside a box, sphere or cylinder or where a threshold holds (derived parts). STAR-CCM+: the report's parts; Fluent: the cell zones");
                 state.1 |= parts_picker(ui, parts, &choices, None, "volume parts");
                 ui.end_row();
             } else if let ReportKind::System { quantity } = &mut draft.kind {

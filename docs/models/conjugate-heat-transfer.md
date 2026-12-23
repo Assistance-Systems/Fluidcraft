@@ -164,8 +164,10 @@ other half of the wall, with the heat it stores (ρ c_p t per m²) and makes (q'
   fluid on interfaces) and "Wall temperature" (K).
 * **Reports:** a *Surface average* on a solid's surface of "Heat flow" gives the heat out of
   the solid there (W; into the fluid on an interface, negative when the fluid heats it),
-  "Wall heat flux" (W/m²) or "Wall temperature" (K). A *Volume average* or *integral* of
-  "Temperature" with the solid's name as zone gives its mean temperature or heat content.
+  "Wall heat flux" (W/m²) or "Wall temperature" (K). A *Volume* report of "Temperature" on the
+  solid gives how hot it gets (*Maximum*), its mean temperature (*Volume average*) or its lowest:
+  pick the solid under *Regions and parts* in the report's properties. *Mass* takes the density
+  of the solid's own material.
 * **Run log:** each solid's residual ("solid Chip") converges with the flow's, and the run
   ends with a line per solid: the heat it gives the fluid, what it makes and its mean
   temperature.

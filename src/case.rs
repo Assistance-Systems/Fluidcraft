@@ -3487,6 +3487,23 @@ impl Case {
                 ReportKind::Surface { parts, .. } if parts.is_empty() => {
                     v.push(CaseIssue::warning(node.clone(), format!("report \"{}\" is taken on no part: pick boundaries or derived parts", r.name)).rule("report.no_parts"));
                 }
+                ReportKind::Volume { parts, .. } => {
+                    let known = self.volume_part_choices();
+                    if parts.is_empty() {
+                        v.push(CaseIssue::warning(node.clone(), format!("report \"{}\" is taken on no part: pick one of {}", r.name, known.join(", "))).rule("report.no_parts"));
+                    }
+                    // (the free-surface solver calls its one region "Fluid")
+                    let two_phase = self.setup.regions.get(0).and_then(|r| self.setup.physics.by_name(&r.physics)).is_some_and(|p| p.free_surface());
+                    let is = |p: &str| known.iter().any(|k| k == p) || (two_phase && p == "Fluid");
+                    for p in parts.iter().filter(|p| !is(p)) {
+                        v.push(
+                            CaseIssue::warning(node.clone(), format!("report \"{}\": the case has no region, solid or derived part with a volume called \"{p}\"", r.name))
+                                .rule("report.part_unknown")
+                                .hint(format!("It can be taken on {}, or on a derived part that holds cells: a box, a sphere, a cylinder or a threshold.", known.join(", "))),
+                        );
+                    }
+                    continue;
+                }
                 ReportKind::PressureDrop { from, to, .. } => {
                     let (a, b) = self.pressure_drop_sides(from, to);
                     for (side, list, what) in [("from", a, "inlets"), ("to", b, "outlets")] {
@@ -3638,10 +3655,12 @@ impl Case {
         v
     }
 
-    /// What a Volume report can be taken on, as pickers list it: every region, and every derived
-    /// part that selects cells (a box, a sphere, a cylinder or a threshold).
+    /// What a Volume report can be taken on, as pickers list it: every region, every solid that
+    /// conducts heat in a mesh of its own (a thin wall has none), and every derived part that selects
+    /// cells (a box, a sphere, a cylinder or a threshold).
     pub fn volume_part_choices(&self) -> Vec<String> {
         let mut v: Vec<String> = self.setup.regions.iter().map(|r| r.name.clone()).collect();
+        v.extend(self.setup.solids.iter().filter(|s| s.part_name().is_some()).map(|s| s.name.clone()));
         v.extend(self.derived_parts.iter().filter(|p| matches!(p.shape, fluidcraft_case::scene::PartShape::Cuboid { .. } | fluidcraft_case::scene::PartShape::Sphere { .. } | fluidcraft_case::scene::PartShape::Cylinder { .. } | fluidcraft_case::scene::PartShape::Threshold { .. })).map(|p| p.name.clone()));
         v
     }
@@ -3666,6 +3685,15 @@ impl Case {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Point the Volume reports and histograms on the region or solid `old` at its new name.
+    fn rename_volume(&mut self, old: &str, new: &str) {
+        let reports = self.reports.0.iter_mut().filter_map(|r| if let ReportKind::Volume { parts, .. } = &mut r.kind { Some(parts) } else { None });
+        let plots = self.monitors.0.iter_mut().filter_map(|m| m.histogram.as_mut().map(|h| &mut h.parts));
+        for p in reports.chain(plots).flatten().filter(|p| *p == old) {
+            *p = new.to_string();
         }
     }
 
@@ -3770,7 +3798,7 @@ impl Case {
         }
     }
 
-    /// Follow a part, boundary or region of the setup renamed from `old` to `new` everywhere
+    /// Follow a part, boundary, region or solid of the setup renamed from `old` to `new` everywhere
     /// outside the setup that names it (the setup's own references follow its rename,
     /// `fluidcraft_api::setupedit::rename`): reports, scenes and tables on its surfaces (a part's
     /// `old/…`, and on a lattice the part itself; a boundary by its name, as an imported mesh
@@ -3778,8 +3806,9 @@ impl Case {
     /// surface controls, and the numbers bound to parameters and the accepted deviations at its
     /// tree node and below. `region` is a boundary's. Surface statistics, pressure drops and XY
     /// plots on a part's surfaces, on a boundary (by its name or as `<region>/<boundary>`) or on
-    /// a region's boundaries follow too. Derived parts name no part, boundary or region; plots
-    /// of reports follow reports, which keep their names.
+    /// a region's boundaries follow too, and so do volume reports and histograms on a region or a
+    /// solid. Derived parts name no part, boundary or region; plots of reports follow reports, which
+    /// keep their names.
     pub fn follow_setup_rename(&mut self, kind: fluidcraft_case::setup::SetupKind, region: Option<&str>, old: &str, new: &str) {
         use fluidcraft_case::setup::SetupKind;
         if old == new {
@@ -3825,7 +3854,11 @@ impl Case {
                 }
             }
             SetupKind::Boundary => self.rename_report_parts(region.unwrap_or_default(), Some(old), new),
-            SetupKind::Region => self.rename_report_parts(old, None, new),
+            SetupKind::Region => {
+                self.rename_report_parts(old, None, new);
+                self.rename_volume(old, new);
+            }
+            SetupKind::Solid => self.rename_volume(old, new),
             _ => {}
         }
         if kind == SetupKind::Part {
