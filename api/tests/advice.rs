@@ -495,6 +495,40 @@ fn a_solid_that_makes_heat_gets_a_report_of_how_hot_it_gets() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The wind near the ground brings turbulence of its own, so the flow over a building is turbulent
+/// from its edges on. FluidCraft's choice of model goes by that, and so does the advice on yours: a
+/// transition model is for the same building in a smooth stream.
+#[test]
+fn a_building_in_the_wind_gets_no_transition_model() {
+    use fluidcraft_case::setup::Turbulence;
+    let dir = std::env::temp_dir().join(format!("fluidcraft-advice-wind-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let stl = dir.join("dome.stl");
+    fluidcraft::stl::write_stl(&stl, &fluidcraft::stl::icosphere([0.0, 0.0, 5.0], 5.0, 2)).unwrap();
+    let mut s = Session::default();
+    execute(&mut s, "template.apply", json!({"inputs": {"template": "wind_tunnel", "part": stl, "scale": 1.0, "speed": 8.0, "ground": true}})).unwrap();
+    execute(&mut s, "solver.set", json!({"method": {"method": "fv_rans", "time": "steady", "turbulence": "k_omega_sst"}})).unwrap();
+    execute(&mut s, "value.reset", json!({"node": "physics/Fluid", "field": "turbulence_choice"})).unwrap();
+    let model = |s: &Session| s.case.setup.physics.get(0).unwrap().turbulence;
+    let blow = |s: &mut Session, wind: Value| execute(s, "boundary.wind", json!({"region": "Tunnel", "name": "Inlet", "wind": wind})).unwrap();
+    let open_land = json!({"reference_height": 10.0, "roughness_length": 0.05});
+    assert_eq!(model(&s), Turbulence::KOmegaSstGamma);
+    blow(&mut s, open_land.clone());
+    assert_eq!(model(&s), Turbulence::KOmegaSst);
+    blow(&mut s, Value::Null);
+    assert_eq!(model(&s), Turbulence::KOmegaSstGamma);
+
+    let rule = "bp.physics.transitional";
+    execute(&mut s, "physics.set", json!({"name": "Fluid", "turbulence": "k_omega_sst"})).unwrap();
+    let i = find(&advice(&mut s), rule).expect("a smooth stream")["message"].as_str().unwrap().to_string();
+    assert!(i.contains("at 1 % free-stream turbulence"), "{i}");
+    blow(&mut s, open_land);
+    assert!(find(&advice(&mut s), rule).is_none());
+    let tu = s.advice_with_status(None).1.inlet.unwrap().intensity;
+    assert!((tu - 0.115).abs() < 0.001, "{tu}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn more_fluids_are_set_through_the_commands_and_advised() {
     let dir = std::env::temp_dir().join(format!("fluidcraft-advice-multiphase-{}", std::process::id()));

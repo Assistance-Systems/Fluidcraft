@@ -1459,7 +1459,8 @@ fn run_solver(
         if let Some(spot) = solver.courant_spot(last_dt).filter(|_| stepped && last_dt > 0.0) {
             sink(RunEvent::CourantSpot(spot));
         }
-        let y_note = if density { gas_wall_y_plus_note(solver.fields(), phys) } else { wall_y_plus_note(solver.fields(), phys, sea_mesh) };
+        let walls = if sea_mesh { WallMesh::Sea } else { WallMesh::of(case) };
+        let y_note = if density { gas_wall_y_plus_note(solver.fields(), phys, walls) } else { wall_y_plus_note(solver.fields(), phys, walls) };
         if let Some(n) = y_note.filter(|_| stepped) {
             sink(RunEvent::Note(n));
         }
@@ -1615,13 +1616,42 @@ fn plan_y_plus_note(y_plus: f64, phys: Option<&Continuum>) -> Option<String> {
     })
 }
 
+/// What a mesh has along its walls, which decides what can be done about their y+.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WallMesh {
+    /// Prism layers, or whatever a mesh made elsewhere has.
+    Layers,
+    /// An automated mesh whose prism layers are switched off.
+    Bare,
+    /// The automated sea mesh of a ship or lifeboat case, which puts none on the hull.
+    Sea,
+}
+
+impl WallMesh {
+    /// The mesh the case runs on, when that is not a sea mesh.
+    fn of(case: &Case) -> WallMesh {
+        match case.active_mesh().map(|m| &m.kind) {
+            Some(MeshKind::Polyhedral { source: PolySource::Automated { controls, .. } }) if controls.no_prism_layers => WallMesh::Bare,
+            _ => WallMesh::Layers,
+        }
+    }
+
+    /// What to do about first cells that are too thick.
+    fn thinner(self) -> &'static str {
+        match self {
+            WallMesh::Bare => "give the mesh prism layers",
+            _ => "make the first prism layer thinner",
+        }
+    }
+}
+
 /// The wall y+ of the first cells at the end of a RANS run against the range its wall
 /// treatment is accurate in, as a line for the output window: what to change when more than a
 /// tenth of the wall faces fall outside it. `None` without a RANS model (or DES) or walls. The
-/// automated sea mesh of a ship or lifeboat case (`sea_mesh`) has no prism layers on the hull, so
-/// the advice there never asks for a thinner or thicker first layer: it says the mesh has none
-/// (the advisor's `bp.mesh.prism_layers` says so before the run) and what to read from the run.
-fn wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>, sea_mesh: bool) -> Option<String> {
+/// automated sea mesh of a ship or lifeboat case has no prism layers on the hull, so the advice
+/// there never asks for a thinner or thicker first layer: it says the mesh has none (the advisor's
+/// `bp.mesh.prism_layers` says so before the run) and what to read from the run.
+fn wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>, walls: WallMesh) -> Option<String> {
     let p = phys.filter(|p| p.turbulence.uses_wall_treatment())?;
     let v = fields.boundary_values(0, "Wall y+")?;
     // rough walls take their rough law at any y+ ([`roughness_note`])
@@ -1643,18 +1673,18 @@ fn wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>, sea_mesh
     let median = y[y.len() / 2];
     let what = format!("Wall y+ {:.2}–{:.2}, median {median:.2} ({})", y[0], y[y.len() - 1], p.wall_treatment.label());
     // what the layer remedies of a mesh with prism layers become on a sea mesh without any
-    let thinner = if sea_mesh { "" } else { ", or make the first prism layer thinner" };
+    let thinner = if walls == WallMesh::Sea { String::new() } else { format!(", or {}", walls.thinner()) };
     let advice = match p.wall_treatment {
-        _ if transition && above > 10.0 => format!("{above:.0} % of the wall faces are above y+ {hi}: the transition model needs the first cell at y+ of about 1 to follow the laminar boundary layer, so make the first prism layer thinner"),
+        _ if transition && above > 10.0 => format!("{above:.0} % of the wall faces are above y+ {hi}: the transition model needs the first cell at y+ of about 1 to follow the laminar boundary layer, so {}", walls.thinner()),
         WallTreatment::LowYPlus if above > 10.0 => format!("{above:.0} % of the wall faces are above y+ {hi}, too coarse for low y+: choose the all-y+ wall treatment{thinner}"),
         WallTreatment::WallFunctions if below > 10.0 => {
-            let thicker = if sea_mesh { "" } else { ", or make the first prism layer thicker" };
+            let thicker = if walls == WallMesh::Layers { ", or make the first prism layer thicker" } else { "" };
             format!("{below:.0} % of the wall faces are below y+ {lo}, in the buffer layer where wall functions are inaccurate: choose the all-y+ wall treatment{thicker}")
         }
-        _ if above > 10.0 && sea_mesh => format!(
+        _ if above > 10.0 && walls == WallMesh::Sea => format!(
             "{above:.0} % of the wall faces are above y+ {hi}, beyond the log layer: the sea mesh puts no prism layers on the hull, so there is no first layer to make thinner; read pressure loads, motions and the wave pattern from this run, not friction"
         ),
-        _ if above > 10.0 => format!("{above:.0} % of the wall faces are above y+ {hi}, beyond the log layer: make the first prism layer thinner"),
+        _ if above > 10.0 => format!("{above:.0} % of the wall faces are above y+ {hi}, beyond the log layer: {}", walls.thinner()),
         // Spalart–Allmaras' skin friction is 2–8 % high with the first cell at y+ 3–8 and 5 % at
         // y+ 10 (VALIDATION.md)
         _ if p.turbulence == Turbulence::SpalartAllmaras && (3.0..10.0).contains(&median) => {
@@ -1684,7 +1714,7 @@ fn region_side_faces(fields: &dyn FieldSource) -> std::collections::HashSet<usiz
 /// The wall y+ of the first cells at the end of a k-ω SST run on the density-based solver, as a
 /// line for the output window. That solver has no wall functions, so its range is y+ up to 2
 /// whatever the physics' wall treatment says. `None` without the model or walls.
-fn gas_wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>) -> Option<String> {
+fn gas_wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>, walls: WallMesh) -> Option<String> {
     phys.filter(|p| p.turbulence == Turbulence::KOmegaSst)?;
     let region_sides = region_side_faces(fields);
     let mut y: Vec<f64> =
@@ -1696,7 +1726,7 @@ fn gas_wall_y_plus_note(fields: &dyn FieldSource, phys: Option<&Continuum>) -> O
     let above = 100.0 * y.iter().filter(|x| **x > 2.0).count() as f64 / y.len() as f64;
     let what = format!("Wall y+ {:.2}–{:.2}, median {:.2}", y[0], y[y.len() - 1], y[y.len() / 2]);
     Some(if above > 10.0 {
-        format!("{what}: {above:.0} % of the wall faces are above y+ 2, and the density-based solver's k-ω SST has no wall functions: make the first prism layer thinner")
+        format!("{what}: {above:.0} % of the wall faces are above y+ 2, and the density-based solver's k-ω SST has no wall functions: {}", walls.thinner())
     } else {
         format!("{what}: fits the wall-resolved k-ω SST")
     })
@@ -1913,34 +1943,39 @@ mod tests {
     }
 
     /// Faces of a coarse sea mesh's hull (y+ in the thousands, some NaN where the gas is) and the
-    /// note for each wall treatment: a mesh with prism layers is told to thin the first one, a sea
-    /// mesh, which has none, is not.
+    /// note for each wall treatment: a mesh with prism layers is told to thin the first one, one
+    /// with them switched off to have them back, and a sea mesh, which can have none, neither.
     #[test]
     fn the_wall_y_plus_note_asks_a_sea_mesh_for_no_prism_layer() {
         let y = WallYPlus(vec![3000.0, 2500.0, f64::NAN, 4000.0, 3500.0, 2800.0, f64::NAN, 3200.0, 3100.0, 120.0]);
         for w in [WallTreatment::AllYPlus, WallTreatment::WallFunctions] {
             let case = case_with(w);
             let phys = Some(&case.setup.physics.0[0]);
-            let layered = wall_y_plus_note(&y, phys, false).unwrap();
+            let layered = wall_y_plus_note(&y, phys, WallMesh::Layers).unwrap();
             assert!(layered.starts_with("Wall y+ 120.00–4000.00") && layered.contains("above y+ 300") && layered.contains("make the first prism layer thinner"), "{w:?}: {layered}");
-            let sea = wall_y_plus_note(&y, phys, true).unwrap();
+            // with the layers switched off there is no first one either
+            let bare = wall_y_plus_note(&y, phys, WallMesh::Bare).unwrap();
+            assert!(bare.contains("above y+ 300") && bare.ends_with("give the mesh prism layers"), "{w:?}: {bare}");
+            let sea = wall_y_plus_note(&y, phys, WallMesh::Sea).unwrap();
             assert!(sea.starts_with("Wall y+ 120.00–4000.00") && sea.contains("88 % of the wall faces are above y+ 300"), "{w:?}: {sea}");
             assert!(sea.contains("no prism layers on the hull") && sea.contains("pressure loads") && !sea.contains("make the first prism layer"), "{w:?}: {sea}");
         }
         // the other remedies lose their prism-layer half on a sea mesh and keep the treatment's
         let low = case_with(WallTreatment::LowYPlus);
-        let sea = wall_y_plus_note(&y, Some(&low.setup.physics.0[0]), true).unwrap();
+        let sea = wall_y_plus_note(&y, Some(&low.setup.physics.0[0]), WallMesh::Sea).unwrap();
         assert!(sea.contains("choose the all-y+ wall treatment") && !sea.contains("prism layer"), "{sea}");
         let thin = WallYPlus(vec![4.0, 6.0, 8.0, 9.0, 12.0, 15.0, 20.0, 25.0, 35.0, 40.0]);
         let wf = case_with(WallTreatment::WallFunctions);
-        let layered = wall_y_plus_note(&thin, Some(&wf.setup.physics.0[0]), false).unwrap();
+        let layered = wall_y_plus_note(&thin, Some(&wf.setup.physics.0[0]), WallMesh::Layers).unwrap();
         assert!(layered.contains("make the first prism layer thicker"), "{layered}");
-        let sea = wall_y_plus_note(&thin, Some(&wf.setup.physics.0[0]), true).unwrap();
-        assert!(sea.contains("choose the all-y+ wall treatment") && !sea.contains("prism layer"), "{sea}");
+        for walls in [WallMesh::Sea, WallMesh::Bare] {
+            let other = wall_y_plus_note(&thin, Some(&wf.setup.physics.0[0]), walls).unwrap();
+            assert!(other.contains("choose the all-y+ wall treatment") && !other.contains("prism layer"), "{walls:?}: {other}");
+        }
         // a mesh that fits has nothing to say about layers either way
         let fits = WallYPlus(vec![40.0, 50.0, 60.0]);
-        for sea_mesh in [false, true] {
-            assert!(wall_y_plus_note(&fits, Some(&wf.setup.physics.0[0]), sea_mesh).unwrap().ends_with("fits the wall treatment"));
+        for walls in [WallMesh::Layers, WallMesh::Bare, WallMesh::Sea] {
+            assert!(wall_y_plus_note(&fits, Some(&wf.setup.physics.0[0]), walls).unwrap().ends_with("fits the wall treatment"));
         }
     }
 
@@ -1983,7 +2018,8 @@ mod tests {
                 mesh.patch(name).unwrap().faces().for_each(|f| y[f - mesh.n_internal_faces()] = value);
             }
             let fields = OnMesh(y, mesh);
-            (wall_y_plus_note(&fields, Some(&case.setup.physics.0[0]), false).unwrap(), gas_wall_y_plus_note(&fields, Some(&case.setup.physics.0[0])).unwrap())
+            let (phys, walls) = (Some(&case.setup.physics.0[0]), WallMesh::of(&case));
+            (wall_y_plus_note(&fields, phys, walls).unwrap(), gas_wall_y_plus_note(&fields, phys, walls).unwrap())
         };
         let (all_y_plus, gas) = note("Car/Surface");
         assert!(all_y_plus.contains("60.00–60.00") && all_y_plus.ends_with("fits the wall treatment"), "{all_y_plus}");

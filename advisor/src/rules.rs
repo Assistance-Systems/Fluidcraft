@@ -6,7 +6,7 @@
 use crate::{Category, Facts, FvSource, RuleInfo, SolidFacts, SolverKind, Trend};
 use fluidcraft_case::regime::{gas_mach, recommend_turbulence, Regime, INCOMPRESSIBLE_BELOW_MACH, LAMINAR_BELOW_RE, SHOCKS_FROM_MACH, TURBULENT_BELOW_SHARE};
 use fluidcraft_case::setup::{Time, Turbulence, WallTreatment};
-use fluidcraft_case::{Issue, NodePath};
+use fluidcraft_case::{Issue, NodePath, Severity};
 use serde_json::json;
 
 const ERCOFTAC: &str = "ERCOFTAC Best Practice Guidelines for industrial CFD (Casey & Wintergerste, 2000)";
@@ -3477,6 +3477,15 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
         return;
     }
     let mesh = f.fv_mesh.as_ref().map_or("meshes".to_string(), |m| format!("meshes/{}", m.mesh));
+    // prism layers you switched off: `bp.mesh.prism_layers` asks for them back, and is quiet once you
+    // have given a reason, so what the wall got without them is for information
+    let bare = f.sea.is_none() && f.fv_mesh.as_ref().and_then(|m| m.layers.as_ref()).is_some_and(|l| l.none);
+    let told = |mut i: Issue| {
+        if bare {
+            i.severity = Severity::Info;
+        }
+        i.rule("bp.mesh.wall_y_plus")
+    };
     // the transition model resolves the laminar sublayer: first cells at y+ about 1, at most 2
     let (lo, hi) = if p.turbulence.resolves_transition() { (0.0, 2.0) } else { p.wall_treatment.y_plus_range() };
     let what = format!("wall y+ was {:.2}–{:.2} (median {:.2})", y.min, y.max, y.median);
@@ -3485,8 +3494,8 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
     if density_based(f) {
         if y.above > 0.1 {
             let text = format!("{what}: {} of the wall is above y+ 2, and the density-based solver's k-ω SST has no wall functions: it needs the first cells at y+ about 1 to resolve the boundary layer", pct(y.above));
-            let i = Issue::warning(mesh.as_str(), text).rule("bp.mesh.wall_y_plus");
-            v.push(if f.sea.is_some() { i } else { i.hint("make the first prism layer thinner, or grade the wall mesh finer towards the wall") });
+            let i = told(Issue::warning(mesh.as_str(), text));
+            v.push(if f.sea.is_some() || bare { i } else { i.hint("make the first prism layer thinner, or grade the wall mesh finer towards the wall") });
         }
         return;
     }
@@ -3495,6 +3504,8 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
     let layer = |remedy: &'static str| {
         if f.sea.is_some() {
             "the sea mesh puts no prism layers on the hull, so there is no first layer to change; read pressure loads, motions and the wave pattern from this run, not friction"
+        } else if bare {
+            "the mesh has no prism layers, so these are its surface cells"
         } else {
             remedy
         }
@@ -3528,7 +3539,10 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
         // above the log layer's end (300) is a coarser wall mesh, not an error
         _ if p.wall_treatment == WallTreatment::AllYPlus && f.sea.is_none() && y.median <= ALL_Y_PLUS_TIP_MEDIAN && y.max <= ALL_Y_PLUS_TIP_MAX_FACTOR * hi => Some(Issue::info(
             mesh.as_str(),
-            format!("{what}: y+ is in the range the automatic wall treatment handles; results near the walls are less precise than with a fine layer mesh. For friction or heat transfer at the walls, make the first prism layer thinner"),
+            format!(
+                "{what}: y+ is in the range the automatic wall treatment handles; results near the walls are less precise than with a fine layer mesh{}",
+                if bare { "" } else { ". For friction or heat transfer at the walls, make the first prism layer thinner" }
+            ),
         )),
         _ if y.above > 0.1 => Some(Issue::warning(mesh.as_str(), format!("{what}: {} of the wall is above y+ {hi}, beyond the log layer; {}", pct(y.above), layer("make the first prism layer thinner")))),
         _ if p.turbulence == Turbulence::SpalartAllmaras && (3.0..10.0).contains(&y.median) => Some(Issue::info(
@@ -3537,9 +3551,7 @@ fn mesh(f: &Facts, v: &mut Vec<Issue>) {
         )),
         _ => None,
     };
-    if let Some(i) = issue {
-        v.push(i.rule("bp.mesh.wall_y_plus"));
-    }
+    v.extend(issue.map(told));
 }
 
 fn time(f: &Facts, v: &mut Vec<Issue>) {
