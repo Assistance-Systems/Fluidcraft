@@ -57,6 +57,7 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **A report on a plane you move follows it.** It kept the values from where the plane was when the run started, also when the run went on. Undo brings back the plane and its values from there. A report on a field function you change follows that too.
 - A point probe or a force on named surfaces that you add while a run goes is kept with the run. When the case was opened again, it had no values.
 - **An agent that picks the CPU or the GPU keeps the case's solver.** `case.set {device}` on a finite-volume case, as new cases are, changed its solver to the lattice Boltzmann one without a word.
+- **Hold the body fixed** works. It is the button for a body that is free to move in a case with more than two fluids, and it failed with "missing field `body`".
 - **`--help` after a command shows that command's options.** `fluidcraft validate sphere --help` started the calculation instead, `fluidcraft run case.fluidcraft.toml --help` the run, and `fluidcraft tunnel --help` looked for a part of that name. The help on `tunnel` now has the units of its options too.
 
 ## [0.13.0] – 2026-12-22
