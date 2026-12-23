@@ -48,9 +48,11 @@ impl Grid {
     pub fn new(dims: [usize; 3], origin: V3, dx: f64) -> Self {
         Grid { nx: dims[0], ny: dims[1], nz: dims[2], origin, dx }
     }
+    /// How many cells; the most a number holds when it is more, so that a grid far too large can
+    /// be told from one that fits.
     #[inline]
     pub fn n(&self) -> usize {
-        self.nx * self.ny * self.nz
+        self.nx.saturating_mul(self.ny).saturating_mul(self.nz)
     }
     #[inline]
     pub fn dims(&self) -> [usize; 3] {

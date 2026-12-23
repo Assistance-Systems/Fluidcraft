@@ -12,7 +12,7 @@ use fluidcraft::model::TemplateInputs;
 use fluidcraft_case::setup::SetupEdit;
 use fluidcraft::case::{Basis, Case, Edit, Kind, MeshKind, Monitor, MeshSpec, Report, RunKind, Scene, SolverMethod, StopCriterion, StopKind};
 use fluidcraft::solver::Collision;
-use fluidcraft::tunnel::{bytes_per_cell, level_cells, level_grids, InitMode, InitOpts, RefineOpts};
+use fluidcraft::tunnel::{level_cells, level_grids, memory_of, InitMode, InitOpts, RefineOpts};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -2000,7 +2000,7 @@ fn derived(s: &Session) -> Value {
         "levels": grids.len(),
         "finest_cell_size_m": grids.last().map(|g| g.dx),
         "cell_updates_per_step": updates,
-        "memory_gb": (cells * bytes_per_cell(o.collision, o.precision)) as f64 / 1e9,
+        "memory_gb": memory_of(cells, &o) as f64 / 1e9,
         "les": tau < 0.51,
         "les_note": if tau < 0.51 { "the grid under-resolves this Reynolds number: Smagorinsky LES is switched on and results are indicative only" } else { "laminar and resolved" },
         "flow_through_time_s": dims[0] as f64 * dx / o.speed,

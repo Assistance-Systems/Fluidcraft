@@ -1353,6 +1353,7 @@ impl Session {
         let mut v = self.case.issues();
         v.extend(fluidcraft_advisor::advise(f));
         v.extend(self.refinement_issue());
+        v.extend(self.memory_issue());
         fluidcraft_advisor::apply_accepted(v, &self.case.accepted)
     }
 
@@ -1375,6 +1376,20 @@ impl Session {
         }
         let e = fluidcraft::tunnel::level_grids(part.size.map(|v| v * o.scale), &o).err()?;
         Some(CaseIssue::error(fluidcraft_case::issue::NodePath::new(&["tunnel", "refinement"]), e))
+    }
+
+    /// What keeps the lattice out of this computer's memory: an error when a run cannot start (it
+    /// would refuse with the same words), a warning when the disk would stand in for the memory.
+    fn memory_issue(&self) -> Option<CaseIssue> {
+        use fluidcraft_mesh::memory::{Fit, Left};
+        let part = self.part.as_ref()?;
+        if !matches!(self.case.solver.method, fluidcraft::case::SolverMethod::Lbm { .. }) {
+            return None;
+        }
+        let o = self.case.tunnel_opts();
+        let (fit, words) = fluidcraft::tunnel::memory_problem(part.size.map(|v| v * o.scale), &o, Left::now()?)?;
+        let node = fluidcraft_case::issue::NodePath::new(&["meshes", &self.case.solver.mesh]);
+        Some(if fit == Fit::No { CaseIssue::error(node, words) } else { CaseIssue::warning(node, words) })
     }
 
     /// Where the case stands on the validity ladder.

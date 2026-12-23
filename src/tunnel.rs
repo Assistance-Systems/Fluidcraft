@@ -13,6 +13,7 @@ use crate::sim::Sim;
 use crate::solver::{Collision, Face, Obstacle, Setup, Solver};
 use crate::stl;
 use fluidcraft_case::wind::WindProfile;
+use fluidcraft_mesh::memory::{self, Fit, Left};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -343,10 +344,12 @@ pub fn extents(size: [f64; 3], domain: Option<&fluidcraft_case::setup::Domain>) 
 /// Tunnel size around a part of `size` (m) with `cells` across its largest frontal dimension,
 /// in the free lengths of [`extents`]. Returns grid dimensions and spacing.
 pub fn layout(size: [f64; 3], cells: usize, domain: Option<&fluidcraft_case::setup::Domain>) -> ([usize; 3], f64) {
+    // far more cells than any computer holds, and few enough to count with
+    const MOST: f64 = 1e12;
     let l = size[1].max(size[2]);
     let dx = l / cells as f64;
     let e = extents(size, domain);
-    let dims = [0, 1, 2].map(|a| ((size[a] + e[a][0] + e[a][1]) / dx).ceil() as usize + 1);
+    let dims = [0, 1, 2].map(|a| ((size[a] + e[a][0] + e[a][1]) / dx).ceil().min(MOST) as usize + 1);
     (dims, dx)
 }
 
@@ -521,6 +524,11 @@ pub fn lattice_mesh(mesh: TriMesh, o: &TunnelOpts) -> Result<LatticeMesh, String
     // the refinement boxes the run starts with (the solver builds the same ones)
     let (lo, hi) = mesh.aabb();
     let (_, grids) = refine_regions(tg.grid, lo, hi, tg.length, levels, o.refinement.wake, sponge)?;
+    // what each cell is and whose, twice while it is worked out
+    let takes = (level_cells(&grids).0 as u64).saturating_mul(4);
+    if let Some(left) = Left::now().filter(|left| left.fit(takes) != Fit::Ram) {
+        return Err(format!("the grid is too large to show: it takes {} of memory and this computer has {} left", memory::size(takes), memory::size(left.ram)));
+    }
     let obstacles = vec![Obstacle { shape: Box::new(mesh), measure: true }];
     let faces = o.faces.as_ref().map_or(TUNNEL_FACES, |f| f.kinds);
     let mut m = LatticeMesh::build_refined(&grids, faces, &obstacles, sponge, lat);
@@ -617,7 +625,55 @@ pub fn level_grids(size: [f64; 3], o: &TunnelOpts) -> Result<Vec<Grid>, String> 
 
 /// Cells of all levels together and cell updates per coarse step (level j steps 2^j times).
 pub fn level_cells(grids: &[Grid]) -> (usize, usize) {
-    grids.iter().enumerate().fold((0, 0), |(n, w), (j, g)| (n + g.n(), w + (g.n() << j)))
+    grids.iter().enumerate().fold((0usize, 0usize), |(n, w), (j, g)| (n.saturating_add(g.n()), w.saturating_add(g.n().saturating_mul(1 << j))))
+}
+
+/// The cells of a grid of `dims`, counted as [`Grid::n`] does.
+pub fn cells_in(dims: [usize; 3]) -> usize {
+    dims.into_iter().fold(1, usize::saturating_mul)
+}
+
+/// The most cells across the part, fewer than `across`, whose grid `fits`; 0 when none does.
+pub(crate) fn most_across(across: usize, fits: impl Fn(usize) -> bool) -> usize {
+    let (mut most, mut more) = (0, across);
+    while more - most > 1 {
+        let cells = most + (more - most) / 2;
+        if fits(cells) {
+            most = cells;
+        } else {
+            more = cells;
+        }
+    }
+    most
+}
+
+/// The memory a run on `cells` cells takes, bytes ([`bytes_per_cell`]).
+pub fn memory_of(cells: usize, o: &TunnelOpts) -> u64 {
+    (cells as u64).saturating_mul(bytes_per_cell(o.collision, o.precision) as u64)
+}
+
+/// What is wrong when the grid of `o` around a part of `size` (m) takes more memory than is
+/// `left`, with the largest grid that fits, in words: that it cannot run ([`Fit::No`]), or only
+/// with the disk as memory ([`Fit::Swap`]). `None` when it fits, and for a grid that cannot be laid
+/// out ([`level_grids`] says why).
+pub fn memory_problem(size: [f64; 3], o: &TunnelOpts, left: Left) -> Option<(Fit, String)> {
+    let need = |cells: usize| level_grids(size, &TunnelOpts { cells, ..o.clone() }).ok().map(|g| memory_of(level_cells(&g).0, o));
+    let takes = need(o.cells)?;
+    let fit = left.fit(takes);
+    if fit == Fit::Ram {
+        return None;
+    }
+    let instead = match most_across(o.cells, |cells| need(cells).is_some_and(|n| n <= left.ram)) {
+        0..4 => "a shorter part or a smaller domain takes less".to_string(),
+        most if o.refinement.is_off() => format!("up to {most} cells across the part fit, or more with grid refinement, which has them only around the part"),
+        most => format!("up to {most} cells across the part fit"),
+    };
+    let (takes, ram) = (memory::size(takes), memory::size(left.ram));
+    let words = match fit {
+        Fit::No => format!("the grid takes {takes} of memory and this computer has {ram} left, so it cannot run here: {instead}"),
+        _ => format!("the grid takes {takes} of memory and this computer has {ram} left: the disk stands in for the rest, which makes the run many times slower ({instead})"),
+    };
+    Some((fit, words))
 }
 
 /// The moment about the origin of force `f` whose moment about `p` is `m`: M_0 = M_p + p × F.
@@ -840,6 +896,15 @@ impl ThinParts {
     }
 }
 
+/// Refuse a grid that takes more memory than this computer has left; a warning, in words, when it
+/// fits only with the disk as memory. Without this the program would end on it, with every open case.
+fn fits(size: [f64; 3], o: &TunnelOpts) -> Result<Option<String>, String> {
+    match Left::now().and_then(|left| memory_problem(size, o, left)) {
+        Some((Fit::No, e)) => Err(e),
+        w => Ok(w.map(|(_, w)| w)),
+    }
+}
+
 impl TunnelCase {
     pub fn from_stl(o: &TunnelOpts, gpu: bool) -> Result<TunnelCase, String> {
         TunnelCase::new(read_part_whole(o)?.mesh(), o, gpu)
@@ -863,6 +928,8 @@ impl TunnelCase {
     fn precursor_setup(mesh: TriMesh, o: &TunnelOpts, gpu: bool) -> Result<Option<TunnelCase>, SetupError> {
         let Some(mut po) = o.precursor() else { return Ok(None) };
         let (lo, hi) = mesh.aabb();
+        // told before the simplified run, not after it
+        fits(std::array::from_fn(|a| (hi[a] - lo[a]) * o.scale), o)?;
         // its coarser grid keeps the boxes further from the sides than the full run's: where
         // they would miss the part, the simplified run goes without them
         if level_grids(std::array::from_fn(|a| (hi[a] - lo[a]) * po.scale), &po).is_err() {
@@ -887,6 +954,7 @@ impl TunnelCase {
         let levels = o.refinement.levels_for(o.cells);
         let coarse = o.cells >> levels;
         let TunnelGrid { grid, size, length: l } = tunnel_grid(&mesh, coarse, o.domain.as_ref(), o.faces.as_ref())?;
+        let slow = fits(size, o)?;
         let (dims, dx) = (grid.dims(), grid.dx);
         let dx_fine = dx / (1u64 << levels) as f64;
         // the same reference area as every solver's coefficients (crate::reference)
@@ -943,7 +1011,8 @@ impl TunnelCase {
             }
             Refined::new(setup, &regions, || faces.velocity_fn(&grid, to_lattice))?
         };
-        let warnings = thin.map_or(Ok(vec![]), |t| t.lost(solver.finest(), o.cells))?;
+        let mut warnings = thin.map_or(Ok(vec![]), |t| t.lost(solver.finest(), o.cells))?;
+        warnings.extend(slow);
         // no damping layer where a wind profile comes in ([`TunnelFaces::damped`])
         if faces.damped() != faces.kinds {
             solver.levels[0].solver.set_sponge(faces.damped(), sponge, SPONGE_VISCOSITY);
@@ -2277,6 +2346,32 @@ mod tests {
         let v = |i: usize| [0, 1, 2].map(|a| if i & (1 << a) == 0 { lo[a] } else { hi[a] });
         let quads = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
         quads.iter().flat_map(|q| [[v(q[0]), v(q[1]), v(q[2])], [v(q[0]), v(q[2]), v(q[3])]]).collect()
+    }
+
+    /// A grid is turned down when it takes more memory than there is, with one that fits; the count
+    /// holds for a grid no number of cells can count.
+    #[test]
+    fn a_grid_too_large_for_the_memory_is_told_with_one_that_fits() {
+        let size = [1.0; 3];
+        let o = TunnelOpts { cells: 600, ..Default::default() };
+        let left = Left { ram: 8_000_000_000, all: 12_000_000_000 };
+        let takes = |cells: usize| memory_of(cells_in(layout(size, cells, None).0), &o);
+        let (fit, words) = memory_problem(size, &o, left).unwrap();
+        assert_eq!(fit, Fit::No);
+        let most: usize = words.split("up to ").nth(1).and_then(|w| w.split(' ').next()).unwrap().parse().unwrap();
+        assert!(takes(most) <= left.ram && takes(most + 1) > left.ram, "{words}");
+        assert_eq!(memory_problem(size, &TunnelOpts { cells: most, ..o.clone() }, left), None);
+        // a little more: only with the disk
+        assert_eq!(memory_problem(size, &TunnelOpts { cells: most + 1, ..o.clone() }, left).unwrap().0, Fit::Swap);
+        // refinement has the same cells across in far fewer
+        let refined = TunnelOpts { cells: 128, refinement: RefineOpts { mode: RefineMode::Fixed, levels: 3, ..Default::default() }, ..o.clone() };
+        assert!(takes(128) > left.all && memory_problem(size, &refined, left).is_none());
+        for cells in [1 << 40, usize::MAX] {
+            assert_eq!(memory_problem(size, &TunnelOpts { cells, ..o.clone() }, left).unwrap().0, Fit::No);
+        }
+        // a wire a hundred thousand times as long as it is thick
+        let (_, words) = memory_problem([1e5, 1.0, 1.0], &TunnelOpts { cells: 64, ..o }, left).unwrap();
+        assert!(words.contains("a shorter part or a smaller domain"), "{words}");
     }
 
     /// A box with one of its faces missing is the same body to the flow: the same solid cells, and

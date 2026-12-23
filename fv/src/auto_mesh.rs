@@ -228,6 +228,9 @@ pub fn plan_with(
     if let Some(e) = controls.problem() {
         return Err(e);
     }
+    if prism_layers > MOST_LAYERS {
+        return Err(format!("the automated mesh makes at most {MOST_LAYERS} prism layers, not {prism_layers}: 5 to 30 are usual"));
+    }
     let (lo, hi) = bounds(parts).ok_or("the automated mesh is made around the part: import the part first")?;
     let ext = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
     let l = ext[0].max(ext[1]).max(ext[2]);
@@ -362,6 +365,8 @@ pub fn plan_with(
     })
 }
 
+/// Most prism layers there can be: far more than a boundary layer takes.
+const MOST_LAYERS: usize = 200;
 /// Most prism layers chosen automatically, and the layer ratios allowed.
 const MAX_LAYERS: usize = 12;
 /// Most prism layers chosen automatically when the wall must stay resolved ([`Flow::resolve_wall`]).
@@ -1981,6 +1986,15 @@ mod tests {
             let whole = made(&parts).unwrap();
             assert!(!told(&whole), "{:?}", whole.warnings);
         }
+    }
+
+    #[test]
+    fn far_too_many_prism_layers_are_refused() {
+        let flow = Flow { speed: 10.0, nu: 1.5e-5, y_plus: 30.0, resolve_wall: false, inviscid: false };
+        let parts = [("Box".to_string(), cube([0.0; 3], [1.0; 3]))];
+        assert_eq!(plan(&parts, &domain(), 0.5, 200, flow).unwrap().prism_layers.value, 200);
+        let e = plan(&parts, &domain(), 0.5, usize::MAX, flow).err().unwrap_or_default();
+        assert!(e.contains("at most 200 prism layers"), "{e}");
     }
 
     #[test]

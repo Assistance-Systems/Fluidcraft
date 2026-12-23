@@ -27,6 +27,7 @@ use fluidcraft_case::solver::{step_coupled, ReportQuantity, ReportSpec, Solver, 
 use fluidcraft_fv::compressible::solver::GasSolver;
 use fluidcraft_fv::compressible::FluxScheme;
 use fluidcraft_fv::solver::FvSolver;
+use fluidcraft_mesh::memory::{size, Fit, Left};
 use fluidcraft_motion::setup::{start_pose, StartPose};
 use fluidcraft_motion::{v3, CouplingSettings, Dofs, HullSurface, Kinematics, Mat3, SixDof};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -318,6 +319,10 @@ pub fn run_live(
         Err(a) => (*a.mesh).clone(),
     };
     let cells = mesh.n_cells();
+    match memory_note(cells, matches!(case.solver.method, fluidcraft::case::SolverMethod::FvDensity { .. }), Left::now()) {
+        Ok(note) => notes.extend(note),
+        Err(e) => return fail(&mut rec, e),
+    }
     // periodic pairs and mesh interfaces are joined by the pressure-based solver only; the
     // free-surface solver glues mesh interfaces (a sliding rotor's) and says itself what it
     // does not take (periodic pairs, mixing planes)
@@ -1508,6 +1513,33 @@ fn take_numerics(solver: &mut dyn Solver, now: &mut fluidcraft_case::numerics::F
     *now = new;
 }
 
+/// Whether a run on `cells` cells has the memory it takes, with `left` of it left: an error when
+/// it could not run, and a line for the output when the disk would have to stand in for the memory
+/// (many times slower). A run takes 2.5 kB per cell with the density-based solver and 3.3 kB with
+/// the pressure-based one (steady k-ω SST on 451,600 cells); up to 1.6 kB more is held from
+/// making the mesh. It is refused by the least it takes, and warned about by the most.
+fn memory_note(cells: usize, density_based: bool, left: Option<Left>) -> Result<Option<String>, String> {
+    let Some(left) = left else { return Ok(None) };
+    let (least, most) = if density_based { (2_000, 3_800) } else { (3_000, 4_900) };
+    let n = cells as u64;
+    let count = crate::meshcheck::count(cells);
+    if left.fit(n * least) == Fit::No {
+        let fits = crate::meshcheck::count((left.ram / most) as usize);
+        return Err(format!(
+            "a run on {count} cells needs at least {} of memory, and {} is left: use a coarser mesh (about {fits} cells fit), or close other programs",
+            size(n * least),
+            size(left.all)
+        ));
+    }
+    Ok((left.fit(n * most) != Fit::Ram).then(|| {
+        format!(
+            "{count} cells may take {} of memory, and {} is free: the run gets many times slower when it does not fit. Close other programs, or use a coarser mesh",
+            size(n * most),
+            size(left.ram)
+        )
+    }))
+}
+
 /// A warning when the automated mesh puts the first cell outside the y+ range the wall
 /// treatment is accurate in (low y+ on a mesh whose layers could not reach y+ 1), with what to
 /// change. `None` without a RANS model (or a DES, whose RANS layer takes the same wall
@@ -1720,6 +1752,21 @@ mod tests {
     use super::*;
     use fluidcraft_case::field::{CellType, FieldInfo, MeshView, ZoneInfo};
     use std::borrow::Cow;
+
+    /// A run is refused only when even the least it takes is more than RAM and swap space
+    /// together, and told of beforehand when the disk would have to help.
+    #[test]
+    fn a_run_that_does_not_fit_in_memory_is_told_before_it_starts() {
+        let gb = 1_000_000_000;
+        let left = Some(Left { ram: 16 * gb, all: 20 * gb });
+        assert_eq!(memory_note(3_000_000, false, left), Ok(None));
+        let slow = memory_note(4_000_000, false, left).unwrap().unwrap();
+        assert!(slow.contains("4.00 M cells") && slow.contains("19.6 GB") && slow.contains("16.0 GB is free"), "{slow}");
+        assert_eq!(memory_note(4_000_000, true, left), Ok(None), "the density-based solver takes less");
+        let refused = memory_note(7_000_000, false, left).unwrap_err();
+        assert!(refused.contains("at least 21.0 GB") && refused.contains("20.0 GB is left") && refused.contains("about 3.27 M cells fit"), "{refused}");
+        assert_eq!(memory_note(usize::MAX / 100_000, false, None), Ok(None), "a system that does not tell what is left");
+    }
 
     /// A solver's fields with a "Wall y+" boundary field and nothing else.
     struct WallYPlus(Vec<f64>);

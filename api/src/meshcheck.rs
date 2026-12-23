@@ -157,7 +157,7 @@ fn lattice(case: &Case, name: &str, cells: usize, part_box: Option<PartBox>) -> 
         SolverMethod::Lbm { collision, .. } => collision,
         _ => case.tunnel.collision,
     };
-    let bytes = n * fluidcraft::tunnel::bytes_per_cell(collision, o.precision);
+    let bytes = (n as u64).saturating_mul(fluidcraft::tunnel::bytes_per_cell(collision, o.precision) as u64);
     // the coarsest grid spans the tunnel; its cell centres start half a cell in
     let from = [0, 1, 2].map(|a| lo[a] + coarse.origin[a] - 0.5 * coarse.dx);
     let to = [0, 1, 2].map(|a| from[a] + coarse.dims()[a] as f64 * coarse.dx);

@@ -28,6 +28,7 @@
 //! * [`solid`]   – meshes of the inside of a closed part, for heat conduction in solids
 //! * [`shells`]  – which way the triangles of a surface from a file face, and whether it is closed
 //! * [`coverage`] – the parts of a surface that a mesh lost, being thinner than its cells
+//! * [`memory`]  – how much memory is left, to turn down a grid that cannot fit before it is made
 
 pub mod agglomerate;
 pub mod airfoil;
@@ -44,6 +45,7 @@ pub mod iges;
 pub mod implicit;
 pub mod interface;
 pub mod layers;
+pub mod memory;
 pub mod merge;
 pub mod octree;
 pub mod offset_layers;
