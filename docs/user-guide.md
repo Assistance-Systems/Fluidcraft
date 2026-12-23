@@ -914,7 +914,9 @@ reference_speed = 20.0          # m/s; left out: the inlet's speed
 **Reference values.** Force and moment coefficients divide by ½ ρ U² A (and L for a moment).
 Unless a report sets its own, A is the part's frontal area along X (the area of its shadow, the
 same for both solvers), L its larger extent along Y or Z, U the inlet's speed and ρ the fluid's
-density. A run keeps the values it used in its `run.json`, so reports of ended runs use them too.
+density. In a 2D case A is the body's chord × the mesh's thickness and L the chord, so the
+coefficients are those of the section. A run keeps the values it used in its `run.json`, so reports
+of ended runs use them too.
 
 For a lattice Boltzmann case the command line runs it until its stopping criteria are met and writes every
 report to `forces.csv`; a finite-volume case runs in Studio or through the MCP server. Changes

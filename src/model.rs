@@ -959,11 +959,16 @@ impl Case {
     }
 
     /// The surfaces of the imported mesh the solver runs on; `None` on a mesh made here.
-    fn mesh_file_surfaces(&self) -> Option<&[MeshSurface]> {
+    pub(crate) fn mesh_file_surfaces(&self) -> Option<&[MeshSurface]> {
         match &self.active_mesh()?.kind {
             MeshKind::Polyhedral { source: PolySource::File { surfaces, .. } } => Some(surfaces),
             _ => None,
         }
+    }
+
+    /// The surfaces of the imported mesh the solver runs on, when its file has been read.
+    pub(crate) fn known_mesh_file_surfaces(&self) -> Option<&[MeshSurface]> {
+        self.mesh_file_surfaces().filter(|f| !f.is_empty())
     }
 
     /// Whether boundary `b` is on the mesh the solver runs on: named after a surface of that mesh
