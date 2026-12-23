@@ -36,6 +36,25 @@ format or the command layer. The Windows package carries the newest version's no
   (`fv-boundary-functions`). See [Boundary values as functions](docs/models/boundary-functions.md).
 - **Conditions in expressions.** An expression of the parameters, a parameter and a function choose between
   values: `U_inf > 20 m/s ? 2 mm : 5 mm`, with `< <= > >= == !=`, `&&`, `||` and `!`.
+- **Heat between solids that touch, with the resistance of the joint.** Make two parts that lie against each
+  other solids, and heat crosses from the one to the other where they touch: a chip, the paste and the heat
+  sink on it, a pipe in its insulation, a board in its case. FluidCraft finds where that is, face by face, on
+  meshes that need not match. A solid's panel has **Contact with other solids** with *One piece*, *Contact
+  resistance*, *Layer between them* (a paste or an air gap, by its thickness and conductivity) and *No heat
+  crosses*; agents have `solid.contact`. The run ends with the heat each solid gives the others, its hottest
+  temperature and the step in temperature across each joint, and advice (`bp.cht.perfect_contact`) says when
+  two parts touch without a contact given. Resistances in series come out exact (`fv-cht-contact`). See
+  [Conjugate heat transfer](docs/models/conjugate-heat-transfer.md#solids-that-touch).
+- **A condition for the outside of a solid** (**Where nothing touches it**, `solid.outside`): convection, a
+  temperature or a heat flux wherever neither the fluid nor another solid touches it, such as the outer side
+  of a pipe with the flow inside it. Without one no heat crosses there, as before.
+
+### Changed
+- Two solid parts that touch now pass heat as if they were one piece. Before, no heat crossed between them. For the
+  old result give the pair the contact *No heat crosses*.
+
+### Fixed
+- The line for a thin wall at the end of a run gives the wall's own mean temperature. It gave the fluid's.
 
 ## [0.13.0] – 2026-12-22
 

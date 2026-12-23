@@ -3070,6 +3070,7 @@ since.
 | Rotating zone (frozen rotor, sliding mesh) | `fv-stirred-tank-rushton` | Wu & Patterson (1989), Chem. Eng. Sci. 44 | Impeller stream velocities and power number | Not validated yet: set-up skeleton, data to be typed in |
 | Rotating zone (frozen rotor, sliding mesh) | `fv-centrifugal-pump` | Ubaldi, Zunino, Barigozzi & Cattanei (1996), J. Turbomach. 118 (ERCOFTAC) | Impeller outlet flow, head | Not validated yet: set-up skeleton, data to be typed in |
 | Conjugate heat transfer | `fv-cht-composite-wall` | Exact 1D conduction through a composite wall, Incropera & DeWitt (2007) §3.1.2 | Interface temperatures and heat flux | Not validated yet |
+| Conjugate heat transfer between solids | `fv-cht-contact` | Exact resistances in series, flat and round, Incropera & DeWitt (2007) §3.1.4 and §3.3.1 | Heat flow and the step in temperature across a joint | Not validated yet: no run recorded (tests: exact flat, within 1 % round) |
 | Conjugate heat transfer | `fv-cht-lumped-cooling` | Exact lumped-capacitance cooling, Incropera & DeWitt (2007) §5.1–5.2 | Solid temperature against time | Not validated yet |
 | Conjugate heat transfer | `fv-cht-heated-cylinder` | Exact conduction inside a heated cylinder; Churchill & Bernstein (1977) outside | Centre and surface temperature, Nusselt number | Not validated yet |
 | Conjugate heat transfer | `fv-cht-luikov-plate` | Luikov (1974), Int. J. Heat Mass Transfer 17(2) 257–265 | Interface temperature along a heated plate in laminar flow | Not validated yet |
