@@ -61,6 +61,11 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   starts the eddy viscosity could grow to 10⁹ times the viscosity of the air, with jets of 1178 m/s round a car in a wind of 30 m/s. The
   dissipation now goes with the turbulence it belongs to. Flows that had settled are the same (speeds within 2·10⁻⁵, both models come to
   rest where they kept moving in the last digits), and RNG k-ε on a flat plate settles in 328 iterations where it took 468.
+- **Standard and RNG k-ε come to rest round a body.** Nothing held their eddy viscosity back where the strain is strong, and on the automated
+  mesh single cells came to 5·10⁷ times the viscosity of the air. The drag coefficient of a wing went between 0.29 and 1.14 for 400
+  iterations, without a warning. The eddy viscosity now stays below k/(√3 S), as in the elliptic-blending k-ε: with more, a normal stress of
+  the model could be negative (Durbin 1996). The wing settles at 0.254, as with k-ω SST. Both models make less turbulence where a stream runs
+  into a body: the friction of a flat plate comes out 0.6 to 0.8 % lower.
 - **Walls and sharp edges between the lines of the automated mesh get whole cells.** Where the cells change size along a flat wall, both ends of
   the step between them could be given the same place on it. The cells there came out a millionth the size of the ones beside them, the prism
   layers round them were crushed, and a plain building that stood half a cell off the lines diverged. Sharp edges as far off the lines were cut
