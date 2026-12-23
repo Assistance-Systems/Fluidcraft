@@ -265,8 +265,9 @@ fn run_one(s: &mut Session, id: &str, stop: &AtomicBool) -> Outcome {
             let t: Vec<f64> = p.samples.iter().map(|x| x.time).collect();
             let reports = s.case.reports_with_parameters();
             let series = fluidcraft::reports::Series::new(&reports, &p.samples, &ctx);
-            for (i, rep) in s.case.reports.iter().enumerate() {
-                let y = series.at(i);
+            for rep in s.case.reports.iter() {
+                // (by name: `reports` also has one for each surface of a report split by surface)
+                let Some(y) = series.of(&rep.name) else { continue };
                 if let Some(m) = GoalStats::of(&t, &y, ConvergenceRule::default()).mean {
                     goals.insert(rep.name.clone(), m);
                 }

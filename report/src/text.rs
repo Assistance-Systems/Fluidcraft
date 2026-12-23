@@ -8,12 +8,12 @@ use crate::model::{Fidelity, Lang, Light, Severity};
 pub fn t(lang: Lang, key: &str) -> &'static str {
     let (en, nb) = match key {
         "results" => ("Results", "Resultater"),
+        "result" => ("Result", "Resultat"),
         "goal" => ("Goal", "Mål"),
         "value" => ("Value", "Verdi"),
-        "mean" => ("Mean (window)", "Middel (vindu)"),
-        "range" => ("Range in window", "Spenn i vinduet"),
+        "mean" => ("Mean", "Middel"),
+        "range" => ("Range", "Spenn"),
         "peak" => ("Peak", "Topp"),
-        "drift" => ("Drift", "Drift"),
         "status" => ("Status", "Status"),
         "setup" => ("Set-up", "Oppsett"),
         "yours" => ("yours", "din"),
@@ -33,6 +33,7 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         "findings" => ("Checks and warnings", "Kontroller og advarsler"),
         "no_findings" => ("The preflight check found nothing to warn about.", "Forhåndskontrollen fant ingenting å advare om."),
         "fix" => ("Fix", "Løsning"),
+        "accepted" => ("Advice set aside, with the reason", "Råd som er satt til side, med begrunnelse"),
         "qa" => ("Quality assurance", "Kvalitetssikring"),
         "software" => ("Software", "Programvare"),
         "generated" => ("Generated (UTC)", "Laget (UTC)"),
@@ -42,7 +43,10 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         "run" => ("Run", "Kjøring"),
         "state" => ("State", "Tilstand"),
         "reason" => ("Ended because", "Stoppet fordi"),
+        "run_failed" => ("The run failed", "Kjøringen feilet"),
         "steps" => ("Time steps", "Tidssteg"),
+        "iterations" => ("Iterations", "Iterasjoner"),
+        "iteration" => ("iteration", "iterasjon"),
         "sim_time" => ("Simulated time", "Simulert tid"),
         "wall_time" => ("Wall-clock time", "Klokketid"),
         "device" => ("Device", "Enhet"),
@@ -52,10 +56,10 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         "res_cells" => ("Cells", "Celler"),
         "res_dns_share" => ("Δx ≤ 2η", "Δx ≤ 2η"),
         "res_all" => ("All cells", "Alle celler"),
-        "no_goals" => ("The case has no reports to show.", "Caset har ingen rapportverdier å vise."),
+        "no_goals" => ("No results to show: the case has not been run, or it has no reports.", "Ingen resultater å vise: caset er ikke kjørt, eller det har ingen rapporter."),
         "goals_note" => (
-            "Steady goals show the mean over the last part of the run, and the status says whether it has stopped moving. Transient goals (a drop, an impact) show their peak.",
-            "Stasjonære mål viser middelverdien over siste del av kjøringen, og status sier om den har sluttet å flytte seg. Transiente mål (et fall, et anslag) viser toppverdien.",
+            "The value is the one at the end of the run, or the mean where it swings. The mean and the range are over the last quarter of the run, or over a report's own averaging window. The status says how much the value still moved over the last fifth of the run.",
+            "Verdien er den ved slutten av kjøringen, eller middelverdien der den svinger. Middel og spenn er over den siste fjerdedelen av kjøringen, eller over rapportens eget midlingsvindu. Status sier hvor mye verdien fortsatt flyttet seg over den siste femdelen av kjøringen.",
         ),
         "reproduce" => (
             "Open the case file with the same FluidCraft version and run it to reproduce these results. The input hash changes if the case or the part changes.",
@@ -124,15 +128,37 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
     }
 }
 
+/// How a run ended, in words; what is none of the states stays as it is.
+pub fn state(lang: Lang, state: &str) -> &str {
+    match (lang, state) {
+        (Lang::Nb, "finished") => "ferdig",
+        (Lang::Nb, "stopped") => "stoppet",
+        (Lang::Nb, "failed") => "feilet",
+        (Lang::Nb, "running") => "pågår",
+        _ => state,
+    }
+}
+
+/// How many errors and warnings there are: "1 error and 2 warnings".
+pub fn problems(lang: Lang, errors: usize, warnings: usize) -> String {
+    let nb = lang == Lang::Nb;
+    let of = |n: usize, one: &str, more: &str| (n > 0).then(|| format!("{n} {}", if n == 1 { one } else { more }));
+    let e = if nb { of(errors, "feil", "feil") } else { of(errors, "error", "errors") };
+    let w = if nb { of(warnings, "advarsel", "advarsler") } else { of(warnings, "warning", "warnings") };
+    e.into_iter().chain(w).collect::<Vec<_>>().join(if nb { " og " } else { " and " })
+}
+
+/// The badge of a result, with what it means. "Draft" is the name of a run's fidelity, so the
+/// badge does not say it: a Final run is not verified either before a mesh study is done.
 pub fn fidelity(lang: Lang, f: Fidelity) -> (&'static str, &'static str) {
     let nb = lang == Lang::Nb;
     match f {
         Fidelity::Preview => (
-            if nb { "Forhåndsvisning" } else { "Preview" },
-            if nb { "Grov kjøring for trender. Ikke bruk tallene til dimensjonering." } else { "Coarse run for trends. Do not size anything on these numbers." },
+            if nb { "Grovt svar" } else { "Rough answer" },
+            if nb { "Til å se trender. Ikke bruk tallene til dimensjonering." } else { "For trends. Do not size anything on these numbers." },
         ),
         Fidelity::Draft => (
-            if nb { "Utkast" } else { "Draft" },
+            if nb { "Ikke verifisert" } else { "Not verified" },
             if nb {
                 "Ett case, uten mesh- og tidsstegstudie. Usikkerheten er ikke kvantifisert."
             } else {
@@ -198,5 +224,22 @@ pub fn severity(lang: Lang, s: Severity) -> &'static str {
             }
         }
         Severity::Info => "Info",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn problems_are_counted_in_words() {
+        let en = |e, w| problems(Lang::En, e, w);
+        assert_eq!([en(1, 0), en(0, 1), en(1, 2), en(3, 1)], ["1 error", "1 warning", "1 error and 2 warnings", "3 errors and 1 warning"]);
+        assert_eq!(problems(Lang::Nb, 1, 2), "1 feil og 2 advarsler");
+    }
+
+    #[test]
+    fn a_state_has_a_word_in_norwegian() {
+        assert_eq!([state(Lang::En, "finished"), state(Lang::Nb, "finished"), state(Lang::Nb, "not run yet")], ["finished", "ferdig", "not run yet"]);
     }
 }

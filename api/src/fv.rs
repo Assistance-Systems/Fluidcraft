@@ -203,6 +203,22 @@ thread_local! {
     pub(crate) static SIZED_FOR_MESH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The cells a finite-volume run says it has in its summary ("...; 136590 cells; steady").
+pub(crate) fn cells_of(summary: &str) -> Option<usize> {
+    summary.split("; ").find_map(|s| s.strip_suffix(" cells")?.parse().ok())
+}
+
+/// Whether a finite-volume run says in its summary that it is steady: it counts iterations, and what
+/// its files call the time is that count.
+pub(crate) fn steady_of(summary: &str) -> bool {
+    summary.split("; ").any(|s| s == "steady")
+}
+
+/// What a finite-volume run warns about in its summary ("...; steady; warning: a still wall ...").
+pub(crate) fn notes_of(summary: &str) -> impl Iterator<Item = &str> {
+    summary.split("; warning: ").skip(1)
+}
+
 /// The cells the run's mesh has, when that is known before the run makes it: a generated or block
 /// mesh's count, or an imported mesh's (read from its file). Cancel while it is read stops the run,
 /// as Stop does.
@@ -989,7 +1005,12 @@ fn run_solver(
                 };
             }
         }
-        sink(RunEvent::Note(format!("continued from {} at step {} (t = {:.4} s)", path.display(), info.step, info.time)));
+        let at = if case.solver.method.run_kind() == fluidcraft::case::RunKind::Steady {
+            format!("iteration {}", info.step)
+        } else {
+            format!("step {} (t = {:.4} s)", info.step, info.time)
+        };
+        sink(RunEvent::Note(format!("continued from {} at {at}", path.display())));
         if let Some(g) = gap {
             sink(RunEvent::Note(g));
         }
@@ -1085,6 +1106,7 @@ fn run_solver(
     if transient && fsi_outer.is_none() && !stopping.iter().any(|c| c.enabled && matches!(c.kind, StopKind::MaxInnerIterations { .. })) {
         sink(RunEvent::Note(format!("no criterion limits the inner iterations of a time step: each takes {MAX_INNER_ITERATIONS} at the most")));
     }
+    // (read back with [`cells_of`], [`steady_of`] and [`notes_of`])
     let mut summary = format!(
         "{}; {cells} cells; {}",
         solver.name(),
@@ -1808,6 +1830,16 @@ mod tests {
     use super::*;
     use fluidcraft_case::field::{CellType, FieldInfo, MeshView, ZoneInfo};
     use std::borrow::Cow;
+
+    #[test]
+    fn a_runs_summary_is_read_back() {
+        let steady = "Pressure-based solver; 136590 cells; steady; warning: a still wall; it moves in the case; warning: a coarse mesh";
+        assert_eq!((cells_of(steady), steady_of(steady)), (Some(136590), true));
+        assert_eq!(notes_of(steady).collect::<Vec<_>>(), ["a still wall; it moves in the case", "a coarse mesh"]);
+        let in_time = "Pressure-based solver; 8 cells; time step 1.000e-3 s";
+        assert_eq!((cells_of(in_time), steady_of(in_time), notes_of(in_time).count()), (Some(8), false, 0));
+        assert_eq!((cells_of(""), steady_of(""), notes_of("").count()), (None, false, 0), "a lattice run says nothing of the kind");
+    }
 
     /// A solver's fields with a "Wall y+" boundary field and nothing else.
     struct WallYPlus(Vec<f64>);

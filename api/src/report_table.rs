@@ -285,7 +285,7 @@ pub fn trend_words(r: &Row) -> String {
 }
 
 /// How much a report still moves at the end of the run: "1.2 %", for a temperature "0.93 K".
-fn moves_by(r: &Row) -> Option<String> {
+pub(crate) fn moves_by(r: &Row) -> Option<String> {
     r.moved.map(fluidcraft_advisor::kelvin).or_else(|| r.moves.map(percent))
 }
 
@@ -315,6 +315,12 @@ fn two_digits(v: f64) -> (String, Option<usize>) {
     (format!("{v:.decimals$}"), Some(decimals))
 }
 
+/// Exactly the same at every step, as the side force of a flow in two dimensions is: 0. (With no
+/// size of its own to judge it by, it has no trend.)
+pub(crate) fn constant(r: &Row) -> bool {
+    r.samples >= 10 && r.min == r.max
+}
+
 /// Where a report stands at the end of the run, in a sentence; `going`: the run is not there yet.
 pub fn in_words(r: &Row, going: bool) -> String {
     let moves = moves_by(r).unwrap_or_else(|| percent(0.0));
@@ -323,6 +329,7 @@ pub fn in_words(r: &Row, going: bool) -> String {
         Some(Trend::Settled) => format!("Settled: it moved by {moves} over the last fifth of the run."),
         Some(Trend::Swings) => format!("It swings by {moves} and does not settle on one value: this is its mean."),
         Some(Trend::Changing) => format!("Not settled: it still moved by {moves} over the last fifth of the run."),
+        None if constant(r) => "The same at every step.".into(),
         None => "Too few steps to tell whether it has settled.".into(),
     }
 }
@@ -540,6 +547,7 @@ mod tests {
         let (_, rows) = after(300, |_| 10.0);
         let lift = rows.iter().find(|r| r.name == "Lift force").unwrap();
         assert_eq!((lift.latest, lift.trend), (Some(0.0), None), "{lift:?}");
+        assert_eq!(in_words(lift, false), "The same at every step.", "300 steps are not too few");
         let words = |trend, moves| trend_words(&Row { trend, moves, ..lift.clone() });
         assert_eq!(
             [words(Some(Trend::Settled), Some(0.001)), words(Some(Trend::Swings), Some(0.094)), words(Some(Trend::Changing), Some(0.2)), words(None, None)],
