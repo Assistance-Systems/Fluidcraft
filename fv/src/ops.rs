@@ -73,6 +73,37 @@ pub const NON_ORTH_LIMIT: f64 = 1.0;
 /// Non-orthogonality (degrees) above which a face makes its cells rough and its mesh poor.
 pub const LIMIT_ABOVE_DEG: f64 = 70.0;
 
+/// A face is lopsided where one of its two cells takes less than this share of the distance
+/// between their centres: the top of a stack of prism layers crushed against the wall, under a
+/// core cell of ordinary size. Interpolation to such a face gives the value of the thin cell, which
+/// is right at the face and says nothing about the way between the two centres, nearly all of it
+/// through the other cell. What a flux takes along that way is made of both cells there
+/// ([`way_weight`], and the pressure's coefficient in `Simple::iterate`).
+///
+/// The layers of a mesh without crushed stacks do not come near it: their last layer is at least
+/// 0.0565 of the cell above, a share of 5.3 %.
+pub const LOPSIDED: f64 = 0.05;
+
+/// Whether an internal face with interpolation weight `w` is [`LOPSIDED`].
+pub(crate) fn lopsided(w: f64) -> bool {
+    !(LOPSIDED..=1.0 - LOPSIDED).contains(&w)
+}
+
+/// The weight of the owner's gradient in the gradient a non-orthogonal correction takes, at a face
+/// with interpolation weight `w`: `w`, and at a [`LOPSIDED`] face the owner's own share of the way
+/// between the centres. The gradient of a crushed cell, mostly across it and hundreds of times that
+/// of the flow around, made a correction there as large as the implicit part and against it: no
+/// pressure passed the face, and the pressure of the stack under it drifted off
+/// (a car's cabin on its body, -8000 m²/s² beside -200, 2026-12-23).
+#[inline(always)]
+fn way_weight(w: f64) -> f64 {
+    if lopsided(w) {
+        1.0 - w
+    } else {
+        w
+    }
+}
+
 /// Whether a face (owner-to-neighbour or owner-to-face-centre `d`, area vector `s`) is more
 /// than [`LIMIT_ABOVE_DEG`] off orthogonal.
 pub fn strongly_non_orthogonal(s: V3, d: V3) -> bool {
@@ -130,7 +161,7 @@ pub fn laplacian(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option<&[V3
             let coef = gamma[f] * ss / ds;
             let mut corr = 0.0;
             if let Some(g) = grad {
-                let w = m.weight[f];
+                let w = way_weight(m.weight[f]);
                 let gn = m.from_neighbour(f, g[n]);
                 let gf = interpolate3(w, g[p], gn);
                 corr = limited(gamma[f] * dot(k, gf), coef * (phi.cells[n] - phi.cells[p]), m.poor);
@@ -364,7 +395,7 @@ pub fn laplacian_flux(m: &FvMesh, gamma: &[f64], phi: &ScalarField, grad: Option
             let n = nb[f];
             let mut fl = coef * (phi.cells[n] - phi.cells[p]);
             if let Some(g) = grad {
-                let w = m.weight[f];
+                let w = way_weight(m.weight[f]);
                 let gn = m.from_neighbour(f, g[n]);
                 let gf = interpolate3(w, g[p], gn);
                 fl += limited(gamma[f] * dot(k, gf), fl, m.poor);

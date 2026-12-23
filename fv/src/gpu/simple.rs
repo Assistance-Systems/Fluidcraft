@@ -292,6 +292,18 @@ fn view(f: &GpuField, cells: &GpuArray, boundary: &GpuArray) -> GpuField {
     }
 }
 
+/// Append `r_at_f`, the pressure's coefficient on the faces: `r_at` interpolated, and at the lopsided
+/// faces of the mesh the one of both cells' shares of the way, which `flux_hbya` follows
+/// (`pressure_coefficient` of the CPU). `gp`: the pressure gradient HbyA was made with.
+fn pressure_coefficient(dev: &FvDevice, plan: &mut Plan, r_at: &GpuArray, gp: &GpuArray, flux_hbya: &GpuArray, r_at_f: &GpuArray) -> Result<(), String> {
+    dev.interpolate(plan, r_at, r_at_f)?;
+    if dev.geom.lopsided {
+        let op = dev.op("k_lopsided", &[Own, Nbr, Wt, Sf], &[(Ia, &r_at.buf), (Ie, &gp.buf), (Oa, &r_at_f.buf), (Ob, &flux_hbya.buf)], &[], &[], dev.n_internal())?;
+        plan.push(Step::Dispatch(op));
+    }
+    Ok(())
+}
+
 impl GpuSimple {
     /// The case `s` on the device in precision `prec`: uploads the mesh and its geometry, compiles the
     /// kernels and loads the velocity, pressure and fluxes. `Err` for what the device does not
@@ -527,10 +539,10 @@ impl GpuSimple {
         {
             let plan = &mut coefficients_tail;
             match gas.as_mut() {
-                Some(g) => g.tail(&dev, plan, &flux_hbya, &r_at, &r_at_f, &div_hbya)?,
+                Some(g) => g.tail(&dev, plan, &flux_hbya, &r_at, &gp, &r_at_f, &div_hbya)?,
                 None => {
+                    pressure_coefficient(&dev, plan, &r_at, &gp, &flux_hbya, &r_at_f)?;
                     dev.divergence(plan, &flux_hbya, &div_hbya)?;
-                    dev.interpolate(plan, &r_at, &r_at_f)?;
                 }
             }
             dev.copy(plan, &p.cells, &p_old)?;

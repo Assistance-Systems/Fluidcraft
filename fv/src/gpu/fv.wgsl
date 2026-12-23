@@ -59,6 +59,15 @@ fn finite(x: real) -> bool { return abs(x) < BIG; }
 fn bc_kind(f: u32) -> u32 { return u32(ic[2u * fpat[f - p.ni]]); }
 fn bc_grad(f: u32) -> real { return ic[2u * fpat[f - p.ni] + 1u]; }
 
+// whether the inner face with interpolation weight w lies between a crushed cell and a much larger one (ops::lopsided)
+fn lopsided(w: real) -> bool { return w < real(0.05) || w > real(0.95); }
+
+// the weight of the owner's gradient in a non-orthogonal correction (ops::way_weight)
+fn way_weight(w: real) -> real {
+    if (lopsided(w)) { return real(1) - w; }
+    return w;
+}
+
 // the cap of the non-orthogonal correction on a poor mesh (ops::limited)
 fn limited(corr: real, orth: real, poor: bool) -> real {
     if (!poor) { return corr; }
@@ -487,7 +496,7 @@ fn k_lap_int(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroup
     if (p.i0 != 0u) {
         let r = ss / ds;
         let k = V(s.x - d.x * r, s.y - d.y * r, s.z - d.z * r);
-        let w = wt[f];
+        let w = way_weight(wt[f]);
         let gp = gr_at(po);
         let gn = gr_at(q);
         let gf = V(w * gp.x + (real(1) - w) * gn.x, w * gp.y + (real(1) - w) * gn.y, w * gp.z + (real(1) - w) * gn.z);
@@ -551,7 +560,7 @@ fn k_lap_flux(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgrou
         if (p.i0 != 0u) {
             let r = ss / ds;
             let k = V(s.x - d.x * r, s.y - d.y * r, s.z - d.z * r);
-            let w = wt[f];
+            let w = way_weight(wt[f]);
             let gp = gr_at(po);
             let gn = gr_at(q);
             let gf = V(w * gp.x + (real(1) - w) * gn.x, w * gp.y + (real(1) - w) * gn.y, w * gp.z + (real(1) - w) * gn.z);

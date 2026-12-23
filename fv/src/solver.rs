@@ -1275,6 +1275,10 @@ impl FvSolver {
         if !transient && !(5.0..=8.0).contains(&per_cell) {
             flow.settings.alpha_p = 0.7;
         }
+        // Prism layers crushed against the wall under core cells of ordinary size: the wall pressures
+        // follow every solve there. Left one behind, they made a stack of such layers on a car run
+        // away after 50 quiet iterations. Other meshes keep the steps they always took, to the bit.
+        flow.settings.fresh_boundary |= !flow.m.lopsided.is_empty();
         // Convection gradient: on a mesh of tetrahedra (4 faces to every cell) it stays limited
         // (Barth–Jespersen) for the whole run, steady or in time; on other meshes the limiter is
         // released after the robust start. Unlimited, a disturbance grew upstream of the Re 100
@@ -1301,6 +1305,8 @@ impl FvSolver {
         // potential flow: automatic for a steady run (Start from, under Initial conditions)
         if phys.flow_start() == fluidcraft_case::setup::FlowStart::PotentialFlow {
             flow.potential_start();
+        } else {
+            flow.rest_crushed_cells();
         }
         // the pressure it starts at: gauge, Pa (the solver's is per unit density)
         if phys.initial_pressure != 0.0 {

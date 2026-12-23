@@ -252,18 +252,17 @@ impl Simple {
     /// Close the faces of the outlets that prevent backflow where the flow would come in, from
     /// the pressure of the last iteration: their flux goes to zero. Returns the faces closed;
     /// the pressure equation leaves them out too (their coefficient is zero).
-    pub(crate) fn close_backflow(&self, flux: &mut [f64], r_at: &[f64]) -> Vec<usize> {
+    pub(crate) fn close_backflow(&self, flux: &mut [f64], r_at_f: &[f64]) -> Vec<usize> {
         if self.outlets.prevent.is_empty() {
             return Vec::new();
         }
         let m = &self.m;
-        let r_at_f = ops::interpolate(m, r_at);
         let r_at_f = match &self.density {
-            Some(d) => d.on_faces(&r_at_f),
+            Some(d) => &d.on_faces(r_at_f),
             None => r_at_f,
         };
         let g = grad::least_squares(m, &self.p);
-        let corr = ops::laplacian_flux(m, &r_at_f, &self.p, Some(&g));
+        let corr = ops::laplacian_flux(m, r_at_f, &self.p, Some(&g));
         let mut closed = Vec::new();
         for &k in &self.outlets.prevent {
             for f in m.mesh.patches()[k].faces() {
