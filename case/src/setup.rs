@@ -1221,6 +1221,12 @@ impl Continuum {
     /// `intensity`. A file from before the automatic choice keeps a model you picked, and lets
     /// FluidCraft choose when it has the default (k-ω SST). Returns true when the model changed.
     pub fn refresh_turbulence(&mut self, re: Option<f64>, intensity: f64) -> bool {
+        self.follow_turbulence(re.filter(|r| r.is_finite() && *r > 0.0).map(|re| crate::regime::auto_turbulence(re, intensity)))
+    }
+
+    /// [`Continuum::refresh_turbulence`] with the automatic choice made (`None`: it cannot be made
+    /// now, and an automatic model stays as it is).
+    pub fn follow_turbulence(&mut self, auto: Option<Resolved<Turbulence>>) -> bool {
         let before = self.turbulence;
         let t = self.turbulence;
         let choice = self.turbulence_choice.get_or_insert_with(|| {
@@ -1231,8 +1237,7 @@ impl Continuum {
             }
         });
         if !choice.locked {
-            if let Some(re) = re.filter(|r| r.is_finite() && *r > 0.0) {
-                let mut auto = crate::regime::auto_turbulence(re, intensity);
+            if let Some(mut auto) = auto {
                 if let crate::resolved::Source::Auto { inputs, .. } = &mut auto.source {
                     for i in inputs.iter_mut() {
                         i.node = Some(NodePath::new(&["physics", &self.name]));

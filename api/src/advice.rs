@@ -9,6 +9,7 @@ use fluidcraft::case::{converged_default, Case, CaseIssue, Logic, MeshKind, Poly
 use fluidcraft_advisor::{DomainFacts, Facts, Flow, FvMesh, FvSource, PlannedLayers, InletFacts, JoinFacts, Lattice, Physics, RheologyFacts, RunFacts, SeaFacts, SolidFacts, SolverKind, StaleRun, StoppingFacts, StreamFacts, StudyFacts, TimeFacts, WaveFacts, YPlus, ZoneFacts};
 use fluidcraft_advisor::{FsiFacts, FsiRecord};
 use fluidcraft_advisor::AcousticFacts;
+use fluidcraft_case::regime::Passage;
 use fluidcraft_case::setup::{BoundaryKind, Phases};
 use serde_json::json;
 
@@ -90,7 +91,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         frontal: s[1].max(s[2]),
         frontal_area: projected.unwrap_or(s[1] * s[2]),
     });
-    let passage = inside.and_then(|p| p.fastest).filter(|_| nu > 0.0).map(|(speed, diameter)| fluidcraft_advisor::PassageFacts { speed, nu, diameter });
+    let passage = inside.and_then(|p| p.fastest).filter(|_| nu > 0.0).map(|(speed, diameter)| Passage { speed, nu, diameter });
     let physics = phys.map(|p| Physics {
         name: p.name.clone(),
         time: p.time,
@@ -1470,7 +1471,7 @@ fn pressure_solver_facts(c: &Case) -> Option<fluidcraft_advisor::PressureSolverF
 /// The prism layers an automated mesh's controls ask for, with the y+ of a first layer you set
 /// (a thickness turned into y+ as the mesher does: with a flat plate's skin friction at the
 /// body length, or a pipe's in a passage).
-fn planned_layers(c: &fluidcraft_case::setup::AutoMeshControls, flow: Option<&Flow>, passage: Option<&fluidcraft_advisor::PassageFacts>) -> PlannedLayers {
+fn planned_layers(c: &fluidcraft_case::setup::AutoMeshControls, flow: Option<&Flow>, passage: Option<&Passage>) -> PlannedLayers {
     use fluidcraft_fv::auto_mesh::{inside, wall_distance, Flow as MeshFlow};
     let of = |speed, nu| MeshFlow { speed, nu, y_plus: 1.0, resolve_wall: false, inviscid: false };
     let of_first = |t: f64| {

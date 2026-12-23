@@ -19,7 +19,7 @@ pub fn commands() -> Vec<CommandSpec> {
         "region.inside",
         true,
         "The fluid inside the case's parts, when its region's domain says it is there (region.set, domain {\"fluid\": \"inside\"}): the openings the flow comes in and goes out through, each with its boundary, its middle (m), the normal out of the fluid, its area (m²) and its hydraulic diameter (m), and the fluid's volume, its wall area and its mean hydraulic diameter 4 V / A.",
-        |s, _: NoParams| Ok(describe(s).into()),
+        |s, _: NoParams| Ok(describe(&s.case).into()),
     )]
 }
 
@@ -134,15 +134,16 @@ pub(crate) fn materials(case: &Case) -> Option<Result<Vec<(String, Vec<[[f64; 3]
 }
 
 /// The openings and the size of the fluid inside the parts.
-pub fn describe(s: &Session) -> Value {
-    let made = match s.case.inside() {
+pub fn describe(case: &Case) -> Value {
+    let made = match case.inside() {
         None => return json!({"inside": false, "note": "the fluid is around the parts (region.set with domain {\"fluid\": \"inside\"} puts it inside them)"}),
         Some(Err(e)) => return json!({"inside": true, "error": e}),
         Some(Ok(made)) => made,
     };
-    let region = s.case.setup.regions.get(0);
+    let region = case.setup.regions.get(0);
+    let through = |name: &str| region.is_some_and(|r| bound(r, name) == Bound::Opening);
     let openings: Vec<Value> = made
-        .openings()
+        .openings_of(|p| p.role == Role::Opening || p.role == Role::Wall && through(&p.name))
         .into_iter()
         .map(|o| {
             let b = region.and_then(|r| r.boundary_for(&o.name));
@@ -152,7 +153,7 @@ pub fn describe(s: &Session) -> Value {
             })
         })
         .collect();
-    let passages = region.map(|r| passages(&s.case, r, &made));
+    let passages = region.map(|r| passages(case, r, &made));
     json!({
         "inside": true,
         "openings": openings,
@@ -227,7 +228,7 @@ pub(crate) fn after(s: &mut Session, mut told: Vec<String>, out: &mut Value) {
         if !ways(|k| matches!(k, BoundaryKind::Inlet { .. })) && !ways(|k| matches!(k, BoundaryKind::Outlet { .. })) {
             told.push("no surface of the parts is an opening: all of them are walls".into());
         }
-        out["inside"] = describe(s);
+        out["inside"] = describe(&s.case);
     }
     if !told.is_empty() {
         out["notes"] = json!(told);

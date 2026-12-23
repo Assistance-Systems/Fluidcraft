@@ -10,6 +10,8 @@
 use crate::case::{step_limit, Case, Logic, MeshKind, Precision, SolverMethod, StopCriterion, StopKind};
 use crate::solver::Collision;
 use crate::tunnel::{bytes_per_cell, lattice_speed, layout, InitMode, TunnelOpts};
+use fluidcraft_case::regime::{self, Passage};
+use fluidcraft_case::setup::Continuum;
 use fluidcraft_case::{Input, Resolved, Source};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -186,18 +188,30 @@ pub fn refresh_collision(case: &mut Case, size: Option<[f64; 3]>) {
 /// the inlet's turbulence intensity. Physics with a free surface keeps its model: transition
 /// with a free surface is not validated. Does nothing for the lattice Boltzmann solver.
 pub fn refresh_turbulence(case: &mut Case, size: Option<[f64; 3]>) {
+    let nu = case.tunnel.nu;
+    let re = size.map(|s| s[0]).filter(|l| *l > 0.0 && nu > 0.0).map(|l| case.tunnel.speed.abs() * l / nu);
+    follow_turbulence(case, |c, tu| c.refresh_turbulence(re, tu));
+}
+
+/// [`refresh_turbulence`] for the fluid inside the parts, whose regime follows from `passage`, where
+/// it flows fastest (`None`: nothing says how much of it comes in).
+pub fn refresh_passage_turbulence(case: &mut Case, passage: Option<Passage>) {
+    follow_turbulence(case, |c, _| c.follow_turbulence(Some(regime::passage_turbulence(passage))));
+}
+
+/// Let `refresh` pick the model of each physics it may be picked for, by the turbulence intensity of
+/// its inflow, and the solver follow when one changed.
+fn follow_turbulence(case: &mut Case, refresh: impl Fn(&mut Continuum, f64) -> bool) {
     if !matches!(case.solver.method, SolverMethod::FvRans { .. }) {
         return;
     }
-    let nu = case.tunnel.nu;
-    let re = size.map(|s| s[0]).filter(|l| *l > 0.0 && nu > 0.0).map(|l| case.tunnel.speed.abs() * l / nu);
     let mut changed = false;
     for i in 0..case.setup.physics.0.len() {
         let name = case.setup.physics.0[i].name.clone();
         let tu = case.setup.inflow_intensity(&name);
         let c = &mut case.setup.physics.0[i];
         if !c.free_surface() {
-            changed |= c.refresh_turbulence(re, tu);
+            changed |= refresh(c, tu);
         }
     }
     if changed {

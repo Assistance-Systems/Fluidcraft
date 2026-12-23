@@ -1953,7 +1953,9 @@ fn derived(s: &Session) -> Value {
     let Some(part) = &s.part else { return json!(null) };
     let o = s.case.tunnel_opts();
     let size = part.size.map(|v| v * o.scale);
-    let l = size[1].max(size[2]);
+    // around the parts the free stream meets the part; inside them the passages have their own speed and width
+    let passage = s.case.fluid_inside().then(|| crate::inside::passages_of(&s.case)).flatten();
+    let (speed, l) = passage.as_ref().map_or((o.speed, size[1].max(size[2])), |p| p.fastest.unwrap_or((0.0, p.diameter)));
     let fv = s.case.solver.method.is_fv();
     let lattice = if fv {
         None
@@ -1963,7 +1965,7 @@ fn derived(s: &Session) -> Value {
             Err(e) => return json!({ "error": e }),
         }
     };
-    let re = o.speed * l / o.nu;
+    let re = speed * l / o.nu;
     let u_lat = fluidcraft::tunnel::lattice_speed(&o, size);
     let tau = 3.0 * u_lat * o.cells as f64 / re.max(1e-30) + 0.5;
     // the lattice Boltzmann solver and the pressure-based solver with a constant density keep the density constant: the Mach
@@ -1990,7 +1992,8 @@ fn derived(s: &Session) -> Value {
     let mut j = json!({
         "part_size_m": size,
         "reference_length_m": l,
-        "reynolds": re,
+        // no opening says how fast it flows: no number, rather than 0
+        "reynolds": (speed > 0.0 || passage.is_none()).then_some(re),
         "mach": mach,
         "mach_regime": mach.map(fluidcraft_case::regime::MachRegime::of),
         "mach_note": mach_note,
@@ -5287,7 +5290,7 @@ fn scene_drawing(s: &mut Session, name: &str, run: Option<u32>, step: Option<u64
             }
             f
         }
-        (None, Some(k)) => crate::scenes::velocity_plane(&k, &set).ok_or_else(|| state("the fields have no extent to place the plane in"))?,
+        (None, Some(k)) => crate::scenes::velocity_plane(&k, &set, s.case.fluid_inside()).ok_or_else(|| state("the fields have no extent to place the plane in"))?,
         (None, None) => unreachable!("a field scene or a velocity plane"),
     };
     let functions = crate::scenes::functions(&s.case);

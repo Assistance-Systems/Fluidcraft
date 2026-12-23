@@ -90,8 +90,14 @@ impl Inside {
     /// The openings, from low x to high x, then y, then z: one for each surface with a lid that
     /// the flow crosses.
     pub fn openings(&self) -> Vec<Opening> {
+        self.openings_of(|p| p.role == Role::Opening)
+    }
+
+    /// The pieces `open` picks as openings, in the same order, one for each surface: where parts are
+    /// the fluid itself, any of their surfaces can be one.
+    pub fn openings_of(&self, open: impl Fn(&Piece) -> bool) -> Vec<Opening> {
         let mut out: Vec<Opening> = vec![];
-        for p in self.pieces.iter().filter(|p| p.role == Role::Opening) {
+        for p in self.pieces.iter().filter(|p| open(p)) {
             let (centre, out_of, _) = middle(&p.tris);
             let (area, rim) = (p.area, p.rim);
             match out.iter_mut().find(|o| o.name == p.name) {
@@ -133,7 +139,7 @@ impl Inside {
     }
 
     /// Whether the solid of the pieces `v` stands in the fluid, with all of its surface.
-    fn is_body(&self, v: &[usize]) -> bool {
+    pub fn is_body(&self, v: &[usize]) -> bool {
         v.iter().all(|&k| self.pieces[k].role == Role::Wall)
     }
 

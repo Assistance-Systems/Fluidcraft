@@ -28,7 +28,7 @@ pub struct Facts {
     pub flow: Option<Flow>,
     /// The passages, when the fluid is inside the parts (`flow` and `domain` are then None).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub passage: Option<crate::PassageFacts>,
+    pub passage: Option<fluidcraft_case::regime::Passage>,
     pub physics: Option<Physics>,
     /// The lattice Boltzmann grid, when that is the solver.
     pub lattice: Option<Lattice>,
