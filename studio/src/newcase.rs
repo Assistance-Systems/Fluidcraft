@@ -176,6 +176,8 @@ pub enum Create {
 /// A card to pick: title in bold and what it is for. Click it to pick it. The cards drawn in one
 /// row (one parent `ui`) all get the height of the tallest, so the row reads as a set.
 pub fn card(ui: &mut egui::Ui, title: &str, purpose: &str, selected: bool, width: f32) -> egui::Response {
+    // its size is known only once it is drawn: too late for the row to wrap by itself
+    crate::app::keep_together(ui, width + 22.0);
     let row = ui.scope_id().with("card height");
     let tallest = ui.data(|d| d.get_temp::<f32>(row)).unwrap_or(58.0);
     let v = ui.visuals();

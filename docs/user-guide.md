@@ -1194,7 +1194,9 @@ of that node, the same as in the tree. A drag still turns the view.
 **Annotations** are texts on the picture. Their words take `{time}`, `{step}`, `{run}`,
 `{case}` and `{report:Name}` (or `{report:Name:.3}` for three digits), filled in for the moment
 the scene shows; **Insert** in the editor puts one in, and **Show time and step** adds the
-usual line. The position is the **Width fraction** and **Height fraction** of the picture.
+usual line. The position is the **Width fraction** and **Height fraction** of the picture. A text
+that would lie over the title of a saved picture goes below it, and one over the colour bars on the
+screen goes above them.
 
 **Clip planes** (*Add clip plane* > X, Y or Z in the scene editor) cut away what lies on the
 side the plane's direction points to, on every displayer that has **Clipped** on. The

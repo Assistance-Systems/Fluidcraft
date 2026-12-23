@@ -1556,6 +1556,10 @@ impl Studio {
             fix: None,
             sent: (self.session.case.stopping.clone(), self.session.case.reports.clone(), self.session.case.scenes.clone()),
         });
+        // the picture or plot in front stays there; from the geometry or the mesh a picture opens
+        if self.tabs.get(self.active).is_some_and(|n| n.shows_a_run(&self.session.case)) {
+            return;
+        }
         if let Some(sc) = fluidcraft_api::scenes::live_scene(&self.session.case, self.session.part.as_ref().map(|p| p.size)) {
             let n = NodeId::obj(Kind::Scene, &sc.name);
             self.open_tab(n);
@@ -6612,13 +6616,27 @@ pub(crate) fn keep_together(ui: &mut egui::Ui, width: f32) {
 /// box it is typed in.
 #[cfg(test)]
 pub(crate) fn past_the_edge(mut panel: impl FnMut(&mut egui::Ui)) -> Vec<String> {
-    const WIDE: f32 = 276.0;
-    fn walk(s: &egui::Shape, wide: bool, past: &mut Vec<String>) {
+    drawn_past(276.0, |ui| egui::ScrollArea::both().show(ui, &mut panel).content_size.x)
+}
+
+/// [`past_the_edge`] for a page that fills a window `wide` points wide and does not scroll sideways.
+#[cfg(test)]
+pub(crate) fn past_the_window(wide: f32, mut page: impl FnMut(&mut egui::Ui)) -> Vec<String> {
+    drawn_past(wide, |ui| {
+        page(ui);
+        ui.min_rect().width()
+    })
+}
+
+/// What `draw` draws past `edge`, when it says that it is wider than that.
+#[cfg(test)]
+fn drawn_past(edge: f32, mut draw: impl FnMut(&mut egui::Ui) -> f32) -> Vec<String> {
+    fn walk(s: &egui::Shape, edge: Option<f32>, past: &mut Vec<String>) {
         match s {
             egui::Shape::Text(t) if t.galley.elided => past.push(format!("cut short: {}", t.galley.text())),
-            egui::Shape::Text(t) if wide && t.pos.x + t.galley.rect.max.x > WIDE + 1.0 => past.push(format!("{:.0}: {}", t.pos.x + t.galley.rect.max.x, t.galley.text())),
-            egui::Shape::Rect(r) if wide && r.rect.max.x > WIDE + 1.0 => past.push(format!("{:.0}: a box that starts at {:.0}", r.rect.max.x, r.rect.min.x)),
-            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, wide, past)),
+            egui::Shape::Text(t) if edge.is_some_and(|e| t.pos.x + t.galley.rect.max.x > e) => past.push(format!("{:.0}: {}", t.pos.x + t.galley.rect.max.x, t.galley.text())),
+            egui::Shape::Rect(r) if edge.is_some_and(|e| r.rect.max.x > e) => past.push(format!("{:.0}: a box that starts at {:.0}", r.rect.max.x, r.rect.min.x)),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, edge, past)),
             _ => {}
         }
     }
@@ -6626,14 +6644,14 @@ pub(crate) fn past_the_edge(mut panel: impl FnMut(&mut egui::Ui)) -> Vec<String>
     let mut past = vec![];
     // the first passes lay out, the last draws with the sizes they found
     for _ in 0..3 {
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(WIDE, 4000.0))), ..Default::default() };
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(edge, 4000.0))), ..Default::default() };
         let mut wide = 0.0;
-        let out = ctx.run_ui(input, |ui| wide = egui::ScrollArea::both().show(ui, &mut panel).content_size.x);
+        let out = ctx.run_ui(input, |ui| wide = draw(ui));
         past.clear();
-        if wide > WIDE + 1.0 {
-            past.push(format!("the panel is {wide:.0} wide"));
+        if wide > edge + 1.0 {
+            past.push(format!("it is {wide:.0} wide"));
         }
-        out.shapes.iter().for_each(|s| walk(&s.shape, wide > WIDE + 1.0, &mut past));
+        out.shapes.iter().for_each(|s| walk(&s.shape, (wide > edge + 1.0).then_some(edge + 1.0), &mut past));
         out.drop_without_applying_deltas();
     }
     past

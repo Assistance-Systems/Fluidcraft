@@ -70,11 +70,17 @@ pub fn velocity_plane(kind: &SceneKind, set: &FieldSet, inside: bool) -> Option<
     Some(FieldScene { displayers: vec![grey_part(inside), plane], view, outline: true, axes: true, ..Default::default() })
 }
 
-/// The velocity plane that shows a run from its start: the one from above, or the one from the side
-/// when only that goes through the part, whose box is `size`. On a road the middle of the domain
-/// lies far above a car, and the plane from above shows nothing of it. With the fluid inside the
-/// parts it is the plane that cuts them the longest way, so that a bent pipe shows from end to end.
+/// The scene that shows a run from its start: the first field scene of the case's own, as an
+/// example has or a user makes, else a velocity plane. That is the one from above, or the one from
+/// the side when only that goes through the part, whose box is `size`: on a road the middle of the
+/// domain lies far above a car, and the plane from above shows nothing of it. With the fluid inside
+/// the parts it is the plane that cuts them the longest way, so that a bent pipe shows from end to
+/// end.
 pub fn live_scene(case: &Case, size: Option<[f64; 3]>) -> Option<&Scene> {
+    let own = |s: &&Scene| matches!(&s.kind, SceneKind::Field(f) if f.displayers.iter().any(|d| d.visible));
+    if let Some(s) = case.scenes.iter().find(own) {
+        return Some(s);
+    }
     let scene = |k: SceneKind| case.scenes.iter().find(|s| s.kind == k);
     let sides = case.setup.regions.get(0).map(|r| &r.domain).zip(size).map(|(d, size)| {
         let size = size.map(|v| v * case.tunnel.scale);
@@ -1130,6 +1136,25 @@ mod tests {
         assert_eq!(name(&pipe, Some([0.13, 0.13, 0.06])), "Velocity, Z section");
         assert_eq!(name(&pipe, Some([1.0, 0.06, 0.06])), "Velocity, Z section");
         assert_eq!(name(&pipe, None), "Velocity, Z section");
+    }
+
+    #[test]
+    fn a_run_opens_on_the_first_picture_of_the_cases_own() {
+        use fluidcraft_case::scene::{ColorBy, Displayer, Shape};
+        let part = |visible| {
+            let d = Displayer::new("Part", Shape::Surfaces { names: vec![] }, ColorBy::Solid { rgb: [0.75; 3] });
+            FieldScene::with(Displayer { visible, ..d })
+        };
+        let mut case = Case::default();
+        let mut opens_with = |name: &str, f: FieldScene| {
+            case.scenes.0.push(Scene::new(name, SceneKind::Field(f)));
+            live_scene(&case, None).unwrap().name.clone()
+        };
+        // a scene that draws nothing yet does not count
+        assert_eq!(opens_with("Empty", FieldScene::default()), "Velocity, Z section");
+        assert_eq!(opens_with("Hidden", part(false)), "Velocity, Z section");
+        assert_eq!(opens_with("Streamlines", part(true)), "Streamlines");
+        assert_eq!(opens_with("Vortices", part(true)), "Streamlines");
     }
 
     #[test]

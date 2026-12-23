@@ -106,6 +106,18 @@ impl NodeId {
         matches!(self, NodeId::Obj(Kind::Monitor | Kind::Scene | Kind::Table, _) | NodeId::ReportValues | NodeId::Table(_))
     }
 
+    /// Whether its tab shows a run of `case` as it goes: the flow, or a plot or the values of its
+    /// reports.
+    pub fn shows_a_run(&self, case: &Case) -> bool {
+        match self {
+            NodeId::Obj(Kind::Scene, n) => {
+                case.scenes.by_name(n).is_some_and(|s| matches!(s.kind, SceneKind::Field(_) | SceneKind::VelocityHorizontal | SceneKind::VelocityVertical))
+            }
+            NodeId::Obj(Kind::Monitor, _) | NodeId::ReportValues => true,
+            _ => false,
+        }
+    }
+
     /// Whether the node still exists in `case`.
     pub fn exists(&self, case: &Case) -> bool {
         match self {
@@ -1677,6 +1689,27 @@ pub fn report_kind_label(k: &ReportKind) -> &'static str {
 mod tests {
     use super::*;
     use fluidcraft::case::{RansModel, TimeScheme};
+
+    #[test]
+    fn a_picture_or_plot_of_the_run_stays_in_front_when_a_new_run_starts() {
+        let mut case = Case::default();
+        case.scenes.0.push(fluidcraft::case::Scene::new("Streamlines", SceneKind::Field(Default::default())));
+        let scene = |n: &str| NodeId::obj(Kind::Scene, n);
+        for n in [
+            scene("Streamlines"),
+            scene("Velocity, Z section"),
+            scene("Velocity, Y section"),
+            NodeId::obj(Kind::Monitor, &case.monitors.get(0).unwrap().name),
+            NodeId::ReportValues,
+        ] {
+            assert!(n.exists(&case) && n.shows_a_run(&case), "{n:?}");
+        }
+        // the geometry shows nothing of it, nor does a scene that is gone
+        let geometry = case.scenes.iter().find(|s| s.kind == SceneKind::Geometry).unwrap();
+        for n in [scene(&geometry.name), scene("Gone"), NodeId::Solver, NodeId::Part] {
+            assert!(!n.shows_a_run(&case), "{n:?}");
+        }
+    }
 
     /// The text the tree paints for `case`, as it shows on the second frame (the first lays out).
     fn painted(case: &Case) -> Vec<String> {
