@@ -98,6 +98,17 @@ pub struct Settings {
     pub alpha_p: f64,
     pub non_orth_correctors: usize,
     pub convection: Convection,
+    /// Whether the pressure's values on walls, inlets and symmetry planes follow every solve of its
+    /// equation. The gradient that the next non-orthogonal pass and the new velocities take is
+    /// fitted through them, and a value left from before the solve is off by the whole change of the
+    /// pressure: over the 1 mm from an inlet to the cells behind it, or the 10 µm from a wall, that
+    /// makes a gradient many times the real one. Where those cells are off orthogonal too, the
+    /// passes then amplify the error instead of removing it (a pipe at 45° to the axes diverged,
+    /// faster with more passes). A converged run has the same values either way.
+    ///
+    /// Off, the solver takes the steps it always has, to the bit; a region whose fluid is inside
+    /// its parts turns it on.
+    pub fresh_boundary: bool,
 }
 
 impl Default for Settings {
@@ -108,6 +119,7 @@ impl Default for Settings {
             alpha_p: 1.0,
             non_orth_correctors: 1,
             convection: Convection::LinearUpwind,
+            fresh_boundary: false,
         }
     }
 }
@@ -762,6 +774,11 @@ impl Simple {
                 corr = ops::laplacian_flux(m, &ones, &phi, Some(&g));
             }
         }
+        // the boundary values of the last solution, not of the round before: a cell 10 µm high makes a
+        // velocity of 2 m/s out of a difference of 1e-5 m²/s
+        if self.settings.fresh_boundary {
+            phi.update_boundary(m, None);
+        }
         let g = grad::least_squares(m, &phi);
         for i in 0..self.dims {
             for c in 0..n {
@@ -1205,8 +1222,29 @@ impl Simple {
         // An orthogonal mesh keeps its second solve too: the correction is zero there, but the solve
         // takes the equation further, and the pressure of a closed domain settles to its level (one solve left it 1e-5 off).
         let passes = st.non_orth_correctors;
+        // the pressure's boundary values from its cells and their gradient `g`, with what the body
+        // forces add
+        let on_boundary = |p: &mut ScalarField, g: &[V3]| {
+            p.update_boundary(m, Some(g));
+            if let Some(b) = &body {
+                buoyant_pressure_boundary(m, p, b, &self.buoyancy.as_ref().unwrap().boundary_force(&self.scalars, m));
+            }
+            if let Some((b, bb)) = &balanced {
+                buoyant_pressure_boundary(m, p, b, bb);
+            }
+            if let Some(ff) = &face_force {
+                buoyant_pressure_boundary(m, p, &ff.given, &ff.face[m.n_internal()..]);
+            }
+            if let Some((b, bb)) = &vd_body {
+                buoyant_pressure_boundary(m, p, b, bb);
+            }
+        };
+        let mut gpk: Vec<V3> = vec![];
         for k in 0..=passes {
-            let gpk = grad::least_squares(m, &self.p);
+            if k > 0 && st.fresh_boundary {
+                on_boundary(&mut self.p, &gpk);
+            }
+            gpk = grad::least_squares(m, &self.p);
             let mut a = ops::laplacian(m, &r_at_f, &self.p, Some(&gpk));
             for (s, d) in a.source.iter_mut().zip(&div_hbya) {
                 *s -= d;
@@ -1263,20 +1301,11 @@ impl Simple {
         for (p, old) in self.p.cells.iter_mut().zip(&p_old) {
             *p = old + st.alpha_p * (*p - old);
         }
+        if st.fresh_boundary {
+            on_boundary(&mut self.p, &gpk);
+        }
         let gp = grad::least_squares(m, &self.p);
-        self.p.update_boundary(m, Some(&gp));
-        if let Some(b) = &body {
-            buoyant_pressure_boundary(m, &mut self.p, b, &self.buoyancy.as_ref().unwrap().boundary_force(&self.scalars, m));
-        }
-        if let Some((b, bb)) = &balanced {
-            buoyant_pressure_boundary(m, &mut self.p, b, bb);
-        }
-        if let Some(ff) = &face_force {
-            buoyant_pressure_boundary(m, &mut self.p, &ff.given, &ff.face[m.n_internal()..]);
-        }
-        if let Some((b, bb)) = &vd_body {
-            buoyant_pressure_boundary(m, &mut self.p, b, bb);
-        }
+        on_boundary(&mut self.p, &gp);
         let gp = self.pressure_gradient();
         let gp = match self.density.as_ref().and_then(|d| d.balanced_gradient(m, &self.p, &gp)) {
             Some(g) => g,
