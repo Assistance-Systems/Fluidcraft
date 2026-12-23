@@ -2576,13 +2576,17 @@ fn two_d_rules_fire_for_a_lost_body_scale_resolving_models_and_a_transient_wake(
     let with = |turbulence: Turbulence, time: Time, chord: Option<f64>, reynolds: Option<f64>| {
         let mut f = fv(turbulence, 30.0);
         f.physics.as_mut().unwrap().time = time;
-        f.two_d = Some(TwoDFacts { thickness: 0.01, chord, reynolds });
+        f.two_d = Some(TwoDFacts { thickness: 0.01, chord, chord_used: true, reynolds });
         f
     };
     let mine = |f: &Facts| advise(f).into_iter().filter(|i| i.rule.contains("two_d")).map(|i| i.rule).collect::<Vec<_>>();
     assert!(mine(&fv(Turbulence::Les, 30.0)).is_empty());
     assert!(mine(&with(Turbulence::KOmegaSst, Time::Steady, Some(1.0), Some(6.0e6))).is_empty());
-    assert_eq!(mine(&with(Turbulence::KOmegaSst, Time::Steady, None, None)), ["bp.mesh.two_d_chord"]);
+    let mut lost = with(Turbulence::KOmegaSst, Time::Steady, None, None);
+    assert_eq!(mine(&lost), ["bp.mesh.two_d_chord"]);
+    // a channel without a body, or a report with its own reference values, has no use for a chord
+    lost.two_d.as_mut().unwrap().chord_used = false;
+    assert!(mine(&lost).is_empty());
     assert_eq!(mine(&with(Turbulence::Les, Time::Transient, Some(1.0), Some(1.0e5))), ["bp.physics.two_d_scale_resolving"]);
     assert_eq!(mine(&with(Turbulence::KOmegaSst, Time::Transient, Some(1.0), Some(1.0e5))), ["bp.physics.two_d_unsteady"]);
     assert!(mine(&with(Turbulence::Laminar, Time::Transient, Some(0.1), Some(100.0))).is_empty());
