@@ -255,11 +255,14 @@ format or the command layer. The Windows package carries the newest version's no
   With heat it showed as air of 10 K beside a heated car, in a wind of 293 K. The flow now closes in every cell as far as the pressure
   equation is solved, and what the solve leaves no longer cools or heats the air. On the CPU and the GPU. Results on meshes without such
   cells are the same to the last bit.
-- **The drag of a building, a vehicle or another part that stands on the ground is no longer several times too high** where its wall layers
-  meet the ground at a slant, as they do when the mesh lets the wall slope over the lowest cells. The wall law read the wind on the ground
-  from outside those thin cells, at up to 1600 m/s in a wind of 8 m/s, and made turbulence to match. A block on rough ground had a drag
-  coefficient of 2.55 and has 1.06 now. The same holds where the layers end on any other side of the wind tunnel, and
-  where crushed layers end on a heated part: a car had surface temperatures from −460 000 to 1 400 000 K. All other runs give what they gave.
+- **The drag of a building, a vehicle or another part that stands on the ground is no longer far too high** where its thin wall layers end
+  on the ground. Where they met it at a slant, as they do when the mesh lets the wall slope over the lowest cells, the wall law read the
+  wind on the ground from outside those cells, at up to 1600 m/s in a wind of 8 m/s, and made turbulence to match. And the lowest cell of
+  each layer, 2 mm from the part, took its turbulence from the ground 0.1 m under it, which is a hundred times too much. A block of
+  8 × 12 × 6 m on rough ground had a drag coefficient below −1500, which means nothing. It has 0.67 now, with the thin layers and without
+  them. A cell on two walls takes its turbulence from the nearest, with every model, on the CPU and the GPU. The same holds where the layers
+  end on any other side of the wind tunnel, and where crushed layers end on a heated part: a car had surface temperatures from −460 000 to
+  1 400 000 K. All other runs give what they gave.
 - **Standard and RNG k-ε start without runaway turbulence.** Their dissipation followed the turbulence one iteration late, so where a run
   starts the eddy viscosity could grow to 10⁹ times the viscosity of the air, with jets of 1178 m/s round a car in a wind of 30 m/s. The
   dissipation now goes with the turbulence it belongs to. Flows that had settled are the same (speeds within 2·10⁻⁵, both models come to

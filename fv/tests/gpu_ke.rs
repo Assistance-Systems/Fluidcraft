@@ -295,8 +295,18 @@ fn half_channel_3d(nx: usize, ny: usize, nz: usize, treatment: WallTreatment) ->
 /// A quarter of a square duct: walls at the bottom and on one side (the cells in the corner have two wall faces),
 /// symmetry planes at the others; the bottom wall moves with `lid` (m/s along x).
 fn quarter_duct(nx: usize, n: usize, lid: f64, treatment: WallTreatment) -> Simple {
-    let mesh = BlockMesh::new([nx, n, n], [0.0; 3], [3.0, 0.5, 0.5])
-        .grading([1.0, 20.0, 20.0])
+    duct([nx, n, n], [1.0, 20.0, 20.0], lid, treatment)
+}
+
+/// The same with thin layers of cells on the side wall alone: they end on the floor, 50 mm under the middle of the
+/// lowest cells, while the side wall is 2 to 16 mm beside the first three.
+fn duct_with_layers_on_the_side(treatment: WallTreatment) -> Simple {
+    duct([12, 5, 10], [1.0, 1.0, 40.0], 0.0, treatment)
+}
+
+fn duct(n: [usize; 3], grading: [f64; 3], lid: f64, treatment: WallTreatment) -> Simple {
+    let mesh = BlockMesh::new(n, [0.0; 3], [3.0, 0.5, 0.5])
+        .grading(grading)
         .side(0, "inlet", PatchKind::Patch)
         .side(1, "outlet", PatchKind::Patch)
         .side(2, "floor", PatchKind::Wall)
@@ -376,6 +386,17 @@ fn a_three_dimensional_half_channel_and_cells_with_two_wall_faces_iterate_like_t
         }
         // the floor moves at 0.3 of the inflow's speed: the speed along the wall is relative to it
         compare("quarter duct, moving floor", &ctx, &|| quarter_duct(12, 8, 0.3, WallTreatment::AllYPlus), p, 6);
+    }
+}
+
+/// The cells at the end of wall layers have their turbulence from their own wall, not from the one they end on.
+#[test]
+fn wall_layers_that_end_on_another_wall_iterate_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for treatment in [WallTreatment::AllYPlus, WallTreatment::WallFunctions] {
+            compare(&format!("duct with layers on the side, {treatment:?}"), &ctx, &|| duct_with_layers_on_the_side(treatment), p, 6);
+        }
     }
 }
 

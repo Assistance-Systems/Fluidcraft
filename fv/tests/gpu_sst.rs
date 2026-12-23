@@ -275,8 +275,18 @@ fn half_channel_3d(nx: usize, ny: usize, nz: usize, treatment: WallTreatment) ->
 /// A quarter of a square duct: walls at the bottom and on one side (the cells in the corner have two wall
 /// faces), symmetry planes at the others, a uniform inflow; the bottom wall moves with `lid` (m/s along x).
 fn quarter_duct(nx: usize, n: usize, lid: f64, treatment: WallTreatment) -> Simple {
-    let mesh = BlockMesh::new([nx, n, n], [0.0; 3], [3.0, 0.5, 0.5])
-        .grading([1.0, 20.0, 20.0])
+    duct([nx, n, n], [1.0, 20.0, 20.0], lid, treatment)
+}
+
+/// The same with thin layers of cells on the side wall alone: they end on the floor, 50 mm under the middle of the
+/// lowest cells, while the side wall is 2 to 16 mm beside the first three.
+fn duct_with_layers_on_the_side(treatment: WallTreatment) -> Simple {
+    duct([12, 5, 10], [1.0, 1.0, 40.0], 0.0, treatment)
+}
+
+fn duct(n: [usize; 3], grading: [f64; 3], lid: f64, treatment: WallTreatment) -> Simple {
+    let mesh = BlockMesh::new(n, [0.0; 3], [3.0, 0.5, 0.5])
+        .grading(grading)
         .side(0, "inlet", PatchKind::Patch)
         .side(1, "outlet", PatchKind::Patch)
         .side(2, "floor", PatchKind::Wall)
@@ -481,8 +491,17 @@ fn cells_with_two_wall_faces_and_moving_walls_iterate_like_the_cpu() {
     }
 }
 
-/// A device solver made from a case that has been iterated on the CPU (the turbulence fields, the wall state
-/// and the viscosity of the faces come from the host's state, not from the initial one).
+/// The cells at the end of wall layers have their turbulence from their own wall, not from the one they end on.
+#[test]
+fn wall_layers_that_end_on_another_wall_iterate_like_the_cpu() {
+    let Some(ctx) = device() else { return };
+    for p in precisions(&ctx) {
+        for treatment in [WallTreatment::AllYPlus, WallTreatment::WallFunctions] {
+            compare(&format!("duct with layers on the side, {treatment:?}"), &ctx, &|| duct_with_layers_on_the_side(treatment), p, 8);
+        }
+    }
+}
+
 /// Where crushed layers end at a wall, the speed along it is that of the cells beside it, as on the CPU (`FvMesh::delta`).
 /// In 64-bit numbers: 32 bits do not hold an ω of 5 in the core beside 2·10⁷ in the stack.
 #[test]
@@ -491,6 +510,8 @@ fn the_speed_along_a_wall_where_crushed_layers_end_is_the_cpus() {
     compare("box with crushed layers", &ctx, &|| box_with_a_crushed_stack(1e-4), Precision::F64, 4);
 }
 
+/// A device solver made from a case that has been iterated on the CPU (the turbulence fields, the wall state
+/// and the viscosity of the faces come from the host's state, not from the initial one).
 #[test]
 fn a_case_iterated_on_the_cpu_continues_on_the_device() {
     let Some(ctx) = device() else { return };

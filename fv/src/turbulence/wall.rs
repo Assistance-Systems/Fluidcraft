@@ -171,6 +171,24 @@ pub struct WallFace {
     pub t: V3,
 }
 
+impl WallFace {
+    /// Whether the wall law on this face says what the turbulence of its cell is, with `y` the wall
+    /// distance of every cell: not where another wall is less than half as far away. (`y` is an
+    /// approximation, and in a corner it can be two thirds of the distance to the nearest wall.)
+    ///
+    /// Such a cell belongs to the wall layers on the other wall, which end on this one. The layers on
+    /// a block that stands on the ground are cells some mm thick and 0.2 m high, with the block beside
+    /// them and a strip of the ground under them. The ground's law gives the ω of a place 0.1 m from a
+    /// wall, and held at that, 2 mm from the block, they had a hundredth of the ω of the cells above
+    /// them. Their eddy viscosity was as many times too high, the turbulence of a run's first
+    /// iterations did not die out in them, and a block on rough ground had 1700 m²/s² of it at its foot
+    /// in a wind of 8 m/s, and a third more drag than without wall layers. The models solve such a cell
+    /// like the rest of its layer. This wall still has its shear stress on it.
+    pub fn governs(&self, y: &[f64]) -> bool {
+        y[self.cell] >= 0.5 * self.d
+    }
+}
+
 /// The wall faces and what the wall law says on each of them.
 #[derive(Clone, Debug)]
 pub struct WallState {
@@ -455,6 +473,22 @@ mod tests {
                 (spalding_y_plus(Spalding.u_plus(yp)) / yp - 1.0).abs() < 1e-11,
                 "y+ {yp}"
             );
+        }
+    }
+
+    /// In a closed box whose cells grow from three sides to the others: a wall is only let go where another is nearer.
+    #[test]
+    fn the_nearest_wall_governs_its_cells() {
+        for (n, growth) in [(3, 10.0), (8, 1.0), (8, 10.0), (12, 100.0)] {
+            let m = FvMesh::new(fluidcraft_mesh::block::BlockMesh::new([n; 3], [0.0; 3], [1.0; 3]).grading([growth; 3]).build().unwrap());
+            let walls: Vec<usize> = (0..m.mesh.patches().len()).collect();
+            let y = wall_distance(&m, &walls);
+            let nearest: Vec<f64> = m.mesh.cell_centres().iter().map(|x| x.iter().map(|x| x.min(1.0 - x)).fold(1.0, f64::min)).collect();
+            let faces = WallState::new(&m, walls, WallTreatment::AllYPlus, 1.5e-5).faces;
+            let let_go: Vec<f64> = faces.iter().filter(|w| !w.governs(&y)).map(|w| nearest[w.cell] / w.d).collect();
+            assert!(let_go.iter().all(|q| *q < 0.8), "{n} cells a side: {let_go:.2?}");
+            // where the cells are alike no layer ends on another wall
+            assert_eq!(let_go.is_empty(), growth == 1.0, "{n} cells a side");
         }
     }
 

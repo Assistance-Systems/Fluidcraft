@@ -249,7 +249,7 @@ fn k_t_nw_face_v(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workg
 
 // The cells next to walls: held at omega of the wall treatment (the largest of their wall faces'), with
 // the weight and the production of the largest.
-// own, cst, cfc; ia 1 on wall faces, ib omega of the cell per face, ic weight, id production (boundary
+// own, cst, cfc; ia 1 on the wall faces that govern their cell (WallFace::governs), ib omega of the cell per face, ic weight, id production (boundary
 // arrays); oa 1 in the held cells (0 elsewhere), ob omega (cells; written in the held cells only), oc
 // weight, od production (cells).
 @compute @workgroup_size(256)
