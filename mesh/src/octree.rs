@@ -32,6 +32,7 @@
 #![allow(clippy::needless_range_loop)]
 
 mod diagonal;
+mod level;
 pub use diagonal::generate_diagonal;
 
 use crate::build::PatchSpec;
@@ -154,6 +155,8 @@ pub struct OctreeSpec {
     pub max: V3,
     /// Root cell size. Root cells are as close to it as the domain allows.
     pub base_size: f64,
+    /// Root cells along each axis, instead of as many of `base_size` as come nearest.
+    pub root: Option<[usize; 3]>,
     pub surfaces: Vec<Surface>,
     pub boxes: Vec<RefinementBox>,
     pub spheres: Vec<RefinementSphere>,
@@ -187,6 +190,9 @@ pub struct OctreeSpec {
     /// these are kept, so a pocket that no flow reaches (a passage narrower than a cell cut it
     /// off) is not left as a region without a pressure of its own. Used with `volumes`.
     pub open: Vec<usize>,
+    /// The largest cell inside the volumes. The root cells can then be larger than any cell of
+    /// the mesh, and the space around a long bent pipe takes few of them.
+    pub fill: Option<f64>,
 }
 
 /// The most cells an octree mesh may have: above it meshing stops with an error.
@@ -198,6 +204,7 @@ impl OctreeSpec {
             min,
             max,
             base_size,
+            root: None,
             surfaces: vec![],
             boxes: vec![],
             spheres: vec![],
@@ -211,6 +218,7 @@ impl OctreeSpec {
             joined: vec![],
             volumes: vec![],
             open: vec![],
+            fill: None,
         }
     }
 
@@ -275,6 +283,20 @@ pub(crate) fn solid_triangles(spec: &OctreeSpec) -> Vec<Vec<[V3; 3]>> {
         }
     }
     out
+}
+
+/// The volumes the mesh fills, each as the closed surface around it, wound outwards however its
+/// surfaces are.
+fn filled(spec: &OctreeSpec) -> Vec<SurfaceIndex> {
+    let plane = spec.two_d.then_some([0.0, 0.0, 1.0]);
+    let around = |g: &Vec<usize>| {
+        let mut tris: Vec<[V3; 3]> = g.iter().filter_map(|&k| spec.surfaces.get(k)).flat_map(|s| s.triangles.iter().copied()).collect();
+        if tris.iter().map(|t| dot(t[0], cross(t[1], t[2]))).sum::<f64>() < 0.0 {
+            tris.iter_mut().for_each(|t| t.swap(1, 2));
+        }
+        SurfaceIndex::from_triangles(tris, plane)
+    };
+    spec.volumes.iter().map(around).collect()
 }
 
 /// What was made.
@@ -373,7 +395,7 @@ impl Lattice {
         for a in 0..3 {
             let len = spec.max[a] - spec.min[a];
             if !(spec.two_d && a == 2) {
-                n0[a] = ((len / spec.base_size).round() as u64).max(1);
+                n0[a] = spec.root.map_or((len / spec.base_size).round() as u64, |n| n[a] as u64).max(1);
             }
             h0[a] = len / n0[a] as f64;
         }
@@ -545,6 +567,8 @@ fn reach(m: i32, h: f64, n: f64) -> f64 {
 struct Sources<'a> {
     spec: &'a OctreeSpec,
     surf: Vec<(f64, Bvh, &'a [[V3; 3]])>,
+    /// The volumes whose cells are at most [`OctreeSpec::fill`] (none without it).
+    filled: Vec<SurfaceIndex>,
 }
 
 impl Sources<'_> {
@@ -615,6 +639,13 @@ impl Sources<'_> {
                 axes[a] = hit;
             }
         }
+        if let Some(h) = self.spec.fill.filter(|_| !self.filled.is_empty()) {
+            let large = [0, 1, 2].map(|a| !axes[a] && size[a] > h * (1.0 + 1e-9));
+            // a cell the surfaces leave this large crosses none of them, so its centre speaks for it
+            if large.contains(&true) && self.filled.iter().any(|v| v.inside([0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a])))) {
+                (0..3).for_each(|a| axes[a] |= large[a]);
+            }
+        }
         for (a, ax) in axes.iter_mut().enumerate() {
             *ax &= c.l[a] < lat.max_level[a];
         }
@@ -652,6 +683,7 @@ fn refine_tree(spec: &OctreeSpec, progress: &Progress) -> Result<(Lattice, Tree)
                 Some((h, bvh, s.triangles.as_slice()))
             })
             .collect(),
+        filled: if spec.fill.is_some() { filled(spec) } else { vec![] },
     };
 
     // refine
@@ -782,11 +814,7 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
         .map(|t| SurfaceIndex::from_triangles(t, plane))
         .collect();
     // the volumes the mesh fills (none: the box around the solids)
-    let volumes: Vec<SurfaceIndex> = spec
-        .volumes
-        .iter()
-        .map(|g| SurfaceIndex::from_triangles(g.iter().filter_map(|&k| spec.surfaces.get(k)).flat_map(|s| s.triangles.iter().copied()).collect(), plane))
-        .collect();
+    let volumes = filled(spec);
     let bounds_the_fluid = |i: usize, s: &Surface| s.remove_inside || spec.volumes.iter().any(|g| g.contains(&i));
     let bodies: Vec<&Surface> = spec.surfaces.iter().enumerate().filter(|(i, s)| bounds_the_fluid(*i, s)).map(|(_, s)| s).collect();
     let open: Vec<bool> = spec.surfaces.iter().enumerate().filter(|(i, s)| bounds_the_fluid(*i, s)).map(|(i, _)| spec.open.contains(&i)).collect();
@@ -892,6 +920,53 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
     } else {
         HashMap::new()
     };
+    let area: Vec<f64> = bodies.iter().map(|s| s.triangles.iter().map(|t| 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0])))).sum()).collect();
+    // The first surface on the way from `from` along `d`: how far (0 to 1) and which triangle. Of
+    // surfaces that lie on each other (a pipe's lid against the face of the tank it ends at) a wall
+    // closes what the flow would cross, and the smaller of two openings is the one there is.
+    let first_hit = |from: V3, d: V3| -> Option<(f64, usize)> {
+        let mut hits: Vec<(f64, usize)> = Vec::new();
+        body_bvh.query_ray(from, d, 1.0, |t| hits.extend(segment_triangle(from, d, &all_tris[t].0).map(|at| (at, t))));
+        let first = hits.iter().map(|h| h.0).fold(f64::INFINITY, f64::min);
+        let rank = |t: usize| {
+            let k = all_tris[t].1;
+            (open[k], if open[k] { area[k] } else { 0.0 }, k, t)
+        };
+        hits.into_iter().filter(|h| h.0 <= first + 1e-6).min_by(|a, b| rank(a.1).partial_cmp(&rank(b.1)).unwrap_or(std::cmp::Ordering::Equal))
+    };
+    // The surface nearest to `x`, and of surfaces as near as each other (past the edge where they
+    // meet they all are) the one that lies most across `axis`.
+    let facing = |x: V3, axis: usize, r0: f64| -> usize {
+        let mut r = r0;
+        loop {
+            let mut near: Vec<(f64, usize)> = Vec::new();
+            body_bvh.query_box(&Aabb { lo: x, hi: x }.inflate(r), |t| near.push((point_triangle(x, &all_tris[t].0), t)));
+            let least = near.iter().map(|h| h.0).fold(f64::INFINITY, f64::min);
+            if least <= r || r > 1e3 * r0 * (1 << 20) as f64 {
+                let across = |t: usize| {
+                    let t = &all_tris[t].0;
+                    let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+                    n[axis].abs() / norm(n).max(1e-300)
+                };
+                let best = near.iter().filter(|h| h.0 <= least + 1e-3 * r0).max_by(|a, b| across(a.1).total_cmp(&across(b.1)).then(b.1.cmp(&a.1)));
+                return best.map_or(0, |h| all_tris[h.1].1);
+            }
+            r *= 4.0;
+        }
+    };
+    // the cells dropped and filled to make the stepped surface fit to be snapped
+    let changed: HashSet<Leaf> = if volumes.is_empty() {
+        HashSet::new()
+    } else {
+        let cut = |from: V3, to: V3| {
+            let d = sub(to, from);
+            let (at, t) = first_hit(from, d)?;
+            let (t, surface) = &all_tris[t];
+            let n = cross(sub(t[1], t[0]), sub(t[2], t[0]));
+            Some(level::Crossing { surface: *surface, at: add(from, scale(d, at)), normal: scale(n, 1.0 / norm(n).max(1e-300)) })
+        };
+        level::level(&lat, &tree, &leaves, &mut kept, spec.two_d, cut, progress)?
+    };
     let mut id: HashMap<Leaf, usize> = {
         let mut k = 0;
         let mut m = HashMap::new();
@@ -919,7 +994,6 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
         /// bodies): the one the line from the cell to what lies behind the face crosses first.
         cut: Option<usize>,
     }
-    let area: Vec<f64> = bodies.iter().map(|s| s.triangles.iter().map(|t| 0.5 * norm(cross(sub(t[1], t[0]), sub(t[2], t[0])))).sum()).collect();
     let cut = |c: &Leaf, axis: usize, plus: bool, behind: Option<&Leaf>| -> Option<usize> {
         if volumes.is_empty() {
             return None;
@@ -935,15 +1009,18 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
             }
         };
         let d = sub(to, from);
-        let mut hits: Vec<(f64, usize)> = Vec::new();
-        body_bvh.query_ray(from, d, 1.0, |t| hits.extend(segment_triangle(from, d, &all_tris[t].0).map(|at| (at, all_tris[t].1))));
-        let first = hits.iter().map(|h| h.0).fold(f64::INFINITY, f64::min);
-        // surfaces that lie on each other (a pipe's lid against the face of the tank it ends at):
-        // a wall closes what the flow would cross, and the smaller of two openings is the one there is
-        let on_it = hits.iter().filter(|h| h.0 <= first + 1e-6).map(|h| h.1);
-        let there = on_it.min_by(|&a, &b| (open[a], if open[a] { area[a] } else { 0.0 }, a).partial_cmp(&(open[b], if open[b] { area[b] } else { 0.0 }, b)).unwrap_or(std::cmp::Ordering::Equal));
-        // a line that slips through the crack between two triangles: the nearest surface
-        Some(there.unwrap_or_else(|| closest(scale(add(from, to), 0.5), norm(d))))
+        // the middle of the face the two share
+        let face = || {
+            let mut x = if behind.is_some_and(|n| n.span((axis + 1) % 3) < c.span((axis + 1) % 3)) { to } else { from };
+            x[axis] = lat.coord(axis, if plus { c.hi(axis) } else { c.lo(axis) });
+            x
+        };
+        // no surface lies between a cell and a stud dropped beside it, nor between the centre of a
+        // filled hole and what is behind it, and a line can slip through the crack between two
+        // triangles: the nearest surface
+        let levelled = changed.contains(c) || behind.is_some_and(|n| changed.contains(n));
+        let hit = if levelled { None } else { first_hit(from, d) };
+        Some(hit.map_or_else(|| facing(face(), axis, norm(d)), |h| all_tris[h.1].1))
     };
     let mut faces = Vec::new();
     for c in &leaves {
@@ -1081,8 +1158,8 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
         }
     };
     let mut cells: Vec<Vec<Vec<usize>>> = vec![Vec::new(); id.len()];
-    // the surface each boundary face of a fluid volume was cut along, by its points
-    let mut cut_along: HashMap<Vec<usize>, usize> = HashMap::new();
+    // the boundary faces of a fluid volume, with the surface each was cut along
+    let mut skin: Vec<level::Skin> = Vec::new();
     for f in &faces {
         let (b, cc) = ((f.axis + 1) % 3, (f.axis + 2) % 3);
         let [b0, b1, c0, c1] = f.r;
@@ -1092,9 +1169,7 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
         on_line(b, corner(f, b1, c1), b1, b0, &mut poly);
         on_line(cc, corner(f, b0, c1), c1, c0, &mut poly);
         if let Some(k) = f.cut {
-            let mut key = poly.clone();
-            key.sort_unstable();
-            cut_along.insert(key, k);
+            skin.push(level::Skin { points: poly.clone(), on: k, cell: f.cells[0] });
         }
         if diagonal && f.cells.iter().any(|c| cuts.contains_key(c)) {
             diagonal::partition(&cuts, &points, &mut cells, &f.cells, &poly)?;
@@ -1108,6 +1183,22 @@ fn generate_impl(spec: &OctreeSpec, progress: &Progress, resolve: bool, diagonal
     if diagonal {
         diagonal::close(&cuts, &mut cells, &mut points)?;
     }
+    level::tidy_rims(&points, &mut skin, |x, k, r| {
+        let mut least = f64::INFINITY;
+        body_bvh.query_box(&Aabb { lo: x, hi: x }.inflate(r), |t| {
+            if all_tris[t].1 == k {
+                least = least.min(point_triangle(x, &all_tris[t].0));
+            }
+        });
+        least
+    });
+    let cut_along: HashMap<Vec<usize>, usize> = skin
+        .into_iter()
+        .map(|mut s| {
+            s.points.sort_unstable();
+            (s.points, s.on)
+        })
+        .collect();
     // patches
     progress.check()?;
     progress.at(Stage::Refine, 0.95);

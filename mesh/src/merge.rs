@@ -73,8 +73,14 @@ fn outline(faces: &[&[usize]]) -> Option<Vec<usize>> {
 /// polygon, where they cover a simple polygon together, the points inside it belong to no other
 /// face, and the merged face is less tilted than the worst of them. Returns the new mesh (the
 /// same mesh when nothing merges; points left inside merged faces stay, unused).
-#[allow(clippy::needless_range_loop)]
 pub fn merge_wall_faces(mesh: &PolyMesh, patches: &[&str]) -> Result<(PolyMesh, MergeReport), MeshError> {
+    merge_faces(mesh, patches, |_, _, _| true)
+}
+
+/// [`merge_wall_faces`] where `may(cell, faces, centre)` agrees that the `faces` of `cell` become one
+/// with its centre there.
+#[allow(clippy::needless_range_loop)]
+pub fn merge_faces(mesh: &PolyMesh, patches: &[&str], mut may: impl FnMut(usize, &[usize], V3) -> bool) -> Result<(PolyMesh, MergeReport), MeshError> {
     let ni = mesh.n_internal_faces();
     let own = mesh.owner();
     let (fc, fa, cc) = (mesh.face_centres(), mesh.face_areas(), mesh.cell_centres());
@@ -139,6 +145,9 @@ pub fn merge_wall_faces(mesh: &PolyMesh, patches: &[&str]) -> Result<(PolyMesh, 
             {
                 continue;
             }
+            if !may(c, &group, centre) {
+                continue;
+            }
             report.cells += 1;
             report.faces += group.len();
             merged.insert(c, (group, rim, w));
@@ -190,7 +199,28 @@ pub fn merge_wall_faces(mesh: &PolyMesh, patches: &[&str]) -> Result<(PolyMesh, 
 
 #[cfg(test)]
 mod tests {
-    use super::outline;
+    use super::*;
+    use crate::PatchKind;
+
+    #[test]
+    fn faces_become_one_where_they_may() {
+        // a box whose top is two faces side by side
+        let points: Vec<V3> = [[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0]].iter().flat_map(|p| [[p[0], p[1], 0.0], [p[0], p[1], 1.0]]).chain([[1.0, 0.0, 1.0], [1.0, 1.0, 1.0]]).collect();
+        let cell = vec![vec![0, 2, 4, 6], vec![0, 2, 3, 8, 1], vec![2, 4, 5, 3], vec![4, 6, 7, 9, 5], vec![6, 0, 1, 7], vec![1, 8, 9, 7], vec![8, 3, 5, 9]];
+        let specs = [PatchSpec::new("sides", PatchKind::Wall), PatchSpec::new("top", PatchKind::Patch)];
+        let box_ = build(points, &[cell], &specs, |_, x| usize::from(x.iter().all(|p| p[2] == 1.0))).unwrap();
+        assert_eq!(box_.patch("top").unwrap().len, 2);
+        let mut asked = vec![];
+        let (same, report) = merge_faces(&box_, &["top"], |c, faces, _| {
+            asked.push((c, faces.len()));
+            false
+        })
+        .unwrap();
+        assert_eq!((same.n_faces(), report.cells, asked), (7, 0, vec![(0, 2)]));
+        let (one, report) = merge_faces(&box_, &["top"], |_, _, centre| centre == [1.0, 0.5, 1.0]).unwrap();
+        assert_eq!((one.patch("top").unwrap().len, one.face(one.n_faces() - 1).len(), report), (1, 6, MergeReport { cells: 1, faces: 2 }));
+        assert!((one.cell_volumes()[0] - 2.0).abs() < 1e-12);
+    }
 
     #[test]
     fn the_outline_of_three_quads_round_a_corner() {

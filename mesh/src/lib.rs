@@ -369,6 +369,19 @@ impl PolyMesh {
     pub fn patch(&self, name: &str) -> Option<&Patch> {
         self.patches.iter().find(|p| p.name == name)
     }
+    /// Say anew what each patch is: `of` gives its name and kind. Patches next to each other that
+    /// get the same name become one, of the first one's kind.
+    pub fn name_patches(&mut self, of: impl Fn(&Patch) -> (String, PatchKind)) {
+        let mut out: Vec<Patch> = Vec::with_capacity(self.patches.len());
+        for p in &self.patches {
+            let (name, kind) = of(p);
+            match out.last_mut().filter(|q| q.name == name) {
+                Some(q) => q.len += p.len,
+                None => out.push(Patch { name, kind, ..p.clone() }),
+            }
+        }
+        self.patches = out;
+    }
     /// The patch a boundary face belongs to, or `None` for an internal face.
     pub fn patch_of_face(&self, f: usize) -> Option<usize> {
         if f < self.n_internal_faces() {

@@ -340,6 +340,9 @@ struct Relax<'a> {
     snapped: Vec<&'a str>,
     seams: &'a BTreeMap<(usize, usize), FeatureLines>,
     on_seams: &'a BTreeMap<usize, SeamPoint>,
+    /// The points the snap held back go on towards their surface while the wall is made even
+    /// (see [`snap_inside`]); otherwise they stay where the snap left them.
+    retry: bool,
 }
 
 /// Slide the snapped wall points along the surface towards the average of their wall
@@ -350,6 +353,9 @@ struct Relax<'a> {
 /// stack grown on a sliver leans against its neighbours at 70 to 85°. Every move is projected
 /// back onto the surface, points at sharp edges stay, the fluid points near the wall follow with
 /// a smoothed share of the move, and a move that spoils a cell is halved, or dropped.
+///
+/// With [`Relax::retry`] the points the snap held back move too, and as a move ends on the
+/// surface, they reach it as soon as the even wall around them leaves them the room.
 fn relax_wall(mesh: &mut PolyMesh, r: &Relax, motion: &mut Motion, rounds: usize, progress: &Progress) -> Result<(), MeshError> {
     let np = mesh.n_points();
     let mut wall_nbrs: Vec<Vec<usize>> = vec![Vec::new(); np];
@@ -374,8 +380,9 @@ fn relax_wall(mesh: &mut PolyMesh, r: &Relax, motion: &mut Motion, rounds: usize
         }
     }
     let mut movable: Vec<usize> = Vec::new();
+    let ready = |p: usize| r.retry || r.s[p] >= 0.999;
     for p in 0..np {
-        if r.target[p].is_none() || r.s[p] < 0.999 || wall_nbrs[p].len() < 3 {
+        if r.target[p].is_none() || !ready(p) || wall_nbrs[p].len() < 3 {
             continue;
         }
         let l = norm(normal[p]);
@@ -392,7 +399,9 @@ fn relax_wall(mesh: &mut PolyMesh, r: &Relax, motion: &mut Motion, rounds: usize
         }
     }
     // the points on the lines between surfaces slide along the lines
-    let sliding: Vec<(usize, &FeatureLines, [usize; 2])> = r.on_seams.iter().filter(|(p, _)| r.s[**p] >= 0.999).filter_map(|(&p, at)| Some((p, &r.seams[&at.line], at.along?))).collect();
+    let sliding: Vec<(usize, &FeatureLines, [usize; 2])> = r.on_seams.iter().filter(|(p, _)| ready(**p)).filter_map(|(&p, at)| Some((p, &r.seams[&at.line], at.along?))).collect();
+    // ... and those held back from their place on a corner of a line go on towards it
+    let to_corner: Vec<(usize, V3)> = r.on_seams.iter().filter(|(p, at)| r.retry && at.along.is_none() && r.s[**p] < 0.999).filter_map(|(&p, _)| Some((p, r.target[p]?))).collect();
     let free: Vec<usize> = (0..np).filter(|&p| r.layer[p] != usize::MAX && r.layer[p] > 0).collect();
     let mut done = 0;
     let mut cur = mesh.points().to_vec();
@@ -424,6 +433,9 @@ fn relax_wall(mesh: &mut PolyMesh, r: &Relax, motion: &mut Motion, rounds: usize
         for &(p, line, [a, b]) in &sliding {
             let trial = add(scale(cur[p], 0.5), scale(add(cur[a], cur[b]), 0.25));
             delta[p] = line.nearest(trial, r.reach[p], 0.0).map_or([0.0; 3], |q| sub(q, cur[p]));
+        }
+        for &(p, corner) in &to_corner {
+            delta[p] = sub(corner, cur[p]);
         }
         diffuse(&free, r.nbrs, r.layers, &mut delta, &mut scratch);
         let mut ok = false;
@@ -877,11 +889,29 @@ fn snap_impl(mesh: &mut PolyMesh, surfaces: &[(&str, &[[V3; 3]])], layers: usize
         let settings = Relax {
             nears: &nears, patch_of: &patch_of, target: &target, reach: &reach, s: &s,
             layer: &layer, nbrs: &nbrs, checks: &checks, layers, cos_max, patches: &patches,
-            snapped: names, seams: &seams, on_seams: &on_seams,
+            snapped: names, seams: &seams, on_seams: &on_seams, retry: mode == Mode::Inside,
         };
         if let Err(error) = relax_wall(mesh, &settings, &mut motion, relax, progress) {
             mesh.set_points(x0);
             return Err(error);
+        }
+        if mode == Mode::Inside {
+            // where the points held back got to: on the surface, or as near as the cells let them
+            let held: Vec<usize> = (0..np).filter(|&p| s[p] < 0.999 && target[p].is_some()).collect();
+            for p in held {
+                let x = mesh.points()[p];
+                let place = match on_seams.get(&p) {
+                    Some(at) if at.along.is_some() => seams[&at.line].nearest(x, reach[p], 0.0),
+                    Some(_) => target[p],
+                    None => nears[patch_of[p]].find(x, reach[p]),
+                };
+                if let Some(q) = place {
+                    target[p] = Some(q);
+                    if norm(sub(q, x)) <= 1e-6 * reach[p] {
+                        s[p] = 1.0;
+                    }
+                }
+            }
         }
     }
     if !clean {

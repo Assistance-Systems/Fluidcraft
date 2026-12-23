@@ -257,3 +257,82 @@ fn a_volume_no_cell_fits_in_is_an_error() {
         other => panic!("{:?}", other.map(|m| m.mesh.n_cells())),
     }
 }
+
+/// The tilt of a pipe in the xy plane and a little out of it, so that no wall lies along an axis.
+fn tilted(deg: f64) -> V3 {
+    let (s, c) = deg.to_radians().sin_cos();
+    let v = [c, s, 0.4 * s];
+    scale(v, 1.0 / norm(v))
+}
+
+/// Cells of the stepped mesh with walls on two opposite sides, and wall faces of one cell with less
+/// than `share` of their outline along other wall faces.
+fn steps(m: &PolyMesh, wall: &str, share: f64) -> (usize, usize) {
+    let p = m.patch(wall).unwrap();
+    let edges = |f: usize| {
+        let v = m.face(f);
+        (0..v.len()).map(|k| (v[k].min(v[(k + 1) % v.len()]), v[k].max(v[(k + 1) % v.len()]))).collect::<Vec<_>>()
+    };
+    let mut on_edge: std::collections::HashMap<(usize, usize), Vec<usize>> = Default::default();
+    let mut of_cell: std::collections::HashMap<usize, Vec<usize>> = Default::default();
+    for f in p.faces() {
+        for e in edges(f) {
+            on_edge.entry(e).or_default().push(f);
+        }
+        of_cell.entry(m.owner()[f]).or_default().push(f);
+    }
+    let axis = |f: usize| {
+        let s = m.face_areas()[f];
+        let a = (0..3).max_by(|&i, &j| s[i].abs().total_cmp(&s[j].abs())).unwrap();
+        (a, s[a] > 0.0)
+    };
+    let studs = of_cell.values().filter(|fs| fs.iter().any(|&f| fs.iter().any(|&g| axis(f).0 == axis(g).0 && axis(f).1 != axis(g).1))).count();
+    let tongues = of_cell
+        .values()
+        .filter(|fs| {
+            let rim: Vec<_> = fs.iter().flat_map(|&f| edges(f)).filter(|e| on_edge[e].iter().filter(|f| fs.contains(f)).count() == 1).collect();
+            let own = rim.iter().filter(|e| on_edge[*e].len() > 1).count();
+            own > 0 && (own as f64) < share * rim.len() as f64
+        })
+        .count();
+    (studs, tongues)
+}
+
+#[test]
+fn the_steps_of_a_tilted_pipe_can_be_snapped() {
+    let (r, length, n) = (0.05, 0.2, 48);
+    for deg in [0.0, 5.0, 12.5, 25.0, 35.0, 45.0] {
+        let [wall, inlet, outlet] = tube([0.0; 3], tilted(deg), length, 8, round(r, n));
+        let s = spec(&[vec![("wall", wall), ("inlet", inlet), ("outlet", outlet)]], 0.1 / 16.0);
+        let m = generate(&s).unwrap().mesh;
+        assert_eq!(steps(&m, "wall", 0.3), (0, 0), "studs and tongues of the wall at {deg}°");
+        // (steps of a sixteenth of the diameter: a straight pipe's are 3.7 % too large)
+        let whole = polygon(r, n) * length;
+        assert!((check(&m).volume / whole - 1.0).abs() < 0.05, "{} of {whole} m³ at {deg}°", check(&m).volume);
+        let q = check(&snapped(&s, &m));
+        assert_eq!((q.n_negative_volumes, q.n_bad_cells), (0, 0), "{q:?} at {deg}°");
+        assert!((q.volume / whole - 1.0).abs() < 0.01, "{} of {whole} m³ at {deg}°", q.volume);
+    }
+}
+
+#[test]
+fn a_slot_one_cell_wide_and_a_plate_thinner_than_a_cell_stay() {
+    let x = [1.0, 0.0, 0.0];
+    let section = |w: f64, h: f64| move |a: V3, b: V3| [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].map(|(x, y)| add(scale(a, w * x), scale(b, h * y))).to_vec();
+    // walls on two opposite sides of every cell
+    let [wall, inlet, outlet] = tube([0.0; 3], x, 0.3, 5, section(0.1, 0.009));
+    let mut s = spec(&[vec![("wall", wall), ("inlet", inlet), ("outlet", outlet)]], 0.01);
+    s.root = Some([30, 10, 1]);
+    let m = generate(&s).unwrap().mesh;
+    assert_eq!((m.n_cells(), m.patch("inlet").unwrap().len, m.patch("wall").unwrap().len), (300, 10, 660));
+    // a splitter plate 4 mm thick along a duct, with one layer of cell centres in it
+    let [wall, inlet, outlet] = tube([0.0; 3], x, 0.3, 5, section(0.1, 0.09));
+    let mut s = spec(&[vec![("wall", wall), ("inlet", inlet), ("outlet", outlet)]], 0.01);
+    s.root = Some([30, 10, 9]);
+    let whole = generate(&s).unwrap().mesh.n_cells();
+    let [side, front, back] = tube([0.1, 0.0, 0.0], x, 0.1, 5, section(0.08, 0.004));
+    s.surfaces.push(Surface { name: "plate".into(), triangles: [side, front, back].concat(), size: None, remove_inside: true });
+    let m = generate(&s).unwrap().mesh;
+    let plate = m.patch("plate").map_or(0, |p| p.len);
+    assert!(whole == 2700 && whole - m.n_cells() == 80 && plate > 160, "{whole} cells, {} with the plate, which has {plate} faces", m.n_cells());
+}
