@@ -75,7 +75,8 @@ fn section(ui: &mut egui::Ui, title: &str) {
 pub fn show(ui: &mut egui::Ui, app_icon: egui::TextureId, forms: &[Form], examples: &[Example], recent: &RecentCases, recovered: &[(String, String)], has_case: bool, last_error: Option<&str>) -> Option<StartAct> {
     let mut act = None;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        let width = ui.available_width().min(840.0);
+        // three examples to a row, where the window has room for them
+        let width = ui.available_width().min(880.0);
         let pad = ((ui.available_width() - width) / 2.0).max(0.0);
         ui.horizontal_top(|ui| {
             ui.add_space(pad);
@@ -252,6 +253,9 @@ mod tests {
             let mut tops: Vec<i32> = texts.iter().filter(|t| t.0.starts_with("Example ")).map(|t| t.1.y as i32).collect();
             tops.dedup();
             assert!(tops.len() > 1 && tops.windows(2).all(|t| (200..300).contains(&(t[1] - t[0]))), "{wide} wide: {tops:?}");
+            // the package's three examples fill one row of a window of ordinary size
+            let first = texts.iter().filter(|t| t.0.starts_with("Example ") && t.1.y as i32 == tops[0]).count();
+            assert!(wide < 1440.0 || first == 3, "{wide} wide: {first} in the first row");
             // a case of one's own is started or opened above them, without scrolling
             for b in ["New case…", "Open case…"] {
                 assert!(top(&texts, b) < tops[0] as f32, "{wide} wide: {b}, the examples from {}", tops[0]);
