@@ -24,6 +24,7 @@ mod porous;
 mod reactions;
 mod roughness;
 pub(crate) mod settling;
+mod vegetation;
 
 /// Free length of the lattice Boltzmann tunnel in frontal sizes towards −X, +X and the other
 /// sides, when it sizes its tunnel itself ([`fluidcraft::tunnel::extents`]).
@@ -270,6 +271,7 @@ pub fn facts(case: &Case, part: Option<[f64; 3]>, run: Option<RunFacts>, study: 
         eulerian: phys.and_then(|p| eulerian::eulerian_facts(&c, p, part)),
         stream: stream_of(&c),
         porous: porous::porous_facts(&c, part),
+        vegetation: vegetation::vegetation_facts(&c, part),
         rotation: fluidcraft_advisor::RotationFacts::of(&c.setup).map(|r| r.ending(run_end(&c, phys))),
         roughness: fluidcraft_advisor::RoughnessFacts::of(&c.setup),
         load_parts: load_part_facts(&c),
@@ -809,6 +811,7 @@ fn surface_zone_facts(c: &Case, region: Option<&fluidcraft_case::setup::Region>)
             let kind = match z.model {
                 ZoneModel::Porous(_) => SurfaceZoneKind::Porous,
                 ZoneModel::Net(_) => SurfaceZoneKind::Net,
+                ZoneModel::Vegetation(_) => SurfaceZoneKind::Vegetation,
                 ZoneModel::ActuatorDisk(_) => SurfaceZoneKind::Disk,
                 ZoneModel::Fan(_) => SurfaceZoneKind::Fan,
                 // a rotating zone is the rotating-machinery rules'; an actuator line is refused in

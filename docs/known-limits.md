@@ -103,6 +103,10 @@ have to find them by trial. Each one is checked against the code or the docs of 
   for the pressure-based finite-volume solver. One that changes with time runs on the CPU, and so do
   total pressures and scalars. The other solvers take one value for each boundary, and the case check
   says so.
+* [Trees and other vegetation](models/vegetation.md) act in the pressure-based finite-volume solver, on the
+  CPU. The lattice Boltzmann and density-based solvers leave them out, and the advisor says so. The sun
+  shines through the crowns, the vapour the leaves give off is not followed, and the leaves do not fold in
+  a strong wind.
 * The macOS packages are built by the release workflow, are not notarised and are less tested than
   the Windows one; treat them as untested. Windows x64 is the main platform; Linux is less tested.
 

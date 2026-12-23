@@ -375,7 +375,7 @@ pub fn cpu_only(case: &Case) -> Option<String> {
         (p.energy.is_some() && !gas, "heat in a flow of constant density"),
         (gas && p.gravity.is_some(), "gravity in a compressible gas"),
         (!p.density.is_constant() && !gas, "a density that varies"),
-        (!region.zones.is_empty(), "physics zones (porous media, propeller disks, fans, rotating zones)"),
+        (!region.zones.is_empty(), "physics zones (porous media, trees, propeller disks, fans, rotating zones)"),
         (!region.interfaces.is_empty(), "mesh interfaces"),
         (region.periodic.iter().any(turned), "periodic pairs that are turned"),
         (surface && !region.periodic.is_empty(), "periodic pairs with a free surface"),

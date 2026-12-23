@@ -19,6 +19,7 @@
 //! | [`periodic`] | periodic pairs and mesh interfaces of a region: surfaces joined to each other instead of carrying a boundary |
 //! | [`mixing`] | mixing planes: mesh interfaces between a rotating and a stationary blade row that pass circumferential averages in bands (steady rotor–stator runs) |
 //! | [`porous`] | formulas of porous media and nets: Ergun's packed bed, the fit of measured pressure drops, net solidity, screen models |
+//! | [`vegetation`] | trees, hedges and other plants in the wind: leaf area density and drag by plant, the leaves over the height, the turbulence plants make, the heat they take from the air |
 //! | [`rotation`] | rotating walls (about an axis, or with a rotating zone) and how a rotating zone is solved (frozen rotor, sliding mesh) |
 //! | [`fire`] | fires as heat and smoke sources: shape, heat release rate (constant, t-squared, table), fuel presets with their yields, the radiative fraction, the products' mass balance; fire-safety correlations (D*, flame height, McCaffrey's plume, visibility, FED, smoke layer height) |
 //! | [`ventilation`] | ventilation and indoor climate: age of air, air change effectiveness, contaminant removal, thermal comfort (PMV, PPD, draught), humidity and the occupied zone; the comfort and moist-air equations in [`comfort`] |
@@ -125,6 +126,7 @@ pub mod table;
 pub mod thermal;
 pub mod turbulence_options;
 pub mod units;
+pub mod vegetation;
 pub mod ventilation;
 pub mod profile;
 pub mod given;

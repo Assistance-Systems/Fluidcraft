@@ -145,6 +145,7 @@ use crate::ops;
 use crate::solve;
 use crate::{grad, FvMesh, V3};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 /// A0 of C_μ (Shih et al. 1995 and STAR-CCM+; Fluent uses 4.04).
 pub const A0: f64 = 4.0;
@@ -181,6 +182,8 @@ pub struct RealizableKEpsilon {
     pub alpha: f64,
     /// Residuals of the last k and ε solves.
     pub residuals: [f64; 2],
+    /// The plants that make and break up turbulence ([`RansModel::set_canopies`]).
+    pub canopies: Vec<Arc<crate::vegetation::Canopy>>,
 }
 
 impl RealizableKEpsilon {
@@ -212,6 +215,7 @@ impl RealizableKEpsilon {
             lambda: vec![1.0; n],
             alpha: 0.7,
             residuals: [0.0; 2],
+            canopies: vec![],
         }
     }
 }
@@ -279,6 +283,9 @@ impl RansModel for RealizableKEpsilon {
             sp_k[c] = d;
             su_k[c] += d * k - e;
         }
+        for p in &self.canopies {
+            p.add_k(flow.u, &mut su_k, &mut sp_k);
+        }
         let rk = solve_transport(flow, &mut self.k, &gk, &gam_kf, &su_k, &sp_k, self.alpha, None, K_FLOOR);
 
         // Two layers, from the new k.
@@ -323,6 +330,9 @@ impl RansModel for RealizableKEpsilon {
             su[c] = C1_MIN.max(eta / (eta + 5.0)) * s * e;
             sp[c] = C2 * e / (k + (nu * e).sqrt());
         }
+        for p in &self.canopies {
+            p.add_epsilon(flow.u, &self.k.cells, &self.epsilon.cells, &mut su, &mut sp);
+        }
         let blend_to = two_layer.then_some((lambda.as_slice(), eps_2l.as_slice()));
         let re = solve_blended(
             flow,
@@ -353,6 +363,11 @@ impl RansModel for RealizableKEpsilon {
 
     fn nut_mut(&mut self) -> &mut Vec<f64> {
         &mut self.nut
+    }
+
+    fn set_canopies(&mut self, canopies: Vec<Arc<crate::vegetation::Canopy>>) -> bool {
+        self.canopies = canopies;
+        true
     }
 
     fn residuals(&self) -> [f64; 2] {

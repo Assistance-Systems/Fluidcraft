@@ -1023,6 +1023,55 @@ pub const CATALOG: &[RuleInfo] = &[
         source: "Ansys Fluent User's Guide (solution strategies for porous media: the resistance as a momentum source, a good initial guess of the pressure drop)",
     },
     RuleInfo {
+        id: "bp.vegetation.solver",
+        category: Category::Physics,
+        title: "Trees the solver leaves out",
+        why: "Trees, hedges and other vegetation act on the wind through sources in the momentum, turbulence and energy equations of the pressure-based finite-volume solver, in single-phase runs and in free-surface runs. The lattice Boltzmann tunnel and the density-based solver do not have them yet, so in their runs the wind blows through the zone as if nothing stood there.",
+        source: "FluidCraft (the pressure-based finite-volume solver builds the zones, fv/src/vegetation.rs; the other solvers do not read them)",
+    },
+    RuleInfo {
+        id: "bp.vegetation.room",
+        category: Category::Domain,
+        title: "Trees close to the inlet, a side or the top",
+        why: "Most of the wind that meets a tree or a shelter belt turns aside and passes it. An inlet close in front holds the wind straight, and sides or a top close by squeeze it, so more of it blows through the leaves than would in the open. A shelter belt in front of a house took 21 % more force with two heights to the inlet, the sides and the top, 12 % with three, 7 % with four and 4 % with five, and the house behind it felt 36, 17, 9 and 5 % more drag. A wind tunnel sizes itself for the parts in it, not for the trees around them: there it was 40 %. The advice asks for four times the plants' size (their height, or their width across the wind when that is less), and its fix gives five.",
+        source: "COST Action 732 (Franke et al., 2007): five heights before, beside and above a building; FluidCraft numerics, measured on a shelter belt and a tree (docs/models/vegetation.md)",
+    },
+    RuleInfo {
+        id: "bp.vegetation.cells_across",
+        category: Category::Mesh,
+        title: "Too few cells across a crown",
+        why: "The mesh does not follow the crowns: each cell takes the leaves of the part it covers, so a tree keeps its leaf area on any mesh. The wind that turns past the crown and closes behind it still needs cells to do it in. With four cells across a round crown its drag lies within a few per cent of a much finer mesh's for an open crown, and within about a tenth for a dense one; with two cells it can miss by a quarter.",
+        source: "FluidCraft numerics, measured on a cylinder of leaves in a uniform wind (docs/models/vegetation.md)",
+    },
+    RuleInfo {
+        id: "bp.vegetation.turbulence",
+        category: Category::Physics,
+        title: "Trees with a turbulence model that takes only their drag",
+        why: "The wakes of leaves and branches turn the work of the wind into turbulence, and the large eddies break up on them. That turbulence mixes the wind back into the lee of a tree and carries fumes out of a street. The k-ε and k-ω models have terms for it. Spalart–Allmaras carries no turbulence energy to add it to, and the Reynolds stress and elliptic-blending models would need terms of their own, so with them the plants only hold the wind back. A large-eddy or detached-eddy simulation makes the crowns' eddies itself.",
+        source: "Green (1992), PHOENICS J. Comput. Fluid Dyn. Appl. 5, 294–312; Katul, Mahrt, Poggi & Sanz (2004), One- and two-equation models for canopy turbulence, Boundary-Layer Meteorol. 113, 81–109",
+    },
+    RuleInfo {
+        id: "bp.vegetation.leaf_area",
+        category: Category::Physics,
+        title: "More leaves than trees carry",
+        why: "The leaf area index, the one-sided area of the leaves over each square metre of ground, is about 2 to 10 in forests and crops. The leaf area density is that index over the height of the crown, so a density that fits a small street tree, about 1 m²/m³, gives a tall one several times too many leaves, and the wind goes round it as round a wall.",
+        source: "Katul, Mahrt, Poggi & Sanz (2004), Boundary-Layer Meteorol. 113, 81–109 (eight canopies with leaf area indices of 2 to 10); Majumdar et al. (2024), The drag length is key to quantifying tree canopy drag, arXiv:2411.01570",
+    },
+    RuleInfo {
+        id: "bp.vegetation.drag",
+        category: Category::Physics,
+        title: "A drag coefficient of the leaves given with the ½",
+        why: "Studies of plants in the wind write the drag per volume as ρ C_d a u², without the ½ of other drag coefficients, and find C_d from 0.1 to 0.3. A coefficient taken from a text that writes ½ ρ C_d a u² is twice as large and doubles the drag here.",
+        source: "Majumdar et al. (2024), The drag length is key to quantifying tree canopy drag, arXiv:2411.01570 (Table A.2: 0.13 to 0.2 in forests)",
+    },
+    RuleInfo {
+        id: "bp.vegetation.cooling",
+        category: Category::Physics,
+        title: "Trees that cool more than the sun heats",
+        why: "Leaves cool the air by turning water into vapour, with heat from the sun and from the air. On a clear summer day the sun gives about 1000 W to each square metre of ground at noon, so a crown that takes more than that from the air over each square metre has a cooling set too high. The setting is per cubic metre of the zone: simulations of street trees take 250 to 350 W/m³ over crowns a few metres high.",
+        source: "Gromke et al. (2015), CFD analysis of transpirational cooling by vegetation, Build. Environ. 83, 11–26",
+    },
+    RuleInfo {
         id: "bp.phase_change.time_step",
         category: Category::Time,
         title: "Time step against the melt front's speed",
@@ -1939,6 +1988,7 @@ pub fn all(f: &Facts) -> Vec<Issue> {
     crate::properties::rules(f, &mut v);
     periodic(f, &mut v);
     crate::porous::rules(f, &mut v);
+    crate::vegetation::rules(f, &mut v);
     crate::phase_change::rules(f, &mut v);
     cht(f, &mut v);
     particles(f, &mut v);

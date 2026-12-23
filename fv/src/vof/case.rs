@@ -483,7 +483,8 @@ fn build(
             }
         }
     }
-    // physics zones (porous media, nets, propeller disks, fans) in the fluids as they start
+    // physics zones (porous media, nets, vegetation, propeller disks, fans) in the fluids as they
+    // start
     let zone_fluids: Vec<super::zones::ZoneFluid> = match &s.multiphase {
         Some(mp) => mp.fluids.iter().map(|f| super::zones::ZoneFluid { name: f.name.clone(), rho: f.rho, mu: f.mu }).collect(),
         None => vec![
@@ -520,6 +521,10 @@ fn build(
         Some(note) => Some(note),
         None => super::scale_case::attach(&mut s, reg, phys, &bcs, &inlet_turbulence, nu, &pnode)?,
     };
+    // the turbulence that plants make and break up
+    if let Some(z) = s.zones.as_mut() {
+        z.join_turbulence(s.turbulence.as_mut());
+    }
     let patches = s.m.mesh.patches().len();
     let mut run = FreeSurfaceRun::new(s, TimeStepControl::default());
     run.sliding = sliding.map(|z| super::sliding::VofSliding::new(z, patches));

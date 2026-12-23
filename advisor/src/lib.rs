@@ -61,6 +61,7 @@ mod free_surface_scale;
 mod gas;
 mod turbulence_options;
 mod viscous_stress;
+mod vegetation;
 mod ventilation;
 mod vof;
 mod wall_layers;
@@ -96,6 +97,7 @@ pub use gas::GasFacts;
 pub use unvalidated::{Validation, FAMILIES as UNVALIDATED_FAMILIES};
 pub use turbulence_options::TurbulenceOptionFacts;
 pub use viscous_stress::ViscousStressFacts;
+pub use vegetation::{takes_the_terms, RoomFacts, VegetationFacts};
 pub use ventilation::VentilationFacts;
 pub use vof::{SurfaceTensionFacts, SurfaceZoneFacts, SurfaceZoneKind};
 

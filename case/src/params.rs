@@ -1576,6 +1576,9 @@ pub fn field_dim(node: &str, field: &str) -> Option<Dim> {
             | "length_scale"
             | "reference_length",
         ) => Dim::LENGTH,
+        // plants in the wind: leaf area per volume of crown, and heat taken per volume
+        ("regions", "leaf_area_density") => Dim::PER_LENGTH,
+        ("regions", "cooling") => Dim::POWER_DENSITY,
         // cavitation: absolute pressures and the reference speed
         (_, "vapour_pressure" | "reference_pressure") => Dim::PRESSURE,
         (_, "reference_speed") => Dim::VELOCITY,

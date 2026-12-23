@@ -53,6 +53,22 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
   temperature and the step in temperature across each joint, and advice (`bp.cht.perfect_contact`) says when
   two parts touch without a contact given. Resistances in series come out exact (`fv-cht-contact`). See
   [Conjugate heat transfer](docs/models/conjugate-heat-transfer.md#solids-that-touch).
+- **Trees, hedges, forests and reeds in the wind.** **+ Add to the set-up** > **Physics zones** > **New zone** >
+  **Tree**, **Hedge** or **Forest or shelter belt**, and pick the plant. Nothing is meshed: the leaves hold the wind back,
+  turn part of its work into turbulence (in the k-ε and k-ω models) and can cool the air. Six kinds of plant bring a leaf
+  area density and a drag coefficient from published measurements, which you can set yourself, along with the
+  leaves over the height and the constants of the turbulence. A crown keeps its leaf area on a coarse mesh,
+  because each cell takes the leaves of the part of it that the crown covers. The run reports the force on each
+  tree and the speed among its leaves, plants work in free-surface runs too (reeds, kelp), and advice
+  (`bp.vegetation.*`) speaks up about too few cells, too little room around the trees, a solver or a turbulence
+  model that leaves them out and numbers that do not fit a plant. The wind in a deep forest comes within 0.14 % of the exact solution
+  (`fv-vegetation-canopy`). See [Trees and other vegetation in the wind](docs/models/vegetation.md).
+- **Physics zones in the 3D views.** The geometry scene draws the trees, fans, propellers, porous media and
+  rotating frames in outline; click one to select it. Right-click a zone > **Show in scene** puts its shape,
+  see-through, into a picture of the flow, and the scene editor lists the zones beside the derived parts.
+  `scene.add_displayer` and the `highlight` of `scene.render` take them by name.
+- **Physics zones in a wind tunnel, from Studio.** **+ Add to the set-up** offers porous media, fans, propellers,
+  nets and trees for a wind tunnel with a finite-volume solver too. Before, that took a command.
 - **A condition for the outside of a solid** (**Where nothing touches it**, `solid.outside`): convection, a
   temperature or a heat flux wherever neither the fluid nor another solid touches it, such as the outer side
   of a pipe with the flow inside it. Without one no heat crosses there, as before.
@@ -108,6 +124,8 @@ From a part to an answer in fewer steps, on the finite-volume solver that Studio
 - **Pictures no longer show speeds that no cell has.** In a cell squeezed thin at a wall, the value at its corners could end far outside those around it. The first picture of a car in a wind of 30 m/s had a scale up to 6200 m/s, and so was one flat blue, while no cell was above 39. Probes, streamlines and exported tables near walls used the same values. y⁺ on a surface now stays within what the cells there have; it could read three times too high.
 - What a run says about the first cells at the wall goes by the parts, not by the road under them. A moving road has cells as large as the air around it and no layer to make thinner, and it alone could give a car's run "make the first prism layer thinner".
 - **`--help` after a command shows that command's options.** `fluidcraft validate sphere --help` started the calculation instead, `fluidcraft run case.fluidcraft.toml --help` the run, and `fluidcraft tunnel --help` looked for a part of that name. The help on `tunnel` now has the units of its options too.
+- Physics zones stay in a wind tunnel when its speed, fluid or part changes. Porous media, fans, propellers and
+  nets that a command had put there vanished without a word.
 
 ## [0.13.0] – 2026-12-22
 

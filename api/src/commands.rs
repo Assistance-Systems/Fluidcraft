@@ -968,7 +968,7 @@ pub fn registry() -> &'static [CommandSpec] {
                 "Values of any field on a derived part from the run's live or saved fields: along a line probe (distance, position, value: data for a plot), at a point probe, or on a surface part (area, area-weighted mean, min, max).",
                 part_probe,
             ),
-            cmd("scene.render", true, "A picture of a field scene (its sections, surfaces, isosurfaces, streamlines and arrows, coloured by any field) from the run's live or saved fields, or of the velocity magnitude on a mid plane of the tunnel, as PNG. Before any run a field scene is drawn from the finite-volume solver's mesh (made now when it is not generated), whose fields are its cell volume and quality (Cell volume, Cell size, Non-orthogonality, Skewness, Volume change, Aspect ratio), so a threshold on them shows the bad cells; `before_run` says so. `highlight` shows boundaries, parts or derived parts in the pick colour, as Studio shows what is selected.", scene_render),
+            cmd("scene.render", true, "A picture of a field scene (its sections, surfaces, isosurfaces, streamlines and arrows, coloured by any field) from the run's live or saved fields, or of the velocity magnitude on a mid plane of the tunnel, as PNG. Before any run a field scene is drawn from the finite-volume solver's mesh (made now when it is not generated), whose fields are its cell volume and quality (Cell volume, Cell size, Non-orthogonality, Skewness, Volume change, Aspect ratio), so a threshold on them shows the bad cells; `before_run` says so. `highlight` shows boundaries, parts, derived parts or physics zones in the pick colour, as Studio shows what is selected.", scene_render),
             cmd(
                 "scene.pick",
                 true,
@@ -978,7 +978,7 @@ pub fn registry() -> &'static [CommandSpec] {
             cmd(
                 "scene.add_displayer",
                 false,
-                "Show in scene: add a surfaces displayer to a field scene that shows boundaries, parts or derived parts, by name or tree path (\"regions/Fluid/Hull\", \"geometry/Hull\", \"derived_parts/Plane 1\"), or surfaces as the setup names them (\"Hull/*\", \"domain/x-\"): one displayer for all of them, named after them. It is coloured like the scene's first displayer, sharing its colour bar when both span the same values, unless color_by says how (by pressure in a scene without displayers). A boundary shows the surfaces it covers, as the finite-volume mesh names them; a lattice run draws the part whole, so there a boundary or part on it shows all of the part, and the sides of the domain cannot be shown. Studio's right-click > Show in scene does this, and its New scene adds a scene of its own with scene.add; node.actions gives both with their parameters. Scenes can change while a case runs.",
+                "Show in scene: add a surfaces displayer to a field scene that shows boundaries, parts, derived parts or physics zones (a tree's crown, a propeller disk), by name or tree path (\"regions/Fluid/Hull\", \"geometry/Hull\", \"derived_parts/Plane 1\", \"regions/Fluid/zones/Fan\"), or surfaces as the setup names them (\"Hull/*\", \"domain/x-\"): one displayer for all of them, named after them. It is coloured like the scene's first displayer, sharing its colour bar when both span the same values, unless color_by says how (by pressure in a scene without displayers). A boundary shows the surfaces it covers, as the finite-volume mesh names them; a lattice run draws the part whole, so there a boundary or part on it shows all of the part, and the sides of the domain cannot be shown. Studio's right-click > Show in scene does this, and its New scene adds a scene of its own with scene.add; node.actions gives both with their parameters. Scenes can change while a case runs.",
                 scene_add_displayer,
             ),
             cmd(
@@ -5056,8 +5056,8 @@ pub struct Render {
     /// The time step of those saved fields (results.fields lists them); the last saved when absent.
     pub step: Option<u64>,
     /// Highlight these in a field scene in the pick colour (pink, see-through, outlined), as
-    /// Studio shows what is selected in its tree: boundaries, parts, regions or derived parts by
-    /// name, or surfaces as the setup names them ("Hull/deck", "Hull/*", "domain/x-").
+    /// Studio shows what is selected in its tree: boundaries, parts, regions, derived parts or
+    /// physics zones by name, or surfaces as the setup names them ("Hull/deck", "Hull/*", "domain/x-").
     pub highlight: Option<Vec<String>>,
 }
 
@@ -5438,9 +5438,9 @@ fn scene_pick(s: &mut Session, p: ScenePick) -> Result<Output, ApiError> {
 pub struct SceneAddDisplayer {
     /// The field scene, by name.
     pub scene: String,
-    /// What it shows, all in one displayer: boundaries, parts or derived parts by name or by tree
-    /// path ("regions/Fluid/Hull", "geometry/Hull", "geometry/parts/Wing", "derived_parts/Plane
-    /// 1"), or surfaces as the setup names them ("Hull/deck", "Hull/*", "domain/x-").
+    /// What it shows, all in one displayer: boundaries, parts, derived parts or physics zones by
+    /// name or by tree path ("regions/Fluid/Hull", "geometry/Hull", "geometry/parts/Wing",
+    /// "derived_parts/Plane 1", "regions/Fluid/zones/Fan"), or surfaces as the setup names them ("Hull/deck", "Hull/*", "domain/x-").
     pub parts: Vec<String>,
     /// How it is coloured: one colour or a field through a colour scale, as a displayer's `color`
     /// in scene.add. Default: like the scene's first displayer.

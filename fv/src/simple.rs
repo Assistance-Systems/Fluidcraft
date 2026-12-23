@@ -533,9 +533,10 @@ impl Simple {
         no(!self.outlets.targets.is_empty(), "an outlet with a target flow");
         no(!self.scalars.is_empty() && !gas, "transported scalars");
         no(self.buoyancy.is_some(), "buoyancy");
-        for src in self.sources.iter().filter(|s| s.uniform_force().is_none()) {
-            no(true, &format!("the momentum source {} (the device has the fixed pressure gradient of a periodic channel only)", src.name()));
-        }
+        // one reason for all of them: a street has a source for each of its trees
+        let sources: Vec<&str> = self.sources.iter().filter(|s| s.uniform_force().is_none()).map(|s| s.name()).collect();
+        let many = if sources.len() > 1 { "s" } else { "" };
+        no(!sources.is_empty(), &format!("the momentum source{many} {} (the device has the fixed pressure gradient of a periodic channel only)", sources.join(", ")));
         if let Some(c) = self.m.mesh.coupled() {
             no(c.faces().iter().any(|f| !f.derived), "non-conformal mesh interfaces (only periodic pairs are on the device)");
             no(c.rotates(), "a rotational periodic pair (only translational pairs are on the device)");
@@ -609,7 +610,7 @@ impl Simple {
             no(sc.flux_in.iter().any(|f| f.is_some()), "a given heat flux on the gas's temperature (values and zero gradients are on the device)");
             no(sc.robin.iter().any(|f| f.is_some()), "a convective heat transfer condition on the gas's temperature");
             no(sc.backflow.iter().any(|f| f.is_some()), "a backflow temperature on an outlet");
-            no(sc.cell_source.is_some() || sc.linear_source.is_some() || sc.solved_elsewhere || sc.first_order_time, "a temperature source set from outside, or a temperature that steps in time by Euler's formula");
+            no(sc.cell_source.is_some() || sc.zone_source.is_some() || sc.linear_source.is_some() || sc.solved_elsewhere || sc.first_order_time, "a temperature source set from outside, or a temperature that steps in time by Euler's formula");
         }
         v
     }

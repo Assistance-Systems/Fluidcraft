@@ -4,7 +4,7 @@
 Which cases have been run, with what result, and which need a new run because the code they
 depend on has changed since. The full history is `results/validation_runs.jsonl`.
 
-**229 cases: 0 up to date, 225 stale, 4 never run.**
+**230 cases: 0 up to date, 225 stale, 5 never run.**
 
 *Up to date*: the source of the crates the case uses and its own folder are byte for byte what they were at the last recorded run. *Stale*: something changed since, so run it again (`cargo xtask status --run`). The "Declared" column is the status the case claims in its case.toml; "Last run" is the ledger.
 
@@ -158,6 +158,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | fv-transition-plate | transition-plate | finite volume | partial | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | fv-u-bend | u-bend | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-utrc-turbine-stage | utrc-turbine-stage | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
+| fv-vegetation-canopy | vegetation-canopy | finite volume | verified | never run |  |  |  |  |  |  |
 | fv-ventilation-annex20 | ventilation-annex20 | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-ventilation-displacement-office | ventilation-displacement-office | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:08:10 | 4b3ad45+ | vm |
 | fv-ventilation-tracer-decay | ventilation-tracer-decay | finite volume | not validated | STALE | PASS | quick | 0.12.0 | 2026-12-20 17:09:47 | 4b3ad45+ | vm |
@@ -240,7 +241,7 @@ depend on has changed since. The full history is `results/validation_runs.jsonl`
 | vof-wedge-drop | wedge-drop | finite volume, free surface (VOF) | partial | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 | waves-theory | theory | wave solver | verified | STALE | PASS | quick | 0.12.0 | 2026-12-20 19:14:30 | 9e4ee3d+ | vm |
 
-## Phenomena checked by more than one case (7 of 214)
+## Phenomena checked by more than one case (7 of 215)
 
 The same physical problem validated with different solvers, models or set-ups. When code under one of them changes, compare the others.
 

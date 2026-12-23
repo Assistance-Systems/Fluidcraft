@@ -1431,6 +1431,7 @@ fn setup_object(case: &Case, path: &str, kind: SetupKind, name: &str, region: Op
                 v.push(NodeAction::kind("Add a mooring line").items(mooring_lines(s, b)).hint("A line that holds the body to an anchor: a catenary of chain, a spring or a taut line").locked(busy));
             }
         }
+        SetupKind::Zone => v.push(show_in_scene(case, path)),
         _ => {}
     }
     v

@@ -73,6 +73,9 @@ pub struct Facts {
     /// The porous zones and nets of the region.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub porous: Vec<crate::PorousFacts>,
+    /// Trees and other vegetation of the region.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vegetation: Vec<crate::VegetationFacts>,
     /// Rotating zones (frozen rotor) and the walls that turn.
     #[serde(default)]
     pub rotation: Option<crate::RotationFacts>,

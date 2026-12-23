@@ -32,6 +32,8 @@
 //! * [`combustion`] – reactions in the gas mixture: rates (finite rate, eddy dissipation),
 //!   species and heat sources with the mixture's own specific heat, ignition zones
 //! * [`blade_element`] – propeller disks whose thrust and torque come from their blade sections
+//! * [`vegetation`] – trees, hedges and other plants: their drag on the wind, the turbulence they
+//!   make and break up, the heat they take from the air
 //! * [`actuator_line`] – rotors as lines of blade-element forces that turn every time step
 //! * [`phase_change`] – solidification and melting (enthalpy–porosity): latent heat and the
 //!   Carman–Kozeny sink of the mushy zone
@@ -103,6 +105,7 @@ pub mod species;
 pub mod stats;
 pub mod turbulence;
 pub mod cores;
+pub mod vegetation;
 pub mod ventilation;
 pub mod viscosity;
 pub mod vof;

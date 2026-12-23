@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Properties of a region's physics zones (porous media, propeller disks, rotating frames,
-//! actuator lines): the zone's shape and its model's settings, each change a `zone.set` command.
+//! actuator lines, vegetation): the zone's shape and its model's settings, each change a `zone.set` command.
 //!
 //! The model's settings are shown from its JSON, so a model that gains a setting shows it here
 //! without a change to this panel; [`setting_label`] gives the known ones their words and units.
@@ -16,6 +16,7 @@ mod blades;
 mod curves;
 mod porous;
 mod refine;
+mod vegetation;
 
 /// The label (with its unit, if any) and the unit setting `key` of zone model `model` (its id) is
 /// typed in.
@@ -108,8 +109,13 @@ impl Panel<'_> {
             }
             me.refine_row(ui, &z);
             let Ok(Value::Object(m)) = serde_json::to_value(&z.model) else { return };
-            // porous zones and nets show some settings of their own (porous::porous_rows)
-            let own = |k: &str| matches!(z.model, ZoneModel::Porous(_) | ZoneModel::Net(_)) && porous::OWN_KEYS.contains(&k);
+            // porous zones and nets show some settings of their own (porous::porous_rows),
+            // vegetation all of them (vegetation::vegetation_rows)
+            let own = |k: &str| match z.model {
+                ZoneModel::Porous(_) | ZoneModel::Net(_) => porous::OWN_KEYS.contains(&k),
+                ZoneModel::Vegetation(_) => true,
+                _ => false,
+            };
             for (k, v) in m.iter().filter(|(k, _)| k.as_str() != "type" && !own(k) && curves::shown(&m, k) && blades::shown(&m, k)) {
                 let (label, unit, dim) = setting_label(z.model.id(), k);
                 let key = format!("model.{k}");
@@ -134,6 +140,7 @@ impl Panel<'_> {
             me.porous_rows(ui, region, &z);
             me.rotating_zone(ui, region, &z);
             me.blade_rows(ui, region, &z);
+            me.vegetation_rows(ui, region, &z);
             if let Some(p) = z.problem() {
                 text(ui, "", egui::RichText::new(p).color(crate::preflight::ERR));
             }
@@ -160,6 +167,8 @@ pub(super) fn zone_edit(s: &Setup, region: &str, name: &str, key: &str, new: Val
     } else if let Some(m) = porous::model_edit(&j["model"], key, &new) {
         j["model"] = m;
     } else if let Some(m) = blades::model_edit(&j["model"], key, &new) {
+        j["model"] = m;
+    } else if let Some(m) = vegetation::model_edit(&j["model"], key, &new) {
         j["model"] = m;
     } else if let Some(k) = key.strip_prefix("model.") {
         j["model"].get(k)?;

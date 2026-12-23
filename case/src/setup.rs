@@ -2524,6 +2524,39 @@ impl ZoneShape {
         }
     }
 
+    /// The area the shape covers seen along the unit vector `dir`, m²: its shadow on a plane
+    /// across `dir`.
+    pub fn shadow(&self, dir: [f64; 3]) -> f64 {
+        match self {
+            ZoneShape::Sphere { radius, .. } => std::f64::consts::PI * radius * radius,
+            ZoneShape::Box { min, max } => {
+                let s: [f64; 3] = std::array::from_fn(|a| max[a] - min[a]);
+                dir[0].abs() * s[1] * s[2] + dir[1].abs() * s[2] * s[0] + dir[2].abs() * s[0] * s[1]
+            }
+            ZoneShape::Cylinder { axis, radius, length, .. } => {
+                let c = unit(*axis).map_or(1.0, |a| dot(a, dir)).abs();
+                std::f64::consts::PI * radius * radius * c + 2.0 * radius * length * (1.0 - c * c).max(0.0).sqrt()
+            }
+        }
+    }
+
+    /// How far the shape reaches along the unit vector `dir`: the least and the greatest p·dir
+    /// (m) of its points.
+    pub fn extent(&self, dir: [f64; 3]) -> (f64, f64) {
+        match self {
+            ZoneShape::Sphere { centre, radius } => (dot(*centre, dir) - radius, dot(*centre, dir) + radius),
+            ZoneShape::Box { min, max } => (0..3).fold((0.0, 0.0), |(lo, hi), a| {
+                let (x, y) = (min[a] * dir[a], max[a] * dir[a]);
+                (lo + x.min(y), hi + x.max(y))
+            }),
+            ZoneShape::Cylinder { centre, axis, radius, length } => {
+                let c = unit(*axis).map_or(1.0, |a| dot(a, dir));
+                let h = 0.5 * length * c.abs() + radius * (1.0 - c * c).max(0.0).sqrt();
+                (dot(*centre, dir) - h, dot(*centre, dir) + h)
+            }
+        }
+    }
+
     /// The shape's bounding box (min, max), m.
     pub fn bounds(&self) -> ([f64; 3], [f64; 3]) {
         match self {
@@ -2580,8 +2613,8 @@ impl MeshZone {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ZoneRefine {
     /// By the zone's model ([`ZoneRefine::auto_rule`]): an eighth of the base size in a propeller
-    /// disk, a fan or an actuator line, a quarter in a rotating frame, none in a porous medium or
-    /// a net.
+    /// disk, a fan or an actuator line, a quarter in a rotating frame or in vegetation, none in a
+    /// porous medium or a net.
     #[default]
     Auto,
     /// No finer cells than the mesh makes there anyway.
@@ -2614,6 +2647,7 @@ impl ZoneRefine {
             M::Rotating(_) => (Some(0.25), "a quarter of the base size: the flow turning with the frame meets the still flow at its edge"),
             M::Porous(_) => (None, "none: a porous medium resists the flow evenly through its volume, which the mesh's own cells carry"),
             M::Net(_) => (None, "none: a net acts at its sides, so finer cells all through its volume would cost many cells for little"),
+            M::Vegetation(_) => (Some(0.25), "a quarter of the base size: the wind slows down on its way through the leaves and turns past their edge"),
         }
     }
 
@@ -4184,8 +4218,8 @@ impl Setup {
             let mut b = std::mem::take(&mut r.boundaries);
             kept |= rebuild(&mut b, was.map(|w| &w.boundaries).unwrap_or(&none), &f.boundaries, "boundary", &mut c);
             if r.provenance.rebuildable() {
-                // templates make no periodic pairs or interfaces: the ones you added stay
-                let fresh = Region { boundaries: ObjectList::default(), periodic: r.periodic.clone(), interfaces: r.interfaces.clone(), ..f.clone() };
+                // templates make no physics zones, periodic pairs or interfaces: the ones you added stay
+                let fresh = Region { boundaries: ObjectList::default(), zones: r.zones.clone(), periodic: r.periodic.clone(), interfaces: r.interfaces.clone(), ..f.clone() };
                 kept |= remake(r, &fresh, "region", &f.name, &mut c);
             } else if matches!(r.provenance, Provenance::UserModified { .. }) && was.is_some_and(|w| w.physics != f.physics || w.domain != f.domain) {
                 c.push(format!("region \"{}\" was changed by you, so it did not follow the template's new inputs; set what should follow with {} (value.list with changed_only shows what you changed from the template)", f.name, set_command("region")));
@@ -4574,6 +4608,7 @@ impl Setup {
             v.extend(crate::surface_tension::region_issues(self, r, &node));
             v.extend(crate::outlet::region_issues(r, &node));
             v.extend(crate::zones::free_surface_issues(r, self.physics.by_name(&r.physics).is_some_and(|c| c.free_surface()), &node));
+            v.extend(crate::vegetation::issues(r, self.physics.by_name(&r.physics), &node));
             let mut used = std::collections::HashSet::new();
             for b in r.boundaries.iter() {
                 let bn = node.child(&b.name);
@@ -5598,8 +5633,9 @@ pub enum SetupEdit {
     /// values of their old type, for a change back). One undo step.
     #[serde(rename = "boundary.copy_conditions", alias = "boundary.copy")]
     CopyBoundary { region: String, from: String, to: Vec<String> },
-    /// Add a physics zone to a region: a porous medium, a propeller disk or a rotating frame
-    /// in a sphere, box or cylinder. Its `refine` asks the automated mesh for finer cells in its
+    /// Add a physics zone to a region: a porous medium, a propeller disk, a rotating frame, or
+    /// trees and other plants (model {"type": "vegetation", "plant": "tree"}), in a sphere, box
+    /// or cylinder. Its `refine` asks the automated mesh for finer cells in its
     /// shape: "auto" (by its model, the default), "off", or {"size": m}.
     #[serde(rename = "zone.add")]
     AddZone { region: String, zone: crate::zones::PhysicsZone },
@@ -8451,6 +8487,25 @@ mod tests {
         let c = s.rebuild_from(&t30, &wind_tunnel("car.stl".into(), 1.0, 40.0, air));
         assert_eq!(c.len(), 1, "{c:?}");
         assert!(c[0].contains("Inlet"));
+    }
+
+    /// Physics zones are yours, never the template's: a tree or a fan put into a wind tunnel is
+    /// still there after the wind changed.
+    #[test]
+    fn rebuild_keeps_the_zones_you_added() {
+        let air = material("Air").unwrap();
+        let (t20, t30) = (wind_tunnel("house.stl".into(), 1.0, 20.0, air.clone()), wind_tunnel("house.stl".into(), 1.0, 30.0, air));
+        let mut s = t20.clone();
+        let tree: crate::zones::PhysicsZone = serde_json::from_value(serde_json::json!({
+            "name": "Tree", "shape": {"type": "sphere", "centre": [-20.0, 0.0, 6.0], "radius": 3.0}, "model": {"type": "vegetation"}
+        }))
+        .unwrap();
+        s.apply(SetupEdit::AddZone { region: "Tunnel".into(), zone: tree.clone() }).unwrap();
+        assert!(s.rebuild_from(&t20, &t30).is_empty());
+        let r = &s.regions.0[0];
+        assert_eq!(r.boundaries.by_name("Inlet").unwrap().kind, BoundaryKind::inlet(30.0, [1.0, 0.0, 0.0]), "the inlet follows");
+        assert_eq!(r.zones.0, [tree]);
+        assert!(r.provenance.rebuildable(), "the region is still the template's");
     }
 
     #[test]

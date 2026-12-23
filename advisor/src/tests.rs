@@ -1770,6 +1770,118 @@ fn surface_tension_wants_cells_across_its_radius_and_a_time_step_below_the_capil
     }
 }
 
+fn trees() -> VegetationFacts {
+    VegetationFacts {
+        region: "Street".into(),
+        zone: "Lime".into(),
+        physics: "Fluid".into(),
+        turbulence: Turbulence::KOmegaSst,
+        density: 1.0,
+        leaf_area_index: 4.0,
+        drag: 0.2,
+        makes_turbulence: true,
+        cooling: 0.0,
+        height: 6.0,
+        across: 6.0,
+        cell: Some(0.75),
+        room: None,
+        zone_json: serde_json::json!({"name": "Lime", "shape": {"type": "sphere", "centre": [0, 0, 6], "radius": 3}, "model": {"type": "vegetation"}}),
+        ignored_by: None,
+    }
+}
+
+#[test]
+fn vegetation_rules_speak_where_they_should() {
+    let found = |p: VegetationFacts| {
+        let mut f = fv(p.turbulence, 5.0);
+        f.vegetation = vec![p];
+        advise(&f).into_iter().filter(|i| i.rule.starts_with("bp.vegetation.")).collect::<Vec<_>>()
+    };
+    let one = |p: VegetationFacts, r: &str| {
+        let mut v = found(p);
+        assert_eq!(v.iter().map(|i| i.rule.as_str()).collect::<Vec<_>>(), [r]);
+        let i = v.remove(0);
+        assert_eq!(i.node.to_string(), "regions/Street/zones/Lime");
+        i
+    };
+    let zone = |i: &Issue| serde_json::from_value::<fluidcraft_case::zones::PhysicsZone>(i.fix.as_ref().unwrap().params["zone"].clone()).unwrap();
+    let model = |i: &Issue| match zone(i).model {
+        fluidcraft_case::zones::ZoneModel::Vegetation(v) => v,
+        m => panic!("{m:?}"),
+    };
+    // eight cells across, a street tree's leaves, k-ω SST: nothing to say
+    assert!(found(trees()).is_empty(), "{:?}", found(trees()));
+    // three cells across: advice with a refinement of the zone; a row thinner than two cells: a warning
+    let i = one(VegetationFacts { cell: Some(2.0), ..trees() }, "bp.vegetation.cells_across");
+    assert!(i.severity == Severity::Info && zone(&i).refine == fluidcraft_case::setup::ZoneRefine::Size(1.5), "{i:?}");
+    assert_eq!(one(VegetationFacts { across: 0.8, ..trees() }, "bp.vegetation.cells_across").severity, Severity::Warning);
+    assert!(found(VegetationFacts { cell: None, ..trees() }).is_empty());
+    // models without the terms, with a fix to one that has them; not where only the drag is asked for
+    for t in [Turbulence::SpalartAllmaras, Turbulence::SsgLrrRsm, Turbulence::EllipticBlendingKEpsilon, Turbulence::Laminar] {
+        let i = one(VegetationFacts { turbulence: t, ..trees() }, "bp.vegetation.turbulence");
+        assert_eq!(i.fix.unwrap().params["turbulence"], "k_omega_sst");
+        assert!(found(VegetationFacts { turbulence: t, makes_turbulence: false, ..trees() }).is_empty());
+    }
+    // a large-eddy simulation makes the eddies itself
+    for t in [Turbulence::Les, Turbulence::Des, Turbulence::KOmegaSstSas, Turbulence::KOmega, Turbulence::RealizableKEpsilon] {
+        assert!(found(VegetationFacts { turbulence: t, ..trees() }).is_empty(), "{t:?}");
+    }
+    // a street tree's density in a crown 20 m high: 20 m² of leaves per m² of ground
+    let i = one(VegetationFacts { height: 20.0, across: 20.0, leaf_area_index: 20.0, ..trees() }, "bp.vegetation.leaf_area");
+    assert_eq!(model(&i).leaf_area_density, Some(0.25));
+    // a box hedge is dense and low
+    assert!(found(VegetationFacts { height: 2.0, across: 2.0, cell: Some(0.2), density: 8.0, leaf_area_index: 16.0, ..trees() }).is_empty());
+    // C_d with the ½, and more cooling than the sun gives
+    assert_eq!(model(&one(VegetationFacts { drag: 0.5, ..trees() }, "bp.vegetation.drag")).drag, Some(0.25));
+    assert!(one(VegetationFacts { cooling: 2500.0, ..trees() }, "bp.vegetation.cooling").fix.is_none());
+    // a solver that leaves them out: that alone is said
+    let i = one(VegetationFacts { ignored_by: Some("the density-based solver".into()), cooling: 2500.0, drag: 0.5, ..trees() }, "bp.vegetation.solver");
+    assert!(i.severity == Severity::Warning && i.fix.unwrap().params["method"]["method"] == "fv_rans");
+}
+
+/// Wind along +X past plants on the floor of a box that lies 20 m around the part.
+#[test]
+fn plants_need_room_for_the_wind_to_turn_aside() {
+    use fluidcraft_case::setup::Domain;
+    let around = [20.0, 60.0, 20.0, 20.0, 0.0, 20.0];
+    let zone = |name: &str, size: f64, to: [f64; 6]| VegetationFacts { zone: name.into(), room: Some(crate::RoomFacts { to, size, inlet: 0, floor: 4, around }), ..trees() };
+    let found = |p: Vec<VegetationFacts>| {
+        let mut f = fv(Turbulence::KOmegaSst, 5.0);
+        f.vegetation = p;
+        advise(&f).into_iter().filter(|i| i.rule == "bp.vegetation.room").collect::<Vec<_>>()
+    };
+    let domain = |i: &Issue| {
+        let fix = i.fix.as_ref().unwrap();
+        assert_eq!((fix.command.as_str(), &fix.params["name"]), ("region.set", &serde_json::json!("Street")));
+        let d: Domain = serde_json::from_value(fix.params["domain"].clone()).unwrap();
+        assert!(!d.automatic && d.unit == fluidcraft_case::setup::DomainUnit::Metres);
+        d.sides()
+    };
+    // room enough: four heights in front, to the sides and above, however near the outlet
+    assert!(found(vec![zone("Belt", 8.0, [32.0, 1.0, 32.0, 32.0, 0.0, 32.0])]).is_empty());
+    // 6 m from the inlet: a warning, and a fix that puts it and the other sides 40 m away
+    let v = found(vec![zone("Belt", 8.0, [6.0, 50.0, 32.0, 32.0, 0.0, 32.0])]);
+    assert!(v.len() == 1 && v[0].severity == Severity::Warning && v[0].node.to_string() == "regions/Street", "{v:?}");
+    assert!(v[0].message.contains("6 m from the inlet (−X), 0.75 times their size of 8 m"), "{}", v[0].message);
+    assert_eq!(domain(&v[0]), [54.0, 60.0, 28.0, 28.0, 0.0, 28.0]);
+    // a little short above: said, not warned about, and what has room stays
+    let v = found(vec![zone("Belt", 8.0, [41.0, 50.0, 41.0, 41.0, 0.0, 24.0])]);
+    assert!(v.len() == 1 && v[0].severity == Severity::Info && v[0].message.contains("24 m from the +Z side"), "{v:?}");
+    assert_eq!(domain(&v[0]), [20.0, 60.0, 20.0, 20.0, 0.0, 36.0]);
+    // two zones: one finding, about the one with the least room, whose fix is enough for both
+    let v = found(vec![zone("Hedge", 2.0, [7.0, 50.0, 2.0, 30.0, 0.0, 30.0]), zone("Belt", 8.0, [6.0, 50.0, 40.0, 40.0, 0.0, 40.0])]);
+    assert!(v.len() == 1 && v[0].message.contains("\"Belt\"") && v[0].message.ends_with("1 more zone has too little room"), "{v:?}");
+    assert_eq!(domain(&v[0]), [54.0, 60.0, 28.0, 20.0, 0.0, 20.0]);
+    // a row right across a slice: the wind still has to get over it, but the sides are its own
+    let v = found(vec![zone("Row", 8.0, [6.0, 50.0, 0.0, -1.0, 0.0, 40.0])]);
+    assert!(v.len() == 1 && domain(&v[0]) == [54.0, 60.0, 20.0, 20.0, 0.0, 20.0], "{v:?}");
+    // a forest that begins at the inlet, and plants across a whole channel: nothing to give room
+    assert!(found(vec![zone("Forest", 20.0, [0.0, 0.0, 0.0, 0.0, 0.0, 100.0])]).is_empty());
+    assert!(found(vec![zone("Channel", 2.0, [1.0, 1.0, 0.0, 0.0, 0.0, 0.0])]).is_empty());
+    // a solver that leaves them out says only that
+    assert!(found(vec![VegetationFacts { ignored_by: Some("the density-based solver".into()), ..zone("Belt", 8.0, [6.0, 50.0, 16.0, 16.0, 0.0, 16.0]) }]).is_empty());
+}
+
 #[test]
 fn zones_through_the_free_surface_are_said() {
     let zone = |kind, bottom: f64, top: f64| SurfaceZoneFacts { region: "Sea".into(), zone: "Z".into(), kind, bottom, top, level: 0.0 };
@@ -1790,6 +1902,9 @@ fn zones_through_the_free_surface_are_said() {
     // a net through the surface: each fluid takes its share, which is advice only
     let v = with(zone(SurfaceZoneKind::Net, -5.0, 1.0));
     assert!(v[0].severity == Severity::Info && v[0].message.starts_with("net \"Z\""), "{}", v[0].message);
+    // so do reeds
+    let v = with(zone(SurfaceZoneKind::Vegetation, -1.0, 1.0));
+    assert!(v[0].severity == Severity::Info && v[0].message.starts_with("the plants of zone \"Z\" reach from -1 m to 1 m"), "{}", v[0].message);
     // under water, or on the lattice Boltzmann solver: nothing
     assert!(with(zone(SurfaceZoneKind::Disk, -1.0, -0.2)).is_empty());
     let mut f = fv(Turbulence::Laminar, 1.0);

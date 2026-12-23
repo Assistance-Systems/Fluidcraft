@@ -418,15 +418,19 @@ fn add_heat_and_scalars(
 }
 
 /// Add the forces of region `reg`'s physics zones (porous media, propeller disks, rotating
-/// frames) to `flow` as momentum sources ([`crate::sources`]).
+/// frames, vegetation) to `flow` as momentum sources ([`crate::sources`]), with what vegetation
+/// does to the turbulence and the heat ([`crate::vegetation`]). `phys` is the region's physics.
 fn add_zones(
     flow: &mut Simple,
     reg: &fluidcraft_case::setup::Region,
     node: &str,
     mat: &fluidcraft_case::setup::Material,
+    phys: &fluidcraft_case::setup::Continuum,
 ) -> Result<(), SolverError> {
     use fluidcraft_case::zones::ZoneModel;
-    let _ = mat;
+    let mut leaves = Vec::new();
+    // the temperature the plants cool, if it is solved
+    let heat = flow.scalar_index("T").zip(mat.thermal.map(|th| mat.density * th.specific_heat));
     for z in reg.zones.iter() {
         let znode = format!("{node}/zones/{}", z.name);
         if let Some(p) = z.problem() {
@@ -434,6 +438,12 @@ fn add_zones(
         }
         // (a sliding zone's cells turn instead: crate::interface::case)
         if crate::interface::case::slides(z) {
+            continue;
+        }
+        // plants, which cells they fill in part take in part
+        if let ZoneModel::Vegetation(v) = &z.model {
+            let l = crate::vegetation::Leaves::from_zone(z, v, &flow.m, fluidcraft_case::vegetation::up(phys.gravity)).map_err(|e| err(e, &znode, "move the zone into the flow"))?;
+            leaves.push(if heat.is_some() { l } else { l.without_heat() });
             continue;
         }
         let cells = crate::sources::cells_in(&flow.m, &z.shape);
@@ -463,8 +473,20 @@ fn add_zones(
             ZoneModel::ActuatorLine(l) => crate::actuator_line::LineRotor::build(&z.name, &z.shape, l, &cells, &flow.m, Some(reg), mat.density)
                 .map(|s| Box::new(s) as Box<dyn crate::sources::MomentumSource>)
                 .map_err(|e| err(e.message, &znode, &e.hint)),
+            ZoneModel::Vegetation(_) => unreachable!("built above"),
         };
         flow.add_momentum_source(source?);
+    }
+    let only_drag = crate::vegetation::join_turbulence(flow.turbulence.as_mut(), leaves.iter().map(crate::vegetation::Leaves::canopy).collect());
+    for mut l in leaves {
+        if let Some(why) = only_drag.as_ref().filter(|_| l.canopy().makes_turbulence()) {
+            l.note(why);
+        }
+        if let Some((t, rho_cp)) = heat.filter(|_| l.cools()) {
+            let n = flow.m.n_cells();
+            l.cool(rho_cp, flow.scalars[t].zone_source.get_or_insert_with(|| vec![0.0; n]));
+        }
+        flow.add_momentum_source(Box::new(l));
     }
     Ok(())
 }
@@ -1346,7 +1368,7 @@ impl FvSolver {
         // the walls a solid shares with the fluid hold the temperature the coupling sets
         crate::cht::case::fix_interface_walls(setup, start_temperature(phys), &mut patch_boundary);
         let heat = add_heat_and_scalars(&mut flow, phys, &mat, &patch_boundary, &mut functions, &node, &pnode)?;
-        add_zones(&mut flow, reg, &node, &mat)?;
+        add_zones(&mut flow, reg, &node, &mat, phys)?;
         crate::radiation::case::attach(&mut flow, phys, &mat, &patch_boundary, &pnode)?;
         crate::phase_change::case::attach(&mut flow, phys, &mat, !overset_patches.is_empty(), &pnode)?;
         let (cht, solid_notes) = conjugate(

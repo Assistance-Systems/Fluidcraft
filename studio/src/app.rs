@@ -3738,13 +3738,23 @@ impl Studio {
     }
 
     /// What the 3D views draw see-through of the node picked in the tree, with the mesh it
-    /// belongs to, in metres: an automated mesh's wake refinement, or a refinement zone.
+    /// belongs to, in metres: an automated mesh's wake refinement, a refinement zone, or a
+    /// physics zone with the edges of the region's others (for the mesh scenes: the geometry
+    /// scene draws every zone itself).
     fn picked_preview(&self) -> Option<(String, crate::viewport::Preview)> {
         match &self.selected {
             NodeId::Obj(Kind::Mesh, m) | NodeId::MeshControl(m, _) => Some((m.clone(), self.automesh.preview(m)?)),
             NodeId::MeshZone(m, z) => {
                 let zone = crate::tree::zones_of(&self.session.case, m)?.iter().find(|x| &x.name == z)?;
                 Some((m.clone(), crate::viewport::Preview::shape(&zone.shape)))
+            }
+            NodeId::Setup(crate::setuptree::SetupNode::Zone(r, z)) => {
+                let zones = &self.session.case.setup.regions.by_name(r)?.zones;
+                let mut v = crate::viewport::Preview::shape(&zones.by_name(z)?.shape);
+                for other in zones.iter().filter(|o| o.name != *z) {
+                    v.lines.extend(crate::viewport::Preview::shape(&other.shape).lines);
+                }
+                Some((self.session.case.solver.mesh.clone(), v))
             }
             // a part's feature curves, and the picked surface see-through: for the Geometry view only
             NodeId::TunnelPart(p) => Some((String::new(), self.part_view(p, None)?)),
@@ -5604,7 +5614,9 @@ impl Studio {
 
     /// A field scene's editor: its displayers and every field the solution has to colour them by.
     fn field_scene_props(&mut self, ui: &mut egui::Ui, i: usize, name: &str) {
-        let c = self.scene_context();
+        let mut c = self.scene_context();
+        // a scene draws the physics zones by their names too
+        c.parts.extend(fluidcraft_api::scenes::zone_parts(&self.session.case).into_iter().map(|z| (z.name, crate::scene_editor::ZONE, true)));
         let cx = c.editor();
         let open = ui.button("Open the scene").clicked();
         self.scene_pictures(ui, i, name);
@@ -5662,8 +5674,9 @@ impl Studio {
                 match sc.kind.clone() {
                     SceneKind::Geometry => {
                         // the picked mesh's wake refinement or refinement zone, see-through, in
-                        // the part's units
-                        let preview = self.picked_preview().map(|(_, p)| p.scaled(self.session.case.tunnel.scale));
+                        // the part's units; a physics zone it highlights like a derived part
+                        let zone = matches!(self.selected, NodeId::Setup(crate::setuptree::SetupNode::Zone(..)));
+                        let preview = self.picked_preview().filter(|_| !zone).map(|(_, p)| p.scaled(self.session.case.tunnel.scale));
                         match (&mut self.part, &self.part_shown) {
                             // on the GPU when there is one, else painted on the CPU
                             (Some(v), Some(shown)) => {

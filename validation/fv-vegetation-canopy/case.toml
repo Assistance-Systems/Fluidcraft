@@ -1,0 +1,39 @@
+# Validation case definition. Read by `cargo xtask validate` and `cargo xtask catalog`.
+id = "fv-vegetation-canopy"
+title = "Wind in a deep forest, and trees across a channel (exact)"
+
+[harness]
+solver = "fv"
+status = "verified"
+work_package = "PHYS-VEGETATION"
+tests = "Trees and other vegetation as sources of drag, turbulence and cooling: the wind that dies out exponentially downwards from the treetops of a deep forest with three turbulence models and three sets of constants, the turbulence far inside plants with six models, and the pressure drop and the cooling of trees across a channel"
+doc = ""
+runner = "cargo-test"
+
+[[harness.run]]
+grid = "deep-forest"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vegetation"
+filter = "the_wind_dies_out_exponentially_into_a_deep_forest"
+
+[[harness.run]]
+grid = "far-inside"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vegetation"
+filter = "the_turbulence_far_inside_plants_is_the_balance_of_their_terms"
+
+[[harness.run]]
+grid = "across-a-channel"
+tier = "quick"
+package = "fluidcraft-fv"
+test = "vegetation"
+filter = "trees_across_a_channel_take_their_pressure_drop_and_cool_the_air"
+
+[setup]
+geometry = "deep forest: the top 1.5 decay lengths of a forest with C_d a = 0.5 1/m, 20 m long; far inside: plants with C_d a = 0.5 1/m over 20 m; across a channel: a zone 10 m long that fills a channel 20 m long and 0.4 m high"
+fluid = "deep forest and far inside: kinematic viscosity 1e-9 m2/s, so that only the turbulence mixes; across a channel: 1.2 kg/m3, 1000 J/(kg K)"
+conditions = "deep forest: 3 m/s at the treetops, inflow, treetops and floor at the exact solution, started from the treetops' wind everywhere; far inside: 2 m/s with k = 0.01 u2 at the inlet, constants of Liu et al. (1996); across a channel: 2 m/s, a = 1.5 m2/m3, C_d = 0.2, 300 W/m3"
+mesh = "20 x 40, 200 x 2 and 100 x 2 cells"
+measured = "U, k and omega in every cell of the downwind half; k/u2 1 m from the outlet; the zone's force, mean speed and heat from the run's notes, the pressure and temperature before and after it"
