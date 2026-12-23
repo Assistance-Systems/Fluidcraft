@@ -104,8 +104,9 @@ and number of iterations.)
 54 k cells, 2 to 16 min on the CPU". The span is for a steady run that stops when its answer has
 settled: from the first iteration at which that can be told to the most it may take. The mouse on
 it shows the memory, the time of an iteration and what ends the run. The speed is a rough figure
-until a run on your computer has measured it. When a run could use the graphics card but stays on
-the CPU, it says why: some models, such as the γ transition model, do not run there yet.
+until a run has measured it, and is so again each time you open Studio. When a run could use the
+graphics card but stays on the CPU, it says why: some models, such as the γ transition model, do
+not run there yet.
 
 **While it runs** the box shows the drag so far. A finite-volume run without an up-to-date mesh
 makes one first, and the box says how far that has come. **Stop** works then too. The mesh stays in
