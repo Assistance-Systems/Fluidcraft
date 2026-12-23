@@ -62,18 +62,21 @@ but for rounding (below 0.00001), as it must be for a symmetric section in a flo
 
 NASA's [Turbulence Modeling Resource](https://tmbwg.github.io/turbmodels/naca0012_val_sst.html) gives
 **0.0081** for the same flow and the same turbulence model, from three programs on a mesh of about
-230 000 cells. This run is 25 % above that, and the reports can show where it comes from. Select
-*Drag coefficient*, set **Part of the force** to *Shear*, and its value is the friction alone; *Pressure*
-gives the rest:
+230 000 cells. This run is 25 % above that, and the reports can show where it comes from. Right-click
+*Drag coefficient*, pick **Duplicate**, and set **Part of the force** of the copy to *Shear*: its value
+is the friction alone, and *Pressure* gives the rest. (Leave the report itself as it is, since the run
+stops by it.)
 
 | Drag coefficient | Friction | Pressure | Together |
 |---|---|---|---|
-| This mesh, 240 points around | 0.0068 | 0.0033 | 0.0101 |
+| This mesh, 240 points around | 0.0069 | 0.0032 | 0.0101 |
+| Twice as many, 480 points around | 0.0069 | 0.0021 | 0.0090 |
 | [Flow360](https://docs.flexcompute.com/projects/flow360/en/latest/caseStudies/NACA0012/NACA0012.html), k-ω SST, on a mesh of NASA's | 0.0067 | 0.0013 | 0.0080 |
 
-The friction is right. The pressure drag is not: it is the small difference between large forces
-that push the section back and forwards, and 240 points around are too few to get that difference
-right.
+The friction is right to about 3 %. The pressure drag is not: it is the small difference between
+large forces that push the section back and forwards, and 240 points around are too few to get that
+difference right. Twice as many take a third off it, and the drag is then 11 % above NASA's. That
+mesh has 266 000 cells, and its run takes three quarters of an hour on four processor cores.
 
 That is the honest state of the quick mesh, not a reason to trust the number. Treat this tutorial as
 a check that the whole route works, and run a mesh study (twice the points, twice over) before you
