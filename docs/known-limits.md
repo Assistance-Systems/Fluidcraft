@@ -38,8 +38,8 @@ have to find them by trial. Each one is checked against the code or the docs of 
   comes near the limit; a larger base size keeps it under.
 * The cells and the time shown before a finite-volume run are estimates until the mesh is made. The
   cells were within 30 % on the six parts they were measured on (Draft and Standard); refinement by
-  curvature or narrow gaps is not counted. The time follows the speed of the runs since Studio
-  started, and a rough figure before the first of them.
+  curvature or narrow gaps is not counted. The time follows the speed of the last such run on this
+  computer, and a rough figure before the first of them.
 * A part, or a piece of one, that is thinner than the cells around it is not in the mesh. The mesh
   and the lattice say so: a part that is gone altogether is refused, and a piece that is (a mast, an
   aerial, a sheet) is a warning with the place, its thickness and the cell size that puts it in.
