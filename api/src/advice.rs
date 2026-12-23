@@ -1503,11 +1503,17 @@ impl Session {
 
 /// A 2D case's thickness and chord, and the Reynolds number on the chord.
 fn two_d_facts(c: &Case) -> Option<fluidcraft_advisor::TwoDFacts> {
+    use fluidcraft::case::ReportKind as K;
     let t = c.two_d()?;
     let ctx = crate::fv::context(c, None);
     let nu = crate::fields::fv_viscosity(c);
     let reynolds = t.chord.filter(|_| nu > 0.0 && ctx.speed > 0.0).map(|l| ctx.speed * l / nu);
-    Some(fluidcraft_advisor::TwoDFacts { thickness: t.thickness, chord: t.chord, reynolds })
+    let chord_used = c.reports.iter().any(|r| match &r.kind {
+        K::ForceCoefficient { reference_area, .. } => reference_area.is_auto(),
+        K::MomentCoefficient { reference_area, reference_length, .. } => reference_area.is_auto() || reference_length.is_none(),
+        _ => false,
+    });
+    Some(fluidcraft_advisor::TwoDFacts { thickness: t.thickness, chord: t.chord, chord_used, reynolds })
 }
 
 /// The pressure solver the user forced, with the cells of the mesh (none while it is automatic).

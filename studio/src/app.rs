@@ -7633,7 +7633,10 @@ impl Studio {
                 }
                 // (what the finer level costs stands beside its button)
                 let picker = if finer.is_some() { crate::preflight::level_picker } else { crate::preflight::level_and_cost };
-                level = ui.horizontal_wrapped(|ui| picker(ui, &self.session, self.solver_mesh(), true)).inner;
+                // (the cells of a mesh file that has not been read yet are not known)
+                if fluidcraft::preflight::takes_level(&self.session.case) || self.run_cost().is_some() {
+                    level = ui.horizontal_wrapped(|ui| picker(ui, &self.session, self.solver_mesh(), true)).inner;
+                }
             }
             // the scenes the case has prepared (streamlines, vortices ...), one click away
             let prepared: Vec<String> = self.session.case.scenes.iter().filter(|s| s.kind != SceneKind::Geometry).map(|s| s.name.clone()).collect();
