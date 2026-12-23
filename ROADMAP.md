@@ -36,18 +36,19 @@ validation suite so anyone can check that the results are right.
 4. **Post-processing and workflow (mostly done).** Done: 3D scenes with slices, isosurfaces and
    streamlines, force and moment reports, parameter studies, HTML reports and Blender renders,
    and STEP files as parts (read through SolidCraft). Open: a live link to SolidCraft.
-5. **More physics (in progress).** Done: energy equation and buoyancy, free surface (VOF) and
-   waves, 6-DOF motion with overset and morphing meshes, hull panel pressures
-   from a run. Built, with validation cases set up but not run yet: conjugate heat
-   transfer and fluid–structure interaction with a large-deflection elastic solid, rotating
-   zones, sliding meshes and mixing planes, propeller and blade-element disks, actuator lines and
-   fans, porous zones, radiation and solar loads, gas mixtures, reactions and fires,
-   temperature-dependent and non-Newtonian viscosity (also in the turbulence models), cavitation
-   and heat in the free surface, the mixture and Eulerian multiphase models with bubble sizes and
-   heat between the phases, particles, spray, colliding spheres and wall films with icing, noise,
-   static and dynamic mooring lines, LES and DES with a free surface and more turbulence models
-   ([docs/models](docs/models/)). Open: running those validation cases, and validating the
-   free-fall drop and ship resistance.
+5. **More physics (in progress).** Done: energy equation and buoyancy, free surface (VOF) and waves,
+   6-DOF motion with overset and morphing meshes, hull panel pressures from a run, the flow inside
+   pipes, ducts and tanks, boundary values that vary with place and time, heat between solids that
+   touch, and trees and hedges in the wind. Built, with validation cases set up but not run yet:
+   conjugate heat transfer and fluid–structure interaction with a large-deflection elastic solid,
+   rotating zones, sliding meshes and mixing planes, propeller and blade-element disks, actuator
+   lines and fans, porous zones, radiation and solar loads, gas mixtures, reactions and fires,
+   temperature-dependent and non-Newtonian viscosity (also in the turbulence models), cavitation and
+   heat in the free surface, the mixture and Eulerian multiphase models with bubble sizes and heat
+   between the phases, particles, spray, colliding spheres and wall films with icing, noise, static
+   and dynamic mooring lines, LES and DES with a free surface and more turbulence models
+   ([docs/models](docs/models/)). Open: running those validation cases, and validating the free-fall
+   drop and ship resistance.
 6. **Scale-out (started).** The finite-volume solver is being moved onto the GPU (linear solvers and
    operators done, a first transient free-surface step in review). Next: the rest of the solver,
    then several GPUs in one machine, then MPI across machines with domain decomposition.
