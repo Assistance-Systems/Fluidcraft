@@ -60,6 +60,15 @@ impl Stack {
         m
     }
 
+    /// [`Stack::mesh`] with a floor that rises by `slope` m per m along it: where the stack ends, at
+    /// `inlet` and `outlet`, the middle of a cell is not level with the middle of its boundary face.
+    pub fn on_a_slope(self, slope: f64) -> FvMesh {
+        let mut m = self.mesh();
+        let points = m.mesh.points().iter().map(|&[x, y, z]| [x, y + slope * x * (1.0 - y / SIZE[1]), z]).collect();
+        m.set_points(points);
+        m
+    }
+
     /// Laminar flow through the channel at a Reynolds number of 100 (mean velocity 1 m/s), started as
     /// the program starts a steady run.
     pub fn channel(self) -> Simple {

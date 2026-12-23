@@ -8,6 +8,8 @@
 #![cfg(feature = "gpu")]
 
 mod common;
+#[path = "common/crushed.rs"]
+mod crushed;
 
 use common::backstep;
 use common::{tmr_freestream, tmr_mesh, NU};
@@ -290,6 +292,18 @@ fn quarter_duct(nx: usize, n: usize, lid: f64, treatment: WallTreatment) -> Simp
     s
 }
 
+/// A box with a sliding roof and a stack of layers of `layer` m on its rising floor, crushed under a rough core. Where the
+/// stack ends, the velocity's gradient across its layers would carry the speed along the side walls far off.
+fn box_with_a_crushed_stack(layer: f64) -> Simple {
+    let m = crushed::Stack { layer: Some(layer), lean: 0.0, bump: 0.0, pushed: 0.55 }.on_a_slope(0.2);
+    assert!(m.poor && !m.lopsided.is_empty());
+    let bcs = [("inlet", [0.0; 3]), ("outlet", [0.0; 3]), ("floor", [0.0; 3]), ("roof", [1.0, 0.0, 0.0])].map(|(p, u)| (p, FlowBc::Wall(u)));
+    let mut s = Simple::new(m, &bcs, Settings { nu: 1e-4, alpha_u: 0.7, alpha_p: 0.3, ..Default::default() }).unwrap();
+    s.set_velocity(|_| [0.5, 0.0, 0.0]);
+    s.enable_turbulence(Model::KOmegaSst, WallTreatment::AllYPlus, Inflow::from_intensity(1.0, 0.05, 10.0, 1e-4), &[]).unwrap();
+    s
+}
+
 /// The step of Driver and Seegmiller on a small mesh (about 2 700 cells).
 fn backstep_small(treatment: WallTreatment) -> Simple {
     let g = backstep::Grid::coarse().refined(0.5);
@@ -469,6 +483,14 @@ fn cells_with_two_wall_faces_and_moving_walls_iterate_like_the_cpu() {
 
 /// A device solver made from a case that has been iterated on the CPU (the turbulence fields, the wall state
 /// and the viscosity of the faces come from the host's state, not from the initial one).
+/// Where crushed layers end at a wall, the speed along it is that of the cells beside it, as on the CPU (`FvMesh::delta`).
+/// In 64-bit numbers: 32 bits do not hold an ω of 5 in the core beside 2·10⁷ in the stack.
+#[test]
+fn the_speed_along_a_wall_where_crushed_layers_end_is_the_cpus() {
+    let Some(ctx) = device().filter(|c| c.supports(Precision::F64)) else { return };
+    compare("box with crushed layers", &ctx, &|| box_with_a_crushed_stack(1e-4), Precision::F64, 4);
+}
+
 #[test]
 fn a_case_iterated_on_the_cpu_continues_on_the_device() {
     let Some(ctx) = device() else { return };

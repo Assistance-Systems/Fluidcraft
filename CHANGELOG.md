@@ -28,6 +28,11 @@ format or the command layer. The Windows package carries the newest version's no
   With heat it showed as air of 10 K beside a heated car, in a wind of 293 K. The flow now closes in every cell as far as the pressure
   equation is solved, and what the solve leaves no longer cools or heats the air. On the CPU and the GPU. Results on meshes without such
   cells are the same to the last bit.
+- **The drag of a building, a vehicle or another part that stands on the ground is no longer several times too high** where its wall layers
+  meet the ground at a slant, as they do when the mesh lets the wall slope over the lowest cells. The wall law read the wind on the ground
+  from outside those thin cells, at up to 1600 m/s in a wind of 8 m/s, and made turbulence to match. A block on rough ground had a drag
+  coefficient of 2.55 and has 1.06 now. Nothing warned of it. The same holds where the layers end on any other side of the wind tunnel, and
+  where crushed layers end on a heated part: a car had surface temperatures from −460 000 to 1 400 000 K. All other runs give what they gave.
 - **Parts that overlap are one solid, and a surface with a hole still holds.** The inside was found by counting how many surfaces a ray
   meets, so it was hollow where two solids overlap, and on the lattice a box that lacked its front had no drag at all. Both solvers now ask
   how often the surface winds round a point: on the lattice a cube without its front has the drag of the whole cube, and one without its back
