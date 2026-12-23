@@ -578,7 +578,7 @@ pub const CATALOG: &[RuleInfo] = &[
         id: "bp.mesh.two_d_chord",
         category: Category::Mesh,
         title: "A 2D mesh whose body cannot be found",
-        why: "The coefficients of a 2D case divide by the body's chord times the mesh's thickness, so that the lift and drag coefficients are those of the section for any thickness. FluidCraft finds the body as the walls shorter than half the domain along X: a channel's walls are as long as the domain and an airfoil's or a cylinder's are not. When every wall is as long as the domain, or the mesh was imported before each surface's reach was kept, there is no chord, and the coefficients divide by 1 m² and 1 m.",
+        why: "The coefficients of a 2D case divide by the body's chord times the mesh's thickness, so that the lift and drag coefficients are those of the section for any thickness. FluidCraft finds the body as the walls shorter than half the domain along X: a channel's walls are as long as the domain and an airfoil's or a cylinder's are not. When every wall is as long as the domain, or the mesh was imported before each surface's reach was kept, there is no chord, and the coefficients divide by 1 m² and 1 m. A case without coefficient reports, or whose reports set their own reference values, needs no chord.",
         source: "FluidCraft: 2D reference values (mesh.import, mesh.airfoil); NASA Turbulence Modeling Resource, 2D NACA 0012 (coefficients per unit span on the chord)",
     },
     RuleInfo {
