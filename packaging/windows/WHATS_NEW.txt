@@ -20,6 +20,22 @@ Available in this alpha
 - Windows users can choose the per-user installer or the portable ZIP.
   Configure update checks in Settings > Appearance > Updates.
 
+Corrected in this version
+-------------------------
+Rerun finite-volume cases on automated meshes from 0.12.0 or earlier.
+- Cars, wings, buildings and other parts with steps or sharp edges no longer
+  make the finite-volume solver diverge on the default automated mesh.
+- The turbulence equations could stop being solved after some tens of
+  iterations on automated meshes. The drag was up to 5 % off in the cases
+  checked, and the lift more.
+- Standard and RNG k-epsilon no longer blow up around a body. Both give a
+  little less friction on a flat plate than before (0.6 to 0.8 %).
+- A part on rough ground could get a drag more than twice too high.
+- Parts that overlap are one solid, and a part too thin for the mesh is named.
+- A grid that does not fit in memory and a damaged mesh or STL file give a
+  message instead of closing the program. A failed save keeps the old case
+  file, and a run says so when its results could not be written.
+
 Experimental and off by default
 -------------------------------
 Adaptive mesh quality is available for trimmed automated meshes. Save a copy of
