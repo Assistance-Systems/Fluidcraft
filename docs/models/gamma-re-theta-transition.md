@@ -26,7 +26,7 @@ It runs on the pressure-based finite-volume solver, steady or transient, with on
 | transition from free-stream turbulence (bypass), natural transition at low turbulence, laminar separation bubbles, on a body in a fixed frame | **γ-Reθ** or **γ** | both predict where the boundary layers turn turbulent; γ-Reθ is the published reference many results were made with, γ is one equation cheaper |
 | rotating zones, moving bodies, anything solved in a frame that moves | **γ** | γ-Reθ's correlations take the local flow speed and are not Galilean invariant (Menter et al. 2015) |
 | crossflow transition on swept wings, spinning bodies | neither (see *Limitations*) | |
-| boundary layers that turn turbulent near the leading edge | **k-ω SST** | the transition model gives the same answer at more cost and needs y+ ≈ 1 |
+| boundary layers that turn turbulent near the leading edge, as on a building in a wind profile (the wind near the ground brings turbulence of its own: 11 % over open land) | **k-ω SST** | the transition model gives the same answer at more cost and needs y+ ≈ 1 |
 
 Both transition models need the boundary layers resolved: the first cell at y+ of about 1
 (at most 2) and, so that the laminar layer is seen, a mesh that is not much coarser along the

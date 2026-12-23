@@ -56,6 +56,12 @@ value in `reference.csv`, so a reference cannot drift in the code without its so
 | Before a new version or Windows zip | everything at `--tier standard --gpu --record`, then build the zip with `scripts/package-windows.sh` | the maintainer's GPU workstation |
 | Before a published release, and at least monthly | `--tier full --gpu --record`; update VALIDATION.md and the case READMEs where numbers moved | the maintainer's GPU workstation |
 
+On a Windows workstation where Smart App Control stops unsigned programs, neither `cargo` nor the
+tests it builds can run. Start the workflow **GPU tests for Windows** on `main` instead: it builds
+the GPU tests and `fluidcraft.exe` and signs them. Check out the commit in its `COMMIT.txt` at
+`C:\fluidcraft-gpu-tests` (the tests read reference data there), then run each program with
+`--nocapture`. Record the result with `cargo xtask record` where cargo works, for example in WSL.
+
 Nothing runs on GitHub by itself: workflows are `workflow_dispatch` only. `--record` results
 (`results/validation_runs.jsonl`, with the commit) are committed with the change, so the
 published numbers can be traced to a commit and a machine.
