@@ -285,7 +285,7 @@ fn a_transient_solid_heats_up_as_the_coupled_fluid_supplies_it() {
 
 /// A solid called `name` in the box from `lo` to `hi` with `n` cells, its six sides the patches
 /// "<name>/xmin" … "<name>/zmax", each with its condition in `bcs` or open to what touches it.
-fn block(name: &str, lo: V3, hi: V3, n: [usize; 3], k: f64, source: f64, bcs: &[(&str, SolidBc)], start: f64) -> SolidRegion {
+fn block(name: &str, (lo, hi): (V3, V3), n: [usize; 3], k: f64, source: f64, bcs: &[(&str, SolidBc)], start: f64) -> SolidRegion {
     let mut b = BlockMesh::new(n, lo, hi);
     let sides = ["xmin", "xmax", "ymin", "ymax", "zmin", "zmax"].map(|s| format!("{name}/{s}"));
     for (i, s) in sides.iter().enumerate() {
@@ -329,7 +329,7 @@ fn two_solids_in_series_have_the_exact_temperatures_and_the_jump_between_them() 
     let mut bcs = along().to_vec();
     bcs.push(("xmax", SolidBc::Convection { h, ambient: 290.0 }));
     let x = lf + la;
-    let second = block("Second", [x, 0.0, 0.0], [x + lb, WIDTH, DEPTH], [5, 4, 5], kb, 0.0, &bcs, 300.0);
+    let second = block("Second", ([x, 0.0, 0.0], [x + lb, WIDTH, DEPTH]), [5, 4, 5], kb, 0.0, &bcs, 300.0);
     let mut cht = Cht::new(RHO_CP, 0);
     cht.add_solid(&mut flow, first, &[SHARED.into()]).unwrap();
     cht.add_solid(&mut flow, second, &[]).unwrap();
@@ -378,7 +378,7 @@ fn two_halves_in_perfect_contact_are_one_solid() {
     };
     let at = |x0: f64, x1: f64, n: usize, name: &str, end: &[(&str, SolidBc)]| {
         let bcs = [&along()[..], end].concat();
-        block(name, [1.0 + x0, 0.0, 0.0], [1.0 + x1, WIDTH, DEPTH], [n, 4, 3], k, q, &bcs, 300.0)
+        block(name, ([1.0 + x0, 0.0, 0.0], [1.0 + x1, WIDTH, DEPTH]), [n, 4, 3], k, q, &bcs, 300.0)
     };
     let whole = run(vec![at(0.0, l, 16, "Bar", &[cold, film])]);
     let halves = run(vec![at(0.0, 0.5 * l, 8, "Left", &[cold]), at(0.5 * l, l, 8, "Right", &[film])]);
@@ -405,9 +405,9 @@ fn a_small_part_on_a_large_one_passes_its_heat_through_the_area_they_share() {
     let (r, w) = (5e-4, 8.0);
     let chip_volume = 0.02 * 0.02 * 0.005;
     let closed = ["xmin", "xmax", "ymin", "ymax", "zmax"].map(|s| (s, INSULATED));
-    let chip = block("Chip", [1.012, 0.007, 0.01], [1.032, 0.027, 0.015], [7, 7, 4], 100.0, w / chip_volume, &closed, 300.0);
+    let chip = block("Chip", ([1.012, 0.007, 0.01], [1.032, 0.027, 0.015]), [7, 7, 4], 100.0, w / chip_volume, &closed, 300.0);
     let sides = ["xmin", "xmax", "ymin", "ymax"].map(|s| (s, INSULATED));
-    let board = block("Board", [1.0, 0.0, 0.0], [1.06, 0.04, 0.01], [22, 15, 5], 20.0, 0.0, &[&sides[..], &[("zmin", SolidBc::Temperature(300.0))]].concat(), 300.0);
+    let board = block("Board", ([1.0, 0.0, 0.0], [1.06, 0.04, 0.01]), [22, 15, 5], 20.0, 0.0, &[&sides[..], &[("zmin", SolidBc::Temperature(300.0))]].concat(), 300.0);
     let mut flow = fluid(0.01, [2, 1, 1], 300.0, 300.0);
     let mut cht = Cht::new(RHO_CP, 0);
     // (the order they come in does not matter)
@@ -442,9 +442,9 @@ fn an_insulating_joint_passes_no_heat_and_the_outside_condition_holds_where_noth
     // two blocks in a row between 400 K and convection to 300 K: with a joint that no heat
     // crosses, the first stays at 400 K and the second at 300 K
     let hot = ("xmin", SolidBc::Temperature(400.0));
-    let first = block("Hot", [1.0, 0.0, 0.0], [1.05, WIDTH, DEPTH], [5, 3, 2], 10.0, 0.0, &[&along()[..], &[hot]].concat(), 350.0);
+    let first = block("Hot", ([1.0, 0.0, 0.0], [1.05, WIDTH, DEPTH]), [5, 3, 2], 10.0, 0.0, &[&along()[..], &[hot]].concat(), 350.0);
     // the second's far side has no condition of its own: it is the outside's
-    let mut second = block("Cold", [1.05, 0.0, 0.0], [1.1, WIDTH, DEPTH], [4, 2, 3], 10.0, 0.0, &along(), 350.0);
+    let mut second = block("Cold", ([1.05, 0.0, 0.0], [1.1, WIDTH, DEPTH]), [4, 2, 3], 10.0, 0.0, &along(), 350.0);
     second.outside = SolidBc::Convection { h: 25.0, ambient: 300.0 };
     let mut flow = fluid(0.01, [2, 1, 1], 300.0, 300.0);
     let mut cht = Cht::new(RHO_CP, 0);
@@ -485,8 +485,8 @@ fn two_bodies_brought_together_meet_at_the_temperature_of_their_effusivities() {
     let (ka, kb): (f64, f64) = (40.0, 10.0);
     let mut flow = fluid(0.01, [2, 1, 1], 300.0, 300.0);
     let mut cht = Cht::new(RHO_CP, 0);
-    let a = block("A", [1.0 - l, 0.0, 0.0], [1.0, 0.01, 0.01], [n, 1, 1], ka, 0.0, &[&along()[..], &[("xmin", INSULATED)]].concat(), 400.0);
-    let b = block("B", [1.0, 0.0, 0.0], [1.0 + l, 0.01, 0.01], [n, 1, 1], kb, 0.0, &[&along()[..], &[("xmax", INSULATED)]].concat(), 300.0);
+    let a = block("A", ([1.0 - l, 0.0, 0.0], [1.0, 0.01, 0.01]), [n, 1, 1], ka, 0.0, &[&along()[..], &[("xmin", INSULATED)]].concat(), 400.0);
+    let b = block("B", ([1.0, 0.0, 0.0], [1.0 + l, 0.01, 0.01]), [n, 1, 1], kb, 0.0, &[&along()[..], &[("xmax", INSULATED)]].concat(), 300.0);
     let rho_cp = a.rho_cp;
     cht.add_solid(&mut flow, a, &[]).unwrap();
     cht.add_solid(&mut flow, b, &[]).unwrap();
