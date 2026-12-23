@@ -88,7 +88,7 @@ fn an_inlets_speed_follows_a_function_and_undo_takes_it_back() {
 #[test]
 fn every_number_a_boundary_can_vary_takes_a_function() {
     let mut s = tunnel("transient");
-    ok(&mut s, "physics.set", json!({"name": "Fluid", "energy": {"initial_temperature": 293.15}}));
+    ok(&mut s, "energy.set", json!({"physics": "Fluid", "energy": {"initial_temperature": 293.15}}));
     ok(&mut s, "scalar.add", json!({"physics": "Fluid", "scalar": {"name": "Smoke", "diffusivity": 1e-5, "initial": 0.0}}));
     ok(&mut s, "boundary.thermal", json!({"region": "Tunnel", "name": "Inlet", "thermal": {"type": "temperature", "value": 293.15}}));
     ok(&mut s, "boundary.scalar", json!({"region": "Tunnel", "name": "Inlet", "scalar": "Smoke", "value": 1.0}));
